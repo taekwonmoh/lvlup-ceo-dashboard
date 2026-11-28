@@ -197,6 +197,65 @@ test('a database error never echoes the connection string', async () => {
   assertClean(res.text);
 });
 
+test('scheduled tuition is read-only and stays inside the login schools', async () => {
+  const env = flags({ CRM_ALLOW_LOCAL_TOKENS: '1', CRM_TOKEN_SECRET: SECRET });
+  const denied = await call('/v1/reports/scheduled-tuition?location_id=all&months=12', env);
+  assert.equal(denied.status, 401);
+
+  const demo = await call('/v1/reports/scheduled-tuition?location_id=all&months=12&asOf=2026-11-24', env, { token: token('admin', { locationIds: [] }) });
+  assert.equal(demo.status, 200);
+  assert.equal(demo.json.charges, false);
+  assert.equal(demo.json.fixture, true);
+  assert.equal(demo.json.beltTesting, 'included');
+  assert.equal(demo.json.live, false);
+  assert.equal(JSON.stringify(demo.json).includes('beltTestFee'), false);
+  assert.ok(demo.json.lvlup.current.scheduledCents > 0);
+  assert.ok(demo.json.goninja.current.scheduledCents > 0);
+  assert.equal(demo.json.lvlup.months.length, 12);
+  assertClean(demo.text);
+
+  const outside = await call('/v1/reports/scheduled-tuition?location_id=eastmad', env, { token: token('staff', { locationIds: ['verona'] }) });
+  assert.equal(outside.status, 403);
+
+  const one = await call('/v1/reports/scheduled-tuition?location_id=all&asOf=2026-11-24', env, { token: token('staff', { locationIds: ['verona'] }) });
+  assert.equal(one.status, 200);
+  assert.deepEqual(one.json.schools.map((row: { locationId: string }) => row.locationId), ['verona']);
+  assert.equal(one.json.goninja, null);
+
+  let sawMembers = false;
+  const pool = stubPool(async (sql: string) => {
+    if (sql.includes('from holds')) return { rows: [], rowCount: 0 };
+    sawMembers = sql.includes('from memberships');
+    return {
+      rows: [{
+        id: 'm1',
+        location_id: 'waunakee',
+        status: 'active',
+        anchor: '2026-11-01',
+        started_on: '2026-11-01',
+        ends_on: null,
+        discount_bps: 0,
+        amount_cents: 20900,
+        interval: 'monthly',
+        grandfathered: false,
+        name: 'Core',
+        program: 'taekwondo',
+      }],
+      rowCount: 1,
+    };
+  });
+  const live = await call('/v1/reports/scheduled-tuition?location_id=waunakee&months=1&asOf=2026-11-24', env, { token: token('admin'), pool });
+  assert.equal(live.status, 200);
+  assert.equal(sawMembers, true);
+  assert.equal(live.json.fixture, false);
+  assert.equal(live.json.lvlup.current.scheduledCents, 20900);
+  assert.equal(live.json.charges, false);
+  assertClean(live.text);
+
+  const bad = await call('/v1/reports/scheduled-tuition?months=99', env, { token: token('admin') });
+  assert.equal(bad.status, 400);
+});
+
 test('routes that need Postgres report the database is unavailable', async () => {
   const res = await call('/v1/members', flags({ CRM_ALLOW_LOCAL_TOKENS: '1', CRM_TOKEN_SECRET: SECRET }), { token: token('staff') });
   assert.equal(res.status, 503);
