@@ -27,6 +27,12 @@ export function rethrowDb(err: unknown): never {
   if (err instanceof CrmError) throw err;
   const pgErr = err as { code?: string; message?: string };
   const message = pgErr.message || '';
+  if (pgErr.code === '23514' && message.includes('photo_consent_required')) {
+    throw new CrmError(409, 'consent_required', 'Featuring a photo needs household photo consent and approval.');
+  }
+  if (pgErr.code === '23514' && message.includes('photo_member_mismatch')) {
+    throw new CrmError(409, 'photo_member_mismatch', 'That photo belongs to a different member.');
+  }
   if (pgErr.code === '23514' && message.includes('pinned_note_cap')) {
     throw new CrmError(409, 'pinned_note_cap', 'A profile can have at most 3 pinned notes.');
   }

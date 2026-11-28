@@ -460,7 +460,7 @@
 
   function switcher(ctx) {
     var esc = ctx.esc;
-    var views = [['members', 'Members'], ['leads', 'Leads'], ['referrals', 'Referrals'], ['metrics', 'Metrics'], ['retention', 'Retention'], ['testing', 'Testing'], ['report', 'Report'], ['quizzes', 'Quizzes'], ['growth', 'Growth']];
+    var views = [['members', 'Members'], ['leads', 'Leads'], ['photos', 'Photos'], ['referrals', 'Referrals'], ['metrics', 'Metrics'], ['retention', 'Retention'], ['testing', 'Testing'], ['report', 'Report'], ['quizzes', 'Quizzes'], ['growth', 'Growth']];
     var chips = views.map(function (view) {
       var on = ctx.ui.peopleView === view[0] ? ' on' : '';
       return '<button type="button" class="chip' + on + '" data-act="people-view" data-view="' + view[0] + '">' + esc(view[1]) + '</button>';
@@ -472,8 +472,11 @@
     var esc = ctx.esc;
     var id = esc(row.id);
     var name = esc(row.first + ' ' + row.last);
+    var face = row.avatarUrl
+      ? '<img class="face" alt="" src="' + esc(row.avatarUrl) + '">'
+      : '<span class="face">' + esc(String(row.first || '?').slice(0, 1)) + '</span>';
     return '<div class="roster-line"><button type="button" class="rowbtn roster-row" data-act="' + act + '" data-id="' + id + '" data-quick-for="' + id + '">' +
-      '<span class="avatar"><span class="face">' + esc(String(row.first || '?').slice(0, 1)) + '</span></span>' +
+      '<span class="avatar">' + face + '</span>' +
       '<span><strong>' + name + '</strong><span class="meta">' + meta + '</span></span></button>' +
       '<button type="button" class="iconbtn" data-act="quick" data-id="' + id + '" aria-label="Quick actions for ' + name + '">' + ctx.icon('message') + '</button></div>';
   }
@@ -890,6 +893,7 @@
       ctx.ui.peopleView = el.getAttribute('data-view') || 'members';
       ctx.ui.quickId = '';
       if (ctx.ui.peopleView === 'referrals') history.replaceState(null, '', '#referrals');
+      else if (ctx.ui.peopleView === 'photos') history.replaceState(null, '', '#photos');
       else if (ctx.ui.peopleView === 'metrics') history.replaceState(null, '', '#metrics');
       ctx.render();
       return true;

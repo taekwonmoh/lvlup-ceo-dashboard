@@ -16,16 +16,36 @@ export type App = {
   handle: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
 };
 
-function readBody(req: IncomingMessage) {
-  return new Promise<string>((resolve, reject) => {
+function readRaw(req: IncomingMessage) {
+  return new Promise<Buffer>((resolve, reject) => {
     const chunks: Buffer[] = [];
-    req.on('data', c => chunks.push(c));
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    let size = 0;
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > 10 * 1024 * 1024) {
+        const err = new Error('Request body is too large.') as Error & { code?: string };
+        err.code = 'body_too_large';
+        reject(err);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
 }
 
-function send(res: ServerResponse, status: number, body: unknown, extra?: { text?: string; contentType?: string }) {
+function send(res: ServerResponse, status: number, body: unknown, extra?: { text?: string; contentType?: string; bytes?: Uint8Array }) {
+  if (extra?.bytes) {
+    res.writeHead(status, {
+      'content-type': extra.contentType || 'application/octet-stream',
+      'cache-control': 'private, no-store',
+      'x-content-type-options': 'nosniff',
+    });
+    res.end(Buffer.from(extra.bytes));
+    return;
+  }
   if (extra?.text != null) {
     res.writeHead(status, { 'content-type': extra.contentType || 'text/csv; charset=utf-8', 'cache-control': 'no-store' });
     res.end(extra.text);
@@ -85,18 +105,21 @@ const fixtureLoaders = loaders();
 export function createApp(pool: pg.Pool): App {
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url || '/', 'http://localhost');
+    const rawPromise = readRaw(req);
     const result = await dispatchCrm({
       method: req.method || 'GET',
       url,
       authorization: String(req.headers.authorization || ''),
-      readBody: () => readBody(req),
+      readBody: async () => (await rawPromise).toString('utf8'),
+      readRawBody: async () => new Uint8Array(await rawPromise),
+      contentType: String(req.headers['content-type'] || ''),
       pool,
       env: process.env,
       tokenSecret: process.env.CRM_TOKEN_SECRET || 'dev-only-secret',
       allowLocalTokens: nodeAllowsLocalTokens(),
       loaders: fixtureLoaders,
     });
-    send(res, result.status, result.body, { text: result.text, contentType: result.contentType });
+    send(res, result.status, result.body, { text: result.text, contentType: result.contentType, bytes: result.bytes });
   }
   return { pool, handle };
 }

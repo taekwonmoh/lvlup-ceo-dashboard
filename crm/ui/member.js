@@ -86,8 +86,10 @@
   }
 
   function avatar(row) {
-    var face = row.role === 'parent' ? uiLib.icon('person') : esc(row.first.slice(0, 1));
-    return '<span class="avatar ' + beltOf(row) + '"><span class="face">' + face + '</span><i class="stripe"></i></span>';
+    var face = row.avatarUrl
+      ? '<img class="face" alt="" src="' + esc(row.avatarUrl) + '">'
+      : '<span class="face">' + (row.role === 'parent' ? uiLib.icon('person') : esc(row.first.slice(0, 1))) + '</span>';
+    return '<span class="avatar ' + beltOf(row) + '">' + face + '<i class="stripe"></i></span>';
   }
 
   function art(sku) {

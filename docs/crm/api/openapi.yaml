@@ -4,7 +4,8 @@ info:
   version: 0.1.0
   description: |
     Draft contract for the staff dashboard, lvlupma.com, and the future Expo apps.
-    Not deployed. No server implements these routes yet.
+    Not deployed. Household photos and the digital scrapbook are specified in
+    MEMBER-PHOTOS.md and implemented by the CRM worker in crm/. They are not deployed.
 
     Authentication is a Firebase ID token for project lvlup-members-app
     (Google for staff, email link for guardians). The server maps the email

@@ -100,6 +100,10 @@ ATA Songahm for LVLUP color belts, stored as data so a wrong stripe rule is a ro
 
 `event_registrations`: member or lead, event, paid invoice id if any.
 
+## Photos and the scrapbook
+
+`families.photo_consent` is the household permission for featuring a photo. It defaults to false. `members.photo_storage_path` remains the private avatar path. `member_photos` holds gallery moments (event, tournament, belt test, or class) with a moderation status. `journey_milestones` is the digital scrapbook: generated rows from rank history, belt tests, tournaments, event attendance, and certificates, plus member `custom` entries. `journey_milestone_photos` links a moment to a milestone. Buckets `member-avatars` and `member-photos` are private. The contract is [MEMBER-PHOTOS.md](MEMBER-PHOTOS.md).
+
 School tournaments in this table are LVLUP events. They are not the `tournaments` table in the other Supabase project.
 
 `parties`: Go Ninja (and any LVLUP birthday the school sells). Family or lead, location, party date, package, headcount, `invoice_id`. The Go Ninja KPI columns `bdayParties` and `campWeeks` become counts of these rows.

@@ -168,11 +168,21 @@ h3 { margin: 0 0 4px; font-size: 20px; font-weight: 800; }
   padding: 3px; position: relative; flex: none;
   display: grid; place-items: center;
 }
-.avatar .face {
+.avatar .face, .avatar img.face {
   width: 100%; height: 100%; border-radius: 50%;
   background: #fff; display: grid; place-items: center;
   font-family: var(--sans); font-weight: 800; font-size: 16px; color: var(--obsidian);
+  object-fit: cover;
 }
+.photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.photo-card img { width: 100%; height: 140px; object-fit: cover; border-radius: 16px; background: var(--ice); }
+.photo-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.photo-actions button:disabled { opacity: 0.45; cursor: not-allowed; }
+.journey { display: flex; flex-direction: column; gap: 12px; }
+.journey article { display: grid; grid-template-columns: 14px 1fr; gap: 10px; }
+.journey i { width: 10px; height: 10px; border-radius: 50%; background: var(--blue); margin-top: 6px; }
+.journey img { width: 96px; height: 64px; object-fit: cover; border-radius: 10px; margin-top: 6px; }
+.who-head { display: flex; gap: 12px; align-items: center; }
 .avatar .stripe {
   position: absolute; left: 8px; right: 8px; bottom: 7px; height: 3px; border-radius: 99px;
   background: rgba(11, 15, 23, 0.55);
