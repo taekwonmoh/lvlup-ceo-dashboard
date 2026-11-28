@@ -13,6 +13,7 @@ import { financialReport, financialsSummary, scopeAllowed, schoolsInScope } from
 import { handleGrowthHttp } from '../../src/growth-routes.ts';
 import { handleQuickbooksHttp } from '../../src/qbo-export-routes.ts';
 import { homeSummary, previewPaymentRetry } from '../../src/home.ts';
+import { loadTuitionSource, normalizeMonths, scheduledTuitionReport, TuitionInputError } from '../../src/scheduled-tuition.ts';
 import { quoteBooking, type PromoCode } from '../../src/pricing.ts';
 import { PROGRAMS, ranksForProgram, resolveRank } from '../../src/ranks.ts';
 import {
@@ -539,6 +540,25 @@ export async function dispatchCrm(input: {
         return { status: 200, body: homeSummary(url.searchParams.get('scope') || 'all', url.searchParams.get('asOf') || '2026-11-24') };
       } catch (err) {
         return { status: 404, body: { error: { code: 'not_found', message: err instanceof Error ? err.message : 'Unknown scope.' } } };
+      }
+    }
+    if (method === 'GET' && url.pathname === '/v1/reports/scheduled-tuition') {
+      assertStaff(actor);
+      try {
+        const source = await loadTuitionSource(pool);
+        const body = scheduledTuitionReport({
+          ...source,
+          locationId: url.searchParams.get('location_id') || url.searchParams.get('locationId') || 'all',
+          months: normalizeMonths(url.searchParams.get('months')),
+          asOf: url.searchParams.get('asOf') || '2026-11-24',
+          allowedLocationIds: actor.role === 'admin' ? null : actor.locationIds,
+        });
+        return { status: 200, body };
+      } catch (err) {
+        if (err instanceof TuitionInputError) {
+          return { status: err.status, body: { error: { code: err.code, message: err.message } } };
+        }
+        throw err;
       }
     }
     if (parts[0] === 'v1' && parts[1] === 'financials' && (parts[2] === 'quickbooks-export' || parts[2] === 'quickbooks-categories')) {

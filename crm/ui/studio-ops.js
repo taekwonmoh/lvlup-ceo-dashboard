@@ -325,58 +325,137 @@
     return !scope || scope === 'all' || scope === schoolId;
   }
 
-  function growthPulse(ctx) {
-    var lib = typeof globalThis !== 'undefined' ? globalThis.LvlupGrowth : null;
-    if (!lib) return null;
-    var cells = ctx.growthCells && ctx.growthCells.length ? ctx.growthCells : lib.demoCells();
-    try { return lib.pulseReport('all', '2026-11', cells); }
-    catch (err) { return null; }
+  var MONTH_GOALS = { waunakee: 3200000, verona: 2500000, eastmad: 2100000, deforest: 1400000, goninjaW: 600000, goninjaV: 450000 };
+
+  function scopeNow(ctx) {
+    var lib = window.LvlupSchoolHome;
+    var allowed = ctx.ui.allowedSchools || null;
+    var options = lib ? lib.schoolsForStaff(allowed) : [{ id: 'all', name: 'All Schools' }];
+    var stored = ctx.store.schoolScope || 'all';
+    var scope = lib ? lib.resolveSchoolScope(stored, options) : stored;
+    return { lib: lib, allowed: allowed, scope: scope || 'all' };
+  }
+
+  function moneyText(cents) {
+    var lib = window.LvlupSchoolHome;
+    if (lib) return lib.formatTuition(cents);
+    return dollars(cents);
+  }
+
+  function tuitionBars(esc, series) {
+    var max = series.months.reduce(function (n, month) { return Math.max(n, month.scheduledCents); }, 0) || 1;
+    return series.months.map(function (month) {
+      var width = Math.max(month.scheduledCents ? 4 : 0, Math.round((month.scheduledCents / max) * 100));
+      return '<div class="tuition-row' + (month.current ? ' on' : '') + '">' +
+        '<span class="tuition-month">' + esc(month.label) + '</span>' +
+        '<span class="tuition-bar" aria-hidden="true"><i style="width:' + width + '%"></i></span>' +
+        '<span class="tuition-amt">' + esc(moneyText(month.scheduledCents)) + '</span>' +
+        '<span class="tuition-meta">' + month.chargeCount + ' charges · ' + month.memberCount + ' members</span></div>';
+    }).join('');
+  }
+
+  function tuitionCard(ctx, report, scope) {
+    var esc = ctx.esc;
+    if (!report) return '';
+    var primary = report.lvlup || report.goninja;
+    if (!primary) {
+      return '<section class="card tuition-check" aria-label="Monthly Tuition Check"><h2>Monthly Tuition Check</h2><p class="quiet">No tuition is scheduled for this login.</p></section>';
+    }
+    var separate = report.lvlup && report.goninja ? report.goninja : null;
+    var heading = primary.brand === 'lvlup' && scope === 'all' ? 'LVLUP Martial Arts' : primary.label;
+    var now = primary.current;
+    var body = '<section class="card tuition-check" aria-label="Monthly Tuition Check"><h2>Monthly Tuition Check</h2>' +
+      '<p class="tuition-kicker">' + esc(heading) + '</p>' +
+      '<p class="tuition-now">' + esc(moneyText(now.scheduledCents)) + '</p>' +
+      '<p class="meta">Scheduled this month · ' + now.chargeCount + ' charges · ' + now.memberCount + ' members</p>' +
+      '<p class="meta">Tuition and membership drafts only. Belt testing is included. Pro shop, events, camps, parties, fees, and processing fees are left out.</p>' +
+      tuitionBars(esc, primary);
+    if (separate && separate.current) {
+      body += '<h3 class="tuition-split">Go Ninja, shown separately</h3>' +
+        '<p class="tuition-now small">' + esc(moneyText(separate.current.scheduledCents)) + '</p>' +
+        '<p class="meta">Not included in the LVLUP number. ' + separate.current.chargeCount + ' charges · ' + separate.current.memberCount + ' members this month.</p>' +
+        tuitionBars(esc, separate);
+    }
+    return body + '</section>';
   }
 
   function pulseHtml(ctx) {
     var esc = ctx.esc;
+    var picked = scopeNow(ctx);
     var pulse = model(ctx).pulse;
-    var gp = growthPulse(ctx);
-    var roll = gp && gp.rollup;
-    var banner = roll
-      ? '<button type="button" class="metrics-banner" data-act="metrics-open" data-school="all">' +
-        '<span>All 6 schools</span><strong data-metric="attrition">' + esc(globalThis.LvlupGrowth.formatPct(roll.attritionPct)) + '</strong><span>Attrition</span>' +
-        '<strong data-metric="cac">' + esc(globalThis.LvlupGrowth.formatMoney(roll.blendedCacCents)) + '</strong><span>Blended CAC</span>' +
-        '<strong>' + esc((roll.netGrowth > 0 ? '+' : '') + roll.netGrowth) + '</strong><span>Net growth</span></button>'
-      : '';
-    var cards = pulse.schools.map(function (school) {
-      var on = ctx.schoolId === school.locationId ? ' on' : '';
-      var logo = school.brand === 'goninja' ? '../../images/goninja-logo.png' : '../../images/lvlup-logo.png';
-      function stat(value, label, jump) {
-        var attrs = jump
-          ? ' data-act="pulse-jump" data-id="' + esc(school.locationId) + '" data-to="' + jump + '"'
-          : ' data-act="pulse-school" data-id="' + esc(school.locationId) + '"';
-        return '<button type="button" class="pulse-stat"' + attrs + '><em>' + esc(value) + '</em><small>' + esc(label) + '</small></button>';
-      }
-      return '<article class="pulse-card' + on + (school.brand === 'goninja' ? ' goninja' : '') + '">' +
-        '<button type="button" class="pulse-open" data-act="pulse-school" data-id="' + esc(school.locationId) + '">' +
-        '<img class="pulse-logo" src="' + logo + '" alt="">' +
-        '<span><strong>' + esc(school.name) + '</strong><span class="meta">Tap to show this school</span></span></button>' +
-        '<div class="pulse-metrics">' +
-        stat(String(school.activeMembers), 'Active members') +
-        stat(String(school.trialsThisWeek), 'Trials this week', 'leads') +
-        stat(String(school.missedClassRisk), 'Missed-class risk', 'retention') +
-        stat(String(school.readyToTest), 'Ready to test', 'testing') +
-        stat(String(school.attendanceToday), 'Attendance today') +
-        stat(dollars(school.mtdCollectedCents), 'MTD revenue') +
-        (function () {
-          if (!gp) return '';
-          var row = gp.schools.filter(function (item) { return item.id === school.locationId; })[0];
-          if (!row) return '';
-          return stat(globalThis.LvlupGrowth.formatPct(row.attritionPct), 'Attrition', 'metrics') +
-            stat(globalThis.LvlupGrowth.formatMoney(row.blendedCacCents), 'Blended CAC', 'metrics');
-        })() +
-        '</div>' +
-        '<p class="pulse-drafts">Drafts ' + esc(dollars(school.mtdDraftsCents)) + ' · testing included</p>' +
-        '<p class="pulse-signup">Testing sign-up ' + esc(String(signupPct(school.locationId, ctx.asOf, ctx.store))) + '%</p>' +
-        '</article>';
-    }).join('');
-    return '<section class="pulse" aria-label="Owner pulse"><div class="pulse-head"><h2>Owner pulse</h2><p class="meta">All 6 academies. Sandbox totals. Nothing was sent or charged.</p></div>' + banner + '<div class="pulse-grid">' + cards + '</div></section>';
+    var schools = pulse.schools.filter(function (school) {
+      if (picked.allowed && picked.allowed.length && picked.allowed.indexOf(school.locationId) < 0) return false;
+      return picked.scope === 'all' || school.locationId === picked.scope;
+    });
+    function sum(pick) {
+      return schools.reduce(function (total, school) { return total + pick(school); }, 0);
+    }
+    var report = null;
+    var remote = ctx.ui.remoteTuition;
+    if (ctx.live && remote && remote.charges === false && remote.locationId === picked.scope) report = remote;
+    else if (picked.lib) {
+      report = picked.lib.demoReport({
+        locationId: picked.scope,
+        months: 12,
+        asOf: ctx.asOf,
+        allowedLocationIds: picked.allowed,
+      });
+    }
+    var growth = typeof globalThis !== 'undefined' ? globalThis.LvlupGrowth : null;
+    var gp = null;
+    if (growth) {
+      var cells = ctx.growthCells && ctx.growthCells.length ? ctx.growthCells : growth.demoCells();
+      try { gp = growth.pulseReport(picked.scope, '2026-11', cells); } catch (err) { gp = null; }
+    }
+    var collected = sum(function (school) { return school.mtdCollectedCents; });
+    var goal = schools.reduce(function (total, school) { return total + (MONTH_GOALS[school.locationId] || 0); }, 0);
+    var remaining = 0;
+    if (report) {
+      (report.schools || []).forEach(function (school) {
+        if (school.current) remaining += school.current.remainingCents;
+      });
+    }
+    var projected = picked.lib ? picked.lib.projectMonth(collected, remaining) : collected;
+    var title = picked.scope === 'all' ? 'All Schools' : ((schools[0] && (schools[0].short || schools[0].name)) || 'School');
+    var goninjaInView = schools.some(function (school) { return school.brand === 'goninja'; });
+    var lvlupInView = schools.some(function (school) { return school.brand !== 'goninja'; });
+    var logos = '';
+    if (lvlupInView || !goninjaInView) logos += '<img class="pulse-logo" src="../../images/lvlup-logo.png" alt="LVLUP Martial Arts">';
+    if (goninjaInView) logos += '<img class="pulse-logo" src="../../images/goninja-logo.png" alt="Go Ninja">';
+    function tile(value, label) {
+      return '<div class="kpi"><span>' + esc(label) + '</span><strong>' + esc(value) + '</strong></div>';
+    }
+    var metricTiles = '';
+    if (gp && gp.rollup) {
+      metricTiles = '<div class="kpi" data-metric="attrition"><span>Attrition</span><strong>' + esc(growth.formatPct(gp.rollup.attritionPct)) + '</strong></div>' +
+        '<div class="kpi" data-metric="cac"><span>Blended CAC</span><strong>' + esc(growth.formatMoney(gp.rollup.blendedCacCents)) + '</strong></div>';
+    }
+    var tiles = tile(String(sum(function (school) { return school.activeMembers; })), 'Active members') +
+      tile(String(sum(function (school) { return school.trialsThisWeek; })), 'Trials this week') +
+      tile(String(sum(function (school) { return school.attendanceToday; })), 'Attendance today') +
+      tile(moneyText(collected), 'Collected') +
+      tile(moneyText(projected), 'Projected') +
+      tile(goal ? moneyText(goal) : '—', 'Month goal') +
+      metricTiles;
+    var breakdown = '';
+    if (picked.scope === 'all' && schools.length > 1) {
+      var body = schools.map(function (school) {
+        var tuition = 0;
+        if (report) {
+          var found = (report.schools || []).filter(function (row) { return row.locationId === school.locationId; })[0];
+          if (found && found.current) tuition = found.current.scheduledCents;
+        }
+        return '<tr><td data-label="School"><button type="button" data-act="school-pick" data-id="' + esc(school.locationId) + '">' + esc(school.short || school.name) + '</button></td>' +
+          '<td data-label="Members">' + school.activeMembers + '</td>' +
+          '<td data-label="Collected">' + esc(moneyText(school.mtdCollectedCents)) + '</td>' +
+          '<td data-label="Tuition">' + esc(moneyText(tuition)) + '</td>' +
+          '<td data-label="Goal">' + esc(moneyText(MONTH_GOALS[school.locationId] || 0)) + '</td></tr>';
+      }).join('');
+      breakdown = '<h3>By school</h3><div class="school-break-wrap"><table class="school-break"><thead><tr><th>School</th><th>Members</th><th>Collected</th><th>Tuition</th><th>Goal</th></tr></thead><tbody>' + body + '</tbody></table></div>';
+    }
+    var empty = schools.length ? '' : '<p class="quiet">No school is assigned to this login.</p>';
+    return '<section class="pulse vital" aria-label="Vital Stats"><div class="pulse-head"><div class="vital-brand">' + logos + '</div><h2>Vital Stats</h2><p class="meta">' + esc(title) + '. Sandbox totals. Belt testing is included with tuition. Nothing was sent or charged.</p></div>' +
+      empty + '<div class="kpis vital-kpis">' + tiles + '</div><p class="meta">Projected is collected plus 96% of tuition still ahead this month.</p>' + tuitionCard(ctx, report, picked.scope) + breakdown + '</section>';
   }
 
   function switcher(ctx) {
@@ -386,12 +465,7 @@
       var on = ctx.ui.peopleView === view[0] ? ' on' : '';
       return '<button type="button" class="chip' + on + '" data-act="people-view" data-view="' + view[0] + '">' + esc(view[1]) + '</button>';
     }).join('');
-    var scope = ctx.ui.listScope || 'all';
-    var schools = '<button type="button" class="chip' + (scope === 'all' ? ' on' : '') + '" data-act="list-scope" data-id="all">All schools</button>' +
-      CATALOG.schools.map(function (school) {
-        return '<button type="button" class="chip' + (scope === school.id ? ' on' : '') + '" data-act="list-scope" data-id="' + esc(school.id) + '">' + esc(school.short) + '</button>';
-      }).join('');
-    return '<div class="chips" aria-label="People">' + chips + '</div><div class="chips" aria-label="School filter">' + schools + '</div>';
+    return '<div class="chips" aria-label="People">' + chips + '</div>';
   }
 
   function line(ctx, row, act, meta) {
@@ -821,14 +895,18 @@
     if (act === 'list-scope') {
       var scope = el.getAttribute('data-id') || 'all';
       ctx.ui.listScope = scope;
+      ctx.store.schoolScope = scope;
       if (scope !== 'all') ctx.store.staffSchool = scope;
+      try { localStorage.setItem('lvlupStaffSchoolScope', scope); } catch (err) { /* private mode */ }
       ctx.save();
       ctx.render();
       return true;
     }
     if (act === 'pulse-school') {
       ctx.store.staffSchool = id;
+      ctx.store.schoolScope = id;
       ctx.ui.listScope = id;
+      try { localStorage.setItem('lvlupStaffSchoolScope', id); } catch (err) { /* private mode */ }
       ctx.ui.holdScroll = true;
       ctx.save();
       ctx.toast('ok', (SCHOOLS[id] ? SCHOOLS[id].name : 'That school') + ' is on the desk.');
@@ -836,7 +914,9 @@
     }
     if (act === 'pulse-jump') {
       ctx.store.staffSchool = id;
+      ctx.store.schoolScope = id;
       ctx.ui.listScope = id;
+      try { localStorage.setItem('lvlupStaffSchoolScope', id); } catch (err) { /* private mode */ }
       ctx.ui.tab = 'people';
       ctx.ui.peopleView = el.getAttribute('data-to') || 'members';
       ctx.ui.quickId = '';

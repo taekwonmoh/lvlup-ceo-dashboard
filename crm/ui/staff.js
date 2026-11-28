@@ -62,7 +62,19 @@
     askAnswer: '',
     growthCells: null,
     growthNote: '',
+    allowedSchools: null,
+    remoteTuition: null,
   };
+
+  var scopeLib = window.LvlupSchoolHome;
+  var rememberedScope = '';
+  try { rememberedScope = localStorage.getItem(scopeLib ? scopeLib.STORAGE_KEY : 'lvlupStaffSchoolScope') || ''; } catch (err) { rememberedScope = ''; }
+  var initialOptions = scopeLib ? scopeLib.schoolsForStaff(null) : [{ id: 'all' }];
+  var initialScope = scopeLib ? scopeLib.resolveSchoolScope(rememberedScope, initialOptions) : (rememberedScope || 'all');
+  store.schoolScope = initialScope || 'all';
+  ui.listScope = store.schoolScope;
+  ui.growthScope = store.schoolScope;
+  if (store.schoolScope !== 'all') store.staffSchool = store.schoolScope;
 
   var startParams = new URLSearchParams(location.search);
   if (startParams.get('tab') === 'schedule' || location.hash === '#schedule') ui.tab = 'schedule';
@@ -81,6 +93,66 @@
   function toast(tone, text) { ui.toast = { tone: tone, text: text }; render(); }
   function schoolId() { return store.staffSchool || 'waunakee'; }
 
+  function schoolOptions() {
+    var lib = window.LvlupSchoolHome;
+    var allowed = ui.allowedSchools;
+    if (lib) return lib.schoolsForStaff(allowed);
+    var rows = [{ id: 'all', name: 'All Schools' }].concat(data.schools.map(function (row) {
+      return { id: row.id, name: row.name };
+    }));
+    if (allowed && allowed.length) {
+      rows = rows.filter(function (row) {
+        return row.id === 'all' ? allowed.length > 1 : allowed.indexOf(row.id) >= 0;
+      });
+    }
+    return rows;
+  }
+
+  function currentScope() {
+    var options = schoolOptions();
+    var lib = window.LvlupSchoolHome;
+    var stored = store.schoolScope || '';
+    try { stored = localStorage.getItem('lvlupStaffSchoolScope') || stored; } catch (err) { /* keep store */ }
+    var id = lib ? lib.resolveSchoolScope(stored, options) : (options.some(function (row) { return row.id === stored; }) ? stored : (options[0] && options[0].id));
+    store.schoolScope = id || '';
+    return store.schoolScope;
+  }
+
+  function inView(locationId) {
+    if (!locationId) return true;
+    var allowed = ui.allowedSchools;
+    if (allowed && allowed.length && allowed.indexOf(locationId) < 0) return false;
+    var scope = store.schoolScope || 'all';
+    return scope === 'all' || scope === locationId;
+  }
+
+  function schoolBar() {
+    var options = schoolOptions();
+    var current = currentScope();
+    if (!options.length) return '<div class="school-bar"><p>No school is assigned to this login.</p></div>';
+    return '<div class="school-bar"><label for="school-scope">School<select id="school-scope">' + options.map(function (row) {
+      return '<option value="' + esc(row.id) + '"' + (row.id === current ? ' selected' : '') + '>' + esc(row.name) + '</option>';
+    }).join('') + '</select></label></div>';
+  }
+
+  function applyScope(id, fromServer) {
+    var options = schoolOptions();
+    var lib = window.LvlupSchoolHome;
+    var next = lib ? lib.resolveSchoolScope(id, options) : id;
+    if (!next) return;
+    store.schoolScope = next;
+    try { localStorage.setItem('lvlupStaffSchoolScope', next); } catch (err) { /* private mode */ }
+    if (next !== 'all') store.staffSchool = next;
+    ui.listScope = next;
+    ui.growthScope = next;
+    save();
+    if (!fromServer && uiLib.dataMode() === 'live' && uiLib.token()) {
+      uiLib.api('/v1/me/prefs', { method: 'PATCH', body: { home_school: next } });
+    }
+    if (uiLib.dataMode() === 'live') pullTuition();
+    render();
+  }
+
   function tabButton(tab, kind) {
     var on = ui.tab === tab[0];
     var label = kind === 'short' ? tab[3] : tab[1];
@@ -93,6 +165,7 @@
     var go = String(schoolId()).indexOf('goninja') === 0 ? uiLib.logo('go') : '';
     document.getElementById('app').innerHTML =
       uiLib.header('staff') +
+      schoolBar() +
       '<div class="desk"><nav class="rail" aria-label="Front desk"><div class="rail-logo">' + uiLib.logo('mark') + go + '</div>' +
       TABS.map(function (tab) { return tabButton(tab, 'full'); }).join('') +
       '</nav><main class="desk-main">' +
@@ -143,7 +216,7 @@
   function classesHere(date) {
     var monday = rules.mondayOf(date || ui.day);
     return rules.classesForWeek(monday).concat(store.duplicated || []).filter(function (cls) {
-      return cls.locationId === schoolId() && (!date || cls.date === date);
+      return inView(cls.locationId) && (!date || cls.date === date);
     });
   }
 
@@ -151,7 +224,7 @@
     var monday = rules.mondayOf(store.today);
     var rows = rules.classesForWeek(monday).concat(rules.classesForWeek(rules.addDays(monday, 7)), store.duplicated || []);
     return rows.filter(function (cls) {
-      return cls.locationId === schoolId() && cls.date >= store.today;
+      return inView(cls.locationId) && cls.date >= store.today;
     }).sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); });
   }
 
@@ -310,8 +383,7 @@
     }).join('') : '<p class="quiet">No finished shifts in this pay period yet.</p>';
     return uiLib.liveNote(ui.liveNote) +
       (ui.signOpen || uiLib.token() ? uiLib.signCard('staff') : '') +
-      '<p class="lede">' + esc(uiLib.school(schoolId()).name) + '. Shift sheet and checklists. Nothing is sent to QuickBooks.</p>' +
-      schoolChips() +
+      '<p class="lede">' + esc((store.schoolScope || 'all') === 'all' ? 'Checklist follows ' + uiLib.school(schoolId()).name + '. Pick a school above to switch.' : uiLib.school(schoolId()).name) + '. Shift sheet and checklists. Nothing is sent to QuickBooks.</p>' +
       '<div class="card clock-card"><div class="meta">' + (clocked ? (punch.onBreak ? 'On break' : 'On the clock') : 'Not clocked in') + '</div>' +
       '<div class="timer" id="shift-elapsed">' + esc(elapsed) + '</div>' +
       '<label>Initials<input id="desk-initials" maxlength="4" autocomplete="off" value="' + esc(desk.initials || '') + '" placeholder="AM"></label>' +
@@ -331,7 +403,7 @@
     var view = ui.todayView === 'tasks' ? 'tasks' : ui.todayView === 'lobby' ? 'lobby' : 'desk';
     var pulse = view === 'desk' && window.CrmStudio ? window.CrmStudio.pulseHtml(studioCtx()) : '';
     var ask = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.askHtml(studioCtx()) + window.CrmGrowth.feedHtml(studioCtx()) : '';
-    var body = view === 'tasks' ? tasksView() : view === 'lobby' ? schoolChips() + window.CrmStudio.lobbyHtml(studioCtx()) : frontDesk();
+    var body = view === 'tasks' ? tasksView() : view === 'lobby' ? window.CrmStudio.lobbyHtml(studioCtx()) : frontDesk();
     return '<h1>Today</h1>' + ask + pulse + todaySwitch(view) + body;
   }
 
@@ -340,13 +412,14 @@
     var rows = todayRows.length ? todayRows : upcomingHere().slice(0, 1);
     var heading = todayRows.length ? 'Classes' : 'Next class';
     var locked = store.kiosk && store.kiosk.locationId === schoolId();
-    var place = uiLib.school(schoolId());
-    var where = place.id === 'eastmad' ? place.name + ' · ' + place.city : place.name;
+    var allSchools = (store.schoolScope || 'all') === 'all';
+    var place = allSchools ? { id: 'all', name: 'All Schools', city: '' } : uiLib.school(schoolId());
+    var where = allSchools ? 'All Schools' : (place.id === 'eastmad' ? place.name + ' · ' + place.city : place.name);
     var checked = store.checkins.filter(function (row) { return row.ok; }).length;
     var readyCount = store.orders.filter(function (order) {
-      return order.fulfillmentMethod === 'studio_pickup' && order.fulfillmentStatus === 'ready_for_pickup' && order.pickupLocationId === schoolId();
+      return order.fulfillmentMethod === 'studio_pickup' && order.fulfillmentStatus === 'ready_for_pickup' && inView(order.pickupLocationId);
     }).length;
-    var alerts = uiLib.people().filter(function (row) { return row.school === schoolId() && row.card === 'expired'; }).length;
+    var alerts = uiLib.people().filter(function (row) { return inView(row.school) && row.card === 'expired'; }).length;
     var sign = uiLib.dataMode() === 'live'
       ? uiLib.liveNote(ui.liveNote) + (ui.signOpen || uiLib.token() ? uiLib.signCard('staff') : '<button type="button" class="big" data-act="sign-open">Sign in to the sandbox</button>')
       : '';
@@ -355,10 +428,10 @@
       '<div class="kpi"><span>Checked In</span><strong>' + checked + '</strong></div>' +
       '<div class="kpi"><span>Pro Shop Pickups Ready</span><strong>' + readyCount + '</strong></div>' +
       '<div class="kpi"><span>Billing Alerts</span><strong>' + alerts + '</strong></div></div>' +
-      schoolChips() +
       '<h2>' + heading + '</h2>' + (rows.length ? rows.map(function (cls) {
         var isLocked = locked && store.kiosk.classId === cls.id;
-        return '<div class="card' + (isLocked ? ' kiosk-lock' : '') + '"><h3>' + esc(cls.title) + '</h3><div>' + esc(rules.prettyDate(cls.date) + ' · ' + rules.prettyTime(cls.time) + ' · ' + cls.program) + '</div>' +
+        var whereClass = (store.schoolScope || 'all') === 'all' ? uiLib.school(cls.locationId).name + ' · ' : '';
+        return '<div class="card' + (isLocked ? ' kiosk-lock' : '') + '"><h3>' + esc(cls.title) + '</h3><div>' + esc(whereClass + rules.prettyDate(cls.date) + ' · ' + rules.prettyTime(cls.time) + ' · ' + cls.program) + '</div>' +
           (isLocked
             ? '<div class="note">Kiosk locked on ' + esc(cls.title) + ' · ' + esc(rules.prettyTime(cls.time)) + '.</div><button type="button" class="big" data-act="kiosk-off">Unlock kiosk</button>'
             : '<button type="button" class="big primary" data-act="kiosk" data-id="' + esc(cls.id) + '">' + uiLib.icon('lock') + ' Lock kiosk on this class</button>') +
@@ -396,8 +469,7 @@
     var q = ui.query.trim().toLowerCase();
     var rows = roster().filter(function (row) {
       if (row.role === 'parent') return false;
-      if (row.school !== schoolId() && q) return (row.first + ' ' + row.last).toLowerCase().indexOf(q) >= 0;
-      if (row.school !== schoolId()) return false;
+      if (!inView(row.school)) return false;
       if (!q) return true;
       return (row.first + ' ' + row.last).toLowerCase().indexOf(q) >= 0;
     }).slice(0, 6);
@@ -413,8 +485,8 @@
     var rows = store.orders.filter(function (order) {
       if (order.fulfillmentMethod !== method) return false;
       if (order.fulfillmentStatus === 'picked_up' || order.fulfillmentStatus === 'delivered') return false;
-      if (method === 'studio_pickup') return order.pickupLocationId === schoolId();
-      return uiLib.person(order.personId).school === schoolId();
+      if (method === 'studio_pickup') return inView(order.pickupLocationId);
+      return inView(uiLib.person(order.personId).school);
     });
     if (!rows.length) return '<p class="quiet">Nothing waiting.</p>';
     return rows.map(function (order) {
@@ -532,7 +604,9 @@
 
   function listedEvents() {
     var filter = ui.eventFilter === 'portal' ? 'portal' : (ui.eventFilter === 'school' ? 'school' : 'all');
-    return rules.filterStudioEvents(catalogEvents(), filter, schoolId());
+    return rules.filterStudioEvents(catalogEvents(), filter, schoolId()).filter(function (row) {
+      return inView(row.locationId);
+    });
   }
 
   function openEventEditor(id, silent) {
@@ -637,7 +711,8 @@
     var shifts = (ui.liveShifts || []).slice(0, 6).map(function (row) {
       return '<div class="card"><strong>' + esc(row.role || 'Shift') + '</strong><div class="meta">' + esc((row.shift_date || row.date || '') + ' · ' + (row.start_local || '') + '–' + (row.end_local || '')) + '</div></div>';
     }).join('');
-    return '<h1>Schedule &amp; Events</h1>' + uiLib.liveNote(ui.liveNote) + '<p class="lede">' + esc(uiLib.school(schoolId()).name) + '</p>' + schoolChips() +
+    var scheduleWhere = (store.schoolScope || 'all') === 'all' ? 'All Schools' : uiLib.school(schoolId()).name;
+    return '<h1>Schedule &amp; Events</h1>' + uiLib.liveNote(ui.liveNote) + '<p class="lede">' + esc(scheduleWhere) + '</p>' +
       (shifts ? '<h2>Sandbox shifts</h2>' + shifts : '') +
       eventsSection() +
       '<div class="chips">' + viewChips + '</div>' + viewBody() +
@@ -649,7 +724,7 @@
       var cells = rules.monthCells(ui.day);
       var busy = {};
       rules.classesForWeek(rules.mondayOf(ui.day)).concat(store.duplicated || [], catalogEvents()).forEach(function (row) {
-        if (row.locationId === schoolId() || !row.locationId) busy[row.date] = true;
+        if (!row.locationId || inView(row.locationId)) busy[row.date] = true;
       });
       return '<div class="cal">' + ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(function (d) { return '<div class="dow">' + d + '</div>'; }).join('') +
         cells.map(function (cell) {
@@ -671,14 +746,15 @@
   }
 
   function sessionCard(cls) {
-    return '<div class="card"><h3>' + esc(cls.title) + '</h3><div>' + esc(rules.prettyTime(cls.time) + ' · ' + cls.program) + '</div><div class="meta">' + esc(cls.booked) + ' already in the sample · capacity ' + esc(cls.capacity) + '</div>' +
+    var where = (store.schoolScope || 'all') === 'all' ? uiLib.school(cls.locationId).name + ' · ' : '';
+    return '<div class="card"><h3>' + esc(cls.title) + '</h3><div>' + esc(where + rules.prettyTime(cls.time) + ' · ' + cls.program) + '</div><div class="meta">' + esc(cls.booked) + ' already in the sample · capacity ' + esc(cls.capacity) + '</div>' +
       '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button></div>';
   }
 
   function extraEvents() {
     var rows = catalogEvents().filter(function (row) {
       var end = row.endDate || row.date;
-      return row.locationId === schoolId() && row.date <= ui.day && end >= ui.day;
+      return inView(row.locationId) && row.date <= ui.day && end >= ui.day;
     });
     if (!rows.length) return '';
     return '<h2>Events this day</h2>' + rows.map(eventCard).join('');
@@ -929,7 +1005,8 @@
     var liveMoney = ui.liveBilling && ui.liveBilling.tiles
       ? '<div class="note">Sandbox billing summary. Charges are off. Collected ' + esc(uiLib.money(ui.liveBilling.tiles.collected.cents)) + '.</div>'
       : '';
-    return '<h1>Financials &amp; Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney +
+    var scopeNote = (store.schoolScope || 'all') === 'all' ? '' : '<div class="note">This sample ledger is the whole sandbox. Vital Stats on Today follows ' + esc(uiLib.school(store.schoolScope).name) + '.</div>';
+    return '<h1>Financials &amp; Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote +
       '<p class="lede">Sample month unless a finance sign-in loaded the sandbox summary. Nothing is charged.</p>' +
       (window.CrmGrowth ? window.CrmGrowth.feePanel(studioCtx()) : '') +
       (window.CrmHousehold ? window.CrmHousehold.panel(studioCtx()) : '') +
@@ -1149,14 +1226,16 @@
       render();
       return;
     }
+    if (act === 'school-pick') {
+      applyScope(el.getAttribute('data-id') || 'all', false);
+      return;
+    }
     if (act === 'metrics-open') {
       ui.tab = 'people';
       ui.peopleView = 'metrics';
       var chosen = el.getAttribute('data-school');
-      if (chosen === 'all') ui.listScope = 'all';
-      else if (chosen) { ui.listScope = chosen; store.staffSchool = chosen; save(); }
+      if (chosen) applyScope(chosen, false);
       history.replaceState(null, '', '#metrics');
-      render();
       return;
     }
     if (act === 'metrics-ask' || act === 'metrics-ask-go') {
@@ -1187,29 +1266,35 @@
       render();
       return;
     }
-    if (act === 'school') { store.staffSchool = el.getAttribute('data-id'); save(); render(); return; }
+    if (act === 'school') { applyScope(el.getAttribute('data-id') || 'all', false); return; }
     if (act === 'growth-open') {
       ui.tab = 'people';
       ui.peopleView = 'metrics';
       var opened = el.getAttribute('data-school');
-      if (opened && opened !== 'all') {
-        ui.listScope = opened;
-        store.staffSchool = opened;
-        save();
-      }
       history.replaceState(null, '', '#metrics');
-      render();
+      if (opened) applyScope(opened, false);
+      else render();
       return;
     }
     if (act === 'growth-view') { ui.growthView = el.getAttribute('data-view') || 'pulse'; render(); return; }
     if (act === 'growth-month') { ui.growthMonth = el.getAttribute('data-month') || ui.growthMonth; render(); return; }
     if (act === 'growth-scope') {
-      ui.growthScope = el.getAttribute('data-scope') || 'all';
-      if (ui.growthScope !== 'all' && ui.growthScope !== 'lvlup' && ui.growthScope !== 'goninja') ui.spendSchool = ui.growthScope;
-      render();
+      var nextScope = el.getAttribute('data-scope') || 'all';
+      if (nextScope === 'lvlup' || nextScope === 'goninja') {
+        ui.growthScope = nextScope;
+        render();
+        return;
+      }
+      if (nextScope !== 'all') ui.spendSchool = nextScope;
+      applyScope(nextScope, false);
       return;
     }
-    if (act === 'spend-school') { ui.spendSchool = el.getAttribute('data-id') || ui.spendSchool; ui.growthScope = ui.spendSchool; render(); return; }
+    if (act === 'spend-school') {
+      var spendId = el.getAttribute('data-id') || ui.spendSchool;
+      ui.spendSchool = spendId;
+      applyScope(spendId, false);
+      return;
+    }
     if (act === 'spend-save') { saveSpend(); return; }
     if (act === 'ask-chip') { askGrowth(el.getAttribute('data-q') || ''); return; }
     if (act === 'ask-go') {
@@ -1737,6 +1822,32 @@
         render();
       }
     });
+    pullAccount();
+    pullTuition();
+  }
+
+  function pullTuition() {
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.remoteTuition = null; return; }
+    var scope = store.schoolScope || 'all';
+    uiLib.api('/v1/reports/scheduled-tuition?location_id=' + encodeURIComponent(scope) + '&months=12&asOf=' + encodeURIComponent(store.today)).then(function (res) {
+      if (res.ok && res.body && res.body.charges === false && res.body.locationId === (store.schoolScope || 'all')) {
+        ui.remoteTuition = res.body;
+        render();
+      }
+    });
+  }
+
+  function pullAccount() {
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) return;
+    uiLib.api('/v1/me').then(function (res) {
+      if (!res.ok || !res.body) return;
+      ui.allowedSchools = res.body.role === 'admin' ? null : (res.body.locationIds || []);
+      uiLib.api('/v1/me/prefs').then(function (prefs) {
+        var saved = prefs.ok && prefs.body ? prefs.body.home_school : '';
+        if (saved && saved !== (store.schoolScope || 'all')) applyScope(saved, true);
+        else render();
+      });
+    });
   }
 
   document.getElementById('app').addEventListener('click', onClick);
@@ -1802,6 +1913,10 @@
       ui.eventName = (document.getElementById('event-name') || {}).value || '';
       if (event.target.id === 'event-location' || event.target.id === 'event-type') syncPortalDefault();
       render();
+      return;
+    }
+    if (event.target.id === 'school-scope') {
+      applyScope(event.target.value, false);
       return;
     }
     if (event.target.id === 'qbo-from' || event.target.id === 'qbo-through') {

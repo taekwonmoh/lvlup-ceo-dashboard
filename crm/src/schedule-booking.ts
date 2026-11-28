@@ -11,6 +11,7 @@ import { SCHEDULE_VIEWS, scheduleRange, type ScheduleView } from './class-calend
 import { asDay, chicagoToday } from './dates.ts';
 import { attendanceCountsFor, programsCredited, sessionSeatCapacity } from './eligibility.ts';
 import { isLocationId } from './automations.ts';
+import { parseHomeSchool, SCHOOL_LIST } from './school-scope.ts';
 import { fireDryRun } from './automation-run.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
@@ -451,6 +452,11 @@ export async function listSchedule(db: Sql, actor: Actor | null, search: URLSear
 
 const PREF_VIEWS = new Set(['month', 'week', 'day', 'list']);
 
+function homeSchoolValue(actor: Actor, raw: unknown) {
+  const parsed = parseHomeSchool(raw, actor.role === 'admin' ? null : actor.locationIds);
+  return parsed.ok ? parsed.value : null;
+}
+
 export async function readPrefs(db: Sql, actor: Actor | null) {
   const staff = requireStaff(actor);
   const row = await db.query(`select ui_prefs from staff_users where lower(email) = lower($1)`, [staff.email]);
@@ -460,6 +466,8 @@ export async function readPrefs(db: Sql, actor: Actor | null) {
     body: {
       default_schedule_location: prefs.default_schedule_location || null,
       default_view: prefs.default_view || null,
+      home_school: homeSchoolValue(staff, prefs.home_school),
+      schools: staff.role === 'admin' ? SCHOOL_LIST.map(school => school.id) : staff.locationIds,
     },
   };
 }
@@ -477,6 +485,14 @@ export async function patchPrefs(db: Sql, actor: Actor | null, body: Record<stri
     if (!PREF_VIEWS.has(view)) throw new CrmError(400, 'bad_view', 'default_view must be month, week, day, or list.');
     next.default_view = view;
   }
+  if ('home_school' in body && body.home_school != null && body.home_school !== '') {
+    const parsed = parseHomeSchool(body.home_school, staff.role === 'admin' ? null : staff.locationIds);
+    if (!parsed.ok && parsed.error === 'forbidden') {
+      throw new CrmError(403, 'forbidden', 'That school is outside this login.');
+    }
+    if (!parsed.ok || !parsed.value) throw new CrmError(400, 'bad_location', 'Choose All Schools or a school on your login.');
+    next.home_school = parsed.value;
+  }
   const row = await db.query(
     `update staff_users
      set ui_prefs = ui_prefs || $2::jsonb
@@ -491,6 +507,8 @@ export async function patchPrefs(db: Sql, actor: Actor | null, body: Record<stri
     body: {
       default_schedule_location: prefs.default_schedule_location || null,
       default_view: prefs.default_view || null,
+      home_school: homeSchoolValue(staff, prefs.home_school),
+      schools: staff.role === 'admin' ? SCHOOL_LIST.map(school => school.id) : staff.locationIds,
     },
   };
 }

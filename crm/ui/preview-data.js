@@ -68,17 +68,16 @@
       scheduledCents: 2460000,
       pastDueCents: 19900,
       categories: [
-        { name: 'Tuition', cents: 1420000 },
+        { name: 'Tuition', cents: 1462000 },
         { name: 'Events', cents: 210000 },
         { name: 'Parties', cents: 160000 },
         { name: 'Pro Shop', cents: 98000 },
-        { name: 'Testing (pre-2027)', cents: 42000 },
       ],
       soldBy: [
         { name: 'Alex Sample', memberships: 6, cents: 420000 },
         { name: 'Sam Preview', memberships: 3, cents: 180000 },
       ],
     },
-    tuitionNote: 'Starting in 2027, tuition includes every belt test.',
+    tuitionNote: 'Belt testing is included with tuition.',
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
