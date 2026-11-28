@@ -32,10 +32,11 @@ import { handleDesk } from '../../src/desk.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents } from '../../src/cross-brand-events.ts';
+import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import type { SqlPool } from '../../src/query.ts';
 import { clientMessage } from './redact.ts';
 
-export type DispatchResult = { status: number; body: unknown; text?: string; contentType?: string };
+export type DispatchResult = { status: number; body: unknown; text?: string; contentType?: string; bytes?: Uint8Array };
 
 export type CrmRuntimeEnv = {
   AUTHORIZENET_MODE?: string;
@@ -127,6 +128,8 @@ export async function dispatchCrm(input: {
   url: URL;
   authorization: string;
   readBody: () => Promise<string>;
+  readRawBody?: () => Promise<Uint8Array>;
+  contentType?: string;
   pool: pg.Pool;
   env: CrmRuntimeEnv;
   tokenSecret: string;
@@ -232,6 +235,20 @@ export async function dispatchCrm(input: {
       return handleSandboxSession(await readJson(), env, input.tokenSecret, input.allowLocalTokens);
     }
     const actor = actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens);
+    if (isMemberMediaPath(method, parts)) {
+      const raw = isRawPhotoUpload(method, parts);
+      return await handleMemberMedia({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: raw || method === 'GET' || method === 'HEAD' ? {} : await readJson(),
+        rawBody: raw ? await input.readRawBody?.() : undefined,
+        contentType: input.contentType,
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
     if (parts[0] === 'v1' && parts[1] === 'events') {
       return handleCrossBrandEvents({
         method,

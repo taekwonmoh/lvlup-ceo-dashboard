@@ -109,4 +109,37 @@
       { id: 'ref-noor-drew', school: 'goninjaV', referrer: 'Noor Sample', friend: 'Drew Sample', code: 'SAMPLE6N', status: 'expired', reward: 'none', createdOn: '2026-11-02' },
     ],
   };
+
+  function mark(letter, fill) {
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" rx="48" fill="' + fill + '"/><text x="48" y="62" text-anchor="middle" font-family="Outfit,sans-serif" font-size="42" font-weight="700" fill="#ffffff">' + letter + '</text></svg>';
+    return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
+  }
+  function scene(label, fill) {
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400"><rect width="640" height="400" fill="' + fill + '"/><rect x="36" y="36" width="180" height="12" rx="6" fill="#ffffff"/><text x="36" y="220" font-family="Outfit,sans-serif" font-size="42" font-weight="700" fill="#ffffff">' + label + '</text></svg>';
+    return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
+  }
+  var fills = { riley: '#2563eb', avery: '#1e40af', jordan: '#64748b', quinn: '#0f172a', casey: '#94a3b8' };
+  root.CRM_PREVIEW.family.concat(root.CRM_PREVIEW.rosterExtra).forEach(function (row) {
+    row.minor = row.role !== 'parent';
+    row.avatarUrl = mark(String(row.first || '?').slice(0, 1), fills[row.id] || '#2563eb');
+  });
+  root.CRM_PREVIEW.memberPhotos = [
+    { id: 'photo-riley-class', memberId: 'riley', first: 'Riley', last: 'Sample', school: 'waunakee', caption: 'Class practice', context: 'class', status: 'pending', minor: true, consent: false, featured: false, imageUrl: scene('Class practice', '#2563eb') },
+    { id: 'photo-avery-camp', memberId: 'avery', first: 'Avery', last: 'Sample', school: 'goninjaW', caption: 'Camp day', context: 'event', status: 'approved', minor: true, consent: true, featured: false, imageUrl: scene('Camp day', '#1e40af') },
+    { id: 'photo-quinn-test', memberId: 'quinn', first: 'Quinn', last: 'Sample', school: 'deforest', caption: 'Belt test', context: 'belt_test', status: 'pending', minor: true, consent: false, featured: false, imageUrl: scene('Belt test', '#0f172a') },
+  ];
+  root.CRM_PREVIEW.journey = {
+    riley: [
+      { id: 'ms-riley-start', type: 'start', date: '2024-09-03', title: 'Started at Waunakee', result: '', location: 'Waunakee' },
+      { id: 'ms-riley-rank', type: 'rank_promotion', date: '2025-06-16', title: 'Yellow belt', result: '', location: 'Waunakee' },
+      { id: 'ms-riley-test', type: 'belt_test', date: '2025-06-16', title: 'Belt test', result: 'Passed', location: 'Waunakee', photoId: 'photo-riley-class' },
+    ],
+    avery: [
+      { id: 'ms-avery-start', type: 'start', date: '2025-01-08', title: 'Started at Go Ninja Waunakee', result: '', location: 'Go Ninja Waunakee' },
+      { id: 'ms-avery-event', type: 'event', date: '2026-07-14', title: 'Summer camp', result: '', location: 'Go Ninja Waunakee', photoId: 'photo-avery-camp' },
+    ],
+    quinn: [
+      { id: 'ms-quinn-start', type: 'start', date: '2023-11-02', title: 'Started at DeForest', result: '', location: 'DeForest' },
+    ],
+  };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -20,6 +20,8 @@ Guardian tokens see only their `familyIds`. A member token sees only their own m
 | Card on file | `POST /v1/payment-profiles/accept` | Accept.js opaque token plus `locationId`. Response is brand and last4. The token is not stored. Sandbox only in this build. |
 | Payment history | `GET /v1/invoices?membershipId` | Guardians see their own invoices. Shadow drafts are staff-only. |
 | Refer a Friend | `POST /v1/me/referral`, then `GET /v1/me/referral` and `GET /v1/me/referral/rewards` | The family’s code, `/v1/public/trials?ref=CODE`, each friend’s status, and bonus months (`earned`, `pending`, `applied`). No other family’s ids. `sent` and `charged` are false. |
+| Profile photo and gallery | `POST /v1/me/photos/upload-url`, then `PUT` the signed path, `POST /v1/me/photos`, `PUT /v1/me/members/{memberId}/avatar` | See [MEMBER-PHOTOS.md](MEMBER-PHOTOS.md). Signed URLs expire in 15 minutes. Minors stay private. |
+| Scrapbook | `GET /v1/me/members/{memberId}/journey` | Rank, belt test, tournament, event, and certificate rows, plus custom entries. Attach photos with `POST /v1/me/journey/{id}/photos`. |
 
 `POST /v1/quotes` body:
 

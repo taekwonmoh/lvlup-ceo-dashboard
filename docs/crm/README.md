@@ -16,6 +16,7 @@ Mike Moh wants to replace GymDesk with a CRM and member platform that the staff 
 | [schema/001_init.sql](schema/001_init.sql) | Draft Postgres schema. Not applied anywhere. |
 | [api/openapi.yaml](api/openapi.yaml) | Draft HTTP contract for the dashboard, the website, and the apps. |
 | [MEMBERS-API.md](MEMBERS-API.md) | Endpoints the lvlupma.com members area will call, including promo codes on a booking. |
+| [MEMBER-PHOTOS.md](MEMBER-PHOTOS.md) | Household avatars, gallery photos, moderation, and the digital scrapbook. |
 | [STAFF-OPS.md](STAFF-OPS.md) | How task sheets and the staff scheduler work today, and how they move into this model without a cutover. |
 | [`crm/`](../../crm/) | The runnable backbone: migrations, API, fixtures, and tests. |
 | [platform-runbook.md](platform-runbook.md) | Local run, the provisioning steps Mike must approve, and the cutover checklist. |

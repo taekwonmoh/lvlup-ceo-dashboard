@@ -6,7 +6,7 @@
   var esc = uiLib.esc;
   var store = uiLib.load();
   var ui = {
-    tab: (location.hash === '#metrics' || location.hash === '#growth' || location.hash === '#referrals') ? 'people' : (location.hash === '#billing' || location.hash === '#household' || location.hash === '#money') ? 'money' : 'today',
+    tab: (location.hash === '#metrics' || location.hash === '#growth' || location.hash === '#referrals' || location.hash === '#photos') ? 'people' : (location.hash === '#billing' || location.hash === '#household' || location.hash === '#money') ? 'money' : 'today',
     toast: null,
     query: '',
     filter: 'all',
@@ -26,7 +26,9 @@
     eventFilter: 'all',
     portalTouched: false,
     todayView: location.hash === '#tasks' ? 'tasks' : location.hash === '#lobby' ? 'lobby' : 'desk',
-    peopleView: (location.hash === '#metrics' || location.hash === '#growth') ? 'metrics' : (location.hash === '#referrals' ? 'referrals' : 'members'),
+    peopleView: (location.hash === '#metrics' || location.hash === '#growth') ? 'metrics' : (location.hash === '#referrals' ? 'referrals' : (location.hash === '#photos' ? 'photos' : 'members')),
+    photoFilter: 'pending',
+    photoMods: {},
     listScope: 'all',
     quickId: '',
     holdScroll: false,
@@ -478,7 +480,8 @@
     return rows.map(function (row) {
       var dot = row.card === 'expired' ? '<span class="dot hot"></span> ' : '';
       var pill = row.card === 'expired' ? '<span class="badge bad">Card expired</span>' : '<span class="badge ok">Ready</span>';
-      return '<button type="button" class="rowbtn roster-row" data-act="checkin" data-id="' + esc(row.id) + '"><span class="avatar ' + (row.belt === 'Yellow' ? 'belt-yellow' : row.belt === 'White' || row.belt === 'New' ? 'belt-white' : row.belt === 'Green' ? 'belt-green' : 'belt-gold') + '"><span class="face">' + esc(row.first.slice(0, 1)) + '</span></span><span><strong>' + dot + 'Check in ' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + esc(row.belt + ' · ' + row.plan) + '</span></span>' + pill + '</button>';
+      var belt = row.belt === 'Yellow' ? 'belt-yellow' : row.belt === 'White' || row.belt === 'New' ? 'belt-white' : row.belt === 'Green' ? 'belt-green' : 'belt-gold';
+      return '<button type="button" class="rowbtn roster-row" data-act="checkin" data-id="' + esc(row.id) + '"><span class="avatar ' + belt + '">' + faceHtml(row) + '</span><span><strong>' + dot + 'Check in ' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + esc(row.belt + ' · ' + row.plan) + '</span></span>' + pill + '</button>';
     }).join('');
   }
 
@@ -503,11 +506,86 @@
     }).join('');
   }
 
+  function faceHtml(row) {
+    if (row && row.avatarUrl) return '<img class="face" alt="" src="' + esc(row.avatarUrl) + '">';
+    return '<span class="face">' + esc(String((row && row.first) || '?').slice(0, 1)) + '</span>';
+  }
+
+  function photoRows() {
+    return (data.memberPhotos || []).map(function (row) {
+      return Object.assign({}, row, ui.photoMods[row.id] || {});
+    }).filter(function (row) {
+      if (row.status === 'deleted') return false;
+      if (!inView(row.school)) return false;
+      if (ui.photoFilter === 'featured') return row.featured;
+      if (ui.photoFilter === 'all') return true;
+      return row.status === ui.photoFilter;
+    });
+  }
+
+  function photosView() {
+    var filters = [['pending', 'Pending'], ['approved', 'Approved'], ['hidden', 'Hidden'], ['featured', 'Featured']];
+    var chips = filters.map(function (row) {
+      var on = ui.photoFilter === row[0];
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="photo-filter" data-id="' + row[0] + '"' + (on ? ' aria-pressed="true"' : '') + '>' + esc(row[1]) + '</button>';
+    }).join('');
+    var rows = photoRows();
+    var cards = rows.map(function (row) {
+      var featureDisabled = !row.consent || row.status !== 'approved';
+      var featureLabel = row.featured ? 'Unfeature' : 'Feature';
+      var featureAct = row.featured ? 'unfeature' : 'feature';
+      return '<article class="card photo-card" data-photo="' + esc(row.id) + '"><img alt="' + esc(row.caption || 'Member photo') + '" src="' + esc(row.imageUrl) + '">' +
+        '<strong>' + esc(row.first + ' ' + row.last) + '</strong><div class="meta">' + esc(row.caption + ' · ' + row.context + ' · ' + uiLib.school(row.school).name) + '</div>' +
+        '<div class="meta">' + (row.minor ? 'Minor · household and staff' : 'Adult') + (row.consent ? ' · consent on' : ' · consent off') + '</div>' +
+        '<div class="photo-actions">' +
+        (row.status === 'pending' ? '<button type="button" class="big primary" data-act="photo-mod" data-id="' + esc(row.id) + '" data-photo-act="approve">Approve</button>' : '') +
+        '<button type="button" class="big" data-act="photo-mod" data-id="' + esc(row.id) + '" data-photo-act="hide">Hide</button>' +
+        '<button type="button" class="big" data-act="photo-mod" data-id="' + esc(row.id) + '" data-photo-act="delete">Delete</button>' +
+        '<button type="button" class="big" data-act="photo-mod" data-id="' + esc(row.id) + '" data-photo-act="' + featureAct + '"' + (featureDisabled ? ' disabled' : '') + '>' + featureLabel + '</button>' +
+        '</div></article>';
+    }).join('');
+    return '<section class="photo-moderation" aria-label="Photo moderation"><h1>Photos</h1>' +
+      '<p class="lede">Member uploads for this school. Minors stay visible to the household and staff. Featuring a photo for a recap needs household consent. These links are not public.</p>' +
+      '<div class="chips" aria-label="Photo queue">' + chips + '</div>' +
+      '<div class="photo-grid">' + (cards || '<p class="quiet">No photos for this school.</p>') + '</div></section>';
+  }
+
+  function journeyHtml(who) {
+    var rows = (data.journey && data.journey[who.id]) || [];
+    if (!rows.length) return '';
+    var items = rows.map(function (row) {
+      var photo = row.photoId ? (data.memberPhotos || []).filter(function (item) { return item.id === row.photoId; })[0] : null;
+      var shot = photo ? '<img alt="' + esc(photo.caption || '') + '" src="' + esc(photo.imageUrl) + '">' : '';
+      return '<article><i></i><div><strong>' + esc(row.title) + '</strong><div class="meta">' + esc(row.date + ' · ' + row.location + (row.result ? ' · ' + row.result : '')) + '</div>' + shot + '</div></article>';
+    }).join('');
+    return '<h2>Scrapbook</h2><div class="journey">' + items + '</div><p class="meta">Private to the household and staff. Sample timeline only.</p>';
+  }
+
+  function moderatePhoto(id, action) {
+    var row = (data.memberPhotos || []).filter(function (item) { return item.id === id; })[0];
+    if (!row) return;
+    var current = Object.assign({}, row, ui.photoMods[id] || {});
+    if ((action === 'feature' || action === 'unfeature') && (!current.consent || current.status !== 'approved') && action === 'feature') {
+      toast('bad', 'Featuring needs household photo consent and an approved photo.');
+      return;
+    }
+    var next = Object.assign({}, current);
+    if (action === 'approve') next.status = 'approved';
+    if (action === 'hide') { next.status = 'hidden'; next.featured = false; }
+    if (action === 'delete') next.status = 'deleted';
+    if (action === 'feature') next.featured = true;
+    if (action === 'unfeature') next.featured = false;
+    ui.photoMods[id] = next;
+    var note = action === 'approve' ? 'Approved. Still private.' : action === 'hide' ? 'Hidden from the household gallery.' : action === 'delete' ? 'Deleted.' : action === 'feature' ? 'Featured for a staff recap. The link stays private.' : 'Removed from the recap.';
+    toast('ok', note);
+  }
+
   function people() {
     var view = ui.peopleView || 'members';
     var studio = window.CrmStudio;
     var head = studio ? studio.switcher(studioCtx()) : '';
     if (view === 'metrics') return head + growth();
+    if (view === 'photos') return head + photosView();
     if (view === 'referrals' && window.CrmReferrals) return head + window.CrmReferrals.page(studioCtx());
     if (view === 'growth' && window.CrmGrowth) return head + window.CrmGrowth.page(studioCtx());
     if (studio && view === 'report') return head + studio.reportHtml(studioCtx());
@@ -526,7 +604,7 @@
       '</div><div class="stack">' + (rows.length ? rows.map(function (row) {
         var meta = esc(row.belt + ' · ' + row.tag + ' · ' + uiLib.school(row.school).name);
         if (studio) return studio.line(studioCtx(), row, 'open', meta);
-        return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(row.id) + '"><span class="avatar belt-gold"><span class="face">' + esc(row.first.slice(0, 1)) + '</span></span><span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + meta + '</span></span></button>';
+        return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(row.id) + '"><span class="avatar belt-gold">' + faceHtml(row) + '</span><span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + meta + '</span></span></button>';
       }).join('') : '<p class="quiet">No one in this view.</p>') + '</div>';
   }
 
@@ -568,7 +646,8 @@
     return '<div class="drawer" role="dialog" aria-modal="true" aria-label="' + esc(who.first + ' ' + who.last) + '"><div class="panel">' +
       '<div class="sheet-pin"><div class="pin-note">Pinned note · ' + esc(who.note) + '</div>' +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
-      '<h1>' + esc(who.first + ' ' + who.last) + '</h1><p class="lede">' + esc(who.program + ' · ' + uiLib.school(who.school).name) + '</p>' +
+      '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1><p class="lede">' + esc(who.program + ' · ' + uiLib.school(who.school).name) + '</p></div></div>' +
+      journeyHtml(who) +
       '<h2>Emergency and pickup</h2>' + (contacts.length ? contacts.map(function (row) {
         return '<div class="card"><strong>' + esc(row.name) + '</strong><div class="meta">' + esc(row.kind + ' · ' + row.relationship) + '</div></div>';
       }).join('') : '<p class="quiet">None saved.</p>') +
@@ -1259,6 +1338,8 @@
     if (window.CrmHousehold && window.CrmHousehold.handle(act, el, studioCtx())) return;
     if (window.CrmGrowth && window.CrmGrowth.handle(act, el, studioCtx())) return;
     if (window.CrmStudio && window.CrmStudio.handle(act, el, studioCtx())) return;
+    if (act === 'photo-filter') { ui.photoFilter = el.getAttribute('data-id') || 'pending'; render(); return; }
+    if (act === 'photo-mod') { moderatePhoto(el.getAttribute('data-id'), el.getAttribute('data-photo-act')); return; }
     if (window.CrmReferrals && window.CrmReferrals.handle(act, el, studioCtx())) return;
     if (act === 'tab') {
       ui.tab = el.getAttribute('data-tab');

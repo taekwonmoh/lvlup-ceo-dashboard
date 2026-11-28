@@ -24,7 +24,7 @@ Every new table has row level security and policies for `crm_app`. The Worker st
 - `member_contacts` holds emergency, pickup, and other contacts. The school label defaults to `Emergency contacts` (`locations.contacts_label`).
 - `POST /v1/leads` creates a lead with separate names and an optional note.
 - Notes are soft-deleted. At most three notes can be pinned on one member, lead, or family. The fourth pin returns 409 `pinned_note_cap`.
-- Member photos store a private path (`members/{id}/photo`). The API returns signed `/v1/...` links, not a public object URL.
+- Member photos store a private path (`members/{id}/photo`). The API returns signed `/v1/...` links, not a public object URL. Household avatars, gallery uploads, consent, moderation, and the scrapbook are in [MEMBER-PHOTOS.md](MEMBER-PHOTOS.md). The staff `POST` and `GET /v1/members/{id}/photo` route is unchanged.
 - `custom_statuses` is a label. `members.status` and `leads.status` stay the billing enums. `POST /v1/members/bulk-status` can preview (`dryRun: true`) and writes one `audit_log` row per real change.
 - Tags can belong to one school or to every school (`location_id` null, admin only). `POST /v1/tags/bulk-apply` adds or removes them. `GET /v1/members?tag=` and `GET /v1/leads?tag=` filter by name or id.
 - Task definitions and completions store `tag_ids_add` and `tag_ids_remove`. Applying them writes `entity_tags` with source `task`.

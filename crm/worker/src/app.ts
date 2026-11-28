@@ -34,7 +34,7 @@ function corsHeaders(request: Request): Record<string, string> {
   if (!previewOrigin(origin)) return {};
   return {
     'access-control-allow-origin': origin,
-    'access-control-allow-methods': 'GET, POST, PATCH, PUT, OPTIONS',
+    'access-control-allow-methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
     'access-control-allow-headers': 'authorization, content-type',
     'access-control-max-age': '600',
     vary: 'Origin',
@@ -133,8 +133,22 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       return withCors(json(200, healthBody(env, db), secrets), request);
     }
 
+    const photoUpload = request.method === 'PUT' && /^\/v1\/me\/photos\/uploads\/[0-9a-f-]{36}$/i.test(url.pathname);
+    let rawBytes: Uint8Array | null = null;
     let cached: string | null = null;
+    const readRawBody = async () => {
+      if (rawBytes) return rawBytes;
+      const buf = new Uint8Array(await request.arrayBuffer());
+      if (buf.byteLength > 10 * 1024 * 1024) {
+        const err = new Error('Request body is too large.') as Error & { code?: string };
+        err.code = 'body_too_large';
+        throw err;
+      }
+      rawBytes = buf;
+      return buf;
+    };
     const readBody = async () => {
+      if (photoUpload) return '';
       if (cached == null) {
         cached = await request.text();
         if (cached.length > MAX_BODY) {
@@ -151,6 +165,8 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       url,
       authorization: request.headers.get('authorization') || '',
       readBody,
+      readRawBody: photoUpload ? readRawBody : undefined,
+      contentType: request.headers.get('content-type') || '',
       pool,
       env: handlerEnv(env),
       tokenSecret: env.CRM_TOKEN_SECRET || '',
@@ -159,6 +175,16 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       redact: true,
       secrets,
     });
+    if (result.bytes) {
+      return withCors(new Response(Buffer.from(result.bytes), {
+        status: result.status,
+        headers: {
+          'content-type': result.contentType || 'application/octet-stream',
+          'cache-control': 'private, no-store',
+          'x-content-type-options': 'nosniff',
+        },
+      }), request);
+    }
     if (result.text != null) {
       return withCors(new Response(result.text, {
         status: result.status,
