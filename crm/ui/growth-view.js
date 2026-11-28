@@ -195,6 +195,7 @@
       '<section><h2>How long they had trained</h2>' + bars(report.tenure) + '</section></div>' +
       '<h2>By channel</h2>' + channelTable(report) +
       spendPanel(ctx, lib, school) +
+      (root.CrmReferrals ? root.CrmReferrals.metricsHtml(ctx) : '') +
       '<button type="button" class="big primary" data-act="metrics-csv">Download metrics CSV</button>' +
       askBlock(ctx);
   }

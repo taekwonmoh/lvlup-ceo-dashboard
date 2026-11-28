@@ -17,11 +17,14 @@ These are the guest calls. They do not require a Firebase token. They do not acc
   "childAge": "6",
   "source": "website",
   "utm": { "source": "fixture" },
+  "referralCode": "SAMPLE8K",
   "waiver": { "version": "fixture-2026-09", "signerName": "Jordan Sample", "signedOn": "2026-11-01" }
 }
 ```
 
-Response: `{ "leadId", "bookingId", "accountRequired": false }`. Pipeline becomes `trial_booked`.
+A share link is `/v1/public/trials?ref=CODE`. The same code may be sent as `ref`, `referralCode`, or `referral_code`. Response: `{ "leadId", "bookingId", "accountRequired": false }`. Pipeline becomes `trial_booked`. An unknown code is 422. The referrer’s own email is 422 `self_referral`. A second booking for the same email is 409 `duplicate_referral`.
+
+`POST /v1/public/enroll` is the web enrollment form. It takes `locationId`, `guardianName`, `email`, `childName`, `childAge`, and the same `ref` code. It does not collect a phone number. The lead is stored as `lead` until staff convert it. Confirmation, and the referrer’s bonus month, wait until the new member is active and the first tuition draft succeeds.
 
 Staff later call `POST /v1/leads/{leadId}/convert`. That creates the family, the student, copies the waiver onto the member, and keeps the trial attribution. The parent can then sign in with the same email.
 

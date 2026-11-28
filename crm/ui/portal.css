@@ -1238,6 +1238,9 @@ body[data-app="staff"] .action-row .big { width: auto; flex: 1 1 148px; margin-t
 .fee-matrix { display: grid; gap: 8px; margin: 12px 0; }
 .fee-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 12px; }
 .fee-row .meta { display: block; }
+.ref-board { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 12px; }
+.ref-col { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 10px; }
+.ref-col h2 { margin-top: 0; }
 .kanban { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
 .kanban-col { min-width: 0; background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 10px; }
 .kanban-card { background: var(--paper); border-radius: 12px; padding: 10px; margin: 8px 0; }

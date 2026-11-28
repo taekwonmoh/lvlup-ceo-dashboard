@@ -20,6 +20,21 @@ import {
   type CreditLot,
   type RolloverCadence,
 } from './rollover.ts';
+import {
+  applyBonusMonth,
+  assertReferralAllowed,
+  confirmReferralsForDraft,
+  firstTuitionDraft,
+  generateReferralCode,
+  lockPendingBonus,
+  matureReferrals,
+  markBonusApplied,
+  referralCodeFrom,
+  referralNotice,
+  reverseReferralRewards,
+  shareLink,
+  staffReferralAction,
+} from './referral-bonus.ts';
 
 export type Db = {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount: number | null }>;
@@ -30,7 +45,6 @@ type PoolLike = Db & { connect: () => Promise<Db> };
 
 const CREDIT_REASONS = new Set(['manual_staff', 'referral_reward', 'promo', 'refund_credit', 'adjustment']);
 const TRIGGERS = new Set(['first_paid_membership', 'trial_converted']);
-const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 function isUuid(value: string) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -205,17 +219,16 @@ async function loadLots(client: Db, familyId: string): Promise<CreditLot[]> {
 }
 
 function codeToken() {
-  const bytes = randomBytes(8);
-  let out = '';
-  for (let i = 0; i < 8; i += 1) out += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
-  return out;
+  return generateReferralCode(randomBytes(8));
 }
 
 export async function attributeReferral(client: Db, input: {
   code: string;
   leadId: string;
   locationId: string;
-  stage: 'lead' | 'trial_booked';
+  stage: 'lead' | 'trial' | 'trial_booked' | 'invited';
+  email?: string | null;
+  actorEmail?: string | null;
 }) {
   const code = String(input.code || '').trim().toUpperCase();
   if (!/^[A-Z0-9]{6,16}$/.test(code)) throw new CrmError(422, 'unknown_referral_code', 'That referral code was not found.');
@@ -227,14 +240,28 @@ export async function attributeReferral(client: Db, input: {
   const row = found.rows[0];
   const existing = await client.query(`select id, status from referrals where referred_lead_id = $1`, [input.leadId]);
   if (existing.rowCount) return { id: existing.rows[0].id as string, status: existing.rows[0].status as string };
-  const saved = await client.query(
-    `insert into referrals
-       (referral_code_id, referrer_family_id, referrer_member_id, referred_lead_id, location_id, status)
-     values ($1, $2, $3, $4, $5, $6)
-     returning id, status`,
-    [row.id, row.family_id, row.member_id, input.leadId, input.locationId, input.stage],
-  );
-  return { id: saved.rows[0].id as string, status: saved.rows[0].status as string };
+  const email = String(input.email || '').trim().toLowerCase();
+  await assertReferralAllowed(client, {
+    referrerFamilyId: row.family_id,
+    referredEmail: email,
+    leadId: input.leadId,
+  });
+  await client.query(`select set_config('crm.actor_email', $1, true)`, [input.actorEmail || '']);
+  try {
+    const saved = await client.query(
+      `insert into referrals
+         (referral_code_id, referrer_family_id, referrer_member_id, referred_lead_id, location_id, status, source_code, referred_email)
+       values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''))
+       returning id, status`,
+      [row.id, row.family_id, row.member_id, input.leadId, input.locationId, input.stage, code, email],
+    );
+    return { id: saved.rows[0].id as string, status: saved.rows[0].status as string, code };
+  } catch (err) {
+    if (err && typeof err === 'object' && (err as { code?: string }).code === '23505') {
+      throw new CrmError(409, 'duplicate_referral', 'That family already has a referral.');
+    }
+    throw err;
+  }
 }
 
 async function loadRule(client: Db, locationId: string) {
@@ -447,15 +474,46 @@ export async function advanceReferral(client: Db, input: {
   guardianName: string;
   actorEmail: string | null;
 }) {
-  const found = await client.query(`select id, status from referrals where referred_lead_id = $1 for update`, [input.leadId]);
+  const found = await client.query(`select id, status, referrer_family_id from referrals where referred_lead_id = $1 for update`, [input.leadId]);
   if (!found.rowCount) return null;
   if (found.rows[0].status === 'voided') return { id: found.rows[0].id, status: 'voided', thanks: null };
-  if (found.rows[0].status !== 'rewarded') {
+  if (found.rows[0].referrer_family_id === input.familyId) {
+    await client.query(`select set_config('crm.actor_email', $1, true)`, [input.actorEmail || '']);
     await client.query(
       `update referrals
-       set referred_family_id = $2, referred_member_id = $3, status = 'converted', updated_at = now()
+       set status = 'rejected', status_reason = 'self_referral', updated_at = now()
        where id = $1 and status not in ('rewarded', 'voided')`,
-      [found.rows[0].id, input.familyId, input.memberId],
+      [found.rows[0].id],
+    );
+    return { id: found.rows[0].id, status: 'rejected', thanks: null, notice: referralNotice(null, 'friend_signed_up') };
+  }
+  const leadEmail = await client.query(`select email from leads where id = $1`, [input.leadId]);
+  try {
+    await assertReferralAllowed(client, {
+      referrerFamilyId: found.rows[0].referrer_family_id,
+      referredFamilyId: input.familyId,
+      referredEmail: leadEmail.rows[0]?.email || null,
+      leadId: input.leadId,
+    });
+  } catch (err) {
+    if (err instanceof CrmError && (err.code === 'self_referral' || err.code === 'duplicate_referral')) {
+      await client.query(
+        `update referrals set status = 'rejected', status_reason = $2, updated_at = now()
+         where id = $1 and status not in ('rewarded', 'voided')`,
+        [found.rows[0].id, err.code],
+      );
+      return { id: found.rows[0].id, status: 'rejected', thanks: null };
+    }
+    throw err;
+  }
+  if (found.rows[0].status !== 'rewarded') {
+    await client.query(`select set_config('crm.actor_email', $1, true)`, [input.actorEmail || '']);
+    await client.query(
+      `update referrals
+       set referred_family_id = $2, referred_member_id = $3, status = 'converted',
+           referred_email = coalesce(referred_email, nullif($4, '')), updated_at = now()
+       where id = $1 and status not in ('rewarded', 'voided')`,
+      [found.rows[0].id, input.familyId, input.memberId, String(leadEmail.rows[0]?.email || '').toLowerCase()],
     );
   }
   return rewardReferral(client, {
@@ -517,6 +575,7 @@ type DraftResult = {
     }>;
   };
   referralRewards: unknown[];
+  bonusMonths: unknown[];
 };
 
 async function readInvoice(client: Db, invoiceId: string): Promise<DraftResult['invoice']> {
@@ -589,6 +648,7 @@ export async function buildMembershipDraft(client: Db, input: {
       reason: 'already_drafted',
       invoice: await readInvoice(client, existing.rows[0].id),
       referralRewards: [],
+      bonusMonths: [],
     };
   }
 
@@ -640,17 +700,32 @@ export async function buildMembershipDraft(client: Db, input: {
   }
 
   if (!due) {
-    return { action: 'skip', charged: false, submitted: false, reason, invoice: null, referralRewards: [] };
+    return { action: 'skip', charged: false, submitted: false, reason, invoice: null, referralRewards: [], bonusMonths: [] };
   }
 
   const lots = await loadLots(client, ms.family_id);
   const applied = applyTuitionCredits(gross, input.on, lots);
+  const pendingBonus = await lockPendingBonus(client, ms.family_id);
+  const bonus = applyBonusMonth({
+    chargeCents: applied.chargeAmountCents,
+    pending: !!pendingBonus,
+    kind: 'tuition',
+  });
   const lines = tuitionInvoiceLines(description, applied);
+  if (bonus.description) {
+    lines.push({
+      kind: 'referral_bonus' as 'refund_credit',
+      description: bonus.description,
+      amountCents: -bonus.waivedCents,
+      creditAppliedCents: bonus.waivedCents,
+      chargeAmountCents: 0,
+    });
+  }
   const invoice = await client.query(
     `insert into invoices (membership_id, location_id, family_id, period_start, period_end, status, shadow, total_cents)
      values ($1, $2, $3, $4, $5, 'draft', false, $6)
      returning id`,
-    [ms.id, ms.location_id, ms.family_id, input.on, periodEnd, applied.chargeAmountCents],
+    [ms.id, ms.location_id, ms.family_id, input.on, periodEnd, bonus.chargeCents],
   );
   const invoiceId = invoice.rows[0].id as string;
   for (const line of lines) {
@@ -711,9 +786,48 @@ export async function buildMembershipDraft(client: Db, input: {
      values ($1, 'draft_invoice', 'invoice', $2, $3)`,
     [input.actorEmail, invoiceId, ms.location_id],
   );
+  const bonusMonths = [];
+  if (pendingBonus && bonus.waivedCents > 0) {
+    await markBonusApplied(client, {
+      rewardId: pendingBonus.id,
+      invoiceId,
+      membershipId: ms.id,
+      on: input.on,
+      periodEnd,
+      amountCents: bonus.waivedCents,
+      actorEmail: input.actorEmail,
+    });
+    bonusMonths.push({
+      rewardId: pendingBonus.id,
+      status: 'applied',
+      description: 'Referral bonus month',
+      waivedCents: bonus.waivedCents,
+      periodStart: input.on,
+      periodEnd,
+      charged: false,
+      submitted: false,
+    });
+  }
   const referralRewards = applied.grossCents > 0
     ? await rewardFirstPaid(client, { familyId: ms.family_id, actorEmail: input.actorEmail })
     : [];
+  const flags = {
+    AUTOMATION_DELIVERY_ENABLED: process.env.AUTOMATION_DELIVERY_ENABLED,
+    PUSH_DELIVERY_ENABLED: process.env.PUSH_DELIVERY_ENABLED,
+  };
+  if (applied.grossCents > 0) {
+    const confirmed = await confirmReferralsForDraft(client, {
+      familyId: ms.family_id,
+      membershipStatus: ms.status,
+      grossCents: applied.grossCents,
+      kind: 'tuition',
+      on: input.on,
+      firstTuitionDraft: await firstTuitionDraft(client, ms.family_id, invoiceId),
+      actorEmail: input.actorEmail,
+      env: flags,
+    });
+    bonusMonths.push(...confirmed);
+  }
   return {
     action: 'charge',
     charged: false,
@@ -721,6 +835,7 @@ export async function buildMembershipDraft(client: Db, input: {
     reason,
     invoice: await readInvoice(client, invoiceId),
     referralRewards,
+    bonusMonths,
   };
 }
 
@@ -1064,7 +1179,7 @@ export async function handleRolloverRoutes(input: {
             familyId: row.family_id,
             memberId: row.member_id,
             locationId: row.location_id,
-            sharePath: '/v1/public/trials',
+            ...shareLink(row.code),
           })),
         },
       };
@@ -1105,7 +1220,7 @@ export async function handleRolloverRoutes(input: {
         const row = existing.rows[0];
         return {
           status: 200,
-          body: { id: row.id, code: row.code, familyId: row.family_id, memberId: row.member_id, locationId: row.location_id, sharePath: '/v1/public/trials' },
+          body: { id: row.id, code: row.code, familyId: row.family_id, memberId: row.member_id, locationId: row.location_id, ...shareLink(row.code) },
         };
       }
       let saved: any = null;
@@ -1131,7 +1246,7 @@ export async function handleRolloverRoutes(input: {
           familyId: saved.family_id,
           memberId: saved.member_id,
           locationId: saved.location_id,
-          sharePath: '/v1/public/trials',
+          ...shareLink(saved.code),
         },
       };
     }
@@ -1170,15 +1285,334 @@ export async function handleRolloverRoutes(input: {
     return { status: 200, body: { referrals: visible.map(row => referralView(row, audience)), sent: false } };
   }
 
-  if (parts[1] === 'referrals' && isUuid(parts[2] || '') && method === 'POST' && body.status === 'voided') {
+  if (parts[1] === 'me' && parts[2] === 'referral') {
+    if (role !== 'family') throw new CrmError(403, 'forbidden', 'A family login is required.');
+    const familyId = actor.familyIds[0] || '';
+    if (!isUuid(familyId)) throw new CrmError(404, 'not_found', 'Not found.');
+    if (method === 'POST' && !parts[3]) {
+      const locations = await familyLocations(pool, familyId);
+      const locationId = locations[0] || '';
+      if (!locationId) throw new CrmError(404, 'not_found', 'Not found.');
+      const memberId = actor.memberId && isUuid(actor.memberId) ? actor.memberId : null;
+      const existing = await pool.query(
+        `select id, code, family_id, member_id, location_id
+         from referral_codes
+         where family_id = $1 and active and member_id is not distinct from $2::uuid`,
+        [familyId, memberId],
+      );
+      if (existing.rowCount) {
+        const row = existing.rows[0];
+        return { status: 200, body: { ...shareLink(row.code), code: row.code, familyId: row.family_id, memberId: row.member_id, locationId: row.location_id, sent: false } };
+      }
+      let saved: any = null;
+      for (let attempt = 0; attempt < 5 && !saved; attempt += 1) {
+        try {
+          const inserted = await pool.query(
+            `insert into referral_codes (code, family_id, member_id, location_id)
+             values ($1, $2, $3, $4)
+             returning id, code, family_id, member_id, location_id`,
+            [codeToken(), familyId, memberId, locationId],
+          );
+          saved = inserted.rows[0];
+        } catch (err) {
+          if (!(err && typeof err === 'object' && (err as { code?: string }).code === '23505')) throw err;
+        }
+      }
+      if (!saved) throw new CrmError(409, 'code_conflict', 'Could not mint a referral code.');
+      return { status: 201, body: { ...shareLink(saved.code), code: saved.code, familyId: saved.family_id, memberId: saved.member_id, locationId: saved.location_id, sent: false } };
+    }
+    if (method === 'GET' && !parts[3]) {
+      return { status: 200, body: await memberReferralCard(pool, familyId) };
+    }
+    if (method === 'GET' && parts[3] === 'rewards') {
+      const rewards = await pool.query(
+        `select id, status, month_index, amount_cents,
+                to_char(billing_period_start, 'YYYY-MM-DD') as billing_period_start,
+                to_char(billing_period_end, 'YYYY-MM-DD') as billing_period_end
+         from referral_rewards
+         where referrer_family_id = $1
+         order by created_at, month_index`,
+        [familyId],
+      );
+      return {
+        status: 200,
+        body: {
+          rewards: rewards.rows.map(row => ({
+            id: row.id,
+            status: row.status,
+            monthIndex: row.month_index,
+            amountCents: row.amount_cents,
+            billingPeriodStart: row.billing_period_start,
+            billingPeriodEnd: row.billing_period_end,
+            label: row.status === 'reversed' ? 'Reversed' : 'Referral bonus month',
+          })),
+          sent: false,
+          charged: false,
+        },
+      };
+    }
+  }
+
+  if (parts[1] === 'referrals' && parts[2] === 'summary' && method === 'GET') {
+    if (role === 'family') throw new CrmError(404, 'not_found', 'Not found.');
+    const locationId = search.get('locationId') || '';
+    if (!locationId && role !== 'owner') throw new CrmError(400, 'bad_location', 'locationId is required.');
+    if (locationId) assertStaffSchool(actor, role, locationId);
+    const month = search.get('month') || today.slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(month)) throw new CrmError(400, 'bad_date', 'month must be YYYY-MM.');
+    const rows = await pool.query(
+      `select status, count(*)::int as n
+       from referrals
+       where ($1 = '' or location_id = $1)
+         and to_char(created_at at time zone 'America/Chicago', 'YYYY-MM') = $2
+       group by status`,
+      [locationId, month],
+    );
+    const counts: Record<string, number> = {};
+    let total = 0;
+    for (const row of rows.rows) {
+      counts[row.status] = row.n;
+      total += row.n;
+    }
+    const confirmed = (counts.confirmed || 0) + (counts.rewarded || 0);
+    const top = await pool.query(
+      `select f.display_name, count(*)::int as n
+       from referrals r
+       join families f on f.id = r.referrer_family_id
+       where ($1 = '' or r.location_id = $1)
+         and r.status in ('confirmed', 'rewarded', 'signed_up', 'converted')
+       group by f.display_name
+       order by n desc, f.display_name
+       limit 5`,
+      [locationId],
+    );
+    return {
+      status: 200,
+      body: {
+        locationId: locationId || 'all',
+        month,
+        referralsThisMonth: total,
+        confirmedThisMonth: confirmed,
+        conversionPct: total ? Math.round((confirmed / total) * 1000) / 10 : 0,
+        byStatus: counts,
+        topReferrers: top.rows.map(row => ({ name: row.display_name, confirmed: row.n })),
+        charged: false,
+        sent: false,
+      },
+    };
+  }
+
+  if (parts[1] === 'referrals' && parts[2] === 'referrers' && method === 'GET') {
+    if (role === 'family' || role === 'coach') throw new CrmError(403, 'forbidden', 'Staff only.');
+    const locationId = search.get('locationId') || '';
+    assertStaffSchool(actor, role, locationId);
+    const q = (search.get('q') || '').trim();
+    if (q.length < 2) throw new CrmError(400, 'bad_query', 'Type at least two letters of the referrer name.');
+    const rows = await pool.query(
+      `select m.id as member_id, m.family_id, m.first_name, m.last_name, m.location_id, c.code
+       from members m
+       left join lateral (
+         select code from referral_codes
+         where family_id = m.family_id and active
+         order by member_id nulls last
+         limit 1
+       ) c on true
+       where m.location_id = $1
+         and (m.first_name || ' ' || m.last_name) ilike $2
+       order by m.last_name, m.first_name
+       limit 8`,
+      [locationId, '%' + q.replace(/[%_]/g, '') + '%'],
+    );
+    return {
+      status: 200,
+      body: {
+        referrers: rows.rows.map(row => ({
+          memberId: row.member_id,
+          familyId: row.family_id,
+          name: (row.first_name + ' ' + row.last_name).trim(),
+          locationId: row.location_id,
+          code: row.code,
+        })),
+      },
+    };
+  }
+
+  if (parts[1] === 'referrals' && parts[2] === 'leads' && method === 'POST') {
+    if (role === 'family' || role === 'coach') throw new CrmError(403, 'forbidden', 'Staff only.');
+    const locationId = String(body.locationId || '');
+    assertStaffSchool(actor, role, locationId);
+    const email = String(body.email || '').trim().toLowerCase();
+    if (!email.includes('@') || email.includes(' ')) throw new CrmError(400, 'bad_email', 'An email is required.');
+    const guardianName = String(body.guardianName || '').trim();
+    const childName = String(body.childName || '').trim();
+    if (!guardianName || !childName) throw new CrmError(400, 'bad_lead', 'Guardian and child names are required.');
+    const saved = await withTx(pool, async client => {
+      let code = referralCodeFrom(body, search);
+      if (!code && body.referrerMemberId) {
+        if (!isUuid(String(body.referrerMemberId))) throw new CrmError(400, 'bad_member', 'Unknown member.');
+        const member = await client.query(
+          `select id, family_id, location_id from members where id = $1 and location_id = $2`,
+          [body.referrerMemberId, locationId],
+        );
+        if (!member.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+        const have = await client.query(
+          `select code from referral_codes where family_id = $1 and active order by member_id nulls last limit 1`,
+          [member.rows[0].family_id],
+        );
+        if (have.rowCount) code = have.rows[0].code;
+        else {
+          const inserted = await client.query(
+            `insert into referral_codes (code, family_id, member_id, location_id)
+             values ($1, $2, $3, $4) returning code`,
+            [codeToken(), member.rows[0].family_id, member.rows[0].id, locationId],
+          );
+          code = inserted.rows[0].code;
+        }
+      }
+      if (!code) throw new CrmError(400, 'bad_referrer', 'Choose a referrer or a referral code.');
+      const lead = await client.query(
+        `insert into leads
+           (location_id, guardian_name, email, child_name, child_age, source, status, pipeline_status)
+         values ($1, $2, $3, $4, $5, 'staff', 'new', 'new') returning id`,
+        [locationId, guardianName, email, childName, body.childAge == null ? null : String(body.childAge)],
+      );
+      const referral = await attributeReferral(client, {
+        code,
+        leadId: lead.rows[0].id,
+        locationId,
+        stage: 'lead',
+        email,
+        actorEmail: actor.email,
+      });
+      return { leadId: lead.rows[0].id, referral, notice: referralNotice(process.env, 'friend_signed_up') };
+    });
+    return { status: 201, body: { ...saved, sent: false, charged: false } };
+  }
+
+  if (parts[1] === 'billing' && parts[2] === 'events' && method === 'POST') {
+    if (role === 'family' || role === 'coach') throw new CrmError(403, 'forbidden', 'Staff only.');
+    const type = String(body.type || '');
+    const on = dayOrNull(body.on) || today;
+    if (type === 'mature_referrals') {
+      const locationId = String(body.locationId || '');
+      if (locationId) assertStaffSchool(actor, role, locationId);
+      const matured = await withTx(pool, client => matureInScope(client, on, locationId, actor.email));
+      return { status: 200, body: { matured, charged: false, submitted: false, sent: false } };
+    }
+    if (!isUuid(String(body.membershipId || ''))) throw new CrmError(400, 'bad_membership', 'membershipId is required.');
+    const membership = await pool.query(
+      `select id, family_id, location_id, status from memberships where id = $1`,
+      [body.membershipId],
+    );
+    if (!membership.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+    assertStaffSchool(actor, role, membership.rows[0].location_id);
+    const kind = String(body.kind || 'tuition');
+    if (type === 'tuition_draft_succeeded') {
+      if (kind !== 'tuition') {
+        return { status: 200, body: { bonusMonths: [], skipped: kind, charged: false, submitted: false, sent: false } };
+      }
+      return { status: 200, body: { skipped: 'use_billing_drafts', charged: false, submitted: false, sent: false } };
+    }
+    if (type === 'membership_cancelled' || type === 'tuition_refunded') {
+      const changed = await withTx(pool, client => reverseReferralRewards(client, {
+        referredFamilyId: membership.rows[0].family_id,
+        on,
+        reason: String(body.reason || type).slice(0, 500),
+        actorEmail: actor.email,
+        force: false,
+      }));
+      return { status: 200, body: { reversed: changed, charged: false, submitted: false, sent: false } };
+    }
+    throw new CrmError(400, 'bad_event', 'Unknown billing event.');
+  }
+
+  if (parts[1] === 'referrals' && isUuid(parts[2] || '') && method === 'POST') {
     if (role === 'family' || role === 'coach') throw new CrmError(403, 'forbidden', 'Staff only.');
     const found = await pool.query(`select id, location_id, status from referrals where id = $1`, [parts[2]]);
     if (!found.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
     assertStaffSchool(actor, role, found.rows[0].location_id);
-    if (found.rows[0].status === 'rewarded') throw new CrmError(409, 'already_rewarded', 'A rewarded referral stays on the ledger.');
-    await pool.query(`update referrals set status = 'voided', updated_at = now() where id = $1`, [parts[2]]);
-    return { status: 200, body: { id: parts[2], status: 'voided', sent: false } };
+    const action = String(body.action || (body.status === 'voided' ? 'void' : ''));
+    if (action === 'void' && !body.reason && found.rows[0].status === 'rewarded') {
+      throw new CrmError(409, 'already_rewarded', 'A rewarded referral stays on the ledger.');
+    }
+    const saved = await withTx(pool, client => staffReferralAction(client, {
+      referralId: parts[2],
+      action: action === 'void' ? 'void' : action,
+      status: body.status ? String(body.status) : null,
+      reason: body.reason || (action === 'void' ? 'voided by staff' : ''),
+      on: dayOrNull(body.on) || today,
+      actorEmail: actor.email,
+      env: process.env,
+    }));
+    return { status: 200, body: { ...saved, charged: false } };
   }
 
   return null;
+}
+
+async function matureInScope(client: Db, on: string, locationId: string, actorEmail: string) {
+  if (!locationId) return matureReferrals(client, on, actorEmail);
+  const rows = await client.query(
+    `select id from referrals
+     where location_id = $1 and status = 'confirmed' and reversible_until is not null and reversible_until < $2::date`,
+    [locationId, on],
+  );
+  await client.query(`select set_config('crm.actor_email', $1, true)`, [actorEmail]);
+  for (const row of rows.rows) {
+    await client.query(
+      `update referrals set status = 'rewarded', rewarded_at = coalesce(rewarded_at, now()), updated_at = now()
+       where id = $1 and status = 'confirmed'`,
+      [row.id],
+    );
+  }
+  return rows.rowCount || 0;
+}
+
+async function memberReferralCard(pool: PoolLike, familyId: string) {
+  const codes = await pool.query(
+    `select code, member_id, location_id from referral_codes
+     where family_id = $1 and active order by member_id nulls last, created_at limit 1`,
+    [familyId],
+  );
+  const code = codes.rows[0]?.code || null;
+  const referrals = await pool.query(
+    `select r.id, r.status, r.created_at, r.rewarded_at, c.code,
+            coalesce(m.first_name, l.child_name, 'Friend') as friend_name
+     from referrals r
+     join referral_codes c on c.id = r.referral_code_id
+     left join leads l on l.id = r.referred_lead_id
+     left join members m on m.id = r.referred_member_id
+     where r.referrer_family_id = $1
+     order by r.created_at`,
+    [familyId],
+  );
+  const rewards = await pool.query(
+    `select status, count(*)::int as n from referral_rewards where referrer_family_id = $1 group by status`,
+    [familyId],
+  );
+  const counts: Record<string, number> = {};
+  for (const row of rewards.rows) counts[row.status] = row.n;
+  const pending = counts.pending || 0;
+  const applied = counts.applied || 0;
+  return {
+    code,
+    ...(code ? shareLink(code) : { sharePath: '/v1/public/trials', shareUrl: null }),
+    referrals: referrals.rows.map(row => ({
+      id: row.id,
+      status: row.status,
+      code: row.code,
+      friendName: row.friend_name,
+      createdAt: row.created_at,
+      rewardedAt: row.rewarded_at,
+    })),
+    bonusMonths: {
+      earned: pending + applied,
+      pending,
+      applied,
+      reversed: counts.reversed || 0,
+      label: 'Referral bonus month',
+    },
+    sent: false,
+    charged: false,
+  };
 }

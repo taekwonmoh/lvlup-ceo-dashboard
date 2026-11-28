@@ -6,7 +6,7 @@
   var esc = uiLib.esc;
   var store = uiLib.load();
   var ui = {
-    tab: (location.hash === '#metrics' || location.hash === '#growth') ? 'people' : (location.hash === '#billing' || location.hash === '#household' || location.hash === '#money') ? 'money' : 'today',
+    tab: (location.hash === '#metrics' || location.hash === '#growth' || location.hash === '#referrals') ? 'people' : (location.hash === '#billing' || location.hash === '#household' || location.hash === '#money') ? 'money' : 'today',
     toast: null,
     query: '',
     filter: 'all',
@@ -26,7 +26,7 @@
     eventFilter: 'all',
     portalTouched: false,
     todayView: location.hash === '#tasks' ? 'tasks' : location.hash === '#lobby' ? 'lobby' : 'desk',
-    peopleView: (location.hash === '#metrics' || location.hash === '#growth') ? 'metrics' : 'members',
+    peopleView: (location.hash === '#metrics' || location.hash === '#growth') ? 'metrics' : (location.hash === '#referrals' ? 'referrals' : 'members'),
     listScope: 'all',
     quickId: '',
     holdScroll: false,
@@ -196,6 +196,7 @@
       render: render,
       toast: toast,
       growthCells: growthCells(),
+      inView: inView,
     };
   }
 
@@ -507,6 +508,7 @@
     var studio = window.CrmStudio;
     var head = studio ? studio.switcher(studioCtx()) : '';
     if (view === 'metrics') return head + growth();
+    if (view === 'referrals' && window.CrmReferrals) return head + window.CrmReferrals.page(studioCtx());
     if (view === 'growth' && window.CrmGrowth) return head + window.CrmGrowth.page(studioCtx());
     if (studio && view === 'report') return head + studio.reportHtml(studioCtx());
     if (studio && view === 'retention') return head + studio.retentionHtml(studioCtx());
@@ -1066,6 +1068,10 @@
       askAnswer: ui.askAnswer,
       note: ui.growthNote || (uiLib.dataMode() === 'live' ? ui.liveNote : ''),
       cells: growthCells(),
+      schoolScope: store.schoolScope || 'all',
+      inView: inView,
+      store: store,
+      asOf: store.today,
       draft: ui.spendDraft,
     });
   }
@@ -1253,6 +1259,7 @@
     if (window.CrmHousehold && window.CrmHousehold.handle(act, el, studioCtx())) return;
     if (window.CrmGrowth && window.CrmGrowth.handle(act, el, studioCtx())) return;
     if (window.CrmStudio && window.CrmStudio.handle(act, el, studioCtx())) return;
+    if (window.CrmReferrals && window.CrmReferrals.handle(act, el, studioCtx())) return;
     if (act === 'tab') {
       ui.tab = el.getAttribute('data-tab');
       ui.drawer = '';
@@ -1867,6 +1874,17 @@
     if (window.CrmGrowth) window.CrmGrowth.move(event.dataTransfer.getData('text/plain'), col.getAttribute('data-stage'), studioCtx());
   });
   document.getElementById('app').addEventListener('input', function (event) {
+    if (event.target.id === 'ref-referrer') {
+      ui.referrerQuery = event.target.value;
+      ui.holdScroll = true;
+      render();
+      var referrerBox = document.getElementById('ref-referrer');
+      if (referrerBox) { referrerBox.focus(); referrerBox.setSelectionRange(referrerBox.value.length, referrerBox.value.length); }
+    }
+    if (event.target.id === 'ref-code') ui.referrerCode = event.target.value;
+    if (event.target.id === 'ref-friend') ui.referrerFriend = event.target.value;
+    if (event.target.id === 'ref-email') ui.referrerEmail = event.target.value;
+    if (event.target.id === 'ref-reason') ui.referrerReason = event.target.value;
     if (event.target.id === 'people-q' || event.target.id === 'checkin-q') {
       ui.query = event.target.value;
       render();
