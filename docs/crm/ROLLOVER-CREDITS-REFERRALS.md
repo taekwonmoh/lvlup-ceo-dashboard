@@ -62,3 +62,22 @@ The reward runs once:
 The referrer credit, and the new-family credit when the rule has one, use reason `referral_reward`. A second convert or a second draft does not insert another grant. The same transaction plans `ret_referral_thanks` (the RET catalog row “Referral thanks”) and stores the enrollment with step status `dry_run`. The response is `sent: false`.
 
 `GET /v1/referrals` and `GET /v1/referrals/codes` are scoped. A family sees their own code and status, without the other family’s ids. Staff see the schools on their grant. Row level security on `crm_app` matches that split.
+
+## Bonus months
+
+Migration `020_referral_bonus_months.sql` (Supabase name `20261128000020_referral_bonus_months.sql`) adds the member-portal reward Mike asked for. It is sandbox schema only. Do not apply it to `xxyndswrierztzdbjvrd`.
+
+| Table | Role |
+|---|---|
+| `referral_programs` | Per school, or a brand default when `location_id` is null. `bonus_months` defaults to 1. `yearly_cap` is optional. `confirm_wait_days` defaults to 0. `active` can turn the program off. |
+| `referral_codes` | The existing share code. The member link is `/v1/public/trials?ref=CODE`. |
+| `referrals` | Same table. New statuses are `trial`, `first_class`, `signed_up`, `confirmed`, `rejected`, and `expired`. `trial_booked` still means trial, and `converted` still means signed up. |
+| `referral_rewards` | One row per bonus month. Status is `pending`, `applied`, or `reversed`. Applied rows store the billing period. |
+
+A referral is confirmed when the referred family is an **active** paying member and their **first** tuition draft is built with a positive gross. A retail, party, or Pro Shop line never confirms a referral and never consumes a bonus month. `BILLING_CHARGES_ENABLED` stays off. The draft is stored with `charged: false` and `submitted: false`.
+
+On confirmation the referrer receives `bonus_months` pending rewards. The next tuition draft for that family is stored at `$0` with a line described **Referral bonus month**. A later draft bills tuition again. If `confirm_wait_days` is greater than 0, the referral stays `confirmed` until the window passes, and a cancel or refund on or before `reversible_until` reverses the rewards. A same-day cancel still reverses when the wait is 0.
+
+`POST /v1/billing/events` is the cancel and refund hook (`membership_cancelled`, `tuition_refunded`). Staff can `approve`, `override`, or `reverse` with a reason on `POST /v1/referrals/{id}`. Every status change writes `audit_log`. The trigger functions set `search_path = public`.
+
+Notices for “your friend signed up” and “bonus earned” are dry-run. `sent` stays false while `AUTOMATION_DELIVERY_ENABLED` and `PUSH_DELIVERY_ENABLED` are off, and this build does not send even if those flags are flipped.

@@ -177,8 +177,20 @@
     var gate = uiLib.dataMode() === 'live'
       ? uiLib.liveNote(ui.liveNote) + (ui.signOpen || uiLib.token() ? uiLib.signCard('member') : '<button type="button" class="big" data-act="sign-open">Sign in to the sandbox</button>')
       : '';
+    var card = data.referralCard || { code: '', shareUrl: '', earned: 0, pending: 0, applied: 0, friends: [] };
+    var share = '';
+    try {
+      var ref = new URLSearchParams(location.search).get('ref');
+      if (ref) share = '<p class="meta">This visit used referral code ' + esc(ref) + '.</p>';
+    } catch (err) { share = ''; }
+    var refer = '<article class="card" data-refer-card="true"><h3>Refer a Friend</h3><p>Share your link. When your friend becomes a paying member and the first tuition draft succeeds, you earn a bonus month.</p>' +
+      '<p><strong>' + esc(card.code) + '</strong></p><p class="meta">' + esc(card.shareUrl) + '</p>' + share +
+      '<p>Bonus months earned: <strong>' + esc(card.earned) + '</strong> · Pending ' + esc(card.pending) + ' · Applied ' + esc(card.applied) + '</p>' +
+      (card.friends || []).map(function (row) {
+        return '<p class="meta">' + esc(row.name) + ' · ' + esc(row.status) + '</p>';
+      }).join('') + '</article>';
     return '<h1>Hi, ' + esc(who.first) + '</h1>' + gate + '<p class="lede">Here is what to do next.</p>' +
-      nextHtml + readyHtml +
+      nextHtml + readyHtml + refer +
       '<div class="tiles">' +
       tile('classes', 'Book a Class', 'See this week') +
       tile('practice', 'Practice Videos', rules.cycleTheme(store.today)) +
@@ -234,7 +246,9 @@
       ? '<div class="note">Sandbox billing summary. Collected ' + esc(uiLib.money(ui.billingLive.tiles.collected.cents)) + '. Nothing was charged.</div>'
       : '';
     return '<h1>Payments</h1>' + uiLib.liveNote(ui.liveNote) + liveBill + '<p class="lede">Preview only. Nothing is charged from this screen.</p>' +
-      '<div class="card"><div class="meta">Next draft</div><div class="price">' + esc(uiLib.money(amount)) + '</div><div>' + esc(rules.prettyDate(data.nextDraftOn)) + ' · ' + esc(who.plan) + '</div>' +
+      '<div class="card" data-bonus-month="true"><div class="meta">Next draft</div><div class="price">' + esc(uiLib.money(0)) + '</div><div>' + esc(rules.prettyDate(data.nextDraftOn)) + ' · Referral bonus month</div>' +
+      '<p class="meta">Sample tuition is waived for this draft. Pro Shop stays full price. Nothing was charged.</p></div>' +
+      '<div class="card"><div class="meta">Following draft</div><div class="price">' + esc(uiLib.money(amount)) + '</div><div>' + esc(who.plan) + '</div>' +
       '<p>Tuition credit ready: <strong>' + esc(uiLib.money(data.creditCents)) + '</strong></p></div>' +
       '<div class="card"><h3>Card on file</h3><p>' + esc(card.brand) + ' •••• ' + esc(card.last4) + ' · ' + esc(card.exp) + '</p><p class="meta">Token ' + esc(card.token) + '</p>' +
       '<button type="button" class="big" data-act="card-open">Change credit card</button></div>' + form +

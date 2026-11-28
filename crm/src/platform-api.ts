@@ -21,6 +21,7 @@ import { payoutReport, type PayRule, type TaughtLesson } from './payouts.ts';
 import { curriculumForRank, vimeoPlayerUrl } from './curriculum.ts';
 import { handleComms } from './comms-routes.ts';
 import { advanceReferral, attributeReferral, creditBalance, handleRolloverRoutes } from './rollover-routes.ts';
+import { referralCodeFrom } from './referral-bonus.ts';
 import { assertMinorGuardian, splitName } from './names.ts';
 import { billingStart } from './billing-wave2.ts';
 import {
@@ -56,6 +57,7 @@ export function isAuthedPlatformPath(parts: string[]) {
   if (head === 'payment-profiles' && parts[2] === 'accept') return true;
   if (head === 'families' && (parts[3] === 'switcher' || parts[3] === 'timeline' || parts[3] === 'statements' || parts[3] === 'geofence-opt-in' || parts[3] === 'credits')) return true;
   if (head === 'referrals') return true;
+  if (head === 'me' && parts[2] === 'referral') return true;
   if (head === 'members' && ['journey', 'resources', 'eligibility', 'geofence-opt-in', 'documents', 'timeline'].includes(parts[3] || '')) return true;
   if (head === 'bookings' && parts[3] === 'cancel') return true;
   return false;
@@ -818,18 +820,58 @@ async function publicRoutes(input: {
         [lead.rows[0].id, row.location_id, booking.rows[0].id],
       );
       let referral = null;
-      const referralCode = body.referralCode || body.referral_code;
+      const referralCode = referralCodeFrom(body, search);
       if (referralCode) {
         referral = await attributeReferral(client, {
-          code: String(referralCode),
+          code: referralCode,
           leadId: lead.rows[0].id,
           locationId: row.location_id,
           stage: 'trial_booked',
+          email: String(body.email || '').toLowerCase(),
         });
       }
       return { leadId: lead.rows[0].id, bookingId: booking.rows[0].id, referral };
     });
     return { status: 201, body: { leadId: saved.leadId, bookingId: saved.bookingId, referral: saved.referral, accountRequired: false } };
+  }
+  if (method === 'POST' && parts[2] === 'enroll') {
+    const locationId = String(body.locationId || '');
+    const place = await pool.query(`select id from locations where id = $1`, [locationId]);
+    if (!place.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+    const email = String(body.email || '').trim().toLowerCase();
+    const guardianName = String(body.guardianName || '').trim();
+    const childName = String(body.childName || '').trim();
+    if (!guardianName || !childName) throw new CrmError(400, 'bad_lead', 'Guardian and child names are required.');
+    if (!email.includes('@') || email.includes(' ')) throw new CrmError(400, 'bad_email', 'An email is required.');
+    const saved = await withTx(pool, async client => {
+      const lead = await client.query(
+        `insert into leads
+           (location_id, guardian_name, email, child_name, child_age, source, status, pipeline_status, utm)
+         values ($1, $2, $3, $4, $5, $6, 'new', 'new', $7::jsonb) returning id`,
+        [
+          locationId,
+          guardianName,
+          email,
+          childName,
+          body.childAge == null ? null : String(body.childAge),
+          body.source || 'website',
+          JSON.stringify(body.utm || {}),
+        ],
+      );
+      const referralCode = referralCodeFrom(body, search);
+      let referral = null;
+      if (referralCode) {
+        referral = await attributeReferral(client, {
+          code: referralCode,
+          leadId: lead.rows[0].id,
+          locationId,
+          stage: 'lead',
+          email,
+        });
+      }
+      return { leadId: lead.rows[0].id as string, referral };
+    });
+    return { status: 201, body: { leadId: saved.leadId, referral: saved.referral, accountRequired: false, charged: false, sent: false } };
   }
   throw new CrmError(404, 'not_found', 'Not found.');
 }
@@ -892,13 +934,15 @@ async function convertLead(client: Db, lead: any, body: Record<string, any> = {}
      values ($1, $2, $3, $4, 'membership', $5, 0, 'trial conversion')`,
     [today, family.rows[0].id, member.rows[0].id, lead.location_id, membership.rows[0].id],
   );
-  const referralCode = body.referralCode || body.referral_code;
+  const referralCode = referralCodeFrom(body);
   if (referralCode) {
     await attributeReferral(client, {
-      code: String(referralCode),
+      code: referralCode,
       leadId: lead.id,
       locationId: lead.location_id,
       stage: 'lead',
+      email: String(lead.email || '').toLowerCase(),
+      actorEmail,
     });
   }
   const referral = await advanceReferral(client, {

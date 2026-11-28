@@ -460,7 +460,7 @@
 
   function switcher(ctx) {
     var esc = ctx.esc;
-    var views = [['members', 'Members'], ['leads', 'Leads'], ['metrics', 'Metrics'], ['retention', 'Retention'], ['testing', 'Testing'], ['report', 'Report'], ['quizzes', 'Quizzes'], ['growth', 'Growth']];
+    var views = [['members', 'Members'], ['leads', 'Leads'], ['referrals', 'Referrals'], ['metrics', 'Metrics'], ['retention', 'Retention'], ['testing', 'Testing'], ['report', 'Report'], ['quizzes', 'Quizzes'], ['growth', 'Growth']];
     var chips = views.map(function (view) {
       var on = ctx.ui.peopleView === view[0] ? ' on' : '';
       return '<button type="button" class="chip' + on + '" data-act="people-view" data-view="' + view[0] + '">' + esc(view[1]) + '</button>';
@@ -889,6 +889,8 @@
     if (act === 'people-view') {
       ctx.ui.peopleView = el.getAttribute('data-view') || 'members';
       ctx.ui.quickId = '';
+      if (ctx.ui.peopleView === 'referrals') history.replaceState(null, '', '#referrals');
+      else if (ctx.ui.peopleView === 'metrics') history.replaceState(null, '', '#metrics');
       ctx.render();
       return true;
     }

@@ -79,5 +79,34 @@
       ],
     },
     tuitionNote: 'Belt testing is included with tuition.',
+    referralCard: {
+      code: 'SAMPLE8K',
+      shareUrl: '/v1/public/trials?ref=SAMPLE8K',
+      earned: 1,
+      pending: 1,
+      applied: 1,
+      friends: [
+        { name: 'Parker Sample', status: 'Lead' },
+        { name: 'Casey Sample', status: 'Referral bonus month pending' },
+      ],
+    },
+    referrers: [
+      { memberId: 'mem-jordan', name: 'Jordan Sample', school: 'waunakee' },
+      { memberId: 'mem-riley', name: 'Riley Sample', school: 'waunakee' },
+      { memberId: 'mem-alex', name: 'Alex Sample', school: 'verona' },
+      { memberId: 'mem-sam', name: 'Sam Preview', school: 'eastmad' },
+      { memberId: 'mem-avery', name: 'Avery Sample', school: 'goninjaW' },
+      { memberId: 'mem-morgan', name: 'Morgan Sample', school: 'deforest' },
+    ],
+    referrals: [
+      { id: 'ref-jordan-parker', school: 'waunakee', referrer: 'Jordan Sample', friend: 'Parker Sample', code: 'SAMPLE8K', status: 'lead', reward: 'none', createdOn: '2026-11-04' },
+      { id: 'ref-riley-casey', school: 'waunakee', referrer: 'Riley Sample', friend: 'Casey Sample', code: 'SAMPLE9R', status: 'confirmed', reward: 'pending', createdOn: '2026-11-12' },
+      { id: 'ref-riley-quinn', school: 'waunakee', referrer: 'Riley Sample', friend: 'Quinn Sample', code: 'SAMPLE9R', status: 'rewarded', reward: 'applied', createdOn: '2026-11-18' },
+      { id: 'ref-alex-blake', school: 'verona', referrer: 'Alex Sample', friend: 'Blake Sample', code: 'SAMPLE2V', status: 'trial', reward: 'none', createdOn: '2026-11-08' },
+      { id: 'ref-sam-skye', school: 'eastmad', referrer: 'Sam Preview', friend: 'Skye Sample', code: 'SAMPLE3E', status: 'signed_up', reward: 'none', createdOn: '2026-11-15' },
+      { id: 'ref-avery-remy', school: 'goninjaW', referrer: 'Avery Sample', friend: 'Remy Sample', code: 'SAMPLE4G', status: 'first_class', reward: 'none', createdOn: '2026-11-20' },
+      { id: 'ref-morgan-sage', school: 'deforest', referrer: 'Morgan Sample', friend: 'Sage Sample', code: 'SAMPLE5D', status: 'rejected', reward: 'reversed', createdOn: '2026-11-06' },
+      { id: 'ref-noor-drew', school: 'goninjaV', referrer: 'Noor Sample', friend: 'Drew Sample', code: 'SAMPLE6N', status: 'expired', reward: 'none', createdOn: '2026-11-02' },
+    ],
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
