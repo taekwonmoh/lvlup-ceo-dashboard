@@ -4,7 +4,7 @@
  * Belt testing is included with tuition and never has its own price.
  * Go Ninja is not added into the LVLUP Martial Arts total.
  */
-import { cadenceForPlan, draftDates, type Cadence } from './billing.ts';
+import { draftDates, membershipCadence, type Cadence } from './billing.ts';
 import { asDay } from './dates.ts';
 import { isSchoolId, SCHOOL_LIST, type SchoolId } from './school-scope.ts';
 
@@ -374,11 +374,14 @@ export function tuitionMembershipFromRow(row: Record<string, unknown>): TuitionM
     locationId: String(row.location_id),
     status: String(row.status) as TuitionStatus,
     anchor: asDay(row.anchor) || asDay(row.started_on) || '2026-11-01',
-    cadence: cadenceForPlan({
-      name: row.name == null ? '' : String(row.name),
-      program: row.program == null ? '' : String(row.program),
-      grandfathered: row.grandfathered === true,
-      interval: row.interval == null ? null : String(row.interval),
+    cadence: membershipCadence({
+      billingCadence: row.billing_cadence == null ? null : String(row.billing_cadence),
+      plan: {
+        name: row.name == null ? '' : String(row.name),
+        program: row.program == null ? '' : String(row.program),
+        grandfathered: row.grandfathered === true,
+        interval: row.interval == null ? null : String(row.interval),
+      },
     }),
     amountCents: netAmount(Number(row.amount_cents || 0), Number(row.discount_bps || 0)),
     endsOn: asDay(row.ends_on),
@@ -403,6 +406,7 @@ select ms.id::text as id,
        ms.started_on::text as started_on,
        ms.ends_on::text as ends_on,
        ms.discount_bps,
+       ms.billing_cadence,
        p.amount_cents,
        p.interval::text as interval,
        p.grandfathered,

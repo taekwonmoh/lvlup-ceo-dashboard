@@ -12,11 +12,19 @@ A charge is: `createTransactionRequest` with `transactionType` `authCaptureTrans
 
 All dates are America/Chicago calendar dates.
 
-| `plans.interval` | Next draft |
+| `plans.interval` / `memberships.billing_cadence` | Next draft |
 |---|---|
-| `every_4_weeks` | `anchor_on` plus 28 days. A prepaid year is 13 drafts. Standard, leadership, legacy, ADP, Tiger Leaders, Fitboxing, and Competition Team use this unless the plan is flagged grandfathered. A calendar month can contain two drafts. |
-| `monthly` | Same day next month, clamped to a short month. Mini-Tigers, and any plan with `grandfathered = true` (the old 1st-of-month drafts). A prepaid year is 12 drafts. |
+| `weekly` | `anchor_on` plus 7 days. A prepaid year is 52 drafts. |
+| `every_2_weeks` | `anchor_on` plus 14 days. A prepaid year is 26 drafts. |
+| `every_4_weeks` | `anchor_on` plus 28 days. A prepaid year is 13 drafts. A calendar month can contain two drafts. |
+| `monthly` | Same day next month, clamped to a short month. A prepaid year is 12 drafts. |
+| `every_6_months` | Same day six months later, clamped to a short month. A prepaid year is 2 drafts. |
+| `yearly` | Same day next year. A prepaid year is 1 draft. |
 | `prepaid_term` | One invoice. `next_bill_on` moves to the day after `paid_through_on`. |
+
+Imported GymDesk memberships store `billing_cadence` from the export (`monthly`, `every 4 weeks`, `weekly`, `every 2 weeks`, `every 6 months`, `yearly`). That value is the clock. The plan-name rule does not change it. A blank or unknown frequency is rejected and is not stored as every 4 weeks.
+
+The plan-name rule remains only for a plan created in the CRM with no interval of its own: Mini-Tigers and grandfathered plans default to monthly, and every other new plan defaults to every 4 weeks.
 
 `anchor_on` defaults to the membership start date. Staff can set a different anchor on that membership. There is no single company anchor yet.
 
@@ -26,10 +34,10 @@ The charge uses the merchant account for `merchant_routes.merchant_location_id`,
 
 | School | Authorize.net account | Brand on reports |
 |---|---|---|
-| Waunakee, East Madison, Verona | Their own | LVLUP |
-| DeForest | Waunakee | LVLUP |
-| Go Ninja Waunakee | Waunakee | Go Ninja |
-| Go Ninja Verona | Verona | Go Ninja |
+| Waunakee, East Madison, Verona, DeForest | Each its own | LVLUP |
+| Go Ninja Waunakee, Go Ninja Verona | Each its own | Go Ninja |
+
+Mike, 2026-11-30: DeForest and Go Ninja do not draft on Waunakee's merchant. Reconciliation matches one school at a time and does not fold those payments into Waunakee. QuickBooks company grouping is unchanged.
 
 ## Family discount
 
@@ -50,6 +58,11 @@ All of these must be true:
 - `next_bill_on <= today`
 - no paid or open invoice already exists for this `(membership_id, period_start)`
 - `paid_through_on` is null or earlier than the period start
+- the family has a card on that school’s merchant
+- the membership is not marked manual / non-card
+- an imported row has a GymDesk member id
+
+Rows that fail the last three are blocked and listed. They are not drafted.
 
 `pending_cancel` still drafts through `earliest_completion_on`. A period that starts on or after the completion date is not created.
 
@@ -156,4 +169,4 @@ Webhooks get missed. A nightly job pulls settled batches per merchant (`getSettl
 - Charge a period covered by `paid_through_on`. A prepaid membership with rollover enabled is still skipped until `paid_through_on`. On or after that date the shadow draft follows the rollover cadence. See [ROLLOVER-CREDITS-REFERRALS.md](ROLLOVER-CREDITS-REFERRALS.md).
 - Auto-complete a cancellation.
 - Apply the unpublished hold-fee or notice-tuition formula.
-- Route DeForest tuition until the merchant question in the README is answered. DeForest can be imported and shadowed with `live_billing_enabled` false.
+- Charge a membership with no card on file, a manual payment, or a blank GymDesk member id. Those rows are blocked and listed before the run.

@@ -9,8 +9,9 @@ import { CrmError } from './errors.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { findCardPayload, prepareCharge, type ChargeEnv } from './charge-gate.ts';
 import { compareShadowDay, type ShadowMember } from './shadow-billing.ts';
-import { merchantAccountFor } from './billing.ts';
-import { importStaging, parsePayments, parseStagingMembers, type StagingHold, type StagingWaiver } from './import-job.ts';
+import { membershipCadence, merchantAccountFor } from './billing.ts';
+import { billingRunGates } from './billing-run.ts';
+import { importStaging, parsePayments, parseStagingImport, type StagingHold, type StagingWaiver } from './import-job.ts';
 import type { CimProfile } from './gymdesk.ts';
 import { pathAhead } from './journey.ts';
 import { dunningSchedule } from './dunning.ts';
@@ -358,11 +359,13 @@ export async function handlePlatform(input: {
     if (role === 'family' || role === 'coach') throw new CrmError(403, 'forbidden', 'Staff only.');
     if (!input.loadStaging) throw new CrmError(403, 'import_local_only', 'Staging import reads fixture files from the job.');
     const fx = await input.loadStaging();
+    const parsed = parseStagingImport(fx.membersCsv);
     const summary = await withTx(pool, client => importStaging(client, {
-      members: parseStagingMembers(fx.membersCsv),
+      members: parsed.members,
       profiles: fx.profiles,
       holds: fx.holds,
       waivers: fx.waivers,
+      rejected: parsed.rejected,
     }));
     return { status: 200, body: summary };
   }
@@ -373,11 +376,20 @@ export async function handlePlatform(input: {
     const fx = await input.loadStaging();
     const payments = parsePayments(fx.paymentsCsv);
     const rows = await pool.query(
-      `select ms.gymdesk_member_id, ms.family_id, ms.location_id, ms.status, ms.biller, ms.next_bill_on, ms.paid_through_on,
-              ms.started_on, ms.anchor_on, ms.billing_starts_on_first_checkin, ms.first_checkin_at,
+      `select ms.id, ms.gymdesk_member_id, ms.family_id, ms.location_id, ms.status, ms.biller, ms.next_bill_on, ms.paid_through_on,
+              ms.started_on, ms.anchor_on, ms.billing_cadence, ms.manual_payment,
+              ms.billing_starts_on_first_checkin, ms.first_checkin_at,
               ms.discount_bps, ms.prepaid, ms.rollover_enabled, ms.rollover_cancelled, ms.rollover_cadence,
               ms.rollover_amount_cents, ms.rollover_anchor_on, ms.rollover_anchor_day,
-              p.amount_cents, p.start_on_first_checkin, h.status as hold_status, h.start_on, h.end_on
+              p.amount_cents, p.name as plan_name, p.interval::text as interval, p.grandfathered,
+              p.program::text as program, p.start_on_first_checkin,
+              h.status as hold_status, h.start_on, h.end_on,
+              exists (
+                select 1 from payment_profiles pp
+                where pp.family_id = ms.family_id
+                  and pp.location_id = ms.location_id
+                  and pp.payment_profile_id is not null
+              ) as has_card
        from memberships ms
        join plans p on p.id = ms.plan_id
        left join lateral (
@@ -385,7 +397,7 @@ export async function handlePlatform(input: {
          where membership_id = ms.id and status in ('approved', 'active')
          order by start_on desc limit 1
        ) h on true
-       where ms.gymdesk_member_id is not null`,
+       where ms.biller = 'gymdesk' or ms.gymdesk_member_id is not null or ms.billing_cadence is not null`,
     );
     const creditRows = await pool.query(
       `select id, family_id, remaining_cents, expires_on, created_at
@@ -402,7 +414,41 @@ export async function handlePlatform(input: {
       });
       creditsByFamily.set(credit.family_id, list);
     }
-    const members: ShadowMember[] = rows.rows.map(row => {
+    const merchantLocationId = String(body.merchantLocationId || '');
+    const scoped = rows.rows.filter(row => merchantAccountFor(String(row.location_id)).merchantLocationId === merchantLocationId);
+    const gated = billingRunGates(scoped.map(row => {
+      const memberId = row.gymdesk_member_id == null ? '' : String(row.gymdesk_member_id);
+      return {
+        id: String(row.id),
+        memberId,
+        locationId: String(row.location_id),
+        plan: row.plan_name == null ? '' : String(row.plan_name),
+        amountCents: Number(row.amount_cents || 0),
+        discountBps: Number(row.discount_bps || 0),
+        cadence: membershipCadence({
+          billingCadence: row.billing_cadence == null ? null : String(row.billing_cadence),
+          plan: {
+            name: row.plan_name == null ? '' : String(row.plan_name),
+            program: row.program == null ? '' : String(row.program),
+            grandfathered: row.grandfathered === true,
+            interval: row.interval == null ? null : String(row.interval),
+          },
+        }),
+        nextBillOn: asDay(row.next_bill_on),
+        manualPayment: row.manual_payment === true,
+        hasCard: row.has_card === true,
+        imported: true,
+        status: String(row.status || ''),
+      };
+    }));
+    const readyIds = new Set(gated.ready.map(row => row.id));
+    const blockedMemberIds = new Set(
+      gated.blocked.map(row => row.memberId).filter((id): id is string => !!id),
+    );
+    for (const row of gated.ready) {
+      if (row.memberId) blockedMemberIds.delete(row.memberId);
+    }
+    const members: ShadowMember[] = scoped.filter(row => readyIds.has(String(row.id))).map(row => {
       const firstCheckin = row.billing_starts_on_first_checkin === true || row.start_on_first_checkin === true;
       const start = billingStart({
         startedOn: asDay(row.started_on) || '',
@@ -430,13 +476,27 @@ export async function handlePlatform(input: {
         hold: row.hold_status ? { status: row.hold_status, startOn: asDay(row.start_on) || '', endOn: asDay(row.end_on) || '' } : null,
       };
     });
-    const report = compareShadowDay({ on: body.on, merchantLocationId: body.merchantLocationId, members, payments });
+    const openPayments = payments.filter(pay => !blockedMemberIds.has(pay.memberId));
+    const report = compareShadowDay({
+      on: body.on,
+      merchantLocationId,
+      members,
+      payments: openPayments,
+    });
+    const blocked = gated.blocked.map(row => ({
+      memberId: row.memberId,
+      locationId: row.locationId,
+      plan: row.plan,
+      amountCents: row.amountCents,
+      reasons: row.reasons,
+    }));
+    const summary = { ...report, blocked, submitted: false };
     await pool.query(
       `insert into billing_shadow_runs (merchant_location_id, run_on, summary) values ($1, $2, $3::jsonb)
        on conflict (merchant_location_id, run_on) do update set summary = excluded.summary`,
-      [body.merchantLocationId, body.on, JSON.stringify(report)],
+      [merchantLocationId, body.on, JSON.stringify(summary)],
     );
-    return { status: 200, body: { ...report, submitted: false } };
+    return { status: 200, body: summary };
   }
 
   if (method === 'POST' && parts[1] === 'billing' && parts[2] === 'dunning' && parts[3] === 'preview') {

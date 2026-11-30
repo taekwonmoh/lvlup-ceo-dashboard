@@ -5,7 +5,7 @@
 import type { Actor } from './auth.ts';
 import { assertFinance, assertStaff, canSeeLocation } from './auth.ts';
 import {
-  addMonths, billingAnchor, cadenceForPlan, draftDates, guardedPriceChange, type Cadence,
+  addMonths, billingAnchor, draftDates, guardedPriceChange, membershipCadence, type Cadence,
 } from './billing.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -177,7 +177,7 @@ type MembershipBill = {
 async function loadMembership(db: Sql, actor: Actor, id: string): Promise<MembershipBill> {
   const row = await db.query(
     `select ms.id, ms.family_id, ms.location_id, ms.started_on, ms.anchor_on, ms.ends_on, ms.discount_bps,
-            ms.billing_starts_on_first_checkin, ms.first_checkin_at,
+            ms.billing_cadence, ms.billing_starts_on_first_checkin, ms.first_checkin_at,
             p.amount_cents, p.interval, p.grandfathered, p.name, p.program::text as program, p.start_on_first_checkin
      from memberships ms
      join plans p on p.id = ms.plan_id
@@ -195,11 +195,14 @@ async function loadMembership(db: Sql, actor: Actor, id: string): Promise<Member
     anchorOn: asDay(found.anchor_on) || '',
     endsOn: asDay(found.ends_on),
     amountCents: Number(found.amount_cents),
-    cadence: cadenceForPlan({
-      name: found.name,
-      program: found.program,
-      grandfathered: found.grandfathered === true,
-      interval: found.interval,
+    cadence: membershipCadence({
+      billingCadence: found.billing_cadence == null ? null : String(found.billing_cadence),
+      plan: {
+        name: found.name,
+        program: found.program,
+        grandfathered: found.grandfathered === true,
+        interval: found.interval,
+      },
     }),
     enabled: found.billing_starts_on_first_checkin === true || found.start_on_first_checkin === true,
     firstCheckinOn: asDay(found.first_checkin_at),

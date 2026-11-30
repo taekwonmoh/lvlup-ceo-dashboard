@@ -2,7 +2,15 @@
  * GymDesk staging import. Parses export text. Writes only through the caller.
  * Tests pass fixture files. This module does not open a network connection.
  */
-import { cadenceForPlan, merchantAccountFor } from './billing.ts';
+import {
+  CUTOVER_ON,
+  cadenceForPlan,
+  merchantAccountFor,
+  nextBillOnAfterCutover,
+  parseBillingFrequency,
+  type RecurringCadence,
+  BillingFrequencyError,
+} from './billing.ts';
 import { findCardPayload } from './charge-gate.ts';
 import { locationIdFromName, matchCimProfiles, type CimProfile } from './gymdesk.ts';
 import { resolveRank } from './ranks.ts';
@@ -26,10 +34,38 @@ export type StagingMember = {
   paidThroughOn: string | null;
   prepaid: boolean;
   discountBps: number;
+  discountBlank: boolean;
+  billingCadence: RecurringCadence | null;
+  lastPaidOn: string | null;
+  manualPayment: boolean;
+  cardOnFile: boolean;
   firebaseFamilyId: string | null;
   firebaseFamilyScheme: string;
   firebaseStudentKey: string;
 };
+
+export type StagingRejection = {
+  row: number;
+  memberId: string;
+  reason: 'blank_member_id' | 'unknown_frequency' | 'bad_discount';
+  message: string;
+  location: string;
+  plan: string;
+  email: string;
+};
+
+const MANUAL_PAYMENTS = new Set([
+  'manual',
+  'cash',
+  'check',
+  'cheque',
+  'ach',
+  'invoice',
+  'non card',
+  'noncard',
+  'comp',
+  'offline',
+]);
 
 export type StagingHold = { memberId: string; startOn: string; endOn: string; reason: string };
 export type StagingWaiver = { memberId: string; version: string; signedOn: string };
@@ -64,26 +100,102 @@ function cell(row: string[], header: string[], name: string) {
   return index < 0 ? '' : (row[index] || '').trim();
 }
 
-export function parseStagingMembers(text: string): StagingMember[] {
+function pick(row: string[], header: string[], names: string[]) {
+  for (const name of names) {
+    if (header.includes(name)) return { present: true, value: cell(row, header, name) };
+  }
+  return { present: false, value: '' };
+}
+
+function parseIsoDate(raw: string): string | null {
+  if (!raw) return null;
+  const us = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (us) return `${us[3]}-${us[1].padStart(2, '0')}-${us[2].padStart(2, '0')}`;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  return null;
+}
+
+export function isManualPayment(raw: string): boolean {
+  const key = raw.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  if (!key || key === 'card' || key === 'credit card' || key === 'creditcard') return false;
+  return MANUAL_PAYMENTS.has(key);
+}
+
+export function parseStagingImport(text: string): { members: StagingMember[]; rejected: StagingRejection[] } {
   if (findCardPayload(text)) throw new Error('Import rejected a card-like value');
   const rows = parseCsv(text);
-  if (!rows.length) return [];
+  if (!rows.length) return { members: [], rejected: [] };
   const header = rows[0].map(h => h.trim().toLowerCase());
-  const out: StagingMember[] = [];
-  for (const row of rows.slice(1)) {
+  const members: StagingMember[] = [];
+  const rejected: StagingRejection[] = [];
+  rows.slice(1).forEach((row, index) => {
+    const rowNumber = index + 2;
     const memberId = cell(row, header, 'member_id');
     const firstName = cell(row, header, 'first_name');
-    if (!memberId || !firstName) continue;
-    if (!/^\d{4,12}$/.test(memberId)) throw new Error('member_id must be the numeric GymDesk id');
-    const locationId = locationIdFromName(cell(row, header, 'location'));
-    const amount = Number(cell(row, header, 'amount') || 0);
-    const joinedRaw = cell(row, header, 'joined');
-    let joined: string | null = null;
-    const us = joinedRaw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-    if (us) joined = `${us[3]}-${us[1].padStart(2, '0')}-${us[2].padStart(2, '0')}`;
-    else if (/^\d{4}-\d{2}-\d{2}$/.test(joinedRaw)) joined = joinedRaw;
     const email = cell(row, header, 'email').toLowerCase();
-    out.push({
+    const plan = cell(row, header, 'plan') || 'Standard';
+    const locationName = cell(row, header, 'location');
+    if (!memberId) {
+      rejected.push({
+        row: rowNumber,
+        memberId: '',
+        reason: 'blank_member_id',
+        message: `Row ${rowNumber} has a blank GymDesk member id and was not imported.`,
+        location: locationName,
+        plan,
+        email,
+      });
+      return;
+    }
+    if (!firstName) return;
+    if (!/^\d{4,12}$/.test(memberId)) throw new Error('member_id must be the numeric GymDesk id');
+    const frequency = pick(row, header, ['billing_frequency', 'frequency', 'billing frequency']);
+    let billingCadence: RecurringCadence | null = null;
+    if (frequency.present) {
+      try {
+        billingCadence = parseBillingFrequency(frequency.value);
+      } catch (err) {
+        const message = err instanceof BillingFrequencyError
+          ? `Row ${rowNumber}: ${err.message}`
+          : `Row ${rowNumber}: billing frequency could not be read.`;
+        rejected.push({
+          row: rowNumber,
+          memberId,
+          reason: 'unknown_frequency',
+          message,
+          location: locationName,
+          plan,
+          email,
+        });
+        return;
+      }
+    }
+    const discount = pick(row, header, ['discount_bps']);
+    let discountBps = 0;
+    const discountBlank = !discount.present || discount.value === '';
+    if (!discountBlank) {
+      const parsed = Number(discount.value);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10000) {
+        rejected.push({
+          row: rowNumber,
+          memberId,
+          reason: 'bad_discount',
+          message: `Row ${rowNumber} has a discount that is not a number from 0 to 10000.`,
+          location: locationName,
+          plan,
+          email,
+        });
+        return;
+      }
+      discountBps = Math.round(parsed);
+    }
+    const payment = pick(row, header, ['payment_method', 'pay_method', 'payment method']);
+    const manualFlag = ['1', 'true', 'yes'].includes(cell(row, header, 'manual').toLowerCase());
+    const card = pick(row, header, ['card_on_file', 'card']);
+    const amount = Number(cell(row, header, 'amount') || 0);
+    const joined = parseIsoDate(cell(row, header, 'joined'));
+    const lastPaid = pick(row, header, ['last_paid_on', 'last_paid', 'last_payment_on']);
+    members.push({
       memberId,
       firstName,
       lastName: cell(row, header, 'last_name'),
@@ -91,19 +203,32 @@ export function parseStagingMembers(text: string): StagingMember[] {
       joined,
       rank: cell(row, header, 'rank'),
       email,
-      locationId,
-      plan: cell(row, header, 'plan') || 'Standard',
+      locationId: locationIdFromName(locationName),
+      plan,
       amountCents: Math.round(amount * 100),
       nextBillOn: cell(row, header, 'next_bill_on') || null,
       paidThroughOn: cell(row, header, 'paid_through_on') || null,
       prepaid: ['1', 'true', 'yes'].includes(cell(row, header, 'prepaid').toLowerCase()),
-      discountBps: Number(cell(row, header, 'discount_bps') || 0),
+      discountBps,
+      discountBlank,
+      billingCadence,
+      lastPaidOn: parseIsoDate(lastPaid.value),
+      manualPayment: manualFlag || isManualPayment(payment.value),
+      cardOnFile: ['1', 'true', 'yes', 'y'].includes(card.value.toLowerCase()),
       firebaseFamilyId: cell(row, header, 'firebase_family_id') || null,
       firebaseFamilyScheme: cell(row, header, 'firebase_family_scheme'),
       firebaseStudentKey: cell(row, header, 'firebase_student_key') || `gymdesk_${memberId}`,
     });
+  });
+  return { members, rejected };
+}
+
+export function parseStagingMembers(text: string): StagingMember[] {
+  const parsed = parseStagingImport(text);
+  if (parsed.rejected.length) {
+    throw new Error(parsed.rejected[0].message);
   }
-  return out;
+  return parsed.members;
 }
 
 export function collapseFamilies(members: StagingMember[]) {
@@ -151,6 +276,8 @@ export async function importStaging(client: Db, input: {
   profiles: CimProfile[];
   holds: StagingHold[];
   waivers: StagingWaiver[];
+  rejected?: StagingRejection[];
+  cutoverOn?: string;
 }) {
   const located = input.members.filter(m => m.locationId && (m.status === 'active' || m.status === 'hold'));
   const collapse = collapseFamilies(located);
@@ -228,44 +355,77 @@ export async function importStaging(client: Db, input: {
         [familyId, firebaseFamilyId],
       );
     }
+    const interval = member.billingCadence
+      || cadenceForPlan({ name: member.plan, grandfathered: /grandfather/i.test(member.plan) });
     let plan = await client.query(
-      `select id from plans where location_id = $1 and name = $2 limit 1`,
-      [member.locationId, member.plan],
+      `select id from plans
+       where location_id = $1 and name = $2 and amount_cents = $3 and interval = $4::plan_interval
+       limit 1`,
+      [member.locationId, member.plan, member.amountCents, interval],
     );
     if (!plan.rowCount) {
-      const interval = cadenceForPlan({ name: member.plan, grandfathered: /grandfather/i.test(member.plan) });
       const program = /mini/i.test(member.plan) ? 'mini_tigers' : 'taekwondo';
       plan = await client.query(
         `insert into plans (location_id, name, program, amount_cents, interval, grandfathered)
-         values ($1, $2, $3, $4, $5, $6) returning id`,
+         values ($1, $2, $3, $4, $5::plan_interval, $6) returning id`,
         [member.locationId, member.plan, program, member.amountCents, interval, /grandfather/i.test(member.plan)],
       );
     }
     const status = member.status === 'hold' ? 'hold' : 'active';
+    const anchor = member.joined || '2026-01-01';
+    const nextBill = member.billingCadence
+      ? nextBillOnAfterCutover({
+        cadence: member.billingCadence,
+        anchor,
+        lastPaidOn: member.lastPaidOn,
+        cutover: input.cutoverOn || CUTOVER_ON,
+      })
+      : member.nextBillOn;
     const existingMs = await client.query(
-      `select id from memberships where location_id = $1 and gymdesk_member_id = $2`,
-      [member.locationId, member.memberId],
+      `select id from memberships where location_id = $1 and gymdesk_member_id = $2 and plan_id = $3`,
+      [member.locationId, member.memberId, plan.rows[0].id],
     );
     let membershipId = existingMs.rows[0]?.id as string | undefined;
     if (!membershipId) {
       const ms = await client.query(
         `insert into memberships
-           (family_id, location_id, plan_id, status, biller, started_on, anchor_on, next_bill_on, paid_through_on, gymdesk_member_id, discount_bps, prepaid)
-         values ($1, $2, $3, $4, 'gymdesk', $5, $5, $6, $7, $8, $9, $10) returning id`,
+           (family_id, location_id, plan_id, status, biller, started_on, anchor_on, next_bill_on, paid_through_on,
+            gymdesk_member_id, discount_bps, prepaid, billing_cadence, manual_payment, last_paid_on)
+         values ($1, $2, $3, $4, 'gymdesk', $5, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning id`,
         [
           familyId,
           member.locationId,
           plan.rows[0].id,
           status,
-          member.joined || '2026-01-01',
-          member.nextBillOn,
+          anchor,
+          nextBill,
           member.paidThroughOn,
           member.memberId,
           member.discountBps,
           member.prepaid,
+          member.billingCadence,
+          member.manualPayment,
+          member.lastPaidOn,
         ],
       );
       membershipId = ms.rows[0].id as string;
+    } else {
+      await client.query(
+        `update memberships
+         set billing_cadence = $2, next_bill_on = $3, last_paid_on = $4, manual_payment = $5,
+             discount_bps = $6, paid_through_on = $7, anchor_on = $8
+         where id = $1`,
+        [
+          membershipId,
+          member.billingCadence,
+          nextBill,
+          member.lastPaidOn,
+          member.manualPayment,
+          member.discountBps,
+          member.paidThroughOn,
+          anchor,
+        ],
+      );
     }
     await client.query(
       `insert into membership_members (membership_id, member_id) values ($1, $2) on conflict do nothing`,
@@ -313,18 +473,19 @@ export async function importStaging(client: Db, input: {
   }
   for (const hold of input.holds) {
     const ms = await client.query(
-      `select id from memberships where gymdesk_member_id = $1 limit 1`,
+      `select id from memberships where gymdesk_member_id = $1`,
       [hold.memberId],
     );
-    if (!ms.rowCount) continue;
-    await client.query(
-      `insert into holds (membership_id, start_on, end_on, reason, status)
-       select $1, $2, $3, $4, 'approved'
-       where not exists (
-         select 1 from holds where membership_id = $1 and start_on = $2
-       )`,
-      [ms.rows[0].id, hold.startOn, hold.endOn, hold.reason],
-    );
+    for (const row of ms.rows) {
+      await client.query(
+        `insert into holds (membership_id, start_on, end_on, reason, status)
+         select $1, $2, $3, $4, 'approved'
+         where not exists (
+           select 1 from holds where membership_id = $1 and start_on = $2
+         )`,
+        [row.id, hold.startOn, hold.endOn, hold.reason],
+      );
+    }
   }
   let waivers = 0;
   for (const waiver of input.waivers) {
@@ -353,6 +514,10 @@ export async function importStaging(client: Db, input: {
     firebaseFamilyIdsRetained: [...new Set(located.flatMap(m => m.firebaseFamilyId ? [m.firebaseFamilyId] : []))],
     waivers,
     holds: input.holds.length,
+    rejected: input.rejected || [],
+    blankMemberIds: (input.rejected || []).filter(row => row.reason === 'blank_member_id').length,
+    unknownFrequencies: (input.rejected || []).filter(row => row.reason === 'unknown_frequency').length,
+    frequencyColumn: input.members.some(row => row.billingCadence != null) || (input.rejected || []).some(row => row.reason === 'unknown_frequency'),
   };
   await client.query(
     `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-staging', 'ok', $1::jsonb, now())`,

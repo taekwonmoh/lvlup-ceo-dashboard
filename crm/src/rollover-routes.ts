@@ -10,6 +10,7 @@ import { platformRoleOf, type PlatformRole } from './scope.ts';
 import { isLocationId, matchingWorkflows, planEnrollment, type AutomationWorkflow, type LocationAutomationSettings } from './automations.ts';
 import { netTuitionCents } from './shadow-billing.ts';
 import { billingDecision } from './holds.ts';
+import { membershipCadence, periodEndOn } from './billing.ts';
 import {
   applyTuitionCredits,
   firstRolloverOn,
@@ -616,10 +617,18 @@ export async function buildMembershipDraft(client: Db, input: {
     `select ms.id, ms.family_id, ms.location_id, ms.status, ms.biller, ms.prepaid,
             to_char(ms.next_bill_on, 'YYYY-MM-DD') as next_bill_on,
             to_char(ms.paid_through_on, 'YYYY-MM-DD') as paid_through_on,
-            ms.discount_bps, ms.rollover_enabled, ms.rollover_cancelled, ms.rollover_cadence,
+            ms.discount_bps, ms.billing_cadence, ms.manual_payment, ms.gymdesk_member_id,
+            ms.rollover_enabled, ms.rollover_cancelled, ms.rollover_cadence,
             ms.rollover_amount_cents,
             to_char(ms.rollover_anchor_on, 'YYYY-MM-DD') as rollover_anchor_on,
-            ms.rollover_anchor_day, p.amount_cents,
+            ms.rollover_anchor_day, p.amount_cents, p.interval::text as interval,
+            p.grandfathered, p.name as plan_name, p.program::text as program,
+            exists (
+              select 1 from payment_profiles pp
+              where pp.family_id = ms.family_id
+                and pp.location_id = ms.location_id
+                and pp.payment_profile_id is not null
+            ) as has_card,
             h.status as hold_status, to_char(h.start_on, 'YYYY-MM-DD') as hold_start,
             to_char(h.end_on, 'YYYY-MM-DD') as hold_end
      from memberships ms
@@ -652,7 +661,34 @@ export async function buildMembershipDraft(client: Db, input: {
     };
   }
 
+  const imported = ms.billing_cadence != null || (ms.gymdesk_member_id != null && String(ms.gymdesk_member_id).trim() !== '');
+  const gymdeskId = ms.gymdesk_member_id == null ? '' : String(ms.gymdesk_member_id).trim();
+  const gateReasons: string[] = [];
+  if (imported && !gymdeskId) gateReasons.push('blank_member_id');
+  if (ms.manual_payment === true) gateReasons.push('manual_payment');
+  if (imported && ms.has_card !== true) gateReasons.push('no_card');
+  if (gateReasons.length) {
+    return {
+      action: 'skip',
+      charged: false,
+      submitted: false,
+      reason: 'blocked_' + gateReasons[0],
+      invoice: null,
+      referralRewards: [],
+      bonusMonths: [],
+    };
+  }
+
   const cadence = normalizeRolloverCadence(ms.rollover_cadence);
+  const billCadence = membershipCadence({
+    billingCadence: ms.billing_cadence == null ? null : String(ms.billing_cadence),
+    plan: {
+      name: ms.plan_name == null ? '' : String(ms.plan_name),
+      program: ms.program == null ? '' : String(ms.program),
+      grandfathered: ms.grandfathered === true,
+      interval: ms.interval == null ? null : String(ms.interval),
+    },
+  });
   let gross = 0;
   let reason = 'skipped_not_due';
   let due = false;
@@ -695,7 +731,7 @@ export async function buildMembershipDraft(client: Db, input: {
       due = true;
       reason = 'would_charge';
       gross = netTuitionCents(ms.amount_cents, ms.discount_bps);
-      periodEnd = periodEndFor(cadence || 'every_4_weeks', input.on);
+      periodEnd = periodEndOn(billCadence, input.on);
     }
   }
 

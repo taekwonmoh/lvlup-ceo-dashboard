@@ -1,0 +1,13 @@
+member_id,first_name,last_name,status,joined,rank,email,location,plan,amount,frequency,last_paid_on,next_bill_on,paid_through_on,prepaid,discount_bps,payment_method,card_on_file,firebase_family_id,firebase_family_scheme,firebase_student_key
+90001001,North,Sample,active,2024-03-03,Yellow,north.sample@example.test,Waunakee,Standard,209.00,monthly,2026-12-03,2024-06-01,,0,,card,yes,fam_northsample0001,hash,gymdesk_90001001
+90001002,West,Sample,active,2024-04-07,White,west.sample@example.test,Waunakee,Standard,224.00,every 4 weeks,2026-12-07,2024-01-01,,0,0,card,yes,fam_westsample0001,hash,gymdesk_90001002
+90001003,East,Sample,active,2025-01-06,Orange,east.sample@example.test,East Madison,Weekly Add-on,25.00,weekly,2026-12-28,2024-02-01,,0,,card,yes,fam_eastsample0001,hash,gymdesk_90001003
+90001004,South,Sample,active,2025-05-21,Green,south.sample@example.test,Verona,Two Week,40.00,every 2 weeks,2026-12-21,2023-05-21,,0,1000,card,yes,fam_southsample001,hash,gymdesk_90001004
+90001005,River,Sample,active,2024-08-01,Blue,river.sample@example.test,DeForest,Leadership,300.00,every 6 months,2026-08-01,2024-08-01,,0,0,card,yes,fam_riversample001,hash,gymdesk_90001005
+90001006,Lake,Sample,active,2023-06-15,Camo,lake.sample@example.test,DeForest,Legacy Year,500.00,yearly,2026-06-15,2023-06-15,,0,,card,yes,fam_lakesample0001,hash,gymdesk_90001006
+90001007,Glen,Sample,active,2024-12-01,Yellow,glen.sample@example.test,Waunakee,Standard,199.00,monthly,2026-12-01,2024-12-01,,0,0,card,yes,fam_glensample0001,hash,gymdesk_90001007
+90001007,Glen,Sample,active,2024-12-01,Yellow,glen.sample@example.test,Waunakee,After School,30.00,weekly,2026-12-30,2024-12-30,,0,,card,yes,fam_glensample0001,hash,gymdesk_90001007
+90001008,Dale,Sample,active,2025-02-10,White,dale.sample@example.test,Go Ninja Waunakee,Academy,189.00,monthly,2026-12-10,2025-02-10,,0,0,card,no,fam_dalesample0001,hash,gymdesk_90001008
+90001009,Fern,Sample,active,2025-03-05,Orange,fern.sample@example.test,Verona,Standard,179.00,monthly,2026-12-05,2025-03-05,,0,,cash,yes,fam_fernsample0001,hash,gymdesk_90001009
+,Blank,Sample,active,2025-04-01,White,blank.sample@example.test,East Madison,Standard,100.00,monthly,2026-12-01,2025-04-01,,0,0,card,yes,fam_blanksample001,hash,gymdesk_blank
+90001010,Quinn,Sample,active,2025-06-01,Green,quinn.sample@example.test,Verona,Standard,150.00,quarterly,2026-12-01,2025-06-01,,0,0,card,yes,fam_quinnsample001,hash,gymdesk_90001010

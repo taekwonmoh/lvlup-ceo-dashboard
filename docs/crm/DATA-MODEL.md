@@ -36,7 +36,7 @@ family ──< guardian_family >── guardian (email, can sign in)
 
 ## Memberships and plans
 
-`plans`: `location_id`, name (`Standard`, `Mini-Tigers`, `Athlete Development`, `Legacy`, `Tiger Leaders`, Go Ninja membership, party package), `amount_cents`, `interval` (`every_4_weeks`, `monthly`, `prepaid_term`), `program` (`taekwondo`, `mini_tigers`, `tigers`, `leadership`, `goninja`). Price changes insert a new plan version. Memberships point at the version they were sold.
+`plans`: `location_id`, name (`Standard`, `Mini-Tigers`, `Athlete Development`, `Legacy`, `Tiger Leaders`, Go Ninja membership, party package), `amount_cents`, `interval` (`weekly`, `every_2_weeks`, `every_4_weeks`, `monthly`, `every_6_months`, `yearly`, `prepaid_term`), `program` (`taekwondo`, `mini_tigers`, `tigers`, `leadership`, `goninja`). Price changes insert a new plan version. Memberships point at the version they were sold. An imported membership also stores `billing_cadence`, `manual_payment`, and `last_paid_on`. A member may have more than one membership at the same school.
 
 `memberships`:
 
