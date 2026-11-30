@@ -15,7 +15,7 @@ import {
 } from '../src/billing.ts';
 import { billingRunGates, previewBillingRun, reconcileSchools } from '../src/billing-run.ts';
 import { netTuitionCents } from '../src/shadow-billing.ts';
-import { blankMemberIdReport, isManualPayment, parseStagingImport, parseStagingMembers, scheduleImportedMember } from '../src/import-job.ts';
+import { blankMemberIdReport, classifyPaymentMethod, isManualPayment, parseStagingImport, parseStagingMembers, scheduleImportedMember } from '../src/import-job.ts';
 import { CUTOVER_ON, draftDates } from '../src/billing.ts';
 
 const fixture = join(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'platform', 'cutover-shadow.csv');
@@ -269,17 +269,17 @@ test('next payment date anchors every cadence, and last_paid_on wins', () => {
   assert.equal(importedNextBillOn({ cadence: 'monthly' }), null);
 
   const text = [
-    'member_id,first_name,last_name,status,joined,email,location,plan,amount,frequency,last_paid_on,next_payment_date',
-    '90002001,Robin,Sample,active,2024-01-15,robin.sample@example.test,Waunakee,Weekly,25.00,weekly,,2026-12-18',
-    '90002002,Reed,Sample,active,2024-01-15,reed.sample@example.test,Waunakee,Two Week,40.00,every 2 weeks,,2026-12-11',
-    '90002003,Remy,Sample,active,2024-01-15,remy.sample@example.test,East Madison,Four Week,209.00,every 4 weeks,,2026-12-04',
-    '90002004,Riley,Sample,active,2024-01-15,riley.sample@example.test,Verona,Standard,199.00,monthly,,2026-11-20',
-    '90002005,Rowan,Sample,active,2024-01-15,rowan.sample@example.test,DeForest,Leadership,300.00,every 6 months,,2026-08-01',
-    '90002006,Ryan,Sample,active,2024-01-15,ryan.sample@example.test,DeForest,Legacy Year,500.00,yearly,,2026-06-15',
-    '90002007,Rue,Sample,active,2024-01-15,rue.sample@example.test,Waunakee,Standard,209.00,monthly,,03/01/2027',
-    '90002008,Wren,Sample,active,2020-01-01,wren.sample@example.test,Waunakee,Standard,209.00,monthly,2026-12-10,2027-01-20',
-    '90002009,Noa,Sample,active,2024-06-01,noa.sample@example.test,Verona,Standard,150.00,weekly,,',
-    '90002010,Nico,Sample,active,2023-04-04,nico.sample@example.test,DeForest,Standard,150.00,monthly,yesterday,',
+    'member_id,first_name,last_name,status,joined,email,location,plan,amount,frequency,last_paid_on,next_payment_date,payment_method',
+    '90002001,Robin,Sample,active,2024-01-15,robin.sample@example.test,Waunakee,Weekly,25.00,weekly,,2026-12-18,card',
+    '90002002,Reed,Sample,active,2024-01-15,reed.sample@example.test,Waunakee,Two Week,40.00,every 2 weeks,,2026-12-11,card',
+    '90002003,Remy,Sample,active,2024-01-15,remy.sample@example.test,East Madison,Four Week,209.00,every 4 weeks,,2026-12-04,card',
+    '90002004,Riley,Sample,active,2024-01-15,riley.sample@example.test,Verona,Standard,199.00,monthly,,2026-11-20,card',
+    '90002005,Rowan,Sample,active,2024-01-15,rowan.sample@example.test,DeForest,Leadership,300.00,every 6 months,,2026-08-01,card',
+    '90002006,Ryan,Sample,active,2024-01-15,ryan.sample@example.test,DeForest,Legacy Year,500.00,yearly,,2026-06-15,card',
+    '90002007,Rue,Sample,active,2024-01-15,rue.sample@example.test,Waunakee,Standard,209.00,monthly,,03/01/2027,card',
+    '90002008,Wren,Sample,active,2020-01-01,wren.sample@example.test,Waunakee,Standard,209.00,monthly,2026-12-10,2027-01-20,card',
+    '90002009,Noa,Sample,active,2024-06-01,noa.sample@example.test,Verona,Standard,150.00,weekly,,,card',
+    '90002010,Nico,Sample,active,2023-04-04,nico.sample@example.test,DeForest,Standard,150.00,monthly,yesterday,,card',
   ].join('\n');
   const parsed = parseStagingImport(text);
   assert.equal(parsed.rejected.length, 2);
@@ -307,8 +307,8 @@ test('next payment date anchors every cadence, and last_paid_on wins', () => {
   assert.equal(scheduled['90002008'], '2027-01-10');
 
   const billOn = parseStagingImport([
-    'member_id,first_name,last_name,email,location,plan,amount,frequency,next_bill_on',
-    '90002016,Lane,Sample,lane.sample@example.test,Verona,Standard,150.00,yearly,2027-04-01',
+    'member_id,first_name,last_name,email,location,plan,amount,frequency,next_bill_on,payment_method',
+    '90002016,Lane,Sample,lane.sample@example.test,Verona,Standard,150.00,yearly,2027-04-01,card',
   ].join('\n'));
   assert.equal(billOn.rejected.length, 0);
   assert.equal(billOn.members[0].nextBillOn, '2027-04-01');
@@ -317,9 +317,9 @@ test('next payment date anchors every cadence, and last_paid_on wins', () => {
 
 test('a dropped blank member id is still on the billing-run gate report', () => {
   const text = [
-    'member_id,first_name,last_name,status,joined,email,location,plan,amount,frequency,next_payment_date',
-    ',Blank,Sample,active,2025-04-01,blank.sample@example.test,East Madison,Standard,100.00,monthly,2027-01-04',
-    '90002015,Sky,Sample,active,2024-01-15,sky.sample@example.test,East Madison,Standard,100.00,monthly,2027-01-04',
+    'member_id,first_name,last_name,status,joined,email,location,plan,amount,frequency,next_payment_date,payment_method',
+    ',Blank,Sample,active,2025-04-01,blank.sample@example.test,East Madison,Standard,100.00,monthly,2027-01-04,card',
+    '90002015,Sky,Sample,active,2024-01-15,sky.sample@example.test,East Madison,Standard,100.00,monthly,2027-01-04,card',
   ].join('\n');
   const parsed = parseStagingImport(text);
   assert.equal(parsed.members.length, 1);
@@ -365,4 +365,127 @@ test('a dropped blank member id is still on the billing-run gate report', () => 
   assert.equal(passedIn.count, 1);
   assert.equal(passedIn.rows[0].row, null);
   assert.equal(passedIn.rows[0].locationId, 'verona');
+});
+
+test('gymdesk payment_method_type keeps manual payers off the card draft', () => {
+  assert.equal(classifyPaymentMethod('Manual'), 'manual');
+  assert.equal(classifyPaymentMethod('MANUAL'), 'manual');
+  assert.equal(classifyPaymentMethod('ACH-manual'), 'manual');
+  assert.equal(classifyPaymentMethod('Credit Card'), 'card');
+  assert.equal(classifyPaymentMethod('credit_card'), 'card');
+  assert.equal(classifyPaymentMethod('venmo'), 'unknown');
+  assert.equal(classifyPaymentMethod(''), 'blank');
+  assert.equal(isManualPayment('Manual'), true);
+  assert.equal(isManualPayment('cash'), true);
+  assert.equal(isManualPayment('check'), true);
+  assert.equal(isManualPayment('ACH-manual'), true);
+  assert.equal(isManualPayment('card'), false);
+  assert.equal(isManualPayment('Credit Card'), false);
+
+  const text = [
+    'member_id,first_name,last_name,email,location,plan,amount,frequency,next_payment_date,payment_method_type,card_on_file',
+    '90003001,Mina,Sample,mina.sample@example.test,Waunakee,Standard,209.00,monthly,2027-01-15,Manual,yes',
+    '90003002,Cara,Sample,cara.sample@example.test,Waunakee,Standard,209.00,monthly,2027-01-15,Credit Card,yes',
+    '90003003,Cal,Sample,cal.sample@example.test,Verona,Standard,179.00,monthly,2027-01-15,cash,yes',
+    '90003004,Chet,Sample,chet.sample@example.test,Verona,Standard,179.00,monthly,2027-01-15,check,yes',
+    '90003005,Asha,Sample,asha.sample@example.test,East Madison,Standard,189.00,monthly,2027-01-15,ACH-manual,yes',
+  ].join('\n');
+  const parsed = parseStagingImport(text);
+  assert.equal(parsed.rejected.length, 0);
+  assert.equal(parsed.members.find(row => row.memberId === '90003001')?.manualPayment, true);
+  assert.equal(parsed.members.find(row => row.memberId === '90003002')?.manualPayment, false);
+  assert.equal(parsed.members.find(row => row.memberId === '90003003')?.manualPayment, true);
+  assert.equal(parsed.members.find(row => row.memberId === '90003004')?.manualPayment, true);
+  assert.equal(parsed.members.find(row => row.memberId === '90003005')?.manualPayment, true);
+
+  const gates = billingRunGates(parsed.members.map(row => ({
+    id: row.memberId,
+    memberId: row.memberId,
+    locationId: row.locationId,
+    plan: row.plan,
+    email: row.email,
+    amountCents: row.amountCents,
+    cadence: row.billingCadence || 'monthly',
+    nextBillOn: scheduleImportedMember(row),
+    manualPayment: row.manualPayment,
+    hasCard: row.cardOnFile,
+    imported: true,
+  })));
+  for (const memberId of ['90003001', '90003003', '90003004', '90003005']) {
+    assert.equal(gates.ready.some(row => row.memberId === memberId), false, memberId);
+    assert.ok(gates.blocked.some(row => row.memberId === memberId && row.reasons.includes('manual_payment')), memberId);
+  }
+  assert.deepEqual(gates.blocked.find(row => row.memberId === '90003001')?.reasons, ['manual_payment']);
+  assert.ok(gates.ready.some(row => row.memberId === '90003002'));
+  assert.equal(gates.blocked.some(row => row.memberId === '90003002'), false);
+
+  const spaced = parseStagingImport([
+    'member_id,first_name,last_name,email,location,plan,amount,billing frequency,next payment date,Payment Method Type,card_on_file',
+    '90003031,Moe,Sample,moe.sample@example.test,Waunakee,Standard,209.00,monthly,2027-01-15,MANUAL,yes',
+  ].join('\n'));
+  assert.equal(spaced.rejected.length, 0);
+  assert.equal(spaced.members[0].manualPayment, true);
+  assert.equal(spaced.members[0].billingCadence, 'monthly');
+  assert.ok(billingRunGates([{
+    id: '90003031',
+    memberId: '90003031',
+    locationId: spaced.members[0].locationId,
+    plan: spaced.members[0].plan,
+    amountCents: spaced.members[0].amountCents,
+    cadence: 'monthly',
+    nextBillOn: scheduleImportedMember(spaced.members[0]),
+    manualPayment: spaced.members[0].manualPayment,
+    hasCard: true,
+    imported: true,
+  }]).blocked.some(row => row.reasons.includes('manual_payment')));
+
+  const missing = parseStagingImport([
+    'member_id,first_name,last_name,email,location,plan,amount,frequency,next_payment_date,card_on_file',
+    '90003011,Nell,Sample,nell.sample@example.test,Waunakee,Standard,209.00,monthly,2027-01-15,yes',
+    '90003012,Ned,Sample,ned.sample@example.test,Verona,Standard,179.00,weekly,2027-01-08,yes',
+  ].join('\n'));
+  assert.equal(missing.members.length, 0);
+  assert.equal(missing.rejected.length, 2);
+  assert.ok(missing.rejected.every(row => row.reason === 'missing_payment_method'));
+  assert.match(missing.rejected[0].message, /payment_method_type/);
+  assert.match(missing.rejected[0].message, /not defaulted to a card/);
+  assert.throws(() => parseStagingMembers([
+    'member_id,first_name,last_name,email,location,plan,amount,frequency,next_payment_date',
+    '90003011,Nell,Sample,nell.sample@example.test,Waunakee,Standard,209.00,monthly,2027-01-15',
+  ].join('\n')), /payment_method_type/);
+
+  const membership = parseStagingImport([
+    'member_id,first_name,last_name,email,location,plan,amount,membership',
+    '90003013,Morgan,Sample,morgan.sample@example.test,DeForest,Standard,189.00,Leadership',
+  ].join('\n'));
+  assert.equal(membership.members.length, 0);
+  assert.equal(membership.rejected[0].reason, 'missing_payment_method');
+
+  const unknown = parseStagingImport([
+    'member_id,first_name,last_name,email,location,plan,amount,frequency,next_payment_date,payment_method_type,card_on_file',
+    '90003021,Uma,Sample,uma.sample@example.test,Waunakee,Standard,209.00,monthly,2027-01-15,venmo,yes',
+  ].join('\n'));
+  assert.equal(unknown.members.length, 0);
+  assert.equal(unknown.rejected[0].reason, 'unknown_payment_method');
+  assert.equal(unknown.rejected[0].row, 2);
+  assert.match(unknown.rejected[0].message, /venmo/);
+  assert.match(unknown.rejected[0].message, /not defaulted to a card/);
+
+  const blankPay = parseStagingImport([
+    'member_id,first_name,last_name,email,location,plan,amount,frequency,next_payment_date,payment_method_type',
+    '90003022,Blair,Sample,blair.sample@example.test,East Madison,Standard,189.00,monthly,2027-01-15,',
+  ].join('\n'));
+  assert.equal(blankPay.members.length, 0);
+  assert.equal(blankPay.rejected[0].reason, 'missing_payment_method');
+  assert.match(blankPay.rejected[0].message, /blank/);
+  assert.match(blankPay.rejected[0].message, /not defaulted to a card/);
+
+  const roster = parseStagingImport([
+    'member_id,first_name,last_name,email,location,plan,amount',
+    '90003051,Pat,Sample,pat.sample@example.test,Waunakee,Standard,209.00',
+  ].join('\n'));
+  assert.equal(roster.rejected.length, 0);
+  assert.equal(roster.members.length, 1);
+  assert.equal(roster.members[0].billingCadence, null);
+  assert.equal(roster.members[0].manualPayment, false);
 });
