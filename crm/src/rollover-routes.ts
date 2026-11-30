@@ -11,6 +11,7 @@ import { isLocationId, matchingWorkflows, planEnrollment, type AutomationWorkflo
 import { netTuitionCents } from './shadow-billing.ts';
 import { billingDecision } from './holds.ts';
 import { membershipCadence, periodEndOn } from './billing.ts';
+import { paymentMethodMissing } from './billing-run.ts';
 import {
   applyTuitionCredits,
   firstRolloverOn,
@@ -617,7 +618,8 @@ export async function buildMembershipDraft(client: Db, input: {
     `select ms.id, ms.family_id, ms.location_id, ms.status, ms.biller, ms.prepaid,
             to_char(ms.next_bill_on, 'YYYY-MM-DD') as next_bill_on,
             to_char(ms.paid_through_on, 'YYYY-MM-DD') as paid_through_on,
-            ms.discount_bps, ms.billing_cadence, ms.manual_payment, ms.gymdesk_member_id,
+            ms.discount_bps, ms.billing_cadence, ms.manual_payment, ms.autopay_method,
+            ms.payment_method_on_file, ms.gymdesk_member_id,
             ms.rollover_enabled, ms.rollover_cancelled, ms.rollover_cadence,
             ms.rollover_amount_cents,
             to_char(ms.rollover_anchor_on, 'YYYY-MM-DD') as rollover_anchor_on,
@@ -628,7 +630,15 @@ export async function buildMembershipDraft(client: Db, input: {
               where pp.family_id = ms.family_id
                 and pp.location_id = ms.location_id
                 and pp.payment_profile_id is not null
+                and (pp.method_type is null or pp.method_type = 'card')
             ) as has_card,
+            exists (
+              select 1 from payment_profiles pp
+              where pp.family_id = ms.family_id
+                and pp.location_id = ms.location_id
+                and pp.payment_profile_id is not null
+                and pp.method_type = 'bank'
+            ) as has_bank,
             h.status as hold_status, to_char(h.start_on, 'YYYY-MM-DD') as hold_start,
             to_char(h.end_on, 'YYYY-MM-DD') as hold_end
      from memberships ms
@@ -666,7 +676,12 @@ export async function buildMembershipDraft(client: Db, input: {
   const gateReasons: string[] = [];
   if (imported && !gymdeskId) gateReasons.push('blank_member_id');
   if (ms.manual_payment === true) gateReasons.push('manual_payment');
-  if (imported && ms.has_card !== true) gateReasons.push('no_card');
+  if (imported && paymentMethodMissing({
+    hasCard: ms.has_card === true,
+    hasBankProfile: ms.has_bank === true,
+    autopayMethod: ms.autopay_method === 'card' || ms.autopay_method === 'bank' ? ms.autopay_method : null,
+    paymentMethodOnFile: ms.payment_method_on_file === true,
+  })) gateReasons.push('no_card');
   if (gateReasons.length) {
     return {
       action: 'skip',

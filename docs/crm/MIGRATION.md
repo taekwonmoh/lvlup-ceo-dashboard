@@ -80,7 +80,20 @@ Headers are matched case-insensitively after trimming. The recurring membership 
 | Scheduled last tuition draft | `last_paid_on` | `last_paid`, `last_payment_on`, `last paid on` |
 | Next payment date | `next_payment_date` | `next_bill_on`, `next payment date`, `next bill date`, `next_bill_date` |
 
-`payment_method_type` is the payment-method column on GymDesk's recurring export. Values are normalized case-insensitively, and `_` or `-` is treated as a space, so `Manual`, `MANUAL`, and `ACH-manual` compare as `manual` and `ach manual`. `Manual`, cash, check, cheque, ACH, and ACH-manual set `manual_payment`, and the billing run blocks those memberships. `card` and `credit card` stay card payers. Any other payment-method value rejects that row. It is not stored as a card. A file with a frequency or membership column and no payment-method column rejects every billable row the same way. A member roster that has neither column is unchanged. The roster product column `plan` is not a membership column.
+`payment_method_type` is the payment-method column on GymDesk's recurring export. The live export uses `Payment Card` and `Bank Account`. Values are normalized case-insensitively, and `_` or `-` is treated as a space, so `Payment Card`, `ACH-manual`, and `e-check` compare as `payment card`, `ach manual`, and `e check`.
+
+| GymDesk value | Stored as | Billing run |
+|---|---|---|
+| `Payment Card`, `card`, `credit card`, `debit`, `debit card`, `cc`, `card on file` | `autopay_method = card`. `manual_payment` false. | Auto-draft on a card CIM profile. `card_on_file` must be yes, or a card profile must exist. |
+| `Bank Account`, `bank`, `ACH`, `eCheck`, `e-check`, `checking`, `savings` | `autopay_method = bank`. `manual_payment` false. | Auto-draft, the same way GymDesk drafts a stored bank account (ACH / eCheck through Authorize.net). Not manual. |
+| `Manual`, `manual payment`, `cash`, `check`, `cheque`, `ACH manual`, `manual ACH`, `invoice`, `comp`, `offline` | `manual_payment` true. `autopay_method` null. | Blocked and listed for staff. Plain `ACH` is not in this list. |
+| Blank, or any other value (`Venmo`, and the rest) | Not stored. | The row is rejected. It is not saved as a card. |
+
+`card_on_file` describes a card. GymDesk leaves it blank or `no` for a Bank Account family. That column does not mean the family has no payment method. A `Bank Account` row is stored with `payment_method_on_file` true unless the export has an explicit no-method flag (`payment_method_on_file` / `method_on_file` / `has_payment_method` set to no, or `no_payment_method` set to yes). The billing gate's `no_card` reason means no payment method on file. A bank profile, or a Bank Account row without that flag, clears it. A card payer is still blocked when `card_on_file` is no and no card profile exists.
+
+The recurring export also uses `member_name`, `gymdesk_member_id`, and `discount`. `member_name` fills first and last when `first_name` is empty. `gymdesk_member_id` is the member id when `member_id` is empty. `discount` is not `discount_bps`. A value in `discount` does not reject the row and is not written as basis points.
+
+A file with a frequency or membership column and no payment-method column rejects every billable row. It is not defaulted to a card. A member roster that has neither column is unchanged. The roster product column `plan` is not a membership column. `memberships.autopay_method` and `payment_profiles.method_type` are the card-versus-bank distinction (`crm/migrations/023_autopay_method.sql`). That file is not applied to a live database by this change.
 
 The first CRM draft is on or after January 1, 2027:
 
@@ -94,8 +107,8 @@ The dry run must show:
 - each membership keeps its GymDesk frequency (monthly stays monthly; weekly, every 2 weeks, every 6 months, and yearly draft on that grid)
 - a member with two plans at one school keeps both
 - the first CRM draft follows the schedule rule above, so December is not drafted again
-- rows with no card, a manual or non-card payment, or a blank GymDesk member id are blocked and listed, with a count and the source row, and are not drafted
-- a billable row with no payment-method column, a blank payment method, or a payment method other than card or a known non-card value is rejected and is not drafted as a card
+- rows with no payment method on file, a manual payment (cash, check, ACH manual), or a blank GymDesk member id are blocked and listed, with a count and the source row, and are not drafted. A Bank Account row is not blocked for a blank or `no` `card_on_file`
+- a billable row with no payment-method column, a blank payment method, or a payment method other than a known card, bank, or manual value is rejected and is not drafted as a card
 - DeForest and Go Ninja match their own merchant, not Waunakee's
 
 Unknown frequencies fail the row. They are not saved as every 4 weeks. Live charging stays off for that dry run.

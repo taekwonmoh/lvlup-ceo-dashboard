@@ -36,7 +36,7 @@ family ──< guardian_family >── guardian (email, can sign in)
 
 ## Memberships and plans
 
-`plans`: `location_id`, name (`Standard`, `Mini-Tigers`, `Athlete Development`, `Legacy`, `Tiger Leaders`, Go Ninja membership, party package), `amount_cents`, `interval` (`weekly`, `every_2_weeks`, `every_4_weeks`, `monthly`, `every_6_months`, `yearly`, `prepaid_term`), `program` (`taekwondo`, `mini_tigers`, `tigers`, `leadership`, `goninja`). Price changes insert a new plan version. Memberships point at the version they were sold. An imported membership also stores `billing_cadence`, `manual_payment`, and `last_paid_on`. A member may have more than one membership at the same school.
+`plans`: `location_id`, name (`Standard`, `Mini-Tigers`, `Athlete Development`, `Legacy`, `Tiger Leaders`, Go Ninja membership, party package), `amount_cents`, `interval` (`weekly`, `every_2_weeks`, `every_4_weeks`, `monthly`, `every_6_months`, `yearly`, `prepaid_term`), `program` (`taekwondo`, `mini_tigers`, `tigers`, `leadership`, `goninja`). Price changes insert a new plan version. Memberships point at the version they were sold. An imported membership also stores `billing_cadence`, `manual_payment`, `last_paid_on`, `autopay_method` (`card` or `bank`), and `payment_method_on_file`. `manual_payment` is cash, check, or ACH manual. A GymDesk Bank Account is `autopay_method = bank` and is not manual. `card_on_file` is not that column. A member may have more than one membership at the same school.
 
 `memberships`:
 
@@ -124,7 +124,7 @@ Dashboard fields staff already edit (`completedBy`, `cancelDate`, `retentionNote
 
 `invoice_lines`: description, amount, kind (`tuition`, `proration`, `hold_fee`, `notice_tuition`, `party`, `prepaid`, `upgrade`, `retail`, `refund_credit`).
 
-`payment_profiles`: location (the merchant), family, `customer_profile_id`, `payment_profile_id`, brand, last4, exp month, exp year, `is_default`. Unique on `(location_id, customer_profile_id, payment_profile_id)`. No PAN column exists, so a migration cannot “just add it.”
+`payment_profiles`: location (the merchant), family, `customer_profile_id`, `payment_profile_id`, brand, last4, exp month, exp year, `is_default`, `method_type` (`card` or `bank`, null on older rows). Unique on `(location_id, customer_profile_id, payment_profile_id)`. No PAN column exists, so a migration cannot “just add it.” The billing run uses `method_type` with `memberships.autopay_method` to choose a card profile or a bank profile.
 
 `charges`: invoice, profile, `idempotency_key`, `amount_cents`, `status` (`pending`, `approved`, `declined`, `error`, `voided`, `refunded`), Authorize.net `trans_id`, response code, `merchant_account_id`.
 

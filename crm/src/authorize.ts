@@ -65,6 +65,30 @@ export function submitCharge(): never {
   throw new CrmError(403, 'charges_disabled', 'This backbone never submits a charge.');
 }
 
+export type CimMethodType = 'card' | 'bank';
+
+/**
+ * Pick the CIM payment profile the billing run should charge.
+ * A bank membership is not given a profile that is known to be a card, and a
+ * card membership is not given a profile that is known to be a bank.
+ * An untyped profile (imported before this distinction) is still usable.
+ */
+export function selectCimProfile<T extends { paymentProfileId?: string | null; methodType?: CimMethodType | null }>(
+  profiles: T[],
+  autopayMethod: CimMethodType | null,
+): T | null {
+  const usable = profiles.filter(row => !!row.paymentProfileId);
+  if (!usable.length) return null;
+  if (autopayMethod) {
+    const typed = usable.find(row => row.methodType === autopayMethod);
+    if (typed) return typed;
+    if (usable.some(row => row.methodType && row.methodType !== autopayMethod)) {
+      return usable.find(row => !row.methodType) || null;
+    }
+  }
+  return usable.find(row => !row.methodType) || usable[0];
+}
+
 export type SandboxProfile = {
   customerProfileId: string;
   merchantCustomerId: string;

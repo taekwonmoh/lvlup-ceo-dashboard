@@ -20,6 +20,8 @@ export type CimProfile = {
   paymentProfileId: string | null;
   brand: string | null;
   last4: string | null;
+  /** Authorize.net profile kind, when the CIM record says so. Absent on older fixtures. */
+  methodType?: 'card' | 'bank' | null;
 };
 
 export type LeadRow = {
@@ -124,6 +126,7 @@ export type ProfileMatch = {
   brand: string | null;
   last4: string | null;
   hasPaymentMethod: boolean;
+  methodType: 'card' | 'bank' | null;
 };
 
 export type MatchReport = {
@@ -155,6 +158,7 @@ export function matchCimProfiles(members: { memberId: string; locationId: string
       brand: p.brand,
       last4: p.last4,
       hasPaymentMethod: !!p.paymentProfileId,
+      methodType: p.methodType === 'card' || p.methodType === 'bank' ? p.methodType : null,
     });
   }
   const profileWithoutMember = profiles
