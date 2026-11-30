@@ -77,17 +77,18 @@ function loaders(): CrmLoaders {
       };
     },
     async loadPlatformFixtures() {
-      const [membersCsv, paymentsCsv, cimRaw, holdsRaw, waiversRaw] = await Promise.all([
+      const [membersCsv, paymentsCsv, cimRaw, holdsRaw, waiversRaw, paymentCrosswalkCsv] = await Promise.all([
         readFile(join(root, 'fixtures/platform/members.csv'), 'utf8'),
         readFile(join(root, 'fixtures/platform/payments.csv'), 'utf8'),
         readFile(join(root, 'fixtures/platform/cim-profiles.json'), 'utf8'),
         readFile(join(root, 'fixtures/platform/holds.json'), 'utf8'),
         readFile(join(root, 'fixtures/platform/waivers.json'), 'utf8'),
+        readFile(join(root, 'fixtures/platform/payment-crosswalk.csv'), 'utf8'),
       ]);
       const cim = JSON.parse(cimRaw) as { profiles: CimProfile[] };
       const holds = JSON.parse(holdsRaw) as { holds: { memberId: string; startOn: string; endOn: string; reason: string }[] };
       const waivers = JSON.parse(waiversRaw) as { waivers: { memberId: string; version: string; signedOn: string }[] };
-      return { membersCsv, paymentsCsv, profiles: cim.profiles, holds: holds.holds, waivers: waivers.waivers };
+      return { membersCsv, paymentsCsv, profiles: cim.profiles, holds: holds.holds, waivers: waivers.waivers, paymentCrosswalkCsv };
     },
     async loadTasks() {
       const raw = await readFile(join(root, 'fixtures/firebase-tasks.json'), 'utf8');

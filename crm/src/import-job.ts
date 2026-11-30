@@ -13,7 +13,6 @@ import {
 } from './billing.ts';
 import { locationIdFromName, matchCimProfiles, type CimProfile } from './gymdesk.ts';
 import { findCardPayload } from './charge-gate.ts';
-import { selectCimProfile } from './authorize.ts';
 import { resolveRank } from './ranks.ts';
 
 export type Db = {
@@ -650,6 +649,7 @@ export async function importStaging(client: Db, input: {
 }) {
   const located = input.members.filter(m => m.locationId && (m.status === 'active' || m.status === 'hold'));
   const collapse = collapseFamilies(located);
+  // Diagnostic only. merchantCustomerId equaling a GymDesk member id is not a payment link.
   const report = matchCimProfiles(
     located.map(m => ({ memberId: m.memberId, locationId: m.locationId })),
     input.profiles,
@@ -819,36 +819,6 @@ export async function importStaging(client: Db, input: {
         );
       }
     }
-    const hit = selectCimProfile(
-      report.matched.filter(row => row.memberId === member.memberId),
-      member.autopayMethod,
-    );
-    if (hit?.paymentProfileId) {
-      const merchantLocation = merchantAccountFor(member.locationId).merchantLocationId;
-      let merchant = await client.query(`select id from merchant_accounts where location_id = $1`, [merchantLocation]);
-      if (!merchant.rowCount) {
-        merchant = await client.query(
-          `insert into merchant_accounts (location_id, label, environment, live_billing_enabled)
-           values ($1, $2, 'sandbox', false) returning id`,
-          [merchantLocation, merchantLocation + ' sandbox'],
-        );
-      }
-      const methodType = hit.methodType || member.autopayMethod;
-      await client.query(
-        `insert into payment_profiles
-           (location_id, family_id, customer_profile_id, payment_profile_id, brand, is_default, environment, method_type)
-         values ($1, $2, $3, $4, $5, true, 'sandbox', $6)
-         on conflict (location_id, customer_profile_id, payment_profile_id)
-         do update set method_type = coalesce(payment_profiles.method_type, excluded.method_type)`,
-        [merchantLocation, familyId, hit.customerProfileId, hit.paymentProfileId, hit.brand, methodType],
-      );
-      await client.query(
-        `update crm_private.identity_crosswalk
-         set customer_profile_id = $2, payment_profile_id = $3
-         where member_id = $1`,
-        [memberUuid, hit.customerProfileId, hit.paymentProfileId],
-      );
-    }
   }
   for (const hold of input.holds) {
     const ms = await client.query(
@@ -888,6 +858,7 @@ export async function importStaging(client: Db, input: {
     familiesCollapsed: collapse.collapsed,
     childLinksKept: located.length,
     matched: report.matched.filter(row => row.hasPaymentMethod).length,
+    paymentProfilesLinked: 0,
     memberWithoutProfile: report.memberWithoutProfile,
     profileWithoutMember: report.profileWithoutMember,
     profileWithoutPaymentMethod: report.profileWithoutPaymentMethod,

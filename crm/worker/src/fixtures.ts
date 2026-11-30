@@ -5,6 +5,7 @@
 import membersCsv from '../../fixtures/gymdesk-members.csv';
 import platformMembersCsv from '../../fixtures/platform/members.csv';
 import platformPaymentsCsv from '../../fixtures/platform/payments.csv';
+import platformPaymentCrosswalkCsv from '../../fixtures/platform/payment-crosswalk.csv';
 import cim from '../../fixtures/cim-profiles.json' with { type: 'json' };
 import leadsFile from '../../fixtures/gymdesk-leads.json' with { type: 'json' };
 import platformCim from '../../fixtures/platform/cim-profiles.json' with { type: 'json' };
@@ -36,6 +37,7 @@ export function workerLoaders(): CrmLoaders {
         profiles: cimProfiles.profiles,
         holds: holds.holds,
         waivers: waivers.waivers,
+        paymentCrosswalkCsv: platformPaymentCrosswalkCsv,
       };
     },
     async loadTasks() {

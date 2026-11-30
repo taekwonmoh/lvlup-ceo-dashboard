@@ -62,6 +62,7 @@ export type CrmLoaders = {
     profiles: CimProfile[];
     holds: StagingHold[];
     waivers: StagingWaiver[];
+    paymentCrosswalkCsv?: string;
   }>;
   loadTasks: () => Promise<FirebaseTaskExport>;
   loadSchedule: () => Promise<ScheduleExport>;

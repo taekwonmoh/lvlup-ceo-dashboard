@@ -14,8 +14,11 @@ import { netTuitionCents } from './shadow-billing.ts';
  * `no_card` is the no-payment-method gate. A card profile satisfies a card
  * payer. A bank payer is satisfied by `card_on_file` yes, or by a stored bank
  * profile for that member and merchant. `card_on_file` no or blank does not.
+ * `no_linked_profile` is a cutover family with no confirmed CIM link on this
+ * school's merchant. `cross_merchant` is a confirmed link on a different
+ * merchant. Neither one is a member-id lookup.
  */
-export type GateReason = 'no_card' | 'manual_payment' | 'blank_member_id';
+export type GateReason = 'no_card' | 'manual_payment' | 'blank_member_id' | 'no_linked_profile' | 'cross_merchant';
 
 export type GateMembership = {
   id: string;
@@ -44,6 +47,11 @@ export type GateMembership = {
   noPaymentMethod?: boolean;
   /** GymDesk import. Blank member ids are blocked only on these rows. */
   imported: boolean;
+  /**
+   * Confirmed CIM link on this school's merchant. Omit on older callers.
+   * `missing` and `needs_staff_confirm` hold the draft. `cross_merchant` rejects it.
+   */
+  profileLink?: 'confirmed' | 'needs_staff_confirm' | 'missing' | 'cross_merchant';
   status?: string;
   /** Source row in the GymDesk export, when this membership came from a file. */
   row?: number | null;
@@ -133,6 +141,8 @@ export function billingRunGates(rows: GateMembership[], blankMemberRows: BlankMe
     }
     if (row.manualPayment) reasons.push('manual_payment');
     if (paymentMethodMissing(row)) reasons.push('no_card');
+    if (row.profileLink === 'cross_merchant') reasons.push('cross_merchant');
+    else if (row.profileLink === 'missing' || row.profileLink === 'needs_staff_confirm') reasons.push('no_linked_profile');
     if (reasons.length) blocked.push({ ...row, memberId: memberId || null, reasons });
     else ready.push({ ...row, memberId: memberId || null });
   }

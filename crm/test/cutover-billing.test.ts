@@ -826,12 +826,10 @@ test('the gymdesk import does not persist a card last4', async () => {
     rejected: [],
   });
   const profileWrite = calls.find(call => /insert into payment_profiles/i.test(call.sql));
-  assert.ok(profileWrite, 'import writes a payment profile');
-  assert.equal(/last4/i.test(profileWrite.sql), false);
-  assert.equal(profileWrite.params.includes('1111'), false);
-  assert.equal(profileWrite.params.includes(profile.customerProfileId), true);
-  assert.equal(profileWrite.params.includes(profile.paymentProfileId), true);
+  assert.equal(profileWrite, undefined);
   const dumped = JSON.stringify(calls);
   assert.equal(dumped.includes('last4'), false);
   assert.equal(dumped.includes('1111'), false);
+  assert.equal(dumped.includes(profile.customerProfileId), false);
+  assert.equal(dumped.includes(profile.paymentProfileId), false);
 });

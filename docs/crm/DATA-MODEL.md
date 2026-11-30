@@ -48,7 +48,7 @@ family ──< guardian_family >── guardian (email, can sign in)
 | `started_on`, `anchor_on` | Anchor is the date the 4-week (or monthly) cycle counts from. |
 | `next_bill_on` | Next draft date. Null when prepaid through a term or when cancelled. |
 | `paid_through_on` | Last period GymDesk or we successfully collected. Cutover will not draft a period that ends on or before this date. |
-| `gymdesk_member_id` | The id we join to CIM `merchantCustomerId`. |
+| `gymdesk_member_id` | GymDesk’s member id. It is not an Authorize.net merchant customer id. The payment link is the crosswalk in [BILLING.md](BILLING.md). |
 
 `membership_members`: which students this dues row covers. A standard plan is one student. A future family discount is a plan, not a special case in the charge code.
 
@@ -124,7 +124,7 @@ Dashboard fields staff already edit (`completedBy`, `cancelDate`, `retentionNote
 
 `invoice_lines`: description, amount, kind (`tuition`, `proration`, `hold_fee`, `notice_tuition`, `party`, `prepaid`, `upgrade`, `retail`, `refund_credit`).
 
-`payment_profiles`: location (the merchant), family, `customer_profile_id`, `payment_profile_id`, brand, exp month, exp year, `is_default`, `method_type` (`card` or `bank`, null on older rows). Unique on `(location_id, customer_profile_id, payment_profile_id)`. No PAN column and no last-4 column. `crm/migrations/024_drop_payment_profile_last4.sql` drops `last4` when an older database still has it. The billing run uses `method_type` with `memberships.autopay_method` to choose a card profile or a bank profile. Authorize.net customer and payment profile ids are the only payment references.
+`payment_profiles`: location (the merchant), family, `customer_profile_id`, `payment_profile_id`, brand, exp month, exp year, `is_default`, `method_type` (`card` or `bank`, null on older rows), `link_status` (`confirmed` or `needs_staff_confirm`). Unique on `(location_id, customer_profile_id, payment_profile_id)`. No PAN column and no last-4 column. `crm/migrations/024_drop_payment_profile_last4.sql` drops `last4` when an older database still has it. `crm/migrations/025_payment_profile_link.sql` adds `link_status`. A January draft charges only a `confirmed` row on that school’s merchant. The billing run uses `method_type` with `memberships.autopay_method` to choose a card profile or a bank profile. Authorize.net customer and payment profile ids are the only payment references.
 
 `charges`: invoice, profile, `idempotency_key`, `amount_cents`, `status` (`pending`, `approved`, `declined`, `error`, `voided`, `refunded`), Authorize.net `trans_id`, response code, `merchant_account_id`.
 

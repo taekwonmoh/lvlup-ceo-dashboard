@@ -134,6 +134,10 @@ export type MatchReport = {
   profileWithoutPaymentMethod: string[];
 };
 
+/**
+ * Diagnostic report of merchant customer ids that equal a GymDesk member id.
+ * This is not a payment link. Cutover links come from the payment crosswalk.
+ */
 export function matchCimProfiles(members: { memberId: string; locationId: string }[], profiles: CimProfile[]): MatchReport {
   const byMerchant = new Map<string, CimProfile>();
   for (const p of profiles) {

@@ -92,8 +92,20 @@ export function selectCimProfile<T extends { paymentProfileId?: string | null; m
 export type SandboxProfile = {
   customerProfileId: string;
   merchantCustomerId: string;
-  paymentProfiles: { customerPaymentProfileId: string; brand: string }[];
+  /** School merchant this sandbox profile belongs to, when the fixture says so. */
+  locationId?: string;
+  paymentProfiles: { customerPaymentProfileId: string; brand: string; methodType?: CimMethodType | null }[];
 };
+
+/**
+ * Fixture stand-in for a CIM profile list filtered by merchant customer id.
+ * No HTTP. Live mode still throws. This does not link a family.
+ */
+export function searchSandboxCustomerProfiles(env: AuthNetEnv, profiles: SandboxProfile[], merchantCustomerIds: string[]) {
+  authorizeMode(env);
+  const wanted = new Set(merchantCustomerIds.map(id => id.trim()).filter(Boolean));
+  return profiles.filter(profile => wanted.has(profile.merchantCustomerId));
+}
 
 /** Fixture stand-in for getCustomerProfile. No HTTP. */
 export function getCustomerProfile(env: AuthNetEnv, profiles: SandboxProfile[], customerProfileId: string) {

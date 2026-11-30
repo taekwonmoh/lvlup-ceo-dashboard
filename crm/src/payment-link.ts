@@ -1,0 +1,468 @@
+/**
+ * Cutover payment-profile link.
+ * GymDesk member id is not an Authorize.net merchant customer id.
+ * A family is linked only by an explicit crosswalk of CIM ids, on that
+ * school's own merchant account. This module does not call the network,
+ * does not store a card number, a last-4, or a bank number, and does not
+ * submit a charge.
+ */
+import { merchantAccountFor, MERCHANT_ROUTES } from './billing.ts';
+import { locationIdFromName } from './gymdesk.ts';
+import { findCardPayload } from './charge-gate.ts';
+import {
+  searchSandboxCustomerProfiles,
+  selectCimProfile,
+  type AuthNetEnv,
+  type CimMethodType,
+  type SandboxProfile,
+} from './authorize.ts';
+import { CrmError } from './errors.ts';
+
+export type Queryable = {
+  query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }>;
+};
+
+export type ProfileLinkStatus = 'confirmed' | 'needs_staff_confirm';
+
+export type PaymentCrosswalkRow = {
+  row: number;
+  locationId: string;
+  merchantLocationId: string;
+  gymdeskMemberId: string;
+  customerProfileId: string;
+  paymentProfileId: string;
+  methodType: CimMethodType;
+  expMonth: number | null;
+  expYear: number | null;
+};
+
+export type CrosswalkRejection = {
+  row: number;
+  gymdeskMemberId: string;
+  reason: 'bad_row' | 'bad_location' | 'bad_method' | 'bad_id' | 'bad_exp' | 'card_not_allowed' | 'cross_merchant' | 'unknown_member';
+  message: string;
+};
+
+const FORBIDDEN_HEADERS = new Set([
+  'last4',
+  'last_4',
+  'card_last4',
+  'card_number',
+  'cardnumber',
+  'card',
+  'pan',
+  'cvv',
+  'cvc',
+  'account_number',
+  'accountnumber',
+  'routing_number',
+  'routing',
+  'bank_account',
+  'bank_number',
+  'bank_account_number',
+]);
+
+const LOCATION_HEADERS = ['location', 'merchant', 'merchant_account', 'merchant_location', 'location_id', 'school'];
+const MEMBER_HEADERS = ['gymdesk_member_id', 'member_id', 'gymdesk member id'];
+const CUSTOMER_HEADERS = ['customer_profile_id', 'customerprofileid', 'cim_customer_profile_id'];
+const PAYMENT_HEADERS = ['payment_profile_id', 'paymentprofileid', 'customer_payment_profile_id'];
+const METHOD_HEADERS = ['method_type', 'method', 'profile_type'];
+const EXP_MONTH_HEADERS = ['exp_month', 'expmonth', 'expiration_month'];
+const EXP_YEAR_HEADERS = ['exp_year', 'expyear', 'expiration_year'];
+
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cur = '';
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { cur += '"'; i++; }
+        else quoted = false;
+      } else cur += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ',') { row.push(cur); cur = ''; }
+    else if (c === '\n') { row.push(cur); rows.push(row); row = []; cur = ''; }
+    else if (c !== '\r') cur += c;
+  }
+  if (cur || row.length) { row.push(cur); rows.push(row); }
+  return rows.filter(cells => cells.some(cell => cell.trim()));
+}
+
+function headerIndex(header: string[], names: string[]) {
+  for (const name of names) {
+    const index = header.indexOf(name);
+    if (index >= 0) return index;
+  }
+  return -1;
+}
+
+function cell(row: string[], index: number) {
+  if (index < 0) return '';
+  return (row[index] || '').trim();
+}
+
+/** School id whose Authorize.net account drafts this location. Empty when unknown. */
+export function crosswalkMerchant(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (MERCHANT_ROUTES[trimmed]) return MERCHANT_ROUTES[trimmed];
+  const canonical = Object.keys(MERCHANT_ROUTES).find(id => id.toLowerCase() === trimmed.toLowerCase());
+  if (canonical) return MERCHANT_ROUTES[canonical];
+  const named = locationIdFromName(trimmed);
+  if (named && MERCHANT_ROUTES[named]) return MERCHANT_ROUTES[named];
+  return '';
+}
+
+function methodOf(raw: string): CimMethodType | '' {
+  const key = raw.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  if (key === 'card' || key === 'payment card' || key === 'credit card' || key === 'debit' || key === 'debit card') return 'card';
+  if (key === 'bank' || key === 'bank account' || key === 'ach' || key === 'echeck' || key === 'e check' || key === 'checking' || key === 'savings') return 'bank';
+  return '';
+}
+
+export function parsePaymentCrosswalk(text: string): { rows: PaymentCrosswalkRow[]; rejected: CrosswalkRejection[] } {
+  const table = parseCsv(text);
+  if (!table.length) {
+    throw new CrmError(400, 'bad_csv', 'The payment crosswalk CSV is empty.');
+  }
+  const header = table[0].map(value => value.trim().toLowerCase());
+  const forbidden = header.find(name => FORBIDDEN_HEADERS.has(name));
+  if (forbidden) {
+    throw new CrmError(400, 'card_not_allowed', 'The crosswalk cannot include a card number, last-4, or bank number.');
+  }
+  const locationCol = headerIndex(header, LOCATION_HEADERS);
+  const memberCol = headerIndex(header, MEMBER_HEADERS);
+  const customerCol = headerIndex(header, CUSTOMER_HEADERS);
+  const paymentCol = headerIndex(header, PAYMENT_HEADERS);
+  const methodCol = headerIndex(header, METHOD_HEADERS);
+  if (locationCol < 0 || memberCol < 0 || customerCol < 0 || paymentCol < 0 || methodCol < 0) {
+    throw new CrmError(400, 'bad_csv', 'The crosswalk needs location, gymdesk_member_id, customer_profile_id, payment_profile_id, and method_type.');
+  }
+  const expMonthCol = headerIndex(header, EXP_MONTH_HEADERS);
+  const expYearCol = headerIndex(header, EXP_YEAR_HEADERS);
+  const rows: PaymentCrosswalkRow[] = [];
+  const rejected: CrosswalkRejection[] = [];
+  table.slice(1).forEach((raw, index) => {
+    const rowNumber = index + 2;
+    const gymdeskMemberId = cell(raw, memberCol);
+    const record: Record<string, string> = {};
+    header.forEach((name, col) => { record[name] = cell(raw, col); });
+    if (findCardPayload(record)) {
+      rejected.push({
+        row: rowNumber,
+        gymdeskMemberId,
+        reason: 'card_not_allowed',
+        message: `Row ${rowNumber} has a card or account number. The crosswalk stores CIM ids only.`,
+      });
+      return;
+    }
+    const merchantLocationId = crosswalkMerchant(cell(raw, locationCol));
+    if (!merchantLocationId) {
+      rejected.push({
+        row: rowNumber,
+        gymdeskMemberId,
+        reason: 'bad_location',
+        message: `Row ${rowNumber} does not name a school merchant account.`,
+      });
+      return;
+    }
+    const methodType = methodOf(cell(raw, methodCol));
+    if (!methodType) {
+      rejected.push({
+        row: rowNumber,
+        gymdeskMemberId,
+        reason: 'bad_method',
+        message: `Row ${rowNumber} needs method_type card or bank.`,
+      });
+      return;
+    }
+    const customerProfileId = cell(raw, customerCol);
+    const paymentProfileId = cell(raw, paymentCol);
+    if (!/^\d{4,12}$/.test(gymdeskMemberId) || !/^\d{1,12}$/.test(customerProfileId) || !/^\d{1,12}$/.test(paymentProfileId)) {
+      rejected.push({
+        row: rowNumber,
+        gymdeskMemberId,
+        reason: 'bad_id',
+        message: `Row ${rowNumber} needs a numeric GymDesk member id and numeric CIM profile ids.`,
+      });
+      return;
+    }
+    const expMonthRaw = cell(raw, expMonthCol);
+    const expYearRaw = cell(raw, expYearCol);
+    let expMonth: number | null = null;
+    let expYear: number | null = null;
+    if (expMonthRaw || expYearRaw) {
+      const month = Number(expMonthRaw);
+      const year = Number(expYearRaw);
+      if (!Number.isInteger(month) || month < 1 || month > 12 || !Number.isInteger(year) || year < 2000 || year > 2199) {
+        rejected.push({
+          row: rowNumber,
+          gymdeskMemberId,
+          reason: 'bad_exp',
+          message: `Row ${rowNumber} has an expiration that is not a month and a four-digit year.`,
+        });
+        return;
+      }
+      expMonth = month;
+      expYear = year;
+    }
+    rows.push({
+      row: rowNumber,
+      locationId: merchantLocationId,
+      merchantLocationId,
+      gymdeskMemberId,
+      customerProfileId,
+      paymentProfileId,
+      methodType,
+      expMonth,
+      expYear,
+    });
+  });
+  return { rows, rejected };
+}
+
+export type CrosswalkImportResult = {
+  linked: {
+    row: number;
+    gymdeskMemberId: string;
+    familyId: string;
+    locationId: string;
+    customerProfileId: string;
+    paymentProfileId: string;
+    methodType: CimMethodType;
+    linkStatus: 'confirmed';
+  }[];
+  rejected: CrosswalkRejection[];
+  submitted: false;
+  charged: false;
+};
+
+/**
+ * Writes payment_profiles from exact CIM ids. The row's school must be the
+ * membership's merchant account. A profile is not copied onto another school.
+ */
+export async function importPaymentCrosswalk(client: Queryable, csv: string): Promise<CrosswalkImportResult> {
+  const parsed = parsePaymentCrosswalk(csv);
+  await client.query(`select crm_private.set_actor('import', '', '')`);
+  const linked: CrosswalkImportResult['linked'] = [];
+  const rejected = [...parsed.rejected];
+  for (const row of parsed.rows) {
+    const memberships = await client.query(
+      `select family_id, location_id
+       from memberships
+       where gymdesk_member_id = $1`,
+      [row.gymdeskMemberId],
+    );
+    if (!memberships.rowCount) {
+      rejected.push({
+        row: row.row,
+        gymdeskMemberId: row.gymdeskMemberId,
+        reason: 'unknown_member',
+        message: `Row ${row.row} does not match a membership for that GymDesk member id.`,
+      });
+      continue;
+    }
+    const home = memberships.rows.find(found => {
+      try {
+        return merchantAccountFor(String(found.location_id)).merchantLocationId === row.merchantLocationId;
+      } catch {
+        return false;
+      }
+    });
+    if (!home) {
+      rejected.push({
+        row: row.row,
+        gymdeskMemberId: row.gymdeskMemberId,
+        reason: 'cross_merchant',
+        message: `Row ${row.row} is not on that membership's merchant account.`,
+      });
+      continue;
+    }
+    const familyId = String(home.family_id);
+    await client.query(
+      `insert into payment_profiles
+         (location_id, family_id, customer_profile_id, payment_profile_id, method_type, exp_month, exp_year, is_default, environment, link_status)
+       values ($1, $2, $3, $4, $5, $6, $7, true, 'sandbox', 'confirmed')
+       on conflict (location_id, customer_profile_id, payment_profile_id)
+       do update set
+         method_type = excluded.method_type,
+         exp_month = coalesce(excluded.exp_month, payment_profiles.exp_month),
+         exp_year = coalesce(excluded.exp_year, payment_profiles.exp_year),
+         link_status = 'confirmed',
+         family_id = excluded.family_id`,
+      [row.merchantLocationId, familyId, row.customerProfileId, row.paymentProfileId, row.methodType, row.expMonth, row.expYear],
+    );
+    await client.query(
+      `update crm_private.identity_crosswalk
+       set customer_profile_id = $3, payment_profile_id = $4
+       where gymdesk_member_id = $1 and merchant_location_id = $2`,
+      [row.gymdeskMemberId, row.merchantLocationId, row.customerProfileId, row.paymentProfileId],
+    );
+    linked.push({
+      row: row.row,
+      gymdeskMemberId: row.gymdeskMemberId,
+      familyId,
+      locationId: row.merchantLocationId,
+      customerProfileId: row.customerProfileId,
+      paymentProfileId: row.paymentProfileId,
+      methodType: row.methodType,
+      linkStatus: 'confirmed',
+    });
+  }
+  return { linked, rejected, submitted: false, charged: false };
+}
+
+export type HouseholdForLink = {
+  familyId: string;
+  locationId: string;
+  memberIds: string[];
+};
+
+/** One search per school the family attends. Member ids are everyone in the household. */
+export function householdsForLink(rows: { familyId: string; locationId: string; memberId: string }[]): HouseholdForLink[] {
+  const byFamily = new Map<string, { locations: Set<string>; memberIds: Set<string> }>();
+  for (const row of rows) {
+    const memberId = row.memberId.trim();
+    if (!row.familyId || !row.locationId || !memberId) continue;
+    let group = byFamily.get(row.familyId);
+    if (!group) {
+      group = { locations: new Set(), memberIds: new Set() };
+      byFamily.set(row.familyId, group);
+    }
+    group.locations.add(row.locationId);
+    group.memberIds.add(memberId);
+  }
+  const out: HouseholdForLink[] = [];
+  for (const [familyId, group] of byFamily) {
+    for (const locationId of group.locations) {
+      out.push({ familyId, locationId, memberIds: [...group.memberIds] });
+    }
+  }
+  return out;
+}
+
+export type ProfileProposal = {
+  familyId: string;
+  locationId: string;
+  merchantLocationId: string;
+  matchedMemberId: string;
+  customerProfileId: string;
+  paymentProfileId: string;
+  methodType: CimMethodType | null;
+  linkStatus: 'needs_staff_confirm';
+};
+
+/**
+ * When the crosswalk has no row for a household, search the sandbox CIM list
+ * for any member id in that household, on that school's merchant only.
+ * Proposals are needs_staff_confirm. They are not links.
+ * An id that is only a neighbor of a member id (member id plus or minus one)
+ * is not searched unless that id belongs to someone in the household.
+ */
+export function proposeUnlinkedProfiles(input: {
+  env: AuthNetEnv;
+  households: HouseholdForLink[];
+  profiles: SandboxProfile[];
+  crosswalkMemberIds: string[];
+}): ProfileProposal[] {
+  const linked = new Set(input.crosswalkMemberIds.map(id => id.trim()).filter(Boolean));
+  const proposals: ProfileProposal[] = [];
+  const seen = new Set<string>();
+  for (const household of input.households) {
+    if (household.memberIds.some(id => linked.has(id))) continue;
+    let merchantLocationId = '';
+    try {
+      merchantLocationId = merchantAccountFor(household.locationId).merchantLocationId;
+    } catch {
+      continue;
+    }
+    const found = searchSandboxCustomerProfiles(input.env, input.profiles, household.memberIds);
+    for (const profile of found) {
+      if (profile.locationId !== merchantLocationId) continue;
+      for (const payment of profile.paymentProfiles) {
+        const paymentProfileId = payment.customerPaymentProfileId;
+        if (!paymentProfileId) continue;
+        const key = `${household.familyId}|${merchantLocationId}|${profile.customerProfileId}|${paymentProfileId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        proposals.push({
+          familyId: household.familyId,
+          locationId: household.locationId,
+          merchantLocationId,
+          matchedMemberId: profile.merchantCustomerId,
+          customerProfileId: profile.customerProfileId,
+          paymentProfileId,
+          methodType: payment.methodType === 'card' || payment.methodType === 'bank' ? payment.methodType : null,
+          linkStatus: 'needs_staff_confirm',
+        });
+      }
+    }
+  }
+  return proposals;
+}
+
+/** Stores proposals. A confirmed row stays confirmed. */
+export async function saveProfileProposals(client: Queryable, proposals: ProfileProposal[]) {
+  await client.query(`select crm_private.set_actor('import', '', '')`);
+  for (const proposal of proposals) {
+    if (proposal.linkStatus !== 'needs_staff_confirm') continue;
+    await client.query(
+      `insert into payment_profiles
+         (location_id, family_id, customer_profile_id, payment_profile_id, method_type, is_default, environment, link_status)
+       values ($1, $2, $3, $4, $5, false, 'sandbox', $6)
+       on conflict (location_id, customer_profile_id, payment_profile_id)
+       do update set
+         method_type = coalesce(payment_profiles.method_type, excluded.method_type),
+         link_status = case
+           when payment_profiles.link_status = 'confirmed' then 'confirmed'
+           else excluded.link_status
+         end`,
+      [
+        proposal.merchantLocationId,
+        proposal.familyId,
+        proposal.customerProfileId,
+        proposal.paymentProfileId,
+        proposal.methodType,
+        'needs_staff_confirm',
+      ],
+    );
+  }
+  return { saved: proposals.length, submitted: false as const, charged: false as const };
+}
+
+export type StoredChargeProfile = {
+  locationId: string;
+  customerProfileId: string;
+  paymentProfileId: string;
+  methodType: CimMethodType | null;
+  linkStatus: ProfileLinkStatus | null;
+};
+
+/**
+ * The profile a draft may charge. Confirmed rows on this merchant only.
+ * There is no member-id argument and no merchant-customer-id lookup.
+ */
+export function resolveLinkedChargeProfile(input: {
+  merchantLocationId: string;
+  autopayMethod: CimMethodType | null;
+  profiles: StoredChargeProfile[];
+}): { linked: true; customerProfileId: string; paymentProfileId: string; methodType: CimMethodType | null }
+  | { linked: false; reason: 'no_linked_profile' | 'cross_merchant' } {
+  const confirmed = input.profiles.filter(profile => profile.linkStatus === 'confirmed' && profile.paymentProfileId);
+  const here = confirmed.filter(profile => profile.locationId === input.merchantLocationId);
+  if (!here.length) {
+    const elsewhere = confirmed.some(profile => profile.locationId !== input.merchantLocationId);
+    return { linked: false, reason: elsewhere ? 'cross_merchant' : 'no_linked_profile' };
+  }
+  const picked = selectCimProfile(here, input.autopayMethod);
+  if (!picked) return { linked: false, reason: 'no_linked_profile' };
+  return {
+    linked: true,
+    customerProfileId: picked.customerProfileId,
+    paymentProfileId: picked.paymentProfileId,
+    methodType: picked.methodType ?? null,
+  };
+}
