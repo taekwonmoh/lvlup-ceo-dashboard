@@ -50,12 +50,12 @@ export async function importMembers(pool: pg.Pool, members: MemberRow[], profile
          values ('member', $1, 'gymdesk', $2)
          on conflict (system, entity_type, value) do nothing`,
         [memberUuid, m.memberId]);
+      const grandfathered = /grandfather/i.test(m.plan);
+      const interval = cadenceForPlan({ name: m.plan, grandfathered });
       let plan = await client.query(
-        `select id from plans where location_id = $1 and name = $2 limit 1`,
-        [m.locationId, m.plan]);
+        `select id from plans where location_id = $1 and name = $2 and amount_cents = $3 and interval = $4 limit 1`,
+        [m.locationId, m.plan, m.amountCents, interval]);
       if (!plan.rowCount) {
-        const grandfathered = /grandfather/i.test(m.plan);
-        const interval = cadenceForPlan({ name: m.plan, grandfathered });
         const program = /mini/i.test(m.plan) ? 'mini_tigers' : 'taekwondo';
         plan = await client.query(
           `insert into plans (location_id, name, program, amount_cents, interval, grandfathered)
@@ -63,8 +63,8 @@ export async function importMembers(pool: pg.Pool, members: MemberRow[], profile
           [m.locationId, m.plan, program, m.amountCents, interval, grandfathered]);
       }
       const existingMs = await client.query(
-        `select id from memberships where location_id = $1 and gymdesk_member_id = $2`,
-        [m.locationId, m.memberId]);
+        `select id from memberships where location_id = $1 and gymdesk_member_id = $2 and plan_id = $3`,
+        [m.locationId, m.memberId, plan.rows[0].id]);
       let membershipId = existingMs.rows[0]?.id;
       if (!membershipId) {
         const ms = await client.query(

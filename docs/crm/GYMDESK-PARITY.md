@@ -10,7 +10,7 @@ Wave 2 (schedule and booking, membership and billing preview, templates, and sys
 
 ## Decisions already in the engine
 
-- **[R]** Mini-Tigers and grandfathered memberships bill monthly. Everything else bills every 4 weeks. `cadenceForPlan` in `crm/src/billing.ts`.
+- **[R]** Imported memberships keep the GymDesk frequency on `billing_cadence`. `cadenceForPlan` in `crm/src/billing.ts` is only the default for a new CRM plan with no interval: Mini-Tigers and grandfathered plans monthly, everything else every 4 weeks.
 - **[R]** Anyone billed monthly on the 1st belongs on a grandfathered plan. The flag is `plans.grandfathered`. The anchor is per membership: `started_on` unless `anchor_on` is set.
 - **[V]** A 4-week plan drifts off the 1st, and some months contain two drafts. `draftDates` and `monthsWithTwoDrafts`.
 - **[R]** Prepaid math is 13 payments for a 4-week plan and 12 for a monthly plan.

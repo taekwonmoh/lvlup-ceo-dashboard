@@ -62,6 +62,18 @@ During the parallel run, parents still book and still get drafted in GymDesk. Ou
 
 Staff keep using GymDesk for ranks and attendance in this window, and we import those on a schedule. Two writers of rank are allowed only because `member_rank_events.source` says where the row came from. The latest `staff` event wins over a later import of an older GymDesk string.
 
+## Week of December 28, 2026
+
+Re-run the shadow dry run on a fresh GymDesk export the week of December 28, before the December 31 cutover. January 1, 2027 billing runs on the CRM. The export needs a billing frequency on every membership, the last paid date, and the payment method. The dry run must show:
+
+- each membership keeps its GymDesk frequency (monthly stays monthly; weekly, every 2 weeks, every 6 months, and yearly draft on that grid)
+- a member with two plans at one school keeps both
+- the first CRM draft is on or after January 1, computed from the last paid date and the frequency, so December is not drafted again
+- rows with no card, a manual or non-card payment, or a blank GymDesk member id are blocked and listed, not drafted
+- DeForest and Go Ninja match their own merchant, not Waunakee's
+
+Unknown frequencies fail the row. They are not saved as every 4 weeks. Live charging stays off for that dry run.
+
 ## Cutover, one school
 
 Do this on a morning when that school is **not** inside GymDesk’s draft window, or immediately after GymDesk’s draft for the day has finished and been recorded.

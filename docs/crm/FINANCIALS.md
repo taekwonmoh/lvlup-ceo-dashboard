@@ -34,9 +34,9 @@ Hide stats leaves the charts, calendar, and reports on screen.
 
 ## Metric definitions
 
-Money is integer cents. The open ledger month is November 2026, as of 2026-11-24. Mini-Tigers and grandfathered plans are monthly (12 drafts a year). Every other plan is every 4 weeks (13 drafts a year), so a month can contain two drafts. Family prices are the snapshotted post-discount amount: 30% at Waunakee and 50% at Verona, East Madison, and DeForest for the 3rd paying member. Go Ninja is not in that rule.
+Money is integer cents. The open ledger month is November 2026, as of 2026-11-24. The sandbox roster still shows Mini-Tigers and grandfathered plans as monthly and the other sample plans as every 4 weeks. Imported memberships use the frequency stored on the membership. A 4-week plan can still land twice in one month. Family prices are the snapshotted post-discount amount: 30% at Waunakee and 50% at Verona, East Madison, and DeForest for the 3rd paying member. Go Ninja is not in that rule.
 
-Monthly equivalent: monthly price × 1, 4-week price × 13/12, prepaid price ÷ months covered.
+Monthly equivalent: weekly × 52/12, every 2 weeks × 26/12, every 4 weeks × 13/12, monthly × 1, every 6 months ÷ 6, yearly ÷ 12, prepaid ÷ months covered. Each school’s collected tile stays on that school’s own merchant.
 
 | Tile | Definition |
 |---|---|

@@ -7,7 +7,7 @@
  * Other months on the charts are stored snapshots (see docs/crm/FINANCIALS.md).
  */
 
-import { draftDates, type Cadence } from './billing.ts';
+import { draftDates, frequencyLabel, type Cadence } from './billing.ts';
 
 export const FIN_AS_OF = '2026-11-24';
 export const FIN_SCHOOLS = ['waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV'] as const;
@@ -24,20 +24,23 @@ export const SCHOOL_META: Record<FinSchool, {
   name: string;
   brand: 'lvlup' | 'goninja';
   goalCents: number;
-  merchant: 'waunakee' | 'verona' | 'eastmad';
+  merchant: FinSchool;
 }> = {
   waunakee: { name: 'Waunakee', brand: 'lvlup', goalCents: 120000, merchant: 'waunakee' },
   eastmad: { name: 'East Madison', brand: 'lvlup', goalCents: 80000, merchant: 'eastmad' },
   verona: { name: 'Verona', brand: 'lvlup', goalCents: 70000, merchant: 'verona' },
-  deforest: { name: 'DeForest', brand: 'lvlup', goalCents: 60000, merchant: 'waunakee' },
-  goninjaW: { name: 'Go Ninja Waunakee', brand: 'goninja', goalCents: 36000, merchant: 'waunakee' },
-  goninjaV: { name: 'Go Ninja Verona', brand: 'goninja', goalCents: 20000, merchant: 'verona' },
+  deforest: { name: 'DeForest', brand: 'lvlup', goalCents: 60000, merchant: 'deforest' },
+  goninjaW: { name: 'Go Ninja Waunakee', brand: 'goninja', goalCents: 36000, merchant: 'goninjaW' },
+  goninjaV: { name: 'Go Ninja Verona', brand: 'goninja', goalCents: 20000, merchant: 'goninjaV' },
 };
 
 export const MERCHANT_META: Record<string, { name: string; schools: FinSchool[] }> = {
-  waunakee: { name: 'Waunakee account', schools: ['waunakee', 'deforest', 'goninjaW'] },
-  verona: { name: 'Verona account', schools: ['verona', 'goninjaV'] },
+  waunakee: { name: 'Waunakee account', schools: ['waunakee'] },
   eastmad: { name: 'East Madison account', schools: ['eastmad'] },
+  verona: { name: 'Verona account', schools: ['verona'] },
+  deforest: { name: 'DeForest account', schools: ['deforest'] },
+  goninjaW: { name: 'Go Ninja Waunakee account', schools: ['goninjaW'] },
+  goninjaV: { name: 'Go Ninja Verona account', schools: ['goninjaV'] },
 };
 
 const MOVEMENT_GOALS: Record<FinSchool, { neu: number; upgrade: number; renewal: number; hold: number; cancel: number }> = {
@@ -227,7 +230,7 @@ function mv(row: Omit<Movement, 'monthlyCents' | 'frequency'> & { amountCents: n
   return {
     id: row.id, membershipId: row.membershipId, name: row.name, locationId: row.locationId, kind: row.kind,
     plan: row.plan, cadence: row.cadence, chargedCents: row.chargedCents, on: row.on,
-    monthlyCents: monthly, frequency: row.frequency || (row.cadence === 'monthly' ? 'Monthly' : 'Every 4 weeks'),
+    monthlyCents: monthly, frequency: row.frequency || frequencyLabel(row.cadence),
   };
 }
 
@@ -297,8 +300,12 @@ export const REPORTS: Array<{ id: string; title: string; about: string }> = [
 ];
 
 export function monthlyEquivalentCents(amountCents: number, cadence: Cadence, prepaidMonths = 1): number {
-  if (cadence === 'monthly') return amountCents;
+  if (cadence === 'weekly') return Math.round(amountCents * 52 / 12);
+  if (cadence === 'every_2_weeks') return Math.round(amountCents * 26 / 12);
   if (cadence === 'every_4_weeks') return Math.round(amountCents * 13 / 12);
+  if (cadence === 'monthly') return amountCents;
+  if (cadence === 'every_6_months') return Math.round(amountCents / 6);
+  if (cadence === 'yearly') return Math.round(amountCents / 12);
   const months = Math.max(1, prepaidMonths);
   return Math.round(amountCents / months);
 }
@@ -403,7 +410,7 @@ export function membershipDrafts(member: Membership, from: string, through: stri
     amountCents: member.amountCents,
     plan: member.plan,
     cadence: member.cadence,
-    frequency: member.cadence === 'monthly' ? 'Monthly' : member.cadence === 'every_4_weeks' ? 'Every 4 weeks' : 'Prepaid',
+    frequency: frequencyLabel(member.cadence),
     kind: 'membership' as const,
     label: member.plan,
   }));

@@ -1,12 +1,37 @@
 /**
- * Billing rules Mike set in November 2026.
- * Mini-Tigers and grandfathered plans bill monthly.
- * Every other plan bills every 4 weeks (13 drafts a year).
+ * Billing rules.
+ * Brand-new plans created in the CRM still default from the plan name:
+ * Mini-Tigers and grandfathered plans are monthly, and every other new plan
+ * is every 4 weeks when no interval is stored.
+ * Imported GymDesk memberships do not use that name rule. Each one keeps the
+ * frequency on the membership (`billing_cadence`), parsed from the export.
  * The anchor defaults to the membership start date and can be overridden.
  * No charge is sent from this file.
+ *
+ * Cutover is 2027-01-01. GymDesk bills through December 2026.
  */
 
-export type Cadence = 'monthly' | 'every_4_weeks' | 'prepaid_term';
+export type Cadence =
+  | 'weekly'
+  | 'every_2_weeks'
+  | 'every_4_weeks'
+  | 'monthly'
+  | 'every_6_months'
+  | 'yearly'
+  | 'prepaid_term';
+
+export type RecurringCadence = Exclude<Cadence, 'prepaid_term'>;
+
+export const CUTOVER_ON = '2027-01-01';
+
+export const RECURRING_CADENCES: RecurringCadence[] = [
+  'weekly',
+  'every_2_weeks',
+  'every_4_weeks',
+  'monthly',
+  'every_6_months',
+  'yearly',
+];
 
 export type PlanCadenceInput = {
   name?: string;
@@ -17,20 +42,123 @@ export type PlanCadenceInput = {
 
 const MINI = /mini[-\s]?tiger/i;
 
+const FREQUENCY_LABELS: Record<string, RecurringCadence> = {
+  weekly: 'weekly',
+  week: 'weekly',
+  'every week': 'weekly',
+  'every 1 week': 'weekly',
+  'every 2 weeks': 'every_2_weeks',
+  'every 2 week': 'every_2_weeks',
+  'every two weeks': 'every_2_weeks',
+  '2 weeks': 'every_2_weeks',
+  '2 week': 'every_2_weeks',
+  biweekly: 'every_2_weeks',
+  'bi weekly': 'every_2_weeks',
+  fortnightly: 'every_2_weeks',
+  'every 4 weeks': 'every_4_weeks',
+  'every 4 week': 'every_4_weeks',
+  'every four weeks': 'every_4_weeks',
+  '4 weeks': 'every_4_weeks',
+  '4 week': 'every_4_weeks',
+  monthly: 'monthly',
+  month: 'monthly',
+  'every month': 'monthly',
+  'every 6 months': 'every_6_months',
+  'every 6 month': 'every_6_months',
+  'every six months': 'every_6_months',
+  '6 months': 'every_6_months',
+  '6 month': 'every_6_months',
+  semiannual: 'every_6_months',
+  'semi annual': 'every_6_months',
+  yearly: 'yearly',
+  annual: 'yearly',
+  annually: 'yearly',
+  'every year': 'yearly',
+  'every 12 months': 'yearly',
+  '12 months': 'yearly',
+};
+
+export class BillingFrequencyError extends Error {
+  code = 'unknown_frequency';
+  raw: string;
+  constructor(raw: string) {
+    const shown = raw.trim() ? raw.trim() : '(blank)';
+    super(
+      `Unknown billing frequency "${shown}". Expected weekly, every 2 weeks, every 4 weeks, monthly, every 6 months, or yearly.`,
+    );
+    this.name = 'BillingFrequencyError';
+    this.raw = raw;
+  }
+}
+
+export function normalizeFrequencyText(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ');
+}
+
+/** Map a GymDesk frequency. Blank and unknown values throw. Never defaults to every 4 weeks. */
+export function parseBillingFrequency(raw: string): RecurringCadence {
+  const key = normalizeFrequencyText(raw);
+  const found = FREQUENCY_LABELS[key];
+  if (!found) throw new BillingFrequencyError(raw);
+  return found;
+}
+
+export function isRecurringCadence(value: string | null | undefined): value is RecurringCadence {
+  return !!value && (RECURRING_CADENCES as string[]).includes(value);
+}
+
+/**
+ * Default for a plan created in the CRM when the caller did not pass a frequency.
+ * An interval that is already stored is kept, including weekly, every 2 weeks,
+ * every 6 months, and yearly. The Mini-Tigers / grandfathered monthly rule still
+ * applies only when this function is choosing from the plan name.
+ * Imported memberships call `membershipCadence` instead of this.
+ */
 export function cadenceForPlan(plan: PlanCadenceInput): Cadence {
   if (plan.interval === 'prepaid_term') return 'prepaid_term';
   if (plan.grandfathered) return 'monthly';
   const label = `${plan.name || ''} ${plan.program || ''}`;
   if (MINI.test(label) || /grandfather/i.test(label)) return 'monthly';
-  if (plan.interval === 'monthly' || plan.interval === 'every_4_weeks') return plan.interval;
+  if (isRecurringCadence(plan.interval)) return plan.interval;
   return 'every_4_weeks';
 }
 
-/** Prepaid year length. 13 drafts for a 4-week plan, 12 for a monthly plan. */
+/** Imported frequency wins. A membership with no stored frequency uses the new-plan default. */
+export function membershipCadence(input: {
+  billingCadence?: string | null;
+  plan?: PlanCadenceInput;
+}): Cadence {
+  const raw = input.billingCadence == null ? '' : String(input.billingCadence).trim();
+  if (raw) {
+    if (raw === 'prepaid_term') return 'prepaid_term';
+    return parseBillingFrequency(raw);
+  }
+  return cadenceForPlan(input.plan || {});
+}
+
+/** Drafts in one prepaid year. */
 export function prepaidPaymentCount(cadence: Cadence): number {
-  if (cadence === 'monthly') return 12;
+  if (cadence === 'weekly') return 52;
+  if (cadence === 'every_2_weeks') return 26;
   if (cadence === 'every_4_weeks') return 13;
+  if (cadence === 'monthly') return 12;
+  if (cadence === 'every_6_months') return 2;
+  if (cadence === 'yearly') return 1;
   return 1;
+}
+
+export function frequencyLabel(cadence: Cadence): string {
+  if (cadence === 'weekly') return 'Weekly';
+  if (cadence === 'every_2_weeks') return 'Every 2 weeks';
+  if (cadence === 'every_4_weeks') return 'Every 4 weeks';
+  if (cadence === 'monthly') return 'Monthly';
+  if (cadence === 'every_6_months') return 'Every 6 months';
+  if (cadence === 'yearly') return 'Yearly';
+  return 'Prepaid';
 }
 
 /** Anchor is the membership start unless someone set a different date. */
@@ -53,6 +181,57 @@ export function addMonths(iso: string, months: number): string {
   return dt.toISOString().slice(0, 8) + String(day).padStart(2, '0');
 }
 
+/** One step forward on the cadence grid. Prepaid does not move. */
+export function stepCadence(iso: string, cadence: Cadence): string {
+  if (cadence === 'weekly') return addDays(iso, 7);
+  if (cadence === 'every_2_weeks') return addDays(iso, 14);
+  if (cadence === 'every_4_weeks') return addDays(iso, 28);
+  if (cadence === 'monthly') return addMonths(iso, 1);
+  if (cadence === 'every_6_months') return addMonths(iso, 6);
+  if (cadence === 'yearly') return addMonths(iso, 12);
+  return iso;
+}
+
+/** Inclusive last day of the period that starts on `start`. */
+export function periodEndOn(cadence: Cadence, start: string): string {
+  if (cadence === 'weekly') return addDays(start, 6);
+  if (cadence === 'every_2_weeks') return addDays(start, 13);
+  if (cadence === 'every_4_weeks') return addDays(start, 27);
+  if (cadence === 'monthly') return addDays(addMonths(start, 1), -1);
+  if (cadence === 'every_6_months') return addDays(addMonths(start, 6), -1);
+  if (cadence === 'yearly') return addDays(addMonths(start, 12), -1);
+  return start;
+}
+
+/**
+ * First CRM draft on or after cutover.
+ * When GymDesk already collected a period, `lastPaidOn` is that charge date and
+ * the next draft is one interval later, then stepped until it is on or after cutover.
+ * With no last paid date, the anchor grid is walked to the first date on or after cutover.
+ * Dates before cutover are not drafted, so a stale next-bill date cannot catch up December.
+ */
+export function nextBillOnAfterCutover(input: {
+  cadence: Cadence;
+  anchor: string;
+  lastPaidOn?: string | null;
+  cutover?: string;
+}): string | null {
+  if (input.cadence === 'prepaid_term') return null;
+  const cutover = input.cutover && /^\d{4}-\d{2}-\d{2}$/.test(input.cutover) ? input.cutover : CUTOVER_ON;
+  const lastPaid = input.lastPaidOn && /^\d{4}-\d{2}-\d{2}$/.test(input.lastPaidOn) ? input.lastPaidOn : '';
+  let cursor = '';
+  if (lastPaid) cursor = stepCadence(lastPaid, input.cadence);
+  else if (/^\d{4}-\d{2}-\d{2}$/.test(input.anchor)) cursor = input.anchor;
+  else throw new Error('A membership needs a last paid date or an anchor to schedule the next draft.');
+  let guard = 0;
+  while (cursor < cutover) {
+    const next = stepCadence(cursor, input.cadence);
+    if (next === cursor || ++guard > 5000) break;
+    cursor = next;
+  }
+  return cursor;
+}
+
 /** Draft dates in [from, through], inclusive. A 4-week plan can land twice in one calendar month. */
 export function draftDates(input: {
   anchor: string;
@@ -62,20 +241,19 @@ export function draftDates(input: {
 }): string[] {
   if (input.cadence === 'prepaid_term') return [];
   const out: string[] = [];
-  if (input.cadence === 'every_4_weeks') {
-    let cursor = input.anchor;
-    while (cursor < input.from) cursor = addDays(cursor, 28);
-    while (cursor <= input.through) {
-      out.push(cursor);
-      cursor = addDays(cursor, 28);
-    }
-    return out;
-  }
   let cursor = input.anchor;
-  while (cursor < input.from) cursor = addMonths(cursor, 1);
+  let guard = 0;
+  while (cursor < input.from) {
+    const next = stepCadence(cursor, input.cadence);
+    if (next === cursor || ++guard > 5000) return out;
+    cursor = next;
+  }
+  guard = 0;
   while (cursor <= input.through) {
     out.push(cursor);
-    cursor = addMonths(cursor, 1);
+    const next = stepCadence(cursor, input.cadence);
+    if (next === cursor || ++guard > 5000) break;
+    cursor = next;
   }
   return out;
 }
@@ -91,17 +269,18 @@ export function monthsWithTwoDrafts(dates: string[]): string[] {
 
 /**
  * Where a school's tuition is drafted.
- * DeForest uses Waunakee's merchant.
- * Go Ninja Waunakee uses Waunakee. Go Ninja Verona uses Verona.
+ * Mike, 2026-11-30: each school has its own Authorize.net merchant.
+ * DeForest and both Go Ninja schools do not draft on Waunakee's account.
  * The brand on the member record does not change.
+ * Reconciliation matches on `locationId`, not on a shared merchant.
  */
 export const MERCHANT_ROUTES: Record<string, string> = {
   waunakee: 'waunakee',
   eastmad: 'eastmad',
   verona: 'verona',
-  deforest: 'waunakee',
-  goninjaW: 'waunakee',
-  goninjaV: 'verona',
+  deforest: 'deforest',
+  goninjaW: 'goninjaW',
+  goninjaV: 'goninjaV',
 };
 
 export function merchantAccountFor(locationId: string): { locationId: string; merchantLocationId: string; shared: boolean } {

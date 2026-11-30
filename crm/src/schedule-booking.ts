@@ -6,7 +6,7 @@
 import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { assertStaff, canSeeLocation } from './auth.ts';
-import { addDays, addMonths, billingAnchor, cadenceForPlan, type Cadence } from './billing.ts';
+import { billingAnchor, membershipCadence, stepCadence, type Cadence } from './billing.ts';
 import { SCHEDULE_VIEWS, scheduleRange, type ScheduleView } from './class-calendar.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { attendanceCountsFor, programsCredited, sessionSeatCapacity } from './eligibility.ts';
@@ -45,9 +45,12 @@ export function periodStartOn(input: {
   if (input.cadence === 'prepaid_term' || input.on <= anchor) return anchor;
   let cursor = anchor;
   let prev = anchor;
+  let guard = 0;
   while (cursor <= input.on) {
     prev = cursor;
-    cursor = input.cadence === 'monthly' ? addMonths(cursor, 1) : addDays(cursor, 28);
+    const next = stepCadence(cursor, input.cadence);
+    if (next === cursor || ++guard > 5000) break;
+    cursor = next;
   }
   return prev;
 }
@@ -115,7 +118,7 @@ export async function noteFirstCheckin(db: Sql, memberId: string, attendedOn: st
 
 export async function consumeSessionCredit(db: Sql, memberId: string, on: string): Promise<{ counted: boolean; remaining: number | null }> {
   const plan = await db.query(
-    `select ms.id as membership_id, ms.started_on, ms.anchor_on,
+    `select ms.id as membership_id, ms.started_on, ms.anchor_on, ms.billing_cadence,
             p.sessions_per_period, p.rollover_cap, p.interval, p.grandfathered, p.name, p.program::text as program
      from membership_members mm
      join memberships ms on ms.id = mm.membership_id
@@ -129,11 +132,14 @@ export async function consumeSessionCredit(db: Sql, memberId: string, on: string
   );
   if (!plan.rowCount) return { counted: false, remaining: null };
   const found = plan.rows[0];
-  const cadence = cadenceForPlan({
-    name: found.name,
-    program: found.program,
-    grandfathered: found.grandfathered === true,
-    interval: found.interval,
+  const cadence = membershipCadence({
+    billingCadence: found.billing_cadence == null ? null : String(found.billing_cadence),
+    plan: {
+      name: found.name,
+      program: found.program,
+      grandfathered: found.grandfathered === true,
+      interval: found.interval,
+    },
   });
   const period = periodStartOn({
     startedOn: asDay(found.started_on) || chicagoToday(),

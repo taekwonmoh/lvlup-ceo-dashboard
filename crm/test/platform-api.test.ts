@@ -73,8 +73,11 @@ test('import, shadow billing, journey, booking, geofence, party, and trial conve
   const shadow = await api('POST', '/v1/billing/shadow', admin, { on: '2027-01-04', merchantLocationId: 'waunakee' });
   assert.equal(shadow.status, 200, JSON.stringify(shadow.json));
   assert.equal(shadow.json.submitted, false);
-  assert.equal(shadow.json.matched.length, 2);
-  assert.equal(shadow.json.doubleChargeRisk.length, 2);
+  assert.equal(shadow.json.matched.length, 1);
+  assert.equal(shadow.json.matched[0].memberId, '20000001');
+  assert.equal(shadow.json.doubleChargeRisk.length, 1);
+  assert.equal(shadow.json.doubleChargeRisk[0].memberId, '20000099');
+  assert.ok(shadow.json.blocked.some((row: { memberId: string; reasons: string[] }) => row.memberId === '20000003' && row.reasons.includes('no_card')));
 
   const desk = token('staff', { platformRole: 'front_desk', locationIds: ['waunakee'], canFinance: false });
   const hidden = await api('GET', '/v1/roster?locationId=verona', desk);

@@ -48,12 +48,17 @@ test('a 4-week plan can draft twice in one calendar month', () => {
   assert.equal(monthsWithTwoDrafts(monthly).length, 0);
 });
 
-test('DeForest and both Go Ninja schools share a LVLUP merchant', () => {
-  assert.equal(merchantAccountFor('deforest').merchantLocationId, 'waunakee');
-  assert.equal(merchantAccountFor('goninjaW').merchantLocationId, 'waunakee');
-  assert.equal(merchantAccountFor('goninjaV').merchantLocationId, 'verona');
+test('each school drafts on its own merchant', () => {
+  assert.equal(merchantAccountFor('waunakee').merchantLocationId, 'waunakee');
+  assert.equal(merchantAccountFor('eastmad').merchantLocationId, 'eastmad');
+  assert.equal(merchantAccountFor('verona').merchantLocationId, 'verona');
+  assert.equal(merchantAccountFor('deforest').merchantLocationId, 'deforest');
+  assert.equal(merchantAccountFor('goninjaW').merchantLocationId, 'goninjaW');
+  assert.equal(merchantAccountFor('goninjaV').merchantLocationId, 'goninjaV');
   assert.equal(merchantAccountFor('verona').shared, false);
-  assert.equal(merchantAccountFor('goninjaV').shared, true);
+  assert.equal(merchantAccountFor('deforest').shared, false);
+  assert.equal(merchantAccountFor('goninjaW').shared, false);
+  assert.equal(merchantAccountFor('goninjaV').shared, false);
 });
 
 test('the third paying family member is discounted, and a hold drops them out', () => {

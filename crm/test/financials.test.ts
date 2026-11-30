@@ -89,8 +89,14 @@ test('the open month reconciles collected, expected, past due, and projected', (
   assert.equal(summary.schools.reduce((total, row) => total + row.pastDueCents, 0), 43300);
   assert.equal(summary.merchants.reduce((total, row) => total + row.collectedCents, 0), 279130);
   const waunakeeAccount = summary.merchants.find(row => row.id === 'waunakee');
-  assert.deepEqual(waunakeeAccount?.schools, ['Waunakee', 'DeForest', 'Go Ninja Waunakee']);
-  assert.equal(waunakeeAccount?.collectedCents, 104780 + 24400 + 33900);
+  assert.deepEqual(waunakeeAccount?.schools, ['Waunakee']);
+  assert.equal(waunakeeAccount?.collectedCents, 104780);
+  const deforestAccount = summary.merchants.find(row => row.id === 'deforest');
+  assert.deepEqual(deforestAccount?.schools, ['DeForest']);
+  assert.equal(deforestAccount?.collectedCents, 24400);
+  const ninjaAccount = summary.merchants.find(row => row.id === 'goninjaW');
+  assert.deepEqual(ninjaAccount?.schools, ['Go Ninja Waunakee']);
+  assert.equal(ninjaAccount?.collectedCents, 33900);
 
   const november = summary.series.mrrTrend.find(row => row.key === '2026-11');
   assert.equal(november?.collectedCents, 279130);

@@ -74,7 +74,7 @@ Safety vars in that file stay sandbox / off: `AUTHORIZENET_MODE=sandbox`, `BILLI
 5. DNS for `api.lvlupma.com` is a later change. Do not add it in this phase.
 6. Firebase stays the login provider (`lvlup-members-app`). The Worker verifies ID tokens. It does not write Firebase.
 7. GymDesk exports and CIM profile checks stay outside git. The import job in tests reads `crm/fixtures/platform/` only.
-8. QuickBooks OAuth for three companies is a separate approval. See [QUICKBOOKS.md](QUICKBOOKS.md). DeForest and both Go Ninja schools follow the tuition merchant (Waunakee or Verona) until Mike confirms that mapping.
+8. QuickBooks OAuth for three companies is a separate approval. See [QUICKBOOKS.md](QUICKBOOKS.md). Authorize.net is one merchant per school (Mike, 2026-11-30). DeForest and Go Ninja do not charge on Waunakee's account. The QuickBooks company for Moh's Martial Arts still groups Waunakee, DeForest, and Go Ninja Waunakee.
 9. School geofence coordinates are not in git. Mike enters latitude, longitude, and a radius (100–150 m is the example) per school before any phone build uses check-in.
 10. Career milestones that say `needs_signoff` stay blank until Mike sets them. See [RANK-JOURNEY.md](RANK-JOURNEY.md).
 
@@ -89,7 +89,9 @@ Safety vars in that file stay sandbox / off: `AUTHORIZENET_MODE=sandbox`, `BILLI
 7. For 48 hours, compare new transaction ids with GymDesk. Any member charged in both systems for the same period is refunded on our side by a person, not by an unattended script.
 8. Rollback before any live approval: `live_billing_enabled` false and `biller` back to `gymdesk`. After an approval exists, leave `lvlup` on people we successfully charged.
 
-Waunakee first, then East Madison, then Verona. DeForest and Go Ninja wait on the merchant confirmation above.
+Waunakee first, then East Madison, then Verona, then DeForest, then the two Go Ninja schools. Each school uses its own Authorize.net merchant.
+
+The week of December 28, 2026, re-run the shadow dry run on a fresh GymDesk export before the December 31 cutover. January 1, 2027 billing runs on the CRM. See [MIGRATION.md](MIGRATION.md).
 
 ## Phase 1 vs Phase 2
 
