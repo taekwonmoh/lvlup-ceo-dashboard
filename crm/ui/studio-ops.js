@@ -460,7 +460,7 @@
 
   function switcher(ctx) {
     var esc = ctx.esc;
-    var views = [['members', 'Members'], ['leads', 'Leads'], ['photos', 'Photos'], ['referrals', 'Referrals'], ['metrics', 'Metrics'], ['retention', 'Retention'], ['testing', 'Testing'], ['report', 'Report'], ['quizzes', 'Quizzes'], ['growth', 'Growth']];
+    var views = [['members', 'Members'], ['camp', 'Camp'], ['academy', 'Academy'], ['leads', 'Leads'], ['photos', 'Photos'], ['referrals', 'Referrals'], ['metrics', 'Metrics'], ['retention', 'Retention'], ['testing', 'Testing'], ['report', 'Report'], ['quizzes', 'Quizzes'], ['growth', 'Growth']];
     var chips = views.map(function (view) {
       var on = ctx.ui.peopleView === view[0] ? ' on' : '';
       return '<button type="button" class="chip' + on + '" data-act="people-view" data-view="' + view[0] + '">' + esc(view[1]) + '</button>';
@@ -895,6 +895,9 @@
       if (ctx.ui.peopleView === 'referrals') history.replaceState(null, '', '#referrals');
       else if (ctx.ui.peopleView === 'photos') history.replaceState(null, '', '#photos');
       else if (ctx.ui.peopleView === 'metrics') history.replaceState(null, '', '#metrics');
+      else if (ctx.ui.peopleView === 'camp') history.replaceState(null, '', '#camp');
+      else if (ctx.ui.peopleView === 'academy') history.replaceState(null, '', '#academy');
+      else if (ctx.ui.peopleView === 'members') history.replaceState(null, '', '#members');
       ctx.render();
       return true;
     }

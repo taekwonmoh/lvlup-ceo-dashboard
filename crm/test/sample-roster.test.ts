@@ -1,0 +1,234 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+
+const root = dirname(fileURLToPath(import.meta.url));
+const countsPath = join(root, '../preview/gymdesk-counts-2026-11-30.js');
+const rosterPath = join(root, '../ui/sample-roster.js');
+
+function load() {
+  const sandbox: { CRM_GYMDESK_COUNTS?: any; CrmSampleRoster?: any; globalThis?: any } = {};
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(readFileSync(countsPath, 'utf8'), sandbox);
+  vm.runInNewContext(readFileSync(rosterPath, 'utf8'), sandbox);
+  return sandbox.CrmSampleRoster;
+}
+
+const api = load();
+
+function has(member: { programs: string[] }, program: string) {
+  return member.programs.includes(program);
+}
+
+test('seed file is the Nov 30 GymDesk count snapshot and nothing else', () => {
+  const text = readFileSync(countsPath, 'utf8');
+  assert.match(text, /as of Nov 30, 2026 \(GymDesk, approximate program split\)/);
+  assert.equal(text.includes('@'), false);
+  assert.equal(text.includes('tel:'), false);
+  assert.equal(/firebaseio|supabase\.co|gymdesk\.com|https?:/i.test(text), false);
+  assert.equal(api.counts().lvlupActive, 691);
+  assert.equal(api.counts().camps.totalCamperWeeks, 460);
+  assert.equal(api.counts().camps.totalUniqueCampers, 226);
+  assert.equal(api.counts().camps.totalUniqueApprox, true);
+});
+
+test('generated members match active, frozen, and program buckets', () => {
+  const members = api.members();
+  const active = members.filter((member: any) => member.status === 'active');
+  const at = (school: string) => active.filter((member: any) => member.school === school);
+  assert.equal(active.length, 920);
+  assert.equal(members.filter((member: any) => member.status === 'frozen').length, 7);
+  assert.equal(members.filter((member: any) => member.status === 'past').length, 114);
+  assert.equal(at('waunakee').length, 367);
+  assert.equal(at('waunakee').filter((member: any) => has(member, 'tkd') && !has(member, 'fitboxing')).length, 317);
+  assert.equal(at('waunakee').filter((member: any) => has(member, 'fitboxing') && !has(member, 'tkd')).length, 25);
+  assert.equal(at('waunakee').filter((member: any) => has(member, 'tkd') && has(member, 'fitboxing')).length, 21);
+  assert.equal(at('waunakee').filter((member: any) => member.programs.length === 0).length, 4);
+  assert.equal(members.filter((member: any) => member.school === 'waunakee' && member.status === 'frozen').length, 4);
+  assert.equal(at('verona').length, 148);
+  assert.equal(at('verona').filter((member: any) => has(member, 'tkd')).length, 145);
+  assert.equal(at('verona').filter((member: any) => member.programs.length === 0).length, 3);
+  assert.equal(members.filter((member: any) => member.school === 'verona' && member.status === 'frozen').length, 3);
+  assert.equal(at('eastmad').length, 77);
+  assert.equal(at('deforest').length, 99);
+  assert.equal(at('eastmad').every((member: any) => has(member, 'tkd') && !has(member, 'fitboxing')), true);
+  assert.equal(at('deforest').every((member: any) => has(member, 'tkd') && !has(member, 'fitboxing')), true);
+  const gnw = at('goninjaW');
+  assert.equal(gnw.length, 152);
+  assert.equal(gnw.filter((member: any) => has(member, 'movement') && !has(member, 'afterschool') && !has(member, 'afterschool-waitlist')).length, 101);
+  assert.equal(gnw.filter((member: any) => has(member, 'movement') && has(member, 'afterschool')).length, 21);
+  assert.equal(gnw.filter((member: any) => has(member, 'afterschool-waitlist')).length, 1);
+  assert.equal(gnw.filter((member: any) => has(member, 'afterschool') && !has(member, 'movement')).length, 9);
+  assert.equal(gnw.filter((member: any) => member.programs.length === 0).length, 20);
+  assert.equal(gnw.filter((member: any) => has(member, 'movement')).length, 123);
+  assert.equal(gnw.filter((member: any) => has(member, 'afterschool')).length, 30);
+  assert.equal(at('goninjaV').length, 77);
+  assert.equal(at('goninjaV').every((member: any) => has(member, 'movement') && member.programs.length === 1), true);
+  const lvlup = ['waunakee', 'verona', 'eastmad', 'deforest'];
+  assert.equal(active.filter((member: any) => lvlup.includes(member.school)).length, 691);
+});
+
+test('program filters include both-program members on each side and page the list', () => {
+  const tkd = api.filterMembers({ school: 'waunakee', program: 'tkd', pageSize: 400 });
+  const fit = api.filterMembers({ school: 'waunakee', program: 'fitboxing', pageSize: 400 });
+  const both = api.filterMembers({ school: 'waunakee', program: 'both', pageSize: 400 });
+  assert.equal(tkd.matches, 338);
+  assert.equal(fit.matches, 46);
+  assert.equal(both.matches, 21);
+  both.rows.forEach((member: any) => {
+    assert.equal(tkd.rows.some((row: any) => row.id === member.id), true);
+    assert.equal(fit.rows.some((row: any) => row.id === member.id), true);
+  });
+  const movement = api.filterMembers({ school: 'goninjaW', program: 'movement', pageSize: 200 });
+  const after = api.filterMembers({ school: 'goninjaW', program: 'afterschool', pageSize: 200 });
+  const ninjaBoth = api.filterMembers({ school: 'goninjaW', program: 'both-ninja', pageSize: 200 });
+  const everyone = api.filterMembers({ school: 'goninjaW', program: 'all', pageSize: 200 });
+  assert.equal(movement.matches, 123);
+  assert.equal(after.matches, 30);
+  assert.equal(ninjaBoth.matches, 21);
+  assert.equal(everyone.matches, 152);
+  assert.equal(movement.rows.filter((member: any) => has(member, 'afterschool-waitlist')).length, 1);
+  assert.equal(after.rows.some((member: any) => has(member, 'afterschool-waitlist')), false);
+  assert.equal(ninjaBoth.rows.some((member: any) => has(member, 'afterschool-waitlist')), false);
+  const frozen = api.filterMembers({ school: 'waunakee', program: 'frozen', pageSize: 20 });
+  assert.equal(frozen.matches, 4);
+  assert.equal(frozen.rows.every((member: any) => member.status === 'frozen'), true);
+  assert.equal(api.filterMembers({ school: 'all', program: 'all' }).matches, 920);
+  const page = api.filterMembers({ school: 'all', program: 'all', page: 1 });
+  assert.equal(page.rows.length, 40);
+  assert.equal(page.pages, 23);
+  const html = api.membersHtml({ rosterSchool: 'waunakee', program: 'both', rosterPage: 1, query: '' });
+  assert.match(html, /Sample names, real counts as of Nov 30, 2026/);
+  assert.match(html, /data-act="program" data-id="tkd" data-count="338"/);
+  assert.match(html, /data-act="program" data-id="fitboxing" data-count="46"/);
+  assert.match(html, /data-act="program" data-id="both" data-count="21"/);
+  assert.match(html, /data-act="roster-school" data-id="lvlup" data-count="691"/);
+  assert.equal((html.match(/class="badge both"/g) || []).length, 21);
+  assert.equal((html.match(/data-act="open"/g) || []).length, 21);
+  const wide = api.membersHtml({ rosterSchool: 'all', program: 'all', rosterPage: 1, query: '' });
+  assert.match(wide, /data-act="program" data-id="tkd" data-count="659"/);
+  assert.match(wide, /data-act="program" data-id="movement" data-count="200"/);
+  assert.match(wide, /data-act="program" data-id="afterschool" data-count="30"/);
+  assert.equal((wide.match(/data-act="open"/g) || []).length, 40);
+});
+
+test('camp unique campers are computed from bookings', () => {
+  const report = api.campReport('all');
+  const fromBookings = api.uniqueFromBookings(api.bookings());
+  assert.equal(report.camperWeeks, 460);
+  assert.equal(report.unique.count, 226);
+  assert.equal(report.unique.approx, true);
+  assert.equal(report.unique.count, fromBookings.count);
+  assert.equal(report.overlap, 16);
+  const expected: Record<string, [number, number]> = {
+    'gnw-summer': [107, 312],
+    'gnv-summer': [36, 49],
+    'wau-rat': [48, 48],
+    'ver-rat': [31, 31],
+    'emd-rat': [20, 20],
+  };
+  report.groups.forEach((group: any) => {
+    assert.deepEqual([group.unique.count, group.camperWeeks], expected[group.id]);
+    const rows = api.bookings().filter((row: any) => row.programId === group.id);
+    assert.equal(group.unique.count, api.uniqueFromBookings(rows).count);
+    assert.equal(group.camperWeeks, rows.length);
+  });
+  const weekCounts = (id: string) => Array.from(report.groups.find((group: any) => group.id === id).weeks, (week: any) => week.count);
+  assert.deepEqual(weekCounts('gnw-summer'), [26, 16, 20, 22, 19, 25, 23, 39, 40, 40, 42]);
+  assert.deepEqual(weekCounts('gnv-summer'), [6, 13, 12, 18]);
+  const schools = new Map<string, Set<string>>();
+  api.bookings().forEach((row: any) => {
+    if (!schools.has(row.memberId)) schools.set(row.memberId, new Set());
+    schools.get(row.memberId).add(row.school);
+  });
+  const twoPlaces = [...schools.values()].filter(set => set.size === 2).length;
+  assert.equal(twoPlaces, 16);
+  assert.equal([...schools.values()].some(set => set.size > 2), false);
+  const pending = api.uniqueFromBookings([{ memberId: '' }, { memberId: 'sample-x' }]);
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.count, null);
+  assert.equal(pending.approx, false);
+  const html = api.campHtml({ campSchool: 'all' });
+  assert.match(html, /Sample names, real counts as of Nov 30, 2026/);
+  assert.match(html, /class="approx"/);
+  assert.match(html, />460</);
+  assert.match(html, /226/);
+  assert.equal(html.includes('unconfirmed'), false);
+  assert.equal(html.includes('roster shows 24'), false);
+  assert.equal(/not counted/i.test(html), false);
+  const one = api.campReport('waunakee');
+  assert.equal(one.unique.count, 48);
+  assert.equal(one.unique.approx, false);
+  assert.equal(one.camperWeeks, 48);
+});
+
+test('NMA sessions follow today and each count has a member list', () => {
+  const today = api.nmaBoard('2026-11-30', 'all');
+  assert.equal(today.current.length, 0);
+  assert.equal(today.upcoming.reduce((total: number, session: any) => total + session.enrolled, 0), 13);
+  assert.equal(today.past.reduce((total: number, session: any) => total + session.enrolled, 0), 114);
+  today.upcoming.concat(today.past).forEach((session: any) => {
+    assert.equal(session.memberIds.length, session.enrolled);
+    const listed = api.filterMembers({ sessionId: session.id, pageSize: 50 });
+    assert.equal(listed.matches, session.enrolled);
+  });
+  const february = api.nmaBoard('2027-02-01', 'all');
+  assert.equal(february.current.length, 5);
+  assert.equal(february.upcoming.length, 0);
+  const april = api.nmaBoard('2027-04-01', 'all');
+  assert.equal(april.current.length, 0);
+  assert.equal(april.upcoming.length, 0);
+  assert.equal(april.past.length, 10);
+  const html = api.nmaHtml({}, '2026-11-30');
+  assert.match(html, /No session is running today/);
+  assert.match(html, /3 of 10/);
+  assert.match(html, /1 of 12/);
+  assert.match(html, /data-act="nma-open" data-id="nma-56-mon"/);
+  const ui = { tab: 'today', peopleView: 'members', rosterSchool: 'all', program: 'all', rosterPage: 1, sessionId: '', campSchool: 'all' };
+  assert.equal(api.handle('nma-open', { getAttribute: (key: string) => key === 'data-id' ? 'nma-67-mon' : 'goninjaW' }, ui), true);
+  assert.equal(ui.peopleView, 'members');
+  assert.equal(ui.sessionId, 'nma-67-mon');
+  assert.equal(api.filterMembers({ sessionId: ui.sessionId, pageSize: 20 }).matches, 5);
+});
+
+test('sample names stay fictional and the roster is deterministic', () => {
+  const blob = JSON.stringify({ members: api.members(), bookings: api.bookings() });
+  assert.equal(blob.includes('@'), false);
+  assert.equal(/tel:|sms:/i.test(blob), false);
+  assert.equal(/\d{3}-\d{3}-\d{4}/.test(blob), false);
+  api.members().forEach((member: any) => {
+    assert.match(member.id, /^sample-/);
+    assert.equal(member.fictional, true);
+    assert.equal(member.email, undefined);
+    assert.equal(member.phone, undefined);
+  });
+  const again = api.generate(api.counts());
+  assert.deepEqual(again.members.map((member: any) => [member.id, member.first, member.last, member.programs, member.status]), api.members().map((member: any) => [member.id, member.first, member.last, member.programs, member.status]));
+  assert.deepEqual(again.bookings, api.bookings());
+});
+
+test('staff desk wires the snapshot without turning flags on or rewriting tasks', () => {
+  const staff = readFileSync(join(root, '../ui/staff.js'), 'utf8');
+  const html = readFileSync(join(root, '../preview/staff.html'), 'utf8');
+  const home = api.homeHtml('all', '2026-11-30');
+  assert.match(html, /gymdesk-counts-2026-11-30\.js/);
+  assert.match(html, /sample-roster\.js/);
+  assert.match(staff, /CrmSampleRoster/);
+  assert.match(staff, /Open the school/);
+  assert.match(staff, /Daily, Weekly, Monthly, and Cycle/);
+  assert.match(home, /Sample names, real counts as of Nov 30, 2026/);
+  assert.match(home, /lvlup-logo\.png/);
+  assert.match(home, /goninja-logo\.png/);
+  assert.equal(home.includes('lvlup-logo-white'), false);
+  assert.match(home, /LVLUP 691/);
+  assert.match(home, />659</);
+  assert.match(home, />46</);
+  assert.match(home, />460</);
+  assert.match(home, /226/);
+  assert.match(home, />13</);
+  assert.equal(/BILLING_CHARGES_ENABLED[^0]/.test(readFileSync(rosterPath, 'utf8')), false);
+  assert.equal(/firebaseio|supabase\.co|gymdesk\.com/i.test(readFileSync(rosterPath, 'utf8')), false);
+});

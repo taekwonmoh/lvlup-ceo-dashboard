@@ -67,6 +67,11 @@
     growthNote: '',
     allowedSchools: null,
     remoteTuition: null,
+    rosterSchool: 'all',
+    program: 'all',
+    rosterPage: 1,
+    campSchool: 'all',
+    sessionId: '',
   };
 
   var scopeLib = window.LvlupSchoolHome;
@@ -78,6 +83,14 @@
   ui.listScope = store.schoolScope;
   ui.growthScope = store.schoolScope;
   if (store.schoolScope !== 'all') store.staffSchool = store.schoolScope;
+  if (store.schoolScope && store.schoolScope !== 'all') {
+    ui.rosterSchool = store.schoolScope;
+    ui.campSchool = store.schoolScope;
+  }
+  if (location.hash === '#camp' || location.hash === '#academy' || location.hash === '#members') {
+    ui.tab = 'people';
+    ui.peopleView = location.hash.slice(1);
+  }
 
   var startParams = new URLSearchParams(location.search);
   if (startParams.get('tab') === 'schedule' || location.hash === '#schedule') ui.tab = 'schedule';
@@ -451,7 +464,8 @@
     var sign = uiLib.dataMode() === 'live'
       ? uiLib.liveNote(ui.liveNote) + (ui.signOpen || uiLib.token() ? uiLib.signCard('staff') : '<button type="button" class="big" data-act="sign-open">Sign in to the sandbox</button>')
       : '';
-    return sign + '<p class="lede">' + esc(where) + '. Start here.</p>' +
+    var snap = window.CrmSampleRoster ? window.CrmSampleRoster.homeHtml(store.schoolScope || 'all', store.today) : '';
+    return sign + snap + '<p class="lede">' + esc(where) + '. Start here.</p>' +
       '<div class="kpis"><div class="kpi"><span>Classes Today</span><strong>' + (classesHere(store.today).length) + '</strong></div>' +
       '<div class="kpi"><span>Checked In</span><strong>' + checked + '</strong></div>' +
       '<div class="kpi"><span>Pro Shop Pickups Ready</span><strong>' + readyCount + '</strong></div>' +
@@ -488,6 +502,8 @@
   }
 
   function findPerson(id) {
+    var sample = window.CrmSampleRoster && window.CrmSampleRoster.member(id);
+    if (sample) return sample;
     var live = (ui.liveMembers || []).filter(function (row) { return row.id === id; })[0];
     if (live) return live;
     var preview = uiLib.people().filter(function (row) { return row.id === id; })[0];
@@ -628,6 +644,9 @@
     if (studio && view === 'retention') return head + studio.retentionHtml(studioCtx());
     if (studio && view === 'testing') return head + studio.testingHtml(studioCtx());
     if (studio && view === 'quizzes') return head + studio.quizzesHtml(studioCtx());
+    if (view === 'camp' && window.CrmSampleRoster) return head + window.CrmSampleRoster.campHtml(ui);
+    if (view === 'academy' && window.CrmSampleRoster) return head + window.CrmSampleRoster.nmaHtml(ui, store.today);
+    if (view === 'members' && window.CrmSampleRoster) return head + window.CrmSampleRoster.membersHtml(ui);
     var rows = filtered();
     var title = view === 'leads' ? 'Leads' : 'Members';
     var lede = view === 'leads'
@@ -682,7 +701,7 @@
     return '<div class="drawer" role="dialog" aria-modal="true" aria-label="' + esc(who.first + ' ' + who.last) + '"><div class="panel">' +
       '<div class="sheet-pin"><div class="pin-note">Pinned note · ' + esc(who.note) + '</div>' +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
-      '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1><p class="lede">' + esc(who.program + ' · ' + uiLib.school(who.school).name) + '</p></div></div>' +
+      '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1><p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p></div></div>' +
       journeyHtml(who) +
       '<h2>Emergency and pickup</h2>' + (contacts.length ? contacts.map(function (row) {
         return '<div class="card"><strong>' + esc(row.name) + '</strong><div class="meta">' + esc(row.kind + ' · ' + row.relationship) + '</div></div>';
@@ -1559,6 +1578,7 @@
       return;
     }
     if (act === 'fulfill') { advance(el.getAttribute('data-id')); return; }
+    if (window.CrmSampleRoster && window.CrmSampleRoster.handle(act, el, ui)) { render(); return; }
     if (act === 'filter') { ui.filter = el.getAttribute('data-id'); render(); return; }
     if (act === 'close') { ui.drawer = ''; render(); return; }
     if (act === 'pay-edit') { ui.editPay = true; render(); return; }
@@ -2224,6 +2244,7 @@
     if (event.target.id === 'ref-reason') ui.referrerReason = event.target.value;
     if (event.target.id === 'people-q' || event.target.id === 'checkin-q') {
       ui.query = event.target.value;
+      if (event.target.id === 'people-q') ui.rosterPage = 1;
       render();
       var box = document.getElementById(event.target.id);
       if (box) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
@@ -2290,6 +2311,21 @@
       ui.qboRemote = null;
       ui.qboLiveKey = '';
       ui.qboLiveError = '';
+      render();
+    }
+  });
+  window.addEventListener('hashchange', function () {
+    var hash = location.hash;
+    if (hash === '#camp' || hash === '#academy' || hash === '#members') {
+      ui.tab = 'people';
+      ui.peopleView = hash.slice(1);
+      ui.drawer = '';
+      render();
+      return;
+    }
+    if (hash === '#tasks' || hash === '#lobby' || hash === '#today') {
+      ui.tab = 'today';
+      ui.todayView = hash === '#tasks' ? 'tasks' : hash === '#lobby' ? 'lobby' : 'desk';
       render();
     }
   });
