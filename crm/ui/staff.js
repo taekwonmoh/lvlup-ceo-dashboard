@@ -164,6 +164,7 @@
   }
 
   function render() {
+    ensureProductivity();
     var keepY = ui.holdScroll ? window.scrollY : null;
     var go = String(schoolId()).indexOf('goninja') === 0 ? uiLib.logo('go') : '';
     document.getElementById('app').innerHTML =
@@ -395,9 +396,12 @@
     var phases = '<div class="chips" role="group" aria-label="Task sheet">' + chips + '</div><h2>' + esc(phase[1]) + ' · ' + esc(sheetWhen(phase[0])) + '</h2><p class="meta">' + done + ' of ' + list.length + ' complete</p><div class="bar" aria-hidden="true"><span style="width:' + width + '%"></span></div>' +
       list.map(function (task) {
         var mark = desk.done[schoolId()][task.id];
+        var estimate = taskEstimate(task.id);
+        var detail = mark
+          ? (taskCredit(task.id) || (mark.initials + ' · ' + stamp(mark.at)))
+          : (estimate ? estimate + (task.note ? ' · ' + task.note : '') : (task.note || 'Tap to complete'));
         return '<button type="button" class="rowbtn task-row' + (mark ? ' on' : '') + '" data-act="task-toggle" data-id="' + esc(task.id) + '"><span class="box" aria-hidden="true"></span><span><strong>' + esc(task.title) + '</strong>' +
-          (mark ? '<span class="meta">' + esc(mark.initials) + ' · ' + esc(stamp(mark.at)) + '</span>' : '<span class="meta">' + esc(task.note || 'Tap to complete') + '</span>') +
-          '</span></button>';
+          '<span class="meta">' + esc(detail) + '</span></span></button>';
       }).join('');
     var hours = hoursInPeriod();
     var hourList = hours.length ? hours.map(function (row) {
@@ -406,6 +410,7 @@
     }).join('') : '<p class="quiet">No finished shifts in this pay period yet.</p>';
     return uiLib.liveNote(ui.liveNote) +
       (ui.signOpen || uiLib.token() ? uiLib.signCard('staff') : '') +
+      productivityHtml() +
       '<p class="lede">' + esc((store.schoolScope || 'all') === 'all' ? 'Checklist follows ' + uiLib.school(schoolId()).name + '. Pick a school above to switch.' : uiLib.school(schoolId()).name) + '. Daily, Weekly, Monthly, and Cycle. The same sample sheets as the older dashboard preview. Nothing is sent to QuickBooks.</p>' +
       '<div class="card clock-card"><div class="meta">' + (clocked ? (punch.onBreak ? 'On break' : 'On the clock') : 'Not clocked in') + '</div>' +
       '<div class="timer" id="shift-elapsed">' + esc(elapsed) + '</div>' +
@@ -1633,6 +1638,23 @@
     if (act === 'task-sheet') { ui.taskSheet = el.getAttribute('data-sheet') || 'daily'; ui.onePhase = ui.taskSheet; render(); return; }
     if (act === 'task-toggle') { toggleTask(el.getAttribute('data-id')); return; }
     if (act === 'task-add') { addOneOff(); return; }
+    if (act === 'time-pick') {
+      var picked = window.CrmProductivity ? window.CrmProductivity.clampMinutes(el.getAttribute('data-min')) : null;
+      if (picked == null) return;
+      ensureProductivity().minutes = picked;
+      save();
+      render();
+      return;
+    }
+    if (act === 'time-custom') {
+      var typed = (document.getElementById('time-custom') || {}).value;
+      var customMin = window.CrmProductivity ? window.CrmProductivity.clampMinutes(typed) : null;
+      if (customMin == null) { toast('bad', 'Enter 5 to 480 minutes.'); return; }
+      ensureProductivity().minutes = customMin;
+      save();
+      toast('ok', customMin + ' minutes. Here is a plan that fits.');
+      return;
+    }
     if (act === 'reset') { store = uiLib.reset(); ui.connect = false; ui.drawer = ''; toast('ok', 'Sample data is fresh.'); return; }
     if (act === 'qbo-entity') { ui.qboEntity = el.getAttribute('data-id'); ui.qboRemote = null; ui.qboLiveKey = ''; render(); return; }
     if (act === 'qbo-period') {
@@ -1886,6 +1908,104 @@
     });
   }
 
+  function ensureProductivity() {
+    var lib = window.CrmProductivity;
+    if (!lib) return null;
+    var state = store.productivity;
+    if (!state || state.v !== 1 || !Array.isArray(state.awards) || !state.claims) {
+      store.productivity = lib.freshState(store.today);
+      save();
+    } else {
+      store.productivity.customTasks = store.productivity.customTasks || [];
+      if (lib.clampMinutes(store.productivity.minutes) == null) store.productivity.minutes = 90;
+    }
+    return store.productivity;
+  }
+
+  function prodSchool() {
+    var scope = store.schoolScope || 'all';
+    if (scope !== 'all') return scope;
+    var state = ensureProductivity();
+    var person = state && window.CrmProductivity.staffById(state.staffId);
+    return person ? person.school : schoolId();
+  }
+
+  function productivityHtml() {
+    if (!window.CrmProductivity) return '';
+    return window.CrmProductivity.panelHtml({
+      esc: esc,
+      state: ensureProductivity(),
+      today: store.today,
+      school: prodSchool(),
+      schoolName: function (id) { return uiLib.school(id).name; },
+    });
+  }
+
+  function taskRecord(id) {
+    var lib = window.CrmProductivity;
+    if (!lib) return null;
+    var known = lib.taskById(id);
+    if (known) return known;
+    var state = ensureProductivity();
+    var custom = state && (state.customTasks || []).filter(function (row) { return row.id === id; })[0];
+    if (custom) return custom;
+    var extra = deskState().extras.filter(function (row) { return row.id === id; })[0];
+    return extra ? lib.extraTask(extra) : null;
+  }
+
+  function taskEstimate(id) {
+    var task = taskRecord(id);
+    return task && window.CrmProductivity ? window.CrmProductivity.estimateLabel(task) : '';
+  }
+
+  function taskCredit(id) {
+    var lib = window.CrmProductivity;
+    var state = ensureProductivity();
+    var task = taskRecord(id);
+    if (!lib || !state || !task) return '';
+    var person = lib.staffById(state.staffId);
+    if (!person) return '';
+    var period = lib.periodKey(task, store.today);
+    var award = (state.awards || []).filter(function (row) {
+      return row.staffId === person.id && row.taskId === id && row.periodKey === period;
+    })[0];
+    if (award) return '+' + award.points + ' pts toward this week';
+    var key = lib.claimKey(person.id, id, period);
+    if (state.claims && state.claims[key]) return 'Already counted this period';
+    return '';
+  }
+
+  function applyProductivity(id, done) {
+    var lib = window.CrmProductivity;
+    if (!lib) return '';
+    var state = ensureProductivity();
+    var task = taskRecord(id);
+    if (!state || !task) return '';
+    var person = lib.staffById(state.staffId) || lib.STAFF[0];
+    var period = lib.periodKey(task, store.today);
+    var key = lib.claimKey(person.id, task.id, period);
+    if (done) {
+      var result = lib.award({ task: task, staffId: person.id, onDate: store.today, claims: state.claims });
+      if (result.repeat) return 'Marked complete. Already counted for this period.';
+      state.claims[result.claimKey] = { points: result.points, timing: result.timing, onDate: store.today };
+      state.awards.push({
+        staffId: person.id,
+        taskId: task.id,
+        periodKey: result.periodKey,
+        onDate: store.today,
+        points: result.points,
+        timing: result.timing,
+      });
+      return 'Marked complete. ' + result.points + ' points toward this week.';
+    }
+    var had = !!(state.claims && state.claims[key]);
+    state.awards = (state.awards || []).filter(function (row) {
+      return !(row.staffId === person.id && row.taskId === task.id && row.periodKey === period);
+    });
+    if (had) return 'Cleared. Those points come off, and this period does not pay twice.';
+    return 'Cleared on this device.';
+  }
+
   function toggleTask(id) {
     var initials = initialsOf();
     if (!initials) { toast('bad', 'Add 1 to 4 initials first.'); return; }
@@ -1893,9 +2013,10 @@
     var done = !bag[id];
     if (done) bag[id] = { at: new Date().toISOString(), initials: initials };
     else delete bag[id];
+    var note = applyProductivity(id, done);
     save();
     if (uiLib.dataMode() !== 'live' || !uiLib.token()) {
-      toast('ok', done ? 'Marked complete on this device.' : 'Cleared on this device.');
+      toast('ok', note || (done ? 'Marked complete on this device.' : 'Cleared on this device.'));
       return;
     }
     uiLib.api('/v1/desk/tasks', {
@@ -1916,6 +2037,11 @@
     if (title.length < 2) { toast('bad', 'Name the task in a short sentence.'); return; }
     var row = { id: 'extra-' + Date.now().toString(36), locationId: schoolId(), phase: phase, title: title };
     deskState().extras.push(row);
+    if (window.CrmProductivity) {
+      var prodState = ensureProductivity();
+      prodState.customTasks = prodState.customTasks || [];
+      prodState.customTasks.push(window.CrmProductivity.extraTask(row));
+    }
     ui.oneTitle = '';
     ui.onePhase = phase;
     save();
@@ -2146,6 +2272,16 @@
     }
     if (event.target.id === 'school-scope') {
       applyScope(event.target.value, false);
+      return;
+    }
+    if (event.target.id === 'prod-staff') {
+      var chosen = window.CrmProductivity && window.CrmProductivity.staffById(event.target.value);
+      if (!chosen) return;
+      var prod = ensureProductivity();
+      prod.staffId = chosen.id;
+      deskState().initials = chosen.initials;
+      save();
+      render();
       return;
     }
     if (event.target.id === 'qbo-from' || event.target.id === 'qbo-through') {

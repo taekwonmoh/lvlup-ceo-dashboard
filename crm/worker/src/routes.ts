@@ -29,6 +29,7 @@ import { handleWave2, isStaffWave2Path, quoteProcessingFee } from '../../src/wav
 import { handleProShop, isProShopPath, isPublicProShopPath } from '../../src/pro-shop.ts';
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
 import { handleDesk } from '../../src/desk.ts';
+import { handleProductivity } from '../../src/productivity.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents } from '../../src/cross-brand-events.ts';
@@ -48,6 +49,7 @@ export type CrmRuntimeEnv = {
   AUTOMATION_DELIVERY_ENABLED?: string;
   PUSH_DELIVERY_ENABLED?: string;
   WEBHOOK_DELIVERY_ENABLED?: string;
+  PRODUCTIVITY_ENABLED?: string;
   WATCHLIST_WEBHOOK_SECRET?: string;
   CRM_ALLOW_LOCAL_TOKENS?: string;
   CRM_TOKEN_SECRET?: string;
@@ -298,6 +300,16 @@ export async function dispatchCrm(input: {
 
     if (method === 'GET' && url.pathname === '/v1/me') {
       return { status: 200, body: actor };
+    }
+    if (parts[0] === 'v1' && parts[1] === 'desk' && parts[2] === 'productivity') {
+      return handleProductivity({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: await readJson(),
+        env,
+      });
     }
     if (parts[0] === 'v1' && parts[1] === 'desk') {
       return handleDesk({
