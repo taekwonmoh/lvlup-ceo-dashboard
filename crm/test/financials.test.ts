@@ -152,10 +152,13 @@ test('reports total the rows they show and csv escapes commas', () => {
   assert.equal(past.rows.length, 1);
   assert.equal(past.rows[0][0], 'Quinn Sample');
   assert.equal(past.rows[0][5], 'Insufficient funds');
+  assert.equal(past.rows[0][6], 'Visa');
+  assert.equal(past.rows.every(row => !/\d{4}/.test(String(row[6]))), true);
   assert.throws(() => financialReport('nope'), /Unknown report/);
   const csv = toCsv(['Name', 'Note'], [['Quinn Sample', 'a "quoted", note']]);
   assert.equal(csv, 'Name,Note\nQuinn Sample,"a ""quoted"", note"\n');
-  assert.equal(PAST_DUE.every(row => !/^\+?\d{10,}/.test(row.last4)), true);
+  assert.equal(PAST_DUE.every(row => !('last4' in row)), true);
+  assert.equal(MEMBERSHIPS.every(row => !('cardLast4' in row)), true);
 });
 
 test('all-schools rollup is admin only and a school lead stays on their school', () => {

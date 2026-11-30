@@ -130,6 +130,7 @@ test('staff import, family scope, quotes, and schedule adapters', async () => {
   assert.equal(lookup.status, 200);
   assert.equal(lookup.json.profile.merchantCustomerId, '10000001');
   assert.equal(JSON.stringify(lookup.json).includes('411111'), false);
+  assert.equal(JSON.stringify(lookup.json).includes('last4'), false);
 
   const preview = await api('POST', '/v1/charges/preview', admin, {
     customerProfileId: '900000001',

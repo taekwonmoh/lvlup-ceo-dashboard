@@ -60,7 +60,7 @@ All of these must be true:
 - `next_bill_on <= today`
 - no paid or open invoice already exists for this `(membership_id, period_start)`
 - `paid_through_on` is null or earlier than the period start
-- the family has a payment method on file for that school’s merchant: a card profile for a card payer, or a bank profile (or a GymDesk Bank Account / ACH / eCheck with no explicit no-method flag) for a bank payer. `card_on_file` blank or `no` does not block a bank payer
+- the family has a payment method on file for that school’s merchant: a card profile for a card payer, or, for a bank payer, `card_on_file` yes or a stored bank profile. A Bank Account, ACH, or eCheck row with `card_on_file` no or blank and no stored bank profile is held for staff
 - the membership is not marked manual (cash, check, cheque, or ACH manual). A stored bank account is not manual
 - an imported row has a GymDesk member id
 
@@ -105,7 +105,7 @@ After attempt 4 the invoice stays `open`, the membership stays `past_due`, and t
 
 Dunning email (Resend), to the payer guardian:
 
-- Attempt 1 declines: “We could not take tuition. Update the card.” Includes school, amount, last4, and a link to Accept.js. No attachment of a PAN.
+- Attempt 1 declines: “We could not take tuition. Update the card.” Includes school, amount, and a link to Accept.js. It does not include a card number or a last-4.
 - Attempt 3: same, plus “the account is past due.”
 - Attempt 4: “We stopped retrying. Please call the school.”
 
@@ -115,7 +115,7 @@ A decline stores Authorize.net’s response code and a short reason (`declined`,
 
 ## Receipts
 
-On approval, email the payer: school name, student names on the membership, period dates, amount, brand, last4, invoice id, and `trans_id`. The same payload is available as `GET /v1/invoices/{id}` for the family. A PDF is optional later; the email is the receipt the current GymDesk habit provides.
+On approval, email the payer: school name, student names on the membership, period dates, amount, brand, invoice id, and `trans_id`. The same payload is available as `GET /v1/invoices/{id}` for the family. A PDF is optional later; the email is the receipt the current GymDesk habit provides. The receipt does not include a card number or a last-4.
 
 ## Refunds and voids
 

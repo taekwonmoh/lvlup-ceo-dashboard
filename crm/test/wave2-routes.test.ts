@@ -7,6 +7,7 @@ import pg from 'pg';
 import { createServer } from 'node:http';
 import { signToken } from '../src/auth.ts';
 import { migrate } from '../src/migrate.ts';
+import { chicagoToday } from '../src/dates.ts';
 import { createApp } from '../src/server.ts';
 import { bootstrapDatabase, grantCrmApp } from './bootstrap.ts';
 
@@ -240,33 +241,34 @@ test('billing preview, sold-by, credits, fees, and categories stay dry-run', asy
   assert.equal(waiting.json.waiting, true);
   assert.equal(waiting.json.charged, false);
   assert.equal(waiting.json.payments.length, 0);
+  const due = chicagoToday();
   await pool.query(
     `insert into attendance (member_id, location_id, attended_on, status, source)
-     values ($1, 'waunakee', '2026-11-28', 'present', 'open_mat')`,
-    [home.memberId],
+     values ($1, 'waunakee', $2, 'present', 'open_mat')`,
+    [home.memberId, due],
   );
   await pool.query(
-    `update memberships set first_checkin_at = '2026-11-28T18:00:00Z' where id = $1`,
-    [home.membershipId],
+    `update memberships set first_checkin_at = $2 where id = $1`,
+    [home.membershipId, due + 'T18:00:00Z'],
   );
-  const live = await api('GET', '/v1/memberships/' + home.membershipId + '/upcoming?asOf=2026-11-28&count=2', admin);
+  const live = await api('GET', '/v1/memberships/' + home.membershipId + '/upcoming?asOf=' + due + '&count=2', admin);
   assert.equal(live.json.waiting, false);
-  assert.equal(live.json.anchor, '2026-11-28');
-  assert.equal(live.json.payments[0].originalDueOn, '2026-11-28');
+  assert.equal(live.json.anchor, due);
+  assert.equal(live.json.payments[0].originalDueOn, due);
 
-  const snapshot = { at: '2026-11-27T12:00:00Z', rows: [{ dueOn: '2026-11-28', amountCents: 6000 }] };
-  const missing = await api('POST', '/v1/memberships/' + home.membershipId + '/upcoming/2026-11-28/override', admin, { skip: true });
+  const snapshot = { at: due + 'T12:00:00Z', rows: [{ dueOn: due, amountCents: 6000 }] };
+  const missing = await api('POST', '/v1/memberships/' + home.membershipId + '/upcoming/' + due + '/override', admin, { skip: true });
   assert.equal(missing.status, 422);
   assert.equal(missing.json.error.code, 'snapshot_required');
-  const override = await api('POST', '/v1/memberships/' + home.membershipId + '/upcoming/2026-11-28/override', admin, { snapshot, newAmountCents: 4500, reason: 'Preview only' });
+  const override = await api('POST', '/v1/memberships/' + home.membershipId + '/upcoming/' + due + '/override', admin, { snapshot, newAmountCents: 4500, reason: 'Preview only' });
   assert.equal(override.status, 201, JSON.stringify(override.json));
   assert.equal(override.json.charged, false);
   const undone = await api('POST', '/v1/payment-overrides/' + override.json.id + '/undo', admin);
   assert.equal(undone.json.undone, true);
 
   const profile = await pool.query(
-    `insert into payment_profiles (location_id, family_id, customer_profile_id, payment_profile_id, last4, exp_month, exp_year)
-     values ('waunakee', $1, 'cust-sample', 'pay-sample', '0000', 10, 2026) returning id`,
+    `insert into payment_profiles (location_id, family_id, customer_profile_id, payment_profile_id, exp_month, exp_year)
+     values ('waunakee', $1, 'cust-sample', 'pay-sample', 10, 2026) returning id`,
     [home.familyId],
   );
   const patched = await api('PATCH', '/v1/memberships/' + home.membershipId, admin, {
@@ -396,7 +398,9 @@ test('billing preview, sold-by, credits, fees, and categories stay dry-run', asy
   assert.equal(alert.status, 201, JSON.stringify(alert.json));
   assert.equal(alert.json.status, 'not_sent');
   assert.equal(alert.json.sent, false);
-  assert.match(alert.json.body, /0000/);
+  assert.match(alert.json.body, /card on file/);
+  assert.equal(String(alert.json.body).includes('0000'), false);
+  assert.equal(/last4/i.test(String(alert.json.body)), false);
   assert.match(alert.json.body, /Alex Sample/);
   assert.equal(JSON.stringify(alert.json).includes('tel:'), false);
   const log = await pool.query(

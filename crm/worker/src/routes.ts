@@ -457,7 +457,7 @@ export async function dispatchCrm(input: {
       const sandbox: SandboxProfile[] = fx.profiles.filter(p => p.paymentProfileId).map(p => ({
         customerProfileId: p.customerProfileId,
         merchantCustomerId: p.merchantCustomerId,
-        paymentProfiles: [{ customerPaymentProfileId: p.paymentProfileId!, brand: p.brand || '', last4: p.last4 || '' }],
+        paymentProfiles: [{ customerPaymentProfileId: p.paymentProfileId!, brand: p.brand || '' }],
       }));
       const shape = buildGetCustomerProfileRequest({
         apiLoginId: 'sandbox-login',

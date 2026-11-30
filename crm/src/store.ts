@@ -87,10 +87,10 @@ export async function importMembers(pool: pg.Pool, members: MemberRow[], profile
         }
         await client.query(
           `insert into payment_profiles
-             (location_id, family_id, customer_profile_id, payment_profile_id, brand, last4, is_default, environment)
-           values ($1, $2, $3, $4, $5, $6, true, 'sandbox')
+             (location_id, family_id, customer_profile_id, payment_profile_id, brand, is_default, environment)
+           values ($1, $2, $3, $4, $5, true, 'sandbox')
            on conflict (location_id, customer_profile_id, payment_profile_id) do nothing`,
-          [m.locationId, familyId, hit.customerProfileId, hit.paymentProfileId, hit.brand, hit.last4]);
+          [m.locationId, familyId, hit.customerProfileId, hit.paymentProfileId, hit.brand]);
       }
     }
     for (const lead of leads) {

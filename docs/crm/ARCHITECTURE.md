@@ -96,7 +96,7 @@ Canonical location ids stay `waunakee`, `eastmad`, `verona`, `deforest`, `goninj
 
 The unit of billing is a **membership** at one **location**, owned by a **family**, covering one or more **members** (students). Guardians are the people who can sign in. A family with children at two schools has two memberships and two merchant charges. That matches “each school has its own Authorize.net account.”
 
-Payment profiles store `customer_profile_id`, `payment_profile_id`, brand, last4, and expiration. They do not store a PAN, a CVV, or a raw Accept.js token past the request that creates the profile.
+Payment profiles store `customer_profile_id`, `payment_profile_id`, brand, and expiration. They do not store a PAN, a CVV, a last-4, or a raw Accept.js token past the request that creates the profile.
 
 Ranks are a catalog plus a history of promotions, not a string column that gets overwritten. ATA Songahm is the LVLUP catalog (white through red, red/black, then black-belt degrees). Tigers and Mini Tigers are programs with their own advancement, not a second copy of the color-belt list. Go Ninja does not inherit Songahm ranks. Testing events record the result. Registration in ATA EZSignup stays outside this schema; a registration row can hold an external URL and a “registered” flag.
 
@@ -157,7 +157,7 @@ Resources in the draft contract:
 - class sessions, bookings, attendance
 - leads and trials
 - invoices, charges (read), refunds (staff, finance)
-- `POST /v1/payment-profiles/accept` — body is an Accept.js opaque token plus `location_id`. Response is last4 and brand. The token is not logged and not stored.
+- `POST /v1/payment-profiles/accept` — body is an Accept.js opaque token plus `location_id`. Response is brand. The token is not logged and not stored. A last-4 is not returned.
 - webhooks: `POST /v1/webhooks/authorize/{location_id}` verified with that merchant’s signature key
 
 List endpoints filter by the caller’s schools. A front-desk token for Verona that asks for Waunakee gets 404, not an empty list that leaks counts.
@@ -184,7 +184,7 @@ Suggested app shape, v1:
 1. Email-link sign-in (Firebase, same as the website).
 2. Family home: each child, their rank, the next class.
 3. Book or cancel a class against our schedule, not a GymDesk tab.
-4. Show the membership, the next draft date, last4, and a button that opens Accept.js to replace the card.
+4. Show the membership, the next draft date, and a button that opens Accept.js to replace the card. Do not show a last-4.
 5. Push for a failed payment and for a hold decision.
 
 Staff check-in mode (camera at the door) is v2. It should not block the parent app, and it should not replace the staff time clock.
@@ -198,7 +198,7 @@ Rules for every phase:
 - Card number and CVV are typed into Authorize.net hosted fields. They never hit a Worker, a Pages Function, Firebase, or Postgres.
 - The Worker sends the opaque token once, to `createCustomerPaymentProfile`, and discards it.
 - Logs drop request bodies on `/payment-profiles/accept` and on the charge path.
-- Stored fields are the two profile ids, brand, last4, expiry month and year, and the merchant account id. Expiry and last4 are allowed account data. A PAN is not.
+- Stored fields are the two profile ids, brand, expiry month and year, and the merchant account id. A PAN is not stored, and a last-4 is not stored.
 - CVV is never stored, including in a ticket or a Slack message. The hold form already strips long digit runs; the CRM API rejects a body that looks like a card number.
 - Each school’s API login and transaction key live in Worker secrets, named by location. A Waunakee charge cannot be routed at East Madison by swapping an id in the client. The server loads the merchant from the membership’s location.
 - Sandbox keys and sandbox profiles until that school’s cutover checklist is signed. The production charge function refuses to run when `BILLING_MODE` is not `live` for that location.
@@ -211,7 +211,7 @@ This note is not a completed SAQ. A qualified assessor still has to look at the 
 - RLS enabled on every CRM table in the draft SQL. No policy grants `anon` or `authenticated`. The Worker uses the service role and applies school and family scope in code. A leaked anon key returns nothing.
 - The training-app Supabase project is out of bounds. Its `users` table and seven other public tables currently have RLS off. That is a separate fix for that product. Enabling RLS there without policies would break it. This project does not run that SQL.
 - Staff finance permission matches today’s rule: `role = admin` or `access.finance = true`. Other staff do not get invoice line items.
-- Guardian tokens see their family’s members, schedules, and last4. They do not see merchant customer ids in the JSON. Those ids are server-side.
+- Guardian tokens see their family’s members and schedules. They do not see a last-4, and they do not see merchant customer ids in the JSON. Those ids are server-side.
 - Audit table for refunds, profile changes, exports, hold decisions, and `biller` flips. Who, when, which row, which school.
 - Imports run from a machine with the service role, from files kept outside git. The import rejects a column named like a card number.
 - PII in logs: email and phone are hashed or omitted on the charge path. Names are unnecessary in a billing log that already has a member id.

@@ -15,7 +15,7 @@ comment on column memberships.autopay_method is
 alter table memberships add column if not exists payment_method_on_file boolean not null default false;
 
 comment on column memberships.payment_method_on_file is
-  'True when a payment method is on file for the billing gate. For autopay_method bank this is true even when GymDesk card_on_file is blank or no, unless the export set an explicit no-method flag. card_on_file is a card flag and is not this column.';
+  'True when the GymDesk export says a payment method is on file. For a card or a bank row this follows card_on_file: yes stores true, and no or blank stores false. An explicit no-method flag stores false. A stored bank payment profile is not this column; the billing gate still treats that profile as a method on file.';
 
 comment on column memberships.manual_payment is
   'Cash, check, cheque, or an explicitly manual ACH (ACH manual or manual ACH). Left out of auto-draft. A GymDesk Bank Account, ACH, or eCheck is autopay_method bank, not this flag.';

@@ -237,7 +237,7 @@
     var amount = who.planCents || data.family[0].planCents;
     var card = store.card;
     var form = ui.cardOpen
-      ? '<div class="card" data-accept-sandbox="true"><h3>Change card</h3><p>Authorize.net Accept.js sandbox. The number stays in this box until you tap Save, then it is thrown away. We keep a token preview and the last four only.</p>' +
+      ? '<div class="card" data-accept-sandbox="true"><h3>Change card</h3><p>Authorize.net Accept.js sandbox. The number stays in this box until you tap Save, then it is thrown away. We keep a token preview only.</p>' +
         '<div class="stack"><label>Card number<input id="card-pan" inputmode="numeric" autocomplete="off" placeholder="•••• •••• •••• ••••" data-accept="cardNumber"></label>' +
         '<label>Expiration<input id="card-exp" placeholder="MM/YY" autocomplete="off"></label>' +
         '<label>Security code<input id="card-cvv" inputmode="numeric" autocomplete="off" placeholder="•••"></label>' +
@@ -252,10 +252,10 @@
       '<p class="meta">Sample tuition is waived for this draft. Pro Shop stays full price. Nothing was charged.</p></div>' +
       '<div class="card"><div class="meta">Following draft</div><div class="price">' + esc(uiLib.money(amount)) + '</div><div>' + esc(who.plan) + '</div>' +
       '<p>Tuition credit ready: <strong>' + esc(uiLib.money(data.creditCents)) + '</strong></p></div>' +
-      '<div class="card"><h3>Card on file</h3><p>' + esc(card.brand) + ' •••• ' + esc(card.last4) + ' · ' + esc(card.exp) + '</p><p class="meta">Token ' + esc(card.token) + '</p>' +
+      '<div class="card"><h3>Card on file</h3><p>' + esc(card.brand) + (card.exp ? ' · ' + esc(card.exp) : '') + '</p><p class="meta">Token ' + esc(card.token) + '</p>' +
       '<button type="button" class="big" data-act="card-open">Change credit card</button></div>' + form +
       '<h2>Receipts</h2>' + data.receipts.map(function (row) {
-        return '<div class="card split"><div><strong>' + esc(row.label) + '</strong><div class="meta">' + esc(rules.prettyDate(row.on)) + ' · •••• ' + esc(row.last4) + '</div></div><div>' + esc(uiLib.money(row.cents)) + '</div></div>';
+        return '<div class="card split"><div><strong>' + esc(row.label) + '</strong><div class="meta">' + esc(rules.prettyDate(row.on)) + '</div></div><div>' + esc(uiLib.money(row.cents)) + '</div></div>';
       }).join('');
   }
 
@@ -654,12 +654,10 @@
     var panEl = document.getElementById('card-pan');
     var expEl = document.getElementById('card-exp');
     var cvvEl = document.getElementById('card-cvv');
-    var digits = (panEl && panEl.value || '').replace(/\D/g, '');
-    var last4 = digits.length >= 4 ? digits.slice(-4) : store.card.last4;
     if (panEl) panEl.value = '';
     if (cvvEl) cvvEl.value = '';
-    var opaque = 'sandbox-accept-' + last4;
-    store.card = { brand: 'Visa', last4: last4, exp: (expEl && expEl.value.trim()) || store.card.exp, token: opaque };
+    var opaque = 'sandbox-accept-preview';
+    store.card = { brand: 'Visa', exp: (expEl && expEl.value.trim()) || store.card.exp, token: opaque };
     ui.cardOpen = false;
     save();
     if (uiLib.dataMode() !== 'live') {

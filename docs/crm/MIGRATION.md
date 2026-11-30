@@ -85,15 +85,15 @@ Headers are matched case-insensitively after trimming. The recurring membership 
 | GymDesk value | Stored as | Billing run |
 |---|---|---|
 | `Payment Card`, `card`, `credit card`, `debit`, `debit card`, `cc`, `card on file` | `autopay_method = card`. `manual_payment` false. | Auto-draft on a card CIM profile. `card_on_file` must be yes, or a card profile must exist. |
-| `Bank Account`, `bank`, `ACH`, `eCheck`, `e-check`, `checking`, `savings` | `autopay_method = bank`. `manual_payment` false. | Auto-draft, the same way GymDesk drafts a stored bank account (ACH / eCheck through Authorize.net). Not manual. |
+| `Bank Account`, `bank`, `ACH`, `eCheck`, `e-check`, `checking`, `savings` | `autopay_method = bank`. `manual_payment` false. `payment_method_on_file` is true only when `card_on_file` is yes. | Auto-draft when `card_on_file` is yes, or when a stored bank payment profile exists for that member and merchant. Otherwise the row is held for staff with the no-payment-method gate (`no_card`). Not manual. |
 | `Manual`, `manual payment`, `cash`, `check`, `cheque`, `ACH manual`, `manual ACH`, `invoice`, `comp`, `offline` | `manual_payment` true. `autopay_method` null. | Blocked and listed for staff. Plain `ACH` is not in this list. |
 | Blank, or any other value (`Venmo`, and the rest) | Not stored. | The row is rejected. It is not saved as a card. |
 
-`card_on_file` describes a card. GymDesk leaves it blank or `no` for a Bank Account family. That column does not mean the family has no payment method. A `Bank Account` row is stored with `payment_method_on_file` true unless the export has an explicit no-method flag (`payment_method_on_file` / `method_on_file` / `has_payment_method` set to no, or `no_payment_method` set to yes). The billing gate's `no_card` reason means no payment method on file. A bank profile, or a Bank Account row without that flag, clears it. A card payer is still blocked when `card_on_file` is no and no card profile exists.
+`card_on_file` is the export flag for a method on file. For a Payment Card row and for a Bank Account row, yes stores `payment_method_on_file` true, and no or blank stores false. A bank row is not on file just because the payment method type is Bank Account, ACH, or eCheck. The billing gate's `no_card` reason means no payment method on file. A bank family is drafted when `payment_method_on_file` is true or a stored bank profile (`payment_profiles.method_type = bank`) exists for that family and merchant. A card family is still blocked when `card_on_file` is no and no card profile exists. An explicit no-method flag (`payment_method_on_file` / `method_on_file` / `has_payment_method` set to no, or `no_payment_method` set to yes) stores `payment_method_on_file` false. Cash, check, and ACH manual stay manual and are not auto-drafted.
 
 The recurring export also uses `member_name`, `gymdesk_member_id`, and `discount`. `member_name` fills first and last when `first_name` is empty. `gymdesk_member_id` is the member id when `member_id` is empty. `discount` is not `discount_bps`. A value in `discount` does not reject the row and is not written as basis points.
 
-A file with a frequency or membership column and no payment-method column rejects every billable row. It is not defaulted to a card. A member roster that has neither column is unchanged. The roster product column `plan` is not a membership column. `memberships.autopay_method` and `payment_profiles.method_type` are the card-versus-bank distinction (`crm/migrations/023_autopay_method.sql`). That file is not applied to a live database by this change.
+A file with a frequency or membership column and no payment-method column rejects every billable row. It is not defaulted to a card. A member roster that has neither column is unchanged. The roster product column `plan` is not a membership column. `memberships.autopay_method` and `payment_profiles.method_type` are the card-versus-bank distinction (`crm/migrations/023_autopay_method.sql`). `payment_profiles` does not store a card last-4. `crm/migrations/024_drop_payment_profile_last4.sql` drops that column when it is present. Authorize.net customer and payment profile ids are the payment references. Those files are not applied to a live database by this change.
 
 The first CRM draft is on or after January 1, 2027:
 
@@ -107,7 +107,7 @@ The dry run must show:
 - each membership keeps its GymDesk frequency (monthly stays monthly; weekly, every 2 weeks, every 6 months, and yearly draft on that grid)
 - a member with two plans at one school keeps both
 - the first CRM draft follows the schedule rule above, so December is not drafted again
-- rows with no payment method on file, a manual payment (cash, check, ACH manual), or a blank GymDesk member id are blocked and listed, with a count and the source row, and are not drafted. A Bank Account row is not blocked for a blank or `no` `card_on_file`
+- rows with no payment method on file, a manual payment (cash, check, ACH manual), or a blank GymDesk member id are blocked and listed, with a count and the source row, and are not drafted. A Bank Account row with `card_on_file` no or blank is in that held list unless a stored bank profile exists for the member and merchant
 - a billable row with no payment-method column, a blank payment method, or a payment method other than a known card, bank, or manual value is rejected and is not drafted as a card
 - DeForest and Go Ninja match their own merchant, not Waunakee's
 

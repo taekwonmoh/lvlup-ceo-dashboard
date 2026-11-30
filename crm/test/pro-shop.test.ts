@@ -123,7 +123,7 @@ test('preview UI stays out of the live dashboard and keeps the safety copy', () 
   assert.match(files, /texttrack=false/);
   assert.equal(/player\.vimeo\.com\/video\/[^"'?\s]+(?!.*texttrack=false)/.test(files), false);
   assert.match(files, /Madison, WI 53718/);
-  assert.match(files, /tuition includes every belt test/);
+  assert.match(files, /Belt testing is included with tuition/);
   assert.match(files, /Sandbox Preview/);
   assert.match(files, /Mark Ready/);
   assert.match(files, /Handed to Family/);

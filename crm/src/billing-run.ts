@@ -12,8 +12,8 @@ import { netTuitionCents } from './shadow-billing.ts';
 
 /**
  * `no_card` is the no-payment-method gate. A card profile satisfies a card
- * payer. A bank profile, or a GymDesk Bank Account with no explicit no-method
- * flag, satisfies a bank payer. `card_on_file` does not describe a bank account.
+ * payer. A bank payer is satisfied by `card_on_file` yes, or by a stored bank
+ * profile for that member and merchant. `card_on_file` no or blank does not.
  */
 export type GateReason = 'no_card' | 'manual_payment' | 'blank_member_id';
 
@@ -36,11 +36,11 @@ export type GateMembership = {
   /** A bank CIM profile is on file. */
   hasBankProfile?: boolean;
   /**
-   * Import says a method is on file. For a bank payer this stays true when
-   * `card_on_file` is blank or `no`. `false` is an explicit no.
+   * Import says a method is on file. For a bank payer this is true only when
+   * the export's `card_on_file` is yes. No or blank is false.
    */
   paymentMethodOnFile?: boolean;
-  /** Explicit no-method flag. `card_on_file` of `no` is not this flag. */
+  /** Explicit no-method flag. A stored bank profile still clears the gate. */
   noPaymentMethod?: boolean;
   /** GymDesk import. Blank member ids are blocked only on these rows. */
   imported: boolean;
@@ -76,16 +76,16 @@ const SKIP_STATUS = new Set(['hold', 'cancelled', 'trial', 'inactive', 'comp']);
 
 /**
  * No payment method the draft can use. The reason code remains `no_card`.
- * A Bank Account row counts as on file even when `hasCard` is false
- * (`card_on_file` is a card flag and is often blank or no). An explicit
- * no-method flag blocks that inference. A stored bank profile still clears
- * the gate, because that profile is a method on file.
+ * A bank row is on file only when `paymentMethodOnFile` is true (`card_on_file`
+ * yes) or a stored bank profile exists for the member and merchant. A blank
+ * flag and `card_on_file` no are held for staff, the same as a card with no
+ * card. Cash, check, and manual ACH are not decided here.
  */
 export function paymentMethodMissing(row: Pick<GateMembership, 'hasCard' | 'autopayMethod' | 'hasBankProfile' | 'paymentMethodOnFile' | 'noPaymentMethod'>): boolean {
   if (row.autopayMethod === 'bank') {
     if (row.hasBankProfile) return false;
-    if (row.noPaymentMethod || row.paymentMethodOnFile === false) return true;
-    return false;
+    if (row.noPaymentMethod) return true;
+    return row.paymentMethodOnFile !== true;
   }
   if (row.noPaymentMethod) return true;
   return !row.hasCard;

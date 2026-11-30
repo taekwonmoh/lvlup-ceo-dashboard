@@ -123,14 +123,16 @@ test('templates reject unknown merge tags and the staff alert is not sent', () =
     program: 'taekwondo',
     plan: '4-week',
     firstBillOn: '2026-12-01',
-    last4: '0000',
+    paymentOnFile: true,
     source: 'staff',
     soldBy: 'Alex Sample',
     schoolName: 'Waunakee',
   });
   assert.equal(alert.status, 'not_sent');
   assert.match(alert.body, /4-week/);
-  assert.match(alert.body, /0000/);
+  assert.match(alert.body, /card on file/);
+  assert.equal(alert.body.includes('0000'), false);
+  assert.equal(/last4/i.test(alert.body), false);
   assert.match(alert.body, /Alex Sample/);
   assert.equal(alert.body.includes('tel:'), false);
   assert.throws(() => guardedPriceChange({ currentAmountCents: 100, proposedAmountCents: 100, snapshot: null }));

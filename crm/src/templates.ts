@@ -34,7 +34,7 @@ export function buildNewMemberStaffAlert(input: {
   program: string;
   plan: string;
   firstBillOn: string;
-  last4: string | null;
+  paymentOnFile: boolean;
   source: string;
   soldBy: string | null;
   schoolName: string;
@@ -43,7 +43,7 @@ export function buildNewMemberStaffAlert(input: {
   const lines = [
     input.memberName + ' started ' + input.plan + ' (' + input.program + ').',
     'First bill date: ' + (input.firstBillOn || 'not set'),
-    'Payment method: ' + (input.last4 ? 'card ···· ' + input.last4 : 'none on file'),
+    'Payment method: ' + (input.paymentOnFile ? 'card on file' : 'none on file'),
     'Source: ' + (input.source || 'staff'),
     'Sold by: ' + (input.soldBy || 'unassigned'),
   ];
@@ -213,7 +213,7 @@ export async function newMemberStaffAlert(db: Sql, actor: Actor | null, membersh
             m.first_name, m.last_name,
             p.name as plan_name, p.program::text as program,
             l.name as school_name,
-            pp.last4,
+            (ms.payment_profile_id is not null) as payment_on_file,
             (select string_agg(su.name, ', ' order by su.name)
              from sale_credits sc join staff_users su on su.id = sc.staff_id
              where sc.membership_id = ms.id) as sold_by
@@ -222,7 +222,6 @@ export async function newMemberStaffAlert(db: Sql, actor: Actor | null, membersh
      join locations l on l.id = ms.location_id
      join membership_members mm on mm.membership_id = ms.id
      join members m on m.id = mm.member_id
-     left join payment_profiles pp on pp.id = ms.payment_profile_id
      where ms.id = $1
      order by m.first_name
      limit 1`,
@@ -236,7 +235,7 @@ export async function newMemberStaffAlert(db: Sql, actor: Actor | null, membersh
     program: String(found.program),
     plan: String(found.plan_name),
     firstBillOn: asDay(found.started_on) || '',
-    last4: found.last4 ? String(found.last4) : null,
+    paymentOnFile: found.payment_on_file === true,
     source: body.source ? String(body.source) : 'staff',
     soldBy: found.sold_by ? String(found.sold_by) : null,
     schoolName: String(found.school_name),

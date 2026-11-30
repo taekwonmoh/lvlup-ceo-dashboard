@@ -47,18 +47,19 @@ export type StagingMember = {
   lastPaidOn: string | null;
   manualPayment: boolean;
   /**
-   * GymDesk `card_on_file`. This is a card flag. A Bank Account row often has
-   * it blank or `no` and still has a bank method on file.
+   * GymDesk `card_on_file`. Yes is a method on file for a card row and a bank
+   * row. No or blank is not.
    */
   cardOnFile: boolean;
   /** `card` or `bank` for an auto-draft. Null for manual payers and roster rows. */
   autopayMethod: 'card' | 'bank' | null;
   /**
-   * Method on file for the billing gate. Bank rows are true unless an explicit
-   * no-method flag is set. `card_on_file` does not clear a bank row.
+   * Method on file from the export. True for a card or bank row only when
+   * `card_on_file` is yes and no explicit no-method flag is set. A stored
+   * bank profile is not this flag; the billing gate reads that profile later.
    */
   paymentMethodOnFile: boolean;
-  /** Explicit export flag. `card_on_file` of `no` is not this flag. */
+  /** Explicit export flag. `card_on_file` of `no` also leaves the method off file. */
   noPaymentMethod: boolean;
   firebaseFamilyId: string | null;
   firebaseFamilyScheme: string;
@@ -150,8 +151,8 @@ export type AutopayMethod = 'card' | 'bank';
 const MEMBER_ID_COLUMNS = ['member_id', 'gymdesk_member_id', 'gymdesk member id'];
 
 /**
- * A real "no method" answer. `card_on_file` is not one of these: GymDesk leaves
- * that column blank or `no` for families who pay from a bank account.
+ * A real "no method" answer besides `card_on_file`. `card_on_file` of no or
+ * blank is read on its own and stores `payment_method_on_file` false.
  */
 const METHOD_ON_FILE_COLUMNS = [
   'payment_method_on_file',
@@ -462,14 +463,12 @@ export function parseStagingImport(text: string): { members: StagingMember[]; re
         : paymentKind === 'bank'
           ? 'bank'
           : null;
-    // Bank Account is a stored method. card_on_file blank or "no" does not clear it.
+    // Card and bank both follow card_on_file. Yes is on file. No or blank is not.
     const paymentMethodOnFile = noPaymentMethod
       ? false
-      : autopayMethod === 'bank'
-        ? true
-        : autopayMethod === 'card'
-          ? cardOnFile
-          : false;
+      : autopayMethod === 'bank' || autopayMethod === 'card'
+        ? cardOnFile
+        : false;
     const amount = Number(cell(row, header, 'amount') || 0);
     const joined = parseIsoDate(cell(row, header, 'joined'));
     const lastPaid = readScheduleDate(row, header, LAST_PAID_COLUMNS);
@@ -837,11 +836,11 @@ export async function importStaging(client: Db, input: {
       const methodType = hit.methodType || member.autopayMethod;
       await client.query(
         `insert into payment_profiles
-           (location_id, family_id, customer_profile_id, payment_profile_id, brand, last4, is_default, environment, method_type)
-         values ($1, $2, $3, $4, $5, $6, true, 'sandbox', $7)
+           (location_id, family_id, customer_profile_id, payment_profile_id, brand, is_default, environment, method_type)
+         values ($1, $2, $3, $4, $5, true, 'sandbox', $6)
          on conflict (location_id, customer_profile_id, payment_profile_id)
          do update set method_type = coalesce(payment_profiles.method_type, excluded.method_type)`,
-        [merchantLocation, familyId, hit.customerProfileId, hit.paymentProfileId, hit.brand, hit.last4, methodType],
+        [merchantLocation, familyId, hit.customerProfileId, hit.paymentProfileId, hit.brand, methodType],
       );
       await client.query(
         `update crm_private.identity_crosswalk
