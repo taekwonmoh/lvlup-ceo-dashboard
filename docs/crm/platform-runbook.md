@@ -74,7 +74,7 @@ Safety vars in that file stay sandbox / off: `AUTHORIZENET_MODE=sandbox`, `BILLI
 5. DNS for `api.lvlupma.com` is a later change. Do not add it in this phase.
 6. Firebase stays the login provider (`lvlup-members-app`). The Worker verifies ID tokens. It does not write Firebase.
 7. GymDesk exports and CIM profile checks stay outside git. The import job in tests reads `crm/fixtures/platform/` only.
-8. QuickBooks OAuth for three companies is a separate approval. See [QUICKBOOKS.md](QUICKBOOKS.md). Authorize.net is one merchant per school (Mike, 2026-11-30). DeForest and Go Ninja do not charge on Waunakee's account. The QuickBooks company for Moh's Martial Arts still groups Waunakee, DeForest, and Go Ninja Waunakee.
+8. QuickBooks OAuth for three companies is a separate approval. See [QUICKBOOKS.md](QUICKBOOKS.md). Authorize.net is one merchant per school (Mike, 2026-11-30). DeForest and Go Ninja Waunakee do not charge on Waunakee's account. Go Ninja Verona’s account is unverified. Payment profiles link by the CIM customer profile id inside that school’s merchant, with no cross-merchant link. The QuickBooks company for Moh's Martial Arts still groups Waunakee, DeForest, and Go Ninja Waunakee.
 9. School geofence coordinates are not in git. Mike enters latitude, longitude, and a radius (100–150 m is the example) per school before any phone build uses check-in.
 10. Career milestones that say `needs_signoff` stay blank until Mike sets them. See [RANK-JOURNEY.md](RANK-JOURNEY.md).
 

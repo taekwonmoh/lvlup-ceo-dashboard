@@ -128,7 +128,10 @@ test('preview UI stays out of the live dashboard and keeps the safety copy', () 
   assert.match(files, /Mark Ready/);
   assert.match(files, /Handed to Family/);
   const dashboard = readFileSync(join(repo, 'index.html'), 'utf8');
-  assert.equal(dashboard.includes('crm/preview/member.html'), false);
+  assert.match(dashboard, /staff\.lvlupma\.com\/crm\/preview\/member\.html/);
+  assert.equal(dashboard.includes('Joined on the numeric merchant customer id'), false);
+  assert.equal(dashboard.includes('····'), false);
+  assert.equal(dashboard.includes('DeForest drafts on Waunakee'), false);
   assert.equal(dashboard.includes('pro_shop_orders'), false);
   const wrangler = readFileSync(join(root, '../worker/wrangler.jsonc'), 'utf8');
   for (const flag of ['BILLING_CHARGES_ENABLED', 'QBO_ENABLED', 'AUTOMATION_DELIVERY_ENABLED', 'PUSH_DELIVERY_ENABLED', 'WEBHOOK_DELIVERY_ENABLED']) {

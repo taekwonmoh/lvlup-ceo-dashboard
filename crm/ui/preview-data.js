@@ -17,11 +17,17 @@
     ],
     rosterExtra: [
       { id: 'quinn', first: 'Quinn', last: 'Sample', role: 'student', program: 'Taekwondo', belt: 'Green', beltRank: 'color', stripes: 1, stripesNeed: 3, classes: 20, classesNeed: 24, school: 'deforest', plan: 'Core', planId: 'core', planCents: 19900, status: 'active', tag: 'Card', soldBy: 'Alex Sample', card: 'expired', note: 'The card on file expired. Update it before the next draft.' },
-      { id: 'casey', first: 'Casey', last: 'Sample', role: 'lead', program: 'Taekwondo', belt: 'New', beltRank: 'color', stripes: 0, stripesNeed: 1, classes: 1, classesNeed: 8, school: 'waunakee', plan: 'Trial', planId: 'trial', planCents: 0, status: 'lead', tag: 'Trial', soldBy: 'Sam Preview', card: 'ok', note: 'Came in for a trial. Interested in Tuesday sparring.' },
+      { id: 'casey', first: 'Casey', last: 'Sample', role: 'lead', program: 'Taekwondo', belt: 'New', beltRank: 'color', stripes: 0, stripesNeed: 1, classes: 1, classesNeed: 8, school: 'waunakee', plan: 'Trial', planId: 'trial', planCents: 0, status: 'lead', tag: 'Trial', soldBy: 'Sam Preview', card: 'ok', note: 'Came in for a trial. Waiting on the full Tigers class.' },
+      { id: 'blake', first: 'Blake', last: 'Sample', role: 'student', program: 'Taekwondo', belt: 'Green', beltRank: 'color', stripes: 2, stripesNeed: 3, classes: 14, classesNeed: 24, school: 'verona', plan: 'Core', planId: 'core', planCents: 20900, status: 'active', tag: 'Active', soldBy: 'Alex Sample', card: 'ok', note: 'Blake trains at Verona.' },
+      { id: 'parker', first: 'Parker', last: 'Sample', role: 'student', program: 'Taekwondo', belt: 'White', beltRank: 'color', stripes: 0, stripesNeed: 2, classes: 4, classesNeed: 12, school: 'eastmad', plan: 'Core', planId: 'core', planCents: 19900, status: 'active', tag: 'Active', soldBy: 'Sam Preview', card: 'ok', note: 'Parker is in Mini Tigers at East Madison.' },
+      { id: 'morgan', first: 'Morgan', last: 'Sample', role: 'student', program: 'Go Ninja', belt: 'White', beltRank: 'all', stripes: 1, stripesNeed: 2, classes: 5, classesNeed: 12, school: 'goninjaV', plan: 'Movement', planId: 'movement', planCents: 8900, status: 'active', tag: 'Active', soldBy: 'Sam Preview', card: 'ok', note: 'Morgan trains at Go Ninja Verona.' },
+      { id: 'skyler', first: 'Skyler', last: 'Sample', role: 'student', program: 'Taekwondo', belt: 'Black', beltRank: 'black', stripes: 1, stripesNeed: 4, classes: 30, classesNeed: 36, school: 'verona', plan: 'Core', planId: 'core', planCents: 22400, status: 'active', tag: 'Active', soldBy: 'Alex Sample', card: 'ok', note: 'Skyler is on the black belt class waitlist.' },
     ],
     tiers: [
       { id: 'core', name: 'Core', cents: 20900, blurb: 'Regular classes on the current belt path.' },
       { id: 'bbc', name: 'Black Belt Club', cents: 24900, blurb: 'More classes each week and a clear path to black belt.' },
+      { id: 'tiger', name: 'Tiger Leaders', cents: 24900, sample: true, blurb: 'Placeholder add-on for the Tiger class. The dollar amount is a sample price, not a live rate.' },
+      { id: 'adp', name: 'ADP', cents: 27900, sample: true, blurb: 'Athlete Development placeholder. The dollar amount is a sample price, not a live rate.' },
       { id: 'leadership', name: 'Leadership', cents: 29900, blurb: 'Leadership class plus the Core training.' },
       { id: 'legacy', name: 'Legacy', cents: 34900, blurb: 'The fullest plan, with leadership and extra classes.' },
     ],
@@ -118,7 +124,7 @@
     var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400"><rect width="640" height="400" fill="' + fill + '"/><rect x="36" y="36" width="180" height="12" rx="6" fill="#ffffff"/><text x="36" y="220" font-family="Outfit,sans-serif" font-size="42" font-weight="700" fill="#ffffff">' + label + '</text></svg>';
     return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
   }
-  var fills = { riley: '#2563eb', avery: '#1e40af', jordan: '#64748b', quinn: '#0f172a', casey: '#94a3b8' };
+  var fills = { riley: '#2563eb', avery: '#1e40af', jordan: '#64748b', quinn: '#0f172a', casey: '#94a3b8', blake: '#0f766e', parker: '#b45309', morgan: '#7c3aed', skyler: '#be123c' };
   root.CRM_PREVIEW.family.concat(root.CRM_PREVIEW.rosterExtra).forEach(function (row) {
     row.minor = row.role !== 'parent';
     row.avatarUrl = mark(String(row.first || '?').slice(0, 1), fills[row.id] || '#2563eb');

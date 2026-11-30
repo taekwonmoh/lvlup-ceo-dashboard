@@ -37,7 +37,8 @@
     quizPerson: '',
     qrResult: '',
     remoteStudio: null,
-    onePhase: 'opening',
+    onePhase: 'daily',
+    taskSheet: 'daily',
     oneTitle: '',
     liveNote: 'Live sandbox. Charges are off.',
     liveMembers: null,
@@ -181,6 +182,15 @@
     if (keepY != null) window.scrollTo(0, keepY);
     ui.holdScroll = false;
     if (window.CrmStudio) window.CrmStudio.placeQuick();
+    if (window.__shiftTick) clearInterval(window.__shiftTick);
+    if (ui.tab === 'today' && ui.todayView === 'tasks') {
+      window.__shiftTick = setInterval(function () {
+        var el = document.getElementById('shift-elapsed');
+        if (!el) return;
+        var punch = deskState().punch;
+        el.textContent = formatElapsed(elapsedMs(punch, Date.now()));
+      }, 1000);
+    }
   }
 
   function studioCtx() {
@@ -232,29 +242,24 @@
   }
 
   var DESK_TASKS = [
-    { id: 'open-door', phase: 'opening', title: 'Unlock the front door and turn on the lights' },
-    { id: 'open-computer', phase: 'opening', title: 'Start the front desk computer' },
-    { id: 'open-pickup', phase: 'opening', title: 'Check the Pro Shop pickup shelf' },
-    { id: 'open-roster', phase: 'opening', title: "Review today's class roster" },
-    { id: 'open-sheet', phase: 'opening', title: 'Set out the sign-in sheet' },
-    { id: 'open-walk', phase: 'opening', title: 'Walk the lobby and the mats' },
-    { id: 'mid-stock', phase: 'mid', title: 'Restock the front desk' },
-    { id: 'mid-wipe', phase: 'mid', title: 'Wipe the check-in counter' },
-    { id: 'mid-roster', phase: 'mid', title: 'Confirm the next class roster' },
-    { id: 'mid-lost', phase: 'mid', title: 'Check the lost-and-found bin' },
-    { id: 'mid-towels', phase: 'mid', title: 'Refill paper towels' },
-    { id: 'mid-billing', phase: 'mid', title: 'Note billing alerts for the lead' },
-    { id: 'close-cabinet', phase: 'closing', title: 'Lock the Pro Shop cabinet' },
-    { id: 'close-trash', phase: 'closing', title: 'Empty the front desk trash' },
-    { id: 'close-lights', phase: 'closing', title: 'Turn off the lobby lights' },
-    { id: 'close-lockset', phase: 'closing', title: 'Confirm the door is set to lock' },
-    { id: 'close-note', phase: 'closing', title: 'Write the next-shift note' },
-    { id: 'close-door', phase: 'closing', title: 'Lock the front door' },
+    { id: 'daily-open', phase: 'daily', title: 'Open the school' },
+    { id: 'daily-bathroom', phase: 'daily', title: 'Bathroom photo' },
+    { id: 'daily-floor', phase: 'daily', title: 'Training floor photo' },
+    { id: 'daily-close', phase: 'daily', title: 'Close the school' },
+    { id: 'weekly-garbage', phase: 'weekly', title: 'Take out garbage' },
+    { id: 'weekly-mop', phase: 'weekly', title: 'Wet-mop the mats' },
+    { id: 'weekly-bday', phase: 'weekly', title: 'Invite birthday families', note: 'Needs a name' },
+    { id: 'weekly-publish', phase: 'weekly', title: 'Publish next week' },
+    { id: 'monthly-roster', phase: 'monthly', title: 'Sync the roster' },
+    { id: 'monthly-pastdue', phase: 'monthly', title: 'Review past-due drafts', note: 'Open' },
+    { id: 'cycle-party', phase: 'cycle', title: 'Book a party', note: '1 of 2' },
+    { id: 'cycle-bday', phase: 'cycle', title: 'Invite birthday families' },
   ];
   var DESK_PHASES = [
-    ['opening', 'Opening'],
-    ['mid', 'Mid-Shift'],
-    ['closing', 'Closing'],
+    ['daily', 'Daily'],
+    ['weekly', 'Weekly'],
+    ['monthly', 'Monthly'],
+    ['cycle', 'Cycle'],
   ];
 
   function deskState() {
@@ -360,6 +365,17 @@
     return '<div class="segment cols-3" role="tablist" aria-label="Today">' + btn('desk', 'Front Desk') + btn('tasks', 'Tasks') + btn('lobby', 'Lobby QR') + '</div>';
   }
 
+  function sheetWhen(id) {
+    if (id === 'weekly') return 'Week of ' + rules.prettyDate(rules.mondayOf(store.today));
+    if (id === 'monthly') {
+      var parts = String(store.today).split('-');
+      var dt = new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, 1));
+      return new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(dt);
+    }
+    if (id === 'cycle') return rules.cycleTheme(store.today);
+    return rules.prettyDate(store.today);
+  }
+
   function tasksView() {
     var desk = deskState();
     var punch = desk.punch;
@@ -367,18 +383,22 @@
     var elapsed = formatElapsed(elapsedMs(punch, Date.now()));
     var bounds = payBounds(store.today);
     var rows = taskRows();
-    var phases = DESK_PHASES.map(function (phase) {
-      var list = rows.filter(function (task) { return task.phase === phase[0]; });
-      var done = list.filter(function (task) { return desk.done[schoolId()][task.id]; }).length;
-      var width = list.length ? Math.round((done / list.length) * 100) : 0;
-      return '<h2>' + esc(phase[1]) + '</h2><p class="meta">' + done + ' of ' + list.length + ' complete</p><div class="bar" aria-hidden="true"><span style="width:' + width + '%"></span></div>' +
-        list.map(function (task) {
-          var mark = desk.done[schoolId()][task.id];
-          return '<button type="button" class="rowbtn task-row' + (mark ? ' on' : '') + '" data-act="task-toggle" data-id="' + esc(task.id) + '"><span class="box" aria-hidden="true"></span><span><strong>' + esc(task.title) + '</strong>' +
-            (mark ? '<span class="meta">' + esc(mark.initials) + ' · ' + esc(stamp(mark.at)) + '</span>' : '<span class="meta">Tap to complete</span>') +
-            '</span></button>';
-        }).join('');
+    var active = DESK_PHASES.some(function (phase) { return phase[0] === ui.taskSheet; }) ? ui.taskSheet : 'daily';
+    var chips = DESK_PHASES.map(function (phase) {
+      var on = phase[0] === active;
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="task-sheet" data-sheet="' + phase[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(phase[1]) + '</button>';
     }).join('');
+    var phase = DESK_PHASES.filter(function (row) { return row[0] === active; })[0];
+    var list = rows.filter(function (task) { return task.phase === phase[0]; });
+    var done = list.filter(function (task) { return desk.done[schoolId()][task.id]; }).length;
+    var width = list.length ? Math.round((done / list.length) * 100) : 0;
+    var phases = '<div class="chips" role="group" aria-label="Task sheet">' + chips + '</div><h2>' + esc(phase[1]) + ' · ' + esc(sheetWhen(phase[0])) + '</h2><p class="meta">' + done + ' of ' + list.length + ' complete</p><div class="bar" aria-hidden="true"><span style="width:' + width + '%"></span></div>' +
+      list.map(function (task) {
+        var mark = desk.done[schoolId()][task.id];
+        return '<button type="button" class="rowbtn task-row' + (mark ? ' on' : '') + '" data-act="task-toggle" data-id="' + esc(task.id) + '"><span class="box" aria-hidden="true"></span><span><strong>' + esc(task.title) + '</strong>' +
+          (mark ? '<span class="meta">' + esc(mark.initials) + ' · ' + esc(stamp(mark.at)) + '</span>' : '<span class="meta">' + esc(task.note || 'Tap to complete') + '</span>') +
+          '</span></button>';
+      }).join('');
     var hours = hoursInPeriod();
     var hourList = hours.length ? hours.map(function (row) {
       var minutes = Math.round(elapsedMs(row, Date.parse(row.outAt)) / 60000);
@@ -386,7 +406,7 @@
     }).join('') : '<p class="quiet">No finished shifts in this pay period yet.</p>';
     return uiLib.liveNote(ui.liveNote) +
       (ui.signOpen || uiLib.token() ? uiLib.signCard('staff') : '') +
-      '<p class="lede">' + esc((store.schoolScope || 'all') === 'all' ? 'Checklist follows ' + uiLib.school(schoolId()).name + '. Pick a school above to switch.' : uiLib.school(schoolId()).name) + '. Shift sheet and checklists. Nothing is sent to QuickBooks.</p>' +
+      '<p class="lede">' + esc((store.schoolScope || 'all') === 'all' ? 'Checklist follows ' + uiLib.school(schoolId()).name + '. Pick a school above to switch.' : uiLib.school(schoolId()).name) + '. Daily, Weekly, Monthly, and Cycle. The same sample sheets as the older dashboard preview. Nothing is sent to QuickBooks.</p>' +
       '<div class="card clock-card"><div class="meta">' + (clocked ? (punch.onBreak ? 'On break' : 'On the clock') : 'Not clocked in') + '</div>' +
       '<div class="timer" id="shift-elapsed">' + esc(elapsed) + '</div>' +
       '<label>Initials<input id="desk-initials" maxlength="4" autocomplete="off" value="' + esc(desk.initials || '') + '" placeholder="AM"></label>' +
@@ -431,19 +451,30 @@
       '<div class="kpi"><span>Checked In</span><strong>' + checked + '</strong></div>' +
       '<div class="kpi"><span>Pro Shop Pickups Ready</span><strong>' + readyCount + '</strong></div>' +
       '<div class="kpi"><span>Billing Alerts</span><strong>' + alerts + '</strong></div></div>' +
-      '<h2>' + heading + '</h2>' + (rows.length ? rows.map(function (cls) {
-        var isLocked = locked && store.kiosk.classId === cls.id;
-        var whereClass = (store.schoolScope || 'all') === 'all' ? uiLib.school(cls.locationId).name + ' · ' : '';
-        return '<div class="card' + (isLocked ? ' kiosk-lock' : '') + '"><h3>' + esc(cls.title) + '</h3><div>' + esc(whereClass + rules.prettyDate(cls.date) + ' · ' + rules.prettyTime(cls.time) + ' · ' + cls.program) + '</div>' +
-          (isLocked
-            ? '<div class="note">Kiosk locked on ' + esc(cls.title) + ' · ' + esc(rules.prettyTime(cls.time)) + '.</div><button type="button" class="big" data-act="kiosk-off">Unlock kiosk</button>'
-            : '<button type="button" class="big primary" data-act="kiosk" data-id="' + esc(cls.id) + '">' + uiLib.icon('lock') + ' Lock kiosk on this class</button>') +
-          '</div>';
-      }).join('') : '<div class="card"><p>No classes at this school today. Check the schedule for the week.</p></div>') +
+      '<h2>' + heading + '</h2>' + (rows.length ? frontClassList(rows, locked) : '<div class="card"><p>No classes at this school today. Check the schedule for the week.</p></div>') +
       '<h2>Quick check-in</h2><label>Name<input id="checkin-q" placeholder="Riley" value="' + esc(ui.query) + '"></label>' +
       '<div class="stack">' + checkinRows() + '</div>' +
       '<h2>Pro Shop pickup queue</h2>' + queue('studio_pickup') +
       '<h2>Shipping</h2>' + queue('ship_to_home');
+  }
+
+  function frontClassList(rows, locked) {
+    var allSchools = (store.schoolScope || 'all') === 'all';
+    var html = '';
+    var lastSchool = '';
+    rows.forEach(function (cls) {
+      if (allSchools && cls.locationId !== lastSchool) {
+        lastSchool = cls.locationId;
+        html += '<h3 class="school-sub">' + esc(uiLib.school(cls.locationId).name) + '</h3>';
+      }
+      var isLocked = locked && store.kiosk.classId === cls.id;
+      html += '<div class="card' + (isLocked ? ' kiosk-lock' : '') + '"><h3>' + esc(cls.title) + '</h3><div>' + esc(rules.prettyDate(cls.date) + ' · ' + rules.prettyTime(cls.time) + ' · ' + cls.program + (cls.instructor ? ' · ' + cls.instructor : '')) + '</div>' +
+        (isLocked
+          ? '<div class="note">Kiosk locked on ' + esc(cls.title) + ' · ' + esc(rules.prettyTime(cls.time)) + '.</div><button type="button" class="big" data-act="kiosk-off">Unlock kiosk</button>'
+          : '<button type="button" class="big primary" data-act="kiosk" data-id="' + esc(cls.id) + '">' + uiLib.icon('lock') + ' Lock kiosk on this class</button>') +
+        '</div>';
+    });
+    return html;
   }
 
   function roster() {
@@ -800,35 +831,130 @@
       '<h2>Bookings and waitlist</h2>' + bookingList();
   }
 
+  function classesBetween(from, to) {
+    var rows = [];
+    var cursor = rules.mondayOf(from);
+    var last = rules.mondayOf(to);
+    while (cursor <= last) {
+      rows = rows.concat(rules.classesForWeek(cursor));
+      cursor = rules.addDays(cursor, 7);
+    }
+    return rows.concat(store.duplicated || []).filter(function (cls) {
+      return cls.date >= from && cls.date <= to && inView(cls.locationId);
+    });
+  }
+
+  function anyOpen(iso) {
+    return data.schools.some(function (school) {
+      return inView(school.id) && rules.schoolOpen(school.id, iso);
+    });
+  }
+
   function viewBody() {
-    if (ui.view === 'month') {
-      var cells = rules.monthCells(ui.day);
-      var busy = {};
-      rules.classesForWeek(rules.mondayOf(ui.day)).concat(store.duplicated || [], catalogEvents()).forEach(function (row) {
-        if (!row.locationId || inView(row.locationId)) busy[row.date] = true;
-      });
-      return '<div class="cal">' + ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(function (d) { return '<div class="dow">' + d + '</div>'; }).join('') +
-        cells.map(function (cell) {
-          if (!cell.inMonth) return '<span></span>';
-          var cls = (cell.iso === ui.day ? ' on' : '') + (busy[cell.iso] ? ' has' : '');
-          return '<button type="button" class="' + cls + '" data-act="pick-day" data-date="' + cell.iso + '">' + cell.day + '</button>';
-        }).join('') + '</div>';
-    }
-    if (ui.view === 'week') {
-      var monday = rules.mondayOf(ui.day);
-      return [0, 1, 2, 3, 4, 5, 6].map(function (offset) {
-        var iso = rules.addDays(monday, offset);
-        var rows = classesHere(iso);
-        return '<h2>' + esc(rules.prettyDate(iso)) + '</h2>' + (rows.length ? rows.map(sessionCard).join('') : '<p class="quiet">No classes.</p>');
-      }).join('');
-    }
+    if (ui.view === 'month') return monthGrid();
+    if (ui.view === 'week') return weekGrid();
     var rows = classesHere(ui.day);
     return '<h2>' + esc(rules.prettyDate(ui.day)) + '</h2>' + (rows.length ? rows.map(sessionCard).join('') : '<p class="quiet">No classes this day.</p>') + extraEvents();
   }
 
+  function monthGrid() {
+    var cells = rules.monthCells(ui.day);
+    var parts = String(ui.day).split('-');
+    var from = parts[0] + '-' + parts[1] + '-01';
+    var lastDay = new Date(Date.UTC(Number(parts[0]), Number(parts[1]), 0)).getUTCDate();
+    var to = parts[0] + '-' + parts[1] + '-' + String(lastDay).padStart(2, '0');
+    var counts = {};
+    classesBetween(from, to).forEach(function (cls) {
+      counts[cls.date] = (counts[cls.date] || 0) + 1;
+    });
+    return '<div class="cal month-cal">' + ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(function (d) { return '<div class="dow">' + d + '</div>'; }).join('') +
+      cells.map(function (cell) {
+        if (!cell.inMonth) return '<span></span>';
+        var count = counts[cell.iso] || 0;
+        var closed = !anyOpen(cell.iso);
+        var label = closed ? 'Closed' : (count + (count === 1 ? ' class' : ' classes'));
+        var chips = '';
+        if (!closed && count) {
+          var n = Math.min(count, 4);
+          chips = '<span class="day-chips" aria-hidden="true">' + new Array(n + 1).join('<i></i>') + '</span>';
+        }
+        var cls = (cell.iso === ui.day ? ' on' : '') + (count ? ' has' : '') + (closed ? ' closed' : '');
+        return '<button type="button" class="' + cls + '" data-act="pick-day" data-date="' + cell.iso + '"><b>' + cell.day + '</b><span class="meta">' + esc(label) + '</span>' + chips + '</button>';
+      }).join('') + '</div>';
+  }
+
+  function weekGrid() {
+    var monday = rules.mondayOf(ui.day);
+    var startMin = 9 * 60;
+    var endMin = 20 * 60 + 30;
+    var px = 46;
+    var height = ((endMin - startMin) / 60) * px;
+    var html = '<div class="timegrid" role="grid" aria-label="Week">';
+    html += '<div class="tg-head">Time</div>';
+    var offset;
+    for (offset = 0; offset < 7; offset++) {
+      var iso = rules.addDays(monday, offset);
+      html += '<button type="button" class="tg-head" data-act="pick-day" data-date="' + iso + '">' + esc(rules.prettyDate(iso)) + '</button>';
+    }
+    html += '<div class="tg-times" style="height:' + height + 'px">';
+    var t;
+    for (t = startMin; t < endMin; t += 60) {
+      html += '<div class="tg-hour" style="top:' + (((t - startMin) / 60) * px) + 'px">' + esc(rules.prettyTime(rules.hhmm(t))) + '</div>';
+    }
+    html += '</div>';
+    for (offset = 0; offset < 7; offset++) {
+      var day = rules.addDays(monday, offset);
+      var rows = classesHere(day).slice().sort(function (a, b) { return a.time.localeCompare(b.time); });
+      html += '<div class="tg-day" style="height:' + height + 'px">';
+      var windows = [];
+      data.schools.forEach(function (school) {
+        if (!inView(school.id)) return;
+        var open = rules.schoolOpen(school.id, day);
+        if (open) windows.push(open);
+      });
+      windows.sort(function (a, b) { return a.start - b.start; });
+      var merged = [];
+      windows.forEach(function (window) {
+        var last = merged[merged.length - 1];
+        if (last && window.start <= last.end) last.end = Math.max(last.end, window.end);
+        else merged.push({ start: window.start, end: window.end });
+      });
+      var cursor = startMin;
+      merged.forEach(function (window) {
+        var topStart = Math.max(window.start, startMin);
+        if (topStart > cursor) html += '<div class="tg-shade" style="top:' + (((cursor - startMin) / 60) * px) + 'px;height:' + (((topStart - cursor) / 60) * px) + 'px"></div>';
+        cursor = Math.max(cursor, Math.min(window.end, endMin));
+      });
+      if (!merged.length) html += '<div class="tg-shade" style="top:0;height:' + height + 'px"></div>';
+      else if (cursor < endMin) html += '<div class="tg-shade" style="top:' + (((cursor - startMin) / 60) * px) + 'px;height:' + (((endMin - cursor) / 60) * px) + 'px"></div>';
+      var laneEnd = [];
+      rows.forEach(function (cls) {
+        var start = rules.minutesOf(cls.time);
+        var end = start + (cls.dur || 50);
+        var lane = 0;
+        while (laneEnd[lane] > start) lane += 1;
+        cls.lane = lane;
+        laneEnd[lane] = end;
+      });
+      var lanes = Math.max(1, laneEnd.length);
+      rows.forEach(function (cls) {
+        var start = rules.minutesOf(cls.time);
+        var dur = cls.dur || 50;
+        var top = ((start - startMin) / 60) * px;
+        var blockH = Math.max(28, (dur / 60) * px - 3);
+        var width = 100 / lanes;
+        var where = (store.schoolScope || 'all') === 'all' ? uiLib.school(cls.locationId).name + ' · ' : '';
+        html += '<button type="button" class="tg-class ' + (cls.program === 'Go Ninja' ? 'ninja' : 'lvlup') + '" style="top:' + top + 'px;height:' + blockH + 'px;left:calc(' + (cls.lane * width) + '% + 2px);width:calc(' + width + '% - 4px)" data-act="pick-day" data-date="' + cls.date + '"><b>' + esc(cls.title) + '</b><small>' + esc(where + rules.prettyTime(cls.time)) + '</small></button>';
+      });
+      html += '</div>';
+    }
+    html += '</div>';
+    return html;
+  }
+
   function sessionCard(cls) {
     var where = (store.schoolScope || 'all') === 'all' ? uiLib.school(cls.locationId).name + ' · ' : '';
-    return '<div class="card"><h3>' + esc(cls.title) + '</h3><div>' + esc(where + rules.prettyTime(cls.time) + ' · ' + cls.program) + '</div><div class="meta">' + esc(cls.booked) + ' already in the sample · capacity ' + esc(cls.capacity) + '</div>' +
+    return '<div class="card"><h3>' + esc(cls.title) + '</h3><div>' + esc(where + rules.prettyTime(cls.time) + ' · ' + cls.program + (cls.instructor ? ' · ' + cls.instructor : '')) + '</div><div class="meta">' + esc(cls.booked) + ' already in the sample · capacity ' + esc(cls.capacity) + (cls.booked >= cls.capacity ? ' · full' : '') + '</div>' +
       '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button></div>';
   }
 
@@ -848,7 +974,8 @@
     return rows.map(function (row) {
       var who = uiLib.person(row.personId);
       var cls = classesHere(ui.day).filter(function (item) { return item.id === row.classId; })[0];
-      return '<div class="card"><strong>' + esc(who.first) + '</strong><div class="meta">' + esc((cls ? cls.title : 'Class') + ' · ' + (row.status === 'waitlist' ? 'Waitlist' : 'Booked')) + '</div></div>';
+      var where = cls ? uiLib.school(cls.locationId).name + ' · ' + cls.title + ' · ' + rules.prettyTime(cls.time) : 'Class';
+      return '<div class="card"><strong>' + esc(who.first + ' ' + who.last) + '</strong><div class="meta">' + esc(where + ' · ' + (row.status === 'waitlist' ? 'Waitlist' : 'Booked from the member app')) + '</div></div>';
     }).join('');
   }
 
@@ -1503,6 +1630,7 @@
     if (act === 'clock') { clockShift(); return; }
     if (act === 'break') { toggleBreak(); return; }
     if (act === 'payroll') { exportPayroll(); return; }
+    if (act === 'task-sheet') { ui.taskSheet = el.getAttribute('data-sheet') || 'daily'; ui.onePhase = ui.taskSheet; render(); return; }
     if (act === 'task-toggle') { toggleTask(el.getAttribute('data-id')); return; }
     if (act === 'task-add') { addOneOff(); return; }
     if (act === 'reset') { store = uiLib.reset(); ui.connect = false; ui.drawer = ''; toast('ok', 'Sample data is fresh.'); return; }
@@ -1582,6 +1710,8 @@
       program: cls.program,
       belts: cls.belts,
       locationId: cls.locationId,
+      dur: cls.dur,
+      instructor: cls.instructor,
       capacity: cls.capacity,
       booked: 0,
     });

@@ -14,8 +14,7 @@ Wave 2 (schedule and booking, membership and billing preview, templates, and sys
 - **[R]** Anyone billed monthly on the 1st belongs on a grandfathered plan. The flag is `plans.grandfathered`. The anchor is per membership: `started_on` unless `anchor_on` is set.
 - **[V]** A 4-week plan drifts off the 1st, and some months contain two drafts. `draftDates` and `monthsWithTwoDrafts`.
 - **[R]** Prepaid math is 13 payments for a 4-week plan and 12 for a monthly plan.
-- **[R]** DeForest drafts on Waunakee’s Authorize.net account.
-- **[R]** Go Ninja Waunakee drafts on Waunakee. Go Ninja Verona drafts on Verona. Reports and the UI stay Go Ninja. `merchantAccountFor`.
+- **[R]** Each school has its own Authorize.net merchant account. DeForest and Go Ninja Waunakee draft on their own accounts. They do not draft on Waunakee’s. Go Ninja Verona’s account is unverified. A payment profile links by the exact Authorize.net CIM customer profile id inside that school’s merchant. There is no cross-merchant link. The CRM does not store or show a card number or a last four. Reports and the UI stay Go Ninja for the Go Ninja schools. `merchantAccountFor`.
 - **[R]** 3rd paying family member and beyond: 30% off at Waunakee, 50% off at Verona, East Madison, and DeForest. A hold or a leave drops them out of the count. The stored price does not change until upcoming charges are snapshotted. **[U]** GymDesk’s exact auto-adjust settings. **[V]** Manual discount codes and price overrides can disagree with the automatic percent.
 - **[R]** Pay hours are clock-in to clock-out. Scheduled shifts are comparison only.
 - **[R]** Curriculum videos group by cycle theme.

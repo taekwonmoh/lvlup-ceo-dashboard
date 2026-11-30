@@ -989,14 +989,17 @@ var LVLUPFin = (() => {
     waunakee: { name: "Waunakee", brand: "lvlup", goalCents: 12e4, merchant: "waunakee" },
     eastmad: { name: "East Madison", brand: "lvlup", goalCents: 8e4, merchant: "eastmad" },
     verona: { name: "Verona", brand: "lvlup", goalCents: 7e4, merchant: "verona" },
-    deforest: { name: "DeForest", brand: "lvlup", goalCents: 6e4, merchant: "waunakee" },
-    goninjaW: { name: "Go Ninja Waunakee", brand: "goninja", goalCents: 36e3, merchant: "waunakee" },
-    goninjaV: { name: "Go Ninja Verona", brand: "goninja", goalCents: 2e4, merchant: "verona" }
+    deforest: { name: "DeForest", brand: "lvlup", goalCents: 6e4, merchant: "deforest" },
+    goninjaW: { name: "Go Ninja Waunakee", brand: "goninja", goalCents: 36e3, merchant: "goninjaW" },
+    goninjaV: { name: "Go Ninja Verona", brand: "goninja", goalCents: 2e4, merchant: "goninjaV" }
   };
   var MERCHANT_META = {
-    waunakee: { name: "Waunakee account", schools: ["waunakee", "deforest", "goninjaW"] },
-    verona: { name: "Verona account", schools: ["verona", "goninjaV"] },
-    eastmad: { name: "East Madison account", schools: ["eastmad"] }
+    waunakee: { name: "Waunakee account", schools: ["waunakee"] },
+    eastmad: { name: "East Madison account", schools: ["eastmad"] },
+    verona: { name: "Verona account", schools: ["verona"] },
+    deforest: { name: "DeForest account", schools: ["deforest"] },
+    goninjaW: { name: "Go Ninja Waunakee account", schools: ["goninjaW"] },
+    goninjaV: { name: "Go Ninja Verona account (unverified)", schools: ["goninjaV"] }
   };
   var MOVEMENT_GOALS = {
     waunakee: { neu: 2, upgrade: 1, renewal: 2, hold: 1, cancel: 1 },
@@ -1006,7 +1009,7 @@ var LVLUPFin = (() => {
     goninjaW: { neu: 1, upgrade: 0, renewal: 1, hold: 0, cancel: 0 },
     goninjaV: { neu: 1, upgrade: 0, renewal: 1, hold: 0, cancel: 0 }
   };
-  var M = (id, name, locationId, plan, program, cadence, amountCents, listCents, discountPct, status, startedOn, anchor, cardLast4, cardExp, method, extra = {}) => ({
+  var M = (id, name, locationId, plan, program, cadence, amountCents, listCents, discountPct, status, startedOn, anchor, cardExp, method, extra = {}) => ({
     id,
     name,
     locationId,
@@ -1019,35 +1022,34 @@ var LVLUPFin = (() => {
     status,
     startedOn,
     anchor,
-    cardLast4,
     cardExp,
     method,
     prepaidMonths: extra.prepaidMonths,
     ...extra
   });
   var MEMBERSHIPS = [
-    M("avery", "Avery Sample", "waunakee", "Standard", "Taekwondo", "every_4_weeks", 22400, 22400, 0, "active", "2024-06-03", "2026-11-03", "1111", "2027-08", "card"),
-    M("rowan", "Rowan Sample", "waunakee", "Standard", "Taekwondo", "every_4_weeks", 22400, 22400, 0, "active", "2023-02-14", "2026-11-06", "7777", "2028-01", "card"),
-    M("parker", "Parker Sample", "waunakee", "Mini-Tigers", "Mini Tigers", "monthly", 11900, 11900, 0, "active", "2026-02-05", "2026-11-05", "1212", "2027-06", "card"),
-    M("hayden", "Hayden Sample", "waunakee", "Standard", "Taekwondo", "every_4_weeks", 15680, 22400, 30, "active", "2025-09-06", "2026-11-06", "1313", "2027-03", "card"),
-    M("reese", "Reese Sample", "waunakee", "Grandfathered", "Taekwondo", "monthly", 17900, 17900, 0, "active", "2019-04-28", "2026-10-28", "1414", "2027-11", "card"),
-    M("drew", "Drew Sample", "waunakee", "Leadership", "Leadership", "every_4_weeks", 29900, 29900, 0, "active", "2026-11-10", "2026-11-10", "1515", "2028-02", "card"),
-    M("emerson", "Emerson Sample", "waunakee", "Standard", "Taekwondo", "every_4_weeks", 22400, 22400, 0, "hold", "2024-01-18", "2026-10-21", "1616", "2027-09", "card", { holdStart: "2026-11-01", holdEnd: "2026-12-15" }),
-    M("finley", "Finley Sample", "waunakee", "Standard", "Taekwondo", "every_4_weeks", 22400, 22400, 0, "cancelled", "2022-08-08", "2022-08-08", "1717", "2026-12", "card", { endedOn: "2026-11-08" }),
-    M("harper", "Harper Sample", "waunakee", "Standard", "Taekwondo", "every_4_weeks", 17900, 22400, 0, "active", "2023-11-12", "2026-11-26", "1818", "2027-04", "card"),
-    M("casey", "Casey Sample", "waunakee", "Mini-Tigers", "Mini Tigers", "monthly", 11900, 11900, 0, "past_due", "2025-11-02", "2026-10-02", "", "2026-11", "card"),
-    M("noah", "Noah Sample", "eastmad", "Prepaid Year", "Taekwondo", "prepaid_term", 291200, 291200, 0, "active", "2026-01-15", "2026-01-15", "1919", "2027-09", "card", { prepaidMonths: 12 }),
-    M("jordan", "Jordan Sample", "eastmad", "Leadership", "Leadership", "every_4_weeks", 29900, 29900, 0, "active", "2024-03-04", "2026-11-04", "3333", "2027-07", "card"),
-    M("blake", "Blake Sample", "verona", "Tigers", "Tigers", "every_4_weeks", 20900, 20900, 0, "active", "2025-04-07", "2026-11-07", "2222", "2027-12", "card"),
-    M("skyler", "Skyler Sample", "verona", "BB Club", "Black Belt", "every_4_weeks", 22400, 22400, 0, "active", "2021-09-09", "2026-11-09", "6666", "2026-11", "card"),
-    M("sage", "Sage Sample", "verona", "Standard", "Taekwondo", "every_4_weeks", 10450, 20900, 50, "active", "2026-11-09", "2026-11-09", "2323", "2027-10", "card"),
-    M("remy", "Remy Sample", "verona", "Standard", "Taekwondo", "every_4_weeks", 0, 0, 0, "comp", "2024-05-01", "2024-05-01", "", "", "card"),
-    M("quinn", "Quinn Sample", "deforest", "Standard", "Taekwondo", "every_4_weeks", 19900, 19900, 0, "past_due", "2025-06-02", "2026-11-02", "4444", "2027-04", "card"),
-    M("logan", "Logan Sample", "deforest", "Standard", "Taekwondo", "every_4_weeks", 19900, 19900, 0, "active", "2024-11-11", "2026-11-11", "2525", "2028-03", "card"),
-    M("riley", "Riley Sample", "goninjaW", "Movement Academy", "Movement Academy", "every_4_weeks", 0, 0, 0, "trial", "2026-11-21", "2026-11-21", "", "", "card"),
-    M("cameron", "Cameron Sample", "goninjaW", "Movement Academy", "Movement Academy", "every_4_weeks", 8900, 8900, 0, "active", "2025-08-04", "2026-11-04", "2626", "2027-08", "card"),
-    M("morgan", "Morgan Sample", "goninjaV", "Movement Academy", "Movement Academy", "every_4_weeks", 5e3, 5e3, 0, "past_due", "2026-03-12", "2026-10-15", "5555", "2027-01", "card"),
-    M("taylor", "Taylor Sample", "goninjaV", "Movement Academy", "Movement Academy", "every_4_weeks", 8900, 8900, 0, "active", "2026-11-08", "2026-11-08", "2727", "2028-06", "card")
+    M("avery", "Avery Sample", "waunakee", "Standard", "Taekwondo", "every_4_weeks", 22400, 22400, 0, "active", "2024-06-03", "2026-11-03", "2027-08", "card"),
+    M("rowan", "Rowan Sample", "waunakee", "Standard", "Taekwondo", "every_4_weeks", 22400, 22400, 0, "active", "2023-02-14", "2026-11-06", "2028-01", "card"),
+    M("parker", "Parker Sample", "waunakee", "Mini-Tigers", "Mini Tigers", "monthly", 11900, 11900, 0, "active", "2026-02-05", "2026-11-05", "2027-06", "card"),
+    M("hayden", "Hayden Sample", "waunakee", "Standard", "Taekwondo", "every_4_weeks", 15680, 22400, 30, "active", "2025-09-06", "2026-11-06", "2027-03", "card"),
+    M("reese", "Reese Sample", "waunakee", "Grandfathered", "Taekwondo", "monthly", 17900, 17900, 0, "active", "2019-04-28", "2026-10-28", "2027-11", "card"),
+    M("drew", "Drew Sample", "waunakee", "Leadership", "Leadership", "every_4_weeks", 29900, 29900, 0, "active", "2026-11-10", "2026-11-10", "2028-02", "card"),
+    M("emerson", "Emerson Sample", "waunakee", "Standard", "Taekwondo", "every_4_weeks", 22400, 22400, 0, "hold", "2024-01-18", "2026-10-21", "2027-09", "card", { holdStart: "2026-11-01", holdEnd: "2026-12-15" }),
+    M("finley", "Finley Sample", "waunakee", "Standard", "Taekwondo", "every_4_weeks", 22400, 22400, 0, "cancelled", "2022-08-08", "2022-08-08", "2026-12", "card", { endedOn: "2026-11-08" }),
+    M("harper", "Harper Sample", "waunakee", "Standard", "Taekwondo", "every_4_weeks", 17900, 22400, 0, "active", "2023-11-12", "2026-11-26", "2027-04", "card"),
+    M("casey", "Casey Sample", "waunakee", "Mini-Tigers", "Mini Tigers", "monthly", 11900, 11900, 0, "past_due", "2025-11-02", "2026-10-02", "2026-11", "card"),
+    M("noah", "Noah Sample", "eastmad", "Prepaid Year", "Taekwondo", "prepaid_term", 291200, 291200, 0, "active", "2026-01-15", "2026-01-15", "2027-09", "card", { prepaidMonths: 12 }),
+    M("jordan", "Jordan Sample", "eastmad", "Leadership", "Leadership", "every_4_weeks", 29900, 29900, 0, "active", "2024-03-04", "2026-11-04", "2027-07", "card"),
+    M("blake", "Blake Sample", "verona", "Tigers", "Tigers", "every_4_weeks", 20900, 20900, 0, "active", "2025-04-07", "2026-11-07", "2027-12", "card"),
+    M("skyler", "Skyler Sample", "verona", "BB Club", "Black Belt", "every_4_weeks", 22400, 22400, 0, "active", "2021-09-09", "2026-11-09", "2026-11", "card"),
+    M("sage", "Sage Sample", "verona", "Standard", "Taekwondo", "every_4_weeks", 10450, 20900, 50, "active", "2026-11-09", "2026-11-09", "2027-10", "card"),
+    M("remy", "Remy Sample", "verona", "Standard", "Taekwondo", "every_4_weeks", 0, 0, 0, "comp", "2024-05-01", "2024-05-01", "", "card"),
+    M("quinn", "Quinn Sample", "deforest", "Standard", "Taekwondo", "every_4_weeks", 19900, 19900, 0, "past_due", "2025-06-02", "2026-11-02", "2027-04", "card"),
+    M("logan", "Logan Sample", "deforest", "Standard", "Taekwondo", "every_4_weeks", 19900, 19900, 0, "active", "2024-11-11", "2026-11-11", "2028-03", "card"),
+    M("riley", "Riley Sample", "goninjaW", "Movement Academy", "Movement Academy", "every_4_weeks", 0, 0, 0, "trial", "2026-11-21", "2026-11-21", "", "card"),
+    M("cameron", "Cameron Sample", "goninjaW", "Movement Academy", "Movement Academy", "every_4_weeks", 8900, 8900, 0, "active", "2025-08-04", "2026-11-04", "2027-08", "card"),
+    M("morgan", "Morgan Sample", "goninjaV", "Movement Academy", "Movement Academy", "every_4_weeks", 5e3, 5e3, 0, "past_due", "2026-03-12", "2026-10-15", "2027-01", "card"),
+    M("taylor", "Taylor Sample", "goninjaV", "Movement Academy", "Movement Academy", "every_4_weeks", 8900, 8900, 0, "active", "2026-11-08", "2026-11-08", "2028-06", "card")
   ];
   function ch(row) {
     const status = row.status || "captured";
@@ -1120,9 +1122,9 @@ var LVLUPFin = (() => {
     mv({ id: "mv_harper", membershipId: "harper", name: "Harper Sample", locationId: "waunakee", kind: "downgrade", plan: "Standard", cadence: "every_4_weeks", amountCents: 4500, sign: -1, chargedCents: 17900, on: "2026-11-12", monthlyCents: -monthlyEquivalentCents(4500, "every_4_weeks") })
   ];
   var PAST_DUE = [
-    { id: "pd_quinn", membershipId: "quinn", name: "Quinn Sample", locationId: "deforest", plan: "Standard", attempts: 3, lastAttempt: "2026-11-22", declineReason: "Insufficient funds", overdueCents: 19900, last4: "4444", method: "Visa", nextRetry: "2026-11-26", dueOn: "2026-11-02" },
-    { id: "pd_casey", membershipId: "casey", name: "Casey Sample", locationId: "waunakee", plan: "Mini-Tigers", attempts: 4, lastAttempt: "2026-11-16", declineReason: "Expired card", overdueCents: 11900, last4: "", method: "Visa", nextRetry: null, dueOn: "2026-11-02" },
-    { id: "pd_morgan", membershipId: "morgan", name: "Morgan Sample", locationId: "goninjaV", plan: "Movement Academy", attempts: 2, lastAttempt: "2026-11-23", declineReason: "Do not honor", overdueCents: 5e3, last4: "5555", method: "Visa", nextRetry: "2026-11-27", dueOn: "2026-11-12" }
+    { id: "pd_quinn", membershipId: "quinn", name: "Quinn Sample", locationId: "deforest", plan: "Standard", attempts: 3, lastAttempt: "2026-11-22", declineReason: "Insufficient funds", overdueCents: 19900, method: "Visa", exp: "04/2027", link: "Linked in this school", nextRetry: "2026-11-26", dueOn: "2026-11-02" },
+    { id: "pd_casey", membershipId: "casey", name: "Casey Sample", locationId: "waunakee", plan: "Mini-Tigers", attempts: 4, lastAttempt: "2026-11-16", declineReason: "Expired card", overdueCents: 11900, method: "Visa", exp: "11/2026", link: "Not linked", nextRetry: null, dueOn: "2026-11-02" },
+    { id: "pd_morgan", membershipId: "morgan", name: "Morgan Sample", locationId: "goninjaV", plan: "Movement Academy", attempts: 2, lastAttempt: "2026-11-23", declineReason: "Do not honor", overdueCents: 5e3, method: "Visa", exp: "01/2027", link: "Merchant unverified", nextRetry: "2026-11-27", dueOn: "2026-11-12" }
   ];
   var SCHEDULED_OTHER = [
     { id: "oth_party", name: "Cameron Sample", locationId: "goninjaW", on: "2026-11-29", amountCents: 15e3, label: "Birthday party balance", pastDue: false },
@@ -1725,7 +1727,7 @@ var LVLUPFin = (() => {
       ]);
       const total = sumAmount(source);
       if (id === "end-of-day") {
-        rows2.push(["MTD", "Collected in the open view", "", "", "", "", moneyCell(summary.tiles.collected.cents)]);
+        rows2.push(["MTD", "Collected in the open view", "", "", moneyCell(summary.tiles.collected.cents)]);
       }
       return {
         ...found,
@@ -1792,7 +1794,7 @@ var LVLUPFin = (() => {
         String(row.attempts),
         row.lastAttempt,
         row.declineReason,
-        row.method + (row.last4 ? " \xB7\xB7\xB7\xB7 " + row.last4 : ""),
+        [row.method, row.exp ? "exp " + row.exp : "", row.link || ""].filter(Boolean).join(" \u00b7 "),
         row.nextRetry || "\u2014",
         moneyCell(row.overdueCents)
       ]);
@@ -17758,6 +17760,8 @@ function crmEnsureCss() {
     '.crm-app[data-theme="dark"] .crm-primary,.crm-app[data-theme="dark"] .crm-primary:hover{color:#0b1220;}',
     '.crm-primary:hover{filter:brightness(1.05);}',
     '.crm-note{padding:0 14px 14px;font-size:13px;color:var(--crm-accent);font-weight:650;}',
+    '.crm-site-note{margin:0 0 14px;padding:10px 12px;border-radius:12px;background:#fff7ed;color:#7c2d12;font-size:13px;line-height:1.45;}',
+    '.crm-app[data-theme="dark"] .crm-site-note{background:#3b2414;color:#fed7aa;}',
     '.crm-alert{margin:0 18px 14px;padding:10px 12px;border-radius:12px;background:var(--crm-danger-bg);color:var(--crm-danger);font-size:13px;font-weight:680;}',
     '.crm-empty{padding:36px 16px;text-align:center;color:var(--crm-muted);}',
     '.crm-empty b{display:block;color:var(--crm-ink);font-size:16px;margin-bottom:4px;}',
@@ -18032,17 +18036,26 @@ function crmSpark(points) {
 function crmInitials(name) {
   return name.split(' ').slice(0, 2).map(function (p) { return p[0] || ''; }).join('');
 }
+function crmPayLabel(p) {
+  if (!p || !p.card) return 'No card on file';
+  var bits = [p.card];
+  if (p.exp) bits.push('exp ' + p.exp);
+  if (p.link === 'linked') bits.push('Linked in this school');
+  else if (p.link === 'unverified') bits.push('Merchant unverified');
+  else bits.push('Not linked');
+  return bits.join(' · ');
+}
 function crmRoster() {
   return [
-    { id: 'avery', name: 'Avery Sample', school: 'Waunakee', loc: 'waunakee', brand: 'lvlup', plan: 'Standard', interval: 'Every 4 weeks', program: 'songahm', programLabel: 'Taekwondo', rank: 'Yellow', belt: '#facc15', mascot: '', level: 'beginners', levelLabel: 'Beginners', sessions: 11, need: 12, stripes: 'White stripe in progress · 4 credits', next: 'Tue · 5:00p Beginners', balance: 22400, card: 'Visa', last4: '1111', status: 'active', checkin: 'Today · 4:52p', promo: false },
-    { id: 'blake', name: 'Blake Sample', school: 'Verona', loc: 'verona', brand: 'lvlup', plan: 'Tigers', interval: 'Every 4 weeks', program: 'tiger', programLabel: 'Tigers', rank: 'Ara the Turtle', belt: '#f1f5f9', mascot: 'Turtle', level: 'tigers', levelLabel: 'Tigers', sessions: 12, need: 12, stripes: '12 sessions', next: 'Wed · 6:15p Tigers', balance: 20900, card: 'Mastercard', last4: '2222', status: 'active', checkin: 'Yesterday', promo: true },
-    { id: 'casey', name: 'Casey Sample', school: 'Waunakee', loc: 'waunakee', brand: 'lvlup', plan: 'Mini-Tigers', interval: 'Monthly', program: 'mini_tiger', programLabel: 'Mini Tigers', rank: 'Orange', belt: '#f97316', mascot: '', level: 'mini_tigers', levelLabel: 'Mini Tigers', sessions: 6, need: 6, stripes: '6 sessions', next: 'Thu · 4:30p Mini Tigers', balance: 11900, card: '', last4: '', status: 'past_due', checkin: 'Nov 2', promo: true },
-    { id: 'jordan', name: 'Jordan Sample', school: 'East Madison', loc: 'eastmad', brand: 'lvlup', plan: 'Standard', interval: 'Every 4 weeks', program: 'songahm', programLabel: 'Taekwondo', rank: 'Green - Decided', belt: '#16a34a', mascot: '', level: 'intermediate', levelLabel: 'Intermediate', sessions: 12, need: 12, stripes: 'Blue stripe · 8 credits', next: 'Mon · 6:00p Intermediate', balance: 19900, card: 'Visa', last4: '3333', status: 'active', checkin: 'Today · 5:10p', promo: true },
-    { id: 'quinn', name: 'Quinn Sample', school: 'DeForest', loc: 'deforest', brand: 'lvlup', plan: 'Standard', interval: 'Every 4 weeks', program: 'songahm', programLabel: 'Taekwondo', rank: 'Camo - Decided', belt: '#557142', mascot: '', level: 'beginners', levelLabel: 'Beginners', sessions: 8, need: 12, stripes: 'White stripe · 4 credits', next: 'Tue · 5:30p Beginners', balance: 19900, card: 'Visa', last4: '4444', status: 'active', checkin: 'Mon', promo: false },
-    { id: 'skyler', name: 'Skyler Sample', school: 'Verona', loc: 'verona', brand: 'lvlup', plan: 'Standard', interval: 'Every 4 weeks', program: 'songahm', programLabel: 'Taekwondo', rank: 'Red / Black', belt: 'linear-gradient(90deg,#dc2626 55%,#141414 55%)', mascot: '', level: 'black_belt', levelLabel: 'Black Belt', sessions: 36, need: 36, stripes: 'Blue, Black, Silver, Gold', next: 'Tue · 6:00p Black Belt', balance: 22400, card: 'Visa', last4: '6666', status: 'active', checkin: 'Today · 6:05p', promo: true },
-    { id: 'rowan', name: 'Rowan Sample', school: 'Waunakee', loc: 'waunakee', brand: 'lvlup', plan: 'Standard', interval: 'Every 4 weeks', program: 'songahm', programLabel: 'Taekwondo', rank: '1st Degree Black Belt', belt: '#141414', mascot: '', level: 'black_belt', levelLabel: 'Black Belt', sessions: 40, need: 60, stripes: '1 year · 36 midterm points', next: 'Thu · 6:30p Black Belt', balance: 22400, card: 'Visa', last4: '7777', status: 'active', checkin: 'Thu', promo: false },
-    { id: 'riley', name: 'Riley Sample', school: 'Go Ninja Waunakee', loc: 'goninjaW', brand: 'goninja', plan: 'Movement Academy', interval: 'Monthly', program: 'goninja', programLabel: 'Movement Academy', rank: 'Recruit', belt: '#b42318', mascot: '', level: 'go_ninja', levelLabel: 'Movement Academy', sessions: 8, need: 8, stripes: 'Level 1', next: 'Sat · 10:00a Ninja', balance: 0, card: '', last4: '', status: 'trial', checkin: 'Booked', promo: true },
-    { id: 'morgan', name: 'Morgan Sample', school: 'Go Ninja Verona', loc: 'goninjaV', brand: 'goninja', plan: 'Movement Academy', interval: 'Monthly', program: 'goninja', programLabel: 'Movement Academy', rank: 'Ranger', belt: '#b42318', mascot: '', level: 'go_ninja', levelLabel: 'Movement Academy', sessions: 4, need: 8, stripes: 'Level 3', next: 'Fri · 4:00p Ninja', balance: 5000, card: 'Visa', last4: '5555', status: 'active', checkin: 'Fri', promo: false }
+    { id: 'avery', name: 'Avery Sample', school: 'Waunakee', loc: 'waunakee', brand: 'lvlup', plan: 'Standard', interval: 'Every 4 weeks', program: 'songahm', programLabel: 'Taekwondo', rank: 'Yellow', belt: '#facc15', mascot: '', level: 'beginners', levelLabel: 'Beginners', sessions: 11, need: 12, stripes: 'White stripe in progress · 4 credits', next: 'Tue · 5:00p Beginners', balance: 22400, card: 'Visa', exp: '08/2027', link: 'linked', status: 'active', checkin: 'Today · 4:52p', promo: false },
+    { id: 'blake', name: 'Blake Sample', school: 'Verona', loc: 'verona', brand: 'lvlup', plan: 'Tigers', interval: 'Every 4 weeks', program: 'tiger', programLabel: 'Tigers', rank: 'Ara the Turtle', belt: '#f1f5f9', mascot: 'Turtle', level: 'tigers', levelLabel: 'Tigers', sessions: 12, need: 12, stripes: '12 sessions', next: 'Wed · 6:15p Tigers', balance: 20900, card: 'Mastercard', exp: '12/2027', link: 'linked', status: 'active', checkin: 'Yesterday', promo: true },
+    { id: 'casey', name: 'Casey Sample', school: 'Waunakee', loc: 'waunakee', brand: 'lvlup', plan: 'Mini-Tigers', interval: 'Monthly', program: 'mini_tiger', programLabel: 'Mini Tigers', rank: 'Orange', belt: '#f97316', mascot: '', level: 'mini_tigers', levelLabel: 'Mini Tigers', sessions: 6, need: 6, stripes: '6 sessions', next: 'Thu · 4:30p Mini Tigers', balance: 11900, card: '', exp: '', link: 'none', status: 'past_due', checkin: 'Nov 2', promo: true },
+    { id: 'jordan', name: 'Jordan Sample', school: 'East Madison', loc: 'eastmad', brand: 'lvlup', plan: 'Standard', interval: 'Every 4 weeks', program: 'songahm', programLabel: 'Taekwondo', rank: 'Green - Decided', belt: '#16a34a', mascot: '', level: 'intermediate', levelLabel: 'Intermediate', sessions: 12, need: 12, stripes: 'Blue stripe · 8 credits', next: 'Mon · 6:00p Intermediate', balance: 19900, card: 'Visa', exp: '07/2027', link: 'linked', status: 'active', checkin: 'Today · 5:10p', promo: true },
+    { id: 'quinn', name: 'Quinn Sample', school: 'DeForest', loc: 'deforest', brand: 'lvlup', plan: 'Standard', interval: 'Every 4 weeks', program: 'songahm', programLabel: 'Taekwondo', rank: 'Camo - Decided', belt: '#557142', mascot: '', level: 'beginners', levelLabel: 'Beginners', sessions: 8, need: 12, stripes: 'White stripe · 4 credits', next: 'Tue · 5:30p Beginners', balance: 19900, card: 'Visa', exp: '04/2027', link: 'linked', status: 'active', checkin: 'Mon', promo: false },
+    { id: 'skyler', name: 'Skyler Sample', school: 'Verona', loc: 'verona', brand: 'lvlup', plan: 'Standard', interval: 'Every 4 weeks', program: 'songahm', programLabel: 'Taekwondo', rank: 'Red / Black', belt: 'linear-gradient(90deg,#dc2626 55%,#141414 55%)', mascot: '', level: 'black_belt', levelLabel: 'Black Belt', sessions: 36, need: 36, stripes: 'Blue, Black, Silver, Gold', next: 'Tue · 6:00p Black Belt', balance: 22400, card: 'Visa', exp: '11/2027', link: 'linked', status: 'active', checkin: 'Today · 6:05p', promo: true },
+    { id: 'rowan', name: 'Rowan Sample', school: 'Waunakee', loc: 'waunakee', brand: 'lvlup', plan: 'Standard', interval: 'Every 4 weeks', program: 'songahm', programLabel: 'Taekwondo', rank: '1st Degree Black Belt', belt: '#141414', mascot: '', level: 'black_belt', levelLabel: 'Black Belt', sessions: 40, need: 60, stripes: '1 year · 36 midterm points', next: 'Thu · 6:30p Black Belt', balance: 22400, card: 'Visa', exp: '01/2028', link: 'linked', status: 'active', checkin: 'Thu', promo: false },
+    { id: 'riley', name: 'Riley Sample', school: 'Go Ninja Waunakee', loc: 'goninjaW', brand: 'goninja', plan: 'Movement Academy', interval: 'Monthly', program: 'goninja', programLabel: 'Movement Academy', rank: 'Recruit', belt: '#b42318', mascot: '', level: 'go_ninja', levelLabel: 'Movement Academy', sessions: 8, need: 8, stripes: 'Level 1', next: 'Sat · 10:00a Ninja', balance: 0, card: '', exp: '', link: 'none', status: 'trial', checkin: 'Booked', promo: true },
+    { id: 'morgan', name: 'Morgan Sample', school: 'Go Ninja Verona', loc: 'goninjaV', brand: 'goninja', plan: 'Movement Academy', interval: 'Monthly', program: 'goninja', programLabel: 'Movement Academy', rank: 'Ranger', belt: '#b42318', mascot: '', level: 'go_ninja', levelLabel: 'Movement Academy', sessions: 4, need: 8, stripes: 'Level 3', next: 'Fri · 4:00p Ninja', balance: 5000, card: 'Visa', exp: '01/2027', link: 'unverified', status: 'active', checkin: 'Fri', promo: false }
   ];
 }
 function crmPerson(id) {
@@ -18191,6 +18204,7 @@ function crmShell(title, lede, body) {
   h += '<div class="crm-who"><div class="crm-avatar" aria-hidden="true">PA</div><span>Preview Admin<br><b style="font-weight:650;color:var(--crm-muted)">Admin</b></span></div>';
   h += '</header><div class="crm-body">';
   h += '<div class="crm-pagehead"><div><h2>' + esc(title) + '</h2><p>' + lede + '</p></div></div>';
+  h += '<p class="crm-site-note" role="note">This preview’s sample data stays on staff.lvlupma.com. It is not shared with the members site at lvlupma.com. Those are separate sites. For a staff-to-parent test, open the member app on this same host: staff.lvlupma.com/crm/preview/member.html.</p>';
   h += body;
   h += '</div>';
   h += crmMoreSheet(tab);
@@ -18234,7 +18248,7 @@ function crmMembersView() {
       table += '<tr tabindex="0" role="button" aria-selected="' + (on ? 'true' : 'false') + '" onclick="crmPickMember(\'' + p.id + '\')" onkeydown="if(event.key===\'Enter\')crmPickMember(\'' + p.id + '\')">';
       table += '<td><div class="crm-person"><span class="crm-avatar" aria-hidden="true">' + esc(crmInitials(p.name)) + '</span><span>' + esc(p.name) + '</span></div><div style="margin:4px 0 0 42px">' + crmRankButton(p) + '</div></td>';
       table += '<td>' + esc(p.school) + '</td><td>' + esc(p.plan) + '</td><td>' + crmStatusPill(p.status) + '</td>';
-      table += '<td>' + (p.last4 ? esc(p.card) + ' ···· ' + esc(p.last4) : 'No card') + '</td></tr>';
+      table += '<td>' + esc(crmPayLabel(p)) + '</td></tr>';
     });
     table += '</tbody></table></div>';
   }
@@ -18246,7 +18260,7 @@ function crmMembersView() {
     detail += '<div><span>Next class</span><b>' + esc(selected.next) + '</b></div>';
     detail += '<div><span>Next draft</span><b>' + crmMoney(selected.balance) + '</b></div>';
     detail += '<div><span>Plan</span><b>' + esc(selected.interval) + '</b></div>';
-    detail += '<div><span>Card</span><b>' + (selected.last4 ? esc(selected.card) + ' ···· ' + esc(selected.last4) : 'None on file') + '</b></div>';
+    detail += '<div><span>Card</span><b>' + esc(crmPayLabel(selected)) + '</b></div>';
     detail += '</div><div class="crm-inline" style="margin-top:14px"><button type="button" class="crm-primary" onclick="crmOpenCurriculum(\'' + selected.id + '\')">Cycle curriculum</button><button type="button" class="crm-primary" onclick="crmPickChild(\'' + selected.id + '\')">Open family</button></div></aside>';
   }
   return crmLocationTabs() + crmKpis(crmRoster().filter(crmSchoolOk)) + '<div class="crm-split"><div class="crm-card">' + table + '</div>' + detail + '</div>';
@@ -18278,7 +18292,7 @@ function crmFamilyView() {
     h += '<div class="crm-kid-top"><div class="crm-person"><span class="crm-avatar lg">' + esc(crmInitials(p.name)) + '</span><div><h3 style="margin:0">' + esc(p.name) + '</h3><div style="color:var(--crm-muted);font-size:13px;">' + esc(p.school) + ' · ' + esc(p.programLabel) + '</div></div></div>';
     h += '<div style="text-align:right"><div class="crm-balance">' + crmMoney(p.balance) + '</div><div style="font-size:12px;color:var(--crm-muted)">next draft</div></div></div>';
     h += '<div class="crm-card-row">' + crmRankButton(p) + '<span>·</span><span>' + esc(p.levelLabel) + '</span><span>·</span><span>' + p.sessions + ' / ' + p.need + ' sessions</span></div>';
-    h += '<div class="crm-card-row">' + (p.last4 ? esc(p.card) + ' ···· ' + esc(p.last4) + ' · ' + esc(p.school) + ' sandbox' : 'No saved card') + '</div>';
+    h += '<div class="crm-card-row">' + esc(crmPayLabel(p)) + '</div>';
     h += '<button type="button" class="crm-primary" style="margin-top:10px" onclick="crmOpenCurriculum(\'' + p.id + '\')">Cycle curriculum</button>';
     h += '</article>';
   });
@@ -18287,17 +18301,18 @@ function crmFamilyView() {
 }
 function crmImportView() {
   var rows = [
-    ['10000001', 'Avery Sample', 'Waunakee', '900000001', 'On file', 'ok'],
-    ['10000002', 'Blake Sample', 'Verona', '900000002', 'On file', 'ok'],
-    ['10000003', 'Casey Sample', 'Waunakee', '900000003', 'No payment method', 'warn'],
-    ['—', 'No member', 'Waunakee', '900000099', 'Unmatched profile', 'bad']
+    ['Avery Sample', 'Waunakee', '900000001', 'Visa', '08/2027', 'Linked in this school', 'ok'],
+    ['Blake Sample', 'Verona', '900000002', 'Mastercard', '12/2027', 'Linked in this school', 'ok'],
+    ['Casey Sample', 'Waunakee', '—', '—', '—', 'Not linked', 'warn'],
+    ['No member', 'Waunakee', '900000099', '—', '—', 'Unmatched profile', 'bad'],
+    ['Morgan Sample', 'Go Ninja Verona', '900000055', 'Visa', '01/2027', 'Merchant unverified', 'warn']
   ];
-  var h = '<div class="crm-card"><div class="crm-table-wrap"><table class="crm-table"><thead><tr><th>Member id</th><th>Name</th><th>School</th><th>CIM profile</th><th>Match</th></tr></thead><tbody>';
+  var h = '<div class="crm-card"><div class="crm-table-wrap"><table class="crm-table"><thead><tr><th>Name</th><th>School</th><th>CIM profile</th><th>Brand</th><th>Expiry</th><th>Link</th></tr></thead><tbody>';
   rows.forEach(function (r) {
-    h += '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td><td>' + esc(r[2]) + '</td><td>' + esc(r[3]) + '</td><td><span class="crm-pill ' + r[5] + '">' + esc(r[4]) + '</span></td></tr>';
+    h += '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td><td>' + esc(r[2]) + '</td><td>' + esc(r[3]) + '</td><td>' + esc(r[4]) + '</td><td><span class="crm-pill ' + r[6] + '">' + esc(r[5]) + '</span></td></tr>';
   });
   h += '</tbody></table></div></div>';
-  h += '<p style="color:var(--crm-muted);font-size:13px;margin:12px 4px 0;">Joined on the numeric merchant customer id. Last four only. Inactive export rows are skipped. Live billing stays off.</p>';
+  h += '<p style="color:var(--crm-muted);font-size:13px;margin:12px 4px 0;">Each school has its own Authorize.net merchant. A profile links only when the CIM customer profile id matches inside that school’s account. There is no cross-merchant link. This preview does not store or show a card number. Inactive export rows are skipped. Live billing stays off. Go Ninja Verona’s merchant account is unverified.</p>';
   return h;
 }
 function crmPromoView() {
@@ -18365,7 +18380,7 @@ function crmPayrollView() {
     h += '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td><td>' + esc(r[2]) + '</td><td><b>' + esc(r[3]) + '</b></td></tr>';
   });
   h += '</tbody></table></div></section>';
-  h += '<p style="color:var(--crm-muted);font-size:13px;margin:12px 4px 0;">Ash · East Madison. Pay is the punched time. The shift grid is not the paycheck. DeForest drafts on Waunakee. Go Ninja Waunakee drafts on Waunakee and Go Ninja Verona drafts on Verona. The brand on the report stays Go Ninja.</p>';
+  h += '<p style="color:var(--crm-muted);font-size:13px;margin:12px 4px 0;">Ash · East Madison. Pay is the punched time. The shift grid is not the paycheck. Each school drafts on its own Authorize.net account. DeForest and Go Ninja Waunakee do not draft on Waunakee. Go Ninja Verona’s account is unverified. The brand on the report stays Go Ninja.</p>';
   return h;
 }
 function crmEventRows() {
@@ -19199,6 +19214,7 @@ function crmFinLocations(model) {
       h += '<tr><td><b>' + esc(row.name) + '</b></td><td>' + esc(row.schools.join(', ')) + '</td><td>' + crmMoney(row.collectedCents) + '</td><td' + dueCls + '>' + crmMoney(row.pastDueCents) + '</td><td>' + crmMoney(row.mrrCents) + '</td></tr>';
     });
     h += '</tbody></table></div>';
+    h += '<p class="crm-site-note">Each school has its own Authorize.net merchant. DeForest and Go Ninja Waunakee do not draft on Waunakee. Go Ninja Verona’s account is unverified. A payment profile links by the CIM customer profile id inside that school’s account, with no cross-merchant link.</p>';
     h += '<h3 class="fin-sec">Daily batches</h3><div class="crm-table-wrap"><table class="crm-table fin-table"><thead><tr><th>Date</th><th>Account</th><th>Charges</th><th>Amount</th></tr></thead><tbody>';
     if (!model.batches.length) h += '<tr><td colspan="4">No named charges in this batch window.</td></tr>';
     model.batches.forEach(function (row) {
@@ -19385,12 +19401,13 @@ function crmFinHistory(model) {
 }
 function crmFinPastDueList(model) {
   var rows = model.tiles.pastDue.rows.concat(model.tiles.pastDue.otherRows.map(function (row) {
-    return { id: row.id, name: row.name, locationId: row.locationId, plan: row.label, attempts: 0, lastAttempt: row.on, declineReason: 'Scheduled and unpaid', overdueCents: row.amountCents, last4: '', method: '', nextRetry: null, other: true };
+    return { id: row.id, name: row.name, locationId: row.locationId, plan: row.label, attempts: 0, lastAttempt: row.on, declineReason: 'Scheduled and unpaid', overdueCents: row.amountCents, method: '', nextRetry: null, other: true };
   }));
   if (!rows.length) return '<p class="crm-quiet">No past-due families in this scope.</p>';
   return rows.map(function (row) {
     var actions = row.other ? '' : '<div class="fin-actions"><button type="button" onclick="crmFinAction(\'retry\',\'' + row.id + '\')">Retry now</button><button type="button" onclick="crmFinAction(\'card\',\'' + row.id + '\')">Send card-update link</button></div>';
-    return '<article class="fin-due"><div><b>' + esc(row.name) + '</b><div class="sub">' + esc(crmFinSchoolName(row.locationId)) + ' · ' + esc(row.plan) + '</div><div class="sub">Attempts ' + row.attempts + ' · Last ' + esc(row.lastAttempt) + ' · ' + esc(row.declineReason) + '</div>' + (row.last4 ? '<div class="sub">' + esc(row.method) + ' ···· ' + esc(row.last4) + (row.nextRetry ? ' · Retry ' + esc(row.nextRetry) : '') + '</div>' : '') + actions + '</div><b class="bad-num">' + crmMoney(row.overdueCents) + '</b></article>';
+    var methodBits = [row.method, row.exp ? 'exp ' + row.exp : '', row.link || ''].filter(Boolean).join(' · ');
+    return '<article class="fin-due"><div><b>' + esc(row.name) + '</b><div class="sub">' + esc(crmFinSchoolName(row.locationId)) + ' · ' + esc(row.plan) + '</div><div class="sub">Attempts ' + row.attempts + ' · Last ' + esc(row.lastAttempt) + ' · ' + esc(row.declineReason) + '</div>' + (methodBits ? '<div class="sub">' + esc(methodBits) + (row.nextRetry ? ' · Retry ' + esc(row.nextRetry) : '') + '</div>' : '') + actions + '</div><b class="bad-num">' + crmMoney(row.overdueCents) + '</b></article>';
   }).join('');
 }
 function crmFinDrawer(model) {

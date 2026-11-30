@@ -37,9 +37,10 @@ The charge uses the merchant account for `merchant_routes.merchant_location_id`,
 | School | Authorize.net account | Brand on reports |
 |---|---|---|
 | Waunakee, East Madison, Verona, DeForest | Each its own | LVLUP |
-| Go Ninja Waunakee, Go Ninja Verona | Each its own | Go Ninja |
+| Go Ninja Waunakee | Its own | Go Ninja |
+| Go Ninja Verona | Its own in the route table. The live account is unverified. | Go Ninja |
 
-Mike, 2026-11-30: DeForest and Go Ninja do not draft on Waunakee's merchant. Reconciliation matches one school at a time and does not fold those payments into Waunakee. QuickBooks company grouping is unchanged.
+Mike, 2026-11-30: each school has its own Authorize.net merchant. DeForest and Go Ninja Waunakee do not draft on Waunakee's account. Go Ninja Verona’s account is unverified. A payment profile links by the exact CIM customer profile id inside that school’s merchant. There is no cross-merchant link. Reconciliation matches one school at a time. QuickBooks company grouping is unchanged. The CRM does not store or show a card number or a last four.
 
 ## Family discount
 
