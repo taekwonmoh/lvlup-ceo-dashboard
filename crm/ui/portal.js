@@ -90,7 +90,7 @@
       messages: [
         { id: 'm1', author: 'studio', body: 'Riley, your hoodie is at the Waunakee front desk whenever you are in next.', readByFamily: false, readByStaff: true },
       ],
-      card: { brand: 'Visa', last4: '4242', exp: '08/28', token: 'sandbox-accept-preview' },
+      card: { brand: 'Visa', exp: '08/28', token: 'sandbox-accept-preview' },
       upgrade: null,
       contacts: [
         { id: 'c1', personId: 'riley', kind: 'Emergency', name: 'Jordan Sample', relationship: 'Parent' },

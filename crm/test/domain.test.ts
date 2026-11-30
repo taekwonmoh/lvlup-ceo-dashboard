@@ -197,10 +197,13 @@ test('Authorize.net stays on sandbox and never charges', () => {
   const profile = getCustomerProfile({}, [{
     customerProfileId: '900000001',
     merchantCustomerId: '10000001',
-    paymentProfiles: [{ customerPaymentProfileId: '800000001', brand: 'Visa', last4: '1111' }],
+    paymentProfiles: [{ customerPaymentProfileId: '800000001', brand: 'Visa' }],
   }], '900000001');
   assert.equal(profile.merchantCustomerId, '10000001');
-  assert.equal(profile.paymentProfiles[0].last4, '1111');
+  assert.equal(profile.paymentProfiles[0].brand, 'Visa');
+  assert.equal(profile.paymentProfiles[0].customerPaymentProfileId, '800000001');
+  assert.equal('last4' in profile.paymentProfiles[0], false);
+  assert.equal(JSON.stringify(profile).includes('1111'), false);
 });
 
 test('the dashboard CRM tab stays behind crmPreview=1', async () => {

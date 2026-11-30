@@ -45,8 +45,8 @@
       { id: '15:30', label: '3:30 PM' },
     ],
     receipts: [
-      { id: 'r1', on: '2026-11-10', label: 'Core tuition', cents: 20900, last4: '4242' },
-      { id: 'r2', on: '2026-10-13', label: 'Core tuition', cents: 20900, last4: '4242' },
+      { id: 'r1', on: '2026-11-10', label: 'Core tuition', cents: 20900 },
+      { id: 'r2', on: '2026-10-13', label: 'Core tuition', cents: 20900 },
     ],
     creditCents: 2500,
     nextDraftOn: '2026-12-08',

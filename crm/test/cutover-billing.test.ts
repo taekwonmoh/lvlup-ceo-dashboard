@@ -18,7 +18,8 @@ import { billingRunGates, paymentMethodMissing, previewBillingRun, reconcileScho
 import { selectCimProfile } from '../src/authorize.ts';
 import { prepareCharge } from '../src/charge-gate.ts';
 import { netTuitionCents } from '../src/shadow-billing.ts';
-import { blankMemberIdReport, classifyPaymentMethod, isManualPayment, parseStagingImport, parseStagingMembers, scheduleImportedMember } from '../src/import-job.ts';
+import { blankMemberIdReport, classifyPaymentMethod, importStaging, isManualPayment, parseStagingImport, parseStagingMembers, scheduleImportedMember, type Db } from '../src/import-job.ts';
+import type { CimProfile } from '../src/gymdesk.ts';
 import { CUTOVER_ON, draftDates } from '../src/billing.ts';
 
 const fixture = join(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'platform', 'cutover-shadow.csv');
@@ -560,12 +561,12 @@ test('gymdesk recurring export maps Payment Card and Bank Account onto auto-draf
   assert.equal(bankNo?.autopayMethod, 'bank');
   assert.equal(bankNo?.manualPayment, false);
   assert.equal(bankNo?.cardOnFile, false);
-  assert.equal(bankNo?.paymentMethodOnFile, true);
+  assert.equal(bankNo?.paymentMethodOnFile, false);
   assert.equal(bankNo?.noPaymentMethod, false);
 
   const bankBlank = parsed.members.find(row => row.memberId === '90004003');
   assert.equal(bankBlank?.cardOnFile, false);
-  assert.equal(bankBlank?.paymentMethodOnFile, true);
+  assert.equal(bankBlank?.paymentMethodOnFile, false);
   assert.equal(bankBlank?.autopayMethod, 'bank');
   assert.equal(parsed.members.find(row => row.memberId === '90004004')?.manualPayment, true);
   assert.equal(parsed.members.find(row => row.memberId === '90004004')?.autopayMethod, null);
@@ -573,7 +574,9 @@ test('gymdesk recurring export maps Payment Card and Bank Account onto auto-draf
   assert.equal(parsed.members.find(row => row.memberId === '90004005')?.autopayMethod, null);
   assert.equal(parsed.members.find(row => row.memberId === '90004008')?.autopayMethod, 'bank');
   assert.equal(parsed.members.find(row => row.memberId === '90004008')?.manualPayment, false);
+  assert.equal(parsed.members.find(row => row.memberId === '90004008')?.paymentMethodOnFile, false);
   assert.equal(parsed.members.find(row => row.memberId === '90004009')?.autopayMethod, 'bank');
+  assert.equal(parsed.members.find(row => row.memberId === '90004009')?.paymentMethodOnFile, false);
 
   const gates = billingRunGates(parsed.members.map(row => ({
     id: row.memberId,
@@ -591,9 +594,15 @@ test('gymdesk recurring export maps Payment Card and Bank Account onto auto-draf
     hasBankProfile: false,
     imported: true,
   })));
-  for (const memberId of ['90004001', '90004002', '90004003', '90004007', '90004008', '90004009']) {
+  for (const memberId of ['90004001', '90004007']) {
     assert.equal(gates.ready.some(row => row.memberId === memberId), true, memberId);
     assert.equal(gates.blocked.some(row => row.memberId === memberId), false, memberId);
+  }
+  for (const memberId of ['90004002', '90004003', '90004008', '90004009']) {
+    const blocked = gates.blocked.find(row => row.memberId === memberId);
+    assert.ok(blocked?.reasons.includes('no_card'), memberId);
+    assert.equal(blocked?.reasons.includes('manual_payment'), false, memberId);
+    assert.equal(gates.ready.some(row => row.memberId === memberId), false, memberId);
   }
   for (const memberId of ['90004004', '90004005']) {
     const blocked = gates.blocked.find(row => row.memberId === memberId);
@@ -601,6 +610,8 @@ test('gymdesk recurring export maps Payment Card and Bank Account onto auto-draf
     assert.equal(blocked?.reasons.includes('no_card'), false, memberId);
   }
   assert.equal(paymentMethodMissing({ hasCard: false, autopayMethod: 'bank', paymentMethodOnFile: true }), false);
+  assert.equal(paymentMethodMissing({ hasCard: false, autopayMethod: 'bank', paymentMethodOnFile: false }), true);
+  assert.equal(paymentMethodMissing({ hasCard: false, autopayMethod: 'bank' }), true);
   assert.equal(paymentMethodMissing({ hasCard: false, autopayMethod: 'card' }), true);
   assert.equal(paymentMethodMissing({
     hasCard: false,
@@ -646,13 +657,14 @@ test('gymdesk recurring export maps Payment Card and Bank Account onto auto-draf
   const preview = previewBillingRun({
     from: '2027-01-01',
     through: '2027-01-31',
-    memberships: gates.ready,
+    memberships: [...gates.ready, ...gates.blocked],
   });
   assert.equal(preview.charged, false);
   assert.equal(preview.submitted, false);
   assert.ok(preview.drafts.some(row => row.memberId === '90004001'));
-  assert.ok(preview.drafts.some(row => row.memberId === '90004002'));
-  assert.ok(preview.drafts.some(row => row.memberId === '90004003'));
+  assert.equal(preview.drafts.some(row => row.memberId === '90004002'), false);
+  assert.equal(preview.drafts.some(row => row.memberId === '90004003'), false);
+  assert.equal(preview.blocked.some(row => row.memberId === '90004002' && row.reasons.includes('no_card')), true);
   assert.equal(preview.drafts.some(row => row.memberId === '90004004'), false);
   assert.equal(preview.drafts.some(row => row.memberId === '90004006'), false);
 
@@ -694,4 +706,132 @@ test('gymdesk recurring export maps Payment Card and Bank Account onto auto-draf
   assert.match(sql, /autopay_method/);
   assert.match(sql, /method_type/);
   assert.match(sql, /Do not apply/);
+  const drop = readFileSync(join(root, '../migrations/024_drop_payment_profile_last4.sql'), 'utf8');
+  const orderedDrop = readFileSync(join(root, '../supabase/migrations/20261130000024_drop_payment_profile_last4.sql'), 'utf8');
+  assert.equal(orderedDrop, drop);
+  assert.match(drop, /drop column if exists last4/i);
+  assert.match(drop, /Do not apply/);
+});
+
+test('a bank family is gated unless card_on_file is yes or a bank profile is stored', () => {
+  const text = [
+    'member_id,first_name,last_name,email,location,plan,amount,frequency,next_payment_date,payment_method_type,card_on_file',
+    '90005011,Bo,Sample,bo.gate@example.test,Waunakee,Standard,209.00,monthly,2027-01-15,Bank Account,no',
+    '90005012,Bea,Sample,bea.gate@example.test,Waunakee,Standard,209.00,monthly,2027-01-15,Bank Account,yes',
+    '90005013,Ben,Sample,ben.gate@example.test,Verona,Standard,179.00,monthly,2027-01-15,Bank Account,',
+    '90005014,Cara,Sample,cara.gate@example.test,Waunakee,Standard,209.00,monthly,2027-01-15,Payment Card,yes',
+    '90005015,Cal,Sample,cal.gate@example.test,Waunakee,Standard,209.00,monthly,2027-01-15,cash,yes',
+    '90005016,Ned,Sample,ned.gate@example.test,East Madison,Standard,189.00,monthly,2027-01-15,Payment Card,no',
+  ].join('\n');
+  const parsed = parseStagingImport(text);
+  assert.equal(parsed.rejected.length, 0, parsed.rejected.map(row => row.message).join(' '));
+  const byId = new Map(parsed.members.map(row => [row.memberId, row]));
+  assert.equal(byId.get('90005011')?.autopayMethod, 'bank');
+  assert.equal(byId.get('90005011')?.paymentMethodOnFile, false);
+  assert.equal(byId.get('90005012')?.autopayMethod, 'bank');
+  assert.equal(byId.get('90005012')?.paymentMethodOnFile, true);
+  assert.equal(byId.get('90005013')?.paymentMethodOnFile, false);
+  assert.equal(byId.get('90005014')?.autopayMethod, 'card');
+  assert.equal(byId.get('90005014')?.paymentMethodOnFile, true);
+  assert.equal(byId.get('90005015')?.manualPayment, true);
+  assert.equal(byId.get('90005015')?.autopayMethod, null);
+  assert.equal(byId.get('90005016')?.paymentMethodOnFile, false);
+
+  function gateRow(memberId: string, hasBankProfile = false) {
+    const row = byId.get(memberId)!;
+    return {
+      id: memberId,
+      memberId,
+      locationId: row.locationId,
+      plan: row.plan,
+      email: row.email,
+      amountCents: row.amountCents,
+      cadence: row.billingCadence || 'monthly' as const,
+      nextBillOn: scheduleImportedMember(row),
+      manualPayment: row.manualPayment,
+      hasCard: row.cardOnFile,
+      autopayMethod: row.autopayMethod,
+      paymentMethodOnFile: row.paymentMethodOnFile,
+      noPaymentMethod: row.noPaymentMethod,
+      hasBankProfile,
+      imported: true,
+    };
+  }
+
+  const held = billingRunGates([
+    gateRow('90005011'),
+    gateRow('90005013'),
+    gateRow('90005014'),
+    gateRow('90005015'),
+    gateRow('90005016'),
+  ]);
+  assert.ok(held.blocked.some(row => row.memberId === '90005011' && row.reasons.includes('no_card') && !row.reasons.includes('manual_payment')));
+  assert.equal(held.ready.some(row => row.memberId === '90005011'), false);
+  assert.ok(held.blocked.some(row => row.memberId === '90005013' && row.reasons.includes('no_card')));
+  assert.ok(held.ready.some(row => row.memberId === '90005014'));
+  assert.ok(held.blocked.some(row => row.memberId === '90005015' && row.reasons.includes('manual_payment') && !row.reasons.includes('no_card')));
+  assert.ok(held.blocked.some(row => row.memberId === '90005016' && row.reasons.includes('no_card')));
+
+  const drafting = billingRunGates([
+    gateRow('90005011'),
+    gateRow('90005012'),
+    gateRow('90005013', true),
+  ]);
+  assert.equal(drafting.ready.some(row => row.memberId === '90005011'), false);
+  assert.ok(drafting.ready.some(row => row.memberId === '90005012' && row.autopayMethod === 'bank'));
+  assert.ok(drafting.ready.some(row => row.memberId === '90005013' && row.hasBankProfile));
+  const preview = previewBillingRun({
+    from: '2027-01-01',
+    through: '2027-01-31',
+    memberships: drafting.ready.concat(drafting.blocked),
+  });
+  assert.equal(preview.charged, false);
+  assert.equal(preview.submitted, false);
+  assert.equal(preview.drafts.some(row => row.memberId === '90005011'), false);
+  assert.ok(preview.drafts.some(row => row.memberId === '90005012'));
+  assert.ok(preview.drafts.some(row => row.memberId === '90005013'));
+  assert.ok(preview.blocked.some(row => row.memberId === '90005011' && row.reasons.includes('no_card')));
+});
+
+test('the gymdesk import does not persist a card last4', async () => {
+  const parsed = parseStagingImport([
+    'member_id,first_name,last_name,email,location,plan,amount,frequency,next_payment_date,payment_method_type,card_on_file',
+    '90005021,Bo,Sample,bo.import@example.test,Waunakee,Standard,209.00,monthly,2027-01-15,Bank Account,yes',
+  ].join('\n'));
+  assert.equal(parsed.rejected.length, 0);
+  const calls: { sql: string; params: unknown[] }[] = [];
+  let seq = 0;
+  const client: Db = {
+    async query(sql: string, params: unknown[] = []) {
+      calls.push({ sql, params });
+      const id = '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0');
+      if (/returning id/i.test(sql)) return { rows: [{ id }], rowCount: 1 };
+      return { rows: [], rowCount: 0 };
+    },
+  };
+  const profile = {
+    locationId: 'waunakee',
+    customerProfileId: '910000521',
+    merchantCustomerId: '90005021',
+    paymentProfileId: '810000521',
+    brand: 'Visa',
+    methodType: 'bank' as const,
+    last4: '1111',
+  };
+  await importStaging(client, {
+    members: parsed.members,
+    profiles: [profile as CimProfile],
+    holds: [],
+    waivers: [],
+    rejected: [],
+  });
+  const profileWrite = calls.find(call => /insert into payment_profiles/i.test(call.sql));
+  assert.ok(profileWrite, 'import writes a payment profile');
+  assert.equal(/last4/i.test(profileWrite.sql), false);
+  assert.equal(profileWrite.params.includes('1111'), false);
+  assert.equal(profileWrite.params.includes(profile.customerProfileId), true);
+  assert.equal(profileWrite.params.includes(profile.paymentProfileId), true);
+  const dumped = JSON.stringify(calls);
+  assert.equal(dumped.includes('last4'), false);
+  assert.equal(dumped.includes('1111'), false);
 });

@@ -47,7 +47,7 @@ Every new table has row level security and policies for `crm_app`. The Worker st
 - `GET`, `POST`, and `PATCH /v1/templates` save email, push, or in-app copy. Merge tags must be in `PUBLIC_MERGE_TAGS`. Saving does not write a send.
 - An automation step can store `template_id`. That link does not run the step.
 - `system_emails` is the catalog (`booking_confirmation`, `class_reminder`, `receipt`, `failed_payment`, `new_member_staff_alert`). `GET` and `PUT /v1/settings/system-emails` are for an admin or someone with `can_finance`. A missing row means the code is enabled.
-- `POST /v1/memberships/{id}/staff-alert` builds the staff note (member, program, plan, first bill date, last4, source, sold-by) and writes `communication_log.status = 'not_sent'`.
+- `POST /v1/memberships/{id}/staff-alert` builds the staff note (member, program, plan, first bill date, whether a payment profile is on file, source, sold-by) and writes `communication_log.status = 'not_sent'`. The note does not include a last-4.
 
 ## Routes
 

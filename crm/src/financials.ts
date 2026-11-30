@@ -70,7 +70,6 @@ export type Membership = {
   holdEnd?: string;
   anchor: string;
   prepaidMonths?: number;
-  cardLast4: string;
   /** YYYY-MM. Empty when no card is on file. */
   cardExp: string;
   method: 'card' | 'cash' | 'check';
@@ -120,7 +119,6 @@ export type PastDue = {
   lastAttempt: string;
   declineReason: string;
   overdueCents: number;
-  last4: string;
   method: string;
   nextRetry: string | null;
   dueOn: string;
@@ -150,36 +148,36 @@ export type Attempt = {
 const M = (
   id: string, name: string, locationId: FinSchool, plan: string, program: string, cadence: Cadence,
   amountCents: number, listCents: number, discountPct: number, status: Membership['status'],
-  startedOn: string, anchor: string, cardLast4: string, cardExp: string, method: Membership['method'],
+  startedOn: string, anchor: string, cardExp: string, method: Membership['method'],
   extra: Partial<Membership> = {},
 ): Membership => ({
   id, name, locationId, plan, program, cadence, amountCents, listCents, discountPct, status,
-  startedOn, anchor, cardLast4, cardExp, method, prepaidMonths: extra.prepaidMonths, ...extra,
+  startedOn, anchor, cardExp, method, prepaidMonths: extra.prepaidMonths, ...extra,
 });
 
 export const MEMBERSHIPS: Membership[] = [
-  M('avery', 'Avery Sample', 'waunakee', 'Standard', 'Taekwondo', 'every_4_weeks', 22400, 22400, 0, 'active', '2024-06-03', '2026-11-03', '1111', '2027-08', 'card'),
-  M('rowan', 'Rowan Sample', 'waunakee', 'Standard', 'Taekwondo', 'every_4_weeks', 22400, 22400, 0, 'active', '2023-02-14', '2026-11-06', '7777', '2028-01', 'card'),
-  M('parker', 'Parker Sample', 'waunakee', 'Mini-Tigers', 'Mini Tigers', 'monthly', 11900, 11900, 0, 'active', '2026-02-05', '2026-11-05', '1212', '2027-06', 'card'),
-  M('hayden', 'Hayden Sample', 'waunakee', 'Standard', 'Taekwondo', 'every_4_weeks', 15680, 22400, 30, 'active', '2025-09-06', '2026-11-06', '1313', '2027-03', 'card'),
-  M('reese', 'Reese Sample', 'waunakee', 'Grandfathered', 'Taekwondo', 'monthly', 17900, 17900, 0, 'active', '2019-04-28', '2026-10-28', '1414', '2027-11', 'card'),
-  M('drew', 'Drew Sample', 'waunakee', 'Leadership', 'Leadership', 'every_4_weeks', 29900, 29900, 0, 'active', '2026-11-10', '2026-11-10', '1515', '2028-02', 'card'),
-  M('emerson', 'Emerson Sample', 'waunakee', 'Standard', 'Taekwondo', 'every_4_weeks', 22400, 22400, 0, 'hold', '2024-01-18', '2026-10-21', '1616', '2027-09', 'card', { holdStart: '2026-11-01', holdEnd: '2026-12-15' }),
-  M('finley', 'Finley Sample', 'waunakee', 'Standard', 'Taekwondo', 'every_4_weeks', 22400, 22400, 0, 'cancelled', '2022-08-08', '2022-08-08', '1717', '2026-12', 'card', { endedOn: '2026-11-08' }),
-  M('harper', 'Harper Sample', 'waunakee', 'Standard', 'Taekwondo', 'every_4_weeks', 17900, 22400, 0, 'active', '2023-11-12', '2026-11-26', '1818', '2027-04', 'card'),
-  M('casey', 'Casey Sample', 'waunakee', 'Mini-Tigers', 'Mini Tigers', 'monthly', 11900, 11900, 0, 'past_due', '2025-11-02', '2026-10-02', '', '2026-11', 'card'),
-  M('noah', 'Noah Sample', 'eastmad', 'Prepaid Year', 'Taekwondo', 'prepaid_term', 291200, 291200, 0, 'active', '2026-01-15', '2026-01-15', '1919', '2027-09', 'card', { prepaidMonths: 12 }),
-  M('jordan', 'Jordan Sample', 'eastmad', 'Leadership', 'Leadership', 'every_4_weeks', 29900, 29900, 0, 'active', '2024-03-04', '2026-11-04', '3333', '2027-07', 'card'),
-  M('blake', 'Blake Sample', 'verona', 'Tigers', 'Tigers', 'every_4_weeks', 20900, 20900, 0, 'active', '2025-04-07', '2026-11-07', '2222', '2027-12', 'card'),
-  M('skyler', 'Skyler Sample', 'verona', 'BB Club', 'Black Belt', 'every_4_weeks', 22400, 22400, 0, 'active', '2021-09-09', '2026-11-09', '6666', '2026-11', 'card'),
-  M('sage', 'Sage Sample', 'verona', 'Standard', 'Taekwondo', 'every_4_weeks', 10450, 20900, 50, 'active', '2026-11-09', '2026-11-09', '2323', '2027-10', 'card'),
-  M('remy', 'Remy Sample', 'verona', 'Standard', 'Taekwondo', 'every_4_weeks', 0, 0, 0, 'comp', '2024-05-01', '2024-05-01', '', '', 'card'),
-  M('quinn', 'Quinn Sample', 'deforest', 'Standard', 'Taekwondo', 'every_4_weeks', 19900, 19900, 0, 'past_due', '2025-06-02', '2026-11-02', '4444', '2027-04', 'card'),
-  M('logan', 'Logan Sample', 'deforest', 'Standard', 'Taekwondo', 'every_4_weeks', 19900, 19900, 0, 'active', '2024-11-11', '2026-11-11', '2525', '2028-03', 'card'),
-  M('riley', 'Riley Sample', 'goninjaW', 'Movement Academy', 'Movement Academy', 'every_4_weeks', 0, 0, 0, 'trial', '2026-11-21', '2026-11-21', '', '', 'card'),
-  M('cameron', 'Cameron Sample', 'goninjaW', 'Movement Academy', 'Movement Academy', 'every_4_weeks', 8900, 8900, 0, 'active', '2025-08-04', '2026-11-04', '2626', '2027-08', 'card'),
-  M('morgan', 'Morgan Sample', 'goninjaV', 'Movement Academy', 'Movement Academy', 'every_4_weeks', 5000, 5000, 0, 'past_due', '2026-03-12', '2026-10-15', '5555', '2027-01', 'card'),
-  M('taylor', 'Taylor Sample', 'goninjaV', 'Movement Academy', 'Movement Academy', 'every_4_weeks', 8900, 8900, 0, 'active', '2026-11-08', '2026-11-08', '2727', '2028-06', 'card'),
+  M('avery', 'Avery Sample', 'waunakee', 'Standard', 'Taekwondo', 'every_4_weeks', 22400, 22400, 0, 'active', '2024-06-03', '2026-11-03', '2027-08', 'card'),
+  M('rowan', 'Rowan Sample', 'waunakee', 'Standard', 'Taekwondo', 'every_4_weeks', 22400, 22400, 0, 'active', '2023-02-14', '2026-11-06', '2028-01', 'card'),
+  M('parker', 'Parker Sample', 'waunakee', 'Mini-Tigers', 'Mini Tigers', 'monthly', 11900, 11900, 0, 'active', '2026-02-05', '2026-11-05', '2027-06', 'card'),
+  M('hayden', 'Hayden Sample', 'waunakee', 'Standard', 'Taekwondo', 'every_4_weeks', 15680, 22400, 30, 'active', '2025-09-06', '2026-11-06', '2027-03', 'card'),
+  M('reese', 'Reese Sample', 'waunakee', 'Grandfathered', 'Taekwondo', 'monthly', 17900, 17900, 0, 'active', '2019-04-28', '2026-10-28', '2027-11', 'card'),
+  M('drew', 'Drew Sample', 'waunakee', 'Leadership', 'Leadership', 'every_4_weeks', 29900, 29900, 0, 'active', '2026-11-10', '2026-11-10', '2028-02', 'card'),
+  M('emerson', 'Emerson Sample', 'waunakee', 'Standard', 'Taekwondo', 'every_4_weeks', 22400, 22400, 0, 'hold', '2024-01-18', '2026-10-21', '2027-09', 'card', { holdStart: '2026-11-01', holdEnd: '2026-12-15' }),
+  M('finley', 'Finley Sample', 'waunakee', 'Standard', 'Taekwondo', 'every_4_weeks', 22400, 22400, 0, 'cancelled', '2022-08-08', '2022-08-08', '2026-12', 'card', { endedOn: '2026-11-08' }),
+  M('harper', 'Harper Sample', 'waunakee', 'Standard', 'Taekwondo', 'every_4_weeks', 17900, 22400, 0, 'active', '2023-11-12', '2026-11-26', '2027-04', 'card'),
+  M('casey', 'Casey Sample', 'waunakee', 'Mini-Tigers', 'Mini Tigers', 'monthly', 11900, 11900, 0, 'past_due', '2025-11-02', '2026-10-02', '2026-11', 'card'),
+  M('noah', 'Noah Sample', 'eastmad', 'Prepaid Year', 'Taekwondo', 'prepaid_term', 291200, 291200, 0, 'active', '2026-01-15', '2026-01-15', '2027-09', 'card', { prepaidMonths: 12 }),
+  M('jordan', 'Jordan Sample', 'eastmad', 'Leadership', 'Leadership', 'every_4_weeks', 29900, 29900, 0, 'active', '2024-03-04', '2026-11-04', '2027-07', 'card'),
+  M('blake', 'Blake Sample', 'verona', 'Tigers', 'Tigers', 'every_4_weeks', 20900, 20900, 0, 'active', '2025-04-07', '2026-11-07', '2027-12', 'card'),
+  M('skyler', 'Skyler Sample', 'verona', 'BB Club', 'Black Belt', 'every_4_weeks', 22400, 22400, 0, 'active', '2021-09-09', '2026-11-09', '2026-11', 'card'),
+  M('sage', 'Sage Sample', 'verona', 'Standard', 'Taekwondo', 'every_4_weeks', 10450, 20900, 50, 'active', '2026-11-09', '2026-11-09', '2027-10', 'card'),
+  M('remy', 'Remy Sample', 'verona', 'Standard', 'Taekwondo', 'every_4_weeks', 0, 0, 0, 'comp', '2024-05-01', '2024-05-01', '', 'card'),
+  M('quinn', 'Quinn Sample', 'deforest', 'Standard', 'Taekwondo', 'every_4_weeks', 19900, 19900, 0, 'past_due', '2025-06-02', '2026-11-02', '2027-04', 'card'),
+  M('logan', 'Logan Sample', 'deforest', 'Standard', 'Taekwondo', 'every_4_weeks', 19900, 19900, 0, 'active', '2024-11-11', '2026-11-11', '2028-03', 'card'),
+  M('riley', 'Riley Sample', 'goninjaW', 'Movement Academy', 'Movement Academy', 'every_4_weeks', 0, 0, 0, 'trial', '2026-11-21', '2026-11-21', '', 'card'),
+  M('cameron', 'Cameron Sample', 'goninjaW', 'Movement Academy', 'Movement Academy', 'every_4_weeks', 8900, 8900, 0, 'active', '2025-08-04', '2026-11-04', '2027-08', 'card'),
+  M('morgan', 'Morgan Sample', 'goninjaV', 'Movement Academy', 'Movement Academy', 'every_4_weeks', 5000, 5000, 0, 'past_due', '2026-03-12', '2026-10-15', '2027-01', 'card'),
+  M('taylor', 'Taylor Sample', 'goninjaV', 'Movement Academy', 'Movement Academy', 'every_4_weeks', 8900, 8900, 0, 'active', '2026-11-08', '2026-11-08', '2028-06', 'card'),
 ];
 
 function ch(row: Omit<Charge, 'taxCents' | 'authStatus' | 'method' | 'status' | 'category' | 'program' | 'plan'> & Partial<Charge>): Charge {
@@ -248,9 +246,9 @@ export const MOVEMENTS: Movement[] = [
 ];
 
 export const PAST_DUE: PastDue[] = [
-  { id: 'pd_quinn', membershipId: 'quinn', name: 'Quinn Sample', locationId: 'deforest', plan: 'Standard', attempts: 3, lastAttempt: '2026-11-22', declineReason: 'Insufficient funds', overdueCents: 19900, last4: '4444', method: 'Visa', nextRetry: '2026-11-26', dueOn: '2026-11-02' },
-  { id: 'pd_casey', membershipId: 'casey', name: 'Casey Sample', locationId: 'waunakee', plan: 'Mini-Tigers', attempts: 4, lastAttempt: '2026-11-16', declineReason: 'Expired card', overdueCents: 11900, last4: '', method: 'Visa', nextRetry: null, dueOn: '2026-11-02' },
-  { id: 'pd_morgan', membershipId: 'morgan', name: 'Morgan Sample', locationId: 'goninjaV', plan: 'Movement Academy', attempts: 2, lastAttempt: '2026-11-23', declineReason: 'Do not honor', overdueCents: 5000, last4: '5555', method: 'Visa', nextRetry: '2026-11-27', dueOn: '2026-11-12' },
+  { id: 'pd_quinn', membershipId: 'quinn', name: 'Quinn Sample', locationId: 'deforest', plan: 'Standard', attempts: 3, lastAttempt: '2026-11-22', declineReason: 'Insufficient funds', overdueCents: 19900, method: 'Visa', nextRetry: '2026-11-26', dueOn: '2026-11-02' },
+  { id: 'pd_casey', membershipId: 'casey', name: 'Casey Sample', locationId: 'waunakee', plan: 'Mini-Tigers', attempts: 4, lastAttempt: '2026-11-16', declineReason: 'Expired card', overdueCents: 11900, method: 'Visa', nextRetry: null, dueOn: '2026-11-02' },
+  { id: 'pd_morgan', membershipId: 'morgan', name: 'Morgan Sample', locationId: 'goninjaV', plan: 'Movement Academy', attempts: 2, lastAttempt: '2026-11-23', declineReason: 'Do not honor', overdueCents: 5000, method: 'Visa', nextRetry: '2026-11-27', dueOn: '2026-11-12' },
 ];
 
 export const SCHEDULED_OTHER: ScheduledOther[] = [
@@ -1009,7 +1007,7 @@ export function financialReport(id: string, query: FinQuery = {}): ReportTable {
   if (id === 'past-due') {
     const rows = inScope(PAST_DUE, ids).map(row => [
       row.name, SCHOOL_META[row.locationId].name, row.plan, String(row.attempts), row.lastAttempt, row.declineReason,
-      row.method + (row.last4 ? ' ···· ' + row.last4 : ''), row.nextRetry || '—', moneyCell(row.overdueCents),
+      row.method, row.nextRetry || '—', moneyCell(row.overdueCents),
     ]);
     return {
       ...found, columns: ['Family', 'School', 'Plan', 'Attempts', 'Last attempt', 'Decline reason', 'Method', 'Next retry', 'Overdue'],

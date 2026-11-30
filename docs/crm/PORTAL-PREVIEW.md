@@ -51,4 +51,4 @@ On a new empty Supabase project only, apply `crm/supabase/migrations/20261127000
 
 `pro_shop_items`, `pro_shop_orders`, and `pro_shop_order_lines` have row level security and `crm_app` policies. There is no anon policy. An item can allow `studio_pickup`, `ship_to_home`, or both. Pickup moves `ordered` → `ready_for_pickup` → `picked_up`. Shipping moves `ordered` → `packed` → `shipped` → `delivered`. `charged` stays false.
 
-East Madison is shown as Madison, WI 53718. Practice videos use a Vimeo player URL with `texttrack=false`. The upgrade screen says that starting in 2027, tuition includes every belt test.
+East Madison is shown as Madison, WI 53718. Practice videos use a Vimeo player URL with `texttrack=false`. The upgrade screen says that belt testing is included with tuition.

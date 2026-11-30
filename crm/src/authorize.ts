@@ -92,7 +92,7 @@ export function selectCimProfile<T extends { paymentProfileId?: string | null; m
 export type SandboxProfile = {
   customerProfileId: string;
   merchantCustomerId: string;
-  paymentProfiles: { customerPaymentProfileId: string; brand: string; last4: string }[];
+  paymentProfiles: { customerPaymentProfileId: string; brand: string }[];
 };
 
 /** Fixture stand-in for getCustomerProfile. No HTTP. */
@@ -106,7 +106,6 @@ export function getCustomerProfile(env: AuthNetEnv, profiles: SandboxProfile[], 
     paymentProfiles: hit.paymentProfiles.map(p => ({
       customerPaymentProfileId: p.customerPaymentProfileId,
       brand: p.brand,
-      last4: p.last4,
     })),
   };
 }

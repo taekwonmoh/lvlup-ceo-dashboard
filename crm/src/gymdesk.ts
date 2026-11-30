@@ -19,7 +19,6 @@ export type CimProfile = {
   merchantCustomerId: string;
   paymentProfileId: string | null;
   brand: string | null;
-  last4: string | null;
   /** Authorize.net profile kind, when the CIM record says so. Absent on older fixtures. */
   methodType?: 'card' | 'bank' | null;
 };
@@ -124,7 +123,6 @@ export type ProfileMatch = {
   customerProfileId: string;
   paymentProfileId: string | null;
   brand: string | null;
-  last4: string | null;
   hasPaymentMethod: boolean;
   methodType: 'card' | 'bank' | null;
 };
@@ -139,7 +137,6 @@ export type MatchReport = {
 export function matchCimProfiles(members: { memberId: string; locationId: string }[], profiles: CimProfile[]): MatchReport {
   const byMerchant = new Map<string, CimProfile>();
   for (const p of profiles) {
-    if (p.last4 && !/^\d{4}$/.test(p.last4)) throw new Error('last4 must be 4 digits');
     byMerchant.set(p.locationId + ':' + p.merchantCustomerId, p);
   }
   const memberKeys = new Set(members.map(m => m.locationId + ':' + m.memberId));
@@ -156,7 +153,6 @@ export function matchCimProfiles(members: { memberId: string; locationId: string
       customerProfileId: p.customerProfileId,
       paymentProfileId: p.paymentProfileId,
       brand: p.brand,
-      last4: p.last4,
       hasPaymentMethod: !!p.paymentProfileId,
       methodType: p.methodType === 'card' || p.methodType === 'bank' ? p.methodType : null,
     });
