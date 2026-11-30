@@ -1366,3 +1366,52 @@ label.portal-toggle .badge { justify-self: start; }
   .hh-top .big { width: 100%; }
   .hh-grid { grid-template-columns: 1fr; }
 }
+
+.prod-grid { display: grid; gap: 12px; margin: 4px 0 16px; }
+.prod-kicker { margin: 0; font-size: 11px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; color: var(--blue-deep); }
+.prod-card h2, .prod-score h2 { margin: 2px 0 8px; }
+.prod-card h3, .prod-score h3 { margin: 14px 0 6px; font-size: 16px; }
+.time-picks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 8px 0; }
+.time-pick {
+  min-height: 44px;
+  padding: 8px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: #fff;
+  font-family: var(--sans);
+  font-weight: 800;
+}
+@media (max-width: 520px) {
+  .time-picks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.time-pick.on { background: var(--obsidian); color: #fff; border-color: var(--obsidian); }
+.time-custom { display: flex; gap: 8px; align-items: flex-end; }
+.time-custom label { flex: 1; }
+body[data-app="staff"] .time-custom .big { width: auto; min-width: 88px; }
+.prod-task { margin-top: 8px; }
+.prod-reason {
+  display: inline-block;
+  margin-top: 4px;
+  background: #e0e7ff;
+  color: #1e3a8a;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 800;
+}
+.prod-reason.overdue { background: #ffedd5; color: #9a3412; }
+.prod-reason.high { background: #d1fae5; color: #065f46; }
+.prod-now { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
+.prod-now div { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 10px 12px; }
+.prod-now span, .prod-now em { display: block; color: var(--muted); font-size: 12px; font-weight: 700; font-style: normal; }
+.prod-now strong { font-size: 28px; font-variant-numeric: tabular-nums; letter-spacing: -0.04em; }
+.prod-note { font-weight: 700; margin: 4px 0 8px; }
+.prod-week { margin: 8px 0; }
+.prod-week-top, .prod-person-top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.prod-pts, .prod-pace { font-weight: 800; font-variant-numeric: tabular-nums; }
+.prod-pace { color: var(--blue-deep); font-variant-numeric: normal; }
+.prod-person { margin-top: 10px; }
+.prod-person.mine strong { color: var(--blue-deep); }
+@media (min-width: 860px) {
+  .prod-grid { grid-template-columns: minmax(0, 1.15fr) minmax(280px, 0.85fr); align-items: start; }
+}

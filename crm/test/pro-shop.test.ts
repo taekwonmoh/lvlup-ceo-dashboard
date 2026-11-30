@@ -112,6 +112,7 @@ test('preview UI stays out of the live dashboard and keeps the safety copy', () 
     'crm/preview/index.html',
     'crm/ui/member.js',
     'crm/ui/staff.js',
+    'crm/ui/productivity.js',
     'crm/ui/portal.js',
     'crm/ui/portal.css',
     'crm/ui/preview-data.js',

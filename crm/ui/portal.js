@@ -162,7 +162,7 @@
     };
   }
 
-  var KEEP = ['personId', 'staffSchool', 'schoolScope', 'orders', 'bookings', 'bookingDay', 'deskSeed', 'eventSignups', 'parties', 'practiced', 'messages', 'card', 'upgrade', 'contacts', 'kiosk', 'checkins', 'paymentPreview', 'emailToggles', 'extraEvents', 'eventEdits', 'duplicated', 'desk', 'studio', 'growth', 'referralDesk'];
+  var KEEP = ['personId', 'staffSchool', 'schoolScope', 'orders', 'bookings', 'bookingDay', 'deskSeed', 'eventSignups', 'parties', 'practiced', 'messages', 'card', 'upgrade', 'contacts', 'kiosk', 'checkins', 'paymentPreview', 'emailToggles', 'extraEvents', 'eventEdits', 'duplicated', 'desk', 'studio', 'growth', 'referralDesk', 'productivity'];
 
   function load() {
     var base = seed();

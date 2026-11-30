@@ -51,7 +51,7 @@ Database, in order:
 - `workers_dev` is true so a later sandbox deploy can use the workers.dev subdomain. There is no `routes` entry and no custom domain. `api.lvlupma.com` is not attached.
 - Hyperdrive config `lvlup-crm-db` is bound as `HYPERDRIVE` with id `d711e181a6bb4f869ca9ac79f69382f7`. That id is not a secret. The database password stays in Hyperdrive, not in git. Do not point this binding at `xxyndswrierztzdbjvrd`.
 
-Safety vars in that file stay sandbox / off: `AUTHORIZENET_MODE=sandbox`, `BILLING_CHARGES_ENABLED=0`, `QBO_ENABLED=0`, `AUTOMATION_DELIVERY_ENABLED=0`, `PUSH_DELIVERY_ENABLED=0`, `WEBHOOK_DELIVERY_ENABLED=0`, `CRM_ALLOW_LOCAL_TOKENS=0`, `FIREBASE_PROJECT_ID=lvlup-members-app`.
+Safety vars in that file stay sandbox / off: `AUTHORIZENET_MODE=sandbox`, `BILLING_CHARGES_ENABLED=0`, `QBO_ENABLED=0`, `AUTOMATION_DELIVERY_ENABLED=0`, `PUSH_DELIVERY_ENABLED=0`, `WEBHOOK_DELIVERY_ENABLED=0`, `PRODUCTIVITY_ENABLED=0`, `CRM_ALLOW_LOCAL_TOKENS=0`, `FIREBASE_PROJECT_ID=lvlup-members-app`.
 
 `CRM_ALLOW_LOCAL_TOKENS=0` means the Worker rejects the local HMAC tokens the tests use. The Node server still accepts those tokens when the variable is unset, which is how `npm test` signs in. For `wrangler dev` only, set `CRM_ALLOW_LOCAL_TOKENS=1` and `CRM_TOKEN_SECRET` in `worker/.dev.vars`. The Worker does not fall back to a built-in signing secret. Do not set the flag on a deployed Worker.
 
