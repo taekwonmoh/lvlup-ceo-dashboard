@@ -60,8 +60,8 @@ All of these must be true:
 - `next_bill_on <= today`
 - no paid or open invoice already exists for this `(membership_id, period_start)`
 - `paid_through_on` is null or earlier than the period start
-- the family has a card on that school’s merchant
-- the membership is not marked manual / non-card
+- the family has a payment method on file for that school’s merchant: a card profile for a card payer, or a bank profile (or a GymDesk Bank Account / ACH / eCheck with no explicit no-method flag) for a bank payer. `card_on_file` blank or `no` does not block a bank payer
+- the membership is not marked manual (cash, check, cheque, or ACH manual). A stored bank account is not manual
 - an imported row has a GymDesk member id
 
 Rows that fail the last three are blocked and listed. They are not drafted.

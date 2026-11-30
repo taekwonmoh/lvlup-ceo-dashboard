@@ -378,6 +378,7 @@ export async function handlePlatform(input: {
     const rows = await pool.query(
       `select ms.id, ms.gymdesk_member_id, ms.family_id, ms.location_id, ms.status, ms.biller, ms.next_bill_on, ms.paid_through_on,
               ms.started_on, ms.anchor_on, ms.billing_cadence, ms.manual_payment,
+              ms.autopay_method, ms.payment_method_on_file,
               ms.billing_starts_on_first_checkin, ms.first_checkin_at,
               ms.discount_bps, ms.prepaid, ms.rollover_enabled, ms.rollover_cancelled, ms.rollover_cadence,
               ms.rollover_amount_cents, ms.rollover_anchor_on, ms.rollover_anchor_day,
@@ -389,7 +390,15 @@ export async function handlePlatform(input: {
                 where pp.family_id = ms.family_id
                   and pp.location_id = ms.location_id
                   and pp.payment_profile_id is not null
-              ) as has_card
+                  and (pp.method_type is null or pp.method_type = 'card')
+              ) as has_card,
+              exists (
+                select 1 from payment_profiles pp
+                where pp.family_id = ms.family_id
+                  and pp.location_id = ms.location_id
+                  and pp.payment_profile_id is not null
+                  and pp.method_type = 'bank'
+              ) as has_bank
        from memberships ms
        join plans p on p.id = ms.plan_id
        left join lateral (
@@ -440,6 +449,9 @@ export async function handlePlatform(input: {
         nextBillOn: asDay(row.next_bill_on),
         manualPayment: row.manual_payment === true,
         hasCard: row.has_card === true,
+        hasBankProfile: row.has_bank === true,
+        autopayMethod: row.autopay_method === 'card' || row.autopay_method === 'bank' ? row.autopay_method : null,
+        paymentMethodOnFile: row.payment_method_on_file === true,
         imported: true,
         status: String(row.status || ''),
       };

@@ -10,6 +10,11 @@ import {
 } from './billing.ts';
 import { netTuitionCents } from './shadow-billing.ts';
 
+/**
+ * `no_card` is the no-payment-method gate. A card profile satisfies a card
+ * payer. A bank profile, or a GymDesk Bank Account with no explicit no-method
+ * flag, satisfies a bank payer. `card_on_file` does not describe a bank account.
+ */
 export type GateReason = 'no_card' | 'manual_payment' | 'blank_member_id';
 
 export type GateMembership = {
@@ -24,7 +29,19 @@ export type GateMembership = {
   cadence: Cadence;
   nextBillOn: string | null;
   manualPayment: boolean;
+  /** Card on file. A bank payer can be false here and still clear the gate. */
   hasCard: boolean;
+  /** GymDesk auto-draft type. Absent on older callers, which keep the card check. */
+  autopayMethod?: 'card' | 'bank' | null;
+  /** A bank CIM profile is on file. */
+  hasBankProfile?: boolean;
+  /**
+   * Import says a method is on file. For a bank payer this stays true when
+   * `card_on_file` is blank or `no`. `false` is an explicit no.
+   */
+  paymentMethodOnFile?: boolean;
+  /** Explicit no-method flag. `card_on_file` of `no` is not this flag. */
+  noPaymentMethod?: boolean;
   /** GymDesk import. Blank member ids are blocked only on these rows. */
   imported: boolean;
   status?: string;
@@ -56,6 +73,23 @@ export type BillingDraft = {
 };
 
 const SKIP_STATUS = new Set(['hold', 'cancelled', 'trial', 'inactive', 'comp']);
+
+/**
+ * No payment method the draft can use. The reason code remains `no_card`.
+ * A Bank Account row counts as on file even when `hasCard` is false
+ * (`card_on_file` is a card flag and is often blank or no). An explicit
+ * no-method flag blocks that inference. A stored bank profile still clears
+ * the gate, because that profile is a method on file.
+ */
+export function paymentMethodMissing(row: Pick<GateMembership, 'hasCard' | 'autopayMethod' | 'hasBankProfile' | 'paymentMethodOnFile' | 'noPaymentMethod'>): boolean {
+  if (row.autopayMethod === 'bank') {
+    if (row.hasBankProfile) return false;
+    if (row.noPaymentMethod || row.paymentMethodOnFile === false) return true;
+    return false;
+  }
+  if (row.noPaymentMethod) return true;
+  return !row.hasCard;
+}
 
 function sameBlankMember(a: BlankMemberIdRef, b: BlankMemberIdRef): boolean {
   if (a.row != null && b.row != null) return a.row === b.row;
@@ -98,7 +132,7 @@ export function billingRunGates(rows: GateMembership[], blankMemberRows: BlankMe
       });
     }
     if (row.manualPayment) reasons.push('manual_payment');
-    if (!row.hasCard) reasons.push('no_card');
+    if (paymentMethodMissing(row)) reasons.push('no_card');
     if (reasons.length) blocked.push({ ...row, memberId: memberId || null, reasons });
     else ready.push({ ...row, memberId: memberId || null });
   }

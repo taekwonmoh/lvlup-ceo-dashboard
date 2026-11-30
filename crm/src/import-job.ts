@@ -13,6 +13,7 @@ import {
 } from './billing.ts';
 import { locationIdFromName, matchCimProfiles, type CimProfile } from './gymdesk.ts';
 import { findCardPayload } from './charge-gate.ts';
+import { selectCimProfile } from './authorize.ts';
 import { resolveRank } from './ranks.ts';
 
 export type Db = {
@@ -45,7 +46,20 @@ export type StagingMember = {
    */
   lastPaidOn: string | null;
   manualPayment: boolean;
+  /**
+   * GymDesk `card_on_file`. This is a card flag. A Bank Account row often has
+   * it blank or `no` and still has a bank method on file.
+   */
   cardOnFile: boolean;
+  /** `card` or `bank` for an auto-draft. Null for manual payers and roster rows. */
+  autopayMethod: 'card' | 'bank' | null;
+  /**
+   * Method on file for the billing gate. Bank rows are true unless an explicit
+   * no-method flag is set. `card_on_file` does not clear a bank row.
+   */
+  paymentMethodOnFile: boolean;
+  /** Explicit export flag. `card_on_file` of `no` is not this flag. */
+  noPaymentMethod: boolean;
   firebaseFamilyId: string | null;
   firebaseFamilyScheme: string;
   firebaseStudentKey: string;
@@ -98,6 +112,21 @@ const CARD_PAYMENTS = new Set([
   'debitcard',
   'cc',
   'card on file',
+  'payment card',
+]);
+
+/**
+ * Stored bank account / ACH via Authorize.net. GymDesk auto-drafts these.
+ * `e-check` normalizes to `e check`. Plain `ach` is here, not manual.
+ */
+const BANK_PAYMENTS = new Set([
+  'bank account',
+  'bank',
+  'ach',
+  'echeck',
+  'e check',
+  'checking',
+  'savings',
 ]);
 
 const MANUAL_PAYMENTS = new Set([
@@ -106,7 +135,6 @@ const MANUAL_PAYMENTS = new Set([
   'cash',
   'check',
   'cheque',
-  'ach',
   'ach manual',
   'manual ach',
   'invoice',
@@ -116,7 +144,29 @@ const MANUAL_PAYMENTS = new Set([
   'offline',
 ]);
 
-export type PaymentMethodKind = 'card' | 'manual' | 'blank' | 'unknown';
+export type PaymentMethodKind = 'card' | 'bank' | 'manual' | 'blank' | 'unknown';
+export type AutopayMethod = 'card' | 'bank';
+
+const MEMBER_ID_COLUMNS = ['member_id', 'gymdesk_member_id', 'gymdesk member id'];
+
+/**
+ * A real "no method" answer. `card_on_file` is not one of these: GymDesk leaves
+ * that column blank or `no` for families who pay from a bank account.
+ */
+const METHOD_ON_FILE_COLUMNS = [
+  'payment_method_on_file',
+  'payment method on file',
+  'method_on_file',
+  'method on file',
+  'has_payment_method',
+  'has payment method',
+];
+const NO_METHOD_FLAG_COLUMNS = [
+  'no_payment_method',
+  'no payment method',
+  'no_method',
+  'no method',
+];
 
 export type StagingHold = { memberId: string; startOn: string; endOn: string; reason: string };
 export type StagingWaiver = { memberId: string; version: string; signedOn: string };
@@ -219,6 +269,7 @@ export function classifyPaymentMethod(raw: string): PaymentMethodKind {
   if (!key) return 'blank';
   if (CARD_PAYMENTS.has(key)) return 'card';
   if (MANUAL_PAYMENTS.has(key)) return 'manual';
+  if (BANK_PAYMENTS.has(key)) return 'bank';
   return 'unknown';
 }
 
@@ -246,7 +297,42 @@ function blankPaymentMethodMessage(rowNumber: number): string {
 }
 
 function unknownPaymentMethodMessage(rowNumber: number, raw: string): string {
-  return `Row ${rowNumber} has an unrecognized payment method "${raw.trim()}". Expected a card value (card, credit card) or a non-card value (Manual, cash, check, ACH-manual). The row was not imported and was not defaulted to a card.`;
+  return `Row ${rowNumber} has an unrecognized payment method "${raw.trim()}". Expected a card value (Payment Card, card, credit card), a bank auto-draft value (Bank Account, ACH, eCheck), or a manual value (Manual, cash, check, ACH-manual). The row was not imported and was not defaulted to a card.`;
+}
+
+function readMemberId(row: string[], header: string[]): string {
+  for (const name of MEMBER_ID_COLUMNS) {
+    const value = cell(row, header, name);
+    if (value) return value;
+  }
+  return '';
+}
+
+/** `member_name` is the recurring-export name. `first_name` still wins when it is set. */
+function readMemberName(row: string[], header: string[]): { firstName: string; lastName: string } {
+  const first = cell(row, header, 'first_name');
+  const last = cell(row, header, 'last_name');
+  if (first) return { firstName: first, lastName: last };
+  const combined = cell(row, header, 'member_name') || cell(row, header, 'member name');
+  if (!combined) return { firstName: '', lastName: last };
+  const parts = combined.split(/\s+/).filter(Boolean);
+  return { firstName: parts[0] || '', lastName: parts.slice(1).join(' ') || last };
+}
+
+function explicitNoPaymentMethod(row: string[], header: string[]): boolean {
+  const negative = new Set(['0', 'no', 'n', 'false', 'none', 'no method', 'no payment method']);
+  const positive = new Set(['1', 'true', 'yes', 'y']);
+  for (const name of METHOD_ON_FILE_COLUMNS) {
+    if (!header.includes(name)) continue;
+    const value = cell(row, header, name).toLowerCase();
+    if (value && negative.has(value)) return true;
+  }
+  for (const name of NO_METHOD_FLAG_COLUMNS) {
+    if (!header.includes(name)) continue;
+    const value = cell(row, header, name).toLowerCase();
+    if (positive.has(value)) return true;
+  }
+  return false;
 }
 
 export function parseStagingImport(text: string): { members: StagingMember[]; rejected: StagingRejection[] } {
@@ -263,8 +349,9 @@ export function parseStagingImport(text: string): { members: StagingMember[]; re
   const paymentHeader = PAYMENT_METHOD_COLUMNS.some(name => header.includes(name));
   rows.slice(1).forEach((row, index) => {
     const rowNumber = index + 2;
-    const memberId = cell(row, header, 'member_id');
-    const firstName = cell(row, header, 'first_name');
+    const memberId = readMemberId(row, header);
+    const name = readMemberName(row, header);
+    const firstName = name.firstName;
     const email = cell(row, header, 'email').toLowerCase();
     const plan = cell(row, header, 'plan') || 'Standard';
     const locationName = cell(row, header, 'location');
@@ -365,6 +452,24 @@ export function parseStagingImport(text: string): { members: StagingMember[]; re
       discountBps = Math.round(parsed);
     }
     const card = pick(row, header, ['card_on_file', 'card']);
+    const noPaymentMethod = explicitNoPaymentMethod(row, header);
+    const cardOnFile = ['1', 'true', 'yes', 'y'].includes(card.value.toLowerCase());
+    const manualPayment = manualFlag || paymentKind === 'manual';
+    const autopayMethod: AutopayMethod | null = manualPayment
+      ? null
+      : paymentKind === 'card'
+        ? 'card'
+        : paymentKind === 'bank'
+          ? 'bank'
+          : null;
+    // Bank Account is a stored method. card_on_file blank or "no" does not clear it.
+    const paymentMethodOnFile = noPaymentMethod
+      ? false
+      : autopayMethod === 'bank'
+        ? true
+        : autopayMethod === 'card'
+          ? cardOnFile
+          : false;
     const amount = Number(cell(row, header, 'amount') || 0);
     const joined = parseIsoDate(cell(row, header, 'joined'));
     const lastPaid = readScheduleDate(row, header, LAST_PAID_COLUMNS);
@@ -388,7 +493,7 @@ export function parseStagingImport(text: string): { members: StagingMember[]; re
     members.push({
       memberId,
       firstName,
-      lastName: cell(row, header, 'last_name'),
+      lastName: name.lastName,
       status: (cell(row, header, 'status') || 'active').toLowerCase(),
       joined,
       rank: cell(row, header, 'rank'),
@@ -403,8 +508,11 @@ export function parseStagingImport(text: string): { members: StagingMember[]; re
       discountBlank,
       billingCadence,
       lastPaidOn: lastPaid.iso,
-      manualPayment: manualFlag || paymentKind === 'manual',
-      cardOnFile: ['1', 'true', 'yes', 'y'].includes(card.value.toLowerCase()),
+      manualPayment,
+      cardOnFile,
+      autopayMethod,
+      paymentMethodOnFile,
+      noPaymentMethod,
       firebaseFamilyId: cell(row, header, 'firebase_family_id') || null,
       firebaseFamilyScheme: cell(row, header, 'firebase_family_scheme'),
       firebaseStudentKey: cell(row, header, 'firebase_student_key') || `gymdesk_${memberId}`,
@@ -651,8 +759,9 @@ export async function importStaging(client: Db, input: {
       const ms = await client.query(
         `insert into memberships
            (family_id, location_id, plan_id, status, biller, started_on, anchor_on, next_bill_on, paid_through_on,
-            gymdesk_member_id, discount_bps, prepaid, billing_cadence, manual_payment, last_paid_on)
-         values ($1, $2, $3, $4, 'gymdesk', $5, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning id`,
+            gymdesk_member_id, discount_bps, prepaid, billing_cadence, manual_payment, last_paid_on,
+            autopay_method, payment_method_on_file)
+         values ($1, $2, $3, $4, 'gymdesk', $5, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) returning id`,
         [
           familyId,
           member.locationId,
@@ -667,6 +776,8 @@ export async function importStaging(client: Db, input: {
           member.billingCadence,
           member.manualPayment,
           member.lastPaidOn,
+          member.autopayMethod,
+          member.paymentMethodOnFile,
         ],
       );
       membershipId = ms.rows[0].id as string;
@@ -674,7 +785,8 @@ export async function importStaging(client: Db, input: {
       await client.query(
         `update memberships
          set billing_cadence = $2, next_bill_on = $3, last_paid_on = $4, manual_payment = $5,
-             discount_bps = $6, paid_through_on = $7, anchor_on = $8
+             discount_bps = $6, paid_through_on = $7, anchor_on = $8,
+             autopay_method = $9, payment_method_on_file = $10
          where id = $1`,
         [
           membershipId,
@@ -685,6 +797,8 @@ export async function importStaging(client: Db, input: {
           member.discountBps,
           member.paidThroughOn,
           startedOn,
+          member.autopayMethod,
+          member.paymentMethodOnFile,
         ],
       );
     }
@@ -706,8 +820,11 @@ export async function importStaging(client: Db, input: {
         );
       }
     }
-    const hit = report.matched.find(row => row.memberId === member.memberId && row.paymentProfileId);
-    if (hit) {
+    const hit = selectCimProfile(
+      report.matched.filter(row => row.memberId === member.memberId),
+      member.autopayMethod,
+    );
+    if (hit?.paymentProfileId) {
       const merchantLocation = merchantAccountFor(member.locationId).merchantLocationId;
       let merchant = await client.query(`select id from merchant_accounts where location_id = $1`, [merchantLocation]);
       if (!merchant.rowCount) {
@@ -717,12 +834,14 @@ export async function importStaging(client: Db, input: {
           [merchantLocation, merchantLocation + ' sandbox'],
         );
       }
+      const methodType = hit.methodType || member.autopayMethod;
       await client.query(
         `insert into payment_profiles
-           (location_id, family_id, customer_profile_id, payment_profile_id, brand, last4, is_default, environment)
-         values ($1, $2, $3, $4, $5, $6, true, 'sandbox')
-         on conflict (location_id, customer_profile_id, payment_profile_id) do nothing`,
-        [merchantLocation, familyId, hit.customerProfileId, hit.paymentProfileId, hit.brand, hit.last4],
+           (location_id, family_id, customer_profile_id, payment_profile_id, brand, last4, is_default, environment, method_type)
+         values ($1, $2, $3, $4, $5, $6, true, 'sandbox', $7)
+         on conflict (location_id, customer_profile_id, payment_profile_id)
+         do update set method_type = coalesce(payment_profiles.method_type, excluded.method_type)`,
+        [merchantLocation, familyId, hit.customerProfileId, hit.paymentProfileId, hit.brand, hit.last4, methodType],
       );
       await client.query(
         `update crm_private.identity_crosswalk

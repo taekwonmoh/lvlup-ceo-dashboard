@@ -19,6 +19,8 @@ export type ChargeBody = {
   amountCents?: number;
   invoiceNumber?: string;
   apiLoginId?: string;
+  /** Which CIM profile type this draft intends to charge. Kept off the processor body. */
+  paymentProfileType?: 'card' | 'bank';
   cardNumber?: string;
   cvv?: string;
   pan?: string;
@@ -86,5 +88,8 @@ export function prepareCharge(env: ChargeEnv, body: ChargeBody, sink?: ChargeSin
     invoiceNumber: String(body.invoiceNumber || 'shadow'),
   });
   if (env.BILLING_CHARGE_SINK === 'mock' && sink) sink(request);
-  return { submitted: false as const, mode: 'sandbox' as const, request };
+  const paymentProfileType = body.paymentProfileType === 'bank' || body.paymentProfileType === 'card'
+    ? body.paymentProfileType
+    : null;
+  return { submitted: false as const, mode: 'sandbox' as const, paymentProfileType, request };
 }
