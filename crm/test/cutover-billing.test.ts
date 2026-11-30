@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   BillingFrequencyError,
   cadenceForPlan,
+  importedNextBillOn,
   membershipCadence,
   merchantAccountFor,
   nextBillOnAfterCutover,
@@ -14,7 +15,7 @@ import {
 } from '../src/billing.ts';
 import { billingRunGates, previewBillingRun, reconcileSchools } from '../src/billing-run.ts';
 import { netTuitionCents } from '../src/shadow-billing.ts';
-import { isManualPayment, parseStagingImport, parseStagingMembers } from '../src/import-job.ts';
+import { blankMemberIdReport, isManualPayment, parseStagingImport, parseStagingMembers, scheduleImportedMember } from '../src/import-job.ts';
 import { CUTOVER_ON, draftDates } from '../src/billing.ts';
 
 const fixture = join(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'platform', 'cutover-shadow.csv');
@@ -113,9 +114,15 @@ test('the shadow fixture keeps frequencies, both plans, cutover dates, and block
   assert.equal(isManualPayment('card'), false);
   assert.equal(parsed.members.find(row => row.memberId === '90001009')?.manualPayment, true);
 
+  const blanks = blankMemberIdReport({ rejected: parsed.rejected, members: parsed.members });
+  assert.equal(blanks.count, 1);
+  assert.equal(blanks.rows[0].row, 12);
+  assert.equal(blanks.rows[0].email, 'blank.sample@example.test');
+  assert.equal(blanks.rows[0].locationId, 'eastmad');
   const preview = previewBillingRun({
     from: '2027-01-01',
     through: '2027-01-31',
+    blankMemberIdRows: blanks.rows,
     memberships: parsed.members.map(row => ({
       id: row.locationId + ':' + row.memberId + ':' + row.plan,
       memberId: row.memberId,
@@ -126,13 +133,7 @@ test('the shadow fixture keeps frequencies, both plans, cutover dates, and block
       amountCents: row.amountCents,
       discountBps: row.discountBlank ? null : row.discountBps,
       cadence: row.billingCadence || (() => { throw new Error('missing frequency for ' + row.memberId); })(),
-      nextBillOn: row.billingCadence
-        ? nextBillOnAfterCutover({
-          cadence: row.billingCadence,
-          anchor: row.joined || '2026-01-01',
-          lastPaidOn: row.lastPaidOn,
-        })
-        : null,
+      nextBillOn: scheduleImportedMember(row),
       manualPayment: row.manualPayment,
       hasCard: row.cardOnFile,
       imported: true,
@@ -165,8 +166,16 @@ test('the shadow fixture keeps frequencies, both plans, cutover dates, and block
   assert.equal(preview.draftCents, 92400);
   assert.ok(preview.blocked.some(row => row.memberId === '90001008' && row.reasons.includes('no_card')));
   assert.ok(preview.blocked.some(row => row.memberId === '90001009' && row.reasons.includes('manual_payment')));
+  assert.equal(preview.blankMemberIds, 1);
+  assert.equal(preview.blankMemberIdRows[0].row, 12);
+  assert.ok(preview.blocked.some(row => row.row === 12 && row.reasons.includes('blank_member_id')));
+  assert.equal(preview.drafts.some(row => row.memberId == null || row.memberId === ''), false);
   assert.equal(preview.manual.length, 1);
   assert.equal(preview.manual[0].memberId, '90001009');
+  const north = parsed.members.find(row => row.memberId === '90001001');
+  assert.equal(north?.lastPaidOn, '2026-12-03');
+  assert.equal(north?.nextBillOn, '2024-06-01');
+  assert.equal(scheduleImportedMember(north!), '2027-01-03');
 });
 
 test('reconcile stays on each school merchant and does not require a member id', () => {
@@ -212,4 +221,148 @@ test('reconcile stays on each school merchant and does not require a member id',
   }]);
   assert.deepEqual(gates.blocked[0].reasons, ['blank_member_id']);
   assert.equal(gates.ready.length, 0);
+  assert.equal(gates.blankMemberIds, 1);
+  assert.equal(gates.blankMemberIdRows[0].memberId, '');
+  assert.match(gates.blankMemberIdRows[0].message, /blank/);
+});
+
+test('next payment date anchors every cadence, and last_paid_on wins', () => {
+  const before = [
+    { cadence: 'weekly' as const, next: '2026-12-18', expect: '2027-01-01' },
+    { cadence: 'every_2_weeks' as const, next: '2026-12-11', expect: '2027-01-08' },
+    { cadence: 'every_4_weeks' as const, next: '2026-12-04', expect: '2027-01-01' },
+    { cadence: 'monthly' as const, next: '2026-11-20', expect: '2027-01-20' },
+    { cadence: 'every_6_months' as const, next: '2026-08-01', expect: '2027-02-01' },
+    { cadence: 'yearly' as const, next: '2026-06-15', expect: '2027-06-15' },
+  ];
+  for (const row of before) {
+    assert.equal(importedNextBillOn({ cadence: row.cadence, nextPaymentOn: row.next }), row.expect, row.cadence);
+    const joined = nextBillOnAfterCutover({ cadence: row.cadence, anchor: '2024-01-15' });
+    assert.notEqual(row.expect, joined, row.cadence + ' must not follow the join date');
+  }
+  const kept = [
+    { cadence: 'weekly' as const, next: '2027-01-08' },
+    { cadence: 'every_2_weeks' as const, next: '2027-01-15' },
+    { cadence: 'every_4_weeks' as const, next: '2027-01-29' },
+    { cadence: 'monthly' as const, next: '2027-02-01' },
+    { cadence: 'every_6_months' as const, next: '2027-03-01' },
+    { cadence: 'yearly' as const, next: '2027-01-01' },
+  ];
+  for (const row of kept) {
+    assert.equal(importedNextBillOn({ cadence: row.cadence, nextPaymentOn: row.next }), row.next, row.cadence);
+  }
+  assert.equal(importedNextBillOn({
+    cadence: 'monthly',
+    lastPaidOn: '2026-12-10',
+    nextPaymentOn: '2027-01-20',
+  }), '2027-01-10');
+  assert.equal(importedNextBillOn({
+    cadence: 'every_6_months',
+    lastPaidOn: '2026-01-01',
+    nextPaymentOn: '2027-03-01',
+  }), '2027-01-01');
+  assert.equal(importedNextBillOn({
+    cadence: 'weekly',
+    lastPaidOn: '2027-01-05',
+    nextPaymentOn: '2027-01-05',
+  }), '2027-01-12');
+  assert.equal(importedNextBillOn({ cadence: 'monthly' }), null);
+
+  const text = [
+    'member_id,first_name,last_name,status,joined,email,location,plan,amount,frequency,last_paid_on,next_payment_date',
+    '90002001,Robin,Sample,active,2024-01-15,robin.sample@example.test,Waunakee,Weekly,25.00,weekly,,2026-12-18',
+    '90002002,Reed,Sample,active,2024-01-15,reed.sample@example.test,Waunakee,Two Week,40.00,every 2 weeks,,2026-12-11',
+    '90002003,Remy,Sample,active,2024-01-15,remy.sample@example.test,East Madison,Four Week,209.00,every 4 weeks,,2026-12-04',
+    '90002004,Riley,Sample,active,2024-01-15,riley.sample@example.test,Verona,Standard,199.00,monthly,,2026-11-20',
+    '90002005,Rowan,Sample,active,2024-01-15,rowan.sample@example.test,DeForest,Leadership,300.00,every 6 months,,2026-08-01',
+    '90002006,Ryan,Sample,active,2024-01-15,ryan.sample@example.test,DeForest,Legacy Year,500.00,yearly,,2026-06-15',
+    '90002007,Rue,Sample,active,2024-01-15,rue.sample@example.test,Waunakee,Standard,209.00,monthly,,03/01/2027',
+    '90002008,Wren,Sample,active,2020-01-01,wren.sample@example.test,Waunakee,Standard,209.00,monthly,2026-12-10,2027-01-20',
+    '90002009,Noa,Sample,active,2024-06-01,noa.sample@example.test,Verona,Standard,150.00,weekly,,',
+    '90002010,Nico,Sample,active,2023-04-04,nico.sample@example.test,DeForest,Standard,150.00,monthly,yesterday,',
+  ].join('\n');
+  const parsed = parseStagingImport(text);
+  assert.equal(parsed.rejected.length, 2);
+  const missing = parsed.rejected.find(row => row.memberId === '90002009');
+  assert.equal(missing?.reason, 'missing_bill_date');
+  assert.equal(missing?.row, 10);
+  assert.match(missing?.message || '', /scheduled date of the last tuition draft/);
+  assert.match(missing?.message || '', /next_payment_date/);
+  assert.match(missing?.message || '', /join date is not used/);
+  const unreadable = parsed.rejected.find(row => row.memberId === '90002010');
+  assert.equal(unreadable?.reason, 'missing_bill_date');
+  assert.match(unreadable?.message || '', /yesterday/);
+  assert.equal(parsed.members.some(row => row.memberId === '90002009'), false);
+  assert.throws(() => parseStagingMembers(text), /no scheduled last-paid date/);
+  const scheduled = Object.fromEntries(parsed.members.map(row => [row.memberId, scheduleImportedMember(row)]));
+  assert.equal(scheduled['90002001'], '2027-01-01');
+  assert.equal(scheduled['90002002'], '2027-01-08');
+  assert.equal(scheduled['90002003'], '2027-01-01');
+  assert.equal(scheduled['90002004'], '2027-01-20');
+  assert.equal(scheduled['90002005'], '2027-02-01');
+  assert.equal(scheduled['90002006'], '2027-06-15');
+  assert.equal(parsed.members.find(row => row.memberId === '90002007')?.nextBillOn, '2027-03-01');
+  assert.equal(scheduled['90002007'], '2027-03-01');
+  assert.equal(parsed.members.find(row => row.memberId === '90002008')?.lastPaidOn, '2026-12-10');
+  assert.equal(scheduled['90002008'], '2027-01-10');
+
+  const billOn = parseStagingImport([
+    'member_id,first_name,last_name,email,location,plan,amount,frequency,next_bill_on',
+    '90002016,Lane,Sample,lane.sample@example.test,Verona,Standard,150.00,yearly,2027-04-01',
+  ].join('\n'));
+  assert.equal(billOn.rejected.length, 0);
+  assert.equal(billOn.members[0].nextBillOn, '2027-04-01');
+  assert.equal(scheduleImportedMember(billOn.members[0]), '2027-04-01');
+});
+
+test('a dropped blank member id is still on the billing-run gate report', () => {
+  const text = [
+    'member_id,first_name,last_name,status,joined,email,location,plan,amount,frequency,next_payment_date',
+    ',Blank,Sample,active,2025-04-01,blank.sample@example.test,East Madison,Standard,100.00,monthly,2027-01-04',
+    '90002015,Sky,Sample,active,2024-01-15,sky.sample@example.test,East Madison,Standard,100.00,monthly,2027-01-04',
+  ].join('\n');
+  const parsed = parseStagingImport(text);
+  assert.equal(parsed.members.length, 1);
+  assert.equal(parsed.rejected[0].reason, 'blank_member_id');
+  assert.equal(parsed.rejected[0].row, 2);
+  const blanks = blankMemberIdReport({ rejected: parsed.rejected, members: parsed.members });
+  assert.equal(blanks.count, 1);
+  assert.equal(blanks.rows[0].row, 2);
+  assert.equal(blanks.rows[0].email, 'blank.sample@example.test');
+  assert.equal(blanks.rows[0].plan, 'Standard');
+  assert.equal(blanks.rows[0].locationId, 'eastmad');
+  const hidden = billingRunGates(parsed.members.map(row => ({
+    id: row.memberId,
+    memberId: row.memberId,
+    locationId: row.locationId,
+    plan: row.plan,
+    email: row.email,
+    amountCents: row.amountCents,
+    cadence: row.billingCadence || 'monthly',
+    nextBillOn: scheduleImportedMember(row),
+    manualPayment: false,
+    hasCard: true,
+    imported: true,
+  })));
+  assert.equal(hidden.blankMemberIds, 0);
+  const gates = billingRunGates(hidden.ready, blanks.rows);
+  assert.equal(gates.blankMemberIds, 1);
+  assert.equal(gates.blankMemberIdRows[0].row, 2);
+  assert.ok(gates.blocked.some(row => row.row === 2 && row.reasons.includes('blank_member_id') && row.memberId == null));
+  const preview = previewBillingRun({
+    from: '2027-01-01',
+    through: '2027-01-31',
+    blankMemberIdRows: blanks.rows,
+    memberships: hidden.ready,
+  });
+  assert.equal(preview.blankMemberIds, 1);
+  assert.equal(preview.blankMemberIdRows[0].row, 2);
+  assert.deepEqual(preview.drafts.map(row => row.memberId), ['90002015']);
+  assert.deepEqual(preview.drafts.map(row => row.on), ['2027-01-04']);
+  const passedIn = blankMemberIdReport({
+    members: [{ memberId: ' ', locationId: 'verona', plan: 'Standard', email: 'blank.sample@example.test' }],
+  });
+  assert.equal(passedIn.count, 1);
+  assert.equal(passedIn.rows[0].row, null);
+  assert.equal(passedIn.rows[0].locationId, 'verona');
 });

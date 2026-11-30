@@ -5,7 +5,7 @@
 import {
   CUTOVER_ON,
   draftDates,
-  nextBillOnAfterCutover,
+  importedNextBillOn,
   type Cadence,
 } from './billing.ts';
 import { netTuitionCents } from './shadow-billing.ts';
@@ -28,6 +28,19 @@ export type GateMembership = {
   /** GymDesk import. Blank member ids are blocked only on these rows. */
   imported: boolean;
   status?: string;
+  /** Source row in the GymDesk export, when this membership came from a file. */
+  row?: number | null;
+};
+
+/** A GymDesk export row that has no member id. Listed on the gate report even when the row was not imported. */
+export type BlankMemberIdRef = {
+  row: number | null;
+  memberId: string;
+  locationId: string;
+  location: string;
+  plan: string;
+  email: string;
+  message: string;
 };
 
 export type BlockedMembership = GateMembership & { reasons: GateReason[] };
@@ -44,23 +57,76 @@ export type BillingDraft = {
 
 const SKIP_STATUS = new Set(['hold', 'cancelled', 'trial', 'inactive', 'comp']);
 
+function sameBlankMember(a: BlankMemberIdRef, b: BlankMemberIdRef): boolean {
+  if (a.row != null && b.row != null) return a.row === b.row;
+  if ((a.row == null) !== (b.row == null)) {
+    return a.email !== '' && a.email === b.email && a.plan === b.plan && a.locationId === b.locationId;
+  }
+  return a.email === b.email && a.plan === b.plan && a.locationId === b.locationId;
+}
+
 /** Block auto-draft. Manual rows are listed for staff. Nothing here is charged. */
-export function billingRunGates(rows: GateMembership[]): {
+export function billingRunGates(rows: GateMembership[], blankMemberRows: BlankMemberIdRef[] = []): {
   ready: GateMembership[];
   blocked: BlockedMembership[];
+  blankMemberIds: number;
+  blankMemberIdRows: BlankMemberIdRef[];
 } {
   const ready: GateMembership[] = [];
   const blocked: BlockedMembership[] = [];
+  const blankMemberIdRows: BlankMemberIdRef[] = [];
+  function remember(ref: BlankMemberIdRef) {
+    if (blankMemberIdRows.some(existing => sameBlankMember(existing, ref))) return;
+    blankMemberIdRows.push(ref);
+  }
   for (const row of rows) {
     const reasons: GateReason[] = [];
     const memberId = (row.memberId || '').trim();
-    if (row.imported && !memberId) reasons.push('blank_member_id');
+    if (row.imported && !memberId) {
+      reasons.push('blank_member_id');
+      const rowNumber = row.row ?? null;
+      remember({
+        row: rowNumber,
+        memberId: '',
+        locationId: row.locationId,
+        location: row.locationId,
+        plan: row.plan,
+        email: row.email || '',
+        message: rowNumber != null
+          ? `Row ${rowNumber} has a blank GymDesk member id and was not drafted.`
+          : `Membership ${row.id} has a blank GymDesk member id and was not drafted.`,
+      });
+    }
     if (row.manualPayment) reasons.push('manual_payment');
     if (!row.hasCard) reasons.push('no_card');
     if (reasons.length) blocked.push({ ...row, memberId: memberId || null, reasons });
     else ready.push({ ...row, memberId: memberId || null });
   }
-  return { ready, blocked };
+  for (const ref of blankMemberRows) {
+    if (blankMemberIdRows.some(existing => sameBlankMember(existing, ref))) continue;
+    blankMemberIdRows.push(ref);
+    blocked.push({
+      id: ref.row != null ? `import-row-${ref.row}` : `blank-member-${blankMemberIdRows.length}`,
+      memberId: null,
+      locationId: ref.locationId,
+      plan: ref.plan,
+      email: ref.email,
+      amountCents: 0,
+      cadence: 'monthly',
+      nextBillOn: null,
+      manualPayment: false,
+      hasCard: true,
+      imported: true,
+      row: ref.row,
+      reasons: ['blank_member_id'],
+    });
+  }
+  return {
+    ready,
+    blocked,
+    blankMemberIds: blankMemberIdRows.length,
+    blankMemberIdRows,
+  };
 }
 
 export function previewBillingRun(input: {
@@ -68,6 +134,8 @@ export function previewBillingRun(input: {
   from: string;
   through: string;
   cutover?: string;
+  /** Blank GymDesk ids dropped at parse time. They still appear on this report. */
+  blankMemberIdRows?: BlankMemberIdRef[];
 }): {
   submitted: false;
   charged: false;
@@ -76,9 +144,14 @@ export function previewBillingRun(input: {
   manual: BlockedMembership[];
   draftCount: number;
   draftCents: number;
+  blankMemberIds: number;
+  blankMemberIdRows: BlankMemberIdRef[];
 } {
   const cutover = input.cutover || CUTOVER_ON;
-  const { ready, blocked } = billingRunGates(input.memberships);
+  const { ready, blocked, blankMemberIds, blankMemberIdRows } = billingRunGates(
+    input.memberships,
+    input.blankMemberIdRows || [],
+  );
   const drafts: BillingDraft[] = [];
   for (const row of ready) {
     if (!row.nextBillOn || row.cadence === 'prepaid_term') continue;
@@ -110,6 +183,8 @@ export function previewBillingRun(input: {
     manual: blocked.filter(row => row.reasons.includes('manual_payment')),
     draftCount: drafts.length,
     draftCents: drafts.reduce((sum, row) => sum + row.amountCents, 0),
+    blankMemberIds,
+    blankMemberIdRows,
   };
 }
 
@@ -209,9 +284,9 @@ export function reconcileSchools(input: { crm: ReconcileRow[]; gymdesk: Reconcil
 
 export function scheduleImportedMembership(input: {
   cadence: Cadence;
-  anchor: string;
   lastPaidOn?: string | null;
+  nextPaymentOn?: string | null;
   cutover?: string;
 }): string | null {
-  return nextBillOnAfterCutover(input);
+  return importedNextBillOn(input);
 }

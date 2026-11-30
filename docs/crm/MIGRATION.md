@@ -19,7 +19,7 @@ Per school, files kept outside git:
 
 | Export | Used for |
 |---|---|
-| Members | id, status, joined, plan name, price, interval, next bill date, paid-through, rank, home location |
+| Members | id, status, joined, plan name, price, interval, scheduled last-paid date, next payment date, paid-through, rank, home location |
 | Families / guardians | member id, guardian name, email, phone, which person is the payer |
 | Payment history | member id, date, amount, success or decline. No card data. Sets `paid_through_on`. |
 | Check-ins | member id, date, class. Replaces the count-only import. |
@@ -28,7 +28,7 @@ Per school, files kept outside git:
 | Prepaid balances | who already bought a 2027 year in the GymDesk shop |
 | Active holds and pending cancels | so we do not draft someone GymDesk has frozen |
 
-If GymDesk cannot export next-bill-date and paid-through, the shadow phase cannot prove we match, and that school does not cut over.
+If GymDesk cannot export the scheduled last-paid date or the next payment date, plus paid-through, the shadow phase cannot prove we match, and that school does not cut over.
 
 ## Mapping people
 
@@ -64,12 +64,23 @@ Staff keep using GymDesk for ranks and attendance in this window, and we import 
 
 ## Week of December 28, 2026
 
-Re-run the shadow dry run on a fresh GymDesk export the week of December 28, before the December 31 cutover. January 1, 2027 billing runs on the CRM. The export needs a billing frequency on every membership, the last paid date, and the payment method. The dry run must show:
+Re-run the shadow dry run on a fresh GymDesk export the week of December 28, before the December 31 cutover. January 1, 2027 billing runs on the CRM. That export must include, on every membership, the billing frequency, the payment method, and a schedule date: the scheduled last-paid date (`last_paid_on`) and/or the next payment date (`next_payment_date` or `next_bill_on`).
+
+`last_paid_on` is the scheduled date of the last tuition draft: the date that draft was supposed to run. Load that column from the tuition schedule. A card charge date, a settlement date, and GymDesk's any-purchase Last Payment column are different dates and stay out of `last_paid_on`.
+
+The first CRM draft is on or after January 1, 2027:
+
+- when `last_paid_on` is present, the next draft is one interval after that scheduled date, then stepped forward by the frequency until it lands on or after January 1
+- when `last_paid_on` is absent, the GymDesk next payment date is the draft date when it is already on or after January 1, and is stepped forward by the frequency until then when it is earlier
+- a membership that has a frequency and neither date is rejected, with the row number and the reason
+- the join date is not the billing anchor, and a missing date is not filled with a hardcoded day
+
+The dry run must show:
 
 - each membership keeps its GymDesk frequency (monthly stays monthly; weekly, every 2 weeks, every 6 months, and yearly draft on that grid)
 - a member with two plans at one school keeps both
-- the first CRM draft is on or after January 1, computed from the last paid date and the frequency, so December is not drafted again
-- rows with no card, a manual or non-card payment, or a blank GymDesk member id are blocked and listed, not drafted
+- the first CRM draft follows the schedule rule above, so December is not drafted again
+- rows with no card, a manual or non-card payment, or a blank GymDesk member id are blocked and listed, with a count and the source row, and are not drafted
 - DeForest and Go Ninja match their own merchant, not Waunakee's
 
 Unknown frequencies fail the row. They are not saved as every 4 weeks. Live charging stays off for that dry run.

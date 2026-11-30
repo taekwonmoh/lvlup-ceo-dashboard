@@ -5,14 +5,14 @@
 import {
   CUTOVER_ON,
   cadenceForPlan,
+  importedNextBillOn,
   merchantAccountFor,
-  nextBillOnAfterCutover,
   parseBillingFrequency,
   type RecurringCadence,
   BillingFrequencyError,
 } from './billing.ts';
-import { findCardPayload } from './charge-gate.ts';
 import { locationIdFromName, matchCimProfiles, type CimProfile } from './gymdesk.ts';
+import { findCardPayload } from './charge-gate.ts';
 import { resolveRank } from './ranks.ts';
 
 export type Db = {
@@ -30,12 +30,19 @@ export type StagingMember = {
   locationId: string;
   plan: string;
   amountCents: number;
+  /** GymDesk next payment date from `next_payment_date` or `next_bill_on`. */
   nextBillOn: string | null;
   paidThroughOn: string | null;
   prepaid: boolean;
   discountBps: number;
   discountBlank: boolean;
   billingCadence: RecurringCadence | null;
+  /**
+   * Scheduled date of the last tuition draft.
+   * This is the date that draft was supposed to run. A card charge date, a
+   * settlement date, and GymDesk's any-purchase Last Payment are different
+   * columns and are not read into this field.
+   */
   lastPaidOn: string | null;
   manualPayment: boolean;
   cardOnFile: boolean;
@@ -47,7 +54,7 @@ export type StagingMember = {
 export type StagingRejection = {
   row: number;
   memberId: string;
-  reason: 'blank_member_id' | 'unknown_frequency' | 'bad_discount';
+  reason: 'blank_member_id' | 'unknown_frequency' | 'bad_discount' | 'missing_bill_date';
   message: string;
   location: string;
   plan: string;
@@ -113,6 +120,49 @@ function parseIsoDate(raw: string): string | null {
   if (us) return `${us[3]}-${us[1].padStart(2, '0')}-${us[2].padStart(2, '0')}`;
   if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
   return null;
+}
+
+/**
+ * `last_paid_on` is the scheduled date of the last tuition draft.
+ * Do not map GymDesk's any-purchase Last Payment, a charge date, or a settlement date onto it.
+ */
+const LAST_PAID_COLUMNS = ['last_paid_on', 'last_paid', 'last_payment_on', 'last paid on'];
+
+/** GymDesk's next tuition payment date. The first header with a readable date wins. */
+const NEXT_PAYMENT_COLUMNS = [
+  'next_payment_date',
+  'next_bill_on',
+  'next payment date',
+  'next bill date',
+  'next_bill_date',
+];
+
+function readScheduleDate(row: string[], header: string[], names: string[]): { seen: boolean; raw: string; iso: string | null } {
+  let seen = false;
+  let raw = '';
+  for (const name of names) {
+    if (!header.includes(name)) continue;
+    seen = true;
+    const value = cell(row, header, name);
+    if (!value) continue;
+    const iso = parseIsoDate(value);
+    if (iso) return { seen: true, raw: value, iso };
+    if (!raw) raw = value;
+  }
+  return { seen, raw, iso: null };
+}
+
+function missingBillDateMessage(rowNumber: number, lastPaid: { raw: string; iso: string | null }, nextPayment: { raw: string; iso: string | null }): string {
+  const parts = [
+    `Row ${rowNumber} has a billing frequency but no scheduled last-paid date and no next payment date.`,
+    'last_paid_on must be the scheduled date of the last tuition draft (the date that draft was supposed to run).',
+    'A charge date, a settlement date, and an any-purchase Last Payment are not that column.',
+    'Otherwise provide next_payment_date or next_bill_on.',
+    'The join date is not used as the billing anchor.',
+  ];
+  if (lastPaid.raw && !lastPaid.iso) parts.push(`last_paid_on "${lastPaid.raw}" is not a date.`);
+  if (nextPayment.raw && !nextPayment.iso) parts.push(`The next payment date "${nextPayment.raw}" is not a date.`);
+  return parts.join(' ');
 }
 
 export function isManualPayment(raw: string): boolean {
@@ -194,7 +244,24 @@ export function parseStagingImport(text: string): { members: StagingMember[]; re
     const card = pick(row, header, ['card_on_file', 'card']);
     const amount = Number(cell(row, header, 'amount') || 0);
     const joined = parseIsoDate(cell(row, header, 'joined'));
-    const lastPaid = pick(row, header, ['last_paid_on', 'last_paid', 'last_payment_on']);
+    const lastPaid = readScheduleDate(row, header, LAST_PAID_COLUMNS);
+    const nextPayment = readScheduleDate(row, header, NEXT_PAYMENT_COLUMNS);
+    if (billingCadence && !importedNextBillOn({
+      cadence: billingCadence,
+      lastPaidOn: lastPaid.iso,
+      nextPaymentOn: nextPayment.iso,
+    })) {
+      rejected.push({
+        row: rowNumber,
+        memberId,
+        reason: 'missing_bill_date',
+        message: missingBillDateMessage(rowNumber, lastPaid, nextPayment),
+        location: locationName,
+        plan,
+        email,
+      });
+      return;
+    }
     members.push({
       memberId,
       firstName,
@@ -206,13 +273,13 @@ export function parseStagingImport(text: string): { members: StagingMember[]; re
       locationId: locationIdFromName(locationName),
       plan,
       amountCents: Math.round(amount * 100),
-      nextBillOn: cell(row, header, 'next_bill_on') || null,
+      nextBillOn: nextPayment.iso,
       paidThroughOn: cell(row, header, 'paid_through_on') || null,
       prepaid: ['1', 'true', 'yes'].includes(cell(row, header, 'prepaid').toLowerCase()),
       discountBps,
       discountBlank,
       billingCadence,
-      lastPaidOn: parseIsoDate(lastPaid.value),
+      lastPaidOn: lastPaid.iso,
       manualPayment: manualFlag || isManualPayment(payment.value),
       cardOnFile: ['1', 'true', 'yes', 'y'].includes(card.value.toLowerCase()),
       firebaseFamilyId: cell(row, header, 'firebase_family_id') || null,
@@ -229,6 +296,78 @@ export function parseStagingMembers(text: string): StagingMember[] {
     throw new Error(parsed.rejected[0].message);
   }
   return parsed.members;
+}
+
+export type BlankMemberIdRef = {
+  row: number | null;
+  memberId: '';
+  locationId: string;
+  location: string;
+  plan: string;
+  email: string;
+  message: string;
+};
+
+function blankId(value: string | null | undefined): boolean {
+  return !String(value || '').trim();
+}
+
+/**
+ * Blank GymDesk member ids are dropped from the member list and kept here.
+ * The import summary and the billing-run gate both read this report.
+ */
+export function blankMemberIdReport(input: {
+  rejected?: StagingRejection[];
+  members?: Pick<StagingMember, 'memberId' | 'locationId' | 'plan' | 'email'>[];
+}): { count: number; rows: BlankMemberIdRef[] } {
+  const rows: BlankMemberIdRef[] = [];
+  for (const rejected of input.rejected || []) {
+    if (rejected.reason !== 'blank_member_id') continue;
+    rows.push({
+      row: rejected.row,
+      memberId: '',
+      locationId: locationIdFromName(rejected.location),
+      location: rejected.location,
+      plan: rejected.plan,
+      email: rejected.email,
+      message: rejected.message,
+    });
+  }
+  for (const member of input.members || []) {
+    if (!blankId(member.memberId)) continue;
+    const ref: BlankMemberIdRef = {
+      row: null,
+      memberId: '',
+      locationId: member.locationId,
+      location: member.locationId,
+      plan: member.plan,
+      email: member.email,
+      message: 'Blank GymDesk member id. The row was passed in with no GymDesk member id.',
+    };
+    const already = rows.some(existing =>
+      existing.email === ref.email && existing.plan === ref.plan && existing.locationId === ref.locationId && existing.email !== '',
+    );
+    if (!already) rows.push(ref);
+  }
+  return { count: rows.length, rows };
+}
+
+/**
+ * Next draft for one imported membership.
+ * last_paid_on wins. Otherwise the GymDesk next payment date is the anchor.
+ * The join date is not read.
+ */
+export function scheduleImportedMember(
+  member: Pick<StagingMember, 'billingCadence' | 'lastPaidOn' | 'nextBillOn'>,
+  cutover?: string,
+): string | null {
+  if (!member.billingCadence) return member.nextBillOn;
+  return importedNextBillOn({
+    cadence: member.billingCadence,
+    lastPaidOn: member.lastPaidOn,
+    nextPaymentOn: member.nextBillOn,
+    cutover,
+  });
 }
 
 export function collapseFamilies(members: StagingMember[]) {
@@ -372,15 +511,14 @@ export async function importStaging(client: Db, input: {
       );
     }
     const status = member.status === 'hold' ? 'hold' : 'active';
-    const anchor = member.joined || '2026-01-01';
-    const nextBill = member.billingCadence
-      ? nextBillOnAfterCutover({
-        cadence: member.billingCadence,
-        anchor,
-        lastPaidOn: member.lastPaidOn,
-        cutover: input.cutoverOn || CUTOVER_ON,
-      })
-      : member.nextBillOn;
+    // Membership start only. The draft date is scheduleImportedMember, which does not read joined.
+    const startedOn = member.joined || '2026-01-01';
+    const nextBill = scheduleImportedMember(member, input.cutoverOn || CUTOVER_ON);
+    if (member.billingCadence && !nextBill) {
+      throw new Error(
+        `Membership ${member.memberId} has a billing frequency but no scheduled last-paid date and no next payment date. The join date is not used as the billing anchor.`,
+      );
+    }
     const existingMs = await client.query(
       `select id from memberships where location_id = $1 and gymdesk_member_id = $2 and plan_id = $3`,
       [member.locationId, member.memberId, plan.rows[0].id],
@@ -397,7 +535,7 @@ export async function importStaging(client: Db, input: {
           member.locationId,
           plan.rows[0].id,
           status,
-          anchor,
+          startedOn,
           nextBill,
           member.paidThroughOn,
           member.memberId,
@@ -423,7 +561,7 @@ export async function importStaging(client: Db, input: {
           member.manualPayment,
           member.discountBps,
           member.paidThroughOn,
-          anchor,
+          startedOn,
         ],
       );
     }
@@ -501,6 +639,7 @@ export async function importStaging(client: Db, input: {
     );
     waivers += 1;
   }
+  const blanks = blankMemberIdReport({ rejected: input.rejected, members: input.members });
   const summary = {
     members: located.length,
     guardians: familyByEmail.size,
@@ -515,8 +654,10 @@ export async function importStaging(client: Db, input: {
     waivers,
     holds: input.holds.length,
     rejected: input.rejected || [],
-    blankMemberIds: (input.rejected || []).filter(row => row.reason === 'blank_member_id').length,
+    blankMemberIds: blanks.count,
+    blankMemberIdRows: blanks.rows,
     unknownFrequencies: (input.rejected || []).filter(row => row.reason === 'unknown_frequency').length,
+    missingBillDates: (input.rejected || []).filter(row => row.reason === 'missing_bill_date').length,
     frequencyColumn: input.members.some(row => row.billingCadence != null) || (input.rejected || []).some(row => row.reason === 'unknown_frequency'),
   };
   await client.query(
