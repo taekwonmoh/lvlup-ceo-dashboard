@@ -54,25 +54,69 @@ export type StagingMember = {
 export type StagingRejection = {
   row: number;
   memberId: string;
-  reason: 'blank_member_id' | 'unknown_frequency' | 'bad_discount' | 'missing_bill_date';
+  reason: 'blank_member_id' | 'unknown_frequency' | 'bad_discount' | 'missing_bill_date' | 'missing_payment_method' | 'unknown_payment_method';
   message: string;
   location: string;
   plan: string;
   email: string;
 };
 
+/**
+ * GymDesk's recurring export calls this column `payment_method_type`
+ * ("Payment Method Type"). A billable row with none of these headers is
+ * rejected. It is not saved as a card payer.
+ */
+const PAYMENT_METHOD_COLUMNS = [
+  'payment_method_type',
+  'payment method type',
+  'pay_method_type',
+  'pay method type',
+  'payment_method',
+  'pay_method',
+  'payment method',
+];
+
+const FREQUENCY_COLUMNS = ['billing_frequency', 'frequency', 'billing frequency'];
+
+/** A membership column makes the row billable even when frequency is absent. `plan` is the roster product and is not one of these. */
+const MEMBERSHIP_COLUMNS = [
+  'membership',
+  'membership_type',
+  'membership type',
+  'membership_name',
+  'membership name',
+  'membership_plan',
+  'membership plan',
+];
+
+const CARD_PAYMENTS = new Set([
+  'card',
+  'credit card',
+  'creditcard',
+  'debit',
+  'debit card',
+  'debitcard',
+  'cc',
+  'card on file',
+]);
+
 const MANUAL_PAYMENTS = new Set([
   'manual',
+  'manual payment',
   'cash',
   'check',
   'cheque',
   'ach',
+  'ach manual',
+  'manual ach',
   'invoice',
   'non card',
   'noncard',
   'comp',
   'offline',
 ]);
+
+export type PaymentMethodKind = 'card' | 'manual' | 'blank' | 'unknown';
 
 export type StagingHold = { memberId: string; startOn: string; endOn: string; reason: string };
 export type StagingWaiver = { memberId: string; version: string; signedOn: string };
@@ -165,19 +209,58 @@ function missingBillDateMessage(rowNumber: number, lastPaid: { raw: string; iso:
   return parts.join(' ');
 }
 
+/** Lowercase, and treat `_` and `-` as spaces, so `ACH-manual` and `Manual` compare equal to the lists. */
+export function normalizePaymentMethod(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+}
+
+export function classifyPaymentMethod(raw: string): PaymentMethodKind {
+  const key = normalizePaymentMethod(raw);
+  if (!key) return 'blank';
+  if (CARD_PAYMENTS.has(key)) return 'card';
+  if (MANUAL_PAYMENTS.has(key)) return 'manual';
+  return 'unknown';
+}
+
 export function isManualPayment(raw: string): boolean {
-  const key = raw.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
-  if (!key || key === 'card' || key === 'credit card' || key === 'creditcard') return false;
-  return MANUAL_PAYMENTS.has(key);
+  return classifyPaymentMethod(raw) === 'manual';
+}
+
+function readPaymentMethod(row: string[], header: string[]): { present: boolean; value: string } {
+  let present = false;
+  for (const name of PAYMENT_METHOD_COLUMNS) {
+    if (!header.includes(name)) continue;
+    present = true;
+    const value = cell(row, header, name);
+    if (value) return { present: true, value };
+  }
+  return { present, value: '' };
+}
+
+function missingPaymentColumnMessage(rowNumber: number): string {
+  return `Row ${rowNumber} is billable (the file has a frequency or membership column) but has no payment method column. GymDesk's recurring export names that column payment_method_type. The row was not imported and was not defaulted to a card.`;
+}
+
+function blankPaymentMethodMessage(rowNumber: number): string {
+  return `Row ${rowNumber} has a blank payment method. The row was not imported and was not defaulted to a card.`;
+}
+
+function unknownPaymentMethodMessage(rowNumber: number, raw: string): string {
+  return `Row ${rowNumber} has an unrecognized payment method "${raw.trim()}". Expected a card value (card, credit card) or a non-card value (Manual, cash, check, ACH-manual). The row was not imported and was not defaulted to a card.`;
 }
 
 export function parseStagingImport(text: string): { members: StagingMember[]; rejected: StagingRejection[] } {
   if (findCardPayload(text)) throw new Error('Import rejected a card-like value');
-  const rows = parseCsv(text);
+  const rows = parseCsv(text.replace(/^\uFEFF/, ''));
   if (!rows.length) return { members: [], rejected: [] };
-  const header = rows[0].map(h => h.trim().toLowerCase());
+  const header = rows[0].map((h, index) => {
+    const name = h.trim().toLowerCase();
+    return index === 0 ? name.replace(/^\uFEFF/, '') : name;
+  });
   const members: StagingMember[] = [];
   const rejected: StagingRejection[] = [];
+  const frequencyHeader = FREQUENCY_COLUMNS.some(name => header.includes(name));
+  const paymentHeader = PAYMENT_METHOD_COLUMNS.some(name => header.includes(name));
   rows.slice(1).forEach((row, index) => {
     const rowNumber = index + 2;
     const memberId = cell(row, header, 'member_id');
@@ -199,7 +282,49 @@ export function parseStagingImport(text: string): { members: StagingMember[]; re
     }
     if (!firstName) return;
     if (!/^\d{4,12}$/.test(memberId)) throw new Error('member_id must be the numeric GymDesk id');
-    const frequency = pick(row, header, ['billing_frequency', 'frequency', 'billing frequency']);
+    const frequency = pick(row, header, FREQUENCY_COLUMNS);
+    const membership = pick(row, header, MEMBERSHIP_COLUMNS);
+    const payment = readPaymentMethod(row, header);
+    const manualFlag = ['1', 'true', 'yes'].includes(cell(row, header, 'manual').toLowerCase());
+    const describesMembership = frequencyHeader || (membership.present && membership.value !== '');
+    if (describesMembership && !paymentHeader) {
+      rejected.push({
+        row: rowNumber,
+        memberId,
+        reason: 'missing_payment_method',
+        message: missingPaymentColumnMessage(rowNumber),
+        location: locationName,
+        plan,
+        email,
+      });
+      return;
+    }
+    const paymentKind = payment.present ? classifyPaymentMethod(payment.value) : 'blank';
+    if (paymentKind === 'unknown') {
+      rejected.push({
+        row: rowNumber,
+        memberId,
+        reason: 'unknown_payment_method',
+        message: unknownPaymentMethodMessage(rowNumber, payment.value),
+        location: locationName,
+        plan,
+        email,
+      });
+      return;
+    }
+    const needsPaymentValue = frequency.value !== '' || (membership.present && membership.value !== '');
+    if (paymentKind === 'blank' && needsPaymentValue && paymentHeader && !manualFlag) {
+      rejected.push({
+        row: rowNumber,
+        memberId,
+        reason: 'missing_payment_method',
+        message: blankPaymentMethodMessage(rowNumber),
+        location: locationName,
+        plan,
+        email,
+      });
+      return;
+    }
     let billingCadence: RecurringCadence | null = null;
     if (frequency.present) {
       try {
@@ -239,8 +364,6 @@ export function parseStagingImport(text: string): { members: StagingMember[]; re
       }
       discountBps = Math.round(parsed);
     }
-    const payment = pick(row, header, ['payment_method', 'pay_method', 'payment method']);
-    const manualFlag = ['1', 'true', 'yes'].includes(cell(row, header, 'manual').toLowerCase());
     const card = pick(row, header, ['card_on_file', 'card']);
     const amount = Number(cell(row, header, 'amount') || 0);
     const joined = parseIsoDate(cell(row, header, 'joined'));
@@ -280,7 +403,7 @@ export function parseStagingImport(text: string): { members: StagingMember[]; re
       discountBlank,
       billingCadence,
       lastPaidOn: lastPaid.iso,
-      manualPayment: manualFlag || isManualPayment(payment.value),
+      manualPayment: manualFlag || paymentKind === 'manual',
       cardOnFile: ['1', 'true', 'yes', 'y'].includes(card.value.toLowerCase()),
       firebaseFamilyId: cell(row, header, 'firebase_family_id') || null,
       firebaseFamilyScheme: cell(row, header, 'firebase_family_scheme'),
@@ -658,6 +781,8 @@ export async function importStaging(client: Db, input: {
     blankMemberIdRows: blanks.rows,
     unknownFrequencies: (input.rejected || []).filter(row => row.reason === 'unknown_frequency').length,
     missingBillDates: (input.rejected || []).filter(row => row.reason === 'missing_bill_date').length,
+    missingPaymentMethods: (input.rejected || []).filter(row => row.reason === 'missing_payment_method').length,
+    unknownPaymentMethods: (input.rejected || []).filter(row => row.reason === 'unknown_payment_method').length,
     frequencyColumn: input.members.some(row => row.billingCadence != null) || (input.rejected || []).some(row => row.reason === 'unknown_frequency'),
   };
   await client.query(

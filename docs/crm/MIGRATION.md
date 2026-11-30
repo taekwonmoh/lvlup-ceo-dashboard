@@ -64,9 +64,23 @@ Staff keep using GymDesk for ranks and attendance in this window, and we import 
 
 ## Week of December 28, 2026
 
-Re-run the shadow dry run on a fresh GymDesk export the week of December 28, before the December 31 cutover. January 1, 2027 billing runs on the CRM. That export must include, on every membership, the billing frequency, the payment method, and a schedule date: the scheduled last-paid date (`last_paid_on`) and/or the next payment date (`next_payment_date` or `next_bill_on`).
+Re-run the shadow dry run on a fresh GymDesk export the week of December 28, before the December 31 cutover. January 1, 2027 billing runs on the CRM. That export must include, on every membership, the billing frequency, the payment method (`payment_method_type` on GymDesk's recurring export), and a schedule date: the scheduled last-paid date (`last_paid_on`) and/or the next payment date (`next_payment_date` or `next_bill_on`).
 
 `last_paid_on` is the scheduled date of the last tuition draft: the date that draft was supposed to run. Load that column from the tuition schedule. A card charge date, a settlement date, and GymDesk's any-purchase Last Payment column are different dates and stay out of `last_paid_on`.
+
+### Expected GymDesk column names
+
+Headers are matched case-insensitively after trimming. The recurring membership export uses these names:
+
+| What | GymDesk column | Also accepted |
+|---|---|---|
+| Payment method | `payment_method_type` | `payment method type`, `pay_method_type`, `pay method type`, `payment_method`, `pay_method`, `payment method` |
+| Billing frequency | `billing_frequency` | `frequency`, `billing frequency` |
+| Membership (marks the row billable) | `membership` | `membership_type`, `membership type`, `membership_name`, `membership name`, `membership_plan`, `membership plan` |
+| Scheduled last tuition draft | `last_paid_on` | `last_paid`, `last_payment_on`, `last paid on` |
+| Next payment date | `next_payment_date` | `next_bill_on`, `next payment date`, `next bill date`, `next_bill_date` |
+
+`payment_method_type` is the payment-method column on GymDesk's recurring export. Values are normalized case-insensitively, and `_` or `-` is treated as a space, so `Manual`, `MANUAL`, and `ACH-manual` compare as `manual` and `ach manual`. `Manual`, cash, check, cheque, ACH, and ACH-manual set `manual_payment`, and the billing run blocks those memberships. `card` and `credit card` stay card payers. Any other payment-method value rejects that row. It is not stored as a card. A file with a frequency or membership column and no payment-method column rejects every billable row the same way. A member roster that has neither column is unchanged. The roster product column `plan` is not a membership column.
 
 The first CRM draft is on or after January 1, 2027:
 
@@ -81,6 +95,7 @@ The dry run must show:
 - a member with two plans at one school keeps both
 - the first CRM draft follows the schedule rule above, so December is not drafted again
 - rows with no card, a manual or non-card payment, or a blank GymDesk member id are blocked and listed, with a count and the source row, and are not drafted
+- a billable row with no payment-method column, a blank payment method, or a payment method other than card or a known non-card value is rejected and is not drafted as a card
 - DeForest and Go Ninja match their own merchant, not Waunakee's
 
 Unknown frequencies fail the row. They are not saved as every 4 weeks. Live charging stays off for that dry run.
