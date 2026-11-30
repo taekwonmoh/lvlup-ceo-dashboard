@@ -11,7 +11,7 @@ From the two repos, not from a live GymDesk login:
 - Rank is a free-text `gymdeskRank` next to a separate belt journey we own.
 - Attendance imports are counts (`classes`, `lastClass`), not a row per check-in.
 - Billing amounts in the dashboard are monthly aggregates, not per-member drafts.
-- CIM profiles exist only at Authorize.net. Waunakee is reported as 363 profiles, 358 with a payment method, merchant customer ids of 7–8 digits. Those ids are the join key **if** they are the GymDesk member ids. That has to be checked on real profiles before the crosswalk is trusted. The check is read-only (`getCustomerProfile`), and it happens in phase 2, not in this PR.
+- CIM profiles exist only at Authorize.net. A payment profile links by the exact CIM customer profile id inside that school’s own merchant account. There is no cross-merchant link. The CRM does not store or show a card number or a last four. Waunakee is reported as 363 profiles, 358 with a payment method. Confirming those profiles is a read-only `getCustomerProfile` check in phase 2, not in this PR.
 
 ## Exports to ask GymDesk for
 
@@ -34,7 +34,7 @@ If GymDesk cannot export the scheduled last-paid date or the next payment date, 
 
 Order of trust:
 
-1. `gymdesk_member_id` numeric match to `merchantCustomerId` on that school’s merchant account.
+1. Exact Authorize.net CIM customer profile id on that school’s own merchant account. The match stays inside one merchant. It does not use a card number, a last four, or a profile from another school.
 2. Firebase key `gymdesk_{id}` is the same id, so the belt journey and the family link come along.
 3. Email match attaches the guardian. If both family-id schemes exist (`fam_` plus a hash, and `fam_` plus a timestamp), keep every child link and keep one family. Do not email anyone during this step.
 4. Name-only match is a report, not a merge.

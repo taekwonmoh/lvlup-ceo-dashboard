@@ -268,18 +268,24 @@
     }
     var rest = data.tiers.filter(function (tier) { return tier.cents > current.cents; });
     return '<h1>Upgrade</h1><p class="lede">' + esc(who.first) + ' is on ' + esc(current.name) + ' at ' + esc(uiLib.money(current.cents)) + ' every 4 weeks.</p>' + note +
+      '<p class="note">Tiger Leaders at $249 and ADP at $279 are sample prices. They are not live rates.</p>' +
       rest.map(function (tier, index) {
         var diff = tier.cents - current.cents;
           var perks = {
           bbc: ['More classes each week', 'A clear path to black belt', 'Belt tests included in 2027'],
+          tiger: ['Sample price only', 'Not a live Tiger Leaders rate', 'Nothing is charged from this preview'],
+          adp: ['Sample price only', 'Not a live Athlete Development rate', 'Nothing is charged from this preview'],
           leadership: ['Leadership class each week', 'Core classes included', 'Belt tests included in 2027'],
           legacy: ['The fullest training week', 'Leadership plus extra classes', 'Belt tests included in 2027'],
         }[tier.id] || [tier.blurb];
+        var priceLine = tier.sample
+          ? '<div class="price">' + esc(uiLib.money(tier.cents)) + '</div><div class="badge">sample price</div><div class="meta">Placeholder only. Not a live rate.</div>'
+          : '<div class="diff">+' + esc(uiLib.money(diff)) + '</div><div class="meta">more every 4 weeks</div>';
         return '<div class="card tier' + (index === 0 ? ' recommend' : '') + '">' +
           (index === 0 ? '<div class="recommend-flag">' + uiLib.icon('star') + ' Recommended</div>' : '<div class="meta">Also available</div>') +
           '<h3>' + esc(tier.name) + '</h3><p>' + esc(tier.blurb) + '</p><ul class="perks">' +
           perks.map(function (perk) { return '<li>' + uiLib.icon('check') + esc(perk) + '</li>'; }).join('') +
-          '</ul><div class="diff">+' + esc(uiLib.money(diff)) + '</div><div class="meta">more every 4 weeks</div>' +
+          '</ul>' + priceLine +
           '<button type="button" class="big primary" data-act="upgrade" data-id="' + esc(tier.id) + '">Preview this upgrade</button></div>';
       }).join('') +
       (store.upgrade && store.upgrade.personId === who.id ? '<div class="card ready"><strong>Request saved.</strong><div>Nothing was charged.</div></div>' : '');

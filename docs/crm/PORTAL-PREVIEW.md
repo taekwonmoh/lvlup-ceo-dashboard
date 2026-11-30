@@ -19,7 +19,9 @@ Then open:
 
 The header switches between **Member** and **Staff**, and between **Demo** and **Live**. Demo opens immediately with the Sample family and no sign-in. Live talks to `https://lvlup-crm-api.mike-moh.workers.dev`. Names in Demo are the Sample family. Nothing on these pages is a real member, and the pages do not show phone numbers.
 
-The member app is one tap at the top to switch Riley, Avery, or Jordan. The staff desk has five tabs: Today, Members & Leads, Schedule & Events, Financials & Billing, and Messages & Automations. Today has a **Front Desk** | **Tasks & Clock-In** switch. Tasks & Clock-In is the shift timer, pay-period hours, and the opening, mid-shift, and closing checklists. The payroll button downloads a QuickBooks-ready preview and does not update QuickBooks.
+The member app is one tap at the top to switch Riley, Avery, or Jordan. The staff desk has five tabs: Today, Members & Leads, Schedule & Events, Financials & Billing, and Messages & Automations. Today has a **Front Desk** | **Tasks** | **Lobby QR** switch. Front Desk opens on a full day of sample classes. Tasks is the shift timer, pay-period hours, and the Daily, Weekly, Monthly, and Cycle sheets. The sample clock-in is a few hours before the page loads. The payroll button downloads a QuickBooks-ready preview and does not update QuickBooks.
+
+Schedule & Events seeds classes for Waunakee, Verona, East Madison, DeForest, Go Ninja Waunakee, and Go Ninja Verona inside LVLUP hours: Monday–Thursday 2:00–8:30p at every school, Friday 3:00–7:30p at Waunakee only, Saturday 9:00a–1:00p at every school except DeForest, closed Sunday. Week is a time grid. Month shows a class count on each day. Bookings and waitlist start with sample rows from the member app, so the list is not empty.
 
 The staff top bar has a **School** menu: All Schools, Waunakee, Verona, East Madison, DeForest, Go Ninja Waunakee, and Go Ninja Verona. The choice is stored in this browser (`lvlupStaffSchoolScope`). A signed-in sandbox session also saves it on `staff_users.ui_prefs.home_school` through `PATCH /v1/me/prefs`. A login that only has some schools sees those schools, and All Schools only when more than one is allowed. All Schools combines collected revenue, the projected month, and the goal, and lists each school in a short table. One school shows that school’s Vital Stats.
 
@@ -27,7 +29,7 @@ The staff top bar has a **School** menu: All Schools, Waunakee, Verona, East Mad
 
 Go Ninja web (`goninja.html`) is the branded landing and enrollment preview for Go Ninja Waunakee and Go Ninja Verona. It has three flows: the 8-week Ninja Movement Academy (`#academy`), summer camp week picking (`#camp`), and afterschool family management (`#afterschool`). Sibling prices come from `crm/lib/household-discounts.js`. Staff edit those rates on Financials & Billing (`staff.html#billing`). Names are the Sample family. Nothing on that page is charged.
 
-Both pages share one sample studio in this browser. Mark a hoodie ready on the staff desk, then open the member app and it shows **Ready for pickup at Waunakee**. Reset sample data from **More → Sandbox connection** on the member app, or **Messages → Sandbox connection** on the staff desk.
+`lvlupma.com/members/crm-preview` and `staff.lvlupma.com` are separate sites. Their demo data is not shared. A staff-to-parent test uses the member app on the staff host: `staff.lvlupma.com/crm/preview/member.html`. On that same host, the member app and the staff desk share one sample studio in this browser. Mark a hoodie ready on the staff desk, then open the member app on the same host and it shows **Ready for pickup at Waunakee**. Reset sample data from **More → Sandbox connection** on the member app, or **Messages → Sandbox connection** on the staff desk.
 
 ## Sandbox API
 

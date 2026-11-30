@@ -121,17 +121,119 @@
     return { ok: true, key: key };
   }
 
-  function classesForWeek(monday) {
-    function on(offset) { return addDays(monday, offset); }
+  var CLASS_SCHOOLS = ['waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV'];
+  var CLASS_LEAD = {
+    waunakee: 'Alex Sample',
+    eastmad: 'Sam Preview',
+    verona: 'Alex Sample',
+    deforest: 'Sam Preview',
+    goninjaW: 'Alex Sample',
+    goninjaV: 'Sam Preview',
+  };
+
+  function minutesOf(hhmm) {
+    var bits = String(hhmm || '0:00').split(':');
+    return Number(bits[0]) * 60 + Number(bits[1] || 0);
+  }
+
+  function hhmm(total) {
+    var h = Math.floor(total / 60);
+    var m = total % 60;
+    return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+  }
+
+  function weekdayOf(iso) {
+    return new Date(String(iso) + 'T12:00:00Z').getUTCDay();
+  }
+
+  /** Open window in minutes, or null when that school is closed. */
+  function schoolOpen(locationId, iso) {
+    var day = weekdayOf(iso);
+    if (day === 0) return null;
+    if (day >= 1 && day <= 4) return { start: 14 * 60, end: 20 * 60 + 30 };
+    if (day === 5) return locationId === 'waunakee' ? { start: 15 * 60, end: 19 * 60 + 30 } : null;
+    if (day === 6) return locationId === 'deforest' ? null : { start: 9 * 60, end: 13 * 60 };
+    return null;
+  }
+
+  function classBlocks(locationId, iso) {
+    var day = weekdayOf(iso);
+    var ninja = String(locationId).indexOf('goninja') === 0;
+    if (ninja) {
+      if (day === 6) {
+        return [
+          { start: 9 * 60, dur: 45, title: 'Little Ninjas', belts: 'all', capacity: 12, booked: 7 },
+          { start: 9 * 60 + 45, dur: 50, title: 'Junior Ninjas', belts: 'all', capacity: 14, booked: 9 },
+          { start: 10 * 60 + 45, dur: 55, title: 'Obstacle Ninjas', belts: 'all', capacity: 12, booked: 6 },
+          { start: 12 * 60, dur: 50, title: 'Open gym', belts: 'all', capacity: 16, booked: 4 },
+        ];
+      }
+      return [
+        { start: 14 * 60, dur: 45, title: 'Little Ninjas', belts: 'all', capacity: 12, booked: 8 },
+        { start: 15 * 60, dur: 50, title: 'Junior Ninjas', belts: 'all', capacity: 14, booked: 10 },
+        { start: 16 * 60, dur: 55, title: 'Obstacle Ninjas', belts: 'all', capacity: 12, booked: 7 },
+        { start: 17 * 60, dur: 60, title: 'Ninja training', belts: 'all', capacity: 16, booked: 11 },
+        { start: 18 * 60 + 15, dur: 60, title: 'Open gym', belts: 'all', capacity: 18, booked: 6 },
+        { start: 19 * 60 + 15, dur: 60, title: 'Advanced ninjas', belts: 'all', capacity: 12, booked: 5 },
+      ];
+    }
+    if (day === 5) {
+      return [
+        { start: 15 * 60, dur: 45, title: 'Tigers', belts: 'color', capacity: 16, booked: 16 },
+        { start: 15 * 60 + 45, dur: 50, title: 'Beginners', belts: 'color', capacity: 20, booked: 14 },
+        { start: 16 * 60 + 35, dur: 55, title: 'Intermediate', belts: 'color', capacity: 18, booked: 11 },
+        { start: 17 * 60 + 30, dur: 60, title: 'Adult class', belts: 'all', capacity: 14, booked: 6 },
+        { start: 18 * 60 + 30, dur: 60, title: 'Forms', belts: 'color', capacity: 16, booked: 8 },
+      ];
+    }
+    if (day === 6) {
+      return [
+        { start: 9 * 60, dur: 45, title: 'Mini Tigers', belts: 'color', capacity: 12, booked: 8 },
+        { start: 9 * 60 + 45, dur: 50, title: 'Tigers', belts: 'color', capacity: 16, booked: 11 },
+        { start: 10 * 60 + 35, dur: 55, title: 'Beginners', belts: 'color', capacity: 20, booked: 13 },
+        { start: 11 * 60 + 30, dur: 60, title: 'Family class', belts: 'all', capacity: 20, booked: 7 },
+      ];
+    }
     return [
-      { id: 'color-' + monday, date: on(0), time: '16:30', title: 'Color belts', program: 'Taekwondo', belts: 'color', locationId: 'waunakee', capacity: 16, booked: 9 },
-      { id: 'spar-' + monday, date: on(1), time: '17:15', title: 'Sparring', program: 'Taekwondo', belts: 'color', locationId: 'waunakee', capacity: 12, booked: 12 },
-      { id: 'black-' + monday, date: on(2), time: '18:30', title: 'Black belt class', program: 'Taekwondo', belts: 'black', locationId: 'waunakee', capacity: 10, booked: 4 },
-      { id: 'forms-' + monday, date: on(4), time: '16:30', title: 'Forms', program: 'Taekwondo', belts: 'color', locationId: 'waunakee', capacity: 16, booked: 8 },
-      { id: 'family-' + monday, date: on(5), time: '10:00', title: 'Family class', program: 'Taekwondo', belts: 'all', locationId: 'waunakee', capacity: 20, booked: 6 },
-      { id: 'ninja-' + monday, date: on(4), time: '16:00', title: 'Ninja training', program: 'Go Ninja', belts: 'all', locationId: 'goninjaW', capacity: 14, booked: 7 },
-      { id: 'open-' + monday, date: on(5), time: '11:00', title: 'Open gym', program: 'Go Ninja', belts: 'all', locationId: 'goninjaW', capacity: 18, booked: 4 },
+      { start: 14 * 60, dur: 45, title: 'Mini Tigers', belts: 'color', capacity: 12, booked: 9 },
+      { start: 14 * 60 + 45, dur: 45, title: 'Tigers', belts: 'color', capacity: 16, booked: locationId === 'waunakee' ? 16 : 12 },
+      { start: 15 * 60 + 30, dur: 50, title: 'Beginners', belts: 'color', capacity: 20, booked: 15 },
+      { start: 16 * 60 + 20, dur: 55, title: 'Intermediate', belts: 'color', capacity: 18, booked: 12 },
+      { start: 17 * 60 + 15, dur: 60, title: 'Black belt class', belts: 'black', capacity: 12, booked: 5 },
+      { start: 18 * 60 + 15, dur: 60, title: 'Adult class', belts: 'all', capacity: 14, booked: 7 },
+      { start: 19 * 60 + 15, dur: 60, title: 'Forms', belts: 'color', capacity: 16, booked: 9 },
     ];
+  }
+
+  function classesForWeek(monday) {
+    var out = [];
+    var offset;
+    for (offset = 0; offset < 7; offset++) {
+      var date = addDays(monday, offset);
+      CLASS_SCHOOLS.forEach(function (locationId) {
+        var window = schoolOpen(locationId, date);
+        if (!window) return;
+        var program = String(locationId).indexOf('goninja') === 0 ? 'Go Ninja' : 'Taekwondo';
+        classBlocks(locationId, date).forEach(function (block) {
+          var end = block.start + block.dur;
+          if (block.start < window.start || end > window.end) return;
+          out.push({
+            id: locationId + '-' + date + '-' + hhmm(block.start),
+            date: date,
+            time: hhmm(block.start),
+            dur: block.dur,
+            title: block.title,
+            program: program,
+            belts: block.belts,
+            locationId: locationId,
+            capacity: block.capacity,
+            booked: block.booked,
+            instructor: CLASS_LEAD[locationId] || 'Alex Sample',
+          });
+        });
+      });
+    }
+    return out;
   }
 
   function videosFor(person, theme) {
@@ -304,6 +406,11 @@
     seatsLeft: seatsLeft,
     claimPartySlot: claimPartySlot,
     classesForWeek: classesForWeek,
+    schoolOpen: schoolOpen,
+    weekdayOf: weekdayOf,
+    minutesOf: minutesOf,
+    hhmm: hhmm,
+    classSchools: CLASS_SCHOOLS,
     videosFor: videosFor,
     upcomingEvents: upcomingEvents,
     studioEvents: studioEvents,
