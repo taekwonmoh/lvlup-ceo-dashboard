@@ -91,7 +91,7 @@ Safety vars in that file stay sandbox / off: `AUTHORIZENET_MODE=sandbox`, `BILLI
 
 Waunakee first, then East Madison, then Verona, then DeForest, then the two Go Ninja schools. Each school uses its own Authorize.net merchant.
 
-The week of December 28, 2026, re-run the shadow dry run on a fresh GymDesk export before the December 31 cutover. January 1, 2027 billing runs on the CRM. See [MIGRATION.md](MIGRATION.md).
+The week of December 28, 2026, re-run the shadow dry run on a fresh GymDesk export before the December 31 cutover. January 1, 2027 billing runs on the CRM. That export must include each membership's billing frequency and its scheduled last-paid date (`last_paid_on`) and/or next payment date (`next_payment_date` or `next_bill_on`). `last_paid_on` is the scheduled date of the last tuition draft, the date that draft was supposed to run. Keep a charge date, a settlement date, and GymDesk's any-purchase Last Payment column out of that field. A frequency with neither schedule date rejects the row. Blank GymDesk member ids are counted and listed with their source row on the import summary and the billing-run gate. See [MIGRATION.md](MIGRATION.md).
 
 ## Phase 1 vs Phase 2
 

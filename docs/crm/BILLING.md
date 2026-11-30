@@ -24,9 +24,11 @@ All dates are America/Chicago calendar dates.
 
 Imported GymDesk memberships store `billing_cadence` from the export (`monthly`, `every 4 weeks`, `weekly`, `every 2 weeks`, `every 6 months`, `yearly`). That value is the clock. The plan-name rule does not change it. A blank or unknown frequency is rejected and is not stored as every 4 weeks.
 
+The first draft after the January 1, 2027 cutover is one interval after `last_paid_on` when that date is present, then stepped until it is on or after the cutover. `last_paid_on` is the scheduled date of the last tuition draft. When it is missing, `next_payment_date` or `next_bill_on` is the draft date if it is already on or after the cutover, and is stepped by the cadence until then if it is earlier. A frequency with neither date rejects the row. The join date is not the billing anchor for an import.
+
 The plan-name rule remains only for a plan created in the CRM with no interval of its own: Mini-Tigers and grandfathered plans default to monthly, and every other new plan defaults to every 4 weeks.
 
-`anchor_on` defaults to the membership start date. Staff can set a different anchor on that membership. There is no single company anchor yet.
+For a plan created in the CRM, `anchor_on` defaults to the membership start date. Staff can set a different anchor on that membership. There is no single company anchor yet.
 
 ## Merchant routes
 

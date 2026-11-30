@@ -5,7 +5,9 @@
  * is every 4 weeks when no interval is stored.
  * Imported GymDesk memberships do not use that name rule. Each one keeps the
  * frequency on the membership (`billing_cadence`), parsed from the export.
- * The anchor defaults to the membership start date and can be overridden.
+ * The first draft comes from the scheduled last-paid date, or from GymDesk's
+ * next payment date when that scheduled date is missing. The join date is not
+ * a billing anchor for an import.
  * No charge is sent from this file.
  *
  * Cutover is 2027-01-01. GymDesk bills through December 2026.
@@ -203,12 +205,18 @@ export function periodEndOn(cadence: Cadence, start: string): string {
   return start;
 }
 
+function isoDay(value: string | null | undefined): string {
+  return value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : '';
+}
+
 /**
  * First CRM draft on or after cutover.
- * When GymDesk already collected a period, `lastPaidOn` is that charge date and
- * the next draft is one interval later, then stepped until it is on or after cutover.
- * With no last paid date, the anchor grid is walked to the first date on or after cutover.
- * Dates before cutover are not drafted, so a stale next-bill date cannot catch up December.
+ * `lastPaidOn` is the scheduled date of the last tuition draft. The next draft
+ * is one interval later, then stepped until it is on or after cutover.
+ * With no last paid date, `anchor` is a schedule date (the GymDesk next payment
+ * date). It is kept when it is already on or after cutover, and stepped by the
+ * cadence until then when it is earlier. This function does not invent a date.
+ * Dates before cutover are not drafted, so December is not caught up.
  */
 export function nextBillOnAfterCutover(input: {
   cadence: Cadence;
@@ -217,11 +225,11 @@ export function nextBillOnAfterCutover(input: {
   cutover?: string;
 }): string | null {
   if (input.cadence === 'prepaid_term') return null;
-  const cutover = input.cutover && /^\d{4}-\d{2}-\d{2}$/.test(input.cutover) ? input.cutover : CUTOVER_ON;
-  const lastPaid = input.lastPaidOn && /^\d{4}-\d{2}-\d{2}$/.test(input.lastPaidOn) ? input.lastPaidOn : '';
+  const cutover = isoDay(input.cutover) || CUTOVER_ON;
+  const lastPaid = isoDay(input.lastPaidOn);
   let cursor = '';
   if (lastPaid) cursor = stepCadence(lastPaid, input.cadence);
-  else if (/^\d{4}-\d{2}-\d{2}$/.test(input.anchor)) cursor = input.anchor;
+  else if (isoDay(input.anchor)) cursor = input.anchor;
   else throw new Error('A membership needs a last paid date or an anchor to schedule the next draft.');
   let guard = 0;
   while (cursor < cutover) {
@@ -230,6 +238,34 @@ export function nextBillOnAfterCutover(input: {
     cursor = next;
   }
   return cursor;
+}
+
+/**
+ * First draft for an imported GymDesk membership.
+ * Precedence is the scheduled last tuition draft (`lastPaidOn`), then GymDesk's
+ * next payment date (`nextPaymentOn`). `lastPaidOn` steps one interval forward,
+ * then forward again until the date is on or after cutover. A next payment date
+ * on or after cutover is used as the draft date. An earlier next payment date
+ * is stepped by the cadence until it is on or after cutover. Neither the join
+ * date nor a hardcoded date is an anchor. Returns null when both dates are missing.
+ */
+export function importedNextBillOn(input: {
+  cadence: Cadence;
+  lastPaidOn?: string | null;
+  nextPaymentOn?: string | null;
+  cutover?: string;
+}): string | null {
+  if (input.cadence === 'prepaid_term') return null;
+  const cutover = isoDay(input.cutover) || CUTOVER_ON;
+  const lastPaid = isoDay(input.lastPaidOn);
+  const nextPayment = isoDay(input.nextPaymentOn);
+  if (!lastPaid && !nextPayment) return null;
+  return nextBillOnAfterCutover({
+    cadence: input.cadence,
+    anchor: lastPaid || nextPayment,
+    lastPaidOn: lastPaid || null,
+    cutover,
+  });
 }
 
 /** Draft dates in [from, through], inclusive. A 4-week plan can land twice in one calendar month. */

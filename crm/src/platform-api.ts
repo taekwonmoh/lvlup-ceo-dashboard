@@ -11,7 +11,7 @@ import { findCardPayload, prepareCharge, type ChargeEnv } from './charge-gate.ts
 import { compareShadowDay, type ShadowMember } from './shadow-billing.ts';
 import { membershipCadence, merchantAccountFor } from './billing.ts';
 import { billingRunGates } from './billing-run.ts';
-import { importStaging, parsePayments, parseStagingImport, type StagingHold, type StagingWaiver } from './import-job.ts';
+import { blankMemberIdReport, importStaging, parsePayments, parseStagingImport, type StagingHold, type StagingWaiver } from './import-job.ts';
 import type { CimProfile } from './gymdesk.ts';
 import { pathAhead } from './journey.ts';
 import { dunningSchedule } from './dunning.ts';
@@ -416,6 +416,9 @@ export async function handlePlatform(input: {
     }
     const merchantLocationId = String(body.merchantLocationId || '');
     const scoped = rows.rows.filter(row => merchantAccountFor(String(row.location_id)).merchantLocationId === merchantLocationId);
+    const staged = parseStagingImport(fx.membersCsv);
+    const blankRows = blankMemberIdReport({ rejected: staged.rejected, members: staged.members }).rows
+      .filter(row => !merchantLocationId || !row.locationId || row.locationId === merchantLocationId);
     const gated = billingRunGates(scoped.map(row => {
       const memberId = row.gymdesk_member_id == null ? '' : String(row.gymdesk_member_id);
       return {
@@ -440,7 +443,7 @@ export async function handlePlatform(input: {
         imported: true,
         status: String(row.status || ''),
       };
-    }));
+    }), blankRows);
     const readyIds = new Set(gated.ready.map(row => row.id));
     const blockedMemberIds = new Set(
       gated.blocked.map(row => row.memberId).filter((id): id is string => !!id),
@@ -489,8 +492,15 @@ export async function handlePlatform(input: {
       plan: row.plan,
       amountCents: row.amountCents,
       reasons: row.reasons,
+      row: row.row ?? null,
     }));
-    const summary = { ...report, blocked, submitted: false };
+    const summary = {
+      ...report,
+      blocked,
+      blankMemberIds: gated.blankMemberIds,
+      blankMemberIdRows: gated.blankMemberIdRows,
+      submitted: false,
+    };
     await pool.query(
       `insert into billing_shadow_runs (merchant_location_id, run_on, summary) values ($1, $2, $3::jsonb)
        on conflict (merchant_location_id, run_on) do update set summary = excluded.summary`,
