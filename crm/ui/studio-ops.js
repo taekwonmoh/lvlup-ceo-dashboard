@@ -379,6 +379,341 @@
     return body + '</section>';
   }
 
+  /* Sample month series for Vital Stats. The latest active-student count is the
+     Nov 30, 2026 snapshot. Every earlier month, and all revenue, is seeded so a
+     reload draws the same line. Nothing here calls the desk API. */
+  var TREND_ARM = { waunakee: 21000, verona: 20000, eastmad: 18000, deforest: 16500, goninjaW: 8900, goninjaV: 8500 };
+  var TREND_ORDER = ['waunakee', 'verona', 'eastmad', 'deforest', 'goninjaW', 'goninjaV'];
+  var TREND_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  function trendHash(text) {
+    var h = 2166136261;
+    for (var i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  function trendRng(seed) {
+    var state = seed >>> 0;
+    return function () {
+      state = (state + 0x6D2B79F5) >>> 0;
+      var t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function trendRound1(n) {
+    return Math.round(Number(n) * 10) / 10;
+  }
+
+  function trendMonthMeta(key) {
+    var year = Number(key.slice(0, 4));
+    var month = Number(key.slice(5, 7));
+    var label = TREND_MONTHS[month - 1] || key;
+    return { key: key, label: label, yearLabel: label + ' ' + year, month: month, year: year };
+  }
+
+  function trendKeysEnding(endKey, count) {
+    var year = Number(endKey.slice(0, 4));
+    var month = Number(endKey.slice(5, 7));
+    var keys = [];
+    for (var i = count - 1; i >= 0; i--) {
+      var dt = new Date(Date.UTC(year, month - 1 - i, 1));
+      keys.push(dt.getUTCFullYear() + '-' + String(dt.getUTCMonth() + 1).padStart(2, '0'));
+    }
+    return keys;
+  }
+
+  function trendAnchorBook() {
+    var config = typeof globalThis !== 'undefined' ? globalThis.CRM_GYMDESK_COUNTS : null;
+    if (config && config.schools) {
+      var anchors = {};
+      TREND_ORDER.forEach(function (id) {
+        var school = config.schools[id];
+        if (!school || !school.active) return;
+        var total = 0;
+        Object.keys(school.active).forEach(function (key) { total += Number(school.active[key]) || 0; });
+        if (total > 0) anchors[id] = total;
+      });
+      if (Object.keys(anchors).length) {
+        return {
+          anchors: anchors,
+          month: String(config.asOf || '2026-11-30').slice(0, 7),
+          source: 'gymdesk-counts-2026-11-30',
+          realActive: true,
+        };
+      }
+    }
+    var fallback = {};
+    CATALOG.schools.forEach(function (school) { fallback[school.id] = school.active; });
+    return { anchors: fallback, month: '2026-11', source: 'studio-catalog', realActive: false };
+  }
+
+  function trendNetRate(id, key) {
+    var rng = trendRng(trendHash(id + '|net|' + key));
+    var month = Number(key.slice(5, 7));
+    if (month === 6 || month === 7) return -0.006 - rng() * 0.014;
+    if (month === 8) return -0.004 + rng() * 0.006;
+    if (month === 9 || month === 10) return 0.01 + rng() * 0.012;
+    return 0.003 + rng() * 0.01;
+  }
+
+  function trendAttrition(id, key) {
+    var rng = trendRng(trendHash(id + '|attr|' + key));
+    var month = Number(key.slice(5, 7));
+    var spike = 3 + (trendHash(id + '|spike') % 5);
+    if (month === spike) return 0.036 + rng() * 0.014;
+    return 0.016 + rng() * 0.016;
+  }
+
+  function trendFinish(row) {
+    var base = row.activeStudents + row.cancels;
+    row.attritionPct = base ? trendRound1((row.cancels / base) * 100) : 0;
+    row.conversionPct = row.trials ? trendRound1((row.newEnrollments / row.trials) * 100) : 0;
+    return row;
+  }
+
+  function trendSchoolRows(id, anchor, keys) {
+    var active = new Array(keys.length);
+    active[keys.length - 1] = anchor;
+    for (var i = keys.length - 2; i >= 0; i--) {
+      var prev = Math.round(active[i + 1] / (1 + trendNetRate(id, keys[i + 1])));
+      active[i] = prev > 0 ? prev : 1;
+    }
+    var rows = [];
+    for (var m = 1; m < keys.length; m++) {
+      var key = keys[m];
+      var end = active[m];
+      var start = active[m - 1];
+      var target = trendAttrition(id, key);
+      var cancels = Math.max(0, Math.round((target * end) / (1 - target)));
+      var neu = end - start + cancels;
+      if (neu < 0) {
+        cancels = Math.max(0, start - end);
+        neu = end - start + cancels;
+      }
+      if (neu < 1) {
+        var bump = 1 + Math.floor(trendRng(trendHash(id + '|bump|' + key))() * 3);
+        neu += bump;
+        cancels += bump;
+      }
+      var convRng = trendRng(trendHash(id + '|conv|' + key));
+      var conv = 0.52 + convRng() * 0.22 + Math.min(0.08, (m / keys.length) * 0.08);
+      if (conv > 0.82) conv = 0.82;
+      var trials = Math.max(neu, Math.round(neu / conv) || neu);
+      if (trials === neu) trials += 1;
+      var revRng = trendRng(trendHash(id + '|rev|' + key));
+      var monthNum = Number(key.slice(5, 7));
+      var camp = monthNum >= 6 && monthNum <= 8 ? 1.08 + revRng() * 0.14 : 1;
+      var revenueCents = Math.round((end * (TREND_ARM[id] || 15000) * (0.96 + revRng() * 0.08) * camp) / 100) * 100;
+      var meta = trendMonthMeta(key);
+      rows.push({
+        key: meta.key,
+        label: meta.label,
+        yearLabel: meta.yearLabel,
+        activeStudents: end,
+        revenueCents: revenueCents,
+        newEnrollments: neu,
+        cancels: cancels,
+        trials: trials,
+      });
+    }
+    return rows;
+  }
+
+  function vitalSeries(scope, locationIds) {
+    var book = trendAnchorBook();
+    var ids = TREND_ORDER.filter(function (id) {
+      if (book.anchors[id] == null) return false;
+      if (locationIds && locationIds.length && locationIds.indexOf(id) < 0) return false;
+      if (scope && scope !== 'all' && scope !== id) return false;
+      return true;
+    });
+    var keys = trendKeysEnding(book.month, 13);
+    var bySchool = ids.map(function (id) { return trendSchoolRows(id, book.anchors[id], keys); });
+    var months = [];
+    if (bySchool.length) {
+      for (var i = 0; i < bySchool[0].length; i++) {
+        var summed = {
+          key: bySchool[0][i].key,
+          label: bySchool[0][i].label,
+          yearLabel: bySchool[0][i].yearLabel,
+          activeStudents: 0,
+          revenueCents: 0,
+          newEnrollments: 0,
+          cancels: 0,
+          trials: 0,
+        };
+        bySchool.forEach(function (rows) {
+          summed.activeStudents += rows[i].activeStudents;
+          summed.revenueCents += rows[i].revenueCents;
+          summed.newEnrollments += rows[i].newEnrollments;
+          summed.cancels += rows[i].cancels;
+          summed.trials += rows[i].trials;
+        });
+        months.push(trendFinish(summed));
+      }
+    }
+    return {
+      sample: true,
+      live: false,
+      label: 'Sample trend data',
+      anchorMonth: book.month,
+      anchorSource: book.source,
+      activeAnchored: book.realActive,
+      beltTestFeeCents: 0,
+      feeModel: 'included_2027',
+      feeLabel: 'Included with tuition',
+      charges: false,
+      sends: false,
+      scope: !scope || scope === 'all' || ids.length !== 1 ? 'all' : ids[0],
+      locationIds: ids,
+      months: months,
+    };
+  }
+
+  function trendSvg(kind, rows, pick, tall) {
+    var w = 300;
+    var h = tall ? 148 : 58;
+    var n = rows.length || 1;
+    var slot = w / n;
+    var values = rows.map(pick);
+    var max = 0;
+    values.forEach(function (value) { if (value > max) max = value; });
+    var ink = kind === 'line-ink' ? '#06090f' : '#2563eb';
+    var topPad = tall ? 26 : 4;
+    var body = '';
+    if (kind === 'bar' || kind === 'paired') {
+      var peak = 0;
+      rows.forEach(function (row) {
+        var primary = kind === 'paired' ? row.newEnrollments : pick(row);
+        if (primary > peak) peak = primary;
+        if (kind === 'paired' && row.cancels > peak) peak = row.cancels;
+      });
+      peak = peak * 1.08 || 1;
+      var base = h - 1.5;
+      var room = base - topPad;
+      rows.forEach(function (row, i) {
+        var primary = kind === 'paired' ? row.newEnrollments : pick(row);
+        var bh = primary > 0 ? Math.max(2, (primary / peak) * room) : 0;
+        var bw = slot * (kind === 'paired' ? 0.3 : 0.58);
+        var gap = kind === 'paired' ? slot * 0.08 : 0;
+        var pairW = kind === 'paired' ? bw * 2 + gap : bw;
+        var x = i * slot + (slot - pairW) / 2;
+        var y = base - bh;
+        var fill = i === rows.length - 1 && kind === 'bar' ? '#1e40af' : ink;
+        body += '<rect x="' + trendRound1(x) + '" y="' + trendRound1(y) + '" width="' + trendRound1(bw) + '" height="' + trendRound1(bh) + '" rx="1.5" fill="' + fill + '"></rect>';
+        if (kind === 'paired') {
+          var ch = row.cancels > 0 ? Math.max(2, (row.cancels / peak) * room) : 0;
+          body += '<rect x="' + trendRound1(x + bw + gap) + '" y="' + trendRound1(base - ch) + '" width="' + trendRound1(bw) + '" height="' + trendRound1(ch) + '" rx="1.5" fill="#06090f"></rect>';
+        }
+      });
+    } else {
+      var min = values[0];
+      values.forEach(function (value) { if (value < min) min = value; });
+      if (min === max) max = min + 1;
+      var span = max - min;
+      var lo = Math.max(0, min - span * 0.22);
+      var hi = max + span * 0.18;
+      if (hi === lo) hi = lo + 1;
+      var coords = values.map(function (value, i) {
+        return { x: (i + 0.5) * slot, y: topPad + (1 - (value - lo) / (hi - lo)) * (h - topPad - 6) };
+      });
+      var line = coords.map(function (pt, i) { return (i ? 'L' : 'M') + trendRound1(pt.x) + ' ' + trendRound1(pt.y); }).join('');
+      var area = line + 'L' + trendRound1(coords[coords.length - 1].x) + ' ' + (h - 1) + 'L' + trendRound1(coords[0].x) + ' ' + (h - 1) + 'Z';
+      var wash = kind === 'line-ink' ? 'rgba(6,9,15,0.08)' : 'rgba(37,99,235,0.16)';
+      body += '<path d="' + area + '" fill="' + wash + '"></path><path d="' + line + '" fill="none" stroke="' + ink + '" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"></path>';
+      if (!tall) {
+        coords.forEach(function (pt, i) {
+          var hot = i === coords.length - 1;
+          body += '<circle cx="' + trendRound1(pt.x) + '" cy="' + trendRound1(pt.y) + '" r="' + (hot ? 3.5 : 2.4) + '" fill="' + (hot ? ink : '#fff') + '" stroke="' + ink + '" stroke-width="1.5"></circle>';
+        });
+      }
+    }
+    var fit = tall ? 'none' : 'xMidYMid meet';
+    return '<svg viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="' + fit + '" aria-hidden="true">' + body + '</svg>';
+  }
+
+  function trendDelta(esc, current, prior, goodDir) {
+    if (prior == null || !isFinite(prior) || !isFinite(current)) return '';
+    var diff = current - prior;
+    var dir = diff > 0.0001 ? 'up' : diff < -0.0001 ? 'down' : 'flat';
+    var tone = dir === 'flat' ? 'flat' : dir === goodDir ? 'good' : 'bad';
+    var pct = prior === 0 ? null : trendRound1((diff / Math.abs(prior)) * 100);
+    var text = pct == null ? (dir === 'down' ? 'Down' : 'Up') : Math.abs(pct).toFixed(1) + '%';
+    var spoken = dir === 'flat' ? 'No change from the prior month' : (dir === 'up' ? 'Up ' : 'Down ') + text + ' from the prior month';
+    if (goodDir === 'down') spoken += '. Lower is better';
+    var icon = dir === 'flat'
+      ? '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg>'
+      : '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="' + (dir === 'up' ? 'M6 2.2 10.2 8.2H1.8Z' : 'M6 9.8 1.8 3.8h8.4Z') + '" fill="currentColor"></path></svg>';
+    return '<span class="vital-delta ' + tone + '" title="' + esc(spoken) + '">' + icon + '<span>' + esc(text) + '</span></span>';
+  }
+
+  function vitalTrendsHtml(ctx, schools) {
+    var esc = ctx.esc;
+    var ids = (schools || []).map(function (school) { return school.locationId; }).filter(Boolean);
+    if (!ids.length) return '';
+    var scope = ids.length === 1 ? ids[0] : 'all';
+    var series = vitalSeries(scope, ids);
+    if (!series.months.length) return '';
+    var range = ctx.ui && ctx.ui.vitalRange === 12 ? 12 : 6;
+    var rows = series.months.slice(-range);
+    var openId = ctx.ui && ctx.ui.vitalOpen || '';
+    var place = ids.length === 1 ? ((SCHOOLS[ids[0]] && SCHOOLS[ids[0]].short) || ids[0]) : 'All schools';
+    var activeLine = series.activeAnchored
+      ? (ids.length === 1
+        ? 'November 2026 active students at ' + place + ' match the Nov 30, 2026 count snapshot.'
+        : 'November 2026 active students across all schools match the Nov 30, 2026 count snapshot.')
+      : 'Active students use the sandbox roster.';
+    var metrics = [
+      { id: 'revenue', title: 'Total revenue', sample: true, kind: 'bar', good: 'up', pick: function (row) { return row.revenueCents; }, text: function (row) { return moneyText(row.revenueCents); }, tip: function (row) { return moneyText(row.revenueCents); } },
+      { id: 'students', title: 'Active students', kind: 'line', good: 'up', pick: function (row) { return row.activeStudents; }, text: function (row) { return String(row.activeStudents); }, tip: function (row) { return String(row.activeStudents) + ' students'; } },
+      { id: 'attrition', title: 'Attrition rate', kind: 'line-ink', good: 'down', pick: function (row) { return row.attritionPct; }, text: function (row) { return trendRound1(row.attritionPct).toFixed(1) + '%'; }, tip: function (row) { return trendRound1(row.attritionPct).toFixed(1) + '% attrition'; } },
+      { id: 'flow', title: 'New enrollments vs cancels', kind: 'paired', good: 'up', pick: function (row) { return row.newEnrollments; }, text: function (row) { return String(row.newEnrollments); }, tip: function (row) { return row.newEnrollments + ' new, ' + row.cancels + ' cancels'; } },
+      { id: 'conversion', title: 'Trial-to-member conversion', kind: 'line', good: 'up', pick: function (row) { return row.conversionPct; }, text: function (row) { return trendRound1(row.conversionPct).toFixed(1) + '%'; }, tip: function (row) { return trendRound1(row.conversionPct).toFixed(1) + '% converted'; } },
+    ];
+    var cards = metrics.map(function (metric) {
+      var last = rows[rows.length - 1];
+      var prior = rows.length > 1 ? rows[rows.length - 2] : null;
+      var open = openId === metric.id;
+      var chosenKey = ctx.ui && ctx.ui.vitalPoint;
+      var chosen = rows.filter(function (row) { return row.key === chosenKey; })[0] || last;
+      var flowExtra = metric.id === 'flow' ? '<span class="vital-aside">' + last.cancels + ' cancels</span>' : '';
+      var sampleMark = metric.sample ? '<em>Sample</em>' : '';
+      var legend = metric.kind === 'paired' ? '<span class="vital-legend"><i class="new"></i>New <i class="cancel"></i>Cancels</span>' : '';
+      var expand = '';
+      if (open) {
+        var hits = rows.map(function (row) {
+          var on = row.key === chosen.key ? ' on' : '';
+          return '<button type="button" class="' + on.trim() + '" data-act="vital-point" data-id="' + metric.id + '" data-month="' + esc(row.key) + '" data-value="' + esc(metric.tip(row)) + '" aria-label="' + esc(row.yearLabel + ', ' + metric.tip(row)) + '" aria-pressed="' + (on ? 'true' : 'false') + '"></button>';
+        }).join('');
+        var axis = rows.map(function (row) { return '<span>' + esc(row.label) + '</span>'; }).join('');
+        expand = '<div class="vital-expand"><div class="vital-plot">' + trendSvg(metric.kind, rows, metric.pick, true) +
+          '<div class="vital-hits" style="--n:' + rows.length + '">' + hits + '</div></div>' +
+          '<div class="vital-axis" style="--n:' + rows.length + '">' + axis + '</div>' +
+          legend +
+          '<p class="vital-readout">' + esc(chosen.yearLabel) + ' · ' + esc(metric.tip(chosen)) + '</p></div>';
+      }
+      return '<article class="vital-card' + (open ? ' open' : '') + (metric.kind === 'line-ink' ? ' ink' : '') + '" data-metric="' + metric.id + '">' +
+        '<button type="button" class="vital-card-hit" data-act="vital-card" data-id="' + metric.id + '" aria-expanded="' + (open ? 'true' : 'false') + '">' +
+        '<span class="vital-k">' + esc(metric.title) + sampleMark + '</span>' +
+        '<span class="vital-top"><strong>' + esc(metric.text(last)) + '</strong>' + flowExtra +
+        (prior ? trendDelta(esc, metric.pick(last), metric.pick(prior), metric.good) : '') + '</span>' +
+        (open ? '' : '<span class="vital-spark">' + trendSvg(metric.kind, rows, metric.pick, false) + '</span>' + legend) +
+        '<span class="vital-hint">' + (open ? 'Tap to close' : 'Tap for months') + '</span></button>' +
+        expand + '</article>';
+    }).join('');
+    var sixOn = range === 6;
+    return '<div class="vital-tools"><div class="segment vital-range" role="group" aria-label="Trend range">' +
+      '<button type="button" class="' + (sixOn ? 'on' : '') + '" data-act="vital-range" data-months="6" aria-pressed="' + (sixOn ? 'true' : 'false') + '">6 mo</button>' +
+      '<button type="button" class="' + (sixOn ? '' : 'on') + '" data-act="vital-range" data-months="12" aria-pressed="' + (sixOn ? 'false' : 'true') + '">12 mo</button></div>' +
+      '<p class="vital-sample"><strong>' + esc(series.label) + '.</strong> ' + esc(activeLine) + ' Revenue, attrition, enrollments, cancels, trial conversion, and every month before November are sample and stay the same on every visit. Revenue history is sample. Belt testing is included with tuition.</p></div>' +
+      '<div class="vital-trends" data-range="' + range + '">' + cards + '</div>';
+  }
+
   function pulseHtml(ctx) {
     var esc = ctx.esc;
     var picked = scopeNow(ctx);
@@ -450,7 +785,7 @@
     }
     var empty = schools.length ? '' : '<p class="quiet">No school is assigned to this login.</p>';
     return '<section class="pulse vital" aria-label="Vital Stats"><div class="pulse-head"><h2>Vital Stats</h2><p class="meta">' + esc(title) + '. Sandbox totals. Belt testing is included with tuition. Nothing was sent or charged.</p></div>' +
-      empty + '<div class="kpis vital-kpis">' + tiles + '</div><p class="meta">Projected is collected plus 96% of tuition still ahead this month.</p>' + tuitionCard(ctx, report, picked.scope) + breakdown + '</section>';
+      empty + '<div class="vital-feature">' + vitalTrendsHtml(ctx, schools) + '<p class="vital-today-kicker">Today</p><div class="kpis vital-kpis vital-today">' + tiles + '</div><p class="meta">Projected is collected plus 96% of tuition still ahead this month.</p></div>' + tuitionCard(ctx, report, picked.scope) + breakdown + '</section>';
   }
 
   function switcher(ctx) {
@@ -869,6 +1204,27 @@
 
   function handle(act, el, ctx) {
     var id = el.getAttribute('data-id');
+    if (act === 'vital-range') {
+      ctx.ui.vitalRange = el.getAttribute('data-months') === '12' ? 12 : 6;
+      ctx.ui.vitalPoint = '';
+      ctx.ui.holdScroll = true;
+      ctx.render();
+      return true;
+    }
+    if (act === 'vital-card') {
+      ctx.ui.vitalOpen = ctx.ui.vitalOpen === id ? '' : id;
+      ctx.ui.vitalPoint = '';
+      ctx.ui.holdScroll = true;
+      ctx.render();
+      return true;
+    }
+    if (act === 'vital-point') {
+      ctx.ui.vitalOpen = id || ctx.ui.vitalOpen;
+      ctx.ui.vitalPoint = el.getAttribute('data-month') || '';
+      ctx.ui.holdScroll = true;
+      ctx.render();
+      return true;
+    }
     if (act === 'report-apply') {
       var cycle = (document.getElementById('report-cycle') || {}).value || '2026-c5';
       var compare = (document.getElementById('report-compare') || {}).value || '';
@@ -1109,6 +1465,7 @@
     scoreAttempt: scoreAttempt,
     testingReadiness: testingReadiness,
     pulseHtml: pulseHtml,
+    vitalSeries: vitalSeries,
     switcher: switcher,
     line: line,
     retentionHtml: retentionHtml,
