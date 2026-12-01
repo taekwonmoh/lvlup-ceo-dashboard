@@ -35,6 +35,7 @@ import { handleStudio } from '../../src/studio-ops.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
+import { handlePartyRsvp } from '../../src/parties.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import type { SqlPool } from '../../src/query.ts';
 import { clientMessage } from './redact.ts';
@@ -53,6 +54,8 @@ export type CrmRuntimeEnv = {
   WEBHOOK_DELIVERY_ENABLED?: string;
   PRODUCTIVITY_ENABLED?: string;
   EVENT_PUBLIC_BOOKING_ENABLED?: string;
+  PARTY_RSVP_ENABLED?: string;
+  PARTY_HOST_VIEW_DAYS?: string;
   WATCHLIST_WEBHOOK_SECRET?: string;
   CRM_ALLOW_LOCAL_TOKENS?: string;
   CRM_TOKEN_SECRET?: string;
@@ -239,6 +242,16 @@ export async function dispatchCrm(input: {
         events: sampleStudioEvents(),
       });
     }
+    if (parts[0] === 'v1' && parts[1] === 'public' && (parts[2] === 'parties' || parts[2] === 'party-host')) {
+      return handlePartyRsvp({
+        method,
+        parts,
+        search: url.searchParams,
+        body: await readJson(),
+        env,
+        actor: null,
+      });
+    }
     if (isPublicPlatformPath(parts)) {
       const result = await platformCtx(null);
       if (result) return result;
@@ -313,6 +326,16 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+      });
+    }
+    if (parts[0] === 'v1' && parts[1] === 'parties' && parts[2] === 'rsvp') {
+      return handlePartyRsvp({
+        method,
+        parts,
+        search: url.searchParams,
+        body: await readJson(),
+        env,
+        actor,
       });
     }
     if (isAuthedPlatformPath(parts)) {

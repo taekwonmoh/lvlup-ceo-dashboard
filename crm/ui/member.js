@@ -17,6 +17,7 @@
     pickupSchool: 'waunakee',
     address: { line1: '100 Sample Lane', city: 'Waunakee', region: 'WI', postal: '53597' },
     partyStep: 1,
+    partyHost: '',
     party: { locationId: '', date: '', time: '', packageId: '' },
     day: store.today,
     cardOpen: false,
@@ -494,13 +495,14 @@
   }
 
   function parties(who) {
+    if (ui.partyHost && window.CrmParties) return hostPanel();
     var step = ui.partyStep;
     var bars = '<div class="steps">' + [1, 2, 3].map(function (n) { return '<i class="' + (n <= step ? 'on' : '') + '"></i>'; }).join('') + '</div>';
     if (step === 1) {
       return '<h1>Birthday party</h1><p class="lede">Step 1 of 3 · Pick a school</p>' + bars +
         '<div class="stack">' + data.schools.map(function (row) {
           return '<button type="button" class="choice" data-act="party-school" data-id="' + esc(row.id) + '"><strong>' + esc(row.name) + '</strong><span class="meta">' + esc(row.city) + '</span></button>';
-        }).join('') + '</div>';
+        }).join('') + '</div>' + familyParties(who);
     }
     if (step === 2) {
       var school = uiLib.school(ui.party.locationId);
@@ -526,14 +528,38 @@
       '<div class="card"><h3>' + esc(pack ? pack.name : 'Package') + '</h3><p>' + esc(school.name) + (school.city ? ' · ' + school.city : '') + '</p><p>' + esc(rules.prettyDate(ui.party.date) + ' · ' + (time ? time.label : '')) + '</p><div class="price">' + esc(pack ? uiLib.money(pack.cents) : '') + '</div><p class="meta">Preview only. The room is held in this sample so two families cannot take the same time.</p></div>' +
       '<button type="button" class="big primary" data-act="party-confirm">Book party</button>' +
       '<button type="button" class="textbtn" data-act="party-back">Back</button>' +
+      familyParties(who) +
       partyList();
+  }
+
+  function hostPanel() {
+    var lib = window.CrmParties;
+    var row = lib.findSlug(ui.partyHost) || lib.findToken(ui.partyHost);
+    var qr = '';
+    try {
+      if (row && window.CrmQr) qr = window.CrmQr.svgUrl(row.publicUrl, row.childFirst + ' ' + row.childLast);
+    } catch (err) { qr = ''; }
+    return '<button type="button" class="textbtn" data-act="party-host-back">Back</button>' + lib.hostHtml(row, { qr: qr });
+  }
+
+  function familyParties(who) {
+    var lib = window.CrmParties;
+    if (!lib) return '';
+    var rows = lib.partiesForMember(who.id);
+    if (!rows.length) return '';
+    return '<h2>Your RSVP list</h2>' + rows.map(function (row) {
+      var view = lib.hostView(row);
+      var tally = view ? view.totals.rsvped + ' RSVP\'d · ' + view.totals.capacity + ' spots' : 'Host link expired';
+      return '<button type="button" class="card party-card" data-act="party-host" data-id="' + esc(row.slug) + '"><strong>' + esc(row.childFirst + ' ' + row.childLast) + '</strong><span class="meta">' + esc(tally) + '</span></button>';
+    }).join('');
   }
 
   function partyList() {
     var mine = store.parties.filter(function (row) { return row.personId === store.personId; });
     if (!mine.length) return '';
     return '<h2>Booked</h2>' + mine.map(function (row) {
-      return '<div class="card ready"><strong>' + esc(uiLib.school(row.locationId).name) + '</strong><div>' + esc(rules.prettyDate(row.date) + ' · ' + row.time) + '</div></div>';
+      var link = row.slug ? '<button type="button" class="big" data-act="party-host" data-id="' + esc(row.slug) + '">Open the RSVP list</button>' : '';
+      return '<div class="card ready"><strong>' + esc(uiLib.school(row.locationId).name) + '</strong><div>' + esc(rules.prettyDate(row.date) + ' · ' + row.time) + '</div>' + link + '</div>';
     }).join('');
   }
 
@@ -724,6 +750,20 @@
     if (act === 'party-back') { ui.partyStep = Math.max(1, ui.partyStep - 1); render(); return; }
     if (act === 'party-next') { ui.partyStep = 3; render(); return; }
     if (act === 'party-confirm') { confirmParty(who); return; }
+    if (act === 'party-host') { ui.partyHost = el.getAttribute('data-id') || ''; ui.tab = 'parties'; render(); return; }
+    if (act === 'party-host-back') { ui.partyHost = ''; render(); return; }
+    if (act === 'party-copy') {
+      var copiedText = el.getAttribute('data-url') || '';
+      var copyTarget = el.getAttribute('data-target');
+      if (copyTarget) {
+        var copyNode = document.getElementById(copyTarget);
+        copiedText = copyNode ? copyNode.value : copiedText;
+      }
+      var copied = function () { toast('ok', 'Copied.'); };
+      if (navigator.clipboard && navigator.clipboard.writeText && copiedText) navigator.clipboard.writeText(copiedText).then(copied, copied);
+      else copied();
+      return;
+    }
     if (act === 'practiced') {
       var key = who.id + '|' + store.today + '|' + el.getAttribute('data-id');
       store.practiced[key] = !store.practiced[key];
@@ -863,19 +903,33 @@
     var request = { locationId: ui.party.locationId, date: ui.party.date, time: ui.party.time };
     var claim = rules.claimPartySlot(store.parties, request);
     if (!claim.ok) { toast('bad', claim.reason); ui.partyStep = 2; return; }
+    var page = window.CrmParties ? window.CrmParties.bookFromPreview({
+      locationId: request.locationId,
+      date: request.date,
+      time: request.time,
+      packageId: ui.party.packageId,
+      hostName: 'Jordan Sample',
+      hostEmail: 'jordan.sample@example.test',
+      childName: who.first + ' ' + who.last,
+      childAge: String(who.age || ''),
+      hostMemberId: who.role === 'parent' ? '' : who.id,
+    }) : null;
     store.parties.push({
-      id: 'party-' + Date.now(),
+      id: page ? page.id : 'party-' + Date.now(),
       locationId: request.locationId,
       date: request.date,
       time: request.time,
       packageId: ui.party.packageId,
       personId: who.id,
       status: 'booked',
+      slug: page ? page.slug : '',
+      publicUrl: page ? page.publicUrl : '',
     });
     save();
     ui.partyStep = 1;
     ui.party = { locationId: '', date: '', time: '', packageId: '' };
-    toast('ok', 'Party booked. That time is now taken.');
+    ui.partyHost = page ? page.slug : '';
+    toast('ok', page ? 'Party booked. The guest RSVP page is ready.' : 'Party booked. That time is now taken.');
   }
 
   function pullLive() {
@@ -985,6 +1039,10 @@
 
   var memberParams = new URLSearchParams(location.search);
   if (memberParams.get('person')) store.personId = memberParams.get('person');
+  if (memberParams.get('host')) {
+    ui.partyHost = memberParams.get('host');
+    ui.tab = 'parties';
+  }
   if (window.CrmScheduler) window.CrmScheduler.use(window.CrmScheduler.ensureState(store.scheduleState));
   window.addEventListener('hashchange', onHash);
   window.addEventListener('storage', function () { store = uiLib.load(); render(); });
