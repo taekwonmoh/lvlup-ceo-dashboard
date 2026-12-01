@@ -50,6 +50,7 @@ const growth = (globalThis as unknown as {
       inView?: (id: string) => boolean;
       icon?: (name: string) => string;
     }) => string;
+    askHtml: (ctx: { esc: (value: unknown) => string; store: { growth?: Record<string, unknown> } }) => string;
     handle: (act: string, el: { getAttribute: (name: string) => string | null }, ctx: Record<string, unknown>) => boolean;
   };
 }).CrmGrowth;
@@ -137,4 +138,25 @@ test('the staff today screen puts the event strip above needs attention', () => 
   assert.match(today, /strip \+ attention \+ ask/);
   assert.match(staff, /function eventsSection\(/);
   assert.match(staff, /rows\.map\(eventCard\)/);
+});
+
+test('today ask suggestions are one pill row and hide once an answer is showing', () => {
+  const store: { growth?: { question?: string; answer?: { title: string; detail: string; rows: string[] } } } = {};
+  const html = growth.askHtml({ esc, store });
+  assert.match(html, /class="ask-pills"/);
+  assert.match(html, /class="ask-go primary"/);
+  assert.equal((html.match(/data-act="ask-chip"/g) || []).length, 6);
+  assert.match(html, /Which students are at risk of quitting\?/);
+  assert.match(html, /What is our CAC by school and channel\?/);
+  assert.equal(html.includes('class="chips"'), false);
+  assert.equal(html.includes('class="big'), false);
+  assert.equal(html.includes('tel:'), false);
+  store.growth = store.growth || {};
+  store.growth.question = 'Best trial conversion school?';
+  store.growth.answer = { title: 'Best trial conversion', detail: 'Sample.', rows: ['LVLUP Verona · 40%'] };
+  const answered = growth.askHtml({ esc, store });
+  assert.equal(answered.includes('ask-pills'), false);
+  assert.match(answered, /value="Best trial conversion school\?"/);
+  assert.match(answered, />Best trial conversion</);
+  assert.match(answered, /data-act="ask-go"/);
 });

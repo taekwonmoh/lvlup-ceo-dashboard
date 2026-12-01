@@ -253,11 +253,12 @@
     var g = bag(ctx.store);
     var answer = g.answer;
     var chips = ['Which students are at risk of quitting?', 'Projected revenue next month by school?', 'Best trial conversion school?', 'Who has a birthday next week?', 'What was our attrition rate last month?', 'What is our CAC by school and channel?'];
-    return '<section class="ask-bar"><h2>Ask LVLUP CRM</h2><div class="ask-row"><label class="grow">Question<input id="ask-q" placeholder="Which students are at risk of quitting?" value="' + esc(g.question || '') + '"></label>' +
-      '<button type="button" class="big primary" data-act="ask-go">Ask</button></div>' +
-      '<div class="chips">' + chips.map(function (text) {
-        return '<button type="button" class="chip" data-act="ask-chip" data-q="' + esc(text) + '">' + esc(text) + '</button>';
-      }).join('') + '</div>' +
+    var pills = answer ? '' : '<div class="ask-pills" aria-label="Sample questions">' + chips.map(function (text) {
+      return '<button type="button" class="chip" data-act="ask-chip" data-q="' + esc(text) + '">' + esc(text) + '</button>';
+    }).join('') + '</div>';
+    return '<section class="ask-bar"><h2>Ask LVLUP CRM</h2><div class="ask-row"><label class="grow" for="ask-q">Question<input id="ask-q" placeholder="Which students are at risk of quitting?" value="' + esc(g.question || '') + '"></label>' +
+      '<button type="button" class="ask-go primary" data-act="ask-go">Ask</button></div>' +
+      pills +
       (answer ? '<article class="card"><h3>' + esc(answer.title) + '</h3><p>' + esc(answer.detail) + '</p>' + (answer.rows || []).map(function (row) { return '<p class="meta">' + esc(row) + '</p>'; }).join('') + '</article>' : '') +
       '</section>';
   }
