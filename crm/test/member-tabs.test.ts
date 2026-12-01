@@ -41,9 +41,11 @@ function memory() {
   };
 }
 
-function boot(hash: string) {
+function boot(hash: string, saved?: unknown) {
   const listeners: Record<string, Array<() => void>> = {};
   let current = hash;
+  const store = memory();
+  if (saved != null) store.setItem('lvlupCrmPreviewV1', JSON.stringify(saved));
   const app = {
     innerHTML: '',
     addEventListener(type: string, fn: () => void) {
@@ -78,7 +80,7 @@ function boot(hash: string) {
     document,
     location,
     history,
-    localStorage: memory(),
+    localStorage: store,
     sessionStorage: memory(),
   };
   context.window = context;
@@ -97,11 +99,13 @@ function boot(hash: string) {
     app,
     location,
     click(tab: string) {
+      this.act('tab', { 'data-tab': tab });
+    },
+    act(name: string, attrs: Record<string, string> = {}) {
       const el = {
-        getAttribute(name: string) {
-          if (name === 'data-act') return 'tab';
-          if (name === 'data-tab') return tab;
-          return null;
+        getAttribute(key: string) {
+          if (key === 'data-act') return name;
+          return attrs[key] || null;
         },
         closest() { return el; },
       };
@@ -167,4 +171,38 @@ test('deep links and the back button keep the member tab in sync', () => {
   assert.equal(shop.location.hash, '#shop');
   assert.equal(activeLabel(shop.app.innerHTML), 'more');
   assert.doesNotMatch(shop.app.innerHTML, /<h2>More<\/h2>/);
+});
+
+test('member home shows upcoming event banners and a tap opens Register', () => {
+  const stale = {
+    personId: 'riley',
+    extraEvents: [
+      { id: 'extra-clinic', title: 'Sample Weekend', type: 'Clinic', date: '2027-03-01', time: '10:00', locationId: 'verona', blurb: 'A sample clinic.' },
+    ],
+    eventSignups: [],
+  };
+  const home = boot('', stale);
+  const html = home.app.innerHTML;
+  assert.match(html, /class="event-strip member-events"/);
+  assert.match(html, /class="event-scroll"/);
+  assert.match(html, /scroll-snap|event-banner/);
+  assert.match(html, /event-banner-img/);
+  assert.match(html, /images\/event-banners\/summer-camp\.svg/);
+  assert.match(html, /Summer Camp/);
+  assert.match(html, /Sample Weekend/);
+  assert.match(html, /images\/event-banners\/clinic\.svg/);
+  assert.match(html, /lvlup-logo-white\.png/);
+  assert.match(html, /class="bottom member-tabs"/);
+  assert.equal(html.includes('tel:'), false);
+  assert.equal(html.includes('sms:'), false);
+  const id = html.match(/data-act="event-open" data-id="(gnw-summer-camp)"/);
+  assert.ok(id);
+  home.act('event-open', { 'data-id': 'gnw-summer-camp' });
+  assert.equal(home.location.hash, '#events');
+  assert.equal(activeLabel(home.app.innerHTML), 'events');
+  assert.match(home.app.innerHTML, /id="event-gnw-summer-camp"/);
+  assert.match(home.app.innerHTML, /images\/event-banners\/summer-camp\.svg/);
+  assert.match(home.app.innerHTML, />Register</);
+  assert.match(home.app.innerHTML, /class="bottom member-tabs"/);
+  assert.equal(home.app.innerHTML.includes('tel:'), false);
 });

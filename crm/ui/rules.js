@@ -321,15 +321,15 @@
 
   function studioEvents() {
     return [
-      { id: 'gnw-summer-camp', title: 'Summer Camp', type: 'Summer Camp', date: '2027-06-14', endDate: '2027-06-18', time: '09:00', locationId: 'goninjaW', blurb: 'Half day and full day at Go Ninja Waunakee. Ages 5 to 12. Sample week.', capacity: 24, registered: 6, memberPriceCents: 14900, nonMemberPriceCents: 17900 },
-      { id: 'gnv-summer-camp', title: 'Summer Camp', type: 'Summer Camp', date: '2027-06-21', endDate: '2027-06-25', time: '09:00', locationId: 'goninjaV', blurb: 'Half day and full day at Go Ninja Verona. Ages 5 to 12. Sample week.', capacity: 20, registered: 4, memberPriceCents: 14900, nonMemberPriceCents: 17900 },
-      { id: 'gnw-pno', title: "Parents' Night Out", type: "Parents' Night Out", date: '2026-12-11', time: '18:00', locationId: 'goninjaW', blurb: 'Friday evening at Go Ninja Waunakee. Games and a sample pizza night.', capacity: 16, registered: 5, memberPriceCents: 2500, nonMemberPriceCents: 3500 },
-      { id: 'gnv-pno', title: "Parents' Night Out", type: "Parents' Night Out", date: '2026-12-18', time: '18:00', locationId: 'goninjaV', blurb: 'Friday evening at Go Ninja Verona. Games and a sample pizza night.', capacity: 16, registered: 3, memberPriceCents: 2500, nonMemberPriceCents: 3500 },
-      { id: 'gnw-skills', title: 'Ninja skills night', type: 'Clinic', date: '2026-12-09', time: '17:30', locationId: 'goninjaW', blurb: 'A Go Ninja skills night. Stays on the Go Ninja portal unless someone checks the box.', capacity: 18, registered: 2, memberPriceCents: 0, nonMemberPriceCents: 1500, showInLvlupMemberPortal: false },
-      { id: 'belt-test', title: 'Belt test', type: 'Belt test', date: '2026-12-12', time: '09:00', locationId: 'waunakee', blurb: 'Color belts at Waunakee. Belt testing is included with tuition.', capacity: 40, registered: 12, memberPriceCents: 0, nonMemberPriceCents: 0, showInLvlupMemberPortal: false },
-      { id: 'clinic', title: 'Sparring clinic', type: 'Clinic', date: '2026-12-05', time: '11:00', locationId: 'verona', blurb: 'Bring sparring gear if you have it.', capacity: 20, registered: 8, memberPriceCents: 4000, nonMemberPriceCents: 5500, showInLvlupMemberPortal: false },
-      { id: 'tournament', title: 'Winter tournament', type: 'Tournament', date: '2027-01-16', time: '08:00', locationId: 'eastmad', blurb: 'East Madison. Sample tournament day.', capacity: 80, registered: 22, memberPriceCents: 7500, nonMemberPriceCents: 9000, showInLvlupMemberPortal: false },
-      { id: 'parents-night', title: "Parents' Night Out", type: "Parents' Night Out", date: '2026-12-04', time: '18:00', locationId: 'eastmad', blurb: 'Drop off at East Madison. This LVLUP night is not a Go Ninja cross-brand listing.', capacity: 18, registered: 7, memberPriceCents: 2500, nonMemberPriceCents: 3500, showInLvlupMemberPortal: false },
+      { id: 'gnw-summer-camp', title: 'Summer Camp', type: 'Summer Camp', date: '2027-06-14', endDate: '2027-06-18', time: '09:00', locationId: 'goninjaW', blurb: 'Half day and full day at Go Ninja Waunakee. Ages 5 to 12. Sample week.', capacity: 24, registered: 6, memberPriceCents: 14900, nonMemberPriceCents: 17900, photo: '../../images/event-banners/summer-camp.svg' },
+      { id: 'gnv-summer-camp', title: 'Summer Camp', type: 'Summer Camp', date: '2027-06-21', endDate: '2027-06-25', time: '09:00', locationId: 'goninjaV', blurb: 'Half day and full day at Go Ninja Verona. Ages 5 to 12. Sample week.', capacity: 20, registered: 4, memberPriceCents: 14900, nonMemberPriceCents: 17900, photo: '../../images/event-banners/summer-camp.svg' },
+      { id: 'gnw-pno', title: "Parents' Night Out", type: "Parents' Night Out", date: '2026-12-11', time: '18:00', locationId: 'goninjaW', blurb: 'Friday evening at Go Ninja Waunakee. Games and a sample pizza night.', capacity: 16, registered: 5, memberPriceCents: 2500, nonMemberPriceCents: 3500, photo: '../../images/event-banners/parents-night.svg' },
+      { id: 'gnv-pno', title: "Parents' Night Out", type: "Parents' Night Out", date: '2026-12-18', time: '18:00', locationId: 'goninjaV', blurb: 'Friday evening at Go Ninja Verona. Games and a sample pizza night.', capacity: 16, registered: 3, memberPriceCents: 2500, nonMemberPriceCents: 3500, photo: '../../images/event-banners/parents-night.svg' },
+      { id: 'gnw-skills', title: 'Ninja skills night', type: 'Clinic', date: '2026-12-09', time: '17:30', locationId: 'goninjaW', blurb: 'A Go Ninja skills night. Stays on the Go Ninja portal unless someone checks the box.', capacity: 18, registered: 2, memberPriceCents: 0, nonMemberPriceCents: 1500, showInLvlupMemberPortal: false, photo: '../../images/event-banners/clinic.svg' },
+      { id: 'belt-test', title: 'Belt test', type: 'Belt test', date: '2026-12-12', time: '09:00', locationId: 'waunakee', blurb: 'Color belts at Waunakee. Belt testing is included with tuition.', capacity: 40, registered: 12, memberPriceCents: 0, nonMemberPriceCents: 0, showInLvlupMemberPortal: false, photo: '../../images/event-banners/belt-test.svg' },
+      { id: 'clinic', title: 'Sparring clinic', type: 'Clinic', date: '2026-12-05', time: '11:00', locationId: 'verona', blurb: 'Bring sparring gear if you have it.', capacity: 20, registered: 8, memberPriceCents: 4000, nonMemberPriceCents: 5500, showInLvlupMemberPortal: false, photo: '../../images/event-banners/clinic.svg' },
+      { id: 'tournament', title: 'Winter tournament', type: 'Tournament', date: '2027-01-16', time: '08:00', locationId: 'eastmad', blurb: 'East Madison. Sample tournament day.', capacity: 80, registered: 22, memberPriceCents: 7500, nonMemberPriceCents: 9000, showInLvlupMemberPortal: false, photo: '../../images/event-banners/tournament.svg' },
+      { id: 'parents-night', title: "Parents' Night Out", type: "Parents' Night Out", date: '2026-12-04', time: '18:00', locationId: 'eastmad', blurb: 'Drop off at East Madison. This LVLUP night is not a Go Ninja cross-brand listing.', capacity: 18, registered: 7, memberPriceCents: 2500, nonMemberPriceCents: 3500, showInLvlupMemberPortal: false, photo: '../../images/event-banners/parents-night.svg' },
     ].map(decorateEvent);
   }
 
@@ -371,11 +371,52 @@
     return memberPortalEvents(today, 'lvlup', []);
   }
 
+  var EVENT_BANNER_FILES = {
+    summer_camp: 'summer-camp.svg',
+    pno: 'parents-night.svg',
+    belt_test: 'belt-test.svg',
+    clinic: 'clinic.svg',
+    tournament: 'tournament.svg',
+    party: 'party.svg',
+    seminar: 'seminar.svg',
+    other: 'other.svg',
+  };
+
+  function eventBannerPath(eventType) {
+    var file = EVENT_BANNER_FILES[eventType] || EVENT_BANNER_FILES.other;
+    return '../../images/event-banners/' + file;
+  }
+
   function safeEventPhoto(url) {
     var value = String(url || '').trim();
     if (/^https:\/\/[^\s"'<>]+$/.test(value)) return value;
     if (/^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml)[^\s"'<>]*$/.test(value)) return value;
+    if (/^(?:\.\.\/){2}images\/event-banners\/[a-z0-9-]+\.svg$/.test(value)) return value;
     return '';
+  }
+
+  function eventBannerSrc(row) {
+    var photo = safeEventPhoto(row && (row.photo || row.banner));
+    if (photo) return photo;
+    return safeEventPhoto(eventBannerPath(row && row.eventType));
+  }
+
+  function eventLogoSrc(row) {
+    return row && row.brand === 'goninja'
+      ? '../../images/goninja-logo-white.png'
+      : '../../images/lvlup-logo-white.png';
+  }
+
+  function eventBannerMedia(row, escape, schoolName) {
+    var src = eventBannerSrc(row);
+    var place = typeof schoolName === 'function' ? schoolName(row.locationId) : '';
+    var badge = place ? '<span class="event-banner-loc">' + escape(place) + '</span>' : '';
+    var picture = src
+      ? '<img class="event-banner-img" alt="" src="' + escape(src) + '">'
+      : '<span class="event-banner-art art-other"></span>';
+    return '<span class="event-banner-media">' + picture +
+      '<img class="event-banner-logo" alt="" src="' + escape(eventLogoSrc(row)) + '">' +
+      badge + '</span>';
   }
 
   function deskUpcomingEvents(events, today, allow) {
@@ -399,19 +440,13 @@
       });
     };
     var label = typeof schoolName === 'function' ? schoolName : function (id) { return id || ''; };
-    var arts = { summer_camp: 'camp', pno: 'pno', belt_test: 'test', clinic: 'clinic', tournament: 'tournament', party: 'party', seminar: 'seminar', other: 'other' };
     var rows = deskUpcomingEvents(events, today, allow);
     var cards = rows.map(function (row) {
-      var art = arts[row.eventType] || 'other';
-      var photo = safeEventPhoto(row.photo);
-      var media = photo
-        ? '<img class="event-banner-img" alt="" src="' + escape(photo) + '">'
-        : '<span class="event-banner-art art-' + art + '"></span>';
       var when = prettyDate(row.date);
       if (row.endDate && row.endDate !== row.date) when += ' – ' + prettyDate(row.endDate);
       var booked = (Number(row.registered) || 0) + ' / ' + (Number(row.capacity) || 0);
       return '<button type="button" class="event-banner" data-act="event-jump" data-id="' + escape(row.id) + '">' +
-        '<span class="event-banner-media">' + media + '</span>' +
+        eventBannerMedia(row, escape, label) +
         '<span class="event-banner-copy"><strong>' + escape(row.title) + '</strong>' +
         '<span class="event-banner-date">' + escape(when) + '</span>' +
         '<span class="meta">' + escape(label(row.locationId)) + '</span>' +
@@ -422,6 +457,30 @@
       : '<p class="quiet">No upcoming events for this school.</p>';
     return '<section class="event-strip" aria-label="Upcoming events"><div class="event-strip-head"><h2>Upcoming events</h2>' +
       '<button type="button" class="textbtn" data-act="tab" data-tab="schedule">Schedule</button></div>' + body + '</section>';
+  }
+
+  function memberEventBannersHtml(events, today, esc, schoolName) {
+    var escape = typeof esc === 'function' ? esc : function (value) {
+      return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+      });
+    };
+    var label = typeof schoolName === 'function' ? schoolName : function (id) { return id || ''; };
+    var rows = deskUpcomingEvents(events, today, 'all');
+    if (!rows.length) return '';
+    var cards = rows.map(function (row) {
+      var when = prettyDate(row.date);
+      if (row.endDate && row.endDate !== row.date) when += ' – ' + prettyDate(row.endDate);
+      return '<button type="button" class="event-banner" data-act="event-open" data-id="' + escape(row.id) + '">' +
+        eventBannerMedia(row, escape, label) +
+        '<span class="event-banner-copy"><span class="event-banner-type">' + escape(row.type || 'Event') + '</span>' +
+        '<strong>' + escape(row.title) + '</strong>' +
+        '<span class="event-banner-date">' + escape(when) + '</span>' +
+        '<span class="meta">' + escape(label(row.locationId)) + '</span></span></button>';
+    }).join('');
+    return '<section class="event-strip member-events" aria-label="Featured events"><div class="event-strip-head"><h2>Featured events</h2>' +
+      '<button type="button" class="textbtn" data-act="events-all">All events</button></div>' +
+      '<div class="event-scroll" tabindex="0" aria-label="Featured events">' + cards + '</div></section>';
   }
 
   function partyDates(today) {
@@ -479,6 +538,9 @@
     memberPortalEvents: memberPortalEvents,
     deskUpcomingEvents: deskUpcomingEvents,
     eventStripHtml: eventStripHtml,
+    memberEventBannersHtml: memberEventBannersHtml,
+    eventBannerMedia: eventBannerMedia,
+    eventBannerSrc: eventBannerSrc,
     safeEventPhoto: safeEventPhoto,
     partyDates: partyDates,
     monthCells: monthCells,

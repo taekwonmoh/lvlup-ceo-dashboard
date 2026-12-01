@@ -35,6 +35,12 @@ const rules = (globalThis as unknown as {
       esc: (value: unknown) => string,
       schoolName: (id: string) => string,
     ) => string;
+    memberEventBannersHtml: (
+      events: unknown[],
+      today: string,
+      esc: (value: unknown) => string,
+      schoolName: (id: string) => string,
+    ) => string;
     safeEventPhoto: (url: string) => string;
   };
 }).CrmRules;
@@ -78,6 +84,8 @@ test('upcoming event strip follows the school filter and drops past dates', () =
   assert.match(html, /Sparring clinic/);
   assert.match(html, /LVLUP Verona/);
   assert.match(html, /8 \/ 20 booked/);
+  assert.match(html, /images\/event-banners\/clinic\.svg/);
+  assert.match(html, /lvlup-logo-white\.png/);
   assert.equal(html.includes('Belt test'), false);
   assert.equal(html.includes('tel:'), false);
   assert.equal(html.includes('sms:'), false);
@@ -86,8 +94,24 @@ test('upcoming event strip follows the school filter and drops past dates', () =
   ], '2026-12-01', 'all', esc, () => 'Go Ninja Waunakee');
   assert.match(withPhoto, /<img class="event-banner-img"/);
   assert.match(withPhoto, /src="https:\/\/example\.test\/camp\.png"/);
+  assert.match(withPhoto, /goninja-logo-white\.png/);
   assert.equal(rules.safeEventPhoto('javascript:alert(1)'), '');
+  assert.equal(rules.safeEventPhoto('../../images/event-banners/clinic.svg'), '../../images/event-banners/clinic.svg');
+  assert.equal(rules.safeEventPhoto('../../../secrets.svg'), '');
   assert.equal(rules.decorateEvent({ id: 'plain', title: 'Plain', type: 'Clinic', date: '2026-12-09', locationId: 'verona' }).photo, '');
+  const clinic = events.find(row => row.id === 'clinic');
+  assert.equal(clinic?.photo, '../../images/event-banners/clinic.svg');
+  const home = rules.memberEventBannersHtml(events, '2026-12-01', esc, (id) => id === 'eastmad' ? 'LVLUP East Madison' : id);
+  assert.match(home, /class="event-scroll"/);
+  assert.match(home, /member-events/);
+  assert.match(home, /data-act="event-open"/);
+  assert.match(home, /event-banner-img/);
+  assert.match(home, /images\/event-banners\/parents-night\.svg/);
+  assert.match(home, /Parents' Night Out|Parents&#39; Night Out/);
+  assert.match(home, /LVLUP East Madison/);
+  assert.equal(home.includes('tel:'), false);
+  assert.equal(home.includes('sms:'), false);
+  assert.equal(home.includes('booked'), false);
 });
 
 test('needs attention is a short prioritized list with dismiss and snooze', () => {

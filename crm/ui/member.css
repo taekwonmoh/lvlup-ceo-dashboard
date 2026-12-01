@@ -20,6 +20,40 @@ body[data-app="member"] .member-tabs .navbtn span {
   letter-spacing: 0;
 }
 
+body[data-app="member"] .member-events {
+  margin: 4px 0 16px;
+}
+
+body[data-app="member"] .member-events .textbtn {
+  width: auto;
+  min-height: 32px;
+  padding: 0;
+  color: var(--blue-deep);
+}
+
+body[data-app="member"] .member-events .event-scroll {
+  margin-inline: -18px;
+  padding: 2px 18px 12px;
+  scroll-padding-inline: 18px;
+  gap: 12px;
+}
+
+body[data-app="member"] .member-events .event-banner {
+  width: min(78vw, 300px);
+}
+
+body[data-app="member"] .member-events .event-banner-media {
+  height: 148px;
+}
+
+body[data-app="member"] .member-events .event-banner:active {
+  transform: scale(0.98);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body[data-app="member"] .member-events .event-banner:active { transform: none; }
+}
+
 body[data-app="member"] .sheet {
   z-index: 30;
 }
