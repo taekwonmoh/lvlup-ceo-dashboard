@@ -28,9 +28,9 @@
       { id: 'legacy', name: 'Legacy', cents: 34900, every: 'mo', sample: true, upgrade: true },
     ],
     'Go Ninja': [
-      { id: 'ma57', name: 'Movement Academy (Ages 5–7)', cents: 13900, every: 'mo', real: true },
-      { id: 'ma812', name: 'Movement Academy (Ages 8–12)', cents: 15900, every: 'mo', real: true },
-      { id: 'afterschool', name: 'After School', cents: 0, every: 'mo', sample: true, tbd: true },
+      { id: 'ma57', name: 'Movement Academy (Ages 5–7)', cents: 13900, every: 'session', sample: true, note: '8-week session — verify the rate' },
+      { id: 'ma812', name: 'Movement Academy (Ages 8–12)', cents: 15900, every: 'session', sample: true, note: '8-week session — verify the rate' },
+      { id: 'afterschool', name: 'After School (per week)', cents: 12900, every: 'wk', sample: true, note: 'placeholder — verify the rate' },
       { id: 'camp', name: 'Summer Camp (per week)', cents: 29900, every: 'wk', real: true, note: 'Aug weeks are $319' },
     ],
   };
@@ -75,7 +75,7 @@
     return DISCOUNTS.filter(function (d) { return d.id === id; })[0] || DISCOUNTS[0];
   }
   function everyLabel(every) {
-    return every === 'wk' ? 'week' : 'month';
+    return every === 'wk' ? 'week' : every === 'session' ? 'session' : 'month';
   }
   function today() {
     var d = new Date();
@@ -164,10 +164,10 @@
       var list = membershipsFor(s.school, s.path);
       h += '<label class="en-field"><span>' + (s.path === 'upgrade' ? 'Upgrade to' : 'Membership') + '</span><select data-en="plan">' +
         list.map(function (m) {
-          var price = m.tbd ? 'price TBD' : money(m.cents) + '/' + everyLabel(m.every);
+          var price = money(m.cents) + '/' + everyLabel(m.every);
           return '<option value="' + m.id + '"' + (m.id === s.plan ? ' selected' : '') + '>' + esc(m.name) + ' · ' + price + '</option>';
         }).join('') + '</select>' +
-        (q.plan && (q.plan.sample || q.plan.tbd) ? '<small class="en-note">' + (q.plan.tbd ? 'After-School price not set yet — placeholder.' : 'Sample price — confirm the real rate.') + (q.plan.note ? ' ' + esc(q.plan.note) + '.' : '') + '</small>' : (q.plan && q.plan.note ? '<small class="en-note">' + esc(q.plan.note) + '.</small>' : '')) +
+        (q.plan && q.plan.sample ? '<small class="en-note">⚠ ' + esc(q.plan.note || 'Sample price — confirm the real rate') + '</small>' : (q.plan && q.plan.note ? '<small class="en-note">' + esc(q.plan.note) + '</small>' : '')) +
         '</label>';
       // Discount
       h += '<label class="en-field"><span>Discount or promotion</span><select data-en="discount">' +
@@ -183,11 +183,11 @@
       h += '<div class="en-review-row"><span>Free trial class</span><strong>' + esc(prettyDate(s.start)) + '</strong></div>';
       h += '<div class="en-review-row big"><span>Due today</span><strong>' + money(0) + '</strong></div>';
     } else {
-      h += '<div class="en-review-row"><span>' + esc(q.plan ? q.plan.name : '') + '</span><strong>' + (q.plan && q.plan.tbd ? '—' : money(q.baseCents) + '/' + everyLabel(q.every)) + '</strong></div>';
+      h += '<div class="en-review-row"><span>' + esc(q.plan ? q.plan.name : '') + '</span><strong>' + money(q.baseCents) + '/' + everyLabel(q.every) + '</strong></div>';
       if (q.discountCents > 0) h += '<div class="en-review-row off"><span>' + esc(discountById(s.discount).label.split(' —')[0].split('…')[0]) + '</span><strong>−' + money(q.discountCents) + '</strong></div>';
       h += '<div class="en-review-row"><span>Starts</span><strong>' + esc(prettyDate(s.start)) + '</strong></div>';
-      var dueLabel = q.every === 'wk' ? 'Per week' : 'Billed monthly';
-      h += '<div class="en-review-row big"><span>' + dueLabel + '</span><strong>' + (q.plan && q.plan.tbd ? 'TBD' : money(q.dueCents) + '/' + everyLabel(q.every)) + '</strong></div>';
+      var dueLabel = q.every === 'wk' ? 'Per week' : q.every === 'session' ? 'Per 8-week session' : 'Billed monthly';
+      h += '<div class="en-review-row big"><span>' + dueLabel + '</span><strong>' + money(q.dueCents) + '/' + everyLabel(q.every) + '</strong></div>';
     }
     h += '</div>';
     // Actions / hand-off
@@ -272,7 +272,7 @@
     } else {
       h += '<div class="enp-sum-row"><span>Starts</span><strong>' + esc(prettyDate(sel.start)) + '</strong></div>';
       if (q.discountCents > 0) h += '<div class="enp-sum-row off"><span>' + esc(discountById(sel.discount).label.split(' —')[0].split('…')[0]) + '</span><strong>−' + money(q.discountCents) + '</strong></div>';
-      h += '<div class="enp-price">' + (q.plan && q.plan.tbd ? 'Price TBD' : money(q.dueCents)) + '<small>/' + everyLabel(q.every) + '</small></div>';
+      h += '<div class="enp-price">' + money(q.dueCents) + '<small>/' + everyLabel(q.every) + '</small></div>';
     }
     h += '</div>';
     // Details
