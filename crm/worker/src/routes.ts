@@ -32,7 +32,8 @@ import { handleDesk } from '../../src/desk.ts';
 import { handleProductivity } from '../../src/productivity.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
-import { handleCrossBrandEvents } from '../../src/cross-brand-events.ts';
+import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
+import { handlePublicEvents } from '../../src/event-links.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import type { SqlPool } from '../../src/query.ts';
 import { clientMessage } from './redact.ts';
@@ -50,6 +51,7 @@ export type CrmRuntimeEnv = {
   PUSH_DELIVERY_ENABLED?: string;
   WEBHOOK_DELIVERY_ENABLED?: string;
   PRODUCTIVITY_ENABLED?: string;
+  EVENT_PUBLIC_BOOKING_ENABLED?: string;
   WATCHLIST_WEBHOOK_SECRET?: string;
   CRM_ALLOW_LOCAL_TOKENS?: string;
   CRM_TOKEN_SECRET?: string;
@@ -226,6 +228,16 @@ export async function dispatchCrm(input: {
         loadStaging: () => loaders.loadPlatformFixtures(),
       });
     };
+    if (parts[0] === 'v1' && parts[1] === 'public' && parts[2] === 'events') {
+      return handlePublicEvents({
+        method,
+        parts,
+        search: url.searchParams,
+        body: await readJson(),
+        env,
+        events: sampleStudioEvents(),
+      });
+    }
     if (isPublicPlatformPath(parts)) {
       const result = await platformCtx(null);
       if (result) return result;

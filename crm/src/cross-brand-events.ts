@@ -6,6 +6,17 @@
 import { CrmError } from './errors.ts';
 import type { Actor } from './auth.ts';
 import { assertStaff } from './auth.ts';
+import {
+  assignPublicLinks,
+  assertEventSlug,
+  assertPrograms,
+  bookingDefaults,
+  publicEventUrl,
+  priceLabel,
+  sampleRegistrations,
+  slugifyEvent,
+  uniqueEventSlug,
+} from './event-links.ts';
 
 export const GO_NINJA_LOCATIONS = ['goninjaW', 'goninjaV'] as const;
 export const STUDIO_LOCATIONS = ['waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV'] as const;
@@ -52,6 +63,15 @@ export type StudioEvent = {
   published: boolean;
   memberPriceCents: number;
   nonMemberPriceCents: number;
+  slug: string;
+  publicUrl: string;
+  audience: 'public' | 'members';
+  eligiblePrograms: string[];
+  waiverRequired: boolean;
+  registrationOpensOn: string;
+  registrationClosesOn: string;
+  promoCode: string;
+  waitlist: number;
 };
 
 type RawEvent = {
@@ -68,6 +88,14 @@ type RawEvent = {
   memberPriceCents: number;
   nonMemberPriceCents: number;
   showInLvlupMemberPortal?: boolean;
+  slug?: string;
+  audience?: 'public' | 'members';
+  eligiblePrograms?: string[];
+  waiverRequired?: boolean;
+  registrationOpensOn?: string;
+  registrationClosesOn?: string;
+  promoCode?: string;
+  waitlist?: number;
 };
 
 export function isGoNinjaLocation(locationId: string): boolean {
@@ -113,16 +141,30 @@ export function decorateStudioEvent(raw: RawEvent): StudioEvent {
   const show = raw.showInLvlupMemberPortal == null
     ? defaultShowInLvlupMemberPortal(raw.locationId, eventType)
     : raw.showInLvlupMemberPortal === true;
+  const endDate = raw.endDate || raw.date;
+  const brand = isGoNinjaLocation(raw.locationId) ? 'goninja' : 'lvlup';
+  const links = bookingDefaults({
+    eventType,
+    endDate,
+    audience: raw.audience,
+    eligiblePrograms: raw.eligiblePrograms,
+    waiverRequired: raw.waiverRequired,
+    registrationOpensOn: raw.registrationOpensOn,
+    registrationClosesOn: raw.registrationClosesOn,
+    promoCode: raw.promoCode,
+    waitlist: raw.waitlist,
+  });
+  const slug = raw.slug || slugifyEvent(raw.title, raw.date);
   return {
     id: raw.id,
     title: raw.title,
     type: EVENT_TYPE_LABELS[eventType],
     eventType,
     date: raw.date,
-    endDate: raw.endDate || raw.date,
+    endDate,
     time: raw.time,
     locationId: raw.locationId,
-    brand: isGoNinjaLocation(raw.locationId) ? 'goninja' : 'lvlup',
+    brand,
     blurb: raw.blurb,
     showInLvlupMemberPortal: show,
     visibleToBrands: visibleToBrands(raw.locationId, show),
@@ -131,6 +173,9 @@ export function decorateStudioEvent(raw: RawEvent): StudioEvent {
     published: true,
     memberPriceCents: eventType === 'belt_test' ? 0 : raw.memberPriceCents,
     nonMemberPriceCents: eventType === 'belt_test' ? 0 : raw.nonMemberPriceCents,
+    slug,
+    publicUrl: publicEventUrl(brand, slug),
+    ...links,
   };
 }
 
@@ -259,10 +304,28 @@ const SAMPLE_EVENTS: RawEvent[] = [
     nonMemberPriceCents: 3500,
     showInLvlupMemberPortal: false,
   },
+  {
+    id: 'open-mat',
+    title: 'Open mat',
+    type: 'Clinic',
+    date: '2026-12-20',
+    time: '12:00',
+    locationId: 'waunakee',
+    blurb: 'A full sample clinic at Waunakee. New signups join the waitlist.',
+    capacity: 8,
+    registered: 8,
+    memberPriceCents: 0,
+    nonMemberPriceCents: 0,
+    showInLvlupMemberPortal: false,
+    audience: 'members',
+    eligiblePrograms: ['taekwondo'],
+    waiverRequired: false,
+    waitlist: 2,
+  },
 ];
 
 export function sampleStudioEvents(_today?: string): StudioEvent[] {
-  return SAMPLE_EVENTS.map(decorateStudioEvent);
+  return assignPublicLinks(SAMPLE_EVENTS.map(decorateStudioEvent));
 }
 
 export function filterStudioEvents<T extends { locationId: string; showInLvlupMemberPortal: boolean }>(
@@ -275,12 +338,11 @@ export function filterStudioEvents<T extends { locationId: string; showInLvlupMe
   return events.slice();
 }
 
-export function sortStaffEvents<T extends { locationId: string; showInLvlupMemberPortal: boolean; date: string }>(events: T[]): T[] {
+export function sortStaffEvents<T extends { date: string; time?: string; title?: string }>(events: T[]): T[] {
   return events.slice().sort((a, b) => {
-    const rankA = isCrossBrandLvlupOffer(a) ? 0 : 1;
-    const rankB = isCrossBrandLvlupOffer(b) ? 0 : 1;
-    if (rankA !== rankB) return rankA - rankB;
-    return a.date.localeCompare(b.date) || a.locationId.localeCompare(b.locationId);
+    return a.date.localeCompare(b.date)
+      || String(a.time || '').localeCompare(String(b.time || ''))
+      || String(a.title || '').localeCompare(String(b.title || ''));
   });
 }
 
@@ -315,6 +377,16 @@ export type EventWrite = {
   blurb?: string;
   capacity?: number;
   showInLvlupMemberPortal?: boolean | null;
+  slug?: string;
+  audience?: string;
+  eligiblePrograms?: string[] | string;
+  waiverRequired?: boolean;
+  registrationOpensOn?: string;
+  registrationClosesOn?: string;
+  promoCode?: string;
+  memberPriceCents?: number;
+  nonMemberPriceCents?: number;
+  waitlist?: number;
 };
 
 function assertLocation(locationId: string) {
@@ -355,7 +427,9 @@ export function eventFromWrite(input: EventWrite, id: string): StudioEvent {
   const title = assertTitle(String(input.title || input.name || ''));
   const show = readFlag(input.showInLvlupMemberPortal, locationId, eventType);
   const capacity = Number(input.capacity);
-  return decorateStudioEvent({
+  const memberPrice = Number(input.memberPriceCents);
+  const guestPrice = Number(input.nonMemberPriceCents);
+  const drafted = decorateStudioEvent({
     id,
     title,
     type: eventType || title,
@@ -366,10 +440,21 @@ export function eventFromWrite(input: EventWrite, id: string): StudioEvent {
     blurb: String(input.blurb || 'Added from the staff desk. Nothing was charged.').slice(0, 240),
     capacity: Number.isFinite(capacity) && capacity > 0 ? Math.min(200, Math.round(capacity)) : 16,
     registered: 0,
-    memberPriceCents: 0,
-    nonMemberPriceCents: 0,
+    memberPriceCents: Number.isFinite(memberPrice) && memberPrice > 0 ? Math.round(memberPrice) : 0,
+    nonMemberPriceCents: Number.isFinite(guestPrice) && guestPrice > 0 ? Math.round(guestPrice) : 0,
     showInLvlupMemberPortal: show,
+    slug: input.slug ? assertEventSlug(String(input.slug)) : slugifyEvent(title, date),
+    audience: input.audience === 'members' ? 'members' : 'public',
+    eligiblePrograms: assertPrograms(input.eligiblePrograms),
+    waiverRequired: input.waiverRequired,
+    registrationOpensOn: input.registrationOpensOn,
+    registrationClosesOn: input.registrationClosesOn,
+    promoCode: input.promoCode,
+    waitlist: 0,
   });
+  const taken = new Map(sampleStudioEvents().map(row => [row.slug, row.id]));
+  const slug = uniqueEventSlug(drafted.slug, taken, id);
+  return { ...drafted, slug, publicUrl: publicEventUrl(drafted.brand, slug) };
 }
 
 export function publicStudioEvent(event: StudioEvent) {
@@ -398,6 +483,18 @@ export function publicStudioEvent(event: StudioEvent) {
     showInLvlupMemberPortal: event.showInLvlupMemberPortal,
     visibleToBrands: event.visibleToBrands,
     crossBrand: isCrossBrandLvlupOffer(event),
+    slug: event.slug,
+    publicUrl: event.publicUrl,
+    audience: event.audience,
+    eligiblePrograms: event.eligiblePrograms,
+    waiverRequired: event.waiverRequired,
+    registrationOpensOn: event.registrationOpensOn,
+    registrationClosesOn: event.registrationClosesOn,
+    promoCode: event.promoCode || null,
+    waitlist: event.waitlist,
+    priceLabel: priceLabel(event.nonMemberPriceCents),
+    memberPriceLabel: priceLabel(event.memberPriceCents),
+    full: spotsLeft === 0,
   };
 }
 
@@ -433,6 +530,18 @@ export function handleCrossBrandEvents(input: {
     if (!found) throw new CrmError(404, 'not_found', 'Event not found.');
     return { status: 200, body: { event: publicStudioEvent(found), charges: false, persisted: false } };
   }
+  if (method === 'GET' && parts.length === 4 && parts[3] === 'registrations') {
+    assertStaff(actor);
+    const id = String(parts[2] || '');
+    const found = sampleStudioEvents().find(row => row.id === id);
+    if (!found) throw new CrmError(404, 'not_found', 'Event not found.');
+    const roster = sampleRegistrations(found);
+    const spotsLeft = Math.max(0, found.capacity - found.registered);
+    return {
+      status: 200,
+      body: { ...roster, spotsLeft, charges: false, persisted: false },
+    };
+  }
   assertStaff(actor);
   if (method === 'POST' && parts.length === 2) {
     const id = /^[a-z0-9-]{1,40}$/i.test(String(input.body.id || '')) ? String(input.body.id) : 'ev-preview';
@@ -444,14 +553,31 @@ export function handleCrossBrandEvents(input: {
     if (!/^[a-z0-9-]{1,40}$/i.test(id)) throw new CrmError(400, 'bad_id', 'Unknown event.');
     const found = sampleStudioEvents().find(row => row.id === id);
     if (!found) throw new CrmError(404, 'not_found', 'Event not found.');
-    if (!('showInLvlupMemberPortal' in input.body) || typeof input.body.showInLvlupMemberPortal !== 'boolean') {
+    if ('showInLvlupMemberPortal' in input.body && typeof input.body.showInLvlupMemberPortal !== 'boolean') {
       throw new CrmError(400, 'bad_flag', 'Also show in LVLUP Member Portal must be on or off.');
     }
-    const event = decorateStudioEvent({
+    const show = 'showInLvlupMemberPortal' in input.body
+      ? input.body.showInLvlupMemberPortal === true
+      : found.showInLvlupMemberPortal;
+    const drafted = decorateStudioEvent({
       ...found,
       type: found.eventType,
-      showInLvlupMemberPortal: input.body.showInLvlupMemberPortal,
+      showInLvlupMemberPortal: show,
+      slug: input.body.slug != null ? assertEventSlug(String(input.body.slug)) : found.slug,
+      audience: input.body.audience === 'members' || input.body.audience === 'public' ? input.body.audience : found.audience,
+      eligiblePrograms: 'eligiblePrograms' in input.body ? assertPrograms(input.body.eligiblePrograms) : found.eligiblePrograms,
+      waiverRequired: 'waiverRequired' in input.body ? input.body.waiverRequired === true : found.waiverRequired,
+      registrationOpensOn: typeof input.body.registrationOpensOn === 'string' ? input.body.registrationOpensOn : found.registrationOpensOn,
+      registrationClosesOn: typeof input.body.registrationClosesOn === 'string' ? input.body.registrationClosesOn : found.registrationClosesOn,
+      promoCode: input.body.promoCode != null ? String(input.body.promoCode) : found.promoCode,
+      capacity: input.body.capacity != null ? Number(input.body.capacity) : found.capacity,
+      memberPriceCents: input.body.memberPriceCents != null ? Number(input.body.memberPriceCents) : found.memberPriceCents,
+      nonMemberPriceCents: input.body.nonMemberPriceCents != null ? Number(input.body.nonMemberPriceCents) : found.nonMemberPriceCents,
+      waitlist: found.waitlist,
     });
+    const taken = new Map(sampleStudioEvents().filter(row => row.id !== id).map(row => [row.slug, row.id]));
+    const slug = uniqueEventSlug(drafted.slug, taken, id);
+    const event = { ...drafted, slug, publicUrl: publicEventUrl(drafted.brand, slug) };
     return { status: 200, body: { event: publicStudioEvent(event), charges: false, persisted: false } };
   }
   throw new CrmError(405, 'method_not_allowed', 'Use GET, POST, or PATCH.');

@@ -23,7 +23,19 @@
     eventLocation: store.staffSchool || 'waunakee',
     eventPortal: false,
     eventEditor: '',
+    eventFocus: '',
     eventFilter: 'all',
+    eventSlug: '',
+    eventCapacity: 16,
+    eventMemberPrice: '0.00',
+    eventGuestPrice: '0.00',
+    eventAudience: 'public',
+    eventPrograms: [],
+    eventOpens: '',
+    eventCloses: '',
+    eventPromo: '',
+    eventWaiver: false,
+    eventBlurb: '',
     portalTouched: false,
     todayView: location.hash === '#lobby' ? 'lobby' : 'desk',
     peopleView: (location.hash === '#metrics' || location.hash === '#growth') ? 'metrics' : (location.hash === '#referrals' ? 'referrals' : (location.hash === '#photos' ? 'photos' : 'members')),
@@ -203,7 +215,7 @@
       '</main></div>' +
       '<nav class="bottom staff-tabs" aria-label="Front desk">' +
       bottomNav() +
-      '</nav>' + moreSheet() + connectSheet() + drawer() + classRosterSheet() + qboDrawer() +
+      '</nav>' + moreSheet() + connectSheet() + drawer() + classRosterSheet() + eventDetailSheet() + qboDrawer() +
       (window.CrmStudio ? window.CrmStudio.bubbleHtml(studioCtx()) : '');
     if (keepY != null) window.scrollTo(0, keepY);
     ui.holdScroll = false;
@@ -1020,7 +1032,7 @@
       if (!row || ids[row.id]) return;
       rows.push(rules.decorateEvent(row));
     });
-    return rules.sortStaffEvents(rows);
+    return rules.sortStaffEvents(rules.assignPublicLinks(rows));
   }
 
   function listedEvents() {
@@ -1042,6 +1054,17 @@
       ui.eventTime = row.time;
       ui.eventLocation = row.locationId;
       ui.eventPortal = row.showInLvlupMemberPortal === true;
+      ui.eventSlug = row.slug || '';
+      ui.eventCapacity = row.capacity || 16;
+      ui.eventMemberPrice = ((Number(row.memberPriceCents) || 0) / 100).toFixed(2);
+      ui.eventGuestPrice = ((Number(row.nonMemberPriceCents) || 0) / 100).toFixed(2);
+      ui.eventAudience = row.audience === 'members' ? 'members' : 'public';
+      ui.eventPrograms = (row.eligiblePrograms || []).slice();
+      ui.eventOpens = row.registrationOpensOn || row.date;
+      ui.eventCloses = row.registrationClosesOn || row.endDate || row.date;
+      ui.eventPromo = row.promoCode || '';
+      ui.eventWaiver = row.waiverRequired === true;
+      ui.eventBlurb = row.blurb || '';
     } else if (ui.eventEditor === 'new') {
       ui.eventName = '';
       ui.eventType = 'Summer Camp';
@@ -1049,6 +1072,17 @@
       ui.eventTime = '09:00';
       ui.eventLocation = schoolId();
       ui.eventPortal = rules.defaultShowInLvlupMemberPortal(schoolId(), 'Summer Camp');
+      ui.eventSlug = '';
+      ui.eventCapacity = 16;
+      ui.eventMemberPrice = '0.00';
+      ui.eventGuestPrice = '0.00';
+      ui.eventAudience = 'public';
+      ui.eventPrograms = [];
+      ui.eventOpens = store.today;
+      ui.eventCloses = store.today;
+      ui.eventPromo = '';
+      ui.eventWaiver = false;
+      ui.eventBlurb = '';
     }
     if (!silent) render();
   }
@@ -1081,6 +1115,7 @@
       '<label class="portal-toggle"><input id="event-portal" type="checkbox"' + (ui.eventPortal ? ' checked' : '') + '>' +
       '<span><strong>Also show in LVLUP Member Portal</strong>' + livePill +
       '<small>On by default for Summer Camp and Parents\' Night Out at Go Ninja Waunakee and Go Ninja Verona. You can change it for any event.</small></span></label>' +
+      eventBookingFields() +
       '<label>Name<input id="event-name" value="' + esc(ui.eventName) + '" placeholder="Summer Camp"></label>' +
       '<label>Host school<select id="event-location">' + data.schools.map(function (row) {
         return eventOption(row.id, row.name, ui.eventLocation);
@@ -1106,7 +1141,73 @@
       '<div>' + esc(when) + '</div>' +
       '<div class="meta">' + esc(place.name) + (place.city ? ' · ' + place.city : '') + '</div>' +
       '<p>' + esc(row.blurb || '') + '</p>' +
-      '<button type="button" class="big" data-act="event-edit" data-id="' + esc(row.id) + '">Edit event</button></article>';
+      '<button type="button" class="big" data-act="event-jump" data-id="' + esc(row.id) + '">Event details</button></article>';
+  }
+
+  function dollarsToCents(value) {
+    var n = Number(String(value || '').replace(/[^0-9.]/g, ''));
+    if (!isFinite(n) || n < 0) return 0;
+    return Math.round(n * 100);
+  }
+
+  function eventBookingFields() {
+    var programs = rules.eventPrograms.map(function (id) {
+      var on = ui.eventPrograms.indexOf(id) >= 0;
+      var label = id === 'go-ninja' ? 'Go Ninja' : id.charAt(0).toUpperCase() + id.slice(1);
+      return '<label class="checkline"><input type="checkbox" data-program="' + esc(id) + '"' + (on ? ' checked' : '') + '>' + esc(label) + '</label>';
+    }).join('');
+    return '<label>Public link<input id="event-slug" value="' + esc(ui.eventSlug) + '" placeholder="parents-night-out-2026-12-04" autocomplete="off"></label>' +
+      '<p class="meta">Lowercase letters, numbers, and hyphens. The date is added when this is blank.</p>' +
+      '<div class="event-grid"><label>Capacity<input id="event-capacity" inputmode="numeric" value="' + esc(ui.eventCapacity) + '"></label>' +
+      '<label>Who can book<select id="event-audience"><option value="public"' + (ui.eventAudience === 'public' ? ' selected' : '') + '>Open to the public</option><option value="members"' + (ui.eventAudience === 'members' ? ' selected' : '') + '>Members only</option></select></label></div>' +
+      '<div class="event-grid"><label>Member price<input id="event-member-price" inputmode="decimal" value="' + esc(ui.eventMemberPrice) + '"></label>' +
+      '<label>Guest price<input id="event-guest-price" inputmode="decimal" value="' + esc(ui.eventGuestPrice) + '"></label></div>' +
+      '<p class="meta">0 is Included. Nothing is charged from this preview.</p>' +
+      '<fieldset class="program-picks"><legend>Eligible programs</legend>' + programs + '<p class="meta">Leave every box off to allow every program.</p></fieldset>' +
+      '<div class="event-grid"><label>Registration opens<input id="event-opens" type="date" value="' + esc(ui.eventOpens) + '"></label>' +
+      '<label>Registration closes<input id="event-closes" type="date" value="' + esc(ui.eventCloses) + '"></label></div>' +
+      '<label>Promo code<input id="event-promo" value="' + esc(ui.eventPromo) + '" placeholder="CAMP10" autocomplete="off"></label>' +
+      '<label class="checkline"><input id="event-waiver" type="checkbox"' + (ui.eventWaiver ? ' checked' : '') + '>Waiver required</label>' +
+      '<label>Description<textarea id="event-blurb">' + esc(ui.eventBlurb) + '</textarea></label>';
+  }
+
+  function eventRoster(row) {
+    var seed = 0;
+    var id = String(row.id || '');
+    var i;
+    for (i = 0; i < id.length; i++) seed = (seed + id.charCodeAt(i) * (i + 1)) % 997;
+    var items = '';
+    var n = Number(row.registered) || 0;
+    for (i = 0; i < n; i++) items += '<li>' + esc(rules.samplePersonName(seed + i)) + ' <span class="meta">Registered</span></li>';
+    var wait = Number(row.waitlist) || 0;
+    for (i = 0; i < wait; i++) items += '<li>' + esc(rules.samplePersonName(seed + 100 + i)) + ' <span class="meta">Waitlist</span></li>';
+    var left = Math.max(0, (Number(row.capacity) || 0) - n);
+    return '<p class="meta">' + n + ' registered' + (wait ? ' · ' + wait + ' waitlisted' : '') + ' · ' + left + ' spots left</p>' +
+      '<ul class="roster-list">' + items + '</ul>';
+  }
+
+  function eventDetailSheet() {
+    if (!ui.eventFocus) return '';
+    var row = catalogEvents().filter(function (item) { return item.id === ui.eventFocus; })[0];
+    if (!row) return '';
+    var url = row.publicUrl || rules.publicEventUrl(row.brand, row.slug);
+    var qr = '';
+    try {
+      qr = window.CrmQr && window.CrmQr.svgUrl ? window.CrmQr.svgUrl(url, row.title) : '';
+    } catch (err) { qr = ''; }
+    var place = uiLib.school(row.locationId);
+    return '<div class="sheet event-sheet"><button type="button" class="sheet-back" data-act="event-close" aria-label="Close"></button>' +
+      '<div class="panel" id="event-detail" role="dialog" aria-label="' + esc(row.title) + '">' +
+      rules.eventBannerMedia(row, esc, function (id) { return uiLib.school(id).name; }) +
+      '<h2>' + esc(row.title) + '</h2>' +
+      '<p>' + esc(rules.prettyDate(row.date) + (row.endDate && row.endDate !== row.date ? ' – ' + rules.prettyDate(row.endDate) : '') + ' · ' + rules.prettyTime(row.time)) + '</p>' +
+      '<p class="meta">' + esc(place.name) + ' · ' + esc(rules.priceLabel(row.nonMemberPriceCents)) + '</p>' +
+      '<p class="share-link">' + esc(url).replace(/-/g, '-<wbr>') + '</p>' +
+      '<button type="button" class="big primary" data-act="copy-event-link" data-url="' + esc(url) + '">Copy link</button>' +
+      (qr ? '<div class="event-qr">' + qr + '</div>' : '') +
+      '<h3>Registrations</h3>' + eventRoster(row) +
+      eventEditor() +
+      '</div></div>';
   }
 
   function eventsSection() {
@@ -1122,7 +1223,7 @@
       '<button type="button" class="big primary" data-act="event-new">New event</button></div>' +
       '<div class="event-board' + (ui.eventEditor ? ' open' : '') + '"><div class="event-list">' +
       (rows.length ? rows.map(eventCard).join('') : '<p class="quiet">No events in this filter.</p>') +
-      '</div>' + eventEditor() + '</div></section>';
+      '</div>' + (ui.eventFocus ? '' : eventEditor()) + '</div></section>';
   }
 
   function schedule() {
@@ -1816,11 +1917,22 @@
     }
     if (act === 'sign-open') { ui.signOpen = true; render(); return; }
     if (act === 'event-jump') {
-      ui.tab = 'schedule';
-      ui.eventEditor = '';
-      ui.drawer = '';
-      ui.toast = null;
+      openEventEditor(el.getAttribute('data-id'), true);
+      ui.eventFocus = ui.eventEditor && ui.eventEditor !== 'new' ? ui.eventEditor : '';
       render();
+      return;
+    }
+    if (act === 'event-close') {
+      ui.eventFocus = '';
+      ui.eventEditor = '';
+      render();
+      return;
+    }
+    if (act === 'copy-event-link') {
+      var link = el.getAttribute('data-url') || '';
+      var copied = function () { toast('ok', 'Link copied.'); };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(copied, copied);
+      else copied();
       return;
     }
     if (act === 'today-view') {
@@ -1990,9 +2102,9 @@
     if (act === 'view') { ui.view = el.getAttribute('data-view'); render(); return; }
     if (act === 'pick-day') { ui.day = el.getAttribute('data-date'); ui.view = 'day'; render(); return; }
     if (act === 'duplicate') { duplicate(el.getAttribute('data-id')); return; }
-    if (act === 'event-new') { openEventEditor('new'); return; }
+    if (act === 'event-new') { ui.eventFocus = ''; openEventEditor('new'); return; }
     if (act === 'event-edit') { openEventEditor(el.getAttribute('data-id')); return; }
-    if (act === 'event-cancel') { ui.eventEditor = ''; render(); return; }
+    if (act === 'event-cancel') { ui.eventEditor = ''; ui.eventFocus = ''; render(); return; }
     if (act === 'event-filter') { ui.eventFilter = el.getAttribute('data-filter') || 'all'; render(); return; }
     if (act === 'event-save' || act === 'add-event') { saveEvent(); return; }
     if (act === 'template') {
@@ -2185,9 +2297,23 @@
     var name = nameEl ? nameEl.value.trim() : '';
     var date = dateEl ? dateEl.value : '';
     if (!name || !date) { toast('bad', 'Add a name and a date.'); return; }
+    var slugEl = document.getElementById('event-slug');
+    var slug = slugEl ? slugEl.value.trim().toLowerCase() : '';
+    if (slug && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) {
+      toast('bad', 'Use lowercase letters, numbers, and hyphens in the link.');
+      return;
+    }
+    var promoEl = document.getElementById('event-promo');
+    var promo = promoEl ? promoEl.value.trim().toUpperCase() : '';
+    if (promo && !/^[A-Z0-9]{2,16}$/.test(promo)) { toast('bad', 'Promo codes use letters and numbers.'); return; }
+    var programs = [];
+    document.querySelectorAll('[data-program]').forEach(function (box) {
+      if (box.checked) programs.push(box.getAttribute('data-program'));
+    });
     var prior = ui.eventEditor && ui.eventEditor !== 'new'
       ? catalogEvents().filter(function (item) { return item.id === ui.eventEditor; })[0]
       : null;
+    var blurbEl = document.getElementById('event-blurb');
     var row = rules.decorateEvent({
       id: prior ? prior.id : ('ev-' + Date.now()),
       title: name,
@@ -2197,11 +2323,20 @@
       time: timeEl && timeEl.value ? timeEl.value : '18:00',
       locationId: locEl ? locEl.value : schoolId(),
       showInLvlupMemberPortal: !!(portalEl && portalEl.checked),
-      blurb: prior ? prior.blurb : 'Added from the staff desk. Nothing was charged.',
-      capacity: prior ? prior.capacity : 16,
+      blurb: blurbEl ? blurbEl.value.trim().slice(0, 240) : (prior ? prior.blurb : 'Added from the staff desk. Nothing was charged.'),
+      capacity: Math.max(1, Math.min(200, Number((document.getElementById('event-capacity') || {}).value) || (prior ? prior.capacity : 16))),
       registered: prior ? prior.registered : 0,
-      memberPriceCents: prior ? prior.memberPriceCents : 0,
-      nonMemberPriceCents: prior ? prior.nonMemberPriceCents : 0,
+      memberPriceCents: dollarsToCents((document.getElementById('event-member-price') || {}).value),
+      nonMemberPriceCents: dollarsToCents((document.getElementById('event-guest-price') || {}).value),
+      slug: slug,
+      audience: (document.getElementById('event-audience') || {}).value === 'members' ? 'members' : 'public',
+      eligiblePrograms: programs,
+      waiverRequired: !!((document.getElementById('event-waiver') || {}).checked),
+      registrationOpensOn: (document.getElementById('event-opens') || {}).value || date,
+      registrationClosesOn: (document.getElementById('event-closes') || {}).value || date,
+      promoCode: promo,
+      waitlist: prior ? prior.waitlist : 0,
+      photo: prior ? prior.photo : '',
     });
     var inCatalog = rules.studioEvents(store.today).some(function (item) { return item.id === row.id; });
     if (!prior) {
@@ -2213,12 +2348,16 @@
       store.eventEdits = store.eventEdits || {};
       store.eventEdits[row.id] = row;
     }
-    ui.eventName = '';
-    ui.eventEditor = '';
+    var stay = !!ui.eventFocus;
     ui.portalTouched = false;
+    if (stay) openEventEditor(row.id, true);
+    else { ui.eventName = ''; ui.eventEditor = ''; ui.eventFocus = ''; }
     save();
+    var listed = catalogEvents().filter(function (item) { return item.id === row.id; })[0];
     var shown = rules.isCrossBrandLvlupOffer(row);
-    var note = shown ? 'Saved. Shown to LVLUP members. Nothing was charged.' : 'Saved. Nothing was charged.';
+    var note = slug && listed && listed.slug !== slug
+      ? 'That link was taken. Saved as ' + listed.slug + '. Nothing was charged.'
+      : (shown ? 'Saved. Shown to LVLUP members. Nothing was charged.' : 'Saved. Nothing was charged.');
     if (uiLib.dataMode() === 'live' && uiLib.token()) {
       uiLib.api((prior ? '/v1/events/' + encodeURIComponent(row.id) : '/v1/events'), {
         method: prior ? 'PATCH' : 'POST',
@@ -2231,6 +2370,15 @@
           endsOn: row.endDate,
           time: row.time,
           capacity: row.capacity,
+          slug: listed ? listed.slug : row.slug,
+          audience: row.audience,
+          eligiblePrograms: row.eligiblePrograms,
+          waiverRequired: row.waiverRequired,
+          registrationOpensOn: row.registrationOpensOn,
+          registrationClosesOn: row.registrationClosesOn,
+          promoCode: row.promoCode,
+          memberPriceCents: row.memberPriceCents,
+          nonMemberPriceCents: row.nonMemberPriceCents,
           showInLvlupMemberPortal: row.showInLvlupMemberPortal,
         },
       }).then(function (res) {

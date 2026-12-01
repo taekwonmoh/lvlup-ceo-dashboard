@@ -4,6 +4,8 @@ Nothing in this folder is deployed. Do not apply these migrations to Supabase pr
 
 Candidate billing cutover mornings are **4 January 2027** and, if that interval is not clean, **2 February 2027**. Neither date is scheduled. A school does not cut over until a full shadow interval matches GymDesk.
 
+Class booking and event booking move to the CRM on **January 1, 2027**. February 2 is not that date. It is only a fallback morning for tuition drafts. Public event links stay dark until `EVENT_PUBLIC_BOOKING_ENABLED` is turned on, and this build leaves that flag at `0`. See [EVENT-LINKS.md](EVENT-LINKS.md).
+
 ## Local
 
 ```bash

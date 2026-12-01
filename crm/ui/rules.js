@@ -297,16 +297,23 @@
     var show = raw.showInLvlupMemberPortal == null
       ? defaultShowInLvlupMemberPortal(raw.locationId, eventType)
       : raw.showInLvlupMemberPortal === true;
+    var endDate = raw.endDate || raw.date;
+    var brand = isGoNinjaLocation(raw.locationId) ? 'goninja' : 'lvlup';
+    var programs = Array.isArray(raw.eligiblePrograms) ? raw.eligiblePrograms.filter(function (id) {
+      return EVENT_PROGRAMS.indexOf(id) >= 0;
+    }) : [];
+    var waiverDefault = eventType === 'summer_camp' || eventType === 'pno' || eventType === 'tournament';
+    var slug = raw.slug || slugifyEvent(raw.title, raw.date);
     return {
       id: raw.id,
       title: raw.title,
       type: EVENT_LABELS[eventType],
       eventType: eventType,
       date: raw.date,
-      endDate: raw.endDate || raw.date,
+      endDate: endDate,
       time: raw.time,
       locationId: raw.locationId,
-      brand: isGoNinjaLocation(raw.locationId) ? 'goninja' : 'lvlup',
+      brand: brand,
       blurb: raw.blurb || '',
       showInLvlupMemberPortal: show,
       visibleToBrands: visibleToBrands(raw.locationId, show),
@@ -316,11 +323,20 @@
       published: true,
       memberPriceCents: eventType === 'belt_test' ? 0 : (raw.memberPriceCents || 0),
       nonMemberPriceCents: eventType === 'belt_test' ? 0 : (raw.nonMemberPriceCents || 0),
+      slug: slug,
+      publicUrl: publicEventUrl(brand, slug),
+      audience: raw.audience === 'members' ? 'members' : 'public',
+      eligiblePrograms: programs,
+      waiverRequired: raw.waiverRequired == null ? waiverDefault : raw.waiverRequired === true,
+      registrationOpensOn: raw.registrationOpensOn || '2026-11-01',
+      registrationClosesOn: raw.registrationClosesOn || endDate,
+      promoCode: raw.promoCode != null ? String(raw.promoCode || '').toUpperCase() : (eventType === 'summer_camp' ? 'CAMP10' : ''),
+      waitlist: raw.waitlist || 0,
     };
   }
 
   function studioEvents() {
-    return [
+    return assignPublicLinks([
       { id: 'gnw-summer-camp', title: 'Summer Camp', type: 'Summer Camp', date: '2027-06-14', endDate: '2027-06-18', time: '09:00', locationId: 'goninjaW', blurb: 'Half day and full day at Go Ninja Waunakee. Ages 5 to 12. Sample week.', capacity: 24, registered: 6, memberPriceCents: 14900, nonMemberPriceCents: 17900, photo: '../../images/event-banners/summer-camp.svg' },
       { id: 'gnv-summer-camp', title: 'Summer Camp', type: 'Summer Camp', date: '2027-06-21', endDate: '2027-06-25', time: '09:00', locationId: 'goninjaV', blurb: 'Half day and full day at Go Ninja Verona. Ages 5 to 12. Sample week.', capacity: 20, registered: 4, memberPriceCents: 14900, nonMemberPriceCents: 17900, photo: '../../images/event-banners/summer-camp.svg' },
       { id: 'gnw-pno', title: "Parents' Night Out", type: "Parents' Night Out", date: '2026-12-11', time: '18:00', locationId: 'goninjaW', blurb: 'Friday evening at Go Ninja Waunakee. Games and a sample pizza night.', capacity: 16, registered: 5, memberPriceCents: 2500, nonMemberPriceCents: 3500, photo: '../../images/event-banners/parents-night.svg' },
@@ -330,7 +346,8 @@
       { id: 'clinic', title: 'Sparring clinic', type: 'Clinic', date: '2026-12-05', time: '11:00', locationId: 'verona', blurb: 'Bring sparring gear if you have it.', capacity: 20, registered: 8, memberPriceCents: 4000, nonMemberPriceCents: 5500, showInLvlupMemberPortal: false, photo: '../../images/event-banners/clinic.svg' },
       { id: 'tournament', title: 'Winter tournament', type: 'Tournament', date: '2027-01-16', time: '08:00', locationId: 'eastmad', blurb: 'East Madison. Sample tournament day.', capacity: 80, registered: 22, memberPriceCents: 7500, nonMemberPriceCents: 9000, showInLvlupMemberPortal: false, photo: '../../images/event-banners/tournament.svg' },
       { id: 'parents-night', title: "Parents' Night Out", type: "Parents' Night Out", date: '2026-12-04', time: '18:00', locationId: 'eastmad', blurb: 'Drop off at East Madison. This LVLUP night is not a Go Ninja cross-brand listing.', capacity: 18, registered: 7, memberPriceCents: 2500, nonMemberPriceCents: 3500, showInLvlupMemberPortal: false, photo: '../../images/event-banners/parents-night.svg' },
-    ].map(decorateEvent);
+      { id: 'open-mat', title: 'Open mat', type: 'Clinic', date: '2026-12-20', time: '12:00', locationId: 'waunakee', blurb: 'A full sample clinic at Waunakee. New signups join the waitlist.', capacity: 8, registered: 8, memberPriceCents: 0, nonMemberPriceCents: 0, showInLvlupMemberPortal: false, audience: 'members', eligiblePrograms: ['taekwondo'], waiverRequired: false, waitlist: 2, photo: '../../images/event-banners/clinic.svg' },
+    ].map(decorateEvent));
   }
 
   function filterStudioEvents(events, filter, locationId) {
@@ -345,11 +362,57 @@
 
   function sortStaffEvents(events) {
     return events.slice().sort(function (a, b) {
-      var rankA = isCrossBrandLvlupOffer(a) ? 0 : 1;
-      var rankB = isCrossBrandLvlupOffer(b) ? 0 : 1;
-      if (rankA !== rankB) return rankA - rankB;
-      return String(a.date).localeCompare(String(b.date)) || String(a.locationId).localeCompare(String(b.locationId));
+      return String(a.date).localeCompare(String(b.date))
+        || String(a.time || '').localeCompare(String(b.time || ''))
+        || String(a.title || '').localeCompare(String(b.title || ''));
     });
+  }
+
+  var EVENT_PROGRAMS = ['taekwondo', 'tigers', 'leadership', 'legacy', 'go-ninja', 'trials'];
+
+  function slugifyEvent(title, date) {
+    var words = String(title || '').toLowerCase().replace(/['’]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48).replace(/-+$/g, '');
+    var base = words || 'event';
+    var day = /^\d{4}-\d{2}-\d{2}$/.test(String(date || '')) ? String(date) : '';
+    return (day ? base + '-' + day : base).replace(/-+/g, '-').replace(/-+$/g, '').slice(0, 80);
+  }
+
+  function publicEventUrl(brand, slug) {
+    var host = brand === 'goninja' ? 'https://goninja.net' : 'https://lvlupma.com';
+    return host + '/events/' + slug;
+  }
+
+  function assignPublicLinks(events) {
+    var taken = {};
+    return (events || []).map(function (event) {
+      var proposed = event.slug && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(event.slug) ? event.slug : slugifyEvent(event.title, event.date);
+      var slug = proposed;
+      var n = 2;
+      while (taken[slug] && taken[slug] !== event.id) {
+        slug = String(proposed + '-' + n).slice(0, 80).replace(/-+$/g, '');
+        n += 1;
+      }
+      taken[slug] = event.id;
+      return Object.assign({}, event, { slug: slug, publicUrl: publicEventUrl(event.brand, slug) });
+    });
+  }
+
+  function priceLabel(cents) {
+    var n = Math.max(0, Math.round(Number(cents) || 0));
+    if (!n) return 'Included';
+    var dollars = Math.floor(n / 100).toLocaleString('en-US');
+    var coins = String(n % 100).padStart(2, '0');
+    return '$' + dollars + '.' + coins;
+  }
+
+  function quoteEventPrice(event, buyer, code) {
+    var list = buyer === 'member' ? (Number(event.memberPriceCents) || 0) : (Number(event.nonMemberPriceCents) || 0);
+    var raw = String(code || '').trim().toUpperCase();
+    if (!raw) return { listPriceCents: list, dueCents: list, discountCents: 0, error: '' };
+    if (raw !== 'CAMP10') return { listPriceCents: list, dueCents: list, discountCents: 0, error: 'Unknown code ' + raw };
+    if (event.eventType !== 'summer_camp') return { listPriceCents: list, dueCents: list, discountCents: 0, error: 'CAMP10 does not apply to this booking' };
+    var discount = Math.round(list * 10 / 100);
+    return { listPriceCents: list, dueCents: list - discount, discountCents: discount, error: '' };
   }
 
   function memberPortalEvents(today, brand, extras) {
@@ -361,9 +424,11 @@
       rows.push(decorateEvent(row));
       ids[row.id] = true;
     });
-    return rows.filter(function (row) {
+    return assignPublicLinks(rows.filter(function (row) {
       if (brand === 'goninja') return row.brand === 'goninja' || row.brand === 'lvlup';
       return row.brand === 'lvlup' || row.showInLvlupMemberPortal === true;
+    })).sort(function (a, b) {
+      return String(a.date).localeCompare(String(b.date)) || String(a.title || '').localeCompare(String(b.title || ''));
     });
   }
 
@@ -601,6 +666,12 @@
     normalizeEventType: normalizeEventType,
     filterStudioEvents: filterStudioEvents,
     sortStaffEvents: sortStaffEvents,
+    slugifyEvent: slugifyEvent,
+    publicEventUrl: publicEventUrl,
+    assignPublicLinks: assignPublicLinks,
+    priceLabel: priceLabel,
+    quoteEventPrice: quoteEventPrice,
+    eventPrograms: EVENT_PROGRAMS,
     memberPortalEvents: memberPortalEvents,
     deskUpcomingEvents: deskUpcomingEvents,
     eventStripHtml: eventStripHtml,
