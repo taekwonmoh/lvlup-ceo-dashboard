@@ -30,7 +30,7 @@ type Apply = (action: string, input: Record<string, unknown>) => {
   member?: { staffNotes?: string; medicalNotes?: string; firstName?: string; age?: number | null; preferredName?: string };
   audit?: Array<{ field: string; changedByParent: boolean; from: string; to: string }>;
   history?: Array<{ changedByParent: boolean; field: string }>;
-  quote?: { discountCents: number; children: Array<{ childKey: string; rank: number }> };
+  quote?: { discountCents: number; children: Array<{ childKey: string; rank: number; name?: string; dueCents?: number; siblingLabel?: string }> };
   book?: { members: Array<{ id: string; householdId: string; unlinkedAt: string }>; households: Array<{ id: string; archivedAt: string }> };
 };
 
@@ -150,6 +150,26 @@ test('instructors edit contact and notes, and only a lead moves a household', ()
   assert.equal(leadMove.quote?.discountCents, 1890);
   assert.equal(leadMove.quote?.children.find((row) => row.childKey === 'avery')?.rank, 1);
   assert.equal(leadMove.quote?.children.find((row) => row.childKey === 'remy')?.rank, 2);
+});
+
+test('a 3rd LVLUP child discounts automatically at that child’s school rate', () => {
+  // hh_sample has Riley (Waunakee) and Parker (East Madison) — two LVLUP kids, so no family discount yet.
+  const base = PE.apply('quote', { ...when, actor: lead, householdId: 'hh_sample' });
+  assert.equal(base.quote?.discountCents, 0);
+
+  // A 3rd LVLUP child at Verona saves 50%.
+  const verona = PE.apply('add-member', { ...when, actor: lead, householdId: 'hh_sample', person: { kind: 'child', firstName: 'Quinn', lastName: 'Sample', dob: '2017-05-05', locationId: 'verona' } });
+  assert.equal(verona.ok, true);
+  assert.equal(verona.persisted, false);
+  assert.equal(verona.charged, false);
+  assert.equal(verona.quote?.discountCents, 8950); // 50% of the $179 sample tuition
+  const quinn = verona.quote?.children.find((row) => row.name === 'Quinn Sample');
+  assert.equal(quinn?.dueCents, 8950);
+  assert.match(String(quinn?.siblingLabel), /50% off/);
+
+  // A 3rd LVLUP child at Waunakee saves 30%.
+  const waunakee = PE.apply('add-member', { ...when, actor: lead, householdId: 'hh_sample', person: { kind: 'child', firstName: 'Rowan', lastName: 'Sample', dob: '2017-05-05', locationId: 'waunakee' } });
+  assert.equal(waunakee.quote?.discountCents, 5370); // 30% of $179
 });
 
 test('unlink and merge archive membership and keep every person', () => {

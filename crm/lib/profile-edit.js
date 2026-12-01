@@ -974,45 +974,88 @@
     });
   }
 
+  // LVLUP (taekwondo) family discount. The 3rd paying child in a household and
+  // beyond saves at that child's school rate. Mirrors familyDiscountPreview in
+  // src/billing.ts. Sample prices; nothing is charged.
+  var LVLUP_FAMILY_PCT = { waunakee: 30, verona: 50, eastmad: 50, deforest: 50 };
+  var LVLUP_SAMPLE_TUITION_CENTS = 17900;
+
+  function lvlupFamilyTrack(book, householdId) {
+    var kids = book.members.filter(function (row) {
+      return row.householdId === householdId
+        && row.kind === 'child'
+        && !row.unlinkedAt
+        && LVLUP_FAMILY_PCT[row.locationId] != null   // an LVLUP school with a family rate
+        && row.program
+        && (row.tags || []).indexOf('Active') >= 0;
+    }).slice().sort(function (a, b) {
+      return String(a.startDate).localeCompare(String(b.startDate)) || String(a.id).localeCompare(String(b.id));
+    });
+    var listCents = 0, discountCents = 0;
+    var children = kids.map(function (kid, index) {
+      var unit = LVLUP_SAMPLE_TUITION_CENTS;
+      var rate = index >= 2 ? LVLUP_FAMILY_PCT[kid.locationId] : 0;   // 3rd child and up
+      var off = Math.round(unit * rate / 100);
+      listCents += unit;
+      discountCents += off;
+      return {
+        childKey: kid.id,
+        name: kid.firstName + ' ' + kid.lastName,
+        program: kid.program,
+        locationId: kid.locationId,
+        listCents: unit,
+        dueCents: unit - off,
+        discountCents: off,
+        siblingLabel: rate ? ('Family ' + rate + '% off') : '',
+        rank: index + 1,
+        brand: 'LVLUP',
+      };
+    });
+    return { listCents: listCents, discountCents: discountCents, dueCents: listCents - discountCents, children: children };
+  }
+
   function quoteHousehold(book, householdId) {
     var hd = root.HouseholdDiscounts;
-    var kids = book.members.filter(function (row) {
+    // Go Ninja sibling track (unchanged rules).
+    var gnKids = book.members.filter(function (row) {
       return row.householdId === householdId && row.kind === 'child' && !row.unlinkedAt && row.programCode && (row.locationId === 'goninjaW' || row.locationId === 'goninjaV');
     }).slice().sort(function (a, b) {
       return String(a.startDate).localeCompare(String(b.startDate)) || String(a.id).localeCompare(String(b.id));
     });
-    if (!hd) {
-      return { charged: false, preview: true, listCents: 0, discountCents: 0, dueCents: 0, children: [], note: 'Discount rules are not loaded.' };
+    var gn = { listCents: 0, discountCents: 0, dueCents: 0, children: [] };
+    if (hd && gnKids.length) {
+      var lines = gnKids.map(function (kid) {
+        return {
+          lineId: 'line_' + kid.id,
+          childKey: kid.id,
+          label: kid.firstName + ' ' + kid.lastName,
+          program: kid.programCode,
+          locationId: kid.locationId,
+          unitPriceCents: 18900,
+          quantity: 1,
+        };
+      });
+      gn = hd.quoteHousehold({ rules: hd.defaultRules(), lines: lines });
+      gn.children.forEach(function (child) {
+        var kid = gnKids.filter(function (row) { return row.id === child.childKey; })[0];
+        child.name = kid ? (kid.firstName + ' ' + kid.lastName) : child.childKey;
+      });
     }
-    if (!kids.length) {
-      return {
-        charged: false,
-        preview: true,
-        listCents: 0,
-        discountCents: 0,
-        dueCents: 0,
-        children: [],
-        note: 'No Go Ninja students in this household. A second student in the same program and school updates the sibling discount.',
-      };
+    // LVLUP family track (3rd paying child and up).
+    var lvl = lvlupFamilyTrack(book, householdId);
+    var children = gn.children.concat(lvl.children);
+    var listCents = (gn.listCents || 0) + lvl.listCents;
+    var discountCents = (gn.discountCents || 0) + lvl.discountCents;
+    var dueCents = (gn.dueCents || 0) + lvl.dueCents;
+    var note;
+    if (!children.length) {
+      note = 'No sibling discount on this household yet. A 2nd Go Ninja child, or a 3rd LVLUP child, discounts automatically.';
+    } else if (discountCents > 0) {
+      note = 'Sample prices. Nothing was charged.';
+    } else {
+      note = 'Sample prices. A 2nd Go Ninja child, or a 3rd LVLUP child, discounts automatically. Nothing was charged.';
     }
-    var lines = kids.map(function (kid) {
-      return {
-        lineId: 'line_' + kid.id,
-        childKey: kid.id,
-        label: kid.firstName + ' ' + kid.lastName,
-        program: kid.programCode,
-        locationId: kid.locationId,
-        unitPriceCents: 18900,
-        quantity: 1,
-      };
-    });
-    var quote = hd.quoteHousehold({ rules: hd.defaultRules(), lines: lines });
-    quote.note = 'Sample prices. Nothing was charged.';
-    quote.children.forEach(function (child) {
-      var kid = kids.filter(function (row) { return row.id === child.childKey; })[0];
-      child.name = kid ? (kid.firstName + ' ' + kid.lastName) : child.childKey;
-    });
-    return quote;
+    return { charged: false, preview: true, listCents: listCents, discountCents: discountCents, dueCents: dueCents, children: children, note: note };
   }
 
   function publicHousehold(book, householdId, today) {
