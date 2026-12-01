@@ -1555,14 +1555,15 @@
     var counts = signupCounts(cls);
     var pct = counts.capacity ? Math.max(0, Math.min(100, Math.round((counts.enrolled / counts.capacity) * 100))) : 0;
     var full = counts.capacity && counts.enrolled >= counts.capacity;
-    var wait = counts.waitlist ? '<div class="meta">' + counts.waitlist + (counts.waitlist === 1 ? ' on the waitlist' : ' on the waitlist') + '</div>' : '';
-    var gate = cls.gateLabel ? '<span class="meta">' + esc(cls.gateLabel) + (window.CrmScheduler ? ' · ' + esc(window.CrmScheduler.creditLabel(cls.creditWeight)) : '') + '</span>' : '';
+    var wait = counts.waitlist ? '<span class="signup-wait">' + counts.waitlist + ' waitlist</span>' : '';
+    // The membership/credit gate is the same on nearly every class, so it stays on the
+    // tap-through class detail rather than repeating on every dense day-list row.
     var cancelled = cls.status === 'cancelled' ? '<span class="meta">Cancelled · ' + (cls.bookingsPolicy === 'cancel' ? 'bookings cancelled' : 'bookings kept') + '</span>' : '';
     return '<button type="button" class="card signup-row' + (full ? ' full' : '') + (cls.status === 'cancelled' ? ' off' : '') + '" data-act="class-open" data-id="' + esc(cls.id) + '">' +
       '<span class="signup-time">' + esc(rules.prettyTime(cls.time)) + '</span>' +
-      '<span class="signup-name"><strong>' + esc(cls.title) + '</strong><span class="meta">' + esc(uiLib.school(cls.locationId).name) + '</span>' + gate + cancelled + '</span>' +
-      '<span class="signup-count">' + counts.enrolled + '/' + counts.capacity + '</span>' +
-      '<span class="bar" aria-hidden="true"><span style="width:' + pct + '%"></span></span>' + wait + '</button>';
+      '<span class="signup-name"><strong>' + esc(cls.title) + '</strong> <span class="meta">' + esc(uiLib.school(cls.locationId).name) + '</span>' + cancelled + '</span>' +
+      '<span class="signup-count">' + counts.enrolled + '/' + counts.capacity + wait + '</span>' +
+      '<span class="bar" aria-hidden="true"><span style="width:' + pct + '%"></span></span></button>';
   }
 
   function classById(id) {
