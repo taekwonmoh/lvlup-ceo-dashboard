@@ -255,6 +255,7 @@
     var stage = '<section class="hero"><img class="mark" src="../../images/goninja-logo.png" alt="Go Ninja"><p class="kicker">' + esc(locName()) + '</p>' +
       '<h1>Ninja Movement Academy</h1><p class="lede">Eight weeks for Little Ninjas, Junior Ninjas, and Obstacle Ninjas. Add every child in the household to one checkout.</p>' +
       '<p class="dates">January 11 – March 5, 2027</p></section>' +
+      '<p class="sibling-note">👨‍👩‍👧 Siblings save automatically — add every child in the household to one checkout.</p>' +
       '<div class="chips" role="group" aria-label="Age track">' + TRACKS.map(function (track) {
         return '<button type="button" class="chip" data-act="track" data-id="' + track.id + '" aria-pressed="' + (state.track === track.id) + '">' + esc(track.name) + '</button>';
       }).join('') + '</div><div class="slots" style="margin-top:8px">' + cards + '</div>' +
