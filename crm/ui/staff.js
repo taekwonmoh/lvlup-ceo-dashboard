@@ -440,12 +440,23 @@
       '<button type="button" class="big primary" data-act="task-add">Add one-off task</button></div>';
   }
 
+  function eventsStrip() {
+    return rules.eventStripHtml(catalogEvents(), store.today, inView, esc, function (id) {
+      var place = uiLib.school(id);
+      var name = place.name || id;
+      if (place.brand && name.indexOf(place.brand) !== 0) return place.brand + ' ' + name;
+      return name;
+    });
+  }
+
   function today() {
     var view = ui.todayView === 'tasks' ? 'tasks' : ui.todayView === 'lobby' ? 'lobby' : 'desk';
     var pulse = view === 'desk' && window.CrmStudio ? window.CrmStudio.pulseHtml(studioCtx()) : '';
-    var ask = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.askHtml(studioCtx()) + window.CrmGrowth.feedHtml(studioCtx()) : '';
+    var strip = view === 'desk' ? eventsStrip() : '';
+    var attention = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.feedHtml(studioCtx()) : '';
+    var ask = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.askHtml(studioCtx()) : '';
     var body = view === 'tasks' ? tasksView() : view === 'lobby' ? window.CrmStudio.lobbyHtml(studioCtx()) : frontDesk();
-    return '<h1>Today</h1>' + ask + pulse + todaySwitch(view) + body;
+    return '<h1>Today</h1>' + strip + attention + ask + pulse + todaySwitch(view) + body;
   }
 
   function frontDesk() {
@@ -1455,6 +1466,14 @@
       return;
     }
     if (act === 'sign-open') { ui.signOpen = true; render(); return; }
+    if (act === 'event-jump') {
+      ui.tab = 'schedule';
+      ui.eventEditor = '';
+      ui.drawer = '';
+      ui.toast = null;
+      render();
+      return;
+    }
     if (act === 'today-view') {
       var nextView = el.getAttribute('data-view');
       ui.todayView = nextView === 'tasks' ? 'tasks' : nextView === 'lobby' ? 'lobby' : 'desk';
