@@ -200,7 +200,7 @@
       return '<button type="button" class="card ready" data-act="tab" data-tab="shop"><strong>' + uiLib.icon('store') + esc(rules.orderStatusLabel(order, names())) + '</strong><span class="meta">' + esc(lineSummary(order)) + ' · Tap to see the order</span></button>';
     }).join('');
     var nextHtml = next
-      ? '<div class="hero"><span class="live-pill"><i></i> Next class</span><h3>' + esc(next.title) + '</h3><p>' + esc(rules.prettyDate(next.date) + ' · ' + rules.prettyTime(next.time)) + '</p><div class="where">' + uiLib.icon('pin') + esc(uiLib.school(next.locationId).name) + '</div></div>'
+      ? '<button type="button" class="hero" data-act="tab" data-tab="classes" style="width:100%;text-align:left;border:none;font:inherit;cursor:pointer;"><span class="live-pill"><i></i> Next class</span><h3>' + esc(next.title) + '</h3><p>' + esc(rules.prettyDate(next.date) + ' · ' + rules.prettyTime(next.time)) + '</p><div class="where">' + uiLib.icon('pin') + esc(uiLib.school(next.locationId).name) + '</div><span class="meta" style="margin-top:6px;display:block;">Tap to see your week →</span></button>'
       : '<div class="card"><h3>Pick a student</h3><p class="lede">Tap Riley or Avery above. Their next class shows up here.</p></div>';
     var gate = uiLib.dataMode() === 'live'
       ? uiLib.liveNote(ui.liveNote) + (ui.signOpen || uiLib.token() ? uiLib.signCard('member') : '<button type="button" class="big" data-act="sign-open">Sign in to the sandbox</button>')
@@ -218,12 +218,19 @@
         return '<p class="meta">' + esc(row.name) + ' · ' + esc(row.status) + '</p>';
       }).join('') + '</article>';
     var banners = rules.memberEventBannersHtml(portalEvents(who), store.today, esc, placeLabel);
+    // "Needs your attention" — the things a family must do themselves so no front
+    // desk has to chase them. Surface expired cards and unsigned waivers up top.
     var waiverHome = '';
     if (window.CrmWaivers && who.role !== 'parent') {
       var homePack = window.CrmWaivers.requiredWaivers(window.CrmWaivers.contextForPerson(who));
-      if (homePack.prompt) waiverHome = '<button type="button" class="card" data-act="tab" data-tab="documents"><strong>Waiver missing</strong><span class="meta">Open Documents to sign.</span></button>';
+      if (homePack.prompt) waiverHome = '<button type="button" class="card attn" data-act="tab" data-tab="documents"><strong>⚠ Waiver to sign</strong><span class="meta">Tap to sign ' + esc(who.first) + '’s waiver.</span></button>';
     }
-    return '<h1>Hi, ' + esc(who.first) + '</h1>' + gate + '<p class="lede">Here is what to do next.</p>' + waiverHome +
+    var cardDue = (data.family || []).some(function (m) { return m.card === 'expired'; })
+      ? '<button type="button" class="card attn" data-act="tab" data-tab="billing"><strong>⚠ Card on file expired</strong><span class="meta">Update it so the next tuition draft goes through.</span></button>'
+      : '';
+    var attention = cardDue + waiverHome;
+    var attnBlock = attention ? '<h2 class="attn-head">Needs your attention</h2>' + attention : '';
+    return '<h1>Hi, ' + esc(who.first) + '</h1>' + gate + '<p class="lede">Here is what to do next.</p>' + attnBlock +
       banners + nextHtml + readyHtml + refer +
       '<div class="tiles">' +
       tile('classes', 'Book a Class', 'See this week') +
