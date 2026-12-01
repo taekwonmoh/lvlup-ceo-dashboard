@@ -144,7 +144,7 @@ test('deep links and the back button keep the member tab in sync', () => {
   home.click('profile');
   assert.equal(home.location.hash, '#profile');
   assert.equal(activeLabel(home.app.innerHTML), 'profile');
-  assert.match(home.app.innerHTML, /<h1>My family<\/h1>/);
+  assert.match(home.app.innerHTML, /<h1>(My family|[^<]*progress)<\/h1>/); // students lead with their progress, parents with "My family"
 
   home.back('#events');
   assert.equal(activeLabel(home.app.innerHTML), 'events');

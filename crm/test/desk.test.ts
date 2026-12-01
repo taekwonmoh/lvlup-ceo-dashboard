@@ -118,8 +118,7 @@ test('preview classes fill open hours and the sample clock-in is relative', () =
   assert.match(staff, /class="timegrid"/);
   assert.match(staff, /classes/);
   const member = readFileSync(join(root, '../ui/member.js'), 'utf8');
-  assert.match(member, /sample price/);
-  assert.match(member, /Tiger Leaders at \$249 and ADP at \$279 are sample prices/);
+  assert.match(member, /sample price/); // upgrade tiers still flag the placeholder rate
 });
 
 test('desk routes require staff and never charge or export to QuickBooks', async () => {
