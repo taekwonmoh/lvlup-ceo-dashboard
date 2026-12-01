@@ -338,7 +338,10 @@
         liveShop += ui.signOpen ? uiLib.signCard('member') : '<button type="button" class="big" data-act="sign-open">Sign in to the sandbox</button>';
       } else liveShop += uiLib.signCard('member');
     }
-    return '<h1>Pro Shop</h1>' + liveShop + '<p class="lede">Pick a size, then choose pickup or shipping.</p>' +
+    var giftBanner = '<a href="buy-gift.html" target="_blank" rel="noopener" style="display:flex;align-items:center;gap:12px;text-decoration:none;background:linear-gradient(135deg,#10131c,#2c4bff);color:#fff;border-radius:14px;padding:14px 16px;margin:0 0 14px;box-shadow:0 2px 10px rgba(44,75,255,.25);">' +
+      '<span style="font-size:26px;line-height:1;">🎁</span>' +
+      '<span style="flex:1;min-width:0;"><strong style="display:block;font-size:15px;">Gift cards</strong><span style="font-size:12.5px;opacity:.9;">Any amount — for classes, events, lessons, or the shop. Buy one for a family or friend →</span></span></a>';
+    return '<h1>Pro Shop</h1>' + liveShop + giftBanner + '<p class="lede">Pick a size, then choose pickup or shipping.</p>' +
       '<div class="chips">' + cats.map(function (cat) {
         return '<button type="button" class="chip' + (ui.category === cat ? ' on' : '') + '" data-act="shop-cat" data-cat="' + esc(cat) + '">' + esc(cat) + '</button>';
       }).join('') + '</div>' +

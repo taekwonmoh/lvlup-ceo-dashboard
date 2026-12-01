@@ -15,7 +15,7 @@ const G = (globalThis as typeof globalThis & {
   CrmGiftCards: {
     parseAmount: (s: string) => number;
     redeemAmount: (bal: number, req: number) => { applied: number; remaining: number };
-    issue: (i: { amount?: string; recipient?: string }) => { error?: string; card?: { code: string; balanceCents: number } };
+    issue: (i: { amount?: string; recipient?: string; from?: string; email?: string }) => { error?: string; card?: { code: string; balanceCents: number; from?: string; email?: string } };
     redeem: (code: string, cents: number, use: string) => { error?: string; applied?: number; remaining?: number };
     lookup: (code: string) => { balanceCents: number } | null;
   };
@@ -32,11 +32,13 @@ test('parseAmount and redeemAmount are correct and cannot overdraw', () => {
 });
 
 test('issue a card, then spend the reusable balance across purchases', () => {
-  const res = G.issue({ amount: '100', recipient: 'Sample Family' });
+  const res = G.issue({ amount: '100', recipient: 'Sample Family', from: 'A Friend', email: 'friend@example.com' });
   assert.equal(res.error, undefined);
   const code = res.card!.code;
   assert.match(code, /^GIFT-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
   assert.equal(res.card!.balanceCents, 10000);
+  assert.equal(res.card!.from, 'A Friend'); // gift-giver flow stores who it's from
+  assert.equal(res.card!.email, 'friend@example.com');
 
   const r1 = G.redeem(code, 3000, 'Event');
   assert.equal(r1.applied, 3000);

@@ -64,3 +64,21 @@
 .gcp-used { text-align: center; color: #8a93a6; font-size: 14px; font-weight: 600; padding: 8px; }
 .gcp-hist { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; color: #44485a; padding: 6px 0; border-bottom: 1px solid #f1f3f9; }
 .gcp-foot { text-align: center; font-size: 11px; color: #9aa3b5; margin: 12px 0 0; }
+
+/* ── Public buy-a-gift-card page (.gcb-*) ── */
+.gcb { max-width: 440px; margin: 0 auto; padding: 16px 16px 40px; font-family: var(--sans, system-ui, sans-serif); color: #10131c; }
+.gcb-lede { font-size: 13px; color: #5a6176; line-height: 1.45; margin: 0 0 12px; }
+.gcb-presets { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.gcb-preset { flex: 1 1 calc(50% - 4px); min-width: 90px; border: 1px solid #dfe3ee; background: #fff; color: #10131c; border-radius: 11px; padding: 14px; font-size: 17px; font-weight: 800; cursor: pointer; font-family: inherit; }
+.gcb-preset.on { background: #10131c; color: #fff; border-color: #10131c; }
+.gcb-done { text-align: center; padding: 16px 0 6px; }
+.gcb-done h1 { font-size: 24px; font-weight: 800; margin: 10px 0 6px; }
+.gcb-done p { font-size: 15px; color: #44485a; margin: 0; }
+.gcb-ticket { background: linear-gradient(135deg, #10131c, #2c4bff); color: #fff; border-radius: 16px; padding: 20px; margin: 14px 0; }
+.gcb-ticket-amt { font-size: 34px; font-weight: 800; }
+.gcb-ticket-code { font-family: ui-monospace, Menlo, monospace; letter-spacing: .06em; font-size: 18px; font-weight: 700; margin: 2px 0 12px; }
+.gcb-ticket-row { display: flex; justify-content: space-between; font-size: 13px; opacity: .9; padding: 2px 0; }
+.gcb-ticket-msg { margin-top: 10px; font-size: 14px; font-style: italic; opacity: .95; }
+.gcb-sim { font-weight: 500; opacity: .8; }
+.gcb-linkbtn { display: block; text-align: center; text-decoration: none; box-sizing: border-box; }
+.gcb-again { width: 100%; border: none; background: #eef1f8; color: #3a4154; border-radius: 13px; padding: 13px; font-size: 14px; font-weight: 800; cursor: pointer; margin-top: 10px; font-family: inherit; }
