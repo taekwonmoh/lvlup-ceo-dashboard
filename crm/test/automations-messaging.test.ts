@@ -83,7 +83,9 @@ test('canonical journeys evaluate in dry-run and messaging stays on the family t
   for (const row of list.json.automations) counts[row.category] = (counts[row.category] || 0) + 1;
   assert.deepEqual(counts, CATALOG_COUNTS);
   const codes = await pool.query(`select code from automation_workflows order by code`);
-  assert.deepEqual(codes.rows.map(row => row.code), AUTOMATION_CATALOG.map(item => item.code).sort());
+  // Sort both sides in JS: SQL ORDER BY follows the DB's collation (locale-dependent),
+  // which can differ from JS code-unit order for codes with underscores/digits.
+  assert.deepEqual(codes.rows.map(row => row.code).sort(), AUTOMATION_CATALOG.map(item => item.code).sort());
   const stepTypes = await pool.query(`select count(distinct step_type)::int as n from automation_steps`);
   assert.equal(stepTypes.rows[0].n, 12);
   const triggers = await pool.query(`select count(distinct trigger_type)::int as n from automation_workflows`);
