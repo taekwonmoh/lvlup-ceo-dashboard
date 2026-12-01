@@ -704,8 +704,11 @@ function planTypesOf(person) {
     }
     var method = input.method === 'drawn' ? 'drawn' : 'typed';
     var signatureData = '';
-    if (method === 'drawn') signatureData = encodeDrawn(cleanPoints(input.points));
-    else signatureData = cleanName(input.signature || input.signatureData, 'Typed signature');
+    var signatureImage = '';
+    if (method === 'drawn') {
+      signatureData = encodeDrawn(cleanPoints(input.points));
+      signatureImage = cleanSignatureImage(input.signatureImage, signatureData);
+    } else signatureData = cleanName(input.signature || input.signatureData, 'Typed signature');
     var signedAt = String(input.signedAt || new Date().toISOString());
     if (!/^\d{4}-\d{2}-\d{2}T/.test(signedAt)) fail('bad_sign', 'The signature time is not valid.');
     var group = 'grp-' + sha256(signedAt + '|' + children.map(function (child) { return (child.participant || child).id || (child.participant || child).name; }).join('|')).slice(0, 12);
@@ -749,6 +752,7 @@ function planTypesOf(person) {
         relationship: minor ? relationship : '',
         method: method,
         signatureData: signatureData,
+        signatureImage: signatureImage,
         initials: initials,
         checks: checks,
         consentAccepted: true,
@@ -767,6 +771,21 @@ function planTypesOf(person) {
     return Object.assign({ signerGroupId: group, records: records }, FLAGS);
   }
 
+  function cleanSignatureImage(value, signatureData) {
+    var text = String(value || '');
+    var svg = svgFor(signatureData);
+    if (text.indexOf('data:image/png;base64,') === 0 && text.length > 32 && text.length < 200000 && !/tel:|sms:|https?:/i.test(text)) return text;
+    return svg;
+  }
+
+  function signatureLook(record) {
+    if (record.signatureImage && record.signatureImage.indexOf('data:image/png;base64,') === 0) {
+      return '<img alt="Drawn signature" src="' + esc(record.signatureImage) + '">';
+    }
+    if (record.method === 'drawn') return record.signatureImage && record.signatureImage.indexOf('<svg') === 0 ? record.signatureImage : svgFor(record.signatureData);
+    return '<p class="typed-sign">' + esc(record.signatureData) + '</p>';
+  }
+
   function svgFor(signatureData) {
     var points = decodeDrawn(signatureData);
     if (points.length < 2) return '';
@@ -776,7 +795,9 @@ function planTypesOf(person) {
 
   function printHtml(record, versionRow, fields) {
     var signature = record.method === 'drawn'
-      ? svgFor(record.signatureData)
+      ? (record.signatureImage && record.signatureImage.indexOf('data:image/') === 0
+        ? '<img alt="Drawn signature" src="' + esc(record.signatureImage) + '">'
+        : svgFor(record.signatureData))
       : '<p class="typed">' + esc(record.signatureData) + '</p>';
     var body = versionRow ? renderMarkup(versionRow.body, fields) : '';
     var sections = versionRow ? (versionRow.sections || []).map(function (item) {
@@ -1136,7 +1157,7 @@ function promptHtml(pack, extra) {
 
   function recordHtml(record) {
     if (!record) return '<p class="quiet">That signed copy is not in this preview.</p>';
-    var look = record.method === 'drawn' ? svgFor(record.signatureData) : '<p class="typed-sign">' + esc(record.signatureData) + '</p>';
+    var look = signatureLook(record);
     return '<button type="button" class="textbtn" data-act="waiver-back">Back</button><h1>' + esc(record.title || 'Signed waiver') + '</h1>' +
       '<p class="meta">' + esc(record.participantName) + ' · ' + esc(record.versionId) + '</p>' +
       '<div class="card">' + look + '<p class="meta">' + esc(record.signedAt) + ' · hash ' + esc(record.documentHash) + '</p>' +
@@ -1209,6 +1230,12 @@ function profileCard(person, state, mode) {
   }
 
   function padPoints() { return root.CrmWaivers._padPoints || []; }
+
+  function padImage() {
+    var canvas = document.querySelector && document.querySelector('canvas[data-sign-pad]');
+    if (!canvas || !canvas.toDataURL) return '';
+    try { return canvas.toDataURL('image/png'); } catch (err) { return ''; }
+  }
 
   function mount(scope) {
     var canvas = (scope || document).querySelector('canvas[data-sign-pad]');
@@ -1350,7 +1377,7 @@ function profileCard(person, state, mode) {
       return true;
     }
     if (act === 'waiver-method' || act === 'waiver-clear') {
-      if (act === 'waiver-method') ctx.ui.waiverDraft = readSignForm(document);
+      ctx.ui.waiverDraft = readSignForm(document);
       if (act === 'waiver-clear') root.CrmWaivers._padPoints = [];
       if (act === 'waiver-method') ctx.ui.waiverMethod = el.getAttribute('data-id') || 'drawn';
       ctx.render();
@@ -1423,6 +1450,7 @@ function profileCard(person, state, mode) {
           method: ctx.ui.waiverMethod || plan.method || 'drawn',
           signature: form.signature,
           points: form.points,
+          signatureImage: padImage(),
           consent: form.consent,
           signedAt: new Date().toISOString(),
           ip: 'sample',
@@ -1435,7 +1463,10 @@ function profileCard(person, state, mode) {
         ctx.ui.waiverScreen = 'record';
         ctx.ui.waiverRecord = result.records[0].id;
         ctx.toast('ok', 'Signed in this browser. Nothing was stored on a server.');
-      } catch (err) { ctx.toast('bad', err.message); }
+      } catch (err) {
+        ctx.ui.waiverDraft = readSignForm(document);
+        ctx.toast('bad', err.message);
+      }
       return true;
     }
     return false;
@@ -1488,6 +1519,7 @@ function profileCard(person, state, mode) {
     readEditor: readEditor,
     handle: handle,
     mount: mount,
+    padImage: padImage,
     shortTitle: shortTitle,
     matrixRows: matrixRows,
     _state: null,

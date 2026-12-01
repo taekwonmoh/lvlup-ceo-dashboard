@@ -25,6 +25,7 @@ type RecordRow = {
   minor: boolean;
   guardianName: string;
   html: string;
+  signatureImage: string;
   ip: string;
   dryRun: boolean;
 };
@@ -222,6 +223,16 @@ test('signing records the version, hash, guardian, and one group for two childre
   assert.equal(both.records[0].signerGroupId, both.records[1].signerGroupId);
   assert.notEqual(both.records[0].documentHash, both.records[1].documentHash);
   assert.match(both.records[0].html, /<svg/);
+  assert.match(both.records[0].signatureImage, /^<svg/);
+  assert.throws(() => api.signGroup({
+    guardianName: 'Jordan Sample',
+    relationship: 'Parent',
+    method: 'drawn',
+    points: [[1, 1], [2, 2]],
+    consent: true,
+    signedAt: '2026-12-01T18:04:00.000Z',
+    children: [child('avery', 'Avery Sample', 'goninja_membership')],
+  }, seeded), /Draw a signature/);
 });
 
 test('a signature is refused without consent, initials, or a guardian', () => {

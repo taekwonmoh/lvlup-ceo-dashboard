@@ -73,6 +73,7 @@ The signing screen is one scrollable waiver per child, with initials or a checkb
 
 The record stores:
 
+- the drawn signature as a PNG when the pad was used, or the typed name
 - template version id
 - timestamp
 - `ip` (this build stores `sample`, or a documentation address such as `203.0.113.10` when a test sends one)

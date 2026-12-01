@@ -108,6 +108,7 @@ export function acceptPartyWaiver(context: PartyWaiverContext, body: {
   relationship?: unknown;
   method?: unknown;
   points?: unknown;
+  signatureImage?: unknown;
   initials?: unknown;
   checks?: unknown;
   childName?: unknown;
@@ -130,6 +131,7 @@ export function acceptPartyWaiver(context: PartyWaiverContext, body: {
       method: body.method === 'drawn' ? 'drawn' : 'typed',
       signature: body.signature || signerName,
       points: body.points,
+      signatureImage: body.signatureImage,
       consent: true,
       signedAt: typeof body.signedAt === 'string' ? body.signedAt : new Date().toISOString(),
       ip: 'sample',
@@ -153,6 +155,7 @@ export function acceptPartyWaiver(context: PartyWaiverContext, body: {
       versionId: String(record.versionId || step.versionId),
       documentHash: String(record.documentHash || ''),
       signerGroupId: String(record.signerGroupId || ''),
+      signatureImage: String(record.signatureImage || ''),
       mode: 'sign' as const,
       signerName,
       accepted: true as const,

@@ -247,6 +247,23 @@ test('party host and guest waivers come from the shared signer', () => {
   assert.equal(signed.versionId, 'party_guest-v1');
   assert.equal(signed.documentHash.length, 64);
   assert.equal(signed.source, 'requiredWaivers');
+  assert.throws(() => acceptPartyWaiver({ audience: 'guest', brand: 'goninja', locationId: 'goninjaW', partyId: 'party-avery' }, {
+    signerName: 'Alex Sample',
+    accepted: true,
+    childName: 'Noah Sample',
+    childAge: '8',
+    method: 'drawn',
+    points: [[1, 1], [2, 2]],
+  }), (err: { code?: string }) => err.code === 'waiver_required');
+  const drawn = acceptPartyWaiver({ audience: 'guest', brand: 'goninja', locationId: 'goninjaW', partyId: 'party-avery' }, {
+    signerName: 'Alex Sample',
+    accepted: true,
+    childName: 'Noah Sample',
+    childAge: '8',
+    method: 'drawn',
+    points: [[8, 20], [12, 24], [18, 30], [24, 28], [30, 22], [36, 18], [40, 26], [46, 34]],
+  });
+  assert.match(drawn.signatureImage, /^<svg/);
   assert.throws(() => acceptPartyWaiver({ audience: 'guest', brand: 'lvlup', locationId: 'waunakee' }, { signerName: 'Alex Sample', accepted: false }), (err: { code?: string }) => err.code === 'waiver_required');
 });
 

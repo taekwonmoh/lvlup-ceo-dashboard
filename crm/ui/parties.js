@@ -313,9 +313,13 @@
       }
       return body;
     }).join('');
+    var drawn = ui.signMethod !== 'typed';
+    var choice = '<div class="chips" aria-label="Signature type"><button type="button" class="chip' + (drawn ? ' on' : '') + '" data-act="party-sign-method" data-id="drawn">Draw</button><button type="button" class="chip' + (!drawn ? ' on' : '') + '" data-act="party-sign-method" data-id="typed">Type</button></div>';
+    var pad = drawn
+      ? '<canvas class="sign-pad" data-sign-pad="true" aria-label="Draw a signature"></canvas><button type="button" class="textbtn" data-act="party-sign-clear">Clear</button>'
+      : '<label>Type the signer’s name<input name="signerName" autocomplete="name" value="' + esc(ui.signerName || '') + '"></label>';
     return '<div class="sign-scroll" data-party-waiver="' + esc(step.templateCode) + '" data-version="' + esc(step.versionId) + '">' +
-      lib.renderMarkup(version.body, fields) + '</div>' + sections +
-      '<label>Type the signer’s name<input name="signerName" autocomplete="name" value="' + esc(ui.signerName || '') + '"></label>' +
+      lib.renderMarkup(version.body, fields) + '</div>' + sections + choice + pad +
       '<label class="check"><input name="waiverAccepted" type="checkbox"' + (ui.waiverAccepted ? ' checked' : '') + '> ' + esc(lib.CONSENT) + '</label>';
   }
 
@@ -450,8 +454,12 @@
     }
     var done = '';
     if (ui.done) {
+      var shot = ui.done.image && ui.done.image.indexOf('data:image/') === 0
+        ? '<img class="sign-preview" alt="Drawn signature" src="' + esc(ui.done.image) + '">'
+        : (ui.done.image && ui.done.image.indexOf('<svg') === 0 ? ui.done.image : '');
       done = '<p class="kicker">' + (ui.done.status === 'waitlist' ? 'Waitlist' : 'RSVP saved') + '</p>' +
         '<p>' + esc(ui.done.childLabel) + ' · ' + esc(ui.done.status === 'waitlist' ? 'We will hold a waitlist spot in this preview.' : 'You are on the list.') + '</p>' +
+        shot +
         '<p class="quiet">Preview only. Nothing was saved. You can change or cancel this RSVP on this page.</p>' +
         '<button type="button" class="big" data-act="party-edit">Change RSVP</button>' +
         '<button type="button" class="big" data-act="party-cancel">Cancel RSVP</button>';
