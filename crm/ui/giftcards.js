@@ -21,6 +21,21 @@
   }
   function money(cents) { return '$' + (Math.round(cents) / 100).toFixed(2); }
 
+  var BRANDS = ['LVLUP', 'GO NINJA'];
+  function normalizeBrand(b) { return (b === 'GO NINJA' || b === 'goninja' || b === 'Go Ninja') ? 'GO NINJA' : 'LVLUP'; }
+  // Brand logo for the gift surfaces. Served from the repo images folder (works
+  // from the preview pages and the staff desk). `white` for dark backgrounds.
+  function brandLogo(brand, white) {
+    var go = normalizeBrand(brand) === 'GO NINJA';
+    var file = go ? (white ? 'goninja-logo-white.png' : 'goninja-logo.png') : (white ? 'lvlup-logo-white.png' : 'lvlup-logo.png');
+    return '<img src="../../images/' + file + '" alt="' + (go ? 'Go Ninja' : 'LVLUP Martial Arts') + '" class="gc-logo' + (white ? ' on-dark' : '') + '">';
+  }
+  function brandChips(current, attr) {
+    return '<div class="gc-brandpick">' + BRANDS.map(function (b) {
+      return '<button type="button" class="gc-brandbtn' + (normalizeBrand(current) === b ? ' on' : '') + '" data-' + attr + '="brand" data-v="' + b + '">' + (b === 'GO NINJA' ? 'Go Ninja' : 'LVLUP') + '</button>';
+    }).join('') + '</div>';
+  }
+
   // "$50", "50", "50.00" → cents. Returns NaN when it isn't a positive amount.
   function parseAmount(str) {
     var n = Number(String(str == null ? '' : str).replace(/[^0-9.]/g, ''));
@@ -72,6 +87,7 @@
       note: String(input.note || '').trim(),
       from: String(input.from || '').trim(),
       email: String(input.email || '').trim(),
+      brand: normalizeBrand(input.brand),
       issuedAt: now,
       history: [{ on: now, kind: 'issued', amountCents: cents, memo: 'Issued' }],
     };
@@ -102,7 +118,7 @@
   // ─────────────────────────── Front-desk modal ───────────────────────────
   var deskState = null;
   function openDesk() {
-    deskState = { tab: 'issue', amount: '', recipient: '', note: '', issued: null, redeemFor: '' };
+    deskState = { tab: 'issue', brand: 'LVLUP', amount: '', recipient: '', note: '', issued: null, redeemFor: '' };
     var host = document.getElementById('gc-desk-root');
     if (!host) { host = document.createElement('div'); host.id = 'gc-desk-root'; document.body.appendChild(host); }
     renderDesk();
@@ -124,7 +140,8 @@
       if (s.issued) {
         var url = giftUrl(s.issued.code);
         var qrSrc = 'https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=10&data=' + encodeURIComponent(url);
-        h += '<div class="gc-issued"><div class="gc-issued-amt">' + money(s.issued.amountCents) + ' gift card</div>' +
+        h += '<div class="gc-issued"><div class="gc-issued-logo">' + brandLogo(s.issued.brand) + '</div>' +
+          '<div class="gc-issued-amt">' + money(s.issued.amountCents) + ' gift card</div>' +
           '<div class="gc-code">' + esc(s.issued.code) + '</div>' +
           (s.issued.recipient ? '<div class="gc-meta">For ' + esc(s.issued.recipient) + '</div>' : '') +
           '<div class="gc-qr"><img class="gc-qr-img" data-gc="qrimg" src="' + esc(qrSrc) + '" alt="Gift card QR"></div>' +
@@ -132,7 +149,8 @@
           '<a class="gc-link" href="' + esc(url) + '" target="_blank" rel="noopener">Open it here to preview →</a>' +
           '<button type="button" class="gc-btn ghost" data-gc="issue-another">Issue another</button></div>';
       } else {
-        h += '<label class="gc-field"><span>Amount</span><input type="text" data-gc="amount" value="' + esc(s.amount) + '" inputmode="decimal" placeholder="$50"></label>' +
+        h += '<div class="gc-pick-label">Which brand?</div>' + brandChips(s.brand, 'gc') +
+          '<label class="gc-field"><span>Amount</span><input type="text" data-gc="amount" value="' + esc(s.amount) + '" inputmode="decimal" placeholder="$50"></label>' +
           '<label class="gc-field"><span>Recipient <em>(optional)</em></span><input type="text" data-gc="recipient" value="' + esc(s.recipient) + '" placeholder="Who it’s for"></label>' +
           '<label class="gc-field"><span>Note <em>(optional)</em></span><input type="text" data-gc="note" value="' + esc(s.note) + '" placeholder="Happy birthday!"></label>' +
           (s.error ? '<div class="gc-error">' + esc(s.error) + '</div>' : '') +
@@ -176,8 +194,9 @@
       else if (act === 'amount') el.addEventListener('input', function () { deskState.amount = el.value; });
       else if (act === 'recipient') el.addEventListener('input', function () { deskState.recipient = el.value; });
       else if (act === 'note') el.addEventListener('input', function () { deskState.note = el.value; });
+      else if (act === 'brand') el.addEventListener('click', function () { deskState.brand = el.getAttribute('data-v'); renderDesk(); });
       else if (act === 'issue') el.addEventListener('click', function () {
-        var res = issue({ amount: deskState.amount, recipient: deskState.recipient, note: deskState.note });
+        var res = issue({ amount: deskState.amount, recipient: deskState.recipient, note: deskState.note, brand: deskState.brand });
         if (res.error) { deskState.error = res.error; renderDesk(); return; }
         deskState.issued = res.card; deskState.error = ''; renderDesk();
       });
@@ -207,7 +226,7 @@
   function renderPhone(host, st) {
     var card = st.code ? lookup(st.code) : null;
     var h = '<div class="gcp">';
-    h += '<div class="gcp-top"><span class="gcp-brand">LVLUP / Go Ninja</span><span class="gcp-tag">Gift card</span></div>';
+    h += '<div class="gcp-top">' + brandLogo(card ? card.brand : 'LVLUP') + '<span class="gcp-tag">Gift card</span></div>';
     if (!st.code) {
       h += '<div class="gcp-card"><h2>Enter your gift card code</h2>' + field('code', 'Code', 'text', '') +
         '<button type="button" class="gcp-submit" data-gcp="find">Check balance</button></div>';
@@ -215,7 +234,7 @@
       h += '<div class="gcp-card"><div class="gcp-sandbox">We couldn’t find a card with the code <b>' + esc(st.code) + '</b> in this browser. In the real app the code works on any device.</div>' +
         field('code', 'Try another code', 'text', '') + '<button type="button" class="gcp-submit" data-gcp="find">Check balance</button></div>';
     } else {
-      h += '<div class="gcp-card gcp-balance"><div class="gcp-bal-label">Balance</div><div class="gcp-bal">' + money(card.balanceCents) + '</div>' +
+      h += '<div class="gcp-card gcp-balance"><div class="gcp-bal-logo">' + brandLogo(card.brand, true) + '</div><div class="gcp-bal-label">Balance</div><div class="gcp-bal">' + money(card.balanceCents) + '</div>' +
         '<div class="gcp-bal-sub">' + esc(card.code) + ' · ' + money(card.amountCents) + ' issued' + (card.recipient ? ' · for ' + esc(card.recipient) : '') + '</div></div>';
       if (card.balanceCents > 0) {
         h += '<div class="gcp-card"><h2>Apply it</h2><div class="gcp-sandbox small">Sandbox — nothing is charged.</div>' +
@@ -259,7 +278,7 @@
   function mountBuy(hostId) {
     var host = document.getElementById(hostId || 'app');
     if (!host) return;
-    buyState = { step: 'form', amountCents: 5000, custom: '', recipient: '', email: '', from: '', message: '', cardName: '', cardNum: '', exp: '', cvv: '', error: '', issued: null };
+    buyState = { step: 'form', brand: 'LVLUP', amountCents: 5000, custom: '', recipient: '', email: '', from: '', message: '', cardName: '', cardNum: '', exp: '', cvv: '', error: '', issued: null };
     renderBuy(host);
   }
   function buyAmount() {
@@ -276,10 +295,10 @@
     var s = buyState;
     if (s.step === 'done' && s.issued) {
       var card = s.issued, url = giftUrl(card.code);
-      var h2 = '<div class="gcb"><div class="gcp-top"><span class="gcp-brand">LVLUP / Go Ninja</span><span class="gcp-tag">Gift card</span></div>';
+      var h2 = '<div class="gcb"><div class="gcp-top">' + brandLogo(card.brand) + '<span class="gcp-tag">Gift card</span></div>';
       h2 += '<div class="gcb-done"><div class="enp-check">✓</div><h1>Gift card sent!</h1>' +
         '<p>' + esc(card.from) + ' → ' + esc(card.recipient) + '</p></div>';
-      h2 += '<div class="gcb-ticket"><div class="gcb-ticket-amt">' + money(card.amountCents) + '</div>' +
+      h2 += '<div class="gcb-ticket"><div class="gcb-ticket-logo">' + brandLogo(card.brand, true) + '</div><div class="gcb-ticket-amt">' + money(card.amountCents) + '</div>' +
         '<div class="gcb-ticket-code">' + esc(card.code) + '</div>' +
         '<div class="gcb-ticket-row"><span>To</span><strong>' + esc(card.recipient) + '</strong></div>' +
         '<div class="gcb-ticket-row"><span>From</span><strong>' + esc(card.from) + '</strong></div>' +
@@ -293,8 +312,9 @@
       return;
     }
     var amt = buyAmount();
-    var h = '<div class="gcb"><div class="gcp-top"><span class="gcp-brand">LVLUP / Go Ninja</span><span class="gcp-tag">Gift card</span></div>';
-    h += '<div class="gcp-card"><h2>Give the gift of training</h2><p class="gcb-lede">Any LVLUP or Go Ninja family can use it for classes, events, private lessons, or the Pro Shop.</p>';
+    var h = '<div class="gcb"><div class="gcp-top">' + brandLogo(s.brand) + '<span class="gcp-tag">Gift card</span></div>';
+    h += '<div class="gcp-card"><h2>Give the gift of training</h2><p class="gcb-lede">For classes, events, private lessons, or the Pro Shop.</p>';
+    h += '<div class="gc-pick-label">Which brand?</div>' + brandChips(s.brand, 'gcb');
     h += '<div class="gcb-presets">' + PRESETS.map(function (p) {
       var on = !s.custom.trim() && s.amountCents === p;
       return '<button type="button" class="gcb-preset' + (on ? ' on' : '') + '" data-gcb="preset" data-v="' + p + '">' + money(p) + '</button>';
@@ -315,11 +335,12 @@
     host.innerHTML = h;
     host.querySelectorAll('[data-gcb]').forEach(function (el) {
       var k = el.getAttribute('data-gcb');
-      if (k === 'preset') el.addEventListener('click', function () { buyState.amountCents = Number(el.getAttribute('data-v')); buyState.custom = ''; renderBuy(host); });
+      if (k === 'brand') el.addEventListener('click', function () { buyState.brand = el.getAttribute('data-v'); renderBuy(host); });
+      else if (k === 'preset') el.addEventListener('click', function () { buyState.amountCents = Number(el.getAttribute('data-v')); buyState.custom = ''; renderBuy(host); });
       else if (k === 'custom') el.addEventListener('input', function () { buyState.custom = el.value; renderBuy(host); });
       else if (k === 'buy') el.addEventListener('click', function () {
         if (!buyValid()) return;
-        var res = issue({ amountCents: buyAmount(), recipient: buyState.recipient, note: buyState.message, from: buyState.from, email: buyState.email });
+        var res = issue({ amountCents: buyAmount(), recipient: buyState.recipient, note: buyState.message, from: buyState.from, email: buyState.email, brand: buyState.brand });
         if (res.error) { buyState.error = res.error; renderBuy(host); return; }
         buyState.step = 'done'; buyState.issued = res.card; renderBuy(host);
       });
