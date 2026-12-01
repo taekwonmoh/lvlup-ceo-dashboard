@@ -417,11 +417,6 @@
     }
     var projected = picked.lib ? picked.lib.projectMonth(collected, remaining) : collected;
     var title = picked.scope === 'all' ? 'All Schools' : ((schools[0] && (schools[0].short || schools[0].name)) || 'School');
-    var goninjaInView = schools.some(function (school) { return school.brand === 'goninja'; });
-    var lvlupInView = schools.some(function (school) { return school.brand !== 'goninja'; });
-    var logos = '';
-    if (lvlupInView || !goninjaInView) logos += '<img class="pulse-logo" src="../../images/lvlup-logo.png" alt="LVLUP Martial Arts">';
-    if (goninjaInView) logos += '<img class="pulse-logo" src="../../images/goninja-logo.png" alt="Go Ninja">';
     function tile(value, label) {
       return '<div class="kpi"><span>' + esc(label) + '</span><strong>' + esc(value) + '</strong></div>';
     }
@@ -454,7 +449,7 @@
       breakdown = '<h3>By school</h3><div class="school-break-wrap"><table class="school-break"><thead><tr><th>School</th><th>Members</th><th>Collected</th><th>Tuition</th><th>Goal</th></tr></thead><tbody>' + body + '</tbody></table></div>';
     }
     var empty = schools.length ? '' : '<p class="quiet">No school is assigned to this login.</p>';
-    return '<section class="pulse vital" aria-label="Vital Stats"><div class="pulse-head"><div class="vital-brand">' + logos + '</div><h2>Vital Stats</h2><p class="meta">' + esc(title) + '. Sandbox totals. Belt testing is included with tuition. Nothing was sent or charged.</p></div>' +
+    return '<section class="pulse vital" aria-label="Vital Stats"><div class="pulse-head"><h2>Vital Stats</h2><p class="meta">' + esc(title) + '. Sandbox totals. Belt testing is included with tuition. Nothing was sent or charged.</p></div>' +
       empty + '<div class="kpis vital-kpis">' + tiles + '</div><p class="meta">Projected is collected plus 96% of tuition still ahead this month.</p>' + tuitionCard(ctx, report, picked.scope) + breakdown + '</section>';
   }
 

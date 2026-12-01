@@ -184,3 +184,17 @@ test('today ask suggestions are one pill row and hide once an answer is showing'
   assert.match(answered, />Best trial conversion</);
   assert.match(answered, /data-act="ask-go"/);
 });
+
+test('vital stats follows the ask block without a brand badge', () => {
+  const staff = readFileSync(join(root, '../ui/staff.js'), 'utf8');
+  const studio = readFileSync(join(root, '../ui/studio-ops.js'), 'utf8');
+  const css = readFileSync(join(root, '../ui/portal.css'), 'utf8');
+  const today = staff.slice(staff.indexOf('function today('), staff.indexOf('function frontDesk('));
+  const pulse = studio.slice(studio.indexOf('function pulseHtml('), studio.indexOf('function switcher('));
+  assert.match(today, /ask \+ pulse/);
+  assert.match(pulse, /aria-label="Vital Stats"/);
+  assert.equal(pulse.includes('vital-brand'), false);
+  assert.equal(pulse.includes('lvlup-logo.png'), false);
+  assert.equal(pulse.includes('goninja-logo.png'), false);
+  assert.match(css, /\.pulse\.vital \.pulse-head h2 \{ margin-top: 0; \}/);
+});
