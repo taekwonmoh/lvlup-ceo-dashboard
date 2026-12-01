@@ -853,8 +853,11 @@
     var attention = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.feedHtml(studioCtx()) : '';
     var ask = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.askHtml(studioCtx()) : '';
     var body = view === 'lobby' ? window.CrmStudio.lobbyHtml(studioCtx()) : frontDesk();
-    var enrollCta = '<button type="button" class="enroll-cta" data-act="open-enroll">＋ Enroll or upgrade someone</button>' +
-      '<button type="button" class="giftcard-cta" data-act="open-giftcards">🎁 Gift cards</button>';
+    var enrollCta = '<div class="quick-wrap"><button type="button" class="enroll-cta" data-act="new-menu" aria-expanded="' + (ui.newMenuOpen ? 'true' : 'false') + '">＋ New</button>' +
+      (ui.newMenuOpen ? '<div class="quick-menu">' +
+        '<button type="button" data-act="open-enroll">🥋 Enroll or upgrade someone</button>' +
+        '<button type="button" data-act="open-giftcards">🎁 Issue a gift card</button>' +
+        '</div>' : '') + '</div>';
     return '<h1>Today</h1>' + enrollCta + strip + attention + ask + pulse + todaySwitch(view) + body;
   }
 
@@ -2079,8 +2082,9 @@
     var el = event.target.closest('[data-act]');
     if (!el) return;
     var act = el.getAttribute('data-act');
-    if (act === 'open-enroll') { if (window.CrmEnroll) window.CrmEnroll.openDesk({ school: schoolId() }); return; }
-    if (act === 'open-giftcards') { if (window.CrmGiftCards) window.CrmGiftCards.openDesk(); return; }
+    if (act === 'new-menu') { ui.newMenuOpen = !ui.newMenuOpen; render(); return; }
+    if (act === 'open-enroll') { ui.newMenuOpen = false; if (window.CrmEnroll) window.CrmEnroll.openDesk({ school: schoolId() }); render(); return; }
+    if (act === 'open-giftcards') { ui.newMenuOpen = false; if (window.CrmGiftCards) window.CrmGiftCards.openDesk(); render(); return; }
     if (act === 'toast-off') { ui.toast = null; render(); return; }
     if (uiLib.handleAuthAct(act, function (tone, text) {
       if (tone === 'ok' && (act === 'auth-code' || act === 'auth-token' || act === 'sign-out')) pullLive();

@@ -1,9 +1,13 @@
 /* Front-desk enrollment modal (.en-*) and the family phone finish page (.enp-*).
  * Sample preview only. */
 
-/* Prominent front-desk entry button */
-.enroll-cta { width: 100%; border: none; border-radius: 13px; padding: 14px; margin: 0 0 16px; font-size: 15px; font-weight: 800; cursor: pointer; font-family: var(--sans, system-ui, sans-serif); color: #fff; background: linear-gradient(135deg, #2c4bff, #1a1a2e); box-shadow: 0 2px 10px rgba(44,75,255,.25); }
+/* Front-desk "＋ New" quick-action menu (review #9) */
+.quick-wrap { position: relative; margin: 0 0 16px; }
+.enroll-cta { border: none; border-radius: 12px; padding: 11px 20px; font-size: 15px; font-weight: 800; cursor: pointer; font-family: var(--sans, system-ui, sans-serif); color: #fff; background: linear-gradient(135deg, #2c4bff, #1a1a2e); box-shadow: 0 2px 10px rgba(44,75,255,.25); }
 .enroll-cta:active { transform: translateY(1px); }
+.quick-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; background: #fff; border: 1px solid #e6e9f2; border-radius: 12px; box-shadow: 0 8px 28px rgba(0,0,0,.14); padding: 6px; min-width: 250px; display: flex; flex-direction: column; gap: 4px; }
+.quick-menu button { text-align: left; border: none; background: #fff; color: #10131c; border-radius: 9px; padding: 11px 12px; font-size: 14px; font-weight: 700; cursor: pointer; font-family: inherit; }
+.quick-menu button:hover { background: #f1f3f9; }
 
 /* ── Front-desk modal ── */
 .en-overlay { position: fixed; inset: 0; background: rgba(12, 16, 26, 0.55); display: flex; align-items: flex-end; justify-content: center; z-index: 500; padding: 0; }

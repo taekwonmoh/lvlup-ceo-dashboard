@@ -289,7 +289,11 @@
       var name = child.name || child.childKey;
       return '<div class="hh-line"><span>' + esc(name + (child.siblingLabel ? ' · ' + child.siblingLabel : '')) + '</span><strong>' + esc(money(child.dueCents)) + '</strong></div>';
     }).join('');
-    return '<div class="card"><h3>Household discount</h3>' + (lines || '<p class="quiet">No Go Ninja sibling discount on this household yet.</p>') +
+    var kids = (quote.children || []).length;
+    var saveLine = quote.discountCents > 0
+      ? '<p class="hh-save">💰 This household saves ' + esc(money(quote.discountCents)) + (kids ? ' across ' + kids + (kids === 1 ? ' kid' : ' kids') : '') + '.</p>'
+      : '';
+    return '<div class="card"><h3>Household discount</h3>' + saveLine + (lines || '<p class="quiet">No Go Ninja sibling discount on this household yet.</p>') +
       '<div class="hh-line"><span>Sample due</span><strong>' + esc(money(quote.dueCents || 0)) + '</strong></div>' +
       '<p class="meta">Savings ' + esc(money(quote.discountCents || 0)) + '. ' + esc(quote.note || '') + '</p></div>';
   }
