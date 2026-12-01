@@ -36,6 +36,8 @@
     eventPromo: '',
     eventWaiver: false,
     eventBlurb: '',
+    partyScreen: '',
+    partyLeads: '',
     portalTouched: false,
     todayView: location.hash === '#lobby' ? 'lobby' : 'desk',
     peopleView: (location.hash === '#metrics' || location.hash === '#growth') ? 'metrics' : (location.hash === '#referrals' ? 'referrals' : (location.hash === '#photos' ? 'photos' : 'members')),
@@ -158,6 +160,7 @@
   }
   if (location.hash === '#shift' || location.hash === '#tasks' || startParams.get('tab') === 'shift') ui.tab = 'shift';
   if (startParams.get('filter') === 'portal' || startParams.get('filter') === 'cross-brand') ui.eventFilter = 'portal';
+  if (startParams.get('parties') === 'list') ui.partyScreen = 'list';
   if (startParams.get('event')) openEventEditor(startParams.get('event'), true);
 
   var TABS = [
@@ -297,6 +300,7 @@
   }
 
   function screen() {
+    if (ui.partyScreen && ui.tab === 'today') return partyScreen();
     if (ui.tab === 'people') return people();
     if (ui.tab === 'schedule') return schedule();
     if (ui.tab === 'shift') return myShift();
@@ -791,6 +795,27 @@
     return '<h1>Today</h1>' + strip + attention + ask + pulse + todaySwitch(view) + body;
   }
 
+  function partyTeaser() {
+    var lib = window.CrmParties;
+    if (!lib) return '';
+    var groups = lib.staffGroups(new Date(), inView);
+    var count = groups.today.length + groups.upcoming.length;
+    if (!count) return '';
+    var first = groups.today[0] || groups.upcoming[0];
+    return '<button type="button" class="card party-card" data-act="party-list"><strong>Parties</strong><span>' + count + ' today and upcoming</span><span class="meta">' + esc(first.childName) + ' · ' + esc(first.rsvped) + ' RSVP\'d</span></button>';
+  }
+
+  function partyScreen() {
+    var lib = window.CrmParties;
+    if (!lib) return '<p>Party list is unavailable.</p>';
+    if (ui.partyScreen !== 'list') {
+      var row = lib.findId(ui.partyScreen);
+      if (!row) ui.partyScreen = 'list';
+      else return lib.staffDetailHtml(row, { leadsOpen: ui.partyLeads === row.id });
+    }
+    return lib.staffListHtml(lib.staffGroups(new Date(), inView));
+  }
+
   function frontDesk() {
     var todayRows = classesHere(store.today);
     var rows = todayRows.length ? todayRows : upcomingHere().slice(0, 1);
@@ -808,7 +833,7 @@
       ? uiLib.liveNote(ui.liveNote) + (ui.signOpen || uiLib.token() ? uiLib.signCard('staff') : '<button type="button" class="big" data-act="sign-open">Sign in to the sandbox</button>')
       : '';
     var snap = window.CrmSampleRoster ? window.CrmSampleRoster.homeHtml(store.schoolScope || 'all', store.today) : '';
-    return sign + snap + '<p class="lede">' + esc(where) + '. Start here.</p>' + shiftShortcuts() +
+    return sign + snap + '<p class="lede">' + esc(where) + '. Start here.</p>' + partyTeaser() + shiftShortcuts() +
       '<div class="kpis"><div class="kpi"><span>Classes Today</span><strong>' + (classesHere(store.today).length) + '</strong></div>' +
       '<div class="kpi"><span>Checked In</span><strong>' + checked + '</strong></div>' +
       '<div class="kpi"><span>Pro Shop Pickups Ready</span><strong>' + readyCount + '</strong></div>' +
@@ -2046,7 +2071,25 @@
     if (act === 'photo-filter') { ui.photoFilter = el.getAttribute('data-id') || 'pending'; render(); return; }
     if (act === 'photo-mod') { moderatePhoto(el.getAttribute('data-id'), el.getAttribute('data-photo-act')); return; }
     if (window.CrmReferrals && window.CrmReferrals.handle(act, el, studioCtx())) return;
+    if (act === 'party-open') { ui.partyScreen = el.getAttribute('data-id') || 'list'; ui.partyLeads = ''; ui.tab = 'today'; render(); return; }
+    if (act === 'party-back' || act === 'party-list') { ui.partyScreen = 'list'; ui.partyLeads = ''; ui.tab = 'today'; render(); return; }
+    if (act === 'party-close') { ui.partyScreen = ''; ui.partyLeads = ''; render(); return; }
+    if (act === 'party-leads') { ui.partyLeads = ui.partyLeads === el.getAttribute('data-id') ? '' : (el.getAttribute('data-id') || ''); render(); return; }
+    if (act === 'party-print') { window.print(); return; }
+    if (act === 'party-copy') {
+      var partyText = el.getAttribute('data-url') || '';
+      var partyTarget = el.getAttribute('data-target');
+      if (partyTarget) {
+        var partyNode = document.getElementById(partyTarget);
+        partyText = partyNode ? partyNode.value : partyText;
+      }
+      var partyCopied = function () { toast('ok', 'Copied.'); };
+      if (navigator.clipboard && navigator.clipboard.writeText && partyText) navigator.clipboard.writeText(partyText).then(partyCopied, partyCopied);
+      else partyCopied();
+      return;
+    }
     if (act === 'tab') {
+      ui.partyScreen = '';
       ui.tab = el.getAttribute('data-tab');
       ui.moreOpen = false;
       ui.drawer = '';

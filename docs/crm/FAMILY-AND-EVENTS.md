@@ -12,7 +12,7 @@ Staff and parents switch children from `GET /v1/families/{id}/switcher` without 
 
 Offers are the bookable dates under an event (MyStudio’s dates/options: [Events](https://help.mystudio.io/events)). Capacity is on the session or the offer. A full session waitlists. Cancelling a booked seat promotes the oldest waitlisted booking ([class waitlist](https://help.mystudio.io/v2-classes-capacity-waitlists-reminders)).
 
-Guest party booking is a separate contract in [WEBSITE-EMBEDS.md](WEBSITE-EMBEDS.md) because the host usually has no account.
+Guest party booking is a separate contract in [WEBSITE-EMBEDS.md](WEBSITE-EMBEDS.md) because the host usually has no account. The guest RSVP page, the private host list, and the staff party list are in [PARTIES.md](PARTIES.md). `PARTY_RSVP_ENABLED` stays off.
 
 ## Public event links
 
