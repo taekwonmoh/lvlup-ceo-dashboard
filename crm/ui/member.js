@@ -285,9 +285,13 @@
     var credits = window.CrmScheduler && who.role !== 'parent' ? window.CrmScheduler.progressHtml(who, store.today, esc) : '';
     var progress = who.role === 'parent' ? '' :
       credits + '<div class="card"><h3>' + esc(who.belt) + ' belt</h3><p>' + esc(who.stripes) + ' of ' + esc(who.stripesNeed) + ' stripes toward the next belt</p><div class="bar"><span style="width:' + Math.round((who.stripes / Math.max(1, who.stripesNeed)) * 100) + '%"></span></div><p>' + esc(who.classes) + ' of ' + esc(who.classesNeed) + ' classes on this stripe</p></div>' + rankProjection(who);
-    return '<h1>My family</h1><p class="lede">Tap a person at the top to switch. This page follows them.</p>' +
-      '<div class="card"><h3>Family profile</h3><p>Update contact info, emergency contacts, and medical notes.</p><button type="button" class="big primary" data-act="tab" data-tab="family">Edit family profile</button></div>' +
+    var isStudent = who.role !== 'parent';
+    var head = isStudent
+      ? '<h1>' + esc(who.first) + '’s progress</h1><p class="lede">Belt, class credits, and what’s next. Tap a person up top to switch.</p>'
+      : '<h1>My family</h1><p class="lede">Tap a person at the top to switch. This page follows them.</p>';
+    return head +
       progress +
+      '<div class="card"><h3>Family profile</h3><p>Update contact info, emergency contacts, and medical notes.</p><button type="button" class="big primary" data-act="tab" data-tab="family">Edit family profile</button></div>' +
       '<h2>Emergency and pickup</h2><div class="stack">' +
       (contacts.length ? contacts.map(function (row) {
         return '<div class="card"><strong>' + esc(row.name) + '</strong><div class="meta">' + esc(row.kind) + ' · ' + esc(row.relationship) + '</div></div>';
@@ -334,7 +338,6 @@
     }
     var rest = data.tiers.filter(function (tier) { return tier.cents > current.cents; });
     return '<h1>Upgrade</h1><p class="lede">' + esc(who.first) + ' is on ' + esc(current.name) + ' at ' + esc(uiLib.money(current.cents)) + ' every 4 weeks.</p>' + note +
-      '<p class="note">Tiger Leaders at $249 and ADP at $279 are sample prices. They are not live rates.</p>' +
       rest.map(function (tier, index) {
         var diff = tier.cents - current.cents;
           var perks = {

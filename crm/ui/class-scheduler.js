@@ -1040,8 +1040,13 @@ function accessOk(person, row) {
   function progressHtml(person, asOf, esc) {
     if (!person || person.role === 'parent') return '';
     var bar = progressFor(person, asOf);
-    var ready = bar.ready ? '<p class="note">Ready to test. Belt testing is included with tuition.</p>' : '<p class="meta">' + esc(bar.creditsShort) + ' credits and ' + esc(bar.daysShort) + ' days still to go.</p>';
-    return '<article class="card rank-progress" data-ready="' + (bar.ready ? 'yes' : 'no') + '"><h3>' + esc(bar.belt) + ' belt</h3><p>' + esc(bar.credits) + ' of ' + esc(bar.minCredits) + ' class credits toward the next belt</p><div class="bar" role="progressbar" aria-label="Class credits toward the next belt" aria-valuenow="' + esc(bar.credits) + '" aria-valuemin="0" aria-valuemax="' + esc(bar.minCredits) + '"><span style="width:' + bar.creditPct + '%"></span></div><p class="meta">' + esc(bar.days) + ' of ' + esc(bar.minDays) + ' days since the last promotion</p>' + ready + '<p class="meta">Credits start when the membership starts. A trial class does not count.</p></article>';
+    var creditsLeft = bar.creditsShort > 0 ? (esc(bar.creditsShort) + ' class credit' + (bar.creditsShort == 1 ? '' : 's')) : '';
+    var daysLeft = bar.daysShort > 0 ? (esc(bar.daysShort) + ' day' + (bar.daysShort == 1 ? '' : 's')) : '';
+    var still = [creditsLeft, daysLeft].filter(Boolean).join(' and ');
+    var ready = bar.ready ? '<p class="note">Ready to test. Belt testing is included with tuition.</p>' : '<p class="meta">' + (still ? still + ' still to go.' : 'Almost there.') + '</p>';
+    // Avoid the "533 of 90 days" look once the minimum is met.
+    var daysLine = bar.days >= bar.minDays ? '<p class="meta">✓ Time-in-rank met (' + esc(bar.minDays) + '-day minimum)</p>' : '<p class="meta">' + esc(bar.days) + ' of ' + esc(bar.minDays) + ' days since the last promotion</p>';
+    return '<article class="card rank-progress" data-ready="' + (bar.ready ? 'yes' : 'no') + '"><h3>' + esc(bar.belt) + ' belt</h3><p>' + esc(bar.credits) + ' of ' + esc(bar.minCredits) + ' class credits toward the next belt</p><div class="bar" role="progressbar" aria-label="Class credits toward the next belt" aria-valuenow="' + esc(bar.credits) + '" aria-valuemin="0" aria-valuemax="' + esc(bar.minCredits) + '"><span style="width:' + bar.creditPct + '%"></span></div>' + daysLine + ready + '<p class="meta">Credits start when the membership starts. A trial class does not count.</p></article>';
   }
 
   function readyHtml(people, asOf, esc, inView) {
