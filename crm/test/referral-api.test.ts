@@ -355,7 +355,11 @@ test('a cancel inside the wait window reverses the bonus and one outside does no
   });
   assert.equal(approved.json.charged, false);
   assert.equal(approved.json.notice.sent, false);
-  const summary = await api('GET', '/v1/referrals/summary?locationId=waunakee&month=2026-11', admin);
+  // Referrals are created at "now", so the summary month is the current month —
+  // not a hardcoded one (which breaks the moment the calendar rolls over).
+  const now = new Date();
+  const thisMonth = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+  const summary = await api('GET', '/v1/referrals/summary?locationId=waunakee&month=' + thisMonth, admin);
   assert.equal(summary.status, 200, JSON.stringify(summary.json));
   assert.ok(summary.json.referralsThisMonth >= 1);
   await pool.query(`update referral_programs set confirm_wait_days = 0 where location_id = 'waunakee'`);

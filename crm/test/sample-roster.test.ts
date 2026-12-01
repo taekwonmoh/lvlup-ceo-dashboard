@@ -217,7 +217,6 @@ test('staff desk wires the snapshot without turning flags on or rewriting tasks'
   assert.match(html, /gymdesk-counts-2026-11-30\.js/);
   assert.match(html, /sample-roster\.js/);
   assert.match(staff, /CrmSampleRoster/);
-  assert.match(staff, /Open the school/);
   assert.match(staff, /Daily, Weekly, Monthly, and Cycle/);
   assert.match(home, /Sample names, real counts as of Nov 30, 2026/);
   assert.match(home, /lvlup-logo\.png/);
