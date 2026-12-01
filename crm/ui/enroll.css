@@ -1,0 +1,79 @@
+/* Front-desk enrollment modal (.en-*) and the family phone finish page (.enp-*).
+ * Sample preview only. */
+
+/* Prominent front-desk entry button */
+.enroll-cta { width: 100%; border: none; border-radius: 13px; padding: 14px; margin: 0 0 16px; font-size: 15px; font-weight: 800; cursor: pointer; font-family: var(--sans, system-ui, sans-serif); color: #fff; background: linear-gradient(135deg, #2c4bff, #1a1a2e); box-shadow: 0 2px 10px rgba(44,75,255,.25); }
+.enroll-cta:active { transform: translateY(1px); }
+
+/* ── Front-desk modal ── */
+.en-overlay { position: fixed; inset: 0; background: rgba(12, 16, 26, 0.55); display: flex; align-items: flex-end; justify-content: center; z-index: 500; padding: 0; }
+.en-sheet { background: #fff; width: 100%; max-width: 520px; max-height: 92vh; display: flex; flex-direction: column; border-radius: 18px 18px 0 0; box-shadow: 0 -8px 40px rgba(0,0,0,.3); font-family: var(--sans, system-ui, sans-serif); }
+@media (min-width: 560px) { .en-overlay { align-items: center; } .en-sheet { border-radius: 18px; } }
+.en-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px 20px 12px; border-bottom: 1px solid #eef0f6; }
+.en-head h2 { margin: 0; font-size: 18px; font-weight: 800; color: #10131c; }
+.en-head p { margin: 2px 0 0; font-size: 12.5px; color: #8a93a6; }
+.en-x { flex: none; border: none; background: #f1f3f9; color: #566; width: 32px; height: 32px; border-radius: 9px; font-size: 20px; line-height: 1; cursor: pointer; }
+.en-scroll { padding: 16px 20px 22px; overflow-y: auto; }
+.en-label { font-size: 12.5px; font-weight: 700; color: #566; margin: 2px 0 7px; }
+.en-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.en-chip { flex: 1 1 auto; min-width: 100px; border: 1px solid #e3e6ef; background: #fff; color: #44485a; border-radius: 11px; padding: 10px 8px; font-size: 13px; font-weight: 700; cursor: pointer; }
+.en-chip.on { background: #10131c; color: #fff; border-color: #10131c; }
+.en-field { display: block; margin-bottom: 12px; }
+.en-field > span { display: block; font-size: 12.5px; font-weight: 700; color: #44485a; margin-bottom: 5px; }
+.en-field > span em { font-weight: 500; color: #9aa3b5; font-style: normal; }
+.en-field select, .en-field input { width: 100%; box-sizing: border-box; border: 1px solid #dfe3ee; border-radius: 10px; padding: 11px 12px; font-size: 15px; font-family: inherit; background: #fff; }
+.en-note { display: block; font-size: 11.5px; color: #b45309; margin-top: 5px; }
+.en-review { background: #f7f9ff; border: 1px solid #e4ebfb; border-radius: 13px; padding: 12px 14px; margin: 6px 0 16px; }
+.en-review-row { display: flex; justify-content: space-between; gap: 10px; font-size: 13.5px; color: #3a4154; padding: 3px 0; }
+.en-review-row.off { color: #166534; }
+.en-review-row.big { border-top: 1px solid #e4ebfb; margin-top: 4px; padding-top: 8px; font-size: 15px; font-weight: 800; color: #10131c; }
+.en-actions { display: flex; gap: 10px; }
+.en-btn { flex: 1; border: none; border-radius: 12px; padding: 13px 14px; font-size: 14px; font-weight: 800; cursor: pointer; font-family: inherit; }
+.en-btn.primary { background: #2c4bff; color: #fff; }
+.en-btn.ghost { background: #eef1f8; color: #3a4154; }
+.en-handoff { display: flex; gap: 14px; align-items: center; background: #f7f9ff; border: 1px solid #e4ebfb; border-radius: 13px; padding: 14px; margin-bottom: 14px; }
+.en-qr { flex: none; width: 128px; height: 128px; background: #fff; border-radius: 10px; padding: 6px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+.en-qr .qr, .en-qr svg, .en-qr-img { width: 100%; height: 100%; display: block; }
+.en-qr-fallback { font-size: 11px; color: #9a3412; text-align: center; padding: 10px 4px; line-height: 1.4; }
+.en-handoff-text strong { font-size: 14px; color: #10131c; }
+.en-handoff-text p { margin: 4px 0 8px; font-size: 12.5px; color: #5a6176; line-height: 1.45; }
+.en-link { font-size: 12.5px; font-weight: 700; color: #2c4bff; text-decoration: none; }
+.en-done { display: flex; gap: 12px; align-items: center; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 13px; padding: 14px; margin-bottom: 14px; }
+.en-done-mark { flex: none; width: 34px; height: 34px; border-radius: 50%; background: #16a34a; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 800; }
+.en-done strong { color: #10131c; }
+.en-done .en-note { color: #4b5563; margin-top: 2px; }
+
+/* ── Family phone finish page ── */
+.enp { max-width: 440px; margin: 0 auto; padding: 16px 16px 40px; font-family: var(--sans, system-ui, sans-serif); color: #10131c; }
+.enp-top { display: flex; align-items: center; justify-content: space-between; padding: 6px 2px 14px; }
+.enp-brand { font-weight: 800; font-size: 15px; letter-spacing: .01em; }
+.enp.ninja .enp-brand { color: #e11d48; }
+.enp.lvlup .enp-brand { color: #2c4bff; }
+.enp-school { font-size: 12.5px; color: #8a93a6; font-weight: 600; }
+.enp-card { background: #fff; border: 1px solid #eceff5; border-radius: 15px; padding: 16px; margin-bottom: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.04); }
+.enp-card h2 { margin: 0 0 12px; font-size: 15px; font-weight: 800; }
+.enp-summary { background: #0f1320; color: #fff; border: none; }
+.enp.ninja .enp-summary { background: #1a0b12; }
+.enp-sum-title { font-size: 16px; font-weight: 800; margin-bottom: 8px; }
+.enp-sum-row { display: flex; justify-content: space-between; font-size: 13px; color: #c7cede; padding: 2px 0; }
+.enp-sum-row.off { color: #86efac; }
+.enp-price { font-size: 30px; font-weight: 800; margin-top: 10px; }
+.enp-price small { font-size: 14px; font-weight: 600; opacity: .7; }
+.enp-field { display: block; margin-bottom: 11px; }
+.enp-field > span { display: block; font-size: 12.5px; font-weight: 700; color: #44485a; margin-bottom: 5px; }
+.enp-field input { width: 100%; box-sizing: border-box; border: 1px solid #dfe3ee; border-radius: 11px; padding: 12px 13px; font-size: 16px; font-family: inherit; }
+.enp-two { display: flex; gap: 10px; }
+.enp-two .enp-field { flex: 1; }
+.enp-check-row { display: flex; align-items: flex-start; gap: 9px; font-size: 13.5px; color: #3a4154; line-height: 1.4; margin-top: 4px; }
+.enp-check-row input { margin-top: 2px; width: 18px; height: 18px; }
+.enp-sandbox { background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; border-radius: 10px; padding: 8px 11px; font-size: 12px; font-weight: 600; margin-bottom: 12px; }
+.enp-sandbox.small { padding: 7px 10px; font-size: 11.5px; }
+.enp-submit { width: 100%; border: none; border-radius: 13px; padding: 15px; font-size: 16px; font-weight: 800; cursor: pointer; background: #2c4bff; color: #fff; font-family: inherit; }
+.enp.ninja .enp-submit { background: #e11d48; }
+.enp-submit.off { background: #c3c9d6; cursor: not-allowed; }
+.enp-foot { text-align: center; font-size: 11px; color: #9aa3b5; margin: 12px 0 0; }
+.enp-done { text-align: center; padding: 48px 12px; }
+.enp-check { width: 60px; height: 60px; border-radius: 50%; background: #16a34a; color: #fff; font-size: 34px; display: flex; align-items: center; justify-content: center; margin: 0 auto 16px; }
+.enp.ninja .enp-check { background: #e11d48; }
+.enp-done h1 { font-size: 24px; font-weight: 800; margin: 0 0 8px; }
+.enp-done p { font-size: 15px; color: #44485a; margin: 0 0 18px; line-height: 1.5; }

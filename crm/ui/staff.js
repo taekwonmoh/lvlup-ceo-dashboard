@@ -853,7 +853,8 @@
     var attention = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.feedHtml(studioCtx()) : '';
     var ask = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.askHtml(studioCtx()) : '';
     var body = view === 'lobby' ? window.CrmStudio.lobbyHtml(studioCtx()) : frontDesk();
-    return '<h1>Today</h1>' + strip + attention + ask + pulse + todaySwitch(view) + body;
+    var enrollCta = '<button type="button" class="enroll-cta" data-act="open-enroll">＋ Enroll or upgrade someone</button>';
+    return '<h1>Today</h1>' + enrollCta + strip + attention + ask + pulse + todaySwitch(view) + body;
   }
 
   function partyTeaser() {
@@ -2077,6 +2078,7 @@
     var el = event.target.closest('[data-act]');
     if (!el) return;
     var act = el.getAttribute('data-act');
+    if (act === 'open-enroll') { if (window.CrmEnroll) window.CrmEnroll.openDesk({ school: schoolId() }); return; }
     if (act === 'toast-off') { ui.toast = null; render(); return; }
     if (uiLib.handleAuthAct(act, function (tone, text) {
       if (tone === 'ok' && (act === 'auth-code' || act === 'auth-token' || act === 'sign-out')) pullLive();
