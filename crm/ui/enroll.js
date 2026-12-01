@@ -27,12 +27,15 @@
       { id: 'tiger', name: 'Tiger Leaders', cents: 24900, every: 'mo', upgrade: true },
       { id: 'legacy', name: 'Legacy', cents: 34900, every: 'mo', sample: true, upgrade: true },
     ],
-    'Go Ninja': [
-      { id: 'ma57', name: 'Movement Academy (Ages 5–7)', cents: 13900, every: 'session', sample: true, note: '8-week session — verify the rate' },
-      { id: 'ma812', name: 'Movement Academy (Ages 8–12)', cents: 15900, every: 'session', sample: true, note: '8-week session — verify the rate' },
-      { id: 'afterschool', name: 'After School (per week)', cents: 12900, every: 'wk', sample: true, note: 'placeholder — verify the rate' },
-      { id: 'camp', name: 'Summer Camp (per week)', cents: 29900, every: 'wk', real: true, note: 'Aug weeks are $319' },
-    ],
+    'Go Ninja': (function () {
+      var GP = (root.CrmPrices && root.CrmPrices.goninja) || {};
+      return [
+        { id: 'ma57', name: 'Movement Academy (Ages 5–7)', cents: GP.academyAges57Cents || 13900, every: 'session', sample: true, note: '8-week session — verify the rate' },
+        { id: 'ma812', name: 'Movement Academy (Ages 8–12)', cents: GP.academyAges812Cents || 15900, every: 'session', sample: true, note: '8-week session — verify the rate' },
+        { id: 'afterschool', name: 'After School (per week)', cents: GP.afterSchoolWeekCents || 12900, every: 'wk', sample: true, note: 'placeholder — verify the rate' },
+        { id: 'camp', name: 'Summer Camp (per week)', cents: GP.campWeekCents || 29900, every: 'wk', real: true, note: 'Aug weeks are $319' },
+      ];
+    })(),
   };
 
   var DISCOUNTS = [

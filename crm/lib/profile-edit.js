@@ -1031,7 +1031,7 @@
           label: kid.firstName + ' ' + kid.lastName,
           program: kid.programCode,
           locationId: kid.locationId,
-          unitPriceCents: 18900,
+          unitPriceCents: ((root.CrmPrices && root.CrmPrices.goninja && root.CrmPrices.goninja.academyAges57Cents) || 13900),
           quantity: 1,
         };
       });
