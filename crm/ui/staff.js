@@ -834,7 +834,7 @@
       '<button type="button" class="big primary clock-btn" data-act="clock">' + (clocked ? 'Clock Out' : 'Clock In') + '</button>' +
       '<button type="button" class="big" data-act="break"' + (clocked ? '' : ' disabled') + '>' + (punch && punch.onBreak ? 'End break' : 'Start break') + '</button></div>';
     return '<h1>My Shift</h1><p class="lede">' + esc((person ? person.name + ' · ' : '') + 'Sample clock, checklist, and time plan. Nothing is written to the live dashboard.') + '</p>' +
-      clock + productivityHtml(suggestion) + sheetHtml() + logForm() + doneToday() + reviewBlock() + teamTimeHtml() + ownerQueue() + myShiftsHtml() + payPeriodHtml();
+      clock + sheetHtml() + productivityHtml(suggestion) + logForm() + doneToday() + reviewBlock() + teamTimeHtml() + ownerQueue() + myShiftsHtml() + payPeriodHtml();
   }
 
   function eventsStrip() {
