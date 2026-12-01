@@ -4,7 +4,7 @@
   var params = new URLSearchParams(location.search);
   var mode = document.body.getAttribute('data-app');
   var app = document.getElementById('app');
-  var ui = { error: '', done: null, childName: '', childAge: '', parentName: '', email: '', allergyNote: '', signerName: '', waiverAccepted: false };
+  var ui = { error: '', done: null, childName: '', childAge: '', parentName: '', email: '', allergyNote: '', signerName: '', waiverAccepted: false, initials: {}, checks: {} };
 
   function party() {
     if (mode === 'party-host') return parties.findToken(params.get('token') || '');
@@ -40,6 +40,15 @@
     var box = form.elements.waiverAccepted;
     ui.waiverAccepted = !!(box && box.checked);
     data.waiverAccepted = ui.waiverAccepted;
+    ui.initials = {};
+    ui.checks = {};
+    Array.prototype.forEach.call(form.elements, function (field) {
+      var name = field.name || '';
+      if (name.indexOf('initial-') === 0) ui.initials[name.slice(8)] = field.value;
+      if (name.indexOf('check-') === 0) ui.checks[name.slice(6)] = !!field.checked;
+    });
+    data.initials = ui.initials;
+    data.checks = ui.checks;
     return data;
   }
 
@@ -51,6 +60,10 @@
     if (String(data.parentName || '').trim().length < 2) return 'Parent name is required.';
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(data.email || '').trim())) return 'Add an email address.';
     if (!data.waiverAccepted || String(data.signerName || '').trim().length < 2) return 'Check the waiver and type the name of the person agreeing.';
+    var missingInitial = Object.keys(data.initials || {}).some(function (key) { return !/^[A-Za-z]{1,4}$/.test(String(data.initials[key] || '').trim()); });
+    var missingCheck = Object.keys(data.checks || {}).some(function (key) { return data.checks[key] !== true; });
+    if (missingInitial) return 'Initial each marked section.';
+    if (missingCheck) return 'Check each marked section.';
     var left = parties.spots(row);
     if (left === 0 && row.fullPolicy === 'contact_host') return 'This party is full. Contact the host to ask about a spot.';
     var status = left === 0 ? 'waitlist' : 'rsvp';

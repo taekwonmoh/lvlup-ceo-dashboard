@@ -37,6 +37,7 @@ Mike Moh wants to replace GymDesk with a CRM and member platform that the staff 
 | [CLASS-SCHEDULER.md](CLASS-SCHEDULER.md) | GymDesk class-schedule research, the gap against this CRM, and the sandbox scheduler. |
 | [FINANCIALS.md](FINANCIALS.md) | Spark-style Financials screen: metric definitions, LVLUP additions, and the open questions. |
 | [PORTAL-PREVIEW.md](PORTAL-PREVIEW.md) | How to open the member portal and the staff front-desk preview. |
+| [WAIVERS.md](WAIVERS.md) | Waiver templates, attachment rules, and the dry-run signing flow. |
 
 ## Decision in one paragraph
 

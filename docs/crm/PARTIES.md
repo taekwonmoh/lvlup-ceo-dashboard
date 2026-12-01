@@ -53,7 +53,7 @@ The page title is `RSVP for Avery Sample Birthday Party`. The headline is `Celeb
 
 Go Ninja asks for an RSVP for each child taking part, and says socks are required and grip socks are sold on-site. LVLUP asks for an RSVP for each attendee participating in the party, and asks for comfortable clothing.
 
-The form collects the child's first and last name, age, parent name, email, an optional allergy note, and the waiver placeholder. The price is **Included**. There is no payment field. A phone number is rejected. A card or sandbox payment token is rejected.
+The form collects the child's first and last name, age, parent name, email, an optional allergy note, and the shared party guest waiver. The price is **Included**. There is no payment field. A phone number is rejected. A card or sandbox payment token is rejected.
 
 Spots left are capacity minus confirmed RSVPs. A full party with `fullPolicy: "waitlist"` offers the waitlist. A full party with `fullPolicy: "contact_host"` shows "This party is full. Contact the host to ask about a spot." That message does not include the host's email or a phone number.
 
@@ -61,9 +61,9 @@ A guest can change or cancel their own RSVP with the token from the RSVP respons
 
 RSVPs close when the party starts (`rsvp_closed`).
 
-### Waiver placeholder
+### Waiver
 
-`requiredPartyWaivers(context)` in `crm/src/party-waiver.ts` is the only waiver step. It returns one placeholder: a typed name and a checkbox, document code `birthday_waiver_guest` (or `birthday_waiver_host` for a host context). A parallel change is adding shared templates, attachment rules, and digital signing (`requiredWaivers(context)` plus a signing component). When that module is ready, this function should call it and return its steps. Do not add a signature pad or a second waiver system here.
+`requiredPartyWaivers(context)` in `crm/src/party-waiver.ts` calls `requiredWaivers` from the shared library. A guest gets the Party Guest Waiver (`birthday_waiver_guest`, template `party_guest`). A Go Ninja host gets the Go Ninja Membership Waiver (`birthday_waiver_host`). A LVLUP host gets the LVLUP Membership Waiver. `acceptPartyWaiver` runs the shared signer and stores the template version and document hash on the RSVP result. The public RSVP page scrolls that waiver, asks for initials on marked sections, and takes a typed name plus the electronic-signature consent. It is not a second waiver system. See [WAIVERS.md](WAIVERS.md). The consent text is sample wording and is not legal advice.
 
 ## Host list
 
@@ -117,7 +117,7 @@ Staff routes need a staff or admin token. A guardian is `403`. A phone field is 
 |---|---|
 | Paid birthday party booking | Still the party booking. The guest page is a separate free RSVP. `charged` stays false. |
 | Staff add a $0 guest RSVP on that session, capacity 25 unless the package says otherwise | Created with the booking. Default 25. Package capacities are in the table above. |
-| Each guest child RSVPs and signs the waiver | Child, age, parent name, email, optional allergy note, typed-name waiver placeholder. No payment. |
+| Each guest child RSVPs and signs the waiver | Child, age, parent name, email, optional allergy note, shared party guest waiver with initials and a typed name. No payment. |
 | Staff shorten the link on the branded domain, alias `firstnamelastname`, and email it | `goninja.net/events/averysample` (or `lvlupma.com`). The host copies the link or the reminder. Nothing is emailed. |
 | Page title `RSVP for [First Last] Birthday Party` | Same title. |
 | Headline `Celebrate [First]'s Birthday at Go Ninja!` | Same headline. LVLUP names LVLUP. |

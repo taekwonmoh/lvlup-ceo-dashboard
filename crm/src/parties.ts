@@ -663,6 +663,9 @@ export function submitRsvp(party: PartyBooking, body: Record<string, unknown>, n
   const waiver = acceptPartyWaiver(waiverContext(party, 'guest'), {
     signerName: body.signerName || parentName,
     accepted: body.waiverAccepted,
+    childName: child.childFirst + ' ' + child.childLast,
+    childAge: age,
+    guardianName: parentName,
   });
   const guests = cloneGuests(party.guests);
   const left = Math.max(0, party.guestCapacity - rsvpCounts(guests).rsvped);
@@ -708,6 +711,9 @@ export function changeRsvp(party: PartyBooking, token: string, body: Record<stri
     const waiver = acceptPartyWaiver(waiverContext(party, 'guest'), {
       signerName: body.signerName || row.waiverSigner || row.parentName,
       accepted: body.waiverAccepted,
+      childName: row.childFirst + ' ' + row.childLast,
+      childAge: row.age,
+      guardianName: row.parentName,
     });
     row.waiverAccepted = true;
     row.waiverSigner = waiver.signerName;

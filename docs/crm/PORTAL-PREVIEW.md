@@ -89,6 +89,12 @@ Go Ninja web (`goninja.html`) is the branded landing and enrollment preview for 
 
 `lvlupma.com/members/crm-preview` and `staff.lvlupma.com` are separate sites. Their demo data is not shared. A staff-to-parent test uses the member app on the staff host: `staff.lvlupma.com/crm/preview/member.html`. On that same host, the member app and the staff desk share one sample studio in this browser. Mark a hoodie ready on the staff desk, then open the member app on the same host and it shows **Ready for pickup at Waunakee**. Reset sample data from **More → Sandbox connection** on the member app, or **Messages → Sandbox connection** on the staff desk.
 
+## Waivers
+
+Staff → More → **Waiver rules** (`staff.html#waivers`) is the type-by-waiver matrix. Library edits and the one-item toggles are on that same screen. Enforcement is off, so a check-in can continue after the waiver prompt.
+
+Member → More → **Documents** (`member.html#documents`) lists signed copies and waivers that still need a signature. Avery Sample needs the Go Ninja waiver. Parker Sample signed an older LVLUP version and needs a new signature. Riley Sample’s current LVLUP waiver is already signed. One guardian can include more than one child before signing. The copy stays in this browser.
+
 ## Sandbox API
 
 **Demo** is the default and needs no sign-in.

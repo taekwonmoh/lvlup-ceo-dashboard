@@ -31,6 +31,10 @@
   font-size: 16px;
 }
 .event-body input, .party-host input { font-size: 16px; }
+.sign-scroll { max-height: 220px; overflow: auto; border: 1px solid #d5deea; border-radius: 16px; padding: 12px 14px; background: #fff; margin: 8px 0 12px; }
+.sign-scroll p { margin: 0 0 10px; }
+.event-body label.check { display: flex; align-items: flex-start; gap: 10px; font-weight: 600; }
+.event-body label.check input { width: auto; min-height: 22px; margin-top: 2px; }
 .party-sheets { margin-top: 12px; }
 .party-sheets ul { margin: 0 0 12px; padding-left: 18px; }
 @media print {

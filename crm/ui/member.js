@@ -41,10 +41,11 @@
     ['billing', 'Payments'],
     ['upgrade', 'Upgrade'],
     ['parties', 'Parties'],
+    ['documents', 'Documents'],
     ['messages', 'Messages'],
   ];
   var TAB_IDS = {
-    home: 1, classes: 1, events: 1, profile: 1,
+    home: 1, classes: 1, events: 1, profile: 1, documents: 1,
     shop: 1, practice: 1, billing: 1, upgrade: 1, parties: 1, messages: 1,
   };
   var PRIMARY = { home: 1, classes: 1, events: 1, profile: 1 };
@@ -106,6 +107,7 @@
 
   function render() {
     if (window.CrmScheduler) window.CrmScheduler.use(window.CrmScheduler.ensureState(store.scheduleState));
+    if (window.CrmWaivers) window.CrmWaivers.use(window.CrmWaivers.ensureState(store.waivers));
     var who = person();
     document.getElementById('app').innerHTML =
       uiLib.header('member') +
@@ -115,6 +117,7 @@
       switcher() + uiLib.toast(ui.toast) + body(who) +
       '</main></div>' + bottom() + sheet() +
       '</div></div>';
+    if (window.CrmWaivers) window.CrmWaivers.mount(document);
     revealFocus();
   }
 
@@ -127,7 +130,7 @@
   }
 
   function sideNav() {
-    var items = [['home', 'Home', 'home'], ['profile', 'My family', 'users'], ['billing', 'Payments', 'card'], ['upgrade', 'Upgrade', 'star'], ['shop', 'Pro Shop', 'bag'], ['classes', 'Classes', 'calendar'], ['events', 'Events', 'spark'], ['parties', 'Parties', 'star'], ['practice', 'Practice', 'play'], ['messages', 'Messages', 'message']];
+    var items = [['home', 'Home', 'home'], ['profile', 'My family', 'users'], ['documents', 'Documents', 'check'], ['billing', 'Payments', 'card'], ['upgrade', 'Upgrade', 'star'], ['shop', 'Pro Shop', 'bag'], ['classes', 'Classes', 'calendar'], ['events', 'Events', 'spark'], ['parties', 'Parties', 'star'], ['practice', 'Practice', 'play'], ['messages', 'Messages', 'message']];
     return items.map(function (item) {
       return '<button type="button" class="' + (ui.tab === item[0] ? 'on' : '') + '" data-act="tab" data-tab="' + item[0] + '">' + uiLib.icon(item[2]) + esc(item[1]) + '</button>';
     }).join('');
@@ -180,6 +183,7 @@
     if (ui.tab === 'classes') return classes(who);
     if (ui.tab === 'events') return events(who);
     if (ui.tab === 'parties') return parties(who);
+    if (ui.tab === 'documents') return documents(who);
     if (ui.tab === 'practice') return practice(who);
     if (ui.tab === 'messages') return messages();
     return home(who);
@@ -211,7 +215,12 @@
         return '<p class="meta">' + esc(row.name) + ' · ' + esc(row.status) + '</p>';
       }).join('') + '</article>';
     var banners = rules.memberEventBannersHtml(portalEvents(who), store.today, esc, placeLabel);
-    return '<h1>Hi, ' + esc(who.first) + '</h1>' + gate + '<p class="lede">Here is what to do next.</p>' +
+    var waiverHome = '';
+    if (window.CrmWaivers && who.role !== 'parent') {
+      var homePack = window.CrmWaivers.requiredWaivers(window.CrmWaivers.contextForPerson(who));
+      if (homePack.prompt) waiverHome = '<button type="button" class="card" data-act="tab" data-tab="documents"><strong>Waiver missing</strong><span class="meta">Open Documents to sign.</span></button>';
+    }
+    return '<h1>Hi, ' + esc(who.first) + '</h1>' + gate + '<p class="lede">Here is what to do next.</p>' + waiverHome +
       banners + nextHtml + readyHtml + refer +
       '<div class="tiles">' +
       tile('classes', 'Book a Class', 'See this week') +
@@ -251,7 +260,7 @@
       '<label>Relationship<input id="contact-rel" placeholder="Aunt"></label>' +
       '<div class="row"><button type="button" class="chip" data-act="contact-kind" data-kind="Emergency">Emergency</button><button type="button" class="chip" data-act="contact-kind" data-kind="Pickup">Pickup</button></div>' +
       '<button type="button" class="big primary" data-act="contact-add">Save contact</button></div>' +
-      '<h2>Waivers</h2><div class="card"><strong>Training waiver</strong><div class="meta">Signed for ' + esc(who.first) + ' · sample only</div><p>This is a sample waiver in the preview. It is not a real signature.</p></div>';
+      (window.CrmWaivers ? window.CrmWaivers.profileCard(who) : '<h2>Documents</h2><div class="card"><p>Sample documents stay in this preview.</p></div>');
   }
 
   function billing(who) {
@@ -452,10 +461,27 @@
 
   function eventSignup(who, event) {
     var on = store.eventSignups.some(function (row) { return row.eventId === event.id && row.personId === store.personId; });
+    var prompt = eventWaiverPrompt(who, event);
     if (on) {
-      return '<div class="note">' + esc(who.first) + ' is signed up.</div><button type="button" class="big" data-act="event-off" data-id="' + esc(event.id) + '">Remove</button>';
+      return prompt + '<div class="note">' + esc(who.first) + ' is signed up.</div><button type="button" class="big" data-act="event-off" data-id="' + esc(event.id) + '">Remove</button>';
     }
-    return '<button type="button" class="big primary" data-act="event-go" data-id="' + esc(event.id) + '">Register</button>';
+    return prompt + '<button type="button" class="big primary" data-act="event-go" data-id="' + esc(event.id) + '">Register</button>';
+  }
+
+  function eventWaiverPrompt(who, event) {
+    if (!window.CrmWaivers || !who || who.role === 'parent') return '';
+    var pack = window.CrmWaivers.requiredWaivers({
+      kind: 'event',
+      eventType: event.eventType || event.type,
+      locationId: event.locationId,
+      brand: event.brand,
+      subjectKind: 'event',
+      subjectId: event.id,
+      participant: { id: who.id, name: who.first + ' ' + who.last, age: who.age },
+    });
+    if (!pack.prompt) return '';
+    var extra = ' data-kind="event" data-type="' + esc(event.eventType || event.type) + '" data-school="' + esc(event.locationId) + '" data-brand="' + esc(event.brand || '') + '" data-subject="' + esc(event.id) + '" data-person="' + esc(who.id) + '" data-code="event_tournament"';
+    return window.CrmWaivers.promptHtml(pack, extra);
   }
 
   function events(who) {
@@ -526,13 +552,14 @@
     var time = data.partyTimes.filter(function (row) { return row.id === ui.party.time; })[0];
     return '<h1>Confirm</h1><p class="lede">Step 3 of 3 · Check this, then tap Book party.</p>' + bars +
       '<div class="card"><h3>' + esc(pack ? pack.name : 'Package') + '</h3><p>' + esc(school.name) + (school.city ? ' · ' + school.city : '') + '</p><p>' + esc(rules.prettyDate(ui.party.date) + ' · ' + (time ? time.label : '')) + '</p><div class="price">' + esc(pack ? uiLib.money(pack.cents) : '') + '</div><p class="meta">Preview only. The room is held in this sample so two families cannot take the same time.</p></div>' +
+      partyWaiverPrompt(who, school) +
       '<button type="button" class="big primary" data-act="party-confirm">Book party</button>' +
       '<button type="button" class="textbtn" data-act="party-back">Back</button>' +
       familyParties(who) +
       partyList();
   }
 
-  function hostPanel() {
+function hostPanel() {
     var lib = window.CrmParties;
     var row = lib.findSlug(ui.partyHost) || lib.findToken(ui.partyHost);
     var qr = '';
@@ -552,6 +579,62 @@
       var tally = view ? view.totals.rsvped + ' RSVP\'d · ' + view.totals.capacity + ' spots' : 'Host link expired';
       return '<button type="button" class="card party-card" data-act="party-host" data-id="' + esc(row.slug) + '"><strong>' + esc(row.childFirst + ' ' + row.childLast) + '</strong><span class="meta">' + esc(tally) + '</span></button>';
     }).join('');
+  }
+
+  function partyWaiverPrompt(who, school) {
+    if (!window.CrmWaivers) return '';
+    var student = who.role === 'parent' ? data.family.filter(function (row) { return row.role !== 'parent'; })[0] : who;
+    if (!student) return '';
+    var subject = 'party-' + ui.party.locationId + '-' + ui.party.date;
+    var host = window.CrmWaivers.requiredWaivers({
+      kind: 'party',
+      partyRole: 'host',
+      locationId: ui.party.locationId,
+      brand: school.partyBrand,
+      subjectKind: 'party',
+      subjectId: subject,
+      participant: { id: student.id, name: student.first + ' ' + student.last, age: student.age },
+    });
+    var extra = ' data-kind="party" data-role="host" data-school="' + esc(ui.party.locationId) + '" data-brand="' + esc(school.partyBrand || '') + '" data-subject="' + esc(subject) + '" data-person="' + esc(student.id) + '" data-code="' + (school.partyBrand === 'goninja' ? 'goninja_membership' : 'lvlup_membership') + '"';
+    return window.CrmWaivers.promptHtml(host, extra) + '<p class="quiet">Guests sign the party guest waiver on the RSVP page.</p>';
+  }
+
+  function documents(who) {
+    var lib = window.CrmWaivers;
+    if (!lib) return '<h1>Documents</h1><p class="quiet">Waiver library did not load.</p>';
+    lib.use(lib.ensureState(store.waivers));
+    if (ui.waiverScreen === 'record') {
+      var sig = (lib._state.signatures || []).filter(function (row) { return row.id === ui.waiverRecord; })[0];
+      return lib.recordHtml(sig);
+    }
+    if (ui.waiverScreen === 'sign') return lib.signingHtml(memberSignPlan());
+    return lib.documentsHtml(who, data.family, lib._state);
+  }
+
+  function memberSignPlan() {
+    var lib = window.CrmWaivers;
+    var who = person();
+    var focus = data.family.filter(function (row) { return row.id === ui.waiverPerson; })[0] || who;
+    return lib.signPlan(focus, data.family, ui.waiverFocus, {
+      household: !ui.waiverContext,
+      focusId: focus.id,
+      method: ui.waiverMethod || 'drawn',
+      context: ui.waiverContext || null,
+      draft: ui.waiverDraft || null,
+    });
+  }
+
+  function waiverCtx() {
+    return {
+      mode: 'member',
+      store: store,
+      ui: ui,
+      save: save,
+      render: render,
+      toast: toast,
+      person: person,
+      signPlan: memberSignPlan,
+    };
   }
 
   function partyList() {
@@ -614,6 +697,7 @@
     var act = el.getAttribute('data-act');
     var who = person();
     if (act === 'toast-off') { ui.toast = null; render(); return; }
+    if (window.CrmWaivers && window.CrmWaivers.handle(act, el, waiverCtx())) return;
     if (uiLib.handleAuthAct(act, function (tone, text) {
       if (tone === 'ok' && (act === 'auth-code' || act === 'auth-token' || act === 'sign-out')) pullLive();
       toast(tone, text);
@@ -1028,6 +1112,7 @@
 
   function goTab(tab) {
     if (tab === 'more') { ui.more = !ui.more; render(); return; }
+    if (tab !== 'documents') ui.waiverScreen = '';
     if (!TAB_IDS[tab]) return;
     if (tab === 'classes' && ui.tab !== 'classes') ui.day = nextOpenDay(person());
     ui.tab = tab;

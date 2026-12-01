@@ -252,16 +252,71 @@
     ].join('\n');
   }
 
-  function waiverStep(audience) {
+  function waiverStep(audience, party) {
+    var lib = root.CrmWaivers;
     var guest = audience !== 'host';
+    var brand = party && party.brand ? party.brand : (guest ? 'goninja' : 'lvlup');
+    var locationId = party && party.locationId ? party.locationId : (brand === 'goninja' ? 'goninjaW' : 'waunakee');
+    if (lib) {
+      var pack = lib.requiredWaivers({
+        kind: 'party',
+        partyRole: guest ? 'guest' : 'host',
+        brand: brand,
+        locationId: locationId,
+        subjectKind: 'party',
+        subjectId: party && party.id ? party.id : 'party',
+        participant: { id: 'party-signer', name: 'Guest Sample', age: 9, minor: true },
+      });
+      var row = pack.required[0];
+      if (row) {
+        return {
+          documentCode: guest ? 'birthday_waiver_guest' : 'birthday_waiver_host',
+          title: row.title,
+          templateCode: row.templateCode,
+          versionId: row.versionId,
+          mode: 'sign',
+          source: 'requiredWaivers',
+        };
+      }
+    }
     return {
       documentCode: guest ? 'birthday_waiver_guest' : 'birthday_waiver_host',
-      title: guest ? 'Birthday guest waiver' : 'Birthday host waiver',
-      mode: 'placeholder',
-      requiresTypedName: true,
-      requiresCheckbox: true,
-      source: 'party-waiver-adapter',
+      title: guest ? 'Party Guest Waiver' : 'Go Ninja Membership Waiver',
+      mode: 'sign',
+      source: 'requiredWaivers',
     };
+  }
+
+  function guestWaiverFields(party, ui) {
+    var lib = root.CrmWaivers;
+    var step = waiverStep('guest', party);
+    if (!lib || !step.templateCode) {
+      return '<p class="meta">' + esc(step.title) + '</p>';
+    }
+    var template = lib.templateByCode(step.templateCode);
+    var version = lib.currentVersion(template);
+    var child = ui.childName || 'Guest Sample';
+    var fields = lib.mergeFields({
+      participant: { name: child, minor: true },
+      guardianName: ui.parentName || 'Guardian',
+      locationId: party.locationId,
+      brand: party.brand,
+      date: party.date,
+    });
+    var sections = (version.sections || []).map(function (section) {
+      var body = '<h3>' + esc(section.title) + '</h3>' + lib.renderMarkup(section.body, fields);
+      if (section.mark === 'initials') {
+        return body + '<label>' + esc(section.title) + ' initials<input name="initial-' + esc(section.id) + '" maxlength="4" autocapitalize="characters" value="' + esc((ui.initials && ui.initials[section.id]) || '') + '"></label>';
+      }
+      if (section.mark === 'checkbox') {
+        return body + '<label class="check"><input type="checkbox" name="check-' + esc(section.id) + '"' + (ui.checks && ui.checks[section.id] ? ' checked' : '') + '> ' + esc(section.title) + '</label>';
+      }
+      return body;
+    }).join('');
+    return '<div class="sign-scroll" data-party-waiver="' + esc(step.templateCode) + '" data-version="' + esc(step.versionId) + '">' +
+      lib.renderMarkup(version.body, fields) + '</div>' + sections +
+      '<label>Type the signer’s name<input name="signerName" autocomplete="name" value="' + esc(ui.signerName || '') + '"></label>' +
+      '<label class="check"><input name="waiverAccepted" type="checkbox"' + (ui.waiverAccepted ? ' checked' : '') + '> ' + esc(lib.CONSENT) + '</label>';
   }
 
   function findSlug(slug, now) {
@@ -383,16 +438,13 @@
     if (open && left === 0 && party.fullPolicy === 'contact_host') {
       fullNote = '<p class="note">This party is full. Contact the host to ask about a spot.</p>';
     } else if (open && !ui.done) {
-      var step = waiverStep('guest');
       form = '<form data-party-form="rsvp">' +
         '<label>Child name<input name="childName" autocomplete="off" value="' + esc(ui.childName || '') + '"></label>' +
         '<label>Age<input name="childAge" inputmode="numeric" value="' + esc(ui.childAge || '') + '"></label>' +
         '<label>Parent name<input name="parentName" autocomplete="name" value="' + esc(ui.parentName || '') + '"></label>' +
         '<label>Email<input name="email" type="email" autocomplete="email" value="' + esc(ui.email || '') + '"></label>' +
         '<label>Allergy note, optional<input name="allergyNote" value="' + esc(ui.allergyNote || '') + '"></label>' +
-        '<p class="meta">' + esc(step.title) + '. Type a name to agree. This is a placeholder until the shared waiver is connected.</p>' +
-        '<label>Name on the waiver<input name="signerName" autocomplete="name" value="' + esc(ui.signerName || '') + '"></label>' +
-        '<label class="check"><input name="waiverAccepted" type="checkbox"' + (ui.waiverAccepted ? ' checked' : '') + '> I agree to the birthday guest waiver</label>' +
+        '<h2>Party guest waiver</h2>' + guestWaiverFields(party, ui) +
         (ui.error ? '<p class="note">' + esc(ui.error) + '</p>' : '') +
         '<button type="submit" class="big primary">' + (left === 0 ? 'Join the waitlist' : 'RSVP') + '</button></form>';
     }
@@ -546,6 +598,7 @@
     staffDetailHtml: staffDetailHtml,
     bookFromPreview: bookFromPreview,
     waiverStep: waiverStep,
+    guestWaiverFields: guestWaiverFields,
     spots: spots,
     hostWindow: hostWindow,
     reminder: reminder,
