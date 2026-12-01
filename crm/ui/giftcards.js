@@ -70,6 +70,8 @@
       balanceCents: cents,
       recipient: String(input.recipient || '').trim(),
       note: String(input.note || '').trim(),
+      from: String(input.from || '').trim(),
+      email: String(input.email || '').trim(),
       issuedAt: now,
       history: [{ on: now, kind: 'issued', amountCents: cents, memo: 'Issued' }],
     };
@@ -251,9 +253,86 @@
     return '<label class="gcp-field"><span>' + esc(label) + '</span><input type="' + type + '" data-gcp="' + key + '" value="' + esc(val) + '"></label>';
   }
 
+  // ───────────────── Public "buy a gift card" page (gift-giver) ─────────────────
+  var PRESETS = [2500, 5000, 10000, 15000];
+  var buyState = null;
+  function mountBuy(hostId) {
+    var host = document.getElementById(hostId || 'app');
+    if (!host) return;
+    buyState = { step: 'form', amountCents: 5000, custom: '', recipient: '', email: '', from: '', message: '', cardName: '', cardNum: '', exp: '', cvv: '', error: '', issued: null };
+    renderBuy(host);
+  }
+  function buyAmount() {
+    if (buyState.custom.trim()) { var c = parseAmount(buyState.custom); return Number.isFinite(c) ? c : NaN; }
+    return buyState.amountCents;
+  }
+  function buyValid() {
+    var s = buyState, amt = buyAmount();
+    if (!Number.isFinite(amt)) return false;
+    if (!s.recipient.trim() || !/.+@.+\..+/.test(s.email) || !s.from.trim()) return false;
+    return !!s.cardName.trim() && s.cardNum.replace(/\D/g, '').length >= 12 && /\d{2}\s*\/\s*\d{2}/.test(s.exp) && s.cvv.replace(/\D/g, '').length >= 3;
+  }
+  function renderBuy(host) {
+    var s = buyState;
+    if (s.step === 'done' && s.issued) {
+      var card = s.issued, url = giftUrl(card.code);
+      var h2 = '<div class="gcb"><div class="gcp-top"><span class="gcp-brand">LVLUP / Go Ninja</span><span class="gcp-tag">Gift card</span></div>';
+      h2 += '<div class="gcb-done"><div class="enp-check">✓</div><h1>Gift card sent!</h1>' +
+        '<p>' + esc(card.from) + ' → ' + esc(card.recipient) + '</p></div>';
+      h2 += '<div class="gcb-ticket"><div class="gcb-ticket-amt">' + money(card.amountCents) + '</div>' +
+        '<div class="gcb-ticket-code">' + esc(card.code) + '</div>' +
+        '<div class="gcb-ticket-row"><span>To</span><strong>' + esc(card.recipient) + '</strong></div>' +
+        '<div class="gcb-ticket-row"><span>From</span><strong>' + esc(card.from) + '</strong></div>' +
+        (card.note ? '<div class="gcb-ticket-msg">“' + esc(card.note) + '”</div>' : '') + '</div>';
+      h2 += '<div class="gcp-ok">✓ We emailed the code to ' + esc(card.email) + ' with your note. <span class="gcb-sim">(simulated in this preview)</span></div>';
+      h2 += '<a class="gcp-submit gcb-linkbtn" href="' + esc(url) + '" target="_blank" rel="noopener">Open the recipient’s gift page →</a>';
+      h2 += '<button type="button" class="gcb-again" data-gcb="again">Buy another</button>';
+      h2 += '<p class="gcp-foot">Sample preview. No money moved and no email was actually sent.</p></div>';
+      host.innerHTML = h2;
+      host.querySelector('[data-gcb="again"]').addEventListener('click', function () { mountBuy(host.id || 'app'); });
+      return;
+    }
+    var amt = buyAmount();
+    var h = '<div class="gcb"><div class="gcp-top"><span class="gcp-brand">LVLUP / Go Ninja</span><span class="gcp-tag">Gift card</span></div>';
+    h += '<div class="gcp-card"><h2>Give the gift of training</h2><p class="gcb-lede">Any LVLUP or Go Ninja family can use it for classes, events, private lessons, or the Pro Shop.</p>';
+    h += '<div class="gcb-presets">' + PRESETS.map(function (p) {
+      var on = !s.custom.trim() && s.amountCents === p;
+      return '<button type="button" class="gcb-preset' + (on ? ' on' : '') + '" data-gcb="preset" data-v="' + p + '">' + money(p) + '</button>';
+    }).join('') + '</div>';
+    h += '<label class="gcp-field"><span>Or a custom amount</span><input type="text" data-gcb="custom" value="' + esc(s.custom) + '" inputmode="decimal" placeholder="$ Custom"></label></div>';
+    h += '<div class="gcp-card"><h2>Who’s it for?</h2>' +
+      bfield('recipient', 'Recipient name', 'text', s.recipient) +
+      bfield('email', 'Recipient email', 'email', s.email) +
+      bfield('from', 'From (your name)', 'text', s.from) +
+      '<label class="gcp-field"><span>Message <em style="font-weight:500;color:#9aa3b5">(optional)</em></span><input type="text" data-gcb="message" value="' + esc(s.message) + '" placeholder="Happy birthday!"></label></div>';
+    h += '<div class="gcp-card"><h2>Payment</h2><div class="gcp-sandbox small">Sandbox — this never charges a card. Enter any numbers.</div>' +
+      bfield('cardName', 'Name on card', 'text', s.cardName) +
+      bfield('cardNum', 'Card number', 'text', s.cardNum) +
+      '<div class="enp-two">' + bfield('exp', 'MM / YY', 'text', s.exp) + bfield('cvv', 'CVV', 'text', s.cvv) + '</div></div>';
+    var ok = buyValid();
+    h += '<button type="button" class="gcp-submit' + (ok ? '' : ' off') + '" data-gcb="buy"' + (ok ? '' : ' disabled') + '>Buy ' + (Number.isFinite(amt) ? money(amt) : '') + ' gift card</button>';
+    h += '<p class="gcp-foot">Sample preview on staff.lvlupma.com. Not a real purchase.</p></div>';
+    host.innerHTML = h;
+    host.querySelectorAll('[data-gcb]').forEach(function (el) {
+      var k = el.getAttribute('data-gcb');
+      if (k === 'preset') el.addEventListener('click', function () { buyState.amountCents = Number(el.getAttribute('data-v')); buyState.custom = ''; renderBuy(host); });
+      else if (k === 'custom') el.addEventListener('input', function () { buyState.custom = el.value; renderBuy(host); });
+      else if (k === 'buy') el.addEventListener('click', function () {
+        if (!buyValid()) return;
+        var res = issue({ amountCents: buyAmount(), recipient: buyState.recipient, note: buyState.message, from: buyState.from, email: buyState.email });
+        if (res.error) { buyState.error = res.error; renderBuy(host); return; }
+        buyState.step = 'done'; buyState.issued = res.card; renderBuy(host);
+      });
+      else el.addEventListener('input', function () { buyState[k] = el.value; var b = host.querySelector('[data-gcb="buy"]'); if (b) { var good = buyValid(); b.classList.toggle('off', !good); b.disabled = !good; } });
+    });
+  }
+  function bfield(key, label, type, val) {
+    return '<label class="gcp-field"><span>' + esc(label) + '</span><input type="' + type + '" data-gcb="' + key + '" value="' + esc(val) + '"></label>';
+  }
+
   root.CrmGiftCards = {
     issue: issue, redeem: redeem, lookup: lookup, list: list,
     parseAmount: parseAmount, redeemAmount: redeemAmount, giftUrl: giftUrl,
-    openDesk: openDesk, closeDesk: closeDesk, mountPhone: mountPhone,
+    openDesk: openDesk, closeDesk: closeDesk, mountPhone: mountPhone, mountBuy: mountBuy,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
