@@ -1,0 +1,259 @@
+/* Gift cards for the CRM preview. Staff issue a code for any amount; it keeps a
+ * reusable balance that can be applied to events, private lessons, or
+ * merchandise. The family can open the code on their phone (gift.html) to see
+ * the balance and apply it. Sample preview only — dry run, nothing is charged.
+ *
+ * Cards live in this browser (localStorage). The staff desk and the phone page
+ * are the same origin here, so a card issued at the desk is visible on the phone
+ * in the same browser. A real build would keep cards on the CRM backend so the
+ * code works across devices. */
+(function (root) {
+  'use strict';
+
+  var STORAGE_KEY = 'lvlupGiftCardsV1';
+  var CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no ambiguous 0/O/1/I
+  var USES = ['Event', 'Private lesson', 'Merchandise'];
+
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function money(cents) { return '$' + (Math.round(cents) / 100).toFixed(2); }
+
+  // "$50", "50", "50.00" → cents. Returns NaN when it isn't a positive amount.
+  function parseAmount(str) {
+    var n = Number(String(str == null ? '' : str).replace(/[^0-9.]/g, ''));
+    if (!Number.isFinite(n) || n <= 0) return NaN;
+    return Math.round(n * 100);
+  }
+
+  // Pure: how much a card can cover and what's left after.
+  function redeemAmount(balanceCents, requestCents) {
+    var applied = Math.max(0, Math.min(balanceCents, requestCents));
+    return { applied: applied, remaining: balanceCents - applied };
+  }
+
+  function randCode() {
+    function block() {
+      var s = '';
+      for (var i = 0; i < 4; i++) s += CODE_ALPHABET.charAt(Math.floor(Math.random() * CODE_ALPHABET.length));
+      return s;
+    }
+    return 'GIFT-' + block() + '-' + block();
+  }
+  function normalizeCode(code) { return String(code || '').trim().toUpperCase(); }
+
+  function load() {
+    try { var raw = localStorage.getItem(STORAGE_KEY); return raw ? JSON.parse(raw) : []; } catch (e) { return []; }
+  }
+  function save(cards) {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(cards)); } catch (e) { /* private mode */ }
+  }
+  function list() { return load().slice().sort(function (a, b) { return (b.issuedAt || 0) - (a.issuedAt || 0); }); }
+  function lookup(code) {
+    var c = normalizeCode(code);
+    return load().filter(function (card) { return card.code === c; })[0] || null;
+  }
+
+  function issue(input) {
+    input = input || {};
+    var cents = typeof input.amountCents === 'number' ? input.amountCents : parseAmount(input.amount);
+    if (!Number.isFinite(cents) || cents <= 0) return { error: 'Enter a dollar amount.' };
+    var cards = load();
+    var code;
+    do { code = randCode(); } while (cards.some(function (c) { return c.code === code; }));
+    var now = Date.now();
+    var card = {
+      code: code,
+      amountCents: cents,
+      balanceCents: cents,
+      recipient: String(input.recipient || '').trim(),
+      note: String(input.note || '').trim(),
+      issuedAt: now,
+      history: [{ on: now, kind: 'issued', amountCents: cents, memo: 'Issued' }],
+    };
+    cards.push(card);
+    save(cards);
+    return { card: card };
+  }
+
+  function redeem(code, requestCents, use) {
+    var cards = load();
+    var c = normalizeCode(code);
+    var card = cards.filter(function (x) { return x.code === c; })[0];
+    if (!card) return { error: 'No gift card with that code.' };
+    if (card.balanceCents <= 0) return { error: 'This card has no balance left.' };
+    var r = redeemAmount(card.balanceCents, requestCents);
+    if (r.applied <= 0) return { error: 'Enter an amount to apply.' };
+    card.balanceCents = r.remaining;
+    card.history.push({ on: Date.now(), kind: 'redeemed', amountCents: -r.applied, memo: use || 'Applied' });
+    save(cards);
+    return { applied: r.applied, remaining: r.remaining, card: card };
+  }
+
+  function giftUrl(code) {
+    var base = location.pathname.replace(/[^/]*$/, 'gift.html');
+    return location.origin + base + '#' + normalizeCode(code);
+  }
+
+  // ─────────────────────────── Front-desk modal ───────────────────────────
+  var deskState = null;
+  function openDesk() {
+    deskState = { tab: 'issue', amount: '', recipient: '', note: '', issued: null, redeemFor: '' };
+    var host = document.getElementById('gc-desk-root');
+    if (!host) { host = document.createElement('div'); host.id = 'gc-desk-root'; document.body.appendChild(host); }
+    renderDesk();
+    document.addEventListener('keydown', escClose);
+  }
+  function closeDesk() {
+    var host = document.getElementById('gc-desk-root');
+    if (host) host.remove();
+    document.removeEventListener('keydown', escClose);
+    deskState = null;
+  }
+  function escClose(e) { if (e.key === 'Escape') closeDesk(); }
+
+  function deskBody() {
+    var s = deskState, h = '';
+    h += '<div class="gc-tabs"><button type="button" class="gc-tab' + (s.tab === 'issue' ? ' on' : '') + '" data-gc="tab" data-v="issue">Issue a card</button>' +
+      '<button type="button" class="gc-tab' + (s.tab === 'cards' ? ' on' : '') + '" data-gc="tab" data-v="cards">Cards &amp; balances</button></div>';
+    if (s.tab === 'issue') {
+      if (s.issued) {
+        var url = giftUrl(s.issued.code);
+        var qrSrc = 'https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=10&data=' + encodeURIComponent(url);
+        h += '<div class="gc-issued"><div class="gc-issued-amt">' + money(s.issued.amountCents) + ' gift card</div>' +
+          '<div class="gc-code">' + esc(s.issued.code) + '</div>' +
+          (s.issued.recipient ? '<div class="gc-meta">For ' + esc(s.issued.recipient) + '</div>' : '') +
+          '<div class="gc-qr"><img class="gc-qr-img" data-gc="qrimg" src="' + esc(qrSrc) + '" alt="Gift card QR"></div>' +
+          '<p class="gc-hint">Hand them the code, or have them scan this to open the balance on their phone.</p>' +
+          '<a class="gc-link" href="' + esc(url) + '" target="_blank" rel="noopener">Open it here to preview →</a>' +
+          '<button type="button" class="gc-btn ghost" data-gc="issue-another">Issue another</button></div>';
+      } else {
+        h += '<label class="gc-field"><span>Amount</span><input type="text" data-gc="amount" value="' + esc(s.amount) + '" inputmode="decimal" placeholder="$50"></label>' +
+          '<label class="gc-field"><span>Recipient <em>(optional)</em></span><input type="text" data-gc="recipient" value="' + esc(s.recipient) + '" placeholder="Who it’s for"></label>' +
+          '<label class="gc-field"><span>Note <em>(optional)</em></span><input type="text" data-gc="note" value="' + esc(s.note) + '" placeholder="Happy birthday!"></label>' +
+          (s.error ? '<div class="gc-error">' + esc(s.error) + '</div>' : '') +
+          '<button type="button" class="gc-btn primary" data-gc="issue">Issue gift card</button>' +
+          '<p class="gc-sandbox">Sample preview — no money moves. The code keeps a reusable balance for events, private lessons, or merch.</p>';
+      }
+    } else {
+      var cards = list();
+      if (!cards.length) h += '<p class="gc-empty">No gift cards issued yet.</p>';
+      cards.forEach(function (card) {
+        h += '<div class="gc-row"><div class="gc-row-main"><div class="gc-row-code">' + esc(card.code) + '</div>' +
+          '<div class="gc-meta">' + (card.recipient ? esc(card.recipient) + ' · ' : '') + money(card.amountCents) + ' issued</div></div>' +
+          '<div class="gc-row-bal">' + money(card.balanceCents) + '<small>left</small></div>' +
+          '<button type="button" class="gc-btn small" data-gc="redeem-open" data-code="' + esc(card.code) + '">Apply</button></div>';
+        if (s.redeemOpen === card.code) {
+          h += '<div class="gc-redeem"><label class="gc-field"><span>Apply amount</span><input type="text" data-gc="redeem-amt" value="' + esc(s.redeemAmt || '') + '" inputmode="decimal" placeholder="$25"></label>' +
+            '<label class="gc-field"><span>For</span><select data-gc="redeem-for">' + USES.map(function (u) { return '<option' + (s.redeemFor === u ? ' selected' : '') + '>' + esc(u) + '</option>'; }).join('') + '</select></label>' +
+            (s.redeemError ? '<div class="gc-error">' + esc(s.redeemError) + '</div>' : '') +
+            (s.redeemOk ? '<div class="gc-ok">Applied ' + esc(s.redeemOk) + '. Nothing was charged.</div>' : '') +
+            '<button type="button" class="gc-btn primary" data-gc="redeem-do" data-code="' + esc(card.code) + '">Apply to a purchase</button></div>';
+        }
+      });
+    }
+    return h;
+  }
+
+  function renderDesk() {
+    var host = document.getElementById('gc-desk-root');
+    if (!host) return;
+    host.innerHTML = '<div class="gc-overlay" data-gc="overlay"><div class="gc-sheet" role="dialog" aria-label="Gift cards">' +
+      '<div class="gc-head"><div><h2>🎁 Gift cards</h2><p>Issue a code for any amount. Reusable balance.</p></div>' +
+      '<button type="button" class="gc-x" data-gc="close" aria-label="Close">×</button></div>' +
+      '<div class="gc-scroll">' + deskBody() + '</div></div></div>';
+    var overlay = host.querySelector('[data-gc="overlay"]');
+    overlay.addEventListener('click', function (e) { if (e.target === overlay) closeDesk(); });
+    host.querySelectorAll('[data-gc]').forEach(function (el) {
+      var act = el.getAttribute('data-gc');
+      if (act === 'close') el.addEventListener('click', closeDesk);
+      else if (act === 'overlay') { /* handled above */ }
+      else if (act === 'tab') el.addEventListener('click', function () { deskState.tab = el.getAttribute('data-v'); deskState.error = ''; renderDesk(); });
+      else if (act === 'amount') el.addEventListener('input', function () { deskState.amount = el.value; });
+      else if (act === 'recipient') el.addEventListener('input', function () { deskState.recipient = el.value; });
+      else if (act === 'note') el.addEventListener('input', function () { deskState.note = el.value; });
+      else if (act === 'issue') el.addEventListener('click', function () {
+        var res = issue({ amount: deskState.amount, recipient: deskState.recipient, note: deskState.note });
+        if (res.error) { deskState.error = res.error; renderDesk(); return; }
+        deskState.issued = res.card; deskState.error = ''; renderDesk();
+      });
+      else if (act === 'issue-another') el.addEventListener('click', function () { deskState.issued = null; deskState.amount = ''; deskState.recipient = ''; deskState.note = ''; renderDesk(); });
+      else if (act === 'qrimg') el.addEventListener('error', function () { var box = el.parentNode; if (box) box.innerHTML = '<div class="gc-qr-fallback">Scan needs internet. Use the code.</div>'; });
+      else if (act === 'redeem-open') el.addEventListener('click', function () { var code = el.getAttribute('data-code'); deskState.redeemOpen = deskState.redeemOpen === code ? '' : code; deskState.redeemAmt = ''; deskState.redeemError = ''; deskState.redeemOk = ''; deskState.redeemFor = USES[0]; renderDesk(); });
+      else if (act === 'redeem-amt') el.addEventListener('input', function () { deskState.redeemAmt = el.value; });
+      else if (act === 'redeem-for') el.addEventListener('change', function () { deskState.redeemFor = el.value; });
+      else if (act === 'redeem-do') el.addEventListener('click', function () {
+        var code = el.getAttribute('data-code');
+        var cents = parseAmount(deskState.redeemAmt);
+        if (!Number.isFinite(cents)) { deskState.redeemError = 'Enter an amount.'; deskState.redeemOk = ''; renderDesk(); return; }
+        var res = redeem(code, cents, deskState.redeemFor || USES[0]);
+        if (res.error) { deskState.redeemError = res.error; deskState.redeemOk = ''; renderDesk(); return; }
+        deskState.redeemError = ''; deskState.redeemOk = money(res.applied) + ' (' + money(res.remaining) + ' left)'; deskState.redeemAmt = ''; renderDesk();
+      });
+    });
+  }
+
+  // ─────────────────────────── Family phone page ───────────────────────────
+  function mountPhone(hostId) {
+    var host = document.getElementById(hostId || 'app');
+    if (!host) return;
+    var code = normalizeCode((location.hash || '').replace(/^#/, ''));
+    renderPhone(host, { code: code, amt: '', use: USES[0], msg: '' });
+  }
+  function renderPhone(host, st) {
+    var card = st.code ? lookup(st.code) : null;
+    var h = '<div class="gcp">';
+    h += '<div class="gcp-top"><span class="gcp-brand">LVLUP / Go Ninja</span><span class="gcp-tag">Gift card</span></div>';
+    if (!st.code) {
+      h += '<div class="gcp-card"><h2>Enter your gift card code</h2>' + field('code', 'Code', 'text', '') +
+        '<button type="button" class="gcp-submit" data-gcp="find">Check balance</button></div>';
+    } else if (!card) {
+      h += '<div class="gcp-card"><div class="gcp-sandbox">We couldn’t find a card with the code <b>' + esc(st.code) + '</b> in this browser. In the real app the code works on any device.</div>' +
+        field('code', 'Try another code', 'text', '') + '<button type="button" class="gcp-submit" data-gcp="find">Check balance</button></div>';
+    } else {
+      h += '<div class="gcp-card gcp-balance"><div class="gcp-bal-label">Balance</div><div class="gcp-bal">' + money(card.balanceCents) + '</div>' +
+        '<div class="gcp-bal-sub">' + esc(card.code) + ' · ' + money(card.amountCents) + ' issued' + (card.recipient ? ' · for ' + esc(card.recipient) : '') + '</div></div>';
+      if (card.balanceCents > 0) {
+        h += '<div class="gcp-card"><h2>Apply it</h2><div class="gcp-sandbox small">Sandbox — nothing is charged.</div>' +
+          field('amt', 'Amount to apply', 'text', st.amt) +
+          '<label class="gcp-field"><span>For</span><select data-gcp="use">' + USES.map(function (u) { return '<option' + (st.use === u ? ' selected' : '') + '>' + esc(u) + '</option>'; }).join('') + '</select></label>' +
+          (st.msg ? '<div class="gcp-ok">' + esc(st.msg) + '</div>' : '') +
+          '<button type="button" class="gcp-submit" data-gcp="apply">Apply to a purchase</button></div>';
+      } else {
+        h += '<div class="gcp-card"><div class="gcp-used">This card is all used up.</div></div>';
+      }
+      if (card.history && card.history.length) {
+        h += '<div class="gcp-card"><h2>History</h2>' + card.history.slice().reverse().map(function (x) {
+          return '<div class="gcp-hist"><span>' + esc(x.memo || x.kind) + '</span><strong>' + (x.amountCents < 0 ? '−' : '') + money(Math.abs(x.amountCents)) + '</strong></div>';
+        }).join('') + '</div>';
+      }
+    }
+    h += '<p class="gcp-foot">Sample preview on staff.lvlupma.com. Not a real gift card.</p></div>';
+    host.innerHTML = h;
+    host.querySelectorAll('[data-gcp]').forEach(function (el) {
+      var k = el.getAttribute('data-gcp');
+      if (k === 'find') el.addEventListener('click', function () { var input = host.querySelector('[data-gcp="code"]'); var c = normalizeCode(input ? input.value : ''); location.hash = '#' + c; renderPhone(host, { code: c, amt: '', use: USES[0], msg: '' }); });
+      else if (k === 'use') el.addEventListener('change', function () { st.use = el.value; });
+      else if (k === 'amt') el.addEventListener('input', function () { st.amt = el.value; });
+      else if (k === 'apply') el.addEventListener('click', function () {
+        var cents = parseAmount(st.amt);
+        if (!Number.isFinite(cents)) { st.msg = 'Enter an amount.'; renderPhone(host, st); return; }
+        var res = redeem(st.code, cents, st.use);
+        if (res.error) { st.msg = res.error; renderPhone(host, st); return; }
+        renderPhone(host, { code: st.code, amt: '', use: st.use, msg: 'Applied ' + money(res.applied) + ' to ' + st.use + '. ' + money(res.remaining) + ' left.' });
+      });
+      else if (k === 'code') el.addEventListener('keydown', function (e) { if (e.key === 'Enter') { var c = normalizeCode(el.value); location.hash = '#' + c; renderPhone(host, { code: c, amt: '', use: USES[0], msg: '' }); } });
+    });
+  }
+  function field(key, label, type, val) {
+    return '<label class="gcp-field"><span>' + esc(label) + '</span><input type="' + type + '" data-gcp="' + key + '" value="' + esc(val) + '"></label>';
+  }
+
+  root.CrmGiftCards = {
+    issue: issue, redeem: redeem, lookup: lookup, list: list,
+    parseAmount: parseAmount, redeemAmount: redeemAmount, giftUrl: giftUrl,
+    openDesk: openDesk, closeDesk: closeDesk, mountPhone: mountPhone,
+  };
+})(typeof globalThis !== 'undefined' ? globalThis : this);

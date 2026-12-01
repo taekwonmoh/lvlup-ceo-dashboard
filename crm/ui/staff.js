@@ -853,7 +853,8 @@
     var attention = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.feedHtml(studioCtx()) : '';
     var ask = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.askHtml(studioCtx()) : '';
     var body = view === 'lobby' ? window.CrmStudio.lobbyHtml(studioCtx()) : frontDesk();
-    var enrollCta = '<button type="button" class="enroll-cta" data-act="open-enroll">＋ Enroll or upgrade someone</button>';
+    var enrollCta = '<button type="button" class="enroll-cta" data-act="open-enroll">＋ Enroll or upgrade someone</button>' +
+      '<button type="button" class="giftcard-cta" data-act="open-giftcards">🎁 Gift cards</button>';
     return '<h1>Today</h1>' + enrollCta + strip + attention + ask + pulse + todaySwitch(view) + body;
   }
 
@@ -2079,6 +2080,7 @@
     if (!el) return;
     var act = el.getAttribute('data-act');
     if (act === 'open-enroll') { if (window.CrmEnroll) window.CrmEnroll.openDesk({ school: schoolId() }); return; }
+    if (act === 'open-giftcards') { if (window.CrmGiftCards) window.CrmGiftCards.openDesk(); return; }
     if (act === 'toast-off') { ui.toast = null; render(); return; }
     if (uiLib.handleAuthAct(act, function (tone, text) {
       if (tone === 'ok' && (act === 'auth-code' || act === 'auth-token' || act === 'sign-out')) pullLive();
