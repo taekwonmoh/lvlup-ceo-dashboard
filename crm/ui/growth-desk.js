@@ -315,6 +315,26 @@
     });
   }
 
+  // The system drafts the outreach; a human just reviews and sends. Toward the
+  // no-front-desk future, routine follow-ups write themselves.
+  function draftText(kind, name) {
+    var first = String(name || 'there').split(' ')[0];
+    if (kind === 'risk') return 'Hi! We noticed ' + first + ' hasn’t been in for a couple of weeks — everything okay? We’d love to see them back on the mat. Reply here and we’ll find a class time that works. — Team LVLUP';
+    if (kind === 'birthday') return 'Happy birthday to ' + first + '! 🎉 Here’s a buddy pass — bring a friend to a free class this month. Just reply to set it up. — Team LVLUP';
+    if (kind === 'lead') return 'Hi! You stopped by LVLUP a little while back — want to grab a free class for ' + first + '? Reply with a day that works and we’ll get you in. — Team LVLUP';
+    return 'Hi ' + first + ', reaching out from LVLUP. Reply here and we’ll help. — Team LVLUP';
+  }
+  function draftPanelHtml(ctx) {
+    var d = ctx.ui && ctx.ui.attnDraft;
+    if (!d) return '';
+    var esc = ctx.esc;
+    return '<div class="attn-draft-panel"><h3>Message to ' + esc(d.name) + '</h3>' +
+      '<textarea class="attn-draft-text" id="attn-draft-text" rows="5">' + esc(d.text) + '</textarea>' +
+      '<div class="attn-draft-actions"><button type="button" class="big primary" data-act="attn-send" data-key="' + esc(d.key || '') + '">Send message</button>' +
+      '<button type="button" class="big" data-act="attn-cancel">Cancel</button></div>' +
+      '<p class="meta">Edit it if you like. Sample — nothing is actually sent.</p></div>';
+  }
+
   function feedHtml(ctx) {
     var esc = ctx.esc;
     var icon = ctx.icon || function () { return ''; };
@@ -328,7 +348,7 @@
         '<span class="attn-ico ' + esc(item.kind) + '">' + icon(icons[item.kind] || 'spark') + '</span>' +
         '<span class="attn-copy"><span class="attn-line"><strong>' + esc(item.name) + '</strong> <span>' + esc(item.reason) + '</span></span>' +
         '<span class="attn-school">' + esc(item.schoolName || '') + '</span></span>' +
-        '<button type="button" class="attn-draft" data-act="priority-go" data-kind="' + esc(item.kind) + '" data-id="' + esc(item.id) + '">Draft</button>' +
+        '<button type="button" class="attn-draft" data-act="priority-go" data-kind="' + esc(item.kind) + '" data-id="' + esc(item.id) + '" data-key="' + esc(item.key) + '">Draft</button>' +
         '<details class="attn-menu"><summary aria-label="More for ' + esc(item.name) + '">···</summary><div class="attn-panel">' +
         '<button type="button" data-act="attn-snooze" data-key="' + esc(item.key) + '" data-days="1">Snooze 1 day</button>' +
         '<button type="button" data-act="attn-snooze" data-key="' + esc(item.key) + '" data-days="7">Snooze 1 week</button>' +
@@ -340,7 +360,7 @@
     var list = items.length
       ? (open ? '<ul class="attn-list" id="attn-list">' + rows + '</ul>' + more : '')
       : '<p class="quiet">Nothing needs attention in this sample studio.</p>';
-    return '<section class="attn" data-open="' + (open ? 'true' : 'false') + '">' +
+    return draftPanelHtml(ctx) + '<section class="attn" data-open="' + (open ? 'true' : 'false') + '">' +
       '<button type="button" class="attn-toggle" data-act="attn-toggle" aria-expanded="' + (open ? 'true' : 'false') + '" aria-controls="attn-list">' +
       '<span>Needs attention (' + items.length + ')</span><span class="attn-chev" aria-hidden="true"></span></button>' + list + '</section>';
   }
@@ -568,10 +588,28 @@
       var id = el.getAttribute('data-id');
       var person = ROSTER.filter(function (row) { return row.id === id; })[0] || PIPELINE.filter(function (row) { return row.id === id; })[0];
       var name = person ? person.first + ' ' + person.last : 'the family';
-      var action = kind === 'birthday' ? 'birthday' : kind === 'lead' ? 'reactivate' : 'priority';
-      post(ctx, { action: action, personKey: id, name: name }).then(function (res) {
-        var text = kind === 'birthday' ? 'Buddy-pass draft saved for ' + name + '. Nothing was sent.' : 'Draft saved for ' + name + '. Nothing was sent.';
-        done(ctx, res, text);
+      // Show the drafted message for review before it goes out.
+      ctx.ui.attnDraft = { id: id, kind: kind, name: name, key: el.getAttribute('data-key') || '', text: draftText(kind, name) };
+      ctx.ui.holdScroll = true;
+      ctx.render();
+      return true;
+    }
+    if (act === 'attn-cancel') {
+      ctx.ui.attnDraft = null;
+      ctx.ui.holdScroll = true;
+      ctx.render();
+      return true;
+    }
+    if (act === 'attn-send') {
+      var draft = ctx.ui.attnDraft;
+      if (!draft) return true;
+      var box = document.getElementById('attn-draft-text');
+      var kind2 = draft.kind;
+      var action = kind2 === 'birthday' ? 'birthday' : kind2 === 'lead' ? 'reactivate' : 'priority';
+      post(ctx, { action: action, personKey: draft.id, name: draft.name, message: box ? box.value : draft.text }).then(function (res) {
+        if (attentionKeyOk(draft.key)) noteAttention(ctx.store, draft.key, { dismissed: true }); // handled — drop it from the queue
+        ctx.ui.attnDraft = null;
+        done(ctx, res, 'Message sent to ' + draft.name + '. Sample — nothing was actually sent.');
       });
       return true;
     }

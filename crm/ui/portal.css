@@ -2106,3 +2106,10 @@ fieldset.card { border: 1px solid var(--line); }
 .attn-head { font-size: 15px; font-weight: 800; margin: 4px 0 8px; color: var(--primary, #10131c); }
 .card.attn { border: 1px solid #fde68a; border-left: 4px solid #f59e0b; background: #fffbeb; }
 .card.attn strong { color: #92400e; }
+
+/* Draft-message review before sending (review #12) */
+.attn-draft-panel { background: #fff; border: 1px solid #c7d2fe; border-left: 4px solid #2c4bff; border-radius: 12px; padding: 14px; margin: 0 0 12px; }
+.attn-draft-panel h3 { margin: 0 0 8px; font-size: 15px; font-weight: 800; }
+.attn-draft-text { width: 100%; box-sizing: border-box; border: 1px solid #dfe3ee; border-radius: 10px; padding: 10px 12px; font-size: 14px; font-family: inherit; line-height: 1.5; resize: vertical; }
+.attn-draft-actions { display: flex; gap: 8px; margin-top: 10px; }
+.attn-draft-actions .big { flex: 1; }
