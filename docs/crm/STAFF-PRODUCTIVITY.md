@@ -1,51 +1,66 @@
 # I have time
 
-A staff member says how long they have. The Tasks screen fills that window with the highest-priority work, then gives points for checking it off. The points are a daily score and a weekly score.
+A staff member says how long they have. My Shift fills that window with the most pressing, highest-value work from the same Daily, Weekly, Monthly, and Cycle lists, then gives points for checking it off. The points are a daily score and a weekly score.
 
-This is a preview on the staff desk (`crm/preview/staff.html`, `crm/ui/productivity.js`, `crm/ui/staff.js`). The same math lives in `crm/src/productivity.ts` for a later API. `PRODUCTIVITY_ENABLED` stays `0`. The route does not write Firebase, GymDesk, Postgres, or Supabase project `xxyndswrierztzdbjvrd`. Nothing is charged and nothing is sent to QuickBooks.
+This is a preview on the staff desk (`crm/preview/staff.html`, `crm/ui/task-pool.json`, `crm/ui/productivity.js`, `crm/ui/staff.js`). The same math lives in `crm/src/productivity.ts` for a later API. `PRODUCTIVITY_ENABLED` stays `0`. The route does not write Firebase, GymDesk, Postgres, or Supabase project `xxyndswrierztzdbjvrd`. Nothing is charged and nothing is sent to QuickBooks. The live desk task API is unchanged.
 
 Sample names only: Alex Moss, Ellis Park, Rowan Blake, Harper Quinn, and Micah Lane. They are not a real roster.
 
-## Picker
+## Where it sits
 
-Tasks → **I have time**. Quick buttons: 10, 20, 30, 60, and 90 minutes, plus 1 hour (the 60-minute button), 2 hours, and 3 hours. **Custom minutes** accepts a whole number from 5 to 480. The plan shows the minutes it used and the minutes still open.
+The phone bar is Today, Members, Schedule, My Shift, and More. More opens Financials & Billing and Messages. The desktop rail still lists those pages on their own.
 
-**Working as** switches the sample person. The school is the school selected in the top bar. On All Schools, the plan uses that person's home school.
+My Shift, top to bottom:
 
-## What a task carries
+1. Clock in / Clock out, with the shift timer.
+2. **I have time.** The window starts as the minutes left on today's sample shift after the classes that person teaches. Quick buttons are 10, 20, 30, 60, and 90 minutes, plus 1 hour, 2 hours, and 3 hours. Custom minutes are a whole number from 5 to 480.
+3. The Daily, Weekly, Monthly, and Cycle checklists. These are the existing list items, not a new pool.
+4. **Log what I did**, for work the person already chose (a booster lesson, a repair, and the same categories).
+5. Done today.
+6. For a lead, ops, or admin: review of logged work, team time today, and the Owner / Grok Bot queue.
+7. My shifts this week, then a pay-period preview. The payroll file does not update QuickBooks.
 
-Every sheet row and every sample backlog row has:
+Today keeps a Clock in chip and an **I have 20 min** shortcut. Both open My Shift. The Tasks control on Today does the same.
 
-| Field | Meaning |
-|---|---|
-| `minutes` | Estimated minutes. |
-| `weight` | Value, 1 to 5. Retention and trial follow-up sit higher than a routine tidy. |
-| `priority` | Tie-break. 1 is the tighter one. |
-| `cadence` | `daily`, `weekly`, `monthly`, `cycle`, or `once`. |
-| `roles` | Empty means every role. Otherwise the person's role must be listed. An admin sees every role. |
-| `school` | Empty means every school. Otherwise the task belongs to one canonical location id. |
-| due date | End of the period, or today plus `dueOffset` for a one-off. |
+Checking a row in the time plan or on a sheet uses the same claim. It is done in both places and the points land once for that period.
 
-The sheet rows are the existing Daily, Weekly, Monthly, and Cycle tasks (open, bathroom photo, training floor, close, garbage, mop, birthday invites, publish next week, roster sync, past-due drafts, book a party). The sample backlog adds overdue trial follow-ups, a lead follow-up, a cleaning pass, prop prep, and a social post. A one-off typed on the desk is 15 minutes and value 2, due in its chosen period, at the school on screen.
+## Weights
 
-## Recommender
+Tune these in `categoryWeights` inside `crm/ui/task-pool.json`. Regenerate `crm/ui/task-pool-data.js` from that file so the preview matches. Each task stores a `weightKey`. The number on the task is this table.
 
-Eligible tasks match the role and the school, fit inside the minutes you picked, and are not already claimed for this period.
+| Key | Default | Used for |
+|---|---|---|
+| `atRisk` | 5 | Outreach to students who missed 2 or more weeks, stoplight, boosters |
+| `upgrades` | 5 | Renewals, Black Belt Club, Leadership, AD, Legacy, belt-test readiness |
+| `trial` | 4 | Trial and lead follow-up, including 30-day calls |
+| `outreach` | 4 | Other outreach on the lists (birthdays, family notes) |
+| `cleaning` | 3 | Mats, lobby, restrooms, equipment. Overdue cleaning rises fast. |
+| `booster` | 5 | A logged booster lesson. Same tier as at-risk outreach. |
+| `repair` | 3 | A logged repair. Same tier as cleaning. |
+| `social` | 2 | Social posts, signage, reviews. Below outreach, above routine other work. |
+| `other` | 1 | Open, close, coverage, handoff, and the rest of the front-desk list. |
 
-Three bands, in order. A later band does not start until the earlier band has taken what fits.
+## What stays off the instructor list
 
-1. **Overdue.** Due date is before today.
-2. **Due today.**
-3. **Later.** Due after today. Weekly rows are due Sunday. Monthly rows are due the last day of the month. A cycle row is due on the last day of its 8-week cycle (cycles count from 2026-10-19).
+Only billing, reports, data entry, ordering, campaigns, and executive review (timesheets) leave the instructor pool. They show to a lead, ops, or admin as **Owner / Grok Bot**, labeled handled by executives or automation. Instructors do not see that queue, and those rows are not in the time plan.
 
-Inside a band, a 0/1 knapsack fills the minutes still open. It prefers, in order:
+Social posts stay in the instructor pool. So do opening, closing, and the other front-desk rows that are not one of the exclusions above.
 
-1. Higher total value (`weight` added up).
-2. Higher value per minute (`round(weight * 1000 / minutes)` added up).
-3. More of the window used.
-4. A stable task id, so the same inputs always return the same plan.
+The catalog is the Daily, Weekly, Monthly, and Cycle lists already in the staff dashboard, including the LVLUP cycle grid, the LVLUP cycle checklist, the Go Ninja cycle grid, and the front-desk lists. As-needed reference rows that are not scored on those sheets are not in the catalog. The full table of every list task, with category, minutes, weight, and in or out of the pool, is in the pull request.
 
-The line under each task says why it was picked: `overdue`, `due today`, `high value`, or `fits the time`. Value 4 or 5 adds "high value" to the due-date reason. The header shows the total minutes, for example `79 of 90 minutes`.
+## Ranking
+
+Eligible tasks match the role, the brand, and the school, are scheduled for this date (a Monday-only photo does not appear on Tuesday), fit in the minutes, and are not already claimed for this period.
+
+Rank is `urgency × weight / minutes`. The plan takes the highest rank that still fits, then the next, until the window is full.
+
+Urgency:
+
+- Due today is 3. A future due date is 1. An overdue non-cleaning task is `3 + days late`, capped at 8 extra days.
+- Overdue cleaning is `4 + 2 × days late`, capped at 6 days, so a late mat or bathroom climbs past social and routine work quickly.
+- An at-risk signal adds 3. A trial or lead signal adds 2.
+
+Cleaning that repeats each week is due Monday, so it is overdue from Tuesday and climbs through the week. Daily, weekly, monthly, and cycle rows still regenerate on the next period. The sheets stay visible. The time plan does not add a second set of lists.
 
 ## Points
 
@@ -56,34 +71,31 @@ overdue (done after the due date)         = round(base × 9 / 10)   // −10%
 no due date                               = base
 ```
 
-Examples for Open the school (8 minutes, value 2, base 16): on time is 19, overdue is 14. The overdue score is smaller, and it is still most of the points. Finishing late counts.
+Open the school is 8 minutes at weight 1: base 8, on time 10, overdue 7. A logged item has no due date, so it scores `minutes ×` the category weight.
 
-A claim key is `staff + task + period`. The period is the day, the Monday of the week, the `YYYY-MM` month, the cycle start date, or `once`. While that claim exists, another check awards 0. Clearing the check removes those points from the score. The claim stays, so checking the same recurring task again in that period does not add a second award. The next period can earn the task again. A one-off earns at most once.
+A claim key is `staff + task + period`. The period is the day, the Monday of the week, the `YYYY-MM` month, the cycle start plus the cycle week, or `once`. While that claim exists, another check awards 0. Clearing the check removes those points. The next period can earn the task again.
 
-Points are stored on the award row for the day the box was checked (America/Chicago date already on the preview as `store.today`).
+Logged work is stored on the same preview record. It shows in Done today and adds to the score immediately, marked **Needs review**. A lead, ops, or admin can approve it, change the minutes (the points follow the same weight), or reject it so the points come off. A repair can flag a follow-up for that manager. Nothing is sent.
 
 ## Scores
 
 | Score | What it adds up |
 |---|---|
-| Today | Points earned today by this person. |
-| This week | Points from Monday through Sunday. |
-| Target | 500 points. A full week of the daily sheet plus the weekly rows lands past it. A light week sits under it. |
+| Today | Checklist points plus logged points for this person today. |
+| This week | Monday through Sunday, including logs that were not rejected. |
+| Target | 500 points. |
 | Last 4 weeks | The current week and the three before it. |
-
-The bar stops at 100%. The number can read past 500, and the line says **Target met**. Under the target the line is **Nice start**, **On the way**, **Almost there**, or **A fresh start**. The words are about the work added, not a ranking.
-
-A school lead, ops login, or admin also sees **How the week is going**: the five sample people, each with a bar and the same pace words. Front desk and instructors see their own week. The list is ordered by points so a lead can spot who has had a full week. It does not label anyone last.
+| Team time today | For a lead, ops, or admin: scheduled or clocked-in sample minutes, and how the recommended work splits across Outreach, Upgrades, Cleaning, Social, and Other. |
 
 ## Preview storage
 
-The block lives on the sample studio key `lvlupCrmPreviewV1`, field `productivity`, the same localStorage record as the rest of the desk. Reset sample data builds it again. The seed gives each person a few finished tasks across the last four weeks, including one strong week for Alex Moss that clears 500. Today's open, bathroom, and floor checks for Alex match the sample clock-in initials `AM`.
+The block lives on `lvlupCrmPreviewV1`, field `productivity`, with the rest of the desk. An older preview record keeps the chosen person and any logs. Awards for task ids that no longer exist are rebuilt from the sample seed. Other desk fields are left alone. Reset sample data builds the block again.
 
 ## API design
 
 `GET /v1/desk/productivity?locationId=waunakee&minutes=20&role=lead&asOf=2026-11-30`
 
-Staff token. Returns the catalog, the plan, `weeklyTarget`, and the formula. `enabled` follows `PRODUCTIVITY_ENABLED` and is false while that var is `0`. `persisted`, `stored`, and `charges` are false. `qbo` is `"0"`.
+Staff token. Returns the catalog, the plan, `weeklyTarget`, the weight table, and the formula. `enabled` follows `PRODUCTIVITY_ENABLED` and is false while that var is `0`. `persisted`, `stored`, and `charges` are false. `qbo` is `"0"`.
 
 `POST /v1/desk/productivity` with `{ action: "preview-award", locationId, taskId, staffId, onDate, claims }` returns the points for that one check. It does not keep the claim. Turning the flag on does not turn on a write. There is no database table in this build.
 
@@ -98,9 +110,11 @@ Do not run this against a live database. It is the shape a later migration would
 create table staff_productivity_tasks (
   id text primary key,
   title text not null,
+  category text not null,
+  weight_key text not null,
   cadence text not null,
   estimate_minutes integer not null check (estimate_minutes > 0),
-  value_weight integer not null check (value_weight between 1 and 5),
+  value_weight integer not null check (value_weight >= 0),
   priority integer not null,
   roles text[],
   location_id text,
@@ -119,4 +133,4 @@ create table staff_productivity_awards (
 );
 ```
 
-The unique key is the repeat rule. A cleared check deletes the award row and leaves a claim, or the award row stays with the points removed from the visible score, so the unique key still blocks a second insert. This preview keeps the claim in the browser and drops the award from the sum.
+The unique key is the repeat rule. This preview keeps the claim in the browser and drops the award from the sum when the box is cleared.

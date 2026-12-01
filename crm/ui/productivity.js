@@ -7,7 +7,18 @@
   var QUICK_MINUTES = [10, 20, 30, 60, 90, 120, 180];
   var CYCLE_ANCHOR = '2026-10-19';
   var CYCLE_DAYS = 56;
-  var BAND_RANK = { overdue: 0, due_today: 1, later: 2 };
+  var DATA = root.LvlupTaskPoolData;
+  if (!DATA || !DATA.tasks) throw new Error('Task pool data did not load.');
+  var CATEGORY_WEIGHTS = DATA.categoryWeights;
+  var LOG_CATEGORIES = [
+    { id: 'booster', label: 'Booster lesson', weightKey: 'booster' },
+    { id: 'repair', label: 'Repair / maintenance', weightKey: 'repair' },
+    { id: 'outreach', label: 'Outreach', weightKey: 'outreach' },
+    { id: 'cleaning', label: 'Cleaning', weightKey: 'cleaning' },
+    { id: 'upgrades', label: 'Upgrade conversation', weightKey: 'upgrades' },
+    { id: 'social', label: 'Social', weightKey: 'social' },
+    { id: 'other', label: 'Other', weightKey: 'other' },
+  ];
 
   var STAFF = [
     { id: 'st-alex', name: 'Alex Moss', role: 'lead', school: 'waunakee', initials: 'AM' },
@@ -17,28 +28,42 @@
     { id: 'st-micah', name: 'Micah Lane', role: 'frontdesk', school: 'deforest', initials: 'ML' },
   ];
 
-  var TASKS = [
-    { id: 'daily-open', title: 'Open the school', phase: 'daily', minutes: 8, weight: 2, priority: 1, cadence: 'daily', roles: null, school: null, dueOffset: null },
-    { id: 'daily-bathroom', title: 'Bathroom photo', phase: 'daily', minutes: 5, weight: 2, priority: 2, cadence: 'daily', roles: null, school: null, dueOffset: null },
-    { id: 'daily-floor', title: 'Training floor photo', phase: 'daily', minutes: 8, weight: 2, priority: 2, cadence: 'daily', roles: ['instructor', 'lead'], school: null, dueOffset: null },
-    { id: 'daily-close', title: 'Close the school', phase: 'daily', minutes: 12, weight: 3, priority: 1, cadence: 'daily', roles: null, school: null, dueOffset: null },
-    { id: 'weekly-garbage', title: 'Take out garbage', phase: 'weekly', minutes: 20, weight: 2, priority: 3, cadence: 'weekly', roles: ['instructor', 'lead'], school: null, dueOffset: null },
-    { id: 'weekly-mop', title: 'Wet-mop the mats', phase: 'weekly', minutes: 25, weight: 2, priority: 3, cadence: 'weekly', roles: ['instructor', 'lead'], school: null, dueOffset: null },
-    { id: 'weekly-bday', title: 'Invite birthday families', phase: 'weekly', minutes: 15, weight: 4, priority: 2, cadence: 'weekly', roles: ['lead', 'frontdesk'], school: null, dueOffset: null },
-    { id: 'weekly-publish', title: 'Publish next week', phase: 'weekly', minutes: 12, weight: 3, priority: 2, cadence: 'weekly', roles: ['lead', 'ops'], school: null, dueOffset: null },
-    { id: 'monthly-roster', title: 'Sync the roster', phase: 'monthly', minutes: 20, weight: 2, priority: 3, cadence: 'monthly', roles: ['lead', 'ops'], school: null, dueOffset: null },
-    { id: 'monthly-pastdue', title: 'Review past-due drafts', phase: 'monthly', minutes: 20, weight: 4, priority: 2, cadence: 'monthly', roles: ['lead', 'ops'], school: null, dueOffset: null },
-    { id: 'cycle-party', title: 'Book a party', phase: 'cycle', minutes: 20, weight: 4, priority: 2, cadence: 'cycle', roles: ['lead', 'frontdesk'], school: null, dueOffset: null },
-    { id: 'cycle-bday', title: 'Invite birthday families', phase: 'cycle', minutes: 15, weight: 3, priority: 3, cadence: 'cycle', roles: ['lead', 'frontdesk'], school: null, dueOffset: null },
-    { id: 'bk-trial-waunakee', title: 'Overdue trial follow-up', phase: 'backlog', minutes: 12, weight: 5, priority: 1, cadence: 'once', roles: ['lead', 'frontdesk'], school: 'waunakee', dueOffset: -2 },
-    { id: 'bk-trial-verona', title: 'Overdue trial follow-up', phase: 'backlog', minutes: 12, weight: 5, priority: 1, cadence: 'once', roles: ['lead', 'frontdesk'], school: 'verona', dueOffset: -4 },
-    { id: 'bk-trial-eastmad', title: 'Overdue trial follow-up', phase: 'backlog', minutes: 10, weight: 5, priority: 1, cadence: 'once', roles: ['lead', 'frontdesk'], school: 'eastmad', dueOffset: -1 },
-    { id: 'bk-lead-waunakee', title: 'Lead follow-up', phase: 'backlog', minutes: 15, weight: 5, priority: 1, cadence: 'once', roles: ['lead', 'frontdesk'], school: 'waunakee', dueOffset: 0 },
-    { id: 'bk-lead-goninja', title: 'Lead follow-up', phase: 'backlog', minutes: 15, weight: 5, priority: 1, cadence: 'once', roles: ['lead', 'frontdesk'], school: 'goninjaW', dueOffset: 0 },
-    { id: 'bk-clean', title: 'Cleaning pass', phase: 'backlog', minutes: 20, weight: 2, priority: 2, cadence: 'once', roles: ['instructor', 'lead'], school: null, dueOffset: -1 },
-    { id: 'bk-props', title: 'Prop prep for the next class', phase: 'backlog', minutes: 30, weight: 2, priority: 3, cadence: 'once', roles: ['instructor'], school: null, dueOffset: 2 },
-    { id: 'bk-social', title: 'Social post from class', phase: 'backlog', minutes: 25, weight: 4, priority: 2, cadence: 'once', roles: ['lead', 'ops'], school: null, dueOffset: 0 },
-  ];
+  function priorityFor(weightKey) {
+    if (weightKey === 'atRisk' || weightKey === 'upgrades') return 1;
+    if (weightKey === 'trial' || weightKey === 'outreach') return 2;
+    return 3;
+  }
+
+  function hydrate(raw) {
+    var weightKey = raw.weightKey || 'other';
+    var list = raw.list || 'daily';
+    var phase = list === 'weekly' || list === 'monthly' || list === 'cycle' ? list : 'daily';
+    return {
+      id: raw.id,
+      title: raw.title,
+      category: raw.category,
+      weightKey: weightKey,
+      phase: phase,
+      list: list,
+      minutes: raw.minutes,
+      weight: raw.category === 'owner' ? 0 : (CATEGORY_WEIGHTS[weightKey] == null ? CATEGORY_WEIGHTS.other : CATEGORY_WEIGHTS[weightKey]),
+      priority: priorityFor(weightKey),
+      cadence: raw.cadence,
+      roles: raw.roles && raw.roles.length ? raw.roles : null,
+      school: raw.school || null,
+      brand: raw.brand || null,
+      dueOffset: null,
+      weekdays: raw.weekdays && raw.weekdays.length ? raw.weekdays : null,
+      everyWeeks: raw.everyWeeks || null,
+      from: raw.from || null,
+      cycleWeek: raw.cycleWeek == null ? null : raw.cycleWeek,
+      signal: raw.signal || null,
+      ownerKind: raw.ownerKind || null,
+      source: raw.source || '',
+    };
+  }
+
+  var TASKS = DATA.tasks.map(hydrate);
 
   function addDays(iso, days) {
     var parts = String(iso).split('-').map(Number);
@@ -75,12 +100,33 @@
     return String(iso).slice(0, 8) + String(last).padStart(2, '0');
   }
 
+  function weekdayOf(iso) {
+    return new Date(iso + 'T12:00:00Z').getUTCDay();
+  }
+
+  function cycleWeekIndex(iso) {
+    var n = Math.floor(daysBetween(cycleStart(iso), iso) / 7) + 1;
+    if (n < 1) return 1;
+    if (n > 8) return 8;
+    return n;
+  }
+
+  function brandOf(school) {
+    return String(school).indexOf('goninja') === 0 ? 'goninja' : 'lvlup';
+  }
+
   function dueDate(task, onDate) {
     if (task.cadence === 'once') return addDays(onDate, task.dueOffset == null ? 0 : task.dueOffset);
     if (task.cadence === 'daily') return onDate;
-    if (task.cadence === 'weekly') return addDays(mondayOf(onDate), 6);
+    if (task.cadence === 'weekly') {
+      if (task.weightKey === 'cleaning') return mondayOf(onDate);
+      return addDays(mondayOf(onDate), 6);
+    }
     if (task.cadence === 'monthly') return monthEnd(onDate);
-    return addDays(cycleStart(onDate), CYCLE_DAYS - 1);
+    var start = cycleStart(onDate);
+    var week = task.cycleWeek || 0;
+    if (!week) return addDays(start, CYCLE_DAYS - 1);
+    return addDays(start, week * 7 - 1);
   }
 
   function periodKey(task, onDate) {
@@ -88,7 +134,20 @@
     if (task.cadence === 'daily') return onDate;
     if (task.cadence === 'weekly') return mondayOf(onDate);
     if (task.cadence === 'monthly') return String(onDate).slice(0, 7);
-    return cycleStart(onDate);
+    var start = cycleStart(onDate);
+    var week = task.cycleWeek || 0;
+    return week ? start + ':w' + week : start;
+  }
+
+  function scheduledOn(task, onDate) {
+    if (task.weekdays && task.weekdays.length && task.weekdays.indexOf(weekdayOf(onDate)) < 0) return false;
+    if (task.everyWeeks) {
+      var from = task.from || '2026-11-09';
+      var weeks = Math.floor(daysBetween(mondayOf(from), mondayOf(onDate)) / 7);
+      if (weeks < 0 || weeks % task.everyWeeks !== 0) return false;
+    }
+    if (task.cadence === 'cycle' && task.cycleWeek) return task.cycleWeek <= cycleWeekIndex(onDate);
+    return true;
   }
 
   function claimKey(staffId, taskId, period) {
@@ -111,18 +170,66 @@
   }
 
   function taskVisible(task, role, school) {
+    if (task.category === 'owner') return false;
+    if (task.brand && task.brand !== brandOf(school)) return false;
     if (task.school && task.school !== school) return false;
-    if (role === 'admin') return true;
+    if (role === 'admin' || role === 'ops') return true;
     if (task.roles && task.roles.length && task.roles.indexOf(role) < 0) return false;
     return true;
   }
 
-  function reasonFor(weight, band) {
-    var high = weight >= HIGH_VALUE_WEIGHT;
-    if (band === 'overdue') return high ? 'overdue · high value' : 'overdue';
-    if (band === 'due_today') return high ? 'due today · high value' : 'due today';
-    if (high) return 'high value';
-    return 'fits the time';
+  function taskWeight(task) {
+    if (typeof task.weight === 'number') return task.weight;
+    if (task.weightKey && CATEGORY_WEIGHTS[task.weightKey] != null) return CATEGORY_WEIGHTS[task.weightKey];
+    return CATEGORY_WEIGHTS.other;
+  }
+
+  function urgencyOf(task, onDate, due) {
+    var when = due || dueDate(task, onDate);
+    var late = daysBetween(when, onDate);
+    var urgency = 1;
+    if (late > 0 && task.weightKey === 'cleaning') urgency = 4 + Math.min(late, 6) * 2;
+    else if (late > 0) urgency = 3 + Math.min(late, 8);
+    else if (late === 0) urgency = 3;
+    if (task.signal === 'at-risk') urgency += 3;
+    else if (task.signal === 'trial') urgency += 2;
+    return urgency;
+  }
+
+  function reasonForTask(task, due, onDate) {
+    var late = daysBetween(due, onDate);
+    var bits = [];
+    if (late > 0) bits.push(late === 1 ? 'overdue 1 day' : 'overdue ' + late + ' days');
+    else if (late === 0) bits.push('due today');
+    if (task.signal === 'at-risk') bits.push('at risk');
+    else if (task.signal === 'trial') bits.push('trial follow-up');
+    if (task.weightKey === 'upgrades') bits.push('upgrade');
+    if (task.weightKey === 'cleaning' && late > 0) bits.push('cleaning');
+    if (!bits.length) bits.push('fits the time');
+    return bits.join(' · ');
+  }
+
+  function categoryLabel(category) {
+    if (category === 'outreach') return 'Outreach';
+    if (category === 'cleaning') return 'Cleaning';
+    if (category === 'upgrades') return 'Upgrades';
+    if (category === 'social') return 'Social';
+    if (category === 'owner') return 'Owner / Grok Bot';
+    return 'Other';
+  }
+
+  function scoreLog(weightKey, minutes) {
+    var weight = CATEGORY_WEIGHTS[weightKey] == null ? CATEGORY_WEIGHTS.other : CATEGORY_WEIGHTS[weightKey];
+    var mins = Math.max(0, Math.round(Number(minutes) || 0));
+    return { points: mins * weight, weight: weight, minutes: mins };
+  }
+
+  function logPointsBetween(logs, staffId, start, end) {
+    return (logs || []).reduce(function (sum, row) {
+      if (!row || row.staffId !== staffId || row.status === 'rejected') return sum;
+      if (row.onDate < start || row.onDate > end) return sum;
+      return sum + (Number(row.points) || 0);
+    }, 0);
   }
 
   function minuteLabel(mins) {
@@ -147,46 +254,6 @@
     return n;
   }
 
-  function better(a, b) {
-    if (a.impact !== b.impact) return a.impact > b.impact;
-    if (a.vpm !== b.vpm) return a.vpm > b.vpm;
-    if (a.minutes !== b.minutes) return a.minutes > b.minutes;
-    return a.ids.join('\n') < b.ids.join('\n');
-  }
-
-  function knapsack(items, capacity) {
-    var cap = Math.max(0, Math.floor(capacity));
-    var ordered = items.slice().sort(function (a, b) {
-      if (a.id < b.id) return -1;
-      if (a.id > b.id) return 1;
-      return 0;
-    });
-    var dp = new Array(cap + 1).fill(null);
-    dp[0] = { impact: 0, vpm: 0, minutes: 0, ids: [] };
-    ordered.forEach(function (item) {
-      if (item.minutes <= 0 || item.minutes > cap) return;
-      var c;
-      for (c = cap; c >= item.minutes; c--) {
-        var prev = dp[c - item.minutes];
-        if (!prev) continue;
-        var next = {
-          impact: prev.impact + item.weight,
-          vpm: prev.vpm + item.vpm,
-          minutes: prev.minutes + item.minutes,
-          ids: prev.ids.concat(item.id),
-        };
-        var cur = dp[c];
-        if (!cur || better(next, cur)) dp[c] = next;
-      }
-    });
-    var best = dp[0];
-    var i;
-    for (i = 1; i <= cap; i++) {
-      if (dp[i] && better(dp[i], best)) best = dp[i];
-    }
-    return best;
-  }
-
   function scorePoints(task, onDate, due) {
     var base = Math.round(task.minutes * task.weight);
     if (!due) return { points: Math.max(0, base), timing: 'open', base: base };
@@ -200,49 +267,52 @@
     (input.skip || []).forEach(function (key) { skip[key] = true; });
     var eligible = input.tasks.filter(function (task) {
       if (!taskVisible(task, input.role, input.school)) return false;
+      if (!scheduledOn(task, input.onDate)) return false;
       if (task.minutes <= 0 || task.minutes > minutes) return false;
       if (skip[skipKey(task, input.onDate)]) return false;
       return true;
     }).map(function (task) {
       var due = dueDate(task, input.onDate);
-      return { task: task, due: due, band: bandOf(due, input.onDate), vpm: valuePerMinute(task) };
+      var weight = taskWeight(task);
+      var urgency = urgencyOf(task, input.onDate, due);
+      var rank = task.minutes ? (urgency * weight) / task.minutes : 0;
+      return { task: task, due: due, weight: weight, urgency: urgency, rank: rank, band: bandOf(due, input.onDate) };
     });
-    var remaining = minutes;
+    eligible.sort(function (a, b) {
+      if (b.rank !== a.rank) return b.rank - a.rank;
+      var impactA = a.urgency * a.weight;
+      var impactB = b.urgency * b.weight;
+      if (impactB !== impactA) return impactB - impactA;
+      if (a.task.id < b.task.id) return -1;
+      if (a.task.id > b.task.id) return 1;
+      return 0;
+    });
+    var left = minutes;
     var chosen = [];
-    ['overdue', 'due_today', 'later'].forEach(function (band) {
-      if (remaining < 1) return;
-      var pool = eligible.filter(function (row) { return row.band === band; });
-      var pack = knapsack(pool.map(function (row) {
-        return { id: row.task.id, minutes: row.task.minutes, weight: row.task.weight, vpm: row.vpm };
-      }), remaining);
-      pack.ids.forEach(function (id) {
-        var row = pool.filter(function (item) { return item.task.id === id; })[0];
-        if (!row) return;
+    eligible.forEach(function (row) {
+      if (row.task.minutes <= left) {
         chosen.push(row);
-        remaining -= row.task.minutes;
-      });
+        left -= row.task.minutes;
+      }
     });
     var tasks = chosen.map(function (row) {
-      var scored = scorePoints(row.task, input.onDate, row.due);
+      var scored = scorePoints({ minutes: row.task.minutes, weight: row.weight }, input.onDate, row.due);
       return {
         id: row.task.id,
         title: row.task.title,
+        category: row.task.category || 'other',
+        weightKey: row.task.weightKey || 'other',
         minutes: row.task.minutes,
-        weight: row.task.weight,
+        weight: row.weight,
         priority: row.task.priority,
-        vpm: row.vpm,
+        urgency: row.urgency,
+        rank: Math.round(row.rank * 1000),
+        vpm: valuePerMinute({ weight: row.weight, minutes: row.task.minutes }),
         due: row.due,
         band: row.band,
-        reason: reasonFor(row.task.weight, row.band),
+        reason: reasonForTask(row.task, row.due, input.onDate),
         points: scored.points,
       };
-    }).sort(function (a, b) {
-      if (a.band !== b.band) return BAND_RANK[a.band] - BAND_RANK[b.band];
-      if (a.vpm !== b.vpm) return b.vpm - a.vpm;
-      if (a.priority !== b.priority) return a.priority - b.priority;
-      if (a.id < b.id) return -1;
-      if (a.id > b.id) return 1;
-      return 0;
     });
     var planned = tasks.reduce(function (sum, row) { return sum + row.minutes; }, 0);
     return { minutes: minutes, planned: planned, tasks: tasks };
@@ -340,18 +410,30 @@
   }
 
   function extraTask(row) {
-    var phase = row.phase === 'weekly' || row.phase === 'monthly' || row.phase === 'cycle' ? row.phase : 'daily';
+    var list = row.phase === 'weekly' || row.phase === 'monthly' || row.phase === 'cycle' ? row.phase : 'daily';
+    var phase = list === 'weekly' || list === 'monthly' || list === 'cycle' ? list : 'daily';
     return {
       id: row.id,
       title: row.title,
+      category: 'other',
+      weightKey: 'other',
       phase: phase,
+      list: list,
       minutes: 15,
-      weight: 2,
+      weight: CATEGORY_WEIGHTS.other,
       priority: 3,
       cadence: phase,
       roles: null,
       school: row.locationId || null,
+      brand: null,
       dueOffset: null,
+      weekdays: null,
+      everyWeeks: null,
+      from: null,
+      cycleWeek: null,
+      signal: null,
+      ownerKind: null,
+      source: 'Added on this desk',
     };
   }
 
@@ -368,37 +450,36 @@
 
   function seedAwards(today) {
     var specs = [];
-    var daily3 = ['daily-open', 'daily-bathroom', 'daily-close'];
-    var daily4 = ['daily-open', 'daily-bathroom', 'daily-floor', 'daily-close'];
-    fillDays(specs, 'st-alex', daily3, -3, [0, 1, 2], today);
-    fillDays(specs, 'st-alex', ['weekly-bday'], -3, [2], today);
-    fillDays(specs, 'st-alex', daily4, -2, [0, 1, 2, 3, 4], today);
-    fillDays(specs, 'st-alex', ['weekly-bday', 'weekly-publish', 'weekly-mop'], -2, [2], today);
-    fillDays(specs, 'st-alex', daily3, -1, [0, 1, 2], today);
-    fillDays(specs, 'st-alex', ['weekly-publish'], -1, [2], today);
-    fillDays(specs, 'st-alex', ['daily-open', 'daily-bathroom', 'daily-floor'], 0, [0], today);
-    fillDays(specs, 'st-ellis', ['daily-open', 'daily-floor', 'daily-close'], -3, [0, 1], today);
-    fillDays(specs, 'st-ellis', ['weekly-garbage'], -3, [1], today);
-    fillDays(specs, 'st-ellis', ['daily-open', 'daily-floor', 'daily-close'], -2, [0, 1, 2, 3], today);
-    fillDays(specs, 'st-ellis', ['weekly-mop'], -2, [2], today);
-    fillDays(specs, 'st-ellis', ['daily-open', 'daily-floor', 'daily-close'], -1, [0, 1], today);
-    fillDays(specs, 'st-ellis', ['daily-open', 'daily-floor'], 0, [0], today);
-    fillDays(specs, 'st-rowan', daily3, -3, [0, 1], today);
-    fillDays(specs, 'st-rowan', ['weekly-bday'], -3, [1], today);
-    fillDays(specs, 'st-rowan', ['daily-open', 'daily-bathroom'], -2, [0, 1, 2], today);
-    fillDays(specs, 'st-rowan', ['weekly-bday'], -2, [1], today);
-    fillDays(specs, 'st-rowan', ['daily-open', 'daily-close'], -1, [0, 1], today);
-    fillDays(specs, 'st-rowan', ['daily-open', 'daily-bathroom'], 0, [0], today);
-    fillDays(specs, 'st-harper', ['daily-open', 'daily-close'], -3, [0, 1], today);
-    fillDays(specs, 'st-harper', ['weekly-publish'], -3, [1], today);
-    fillDays(specs, 'st-harper', ['daily-open', 'daily-close'], -2, [0, 1, 2], today);
-    fillDays(specs, 'st-harper', ['weekly-publish'], -2, [1], today);
-    fillDays(specs, 'st-harper', ['daily-open', 'daily-close'], -1, [0], today);
-    fillDays(specs, 'st-harper', ['daily-open'], 0, [0], today);
-    fillDays(specs, 'st-micah', ['daily-open', 'daily-bathroom'], -3, [0], today);
-    fillDays(specs, 'st-micah', ['daily-open'], -2, [0, 2], today);
-    fillDays(specs, 'st-micah', ['daily-bathroom'], -1, [1], today);
-    fillDays(specs, 'st-micah', ['daily-open'], 0, [0], today);
+    var alexCore = ['opening', 'stoplight', 'ph_floor'];
+    fillDays(specs, 'st-alex', ['opening', 'ph_floor'], -3, [0, 1, 2], today);
+    fillDays(specs, 'st-alex', ['bday_report'], -3, [2], today);
+    fillDays(specs, 'st-alex', alexCore, -2, [0, 1, 2, 3, 4], today);
+    fillDays(specs, 'st-alex', ['ad_invites', 'mop_mats'], -2, [2], today);
+    fillDays(specs, 'st-alex', ['opening', 'ph_floor'], -1, [0, 1, 2], today);
+    fillDays(specs, 'st-alex', ['social_plan'], -1, [2], today);
+    fillDays(specs, 'st-alex', ['opening', 'stoplight', 'ph_floor'], 0, [0], today);
+    fillDays(specs, 'st-ellis', ['opening', 'ph_floor', 'closing'], -3, [0, 1], today);
+    fillDays(specs, 'st-ellis', ['lvlup_garbage'], -3, [1], today);
+    fillDays(specs, 'st-ellis', ['opening', 'ph_floor', 'closing'], -2, [0, 1, 2, 3], today);
+    fillDays(specs, 'st-ellis', ['mop_mats'], -2, [2], today);
+    fillDays(specs, 'st-ellis', ['opening', 'ph_floor', 'closing'], -1, [0, 1], today);
+    fillDays(specs, 'st-ellis', ['opening', 'ph_floor'], 0, [0], today);
+    fillDays(specs, 'st-rowan', ['fd_messages', 'fd_lobby'], -3, [0, 1], today);
+    fillDays(specs, 'st-rowan', ['bday_report'], -3, [1], today);
+    fillDays(specs, 'st-rowan', ['fd_messages', 'fd_lobby'], -2, [0, 1, 2], today);
+    fillDays(specs, 'st-rowan', ['bday_report'], -2, [1], today);
+    fillDays(specs, 'st-rowan', ['fd_messages', 'fd_lobby'], -1, [0, 1], today);
+    fillDays(specs, 'st-rowan', ['fd_messages', 'fd_lobby'], 0, [0], today);
+    fillDays(specs, 'st-harper', ['gn_opening', 'gn_floor'], -3, [0, 1], today);
+    fillDays(specs, 'st-harper', ['m_mop_mats'], -3, [1], today);
+    fillDays(specs, 'st-harper', ['gn_opening', 'gn_floor'], -2, [0, 1, 2], today);
+    fillDays(specs, 'st-harper', ['gn_signage'], -2, [1], today);
+    fillDays(specs, 'st-harper', ['gn_opening', 'gn_closing'], -1, [0], today);
+    fillDays(specs, 'st-harper', ['gn_opening'], 0, [0], today);
+    fillDays(specs, 'st-micah', ['fd_messages', 'fd_lobby'], -3, [0], today);
+    fillDays(specs, 'st-micah', ['fd_messages'], -2, [0, 2], today);
+    fillDays(specs, 'st-micah', ['fd_lobby'], -1, [1], today);
+    fillDays(specs, 'st-micah', ['fd_messages'], 0, [0], today);
     var byId = {};
     TASKS.forEach(function (task) { byId[task.id] = task; });
     var claims = {};
@@ -431,7 +512,7 @@
         onDate: row.onDate,
       };
     });
-    return { v: 1, staffId: 'st-alex', minutes: 90, awards: awards, claims: claims, customTasks: [] };
+    return { v: 1, staffId: 'st-alex', minutes: 90, minutesTouched: false, awards: awards, claims: claims, customTasks: [], logs: [] };
   }
 
   function roleLabel(role) {
@@ -489,8 +570,9 @@
       onDate: today,
       skip: skipFor(state, person.id),
     });
-    var todayPts = dailyScore(state.awards || [], person.id, today);
-    var weekPts = weeklyScore(state.awards || [], person.id, mondayOf(today));
+    var weekStart = mondayOf(today);
+    var todayPts = dailyScore(state.awards || [], person.id, today) + logPointsBetween(state.logs, person.id, today, today);
+    var weekPts = weeklyScore(state.awards || [], person.id, weekStart) + logPointsBetween(state.logs, person.id, weekStart, addDays(weekStart, 6));
     var pct = Math.max(0, Math.min(100, Math.round((weekPts / WEEKLY_TARGET) * 100)));
     var picks = QUICK_MINUTES.map(function (mins) {
       var on = state.minutes === mins;
@@ -500,25 +582,32 @@
       return '<option value="' + esc(row.id) + '"' + (row.id === person.id ? ' selected' : '') + '>' + esc(row.name) + '</option>';
     }).join('');
     var phrase = windowPhrase(state.minutes);
+    var shiftBtn = ctx.shiftMinutes ? '<button type="button" class="time-pick' + (!state.minutesTouched ? ' on' : '') + '" data-act="time-shift">Shift · ' + esc(minuteLabel(ctx.shiftMinutes)) + '</button>' : '';
     var list = plan.tasks.length ? plan.tasks.map(function (row) {
       return '<button type="button" class="rowbtn task-row prod-task" data-act="task-toggle" data-id="' + esc(row.id) + '">' +
         '<span class="box" aria-hidden="true"></span><span><strong>' + esc(row.title) + '</strong>' +
+        '<span class="cat-chip cat-' + esc(row.category || 'other') + '">' + esc(categoryLabel(row.category)) + '</span> ' +
         '<span class="meta">' + row.minutes + ' min · +' + row.points + ' pts</span> ' +
         '<span class="' + reasonClass(row.reason) + '">' + esc(row.reason) + '</span></span></button>';
     }).join('') : '<p class="quiet">Nothing on this list fits ' + esc(phrase) + '. Try a longer block.</p>';
     var open = Math.max(0, plan.minutes - plan.planned);
     var history = weekHistory(state.awards || [], person.id, today).map(function (row) {
+      var points = row.points + logPointsBetween(state.logs, person.id, row.weekStart, addDays(row.weekStart, 6));
       var name = row.weekStart === mondayOf(today) ? 'This week' : 'Week of ' + shortDate(row.weekStart);
-      var width = Math.max(0, Math.min(100, Math.round((row.points / row.target) * 100)));
-      return '<div class="prod-week"><div class="prod-week-top"><span>' + esc(name) + '</span><span class="prod-pts">' + row.points + ' pts</span><span class="prod-pace">' + esc(row.label) + '</span></div><div class="bar" aria-hidden="true"><span style="width:' + width + '%"></span></div></div>';
+      var width = Math.max(0, Math.min(100, Math.round((points / row.target) * 100)));
+      var label = paceLabel(points);
+      return '<div class="prod-week"><div class="prod-week-top"><span>' + esc(name) + '</span><span class="prod-pts">' + points + ' pts</span><span class="prod-pace">' + esc(label) + '</span></div><div class="bar" aria-hidden="true"><span style="width:' + width + '%"></span></div></div>';
     }).join('');
     var team = '';
     if (seesTeam(person.role)) {
       var rows = managerWeek(STAFF, state.awards || [], today).map(function (row) {
+        var points = row.points + logPointsBetween(state.logs, row.id, weekStart, addDays(weekStart, 6));
+        var pct = Math.max(0, Math.min(100, Math.round((points / WEEKLY_TARGET) * 100)));
+        var label = paceLabel(points);
         var mine = row.id === person.id ? ' mine' : '';
-        return '<div class="prod-person' + mine + '"><div class="prod-person-top"><strong>' + esc(row.name) + '</strong><span class="prod-pace">' + esc(row.label) + '</span></div>' +
-          '<div class="meta">' + esc(roleLabel(row.role) + ' · ' + schoolName(row.school)) + ' · ' + row.points + ' pts this week</div>' +
-          '<div class="bar" aria-hidden="true"><span style="width:' + row.pct + '%"></span></div></div>';
+        return '<div class="prod-person' + mine + '"><div class="prod-person-top"><strong>' + esc(row.name) + '</strong><span class="prod-pace">' + esc(label) + '</span></div>' +
+          '<div class="meta">' + esc(roleLabel(row.role) + ' · ' + schoolName(row.school)) + ' · ' + points + ' pts this week</div>' +
+          '<div class="bar" aria-hidden="true"><span style="width:' + pct + '%"></span></div></div>';
       }).join('');
       team = '<h3>How the week is going</h3><p class="meta">A look at the sample team, so a lead can coach the week.</p>' + rows;
     }
@@ -528,7 +617,8 @@
       '<h2>What should I do?</h2>' +
       '<label>Working as<select id="prod-staff">' + options + '</select></label>' +
       '<p class="meta">' + esc(person.name) + ' · ' + esc(roleLabel(person.role)) + ' · ' + esc(schoolName(school)) + '</p>' +
-      '<div class="time-picks" role="group" aria-label="How long do you have">' + picks + '</div>' +
+      (ctx.hint ? '<p class="meta" id="shift-time-note">' + esc(ctx.hint) + '</p>' : '') +
+      '<div class="time-picks" role="group" aria-label="How long do you have">' + shiftBtn + picks + '</div>' +
       '<div class="time-custom"><label>Custom minutes<input id="time-custom" inputmode="numeric" placeholder="45" autocomplete="off"></label>' +
       '<button type="button" class="big" data-act="time-custom">Use</button></div>' +
       '<h3>Best use of ' + esc(phrase) + '</h3>' +
@@ -552,6 +642,8 @@
     MIN_MINUTES: MIN_MINUTES,
     MAX_MINUTES: MAX_MINUTES,
     QUICK_MINUTES: QUICK_MINUTES,
+    CATEGORY_WEIGHTS: CATEGORY_WEIGHTS,
+    LOG_CATEGORIES: LOG_CATEGORIES,
     STAFF: STAFF,
     TASKS: TASKS,
     addDays: addDays,
@@ -563,10 +655,15 @@
     bandOf: bandOf,
     valuePerMinute: valuePerMinute,
     taskVisible: taskVisible,
-    reasonFor: reasonFor,
+    scheduledOn: scheduledOn,
+    cycleWeekIndex: cycleWeekIndex,
+    brandOf: brandOf,
+    reasonForTask: reasonForTask,
+    categoryLabel: categoryLabel,
+    scoreLog: scoreLog,
+    logPointsBetween: logPointsBetween,
     minuteLabel: minuteLabel,
     clampMinutes: clampMinutes,
-    knapsack: knapsack,
     recommend: recommend,
     scorePoints: scorePoints,
     award: award,
