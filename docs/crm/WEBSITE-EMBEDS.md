@@ -57,9 +57,15 @@ Response includes `bookingId`, `accessKey`, `charged: false`, `paymentStatus: "u
 
 A page on the marketing site should collect the fields above and post them. It should not embed a card field of our own. Card entry, when Mike turns it on later, is Authorize.net hosted fields.
 
+The free guest RSVP that staff attach to a booked party is a separate dry-run. It reuses `/events/<slug>`, keeps a private host list, and does not send the party-guest follow-up. See [PARTIES.md](PARTIES.md). `PARTY_RSVP_ENABLED` stays off.
+
 ## Family switcher
 
 After sign-in, `GET /v1/families/{id}/switcher` lists the children. The page keeps the selected member id in memory and calls `/v1/members/{id}/journey` again. The token does not change. That matches the GymDesk family sidebar: one account, every linked member, switch without a second login. Sources: [GymDesk family accounts](https://docs.gymdesk.com/en/help/docs/family-accounts) and the [member portal guide](https://docs.gymdesk.com/en/help/docs/member-portal-guide).
+
+## Event links
+
+Shareable event pages and the January 1, 2027 booking cutover are in [EVENT-LINKS.md](EVENT-LINKS.md). `lvlupma.com` serves `/events/<slug>` for LVLUP. `goninja.net` serves `/events/<slug>` for Go Ninja. The flag `EVENT_PUBLIC_BOOKING_ENABLED` stays off. Paid bookings use the sandbox token path and return `charged: false`.
 
 ## Events
 

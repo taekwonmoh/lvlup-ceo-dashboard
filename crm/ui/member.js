@@ -17,32 +17,39 @@
     pickupSchool: 'waunakee',
     address: { line1: '100 Sample Lane', city: 'Waunakee', region: 'WI', postal: '53597' },
     partyStep: 1,
+    partyHost: '',
     party: { locationId: '', date: '', time: '', packageId: '' },
     day: store.today,
     cardOpen: false,
     draft: '',
     catalog: null,
+    focusEvent: '',
     liveNote: 'Live sandbox. Charges are off.',
     signOpen: false,
     billingLive: null,
   };
-  if (location.hash === '#shop') ui.tab = 'shop';
-
   var NAV = [
-    ['home', 'Home'],
-    ['classes', 'Classes'],
-    ['shop', 'Pro Shop'],
-    ['practice', 'Practice'],
-    ['more', 'More'],
+    ['home', 'Home', 'home'],
+    ['classes', 'Classes', 'calendar'],
+    ['events', 'Events', 'spark'],
+    ['profile', 'Progress', 'chart'],
+    ['more', 'More', 'grid'],
   ];
   var MORE = [
-    ['profile', 'My family'],
+    ['shop', 'Pro Shop'],
+    ['practice', 'Practice'],
     ['billing', 'Payments'],
     ['upgrade', 'Upgrade'],
-    ['events', 'Events'],
     ['parties', 'Parties'],
+    ['documents', 'Documents'],
     ['messages', 'Messages'],
+    ['family', 'Family profile'],
   ];
+  var TAB_IDS = {
+    home: 1, classes: 1, events: 1, profile: 1, documents: 1,
+    shop: 1, practice: 1, billing: 1, upgrade: 1, parties: 1, messages: 1, family: 1,
+  };
+  var PRIMARY = { home: 1, classes: 1, events: 1, profile: 1 };
 
   function person() { return uiLib.person(store.personId); }
   function save() { uiLib.save(store); }
@@ -74,8 +81,6 @@
 
   function catalog() { return ui.catalog || data.catalog; }
 
-  var NAV_ICON = { home: 'home', classes: 'calendar', shop: 'bag', practice: 'play', more: 'grid' };
-
   function beltOf(row) {
     if (!row || row.role === 'parent') return 'belt-parent';
     var name = String(row.belt || '').toLowerCase();
@@ -102,6 +107,8 @@
   }
 
   function render() {
+    if (window.CrmScheduler) window.CrmScheduler.use(window.CrmScheduler.ensureState(store.scheduleState));
+    if (window.CrmWaivers) window.CrmWaivers.use(window.CrmWaivers.ensureState(store.waivers));
     var who = person();
     document.getElementById('app').innerHTML =
       uiLib.header('member') +
@@ -111,10 +118,20 @@
       switcher() + uiLib.toast(ui.toast) + body(who) +
       '</main></div>' + bottom() + sheet() +
       '</div></div>';
+    if (window.CrmWaivers) window.CrmWaivers.mount(document);
+    revealFocus();
+  }
+
+  function revealFocus() {
+    if (ui.tab !== 'events' || !ui.focusEvent) return;
+    var node = document.getElementById('event-' + ui.focusEvent);
+    var button = node && node.querySelector ? node.querySelector('[data-act="event-go"], [data-act="event-off"]') : null;
+    var target = button || node;
+    if (target && target.scrollIntoView) target.scrollIntoView({ block: 'nearest' });
   }
 
   function sideNav() {
-    var items = [['home', 'Home', 'home'], ['profile', 'My family', 'users'], ['billing', 'Payments', 'card'], ['upgrade', 'Upgrade', 'star'], ['shop', 'Pro Shop', 'bag'], ['classes', 'Classes', 'calendar'], ['events', 'Events', 'spark'], ['parties', 'Parties', 'star'], ['practice', 'Practice', 'play'], ['messages', 'Messages', 'message']];
+    var items = [['home', 'Home', 'home'], ['profile', 'My family', 'users'], ['documents', 'Documents', 'check'], ['billing', 'Payments', 'card'], ['upgrade', 'Upgrade', 'star'], ['shop', 'Pro Shop', 'bag'], ['classes', 'Classes', 'calendar'], ['events', 'Events', 'spark'], ['parties', 'Parties', 'star'], ['practice', 'Practice', 'play'], ['messages', 'Messages', 'message']];
     return items.map(function (item) {
       return '<button type="button" class="' + (ui.tab === item[0] ? 'on' : '') + '" data-act="tab" data-tab="' + item[0] + '">' + uiLib.icon(item[2]) + esc(item[1]) + '</button>';
     }).join('');
@@ -129,12 +146,18 @@
     }).join('') + '</div>';
   }
 
+  function navOn(id) {
+    if (id === 'more') return !!ui.more || !PRIMARY[ui.tab];
+    if (ui.more) return false;
+    return ui.tab === id;
+  }
+
   function bottom() {
-    return '<nav class="bottom" aria-label="Main">' + NAV.map(function (item) {
-      var on = item[0] === 'more' ? ui.more : ui.tab === item[0];
+    return '<nav class="bottom member-tabs" aria-label="Member">' + NAV.map(function (item) {
+      var on = navOn(item[0]);
       var dot = item[0] === 'more' && unread() ? '<i class="dot"></i>' : '';
-      return '<button type="button" class="navbtn' + (on ? ' on' : '') + '" data-act="tab" data-tab="' + item[0] + '">' +
-        uiLib.icon(NAV_ICON[item[0]]) + '<span>' + esc(item[1]) + '</span>' + dot + '</button>';
+      return '<button type="button" class="navbtn' + (on ? ' on' : '') + '" data-act="tab" data-tab="' + item[0] + '"' + (on ? ' aria-current="page"' : '') + '>' +
+        uiLib.icon(item[2]) + '<span>' + esc(item[1]) + '</span>' + dot + '</button>';
     }).join('') + '</nav>';
   }
 
@@ -154,6 +177,8 @@
   }
 
   function body(who) {
+    if (ui.tab === 'family' && window.CrmProfile) return window.CrmProfile.parentScreen(who, ui);
+    if (ui.tab === 'family') return '<h1>Family profile</h1><p class="lede">Contact info, emergency contacts, and medical notes.</p>';
     if (ui.tab === 'profile') return profile(who);
     if (ui.tab === 'billing') return billing(who);
     if (ui.tab === 'upgrade') return upgrade(who);
@@ -161,6 +186,7 @@
     if (ui.tab === 'classes') return classes(who);
     if (ui.tab === 'events') return events(who);
     if (ui.tab === 'parties') return parties(who);
+    if (ui.tab === 'documents') return documents(who);
     if (ui.tab === 'practice') return practice(who);
     if (ui.tab === 'messages') return messages();
     return home(who);
@@ -191,8 +217,14 @@
       (card.friends || []).map(function (row) {
         return '<p class="meta">' + esc(row.name) + ' · ' + esc(row.status) + '</p>';
       }).join('') + '</article>';
-    return '<h1>Hi, ' + esc(who.first) + '</h1>' + gate + '<p class="lede">Here is what to do next.</p>' +
-      nextHtml + readyHtml + refer +
+    var banners = rules.memberEventBannersHtml(portalEvents(who), store.today, esc, placeLabel);
+    var waiverHome = '';
+    if (window.CrmWaivers && who.role !== 'parent') {
+      var homePack = window.CrmWaivers.requiredWaivers(window.CrmWaivers.contextForPerson(who));
+      if (homePack.prompt) waiverHome = '<button type="button" class="card" data-act="tab" data-tab="documents"><strong>Waiver missing</strong><span class="meta">Open Documents to sign.</span></button>';
+    }
+    return '<h1>Hi, ' + esc(who.first) + '</h1>' + gate + '<p class="lede">Here is what to do next.</p>' + waiverHome +
+      banners + nextHtml + readyHtml + refer +
       '<div class="tiles">' +
       tile('classes', 'Book a Class', 'See this week') +
       tile('practice', 'Practice Videos', rules.cycleTheme(store.today)) +
@@ -218,9 +250,11 @@
 
   function profile(who) {
     var contacts = store.contacts.filter(function (row) { return row.personId === who.id; });
+    var credits = window.CrmScheduler && who.role !== 'parent' ? window.CrmScheduler.progressHtml(who, store.today, esc) : '';
     var progress = who.role === 'parent' ? '' :
-      '<div class="card"><h3>' + esc(who.belt) + ' belt</h3><p>' + esc(who.stripes) + ' of ' + esc(who.stripesNeed) + ' stripes toward the next belt</p><div class="bar"><span style="width:' + Math.round((who.stripes / Math.max(1, who.stripesNeed)) * 100) + '%"></span></div><p>' + esc(who.classes) + ' of ' + esc(who.classesNeed) + ' classes on this stripe</p></div>';
+      credits + '<div class="card"><h3>' + esc(who.belt) + ' belt</h3><p>' + esc(who.stripes) + ' of ' + esc(who.stripesNeed) + ' stripes toward the next belt</p><div class="bar"><span style="width:' + Math.round((who.stripes / Math.max(1, who.stripesNeed)) * 100) + '%"></span></div><p>' + esc(who.classes) + ' of ' + esc(who.classesNeed) + ' classes on this stripe</p></div>';
     return '<h1>My family</h1><p class="lede">Tap a person at the top to switch. This page follows them.</p>' +
+      '<div class="card"><h3>Family profile</h3><p>Update contact info, emergency contacts, and medical notes.</p><button type="button" class="big primary" data-act="tab" data-tab="family">Edit family profile</button></div>' +
       progress +
       '<h2>Emergency and pickup</h2><div class="stack">' +
       (contacts.length ? contacts.map(function (row) {
@@ -230,7 +264,7 @@
       '<label>Relationship<input id="contact-rel" placeholder="Aunt"></label>' +
       '<div class="row"><button type="button" class="chip" data-act="contact-kind" data-kind="Emergency">Emergency</button><button type="button" class="chip" data-act="contact-kind" data-kind="Pickup">Pickup</button></div>' +
       '<button type="button" class="big primary" data-act="contact-add">Save contact</button></div>' +
-      '<h2>Waivers</h2><div class="card"><strong>Training waiver</strong><div class="meta">Signed for ' + esc(who.first) + ' · sample only</div><p>This is a sample waiver in the preview. It is not a real signature.</p></div>';
+      (window.CrmWaivers ? window.CrmWaivers.profileCard(who) : '<h2>Documents</h2><div class="card"><p>Sample documents stay in this preview.</p></div>');
   }
 
   function billing(who) {
@@ -268,18 +302,22 @@
     }
     var rest = data.tiers.filter(function (tier) { return tier.cents > current.cents; });
     return '<h1>Upgrade</h1><p class="lede">' + esc(who.first) + ' is on ' + esc(current.name) + ' at ' + esc(uiLib.money(current.cents)) + ' every 4 weeks.</p>' + note +
+      '<p class="note">Tiger Leaders at $249 and ADP at $279 are sample prices. They are not live rates.</p>' +
       rest.map(function (tier, index) {
         var diff = tier.cents - current.cents;
           var perks = {
-          bbc: ['More classes each week', 'A clear path to black belt', 'Belt tests included in 2027'],
-          leadership: ['Leadership class each week', 'Core classes included', 'Belt tests included in 2027'],
-          legacy: ['The fullest training week', 'Leadership plus extra classes', 'Belt tests included in 2027'],
+          tiger: ['Sample price only', 'Not a live Tiger Leaders rate', 'Nothing is charged from this preview'],
+          adp: ['Athlete Development classes', 'Standard classes included', 'Belt tests included in 2027'],
+          legacy: ['Legacy classes', 'Athlete Development classes included', 'Belt tests included in 2027'],
         }[tier.id] || [tier.blurb];
+        var priceLine = tier.sample
+          ? '<div class="price">' + esc(uiLib.money(tier.cents)) + '</div><div class="badge">sample price</div><div class="meta">Placeholder only. Not a live rate.</div>'
+          : '<div class="diff">+' + esc(uiLib.money(diff)) + '</div><div class="meta">more every 4 weeks</div>';
         return '<div class="card tier' + (index === 0 ? ' recommend' : '') + '">' +
           (index === 0 ? '<div class="recommend-flag">' + uiLib.icon('star') + ' Recommended</div>' : '<div class="meta">Also available</div>') +
           '<h3>' + esc(tier.name) + '</h3><p>' + esc(tier.blurb) + '</p><ul class="perks">' +
           perks.map(function (perk) { return '<li>' + uiLib.icon('check') + esc(perk) + '</li>'; }).join('') +
-          '</ul><div class="diff">+' + esc(uiLib.money(diff)) + '</div><div class="meta">more every 4 weeks</div>' +
+          '</ul>' + priceLine +
           '<button type="button" class="big primary" data-act="upgrade" data-id="' + esc(tier.id) + '">Preview this upgrade</button></div>';
       }).join('') +
       (store.upgrade && store.upgrade.personId === who.id ? '<div class="card ready"><strong>Request saved.</strong><div>Nothing was charged.</div></div>' : '');
@@ -365,7 +403,7 @@
     var monday = rules.mondayOf(ui.day);
     var days = [0, 1, 2, 3, 4, 5].map(function (offset) { return rules.addDays(monday, offset); });
     var rows = weekClasses().filter(function (cls) { return rules.classFits(who, cls) && cls.date === ui.day; });
-    return '<h1>Classes</h1><p class="lede">' + esc(who.first) + ' · ' + esc(who.program) + ' · ' + esc(who.belt) + ' belt</p>' +
+    return '<h1>Classes</h1><p class="lede">' + esc(who.first) + ' · ' + esc(who.program) + ' · ' + esc(who.belt) + ' belt. Only classes this membership can book.</p>' +
       '<div class="chips">' + days.map(function (iso) {
         return '<button type="button" class="chip' + (ui.day === iso ? ' on' : '') + '" data-act="day" data-date="' + iso + '">' + esc(rules.prettyDate(iso)) + '</button>';
       }).join('') + '</div>' +
@@ -378,16 +416,76 @@
     })[0];
   }
 
+  function classOffer(cls, waitlist) {
+    if (!window.CrmScheduler) return { ok: true, code: 'ok', message: '', limit: null, priceCents: 0 };
+    return window.CrmScheduler.evaluateBooking({
+      person: person(),
+      session: cls,
+      bookings: store.bookings,
+      sessions: weekClasses(),
+      now: store.today + 'T12:00:00',
+      waitlist: waitlist === true,
+    });
+  }
+
   function classCard(cls) {
     var mine = bookingFor(cls.id);
     var left = rules.seatsLeft(cls, store.bookings);
     var where = uiLib.school(cls.locationId).name;
+    var offer = classOffer(cls, false);
+    var limit = offer.limit && offer.limit.max ? '<div class="meta">' + offer.limit.used + ' of ' + offer.limit.max + ' this ' + offer.limit.period + '</div>' : '';
+    var credit = window.CrmScheduler ? '<div class="meta">' + esc(window.CrmScheduler.creditLabel(cls.creditWeight)) + '</div>' : '';
+    var blocked = !mine && offer && !offer.ok && offer.code !== 'full';
     var state = mine
-      ? '<div class="note">' + (mine.status === 'waitlist' ? 'You are on the waitlist.' : 'You are booked.') + '</div><button type="button" class="big" data-act="cancel-book" data-id="' + esc(cls.id) + '">Cancel</button>'
-      : (left > 0
-        ? '<button type="button" class="big primary" data-act="book" data-id="' + esc(cls.id) + '">Book</button>'
-        : '<button type="button" class="big" data-act="wait" data-id="' + esc(cls.id) + '">Join Waitlist</button>');
-    return '<div class="card"><h3>' + esc(cls.title) + '</h3><div>' + esc(rules.prettyTime(cls.time)) + ' · ' + esc(where) + '</div><div class="meta">' + (left > 0 ? left + ' spots left' : 'Full') + '</div>' + state + '</div>';
+      ? '<div class="note">' + (mine.status === 'waitlist' ? 'You are on the waitlist.' : mine.status === 'late_cancel' ? 'Late cancel. This still counts on the plan.' : 'You are booked.') + '</div><button type="button" class="big" data-act="cancel-book" data-id="' + esc(cls.id) + '">Cancel</button>'
+      : blocked
+        ? '<div class="note">' + esc(offer.message) + '</div>'
+        : (left > 0
+          ? '<button type="button" class="big primary" data-act="book" data-id="' + esc(cls.id) + '">Book</button>'
+          : '<button type="button" class="big" data-act="wait" data-id="' + esc(cls.id) + '">Join Waitlist</button>');
+    return '<div class="card"><h3>' + esc(cls.title) + '</h3><div>' + esc(rules.prettyTime(cls.time)) + ' · ' + esc(where) + '</div><div class="meta">' + (left > 0 ? left + ' spots left' : 'Full') + '</div>' + credit + limit + state + '</div>';
+  }
+
+  function placeLabel(id) {
+    var place = uiLib.school(id);
+    var name = place.name || id;
+    if (place.brand && name.indexOf(place.brand) !== 0) return place.brand + ' ' + name;
+    return name;
+  }
+
+  function portalEvents(who) {
+    var school = uiLib.school(who.school);
+    var brand = school.brand === 'Go Ninja' ? 'goninja' : 'lvlup';
+    return rules.memberPortalEvents(store.today, brand, store.extraEvents || []);
+  }
+
+  function eventWhen(event) {
+    return rules.prettyDate(event.date) + (event.endDate && event.endDate !== event.date ? ' – ' + rules.prettyDate(event.endDate) : '') + ' · ' + rules.prettyTime(event.time);
+  }
+
+  function eventSignup(who, event) {
+    var on = store.eventSignups.some(function (row) { return row.eventId === event.id && row.personId === store.personId; });
+    var prompt = eventWaiverPrompt(who, event);
+    if (on) {
+      return prompt + '<div class="note">' + esc(who.first) + ' is signed up.</div><button type="button" class="big" data-act="event-off" data-id="' + esc(event.id) + '">Remove</button>';
+    }
+    return prompt + '<button type="button" class="big primary" data-act="event-go" data-id="' + esc(event.id) + '">Register</button>';
+  }
+
+  function eventWaiverPrompt(who, event) {
+    if (!window.CrmWaivers || !who || who.role === 'parent') return '';
+    var pack = window.CrmWaivers.requiredWaivers({
+      kind: 'event',
+      eventType: event.eventType || event.type,
+      locationId: event.locationId,
+      brand: event.brand,
+      subjectKind: 'event',
+      subjectId: event.id,
+      participant: { id: who.id, name: who.first + ' ' + who.last, age: who.age },
+    });
+    if (!pack.prompt) return '';
+    var extra = ' data-kind="event" data-type="' + esc(event.eventType || event.type) + '" data-school="' + esc(event.locationId) + '" data-brand="' + esc(event.brand || '') + '" data-subject="' + esc(event.id) + '" data-person="' + esc(who.id) + '" data-code="event_tournament"';
+    return window.CrmWaivers.promptHtml(pack, extra);
   }
 
   function events(who) {
@@ -396,26 +494,45 @@
     var lede = brand === 'lvlup'
       ? 'Summer Camps and Parents\' Night Out at Go Ninja Waunakee and Go Ninja Verona are listed here too.'
       : 'One tap signs up ' + who.first + '.';
+    var rows = portalEvents(who);
+    if (ui.focusEvent) {
+      rows = rows.slice().sort(function (a, b) {
+        if (a.id === ui.focusEvent) return -1;
+        if (b.id === ui.focusEvent) return 1;
+        return 0;
+      });
+    }
     return '<h1>Events</h1><p class="lede">' + esc(lede) + '</p>' +
-      rules.memberPortalEvents(store.today, brand, store.extraEvents || []).map(function (event) {
-        var on = store.eventSignups.some(function (row) { return row.eventId === event.id && row.personId === store.personId; });
-        var place = uiLib.school(event.locationId);
-        var when = rules.prettyDate(event.date) + (event.endDate && event.endDate !== event.date ? ' – ' + rules.prettyDate(event.endDate) : '') + ' · ' + rules.prettyTime(event.time);
-        return '<div class="card"><span class="badge">' + esc(event.type) + '</span><h3>' + esc(event.title) + '</h3><div>' + esc(when) + '</div><div class="meta">' + esc(place.name) + (place.city ? ' · ' + place.city : '') + '</div><p>' + esc(event.blurb || '') + '</p>' +
-          (on ? '<div class="note">' + esc(who.first) + ' is signed up.</div><button type="button" class="big" data-act="event-off" data-id="' + esc(event.id) + '">Remove</button>'
-            : '<button type="button" class="big primary" data-act="event-go" data-id="' + esc(event.id) + '">Sign up ' + esc(who.first) + '</button>') +
-          '</div>';
+      rows.map(function (event) {
+        return event.id === ui.focusEvent ? eventDetail(who, event) : eventSummary(who, event);
       }).join('');
   }
 
+  function eventSummary(who, event) {
+    var place = uiLib.school(event.locationId);
+    return '<div class="card"><span class="badge">' + esc(event.type) + '</span><h3>' + esc(event.title) + '</h3><div>' + esc(eventWhen(event)) + '</div><div class="meta">' + esc(place.name) + (place.city ? ' · ' + place.city : '') + '</div><p>' + esc(event.blurb || '') + '</p>' +
+      eventSignup(who, event) + '</div>';
+  }
+
+  function eventDetail(who, event) {
+    var place = uiLib.school(event.locationId);
+    return '<article class="card event-detail" id="event-' + esc(event.id) + '">' +
+      rules.eventBannerMedia(event, esc, placeLabel) +
+      '<div class="event-detail-body"><span class="badge">' + esc(event.type) + '</span><h2>' + esc(event.title) + '</h2><div>' + esc(eventWhen(event)) + '</div><div class="meta">' + esc(placeLabel(event.locationId)) + (place.city ? ' · ' + place.city : '') + '</div><p>' + esc(event.blurb || '') + '</p>' +
+      '<p class="share-link">' + esc(event.publicUrl || '').replace(/-/g, '-<wbr>') + '</p>' +
+      '<button type="button" class="big" data-act="event-share" data-url="' + esc(event.publicUrl || '') + '">Share</button>' +
+      eventSignup(who, event) + '</div></article>';
+  }
+
   function parties(who) {
+    if (ui.partyHost && window.CrmParties) return hostPanel();
     var step = ui.partyStep;
     var bars = '<div class="steps">' + [1, 2, 3].map(function (n) { return '<i class="' + (n <= step ? 'on' : '') + '"></i>'; }).join('') + '</div>';
     if (step === 1) {
       return '<h1>Birthday party</h1><p class="lede">Step 1 of 3 · Pick a school</p>' + bars +
         '<div class="stack">' + data.schools.map(function (row) {
           return '<button type="button" class="choice" data-act="party-school" data-id="' + esc(row.id) + '"><strong>' + esc(row.name) + '</strong><span class="meta">' + esc(row.city) + '</span></button>';
-        }).join('') + '</div>';
+        }).join('') + '</div>' + familyParties(who);
     }
     if (step === 2) {
       var school = uiLib.school(ui.party.locationId);
@@ -439,16 +556,97 @@
     var time = data.partyTimes.filter(function (row) { return row.id === ui.party.time; })[0];
     return '<h1>Confirm</h1><p class="lede">Step 3 of 3 · Check this, then tap Book party.</p>' + bars +
       '<div class="card"><h3>' + esc(pack ? pack.name : 'Package') + '</h3><p>' + esc(school.name) + (school.city ? ' · ' + school.city : '') + '</p><p>' + esc(rules.prettyDate(ui.party.date) + ' · ' + (time ? time.label : '')) + '</p><div class="price">' + esc(pack ? uiLib.money(pack.cents) : '') + '</div><p class="meta">Preview only. The room is held in this sample so two families cannot take the same time.</p></div>' +
+      partyWaiverPrompt(who, school) +
       '<button type="button" class="big primary" data-act="party-confirm">Book party</button>' +
       '<button type="button" class="textbtn" data-act="party-back">Back</button>' +
+      familyParties(who) +
       partyList();
+  }
+
+function hostPanel() {
+    var lib = window.CrmParties;
+    var row = lib.findSlug(ui.partyHost) || lib.findToken(ui.partyHost);
+    var qr = '';
+    try {
+      if (row && window.CrmQr) qr = window.CrmQr.svgUrl(row.publicUrl, row.childFirst + ' ' + row.childLast);
+    } catch (err) { qr = ''; }
+    return '<button type="button" class="textbtn" data-act="party-host-back">Back</button>' + lib.hostHtml(row, { qr: qr });
+  }
+
+  function familyParties(who) {
+    var lib = window.CrmParties;
+    if (!lib) return '';
+    var rows = lib.partiesForMember(who.id);
+    if (!rows.length) return '';
+    return '<h2>Your RSVP list</h2>' + rows.map(function (row) {
+      var view = lib.hostView(row);
+      var tally = view ? view.totals.rsvped + ' RSVP\'d · ' + view.totals.capacity + ' spots' : 'Host link expired';
+      return '<button type="button" class="card party-card" data-act="party-host" data-id="' + esc(row.slug) + '"><strong>' + esc(row.childFirst + ' ' + row.childLast) + '</strong><span class="meta">' + esc(tally) + '</span></button>';
+    }).join('');
+  }
+
+  function partyWaiverPrompt(who, school) {
+    if (!window.CrmWaivers) return '';
+    var student = who.role === 'parent' ? data.family.filter(function (row) { return row.role !== 'parent'; })[0] : who;
+    if (!student) return '';
+    var subject = 'party-' + ui.party.locationId + '-' + ui.party.date;
+    var host = window.CrmWaivers.requiredWaivers({
+      kind: 'party',
+      partyRole: 'host',
+      locationId: ui.party.locationId,
+      brand: school.partyBrand,
+      subjectKind: 'party',
+      subjectId: subject,
+      participant: { id: student.id, name: student.first + ' ' + student.last, age: student.age },
+    });
+    var extra = ' data-kind="party" data-role="host" data-school="' + esc(ui.party.locationId) + '" data-brand="' + esc(school.partyBrand || '') + '" data-subject="' + esc(subject) + '" data-person="' + esc(student.id) + '" data-code="' + (school.partyBrand === 'goninja' ? 'goninja_membership' : 'lvlup_membership') + '"';
+    return window.CrmWaivers.promptHtml(host, extra) + '<p class="quiet">Guests sign the party guest waiver on the RSVP page.</p>';
+  }
+
+  function documents(who) {
+    var lib = window.CrmWaivers;
+    if (!lib) return '<h1>Documents</h1><p class="quiet">Waiver library did not load.</p>';
+    lib.use(lib.ensureState(store.waivers));
+    if (ui.waiverScreen === 'record') {
+      var sig = (lib._state.signatures || []).filter(function (row) { return row.id === ui.waiverRecord; })[0];
+      return lib.recordHtml(sig);
+    }
+    if (ui.waiverScreen === 'sign') return lib.signingHtml(memberSignPlan());
+    return lib.documentsHtml(who, data.family, lib._state);
+  }
+
+  function memberSignPlan() {
+    var lib = window.CrmWaivers;
+    var who = person();
+    var focus = data.family.filter(function (row) { return row.id === ui.waiverPerson; })[0] || who;
+    return lib.signPlan(focus, data.family, ui.waiverFocus, {
+      household: !ui.waiverContext,
+      focusId: focus.id,
+      method: ui.waiverMethod || 'drawn',
+      context: ui.waiverContext || null,
+      draft: ui.waiverDraft || null,
+    });
+  }
+
+  function waiverCtx() {
+    return {
+      mode: 'member',
+      store: store,
+      ui: ui,
+      save: save,
+      render: render,
+      toast: toast,
+      person: person,
+      signPlan: memberSignPlan,
+    };
   }
 
   function partyList() {
     var mine = store.parties.filter(function (row) { return row.personId === store.personId; });
     if (!mine.length) return '';
     return '<h2>Booked</h2>' + mine.map(function (row) {
-      return '<div class="card ready"><strong>' + esc(uiLib.school(row.locationId).name) + '</strong><div>' + esc(rules.prettyDate(row.date) + ' · ' + row.time) + '</div></div>';
+      var link = row.slug ? '<button type="button" class="big" data-act="party-host" data-id="' + esc(row.slug) + '">Open the RSVP list</button>' : '';
+      return '<div class="card ready"><strong>' + esc(uiLib.school(row.locationId).name) + '</strong><div>' + esc(rules.prettyDate(row.date) + ' · ' + row.time) + '</div>' + link + '</div>';
     }).join('');
   }
 
@@ -503,6 +701,7 @@
     var act = el.getAttribute('data-act');
     var who = person();
     if (act === 'toast-off') { ui.toast = null; render(); return; }
+    if (window.CrmWaivers && window.CrmWaivers.handle(act, el, waiverCtx())) return;
     if (uiLib.handleAuthAct(act, function (tone, text) {
       if (tone === 'ok' && (act === 'auth-code' || act === 'auth-token' || act === 'sign-out')) pullLive();
       toast(tone, text);
@@ -516,10 +715,11 @@
       return;
     }
     if (act === 'sign-open') { ui.signOpen = true; render(); return; }
+    if (window.CrmProfile && window.CrmProfile.handle(act, el, { toast: toast, render: render, today: store.today, mode: 'parent', ui: ui, memberId: who.id })) return;
     if (act === 'close-more') { ui.more = false; render(); return; }
     if (act === 'connect') { ui.more = false; ui.connect = true; render(); return; }
     if (act === 'connect-off') { uiLib.setDataMode('demo'); ui.catalog = null; ui.connect = false; toast('ok', 'Back on Demo. The sample studio stays on this device.'); return; }
-    if (act === 'reset-preview') { store = uiLib.reset(); ui.connect = false; ui.cart = []; ui.catalog = null; toast('ok', 'Sample data is fresh.'); return; }
+    if (act === 'reset-preview') { store = uiLib.reset(); if (window.CrmProfile) window.CrmProfile.reset(); ui.connect = false; ui.cart = []; ui.catalog = null; toast('ok', 'Sample data is fresh.'); return; }
     if (act === 'person') {
       store.personId = el.getAttribute('data-id');
       ui.pickupSchool = person().school || 'waunakee';
@@ -529,13 +729,14 @@
       return;
     }
     if (act === 'tab') {
-      var tab = el.getAttribute('data-tab');
-      if (tab === 'more') { ui.more = !ui.more; render(); return; }
-      ui.tab = tab;
-      ui.more = false;
-      ui.toast = null;
-      if (tab === 'classes') ui.day = nextOpenDay(person());
-      render();
+      ui.focusEvent = '';
+      goTab(el.getAttribute('data-tab'));
+      return;
+    }
+    if (act === 'events-all') { ui.focusEvent = ''; goTab('events'); return; }
+    if (act === 'event-open') {
+      ui.focusEvent = el.getAttribute('data-id') || '';
+      goTab('events');
       return;
     }
     if (act === 'shop-cat') { ui.category = el.getAttribute('data-cat'); render(); return; }
@@ -561,6 +762,11 @@
     if (act === 'day') { ui.day = el.getAttribute('data-date'); render(); return; }
     if (act === 'book' || act === 'wait') {
       var classId = el.getAttribute('data-id');
+      var chosen = weekClasses().filter(function (cls) { return cls.id === classId; })[0];
+      if (chosen && window.CrmScheduler) {
+        var offer = classOffer(chosen, act === 'wait');
+        if (!offer.ok) { toast('bad', offer.message); return; }
+      }
       var status = act === 'wait' ? 'waitlist' : 'booked';
       store.bookings = store.bookings.filter(function (row) { return !(row.classId === classId && row.personId === who.id); });
       store.bookings.push({ classId: classId, personId: who.id, status: status });
@@ -581,9 +787,36 @@
     }
     if (act === 'cancel-book') {
       var id = el.getAttribute('data-id');
-      store.bookings.forEach(function (row) { if (row.classId === id && row.personId === who.id) row.status = 'cancelled'; });
+      var dropping = weekClasses().filter(function (cls) { return cls.id === id; })[0];
+      var late = false;
+      if (dropping && window.CrmScheduler) {
+        var timing = window.CrmScheduler.cancelTiming({
+          now: store.today + 'T12:00:00',
+          sessionDate: dropping.date,
+          startLocal: dropping.time,
+          cutoffMin: dropping.cancelCutoffMin,
+        });
+        late = timing.timing === 'late';
+      }
+      store.bookings.forEach(function (row) {
+        if (row.classId === id && row.personId === who.id) row.status = late ? 'late_cancel' : 'cancelled';
+      });
       save();
-      toast('ok', 'Canceled.');
+      toast('ok', late ? 'Late cancel. It still counts on this plan.' : 'Canceled.');
+      return;
+    }
+    if (act === 'event-share') {
+      var shareUrl = el.getAttribute('data-url') || '';
+      var shared = function () { toast('ok', 'Link copied.'); };
+      if (navigator.share) {
+        navigator.share({ title: 'Event', url: shareUrl }).then(shared, function () {
+          if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(shareUrl).then(shared, shared);
+          else shared();
+        });
+        return;
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(shareUrl).then(shared, shared);
+      else shared();
       return;
     }
     if (act === 'event-go' || act === 'event-off') {
@@ -606,6 +839,20 @@
     if (act === 'party-back') { ui.partyStep = Math.max(1, ui.partyStep - 1); render(); return; }
     if (act === 'party-next') { ui.partyStep = 3; render(); return; }
     if (act === 'party-confirm') { confirmParty(who); return; }
+    if (act === 'party-host') { ui.partyHost = el.getAttribute('data-id') || ''; ui.tab = 'parties'; render(); return; }
+    if (act === 'party-host-back') { ui.partyHost = ''; render(); return; }
+    if (act === 'party-copy') {
+      var copiedText = el.getAttribute('data-url') || '';
+      var copyTarget = el.getAttribute('data-target');
+      if (copyTarget) {
+        var copyNode = document.getElementById(copyTarget);
+        copiedText = copyNode ? copyNode.value : copiedText;
+      }
+      var copied = function () { toast('ok', 'Copied.'); };
+      if (navigator.clipboard && navigator.clipboard.writeText && copiedText) navigator.clipboard.writeText(copiedText).then(copied, copied);
+      else copied();
+      return;
+    }
     if (act === 'practiced') {
       var key = who.id + '|' + store.today + '|' + el.getAttribute('data-id');
       store.practiced[key] = !store.practiced[key];
@@ -745,19 +992,33 @@
     var request = { locationId: ui.party.locationId, date: ui.party.date, time: ui.party.time };
     var claim = rules.claimPartySlot(store.parties, request);
     if (!claim.ok) { toast('bad', claim.reason); ui.partyStep = 2; return; }
+    var page = window.CrmParties ? window.CrmParties.bookFromPreview({
+      locationId: request.locationId,
+      date: request.date,
+      time: request.time,
+      packageId: ui.party.packageId,
+      hostName: 'Jordan Sample',
+      hostEmail: 'jordan.sample@example.test',
+      childName: who.first + ' ' + who.last,
+      childAge: String(who.age || ''),
+      hostMemberId: who.role === 'parent' ? '' : who.id,
+    }) : null;
     store.parties.push({
-      id: 'party-' + Date.now(),
+      id: page ? page.id : 'party-' + Date.now(),
       locationId: request.locationId,
       date: request.date,
       time: request.time,
       packageId: ui.party.packageId,
       personId: who.id,
       status: 'booked',
+      slug: page ? page.slug : '',
+      publicUrl: page ? page.publicUrl : '',
     });
     save();
     ui.partyStep = 1;
     ui.party = { locationId: '', date: '', time: '', packageId: '' };
-    toast('ok', 'Party booked. That time is now taken.');
+    ui.partyHost = page ? page.slug : '';
+    toast('ok', page ? 'Party booked. The guest RSVP page is ready.' : 'Party booked. That time is now taken.');
   }
 
   function pullLive() {
@@ -828,7 +1089,55 @@
     });
   }
 
+  function tabFromHash() {
+    var hash = String(location.hash || '').replace(/^#/, '');
+    return TAB_IDS[hash] ? hash : '';
+  }
+
+  function bootTab() {
+    var opened = tabFromHash();
+    if (opened) ui.tab = opened;
+    if (ui.tab === 'classes') ui.day = nextOpenDay(person());
+    if (!location.hash) {
+      try {
+        history.replaceState({ memberTab: ui.tab }, '', location.pathname + location.search + '#' + ui.tab);
+      } catch (err) { /* preview opened as a file */ }
+    }
+  }
+
+  function onHash() {
+    var tab = tabFromHash();
+    if (!tab) return;
+    if (tab === 'classes' && ui.tab !== 'classes') ui.day = nextOpenDay(person());
+    ui.tab = tab;
+    ui.more = false;
+    ui.toast = null;
+    render();
+  }
+
+  function goTab(tab) {
+    if (tab === 'more') { ui.more = !ui.more; render(); return; }
+    if (tab !== 'documents') ui.waiverScreen = '';
+    if (!TAB_IDS[tab]) return;
+    if (tab === 'classes' && ui.tab !== 'classes') ui.day = nextOpenDay(person());
+    ui.tab = tab;
+    ui.more = false;
+    ui.toast = null;
+    if (location.hash === '#' + tab) render();
+    else location.hash = tab;
+  }
+
+  var memberParams = new URLSearchParams(location.search);
+  if (memberParams.get('person')) store.personId = memberParams.get('person');
+  if (memberParams.get('host')) {
+    ui.partyHost = memberParams.get('host');
+    ui.tab = 'parties';
+  }
+  if (window.CrmScheduler) window.CrmScheduler.use(window.CrmScheduler.ensureState(store.scheduleState));
+  window.addEventListener('hashchange', onHash);
   window.addEventListener('storage', function () { store = uiLib.load(); render(); });
+  bootTab();
+  if (memberParams.get('day')) ui.day = memberParams.get('day');
   document.getElementById('app').addEventListener('click', onClick);
   if (uiLib.dataMode() === 'live') pullLive();
   document.getElementById('app').addEventListener('input', function (event) {

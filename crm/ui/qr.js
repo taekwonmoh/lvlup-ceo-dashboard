@@ -331,5 +331,160 @@
       '<g fill="#06090f">' + rects.join('') + '</g></svg>';
   }
 
-  return { svg: svg, matrix: matrix, formatBits: formatBits };
+  function byteCodewords(text, dataCount) {
+    var bytes = [];
+    var i;
+    for (i = 0; i < text.length; i++) {
+      var code = text.charCodeAt(i);
+      if (code > 126 || code < 32) throw new Error('QR text must be plain text.');
+      bytes.push(code);
+    }
+    if (bytes.length > dataCount - 2) throw new Error('QR text is too long.');
+    var bits = [];
+    pushBits(bits, 0b0100, 4);
+    pushBits(bits, bytes.length, 8);
+    bytes.forEach(function (byte) { pushBits(bits, byte, 8); });
+    var capacity = dataCount * 8;
+    pushBits(bits, 0, Math.min(4, capacity - bits.length));
+    while (bits.length % 8) bits.push(0);
+    var out = [];
+    for (var p = 0; p < bits.length; p += 8) {
+      var value = 0;
+      for (var k = 0; k < 8; k++) value = (value << 1) | bits[p + k];
+      out.push(value);
+    }
+    var pad = 0xec;
+    while (out.length < dataCount) {
+      out.push(pad);
+      pad = pad === 0xec ? 0x11 : 0xec;
+    }
+    return out;
+  }
+
+  function interleaveBlocks(data, blocks, ecDegree) {
+    var per = data.length / blocks;
+    var dataBlocks = [];
+    var ecBlocks = [];
+    var b;
+    for (b = 0; b < blocks; b++) {
+      var block = data.slice(b * per, (b + 1) * per);
+      dataBlocks.push(block);
+      ecBlocks.push(rsRemainder(block, ecDegree));
+    }
+    var out = [];
+    var i;
+    for (i = 0; i < per; i++) for (b = 0; b < blocks; b++) out.push(dataBlocks[b][i]);
+    for (i = 0; i < ecDegree; i++) for (b = 0; b < blocks; b++) out.push(ecBlocks[b][i]);
+    return out;
+  }
+
+  function drawAlignments(modules, reserved, positions, n) {
+    positions.forEach(function (cy) {
+      positions.forEach(function (cx) {
+        var blocked = false;
+        var dy;
+        var dx;
+        for (dy = -2; dy <= 2 && !blocked; dy++) {
+          for (dx = -2; dx <= 2; dx++) {
+            var x = cx + dx;
+            var y = cy + dy;
+            if (x < 0 || y < 0 || x >= n || y >= n || reserved[y][x]) blocked = true;
+          }
+        }
+        if (!blocked) drawAlignment(modules, reserved, cx, cy);
+      });
+    });
+  }
+
+  function urlMatrix(text) {
+    var n = 37;
+    var modules = empty(n);
+    var reserved = reservedGrid(n);
+    drawFinder(modules, reserved, 0, 0, n);
+    drawFinder(modules, reserved, n - 7, 0, n);
+    drawFinder(modules, reserved, 0, n - 7, n);
+    drawAlignments(modules, reserved, [6, 30], n);
+    var i;
+    for (i = 0; i < n; i++) {
+      if (!reserved[6][i]) {
+        modules[6][i] = i % 2 === 0 ? 1 : 0;
+        reserved[6][i] = true;
+      }
+      if (!reserved[i][6]) {
+        modules[i][6] = i % 2 === 0 ? 1 : 0;
+        reserved[i][6] = true;
+      }
+    }
+    modules[n - 8][8] = 1;
+    reserveFormat(reserved, n);
+    var data = byteCodewords(String(text || ''), 86);
+    var codewords = interleaveBlocks(data, 2, 24);
+    var bits = [];
+    codewords.forEach(function (byte) { pushBits(bits, byte, 8); });
+    for (i = 0; i < 7; i++) bits.push(0);
+    var open = 0;
+    var y;
+    var x;
+    for (y = 0; y < n; y++) for (x = 0; x < n; x++) if (!reserved[y][x]) open++;
+    if (open !== bits.length) throw new Error('QR module count is ' + open + ', expected ' + bits.length);
+    var bit = 0;
+    var upward = true;
+    for (var col = n - 1; col > 0; col -= 2) {
+      if (col === 6) col = 5;
+      for (var rowStep = 0; rowStep < n; rowStep++) {
+        var row = upward ? n - 1 - rowStep : rowStep;
+        for (var k = 0; k < 2; k++) {
+          var xx = col - k;
+          if (reserved[row][xx]) continue;
+          modules[row][xx] = bits[bit++];
+        }
+      }
+      upward = !upward;
+    }
+    if (bit !== bits.length) throw new Error('QR did not place every bit.');
+    var best = null;
+    var bestScore = Infinity;
+    for (var mask = 0; mask < 8; mask++) {
+      var copy = clone(modules);
+      for (y = 0; y < n; y++) {
+        for (x = 0; x < n; x++) {
+          if (!reserved[y][x] && maskBit(mask, x, y)) copy[y][x] ^= 1;
+        }
+      }
+      drawFormat(copy, mask);
+      var score = penalty(copy);
+      if (score < bestScore) {
+        bestScore = score;
+        best = copy;
+      }
+    }
+    return best;
+  }
+
+  function svgFrom(modules, label) {
+    var n = modules.length;
+    var quiet = 4;
+    var size = n + quiet * 2;
+    var rects = [];
+    for (var y = 0; y < n; y++) {
+      var x = 0;
+      while (x < n) {
+        if (!modules[y][x]) { x++; continue; }
+        var start = x;
+        while (x < n && modules[y][x]) x++;
+        rects.push('<rect x="' + (start + quiet) + '" y="' + (y + quiet) + '" width="' + (x - start) + '" height="1"/>');
+      }
+    }
+    var title = label ? '<title>' + String(label).replace(/[<>&]/g, '') + '</title>' : '';
+    return '<svg class="qr" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + size + ' ' + size + '" role="img" aria-label="' + String(label || 'Event link').replace(/"/g, '') + '">' +
+      title +
+      '<rect width="' + size + '" height="' + size + '" fill="#ffffff"/>' +
+      '<g fill="#06090f">' + rects.join('') + '</g></svg>';
+  }
+
+  function svgUrl(text, label) {
+    return svgFrom(urlMatrix(text), label);
+  }
+
+  return { svg: svg, matrix: matrix, svgUrl: svgUrl, urlMatrix: urlMatrix, formatBits: formatBits };
 });

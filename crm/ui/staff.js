@@ -5,8 +5,18 @@
   var uiLib = window.CrmUi;
   var esc = uiLib.esc;
   var store = uiLib.load();
+  function profileBoot() {
+    var hash = location.hash;
+    if (hash === '#member-profile') return 'edit';
+    if (hash === '#member-household') return 'household';
+    if (hash === '#member-add') return 'add';
+    if (hash === '#member-history') return 'history';
+    return '';
+  }
+
+  var openedProfile = profileBoot();
   var ui = {
-    tab: (location.hash === '#metrics' || location.hash === '#growth' || location.hash === '#referrals' || location.hash === '#photos') ? 'people' : (location.hash === '#billing' || location.hash === '#household' || location.hash === '#money') ? 'money' : 'today',
+    tab: openedProfile ? 'people' : ((location.hash === '#metrics' || location.hash === '#growth' || location.hash === '#referrals' || location.hash === '#photos') ? 'people' : (location.hash === '#billing' || location.hash === '#household' || location.hash === '#money') ? 'money' : 'today'),
     toast: null,
     query: '',
     filter: 'all',
@@ -23,10 +33,35 @@
     eventLocation: store.staffSchool || 'waunakee',
     eventPortal: false,
     eventEditor: '',
+    eventFocus: '',
     eventFilter: 'all',
+    eventSlug: '',
+    eventCapacity: 16,
+    eventMemberPrice: '0.00',
+    eventGuestPrice: '0.00',
+    eventAudience: 'public',
+    eventPrograms: [],
+    eventOpens: '',
+    eventCloses: '',
+    eventPromo: '',
+    eventWaiver: false,
+    eventBlurb: '',
+    partyScreen: '',
+    partyLeads: '',
     portalTouched: false,
-    todayView: location.hash === '#tasks' ? 'tasks' : location.hash === '#lobby' ? 'lobby' : 'desk',
-    peopleView: (location.hash === '#metrics' || location.hash === '#growth') ? 'metrics' : (location.hash === '#referrals' ? 'referrals' : (location.hash === '#photos' ? 'photos' : 'members')),
+    todayView: location.hash === '#lobby' ? 'lobby' : 'desk',
+    peopleView: openedProfile ? 'members' : ((location.hash === '#metrics' || location.hash === '#growth') ? 'metrics' : (location.hash === '#referrals' ? 'referrals' : (location.hash === '#photos' ? 'photos' : 'members'))),
+    profileScreen: openedProfile,
+    profileId: 'riley',
+    profileRole: 'lead',
+    profileKids: 1,
+    profileConfirm: '',
+    profileError: '',
+    profileDraft: null,
+    profileContacts: null,
+    profilePhoto: '',
+    profileAddOpen: false,
+    profileMatches: null,
     photoFilter: 'pending',
     photoMods: {},
     listScope: 'all',
@@ -37,7 +72,17 @@
     quizPerson: '',
     qrResult: '',
     remoteStudio: null,
-    onePhase: 'opening',
+    onePhase: 'daily',
+    taskSheet: 'daily',
+    moreOpen: false,
+    classOpen: '',
+    reviewLogs: false,
+    logCategory: 'booster',
+    logMinutes: 15,
+    logDesc: '',
+    logNote: '',
+    logStudent: '',
+    logEdit: '',
     oneTitle: '',
     liveNote: 'Live sandbox. Charges are off.',
     liveMembers: null,
@@ -66,6 +111,11 @@
     growthNote: '',
     allowedSchools: null,
     remoteTuition: null,
+    rosterSchool: 'all',
+    program: 'all',
+    rosterPage: 1,
+    campSchool: 'all',
+    sessionId: '',
   };
 
   var scopeLib = window.LvlupSchoolHome;
@@ -77,19 +127,73 @@
   ui.listScope = store.schoolScope;
   ui.growthScope = store.schoolScope;
   if (store.schoolScope !== 'all') store.staffSchool = store.schoolScope;
+  if (store.schoolScope && store.schoolScope !== 'all') {
+    ui.rosterSchool = store.schoolScope;
+    ui.campSchool = store.schoolScope;
+  }
+  if (location.hash === '#camp' || location.hash === '#academy' || location.hash === '#members') {
+    ui.tab = 'people';
+    ui.peopleView = location.hash.slice(1);
+  }
+  if (location.hash === '#waivers') ui.tab = 'waivers';
 
   var startParams = new URLSearchParams(location.search);
   if (startParams.get('tab') === 'schedule' || location.hash === '#schedule') ui.tab = 'schedule';
+  if (startParams.get('view') === 'week' || startParams.get('view') === 'day' || startParams.get('view') === 'month') ui.view = startParams.get('view');
+  if (startParams.get('manager') === '1' && window.CrmScheduler) {
+    ui.tab = 'schedule';
+    ui.schedOpen = 'new';
+    ui.schedDraft = {
+      title: 'Sparring',
+      locationId: store.staffSchool || 'waunakee',
+      programCode: 'songahm',
+      programs: ['songahm'],
+      planIds: [],
+      access: 'program',
+      weekdays: [1, 3],
+      startLocal: '17:30',
+      durationMin: 45,
+      startsOn: store.today,
+      endsOn: '',
+      room: 'Mat B',
+      instructors: ['Alex Sample'],
+      capacity: 18,
+      waitlistSize: 4,
+      ageMin: 8,
+      ageMax: '',
+      rankRange: 'All color belts',
+      creditWeight: 1,
+      feeMode: 'free',
+      priceCents: 0,
+      dropInCents: 2500,
+      bookOpenHours: 168,
+      bookCloseMin: 0,
+      cancelCutoffMin: 120,
+      kind: 'class',
+      scope: 'future',
+    };
+  }
+  if (startParams.get('demo') === 'gate' && window.CrmScheduler) {
+    ui.tab = 'schedule';
+    ui.view = 'day';
+    var gateRows = rules.classesForWeek(rules.mondayOf(store.today));
+    var gateHit = gateRows.filter(function (cls) { return cls.title === 'Fitboxing' && cls.date === store.today; })[0];
+    if (gateHit) ui.classOpen = gateHit.id;
+  }
+  if (location.hash === '#shift' || location.hash === '#tasks' || startParams.get('tab') === 'shift') ui.tab = 'shift';
   if (startParams.get('filter') === 'portal' || startParams.get('filter') === 'cross-brand') ui.eventFilter = 'portal';
+  if (startParams.get('parties') === 'list') ui.partyScreen = 'list';
   if (startParams.get('event')) openEventEditor(startParams.get('event'), true);
 
   var TABS = [
     ['today', 'Today', 'home', 'Today'],
     ['people', 'Members & Leads', 'users', 'Members'],
     ['schedule', 'Schedule & Events', 'calendar', 'Schedule'],
+    ['shift', 'My Shift', 'clock', 'My Shift'],
     ['money', 'Financials & Billing', 'chart', 'Billing'],
     ['inbox', 'Messages & Automations', 'message', 'Messages'],
   ];
+  var BOTTOM = ['today', 'people', 'schedule', 'shift'];
 
   function save() { uiLib.save(store); }
   function toast(tone, text) { ui.toast = { tone: tone, text: text }; render(); }
@@ -163,6 +267,9 @@
   }
 
   function render() {
+    ensureProductivity();
+    if (window.CrmScheduler) window.CrmScheduler.use(window.CrmScheduler.ensureState(store.scheduleState));
+    if (window.CrmWaivers) window.CrmWaivers.use(window.CrmWaivers.ensureState(store.waivers));
     var keepY = ui.holdScroll ? window.scrollY : null;
     var go = String(schoolId()).indexOf('goninja') === 0 ? uiLib.logo('go') : '';
     document.getElementById('app').innerHTML =
@@ -175,12 +282,22 @@
       screen() +
       '</main></div>' +
       '<nav class="bottom staff-tabs" aria-label="Front desk">' +
-      TABS.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
-      '</nav>' + connectSheet() + drawer() + qboDrawer() +
+      bottomNav() +
+      '</nav>' + moreSheet() + connectSheet() + drawer() + classRosterSheet() + eventDetailSheet() + qboDrawer() +
       (window.CrmStudio ? window.CrmStudio.bubbleHtml(studioCtx()) : '');
+    if (window.CrmWaivers) window.CrmWaivers.mount(document);
     if (keepY != null) window.scrollTo(0, keepY);
     ui.holdScroll = false;
     if (window.CrmStudio) window.CrmStudio.placeQuick();
+    if (window.__shiftTick) clearInterval(window.__shiftTick);
+    if (ui.tab === 'shift' || (ui.tab === 'today' && ui.todayView === 'tasks')) {
+      window.__shiftTick = setInterval(function () {
+        var el = document.getElementById('shift-elapsed');
+        if (!el) return;
+        var punch = deskState().punch;
+        el.textContent = formatElapsed(elapsedMs(punch, Date.now()));
+      }, 1000);
+    }
   }
 
   function studioCtx() {
@@ -202,9 +319,51 @@
     };
   }
 
+  function schedCtx() {
+    return Object.assign({ rules: rules, classById: classById }, studioCtx());
+  }
+
+  function staffWaiverCtx() {
+    return {
+      mode: 'staff',
+      store: store,
+      ui: ui,
+      save: save,
+      render: render,
+      toast: toast,
+      person: function () { return findPerson(ui.waiverPerson || ui.drawer || ''); },
+      signPlan: staffSignPlan,
+    };
+  }
+
+  function staffSignPlan() {
+    var lib = window.CrmWaivers;
+    var who = findPerson(ui.waiverPerson || ui.drawer || 'avery');
+    return lib.signPlan(who, [who], ui.waiverFocus, {
+      household: false,
+      focusId: who.id,
+      method: ui.waiverMethod || 'drawn',
+      context: ui.waiverContext || null,
+      draft: ui.waiverDraft || null,
+    });
+  }
+
+  function staffWaiverScreen() {
+    var lib = window.CrmWaivers;
+    if (ui.waiverScreen === 'record') {
+      var sig = (lib._state.signatures || []).filter(function (row) { return row.id === ui.waiverRecord; })[0];
+      return lib.recordHtml(sig);
+    }
+    return lib.signingHtml(staffSignPlan());
+  }
+
   function screen() {
+    if (ui.waiverScreen && window.CrmWaivers) return staffWaiverScreen();
+    if (ui.tab === 'waivers' && window.CrmWaivers) return window.CrmWaivers.staffPage(staffWaiverCtx());
+    if (ui.partyScreen && ui.tab === 'today') return partyScreen();
     if (ui.tab === 'people') return people();
     if (ui.tab === 'schedule') return schedule();
+    if (ui.tab === 'shift') return myShift();
     if (ui.tab === 'money') return money();
     if (ui.tab === 'inbox') return inbox();
     return today();
@@ -231,30 +390,11 @@
     }).sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); });
   }
 
-  var DESK_TASKS = [
-    { id: 'open-door', phase: 'opening', title: 'Unlock the front door and turn on the lights' },
-    { id: 'open-computer', phase: 'opening', title: 'Start the front desk computer' },
-    { id: 'open-pickup', phase: 'opening', title: 'Check the Pro Shop pickup shelf' },
-    { id: 'open-roster', phase: 'opening', title: "Review today's class roster" },
-    { id: 'open-sheet', phase: 'opening', title: 'Set out the sign-in sheet' },
-    { id: 'open-walk', phase: 'opening', title: 'Walk the lobby and the mats' },
-    { id: 'mid-stock', phase: 'mid', title: 'Restock the front desk' },
-    { id: 'mid-wipe', phase: 'mid', title: 'Wipe the check-in counter' },
-    { id: 'mid-roster', phase: 'mid', title: 'Confirm the next class roster' },
-    { id: 'mid-lost', phase: 'mid', title: 'Check the lost-and-found bin' },
-    { id: 'mid-towels', phase: 'mid', title: 'Refill paper towels' },
-    { id: 'mid-billing', phase: 'mid', title: 'Note billing alerts for the lead' },
-    { id: 'close-cabinet', phase: 'closing', title: 'Lock the Pro Shop cabinet' },
-    { id: 'close-trash', phase: 'closing', title: 'Empty the front desk trash' },
-    { id: 'close-lights', phase: 'closing', title: 'Turn off the lobby lights' },
-    { id: 'close-lockset', phase: 'closing', title: 'Confirm the door is set to lock' },
-    { id: 'close-note', phase: 'closing', title: 'Write the next-shift note' },
-    { id: 'close-door', phase: 'closing', title: 'Lock the front door' },
-  ];
   var DESK_PHASES = [
-    ['opening', 'Opening'],
-    ['mid', 'Mid-Shift'],
-    ['closing', 'Closing'],
+    ['daily', 'Daily'],
+    ['weekly', 'Weekly'],
+    ['monthly', 'Monthly'],
+    ['cycle', 'Cycle'],
   ];
 
   function deskState() {
@@ -266,13 +406,6 @@
     store.desk.history = store.desk.history || [];
     store.desk.done[schoolId()] = store.desk.done[schoolId()] || {};
     return store.desk;
-  }
-
-  function taskRows() {
-    var extras = deskState().extras.filter(function (row) { return row.locationId === schoolId(); });
-    return DESK_TASKS.concat(extras.map(function (row) {
-      return { id: row.id, phase: row.phase, title: row.title, oneOff: true };
-    }));
   }
 
   function stamp(iso) {
@@ -357,57 +490,391 @@
       var on = view === id;
       return '<button type="button" role="tab" class="' + (on ? 'on' : '') + '" data-act="today-view" data-view="' + id + '" aria-selected="' + (on ? 'true' : 'false') + '">' + label + '</button>';
     }
-    return '<div class="segment cols-3" role="tablist" aria-label="Today">' + btn('desk', 'Front Desk') + btn('tasks', 'Tasks') + btn('lobby', 'Lobby QR') + '</div>';
+    return '<div class="segment cols-3" role="tablist" aria-label="Today">' + btn('desk', 'Front Desk') +
+      '<button type="button" role="tab" data-act="go-shift">Tasks</button>' + btn('lobby', 'Lobby QR') + '</div>';
   }
 
-  function tasksView() {
-    var desk = deskState();
-    var punch = desk.punch;
+  function sheetWhen(id) {
+    if (id === 'weekly') return 'Week of ' + rules.prettyDate(rules.mondayOf(store.today));
+    if (id === 'monthly') {
+      var parts = String(store.today).split('-');
+      var dt = new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, 1));
+      return new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(dt);
+    }
+    if (id === 'cycle') return rules.cycleTheme(store.today);
+    return rules.prettyDate(store.today);
+  }
+
+  function bottomNav() {
+    var primary = TABS.filter(function (tab) { return BOTTOM.indexOf(tab[0]) >= 0; });
+    var moreOn = ui.moreOpen || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers';
+    return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
+      '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
+      uiLib.icon('grid') + '<span>More</span></button>';
+  }
+
+  function moreSheet() {
+    if (!ui.moreOpen) return '';
+    var rows = TABS.filter(function (tab) { return tab[0] === 'money' || tab[0] === 'inbox'; });
+    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">Billing and messages stay one tap away.</p>' +
+      rows.map(function (tab) {
+        return '<button type="button" class="big' + (ui.tab === tab[0] ? ' primary' : '') + '" data-act="tab" data-tab="' + tab[0] + '">' + esc(tab[1]) + '</button>';
+      }).join('') +
+      '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">Waiver rules</button></div></div>';
+  }
+
+  function shiftShortcuts() {
+    var punch = deskState().punch;
     var clocked = punch && !punch.outAt;
-    var elapsed = formatElapsed(elapsedMs(punch, Date.now()));
-    var bounds = payBounds(store.today);
-    var rows = taskRows();
-    var phases = DESK_PHASES.map(function (phase) {
-      var list = rows.filter(function (task) { return task.phase === phase[0]; });
-      var done = list.filter(function (task) { return desk.done[schoolId()][task.id]; }).length;
-      var width = list.length ? Math.round((done / list.length) * 100) : 0;
-      return '<h2>' + esc(phase[1]) + '</h2><p class="meta">' + done + ' of ' + list.length + ' complete</p><div class="bar" aria-hidden="true"><span style="width:' + width + '%"></span></div>' +
-        list.map(function (task) {
-          var mark = desk.done[schoolId()][task.id];
-          return '<button type="button" class="rowbtn task-row' + (mark ? ' on' : '') + '" data-act="task-toggle" data-id="' + esc(task.id) + '"><span class="box" aria-hidden="true"></span><span><strong>' + esc(task.title) + '</strong>' +
-            (mark ? '<span class="meta">' + esc(mark.initials) + ' · ' + esc(stamp(mark.at)) + '</span>' : '<span class="meta">Tap to complete</span>') +
-            '</span></button>';
-        }).join('');
+    var detail = clocked ? formatElapsed(elapsedMs(punch, Date.now())) : 'Start your shift';
+    return '<div class="shift-jumps">' +
+      '<button type="button" class="jump-chip" data-act="go-shift" data-focus="clock"><span>' + (clocked ? 'On the clock' : 'Clock in') + '</span><strong' + (clocked ? ' id="shift-elapsed"' : '') + '>' + esc(detail) + '</strong></button>' +
+      '<button type="button" class="jump-chip" data-act="go-shift" data-min="20" data-focus="time"><span>I have time</span><strong>I have 20 min</strong></button></div>';
+  }
+
+  function currentStaff() {
+    var lib = window.CrmProductivity;
+    var state = ensureProductivity();
+    if (!lib || !state) return null;
+    return lib.staffById(state.staffId) || lib.STAFF[0];
+  }
+
+  function chicagoMinutesNow() {
+    try {
+      var parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date());
+      var hour = 0;
+      var minute = 0;
+      parts.forEach(function (part) {
+        if (part.type === 'hour') hour = Number(part.value);
+        if (part.type === 'minute') minute = Number(part.value);
+      });
+      return hour * 60 + minute;
+    } catch (err) { return 14 * 60; }
+  }
+
+  var TEACHES = {
+    'st-alex': ['Mini Tigers', 'Tigers'],
+    'st-ellis': ['Intermediate', 'Adult class'],
+    'st-harper': ['Junior Ninjas', 'Obstacle Ninjas'],
+  };
+
+  function assignedClassMinutes(person, date, fromMin, toMin) {
+    var titles = TEACHES[person.id] || [];
+    if (!titles.length) return 0;
+    var rows = rules.classesForWeek(rules.mondayOf(date)).filter(function (cls) {
+      return cls.date === date && cls.locationId === person.school && titles.indexOf(cls.title) >= 0;
+    });
+    var total = 0;
+    rows.forEach(function (cls) {
+      var start = rules.minutesOf(cls.time);
+      var end = start + (cls.dur || 50);
+      var overlap = Math.min(end, toMin) - Math.max(start, fromMin);
+      if (overlap > 0) total += overlap;
+    });
+    return total;
+  }
+
+  function suggestedFor(person, punch) {
+    var shift = rules.sampleStaffShifts(store.today).filter(function (row) {
+      return row.staffId === person.id && row.date === store.today;
+    })[0];
+    if (!shift) return { minutes: 20, note: 'No shift today. Pick how long you have.' };
+    var start = rules.minutesOf(shift.start);
+    var end = rules.minutesOf(shift.end);
+    var nowMin = chicagoMinutesNow();
+    var clocked = punch && !punch.outAt && String(punch.initials || '').toUpperCase() === person.initials;
+    var from = start;
+    if (clocked && chicagoDate(punch.inAt) === store.today) {
+      if (nowMin >= end) return { minutes: 20, note: 'This shift is over. Pick a block if you are still here.' };
+      from = Math.max(start, nowMin);
+    }
+    var teach = assignedClassMinutes(person, store.today, from, end);
+    var open = Math.max(0, (end - from) - teach);
+    if (open < 5) return { minutes: 20, note: 'Little time left after classes. Pick a block if you are staying.' };
+    var minutes = Math.min(480, Math.max(5, Math.round(open)));
+    var note = (clocked ? minutes + ' minutes left after your classes.' : minutes + ' minutes on this shift after your classes.');
+    return { minutes: minutes, note: note };
+  }
+
+  function taskChecked(task) {
+    var lib = window.CrmProductivity;
+    var state = ensureProductivity();
+    var person = currentStaff();
+    if (!lib || !state || !person || !task) return null;
+    var key = lib.claimKey(person.id, task.id, lib.periodKey(task, store.today));
+    if (state.claims && state.claims[key]) return state.claims[key];
+    return deskState().done[schoolId()] && deskState().done[schoolId()][task.id] || null;
+  }
+
+  function sheetRows(active) {
+    var lib = window.CrmProductivity;
+    var person = currentStaff();
+    if (!lib || !person) return [];
+    return lib.TASKS.filter(function (task) {
+      if ((task.list || task.phase) !== active) return false;
+      if (!lib.taskVisible(task, person.role, prodSchool())) return false;
+      if (!lib.scheduledOn(task, store.today)) return false;
+      return true;
+    });
+  }
+
+  function sheetHtml() {
+    var lib = window.CrmProductivity;
+    var active = DESK_PHASES.some(function (phase) { return phase[0] === ui.taskSheet; }) ? ui.taskSheet : 'daily';
+    var chips = DESK_PHASES.map(function (phase) {
+      var on = phase[0] === active;
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="task-sheet" data-sheet="' + phase[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(phase[1]) + '</button>';
     }).join('');
+    var phase = DESK_PHASES.filter(function (row) { return row[0] === active; })[0];
+    var list = sheetRows(phase[0]);
+    var done = list.filter(function (task) { return taskChecked(task); }).length;
+    var width = list.length ? Math.round((done / list.length) * 100) : 0;
+    var weekNote = '';
+    if (phase[0] === 'cycle' && lib) weekNote = ' · week ' + lib.cycleWeekIndex(store.today) + ' of 8';
+    var rows = list.length ? list.map(function (task) {
+      var mark = taskChecked(task);
+      var chip = lib ? '<span class="cat-chip cat-' + esc(task.category || 'other') + '">' + esc(lib.categoryLabel(task.category)) + '</span>' : '';
+      var detail = mark ? (taskCredit(task.id) || 'Done') : (task.minutes + ' min');
+      return '<button type="button" class="rowbtn task-row' + (mark ? ' on' : '') + '" data-act="task-toggle" data-id="' + esc(task.id) + '"><span class="box" aria-hidden="true"></span><span><strong>' + esc(task.title) + '</strong> ' + chip +
+        '<span class="meta">' + esc(detail) + '</span></span></button>';
+    }).join('') : '<p class="quiet">Nothing on this sheet for this school today.</p>';
+    return '<section id="task-sheets"><h2>Daily, Weekly, Monthly, and Cycle</h2><p class="meta">Same lists as the staff dashboard. A check here also clears it from the time plan.</p>' +
+      '<div class="chips" role="group" aria-label="Task sheet">' + chips + '</div><h3>' + esc(phase[1]) + ' · ' + esc(sheetWhen(phase[0])) + esc(weekNote) + '</h3><p class="meta">' + done + ' of ' + list.length + ' complete</p><div class="bar" aria-hidden="true"><span style="width:' + width + '%"></span></div>' +
+      rows + '</section>';
+  }
+
+  function logStudents() {
+    return uiLib.people().filter(function (row) { return row.role !== 'parent'; }).slice(0, 12);
+  }
+
+  function logForm() {
+    var lib = window.CrmProductivity;
+    if (!lib) return '';
+    var cats = lib.LOG_CATEGORIES.map(function (row) {
+      var on = ui.logCategory === row.id;
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="log-cat" data-id="' + esc(row.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(row.label) + '</button>';
+    }).join('');
+    var mins = [5, 10, 15, 30, 60].map(function (n) {
+      var on = ui.logMinutes === n;
+      return '<button type="button" class="time-pick' + (on ? ' on' : '') + '" data-act="log-min" data-min="' + n + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + n + ' min</button>';
+    }).join('');
+    var students = '<option value="">No student</option>' + logStudents().map(function (row) {
+      return '<option value="' + esc(row.id) + '"' + (ui.logStudent === row.id ? ' selected' : '') + '>' + esc(row.first + ' ' + row.last) + '</option>';
+    }).join('');
+    var follow = ui.logCategory === 'repair'
+      ? '<label class="checkline"><input id="log-follow" type="checkbox"> Flag a follow-up for the manager</label>'
+      : '';
+    return '<section class="card" id="log-work"><p class="prod-kicker">Log what I did</p><h2>Already on it?</h2><p class="meta">Record work you chose yourself. Drafts stay on this device. Nothing is sent.</p>' +
+      '<div class="chips" role="group" aria-label="Category">' + cats + '</div>' +
+      '<label>What I did<input id="log-desc" placeholder="Taught a booster lesson" autocomplete="off" value="' + esc(ui.logDesc) + '"></label>' +
+      '<div class="time-picks" role="group" aria-label="Minutes spent">' + mins + '</div>' +
+      '<div class="time-custom"><label>Custom minutes<input id="log-custom" inputmode="numeric" placeholder="25" autocomplete="off"></label></div>' +
+      '<label>Student, if this was a lesson or outreach<select id="log-student">' + students + '</select></label>' +
+      '<label>Note, optional<textarea id="log-note" placeholder="Fixed the lobby door closer">' + esc(ui.logNote) + '</textarea></label>' +
+      follow +
+      '<button type="button" class="big primary" data-act="log-save">Log it</button></section>';
+  }
+
+  function doneToday() {
+    var lib = window.CrmProductivity;
+    var state = ensureProductivity();
+    var person = currentStaff();
+    if (!lib || !state || !person) return '';
+    var awards = (state.awards || []).filter(function (row) { return row.staffId === person.id && row.onDate === store.today; });
+    var logs = (state.logs || []).filter(function (row) { return row.staffId === person.id && row.onDate === store.today && row.status !== 'rejected'; });
+    var items = awards.map(function (row) {
+      var task = lib.taskById(row.taskId);
+      var title = task ? task.title : row.taskId;
+      var cat = task ? task.category : 'other';
+      return '<div class="card done-row"><strong>' + esc(title) + '</strong> <span class="cat-chip cat-' + esc(cat) + '">' + esc(lib.categoryLabel(cat)) + '</span><div class="meta">Checklist · +' + row.points + ' pts</div></div>';
+    }).concat(logs.map(function (row) {
+      var who = row.studentName ? ' · ' + row.studentName : '';
+      var review = row.status === 'approved' ? 'Approved' : row.status === 'adjusted' ? 'Adjusted' : 'Needs review';
+      return '<div class="card done-row"><strong>' + esc(row.title) + '</strong> <span class="cat-chip cat-' + esc(row.category) + '">' + esc(logCategoryLabel(row.category)) + '</span><div class="meta">' + row.minutes + ' min' + esc(who) + ' · +' + row.points + ' pts · ' + esc(review) + '</div></div>';
+    })).join('');
+    return '<section id="done-today"><h2>Done today</h2>' + (items || '<p class="quiet">Nothing logged yet today.</p>') + '</section>';
+  }
+
+  function logCategoryLabel(id) {
+    var lib = window.CrmProductivity;
+    var row = lib && lib.LOG_CATEGORIES.filter(function (item) { return item.id === id; })[0];
+    return row ? row.label : id;
+  }
+
+  function reviewBlock() {
+    var lib = window.CrmProductivity;
+    var person = currentStaff();
+    if (!lib || !person || !lib.seesTeam(person.role)) return '';
+    var state = ensureProductivity();
+    var open = ui.reviewLogs;
+    var logs = (state.logs || []).filter(function (row) { return row.onDate === store.today; });
+    var follow = (state.logs || []).filter(function (row) { return row.followUp && row.followUp.open; });
+    var list = open ? logs.map(function (row) {
+      var person = lib.staffById(row.staffId);
+      var editing = ui.logEdit === row.id;
+      var edit = editing
+        ? '<div class="time-picks">' + [5, 10, 15, 30, 60].map(function (n) {
+          return '<button type="button" class="time-pick" data-act="log-adjust" data-id="' + esc(row.id) + '" data-min="' + n + '">' + n + '</button>';
+        }).join('') + '</div>'
+        : '';
+      return '<div class="card"><strong>' + esc(row.title) + '</strong><div class="meta">' + esc((person ? person.name : 'Staff') + ' · ' + logCategoryLabel(row.category) + ' · ' + row.minutes + ' min · +' + row.points + ' pts · ' + row.status) + '</div>' +
+        (row.note ? '<p>' + esc(row.note) + '</p>' : '') + edit +
+        '<div class="event-actions"><button type="button" class="big" data-act="log-approve" data-id="' + esc(row.id) + '">Approve</button>' +
+        '<button type="button" class="big" data-act="log-edit" data-id="' + esc(row.id) + '">Adjust</button>' +
+        '<button type="button" class="big" data-act="log-reject" data-id="' + esc(row.id) + '">Reject</button></div></div>';
+    }).join('') : '';
+    var flags = follow.map(function (row) {
+      var person = lib.staffById(row.staffId);
+      return '<div class="card"><strong>Follow-up · ' + esc(row.title) + '</strong><div class="meta">' + esc((person ? person.name : 'Staff') + ' · flagged for a manager') + '</div>' +
+        '<button type="button" class="big" data-act="log-follow-done" data-id="' + esc(row.id) + '">Mark the follow-up done</button></div>';
+    }).join('');
+    return '<section id="log-review"><h2>Review logged work</h2><p class="meta">Managers can approve, adjust, or reject a log so the points stay honest.</p>' +
+      '<button type="button" class="big' + (open ? ' primary' : '') + '" data-act="review-toggle" aria-pressed="' + (open ? 'true' : 'false') + '">' + (open ? 'Hide the review list' : 'Review logged work') + '</button>' +
+      list + (flags ? '<h3>Repair follow-ups</h3>' + flags : '') + '</section>';
+  }
+
+  function teamTimeHtml() {
+    var lib = window.CrmProductivity;
+    var person = currentStaff();
+    var state = ensureProductivity();
+    if (!lib || !person || !lib.seesTeam(person.role)) return '';
+    var punch = deskState().punch;
+    var split = { outreach: 0, upgrades: 0, cleaning: 0, social: 0, other: 0 };
+    var total = 0;
+    var names = [];
+    lib.STAFF.forEach(function (row) {
+      var shift = rules.sampleStaffShifts(store.today).filter(function (item) {
+        return item.staffId === row.id && item.date === store.today;
+      })[0];
+      var onClock = punch && !punch.outAt && String(punch.initials || '').toUpperCase() === row.initials;
+      if (!shift && !onClock) return;
+      var sug = suggestedFor(row, onClock ? punch : null);
+      total += sug.minutes;
+      names.push(row.name.split(' ')[0] + (onClock ? ' on the clock' : ' scheduled'));
+      var plan = lib.recommend({
+        tasks: lib.TASKS,
+        role: row.role,
+        school: row.school,
+        minutes: sug.minutes,
+        onDate: store.today,
+        skip: lib.skipFor(state, row.id),
+      });
+      plan.tasks.forEach(function (task) {
+        var key = task.category === 'outreach' || task.category === 'upgrades' || task.category === 'cleaning' || task.category === 'social' ? task.category : 'other';
+        split[key] += task.minutes;
+      });
+    });
+    var bars = ['outreach', 'upgrades', 'cleaning', 'social', 'other'].map(function (key) {
+      var width = total ? Math.max(0, Math.min(100, Math.round((split[key] / total) * 100))) : 0;
+      return '<div class="prod-week"><div class="prod-week-top"><span>' + esc(lib.categoryLabel(key)) + '</span><span class="prod-pts">' + split[key] + ' min</span></div><div class="bar" aria-hidden="true"><span style="width:' + width + '%"></span></div></div>';
+    }).join('');
+    return '<section class="card" id="team-time"><p class="prod-kicker">Team time today</p><h2>' + total + ' minutes available</h2><p class="meta">' + esc(names.join(' · ') || 'No one is scheduled today.') + '. Sample shifts only.</p>' + bars + '</section>';
+  }
+
+  function ownerQueue() {
+    var lib = window.CrmProductivity;
+    var person = currentStaff();
+    if (!lib || !person || !lib.seesTeam(person.role)) return '';
+    var school = prodSchool();
+    var rows = lib.TASKS.filter(function (task) {
+      if (task.category !== 'owner') return false;
+      if (task.brand && task.brand !== lib.brandOf(school)) return false;
+      if (task.school && task.school !== school) return false;
+      return lib.scheduledOn(task, store.today);
+    });
+    var list = rows.length ? rows.map(function (task) {
+      var kind = task.ownerKind === 'data' ? 'Data entry' : task.ownerKind === 'ordering' ? 'Ordering' : task.ownerKind === 'campaign' ? 'Campaign' : task.ownerKind === 'billing' ? 'Billing' : task.ownerKind === 'executive' ? 'Executive' : 'Report';
+      return '<div class="card"><strong>' + esc(task.title) + '</strong><div class="meta">' + esc(kind + ' · ' + task.list + ' · ' + task.minutes + ' min · handled by executives or automation') + '</div></div>';
+    }).join('') : '<p class="quiet">Nothing in that queue for this school today.</p>';
+    return '<section id="owner-queue"><h2>Owner / Grok Bot</h2><p class="meta">Billing, reports, data entry, ordering, and campaigns. Instructors do not see this list.</p>' + list + '</section>';
+  }
+
+  function myShiftsHtml() {
+    var lib = window.CrmProductivity;
+    var person = currentStaff();
+    if (!person) return '';
+    var mine = {};
+    rules.sampleStaffShifts(store.today).forEach(function (row) {
+      if (row.staffId === person.id) mine[row.date] = row;
+    });
+    var html = '';
+    var i;
+    for (i = 0; i < 7; i++) {
+      var date = rules.addDays(store.today, i);
+      var shift = mine[date];
+      if (!shift) html += '<div class="card shift-day off"><strong>' + esc(rules.prettyDate(date)) + '</strong><div class="meta">Off</div></div>';
+      else html += '<div class="card shift-day"><strong>' + esc(rules.prettyDate(date)) + '</strong><div>' + esc(uiLib.school(shift.locationId).name) + '</div><div class="meta">' + esc(rules.prettyTime(shift.start) + ' – ' + rules.prettyTime(shift.end) + ' · ' + shift.role) + '</div></div>';
+    }
+    return '<section id="my-shifts"><h2>My shifts this week</h2><p class="meta">' + esc(person.name) + ' · next 7 days. Sample shifts inside LVLUP hours.</p>' + html + '</section>';
+  }
+
+  function payPeriodHtml() {
+    var bounds = payBounds(store.today);
     var hours = hoursInPeriod();
     var hourList = hours.length ? hours.map(function (row) {
       var minutes = Math.round(elapsedMs(row, Date.parse(row.outAt)) / 60000);
       return '<div class="card"><strong>' + esc(row.initials) + ' · ' + esc(uiLib.school(row.locationId).name) + '</strong><div class="meta">' + esc(rules.prettyDate(row.date || chicagoDate(row.inAt))) + ' · ' + (minutes / 60).toFixed(2) + ' hours · break ' + esc(row.breakMinutes || 0) + ' min</div></div>';
     }).join('') : '<p class="quiet">No finished shifts in this pay period yet.</p>';
-    return uiLib.liveNote(ui.liveNote) +
-      (ui.signOpen || uiLib.token() ? uiLib.signCard('staff') : '') +
-      '<p class="lede">' + esc((store.schoolScope || 'all') === 'all' ? 'Checklist follows ' + uiLib.school(schoolId()).name + '. Pick a school above to switch.' : uiLib.school(schoolId()).name) + '. Shift sheet and checklists. Nothing is sent to QuickBooks.</p>' +
-      '<div class="card clock-card"><div class="meta">' + (clocked ? (punch.onBreak ? 'On break' : 'On the clock') : 'Not clocked in') + '</div>' +
+    return '<h2>This pay period</h2><p class="meta">' + esc(rules.prettyDate(bounds.start) + ' – ' + rules.prettyDate(bounds.end)) + '. The file is a preview. QuickBooks is not updated.</p>' + hourList +
+      '<button type="button" class="big" data-act="payroll">Export Payroll CSV (QuickBooks-ready preview)</button>';
+  }
+
+  function myShift() {
+    var person = currentStaff();
+    var punch = deskState().punch;
+    var clocked = punch && !punch.outAt;
+    var elapsed = formatElapsed(elapsedMs(punch, Date.now()));
+    var where = uiLib.school(prodSchool()).name;
+    var suggestion = person ? suggestedFor(person, punch) : { minutes: 20, note: '' };
+    var state = ensureProductivity();
+    if (state && !state.minutesTouched) state.minutes = suggestion.minutes;
+    var clock = '<div class="card clock-card" id="my-shift-clock"><div class="meta">' + (clocked ? (punch.onBreak ? 'On break' : 'On the clock') : 'Not clocked in') + ' · ' + esc(where) + '</div>' +
       '<div class="timer" id="shift-elapsed">' + esc(elapsed) + '</div>' +
-      '<label>Initials<input id="desk-initials" maxlength="4" autocomplete="off" value="' + esc(desk.initials || '') + '" placeholder="AM"></label>' +
+      '<label>Initials<input id="desk-initials" maxlength="4" autocomplete="off" value="' + esc(deskState().initials || '') + '" placeholder="AM"></label>' +
       '<button type="button" class="big primary clock-btn" data-act="clock">' + (clocked ? 'Clock Out' : 'Clock In') + '</button>' +
-      '<button type="button" class="big" data-act="break"' + (clocked ? '' : ' disabled') + '>' + (punch && punch.onBreak ? 'End break' : 'Start break') + '</button></div>' +
-      phases +
-      '<h2>This pay period</h2><p class="meta">' + esc(rules.prettyDate(bounds.start) + ' – ' + rules.prettyDate(bounds.end)) + '</p>' + hourList +
-      '<button type="button" class="big" data-act="payroll">Export Payroll CSV (QuickBooks-ready preview)</button>' +
-      '<h2>Add one-off task</h2><div class="card stack"><label>Task<input id="one-title" value="' + esc(ui.oneTitle) + '" placeholder="Sweep the entry mat"></label>' +
-      '<label>When<select id="one-phase">' + DESK_PHASES.map(function (phase) {
-        return '<option value="' + phase[0] + '"' + (ui.onePhase === phase[0] ? ' selected' : '') + '>' + esc(phase[1]) + '</option>';
-      }).join('') + '</select></label>' +
-      '<button type="button" class="big primary" data-act="task-add">Add one-off task</button></div>';
+      '<button type="button" class="big" data-act="break"' + (clocked ? '' : ' disabled') + '>' + (punch && punch.onBreak ? 'End break' : 'Start break') + '</button></div>';
+    return '<h1>My Shift</h1><p class="lede">' + esc((person ? person.name + ' · ' : '') + 'Sample clock, checklist, and time plan. Nothing is written to the live dashboard.') + '</p>' +
+      clock + productivityHtml(suggestion) + sheetHtml() + logForm() + doneToday() + reviewBlock() + teamTimeHtml() + ownerQueue() + myShiftsHtml() + payPeriodHtml();
+  }
+
+  function eventsStrip() {
+    return rules.eventStripHtml(catalogEvents(), store.today, inView, esc, function (id) {
+      var place = uiLib.school(id);
+      var name = place.name || id;
+      if (place.brand && name.indexOf(place.brand) !== 0) return place.brand + ' ' + name;
+      return name;
+    });
   }
 
   function today() {
     var view = ui.todayView === 'tasks' ? 'tasks' : ui.todayView === 'lobby' ? 'lobby' : 'desk';
     var pulse = view === 'desk' && window.CrmStudio ? window.CrmStudio.pulseHtml(studioCtx()) : '';
-    var ask = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.askHtml(studioCtx()) + window.CrmGrowth.feedHtml(studioCtx()) : '';
-    var body = view === 'tasks' ? tasksView() : view === 'lobby' ? window.CrmStudio.lobbyHtml(studioCtx()) : frontDesk();
-    return '<h1>Today</h1>' + ask + pulse + todaySwitch(view) + body;
+    var strip = view === 'desk' ? eventsStrip() : '';
+    var attention = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.feedHtml(studioCtx()) : '';
+    var ask = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.askHtml(studioCtx()) : '';
+    var body = view === 'lobby' ? window.CrmStudio.lobbyHtml(studioCtx()) : frontDesk();
+    return '<h1>Today</h1>' + strip + attention + ask + pulse + todaySwitch(view) + body;
+  }
+
+  function partyTeaser() {
+    var lib = window.CrmParties;
+    if (!lib) return '';
+    var groups = lib.staffGroups(new Date(), inView);
+    var count = groups.today.length + groups.upcoming.length;
+    if (!count) return '';
+    var first = groups.today[0] || groups.upcoming[0];
+    return '<button type="button" class="card party-card" data-act="party-list"><strong>Parties</strong><span>' + count + ' today and upcoming</span><span class="meta">' + esc(first.childName) + ' · ' + esc(first.rsvped) + ' RSVP\'d</span></button>';
+  }
+
+  function partyScreen() {
+    var lib = window.CrmParties;
+    if (!lib) return '<p>Party list is unavailable.</p>';
+    if (ui.partyScreen !== 'list') {
+      var row = lib.findId(ui.partyScreen);
+      if (!row) ui.partyScreen = 'list';
+      else return lib.staffDetailHtml(row, { leadsOpen: ui.partyLeads === row.id });
+    }
+    return lib.staffListHtml(lib.staffGroups(new Date(), inView));
   }
 
   function frontDesk() {
@@ -426,24 +893,36 @@
     var sign = uiLib.dataMode() === 'live'
       ? uiLib.liveNote(ui.liveNote) + (ui.signOpen || uiLib.token() ? uiLib.signCard('staff') : '<button type="button" class="big" data-act="sign-open">Sign in to the sandbox</button>')
       : '';
-    return sign + '<p class="lede">' + esc(where) + '. Start here.</p>' +
+    var snap = window.CrmSampleRoster ? window.CrmSampleRoster.homeHtml(store.schoolScope || 'all', store.today) : '';
+    return sign + snap + '<p class="lede">' + esc(where) + '. Start here.</p>' + partyTeaser() + shiftShortcuts() +
       '<div class="kpis"><div class="kpi"><span>Classes Today</span><strong>' + (classesHere(store.today).length) + '</strong></div>' +
       '<div class="kpi"><span>Checked In</span><strong>' + checked + '</strong></div>' +
       '<div class="kpi"><span>Pro Shop Pickups Ready</span><strong>' + readyCount + '</strong></div>' +
       '<div class="kpi"><span>Billing Alerts</span><strong>' + alerts + '</strong></div></div>' +
-      '<h2>' + heading + '</h2>' + (rows.length ? rows.map(function (cls) {
-        var isLocked = locked && store.kiosk.classId === cls.id;
-        var whereClass = (store.schoolScope || 'all') === 'all' ? uiLib.school(cls.locationId).name + ' · ' : '';
-        return '<div class="card' + (isLocked ? ' kiosk-lock' : '') + '"><h3>' + esc(cls.title) + '</h3><div>' + esc(whereClass + rules.prettyDate(cls.date) + ' · ' + rules.prettyTime(cls.time) + ' · ' + cls.program) + '</div>' +
-          (isLocked
-            ? '<div class="note">Kiosk locked on ' + esc(cls.title) + ' · ' + esc(rules.prettyTime(cls.time)) + '.</div><button type="button" class="big" data-act="kiosk-off">Unlock kiosk</button>'
-            : '<button type="button" class="big primary" data-act="kiosk" data-id="' + esc(cls.id) + '">' + uiLib.icon('lock') + ' Lock kiosk on this class</button>') +
-          '</div>';
-      }).join('') : '<div class="card"><p>No classes at this school today. Check the schedule for the week.</p></div>') +
+      '<h2>' + heading + '</h2>' + (rows.length ? frontClassList(rows, locked) : '<div class="card"><p>No classes at this school today. Check the schedule for the week.</p></div>') +
       '<h2>Quick check-in</h2><label>Name<input id="checkin-q" placeholder="Riley" value="' + esc(ui.query) + '"></label>' +
       '<div class="stack">' + checkinRows() + '</div>' +
       '<h2>Pro Shop pickup queue</h2>' + queue('studio_pickup') +
       '<h2>Shipping</h2>' + queue('ship_to_home');
+  }
+
+  function frontClassList(rows, locked) {
+    var allSchools = (store.schoolScope || 'all') === 'all';
+    var html = '';
+    var lastSchool = '';
+    rows.forEach(function (cls) {
+      if (allSchools && cls.locationId !== lastSchool) {
+        lastSchool = cls.locationId;
+        html += '<h3 class="school-sub">' + esc(uiLib.school(cls.locationId).name) + '</h3>';
+      }
+      var isLocked = locked && store.kiosk.classId === cls.id;
+      html += '<div class="card' + (isLocked ? ' kiosk-lock' : '') + '"><h3>' + esc(cls.title) + '</h3><div>' + esc(rules.prettyDate(cls.date) + ' · ' + rules.prettyTime(cls.time) + ' · ' + cls.program + (cls.instructor ? ' · ' + cls.instructor : '')) + '</div>' +
+        (isLocked
+          ? '<div class="note">Kiosk locked on ' + esc(cls.title) + ' · ' + esc(rules.prettyTime(cls.time)) + '.</div><button type="button" class="big" data-act="kiosk-off">Unlock kiosk</button>'
+          : '<button type="button" class="big primary" data-act="kiosk" data-id="' + esc(cls.id) + '">' + uiLib.icon('lock') + ' Lock kiosk on this class</button>') +
+        '</div>';
+    });
+    return html;
   }
 
   function roster() {
@@ -452,6 +931,8 @@
   }
 
   function findPerson(id) {
+    var sample = window.CrmSampleRoster && window.CrmSampleRoster.member(id);
+    if (sample) return sample;
     var live = (ui.liveMembers || []).filter(function (row) { return row.id === id; })[0];
     if (live) return live;
     var preview = uiLib.people().filter(function (row) { return row.id === id; })[0];
@@ -480,8 +961,15 @@
     return rows.map(function (row) {
       var dot = row.card === 'expired' ? '<span class="dot hot"></span> ' : '';
       var pill = row.card === 'expired' ? '<span class="badge bad">Card expired</span>' : '<span class="badge ok">Ready</span>';
+      var waiverBadge = window.CrmWaivers ? window.CrmWaivers.badgeHtml(row) : '';
       var belt = row.belt === 'Yellow' ? 'belt-yellow' : row.belt === 'White' || row.belt === 'New' ? 'belt-white' : row.belt === 'Green' ? 'belt-green' : 'belt-gold';
-      return '<button type="button" class="rowbtn roster-row" data-act="checkin" data-id="' + esc(row.id) + '"><span class="avatar ' + belt + '">' + faceHtml(row) + '</span><span><strong>' + dot + 'Check in ' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + esc(row.belt + ' · ' + row.plan) + '</span></span>' + pill + '</button>';
+      var button = '<button type="button" class="rowbtn roster-row" data-act="checkin" data-id="' + esc(row.id) + '"><span class="avatar ' + belt + '">' + faceHtml(row) + '</span><span><strong>' + dot + 'Check in ' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + esc(row.belt + ' · ' + row.plan) + '</span></span>' + waiverBadge + pill + '</button>';
+      if (ui.waiverHold === row.id && window.CrmWaivers) {
+        var pack = window.CrmWaivers.requiredWaivers(window.CrmWaivers.contextForPerson(row));
+        var extra = ' data-person="' + esc(row.id) + '" data-kind="checkin" data-subject="' + esc(row.id) + '"';
+        button += window.CrmWaivers.promptHtml(pack, extra) + '<button type="button" class="big" data-act="checkin" data-force="1" data-id="' + esc(row.id) + '">Check in anyway</button>';
+      }
+      return button;
     }).join('');
   }
 
@@ -592,6 +1080,12 @@
     if (studio && view === 'retention') return head + studio.retentionHtml(studioCtx());
     if (studio && view === 'testing') return head + studio.testingHtml(studioCtx());
     if (studio && view === 'quizzes') return head + studio.quizzesHtml(studioCtx());
+    if (view === 'camp' && window.CrmSampleRoster) return head + window.CrmSampleRoster.campHtml(ui);
+    if (view === 'academy' && window.CrmSampleRoster) return head + window.CrmSampleRoster.nmaHtml(ui, store.today);
+    if (view === 'members' && ui.profileScreen && window.CrmProfile) return head + window.CrmProfile.screen(ui);
+    if (view === 'members' && window.CrmSampleRoster) {
+      return head + (window.CrmProfile ? window.CrmProfile.rosterBar() : '') + window.CrmSampleRoster.membersHtml(ui);
+    }
     var rows = filtered();
     var title = view === 'leads' ? 'Leads' : 'Members';
     var lede = view === 'leads'
@@ -646,13 +1140,16 @@
     return '<div class="drawer" role="dialog" aria-modal="true" aria-label="' + esc(who.first + ' ' + who.last) + '"><div class="panel">' +
       '<div class="sheet-pin"><div class="pin-note">Pinned note · ' + esc(who.note) + '</div>' +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
-      '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1><p class="lede">' + esc(who.program + ' · ' + uiLib.school(who.school).name) + '</p></div></div>' +
+      '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1><p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p></div></div>' +
+      (window.CrmProfile ? window.CrmProfile.drawerActions(who) : '') +
       journeyHtml(who) +
       '<h2>Emergency and pickup</h2>' + (contacts.length ? contacts.map(function (row) {
         return '<div class="card"><strong>' + esc(row.name) + '</strong><div class="meta">' + esc(row.kind + ' · ' + row.relationship) + '</div></div>';
       }).join('') : '<p class="quiet">None saved.</p>') +
       '<h2>Rank</h2><p>' + esc(who.belt) + ' belt · ' + esc(who.stripes) + ' of ' + esc(who.stripesNeed) + ' stripes</p><div class="bar"><span style="width:' + Math.round((who.stripes / Math.max(1, who.stripesNeed)) * 100) + '%"></span></div>' +
+      (window.CrmScheduler ? window.CrmScheduler.progressHtml(who, store.today, esc) : '') +
       '<h2>Tags</h2><span class="badge">' + esc(who.tag) + '</span> <span class="badge">' + esc(who.soldBy) + '</span>' +
+      (window.CrmWaivers ? window.CrmWaivers.profileCard(who, null, 'staff') : '') +
       '<h2>Upcoming payment</h2><div class="card">' + pay + '<p class="meta">Preview only. Nothing was charged.</p></div>' +
       (next ? '<button type="button" class="big primary" data-act="book-next" data-id="' + esc(next.id) + '">Book into ' + esc(next.title) + '</button>' : '<p class="quiet">No open class this week for this program.</p>') +
       '</div></div>';
@@ -680,7 +1177,7 @@
       if (!row || ids[row.id]) return;
       rows.push(rules.decorateEvent(row));
     });
-    return rules.sortStaffEvents(rows);
+    return rules.sortStaffEvents(rules.assignPublicLinks(rows));
   }
 
   function listedEvents() {
@@ -702,6 +1199,17 @@
       ui.eventTime = row.time;
       ui.eventLocation = row.locationId;
       ui.eventPortal = row.showInLvlupMemberPortal === true;
+      ui.eventSlug = row.slug || '';
+      ui.eventCapacity = row.capacity || 16;
+      ui.eventMemberPrice = ((Number(row.memberPriceCents) || 0) / 100).toFixed(2);
+      ui.eventGuestPrice = ((Number(row.nonMemberPriceCents) || 0) / 100).toFixed(2);
+      ui.eventAudience = row.audience === 'members' ? 'members' : 'public';
+      ui.eventPrograms = (row.eligiblePrograms || []).slice();
+      ui.eventOpens = row.registrationOpensOn || row.date;
+      ui.eventCloses = row.registrationClosesOn || row.endDate || row.date;
+      ui.eventPromo = row.promoCode || '';
+      ui.eventWaiver = row.waiverRequired === true;
+      ui.eventBlurb = row.blurb || '';
     } else if (ui.eventEditor === 'new') {
       ui.eventName = '';
       ui.eventType = 'Summer Camp';
@@ -709,6 +1217,17 @@
       ui.eventTime = '09:00';
       ui.eventLocation = schoolId();
       ui.eventPortal = rules.defaultShowInLvlupMemberPortal(schoolId(), 'Summer Camp');
+      ui.eventSlug = '';
+      ui.eventCapacity = 16;
+      ui.eventMemberPrice = '0.00';
+      ui.eventGuestPrice = '0.00';
+      ui.eventAudience = 'public';
+      ui.eventPrograms = [];
+      ui.eventOpens = store.today;
+      ui.eventCloses = store.today;
+      ui.eventPromo = '';
+      ui.eventWaiver = false;
+      ui.eventBlurb = '';
     }
     if (!silent) render();
   }
@@ -741,6 +1260,7 @@
       '<label class="portal-toggle"><input id="event-portal" type="checkbox"' + (ui.eventPortal ? ' checked' : '') + '>' +
       '<span><strong>Also show in LVLUP Member Portal</strong>' + livePill +
       '<small>On by default for Summer Camp and Parents\' Night Out at Go Ninja Waunakee and Go Ninja Verona. You can change it for any event.</small></span></label>' +
+      eventBookingFields() +
       '<label>Name<input id="event-name" value="' + esc(ui.eventName) + '" placeholder="Summer Camp"></label>' +
       '<label>Host school<select id="event-location">' + data.schools.map(function (row) {
         return eventOption(row.id, row.name, ui.eventLocation);
@@ -766,7 +1286,73 @@
       '<div>' + esc(when) + '</div>' +
       '<div class="meta">' + esc(place.name) + (place.city ? ' · ' + place.city : '') + '</div>' +
       '<p>' + esc(row.blurb || '') + '</p>' +
-      '<button type="button" class="big" data-act="event-edit" data-id="' + esc(row.id) + '">Edit event</button></article>';
+      '<button type="button" class="big" data-act="event-jump" data-id="' + esc(row.id) + '">Event details</button></article>';
+  }
+
+  function dollarsToCents(value) {
+    var n = Number(String(value || '').replace(/[^0-9.]/g, ''));
+    if (!isFinite(n) || n < 0) return 0;
+    return Math.round(n * 100);
+  }
+
+  function eventBookingFields() {
+    var programs = rules.eventPrograms.map(function (id) {
+      var on = ui.eventPrograms.indexOf(id) >= 0;
+      var label = id === 'go-ninja' ? 'Go Ninja' : id.charAt(0).toUpperCase() + id.slice(1);
+      return '<label class="checkline"><input type="checkbox" data-program="' + esc(id) + '"' + (on ? ' checked' : '') + '>' + esc(label) + '</label>';
+    }).join('');
+    return '<label>Public link<input id="event-slug" value="' + esc(ui.eventSlug) + '" placeholder="parents-night-out-2026-12-04" autocomplete="off"></label>' +
+      '<p class="meta">Lowercase letters, numbers, and hyphens. The date is added when this is blank.</p>' +
+      '<div class="event-grid"><label>Capacity<input id="event-capacity" inputmode="numeric" value="' + esc(ui.eventCapacity) + '"></label>' +
+      '<label>Who can book<select id="event-audience"><option value="public"' + (ui.eventAudience === 'public' ? ' selected' : '') + '>Open to the public</option><option value="members"' + (ui.eventAudience === 'members' ? ' selected' : '') + '>Members only</option></select></label></div>' +
+      '<div class="event-grid"><label>Member price<input id="event-member-price" inputmode="decimal" value="' + esc(ui.eventMemberPrice) + '"></label>' +
+      '<label>Guest price<input id="event-guest-price" inputmode="decimal" value="' + esc(ui.eventGuestPrice) + '"></label></div>' +
+      '<p class="meta">0 is Included. Nothing is charged from this preview.</p>' +
+      '<fieldset class="program-picks"><legend>Eligible programs</legend>' + programs + '<p class="meta">Leave every box off to allow every program.</p></fieldset>' +
+      '<div class="event-grid"><label>Registration opens<input id="event-opens" type="date" value="' + esc(ui.eventOpens) + '"></label>' +
+      '<label>Registration closes<input id="event-closes" type="date" value="' + esc(ui.eventCloses) + '"></label></div>' +
+      '<label>Promo code<input id="event-promo" value="' + esc(ui.eventPromo) + '" placeholder="CAMP10" autocomplete="off"></label>' +
+      '<label class="checkline"><input id="event-waiver" type="checkbox"' + (ui.eventWaiver ? ' checked' : '') + '>Waiver required</label>' +
+      '<label>Description<textarea id="event-blurb">' + esc(ui.eventBlurb) + '</textarea></label>';
+  }
+
+  function eventRoster(row) {
+    var seed = 0;
+    var id = String(row.id || '');
+    var i;
+    for (i = 0; i < id.length; i++) seed = (seed + id.charCodeAt(i) * (i + 1)) % 997;
+    var items = '';
+    var n = Number(row.registered) || 0;
+    for (i = 0; i < n; i++) items += '<li>' + esc(rules.samplePersonName(seed + i)) + ' <span class="meta">Registered</span></li>';
+    var wait = Number(row.waitlist) || 0;
+    for (i = 0; i < wait; i++) items += '<li>' + esc(rules.samplePersonName(seed + 100 + i)) + ' <span class="meta">Waitlist</span></li>';
+    var left = Math.max(0, (Number(row.capacity) || 0) - n);
+    return '<p class="meta">' + n + ' registered' + (wait ? ' · ' + wait + ' waitlisted' : '') + ' · ' + left + ' spots left</p>' +
+      '<ul class="roster-list">' + items + '</ul>';
+  }
+
+  function eventDetailSheet() {
+    if (!ui.eventFocus) return '';
+    var row = catalogEvents().filter(function (item) { return item.id === ui.eventFocus; })[0];
+    if (!row) return '';
+    var url = row.publicUrl || rules.publicEventUrl(row.brand, row.slug);
+    var qr = '';
+    try {
+      qr = window.CrmQr && window.CrmQr.svgUrl ? window.CrmQr.svgUrl(url, row.title) : '';
+    } catch (err) { qr = ''; }
+    var place = uiLib.school(row.locationId);
+    return '<div class="sheet event-sheet"><button type="button" class="sheet-back" data-act="event-close" aria-label="Close"></button>' +
+      '<div class="panel" id="event-detail" role="dialog" aria-label="' + esc(row.title) + '">' +
+      rules.eventBannerMedia(row, esc, function (id) { return uiLib.school(id).name; }) +
+      '<h2>' + esc(row.title) + '</h2>' +
+      '<p>' + esc(rules.prettyDate(row.date) + (row.endDate && row.endDate !== row.date ? ' – ' + rules.prettyDate(row.endDate) : '') + ' · ' + rules.prettyTime(row.time)) + '</p>' +
+      '<p class="meta">' + esc(place.name) + ' · ' + esc(rules.priceLabel(row.nonMemberPriceCents)) + '</p>' +
+      '<p class="share-link">' + esc(url).replace(/-/g, '-<wbr>') + '</p>' +
+      '<button type="button" class="big primary" data-act="copy-event-link" data-url="' + esc(url) + '">Copy link</button>' +
+      (qr ? '<div class="event-qr">' + qr + '</div>' : '') +
+      '<h3>Registrations</h3>' + eventRoster(row) +
+      eventEditor() +
+      '</div></div>';
   }
 
   function eventsSection() {
@@ -782,7 +1368,7 @@
       '<button type="button" class="big primary" data-act="event-new">New event</button></div>' +
       '<div class="event-board' + (ui.eventEditor ? ' open' : '') + '"><div class="event-list">' +
       (rows.length ? rows.map(eventCard).join('') : '<p class="quiet">No events in this filter.</p>') +
-      '</div>' + eventEditor() + '</div></section>';
+      '</div>' + (ui.eventFocus ? '' : eventEditor()) + '</div></section>';
   }
 
   function schedule() {
@@ -793,43 +1379,239 @@
       return '<div class="card"><strong>' + esc(row.role || 'Shift') + '</strong><div class="meta">' + esc((row.shift_date || row.date || '') + ' · ' + (row.start_local || '') + '–' + (row.end_local || '')) + '</div></div>';
     }).join('');
     var scheduleWhere = (store.schoolScope || 'all') === 'all' ? 'All Schools' : uiLib.school(schoolId()).name;
-    return '<h1>Schedule &amp; Events</h1>' + uiLib.liveNote(ui.liveNote) + '<p class="lede">' + esc(scheduleWhere) + '</p>' +
+    var manager = window.CrmScheduler ? window.CrmScheduler.panelHtml(schedCtx()) : '';
+    var ready = window.CrmScheduler ? window.CrmScheduler.readyHtml(uiLib.people(), store.today, esc, inView) : '';
+    var formOpen = ui.schedOpen === 'new' || ui.schedOpen === 'edit' || ui.schedOpen === 'exceptions';
+    return '<h1>Schedule &amp; Events</h1>' + uiLib.liveNote(ui.liveNote) + '<p class="lede">' + esc(scheduleWhere) + '. Tap a class for the sample roster.</p>' +
+      (formOpen ? manager : '') +
+      dayStrip() +
+      '<div class="chips">' + viewChips + '</div>' + viewBody() +
+      (formOpen ? '' : manager) +
+      ready +
       (shifts ? '<h2>Sandbox shifts</h2>' + shifts : '') +
       eventsSection() +
-      '<div class="chips">' + viewChips + '</div>' + viewBody() +
       '<h2>Bookings and waitlist</h2>' + bookingList();
   }
 
-  function viewBody() {
-    if (ui.view === 'month') {
-      var cells = rules.monthCells(ui.day);
-      var busy = {};
-      rules.classesForWeek(rules.mondayOf(ui.day)).concat(store.duplicated || [], catalogEvents()).forEach(function (row) {
-        if (!row.locationId || inView(row.locationId)) busy[row.date] = true;
-      });
-      return '<div class="cal">' + ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(function (d) { return '<div class="dow">' + d + '</div>'; }).join('') +
-        cells.map(function (cell) {
-          if (!cell.inMonth) return '<span></span>';
-          var cls = (cell.iso === ui.day ? ' on' : '') + (busy[cell.iso] ? ' has' : '');
-          return '<button type="button" class="' + cls + '" data-act="pick-day" data-date="' + cell.iso + '">' + cell.day + '</button>';
-        }).join('') + '</div>';
+  function dayStrip() {
+    var html = '';
+    var i;
+    for (i = 0; i < 14; i++) {
+      var iso = rules.addDays(store.today, i);
+      var closed = !anyOpen(iso);
+      var on = ui.day === iso;
+      var label = rules.prettyDate(iso).split(',')[0];
+      var dayNum = Number(String(iso).slice(8));
+      html += '<button type="button" class="day-chip' + (on ? ' on' : '') + (closed ? ' closed' : '') + '" data-act="pick-day" data-date="' + iso + '"><b>' + esc(label) + '</b><span>' + dayNum + '</span>' + (closed ? '<small>Closed</small>' : '') + '</button>';
     }
-    if (ui.view === 'week') {
-      var monday = rules.mondayOf(ui.day);
-      return [0, 1, 2, 3, 4, 5, 6].map(function (offset) {
-        var iso = rules.addDays(monday, offset);
-        var rows = classesHere(iso);
-        return '<h2>' + esc(rules.prettyDate(iso)) + '</h2>' + (rows.length ? rows.map(sessionCard).join('') : '<p class="quiet">No classes.</p>');
-      }).join('');
-    }
-    var rows = classesHere(ui.day);
-    return '<h2>' + esc(rules.prettyDate(ui.day)) + '</h2>' + (rows.length ? rows.map(sessionCard).join('') : '<p class="quiet">No classes this day.</p>') + extraEvents();
+    return '<div class="day-strip" aria-label="Next 14 days">' + html + '</div>';
   }
 
-  function sessionCard(cls) {
-    var where = (store.schoolScope || 'all') === 'all' ? uiLib.school(cls.locationId).name + ' · ' : '';
-    return '<div class="card"><h3>' + esc(cls.title) + '</h3><div>' + esc(where + rules.prettyTime(cls.time) + ' · ' + cls.program) + '</div><div class="meta">' + esc(cls.booked) + ' already in the sample · capacity ' + esc(cls.capacity) + '</div>' +
-      '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button></div>';
+  function classesBetween(from, to) {
+    var rows = [];
+    var cursor = rules.mondayOf(from);
+    var last = rules.mondayOf(to);
+    while (cursor <= last) {
+      rows = rows.concat(rules.classesForWeek(cursor));
+      cursor = rules.addDays(cursor, 7);
+    }
+    return rows.concat(store.duplicated || []).filter(function (cls) {
+      return cls.date >= from && cls.date <= to && inView(cls.locationId);
+    });
+  }
+
+  function anyOpen(iso) {
+    return data.schools.some(function (school) {
+      if (!inView(school.id) || !rules.schoolOpen(school.id, iso)) return false;
+      if (window.CrmScheduler && window.CrmScheduler.dayClosed(school.id, iso)) return false;
+      return true;
+    });
+  }
+
+  function viewBody() {
+    if (ui.view === 'month') return monthGrid();
+    if (ui.view === 'week') return weekGrid() + weekStack();
+    var rows = classesHere(ui.day);
+    var closed = !anyOpen(ui.day);
+    var empty = closed ? 'Closed this day.' : 'No classes this day.';
+    return '<h2>' + esc(rules.prettyDate(ui.day)) + '</h2>' + (rows.length ? rows.map(signupRow).join('') : '<p class="quiet">' + empty + '</p>') + extraEvents();
+  }
+
+  function monthGrid() {
+    var cells = rules.monthCells(ui.day);
+    var parts = String(ui.day).split('-');
+    var from = parts[0] + '-' + parts[1] + '-01';
+    var lastDay = new Date(Date.UTC(Number(parts[0]), Number(parts[1]), 0)).getUTCDate();
+    var to = parts[0] + '-' + parts[1] + '-' + String(lastDay).padStart(2, '0');
+    var counts = {};
+    classesBetween(from, to).forEach(function (cls) {
+      counts[cls.date] = (counts[cls.date] || 0) + 1;
+    });
+    return '<div class="cal month-cal">' + ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(function (d) { return '<div class="dow">' + d + '</div>'; }).join('') +
+      cells.map(function (cell) {
+        if (!cell.inMonth) return '<span></span>';
+        var count = counts[cell.iso] || 0;
+        var closed = !anyOpen(cell.iso);
+        var label = closed ? 'Closed' : (count + (count === 1 ? ' class' : ' classes'));
+        var chips = '';
+        if (!closed && count) {
+          var n = Math.min(count, 4);
+          chips = '<span class="day-chips" aria-hidden="true">' + new Array(n + 1).join('<i></i>') + '</span>';
+        }
+        var cls = (cell.iso === ui.day ? ' on' : '') + (count ? ' has' : '') + (closed ? ' closed' : '');
+        return '<button type="button" class="' + cls + '" data-act="pick-day" data-date="' + cell.iso + '"><b>' + cell.day + '</b><span class="meta">' + esc(label) + '</span>' + chips + '</button>';
+      }).join('') + '</div>';
+  }
+
+  function weekGrid() {
+    var monday = rules.mondayOf(ui.day);
+    var startMin = 9 * 60;
+    var endMin = 20 * 60 + 30;
+    var px = 46;
+    var height = ((endMin - startMin) / 60) * px;
+    var html = '<div class="timegrid" role="grid" aria-label="Week">';
+    html += '<div class="tg-head">Time</div>';
+    var offset;
+    for (offset = 0; offset < 7; offset++) {
+      var iso = rules.addDays(monday, offset);
+      html += '<button type="button" class="tg-head" data-act="pick-day" data-date="' + iso + '">' + esc(rules.prettyDate(iso)) + '</button>';
+    }
+    html += '<div class="tg-times" style="height:' + height + 'px">';
+    var t;
+    for (t = startMin; t < endMin; t += 60) {
+      html += '<div class="tg-hour" style="top:' + (((t - startMin) / 60) * px) + 'px">' + esc(rules.prettyTime(rules.hhmm(t))) + '</div>';
+    }
+    html += '</div>';
+    for (offset = 0; offset < 7; offset++) {
+      var day = rules.addDays(monday, offset);
+      var rows = classesHere(day).slice().sort(function (a, b) { return a.time.localeCompare(b.time); });
+      html += '<div class="tg-day" style="height:' + height + 'px">';
+      var windows = [];
+      data.schools.forEach(function (school) {
+        if (!inView(school.id)) return;
+        var open = rules.schoolOpen(school.id, day);
+        if (open) windows.push(open);
+      });
+      windows.sort(function (a, b) { return a.start - b.start; });
+      var merged = [];
+      windows.forEach(function (window) {
+        var last = merged[merged.length - 1];
+        if (last && window.start <= last.end) last.end = Math.max(last.end, window.end);
+        else merged.push({ start: window.start, end: window.end });
+      });
+      var cursor = startMin;
+      merged.forEach(function (window) {
+        var topStart = Math.max(window.start, startMin);
+        if (topStart > cursor) html += '<div class="tg-shade" style="top:' + (((cursor - startMin) / 60) * px) + 'px;height:' + (((topStart - cursor) / 60) * px) + 'px"></div>';
+        cursor = Math.max(cursor, Math.min(window.end, endMin));
+      });
+      if (!merged.length) html += '<div class="tg-shade" style="top:0;height:' + height + 'px"></div>';
+      else if (cursor < endMin) html += '<div class="tg-shade" style="top:' + (((cursor - startMin) / 60) * px) + 'px;height:' + (((endMin - cursor) / 60) * px) + 'px"></div>';
+      var laneEnd = [];
+      rows.forEach(function (cls) {
+        var start = rules.minutesOf(cls.time);
+        var end = start + (cls.dur || 50);
+        var lane = 0;
+        while (laneEnd[lane] > start) lane += 1;
+        cls.lane = lane;
+        laneEnd[lane] = end;
+      });
+      rows.forEach(function (cls) {
+        var start = rules.minutesOf(cls.time);
+        var dur = cls.dur || 50;
+        var top = ((start - startMin) / 60) * px;
+        var blockH = Math.max(28, (dur / 60) * px - 3);
+        var inset = Math.min(cls.lane, 2) * 12;
+        var where = (store.schoolScope || 'all') === 'all' ? uiLib.school(cls.locationId).name + ' · ' : '';
+        html += '<button type="button" class="tg-class ' + (cls.program === 'Go Ninja' ? 'ninja' : 'lvlup') + (cls.status === 'cancelled' ? ' off' : '') + '" style="top:' + top + 'px;height:' + blockH + 'px;left:' + (inset + 2) + 'px;right:4px" data-act="class-open" data-id="' + esc(cls.id) + '"><b>' + esc(cls.title) + '</b><small>' + esc(where + rules.prettyTime(cls.time)) + '</small></button>';
+      });
+      html += '</div>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function weekStack() {
+    var monday = rules.mondayOf(ui.day);
+    var html = '<div class="week-stack">';
+    var offset;
+    for (offset = 0; offset < 7; offset++) {
+      var iso = rules.addDays(monday, offset);
+      var rows = classesHere(iso);
+      html += '<section class="week-day"><h3>' + esc(rules.prettyDate(iso)) + '</h3>';
+      if (!rows.length) html += '<p class="quiet">' + (anyOpen(iso) ? 'No classes.' : 'Closed.') + '</p>';
+      else html += rows.map(signupRow).join('');
+      html += '</section>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function signupCounts(cls) {
+    return rules.classHeadcount(cls, store.bookings || []);
+  }
+
+  function signupRow(cls) {
+    var counts = signupCounts(cls);
+    var pct = counts.capacity ? Math.max(0, Math.min(100, Math.round((counts.enrolled / counts.capacity) * 100))) : 0;
+    var full = counts.capacity && counts.enrolled >= counts.capacity;
+    var wait = counts.waitlist ? '<div class="meta">' + counts.waitlist + (counts.waitlist === 1 ? ' on the waitlist' : ' on the waitlist') + '</div>' : '';
+    var gate = cls.gateLabel ? '<span class="meta">' + esc(cls.gateLabel) + (window.CrmScheduler ? ' · ' + esc(window.CrmScheduler.creditLabel(cls.creditWeight)) : '') + '</span>' : '';
+    var cancelled = cls.status === 'cancelled' ? '<span class="meta">Cancelled · ' + (cls.bookingsPolicy === 'cancel' ? 'bookings cancelled' : 'bookings kept') + '</span>' : '';
+    return '<button type="button" class="card signup-row' + (full ? ' full' : '') + (cls.status === 'cancelled' ? ' off' : '') + '" data-act="class-open" data-id="' + esc(cls.id) + '">' +
+      '<span class="signup-time">' + esc(rules.prettyTime(cls.time)) + '</span>' +
+      '<span class="signup-name"><strong>' + esc(cls.title) + '</strong><span class="meta">' + esc(uiLib.school(cls.locationId).name) + '</span>' + gate + cancelled + '</span>' +
+      '<span class="signup-count">' + counts.enrolled + '/' + counts.capacity + '</span>' +
+      '<span class="bar" aria-hidden="true"><span style="width:' + pct + '%"></span></span>' + wait + '</button>';
+  }
+
+  function classById(id) {
+    var from = rules.addDays(store.today, -7);
+    var to = rules.addDays(store.today, 21);
+    var rows = classesBetween(from, to).concat(store.duplicated || []);
+    return rows.filter(function (cls) { return cls.id === id; })[0] || null;
+  }
+
+  function rosterNames(cls) {
+    var counts = signupCounts(cls);
+    var named = (store.bookings || []).filter(function (row) {
+      return row.classId === cls.id && row.status === 'booked';
+    }).map(function (row) {
+      var who = uiLib.person(row.personId);
+      return who.first + ' ' + who.last;
+    });
+    var generated = [];
+    var seed = 0;
+    var i;
+    for (i = 0; i < String(cls.id).length; i++) seed = (seed + String(cls.id).charCodeAt(i) * (i + 1)) % 997;
+    for (i = 0; i < (Number(cls.booked) || 0); i++) generated.push(rules.samplePersonName(seed + i));
+    var wait = (store.bookings || []).filter(function (row) {
+      return row.classId === cls.id && row.status === 'waitlist';
+    }).map(function (row) {
+      var who = uiLib.person(row.personId);
+      return who.first + ' ' + who.last;
+    });
+    return { enrolled: generated.concat(named), waitlist: wait, counts: counts };
+  }
+
+  function classRosterSheet() {
+    if (!ui.classOpen) return '';
+    var cls = classById(ui.classOpen);
+    if (!cls) return '';
+    var roster = rosterNames(cls);
+    var names = roster.enrolled.map(function (name) {
+      return '<li>' + esc(name) + '</li>';
+    }).join('');
+    var wait = roster.waitlist.length ? '<h3>Waitlist</h3><ul class="roster-list">' + roster.waitlist.map(function (name) {
+      return '<li>' + esc(name) + '</li>';
+    }).join('') + '</ul>' : '';
+    return '<div class="sheet roster-sheet"><button type="button" class="sheet-back" data-act="class-close" aria-label="Close"></button><div class="panel" role="dialog" aria-label="' + esc(cls.title) + ' roster"><h2>' + esc(cls.title) + '</h2>' +
+      '<p class="lede">' + esc(rules.prettyDate(cls.date) + ' · ' + rules.prettyTime(cls.time) + ' · ' + uiLib.school(cls.locationId).name) + '</p>' +
+      '<p class="meta">' + roster.counts.enrolled + ' of ' + roster.counts.capacity + ' enrolled. Sample names.</p>' +
+      '<ul class="roster-list">' + names + '</ul>' + wait +
+      (window.CrmScheduler ? window.CrmScheduler.rosterExtra(cls, schedCtx()) : '') +
+      '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button>' +
+      '<button type="button" class="big" data-act="class-close">Close</button></div></div>';
   }
 
   function extraEvents() {
@@ -848,7 +1630,8 @@
     return rows.map(function (row) {
       var who = uiLib.person(row.personId);
       var cls = classesHere(ui.day).filter(function (item) { return item.id === row.classId; })[0];
-      return '<div class="card"><strong>' + esc(who.first) + '</strong><div class="meta">' + esc((cls ? cls.title : 'Class') + ' · ' + (row.status === 'waitlist' ? 'Waitlist' : 'Booked')) + '</div></div>';
+      var where = cls ? uiLib.school(cls.locationId).name + ' · ' + cls.title + ' · ' + rules.prettyTime(cls.time) : 'Class';
+      return '<div class="card"><strong>' + esc(who.first + ' ' + who.last) + '</strong><div class="meta">' + esc(where + ' · ' + (row.status === 'waitlist' ? 'Waitlist' : 'Booked from the member app')) + '</div></div>';
     }).join('');
   }
 
@@ -1288,6 +2071,8 @@
   }
 
   function onClick(event) {
+    var waiverEl = event.target.closest('[data-act]');
+    if (waiverEl && window.CrmWaivers && window.CrmWaivers.handle(waiverEl.getAttribute('data-act'), waiverEl, staffWaiverCtx())) return;
     var el = event.target.closest('[data-act]');
     if (!el) return;
     var act = el.getAttribute('data-act');
@@ -1304,6 +2089,25 @@
       return;
     }
     if (act === 'sign-open') { ui.signOpen = true; render(); return; }
+    if (act === 'event-jump') {
+      openEventEditor(el.getAttribute('data-id'), true);
+      ui.eventFocus = ui.eventEditor && ui.eventEditor !== 'new' ? ui.eventEditor : '';
+      render();
+      return;
+    }
+    if (act === 'event-close') {
+      ui.eventFocus = '';
+      ui.eventEditor = '';
+      render();
+      return;
+    }
+    if (act === 'copy-event-link') {
+      var link = el.getAttribute('data-url') || '';
+      var copied = function () { toast('ok', 'Link copied.'); };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(copied, copied);
+      else copied();
+      return;
+    }
     if (act === 'today-view') {
       var nextView = el.getAttribute('data-view');
       ui.todayView = nextView === 'tasks' ? 'tasks' : nextView === 'lobby' ? 'lobby' : 'desk';
@@ -1335,18 +2139,41 @@
       toast('ok', 'Metrics CSV downloaded.');
       return;
     }
+    if (window.CrmScheduler && window.CrmScheduler.handle(act, el, schedCtx())) return;
     if (window.CrmHousehold && window.CrmHousehold.handle(act, el, studioCtx())) return;
     if (window.CrmGrowth && window.CrmGrowth.handle(act, el, studioCtx())) return;
     if (window.CrmStudio && window.CrmStudio.handle(act, el, studioCtx())) return;
     if (act === 'photo-filter') { ui.photoFilter = el.getAttribute('data-id') || 'pending'; render(); return; }
     if (act === 'photo-mod') { moderatePhoto(el.getAttribute('data-id'), el.getAttribute('data-photo-act')); return; }
     if (window.CrmReferrals && window.CrmReferrals.handle(act, el, studioCtx())) return;
+    if (act === 'party-open') { ui.partyScreen = el.getAttribute('data-id') || 'list'; ui.partyLeads = ''; ui.tab = 'today'; render(); return; }
+    if (act === 'party-back' || act === 'party-list') { ui.partyScreen = 'list'; ui.partyLeads = ''; ui.tab = 'today'; render(); return; }
+    if (act === 'party-close') { ui.partyScreen = ''; ui.partyLeads = ''; render(); return; }
+    if (act === 'party-leads') { ui.partyLeads = ui.partyLeads === el.getAttribute('data-id') ? '' : (el.getAttribute('data-id') || ''); render(); return; }
+    if (act === 'party-print') { window.print(); return; }
+    if (act === 'party-copy') {
+      var partyText = el.getAttribute('data-url') || '';
+      var partyTarget = el.getAttribute('data-target');
+      if (partyTarget) {
+        var partyNode = document.getElementById(partyTarget);
+        partyText = partyNode ? partyNode.value : partyText;
+      }
+      var partyCopied = function () { toast('ok', 'Copied.'); };
+      if (navigator.clipboard && navigator.clipboard.writeText && partyText) navigator.clipboard.writeText(partyText).then(partyCopied, partyCopied);
+      else partyCopied();
+      return;
+    }
     if (act === 'tab') {
+      ui.partyScreen = '';
       ui.tab = el.getAttribute('data-tab');
+      ui.waiverScreen = '';
+      ui.moreOpen = false;
       ui.drawer = '';
+      ui.profileScreen = '';
       ui.quickId = '';
       ui.toast = null;
       if (ui.tab === 'people' && ui.peopleView === 'metrics') history.replaceState(null, '', '#metrics');
+      if (ui.tab === 'waivers') history.replaceState(null, '', '#waivers');
       if (ui.tab === 'schedule') {
         var next = upcomingHere()[0];
         if (next) ui.day = next.date;
@@ -1412,6 +2239,11 @@
     if (act === 'checkin') {
       var who = findPerson(el.getAttribute('data-id'));
       if (who.card === 'expired') { toast('bad', 'Card expired. Ask them to update the card before you check them in.'); return; }
+      if (window.CrmWaivers && el.getAttribute('data-force') !== '1') {
+        var waiverPack = window.CrmWaivers.requiredWaivers(window.CrmWaivers.contextForPerson(who));
+        if (waiverPack.prompt) { ui.waiverHold = who.id; render(); return; }
+      }
+      ui.waiverHold = '';
       store.checkins.unshift({ personId: who.id, ok: true });
       save();
       if (uiLib.dataMode() !== 'live') { toast('ok', 'Checked in. ' + who.first + ' is here.'); return; }
@@ -1427,6 +2259,8 @@
       return;
     }
     if (act === 'fulfill') { advance(el.getAttribute('data-id')); return; }
+    if (window.CrmProfile && window.CrmProfile.handle(act, el, Object.assign({ findPerson: findPerson, today: store.today }, studioCtx()))) return;
+    if (window.CrmSampleRoster && window.CrmSampleRoster.handle(act, el, ui)) { render(); return; }
     if (act === 'filter') { ui.filter = el.getAttribute('data-id'); render(); return; }
     if (act === 'close') { ui.drawer = ''; render(); return; }
     if (act === 'pay-edit') { ui.editPay = true; render(); return; }
@@ -1469,9 +2303,9 @@
     if (act === 'view') { ui.view = el.getAttribute('data-view'); render(); return; }
     if (act === 'pick-day') { ui.day = el.getAttribute('data-date'); ui.view = 'day'; render(); return; }
     if (act === 'duplicate') { duplicate(el.getAttribute('data-id')); return; }
-    if (act === 'event-new') { openEventEditor('new'); return; }
+    if (act === 'event-new') { ui.eventFocus = ''; openEventEditor('new'); return; }
     if (act === 'event-edit') { openEventEditor(el.getAttribute('data-id')); return; }
-    if (act === 'event-cancel') { ui.eventEditor = ''; render(); return; }
+    if (act === 'event-cancel') { ui.eventEditor = ''; ui.eventFocus = ''; render(); return; }
     if (act === 'event-filter') { ui.eventFilter = el.getAttribute('data-filter') || 'all'; render(); return; }
     if (act === 'event-save' || act === 'add-event') { saveEvent(); return; }
     if (act === 'template') {
@@ -1503,9 +2337,72 @@
     if (act === 'clock') { clockShift(); return; }
     if (act === 'break') { toggleBreak(); return; }
     if (act === 'payroll') { exportPayroll(); return; }
+    if (act === 'task-sheet') { ui.taskSheet = el.getAttribute('data-sheet') || 'daily'; ui.onePhase = ui.taskSheet; render(); return; }
     if (act === 'task-toggle') { toggleTask(el.getAttribute('data-id')); return; }
-    if (act === 'task-add') { addOneOff(); return; }
-    if (act === 'reset') { store = uiLib.reset(); ui.connect = false; ui.drawer = ''; toast('ok', 'Sample data is fresh.'); return; }
+    if (act === 'more') { ui.moreOpen = !ui.moreOpen; render(); return; }
+    if (act === 'more-off') { ui.moreOpen = false; render(); return; }
+    if (act === 'go-shift') {
+      var jumpMin = el.getAttribute('data-min');
+      var prodState = ensureProductivity();
+      if (jumpMin && window.CrmProductivity) {
+        var jumpPicked = window.CrmProductivity.clampMinutes(jumpMin);
+        if (jumpPicked != null) {
+          prodState.minutes = jumpPicked;
+          prodState.minutesTouched = true;
+          save();
+        }
+      }
+      ui.tab = 'shift';
+      ui.moreOpen = false;
+      ui.drawer = '';
+      history.replaceState(null, '', '#shift');
+      render();
+      if (el.getAttribute('data-focus') === 'time') {
+        var timeCard = document.getElementById('have-time');
+        if (timeCard && timeCard.scrollIntoView) timeCard.scrollIntoView({ block: 'start' });
+      }
+      return;
+    }
+    if (act === 'time-shift') {
+      var shiftState = ensureProductivity();
+      shiftState.minutesTouched = false;
+      save();
+      render();
+      return;
+    }
+    if (act === 'class-open') { ui.classOpen = el.getAttribute('data-id') || ''; render(); return; }
+    if (act === 'class-close') { ui.classOpen = ''; render(); return; }
+    if (act === 'log-cat') { ui.logCategory = el.getAttribute('data-id') || 'other'; render(); return; }
+    if (act === 'log-min') { ui.logMinutes = Number(el.getAttribute('data-min')) || 15; render(); return; }
+    if (act === 'log-save') { saveWorkLog(); return; }
+    if (act === 'review-toggle') { ui.reviewLogs = !ui.reviewLogs; render(); return; }
+    if (act === 'log-approve') { setLogStatus(el.getAttribute('data-id'), 'approved'); return; }
+    if (act === 'log-reject') { setLogStatus(el.getAttribute('data-id'), 'rejected'); return; }
+    if (act === 'log-edit') { ui.logEdit = el.getAttribute('data-id') || ''; ui.reviewLogs = true; render(); return; }
+    if (act === 'log-adjust') { adjustLog(el.getAttribute('data-id'), Number(el.getAttribute('data-min'))); return; }
+    if (act === 'log-follow-done') { closeFollowUp(el.getAttribute('data-id')); return; }
+    if (act === 'time-pick') {
+      var picked = window.CrmProductivity ? window.CrmProductivity.clampMinutes(el.getAttribute('data-min')) : null;
+      if (picked == null) return;
+      var pickedState = ensureProductivity();
+      pickedState.minutes = picked;
+      pickedState.minutesTouched = true;
+      save();
+      render();
+      return;
+    }
+    if (act === 'time-custom') {
+      var typed = (document.getElementById('time-custom') || {}).value;
+      var customMin = window.CrmProductivity ? window.CrmProductivity.clampMinutes(typed) : null;
+      if (customMin == null) { toast('bad', 'Enter 5 to 480 minutes.'); return; }
+      var customState = ensureProductivity();
+      customState.minutes = customMin;
+      customState.minutesTouched = true;
+      save();
+      toast('ok', customMin + ' minutes. Here is a plan that fits.');
+      return;
+    }
+    if (act === 'reset') { store = uiLib.reset(); if (window.CrmProfile) window.CrmProfile.reset(); ui.connect = false; ui.drawer = ''; ui.profileScreen = ''; toast('ok', 'Sample data is fresh.'); return; }
     if (act === 'qbo-entity') { ui.qboEntity = el.getAttribute('data-id'); ui.qboRemote = null; ui.qboLiveKey = ''; render(); return; }
     if (act === 'qbo-period') {
       ui.qboPeriod = el.getAttribute('data-id');
@@ -1582,6 +2479,8 @@
       program: cls.program,
       belts: cls.belts,
       locationId: cls.locationId,
+      dur: cls.dur,
+      instructor: cls.instructor,
       capacity: cls.capacity,
       booked: 0,
     });
@@ -1599,9 +2498,23 @@
     var name = nameEl ? nameEl.value.trim() : '';
     var date = dateEl ? dateEl.value : '';
     if (!name || !date) { toast('bad', 'Add a name and a date.'); return; }
+    var slugEl = document.getElementById('event-slug');
+    var slug = slugEl ? slugEl.value.trim().toLowerCase() : '';
+    if (slug && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) {
+      toast('bad', 'Use lowercase letters, numbers, and hyphens in the link.');
+      return;
+    }
+    var promoEl = document.getElementById('event-promo');
+    var promo = promoEl ? promoEl.value.trim().toUpperCase() : '';
+    if (promo && !/^[A-Z0-9]{2,16}$/.test(promo)) { toast('bad', 'Promo codes use letters and numbers.'); return; }
+    var programs = [];
+    document.querySelectorAll('[data-program]').forEach(function (box) {
+      if (box.checked) programs.push(box.getAttribute('data-program'));
+    });
     var prior = ui.eventEditor && ui.eventEditor !== 'new'
       ? catalogEvents().filter(function (item) { return item.id === ui.eventEditor; })[0]
       : null;
+    var blurbEl = document.getElementById('event-blurb');
     var row = rules.decorateEvent({
       id: prior ? prior.id : ('ev-' + Date.now()),
       title: name,
@@ -1611,11 +2524,20 @@
       time: timeEl && timeEl.value ? timeEl.value : '18:00',
       locationId: locEl ? locEl.value : schoolId(),
       showInLvlupMemberPortal: !!(portalEl && portalEl.checked),
-      blurb: prior ? prior.blurb : 'Added from the staff desk. Nothing was charged.',
-      capacity: prior ? prior.capacity : 16,
+      blurb: blurbEl ? blurbEl.value.trim().slice(0, 240) : (prior ? prior.blurb : 'Added from the staff desk. Nothing was charged.'),
+      capacity: Math.max(1, Math.min(200, Number((document.getElementById('event-capacity') || {}).value) || (prior ? prior.capacity : 16))),
       registered: prior ? prior.registered : 0,
-      memberPriceCents: prior ? prior.memberPriceCents : 0,
-      nonMemberPriceCents: prior ? prior.nonMemberPriceCents : 0,
+      memberPriceCents: dollarsToCents((document.getElementById('event-member-price') || {}).value),
+      nonMemberPriceCents: dollarsToCents((document.getElementById('event-guest-price') || {}).value),
+      slug: slug,
+      audience: (document.getElementById('event-audience') || {}).value === 'members' ? 'members' : 'public',
+      eligiblePrograms: programs,
+      waiverRequired: !!((document.getElementById('event-waiver') || {}).checked),
+      registrationOpensOn: (document.getElementById('event-opens') || {}).value || date,
+      registrationClosesOn: (document.getElementById('event-closes') || {}).value || date,
+      promoCode: promo,
+      waitlist: prior ? prior.waitlist : 0,
+      photo: prior ? prior.photo : '',
     });
     var inCatalog = rules.studioEvents(store.today).some(function (item) { return item.id === row.id; });
     if (!prior) {
@@ -1627,12 +2549,16 @@
       store.eventEdits = store.eventEdits || {};
       store.eventEdits[row.id] = row;
     }
-    ui.eventName = '';
-    ui.eventEditor = '';
+    var stay = !!ui.eventFocus;
     ui.portalTouched = false;
+    if (stay) openEventEditor(row.id, true);
+    else { ui.eventName = ''; ui.eventEditor = ''; ui.eventFocus = ''; }
     save();
+    var listed = catalogEvents().filter(function (item) { return item.id === row.id; })[0];
     var shown = rules.isCrossBrandLvlupOffer(row);
-    var note = shown ? 'Saved. Shown to LVLUP members. Nothing was charged.' : 'Saved. Nothing was charged.';
+    var note = slug && listed && listed.slug !== slug
+      ? 'That link was taken. Saved as ' + listed.slug + '. Nothing was charged.'
+      : (shown ? 'Saved. Shown to LVLUP members. Nothing was charged.' : 'Saved. Nothing was charged.');
     if (uiLib.dataMode() === 'live' && uiLib.token()) {
       uiLib.api((prior ? '/v1/events/' + encodeURIComponent(row.id) : '/v1/events'), {
         method: prior ? 'PATCH' : 'POST',
@@ -1645,6 +2571,15 @@
           endsOn: row.endDate,
           time: row.time,
           capacity: row.capacity,
+          slug: listed ? listed.slug : row.slug,
+          audience: row.audience,
+          eligiblePrograms: row.eligiblePrograms,
+          waiverRequired: row.waiverRequired,
+          registrationOpensOn: row.registrationOpensOn,
+          registrationClosesOn: row.registrationClosesOn,
+          promoCode: row.promoCode,
+          memberPriceCents: row.memberPriceCents,
+          nonMemberPriceCents: row.nonMemberPriceCents,
           showInLvlupMemberPortal: row.showInLvlupMemberPortal,
         },
       }).then(function (res) {
@@ -1756,6 +2691,193 @@
     });
   }
 
+  function ensureProductivity() {
+    var lib = window.CrmProductivity;
+    if (!lib) return null;
+    var state = store.productivity;
+    var stale = !state || state.v !== 1 || !Array.isArray(state.awards) || !state.claims;
+    var known = !stale && state.awards.some(function (row) { return lib.taskById(row.taskId); });
+    if (stale || (state.awards.length && !known)) {
+      var next = lib.freshState(store.today);
+      if (state && state.staffId && lib.staffById(state.staffId)) next.staffId = state.staffId;
+      if (state && state.minutesTouched && lib.clampMinutes(state.minutes) != null) {
+        next.minutes = state.minutes;
+        next.minutesTouched = true;
+      }
+      if (state && Array.isArray(state.logs)) next.logs = state.logs;
+      store.productivity = next;
+      save();
+    } else {
+      store.productivity.customTasks = store.productivity.customTasks || [];
+      store.productivity.logs = store.productivity.logs || [];
+      if (store.productivity.minutesTouched == null) store.productivity.minutesTouched = false;
+      if (lib.clampMinutes(store.productivity.minutes) == null) store.productivity.minutes = 90;
+    }
+    return store.productivity;
+  }
+
+  function prodSchool() {
+    var scope = store.schoolScope || 'all';
+    if (scope !== 'all') return scope;
+    var state = ensureProductivity();
+    var person = state && window.CrmProductivity.staffById(state.staffId);
+    return person ? person.school : schoolId();
+  }
+
+  function productivityHtml(suggestion) {
+    if (!window.CrmProductivity) return '';
+    return window.CrmProductivity.panelHtml({
+      esc: esc,
+      state: ensureProductivity(),
+      today: store.today,
+      school: prodSchool(),
+      schoolName: function (id) { return uiLib.school(id).name; },
+      hint: suggestion ? suggestion.note : '',
+      shiftMinutes: suggestion ? suggestion.minutes : 0,
+    });
+  }
+
+  function taskRecord(id) {
+    var lib = window.CrmProductivity;
+    if (!lib) return null;
+    var known = lib.taskById(id);
+    if (known) return known;
+    var state = ensureProductivity();
+    var custom = state && (state.customTasks || []).filter(function (row) { return row.id === id; })[0];
+    if (custom) return custom;
+    var extra = deskState().extras.filter(function (row) { return row.id === id; })[0];
+    return extra ? lib.extraTask(extra) : null;
+  }
+
+  function taskEstimate(id) {
+    var task = taskRecord(id);
+    return task && window.CrmProductivity ? window.CrmProductivity.estimateLabel(task) : '';
+  }
+
+  function taskCredit(id) {
+    var lib = window.CrmProductivity;
+    var state = ensureProductivity();
+    var task = taskRecord(id);
+    if (!lib || !state || !task) return '';
+    var person = lib.staffById(state.staffId);
+    if (!person) return '';
+    var period = lib.periodKey(task, store.today);
+    var award = (state.awards || []).filter(function (row) {
+      return row.staffId === person.id && row.taskId === id && row.periodKey === period;
+    })[0];
+    if (award) return '+' + award.points + ' pts toward this week';
+    var key = lib.claimKey(person.id, id, period);
+    if (state.claims && state.claims[key]) return 'Already counted this period';
+    return '';
+  }
+
+  function applyProductivity(id, done) {
+    var lib = window.CrmProductivity;
+    if (!lib) return '';
+    var state = ensureProductivity();
+    var task = taskRecord(id);
+    if (!state || !task) return '';
+    var person = lib.staffById(state.staffId) || lib.STAFF[0];
+    var period = lib.periodKey(task, store.today);
+    var key = lib.claimKey(person.id, task.id, period);
+    if (done) {
+      var result = lib.award({ task: task, staffId: person.id, onDate: store.today, claims: state.claims });
+      if (result.repeat) return 'Marked complete. Already counted for this period.';
+      state.claims[result.claimKey] = { points: result.points, timing: result.timing, onDate: store.today };
+      state.awards.push({
+        staffId: person.id,
+        taskId: task.id,
+        periodKey: result.periodKey,
+        onDate: store.today,
+        points: result.points,
+        timing: result.timing,
+      });
+      return 'Marked complete. ' + result.points + ' points toward this week.';
+    }
+    var had = !!(state.claims && state.claims[key]);
+    state.awards = (state.awards || []).filter(function (row) {
+      return !(row.staffId === person.id && row.taskId === task.id && row.periodKey === period);
+    });
+    if (had) return 'Cleared. Those points come off, and this period does not pay twice.';
+    return 'Cleared on this device.';
+  }
+
+  function saveWorkLog() {
+    var lib = window.CrmProductivity;
+    var person = currentStaff();
+    if (!lib || !person) return;
+    var desc = (ui.logDesc || (document.getElementById('log-desc') || {}).value || '').trim();
+    var note = (ui.logNote || (document.getElementById('log-note') || {}).value || '').trim();
+    var custom = lib.clampMinutes((document.getElementById('log-custom') || {}).value);
+    var minutes = custom != null ? custom : ui.logMinutes;
+    if (!desc && !ui.logCategory) { toast('bad', 'Pick a category or describe the work.'); return; }
+    if (!minutes) { toast('bad', 'Add the minutes.'); return; }
+    var cat = lib.LOG_CATEGORIES.filter(function (row) { return row.id === ui.logCategory; })[0] || lib.LOG_CATEGORIES[lib.LOG_CATEGORIES.length - 1];
+    var scored = lib.scoreLog(cat.weightKey, minutes);
+    var studentId = (ui.logStudent || (document.getElementById('log-student') || {}).value || '').trim();
+    var student = logStudents().filter(function (row) { return row.id === studentId; })[0];
+    var followBox = document.getElementById('log-follow');
+    var row = {
+      id: 'log-' + Date.now().toString(36),
+      staffId: person.id,
+      category: cat.id,
+      weightKey: cat.weightKey,
+      title: desc || cat.label,
+      minutes: scored.minutes,
+      points: scored.points,
+      studentId: student ? student.id : '',
+      studentName: student ? (student.first + ' ' + student.last) : '',
+      note: note,
+      onDate: store.today,
+      status: 'pending',
+      followUp: followBox && followBox.checked ? { open: true, note: note || desc || cat.label } : null,
+      at: new Date().toISOString(),
+    };
+    var state = ensureProductivity();
+    state.logs = state.logs || [];
+    state.logs.unshift(row);
+    ui.logDesc = '';
+    ui.logNote = '';
+    ui.logStudent = '';
+    save();
+    toast('ok', 'Logged. ' + row.points + ' points, pending a manager review. Nothing was sent.');
+  }
+
+  function findLog(id) {
+    var state = ensureProductivity();
+    return (state.logs || []).filter(function (row) { return row.id === id; })[0] || null;
+  }
+
+  function setLogStatus(id, status) {
+    var row = findLog(id);
+    if (!row) return;
+    row.status = status;
+    if (status === 'rejected') row.points = 0;
+    save();
+    toast('ok', status === 'approved' ? 'Approved. The points stay.' : 'Rejected. Those points come off.');
+  }
+
+  function adjustLog(id, minutes) {
+    var lib = window.CrmProductivity;
+    var row = findLog(id);
+    if (!lib || !row || !minutes) return;
+    var scored = lib.scoreLog(row.weightKey, minutes);
+    row.minutes = scored.minutes;
+    row.points = scored.points;
+    row.status = 'adjusted';
+    ui.logEdit = '';
+    save();
+    toast('ok', 'Adjusted to ' + row.minutes + ' minutes. ' + row.points + ' points.');
+  }
+
+  function closeFollowUp(id) {
+    var row = findLog(id);
+    if (!row || !row.followUp) return;
+    row.followUp.open = false;
+    save();
+    toast('ok', 'Follow-up marked done.');
+  }
+
   function toggleTask(id) {
     var initials = initialsOf();
     if (!initials) { toast('bad', 'Add 1 to 4 initials first.'); return; }
@@ -1763,9 +2885,10 @@
     var done = !bag[id];
     if (done) bag[id] = { at: new Date().toISOString(), initials: initials };
     else delete bag[id];
+    var note = applyProductivity(id, done);
     save();
     if (uiLib.dataMode() !== 'live' || !uiLib.token()) {
-      toast('ok', done ? 'Marked complete on this device.' : 'Cleared on this device.');
+      toast('ok', note || (done ? 'Marked complete on this device.' : 'Cleared on this device.'));
       return;
     }
     uiLib.api('/v1/desk/tasks', {
@@ -1775,34 +2898,6 @@
       if (res.offline) toast('bad', 'Saved on this device. The sandbox API is offline.');
       else if (!res.ok) toast('ok', 'Saved on this device. The sandbox did not store this check.');
       else toast('ok', 'Saved. Nothing was charged.');
-    });
-  }
-
-  function addOneOff() {
-    var initials = initialsOf();
-    var title = (document.getElementById('one-title').value || '').trim();
-    var phase = document.getElementById('one-phase').value;
-    if (!initials) { toast('bad', 'Add 1 to 4 initials first.'); return; }
-    if (title.length < 2) { toast('bad', 'Name the task in a short sentence.'); return; }
-    var row = { id: 'extra-' + Date.now().toString(36), locationId: schoolId(), phase: phase, title: title };
-    deskState().extras.push(row);
-    ui.oneTitle = '';
-    ui.onePhase = phase;
-    save();
-    if (uiLib.dataMode() !== 'live' || !uiLib.token()) {
-      toast('ok', 'Task added on this device.');
-      return;
-    }
-    uiLib.api('/v1/desk/tasks', {
-      method: 'POST',
-      body: { action: 'add', locationId: schoolId(), phase: phase, title: title, initials: initials },
-    }).then(function (res) {
-      if (res.ok && res.body && res.body.id) {
-        row.id = res.body.id;
-        save();
-        toast('ok', 'Task added. Nothing was charged.');
-      } else if (res.offline) toast('bad', 'Task added on this device. The sandbox API is offline.');
-      else toast('ok', 'Task added on this device. The sandbox did not store it.');
     });
   }
 
@@ -1966,8 +3061,10 @@
     if (event.target.id === 'ref-friend') ui.referrerFriend = event.target.value;
     if (event.target.id === 'ref-email') ui.referrerEmail = event.target.value;
     if (event.target.id === 'ref-reason') ui.referrerReason = event.target.value;
+    if (event.target.id === 'pf-dob' && window.CrmProfile) window.CrmProfile.paintAge(event.target.value, store.today);
     if (event.target.id === 'people-q' || event.target.id === 'checkin-q') {
       ui.query = event.target.value;
+      if (event.target.id === 'people-q') ui.rosterPage = 1;
       render();
       var box = document.getElementById(event.target.id);
       if (box) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
@@ -1976,6 +3073,8 @@
     if (event.target.id === 'event-name') ui.eventName = event.target.value;
     if (event.target.id === 'desk-initials') deskState().initials = event.target.value;
     if (event.target.id === 'one-title') ui.oneTitle = event.target.value;
+    if (event.target.id === 'log-desc') ui.logDesc = event.target.value;
+    if (event.target.id === 'log-note') ui.logNote = event.target.value;
     if (event.target.id === 'one-phase') ui.onePhase = event.target.value;
     if (event.target.classList && event.target.classList.contains('spend-input')) {
       ui.spendDraft[event.target.getAttribute('data-key')] = event.target.value;
@@ -2018,12 +3117,65 @@
       applyScope(event.target.value, false);
       return;
     }
+    if (event.target.id === 'log-student') { ui.logStudent = event.target.value; return; }
+    if (event.target.id === 'prod-staff') {
+      var chosen = window.CrmProductivity && window.CrmProductivity.staffById(event.target.value);
+      if (!chosen) return;
+      var prod = ensureProductivity();
+      prod.staffId = chosen.id;
+      deskState().initials = chosen.initials;
+      save();
+      render();
+      return;
+    }
     if (event.target.id === 'qbo-from' || event.target.id === 'qbo-through') {
       ui.qboFrom = (document.getElementById('qbo-from') || {}).value || '';
       ui.qboThrough = (document.getElementById('qbo-through') || {}).value || '';
       ui.qboRemote = null;
       ui.qboLiveKey = '';
       ui.qboLiveError = '';
+      render();
+    }
+  });
+  window.addEventListener('hashchange', function () {
+    var hash = location.hash;
+    var opened = profileBoot();
+    if (opened) {
+      ui.tab = 'people';
+      ui.peopleView = 'members';
+      ui.profileScreen = opened;
+      ui.drawer = '';
+      ui.profileDraft = null;
+      ui.profileContacts = null;
+      ui.profileError = '';
+      ui.profileConfirm = '';
+      render();
+      return;
+    }
+    if (hash === '#camp' || hash === '#academy' || hash === '#members') {
+      ui.profileScreen = '';
+      ui.tab = 'people';
+      ui.peopleView = hash.slice(1);
+      ui.drawer = '';
+      render();
+      return;
+    }
+    if (hash === '#shift' || hash === '#tasks') {
+      ui.tab = 'shift';
+      ui.todayView = 'desk';
+      render();
+      return;
+    }
+    if (hash === '#waivers') {
+      ui.tab = 'waivers';
+      ui.waiverScreen = '';
+      ui.moreOpen = false;
+      render();
+      return;
+    }
+    if (hash === '#lobby' || hash === '#today') {
+      ui.tab = 'today';
+      ui.todayView = hash === '#lobby' ? 'lobby' : 'desk';
       render();
     }
   });

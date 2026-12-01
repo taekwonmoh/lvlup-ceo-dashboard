@@ -4,6 +4,8 @@ Nothing in this folder is deployed. Do not apply these migrations to Supabase pr
 
 Candidate billing cutover mornings are **4 January 2027** and, if that interval is not clean, **2 February 2027**. Neither date is scheduled. A school does not cut over until a full shadow interval matches GymDesk.
 
+Class booking and event booking move to the CRM on **January 1, 2027**. February 2 is not that date. It is only a fallback morning for tuition drafts. Public event links stay dark until `EVENT_PUBLIC_BOOKING_ENABLED` is turned on, and this build leaves that flag at `0`. See [EVENT-LINKS.md](EVENT-LINKS.md).
+
 ## Local
 
 ```bash
@@ -51,7 +53,7 @@ Database, in order:
 - `workers_dev` is true so a later sandbox deploy can use the workers.dev subdomain. There is no `routes` entry and no custom domain. `api.lvlupma.com` is not attached.
 - Hyperdrive config `lvlup-crm-db` is bound as `HYPERDRIVE` with id `d711e181a6bb4f869ca9ac79f69382f7`. That id is not a secret. The database password stays in Hyperdrive, not in git. Do not point this binding at `xxyndswrierztzdbjvrd`.
 
-Safety vars in that file stay sandbox / off: `AUTHORIZENET_MODE=sandbox`, `BILLING_CHARGES_ENABLED=0`, `QBO_ENABLED=0`, `AUTOMATION_DELIVERY_ENABLED=0`, `PUSH_DELIVERY_ENABLED=0`, `WEBHOOK_DELIVERY_ENABLED=0`, `CRM_ALLOW_LOCAL_TOKENS=0`, `FIREBASE_PROJECT_ID=lvlup-members-app`.
+Safety vars in that file stay sandbox / off: `AUTHORIZENET_MODE=sandbox`, `BILLING_CHARGES_ENABLED=0`, `QBO_ENABLED=0`, `AUTOMATION_DELIVERY_ENABLED=0`, `PUSH_DELIVERY_ENABLED=0`, `WEBHOOK_DELIVERY_ENABLED=0`, `PRODUCTIVITY_ENABLED=0`, `CRM_ALLOW_LOCAL_TOKENS=0`, `FIREBASE_PROJECT_ID=lvlup-members-app`.
 
 `CRM_ALLOW_LOCAL_TOKENS=0` means the Worker rejects the local HMAC tokens the tests use. The Node server still accepts those tokens when the variable is unset, which is how `npm test` signs in. For `wrangler dev` only, set `CRM_ALLOW_LOCAL_TOKENS=1` and `CRM_TOKEN_SECRET` in `worker/.dev.vars`. The Worker does not fall back to a built-in signing secret. Do not set the flag on a deployed Worker.
 
@@ -74,7 +76,7 @@ Safety vars in that file stay sandbox / off: `AUTHORIZENET_MODE=sandbox`, `BILLI
 5. DNS for `api.lvlupma.com` is a later change. Do not add it in this phase.
 6. Firebase stays the login provider (`lvlup-members-app`). The Worker verifies ID tokens. It does not write Firebase.
 7. GymDesk exports and CIM profile checks stay outside git. The import job in tests reads `crm/fixtures/platform/` only.
-8. QuickBooks OAuth for three companies is a separate approval. See [QUICKBOOKS.md](QUICKBOOKS.md). Authorize.net is one merchant per school (Mike, 2026-11-30). DeForest and Go Ninja do not charge on Waunakee's account. The QuickBooks company for Moh's Martial Arts still groups Waunakee, DeForest, and Go Ninja Waunakee.
+8. QuickBooks OAuth for three companies is a separate approval. See [QUICKBOOKS.md](QUICKBOOKS.md). Authorize.net is one merchant per school (Mike, 2026-11-30). DeForest and Go Ninja Waunakee do not charge on Waunakee's account. Go Ninja Verona’s account is unverified. Payment profiles link by the CIM customer profile id inside that school’s merchant, with no cross-merchant link. The QuickBooks company for Moh's Martial Arts still groups Waunakee, DeForest, and Go Ninja Waunakee.
 9. School geofence coordinates are not in git. Mike enters latitude, longitude, and a radius (100–150 m is the example) per school before any phone build uses check-in.
 10. Career milestones that say `needs_signoff` stay blank until Mike sets them. See [RANK-JOURNEY.md](RANK-JOURNEY.md).
 

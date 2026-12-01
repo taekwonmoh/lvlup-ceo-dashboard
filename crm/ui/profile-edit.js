@@ -1,0 +1,809 @@
+/* Profile edit, household manager, and parent self-edit. Sample preview only. */
+(function (root) {
+  var PE = root.ProfileEdit;
+  var KEY = 'lvlupCrmProfileBookV1';
+  var book = null;
+
+  function esc(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function money(cents) {
+    var n = Math.round(Number(cents) || 0);
+    var abs = Math.abs(n);
+    return (n < 0 ? '-' : '') + '$' + Math.floor(abs / 100) + '.' + String(abs % 100).padStart(2, '0');
+  }
+
+  function storage() {
+    try { return root.localStorage; } catch (err) { return null; }
+  }
+
+  function load() {
+    var store = storage();
+    if (!store) return PE.sampleBook();
+    try {
+      var parsed = JSON.parse(store.getItem(KEY) || 'null');
+      if (parsed && parsed.members && parsed.households) return parsed;
+    } catch (err) { /* keep the sample book */ }
+    return PE.sampleBook();
+  }
+
+  function ensure() {
+    if (!book) book = load();
+    return book;
+  }
+
+  function persist() {
+    var store = storage();
+    if (!store) return;
+    try { store.setItem(KEY, JSON.stringify(book)); } catch (err) { /* private mode */ }
+  }
+
+  function reset() {
+    book = PE.sampleBook();
+    persist();
+  }
+
+  function todayOf(ctx) {
+    return (ctx && ctx.today) || '2026-12-01';
+  }
+
+  function actor(ctx) {
+    if (ctx && ctx.mode === 'parent') return { name: 'Jordan Sample', role: 'parent', familyIds: ['hh_sample'] };
+    var role = ctx && ctx.ui && ctx.ui.profileRole === 'instructor' ? 'instructor' : 'lead';
+    return { name: role === 'lead' ? 'Alex Sample' : 'Sam Preview', role: role, familyIds: [] };
+  }
+
+  function atNow() {
+    return new Date().toISOString();
+  }
+
+  function run(action, ctx, extra) {
+    ensure();
+    var input = Object.assign({
+      book: book,
+      actor: actor(ctx),
+      today: todayOf(ctx),
+      at: atNow(),
+    }, extra || {});
+    return PE.apply(action, input);
+  }
+
+  function member(id) {
+    ensure();
+    var found = null;
+    book.members.forEach(function (row) { if (row.id === id) found = row; });
+    return found;
+  }
+
+  function householdOf(row) {
+    if (!row || !row.householdId) return null;
+    var found = null;
+    book.households.forEach(function (item) { if (item.id === row.householdId) found = item; });
+    return found;
+  }
+
+  function adopt(ctx, id) {
+    var existing = member(id);
+    if (existing) return existing;
+    var who = ctx && ctx.findPerson ? ctx.findPerson(id) : null;
+    if (!who || who.id !== id) return null;
+    var result = run('adopt', ctx, {
+      id: who.id,
+      firstName: who.first,
+      lastName: who.last,
+      locationId: who.school,
+      brand: String(who.school || '').indexOf('goninja') === 0 ? 'GO NINJA' : 'LVLUP',
+      kind: who.role === 'parent' ? 'adult' : 'child',
+      program: who.programLabel || who.program || '',
+      rank: who.belt || '',
+    });
+    if (!result.ok) return null;
+    book = result.book;
+    persist();
+    return member(id);
+  }
+
+  function pencil() {
+    return '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+  }
+
+  function field(id, label, value, opts) {
+    opts = opts || {};
+    var locked = opts.locked ? ' disabled' : '';
+    var type = opts.type || 'text';
+    var extra = opts.placeholder ? ' placeholder="' + esc(opts.placeholder) + '"' : '';
+    if (opts.kind === 'area') {
+      return '<label>' + esc(label) + '<textarea id="' + id + '"' + locked + '>' + esc(value || '') + '</textarea></label>';
+    }
+    if (opts.kind === 'select') {
+      var options = (opts.options || []).map(function (row) {
+        var selected = row[0] === value ? ' selected' : '';
+        return '<option value="' + esc(row[0]) + '"' + selected + '>' + esc(row[1]) + '</option>';
+      }).join('');
+      return '<label>' + esc(label) + '<select id="' + id + '"' + locked + '>' + options + '</select></label>';
+    }
+    if (opts.kind === 'check') {
+      return '<label class="profile-check"><input id="' + id + '" type="checkbox"' + (value ? ' checked' : '') + locked + '> ' + esc(label) + '</label>';
+    }
+    return '<label>' + esc(label) + '<input id="' + id + '" type="' + type + '" value="' + esc(value || '') + '"' + extra + locked + ' autocomplete="off"></label>';
+  }
+
+  function val(ui, id, fallback) {
+    if (ui && ui.profileDraft && Object.prototype.hasOwnProperty.call(ui.profileDraft, id)) return ui.profileDraft[id];
+    return fallback;
+  }
+
+  function roleBar(ui) {
+    var role = ui.profileRole === 'instructor' ? 'instructor' : 'lead';
+    return '<div class="chips" role="group" aria-label="Sample role"><button type="button" class="chip' + (role === 'lead' ? ' on' : '') + '" data-act="profile-role" data-role="lead" aria-pressed="' + (role === 'lead' ? 'true' : 'false') + '">Lead / owner</button><button type="button" class="chip' + (role === 'instructor' ? ' on' : '') + '" data-act="profile-role" data-role="instructor" aria-pressed="' + (role === 'instructor' ? 'true' : 'false') + '">Instructor</button></div>';
+  }
+
+  function banner() {
+    return '<p class="meta">Preview only. Profile edit flags are off. Nothing is written to the studio database.</p>';
+  }
+
+  function errorBox(ui) {
+    return ui && ui.profileError ? '<div class="toast bad" role="alert">' + esc(ui.profileError) + '</div>' : '';
+  }
+
+  function schools() {
+    return [
+      ['waunakee', 'Waunakee'],
+      ['eastmad', 'East Madison'],
+      ['verona', 'Verona'],
+      ['deforest', 'DeForest'],
+      ['goninjaW', 'Go Ninja Waunakee'],
+      ['goninjaV', 'Go Ninja Verona'],
+    ];
+  }
+
+  function brands() {
+    return [['LVLUP', 'LVLUP'], ['GO NINJA', 'Go Ninja']];
+  }
+
+  function contactFields(prefix, rows) {
+    var list = rows || [];
+    var html = list.map(function (row, index) {
+      return '<div class="card profile-contact"><input type="hidden" id="' + prefix + '-id-' + index + '" value="' + esc(row.id || '') + '">' +
+        field(prefix + '-name-' + index, 'Name', row.name) +
+        field(prefix + '-rel-' + index, 'Relationship', row.relationship, { placeholder: 'Uncle' }) +
+        '<label>Phone<input id="' + prefix + '-phone-' + index + '" value="sample" readonly autocomplete="off"></label>' +
+        '<p class="meta">Sample value only. This preview does not keep a real number.</p>' +
+        '<button type="button" class="textbtn" data-act="profile-contact-remove" data-prefix="' + prefix + '" data-index="' + index + '">Remove contact</button></div>';
+    }).join('');
+    return html + '<button type="button" class="big" data-act="profile-contact-add" data-prefix="' + prefix + '">Add emergency contact</button>';
+  }
+
+  function readNodes(prefix) {
+    var draft = {};
+    if (typeof document === 'undefined' || !document.querySelectorAll) return draft;
+    document.querySelectorAll('[id^="' + prefix + '"]').forEach(function (el) {
+      draft[el.id] = el.type === 'checkbox' ? el.checked : el.value;
+    });
+    return draft;
+  }
+
+  function readContacts(prefix) {
+    var rows = [];
+    if (typeof document === 'undefined') return rows;
+    var index = 0;
+    while (document.getElementById(prefix + '-name-' + index)) {
+      var name = document.getElementById(prefix + '-name-' + index).value.trim();
+      var relationship = document.getElementById(prefix + '-rel-' + index).value.trim();
+      var id = document.getElementById(prefix + '-id-' + index).value;
+      if (name || relationship || id) rows.push({ id: id, name: name, relationship: relationship, phone: 'sample' });
+      index += 1;
+    }
+    return rows;
+  }
+
+  function ageText(dob, today) {
+    var age = PE.ageYears(dob, today || '2026-12-01');
+    if (age == null || age < 0) return 'Age appears after a real date of birth.';
+    if (age === 1) return '1 year old';
+    return age + ' years old';
+  }
+
+  function editForm(ui, row, locked) {
+    var today = '2026-12-01';
+    var tags = (row.tags || []).join(', ');
+    var contacts = ui.profileContacts || activeContacts(row.householdId);
+    var dob = val(ui, 'pf-dob', row.dob);
+    var photo = (ui && ui.profilePhoto) || row.photo;
+    return '<section id="profile-editor" class="profile-editor" aria-label="Edit profile"><div class="profile-head"><img class="profile-photo" alt="" src="' + esc(photo || PE.samplePhoto(row.firstName)) + '"><div><h1>Edit ' + esc(row.firstName + ' ' + row.lastName) + '</h1><p class="lede">' + esc(row.kind === 'adult' ? 'Adult' : 'Child') + ' · ' + esc(ageText(dob, today)) + '</p></div></div>' +
+      roleBar(ui) + errorBox(ui) +
+      '<div class="profile-actions"><button type="button" class="big primary" data-act="profile-save">Save</button><button type="button" class="big" data-act="profile-cancel">Cancel</button></div>' +
+      '<div class="profile-form">' +
+      field('pf-first', 'First name', val(ui, 'pf-first', row.firstName), { locked: locked }) +
+      field('pf-last', 'Last name', val(ui, 'pf-last', row.lastName), { locked: locked }) +
+      field('pf-preferred', 'Preferred name', val(ui, 'pf-preferred', row.preferredName), { locked: locked }) +
+      field('pf-dob', 'Date of birth', dob, { type: 'date', locked: locked }) +
+      '<p id="pf-age" class="meta">' + esc(ageText(dob, today)) + '</p>' +
+      field('pf-gender', 'Gender', val(ui, 'pf-gender', row.gender), { kind: 'select', locked: locked, options: [['', 'Optional'], ['female', 'Female'], ['male', 'Male'], ['nonbinary', 'Nonbinary'], ['unspecified', 'Unspecified']] }) +
+      (locked ? '' : '<button type="button" class="big" data-act="profile-photo">Use sample photo</button>') +
+      field('pf-email', 'Email', val(ui, 'pf-email', row.email), { type: 'email', placeholder: 'name@example.com' }) +
+      field('pf-line', 'Address', val(ui, 'pf-line', row.addressLine1)) +
+      field('pf-city', 'City', val(ui, 'pf-city', row.addressCity)) +
+      field('pf-region', 'State', val(ui, 'pf-region', row.addressRegion)) +
+      field('pf-postal', 'Postal code', val(ui, 'pf-postal', row.addressPostal), { placeholder: '53597' }) +
+      field('pf-school', 'School', val(ui, 'pf-school', row.locationId), { kind: 'select', locked: locked, options: schools() }) +
+      field('pf-brand', 'Brand', val(ui, 'pf-brand', row.brand), { kind: 'select', locked: locked, options: brands() }) +
+      field('pf-program', 'Program', val(ui, 'pf-program', row.program), { locked: locked }) +
+      field('pf-rank', 'Rank', val(ui, 'pf-rank', row.rank), { locked: locked }) +
+      field('pf-belt', 'Belt size', val(ui, 'pf-belt', row.beltSize), { locked: locked, placeholder: 'YM' }) +
+      field('pf-uniform', 'Uniform size', val(ui, 'pf-uniform', row.uniformSize), { locked: locked, placeholder: 'YM' }) +
+      field('pf-start', 'Start date', val(ui, 'pf-start', row.startDate), { type: 'date', locked: locked }) +
+      field('pf-tags', 'Tags', val(ui, 'pf-tags', tags), { locked: locked, placeholder: 'Active, Trial' }) +
+      '<h2>Medical and allergy notes</h2>' +
+      field('pf-medical', 'Medical notes', val(ui, 'pf-medical', row.medicalNotes), { kind: 'area' }) +
+      '<h2>Emergency contacts</h2><p class="meta">Name and relationship. Phone stays a sample value.</p>' +
+      contactFields('pf-ec', contacts) +
+      '<h2>Communication</h2>' +
+      field('pf-email-opt', 'Email opt-in', val(ui, 'pf-email-opt', row.emailOptIn), { kind: 'check' }) +
+      field('pf-sms-opt', 'SMS opt-in', val(ui, 'pf-sms-opt', row.smsOptIn), { kind: 'check' }) +
+      '<h2>Staff notes</h2><p class="internal-flag">Internal. Never shown to members or parents.</p>' +
+      field('pf-notes', 'Staff notes', val(ui, 'pf-notes', row.staffNotes), { kind: 'area', locked: false }) +
+      '</div>' +
+      '<div class="profile-actions"><button type="button" class="big primary" data-act="profile-save">Save</button><button type="button" class="big" data-act="profile-cancel">Cancel</button></div>' +
+      banner() + '</section>';
+  }
+
+  function activeContacts(householdId) {
+    return book.contacts.filter(function (row) { return row.householdId === householdId && !row.archivedAt; });
+  }
+
+  function historyHtml(rows) {
+    if (!rows.length) return '<p class="quiet">No edits yet.</p>';
+    return rows.map(function (row) {
+      var who = row.changedByParent ? 'changed by parent' : row.actorName;
+      var label = (PE.LABELS && PE.LABELS[row.field]) || row.field;
+      return '<article class="card"><strong>' + esc(who) + '</strong><div class="meta">' + esc(label) + ' · ' + esc(row.from) + ' → ' + esc(row.to) + '</div><div class="meta">' + esc(row.at) + '</div></article>';
+    }).join('');
+  }
+
+  function viewHtml(ui, row) {
+    var home = householdOf(row);
+    var history = run('history', { ui: ui }, { memberId: row.id });
+    var contacts = row.householdId ? activeContacts(row.householdId) : [];
+    return '<section id="profile-editor" class="profile-editor" aria-label="Member profile"><div class="profile-head"><img class="profile-photo" alt="" src="' + esc(row.photo || PE.samplePhoto(row.firstName)) + '"><div><h1>' + esc(row.firstName + ' ' + row.lastName) + '</h1><p class="lede">' + esc((row.program || 'Member') + ' · ' + row.rank) + '</p></div></div>' +
+      '<div class="profile-actions"><button type="button" class="big primary" data-act="profile-edit" data-id="' + esc(row.id) + '">' + pencil() + ' Edit</button><button type="button" class="big" data-act="profile-household" data-id="' + esc(row.id) + '">Household</button><button type="button" class="big" data-act="profile-history" data-id="' + esc(row.id) + '">History</button></div>' +
+      '<div class="card"><div class="meta">Age</div><strong>' + esc(ageText(row.dob, '2026-12-01')) + '</strong><p>' + esc(row.email || 'No email yet') + '</p><p>' + esc(row.addressLine1 + ', ' + row.addressCity) + '</p><p class="meta">' + esc(row.brand === 'GO NINJA' ? 'Go Ninja' : 'LVLUP') + ' · ' + esc(row.locationId) + '</p></div>' +
+      '<h2>Emergency contacts</h2>' + (contacts.length ? contacts.map(function (item) {
+        return '<div class="card"><strong>' + esc(item.name) + '</strong><div class="meta">' + esc(item.relationship) + ' · Phone sample</div></div>';
+      }).join('') : '<p class="quiet">None yet.</p>') +
+      '<h2>Medical notes</h2><div class="card">' + esc(row.medicalNotes || 'None') + '</div>' +
+      '<h2>Staff notes</h2><p class="internal-flag">Internal. Never shown to members or parents.</p><div class="card">' + esc(row.staffNotes || 'None') + '</div>' +
+      '<h2>History</h2>' + historyHtml((history.history || []).slice(0, 3)) +
+      (home ? '<p class="meta">Household: ' + esc(home.name) + '</p>' : '<p class="meta">Not in a household yet.</p>') +
+      '<button type="button" class="textbtn" data-act="profile-back">Back to members</button>' + banner() + '</section>';
+  }
+
+  function quoteHtml(quote) {
+    if (!quote) return '';
+    var lines = (quote.children || []).map(function (child) {
+      var name = child.name || child.childKey;
+      return '<div class="hh-line"><span>' + esc(name + (child.siblingLabel ? ' · ' + child.siblingLabel : '')) + '</span><strong>' + esc(money(child.dueCents)) + '</strong></div>';
+    }).join('');
+    return '<div class="card"><h3>Household discount</h3>' + (lines || '<p class="quiet">No Go Ninja sibling discount on this household yet.</p>') +
+      '<div class="hh-line"><span>Sample due</span><strong>' + esc(money(quote.dueCents || 0)) + '</strong></div>' +
+      '<p class="meta">Savings ' + esc(money(quote.discountCents || 0)) + '. ' + esc(quote.note || '') + '</p></div>';
+  }
+
+  function householdHtml(ui, row) {
+    var home = householdOf(row);
+    if (!home) {
+      return '<section id="profile-editor" class="profile-editor"><h1>Household</h1><p class="lede">' + esc(row.firstName) + ' is not in a household.</p>' +
+        roleBar(ui) + linkBox(ui, row) + '<button type="button" class="textbtn" data-act="profile-back">Back</button></section>';
+    }
+    var lead = ui.profileRole !== 'instructor';
+    var people = book.members.filter(function (item) { return item.householdId === home.id && !item.unlinkedAt; });
+    var cards = people.map(function (item) {
+      var flags = item.kind === 'adult'
+        ? '<div class="chips"><button type="button" class="chip' + (item.guardian ? ' on' : '') + '" data-act="profile-flag" data-id="' + esc(item.id) + '" data-flag="guardian" aria-pressed="' + (item.guardian ? 'true' : 'false') + '">Guardian</button>' +
+          '<button type="button" class="chip' + (item.canPickup ? ' on' : '') + '" data-act="profile-flag" data-id="' + esc(item.id) + '" data-flag="canPickup" aria-pressed="' + (item.canPickup ? 'true' : 'false') + '">Can pick up</button>' +
+          '<button type="button" class="chip' + (item.getsEmail ? ' on' : '') + '" data-act="profile-flag" data-id="' + esc(item.id) + '" data-flag="getsEmail" aria-pressed="' + (item.getsEmail ? 'true' : 'false') + '">Gets email</button></div>'
+        : '<p class="meta">Child · guardian ' + esc(guardianName(item.guardianId)) + '</p>';
+      var billing = item.isBilling ? '<span class="badge">Billing contact</span>' : '';
+      var billingBtn = lead && item.kind === 'adult' && !item.isBilling
+        ? '<button type="button" class="big" data-act="profile-billing" data-id="' + esc(item.id) + '">Make billing contact</button>'
+        : '';
+      var remove = lead
+        ? '<button type="button" class="textbtn" data-act="profile-unlink" data-id="' + esc(item.id) + '">Remove from household</button>'
+        : '';
+      return '<article class="card"><strong>' + esc(item.firstName + ' ' + item.lastName) + '</strong> ' + billing +
+        '<div class="meta">' + esc(item.kind) + ' · ' + esc(item.program || 'Member') + ' · ' + esc(item.rank || '') + '</div>' +
+        flags + billingBtn + remove + '</article>';
+    }).join('');
+    var confirm = '';
+    if (ui.profileConfirm && ui.profileConfirm.indexOf('unlink:') === 0) {
+      var who = member(ui.profileConfirm.slice(7));
+      confirm = '<div class="card" role="alert"><strong>Remove ' + esc(who ? who.firstName + ' ' + who.lastName : 'this member') + ' from ' + esc(home.name) + '?</strong><p>The member stays on file. This only unlinks them.</p><button type="button" class="big primary" data-act="profile-unlink-confirm" data-id="' + esc(who ? who.id : '') + '">Confirm remove</button><button type="button" class="big" data-act="profile-confirm-cancel">Cancel</button></div>';
+    }
+    if (ui.profileConfirm && ui.profileConfirm.indexOf('merge:') === 0) {
+      var source = book.households.filter(function (item) { return item.id === ui.profileConfirm.slice(6); })[0];
+      confirm = '<div class="card" role="alert"><strong>Merge ' + esc(source ? source.name : 'that household') + ' into ' + esc(home.name) + '?</strong><p>Members move. The old household is archived. Nothing is deleted.</p><button type="button" class="big primary" data-act="profile-merge-confirm" data-source="' + esc(source ? source.id : '') + '" data-target="' + esc(home.id) + '">Confirm merge</button><button type="button" class="big" data-act="profile-confirm-cancel">Cancel</button></div>';
+    }
+    var adults = people.filter(function (item) { return item.kind === 'adult'; });
+    var billingControl = lead && adults.length
+      ? '<h2>Billing contact</h2><label>Adult<select id="ha-billing">' + adults.map(function (item) {
+        return '<option value="' + esc(item.id) + '"' + (item.isBilling ? ' selected' : '') + '>' + esc(item.firstName + ' ' + item.lastName) + '</option>';
+      }).join('') + '</select></label><button type="button" class="big" data-act="profile-billing">Make billing contact</button>'
+      : '';
+    var gate = lead ? '' : '<p class="meta">Only a lead or owner can change the billing contact, merge households, or move someone.</p>';
+    return '<section id="profile-editor" class="profile-editor" aria-label="Household"><h1>' + esc(home.name) + '</h1><p class="lede">' + esc(home.address.line1 + ', ' + home.address.city) + '</p>' +
+      roleBar(ui) + errorBox(ui) + confirm + gate + billingControl + cards + quoteHtml(run('quote', { ui: ui }, { householdId: home.id }).quote) +
+      addMemberBox(ui, home) + (lead ? linkBox(ui, row) + moveBox(ui, home) + mergeBox(ui, home) : '') +
+      '<button type="button" class="textbtn" data-act="profile-open" data-id="' + esc(row.id) + '">Back to profile</button>' + banner() + '</section>';
+  }
+
+  function guardianName(id) {
+    var row = member(id);
+    return row ? row.firstName + ' ' + row.lastName : 'the household guardian';
+  }
+
+  function addMemberBox(ui, home) {
+    var filled = run('view', { ui: ui }, { memberId: home.billingId || ui.profileId });
+    var pre = filled.household && filled.household.prefilled ? filled.household.prefilled : { address: home.address, guardianName: '' };
+    var open = ui.profileAddOpen ? '<div class="profile-form">' +
+      '<p class="meta">Address prefilled from the household: ' + esc(pre.address.line1 + ', ' + pre.address.city) + '. Guardian: ' + esc(pre.guardianName || 'the billing adult') + '.</p>' +
+      field('ha-kind', 'Child or adult', val(ui, 'ha-kind', 'child'), { kind: 'select', options: [['child', 'Child'], ['adult', 'Adult']] }) +
+      field('ha-first', 'First name', val(ui, 'ha-first', '')) +
+      field('ha-last', 'Last name', val(ui, 'ha-last', '')) +
+      field('ha-dob', 'Date of birth', val(ui, 'ha-dob', ''), { type: 'date' }) +
+      field('ha-school', 'School', val(ui, 'ha-school', 'goninjaW'), { kind: 'select', options: schools() }) +
+      field('ha-brand', 'Brand', val(ui, 'ha-brand', 'GO NINJA'), { kind: 'select', options: brands() }) +
+      '<button type="button" class="big primary" data-act="profile-add-member" data-household="' + esc(home.id) + '">Save family member</button></div>' : '';
+    return '<h2>Add a family member</h2><button type="button" class="big" data-act="profile-add-open">' + (ui.profileAddOpen ? 'Hide the form' : 'Add a child or adult') + '</button>' + open;
+  }
+
+  function otherPeople(homeId) {
+    return book.members.filter(function (row) { return row.householdId !== homeId; });
+  }
+
+  function otherHomes(homeId) {
+    return book.households.filter(function (row) { return row.id !== homeId && !row.archivedAt; });
+  }
+
+  function linkBox(ui, row) {
+    var options = otherPeople(row.householdId).map(function (item) {
+      var place = item.householdId ? 'in another household' : 'not in a household';
+      return '<option value="' + esc(item.id) + '">' + esc(item.firstName + ' ' + item.lastName + ' · ' + place) + '</option>';
+    }).join('');
+    if (!options) return '';
+    return '<h2>Link an existing member</h2><label>Member<select id="ha-link">' + options + '</select></label><button type="button" class="big" data-act="profile-link" data-household="' + esc(row.householdId || '') + '">Link or move here</button>';
+  }
+
+  function moveBox(ui, home) {
+    var people = book.members.filter(function (item) { return item.householdId && !item.unlinkedAt && item.householdId !== home.id; });
+    if (!people.length) return '';
+    var options = people.map(function (item) {
+      return '<option value="' + esc(item.id) + '">' + esc(item.firstName + ' ' + item.lastName) + '</option>';
+    }).join('');
+    return '<h2>Move into ' + esc(home.name) + '</h2><label>Member<select id="ha-move">' + options + '</select></label><button type="button" class="big" data-act="profile-move" data-household="' + esc(home.id) + '">Move into this household</button>';
+  }
+
+  function mergeBox(ui, home) {
+    var homes = otherHomes(home.id);
+    if (!homes.length) return '';
+    var options = homes.map(function (item) {
+      return '<option value="' + esc(item.id) + '">' + esc(item.name) + '</option>';
+    }).join('');
+    return '<h2>Merge</h2><label>Other household<select id="ha-merge">' + options + '</select></label><button type="button" class="big" data-act="profile-merge" data-target="' + esc(home.id) + '">Merge into this household</button>';
+  }
+
+  function kidFields(ui) {
+    var count = ui.profileKids || 1;
+    var html = '';
+    var i;
+    for (i = 0; i < count; i += 1) {
+      html += '<h2>Child ' + (i + 1) + '</h2>' +
+        field('af-k-' + i + '-first', 'First name', val(ui, 'af-k-' + i + '-first', '')) +
+        field('af-k-' + i + '-last', 'Last name', val(ui, 'af-k-' + i + '-last', '')) +
+        field('af-k-' + i + '-dob', 'Date of birth', val(ui, 'af-k-' + i + '-dob', ''), { type: 'date' }) +
+        field('af-k-' + i + '-school', 'School', val(ui, 'af-k-' + i + '-school', 'waunakee'), { kind: 'select', options: schools() }) +
+        field('af-k-' + i + '-brand', 'Brand', val(ui, 'af-k-' + i + '-brand', 'LVLUP'), { kind: 'select', options: brands() });
+    }
+    return html;
+  }
+
+  function matchCards(matches) {
+    if (!matches || !matches.length) return '';
+    return '<div class="card match-card" role="status"><strong>' + esc(PE.MATCH_MESSAGE) + '</strong>' + matches.map(function (row) {
+      return '<button type="button" class="big" data-act="profile-open" data-id="' + esc(row.id) + '">Open ' + esc(row.firstName + ' ' + row.lastName) + '</button>';
+    }).join('') + '</div>';
+  }
+
+  function addHtml(ui) {
+    return '<section id="profile-editor" class="profile-editor" aria-label="Add a family"><h1>Add a family</h1><p class="lede">A parent and one or more kids, in one pass.</p>' +
+      roleBar(ui) + errorBox(ui) + matchCards(ui.profileMatches) +
+      '<div class="profile-form"><h2>Parent</h2>' +
+      field('af-first', 'First name', val(ui, 'af-first', '')) +
+      field('af-last', 'Last name', val(ui, 'af-last', '')) +
+      field('af-email', 'Email', val(ui, 'af-email', ''), { type: 'email', placeholder: 'name@example.com' }) +
+      field('af-line', 'Address', val(ui, 'af-line', '100 Sample Lane')) +
+      field('af-city', 'City', val(ui, 'af-city', 'Waunakee')) +
+      field('af-region', 'State', val(ui, 'af-region', 'WI')) +
+      field('af-postal', 'Postal code', val(ui, 'af-postal', '53597')) +
+      field('af-school', 'School', val(ui, 'af-school', 'waunakee'), { kind: 'select', options: schools() }) +
+      field('af-brand', 'Brand', val(ui, 'af-brand', 'LVLUP'), { kind: 'select', options: brands() }) +
+      kidFields(ui) +
+      '<button type="button" class="big" data-act="profile-add-kid">Add another child</button>' +
+      '<button type="button" class="big primary" data-act="profile-family-save">Save family</button>' +
+      '<button type="button" class="big" data-act="profile-back">Cancel</button></div>' + banner() + '</section>';
+  }
+
+  function historyPage(ui, row) {
+    var history = run('history', { ui: ui }, { memberId: row.id });
+    return '<section id="profile-editor" class="profile-editor" aria-label="Profile history"><h1>History</h1><p class="lede">' + esc(row.firstName + ' ' + row.lastName) + '</p>' +
+      historyHtml(history.history || []) +
+      '<button type="button" class="textbtn" data-act="profile-open" data-id="' + esc(row.id) + '">Back to profile</button>' + banner() + '</section>';
+  }
+
+  function screen(ui) {
+    ensure();
+    var mode = ui.profileScreen || 'view';
+    if (mode === 'add') return addHtml(ui);
+    var row = member(ui.profileId || 'riley');
+    if (!row) return '<section id="profile-editor"><h1>Profile</h1><p class="quiet">That sample member is not on file.</p></section>';
+    if (mode === 'edit') return editForm(ui, row, ui.profileRole === 'instructor');
+    if (mode === 'household') return householdHtml(ui, row);
+    if (mode === 'history') return historyPage(ui, row);
+    return viewHtml(ui, row);
+  }
+
+  function billingMember() {
+    return member('jordan') || book.members.filter(function (row) { return row.isBilling && row.householdId === 'hh_sample'; })[0];
+  }
+
+  function parentScreen(person, ui) {
+    ensure();
+    ui = ui || {};
+    var row = member(person && person.id) || member('riley');
+    var payer = billingMember();
+    var contacts = ui.profileContacts || activeContacts('hh_sample');
+    var history = run('history', { mode: 'parent', ui: ui }, { memberId: row.id });
+    return '<section id="profile-editor" class="profile-editor" aria-label="Family profile"><h1>Family profile</h1><p class="lede">Update contact info, emergency contacts, and medical notes for ' + esc(row.firstName) + '.</p>' +
+      errorBox(ui) +
+      '<div class="profile-actions"><button type="button" class="big primary" data-act="profile-parent-save" data-id="' + esc(row.id) + '">Save</button><button type="button" class="big" data-act="tab" data-tab="profile">Cancel</button></div>' +
+      '<div class="profile-form">' +
+      field('pp-email', 'Email', val(ui, 'pp-email', payer.email), { type: 'email' }) +
+      field('pp-line', 'Address', val(ui, 'pp-line', payer.addressLine1)) +
+      field('pp-city', 'City', val(ui, 'pp-city', payer.addressCity)) +
+      field('pp-region', 'State', val(ui, 'pp-region', payer.addressRegion)) +
+      field('pp-postal', 'Postal code', val(ui, 'pp-postal', payer.addressPostal)) +
+      field('pp-email-opt', 'Email opt-in', val(ui, 'pp-email-opt', payer.emailOptIn), { kind: 'check' }) +
+      field('pp-sms-opt', 'SMS opt-in', val(ui, 'pp-sms-opt', payer.smsOptIn), { kind: 'check' }) +
+      '<h2>Emergency contacts</h2>' + contactFields('pp-ec', contacts) +
+      '<h2>Medical notes</h2>' + field('pp-medical', 'Medical notes for ' + row.firstName, val(ui, 'pp-medical', row.medicalNotes), { kind: 'area' }) +
+      '</div><h2>Recent changes</h2>' + historyHtml((history.history || []).slice(0, 4)) + banner() + '</section>';
+  }
+
+  function rosterBar() {
+    return '<div class="profile-bar"><button type="button" class="big primary" data-act="profile-add">+ Add family</button><button type="button" class="big" data-act="profile-open" data-id="riley">Sample family</button></div>';
+  }
+
+  function drawerActions(who) {
+    if (!who || !who.id) return '';
+    return '<div class="profile-actions"><button type="button" class="big primary" data-act="profile-edit" data-id="' + esc(who.id) + '">' + pencil() + ' Edit</button><button type="button" class="big" data-act="profile-household" data-id="' + esc(who.id) + '">Household</button></div>';
+  }
+
+  function remember(ctx, prefix) {
+    if (!ctx.ui) return;
+    var draft = readNodes(prefix);
+    ctx.ui.profileDraft = Object.assign({}, ctx.ui.profileDraft || {}, draft);
+  }
+
+  function toast(ctx, tone, text) {
+    if (ctx.toast) ctx.toast(tone, text);
+    else if (ctx.ui) ctx.ui.profileError = tone === 'bad' ? text : '';
+    if (ctx.render) ctx.render();
+  }
+
+  function openScreen(ctx, mode, id) {
+    if (id) {
+      if (!adopt(ctx, id) && !member(id)) {
+        toast(ctx, 'bad', 'That sample member is not on file.');
+        return;
+      }
+      ctx.ui.profileId = id;
+    }
+    ctx.ui.profileScreen = mode;
+    ctx.ui.profileError = '';
+    ctx.ui.profileConfirm = '';
+    ctx.ui.profileDraft = null;
+    ctx.ui.profileContacts = null;
+    ctx.ui.profilePhoto = '';
+    ctx.ui.profileMatches = null;
+    ctx.ui.drawer = '';
+    var hash = mode === 'add' ? '#member-add' : mode === 'household' ? '#member-household' : mode === 'history' ? '#member-history' : mode === 'edit' ? '#member-profile' : '#member-profile';
+    try { history.replaceState(null, '', hash); } catch (err) { /* file preview */ }
+    if (ctx.render) ctx.render();
+  }
+
+  function patchFrom(prefixMap) {
+    var patch = {};
+    Object.keys(prefixMap).forEach(function (id) {
+      var el = document.getElementById(id);
+      if (!el || el.disabled) return;
+      patch[prefixMap[id]] = el.type === 'checkbox' ? el.checked : el.value;
+    });
+    if (patch.tags != null) patch.tags = String(patch.tags).split(',');
+    return patch;
+  }
+
+  function saveProfile(ctx) {
+    var row = member(ctx.ui.profileId);
+    if (!row || typeof document === 'undefined') return;
+    var patch = patchFrom({
+      'pf-first': 'firstName', 'pf-last': 'lastName', 'pf-preferred': 'preferredName', 'pf-dob': 'dob',
+      'pf-gender': 'gender', 'pf-email': 'email', 'pf-line': 'addressLine1', 'pf-city': 'addressCity',
+      'pf-region': 'addressRegion', 'pf-postal': 'addressPostal', 'pf-school': 'locationId', 'pf-brand': 'brand',
+      'pf-program': 'program', 'pf-rank': 'rank', 'pf-belt': 'beltSize', 'pf-uniform': 'uniformSize',
+      'pf-start': 'startDate', 'pf-tags': 'tags', 'pf-medical': 'medicalNotes', 'pf-notes': 'staffNotes',
+      'pf-email-opt': 'emailOptIn', 'pf-sms-opt': 'smsOptIn',
+    });
+    if (ctx.ui.profilePhoto) patch.photo = ctx.ui.profilePhoto;
+    var result = run('edit', ctx, { memberId: row.id, patch: patch, contacts: readContacts('pf-ec') });
+    if (!result.ok) {
+      ctx.ui.profileError = result.message;
+      toast(ctx, 'bad', result.message);
+      return;
+    }
+    book = result.book;
+    persist();
+    ctx.ui.profileDraft = null;
+    ctx.ui.profileContacts = null;
+    ctx.ui.profilePhoto = '';
+    ctx.ui.profileScreen = 'view';
+    toast(ctx, 'ok', 'Saved in this preview. Nothing was written to the studio database.');
+  }
+
+  function saveParent(ctx, id) {
+    var row = member(id);
+    var payer = billingMember();
+    if (!row || !payer || typeof document === 'undefined') return;
+    var contact = patchFrom({
+      'pp-email': 'email', 'pp-line': 'addressLine1', 'pp-city': 'addressCity', 'pp-region': 'addressRegion',
+      'pp-postal': 'addressPostal', 'pp-email-opt': 'emailOptIn', 'pp-sms-opt': 'smsOptIn',
+    });
+    var medical = (document.getElementById('pp-medical') || {}).value || '';
+    var parentCtx = Object.assign({}, ctx, { mode: 'parent' });
+    var first = run('edit', parentCtx, { memberId: payer.id, patch: contact });
+    if (!first.ok && first.code !== 'empty') {
+      ctx.ui.profileError = first.message;
+      toast(ctx, 'bad', first.message);
+      return;
+    }
+    if (first.ok) book = first.book;
+    var second = run('edit', parentCtx, { memberId: row.id, patch: { medicalNotes: medical }, contacts: readContacts('pp-ec') });
+    if (!second.ok) {
+      ctx.ui.profileError = second.message;
+      toast(ctx, 'bad', second.message);
+      return;
+    }
+    book = second.book;
+    persist();
+    ctx.ui.profileDraft = null;
+    ctx.ui.profileContacts = null;
+    toast(ctx, 'ok', 'Saved. Staff will see a changed by parent entry in History.');
+  }
+
+  function handle(act, el, ctx) {
+    if (!act || act.indexOf('profile-') !== 0) return false;
+    if (!ctx.ui) ctx.ui = {};
+    ensure();
+    if (act === 'profile-add') { openScreen(ctx, 'add'); return true; }
+    if (act === 'profile-open') { openScreen(ctx, 'view', el.getAttribute('data-id') || 'riley'); return true; }
+    if (act === 'profile-edit') { openScreen(ctx, 'edit', el.getAttribute('data-id') || ctx.ui.profileId); return true; }
+    if (act === 'profile-household') { openScreen(ctx, 'household', el.getAttribute('data-id') || ctx.ui.profileId); return true; }
+    if (act === 'profile-history') { openScreen(ctx, 'history', el.getAttribute('data-id') || ctx.ui.profileId); return true; }
+    if (act === 'profile-back' || act === 'profile-cancel') {
+      ctx.ui.profileScreen = act === 'profile-cancel' ? 'view' : '';
+      ctx.ui.profileDraft = null;
+      ctx.ui.profileContacts = null;
+      ctx.ui.profilePhoto = '';
+      ctx.ui.profileError = '';
+      ctx.ui.profileMatches = null;
+      try { history.replaceState(null, '', '#members'); } catch (err) { /* file preview */ }
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'profile-role') {
+      remember(ctx, 'pf-');
+      remember(ctx, 'af-');
+      remember(ctx, 'ha-');
+      ctx.ui.profileRole = el.getAttribute('data-role') === 'instructor' ? 'instructor' : 'lead';
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'profile-photo') {
+      remember(ctx, 'pf-');
+      var current = member(ctx.ui.profileId);
+      ctx.ui.profilePhoto = PE.samplePhoto(current ? current.firstName : 'S');
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'profile-save') { saveProfile(ctx); return true; }
+    if (act === 'profile-parent-save') { saveParent(ctx, el.getAttribute('data-id')); return true; }
+    if (act === 'profile-contact-add' || act === 'profile-contact-remove') {
+      var prefix = el.getAttribute('data-prefix') || 'pf-ec';
+      remember(ctx, prefix.indexOf('pp-') === 0 ? 'pp-' : 'pf-');
+      var list = readContacts(prefix);
+      if (act === 'profile-contact-remove') list.splice(Number(el.getAttribute('data-index')), 1);
+      else list.push({ id: '', name: '', relationship: '', phone: 'sample' });
+      ctx.ui.profileContacts = list;
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'profile-add-open') {
+      remember(ctx, 'ha-');
+      ctx.ui.profileAddOpen = !ctx.ui.profileAddOpen;
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'profile-add-kid') {
+      remember(ctx, 'af-');
+      ctx.ui.profileKids = (ctx.ui.profileKids || 1) + 1;
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'profile-add-member') {
+      var result = run('add-member', ctx, {
+        householdId: el.getAttribute('data-household'),
+        person: {
+          kind: (document.getElementById('ha-kind') || {}).value,
+          firstName: (document.getElementById('ha-first') || {}).value,
+          lastName: (document.getElementById('ha-last') || {}).value,
+          dob: (document.getElementById('ha-dob') || {}).value,
+          locationId: (document.getElementById('ha-school') || {}).value,
+          brand: (document.getElementById('ha-brand') || {}).value,
+        },
+      });
+      if (!result.ok) { toast(ctx, 'bad', result.message); return true; }
+      book = result.book;
+      persist();
+      ctx.ui.profileAddOpen = false;
+      ctx.ui.profileDraft = null;
+      toast(ctx, 'ok', 'Family member added in this preview. The household discount was recalculated. Nothing was charged.');
+      return true;
+    }
+    if (act === 'profile-link') {
+      var chosen = (document.getElementById('ha-link') || {}).value;
+      var target = member(chosen);
+      var op = target && target.householdId && !target.unlinkedAt ? 'move' : 'link';
+      var here = member(ctx.ui.profileId);
+      var linked = run(op, ctx, { memberId: chosen, householdId: el.getAttribute('data-household') || (here && here.householdId) });
+      if (!linked.ok) { toast(ctx, 'bad', linked.message); return true; }
+      book = linked.book;
+      persist();
+      toast(ctx, 'ok', op === 'move' ? 'Moved in this preview. Nothing was deleted.' : 'Linked in this preview. Nothing was deleted.');
+      return true;
+    }
+    if (act === 'profile-move') {
+      var moved = run('move', ctx, { memberId: (document.getElementById('ha-move') || {}).value, householdId: el.getAttribute('data-household') });
+      if (!moved.ok) { toast(ctx, 'bad', moved.message); return true; }
+      book = moved.book;
+      persist();
+      toast(ctx, 'ok', 'Moved in this preview. The household discount was recalculated.');
+      return true;
+    }
+    if (act === 'profile-unlink') {
+      ctx.ui.profileConfirm = 'unlink:' + el.getAttribute('data-id');
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'profile-unlink-confirm') {
+      var removed = run('unlink', ctx, { memberId: el.getAttribute('data-id'), confirm: true });
+      if (!removed.ok) { toast(ctx, 'bad', removed.message); return true; }
+      book = removed.book;
+      persist();
+      ctx.ui.profileConfirm = '';
+      toast(ctx, 'ok', 'Removed from the household. The member stays on file.');
+      return true;
+    }
+    if (act === 'profile-billing') {
+      var billed = run('billing', ctx, { memberId: el.getAttribute('data-id') || (document.getElementById('ha-billing') || {}).value });
+      if (!billed.ok) { toast(ctx, 'bad', billed.message); return true; }
+      book = billed.book;
+      persist();
+      toast(ctx, 'ok', 'Billing contact updated in this preview.');
+      return true;
+    }
+    if (act === 'profile-flag') {
+      var person = member(el.getAttribute('data-id'));
+      var flag = el.getAttribute('data-flag');
+      var extra = {};
+      extra.memberId = person.id;
+      extra[flag] = person[flag] !== true;
+      var flagged = run('adults', ctx, extra);
+      if (!flagged.ok) { toast(ctx, 'bad', flagged.message); return true; }
+      book = flagged.book;
+      persist();
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'profile-merge') {
+      ctx.ui.profileConfirm = 'merge:' + ((document.getElementById('ha-merge') || {}).value || '');
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'profile-merge-confirm') {
+      var merged = run('merge', ctx, { sourceId: el.getAttribute('data-source'), targetId: el.getAttribute('data-target'), confirm: true });
+      if (!merged.ok) { toast(ctx, 'bad', merged.message); return true; }
+      book = merged.book;
+      persist();
+      ctx.ui.profileConfirm = '';
+      toast(ctx, 'ok', 'Households merged in this preview. The old household is archived. Nothing was deleted.');
+      return true;
+    }
+    if (act === 'profile-confirm-cancel') {
+      ctx.ui.profileConfirm = '';
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'profile-family-save') {
+      var kids = [];
+      var count = ctx.ui.profileKids || 1;
+      var n;
+      for (n = 0; n < count; n += 1) {
+        kids.push({
+          firstName: (document.getElementById('af-k-' + n + '-first') || {}).value,
+          lastName: (document.getElementById('af-k-' + n + '-last') || {}).value,
+          dob: (document.getElementById('af-k-' + n + '-dob') || {}).value,
+          locationId: (document.getElementById('af-k-' + n + '-school') || {}).value,
+          brand: (document.getElementById('af-k-' + n + '-brand') || {}).value,
+        });
+      }
+      var created = run('add-family', ctx, {
+        parent: {
+          firstName: (document.getElementById('af-first') || {}).value,
+          lastName: (document.getElementById('af-last') || {}).value,
+          email: (document.getElementById('af-email') || {}).value,
+          addressLine1: (document.getElementById('af-line') || {}).value,
+          addressCity: (document.getElementById('af-city') || {}).value,
+          addressRegion: (document.getElementById('af-region') || {}).value,
+          addressPostal: (document.getElementById('af-postal') || {}).value,
+          locationId: (document.getElementById('af-school') || {}).value,
+          brand: (document.getElementById('af-brand') || {}).value,
+        },
+        children: kids,
+      });
+      if (!created.ok) {
+        ctx.ui.profileMatches = created.matches || null;
+        ctx.ui.profileError = created.message;
+        remember(ctx, 'af-');
+        toast(ctx, 'bad', created.message);
+        return true;
+      }
+      book = created.book;
+      persist();
+      ctx.ui.profileMatches = null;
+      ctx.ui.profileId = created.parent.id;
+      ctx.ui.profileScreen = 'household';
+      ctx.ui.profileDraft = null;
+      toast(ctx, 'ok', 'Family added in this preview. Nothing was written to the studio database.');
+      return true;
+    }
+    return false;
+  }
+
+  function paintAge(value, today) {
+    var node = document.getElementById('pf-age');
+    if (node) node.textContent = ageText(value, today || '2026-12-01');
+  }
+
+  root.CrmProfile = {
+    screen: screen,
+    parentScreen: parentScreen,
+    rosterBar: rosterBar,
+    drawerActions: drawerActions,
+    handle: handle,
+    paintAge: paintAge,
+    reset: reset,
+  };
+})(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -18,6 +18,7 @@ Mike Moh wants to replace GymDesk with a CRM and member platform that the staff 
 | [MEMBERS-API.md](MEMBERS-API.md) | Endpoints the lvlupma.com members area will call, including promo codes on a booking. |
 | [MEMBER-PHOTOS.md](MEMBER-PHOTOS.md) | Household avatars, gallery photos, moderation, and the digital scrapbook. |
 | [STAFF-OPS.md](STAFF-OPS.md) | How task sheets and the staff scheduler work today, and how they move into this model without a cutover. |
+| [STAFF-PRODUCTIVITY.md](STAFF-PRODUCTIVITY.md) | "I have time" recommender and the weekly points score. Preview only. The flag stays off. |
 | [`crm/`](../../crm/) | The runnable backbone: migrations, API, fixtures, and tests. |
 | [platform-runbook.md](platform-runbook.md) | Local run, the provisioning steps Mike must approve, and the cutover checklist. |
 | [ROADMAP.md](ROADMAP.md) | What is in Phase 1 (this code) and what waits for Phase 2. |
@@ -26,13 +27,18 @@ Mike Moh wants to replace GymDesk with a CRM and member platform that the staff 
 | [GEOFENCE-CHECKIN.md](GEOFENCE-CHECKIN.md) | Opt-in geofence check-in and one-scan family check-in. |
 | [QUICKBOOKS.md](QUICKBOOKS.md) | Three-company mapping and the offline export. |
 | [FAMILY-AND-EVENTS.md](FAMILY-AND-EVENTS.md) | Family switcher, ledger, events, and dry-run messages. |
+| [PROFILES.md](PROFILES.md) | Staff and parent profile edits, households, and the dry-run audit. Flags stay off. |
+| [EVENT-LINKS.md](EVENT-LINKS.md) | Shareable event URLs, the public booking page, and the January 1 booking cutover. |
+| [PARTIES.md](PARTIES.md) | Birthday party guest RSVPs, the private host list, and the GymDesk handoff. Dry-run only. |
 | [AUTOMATIONS-AND-MESSAGING.md](AUTOMATIONS-AND-MESSAGING.md) | Canonical journey automations and two-way family messaging. Dry-run only. |
 | [ROLLOVER-CREDITS-REFERRALS.md](ROLLOVER-CREDITS-REFERRALS.md) | Prepaid rollover, tuition credits, and the referral reward. Drafts only. |
 | [GYMDESK-PARITY.md](GYMDESK-PARITY.md) | Gus’s GymDesk inventory as a built / planned checklist. Unverified items stay marked. |
 | [GYMDESK-UPDATES-WAVE1.md](GYMDESK-UPDATES-WAVE1.md) | Wave 1 profiles, tags, and forms. Dry-run only. |
 | [GYMDESK-UPDATES-WAVE2.md](GYMDESK-UPDATES-WAVE2.md) | Wave 2 schedule, billing preview, and templates. Dry-run only. |
+| [CLASS-SCHEDULER.md](CLASS-SCHEDULER.md) | GymDesk class-schedule research, the gap against this CRM, and the sandbox scheduler. |
 | [FINANCIALS.md](FINANCIALS.md) | Spark-style Financials screen: metric definitions, LVLUP additions, and the open questions. |
 | [PORTAL-PREVIEW.md](PORTAL-PREVIEW.md) | How to open the member portal and the staff front-desk preview. |
+| [WAIVERS.md](WAIVERS.md) | Waiver templates, attachment rules, and the dry-run signing flow. |
 
 ## Decision in one paragraph
 
@@ -43,10 +49,10 @@ Put the new system of record in a **new** Supabase Postgres project. Do not put 
 These block a build. They do not block this design.
 
 1. **GymDesk exports.** Which of these can we download, per school, without member lists landing in git: members (id, status, joined, rank, plan, family), guardians and emails, attendance, payment history (dates and amounts, not cards), leads, the class schedule, and prepaid balances? The website already expects a Members CSV (`First Name`, `Last Name`, `Joined`, `Status`) and a check-ins export.
-2. **Authorize.net, per school.** For Waunakee, East Madison, Verona, DeForest, Go Ninja Waunakee, and Go Ninja Verona: who can create a **sandbox** API login, transaction key, and signature key? Production keys stay out of git and out of this repo. Each school has its own merchant account. A read-only CIM check found that a GymDesk member id is often not the merchant customer id, so the payment link is the crosswalk in [BILLING.md](BILLING.md), not that join.
+2. **Authorize.net, per school.** Updated 2026-11-30. Waunakee, East Madison, Verona, DeForest, and Go Ninja Waunakee each have their own merchant account. DeForest and Go Ninja Waunakee do not draft on Waunakee. Go Ninja Verona’s account is unverified. A read-only CIM check found that a GymDesk member id is often not the merchant customer id, so the payment link is the crosswalk in [BILLING.md](BILLING.md): the exact customer profile id and payment profile id inside that school’s merchant. There is no cross-merchant link, and the CRM does not store or show a card number or a last four. Still open: who can create a **sandbox** API login, transaction key, and signature key for each confirmed merchant. Production keys stay out of git and out of this repo.
 3. **Billing cadence.** Updated 2026-11-30. Imported memberships keep the GymDesk frequency on the membership (weekly, every 2 weeks, every 4 weeks, monthly, every 6 months, yearly). The plan-name rule (Mini-Tigers and grandfathered plans monthly, every other new plan every 4 weeks) is only the default for a plan created in the CRM with no interval of its own. An import schedules the first draft from the scheduled last-paid date, or from the next payment date when that scheduled date is missing. The join date is not that anchor.
 4. **DeForest merchant.** Updated 2026-11-30. DeForest drafts on its own Authorize.net account. The dashboard’s gross-versus-split warning is still open: MyStudio collections and the MPK split are not in the GymDesk snapshot.
-5. **Go Ninja merchant.** Updated 2026-11-30. Go Ninja Waunakee and Go Ninja Verona each draft on their own Authorize.net account. They do not use Waunakee's. The brand on reports stays Go Ninja. Parties and camps are still not in the members-app roster.
+5. **Go Ninja merchant.** Updated 2026-11-30. Go Ninja Waunakee drafts on its own Authorize.net account. It does not use Waunakee's. Go Ninja Verona’s account is unverified. The brand on reports stays Go Ninja. Parties and camps are still not in the members-app roster.
 6. **Hold fee and notice.** The public hold form stores a request only. A $15 monthly hold fee is a draft and is not charged. Notice is 30 calendar days from the written request, and days already on hold do not count. Still open: the fee amount, per student or per family, the proration denominator, whether a paid hold fee is credited against notice-period tuition, and the effective date. Nothing should start charging until Mike signs that policy.
 7. **Failed drafts.** After how many retries should a student keep training, and when should the membership pause? Suggested default is in [BILLING.md](BILLING.md) and is not a decision.
 8. **Family across schools.** A family with a child in Waunakee and a child in Verona must be charged on two merchant accounts. Confirm that is acceptable, and whether a second guardian (not the GymDesk receipt email) should be able to sign in on day one.

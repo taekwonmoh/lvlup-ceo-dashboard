@@ -2,8 +2,10 @@
 -- A GymDesk member id is not a merchant customer id. The crosswalk import
 -- sets link_status to confirmed. A household search that only proposes a
 -- profile sets needs_staff_confirm. Null is not a confirmed link.
--- Local tests apply crm/migrations/025_payment_profile_link.sql.
--- The ordered Supabase copy is 20261130000025_payment_profile_link.sql.
+-- Numbered after 026. Main already uses 025 and 026 for the scheduler,
+-- event links, party RSVP, waivers, and profile editing.
+-- Local tests apply crm/migrations/027_payment_profile_link.sql.
+-- The ordered Supabase copy is 20261201000027_payment_profile_link.sql.
 -- Do not apply this file to Supabase project xxyndswrierztzdbjvrd
 -- or any other live database. Do not deploy it.
 -- Does not enable charging, QuickBooks, delivery, or webhooks.

@@ -329,8 +329,8 @@ test('a last4 column and a card number are refused and nothing is written', asyn
 });
 
 test('the link migration is not applied to a live database by this file', () => {
-  const sql = readFileSync(join(root, '../migrations/025_payment_profile_link.sql'), 'utf8');
-  const ordered = readFileSync(join(root, '../supabase/migrations/20261130000025_payment_profile_link.sql'), 'utf8');
+  const sql = readFileSync(join(root, '../migrations/027_payment_profile_link.sql'), 'utf8');
+  const ordered = readFileSync(join(root, '../supabase/migrations/20261201000027_payment_profile_link.sql'), 'utf8');
   assert.equal(ordered, sql);
   assert.match(sql, /link_status/);
   assert.match(sql, /needs_staff_confirm/);

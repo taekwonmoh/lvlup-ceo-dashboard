@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import { signToken } from '../src/auth.ts';
-import { DESK_TASKS, deskSheet, payPeriod, phaseProgress } from '../src/desk.ts';
+import { deskSheet, payPeriod, phaseProgress } from '../src/desk.ts';
 import { sandboxPreviewCode } from '../src/sandbox-auth.ts';
 import { handleWorkerRequest, type CrmWorkerEnv } from '../worker/src/app.ts';
 
@@ -70,8 +71,55 @@ test('each school has opening, mid-shift, and closing sheets', () => {
 test('pay period splits the month and payroll csv stays a dry run', () => {
   assert.deepEqual(payPeriod('2026-11-27'), { start: '2026-11-16', end: '2026-11-30' });
   assert.deepEqual(payPeriod('2026-11-03'), { start: '2026-11-01', end: '2026-11-15' });
-  const js = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../ui/staff.js'), 'utf8');
-  for (const task of DESK_TASKS) assert.ok(js.includes(task.title), task.title);
+  const root = dirname(fileURLToPath(import.meta.url));
+  const js = readFileSync(join(root, '../ui/staff.js'), 'utf8');
+  const pool = readFileSync(join(root, '../ui/task-pool.json'), 'utf8');
+  for (const title of ['Open the school', 'Bathroom photo', 'Take out all LVLUP garbage', 'Deep sanitize', 'Book a party']) {
+    assert.ok(pool.includes(title), title);
+  }
+  assert.match(js, /Daily, Weekly, Monthly, and Cycle/);
+  assert.match(js, /Log what I did/);
+  assert.match(js, /My Shift/);
+  assert.equal(js.includes('Unlock the front door and turn on the lights'), false);
+});
+
+test('preview classes fill open hours and the sample clock-in is relative', () => {
+  const root = dirname(fileURLToPath(import.meta.url));
+  const sandbox: { CrmRules?: any; CRM_PREVIEW?: any; CrmUi?: any } = {};
+  (sandbox as any).globalThis = sandbox;
+  vm.runInNewContext(readFileSync(join(root, '../ui/rules.js'), 'utf8'), sandbox);
+  vm.runInNewContext(readFileSync(join(root, '../ui/class-scheduler.js'), 'utf8'), sandbox);
+  vm.runInNewContext(readFileSync(join(root, '../ui/preview-data.js'), 'utf8'), sandbox);
+  vm.runInNewContext(readFileSync(join(root, '../ui/portal.js'), 'utf8'), sandbox);
+  const rules = sandbox.CrmRules;
+  const monday = '2026-11-30';
+  const classes = rules.classesForWeek(monday);
+  const schools = ['waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV'];
+  const on = (date: string, locationId: string) => classes.filter((row: any) => row.date === date && row.locationId === locationId);
+  for (const school of schools) assert.ok(on(monday, school).length >= 6, school);
+  assert.ok(on('2026-12-04', 'waunakee').length > 0);
+  for (const school of schools.filter(id => id !== 'waunakee')) assert.equal(on('2026-12-04', school).length, 0, school);
+  assert.equal(on('2026-12-05', 'deforest').length, 0);
+  assert.ok(on('2026-12-05', 'goninjaV').length > 0);
+  assert.equal(classes.some((row: any) => row.date === '2026-12-06'), false);
+  assert.equal(classes.every((row: any) => {
+    const window = rules.schoolOpen(row.locationId, row.date);
+    const start = rules.minutesOf(row.time);
+    return window && start >= window.start && start + row.dur <= window.end;
+  }), true);
+  const seeded = sandbox.CrmUi.seed();
+  assert.equal(seeded.bookings.length, 8);
+  assert.equal(seeded.bookings.filter((row: any) => row.status === 'waitlist').length >= 2, true);
+  assert.equal(seeded.bookings.every((row: any) => row.source === 'member'), true);
+  const ageHours = (Date.now() - Date.parse(seeded.desk.punch.inAt)) / 3600000;
+  assert.ok(ageHours > 2 && ageHours < 4, String(ageHours));
+  assert.equal(seeded.desk.punch.demo, true);
+  const staff = readFileSync(join(root, '../ui/staff.js'), 'utf8');
+  assert.match(staff, /class="timegrid"/);
+  assert.match(staff, /classes/);
+  const member = readFileSync(join(root, '../ui/member.js'), 'utf8');
+  assert.match(member, /sample price/);
+  assert.match(member, /Tiger Leaders at \$249 and ADP at \$279 are sample prices/);
 });
 
 test('desk routes require staff and never charge or export to QuickBooks', async () => {

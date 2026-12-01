@@ -45,11 +45,39 @@
     return people().filter(function (row) { return row.id === id; })[0] || root.CRM_PREVIEW.family[0];
   }
 
+  function hoursAgo(hours) {
+    return new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
+  }
+
+  function sampleBookings(rules, today) {
+    var classes = rules.classesForWeek(rules.mondayOf(today));
+    function find(locationId, title) {
+      return classes.filter(function (cls) {
+        return cls.date === today && cls.locationId === locationId && cls.title === title;
+      })[0] || null;
+    }
+    var rows = [];
+    function add(personId, cls, status) {
+      if (!cls) return;
+      rows.push({ classId: cls.id, personId: personId, status: status, source: 'member' });
+    }
+    add('riley', find('waunakee', 'Beginners'), 'booked');
+    add('casey', find('waunakee', 'Tigers'), 'waitlist');
+    add('quinn', find('deforest', 'Beginners'), 'booked');
+    add('blake', find('verona', 'Tigers'), 'booked');
+    add('skyler', find('verona', 'Legacy') || find('verona', 'Black belt class'), 'waitlist');
+    add('parker', find('eastmad', 'Mini Tigers'), 'booked');
+    add('avery', find('goninjaW', 'Junior Ninjas'), 'booked');
+    add('morgan', find('goninjaV', 'Little Ninjas'), 'waitlist');
+    return rows;
+  }
+
   function seed() {
     var rules = root.CrmRules;
     var data = root.CRM_PREVIEW;
     var today = rules.chicagoToday();
     var dates = rules.partyDates(today);
+    var clockIn = hoursAgo(2.75);
     return {
       personId: 'riley',
       staffSchool: 'waunakee',
@@ -81,7 +109,10 @@
           totalCents: 2000,
         },
       ],
-      bookings: [],
+      bookings: sampleBookings(rules, today),
+      scheduleState: { oneOffs: [], closures: [], seriesPatches: [], customSeries: [], checkins: [] },
+      bookingDay: today,
+      deskSeed: 2,
       eventSignups: [],
       parties: [
         { id: 'taken-sample', locationId: 'goninjaW', date: dates[0], time: '11:00', packageId: 'ninja', personId: 'other-sample', status: 'booked', label: 'Sample party' },
@@ -109,21 +140,21 @@
         punch: {
           locationId: 'waunakee',
           initials: 'AM',
-          inAt: '2026-11-27T12:48:00.000Z',
+          inAt: clockIn,
           outAt: null,
           onBreak: false,
           breakStartedAt: null,
           breakMinutes: 0,
+          demo: true,
         },
         history: [
           { id: 'h1', locationId: 'waunakee', initials: 'AM', date: '2026-11-16', inAt: '2026-11-16T14:00:00.000Z', outAt: '2026-11-16T18:00:00.000Z', breakMinutes: 15 },
         ],
         done: {
           waunakee: {
-            'open-door': { at: '2026-11-27T13:05:00.000Z', initials: 'AM' },
-            'open-computer': { at: '2026-11-27T13:06:00.000Z', initials: 'AM' },
-            'open-pickup': { at: '2026-11-27T13:08:00.000Z', initials: 'AM' },
-            'open-roster': { at: '2026-11-27T13:10:00.000Z', initials: 'AM' },
+            'daily-open': { at: hoursAgo(2.4), initials: 'AM' },
+            'daily-bathroom': { at: hoursAgo(2.2), initials: 'AM' },
+            'daily-floor': { at: hoursAgo(2.0), initials: 'AM' },
           },
         },
         extras: [],
@@ -132,7 +163,7 @@
     };
   }
 
-  var KEEP = ['personId', 'staffSchool', 'schoolScope', 'orders', 'bookings', 'eventSignups', 'parties', 'practiced', 'messages', 'card', 'upgrade', 'contacts', 'kiosk', 'checkins', 'paymentPreview', 'emailToggles', 'extraEvents', 'eventEdits', 'duplicated', 'desk', 'studio', 'growth', 'referralDesk'];
+  var KEEP = ['personId', 'staffSchool', 'schoolScope', 'orders', 'bookings', 'bookingDay', 'deskSeed', 'eventSignups', 'parties', 'practiced', 'messages', 'card', 'upgrade', 'contacts', 'kiosk', 'checkins', 'paymentPreview', 'emailToggles', 'extraEvents', 'eventEdits', 'duplicated', 'desk', 'studio', 'growth', 'referralDesk', 'productivity', 'waivers'];
 
   function load() {
     var base = seed();
@@ -140,11 +171,23 @@
       var saved = JSON.parse(localStorage.getItem(KEY) || 'null');
       if (saved && typeof saved === 'object') {
         KEEP.forEach(function (key) {
+          if (key === 'bookings' || key === 'bookingDay' || key === 'desk' || key === 'deskSeed') return;
           if (saved[key] != null) base[key] = saved[key];
         });
+        if (saved.deskSeed === base.deskSeed && saved.desk) base.desk = saved.desk;
+        if (saved.bookingDay === base.bookingDay && Array.isArray(saved.bookings) && saved.bookings.length && saved.deskSeed === base.deskSeed) {
+          base.bookings = saved.bookings;
+          base.bookingDay = saved.bookingDay;
+        }
       }
     } catch (err) { /* sample data stays */ }
+    if (base.desk && base.desk.punch && !base.desk.punch.outAt && base.desk.punch.demo) {
+      base.desk.punch.inAt = hoursAgo(2.75);
+      base.desk.punch.onBreak = false;
+      base.desk.punch.breakStartedAt = null;
+    }
     base.today = root.CrmRules.chicagoToday();
+    base.bookingDay = base.bookingDay || base.today;
     return base;
   }
 
@@ -338,6 +381,7 @@
     lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
     star: '<path d="m12 3 2.2 4.6 5 .7-3.6 3.5.9 5.1L12 14.8 7.5 17l.9-5.1L4.8 8.3l5-.7z"/>',
     chart: '<path d="M4 19h16M7 16v-5M12 16V8M17 16v-3"/>',
+    clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v5l3 2"/>',
     spark: '<path d="M12 3v4M12 17v4M4.9 6.5l2.8 2.8M16.3 14.7l2.8 2.8M3 12h4M17 12h4M4.9 17.5l2.8-2.8M16.3 9.3l2.8-2.8"/>',
     x: '<path d="M6 6l12 12M18 6 6 18"/>',
   };
@@ -365,7 +409,8 @@
       '<div class="mode" role="group" aria-label="Preview">' +
       '<a class="' + memberOn.trim() + '" href="member.html" title="Member app">Member</a>' +
       '<a class="' + staffOn.trim() + '" href="staff.html" title="Staff desk">Staff</a>' +
-      '</div></div>';
+      '</div></div>' +
+      '<p class="preview-sites" role="note">This sample studio lives on staff.lvlupma.com only. It is not shared with lvlupma.com/members/crm-preview. Those are separate sites. For a staff-to-parent test, open the member app at staff.lvlupma.com/crm/preview/member.html. On this host, the member app and the staff desk share one sample studio in this browser.</p>';
   }
 
   function toast(item) {

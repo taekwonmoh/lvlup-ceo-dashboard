@@ -1,6 +1,6 @@
 -- Member photos, household consent, and the digital scrapbook.
 -- Do not apply this file to Supabase project xxyndswrierztzdbjvrd
--- or belfzlyvgjheudxhviyt, or to any other live database.
+-- or any other live database. Do not deploy it.
 -- Local tests apply crm/migrations/021_member_photos_journey.sql.
 -- The ordered Supabase copy is 20261128000021_member_photos_journey.sql.
 -- No real member photos. Placeholder bytes stay in member_photo_blobs.

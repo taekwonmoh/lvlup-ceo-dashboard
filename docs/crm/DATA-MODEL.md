@@ -32,6 +32,8 @@ family ──< guardian_family >── guardian (email, can sign in)
 
 `members`: the student. `family_id`, `location_id` (home school), legal name, preferred name, birth date, status (`active`, `trial`, `hold`, `cancelled`, `inactive`). ATA number, when we have one, lives here and **never in git**. Optional `firebase_student_key` (`gymdesk_123`, `bb_…`) so the members app can keep reading journey data during the bridge.
 
+Profile edits, household membership, and the field audit are specified in [PROFILES.md](PROFILES.md). `profile_edit` and `member_self_edit` stay false. Unlinking a person sets `unlinked_at`. Merging a household sets `archived_at`. The preview does not write these tables.
+
 `member_guardians` is not a second path. The family is the link. A child at two schools is still one member row if it is the same child; they can have two memberships. If GymDesk has two member ids for one child (a known duplicate shape, alongside `bb_` rows), `external_ids` holds both and one member row wins. Staff merge is a later tool. The import does not guess a merge on name alone.
 
 ## Memberships and plans
@@ -94,11 +96,13 @@ ATA Songahm for LVLUP color belts, stored as data so a wrong stripe rule is a ro
 
 ## Events, tournaments, parties
 
-`events`: location or “all LVLUP”, start, end, type (`camp`, `summer_camp`, `tournament`, `clinic`, `seminar`, `party`, `pno`, `parents_night_out`, `belt_test`, `other`), purpose (`leads`, `profit`, `retention`), price, capacity. This is the same shape the Monthly Plan already uses for planned events. The dashboard’s `ceo/events` photo feed can keep storing photos in Firebase Storage; the CRM row holds `photo_count` and a pointer, not the bytes.
+`events`: location or “all LVLUP”, start, end, type (`camp`, `summer_camp`, `tournament`, `clinic`, `seminar`, `party`, `pno`, `parents_night_out`, `belt_test`, `other`), purpose (`leads`, `profit`, `retention`), price, capacity. Each event also has a unique `slug`, a brand (`lvlup` or `goninja`), an audience (`public` or `members`), optional `eligible_programs`, registration open and close dates, a waiver flag, and an optional promo code. The public path is `https://lvlupma.com/events/<slug>` or `https://goninja.net/events/<slug>`. See [EVENT-LINKS.md](EVENT-LINKS.md). This is the same shape the Monthly Plan already uses for planned events. The dashboard’s `ceo/events` photo feed can keep storing photos in Firebase Storage; the CRM row holds `photo_count` and a pointer, not the bytes.
 
 `show_in_lvlup_member_portal` and `visible_to_brands` say which member portal lists the event. A Go Ninja event at `goninjaW` or `goninjaV` keeps `goninja` in `visible_to_brands`. Summer Camp and Parents' Night Out at those two schools default the flag on, which also adds `lvlup`. Any other event can be toggled. The helper is `crm_default_show_in_lvlup_member_portal`. RLS stays enabled and this column does not add an anon policy. Belt testing stays included with tuition.
 
 `event_registrations`: member or lead, event, paid invoice id if any.
+
+Waiver templates, versions, attachment rules, and signed copies are specified in [WAIVERS.md](WAIVERS.md). The older signed-row tables (`waivers`, `member_documents`, `lead_waivers`, `party_waivers`) stay. A new signature points at the template version that was signed. The dry-run API does not write those tables.
 
 ## Photos and the scrapbook
 
@@ -124,7 +128,7 @@ Dashboard fields staff already edit (`completedBy`, `cancelDate`, `retentionNote
 
 `invoice_lines`: description, amount, kind (`tuition`, `proration`, `hold_fee`, `notice_tuition`, `party`, `prepaid`, `upgrade`, `retail`, `refund_credit`).
 
-`payment_profiles`: location (the merchant), family, `customer_profile_id`, `payment_profile_id`, brand, exp month, exp year, `is_default`, `method_type` (`card` or `bank`, null on older rows), `link_status` (`confirmed` or `needs_staff_confirm`). Unique on `(location_id, customer_profile_id, payment_profile_id)`. No PAN column and no last-4 column. `crm/migrations/024_drop_payment_profile_last4.sql` drops `last4` when an older database still has it. `crm/migrations/025_payment_profile_link.sql` adds `link_status`. A January draft charges only a `confirmed` row on that school’s merchant. The billing run uses `method_type` with `memberships.autopay_method` to choose a card profile or a bank profile. Authorize.net customer and payment profile ids are the only payment references.
+`payment_profiles`: location (the merchant), family, `customer_profile_id`, `payment_profile_id`, brand, exp month, exp year, `is_default`, `method_type` (`card` or `bank`, null on older rows), `link_status` (`confirmed` or `needs_staff_confirm`). Unique on `(location_id, customer_profile_id, payment_profile_id)`. No PAN column and no last-4 column. `crm/migrations/024_drop_payment_profile_last4.sql` drops `last4` when an older database still has it. `crm/migrations/027_payment_profile_link.sql` adds `link_status`. A January draft charges only a `confirmed` row on that school’s merchant. The billing run uses `method_type` with `memberships.autopay_method` to choose a card profile or a bank profile. Authorize.net customer and payment profile ids are the only payment references.
 
 `charges`: invoice, profile, `idempotency_key`, `amount_cents`, `status` (`pending`, `approved`, `declined`, `error`, `voided`, `refunded`), Authorize.net `trans_id`, response code, `merchant_account_id`.
 

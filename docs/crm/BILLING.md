@@ -37,15 +37,16 @@ The charge uses the merchant account for `merchant_routes.merchant_location_id`,
 | School | Authorize.net account | Brand on reports |
 |---|---|---|
 | Waunakee, East Madison, Verona, DeForest | Each its own | LVLUP |
-| Go Ninja Waunakee, Go Ninja Verona | Each its own | Go Ninja |
+| Go Ninja Waunakee | Its own | Go Ninja |
+| Go Ninja Verona | Its own in the route table. The live account is unverified. | Go Ninja |
 
-Mike, 2026-11-30: DeForest and Go Ninja do not draft on Waunakee's merchant. Reconciliation matches one school at a time and does not fold those payments into Waunakee. QuickBooks company grouping is unchanged.
+Mike, 2026-11-30: each school has its own Authorize.net merchant. DeForest and Go Ninja Waunakee do not draft on Waunakee's account. Go Ninja Verona’s account is unverified. A payment profile links by the exact CIM customer profile id inside that school’s merchant. There is no cross-merchant link. Reconciliation matches one school at a time. QuickBooks company grouping is unchanged. The CRM does not store or show a card number or a last four.
 
 ## Payment profile crosswalk
 
 A read-only check of the live Authorize.net CIM accounts found that about half of GymDesk families have the stored payment profile under a **different** household member's merchant customer id. That id is often the GymDesk member id plus or minus one, and sometimes it is not a member id we can find at all. The import must not treat `gymdesk_member_id` as `merchantCustomerId`.
 
-The link is a CSV, one row per payment profile, applied with `importPaymentCrosswalk` (`POST /v1/imports/payment-crosswalk`, or the staging import when the loader has `paymentCrosswalkCsv`). It writes `payment_profiles` for that family with `link_status = confirmed`, using the exact `customer_profile_id` and `payment_profile_id` from the file. The location column is that school's merchant account (`MERCHANT_ROUTES`): Waunakee, East Madison, Verona, DeForest, Go Ninja Waunakee, and Go Ninja Verona each keep their own. A row whose school is not the membership's merchant is rejected as `cross_merchant` and is not stored.
+The link is a CSV, one row per payment profile, applied with `importPaymentCrosswalk` (`POST /v1/imports/payment-crosswalk`, or the staging import when the loader has `paymentCrosswalkCsv`). It writes `payment_profiles` for that family with `link_status = confirmed`, using the exact `customer_profile_id` and `payment_profile_id` from the file. The location column is that school's merchant account (`MERCHANT_ROUTES`): Waunakee, East Madison, Verona, DeForest, and Go Ninja Waunakee each keep their own. Go Ninja Verona stays on its own route; its live account is unverified. A row whose school is not the membership's merchant is rejected as `cross_merchant` and is not stored.
 
 Headers are matched case-insensitively.
 
@@ -64,7 +65,7 @@ When a family has no crosswalk row, `proposeUnlinkedProfiles` can search the san
 
 A January 1 draft for an imported family with no confirmed profile on the right merchant is held. The gate report reason is `no_linked_profile`. A confirmed profile that exists only on another school's merchant is `cross_merchant` and is not charged. Charge selection reads confirmed `payment_profiles` rows for that merchant and that `method_type`. It does not call Authorize.net with the GymDesk member id, and it does not fall back to a row whose `link_status` is null or `needs_staff_confirm`.
 
-`crm/migrations/025_payment_profile_link.sql` adds `payment_profiles.link_status`. Local tests apply that file. It is not applied to Supabase project `xxyndswrierztzdbjvrd` or any other live database, and it is not deployed. Charging stays off.
+`crm/migrations/027_payment_profile_link.sql` adds `payment_profiles.link_status`. It is numbered after the scheduler, event-link, party, waiver, and profile-editing migrations. Local tests apply that file. It is not applied to Supabase project `xxyndswrierztzdbjvrd` or any other live database, and it is not deployed. Charging stays off.
 
 ## Family discount
 

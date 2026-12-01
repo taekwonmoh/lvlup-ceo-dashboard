@@ -287,6 +287,7 @@ test('wrangler config binds Hyperdrive by id and keeps the sandbox defaults', ()
   assert.equal(config.vars.AUTOMATION_DELIVERY_ENABLED, '0');
   assert.equal(config.vars.PUSH_DELIVERY_ENABLED, '0');
   assert.equal(config.vars.WEBHOOK_DELIVERY_ENABLED, '0');
+  assert.equal(config.vars.PRODUCTIVITY_ENABLED, '0');
   assert.equal(config.vars.CRM_ALLOW_LOCAL_TOKENS, '0');
   assert.equal(config.vars.FIREBASE_PROJECT_ID, 'lvlup-members-app');
   assert.ok(config.compatibility_flags.includes('nodejs_compat'));
