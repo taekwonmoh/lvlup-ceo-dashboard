@@ -22,6 +22,7 @@
     cardOpen: false,
     draft: '',
     catalog: null,
+    focusEvent: '',
     liveNote: 'Live sandbox. Charges are off.',
     signOpen: false,
     billingLive: null,
@@ -112,6 +113,15 @@
       switcher() + uiLib.toast(ui.toast) + body(who) +
       '</main></div>' + bottom() + sheet() +
       '</div></div>';
+    revealFocus();
+  }
+
+  function revealFocus() {
+    if (ui.tab !== 'events' || !ui.focusEvent) return;
+    var node = document.getElementById('event-' + ui.focusEvent);
+    var button = node && node.querySelector ? node.querySelector('[data-act="event-go"], [data-act="event-off"]') : null;
+    var target = button || node;
+    if (target && target.scrollIntoView) target.scrollIntoView({ block: 'nearest' });
   }
 
   function sideNav() {
@@ -198,8 +208,9 @@
       (card.friends || []).map(function (row) {
         return '<p class="meta">' + esc(row.name) + ' · ' + esc(row.status) + '</p>';
       }).join('') + '</article>';
+    var banners = rules.memberEventBannersHtml(portalEvents(who), store.today, esc, placeLabel);
     return '<h1>Hi, ' + esc(who.first) + '</h1>' + gate + '<p class="lede">Here is what to do next.</p>' +
-      nextHtml + readyHtml + refer +
+      banners + nextHtml + readyHtml + refer +
       '<div class="tiles">' +
       tile('classes', 'Book a Class', 'See this week') +
       tile('practice', 'Practice Videos', rules.cycleTheme(store.today)) +
@@ -403,22 +414,63 @@
     return '<div class="card"><h3>' + esc(cls.title) + '</h3><div>' + esc(rules.prettyTime(cls.time)) + ' · ' + esc(where) + '</div><div class="meta">' + (left > 0 ? left + ' spots left' : 'Full') + '</div>' + state + '</div>';
   }
 
+  function placeLabel(id) {
+    var place = uiLib.school(id);
+    var name = place.name || id;
+    if (place.brand && name.indexOf(place.brand) !== 0) return place.brand + ' ' + name;
+    return name;
+  }
+
+  function portalEvents(who) {
+    var school = uiLib.school(who.school);
+    var brand = school.brand === 'Go Ninja' ? 'goninja' : 'lvlup';
+    return rules.memberPortalEvents(store.today, brand, store.extraEvents || []);
+  }
+
+  function eventWhen(event) {
+    return rules.prettyDate(event.date) + (event.endDate && event.endDate !== event.date ? ' – ' + rules.prettyDate(event.endDate) : '') + ' · ' + rules.prettyTime(event.time);
+  }
+
+  function eventSignup(who, event) {
+    var on = store.eventSignups.some(function (row) { return row.eventId === event.id && row.personId === store.personId; });
+    if (on) {
+      return '<div class="note">' + esc(who.first) + ' is signed up.</div><button type="button" class="big" data-act="event-off" data-id="' + esc(event.id) + '">Remove</button>';
+    }
+    return '<button type="button" class="big primary" data-act="event-go" data-id="' + esc(event.id) + '">Register</button>';
+  }
+
   function events(who) {
     var school = uiLib.school(who.school);
     var brand = school.brand === 'Go Ninja' ? 'goninja' : 'lvlup';
     var lede = brand === 'lvlup'
       ? 'Summer Camps and Parents\' Night Out at Go Ninja Waunakee and Go Ninja Verona are listed here too.'
       : 'One tap signs up ' + who.first + '.';
+    var rows = portalEvents(who);
+    if (ui.focusEvent) {
+      rows = rows.slice().sort(function (a, b) {
+        if (a.id === ui.focusEvent) return -1;
+        if (b.id === ui.focusEvent) return 1;
+        return 0;
+      });
+    }
     return '<h1>Events</h1><p class="lede">' + esc(lede) + '</p>' +
-      rules.memberPortalEvents(store.today, brand, store.extraEvents || []).map(function (event) {
-        var on = store.eventSignups.some(function (row) { return row.eventId === event.id && row.personId === store.personId; });
-        var place = uiLib.school(event.locationId);
-        var when = rules.prettyDate(event.date) + (event.endDate && event.endDate !== event.date ? ' – ' + rules.prettyDate(event.endDate) : '') + ' · ' + rules.prettyTime(event.time);
-        return '<div class="card"><span class="badge">' + esc(event.type) + '</span><h3>' + esc(event.title) + '</h3><div>' + esc(when) + '</div><div class="meta">' + esc(place.name) + (place.city ? ' · ' + place.city : '') + '</div><p>' + esc(event.blurb || '') + '</p>' +
-          (on ? '<div class="note">' + esc(who.first) + ' is signed up.</div><button type="button" class="big" data-act="event-off" data-id="' + esc(event.id) + '">Remove</button>'
-            : '<button type="button" class="big primary" data-act="event-go" data-id="' + esc(event.id) + '">Sign up ' + esc(who.first) + '</button>') +
-          '</div>';
+      rows.map(function (event) {
+        return event.id === ui.focusEvent ? eventDetail(who, event) : eventSummary(who, event);
       }).join('');
+  }
+
+  function eventSummary(who, event) {
+    var place = uiLib.school(event.locationId);
+    return '<div class="card"><span class="badge">' + esc(event.type) + '</span><h3>' + esc(event.title) + '</h3><div>' + esc(eventWhen(event)) + '</div><div class="meta">' + esc(place.name) + (place.city ? ' · ' + place.city : '') + '</div><p>' + esc(event.blurb || '') + '</p>' +
+      eventSignup(who, event) + '</div>';
+  }
+
+  function eventDetail(who, event) {
+    var place = uiLib.school(event.locationId);
+    return '<article class="card event-detail" id="event-' + esc(event.id) + '">' +
+      rules.eventBannerMedia(event, esc, placeLabel) +
+      '<div class="event-detail-body"><span class="badge">' + esc(event.type) + '</span><h2>' + esc(event.title) + '</h2><div>' + esc(eventWhen(event)) + '</div><div class="meta">' + esc(placeLabel(event.locationId)) + (place.city ? ' · ' + place.city : '') + '</div><p>' + esc(event.blurb || '') + '</p>' +
+      eventSignup(who, event) + '</div></article>';
   }
 
   function parties(who) {
@@ -541,7 +593,17 @@
       render();
       return;
     }
-    if (act === 'tab') { goTab(el.getAttribute('data-tab')); return; }
+    if (act === 'tab') {
+      ui.focusEvent = '';
+      goTab(el.getAttribute('data-tab'));
+      return;
+    }
+    if (act === 'events-all') { ui.focusEvent = ''; goTab('events'); return; }
+    if (act === 'event-open') {
+      ui.focusEvent = el.getAttribute('data-id') || '';
+      goTab('events');
+      return;
+    }
     if (act === 'shop-cat') { ui.category = el.getAttribute('data-cat'); render(); return; }
     if (act === 'size') { ui.sizes[el.getAttribute('data-sku')] = el.getAttribute('data-size'); render(); return; }
     if (act === 'add-item') {
