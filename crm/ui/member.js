@@ -368,7 +368,7 @@
           legacy: ['Legacy classes', 'Athlete Development classes included', 'Belt tests included in 2027'],
         }[tier.id] || [tier.blurb];
         var priceLine = tier.sample
-          ? '<div class="price">' + esc(uiLib.money(tier.cents)) + '</div><div class="badge">sample price</div><div class="meta">Placeholder only. Not a live rate.</div>'
+          ? '<div class="price">' + esc(uiLib.money(tier.cents)) + '</div><span class="sample-tag">⚠ Sample price</span><div class="meta">Placeholder only. Not a live rate.</div>'
           : '<div class="diff">+' + esc(uiLib.money(diff)) + '</div><div class="meta">more every 4 weeks</div>';
         return '<div class="card tier' + (index === 0 ? ' recommend' : '') + '">' +
           (index === 0 ? '<div class="recommend-flag">' + uiLib.icon('star') + ' Recommended</div>' : '<div class="meta">Also available</div>') +

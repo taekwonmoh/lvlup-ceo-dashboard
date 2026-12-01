@@ -179,7 +179,7 @@
           var price = money(m.cents) + '/' + everyLabel(m.every);
           return '<option value="' + m.id + '"' + (m.id === s.plan ? ' selected' : '') + '>' + esc(m.name) + ' · ' + price + '</option>';
         }).join('') + '</select>' +
-        (q.plan && q.plan.sample ? '<small class="en-note">⚠ ' + esc(q.plan.note || 'Sample price — confirm the real rate') + '</small>' : (q.plan && q.plan.note ? '<small class="en-note">' + esc(q.plan.note) + '</small>' : '')) +
+        (q.plan && q.plan.sample ? '<small class="en-note"><span class="sample-tag">⚠ Sample price</span> ' + esc(q.plan.note || 'Confirm the real rate before you enroll.') + '</small>' : (q.plan && q.plan.note ? '<small class="en-note">' + esc(q.plan.note) + '</small>' : '')) +
         '</label>';
       // Discount
       h += '<label class="en-field"><span>Discount or promotion</span><select data-en="discount">' +
