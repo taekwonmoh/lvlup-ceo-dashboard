@@ -248,11 +248,43 @@
     return (order.lines || []).map(function (line) { return line.qty + ' ' + line.name; }).join(', ');
   }
 
+  // Belt ladder (ATA Songahm) for the rank-date projection. RANK_CYCLE_MONTHS is
+  // an estimate for the testing cadence at steady attendance — tune it (or move it
+  // to per-school config) when the real pace is confirmed.
+  var BELT_LADDER = [
+    { id: 'white', name: 'White' }, { id: 'orange', name: 'Orange' }, { id: 'yellow', name: 'Yellow' },
+    { id: 'camo', name: 'Camo' }, { id: 'green', name: 'Green' }, { id: 'purple', name: 'Purple' },
+    { id: 'blue', name: 'Blue' }, { id: 'brown', name: 'Brown' }, { id: 'red', name: 'Red' },
+    { id: 'redblack', name: 'Red/Black' }, { id: 'black', name: '1st Degree Black' },
+  ];
+  var RANK_CYCLE_MONTHS = 3;
+  function rankIndex(id) { id = String(id || '').toLowerCase(); for (var i = 0; i < BELT_LADDER.length; i++) { if (BELT_LADDER[i].id === id) return i; } return 0; }
+  function projMonthYear(iso, addMonths) { var d = new Date(iso + 'T12:00:00'); d.setMonth(d.getMonth() + Math.round(addMonths)); return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }); }
+  function rankProjection(who) {
+    // Taekwondo belt students only — Go Ninja (beltRank 'all') has no belt ladder.
+    if (!who || who.role === 'parent' || who.beltRank === 'all') return '';
+    var idx = rankIndex(who.rankId);
+    var blackIdx = BELT_LADDER.length - 1;
+    var today = store.today || '2026-12-01';
+    if (idx >= blackIdx) {
+      return '<div class="card"><h3>🥋 Rank timeline</h3><p>' + esc(who.first) + ' is a Black Belt — congratulations! 🎉 Degree tests are set by the instructor.</p></div>';
+    }
+    var sn = Math.max(1, who.stripesNeed || 1);
+    var frac = Math.min(1, (who.stripes + (who.classesNeed ? who.classes / who.classesNeed : 0)) / sn);
+    var toNext = Math.max(0.5, RANK_CYCLE_MONTHS * (1 - frac));
+    var next = BELT_LADDER[idx + 1];
+    var toBlack = toNext + RANK_CYCLE_MONTHS * (blackIdx - (idx + 1));
+    return '<div class="card"><h3>🥋 Rank timeline</h3>' +
+      '<div class="split"><strong>Next rank · ' + esc(next.name) + ' belt</strong><span>' + esc(projMonthYear(today, toNext)) + '</span></div>' +
+      '<div class="split"><strong>Black belt test</strong><span>' + esc(projMonthYear(today, toBlack)) + '</span></div>' +
+      '<p class="meta">Projected at steady attendance (~2 classes a week). Actual timing depends on attendance and testing readiness — your instructor sets the pace.</p></div>';
+  }
+
   function profile(who) {
     var contacts = store.contacts.filter(function (row) { return row.personId === who.id; });
     var credits = window.CrmScheduler && who.role !== 'parent' ? window.CrmScheduler.progressHtml(who, store.today, esc) : '';
     var progress = who.role === 'parent' ? '' :
-      credits + '<div class="card"><h3>' + esc(who.belt) + ' belt</h3><p>' + esc(who.stripes) + ' of ' + esc(who.stripesNeed) + ' stripes toward the next belt</p><div class="bar"><span style="width:' + Math.round((who.stripes / Math.max(1, who.stripesNeed)) * 100) + '%"></span></div><p>' + esc(who.classes) + ' of ' + esc(who.classesNeed) + ' classes on this stripe</p></div>';
+      credits + '<div class="card"><h3>' + esc(who.belt) + ' belt</h3><p>' + esc(who.stripes) + ' of ' + esc(who.stripesNeed) + ' stripes toward the next belt</p><div class="bar"><span style="width:' + Math.round((who.stripes / Math.max(1, who.stripesNeed)) * 100) + '%"></span></div><p>' + esc(who.classes) + ' of ' + esc(who.classesNeed) + ' classes on this stripe</p></div>' + rankProjection(who);
     return '<h1>My family</h1><p class="lede">Tap a person at the top to switch. This page follows them.</p>' +
       '<div class="card"><h3>Family profile</h3><p>Update contact info, emergency contacts, and medical notes.</p><button type="button" class="big primary" data-act="tab" data-tab="family">Edit family profile</button></div>' +
       progress +
