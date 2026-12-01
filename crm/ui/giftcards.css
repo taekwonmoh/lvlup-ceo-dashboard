@@ -3,6 +3,20 @@
 .giftcard-cta { width: 100%; border: none; border-radius: 13px; padding: 13px; margin: 0 0 16px; font-size: 14px; font-weight: 800; cursor: pointer; font-family: var(--sans, system-ui, sans-serif); color: #10131c; background: #fff; border: 1px solid #e6e9f2; box-shadow: 0 1px 4px rgba(0,0,0,.05); }
 .giftcard-cta:active { transform: translateY(1px); }
 
+/* Brand logos + picker (shared) */
+.gc-logo { height: 24px; width: auto; display: block; }
+.gc-pick-label { font-size: 12.5px; font-weight: 700; color: #44485a; margin: 2px 0 7px; }
+.gc-brandpick { display: flex; gap: 8px; margin-bottom: 14px; }
+.gc-brandbtn { flex: 1; border: 1px solid #e3e6ef; background: #fff; color: #44485a; border-radius: 10px; padding: 9px; font-size: 13px; font-weight: 700; cursor: pointer; font-family: inherit; }
+.gc-brandbtn.on { background: #10131c; color: #fff; border-color: #10131c; }
+.gc-issued-logo { display: flex; justify-content: center; margin-bottom: 10px; }
+.gc-issued-logo .gc-logo { height: 30px; }
+.gcp-top .gc-logo { height: 26px; }
+.gcp-bal-logo { display: flex; justify-content: center; margin-bottom: 10px; }
+.gcp-bal-logo .gc-logo { height: 26px; }
+.gcb-ticket-logo { margin-bottom: 12px; }
+.gcb-ticket-logo .gc-logo { height: 24px; }
+
 /* ── Front-desk modal ── */
 .gc-overlay { position: fixed; inset: 0; background: rgba(12,16,26,.55); display: flex; align-items: flex-end; justify-content: center; z-index: 500; }
 .gc-sheet { background: #fff; width: 100%; max-width: 500px; max-height: 92vh; display: flex; flex-direction: column; border-radius: 18px 18px 0 0; box-shadow: 0 -8px 40px rgba(0,0,0,.3); font-family: var(--sans, system-ui, sans-serif); }
