@@ -65,7 +65,7 @@
     add('casey', find('waunakee', 'Tigers'), 'waitlist');
     add('quinn', find('deforest', 'Beginners'), 'booked');
     add('blake', find('verona', 'Tigers'), 'booked');
-    add('skyler', find('verona', 'Black belt class'), 'waitlist');
+    add('skyler', find('verona', 'Legacy') || find('verona', 'Black belt class'), 'waitlist');
     add('parker', find('eastmad', 'Mini Tigers'), 'booked');
     add('avery', find('goninjaW', 'Junior Ninjas'), 'booked');
     add('morgan', find('goninjaV', 'Little Ninjas'), 'waitlist');
@@ -110,6 +110,7 @@
         },
       ],
       bookings: sampleBookings(rules, today),
+      scheduleState: { oneOffs: [], closures: [], seriesPatches: [], customSeries: [], checkins: [] },
       bookingDay: today,
       deskSeed: 2,
       eventSignups: [],

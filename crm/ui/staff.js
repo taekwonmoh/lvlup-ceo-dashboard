@@ -115,6 +115,47 @@
 
   var startParams = new URLSearchParams(location.search);
   if (startParams.get('tab') === 'schedule' || location.hash === '#schedule') ui.tab = 'schedule';
+  if (startParams.get('view') === 'week' || startParams.get('view') === 'day' || startParams.get('view') === 'month') ui.view = startParams.get('view');
+  if (startParams.get('manager') === '1' && window.CrmScheduler) {
+    ui.tab = 'schedule';
+    ui.schedOpen = 'new';
+    ui.schedDraft = {
+      title: 'Sparring',
+      locationId: store.staffSchool || 'waunakee',
+      programCode: 'songahm',
+      programs: ['songahm'],
+      planIds: [],
+      access: 'program',
+      weekdays: [1, 3],
+      startLocal: '17:30',
+      durationMin: 45,
+      startsOn: store.today,
+      endsOn: '',
+      room: 'Mat B',
+      instructors: ['Alex Sample'],
+      capacity: 18,
+      waitlistSize: 4,
+      ageMin: 8,
+      ageMax: '',
+      rankRange: 'All color belts',
+      creditWeight: 1,
+      feeMode: 'free',
+      priceCents: 0,
+      dropInCents: 2500,
+      bookOpenHours: 168,
+      bookCloseMin: 0,
+      cancelCutoffMin: 120,
+      kind: 'class',
+      scope: 'future',
+    };
+  }
+  if (startParams.get('demo') === 'gate' && window.CrmScheduler) {
+    ui.tab = 'schedule';
+    ui.view = 'day';
+    var gateRows = rules.classesForWeek(rules.mondayOf(store.today));
+    var gateHit = gateRows.filter(function (cls) { return cls.title === 'Fitboxing' && cls.date === store.today; })[0];
+    if (gateHit) ui.classOpen = gateHit.id;
+  }
   if (location.hash === '#shift' || location.hash === '#tasks' || startParams.get('tab') === 'shift') ui.tab = 'shift';
   if (startParams.get('filter') === 'portal' || startParams.get('filter') === 'cross-brand') ui.eventFilter = 'portal';
   if (startParams.get('event')) openEventEditor(startParams.get('event'), true);
@@ -202,6 +243,7 @@
 
   function render() {
     ensureProductivity();
+    if (window.CrmScheduler) window.CrmScheduler.use(window.CrmScheduler.ensureState(store.scheduleState));
     var keepY = ui.holdScroll ? window.scrollY : null;
     var go = String(schoolId()).indexOf('goninja') === 0 ? uiLib.logo('go') : '';
     document.getElementById('app').innerHTML =
@@ -248,6 +290,10 @@
       growthCells: growthCells(),
       inView: inView,
     };
+  }
+
+  function schedCtx() {
+    return Object.assign({ rules: rules, classById: classById }, studioCtx());
   }
 
   function screen() {
@@ -1004,6 +1050,7 @@
         return '<div class="card"><strong>' + esc(row.name) + '</strong><div class="meta">' + esc(row.kind + ' · ' + row.relationship) + '</div></div>';
       }).join('') : '<p class="quiet">None saved.</p>') +
       '<h2>Rank</h2><p>' + esc(who.belt) + ' belt · ' + esc(who.stripes) + ' of ' + esc(who.stripesNeed) + ' stripes</p><div class="bar"><span style="width:' + Math.round((who.stripes / Math.max(1, who.stripesNeed)) * 100) + '%"></span></div>' +
+      (window.CrmScheduler ? window.CrmScheduler.progressHtml(who, store.today, esc) : '') +
       '<h2>Tags</h2><span class="badge">' + esc(who.tag) + '</span> <span class="badge">' + esc(who.soldBy) + '</span>' +
       '<h2>Upcoming payment</h2><div class="card">' + pay + '<p class="meta">Preview only. Nothing was charged.</p></div>' +
       (next ? '<button type="button" class="big primary" data-act="book-next" data-id="' + esc(next.id) + '">Book into ' + esc(next.title) + '</button>' : '<p class="quiet">No open class this week for this program.</p>') +
@@ -1234,9 +1281,15 @@
       return '<div class="card"><strong>' + esc(row.role || 'Shift') + '</strong><div class="meta">' + esc((row.shift_date || row.date || '') + ' · ' + (row.start_local || '') + '–' + (row.end_local || '')) + '</div></div>';
     }).join('');
     var scheduleWhere = (store.schoolScope || 'all') === 'all' ? 'All Schools' : uiLib.school(schoolId()).name;
+    var manager = window.CrmScheduler ? window.CrmScheduler.panelHtml(schedCtx()) : '';
+    var ready = window.CrmScheduler ? window.CrmScheduler.readyHtml(uiLib.people(), store.today, esc, inView) : '';
+    var formOpen = ui.schedOpen === 'new' || ui.schedOpen === 'edit' || ui.schedOpen === 'exceptions';
     return '<h1>Schedule &amp; Events</h1>' + uiLib.liveNote(ui.liveNote) + '<p class="lede">' + esc(scheduleWhere) + '. Tap a class for the sample roster.</p>' +
+      (formOpen ? manager : '') +
       dayStrip() +
       '<div class="chips">' + viewChips + '</div>' + viewBody() +
+      (formOpen ? '' : manager) +
+      ready +
       (shifts ? '<h2>Sandbox shifts</h2>' + shifts : '') +
       eventsSection() +
       '<h2>Bookings and waitlist</h2>' + bookingList();
@@ -1271,13 +1324,15 @@
 
   function anyOpen(iso) {
     return data.schools.some(function (school) {
-      return inView(school.id) && rules.schoolOpen(school.id, iso);
+      if (!inView(school.id) || !rules.schoolOpen(school.id, iso)) return false;
+      if (window.CrmScheduler && window.CrmScheduler.dayClosed(school.id, iso)) return false;
+      return true;
     });
   }
 
   function viewBody() {
     if (ui.view === 'month') return monthGrid();
-    if (ui.view === 'week') return weekGrid();
+    if (ui.view === 'week') return weekGrid() + weekStack();
     var rows = classesHere(ui.day);
     var closed = !anyOpen(ui.day);
     var empty = closed ? 'Closed this day.' : 'No classes this day.';
@@ -1363,17 +1418,32 @@
         cls.lane = lane;
         laneEnd[lane] = end;
       });
-      var lanes = Math.max(1, laneEnd.length);
       rows.forEach(function (cls) {
         var start = rules.minutesOf(cls.time);
         var dur = cls.dur || 50;
         var top = ((start - startMin) / 60) * px;
         var blockH = Math.max(28, (dur / 60) * px - 3);
-        var width = 100 / lanes;
+        var inset = Math.min(cls.lane, 2) * 12;
         var where = (store.schoolScope || 'all') === 'all' ? uiLib.school(cls.locationId).name + ' · ' : '';
-        html += '<button type="button" class="tg-class ' + (cls.program === 'Go Ninja' ? 'ninja' : 'lvlup') + '" style="top:' + top + 'px;height:' + blockH + 'px;left:calc(' + (cls.lane * width) + '% + 2px);width:calc(' + width + '% - 4px)" data-act="pick-day" data-date="' + cls.date + '"><b>' + esc(cls.title) + '</b><small>' + esc(where + rules.prettyTime(cls.time)) + '</small></button>';
+        html += '<button type="button" class="tg-class ' + (cls.program === 'Go Ninja' ? 'ninja' : 'lvlup') + (cls.status === 'cancelled' ? ' off' : '') + '" style="top:' + top + 'px;height:' + blockH + 'px;left:' + (inset + 2) + 'px;right:4px" data-act="class-open" data-id="' + esc(cls.id) + '"><b>' + esc(cls.title) + '</b><small>' + esc(where + rules.prettyTime(cls.time)) + '</small></button>';
       });
       html += '</div>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function weekStack() {
+    var monday = rules.mondayOf(ui.day);
+    var html = '<div class="week-stack">';
+    var offset;
+    for (offset = 0; offset < 7; offset++) {
+      var iso = rules.addDays(monday, offset);
+      var rows = classesHere(iso);
+      html += '<section class="week-day"><h3>' + esc(rules.prettyDate(iso)) + '</h3>';
+      if (!rows.length) html += '<p class="quiet">' + (anyOpen(iso) ? 'No classes.' : 'Closed.') + '</p>';
+      else html += rows.map(signupRow).join('');
+      html += '</section>';
     }
     html += '</div>';
     return html;
@@ -1388,9 +1458,11 @@
     var pct = counts.capacity ? Math.max(0, Math.min(100, Math.round((counts.enrolled / counts.capacity) * 100))) : 0;
     var full = counts.capacity && counts.enrolled >= counts.capacity;
     var wait = counts.waitlist ? '<div class="meta">' + counts.waitlist + (counts.waitlist === 1 ? ' on the waitlist' : ' on the waitlist') + '</div>' : '';
-    return '<button type="button" class="card signup-row' + (full ? ' full' : '') + '" data-act="class-open" data-id="' + esc(cls.id) + '">' +
+    var gate = cls.gateLabel ? '<span class="meta">' + esc(cls.gateLabel) + (window.CrmScheduler ? ' · ' + esc(window.CrmScheduler.creditLabel(cls.creditWeight)) : '') + '</span>' : '';
+    var cancelled = cls.status === 'cancelled' ? '<span class="meta">Cancelled · ' + (cls.bookingsPolicy === 'cancel' ? 'bookings cancelled' : 'bookings kept') + '</span>' : '';
+    return '<button type="button" class="card signup-row' + (full ? ' full' : '') + (cls.status === 'cancelled' ? ' off' : '') + '" data-act="class-open" data-id="' + esc(cls.id) + '">' +
       '<span class="signup-time">' + esc(rules.prettyTime(cls.time)) + '</span>' +
-      '<span class="signup-name"><strong>' + esc(cls.title) + '</strong><span class="meta">' + esc(uiLib.school(cls.locationId).name) + '</span></span>' +
+      '<span class="signup-name"><strong>' + esc(cls.title) + '</strong><span class="meta">' + esc(uiLib.school(cls.locationId).name) + '</span>' + gate + cancelled + '</span>' +
       '<span class="signup-count">' + counts.enrolled + '/' + counts.capacity + '</span>' +
       '<span class="bar" aria-hidden="true"><span style="width:' + pct + '%"></span></span>' + wait + '</button>';
   }
@@ -1439,6 +1511,7 @@
       '<p class="lede">' + esc(rules.prettyDate(cls.date) + ' · ' + rules.prettyTime(cls.time) + ' · ' + uiLib.school(cls.locationId).name) + '</p>' +
       '<p class="meta">' + roster.counts.enrolled + ' of ' + roster.counts.capacity + ' enrolled. Sample names.</p>' +
       '<ul class="roster-list">' + names + '</ul>' + wait +
+      (window.CrmScheduler ? window.CrmScheduler.rosterExtra(cls, schedCtx()) : '') +
       '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button>' +
       '<button type="button" class="big" data-act="class-close">Close</button></div></div>';
   }
@@ -1966,6 +2039,7 @@
       toast('ok', 'Metrics CSV downloaded.');
       return;
     }
+    if (window.CrmScheduler && window.CrmScheduler.handle(act, el, schedCtx())) return;
     if (window.CrmHousehold && window.CrmHousehold.handle(act, el, studioCtx())) return;
     if (window.CrmGrowth && window.CrmGrowth.handle(act, el, studioCtx())) return;
     if (window.CrmStudio && window.CrmStudio.handle(act, el, studioCtx())) return;

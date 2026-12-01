@@ -88,6 +88,7 @@ test('preview classes fill open hours and the sample clock-in is relative', () =
   const sandbox: { CrmRules?: any; CRM_PREVIEW?: any; CrmUi?: any } = {};
   (sandbox as any).globalThis = sandbox;
   vm.runInNewContext(readFileSync(join(root, '../ui/rules.js'), 'utf8'), sandbox);
+  vm.runInNewContext(readFileSync(join(root, '../ui/class-scheduler.js'), 'utf8'), sandbox);
   vm.runInNewContext(readFileSync(join(root, '../ui/preview-data.js'), 'utf8'), sandbox);
   vm.runInNewContext(readFileSync(join(root, '../ui/portal.js'), 'utf8'), sandbox);
   const rules = sandbox.CrmRules;

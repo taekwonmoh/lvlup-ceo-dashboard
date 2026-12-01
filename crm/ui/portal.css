@@ -514,9 +514,16 @@ button.tg-head { border: 0; border-left: 1px solid var(--line); cursor: pointer;
 .tg-hour { position: absolute; left: 4px; right: 4px; font-size: 11px; color: var(--muted); font-weight: 700; }
 .tg-day { position: relative; border-left: 1px solid var(--line); }
 .tg-shade { position: absolute; left: 0; right: 0; background: repeating-linear-gradient(-45deg, rgba(148, 163, 184, 0.16), rgba(148, 163, 184, 0.16) 6px, transparent 6px, transparent 12px); }
-.tg-class { position: absolute; overflow: hidden; border: 0; border-radius: 8px; text-align: left; padding: 3px 5px; line-height: 1.15; }
-.tg-class b, .tg-class small { display: block; }
+.tg-class { position: absolute; overflow: hidden; border: 0; border-radius: 8px; text-align: left; padding: 3px 5px; line-height: 1.15; min-width: 0; }
+.tg-class b, .tg-class small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tg-class b { font-size: 12px; }
 .tg-class small { font-size: 10px; font-weight: 650; }
+.tg-class.off { opacity: 0.55; text-decoration: line-through; }
+.week-stack { display: none; }
+.week-day { margin: 0 0 16px; }
+.week-day h3 { margin: 0 0 6px; }
+.sched-form fieldset { border: 1px solid var(--line); border-radius: 12px; margin: 8px 0; padding: 8px 12px; }
+.sched-form .checkline { min-height: 36px; }
 .tg-class.lvlup { background: #dbeafe; color: #1e3a8a; }
 .tg-class.ninja { background: #fee2e2; color: #7f1d1d; }
 table { width: 100%; border-collapse: collapse; }
@@ -2065,4 +2072,10 @@ button.kpi { width: 100%; font: inherit; color: inherit; text-align: left; curso
 }
 @media (min-width: 1180px) {
   .vital-trends { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  body[data-app="staff"] .timegrid { display: none; }
+  body[data-app="staff"] .week-stack { display: block; }
+  body[data-app="staff"] .week-day .signup-row { width: 100%; }
+  body[data-app="staff"] .signup-name strong { white-space: normal; }
 }

@@ -824,7 +824,7 @@
       belt: person.belt,
       school: person.school,
       plan: person.plan,
-      planCents: person.plan === 'Trial' ? 0 : person.program === 'Go Ninja' ? 8900 : person.plan === 'Leadership' ? 29900 : 20900,
+      planCents: person.plan === 'Trial' ? 0 : person.program === 'Go Ninja' ? 8900 : person.plan === 'Legacy' ? 34900 : person.plan === 'ADP' ? 27900 : 20900,
       status: person.status,
       tag: person.status === 'lead' ? 'Trial' : 'Active',
       soldBy: 'Alex Sample',

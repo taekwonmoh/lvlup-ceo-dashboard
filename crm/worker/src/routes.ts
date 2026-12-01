@@ -26,6 +26,7 @@ import { handlePlatform, isAuthedPlatformPath, isPublicPlatformPath } from '../.
 import type { StagingHold, StagingWaiver } from '../../src/import-job.ts';
 import { handleWave1, isPublicWave1Path, isStaffWave1Path } from '../../src/wave1-routes.ts';
 import { handleWave2, isStaffWave2Path, quoteProcessingFee } from '../../src/wave2-routes.ts';
+import { handleClassScheduler, isClassSchedulerPath } from '../../src/class-scheduler-routes.ts';
 import { handleProShop, isProShopPath, isPublicProShopPath } from '../../src/pro-shop.ts';
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
 import { handleDesk } from '../../src/desk.ts';
@@ -249,6 +250,15 @@ export async function dispatchCrm(input: {
       return handleSandboxSession(await readJson(), env, input.tokenSecret, input.allowLocalTokens);
     }
     const actor = actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens);
+    if (isClassSchedulerPath(method, parts)) {
+      return handleClassScheduler({
+        method,
+        parts,
+        actor,
+        body: await readJson(),
+        search: url.searchParams,
+      });
+    }
     if (isMemberMediaPath(method, parts)) {
       const raw = isRawPhotoUpload(method, parts);
       return await handleMemberMedia({
