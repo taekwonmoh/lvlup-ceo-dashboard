@@ -26,23 +26,26 @@
     signOpen: false,
     billingLive: null,
   };
-  if (location.hash === '#shop') ui.tab = 'shop';
-
   var NAV = [
-    ['home', 'Home'],
-    ['classes', 'Classes'],
-    ['shop', 'Pro Shop'],
-    ['practice', 'Practice'],
-    ['more', 'More'],
+    ['home', 'Home', 'home'],
+    ['classes', 'Classes', 'calendar'],
+    ['events', 'Events', 'spark'],
+    ['profile', 'Progress', 'chart'],
+    ['more', 'More', 'grid'],
   ];
   var MORE = [
-    ['profile', 'My family'],
+    ['shop', 'Pro Shop'],
+    ['practice', 'Practice'],
     ['billing', 'Payments'],
     ['upgrade', 'Upgrade'],
-    ['events', 'Events'],
     ['parties', 'Parties'],
     ['messages', 'Messages'],
   ];
+  var TAB_IDS = {
+    home: 1, classes: 1, events: 1, profile: 1,
+    shop: 1, practice: 1, billing: 1, upgrade: 1, parties: 1, messages: 1,
+  };
+  var PRIMARY = { home: 1, classes: 1, events: 1, profile: 1 };
 
   function person() { return uiLib.person(store.personId); }
   function save() { uiLib.save(store); }
@@ -73,8 +76,6 @@
   }
 
   function catalog() { return ui.catalog || data.catalog; }
-
-  var NAV_ICON = { home: 'home', classes: 'calendar', shop: 'bag', practice: 'play', more: 'grid' };
 
   function beltOf(row) {
     if (!row || row.role === 'parent') return 'belt-parent';
@@ -129,12 +130,18 @@
     }).join('') + '</div>';
   }
 
+  function navOn(id) {
+    if (id === 'more') return !!ui.more || !PRIMARY[ui.tab];
+    if (ui.more) return false;
+    return ui.tab === id;
+  }
+
   function bottom() {
-    return '<nav class="bottom" aria-label="Main">' + NAV.map(function (item) {
-      var on = item[0] === 'more' ? ui.more : ui.tab === item[0];
+    return '<nav class="bottom member-tabs" aria-label="Member">' + NAV.map(function (item) {
+      var on = navOn(item[0]);
       var dot = item[0] === 'more' && unread() ? '<i class="dot"></i>' : '';
-      return '<button type="button" class="navbtn' + (on ? ' on' : '') + '" data-act="tab" data-tab="' + item[0] + '">' +
-        uiLib.icon(NAV_ICON[item[0]]) + '<span>' + esc(item[1]) + '</span>' + dot + '</button>';
+      return '<button type="button" class="navbtn' + (on ? ' on' : '') + '" data-act="tab" data-tab="' + item[0] + '"' + (on ? ' aria-current="page"' : '') + '>' +
+        uiLib.icon(item[2]) + '<span>' + esc(item[1]) + '</span>' + dot + '</button>';
     }).join('') + '</nav>';
   }
 
@@ -534,16 +541,7 @@
       render();
       return;
     }
-    if (act === 'tab') {
-      var tab = el.getAttribute('data-tab');
-      if (tab === 'more') { ui.more = !ui.more; render(); return; }
-      ui.tab = tab;
-      ui.more = false;
-      ui.toast = null;
-      if (tab === 'classes') ui.day = nextOpenDay(person());
-      render();
-      return;
-    }
+    if (act === 'tab') { goTab(el.getAttribute('data-tab')); return; }
     if (act === 'shop-cat') { ui.category = el.getAttribute('data-cat'); render(); return; }
     if (act === 'size') { ui.sizes[el.getAttribute('data-sku')] = el.getAttribute('data-size'); render(); return; }
     if (act === 'add-item') {
@@ -834,7 +832,46 @@
     });
   }
 
+  function tabFromHash() {
+    var hash = String(location.hash || '').replace(/^#/, '');
+    return TAB_IDS[hash] ? hash : '';
+  }
+
+  function bootTab() {
+    var opened = tabFromHash();
+    if (opened) ui.tab = opened;
+    if (ui.tab === 'classes') ui.day = nextOpenDay(person());
+    if (!location.hash) {
+      try {
+        history.replaceState({ memberTab: ui.tab }, '', location.pathname + location.search + '#' + ui.tab);
+      } catch (err) { /* preview opened as a file */ }
+    }
+  }
+
+  function onHash() {
+    var tab = tabFromHash();
+    if (!tab) return;
+    if (tab === 'classes' && ui.tab !== 'classes') ui.day = nextOpenDay(person());
+    ui.tab = tab;
+    ui.more = false;
+    ui.toast = null;
+    render();
+  }
+
+  function goTab(tab) {
+    if (tab === 'more') { ui.more = !ui.more; render(); return; }
+    if (!TAB_IDS[tab]) return;
+    if (tab === 'classes' && ui.tab !== 'classes') ui.day = nextOpenDay(person());
+    ui.tab = tab;
+    ui.more = false;
+    ui.toast = null;
+    if (location.hash === '#' + tab) render();
+    else location.hash = tab;
+  }
+
+  window.addEventListener('hashchange', onHash);
   window.addEventListener('storage', function () { store = uiLib.load(); render(); });
+  bootTab();
   document.getElementById('app').addEventListener('click', onClick);
   if (uiLib.dataMode() === 'live') pullLive();
   document.getElementById('app').addEventListener('input', function (event) {
