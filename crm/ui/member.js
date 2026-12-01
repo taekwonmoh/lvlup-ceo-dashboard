@@ -35,15 +35,20 @@
     ['profile', 'Progress', 'chart'],
     ['more', 'More', 'grid'],
   ];
-  var MORE = [
-    ['shop', 'Pro Shop'],
-    ['practice', 'Practice'],
-    ['billing', 'Payments'],
-    ['upgrade', 'Upgrade'],
-    ['parties', 'Parties'],
-    ['documents', 'Documents'],
-    ['messages', 'Messages'],
-    ['family', 'Family profile'],
+  // Grouped so "More" reads as two short lists, not a flat dump of eight.
+  var MORE_GROUPS = [
+    ['My account', [
+      ['billing', 'Payments', 'card'],
+      ['upgrade', 'Upgrade', 'star'],
+      ['documents', 'Documents', 'check'],
+      ['family', 'Family profile', 'users'],
+    ]],
+    ['Train & extras', [
+      ['practice', 'Practice', 'play'],
+      ['shop', 'Pro Shop', 'bag'],
+      ['parties', 'Parties', 'star'],
+      ['messages', 'Messages', 'message'],
+    ]],
   ];
   var TAB_IDS = {
     home: 1, classes: 1, events: 1, profile: 1, documents: 1,
@@ -131,10 +136,16 @@
   }
 
   function sideNav() {
-    var items = [['home', 'Home', 'home'], ['profile', 'My family', 'users'], ['documents', 'Documents', 'check'], ['billing', 'Payments', 'card'], ['upgrade', 'Upgrade', 'star'], ['shop', 'Pro Shop', 'bag'], ['classes', 'Classes', 'calendar'], ['events', 'Events', 'spark'], ['parties', 'Parties', 'star'], ['practice', 'Practice', 'play'], ['messages', 'Messages', 'message']];
-    return items.map(function (item) {
-      return '<button type="button" class="' + (ui.tab === item[0] ? 'on' : '') + '" data-act="tab" data-tab="' + item[0] + '">' + uiLib.icon(item[2]) + esc(item[1]) + '</button>';
+    function btn(item) {
+      var dot = item[0] === 'messages' && unread() ? '<i class="dot"></i>' : '';
+      return '<button type="button" class="' + (ui.tab === item[0] ? 'on' : '') + '" data-act="tab" data-tab="' + item[0] + '">' + uiLib.icon(item[2]) + esc(item[1]) + dot + '</button>';
+    }
+    // Same shape as the phone: four primary sections, then the grouped "More".
+    var primary = [['home', 'Home', 'home'], ['classes', 'Classes', 'calendar'], ['events', 'Events', 'spark'], ['profile', 'Progress', 'chart']].map(btn).join('');
+    var groups = MORE_GROUPS.map(function (group) {
+      return '<div class="side-group">' + esc(group[0]) + '</div>' + group[1].map(btn).join('');
     }).join('');
+    return primary + groups;
   }
 
   function switcher() {
@@ -169,10 +180,14 @@
         '<div class="stack"><button type="button" class="big" data-act="connect-off">Use Demo</button>' +
         '<button type="button" class="big" data-act="reset-preview">Reset sample data</button></div></div></div>';
     }
-    return '<div class="sheet"><div class="panel"><h2>More</h2><div class="stack">' + MORE.map(function (item) {
-      return '<button type="button" class="rowbtn" data-act="tab" data-tab="' + item[0] + '">' + esc(item[1]) + '</button>';
-    }).join('') +
-      '<button type="button" class="rowbtn" data-act="connect">Sandbox connection</button>' +
+    var groups = MORE_GROUPS.map(function (group) {
+      return '<h3 class="more-group">' + esc(group[0]) + '</h3><div class="stack">' + group[1].map(function (item) {
+        var dot = item[0] === 'messages' && unread() ? ' <i class="dot"></i>' : '';
+        return '<button type="button" class="rowbtn" data-act="tab" data-tab="' + item[0] + '">' + esc(item[1]) + dot + '</button>';
+      }).join('') + '</div>';
+    }).join('');
+    return '<div class="sheet"><div class="panel"><h2>More</h2>' + groups +
+      '<div class="stack"><button type="button" class="rowbtn" data-act="connect">Sandbox connection</button>' +
       '<button type="button" class="textbtn" data-act="close-more">Close</button></div></div></div>';
   }
 
