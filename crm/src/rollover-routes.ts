@@ -10,8 +10,9 @@ import { platformRoleOf, type PlatformRole } from './scope.ts';
 import { isLocationId, matchingWorkflows, planEnrollment, type AutomationWorkflow, type LocationAutomationSettings } from './automations.ts';
 import { netTuitionCents } from './shadow-billing.ts';
 import { billingDecision } from './holds.ts';
-import { membershipCadence, periodEndOn } from './billing.ts';
+import { CUTOVER_ON, membershipCadence, merchantAccountFor, periodEndOn } from './billing.ts';
 import { paymentMethodMissing } from './billing-run.ts';
+import { resolveLinkedChargeProfile } from './payment-link.ts';
 import {
   applyTuitionCredits,
   firstRolloverOn,
@@ -630,6 +631,7 @@ export async function buildMembershipDraft(client: Db, input: {
               where pp.family_id = ms.family_id
                 and pp.location_id = ms.location_id
                 and pp.payment_profile_id is not null
+                and (pp.link_status is null or pp.link_status = 'confirmed')
                 and (pp.method_type is null or pp.method_type = 'card')
             ) as has_card,
             exists (
@@ -637,6 +639,7 @@ export async function buildMembershipDraft(client: Db, input: {
               where pp.family_id = ms.family_id
                 and pp.location_id = ms.location_id
                 and pp.payment_profile_id is not null
+                and (pp.link_status is null or pp.link_status = 'confirmed')
                 and pp.method_type = 'bank'
             ) as has_bank,
             h.status as hold_status, to_char(h.start_on, 'YYYY-MM-DD') as hold_start,
@@ -676,6 +679,27 @@ export async function buildMembershipDraft(client: Db, input: {
   const gateReasons: string[] = [];
   if (imported && !gymdeskId) gateReasons.push('blank_member_id');
   if (ms.manual_payment === true) gateReasons.push('manual_payment');
+  if (imported && input.on >= CUTOVER_ON) {
+    const merchantLocationId = merchantAccountFor(String(ms.location_id)).merchantLocationId;
+    const linked = await client.query(
+      `select location_id, customer_profile_id, payment_profile_id, method_type, link_status
+       from payment_profiles
+       where family_id = $1 and link_status = 'confirmed'`,
+      [ms.family_id],
+    );
+    const chargeProfile = resolveLinkedChargeProfile({
+      merchantLocationId,
+      autopayMethod: ms.autopay_method === 'card' || ms.autopay_method === 'bank' ? ms.autopay_method : null,
+      profiles: linked.rows.map(row => ({
+        locationId: String(row.location_id),
+        customerProfileId: String(row.customer_profile_id),
+        paymentProfileId: String(row.payment_profile_id),
+        methodType: row.method_type === 'card' || row.method_type === 'bank' ? row.method_type : null,
+        linkStatus: 'confirmed',
+      })),
+    });
+    if (!chargeProfile.linked) gateReasons.push(chargeProfile.reason);
+  }
   if (imported && paymentMethodMissing({
     hasCard: ms.has_card === true,
     hasBankProfile: ms.has_bank === true,

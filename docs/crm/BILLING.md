@@ -42,6 +42,31 @@ The charge uses the merchant account for `merchant_routes.merchant_location_id`,
 
 Mike, 2026-11-30: each school has its own Authorize.net merchant. DeForest and Go Ninja Waunakee do not draft on Waunakee's account. Go Ninja Verona’s account is unverified. A payment profile links by the exact CIM customer profile id inside that school’s merchant. There is no cross-merchant link. Reconciliation matches one school at a time. QuickBooks company grouping is unchanged. The CRM does not store or show a card number or a last four.
 
+## Payment profile crosswalk
+
+A read-only check of the live Authorize.net CIM accounts found that about half of GymDesk families have the stored payment profile under a **different** household member's merchant customer id. That id is often the GymDesk member id plus or minus one, and sometimes it is not a member id we can find at all. The import must not treat `gymdesk_member_id` as `merchantCustomerId`.
+
+The link is a CSV, one row per payment profile, applied with `importPaymentCrosswalk` (`POST /v1/imports/payment-crosswalk`, or the staging import when the loader has `paymentCrosswalkCsv`). It writes `payment_profiles` for that family with `link_status = confirmed`, using the exact `customer_profile_id` and `payment_profile_id` from the file. The location column is that school's merchant account (`MERCHANT_ROUTES`): Waunakee, East Madison, Verona, DeForest, and Go Ninja Waunakee each keep their own. Go Ninja Verona stays on its own route; its live account is unverified. A row whose school is not the membership's merchant is rejected as `cross_merchant` and is not stored.
+
+Headers are matched case-insensitively.
+
+| Column | Required | Values |
+|---|---|---|
+| `location` (also `merchant`, `merchant_account`, `school`) | yes | Canonical school id or the school name (`deforest`, `DeForest`, `goninjaW`, `Go Ninja Waunakee`) |
+| `gymdesk_member_id` (also `member_id`) | yes | GymDesk member id of the membership to attach. This is not looked up as a merchant customer id |
+| `customer_profile_id` | yes | Authorize.net CIM customer profile id, 1–12 digits |
+| `payment_profile_id` | yes | Authorize.net CIM payment profile id, 1–12 digits |
+| `method_type` | yes | `card` or `bank` (GymDesk's `Payment Card` and `Bank Account` are accepted) |
+| `exp_month`, `exp_year` | no | Month 1–12 and a four-digit year, or both blank |
+
+Do not put a card number, a last-4, a CVV, or a bank account or routing number in the file. A column named `last4` (or `card_number`, `pan`, `account_number`, `routing_number`, `bank_account`) rejects the file. A 13–19 digit value in any cell rejects that row. Nothing from those cells is written. `payment_profiles` still has no PAN column and no last-4 column.
+
+When a family has no crosswalk row, `proposeUnlinkedProfiles` can search the sandbox CIM list (`searchSandboxCustomerProfiles` in `authorize.ts`, no HTTP) for **any** GymDesk id in the household (everyone who shares the family and guardian). A hit on that school's merchant is returned as `needs_staff_confirm` and, if saved, stored with that status. It is not a link. A profile filed under an id that is only a neighbor of a member id, and that neighbor is not itself a household member, is not proposed. Staff confirm a row by putting it in the crosswalk. Live Authorize.net stays off.
+
+A January 1 draft for an imported family with no confirmed profile on the right merchant is held. The gate report reason is `no_linked_profile`. A confirmed profile that exists only on another school's merchant is `cross_merchant` and is not charged. Charge selection reads confirmed `payment_profiles` rows for that merchant and that `method_type`. It does not call Authorize.net with the GymDesk member id, and it does not fall back to a row whose `link_status` is null or `needs_staff_confirm`.
+
+`crm/migrations/027_payment_profile_link.sql` adds `payment_profiles.link_status`. It is numbered after the scheduler, event-link, party, waiver, and profile-editing migrations. Local tests apply that file. It is not applied to Supabase project `xxyndswrierztzdbjvrd` or any other live database, and it is not deployed. Charging stays off.
+
 ## Family discount
 
 The 3rd paying member at a school, ordered by start date, is 30% off at Waunakee and 50% off at Verona, East Madison, and DeForest. A hold or a cancellation drops that person out of the count and the discount moves. The preview does not change the stored price. A write requires a snapshot of the upcoming charges taken first. Go Ninja is not in this rule. GymDesk’s exact auto-adjust settings are still unverified, and a manual code can disagree with the automatic percent.
@@ -64,8 +89,9 @@ All of these must be true:
 - the family has a payment method on file for that school’s merchant: a card profile for a card payer, or, for a bank payer, `card_on_file` yes or a stored bank profile. A Bank Account, ACH, or eCheck row with `card_on_file` no or blank and no stored bank profile is held for staff
 - the membership is not marked manual (cash, check, cheque, or ACH manual). A stored bank account is not manual
 - an imported row has a GymDesk member id
+- an imported January draft has a **confirmed** payment profile on that school’s merchant (`link_status = confirmed`). A missing link, a `needs_staff_confirm` proposal, and a profile on another merchant are held (`no_linked_profile` or `cross_merchant`)
 
-Rows that fail the last three are blocked and listed. They are not drafted.
+Rows that fail the last four are blocked and listed. They are not drafted. The charge does not look up a CIM profile by GymDesk member id.
 
 `pending_cancel` still drafts through `earliest_completion_on`. A period that starts on or after the completion date is not created.
 
@@ -173,3 +199,4 @@ Webhooks get missed. A nightly job pulls settled batches per merchant (`getSettl
 - Auto-complete a cancellation.
 - Apply the unpublished hold-fee or notice-tuition formula.
 - Charge a membership with no card on file, a manual payment, or a blank GymDesk member id. Those rows are blocked and listed before the run.
+- Charge an imported January draft that has no confirmed CIM profile on that school’s merchant, or use a GymDesk member id as the merchant customer id at charge time.

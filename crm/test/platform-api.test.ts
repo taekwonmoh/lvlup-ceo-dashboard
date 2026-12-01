@@ -66,6 +66,17 @@ test('import, shadow billing, journey, booking, geofence, party, and trial conve
   const imported = await api('POST', '/v1/imports/gymdesk-staging', admin);
   assert.equal(imported.status, 200, JSON.stringify(imported.json));
   assert.equal(imported.json.members, 6);
+  assert.equal(imported.json.paymentCrosswalk.charged, false);
+  assert.equal(imported.json.paymentCrosswalk.linked.length, 1);
+  assert.equal(imported.json.paymentCrosswalk.rejected.length, 0);
+  const profiles = await pool.query(`select * from payment_profiles`);
+  assert.equal(profiles.rows.length, 1);
+  assert.equal(profiles.rows[0].link_status, 'confirmed');
+  assert.equal(profiles.rows[0].method_type, 'card');
+  assert.equal(profiles.rows[0].location_id, 'waunakee');
+  assert.equal(profiles.rows[0].customer_profile_id, '910000001');
+  assert.equal(profiles.rows[0].payment_profile_id, '810000001');
+  assert.equal('last4' in profiles.rows[0], false);
   assert.equal(imported.json.familiesCollapsed, 1);
   assert.equal(imported.json.childLinksKept, 6);
   assert.equal(imported.json.waivers, 1);
@@ -78,6 +89,8 @@ test('import, shadow billing, journey, booking, geofence, party, and trial conve
   assert.equal(shadow.json.doubleChargeRisk.length, 1);
   assert.equal(shadow.json.doubleChargeRisk[0].memberId, '20000099');
   assert.ok(shadow.json.blocked.some((row: { memberId: string; reasons: string[] }) => row.memberId === '20000003' && row.reasons.includes('no_card')));
+  assert.ok(shadow.json.blocked.some((row: { memberId: string; reasons: string[] }) => row.memberId === '20000003' && row.reasons.includes('no_linked_profile')));
+  assert.equal(shadow.json.blocked.some((row: { memberId: string }) => row.memberId === '20000001'), false);
 
   const desk = token('staff', { platformRole: 'front_desk', locationIds: ['waunakee'], canFinance: false });
   const hidden = await api('GET', '/v1/roster?locationId=verona', desk);

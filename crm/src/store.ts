@@ -76,22 +76,6 @@ export async function importMembers(pool: pg.Pool, members: MemberRow[], profile
       await client.query(
         `insert into membership_members (membership_id, member_id) values ($1, $2) on conflict do nothing`,
         [membershipId, memberUuid]);
-      const hit = report.matched.find(x => x.memberId === m.memberId && x.paymentProfileId);
-      if (hit) {
-        let merchant = await client.query('select id from merchant_accounts where location_id = $1', [m.locationId]);
-        if (!merchant.rowCount) {
-          merchant = await client.query(
-            `insert into merchant_accounts (location_id, label, environment, live_billing_enabled)
-             values ($1, $2, 'sandbox', false) returning id`,
-            [m.locationId, m.locationId + ' sandbox']);
-        }
-        await client.query(
-          `insert into payment_profiles
-             (location_id, family_id, customer_profile_id, payment_profile_id, brand, is_default, environment)
-           values ($1, $2, $3, $4, $5, true, 'sandbox')
-           on conflict (location_id, customer_profile_id, payment_profile_id) do nothing`,
-          [m.locationId, familyId, hit.customerProfileId, hit.paymentProfileId, hit.brand]);
-      }
     }
     for (const lead of leads) {
       await client.query(

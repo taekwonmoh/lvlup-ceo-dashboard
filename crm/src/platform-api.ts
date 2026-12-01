@@ -12,6 +12,7 @@ import { compareShadowDay, type ShadowMember } from './shadow-billing.ts';
 import { membershipCadence, merchantAccountFor } from './billing.ts';
 import { billingRunGates } from './billing-run.ts';
 import { blankMemberIdReport, importStaging, parsePayments, parseStagingImport, type StagingHold, type StagingWaiver } from './import-job.ts';
+import { importPaymentCrosswalk } from './payment-link.ts';
 import type { CimProfile } from './gymdesk.ts';
 import { pathAhead } from './journey.ts';
 import { dunningSchedule } from './dunning.ts';
@@ -126,6 +127,7 @@ export async function handlePlatform(input: {
     profiles: CimProfile[];
     holds: StagingHold[];
     waivers: StagingWaiver[];
+    paymentCrosswalkCsv?: string;
   }>;
   now?: Date;
 }): Promise<{ status: number; body: unknown } | null> {
@@ -367,7 +369,19 @@ export async function handlePlatform(input: {
       waivers: fx.waivers,
       rejected: parsed.rejected,
     }));
-    return { status: 200, body: summary };
+    const crosswalkCsv = fx.paymentCrosswalkCsv;
+    const paymentCrosswalk = crosswalkCsv
+      ? await withTx(pool, client => importPaymentCrosswalk(client, crosswalkCsv))
+      : null;
+    return { status: 200, body: { ...summary, paymentCrosswalk } };
+  }
+
+  if (method === 'POST' && parts[1] === 'imports' && parts[2] === 'payment-crosswalk') {
+    if (role === 'family' || role === 'coach') throw new CrmError(403, 'forbidden', 'Staff only.');
+    const csv = String(body.csv || '');
+    if (!csv.trim()) throw new CrmError(400, 'bad_csv', 'Send the payment crosswalk CSV.');
+    const result = await withTx(pool, client => importPaymentCrosswalk(client, csv));
+    return { status: 200, body: result };
   }
 
   if (method === 'POST' && parts[1] === 'billing' && parts[2] === 'shadow') {
@@ -390,6 +404,7 @@ export async function handlePlatform(input: {
                 where pp.family_id = ms.family_id
                   and pp.location_id = ms.location_id
                   and pp.payment_profile_id is not null
+                  and (pp.link_status is null or pp.link_status = 'confirmed')
                   and (pp.method_type is null or pp.method_type = 'card')
               ) as has_card,
               exists (
@@ -397,8 +412,23 @@ export async function handlePlatform(input: {
                 where pp.family_id = ms.family_id
                   and pp.location_id = ms.location_id
                   and pp.payment_profile_id is not null
+                  and (pp.link_status is null or pp.link_status = 'confirmed')
                   and pp.method_type = 'bank'
-              ) as has_bank
+              ) as has_bank,
+              exists (
+                select 1 from payment_profiles pp
+                where pp.family_id = ms.family_id
+                  and pp.location_id = ms.location_id
+                  and pp.payment_profile_id is not null
+                  and pp.link_status = 'confirmed'
+              ) as confirmed_link,
+              exists (
+                select 1 from payment_profiles pp
+                where pp.family_id = ms.family_id
+                  and pp.payment_profile_id is not null
+                  and pp.link_status = 'confirmed'
+                  and pp.location_id <> ms.location_id
+              ) as confirmed_other_merchant
        from memberships ms
        join plans p on p.id = ms.plan_id
        left join lateral (
@@ -453,6 +483,11 @@ export async function handlePlatform(input: {
         autopayMethod: row.autopay_method === 'card' || row.autopay_method === 'bank' ? row.autopay_method : null,
         paymentMethodOnFile: row.payment_method_on_file === true,
         imported: true,
+        profileLink: row.confirmed_link === true
+          ? 'confirmed'
+          : row.confirmed_other_merchant === true
+            ? 'cross_merchant'
+            : 'missing',
         status: String(row.status || ''),
       };
     }), blankRows);
