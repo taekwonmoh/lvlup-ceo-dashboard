@@ -23,21 +23,25 @@
     ['songahm', 'Taekwondo'],
     ['fitboxing', 'Fitboxing'],
     ['competition', 'Competition team'],
-    ['legacy', 'Leadership'],
     ['goninja', 'Go Ninja'],
   ];
   var PLANS = [
     ['core', 'Core'],
+    ['standard', 'Standard'],
     ['mini-1x', 'Mini Tigers 1X'],
     ['tigers-2x', 'Tigers 2X'],
+    ['adp', 'Athlete Development'],
+    ['legacy', 'Legacy'],
     ['fitboxing', 'Fitboxing'],
     ['fitboxing-2x', 'Fitboxing 2X'],
-    ['bbc', 'Black Belt Club'],
-    ['legacy', 'Leadership'],
     ['competition', 'Competition team'],
     ['movement', 'Movement'],
     ['trial', 'Trial'],
   ];
+  // One switch. A Legacy membership can book Athlete Development classes.
+  var LEGACY_INCLUDES_ADP = true;
+  var TAEKWONDO_PROGRAMS = ['songahm', 'mini_tiger', 'tiger'];
+  var TAEKWONDO_PLANS = ['core', 'standard', 'mini-1x', 'tigers-2x', 'adp', 'legacy'];
   var PLAN_LIMITS = [
     { planId: 'mini-1x', period: 'week', max: 1 },
     { planId: 'tigers-2x', period: 'week', max: 2 },
@@ -133,6 +137,21 @@
     return code === 'goninja' ? 'Go Ninja' : 'Taekwondo';
   }
 
+  function tierPlans(tier, legacyIncludesAdp) {
+    if (tier === 'adp') return ['adp'].concat(legacyIncludesAdp ? ['legacy'] : []);
+    if (tier === 'legacy') return ['legacy'];
+    return [];
+  }
+
+  function tierLabel(tier) {
+    if (tier === 'adp') {
+      return LEGACY_INCLUDES_ADP ? 'Athlete Development · ADP and Legacy' : 'Athlete Development';
+    }
+    if (tier === 'legacy') return 'Legacy membership';
+    if (tier === 'standard') return 'Standard · any active Taekwondo membership';
+    return '';
+  }
+
   function planName(id) {
     var hit = PLANS.filter(function (row) { return row[0] === id; })[0];
     return hit ? hit[1] : id;
@@ -186,8 +205,10 @@
       belts: partial.belts || 'color',
       seedBooked: partial.seedBooked || 0,
       visibility: partial.visibility || 'members',
+      tier: partial.tier || null,
       active: partial.active !== false,
     };
+    if (!row.gateLabel && row.tier) row.gateLabel = tierLabel(row.tier);
     row.gateLabel = row.gateLabel || gateText(row);
     return row;
   }
@@ -222,6 +243,7 @@
       belts: spec.belts || 'color',
       seedBooked: spec.booked || 0,
       visibility: spec.visibility || 'members',
+      tier: spec.tier || 'standard',
       instructors: [LEADS[locationId]],
     });
   }
@@ -233,14 +255,15 @@
     { id: 'intermediate', title: 'Intermediate', programCode: 'songahm', start: '16:30', dur: 45, capacity: 18, booked: 11, ageMin: 8, ageMax: 17, credit: 1, room: 'Mat B' },
     { id: 'adult', title: 'Adult', programCode: 'songahm', start: '17:00', dur: 60, capacity: 14, booked: 7, ageMin: 18, ageMax: null, credit: 1, room: 'Mat A' },
     { id: 'forms', title: 'Forms', programCode: 'songahm', start: '18:30', dur: 60, capacity: 16, booked: 9, ageMin: 8, ageMax: null, credit: 1, room: 'Mat B' },
-    { id: 'leadership', title: 'Leadership', programCode: 'songahm', programs: ['songahm'], planIds: ['bbc', 'legacy'], access: 'plan', gateLabel: 'Black Belt Club or Leadership', start: '19:15', dur: 60, capacity: 12, booked: 5, ageMin: null, ageMax: null, credit: 1, creditProgram: 'songahm', belts: 'black', room: 'Mat A', weekdays: [1, 2, 3, 4] },
+    { id: 'adp', title: 'Athlete Development', programCode: 'songahm', tier: 'adp', start: '19:15', dur: 60, capacity: 12, booked: 5, ageMin: null, ageMax: null, credit: 1, creditProgram: 'songahm', room: 'Mat A', weekdays: [1, 2, 3, 4] },
+    { id: 'legacy', title: 'Legacy', programCode: 'songahm', tier: 'legacy', start: '19:15', dur: 60, capacity: 12, booked: 4, ageMin: null, ageMax: null, credit: 1, creditProgram: 'songahm', room: 'Mat B', weekdays: [1, 2, 3, 4] },
   ];
 
   var LVLUP_SAT = [
     { id: 'sat-mini', title: 'Mini Tigers', programCode: 'mini_tiger', start: '09:00', dur: 45, capacity: 12, booked: 8, ageMin: 3, ageMax: 4, credit: 1, skip: ['deforest'], weekdays: [6], room: 'Mat A' },
     { id: 'sat-tigers', title: 'Tigers', programCode: 'tiger', start: '10:00', dur: 50, capacity: 16, booked: 11, ageMin: 5, ageMax: 7, credit: 1, weekdays: [6], room: 'Mat A' },
     { id: 'sat-beginners', title: 'Beginners', programCode: 'songahm', start: '11:00', dur: 55, capacity: 20, booked: 13, ageMin: 8, ageMax: 12, credit: 1, weekdays: [6], room: 'Mat B' },
-    { id: 'sat-double', title: 'Double session', programCode: 'songahm', start: '12:00', dur: 60, capacity: 16, booked: 6, ageMin: 8, ageMax: null, credit: 2, weekdays: [6], gateLabel: 'Taekwondo · 2 credits', room: 'Mat B' },
+    { id: 'sat-double', title: 'Double session', programCode: 'songahm', start: '12:00', dur: 60, capacity: 16, booked: 6, ageMin: 8, ageMax: null, credit: 2, weekdays: [6], gateLabel: 'Standard · 2 rank credits', room: 'Mat B' },
   ];
 
   var NINJA_DAILY = [
@@ -388,8 +411,8 @@
         if (tigers) tigers.seedBooked = tigers.capacity;
       }
       if (locationId === 'verona') {
-        var lead = rows.filter(function (row) { return row.id === 'verona-leadership'; })[0];
-        if (lead) lead.seedBooked = lead.capacity;
+        var legacyClass = rows.filter(function (row) { return row.id === 'verona-legacy'; })[0];
+        if (legacyClass) legacyClass.seedBooked = legacyClass.capacity;
       }
     });
     return rows;
@@ -442,6 +465,7 @@
       belts: row.belts,
       seedBooked: row.seedBooked,
       visibility: row.visibility,
+      tier: row.tier || null,
       status: 'scheduled',
       bookingsPolicy: null,
       detached: false,
@@ -608,6 +632,7 @@
       bookingsPolicy: occ.bookingsPolicy,
       detached: occ.detached,
       visibility: occ.visibility,
+      tier: occ.tier || null,
       endLocal: occ.endLocal,
     };
   }
@@ -646,18 +671,34 @@
     return true;
   }
 
-  function accessOk(person, row) {
-    var programs = memberPrograms(person);
-    var plan = person.planId || '';
-    var programOk = (row.programs || []).some(function (code) { return programs.indexOf(code) >= 0; });
-    var planOk = (row.planIds || []).indexOf(plan) >= 0;
-    var access = row.access || 'either';
-    if (access === 'plan') return planOk;
-    if (access === 'both') return programOk && planOk;
-    if (access === 'program') return programOk || (!(row.programs || []).length && !(row.planIds || []).length);
-    if (!(row.programs || []).length && !(row.planIds || []).length) return true;
-    return programOk || planOk;
-  }
+  function activeTaekwondo(person) {
+  if (!person || person.role === 'parent' || isTrial(person)) return false;
+  if (person.status && person.status !== 'active') return false;
+  var programs = memberPrograms(person);
+  if (programs.some(function (code) { return TAEKWONDO_PROGRAMS.indexOf(code) >= 0; })) return true;
+  return TAEKWONDO_PLANS.indexOf(person.planId || '') >= 0;
+}
+
+function tierAllows(person, tier, legacyIncludesAdp) {
+  if (!tier) return null;
+  if (tier === 'standard') return activeTaekwondo(person);
+  var plans = tierPlans(tier, legacyIncludesAdp);
+  return activeTaekwondo(person) && plans.indexOf(person.planId || '') >= 0;
+}
+
+function accessOk(person, row) {
+  if (row.tier) return tierAllows(person, row.tier, LEGACY_INCLUDES_ADP) === true;
+  var programs = memberPrograms(person);
+  var plan = person.planId || '';
+  var programOk = (row.programs || []).some(function (code) { return programs.indexOf(code) >= 0; });
+  var planOk = (row.planIds || []).indexOf(plan) >= 0;
+  var access = row.access || 'either';
+  if (access === 'plan') return planOk;
+  if (access === 'both') return programOk && planOk;
+  if (access === 'program') return programOk || (!(row.programs || []).length && !(row.planIds || []).length);
+  if (!(row.programs || []).length && !(row.planIds || []).length) return true;
+  return programOk || planOk;
+}
 
   function eligible(person, row) {
     if (!person || person.role === 'parent') return false;
@@ -1406,6 +1447,9 @@
     rankRules: RANK_RULES,
     profiles: PROFILES,
     sampleSeries: sampleSeries,
+    LEGACY_INCLUDES_ADP: LEGACY_INCLUDES_ADP,
+    tierPlans: tierPlans,
+    tierAllows: tierAllows,
     openHours: openHours,
     fitsHours: fitsHours,
     occursOn: occursOn,

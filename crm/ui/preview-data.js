@@ -25,11 +25,9 @@
     ],
     tiers: [
       { id: 'core', name: 'Core', cents: 20900, blurb: 'Regular classes on the current belt path.' },
-      { id: 'bbc', name: 'Black Belt Club', cents: 24900, blurb: 'More classes each week and a clear path to black belt.' },
       { id: 'tiger', name: 'Tiger Leaders', cents: 24900, sample: true, blurb: 'Placeholder add-on for the Tiger class. The dollar amount is a sample price, not a live rate.' },
       { id: 'adp', name: 'ADP', cents: 27900, sample: true, blurb: 'Athlete Development placeholder. The dollar amount is a sample price, not a live rate.' },
-      { id: 'leadership', name: 'Leadership', cents: 29900, blurb: 'Leadership class plus the Core training.' },
-      { id: 'legacy', name: 'Legacy', cents: 34900, blurb: 'The fullest plan, with leadership and extra classes.' },
+      { id: 'legacy', name: 'Legacy', cents: 34900, blurb: 'Legacy classes, and Athlete Development classes are included.' },
     ],
     catalog: [
       { sku: 'uniform-dobok', name: 'Uniform (Dobok)', brand: 'shared', category: 'Uniforms', description: 'White training uniform for class.', priceCents: 5500, variants: ['YS', 'YM', 'YL', 'AS', 'AM', 'AL'], fulfillmentModes: ['studio_pickup', 'ship_to_home'] },

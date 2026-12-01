@@ -60,6 +60,9 @@ type Scheduler = {
   checkInDecision: (input: { source: string; booked: boolean; requireBooking: boolean; already: boolean }) => { ok: boolean; reason: string | null };
   closureNeedsPrompt: (count: number) => boolean;
   cleanSeries: (input: Record<string, unknown>) => { capacity: number; kind: string };
+  tierPlans: (tier: string, legacyIncludesAdp: boolean) => string[];
+  tierAllows: (person: Person, tier: string, legacyIncludesAdp: boolean) => boolean;
+  LEGACY_INCLUDES_ADP: boolean;
 };
 
 type Person = {
@@ -124,6 +127,9 @@ test('recurring classes follow LVLUP hours and school rules', () => {
   assert.equal(rows.every(row => engine.fitsHours(row.locationId, row.date, row.startLocal, row.durationMin)), true);
   const blob = JSON.stringify(engine.sampleSeries());
   assert.equal(/tel:|sms:|@gmail/i.test(blob), false);
+  assert.equal(/leadership|black belt club|"bbc"/i.test(blob), false);
+  assert.ok(engine.sampleSeries().some(row => row.title === 'Athlete Development'));
+  assert.ok(engine.sampleSeries().some(row => row.title === 'Legacy'));
 });
 
 test('one day can change without rewriting the rest of the series', () => {
@@ -170,18 +176,31 @@ test('members only see classes their plan, program, and age allow', () => {
   const titles = rows.filter(row => engine.memberCanSee(riley, row)).map(row => row.title);
   assert.ok(titles.includes('Beginners'));
   assert.equal(titles.includes('Fitboxing'), false);
-  assert.equal(titles.includes('Leadership'), false);
+  assert.equal(titles.includes('Athlete Development'), false);
+  assert.equal(titles.includes('Legacy'), false);
   assert.equal(titles.includes('Mini Tigers'), false);
   assert.equal(titles.includes('Adult'), false);
-  const boxer: Person = { id: 'box', role: 'student', programCode: 'fitboxing', planId: 'fitboxing', age: 30 };
+  const boxer: Person = { id: 'box', role: 'student', programCode: 'fitboxing', planId: 'fitboxing', age: 30, status: 'active' };
   assert.equal(rows.some(row => row.title === 'Fitboxing' && engine.memberCanSee(boxer, row)), true);
   assert.equal(rows.some(row => row.title === 'Beginners' && engine.memberCanSee(boxer, row)), false);
-  const club: Person = { id: 'club', role: 'student', programCode: 'songahm', planId: 'bbc', age: 16 };
-  const lead = rows.filter(row => row.title === 'Leadership')[0];
-  assert.equal(engine.memberCanSee(club, lead), true);
-  assert.equal(engine.memberCanSee(riley, lead), false);
+  const adpClass = rows.filter(row => row.title === 'Athlete Development')[0];
+  const legacyClass = rows.filter(row => row.title === 'Legacy')[0];
+  const adp: Person = { id: 'adp', role: 'student', programCode: 'songahm', planId: 'adp', age: 14, status: 'active' };
+  const legacy: Person = { id: 'legacy', role: 'student', programCode: 'songahm', planId: 'legacy', age: 15, status: 'active' };
+  assert.equal(engine.memberCanSee(adp, adpClass), true);
+  assert.equal(engine.memberCanSee(legacy, adpClass), true);
+  assert.equal(engine.memberCanSee(riley, adpClass), false);
+  assert.equal(engine.memberCanSee(adp, legacyClass), false);
+  assert.equal(engine.memberCanSee(legacy, legacyClass), true);
+  assert.equal(engine.memberCanSee(riley, legacyClass), false);
+  assert.deepEqual(engine.tierPlans('adp', true), ['adp', 'legacy']);
+  assert.deepEqual(engine.tierPlans('adp', false), ['adp']);
+  assert.equal(engine.tierAllows(legacy, 'adp', true), true);
+  assert.equal(engine.tierAllows(legacy, 'adp', false), false);
+  assert.equal(engine.tierAllows(legacy, 'legacy', false), true);
+  assert.equal(engine.LEGACY_INCLUDES_ADP, true);
   const trial: Person = { id: 'casey', role: 'lead', programCode: 'tiger', age: 6, tag: 'Trial', status: 'lead' };
-  assert.equal(rows.some(row => row.title === 'Tigers' && engine.memberCanSee(trial, row)), true);
+  assert.equal(rows.some(row => row.title === 'Tigers' && engine.memberCanSee(trial, row)), false);
   assert.equal(rows.some(row => row.title === 'Beginners' && engine.memberCanSee(trial, row)), false);
   const beginners = rows.filter(row => row.title === 'Beginners')[0];
   const denied = engine.evaluateBooking({
@@ -335,9 +354,9 @@ function toClass(row: Session) {
     ...row,
     time: row.startLocal,
     booked: 0,
-    access: row.title === 'Fitboxing' ? 'plan' : row.title === 'Leadership' ? 'plan' : 'program',
+    access: row.title === 'Fitboxing' ? 'plan' : 'program',
     programs: [row.programCode],
-    planIds: row.title === 'Fitboxing' ? ['fitboxing', 'fitboxing-2x'] : row.title === 'Leadership' ? ['bbc', 'legacy'] : [],
+    planIds: row.title === 'Fitboxing' ? ['fitboxing', 'fitboxing-2x'] : [],
     ageMin: row.title === 'Beginners' ? 8 : row.title === 'Adult' ? 18 : null,
     ageMax: row.title === 'Beginners' ? 12 : null,
     feeMode: 'free',

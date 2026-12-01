@@ -292,11 +292,9 @@
       rest.map(function (tier, index) {
         var diff = tier.cents - current.cents;
           var perks = {
-          bbc: ['More classes each week', 'A clear path to black belt', 'Belt tests included in 2027'],
           tiger: ['Sample price only', 'Not a live Tiger Leaders rate', 'Nothing is charged from this preview'],
-          adp: ['Sample price only', 'Not a live Athlete Development rate', 'Nothing is charged from this preview'],
-          leadership: ['Leadership class each week', 'Core classes included', 'Belt tests included in 2027'],
-          legacy: ['The fullest training week', 'Leadership plus extra classes', 'Belt tests included in 2027'],
+          adp: ['Athlete Development classes', 'Standard classes included', 'Belt tests included in 2027'],
+          legacy: ['Legacy classes', 'Athlete Development classes included', 'Belt tests included in 2027'],
         }[tier.id] || [tier.blurb];
         var priceLine = tier.sample
           ? '<div class="price">' + esc(uiLib.money(tier.cents)) + '</div><div class="badge">sample price</div><div class="meta">Placeholder only. Not a live rate.</div>'
