@@ -312,6 +312,7 @@
       visibleToBrands: visibleToBrands(raw.locationId, show),
       capacity: raw.capacity || 16,
       registered: raw.registered || 0,
+      photo: safeEventPhoto(raw.photo || raw.banner || ''),
       published: true,
       memberPriceCents: eventType === 'belt_test' ? 0 : (raw.memberPriceCents || 0),
       nonMemberPriceCents: eventType === 'belt_test' ? 0 : (raw.nonMemberPriceCents || 0),
@@ -370,6 +371,59 @@
     return memberPortalEvents(today, 'lvlup', []);
   }
 
+  function safeEventPhoto(url) {
+    var value = String(url || '').trim();
+    if (/^https:\/\/[^\s"'<>]+$/.test(value)) return value;
+    if (/^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml)[^\s"'<>]*$/.test(value)) return value;
+    return '';
+  }
+
+  function deskUpcomingEvents(events, today, allow) {
+    var day = String(today || '');
+    return (events || []).filter(function (row) {
+      if (!row || !row.date) return false;
+      var end = row.endDate || row.date;
+      if (end < day) return false;
+      if (typeof allow === 'function') return allow(row.locationId) !== false;
+      if (allow && allow !== 'all') return row.locationId === allow;
+      return true;
+    }).sort(function (a, b) {
+      return String(a.date).localeCompare(String(b.date)) || String(a.title || '').localeCompare(String(b.title || ''));
+    });
+  }
+
+  function eventStripHtml(events, today, allow, esc, schoolName) {
+    var escape = typeof esc === 'function' ? esc : function (value) {
+      return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+      });
+    };
+    var label = typeof schoolName === 'function' ? schoolName : function (id) { return id || ''; };
+    var arts = { summer_camp: 'camp', pno: 'pno', belt_test: 'test', clinic: 'clinic', tournament: 'tournament', party: 'party', seminar: 'seminar', other: 'other' };
+    var rows = deskUpcomingEvents(events, today, allow);
+    var cards = rows.map(function (row) {
+      var art = arts[row.eventType] || 'other';
+      var photo = safeEventPhoto(row.photo);
+      var media = photo
+        ? '<img class="event-banner-img" alt="" src="' + escape(photo) + '">'
+        : '<span class="event-banner-art art-' + art + '"></span>';
+      var when = prettyDate(row.date);
+      if (row.endDate && row.endDate !== row.date) when += ' – ' + prettyDate(row.endDate);
+      var booked = (Number(row.registered) || 0) + ' / ' + (Number(row.capacity) || 0);
+      return '<button type="button" class="event-banner" data-act="event-jump" data-id="' + escape(row.id) + '">' +
+        '<span class="event-banner-media">' + media + '</span>' +
+        '<span class="event-banner-copy"><strong>' + escape(row.title) + '</strong>' +
+        '<span class="event-banner-date">' + escape(when) + '</span>' +
+        '<span class="meta">' + escape(label(row.locationId)) + '</span>' +
+        '<span class="event-banner-booked">' + escape(booked) + ' booked</span></span></button>';
+    }).join('');
+    var body = cards
+      ? '<div class="event-scroll" tabindex="0" aria-label="Upcoming events">' + cards + '</div>'
+      : '<p class="quiet">No upcoming events for this school.</p>';
+    return '<section class="event-strip" aria-label="Upcoming events"><div class="event-strip-head"><h2>Upcoming events</h2>' +
+      '<button type="button" class="textbtn" data-act="tab" data-tab="schedule">Schedule</button></div>' + body + '</section>';
+  }
+
   function partyDates(today) {
     var saturday = nextWeekday(today, 6);
     return [saturday, addDays(saturday, 7), addDays(saturday, 14)];
@@ -423,6 +477,9 @@
     filterStudioEvents: filterStudioEvents,
     sortStaffEvents: sortStaffEvents,
     memberPortalEvents: memberPortalEvents,
+    deskUpcomingEvents: deskUpcomingEvents,
+    eventStripHtml: eventStripHtml,
+    safeEventPhoto: safeEventPhoto,
     partyDates: partyDates,
     monthCells: monthCells,
   };

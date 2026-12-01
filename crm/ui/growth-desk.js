@@ -166,7 +166,7 @@
       var when = Date.UTC(year, Number(parts[0]) - 1, Number(parts[1]));
       if (when < start) when = Date.UTC(year + 1, Number(parts[0]) - 1, Number(parts[1]));
       var days = Math.round((when - start) / 86400000);
-      return { id: person.id, name: person.first + ' ' + person.last, days: days, on: new Date(when).toISOString().slice(0, 10), program: person.program };
+      return { id: person.id, name: person.first + ' ' + person.last, first: person.first, days: days, on: new Date(when).toISOString().slice(0, 10), program: person.program, school: person.school, schoolName: SCHOOLS[person.school] };
     }).filter(function (row) { return row.days >= 0 && row.days <= 14; }).sort(function (a, b) { return a.days - b.days; });
   }
 
@@ -262,23 +262,86 @@
       '</section>';
   }
 
+  var ATTN_PREVIEW = 4;
+
+  function addIsoDays(iso, count) {
+    return new Date(Date.parse(iso + 'T00:00:00Z') + count * 86400000).toISOString().slice(0, 10);
+  }
+
+  function attentionKeyOk(key) {
+    return /^(risk|lead|birthday):[a-z0-9]+$/.test(String(key || ''));
+  }
+
+  function attentionHidden(record, asOf) {
+    if (!record) return false;
+    if (record.dismissed) return true;
+    return !!(record.until && record.until > asOf);
+  }
+
+  function noteAttention(store, key, record) {
+    var g = bag(store);
+    g.attention = g.attention || {};
+    if (!attentionKeyOk(key)) return g.attention;
+    g.attention[key] = record || {};
+    return g.attention;
+  }
+
+  function attentionItems(store, asOf, allow) {
+    var saved = bag(store).attention || {};
+    var ok = typeof allow === 'function' ? allow : function () { return true; };
+    var risk = ROSTER.filter(function (person) {
+      return person.streak === 'miss14' && person.role === 'student' && ok(person.school);
+    }).map(function (person) {
+      return { key: 'risk:' + person.id, id: person.id, kind: 'risk', name: person.first, reason: 'No check-in in 14 days', school: person.school, schoolName: SCHOOLS[person.school], days: 14 };
+    });
+    var leads = cards(store, asOf).filter(function (card) {
+      return card.stalled && ok(card.school);
+    }).map(function (card) {
+      return { key: 'lead:' + card.id, id: card.id, kind: 'lead', name: card.first, reason: card.daysInStage + ' days in stage', school: card.school, schoolName: card.schoolName, days: card.daysInStage };
+    });
+    var days = birthdays(asOf).filter(function (row) { return ok(row.school); }).map(function (row) {
+      var reason = row.days === 0 ? 'Birthday today' : row.days === 1 ? 'Birthday tomorrow' : 'Birthday in ' + row.days + ' days';
+      return { key: 'birthday:' + row.id, id: row.id, kind: 'birthday', name: row.first, reason: reason, school: row.school, schoolName: row.schoolName, days: row.days };
+    });
+    return risk.concat(leads).concat(days).filter(function (item) {
+      return !attentionHidden(saved[item.key], asOf);
+    }).sort(function (a, b) {
+      var rank = { risk: 0, lead: 1, birthday: 2 };
+      if (rank[a.kind] !== rank[b.kind]) return rank[a.kind] - rank[b.kind];
+      if (a.kind === 'lead') return b.days - a.days;
+      if (a.kind === 'birthday') return a.days - b.days;
+      return String(a.name).localeCompare(String(b.name));
+    });
+  }
+
   function feedHtml(ctx) {
     var esc = ctx.esc;
-    var asOf = ctx.asOf;
-    var risk = ROSTER.filter(function (person) { return person.streak === 'miss14' && person.role === 'student'; }).slice(0, 2);
-    var stalled = cards(ctx.store, asOf).filter(function (card) { return card.stalled; }).slice(0, 1);
-    var days = birthdays(asOf).slice(0, 2);
-    var items = risk.map(function (person) {
-      return { id: person.id, kind: 'risk', title: person.first + ' may quit', detail: 'No check-in in 14 days · ' + SCHOOLS[person.school] };
-    }).concat(stalled.map(function (card) {
-      return { id: card.id, kind: 'lead', title: card.first + ' has not moved', detail: card.daysInStage + ' days in stage · ' + card.schoolName };
-    })).concat(days.map(function (row) {
-      return { id: row.id, kind: 'birthday', title: row.name.split(' ')[0] + ' birthday in ' + row.days + ' days', detail: 'Draft a buddy pass. Nothing is sent.' };
-    }));
-    return '<section class="priority"><h2>Next priority</h2><div class="feed-grid">' + items.map(function (item) {
-      var label = item.kind === 'birthday' ? 'Draft buddy pass' : item.kind === 'lead' ? 'Draft follow-up' : 'Draft check-in';
-      return '<article class="card feed-card"><h3>' + esc(item.title) + '</h3><p class="meta">' + esc(item.detail) + '</p><button type="button" class="big primary" data-act="priority-go" data-kind="' + item.kind + '" data-id="' + esc(item.id) + '">' + label + '</button></article>';
-    }).join('') + '</div></section>';
+    var icon = ctx.icon || function () { return ''; };
+    var g = bag(ctx.store);
+    var open = g.attnOpen !== false;
+    var items = attentionItems(ctx.store, ctx.asOf, ctx.inView);
+    var shown = g.attnAll ? items : items.slice(0, ATTN_PREVIEW);
+    var icons = { risk: 'alert', lead: 'users', birthday: 'star' };
+    var rows = shown.map(function (item) {
+      return '<li class="attn-row" data-kind="' + esc(item.kind) + '">' +
+        '<span class="attn-ico ' + esc(item.kind) + '">' + icon(icons[item.kind] || 'spark') + '</span>' +
+        '<span class="attn-copy"><span class="attn-line"><strong>' + esc(item.name) + '</strong> <span>' + esc(item.reason) + '</span></span>' +
+        '<span class="attn-school">' + esc(item.schoolName || '') + '</span></span>' +
+        '<button type="button" class="attn-draft" data-act="priority-go" data-kind="' + esc(item.kind) + '" data-id="' + esc(item.id) + '">Draft</button>' +
+        '<details class="attn-menu"><summary aria-label="More for ' + esc(item.name) + '">···</summary><div class="attn-panel">' +
+        '<button type="button" data-act="attn-snooze" data-key="' + esc(item.key) + '" data-days="1">Snooze 1 day</button>' +
+        '<button type="button" data-act="attn-snooze" data-key="' + esc(item.key) + '" data-days="7">Snooze 1 week</button>' +
+        '<button type="button" data-act="attn-dismiss" data-key="' + esc(item.key) + '">Dismiss</button></div></details></li>';
+    }).join('');
+    var more = items.length > ATTN_PREVIEW
+      ? '<button type="button" class="attn-all" data-act="attn-all">' + (g.attnAll ? 'Show less' : 'Show all') + '</button>'
+      : '';
+    var list = items.length
+      ? (open ? '<ul class="attn-list" id="attn-list">' + rows + '</ul>' + more : '')
+      : '<p class="quiet">Nothing needs attention in this sample studio.</p>';
+    return '<section class="attn" data-open="' + (open ? 'true' : 'false') + '">' +
+      '<button type="button" class="attn-toggle" data-act="attn-toggle" aria-expanded="' + (open ? 'true' : 'false') + '" aria-controls="attn-list">' +
+      '<span>Needs attention (' + items.length + ')</span><span class="attn-chev" aria-hidden="true"></span></button>' + list + '</section>';
   }
 
   function page(ctx) {
@@ -471,6 +534,34 @@
       ctx.render();
       return true;
     }
+    if (act === 'attn-toggle') {
+      g.attnOpen = g.attnOpen === false;
+      ctx.ui.holdScroll = true;
+      ctx.save();
+      ctx.render();
+      return true;
+    }
+    if (act === 'attn-all') {
+      g.attnAll = !g.attnAll;
+      ctx.ui.holdScroll = true;
+      ctx.save();
+      ctx.render();
+      return true;
+    }
+    if (act === 'attn-dismiss' || act === 'attn-snooze') {
+      var key = el.getAttribute('data-key');
+      if (!attentionKeyOk(key)) return true;
+      if (act === 'attn-dismiss') {
+        noteAttention(ctx.store, key, { dismissed: true });
+      } else {
+        var span = Number(el.getAttribute('data-days')) === 7 ? 7 : 1;
+        noteAttention(ctx.store, key, { until: addIsoDays(ctx.asOf, span) });
+      }
+      ctx.ui.holdScroll = true;
+      ctx.save();
+      ctx.toast('ok', act === 'attn-dismiss' ? 'Dismissed. It stays off in this sample studio.' : 'Snoozed. It stays in this sample studio.');
+      return true;
+    }
     if (act === 'priority-go') {
       var kind = el.getAttribute('data-kind');
       var id = el.getAttribute('data-id');
@@ -498,6 +589,8 @@
     feePreview: feePreview,
     answerQuestion: answerQuestion,
     birthdays: birthdays,
+    attentionItems: attentionItems,
+    noteAttention: noteAttention,
     policyFeeCents: policyFeeCents,
     cards: cards,
   };
