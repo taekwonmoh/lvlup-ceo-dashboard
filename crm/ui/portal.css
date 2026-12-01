@@ -1142,6 +1142,7 @@ body[data-app="staff"] .sold-row span[data-label]::before {
 
 .pulse { margin: 0 0 8px; }
 .pulse-head h2 { margin-bottom: 2px; }
+.pulse.vital .pulse-head h2 { margin-top: 0; }
 .pulse-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
