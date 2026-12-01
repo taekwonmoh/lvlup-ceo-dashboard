@@ -858,7 +858,10 @@
         '<button type="button" data-act="open-enroll">🥋 Enroll or upgrade someone</button>' +
         '<button type="button" data-act="open-giftcards">🎁 Issue a gift card</button>' +
         '</div>' : '') + '</div>';
-    return '<h1>Today</h1>' + enrollCta + strip + attention + ask + pulse + todaySwitch(view) + body;
+    // Lead with what needs a person: today's front desk (who's here / what's next)
+    // and the needs-attention queue. Routine (enroll, gift cards) is self-serve
+    // behind "＋ New"; events, the snapshot, and Ask sit lower.
+    return '<h1>Today</h1>' + enrollCta + todaySwitch(view) + body + attention + strip + pulse + ask;
   }
 
   function partyTeaser() {
@@ -1388,6 +1391,7 @@
     var ready = window.CrmScheduler ? window.CrmScheduler.readyHtml(uiLib.people(), store.today, esc, inView) : '';
     var formOpen = ui.schedOpen === 'new' || ui.schedOpen === 'edit' || ui.schedOpen === 'exceptions';
     return '<h1>Schedule &amp; Events</h1>' + uiLib.liveNote(ui.liveNote) + '<p class="lede">' + esc(scheduleWhere) + '. Tap a class for the sample roster.</p>' +
+      '<p class="note">👀 This is the live class list families book from in their app — changes here are what they see.</p>' +
       (formOpen ? manager : '') +
       dayStrip() +
       '<div class="chips">' + viewChips + '</div>' + viewBody() +

@@ -152,14 +152,12 @@ test('needs attention is a short prioritized list with dismiss and snooze', () =
   assert.equal(growth.attentionItems(store, '2026-12-08').some(row => row.key === 'lead:indigo'), true);
 });
 
-test('the staff today screen puts the event strip above needs attention', () => {
+test('the staff today screen leads with the front desk and needs-attention', () => {
   const staff = readFileSync(join(root, '../ui/staff.js'), 'utf8');
   const today = staff.slice(staff.indexOf('function today('), staff.indexOf('function frontDesk('));
-  const stripAt = today.indexOf('eventsStrip()');
-  const attentionAt = today.indexOf('feedHtml(');
-  const askAt = today.indexOf('askHtml(');
-  assert.ok(stripAt > 0 && attentionAt > stripAt && askAt > attentionAt);
-  assert.match(today, /strip \+ attention \+ ask/);
+  // Lead with what needs a person: the front desk (who's here / what's next) and
+  // the needs-attention queue, above the events strip / snapshot / ask.
+  assert.match(today, /todaySwitch\(view\) \+ body \+ attention \+ strip \+ pulse \+ ask/);
   assert.match(staff, /function eventsSection\(/);
   assert.match(staff, /rows\.map\(eventCard\)/);
 });
@@ -191,7 +189,7 @@ test('vital stats follows the ask block without a brand badge', () => {
   const css = readFileSync(join(root, '../ui/portal.css'), 'utf8');
   const today = staff.slice(staff.indexOf('function today('), staff.indexOf('function frontDesk('));
   const pulse = studio.slice(studio.indexOf('function pulseHtml('), studio.indexOf('function switcher('));
-  assert.match(today, /ask \+ pulse/);
+  assert.match(today, /pulse \+ ask/);
   assert.match(pulse, /aria-label="Vital Stats"/);
   assert.equal(pulse.includes('vital-brand'), false);
   assert.equal(pulse.includes('lvlup-logo.png'), false);
