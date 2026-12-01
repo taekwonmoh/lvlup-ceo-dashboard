@@ -664,11 +664,11 @@
       '<button type="button" class="big" data-act="roster-page" data-page="next"' + (result.page >= result.pages ? ' disabled' : '') + '>Next</button></div>';
     return banner() + '<section id="member-roster" aria-label="Members"><h1>Members</h1>' +
       '<p class="lede">Active counts match the Nov 30, 2026 snapshot. Names are generated samples. Frozen and canceled members are not in the active counts.</p>' +
+      '<label class="roster-search">🔎 Find a student<input id="people-q" placeholder="Search by name" value="' + esc(ui.query || '') + '"></label>' +
       '<div class="count-filters" role="group" aria-label="School">' + schoolChips + '</div>' +
       '<div id="program-filters">' + programChips + allChip + '</div>' +
       (notes.length ? '<p class="meta">' + esc(notes.join(' · ')) + '</p>' : '') +
       sessionNote +
-      '<label>Search<input id="people-q" placeholder="Search sample names" value="' + esc(ui.query || '') + '"></label>' +
       pager +
       '<div class="stack">' + (result.rows.length ? result.rows.map(memberRow).join('') : '<p class="quiet">No one in this view.</p>') + '</div>' +
       pager + '</section>';

@@ -2113,3 +2113,8 @@ fieldset.card { border: 1px solid var(--line); }
 .attn-draft-text { width: 100%; box-sizing: border-box; border: 1px solid #dfe3ee; border-radius: 10px; padding: 10px 12px; font-size: 14px; font-family: inherit; line-height: 1.5; resize: vertical; }
 .attn-draft-actions { display: flex; gap: 8px; margin-top: 10px; }
 .attn-draft-actions .big { flex: 1; }
+
+/* Search-first members list (review #11) */
+.roster-search { display: block; font-weight: 800; font-size: 14px; margin: 2px 0 12px; color: var(--primary, #10131c); }
+.roster-search input { width: 100%; box-sizing: border-box; margin-top: 6px; border: 1px solid #d5ddff; border-radius: 12px; padding: 13px 14px; font-size: 16px; font-family: inherit; background: #fff; }
+.roster-search input:focus { outline: 2px solid var(--blue, #2c4bff); outline-offset: 1px; }
