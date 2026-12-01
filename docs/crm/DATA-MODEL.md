@@ -32,6 +32,8 @@ family ──< guardian_family >── guardian (email, can sign in)
 
 `members`: the student. `family_id`, `location_id` (home school), legal name, preferred name, birth date, status (`active`, `trial`, `hold`, `cancelled`, `inactive`). ATA number, when we have one, lives here and **never in git**. Optional `firebase_student_key` (`gymdesk_123`, `bb_…`) so the members app can keep reading journey data during the bridge.
 
+Profile edits, household membership, and the field audit are specified in [PROFILES.md](PROFILES.md). `profile_edit` and `member_self_edit` stay false. Unlinking a person sets `unlinked_at`. Merging a household sets `archived_at`. The preview does not write these tables.
+
 `member_guardians` is not a second path. The family is the link. A child at two schools is still one member row if it is the same child; they can have two memberships. If GymDesk has two member ids for one child (a known duplicate shape, alongside `bb_` rows), `external_ids` holds both and one member row wins. Staff merge is a later tool. The import does not guess a merge on name alone.
 
 ## Memberships and plans

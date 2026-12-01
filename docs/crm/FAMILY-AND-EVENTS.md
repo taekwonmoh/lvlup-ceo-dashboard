@@ -2,6 +2,8 @@
 
 ## Family
 
+Staff and parents edit profile and household fields in [PROFILES.md](PROFILES.md). That preview is a dry run and the flags stay off.
+
 One family, one or more guardians, one or more students. Guardians dedupe by email. The GymDesk import keeps every child when two Firebase family ids share an email, and it keeps both Firebase ids on the crosswalk.
 
 Staff and parents switch children from `GET /v1/families/{id}/switcher` without a new token. Journey, resources, and bookings take the selected member id. GymDesk documents the same idea: manage every linked member from any profile ([family accounts](https://docs.gymdesk.com/en/help/docs/family-accounts), [member app](https://docs.gymdesk.com/en/help/docs/member-app-features)).

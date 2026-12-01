@@ -36,6 +36,7 @@ import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
+import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
 import type { SqlPool } from '../../src/query.ts';
 import { clientMessage } from './redact.ts';
 
@@ -53,6 +54,8 @@ export type CrmRuntimeEnv = {
   WEBHOOK_DELIVERY_ENABLED?: string;
   PRODUCTIVITY_ENABLED?: string;
   EVENT_PUBLIC_BOOKING_ENABLED?: string;
+  PROFILE_EDIT_ENABLED?: string;
+  MEMBER_SELF_EDIT_ENABLED?: string;
   WATCHLIST_WEBHOOK_SECRET?: string;
   CRM_ALLOW_LOCAL_TOKENS?: string;
   CRM_TOKEN_SECRET?: string;
@@ -183,6 +186,8 @@ export async function dispatchCrm(input: {
           automationDelivery: '0',
           pushDelivery: '0',
           webhookDelivery: '0',
+          profileEdit: profileFlags().profileEdit,
+          memberSelfEdit: profileFlags().memberSelfEdit,
         },
       };
     }
@@ -250,6 +255,16 @@ export async function dispatchCrm(input: {
       return handleSandboxSession(await readJson(), env, input.tokenSecret, input.allowLocalTokens);
     }
     const actor = actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens);
+    if (isProfilePath(method, parts)) {
+      return await handleProfileEdit({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: await readJson(),
+        env,
+      });
+    }
     if (isClassSchedulerPath(method, parts)) {
       return handleClassScheduler({
         method,

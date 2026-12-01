@@ -82,6 +82,8 @@ export function healthBody(env: CrmWorkerEnv, db: DbStatus) {
     automationDelivery: '0',
     pushDelivery: '0',
     webhookDelivery: '0',
+    profileEdit: '0',
+    memberSelfEdit: '0',
     configuredAutomationDelivery: env.AUTOMATION_DELIVERY_ENABLED || '0',
     configuredPushDelivery: env.PUSH_DELIVERY_ENABLED || '0',
     configuredWebhookDelivery: env.WEBHOOK_DELIVERY_ENABLED || '0',

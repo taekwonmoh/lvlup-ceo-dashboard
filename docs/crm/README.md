@@ -27,6 +27,7 @@ Mike Moh wants to replace GymDesk with a CRM and member platform that the staff 
 | [GEOFENCE-CHECKIN.md](GEOFENCE-CHECKIN.md) | Opt-in geofence check-in and one-scan family check-in. |
 | [QUICKBOOKS.md](QUICKBOOKS.md) | Three-company mapping and the offline export. |
 | [FAMILY-AND-EVENTS.md](FAMILY-AND-EVENTS.md) | Family switcher, ledger, events, and dry-run messages. |
+| [PROFILES.md](PROFILES.md) | Staff and parent profile edits, households, and the dry-run audit. Flags stay off. |
 | [EVENT-LINKS.md](EVENT-LINKS.md) | Shareable event URLs, the public booking page, and the January 1 booking cutover. |
 | [AUTOMATIONS-AND-MESSAGING.md](AUTOMATIONS-AND-MESSAGING.md) | Canonical journey automations and two-way family messaging. Dry-run only. |
 | [ROLLOVER-CREDITS-REFERRALS.md](ROLLOVER-CREDITS-REFERRALS.md) | Prepaid rollover, tuition credits, and the referral reward. Drafts only. |
