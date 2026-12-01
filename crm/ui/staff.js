@@ -25,7 +25,7 @@
     eventEditor: '',
     eventFilter: 'all',
     portalTouched: false,
-    todayView: location.hash === '#tasks' ? 'tasks' : location.hash === '#lobby' ? 'lobby' : 'desk',
+    todayView: location.hash === '#lobby' ? 'lobby' : 'desk',
     peopleView: (location.hash === '#metrics' || location.hash === '#growth') ? 'metrics' : (location.hash === '#referrals' ? 'referrals' : (location.hash === '#photos' ? 'photos' : 'members')),
     photoFilter: 'pending',
     photoMods: {},
@@ -39,6 +39,15 @@
     remoteStudio: null,
     onePhase: 'daily',
     taskSheet: 'daily',
+    moreOpen: false,
+    classOpen: '',
+    reviewLogs: false,
+    logCategory: 'booster',
+    logMinutes: 15,
+    logDesc: '',
+    logNote: '',
+    logStudent: '',
+    logEdit: '',
     oneTitle: '',
     liveNote: 'Live sandbox. Charges are off.',
     liveMembers: null,
@@ -94,6 +103,7 @@
 
   var startParams = new URLSearchParams(location.search);
   if (startParams.get('tab') === 'schedule' || location.hash === '#schedule') ui.tab = 'schedule';
+  if (location.hash === '#shift' || location.hash === '#tasks' || startParams.get('tab') === 'shift') ui.tab = 'shift';
   if (startParams.get('filter') === 'portal' || startParams.get('filter') === 'cross-brand') ui.eventFilter = 'portal';
   if (startParams.get('event')) openEventEditor(startParams.get('event'), true);
 
@@ -101,9 +111,11 @@
     ['today', 'Today', 'home', 'Today'],
     ['people', 'Members & Leads', 'users', 'Members'],
     ['schedule', 'Schedule & Events', 'calendar', 'Schedule'],
+    ['shift', 'My Shift', 'clock', 'My Shift'],
     ['money', 'Financials & Billing', 'chart', 'Billing'],
     ['inbox', 'Messages & Automations', 'message', 'Messages'],
   ];
+  var BOTTOM = ['today', 'people', 'schedule', 'shift'];
 
   function save() { uiLib.save(store); }
   function toast(tone, text) { ui.toast = { tone: tone, text: text }; render(); }
@@ -190,14 +202,14 @@
       screen() +
       '</main></div>' +
       '<nav class="bottom staff-tabs" aria-label="Front desk">' +
-      TABS.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
-      '</nav>' + connectSheet() + drawer() + qboDrawer() +
+      bottomNav() +
+      '</nav>' + moreSheet() + connectSheet() + drawer() + classRosterSheet() + qboDrawer() +
       (window.CrmStudio ? window.CrmStudio.bubbleHtml(studioCtx()) : '');
     if (keepY != null) window.scrollTo(0, keepY);
     ui.holdScroll = false;
     if (window.CrmStudio) window.CrmStudio.placeQuick();
     if (window.__shiftTick) clearInterval(window.__shiftTick);
-    if (ui.tab === 'today' && ui.todayView === 'tasks') {
+    if (ui.tab === 'shift' || (ui.tab === 'today' && ui.todayView === 'tasks')) {
       window.__shiftTick = setInterval(function () {
         var el = document.getElementById('shift-elapsed');
         if (!el) return;
@@ -229,6 +241,7 @@
   function screen() {
     if (ui.tab === 'people') return people();
     if (ui.tab === 'schedule') return schedule();
+    if (ui.tab === 'shift') return myShift();
     if (ui.tab === 'money') return money();
     if (ui.tab === 'inbox') return inbox();
     return today();
@@ -255,20 +268,6 @@
     }).sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); });
   }
 
-  var DESK_TASKS = [
-    { id: 'daily-open', phase: 'daily', title: 'Open the school' },
-    { id: 'daily-bathroom', phase: 'daily', title: 'Bathroom photo' },
-    { id: 'daily-floor', phase: 'daily', title: 'Training floor photo' },
-    { id: 'daily-close', phase: 'daily', title: 'Close the school' },
-    { id: 'weekly-garbage', phase: 'weekly', title: 'Take out garbage' },
-    { id: 'weekly-mop', phase: 'weekly', title: 'Wet-mop the mats' },
-    { id: 'weekly-bday', phase: 'weekly', title: 'Invite birthday families', note: 'Needs a name' },
-    { id: 'weekly-publish', phase: 'weekly', title: 'Publish next week' },
-    { id: 'monthly-roster', phase: 'monthly', title: 'Sync the roster' },
-    { id: 'monthly-pastdue', phase: 'monthly', title: 'Review past-due drafts', note: 'Open' },
-    { id: 'cycle-party', phase: 'cycle', title: 'Book a party', note: '1 of 2' },
-    { id: 'cycle-bday', phase: 'cycle', title: 'Invite birthday families' },
-  ];
   var DESK_PHASES = [
     ['daily', 'Daily'],
     ['weekly', 'Weekly'],
@@ -285,13 +284,6 @@
     store.desk.history = store.desk.history || [];
     store.desk.done[schoolId()] = store.desk.done[schoolId()] || {};
     return store.desk;
-  }
-
-  function taskRows() {
-    var extras = deskState().extras.filter(function (row) { return row.locationId === schoolId(); });
-    return DESK_TASKS.concat(extras.map(function (row) {
-      return { id: row.id, phase: row.phase, title: row.title, oneOff: true };
-    }));
   }
 
   function stamp(iso) {
@@ -376,7 +368,8 @@
       var on = view === id;
       return '<button type="button" role="tab" class="' + (on ? 'on' : '') + '" data-act="today-view" data-view="' + id + '" aria-selected="' + (on ? 'true' : 'false') + '">' + label + '</button>';
     }
-    return '<div class="segment cols-3" role="tablist" aria-label="Today">' + btn('desk', 'Front Desk') + btn('tasks', 'Tasks') + btn('lobby', 'Lobby QR') + '</div>';
+    return '<div class="segment cols-3" role="tablist" aria-label="Today">' + btn('desk', 'Front Desk') +
+      '<button type="button" role="tab" data-act="go-shift">Tasks</button>' + btn('lobby', 'Lobby QR') + '</div>';
   }
 
   function sheetWhen(id) {
@@ -390,54 +383,335 @@
     return rules.prettyDate(store.today);
   }
 
-  function tasksView() {
-    var desk = deskState();
-    var punch = desk.punch;
+  function bottomNav() {
+    var primary = TABS.filter(function (tab) { return BOTTOM.indexOf(tab[0]) >= 0; });
+    var moreOn = ui.moreOpen || ui.tab === 'money' || ui.tab === 'inbox';
+    return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
+      '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
+      uiLib.icon('grid') + '<span>More</span></button>';
+  }
+
+  function moreSheet() {
+    if (!ui.moreOpen) return '';
+    var rows = TABS.filter(function (tab) { return tab[0] === 'money' || tab[0] === 'inbox'; });
+    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">Billing and messages stay one tap away.</p>' +
+      rows.map(function (tab) {
+        return '<button type="button" class="big' + (ui.tab === tab[0] ? ' primary' : '') + '" data-act="tab" data-tab="' + tab[0] + '">' + esc(tab[1]) + '</button>';
+      }).join('') + '</div></div>';
+  }
+
+  function shiftShortcuts() {
+    var punch = deskState().punch;
     var clocked = punch && !punch.outAt;
-    var elapsed = formatElapsed(elapsedMs(punch, Date.now()));
-    var bounds = payBounds(store.today);
-    var rows = taskRows();
+    var detail = clocked ? formatElapsed(elapsedMs(punch, Date.now())) : 'Start your shift';
+    return '<div class="shift-jumps">' +
+      '<button type="button" class="jump-chip" data-act="go-shift" data-focus="clock"><span>' + (clocked ? 'On the clock' : 'Clock in') + '</span><strong' + (clocked ? ' id="shift-elapsed"' : '') + '>' + esc(detail) + '</strong></button>' +
+      '<button type="button" class="jump-chip" data-act="go-shift" data-min="20" data-focus="time"><span>I have time</span><strong>I have 20 min</strong></button></div>';
+  }
+
+  function currentStaff() {
+    var lib = window.CrmProductivity;
+    var state = ensureProductivity();
+    if (!lib || !state) return null;
+    return lib.staffById(state.staffId) || lib.STAFF[0];
+  }
+
+  function chicagoMinutesNow() {
+    try {
+      var parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date());
+      var hour = 0;
+      var minute = 0;
+      parts.forEach(function (part) {
+        if (part.type === 'hour') hour = Number(part.value);
+        if (part.type === 'minute') minute = Number(part.value);
+      });
+      return hour * 60 + minute;
+    } catch (err) { return 14 * 60; }
+  }
+
+  var TEACHES = {
+    'st-alex': ['Mini Tigers', 'Tigers'],
+    'st-ellis': ['Intermediate', 'Adult class'],
+    'st-harper': ['Junior Ninjas', 'Obstacle Ninjas'],
+  };
+
+  function assignedClassMinutes(person, date, fromMin, toMin) {
+    var titles = TEACHES[person.id] || [];
+    if (!titles.length) return 0;
+    var rows = rules.classesForWeek(rules.mondayOf(date)).filter(function (cls) {
+      return cls.date === date && cls.locationId === person.school && titles.indexOf(cls.title) >= 0;
+    });
+    var total = 0;
+    rows.forEach(function (cls) {
+      var start = rules.minutesOf(cls.time);
+      var end = start + (cls.dur || 50);
+      var overlap = Math.min(end, toMin) - Math.max(start, fromMin);
+      if (overlap > 0) total += overlap;
+    });
+    return total;
+  }
+
+  function suggestedFor(person, punch) {
+    var shift = rules.sampleStaffShifts(store.today).filter(function (row) {
+      return row.staffId === person.id && row.date === store.today;
+    })[0];
+    if (!shift) return { minutes: 20, note: 'No shift today. Pick how long you have.' };
+    var start = rules.minutesOf(shift.start);
+    var end = rules.minutesOf(shift.end);
+    var nowMin = chicagoMinutesNow();
+    var clocked = punch && !punch.outAt && String(punch.initials || '').toUpperCase() === person.initials;
+    var from = start;
+    if (clocked && chicagoDate(punch.inAt) === store.today) {
+      if (nowMin >= end) return { minutes: 20, note: 'This shift is over. Pick a block if you are still here.' };
+      from = Math.max(start, nowMin);
+    }
+    var teach = assignedClassMinutes(person, store.today, from, end);
+    var open = Math.max(0, (end - from) - teach);
+    if (open < 5) return { minutes: 20, note: 'Little time left after classes. Pick a block if you are staying.' };
+    var minutes = Math.min(480, Math.max(5, Math.round(open)));
+    var note = (clocked ? minutes + ' minutes left after your classes.' : minutes + ' minutes on this shift after your classes.');
+    return { minutes: minutes, note: note };
+  }
+
+  function taskChecked(task) {
+    var lib = window.CrmProductivity;
+    var state = ensureProductivity();
+    var person = currentStaff();
+    if (!lib || !state || !person || !task) return null;
+    var key = lib.claimKey(person.id, task.id, lib.periodKey(task, store.today));
+    if (state.claims && state.claims[key]) return state.claims[key];
+    return deskState().done[schoolId()] && deskState().done[schoolId()][task.id] || null;
+  }
+
+  function sheetRows(active) {
+    var lib = window.CrmProductivity;
+    var person = currentStaff();
+    if (!lib || !person) return [];
+    return lib.TASKS.filter(function (task) {
+      if ((task.list || task.phase) !== active) return false;
+      if (!lib.taskVisible(task, person.role, prodSchool())) return false;
+      if (!lib.scheduledOn(task, store.today)) return false;
+      return true;
+    });
+  }
+
+  function sheetHtml() {
+    var lib = window.CrmProductivity;
     var active = DESK_PHASES.some(function (phase) { return phase[0] === ui.taskSheet; }) ? ui.taskSheet : 'daily';
     var chips = DESK_PHASES.map(function (phase) {
       var on = phase[0] === active;
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="task-sheet" data-sheet="' + phase[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(phase[1]) + '</button>';
     }).join('');
     var phase = DESK_PHASES.filter(function (row) { return row[0] === active; })[0];
-    var list = rows.filter(function (task) { return task.phase === phase[0]; });
-    var done = list.filter(function (task) { return desk.done[schoolId()][task.id]; }).length;
+    var list = sheetRows(phase[0]);
+    var done = list.filter(function (task) { return taskChecked(task); }).length;
     var width = list.length ? Math.round((done / list.length) * 100) : 0;
-    var phases = '<div class="chips" role="group" aria-label="Task sheet">' + chips + '</div><h2>' + esc(phase[1]) + ' · ' + esc(sheetWhen(phase[0])) + '</h2><p class="meta">' + done + ' of ' + list.length + ' complete</p><div class="bar" aria-hidden="true"><span style="width:' + width + '%"></span></div>' +
-      list.map(function (task) {
-        var mark = desk.done[schoolId()][task.id];
-        var estimate = taskEstimate(task.id);
-        var detail = mark
-          ? (taskCredit(task.id) || (mark.initials + ' · ' + stamp(mark.at)))
-          : (estimate ? estimate + (task.note ? ' · ' + task.note : '') : (task.note || 'Tap to complete'));
-        return '<button type="button" class="rowbtn task-row' + (mark ? ' on' : '') + '" data-act="task-toggle" data-id="' + esc(task.id) + '"><span class="box" aria-hidden="true"></span><span><strong>' + esc(task.title) + '</strong>' +
-          '<span class="meta">' + esc(detail) + '</span></span></button>';
-      }).join('');
+    var weekNote = '';
+    if (phase[0] === 'cycle' && lib) weekNote = ' · week ' + lib.cycleWeekIndex(store.today) + ' of 8';
+    var rows = list.length ? list.map(function (task) {
+      var mark = taskChecked(task);
+      var chip = lib ? '<span class="cat-chip cat-' + esc(task.category || 'other') + '">' + esc(lib.categoryLabel(task.category)) + '</span>' : '';
+      var detail = mark ? (taskCredit(task.id) || 'Done') : (task.minutes + ' min');
+      return '<button type="button" class="rowbtn task-row' + (mark ? ' on' : '') + '" data-act="task-toggle" data-id="' + esc(task.id) + '"><span class="box" aria-hidden="true"></span><span><strong>' + esc(task.title) + '</strong> ' + chip +
+        '<span class="meta">' + esc(detail) + '</span></span></button>';
+    }).join('') : '<p class="quiet">Nothing on this sheet for this school today.</p>';
+    return '<section id="task-sheets"><h2>Daily, Weekly, Monthly, and Cycle</h2><p class="meta">Same lists as the staff dashboard. A check here also clears it from the time plan.</p>' +
+      '<div class="chips" role="group" aria-label="Task sheet">' + chips + '</div><h3>' + esc(phase[1]) + ' · ' + esc(sheetWhen(phase[0])) + esc(weekNote) + '</h3><p class="meta">' + done + ' of ' + list.length + ' complete</p><div class="bar" aria-hidden="true"><span style="width:' + width + '%"></span></div>' +
+      rows + '</section>';
+  }
+
+  function logStudents() {
+    return uiLib.people().filter(function (row) { return row.role !== 'parent'; }).slice(0, 12);
+  }
+
+  function logForm() {
+    var lib = window.CrmProductivity;
+    if (!lib) return '';
+    var cats = lib.LOG_CATEGORIES.map(function (row) {
+      var on = ui.logCategory === row.id;
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="log-cat" data-id="' + esc(row.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(row.label) + '</button>';
+    }).join('');
+    var mins = [5, 10, 15, 30, 60].map(function (n) {
+      var on = ui.logMinutes === n;
+      return '<button type="button" class="time-pick' + (on ? ' on' : '') + '" data-act="log-min" data-min="' + n + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + n + ' min</button>';
+    }).join('');
+    var students = '<option value="">No student</option>' + logStudents().map(function (row) {
+      return '<option value="' + esc(row.id) + '"' + (ui.logStudent === row.id ? ' selected' : '') + '>' + esc(row.first + ' ' + row.last) + '</option>';
+    }).join('');
+    var follow = ui.logCategory === 'repair'
+      ? '<label class="checkline"><input id="log-follow" type="checkbox"> Flag a follow-up for the manager</label>'
+      : '';
+    return '<section class="card" id="log-work"><p class="prod-kicker">Log what I did</p><h2>Already on it?</h2><p class="meta">Record work you chose yourself. Drafts stay on this device. Nothing is sent.</p>' +
+      '<div class="chips" role="group" aria-label="Category">' + cats + '</div>' +
+      '<label>What I did<input id="log-desc" placeholder="Taught a booster lesson" autocomplete="off" value="' + esc(ui.logDesc) + '"></label>' +
+      '<div class="time-picks" role="group" aria-label="Minutes spent">' + mins + '</div>' +
+      '<div class="time-custom"><label>Custom minutes<input id="log-custom" inputmode="numeric" placeholder="25" autocomplete="off"></label></div>' +
+      '<label>Student, if this was a lesson or outreach<select id="log-student">' + students + '</select></label>' +
+      '<label>Note, optional<textarea id="log-note" placeholder="Fixed the lobby door closer">' + esc(ui.logNote) + '</textarea></label>' +
+      follow +
+      '<button type="button" class="big primary" data-act="log-save">Log it</button></section>';
+  }
+
+  function doneToday() {
+    var lib = window.CrmProductivity;
+    var state = ensureProductivity();
+    var person = currentStaff();
+    if (!lib || !state || !person) return '';
+    var awards = (state.awards || []).filter(function (row) { return row.staffId === person.id && row.onDate === store.today; });
+    var logs = (state.logs || []).filter(function (row) { return row.staffId === person.id && row.onDate === store.today && row.status !== 'rejected'; });
+    var items = awards.map(function (row) {
+      var task = lib.taskById(row.taskId);
+      var title = task ? task.title : row.taskId;
+      var cat = task ? task.category : 'other';
+      return '<div class="card done-row"><strong>' + esc(title) + '</strong> <span class="cat-chip cat-' + esc(cat) + '">' + esc(lib.categoryLabel(cat)) + '</span><div class="meta">Checklist · +' + row.points + ' pts</div></div>';
+    }).concat(logs.map(function (row) {
+      var who = row.studentName ? ' · ' + row.studentName : '';
+      var review = row.status === 'approved' ? 'Approved' : row.status === 'adjusted' ? 'Adjusted' : 'Needs review';
+      return '<div class="card done-row"><strong>' + esc(row.title) + '</strong> <span class="cat-chip cat-' + esc(row.category) + '">' + esc(logCategoryLabel(row.category)) + '</span><div class="meta">' + row.minutes + ' min' + esc(who) + ' · +' + row.points + ' pts · ' + esc(review) + '</div></div>';
+    })).join('');
+    return '<section id="done-today"><h2>Done today</h2>' + (items || '<p class="quiet">Nothing logged yet today.</p>') + '</section>';
+  }
+
+  function logCategoryLabel(id) {
+    var lib = window.CrmProductivity;
+    var row = lib && lib.LOG_CATEGORIES.filter(function (item) { return item.id === id; })[0];
+    return row ? row.label : id;
+  }
+
+  function reviewBlock() {
+    var lib = window.CrmProductivity;
+    var person = currentStaff();
+    if (!lib || !person || !lib.seesTeam(person.role)) return '';
+    var state = ensureProductivity();
+    var open = ui.reviewLogs;
+    var logs = (state.logs || []).filter(function (row) { return row.onDate === store.today; });
+    var follow = (state.logs || []).filter(function (row) { return row.followUp && row.followUp.open; });
+    var list = open ? logs.map(function (row) {
+      var person = lib.staffById(row.staffId);
+      var editing = ui.logEdit === row.id;
+      var edit = editing
+        ? '<div class="time-picks">' + [5, 10, 15, 30, 60].map(function (n) {
+          return '<button type="button" class="time-pick" data-act="log-adjust" data-id="' + esc(row.id) + '" data-min="' + n + '">' + n + '</button>';
+        }).join('') + '</div>'
+        : '';
+      return '<div class="card"><strong>' + esc(row.title) + '</strong><div class="meta">' + esc((person ? person.name : 'Staff') + ' · ' + logCategoryLabel(row.category) + ' · ' + row.minutes + ' min · +' + row.points + ' pts · ' + row.status) + '</div>' +
+        (row.note ? '<p>' + esc(row.note) + '</p>' : '') + edit +
+        '<div class="event-actions"><button type="button" class="big" data-act="log-approve" data-id="' + esc(row.id) + '">Approve</button>' +
+        '<button type="button" class="big" data-act="log-edit" data-id="' + esc(row.id) + '">Adjust</button>' +
+        '<button type="button" class="big" data-act="log-reject" data-id="' + esc(row.id) + '">Reject</button></div></div>';
+    }).join('') : '';
+    var flags = follow.map(function (row) {
+      var person = lib.staffById(row.staffId);
+      return '<div class="card"><strong>Follow-up · ' + esc(row.title) + '</strong><div class="meta">' + esc((person ? person.name : 'Staff') + ' · flagged for a manager') + '</div>' +
+        '<button type="button" class="big" data-act="log-follow-done" data-id="' + esc(row.id) + '">Mark the follow-up done</button></div>';
+    }).join('');
+    return '<section id="log-review"><h2>Review logged work</h2><p class="meta">Managers can approve, adjust, or reject a log so the points stay honest.</p>' +
+      '<button type="button" class="big' + (open ? ' primary' : '') + '" data-act="review-toggle" aria-pressed="' + (open ? 'true' : 'false') + '">' + (open ? 'Hide the review list' : 'Review logged work') + '</button>' +
+      list + (flags ? '<h3>Repair follow-ups</h3>' + flags : '') + '</section>';
+  }
+
+  function teamTimeHtml() {
+    var lib = window.CrmProductivity;
+    var person = currentStaff();
+    var state = ensureProductivity();
+    if (!lib || !person || !lib.seesTeam(person.role)) return '';
+    var punch = deskState().punch;
+    var split = { outreach: 0, upgrades: 0, cleaning: 0, social: 0, other: 0 };
+    var total = 0;
+    var names = [];
+    lib.STAFF.forEach(function (row) {
+      var shift = rules.sampleStaffShifts(store.today).filter(function (item) {
+        return item.staffId === row.id && item.date === store.today;
+      })[0];
+      var onClock = punch && !punch.outAt && String(punch.initials || '').toUpperCase() === row.initials;
+      if (!shift && !onClock) return;
+      var sug = suggestedFor(row, onClock ? punch : null);
+      total += sug.minutes;
+      names.push(row.name.split(' ')[0] + (onClock ? ' on the clock' : ' scheduled'));
+      var plan = lib.recommend({
+        tasks: lib.TASKS,
+        role: row.role,
+        school: row.school,
+        minutes: sug.minutes,
+        onDate: store.today,
+        skip: lib.skipFor(state, row.id),
+      });
+      plan.tasks.forEach(function (task) {
+        var key = task.category === 'outreach' || task.category === 'upgrades' || task.category === 'cleaning' || task.category === 'social' ? task.category : 'other';
+        split[key] += task.minutes;
+      });
+    });
+    var bars = ['outreach', 'upgrades', 'cleaning', 'social', 'other'].map(function (key) {
+      var width = total ? Math.max(0, Math.min(100, Math.round((split[key] / total) * 100))) : 0;
+      return '<div class="prod-week"><div class="prod-week-top"><span>' + esc(lib.categoryLabel(key)) + '</span><span class="prod-pts">' + split[key] + ' min</span></div><div class="bar" aria-hidden="true"><span style="width:' + width + '%"></span></div></div>';
+    }).join('');
+    return '<section class="card" id="team-time"><p class="prod-kicker">Team time today</p><h2>' + total + ' minutes available</h2><p class="meta">' + esc(names.join(' · ') || 'No one is scheduled today.') + '. Sample shifts only.</p>' + bars + '</section>';
+  }
+
+  function ownerQueue() {
+    var lib = window.CrmProductivity;
+    var person = currentStaff();
+    if (!lib || !person || !lib.seesTeam(person.role)) return '';
+    var school = prodSchool();
+    var rows = lib.TASKS.filter(function (task) {
+      if (task.category !== 'owner') return false;
+      if (task.brand && task.brand !== lib.brandOf(school)) return false;
+      if (task.school && task.school !== school) return false;
+      return lib.scheduledOn(task, store.today);
+    });
+    var list = rows.length ? rows.map(function (task) {
+      var kind = task.ownerKind === 'data' ? 'Data entry' : task.ownerKind === 'ordering' ? 'Ordering' : task.ownerKind === 'campaign' ? 'Campaign' : task.ownerKind === 'billing' ? 'Billing' : task.ownerKind === 'executive' ? 'Executive' : 'Report';
+      return '<div class="card"><strong>' + esc(task.title) + '</strong><div class="meta">' + esc(kind + ' · ' + task.list + ' · ' + task.minutes + ' min · handled by executives or automation') + '</div></div>';
+    }).join('') : '<p class="quiet">Nothing in that queue for this school today.</p>';
+    return '<section id="owner-queue"><h2>Owner / Grok Bot</h2><p class="meta">Billing, reports, data entry, ordering, and campaigns. Instructors do not see this list.</p>' + list + '</section>';
+  }
+
+  function myShiftsHtml() {
+    var lib = window.CrmProductivity;
+    var person = currentStaff();
+    if (!person) return '';
+    var mine = {};
+    rules.sampleStaffShifts(store.today).forEach(function (row) {
+      if (row.staffId === person.id) mine[row.date] = row;
+    });
+    var html = '';
+    var i;
+    for (i = 0; i < 7; i++) {
+      var date = rules.addDays(store.today, i);
+      var shift = mine[date];
+      if (!shift) html += '<div class="card shift-day off"><strong>' + esc(rules.prettyDate(date)) + '</strong><div class="meta">Off</div></div>';
+      else html += '<div class="card shift-day"><strong>' + esc(rules.prettyDate(date)) + '</strong><div>' + esc(uiLib.school(shift.locationId).name) + '</div><div class="meta">' + esc(rules.prettyTime(shift.start) + ' – ' + rules.prettyTime(shift.end) + ' · ' + shift.role) + '</div></div>';
+    }
+    return '<section id="my-shifts"><h2>My shifts this week</h2><p class="meta">' + esc(person.name) + ' · next 7 days. Sample shifts inside LVLUP hours.</p>' + html + '</section>';
+  }
+
+  function payPeriodHtml() {
+    var bounds = payBounds(store.today);
     var hours = hoursInPeriod();
     var hourList = hours.length ? hours.map(function (row) {
       var minutes = Math.round(elapsedMs(row, Date.parse(row.outAt)) / 60000);
       return '<div class="card"><strong>' + esc(row.initials) + ' · ' + esc(uiLib.school(row.locationId).name) + '</strong><div class="meta">' + esc(rules.prettyDate(row.date || chicagoDate(row.inAt))) + ' · ' + (minutes / 60).toFixed(2) + ' hours · break ' + esc(row.breakMinutes || 0) + ' min</div></div>';
     }).join('') : '<p class="quiet">No finished shifts in this pay period yet.</p>';
-    return uiLib.liveNote(ui.liveNote) +
-      (ui.signOpen || uiLib.token() ? uiLib.signCard('staff') : '') +
-      productivityHtml() +
-      '<p class="lede">' + esc((store.schoolScope || 'all') === 'all' ? 'Checklist follows ' + uiLib.school(schoolId()).name + '. Pick a school above to switch.' : uiLib.school(schoolId()).name) + '. Daily, Weekly, Monthly, and Cycle. The same sample sheets as the older dashboard preview. Nothing is sent to QuickBooks.</p>' +
-      '<div class="card clock-card"><div class="meta">' + (clocked ? (punch.onBreak ? 'On break' : 'On the clock') : 'Not clocked in') + '</div>' +
+    return '<h2>This pay period</h2><p class="meta">' + esc(rules.prettyDate(bounds.start) + ' – ' + rules.prettyDate(bounds.end)) + '. The file is a preview. QuickBooks is not updated.</p>' + hourList +
+      '<button type="button" class="big" data-act="payroll">Export Payroll CSV (QuickBooks-ready preview)</button>';
+  }
+
+  function myShift() {
+    var person = currentStaff();
+    var punch = deskState().punch;
+    var clocked = punch && !punch.outAt;
+    var elapsed = formatElapsed(elapsedMs(punch, Date.now()));
+    var where = uiLib.school(prodSchool()).name;
+    var suggestion = person ? suggestedFor(person, punch) : { minutes: 20, note: '' };
+    var state = ensureProductivity();
+    if (state && !state.minutesTouched) state.minutes = suggestion.minutes;
+    var clock = '<div class="card clock-card" id="my-shift-clock"><div class="meta">' + (clocked ? (punch.onBreak ? 'On break' : 'On the clock') : 'Not clocked in') + ' · ' + esc(where) + '</div>' +
       '<div class="timer" id="shift-elapsed">' + esc(elapsed) + '</div>' +
-      '<label>Initials<input id="desk-initials" maxlength="4" autocomplete="off" value="' + esc(desk.initials || '') + '" placeholder="AM"></label>' +
+      '<label>Initials<input id="desk-initials" maxlength="4" autocomplete="off" value="' + esc(deskState().initials || '') + '" placeholder="AM"></label>' +
       '<button type="button" class="big primary clock-btn" data-act="clock">' + (clocked ? 'Clock Out' : 'Clock In') + '</button>' +
-      '<button type="button" class="big" data-act="break"' + (clocked ? '' : ' disabled') + '>' + (punch && punch.onBreak ? 'End break' : 'Start break') + '</button></div>' +
-      phases +
-      '<h2>This pay period</h2><p class="meta">' + esc(rules.prettyDate(bounds.start) + ' – ' + rules.prettyDate(bounds.end)) + '</p>' + hourList +
-      '<button type="button" class="big" data-act="payroll">Export Payroll CSV (QuickBooks-ready preview)</button>' +
-      '<h2>Add one-off task</h2><div class="card stack"><label>Task<input id="one-title" value="' + esc(ui.oneTitle) + '" placeholder="Sweep the entry mat"></label>' +
-      '<label>When<select id="one-phase">' + DESK_PHASES.map(function (phase) {
-        return '<option value="' + phase[0] + '"' + (ui.onePhase === phase[0] ? ' selected' : '') + '>' + esc(phase[1]) + '</option>';
-      }).join('') + '</select></label>' +
-      '<button type="button" class="big primary" data-act="task-add">Add one-off task</button></div>';
+      '<button type="button" class="big" data-act="break"' + (clocked ? '' : ' disabled') + '>' + (punch && punch.onBreak ? 'End break' : 'Start break') + '</button></div>';
+    return '<h1>My Shift</h1><p class="lede">' + esc((person ? person.name + ' · ' : '') + 'Sample clock, checklist, and time plan. Nothing is written to the live dashboard.') + '</p>' +
+      clock + productivityHtml(suggestion) + sheetHtml() + logForm() + doneToday() + reviewBlock() + teamTimeHtml() + ownerQueue() + myShiftsHtml() + payPeriodHtml();
   }
 
   function eventsStrip() {
@@ -455,7 +729,7 @@
     var strip = view === 'desk' ? eventsStrip() : '';
     var attention = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.feedHtml(studioCtx()) : '';
     var ask = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.askHtml(studioCtx()) : '';
-    var body = view === 'tasks' ? tasksView() : view === 'lobby' ? window.CrmStudio.lobbyHtml(studioCtx()) : frontDesk();
+    var body = view === 'lobby' ? window.CrmStudio.lobbyHtml(studioCtx()) : frontDesk();
     return '<h1>Today</h1>' + strip + attention + ask + pulse + todaySwitch(view) + body;
   }
 
@@ -476,7 +750,7 @@
       ? uiLib.liveNote(ui.liveNote) + (ui.signOpen || uiLib.token() ? uiLib.signCard('staff') : '<button type="button" class="big" data-act="sign-open">Sign in to the sandbox</button>')
       : '';
     var snap = window.CrmSampleRoster ? window.CrmSampleRoster.homeHtml(store.schoolScope || 'all', store.today) : '';
-    return sign + snap + '<p class="lede">' + esc(where) + '. Start here.</p>' +
+    return sign + snap + '<p class="lede">' + esc(where) + '. Start here.</p>' + shiftShortcuts() +
       '<div class="kpis"><div class="kpi"><span>Classes Today</span><strong>' + (classesHere(store.today).length) + '</strong></div>' +
       '<div class="kpi"><span>Checked In</span><strong>' + checked + '</strong></div>' +
       '<div class="kpi"><span>Pro Shop Pickups Ready</span><strong>' + readyCount + '</strong></div>' +
@@ -859,11 +1133,26 @@
       return '<div class="card"><strong>' + esc(row.role || 'Shift') + '</strong><div class="meta">' + esc((row.shift_date || row.date || '') + ' · ' + (row.start_local || '') + '–' + (row.end_local || '')) + '</div></div>';
     }).join('');
     var scheduleWhere = (store.schoolScope || 'all') === 'all' ? 'All Schools' : uiLib.school(schoolId()).name;
-    return '<h1>Schedule &amp; Events</h1>' + uiLib.liveNote(ui.liveNote) + '<p class="lede">' + esc(scheduleWhere) + '</p>' +
+    return '<h1>Schedule &amp; Events</h1>' + uiLib.liveNote(ui.liveNote) + '<p class="lede">' + esc(scheduleWhere) + '. Tap a class for the sample roster.</p>' +
+      dayStrip() +
+      '<div class="chips">' + viewChips + '</div>' + viewBody() +
       (shifts ? '<h2>Sandbox shifts</h2>' + shifts : '') +
       eventsSection() +
-      '<div class="chips">' + viewChips + '</div>' + viewBody() +
       '<h2>Bookings and waitlist</h2>' + bookingList();
+  }
+
+  function dayStrip() {
+    var html = '';
+    var i;
+    for (i = 0; i < 14; i++) {
+      var iso = rules.addDays(store.today, i);
+      var closed = !anyOpen(iso);
+      var on = ui.day === iso;
+      var label = rules.prettyDate(iso).split(',')[0];
+      var dayNum = Number(String(iso).slice(8));
+      html += '<button type="button" class="day-chip' + (on ? ' on' : '') + (closed ? ' closed' : '') + '" data-act="pick-day" data-date="' + iso + '"><b>' + esc(label) + '</b><span>' + dayNum + '</span>' + (closed ? '<small>Closed</small>' : '') + '</button>';
+    }
+    return '<div class="day-strip" aria-label="Next 14 days">' + html + '</div>';
   }
 
   function classesBetween(from, to) {
@@ -889,7 +1178,9 @@
     if (ui.view === 'month') return monthGrid();
     if (ui.view === 'week') return weekGrid();
     var rows = classesHere(ui.day);
-    return '<h2>' + esc(rules.prettyDate(ui.day)) + '</h2>' + (rows.length ? rows.map(sessionCard).join('') : '<p class="quiet">No classes this day.</p>') + extraEvents();
+    var closed = !anyOpen(ui.day);
+    var empty = closed ? 'Closed this day.' : 'No classes this day.';
+    return '<h2>' + esc(rules.prettyDate(ui.day)) + '</h2>' + (rows.length ? rows.map(signupRow).join('') : '<p class="quiet">' + empty + '</p>') + extraEvents();
   }
 
   function monthGrid() {
@@ -987,10 +1278,68 @@
     return html;
   }
 
-  function sessionCard(cls) {
-    var where = (store.schoolScope || 'all') === 'all' ? uiLib.school(cls.locationId).name + ' · ' : '';
-    return '<div class="card"><h3>' + esc(cls.title) + '</h3><div>' + esc(where + rules.prettyTime(cls.time) + ' · ' + cls.program + (cls.instructor ? ' · ' + cls.instructor : '')) + '</div><div class="meta">' + esc(cls.booked) + ' already in the sample · capacity ' + esc(cls.capacity) + (cls.booked >= cls.capacity ? ' · full' : '') + '</div>' +
-      '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button></div>';
+  function signupCounts(cls) {
+    return rules.classHeadcount(cls, store.bookings || []);
+  }
+
+  function signupRow(cls) {
+    var counts = signupCounts(cls);
+    var pct = counts.capacity ? Math.max(0, Math.min(100, Math.round((counts.enrolled / counts.capacity) * 100))) : 0;
+    var full = counts.capacity && counts.enrolled >= counts.capacity;
+    var wait = counts.waitlist ? '<div class="meta">' + counts.waitlist + (counts.waitlist === 1 ? ' on the waitlist' : ' on the waitlist') + '</div>' : '';
+    return '<button type="button" class="card signup-row' + (full ? ' full' : '') + '" data-act="class-open" data-id="' + esc(cls.id) + '">' +
+      '<span class="signup-time">' + esc(rules.prettyTime(cls.time)) + '</span>' +
+      '<span class="signup-name"><strong>' + esc(cls.title) + '</strong><span class="meta">' + esc(uiLib.school(cls.locationId).name) + '</span></span>' +
+      '<span class="signup-count">' + counts.enrolled + '/' + counts.capacity + '</span>' +
+      '<span class="bar" aria-hidden="true"><span style="width:' + pct + '%"></span></span>' + wait + '</button>';
+  }
+
+  function classById(id) {
+    var from = rules.addDays(store.today, -7);
+    var to = rules.addDays(store.today, 21);
+    var rows = classesBetween(from, to).concat(store.duplicated || []);
+    return rows.filter(function (cls) { return cls.id === id; })[0] || null;
+  }
+
+  function rosterNames(cls) {
+    var counts = signupCounts(cls);
+    var named = (store.bookings || []).filter(function (row) {
+      return row.classId === cls.id && row.status === 'booked';
+    }).map(function (row) {
+      var who = uiLib.person(row.personId);
+      return who.first + ' ' + who.last;
+    });
+    var generated = [];
+    var seed = 0;
+    var i;
+    for (i = 0; i < String(cls.id).length; i++) seed = (seed + String(cls.id).charCodeAt(i) * (i + 1)) % 997;
+    for (i = 0; i < (Number(cls.booked) || 0); i++) generated.push(rules.samplePersonName(seed + i));
+    var wait = (store.bookings || []).filter(function (row) {
+      return row.classId === cls.id && row.status === 'waitlist';
+    }).map(function (row) {
+      var who = uiLib.person(row.personId);
+      return who.first + ' ' + who.last;
+    });
+    return { enrolled: generated.concat(named), waitlist: wait, counts: counts };
+  }
+
+  function classRosterSheet() {
+    if (!ui.classOpen) return '';
+    var cls = classById(ui.classOpen);
+    if (!cls) return '';
+    var roster = rosterNames(cls);
+    var names = roster.enrolled.map(function (name) {
+      return '<li>' + esc(name) + '</li>';
+    }).join('');
+    var wait = roster.waitlist.length ? '<h3>Waitlist</h3><ul class="roster-list">' + roster.waitlist.map(function (name) {
+      return '<li>' + esc(name) + '</li>';
+    }).join('') + '</ul>' : '';
+    return '<div class="sheet roster-sheet"><button type="button" class="sheet-back" data-act="class-close" aria-label="Close"></button><div class="panel" role="dialog" aria-label="' + esc(cls.title) + ' roster"><h2>' + esc(cls.title) + '</h2>' +
+      '<p class="lede">' + esc(rules.prettyDate(cls.date) + ' · ' + rules.prettyTime(cls.time) + ' · ' + uiLib.school(cls.locationId).name) + '</p>' +
+      '<p class="meta">' + roster.counts.enrolled + ' of ' + roster.counts.capacity + ' enrolled. Sample names.</p>' +
+      '<ul class="roster-list">' + names + '</ul>' + wait +
+      '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button>' +
+      '<button type="button" class="big" data-act="class-close">Close</button></div></div>';
   }
 
   function extraEvents() {
@@ -1513,6 +1862,7 @@
     if (window.CrmReferrals && window.CrmReferrals.handle(act, el, studioCtx())) return;
     if (act === 'tab') {
       ui.tab = el.getAttribute('data-tab');
+      ui.moreOpen = false;
       ui.drawer = '';
       ui.quickId = '';
       ui.toast = null;
@@ -1676,11 +2026,54 @@
     if (act === 'payroll') { exportPayroll(); return; }
     if (act === 'task-sheet') { ui.taskSheet = el.getAttribute('data-sheet') || 'daily'; ui.onePhase = ui.taskSheet; render(); return; }
     if (act === 'task-toggle') { toggleTask(el.getAttribute('data-id')); return; }
-    if (act === 'task-add') { addOneOff(); return; }
+    if (act === 'more') { ui.moreOpen = !ui.moreOpen; render(); return; }
+    if (act === 'more-off') { ui.moreOpen = false; render(); return; }
+    if (act === 'go-shift') {
+      var jumpMin = el.getAttribute('data-min');
+      var prodState = ensureProductivity();
+      if (jumpMin && window.CrmProductivity) {
+        var jumpPicked = window.CrmProductivity.clampMinutes(jumpMin);
+        if (jumpPicked != null) {
+          prodState.minutes = jumpPicked;
+          prodState.minutesTouched = true;
+          save();
+        }
+      }
+      ui.tab = 'shift';
+      ui.moreOpen = false;
+      ui.drawer = '';
+      history.replaceState(null, '', '#shift');
+      render();
+      if (el.getAttribute('data-focus') === 'time') {
+        var timeCard = document.getElementById('have-time');
+        if (timeCard && timeCard.scrollIntoView) timeCard.scrollIntoView({ block: 'start' });
+      }
+      return;
+    }
+    if (act === 'time-shift') {
+      var shiftState = ensureProductivity();
+      shiftState.minutesTouched = false;
+      save();
+      render();
+      return;
+    }
+    if (act === 'class-open') { ui.classOpen = el.getAttribute('data-id') || ''; render(); return; }
+    if (act === 'class-close') { ui.classOpen = ''; render(); return; }
+    if (act === 'log-cat') { ui.logCategory = el.getAttribute('data-id') || 'other'; render(); return; }
+    if (act === 'log-min') { ui.logMinutes = Number(el.getAttribute('data-min')) || 15; render(); return; }
+    if (act === 'log-save') { saveWorkLog(); return; }
+    if (act === 'review-toggle') { ui.reviewLogs = !ui.reviewLogs; render(); return; }
+    if (act === 'log-approve') { setLogStatus(el.getAttribute('data-id'), 'approved'); return; }
+    if (act === 'log-reject') { setLogStatus(el.getAttribute('data-id'), 'rejected'); return; }
+    if (act === 'log-edit') { ui.logEdit = el.getAttribute('data-id') || ''; ui.reviewLogs = true; render(); return; }
+    if (act === 'log-adjust') { adjustLog(el.getAttribute('data-id'), Number(el.getAttribute('data-min'))); return; }
+    if (act === 'log-follow-done') { closeFollowUp(el.getAttribute('data-id')); return; }
     if (act === 'time-pick') {
       var picked = window.CrmProductivity ? window.CrmProductivity.clampMinutes(el.getAttribute('data-min')) : null;
       if (picked == null) return;
-      ensureProductivity().minutes = picked;
+      var pickedState = ensureProductivity();
+      pickedState.minutes = picked;
+      pickedState.minutesTouched = true;
       save();
       render();
       return;
@@ -1689,7 +2082,9 @@
       var typed = (document.getElementById('time-custom') || {}).value;
       var customMin = window.CrmProductivity ? window.CrmProductivity.clampMinutes(typed) : null;
       if (customMin == null) { toast('bad', 'Enter 5 to 480 minutes.'); return; }
-      ensureProductivity().minutes = customMin;
+      var customState = ensureProductivity();
+      customState.minutes = customMin;
+      customState.minutesTouched = true;
       save();
       toast('ok', customMin + ' minutes. Here is a plan that fits.');
       return;
@@ -1951,11 +2346,22 @@
     var lib = window.CrmProductivity;
     if (!lib) return null;
     var state = store.productivity;
-    if (!state || state.v !== 1 || !Array.isArray(state.awards) || !state.claims) {
-      store.productivity = lib.freshState(store.today);
+    var stale = !state || state.v !== 1 || !Array.isArray(state.awards) || !state.claims;
+    var known = !stale && state.awards.some(function (row) { return lib.taskById(row.taskId); });
+    if (stale || (state.awards.length && !known)) {
+      var next = lib.freshState(store.today);
+      if (state && state.staffId && lib.staffById(state.staffId)) next.staffId = state.staffId;
+      if (state && state.minutesTouched && lib.clampMinutes(state.minutes) != null) {
+        next.minutes = state.minutes;
+        next.minutesTouched = true;
+      }
+      if (state && Array.isArray(state.logs)) next.logs = state.logs;
+      store.productivity = next;
       save();
     } else {
       store.productivity.customTasks = store.productivity.customTasks || [];
+      store.productivity.logs = store.productivity.logs || [];
+      if (store.productivity.minutesTouched == null) store.productivity.minutesTouched = false;
       if (lib.clampMinutes(store.productivity.minutes) == null) store.productivity.minutes = 90;
     }
     return store.productivity;
@@ -1969,7 +2375,7 @@
     return person ? person.school : schoolId();
   }
 
-  function productivityHtml() {
+  function productivityHtml(suggestion) {
     if (!window.CrmProductivity) return '';
     return window.CrmProductivity.panelHtml({
       esc: esc,
@@ -1977,6 +2383,8 @@
       today: store.today,
       school: prodSchool(),
       schoolName: function (id) { return uiLib.school(id).name; },
+      hint: suggestion ? suggestion.note : '',
+      shiftMinutes: suggestion ? suggestion.minutes : 0,
     });
   }
 
@@ -2045,6 +2453,82 @@
     return 'Cleared on this device.';
   }
 
+  function saveWorkLog() {
+    var lib = window.CrmProductivity;
+    var person = currentStaff();
+    if (!lib || !person) return;
+    var desc = (ui.logDesc || (document.getElementById('log-desc') || {}).value || '').trim();
+    var note = (ui.logNote || (document.getElementById('log-note') || {}).value || '').trim();
+    var custom = lib.clampMinutes((document.getElementById('log-custom') || {}).value);
+    var minutes = custom != null ? custom : ui.logMinutes;
+    if (!desc && !ui.logCategory) { toast('bad', 'Pick a category or describe the work.'); return; }
+    if (!minutes) { toast('bad', 'Add the minutes.'); return; }
+    var cat = lib.LOG_CATEGORIES.filter(function (row) { return row.id === ui.logCategory; })[0] || lib.LOG_CATEGORIES[lib.LOG_CATEGORIES.length - 1];
+    var scored = lib.scoreLog(cat.weightKey, minutes);
+    var studentId = (ui.logStudent || (document.getElementById('log-student') || {}).value || '').trim();
+    var student = logStudents().filter(function (row) { return row.id === studentId; })[0];
+    var followBox = document.getElementById('log-follow');
+    var row = {
+      id: 'log-' + Date.now().toString(36),
+      staffId: person.id,
+      category: cat.id,
+      weightKey: cat.weightKey,
+      title: desc || cat.label,
+      minutes: scored.minutes,
+      points: scored.points,
+      studentId: student ? student.id : '',
+      studentName: student ? (student.first + ' ' + student.last) : '',
+      note: note,
+      onDate: store.today,
+      status: 'pending',
+      followUp: followBox && followBox.checked ? { open: true, note: note || desc || cat.label } : null,
+      at: new Date().toISOString(),
+    };
+    var state = ensureProductivity();
+    state.logs = state.logs || [];
+    state.logs.unshift(row);
+    ui.logDesc = '';
+    ui.logNote = '';
+    ui.logStudent = '';
+    save();
+    toast('ok', 'Logged. ' + row.points + ' points, pending a manager review. Nothing was sent.');
+  }
+
+  function findLog(id) {
+    var state = ensureProductivity();
+    return (state.logs || []).filter(function (row) { return row.id === id; })[0] || null;
+  }
+
+  function setLogStatus(id, status) {
+    var row = findLog(id);
+    if (!row) return;
+    row.status = status;
+    if (status === 'rejected') row.points = 0;
+    save();
+    toast('ok', status === 'approved' ? 'Approved. The points stay.' : 'Rejected. Those points come off.');
+  }
+
+  function adjustLog(id, minutes) {
+    var lib = window.CrmProductivity;
+    var row = findLog(id);
+    if (!lib || !row || !minutes) return;
+    var scored = lib.scoreLog(row.weightKey, minutes);
+    row.minutes = scored.minutes;
+    row.points = scored.points;
+    row.status = 'adjusted';
+    ui.logEdit = '';
+    save();
+    toast('ok', 'Adjusted to ' + row.minutes + ' minutes. ' + row.points + ' points.');
+  }
+
+  function closeFollowUp(id) {
+    var row = findLog(id);
+    if (!row || !row.followUp) return;
+    row.followUp.open = false;
+    save();
+    toast('ok', 'Follow-up marked done.');
+  }
+
   function toggleTask(id) {
     var initials = initialsOf();
     if (!initials) { toast('bad', 'Add 1 to 4 initials first.'); return; }
@@ -2065,39 +2549,6 @@
       if (res.offline) toast('bad', 'Saved on this device. The sandbox API is offline.');
       else if (!res.ok) toast('ok', 'Saved on this device. The sandbox did not store this check.');
       else toast('ok', 'Saved. Nothing was charged.');
-    });
-  }
-
-  function addOneOff() {
-    var initials = initialsOf();
-    var title = (document.getElementById('one-title').value || '').trim();
-    var phase = document.getElementById('one-phase').value;
-    if (!initials) { toast('bad', 'Add 1 to 4 initials first.'); return; }
-    if (title.length < 2) { toast('bad', 'Name the task in a short sentence.'); return; }
-    var row = { id: 'extra-' + Date.now().toString(36), locationId: schoolId(), phase: phase, title: title };
-    deskState().extras.push(row);
-    if (window.CrmProductivity) {
-      var prodState = ensureProductivity();
-      prodState.customTasks = prodState.customTasks || [];
-      prodState.customTasks.push(window.CrmProductivity.extraTask(row));
-    }
-    ui.oneTitle = '';
-    ui.onePhase = phase;
-    save();
-    if (uiLib.dataMode() !== 'live' || !uiLib.token()) {
-      toast('ok', 'Task added on this device.');
-      return;
-    }
-    uiLib.api('/v1/desk/tasks', {
-      method: 'POST',
-      body: { action: 'add', locationId: schoolId(), phase: phase, title: title, initials: initials },
-    }).then(function (res) {
-      if (res.ok && res.body && res.body.id) {
-        row.id = res.body.id;
-        save();
-        toast('ok', 'Task added. Nothing was charged.');
-      } else if (res.offline) toast('bad', 'Task added on this device. The sandbox API is offline.');
-      else toast('ok', 'Task added on this device. The sandbox did not store it.');
     });
   }
 
@@ -2272,6 +2723,8 @@
     if (event.target.id === 'event-name') ui.eventName = event.target.value;
     if (event.target.id === 'desk-initials') deskState().initials = event.target.value;
     if (event.target.id === 'one-title') ui.oneTitle = event.target.value;
+    if (event.target.id === 'log-desc') ui.logDesc = event.target.value;
+    if (event.target.id === 'log-note') ui.logNote = event.target.value;
     if (event.target.id === 'one-phase') ui.onePhase = event.target.value;
     if (event.target.classList && event.target.classList.contains('spend-input')) {
       ui.spendDraft[event.target.getAttribute('data-key')] = event.target.value;
@@ -2314,6 +2767,7 @@
       applyScope(event.target.value, false);
       return;
     }
+    if (event.target.id === 'log-student') { ui.logStudent = event.target.value; return; }
     if (event.target.id === 'prod-staff') {
       var chosen = window.CrmProductivity && window.CrmProductivity.staffById(event.target.value);
       if (!chosen) return;
@@ -2342,9 +2796,15 @@
       render();
       return;
     }
-    if (hash === '#tasks' || hash === '#lobby' || hash === '#today') {
+    if (hash === '#shift' || hash === '#tasks') {
+      ui.tab = 'shift';
+      ui.todayView = 'desk';
+      render();
+      return;
+    }
+    if (hash === '#lobby' || hash === '#today') {
       ui.tab = 'today';
-      ui.todayView = hash === '#tasks' ? 'tasks' : hash === '#lobby' ? 'lobby' : 'desk';
+      ui.todayView = hash === '#lobby' ? 'lobby' : 'desk';
       render();
     }
   });

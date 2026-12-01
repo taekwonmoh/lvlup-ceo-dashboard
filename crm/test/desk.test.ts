@@ -71,11 +71,15 @@ test('each school has opening, mid-shift, and closing sheets', () => {
 test('pay period splits the month and payroll csv stays a dry run', () => {
   assert.deepEqual(payPeriod('2026-11-27'), { start: '2026-11-16', end: '2026-11-30' });
   assert.deepEqual(payPeriod('2026-11-03'), { start: '2026-11-01', end: '2026-11-15' });
-  const js = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../ui/staff.js'), 'utf8');
-  for (const title of ['Open the school', 'Bathroom photo', 'Take out garbage', 'Sync the roster', 'Book a party']) {
-    assert.ok(js.includes(title), title);
+  const root = dirname(fileURLToPath(import.meta.url));
+  const js = readFileSync(join(root, '../ui/staff.js'), 'utf8');
+  const pool = readFileSync(join(root, '../ui/task-pool.json'), 'utf8');
+  for (const title of ['Open the school', 'Bathroom photo', 'Take out all LVLUP garbage', 'Deep sanitize', 'Book a party']) {
+    assert.ok(pool.includes(title), title);
   }
   assert.match(js, /Daily, Weekly, Monthly, and Cycle/);
+  assert.match(js, /Log what I did/);
+  assert.match(js, /My Shift/);
   assert.equal(js.includes('Unlock the front door and turn on the lights'), false);
 });
 

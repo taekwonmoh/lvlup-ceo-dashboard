@@ -488,6 +488,72 @@
     return [saturday, addDays(saturday, 7), addDays(saturday, 14)];
   }
 
+  var SHIFT_STAFF = [
+    { staffId: 'st-alex', school: 'waunakee', role: 'Lead', pattern: 'lead', skip: [] },
+    { staffId: 'st-ellis', school: 'eastmad', role: 'Instructor', pattern: 'late', skip: [1] },
+    { staffId: 'st-rowan', school: 'verona', role: 'Front Desk', pattern: 'full', skip: [4] },
+    { staffId: 'st-harper', school: 'goninjaW', role: 'Ops', pattern: 'mid', skip: [3] },
+    { staffId: 'st-micah', school: 'deforest', role: 'Front Desk', pattern: 'full', skip: [2] },
+  ];
+
+  function sampleStaffShifts(today) {
+    var rows = [];
+    var i;
+    for (i = 0; i < 7; i++) {
+      var date = addDays(today, i);
+      SHIFT_STAFF.forEach(function (person) {
+        var open = schoolOpen(person.school, date);
+        if (!open) return;
+        var day = weekdayOf(date);
+        if (person.skip && person.skip.indexOf(day) >= 0) return;
+        var start = open.start;
+        var end = open.end;
+        if (person.pattern === 'late') start = Math.min(open.end - 120, open.start + 120);
+        else if (person.pattern === 'mid') {
+          start = Math.min(open.end - 120, open.start + 60);
+          end = Math.min(open.end, start + 240);
+        } else if (person.pattern === 'lead') end = Math.min(open.end, start + 270);
+        if (end <= start) return;
+        rows.push({
+          id: person.staffId + '-' + date,
+          staffId: person.staffId,
+          date: date,
+          locationId: person.school,
+          start: hhmm(start),
+          end: hhmm(end),
+          role: person.role,
+        });
+      });
+    }
+    return rows;
+  }
+
+  function classHeadcount(cls, bookings) {
+    var extra = 0;
+    var wait = 0;
+    (bookings || []).forEach(function (row) {
+      if (!row || row.classId !== cls.id || row.status === 'cancelled') return;
+      if (row.status === 'waitlist') wait += 1;
+      else if (row.status === 'booked') extra += 1;
+    });
+    return {
+      enrolled: (Number(cls.booked) || 0) + extra,
+      capacity: Number(cls.capacity) || 0,
+      waitlist: wait,
+    };
+  }
+
+  var NAME_A = ['ba', 'be', 'ca', 'de', 'el', 'fi', 'ka', 'le', 'ma', 'no', 'pa', 'ri', 'sa', 'te'];
+  var NAME_B = ['len', 'vin', 'wick', 'ner', 'low', 'cott', 'rel', 'tan', 'lin', 'mos', 'sol', 'pen'];
+
+  function samplePersonName(index) {
+    var n = Math.abs(Number(index) || 0);
+    function cap(text) { return text.charAt(0).toUpperCase() + text.slice(1); }
+    var first = cap(NAME_A[n % NAME_A.length] + NAME_B[Math.floor(n / NAME_A.length) % NAME_B.length]);
+    var last = cap(NAME_A[(n * 3 + 1) % NAME_A.length] + NAME_B[(n * 5 + 2) % NAME_B.length]);
+    return first + ' ' + last;
+  }
+
   function monthCells(iso) {
     var parts = String(iso).split('-').map(Number);
     var first = new Date(Date.UTC(parts[0], parts[1] - 1, 1));
@@ -544,5 +610,8 @@
     safeEventPhoto: safeEventPhoto,
     partyDates: partyDates,
     monthCells: monthCells,
+    sampleStaffShifts: sampleStaffShifts,
+    classHeadcount: classHeadcount,
+    samplePersonName: samplePersonName,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

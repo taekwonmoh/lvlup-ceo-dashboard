@@ -11,6 +11,7 @@ import { findCardPayload } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import { assertDeskSchool } from './desk.ts';
 import { CrmError } from './errors.ts';
+import poolData from '../ui/task-pool.json' with { type: 'json' };
 
 export const WEEKLY_TARGET = 500;
 export const HIGH_VALUE_WEIGHT = 4;
@@ -25,18 +26,51 @@ export type Phase = 'daily' | 'weekly' | 'monthly' | 'cycle' | 'backlog';
 export type Band = 'overdue' | 'due_today' | 'later';
 export type Timing = 'on_time' | 'overdue' | 'open';
 export type StaffRole = 'admin' | 'lead' | 'ops' | 'instructor' | 'frontdesk';
+export type TaskCategory = 'outreach' | 'cleaning' | 'upgrades' | 'social' | 'other' | 'owner';
+export type WeightKey = 'atRisk' | 'upgrades' | 'trial' | 'outreach' | 'cleaning' | 'social' | 'other' | 'booster' | 'repair';
 
 export type ProdTask = {
   id: string;
   title: string;
+  category: TaskCategory;
+  weightKey: WeightKey | string;
   phase: Phase;
+  list: string;
   minutes: number;
   weight: number;
   priority: number;
   cadence: Cadence;
   roles: string[] | null;
   school: string | null;
+  brand: string | null;
   dueOffset: number | null;
+  weekdays: number[] | null;
+  everyWeeks: number | null;
+  from: string | null;
+  cycleWeek: number | null;
+  signal: string | null;
+  ownerKind: string | null;
+  source: string;
+};
+
+type RawTask = {
+  id: string;
+  title: string;
+  category: TaskCategory;
+  weightKey?: string;
+  minutes: number;
+  cadence: Cadence;
+  list: string;
+  source: string;
+  roles?: string[] | null;
+  school?: string | null;
+  brand?: string | null;
+  weekdays?: number[];
+  everyWeeks?: number;
+  from?: string;
+  cycleWeek?: number;
+  signal?: string | null;
+  ownerKind?: string;
 };
 
 export type StaffMember = {
@@ -61,14 +95,35 @@ export type Claim = { points: number; timing?: Timing; onDate?: string };
 export type PackedTask = {
   id: string;
   title: string;
+  category: string;
+  weightKey: string;
   minutes: number;
   weight: number;
   priority: number;
+  urgency: number;
+  rank: number;
   vpm: number;
   due: string;
   band: Band;
   reason: string;
   points: number;
+};
+
+export type WorkLog = {
+  id: string;
+  staffId: string;
+  category: string;
+  weightKey: string;
+  title: string;
+  minutes: number;
+  points: number;
+  studentId?: string;
+  studentName?: string;
+  note?: string;
+  onDate: string;
+  status: 'pending' | 'approved' | 'adjusted' | 'rejected';
+  followUp?: { open: boolean; note?: string } | null;
+  at?: string;
 };
 
 export type Recommendation = {
@@ -78,8 +133,6 @@ export type Recommendation = {
 };
 
 const ROLES = new Set<StaffRole>(['admin', 'lead', 'ops', 'instructor', 'frontdesk']);
-const BAND_RANK: Record<Band, number> = { overdue: 0, due_today: 1, later: 2 };
-
 export const STAFF: StaffMember[] = [
   { id: 'st-alex', name: 'Alex Moss', role: 'lead', school: 'waunakee', initials: 'AM' },
   { id: 'st-ellis', name: 'Ellis Park', role: 'instructor', school: 'eastmad', initials: 'EP' },
@@ -88,28 +141,54 @@ export const STAFF: StaffMember[] = [
   { id: 'st-micah', name: 'Micah Lane', role: 'frontdesk', school: 'deforest', initials: 'ML' },
 ];
 
-export const TASKS: ProdTask[] = [
-  { id: 'daily-open', title: 'Open the school', phase: 'daily', minutes: 8, weight: 2, priority: 1, cadence: 'daily', roles: null, school: null, dueOffset: null },
-  { id: 'daily-bathroom', title: 'Bathroom photo', phase: 'daily', minutes: 5, weight: 2, priority: 2, cadence: 'daily', roles: null, school: null, dueOffset: null },
-  { id: 'daily-floor', title: 'Training floor photo', phase: 'daily', minutes: 8, weight: 2, priority: 2, cadence: 'daily', roles: ['instructor', 'lead'], school: null, dueOffset: null },
-  { id: 'daily-close', title: 'Close the school', phase: 'daily', minutes: 12, weight: 3, priority: 1, cadence: 'daily', roles: null, school: null, dueOffset: null },
-  { id: 'weekly-garbage', title: 'Take out garbage', phase: 'weekly', minutes: 20, weight: 2, priority: 3, cadence: 'weekly', roles: ['instructor', 'lead'], school: null, dueOffset: null },
-  { id: 'weekly-mop', title: 'Wet-mop the mats', phase: 'weekly', minutes: 25, weight: 2, priority: 3, cadence: 'weekly', roles: ['instructor', 'lead'], school: null, dueOffset: null },
-  { id: 'weekly-bday', title: 'Invite birthday families', phase: 'weekly', minutes: 15, weight: 4, priority: 2, cadence: 'weekly', roles: ['lead', 'frontdesk'], school: null, dueOffset: null },
-  { id: 'weekly-publish', title: 'Publish next week', phase: 'weekly', minutes: 12, weight: 3, priority: 2, cadence: 'weekly', roles: ['lead', 'ops'], school: null, dueOffset: null },
-  { id: 'monthly-roster', title: 'Sync the roster', phase: 'monthly', minutes: 20, weight: 2, priority: 3, cadence: 'monthly', roles: ['lead', 'ops'], school: null, dueOffset: null },
-  { id: 'monthly-pastdue', title: 'Review past-due drafts', phase: 'monthly', minutes: 20, weight: 4, priority: 2, cadence: 'monthly', roles: ['lead', 'ops'], school: null, dueOffset: null },
-  { id: 'cycle-party', title: 'Book a party', phase: 'cycle', minutes: 20, weight: 4, priority: 2, cadence: 'cycle', roles: ['lead', 'frontdesk'], school: null, dueOffset: null },
-  { id: 'cycle-bday', title: 'Invite birthday families', phase: 'cycle', minutes: 15, weight: 3, priority: 3, cadence: 'cycle', roles: ['lead', 'frontdesk'], school: null, dueOffset: null },
-  { id: 'bk-trial-waunakee', title: 'Overdue trial follow-up', phase: 'backlog', minutes: 12, weight: 5, priority: 1, cadence: 'once', roles: ['lead', 'frontdesk'], school: 'waunakee', dueOffset: -2 },
-  { id: 'bk-trial-verona', title: 'Overdue trial follow-up', phase: 'backlog', minutes: 12, weight: 5, priority: 1, cadence: 'once', roles: ['lead', 'frontdesk'], school: 'verona', dueOffset: -4 },
-  { id: 'bk-trial-eastmad', title: 'Overdue trial follow-up', phase: 'backlog', minutes: 10, weight: 5, priority: 1, cadence: 'once', roles: ['lead', 'frontdesk'], school: 'eastmad', dueOffset: -1 },
-  { id: 'bk-lead-waunakee', title: 'Lead follow-up', phase: 'backlog', minutes: 15, weight: 5, priority: 1, cadence: 'once', roles: ['lead', 'frontdesk'], school: 'waunakee', dueOffset: 0 },
-  { id: 'bk-lead-goninja', title: 'Lead follow-up', phase: 'backlog', minutes: 15, weight: 5, priority: 1, cadence: 'once', roles: ['lead', 'frontdesk'], school: 'goninjaW', dueOffset: 0 },
-  { id: 'bk-clean', title: 'Cleaning pass', phase: 'backlog', minutes: 20, weight: 2, priority: 2, cadence: 'once', roles: ['instructor', 'lead'], school: null, dueOffset: -1 },
-  { id: 'bk-props', title: 'Prop prep for the next class', phase: 'backlog', minutes: 30, weight: 2, priority: 3, cadence: 'once', roles: ['instructor'], school: null, dueOffset: 2 },
-  { id: 'bk-social', title: 'Social post from class', phase: 'backlog', minutes: 25, weight: 4, priority: 2, cadence: 'once', roles: ['lead', 'ops'], school: null, dueOffset: 0 },
-];
+export const CATEGORY_WEIGHTS: Record<string, number> = poolData.categoryWeights;
+
+export const LOG_CATEGORIES = [
+  { id: 'booster', label: 'Booster lesson', weightKey: 'booster' },
+  { id: 'repair', label: 'Repair / maintenance', weightKey: 'repair' },
+  { id: 'outreach', label: 'Outreach', weightKey: 'outreach' },
+  { id: 'cleaning', label: 'Cleaning', weightKey: 'cleaning' },
+  { id: 'upgrades', label: 'Upgrade conversation', weightKey: 'upgrades' },
+  { id: 'social', label: 'Social', weightKey: 'social' },
+  { id: 'other', label: 'Other', weightKey: 'other' },
+] as const;
+
+function priorityFor(weightKey: string) {
+  if (weightKey === 'atRisk' || weightKey === 'upgrades') return 1;
+  if (weightKey === 'trial' || weightKey === 'outreach') return 2;
+  return 3;
+}
+
+function hydrate(raw: RawTask): ProdTask {
+  const weightKey = raw.weightKey || 'other';
+  const list = raw.list || 'daily';
+  const phase: Phase = list === 'weekly' || list === 'monthly' || list === 'cycle' ? list : 'daily';
+  return {
+    id: raw.id,
+    title: raw.title,
+    category: raw.category,
+    weightKey,
+    phase,
+    list,
+    minutes: raw.minutes,
+    weight: raw.category === 'owner' ? 0 : (CATEGORY_WEIGHTS[weightKey] ?? CATEGORY_WEIGHTS.other),
+    priority: priorityFor(weightKey),
+    cadence: raw.cadence,
+    roles: raw.roles && raw.roles.length ? raw.roles : null,
+    school: raw.school || null,
+    brand: raw.brand || null,
+    dueOffset: null,
+    weekdays: raw.weekdays && raw.weekdays.length ? raw.weekdays : null,
+    everyWeeks: raw.everyWeeks || null,
+    from: raw.from || null,
+    cycleWeek: raw.cycleWeek == null ? null : raw.cycleWeek,
+    signal: raw.signal || null,
+    ownerKind: raw.ownerKind || null,
+    source: raw.source || '',
+  };
+}
+
+export const TASKS: ProdTask[] = (poolData.tasks as RawTask[]).map(hydrate);
 
 export function addDays(iso: string, days: number) {
   const parts = iso.split('-').map(Number);
@@ -146,12 +225,33 @@ export function monthEnd(iso: string) {
   return iso.slice(0, 8) + String(last).padStart(2, '0');
 }
 
+export function weekdayOf(iso: string) {
+  return new Date(iso + 'T12:00:00Z').getUTCDay();
+}
+
+export function cycleWeekIndex(iso: string) {
+  const n = Math.floor(daysBetween(cycleStart(iso), iso) / 7) + 1;
+  if (n < 1) return 1;
+  if (n > 8) return 8;
+  return n;
+}
+
+export function brandOf(school: string) {
+  return String(school).indexOf('goninja') === 0 ? 'goninja' : 'lvlup';
+}
+
 export function dueDate(task: ProdTask, onDate: string) {
   if (task.cadence === 'once') return addDays(onDate, task.dueOffset == null ? 0 : task.dueOffset);
   if (task.cadence === 'daily') return onDate;
-  if (task.cadence === 'weekly') return addDays(mondayOf(onDate), 6);
+  if (task.cadence === 'weekly') {
+    if (task.weightKey === 'cleaning') return mondayOf(onDate);
+    return addDays(mondayOf(onDate), 6);
+  }
   if (task.cadence === 'monthly') return monthEnd(onDate);
-  return addDays(cycleStart(onDate), CYCLE_DAYS - 1);
+  const start = cycleStart(onDate);
+  const week = task.cycleWeek || 0;
+  if (!week) return addDays(start, CYCLE_DAYS - 1);
+  return addDays(start, week * 7 - 1);
 }
 
 export function periodKey(task: ProdTask, onDate: string) {
@@ -159,7 +259,20 @@ export function periodKey(task: ProdTask, onDate: string) {
   if (task.cadence === 'daily') return onDate;
   if (task.cadence === 'weekly') return mondayOf(onDate);
   if (task.cadence === 'monthly') return onDate.slice(0, 7);
-  return cycleStart(onDate);
+  const start = cycleStart(onDate);
+  const week = task.cycleWeek || 0;
+  return week ? start + ':w' + week : start;
+}
+
+export function scheduledOn(task: ProdTask, onDate: string) {
+  if (task.weekdays && task.weekdays.length && task.weekdays.indexOf(weekdayOf(onDate)) < 0) return false;
+  if (task.everyWeeks) {
+    const from = task.from || '2026-11-09';
+    const weeks = Math.floor(daysBetween(mondayOf(from), mondayOf(onDate)) / 7);
+    if (weeks < 0 || weeks % task.everyWeeks !== 0) return false;
+  }
+  if (task.cadence === 'cycle' && task.cycleWeek) return task.cycleWeek <= cycleWeekIndex(onDate);
+  return true;
 }
 
 export function claimKey(staffId: string, taskId: string, period: string) {
@@ -182,18 +295,65 @@ export function valuePerMinute(task: { weight: number; minutes: number }) {
 }
 
 export function taskVisible(task: ProdTask, role: string, school: string) {
+  if (task.category === 'owner') return false;
+  if (task.brand && task.brand !== brandOf(school)) return false;
   if (task.school && task.school !== school) return false;
-  if (role === 'admin') return true;
+  if (role === 'admin' || role === 'ops') return true;
   if (task.roles && task.roles.length && task.roles.indexOf(role) < 0) return false;
   return true;
 }
 
-export function reasonFor(weight: number, band: Band) {
-  const high = weight >= HIGH_VALUE_WEIGHT;
-  if (band === 'overdue') return high ? 'overdue · high value' : 'overdue';
-  if (band === 'due_today') return high ? 'due today · high value' : 'due today';
-  if (high) return 'high value';
-  return 'fits the time';
+export function taskWeight(task: { weight?: number; weightKey?: string }) {
+  if (typeof task.weight === 'number') return task.weight;
+  if (task.weightKey && CATEGORY_WEIGHTS[task.weightKey] != null) return CATEGORY_WEIGHTS[task.weightKey];
+  return CATEGORY_WEIGHTS.other;
+}
+
+export function urgencyOf(task: ProdTask, onDate: string, due = dueDate(task, onDate)) {
+  const late = daysBetween(due, onDate);
+  let urgency = 1;
+  if (late > 0 && task.weightKey === 'cleaning') urgency = 4 + Math.min(late, 6) * 2;
+  else if (late > 0) urgency = 3 + Math.min(late, 8);
+  else if (late === 0) urgency = 3;
+  if (task.signal === 'at-risk') urgency += 3;
+  else if (task.signal === 'trial') urgency += 2;
+  return urgency;
+}
+
+export function reasonForTask(task: ProdTask, due: string, onDate: string) {
+  const late = daysBetween(due, onDate);
+  const bits: string[] = [];
+  if (late > 0) bits.push(late === 1 ? 'overdue 1 day' : 'overdue ' + late + ' days');
+  else if (late === 0) bits.push('due today');
+  if (task.signal === 'at-risk') bits.push('at risk');
+  else if (task.signal === 'trial') bits.push('trial follow-up');
+  if (task.weightKey === 'upgrades') bits.push('upgrade');
+  if (task.weightKey === 'cleaning' && late > 0) bits.push('cleaning');
+  if (!bits.length) bits.push('fits the time');
+  return bits.join(' · ');
+}
+
+export function categoryLabel(category: string) {
+  if (category === 'outreach') return 'Outreach';
+  if (category === 'cleaning') return 'Cleaning';
+  if (category === 'upgrades') return 'Upgrades';
+  if (category === 'social') return 'Social';
+  if (category === 'owner') return 'Owner / Grok Bot';
+  return 'Other';
+}
+
+export function scoreLog(weightKey: string, minutes: number) {
+  const weight = CATEGORY_WEIGHTS[weightKey] ?? CATEGORY_WEIGHTS.other;
+  const mins = Math.max(0, Math.round(Number(minutes) || 0));
+  return { points: mins * weight, weight, minutes: mins };
+}
+
+export function logPointsBetween(logs: WorkLog[] | null | undefined, staffId: string, start: string, end: string) {
+  return (logs || []).reduce((sum, row) => {
+    if (!row || row.staffId !== staffId || row.status === 'rejected') return sum;
+    if (row.onDate < start || row.onDate > end) return sum;
+    return sum + (Number(row.points) || 0);
+  }, 0);
 }
 
 export function minuteLabel(mins: number) {
@@ -211,43 +371,6 @@ export function clampMinutes(value: unknown) {
   return n;
 }
 
-type Pack = { impact: number; vpm: number; minutes: number; ids: string[] };
-
-function better(a: Pack, b: Pack) {
-  if (a.impact !== b.impact) return a.impact > b.impact;
-  if (a.vpm !== b.vpm) return a.vpm > b.vpm;
-  if (a.minutes !== b.minutes) return a.minutes > b.minutes;
-  return a.ids.join('\n') < b.ids.join('\n');
-}
-
-export function knapsack(items: Array<{ id: string; minutes: number; weight: number; vpm: number }>, capacity: number): Pack {
-  const cap = Math.max(0, Math.floor(capacity));
-  const ordered = items.slice().sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  const dp: Array<Pack | null> = new Array(cap + 1).fill(null);
-  dp[0] = { impact: 0, vpm: 0, minutes: 0, ids: [] };
-  for (const item of ordered) {
-    if (item.minutes <= 0 || item.minutes > cap) continue;
-    for (let c = cap; c >= item.minutes; c--) {
-      const prev = dp[c - item.minutes];
-      if (!prev) continue;
-      const next: Pack = {
-        impact: prev.impact + item.weight,
-        vpm: prev.vpm + item.vpm,
-        minutes: prev.minutes + item.minutes,
-        ids: prev.ids.concat(item.id),
-      };
-      const cur = dp[c];
-      if (!cur || better(next, cur)) dp[c] = next;
-    }
-  }
-  let best = dp[0] as Pack;
-  for (let c = 1; c <= cap; c++) {
-    const cur = dp[c];
-    if (cur && better(cur, best)) best = cur;
-  }
-  return best;
-}
-
 export function recommend(input: {
   tasks: ProdTask[];
   role: string;
@@ -260,53 +383,48 @@ export function recommend(input: {
   const skip = new Set(input.skip || []);
   const eligible = input.tasks.filter(task => {
     if (!taskVisible(task, input.role, input.school)) return false;
+    if (!scheduledOn(task, input.onDate)) return false;
     if (task.minutes <= 0 || task.minutes > minutes) return false;
     if (skip.has(skipKey(task, input.onDate))) return false;
     return true;
   }).map(task => {
     const due = dueDate(task, input.onDate);
-    return { task, due, band: bandOf(due, input.onDate), vpm: valuePerMinute(task) };
+    const weight = taskWeight(task);
+    const urgency = urgencyOf(task, input.onDate, due);
+    const rank = task.minutes ? (urgency * weight) / task.minutes : 0;
+    return { task, due, weight, urgency, rank, band: bandOf(due, input.onDate) };
   });
-
-  let remaining = minutes;
+  eligible.sort((a, b) => {
+    if (b.rank !== a.rank) return b.rank - a.rank;
+    if (b.urgency * b.weight !== a.urgency * a.weight) return (b.urgency * b.weight) - (a.urgency * a.weight);
+    return a.task.id < b.task.id ? -1 : a.task.id > b.task.id ? 1 : 0;
+  });
+  let left = minutes;
   const chosen: typeof eligible = [];
-  const bands: Band[] = ['overdue', 'due_today', 'later'];
-  for (const band of bands) {
-    if (remaining < 1) break;
-    const pool = eligible.filter(row => row.band === band);
-    const pack = knapsack(pool.map(row => ({
-      id: row.task.id,
-      minutes: row.task.minutes,
-      weight: row.task.weight,
-      vpm: row.vpm,
-    })), remaining);
-    for (const id of pack.ids) {
-      const row = pool.find(item => item.task.id === id);
-      if (!row) continue;
+  for (const row of eligible) {
+    if (row.task.minutes <= left) {
       chosen.push(row);
-      remaining -= row.task.minutes;
+      left -= row.task.minutes;
     }
   }
-
   const tasks = chosen.map(row => {
-    const scored = scorePoints(row.task, input.onDate, row.due);
+    const scored = scorePoints({ minutes: row.task.minutes, weight: row.weight }, input.onDate, row.due);
     return {
       id: row.task.id,
       title: row.task.title,
+      category: row.task.category || 'other',
+      weightKey: row.task.weightKey || 'other',
       minutes: row.task.minutes,
-      weight: row.task.weight,
+      weight: row.weight,
       priority: row.task.priority,
-      vpm: row.vpm,
+      urgency: row.urgency,
+      rank: Math.round(row.rank * 1000),
+      vpm: valuePerMinute({ weight: row.weight, minutes: row.task.minutes }),
       due: row.due,
       band: row.band,
-      reason: reasonFor(row.task.weight, row.band),
+      reason: reasonForTask(row.task, row.due, input.onDate),
       points: scored.points,
     };
-  }).sort((a, b) => {
-    if (a.band !== b.band) return BAND_RANK[a.band] - BAND_RANK[b.band];
-    if (a.vpm !== b.vpm) return b.vpm - a.vpm;
-    if (a.priority !== b.priority) return a.priority - b.priority;
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
   const planned = tasks.reduce((sum, row) => sum + row.minutes, 0);
   return { minutes, planned, tasks };
@@ -408,18 +526,30 @@ export function staffById(id: string) {
 }
 
 export function extraTask(row: { id: string; title: string; phase?: string; locationId?: string | null }): ProdTask {
-  const phase: Phase = row.phase === 'weekly' || row.phase === 'monthly' || row.phase === 'cycle' ? row.phase : 'daily';
+  const list = row.phase === 'weekly' || row.phase === 'monthly' || row.phase === 'cycle' ? row.phase : 'daily';
+  const phase: Phase = list === 'weekly' || list === 'monthly' || list === 'cycle' ? list : 'daily';
   return {
     id: row.id,
     title: row.title,
+    category: 'other',
+    weightKey: 'other',
     phase,
+    list,
     minutes: 15,
-    weight: 2,
+    weight: CATEGORY_WEIGHTS.other,
     priority: 3,
     cadence: phase,
     roles: null,
     school: row.locationId || null,
+    brand: null,
     dueOffset: null,
+    weekdays: null,
+    everyWeeks: null,
+    from: null,
+    cycleWeek: null,
+    signal: null,
+    ownerKind: null,
+    source: 'Added on this desk',
   };
 }
 
@@ -436,41 +566,40 @@ function fillDays(out: SeedSpec[], staffId: string, taskIds: string[], week: num
 
 export function seedAwards(today: string): Award[] {
   const specs: SeedSpec[] = [];
-  const daily3 = ['daily-open', 'daily-bathroom', 'daily-close'];
-  const daily4 = ['daily-open', 'daily-bathroom', 'daily-floor', 'daily-close'];
-  fillDays(specs, 'st-alex', daily3, -3, [0, 1, 2], today);
-  fillDays(specs, 'st-alex', ['weekly-bday'], -3, [2], today);
-  fillDays(specs, 'st-alex', daily4, -2, [0, 1, 2, 3, 4], today);
-  fillDays(specs, 'st-alex', ['weekly-bday', 'weekly-publish', 'weekly-mop'], -2, [2], today);
-  fillDays(specs, 'st-alex', daily3, -1, [0, 1, 2], today);
-  fillDays(specs, 'st-alex', ['weekly-publish'], -1, [2], today);
-  fillDays(specs, 'st-alex', ['daily-open', 'daily-bathroom', 'daily-floor'], 0, [0], today);
+  const alexCore = ['opening', 'stoplight', 'ph_floor'];
+  fillDays(specs, 'st-alex', ['opening', 'ph_floor'], -3, [0, 1, 2], today);
+  fillDays(specs, 'st-alex', ['bday_report'], -3, [2], today);
+  fillDays(specs, 'st-alex', alexCore, -2, [0, 1, 2, 3, 4], today);
+  fillDays(specs, 'st-alex', ['ad_invites', 'mop_mats'], -2, [2], today);
+  fillDays(specs, 'st-alex', ['opening', 'ph_floor'], -1, [0, 1, 2], today);
+  fillDays(specs, 'st-alex', ['social_plan'], -1, [2], today);
+  fillDays(specs, 'st-alex', ['opening', 'stoplight', 'ph_floor'], 0, [0], today);
 
-  fillDays(specs, 'st-ellis', ['daily-open', 'daily-floor', 'daily-close'], -3, [0, 1], today);
-  fillDays(specs, 'st-ellis', ['weekly-garbage'], -3, [1], today);
-  fillDays(specs, 'st-ellis', ['daily-open', 'daily-floor', 'daily-close'], -2, [0, 1, 2, 3], today);
-  fillDays(specs, 'st-ellis', ['weekly-mop'], -2, [2], today);
-  fillDays(specs, 'st-ellis', ['daily-open', 'daily-floor', 'daily-close'], -1, [0, 1], today);
-  fillDays(specs, 'st-ellis', ['daily-open', 'daily-floor'], 0, [0], today);
+  fillDays(specs, 'st-ellis', ['opening', 'ph_floor', 'closing'], -3, [0, 1], today);
+  fillDays(specs, 'st-ellis', ['lvlup_garbage'], -3, [1], today);
+  fillDays(specs, 'st-ellis', ['opening', 'ph_floor', 'closing'], -2, [0, 1, 2, 3], today);
+  fillDays(specs, 'st-ellis', ['mop_mats'], -2, [2], today);
+  fillDays(specs, 'st-ellis', ['opening', 'ph_floor', 'closing'], -1, [0, 1], today);
+  fillDays(specs, 'st-ellis', ['opening', 'ph_floor'], 0, [0], today);
 
-  fillDays(specs, 'st-rowan', daily3, -3, [0, 1], today);
-  fillDays(specs, 'st-rowan', ['weekly-bday'], -3, [1], today);
-  fillDays(specs, 'st-rowan', ['daily-open', 'daily-bathroom'], -2, [0, 1, 2], today);
-  fillDays(specs, 'st-rowan', ['weekly-bday'], -2, [1], today);
-  fillDays(specs, 'st-rowan', ['daily-open', 'daily-close'], -1, [0, 1], today);
-  fillDays(specs, 'st-rowan', ['daily-open', 'daily-bathroom'], 0, [0], today);
+  fillDays(specs, 'st-rowan', ['fd_messages', 'fd_lobby'], -3, [0, 1], today);
+  fillDays(specs, 'st-rowan', ['bday_report'], -3, [1], today);
+  fillDays(specs, 'st-rowan', ['fd_messages', 'fd_lobby'], -2, [0, 1, 2], today);
+  fillDays(specs, 'st-rowan', ['bday_report'], -2, [1], today);
+  fillDays(specs, 'st-rowan', ['fd_messages', 'fd_lobby'], -1, [0, 1], today);
+  fillDays(specs, 'st-rowan', ['fd_messages', 'fd_lobby'], 0, [0], today);
 
-  fillDays(specs, 'st-harper', ['daily-open', 'daily-close'], -3, [0, 1], today);
-  fillDays(specs, 'st-harper', ['weekly-publish'], -3, [1], today);
-  fillDays(specs, 'st-harper', ['daily-open', 'daily-close'], -2, [0, 1, 2], today);
-  fillDays(specs, 'st-harper', ['weekly-publish'], -2, [1], today);
-  fillDays(specs, 'st-harper', ['daily-open', 'daily-close'], -1, [0], today);
-  fillDays(specs, 'st-harper', ['daily-open'], 0, [0], today);
+  fillDays(specs, 'st-harper', ['gn_opening', 'gn_floor'], -3, [0, 1], today);
+  fillDays(specs, 'st-harper', ['m_mop_mats'], -3, [1], today);
+  fillDays(specs, 'st-harper', ['gn_opening', 'gn_floor'], -2, [0, 1, 2], today);
+  fillDays(specs, 'st-harper', ['gn_signage'], -2, [1], today);
+  fillDays(specs, 'st-harper', ['gn_opening', 'gn_closing'], -1, [0], today);
+  fillDays(specs, 'st-harper', ['gn_opening'], 0, [0], today);
 
-  fillDays(specs, 'st-micah', ['daily-open', 'daily-bathroom'], -3, [0], today);
-  fillDays(specs, 'st-micah', ['daily-open'], -2, [0, 2], today);
-  fillDays(specs, 'st-micah', ['daily-bathroom'], -1, [1], today);
-  fillDays(specs, 'st-micah', ['daily-open'], 0, [0], today);
+  fillDays(specs, 'st-micah', ['fd_messages', 'fd_lobby'], -3, [0], today);
+  fillDays(specs, 'st-micah', ['fd_messages'], -2, [0, 2], today);
+  fillDays(specs, 'st-micah', ['fd_lobby'], -1, [1], today);
+  fillDays(specs, 'st-micah', ['fd_messages'], 0, [0], today);
 
   const byId = new Map(TASKS.map(task => [task.id, task]));
   const claims: Record<string, Claim> = {};
@@ -497,9 +626,11 @@ export type ProductivityState = {
   v: number;
   staffId: string;
   minutes: number;
+  minutesTouched: boolean;
   awards: Award[];
   claims: Record<string, Claim>;
   customTasks: ProdTask[];
+  logs: WorkLog[];
 };
 
 export function freshState(today: string): ProductivityState {
@@ -512,7 +643,7 @@ export function freshState(today: string): ProductivityState {
       onDate: row.onDate,
     };
   }
-  return { v: 1, staffId: 'st-alex', minutes: 90, awards, claims, customTasks: [] };
+  return { v: 1, staffId: 'st-alex', minutes: 90, minutesTouched: false, awards, claims, customTasks: [], logs: [] };
 }
 
 export function roleLabel(role: string) {
@@ -588,6 +719,8 @@ export function handleProductivity(input: {
           onTime: '+20%',
           overdue: '-10%',
           repeat: 'one award per staff, task, and period',
+          rank: 'urgency * weight / minutes',
+          weights: CATEGORY_WEIGHTS,
         },
         locationId: school,
         role,
