@@ -1,0 +1,164 @@
+# Waivers
+
+Dry-run replacement for GymDesk documents and waivers, ahead of the January 1, 2027 cutover. Staff keep one library. Memberships, events, and parties pick waivers up from rules. A person signs in the browser. Nothing in this build writes Firebase, Supabase, or GymDesk, and nothing is emailed or texted.
+
+`WAIVER_ENFORCEMENT_ENABLED` stays `0`. This build never blocks a booking. The preview still shows the prompt so staff can see who is missing a signature.
+
+This is not legal advice. The consent sentence is sample ESIGN/UETA-style wording for the preview. Counsel should review the real waiver text before anyone relies on it.
+
+## What already existed
+
+These tables stay. This module does not replace them.
+
+| Existing table | What it already stores |
+|---|---|
+| `waivers` | One signed membership row: family, member, version text, date |
+| `member_documents` | A waiver, form, or other file on a member |
+| `lead_waivers` | A trial or form signature, including guardian name and signature text |
+| `party_waivers` | A host or guest signature on a party booking |
+| `form_documents` | A form’s attached waiver, photo release, or policy |
+
+`lead_waivers` already requires a guardian first name, last name, and signature for a minor (`crm/src/names.ts`). The new signer uses that same rule.
+
+The Go Ninja birthday automation still records `birthday_waiver_host` and `birthday_waiver_guest`. It does not send the email. Those codes now resolve through `requiredWaivers`:
+
+| Document code | Waiver |
+|---|---|
+| `birthday_waiver_host`, `goninja_waiver` | Go Ninja Membership Waiver, for the host at a Go Ninja school |
+| `birthday_waiver_guest` | Party Guest Waiver |
+
+Party RSVP calls this through `requiredPartyWaivers` in `crm/src/party-waiver.ts`. A guest signs the Party Guest Waiver during RSVP. A host signs the membership waiver for that brand. See [PARTIES.md](PARTIES.md). The host waiver follows the person, so a later party does not ask again once that version is signed. A guest waiver is per party.
+
+## Library
+
+Seven sample templates ship in `crm/ui/waivers.js` and in `crm/migrations/026_waivers.sql`.
+
+| Code | Title | Brand | Attached by default |
+|---|---|---|---|
+| `lvlup_membership` | LVLUP Membership Waiver | LVLUP | TKD, Mini Tigers, LVLUP party host |
+| `goninja_membership` | Go Ninja Membership Waiver | Go Ninja | Go Ninja membership, Go Ninja party host |
+| `event_tournament` | Event/Tournament Waiver | Both | Tournament, seminar, camp, belt test, Parents' Night Out, clinic |
+| `party_guest` | Party Guest Waiver | Both | Party guest |
+| `fitboxing_adult` | Fitboxing/Adult Waiver | LVLUP | Fitboxing |
+| `photo_release` | Photo/Media Release | Both | Optional. Not required until someone turns it on |
+| `trial_class` | Trial Class Waiver | Both | Trial |
+
+Merge fields: `{participant_name}`, `{guardian_name}`, `{date}`, `{school}`, `{brand}`.
+
+A template has versions. Editing publishes a new version and leaves the old one in place. The signed record stores `version_id` and never moves to a later version. A new version can set **Require a new signature**. If it does, anyone on an older version shows as needing a signature. If it does not, the older signature still counts.
+
+LVLUP Membership Waiver version 2 is the sample that requires a new signature. Riley Sample signed version 2. Parker Sample signed version 1, so Parker needs a new signature. Avery Sample has not signed the Go Ninja waiver.
+
+Rich text in the editor is a small markup: `**bold**`, `_italic_` on its own line, and lines that start with `- `. The preview escapes HTML.
+
+## Rules
+
+Settings → **Waiver rules** is a matrix of type by waiver. A cell is On or Off.
+
+Rows:
+
+- Membership: TKD, Go Ninja, Fitboxing, Mini Tigers, Trial
+- Events: Tournament, Seminar, Camp, Belt test, Parents' Night Out, Clinic
+- Parties: Host, Guest
+
+`Summer Camp` and `Parents' Night Out` use the camp and Parents' Night Out rows. The public event page still has its own waiver checkbox (`waiverRequired`). The member app and `requiredWaivers` use this matrix.
+
+A school chip or a brand chip writes an override for that scope only. A Verona clinic can be Off while Waunakee stays On. The host row follows the brand: Go Ninja hosts get the Go Ninja waiver, LVLUP hosts get the LVLUP waiver.
+
+**One item** is the per-membership, per-event, or per-party toggle. Add forces a waiver onto that item, including the optional photo release. Remove drops a waiver the rules would have attached. Other items keep the rule.
+
+## Signing
+
+The signing screen is one scrollable waiver per child, with initials or a checkbox on each marked section. The signer draws on the canvas (finger or mouse) or types a name. A minor needs a guardian first and last name and a relationship: Parent, Guardian, or Grandparent. One submit can include several children. They share one `signerGroupId`, one guardian, and one signature. Each child gets their own document hash, because the merged text is different.
+
+The record stores:
+
+- the drawn signature as a PNG when the pad was used, or the typed name
+- template version id
+- timestamp
+- `ip` (this build stores `sample`, or a documentation address such as `203.0.113.10` when a test sends one)
+- user agent, truncated, with phone-like text dropped
+- SHA-256 of the merged waiver text and version id
+- consent accepted
+
+The consent text:
+
+> I agree that this electronic signature is the same as a handwritten signature under the federal ESIGN Act and the Uniform Electronic Transactions Act (UETA). I can ask the school for a paper copy. This is sample text in a preview. It is not legal advice.
+
+`printHtml` returns a print-ready HTML document for that version. A PDF renderer is not in this build. The HTML is the signed copy.
+
+Names, waiver text, and signatures reject `tel:`, `sms:`, and phone-number shapes. Sample names only.
+
+## `requiredWaivers(context)`
+
+```js
+requiredWaivers({
+  kind: 'membership' | 'event' | 'party' | 'checkin',
+  planTypes: ['tkd'],
+  eventType: 'tournament',
+  partyRole: 'guest',
+  documentCode: 'birthday_waiver_guest',
+  locationId: 'goninjaW',
+  brand: 'goninja',
+  subjectKind: 'party',
+  subjectId: 'party-1',
+  participant: { id: 'guest-sample', name: 'Guest Sample', age: 9 }
+})
+```
+
+The result is `{ required, missing, resign, satisfied, prompt, enforced: false, persisted: false, dryRun: true, sends: false }`.
+
+Check-in uses the person’s membership waivers. An event or party waiver is also included when that context is present. Membership waivers follow the person. Event and party-guest waivers follow that event or party, so a signature for one party does not cover the next.
+
+Callers:
+
+- Member event registration and party confirm show the prompt inline.
+- Staff check-in shows **Waiver missing** and can open signing. **Check in anyway** stays, because enforcement is off.
+- The roster badge uses the same check. The long generated roster shows the badge on a stable sample of rows so the list is not a wall of badges. Opening a person shows the real status.
+- `partyWaivers(role, locationId)` is the small helper for the party RSVP work.
+
+## API
+
+Flags stay off. Responses include `enforced: false`, `persisted: false`, and `sends: false` even if `WAIVER_ENFORCEMENT_ENABLED=1`. The next GET still returns the seed. The preview keeps edits in this browser.
+
+Staff (`Authorization` bearer, staff or admin):
+
+- `GET /v1/waivers/templates`
+- `GET /v1/waivers/templates/{code}`
+- `POST /v1/waivers/templates/{code}` publishes a version in the response only
+- `GET /v1/waivers/rules`
+- `PUT /v1/waivers/rules` echoes rules and does not save them
+- `POST /v1/waivers/required`
+- `POST /v1/waivers/sign`
+- `GET /v1/waivers/documents?memberId=avery`
+- `GET /v1/waivers/signed/{id}`
+
+Public, sample members only, no session:
+
+- `POST /v1/public/waivers/required`
+- `POST /v1/public/waivers/sign`
+- `GET /v1/public/waivers/documents?memberId=avery`
+
+`GET /v1/health` reports `waiverEnforcement: "0"`.
+
+## Schema
+
+`crm/migrations/026_waivers.sql` adds `waiver_templates`, `waiver_template_versions`, `waiver_rules`, `waiver_item_overrides`, and `waiver_signatures`. Row level security is on. `crm_app` can select. There is no insert policy and no anon policy. `waiver_signatures.dry_run` must stay true.
+
+Do not apply this file to Supabase project `xxyndswrierztzdbjvrd` or any other live database. The ordered copy for a new empty project is `crm/supabase/migrations/20261201000026_waivers.sql`.
+
+## Preview
+
+- Staff rules: `crm/preview/staff.html#waivers` (More → Waiver rules on a phone)
+- Member documents: `crm/preview/member.html?person=jordan#documents`
+- Tests: `node --experimental-strip-types --test crm/test/waivers.test.ts` (no Postgres)
+
+## Where a booking looks
+
+| Moment | What the preview does while the flag is off |
+|---|---|
+| Membership or trial | Documents shows what that plan type needs |
+| Event registration | A prompt names the event waiver. Register still works |
+| Party host | The confirm step names the host waiver for that brand |
+| Party guest RSVP | `requiredWaivers` for `birthday_waiver_guest`. The guest-list PR can switch to this |
+| Check-in | Badge, inline prompt, and Check in anyway |

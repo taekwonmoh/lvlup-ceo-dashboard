@@ -68,6 +68,8 @@ Do not edit `lvlupma-website` or `goninja-website` for this change. When those s
 
 The staff preview opens the same link from Today and from Schedule → Event details, with Copy link and a QR code drawn in the browser. The member event detail has Share with that same link.
 
+Birthday party guest RSVPs use this same `/events/<slug>` path. The slug is the child's first and last name run together (`averysample`). The host's private list is a different token URL. See [PARTIES.md](PARTIES.md).
+
 ## Schema
 
 `crm/migrations/025_event_public_links.sql` adds `slug`, `audience`, `eligible_programs`, `waiver_required`, `description`, `start_time`, and `waitlist_count` on `events`. The ordered copy is `crm/supabase/migrations/20261201000025_event_public_links.sql`. Do not apply either file to a live database. RLS is unchanged. There is no anon policy.

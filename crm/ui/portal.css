@@ -2079,3 +2079,22 @@ button.kpi { width: 100%; font: inherit; color: inherit; text-align: left; curso
   body[data-app="staff"] .week-day .signup-row { width: 100%; }
   body[data-app="staff"] .signup-name strong { white-space: normal; }
 }
+
+.waiver-matrix { display: grid; gap: 14px; }
+.matrix-group h2 { margin: 8px 0; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.matrix-row { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 10px 12px 12px; }
+.matrix-row h3 { margin: 0 0 8px; font-size: 16px; }
+.matrix-cells { display: flex; flex-wrap: wrap; gap: 6px; }
+.matrix-cell { min-height: 40px; border-radius: 10px; border: 1px solid var(--line); background: #f8fafc; font-weight: 800; padding: 6px 8px; display: grid; justify-items: center; gap: 0; font-size: 11px; line-height: 1.1; }
+.matrix-cell span { font-size: 10px; font-weight: 700; color: var(--muted); }
+.matrix-cell.on { background: #dcfce7; color: #166534; border-color: #86efac; }
+.matrix-cell.on span { color: #166534; }
+.sign-scroll { max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 16px; padding: 12px 14px; background: #fff; margin: 8px 0 12px; }
+.sign-scroll p { margin: 0 0 10px; }
+.sign-pad { width: 100%; height: 150px; border: 1px dashed #cbd5e1; border-radius: 16px; background: #fff; touch-action: none; display: block; }
+.typed-sign { font-family: "Segoe Script", "Snell Roundhand", cursive; font-size: 28px; margin: 0; }
+.doc-card h3 { margin-top: 8px; }
+.waiver-prompt .big { margin-top: 8px; }
+[data-waiver-form] .checkline { align-items: flex-start; }
+[data-waiver-form] .checkline input { margin-top: 2px; }
+fieldset.card { border: 1px solid var(--line); }

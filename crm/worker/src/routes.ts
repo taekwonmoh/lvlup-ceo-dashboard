@@ -27,6 +27,7 @@ import type { StagingHold, StagingWaiver } from '../../src/import-job.ts';
 import { handleWave1, isPublicWave1Path, isStaffWave1Path } from '../../src/wave1-routes.ts';
 import { handleWave2, isStaffWave2Path, quoteProcessingFee } from '../../src/wave2-routes.ts';
 import { handleClassScheduler, isClassSchedulerPath } from '../../src/class-scheduler-routes.ts';
+import { handleWaivers, isPublicWaiverPath, isWaiverPath } from '../../src/waiver-routes.ts';
 import { handleProShop, isProShopPath, isPublicProShopPath } from '../../src/pro-shop.ts';
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
 import { handleDesk } from '../../src/desk.ts';
@@ -35,6 +36,7 @@ import { handleStudio } from '../../src/studio-ops.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
+import { handlePartyRsvp } from '../../src/parties.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
 import type { SqlPool } from '../../src/query.ts';
@@ -54,6 +56,9 @@ export type CrmRuntimeEnv = {
   WEBHOOK_DELIVERY_ENABLED?: string;
   PRODUCTIVITY_ENABLED?: string;
   EVENT_PUBLIC_BOOKING_ENABLED?: string;
+  PARTY_RSVP_ENABLED?: string;
+  PARTY_HOST_VIEW_DAYS?: string;
+  WAIVER_ENFORCEMENT_ENABLED?: string;
   PROFILE_EDIT_ENABLED?: string;
   MEMBER_SELF_EDIT_ENABLED?: string;
   WATCHLIST_WEBHOOK_SECRET?: string;
@@ -186,6 +191,7 @@ export async function dispatchCrm(input: {
           automationDelivery: '0',
           pushDelivery: '0',
           webhookDelivery: '0',
+          waiverEnforcement: '0',
           profileEdit: profileFlags().profileEdit,
           memberSelfEdit: profileFlags().memberSelfEdit,
         },
@@ -234,6 +240,17 @@ export async function dispatchCrm(input: {
         loadStaging: () => loaders.loadPlatformFixtures(),
       });
     };
+    if (isPublicWaiverPath(method, parts)) {
+      return handleWaivers({
+        method,
+        parts,
+        search: url.searchParams,
+        actor: null,
+        body: await readJson(),
+        env,
+        public: true,
+      });
+    }
     if (parts[0] === 'v1' && parts[1] === 'public' && parts[2] === 'events') {
       return handlePublicEvents({
         method,
@@ -242,6 +259,16 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
         events: sampleStudioEvents(),
+      });
+    }
+    if (parts[0] === 'v1' && parts[1] === 'public' && (parts[2] === 'parties' || parts[2] === 'party-host')) {
+      return handlePartyRsvp({
+        method,
+        parts,
+        search: url.searchParams,
+        body: await readJson(),
+        env,
+        actor: null,
       });
     }
     if (isPublicPlatformPath(parts)) {
@@ -255,6 +282,16 @@ export async function dispatchCrm(input: {
       return handleSandboxSession(await readJson(), env, input.tokenSecret, input.allowLocalTokens);
     }
     const actor = actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens);
+    if (isWaiverPath(method, parts)) {
+      return handleWaivers({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: await readJson(),
+        env,
+      });
+    }
     if (isProfilePath(method, parts)) {
       return await handleProfileEdit({
         method,
@@ -328,6 +365,16 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+      });
+    }
+    if (parts[0] === 'v1' && parts[1] === 'parties' && parts[2] === 'rsvp') {
+      return handlePartyRsvp({
+        method,
+        parts,
+        search: url.searchParams,
+        body: await readJson(),
+        env,
+        actor,
       });
     }
     if (isAuthedPlatformPath(parts)) {

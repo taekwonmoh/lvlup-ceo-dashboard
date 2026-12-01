@@ -46,6 +46,8 @@
     eventPromo: '',
     eventWaiver: false,
     eventBlurb: '',
+    partyScreen: '',
+    partyLeads: '',
     portalTouched: false,
     todayView: location.hash === '#lobby' ? 'lobby' : 'desk',
     peopleView: openedProfile ? 'members' : ((location.hash === '#metrics' || location.hash === '#growth') ? 'metrics' : (location.hash === '#referrals' ? 'referrals' : (location.hash === '#photos' ? 'photos' : 'members'))),
@@ -133,6 +135,7 @@
     ui.tab = 'people';
     ui.peopleView = location.hash.slice(1);
   }
+  if (location.hash === '#waivers') ui.tab = 'waivers';
 
   var startParams = new URLSearchParams(location.search);
   if (startParams.get('tab') === 'schedule' || location.hash === '#schedule') ui.tab = 'schedule';
@@ -179,6 +182,7 @@
   }
   if (location.hash === '#shift' || location.hash === '#tasks' || startParams.get('tab') === 'shift') ui.tab = 'shift';
   if (startParams.get('filter') === 'portal' || startParams.get('filter') === 'cross-brand') ui.eventFilter = 'portal';
+  if (startParams.get('parties') === 'list') ui.partyScreen = 'list';
   if (startParams.get('event')) openEventEditor(startParams.get('event'), true);
 
   var TABS = [
@@ -265,6 +269,7 @@
   function render() {
     ensureProductivity();
     if (window.CrmScheduler) window.CrmScheduler.use(window.CrmScheduler.ensureState(store.scheduleState));
+    if (window.CrmWaivers) window.CrmWaivers.use(window.CrmWaivers.ensureState(store.waivers));
     var keepY = ui.holdScroll ? window.scrollY : null;
     var go = String(schoolId()).indexOf('goninja') === 0 ? uiLib.logo('go') : '';
     document.getElementById('app').innerHTML =
@@ -280,6 +285,7 @@
       bottomNav() +
       '</nav>' + moreSheet() + connectSheet() + drawer() + classRosterSheet() + eventDetailSheet() + qboDrawer() +
       (window.CrmStudio ? window.CrmStudio.bubbleHtml(studioCtx()) : '');
+    if (window.CrmWaivers) window.CrmWaivers.mount(document);
     if (keepY != null) window.scrollTo(0, keepY);
     ui.holdScroll = false;
     if (window.CrmStudio) window.CrmStudio.placeQuick();
@@ -317,7 +323,44 @@
     return Object.assign({ rules: rules, classById: classById }, studioCtx());
   }
 
+  function staffWaiverCtx() {
+    return {
+      mode: 'staff',
+      store: store,
+      ui: ui,
+      save: save,
+      render: render,
+      toast: toast,
+      person: function () { return findPerson(ui.waiverPerson || ui.drawer || ''); },
+      signPlan: staffSignPlan,
+    };
+  }
+
+  function staffSignPlan() {
+    var lib = window.CrmWaivers;
+    var who = findPerson(ui.waiverPerson || ui.drawer || 'avery');
+    return lib.signPlan(who, [who], ui.waiverFocus, {
+      household: false,
+      focusId: who.id,
+      method: ui.waiverMethod || 'drawn',
+      context: ui.waiverContext || null,
+      draft: ui.waiverDraft || null,
+    });
+  }
+
+  function staffWaiverScreen() {
+    var lib = window.CrmWaivers;
+    if (ui.waiverScreen === 'record') {
+      var sig = (lib._state.signatures || []).filter(function (row) { return row.id === ui.waiverRecord; })[0];
+      return lib.recordHtml(sig);
+    }
+    return lib.signingHtml(staffSignPlan());
+  }
+
   function screen() {
+    if (ui.waiverScreen && window.CrmWaivers) return staffWaiverScreen();
+    if (ui.tab === 'waivers' && window.CrmWaivers) return window.CrmWaivers.staffPage(staffWaiverCtx());
+    if (ui.partyScreen && ui.tab === 'today') return partyScreen();
     if (ui.tab === 'people') return people();
     if (ui.tab === 'schedule') return schedule();
     if (ui.tab === 'shift') return myShift();
@@ -464,7 +507,7 @@
 
   function bottomNav() {
     var primary = TABS.filter(function (tab) { return BOTTOM.indexOf(tab[0]) >= 0; });
-    var moreOn = ui.moreOpen || ui.tab === 'money' || ui.tab === 'inbox';
+    var moreOn = ui.moreOpen || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers';
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
       uiLib.icon('grid') + '<span>More</span></button>';
@@ -476,7 +519,8 @@
     return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">Billing and messages stay one tap away.</p>' +
       rows.map(function (tab) {
         return '<button type="button" class="big' + (ui.tab === tab[0] ? ' primary' : '') + '" data-act="tab" data-tab="' + tab[0] + '">' + esc(tab[1]) + '</button>';
-      }).join('') + '</div></div>';
+      }).join('') +
+      '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">Waiver rules</button></div></div>';
   }
 
   function shiftShortcuts() {
@@ -812,6 +856,27 @@
     return '<h1>Today</h1>' + strip + attention + ask + pulse + todaySwitch(view) + body;
   }
 
+  function partyTeaser() {
+    var lib = window.CrmParties;
+    if (!lib) return '';
+    var groups = lib.staffGroups(new Date(), inView);
+    var count = groups.today.length + groups.upcoming.length;
+    if (!count) return '';
+    var first = groups.today[0] || groups.upcoming[0];
+    return '<button type="button" class="card party-card" data-act="party-list"><strong>Parties</strong><span>' + count + ' today and upcoming</span><span class="meta">' + esc(first.childName) + ' · ' + esc(first.rsvped) + ' RSVP\'d</span></button>';
+  }
+
+  function partyScreen() {
+    var lib = window.CrmParties;
+    if (!lib) return '<p>Party list is unavailable.</p>';
+    if (ui.partyScreen !== 'list') {
+      var row = lib.findId(ui.partyScreen);
+      if (!row) ui.partyScreen = 'list';
+      else return lib.staffDetailHtml(row, { leadsOpen: ui.partyLeads === row.id });
+    }
+    return lib.staffListHtml(lib.staffGroups(new Date(), inView));
+  }
+
   function frontDesk() {
     var todayRows = classesHere(store.today);
     var rows = todayRows.length ? todayRows : upcomingHere().slice(0, 1);
@@ -829,7 +894,7 @@
       ? uiLib.liveNote(ui.liveNote) + (ui.signOpen || uiLib.token() ? uiLib.signCard('staff') : '<button type="button" class="big" data-act="sign-open">Sign in to the sandbox</button>')
       : '';
     var snap = window.CrmSampleRoster ? window.CrmSampleRoster.homeHtml(store.schoolScope || 'all', store.today) : '';
-    return sign + snap + '<p class="lede">' + esc(where) + '. Start here.</p>' + shiftShortcuts() +
+    return sign + snap + '<p class="lede">' + esc(where) + '. Start here.</p>' + partyTeaser() + shiftShortcuts() +
       '<div class="kpis"><div class="kpi"><span>Classes Today</span><strong>' + (classesHere(store.today).length) + '</strong></div>' +
       '<div class="kpi"><span>Checked In</span><strong>' + checked + '</strong></div>' +
       '<div class="kpi"><span>Pro Shop Pickups Ready</span><strong>' + readyCount + '</strong></div>' +
@@ -896,8 +961,15 @@
     return rows.map(function (row) {
       var dot = row.card === 'expired' ? '<span class="dot hot"></span> ' : '';
       var pill = row.card === 'expired' ? '<span class="badge bad">Card expired</span>' : '<span class="badge ok">Ready</span>';
+      var waiverBadge = window.CrmWaivers ? window.CrmWaivers.badgeHtml(row) : '';
       var belt = row.belt === 'Yellow' ? 'belt-yellow' : row.belt === 'White' || row.belt === 'New' ? 'belt-white' : row.belt === 'Green' ? 'belt-green' : 'belt-gold';
-      return '<button type="button" class="rowbtn roster-row" data-act="checkin" data-id="' + esc(row.id) + '"><span class="avatar ' + belt + '">' + faceHtml(row) + '</span><span><strong>' + dot + 'Check in ' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + esc(row.belt + ' · ' + row.plan) + '</span></span>' + pill + '</button>';
+      var button = '<button type="button" class="rowbtn roster-row" data-act="checkin" data-id="' + esc(row.id) + '"><span class="avatar ' + belt + '">' + faceHtml(row) + '</span><span><strong>' + dot + 'Check in ' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + esc(row.belt + ' · ' + row.plan) + '</span></span>' + waiverBadge + pill + '</button>';
+      if (ui.waiverHold === row.id && window.CrmWaivers) {
+        var pack = window.CrmWaivers.requiredWaivers(window.CrmWaivers.contextForPerson(row));
+        var extra = ' data-person="' + esc(row.id) + '" data-kind="checkin" data-subject="' + esc(row.id) + '"';
+        button += window.CrmWaivers.promptHtml(pack, extra) + '<button type="button" class="big" data-act="checkin" data-force="1" data-id="' + esc(row.id) + '">Check in anyway</button>';
+      }
+      return button;
     }).join('');
   }
 
@@ -1077,6 +1149,7 @@
       '<h2>Rank</h2><p>' + esc(who.belt) + ' belt · ' + esc(who.stripes) + ' of ' + esc(who.stripesNeed) + ' stripes</p><div class="bar"><span style="width:' + Math.round((who.stripes / Math.max(1, who.stripesNeed)) * 100) + '%"></span></div>' +
       (window.CrmScheduler ? window.CrmScheduler.progressHtml(who, store.today, esc) : '') +
       '<h2>Tags</h2><span class="badge">' + esc(who.tag) + '</span> <span class="badge">' + esc(who.soldBy) + '</span>' +
+      (window.CrmWaivers ? window.CrmWaivers.profileCard(who, null, 'staff') : '') +
       '<h2>Upcoming payment</h2><div class="card">' + pay + '<p class="meta">Preview only. Nothing was charged.</p></div>' +
       (next ? '<button type="button" class="big primary" data-act="book-next" data-id="' + esc(next.id) + '">Book into ' + esc(next.title) + '</button>' : '<p class="quiet">No open class this week for this program.</p>') +
       '</div></div>';
@@ -1998,6 +2071,8 @@
   }
 
   function onClick(event) {
+    var waiverEl = event.target.closest('[data-act]');
+    if (waiverEl && window.CrmWaivers && window.CrmWaivers.handle(waiverEl.getAttribute('data-act'), waiverEl, staffWaiverCtx())) return;
     var el = event.target.closest('[data-act]');
     if (!el) return;
     var act = el.getAttribute('data-act');
@@ -2071,14 +2146,34 @@
     if (act === 'photo-filter') { ui.photoFilter = el.getAttribute('data-id') || 'pending'; render(); return; }
     if (act === 'photo-mod') { moderatePhoto(el.getAttribute('data-id'), el.getAttribute('data-photo-act')); return; }
     if (window.CrmReferrals && window.CrmReferrals.handle(act, el, studioCtx())) return;
+    if (act === 'party-open') { ui.partyScreen = el.getAttribute('data-id') || 'list'; ui.partyLeads = ''; ui.tab = 'today'; render(); return; }
+    if (act === 'party-back' || act === 'party-list') { ui.partyScreen = 'list'; ui.partyLeads = ''; ui.tab = 'today'; render(); return; }
+    if (act === 'party-close') { ui.partyScreen = ''; ui.partyLeads = ''; render(); return; }
+    if (act === 'party-leads') { ui.partyLeads = ui.partyLeads === el.getAttribute('data-id') ? '' : (el.getAttribute('data-id') || ''); render(); return; }
+    if (act === 'party-print') { window.print(); return; }
+    if (act === 'party-copy') {
+      var partyText = el.getAttribute('data-url') || '';
+      var partyTarget = el.getAttribute('data-target');
+      if (partyTarget) {
+        var partyNode = document.getElementById(partyTarget);
+        partyText = partyNode ? partyNode.value : partyText;
+      }
+      var partyCopied = function () { toast('ok', 'Copied.'); };
+      if (navigator.clipboard && navigator.clipboard.writeText && partyText) navigator.clipboard.writeText(partyText).then(partyCopied, partyCopied);
+      else partyCopied();
+      return;
+    }
     if (act === 'tab') {
+      ui.partyScreen = '';
       ui.tab = el.getAttribute('data-tab');
+      ui.waiverScreen = '';
       ui.moreOpen = false;
       ui.drawer = '';
       ui.profileScreen = '';
       ui.quickId = '';
       ui.toast = null;
       if (ui.tab === 'people' && ui.peopleView === 'metrics') history.replaceState(null, '', '#metrics');
+      if (ui.tab === 'waivers') history.replaceState(null, '', '#waivers');
       if (ui.tab === 'schedule') {
         var next = upcomingHere()[0];
         if (next) ui.day = next.date;
@@ -2144,6 +2239,11 @@
     if (act === 'checkin') {
       var who = findPerson(el.getAttribute('data-id'));
       if (who.card === 'expired') { toast('bad', 'Card expired. Ask them to update the card before you check them in.'); return; }
+      if (window.CrmWaivers && el.getAttribute('data-force') !== '1') {
+        var waiverPack = window.CrmWaivers.requiredWaivers(window.CrmWaivers.contextForPerson(who));
+        if (waiverPack.prompt) { ui.waiverHold = who.id; render(); return; }
+      }
+      ui.waiverHold = '';
       store.checkins.unshift({ personId: who.id, ok: true });
       save();
       if (uiLib.dataMode() !== 'live') { toast('ok', 'Checked in. ' + who.first + ' is here.'); return; }
@@ -3063,6 +3163,13 @@
     if (hash === '#shift' || hash === '#tasks') {
       ui.tab = 'shift';
       ui.todayView = 'desk';
+      render();
+      return;
+    }
+    if (hash === '#waivers') {
+      ui.tab = 'waivers';
+      ui.waiverScreen = '';
+      ui.moreOpen = false;
       render();
       return;
     }

@@ -600,6 +600,7 @@
     if (has(member, 'afterschool-waitlist')) html += '<span class="badge">waitlist</span>';
     if (member.status === 'frozen') html += '<span class="badge">Frozen</span>';
     if (member.status === 'past') html += '<span class="badge">Past</span>';
+    if (root.CrmWaivers) html += root.CrmWaivers.rosterBadge(member);
     return html;
   }
 
