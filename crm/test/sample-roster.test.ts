@@ -142,7 +142,7 @@ test('camp unique campers are computed from bookings', () => {
   const schools = new Map<string, Set<string>>();
   api.bookings().forEach((row: any) => {
     if (!schools.has(row.memberId)) schools.set(row.memberId, new Set());
-    schools.get(row.memberId).add(row.school);
+    schools.get(row.memberId)!.add(row.school);
   });
   const twoPlaces = [...schools.values()].filter(set => set.size === 2).length;
   assert.equal(twoPlaces, 16);
