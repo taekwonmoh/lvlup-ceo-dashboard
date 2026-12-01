@@ -5,8 +5,18 @@
   var uiLib = window.CrmUi;
   var esc = uiLib.esc;
   var store = uiLib.load();
+  function profileBoot() {
+    var hash = location.hash;
+    if (hash === '#member-profile') return 'edit';
+    if (hash === '#member-household') return 'household';
+    if (hash === '#member-add') return 'add';
+    if (hash === '#member-history') return 'history';
+    return '';
+  }
+
+  var openedProfile = profileBoot();
   var ui = {
-    tab: (location.hash === '#metrics' || location.hash === '#growth' || location.hash === '#referrals' || location.hash === '#photos') ? 'people' : (location.hash === '#billing' || location.hash === '#household' || location.hash === '#money') ? 'money' : 'today',
+    tab: openedProfile ? 'people' : ((location.hash === '#metrics' || location.hash === '#growth' || location.hash === '#referrals' || location.hash === '#photos') ? 'people' : (location.hash === '#billing' || location.hash === '#household' || location.hash === '#money') ? 'money' : 'today'),
     toast: null,
     query: '',
     filter: 'all',
@@ -40,7 +50,18 @@
     partyLeads: '',
     portalTouched: false,
     todayView: location.hash === '#lobby' ? 'lobby' : 'desk',
-    peopleView: (location.hash === '#metrics' || location.hash === '#growth') ? 'metrics' : (location.hash === '#referrals' ? 'referrals' : (location.hash === '#photos' ? 'photos' : 'members')),
+    peopleView: openedProfile ? 'members' : ((location.hash === '#metrics' || location.hash === '#growth') ? 'metrics' : (location.hash === '#referrals' ? 'referrals' : (location.hash === '#photos' ? 'photos' : 'members'))),
+    profileScreen: openedProfile,
+    profileId: 'riley',
+    profileRole: 'lead',
+    profileKids: 1,
+    profileConfirm: '',
+    profileError: '',
+    profileDraft: null,
+    profileContacts: null,
+    profilePhoto: '',
+    profileAddOpen: false,
+    profileMatches: null,
     photoFilter: 'pending',
     photoMods: {},
     listScope: 'all',
@@ -1061,7 +1082,10 @@
     if (studio && view === 'quizzes') return head + studio.quizzesHtml(studioCtx());
     if (view === 'camp' && window.CrmSampleRoster) return head + window.CrmSampleRoster.campHtml(ui);
     if (view === 'academy' && window.CrmSampleRoster) return head + window.CrmSampleRoster.nmaHtml(ui, store.today);
-    if (view === 'members' && window.CrmSampleRoster) return head + window.CrmSampleRoster.membersHtml(ui);
+    if (view === 'members' && ui.profileScreen && window.CrmProfile) return head + window.CrmProfile.screen(ui);
+    if (view === 'members' && window.CrmSampleRoster) {
+      return head + (window.CrmProfile ? window.CrmProfile.rosterBar() : '') + window.CrmSampleRoster.membersHtml(ui);
+    }
     var rows = filtered();
     var title = view === 'leads' ? 'Leads' : 'Members';
     var lede = view === 'leads'
@@ -1117,6 +1141,7 @@
       '<div class="sheet-pin"><div class="pin-note">Pinned note · ' + esc(who.note) + '</div>' +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
       '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1><p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p></div></div>' +
+      (window.CrmProfile ? window.CrmProfile.drawerActions(who) : '') +
       journeyHtml(who) +
       '<h2>Emergency and pickup</h2>' + (contacts.length ? contacts.map(function (row) {
         return '<div class="card"><strong>' + esc(row.name) + '</strong><div class="meta">' + esc(row.kind + ' · ' + row.relationship) + '</div></div>';
@@ -2144,6 +2169,7 @@
       ui.waiverScreen = '';
       ui.moreOpen = false;
       ui.drawer = '';
+      ui.profileScreen = '';
       ui.quickId = '';
       ui.toast = null;
       if (ui.tab === 'people' && ui.peopleView === 'metrics') history.replaceState(null, '', '#metrics');
@@ -2233,6 +2259,7 @@
       return;
     }
     if (act === 'fulfill') { advance(el.getAttribute('data-id')); return; }
+    if (window.CrmProfile && window.CrmProfile.handle(act, el, Object.assign({ findPerson: findPerson, today: store.today }, studioCtx()))) return;
     if (window.CrmSampleRoster && window.CrmSampleRoster.handle(act, el, ui)) { render(); return; }
     if (act === 'filter') { ui.filter = el.getAttribute('data-id'); render(); return; }
     if (act === 'close') { ui.drawer = ''; render(); return; }
@@ -2375,7 +2402,7 @@
       toast('ok', customMin + ' minutes. Here is a plan that fits.');
       return;
     }
-    if (act === 'reset') { store = uiLib.reset(); ui.connect = false; ui.drawer = ''; toast('ok', 'Sample data is fresh.'); return; }
+    if (act === 'reset') { store = uiLib.reset(); if (window.CrmProfile) window.CrmProfile.reset(); ui.connect = false; ui.drawer = ''; ui.profileScreen = ''; toast('ok', 'Sample data is fresh.'); return; }
     if (act === 'qbo-entity') { ui.qboEntity = el.getAttribute('data-id'); ui.qboRemote = null; ui.qboLiveKey = ''; render(); return; }
     if (act === 'qbo-period') {
       ui.qboPeriod = el.getAttribute('data-id');
@@ -3034,6 +3061,7 @@
     if (event.target.id === 'ref-friend') ui.referrerFriend = event.target.value;
     if (event.target.id === 'ref-email') ui.referrerEmail = event.target.value;
     if (event.target.id === 'ref-reason') ui.referrerReason = event.target.value;
+    if (event.target.id === 'pf-dob' && window.CrmProfile) window.CrmProfile.paintAge(event.target.value, store.today);
     if (event.target.id === 'people-q' || event.target.id === 'checkin-q') {
       ui.query = event.target.value;
       if (event.target.id === 'people-q') ui.rosterPage = 1;
@@ -3111,7 +3139,21 @@
   });
   window.addEventListener('hashchange', function () {
     var hash = location.hash;
+    var opened = profileBoot();
+    if (opened) {
+      ui.tab = 'people';
+      ui.peopleView = 'members';
+      ui.profileScreen = opened;
+      ui.drawer = '';
+      ui.profileDraft = null;
+      ui.profileContacts = null;
+      ui.profileError = '';
+      ui.profileConfirm = '';
+      render();
+      return;
+    }
     if (hash === '#camp' || hash === '#academy' || hash === '#members') {
+      ui.profileScreen = '';
       ui.tab = 'people';
       ui.peopleView = hash.slice(1);
       ui.drawer = '';

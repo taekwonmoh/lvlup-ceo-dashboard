@@ -1,0 +1,91 @@
+.profile-bar,
+.profile-actions,
+.profile-form {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.profile-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.profile-photo {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: #e2e8f0;
+  flex: none;
+}
+
+.profile-form label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.profile-form input,
+.profile-form select,
+.profile-form textarea {
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 12px;
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 12px;
+  font: 16px/1.3 inherit;
+  background: #fff;
+}
+
+.profile-form textarea {
+  min-height: 96px;
+  resize: vertical;
+}
+
+.profile-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+}
+
+.profile-check input {
+  width: 22px;
+  min-height: 22px;
+  flex: none;
+}
+
+.internal-flag {
+  display: inline-block;
+  margin: 0 0 8px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: #fff7ed;
+  color: #9a3412;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.match-card {
+  border-color: #f59e0b;
+}
+
+.profile-contact + .profile-contact {
+  margin-top: 8px;
+}
+
+.profile-editor {
+  padding-bottom: 12px;
+  scroll-margin-top: 56px;
+}
+
+body[data-app="staff"] .profile-editor {
+  scroll-margin-top: 120px;
+}
+
+.profile-editor .big {
+  min-height: 48px;
+}

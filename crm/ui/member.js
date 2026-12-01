@@ -43,10 +43,11 @@
     ['parties', 'Parties'],
     ['documents', 'Documents'],
     ['messages', 'Messages'],
+    ['family', 'Family profile'],
   ];
   var TAB_IDS = {
     home: 1, classes: 1, events: 1, profile: 1, documents: 1,
-    shop: 1, practice: 1, billing: 1, upgrade: 1, parties: 1, messages: 1,
+    shop: 1, practice: 1, billing: 1, upgrade: 1, parties: 1, messages: 1, family: 1,
   };
   var PRIMARY = { home: 1, classes: 1, events: 1, profile: 1 };
 
@@ -176,6 +177,8 @@
   }
 
   function body(who) {
+    if (ui.tab === 'family' && window.CrmProfile) return window.CrmProfile.parentScreen(who, ui);
+    if (ui.tab === 'family') return '<h1>Family profile</h1><p class="lede">Contact info, emergency contacts, and medical notes.</p>';
     if (ui.tab === 'profile') return profile(who);
     if (ui.tab === 'billing') return billing(who);
     if (ui.tab === 'upgrade') return upgrade(who);
@@ -251,6 +254,7 @@
     var progress = who.role === 'parent' ? '' :
       credits + '<div class="card"><h3>' + esc(who.belt) + ' belt</h3><p>' + esc(who.stripes) + ' of ' + esc(who.stripesNeed) + ' stripes toward the next belt</p><div class="bar"><span style="width:' + Math.round((who.stripes / Math.max(1, who.stripesNeed)) * 100) + '%"></span></div><p>' + esc(who.classes) + ' of ' + esc(who.classesNeed) + ' classes on this stripe</p></div>';
     return '<h1>My family</h1><p class="lede">Tap a person at the top to switch. This page follows them.</p>' +
+      '<div class="card"><h3>Family profile</h3><p>Update contact info, emergency contacts, and medical notes.</p><button type="button" class="big primary" data-act="tab" data-tab="family">Edit family profile</button></div>' +
       progress +
       '<h2>Emergency and pickup</h2><div class="stack">' +
       (contacts.length ? contacts.map(function (row) {
@@ -711,10 +715,11 @@ function hostPanel() {
       return;
     }
     if (act === 'sign-open') { ui.signOpen = true; render(); return; }
+    if (window.CrmProfile && window.CrmProfile.handle(act, el, { toast: toast, render: render, today: store.today, mode: 'parent', ui: ui, memberId: who.id })) return;
     if (act === 'close-more') { ui.more = false; render(); return; }
     if (act === 'connect') { ui.more = false; ui.connect = true; render(); return; }
     if (act === 'connect-off') { uiLib.setDataMode('demo'); ui.catalog = null; ui.connect = false; toast('ok', 'Back on Demo. The sample studio stays on this device.'); return; }
-    if (act === 'reset-preview') { store = uiLib.reset(); ui.connect = false; ui.cart = []; ui.catalog = null; toast('ok', 'Sample data is fresh.'); return; }
+    if (act === 'reset-preview') { store = uiLib.reset(); if (window.CrmProfile) window.CrmProfile.reset(); ui.connect = false; ui.cart = []; ui.catalog = null; toast('ok', 'Sample data is fresh.'); return; }
     if (act === 'person') {
       store.personId = el.getAttribute('data-id');
       ui.pickupSchool = person().school || 'waunakee';

@@ -38,6 +38,7 @@ import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-bran
 import { handlePublicEvents } from '../../src/event-links.ts';
 import { handlePartyRsvp } from '../../src/parties.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
+import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
 import type { SqlPool } from '../../src/query.ts';
 import { clientMessage } from './redact.ts';
 
@@ -55,9 +56,11 @@ export type CrmRuntimeEnv = {
   WEBHOOK_DELIVERY_ENABLED?: string;
   PRODUCTIVITY_ENABLED?: string;
   EVENT_PUBLIC_BOOKING_ENABLED?: string;
-PARTY_RSVP_ENABLED?: string;
+  PARTY_RSVP_ENABLED?: string;
   PARTY_HOST_VIEW_DAYS?: string;
   WAIVER_ENFORCEMENT_ENABLED?: string;
+  PROFILE_EDIT_ENABLED?: string;
+  MEMBER_SELF_EDIT_ENABLED?: string;
   WATCHLIST_WEBHOOK_SECRET?: string;
   CRM_ALLOW_LOCAL_TOKENS?: string;
   CRM_TOKEN_SECRET?: string;
@@ -189,6 +192,8 @@ export async function dispatchCrm(input: {
           pushDelivery: '0',
           webhookDelivery: '0',
           waiverEnforcement: '0',
+          profileEdit: profileFlags().profileEdit,
+          memberSelfEdit: profileFlags().memberSelfEdit,
         },
       };
     }
@@ -279,6 +284,16 @@ export async function dispatchCrm(input: {
     const actor = actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens);
     if (isWaiverPath(method, parts)) {
       return handleWaivers({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: await readJson(),
+        env,
+      });
+    }
+    if (isProfilePath(method, parts)) {
+      return await handleProfileEdit({
         method,
         parts,
         search: url.searchParams,
