@@ -2101,3 +2101,8 @@ button.kpi { width: 100%; font: inherit; color: inherit; text-align: left; curso
 [data-waiver-form] .checkline { align-items: flex-start; }
 [data-waiver-form] .checkline input { margin-top: 2px; }
 fieldset.card { border: 1px solid var(--line); }
+
+/* "Needs your attention" cards on the member home (review #5) */
+.attn-head { font-size: 15px; font-weight: 800; margin: 4px 0 8px; color: var(--primary, #10131c); }
+.card.attn { border: 1px solid #fde68a; border-left: 4px solid #f59e0b; background: #fffbeb; }
+.card.attn strong { color: #92400e; }
