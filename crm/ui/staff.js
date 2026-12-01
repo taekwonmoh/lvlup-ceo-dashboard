@@ -114,6 +114,7 @@
     ui.tab = 'people';
     ui.peopleView = location.hash.slice(1);
   }
+  if (location.hash === '#waivers') ui.tab = 'waivers';
 
   var startParams = new URLSearchParams(location.search);
   if (startParams.get('tab') === 'schedule' || location.hash === '#schedule') ui.tab = 'schedule';
@@ -247,6 +248,7 @@
   function render() {
     ensureProductivity();
     if (window.CrmScheduler) window.CrmScheduler.use(window.CrmScheduler.ensureState(store.scheduleState));
+    if (window.CrmWaivers) window.CrmWaivers.use(window.CrmWaivers.ensureState(store.waivers));
     var keepY = ui.holdScroll ? window.scrollY : null;
     var go = String(schoolId()).indexOf('goninja') === 0 ? uiLib.logo('go') : '';
     document.getElementById('app').innerHTML =
@@ -262,6 +264,7 @@
       bottomNav() +
       '</nav>' + moreSheet() + connectSheet() + drawer() + classRosterSheet() + eventDetailSheet() + qboDrawer() +
       (window.CrmStudio ? window.CrmStudio.bubbleHtml(studioCtx()) : '');
+    if (window.CrmWaivers) window.CrmWaivers.mount(document);
     if (keepY != null) window.scrollTo(0, keepY);
     ui.holdScroll = false;
     if (window.CrmStudio) window.CrmStudio.placeQuick();
@@ -299,7 +302,43 @@
     return Object.assign({ rules: rules, classById: classById }, studioCtx());
   }
 
+  function staffWaiverCtx() {
+    return {
+      mode: 'staff',
+      store: store,
+      ui: ui,
+      save: save,
+      render: render,
+      toast: toast,
+      person: function () { return findPerson(ui.waiverPerson || ui.drawer || ''); },
+      signPlan: staffSignPlan,
+    };
+  }
+
+  function staffSignPlan() {
+    var lib = window.CrmWaivers;
+    var who = findPerson(ui.waiverPerson || ui.drawer || 'avery');
+    return lib.signPlan(who, [who], ui.waiverFocus, {
+      household: false,
+      focusId: who.id,
+      method: ui.waiverMethod || 'drawn',
+      context: ui.waiverContext || null,
+      draft: ui.waiverDraft || null,
+    });
+  }
+
+  function staffWaiverScreen() {
+    var lib = window.CrmWaivers;
+    if (ui.waiverScreen === 'record') {
+      var sig = (lib._state.signatures || []).filter(function (row) { return row.id === ui.waiverRecord; })[0];
+      return lib.recordHtml(sig);
+    }
+    return lib.signingHtml(staffSignPlan());
+  }
+
   function screen() {
+    if (ui.waiverScreen && window.CrmWaivers) return staffWaiverScreen();
+    if (ui.tab === 'waivers' && window.CrmWaivers) return window.CrmWaivers.staffPage(staffWaiverCtx());
     if (ui.partyScreen && ui.tab === 'today') return partyScreen();
     if (ui.tab === 'people') return people();
     if (ui.tab === 'schedule') return schedule();
@@ -447,7 +486,7 @@
 
   function bottomNav() {
     var primary = TABS.filter(function (tab) { return BOTTOM.indexOf(tab[0]) >= 0; });
-    var moreOn = ui.moreOpen || ui.tab === 'money' || ui.tab === 'inbox';
+    var moreOn = ui.moreOpen || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers';
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
       uiLib.icon('grid') + '<span>More</span></button>';
@@ -459,7 +498,8 @@
     return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">Billing and messages stay one tap away.</p>' +
       rows.map(function (tab) {
         return '<button type="button" class="big' + (ui.tab === tab[0] ? ' primary' : '') + '" data-act="tab" data-tab="' + tab[0] + '">' + esc(tab[1]) + '</button>';
-      }).join('') + '</div></div>';
+      }).join('') +
+      '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">Waiver rules</button></div></div>';
   }
 
   function shiftShortcuts() {
@@ -900,8 +940,15 @@
     return rows.map(function (row) {
       var dot = row.card === 'expired' ? '<span class="dot hot"></span> ' : '';
       var pill = row.card === 'expired' ? '<span class="badge bad">Card expired</span>' : '<span class="badge ok">Ready</span>';
+      var waiverBadge = window.CrmWaivers ? window.CrmWaivers.badgeHtml(row) : '';
       var belt = row.belt === 'Yellow' ? 'belt-yellow' : row.belt === 'White' || row.belt === 'New' ? 'belt-white' : row.belt === 'Green' ? 'belt-green' : 'belt-gold';
-      return '<button type="button" class="rowbtn roster-row" data-act="checkin" data-id="' + esc(row.id) + '"><span class="avatar ' + belt + '">' + faceHtml(row) + '</span><span><strong>' + dot + 'Check in ' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + esc(row.belt + ' · ' + row.plan) + '</span></span>' + pill + '</button>';
+      var button = '<button type="button" class="rowbtn roster-row" data-act="checkin" data-id="' + esc(row.id) + '"><span class="avatar ' + belt + '">' + faceHtml(row) + '</span><span><strong>' + dot + 'Check in ' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + esc(row.belt + ' · ' + row.plan) + '</span></span>' + waiverBadge + pill + '</button>';
+      if (ui.waiverHold === row.id && window.CrmWaivers) {
+        var pack = window.CrmWaivers.requiredWaivers(window.CrmWaivers.contextForPerson(row));
+        var extra = ' data-person="' + esc(row.id) + '" data-kind="checkin" data-subject="' + esc(row.id) + '"';
+        button += window.CrmWaivers.promptHtml(pack, extra) + '<button type="button" class="big" data-act="checkin" data-force="1" data-id="' + esc(row.id) + '">Check in anyway</button>';
+      }
+      return button;
     }).join('');
   }
 
@@ -1077,6 +1124,7 @@
       '<h2>Rank</h2><p>' + esc(who.belt) + ' belt · ' + esc(who.stripes) + ' of ' + esc(who.stripesNeed) + ' stripes</p><div class="bar"><span style="width:' + Math.round((who.stripes / Math.max(1, who.stripesNeed)) * 100) + '%"></span></div>' +
       (window.CrmScheduler ? window.CrmScheduler.progressHtml(who, store.today, esc) : '') +
       '<h2>Tags</h2><span class="badge">' + esc(who.tag) + '</span> <span class="badge">' + esc(who.soldBy) + '</span>' +
+      (window.CrmWaivers ? window.CrmWaivers.profileCard(who, null, 'staff') : '') +
       '<h2>Upcoming payment</h2><div class="card">' + pay + '<p class="meta">Preview only. Nothing was charged.</p></div>' +
       (next ? '<button type="button" class="big primary" data-act="book-next" data-id="' + esc(next.id) + '">Book into ' + esc(next.title) + '</button>' : '<p class="quiet">No open class this week for this program.</p>') +
       '</div></div>';
@@ -1998,6 +2046,8 @@
   }
 
   function onClick(event) {
+    var waiverEl = event.target.closest('[data-act]');
+    if (waiverEl && window.CrmWaivers && window.CrmWaivers.handle(waiverEl.getAttribute('data-act'), waiverEl, staffWaiverCtx())) return;
     var el = event.target.closest('[data-act]');
     if (!el) return;
     var act = el.getAttribute('data-act');
@@ -2091,11 +2141,13 @@
     if (act === 'tab') {
       ui.partyScreen = '';
       ui.tab = el.getAttribute('data-tab');
+      ui.waiverScreen = '';
       ui.moreOpen = false;
       ui.drawer = '';
       ui.quickId = '';
       ui.toast = null;
       if (ui.tab === 'people' && ui.peopleView === 'metrics') history.replaceState(null, '', '#metrics');
+      if (ui.tab === 'waivers') history.replaceState(null, '', '#waivers');
       if (ui.tab === 'schedule') {
         var next = upcomingHere()[0];
         if (next) ui.day = next.date;
@@ -2161,6 +2213,11 @@
     if (act === 'checkin') {
       var who = findPerson(el.getAttribute('data-id'));
       if (who.card === 'expired') { toast('bad', 'Card expired. Ask them to update the card before you check them in.'); return; }
+      if (window.CrmWaivers && el.getAttribute('data-force') !== '1') {
+        var waiverPack = window.CrmWaivers.requiredWaivers(window.CrmWaivers.contextForPerson(who));
+        if (waiverPack.prompt) { ui.waiverHold = who.id; render(); return; }
+      }
+      ui.waiverHold = '';
       store.checkins.unshift({ personId: who.id, ok: true });
       save();
       if (uiLib.dataMode() !== 'live') { toast('ok', 'Checked in. ' + who.first + ' is here.'); return; }
@@ -3064,6 +3121,13 @@
     if (hash === '#shift' || hash === '#tasks') {
       ui.tab = 'shift';
       ui.todayView = 'desk';
+      render();
+      return;
+    }
+    if (hash === '#waivers') {
+      ui.tab = 'waivers';
+      ui.waiverScreen = '';
+      ui.moreOpen = false;
       render();
       return;
     }

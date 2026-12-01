@@ -31,6 +31,16 @@
   font-size: 16px;
 }
 .event-body input, .party-host input { font-size: 16px; }
+.chips { display: flex; gap: 8px; margin: 8px 0; }
+.chip { min-height: 40px; border-radius: 999px; border: 1px solid #d5deea; background: #fff; font-weight: 700; padding: 8px 14px; }
+.chip.on { background: #0b0f17; color: #fff; }
+.textbtn { border: 0; background: transparent; color: #334155; font-weight: 700; min-height: 40px; padding: 0; }
+.sign-pad { width: 100%; height: 150px; border: 1px dashed #cbd5e1; border-radius: 16px; background: #fff; touch-action: none; display: block; }
+.sign-preview { width: 100%; max-width: 320px; height: auto; background: #fff; border: 1px solid #d5deea; border-radius: 12px; }
+.sign-scroll { max-height: 220px; overflow: auto; border: 1px solid #d5deea; border-radius: 16px; padding: 12px 14px; background: #fff; margin: 8px 0 12px; }
+.sign-scroll p { margin: 0 0 10px; }
+.event-body label.check { display: flex; align-items: flex-start; gap: 10px; font-weight: 600; }
+.event-body label.check input { width: auto; min-height: 22px; margin-top: 2px; }
 .party-sheets { margin-top: 12px; }
 .party-sheets ul { margin: 0 0 12px; padding-left: 18px; }
 @media print {

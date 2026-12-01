@@ -27,6 +27,7 @@ import type { StagingHold, StagingWaiver } from '../../src/import-job.ts';
 import { handleWave1, isPublicWave1Path, isStaffWave1Path } from '../../src/wave1-routes.ts';
 import { handleWave2, isStaffWave2Path, quoteProcessingFee } from '../../src/wave2-routes.ts';
 import { handleClassScheduler, isClassSchedulerPath } from '../../src/class-scheduler-routes.ts';
+import { handleWaivers, isPublicWaiverPath, isWaiverPath } from '../../src/waiver-routes.ts';
 import { handleProShop, isProShopPath, isPublicProShopPath } from '../../src/pro-shop.ts';
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
 import { handleDesk } from '../../src/desk.ts';
@@ -54,8 +55,9 @@ export type CrmRuntimeEnv = {
   WEBHOOK_DELIVERY_ENABLED?: string;
   PRODUCTIVITY_ENABLED?: string;
   EVENT_PUBLIC_BOOKING_ENABLED?: string;
-  PARTY_RSVP_ENABLED?: string;
+PARTY_RSVP_ENABLED?: string;
   PARTY_HOST_VIEW_DAYS?: string;
+  WAIVER_ENFORCEMENT_ENABLED?: string;
   WATCHLIST_WEBHOOK_SECRET?: string;
   CRM_ALLOW_LOCAL_TOKENS?: string;
   CRM_TOKEN_SECRET?: string;
@@ -186,6 +188,7 @@ export async function dispatchCrm(input: {
           automationDelivery: '0',
           pushDelivery: '0',
           webhookDelivery: '0',
+          waiverEnforcement: '0',
         },
       };
     }
@@ -232,6 +235,17 @@ export async function dispatchCrm(input: {
         loadStaging: () => loaders.loadPlatformFixtures(),
       });
     };
+    if (isPublicWaiverPath(method, parts)) {
+      return handleWaivers({
+        method,
+        parts,
+        search: url.searchParams,
+        actor: null,
+        body: await readJson(),
+        env,
+        public: true,
+      });
+    }
     if (parts[0] === 'v1' && parts[1] === 'public' && parts[2] === 'events') {
       return handlePublicEvents({
         method,
@@ -263,6 +277,16 @@ export async function dispatchCrm(input: {
       return handleSandboxSession(await readJson(), env, input.tokenSecret, input.allowLocalTokens);
     }
     const actor = actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens);
+    if (isWaiverPath(method, parts)) {
+      return handleWaivers({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: await readJson(),
+        env,
+      });
+    }
     if (isClassSchedulerPath(method, parts)) {
       return handleClassScheduler({
         method,

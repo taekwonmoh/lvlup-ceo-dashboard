@@ -115,8 +115,11 @@ test('guest RSVP shows spots left, takes no payment, and can change or cancel', 
   assert.equal(page.spotsLeft, 9);
   assert.equal(page.capacity, 12);
   assert.equal(page.window, 'open');
-  assert.equal(page.waiver.mode, 'placeholder');
-  assert.equal(page.waiver.source, 'party-waiver-adapter');
+  assert.equal(page.waiver.mode, 'sign');
+  assert.equal(page.waiver.source, 'requiredWaivers');
+  assert.equal(page.waiver.documentCode, 'birthday_waiver_guest');
+  assert.equal(page.waiver.templateCode, 'party_guest');
+  assert.equal(page.waiver.versionId, 'party_guest-v1');
   const saved = submitRsvp(avery, {
     childName: 'Noah Sample',
     childAge: '8',
@@ -222,14 +225,45 @@ test('staff see contacts and a lead preview that does not send', () => {
   assert.equal(leads.guests.length, 3);
 });
 
-test('the waiver step is a placeholder adapter', () => {
-  const steps = requiredPartyWaivers({ audience: 'guest', brand: 'goninja', locationId: 'goninjaW', partyId: 'party-avery' });
-  assert.equal(steps.length, 1);
-  assert.equal(steps[0].documentCode, 'birthday_waiver_guest');
-  assert.equal(steps[0].mode, 'placeholder');
-  assert.equal(steps[0].source, 'party-waiver-adapter');
-  const signed = acceptPartyWaiver({ audience: 'guest', brand: 'goninja', locationId: 'goninjaW' }, { signerName: 'Alex Sample', accepted: true });
+test('party host and guest waivers come from the shared signer', () => {
+  const guest = requiredPartyWaivers({ audience: 'guest', brand: 'goninja', locationId: 'goninjaW', partyId: 'party-avery' });
+  assert.equal(guest.length, 1);
+  assert.equal(guest[0].documentCode, 'birthday_waiver_guest');
+  assert.equal(guest[0].templateCode, 'party_guest');
+  assert.equal(guest[0].mode, 'sign');
+  assert.equal(guest[0].source, 'requiredWaivers');
+  const host = requiredPartyWaivers({ audience: 'host', brand: 'goninja', locationId: 'goninjaV', partyId: 'party-avery' });
+  assert.equal(host[0].documentCode, 'birthday_waiver_host');
+  assert.equal(host[0].templateCode, 'goninja_membership');
+  const lvlupHost = requiredPartyWaivers({ audience: 'host', brand: 'lvlup', locationId: 'waunakee', partyId: 'party-riley' });
+  assert.equal(lvlupHost[0].templateCode, 'lvlup_membership');
+  const signed = acceptPartyWaiver({ audience: 'guest', brand: 'goninja', locationId: 'goninjaW', partyId: 'party-avery' }, {
+    signerName: 'Alex Sample',
+    accepted: true,
+    childName: 'Noah Sample',
+    childAge: '8',
+  });
   assert.equal(signed.accepted, true);
+  assert.equal(signed.versionId, 'party_guest-v1');
+  assert.equal(signed.documentHash.length, 64);
+  assert.equal(signed.source, 'requiredWaivers');
+  assert.throws(() => acceptPartyWaiver({ audience: 'guest', brand: 'goninja', locationId: 'goninjaW', partyId: 'party-avery' }, {
+    signerName: 'Alex Sample',
+    accepted: true,
+    childName: 'Noah Sample',
+    childAge: '8',
+    method: 'drawn',
+    points: [[1, 1], [2, 2]],
+  }), (err: { code?: string }) => err.code === 'waiver_required');
+  const drawn = acceptPartyWaiver({ audience: 'guest', brand: 'goninja', locationId: 'goninjaW', partyId: 'party-avery' }, {
+    signerName: 'Alex Sample',
+    accepted: true,
+    childName: 'Noah Sample',
+    childAge: '8',
+    method: 'drawn',
+    points: [[8, 20], [12, 24], [18, 30], [24, 28], [30, 22], [36, 18], [40, 26], [46, 34]],
+  });
+  assert.match(drawn.signatureImage, /^<svg/);
   assert.throws(() => acceptPartyWaiver({ audience: 'guest', brand: 'lvlup', locationId: 'waunakee' }, { signerName: 'Alex Sample', accepted: false }), (err: { code?: string }) => err.code === 'waiver_required');
 });
 
@@ -332,7 +366,8 @@ test('the preview host list matches the catalog and hides parent contacts', asyn
   const avery = ui.findSlug('averysample', NOW);
   assert.equal(ui.partyCopy(avery as never).title, 'RSVP for Avery Sample Birthday Party');
   assert.equal(ui.partyCopy(avery as never).headline, "Celebrate Avery's Birthday at Go Ninja!");
-  assert.equal(ui.waiverStep('guest').source, 'party-waiver-adapter');
+  assert.equal(ui.waiverStep('guest').source, 'requiredWaivers');
+  assert.equal(ui.waiverStep('guest').mode, 'sign');
   const host = ui.hostHtml(avery, { now: NOW });
   assert.match(host, /Quinn S\./);
   assert.match(host, /Allergy noted/);
