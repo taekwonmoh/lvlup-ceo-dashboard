@@ -37,6 +37,52 @@ Schedule & Events seeds classes for Waunakee, Verona, East Madison, DeForest, Go
 
 The staff top bar has a **School** menu: All Schools, Waunakee, Verona, East Madison, DeForest, Go Ninja Waunakee, and Go Ninja Verona. The choice is stored in this browser (`lvlupStaffSchoolScope`). A signed-in sandbox session also saves it on `staff_users.ui_prefs.home_school` through `PATCH /v1/me/prefs`. A login that only has some schools sees those schools, and All Schools only when more than one is allowed. All Schools combines collected revenue, the projected month, and the goal, and lists each school in a short table. One school shows that school’s Vital Stats.
 
+### Vital Stats trends
+
+Today → Vital Stats opens with a **6 mo / 12 mo** switch (6 months is the default). Five cards follow: total revenue (bars), active students (line), attrition rate (line; a drop is green), new enrollments against cancels (paired bars), and trial-to-member conversion (line). Each card shows the latest month and the change from the month before. Tap a card for a larger chart with month labels. Tap or hover a month to read that month’s value. The **Today** row under the charts is unchanged: attendance, collected, projected, the month goal, and the other quick tiles.
+
+All Schools sums active students, revenue, enrollments, cancels, and trials, then recomputes attrition and conversion from those totals. One school, including Go Ninja Waunakee and Go Ninja Verona, uses that school’s own series. A login limited to some schools only totals those schools.
+
+The charts are drawn with inline SVG in `crm/ui/studio-ops.js`. No chart library is loaded. The latest month of **active students** is the Nov 30, 2026 snapshot in `crm/preview/gymdesk-counts-2026-11-30.js` (LVLUP 691, Go Ninja Waunakee 152, Go Ninja Verona 77, 920 altogether). Every earlier month is seeded, so a reload does not reshuffle it. Revenue, attrition, enrollments, cancels, and conversion are sample for every month, including November. The card says **Sample trend data**. Belt testing stays inside tuition. There is no test-fee line. The preview does not call the desk API for these months.
+
+`GET /v1/studio/pulse` (and `pulse` on `GET /v1/studio/overview`) is still the one-month snapshot from `ownerPulse`. It does not return `trends`. No feature flag is turned on, and the preview does not request this shape. A later read, still with charges off, would add:
+
+```json
+{
+  "trends": {
+    "live": false,
+    "sample": true,
+    "label": "Sample trend data",
+    "anchorMonth": "2026-11",
+    "anchorSource": "gymdesk-counts-2026-11-30",
+    "activeAnchored": true,
+    "beltTestFeeCents": 0,
+    "feeModel": "included_2027",
+    "feeLabel": "Included with tuition",
+    "charges": false,
+    "sends": false,
+    "scope": "all",
+    "locationIds": ["waunakee", "verona", "eastmad", "deforest", "goninjaW", "goninjaV"],
+    "months": [
+      {
+        "key": "2026-11",
+        "label": "Nov",
+        "yearLabel": "Nov 2026",
+        "activeStudents": 920,
+        "revenueCents": 0,
+        "newEnrollments": 0,
+        "cancels": 0,
+        "trials": 0,
+        "attritionPct": 0,
+        "conversionPct": 0
+      }
+    ]
+  }
+}
+```
+
+`scope` is `all` or one canonical location id. `months` is oldest first and ends on `anchorMonth`. For a single school, `activeStudents` on that last month is the snapshot total for that school. For `all`, it is the sum, and `attritionPct` is cancels ÷ (active students + cancels), not an average of the school rates. `conversionPct` is new enrollments ÷ trials. `revenueCents` is an integer. `beltTestFeeCents` stays 0. `live` stays false until a real monthly source exists. Until then the numbers above for revenue and the rates are illustrative zeros, not the sample series the preview draws.
+
 **Monthly Tuition Check** is the tuition-and-membership draft book for the current month and the next eleven. LVLUP Martial Arts is Waunakee, Verona, East Madison, and DeForest. Go Ninja is a separate figure and is not added into the LVLUP number. Pro shop, events, camps, parties, fees, and processing fees are left out. Belt testing is included with tuition and is not priced. Demo mode uses the sandbox book in `crm/src/scheduled-tuition.ts`. Live mode reads `GET /v1/reports/scheduled-tuition?location_id=&months=12` when the database is up, and the same demo book when it is not. Nothing on the card is charged.
 
 Go Ninja web (`goninja.html`) is the branded landing and enrollment preview for Go Ninja Waunakee and Go Ninja Verona. It has three flows: the 8-week Ninja Movement Academy (`#academy`), summer camp week picking (`#camp`), and afterschool family management (`#afterschool`). Sibling prices come from `crm/lib/household-discounts.js`. Staff edit those rates on Financials & Billing (`staff.html#billing`). Names are the Sample family. Nothing on that page is charged.

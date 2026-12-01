@@ -517,6 +517,11 @@ export async function handleStudio(input: {
     }
   }
 
+  // Vital Stats month series is not attached here. GET /v1/studio/pulse stays a
+  // one-month snapshot, and overview.pulse stays that same object. The preview
+  // draws sample months in the browser. docs/crm/PORTAL-PREVIEW.md describes the
+  // `trends` object a later read could add. This handler does not call out for
+  // it, and no feature flag is switched on.
   if (method === 'GET' && (head === 'pulse' || head === 'overview') && parts.length === 3) {
     const states = await loadStates(pool);
     const marks = await loadMarks(pool);
