@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Finish enrolling · Sample preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../ui/enroll.css">
+<style>
+  :root { --sans: 'DM Sans', system-ui, -apple-system, sans-serif; }
+  html, body { margin: 0; background: #f4f6fb; }
+  body { font-family: var(--sans); }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<noscript><p>Turn on JavaScript to open the sample enrollment.</p></noscript>
+<script src="../ui/preview-data.js"></script>
+<script src="../ui/enroll.js"></script>
+<script>window.CrmEnroll && window.CrmEnroll.mountPhone('app');
+  window.addEventListener('hashchange', function () { window.CrmEnroll.mountPhone('app'); });</script>
+</body>
+</html>
