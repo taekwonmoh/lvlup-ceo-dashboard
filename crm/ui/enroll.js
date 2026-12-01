@@ -39,9 +39,16 @@
     { id: 'none', label: 'No discount', kind: 'none' },
     { id: 'fam30', label: 'Family discount — 30% (Waunakee)', kind: 'pct', pct: 30 },
     { id: 'fam50', label: 'Family discount — 50% (Verona / E. Mad / DeForest)', kind: 'pct', pct: 50 },
-    { id: 'lvmember', label: 'LVLUP member rate (at Go Ninja)', kind: 'amt', amountCents: 3000, sample: true },
+    { id: 'lvmember', label: 'LVLUP member rate (at Go Ninja)', kind: 'pct', pct: 10, sample: true, goninjaOnly: true },
     { id: 'promo', label: 'Promo code…', kind: 'promo' },
   ];
+
+  // Which discounts make sense for a school's brand. Go Ninja offerings get the
+  // cross-brand LVLUP-member rate; LVLUP schools get the family (sibling) rates.
+  function discountsFor(schoolId) {
+    var ids = brandOf(schoolId) === 'Go Ninja' ? ['none', 'lvmember', 'promo'] : ['none', 'fam30', 'fam50', 'promo'];
+    return DISCOUNTS.filter(function (d) { return ids.indexOf(d.id) >= 0; });
+  }
 
   var PATHS = [
     { id: 'trial', label: 'Free trial class' },
@@ -96,7 +103,9 @@
     var base = m ? m.cents : 0;
     var d = discountById(sel.discount);
     var off = 0;
-    if (d.kind === 'pct') off = Math.round(base * d.pct / 100);
+    var allowed = !d.goninjaOnly || brandOf(sel.school) === 'Go Ninja';   // cross-brand rate is Go Ninja only
+    if (!allowed) off = 0;
+    else if (d.kind === 'pct') off = Math.round(base * d.pct / 100);
     else if (d.kind === 'amt') off = Math.min(d.amountCents, base);
     else if (d.kind === 'promo' && (sel.promo || '').trim()) off = Math.round(base * 0.1); // sample promo = 10%
     return { trial: false, plan: m, baseCents: base, discountCents: off, dueCents: Math.max(0, base - off), every: m ? m.every : 'mo' };
@@ -171,8 +180,10 @@
         '</label>';
       // Discount
       h += '<label class="en-field"><span>Discount or promotion</span><select data-en="discount">' +
-        DISCOUNTS.map(function (d) { return '<option value="' + d.id + '"' + (d.id === s.discount ? ' selected' : '') + '>' + esc(d.label) + '</option>'; }).join('') +
-        '</select></label>';
+        discountsFor(s.school).map(function (d) { return '<option value="' + d.id + '"' + (d.id === s.discount ? ' selected' : '') + '>' + esc(d.label) + '</option>'; }).join('') +
+        '</select>' +
+        (discountById(s.discount).sample ? '<small class="en-note">⚠ Sample rate — set your real LVLUP-member discount.</small>' : '') +
+        '</label>';
       if (s.discount === 'promo') h += '<label class="en-field"><span>Promo code</span><input type="text" data-en="promo" value="' + esc(s.promo) + '" placeholder="e.g. HOLIDAY10"></label>';
       h += '<label class="en-field"><span>Start date</span><input type="date" data-en="start" value="' + esc(s.start) + '"></label>';
     }
@@ -226,7 +237,7 @@
       var act = el.getAttribute('data-en');
       if (act === 'close') el.addEventListener('click', closeDesk);
       else if (act === 'path') el.addEventListener('click', function () { deskState.path = el.getAttribute('data-v'); deskState.plan = (membershipsFor(deskState.school, deskState.path)[0] || {}).id || ''; deskState.handoff = ''; renderDesk(); });
-      else if (act === 'school') el.addEventListener('change', function () { deskState.school = el.value; deskState.plan = (membershipsFor(deskState.school, deskState.path)[0] || {}).id || ''; deskState.handoff = ''; renderDesk(); });
+      else if (act === 'school') el.addEventListener('change', function () { deskState.school = el.value; deskState.plan = (membershipsFor(deskState.school, deskState.path)[0] || {}).id || ''; deskState.discount = 'none'; deskState.handoff = ''; renderDesk(); });
       else if (act === 'plan') el.addEventListener('change', function () { deskState.plan = el.value; deskState.handoff = ''; renderDesk(); });
       else if (act === 'discount') el.addEventListener('change', function () { deskState.discount = el.value; deskState.handoff = ''; renderDesk(); });
       else if (act === 'promo') el.addEventListener('input', function () { deskState.promo = el.value; });
@@ -307,7 +318,7 @@
 
   root.CrmEnroll = {
     SCHOOLS: SCHOOLS, MEMBERSHIPS: MEMBERSHIPS, DISCOUNTS: DISCOUNTS, PATHS: PATHS,
-    quote: quote, enrollUrl: enrollUrl, membershipsFor: membershipsFor,
+    quote: quote, enrollUrl: enrollUrl, membershipsFor: membershipsFor, discountsFor: discountsFor,
     openDesk: openDesk, closeDesk: closeDesk, mountPhone: mountPhone,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
