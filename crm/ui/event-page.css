@@ -1,0 +1,51 @@
+body[data-app="event"] {
+  margin: 0;
+  background: #e7edf5;
+  color: #122033;
+  font-family: "DM Sans", sans-serif;
+}
+body[data-app="event"] #app { min-height: 100vh; }
+.event-page {
+  width: min(430px, 100%);
+  margin: 0 auto;
+  min-height: 100vh;
+  background: #f7f8fb;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.06);
+}
+.event-page .event-banner-media { display: block; height: 180px; position: relative; background: #0b1220; }
+.event-page .event-banner-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.event-page .event-banner-logo {
+  position: absolute; left: 14px; top: 14px; height: 36px; width: auto;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35));
+}
+.event-page .event-banner-loc {
+  position: absolute; top: auto; left: auto; right: 12px; bottom: 12px;
+  max-width: 70%;
+  background: rgba(6, 9, 15, 0.72); color: #fff;
+  border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 700;
+}
+.event-body { padding: 18px 18px 32px; }
+.event-body h1 { font-family: Outfit, sans-serif; font-size: 30px; line-height: 1.1; margin: 4px 0 8px; }
+.kicker { margin: 0; letter-spacing: 0.08em; text-transform: uppercase; font-size: 12px; font-weight: 700; color: #1d4ed8; }
+.when, .where, .spots, .blurb, .quiet, .meta { margin: 4px 0; }
+.where, .spots { font-weight: 700; }
+.price { font-family: Outfit, sans-serif; font-size: 28px; margin: 12px 0; }
+.blurb { line-height: 1.45; }
+.quiet, .meta { color: #64748b; font-size: 14px; }
+.note { background: #fff7ed; color: #9a3412; border-radius: 12px; padding: 10px 12px; }
+.event-body label { display: grid; gap: 6px; font-weight: 700; margin: 12px 0; }
+.event-body input[type="text"], .event-body input[type="email"], .event-body input:not([type="checkbox"]) {
+  font: inherit; font-weight: 500; border: 1px solid #d5deea; border-radius: 12px; padding: 12px; background: #fff;
+}
+.event-body label.check { display: flex; grid-template-columns: none; align-items: center; gap: 10px; font-weight: 600; }
+.event-body input[type="checkbox"] {
+  width: 22px; height: 22px; min-height: 22px; flex: 0 0 22px;
+  padding: 0; margin: 0; accent-color: #1d4ed8;
+}
+.event-body .big {
+  width: 100%; min-height: 52px; border: 0; border-radius: 14px; font: inherit; font-weight: 800;
+  background: #e8eef7; margin-top: 8px;
+}
+.event-body .big.primary { background: #1d4ed8; color: #fff; }
+.event-body .big:disabled { opacity: 0.5; }
+.event-body .text { border: 0; background: transparent; color: #1d4ed8; font: inherit; font-weight: 800; padding: 0; }

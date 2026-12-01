@@ -1727,15 +1727,28 @@ label.portal-toggle .badge { justify-self: start; }
 .roster-list { margin: 8px 0 14px; padding-left: 18px; }
 .roster-list li { margin: 4px 0; font-weight: 700; }
 .shift-day.off { opacity: 0.72; }
-.more-sheet, .roster-sheet { z-index: 40; }
-.more-sheet .sheet-back, .roster-sheet .sheet-back {
+.more-sheet, .roster-sheet, .event-sheet { z-index: 40; }
+.more-sheet .sheet-back, .roster-sheet .sheet-back, .event-sheet .sheet-back {
   position: absolute;
   inset: 0;
   border: 0;
   background: transparent;
   min-height: 0;
 }
-.more-sheet .panel, .roster-sheet .panel { position: relative; z-index: 1; }
+.more-sheet .panel, .roster-sheet .panel, .event-sheet .panel { position: relative; z-index: 1; }
+body[data-app="staff"] .event-sheet .panel {
+  margin: 0 10px calc(84px + env(safe-area-inset-bottom));
+  border-radius: 22px;
+  width: auto;
+  max-height: calc(100% - 108px);
+}
+.event-sheet .event-banner-media { border-radius: 16px; overflow: hidden; margin-bottom: 8px; }
+.event-qr { width: 180px; margin: 8px 0 12px; background: #fff; border-radius: 12px; padding: 8px; }
+.event-qr .qr { width: 100%; height: auto; display: block; }
+.share-link { overflow-wrap: break-word; font-size: 13px; font-weight: 700; }
+.program-picks { border: 0; margin: 8px 0; padding: 0; }
+.program-picks legend { font-weight: 800; margin-bottom: 6px; }
+.checkline { display: flex; gap: 8px; align-items: center; font-weight: 700; margin: 4px 0; }
 body[data-app="staff"] .more-sheet .panel {
   margin: 0 10px calc(84px + env(safe-area-inset-bottom));
   border-radius: 22px;

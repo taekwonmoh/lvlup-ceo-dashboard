@@ -61,6 +61,10 @@ A page on the marketing site should collect the fields above and post them. It s
 
 After sign-in, `GET /v1/families/{id}/switcher` lists the children. The page keeps the selected member id in memory and calls `/v1/members/{id}/journey` again. The token does not change. That matches the GymDesk family sidebar: one account, every linked member, switch without a second login. Sources: [GymDesk family accounts](https://docs.gymdesk.com/en/help/docs/family-accounts) and the [member portal guide](https://docs.gymdesk.com/en/help/docs/member-portal-guide).
 
+## Event links
+
+Shareable event pages and the January 1, 2027 booking cutover are in [EVENT-LINKS.md](EVENT-LINKS.md). `lvlupma.com` serves `/events/<slug>` for LVLUP. `goninja.net` serves `/events/<slug>` for Go Ninja. The flag `EVENT_PUBLIC_BOOKING_ENABLED` stays off. Paid bookings use the sandbox token path and return `charged: false`.
+
 ## Events
 
 An event has offers (MyStudio calls these dates/options): title, start, price, capacity, waitlist capacity. One checkout can name several children in the same family. A full offer waitlists instead of double-booking. Coupon math reuses `POST /v1/quotes`. MyStudio’s public event article is [Events](https://help.mystudio.io/events). Waitlist behavior follows their class article: a spot opens and the earliest waitlisted booking is promoted ([capacity and waitlists](https://help.mystudio.io/v2-classes-capacity-waitlists-reminders)). This API promotes on cancel. It does not send a message.

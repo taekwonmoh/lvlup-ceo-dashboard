@@ -76,6 +76,7 @@ export function healthBody(env: CrmWorkerEnv, db: DbStatus) {
     dryRun: true,
     mode: env.AUTHORIZENET_MODE || 'sandbox',
     billingFlag: env.BILLING_CHARGES_ENABLED || '0',
+    eventBookingFlag: env.EVENT_PUBLIC_BOOKING_ENABLED || '0',
     qboFlag: env.QBO_ENABLED || '0',
     qboSyncFlag: env.QBO_SYNC_ENABLED || '0',
     automationDelivery: '0',

@@ -470,6 +470,8 @@
     return '<article class="card event-detail" id="event-' + esc(event.id) + '">' +
       rules.eventBannerMedia(event, esc, placeLabel) +
       '<div class="event-detail-body"><span class="badge">' + esc(event.type) + '</span><h2>' + esc(event.title) + '</h2><div>' + esc(eventWhen(event)) + '</div><div class="meta">' + esc(placeLabel(event.locationId)) + (place.city ? ' · ' + place.city : '') + '</div><p>' + esc(event.blurb || '') + '</p>' +
+      '<p class="share-link">' + esc(event.publicUrl || '').replace(/-/g, '-<wbr>') + '</p>' +
+      '<button type="button" class="big" data-act="event-share" data-url="' + esc(event.publicUrl || '') + '">Share</button>' +
       eventSignup(who, event) + '</div></article>';
   }
 
@@ -650,6 +652,20 @@
       store.bookings.forEach(function (row) { if (row.classId === id && row.personId === who.id) row.status = 'cancelled'; });
       save();
       toast('ok', 'Canceled.');
+      return;
+    }
+    if (act === 'event-share') {
+      var shareUrl = el.getAttribute('data-url') || '';
+      var shared = function () { toast('ok', 'Link copied.'); };
+      if (navigator.share) {
+        navigator.share({ title: 'Event', url: shareUrl }).then(shared, function () {
+          if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(shareUrl).then(shared, shared);
+          else shared();
+        });
+        return;
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(shareUrl).then(shared, shared);
+      else shared();
       return;
     }
     if (act === 'event-go' || act === 'event-off') {

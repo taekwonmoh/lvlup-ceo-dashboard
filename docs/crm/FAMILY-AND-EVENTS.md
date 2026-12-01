@@ -14,6 +14,14 @@ Offers are the bookable dates under an event (MyStudio’s dates/options: [Event
 
 Guest party booking is a separate contract in [WEBSITE-EMBEDS.md](WEBSITE-EMBEDS.md) because the host usually has no account.
 
+## Public event links
+
+Each event has one editable slug. LVLUP events use `https://lvlupma.com/events/<slug>`. Go Ninja events use `https://goninja.net/events/<slug>`. A blank slug is built from the title and the date. A collision gets `-2`, then `-3`.
+
+Class booking and event booking move to this CRM on **January 1, 2027**. February 2, 2027 is only a fallback morning for tuition drafts. It is not the booking cutover.
+
+`EVENT_PUBLIC_BOOKING_ENABLED` stays `0`. The public book call is a dry run: `charged` is false, `persisted` is false, and `submitted` is false. The preview page is `crm/preview/event.html?slug=...`. The contract is [EVENT-LINKS.md](EVENT-LINKS.md).
+
 ## Money and messages that do not send
 
 Shadow billing builds the Waunakee, East Madison, or Verona draft and compares it to a payments export: matched amounts, mismatches, people we would skip for hold or prepaid, and GymDesk charges we would not make (double-charge risk).
