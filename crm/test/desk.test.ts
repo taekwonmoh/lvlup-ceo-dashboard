@@ -80,6 +80,9 @@ test('pay period splits the month and payroll csv stays a dry run', () => {
   assert.match(js, /Daily, Weekly, Monthly, and Cycle/);
   assert.match(js, /Log what I did/);
   assert.match(js, /My Shift/);
+  // My Shift leads with the clock, then the checklist (what to do), then the
+  // downtime time-plan. An instructor lands on clock-in + their checklist.
+  assert.match(js, /clock \+ sheetHtml\(\) \+ productivityHtml\(suggestion\)/);
   assert.equal(js.includes('Unlock the front door and turn on the lights'), false);
 });
 
