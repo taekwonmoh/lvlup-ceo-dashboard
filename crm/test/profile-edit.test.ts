@@ -147,7 +147,7 @@ test('instructors edit contact and notes, and only a lead moves a household', ()
   const leadMove = PE.apply('move', { ...when, actor: lead, memberId: 'remy', householdId: 'hh_sample' });
   assert.equal(leadMove.ok, true);
   assert.equal(leadMove.persisted, false);
-  assert.equal(leadMove.quote?.discountCents, 1890);
+  assert.equal(leadMove.quote?.discountCents, 1390); // 10% of the $139 Movement Academy session (shared price source)
   assert.equal(leadMove.quote?.children.find((row) => row.childKey === 'avery')?.rank, 1);
   assert.equal(leadMove.quote?.children.find((row) => row.childKey === 'remy')?.rank, 2);
 });

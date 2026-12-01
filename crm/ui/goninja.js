@@ -1,7 +1,12 @@
 /* Go Ninja web flows. Sample studio preview. Nothing is charged. */
 (function () {
   var HD = window.HouseholdDiscounts;
-  var ACADEMY_CENTS = 18900;
+  // Movement Academy price comes from the shared price source (older/younger
+  // tracks differ). Falls back to the sample rates if prices.js isn't loaded.
+  function academyCents(track) {
+    var P = (window.CrmPrices && window.CrmPrices.goninja) || {};
+    return track === 'obstacle' ? (P.academyAges812Cents || 15900) : (P.academyAges57Cents || 13900);
+  }
   var HALF_CENTS = 14900;
   var FULL_CENTS = 24900;
   var AFTER_PRICE = { 1: 8000, 2: 15000, 3: 19500, 4: 24000, 5: 28000 };
@@ -222,7 +227,7 @@
         label: childName(row.childKey) + ' · ' + slot.name + ' · ' + slot.day + ' ' + slot.time,
         program: 'ninja_8wk',
         locationId: state.loc,
-        unitPriceCents: ACADEMY_CENTS,
+        unitPriceCents: academyCents(slot.track),
       };
     }).filter(Boolean);
   }
@@ -235,7 +240,7 @@
       var left = Math.max(0, slot.spots - (counts[slot.id] || 0));
       return '<article class="slot' + ((counts[slot.id] || 0) ? ' on' : '') + '"><strong>' + esc(slot.name) + '</strong>' +
         '<span class="meta">' + esc(slot.ages) + ' · ' + esc(slot.day) + ' ' + esc(slot.time) + '</span>' +
-        '<span class="meta">Sample ' + esc(money(ACADEMY_CENTS)) + '</span>' +
+        '<span class="meta">Sample ' + esc(money(academyCents(slot.track))) + ' · per 8-week session</span>' +
         '<span class="spot">' + left + ' spots left</span>' +
         '<button type="button" class="add" data-act="add-slot" data-id="' + esc(slot.id) + '">Add a child here</button></article>';
     }).join('');
