@@ -104,6 +104,7 @@
   }
 
   function render() {
+    if (window.CrmScheduler) window.CrmScheduler.use(window.CrmScheduler.ensureState(store.scheduleState));
     var who = person();
     document.getElementById('app').innerHTML =
       uiLib.header('member') +
@@ -236,8 +237,9 @@
 
   function profile(who) {
     var contacts = store.contacts.filter(function (row) { return row.personId === who.id; });
+    var credits = window.CrmScheduler && who.role !== 'parent' ? window.CrmScheduler.progressHtml(who, store.today, esc) : '';
     var progress = who.role === 'parent' ? '' :
-      '<div class="card"><h3>' + esc(who.belt) + ' belt</h3><p>' + esc(who.stripes) + ' of ' + esc(who.stripesNeed) + ' stripes toward the next belt</p><div class="bar"><span style="width:' + Math.round((who.stripes / Math.max(1, who.stripesNeed)) * 100) + '%"></span></div><p>' + esc(who.classes) + ' of ' + esc(who.classesNeed) + ' classes on this stripe</p></div>';
+      credits + '<div class="card"><h3>' + esc(who.belt) + ' belt</h3><p>' + esc(who.stripes) + ' of ' + esc(who.stripesNeed) + ' stripes toward the next belt</p><div class="bar"><span style="width:' + Math.round((who.stripes / Math.max(1, who.stripesNeed)) * 100) + '%"></span></div><p>' + esc(who.classes) + ' of ' + esc(who.classesNeed) + ' classes on this stripe</p></div>';
     return '<h1>My family</h1><p class="lede">Tap a person at the top to switch. This page follows them.</p>' +
       progress +
       '<h2>Emergency and pickup</h2><div class="stack">' +
@@ -389,7 +391,7 @@
     var monday = rules.mondayOf(ui.day);
     var days = [0, 1, 2, 3, 4, 5].map(function (offset) { return rules.addDays(monday, offset); });
     var rows = weekClasses().filter(function (cls) { return rules.classFits(who, cls) && cls.date === ui.day; });
-    return '<h1>Classes</h1><p class="lede">' + esc(who.first) + ' · ' + esc(who.program) + ' · ' + esc(who.belt) + ' belt</p>' +
+    return '<h1>Classes</h1><p class="lede">' + esc(who.first) + ' · ' + esc(who.program) + ' · ' + esc(who.belt) + ' belt. Only classes this membership can book.</p>' +
       '<div class="chips">' + days.map(function (iso) {
         return '<button type="button" class="chip' + (ui.day === iso ? ' on' : '') + '" data-act="day" data-date="' + iso + '">' + esc(rules.prettyDate(iso)) + '</button>';
       }).join('') + '</div>' +
@@ -402,16 +404,34 @@
     })[0];
   }
 
+  function classOffer(cls, waitlist) {
+    if (!window.CrmScheduler) return { ok: true, code: 'ok', message: '', limit: null, priceCents: 0 };
+    return window.CrmScheduler.evaluateBooking({
+      person: person(),
+      session: cls,
+      bookings: store.bookings,
+      sessions: weekClasses(),
+      now: store.today + 'T12:00:00',
+      waitlist: waitlist === true,
+    });
+  }
+
   function classCard(cls) {
     var mine = bookingFor(cls.id);
     var left = rules.seatsLeft(cls, store.bookings);
     var where = uiLib.school(cls.locationId).name;
+    var offer = classOffer(cls, false);
+    var limit = offer.limit && offer.limit.max ? '<div class="meta">' + offer.limit.used + ' of ' + offer.limit.max + ' this ' + offer.limit.period + '</div>' : '';
+    var credit = window.CrmScheduler ? '<div class="meta">' + esc(window.CrmScheduler.creditLabel(cls.creditWeight)) + '</div>' : '';
+    var blocked = !mine && offer && !offer.ok && offer.code !== 'full';
     var state = mine
-      ? '<div class="note">' + (mine.status === 'waitlist' ? 'You are on the waitlist.' : 'You are booked.') + '</div><button type="button" class="big" data-act="cancel-book" data-id="' + esc(cls.id) + '">Cancel</button>'
-      : (left > 0
-        ? '<button type="button" class="big primary" data-act="book" data-id="' + esc(cls.id) + '">Book</button>'
-        : '<button type="button" class="big" data-act="wait" data-id="' + esc(cls.id) + '">Join Waitlist</button>');
-    return '<div class="card"><h3>' + esc(cls.title) + '</h3><div>' + esc(rules.prettyTime(cls.time)) + ' · ' + esc(where) + '</div><div class="meta">' + (left > 0 ? left + ' spots left' : 'Full') + '</div>' + state + '</div>';
+      ? '<div class="note">' + (mine.status === 'waitlist' ? 'You are on the waitlist.' : mine.status === 'late_cancel' ? 'Late cancel. This still counts on the plan.' : 'You are booked.') + '</div><button type="button" class="big" data-act="cancel-book" data-id="' + esc(cls.id) + '">Cancel</button>'
+      : blocked
+        ? '<div class="note">' + esc(offer.message) + '</div>'
+        : (left > 0
+          ? '<button type="button" class="big primary" data-act="book" data-id="' + esc(cls.id) + '">Book</button>'
+          : '<button type="button" class="big" data-act="wait" data-id="' + esc(cls.id) + '">Join Waitlist</button>');
+    return '<div class="card"><h3>' + esc(cls.title) + '</h3><div>' + esc(rules.prettyTime(cls.time)) + ' · ' + esc(where) + '</div><div class="meta">' + (left > 0 ? left + ' spots left' : 'Full') + '</div>' + credit + limit + state + '</div>';
   }
 
   function placeLabel(id) {
@@ -627,6 +647,11 @@
     if (act === 'day') { ui.day = el.getAttribute('data-date'); render(); return; }
     if (act === 'book' || act === 'wait') {
       var classId = el.getAttribute('data-id');
+      var chosen = weekClasses().filter(function (cls) { return cls.id === classId; })[0];
+      if (chosen && window.CrmScheduler) {
+        var offer = classOffer(chosen, act === 'wait');
+        if (!offer.ok) { toast('bad', offer.message); return; }
+      }
       var status = act === 'wait' ? 'waitlist' : 'booked';
       store.bookings = store.bookings.filter(function (row) { return !(row.classId === classId && row.personId === who.id); });
       store.bookings.push({ classId: classId, personId: who.id, status: status });
@@ -647,9 +672,22 @@
     }
     if (act === 'cancel-book') {
       var id = el.getAttribute('data-id');
-      store.bookings.forEach(function (row) { if (row.classId === id && row.personId === who.id) row.status = 'cancelled'; });
+      var dropping = weekClasses().filter(function (cls) { return cls.id === id; })[0];
+      var late = false;
+      if (dropping && window.CrmScheduler) {
+        var timing = window.CrmScheduler.cancelTiming({
+          now: store.today + 'T12:00:00',
+          sessionDate: dropping.date,
+          startLocal: dropping.time,
+          cutoffMin: dropping.cancelCutoffMin,
+        });
+        late = timing.timing === 'late';
+      }
+      store.bookings.forEach(function (row) {
+        if (row.classId === id && row.personId === who.id) row.status = late ? 'late_cancel' : 'cancelled';
+      });
       save();
-      toast('ok', 'Canceled.');
+      toast('ok', late ? 'Late cancel. It still counts on this plan.' : 'Canceled.');
       return;
     }
     if (act === 'event-go' || act === 'event-off') {
@@ -931,9 +969,13 @@
     else location.hash = tab;
   }
 
+  var memberParams = new URLSearchParams(location.search);
+  if (memberParams.get('person')) store.personId = memberParams.get('person');
+  if (window.CrmScheduler) window.CrmScheduler.use(window.CrmScheduler.ensureState(store.scheduleState));
   window.addEventListener('hashchange', onHash);
   window.addEventListener('storage', function () { store = uiLib.load(); render(); });
   bootTab();
+  if (memberParams.get('day')) ui.day = memberParams.get('day');
   document.getElementById('app').addEventListener('click', onClick);
   if (uiLib.dataMode() === 'live') pullLive();
   document.getElementById('app').addEventListener('input', function (event) {

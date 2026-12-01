@@ -99,6 +99,8 @@
 
   function classFits(person, cls) {
     if (!person || person.role === 'parent') return false;
+    if (cls && cls.status === 'cancelled') return false;
+    if (root.CrmScheduler && cls && cls.originId) return root.CrmScheduler.memberCanSee(person, cls);
     if (person.program === 'Go Ninja') return cls.program === 'Go Ninja';
     if (cls.program !== 'Taekwondo') return false;
     if (cls.belts === 'black' && person.beltRank !== 'black') return false;
@@ -206,6 +208,7 @@
   }
 
   function classesForWeek(monday) {
+    if (root.CrmScheduler && root.CrmScheduler.weekClasses) return root.CrmScheduler.weekClasses(monday);
     var out = [];
     var offset;
     for (offset = 0; offset < 7; offset++) {
