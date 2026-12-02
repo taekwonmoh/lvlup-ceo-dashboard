@@ -189,8 +189,14 @@ export function toE164(raw: unknown): string | null {
   return candidate && isValidE164(candidate) ? candidate : null;
 }
 
-/** Resolve the family a contact lookup should use (direct, or via the member). */
-async function resolveFamilyId(db: Sql, input: AutomationInput): Promise<string | null> {
+/**
+ * Resolve the family a contact lookup should use (direct, or via the member).
+ *
+ * Exported so the transactional-message module (`transactional.ts`) resolves a
+ * payer from a charge's `memberId` through the SAME path the automation engine
+ * uses — one definition of "who is the payer for this member".
+ */
+export async function resolveFamilyId(db: Sql, input: AutomationInput): Promise<string | null> {
   if (input.familyId) return input.familyId;
   if (input.memberId) {
     const row = await db.query(`select family_id from members where id = $1`, [input.memberId]);
@@ -227,8 +233,12 @@ async function leadContact(db: Sql, leadId: string): Promise<{ email: string | n
  * the lead. Returns a validated address (`isValidEmail`) or an E.164 number, or
  * `null` when there is no deliverable contact for that channel (→ the step is
  * skipped, never sent).
+ *
+ * Exported so the transactional-message module (`transactional.ts`) reuses the
+ * exact same payer-first lookup and E.164 normalisation — a receipt and a
+ * sequence email land on the same resolved address.
  */
-async function resolveRecipient(
+export async function resolveRecipient(
   db: Sql,
   channel: 'email' | 'sms',
   input: AutomationInput,

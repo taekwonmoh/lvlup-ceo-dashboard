@@ -1,0 +1,619 @@
+/**
+ * Transactional messages — receipts, failed-payment notices, and waiver requests.
+ *
+ * These are the messages a family gets because of a thing THEY did (a card was
+ * charged, a charge declined, a party needs a signed waiver), not a campaign we
+ * chose to send. That distinction drives the one rule this module exists to make
+ * explicit:
+ *
+ *   - A transactional message is EXEMPT from the marketing opt-in. It always calls
+ *     the shared choke points with `kind: 'transactional'`, so a family that never
+ *     opted in to marketing still gets their receipt.
+ *   - A transactional message still honours a HARD suppression — a global "do not
+ *     contact me at all" / an SMS STOP. A hard-suppressed recipient is NOT sent to,
+ *     transactional or not. (The column that will carry that signal is added by the
+ *     later `com-consent` item; until then `resolveTransactionalContact` reports
+ *     `hardSuppressed: false`, and a caller that already knows a recipient is
+ *     suppressed passes it in. Either way the choke point enforces it as a backstop.)
+ *
+ * Posture, identical to every other delivery path in this CRM:
+ *   - Gated OFF by the shared `AUTOMATION_DELIVERY_ENABLED`. Off (the default) → this
+ *     module sends NOTHING and touches no network; every call returns a `disabled`
+ *     outcome. The choke points self-gate on the same flag as a backstop.
+ *   - Purely ADDITIVE. It is never called from inside a charge submission. The seam
+ *     is `notifyChargeRun(deps, result, ctx)`, a thin consumer of a FINISHED
+ *     `runScheduledCharges` result — so a messaging failure cannot reach, delay, or
+ *     fail the charge that earned the receipt.
+ *   - A send that throws is CAUGHT here and returned as a `failed` outcome with one
+ *     leak-safe monitoring event. It is NEVER rethrown into the caller's critical
+ *     path. A receipt failing must not fail billing.
+ *   - Idempotent. Keyed on the charge's transactionId (receipt), the invoice+attempt
+ *     (failed notice), or the waiver link token (waiver). A `sent` row in
+ *     `transactional_messages` blocks a second send for the same key.
+ *   - Leak-safe. Only last4 (already masked), safe ids, and short codes ever leave
+ *     this module. No full card number, token, or secret is logged or rendered.
+ */
+import { CrmError } from './errors.ts';
+import {
+  sendEmail,
+  emailDeliveryEnabled,
+  fromAddressFor,
+  isValidEmail,
+  type EmailSender,
+  type SendEmailEnv,
+  type FromAddressEnv,
+} from './email-send.ts';
+import {
+  sendSms,
+  smsFromFor,
+  type SmsSender,
+  type SendSmsEnv,
+  type SmsFromEnv,
+} from './sms-send.ts';
+import { resolveRecipient, resolveFamilyId, toE164, type AutomationInput } from './automation-run.ts';
+import { reportTransactionalSendFailure, type AlertLog } from './monitoring.ts';
+import type { ChargeRunItem, ChargeRunResult } from './recurring-billing.ts';
+import type { DunningRecord } from './dunning-run.ts';
+import type { Sql } from './query.ts';
+import type { Queryable } from './payment-link.ts';
+
+/** LVLUP vs Go Ninja — drives the from-identity and the message's name. */
+export type Brand = 'lvlup' | 'goninja';
+
+/** The env the delivery path reads: the shared gate plus the non-secret identities. */
+export type TransactionalEnv = SendEmailEnv & SendSmsEnv & FromAddressEnv & SmsFromEnv;
+
+/**
+ * A resolved recipient. `email`/`phone` are the channels we may use (either may be
+ * null). `hardSuppressed` is the global opt-out: when true NOTHING is sent, even a
+ * receipt.
+ */
+export type Recipient = {
+  email?: string | null;
+  phone?: string | null;
+  hardSuppressed?: boolean;
+};
+
+/** Which message this is — the three transactional kinds. */
+export type TransactionalKind = 'receipt' | 'payment_failed' | 'waiver_request';
+
+/**
+ * The outcome of one transactional send attempt. Always returned, never thrown.
+ *   - `sent`       — put on the wire; `providerMessageId` is set.
+ *   - `duplicate`  — already sent for this idempotency key; nothing sent.
+ *   - `suppressed` — recipient hard-opted-out; nothing sent (expected, not an alert).
+ *   - `skipped`    — no deliverable channel / no sender / no from-address; `reason` set.
+ *   - `disabled`   — the delivery gate is off; nothing sent.
+ *   - `failed`     — a send threw; `reason` is a short code, a monitoring event was raised.
+ */
+export type TransactionalStatus = 'sent' | 'duplicate' | 'suppressed' | 'skipped' | 'disabled' | 'failed';
+
+export type TransactionalOutcome = {
+  kind: TransactionalKind;
+  status: TransactionalStatus;
+  channel: 'email' | 'sms' | null;
+  reason: string | null;
+  providerMessageId: string | null;
+};
+
+/**
+ * The idempotency ledger. A `sent` row for (kind, key) blocks a resend. Injected so
+ * tests need no Postgres; `dbTransactionalStore(db)` is the real implementation over
+ * `transactional_messages` (migration 032).
+ */
+export type SentRecord = {
+  kind: TransactionalKind;
+  idempotencyKey: string;
+  channel: 'email' | 'sms';
+  status: 'sent' | 'failed';
+  locationId: string | null;
+  invoiceNumber: string | null;
+  providerMessageId: string | null;
+  reason: string | null;
+};
+
+export type TransactionalStore = {
+  /** Has a `sent` message already gone out for this (kind, key)? */
+  wasSent(kind: TransactionalKind, idempotencyKey: string): Promise<boolean>;
+  /** Persist a send attempt's outcome. */
+  record(rec: SentRecord): Promise<void>;
+};
+
+export type TransactionalDeps = {
+  env?: TransactionalEnv;
+  /** Concrete email transport (e.g. `resendSender({ apiKey })`). */
+  emailSender?: EmailSender;
+  /** Concrete SMS transport (e.g. `twilioSender({ ... })`). */
+  smsSender?: SmsSender;
+  /** Idempotency ledger. Without it, idempotency is not enforced (every call may send). */
+  store?: TransactionalStore;
+  /** Monitoring sink for send-failure events. Defaults to `console.error`. */
+  log?: AlertLog;
+};
+
+// ---------------------------------------------------------------------------
+// Rendering — brand-aware, PII-minimal (last4 only, never a full number).
+// ---------------------------------------------------------------------------
+
+/** Human brand name for a subject line / signature. */
+export function brandName(brand: Brand): string {
+  return brand === 'goninja' ? 'Go Ninja' : 'LVLUP';
+}
+
+/** Cents → a `$1,234.56` string. Never used for anything but display copy. */
+export function formatMoney(cents: number): string {
+  const n = Math.round(Number(cents) || 0);
+  const sign = n < 0 ? '-' : '';
+  const abs = Math.abs(n);
+  const dollars = Math.floor(abs / 100).toLocaleString('en-US');
+  const coins = String(abs % 100).padStart(2, '0');
+  return sign + '$' + dollars + '.' + coins;
+}
+
+/** Normalise an optional masked last4 to 2–4 trailing digits, or null. Never a full PAN. */
+function safeLast4(last4: unknown): string | null {
+  const digits = String(last4 ?? '').replace(/\D/g, '');
+  if (!digits) return null;
+  return digits.slice(-4);
+}
+
+/** The data a receipt renders from. Amount/invoice are derived upstream, never re-priced. */
+export type ReceiptInfo = {
+  brand: Brand;
+  locationId: string;
+  locationName?: string | null;
+  amountCents: number;
+  /** Charge/draft date, YYYY-MM-DD. */
+  on: string;
+  invoiceNumber: string;
+  /** Gateway transaction id — the idempotency anchor for a receipt. */
+  transactionId: string | null;
+  /** Already-masked last 4 of the instrument, or null. Never a full card number. */
+  last4?: string | null;
+};
+
+/** The data a failed-payment notice renders from. */
+export type FailedPaymentInfo = {
+  brand: Brand;
+  locationId: string;
+  locationName?: string | null;
+  invoiceNumber: string;
+  amountCents?: number | null;
+  on?: string | null;
+  /** Dunning attempt number (1..4). Part of the idempotency key so each attempt notifies once. */
+  attempt?: number | null;
+  /** Optional link where the family can update their card. */
+  updateCardUrl?: string | null;
+  /** True once the retry ladder is exhausted — the copy asks for action to keep the membership. */
+  final?: boolean;
+};
+
+/** The data a waiver request renders from. */
+export type WaiverRequestInfo = {
+  brand: Brand;
+  locationId?: string | null;
+  /** The signing link. Also the default idempotency key. */
+  waiverLink: string;
+  childName?: string | null;
+  /** Explicit idempotency key (e.g. a party id). Defaults to the link. */
+  idempotencyKey?: string | null;
+};
+
+type RenderedMessage = {
+  email: { subject: string; text: string } | null;
+  sms: { body: string } | null;
+};
+
+function renderReceipt(info: ReceiptInfo): RenderedMessage {
+  const who = info.locationName || brandName(info.brand);
+  const amount = formatMoney(info.amountCents);
+  const last4 = safeLast4(info.last4);
+  const lines = [
+    `Thanks for your payment to ${who}.`,
+    '',
+    `Amount: ${amount}`,
+    `Date: ${info.on}`,
+    `Invoice: ${info.invoiceNumber}`,
+  ];
+  if (last4) lines.push(`Card: ending ${last4}`);
+  lines.push('', 'This is a receipt for your records. No reply is needed.');
+  return {
+    email: { subject: `Your ${brandName(info.brand)} payment receipt`, text: lines.join('\n') },
+    sms: { body: `${brandName(info.brand)}: we received your payment of ${amount} on ${info.on}. Thank you!` },
+  };
+}
+
+function renderFailedPayment(info: FailedPaymentInfo): RenderedMessage {
+  const who = info.locationName || brandName(info.brand);
+  const amountPhrase = info.amountCents != null ? ` of ${formatMoney(info.amountCents)}` : '';
+  const lines = [`Hi — we weren't able to process your recent ${who} payment${amountPhrase}.`, ''];
+  if (info.final) {
+    lines.push('We\'ve stopped retrying for now. Please update your payment method so we can keep your membership active.');
+  } else {
+    lines.push('No action may be needed — we\'ll automatically try again in a few days.');
+  }
+  if (info.updateCardUrl) lines.push('', `Update your card here: ${info.updateCardUrl}`);
+  lines.push('', `Invoice: ${info.invoiceNumber}`, 'Questions? Just reply or reach out to your school.');
+  const smsTail = info.updateCardUrl ? ` Update your card: ${info.updateCardUrl}` : ' We\'ll try again soon.';
+  return {
+    email: { subject: `A ${brandName(info.brand)} payment didn't go through`, text: lines.join('\n') },
+    sms: { body: `${brandName(info.brand)}: a payment${amountPhrase} didn't go through.${smsTail}` },
+  };
+}
+
+function renderWaiverRequest(info: WaiverRequestInfo): RenderedMessage {
+  const lead = info.childName ? `Before ${info.childName}'s visit, please` : 'Please';
+  const lines = [
+    `${lead} sign the required ${brandName(info.brand)} waiver:`,
+    '',
+    info.waiverLink,
+    '',
+    'It only takes a minute. Thank you!',
+  ];
+  return {
+    email: { subject: `Please sign your ${brandName(info.brand)} waiver`, text: lines.join('\n') },
+    sms: { body: `${brandName(info.brand)}: please sign your waiver — ${info.waiverLink}` },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The one delivery path every transactional message goes through.
+// ---------------------------------------------------------------------------
+
+type DeliverSpec = {
+  kind: TransactionalKind;
+  brand: Brand;
+  locationId: string | null;
+  invoiceNumber: string | null;
+  idempotencyKey: string;
+  recipient: Recipient;
+  rendered: RenderedMessage;
+  /** Channel order to try. First deliverable one wins. */
+  channels: Array<'email' | 'sms'>;
+};
+
+function outcome(
+  kind: TransactionalKind,
+  status: TransactionalStatus,
+  channel: 'email' | 'sms' | null = null,
+  reason: string | null = null,
+  providerMessageId: string | null = null,
+): TransactionalOutcome {
+  return { kind, status, channel, reason, providerMessageId };
+}
+
+/**
+ * The single transactional choke point in front of the shared senders. It:
+ *   1. refuses with `disabled` when the gate is off (no network);
+ *   2. returns `duplicate` when the key was already sent;
+ *   3. returns `suppressed` for a hard-opted-out recipient (expected, no alert);
+ *   4. picks the first channel with a deliverable contact + a configured sender;
+ *   5. calls `sendEmail`/`sendSms` on the TRANSACTIONAL path;
+ *   6. records the outcome and, on a thrown send, raises ONE monitoring event.
+ * It never throws.
+ */
+async function deliver(deps: TransactionalDeps, spec: DeliverSpec): Promise<TransactionalOutcome> {
+  // 1) Gate — off means nothing happens, no network, no ledger write.
+  if (!emailDeliveryEnabled(deps.env)) {
+    return outcome(spec.kind, 'disabled');
+  }
+
+  // 2) Hard suppression is honoured even for a transactional message. Expected
+  //    policy, not an outage — no monitoring event.
+  if (spec.recipient.hardSuppressed === true) {
+    return outcome(spec.kind, 'suppressed', null, 'hard_suppressed');
+  }
+
+  // 3) Idempotency — a receipt/notice already sent for this key is never re-sent.
+  if (deps.store && (await deps.store.wasSent(spec.kind, spec.idempotencyKey))) {
+    return outcome(spec.kind, 'duplicate');
+  }
+
+  // 4) Pick the first channel we can actually use.
+  let skipReason = 'no_contact';
+  for (const channel of spec.channels) {
+    if (channel === 'email') {
+      const content = spec.rendered.email;
+      if (!content) continue;
+      const to = spec.recipient.email;
+      if (!to || !isValidEmail(to)) continue;
+      if (typeof deps.emailSender !== 'function') { skipReason = 'no_sender'; continue; }
+      const from = fromAddressFor(deps.env, spec.brand);
+      if (!from) { skipReason = 'no_from_address'; continue; }
+      return await send(deps, spec, 'email', to.trim(), content.subject, content.text, from);
+    } else {
+      const content = spec.rendered.sms;
+      if (!content) continue;
+      const to = toE164(spec.recipient.phone);
+      if (!to) continue;
+      if (typeof deps.smsSender !== 'function') { skipReason = 'no_sender'; continue; }
+      return await send(deps, spec, 'sms', to, '', content.body, smsFromFor(deps.env, spec.brand));
+    }
+  }
+  return outcome(spec.kind, 'skipped', null, skipReason);
+}
+
+/** Put one message on the wire through the shared choke point, catch any throw. */
+async function send(
+  deps: TransactionalDeps,
+  spec: DeliverSpec,
+  channel: 'email' | 'sms',
+  to: string,
+  subject: string,
+  body: string,
+  from: string,
+): Promise<TransactionalOutcome> {
+  try {
+    let providerMessageId: string;
+    if (channel === 'email') {
+      const result = await sendEmail(
+        deps.env,
+        { to, from, subject, text: body, kind: 'transactional', hardSuppressed: spec.recipient.hardSuppressed === true },
+        { sender: deps.emailSender as EmailSender },
+      );
+      providerMessageId = result.providerMessageId;
+    } else {
+      const result = await sendSms(
+        deps.env,
+        { to, ...(from ? { from } : {}), body, kind: 'transactional', hardSuppressed: spec.recipient.hardSuppressed === true },
+        { sender: deps.smsSender as SmsSender },
+      );
+      providerMessageId = result.providerMessageId;
+    }
+    if (deps.store) {
+      await deps.store.record({
+        kind: spec.kind,
+        idempotencyKey: spec.idempotencyKey,
+        channel,
+        status: 'sent',
+        locationId: spec.locationId,
+        invoiceNumber: spec.invoiceNumber,
+        providerMessageId,
+        reason: null,
+      });
+    }
+    return outcome(spec.kind, 'sent', channel, null, providerMessageId);
+  } catch (err) {
+    // Non-fatal. Record a SAFE reason code (never a message/address/number/token)
+    // and raise exactly one alertable event. Never rethrow into the caller.
+    const reason = err instanceof CrmError ? err.code : 'send_error';
+    reportTransactionalSendFailure(
+      {
+        event: 'transactional_send_failed',
+        kind: spec.kind,
+        channel,
+        locationId: spec.locationId,
+        invoiceNumber: spec.invoiceNumber,
+        reason,
+      },
+      { log: deps.log },
+    );
+    if (deps.store) {
+      try {
+        await deps.store.record({
+          kind: spec.kind,
+          idempotencyKey: spec.idempotencyKey,
+          channel,
+          status: 'failed',
+          locationId: spec.locationId,
+          invoiceNumber: spec.invoiceNumber,
+          providerMessageId: null,
+          reason,
+        });
+      } catch { /* ledger write is best-effort; never mask the original outcome */ }
+    }
+    return outcome(spec.kind, 'failed', channel, reason, null);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Public send functions.
+// ---------------------------------------------------------------------------
+
+/**
+ * Send a payment receipt. Email first, a short SMS as a fallback when there is no
+ * email on file. Idempotent on the transaction id (falls back to the invoice).
+ */
+export async function sendReceipt(
+  deps: TransactionalDeps,
+  args: { payer: Recipient; charge: ReceiptInfo },
+): Promise<TransactionalOutcome> {
+  const { payer, charge } = args;
+  return deliver(deps, {
+    kind: 'receipt',
+    brand: charge.brand,
+    locationId: charge.locationId,
+    invoiceNumber: charge.invoiceNumber,
+    idempotencyKey: String(charge.transactionId || charge.invoiceNumber),
+    recipient: payer,
+    rendered: renderReceipt(charge),
+    channels: ['email', 'sms'],
+  });
+}
+
+/**
+ * Send a failed-payment notice. Email first, SMS fallback. Idempotent on
+ * invoice + attempt, so a repeat of the same attempt does not re-notify but each
+ * fresh dunning attempt does.
+ */
+export async function sendPaymentFailed(
+  deps: TransactionalDeps,
+  args: { payer: Recipient; payment: FailedPaymentInfo },
+): Promise<TransactionalOutcome> {
+  const { payer, payment } = args;
+  const attempt = payment.attempt != null ? Number(payment.attempt) : 1;
+  return deliver(deps, {
+    kind: 'payment_failed',
+    brand: payment.brand,
+    locationId: payment.locationId,
+    invoiceNumber: payment.invoiceNumber,
+    idempotencyKey: `${payment.invoiceNumber}:${attempt}`,
+    recipient: payer,
+    rendered: renderFailedPayment(payment),
+    channels: ['email', 'sms'],
+  });
+}
+
+/**
+ * Send a waiver-request message with the signing link. Email first, SMS fallback.
+ * Idempotent on the provided key (defaults to the link).
+ */
+export async function sendWaiverRequest(
+  deps: TransactionalDeps,
+  args: { recipient: Recipient; waiver: WaiverRequestInfo },
+): Promise<TransactionalOutcome> {
+  const { recipient, waiver } = args;
+  return deliver(deps, {
+    kind: 'waiver_request',
+    brand: waiver.brand,
+    locationId: waiver.locationId ?? null,
+    invoiceNumber: null,
+    idempotencyKey: String(waiver.idempotencyKey || waiver.waiverLink),
+    recipient,
+    rendered: renderWaiverRequest(waiver),
+    channels: ['email', 'sms'],
+  });
+}
+
+// ---------------------------------------------------------------------------
+// The billing-run seam: the additive hook off a FINISHED charge run.
+// ---------------------------------------------------------------------------
+
+/**
+ * Turn one charge-run item into the recipient + render metadata for its message.
+ * Return `null` to skip the item (e.g. no payer could be resolved). This is where a
+ * caller plugs in brand, location name, the masked last4, and the update-card link —
+ * none of which the billing types carry.
+ */
+export type ChargeItemResolver = (item: ChargeRunItem) => Promise<{
+  recipient: Recipient;
+  brand: Brand;
+  locationName?: string | null;
+  last4?: string | null;
+  updateCardUrl?: string | null;
+} | null>;
+
+/**
+ * The hook: given a FINISHED `runScheduledCharges` result, send a receipt per
+ * `charged` item and a failed-payment notice per `failed` item. It reads outcomes
+ * only — it never charges, never re-prices, and (because each send swallows its own
+ * failure) never throws. Call it after the run, never inside it.
+ */
+export async function notifyChargeRun(
+  deps: TransactionalDeps,
+  result: Pick<ChargeRunResult, 'items'>,
+  resolve: ChargeItemResolver,
+): Promise<TransactionalOutcome[]> {
+  const outcomes: TransactionalOutcome[] = [];
+  for (const item of result.items) {
+    if (item.outcome !== 'charged' && item.outcome !== 'failed') continue;
+    const resolved = await resolve(item);
+    if (!resolved) continue;
+    if (item.outcome === 'charged') {
+      outcomes.push(await sendReceipt(deps, {
+        payer: resolved.recipient,
+        charge: {
+          brand: resolved.brand,
+          locationId: item.locationId,
+          locationName: resolved.locationName ?? null,
+          amountCents: item.amountCents,
+          on: item.on,
+          invoiceNumber: item.invoiceNumber,
+          transactionId: item.transactionId,
+          last4: resolved.last4 ?? null,
+        },
+      }));
+    } else {
+      outcomes.push(await sendPaymentFailed(deps, {
+        payer: resolved.recipient,
+        payment: {
+          brand: resolved.brand,
+          locationId: item.locationId,
+          locationName: resolved.locationName ?? null,
+          invoiceNumber: item.invoiceNumber,
+          amountCents: item.amountCents,
+          on: item.on,
+          updateCardUrl: resolved.updateCardUrl ?? null,
+        },
+      }));
+    }
+  }
+  return outcomes;
+}
+
+/**
+ * Build a failed-payment notice input straight from a dunning record — the other
+ * place a `past_due` / retry can trigger a notice. The caller supplies brand +
+ * location name (not on the ladder record) and the attempt rides along so the
+ * notice is idempotent per attempt and the final attempt gets the firmer copy.
+ */
+export function failedPaymentFromDunning(
+  record: DunningRecord,
+  extra: { brand: Brand; locationName?: string | null; amountCents?: number | null; on?: string | null; updateCardUrl?: string | null },
+): FailedPaymentInfo {
+  return {
+    brand: extra.brand,
+    locationId: record.locationId,
+    locationName: extra.locationName ?? null,
+    invoiceNumber: record.invoiceNumber,
+    amountCents: extra.amountCents ?? null,
+    on: extra.on ?? record.lastAttemptOn,
+    attempt: record.attempt,
+    updateCardUrl: extra.updateCardUrl ?? null,
+    final: record.status === 'exhausted',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// DB-backed helpers (used by a route/run; the tests inject fakes instead).
+// ---------------------------------------------------------------------------
+
+/**
+ * The real idempotency ledger over `transactional_messages` (migration 032). The
+ * run is the only writer; RLS locks clients out.
+ */
+export function dbTransactionalStore(db: Queryable): TransactionalStore {
+  return {
+    async wasSent(kind, idempotencyKey) {
+      const row = await db.query(
+        `select 1 from transactional_messages
+          where kind = $1 and idempotency_key = $2 and status = 'sent' limit 1`,
+        [kind, idempotencyKey],
+      );
+      return (row.rowCount || 0) > 0;
+    },
+    async record(rec) {
+      await db.query(
+        `insert into transactional_messages
+           (kind, channel, idempotency_key, location_id, invoice_number, status, reason, provider_message_id)
+         values ($1, $2, $3, $4, $5, $6, $7, $8)
+         on conflict (kind, idempotency_key, status) do nothing`,
+        [rec.kind, rec.channel, rec.idempotencyKey, rec.locationId, rec.invoiceNumber, rec.status, rec.reason, rec.providerMessageId],
+      );
+    },
+  };
+}
+
+/**
+ * Resolve a payer's email + phone from a family / member / lead through the SAME
+ * payer-first lookup the automation engine uses (`resolveRecipient` /
+ * `resolveFamilyId`). `hardSuppressed` is `false` today — the global-opt-out column
+ * arrives with `com-consent`; a caller that already knows a recipient is suppressed
+ * passes it in, and the choke point enforces it either way.
+ */
+export async function resolveTransactionalContact(
+  db: Sql,
+  target: { familyId?: string | null; memberId?: string | null; leadId?: string | null },
+): Promise<Recipient> {
+  const input: AutomationInput = {
+    trigger: '',
+    locationId: '',
+    familyId: target.familyId ?? null,
+    memberId: target.memberId ?? null,
+    leadId: target.leadId ?? null,
+  };
+  const familyId = await resolveFamilyId(db, input);
+  const email = await resolveRecipient(db, 'email', input, familyId);
+  const phone = await resolveRecipient(db, 'sms', input, familyId);
+  return { email, phone, hardSuppressed: false };
+}
