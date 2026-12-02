@@ -50,7 +50,7 @@ import {
   type SendSmsEnv,
   type SmsFromEnv,
 } from './sms-send.ts';
-import { resolveRecipient, resolveFamilyId, toE164, type AutomationInput } from './automation-run.ts';
+import { resolveRecipient, resolveEmailRecipients, resolveFamilyId, toE164, type AutomationInput } from './automation-run.ts';
 import { reportTransactionalSendFailure, type AlertLog } from './monitoring.ts';
 import type { ChargeRunItem, ChargeRunResult } from './recurring-billing.ts';
 import type { DunningRecord } from './dunning-run.ts';
@@ -67,9 +67,18 @@ export type TransactionalEnv = SendEmailEnv & SendSmsEnv & FromAddressEnv & SmsF
  * A resolved recipient. `email`/`phone` are the channels we may use (either may be
  * null). `hardSuppressed` is the global opt-out: when true NOTHING is sent, even a
  * receipt.
+ *
+ * `emails` is the OPTIONAL fan-out list — the primary plus any secondary address on
+ * file (migration 034), primary first and de-duplicated. When present and non-empty
+ * it is authoritative for the email channel and an email is sent to EVERY address in
+ * it; when absent/empty the single `email` is used, so a caller that only knows one
+ * address behaves exactly as before. The phone stays single — there is no secondary
+ * number. Per-address suppression is honored at send time, so a suppressed secondary
+ * is dropped while the primary still receives (and vice-versa).
  */
 export type Recipient = {
   email?: string | null;
+  emails?: string[] | null;
   phone?: string | null;
   hardSuppressed?: boolean;
 };
@@ -324,12 +333,14 @@ async function deliver(deps: TransactionalDeps, spec: DeliverSpec): Promise<Tran
     if (channel === 'email') {
       const content = spec.rendered.email;
       if (!content) continue;
-      const to = spec.recipient.email;
-      if (!to || !isValidEmail(to)) continue;
+      // The primary plus any secondary address (migration 034), primary first and
+      // de-duplicated. Falls back to the single `email` when no list was resolved.
+      const tos = emailFanout(spec.recipient);
+      if (!tos.length) continue;
       if (typeof deps.emailSender !== 'function') { skipReason = 'no_sender'; continue; }
       const from = fromAddressFor(deps.env, spec.brand);
       if (!from) { skipReason = 'no_from_address'; continue; }
-      return await send(deps, spec, 'email', to.trim(), content.subject, content.text, from);
+      return await sendEmailFanout(deps, spec, tos, content.subject, content.text, from);
     } else {
       const content = spec.rendered.sms;
       if (!content) continue;
@@ -340,6 +351,61 @@ async function deliver(deps: TransactionalDeps, spec: DeliverSpec): Promise<Tran
     }
   }
   return outcome(spec.kind, 'skipped', null, skipReason);
+}
+
+/**
+ * The email addresses to deliver to: the `emails` fan-out list when present,
+ * otherwise the single `email`. Keeps only valid, trimmed addresses and de-dupes
+ * case-insensitively, so a secondary equal to the primary never double-sends.
+ */
+function emailFanout(recipient: Recipient): string[] {
+  const raw = recipient.emails && recipient.emails.length
+    ? recipient.emails
+    : (recipient.email ? [recipient.email] : []);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const value of raw) {
+    if (!value || !isValidEmail(value)) continue;
+    const addr = String(value).trim();
+    const key = addr.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(addr);
+  }
+  return out;
+}
+
+/**
+ * Send one transactional email to EVERY resolved address and fold the per-address
+ * outcomes into one. Each `send` consults the suppression store on its own, so a
+ * suppressed address is dropped while the others still land. Aggregate:
+ *   - `sent`       — at least one address was delivered (its provider id is reported);
+ *   - `failed`     — no address was delivered and at least one hit a real failure;
+ *   - `suppressed` — no address was delivered and every one was hard-suppressed.
+ * Idempotency is unaffected: `deliver` already checked the ledger once for the whole
+ * message, so the fan-out happens within a single logical send.
+ */
+async function sendEmailFanout(
+  deps: TransactionalDeps,
+  spec: DeliverSpec,
+  tos: string[],
+  subject: string,
+  body: string,
+  from: string,
+): Promise<TransactionalOutcome> {
+  let sent: TransactionalOutcome | null = null;
+  let failed: TransactionalOutcome | null = null;
+  let anySuppressed = false;
+  for (const to of tos) {
+    const result = await send(deps, spec, 'email', to, subject, body, from);
+    if (result.status === 'sent') { if (!sent) sent = result; continue; }
+    if (result.status === 'suppressed') { anySuppressed = true; continue; }
+    if (result.status === 'failed' && !failed) failed = result;
+  }
+  if (sent) return sent;
+  if (failed) return failed;
+  if (anySuppressed) return outcome(spec.kind, 'suppressed', null, 'hard_suppressed');
+  return outcome(spec.kind, 'skipped', null, 'no_contact');
 }
 
 /** Put one message on the wire through the shared choke point, catch any throw. */
@@ -614,9 +680,11 @@ export function dbTransactionalStore(db: Queryable): TransactionalStore {
 }
 
 /**
- * Resolve a payer's email + phone from a family / member / lead through the SAME
- * payer-first lookup the automation engine uses (`resolveRecipient` /
- * `resolveFamilyId`). `hardSuppressed` is `false` today — the global-opt-out column
+ * Resolve a payer's email(s) + phone from a family / member / lead through the SAME
+ * payer-first lookup the automation engine uses (`resolveEmailRecipients` /
+ * `resolveRecipient` / `resolveFamilyId`). `emails` carries the primary plus any
+ * secondary address so a receipt/notice fans out to both; `email` is the primary
+ * alone for back-compat. `hardSuppressed` is `false` today — the global-opt-out column
  * arrives with `com-consent`; a caller that already knows a recipient is suppressed
  * passes it in, and the choke point enforces it either way.
  */
@@ -632,7 +700,9 @@ export async function resolveTransactionalContact(
     leadId: target.leadId ?? null,
   };
   const familyId = await resolveFamilyId(db, input);
-  const email = await resolveRecipient(db, 'email', input, familyId);
+  // The full email fan-out set (primary + any secondary), and the primary alone for
+  // back-compat with callers that read `.email`. The phone stays single.
+  const emails = await resolveEmailRecipients(db, input, familyId);
   const phone = await resolveRecipient(db, 'sms', input, familyId);
-  return { email, phone, hardSuppressed: false };
+  return { email: emails[0] ?? null, emails, phone, hardSuppressed: false };
 }
