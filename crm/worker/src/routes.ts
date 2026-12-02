@@ -71,6 +71,8 @@ export type CrmRuntimeEnv = {
   CRM_ALLOW_LOCAL_TOKENS?: string;
   CRM_TOKEN_SECRET?: string;
   FIREBASE_PROJECT_ID?: string;
+  /** Optional build marker surfaced on `/v1/health` (never a secret). */
+  CRM_BUILD_VERSION?: string;
 };
 
 export type CrmLoaders = {

@@ -163,9 +163,13 @@ workers.dev URL from §2 (replace `<URL>` below).
    URL.
 
 3. **Deeper health monitoring is `inf-monitor`.** A scheduled uptime/readiness check,
-   alerting, and a fuller probe suite are a **follow-on item (`inf-monitor`)**, not
-   part of this deploy. This section is the one-time manual confirmation that the
-   deploy came up.
+   alerting, and a fuller probe suite are covered by **`monitoring.md`** (the
+   `inf-monitor` item) — the structured alertable events the Worker emits
+   (`db_probe_failed`, `billing_run_failures`, `dunning_exhausted`, the redacted
+   `error`), how to wire Cloudflare log/error-rate alerts, and the external uptime
+   check on `/v1/health`. This section is only the one-time manual confirmation that
+   the deploy came up. (The health body now also carries `version` + `time`; set the
+   plain var `CRM_BUILD_VERSION` to the build’s git SHA to see which build answered.)
 
 **Do not** flip a feature flag to "test" the deploy. The health route already proves
 the Worker, Hyperdrive, and DB are wired without enabling billing, QBO, delivery, or

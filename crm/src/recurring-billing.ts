@@ -26,6 +26,7 @@ import { attemptCharge, type ChargeEnv } from './charge-gate.ts';
 import { paymentMethodMissing } from './billing-run.ts';
 import { selectCimProfile, type CimMethodType } from './authorize.ts';
 import { CrmError } from './errors.ts';
+import { reportChargeRun, type AlertLog } from './monitoring.ts';
 import type { Queryable } from './payment-link.ts';
 
 /** A stored CIM profile row for the member's family + school. No card data. */
@@ -110,6 +111,12 @@ export type RunChargesDeps = {
   attemptCharge?: typeof attemptCharge;
   /** Injected fetch, threaded through to `attemptCharge` → `submitCharge`. */
   fetch?: typeof fetch;
+  /**
+   * Sink for the alertable `billing_run_failures` event (`monitoring.ts`).
+   * Defaults to `console.error` (single-line JSON, same channel as the Worker's
+   * `db_probe_failed`). A clean run emits nothing. Injected in tests to capture.
+   */
+  log?: AlertLog;
 };
 
 /**
@@ -219,7 +226,7 @@ export async function runScheduledCharges(
   }
 
   const chargedItems = items.filter(i => i.outcome === 'charged');
-  return {
+  const result: ChargeRunResult = {
     mode: 'sandbox',
     submitted: enabled,
     charged: chargedItems.length > 0,
@@ -231,6 +238,13 @@ export async function runScheduledCharges(
     skippedCount: items.filter(i => i.outcome === 'skipped_already_charged').length,
     dryRunCount: items.filter(i => i.outcome === 'dry_run').length,
   };
+
+  // Observability only, never changes the run: raise the alertable event when the
+  // run finished with hard failures. A clean run stays silent. Leak-safe by
+  // construction (see `monitoring.ts`).
+  reportChargeRun(result, { log: deps.log });
+
+  return result;
 }
 
 /**

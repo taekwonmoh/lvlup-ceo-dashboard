@@ -36,6 +36,7 @@ import {
   storeDunningRecords,
   type DunningRecord,
 } from './dunning-run.ts';
+import { reportDunning } from './monitoring.ts';
 import type { ChargeRunItem } from './recurring-billing.ts';
 import type { Queryable } from './payment-link.ts';
 
@@ -313,6 +314,9 @@ export async function reconcileWebhookEvent(
   const advanced = advanceDunning({ result: { items: [decision.item] }, open, runOn: onDate });
   const changed = [...advanced.opened, ...advanced.advanced, ...advanced.exhausted];
   await storeDunningRecords(client, changed);
+  // Observability only: raise the alertable `dunning_exhausted` event if this
+  // webhook reopen drove any ladder to its terminal attempt. Silent otherwise.
+  reportDunning(advanced, { runOn: onDate, source: 'webhook' });
   return { effect: 'reopen', reopened: changed };
 }
 
