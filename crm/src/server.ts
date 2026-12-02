@@ -114,6 +114,7 @@ export function createApp(pool: pg.Pool): App {
       readBody: async () => (await rawPromise).toString('utf8'),
       readRawBody: async () => new Uint8Array(await rawPromise),
       contentType: String(req.headers['content-type'] || ''),
+      anetSignature: String(req.headers['x-anet-signature'] || ''),
       pool,
       env: process.env,
       tokenSecret: process.env.CRM_TOKEN_SECRET || 'dev-only-secret',

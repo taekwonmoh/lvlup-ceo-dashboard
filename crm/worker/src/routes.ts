@@ -39,6 +39,7 @@ import { handlePublicEvents } from '../../src/event-links.ts';
 import { handlePartyRsvp } from '../../src/parties.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
+import { handleAuthnetWebhook, isAuthnetWebhookPath } from '../../src/authnet-webhook.ts';
 import type { SqlPool } from '../../src/query.ts';
 import { clientMessage } from './redact.ts';
 
@@ -50,6 +51,8 @@ export type CrmRuntimeEnv = {
   /** Sandbox credentials. Supplied at runtime as secrets; never committed. Charges stay gated off without them. */
   AUTHORIZENET_API_LOGIN_ID?: string;
   AUTHORIZENET_TRANSACTION_KEY?: string;
+  /** Inbound-webhook Signature Key. Absent → the webhook route is disabled (404). */
+  AUTHORIZENET_WEBHOOK_SIGNATURE_KEY?: string;
   BILLING_CHARGES_ENABLED?: string;
   BILLING_CHARGE_SINK?: string;
   QBO_ENABLED?: string;
@@ -147,6 +150,8 @@ export async function dispatchCrm(input: {
   readBody: () => Promise<string>;
   readRawBody?: () => Promise<Uint8Array>;
   contentType?: string;
+  /** Raw `X-ANET-Signature` header for the inbound Authorize.net webhook. */
+  anetSignature?: string;
   pool: pg.Pool;
   env: CrmRuntimeEnv;
   tokenSecret: string;
@@ -209,6 +214,20 @@ export async function dispatchCrm(input: {
       try { return JSON.parse(text) as Record<string, unknown>; }
       catch { throw new CrmError(400, 'bad_json', 'Send JSON.'); }
     };
+    // Inbound Authorize.net webhook: public to the user-auth layer but
+    // signature-gated, and disabled entirely without a Signature Key. Verified
+    // over the EXACT raw body, so it reads readBody() directly (never JSON.parse).
+    if (isAuthnetWebhookPath(method, parts)) {
+      const webhook = await handleAuthnetWebhook({
+        method,
+        parts,
+        rawBody: await readBody(),
+        signature: input.anetSignature,
+        env,
+        pool: pool as unknown as SqlPool,
+      });
+      if (webhook) return webhook;
+    }
     if (isPublicProShopPath(method, parts)) {
       return await handleProShop({
         method,
