@@ -12,10 +12,10 @@ import {
   BillingFrequencyError,
 } from './billing.ts';
 import { locationIdFromName, matchCimProfiles, type CimProfile } from './gymdesk.ts';
-import type { GuardianRow, EmergencyContactRow, BillingScheduleRow, AccountBalanceRow, ExportRejection } from './gymdesk-export.ts';
+import type { GuardianRow, EmergencyContactRow, BillingScheduleRow, AccountBalanceRow, CheckinRow, RankHistoryRow, ExportRejection } from './gymdesk-export.ts';
 import { findCardPayload } from './charge-gate.ts';
 import { planCimLinks, type CimLinkState, type CimUnlinkedReason, type CimProfileRejection } from './payment-link.ts';
-import { resolveRank } from './ranks.ts';
+import { resolveRank, programByCode } from './ranks.ts';
 
 export type Db = {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }>;
@@ -2044,6 +2044,690 @@ export async function importCimLinks(client: Db, input: {
   await client.query(
     `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-cim-links', 'ok', $1::jsonb, now())`,
     [JSON.stringify(summary)],
+  );
+  return summary;
+}
+
+// ---------------------------------------------------------------------------
+// Attendance (check-in) history and belt/rank history (mig-history).
+//
+// importStaging has already created the members, the identity crosswalk, and one
+// current-rank event per member. This pass brings over the full GymDesk PAST so
+// the CRM's progress tracking and the billing anchor read a real history instead
+// of a blank slate:
+//   - every class check-in, attributed to the migrated member, with its GymDesk
+//     date (preserved verbatim) and location, into imported_checkins;
+//   - the member's derived FIRST check-in date into imported_first_checkins — the
+//     authoritative value a later, separately gated ops-firstcheckin step promotes
+//     onto memberships.first_checkin_at. It is RECORDED here, never applied: this
+//     loader never writes memberships and never changes billing behavior;
+//   - every rank award, raw GymDesk belt resolved through resolveRank to the CRM
+//     rank model, into imported_rank_history, with the latest award per member
+//     flagged is_current (the current rank). The shipped member_rank_events table
+//     is NOT written from here — the current rank is flagged, not clobbered, for a
+//     later gated step to promote.
+//
+// It is RECORD-ONLY. It never charges, never calls the network, and never alters a
+// shipped table (attendance, member_rank_events, memberships). Idempotent on a
+// deterministic GymDesk ref (member + date + class for a check-in; member + rank +
+// date for an award): a re-run of the same export updates in place and never
+// duplicates a check-in or an award. Attendance is high-volume, so existing rows
+// are read once per member (batched) and only changed rows are written.
+// ---------------------------------------------------------------------------
+
+/** GymDesk program labels that are not already a canonical rank program code. */
+const RANK_PROGRAM_ALIASES: Record<string, string> = {
+  tkd: 'songahm',
+  taekwondo: 'songahm',
+  'tae kwon do': 'songahm',
+  songahm: 'songahm',
+  mini: 'mini_tiger',
+  'mini tiger': 'mini_tiger',
+  'mini-tiger': 'mini_tiger',
+  'mini tigers': 'mini_tiger',
+  'mini-tigers': 'mini_tiger',
+  tiger: 'tiger',
+  tigers: 'tiger',
+  ninja: 'goninja',
+  'go ninja': 'goninja',
+  goninja: 'goninja',
+  legacy: 'legacy',
+  mpk: 'mpk',
+  adp: 'adp',
+};
+
+/**
+ * Resolve the GymDesk `program` label on a rank row to a canonical program code
+ * resolveRank understands. A value that is already a known program code is used
+ * as-is; a known alias maps; anything else falls back to Songahm (the default
+ * taekwondo ladder), so an odd label never silently drops the award — it is
+ * recorded, resolved where possible, and flagged where not.
+ */
+export function rankProgramCode(raw: string): string {
+  const key = String(raw || '').trim().toLowerCase();
+  if (key && programByCode(key)) return key;
+  if (RANK_PROGRAM_ALIASES[key]) return RANK_PROGRAM_ALIASES[key];
+  return 'songahm';
+}
+
+/** One rank award resolved through ranks.ts, with the current-rank flag set. */
+export type RankHistoryResolved = {
+  /** GymDesk member id. */
+  memberId: string;
+  rawRank: string;
+  /** The canonical program code resolveRank was asked for. */
+  program: string;
+  /** resolveRank canonical id (e.g. songahm.yellow), or null when unresolved. */
+  canonicalRankId: string | null;
+  /** Rank-ladder position, or null when unresolved. */
+  sortOrder: number | null;
+  awardedOn: string | null;
+  eventType: string;
+  instructor: string;
+  resolved: boolean;
+  /** The latest award for this member — the current rank. */
+  isCurrent: boolean;
+  /** Deterministic GymDesk ref: rk:<member>:<rank>:<date>. */
+  ref: string;
+};
+
+/**
+ * Resolve a list of rank-award rows through ranks.ts and mark each member's
+ * latest award as current. Pure and DB-free. The latest award is the one with the
+ * greatest awarded date; a null date never outranks a real one, ties break by the
+ * higher rank-ladder position and then the later row in the export, so out-of-order
+ * export rows still yield the correct current rank. Input order is preserved.
+ */
+export function planRankHistory(rows: RankHistoryRow[]): RankHistoryResolved[] {
+  const resolved: RankHistoryResolved[] = rows.map((row, index) => {
+    const memberId = String(row.memberId || '').trim();
+    const program = rankProgramCode(row.program);
+    const match = row.rank ? resolveRank(program, row.rank) : null;
+    const rank = match?.rank || null;
+    return {
+      memberId,
+      rawRank: row.rank,
+      program,
+      canonicalRankId: rank?.canonicalId ?? null,
+      sortOrder: rank?.sortOrder ?? null,
+      awardedOn: row.awardedOn,
+      eventType: row.type || 'promotion',
+      instructor: row.instructor || '',
+      resolved: rank != null,
+      isCurrent: false,
+      ref: `rk:${memberId}:${slug(row.rank)}:${row.awardedOn || 'nodate'}`,
+      _index: index,
+    } as RankHistoryResolved & { _index: number };
+  });
+
+  // Pick the current award per member. A later date wins; a null date never beats
+  // a real one; ties go to the higher ladder position, then the later export row.
+  const currentByMember = new Map<string, RankHistoryResolved & { _index: number }>();
+  for (const r of resolved as (RankHistoryResolved & { _index: number })[]) {
+    if (!r.memberId) continue;
+    const held = currentByMember.get(r.memberId);
+    if (!held || rankIsLater(r, held)) currentByMember.set(r.memberId, r);
+  }
+  for (const [, r] of currentByMember) r.isCurrent = true;
+
+  // Drop the private sort index before returning.
+  return resolved.map(({ ...rest }) => {
+    delete (rest as { _index?: number })._index;
+    return rest;
+  });
+}
+
+/** True when award `a` is a later promotion than award `b` (see planRankHistory). */
+function rankIsLater(
+  a: RankHistoryResolved & { _index: number },
+  b: RankHistoryResolved & { _index: number },
+): boolean {
+  const ad = a.awardedOn;
+  const bd = b.awardedOn;
+  if (ad !== bd) {
+    if (ad == null) return false;
+    if (bd == null) return true;
+    return ad > bd;
+  }
+  const as = a.sortOrder ?? -1;
+  const bs = b.sortOrder ?? -1;
+  if (as !== bs) return as > bs;
+  return a._index > b._index;
+}
+
+export type CheckinOutcome = 'inserted' | 'updated' | 'unchanged' | 'skipped';
+export type RankHistoryOutcome = 'inserted' | 'updated' | 'unchanged' | 'skipped';
+
+export type CheckinLoadOutcome = {
+  /** GymDesk member id. */
+  memberId: string;
+  locationId: string;
+  checkinOn: string;
+  className: string;
+  outcome: CheckinOutcome;
+  reason?: string;
+};
+
+export type RankHistoryLoadOutcome = {
+  /** GymDesk member id. */
+  memberId: string;
+  locationId: string;
+  rawRank: string;
+  canonicalRankId: string | null;
+  awardedOn: string | null;
+  resolved: boolean;
+  isCurrent: boolean;
+  outcome: RankHistoryOutcome;
+  reason?: string;
+};
+
+/** The derived first-attendance record ops-firstcheckin would anchor billing to. */
+export type FirstCheckinRecord = {
+  memberId: string;
+  locationId: string;
+  firstCheckinOn: string;
+  lastCheckinOn: string;
+  checkinCount: number;
+};
+
+/** The current (latest) rank per member, for mig-validate. */
+export type CurrentRankRecord = {
+  memberId: string;
+  locationId: string;
+  canonicalRankId: string | null;
+  rawRank: string;
+  awardedOn: string | null;
+  resolved: boolean;
+};
+
+export type AttendanceRankHistorySummary = {
+  checkinsInserted: number;
+  checkinsUpdated: number;
+  checkinsUnchanged: number;
+  checkinsSkipped: number;
+  ranksInserted: number;
+  ranksUpdated: number;
+  ranksUnchanged: number;
+  ranksSkipped: number;
+  /** Recorded rank rows whose belt did not resolve in its program (flagged, kept). */
+  ranksUnresolved: number;
+  /** Distinct migrated members that got at least one recorded check-in. */
+  membersWithCheckins: number;
+  /** Distinct migrated members that got at least one recorded rank award. */
+  membersWithRankHistory: number;
+  /** Derived first-check-in per member — the ops-firstcheckin sink mirror. */
+  firstCheckins: FirstCheckinRecord[];
+  /** Current (latest) rank per member. */
+  currentRanks: CurrentRankRecord[];
+  /** Parser rejections for the check-in export (passed through for visibility). */
+  checkinRejected: ExportRejection[];
+  /** Parser rejections for the rank-history export (passed through). */
+  rankRejected: ExportRejection[];
+  /**
+   * Per-check-in outcomes. Returned for tests/mig-validate; NOT persisted into
+   * import_runs (the durable per-check-in record is the imported_checkins table),
+   * since attendance is high-volume.
+   */
+  checkinOutcomes: CheckinLoadOutcome[];
+  /** Per-award outcomes. Returned for tests/mig-validate; not persisted. */
+  rankOutcomes: RankHistoryLoadOutcome[];
+};
+
+type ResolvedHistMember = { id: string; familyId: string; locationId: string } | null;
+
+/** True when the stored check-in row already holds exactly what this run would write. */
+function checkinRowMatches(prev: Record<string, unknown>, next: {
+  location_id: string;
+  member_id: string;
+  family_id: string;
+  checkin_on: string;
+  class_name: string | null;
+  program: string | null;
+  instructor: string | null;
+}): boolean {
+  const sameStr = (a: unknown, b: string | null) => (a == null ? null : String(a)) === b;
+  const sameDate = (a: unknown, b: string | null) => isoOrNull(a) === b;
+  return (
+    sameStr(prev.location_id, next.location_id) &&
+    String(prev.member_id ?? '') === next.member_id &&
+    sameStr(prev.family_id, next.family_id) &&
+    sameDate(prev.checkin_on, next.checkin_on) &&
+    sameStr(prev.class_name, next.class_name) &&
+    sameStr(prev.program, next.program) &&
+    sameStr(prev.instructor, next.instructor)
+  );
+}
+
+/** True when the stored rank-history row already holds exactly what this run would write. */
+function rankHistoryRowMatches(prev: Record<string, unknown>, next: {
+  location_id: string;
+  member_id: string;
+  family_id: string;
+  raw_rank: string;
+  program: string | null;
+  canonical_rank_id: string | null;
+  rank_id: string | null;
+  sort_order: number | null;
+  awarded_on: string | null;
+  event_type: string | null;
+  instructor: string | null;
+  resolved: boolean;
+  is_current: boolean;
+}): boolean {
+  const sameStr = (a: unknown, b: string | null) => (a == null ? null : String(a)) === b;
+  const sameInt = (a: unknown, b: number | null) => toIntOrNull(a) === b;
+  const sameDate = (a: unknown, b: string | null) => isoOrNull(a) === b;
+  const sameBool = (a: unknown, b: boolean) => (a === true || a === 'true' || a === 't') === b;
+  return (
+    sameStr(prev.location_id, next.location_id) &&
+    String(prev.member_id ?? '') === next.member_id &&
+    sameStr(prev.family_id, next.family_id) &&
+    sameStr(prev.raw_rank, next.raw_rank) &&
+    sameStr(prev.program, next.program) &&
+    sameStr(prev.canonical_rank_id, next.canonical_rank_id) &&
+    sameStr(prev.rank_id, next.rank_id) &&
+    sameInt(prev.sort_order, next.sort_order) &&
+    sameDate(prev.awarded_on, next.awarded_on) &&
+    sameStr(prev.event_type, next.event_type) &&
+    sameStr(prev.instructor, next.instructor) &&
+    sameBool(prev.resolved, next.resolved) &&
+    sameBool(prev.is_current, next.is_current)
+  );
+}
+
+/**
+ * Load each migrated member's attendance history, derived first check-in, and
+ * belt/rank history. Call it after importStaging, in the same transaction. Writes
+ * only imported_checkins / imported_first_checkins / imported_rank_history rows
+ * through the caller; opens no network connection, never writes memberships,
+ * member_rank_events, or the attendance table, and never charges.
+ */
+export async function importAttendanceAndRankHistory(client: Db, input: {
+  checkins: CheckinRow[];
+  rankHistory: RankHistoryRow[];
+  /** Parser rejections (from parseCheckinsCsv) to surface in the summary. */
+  checkinRejected?: ExportRejection[];
+  /** Parser rejections (from parseRankHistoryCsv) to surface in the summary. */
+  rankRejected?: ExportRejection[];
+}): Promise<AttendanceRankHistorySummary> {
+  await client.query(`select crm_private.set_actor('import', '', '')`);
+
+  // Resolve a GymDesk member id to the member/family importStaging created. A miss
+  // means the member was not imported (inactive, unknown location, out of scope) —
+  // their check-ins/awards are skipped, not failed, and nothing is written.
+  const memberCache = new Map<string, ResolvedHistMember>();
+  async function resolveMember(memberId: string): Promise<ResolvedHistMember> {
+    const id = String(memberId || '').trim();
+    if (!id) return null;
+    if (memberCache.has(id)) return memberCache.get(id)!;
+    const found = await client.query(
+      `select id, family_id, location_id from members where firebase_student_key = $1 limit 1`,
+      [`gymdesk_${id}`],
+    );
+    const row = found.rows[0];
+    const resolved: ResolvedHistMember = row
+      ? { id: String(row.id), familyId: String(row.family_id), locationId: String(row.location_id) }
+      : null;
+    memberCache.set(id, resolved);
+    return resolved;
+  }
+
+  // ---- attendance / check-ins ----------------------------------------------
+  const checkinOutcomes: CheckinLoadOutcome[] = [];
+  const firstCheckins: FirstCheckinRecord[] = [];
+  let checkinsInserted = 0;
+  let checkinsUpdated = 0;
+  let checkinsUnchanged = 0;
+  let checkinsSkipped = 0;
+
+  // Group the check-ins by GymDesk member id, preserving order, so existing rows
+  // are read once per member (batched) rather than once per check-in.
+  const checkinsByMember = new Map<string, CheckinRow[]>();
+  for (const c of input.checkins) {
+    const id = String(c.memberId || '').trim();
+    if (!id) continue; // the parser already rejected blank-id rows.
+    const list = checkinsByMember.get(id);
+    if (list) list.push(c);
+    else checkinsByMember.set(id, [c]);
+  }
+
+  for (const [memberId, list] of checkinsByMember) {
+    const member = await resolveMember(memberId);
+    if (!member) {
+      for (const c of list) {
+        checkinsSkipped += 1;
+        checkinOutcomes.push({
+          memberId,
+          locationId: c.locationId || '',
+          checkinOn: c.date,
+          className: c.className,
+          outcome: 'skipped',
+          reason: 'member_not_imported',
+        });
+      }
+      continue;
+    }
+
+    // One batched read of this member's existing check-ins, keyed by ref.
+    const existing = await client.query(
+      `select gymdesk_ref, location_id, member_id, family_id, checkin_on, class_name, program, instructor
+       from imported_checkins where member_id = $1`,
+      [member.id],
+    );
+    const existingByRef = new Map<string, Record<string, unknown>>();
+    // Every check-in date this member has on record, keyed by ref, so the derived
+    // first/last/count span the full history (existing rows plus new ones) and a
+    // re-run that adds nothing leaves them unchanged.
+    const datesByRef = new Map<string, string>();
+    for (const row of existing.rows) {
+      const ref = String(row.gymdesk_ref);
+      existingByRef.set(ref, row);
+      const on = isoOrNull(row.checkin_on);
+      if (on) datesByRef.set(ref, on);
+    }
+
+    for (const c of list) {
+      // The check-in's own school (where they trained) is authoritative; fall back
+      // to the member's home school so the row always has a valid location.
+      const locationId = c.locationId || member.locationId;
+      const ref = `ci:${memberId}:${c.date}:${slug(c.className || c.program || 'class')}`;
+      const next = {
+        location_id: locationId,
+        member_id: member.id,
+        family_id: member.familyId,
+        checkin_on: c.date,
+        class_name: c.className || null,
+        program: c.program || null,
+        instructor: c.instructor || null,
+      };
+
+      const prev = existingByRef.get(ref);
+      let outcome: CheckinOutcome;
+      if (!prev) {
+        await client.query(
+          `insert into imported_checkins
+             (location_id, gymdesk_member_id, member_id, family_id, gymdesk_ref,
+              checkin_on, class_name, program, instructor)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+           on conflict (gymdesk_ref) do nothing`,
+          [
+            next.location_id, memberId, next.member_id, next.family_id, ref,
+            next.checkin_on, next.class_name, next.program, next.instructor,
+          ],
+        );
+        outcome = 'inserted';
+        checkinsInserted += 1;
+      } else if (!checkinRowMatches(prev, next)) {
+        await client.query(
+          `update imported_checkins set
+             location_id = $3, family_id = $4, checkin_on = $5, class_name = $6,
+             program = $7, instructor = $8, imported_at = now()
+           where gymdesk_ref = $1 and member_id = $2`,
+          [ref, next.member_id, next.location_id, next.family_id, next.checkin_on,
+           next.class_name, next.program, next.instructor],
+        );
+        outcome = 'updated';
+        checkinsUpdated += 1;
+      } else {
+        outcome = 'unchanged';
+        checkinsUnchanged += 1;
+      }
+      // The ref de-dupes repeats of the same check-in (existing or within this
+      // run), so each distinct check-in contributes once to the derivation.
+      if (!existingByRef.has(ref)) existingByRef.set(ref, { ...next, gymdesk_ref: ref });
+      datesByRef.set(ref, c.date);
+
+      checkinOutcomes.push({
+        memberId,
+        locationId,
+        checkinOn: c.date,
+        className: c.className,
+        outcome,
+      });
+    }
+
+    // Derive and record the member's first check-in — the ops-firstcheckin anchor
+    // value — across their full attendance history. Keyed on the member's home
+    // school. Read-then-write so a re-run that adds no new check-ins leaves the
+    // record untouched.
+    const allDates = [...datesByRef.values()].sort();
+    const firstOn = allDates[0] || null;
+    const lastOn = allDates[allDates.length - 1] || null;
+    const count = allDates.length;
+    if (firstOn && lastOn) {
+      const existingFc = await client.query(
+        `select first_checkin_on, last_checkin_on, checkin_count
+         from imported_first_checkins where location_id = $1 and gymdesk_member_id = $2 limit 1`,
+        [member.locationId, memberId],
+      );
+      const fcPrev = existingFc.rows[0];
+      const sameFc = fcPrev
+        && isoOrNull(fcPrev.first_checkin_on) === firstOn
+        && isoOrNull(fcPrev.last_checkin_on) === lastOn
+        && toIntOrNull(fcPrev.checkin_count) === count;
+      if (!fcPrev) {
+        await client.query(
+          `insert into imported_first_checkins
+             (location_id, gymdesk_member_id, member_id, family_id,
+              first_checkin_on, last_checkin_on, checkin_count)
+           values ($1, $2, $3, $4, $5, $6, $7)
+           on conflict (location_id, gymdesk_member_id) do nothing`,
+          [member.locationId, memberId, member.id, member.familyId, firstOn, lastOn, count],
+        );
+      } else if (!sameFc) {
+        await client.query(
+          `update imported_first_checkins set
+             member_id = $3, family_id = $4, first_checkin_on = $5, last_checkin_on = $6,
+             checkin_count = $7, imported_at = now()
+           where location_id = $1 and gymdesk_member_id = $2`,
+          [member.locationId, memberId, member.id, member.familyId, firstOn, lastOn, count],
+        );
+      }
+      firstCheckins.push({
+        memberId,
+        locationId: member.locationId,
+        firstCheckinOn: firstOn,
+        lastCheckinOn: lastOn,
+        checkinCount: count,
+      });
+    }
+  }
+
+  // ---- belt / rank history --------------------------------------------------
+  const rankOutcomes: RankHistoryLoadOutcome[] = [];
+  const currentRanks: CurrentRankRecord[] = [];
+  let ranksInserted = 0;
+  let ranksUpdated = 0;
+  let ranksUnchanged = 0;
+  let ranksSkipped = 0;
+  let ranksUnresolved = 0;
+  let membersWithRankHistory = 0;
+
+  const planned = planRankHistory(input.rankHistory);
+  const ranksByMember = new Map<string, RankHistoryResolved[]>();
+  for (const r of planned) {
+    if (!r.memberId) continue;
+    const list = ranksByMember.get(r.memberId);
+    if (list) list.push(r);
+    else ranksByMember.set(r.memberId, [r]);
+  }
+
+  // Resolve a canonical rank id to the CRM ranks.id once each.
+  const rankIdCache = new Map<string, string | null>();
+  async function resolveRankId(canonicalId: string | null): Promise<string | null> {
+    if (!canonicalId) return null;
+    if (rankIdCache.has(canonicalId)) return rankIdCache.get(canonicalId)!;
+    const found = await client.query(`select id from ranks where canonical_id = $1`, [canonicalId]);
+    const id = found.rows[0]?.id != null ? String(found.rows[0].id) : null;
+    rankIdCache.set(canonicalId, id);
+    return id;
+  }
+
+  for (const [memberId, list] of ranksByMember) {
+    const member = await resolveMember(memberId);
+    if (!member) {
+      for (const r of list) {
+        ranksSkipped += 1;
+        rankOutcomes.push({
+          memberId,
+          locationId: '',
+          rawRank: r.rawRank,
+          canonicalRankId: r.canonicalRankId,
+          awardedOn: r.awardedOn,
+          resolved: r.resolved,
+          isCurrent: r.isCurrent,
+          outcome: 'skipped',
+          reason: 'member_not_imported',
+        });
+        if (r.isCurrent) {
+          currentRanks.push({
+            memberId,
+            locationId: '',
+            canonicalRankId: r.canonicalRankId,
+            rawRank: r.rawRank,
+            awardedOn: r.awardedOn,
+            resolved: r.resolved,
+          });
+        }
+      }
+      continue;
+    }
+    membersWithRankHistory += 1;
+
+    const existing = await client.query(
+      `select gymdesk_ref, location_id, member_id, family_id, raw_rank, program,
+              canonical_rank_id, rank_id, sort_order, awarded_on, event_type, instructor,
+              resolved, is_current
+       from imported_rank_history where member_id = $1`,
+      [member.id],
+    );
+    const existingByRef = new Map<string, Record<string, unknown>>();
+    for (const row of existing.rows) existingByRef.set(String(row.gymdesk_ref), row);
+
+    for (const r of list) {
+      if (!r.resolved) ranksUnresolved += 1;
+      const rankId = await resolveRankId(r.canonicalRankId);
+      const next = {
+        location_id: member.locationId,
+        member_id: member.id,
+        family_id: member.familyId,
+        raw_rank: r.rawRank,
+        program: r.program || null,
+        canonical_rank_id: r.canonicalRankId,
+        rank_id: rankId,
+        sort_order: r.sortOrder,
+        awarded_on: r.awardedOn,
+        event_type: r.eventType || null,
+        instructor: r.instructor || null,
+        resolved: r.resolved,
+        is_current: r.isCurrent,
+      };
+
+      const prev = existingByRef.get(r.ref);
+      let outcome: RankHistoryOutcome;
+      if (!prev) {
+        await client.query(
+          `insert into imported_rank_history
+             (location_id, gymdesk_member_id, member_id, family_id, gymdesk_ref, raw_rank,
+              program, canonical_rank_id, rank_id, sort_order, awarded_on, event_type,
+              instructor, resolved, is_current)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+           on conflict (gymdesk_ref) do nothing`,
+          [
+            next.location_id, memberId, next.member_id, next.family_id, r.ref, next.raw_rank,
+            next.program, next.canonical_rank_id, next.rank_id, next.sort_order, next.awarded_on,
+            next.event_type, next.instructor, next.resolved, next.is_current,
+          ],
+        );
+        outcome = 'inserted';
+        ranksInserted += 1;
+      } else if (!rankHistoryRowMatches(prev, next)) {
+        await client.query(
+          `update imported_rank_history set
+             location_id = $3, family_id = $4, raw_rank = $5, program = $6, canonical_rank_id = $7,
+             rank_id = $8, sort_order = $9, awarded_on = $10, event_type = $11, instructor = $12,
+             resolved = $13, is_current = $14, imported_at = now()
+           where gymdesk_ref = $1 and member_id = $2`,
+          [
+            r.ref, next.member_id, next.location_id, next.family_id, next.raw_rank, next.program,
+            next.canonical_rank_id, next.rank_id, next.sort_order, next.awarded_on, next.event_type,
+            next.instructor, next.resolved, next.is_current,
+          ],
+        );
+        outcome = 'updated';
+        ranksUpdated += 1;
+      } else {
+        outcome = 'unchanged';
+        ranksUnchanged += 1;
+      }
+
+      rankOutcomes.push({
+        memberId,
+        locationId: member.locationId,
+        rawRank: r.rawRank,
+        canonicalRankId: r.canonicalRankId,
+        awardedOn: r.awardedOn,
+        resolved: r.resolved,
+        isCurrent: r.isCurrent,
+        outcome,
+      });
+      if (r.isCurrent) {
+        currentRanks.push({
+          memberId,
+          locationId: member.locationId,
+          canonicalRankId: r.canonicalRankId,
+          rawRank: r.rawRank,
+          awardedOn: r.awardedOn,
+          resolved: r.resolved,
+        });
+      }
+    }
+  }
+
+  const summary: AttendanceRankHistorySummary = {
+    checkinsInserted,
+    checkinsUpdated,
+    checkinsUnchanged,
+    checkinsSkipped,
+    ranksInserted,
+    ranksUpdated,
+    ranksUnchanged,
+    ranksSkipped,
+    ranksUnresolved,
+    membersWithCheckins: firstCheckins.length,
+    membersWithRankHistory,
+    firstCheckins,
+    currentRanks,
+    checkinRejected: input.checkinRejected || [],
+    rankRejected: input.rankRejected || [],
+    checkinOutcomes,
+    rankOutcomes,
+  };
+
+  // Persist counts, the first-check-in rollup, current ranks, and rejections, but
+  // NOT the per-check-in / per-award outcome arrays: the durable per-row record is
+  // the imported_checkins / imported_rank_history tables, and attendance is
+  // high-volume. mig-validate reconciles from the tables and this rollup.
+  const persisted = {
+    checkinsInserted,
+    checkinsUpdated,
+    checkinsUnchanged,
+    checkinsSkipped,
+    ranksInserted,
+    ranksUpdated,
+    ranksUnchanged,
+    ranksSkipped,
+    ranksUnresolved,
+    membersWithCheckins: firstCheckins.length,
+    membersWithRankHistory,
+    firstCheckins,
+    currentRanks,
+    checkinRejected: input.checkinRejected || [],
+    rankRejected: input.rankRejected || [],
+  };
+  await client.query(
+    `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-attendance-rank-history', 'ok', $1::jsonb, now())`,
+    [JSON.stringify(persisted)],
   );
   return summary;
 }

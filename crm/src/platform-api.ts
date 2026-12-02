@@ -12,8 +12,8 @@ import { fetchCustomerProfile, maskStoredProfile, profileReadConfigured } from '
 import { compareShadowDay, type ShadowMember } from './shadow-billing.ts';
 import { membershipCadence, merchantAccountFor } from './billing.ts';
 import { billingRunGates } from './billing-run.ts';
-import { blankMemberIdReport, importAccountBalances, importBillingSchedules, importCimLinks, importHouseholdsAndContacts, importStaging, parsePayments, parseStagingImport, type AccountBalancesSummary, type BillingSchedulesSummary, type CimLinksSummary, type HouseholdContactsSummary, type StagingHold, type StagingWaiver } from './import-job.ts';
-import { parseGuardiansCsv, parseEmergencyContactsCsv, parseBillingSchedulesCsv, parseBalancesCsv } from './gymdesk-export.ts';
+import { blankMemberIdReport, importAccountBalances, importAttendanceAndRankHistory, importBillingSchedules, importCimLinks, importHouseholdsAndContacts, importStaging, parsePayments, parseStagingImport, type AccountBalancesSummary, type AttendanceRankHistorySummary, type BillingSchedulesSummary, type CimLinksSummary, type HouseholdContactsSummary, type StagingHold, type StagingWaiver } from './import-job.ts';
+import { parseGuardiansCsv, parseEmergencyContactsCsv, parseBillingSchedulesCsv, parseBalancesCsv, parseCheckinsCsv, parseRankHistoryCsv } from './gymdesk-export.ts';
 import { importPaymentCrosswalk, normalizeCimProfiles, storeVaultedProfile } from './payment-link.ts';
 import type { CimProfile } from './gymdesk.ts';
 import { pathAhead } from './journey.ts';
@@ -144,6 +144,10 @@ export async function handlePlatform(input: {
      * route stays byte-identical by default. Never charges and enables no gate.
      */
     linkCimProfiles?: boolean;
+    /** GymDesk attendance/check-in export (mig-history). Optional; the loader runs only when present. */
+    checkinsCsv?: string;
+    /** GymDesk belt/rank-history export (mig-history). Optional; the loader runs only when present. */
+    rankHistoryCsv?: string;
   }>;
   now?: Date;
 }): Promise<{ status: number; body: unknown } | null> {
@@ -432,11 +436,29 @@ export async function handlePlatform(input: {
         parserRejected: normalized.rejected,
       }));
     }
+    // mig-history: record each imported member's attendance (check-in) history and
+    // belt/rank history when the export carries them. Runs after the member load,
+    // in its own transaction, and only writes imported_checkins /
+    // imported_first_checkins / imported_rank_history rows — it never touches
+    // memberships, member_rank_events, the attendance table, or any charge path.
+    // The derived first check-in is recorded for a later gated ops-firstcheckin
+    // step, never applied here. Absent CSVs leave the route exactly as before.
+    let attendanceRankHistory: AttendanceRankHistorySummary | null = null;
+    if (fx.checkinsCsv || fx.rankHistoryCsv) {
+      const parsedCheckins = fx.checkinsCsv ? parseCheckinsCsv(fx.checkinsCsv) : { rows: [], rejected: [] };
+      const parsedRanks = fx.rankHistoryCsv ? parseRankHistoryCsv(fx.rankHistoryCsv) : { rows: [], rejected: [] };
+      attendanceRankHistory = await withTx(pool, client => importAttendanceAndRankHistory(client, {
+        checkins: parsedCheckins.rows,
+        rankHistory: parsedRanks.rows,
+        checkinRejected: parsedCheckins.rejected,
+        rankRejected: parsedRanks.rejected,
+      }));
+    }
     const crosswalkCsv = fx.paymentCrosswalkCsv;
     const paymentCrosswalk = crosswalkCsv
       ? await withTx(pool, client => importPaymentCrosswalk(client, crosswalkCsv))
       : null;
-    return { status: 200, body: { ...summary, households, billingSchedules, accountBalances, cimLinks, paymentCrosswalk } };
+    return { status: 200, body: { ...summary, households, billingSchedules, accountBalances, cimLinks, attendanceRankHistory, paymentCrosswalk } };
   }
 
   if (method === 'POST' && parts[1] === 'imports' && parts[2] === 'payment-crosswalk') {
