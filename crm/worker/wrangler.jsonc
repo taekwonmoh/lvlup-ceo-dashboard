@@ -39,6 +39,7 @@
     "PARTY_RSVP_ENABLED": "0",
     "PARTY_HOST_VIEW_DAYS": "7",
     "CHECKIN_ENABLED": "0",
+    "BOOKING_ENABLED": "0",
     "CRM_ALLOW_LOCAL_TOKENS": "0",
     "FIREBASE_PROJECT_ID": "lvlup-members-app"
   }

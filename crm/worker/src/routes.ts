@@ -34,6 +34,7 @@ import { handleDesk } from '../../src/desk.ts';
 import { handleProductivity } from '../../src/productivity.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
 import { isCheckinPath, recordCheckin } from '../../src/door-checkin.ts';
+import { bookClassSeat, cancelClassSeat, isBookingPath } from '../../src/booking-capacity.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -74,6 +75,10 @@ export type CrmRuntimeEnv = {
   /** Live door check-in capture (ops-checkin). Off ('0') ships the recorder dark:
    *  the route returns disabled and writes nothing. Attendance-only; never charges. */
   CHECKIN_ENABLED?: string;
+  /** Live booking & capacity enforcement (ops-booking). Off ('0') ships the
+   *  self-service booking/cancel path dark: the route returns disabled and reads
+   *  and writes nothing. Scheduling-only; a reserved or waitlisted seat never charges. */
+  BOOKING_ENABLED?: string;
   WATCHLIST_WEBHOOK_SECRET?: string;
   /** Resend email provider. The API key is a secret (`wrangler secret put`); the
    *  from-addresses are non-secret verified-identity config. Email delivery is
@@ -489,6 +494,20 @@ export async function dispatchCrm(input: {
         } catch { /* attendance is recorded; anchor promotion is best-effort */ }
       }
       return res;
+    }
+    // Live booking & capacity enforcement (ops-booking). Self-service family
+    // booking of a class seat, gated off by BOOKING_ENABLED. Enforces capacity
+    // atomically (a per-session row lock), rolls a full class to the waitlist,
+    // refuses a double-book, and scopes the member to the signed-in family —
+    // scheduling only, never a charge. The preview platform-api booking routes
+    // are untouched; this is the hardened path that is safe to enable live.
+    if (isBookingPath(method, parts)) {
+      const sqlPool = pool as unknown as SqlPool;
+      const payload = await readJson();
+      if (parts.length === 4 && parts[3] === 'cancel') {
+        return await cancelClassSeat(sqlPool, actor, { ...payload, bookingId: parts[2] }, env);
+      }
+      return await bookClassSeat(sqlPool, actor, payload, env);
     }
     if (isStaffWave1Path(method, parts, url.searchParams)) {
       return await handleWave1({
