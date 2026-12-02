@@ -14,6 +14,7 @@ import { membershipCadence, merchantAccountFor } from './billing.ts';
 import { billingRunGates } from './billing-run.ts';
 import { blankMemberIdReport, importAccountBalances, importAttendanceAndRankHistory, importBillingSchedules, importCimLinks, importHouseholdsAndContacts, importStaging, parsePayments, parseStagingImport, type AccountBalancesSummary, type AttendanceRankHistorySummary, type BillingSchedulesSummary, type CimLinksSummary, type HouseholdContactsSummary, type StagingHold, type StagingWaiver } from './import-job.ts';
 import { parseGuardiansCsv, parseEmergencyContactsCsv, parseBillingSchedulesCsv, parseBalancesCsv, parseCheckinsCsv, parseRankHistoryCsv } from './gymdesk-export.ts';
+import { runMigrationValidation } from './mig-validate.ts';
 import { importPaymentCrosswalk, normalizeCimProfiles, storeVaultedProfile } from './payment-link.ts';
 import type { CimProfile } from './gymdesk.ts';
 import { pathAhead } from './journey.ts';
@@ -58,6 +59,7 @@ export function isAuthedPlatformPath(parts: string[]) {
     return true;
   }
   if (head === 'imports' && parts[2] === 'gymdesk-staging') return true;
+  if (head === 'migration' && parts[2] === 'validate') return true;
   if (head === 'payment-profiles' && parts[2] === 'accept') return true;
   if (head === 'families' && (parts[3] === 'switcher' || parts[3] === 'timeline' || parts[3] === 'statements' || parts[3] === 'geofence-opt-in' || parts[3] === 'credits')) return true;
   if (head === 'referrals') return true;
@@ -459,6 +461,27 @@ export async function handlePlatform(input: {
       ? await withTx(pool, client => importPaymentCrosswalk(client, crosswalkCsv))
       : null;
     return { status: 200, body: { ...summary, households, billingSchedules, accountBalances, cimLinks, attendanceRankHistory, paymentCrosswalk } };
+  }
+
+  // mig-validate: READ-ONLY reconciliation of the migrated CRM state against the
+  // GymDesk export — proves member counts and dollar totals match before cutover
+  // trusts the data. It only SELECTs the additive imported_* record tables and
+  // re-parses the export; it never writes a table, never runs a loader, never
+  // charges, and flips no gate. Finance/owner only, since it reports revenue
+  // totals per school.
+  if (method === 'GET' && parts[1] === 'migration' && parts[2] === 'validate') {
+    if (role !== 'owner' && !actor.canFinance) throw new CrmError(403, 'forbidden', 'Finance access required.');
+    if (!input.loadStaging) throw new CrmError(403, 'import_local_only', 'Validation reconciles against the fixture export files from the job.');
+    const fx = await input.loadStaging();
+    const report = await runMigrationValidation(pool, {
+      membersCsv: fx.membersCsv,
+      billingSchedulesCsv: fx.billingSchedulesCsv,
+      balancesCsv: fx.balancesCsv,
+      checkinsCsv: fx.checkinsCsv,
+      rankHistoryCsv: fx.rankHistoryCsv,
+      profiles: fx.profiles,
+    });
+    return { status: 200, body: report };
   }
 
   if (method === 'POST' && parts[1] === 'imports' && parts[2] === 'payment-crosswalk') {

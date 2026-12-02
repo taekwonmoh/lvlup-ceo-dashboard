@@ -151,3 +151,31 @@ than guessing; `mig-validate` surfaces blanks.
 - Files are **untrusted export data**: keep each pull in its own directory and
   pass paths to the parsers; the parsers never execute file content.
 - No card/bank account numbers appear in any file (see the note at the top).
+
+## 6. Validation (`mig-validate`)
+
+The final migration step is a **read-only** reconciliation, exposed as
+`GET /v1/platform/migration/validate` (finance/owner only). It re-parses the
+export (source of truth) and reads the additive `imported_*` record tables, then
+reports — **per location and company-wide** — source total, migrated total,
+delta, and PASS/FAIL for:
+
+- **member count** — in-scope export members vs. the loaded members
+  (identity crosswalk).
+- **recurring billing $** — export schedule amounts vs.
+  `imported_billing_schedules`.
+- **account balances $** — signed balance + creditable, export vs.
+  `imported_account_balances`.
+- **CIM link coverage** — every imported member has a reconciliation record;
+  linked vs. unlinked (by `unlinked_reason`), plus orphan CIM profiles.
+- **attendance / rank rows** — export vs. `imported_checkins` /
+  `imported_rank_history`.
+
+Tolerance is **exact** for counts and **zero-cent** for dollar totals. It rolls
+up, as explicit FAILs, the loader outcomes it does not recompute: a schedule
+flagged `reconciliation='conflict'` (with the member id), and any parser rows
+dropped as rejected. Unlinked CIM families and unresolved belts are surfaced for
+review. The endpoint **only reads** — it never migrates, charges, or flips a
+gate (`crm/src/mig-validate.ts`: `computeSourceTotals` and
+`buildReconciliationReport` are pure; only `readMigratedTotals` touches the DB,
+through plain SELECTs).
