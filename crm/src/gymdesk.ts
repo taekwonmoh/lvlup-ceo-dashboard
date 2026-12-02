@@ -50,25 +50,49 @@ export function locationIdFromName(name: string) {
   return LOC[key] || '';
 }
 
-function parseCsv(text: string) {
+/**
+ * Pick the delimiter from the first non-empty line: a tab when the header has
+ * more tabs than commas, otherwise a comma. GymDesk exports are offered as CSV
+ * and TSV, so the shared parser reads both without a flag.
+ */
+function detectDelimiter(text: string): ',' | '\t' {
+  const firstLine = (text.replace(/^﻿/, '').split('\n').find(l => l.trim()) || '');
+  const tabs = (firstLine.match(/\t/g) || []).length;
+  const commas = (firstLine.match(/,/g) || []).length;
+  return tabs > commas ? '\t' : ',';
+}
+
+/**
+ * Tolerant delimited-table reader shared by every GymDesk export parser.
+ * Handles quoted fields, escaped quotes, CRLF, a leading BOM, and auto-detects
+ * CSV vs TSV. Blank lines are dropped. Returns raw string cells; callers map
+ * headers and coerce types.
+ */
+export function parseTable(text: string, delim?: ',' | '\t'): string[][] {
+  const clean = text.replace(/^﻿/, '');
+  const d = delim || detectDelimiter(clean);
   const rows: string[][] = [];
   let row: string[] = [];
   let cur = '';
   let q = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
+  for (let i = 0; i < clean.length; i++) {
+    const c = clean[i];
     if (q) {
       if (c === '"') {
-        if (text[i + 1] === '"') { cur += '"'; i++; }
+        if (clean[i + 1] === '"') { cur += '"'; i++; }
         else q = false;
       } else cur += c;
     } else if (c === '"') q = true;
-    else if (c === ',') { row.push(cur); cur = ''; }
+    else if (c === d) { row.push(cur); cur = ''; }
     else if (c === '\n') { row.push(cur); rows.push(row); row = []; cur = ''; }
     else if (c !== '\r') cur += c;
   }
   if (cur || row.length) { row.push(cur); rows.push(row); }
   return rows.filter(r => r.some(c => c.trim()));
+}
+
+function parseCsv(text: string) {
+  return parseTable(text);
 }
 
 export function parseMembersCsv(text: string): MemberRow[] {

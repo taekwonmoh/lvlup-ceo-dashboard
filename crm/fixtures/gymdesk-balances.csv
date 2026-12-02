@@ -1,0 +1,5 @@
+member_id,household_id,balance,prepaid_credits,as_of,location
+10000001,H-70001,0.00,0.00,2026-11-30,Waunakee
+10000002,H-70002,45.00,0.00,2026-11-30,Verona
+10000003,H-70001,(25.00),120.00,2026-11-30,Waunakee
+10000004,H-70003,199.00,0.00,2026-11-30,East Madison
