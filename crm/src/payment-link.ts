@@ -315,6 +315,53 @@ export async function importPaymentCrosswalk(client: Queryable, csv: string): Pr
   return { linked, rejected, submitted: false, charged: false };
 }
 
+export type VaultedProfileInput = {
+  /** The school's merchant account id (from merchantAccountFor). */
+  merchantLocationId: string;
+  familyId: string;
+  customerProfileId: string;
+  paymentProfileId: string;
+  methodType: CimMethodType | null;
+  expMonth?: number | null;
+  expYear?: number | null;
+  isDefault?: boolean;
+};
+
+/**
+ * Persist a freshly vaulted CIM customer+payment profile into `payment_profiles`,
+ * the same table and conflict key the charge path reads. The ids come from
+ * Authorize.net's sandbox `createCustomerProfile`; no card number, last-4, or bank
+ * number is ever stored. A row is `environment='sandbox'`, `link_status='confirmed'`.
+ */
+export async function storeVaultedProfile(client: Queryable, input: VaultedProfileInput): Promise<void> {
+  if (!/^\d{1,12}$/.test(input.customerProfileId) || !/^\d{1,12}$/.test(input.paymentProfileId)) {
+    throw new CrmError(400, 'profile_required', 'A numeric CIM customer and payment profile id are required.');
+  }
+  await client.query(
+    `insert into payment_profiles
+       (location_id, family_id, customer_profile_id, payment_profile_id, method_type, exp_month, exp_year, is_default, environment, link_status)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, 'sandbox', 'confirmed')
+     on conflict (location_id, customer_profile_id, payment_profile_id)
+     do update set
+       method_type = coalesce(excluded.method_type, payment_profiles.method_type),
+       exp_month = coalesce(excluded.exp_month, payment_profiles.exp_month),
+       exp_year = coalesce(excluded.exp_year, payment_profiles.exp_year),
+       is_default = excluded.is_default,
+       link_status = 'confirmed',
+       family_id = excluded.family_id`,
+    [
+      input.merchantLocationId,
+      input.familyId,
+      input.customerProfileId,
+      input.paymentProfileId,
+      input.methodType,
+      input.expMonth ?? null,
+      input.expYear ?? null,
+      input.isDefault ?? true,
+    ],
+  );
+}
+
 export type HouseholdForLink = {
   familyId: string;
   locationId: string;

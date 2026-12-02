@@ -1,0 +1,11 @@
+{
+  "customerProfileId": "920000055",
+  "customerPaymentProfileIdList": ["830000061"],
+  "validationDirectResponseList": [],
+  "messages": {
+    "resultCode": "Ok",
+    "message": [
+      { "code": "I00001", "text": "Successful." }
+    ]
+  }
+}

@@ -4,13 +4,22 @@
  * This file never calls the network and never accepts a card number.
  */
 import { CrmError } from './errors.ts';
+import { findCardPayload } from './card-guard.ts';
 import {
   authorizeMode,
   buildChargeProfileRequest,
+  buildCreateCustomerPaymentProfileRequest,
+  buildCreateCustomerProfileRequest,
+  createCimProfile,
   submitCharge,
   type ChargeResult,
+  type CreateCimProfileResult,
   type SubmitChargeDeps,
 } from './authorize.ts';
+
+// Re-exported so existing importers (payment-link.ts, platform-api.ts) keep
+// their `import { findCardPayload } from './charge-gate.ts'` working.
+export { findCardPayload };
 
 export type ChargeEnv = {
   BILLING_CHARGES_ENABLED?: string;
@@ -33,37 +42,6 @@ export type ChargeBody = {
   cvv?: string;
   pan?: string;
 };
-
-const CARD_KEYS = /^(cardnumber|card_number|cvv|cvc|pan|accountnumber|account_number)$/i;
-
-export function findCardPayload(value: unknown, path = ''): string | null {
-  if (value == null) return null;
-  if (typeof value === 'string') {
-    const compact = value.replace(/[ -]/g, '');
-    if (/^\d{13,19}$/.test(compact)) return path || 'value';
-    return null;
-  }
-  if (typeof value === 'number') {
-    const text = String(value);
-    if (/^\d{13,19}$/.test(text)) return path || 'value';
-    return null;
-  }
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) {
-      const hit = findCardPayload(value[i], `${path}[${i}]`);
-      if (hit) return hit;
-    }
-    return null;
-  }
-  if (typeof value === 'object') {
-    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-      if (CARD_KEYS.test(key)) return key;
-      const hit = findCardPayload(child, path ? `${path}.${key}` : key);
-      if (hit) return hit;
-    }
-  }
-  return null;
-}
 
 export type ChargeSink = (request: unknown) => void;
 
@@ -146,4 +124,111 @@ export async function attemptCharge(
     deps,
   );
   return { ...result, paymentProfileType };
+}
+
+// ---------------------------------------------------------------------------
+// CIM profile create (Accept.js capture → stored CIM customer+payment profile).
+// Same gate as the charge path: default off, sandbox only, live refused, no card
+// number ever accepted. The only thing that crosses the wire is the opaque token.
+// ---------------------------------------------------------------------------
+
+export type CreateProfileBody = {
+  /** The Accept.js opaque token. A raw PAN is never accepted. */
+  opaqueData?: { dataDescriptor?: string; dataValue?: string };
+  /** When set, a payment profile is added to this EXISTING CIM customer. */
+  customerProfileId?: string;
+  merchantCustomerId?: string;
+  description?: string;
+  email?: string;
+  apiLoginId?: string;
+  /** Present only so the gate can reject it if someone slips a card in. */
+  cardNumber?: string;
+  cvv?: string;
+  pan?: string;
+};
+
+/**
+ * Shared gate for the profile-create preview builder and the live-sandbox vault.
+ * Refuses a card payload, refuses unless the charge flag is on and the mode is
+ * sandbox, refuses live, and requires a plausible Accept.js token. Returns the
+ * token parts and the optional existing customer profile id.
+ */
+function guardCreateProfile(env: ChargeEnv, body: CreateProfileBody): {
+  dataDescriptor: string;
+  dataValue: string;
+  customerProfileId: string;
+} {
+  if (findCardPayload(body)) {
+    throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. Use Accept.js.');
+  }
+  if (env.BILLING_CHARGES_ENABLED !== '1') {
+    throw new CrmError(403, 'charges_disabled', 'Charging is off.');
+  }
+  authorizeMode(env);
+  if (env.AUTHORIZENET_LIVE === '1') {
+    throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off.');
+  }
+  const dataDescriptor = String(body.opaqueData?.dataDescriptor || '');
+  const dataValue = String(body.opaqueData?.dataValue || '');
+  if (!dataDescriptor || dataValue.length < 8) {
+    throw new CrmError(400, 'bad_token', 'An Accept.js token is required.');
+  }
+  const customerProfileId = body.customerProfileId ? String(body.customerProfileId) : '';
+  if (customerProfileId && !/^\d{1,20}$/.test(customerProfileId)) {
+    throw new CrmError(400, 'profile_required', 'An existing CIM profile id must be numeric.');
+  }
+  return { dataDescriptor, dataValue, customerProfileId };
+}
+
+/**
+ * Builds the CIM profile-create request body when the flag is on and the mode is
+ * sandbox, without calling the network. A test sink may observe the body. The
+ * transaction key stays the `[secret]` placeholder, so nothing secret is built in.
+ */
+export function prepareCreateProfile(env: ChargeEnv, body: CreateProfileBody, sink?: ChargeSink) {
+  const { dataDescriptor, dataValue, customerProfileId } = guardCreateProfile(env, body);
+  const opaqueData = { dataDescriptor, dataValue };
+  const request = customerProfileId
+    ? buildCreateCustomerPaymentProfileRequest({
+        apiLoginId: body.apiLoginId || 'sandbox-login',
+        customerProfileId,
+        opaqueData,
+      })
+    : buildCreateCustomerProfileRequest({
+        apiLoginId: body.apiLoginId || 'sandbox-login',
+        opaqueData,
+        merchantCustomerId: body.merchantCustomerId,
+        description: body.description,
+        email: body.email,
+      });
+  if (env.BILLING_CHARGE_SINK === 'mock' && sink) sink(request);
+  return { stored: false as const, mode: 'sandbox' as const, request };
+}
+
+/**
+ * Actually vault an Accept.js token into a CIM customer+payment profile against
+ * the Authorize.net SANDBOX. Same gate as `prepareCreateProfile`, then hands off
+ * to `createCimProfile`, which reads real credentials from env and POSTs to the
+ * sandbox endpoint. Default off → the gate throws before any network call.
+ *
+ * Returns the stored CIM ids. A duplicate (E00039) is treated as success.
+ */
+export async function attemptCreateProfile(
+  env: ChargeEnv,
+  body: CreateProfileBody,
+  deps: SubmitChargeDeps = {},
+): Promise<CreateCimProfileResult> {
+  const { dataDescriptor, dataValue, customerProfileId } = guardCreateProfile(env, body);
+  return createCimProfile(
+    env,
+    {
+      apiLoginId: body.apiLoginId,
+      opaqueData: { dataDescriptor, dataValue },
+      customerProfileId: customerProfileId || undefined,
+      merchantCustomerId: body.merchantCustomerId,
+      description: body.description,
+      email: body.email,
+    },
+    deps,
+  );
 }

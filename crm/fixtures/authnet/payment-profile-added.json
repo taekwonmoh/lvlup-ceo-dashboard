@@ -1,0 +1,11 @@
+{
+  "customerProfileId": "920000055",
+  "customerPaymentProfileId": "830000077",
+  "validationDirectResponse": "1,1,1,This transaction has been approved.",
+  "messages": {
+    "resultCode": "Ok",
+    "message": [
+      { "code": "I00001", "text": "Successful." }
+    ]
+  }
+}

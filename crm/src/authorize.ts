@@ -3,6 +3,7 @@
  * This module never calls the network and never submits a charge.
  */
 import { CrmError } from './errors.ts';
+import { findCardPayload } from './card-guard.ts';
 
 export type AuthNetEnv = {
   AUTHORIZENET_MODE?: string;
@@ -66,6 +67,74 @@ export function buildChargeProfileRequest(input: {
         },
         order: { invoiceNumber: input.invoiceNumber },
       },
+    },
+  };
+}
+
+export type AcceptOpaqueData = { dataDescriptor: string; dataValue: string };
+
+/**
+ * `createCustomerProfileRequest` — vault an Accept.js token into a NEW CIM
+ * customer profile with one payment profile. The opaque token is nested at
+ * `profile.paymentProfiles.payment.opaqueData`, exactly where Authorize.net
+ * expects it. No card number is ever placed in this body; only the token.
+ *
+ * The transaction key defaults to the `[secret]` placeholder (so a previewed or
+ * logged request never carries a real key), exactly like `buildChargeProfileRequest`.
+ */
+export function buildCreateCustomerProfileRequest(input: {
+  apiLoginId: string;
+  opaqueData: AcceptOpaqueData;
+  merchantCustomerId?: string;
+  description?: string;
+  email?: string;
+  transactionKey?: string;
+}) {
+  const profile: Record<string, unknown> = {
+    paymentProfiles: {
+      customerType: 'individual',
+      payment: {
+        opaqueData: {
+          dataDescriptor: input.opaqueData.dataDescriptor,
+          dataValue: input.opaqueData.dataValue,
+        },
+      },
+    },
+  };
+  if (input.merchantCustomerId) profile.merchantCustomerId = input.merchantCustomerId;
+  if (input.description) profile.description = input.description;
+  if (input.email) profile.email = input.email;
+  return {
+    createCustomerProfileRequest: {
+      merchantAuthentication: { name: input.apiLoginId, transactionKey: input.transactionKey ?? '[secret]' },
+      profile,
+      // Sandbox test validation only; never a live auth.
+      validationMode: 'testMode',
+    },
+  };
+}
+
+/**
+ * `createCustomerPaymentProfileRequest` — add a payment profile (from an Accept.js
+ * token) to an EXISTING CIM customer. Same `[secret]` placeholder default.
+ */
+export function buildCreateCustomerPaymentProfileRequest(input: {
+  apiLoginId: string;
+  customerProfileId: string;
+  opaqueData: AcceptOpaqueData;
+  transactionKey?: string;
+}) {
+  return {
+    createCustomerPaymentProfileRequest: {
+      merchantAuthentication: { name: input.apiLoginId, transactionKey: input.transactionKey ?? '[secret]' },
+      customerProfileId: input.customerProfileId,
+      payment: {
+        opaqueData: {
+          dataDescriptor: input.opaqueData.dataDescriptor,
+          dataValue: input.opaqueData.dataValue,
+        },
+      },
+      validationMode: 'testMode',
     },
   };
 }
@@ -240,6 +309,193 @@ async function postCharge(doFetch: typeof fetch, request: unknown): Promise<Char
     declined ? 'charge_declined' : 'charge_error',
     gatewayText,
     { gatewayCode, gatewayText, responseCode: responseCode || null, resultCode: resultCode || null },
+  );
+}
+
+export type CreateCimProfileInput = {
+  opaqueData: AcceptOpaqueData;
+  /** When set, a payment profile is added to this EXISTING CIM customer. */
+  customerProfileId?: string;
+  merchantCustomerId?: string;
+  description?: string;
+  email?: string;
+  /** Overrides the api login id from env when supplied. */
+  apiLoginId?: string;
+};
+
+export type CreateCimProfileResult = {
+  created: true;
+  mode: 'sandbox';
+  customerProfileId: string;
+  /** Null when the gateway returned a customer id but no payment id (e.g. a bare dup). */
+  customerPaymentProfileId: string | null;
+  /** True when Authorize.net reported the profile already existed (E00039). */
+  duplicate: boolean;
+  messages: { code: string; text: string }[];
+  raw: unknown;
+};
+
+type AuthNetProfileResponse = {
+  customerProfileId?: string | number;
+  customerPaymentProfileId?: string | number;
+  customerPaymentProfileIdList?: string[] | { numericString?: string[] };
+  messages?: { resultCode?: string; message?: AuthNetMessage[] };
+};
+
+/**
+ * Vault an Accept.js opaque token into a CIM customer+payment profile against the
+ * Authorize.net SANDBOX.
+ *
+ * Gated exactly like `submitCharge`: the guard throws synchronously (so
+ * `createCimProfile()` with no args is a synchronous `charges_disabled` throw)
+ * and no network is touched unless BILLING_CHARGES_ENABLED is on and the mode is
+ * sandbox. Live mode still throws through `authorizeMode`. A raw card number in
+ * the input is refused. The only endpoint reached is the sandbox one.
+ *
+ * On success returns `{ customerProfileId, customerPaymentProfileId }`. A
+ * duplicate (resultCode Error, code E00039) is treated as success and returns the
+ * existing customer profile id. Any other decline/error throws a `CrmError`
+ * carrying the gateway code in `details.gatewayCode`, exactly like `postCharge`.
+ */
+export function createCimProfile(
+  env?: SubmitChargeEnv,
+  input?: CreateCimProfileInput,
+  deps: SubmitChargeDeps = {},
+): Promise<CreateCimProfileResult> {
+  // Synchronous gate — default off means no network and a sync throw.
+  if (!env || env.BILLING_CHARGES_ENABLED !== '1') {
+    throw new CrmError(403, 'charges_disabled', 'This backbone never stores a card.');
+  }
+  authorizeMode(env); // sandbox only; throws for any live mode.
+  if (env.AUTHORIZENET_LIVE === '1') {
+    throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off.');
+  }
+  if (!input) {
+    throw new CrmError(400, 'profile_input_required', 'A profile needs an Accept.js token.');
+  }
+  // A raw PAN never reaches the processor layer; only the opaque token may cross.
+  if (findCardPayload(input)) {
+    throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. Use Accept.js.');
+  }
+  const dataDescriptor = String(input.opaqueData?.dataDescriptor || '');
+  const dataValue = String(input.opaqueData?.dataValue || '');
+  if (!dataDescriptor || dataValue.length < 8) {
+    throw new CrmError(400, 'bad_token', 'An Accept.js token is required.');
+  }
+  const apiLoginId = (input.apiLoginId || env.AUTHORIZENET_API_LOGIN_ID || '').trim();
+  const transactionKey = (env.AUTHORIZENET_TRANSACTION_KEY || '').trim();
+  if (!apiLoginId || !transactionKey) {
+    throw new CrmError(500, 'gateway_credentials_missing', 'Sandbox apiLoginId and transactionKey are required to store a card.');
+  }
+  const existing = input.customerProfileId ? String(input.customerProfileId) : '';
+  if (existing && !/^\d{1,20}$/.test(existing)) {
+    throw new CrmError(400, 'profile_required', 'An existing CIM profile id must be numeric.');
+  }
+  const opaqueData: AcceptOpaqueData = { dataDescriptor, dataValue };
+  const request = existing
+    ? buildCreateCustomerPaymentProfileRequest({ apiLoginId, transactionKey, customerProfileId: existing, opaqueData })
+    : buildCreateCustomerProfileRequest({
+        apiLoginId,
+        transactionKey,
+        opaqueData,
+        merchantCustomerId: input.merchantCustomerId,
+        description: input.description,
+        email: input.email,
+      });
+  const doFetch = deps.fetch || (globalThis.fetch as typeof fetch | undefined);
+  if (!doFetch) {
+    throw new CrmError(500, 'fetch_unavailable', 'No fetch implementation is available to store the profile.');
+  }
+  return postCreateProfile(doFetch, request, existing);
+}
+
+function firstPaymentProfileId(list: AuthNetProfileResponse['customerPaymentProfileIdList']): string {
+  if (!list) return '';
+  if (Array.isArray(list)) return list[0] != null ? String(list[0]) : '';
+  const nested = list.numericString;
+  return Array.isArray(nested) && nested[0] != null ? String(nested[0]) : '';
+}
+
+async function postCreateProfile(
+  doFetch: typeof fetch,
+  request: unknown,
+  existingCustomerProfileId: string,
+): Promise<CreateCimProfileResult> {
+  let res: Response;
+  try {
+    res = await doFetch(AUTHNET_SANDBOX_ENDPOINT, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(request),
+    });
+  } catch (err) {
+    throw new CrmError(502, 'gateway_unreachable', 'Could not reach the Authorize.net sandbox.', {
+      cause: err instanceof Error ? err.message : String(err),
+    });
+  }
+  const text = await res.text();
+  if (!res.ok) {
+    throw new CrmError(502, 'gateway_http_error', `Authorize.net sandbox returned HTTP ${res.status}.`, {
+      httpStatus: res.status,
+    });
+  }
+  let parsed: AuthNetProfileResponse;
+  try {
+    parsed = parseAuthNetJson(text) as AuthNetProfileResponse;
+  } catch {
+    throw new CrmError(502, 'gateway_bad_response', 'Authorize.net sandbox returned an unparseable response.');
+  }
+  const resultCode = parsed.messages?.resultCode || '';
+  const messages: { code: string; text: string }[] = (parsed.messages?.message || []).map(m => ({
+    code: String(m.code ?? ''),
+    text: String(m.text ?? m.description ?? ''),
+  }));
+
+  if (resultCode === 'Ok') {
+    const customerProfileId = String(parsed.customerProfileId ?? existingCustomerProfileId ?? '');
+    const paymentId = parsed.customerPaymentProfileId != null
+      ? String(parsed.customerPaymentProfileId)
+      : firstPaymentProfileId(parsed.customerPaymentProfileIdList);
+    return {
+      created: true,
+      mode: 'sandbox',
+      customerProfileId,
+      customerPaymentProfileId: paymentId || null,
+      duplicate: false,
+      messages,
+      raw: parsed,
+    };
+  }
+
+  const top = parsed.messages?.message?.[0];
+  const gatewayCode = String(top?.code || 'unknown');
+  const gatewayText = String(top?.text || top?.description || 'The profile could not be stored.');
+
+  // A duplicate is expected on re-save: return the existing customer profile id.
+  if (gatewayCode === 'E00039') {
+    const fromText = gatewayText.match(/\bID\s+(\d{3,})/i)?.[1] || gatewayText.match(/(\d{5,})/)?.[1] || '';
+    const customerProfileId = existingCustomerProfileId
+      || (parsed.customerProfileId != null ? String(parsed.customerProfileId) : '')
+      || fromText;
+    const paymentId = parsed.customerPaymentProfileId != null
+      ? String(parsed.customerPaymentProfileId)
+      : firstPaymentProfileId(parsed.customerPaymentProfileIdList);
+    return {
+      created: true,
+      mode: 'sandbox',
+      customerProfileId,
+      customerPaymentProfileId: paymentId || null,
+      duplicate: true,
+      messages,
+      raw: parsed,
+    };
+  }
+
+  throw new CrmError(
+    402,
+    'profile_create_error',
+    gatewayText,
+    { gatewayCode, gatewayText, resultCode: resultCode || null },
   );
 }
 
