@@ -54,6 +54,7 @@ absence as "0/off").
 | `MEMBER_SELF_EDIT_ENABLED` | Member self-service edit (*not in `vars`*) | `profile-routes.ts` | Off by default; flip per its phase. |
 | `CRM_ALLOW_LOCAL_TOKENS` | Mint local bearer tokens w/o Firebase | `app.ts`, `server.ts`, `sandbox-auth.ts` | **MUST be `0`** in prod. `1` lets anyone mint a session — dev/preview only. |
 | `FIREBASE_PROJECT_ID` | Firebase project for ID-token `aud`/`iss` | `firebase-auth.ts` (via `routes.ts`) | Public identifier (`lvlup-members-app`). Not a secret. |
+| `CRM_BUILD_VERSION` | Build marker surfaced on `/v1/health` `version` (*not in `vars`*) | `app.ts` (`healthBody`) | **Not a secret.** Optional; set to the build’s git SHA at deploy so health tells you which build answered. Absent → `"dev"`. See `monitoring.md`. |
 | `CRM_SUPABASE_URL` / `SUPABASE_URL` | Supabase project URL, used only to **refuse** known prod project ids (*not in `vars`*) | `photos.ts` | The URL is not a secret. The DB **password** is never here — it is in Hyperdrive. |
 
 **Browser-side public values (not Worker env):** `window.CRM_ACCEPT = { clientKey, apiLoginId }`

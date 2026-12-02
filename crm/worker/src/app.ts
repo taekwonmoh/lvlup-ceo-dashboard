@@ -85,6 +85,11 @@ export function healthBody(env: CrmWorkerEnv, db: DbStatus) {
   const mode = (env.AUTHORIZENET_MODE || 'sandbox').toLowerCase();
   return {
     ok: true,
+    // Build marker + serve time: additive, unauthenticated, leak-free. `version`
+    // is an optional plain var (never a secret) so an uptime check can confirm
+    // WHICH build answered; `time` is just `Date.now()` — no DB/network work.
+    version: (env.CRM_BUILD_VERSION || '').trim() || 'dev',
+    time: new Date().toISOString(),
     charges: false,
     qbo: false,
     qboSync: false,

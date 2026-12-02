@@ -96,7 +96,18 @@ test('Hyperdrive wins over DATABASE_URL and health probes SELECT 1', async () =>
   assert.equal(res.json.pushDelivery, '0');
   assert.equal(res.json.webhookDelivery, '0');
   assert.deepEqual(res.json.db, { configured: true, via: 'hyperdrive', connected: true });
+  // Additive build marker + serve time (inf-monitor). Unauthenticated, leak-free.
+  assert.equal(res.json.version, 'dev', 'version falls back to "dev" when CRM_BUILD_VERSION is unset');
+  assert.ok(/^\d{4}-\d{2}-\d{2}T/.test(res.json.time), 'time is an ISO timestamp');
   assert.equal(sql, 'SELECT 1');
+  assertClean(res.text);
+});
+
+test('health surfaces CRM_BUILD_VERSION when set', async () => {
+  const pool = stubPool(async () => ({ rows: [], rowCount: 0 } as any));
+  const res = await call('/v1/health', flags({ CRM_BUILD_VERSION: 'abc1234' }), { pool });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.version, 'abc1234');
   assertClean(res.text);
 });
 
