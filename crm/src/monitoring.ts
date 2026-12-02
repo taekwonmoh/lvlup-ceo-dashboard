@@ -123,6 +123,45 @@ export function reportChargeRun(
 }
 
 /**
+ * Raised when the automation engine tries to put a live email/SMS on the wire for
+ * a sequence step and the provider send throws. ONE failure never aborts the rest
+ * of the enrollment or the batch — it is caught, the step is recorded `failed`, and
+ * this event is emitted so Mike can alert on it.
+ *
+ * Leak-safe BY CONSTRUCTION, same rule as the billing events: only safe scalars —
+ * the channel, the workflow code, the step key, the school id, and a SHORT reason
+ * CODE (a `CrmError.code` such as `bad_recipient`, never a free-form message, an
+ * address, a phone number, a token, or a provider body). Keep it that way.
+ */
+export type AutomationSendFailureEvent = {
+  event: 'automation_send_failed';
+  /** Which channel the failed send was on. */
+  channel: 'email' | 'sms';
+  /** The workflow (journey) code the step belongs to. */
+  workflowCode: string;
+  /** The step key within the workflow. */
+  stepKey: string;
+  /** The school the enrollment is for. */
+  locationId: string;
+  /** A short failure CODE (never a message/address/token). */
+  reason: string;
+};
+
+/**
+ * Report a single automation send failure. Always emits exactly one event (the
+ * caller only calls this on a real failure) and returns it, mirroring the billing
+ * reporters so a test asserts on the return value with no console capture.
+ */
+export function reportAutomationSendFailure(
+  event: AutomationSendFailureEvent,
+  deps: { log?: AlertLog } = {},
+): AutomationSendFailureEvent[] {
+  const log = deps.log ?? defaultLog;
+  log(JSON.stringify(event));
+  return [event];
+}
+
+/**
  * Report a dunning advance. Emits one `dunning_exhausted` event when the advance
  * exhausted any ladders. Nothing exhausted → no event, empty array returned.
  */
