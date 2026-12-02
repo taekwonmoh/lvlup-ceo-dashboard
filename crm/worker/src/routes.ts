@@ -34,6 +34,7 @@ import { handleDesk } from '../../src/desk.ts';
 import { handleProductivity } from '../../src/productivity.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
 import { isCheckinPath, recordCheckin } from '../../src/door-checkin.ts';
+import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
@@ -470,10 +471,24 @@ export async function dispatchCrm(input: {
       });
     }
     // Live door check-in (ops-checkin). Student arrival punch, gated off by
-    // CHECKIN_ENABLED. Records attendance only — never charges, never touches the
-    // billing anchor. The member is resolved server-side from the identifier.
+    // CHECKIN_ENABLED. Records attendance only — never charges. The member is
+    // resolved server-side from the identifier.
     if (isCheckinPath(method, parts)) {
-      return await recordCheckin(pool as unknown as SqlPool, actor, await readJson(), env);
+      const sqlPool = pool as unknown as SqlPool;
+      const res = await recordCheckin(sqlPool, actor, await readJson(), env);
+      // ops-firstcheckin: after a NEW live punch is recorded, source the
+      // billing anchor from real attendance — fill a blank first_checkin_at
+      // with the member's real earliest check-in (MIN across live + migrated).
+      // Idempotent and gated by the same CHECKIN_ENABLED; it only fills a
+      // blank, so it never moves an existing anchor and never changes who or
+      // when anyone is charged. Best-effort: the attendance row is already
+      // written, so an anchor hiccup must not fail the check-in.
+      if (res.status === 201 && res.body && (res.body as { memberId?: string }).memberId) {
+        try {
+          await promoteFirstCheckinAnchor(sqlPool, String((res.body as { memberId: string }).memberId), env);
+        } catch { /* attendance is recorded; anchor promotion is best-effort */ }
+      }
+      return res;
     }
     if (isStaffWave1Path(method, parts, url.searchParams)) {
       return await handleWave1({
