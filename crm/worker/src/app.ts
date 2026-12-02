@@ -5,7 +5,8 @@
 import type pg from 'pg';
 import { createCrmPool, probePool, resolveDatabase, type DbStatus } from './db.ts';
 import { sanitizeJson, secretValues } from './redact.ts';
-import { dispatchCrm, unconfiguredPool, type CrmLoaders, type CrmRuntimeEnv } from './routes.ts';
+import { dispatchCrm, unconfiguredPool, type CrmLoaders, type CrmRuntimeEnv, type FirebaseVerifier } from './routes.ts';
+import { createFirebaseVerifier, createGoogleCertProvider, type CertProvider } from './firebase-certs.ts';
 
 export type CrmWorkerEnv = CrmRuntimeEnv & {
   DATABASE_URL?: string;
@@ -21,9 +22,24 @@ export type WorkerDeps = {
   loaders?: CrmLoaders;
   createPool?: (connectionString: string) => pg.Pool;
   probe?: (pool: pg.Pool) => Promise<boolean>;
+  /** Test seam: inject a network-free Firebase verifier instead of the live one. */
+  verifyFirebase?: FirebaseVerifier;
 };
 
 const MAX_BODY = 1_000_000;
+
+// One signing-cert cache per isolate: Google's public certs are fetched on first
+// use and reused (honoring Cache-Control) across requests the isolate serves.
+let certProvider: CertProvider | null = null;
+
+/** The live Firebase verifier, or null when `FIREBASE_PROJECT_ID` is unset (then no
+ *  bearer can be verified in prod and every protected request is denied). */
+function firebaseVerifier(env: CrmWorkerEnv): FirebaseVerifier | undefined {
+  const projectId = (env.FIREBASE_PROJECT_ID || '').trim();
+  if (!projectId) return undefined;
+  if (!certProvider) certProvider = createGoogleCertProvider();
+  return createFirebaseVerifier({ projectId, certProvider });
+}
 
 function previewOrigin(origin: string) {
   return origin === 'https://staff.lvlupma.com' || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
@@ -178,6 +194,7 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       env: handlerEnv(env),
       tokenSecret: env.CRM_TOKEN_SECRET || '',
       allowLocalTokens,
+      verifyFirebase: allowLocalTokens ? undefined : (deps.verifyFirebase ?? firebaseVerifier(env)),
       loaders: deps.loaders,
       redact: true,
       secrets,

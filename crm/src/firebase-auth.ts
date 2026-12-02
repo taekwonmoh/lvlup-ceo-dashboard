@@ -10,6 +10,8 @@ export type FirebaseClaims = {
   aud: string;
   iss: string;
   exp: number;
+  /** Full verified payload, custom claims included. Only read after the signature check. */
+  claims: Record<string, unknown>;
 };
 
 function b64urlToBytes(input: string) {
@@ -68,7 +70,32 @@ export async function verifyFirebaseIdToken(token: string, input: {
     new TextEncoder().encode(`${h64}.${p64}`),
   );
   if (!ok) throw new CrmError(401, 'unauthorized', 'Sign in required.');
-  return { email: claims.email.toLowerCase(), sub: claims.sub, aud: claims.aud, iss: claims.iss, exp: claims.exp };
+  return {
+    email: claims.email.toLowerCase(),
+    sub: claims.sub,
+    aud: claims.aud,
+    iss: claims.iss,
+    exp: claims.exp,
+    claims: claims as unknown as Record<string, unknown>,
+  };
+}
+
+/**
+ * The `kid` from an ID token's header, without verifying anything. Used only to
+ * pick / refresh the right signing cert before the real verification runs. Returns
+ * null for anything that is not a well-formed 3-part RS256 JWT (e.g. a local HMAC
+ * token), so the caller can reject it before any network fetch.
+ */
+export function firebaseTokenKid(token: string): string | null {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const header = decodeJson<{ alg?: string; kid?: string }>(parts[0]);
+    if (header.alg !== 'RS256' || !header.kid) return null;
+    return header.kid;
+  } catch {
+    return null;
+  }
 }
 
 function pemToSpki(pem: string) {
