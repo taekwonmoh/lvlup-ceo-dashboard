@@ -75,6 +75,16 @@ export type CrmRuntimeEnv = {
   RESEND_FROM?: string;
   RESEND_FROM_LVLUP?: string;
   RESEND_FROM_GONINJA?: string;
+  /** Twilio SMS provider. The Auth Token is a secret (`wrangler secret put`); the
+   *  Account SID, Messaging Service SID, and from-numbers are non-secret config.
+   *  SMS delivery is still gated off by AUTOMATION_DELIVERY_ENABLED until a number
+   *  is linked and a test SMS passes. (TWILIO_AUTH_TOKEN is redacted — name ends in
+   *  TOKEN.) */
+  TWILIO_ACCOUNT_SID?: string;
+  TWILIO_AUTH_TOKEN?: string;
+  TWILIO_MESSAGING_SERVICE_SID?: string;
+  TWILIO_FROM_LVLUP?: string;
+  TWILIO_FROM_GONINJA?: string;
   CRM_ALLOW_LOCAL_TOKENS?: string;
   CRM_TOKEN_SECRET?: string;
   FIREBASE_PROJECT_ID?: string;
