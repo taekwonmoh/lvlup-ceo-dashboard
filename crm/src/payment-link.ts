@@ -7,7 +7,7 @@
  * submit a charge.
  */
 import { merchantAccountFor, MERCHANT_ROUTES } from './billing.ts';
-import { locationIdFromName } from './gymdesk.ts';
+import { locationIdFromName, matchCimProfiles, type CimProfile } from './gymdesk.ts';
 import { findCardPayload } from './charge-gate.ts';
 import {
   searchSandboxCustomerProfiles,
@@ -512,4 +512,184 @@ export function resolveLinkedChargeProfile(input: {
     paymentProfileId: picked.paymentProfileId,
     methodType: picked.methodType ?? null,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Cutover family → CIM profile mapping (mig-cim-link).
+//
+// This produces the household/member → Authorize.net CIM profile mapping the
+// cutover needs, WITHOUT a network call and WITHOUT any card data. It builds on
+// matchCimProfiles (gymdesk.ts), which pairs a migrated member to the CIM
+// customer profile whose merchantCustomerId equals that member's GymDesk id on
+// the same school. A matched profile that carries a paymentProfileId is a usable
+// link; a member with no profile, or a profile with no stored payment method, is
+// an explicit UNLINKED outcome (never fabricated) so mig-cards and mig-validate
+// can act on it. Only opaque CIM ids and masked metadata (brand, last-4, exp)
+// are carried — never a PAN, never a charge.
+// ---------------------------------------------------------------------------
+
+/** A CIM export entry the normalizer could not accept, with the raw index. */
+export type CimProfileRejection = {
+  index: number;
+  merchantCustomerId: string;
+  reason: 'bad_shape' | 'bad_location' | 'bad_customer_id' | 'bad_merchant_id' | 'bad_payment_id' | 'bad_last4' | 'card_not_allowed';
+  message: string;
+};
+
+const CANONICAL_MERCHANT_IDS = new Set(Object.keys(MERCHANT_ROUTES));
+
+function cleanLast4(raw: unknown): string | null {
+  const value = String(raw ?? '').trim();
+  if (!value) return null;
+  return /^[0-9]{4}$/.test(value) ? value : null;
+}
+
+function cleanExp(raw: unknown, lo: number, hi: number): number | null {
+  if (raw == null || raw === '') return null;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= lo && n <= hi ? n : null;
+}
+
+/**
+ * Validate and canonicalize a raw CIM export (the offline GymDesk → Authorize.net
+ * customer-profile list). Each accepted entry is a CimProfile with a canonical
+ * location id and opaque numeric profile ids; a `last4` is kept only when it is
+ * exactly four digits (a longer, PAN-looking value rejects the entry). A profile
+ * carrying any card payload is rejected outright. No entry is ever defaulted.
+ */
+export function normalizeCimProfiles(raw: unknown): { profiles: CimProfile[]; rejected: CimProfileRejection[] } {
+  const list = Array.isArray(raw) ? raw : [];
+  const profiles: CimProfile[] = [];
+  const rejected: CimProfileRejection[] = [];
+  list.forEach((entry, index) => {
+    const record = (entry && typeof entry === 'object') ? (entry as Record<string, unknown>) : null;
+    if (!record) {
+      rejected.push({ index, merchantCustomerId: '', reason: 'bad_shape', message: `Profile ${index} is not an object.` });
+      return;
+    }
+    const merchantCustomerId = String(record.merchantCustomerId ?? '').trim();
+    if (findCardPayload(record)) {
+      rejected.push({ index, merchantCustomerId, reason: 'card_not_allowed', message: `Profile ${index} carries a card or account number. CIM links store ids only.` });
+      return;
+    }
+    const rawLoc = String(record.locationId ?? '').trim();
+    const locationId = CANONICAL_MERCHANT_IDS.has(rawLoc) ? rawLoc : locationIdFromName(rawLoc);
+    if (!locationId || !CANONICAL_MERCHANT_IDS.has(locationId)) {
+      rejected.push({ index, merchantCustomerId, reason: 'bad_location', message: `Profile ${index} does not name a canonical school.` });
+      return;
+    }
+    const customerProfileId = String(record.customerProfileId ?? '').trim();
+    if (!/^[0-9]{1,12}$/.test(customerProfileId)) {
+      rejected.push({ index, merchantCustomerId, reason: 'bad_customer_id', message: `Profile ${index} needs a numeric customer profile id.` });
+      return;
+    }
+    if (!/^[0-9]{4,12}$/.test(merchantCustomerId)) {
+      rejected.push({ index, merchantCustomerId, reason: 'bad_merchant_id', message: `Profile ${index} needs a numeric GymDesk merchant customer id.` });
+      return;
+    }
+    const paymentRaw = record.paymentProfileId;
+    let paymentProfileId: string | null = null;
+    if (paymentRaw != null && String(paymentRaw).trim() !== '') {
+      const value = String(paymentRaw).trim();
+      if (!/^[0-9]{1,12}$/.test(value)) {
+        rejected.push({ index, merchantCustomerId, reason: 'bad_payment_id', message: `Profile ${index} has a non-numeric payment profile id.` });
+        return;
+      }
+      paymentProfileId = value;
+    }
+    // A last4 that is present but not exactly four digits is treated as a PAN
+    // leak and rejects the entry rather than silently dropping it.
+    const rawLast4 = record.last4;
+    if (rawLast4 != null && String(rawLast4).trim() !== '' && cleanLast4(rawLast4) === null) {
+      rejected.push({ index, merchantCustomerId, reason: 'bad_last4', message: `Profile ${index} has a last-4 that is not exactly four digits.` });
+      return;
+    }
+    const methodType = record.methodType === 'card' || record.methodType === 'bank' ? record.methodType : null;
+    profiles.push({
+      locationId,
+      customerProfileId,
+      merchantCustomerId,
+      paymentProfileId,
+      brand: record.brand != null && String(record.brand).trim() !== '' ? String(record.brand).trim() : null,
+      methodType,
+      last4: cleanLast4(rawLast4),
+      expMonth: cleanExp(record.expMonth, 1, 12),
+      expYear: cleanExp(record.expYear, 2000, 2199),
+    });
+  });
+  return { profiles, rejected };
+}
+
+export type CimLinkState = 'linked' | 'unlinked';
+export type CimUnlinkedReason = 'no_profile' | 'no_payment_method';
+
+/** The mapping decided for one migrated member: a usable CIM link, or why not. */
+export type CimLinkPlanRow = {
+  gymdeskMemberId: string;
+  locationId: string;
+  linkState: CimLinkState;
+  unlinkedReason: CimUnlinkedReason | null;
+  customerProfileId: string | null;
+  paymentProfileId: string | null;
+  methodType: CimMethodType | null;
+  brand: string | null;
+  last4: string | null;
+  expMonth: number | null;
+  expYear: number | null;
+};
+
+/**
+ * Pure household/member → CIM profile mapping. Given the migrated members (their
+ * numeric GymDesk id and canonical school) and the normalized CIM export, decide
+ * each member's link:
+ *  - a matched profile WITH a payment profile id → `linked`, carrying the
+ *    customer/payment profile ids and masked brand/last-4/exp;
+ *  - a matched profile with NO payment method → `unlinked` (`no_payment_method`),
+ *    keeping the customer profile id for reference but no chargeable method;
+ *  - no matching profile → `unlinked` (`no_profile`), nothing fabricated.
+ * `orphanProfiles` are CIM customer profiles that matched no migrated member
+ * (for mig-validate). This function never calls the network and stores no card.
+ */
+export function planCimLinks(
+  members: { memberId: string; locationId: string }[],
+  profiles: CimProfile[],
+): { rows: CimLinkPlanRow[]; orphanProfiles: string[] } {
+  const report = matchCimProfiles(members, profiles);
+  const matchByMember = new Map(report.matched.map(m => [m.memberId, m]));
+  const noProfile = new Set(report.memberWithoutProfile);
+  const rows: CimLinkPlanRow[] = [];
+  for (const member of members) {
+    const match = matchByMember.get(member.memberId);
+    if (match) {
+      const linked = match.hasPaymentMethod && !!match.paymentProfileId;
+      rows.push({
+        gymdeskMemberId: member.memberId,
+        locationId: member.locationId,
+        linkState: linked ? 'linked' : 'unlinked',
+        unlinkedReason: linked ? null : 'no_payment_method',
+        customerProfileId: match.customerProfileId,
+        paymentProfileId: linked ? match.paymentProfileId : null,
+        methodType: match.methodType,
+        brand: match.brand,
+        last4: match.last4,
+        expMonth: match.expMonth,
+        expYear: match.expYear,
+      });
+    } else if (noProfile.has(member.memberId)) {
+      rows.push({
+        gymdeskMemberId: member.memberId,
+        locationId: member.locationId,
+        linkState: 'unlinked',
+        unlinkedReason: 'no_profile',
+        customerProfileId: null,
+        paymentProfileId: null,
+        methodType: null,
+        brand: null,
+        last4: null,
+        expMonth: null,
+        expYear: null,
+      });
+    }
+  }
+  return { rows, orphanProfiles: report.profileWithoutMember };
 }

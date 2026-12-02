@@ -12,9 +12,9 @@ import { fetchCustomerProfile, maskStoredProfile, profileReadConfigured } from '
 import { compareShadowDay, type ShadowMember } from './shadow-billing.ts';
 import { membershipCadence, merchantAccountFor } from './billing.ts';
 import { billingRunGates } from './billing-run.ts';
-import { blankMemberIdReport, importAccountBalances, importBillingSchedules, importHouseholdsAndContacts, importStaging, parsePayments, parseStagingImport, type AccountBalancesSummary, type BillingSchedulesSummary, type HouseholdContactsSummary, type StagingHold, type StagingWaiver } from './import-job.ts';
+import { blankMemberIdReport, importAccountBalances, importBillingSchedules, importCimLinks, importHouseholdsAndContacts, importStaging, parsePayments, parseStagingImport, type AccountBalancesSummary, type BillingSchedulesSummary, type CimLinksSummary, type HouseholdContactsSummary, type StagingHold, type StagingWaiver } from './import-job.ts';
 import { parseGuardiansCsv, parseEmergencyContactsCsv, parseBillingSchedulesCsv, parseBalancesCsv } from './gymdesk-export.ts';
-import { importPaymentCrosswalk, storeVaultedProfile } from './payment-link.ts';
+import { importPaymentCrosswalk, normalizeCimProfiles, storeVaultedProfile } from './payment-link.ts';
 import type { CimProfile } from './gymdesk.ts';
 import { pathAhead } from './journey.ts';
 import { dunningSchedule } from './dunning.ts';
@@ -138,6 +138,12 @@ export async function handlePlatform(input: {
     billingSchedulesCsv?: string;
     /** GymDesk account balance & prepaid credit export (mig-balances). Optional; the loader runs only when present. */
     balancesCsv?: string;
+    /**
+     * Record the family → CIM profile mapping (mig-cim-link) from `profiles`.
+     * Record-only, opt-in: the loader runs only when this is true, so the live
+     * route stays byte-identical by default. Never charges and enables no gate.
+     */
+    linkCimProfiles?: boolean;
   }>;
   now?: Date;
 }): Promise<{ status: number; body: unknown } | null> {
@@ -413,11 +419,24 @@ export async function handlePlatform(input: {
         parserRejected: parsedBalances.rejected,
       }));
     }
+    // mig-cim-link: record each imported member's Authorize.net CIM profile
+    // mapping (opaque ids + masked brand/last-4/exp) so cutover billing can later
+    // resolve a method, with explicit unlinked outcomes for the rest. Record-only
+    // and opt-in — it never writes payment_profiles, never charges, and writing
+    // it enables no gate. Absent flag leaves the route exactly as before.
+    let cimLinks: CimLinksSummary | null = null;
+    if (fx.linkCimProfiles) {
+      const normalized = normalizeCimProfiles(fx.profiles);
+      cimLinks = await withTx(pool, client => importCimLinks(client, {
+        profiles: normalized.profiles,
+        parserRejected: normalized.rejected,
+      }));
+    }
     const crosswalkCsv = fx.paymentCrosswalkCsv;
     const paymentCrosswalk = crosswalkCsv
       ? await withTx(pool, client => importPaymentCrosswalk(client, crosswalkCsv))
       : null;
-    return { status: 200, body: { ...summary, households, billingSchedules, accountBalances, paymentCrosswalk } };
+    return { status: 200, body: { ...summary, households, billingSchedules, accountBalances, cimLinks, paymentCrosswalk } };
   }
 
   if (method === 'POST' && parts[1] === 'imports' && parts[2] === 'payment-crosswalk') {

@@ -21,6 +21,16 @@ export type CimProfile = {
   brand: string | null;
   /** Authorize.net profile kind, when the CIM record says so. Absent on older fixtures. */
   methodType?: 'card' | 'bank' | null;
+  /**
+   * Masked card last-4 the CIM export carries, never a full PAN. Must be exactly
+   * four digits. Absent on older fixtures and on bank profiles. This is display
+   * metadata for reconciliation only — the charge path references the profile ids.
+   */
+  last4?: string | null;
+  /** Card expiration month (1-12) the CIM export carries, when present. */
+  expMonth?: number | null;
+  /** Card expiration year (four digits) the CIM export carries, when present. */
+  expYear?: number | null;
 };
 
 export type LeadRow = {
@@ -149,6 +159,10 @@ export type ProfileMatch = {
   brand: string | null;
   hasPaymentMethod: boolean;
   methodType: 'card' | 'bank' | null;
+  /** Masked card last-4 from the CIM export, or null. Never a full PAN. */
+  last4: string | null;
+  expMonth: number | null;
+  expYear: number | null;
 };
 
 export type MatchReport = {
@@ -183,6 +197,9 @@ export function matchCimProfiles(members: { memberId: string; locationId: string
       brand: p.brand,
       hasPaymentMethod: !!p.paymentProfileId,
       methodType: p.methodType === 'card' || p.methodType === 'bank' ? p.methodType : null,
+      last4: /^[0-9]{4}$/.test(String(p.last4 || '')) ? String(p.last4) : null,
+      expMonth: Number.isInteger(p.expMonth as number) && (p.expMonth as number) >= 1 && (p.expMonth as number) <= 12 ? (p.expMonth as number) : null,
+      expYear: Number.isInteger(p.expYear as number) && (p.expYear as number) >= 2000 && (p.expYear as number) <= 2199 ? (p.expYear as number) : null,
     });
   }
   const profileWithoutMember = profiles
