@@ -71,6 +71,21 @@ TWILIO_ACCOUNT_SID= # Twilio Account SID AC... (blank = SMS stays dry-run/off)
 # TWILIO_MESSAGING_SERVICE_SID= # preferred, e.g. "MG0123..."
 # TWILIO_FROM_LVLUP= # LVLUP brand sender number, e.g. "+16085550001"
 # TWILIO_FROM_GONINJA= # Go Ninja brand sender number, e.g. "+16085550002"
+# Inbound STOP/START webhook. The route POST /v1/webhooks/twilio-inbound is
+# DISABLED (404) unless TWILIO_AUTH_TOKEN (above) is set — it reuses it as the
+# X-Twilio-Signature HMAC-SHA1 key. Unlike outbound SMS, the inbound route is NOT
+# gated by AUTOMATION_DELIVERY_ENABLED: it accepts consent as soon as the token is
+# present. The optional URL below pins the exact URL Twilio signs if a proxy
+# rewrites the host/scheme the Worker sees (usually unnecessary).
+# TWILIO_INBOUND_WEBHOOK_URL= # e.g. "https://api.lvlupma.com/v1/webhooks/twilio-inbound"
+
+# ---- Email one-click unsubscribe (List-Unsubscribe) ----
+# Non-secret config. The unsubscribe token is signed with CRM_TOKEN_SECRET (above).
+# CRM_PUBLIC_BASE_URL is the public origin the one-click URL points at; without it
+# only the mailto fallback is emitted. UNSUBSCRIBE_MAILTO is that fallback mailbox.
+# Headers are added only to MARKETING email, so receipts keep flowing.
+# CRM_PUBLIC_BASE_URL= # e.g. "https://api.lvlupma.com"
+# UNSUBSCRIBE_MAILTO= # e.g. "unsubscribe@mail.lvlupma.com"
 
 # ---- Supabase project URL guard (optional) ----
 # photos.ts only uses this to REFUSE known production Supabase project ids; the URL

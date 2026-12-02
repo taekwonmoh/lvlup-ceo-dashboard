@@ -83,6 +83,14 @@ export type SendSmsEnv = {
 export type SendSmsDeps = {
   /** The concrete provider. In prod this is `twilioSender({ ... })`. */
   sender: SmsSender;
+  /**
+   * Optional hard-suppression lookup over the unified suppression store
+   * (`message-suppressions.ts`). When provided, a `true` result refuses the send
+   * on EVERY kind — transactional included — exactly like `req.hardSuppressed`.
+   * This is how an inbound STOP is honored even when a caller passed
+   * `hardSuppressed:false`. Left undefined (e.g. in a unit test) it is skipped.
+   */
+  checkSuppressed?: (address: string) => boolean | Promise<boolean>;
 };
 
 export type SendSmsResult = {
@@ -168,6 +176,13 @@ export async function sendSms(
   // automation engine apply, so there is one definition of "marketing is suppressed".
   if (req.kind === 'marketing' && marketingSuppressed({ marketing: true }, { marketing: req.marketingOptIn === true })) {
     throw new CrmError(403, 'marketing_opt_out', 'This recipient has not opted in to marketing SMS.');
+  }
+
+  // The unified hard-suppression store is the authority on an inbound STOP. It is
+  // consulted HERE so a STOP is honored on every path — even when a caller passed
+  // hardSuppressed:false. A true result blocks every kind, transactional included.
+  if (deps && deps.checkSuppressed && (await deps.checkSuppressed(req.to.trim()))) {
+    throw new CrmError(403, 'recipient_suppressed', 'This recipient is suppressed and cannot be texted.');
   }
 
   if (!deps || typeof deps.sender !== 'function') {

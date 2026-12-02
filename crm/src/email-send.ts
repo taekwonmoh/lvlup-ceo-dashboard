@@ -25,6 +25,7 @@
  */
 import { CrmError } from './errors.ts';
 import { marketingSuppressed } from './automations.ts';
+import { unsubscribeHeaders, type UnsubscribeHeaderEnv } from './unsubscribe.ts';
 
 /** The transport contract. A provider adapter implements exactly this. */
 export type EmailMessage = {
@@ -34,6 +35,13 @@ export type EmailMessage = {
   html?: string;
   text?: string;
   replyTo?: string;
+  /**
+   * Extra RFC headers the adapter must set on the outgoing message. Used for the
+   * one-click unsubscribe headers (`List-Unsubscribe` / `List-Unsubscribe-Post`)
+   * that `sendEmail` attaches to a marketing send; a provider that cannot set
+   * headers simply ignores it.
+   */
+  headers?: Record<string, string>;
 };
 
 export type EmailSender = (msg: EmailMessage) => Promise<{ providerMessageId: string }>;
@@ -65,11 +73,20 @@ export type EmailSendRequest = EmailMessage & {
 
 export type SendEmailEnv = {
   AUTOMATION_DELIVERY_ENABLED?: string;
-};
+} & UnsubscribeHeaderEnv;
 
 export type SendEmailDeps = {
   /** The concrete provider. In prod this is `resendSender({ apiKey })`. */
   sender: EmailSender;
+  /**
+   * Optional hard-suppression lookup over the unified suppression store
+   * (`message-suppressions.ts`). When provided, a `true` result refuses the send
+   * on EVERY kind — transactional included — exactly like `req.hardSuppressed`.
+   * This is how an inbound STOP / email unsubscribe is honored even when a caller
+   * forgot to resolve the suppression itself: the choke point consults the store.
+   * Left undefined (e.g. in a unit test with no DB) it is simply skipped.
+   */
+  checkSuppressed?: (address: string) => boolean | Promise<boolean>;
 };
 
 export type SendEmailResult = {
@@ -168,11 +185,24 @@ export async function sendEmail(
     throw new CrmError(403, 'marketing_opt_out', 'This recipient has not opted in to marketing email.');
   }
 
+  // The unified hard-suppression store is the authority on STOP / unsubscribe. It
+  // is consulted HERE so a suppression is honored on every path — even when a
+  // caller passed hardSuppressed:false (it simply had not resolved it). A true
+  // result blocks every kind, transactional included, like the static flag above.
+  if (deps && deps.checkSuppressed && (await deps.checkSuppressed(req.to.trim()))) {
+    throw new CrmError(403, 'recipient_suppressed', 'This recipient is suppressed and cannot be emailed.');
+  }
+
   if (!deps || typeof deps.sender !== 'function') {
     throw new CrmError(500, 'email_sender_unavailable', 'No email sender is configured.');
   }
 
-  // 4) Transport. Only the channel fields cross — kind/consent stay here.
+  // 4) Transport. Only the channel fields cross — kind/consent stay here. A
+  //    marketing email also carries one-click unsubscribe headers so Gmail/Apple
+  //    render a native unsubscribe; the token is minted for THIS recipient.
+  const unsubHeaders = req.kind === 'marketing'
+    ? unsubscribeHeaders(env as UnsubscribeHeaderEnv | undefined, req.to.trim())
+    : {};
   const message: EmailMessage = {
     to: req.to.trim(),
     from: req.from.trim(),
@@ -180,6 +210,7 @@ export async function sendEmail(
     ...(req.html != null ? { html: req.html } : {}),
     ...(req.text != null ? { text: req.text } : {}),
     ...(req.replyTo != null ? { replyTo: req.replyTo } : {}),
+    ...(Object.keys(unsubHeaders).length ? { headers: unsubHeaders } : {}),
   };
   const { providerMessageId } = await deps.sender(message);
   return { sent: true, kind: req.kind, providerMessageId };

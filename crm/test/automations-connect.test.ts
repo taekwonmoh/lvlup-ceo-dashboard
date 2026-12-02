@@ -66,6 +66,7 @@ type MockOpts = {
   contact?: { email: string | null; phone: string | null } | null;
   lead?: { email: string | null; phone: string | null } | null;
   alreadySent?: Set<string>; // step ids already delivered for the enrollment
+  suppressed?: Set<string>; // normalized addresses/numbers hard-suppressed in the store
 };
 
 type Inserted = { table: 'enrollment' | 'step_run'; status?: string; stepId?: string; rendered?: Record<string, unknown>; context?: Record<string, unknown> };
@@ -101,6 +102,13 @@ function mockDb(opts: MockOpts = {}) {
     if (t.includes('from guardians g')) {
       const c = opts.contact === undefined ? { email: 'payer@example.test', phone: '+16085551234' } : opts.contact;
       return { rows: c ? [c] : [], rowCount: c ? 1 : 0 };
+    }
+    if (t.includes('from message_suppressions')) {
+      // The choke points consult the unified hard-suppression store before every
+      // send (com-consent). Default: nobody is suppressed in these fixtures.
+      const addr = String(params[1] ?? '');
+      const hit = opts.suppressed?.has(addr) ? [{ '?column?': 1 }] : [];
+      return { rows: hit, rowCount: hit.length };
     }
     if (t.includes('from leads where id')) {
       const c = opts.lead ?? null;
@@ -315,4 +323,28 @@ test('gate ON but no sms sender ⇒ sms step stays dry_run (channel not activate
   assert.equal(runs.find(r => r.stepId === 'step-e1')?.status, 'sent');
   assert.equal(runs.find(r => r.stepId === 'step-s1')?.status, 'dry_run');
   assert.equal(res.sent, true);
+});
+
+test('gate ON but the recipient is hard-suppressed ⇒ step skipped, nothing sent, no alert', async () => {
+  const email = recordingEmail();
+  const sms = recordingSms();
+  // Both the payer email and phone are in the suppression store (prior STOP /
+  // unsubscribe). The choke points must refuse on every path.
+  const a = mockDb({ suppressed: new Set(['payer@example.test', '+16085551234']) });
+  const logs: unknown[] = [];
+  const res = await fireAutomation(a.db, INPUT, {
+    env: ON_ENV, emailSender: email.sender, smsSender: sms.sender,
+    log: (e: unknown) => { logs.push(e); },
+  });
+  // Nothing reached a provider on either channel.
+  assert.equal(email.calls.length, 0);
+  assert.equal(sms.calls.length, 0);
+  // Both steps recorded as a quiet skip (not `failed`), with the suppression code.
+  const runs = stepRuns(a.inserts);
+  assert.equal(runs.find(r => r.stepId === 'step-e1')?.status, 'skipped');
+  assert.equal(runs.find(r => r.stepId === 'step-e1')?.rendered?.reason, 'recipient_suppressed');
+  assert.equal(runs.find(r => r.stepId === 'step-s1')?.status, 'skipped');
+  // A suppression is expected policy, not an outage — no alert was raised.
+  assert.equal(logs.length, 0);
+  assert.equal(res.sent, false);
 });

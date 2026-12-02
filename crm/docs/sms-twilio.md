@@ -182,3 +182,46 @@ What matters for this adapter:
   `message`, the recipient number, or the Auth Token.
 - **Consent is mandatory** and enforced at the single choke point; marketing requires a
   live opt-in and any hard suppression blocks everything.
+
+---
+
+## Inbound STOP / START / HELP webhook (com-consent)
+
+The receive-side half of SMS consent. Twilio POSTs every inbound text to
+`POST /v1/webhooks/twilio-inbound` (`src/sms-inbound.ts`). A STOP keyword
+hard-suppresses the sender's number in the unified store (`message_suppressions`,
+migration 033); START lifts it; HELP is a no-op. It sends nothing and holds no card
+data.
+
+- **Keywords.** STOP family: `STOP`, `STOPALL`, `UNSUBSCRIBE`, `CANCEL`, `END`,
+  `QUIT` → `suppress(sms, From)`. START family: `START`, `YES`, `UNSTOP` →
+  `unsuppress(sms, From)`. `HELP`/`INFO` → no state change (the carrier auto-replies
+  for a registered 10DLC campaign, so we do not send our own reply). Matching is
+  case-insensitive and lenient ("STOP please" counts).
+- **Disabled without the token.** The route returns **404 unless `TWILIO_AUTH_TOKEN`
+  is set** — it reuses the Auth Token as the `X-Twilio-Signature` HMAC-SHA1 key. It is
+  NOT gated by `AUTOMATION_DELIVERY_ENABLED`: consent must be honored even while
+  outbound sending is still off, so set the token before the number goes live.
+- **Signature.** `X-Twilio-Signature = base64(HMAC-SHA1(authToken, fullUrl +
+  each POST param name+value concatenated in alphabetical order of the names))`. The
+  handler recomputes over the parsed form params + the configured URL and compares
+  **constant-time BEFORE any write**; a mismatch is 401. `fullUrl` must be the exact
+  URL Twilio is configured to POST to — if a proxy rewrites the host/scheme the
+  Worker observes, set `TWILIO_INBOUND_WEBHOOK_URL` to the public URL so the base
+  matches what Twilio signed.
+- **Response.** Empty TwiML (`<Response></Response>`) with 200, so no duplicate reply
+  is sent. Repeated STOPs are idempotent (the store upserts).
+- **Keep Twilio's own STOP handling ON** at the Messaging Service. For 10DLC the
+  carrier honors STOP at the network layer regardless of this endpoint; this webhook
+  is how the CRM *learns* about it so its own sends also stop.
+
+### What Mike sets in Twilio
+
+1. In the Messaging Service (or the number's Messaging config), set the inbound
+   webhook ("A MESSAGE COMES IN") to `https://<api-host>/v1/webhooks/twilio-inbound`
+   (HTTP POST).
+2. Ensure `TWILIO_AUTH_TOKEN` is set as a `wrangler secret` (it already is for
+   outbound). That alone enables the inbound route.
+3. If the public URL differs from what the Worker sees behind a proxy, set
+   `TWILIO_INBOUND_WEBHOOK_URL` to the exact public URL.
+4. Leave Twilio's default Advanced Opt-Out ON so carrier-level STOP still applies.

@@ -129,6 +129,15 @@ export type TransactionalDeps = {
   store?: TransactionalStore;
   /** Monitoring sink for send-failure events. Defaults to `console.error`. */
   log?: AlertLog;
+  /**
+   * Optional hard-suppression lookup over the unified store
+   * (`message-suppressions.ts`), passed INTO the shared choke points so a STOP /
+   * unsubscribe is honored even on the transactional path. Bound per call to a db
+   * (e.g. `(channel, address) => isSuppressed(db, channel, address)`). When a send
+   * is refused for suppression, the outcome is `suppressed` (no alert), the same as
+   * a `recipient.hardSuppressed` the caller already knew about.
+   */
+  checkSuppressed?: (channel: 'email' | 'sms', address: string) => boolean | Promise<boolean>;
 };
 
 // ---------------------------------------------------------------------------
@@ -345,18 +354,21 @@ async function send(
 ): Promise<TransactionalOutcome> {
   try {
     let providerMessageId: string;
+    const checkSuppressed = deps.checkSuppressed
+      ? (address: string) => deps.checkSuppressed!(channel, address)
+      : undefined;
     if (channel === 'email') {
       const result = await sendEmail(
         deps.env,
         { to, from, subject, text: body, kind: 'transactional', hardSuppressed: spec.recipient.hardSuppressed === true },
-        { sender: deps.emailSender as EmailSender },
+        { sender: deps.emailSender as EmailSender, ...(checkSuppressed ? { checkSuppressed } : {}) },
       );
       providerMessageId = result.providerMessageId;
     } else {
       const result = await sendSms(
         deps.env,
         { to, ...(from ? { from } : {}), body, kind: 'transactional', hardSuppressed: spec.recipient.hardSuppressed === true },
-        { sender: deps.smsSender as SmsSender },
+        { sender: deps.smsSender as SmsSender, ...(checkSuppressed ? { checkSuppressed } : {}) },
       );
       providerMessageId = result.providerMessageId;
     }
@@ -374,9 +386,16 @@ async function send(
     }
     return outcome(spec.kind, 'sent', channel, null, providerMessageId);
   } catch (err) {
-    // Non-fatal. Record a SAFE reason code (never a message/address/number/token)
-    // and raise exactly one alertable event. Never rethrow into the caller.
     const reason = err instanceof CrmError ? err.code : 'send_error';
+    // A hard suppression (STOP / unsubscribe) surfaced by the choke point is
+    // expected policy, not an outage: report `suppressed` with no alert and no
+    // ledger write, exactly like a `recipient.hardSuppressed` the caller knew.
+    if (reason === 'recipient_suppressed') {
+      return outcome(spec.kind, 'suppressed', null, 'hard_suppressed');
+    }
+    // Any other failure is non-fatal but alertable. Record a SAFE reason code
+    // (never a message/address/number/token) and raise exactly one alertable
+    // event. Never rethrow into the caller.
     reportTransactionalSendFailure(
       {
         event: 'transactional_send_failed',

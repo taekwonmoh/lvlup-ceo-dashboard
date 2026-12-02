@@ -40,6 +40,8 @@ import { handlePartyRsvp } from '../../src/parties.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
 import { handleAuthnetWebhook, isAuthnetWebhookPath } from '../../src/authnet-webhook.ts';
+import { handleTwilioInbound, isTwilioInboundPath } from '../../src/sms-inbound.ts';
+import { handleUnsubscribe, isUnsubscribePath } from '../../src/unsubscribe.ts';
 import type { SqlPool } from '../../src/query.ts';
 import { clientMessage } from './redact.ts';
 
@@ -85,6 +87,15 @@ export type CrmRuntimeEnv = {
   TWILIO_MESSAGING_SERVICE_SID?: string;
   TWILIO_FROM_LVLUP?: string;
   TWILIO_FROM_GONINJA?: string;
+  /** Inbound Twilio SMS webhook (STOP/START/HELP). The route is disabled (404)
+   *  without TWILIO_AUTH_TOKEN (reused as the X-Twilio-Signature key). The optional
+   *  signing-URL override pins the exact URL Twilio signs behind a proxy. */
+  TWILIO_INBOUND_WEBHOOK_URL?: string;
+  /** Email one-click unsubscribe (List-Unsubscribe). Non-secret config: the public
+   *  https origin for the one-click URL and the mailto fallback address. The token
+   *  is signed with CRM_TOKEN_SECRET. */
+  CRM_PUBLIC_BASE_URL?: string;
+  UNSUBSCRIBE_MAILTO?: string;
   CRM_ALLOW_LOCAL_TOKENS?: string;
   CRM_TOKEN_SECRET?: string;
   FIREBASE_PROJECT_ID?: string;
@@ -194,6 +205,8 @@ export async function dispatchCrm(input: {
   contentType?: string;
   /** Raw `X-ANET-Signature` header for the inbound Authorize.net webhook. */
   anetSignature?: string;
+  /** Raw `X-Twilio-Signature` header for the inbound Twilio SMS webhook. */
+  twilioSignature?: string;
   pool: pg.Pool;
   env: CrmRuntimeEnv;
   tokenSecret: string;
@@ -271,6 +284,35 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
       });
       if (webhook) return webhook;
+    }
+    // Inbound Twilio SMS webhook (STOP/START/HELP): public to the user-auth layer
+    // but X-Twilio-Signature-gated, disabled (404) without TWILIO_AUTH_TOKEN. The
+    // signature is over the parsed form params + the configured URL, so it reads
+    // the raw body directly.
+    if (isTwilioInboundPath(method, parts)) {
+      const inbound = await handleTwilioInbound({
+        method,
+        parts,
+        rawBody: await readBody(),
+        requestUrl: url.href,
+        signature: input.twilioSignature,
+        env,
+        pool: pool as unknown as SqlPool,
+      });
+      if (inbound) return inbound;
+    }
+    // Email one-click unsubscribe: public, token-verified (no auth, no open action
+    // on an unsigned request). The token rides in the `t` query param on both the
+    // human GET and the RFC-8058 one-click POST.
+    if (isUnsubscribePath(method, parts)) {
+      const unsub = await handleUnsubscribe({
+        method,
+        parts,
+        token: url.searchParams.get('t'),
+        env,
+        pool: pool as unknown as SqlPool,
+      });
+      if (unsub) return unsub;
     }
     if (isPublicProShopPath(method, parts)) {
       return await handleProShop({

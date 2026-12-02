@@ -195,6 +195,7 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       readRawBody: photoUpload ? readRawBody : undefined,
       contentType: request.headers.get('content-type') || '',
       anetSignature: request.headers.get('x-anet-signature') || '',
+      twilioSignature: request.headers.get('x-twilio-signature') || '',
       pool,
       env: handlerEnv(env),
       tokenSecret: env.CRM_TOKEN_SECRET || '',
