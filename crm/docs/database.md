@@ -230,8 +230,10 @@ just a new `NNN_*.sql` file + re-running `npm run migrate`.
 
 ## 7. Backups / PITR
 
-Out of scope here — owned by **`inf-backup`** (infra item 6): enabling Supabase
-point-in-time recovery / scheduled backups and documenting restore. This doc covers
+Out of scope here — owned by **`inf-backup`** (infra item 6):
+[`backup-and-recovery.md`](./backup-and-recovery.md) covers enabling Supabase
+point-in-time recovery / scheduled backups, a restore drill, and the recovery runbook
+(it reuses `npm run migrate:status` to verify a restored schema). This doc covers
 getting the schema **in**; `inf-backup` covers not losing it.
 
 ---
