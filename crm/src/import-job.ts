@@ -14,6 +14,7 @@ import {
 import { locationIdFromName, matchCimProfiles, type CimProfile } from './gymdesk.ts';
 import type { GuardianRow, EmergencyContactRow, BillingScheduleRow, AccountBalanceRow, ExportRejection } from './gymdesk-export.ts';
 import { findCardPayload } from './charge-gate.ts';
+import { planCimLinks, type CimLinkState, type CimUnlinkedReason, type CimProfileRejection } from './payment-link.ts';
 import { resolveRank } from './ranks.ts';
 
 export type Db = {
@@ -1820,6 +1821,228 @@ export async function importAccountBalances(client: Db, input: {
   };
   await client.query(
     `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-account-balances', 'ok', $1::jsonb, now())`,
+    [JSON.stringify(summary)],
+  );
+  return summary;
+}
+
+// ---------------------------------------------------------------------------
+// Family → CIM profile link (mig-cim-link).
+//
+// importStaging has already created the members and the identity crosswalk
+// keyed by the GymDesk member id. This pass records, for every imported member,
+// which Authorize.net CIM customer profile will draft their recurring billing at
+// cutover — or that none was found. It drives off the migrated members (so an
+// UNLINKED member is recorded, never fabricated), maps them to the offline CIM
+// export with planCimLinks (merchantCustomerId == GymDesk id on the same school),
+// and writes one imported_cim_links row per member per school: a linked row with
+// the customer/payment profile ids and masked brand/last-4/exp, or an unlinked
+// row with the reason (no_profile / no_payment_method).
+//
+// It is RECORD-ONLY. It never writes payment_profiles, never touches memberships
+// or any charge path, never calls the network, and stores no card number — the
+// confirmed charge link stays the hand-verified crosswalk's job (payment-link.ts
+// importPaymentCrosswalk). It is idempotent on (location, GymDesk member id): a
+// re-run of the same export writes nothing new and never duplicates a link.
+// ---------------------------------------------------------------------------
+
+export type CimLinkOutcome = 'linked' | 'updated' | 'unchanged' | 'unlinked' | 'rejected';
+
+export type CimLinkLoadOutcome = {
+  gymdeskMemberId: string;
+  locationId: string;
+  /** Write disposition of this run: a new linked/unlinked row, an update, or no change. */
+  outcome: CimLinkOutcome;
+  /** The stored link state regardless of write disposition. */
+  linkState: CimLinkState;
+  unlinkedReason: CimUnlinkedReason | null;
+  customerProfileId: string | null;
+  paymentProfileId: string | null;
+  methodType: 'card' | 'bank' | null;
+  brand: string | null;
+  last4: string | null;
+  expMonth: number | null;
+  expYear: number | null;
+  memberDbId: string;
+  familyId: string;
+};
+
+export type CimLinksSummary = {
+  /** Imported members mapped to a usable CIM payment method (customer + payment profile). */
+  linked: number;
+  /** Imported members with no usable method: no_profile or no_payment_method. */
+  unlinked: number;
+  /** Rows a re-run changed in place. */
+  updated: number;
+  /** Rows a re-run left untouched. */
+  unchanged: number;
+  /** CIM customer profiles that matched no imported member, for mig-validate. */
+  orphanProfiles: string[];
+  /** Malformed CIM export entries the normalizer rejected (passed through). */
+  rejected: CimProfileRejection[];
+  outcomes: CimLinkLoadOutcome[];
+};
+
+/** True when the stored CIM link row already holds exactly what this run would write. */
+function cimLinkRowMatches(prev: Record<string, unknown>, next: {
+  member_id: string;
+  family_id: string;
+  link_state: string;
+  unlinked_reason: string | null;
+  customer_profile_id: string | null;
+  payment_profile_id: string | null;
+  method_type: string | null;
+  brand: string | null;
+  card_last4: string | null;
+  exp_month: number | null;
+  exp_year: number | null;
+}): boolean {
+  const sameStr = (a: unknown, b: string | null) => (a == null ? null : String(a)) === b;
+  const sameInt = (a: unknown, b: number | null) => (a == null ? null : Number(a)) === b;
+  return (
+    sameStr(prev.member_id, next.member_id) &&
+    sameStr(prev.family_id, next.family_id) &&
+    sameStr(prev.link_state, next.link_state) &&
+    sameStr(prev.unlinked_reason, next.unlinked_reason) &&
+    sameStr(prev.customer_profile_id, next.customer_profile_id) &&
+    sameStr(prev.payment_profile_id, next.payment_profile_id) &&
+    sameStr(prev.method_type, next.method_type) &&
+    sameStr(prev.brand, next.brand) &&
+    sameStr(prev.card_last4, next.card_last4) &&
+    sameInt(prev.exp_month, next.exp_month) &&
+    sameInt(prev.exp_year, next.exp_year)
+  );
+}
+
+export async function importCimLinks(client: Db, input: {
+  profiles: CimProfile[];
+  /** Normalizer rejections (from normalizeCimProfiles) to surface in the summary. */
+  parserRejected?: CimProfileRejection[];
+}): Promise<CimLinksSummary> {
+  await client.query(`select crm_private.set_actor('import', '', '')`);
+
+  // Every imported member, with the canonical school importStaging resolved and
+  // the CRM member/family it created. This is the authoritative set to map, so a
+  // member with no CIM profile is still recorded (unlinked), never dropped.
+  const imported = await client.query(
+    `select gymdesk_member_id, member_id, family_id, location_id
+     from crm_private.identity_crosswalk
+     where gymdesk_member_id is not null`,
+  );
+  const resolved = new Map<string, { memberDbId: string; familyId: string; locationId: string }>();
+  for (const row of imported.rows) {
+    const gymdeskMemberId = String(row.gymdesk_member_id || '').trim();
+    if (!gymdeskMemberId || resolved.has(gymdeskMemberId)) continue;
+    resolved.set(gymdeskMemberId, {
+      memberDbId: String(row.member_id),
+      familyId: String(row.family_id),
+      locationId: String(row.location_id),
+    });
+  }
+
+  const members = [...resolved.entries()].map(([memberId, m]) => ({ memberId, locationId: m.locationId }));
+  const plan = planCimLinks(members, input.profiles);
+
+  const outcomes: CimLinkLoadOutcome[] = [];
+  let linked = 0;
+  let unlinked = 0;
+  let updated = 0;
+  let unchanged = 0;
+
+  for (const row of plan.rows) {
+    const member = resolved.get(row.gymdeskMemberId);
+    if (!member) continue; // planCimLinks only returns members we passed in.
+
+    const next = {
+      member_id: member.memberDbId,
+      family_id: member.familyId,
+      link_state: row.linkState,
+      unlinked_reason: row.unlinkedReason,
+      customer_profile_id: row.customerProfileId,
+      payment_profile_id: row.paymentProfileId,
+      method_type: row.methodType,
+      brand: row.brand,
+      card_last4: row.last4,
+      exp_month: row.expMonth,
+      exp_year: row.expYear,
+    };
+
+    const existing = await client.query(
+      `select member_id, family_id, link_state, unlinked_reason, customer_profile_id,
+              payment_profile_id, method_type, brand, card_last4, exp_month, exp_year
+       from imported_cim_links
+       where location_id = $1 and gymdesk_member_id = $2
+       limit 1`,
+      [row.locationId, row.gymdeskMemberId],
+    );
+    const prev = existing.rows[0];
+
+    let outcome: CimLinkOutcome;
+    if (!prev) {
+      await client.query(
+        `insert into imported_cim_links
+           (location_id, gymdesk_member_id, member_id, family_id, link_state, unlinked_reason,
+            customer_profile_id, payment_profile_id, method_type, brand, card_last4, exp_month, exp_year)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        [
+          row.locationId, row.gymdeskMemberId, next.member_id, next.family_id, next.link_state,
+          next.unlinked_reason, next.customer_profile_id, next.payment_profile_id, next.method_type,
+          next.brand, next.card_last4, next.exp_month, next.exp_year,
+        ],
+      );
+      outcome = row.linkState === 'linked' ? 'linked' : 'unlinked';
+    } else if (!cimLinkRowMatches(prev, next)) {
+      await client.query(
+        `update imported_cim_links set
+           member_id = $3, family_id = $4, link_state = $5, unlinked_reason = $6,
+           customer_profile_id = $7, payment_profile_id = $8, method_type = $9, brand = $10,
+           card_last4 = $11, exp_month = $12, exp_year = $13, imported_at = now()
+         where location_id = $1 and gymdesk_member_id = $2`,
+        [
+          row.locationId, row.gymdeskMemberId, next.member_id, next.family_id, next.link_state,
+          next.unlinked_reason, next.customer_profile_id, next.payment_profile_id, next.method_type,
+          next.brand, next.card_last4, next.exp_month, next.exp_year,
+        ],
+      );
+      outcome = 'updated';
+      updated += 1;
+    } else {
+      outcome = 'unchanged';
+      unchanged += 1;
+    }
+
+    if (row.linkState === 'linked') linked += 1;
+    else unlinked += 1;
+
+    outcomes.push({
+      gymdeskMemberId: row.gymdeskMemberId,
+      locationId: row.locationId,
+      outcome,
+      linkState: row.linkState,
+      unlinkedReason: row.unlinkedReason,
+      customerProfileId: row.customerProfileId,
+      paymentProfileId: row.paymentProfileId,
+      methodType: row.methodType,
+      brand: row.brand,
+      last4: row.last4,
+      expMonth: row.expMonth,
+      expYear: row.expYear,
+      memberDbId: member.memberDbId,
+      familyId: member.familyId,
+    });
+  }
+
+  const summary: CimLinksSummary = {
+    linked,
+    unlinked,
+    updated,
+    unchanged,
+    orphanProfiles: plan.orphanProfiles,
+    rejected: input.parserRejected || [],
+    outcomes,
+  };
+  await client.query(
+    `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-cim-links', 'ok', $1::jsonb, now())`,
     [JSON.stringify(summary)],
   );
   return summary;
