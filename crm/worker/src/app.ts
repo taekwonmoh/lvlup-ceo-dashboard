@@ -100,6 +100,7 @@ export function healthBody(env: CrmWorkerEnv, db: DbStatus) {
     eventBookingFlag: env.EVENT_PUBLIC_BOOKING_ENABLED || '0',
     partyRsvpFlag: env.PARTY_RSVP_ENABLED || '0',
     checkinEnabled: env.CHECKIN_ENABLED || '0',
+    bookingEnabled: env.BOOKING_ENABLED || '0',
     waiverEnforcement: '0',
     configuredWaiverEnforcement: env.WAIVER_ENFORCEMENT_ENABLED || '0',
     qboFlag: env.QBO_ENABLED || '0',
