@@ -73,11 +73,15 @@ Work from `crm/` with an authenticated wrangler session. Confirm each before dep
    ```
 
 4. **Migrations applied to the prod DB — GATE.** The Worker expects its schema to
-   already exist in the prod Supabase Postgres. Applying migrations to prod is **not**
-   part of this runbook; it is covered by the upcoming **`inf-db`** runbook. Do not run
-   the first production deploy against an unmigrated database — `/v1/health` will report
-   `db.connected: true` but data routes will fail on missing tables. Treat
-   `inf-db` complete as a hard gate before relying on any `/v1` data route.
+   already exist in the prod Supabase Postgres. Applying migrations to prod is covered
+   by [`database.md`](./database.md) (`inf-db`): run `npm run migrate` against the prod
+   **owner** connection, then `npm run migrate:status` to confirm "up to date". Do not
+   run the first production deploy against an unmigrated database — `/v1/health` will
+   report `db.connected: true` but data routes will fail on missing tables. Treat
+   `inf-db` complete as a hard gate before relying on any `/v1` data route. Note
+   (`database.md` §3): the Hyperdrive connection must use the Supabase **owner**/service
+   role, not `anon`/`authenticated` — the RLS-locked billing tables return nothing to a
+   non-owner role.
 
 5. **Feature flags confirmed OFF for the initial deploy.** The initial production
    deploy ships with every gate off, matching the committed `vars`:
@@ -249,7 +253,7 @@ Secrets & DB
     CRM_TOKEN_SECRET, WATCHLIST_WEBHOOK_SECRET
     (AUTHORIZENET_WEBHOOK_SIGNATURE_KEY optional until webhooks phase → route is 404 if absent)
 [ ] CRM_TOKEN_SECRET is a REAL random value (openssl rand -hex 32), NOT dev-only-secret
-[ ] inf-db migrations applied to the prod database (hard gate for data routes)
+[ ] inf-db migrations applied to the prod database — `npm run migrate:status` shows "up to date" (hard gate; see database.md), via the owner role
 
 Gating (must all be OFF)
 [ ] AUTHORIZENET_MODE = sandbox   and   AUTHORIZENET_LIVE unset
