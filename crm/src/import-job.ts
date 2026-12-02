@@ -12,7 +12,7 @@ import {
   BillingFrequencyError,
 } from './billing.ts';
 import { locationIdFromName, matchCimProfiles, type CimProfile } from './gymdesk.ts';
-import type { GuardianRow, EmergencyContactRow } from './gymdesk-export.ts';
+import type { GuardianRow, EmergencyContactRow, BillingScheduleRow, ExportRejection } from './gymdesk-export.ts';
 import { findCardPayload } from './charge-gate.ts';
 import { resolveRank } from './ranks.ts';
 
@@ -1152,4 +1152,390 @@ export async function importHouseholdsAndContacts(client: Db, input: {
     [JSON.stringify(summary)],
   );
   return summary;
+}
+
+// ---------------------------------------------------------------------------
+// Recurring billing schedules (mig-schedules).
+//
+// importStaging sets a membership's billing fields (amount via the plan,
+// billing_cadence, next_bill_on, discount_bps) from the GymDesk MEMBERS export.
+// The GymDesk recurring-billing SCHEDULES export is a second, authoritative
+// source for the same facts. This pass records that authoritative schedule per
+// active member into `imported_billing_schedules` (migration 036) WITHOUT
+// touching the live `memberships` biller fields.
+//
+// Safety is the whole point of this item: the next-bill date must never shift in
+// a way that double-bills or skips a cycle.
+//   - The exact GymDesk next-bill date is stored verbatim (gymdesk_next_bill_on).
+//   - The first CRM draft (crm_next_bill_on) is derived with the SAME cutover-safe
+//     stepper the member load uses (billing.ts importedNextBillOn): a date already
+//     on/after cutover is kept exactly; an earlier date is stepped one cadence at
+//     a time to the first date on/after cutover, so no cycle is skipped and no
+//     period is double-billed. It is never recomputed by any other path.
+//
+// Reconciliation: where the authoritative schedule disagrees with the value the
+// member load already stored on the membership (amount, cadence, or next-bill),
+// the row is FLAGGED `conflict` and the membership is left untouched — the
+// schedule is recorded, not silently applied over the live biller. A later,
+// separately gated step resolves a conflict; mig-validate reconciles dollar
+// totals from these rows and par-shadow compares.
+//
+// Idempotent: matched on (location_id, gymdesk_member_id). A second run of the
+// same export reads the existing row, finds it identical, and writes nothing, so
+// no schedule is duplicated and no next-bill date moves.
+// ---------------------------------------------------------------------------
+
+export type ScheduleReconciliation = 'match' | 'conflict';
+/** How the `imported_billing_schedules` row itself changed on this run. */
+export type ScheduleWriteDisposition = 'inserted' | 'updated' | 'unchanged' | 'none';
+/** The headline per-member outcome. `conflict` outranks the write disposition. */
+export type ScheduleOutcome = 'inserted' | 'updated' | 'unchanged' | 'conflict' | 'skipped';
+
+export type BillingScheduleLoadOutcome = {
+  /** GymDesk member id. */
+  memberId: string;
+  locationId: string;
+  outcome: ScheduleOutcome;
+  /** The record disposition, separate from the headline (a conflict is still recorded). */
+  write: ScheduleWriteDisposition;
+  reconciliation: ScheduleReconciliation;
+  /** Fields the schedule disagrees with the member load on: amount, cadence, next_bill_on, discount. */
+  conflictFields: string[];
+  amountCents: number;
+  cadence: RecurringCadence | null;
+  /** The exact GymDesk next-bill date, preserved. */
+  gymdeskNextBillOn: string | null;
+  /** The cutover-safe first CRM draft derived from it. */
+  crmNextBillOn: string | null;
+  membershipId: string | null;
+  reason?: string;
+};
+
+export type BillingScheduleRejection = {
+  memberId: string;
+  reason: 'unknown_frequency' | 'bad_amount';
+  message: string;
+};
+
+export type BillingSchedulesSummary = {
+  inserted: number;
+  updated: number;
+  unchanged: number;
+  conflicts: number;
+  skipped: number;
+  /** Rows the loader itself could not place (frequency that maps to no cadence, bad amount). */
+  rejected: BillingScheduleRejection[];
+  /** Rows the parser already flagged upstream (missing id/amount/frequency), passed through for visibility. */
+  parserRejected: ExportRejection[];
+  outcomes: BillingScheduleLoadOutcome[];
+};
+
+type ResolvedMembership = {
+  id: string;
+  locationId: string;
+  cadence: RecurringCadence | null;
+  nextBillOn: string | null;
+  amountCents: number | null;
+  discountBps: number | null;
+  paidThroughOn: string | null;
+};
+
+function isoOrNull(value: unknown): string | null {
+  if (value == null) return null;
+  const s = String(value).trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : s ? s.slice(0, 10) : null;
+}
+
+function toIntOrNull(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round(n) : null;
+}
+
+/**
+ * Load the authoritative recurring billing schedules for the members
+ * importStaging kept. Call it after importStaging, in the same transaction.
+ * Writes only `imported_billing_schedules` rows through the caller; opens no
+ * network connection and never writes `memberships` or any charge path.
+ */
+export async function importBillingSchedules(client: Db, input: {
+  schedules: BillingScheduleRow[];
+  /** Parser rejections (from parseBillingSchedulesCsv) to surface in the summary. */
+  parserRejected?: ExportRejection[];
+  cutoverOn?: string;
+}): Promise<BillingSchedulesSummary> {
+  await client.query(`select crm_private.set_actor('import', '', '')`);
+  const cutover = input.cutoverOn || CUTOVER_ON;
+
+  const outcomes: BillingScheduleLoadOutcome[] = [];
+  const rejected: BillingScheduleRejection[] = [];
+  let inserted = 0;
+  let updated = 0;
+  let unchanged = 0;
+  let conflicts = 0;
+  let skipped = 0;
+
+  // Resolve a GymDesk member id to the membership importStaging created. A miss
+  // means the member was not imported (inactive, unknown location, out of scope)
+  // — the schedule row is skipped, not failed, and no record is written.
+  const membershipCache = new Map<string, ResolvedMembership | null>();
+  async function resolveMembership(memberId: string, locationId: string): Promise<ResolvedMembership | null> {
+    const id = String(memberId || '').trim();
+    if (!id) return null;
+    const key = `${id}|${locationId}`;
+    if (membershipCache.has(key)) return membershipCache.get(key)!;
+    const found = await client.query(
+      `select ms.id, ms.location_id, ms.billing_cadence, ms.next_bill_on, ms.discount_bps,
+              ms.paid_through_on, p.amount_cents as plan_amount_cents
+       from memberships ms
+       join plans p on p.id = ms.plan_id
+       where ms.gymdesk_member_id = $1 and ($2 = '' or ms.location_id = $2)
+       order by ms.started_on desc
+       limit 1`,
+      [id, locationId],
+    );
+    const row = found.rows[0];
+    const resolved: ResolvedMembership | null = row
+      ? {
+          id: String(row.id),
+          locationId: String(row.location_id),
+          cadence: (row.billing_cadence as RecurringCadence | null) ?? null,
+          nextBillOn: isoOrNull(row.next_bill_on),
+          amountCents: toIntOrNull(row.plan_amount_cents),
+          discountBps: toIntOrNull(row.discount_bps),
+          paidThroughOn: isoOrNull(row.paid_through_on),
+        }
+      : null;
+    membershipCache.set(key, resolved);
+    return resolved;
+  }
+
+  for (const s of input.schedules) {
+    const memberId = String(s.memberId || '').trim();
+
+    // Map the GymDesk frequency to a cadence. An unmappable value is rejected
+    // here (the parser only checks the column is present, it keeps the raw text).
+    let cadence: RecurringCadence;
+    try {
+      cadence = parseBillingFrequency(s.frequency);
+    } catch (err) {
+      const message = err instanceof BillingFrequencyError
+        ? `Schedule for member ${memberId || '(blank)'}: ${err.message}`
+        : `Schedule for member ${memberId || '(blank)'}: billing frequency could not be read.`;
+      rejected.push({ memberId, reason: 'unknown_frequency', message });
+      continue;
+    }
+    if (!(s.amountCents >= 0)) {
+      rejected.push({
+        memberId,
+        reason: 'bad_amount',
+        message: `Schedule for member ${memberId || '(blank)'}: recurring amount is negative or not a number.`,
+      });
+      continue;
+    }
+
+    const membership = await resolveMembership(memberId, s.locationId);
+    if (!membership) {
+      skipped += 1;
+      outcomes.push({
+        memberId,
+        locationId: s.locationId,
+        outcome: 'skipped',
+        write: 'none',
+        reconciliation: 'match',
+        conflictFields: [],
+        amountCents: s.amountCents,
+        cadence,
+        gymdeskNextBillOn: s.nextBillOn,
+        crmNextBillOn: null,
+        membershipId: null,
+        reason: 'member_not_imported',
+      });
+      continue;
+    }
+
+    // The merchant account follows the membership's school (authoritative), not
+    // a possibly blank location on the schedule export row.
+    const merchantLocationId = merchantAccountFor(membership.locationId).merchantLocationId;
+    const discountBps = s.discountBps == null ? 0 : s.discountBps;
+
+    // Preserve the exact GymDesk next-bill date; derive the cutover-safe first
+    // CRM draft from it with the same stepper the member load uses. Never step
+    // past the first date on/after cutover.
+    const gymdeskNextBillOn = s.nextBillOn;
+    const crmNextBillOn = importedNextBillOn({ cadence, nextPaymentOn: gymdeskNextBillOn, cutover });
+
+    // Reconcile against what the member load already stored on the membership.
+    // The membership is authoritative-for-comparison only; we never overwrite it.
+    const conflictFields: string[] = [];
+    if (membership.amountCents != null && membership.amountCents !== s.amountCents) {
+      conflictFields.push('amount');
+    }
+    if (membership.cadence != null && membership.cadence !== cadence) {
+      conflictFields.push('cadence');
+    }
+    if (membership.nextBillOn != null && crmNextBillOn != null && membership.nextBillOn !== crmNextBillOn) {
+      conflictFields.push('next_bill_on');
+    }
+    if (membership.discountBps != null && membership.discountBps !== 0 && membership.discountBps !== discountBps) {
+      conflictFields.push('discount');
+    }
+    const reconciliation: ScheduleReconciliation = conflictFields.length ? 'conflict' : 'match';
+
+    // Read-then-write so the disposition is exact (inserted / updated /
+    // unchanged) and a re-run of the same export writes nothing.
+    const existing = await client.query(
+      `select amount_cents, billing_cadence, discount_bps, payment_method_type, schedule_status,
+              merchant_location_id, gymdesk_next_bill_on, paid_through_on, crm_next_bill_on,
+              reconciliation, conflict_fields, membership_id,
+              membership_amount_cents, membership_cadence, membership_next_bill_on
+       from imported_billing_schedules
+       where location_id = $1 and gymdesk_member_id = $2
+       limit 1`,
+      [membership.locationId, memberId],
+    );
+
+    const next = {
+      membership_id: membership.id,
+      plan_name: s.planName || 'Standard',
+      amount_cents: s.amountCents,
+      billing_cadence: cadence,
+      discount_bps: discountBps,
+      payment_method_type: s.paymentMethodType || null,
+      schedule_status: s.status || 'active',
+      merchant_location_id: merchantLocationId,
+      gymdesk_next_bill_on: gymdeskNextBillOn,
+      paid_through_on: membership.paidThroughOn,
+      crm_next_bill_on: crmNextBillOn,
+      reconciliation,
+      conflict_fields: conflictFields,
+      membership_amount_cents: membership.amountCents,
+      membership_cadence: membership.cadence,
+      membership_next_bill_on: membership.nextBillOn,
+    };
+
+    let write: ScheduleWriteDisposition;
+    const prev = existing.rows[0];
+    if (!prev) {
+      await client.query(
+        `insert into imported_billing_schedules
+           (location_id, gymdesk_member_id, membership_id, plan_name, amount_cents, billing_cadence,
+            discount_bps, payment_method_type, schedule_status, merchant_location_id,
+            gymdesk_next_bill_on, paid_through_on, crm_next_bill_on,
+            reconciliation, conflict_fields, membership_amount_cents, membership_cadence, membership_next_bill_on)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+        [
+          membership.locationId, memberId, next.membership_id, next.plan_name, next.amount_cents,
+          next.billing_cadence, next.discount_bps, next.payment_method_type, next.schedule_status,
+          next.merchant_location_id, next.gymdesk_next_bill_on, next.paid_through_on, next.crm_next_bill_on,
+          next.reconciliation, next.conflict_fields, next.membership_amount_cents, next.membership_cadence,
+          next.membership_next_bill_on,
+        ],
+      );
+      write = 'inserted';
+      inserted += 1;
+    } else if (!scheduleRowMatches(prev, next)) {
+      await client.query(
+        `update imported_billing_schedules set
+           membership_id = $3, plan_name = $4, amount_cents = $5, billing_cadence = $6,
+           discount_bps = $7, payment_method_type = $8, schedule_status = $9, merchant_location_id = $10,
+           gymdesk_next_bill_on = $11, paid_through_on = $12, crm_next_bill_on = $13,
+           reconciliation = $14, conflict_fields = $15, membership_amount_cents = $16,
+           membership_cadence = $17, membership_next_bill_on = $18, imported_at = now()
+         where location_id = $1 and gymdesk_member_id = $2`,
+        [
+          membership.locationId, memberId, next.membership_id, next.plan_name, next.amount_cents,
+          next.billing_cadence, next.discount_bps, next.payment_method_type, next.schedule_status,
+          next.merchant_location_id, next.gymdesk_next_bill_on, next.paid_through_on, next.crm_next_bill_on,
+          next.reconciliation, next.conflict_fields, next.membership_amount_cents, next.membership_cadence,
+          next.membership_next_bill_on,
+        ],
+      );
+      write = 'updated';
+      updated += 1;
+    } else {
+      write = 'unchanged';
+      unchanged += 1;
+    }
+
+    if (reconciliation === 'conflict') conflicts += 1;
+
+    outcomes.push({
+      memberId,
+      locationId: membership.locationId,
+      // `write` is inserted/updated/unchanged here ('none' is only for the
+      // early-returned skip); a conflict outranks the write disposition.
+      outcome: reconciliation === 'conflict' ? 'conflict' : write,
+      write,
+      reconciliation,
+      conflictFields,
+      amountCents: s.amountCents,
+      cadence,
+      gymdeskNextBillOn,
+      crmNextBillOn,
+      membershipId: membership.id,
+    });
+  }
+
+  const summary: BillingSchedulesSummary = {
+    inserted,
+    updated,
+    unchanged,
+    conflicts,
+    skipped,
+    rejected,
+    parserRejected: input.parserRejected || [],
+    outcomes,
+  };
+  await client.query(
+    `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-billing-schedules', 'ok', $1::jsonb, now())`,
+    [JSON.stringify(summary)],
+  );
+  return summary;
+}
+
+/** True when the stored row already holds exactly the values this run would write. */
+function scheduleRowMatches(prev: Record<string, unknown>, next: {
+  membership_id: string;
+  plan_name: string;
+  amount_cents: number;
+  billing_cadence: string;
+  discount_bps: number;
+  payment_method_type: string | null;
+  schedule_status: string;
+  merchant_location_id: string;
+  gymdesk_next_bill_on: string | null;
+  paid_through_on: string | null;
+  crm_next_bill_on: string | null;
+  reconciliation: string;
+  conflict_fields: string[];
+  membership_amount_cents: number | null;
+  membership_cadence: string | null;
+  membership_next_bill_on: string | null;
+}): boolean {
+  const sameDate = (a: unknown, b: string | null) => isoOrNull(a) === b;
+  const sameInt = (a: unknown, b: number | null) => toIntOrNull(a) === b;
+  const sameStr = (a: unknown, b: string | null) => (a == null ? null : String(a)) === b;
+  const prevFields = Array.isArray(prev.conflict_fields)
+    ? (prev.conflict_fields as unknown[]).map(String)
+    : [];
+  return (
+    String(prev.membership_id ?? '') === next.membership_id &&
+    sameStr(prev.plan_name, next.plan_name) &&
+    sameInt(prev.amount_cents, next.amount_cents) &&
+    sameStr(prev.billing_cadence, next.billing_cadence) &&
+    sameInt(prev.discount_bps, next.discount_bps) &&
+    sameStr(prev.payment_method_type, next.payment_method_type) &&
+    sameStr(prev.schedule_status, next.schedule_status) &&
+    sameStr(prev.merchant_location_id, next.merchant_location_id) &&
+    sameDate(prev.gymdesk_next_bill_on, next.gymdesk_next_bill_on) &&
+    sameDate(prev.paid_through_on, next.paid_through_on) &&
+    sameDate(prev.crm_next_bill_on, next.crm_next_bill_on) &&
+    sameStr(prev.reconciliation, next.reconciliation) &&
+    prevFields.length === next.conflict_fields.length &&
+    prevFields.every((f, i) => f === next.conflict_fields[i]) &&
+    sameInt(prev.membership_amount_cents, next.membership_amount_cents) &&
+    sameStr(prev.membership_cadence, next.membership_cadence) &&
+    sameDate(prev.membership_next_bill_on, next.membership_next_bill_on)
+  );
 }

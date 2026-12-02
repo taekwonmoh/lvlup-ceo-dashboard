@@ -12,8 +12,8 @@ import { fetchCustomerProfile, maskStoredProfile, profileReadConfigured } from '
 import { compareShadowDay, type ShadowMember } from './shadow-billing.ts';
 import { membershipCadence, merchantAccountFor } from './billing.ts';
 import { billingRunGates } from './billing-run.ts';
-import { blankMemberIdReport, importHouseholdsAndContacts, importStaging, parsePayments, parseStagingImport, type HouseholdContactsSummary, type StagingHold, type StagingWaiver } from './import-job.ts';
-import { parseGuardiansCsv, parseEmergencyContactsCsv } from './gymdesk-export.ts';
+import { blankMemberIdReport, importBillingSchedules, importHouseholdsAndContacts, importStaging, parsePayments, parseStagingImport, type BillingSchedulesSummary, type HouseholdContactsSummary, type StagingHold, type StagingWaiver } from './import-job.ts';
+import { parseGuardiansCsv, parseEmergencyContactsCsv, parseBillingSchedulesCsv } from './gymdesk-export.ts';
 import { importPaymentCrosswalk, storeVaultedProfile } from './payment-link.ts';
 import type { CimProfile } from './gymdesk.ts';
 import { pathAhead } from './journey.ts';
@@ -134,6 +134,8 @@ export async function handlePlatform(input: {
     guardiansCsv?: string;
     /** GymDesk emergency-contact export (mig-members). Optional; the loader runs only when present. */
     emergencyContactsCsv?: string;
+    /** GymDesk recurring-billing schedule export (mig-schedules). Optional; the loader runs only when present. */
+    billingSchedulesCsv?: string;
   }>;
   now?: Date;
 }): Promise<{ status: number; body: unknown } | null> {
@@ -384,11 +386,23 @@ export async function handlePlatform(input: {
       const emergencyContacts = fx.emergencyContactsCsv ? parseEmergencyContactsCsv(fx.emergencyContactsCsv).rows : [];
       households = await withTx(pool, client => importHouseholdsAndContacts(client, { guardians, emergencyContacts }));
     }
+    // mig-schedules: record the authoritative recurring-billing schedules when the
+    // export carries them. Runs after the member load, in its own transaction, and
+    // only writes imported_billing_schedules rows — it never touches memberships or
+    // any charge path. Absent CSV leaves the route exactly as before.
+    let billingSchedules: BillingSchedulesSummary | null = null;
+    if (fx.billingSchedulesCsv) {
+      const parsedSchedules = parseBillingSchedulesCsv(fx.billingSchedulesCsv);
+      billingSchedules = await withTx(pool, client => importBillingSchedules(client, {
+        schedules: parsedSchedules.rows,
+        parserRejected: parsedSchedules.rejected,
+      }));
+    }
     const crosswalkCsv = fx.paymentCrosswalkCsv;
     const paymentCrosswalk = crosswalkCsv
       ? await withTx(pool, client => importPaymentCrosswalk(client, crosswalkCsv))
       : null;
-    return { status: 200, body: { ...summary, households, paymentCrosswalk } };
+    return { status: 200, body: { ...summary, households, billingSchedules, paymentCrosswalk } };
   }
 
   if (method === 'POST' && parts[1] === 'imports' && parts[2] === 'payment-crosswalk') {
