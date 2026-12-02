@@ -66,6 +66,9 @@ export async function sendViaResend(msg: EmailMessage, deps: ResendDeps): Promis
   if (msg.html != null) body.html = msg.html;
   if (msg.text != null) body.text = msg.text;
   if (msg.replyTo != null) body.reply_to = msg.replyTo;
+  // Extra RFC headers (e.g. List-Unsubscribe / List-Unsubscribe-Post). Resend's
+  // `headers` field passes them through onto the outgoing message verbatim.
+  if (msg.headers && Object.keys(msg.headers).length) body.headers = msg.headers;
 
   let res: Response;
   try {

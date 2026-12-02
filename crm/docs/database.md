@@ -94,7 +94,8 @@ role that OWNS the tables or has `BYPASSRLS` — i.e. the Supabase `postgres`/se
 ### Why
 
 The billing/payment tables — `billing_charge_runs` (028), `billing_dunning` (029),
-`billing_webhook_events` (030), and `payment_profiles` (024/027) — each do:
+`billing_webhook_events` (030), and `payment_profiles` (024/027) — plus the consent
+tables `transactional_messages` (032) and `message_suppressions` (033), each do:
 
 ```sql
 alter table <t> enable row level security;   -- and NO client policy

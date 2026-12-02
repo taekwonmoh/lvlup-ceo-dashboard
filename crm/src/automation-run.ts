@@ -29,6 +29,7 @@
  */
 import { CrmError } from './errors.ts';
 import type { Sql } from './query.ts';
+import { suppressionCheckFor } from './message-suppressions.ts';
 import { recordAutomationTag } from './tag-effects.ts';
 import { reportAutomationSendFailure, type AlertLog } from './monitoring.ts';
 import {
@@ -329,7 +330,7 @@ async function deliverMessageStep(
       const result = await sendEmail(
         ctx.deps.env,
         { to: recipient, from, subject, text: body, kind, marketingOptIn: ctx.marketingOptIn, hardSuppressed: false },
-        { sender: ctx.deps.emailSender as EmailSender },
+        { sender: ctx.deps.emailSender as EmailSender, checkSuppressed: suppressionCheckFor(db, 'email') },
       );
       return {
         row: { status: 'sent', rendered: { ...base, delivered: true, providerMessageId: result.providerMessageId, reason: null } },
@@ -341,16 +342,25 @@ async function deliverMessageStep(
     const result = await sendSms(
       ctx.deps.env,
       { to: recipient, ...(from ? { from } : {}), body, kind, marketingOptIn: ctx.marketingOptIn, hardSuppressed: false },
-      { sender: ctx.deps.smsSender as SmsSender },
+      { sender: ctx.deps.smsSender as SmsSender, checkSuppressed: suppressionCheckFor(db, 'sms') },
     );
     return {
       row: { status: 'sent', rendered: { ...base, delivered: true, destination: null, providerMessageId: result.providerMessageId, reason: null } },
       sent: true,
     };
   } catch (err) {
-    // A send failure is non-fatal. Record a safe reason CODE (never a message,
-    // address, number, or token) and raise one alertable event.
     const reason = err instanceof CrmError ? err.code : 'send_error';
+    // A hard suppression (STOP / unsubscribe) is expected policy, not an outage:
+    // the choke point refused because the recipient opted out. Record a quiet
+    // `skipped` row and raise NO alert, exactly like a no-contact skip.
+    if (reason === 'recipient_suppressed') {
+      return {
+        row: { status: 'skipped', rendered: { ...base, delivered: false, destination: null, reason } },
+        sent: false,
+      };
+    }
+    // Any other send failure is non-fatal but alertable. Record a safe reason CODE
+    // (never a message, address, number, or token) and raise one alertable event.
     reportAutomationSendFailure(
       {
         event: 'automation_send_failed',

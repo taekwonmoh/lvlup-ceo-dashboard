@@ -161,3 +161,34 @@ transactional messages should not carry marketing content.
 - **No recipient PII in errors/logs.** A provider error maps to a `CrmError` carrying
   only the HTTP status and the provider's machine error name — never the raw message.
 - **Consent is mandatory** and enforced at the single choke point.
+
+---
+
+## One-click unsubscribe (com-consent)
+
+Marketing email carries RFC 2369 / RFC 8058 unsubscribe headers so Gmail and Apple
+Mail show a native unsubscribe control. `sendEmail` adds them to a `kind: 'marketing'`
+send only — a transactional receipt keeps flowing — and Resend forwards them via its
+`headers` field (`src/email-resend.ts`).
+
+- **Headers.** `List-Unsubscribe: <mailto:…?subject=unsubscribe>, <https://<base>/v1/unsubscribe?t=…>`
+  and `List-Unsubscribe-Post: List-Unsubscribe=One-Click`. The https entry needs
+  `CRM_PUBLIC_BASE_URL`; the mailto entry needs `UNSUBSCRIBE_MAILTO`; each is emitted
+  only when configured.
+- **Token.** Per-recipient, HMAC-signed with `CRM_TOKEN_SECRET` (the photo-sign
+  pattern, but non-expiring so an old email's link still works). It carries the
+  channel, the normalized address, and a scope; a tampered address fails verification.
+- **Endpoint.** `GET|POST /v1/unsubscribe?t=<token>` (`src/unsubscribe.ts`): verify the
+  token, then `scope=all` → a HARD email suppression (`message_suppressions`, blocks
+  transactional too) or `scope=marketing` → revoke the softer
+  `notification_preferences.marketing` only. An unsigned/forged token does nothing
+  (400). A human GET gets an HTML confirmation; the RFC-8058 one-click POST gets JSON.
+- **Honored on every path.** Once suppressed, `sendEmail` refuses that address for
+  every kind, because the choke point consults the store via its `checkSuppressed`
+  dep (wired in `automation-run.ts` and `transactional.ts`).
+
+### What Mike sets
+
+- `CRM_PUBLIC_BASE_URL` (e.g. `https://api.lvlupma.com`) and `UNSUBSCRIBE_MAILTO`
+  (e.g. `unsubscribe@mail.lvlupma.com`, a mailbox a human/automation can watch).
+- Nothing else — the token secret is the existing `CRM_TOKEN_SECRET`.
