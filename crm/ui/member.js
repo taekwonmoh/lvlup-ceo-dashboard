@@ -44,6 +44,7 @@
       ['family', 'Family profile', 'users'],
     ]],
     ['Train & extras', [
+      ['compete', 'Compete', 'star'],
       ['practice', 'Practice', 'play'],
       ['shop', 'Pro Shop', 'bag'],
       ['parties', 'Parties', 'star'],
@@ -52,7 +53,7 @@
   ];
   var TAB_IDS = {
     home: 1, classes: 1, events: 1, profile: 1, documents: 1,
-    shop: 1, practice: 1, billing: 1, upgrade: 1, parties: 1, messages: 1, family: 1,
+    shop: 1, practice: 1, billing: 1, upgrade: 1, parties: 1, messages: 1, family: 1, compete: 1,
   };
   var PRIMARY = { home: 1, classes: 1, events: 1, profile: 1 };
 
@@ -204,7 +205,26 @@
     if (ui.tab === 'documents') return documents(who);
     if (ui.tab === 'practice') return practice(who);
     if (ui.tab === 'messages') return messages();
+    if (ui.tab === 'compete' && window.CrmCompete) return window.CrmCompete.screen(competeCtx(who));
     return home(who);
+  }
+
+  function upcomingTournaments(who) {
+    // From the same list the Events tab shows, so every card deep-links to a
+    // real entry there.
+    return portalEvents(who).filter(function (ev) {
+      return ev.eventType === 'tournament' && ev.date >= store.today;
+    }).sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); });
+  }
+
+  function competeCtx(who) {
+    return {
+      esc: esc,
+      who: who,
+      tournaments: upcomingTournaments(who),
+      prettyDate: rules.prettyDate,
+      schoolName: function (id) { return uiLib.school(id).name; },
+    };
   }
 
   function home(who) {
@@ -305,8 +325,9 @@
   function profile(who) {
     var contacts = store.contacts.filter(function (row) { return row.personId === who.id; });
     var credits = window.CrmScheduler && who.role !== 'parent' ? window.CrmScheduler.progressHtml(who, store.today, esc) : '';
+    var compete = who.role !== 'parent' && window.CrmCompete ? window.CrmCompete.entryCard(who, esc) : '';
     var progress = who.role === 'parent' ? '' :
-      credits + '<div class="card"><h3>' + esc(who.belt) + ' belt</h3><p>' + esc(who.stripes) + ' of ' + esc(who.stripesNeed) + ' stripes toward the next belt</p><div class="bar"><span style="width:' + Math.round((who.stripes / Math.max(1, who.stripesNeed)) * 100) + '%"></span></div><p>' + esc(who.classes) + ' of ' + esc(who.classesNeed) + ' classes on this stripe</p></div>' + rankProjection(who);
+      credits + '<div class="card"><h3>' + esc(who.belt) + ' belt</h3><p>' + esc(who.stripes) + ' of ' + esc(who.stripesNeed) + ' stripes toward the next belt</p><div class="bar"><span style="width:' + Math.round((who.stripes / Math.max(1, who.stripesNeed)) * 100) + '%"></span></div><p>' + esc(who.classes) + ' of ' + esc(who.classesNeed) + ' classes on this stripe</p></div>' + rankProjection(who) + compete;
     var isStudent = who.role !== 'parent';
     var head = isStudent
       ? '<h1>' + esc(who.first) + '’s progress</h1><p class="lede">Belt, class credits, and what’s next. Tap a person up top to switch.</p>'
