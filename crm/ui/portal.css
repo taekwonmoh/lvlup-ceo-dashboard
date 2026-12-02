@@ -406,6 +406,42 @@ body[data-app="staff"] .sheet, body[data-app="staff"] .drawer { position: fixed;
 }
 .drawer { align-items: stretch; justify-content: flex-end; }
 .drawer .panel { width: min(420px, 100%); height: 100%; border-radius: 0; }
+/* Compete — tournament hub in the member app. */
+.compete-hero { background: var(--ice, #eef4ff); border: 1px solid rgba(37,99,235,0.18); }
+.compete-kicker {
+  font-size: 11.5px; font-weight: 800; letter-spacing: 0.08em;
+  text-transform: uppercase; color: #2563eb; margin-bottom: 6px;
+}
+.compete-tourney { text-align: left; display: flex; flex-direction: column; gap: 3px; cursor: pointer; }
+.compete-tourney-go { font-size: 12.5px; font-weight: 700; color: #2563eb; margin-top: 2px; }
+.compete-how { display: flex; flex-direction: column; gap: 12px; }
+.compete-tier { display: flex; align-items: flex-start; gap: 12px; }
+.compete-tier-tag {
+  flex: none; min-width: 48px; text-align: center;
+  background: #2563eb; color: #fff; border-radius: 999px;
+  padding: 4px 8px; font-size: 12.5px; font-weight: 800;
+}
+.compete-tier strong { display: block; }
+.compete-points.muted { opacity: 0.92; }
+.compete-points-intro { margin: 0 0 8px; font-weight: 650; }
+.compete-steps { margin: 0 0 10px; padding-left: 20px; display: flex; flex-direction: column; gap: 7px; }
+.compete-steps li { line-height: 1.45; }
+.compete-link {
+  display: flex; align-items: center; gap: 12px; text-decoration: none;
+  background: var(--paper, #fff); border: 1px solid var(--line, #e5e7eb);
+  border-radius: 14px; padding: 12px 14px; color: inherit; margin-top: 10px;
+}
+.compete-link:first-of-type { margin-top: 0; }
+.compete-link-ico { font-size: 20px; flex: none; }
+.compete-link-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.compete-link-go { color: #2563eb; font-weight: 800; flex: none; }
+.compete-entry {
+  text-align: left; display: flex; align-items: center; gap: 12px; cursor: pointer;
+  background: var(--ice, #eef4ff); border: 1px solid rgba(37,99,235,0.18);
+}
+.compete-entry-ico { font-size: 22px; flex: none; }
+.compete-entry-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.compete-entry-go { color: #2563eb; font-weight: 800; font-size: 18px; flex: none; }
 .more-group, .side-group {
   margin: 14px 2px 6px; font-size: 12px; font-weight: 800;
   letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
