@@ -1,0 +1,252 @@
+/**
+ * Recurring / scheduled tuition charge run.
+ *
+ * Ties the two halves of the Authorize.net sandbox arc together: the charge path
+ * (#132 `attemptCharge`) and the stored CIM vault (#133 `payment_profiles`). For
+ * each membership the preview says is due, pick its stored CIM profile with
+ * `selectCimProfile`, then — when the charge flag is on and the mode is sandbox —
+ * actually submit that charge and record the outcome. One declined member never
+ * aborts the batch, a membership with no stored profile is skipped without ever
+ * touching the gateway, and a period already charged is not charged twice.
+ *
+ * Gated OFF by default, sandbox only, mirroring #132 / #133:
+ *   - `BILLING_CHARGES_ENABLED !== '1'` → a pure dry-run: no network, nothing
+ *     charged, every due item marked `dry_run`. `attemptCharge` is never called,
+ *     so its gate never even has to throw.
+ *   - Flag on + sandbox → each due item with a usable stored profile is submitted
+ *     through the gated `attemptCharge`, which still refuses live mode and a card
+ *     payload and only ever POSTs to the sandbox endpoint.
+ *
+ * This module never re-prices anything: `amountCents` and `invoiceNumber` are
+ * derived upstream by the preview builder (`previewBillingRun`) and passed in.
+ * It never accepts a card number — only stored CIM profile ids cross into the
+ * charge body, and the card guard inside `attemptCharge` is the backstop.
+ */
+import { attemptCharge, type ChargeEnv } from './charge-gate.ts';
+import { paymentMethodMissing } from './billing-run.ts';
+import { selectCimProfile, type CimMethodType } from './authorize.ts';
+import { CrmError } from './errors.ts';
+import type { Queryable } from './payment-link.ts';
+
+/** A stored CIM profile row for the member's family + school. No card data. */
+export type DueChargeProfile = {
+  customerProfileId: string;
+  paymentProfileId: string | null;
+  methodType?: CimMethodType | null;
+};
+
+/**
+ * One membership period the preview says is due. Amount and invoice/period key
+ * are derived upstream (`previewBillingRun`); this module does not re-price.
+ */
+export type DueCharge = {
+  /** Membership id. */
+  id: string;
+  memberId: string | null;
+  /** The school's merchant account id — what `payment_profiles.location_id` stores. */
+  locationId: string;
+  /** Draft date = the period being billed. */
+  on: string;
+  /** Period/invoice key. Used for `order.invoiceNumber` AND run idempotency. */
+  invoiceNumber: string;
+  /** Net tuition in cents, already derived upstream. Never re-priced here. */
+  amountCents: number;
+  /** GymDesk auto-draft type; steers which stored profile is chosen. */
+  autopayMethod: CimMethodType | null;
+  /** Stored CIM profiles for this family + school (confirmed rows). */
+  profiles: DueChargeProfile[];
+  /**
+   * Optional method-availability flags. When present, the billing-run gate
+   * (`paymentMethodMissing`) is applied first, exactly as the preview/shadow
+   * path applies it. Omit them and the stored-profile row is the only check.
+   */
+  hasCard?: boolean;
+  hasBankProfile?: boolean;
+  paymentMethodOnFile?: boolean;
+  noPaymentMethod?: boolean;
+};
+
+export type ChargeRunOutcome =
+  | 'charged'
+  | 'failed'
+  | 'payment_method_missing'
+  | 'skipped_already_charged'
+  | 'dry_run';
+
+export type ChargeRunItem = {
+  id: string;
+  memberId: string | null;
+  locationId: string;
+  on: string;
+  invoiceNumber: string;
+  amountCents: number;
+  outcome: ChargeRunOutcome;
+  paymentProfileType: CimMethodType | null;
+  /** Set on `charged`. */
+  transactionId: string | null;
+  /** Set on `failed` — the gateway decline/error code. */
+  gatewayCode: string | null;
+  /** A short human reason for a skip/missing/failure. */
+  reason: string | null;
+};
+
+export type ChargeRunResult = {
+  mode: 'sandbox';
+  /** True only when the charge flag was on (the real sandbox submit path ran). */
+  submitted: boolean;
+  /** True only when at least one charge was approved. */
+  charged: boolean;
+  items: ChargeRunItem[];
+  chargedCount: number;
+  chargedCents: number;
+  failedCount: number;
+  paymentMethodMissingCount: number;
+  skippedCount: number;
+  dryRunCount: number;
+};
+
+export type RunChargesDeps = {
+  /** Injected in tests. Defaults to the gated `attemptCharge`. */
+  attemptCharge?: typeof attemptCharge;
+  /** Injected fetch, threaded through to `attemptCharge` → `submitCharge`. */
+  fetch?: typeof fetch;
+};
+
+/**
+ * No charge-able method on file. Reuses the billing-run gate
+ * (`paymentMethodMissing`) when the caller supplied the method flags, then falls
+ * back to the authoritative check: is there actually a stored CIM profile row
+ * this autopay method can charge?
+ */
+function methodMissing(due: DueCharge): boolean {
+  const hasFlags = due.hasCard !== undefined
+    || due.hasBankProfile !== undefined
+    || due.paymentMethodOnFile !== undefined
+    || due.noPaymentMethod !== undefined;
+  if (hasFlags && paymentMethodMissing({
+    hasCard: due.hasCard ?? false,
+    autopayMethod: due.autopayMethod,
+    hasBankProfile: due.hasBankProfile,
+    paymentMethodOnFile: due.paymentMethodOnFile,
+    noPaymentMethod: due.noPaymentMethod,
+  })) {
+    return true;
+  }
+  const picked = selectCimProfile(due.profiles, due.autopayMethod);
+  return !picked || !picked.paymentProfileId;
+}
+
+/**
+ * Run the recurring tuition charges for a set of due memberships.
+ *
+ * Flag off (default) → pure dry-run, no network, nothing charged. Flag on +
+ * sandbox → each due item with a usable stored profile is submitted through the
+ * gated `attemptCharge`; a decline/error is recorded and the batch continues.
+ */
+export async function runScheduledCharges(
+  env: ChargeEnv,
+  input: { due: DueCharge[]; alreadyChargedInvoices?: Iterable<string> },
+  deps: RunChargesDeps = {},
+): Promise<ChargeRunResult> {
+  const charge = deps.attemptCharge || attemptCharge;
+  const enabled = env.BILLING_CHARGES_ENABLED === '1';
+  const charged = new Set<string>();
+  for (const key of input.alreadyChargedInvoices || []) charged.add(key);
+  const items: ChargeRunItem[] = [];
+
+  for (const due of input.due) {
+    const base = {
+      id: due.id,
+      memberId: due.memberId,
+      locationId: due.locationId,
+      on: due.on,
+      invoiceNumber: due.invoiceNumber,
+      amountCents: due.amountCents,
+      transactionId: null as string | null,
+      gatewayCode: null as string | null,
+      reason: null as string | null,
+    };
+
+    // Idempotency: never charge a period already charged (passed in from a prior
+    // run, or already charged earlier in THIS run via a duplicate due row).
+    if (charged.has(due.invoiceNumber)) {
+      items.push({ ...base, outcome: 'skipped_already_charged', paymentProfileType: null, reason: 'already_charged' });
+      continue;
+    }
+
+    // No usable stored profile → never touch the gateway.
+    if (methodMissing(due)) {
+      items.push({ ...base, outcome: 'payment_method_missing', paymentProfileType: null, reason: 'no_stored_profile' });
+      continue;
+    }
+
+    const picked = selectCimProfile(due.profiles, due.autopayMethod)!;
+    const paymentProfileType = picked.methodType ?? null;
+
+    // Flag OFF (default): dry-run. No network, nothing charged, gateway untouched.
+    if (!enabled) {
+      items.push({ ...base, outcome: 'dry_run', paymentProfileType });
+      continue;
+    }
+
+    try {
+      const result = await charge(
+        env,
+        {
+          customerProfileId: picked.customerProfileId,
+          paymentProfileId: picked.paymentProfileId!,
+          amountCents: due.amountCents,
+          invoiceNumber: due.invoiceNumber,
+          paymentProfileType: paymentProfileType ?? undefined,
+        },
+        { fetch: deps.fetch },
+      );
+      charged.add(due.invoiceNumber);
+      items.push({
+        ...base,
+        outcome: 'charged',
+        paymentProfileType: result.paymentProfileType ?? paymentProfileType,
+        transactionId: result.transactionId ?? null,
+      });
+    } catch (err) {
+      // One decline / gateway error must not abort the rest of the batch.
+      const gatewayCode = err instanceof CrmError
+        ? String(err.details?.gatewayCode ?? err.code)
+        : 'charge_error';
+      const reason = err instanceof Error ? err.message : String(err);
+      items.push({ ...base, outcome: 'failed', paymentProfileType, gatewayCode, reason });
+    }
+  }
+
+  const chargedItems = items.filter(i => i.outcome === 'charged');
+  return {
+    mode: 'sandbox',
+    submitted: enabled,
+    charged: chargedItems.length > 0,
+    items,
+    chargedCount: chargedItems.length,
+    chargedCents: chargedItems.reduce((sum, i) => sum + i.amountCents, 0),
+    failedCount: items.filter(i => i.outcome === 'failed').length,
+    paymentMethodMissingCount: items.filter(i => i.outcome === 'payment_method_missing').length,
+    skippedCount: items.filter(i => i.outcome === 'skipped_already_charged').length,
+    dryRunCount: items.filter(i => i.outcome === 'dry_run').length,
+  };
+}
+
+/**
+ * Persist a charge-run summary, the same jsonb-per-merchant-per-date shape the
+ * shadow run uses for `billing_shadow_runs`. Writes to `billing_charge_runs`
+ * (migration 028). Clients never write this table through the API; the run is the
+ * only writer, and only when the charge flag is on.
+ */
+export async function storeChargeRun(
+  client: Queryable,
+  input: { merchantLocationId: string; runOn: string; summary: unknown },
+): Promise<void> {
+  await client.query(
+    `insert into billing_charge_runs (merchant_location_id, run_on, summary)
+     values ($1, $2, $3::jsonb)
+     on conflict (merchant_location_id, run_on) do update set summary = excluded.summary`,
+    [input.merchantLocationId, input.runOn, JSON.stringify(input.summary)],
+  );
+}
