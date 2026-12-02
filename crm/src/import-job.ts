@@ -12,7 +12,7 @@ import {
   BillingFrequencyError,
 } from './billing.ts';
 import { locationIdFromName, matchCimProfiles, type CimProfile } from './gymdesk.ts';
-import type { GuardianRow, EmergencyContactRow, BillingScheduleRow, ExportRejection } from './gymdesk-export.ts';
+import type { GuardianRow, EmergencyContactRow, BillingScheduleRow, AccountBalanceRow, ExportRejection } from './gymdesk-export.ts';
 import { findCardPayload } from './charge-gate.ts';
 import { resolveRank } from './ranks.ts';
 
@@ -1538,4 +1538,289 @@ function scheduleRowMatches(prev: Record<string, unknown>, next: {
     sameStr(prev.membership_cadence, next.membership_cadence) &&
     sameDate(prev.membership_next_bill_on, next.membership_next_bill_on)
   );
+}
+
+// --- account balances & prepaid credits (mig-balances) ----------------------
+
+/** The headline per-account outcome. */
+export type BalanceOutcome = 'inserted' | 'updated' | 'unchanged' | 'skipped';
+
+export type AccountBalanceLoadOutcome = {
+  /** GymDesk member id (blank when the row keyed on a household only). */
+  memberId: string;
+  /** GymDesk household/account id, if the row carried one. */
+  householdId: string;
+  locationId: string;
+  outcome: BalanceOutcome;
+  /** The GymDesk balance, signed verbatim: positive = owes, negative = credit. */
+  balanceCents: number;
+  /** balance_cents split into its non-negative debit half. */
+  owedCents: number;
+  /** balance_cents split into its non-negative credit half. */
+  accountCreditCents: number;
+  /** Prepaid credit the account holds, always >= 0. */
+  prepaidCreditCents: number;
+  /** account_credit + prepaid: total the member could later draw down. */
+  creditableCents: number;
+  /** The CRM member/family the balance was attributed to (null when unresolved). */
+  memberDbId: string | null;
+  familyId: string | null;
+  reason?: string;
+};
+
+export type AccountBalanceRejection = {
+  memberId: string;
+  householdId: string;
+  reason: 'no_account_id';
+  message: string;
+};
+
+export type AccountBalancesSummary = {
+  inserted: number;
+  updated: number;
+  unchanged: number;
+  skipped: number;
+  /** Signed sum of every RECORDED balance, for mig-validate dollar reconciliation. */
+  totalBalanceCents: number;
+  /** Sum of every RECORDED creditable amount (account credit + prepaid). */
+  totalCreditableCents: number;
+  /** Rows the loader itself could not place (no usable account id). */
+  rejected: AccountBalanceRejection[];
+  /** Rows the parser already flagged upstream (missing id, bad amount), passed through. */
+  parserRejected: ExportRejection[];
+  outcomes: AccountBalanceLoadOutcome[];
+};
+
+/** True when the stored balance row already holds exactly what this run would write. */
+function balanceRowMatches(prev: Record<string, unknown>, next: {
+  gymdesk_member_id: string | null;
+  gymdesk_household_id: string | null;
+  member_id: string | null;
+  family_id: string | null;
+  balance_cents: number;
+  owed_cents: number;
+  account_credit_cents: number;
+  prepaid_credit_cents: number;
+  creditable_cents: number;
+  credit_reason: string | null;
+  as_of: string | null;
+}): boolean {
+  const sameInt = (a: unknown, b: number | null) => toIntOrNull(a) === b;
+  const sameStr = (a: unknown, b: string | null) => (a == null ? null : String(a)) === b;
+  const sameDate = (a: unknown, b: string | null) => isoOrNull(a) === b;
+  return (
+    sameStr(prev.gymdesk_member_id, next.gymdesk_member_id) &&
+    sameStr(prev.gymdesk_household_id, next.gymdesk_household_id) &&
+    sameStr(prev.member_id, next.member_id) &&
+    sameStr(prev.family_id, next.family_id) &&
+    sameInt(prev.balance_cents, next.balance_cents) &&
+    sameInt(prev.owed_cents, next.owed_cents) &&
+    sameInt(prev.account_credit_cents, next.account_credit_cents) &&
+    sameInt(prev.prepaid_credit_cents, next.prepaid_credit_cents) &&
+    sameInt(prev.creditable_cents, next.creditable_cents) &&
+    sameStr(prev.credit_reason, next.credit_reason) &&
+    sameDate(prev.as_of, next.as_of)
+  );
+}
+
+/**
+ * Record each imported member's authoritative GymDesk account balance and
+ * prepaid credit — the financial opening position at cutover. Call it after
+ * importStaging, in the same transaction.
+ *
+ * It writes only `imported_account_balances` rows through the caller. It opens
+ * no network connection, never writes `memberships`, never charges a card, and
+ * never materializes a tuition credit: the GymDesk figures are preserved
+ * verbatim (signed), and a carried credit is only flagged (`credit_reason`,
+ * `creditable_cents`) for a later, separately gated apply step.
+ *
+ * A debit (owes) and a credit (prepaid / account credit) are distinguished: the
+ * balance's statement sign is kept and split into `owed_cents` /
+ * `account_credit_cents`, and prepaid credit is a separate non-negative column.
+ * Idempotent via read-then-write on (location, account key): a re-run of the
+ * same export writes nothing and double-counts no balance.
+ */
+export async function importAccountBalances(client: Db, input: {
+  balances: AccountBalanceRow[];
+  /** Parser rejections (from parseBalancesCsv) to surface in the summary. */
+  parserRejected?: ExportRejection[];
+}): Promise<AccountBalancesSummary> {
+  await client.query(`select crm_private.set_actor('import', '', '')`);
+
+  const outcomes: AccountBalanceLoadOutcome[] = [];
+  const rejected: AccountBalanceRejection[] = [];
+  let inserted = 0;
+  let updated = 0;
+  let unchanged = 0;
+  let skipped = 0;
+  let totalBalanceCents = 0;
+  let totalCreditableCents = 0;
+
+  // Resolve a GymDesk member id to the member/family importStaging created. A
+  // miss means the member was not imported (inactive, unknown location, out of
+  // scope) — the balance is skipped, not failed, and no record is written. The
+  // location follows the resolved member's school (authoritative), not the
+  // possibly blank location on the export row.
+  const memberCache = new Map<string, { id: string; familyId: string; locationId: string } | null>();
+  async function resolveMember(memberId: string): Promise<{ id: string; familyId: string; locationId: string } | null> {
+    const id = String(memberId || '').trim();
+    if (!id) return null;
+    if (memberCache.has(id)) return memberCache.get(id)!;
+    const found = await client.query(
+      `select id, family_id, location_id from members where firebase_student_key = $1 limit 1`,
+      [`gymdesk_${id}`],
+    );
+    const row = found.rows[0];
+    const resolved = row
+      ? { id: String(row.id), familyId: String(row.family_id), locationId: String(row.location_id) }
+      : null;
+    memberCache.set(id, resolved);
+    return resolved;
+  }
+
+  for (const b of input.balances) {
+    const memberId = String(b.memberId || '').trim();
+    const householdId = String(b.householdId || '').trim();
+    const accountKey = memberId || (householdId ? `H:${householdId}` : '');
+    if (!accountKey) {
+      rejected.push({
+        memberId,
+        householdId,
+        reason: 'no_account_id',
+        message: 'Balance row has neither a member nor a household id.',
+      });
+      continue;
+    }
+
+    // Attribute the balance to the imported member/family. A row without a
+    // member id (household-only), or whose member was not imported, is skipped —
+    // the CRM has no account to hang the opening position on. The GymDesk figures
+    // stay on the per-row outcome so mig-validate can still see what was dropped.
+    const member = await resolveMember(memberId);
+    if (!member) {
+      skipped += 1;
+      outcomes.push({
+        memberId,
+        householdId,
+        locationId: b.locationId,
+        outcome: 'skipped',
+        balanceCents: b.balanceCents,
+        owedCents: b.balanceCents > 0 ? b.balanceCents : 0,
+        accountCreditCents: b.balanceCents < 0 ? -b.balanceCents : 0,
+        prepaidCreditCents: b.prepaidCreditsCents,
+        creditableCents: (b.balanceCents < 0 ? -b.balanceCents : 0) + b.prepaidCreditsCents,
+        memberDbId: null,
+        familyId: null,
+        reason: memberId ? 'member_not_imported' : 'no_member_id',
+      });
+      continue;
+    }
+
+    const locationId = member.locationId;
+    // Preserve the GymDesk balance verbatim (signed) and split it into its two
+    // non-negative halves so a debit (owes) and a credit are unambiguous.
+    const balanceCents = b.balanceCents;
+    const owedCents = balanceCents > 0 ? balanceCents : 0;
+    const accountCreditCents = balanceCents < 0 ? -balanceCents : 0;
+    const prepaidCreditCents = b.prepaidCreditsCents;
+    const creditableCents = accountCreditCents + prepaidCreditCents;
+    // Any carried credit maps onto the tuition-credit ledger a later gated step
+    // would consume. We only record the reason, never the tuition_credits row.
+    const creditReason = creditableCents > 0 ? 'adjustment' : null;
+
+    const existing = await client.query(
+      `select gymdesk_member_id, gymdesk_household_id, member_id, family_id, balance_cents,
+              owed_cents, account_credit_cents, prepaid_credit_cents, creditable_cents,
+              credit_reason, as_of
+       from imported_account_balances
+       where location_id = $1 and gymdesk_account_key = $2
+       limit 1`,
+      [locationId, accountKey],
+    );
+
+    const next = {
+      gymdesk_member_id: memberId || null,
+      gymdesk_household_id: householdId || null,
+      member_id: member.id,
+      family_id: member.familyId,
+      balance_cents: balanceCents,
+      owed_cents: owedCents,
+      account_credit_cents: accountCreditCents,
+      prepaid_credit_cents: prepaidCreditCents,
+      creditable_cents: creditableCents,
+      credit_reason: creditReason,
+      as_of: b.asOf,
+    };
+
+    let outcome: BalanceOutcome;
+    const prev = existing.rows[0];
+    if (!prev) {
+      await client.query(
+        `insert into imported_account_balances
+           (location_id, gymdesk_account_key, gymdesk_member_id, gymdesk_household_id, member_id, family_id,
+            balance_cents, owed_cents, account_credit_cents, prepaid_credit_cents, creditable_cents,
+            credit_reason, as_of)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        [
+          locationId, accountKey, next.gymdesk_member_id, next.gymdesk_household_id, next.member_id,
+          next.family_id, next.balance_cents, next.owed_cents, next.account_credit_cents,
+          next.prepaid_credit_cents, next.creditable_cents, next.credit_reason, next.as_of,
+        ],
+      );
+      outcome = 'inserted';
+      inserted += 1;
+    } else if (!balanceRowMatches(prev, next)) {
+      await client.query(
+        `update imported_account_balances set
+           gymdesk_member_id = $3, gymdesk_household_id = $4, member_id = $5, family_id = $6,
+           balance_cents = $7, owed_cents = $8, account_credit_cents = $9, prepaid_credit_cents = $10,
+           creditable_cents = $11, credit_reason = $12, as_of = $13, imported_at = now()
+         where location_id = $1 and gymdesk_account_key = $2`,
+        [
+          locationId, accountKey, next.gymdesk_member_id, next.gymdesk_household_id, next.member_id,
+          next.family_id, next.balance_cents, next.owed_cents, next.account_credit_cents,
+          next.prepaid_credit_cents, next.creditable_cents, next.credit_reason, next.as_of,
+        ],
+      );
+      outcome = 'updated';
+      updated += 1;
+    } else {
+      outcome = 'unchanged';
+      unchanged += 1;
+    }
+
+    totalBalanceCents += balanceCents;
+    totalCreditableCents += creditableCents;
+
+    outcomes.push({
+      memberId,
+      householdId,
+      locationId,
+      outcome,
+      balanceCents,
+      owedCents,
+      accountCreditCents,
+      prepaidCreditCents,
+      creditableCents,
+      memberDbId: member.id,
+      familyId: member.familyId,
+    });
+  }
+
+  const summary: AccountBalancesSummary = {
+    inserted,
+    updated,
+    unchanged,
+    skipped,
+    totalBalanceCents,
+    totalCreditableCents,
+    rejected,
+    parserRejected: input.parserRejected || [],
+    outcomes,
+  };
+  await client.query(
+    `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-account-balances', 'ok', $1::jsonb, now())`,
+    [JSON.stringify(summary)],
+  );
+  return summary;
 }
