@@ -1,0 +1,8 @@
+{
+  "messages": {
+    "resultCode": "Error",
+    "message": [
+      { "code": "E00039", "text": "A duplicate record with ID 920000055 already exists." }
+    ]
+  }
+}

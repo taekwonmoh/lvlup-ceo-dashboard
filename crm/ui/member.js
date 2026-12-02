@@ -978,17 +978,104 @@ function hostPanel() {
     toast('ok', 'Contact saved in this preview.');
   }
 
+  // Load the Authorize.net SANDBOX Accept.js and resolve window.Accept.
+  function loadAcceptJs() {
+    return new Promise(function (resolve, reject) {
+      if (window.Accept && typeof window.Accept.dispatchData === 'function') { resolve(window.Accept); return; }
+      var existing = document.getElementById('accept-js-sandbox');
+      if (existing) {
+        existing.addEventListener('load', function () { resolve(window.Accept); });
+        existing.addEventListener('error', function () { reject(new Error('Accept.js did not load')); });
+        if (window.Accept) resolve(window.Accept);
+        return;
+      }
+      var s = document.createElement('script');
+      s.id = 'accept-js-sandbox';
+      s.src = 'https://jstest.authorize.net/v1/Accept.js';
+      s.charset = 'utf-8';
+      s.onload = function () { resolve(window.Accept); };
+      s.onerror = function () { reject(new Error('Accept.js did not load')); };
+      document.head.appendChild(s);
+    });
+  }
+
+  // Tokenize a card in-browser. The PAN goes straight to Authorize.net; only the
+  // returned opaque token comes back here. The number never reaches our server.
+  function dispatchAccept(cfg, cardData) {
+    return loadAcceptJs().then(function (Accept) {
+      return new Promise(function (resolve, reject) {
+        if (!Accept || typeof Accept.dispatchData !== 'function') { reject(new Error('Accept.js unavailable')); return; }
+        Accept.dispatchData(
+          { authData: { clientKey: cfg.clientKey, apiLoginID: cfg.apiLoginId }, cardData: cardData },
+          function (response) {
+            if (response && response.messages && response.messages.resultCode === 'Ok' && response.opaqueData) {
+              resolve(response.opaqueData);
+            } else {
+              var msg = response && response.messages && response.messages.message && response.messages.message[0];
+              reject(new Error(msg ? msg.text : 'The card could not be tokenized.'));
+            }
+          }
+        );
+      });
+    });
+  }
+
+  function parseExp(raw) {
+    var m = String(raw || '').match(/^(\d{1,2})\s*\/\s*(\d{2,4})$/);
+    if (!m) return { month: '', year: '' };
+    var month = m[1].length === 1 ? '0' + m[1] : m[1];
+    var year = m[2].length === 2 ? '20' + m[2] : m[2];
+    return { month: month, year: year };
+  }
+
   function saveCard() {
     var panEl = document.getElementById('card-pan');
     var expEl = document.getElementById('card-exp');
     var cvvEl = document.getElementById('card-cvv');
+    var pan = ((panEl && panEl.value) || '').replace(/[ -]/g, '');
+    var expRaw = (expEl && expEl.value.trim()) || '';
+    var cvv = ((cvvEl && cvvEl.value) || '').trim();
+    // The number never leaves this box as plaintext: clear it right away.
     if (panEl) panEl.value = '';
     if (cvvEl) cvvEl.value = '';
+
+    var cfg = uiLib.acceptConfig ? uiLib.acceptConfig() : null;
+    var live = uiLib.dataMode() === 'live';
+
+    // Real Accept.js path: tokenize in-browser, then POST only the opaque token.
+    if (cfg && live && uiLib.token() && pan.length >= 12) {
+      var exp = parseExp(expRaw);
+      toast('ok', 'Tokenizing the card with the Authorize.net sandbox…');
+      dispatchAccept(cfg, { cardNumber: pan, month: exp.month, year: exp.year, cardCode: cvv })
+        .then(function (opaqueData) {
+          store.card = { brand: 'Card', exp: expRaw || store.card.exp, token: String(opaqueData.dataValue || '').slice(0, 12) + '…' };
+          ui.cardOpen = false;
+          save();
+          return uiLib.api('/v1/payment-profiles/accept', {
+            method: 'POST',
+            body: { opaqueData: opaqueData, methodType: 'card' },
+          });
+        })
+        .then(function (res) {
+          if (!res) return;
+          if (res.offline) toast('bad', 'Token made. The sandbox API is offline. The card number was not stored.');
+          else if (!res.ok) toast('ok', 'Token sent. The sandbox did not store a profile. Nothing was charged.');
+          else if (res.body && res.body.stored) toast('ok', 'Card stored in the sandbox vault. The card number was not stored here. Nothing was charged.');
+          else toast('ok', 'Accept.js sandbox token sent. Nothing was charged.');
+          render();
+        })
+        .catch(function (err) {
+          toast('bad', 'The card could not be tokenized (' + ((err && err.message) || 'try again') + '). The card number was not stored.');
+        });
+      return;
+    }
+
+    // Fallback: fixture token, so the preview works without Accept.js config.
     var opaque = 'sandbox-accept-preview';
-    store.card = { brand: 'Visa', exp: (expEl && expEl.value.trim()) || store.card.exp, token: opaque };
+    store.card = { brand: 'Visa', exp: expRaw || store.card.exp, token: opaque };
     ui.cardOpen = false;
     save();
-    if (uiLib.dataMode() !== 'live') {
+    if (!live) {
       toast('ok', 'Sandbox token saved. The card number was not stored.');
       return;
     }
@@ -998,7 +1085,7 @@ function hostPanel() {
     }
     uiLib.api('/v1/payment-profiles/accept', {
       method: 'POST',
-      body: { opaqueData: { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: opaque } },
+      body: { opaqueData: { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: opaque }, methodType: 'card' },
     }).then(function (res) {
       if (res.offline) toast('bad', 'Token saved on this device. The sandbox API is offline. The card number was not stored.');
       else if (!res.ok) toast('ok', 'Token saved on this device. The sandbox did not store a profile. Nothing was charged.');

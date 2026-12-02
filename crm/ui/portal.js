@@ -224,6 +224,19 @@
     catch (err) { return 'demo'; }
   }
 
+  // Public Accept.js config: a sandbox PUBLIC client key + api login id (NOT the
+  // transaction key). Set window.CRM_ACCEPT = { clientKey, apiLoginId } to enable
+  // real in-browser tokenization; left unset, the Change card box falls back to
+  // the fixture token so the preview still works. These values are safe to expose.
+  function acceptConfig() {
+    var cfg = root.CRM_ACCEPT;
+    if (!cfg || typeof cfg !== 'object') return null;
+    var clientKey = String(cfg.clientKey || '').trim();
+    var apiLoginId = String(cfg.apiLoginId || cfg.apiLoginID || '').trim();
+    if (!clientKey || !apiLoginId) return null;
+    return { clientKey: clientKey, apiLoginId: apiLoginId };
+  }
+
   function setDataMode(mode) {
     try {
       if (mode === 'live') {
@@ -436,6 +449,7 @@
     setApi: setApi,
     dataMode: dataMode,
     setDataMode: setDataMode,
+    acceptConfig: acceptConfig,
     liveApi: function () { return LIVE_API; },
     api: api,
     signCard: signCard,

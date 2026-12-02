@@ -7,12 +7,12 @@ import type { Actor } from './auth.ts';
 import { canApproveHolds, platformRoleOf } from './scope.ts';
 import { CrmError } from './errors.ts';
 import { asDay, chicagoToday } from './dates.ts';
-import { attemptCharge, findCardPayload, type ChargeEnv } from './charge-gate.ts';
+import { attemptCharge, attemptCreateProfile, findCardPayload, type ChargeEnv } from './charge-gate.ts';
 import { compareShadowDay, type ShadowMember } from './shadow-billing.ts';
 import { membershipCadence, merchantAccountFor } from './billing.ts';
 import { billingRunGates } from './billing-run.ts';
 import { blankMemberIdReport, importStaging, parsePayments, parseStagingImport, type StagingHold, type StagingWaiver } from './import-job.ts';
-import { importPaymentCrosswalk } from './payment-link.ts';
+import { importPaymentCrosswalk, storeVaultedProfile } from './payment-link.ts';
 import type { CimProfile } from './gymdesk.ts';
 import { pathAhead } from './journey.ts';
 import { dunningSchedule } from './dunning.ts';
@@ -645,9 +645,77 @@ export async function handlePlatform(input: {
     if (role !== 'owner' && role !== 'family' && role !== 'front_desk' && role !== 'school_lead') {
       throw new CrmError(403, 'forbidden', 'Not allowed.');
     }
+    // Default OFF: identical stub behavior — acknowledge the token, store nothing,
+    // never touch the network or the database.
+    if (env.BILLING_CHARGES_ENABLED !== '1') {
+      return {
+        status: 200,
+        body: { stored: false, charged: false, mode: 'sandbox', reason: 'profile_create_disabled' },
+      };
+    }
+    // Flag on + sandbox: vault the Accept.js token into a CIM profile and persist
+    // the returned ids so the charge path (selectCimProfile / attemptCharge) can
+    // later bill them. A raw card number is refused by the gate and never stored.
+    const familyId = String(
+      body.familyId || (role === 'family' && actor.familyIds.length === 1 ? actor.familyIds[0] : ''),
+    );
+    if (!familyId) throw new CrmError(400, 'family_required', 'A family is required to store a card.');
+    if (role === 'family' && !actor.familyIds.includes(familyId)) {
+      throw new CrmError(404, 'not_found', 'Not found.');
+    }
+    const familyLocations = await pool.query(
+      `select distinct location_id from members where family_id = $1`,
+      [familyId],
+    );
+    const schools = familyLocations.rows.map(r => String(r.location_id));
+    let locationId = String(body.locationId || '');
+    if (locationId) {
+      if (!schools.includes(locationId)) {
+        throw new CrmError(400, 'bad_location', 'That family does not attend that school.');
+      }
+    } else if (schools.length === 1) {
+      locationId = schools[0];
+    } else {
+      throw new CrmError(400, 'bad_location', 'A school is required to store this card.');
+    }
+    if (role !== 'owner' && role !== 'family') staffSchool(actor, locationId);
+    let merchantLocationId: string;
+    try {
+      merchantLocationId = merchantAccountFor(locationId).merchantLocationId;
+    } catch {
+      throw new CrmError(400, 'bad_location', 'No merchant account for that school.');
+    }
+    const methodType = body.methodType === 'bank' ? 'bank' : 'card';
+    const result = await attemptCreateProfile(env, {
+      opaqueData: body.opaqueData,
+      customerProfileId: body.customerProfileId,
+      merchantCustomerId: body.merchantCustomerId ? String(body.merchantCustomerId) : undefined,
+      description: `LVLUP family ${familyId}`,
+      email: typeof body.email === 'string' ? body.email : undefined,
+    });
+    let stored = false;
+    if (result.customerPaymentProfileId) {
+      await withTx(pool, client =>
+        storeVaultedProfile(client, {
+          merchantLocationId,
+          familyId,
+          customerProfileId: result.customerProfileId,
+          paymentProfileId: result.customerPaymentProfileId!,
+          methodType,
+        }),
+      );
+      stored = true;
+    }
     return {
       status: 200,
-      body: { stored: false, charged: false, mode: 'sandbox', reason: 'profile_create_disabled' },
+      body: {
+        stored,
+        charged: false,
+        mode: 'sandbox',
+        duplicate: result.duplicate,
+        customerProfileId: result.customerProfileId,
+        paymentProfileId: result.customerPaymentProfileId,
+      },
     };
   }
 
