@@ -1,0 +1,182 @@
+/**
+ * Live door check-in capture (ops-checkin).
+ *
+ * Records a MEMBER's (student's) arrival at the door in real time, so attendance
+ * is captured live instead of only migrated. This is student/member attendance,
+ * explicitly NOT the #clock staff timeclock, and separate from the shipped
+ * session `attendance` table (which staff fill from a class roster). The live
+ * row lands in the `checkins` table (migration 040).
+ *
+ * Shipped dark behind CHECKIN_ENABLED (default '0'). With the flag off the
+ * recorder is inert: it returns a disabled response BEFORE any database work, so
+ * nothing is written. Nothing here charges, calls the network, or touches
+ * billing: it never writes memberships and never sets first_checkin_at. The
+ * billing-starts-on-first-check-in anchor still reads memberships.first_checkin_at
+ * exactly as today; a later, separately gated ops-firstcheckin step is what will
+ * wire the anchor to read live check-ins.
+ *
+ * QR/kiosk flow: the endpoint takes a member IDENTIFIER (the CRM member id, or a
+ * member code / QR token that maps to members.firebase_student_key) and resolves
+ * the member and their membership SERVER-SIDE. It never trusts a client-supplied
+ * membership status. The kiosk runs under a front-desk staff session (same model
+ * as the shipped kiosk_sessions), so the recorder is staff-authenticated and
+ * school-scoped.
+ */
+import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { isLocationId } from './automations.ts';
+import { chicagoToday } from './dates.ts';
+import { CrmError } from './errors.ts';
+import { assertUuid, type SqlPool } from './query.ts';
+
+export type DoorCheckinEnv = { CHECKIN_ENABLED?: string };
+
+const SOURCES = new Set(['kiosk', 'qr', 'manual', 'staff']);
+
+export function isCheckinPath(method: string, parts: string[]): boolean {
+  return method === 'POST' && parts[0] === 'v1' && parts[1] === 'checkins' && parts.length === 2;
+}
+
+/** The flag is on only for the exact string '1'. Any other value stays off. */
+export function checkinEnabled(env: DoorCheckinEnv | undefined): boolean {
+  return env?.CHECKIN_ENABLED === '1';
+}
+
+type ResolvedMember = { id: string; familyId: string | null; locationId: string };
+
+/**
+ * Resolve the member from the client-supplied identifier, server-side. Accepts a
+ * CRM member UUID (memberId) or a member code / QR token (memberToken | code |
+ * memberKey) that maps to members.firebase_student_key. Returns null when the
+ * identifier does not resolve to a real member — the caller rejects it.
+ */
+export async function resolveCheckinMember(pool: SqlPool, body: Record<string, unknown>): Promise<ResolvedMember | null> {
+  const rawId = body.memberId == null ? '' : String(body.memberId).trim();
+  if (rawId) {
+    const id = assertUuid(rawId);
+    const row = await pool.query(`select id, family_id, location_id from members where id = $1`, [id]);
+    if (!row.rowCount) return null;
+    return { id: String(row.rows[0].id), familyId: row.rows[0].family_id ? String(row.rows[0].family_id) : null, locationId: String(row.rows[0].location_id) };
+  }
+  const token = [body.memberToken, body.code, body.memberKey]
+    .map(v => (v == null ? '' : String(v).trim()))
+    .find(v => v.length > 0) || '';
+  if (!token) throw new CrmError(400, 'no_member', 'Send a memberId or a member code.');
+  const row = await pool.query(`select id, family_id, location_id from members where firebase_student_key = $1`, [token]);
+  if (!row.rowCount) return null;
+  return { id: String(row.rows[0].id), familyId: row.rows[0].family_id ? String(row.rows[0].family_id) : null, locationId: String(row.rows[0].location_id) };
+}
+
+/**
+ * True when the member has an active-enough membership that reaches this school,
+ * by the membership's home location or an explicit cross-location grant. Trial
+ * and past_due still get in the door; cancelled/hold/pending_cancel do not.
+ */
+export async function hasActiveMembershipAt(pool: SqlPool, memberId: string, locationId: string): Promise<boolean> {
+  const row = await pool.query(
+    `select exists (
+       select 1
+       from membership_members mm
+       join memberships ms on ms.id = mm.membership_id
+       left join membership_location_access a
+         on a.membership_id = ms.id and a.location_id = $2
+       where mm.member_id = $1
+         and ms.status in ('active', 'trial', 'past_due')
+         and (ms.location_id = $2 or a.location_id = $2)
+     ) as ok`,
+    [memberId, locationId],
+  );
+  return row.rows[0]?.ok === true;
+}
+
+/**
+ * Record a live door check-in. Returns one of:
+ *   recorded  — a new row was written.
+ *   duplicate — the same member already punched this session/day; no new row.
+ * Rejections (unknown member, no membership, bad location/session) throw CrmError.
+ */
+export async function recordCheckin(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>, env: DoorCheckinEnv) {
+  // Flag-off path is inert: refuse before any database work so nothing is written.
+  if (!checkinEnabled(env)) {
+    return { status: 503, body: { error: { code: 'checkin_disabled', message: 'Door check-in is not enabled.' } } };
+  }
+  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  assertStaff(actor);
+
+  const locationId = body.locationId == null ? '' : String(body.locationId).trim();
+  if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+  if (!canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
+
+  const source = body.source == null ? 'kiosk' : String(body.source).trim();
+  if (!SOURCES.has(source)) throw new CrmError(400, 'bad_source', 'source must be kiosk, qr, manual, or staff.');
+
+  const member = await resolveCheckinMember(pool, body);
+  if (!member) throw new CrmError(404, 'unknown_member', 'That member is not recognized.');
+
+  // Documented rule: a known member with no active membership reaching this
+  // school is REJECTED (not a silent record). Attendance is for members who can
+  // train here; a lapsed/held membership is turned away at the door.
+  if (!await hasActiveMembershipAt(pool, member.id, locationId)) {
+    throw new CrmError(409, 'inactive_membership', 'That membership is not active at this school.');
+  }
+
+  // Optional class the arrival is for. Must belong to this school when given.
+  let sessionId: string | null = null;
+  if (body.sessionId != null && String(body.sessionId).trim() !== '') {
+    sessionId = assertUuid(String(body.sessionId).trim());
+    const session = await pool.query(`select location_id from class_sessions where id = $1`, [sessionId]);
+    if (!session.rowCount || String(session.rows[0].location_id) !== locationId) throw new CrmError(404, 'not_found', 'Not found.');
+  }
+  const program = body.program == null || String(body.program).trim() === '' ? null : String(body.program).trim();
+
+  const checkinOn = chicagoToday();
+  // Deterministic idempotency guard: one punch per member per session, or per
+  // member per school per day for a plain door punch.
+  const dedupeKey = sessionId ? `sess:${member.id}:${sessionId}` : `day:${member.id}:${locationId}:${checkinOn}`;
+
+  const inserted = await pool.query(
+    `insert into checkins (member_id, family_id, location_id, checkin_on, source, class_session_id, program, dedupe_key)
+     values ($1, $2, $3, $4::date, $5, $6, $7, $8)
+     on conflict (dedupe_key) do nothing
+     returning id, checked_in_at`,
+    [member.id, member.familyId, locationId, checkinOn, source, sessionId, program, dedupeKey],
+  );
+
+  if (inserted.rowCount) {
+    return {
+      status: 201,
+      body: {
+        result: 'recorded',
+        id: String(inserted.rows[0].id),
+        memberId: member.id,
+        locationId,
+        checkinOn,
+        source,
+        sessionId,
+        checkedInAt: inserted.rows[0].checked_in_at,
+        // Explicit: a door check-in records attendance only. It never charges and
+        // never changes the billing anchor in this step.
+        charged: false,
+      },
+    };
+  }
+
+  // Already punched: idempotent no-op. Surface the existing row, no new write.
+  const existing = await pool.query(
+    `select id, checked_in_at from checkins where dedupe_key = $1`,
+    [dedupeKey],
+  );
+  return {
+    status: 200,
+    body: {
+      result: 'duplicate',
+      id: existing.rowCount ? String(existing.rows[0].id) : null,
+      memberId: member.id,
+      locationId,
+      checkinOn,
+      source,
+      sessionId,
+      checkedInAt: existing.rowCount ? existing.rows[0].checked_in_at : null,
+      charged: false,
+    },
+  };
+}

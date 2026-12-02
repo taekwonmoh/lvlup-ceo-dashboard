@@ -33,6 +33,7 @@ import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.t
 import { handleDesk } from '../../src/desk.ts';
 import { handleProductivity } from '../../src/productivity.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
+import { isCheckinPath, recordCheckin } from '../../src/door-checkin.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
@@ -69,6 +70,9 @@ export type CrmRuntimeEnv = {
   WAIVER_ENFORCEMENT_ENABLED?: string;
   PROFILE_EDIT_ENABLED?: string;
   MEMBER_SELF_EDIT_ENABLED?: string;
+  /** Live door check-in capture (ops-checkin). Off ('0') ships the recorder dark:
+   *  the route returns disabled and writes nothing. Attendance-only; never charges. */
+  CHECKIN_ENABLED?: string;
   WATCHLIST_WEBHOOK_SECRET?: string;
   /** Resend email provider. The API key is a secret (`wrangler secret put`); the
    *  from-addresses are non-secret verified-identity config. Email delivery is
@@ -464,6 +468,12 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
         env,
       });
+    }
+    // Live door check-in (ops-checkin). Student arrival punch, gated off by
+    // CHECKIN_ENABLED. Records attendance only — never charges, never touches the
+    // billing anchor. The member is resolved server-side from the identifier.
+    if (isCheckinPath(method, parts)) {
+      return await recordCheckin(pool as unknown as SqlPool, actor, await readJson(), env);
     }
     if (isStaffWave1Path(method, parts, url.searchParams)) {
       return await handleWave1({
