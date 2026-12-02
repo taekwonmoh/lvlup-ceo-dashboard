@@ -1,0 +1,5 @@
+member_id,plan,amount,frequency,next_bill_on,payment_method_type,status,discount_bps,location
+10000001,Standard,224.00,monthly,2026-12-02,Payment Card,active,0,Waunakee
+10000002,Standard,209.00,monthly,12/15/2026,Bank Account,active,,Verona
+10000003,Mini-Tigers,119.00,monthly,2026-12-09,Manual,paused,1000,Waunakee
+10000004,Standard,199.00,monthly,2026-12-01,Payment Card,active,,East Madison

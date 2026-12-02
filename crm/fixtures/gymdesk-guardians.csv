@@ -1,0 +1,5 @@
+household_id,first_name,last_name,email,phone,relationship,is_primary,location,member_ids
+H-70001,Jordan,Sample,jordan.sample@example.test,6085550100,parent,yes,Waunakee,"10000001,10000003"
+H-70002,Morgan,Sample,morgan.sample@example.test,6085550101,guardian,yes,Verona,10000002
+H-70002,Taylor,Sample,taylor.sample@example.test,6085550102,parent,no,Verona,10000002
+H-70003,Quinn,Sample,,6085550103,parent,yes,East Madison,10000004

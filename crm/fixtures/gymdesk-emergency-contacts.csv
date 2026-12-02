@@ -1,0 +1,5 @@
+member_id,contact_name,phone,relationship,email,priority
+10000001,Jamie Sample,6085550110,grandparent,jamie.sample@example.test,1
+10000001,Riley Sample,6085550111,aunt,,2
+10000002,Morgan Sample,6085550101,parent,morgan.sample@example.test,1
+10000004,Quinn Sample,6085550103,parent,,1
