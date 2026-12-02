@@ -1,10 +1,53 @@
 /**
- * Dry-run enrollment for form, cancel, and invite triggers.
- * Tag steps record intent. entity_tags changes only when dryRun is false.
+ * Enrollment runner for form, cancel, and invite triggers.
+ *
+ * `fireAutomation` plans matching workflows, writes the enrollment and its
+ * `automation_step_runs`, and — ONLY when live delivery is both gated on
+ * (`AUTOMATION_DELIVERY_ENABLED === '1'`) and given concrete senders — puts the
+ * email/SMS steps on the wire through the shared `sendEmail` / `sendSms` choke
+ * points (`email-send.ts` / `sms-send.ts`). It never talks to a provider directly.
+ *
+ * `fireDryRun` is the historical entry point. It delegates to `fireAutomation`
+ * with NO delivery deps, so its output is byte-for-byte the old dry-run: every
+ * step row is `status:'dry_run'`, nothing touches the network, and the shape is
+ * `{ sent:false, delivered:false, enrollments }`. The real-delivery path is purely
+ * additive — with the gate off (the default) or no senders injected, this file
+ * behaves exactly as it did before.
+ *
+ * Delivery posture:
+ *   - Gate is defence-in-depth. The senders self-gate on the SAME flag, so even a
+ *     mis-wired caller cannot send while `AUTOMATION_DELIVERY_ENABLED !== '1'`.
+ *   - A marketing-suppressed enrollment already exits before any step, so consent
+ *     for a marketing journey is honoured before a send is ever considered. The
+ *     correct marketing flag is still passed into the sender so the choke point's
+ *     own consent check stays consistent.
+ *   - A step with no deliverable contact for its channel is recorded `skipped`
+ *     (never sent). A send that throws is caught, recorded `failed` with a short
+ *     reason code, and an alertable monitoring event is emitted; one failed step
+ *     never aborts the rest of the enrollment or the batch.
+ *   - A step already `sent`/`delivered` for the same enrollment is never re-sent.
  */
 import { CrmError } from './errors.ts';
 import type { Sql } from './query.ts';
 import { recordAutomationTag } from './tag-effects.ts';
+import { reportAutomationSendFailure, type AlertLog } from './monitoring.ts';
+import {
+  sendEmail,
+  emailDeliveryEnabled,
+  fromAddressFor,
+  isValidEmail,
+  type EmailSender,
+  type SendEmailEnv,
+  type FromAddressEnv,
+} from './email-send.ts';
+import {
+  sendSms,
+  isValidE164,
+  smsFromFor,
+  type SmsSender,
+  type SendSmsEnv,
+  type SmsFromEnv,
+} from './sms-send.ts';
 import {
   matchingWorkflows,
   planEnrollment,
@@ -13,6 +56,8 @@ import {
   type AutomationWorkflow,
   type LocationAutomationSettings,
   type MergeContext,
+  type PlannedEnrollment,
+  type PlannedStep,
   type StepType,
   type TriggerType,
 } from './automations.ts';
@@ -93,7 +138,28 @@ export async function familyMarketingOptIn(db: Sql, familyId: string | null): Pr
   return row.rows[0]?.opted_in === true;
 }
 
-export async function fireDryRun(db: Sql, input: {
+/**
+ * The environment the delivery path reads: the shared delivery gate plus the
+ * non-secret from identities. Secrets (API key / auth token) never appear here —
+ * they live captured inside the injected senders.
+ */
+export type AutomationDeliveryEnv = SendEmailEnv & SendSmsEnv & FromAddressEnv & SmsFromEnv;
+
+/**
+ * What `fireAutomation` needs to actually deliver. All optional: with none of it,
+ * or with the gate off, every email/sms step stays a dry-run row and nothing sends.
+ */
+export type AutomationDeliveryDeps = {
+  env?: AutomationDeliveryEnv;
+  /** Concrete email transport (e.g. `resendSender({ apiKey })`). */
+  emailSender?: EmailSender;
+  /** Concrete SMS transport (e.g. `twilioSender({ ... })`). */
+  smsSender?: SmsSender;
+  /** Monitoring sink for send-failure events. Defaults to `console.error`. */
+  log?: AlertLog;
+};
+
+export type AutomationInput = {
   trigger: string;
   locationId: string;
   leadId?: string | null;
@@ -101,22 +167,241 @@ export async function fireDryRun(db: Sql, input: {
   familyId?: string | null;
   marketingOptIn?: boolean;
   context?: MergeContext;
-}): Promise<{
-  sent: false;
-  delivered: false;
-  enrollments: Array<{ code: string; status: string; exitReason: string | null; tags: string[] }>;
+};
+
+export type EnrollmentResult = { code: string; status: string; exitReason: string | null; tags: string[] };
+
+/**
+ * Normalise a stored phone to E.164, or `null` when it cannot be made valid. A
+ * conservative US-centric pass: keep an already-valid `+…`, add `+1` to a bare
+ * 10-digit number, and `+` to an `1`-led 11-digit number. Anything else is treated
+ * as "no deliverable number" rather than guessed at.
+ */
+export function toE164(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (isValidE164(trimmed)) return trimmed;
+  const digits = trimmed.replace(/[^\d]/g, '');
+  let candidate: string | null = null;
+  if (digits.length === 10) candidate = '+1' + digits;
+  else if (digits.length === 11 && digits.startsWith('1')) candidate = '+' + digits;
+  return candidate && isValidE164(candidate) ? candidate : null;
+}
+
+/** Resolve the family a contact lookup should use (direct, or via the member). */
+async function resolveFamilyId(db: Sql, input: AutomationInput): Promise<string | null> {
+  if (input.familyId) return input.familyId;
+  if (input.memberId) {
+    const row = await db.query(`select family_id from members where id = $1`, [input.memberId]);
+    const familyId = row.rows[0]?.family_id;
+    return familyId ? String(familyId) : null;
+  }
+  return null;
+}
+
+/** The payer guardian's email/phone for a family, falling back to any guardian. */
+async function familyContact(db: Sql, familyId: string): Promise<{ email: string | null; phone: string | null }> {
+  const row = await db.query(
+    `select g.email, g.phone
+       from guardians g
+       join guardian_families gf on gf.guardian_id = g.id
+      where gf.family_id = $1
+      order by case gf.role when 'payer' then 0 else 1 end, g.created_at
+      limit 1`,
+    [familyId],
+  );
+  const found = row.rows[0];
+  return { email: found?.email ? String(found.email) : null, phone: found?.phone ? String(found.phone) : null };
+}
+
+/** A lead's own email/phone. */
+async function leadContact(db: Sql, leadId: string): Promise<{ email: string | null; phone: string | null }> {
+  const row = await db.query(`select email, phone from leads where id = $1`, [leadId]);
+  const found = row.rows[0];
+  return { email: found?.email ? String(found.email) : null, phone: found?.phone ? String(found.phone) : null };
+}
+
+/**
+ * Resolve a deliverable recipient for one channel. Prefers the family payer, then
+ * the lead. Returns a validated address (`isValidEmail`) or an E.164 number, or
+ * `null` when there is no deliverable contact for that channel (→ the step is
+ * skipped, never sent).
+ */
+async function resolveRecipient(
+  db: Sql,
+  channel: 'email' | 'sms',
+  input: AutomationInput,
+  familyId: string | null,
+): Promise<string | null> {
+  const sources: Array<{ email: string | null; phone: string | null }> = [];
+  if (familyId) sources.push(await familyContact(db, familyId));
+  if (input.leadId) sources.push(await leadContact(db, input.leadId));
+  for (const source of sources) {
+    if (channel === 'email') {
+      if (source.email && isValidEmail(source.email)) return source.email.trim();
+    } else {
+      const e164 = toE164(source.phone);
+      if (e164) return e164;
+    }
+  }
+  return null;
+}
+
+/** Has this step already been put on the wire for this enrollment? */
+async function stepAlreadyDelivered(db: Sql, enrollmentId: string, stepId: string): Promise<boolean> {
+  const row = await db.query(
+    `select 1 from automation_step_runs
+      where enrollment_id = $1 and step_id = $2 and status in ('sent', 'delivered')
+      limit 1`,
+    [enrollmentId, stepId],
+  );
+  return (row.rowCount || 0) > 0;
+}
+
+type DeliveryContext = {
+  workflow: StoredWorkflow;
+  settings: LocationAutomationSettings;
+  input: AutomationInput;
+  familyId: string | null;
+  marketingOptIn: boolean;
+  deps: AutomationDeliveryDeps;
+};
+
+type StepOutcome = {
+  /** The row to persist, or `null` to persist nothing (idempotent skip). */
+  row: { status: string; rendered: Record<string, unknown> } | null;
+  sent: boolean;
+};
+
+/**
+ * Deliver a single email/SMS step. Enforces idempotency, resolves the recipient,
+ * calls the shared choke point, and returns the `automation_step_runs` row to
+ * persist. Never throws for a provider failure — a failure is caught, reported, and
+ * returned as a `failed` row so the loop keeps going.
+ */
+async function deliverMessageStep(
+  db: Sql,
+  enrollmentId: string,
+  stepId: string,
+  step: PlannedStep,
+  ctx: DeliveryContext,
+): Promise<StepOutcome> {
+  const channel: 'email' | 'sms' = step.stepType === 'email' ? 'email' : 'sms';
+  const base = { ...step.rendered, dryRun: false };
+
+  // Idempotency — a step already on the wire for this enrollment is never re-sent.
+  if (await stepAlreadyDelivered(db, enrollmentId, stepId)) {
+    return { row: null, sent: false };
+  }
+
+  const recipient = await resolveRecipient(db, channel, ctx.input, ctx.familyId);
+  if (!recipient) {
+    return {
+      row: { status: 'skipped', rendered: { ...base, delivered: false, reason: 'no_' + channel + '_contact' } },
+      sent: false,
+    };
+  }
+
+  const kind: 'marketing' | 'transactional' = ctx.workflow.marketing ? 'marketing' : 'transactional';
+
+  try {
+    if (channel === 'email') {
+      const from = fromAddressFor(ctx.deps.env, ctx.settings.brand);
+      if (!from) {
+        return {
+          row: { status: 'skipped', rendered: { ...base, delivered: false, reason: 'no_from_address' } },
+          sent: false,
+        };
+      }
+      const subject = String(step.rendered.subject || '');
+      const body = String(step.rendered.body || '');
+      const result = await sendEmail(
+        ctx.deps.env,
+        { to: recipient, from, subject, text: body, kind, marketingOptIn: ctx.marketingOptIn, hardSuppressed: false },
+        { sender: ctx.deps.emailSender as EmailSender },
+      );
+      return {
+        row: { status: 'sent', rendered: { ...base, delivered: true, providerMessageId: result.providerMessageId, reason: null } },
+        sent: true,
+      };
+    }
+    const from = smsFromFor(ctx.deps.env, ctx.settings.brand);
+    const body = String(step.rendered.body || '');
+    const result = await sendSms(
+      ctx.deps.env,
+      { to: recipient, ...(from ? { from } : {}), body, kind, marketingOptIn: ctx.marketingOptIn, hardSuppressed: false },
+      { sender: ctx.deps.smsSender as SmsSender },
+    );
+    return {
+      row: { status: 'sent', rendered: { ...base, delivered: true, destination: null, providerMessageId: result.providerMessageId, reason: null } },
+      sent: true,
+    };
+  } catch (err) {
+    // A send failure is non-fatal. Record a safe reason CODE (never a message,
+    // address, number, or token) and raise one alertable event.
+    const reason = err instanceof CrmError ? err.code : 'send_error';
+    reportAutomationSendFailure(
+      {
+        event: 'automation_send_failed',
+        channel,
+        workflowCode: ctx.workflow.code,
+        stepKey: step.stepKey,
+        locationId: ctx.settings.locationId,
+        reason,
+      },
+      { log: ctx.deps.log },
+    );
+    return {
+      row: { status: 'failed', rendered: { ...base, delivered: false, destination: null, reason } },
+      sent: false,
+    };
+  }
+}
+
+/**
+ * Run the matching workflows for a trigger. Additive over the old dry-run: with no
+ * delivery deps or the gate off, every step is a `dry_run` row and nothing sends —
+ * byte-for-byte the historical behaviour. With the gate on AND concrete senders,
+ * the email/SMS steps of a non-suppressed enrollment are delivered through the
+ * shared choke points.
+ */
+export async function fireAutomation(
+  db: Sql,
+  input: AutomationInput,
+  deps: AutomationDeliveryDeps = {},
+): Promise<{
+  sent: boolean;
+  delivered: boolean;
+  enrollments: EnrollmentResult[];
 }> {
   const settings = await loadSettings(db, input.locationId);
   const workflows = await loadWorkflows(db);
   const event = { trigger: input.trigger, locationId: input.locationId };
   const matched = matchingWorkflows(workflows, event, settings) as StoredWorkflow[];
-  const preference = { marketing: input.marketingOptIn === true };
-  const enrollments = [];
+  const marketingOptIn = input.marketingOptIn === true;
+  const preference = { marketing: marketingOptIn };
+
+  // Live mode requires BOTH the shared gate and at least one concrete sender. With
+  // no sender injected we behave exactly like the dry-run, even if the flag is on.
+  const gateOn = emailDeliveryEnabled(deps.env);
+  const canEmail = gateOn && typeof deps.emailSender === 'function';
+  const canSms = gateOn && typeof deps.smsSender === 'function';
+  const liveMode = canEmail || canSms;
+
+  // Resolve the family once (it drives contact lookup) — only when we might deliver.
+  const familyId = liveMode ? await resolveFamilyId(db, input) : (input.familyId || null);
+
+  const enrollments: EnrollmentResult[] = [];
+  let anySent = false;
+
   for (const workflow of matched) {
     const suppressed = marketingSuppressed(workflow, preference);
-    const plan = suppressed
-      ? { code: workflow.code, status: 'exited' as const, exitReason: 'marketing_opt_out', steps: [], tags: [] as string[] }
+    const plan: PlannedEnrollment = suppressed
+      ? { code: workflow.code, status: 'exited', exitReason: 'marketing_opt_out', steps: [], tags: [] }
       : planEnrollment(workflow, event, settings, input.context || {}, {});
+    const willDeliver = liveMode && !suppressed;
+
     const saved = await db.query(
       `insert into automation_enrollments
          (workflow_id, location_id, family_id, member_id, lead_id, status, exit_reason, context, exited_at)
@@ -130,34 +415,77 @@ export async function fireDryRun(db: Sql, input: {
         input.leadId || null,
         plan.status,
         plan.exitReason,
-        JSON.stringify({ tags: plan.tags, trigger: input.trigger, sent: false, dryRun: true }),
+        JSON.stringify({ tags: plan.tags, trigger: input.trigger, sent: false, dryRun: !willDeliver }),
       ],
     );
+    const enrollmentId = String(saved.rows[0].id);
     const stepRows = await db.query(
       `select id, step_key from automation_steps where workflow_id = $1`,
       [workflow.id],
     );
     const stepIds = new Map(stepRows.rows.map(row => [String(row.step_key), String(row.id)]));
+    let enrollmentSent = false;
+
     for (const step of plan.steps) {
-      let rendered = step.rendered;
+      const stepId = stepIds.get(step.stepKey);
+
       if (step.stepType === 'add_tag' || step.stepType === 'remove_tag') {
         const intent = await recordAutomationTag(db, {
           dryRun: true,
           op: step.stepType === 'add_tag' ? 'add' : 'remove',
-          tagName: String(rendered.tag || ''),
+          tagName: String(step.rendered.tag || ''),
           locationId: input.locationId,
           memberId: input.memberId,
           leadId: input.leadId,
           familyId: input.familyId,
         });
-        rendered = { ...rendered, applied: intent.applied, tagId: intent.tagId, reason: intent.reason };
+        const rendered = { ...step.rendered, applied: intent.applied, tagId: intent.tagId, reason: intent.reason };
+        await db.query(
+          `insert into automation_step_runs (enrollment_id, step_id, status, rendered)
+           values ($1, $2, 'dry_run', $3::jsonb)`,
+          [enrollmentId, stepId, JSON.stringify(rendered)],
+        );
+        continue;
       }
+
+      const isMessage = step.stepType === 'email' || step.stepType === 'sms';
+      const channelLive = step.stepType === 'email' ? canEmail : step.stepType === 'sms' ? canSms : false;
+      if (willDeliver && isMessage && channelLive && stepId) {
+        const outcome = await deliverMessageStep(db, enrollmentId, stepId, step, {
+          workflow,
+          settings,
+          input,
+          familyId,
+          marketingOptIn,
+          deps,
+        });
+        if (outcome.sent) { enrollmentSent = true; anySent = true; }
+        if (outcome.row) {
+          await db.query(
+            `insert into automation_step_runs (enrollment_id, step_id, status, rendered)
+             values ($1, $2, $3, $4::jsonb)`,
+            [enrollmentId, stepId, outcome.row.status, JSON.stringify(outcome.row.rendered)],
+          );
+        }
+        continue;
+      }
+
+      // Every other step (and every step when not delivering) stays a dry-run row,
+      // exactly as before.
       await db.query(
         `insert into automation_step_runs (enrollment_id, step_id, status, rendered)
          values ($1, $2, 'dry_run', $3::jsonb)`,
-        [saved.rows[0].id, stepIds.get(step.stepKey), JSON.stringify(rendered)],
+        [enrollmentId, stepId, JSON.stringify(step.rendered)],
       );
     }
+
+    if (willDeliver && enrollmentSent) {
+      await db.query(
+        `update automation_enrollments set context = jsonb_set(context, '{sent}', 'true') where id = $1`,
+        [enrollmentId],
+      );
+    }
+
     enrollments.push({
       code: plan.code,
       status: plan.status,
@@ -165,5 +493,20 @@ export async function fireDryRun(db: Sql, input: {
       tags: plan.tags,
     });
   }
-  return { sent: false, delivered: false, enrollments };
+
+  return { sent: anySent, delivered: anySent, enrollments };
+}
+
+/**
+ * Historical dry-run entry point. Delegates to `fireAutomation` with NO delivery
+ * deps, so it is provably identical to the old behaviour: gate-off, no senders,
+ * every step a `dry_run` row, `{ sent:false, delivered:false, enrollments }`.
+ */
+export async function fireDryRun(db: Sql, input: AutomationInput): Promise<{
+  sent: false;
+  delivered: false;
+  enrollments: EnrollmentResult[];
+}> {
+  const result = await fireAutomation(db, input);
+  return { sent: false, delivered: false, enrollments: result.enrollments };
 }
