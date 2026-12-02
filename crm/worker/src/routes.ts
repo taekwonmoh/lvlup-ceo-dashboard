@@ -137,10 +137,33 @@ function memberView(row: Record<string, unknown>, actor: Actor) {
   };
 }
 
-function actorFrom(authorization: string, tokenSecret: string, allowLocalTokens: boolean): Actor {
-  if (!allowLocalTokens) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+/** Verifies a Firebase ID token against Google's current signing certs. Supplied by
+ *  the Worker (`app.ts`); tests inject a network-free stub. */
+export type FirebaseVerifier = (token: string) => Promise<Actor>;
+
+/**
+ * Turn the `Authorization: Bearer …` header into a verified {@link Actor}.
+ *
+ * - `allowLocalTokens` (dev/sandbox only, `CRM_ALLOW_LOCAL_TOKENS=1`): accept a
+ *   locally-minted HMAC session token (`verifyToken`).
+ * - otherwise (prod default `=0`): local/sandbox tokens are rejected; ONLY a real
+ *   Firebase ID token is accepted, verified end-to-end by `verifyFirebase`. With no
+ *   verifier wired (e.g. `FIREBASE_PROJECT_ID` unset) every request is denied.
+ *
+ * The two modes never overlap: a local HMAC token is not a valid Firebase JWT and a
+ * Firebase token is not a valid HMAC token, so a forged local token can never be
+ * accepted while the flag is off.
+ */
+async function actorFrom(
+  authorization: string,
+  tokenSecret: string,
+  allowLocalTokens: boolean,
+  verifyFirebase?: FirebaseVerifier,
+): Promise<Actor> {
   const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
-  return verifyToken(token, tokenSecret);
+  if (allowLocalTokens) return verifyToken(token, tokenSecret);
+  if (!verifyFirebase) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  return verifyFirebase(token);
 }
 
 export async function dispatchCrm(input: {
@@ -156,6 +179,8 @@ export async function dispatchCrm(input: {
   env: CrmRuntimeEnv;
   tokenSecret: string;
   allowLocalTokens: boolean;
+  /** Live Firebase ID-token verifier. Used only when local tokens are off (prod). */
+  verifyFirebase?: FirebaseVerifier;
   loaders?: CrmLoaders;
   redact?: boolean;
   secrets?: string[];
@@ -304,7 +329,7 @@ export async function dispatchCrm(input: {
     if (method === 'POST' && url.pathname === '/v1/auth/session') {
       return handleSandboxSession(await readJson(), env, input.tokenSecret, input.allowLocalTokens);
     }
-    const actor = actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens);
+    const actor = await actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens, input.verifyFirebase);
     if (isWaiverPath(method, parts)) {
       return handleWaivers({
         method,

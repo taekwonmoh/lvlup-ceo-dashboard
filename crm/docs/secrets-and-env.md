@@ -81,8 +81,8 @@ printed). These are the only values the Worker reads that must stay secret.
 
 No Firebase **service-account / admin** secret is required by the Worker: Firebase
 auth here is ID-token **verification only** (`firebase-auth.ts` verifies against
-Google's public RSA certs by `kid`; wiring the cert fetch into the live route is an
-`inf-auth` concern). No QuickBooks OAuth token/secret exists in the code yet — the
+Google's public RSA certs by `kid`; the cert fetch/cache and live wiring now ship —
+see [`auth.md`](auth.md)). No QuickBooks OAuth token/secret exists in the code yet — the
 `QBO_*` surface is flags and fixture data only, so there is no QBO secret to set
 until that phase lands.
 
