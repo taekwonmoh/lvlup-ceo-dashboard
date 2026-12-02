@@ -48,6 +48,10 @@ absence as "0/off").
 | `RESEND_FROM` | Shared default verified **from-address** for email (*not in `vars`*) | `email-send.ts` (`fromAddressFor`) | Non-secret verified identity. Set once a Resend domain is verified. Inert while `AUTOMATION_DELIVERY_ENABLED=0`. See [`email-resend.md`](email-resend.md). |
 | `RESEND_FROM_LVLUP` | LVLUP-brand verified from-address (*not in `vars`*) | `email-send.ts` | Non-secret. Falls back to `RESEND_FROM` when unset. |
 | `RESEND_FROM_GONINJA` | Go Ninja-brand verified from-address (*not in `vars`*) | `email-send.ts` | Non-secret. Falls back to `RESEND_FROM` when unset. |
+| `TWILIO_ACCOUNT_SID` | Twilio Account SID (`AC…`), the Basic-auth username + URL path (*not in `vars`*) | `sms-twilio.ts` | **Not a secret** — an identifier, like a username. Pairs with the Auth Token. Inert while `AUTOMATION_DELIVERY_ENABLED=0`. See [`sms-twilio.md`](sms-twilio.md). |
+| `TWILIO_MESSAGING_SERVICE_SID` | Twilio Messaging Service SID (`MG…`) — **preferred** 10DLC routing (*not in `vars`*) | `sms-twilio.ts` | Non-secret. When set, Twilio routes through the registered A2P campaign and picks the number; it wins over a bare from-number. |
+| `TWILIO_FROM_LVLUP` | LVLUP-brand Twilio from-number (E.164) (*not in `vars`*) | `sms-send.ts` (`smsFromFor`) | Non-secret published number. Fallback when no messaging service is used. |
+| `TWILIO_FROM_GONINJA` | Go Ninja-brand Twilio from-number (E.164) (*not in `vars`*) | `sms-send.ts` | Non-secret published number. Fallback when no messaging service is used. |
 | `PRODUCTIVITY_ENABLED` | Productivity module | `productivity.ts` | Off by default; flip per its phase. |
 | `EVENT_PUBLIC_BOOKING_ENABLED` | Public event booking | `events.ts`, `app.ts` | Off by default; flip per its phase. |
 | `PARTY_RSVP_ENABLED` | Public party RSVP | `parties.ts`, `app.ts` | Off by default; flip per its phase. |
@@ -83,6 +87,7 @@ printed). These are the only values the Worker reads that must stay secret.
 | `CRM_TOKEN_SECRET` | HMAC for session tokens and signed photo-access tokens | `auth.ts`, `sandbox-auth.ts`, `photo-sign.ts`, `profiles.ts` | Falls back to the literal `dev-only-secret` if unset — **must be a real random value in prod** or sessions/photo links are forgeable. |
 | `WATCHLIST_WEBHOOK_SECRET` | Signs the outbound watchlist automation webhook | `automations.ts`, `automation-catalog.ts` | Delivery is also gated by `WEBHOOK_DELIVERY_ENABLED=0`, so this is inert until the comms phase. |
 | `RESEND_API_KEY` | Bearer key for the Resend email API | `email-resend.ts` | Sent only in the `Authorization` header of the actual POST; never previewed, returned, or logged (the key name ends in `_KEY`, so `secretValues` also redacts any accidental echo). Delivery is also gated by `AUTOMATION_DELIVERY_ENABLED=0`, so it is inert until the comms phase. See [`email-resend.md`](email-resend.md). |
+| `TWILIO_AUTH_TOKEN` | Twilio Auth Token — Basic-auth password for the Messages API | `sms-twilio.ts` | Sent only as the Basic-auth password of the actual POST; never previewed, returned, or logged (the name contains `TOKEN`, so `secretValues` redacts any accidental echo). Delivery is also gated by `AUTOMATION_DELIVERY_ENABLED=0`, so it is inert until the comms phase. The paired **Account SID** is a non-secret identifier (bucket a). See [`sms-twilio.md`](sms-twilio.md). |
 
 No Firebase **service-account / admin** secret is required by the Worker: Firebase
 auth here is ID-token **verification only** (`firebase-auth.ts` verifies against
@@ -135,8 +140,10 @@ production — rotate it through Hyperdrive (see rotation runbook).
 Hyperdrive `connectionString` plus every env value whose **key** matches
 `/(SECRET|PASSWORD|TOKEN|DATABASE_URL|CONNECTION|PRIVATE_KEY|_KEY)/i`. That covers
 `CRM_TOKEN_SECRET`, `WATCHLIST_WEBHOOK_SECRET`, `AUTHORIZENET_TRANSACTION_KEY`,
-`AUTHORIZENET_WEBHOOK_SIGNATURE_KEY`, and `RESEND_API_KEY` (ends in `_KEY`).
-`redactText` also blanket-replaces any
+`AUTHORIZENET_WEBHOOK_SIGNATURE_KEY`, `RESEND_API_KEY` (ends in `_KEY`), and
+`TWILIO_AUTH_TOKEN` (contains `TOKEN`). `TWILIO_ACCOUNT_SID` is intentionally **not**
+redacted — it is a non-secret identifier (the Basic-auth username and URL path), like
+`AUTHORIZENET_API_LOGIN_ID`; not a leak. `redactText` also blanket-replaces any
 `postgres://…` URL. So even an accidental echo of a secret value in a body or error
 is replaced with `[redacted]` before it leaves the Worker.
 
@@ -257,6 +264,20 @@ must never be committed.
    verified (see [`email-resend.md`](email-resend.md)); they can live in
    `wrangler.jsonc` `vars` or be pushed as plain vars.
 
+### 8. Twilio Auth Token (`TWILIO_AUTH_TOKEN`)
+1. In the Twilio Console → Account → **API keys & tokens**, create a secondary Auth
+   Token (or promote it), so you can rotate without downtime.
+2. Push it as a Worker secret:
+   ```bash
+   wrangler secret put TWILIO_AUTH_TOKEN --config worker/wrangler.jsonc
+   ```
+3. Confirm sends still work, then **retire the old primary** token in the Console.
+   Delivery is gated by `AUTOMATION_DELIVERY_ENABLED` anyway, so a token swap is inert
+   until that flag is `1`. The **Account SID**, **Messaging Service SID**, and
+   **from-numbers** are non-secret config (not keys) — set them once the 10DLC number
+   is linked (see [`sms-twilio.md`](sms-twilio.md)); they can live in `wrangler.jsonc`
+   `vars` or be pushed as plain vars.
+
 ### Listing / removing secrets
 ```bash
 wrangler secret list --config worker/wrangler.jsonc          # names only, no values
@@ -272,9 +293,10 @@ wrangler secret delete <NAME> --config worker/wrangler.jsonc # remove one
 2. `wrangler secret put` each bucket-(b) secret into the production Worker:
    `AUTHORIZENET_API_LOGIN_ID`, `AUTHORIZENET_TRANSACTION_KEY`,
    `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY`, `CRM_TOKEN_SECRET`,
-   `WATCHLIST_WEBHOOK_SECRET`, and (for the comms phase) `RESEND_API_KEY`. Verify
-   and configure the Resend sending domain(s) and from-addresses per
-   [`email-resend.md`](email-resend.md).
+   `WATCHLIST_WEBHOOK_SECRET`, and (for the comms phase) `RESEND_API_KEY` and
+   `TWILIO_AUTH_TOKEN`. Verify and configure the Resend sending domain(s) and
+   from-addresses per [`email-resend.md`](email-resend.md), and link the approved
+   Twilio 10DLC Messaging Service / number(s) per [`sms-twilio.md`](sms-twilio.md).
 3. Confirm the bucket-(a) gating stays safe in prod: `BILLING_CHARGES_ENABLED=0`,
    `AUTHORIZENET_LIVE` unset, `QBO_ENABLED=0`, `QBO_SYNC_ENABLED=0`, all
    `*_DELIVERY_ENABLED=0`, and **`CRM_ALLOW_LOCAL_TOKENS=0`**.
