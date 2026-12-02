@@ -45,6 +45,9 @@ absence as "0/off").
 | `AUTOMATION_DELIVERY_ENABLED` | Sends automation messages | `automations.ts`, `automation-run.ts`, `app.ts` | **MUST stay `0`** until the comms phase. |
 | `PUSH_DELIVERY_ENABLED` | Sends push notifications | `automation-run.ts`, `app.ts` | **MUST stay `0`** until the comms phase. |
 | `WEBHOOK_DELIVERY_ENABLED` | Sends outbound webhooks (watchlist) | `automations.ts`, `app.ts` | **MUST stay `0`** until the comms phase. |
+| `RESEND_FROM` | Shared default verified **from-address** for email (*not in `vars`*) | `email-send.ts` (`fromAddressFor`) | Non-secret verified identity. Set once a Resend domain is verified. Inert while `AUTOMATION_DELIVERY_ENABLED=0`. See [`email-resend.md`](email-resend.md). |
+| `RESEND_FROM_LVLUP` | LVLUP-brand verified from-address (*not in `vars`*) | `email-send.ts` | Non-secret. Falls back to `RESEND_FROM` when unset. |
+| `RESEND_FROM_GONINJA` | Go Ninja-brand verified from-address (*not in `vars`*) | `email-send.ts` | Non-secret. Falls back to `RESEND_FROM` when unset. |
 | `PRODUCTIVITY_ENABLED` | Productivity module | `productivity.ts` | Off by default; flip per its phase. |
 | `EVENT_PUBLIC_BOOKING_ENABLED` | Public event booking | `events.ts`, `app.ts` | Off by default; flip per its phase. |
 | `PARTY_RSVP_ENABLED` | Public party RSVP | `parties.ts`, `app.ts` | Off by default; flip per its phase. |
@@ -79,6 +82,7 @@ printed). These are the only values the Worker reads that must stay secret.
 | `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY` | HMAC-SHA512 verify of inbound `X-ANET-Signature` | `authnet-webhook.ts` | **Absent ⇒ the webhook route returns 404** (disabled). Never echoed. |
 | `CRM_TOKEN_SECRET` | HMAC for session tokens and signed photo-access tokens | `auth.ts`, `sandbox-auth.ts`, `photo-sign.ts`, `profiles.ts` | Falls back to the literal `dev-only-secret` if unset — **must be a real random value in prod** or sessions/photo links are forgeable. |
 | `WATCHLIST_WEBHOOK_SECRET` | Signs the outbound watchlist automation webhook | `automations.ts`, `automation-catalog.ts` | Delivery is also gated by `WEBHOOK_DELIVERY_ENABLED=0`, so this is inert until the comms phase. |
+| `RESEND_API_KEY` | Bearer key for the Resend email API | `email-resend.ts` | Sent only in the `Authorization` header of the actual POST; never previewed, returned, or logged (the key name ends in `_KEY`, so `secretValues` also redacts any accidental echo). Delivery is also gated by `AUTOMATION_DELIVERY_ENABLED=0`, so it is inert until the comms phase. See [`email-resend.md`](email-resend.md). |
 
 No Firebase **service-account / admin** secret is required by the Worker: Firebase
 auth here is ID-token **verification only** (`firebase-auth.ts` verifies against
@@ -130,8 +134,9 @@ production — rotate it through Hyperdrive (see rotation runbook).
 `clientMessage(...)` (`routes.ts` `fail`). `secretValues` (`redact.ts`) collects the
 Hyperdrive `connectionString` plus every env value whose **key** matches
 `/(SECRET|PASSWORD|TOKEN|DATABASE_URL|CONNECTION|PRIVATE_KEY|_KEY)/i`. That covers
-`CRM_TOKEN_SECRET`, `WATCHLIST_WEBHOOK_SECRET`, `AUTHORIZENET_TRANSACTION_KEY`, and
-`AUTHORIZENET_WEBHOOK_SIGNATURE_KEY`. `redactText` also blanket-replaces any
+`CRM_TOKEN_SECRET`, `WATCHLIST_WEBHOOK_SECRET`, `AUTHORIZENET_TRANSACTION_KEY`,
+`AUTHORIZENET_WEBHOOK_SIGNATURE_KEY`, and `RESEND_API_KEY` (ends in `_KEY`).
+`redactText` also blanket-replaces any
 `postgres://…` URL. So even an accidental echo of a secret value in a body or error
 is replaced with `[redacted]` before it leaves the Worker.
 
@@ -238,6 +243,20 @@ Firebase **service-account** key is introduced later (e.g. for admin SDK use in
 `inf-auth`), it becomes a bucket-(b) secret rotated via `wrangler secret put` and
 must never be committed.
 
+### 7. Resend email API key (`RESEND_API_KEY`)
+1. In the Resend dashboard → API Keys, create a key (scoped to **Sending access**)
+   and copy it (`re_...`). It is shown once.
+2. Push it as a Worker secret:
+   ```bash
+   wrangler secret put RESEND_API_KEY --config worker/wrangler.jsonc
+   ```
+3. To rotate, create a new key, push it the same way, then delete the old key in
+   Resend. Delivery is gated by `AUTOMATION_DELIVERY_ENABLED` anyway, so a key swap
+   is inert until that flag is `1`. The verified **from-addresses**
+   (`RESEND_FROM*`) are non-secret config, not keys — set them once the domain is
+   verified (see [`email-resend.md`](email-resend.md)); they can live in
+   `wrangler.jsonc` `vars` or be pushed as plain vars.
+
 ### Listing / removing secrets
 ```bash
 wrangler secret list --config worker/wrangler.jsonc          # names only, no values
@@ -253,7 +272,9 @@ wrangler secret delete <NAME> --config worker/wrangler.jsonc # remove one
 2. `wrangler secret put` each bucket-(b) secret into the production Worker:
    `AUTHORIZENET_API_LOGIN_ID`, `AUTHORIZENET_TRANSACTION_KEY`,
    `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY`, `CRM_TOKEN_SECRET`,
-   `WATCHLIST_WEBHOOK_SECRET`.
+   `WATCHLIST_WEBHOOK_SECRET`, and (for the comms phase) `RESEND_API_KEY`. Verify
+   and configure the Resend sending domain(s) and from-addresses per
+   [`email-resend.md`](email-resend.md).
 3. Confirm the bucket-(a) gating stays safe in prod: `BILLING_CHARGES_ENABLED=0`,
    `AUTHORIZENET_LIVE` unset, `QBO_ENABLED=0`, `QBO_SYNC_ENABLED=0`, all
    `*_DELIVERY_ENABLED=0`, and **`CRM_ALLOW_LOCAL_TOKENS=0`**.

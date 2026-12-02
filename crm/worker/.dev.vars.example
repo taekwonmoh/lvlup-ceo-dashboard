@@ -44,6 +44,19 @@ AUTHORIZENET_WEBHOOK_SIGNATURE_KEY= # sandbox webhook Signature Key (blank = web
 # WEBHOOK_DELIVERY_ENABLED anyway. Blank is fine locally.
 WATCHLIST_WEBHOOK_SECRET= # outbound watchlist webhook HMAC secret
 
+# ---- Resend email provider (optional locally) ----
+# The Resend API key. SECRET — in prod this is `wrangler secret put RESEND_API_KEY`,
+# never committed and never put in wrangler.jsonc vars. Email delivery is gated off
+# by AUTOMATION_DELIVERY_ENABLED anyway, so a blank key is fine locally. See
+# crm/docs/email-resend.md. (Mike reuses his existing Resend account — Junbi.)
+RESEND_API_KEY= # Resend API key re_... (blank = email stays dry-run/off)
+# From-addresses are NON-secret verified sending identities, not keys. Set the
+# per-brand ones once the domains are verified in Resend; RESEND_FROM is the shared
+# default. These may instead live in wrangler.jsonc vars in prod.
+# RESEND_FROM= # shared default, e.g. "LVLUP <noreply@mail.lvlupma.com>"
+# RESEND_FROM_LVLUP= # LVLUP brand sender, e.g. "LVLUP Martial Arts <noreply@mail.lvlupma.com>"
+# RESEND_FROM_GONINJA= # Go Ninja brand sender, e.g. "Go Ninja <noreply@mail.goninja...>"
+
 # ---- Supabase project URL guard (optional) ----
 # photos.ts only uses this to REFUSE known production Supabase project ids; the URL
 # is not a secret. Usually unnecessary for local dev.
