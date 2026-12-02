@@ -207,10 +207,14 @@ export async function resolveFamilyId(db: Sql, input: AutomationInput): Promise<
   return null;
 }
 
+/** A resolved contact: the channels on file. `secondaryEmail` is the optional extra
+ *  email that also receives email comms (migration 034); the phone stays single. */
+type Contact = { email: string | null; phone: string | null; secondaryEmail: string | null };
+
 /** The payer guardian's email/phone for a family, falling back to any guardian. */
-async function familyContact(db: Sql, familyId: string): Promise<{ email: string | null; phone: string | null }> {
+async function familyContact(db: Sql, familyId: string): Promise<Contact> {
   const row = await db.query(
-    `select g.email, g.phone
+    `select g.email, g.phone, g.secondary_email
        from guardians g
        join guardian_families gf on gf.guardian_id = g.id
       where gf.family_id = $1
@@ -219,14 +223,22 @@ async function familyContact(db: Sql, familyId: string): Promise<{ email: string
     [familyId],
   );
   const found = row.rows[0];
-  return { email: found?.email ? String(found.email) : null, phone: found?.phone ? String(found.phone) : null };
+  return {
+    email: found?.email ? String(found.email) : null,
+    phone: found?.phone ? String(found.phone) : null,
+    secondaryEmail: found?.secondary_email ? String(found.secondary_email) : null,
+  };
 }
 
 /** A lead's own email/phone. */
-async function leadContact(db: Sql, leadId: string): Promise<{ email: string | null; phone: string | null }> {
-  const row = await db.query(`select email, phone from leads where id = $1`, [leadId]);
+async function leadContact(db: Sql, leadId: string): Promise<Contact> {
+  const row = await db.query(`select email, phone, secondary_email from leads where id = $1`, [leadId]);
   const found = row.rows[0];
-  return { email: found?.email ? String(found.email) : null, phone: found?.phone ? String(found.phone) : null };
+  return {
+    email: found?.email ? String(found.email) : null,
+    phone: found?.phone ? String(found.phone) : null,
+    secondaryEmail: found?.secondary_email ? String(found.secondary_email) : null,
+  };
 }
 
 /**
@@ -245,7 +257,7 @@ export async function resolveRecipient(
   input: AutomationInput,
   familyId: string | null,
 ): Promise<string | null> {
-  const sources: Array<{ email: string | null; phone: string | null }> = [];
+  const sources: Contact[] = [];
   if (familyId) sources.push(await familyContact(db, familyId));
   if (input.leadId) sources.push(await leadContact(db, input.leadId));
   for (const source of sources) {
@@ -257,6 +269,46 @@ export async function resolveRecipient(
     }
   }
   return null;
+}
+
+/**
+ * Resolve EVERY deliverable email address for a recipient — the primary plus any
+ * secondary on file — primary first and de-duplicated (case-insensitively). This
+ * is the fan-out counterpart of `resolveRecipient('email', …)`: where that returns
+ * the first address, this returns all of them so an email is sent to a household's
+ * primary AND secondary address.
+ *
+ * Same payer→lead precedence: the FIRST source that has any valid email wins, and
+ * its primary+secondary are returned (a family payer is never mixed with a lead).
+ * Returns `[]` when there is no deliverable email anywhere (→ the step is skipped).
+ *
+ * Per-address consent is NOT applied here — each returned address is checked
+ * independently against the hard-suppression store by the choke point at send time,
+ * so a suppressed secondary is dropped without suppressing the primary. Exported so
+ * the transactional module fans out over the exact same set.
+ */
+export async function resolveEmailRecipients(
+  db: Sql,
+  input: AutomationInput,
+  familyId: string | null,
+): Promise<string[]> {
+  const sources: Contact[] = [];
+  if (familyId) sources.push(await familyContact(db, familyId));
+  if (input.leadId) sources.push(await leadContact(db, input.leadId));
+  for (const source of sources) {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of [source.email, source.secondaryEmail]) {
+      if (raw && isValidEmail(raw)) {
+        const addr = raw.trim();
+        const key = addr.toLowerCase();
+        if (!seen.has(key)) { seen.add(key); out.push(addr); }
+      }
+    }
+    // First source with at least one deliverable email wins (payer before lead).
+    if (out.length) return out;
+  }
+  return [];
 }
 
 /** Has this step already been put on the wire for this enrollment? */
@@ -306,37 +358,21 @@ async function deliverMessageStep(
     return { row: null, sent: false };
   }
 
-  const recipient = await resolveRecipient(db, channel, ctx.input, ctx.familyId);
+  const kind: 'marketing' | 'transactional' = ctx.workflow.marketing ? 'marketing' : 'transactional';
+
+  if (channel === 'email') {
+    return deliverEmailStep(db, step, ctx, base, kind);
+  }
+
+  // SMS stays single-recipient — one number per contact, no fan-out.
+  const recipient = await resolveRecipient(db, 'sms', ctx.input, ctx.familyId);
   if (!recipient) {
     return {
-      row: { status: 'skipped', rendered: { ...base, delivered: false, reason: 'no_' + channel + '_contact' } },
+      row: { status: 'skipped', rendered: { ...base, delivered: false, reason: 'no_sms_contact' } },
       sent: false,
     };
   }
-
-  const kind: 'marketing' | 'transactional' = ctx.workflow.marketing ? 'marketing' : 'transactional';
-
   try {
-    if (channel === 'email') {
-      const from = fromAddressFor(ctx.deps.env, ctx.settings.brand);
-      if (!from) {
-        return {
-          row: { status: 'skipped', rendered: { ...base, delivered: false, reason: 'no_from_address' } },
-          sent: false,
-        };
-      }
-      const subject = String(step.rendered.subject || '');
-      const body = String(step.rendered.body || '');
-      const result = await sendEmail(
-        ctx.deps.env,
-        { to: recipient, from, subject, text: body, kind, marketingOptIn: ctx.marketingOptIn, hardSuppressed: false },
-        { sender: ctx.deps.emailSender as EmailSender, checkSuppressed: suppressionCheckFor(db, 'email') },
-      );
-      return {
-        row: { status: 'sent', rendered: { ...base, delivered: true, providerMessageId: result.providerMessageId, reason: null } },
-        sent: true,
-      };
-    }
     const from = smsFromFor(ctx.deps.env, ctx.settings.brand);
     const body = String(step.rendered.body || '');
     const result = await sendSms(
@@ -350,26 +386,14 @@ async function deliverMessageStep(
     };
   } catch (err) {
     const reason = err instanceof CrmError ? err.code : 'send_error';
-    // A hard suppression (STOP / unsubscribe) is expected policy, not an outage:
-    // the choke point refused because the recipient opted out. Record a quiet
-    // `skipped` row and raise NO alert, exactly like a no-contact skip.
     if (reason === 'recipient_suppressed') {
       return {
         row: { status: 'skipped', rendered: { ...base, delivered: false, destination: null, reason } },
         sent: false,
       };
     }
-    // Any other send failure is non-fatal but alertable. Record a safe reason CODE
-    // (never a message, address, number, or token) and raise one alertable event.
     reportAutomationSendFailure(
-      {
-        event: 'automation_send_failed',
-        channel,
-        workflowCode: ctx.workflow.code,
-        stepKey: step.stepKey,
-        locationId: ctx.settings.locationId,
-        reason,
-      },
+      { event: 'automation_send_failed', channel, workflowCode: ctx.workflow.code, stepKey: step.stepKey, locationId: ctx.settings.locationId, reason },
       { log: ctx.deps.log },
     );
     return {
@@ -377,6 +401,98 @@ async function deliverMessageStep(
       sent: false,
     };
   }
+}
+
+/**
+ * Deliver one email step, fanning out to the recipient's primary AND any secondary
+ * address. Each address is sent through the shared choke point on its own, so the
+ * unified suppression store is consulted PER ADDRESS: a suppressed secondary is
+ * dropped quietly while the primary still sends (and vice-versa). The step is
+ * `sent` when at least one address was delivered; `skipped` when none was
+ * deliverable or every address was suppressed; `failed` only when every address hit
+ * a real (non-suppression) send failure — one failure among several never blocks
+ * the others.
+ */
+async function deliverEmailStep(
+  db: Sql,
+  step: PlannedStep,
+  ctx: DeliveryContext,
+  base: Record<string, unknown>,
+  kind: 'marketing' | 'transactional',
+): Promise<StepOutcome> {
+  const recipients = await resolveEmailRecipients(db, ctx.input, ctx.familyId);
+  if (!recipients.length) {
+    return {
+      row: { status: 'skipped', rendered: { ...base, delivered: false, reason: 'no_email_contact' } },
+      sent: false,
+    };
+  }
+  const from = fromAddressFor(ctx.deps.env, ctx.settings.brand);
+  if (!from) {
+    return {
+      row: { status: 'skipped', rendered: { ...base, delivered: false, reason: 'no_from_address' } },
+      sent: false,
+    };
+  }
+  const subject = String(step.rendered.subject || '');
+  const body = String(step.rendered.body || '');
+
+  const providerMessageIds: string[] = [];
+  let suppressedCount = 0;
+  let failReason: string | null = null;
+  for (const to of recipients) {
+    try {
+      const result = await sendEmail(
+        ctx.deps.env,
+        { to, from, subject, text: body, kind, marketingOptIn: ctx.marketingOptIn, hardSuppressed: false },
+        { sender: ctx.deps.emailSender as EmailSender, checkSuppressed: suppressionCheckFor(db, 'email') },
+      );
+      providerMessageIds.push(result.providerMessageId);
+    } catch (err) {
+      const reason = err instanceof CrmError ? err.code : 'send_error';
+      // A per-address hard suppression (STOP / unsubscribe) is expected policy, not
+      // an outage: drop THIS address and keep going, no alert — exactly like a
+      // no-contact skip.
+      if (reason === 'recipient_suppressed') { suppressedCount++; continue; }
+      // Any other failure is non-fatal but alertable. Raise one event per failed
+      // address (a safe reason CODE only) and keep trying the rest.
+      failReason = reason;
+      reportAutomationSendFailure(
+        { event: 'automation_send_failed', channel: 'email', workflowCode: ctx.workflow.code, stepKey: step.stepKey, locationId: ctx.settings.locationId, reason },
+        { log: ctx.deps.log },
+      );
+    }
+  }
+
+  if (providerMessageIds.length) {
+    return {
+      row: {
+        status: 'sent',
+        rendered: {
+          ...base,
+          delivered: true,
+          providerMessageId: providerMessageIds[0],
+          providerMessageIds,
+          recipientCount: providerMessageIds.length,
+          ...(suppressedCount ? { suppressedCount } : {}),
+          reason: null,
+        },
+      },
+      sent: true,
+    };
+  }
+  // Nothing landed. A real send failure is a `failed` row; otherwise every address
+  // was suppressed (or there were none) → a quiet `skipped`, no alert.
+  if (failReason) {
+    return {
+      row: { status: 'failed', rendered: { ...base, delivered: false, reason: failReason } },
+      sent: false,
+    };
+  }
+  return {
+    row: { status: 'skipped', rendered: { ...base, delivered: false, reason: suppressedCount ? 'recipient_suppressed' : 'no_email_contact' } },
+    sent: false,
+  };
 }
 
 /**
