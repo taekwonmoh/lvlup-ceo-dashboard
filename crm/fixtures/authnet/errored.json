@@ -1,0 +1,23 @@
+{
+  "transactionResponse": {
+    "responseCode": "3",
+    "authCode": "",
+    "avsResultCode": "P",
+    "cvvResultCode": "",
+    "transId": "0",
+    "refTransID": "",
+    "transHash": "",
+    "accountNumber": "XXXX0027",
+    "accountType": "",
+    "errors": [
+      { "errorCode": "11", "errorText": "A duplicate transaction has been submitted." }
+    ]
+  },
+  "refId": "shadow-90004004",
+  "messages": {
+    "resultCode": "Error",
+    "message": [
+      { "code": "E00027", "text": "The transaction was unsuccessful." }
+    ]
+  }
+}

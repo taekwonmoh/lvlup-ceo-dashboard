@@ -6,7 +6,7 @@ import type pg from 'pg';
 import { verifyToken, assertStaff, assertFinance, canSeeFamily, canSeeLocation, type Actor } from '../../src/auth.ts';
 import { CrmError } from '../../src/errors.ts';
 import type { CimProfile, LeadRow, MemberRow } from '../../src/gymdesk.ts';
-import { buildChargeProfileRequest, buildGetCustomerProfileRequest, getCustomerProfile, submitCharge, type SandboxProfile } from '../../src/authorize.ts';
+import { buildChargeProfileRequest, buildGetCustomerProfileRequest, getCustomerProfile, type SandboxProfile } from '../../src/authorize.ts';
 import { curriculumForRank, vimeoPlayerUrl } from '../../src/curriculum.ts';
 import { activeCycle } from '../../src/cycles.ts';
 import { financialReport, financialsSummary, scopeAllowed, schoolsInScope } from '../../src/financials.ts';
@@ -47,6 +47,9 @@ export type DispatchResult = { status: number; body: unknown; text?: string; con
 export type CrmRuntimeEnv = {
   AUTHORIZENET_MODE?: string;
   AUTHORIZENET_LIVE?: string;
+  /** Sandbox credentials. Supplied at runtime as secrets; never committed. Charges stay gated off without them. */
+  AUTHORIZENET_API_LOGIN_ID?: string;
+  AUTHORIZENET_TRANSACTION_KEY?: string;
   BILLING_CHARGES_ENABLED?: string;
   BILLING_CHARGE_SINK?: string;
   QBO_ENABLED?: string;
@@ -567,6 +570,8 @@ export async function dispatchCrm(input: {
     if (method === 'POST' && url.pathname === '/v1/charges/preview') {
       const body = JSON.parse(await readBody() || '{}');
       if (actor.role !== 'admin' && !actor.canFinance) throw new CrmError(403, 'forbidden', 'Finance access required.');
+      // Preview only: build the request body and never submit, whatever the
+      // charge flags are. The real submit path lives behind /v1/charges/attempt.
       const request = buildChargeProfileRequest({
         apiLoginId: 'sandbox-login',
         customerProfileId: body.customerProfileId,
@@ -574,17 +579,10 @@ export async function dispatchCrm(input: {
         amountCents: body.amountCents,
         invoiceNumber: body.invoiceNumber,
       });
-      try { submitCharge(); }
-      catch (err) {
-        if (err instanceof CrmError && err.code === 'charges_disabled') {
-          const processingFeeCents = body.locationId
-            ? await quoteProcessingFee(pool as unknown as SqlPool, String(body.locationId), Number(body.amountCents) || 0, body.method)
-            : 0;
-          return { status: 200, body: { submitted: false, request, processingFeeCents } };
-        }
-        throw err;
-      }
-      return { status: 500, body: { error: { code: 'error', message: 'Charge preview stopped.' } } };
+      const processingFeeCents = body.locationId
+        ? await quoteProcessingFee(pool as unknown as SqlPool, String(body.locationId), Number(body.amountCents) || 0, body.method)
+        : 0;
+      return { status: 200, body: { submitted: false, request, processingFeeCents } };
     }
 
     if (method === 'POST' && url.pathname === '/v1/tasks/import') {

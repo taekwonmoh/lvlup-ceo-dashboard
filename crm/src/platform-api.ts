@@ -7,7 +7,7 @@ import type { Actor } from './auth.ts';
 import { canApproveHolds, platformRoleOf } from './scope.ts';
 import { CrmError } from './errors.ts';
 import { asDay, chicagoToday } from './dates.ts';
-import { findCardPayload, prepareCharge, type ChargeEnv } from './charge-gate.ts';
+import { attemptCharge, findCardPayload, type ChargeEnv } from './charge-gate.ts';
 import { compareShadowDay, type ShadowMember } from './shadow-billing.ts';
 import { membershipCadence, merchantAccountFor } from './billing.ts';
 import { billingRunGates } from './billing-run.ts';
@@ -723,7 +723,10 @@ export async function handlePlatform(input: {
   }
 
   if (method === 'POST' && parts[1] === 'charges' && parts[2] === 'attempt') {
-    const result = prepareCharge(env, body);
+    if (role !== 'owner' && !actor.canFinance) throw new CrmError(403, 'forbidden', 'Finance access required.');
+    // Default off: attemptCharge's gate throws `charges_disabled` before any
+    // network call, so this stays a no-op until the sandbox flag is flipped on.
+    const result = await attemptCharge(env, body);
     return { status: 200, body: result };
   }
 
