@@ -1,0 +1,24 @@
+{
+  "transactionResponse": {
+    "responseCode": "1",
+    "authCode": "ABC123",
+    "avsResultCode": "Y",
+    "cvvResultCode": "P",
+    "cavvResultCode": "2",
+    "transId": "40056789012",
+    "refTransID": "",
+    "transHash": "",
+    "accountNumber": "XXXX1111",
+    "accountType": "Visa",
+    "messages": [
+      { "code": "1", "description": "This transaction has been approved." }
+    ]
+  },
+  "refId": "shadow-90004002",
+  "messages": {
+    "resultCode": "Ok",
+    "message": [
+      { "code": "I00001", "text": "Successful." }
+    ]
+  }
+}

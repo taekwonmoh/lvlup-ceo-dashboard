@@ -1,0 +1,24 @@
+{
+  "transactionResponse": {
+    "responseCode": "2",
+    "authCode": "",
+    "avsResultCode": "Y",
+    "cvvResultCode": "N",
+    "cavvResultCode": "",
+    "transId": "40056789099",
+    "refTransID": "",
+    "transHash": "",
+    "accountNumber": "XXXX0002",
+    "accountType": "Visa",
+    "errors": [
+      { "errorCode": "2", "errorText": "This transaction has been declined." }
+    ]
+  },
+  "refId": "shadow-90004003",
+  "messages": {
+    "resultCode": "Ok",
+    "message": [
+      { "code": "I00001", "text": "Successful." }
+    ]
+  }
+}
