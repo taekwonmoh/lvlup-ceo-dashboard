@@ -12,7 +12,8 @@ import { fetchCustomerProfile, maskStoredProfile, profileReadConfigured } from '
 import { compareShadowDay, type ShadowMember } from './shadow-billing.ts';
 import { membershipCadence, merchantAccountFor } from './billing.ts';
 import { billingRunGates } from './billing-run.ts';
-import { blankMemberIdReport, importStaging, parsePayments, parseStagingImport, type StagingHold, type StagingWaiver } from './import-job.ts';
+import { blankMemberIdReport, importHouseholdsAndContacts, importStaging, parsePayments, parseStagingImport, type HouseholdContactsSummary, type StagingHold, type StagingWaiver } from './import-job.ts';
+import { parseGuardiansCsv, parseEmergencyContactsCsv } from './gymdesk-export.ts';
 import { importPaymentCrosswalk, storeVaultedProfile } from './payment-link.ts';
 import type { CimProfile } from './gymdesk.ts';
 import { pathAhead } from './journey.ts';
@@ -129,6 +130,10 @@ export async function handlePlatform(input: {
     holds: StagingHold[];
     waivers: StagingWaiver[];
     paymentCrosswalkCsv?: string;
+    /** GymDesk household/guardian export (mig-members). Optional; the loader runs only when present. */
+    guardiansCsv?: string;
+    /** GymDesk emergency-contact export (mig-members). Optional; the loader runs only when present. */
+    emergencyContactsCsv?: string;
   }>;
   now?: Date;
 }): Promise<{ status: number; body: unknown } | null> {
@@ -370,11 +375,20 @@ export async function handlePlatform(input: {
       waivers: fx.waivers,
       rejected: parsed.rejected,
     }));
+    // mig-members: attach households/guardians and emergency contacts when the
+    // export carries them. Runs after the member load, in its own transaction.
+    // Absent CSVs leave the route exactly as before.
+    let households: HouseholdContactsSummary | null = null;
+    if (fx.guardiansCsv || fx.emergencyContactsCsv) {
+      const guardians = fx.guardiansCsv ? parseGuardiansCsv(fx.guardiansCsv).rows : [];
+      const emergencyContacts = fx.emergencyContactsCsv ? parseEmergencyContactsCsv(fx.emergencyContactsCsv).rows : [];
+      households = await withTx(pool, client => importHouseholdsAndContacts(client, { guardians, emergencyContacts }));
+    }
     const crosswalkCsv = fx.paymentCrosswalkCsv;
     const paymentCrosswalk = crosswalkCsv
       ? await withTx(pool, client => importPaymentCrosswalk(client, crosswalkCsv))
       : null;
-    return { status: 200, body: { ...summary, paymentCrosswalk } };
+    return { status: 200, body: { ...summary, households, paymentCrosswalk } };
   }
 
   if (method === 'POST' && parts[1] === 'imports' && parts[2] === 'payment-crosswalk') {
