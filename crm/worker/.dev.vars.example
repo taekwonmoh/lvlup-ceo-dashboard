@@ -1,0 +1,62 @@
+# crm/worker/.dev.vars.example — LOCAL wrangler dev only. PLACEHOLDERS, no real values.
+#
+# Copy to crm/worker/.dev.vars (which is gitignored) and fill in locally.
+#   cp crm/worker/.dev.vars.example crm/worker/.dev.vars
+# `wrangler dev` auto-loads .dev.vars. NEVER commit .dev.vars and NEVER put a
+# real secret here. Production values are NOT set this way — see
+# crm/docs/secrets-and-env.md (secrets go through `wrangler secret put`; the DB
+# password lives in Hyperdrive).
+#
+# Only the vars a developer must override locally are listed. Everything already
+# in wrangler.jsonc `vars` (mode, feature flags, FIREBASE_PROJECT_ID) is inherited
+# and does not need repeating here — uncomment one only to override it for a session.
+
+# ---- Database (local fallback; Hyperdrive is unset in `wrangler dev`) ----
+# Local Postgres for `wrangler dev`. db.ts uses this when env.HYPERDRIVE is absent.
+# In production this credential is held by Hyperdrive, never here.
+DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/lvlup_crm # local Postgres only
+
+# ---- Session / token signing (HMAC) ----
+# Signs preview session + photo-access tokens. Any non-empty string works locally;
+# without it the node server falls back to 'dev-only-secret'. A real random value
+# is required in prod (`wrangler secret put CRM_TOKEN_SECRET`).
+CRM_TOKEN_SECRET=dev-local-token-secret-change-me # local HMAC secret
+
+# ---- Local-token bypass (sandbox sign-in without Firebase) ----
+# 1 lets the preview mint local bearer tokens. MUST be 0 (or unset) in production.
+CRM_ALLOW_LOCAL_TOKENS=1 # local dev ONLY — keep 0 in prod
+
+# ---- Authorize.net SANDBOX credentials (optional locally) ----
+# Needed only to exercise the real sandbox charge/CIM/read paths against
+# apitest.authorize.net. Leave blank to stay on fixtures. These are SANDBOX keys
+# from the Authorize.net sandbox merchant account — never live keys.
+# In prod these are `wrangler secret put`, not .dev.vars.
+AUTHORIZENET_API_LOGIN_ID= # sandbox API Login ID (blank = fixtures only)
+AUTHORIZENET_TRANSACTION_KEY= # sandbox Transaction Key (blank = fixtures only)
+
+# ---- Authorize.net inbound webhook signature key (optional locally) ----
+# HMAC-SHA512 key for verifying X-ANET-Signature on inbound webhooks.
+# Blank/unset => the webhook route reports 404 (disabled), which is the default.
+AUTHORIZENET_WEBHOOK_SIGNATURE_KEY= # sandbox webhook Signature Key (blank = webhook route off)
+
+# ---- Outbound watchlist webhook signing secret (optional locally) ----
+# Signs the outbound watchlist automation webhook. Delivery is gated off by
+# WEBHOOK_DELIVERY_ENABLED anyway. Blank is fine locally.
+WATCHLIST_WEBHOOK_SECRET= # outbound watchlist webhook HMAC secret
+
+# ---- Supabase project URL guard (optional) ----
+# photos.ts only uses this to REFUSE known production Supabase project ids; the URL
+# is not a secret. Usually unnecessary for local dev.
+# CRM_SUPABASE_URL=
+# SUPABASE_URL=
+
+# ---- Overrides you normally do NOT touch locally ----
+# These mirror wrangler.jsonc `vars`; uncomment only to flip one for a session.
+# Charges, QBO, and all delivery flags MUST stay 0 in production until their phase.
+# BILLING_CHARGES_ENABLED=0
+# AUTHORIZENET_LIVE=0
+# QBO_ENABLED=0
+# QBO_SYNC_ENABLED=0
+# AUTOMATION_DELIVERY_ENABLED=0
+# PUSH_DELIVERY_ENABLED=0
+# WEBHOOK_DELIVERY_ENABLED=0
