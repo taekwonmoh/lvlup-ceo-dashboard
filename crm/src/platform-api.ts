@@ -12,8 +12,8 @@ import { fetchCustomerProfile, maskStoredProfile, profileReadConfigured } from '
 import { compareShadowDay, type ShadowMember } from './shadow-billing.ts';
 import { membershipCadence, merchantAccountFor } from './billing.ts';
 import { billingRunGates } from './billing-run.ts';
-import { blankMemberIdReport, importBillingSchedules, importHouseholdsAndContacts, importStaging, parsePayments, parseStagingImport, type BillingSchedulesSummary, type HouseholdContactsSummary, type StagingHold, type StagingWaiver } from './import-job.ts';
-import { parseGuardiansCsv, parseEmergencyContactsCsv, parseBillingSchedulesCsv } from './gymdesk-export.ts';
+import { blankMemberIdReport, importAccountBalances, importBillingSchedules, importHouseholdsAndContacts, importStaging, parsePayments, parseStagingImport, type AccountBalancesSummary, type BillingSchedulesSummary, type HouseholdContactsSummary, type StagingHold, type StagingWaiver } from './import-job.ts';
+import { parseGuardiansCsv, parseEmergencyContactsCsv, parseBillingSchedulesCsv, parseBalancesCsv } from './gymdesk-export.ts';
 import { importPaymentCrosswalk, storeVaultedProfile } from './payment-link.ts';
 import type { CimProfile } from './gymdesk.ts';
 import { pathAhead } from './journey.ts';
@@ -136,6 +136,8 @@ export async function handlePlatform(input: {
     emergencyContactsCsv?: string;
     /** GymDesk recurring-billing schedule export (mig-schedules). Optional; the loader runs only when present. */
     billingSchedulesCsv?: string;
+    /** GymDesk account balance & prepaid credit export (mig-balances). Optional; the loader runs only when present. */
+    balancesCsv?: string;
   }>;
   now?: Date;
 }): Promise<{ status: number; body: unknown } | null> {
@@ -398,11 +400,24 @@ export async function handlePlatform(input: {
         parserRejected: parsedSchedules.rejected,
       }));
     }
+    // mig-balances: record each imported member's account balance and prepaid
+    // credit — the financial opening position — when the export carries them.
+    // Runs after the member load, in its own transaction, and only writes
+    // imported_account_balances rows. It never charges, never applies a credit,
+    // and never touches memberships. Absent CSV leaves the route exactly as before.
+    let accountBalances: AccountBalancesSummary | null = null;
+    if (fx.balancesCsv) {
+      const parsedBalances = parseBalancesCsv(fx.balancesCsv);
+      accountBalances = await withTx(pool, client => importAccountBalances(client, {
+        balances: parsedBalances.rows,
+        parserRejected: parsedBalances.rejected,
+      }));
+    }
     const crosswalkCsv = fx.paymentCrosswalkCsv;
     const paymentCrosswalk = crosswalkCsv
       ? await withTx(pool, client => importPaymentCrosswalk(client, crosswalkCsv))
       : null;
-    return { status: 200, body: { ...summary, households, billingSchedules, paymentCrosswalk } };
+    return { status: 200, body: { ...summary, households, billingSchedules, accountBalances, paymentCrosswalk } };
   }
 
   if (method === 'POST' && parts[1] === 'imports' && parts[2] === 'payment-crosswalk') {
