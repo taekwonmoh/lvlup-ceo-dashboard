@@ -12,6 +12,7 @@ import {
   BillingFrequencyError,
 } from './billing.ts';
 import { locationIdFromName, matchCimProfiles, type CimProfile } from './gymdesk.ts';
+import type { GuardianRow, EmergencyContactRow } from './gymdesk-export.ts';
 import { findCardPayload } from './charge-gate.ts';
 import { resolveRank } from './ranks.ts';
 
@@ -876,6 +877,278 @@ export async function importStaging(client: Db, input: {
   };
   await client.query(
     `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-staging', 'ok', $1::jsonb, now())`,
+    [JSON.stringify(summary)],
+  );
+  return summary;
+}
+
+// ---------------------------------------------------------------------------
+// Households, guardians, and emergency contacts (mig-members).
+//
+// This layers on top of importStaging. importStaging has already created the
+// families, members, and the identity crosswalk keyed by the GymDesk member id
+// (members.firebase_student_key = `gymdesk_<memberId>`). This pass attaches the
+// real household guardians and emergency contacts from the GymDesk export to
+// those families, keyed by the member -> household relationship the export
+// carries.
+//
+// Only members importStaging kept are in scope (active or on hold with a known
+// location). A guardian or contact whose students were all skipped (inactive,
+// unknown location, not imported) is reported `skipped`, not an error.
+//
+// It is idempotent: a second run of the same export updates in place and does
+// not duplicate. Guardians de-dupe on the natural email key (a shared family
+// inbox or a guardian attached to several students collapses to one row);
+// emergency contacts de-dupe on a deterministic gymdesk_ref. Every row gets a
+// per-row outcome so mig-validate can reconcile counts later.
+// ---------------------------------------------------------------------------
+
+export type MigrationOutcome = 'inserted' | 'updated' | 'deduped' | 'skipped';
+
+export type GuardianLoadOutcome = {
+  householdId: string;
+  email: string;
+  name: string;
+  isPrimary: boolean;
+  outcome: MigrationOutcome;
+  reason?: string;
+  /** Families this guardian was linked to (one guardian can span several). */
+  familyCount: number;
+};
+
+export type EmergencyContactLoadOutcome = {
+  memberId: string;
+  name: string;
+  outcome: MigrationOutcome;
+  reason?: string;
+};
+
+export type HouseholdContactsSummary = {
+  guardiansInserted: number;
+  guardiansUpdated: number;
+  guardiansDeduped: number;
+  guardiansSkipped: number;
+  guardianFamilyLinks: number;
+  contactsInserted: number;
+  contactsUpdated: number;
+  contactsSkipped: number;
+  guardianOutcomes: GuardianLoadOutcome[];
+  contactOutcomes: EmergencyContactLoadOutcome[];
+};
+
+/** Lowercase, collapse every non-alphanumeric run to a single dash, trim dashes. */
+function slug(value: string): string {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+/**
+ * The key a guardian de-dupes on. A real email (lowercased) is the natural key:
+ * a shared family inbox collapses to one guardian row, which is the intended
+ * de-dupe. A guardian with no email (phone only) gets a deterministic synthetic
+ * `.invalid` address scoped to the household + name, so it still upserts
+ * idempotently without colliding with a real address and without ever being a
+ * deliverable email.
+ */
+function guardianEmailKey(g: GuardianRow): string {
+  const email = (g.email || '').trim().toLowerCase();
+  if (email) return email;
+  return `gymdesk+hh-${slug(g.householdId)}-${slug(`${g.firstName} ${g.lastName}`)}@placeholder.invalid`;
+}
+
+function contactParts(name: string): { firstName: string; lastName: string } {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return { firstName: 'Contact', lastName: 'Contact' };
+  const firstName = parts[0];
+  // member_contacts requires a non-empty last name; reuse the single token when
+  // only one was given.
+  const lastName = parts.slice(1).join(' ') || parts[0];
+  return { firstName, lastName };
+}
+
+type ResolvedMember = { id: string; familyId: string } | null;
+
+/**
+ * Load the household guardians and emergency contacts for the members
+ * importStaging kept. Call it after importStaging, in the same transaction.
+ * Writes only through the caller; opens no network connection.
+ */
+export async function importHouseholdsAndContacts(client: Db, input: {
+  guardians: GuardianRow[];
+  emergencyContacts: EmergencyContactRow[];
+}): Promise<HouseholdContactsSummary> {
+  await client.query(`select crm_private.set_actor('import', '', '')`);
+
+  // Resolve a GymDesk member id to the member/family importStaging created.
+  // A miss means the member was not imported (inactive, unknown location, out of
+  // scope) — the caller row is skipped, not failed.
+  const memberCache = new Map<string, ResolvedMember>();
+  async function resolveMember(memberId: string): Promise<ResolvedMember> {
+    const id = String(memberId || '').trim();
+    if (!id) return null;
+    if (memberCache.has(id)) return memberCache.get(id)!;
+    const found = await client.query(
+      `select id, family_id from members where firebase_student_key = $1 limit 1`,
+      [`gymdesk_${id}`],
+    );
+    const resolved: ResolvedMember = found.rowCount
+      ? { id: String(found.rows[0].id), familyId: String(found.rows[0].family_id) }
+      : null;
+    memberCache.set(id, resolved);
+    return resolved;
+  }
+
+  const guardianOutcomes: GuardianLoadOutcome[] = [];
+  const contactOutcomes: EmergencyContactLoadOutcome[] = [];
+  let guardiansInserted = 0;
+  let guardiansUpdated = 0;
+  let guardiansDeduped = 0;
+  let guardiansSkipped = 0;
+  let guardianFamilyLinks = 0;
+  let contactsInserted = 0;
+  let contactsUpdated = 0;
+  let contactsSkipped = 0;
+
+  // Guardian uuid already created/updated in this run, keyed by the de-dupe key,
+  // so a guardian that recurs (several students, a shared inbox) is one row.
+  const guardianByKey = new Map<string, string>();
+
+  for (const g of input.guardians) {
+    const name = `${g.firstName} ${g.lastName}`.trim();
+    // Which families does this guardian belong to? One guardian can cover
+    // several students, which may land in several families.
+    const familyIds = new Set<string>();
+    for (const memberId of g.memberIds) {
+      const member = await resolveMember(memberId);
+      if (member) familyIds.add(member.familyId);
+    }
+    if (!familyIds.size) {
+      guardiansSkipped += 1;
+      guardianOutcomes.push({
+        householdId: g.householdId,
+        email: g.email,
+        name,
+        isPrimary: g.isPrimary,
+        outcome: 'skipped',
+        reason: 'no_active_member',
+        familyCount: 0,
+      });
+      continue;
+    }
+
+    const key = guardianEmailKey(g);
+    const emailToStore = (g.email || '').trim().toLowerCase() || key;
+    let guardianId = guardianByKey.get(key);
+    let outcome: MigrationOutcome;
+    if (guardianId) {
+      // Seen earlier in this run: the same guardian shared across students/rows.
+      outcome = 'deduped';
+      guardiansDeduped += 1;
+    } else {
+      const saved = await client.query(
+        `insert into guardians (email, first_name, last_name, phone, relationship)
+         values ($1, $2, $3, $4, $5)
+         on conflict (email) do update set
+           first_name = coalesce(nullif(excluded.first_name, ''), guardians.first_name),
+           last_name = coalesce(nullif(excluded.last_name, ''), guardians.last_name),
+           phone = coalesce(nullif(excluded.phone, ''), guardians.phone),
+           relationship = coalesce(nullif(excluded.relationship, ''), guardians.relationship)
+         returning id, (xmax = 0) as inserted`,
+        [emailToStore, g.firstName || 'Guardian', g.lastName || g.firstName || 'Sample', g.phone || null, g.relationship || null],
+      );
+      guardianId = String(saved.rows[0].id);
+      guardianByKey.set(key, guardianId);
+      if (saved.rows[0].inserted) { outcome = 'inserted'; guardiansInserted += 1; }
+      else { outcome = 'updated'; guardiansUpdated += 1; }
+    }
+
+    // A primary guardian is the family payer; everyone else is a contact.
+    const role = g.isPrimary ? 'payer' : 'contact';
+    for (const familyId of familyIds) {
+      const linked = await client.query(
+        `insert into guardian_families (family_id, guardian_id, role)
+         values ($1, $2, $3) on conflict do nothing returning family_id`,
+        [familyId, guardianId, role],
+      );
+      if (linked.rowCount) guardianFamilyLinks += 1;
+    }
+
+    guardianOutcomes.push({
+      householdId: g.householdId,
+      email: g.email,
+      name,
+      isPrimary: g.isPrimary,
+      outcome,
+      familyCount: familyIds.size,
+    });
+  }
+
+  for (const ec of input.emergencyContacts) {
+    const member = await resolveMember(ec.memberId);
+    if (!member) {
+      contactsSkipped += 1;
+      contactOutcomes.push({
+        memberId: ec.memberId,
+        name: ec.name,
+        outcome: 'skipped',
+        reason: 'member_not_imported',
+      });
+      continue;
+    }
+    const { firstName, lastName } = contactParts(ec.name);
+    const ref = `ec:${ec.memberId}:${slug(ec.name)}:${ec.priority ?? ''}`;
+    const saved = await client.query(
+      `insert into member_contacts
+         (family_id, member_id, kind, first_name, last_name, phone, email, relationship, sort_order, gymdesk_ref)
+       values ($1, $2, 'emergency', $3, $4, $5, $6, $7, $8, $9)
+       on conflict (gymdesk_ref) where gymdesk_ref is not null do update set
+         first_name = excluded.first_name,
+         last_name = excluded.last_name,
+         phone = excluded.phone,
+         email = excluded.email,
+         relationship = excluded.relationship,
+         sort_order = excluded.sort_order,
+         member_id = excluded.member_id,
+         family_id = excluded.family_id,
+         updated_at = now()
+       returning id, (xmax = 0) as inserted`,
+      [
+        member.familyId,
+        member.id,
+        firstName,
+        lastName,
+        ec.phone || null,
+        ec.email || null,
+        ec.relationship || null,
+        ec.priority ?? 0,
+        ref,
+      ],
+    );
+    if (saved.rows[0].inserted) contactsInserted += 1;
+    else contactsUpdated += 1;
+    contactOutcomes.push({
+      memberId: ec.memberId,
+      name: ec.name,
+      outcome: saved.rows[0].inserted ? 'inserted' : 'updated',
+    });
+  }
+
+  const summary: HouseholdContactsSummary = {
+    guardiansInserted,
+    guardiansUpdated,
+    guardiansDeduped,
+    guardiansSkipped,
+    guardianFamilyLinks,
+    contactsInserted,
+    contactsUpdated,
+    contactsSkipped,
+    guardianOutcomes,
+    contactOutcomes,
+  };
+  await client.query(
+    `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-members-contacts', 'ok', $1::jsonb, now())`,
     [JSON.stringify(summary)],
   );
   return summary;
