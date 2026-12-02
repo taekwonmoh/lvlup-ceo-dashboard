@@ -1,0 +1,72 @@
+// wrangler.production.jsonc.EXAMPLE — reference shape only. NOT loaded by wrangler.
+//
+// This file ends in `.example` on purpose: wrangler never reads it, so it cannot
+// route traffic or change a deploy. It is a template the owner can consult (or copy)
+// when standing up the production Worker. The ACTIVE config is `wrangler.jsonc`, and
+// a production deploy ships THAT file unchanged (see crm/docs/deploy-runbook.md).
+//
+// The only production-specific difference from `wrangler.jsonc` is the OPTIONAL,
+// owner-only custom-domain attach — shown here COMMENTED OUT. Do not uncomment it in
+// the active `wrangler.jsonc` until going live (deploy-runbook.md §4); doing so
+// reverses the "api.lvlupma.com stays unattached" guard.
+//
+// Secrets are NEVER in this file — they are set with `wrangler secret put` (see
+// crm/docs/secrets-and-env.md §b). The Supabase password is NEVER here — it lives in
+// the Hyperdrive config (secrets-and-env.md §c).
+{
+  "name": "lvlup-crm-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-26",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // Initial prod deploy keeps workers_dev true and NO route — the Worker answers at
+  // lvlup-crm-api.<subdomain>.workers.dev. Attaching the custom domain is a separate,
+  // deliberate go-live step.
+  "workers_dev": true,
+  "preview_urls": false,
+
+  // ── OWNER-ONLY GO-LIVE STEP — leave commented until api.lvlupma.com should attach ──
+  // Uncommenting this (in the ACTIVE wrangler.jsonc, then `wrangler deploy`) attaches
+  // the custom domain. The committed active config must NOT carry this block.
+  // "routes": [
+  //   { "pattern": "api.lvlupma.com", "custom_domain": true }
+  // ],
+
+  "observability": {
+    "enabled": true,
+    "traces": { "enabled": true }
+  },
+
+  // Hyperdrive config lvlup-crm-db. The id is not a secret; the DB password it yields
+  // stays inside Hyperdrive and is never written here. Point this id's config at the
+  // PRODUCTION Supabase Postgres (see deploy-runbook.md §1.2).
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "d711e181a6bb4f869ca9ac79f69382f7"
+    }
+  ],
+
+  "rules": [
+    { "type": "Text", "globs": ["**/*.csv"], "fallthrough": true }
+  ],
+
+  // Public config (bucket a). Every gate ships OFF for the initial production deploy.
+  // Flip each one later, deliberately, in its own phase — never as part of standing up
+  // the deploy. CRM_ALLOW_LOCAL_TOKENS MUST stay "0" in prod.
+  "vars": {
+    "AUTHORIZENET_MODE": "sandbox",
+    "BILLING_CHARGES_ENABLED": "0",
+    "QBO_ENABLED": "0",
+    "QBO_SYNC_ENABLED": "0",
+    "AUTOMATION_DELIVERY_ENABLED": "0",
+    "PUSH_DELIVERY_ENABLED": "0",
+    "WEBHOOK_DELIVERY_ENABLED": "0",
+    "PRODUCTIVITY_ENABLED": "0",
+    "EVENT_PUBLIC_BOOKING_ENABLED": "0",
+    "PARTY_RSVP_ENABLED": "0",
+    "PARTY_HOST_VIEW_DAYS": "7",
+    "CRM_ALLOW_LOCAL_TOKENS": "0",
+    "FIREBASE_PROJECT_ID": "lvlup-members-app"
+  }
+}
