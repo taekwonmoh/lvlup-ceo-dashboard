@@ -8,6 +8,7 @@ import { canApproveHolds, platformRoleOf } from './scope.ts';
 import { CrmError } from './errors.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { attemptCharge, attemptCreateProfile, findCardPayload, type ChargeEnv } from './charge-gate.ts';
+import { fetchCustomerProfile, maskStoredProfile, profileReadConfigured } from './authorize.ts';
 import { compareShadowDay, type ShadowMember } from './shadow-billing.ts';
 import { membershipCadence, merchantAccountFor } from './billing.ts';
 import { billingRunGates } from './billing-run.ts';
@@ -59,7 +60,7 @@ export function isAuthedPlatformPath(parts: string[]) {
   if (head === 'payment-profiles' && parts[2] === 'accept') return true;
   if (head === 'families' && (parts[3] === 'switcher' || parts[3] === 'timeline' || parts[3] === 'statements' || parts[3] === 'geofence-opt-in' || parts[3] === 'credits')) return true;
   if (head === 'referrals') return true;
-  if (head === 'me' && parts[2] === 'referral') return true;
+  if (head === 'me' && (parts[2] === 'referral' || parts[2] === 'payment-method')) return true;
   if (head === 'members' && ['journey', 'resources', 'eligibility', 'geofence-opt-in', 'documents', 'timeline'].includes(parts[3] || '')) return true;
   if (head === 'bookings' && parts[3] === 'cancel') return true;
   return false;
@@ -717,6 +718,61 @@ export async function handlePlatform(input: {
         paymentProfileId: result.customerPaymentProfileId,
       },
     };
+  }
+
+  if (method === 'GET' && parts[1] === 'me' && parts[2] === 'payment-method') {
+    // Read-only, masked view of the card/bank on file. Never charges, never
+    // returns a full number. A family sees their own; owner/front-desk/school-lead
+    // may read a named family they can reach. Not in the public allowlist.
+    if (role !== 'owner' && role !== 'family' && role !== 'front_desk' && role !== 'school_lead') {
+      throw new CrmError(403, 'forbidden', 'Not allowed.');
+    }
+    let familyId = String(search.get('familyId') || '');
+    if (role === 'family') {
+      if (familyId && !actor.familyIds.includes(familyId)) throw new CrmError(404, 'not_found', 'Not found.');
+      if (!familyId) familyId = actor.familyIds.length === 1 ? actor.familyIds[0] : '';
+      if (!familyId) throw new CrmError(400, 'family_required', 'A family is required.');
+    } else {
+      if (!familyId) throw new CrmError(400, 'family_required', 'A family is required.');
+      // Staff must have access to a school this family attends.
+      const familyLocations = await pool.query(
+        `select distinct location_id from members where family_id = $1`,
+        [familyId],
+      );
+      const schools = familyLocations.rows.map(r => String(r.location_id));
+      if (role !== 'owner' && !schools.some(s => actor.locationIds.includes(s))) {
+        throw new CrmError(404, 'not_found', 'Not found.');
+      }
+    }
+    const rows = await pool.query(
+      `select customer_profile_id, payment_profile_id, brand, method_type, exp_month, exp_year, is_default
+         from payment_profiles
+        where family_id = $1 and environment = 'sandbox'
+        order by is_default desc, created_at desc`,
+      [familyId],
+    );
+    const configured = profileReadConfigured(env);
+    if (!rows.rowCount) {
+      return { status: 200, body: { mode: 'sandbox', source: 'none', configured, methods: [] } };
+    }
+    const stored = rows.rows.map(maskStoredProfile);
+    // Prefer a live, masked gateway read when the sandbox is configured; it is the
+    // only source of the real last 4. Fall back to the stored columns on any
+    // gateway error so the UI still shows brand + expiry without a live call.
+    if (configured) {
+      const customerProfileId = String(rows.rows[0].customer_profile_id || '');
+      try {
+        const view = await fetchCustomerProfile(env, { customerProfileId });
+        return { status: 200, body: { ...view, configured: true, methods: view.paymentMethods } };
+      } catch (err) {
+        const code = err instanceof CrmError ? err.code : 'gateway_error';
+        return {
+          status: 200,
+          body: { mode: 'sandbox', source: 'stored', configured: true, readError: code, customerProfileId, methods: stored },
+        };
+      }
+    }
+    return { status: 200, body: { mode: 'sandbox', source: 'stored', configured: false, methods: stored } };
   }
 
   if (method === 'GET' && parts[1] === 'reports' && parts[2] === 'retention') {
