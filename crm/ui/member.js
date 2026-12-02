@@ -27,6 +27,7 @@
     liveNote: 'Live sandbox. Charges are off.',
     signOpen: false,
     billingLive: null,
+    cardOnFile: null,
   };
   var NAV = [
     ['home', 'Home', 'home'],
@@ -346,9 +347,44 @@
       (window.CrmWaivers ? window.CrmWaivers.profileCard(who) : '<h2>Documents</h2><div class="card"><p>Sample documents stay in this preview.</p></div>');
   }
 
+  // A masked payment method from /v1/me/payment-method, rendered read-only.
+  // Never a full number: last4 only, and the dots are decorative.
+  function maskedMethodLine(method) {
+    var brand = method.brand || (method.type === 'bank' ? 'Bank account' : 'Card');
+    var tail = method.last4 ? ' •••• ' + esc(String(method.last4)) : '';
+    var exp = '';
+    if (method.expMonth && method.expYear) {
+      var mm = ('0' + method.expMonth).slice(-2);
+      var yy = String(method.expYear).slice(-2);
+      exp = ' · exp ' + mm + '/' + yy;
+    }
+    var flag = method.isDefault ? '<span class="meta"> · Default</span>' : '';
+    return '<p>' + esc(brand) + tail + exp + flag + '</p>';
+  }
+
+  // The read-only "Card on file" card: live masked methods when the endpoint
+  // answered, a graceful empty state when the sandbox is configured but nothing
+  // is vaulted, otherwise the local sandbox token preview.
+  function cardOnFileCard() {
+    var live = ui.cardOnFile;
+    var open = '<button type="button" class="big" data-act="card-open">Change credit card</button>';
+    if (live && live.methods && live.methods.length) {
+      var lines = live.methods.map(maskedMethodLine).join('');
+      var note = live.source === 'stored'
+        ? '<p class="meta">From your stored profile. Sign-in refreshes it.</p>'
+        : '<p class="meta">On file in the Authorize.net sandbox vault. Nothing is charged here.</p>';
+      return '<div class="card"><h3>Card on file</h3>' + lines + note + open + '</div>';
+    }
+    if (live && live.configured) {
+      return '<div class="card"><h3>Card on file</h3><p class="quiet">No card on file.</p>' +
+        '<p class="meta">Add one below. Nothing is charged here.</p>' + open + '</div>';
+    }
+    var card = store.card;
+    return '<div class="card"><h3>Card on file</h3><p>' + esc(card.brand) + (card.exp ? ' · ' + esc(card.exp) : '') + '</p><p class="meta">Token ' + esc(card.token) + '</p>' + open + '</div>';
+  }
+
   function billing(who) {
     var amount = who.planCents || data.family[0].planCents;
-    var card = store.card;
     var form = ui.cardOpen
       ? '<div class="card" data-accept-sandbox="true"><h3>Change card</h3><p>Authorize.net Accept.js sandbox. The number stays in this box until you tap Save, then it is thrown away. We keep a token preview only.</p>' +
         '<div class="stack"><label>Card number<input id="card-pan" inputmode="numeric" autocomplete="off" placeholder="•••• •••• •••• ••••" data-accept="cardNumber"></label>' +
@@ -365,8 +401,7 @@
       '<p class="meta">Sample tuition is waived for this draft. Pro Shop stays full price. Nothing was charged.</p></div>' +
       '<div class="card"><div class="meta">Following draft</div><div class="price">' + esc(uiLib.money(amount)) + '</div><div>' + esc(who.plan) + '</div>' +
       '<p>Tuition credit ready: <strong>' + esc(uiLib.money(data.creditCents)) + '</strong></p></div>' +
-      '<div class="card"><h3>Card on file</h3><p>' + esc(card.brand) + (card.exp ? ' · ' + esc(card.exp) : '') + '</p><p class="meta">Token ' + esc(card.token) + '</p>' +
-      '<button type="button" class="big" data-act="card-open">Change credit card</button></div>' + form +
+      cardOnFileCard() + form +
       '<h2>Receipts</h2>' + data.receipts.map(function (row) {
         return '<div class="card split"><div><strong>' + esc(row.label) + '</strong><div class="meta">' + esc(rules.prettyDate(row.on)) + '</div></div><div>' + esc(uiLib.money(row.cents)) + '</div></div>';
       }).join('');
@@ -1194,6 +1229,7 @@ function hostPanel() {
       ui.liveNote = '';
       ui.catalog = null;
       ui.billingLive = null;
+      ui.cardOnFile = null;
       return;
     }
     ui.liveNote = 'Connecting to the live sandbox…';
@@ -1233,6 +1269,9 @@ function hostPanel() {
     if (!uiLib.token()) return;
     uiLib.api('/v1/financials/summary?scope=all&period=month').then(function (res) {
       if (res.ok && res.body && res.body.tiles) { ui.billingLive = res.body; render(); }
+    });
+    uiLib.api('/v1/me/payment-method').then(function (res) {
+      if (res.ok && res.body && res.body.methods) { ui.cardOnFile = res.body; render(); }
     });
     uiLib.api('/v1/pro-shop/orders').then(function (res) {
       if (!res.ok || !res.body || !res.body.orders) return;

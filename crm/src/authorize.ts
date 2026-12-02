@@ -30,10 +30,16 @@ export function authorizeMode(env: AuthNetEnv) {
 export function buildGetCustomerProfileRequest(input: {
   apiLoginId: string;
   customerProfileId: string;
+  /**
+   * Real Authorize.net transaction key. Omitted everywhere a request is only
+   * previewed or logged, where it stays the `[secret]` placeholder so no key
+   * can leak into a response body. Only the live sandbox read passes a real key.
+   */
+  transactionKey?: string;
 }) {
   return {
     getCustomerProfileRequest: {
-      merchantAuthentication: { name: input.apiLoginId, transactionKey: '[secret]' },
+      merchantAuthentication: { name: input.apiLoginId, transactionKey: input.transactionKey ?? '[secret]' },
       customerProfileId: input.customerProfileId,
     },
   };
@@ -553,5 +559,259 @@ export function getCustomerProfile(env: AuthNetEnv, profiles: SandboxProfile[], 
       customerPaymentProfileId: p.customerPaymentProfileId,
       brand: p.brand,
     })),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Real sandbox read: getCustomerProfile against the Authorize.net SANDBOX.
+//
+// READ-ONLY. This path never charges and never returns or logs a full card or
+// account number. Authorize.net returns the instrument already masked
+// (e.g. `XXXX1111`); only the trailing 4 digits are kept. The expiration is
+// masked as `XXXX` unless the merchant has the unmasking permission, so a real
+// month/year is surfaced only when the gateway actually returns one.
+// ---------------------------------------------------------------------------
+
+export type ProfileReadEnv = AuthNetEnv & {
+  AUTHORIZENET_API_LOGIN_ID?: string;
+  AUTHORIZENET_TRANSACTION_KEY?: string;
+};
+
+export type FetchCustomerProfileInput = {
+  customerProfileId: string;
+  /** Overrides the api login id from env when supplied (e.g. a per-merchant login). */
+  apiLoginId?: string;
+};
+
+/** A member's stored payment method, masked to what is safe to show. */
+export type MaskedPaymentMethod = {
+  customerPaymentProfileId: string;
+  type: CimMethodType;
+  /** Card network (Visa, Mastercard, …) or bank account type (checking/savings). Null when unknown. */
+  brand: string | null;
+  /** Last 4 digits only, never the full number. Null when the gateway did not return a masked number. */
+  last4: string | null;
+  /** Expiry month 1–12, or null when the gateway masks it (the common case). */
+  expMonth: number | null;
+  /** Expiry year, or null when the gateway masks it. */
+  expYear: number | null;
+  isDefault: boolean;
+};
+
+export type CustomerProfileView = {
+  mode: 'sandbox';
+  source: 'gateway';
+  customerProfileId: string;
+  merchantCustomerId: string | null;
+  paymentMethods: MaskedPaymentMethod[];
+};
+
+/**
+ * Is a real sandbox profile read configured? True only when the mode is sandbox
+ * (live throws in `authorizeMode`), live is not acknowledged, and both sandbox
+ * credentials are present. A read needs no BILLING_CHARGES_ENABLED flag — that
+ * gate is for charging, and this path never charges. When this is false the
+ * caller falls back to the stored `payment_profiles` columns with no network.
+ */
+export function profileReadConfigured(env?: ProfileReadEnv): boolean {
+  if (!env) return false;
+  try {
+    authorizeMode(env);
+  } catch {
+    return false;
+  }
+  if (env.AUTHORIZENET_LIVE === '1') return false;
+  return !!((env.AUTHORIZENET_API_LOGIN_ID || '').trim() && (env.AUTHORIZENET_TRANSACTION_KEY || '').trim());
+}
+
+type AuthNetCreditCard = { cardNumber?: string; expirationDate?: string; cardType?: string };
+type AuthNetBankAccount = { accountType?: string; accountNumber?: string; routingNumber?: string; nameOnAccount?: string };
+type AuthNetPaymentProfile = {
+  customerPaymentProfileId?: string | number;
+  defaultPaymentProfile?: boolean;
+  payment?: { creditCard?: AuthNetCreditCard; bankAccount?: AuthNetBankAccount };
+};
+type AuthNetGetProfileResponse = {
+  profile?: {
+    customerProfileId?: string | number;
+    merchantCustomerId?: string;
+    email?: string;
+    // Authorize.net returns a single object when there is exactly one profile.
+    paymentProfiles?: AuthNetPaymentProfile[] | AuthNetPaymentProfile;
+  };
+  messages?: { resultCode?: string; message?: AuthNetMessage[] };
+};
+
+/** Trailing 4 digits of a masked instrument (`XXXX1111` → `1111`). Never a full number. */
+function lastFourOf(masked: string | undefined): string | null {
+  const digits = String(masked ?? '').replace(/\D/g, '');
+  return digits.length >= 4 ? digits.slice(-4) : null;
+}
+
+/**
+ * getCustomerProfile masks the expiration as `XXXX` unless the merchant has the
+ * unmasking permission. A real value comes back as `YYYY-MM`; anything else
+ * (including `XXXX`) yields nulls so we never display a guessed expiry.
+ */
+function parseMaskedExpiration(exp: string | undefined): { month: number | null; year: number | null } {
+  const m = String(exp ?? '').match(/^(\d{4})-(\d{2})$/);
+  if (!m) return { month: null, year: null };
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  return { month: month >= 1 && month <= 12 ? month : null, year: year > 0 ? year : null };
+}
+
+function maskGatewayProfile(p: AuthNetPaymentProfile): MaskedPaymentMethod {
+  const id = p.customerPaymentProfileId != null ? String(p.customerPaymentProfileId) : '';
+  const card = p.payment?.creditCard;
+  const bank = p.payment?.bankAccount;
+  if (bank && !card) {
+    return {
+      customerPaymentProfileId: id,
+      type: 'bank',
+      brand: bank.accountType ? String(bank.accountType) : null,
+      last4: lastFourOf(bank.accountNumber),
+      expMonth: null,
+      expYear: null,
+      isDefault: p.defaultPaymentProfile === true,
+    };
+  }
+  const exp = parseMaskedExpiration(card?.expirationDate);
+  return {
+    customerPaymentProfileId: id,
+    type: 'card',
+    brand: card?.cardType ? String(card.cardType) : null,
+    last4: lastFourOf(card?.cardNumber),
+    expMonth: exp.month,
+    expYear: exp.year,
+    isDefault: p.defaultPaymentProfile === true,
+  };
+}
+
+/**
+ * Read a member's stored CIM profile from the Authorize.net SANDBOX and return a
+ * MASKED view of the payment methods on file.
+ *
+ * Gated like the charge submitters, minus the charge flag (this never charges):
+ * no env → `profile_read_disabled`; live mode throws through `authorizeMode`;
+ * missing sandbox credentials → `gateway_credentials_missing` (before any
+ * network). The only endpoint reached is the sandbox one, and the real
+ * transaction key is placed only into the actual POST body.
+ *
+ * A gateway error (e.g. `E00040` profile-not-found) becomes a `CrmError`
+ * carrying the gateway code in `details.gatewayCode`, exactly like `postCharge`.
+ */
+export function fetchCustomerProfile(
+  env?: ProfileReadEnv,
+  input?: FetchCustomerProfileInput,
+  deps: SubmitChargeDeps = {},
+): Promise<CustomerProfileView> {
+  // Synchronous read gate — no env means no network and a sync throw.
+  if (!env) {
+    throw new CrmError(403, 'profile_read_disabled', 'A profile read needs a sandbox configuration.');
+  }
+  authorizeMode(env); // sandbox only; throws for any live mode.
+  if (env.AUTHORIZENET_LIVE === '1') {
+    throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off.');
+  }
+  if (!input) {
+    throw new CrmError(400, 'profile_input_required', 'A customer profile id is required to read a card on file.');
+  }
+  const apiLoginId = (input.apiLoginId || env.AUTHORIZENET_API_LOGIN_ID || '').trim();
+  const transactionKey = (env.AUTHORIZENET_TRANSACTION_KEY || '').trim();
+  if (!apiLoginId || !transactionKey) {
+    throw new CrmError(500, 'gateway_credentials_missing', 'Sandbox apiLoginId and transactionKey are required to read a profile.');
+  }
+  const customerProfileId = String(input.customerProfileId || '');
+  if (!/^\d{1,20}$/.test(customerProfileId)) {
+    throw new CrmError(400, 'profile_required', 'An existing CIM profile id is required.');
+  }
+  const request = buildGetCustomerProfileRequest({ apiLoginId, transactionKey, customerProfileId });
+  const doFetch = deps.fetch || (globalThis.fetch as typeof fetch | undefined);
+  if (!doFetch) {
+    throw new CrmError(500, 'fetch_unavailable', 'No fetch implementation is available to read the profile.');
+  }
+  return postGetProfile(doFetch, request);
+}
+
+async function postGetProfile(doFetch: typeof fetch, request: unknown): Promise<CustomerProfileView> {
+  let res: Response;
+  try {
+    res = await doFetch(AUTHNET_SANDBOX_ENDPOINT, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(request),
+    });
+  } catch (err) {
+    throw new CrmError(502, 'gateway_unreachable', 'Could not reach the Authorize.net sandbox.', {
+      cause: err instanceof Error ? err.message : String(err),
+    });
+  }
+  const text = await res.text();
+  if (!res.ok) {
+    throw new CrmError(502, 'gateway_http_error', `Authorize.net sandbox returned HTTP ${res.status}.`, {
+      httpStatus: res.status,
+    });
+  }
+  let parsed: AuthNetGetProfileResponse;
+  try {
+    parsed = parseAuthNetJson(text) as AuthNetGetProfileResponse;
+  } catch {
+    throw new CrmError(502, 'gateway_bad_response', 'Authorize.net sandbox returned an unparseable response.');
+  }
+  const resultCode = parsed.messages?.resultCode || '';
+  if (resultCode !== 'Ok') {
+    const top = parsed.messages?.message?.[0];
+    const gatewayCode = String(top?.code || 'unknown');
+    const gatewayText = String(top?.text || top?.description || 'The profile could not be read.');
+    // E00040 = "The record cannot be found" (no such customer profile).
+    const status = gatewayCode === 'E00040' ? 404 : 402;
+    throw new CrmError(status, 'profile_read_error', gatewayText, { gatewayCode, gatewayText, resultCode: resultCode || null });
+  }
+  const profile = parsed.profile || {};
+  const rawProfiles = profile.paymentProfiles;
+  const list: AuthNetPaymentProfile[] = Array.isArray(rawProfiles)
+    ? rawProfiles
+    : rawProfiles
+      ? [rawProfiles]
+      : [];
+  return {
+    mode: 'sandbox',
+    source: 'gateway',
+    customerProfileId: profile.customerProfileId != null ? String(profile.customerProfileId) : '',
+    merchantCustomerId: profile.merchantCustomerId != null ? String(profile.merchantCustomerId) : null,
+    paymentMethods: list.map(maskGatewayProfile),
+  };
+}
+
+/** A stored `payment_profiles` row, the columns a masked view needs. */
+export type StoredProfileRow = {
+  customer_profile_id?: string | null;
+  payment_profile_id?: string | null;
+  brand?: string | null;
+  method_type?: string | null;
+  exp_month?: number | string | null;
+  exp_year?: number | string | null;
+  is_default?: boolean | null;
+};
+
+/**
+ * Map a stored `payment_profiles` row to the same masked shape as a gateway read,
+ * for the graceful no-network fallback. The table keeps no card number (the
+ * `last4` column was dropped in migration 024), so `last4` is always null here —
+ * brand and expiry still come through from the stored columns.
+ */
+export function maskStoredProfile(row: StoredProfileRow): MaskedPaymentMethod {
+  const month = row.exp_month != null && row.exp_month !== '' ? Number(row.exp_month) : null;
+  const year = row.exp_year != null && row.exp_year !== '' ? Number(row.exp_year) : null;
+  const type: CimMethodType = row.method_type === 'bank' ? 'bank' : 'card';
+  return {
+    customerPaymentProfileId: row.payment_profile_id != null ? String(row.payment_profile_id) : '',
+    type,
+    brand: row.brand ? String(row.brand) : null,
+    last4: null,
+    expMonth: month != null && month >= 1 && month <= 12 ? month : null,
+    expYear: year != null && year > 0 ? year : null,
+    isDefault: row.is_default === true,
   };
 }

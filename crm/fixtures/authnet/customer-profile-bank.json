@@ -1,0 +1,36 @@
+{
+  "profile": {
+    "customerProfileId": "920000777",
+    "merchantCustomerId": "90006099",
+    "paymentProfiles": [
+      {
+        "customerPaymentProfileId": "830000090",
+        "defaultPaymentProfile": true,
+        "payment": {
+          "creditCard": {
+            "cardNumber": "XXXX4444",
+            "expirationDate": "2027-12",
+            "cardType": "MasterCard"
+          }
+        }
+      },
+      {
+        "customerPaymentProfileId": "830000091",
+        "payment": {
+          "bankAccount": {
+            "accountType": "checking",
+            "routingNumber": "XXXX0000",
+            "accountNumber": "XXXXX6789",
+            "nameOnAccount": "Ada Sample"
+          }
+        }
+      }
+    ]
+  },
+  "messages": {
+    "resultCode": "Ok",
+    "message": [
+      { "code": "I00001", "text": "Successful." }
+    ]
+  }
+}

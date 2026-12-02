@@ -1,0 +1,24 @@
+{
+  "profile": {
+    "customerProfileId": "920000055",
+    "merchantCustomerId": "90006011",
+    "email": "ada.sample@example.test",
+    "paymentProfiles": {
+      "customerPaymentProfileId": "830000061",
+      "defaultPaymentProfile": true,
+      "payment": {
+        "creditCard": {
+          "cardNumber": "XXXX1111",
+          "expirationDate": "XXXX",
+          "cardType": "Visa"
+        }
+      }
+    }
+  },
+  "messages": {
+    "resultCode": "Ok",
+    "message": [
+      { "code": "I00001", "text": "Successful." }
+    ]
+  }
+}
