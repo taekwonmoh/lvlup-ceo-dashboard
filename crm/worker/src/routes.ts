@@ -68,6 +68,13 @@ export type CrmRuntimeEnv = {
   PROFILE_EDIT_ENABLED?: string;
   MEMBER_SELF_EDIT_ENABLED?: string;
   WATCHLIST_WEBHOOK_SECRET?: string;
+  /** Resend email provider. The API key is a secret (`wrangler secret put`); the
+   *  from-addresses are non-secret verified-identity config. Email delivery is
+   *  still gated off by AUTOMATION_DELIVERY_ENABLED until a domain is verified. */
+  RESEND_API_KEY?: string;
+  RESEND_FROM?: string;
+  RESEND_FROM_LVLUP?: string;
+  RESEND_FROM_GONINJA?: string;
   CRM_ALLOW_LOCAL_TOKENS?: string;
   CRM_TOKEN_SECRET?: string;
   FIREBASE_PROJECT_ID?: string;

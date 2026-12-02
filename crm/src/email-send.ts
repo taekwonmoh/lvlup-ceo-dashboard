@@ -1,0 +1,186 @@
+/**
+ * Provider-agnostic email choke point.
+ *
+ * `sendEmail` is the SINGLE place transactional and sequence code will later call
+ * to put an email on the wire. It does the policy; a concrete `EmailSender`
+ * (e.g. `resendSender` in `email-resend.ts`) does the transport. Nothing else in
+ * the CRM should call a provider directly.
+ *
+ * Posture mirrors the payments gate (`authorize.ts`):
+ *   - Default OFF. Unless `AUTOMATION_DELIVERY_ENABLED === '1'` it refuses with
+ *     NO network — the same "flag is the only thing that lets a message reach the
+ *     network" rule the delivery flags already carry.
+ *   - It never sends to an empty/invalid recipient.
+ *   - Consent is enforced HERE, so it cannot be forgotten by a caller:
+ *       * a hard unsubscribe / global suppression blocks EVERY kind, transactional
+ *         included;
+ *       * a MARKETING send additionally requires a live opt-in (reusing the same
+ *         `marketingSuppressed` rule the automation engine uses);
+ *       * a TRANSACTIONAL send (receipt, failed-payment, waiver) is exempt from the
+ *         opt-in requirement but still respects the hard suppression.
+ *
+ * This item builds the choke point and the Resend adapter only. Wiring the Day
+ * 7/14/30 sequences and transactional emails to call it is the separate
+ * `com-connect` / `com-transactional` work.
+ */
+import { CrmError } from './errors.ts';
+import { marketingSuppressed } from './automations.ts';
+
+/** The transport contract. A provider adapter implements exactly this. */
+export type EmailMessage = {
+  to: string;
+  from: string;
+  subject: string;
+  html?: string;
+  text?: string;
+  replyTo?: string;
+};
+
+export type EmailSender = (msg: EmailMessage) => Promise<{ providerMessageId: string }>;
+
+/**
+ * Marketing vs transactional. This distinction is the API contract
+ * `com-transactional` and `com-connect` must set correctly:
+ *   - `marketing`: promotional / lifecycle nurture. Needs a live opt-in.
+ *   - `transactional`: a receipt, a failed-payment notice, a waiver, a booking
+ *     confirmation — tied to an action the family took. Exempt from the opt-in,
+ *     but still blocked by a hard unsubscribe.
+ */
+export type EmailKind = 'marketing' | 'transactional';
+
+export type EmailSendRequest = EmailMessage & {
+  kind: EmailKind;
+  /**
+   * The recipient's marketing opt-in state. REQUIRED (effectively) for a
+   * `marketing` send — absent/false means suppressed. Ignored for transactional.
+   */
+  marketingOptIn?: boolean;
+  /**
+   * A hard unsubscribe / global suppression (e.g. a bounce/complaint suppression
+   * or an "unsubscribe from everything" flag). When true, NOTHING is sent — not
+   * even a transactional message.
+   */
+  hardSuppressed?: boolean;
+};
+
+export type SendEmailEnv = {
+  AUTOMATION_DELIVERY_ENABLED?: string;
+};
+
+export type SendEmailDeps = {
+  /** The concrete provider. In prod this is `resendSender({ apiKey })`. */
+  sender: EmailSender;
+};
+
+export type SendEmailResult = {
+  sent: true;
+  kind: EmailKind;
+  providerMessageId: string;
+};
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** True only when the delivery flag is explicitly `'1'`. Absence is off. */
+export function emailDeliveryEnabled(env: SendEmailEnv | undefined): boolean {
+  return env?.AUTOMATION_DELIVERY_ENABLED === '1';
+}
+
+export function isValidEmail(value: unknown): boolean {
+  return typeof value === 'string' && EMAIL_RE.test(value.trim());
+}
+
+/**
+ * A from-address may be a bare `a@b.com` or a display form `Name <a@b.com>`
+ * (both valid for a sender). The recipient (`to`) is always a bare address.
+ */
+export function isValidFromAddress(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  const angled = trimmed.match(/<([^>]+)>\s*$/);
+  return isValidEmail(angled ? angled[1] : trimmed);
+}
+
+/**
+ * Resolve the verified from-address for a brand. LVLUP and Go Ninja can each have
+ * their own verified sending identity; `RESEND_FROM` is the shared default. Returns
+ * `''` when nothing is configured (the caller then has nothing to send from).
+ *
+ * The from-address is non-secret config (a verified identity), not a key.
+ */
+export type FromAddressEnv = {
+  RESEND_FROM?: string;
+  RESEND_FROM_LVLUP?: string;
+  RESEND_FROM_GONINJA?: string;
+};
+
+export function fromAddressFor(env: FromAddressEnv | undefined, brand?: 'lvlup' | 'goninja' | null): string {
+  if (!env) return '';
+  const perBrand = brand === 'goninja'
+    ? env.RESEND_FROM_GONINJA
+    : brand === 'lvlup'
+      ? env.RESEND_FROM_LVLUP
+      : '';
+  return String(perBrand || env.RESEND_FROM || '').trim();
+}
+
+/**
+ * The single email choke point. Enforces the gate, recipient validity, and
+ * consent, then hands a clean `EmailMessage` to the injected sender.
+ *
+ * Throws a `CrmError` (never silently drops) when a send is refused, so a caller
+ * can tell "disabled" from "suppressed" from "bad recipient". No network is
+ * touched on any refusal.
+ */
+export async function sendEmail(
+  env: SendEmailEnv | undefined,
+  req: EmailSendRequest,
+  deps: SendEmailDeps,
+): Promise<SendEmailResult> {
+  // 1) Gate — default off means no network, exactly like the charge gate.
+  if (!emailDeliveryEnabled(env)) {
+    throw new CrmError(403, 'email_delivery_disabled', 'Email delivery is off. AUTOMATION_DELIVERY_ENABLED=1 is required to send.');
+  }
+
+  // 2) Shape checks. A bad recipient never reaches a provider.
+  if (!req || !isValidEmail(req.to)) {
+    throw new CrmError(400, 'bad_recipient', 'A valid recipient email address is required.');
+  }
+  if (!isValidFromAddress(req.from)) {
+    throw new CrmError(400, 'bad_sender', 'A valid from address is required.');
+  }
+  if (!String(req.subject || '').trim()) {
+    throw new CrmError(400, 'email_subject_required', 'An email subject is required.');
+  }
+  if (!String(req.html || '').trim() && !String(req.text || '').trim()) {
+    throw new CrmError(400, 'email_body_required', 'An email needs an html or text body.');
+  }
+  if (req.kind !== 'marketing' && req.kind !== 'transactional') {
+    throw new CrmError(400, 'email_kind_required', 'Email kind must be marketing or transactional.');
+  }
+
+  // 3) Consent. A hard suppression blocks everything, including transactional.
+  if (req.hardSuppressed === true) {
+    throw new CrmError(403, 'recipient_suppressed', 'This recipient is suppressed and cannot be emailed.');
+  }
+  // Marketing additionally requires a live opt-in — the same rule the automation
+  // engine applies, so there is one definition of "marketing is suppressed".
+  if (req.kind === 'marketing' && marketingSuppressed({ marketing: true }, { marketing: req.marketingOptIn === true })) {
+    throw new CrmError(403, 'marketing_opt_out', 'This recipient has not opted in to marketing email.');
+  }
+
+  if (!deps || typeof deps.sender !== 'function') {
+    throw new CrmError(500, 'email_sender_unavailable', 'No email sender is configured.');
+  }
+
+  // 4) Transport. Only the channel fields cross — kind/consent stay here.
+  const message: EmailMessage = {
+    to: req.to.trim(),
+    from: req.from.trim(),
+    subject: req.subject,
+    ...(req.html != null ? { html: req.html } : {}),
+    ...(req.text != null ? { text: req.text } : {}),
+    ...(req.replyTo != null ? { replyTo: req.replyTo } : {}),
+  };
+  const { providerMessageId } = await deps.sender(message);
+  return { sent: true, kind: req.kind, providerMessageId };
+}
