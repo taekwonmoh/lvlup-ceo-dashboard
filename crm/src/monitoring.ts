@@ -162,6 +162,46 @@ export function reportAutomationSendFailure(
 }
 
 /**
+ * Raised when a TRANSACTIONAL message (a receipt, a failed-payment notice, a
+ * waiver request) fails to reach the provider. Like the automation send failure,
+ * it is non-fatal BY DESIGN: a receipt that cannot be sent must never fail the
+ * charge that earned it, so the caller catches, records a `failed` outcome, and
+ * emits exactly this one event.
+ *
+ * Leak-safe BY CONSTRUCTION, same rule as the other events: only safe scalars —
+ * the message kind, the channel, the school id, a safe invoice id, and a SHORT
+ * reason CODE (a `CrmError.code`, never a free-form message, an address, a phone
+ * number, a card number, or a token). Keep it that way.
+ */
+export type TransactionalSendFailureEvent = {
+  event: 'transactional_send_failed';
+  /** Which transactional message failed. */
+  kind: 'receipt' | 'payment_failed' | 'waiver_request';
+  /** Which channel the failed send was on. */
+  channel: 'email' | 'sms';
+  /** The school the message belonged to, when known. */
+  locationId: string | null;
+  /** The invoice/period id the message was for, when known (never a card/token). */
+  invoiceNumber: string | null;
+  /** A short failure CODE (never a message/address/number/token). */
+  reason: string;
+};
+
+/**
+ * Report a single transactional send failure. Always emits exactly one event (the
+ * caller only calls this on a real failure) and returns it, mirroring the other
+ * reporters so a test asserts on the return value with no console capture.
+ */
+export function reportTransactionalSendFailure(
+  event: TransactionalSendFailureEvent,
+  deps: { log?: AlertLog } = {},
+): TransactionalSendFailureEvent[] {
+  const log = deps.log ?? defaultLog;
+  log(JSON.stringify(event));
+  return [event];
+}
+
+/**
  * Report a dunning advance. Emits one `dunning_exhausted` event when the advance
  * exhausted any ladders. Nothing exhausted → no event, empty array returned.
  */
