@@ -36,6 +36,8 @@ import { handleStudio } from '../../src/studio-ops.ts';
 import { isCheckinPath, recordCheckin } from '../../src/door-checkin.ts';
 import { bookClassSeat, cancelClassSeat, isBookingPath } from '../../src/booking-capacity.ts';
 import { isRefundPath, postAccountAdjustment } from '../../src/refunds.ts';
+import { handleSchoolGates, isSchoolGatePath } from '../../src/charge-ledger.ts';
+import { handleJan1Amounts, isJan1AmountPath } from '../../src/jan1-amounts.ts';
 import { handleTaxReceipts, isTaxReceiptPath } from '../../src/tax.ts';
 import { handleShadowRuns, isShadowBillingPath } from '../../src/shadow-billing.ts';
 import { handleParallelReconcile, isParallelReconcilePath } from '../../src/parallel-reconcile.ts';
@@ -560,6 +562,30 @@ export async function dispatchCrm(input: {
     // never touched — no new live flag, and a live refund is never silently done.
     if (isRefundPath(method, parts)) {
       return await postAccountAdjustment(pool as unknown as SqlPool, actor, await readJson(), env);
+    }
+    // Per-school billing pause. Finance-only. Sets billing_paused and nothing
+    // else: it cannot turn on live Authorize.net or the global charge flag.
+    if (isSchoolGatePath(method, parts)) {
+      return await handleSchoolGates({
+        method,
+        parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+      });
+    }
+    // Explicit Jan 1 2027 amount. Finance-only. Stores an approved amount beside
+    // the plan and GymDesk's draft, and returns a before/after preview. It does
+    // not change a price and does not charge.
+    if (isJan1AmountPath(method, parts)) {
+      return await handleJan1Amounts({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+      });
     }
     // Sales tax & compliant receipts (ops-tax). A finance-scoped staff route reads
     // or sets a location's tax rate and issues an itemized receipt (tax separately
