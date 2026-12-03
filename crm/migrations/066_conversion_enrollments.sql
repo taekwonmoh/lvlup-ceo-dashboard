@@ -76,8 +76,37 @@ create table if not exists conversion_enrollments (
   billing_intent_status text not null default 'recorded'
     check (billing_intent_status in ('recorded', 'active')),
 
-  -- The tuition rate recorded at enrollment (cents), a snapshot of plans.amount_cents.
+  -- The MONTHLY tuition rate recorded at enrollment (cents), a snapshot of
+  -- plans.amount_cents. Stays the base rate even for a prepaid term.
   tuition_amount_cents integer not null check (tuition_amount_cents >= 0),
+
+  -- Frequency / access level the plan was sold at. '2x_week' is the standard track
+  -- (the only one that may carry a tier); 'unlimited' excludes ADP/Legacy access.
+  -- Null when the plan name did not state a frequency.
+  membership_frequency text check (membership_frequency in ('2x_week', 'unlimited')),
+
+  -- Chosen standard-track tier (ADP / Legacy / Tiger Leaders), display label; null
+  -- for the standard rate or any Unlimited plan (which can never carry a tier).
+  tier text,
+
+  -- Payment term. 'monthly' recurs; 'prepaid_12mo' is 12 months up front at −15%,
+  -- recorded as ONE lump intent (never a recurring draft).
+  billing_term text not null default 'monthly'
+    check (billing_term in ('monthly', 'prepaid_12mo')),
+
+  -- How a prepaid lump would be collected. 'authnet' (card/ACH via the gated CIM
+  -- path) is the only live method; 'klarna' (BNPL) is a recorded future option and
+  -- is refused at the handler for now. Nothing here charges either way.
+  payment_method text not null default 'authnet'
+    check (payment_method in ('authnet', 'klarna')),
+
+  -- What the intent WOULD bill (cents): the monthly rate for a monthly term, or the
+  -- 12-month prepaid lump (12 * monthly * 0.85) for a prepaid term. Never charged
+  -- while gated.
+  billing_amount_cents integer not null default 0 check (billing_amount_cents >= 0),
+
+  -- The prepaid discount in basis points (1500 = 15%); null for a monthly term.
+  prepaid_discount_bps integer check (prepaid_discount_bps is null or prepaid_discount_bps between 0 and 10000),
 
   created_at timestamptz not null default now()
 );

@@ -146,6 +146,8 @@ function makeMock(seed: { leads?: Row[]; plans?: Row[]; enrollments?: Row[] } = 
         id, lead_id: params[0], member_id: params[1], location_id: params[2], plan_id: params[3],
         membership_id: params[4], team_addon_plan_ids: params[5], payment_profile_id: params[6],
         actor_kind: params[7], actor_email: params[8], billing_intent_status: params[9], tuition_amount_cents: params[10],
+        membership_frequency: params[11], tier: params[12], billing_term: params[13], payment_method: params[14],
+        billing_amount_cents: params[15], prepaid_discount_bps: params[16],
       });
       return { rows: [{ id }], rowCount: 1 };
     }
@@ -313,6 +315,110 @@ test('team add-ons reject a recurring plan posing as an add-on', async () => {
   await assert.rejects(
     () => convertWithPlan(mock.pool, OFF, { leadId: LEAD_ID, planId: PLAN_TKD, teamAddons: [PLAN_LEG], actor: staff(), mode: 'staff' }),
     (e: any) => e instanceof CrmError && e.code === 'bad_addons',
+  );
+});
+
+// ===========================================================================
+// Frequency / access dimension + payment term + payment-method seam
+// ===========================================================================
+
+const PLAN_2X = '00000000-0000-4000-9000-0000000000b1';
+const PLAN_UNL = '00000000-0000-4000-9000-0000000000b2';
+const PLAN_UNL_LEG = '00000000-0000-4000-9000-0000000000b3';
+
+/** Add frequency-variant plans to a mock without changing the base listPlans counts. */
+function withFrequencyPlans(mock: ReturnType<typeof makeMock>) {
+  mock.plans.push(
+    { id: PLAN_2X, location_id: WAUNAKEE, name: 'Taekwondo 2x/week', program: 'taekwondo', amount_cents: 16900, interval: 'every_4_weeks', active: true },
+    { id: PLAN_UNL, location_id: WAUNAKEE, name: 'Taekwondo Unlimited', program: 'taekwondo', amount_cents: 22900, interval: 'monthly', active: true },
+    { id: PLAN_UNL_LEG, location_id: WAUNAKEE, name: 'Taekwondo Unlimited — Legacy', program: 'leadership', amount_cents: 29900, interval: 'monthly', active: true },
+  );
+}
+
+test('listPlans surfaces frequency, tier eligibility, prepaid lump, and term options', async () => {
+  const mock = makeMock(seed());
+  withFrequencyPlans(mock);
+  const body = (await listPlans(mock.pool, { locationId: WAUNAKEE })).body as any;
+
+  const twoX = body.plans.find((p: any) => p.planId === PLAN_2X);
+  assert.equal(twoX.frequency, '2x_week');
+  assert.equal(twoX.tierEligible, true);
+  // 12-mo prepaid of a 16900 monthly = round(16900*12*0.85) = 172380, saving 30420.
+  assert.equal(twoX.prepaid12moCents, 172380);
+  assert.equal(twoX.prepaid12moSavingsCents, 30420);
+
+  const unlimited = body.plans.find((p: any) => p.planId === PLAN_UNL);
+  assert.equal(unlimited.frequency, 'unlimited');
+  assert.equal(unlimited.tierEligible, false); // Unlimited excludes ADP/Legacy
+
+  // Term + payment-method descriptors are exposed; only authnet is available.
+  assert.deepEqual(body.terms.map((t: any) => t.term), ['monthly', 'prepaid_12mo']);
+  assert.equal(body.terms.find((t: any) => t.term === 'prepaid_12mo').discountPct, 15);
+  assert.equal(body.paymentMethods.find((m: any) => m.method === 'authnet').available, true);
+  assert.equal(body.paymentMethods.find((m: any) => m.method === 'klarna').available, false);
+});
+
+test('2x/week plan records its frequency; monthly term by default', async () => {
+  const mock = makeMock(seed());
+  withFrequencyPlans(mock);
+  const res = await convertWithPlan(mock.pool, OFF, { leadId: LEAD_ID, planId: PLAN_2X, actor: staff(), mode: 'staff' });
+  const body = res.body as any;
+  assert.equal(body.frequency, '2x_week');
+  assert.equal(body.term, 'monthly');
+  assert.equal(body.billingAmountCents, 16900);
+  assert.equal(body.prepaidDiscountBps, null);
+  assert.equal(mock.enrollments[0].membership_frequency, '2x_week');
+  assert.equal(mock.enrollments[0].billing_term, 'monthly');
+});
+
+test('prepaid_12mo records a one-time lump (−15%), no recurring draft even when engaged', async () => {
+  const mock = makeMock(seed());
+  withFrequencyPlans(mock);
+  // flag ON so a monthly term WOULD schedule a draft — a prepaid term must not.
+  const res = await convertWithPlan(mock.pool, ON, { leadId: LEAD_ID, planId: PLAN_2X, term: 'prepaid_12mo', actor: staff(), mode: 'staff' });
+  const body = res.body as any;
+  assert.equal(body.term, 'prepaid_12mo');
+  assert.equal(body.monthlyRateCents, 16900);
+  assert.equal(body.billingAmountCents, 172380);
+  assert.equal(body.prepaidDiscountBps, 1500);
+  assert.equal(body.charged, false);
+  assert.equal(body.liveGateway, false);
+  // A prepaid term never schedules a recurring draft.
+  assert.equal(mock.memberships[0].next_bill_on, null);
+  assert.equal(mock.enrollments[0].billing_term, 'prepaid_12mo');
+  assert.equal(mock.enrollments[0].billing_amount_cents, 172380);
+  assert.equal(chargeOrGatewayMarkers(mock.seenSql), false);
+});
+
+test('Unlimited cannot carry an ADP/Legacy tier', async () => {
+  const mock = makeMock(seed());
+  withFrequencyPlans(mock);
+  await assert.rejects(
+    () => convertWithPlan(mock.pool, OFF, { leadId: LEAD_ID, planId: PLAN_UNL_LEG, actor: staff(), mode: 'staff' }),
+    (e: any) => e instanceof CrmError && e.code === 'bad_plan',
+  );
+  assert.equal(mock.members.length, 0);
+});
+
+test('Klarna is refused for now (the seam exists, authnet only)', async () => {
+  const mock = makeMock(seed());
+  withFrequencyPlans(mock);
+  await assert.rejects(
+    () => convertWithPlan(mock.pool, OFF, { leadId: LEAD_ID, planId: PLAN_2X, term: 'prepaid_12mo', paymentMethod: 'klarna', actor: staff(), mode: 'staff' }),
+    (e: any) => e instanceof CrmError && e.code === 'payment_method_unavailable',
+  );
+});
+
+test('a bad term and a bad payment method are rejected', async () => {
+  const mock = makeMock(seed());
+  withFrequencyPlans(mock);
+  await assert.rejects(
+    () => convertWithPlan(mock.pool, OFF, { leadId: LEAD_ID, planId: PLAN_2X, term: 'weekly', actor: staff(), mode: 'staff' }),
+    (e: any) => e instanceof CrmError && e.code === 'bad_term',
+  );
+  await assert.rejects(
+    () => convertWithPlan(mock.pool, OFF, { leadId: OTHER_LEAD_ID, planId: PLAN_2X, paymentMethod: 'bitcoin', actor: staff(), mode: 'staff' }),
+    (e: any) => e instanceof CrmError && e.code === 'bad_payment_method',
   );
 });
 

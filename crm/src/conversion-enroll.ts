@@ -14,11 +14,27 @@
  *   - STAFF-ASSISTED (fallback): staff convert + pick the plan at the desk
  *     (staff/admin scope, location scoped).
  *
- * THE PLAN MODEL (reuses the existing plans table — one tuition charge per student):
+ * THE PLAN MODEL (reuses the existing plans table — one tuition charge per student).
+ * The picker is: program -> frequency/access -> payment term -> [tier if 2x/week]
+ * -> optional one-time team add-on. Still exactly ONE tuition charge per student.
  *   - Each `plans` row is a program (Taekwondo / Mini Tigers / Tigers / Leadership /
- *     Go Ninja) at a single tuition RATE. A tier (ADP / Legacy / Tiger Leaders)
- *     changes that single rate; it is NOT an extra charge. "Pick a plan" = one
- *     recurring plan row -> one rate.
+ *     Go Ninja) at a single MONTHLY tuition RATE, for one frequency/access level.
+ *   - FREQUENCY / ACCESS (parsed from the plan name):
+ *       * 2x/week — the STANDARD/main track. This is the ONLY track that can carry an
+ *         ADP / Legacy / Tiger-Leaders tier (the tier changes the single rate; it is
+ *         not an extra charge).
+ *       * Unlimited — a higher-priced upsell anchor that DELIBERATELY has NO access to
+ *         the specialty ADP / Legacy classes. An Unlimited plan can never carry a
+ *         specialty tier; convertWithPlan refuses that combination.
+ *   - PAYMENT TERM (chosen at enrollment, applies to either frequency):
+ *       * monthly — the recurring default (the plan's monthly rate).
+ *       * prepaid_12mo — the buyer prepays 12 months up front and saves 15%, so the
+ *         intent is ONE large lump = round(12 * monthly * 0.85), NOT a recurring
+ *         setup. Still a gated INTENT — never an actual charge.
+ *   - PAYMENT METHOD for the prepaid lump leaves a clean seam: today only Authorize.net
+ *     ('authnet', card/ACH via the gated CIM path) is accepted; 'klarna' (BNPL, where
+ *     the studio gets the full prepaid amount up front and the buyer splits it) is a
+ *     recorded future option and is refused for now. Nothing here charges either way.
  *   - Team add-ons (Competition / Demo / Fight) are a one-time per-season charge,
  *     modeled as `prepaid_term` plan rows. They are recorded as add-ons, never as a
  *     second tuition rate.
@@ -123,6 +139,40 @@ const RECURRING_INTERVALS = new Set(['every_4_weeks', 'monthly']);
 /** A one-time / per-season interval (a team add-on, not recurring tuition). */
 const ONE_TIME_INTERVALS = new Set(['prepaid_term']);
 
+/** Payment term chosen at enrollment. */
+export type BillingTerm = 'monthly' | 'prepaid_12mo';
+const BILLING_TERMS = new Set<BillingTerm>(['monthly', 'prepaid_12mo']);
+
+/** How the prepaid lump would be collected. Only authnet is live; klarna is a seam. */
+export type EnrollPaymentMethod = 'authnet' | 'klarna';
+const PAYMENT_METHODS = new Set<EnrollPaymentMethod>(['authnet', 'klarna']);
+
+/** The 12-month-prepaid discount: the buyer saves 15% by prepaying a year. */
+export const PREPAID_12MO_DISCOUNT_BPS = 1500;
+
+/**
+ * The one-time lump for a 12-month prepay = 12 months at the monthly rate, less
+ * 15%. Integer cents. This is the intent amount for a prepaid term; it is never
+ * charged while gated.
+ */
+export function prepaidTwelveMonthCents(monthlyCents: number): number {
+  return Math.round(monthlyCents * 12 * (1 - PREPAID_12MO_DISCOUNT_BPS / 10000));
+}
+
+/** Frequency / access level, parsed from the plan name. Display + eligibility. */
+export type PlanFrequency = '2x_week' | 'unlimited';
+function frequencyOf(name: string): PlanFrequency | null {
+  const n = String(name || '').toLowerCase();
+  if (/\bunlimited\b/.test(n)) return 'unlimited';
+  if (/\b2\s*x\b|\b2x\b|\btwo[\s-]?times\b|\b2\s*(?:days|classes)\b/.test(n)) return '2x_week';
+  return null;
+}
+
+/** Unlimited deliberately has no ADP/Legacy access; every other track may carry a tier. */
+function specialtyAccess(freq: PlanFrequency | null): boolean {
+  return freq !== 'unlimited';
+}
+
 /**
  * Best-effort tier label from the plan name. Display only — the tier is already
  * baked into the single rate (amount_cents); it is not a separate charge. A plan
@@ -146,15 +196,26 @@ const PROGRAM_LABEL: Record<string, string> = {
 };
 
 function planView(row: PlanRow) {
-  const amountCents = Number(row.amount_cents);
+  const monthlyCents = Number(row.amount_cents);
+  const frequency = frequencyOf(String(row.name));
+  const tier = tierOf(String(row.name));
+  const tierEligible = specialtyAccess(frequency);
   return {
     planId: String(row.id),
     locationId: String(row.location_id),
     name: String(row.name),
     program: String(row.program),
     programLabel: PROGRAM_LABEL[String(row.program)] || String(row.program),
-    tier: tierOf(String(row.name)),
-    amountCents,
+    frequency,
+    // Can this plan carry an ADP/Legacy/Tiger-Leaders tier? Only the 2x/week track.
+    tierEligible,
+    tier,
+    // The single monthly rate (amountCents kept as an alias for existing readers).
+    monthlyCents,
+    amountCents: monthlyCents,
+    // The 12-month-prepaid lump (−15%) and what it saves, so the picker can show both.
+    prepaid12moCents: prepaidTwelveMonthCents(monthlyCents),
+    prepaid12moSavingsCents: monthlyCents * 12 - prepaidTwelveMonthCents(monthlyCents),
     interval: String(row.interval),
     brand: row.brand ? String(row.brand) : null,
   };
@@ -199,6 +260,16 @@ export async function listPlans(
       locationId: locationId || null,
       plans,
       teamAddons,
+      // The payment-term choice that applies to any plan.
+      terms: [
+        { term: 'monthly', label: 'Monthly', discountPct: 0 },
+        { term: 'prepaid_12mo', label: '12-month prepaid', discountPct: PREPAID_12MO_DISCOUNT_BPS / 100 },
+      ],
+      // How the (prepaid) lump could be collected. Only authnet is live today.
+      paymentMethods: [
+        { method: 'authnet', label: 'Card / ACH', available: true },
+        { method: 'klarna', label: 'Klarna (pay over time)', available: false, note: 'Planned for 12-month prepaid; not enabled yet.' },
+      ],
       // One tuition rate per student — the chosen plan is the single recurring rate.
       oneRatePerStudent: true,
       readOnly: true,
@@ -221,6 +292,10 @@ export type EnrollActorMode = 'staff' | 'self_serve';
 export type ConvertWithPlanInput = {
   leadId: string;
   planId: string;
+  /** Payment term: 'monthly' (default) or 'prepaid_12mo' (12 months up front, −15%). */
+  term?: string;
+  /** How a prepaid lump would be collected. 'authnet' (default) is live; 'klarna' is a seam. */
+  paymentMethod?: string;
   /** Optional one-time per-season team add-on plan ids. */
   teamAddons?: unknown;
   /** An EXISTING vaulted CIM payment profile row id (uuid). A reference only. */
@@ -385,14 +460,41 @@ export async function convertWithPlan(
     ? null
     : assertUuid(String(input.paymentProfileRef));
 
+  // Frequency / access + tier. Unlimited deliberately has NO specialty (ADP/Legacy/
+  // Tiger-Leaders) access, so an Unlimited plan can never carry a tier.
+  const frequency = frequencyOf(String(plan.name));
+  const tier = tierOf(String(plan.name));
+  if (frequency === 'unlimited' && tier) {
+    throw new CrmError(400, 'bad_plan', 'Unlimited has no ADP / Legacy access — pick the 2x/week track for a tier.');
+  }
+
+  // Payment term + method.
+  const term = (String(input.term || 'monthly').trim() as BillingTerm);
+  if (!BILLING_TERMS.has(term)) throw new CrmError(400, 'bad_term', 'term must be monthly or prepaid_12mo.');
+  const paymentMethod = (String(input.paymentMethod || 'authnet').trim() as EnrollPaymentMethod);
+  if (!PAYMENT_METHODS.has(paymentMethod)) {
+    throw new CrmError(400, 'bad_payment_method', 'paymentMethod must be authnet or klarna.');
+  }
+  // Klarna (BNPL for the 12-month prepaid) is a recorded future option, not live yet.
+  // The seam is here; only Authorize.net (card/ACH via the gated CIM path) is accepted.
+  if (paymentMethod === 'klarna') {
+    throw new CrmError(400, 'payment_method_unavailable', 'Klarna is not enabled yet; use card/ACH (authnet).');
+  }
+
   // Gate: schedule the billing intent only when CONVERSION_BILLING_ENABLED is on.
   // Even then the gated billing engine drafts it only while BILLING_CHARGES_ENABLED
   // is separately on. OFF ⇒ record the intent with NO scheduled draft.
   const engaged = conversionBillingEnabled(env);
   const today = chicagoToday();
-  const nextBillOn = engaged ? today : null;
+  const monthlyCents = Number(plan.amount_cents);
+  // Monthly recurs (first draft scheduled when engaged); prepaid is ONE lump, never
+  // a recurring draft — so a prepaid membership gets no next_bill_on either way.
+  const isPrepaid = term === 'prepaid_12mo';
+  const billingAmountCents = isPrepaid ? prepaidTwelveMonthCents(monthlyCents) : monthlyCents;
+  const prepaidDiscountBps = isPrepaid ? PREPAID_12MO_DISCOUNT_BPS : null;
+  const nextBillOn = engaged && !isPrepaid ? today : null;
   const billingIntentStatus = engaged ? 'active' : 'recorded';
-  const tuitionCents = Number(plan.amount_cents);
+  const tuitionCents = monthlyCents;
 
   let result: { memberId: string; membershipId: string; enrollmentId: string };
   try {
@@ -418,8 +520,9 @@ export async function convertWithPlan(
       const enrollment = await client.query(
         `insert into conversion_enrollments
            (lead_id, member_id, location_id, plan_id, membership_id, team_addon_plan_ids,
-            payment_profile_id, actor_kind, actor_email, billing_intent_status, tuition_amount_cents)
-         values ($1, $2, $3, $4, $5, $6::text[], $7, $8, $9, $10, $11)
+            payment_profile_id, actor_kind, actor_email, billing_intent_status, tuition_amount_cents,
+            membership_frequency, tier, billing_term, payment_method, billing_amount_cents, prepaid_discount_bps)
+         values ($1, $2, $3, $4, $5, $6::text[], $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
          returning id`,
         [
           String(lead.id),
@@ -433,6 +536,12 @@ export async function convertWithPlan(
           input.mode === 'self_serve' ? selfEmail : String(actor.email || '').trim().toLowerCase() || null,
           billingIntentStatus,
           tuitionCents,
+          frequency,
+          tier,
+          term,
+          paymentMethod,
+          billingAmountCents,
+          prepaidDiscountBps,
         ],
       );
       return { memberId, membershipId, enrollmentId: String(enrollment.rows[0].id) };
@@ -449,6 +558,15 @@ export async function convertWithPlan(
       membershipId: result!.membershipId,
       enrollmentId: result!.enrollmentId,
       planId: String(plan.id),
+      program: String(plan.program),
+      frequency,
+      tier,
+      term,
+      paymentMethod,
+      monthlyRateCents: monthlyCents,
+      // What the intent would bill: the monthly rate, or the prepaid lump (−15%).
+      billingAmountCents,
+      prepaidDiscountBps,
       tuitionAmountCents: tuitionCents,
       teamAddonPlanIds: teamAddonIds,
       mode: input.mode,
@@ -505,6 +623,8 @@ export async function handleConversionEnroll(ctx: {
   return convertWithPlan(ctx.pool, ctx.env, {
     leadId: String(body.leadId ?? body.lead_id ?? ''),
     planId: String(body.planId ?? body.plan_id ?? ''),
+    term: body.term == null ? undefined : String(body.term),
+    paymentMethod: (body.paymentMethod ?? body.payment_method) == null ? undefined : String(body.paymentMethod ?? body.payment_method),
     teamAddons: body.teamAddons ?? body.team_addons,
     paymentProfileRef: (body.paymentProfileRef ?? body.payment_profile_ref ?? body.paymentProfileId ?? null) as string | null,
     actor: ctx.actor,
