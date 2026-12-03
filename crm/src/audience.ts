@@ -142,10 +142,28 @@ export async function senderForLocation(db: Sql, locationId: string): Promise<Lo
 export type AudienceFilter = {
   /** REQUIRED — a bulk send is per-location. */
   location: string;
-  /** Match any of these program_code values (taekwondo / mini_tigers / tigers / leadership / goninja). */
+  /**
+   * Match any of these PRIMARY program codes. These are NOT hard-coded to today's
+   * values — they are matched as opaque strings against the member's active-membership
+   * `program_code`, so when the enum is expanded (Taekwondo / Mini Tigers / Tigers /
+   * ADP / Legacy / … — Go Ninja is a separate brand) the filter keeps working with no
+   * code change. The picker should source the available values from the data via
+   * `audienceOptions()` (GET /v1/audience/options), not a hard-coded list.
+   */
   programs?: string[];
   /** Match any of these ranks, each by rank id, rank name, or canonical_id. */
   ranks?: string[];
+  /**
+   * RESERVED — team / group membership (many-to-many: a student may be on 0..N teams
+   * such as Competition Team, Tiger Leaders, Demo Team, Fight Team, ALONGSIDE their
+   * primary program). The teams data model is not built yet, so this dimension is not
+   * resolvable yet: `assertResolvableFilter` rejects a non-empty `teams` with
+   * `teams_not_available` rather than silently over-sending. It lives on the type (and
+   * is round-tripped through `audience_json`) so the picker and this filter already
+   * speak it; when the `member_teams` table lands, add the join in `buildAudienceQuery`
+   * + the predicate in `matchesAudience` and drop the guard — no rewrite.
+   */
+  teams?: string[];
   /** Inclusive minimum age in whole years at `asOf`. */
   ageMin?: number | null;
   /** Inclusive maximum age in whole years at `asOf`. */
@@ -153,6 +171,19 @@ export type AudienceFilter = {
   /** Member status to include; defaults to 'active'. 'any' drops the status filter. */
   status?: string;
 };
+
+/**
+ * Guard a filter against dimensions that are shaped-but-not-yet-resolvable. Today
+ * that is `teams[]` (the team/group data model isn't built): a non-empty `teams`
+ * selection is refused with `teams_not_available` so a caller can never silently send
+ * to the whole location when it meant "only this team". Drop the `teams` branch here
+ * once the join exists.
+ */
+export function assertResolvableFilter(filter: AudienceFilter): void {
+  if (cleanList(filter.teams).length) {
+    throw new CrmError(400, 'teams_not_available', 'Filtering by team/group is not available yet.');
+  }
+}
 
 /** A member row as the segment query returns it (also the shape the pure predicate takes). */
 export type AudienceMember = {
@@ -222,6 +253,11 @@ export function matchesAudience(member: AudienceMember, filter: AudienceFilter, 
     if (!ranks.some(r => memberRankKeys.includes(r))) return false;
   }
 
+  // TEAMS insertion point (many-to-many): once `AudienceMember` carries `teams: string[]`,
+  // add `if (teams.length && !member.teams.some(t => teams.includes(t))) return false;`
+  // here. Until the data model exists, `assertResolvableFilter` rejects a teams[] filter
+  // upstream, so this predicate never has to guess.
+
   const ageBounded = filter.ageMin != null || filter.ageMax != null;
   if (ageBounded) {
     const age = computeAge(member.birthDate, asOf);
@@ -284,6 +320,11 @@ export function buildAudienceQuery(filter: AudienceFilter, asOf: string): BuiltQ
     const p = push(ranks);
     where.push(`(rk.id::text = any(${p}) or rk.name = any(${p}) or rk.canonical_id = any(${p}))`);
   }
+
+  // TEAMS insertion point: when the many-to-many team/group model lands, add a
+  //   left join lateral (... member_teams ...) tm on true
+  // and a `tm.team = any($n::text[])` clause here. `assertResolvableFilter` refuses a
+  // teams[] selection until then, so no over-send can slip through in the meantime.
 
   const { latest, earliestExclusive } = ageBirthdateBounds(asOf, filter.ageMin, filter.ageMax);
   if (latest != null) where.push(`m.birth_date is not null and m.birth_date <= ${push(latest)}::date`);
@@ -397,6 +438,7 @@ export async function resolveRecipients(
   let filterMatched = 0;
   if (input.filter) {
     scopeLocation(actor, input.filter.location);
+    assertResolvableFilter(input.filter);
     const built = buildAudienceQuery(input.filter, asOf);
     let rows: Record<string, any>[] = [];
     try {
@@ -786,6 +828,7 @@ export async function sendBroadcast(
 
 /**
  * Matches the segmented bulk-email routes:
+ *   GET  /v1/audience/options?locationId=   — data-driven program/rank options
  *   POST /v1/audience/count                 — filter → { matched, suppressed }
  *   POST /v1/broadcasts/preview             — filter + include/exclude → recipients + gated broadcast
  *   GET  /v1/broadcasts                     — list recent broadcasts
@@ -795,6 +838,7 @@ export async function sendBroadcast(
  */
 export function isAudiencePath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1') return false;
+  if (parts[1] === 'audience' && parts[2] === 'options' && parts.length === 3) return method === 'GET';
   if (parts[1] === 'audience' && parts[2] === 'count' && parts.length === 3) return method === 'POST';
   if (parts[1] === 'broadcasts') {
     if (parts.length === 2) return method === 'GET';
@@ -817,6 +861,10 @@ export async function handleAudience(ctx: {
 }): Promise<DispatchResult> {
   if (!ctx.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   const { parts, body } = ctx;
+
+  if (parts[1] === 'audience' && parts[2] === 'options') {
+    return audienceOptions(ctx.pool, ctx.actor, ctx.search.get('locationId') ?? ctx.search.get('location'));
+  }
 
   if (parts[1] === 'audience' && parts[2] === 'count') {
     const filter = readFilter(body.filter ?? body);
@@ -871,8 +919,74 @@ export function readFilter(raw: unknown): AudienceFilter {
     location,
     programs: cleanList(b.programs),
     ranks: cleanList(b.ranks),
+    // Round-tripped so the picker and filter already speak `teams`; refused by
+    // assertResolvableFilter until the team data model lands (see AudienceFilter).
+    teams: cleanList(b.teams ?? b.groups),
     ageMin: num(b.ageMin ?? b.age_min),
     ageMax: num(b.ageMax ?? b.age_max),
     status: b.status == null ? 'active' : String(b.status),
+  };
+}
+
+/**
+ * Data-driven filter options for the picker at a location: the PRIMARY programs and
+ * the ranks that are actually present among the location's active members, read from
+ * the data — never a hard-coded enum list, so an expanded `program_code` enum (ADP,
+ * Legacy, …) shows up automatically. `teams` is returned as an empty, `available:
+ * false` dimension until the team data model is built (the shape the picker renders
+ * a disabled "Teams" section from).
+ */
+export async function audienceOptions(
+  pool: Sql,
+  actor: Actor,
+  location: unknown,
+): Promise<DispatchResult> {
+  assertFinance(actor);
+  const locationId = scopeLocation(actor, location);
+  let programs: string[] = [];
+  let ranks: { id: string; name: string | null; canonical: string | null }[] = [];
+  try {
+    programs = (await pool.query(
+      `select distinct p.program::text as program
+         from members m
+         join membership_members mm on mm.member_id = m.id
+         join memberships ms on ms.id = mm.membership_id
+         join plans p on p.id = ms.plan_id
+        where m.location_id = $1 and m.status = 'active' and ms.status = 'active'
+        order by 1`,
+      [locationId],
+    )).rows.map(r => String(r.program));
+    ranks = (await pool.query(
+      `select distinct rk.id::text as id, rk.name, rk.canonical_id
+         from members m
+         join lateral (
+           select rk2.id, rk2.name, rk2.canonical_id
+             from member_rank_events e
+             join ranks rk2 on rk2.id = e.rank_id
+            where e.member_id = m.id
+            order by e.awarded_on desc
+            limit 1
+         ) rk on true
+        where m.location_id = $1 and m.status = 'active'
+        order by rk.name`,
+      [locationId],
+    )).rows.map(r => ({
+      id: String(r.id),
+      name: r.name == null ? null : String(r.name),
+      canonical: r.canonical_id == null ? null : String(r.canonical_id),
+    }));
+  } catch (err) {
+    rethrowDb(err);
+  }
+  return {
+    status: 200,
+    body: {
+      locationId,
+      programs,
+      ranks,
+      // Reserved pluggable dimension — not resolvable until the team data model ships.
+      teams: { available: false, values: [] as string[] },
+      sent: false,
+    },
   };
 }

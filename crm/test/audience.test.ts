@@ -19,6 +19,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ageBirthdateBounds,
+  assertResolvableFilter,
+  audienceOptions,
   buildAudienceQuery,
   computeAge,
   countAudience,
@@ -57,6 +59,7 @@ const mem = (over: Partial<AudienceMember> & { memberId: string }): AudienceMemb
 });
 
 test('isAudiencePath matches only the segmented bulk-email routes', () => {
+  assert.equal(isAudiencePath('GET', ['v1', 'audience', 'options']), true);
   assert.equal(isAudiencePath('POST', ['v1', 'audience', 'count']), true);
   assert.equal(isAudiencePath('POST', ['v1', 'broadcasts', 'preview']), true);
   assert.equal(isAudiencePath('GET', ['v1', 'broadcasts']), true);
@@ -157,6 +160,26 @@ test('buildAudienceQuery: programs, ranks, and age add parameterized clauses', (
   assert.doesNotMatch(q.text.toLowerCase(), /insert|update|delete|charge|authorize/);
 });
 
+test('program filter is not tied to a hard-coded enum — an expanded program code matches', () => {
+  // 'adp' / 'legacy' are not in today's 5-value enum; the opaque-string match still works.
+  const f: AudienceFilter = { location: 'waunakee', programs: ['adp', 'legacy'] };
+  assert.equal(matchesAudience(mem({ memberId: 'a', program: 'adp' }), f, ASOF), true);
+  assert.equal(matchesAudience(mem({ memberId: 'b', program: 'legacy' }), f, ASOF), true);
+  assert.equal(matchesAudience(mem({ memberId: 'c', program: 'taekwondo' }), f, ASOF), false);
+  // buildAudienceQuery passes them straight through as params (no enum cast on program).
+  const q = buildAudienceQuery(f, ASOF);
+  assert.deepEqual(q.params.find(p => Array.isArray(p)), ['adp', 'legacy']);
+});
+
+test('assertResolvableFilter: a teams[] selection is refused until the data model lands', () => {
+  assert.doesNotThrow(() => assertResolvableFilter({ location: 'waunakee', programs: ['adp'] }));
+  assert.doesNotThrow(() => assertResolvableFilter({ location: 'waunakee', teams: [] }));
+  assert.throws(
+    () => assertResolvableFilter({ location: 'waunakee', teams: ['competition_team'] }),
+    (e: unknown) => e instanceof CrmError && e.code === 'teams_not_available',
+  );
+});
+
 // ===========================================================================
 // Part B — the DB-backed handlers through an in-memory pg mock
 // ===========================================================================
@@ -169,6 +192,8 @@ type MockData = {
   guardians?: Record<string, Row>;  // familyId -> { email, phone, secondary_email }
   suppressed?: string[];            // normalized (lowercase) suppressed emails
   senders?: Record<string, Row>;    // locationId -> location_email_senders row
+  optionPrograms?: string[];        // audienceOptions: distinct programs present
+  optionRanks?: Row[];              // audienceOptions: distinct { id, name, canonical_id }
 };
 
 function segRow(over: Partial<Row> & { member_id: string }): Row {
@@ -206,6 +231,17 @@ function makeMock(data: MockData = {}) {
     const q = sql.toLowerCase().trim();
 
     if (q === 'begin' || q === 'commit' || q === 'rollback') return { rows: [], rowCount: 0 };
+
+    // audienceOptions — distinct programs present at the location
+    if (q.includes('select distinct') && q.includes('p.program')) {
+      const rows = (data.optionPrograms ?? []).map(program => ({ program }));
+      return { rows, rowCount: rows.length };
+    }
+    // audienceOptions — distinct current ranks present at the location
+    if (q.includes('select distinct') && q.includes('rk.id')) {
+      const rows = data.optionRanks ?? [];
+      return { rows, rowCount: rows.length };
+    }
 
     // Segment query (buildAudienceQuery)
     if (q.includes('from members') && q.includes('left join lateral')) {
@@ -408,6 +444,42 @@ test('resolveRecipients: empty audience (no filter, no includes) is refused', as
   await assert.rejects(
     resolveRecipients(mock.pool, financeStaff(), {}),
     (e: unknown) => e instanceof CrmError && e.code === 'empty_audience',
+  );
+});
+
+test('resolveRecipients: a teams[] filter is refused before any query runs', async () => {
+  const mock = makeMock({ segmentMembers: [] });
+  await assert.rejects(
+    resolveRecipients(mock.pool, financeAdmin(), { filter: { location: 'waunakee', teams: ['demo_team'] } }),
+    (e: unknown) => e instanceof CrmError && e.code === 'teams_not_available',
+  );
+  assert.ok(!mock.seenSql.some(s => s.toLowerCase().includes('from members')));
+});
+
+// ---- audienceOptions (data-driven) --------------------------------------
+
+test('audienceOptions: programs + ranks come from the data; teams is a reserved, unavailable dimension', async () => {
+  const mock = makeMock({
+    optionPrograms: ['adp', 'legacy', 'taekwondo'],
+    optionRanks: [
+      { id: 'r-white', name: 'White Belt', canonical_id: 'songahm.white' },
+      { id: 'r-orange', name: 'Orange Belt', canonical_id: 'songahm.orange' },
+    ],
+  });
+  const res = await audienceOptions(mock.pool, financeAdmin(), 'waunakee');
+  const body = res.body as any;
+  assert.deepEqual(body.programs, ['adp', 'legacy', 'taekwondo']); // includes post-enum values
+  assert.equal(body.ranks.length, 2);
+  assert.equal(body.ranks[0].canonical, 'songahm.white');
+  assert.deepEqual(body.teams, { available: false, values: [] });
+  // Finance + location scope still applies.
+  await assert.rejects(
+    audienceOptions(mock.pool, plainStaff(), 'waunakee'),
+    (e: unknown) => e instanceof CrmError && e.status === 403,
+  );
+  await assert.rejects(
+    audienceOptions(mock.pool, financeStaff(['waunakee']), 'verona'),
+    (e: unknown) => e instanceof CrmError && e.status === 404,
   );
 });
 
