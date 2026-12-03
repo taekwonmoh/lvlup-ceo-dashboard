@@ -44,6 +44,7 @@ import { handleParallelReconcile, isParallelReconcilePath } from '../../src/para
 import { handleQboParallel, isQboParallelPath } from '../../src/qbo-parallel.ts';
 import { handleWaiverCoverage, isWaiverCoveragePath } from '../../src/waiver-coverage.ts';
 import { handleRetention, isRetentionPath } from '../../src/retention-report.ts';
+import { handleAudience, isAudiencePath } from '../../src/audience.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -445,6 +446,25 @@ export async function dispatchCrm(input: {
         actor,
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
+      });
+    }
+    // Segmented bulk-email backend (segmented bulk email). The API the recipient
+    // picker calls: a per-location segment query (rank / age / program / location),
+    // consent-honoring recipient resolution (primary + household secondary email,
+    // hard-suppressed addresses withheld), per-location sender identity, and a GATED
+    // (dry-run-only) broadcast record. It records who WOULD receive a send and sends
+    // NOTHING — the send path refuses while AUTOMATION_DELIVERY_ENABLED is off and no
+    // code puts email on the wire. Finance + location scoped. Checked before the
+    // general platform routes so /v1/locations/:id/email-sender is not swallowed.
+    if (isAudiencePath(method, parts)) {
+      return await handleAudience({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
       });
     }
     if (isWaiverPath(method, parts)) {
