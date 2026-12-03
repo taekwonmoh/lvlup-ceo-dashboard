@@ -17,10 +17,12 @@ the inventory.
 [`../worker/wrangler.jsonc`](../worker/wrangler.jsonc), `workers_dev: true`, there is
 **no `route`/`routes`/custom-domain block** (the guard comment: *"Do not add a route
 or custom domain. api.lvlupma.com stays unattached."*), and every feature flag in
-`vars` is `0` (`AUTHORIZENET_MODE: "sandbox"`, `CRM_ALLOW_LOCAL_TOKENS: "0"`). A
-production deploy ships **exactly this** config: a Worker on the `workers.dev`
-subdomain, all features off, no custom domain. Attaching `api.lvlupma.com` is a
-separate, deliberate, owner-only step (§4) that the guard forbids by default.
+`vars` is `0` (`AUTHORIZENET_MODE: "sandbox"`, `CRM_ALLOW_LOCAL_TOKENS: "0"`). That
+file is the sandbox Worker. A production deploy copies
+`worker/wrangler.production.jsonc.example` to a separate config, keeps the same flag
+posture (all off, no custom domain), and uses Worker name `lvlup-crm-api-prod` plus
+a new Hyperdrive id. Attaching `api.lvlupma.com` is a separate, deliberate, owner-only
+step (§4).
 
 ---
 
@@ -33,31 +35,38 @@ Work from `crm/` with an authenticated wrangler session. Confirm each before dep
    wrangler login          # opens a browser; authorizes this machine
    wrangler whoami         # confirm the account the Worker will deploy into
    ```
-   The Worker name is `lvlup-crm-api` (from `wrangler.jsonc`). First deploy into a
-   fresh account also enables a `*.workers.dev` subdomain if one is not set up yet.
+   The sandbox Worker name is `lvlup-crm-api` (from `wrangler.jsonc`). Production uses
+   a different name, `lvlup-crm-api-prod`. Do not deploy production by reusing the
+   sandbox Worker.
 
-2. **Hyperdrive configured (binding already in `wrangler.jsonc`).**
-   The binding `HYPERDRIVE` → id `d711e181a6bb4f869ca9ac79f69382f7` is committed. The
-   Supabase **production** connection string lives *inside* that Hyperdrive config,
-   never in wrangler or git (bucket (c) in `secrets-and-env.md`). Confirm it exists
-   and points at prod:
+2. **A separate production Hyperdrive config.**
+   The committed `worker/wrangler.jsonc` binds `HYPERDRIVE` to id
+   `d711e181a6bb4f869ca9ac79f69382f7`. That id is the sandbox config. Do not point it
+   at the production database. `wrangler hyperdrive update d711e181a6bb4f869ca9ac79f69382f7`
+   would move the sandbox Worker onto production.
+
+   Production gets its own Hyperdrive config and its own Worker name
+   (`lvlup-crm-api-prod`). Copy `worker/wrangler.production.jsonc.example`, put the new
+   Hyperdrive id in that copy, and deploy that file. This repository does not create
+   the config, the Worker, or the database. The production connection string lives
+   inside the new Hyperdrive config, never in wrangler or git (bucket (c) in
+   `secrets-and-env.md`).
+
    ```bash
-   wrangler hyperdrive list     # the id above must be present
+   wrangler hyperdrive list
+   # The sandbox id d711e181a6bb4f869ca9ac79f69382f7 must still be the sandbox database.
+   # Production is a different id. Do not update the sandbox id to point at prod.
    ```
-   If it does not yet exist / points at the wrong DB, the owner creates or updates it
-   (`wrangler hyperdrive create` / `wrangler hyperdrive update <id> --connection-string …`).
-   Provisioning Hyperdrive against the prod Supabase Postgres is an **owner step** — see
-   `secrets-and-env.md` → "What the owner must do," item 1.
 
 3. **Secrets set (per `secrets-and-env.md` §b).** Set each bucket-(b) secret once into
    the production Worker — wrangler prompts for the value, stores it encrypted, and
    never prints it:
    ```bash
-   wrangler secret put AUTHORIZENET_API_LOGIN_ID         --config worker/wrangler.jsonc
-   wrangler secret put AUTHORIZENET_TRANSACTION_KEY      --config worker/wrangler.jsonc
-   wrangler secret put AUTHORIZENET_WEBHOOK_SIGNATURE_KEY --config worker/wrangler.jsonc
-   wrangler secret put CRM_TOKEN_SECRET                  --config worker/wrangler.jsonc
-   wrangler secret put WATCHLIST_WEBHOOK_SECRET          --config worker/wrangler.jsonc
+   wrangler secret put AUTHORIZENET_API_LOGIN_ID         --config worker/wrangler.production.jsonc
+   wrangler secret put AUTHORIZENET_TRANSACTION_KEY      --config worker/wrangler.production.jsonc
+   wrangler secret put AUTHORIZENET_WEBHOOK_SIGNATURE_KEY --config worker/wrangler.production.jsonc
+   wrangler secret put CRM_TOKEN_SECRET                  --config worker/wrangler.production.jsonc
+   wrangler secret put WATCHLIST_WEBHOOK_SECRET          --config worker/wrangler.production.jsonc
    ```
    - **`CRM_TOKEN_SECRET` is prod-critical.** If unset, the code falls back to the
      literal `dev-only-secret`, which makes **all session tokens and signed photo
@@ -69,7 +78,7 @@ Work from `crm/` with an authenticated wrangler session. Confirm each before dep
      webhook route simply returns 404 (disabled) until it exists.
    Verify (names only, no values):
    ```bash
-   wrangler secret list --config worker/wrangler.jsonc
+   wrangler secret list --config worker/wrangler.production.jsonc
    ```
 
 4. **Migrations applied to the prod DB — GATE.** The Worker expects its schema to
@@ -107,13 +116,19 @@ Run from `crm/`.
    (`BILLING_CHARGES_ENABLED ("0")`, `CRM_ALLOW_LOCAL_TOKENS ("0")`, `AUTHORIZENET_MODE
    ("sandbox")`, …). If any flag shows a non-`0` value, **stop** — the config drifted.
 
-2. **Deploy:**
+2. **Deploy the production Worker, not the sandbox Worker:**
    ```bash
-   wrangler deploy --config worker/wrangler.jsonc
+   wrangler deploy --config worker/wrangler.production.jsonc
    ```
+   `worker/wrangler.production.jsonc` is the owner's copy of
+   `worker/wrangler.production.jsonc.example` (the `.example` file is not a deploy
+   config). Its `name` is `lvlup-crm-api-prod` and its Hyperdrive id is the new
+   production config. Do not deploy `worker/wrangler.jsonc` as production: that file
+   is the sandbox Worker `lvlup-crm-api` and the sandbox Hyperdrive id.
+
    Because `workers_dev: true` and **no custom domain is attached**, this ships to the
    `workers.dev` subdomain first — the Worker answers at
-   `https://lvlup-crm-api.<your-subdomain>.workers.dev`, **not** at `api.lvlupma.com`.
+   `https://lvlup-crm-api-prod.<your-subdomain>.workers.dev`, **not** at `api.lvlupma.com`.
    That is intended for the initial deploy. Attaching the custom domain is §4.
 
 3. **Read the output / confirm the version.** The `wrangler deploy` output prints:
@@ -122,7 +137,7 @@ Run from `crm/`.
    - the same binding list the dry-run showed. Re-confirm `HYPERDRIVE` is bound and the
      flags are all `0` / `sandbox`.
    ```bash
-   wrangler deployments list --config worker/wrangler.jsonc   # history + the live version id
+   wrangler deployments list --config worker/wrangler.production.jsonc   # history + the live version id
    ```
 
 ---
@@ -189,13 +204,13 @@ Do this only when going live, after §1–§3 are green. Two equivalent ways:
 **Option A — Cloudflare dashboard (no repo change, easiest to reverse).**
 1. Cloudflare dashboard → the `lvlupma.com` zone → **Workers Routes** (or the Worker →
    *Settings* → *Domains & Routes* → *Add Custom Domain*).
-2. Add a **Custom Domain** `api.lvlupma.com` bound to the `lvlup-crm-api` Worker.
+2. Add a **Custom Domain** `api.lvlupma.com` bound to the `lvlup-crm-api-prod` Worker.
    Cloudflare provisions the DNS record and edge cert automatically. (A *route* like
    `api.lvlupma.com/*` also works but requires the DNS record to exist; a Custom Domain
    is the cleaner choice for a dedicated API host.)
 3. Re-run the §3 smoke test against `https://api.lvlupma.com/v1/health`.
 
-**Option B — in `wrangler.jsonc` (version-controlled, deploy to apply).** Only if the
+**Option B — in the production wrangler file (version-controlled, deploy to apply).** Only if the
 owner wants the route in the config. Add, replacing the guard comment, a block such as:
 ```jsonc
 // Owner-only, go-live step. Present only when api.lvlupma.com should be attached.
@@ -203,7 +218,7 @@ owner wants the route in the config. Add, replacing the guard comment, a block s
   { "pattern": "api.lvlupma.com", "custom_domain": true }
 ]
 ```
-then `wrangler deploy --config worker/wrangler.jsonc`. **Note:** committing this
+then `wrangler deploy --config worker/wrangler.production.jsonc`. **Note:** committing this
 reverses the current guard and means every subsequent deploy attaches the domain — only
 do it when that is the intent. Until then the committed config stays route-free.
 
@@ -229,14 +244,14 @@ Two independent levers — a **feature flag** is the fast one and needs no redep
 
 2. **Roll back the deployed version** (reverts code **and** the bundled `vars`):
    ```bash
-   wrangler deployments list --config worker/wrangler.jsonc     # find the prior good version id
-   wrangler rollback [<version-id>] --config worker/wrangler.jsonc
+   wrangler deployments list --config worker/wrangler.production.jsonc     # find the prior good version id
+   wrangler rollback [<version-id>] --config worker/wrangler.production.jsonc
    ```
    `wrangler rollback` with no id rolls back to the immediately previous version; pass a
    specific version id to target an earlier one. This is instant and does not rebuild.
 
 3. **Redeploy a known-good commit** (when the fix is in the source, not just a prior
-   version): check out the good commit and `wrangler deploy --config worker/wrangler.jsonc`
+   version): check out the good commit and `wrangler deploy --config worker/wrangler.production.jsonc`
    again.
 
 **Detaching the domain** (undo §4): remove the Custom Domain/route in the Cloudflare
@@ -252,7 +267,8 @@ Copy-paste before every production deploy. All boxes checked = safe to `wrangler
 ```text
 Secrets & DB
 [ ] wrangler whoami shows the correct Cloudflare account
-[ ] wrangler hyperdrive list shows id d711e181a6bb4f869ca9ac79f69382f7 (prod Supabase)
+[ ] Production uses Worker name lvlup-crm-api-prod and its own Hyperdrive id
+[ ] Sandbox Hyperdrive id d711e181a6bb4f869ca9ac79f69382f7 still points at the sandbox database
 [ ] wrangler secret list shows: AUTHORIZENET_API_LOGIN_ID, AUTHORIZENET_TRANSACTION_KEY,
     CRM_TOKEN_SECRET, WATCHLIST_WEBHOOK_SECRET
     (AUTHORIZENET_WEBHOOK_SIGNATURE_KEY optional until webhooks phase → route is 404 if absent)

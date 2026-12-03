@@ -287,7 +287,10 @@ to also be charging cards.
 3. **[Mike / account] Re-point Hyperdrive** *(only if the restore produced a new
    host/credential — skip for an in-place PITR restore to the same project).* Update the
    Hyperdrive config's connection string to the restored database's **owner/direct**
-   string — exactly the `database.md` §3 / `secrets-and-env.md` "Rotation §1" procedure:
+   string — exactly the `database.md` §3 / `secrets-and-env.md` "Rotation §1" procedure.
+   Use the Hyperdrive id that already belongs to that database. The id below is the
+   **sandbox** config. A production restore uses the production Hyperdrive id. Do not
+   point the sandbox id at the production database.
    ```bash
    wrangler hyperdrive update d711e181a6bb4f869ca9ac79f69382f7 \
      --connection-string "postgres://postgres:<password>@db.<ref>.supabase.co:5432/postgres"

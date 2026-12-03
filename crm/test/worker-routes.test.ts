@@ -351,3 +351,16 @@ test('wrangler config binds Hyperdrive by id and keeps the sandbox defaults', ()
   assert.ok(config.compatibility_flags.includes('nodejs_compat'));
   assert.equal(/postgres(?:ql)?:\/\//i.test(raw), false);
 });
+
+test('production wrangler example uses its own worker name and hyperdrive id', () => {
+  const root = dirname(fileURLToPath(import.meta.url));
+  const raw = readFileSync(join(root, '../worker/wrangler.production.jsonc.example'), 'utf8');
+  const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  const config = JSON.parse(stripped);
+  assert.equal(config.name, 'lvlup-crm-api-prod');
+  assert.equal(config.hyperdrive[0].id, 'REPLACE_WITH_NEW_PRODUCTION_HYPERDRIVE_ID');
+  assert.equal(config.hyperdrive[0].id === 'd711e181a6bb4f869ca9ac79f69382f7', false);
+  assert.equal(config.vars.BILLING_CHARGES_ENABLED, '0');
+  assert.equal(config.vars.CRM_ALLOW_LOCAL_TOKENS, '0');
+  assert.equal(config.routes, undefined);
+});

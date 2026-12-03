@@ -1,0 +1,4 @@
+member_id,date,sku,item,qty,amount,status,location
+10000001,2026-11-05,belt-yellow,Yellow belt,1,15.00,paid,Waunakee
+10000004,2026-07-04,uniform-child,Child uniform,1,45.00,paid,East Madison
+,2026-11-06,water-bottle,Water bottle,1,12.00,paid,Verona

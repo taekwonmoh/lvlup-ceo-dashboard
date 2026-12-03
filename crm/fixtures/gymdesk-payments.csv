@@ -1,0 +1,4 @@
+member_id,date,amount,status,kind,method,reference,location
+10000001,2026-11-02,224.00,approved,membership,Payment Card,sample-pay-1,Waunakee
+10000004,2026-10-01,199.00,approved,membership,Payment Card,sample-pay-4,East Madison
+10000002,2026-11-15,209.00,declined,membership,Bank Account,sample-pay-2,Verona

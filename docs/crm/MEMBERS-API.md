@@ -2,7 +2,7 @@
 
 For the next pull request in `taekwonmoh/lvlupma-website`. This repo does not change that site.
 
-Base URL in development: `http://127.0.0.1:8787` from `npm start` inside `crm/`. Production host is not deployed. Every route takes `Authorization: Bearer` with the same role token the dashboard will use. Until Firebase verification is wired, local tokens are HMAC tokens from `crm/src/auth.ts` (`admin`, `staff`, `guardian`, `member`).
+Base URL in development: `http://127.0.0.1:8787` from `npm start` inside `crm/`. Production is a separate Worker, `lvlup-crm-api-prod`, with its own Hyperdrive config. It is not deployed by this repository, and the sandbox Worker `lvlup-crm-api` is not repointed at the production database. Every route takes `Authorization: Bearer` with the same role token the dashboard will use. Until Firebase verification is wired, local tokens are HMAC tokens from `crm/src/auth.ts` (`admin`, `staff`, `guardian`, `member`).
 
 Guardian tokens see only their `familyIds`. A member token sees only their own member id and cannot read promo administration, tasks, or the staff schedule. A family with children at two schools is one family and two memberships. The members UI should switch the selected member in memory and call the member endpoints again. It should not sign the parent out.
 

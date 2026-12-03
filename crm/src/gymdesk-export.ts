@@ -17,6 +17,7 @@
  * rows, so malformed input is flagged, not silently dropped.
  */
 import { parseTable, locationIdFromName } from './gymdesk.ts';
+import { findCardPayload } from './card-guard.ts';
 
 /** A row the export parser could not accept, with a 1-based source row number. */
 export type ExportRejection = {
@@ -29,7 +30,12 @@ export type ExportRejection = {
     | 'bad_amount'
     | 'bad_date'
     | 'missing_rank'
-    | 'unknown_location';
+    | 'unknown_location'
+    | 'card_like'
+    | 'unsafe_text'
+    | 'missing_document'
+    | 'bad_channel'
+    | 'bad_address';
   message: string;
 };
 
@@ -458,10 +464,483 @@ export function parseRankHistoryCsv(text: string): ParseResult<RankHistoryRow> {
   return { rows, rejected };
 }
 
+// --- payments / transaction history ----------------------------------------
+
+/**
+ * One GymDesk payment or other transaction. `methodLabel` is the export's
+ * words ("Payment Card", "Bank Account"). It is never a card or account number.
+ */
+export type PaymentHistoryRow = {
+  memberId: string;
+  paidOn: string;
+  amountCents: number;
+  status: string;
+  kind: string;
+  methodLabel: string;
+  reference: string;
+  locationId: string;
+  locationName: string;
+  ref: string;
+};
+
+export function parsePaymentHistoryCsv(text: string): ParseResult<PaymentHistoryRow> {
+  const table = readTable(text);
+  if (!table) return { rows: [], rejected: [] };
+  const { header, body } = table;
+  const rows: PaymentHistoryRow[] = [];
+  const rejected: ExportRejection[] = [];
+  body.forEach((row, index) => {
+    const rowNumber = index + 2;
+    if (rowHasCard(row) || rowHasCard([pick(row, header, ['method', 'payment_method', 'payment_method_type', 'tender'])])) {
+      rejected.push({ row: rowNumber, reason: 'card_like', message: `Row ${rowNumber}: payment row looks like a card or account number.` });
+      return;
+    }
+    if (rowHasUnsafe(row)) {
+      rejected.push({ row: rowNumber, reason: 'unsafe_text', message: `Row ${rowNumber}: payment row contains a tel: or sms: link.` });
+      return;
+    }
+    const memberId = pick(row, header, MEMBER_ID_COLUMNS);
+    if (!memberId) {
+      rejected.push({ row: rowNumber, reason: 'missing_id', message: `Row ${rowNumber}: payment has no member id.` });
+      return;
+    }
+    const paidOn = parseExportDate(pick(row, header, ['date', 'paid_on', 'payment_date', 'created_on']));
+    if (!paidOn) {
+      rejected.push({ row: rowNumber, reason: 'bad_date', message: `Row ${rowNumber}: payment date is missing or unreadable.` });
+      return;
+    }
+    const amountCents = parseMoneyCents(pick(row, header, ['amount', 'total', 'paid']));
+    if (amountCents == null) {
+      rejected.push({ row: rowNumber, reason: 'missing_amount', message: `Row ${rowNumber}: payment amount is missing or not a number.` });
+      return;
+    }
+    const locationName = pick(row, header, ['location', 'school']);
+    const kind = (pick(row, header, ['kind', 'type', 'category']) || 'membership').toLowerCase();
+    const reference = pick(row, header, ['reference', 'ref', 'transaction_id', 'receipt']);
+    const methodLabel = pick(row, header, ['method', 'payment_method', 'payment_method_type', 'tender']);
+    rows.push({
+      memberId,
+      paidOn,
+      amountCents,
+      status: (pick(row, header, ['status', 'result']) || 'approved').toLowerCase(),
+      kind,
+      methodLabel,
+      reference,
+      locationId: locationIdFromName(locationName),
+      locationName,
+      ref: `pay:${memberId}:${paidOn}:${amountCents}:${slugPart(kind)}:${slugPart(reference || String(rowNumber))}`,
+    });
+  });
+  return { rows, rejected };
+}
+
+// --- bookings --------------------------------------------------------------
+
+/** A class booking or a trial booking. A trial may have a lead id and no member. */
+export type BookingExportRow = {
+  memberId: string;
+  leadId: string;
+  bookedOn: string;
+  className: string;
+  kind: string;
+  status: string;
+  locationId: string;
+  locationName: string;
+  ref: string;
+};
+
+export function parseBookingsCsv(text: string): ParseResult<BookingExportRow> {
+  const table = readTable(text);
+  if (!table) return { rows: [], rejected: [] };
+  const { header, body } = table;
+  const rows: BookingExportRow[] = [];
+  const rejected: ExportRejection[] = [];
+  body.forEach((row, index) => {
+    const rowNumber = index + 2;
+    if (rowHasUnsafe(row)) {
+      rejected.push({ row: rowNumber, reason: 'unsafe_text', message: `Row ${rowNumber}: booking row contains a tel: or sms: link.` });
+      return;
+    }
+    const memberId = pick(row, header, MEMBER_ID_COLUMNS);
+    const leadId = pick(row, header, ['lead_id', 'gymdesk_lead_id', 'lead id']);
+    if (!memberId && !leadId) {
+      rejected.push({ row: rowNumber, reason: 'missing_id', message: `Row ${rowNumber}: booking has no member id or lead id.` });
+      return;
+    }
+    const bookedOn = parseExportDate(pick(row, header, ['date', 'booked_on', 'class_date', 'session_date']));
+    if (!bookedOn) {
+      rejected.push({ row: rowNumber, reason: 'bad_date', message: `Row ${rowNumber}: booking date is missing or unreadable.` });
+      return;
+    }
+    const locationName = pick(row, header, ['location', 'school']);
+    const kindRaw = (pick(row, header, ['kind', 'type', 'booking_type']) || (memberId ? 'member' : 'trial')).toLowerCase();
+    const kind = kindRaw === 'trial' || (!memberId && leadId) ? 'trial' : 'member';
+    const className = pick(row, header, ['class', 'class_name', 'session', 'class name']);
+    const status = (pick(row, header, ['status']) || 'booked').toLowerCase();
+    rows.push({
+      memberId,
+      leadId,
+      bookedOn,
+      className,
+      kind,
+      status,
+      locationId: locationIdFromName(locationName),
+      locationName,
+      ref: `bk:${memberId || leadId}:${bookedOn}:${slugPart(className || kind)}:${slugPart(String(rowNumber))}`,
+    });
+  });
+  return { rows, rejected };
+}
+
+// --- leads and trials ------------------------------------------------------
+
+/** A GymDesk lead. `trialOn` is set when the row is a trial booking or a trial status. */
+export type LeadExportRow = {
+  leadId: string;
+  locationId: string;
+  locationName: string;
+  guardianName: string;
+  email: string;
+  childName: string;
+  childAge: string;
+  source: string;
+  status: string;
+  trialOn: string | null;
+};
+
+export function parseLeadsCsv(text: string): ParseResult<LeadExportRow> {
+  const table = readTable(text);
+  if (!table) return { rows: [], rejected: [] };
+  const { header, body } = table;
+  const rows: LeadExportRow[] = [];
+  const rejected: ExportRejection[] = [];
+  body.forEach((row, index) => {
+    const rowNumber = index + 2;
+    if (rowHasUnsafe(row)) {
+      rejected.push({ row: rowNumber, reason: 'unsafe_text', message: `Row ${rowNumber}: lead row contains a tel: or sms: link.` });
+      return;
+    }
+    const leadId = pick(row, header, ['lead_id', 'gymdesk_lead_id', 'id', 'lead id']);
+    if (!leadId) {
+      rejected.push({ row: rowNumber, reason: 'missing_id', message: `Row ${rowNumber}: lead has no id.` });
+      return;
+    }
+    const guardianName = pick(row, header, ['guardian_name', 'guardian', 'name', 'contact_name']);
+    const childName = pick(row, header, ['child_name', 'child', 'student_name']);
+    if (!guardianName && !childName) {
+      rejected.push({ row: rowNumber, reason: 'missing_name', message: `Row ${rowNumber}: lead has no guardian or child name.` });
+      return;
+    }
+    const locationName = pick(row, header, ['location', 'school']);
+    const locationId = locationIdFromName(locationName);
+    if (!locationId) {
+      rejected.push({ row: rowNumber, reason: 'unknown_location', message: `Row ${rowNumber}: lead location is blank or not a known school.` });
+      return;
+    }
+    const status = (pick(row, header, ['status', 'stage']) || 'new').toLowerCase();
+    const trialRaw = pick(row, header, ['trial_on', 'trial_date', 'trial']);
+    const trialOn = parseExportDate(trialRaw);
+    if (trialRaw && !trialOn) {
+      rejected.push({ row: rowNumber, reason: 'bad_date', message: `Row ${rowNumber}: trial date is unreadable.` });
+      return;
+    }
+    rows.push({
+      leadId,
+      locationId,
+      locationName,
+      guardianName,
+      email: pick(row, header, ['email']).toLowerCase(),
+      childName,
+      childAge: pick(row, header, ['child_age', 'age']),
+      source: (pick(row, header, ['source']) || 'unknown').toLowerCase(),
+      status: status === 'trial' || trialOn ? (status === 'lost' || status === 'converted' ? status : 'trial') : status,
+      trialOn,
+    });
+  });
+  return { rows, rejected };
+}
+
+// --- member notes ----------------------------------------------------------
+
+export type MemberNoteExportRow = {
+  memberId: string;
+  notedOn: string;
+  body: string;
+  author: string;
+  locationId: string;
+  locationName: string;
+  ref: string;
+};
+
+export function parseMemberNotesCsv(text: string): ParseResult<MemberNoteExportRow> {
+  const table = readTable(text);
+  if (!table) return { rows: [], rejected: [] };
+  const { header, body } = table;
+  const rows: MemberNoteExportRow[] = [];
+  const rejected: ExportRejection[] = [];
+  body.forEach((row, index) => {
+    const rowNumber = index + 2;
+    if (rowHasCard(row)) {
+      rejected.push({ row: rowNumber, reason: 'card_like', message: `Row ${rowNumber}: note looks like a card or account number.` });
+      return;
+    }
+    if (rowHasUnsafe(row)) {
+      rejected.push({ row: rowNumber, reason: 'unsafe_text', message: `Row ${rowNumber}: note contains a tel: or sms: link.` });
+      return;
+    }
+    const memberId = pick(row, header, MEMBER_ID_COLUMNS);
+    if (!memberId) {
+      rejected.push({ row: rowNumber, reason: 'missing_id', message: `Row ${rowNumber}: note has no member id.` });
+      return;
+    }
+    const bodyText = pick(row, header, ['body', 'note', 'notes', 'text']);
+    if (!bodyText) {
+      rejected.push({ row: rowNumber, reason: 'missing_name', message: `Row ${rowNumber}: note body is blank.` });
+      return;
+    }
+    const notedOn = parseExportDate(pick(row, header, ['date', 'noted_on', 'created_on']));
+    if (!notedOn) {
+      rejected.push({ row: rowNumber, reason: 'bad_date', message: `Row ${rowNumber}: note date is missing or unreadable.` });
+      return;
+    }
+    const locationName = pick(row, header, ['location', 'school']);
+    const author = pick(row, header, ['author', 'staff', 'created_by']) || 'Staff Sample';
+    rows.push({
+      memberId,
+      notedOn,
+      body: bodyText.slice(0, 4000),
+      author,
+      locationId: locationIdFromName(locationName),
+      locationName,
+      ref: `note:${memberId}:${notedOn}:${slugPart(bodyText).slice(0, 40)}:${rowNumber}`,
+    });
+  });
+  return { rows, rejected };
+}
+
+// --- pro shop --------------------------------------------------------------
+
+export type ProShopExportRow = {
+  memberId: string;
+  soldOn: string;
+  sku: string;
+  itemName: string;
+  qty: number;
+  amountCents: number;
+  status: string;
+  locationId: string;
+  locationName: string;
+  ref: string;
+};
+
+export function parseProShopCsv(text: string): ParseResult<ProShopExportRow> {
+  const table = readTable(text);
+  if (!table) return { rows: [], rejected: [] };
+  const { header, body } = table;
+  const rows: ProShopExportRow[] = [];
+  const rejected: ExportRejection[] = [];
+  body.forEach((row, index) => {
+    const rowNumber = index + 2;
+    if (rowHasCard(row) || rowHasUnsafe(row)) {
+      rejected.push({
+        row: rowNumber,
+        reason: rowHasCard(row) ? 'card_like' : 'unsafe_text',
+        message: `Row ${rowNumber}: pro shop row is not safe to store.`,
+      });
+      return;
+    }
+    const itemName = pick(row, header, ['item', 'item_name', 'product', 'name']);
+    const sku = pick(row, header, ['sku', 'item_sku', 'code']);
+    if (!itemName && !sku) {
+      rejected.push({ row: rowNumber, reason: 'missing_name', message: `Row ${rowNumber}: pro shop row has no item.` });
+      return;
+    }
+    if (/leadership|tiger leader/i.test(itemName) && /tier|program/i.test(itemName)) {
+      rejected.push({ row: rowNumber, reason: 'missing_name', message: `Row ${rowNumber}: Leadership is not a class tier. Record an add-on under a different item name.` });
+      return;
+    }
+    const soldOn = parseExportDate(pick(row, header, ['date', 'sold_on', 'created_on']));
+    if (!soldOn) {
+      rejected.push({ row: rowNumber, reason: 'bad_date', message: `Row ${rowNumber}: pro shop date is missing or unreadable.` });
+      return;
+    }
+    const amountCents = parseMoneyCents(pick(row, header, ['amount', 'total', 'price']));
+    if (amountCents == null) {
+      rejected.push({ row: rowNumber, reason: 'missing_amount', message: `Row ${rowNumber}: pro shop amount is missing or not a number.` });
+      return;
+    }
+    const qtyRaw = pick(row, header, ['qty', 'quantity']) || '1';
+    const qty = Number(qtyRaw);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 100) {
+      rejected.push({ row: rowNumber, reason: 'bad_amount', message: `Row ${rowNumber}: pro shop quantity is not a whole number from 1 to 100.` });
+      return;
+    }
+    const locationName = pick(row, header, ['location', 'school']);
+    const memberId = pick(row, header, MEMBER_ID_COLUMNS);
+    const status = (pick(row, header, ['status']) || 'paid').toLowerCase();
+    rows.push({
+      memberId,
+      soldOn,
+      sku: sku.toLowerCase(),
+      itemName,
+      qty,
+      amountCents,
+      status,
+      locationId: locationIdFromName(locationName),
+      locationName,
+      ref: `shop:${memberId || 'walkup'}:${soldOn}:${slugPart(sku || itemName)}:${rowNumber}`,
+    });
+  });
+  return { rows, rejected };
+}
+
+// --- signed waiver documents (metadata only) -------------------------------
+
+/**
+ * A pointer to a signed waiver kept in the off-git archive. This row stores
+ * the reference, the date, and whether the signer was a minor. It does not
+ * store PDF bytes.
+ */
+export type WaiverDocumentExportRow = {
+  memberId: string;
+  signedOn: string;
+  templateCode: string;
+  documentRef: string;
+  minor: boolean;
+  signerRole: string;
+  locationId: string;
+  locationName: string;
+  retentionClass: 'minor_21_year' | 'standard';
+  ref: string;
+};
+
+export function parseWaiverDocumentsCsv(text: string): ParseResult<WaiverDocumentExportRow> {
+  const table = readTable(text);
+  if (!table) return { rows: [], rejected: [] };
+  const { header, body } = table;
+  const rows: WaiverDocumentExportRow[] = [];
+  const rejected: ExportRejection[] = [];
+  body.forEach((row, index) => {
+    const rowNumber = index + 2;
+    if (rowHasUnsafe(row)) {
+      rejected.push({ row: rowNumber, reason: 'unsafe_text', message: `Row ${rowNumber}: waiver row contains a tel: or sms: link.` });
+      return;
+    }
+    const memberId = pick(row, header, MEMBER_ID_COLUMNS);
+    if (!memberId) {
+      rejected.push({ row: rowNumber, reason: 'missing_id', message: `Row ${rowNumber}: waiver has no member id.` });
+      return;
+    }
+    const signedOn = parseExportDate(pick(row, header, ['signed_on', 'date', 'signed']));
+    if (!signedOn) {
+      rejected.push({ row: rowNumber, reason: 'bad_date', message: `Row ${rowNumber}: waiver signed date is missing or unreadable.` });
+      return;
+    }
+    const documentRef = pick(row, header, ['document_ref', 'archive_ref', 'file_ref', 'storage_ref']);
+    if (!documentRef) {
+      rejected.push({ row: rowNumber, reason: 'missing_document', message: `Row ${rowNumber}: waiver has a signature date and no archive document reference.` });
+      return;
+    }
+    if (/^https?:\/\//i.test(documentRef) || /%pdf/i.test(documentRef) || documentRef.length > 180) {
+      rejected.push({ row: rowNumber, reason: 'missing_document', message: `Row ${rowNumber}: waiver document reference must be an archive key, not a PDF or a URL.` });
+      return;
+    }
+    const locationName = pick(row, header, ['location', 'school']);
+    const minor = flag(pick(row, header, ['minor', 'is_minor']));
+    const signerRole = (pick(row, header, ['signer_role', 'relationship', 'signer']) || (minor ? 'parent' : 'adult')).toLowerCase();
+    const templateCode = (pick(row, header, ['template', 'template_code', 'waiver', 'form']) || 'membership_waiver').toLowerCase();
+    rows.push({
+      memberId,
+      signedOn,
+      templateCode,
+      documentRef,
+      minor,
+      signerRole,
+      locationId: locationIdFromName(locationName),
+      locationName,
+      retentionClass: minor ? 'minor_21_year' : 'standard',
+      ref: `waiver:${memberId}:${slugPart(templateCode)}:${signedOn}:${slugPart(documentRef)}`,
+    });
+  });
+  return { rows, rejected };
+}
+
+// --- email / SMS opt-out ---------------------------------------------------
+
+export type OptOutExportRow = {
+  channel: 'email' | 'sms';
+  address: string;
+  reason: string;
+  memberId: string;
+  locationId: string;
+  locationName: string;
+  ref: string;
+};
+
+export function parseOptOutsCsv(text: string): ParseResult<OptOutExportRow> {
+  const table = readTable(text);
+  if (!table) return { rows: [], rejected: [] };
+  const { header, body } = table;
+  const rows: OptOutExportRow[] = [];
+  const rejected: ExportRejection[] = [];
+  body.forEach((row, index) => {
+    const rowNumber = index + 2;
+    const rawAddress = pick(row, header, ['address', 'email', 'phone', 'recipient']);
+    if (/tel:/i.test(rawAddress) || /sms:/i.test(rawAddress) || rowHasUnsafe(row)) {
+      rejected.push({ row: rowNumber, reason: 'unsafe_text', message: `Row ${rowNumber}: opt-out contains a tel: or sms: link.` });
+      return;
+    }
+    const channelRaw = pick(row, header, ['channel', 'type', 'medium']).toLowerCase();
+    const channel = channelRaw === 'email' || rawAddress.includes('@')
+      ? 'email'
+      : channelRaw === 'sms' || channelRaw === 'text'
+        ? 'sms'
+        : '';
+    if (channel !== 'email' && channel !== 'sms') {
+      rejected.push({ row: rowNumber, reason: 'bad_channel', message: `Row ${rowNumber}: opt-out channel must be email or sms.` });
+      return;
+    }
+    if (!rawAddress) {
+      rejected.push({ row: rowNumber, reason: 'bad_address', message: `Row ${rowNumber}: opt-out address is blank.` });
+      return;
+    }
+    const locationName = pick(row, header, ['location', 'school']);
+    const memberId = pick(row, header, MEMBER_ID_COLUMNS);
+    const reason = (pick(row, header, ['reason', 'status', 'action']) || 'opt_out').toLowerCase();
+    rows.push({
+      channel,
+      address: channel === 'email' ? rawAddress.toLowerCase() : rawAddress,
+      reason,
+      memberId,
+      locationId: locationIdFromName(locationName),
+      locationName,
+      ref: `opt:${channel}:${rawAddress.toLowerCase()}`,
+    });
+  });
+  return { rows, rejected };
+}
+
+function slugPart(value: string): string {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+}
+
+function rowHasCard(row: string[]): boolean {
+  return row.some(value => findCardPayload(value) != null);
+}
+
+function rowHasUnsafe(row: string[]): boolean {
+  return row.some(value => /tel:/i.test(value) || /sms:/i.test(value));
+}
+
 /**
  * The canonical export set the cutover consumes, in the order downstream mig
  * items load them. Members and attendance parsers live in ./gymdesk.ts; this
  * is the manifest of entity -> parser so a validator can iterate the whole set.
+ * Opt-outs are one file with an email or sms channel.
  */
 export const GYMDESK_EXPORT_ENTITIES = [
   'members',
@@ -471,6 +950,13 @@ export const GYMDESK_EXPORT_ENTITIES = [
   'balances',
   'checkins',
   'rankHistory',
+  'payments',
+  'bookings',
+  'leads',
+  'notes',
+  'proShop',
+  'waiverDocuments',
+  'optOuts',
 ] as const;
 
 export type GymdeskExportEntity = (typeof GYMDESK_EXPORT_ENTITIES)[number];

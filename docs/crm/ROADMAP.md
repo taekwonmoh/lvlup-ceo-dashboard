@@ -1,6 +1,6 @@
 # Phase 1 and Phase 2
 
-Phase 1 is the platform in this pull request. It is code, migrations, and tests. It does not go live on 4 January 2027 by itself. Phase 2 is the native app and any live send or charge. See [platform-runbook.md](platform-runbook.md).
+Phase 1 is the platform in this repository. It is code, migrations, and tests. Merging it does not deploy production and does not turn a flag on. The cutover plan is a billing flip onto this CRM, and GymDesk is not used after 18 January 2027. Phase 2 is the native app and any live send or charge. See [platform-runbook.md](platform-runbook.md).
 
 ## Phase 1 (ready to rehearse, not to bill)
 

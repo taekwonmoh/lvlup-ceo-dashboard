@@ -25,10 +25,13 @@ credentials and sign-off. Nothing in this document is automated and nothing here
 | **HQ / finance** | Runs the reconciliation and attestation reports, confirms the dollar tie-out. |
 | **School leads** | Confirm no pending edits at their location before the write-freeze. |
 
-**Systems in scope:** GymDesk (source of record until the flip), the CRM (Cloudflare Worker
-`lvlup-crm-api` + Supabase/Hyperdrive Postgres), the shared Firebase project
+**Systems in scope:** GymDesk until it is cancelled, the CRM, the shared Firebase project
 `lvlup-members-app` (members PWA + staff dashboard read/write the same project), QuickBooks
-Online (books), Authorize.net (payments — stays sandbox/off through the whole window).
+Online (books), and Authorize.net. Production is a separate Worker name
+(`lvlup-crm-api-prod`) and a separate Hyperdrive config. The sandbox Worker
+`lvlup-crm-api` and its Hyperdrive id stay on the sandbox database. Every feature flag
+in this repo stays off until the owner flips it. This runbook does not deploy and does
+not cancel GymDesk.
 
 ---
 
@@ -46,7 +49,7 @@ item already built and merged (gated off); the reports named here are the eviden
 | Waivers covered | `leg-waiver` coverage report: every active member `covered` (none `missing`/`needs_resign`), or the exceptions are accepted in writing. |
 | Retention posture documented | `leg-retention` policy published (`docs/data-retention.md`); no deletion runs during cutover. |
 | Comms drafted | Member/staff freeze + flip notices ready (`cut-comms`, owner). |
-| Payments decision explicit | `pay-certify` reviewed; the live flip (`pay-gates`) and card-vault decision (`mig-cards`) are **separately** signed off, or deferred with billing left off after the flip. |
+| Payments decision explicit | Once the flip happens, all billing runs on the CRM. GymDesk is not a billing system after the flip. `pay-certify`, the live charge change (`pay-gates`), and the card-vault decision (`mig-cards`) are still separate owner sign-offs. This runbook does not turn charging on. |
 
 If any row is not green, **hold** — fix it before freezing. A freeze on unverified data is
 worse than no freeze.
@@ -63,9 +66,16 @@ Run top to bottom. Each step is reversible until the flip. Record the clock time
 2. **Stop writes in GymDesk.** Pause staff edits, new enrollments, and — critically — any
    scheduled billing in GymDesk so no charge fires mid-cutover. Leads confirm no in-progress
    edits at their school.
-3. **Final GymDesk export.** Pull the full export set (`docs/gymdesk-export.md`,
-   `GYMDESK_EXPORT_ENTITIES`): members/guardians, billing schedules, balances, CIM profile
-   references (identifiers only — never PANs), attendance/rank history, payments.
+3. **GymDesk exports, including former members.** Pull the full set in
+   `docs/gymdesk-export.md` (`GYMDESK_EXPORT_ENTITIES`): members and guardians (active,
+   hold, and former/inactive), emergency contacts, billing schedules, balances, CIM
+   profile references (identifiers only — never PANs), attendance and rank history,
+   payment history, bookings, leads and trials, notes, pro shop, waiver document
+   references, and email/SMS opt-outs. Do a first pass on 13 January, a delta on
+   15 January (rank changes after the December testing cycle have to be in that delta),
+   and a final pull at the freeze. Confirm Go Ninja Verona, including a real zero.
+   Keep the files and a row-count manifest on the box, outside git. Do not commit
+   member data or waiver PDFs.
 4. **Final import into the CRM.** Run the import job (`src/import-job.ts`) for the frozen
    export into the already-provisioned Supabase DB. Additive, idempotent loaders — a re-run
    is safe.
@@ -92,8 +102,14 @@ Before the flip, the owner reviews the captured evidence and makes one decision:
 - **NO-GO** → unfreeze (section 6) and reschedule; nothing was flipped, so there is nothing
   to undo beyond resuming GymDesk writes.
 
-Go criteria: `mig-validate` PASS, `par-reconcile` = go, `par-qbo` = tie_out, waiver coverage
-acceptable, a fresh backup in hand, and the rollback path (section 5) understood.
+Go criteria for the flip: `mig-validate` PASS, `par-reconcile` = go, `par-qbo` = tie_out,
+waiver coverage acceptable, a fresh backup in hand, and the rollback path (section 5)
+understood. After the flip, billing runs on the CRM.
+
+The GymDesk cancel is a later owner click, on Monday 18 January 2027, and only after
+`GET /v1/platform/migration/safe-to-cancel` is green. That report is read-only. It does
+not delete data and it does not cancel GymDesk. The owner reads it and is the only
+person who clicks cancel.
 
 ---
 
@@ -112,30 +128,38 @@ not performed by this runbook.
   the delivery flags (`AUTOMATION_DELIVERY_ENABLED`, `PUSH_DELIVERY_ENABLED`,
   `WEBHOOK_DELIVERY_ENABLED`), `PRODUCTIVITY_ENABLED`, and QuickBooks (`QBO_ENABLED`, then
   `QBO_SYNC_ENABLED`).
-- **Billing is last and separate.** Real charging (`BILLING_CHARGES_ENABLED` + the
-  `pay-gates` code change that relaxes the live refusal) requires production Authorize.net
-  credentials and certification, and is signed off on its own. Do not bundle it with the
-  rest of the flip.
+- **Billing moves with the flip.** After the flip, every charge runs on the CRM.
+  GymDesk billing is stopped and is not turned back on. Turning on real charging
+  (`BILLING_CHARGES_ENABLED` and the separate `pay-gates` change) is still its own
+  owner sign-off. This runbook does not flip that switch, and it does not leave
+  billing in GymDesk.
 - `CRM_ALLOW_LOCAL_TOKENS` stays `"0"` in production.
 
-**Rollback (`cut-rollback`)** — fast path back if the flip misbehaves:
-- Unset `BILLING_CHARGES_ENABLED` first (→ the charge path dry-runs; no deploy needed), then
+**Rollback (`cut-rollback`)** — fast path back if the flip misbehaves, and only while
+GymDesk still exists:
+- Unset `BILLING_CHARGES_ENABLED` first (the charge path dry-runs; no deploy needed), then
   the other flags, returning the CRM to its inert state.
-- Re-point the member app back to Firebase / GymDesk reads if it was switched.
-- Resume GymDesk as the system of record and re-open its writes (section 6).
-- The pre-freeze backup / PITR point (section 2) is the data floor if the CRM DB must be
-  restored. Because the flip enables flags rather than destroying GymDesk data, rollback is
-  primarily *flags off + resume GymDesk*, not a data restore.
+- Re-point the member app back to Firebase reads if it was switched.
+- Before the cancel click, a no-go can resume GymDesk writes (section 6). That path ends
+  when GymDesk is cancelled. Cancellation deletes the GymDesk data immediately, so there
+  is no GymDesk system to resume after 18 January 2027.
+- The pre-freeze CRM backup / PITR point (section 2) is the data floor if the CRM DB must
+  be restored. The off-git archive is the retained copy of GymDesk. Rollback is not
+  "open GymDesk again" once the account has been cancelled.
 
 ---
 
-## 6. Unfreeze
+## 6. After the decision
 
-Whether the outcome was GO (flip done) or NO-GO (reschedule):
-- If **flipped**: GymDesk is now read-only/retired per `cut-date`; the CRM is the system of
-  record. Keep GymDesk accessible read-only through the retention window (`docs/data-retention.md`).
-- If **not flipped**: re-open GymDesk writes, tell staff the window is over (`cut-comms`), and
-  pick a new date. Nothing in the CRM was enabled, so no CRM-side undo is required.
+GymDesk is not used after 18 January 2027.
+
+- If the flip is done and the safe-to-cancel report is green, the owner cancels GymDesk on
+  Monday 18 January 2027. Cancellation deletes GymDesk data immediately. Do not plan on
+  reading GymDesk after that click. The archive manifest and the files on the box are the
+  retained copy. Waiver retention for minors follows `docs/data-retention.md` from that
+  archive. The safe-to-cancel report does not perform the cancel.
+- If the flip is not done: re-open GymDesk writes, tell staff the window is over (`cut-comms`),
+  and pick a new date. Nothing in the CRM was enabled, so no CRM-side undo is required.
 
 Record the final state, the reconciliation evidence, and the decision in the sign-off record
 (`par-signoff`).
@@ -146,11 +170,12 @@ Record the final state, the reconciliation evidence, and the decision in the sig
 
 - [ ] Preconditions all green (section 2); fresh backup taken
 - [ ] Freeze announced; GymDesk writes + billing paused
-- [ ] Final GymDesk export pulled
-- [ ] Final import run into the CRM DB
-- [ ] `mig-validate` tie-out PASS (counts + dollars)
+- [ ] Jan 13 export, Jan 15 delta, and the final freeze export, including former members
+- [ ] Final import run into the CRM DB, archive manifest stored outside git
+- [ ] `mig-validate` tie-out PASS (counts + dollars, including the archive categories)
 - [ ] Config/schema frozen (no migrations/flag/price changes)
 - [ ] Reconciliation + attestations captured (`par-reconcile` go, `par-qbo` tie_out, waiver + retention snapshots)
 - [ ] Owner go/no-go decision recorded
-- [ ] (GO) flip per `cut-flip`, billing handled separately; else unfreeze + reschedule
-- [ ] Unfreeze / resume; outcome recorded in `par-signoff`
+- [ ] (GO) flip per `cut-flip`. After the flip, billing runs on the CRM, not in GymDesk
+- [ ] Safe-to-cancel report green, then the owner cancels GymDesk on 18 January 2027
+- [ ] Outcome recorded in `par-signoff`. GymDesk is not kept readable after cancellation

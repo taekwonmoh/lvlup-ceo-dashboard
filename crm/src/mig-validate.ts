@@ -29,10 +29,18 @@ import { parseStagingImport, planRankHistory } from './import-job.ts';
 import {
   parseBillingSchedulesCsv,
   parseBalancesCsv,
+  parseBookingsCsv,
   parseCheckinsCsv,
+  parseLeadsCsv,
+  parseMemberNotesCsv,
+  parseOptOutsCsv,
+  parsePaymentHistoryCsv,
+  parseProShopCsv,
   parseRankHistoryCsv,
+  parseWaiverDocumentsCsv,
 } from './gymdesk-export.ts';
 import type { CimProfile } from './gymdesk.ts';
+import { planGymdeskArchive } from './mig-capture.ts';
 import { normalizeCimProfiles, planCimLinks } from './payment-link.ts';
 
 // --- shared shapes ---------------------------------------------------------
@@ -46,6 +54,14 @@ export type ValidationSource = {
   checkinsCsv?: string;
   rankHistoryCsv?: string;
   profiles?: CimProfile[];
+  /** GymDesk payment / transaction history. Optional. */
+  paymentsHistoryCsv?: string;
+  bookingsCsv?: string;
+  leadsCsv?: string;
+  notesCsv?: string;
+  proShopCsv?: string;
+  waiverDocumentsCsv?: string;
+  optOutsCsv?: string;
 };
 
 export type RejectionRollup = {
@@ -70,6 +86,17 @@ export type SourceLocationTotals = {
   ranks: number;
   /** Every imported member needs a CIM reconciliation record; equals `members`. */
   cimExpected: number;
+  formerMembers: number;
+  payments: number;
+  bookings: number;
+  leads: number;
+  notes: number;
+  proShop: number;
+  waiverDocuments: number;
+  emailOptOuts: number;
+  smsOptOuts: number;
+  formerCheckins: number;
+  formerRanks: number;
 };
 
 export type SourceTotals = {
@@ -95,6 +122,17 @@ export type MigratedLocationTotals = {
   cimLinked: number;
   cimUnlinkedNoProfile: number;
   cimUnlinkedNoPaymentMethod: number;
+  formerMembers: number;
+  payments: number;
+  bookings: number;
+  leads: number;
+  notes: number;
+  proShop: number;
+  waiverDocuments: number;
+  emailOptOuts: number;
+  smsOptOuts: number;
+  formerCheckins: number;
+  formerRanks: number;
 };
 
 export type MigratedTotals = {
@@ -175,6 +213,17 @@ function blankSourceLoc(): SourceLocationTotals {
     checkins: 0,
     ranks: 0,
     cimExpected: 0,
+    formerMembers: 0,
+    payments: 0,
+    bookings: 0,
+    leads: 0,
+    notes: 0,
+    proShop: 0,
+    waiverDocuments: 0,
+    emailOptOuts: 0,
+    smsOptOuts: 0,
+    formerCheckins: 0,
+    formerRanks: 0,
   };
 }
 
@@ -276,6 +325,60 @@ export function computeSourceTotals(src: ValidationSource): SourceTotals {
   addRej('rankHistory', ranks.rejected);
   addRej('cimProfiles', normalized.rejected);
 
+  // Archive categories, including former and inactive members. Active/hold
+  // billing totals above are unchanged. These counts follow planGymdeskArchive,
+  // the same keep rules the loader writes.
+  const payments = parsePaymentHistoryCsv(src.paymentsHistoryCsv || '');
+  const bookings = parseBookingsCsv(src.bookingsCsv || '');
+  const leads = parseLeadsCsv(src.leadsCsv || '');
+  const notes = parseMemberNotesCsv(src.notesCsv || '');
+  const proShop = parseProShopCsv(src.proShopCsv || '');
+  const waiverDocuments = parseWaiverDocumentsCsv(src.waiverDocumentsCsv || '');
+  const optOuts = parseOptOutsCsv(src.optOutsCsv || '');
+  const archive = planGymdeskArchive({
+    members: parsedMembers.members.map(member => ({
+      memberId: member.memberId,
+      locationId: member.locationId,
+      status: member.status,
+      firstName: member.firstName,
+      lastName: member.lastName,
+      email: member.email,
+      plan: member.plan,
+      joined: member.joined,
+    })),
+    payments: payments.rows,
+    bookings: bookings.rows,
+    leads: leads.rows,
+    notes: notes.rows,
+    proShop: proShop.rows,
+    waivers: waiverDocuments.rows,
+    optOuts: optOuts.rows,
+    checkins: checkins.rows,
+    ranks: ranks.rows,
+  });
+  const bump = (locationId: string, key: keyof SourceLocationTotals) => {
+    const row = loc(locationId);
+    (row[key] as number) += 1;
+  };
+  for (const row of archive.formerMembers) bump(row.locationId, 'formerMembers');
+  for (const row of archive.payments) bump(row.locationId, 'payments');
+  for (const row of archive.bookings) bump(row.locationId, 'bookings');
+  for (const row of archive.leads) bump(row.locationId, 'leads');
+  for (const row of archive.notes) bump(row.locationId, 'notes');
+  for (const row of archive.proShop) bump(row.locationId, 'proShop');
+  for (const row of archive.waiverDocuments) bump(row.locationId, 'waiverDocuments');
+  for (const row of archive.emailOptOuts) bump(row.locationId, 'emailOptOuts');
+  for (const row of archive.smsOptOuts) bump(row.locationId, 'smsOptOuts');
+  for (const row of archive.formerCheckins) bump(row.locationId, 'formerCheckins');
+  for (const row of archive.formerRanks) bump(row.locationId, 'formerRanks');
+  addRej('payments', payments.rejected);
+  addRej('bookings', bookings.rejected);
+  addRej('leads', leads.rejected);
+  addRej('notes', notes.rejected);
+  addRej('proShop', proShop.rejected);
+  addRej('waiverDocuments', waiverDocuments.rejected);
+  addRej('optOuts', [...optOuts.rejected, ...archive.rejections]);
+
   return { byLocation, orphanCimProfiles: cimPlan.orphanProfiles, rejections };
 }
 
@@ -306,6 +409,17 @@ function blankMigratedLoc(): MigratedLocationTotals {
     cimLinked: 0,
     cimUnlinkedNoProfile: 0,
     cimUnlinkedNoPaymentMethod: 0,
+    formerMembers: 0,
+    payments: 0,
+    bookings: 0,
+    leads: 0,
+    notes: 0,
+    proShop: 0,
+    waiverDocuments: 0,
+    emailOptOuts: 0,
+    smsOptOuts: 0,
+    formerCheckins: 0,
+    formerRanks: 0,
   };
 }
 
@@ -418,6 +532,60 @@ export async function readMigratedTotals(client: QueryClient): Promise<MigratedT
     l.ranksUnresolved = toNum(row.unresolved);
   }
 
+  const countByLocation = async (sql: string, key: keyof MigratedLocationTotals) => {
+    const result = await client.query(sql);
+    for (const row of result.rows) {
+      const target = loc(String(row.location_id)) as unknown as Record<string, number>;
+      target[key] = toNum(row.n);
+    }
+  };
+  await countByLocation(
+    `select location_id, count(*)::int as n from imported_former_members group by location_id`,
+    'formerMembers',
+  );
+  await countByLocation(
+    `select location_id, count(*)::int as n from imported_payments group by location_id`,
+    'payments',
+  );
+  await countByLocation(
+    `select location_id, count(*)::int as n from imported_bookings group by location_id`,
+    'bookings',
+  );
+  await countByLocation(
+    `select location_id, count(*)::int as n from imported_leads group by location_id`,
+    'leads',
+  );
+  await countByLocation(
+    `select location_id, count(*)::int as n from imported_member_notes group by location_id`,
+    'notes',
+  );
+  await countByLocation(
+    `select location_id, count(*)::int as n from imported_pro_shop_sales group by location_id`,
+    'proShop',
+  );
+  await countByLocation(
+    `select location_id, count(*)::int as n from imported_waiver_documents group by location_id`,
+    'waiverDocuments',
+  );
+  const optOuts = await client.query(
+    `select location_id, channel, count(*)::int as n
+       from imported_message_suppressions
+      group by location_id, channel`,
+  );
+  for (const row of optOuts.rows) {
+    const l = loc(String(row.location_id));
+    if (String(row.channel) === 'sms') l.smsOptOuts += toNum(row.n);
+    else l.emailOptOuts += toNum(row.n);
+  }
+  await countByLocation(
+    `select location_id, count(*)::int as n from imported_former_checkins group by location_id`,
+    'formerCheckins',
+  );
+  await countByLocation(
+    `select location_id, count(*)::int as n from imported_former_rank_history group by location_id`,
+    'formerRanks',
+  );
+
   return { byLocation, billingConflicts, cimUnlinked };
 }
 
@@ -452,6 +620,13 @@ const REJECTION_METRIC: Record<string, string> = {
   checkins: 'checkinRows',
   rankHistory: 'rankHistoryRows',
   cimProfiles: 'cimCoverage',
+  payments: 'paymentRows',
+  bookings: 'bookingRows',
+  leads: 'leadRows',
+  notes: 'noteRows',
+  proShop: 'proShopRows',
+  waiverDocuments: 'waiverDocumentRows',
+  optOuts: 'emailOptOutRows',
 };
 
 /**
@@ -494,6 +669,17 @@ export function buildReconciliationReport(
       metricVerdict('checkinRows', 'count', s.checkins, m.checkins, COUNT_TOLERANCE),
       metricVerdict('rankHistoryRows', 'count', s.ranks, m.ranks, COUNT_TOLERANCE),
       metricVerdict('cimCoverage', 'count', s.cimExpected, m.cimRows, COUNT_TOLERANCE),
+      metricVerdict('formerMemberRows', 'count', s.formerMembers, m.formerMembers, COUNT_TOLERANCE),
+      metricVerdict('paymentRows', 'count', s.payments, m.payments, COUNT_TOLERANCE),
+      metricVerdict('bookingRows', 'count', s.bookings, m.bookings, COUNT_TOLERANCE),
+      metricVerdict('leadRows', 'count', s.leads, m.leads, COUNT_TOLERANCE),
+      metricVerdict('noteRows', 'count', s.notes, m.notes, COUNT_TOLERANCE),
+      metricVerdict('proShopRows', 'count', s.proShop, m.proShop, COUNT_TOLERANCE),
+      metricVerdict('waiverDocumentRows', 'count', s.waiverDocuments, m.waiverDocuments, COUNT_TOLERANCE),
+      metricVerdict('emailOptOutRows', 'count', s.emailOptOuts, m.emailOptOuts, COUNT_TOLERANCE),
+      metricVerdict('smsOptOutRows', 'count', s.smsOptOuts, m.smsOptOuts, COUNT_TOLERANCE),
+      metricVerdict('formerCheckinRows', 'count', s.formerCheckins, m.formerCheckins, COUNT_TOLERANCE),
+      metricVerdict('formerRankRows', 'count', s.formerRanks, m.formerRanks, COUNT_TOLERANCE),
     ];
 
     return {
@@ -536,6 +722,17 @@ export function buildReconciliationReport(
     metricVerdict('checkinRows', 'count', sum(l => l.checkins), msum(l => l.checkins), COUNT_TOLERANCE, rejectionFail.checkinRows),
     metricVerdict('rankHistoryRows', 'count', sum(l => l.ranks), msum(l => l.ranks), COUNT_TOLERANCE, rejectionFail.rankHistoryRows),
     metricVerdict('cimCoverage', 'count', sum(l => l.cimExpected), msum(l => l.cimRows), COUNT_TOLERANCE, rejectionFail.cimCoverage),
+    metricVerdict('formerMemberRows', 'count', sum(l => l.formerMembers), msum(l => l.formerMembers), COUNT_TOLERANCE),
+    metricVerdict('paymentRows', 'count', sum(l => l.payments), msum(l => l.payments), COUNT_TOLERANCE, rejectionFail.paymentRows),
+    metricVerdict('bookingRows', 'count', sum(l => l.bookings), msum(l => l.bookings), COUNT_TOLERANCE, rejectionFail.bookingRows),
+    metricVerdict('leadRows', 'count', sum(l => l.leads), msum(l => l.leads), COUNT_TOLERANCE, rejectionFail.leadRows),
+    metricVerdict('noteRows', 'count', sum(l => l.notes), msum(l => l.notes), COUNT_TOLERANCE, rejectionFail.noteRows),
+    metricVerdict('proShopRows', 'count', sum(l => l.proShop), msum(l => l.proShop), COUNT_TOLERANCE, rejectionFail.proShopRows),
+    metricVerdict('waiverDocumentRows', 'count', sum(l => l.waiverDocuments), msum(l => l.waiverDocuments), COUNT_TOLERANCE, rejectionFail.waiverDocumentRows),
+    metricVerdict('emailOptOutRows', 'count', sum(l => l.emailOptOuts), msum(l => l.emailOptOuts), COUNT_TOLERANCE, rejectionFail.emailOptOutRows),
+    metricVerdict('smsOptOutRows', 'count', sum(l => l.smsOptOuts), msum(l => l.smsOptOuts), COUNT_TOLERANCE, rejectionFail.smsOptOutRows),
+    metricVerdict('formerCheckinRows', 'count', sum(l => l.formerCheckins), msum(l => l.formerCheckins), COUNT_TOLERANCE),
+    metricVerdict('formerRankRows', 'count', sum(l => l.formerRanks), msum(l => l.formerRanks), COUNT_TOLERANCE),
   ];
 
   const cimUnlinkedByReason: Record<string, number> = {};

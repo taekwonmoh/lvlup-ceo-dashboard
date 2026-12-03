@@ -1,0 +1,4 @@
+member_id,lead_id,date,class,kind,status,location
+10000001,,2026-11-03,Little Tigers 5pm,member,attended,Waunakee
+10000004,,2026-09-01,Beginner 6pm,member,cancelled,East Madison
+,LD-501,2026-11-20,Trial class,trial,booked,Waunakee

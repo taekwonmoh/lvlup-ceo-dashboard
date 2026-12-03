@@ -62,6 +62,17 @@ function migratedMatching(source: SourceTotals): MigratedTotals {
       cimLinked: s.cimExpected,
       cimUnlinkedNoProfile: 0,
       cimUnlinkedNoPaymentMethod: 0,
+      formerMembers: s.formerMembers,
+      payments: s.payments,
+      bookings: s.bookings,
+      leads: s.leads,
+      notes: s.notes,
+      proShop: s.proShop,
+      waiverDocuments: s.waiverDocuments,
+      emailOptOuts: s.emailOptOuts,
+      smsOptOuts: s.smsOptOuts,
+      formerCheckins: s.formerCheckins,
+      formerRanks: s.formerRanks,
     };
   }
   return { byLocation, billingConflicts: [], cimUnlinked: [] };
@@ -74,9 +85,9 @@ const metric = (ms: MetricVerdict[], name: string) => ms.find(m => m.metric === 
 test('computeSourceTotals derives in-scope counts and dollar totals from the export', () => {
   const source = computeSourceTotals(loadSource());
 
-  // Only active/hold members with a canonical school are in scope. 10000004 is
-  // inactive, so it and every child entity keyed to it are excluded.
-  assert.deepEqual(Object.keys(source.byLocation).sort(), ['verona', 'waunakee']);
+  // Active/hold billing stays on the live schools. 10000004 is inactive, so it
+  // is excluded from member and billing totals and counted as a former member.
+  assert.deepEqual(Object.keys(source.byLocation).sort(), ['eastmad', 'verona', 'waunakee']);
 
   const w = source.byLocation.waunakee;
   assert.equal(w.members, 2);                 // 10000001 + 10000003
@@ -87,6 +98,11 @@ test('computeSourceTotals derives in-scope counts and dollar totals from the exp
   assert.equal(w.checkins, 3);                // 2x 10000001 + 1x 10000003
   assert.equal(w.ranks, 4);                   // 3x 10000001 + 1x 10000003
   assert.equal(w.cimExpected, 2);
+
+  const east = source.byLocation.eastmad;
+  assert.equal(east.members, 0);
+  assert.equal(east.formerMembers, 1);
+  assert.equal(east.billingCents, 0);
 
   const v = source.byLocation.verona;
   assert.equal(v.members, 1);
@@ -332,4 +348,30 @@ test('readMigratedTotals reads the imported_* tables with SELECT-only statements
   assert.equal(metric(report.company.metrics, 'accountBalanceCents').delta, 0);
   assert.equal(metric(report.company.metrics, 'recurringBillingCents').pass, false); // the conflict
   assert.equal(report.details.ranksUnresolved, 1);
+});
+
+test('archive categories count former members, not only active ones', () => {
+  const source = computeSourceTotals({
+    ...loadSource(),
+    paymentsHistoryCsv: fixture('gymdesk-payments.csv'),
+    bookingsCsv: fixture('gymdesk-bookings.csv'),
+    leadsCsv: fixture('gymdesk-leads-export.csv'),
+    notesCsv: fixture('gymdesk-notes.csv'),
+    proShopCsv: fixture('gymdesk-pro-shop.csv'),
+    waiverDocumentsCsv: fixture('gymdesk-waiver-documents.csv'),
+    optOutsCsv: fixture('gymdesk-opt-outs.csv'),
+  });
+  const east = source.byLocation.eastmad;
+  assert.equal(east.formerMembers, 1);
+  assert.equal(east.payments, 1);
+  assert.equal(east.notes, 1);
+  assert.equal(east.waiverDocuments, 1);
+  assert.equal(east.emailOptOuts, 1);
+  assert.equal(east.members, 0);
+  assert.equal(source.byLocation.goninjaV.leads, 1);
+  assert.equal(source.byLocation.waunakee.smsOptOuts, 1);
+  assert.equal(metric(
+    buildReconciliationReport(source, migratedMatching(source), { generatedAt: 'T' }).company.metrics,
+    'paymentRows',
+  ).delta, 0);
 });

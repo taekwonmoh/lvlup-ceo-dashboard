@@ -47,6 +47,7 @@ test('parseExportDate reads US and ISO, rejects junk', () => {
 test('the export manifest lists every entity the cutover needs', () => {
   assert.deepEqual([...GYMDESK_EXPORT_ENTITIES], [
     'members', 'guardians', 'emergencyContacts', 'billingSchedules', 'balances', 'checkins', 'rankHistory',
+    'payments', 'bookings', 'leads', 'notes', 'proShop', 'waiverDocuments', 'optOuts',
   ]);
 });
 
