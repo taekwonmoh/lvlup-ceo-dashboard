@@ -58,6 +58,7 @@ import { handlePartyRsvp } from '../../src/parties.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
 import { handleAuthnetWebhook, isAuthnetWebhookPath } from '../../src/authnet-webhook.ts';
+import { handleSocial, handleSocialCallback, isSocialCallbackPath, isSocialPath } from '../../src/social-posts.ts';
 import {
   handleGrokAtaCallback,
   handleGrokAtaStaff,
@@ -117,6 +118,16 @@ export type CrmRuntimeEnv = {
    *  return disabled and write nothing. Reads stay available. Rank is a record;
    *  nothing here ever charges. */
   RANK_SELF_SERVICE_ENABLED?: string;
+  /** Grok social-posting pipeline (social-posts). Off ('0', default) ships the whole
+   *  pipeline dark: a staff upload is recorded, but dispatch-for-edit only QUEUES a
+   *  signed Grok job (no outbound call) and an approval stops at `approved` — nothing
+   *  is dispatched to Grok and nothing is posted to any social network. The CRM code
+   *  imports no HTTP/social client on this path, so an external host is unreachable
+   *  regardless of the flag. The Grok agent and real posting are out of scope. */
+  SOCIAL_POSTING_ENABLED?: string;
+  /** HMAC key the Grok edit job is signed with and the inbound Grok callback is
+   *  verified against (a `wrangler secret`). Absent → the callback route is 404. */
+  SOCIAL_GROK_SIGNING_KEY?: string;
   /** Grokbot -> ATA belt-testing promotion hook (grok-ata). Off ('0') ships the
    *  emit path dark for OUTBOUND: POST /v1/grok-ata/promote still RECORDS a signed
    *  job as `queued` (and GET .../jobs/:id reads it), but NO dispatch leaves the
@@ -266,7 +277,7 @@ export async function dispatchCrm(input: {
   anetSignature?: string;
   /** Raw `X-Twilio-Signature` header for the inbound Twilio SMS webhook. */
   twilioSignature?: string;
-  /** Raw `X-Grok-Signature` header for the inbound Grok/ATA status callback. */
+  /** Raw `X-Grok-Signature` header for the inbound Grok social-edit and Grok/ATA status callbacks. */
   grokSignature?: string;
   pool: pg.Pool;
   env: CrmRuntimeEnv;
@@ -361,6 +372,20 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
       });
       if (inbound) return inbound;
+    }
+    // Inbound Grok social-edit callback: public to the user-auth layer but
+    // HMAC-gated, disabled (404) without SOCIAL_GROK_SIGNING_KEY. Verified over the
+    // EXACT raw body before any state change — it is a webhook, not a session.
+    if (isSocialCallbackPath(method, parts)) {
+      const callback = await handleSocialCallback({
+        method,
+        parts,
+        rawBody: await readBody(),
+        signature: input.grokSignature,
+        env,
+        pool: pool as unknown as SqlPool,
+      });
+      if (callback) return callback;
     }
     // Inbound Grok/ATA status callback (grok-ata): the agent reports promotion
     // progress/result. Session-less — the agent authenticates by SIGNING the body
@@ -735,6 +760,23 @@ export async function dispatchCrm(input: {
     // member id.
     if (isMembersPipelinePath(method, parts)) {
       return await handleMembersPipeline({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Grok social-posting pipeline (social-posts). Staff upload → (gated) Grok edit
+    // dispatch → MM/admin approval → (gated) scheduled/posted. GET lists the queue and
+    // POST creates an upload (staff). The dispatch step only QUEUES a signed job while
+    // SOCIAL_POSTING_ENABLED is off and the approve step stops at `approved`; NOTHING
+    // is dispatched to Grok and nothing is posted. The signed inbound Grok callback is
+    // handled above (HMAC-gated, no session). Nothing here charges a card.
+    if (isSocialPath(method, parts)) {
+      return await handleSocial({
         method,
         parts,
         search: url.searchParams,
