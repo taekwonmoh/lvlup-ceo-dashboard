@@ -38,6 +38,7 @@ import { bookClassSeat, cancelClassSeat, isBookingPath } from '../../src/booking
 import { isRefundPath, postAccountAdjustment } from '../../src/refunds.ts';
 import { handleTaxReceipts, isTaxReceiptPath } from '../../src/tax.ts';
 import { handleShadowRuns, isShadowBillingPath } from '../../src/shadow-billing.ts';
+import { handleParallelReconcile, isParallelReconcilePath } from '../../src/parallel-reconcile.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -547,6 +548,23 @@ export async function dispatchCrm(input: {
     // the shadow module has no charge code path. No new flag: record-only + finance.
     if (isShadowBillingPath(method, parts)) {
       return await handleShadowRuns({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: await readJson(),
+        pool: pool as unknown as SqlPool,
+      });
+    }
+    // Parallel-run reconciliation (par-reconcile). The review layer over the
+    // persisted shadow runs: a finance-scoped staff route drives each shadow
+    // discrepancy to a RESOLUTION and rolls the window up into a PREPARED go/no-go
+    // recommendation for the owner's separate sign-off. It writes ONLY its own
+    // tables (shadow_discrepancy_resolutions, parallel_reconciliation_signoffs) and
+    // reads the par-shadow tables — it NEVER charges a card, calls the gateway, or
+    // reconciles real money. No new flag: record-only + finance.
+    if (isParallelReconcilePath(method, parts)) {
+      return await handleParallelReconcile({
         method,
         parts,
         search: url.searchParams,
