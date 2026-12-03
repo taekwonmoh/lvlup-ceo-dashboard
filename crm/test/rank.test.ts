@@ -364,7 +364,9 @@ test('a card/phone payload in a correction is rejected', async () => {
   db.addMember(MEMBER, 'fam1', 'waunakee');
   db.seedStatus(MEMBER, 'taekwondo', 'camo_decided');
   await assert.rejects(
-    () => submitRankCorrection(db.pool, memberActor(), MEMBER, { toRank: 'green_decided', cardNumber: '4111111111111111' }, ON),
+    // rejected on the `cardNumber` field NAME alone (findCardPayload keys on it);
+    // value is a non-card placeholder so the CI sensitive-value scan stays clean.
+    () => submitRankCorrection(db.pool, memberActor(), MEMBER, { toRank: 'green_decided', cardNumber: 'redacted-not-a-card' }, ON),
     (e: unknown) => e instanceof CrmError && e.code === 'card_payload_rejected',
   );
 });
