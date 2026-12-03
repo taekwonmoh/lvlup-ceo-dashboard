@@ -1,4 +1,284 @@
 /* Member and family portal. Sandbox preview. One tap switches the person. */
+
+/*
+ * CrmBelts — the member-facing belt catalog + icon renderer, a faithful JS mirror
+ * of crm/src/rank.ts (the runtime authority). Three belt systems: taekwondo (ATA
+ * Songahm), tigers, mini_tigers, plus a 'goninja' sentinel for the skill-level
+ * brand that has no belt ladder. Pure/presentational: a rank is a record, nothing
+ * here charges. Shared by member.js and profile-edit.js (window.CrmBelts), used
+ * lazily at render time so load order does not matter.
+ */
+(function (root) {
+  var PALETTE = {
+    white: '#f1f5f9', orange: '#f97316', yellow: '#facc15', camo: '#557142',
+    green: '#16a34a', purple: '#7c3aed', blue: '#2563eb', brown: '#7c4a2d',
+    red: '#dc2626', black: '#141414',
+  };
+  var GOLD = '#f4c33a';
+  var ORDINALS = ['', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th'];
+
+  function base() {
+    return {
+      recommended: false, decided: false, redblack: false, degree: null,
+      stripeCount: null, starCount: null, starColor: null, mascot: null, pattern: null,
+    };
+  }
+  function assign(a, b) { for (var k in b) if (Object.prototype.hasOwnProperty.call(b, k)) a[k] = b[k]; return a; }
+  function rank(spec) { return assign(base(), spec); }
+
+  var SONGAHM_COLORS = [
+    { key: 'white', name: 'White', color: PALETTE.white, split: false },
+    { key: 'orange', name: 'Orange', color: PALETTE.orange, split: false },
+    { key: 'yellow', name: 'Yellow', color: PALETTE.yellow, split: false },
+    { key: 'camo', name: 'Camo', color: PALETTE.camo, split: true },
+    { key: 'green', name: 'Green', color: PALETTE.green, split: true },
+    { key: 'purple', name: 'Purple', color: PALETTE.purple, split: true },
+    { key: 'blue', name: 'Blue', color: PALETTE.blue, split: true },
+    { key: 'brown', name: 'Brown', color: PALETTE.brown, split: true },
+    { key: 'red', name: 'Red', color: PALETTE.red, split: true },
+  ];
+  function taekwondoRanks() {
+    var out = [];
+    SONGAHM_COLORS.forEach(function (c) {
+      if (!c.split) { out.push(rank({ system: 'taekwondo', key: c.key, name: c.name, bandColor: c.color })); return; }
+      out.push(rank({ system: 'taekwondo', key: c.key + '_recommended', name: c.name + ' · Recommended', bandColor: c.color, recommended: true }));
+      out.push(rank({ system: 'taekwondo', key: c.key + '_decided', name: c.name + ' · Decided', bandColor: c.color, decided: true }));
+    });
+    out.push(rank({ system: 'taekwondo', key: 'red_black', name: 'Red / Black', bandColor: PALETTE.red, redblack: true }));
+    for (var n = 1; n <= 9; n++) {
+      out.push(rank({
+        system: 'taekwondo', key: 'bb' + n, name: ORDINALS[n] + ' Degree Black Belt',
+        bandColor: PALETTE.black, degree: n,
+        stripeCount: n <= 4 ? n : null, starCount: n >= 5 ? n - 4 : null,
+      }));
+    }
+    return out.map(function (r, i) { r.index = i; return r; });
+  }
+
+  var TIGER_STEPS = [
+    { key: 'turtle', mascot: 'Turtle', pattern: 'Ara', color: PALETTE.white },
+    { key: 'tiger', mascot: 'Tiger', pattern: 'Baeoh', color: PALETTE.orange },
+    { key: 'cheetah', mascot: 'Cheetah', pattern: 'Cheeri', color: PALETTE.yellow },
+    { key: 'lion', mascot: 'Lion', pattern: 'Raon', color: PALETTE.camo },
+    { key: 'eagle', mascot: 'Eagle', pattern: 'Suri', color: PALETTE.green },
+    { key: 'phoenix', mascot: 'Phoenix', pattern: 'Choa', color: PALETTE.purple },
+    { key: 'dragon', mascot: 'Dragon', pattern: 'Mir', color: PALETTE.blue },
+    { key: 'cobra', mascot: 'Cobra', pattern: 'Narsha', color: PALETTE.brown },
+    { key: 'panther', mascot: 'Panther', pattern: 'Baron', color: PALETTE.red },
+  ];
+  function tigerRanks() {
+    return TIGER_STEPS.map(function (s, i) {
+      return rank({ system: 'tigers', index: i, key: s.key, name: s.mascot + ' / ' + s.pattern, bandColor: s.color, mascot: s.mascot, pattern: s.pattern });
+    });
+  }
+
+  var MINI_STAR_COLORS = [
+    { key: 'orange', name: 'Orange', color: PALETTE.orange },
+    { key: 'yellow', name: 'Yellow', color: PALETTE.yellow },
+    { key: 'green', name: 'Green', color: PALETTE.green },
+    { key: 'purple', name: 'Purple', color: PALETTE.purple },
+    { key: 'blue', name: 'Blue', color: PALETTE.blue },
+    { key: 'red', name: 'Red', color: PALETTE.red },
+  ];
+  function miniTigerRanks() {
+    return MINI_STAR_COLORS.map(function (s, i) {
+      return rank({ system: 'mini_tigers', index: i, key: 'star_' + s.key, name: s.name + ' Star', bandColor: PALETTE.white, starColor: s.color, starCount: i + 1 });
+    });
+  }
+
+  var CATALOG = { taekwondo: taekwondoRanks(), tigers: tigerRanks(), mini_tigers: miniTigerRanks() };
+  var CYCLE = { taekwondo: 9, tigers: 8, mini_tigers: 6 };
+  var SPC = 4;
+  var MAX_SELF_DELTA = 2;
+
+  function ladder(system) { return CATALOG[system] ? CATALOG[system].map(function (r) { return assign({}, r); }) : []; }
+  function rankByKey(system, key) {
+    var list = CATALOG[system] || [];
+    for (var i = 0; i < list.length; i++) if (list[i].key === key) return assign({}, list[i]);
+    return null;
+  }
+  function rankIndexOf(system, key) { var r = rankByKey(system, key); return r ? r.index : -1; }
+  function nextRank(system, idx) { var list = CATALOG[system] || []; return list[idx + 1] ? assign({}, list[idx + 1]) : null; }
+
+  function addDays(day, days) {
+    var p = String(day).split('-').map(Number);
+    var dt = new Date(Date.UTC(p[0], p[1] - 1, p[2]));
+    dt.setUTCDate(dt.getUTCDate() + days);
+    return dt.toISOString().slice(0, 10);
+  }
+  // Mirror of projectedTestDate() in rank.ts: weeksOut = ceil(cycleWeeks*(SPC-earned)/SPC).
+  function projectedTest(system, currentIdx, stripesEarned, asOf) {
+    if (!nextRank(system, currentIdx)) return null;
+    var cycleWeeks = CYCLE[system] || 9;
+    var earned = Math.max(0, Math.min(SPC, Math.floor(stripesEarned) || 0));
+    var weeksOut = Math.ceil((cycleWeeks * (SPC - earned)) / SPC);
+    return { date: addDays(asOf, weeksOut * 7), weeksOut: weeksOut };
+  }
+
+  function prettyDate(iso) {
+    try { return new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'long', year: 'numeric' }); }
+    catch (err) { return iso; }
+  }
+
+  // ---- Belt icon (simple straight-across colored band, inline SVG) -----------
+  function starPath(cx, cy, r) {
+    var pts = [];
+    for (var i = 0; i < 10; i++) {
+      var ang = (Math.PI / 5) * i - Math.PI / 2;
+      var rad = i % 2 ? r * 0.42 : r;
+      pts.push((cx + rad * Math.cos(ang)).toFixed(1) + ',' + (cy + rad * Math.sin(ang)).toFixed(1));
+    }
+    return 'M' + pts.join('L') + 'Z';
+  }
+  function isLight(hex) {
+    var h = String(hex || '').replace('#', '');
+    if (h.length !== 6) return false;
+    var r = parseInt(h.slice(0, 2), 16), g = parseInt(h.slice(2, 4), 16), b = parseInt(h.slice(4, 6), 16);
+    return (0.299 * r + 0.587 * g + 0.114 * b) > 186;
+  }
+  // rank: a rankView-shaped object (may be synthetic). Returns an inline SVG string.
+  function beltIcon(r, opts) {
+    opts = opts || {};
+    if (!r) return '';
+    var band = r.bandColor || PALETTE.white;
+    var stroke = isLight(band) ? '#94a3b8' : 'rgba(15,23,42,0.28)';
+    var parts = [];
+    // Base band.
+    if (r.redblack) {
+      parts.push('<rect x="6" y="15" width="74" height="18" fill="' + PALETTE.red + '"/>');
+      parts.push('<rect x="80" y="15" width="74" height="18" fill="' + PALETTE.black + '"/>');
+      parts.push('<rect x="6" y="15" width="148" height="18" rx="5" fill="none" stroke="' + stroke + '" stroke-width="1"/>');
+    } else {
+      parts.push('<rect x="6" y="15" width="148" height="18" rx="5" fill="' + band + '" stroke="' + stroke + '" stroke-width="1"/>');
+    }
+    // Songahm "Decided" — a black stripe near the tip.
+    if (r.decided) parts.push('<rect x="124" y="15" width="12" height="18" fill="' + PALETTE.black + '"/>');
+    // Black-belt gold stripes (1–4).
+    if (r.stripeCount) {
+      for (var s = 0; s < r.stripeCount; s++) {
+        parts.push('<rect x="' + (112 + s * 9) + '" y="15" width="4" height="18" rx="1" fill="' + GOLD + '"/>');
+      }
+    }
+    // Black-belt gold stars (5th–9th → 1..5).
+    if (r.starCount && r.system === 'taekwondo') {
+      for (var k = 0; k < r.starCount; k++) {
+        parts.push('<path d="' + starPath(120 + k * 15, 24, 6) + '" fill="' + GOLD + '"/>');
+      }
+    }
+    // Mini-tiger row of colored stars on the white band.
+    if (r.starCount && r.system === 'mini_tigers') {
+      var total = r.starCount;
+      var startX = 80 - ((total - 1) * 16) / 2;
+      for (var m = 0; m < total; m++) {
+        parts.push('<path d="' + starPath(startX + m * 16, 24, 6.5) + '" fill="' + (r.starColor || PALETTE.orange) + '" stroke="#78350f" stroke-width="0.6"/>');
+      }
+    }
+    var label = opts.alt || r.name || 'Belt';
+    return '<svg class="belt-svg" viewBox="0 0 160 48" role="img" aria-label="' + String(label).replace(/"/g, '') + ' belt">' + parts.join('') + '</svg>';
+  }
+
+  // ---- System + rank resolution from a preview person -----------------------
+  var TKD_SOLID = { white: 'white', orange: 'orange', yellow: 'yellow' };
+  var TKD_SPLIT = { camo: 1, green: 1, purple: 1, blue: 1, brown: 1, red: 1 };
+  function systemOf(who) {
+    if (!who || who.role === 'parent') return null;
+    if (who.beltSystem) {
+      var b = String(who.beltSystem).toLowerCase();
+      if (b === 'goninja') return 'goninja';
+      if (CATALOG[b]) return b;
+      if (b === 'songahm' || b === 'tkd') return 'taekwondo';
+      if (b === 'tiger') return 'tigers';
+      if (b === 'mini_tiger' || b === 'mini') return 'mini_tigers';
+    }
+    var pc = String(who.programCode || '').toLowerCase();
+    if (pc === 'goninja') return 'goninja';
+    if (pc === 'mini_tiger') return 'mini_tigers';
+    if (pc === 'tiger') return 'tigers';
+    if (pc === 'songahm') return 'taekwondo';
+    if (who.beltRank === 'all') return 'goninja';
+    return 'taekwondo';
+  }
+  function resolveKey(system, who) {
+    if (!system || system === 'goninja' || !CATALOG[system]) return null;
+    if (who && who.rankKey && rankByKey(system, who.rankKey)) return who.rankKey;
+    var id = String((who && who.rankId) || '').toLowerCase();
+    if (system === 'taekwondo') {
+      if (id === 'black') return 'bb1';
+      if (id === 'redblack' || id === 'red_black' || id === 'red/black') return 'red_black';
+      if (TKD_SOLID[id]) return id;
+      if (TKD_SPLIT[id]) return id + '_recommended';
+      return 'white';
+    }
+    if (system === 'tigers') return rankByKey('tigers', id) ? id : 'turtle';
+    if (system === 'mini_tigers') return ''; // pre-first-star white belt
+    return null;
+  }
+  function syntheticWhite(system, label) {
+    return rank({ system: system, index: -1, key: '', name: label || 'White Belt', bandColor: PALETTE.white });
+  }
+
+  // Build a GET /v1/members/:id/rank-shaped state for a preview person.
+  // opts.live = a live rank body (preferred); opts.pending = { toKey } self-report.
+  function stateFor(who, opts) {
+    opts = opts || {};
+    var asOf = opts.today || new Date().toISOString().slice(0, 10);
+    if (opts.live && opts.live.system) {
+      var lv = opts.live;
+      return {
+        system: lv.system, hasLadder: true,
+        verified: lv.verified, selfReported: lv.selfReported || null, nextRank: lv.nextRank || null,
+        projectedTestDate: lv.projectedTestDate || null, projectedTestWeeksOut: lv.projectedTestWeeksOut || null,
+        stripesEarned: lv.stripesEarned || 0, pendingRequests: lv.pendingRequests || [], live: true,
+      };
+    }
+    var system = systemOf(who);
+    var stripes = (who && (who.stripes != null ? who.stripes : who.stripesEarned)) || 0;
+    if (!system || system === 'goninja') {
+      return {
+        system: system || null, hasLadder: false,
+        verified: syntheticWhite('goninja', 'Go Ninja'), selfReported: null, nextRank: null,
+        projectedTestDate: null, projectedTestWeeksOut: null, stripesEarned: stripes, pendingRequests: [], live: false,
+      };
+    }
+    var vKey = resolveKey(system, who);
+    var verified = vKey ? rankByKey(system, vKey) : (system === 'mini_tigers' ? syntheticWhite('mini_tigers') : rankByKey(system, 'white'));
+    var vIdx = verified ? verified.index : -1;
+    // A local pending self-report drives the projection (verified does not move).
+    var selfReported = null, projIdx = vIdx;
+    if (opts.pending && opts.pending.toKey != null) {
+      selfReported = opts.pending.toKey === '' ? syntheticWhite(system) : rankByKey(system, opts.pending.toKey);
+      if (selfReported) projIdx = selfReported.index;
+    }
+    var proj = projectedTest(system, projIdx, stripes, asOf);
+    return {
+      system: system, hasLadder: true,
+      verified: verified, selfReported: selfReported, nextRank: nextRank(system, projIdx),
+      projectedTestDate: proj ? proj.date : null, projectedTestWeeksOut: proj ? proj.weeksOut : null,
+      stripesEarned: stripes, pendingRequests: [], live: false,
+    };
+  }
+
+  // Ranks a member may self-correct to (within ±MAX_SELF_DELTA of verified, current excluded).
+  function pickOptions(system, verifiedIdx) {
+    var list = CATALOG[system] || [];
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var d = i - verifiedIdx;
+      if (d === 0) continue;
+      if (Math.abs(d) > MAX_SELF_DELTA) continue;
+      out.push(assign({ delta: d }, list[i]));
+    }
+    return out;
+  }
+
+  root.CrmBelts = {
+    PALETTE: PALETTE, MAX_SELF_DELTA: MAX_SELF_DELTA,
+    ladder: ladder, rankByKey: rankByKey, rankIndexOf: rankIndexOf, nextRank: nextRank,
+    projectedTest: projectedTest, prettyDate: prettyDate,
+    beltIcon: beltIcon, systemOf: systemOf, resolveKey: resolveKey, stateFor: stateFor, pickOptions: pickOptions,
+  };
+})(typeof window !== 'undefined' ? window : this);
+
 (function () {
   var rules = window.CrmRules;
   var data = window.CRM_PREVIEW;
@@ -28,6 +308,11 @@
     signOpen: false,
     billingLive: null,
     cardOnFile: null,
+    product: '',          // Pro Shop: open product detail (sku), '' = storefront grid
+    rankPanel: null,      // Update My Rank: person id whose picker is open, else null
+    rankPick: '',         // the rank key currently selected in the picker
+    rankPending: {},      // preview self-reports by person id: { toKey, at }
+    rankLive: {},         // live GET /v1/members/:id/rank bodies by person id
   };
   var NAV = [
     ['home', 'Home', 'home'],
@@ -123,7 +408,7 @@
       '<header class="appbar"><div class="brand-row">' + uiLib.logo('mark') + (who.program === 'Go Ninja' ? uiLib.logo('go') : '') + '</div><div class="appbar-meta">' + (who.program === 'Go Ninja' ? 'Go Ninja' : 'Family') + '</div></header>' +
       '<div class="layout"><nav class="sidebar" aria-label="Sections">' + sideNav() + '</nav><main class="main">' +
       switcher() + uiLib.toast(ui.toast) + body(who) +
-      '</main></div>' + bottom() + sheet() +
+      '</main></div>' + bottom() + sheet() + rankSheet() +
       '</div></div>';
     if (window.CrmWaivers) window.CrmWaivers.mount(document);
     revealFocus();
@@ -267,7 +552,7 @@
     var attention = cardDue + waiverHome;
     var attnBlock = attention ? '<h2 class="attn-head">Needs your attention</h2>' + attention : '';
     return '<h1>Hi, ' + esc(who.first) + '</h1>' + gate + '<p class="lede">Here is what to do next.</p>' + attnBlock +
-      banners + nextHtml + readyHtml + refer +
+      banners + nextHtml + (who.role !== 'parent' ? beltStrip(who) : '') + readyHtml + refer +
       '<div class="tiles">' +
       tile('classes', 'Book a Class', 'See this week') +
       tile('practice', 'Practice Videos', rules.cycleTheme(store.today)) +
@@ -291,36 +576,147 @@
     return (order.lines || []).map(function (line) { return line.qty + ' ' + line.name; }).join(', ');
   }
 
-  // Belt ladder (ATA Songahm) for the rank-date projection. RANK_CYCLE_MONTHS is
-  // an estimate for the testing cadence at steady attendance — tune it (or move it
-  // to per-school config) when the real pace is confirmed.
-  var BELT_LADDER = [
-    { id: 'white', name: 'White' }, { id: 'orange', name: 'Orange' }, { id: 'yellow', name: 'Yellow' },
-    { id: 'camo', name: 'Camo' }, { id: 'green', name: 'Green' }, { id: 'purple', name: 'Purple' },
-    { id: 'blue', name: 'Blue' }, { id: 'brown', name: 'Brown' }, { id: 'red', name: 'Red' },
-    { id: 'redblack', name: 'Red/Black' }, { id: 'black', name: '1st Degree Black' },
-  ];
-  var RANK_CYCLE_MONTHS = 3;
-  function rankIndex(id) { id = String(id || '').toLowerCase(); for (var i = 0; i < BELT_LADDER.length; i++) { if (BELT_LADDER[i].id === id) return i; } return 0; }
-  function projMonthYear(iso, addMonths) { var d = new Date(iso + 'T12:00:00'); d.setMonth(d.getMonth() + Math.round(addMonths)); return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }); }
-  function rankProjection(who) {
-    // Taekwondo belt students only — Go Ninja (beltRank 'all') has no belt ladder.
-    if (!who || who.role === 'parent' || who.beltRank === 'all') return '';
-    var idx = rankIndex(who.rankId);
-    var blackIdx = BELT_LADDER.length - 1;
-    var today = store.today || '2026-12-01';
-    if (idx >= blackIdx) {
-      return '<div class="card"><h3>🥋 Rank timeline</h3><p>' + esc(who.first) + ' is a Black Belt — congratulations! 🎉 Degree tests are set by the instructor.</p></div>';
+  // ---- Belt progression + rank self-update (window.CrmBelts is the catalog) ----
+  // The projection is wired to the GET /v1/members/:id/rank shape: live data when
+  // the sandbox answered for this member, otherwise derived from the sample person.
+  // A member self-correction is pending an instructor's confirm; the verified belt
+  // does not move. Nothing here charges.
+  var belts = window.CrmBelts;
+
+  function brandName(who) { return who && who.program === 'Go Ninja' ? 'Go Ninja' : 'LVLUP'; }
+  function brandClass(who) { return who && who.program === 'Go Ninja' ? 'brand-go' : 'brand-lvlup'; }
+
+  function beltState(who) {
+    if (!belts || !who || who.role === 'parent') return null;
+    return belts.stateFor(who, {
+      today: store.today,
+      live: ui.rankLive[who.id] || null,
+      pending: ui.rankPending[who.id] || null,
+    });
+  }
+
+  function fmtTestDate(iso) {
+    if (!iso) return '';
+    try { return new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }); }
+    catch (err) { return iso; }
+  }
+
+  function beltCell(rank, cls, caption) {
+    return '<div class="belt-cell ' + cls + '">' + belts.beltIcon(rank) + '<strong>' + esc(rank && rank.name ? rank.name : '—') + '</strong><small>' + esc(caption) + '</small></div>';
+  }
+
+  function pendingNote(state, who) {
+    var pend = (state.pendingRequests && state.pendingRequests[0]) || null;
+    var selfName = state.selfReported ? state.selfReported.name : (pend && pend.toRank ? pend.toRank : '');
+    if (!selfName) return '';
+    return '<div class="rank-pending" role="status"><span class="rank-pending-dot"></span>' +
+      'You reported <strong>' + esc(selfName) + '</strong> — pending ' + esc(who.first) + '’s instructor confirming. ' +
+      'The belt on file does not change until then.</div>';
+  }
+
+  // The Home "Your next {brand}" belt-progression strip.
+  function beltStrip(who) {
+    var state = beltState(who);
+    if (!state) return '';
+    var head = '<div class="belt-strip-head"><span class="kicker">Your next ' + esc(brandName(who)) + '</span>' +
+      (state.hasLadder ? '<button type="button" class="textbtn rank-edit" data-act="rank-open" data-id="' + esc(who.id) + '">Update My Rank</button>' : '') +
+      '</div>';
+    if (!state.hasLadder) {
+      // Go Ninja and other no-ladder brands: skill levels, no belt test ETA.
+      return '<section class="belt-strip ' + brandClass(who) + '">' + head +
+        '<div class="belt-progress solo">' + beltCell(state.verified, 'belt-now', 'Go Ninja levels') + '</div>' +
+        '<p class="belt-eta quiet">Go Ninja progresses by skill level. Your coach sets the next level.</p></section>';
     }
-    var sn = Math.max(1, who.stripesNeed || 1);
-    var frac = Math.min(1, (who.stripes + (who.classesNeed ? who.classes / who.classesNeed : 0)) / sn);
-    var toNext = Math.max(0.5, RANK_CYCLE_MONTHS * (1 - frac));
-    var next = BELT_LADDER[idx + 1];
-    var toBlack = toNext + RANK_CYCLE_MONTHS * (blackIdx - (idx + 1));
-    return '<div class="card"><h3>🥋 Rank timeline</h3>' +
-      '<div class="split"><strong>Next rank · ' + esc(next.name) + ' belt</strong><span>' + esc(projMonthYear(today, toNext)) + '</span></div>' +
-      '<div class="split"><strong>Black belt test</strong><span>' + esc(projMonthYear(today, toBlack)) + '</span></div>' +
-      '<p class="meta">Projected at steady attendance (~2 classes a week). Actual timing depends on attendance and testing readiness — your instructor sets the pace.</p></div>';
+    if (!state.nextRank) {
+      return '<section class="belt-strip ' + brandClass(who) + '">' + head +
+        '<div class="belt-progress solo">' + beltCell(state.verified, 'belt-now', 'Current belt') + '</div>' +
+        '<p class="belt-eta">🎉 Top of the ladder. Degree tests are set by your instructor.</p>' + pendingNote(state, who) + '</section>';
+    }
+    return '<section class="belt-strip ' + brandClass(who) + '">' + head +
+      '<div class="belt-progress">' +
+        beltCell(state.verified, 'belt-now', 'Current belt') +
+        '<span class="belt-arrow" aria-hidden="true">›</span>' +
+        beltCell(state.nextRank, 'belt-next', 'Next belt') +
+      '</div>' +
+      (state.projectedTestDate ? '<p class="belt-eta">🥋 Projected test · <strong>' + esc(fmtTestDate(state.projectedTestDate)) + '</strong></p>' : '') +
+      pendingNote(state, who) + '</section>';
+  }
+
+  // The fuller belt card for the Progress tab.
+  function rankCard(who) {
+    var state = beltState(who);
+    if (!state) return '';
+    var stripes = '';
+    if (who.stripesNeed) {
+      var pct = Math.round((Math.min(who.stripes || 0, who.stripesNeed) / Math.max(1, who.stripesNeed)) * 100);
+      stripes = '<p>' + esc(who.stripes || 0) + ' of ' + esc(who.stripesNeed) + ' stripes toward the next belt</p>' +
+        '<div class="bar"><span style="width:' + pct + '%"></span></div>' +
+        (who.classesNeed ? '<p class="meta">' + esc(who.classes || 0) + ' of ' + esc(who.classesNeed) + ' classes on this stripe</p>' : '');
+    }
+    var nextLine = state.hasLadder && state.nextRank
+      ? '<div class="belt-next-row">' + belts.beltIcon(state.nextRank) + '<div><strong>Next · ' + esc(state.nextRank.name) + '</strong>' +
+        (state.projectedTestDate ? '<div class="meta">Projected test ' + esc(fmtTestDate(state.projectedTestDate)) + '</div>' : '') + '</div></div>'
+      : (state.hasLadder ? '<p class="meta">🎉 Top of the ladder — degree tests are set by your instructor.</p>'
+        : '<p class="meta">Go Ninja progresses by skill level. Your coach sets the next level.</p>');
+    var editBtn = state.hasLadder
+      ? '<button type="button" class="big" data-act="rank-open" data-id="' + esc(who.id) + '">Update My Rank</button>'
+      : '';
+    return '<div class="card belt-card ' + brandClass(who) + '"><h3>Belt progress</h3>' +
+      '<div class="belt-hero">' + belts.beltIcon(state.verified) + '<div><strong>' + esc(state.verified.name) + '</strong><small>Current belt on file</small></div></div>' +
+      stripes + nextLine + pendingNote(state, who) + editBtn + '</div>';
+  }
+
+  // The "Update My Rank" sheet: pick a rank within ±2 of the verified rank.
+  function rankSheet() {
+    if (!ui.rankPanel || !belts) return '';
+    var who = uiLib.person(ui.rankPanel);
+    var state = beltState(who);
+    if (!state || !state.hasLadder || !state.verified) return '';
+    var verifiedIdx = state.verified.index != null ? state.verified.index
+      : belts.rankIndexOf(state.system, state.verified.key);
+    var options = belts.pickOptions(state.system, verifiedIdx);
+    var rows = options.map(function (opt) {
+      var on = ui.rankPick === opt.key ? ' on' : '';
+      var tag = opt.delta > 0 ? '+' + opt.delta : String(opt.delta);
+      return '<button type="button" class="rank-opt' + on + '" data-act="rank-pick" data-key="' + esc(opt.key) + '">' +
+        belts.beltIcon(opt) + '<span class="rank-opt-name">' + esc(opt.name) + '</span>' +
+        '<span class="rank-opt-delta ' + (opt.delta > 0 ? 'up' : 'down') + '">' + esc(tag) + '</span></button>';
+    }).join('');
+    var ready = ui.rankPick && options.some(function (o) { return o.key === ui.rankPick; });
+    return '<div class="sheet rank-sheet"><div class="panel"><h2>Update ' + esc(who.first) + '’s rank</h2>' +
+      '<div class="rank-current"><span class="meta">On file now</span><div class="belt-hero">' + belts.beltIcon(state.verified) + '<strong>' + esc(state.verified.name) + '</strong></div></div>' +
+      '<p class="lede">Pick the belt you believe is correct, within two ranks either way. Bigger changes go through your instructor. Your instructor confirms before the belt on file changes — nothing is charged.</p>' +
+      '<div class="rank-opts">' + (rows || '<p class="quiet">No nearby ranks to pick.</p>') + '</div>' +
+      '<div class="stack"><button type="button" class="big primary" data-act="rank-submit" data-id="' + esc(who.id) + '"' + (ready ? '' : ' disabled') + '>Send to my instructor</button>' +
+      '<button type="button" class="textbtn" data-act="rank-close">Cancel</button></div></div></div>';
+  }
+
+  // Submit a member self-correction. Records it locally as pending (the verified
+  // belt does NOT move — an instructor confirms), and best-effort posts to the
+  // gated sandbox endpoint when live. Never charges.
+  function submitRank(id) {
+    if (!belts) return;
+    var who = uiLib.person(id);
+    var state = beltState(who);
+    if (!state || !state.hasLadder) { toast('bad', 'This program has no belt ladder to update.'); return; }
+    var key = ui.rankPick;
+    if (!key && key !== '') { toast('bad', 'Pick a belt first.'); return; }
+    var picked = belts.rankByKey(state.system, key);
+    var label = picked ? picked.name : 'that belt';
+    ui.rankPending[id] = { toKey: key, at: Date.now() };
+    ui.rankPanel = null;
+    ui.rankPick = '';
+    if (uiLib.dataMode() === 'live' && uiLib.token()) {
+      render();
+      uiLib.api('/v1/members/' + encodeURIComponent(id) + '/rank/correct', { method: 'POST', body: { toRank: key } }).then(function (res) {
+        if (res.offline) toast('ok', 'Saved on this device. The sandbox is offline — your instructor still confirms before the belt changes. Nothing was charged.');
+        else if (res.status === 503) toast('ok', 'Noted for ' + who.first + '. Rank self-service is off on the sandbox, so this stays a preview. Your instructor confirms before the belt changes.');
+        else if (!res.ok) toast('ok', 'Noted for ' + who.first + '. The sandbox did not take it (preview ids are not live). Your instructor confirms before the belt changes.');
+        else toast('ok', 'Sent to ' + who.first + '’s instructor. The belt on file does not change until they confirm. Nothing was charged.');
+      });
+      return;
+    }
+    toast('ok', 'Sent ' + label + ' to ' + who.first + '’s instructor. The belt on file does not change until they confirm. Nothing was charged.');
   }
 
   function profile(who) {
@@ -328,7 +724,7 @@
     var credits = window.CrmScheduler && who.role !== 'parent' ? window.CrmScheduler.progressHtml(who, store.today, esc) : '';
     var compete = who.role !== 'parent' && window.CrmCompete ? window.CrmCompete.entryCard(who, esc) : '';
     var progress = who.role === 'parent' ? '' :
-      credits + '<div class="card"><h3>' + esc(who.belt) + ' belt</h3><p>' + esc(who.stripes) + ' of ' + esc(who.stripesNeed) + ' stripes toward the next belt</p><div class="bar"><span style="width:' + Math.round((who.stripes / Math.max(1, who.stripesNeed)) * 100) + '%"></span></div><p>' + esc(who.classes) + ' of ' + esc(who.classesNeed) + ' classes on this stripe</p></div>' + rankProjection(who) + compete;
+      credits + rankCard(who) + compete;
     var isStudent = who.role !== 'parent';
     var head = isStudent
       ? '<h1>' + esc(who.first) + '’s progress</h1><p class="lede">Belt, class credits, and what’s next. Tap a person up top to switch.</p>'
@@ -436,60 +832,175 @@
       (store.upgrade && store.upgrade.personId === who.id ? '<div class="card ready"><strong>Request saved.</strong><div>Nothing was charged.</div></div>' : '');
   }
 
-  function shop(who) {
-    var cats = ['All'].concat(catalog().map(function (item) { return item.category; }).filter(function (cat, i, list) { return list.indexOf(cat) === i; }));
-    var items = catalog().filter(function (item) { return ui.category === 'All' || item.category === ui.category; });
-    var subtotal = ui.cart.reduce(function (sum, line) {
-      var item = findItem(line.sku);
-      return sum + (item ? item.priceCents * line.qty : 0);
-    }, 0);
-    var shipping = ui.fulfill === 'ship_to_home' ? data.shippingCents : 0;
-    var liveShop = '';
-    if (uiLib.dataMode() === 'live') {
-      liveShop = uiLib.liveNote(ui.liveNote || 'Live sandbox catalog. Charges are off.');
-      if (!uiLib.token()) {
-        liveShop += ui.signOpen ? uiLib.signCard('member') : '<button type="button" class="big" data-act="sign-open">Sign in to the sandbox</button>';
-      } else liveShop += uiLib.signCard('member');
-    }
-    var giftBanner = '<a href="buy-gift.html" target="_blank" rel="noopener" style="display:flex;align-items:center;gap:12px;text-decoration:none;background:linear-gradient(135deg,#10131c,#2c4bff);color:#fff;border-radius:14px;padding:14px 16px;margin:0 0 14px;box-shadow:0 2px 10px rgba(44,75,255,.25);">' +
-      '<span style="font-size:26px;line-height:1;">🎁</span>' +
-      '<span style="flex:1;min-width:0;"><strong style="display:block;font-size:15px;">Gift cards</strong><span style="font-size:12.5px;opacity:.9;">Any amount — for classes, events, lessons, or the shop. Buy one for a family or friend →</span></span></a>';
-    return '<h1>Pro Shop</h1>' + liveShop + giftBanner + '<p class="lede">Pick a size, then choose pickup or shipping.</p>' +
-      '<div class="chips">' + cats.map(function (cat) {
-        return '<button type="button" class="chip' + (ui.category === cat ? ' on' : '') + '" data-act="shop-cat" data-cat="' + esc(cat) + '">' + esc(cat) + '</button>';
-      }).join('') + '</div>' +
-      items.map(function (item) {
-        var size = ui.sizes[item.sku] || '';
-        var mark = item.brand === 'goninja' ? '<div class="brand-row" style="margin-bottom:8px">' + uiLib.logo('go') + '</div>' : '';
-        return '<article class="product"><div class="product-art">' + art(item.sku) + '</div><div class="product-body">' + mark + '<h3>' + esc(item.name) + '</h3><p>' + esc(item.description) + '</p><div class="price">' + esc(uiLib.money(item.priceCents)) + '</div>' +
-          '<div class="chips">' + (item.variants || []).map(function (variant) {
-            return '<button type="button" class="chip' + (size === variant ? ' on' : '') + '" data-act="size" data-sku="' + esc(item.sku) + '" data-size="' + esc(variant) + '">' + esc(variant) + '</button>';
-          }).join('') + '</div>' +
-          '<button type="button" class="big" data-act="add-item" data-sku="' + esc(item.sku) + '"' + (size ? '' : ' disabled') + '>' + (size ? 'Add to bag' : 'Tap a size') + '</button></div></article>';
-      }).join('') + cartBlock(who, subtotal, shipping) + orderList(who);
-  }
+  // The seven member categories, in nav order (matches MEMBER_CATEGORIES). Any
+  // category the live catalog returns that is not listed is appended after these.
+  var CAT_ORDER = ['Uniforms', 'Apparel', 'Weapons', 'Training & Sparring', 'Gear Bags', 'Accessories & Gifts', 'Gift Cards'];
+  var MODE_LABEL = { studio_pickup: 'Pickup', ship_to_home: 'Ship', digital: 'Digital' };
+  var MODE_ICON = { studio_pickup: 'store', ship_to_home: 'truck', digital: 'spark' };
+  var MODE_GROUPS = ['studio_pickup', 'ship_to_home', 'digital'];
 
   function findItem(sku) {
     return catalog().filter(function (item) { return item.sku === sku; })[0];
   }
+  function itemModes(item) {
+    var m = (item && item.fulfillmentModes) || [];
+    return m.length ? m : ['studio_pickup'];
+  }
+  function defaultMode(item) {
+    var m = itemModes(item);
+    if (m.indexOf('studio_pickup') >= 0) return 'studio_pickup';
+    if (m.indexOf('ship_to_home') >= 0) return 'ship_to_home';
+    return m[0];
+  }
+  function shopCats() {
+    var present = {};
+    catalog().forEach(function (i) { present[i.category] = 1; });
+    var ordered = CAT_ORDER.filter(function (c) { return present[c]; });
+    catalog().forEach(function (i) { if (CAT_ORDER.indexOf(i.category) < 0 && ordered.indexOf(i.category) < 0) ordered.push(i.category); });
+    return ['All'].concat(ordered);
+  }
+  function stockBadge(item) {
+    var s = item.stockStatus;
+    if (s === 'out') return '<span class="stock out">Out of stock</span>';
+    if (s === 'low') return '<span class="stock low">Low stock</span>';
+    if (s === 'in') return '<span class="stock in">In stock</span>';
+    return '';
+  }
+  function productImg(item) {
+    return item.photoUrl
+      ? '<img class="product-photo" alt="" loading="lazy" src="' + esc(item.photoUrl) + '">'
+      : art(item.sku);
+  }
+  function brandMark(item) {
+    return item.brand === 'goninja' ? '<span class="brand-chip go">Go Ninja</span>' : '';
+  }
 
-  function cartBlock(who, subtotal, shipping) {
-    if (!ui.cart.length) return '<h2>Bag</h2><p class="quiet">Your bag is empty.</p>';
-    var lines = ui.cart.map(function (line) {
-      var item = findItem(line.sku);
-      return '<div class="split"><span>' + esc(line.qty + ' ' + (item ? item.name : line.sku) + ' · ' + line.variant) + '</span><span>' + esc(uiLib.money(item ? item.priceCents * line.qty : 0)) + '</span></div>';
+  function shopLiveHead() {
+    if (uiLib.dataMode() !== 'live') return '';
+    var head = uiLib.liveNote(ui.liveNote || 'Live sandbox catalog. Charges are off.');
+    if (!uiLib.token()) head += ui.signOpen ? uiLib.signCard('member') : '<button type="button" class="big" data-act="sign-open">Sign in to the sandbox</button>';
+    else head += uiLib.signCard('member');
+    return head;
+  }
+
+  function shop(who) {
+    if (ui.product) {
+      var detail = findItem(ui.product);
+      if (detail) return productDetail(who, detail);
+      ui.product = '';
+    }
+    var cats = shopCats();
+    var items = catalog().filter(function (item) { return ui.category === 'All' || item.category === ui.category; });
+    var grid = items.length
+      ? '<div class="shop-grid">' + items.map(function (item) {
+        return '<button type="button" class="product-tile" data-act="product-open" data-sku="' + esc(item.sku) + '">' +
+          '<span class="product-art">' + productImg(item) + brandMark(item) + '</span>' +
+          '<span class="product-tile-body"><strong>' + esc(item.name) + '</strong>' +
+          '<span class="price">' + esc(uiLib.money(item.priceCents)) + '</span>' + stockBadge(item) + '</span></button>';
+      }).join('') + '</div>'
+      : '<p class="quiet">Nothing in this category yet.</p>';
+    return '<h1>Pro Shop</h1>' + shopLiveHead() +
+      '<p class="lede">Shop ' + esc(brandName(who)) + ' gear. Tap an item for sizes, then pick up at your studio, ship it, or send it digitally. Preview only — nothing is charged.</p>' +
+      '<div class="chips shop-cats">' + cats.map(function (cat) {
+        return '<button type="button" class="chip' + (ui.category === cat ? ' on' : '') + '" data-act="shop-cat" data-cat="' + esc(cat) + '">' + esc(cat) + '</button>';
+      }).join('') + '</div>' +
+      grid + cartBlock(who) + orderList(who);
+  }
+
+  function productDetail(who, item) {
+    var size = ui.sizes[item.sku] || '';
+    var hasVariants = (item.variants || []).length > 0;
+    var needSize = hasVariants && !size;
+    var out = item.stockStatus === 'out';
+    var modes = itemModes(item);
+    var modeLine = modes.map(function (m) {
+      return '<span class="mode-tag">' + uiLib.icon(MODE_ICON[m] || 'spark') + (MODE_LABEL[m] || m) + (m === 'ship_to_home' ? ' · ' + uiLib.money(data.shippingCents) : m === 'studio_pickup' ? ' · Free' : '') + '</span>';
     }).join('');
+    var sizeChips = hasVariants
+      ? '<h3 class="field-head">Size</h3><div class="chips">' + item.variants.map(function (variant) {
+        return '<button type="button" class="chip' + (size === variant ? ' on' : '') + '" data-act="size" data-sku="' + esc(item.sku) + '" data-size="' + esc(variant) + '">' + esc(variant) + '</button>';
+      }).join('') + '</div>'
+      : '';
+    var btn = out
+      ? '<button type="button" class="big" disabled>Out of stock</button>'
+      : '<button type="button" class="big primary" data-act="add-item" data-sku="' + esc(item.sku) + '"' + (needSize ? ' disabled' : '') + '>' + (needSize ? 'Tap a size' : 'Add to bag') + '</button>';
+    return '<button type="button" class="textbtn shop-back" data-act="product-back">‹ Back to the shop</button>' +
+      '<article class="product-detail ' + (item.brand === 'goninja' ? 'brand-go' : 'brand-lvlup') + '">' +
+      '<div class="product-detail-art">' + productImg(item) + brandMark(item) + '</div>' +
+      '<div class="product-detail-body"><h1>' + esc(item.name) + '</h1>' +
+      '<div class="product-detail-meta"><span class="price">' + esc(uiLib.money(item.priceCents)) + '</span>' + stockBadge(item) + '</div>' +
+      '<p>' + esc(item.description) + '</p>' +
+      sizeChips +
+      '<div class="mode-tags">' + modeLine + '</div>' +
+      btn + '</div></article>' + cartBlock(who) + orderList(who);
+  }
+
+  function cartLineCents(line) {
+    var item = findItem(line.sku);
+    return item ? item.priceCents * line.qty : 0;
+  }
+  function cartGroups() {
+    var groups = {};
+    ui.cart.forEach(function (line, i) {
+      var item = findItem(line.sku);
+      var mode = line.mode || (item ? defaultMode(item) : 'studio_pickup');
+      (groups[mode] = groups[mode] || []).push({ line: line, index: i, item: item });
+    });
+    return groups;
+  }
+
+  function cartLineRow(entry) {
+    var line = entry.line, item = entry.item, i = entry.index;
+    var name = (item ? item.name : line.sku) + (line.variant ? ' · ' + line.variant : '');
+    var modes = item ? itemModes(item) : ['studio_pickup'];
+    var moveChips = modes.length > 1
+      ? '<div class="line-modes">' + modes.map(function (m) {
+        var on = (line.mode || defaultMode(item)) === m ? ' on' : '';
+        return '<button type="button" class="chip tiny' + on + '" data-act="line-mode" data-i="' + i + '" data-mode="' + m + '">' + (MODE_LABEL[m] || m) + '</button>';
+      }).join('') + '</div>'
+      : '';
+    return '<div class="cart-line"><div class="cart-line-main"><strong>' + esc(name) + '</strong>' +
+      '<div class="qty"><button type="button" class="qtybtn" data-act="line-dec" data-i="' + i + '" aria-label="Fewer">−</button>' +
+      '<span>' + esc(line.qty) + '</span>' +
+      '<button type="button" class="qtybtn" data-act="line-inc" data-i="' + i + '" aria-label="More">+</button>' +
+      '<button type="button" class="textbtn line-remove" data-act="line-remove" data-i="' + i + '">Remove</button></div>' + moveChips + '</div>' +
+      '<span class="cart-line-price">' + esc(uiLib.money(cartLineCents(line))) + '</span></div>';
+  }
+
+  function groupOptions(mode) {
+    if (mode === 'ship_to_home') {
+      return '<div class="stack ship-fields"><label>Street<input id="ship-line" value="' + esc(ui.address.line1) + '"></label>' +
+        '<label>City<input id="ship-city" value="' + esc(ui.address.city) + '"></label>' +
+        '<div class="row"><label>State<input id="ship-region" value="' + esc(ui.address.region) + '"></label><label>ZIP<input id="ship-postal" value="' + esc(ui.address.postal) + '"></label></div>' +
+        '<p class="meta">Sample home for this preview. Edit it if you want. Shipping ' + esc(uiLib.money(data.shippingCents)) + '.</p></div>';
+    }
+    if (mode === 'digital') {
+      return '<p class="meta">Emailed to the address on your account. Nothing ships.</p>';
+    }
     var schools = data.schools.map(function (row) {
       return '<button type="button" class="chip' + (ui.pickupSchool === row.id ? ' on' : '') + '" data-act="cart-school" data-id="' + esc(row.id) + '">' + esc(row.name) + '</button>';
     }).join('');
-    var ship = ui.fulfill === 'ship_to_home'
-      ? '<div class="stack"><label>Street<input id="ship-line" value="' + esc(ui.address.line1) + '"></label><label>City<input id="ship-city" value="' + esc(ui.address.city) + '"></label><div class="row"><label>State<input id="ship-region" value="' + esc(ui.address.region) + '"></label><label>ZIP<input id="ship-postal" value="' + esc(ui.address.postal) + '"></label></div><p class="meta">Sample home for this preview. Edit it if you want.</p></div>'
-      : '<div class="chips">' + schools + '</div><p class="meta">' + esc(uiLib.school(ui.pickupSchool).city) + '</p>';
-    return '<h2>Bag</h2><div class="card">' + lines +
-      '<button type="button" class="choice' + (ui.fulfill === 'studio_pickup' ? ' on' : '') + '" data-act="cart-method" data-method="studio_pickup">' + uiLib.icon('store') + '<span class="grow"><strong>Pick up at my studio (Free)</strong><small>Ready at the front desk</small></span></button>' +
-      '<button type="button" class="choice' + (ui.fulfill === 'ship_to_home' ? ' on' : '') + '" data-act="cart-method" data-method="ship_to_home">' + uiLib.icon('truck') + '<span class="grow"><strong>Ship to my home (' + esc(uiLib.money(data.shippingCents)) + ')</strong><small>Sandbox preview shipping</small></span></button>' +
-      ship +
-      '<div class="split"><span>Total</span><strong>' + esc(uiLib.money(subtotal + shipping)) + '</strong></div>' +
+    return '<div class="chips">' + schools + '</div><p class="meta">Ready at ' + esc(uiLib.school(ui.pickupSchool).name) + ' · ' + esc(uiLib.school(ui.pickupSchool).city) + '</p>';
+  }
+
+  function cartBlock(who) {
+    if (!ui.cart.length) return '<h2>Bag</h2><p class="quiet">Your bag is empty.</p>';
+    var groups = cartGroups();
+    var grand = 0;
+    var blocks = MODE_GROUPS.filter(function (m) { return groups[m]; }).map(function (mode) {
+      var entries = groups[mode];
+      var sub = entries.reduce(function (sum, e) { return sum + cartLineCents(e.line); }, 0);
+      var shipping = mode === 'ship_to_home' ? data.shippingCents : 0;
+      grand += sub + shipping;
+      var head = '<div class="cart-group-head">' + uiLib.icon(MODE_ICON[mode] || 'spark') + '<strong>' + (MODE_LABEL[mode] || mode) +
+        '</strong><span class="meta">' + (mode === 'studio_pickup' ? 'Pick up at your studio' : mode === 'ship_to_home' ? 'Ship to your home' : 'Delivered by email') + '</span></div>';
+      var shipLine = shipping ? '<div class="split"><span>Shipping</span><span>' + esc(uiLib.money(shipping)) + '</span></div>' : '';
+      return '<div class="card cart-group">' + head + entries.map(cartLineRow).join('') + groupOptions(mode) + shipLine +
+        '<div class="split"><span>Subtotal</span><strong>' + esc(uiLib.money(sub + shipping)) + '</strong></div></div>';
+    }).join('');
+    return '<h2>Your bag</h2>' + blocks +
+      '<div class="card cart-total"><div class="split"><span>Total</span><strong>' + esc(uiLib.money(grand)) + '</strong></div>' +
+      '<p class="meta">Preview checkout. No card is charged.</p>' +
       '<button type="button" class="big primary" data-act="place-order">Place sandbox preview order</button></div>';
   }
 
@@ -831,6 +1342,10 @@ function hostPanel() {
       return;
     }
     if (act === 'sign-open') { ui.signOpen = true; render(); return; }
+    if (act === 'rank-open') { ui.rankPanel = el.getAttribute('data-id'); ui.rankPick = ''; ui.more = false; render(); return; }
+    if (act === 'rank-close') { ui.rankPanel = null; ui.rankPick = ''; render(); return; }
+    if (act === 'rank-pick') { ui.rankPick = el.getAttribute('data-key'); render(); return; }
+    if (act === 'rank-submit') { submitRank(el.getAttribute('data-id')); return; }
     if (window.CrmProfile && window.CrmProfile.handle(act, el, { toast: toast, render: render, today: store.today, mode: 'parent', ui: ui, memberId: who.id })) return;
     if (act === 'close-more') { ui.more = false; render(); return; }
     if (act === 'connect') { ui.more = false; ui.connect = true; render(); return; }
@@ -856,20 +1371,37 @@ function hostPanel() {
       return;
     }
     if (act === 'shop-cat') { ui.category = el.getAttribute('data-cat'); render(); return; }
+    if (act === 'product-open') { ui.product = el.getAttribute('data-sku'); render(); return; }
+    if (act === 'product-back') { ui.product = ''; render(); return; }
     if (act === 'size') { ui.sizes[el.getAttribute('data-sku')] = el.getAttribute('data-size'); render(); return; }
     if (act === 'add-item') {
       var sku = el.getAttribute('data-sku');
-      var variant = ui.sizes[sku];
-      if (!variant) return;
-      var existing = ui.cart.filter(function (line) { return line.sku === sku && line.variant === variant; })[0];
+      var item = findItem(sku);
+      if (!item) return;
+      var hasVariants = (item.variants || []).length > 0;
+      var variant = hasVariants ? ui.sizes[sku] : '';
+      if (hasVariants && !variant) return;
+      if (item.stockStatus === 'out') { toast('bad', 'That item is out of stock.'); return; }
+      var mode = defaultMode(item);
+      var existing = ui.cart.filter(function (line) { return line.sku === sku && line.variant === variant && line.mode === mode; })[0];
       if (existing) existing.qty += 1;
-      else ui.cart.push({ sku: sku, variant: variant, qty: 1 });
-      toast('ok', 'Added to your bag.');
+      else ui.cart.push({ sku: sku, variant: variant, qty: 1, mode: mode });
+      ui.product = '';
+      toast('ok', item.name + ' added to your bag.');
       return;
     }
-    if (act === 'cart-method') {
-      if (ui.fulfill === 'ship_to_home') readAddress();
-      ui.fulfill = el.getAttribute('data-method');
+    if (act === 'line-inc') { var li = Number(el.getAttribute('data-i')); if (ui.cart[li]) ui.cart[li].qty += 1; render(); return; }
+    if (act === 'line-dec') {
+      var ld = Number(el.getAttribute('data-i'));
+      if (ui.cart[ld]) { ui.cart[ld].qty -= 1; if (ui.cart[ld].qty <= 0) ui.cart.splice(ld, 1); }
+      render();
+      return;
+    }
+    if (act === 'line-remove') { var lr = Number(el.getAttribute('data-i')); if (ui.cart[lr]) ui.cart.splice(lr, 1); render(); return; }
+    if (act === 'line-mode') {
+      if (ui.cart.some(function (l) { return l.mode === 'ship_to_home'; })) readAddress();
+      var lm = Number(el.getAttribute('data-i'));
+      if (ui.cart[lm]) ui.cart[lm].mode = el.getAttribute('data-mode');
       render();
       return;
     }
@@ -1131,56 +1663,65 @@ function hostPanel() {
   function placeOrder(who) {
     if (!ui.cart.length) { toast('bad', 'Add an item first.'); return; }
     if (who.role === 'parent') { toast('bad', 'Tap a student first, then place the order for them.'); return; }
-    var shippingCents = 0;
+    var groups = cartGroups();
     var address = null;
-    var pickup = null;
-    if (ui.fulfill === 'ship_to_home') {
+    if (groups.ship_to_home) {
       address = readAddress();
       if (!address.line1 || !address.city || !/^[A-Z]{2}$/.test(address.region) || !/^[0-9]{5}$/.test(address.postal)) {
-        toast('bad', 'Add a street, city, state, and ZIP.');
+        toast('bad', 'Add a street, city, state, and ZIP for the shipped items.');
         return;
       }
-      shippingCents = data.shippingCents;
-    } else pickup = ui.pickupSchool;
-    var lines = ui.cart.map(function (line) {
-      var item = findItem(line.sku);
-      return { name: item.name, variant: line.variant, qty: line.qty, lineCents: item.priceCents * line.qty };
-    });
-    var subtotal = lines.reduce(function (sum, line) { return sum + line.lineCents; }, 0);
-    store.orders.unshift({
-      id: 'local-' + Date.now(),
-      personId: who.id,
-      lines: lines,
-      fulfillmentMethod: ui.fulfill,
-      pickupLocationId: pickup,
-      shippingAddress: address,
-      shippingCents: shippingCents,
-      trackingNumber: null,
-      fulfillmentStatus: 'ordered',
-      subtotalCents: subtotal,
-      totalCents: subtotal + shippingCents,
+    }
+    var pickup = ui.pickupSchool;
+    // One preview order per fulfillment group — pickup, ship, and digital stay
+    // separate the way they would in real fulfillment.
+    var madeLive = [];
+    MODE_GROUPS.forEach(function (mode) {
+      var entries = groups[mode];
+      if (!entries) return;
+      var lines = entries.map(function (e) {
+        return { name: e.item ? e.item.name : e.line.sku, variant: e.line.variant, qty: e.line.qty, lineCents: cartLineCents(e.line) };
+      });
+      var subtotal = lines.reduce(function (sum, l) { return sum + l.lineCents; }, 0);
+      var shipping = mode === 'ship_to_home' ? data.shippingCents : 0;
+      store.orders.unshift({
+        id: 'local-' + mode + '-' + Date.now() + '-' + madeLive.length,
+        personId: who.id,
+        lines: lines,
+        // orderStatusLabel only knows pickup/ship; a digital item reads as delivered.
+        fulfillmentMethod: mode === 'studio_pickup' ? 'studio_pickup' : 'ship_to_home',
+        pickupLocationId: mode === 'studio_pickup' ? pickup : null,
+        shippingAddress: mode === 'ship_to_home' ? address : null,
+        shippingCents: shipping,
+        trackingNumber: null,
+        fulfillmentStatus: mode === 'studio_pickup' ? 'ordered' : mode === 'digital' ? 'delivered' : 'ordered',
+        subtotalCents: subtotal,
+        totalCents: subtotal + shipping,
+        digital: mode === 'digital',
+      });
+      if (mode !== 'digital') madeLive.push({ mode: mode, lines: lines });
     });
     ui.cart = [];
     save();
-    var local = ui.fulfill === 'studio_pickup'
-      ? 'Preview order placed for pickup at ' + uiLib.school(pickup).name + '. Nothing was charged.'
-      : 'Preview order placed to ship. Nothing was charged.';
     if (uiLib.dataMode() !== 'live' || !uiLib.token()) {
-      toast('ok', local + (uiLib.dataMode() === 'live' ? ' Sign in to send it to the sandbox.' : ''));
+      toast('ok', 'Preview order placed. Nothing was charged.' + (uiLib.dataMode() === 'live' ? ' Sign in to send it to the sandbox.' : ''));
       return;
     }
-    var payload = {
-      memberId: who.id,
-      fulfillmentMethod: ui.fulfill,
-      lines: uiLines(lines),
-    };
-    if (ui.fulfill === 'studio_pickup') payload.pickupLocationId = pickup;
-    else payload.shippingAddress = address;
-    uiLib.api('/v1/pro-shop/orders', { method: 'POST', body: payload }).then(function (res) {
-      if (res.offline) toast('bad', 'Saved on this device. The sandbox API is offline. Nothing was charged.');
-      else if (!res.ok || (res.body && res.body.charged !== false && res.body.charged !== undefined && res.body.chargesEnabled !== false)) {
-        toast('ok', 'Saved on this device. The sandbox did not take this preview family. Nothing was charged.');
-      } else toast('ok', 'Sandbox order saved. Nothing was charged.');
+    if (!madeLive.length) { toast('ok', 'Preview order placed. Nothing was charged.'); return; }
+    var pending = madeLive.length;
+    var failed = false;
+    madeLive.forEach(function (g) {
+      var payload = { memberId: who.id, fulfillmentMethod: g.mode, lines: uiLines(g.lines) };
+      if (g.mode === 'studio_pickup') payload.pickupLocationId = pickup;
+      else payload.shippingAddress = address;
+      uiLib.api('/v1/pro-shop/orders', { method: 'POST', body: payload }).then(function (res) {
+        if (res.offline || !res.ok) failed = true;
+        if (--pending === 0) {
+          toast('ok', failed
+            ? 'Saved on this device. The sandbox did not take every group (preview family). Nothing was charged.'
+            : 'Sandbox order saved. Nothing was charged.');
+        }
+      });
     });
   }
 
@@ -1244,29 +1785,55 @@ function hostPanel() {
       else ui.liveNote = 'The sandbox answered. This page will not send a charge.';
       render();
     });
-    uiLib.api('/v1/pro-shop/items').then(function (res) {
-      if (res.offline || !res.ok || !res.body || !res.body.items) {
-        ui.catalog = null;
-        if (res.offline) ui.liveNote = 'The sandbox API is offline. Showing the sample catalog. Nothing was charged.';
+    // The public member storefront read (#178): grouped, with photoUrl + stock.
+    // Falls back to the older /v1/pro-shop/items shape, then the sample catalog.
+    function mapCatalogItem(item) {
+      return {
+        id: item.id || item.sku,
+        sku: item.sku,
+        name: item.name,
+        brand: item.brand,
+        category: item.category,
+        description: item.description,
+        priceCents: item.priceCents,
+        photoUrl: item.photoUrl || null,
+        variants: item.variants || [],
+        fulfillmentModes: item.fulfillmentModes || [],
+        stockStatus: item.stockStatus != null ? item.stockStatus : null,
+      };
+    }
+    uiLib.api('/v1/shop/catalog').then(function (res) {
+      if (!res.offline && res.ok && res.body && res.body.groups) {
+        var flat = [];
+        res.body.groups.forEach(function (g) { (g.items || []).forEach(function (it) { flat.push(mapCatalogItem(it)); }); });
+        ui.catalog = flat.length ? flat : null;
+        ui.liveNote = res.body.charges === false ? 'Live sandbox catalog. Charges are off.' : 'Catalog loaded. This page will not send a charge.';
         render();
         return;
       }
-      ui.catalog = res.body.items.map(function (item) {
-        return {
-          sku: item.sku,
-          name: item.name,
-          brand: item.brand,
-          category: item.category,
-          description: item.description,
-          priceCents: item.priceCents,
-          variants: item.variants || [],
-          fulfillmentModes: item.fulfillmentModes || [],
-        };
+      // Fallback to the staff items endpoint.
+      uiLib.api('/v1/pro-shop/items').then(function (res2) {
+        if (res2.offline || !res2.ok || !res2.body || !res2.body.items) {
+          ui.catalog = null;
+          if (res2.offline) ui.liveNote = 'The sandbox API is offline. Showing the sample catalog. Nothing was charged.';
+          render();
+          return;
+        }
+        ui.catalog = res2.body.items.map(mapCatalogItem);
+        ui.liveNote = res2.body.charges === false ? 'Live sandbox catalog. Charges are off.' : 'Catalog loaded. This page will not send a charge.';
+        render();
       });
-      ui.liveNote = res.body.charges === false ? 'Live sandbox catalog. Charges are off.' : 'Catalog loaded. This page will not send a charge.';
-      render();
     });
     if (!uiLib.token()) return;
+    // Belt progression from the real rank backend (GET /v1/members/:id/rank).
+    // Preview member ids are not UUIDs, so this usually 400s and the belt strip
+    // falls back to the sample rank — exactly the documented preview behavior.
+    (function () {
+      var pid = store.personId;
+      uiLib.api('/v1/members/' + encodeURIComponent(pid) + '/rank').then(function (res) {
+        if (res.ok && res.body && res.body.system) { ui.rankLive[pid] = res.body; render(); }
+      });
+    })();
     uiLib.api('/v1/financials/summary?scope=all&period=month').then(function (res) {
       if (res.ok && res.body && res.body.tiles) { ui.billingLive = res.body; render(); }
     });
