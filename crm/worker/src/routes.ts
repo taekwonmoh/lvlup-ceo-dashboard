@@ -28,7 +28,7 @@ import { handleWave1, isPublicWave1Path, isStaffWave1Path } from '../../src/wave
 import { handleWave2, isStaffWave2Path, quoteProcessingFee } from '../../src/wave2-routes.ts';
 import { handleClassScheduler, isClassSchedulerPath } from '../../src/class-scheduler-routes.ts';
 import { handleWaivers, isPublicWaiverPath, isWaiverPath } from '../../src/waiver-routes.ts';
-import { handleProShop, isProShopPath, isPublicProShopPath } from '../../src/pro-shop.ts';
+import { handleProShop, handleShop, isProShopPath, isPublicProShopPath, isPublicShopPath, isShopPath } from '../../src/pro-shop.ts';
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
 import { handleDesk } from '../../src/desk.ts';
 import { handleProductivity } from '../../src/productivity.ts';
@@ -346,6 +346,19 @@ export async function dispatchCrm(input: {
         env,
       });
     }
+    // Public member storefront catalog read (GET /v1/shop/catalog). No auth: it
+    // lists active catalog items only, same open posture as the pro-shop items read.
+    if (isPublicShopPath(method, parts)) {
+      return await handleShop({
+        method,
+        parts,
+        search: url.searchParams,
+        actor: null,
+        body: {},
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
     if (isPublicWave1Path(method, parts)) {
       return await handleWave1({
         method,
@@ -521,6 +534,19 @@ export async function dispatchCrm(input: {
     }
     if (isProShopPath(method, parts)) {
       return await handleProShop({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Staff storefront: inventory add/edit + the GymDesk catalog importer. Catalog
+    // writes only — orders stay preview-only and nothing here charges.
+    if (isShopPath(method, parts)) {
+      return await handleShop({
         method,
         parts,
         search: url.searchParams,

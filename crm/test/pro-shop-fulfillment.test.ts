@@ -16,6 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   handleProShop,
+  handleShop,
   canTransition,
   undoTarget,
   availableActions,
@@ -23,6 +24,9 @@ import {
   orderStatusLabel,
   nextFulfillmentStatus,
   isProShopPath,
+  isShopPath,
+  isPublicShopPath,
+  stockStatus,
   type ProShopEnv,
 } from '../src/pro-shop.ts';
 import type { Actor } from '../src/auth.ts';
@@ -520,4 +524,275 @@ test('the charge gate stays shut: no write carries charged=true and charges_disa
   assert.equal((ok.body as any).charged, false);
   assert.equal((ok.body as any).preview, true);
   assert.equal(mock.seenSql.some(s => s.toLowerCase().includes('charged = true') || s.toLowerCase().includes("charged = 't'")), false);
+});
+
+// ===========================================================================
+// Part C — storefront catalog + staff inventory (shop routes)
+// ===========================================================================
+
+test('stockStatus thresholds: not-tracked (null), out (0), low (<=threshold), in', () => {
+  assert.equal(stockStatus(null), null);        // print-on-demand / gift cards — no badge
+  assert.equal(stockStatus(undefined), null);
+  assert.equal(stockStatus(0), 'out');
+  assert.equal(stockStatus(0, 3), 'out');
+  assert.equal(stockStatus(3, 5), 'low');       // at the threshold
+  assert.equal(stockStatus(5, 5), 'low');
+  assert.equal(stockStatus(6, 5), 'in');
+  assert.equal(stockStatus(2), 'low');          // default threshold 5
+  assert.equal(stockStatus(5), 'low');
+  assert.equal(stockStatus(50), 'in');
+});
+
+test('isShopPath / isPublicShopPath admit the catalog, inventory, and import routes', () => {
+  assert.equal(isPublicShopPath('GET', ['v1', 'shop', 'catalog']), true);
+  assert.equal(isShopPath('GET', ['v1', 'shop', 'catalog']), true);
+  assert.equal(isShopPath('GET', ['v1', 'shop', 'inventory']), true);
+  assert.equal(isShopPath('POST', ['v1', 'shop', 'inventory']), true);
+  assert.equal(isShopPath('POST', ['v1', 'platform', 'shop', 'import']), true);
+  assert.equal(isShopPath('DELETE', ['v1', 'shop', 'inventory']), false);
+  assert.equal(isPublicShopPath('GET', ['v1', 'shop', 'inventory']), false);
+});
+
+type ItemRow = {
+  id: string;
+  sku: string;
+  name: string;
+  brand: string;
+  category: string;
+  description: string;
+  price_cents: number;
+  fulfillment_modes: string[];
+  variants: unknown[];
+  photo_url: string | null;
+  stock_qty: number | null;
+  low_stock_at: number;
+  active: boolean;
+  gymdesk_product_id: string | null;
+  sort_order: number;
+};
+
+/** In-memory pro_shop_items store for the catalog/inventory reads + add/edit. */
+function makeItemStore(seed: Partial<ItemRow>[] = []) {
+  const items: ItemRow[] = [];
+  const seenSql: string[] = [];
+  let seq = 0;
+  for (const s of seed) {
+    items.push({
+      id: s.id ?? uuid(++seq),
+      sku: s.sku ?? 'sku-' + seq,
+      name: s.name ?? 'Item ' + seq,
+      brand: s.brand ?? 'shared',
+      category: s.category ?? 'Apparel',
+      description: s.description ?? 'A thing.',
+      price_cents: s.price_cents ?? 1000,
+      fulfillment_modes: s.fulfillment_modes ?? ['studio_pickup'],
+      variants: s.variants ?? [],
+      photo_url: s.photo_url ?? null,
+      stock_qty: s.stock_qty ?? null,
+      low_stock_at: s.low_stock_at ?? 5,
+      active: s.active ?? true,
+      gymdesk_product_id: s.gymdesk_product_id ?? null,
+      sort_order: s.sort_order ?? seq,
+    });
+  }
+
+  const query = async (sql: string, params: unknown[] = []) => {
+    seenSql.push(sql);
+    const q = sql.toLowerCase();
+    if (q.includes('select') && q.includes('from pro_shop_items') && q.includes('where active = true')) {
+      return { rows: items.filter(i => i.active).sort((a, b) => a.sort_order - b.sort_order), rowCount: 0 };
+    }
+    if (q.includes('select') && q.includes('from pro_shop_items') && q.includes('order by active desc')) {
+      return { rows: [...items].sort((a, b) => Number(b.active) - Number(a.active) || a.sort_order - b.sort_order), rowCount: 0 };
+    }
+    if (q.includes('update pro_shop_items set') && q.includes('where id = $1')) {
+      const row = items.find(i => i.id === String(params[0]));
+      if (!row) return { rows: [], rowCount: 0 };
+      row.name = String(params[1]);
+      row.brand = String(params[2]);
+      row.category = String(params[3]);
+      row.description = String(params[4]);
+      row.price_cents = Number(params[5]);
+      row.fulfillment_modes = params[6] as string[];
+      row.variants = JSON.parse(String(params[7]));
+      row.photo_url = params[8] as string | null;
+      row.stock_qty = params[9] as number | null;
+      row.low_stock_at = Number(params[10]);
+      row.active = params[11] !== false;
+      return { rows: [row], rowCount: 1 };
+    }
+    if (q.includes('insert into pro_shop_items')) {
+      const row: ItemRow = {
+        id: uuid(++seq + 500),
+        sku: String(params[0]),
+        name: String(params[1]),
+        brand: String(params[2]),
+        category: String(params[3]),
+        description: String(params[4]),
+        price_cents: Number(params[5]),
+        fulfillment_modes: params[6] as string[],
+        variants: JSON.parse(String(params[7])),
+        photo_url: params[8] as string | null,
+        stock_qty: params[9] as number | null,
+        low_stock_at: Number(params[10]),
+        active: true,
+        gymdesk_product_id: null,
+        sort_order: items.length,
+      };
+      items.push(row);
+      return { rows: [row], rowCount: 1 };
+    }
+    throw new Error('unexpected sql: ' + sql);
+  };
+
+  const pool = { query, connect: async () => ({ query, release() {} }) } as unknown as SqlPool;
+  return { pool, items, seenSql };
+}
+
+function catalog(pool: SqlPool, actor: Actor | null = null) {
+  return handleShop({ method: 'GET', parts: ['v1', 'shop', 'catalog'], search: new URLSearchParams(), actor, body: {}, pool, env: GATE_OFF });
+}
+function inventory(pool: SqlPool, actor: Actor, qs = '') {
+  return handleShop({ method: 'GET', parts: ['v1', 'shop', 'inventory'], search: new URLSearchParams(qs), actor, body: {}, pool, env: GATE_OFF });
+}
+function saveItem(pool: SqlPool, actor: Actor, body: Record<string, unknown>, env: ProShopEnv = GATE_OFF) {
+  return handleShop({ method: 'POST', parts: ['v1', 'shop', 'inventory'], search: new URLSearchParams(), actor, body, pool, env });
+}
+
+test('member catalog groups active items into the 7 categories, in nav order, with photo_url', async () => {
+  const store = makeItemStore([
+    { name: 'Hoodie', category: 'Apparel', photo_url: 'https://files.gymdesk.com/18793/products/p1-abc-large.jpg', sort_order: 2 },
+    { name: 'Aero Uniform', category: 'Uniforms', photo_url: 'https://files.gymdesk.com/18793/products/p2-def-large.jpg', sort_order: 1 },
+    { name: 'Gift Certificate', category: 'Gift Cards', photo_url: null, sort_order: 3 },
+    { name: 'Belt Bag', category: 'Gear Bags', photo_url: 'https://files.gymdesk.com/18793/products/p4-ghi-large.jpg', sort_order: 4 },
+    { name: 'Retired Gi', category: 'Uniforms', active: false, sort_order: 5 }, // inactive — hidden from the storefront
+  ]);
+  const res = await catalog(store.pool);
+  assert.equal(res.status, 200);
+  const body = res.body as any;
+  assert.equal(body.charges, false);
+  assert.equal(body.preview, true);
+  assert.deepEqual(body.categories, ['Uniforms', 'Apparel', 'Weapons', 'Training & Sparring', 'Gear Bags', 'Accessories & Gifts', 'Gift Cards']);
+  // Only non-empty groups, in the canonical nav order.
+  assert.deepEqual(body.groups.map((g: any) => g.category), ['Uniforms', 'Apparel', 'Gear Bags', 'Gift Cards']);
+  assert.equal(body.itemCount, 4); // the inactive gi is excluded
+  const gift = body.groups.find((g: any) => g.category === 'Gift Cards').items[0];
+  assert.equal(gift.photoUrl, null);
+  const uniform = body.groups.find((g: any) => g.category === 'Uniforms').items[0];
+  assert.match(uniform.photoUrl, /^https:\/\/files\.gymdesk\.com\//);
+});
+
+test('inventory list shows stock badges, counts, and a low/out filter; staff only', async () => {
+  const store = makeItemStore([
+    { name: 'Boards', stock_qty: 0 },            // out
+    { name: 'Hoodies', stock_qty: 3, low_stock_at: 5 }, // low
+    { name: 'Sparring', stock_qty: 40 },         // in
+    { name: 'Gift Card', stock_qty: null },      // not tracked
+  ]);
+  const staff = staffActor(['waunakee']);
+  const all = await inventory(store.pool, staff);
+  const body = all.body as any;
+  assert.equal(body.charges, false);
+  assert.deepEqual(body.counts, { total: 4, tracked: 3, low: 1, out: 1 });
+  assert.equal(body.items.length, 4);
+
+  const attention = (await inventory(store.pool, staff, 'status=attention')).body as any;
+  assert.equal(attention.items.length, 2);
+  assert.deepEqual(attention.items.map((i: any) => i.stockStatus).sort(), ['low', 'out']);
+  const out = (await inventory(store.pool, staff, 'status=out')).body as any;
+  assert.equal(out.items.length, 1);
+  assert.equal(out.items[0].stockStatus, 'out');
+
+  // A family actor cannot read inventory.
+  await assert.rejects(inventory(store.pool, familyActor(uuid(9)) as any), (e: unknown) => e instanceof CrmError && e.status === 403);
+});
+
+test('inventory add validates and inserts; a card/phone field is refused before any write', async () => {
+  const store = makeItemStore();
+  const staff = staffActor(['waunakee']);
+  const created = await saveItem(store.pool, staff, {
+    sku: 'lvlup-beanie',
+    name: 'LVLUP Beanie',
+    brand: 'lvlup',
+    category: 'Apparel',
+    description: 'A warm beanie.',
+    priceCents: 1800,
+    fulfillmentModes: ['studio_pickup'],
+    stockQty: 12,
+    photoUrl: 'https://files.gymdesk.com/18793/products/p9-xyz-large.jpg',
+  });
+  assert.equal(created.status, 201);
+  const item = (created.body as any).item;
+  assert.equal(item.sku, 'lvlup-beanie');
+  assert.equal(item.stockStatus, 'in');
+  assert.equal((created.body as any).charges, false);
+  assert.equal(store.items.length, 1);
+
+  // Bad category / price / brand are refused.
+  await assert.rejects(saveItem(store.pool, staff, { sku: 'x-bad', name: 'X', brand: 'lvlup', category: 'Nope', description: 'd', priceCents: 100, fulfillmentModes: ['studio_pickup'] }), (e: unknown) => e instanceof CrmError && e.code === 'bad_category');
+  await assert.rejects(saveItem(store.pool, staff, { sku: 'x-bad', name: 'X', brand: 'lvlup', category: 'Apparel', description: 'd', priceCents: -1, fulfillmentModes: ['studio_pickup'] }), (e: unknown) => e instanceof CrmError && e.code === 'bad_price');
+  await assert.rejects(saveItem(store.pool, staff, { sku: 'BAD SKU', name: 'X', brand: 'lvlup', category: 'Apparel', description: 'd', priceCents: 100, fulfillmentModes: ['studio_pickup'] }), (e: unknown) => e instanceof CrmError && e.code === 'bad_sku');
+
+  // A card-shaped field (by NAME) and a phone field are refused — no new rows.
+  const before = store.items.length;
+  await assert.rejects(saveItem(store.pool, staff, { sku: 'x-card', name: 'X', brand: 'lvlup', category: 'Apparel', description: 'd', priceCents: 100, fulfillmentModes: ['studio_pickup'], cardNumber: 'not-a-real-card' }), (e: unknown) => e instanceof CrmError && e.code === 'card_not_allowed');
+  await assert.rejects(saveItem(store.pool, staff, { sku: 'x-phone', name: 'X', brand: 'lvlup', category: 'Apparel', description: 'd', priceCents: 100, fulfillmentModes: ['studio_pickup'], phone: '608-555-0100' }), (e: unknown) => e instanceof CrmError && e.code === 'contact_not_allowed');
+  assert.equal(store.items.length, before);
+});
+
+test('inventory edit updates stock in place and never writes charged=true', async () => {
+  const store = makeItemStore([{ id: uuid(77), name: 'Hoodies', category: 'Apparel', stock_qty: 40, sku: 'lvlup-hoodie' }]);
+  const staff = staffActor(['waunakee']);
+  const edited = await saveItem(store.pool, staff, {
+    id: uuid(77),
+    name: 'LVLUP Hoodie',
+    brand: 'lvlup',
+    category: 'Apparel',
+    description: 'A cozy hoodie.',
+    priceCents: 6000,
+    fulfillmentModes: ['studio_pickup', 'ship_to_home'],
+    stockQty: 2,
+    lowStockAt: 5,
+  });
+  assert.equal(edited.status, 200);
+  assert.equal((edited.body as any).item.stockStatus, 'low');
+  assert.equal((edited.body as any).item.stockQty, 2);
+  assert.equal(store.items[0].stock_qty, 2);
+  assert.equal(store.seenSql.some(s => /charged\s*=\s*true/i.test(s)), false);
+
+  // The charge gate flipping on still refuses an inventory write (this build never charges).
+  await assert.rejects(
+    saveItem(store.pool, staff, { id: uuid(77), name: 'X', brand: 'lvlup', category: 'Apparel', description: 'd', priceCents: 1, fulfillmentModes: ['studio_pickup'] }, { BILLING_CHARGES_ENABLED: '1' }),
+    (e: unknown) => e instanceof CrmError && e.code === 'charges_disabled',
+  );
+});
+
+test('shop import route: HTML categories upsert; live fetch is gated off; staff only', async () => {
+  // A tiny inline category page (one product) exercises the route end to end.
+  const html = '<a href="product/lvlup-beanie/202020"><img src="https://files.gymdesk.com/18793/products/p-aa-large.jpg"><h3>LVLUP Beanie</h3><div>$18</div></a>';
+  // Reuse the catalog mock's upsert shape via a minimal importer-aware store.
+  const upserts: unknown[][] = [];
+  const pool = {
+    query: async (sql: string, params: unknown[] = []) => {
+      if (sql.toLowerCase().includes('insert into pro_shop_items') && sql.toLowerCase().includes('on conflict (gymdesk_product_id)')) {
+        upserts.push(params);
+        return { rows: [{ inserted: true }], rowCount: 1 };
+      }
+      throw new Error('unexpected sql: ' + sql);
+    },
+    connect: async () => ({ query: async () => ({ rows: [], rowCount: 0 }), release() {} }),
+  } as unknown as SqlPool;
+  const importer = (actor: Actor, body: Record<string, unknown>, env: ProShopEnv = GATE_OFF) =>
+    handleShop({ method: 'POST', parts: ['v1', 'platform', 'shop', 'import'], search: new URLSearchParams(), actor, body, pool, env });
+
+  const res = await importer(adminActor(), { categories: [{ gymdeskCategoryId: '104075', html }] });
+  assert.equal(res.status, 200);
+  assert.equal((res.body as any).upserted, 1);
+  assert.equal((res.body as any).charges, false);
+  assert.equal(upserts.length, 1);
+
+  // A live fetch is refused while the dev flag is off — no network reached.
+  await assert.rejects(importer(adminActor(), { fetchLive: true }), (e: unknown) => e instanceof CrmError && e.code === 'live_fetch_disabled');
+  // Family actor is refused; staff is fine.
+  await assert.rejects(importer(familyActor(uuid(9)) as any, { categories: [{ gymdeskCategoryId: '104075', html }] }), (e: unknown) => e instanceof CrmError && e.status === 403);
 });
