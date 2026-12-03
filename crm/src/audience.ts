@@ -31,9 +31,9 @@
  */
 import { CrmError } from './errors.ts';
 import type { Sql, SqlPool } from './query.ts';
-import { rethrowDb, isUuid } from './query.ts';
+import { rethrowDb, isUuid, withTx } from './query.ts';
 import { assertFinance, canSeeLocation, platformRoleOf, seesAllSchools, type Actor } from './auth.ts';
-import { isLocationId } from './automations.ts';
+import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
 import { resolveEmailRecipients } from './automation-run.ts';
 import { suppressionCheckFor } from './message-suppressions.ts';
@@ -823,6 +823,551 @@ export async function sendBroadcast(
 }
 
 // ---------------------------------------------------------------------------
+// resolve-segment — live preview count + a bounded sample (persists nothing)
+// ---------------------------------------------------------------------------
+
+export type SegmentPreview = {
+  counts: { matched: number; members: number; willSend: number; suppressed: number };
+  /** The first N would-send lines, for the picker to show a representative preview. */
+  sample: RecipientLine[];
+  /** The first N withheld (suppressed) lines. */
+  suppressedSample: RecipientLine[];
+  /** True when the full list is longer than the returned sample. */
+  truncated: boolean;
+};
+
+const SAMPLE_DEFAULT = 25;
+const SAMPLE_MAX = 200;
+
+function clampSample(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return SAMPLE_DEFAULT;
+  return Math.min(Math.floor(n), SAMPLE_MAX);
+}
+
+/**
+ * Resolve a segment (filter ∪ includeIds − excludeIds) to a LIVE preview: the counts
+ * plus a bounded recipient `sample`. This is the picker's "who would get this" view —
+ * it resolves recipients exactly like a real send would (secondary fan-out, suppression
+ * split) but RECORDS NOTHING and sends NOTHING (no broadcast row, no children, no
+ * delivery). Finance + location scoped through `resolveRecipients`.
+ */
+export async function resolveSegment(
+  pool: Sql,
+  actor: Actor,
+  input: ResolveInput & { sampleSize?: number },
+): Promise<SegmentPreview> {
+  assertFinance(actor);
+  if (findCardPayload(input as unknown)) {
+    throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. A segment preview never charges.');
+  }
+  const sampleSize = clampSample(input.sampleSize);
+  const resolved = await resolveRecipients(pool, actor, input);
+  return {
+    counts: {
+      matched: resolved.filterMatched,
+      members: resolved.memberIds.length,
+      willSend: resolved.willSend.length,
+      suppressed: resolved.suppressed.length,
+    },
+    sample: resolved.willSend.slice(0, sampleSize),
+    suppressedSample: resolved.suppressed.slice(0, sampleSize),
+    truncated: resolved.willSend.length > sampleSize,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Individual student search — the picker's "search one, pick, search the next"
+// ---------------------------------------------------------------------------
+
+export type StudentSummary = {
+  memberId: string;
+  familyId: string | null;
+  locationId: string;
+  firstName: string | null;
+  lastName: string | null;
+  name: string;
+  age: number | null;
+  program: string | null;
+  rank: { id: string | null; name: string | null; canonical: string | null } | null;
+  status: string;
+};
+
+const STUDENT_LIMIT_DEFAULT = 25;
+const STUDENT_LIMIT_MAX = 100;
+
+function clampLimit(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return STUDENT_LIMIT_DEFAULT;
+  return Math.min(Math.floor(n), STUDENT_LIMIT_MAX);
+}
+
+/** Escape ILIKE wildcards so a literal `%` / `_` / `\\` in the query is matched literally. */
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, ch => '\\' + ch);
+}
+
+/**
+ * The set of schools a search / scope runs over: a single named location (scoped to
+ * this actor) when given, otherwise every school the actor can see (all for an owner,
+ * their granted schools for staff).
+ */
+function searchLocationScope(actor: Actor, location: unknown): string[] {
+  const raw = String(location ?? '').trim();
+  if (raw) return [scopeLocation(actor, raw)];
+  if (seesAllSchools(platformRoleOf(actor))) return [...LOCATION_IDS];
+  return actor.locationIds.filter(isLocationId);
+}
+
+function rowToStudent(r: Record<string, any>, asOf: string): StudentSummary {
+  const first = r.first_name == null ? null : String(r.first_name);
+  const last = r.last_name == null ? null : String(r.last_name);
+  const birthDate = r.birth_date == null ? null : String(r.birth_date).slice(0, 10);
+  const rankId = r.rank_id == null ? null : String(r.rank_id);
+  const rankName = r.rank_name == null ? null : String(r.rank_name);
+  const rankCanonical = r.rank_canonical == null ? null : String(r.rank_canonical);
+  return {
+    memberId: String(r.member_id ?? r.id),
+    familyId: r.family_id == null ? null : String(r.family_id),
+    locationId: String(r.location_id),
+    firstName: first,
+    lastName: last,
+    name: [first, last].filter(Boolean).join(' ').trim(),
+    age: computeAge(birthDate, asOf),
+    program: r.program == null ? null : String(r.program),
+    rank: (rankId || rankName || rankCanonical) ? { id: rankId, name: rankName, canonical: rankCanonical } : null,
+    status: r.status == null ? 'active' : String(r.status),
+  };
+}
+
+/**
+ * Search individual students by name, scoped to the schools this actor can see. This
+ * is the picker's individual lookup — the staffer searches a name, picks matches into a
+ * basket, searches the next, and repeats. Finance-scoped; returns student summaries
+ * only (no email/phone/card) — deliverable addresses are resolved only at preview time.
+ *
+ * `status` defaults to active; pass `status: 'any'` to search every status. A member
+ * outside the actor's scope is never returned because the query is bounded to the
+ * actor's locations.
+ */
+export async function searchStudents(
+  pool: Sql,
+  actor: Actor,
+  opts: { location?: unknown; q?: unknown; limit?: unknown; status?: unknown; asOf?: string },
+): Promise<DispatchResult> {
+  assertFinance(actor);
+  const locations = searchLocationScope(actor, opts.location);
+  const q = String(opts.q ?? '').trim();
+  if (q.length < 1) throw new CrmError(400, 'bad_query', 'Type at least one character to search.');
+  if (q.length > 100) throw new CrmError(400, 'bad_query', 'Search text is too long.');
+  const asOf = opts.asOf && parseYmd(opts.asOf) ? opts.asOf : todayIso();
+  const limit = clampLimit(opts.limit);
+  const status = (String(opts.status ?? 'active')).toLowerCase();
+
+  // No visible school → nothing to search (empty, not an error).
+  if (locations.length === 0) return { status: 200, body: { students: [], sent: false } };
+
+  const params: unknown[] = [];
+  const push = (v: unknown) => { params.push(v); return `$${params.length}`; };
+  const locParam = push(locations);
+  const pattern = push('%' + escapeLike(q) + '%');
+  const where: string[] = [`m.location_id = any(${locParam}::text[])`];
+  if (status !== 'any') where.push(`m.status = ${push(status)}::member_status`);
+  where.push(
+    `(m.first_name ilike ${pattern} escape '\\'
+       or m.last_name ilike ${pattern} escape '\\'
+       or (coalesce(m.first_name, '') || ' ' || coalesce(m.last_name, '')) ilike ${pattern} escape '\\')`,
+  );
+  const limParam = push(limit);
+
+  const text =
+    `select m.id as member_id, m.family_id, m.location_id, m.first_name, m.last_name,
+            m.birth_date, m.status,
+            prog.program as program,
+            rk.id as rank_id, rk.name as rank_name, rk.canonical_id as rank_canonical
+       from members m
+       left join lateral (
+         select p.program
+           from membership_members mm
+           join memberships ms on ms.id = mm.membership_id
+           join plans p on p.id = ms.plan_id
+          where mm.member_id = m.id and ms.status = 'active'
+          order by ms.started_on desc
+          limit 1
+       ) prog on true
+       left join lateral (
+         select rk2.id, rk2.name, rk2.canonical_id
+           from member_rank_events e
+           join ranks rk2 on rk2.id = e.rank_id
+          where e.member_id = m.id
+          order by e.awarded_on desc
+          limit 1
+       ) rk on true
+      where ${where.join('\n        and ')}
+      order by m.last_name, m.first_name
+      limit ${limParam}`;
+
+  let rows: Record<string, any>[] = [];
+  try {
+    rows = (await pool.query(text, params)).rows;
+  } catch (err) {
+    rethrowDb(err);
+  }
+  return { status: 200, body: { students: rows.map(r => rowToStudent(r, asOf)), sent: false } };
+}
+
+// ---------------------------------------------------------------------------
+// Saved cross-page recipient basket (email_recipient_baskets, migration 062)
+// ---------------------------------------------------------------------------
+
+export type AudienceEnv = SendBroadcastEnv & { EMAIL_BASKETS_ENABLED?: string };
+
+/**
+ * Basket WRITES (create / rename / add / remove / delete) are held behind a new feature
+ * flag that DEFAULTS OFF, mirroring the comms/automation dry-run posture. Reads and the
+ * non-persisting resolve still work; nothing is persisted until EMAIL_BASKETS_ENABLED=1.
+ * A basket persists no address and no send, so this flag gates storage, never delivery.
+ */
+export function basketWritesEnabled(env: AudienceEnv | undefined): boolean {
+  return env?.EMAIL_BASKETS_ENABLED === '1';
+}
+
+function assertBasketWrites(env: AudienceEnv | undefined): void {
+  if (!basketWritesEnabled(env)) {
+    throw new CrmError(403, 'baskets_disabled', 'Saving recipient lists is off. EMAIL_BASKETS_ENABLED=1 is required.');
+  }
+}
+
+const BASKET_ADD_MAX = 500;
+
+function assertBasketName(raw: unknown): string {
+  const name = String(raw ?? '').trim();
+  if (name.length > 120) throw new CrmError(400, 'bad_name', 'Keep the list name under 120 characters.');
+  return name || 'Untitled list';
+}
+
+function readBasketNote(raw: unknown): string | null {
+  if (raw == null) return null;
+  const note = String(raw).trim();
+  if (note.length > 1000) throw new CrmError(400, 'bad_note', 'Keep the note under 1000 characters.');
+  return note;
+}
+
+function publicBasket(row: Record<string, any>, memberIds: string[] = []) {
+  return {
+    id: String(row.id),
+    owner: row.owner == null ? null : String(row.owner),
+    locationId: row.location_id == null ? null : String(row.location_id),
+    name: String(row.name),
+    note: row.note == null ? null : String(row.note),
+    memberIds,
+    itemCount: memberIds.length,
+    createdAt: row.created_at ? String(row.created_at) : null,
+    updatedAt: row.updated_at ? String(row.updated_at) : null,
+  };
+}
+
+const BASKET_SELECT =
+  `select id, owner, location_id, name, note, created_at, updated_at from email_recipient_baskets`;
+
+/** Load a basket the actor OWNS (owner-scoped) or a 404. */
+async function ownedBasket(db: Sql, actor: Actor, id: string): Promise<Record<string, any>> {
+  if (!isUuid(id)) throw new CrmError(400, 'bad_id', 'Use a uuid.');
+  let row: Record<string, any> | undefined;
+  try {
+    row = (await db.query(`${BASKET_SELECT} where id = $1`, [id])).rows[0];
+  } catch (err) {
+    rethrowDb(err);
+  }
+  if (!row || String(row.owner) !== actor.email) throw new CrmError(404, 'not_found', 'Not found.');
+  return row;
+}
+
+async function basketMemberIds(db: Sql, id: string): Promise<string[]> {
+  let rows: Record<string, any>[] = [];
+  try {
+    rows = (await db.query(
+      `select member_id from email_recipient_basket_items where basket_id = $1 order by added_at`,
+      [id],
+    )).rows;
+  } catch (err) {
+    rethrowDb(err);
+  }
+  return rows.map(r => String(r.member_id));
+}
+
+/** List the baskets this actor owns (most recently touched first). */
+export async function listBaskets(pool: Sql, actor: Actor): Promise<DispatchResult> {
+  assertFinance(actor);
+  let rows: Record<string, any>[] = [];
+  try {
+    rows = (await pool.query(
+      `select b.id, b.owner, b.location_id, b.name, b.note, b.created_at, b.updated_at,
+              (select count(*) from email_recipient_basket_items i where i.basket_id = b.id)::int as item_count
+         from email_recipient_baskets b
+        where b.owner = $1
+        order by b.updated_at desc
+        limit 100`,
+      [actor.email],
+    )).rows;
+  } catch (err) {
+    rethrowDb(err);
+  }
+  const baskets = rows.map(r => ({
+    ...publicBasket(r),
+    itemCount: Number(r.item_count ?? 0),
+    memberIds: undefined,
+  }));
+  return { status: 200, body: { baskets, sent: false } };
+}
+
+/**
+ * Validate member ids and confirm each is a real member in a school this actor can see.
+ * Returns the distinct, in-scope member uuids (deduped). A nonexistent or out-of-scope
+ * id is refused with 404 — a basket can never accumulate students outside scope.
+ */
+async function assertVisibleMembers(db: Sql, actor: Actor, ids: string[]): Promise<string[]> {
+  const clean = cleanList(ids);
+  assertMemberIds(clean, 'memberIds');
+  if (clean.length === 0) return [];
+  if (clean.length > BASKET_ADD_MAX) {
+    throw new CrmError(400, 'too_many', `Add at most ${BASKET_ADD_MAX} students at a time.`);
+  }
+  let rows: Record<string, any>[] = [];
+  try {
+    rows = (await db.query(
+      `select id, location_id from members where id = any($1::uuid[])`,
+      [clean],
+    )).rows;
+  } catch (err) {
+    rethrowDb(err);
+  }
+  const found = new Map(rows.map(r => [String(r.id), String(r.location_id)]));
+  for (const id of clean) {
+    const loc = found.get(id);
+    if (!loc || !canSeeLocation(actor, loc)) throw new CrmError(404, 'not_found', 'Not found.');
+  }
+  return clean;
+}
+
+/**
+ * Create a saved basket, optionally seeded with hand-picked `memberIds`. Owner is the
+ * actor; an optional `location` (scoped) is the picker's home school. Gated by
+ * EMAIL_BASKETS_ENABLED; persists member ids only — no address, no send.
+ */
+export async function createBasket(
+  pool: SqlPool,
+  actor: Actor,
+  env: AudienceEnv | undefined,
+  input: { name?: unknown; note?: unknown; location?: unknown; memberIds?: unknown },
+): Promise<DispatchResult> {
+  assertFinance(actor);
+  assertBasketWrites(env);
+  if (findCardPayload(input as unknown)) {
+    throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. A recipient list stores no payment data.');
+  }
+  const name = assertBasketName(input.name);
+  const note = readBasketNote(input.note);
+  const location = (input.location == null || String(input.location).trim() === '')
+    ? null
+    : scopeLocation(actor, input.location);
+  const memberIds = await assertVisibleMembers(pool, actor, input.memberIds as string[]);
+
+  let row: Record<string, any> | null = null;
+  try {
+    row = await withTx(pool, async client => {
+      const ins = await client.query(
+        `insert into email_recipient_baskets (owner, location_id, name, note)
+         values ($1, $2, $3, $4)
+         returning id, owner, location_id, name, note, created_at, updated_at`,
+        [actor.email, location, name, note],
+      );
+      const created = ins.rows[0];
+      if (memberIds.length) {
+        await client.query(
+          `insert into email_recipient_basket_items (basket_id, member_id)
+           select $1, unnest($2::uuid[]) on conflict do nothing`,
+          [created.id, memberIds],
+        );
+      }
+      return created;
+    });
+  } catch (err) {
+    rethrowDb(err);
+  }
+  const ids = await basketMemberIds(pool, String(row!.id));
+  return { status: 201, body: { basket: publicBasket(row!, ids), sent: false } };
+}
+
+/** One basket with its member ids. Owner-scoped. */
+export async function getBasket(pool: Sql, actor: Actor, id: string): Promise<DispatchResult> {
+  assertFinance(actor);
+  const row = await ownedBasket(pool, actor, id);
+  const ids = await basketMemberIds(pool, String(row.id));
+  return { status: 200, body: { basket: publicBasket(row, ids), sent: false } };
+}
+
+/** Rename / re-note / re-home a basket. Owner-scoped, gated. */
+export async function updateBasket(
+  pool: Sql,
+  actor: Actor,
+  env: AudienceEnv | undefined,
+  id: string,
+  input: { name?: unknown; note?: unknown; location?: unknown },
+): Promise<DispatchResult> {
+  assertFinance(actor);
+  assertBasketWrites(env);
+  const existing = await ownedBasket(pool, actor, id);
+  const hasName = input.name != null;
+  const hasNote = input.note !== undefined;
+  const hasLoc = input.location !== undefined;
+  const name = hasName ? assertBasketName(input.name) : null;
+  const note = hasNote ? readBasketNote(input.note) : null;
+  const location = hasLoc
+    ? (input.location == null || String(input.location).trim() === '' ? null : scopeLocation(actor, input.location))
+    : null;
+  let row: Record<string, any> | undefined;
+  try {
+    row = (await pool.query(
+      `update email_recipient_baskets
+          set name = case when $3 then $4 else name end,
+              note = case when $5 then $6 else note end,
+              location_id = case when $7 then $8 else location_id end,
+              updated_at = now()
+        where id = $1 and owner = $2
+      returning id, owner, location_id, name, note, created_at, updated_at`,
+      [existing.id, actor.email, hasName, name, hasNote, note, hasLoc, location],
+    )).rows[0];
+  } catch (err) {
+    rethrowDb(err);
+  }
+  if (!row) throw new CrmError(404, 'not_found', 'Not found.');
+  const ids = await basketMemberIds(pool, String(row.id));
+  return { status: 200, body: { basket: publicBasket(row, ids), sent: false } };
+}
+
+/**
+ * Add hand-picked members to a basket. The composite PK de-dupes, so picking the same
+ * student again — including from a DIFFERENT search page in a separate call — is a
+ * no-op and the basket survives across those calls. Owner-scoped + in-scope members
+ * only, gated. Returns the full, current basket.
+ */
+export async function addBasketItems(
+  pool: SqlPool,
+  actor: Actor,
+  env: AudienceEnv | undefined,
+  id: string,
+  input: { memberIds?: unknown },
+): Promise<DispatchResult> {
+  assertFinance(actor);
+  assertBasketWrites(env);
+  if (findCardPayload(input as unknown)) {
+    throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. A recipient list stores no payment data.');
+  }
+  const basket = await ownedBasket(pool, actor, id);
+  const memberIds = await assertVisibleMembers(pool, actor, input.memberIds as string[]);
+  if (memberIds.length === 0) throw new CrmError(400, 'empty', 'Pick at least one student to add.');
+  try {
+    await withTx(pool, async client => {
+      await client.query(
+        `insert into email_recipient_basket_items (basket_id, member_id)
+         select $1, unnest($2::uuid[]) on conflict do nothing`,
+        [basket.id, memberIds],
+      );
+      await client.query(
+        `update email_recipient_baskets set updated_at = now() where id = $1`,
+        [basket.id],
+      );
+    });
+  } catch (err) {
+    rethrowDb(err);
+  }
+  const ids = await basketMemberIds(pool, String(basket.id));
+  return { status: 200, body: { basket: publicBasket(basket, ids), sent: false } };
+}
+
+/** Remove one member from a basket. Owner-scoped, gated. */
+export async function removeBasketItem(
+  pool: Sql,
+  actor: Actor,
+  env: AudienceEnv | undefined,
+  id: string,
+  memberId: string,
+): Promise<DispatchResult> {
+  assertFinance(actor);
+  assertBasketWrites(env);
+  const basket = await ownedBasket(pool, actor, id);
+  if (!isUuid(memberId)) throw new CrmError(400, 'bad_id', 'Use a member uuid.');
+  try {
+    await pool.query(
+      `delete from email_recipient_basket_items where basket_id = $1 and member_id = $2`,
+      [basket.id, memberId],
+    );
+    await pool.query(
+      `update email_recipient_baskets set updated_at = now() where id = $1`,
+      [basket.id],
+    );
+  } catch (err) {
+    rethrowDb(err);
+  }
+  const ids = await basketMemberIds(pool, String(basket.id));
+  return { status: 200, body: { basket: publicBasket(basket, ids), sent: false } };
+}
+
+/** Delete a basket (and its items, by cascade). Owner-scoped, gated. */
+export async function deleteBasket(
+  pool: Sql,
+  actor: Actor,
+  env: AudienceEnv | undefined,
+  id: string,
+): Promise<DispatchResult> {
+  assertFinance(actor);
+  assertBasketWrites(env);
+  const basket = await ownedBasket(pool, actor, id);
+  try {
+    await pool.query(`delete from email_recipient_baskets where id = $1 and owner = $2`, [basket.id, actor.email]);
+  } catch (err) {
+    rethrowDb(err);
+  }
+  return { status: 200, body: { deleted: true, id: String(basket.id), sent: false } };
+}
+
+/**
+ * Resolve a saved basket to its recipients — the same primary+secondary fan-out and
+ * suppression split a real send would use — RECORDING NOTHING and sending NOTHING. The
+ * basket's members are the hand-picked `includeIds`; an optional `filter` (scoped) is
+ * UNIONed in so the picker can combine a saved list with a segment. Owner-scoped read.
+ */
+export async function resolveBasket(
+  pool: Sql,
+  actor: Actor,
+  id: string,
+  input: { filter?: AudienceFilter; excludeIds?: string[]; asOf?: string; sampleSize?: number } = {},
+): Promise<DispatchResult> {
+  assertFinance(actor);
+  const basket = await ownedBasket(pool, actor, id);
+  const memberIds = await basketMemberIds(pool, String(basket.id));
+  if (memberIds.length === 0 && !input.filter) {
+    return {
+      status: 200,
+      body: {
+        basket: publicBasket(basket, memberIds),
+        counts: { matched: 0, members: 0, willSend: 0, suppressed: 0 },
+        sample: [], suppressedSample: [], truncated: false, sent: false,
+      },
+    };
+  }
+  const preview = await resolveSegment(pool, actor, {
+    filter: input.filter,
+    includeIds: memberIds,
+    excludeIds: input.excludeIds,
+    asOf: input.asOf,
+    sampleSize: input.sampleSize,
+  });
+  return { status: 200, body: { basket: publicBasket(basket, memberIds), ...preview, sent: false } };
+}
+
+// ---------------------------------------------------------------------------
 // HTTP dispatch
 // ---------------------------------------------------------------------------
 
@@ -840,6 +1385,16 @@ export function isAudiencePath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1') return false;
   if (parts[1] === 'audience' && parts[2] === 'options' && parts.length === 3) return method === 'GET';
   if (parts[1] === 'audience' && parts[2] === 'count' && parts.length === 3) return method === 'POST';
+  if (parts[1] === 'audience' && parts[2] === 'resolve' && parts.length === 3) return method === 'POST';
+  if (parts[1] === 'audience' && parts[2] === 'students' && parts.length === 3) return method === 'GET';
+  if (parts[1] === 'audience' && parts[2] === 'baskets') {
+    if (parts.length === 3) return method === 'GET' || method === 'POST';
+    if (parts.length === 4) return method === 'GET' || method === 'PATCH' || method === 'DELETE';
+    if (parts.length === 5 && parts[4] === 'items') return method === 'POST';
+    if (parts.length === 5 && parts[4] === 'resolve') return method === 'POST';
+    if (parts.length === 6 && parts[4] === 'items') return method === 'DELETE';
+    return false;
+  }
   if (parts[1] === 'broadcasts') {
     if (parts.length === 2) return method === 'GET';
     if (parts.length === 3 && parts[2] === 'preview') return method === 'POST';
@@ -857,7 +1412,7 @@ export async function handleAudience(ctx: {
   actor: Actor | null;
   body: Record<string, unknown>;
   pool: SqlPool;
-  env?: SendBroadcastEnv;
+  env?: AudienceEnv;
 }): Promise<DispatchResult> {
   if (!ctx.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   const { parts, body } = ctx;
@@ -869,6 +1424,31 @@ export async function handleAudience(ctx: {
   if (parts[1] === 'audience' && parts[2] === 'count') {
     const filter = readFilter(body.filter ?? body);
     return { status: 200, body: { ...(await countAudience(ctx.pool, ctx.actor, filter, readAsOf(body))), sent: false } };
+  }
+
+  if (parts[1] === 'audience' && parts[2] === 'resolve') {
+    const preview = await resolveSegment(ctx.pool, ctx.actor, {
+      filter: body.filter ? readFilter(body.filter) : undefined,
+      includeIds: cleanList(body.includeIds),
+      excludeIds: cleanList(body.excludeIds),
+      asOf: readAsOf(body),
+      sampleSize: body.sampleSize == null ? undefined : Number(body.sampleSize),
+    });
+    return { status: 200, body: { ...preview, sent: false } };
+  }
+
+  if (parts[1] === 'audience' && parts[2] === 'students') {
+    return searchStudents(ctx.pool, ctx.actor, {
+      location: ctx.search.get('locationId') ?? ctx.search.get('location'),
+      q: ctx.search.get('q') ?? ctx.search.get('query'),
+      limit: ctx.search.get('limit'),
+      status: ctx.search.get('status'),
+      asOf: ctx.search.get('asOf') ?? undefined,
+    });
+  }
+
+  if (parts[1] === 'audience' && parts[2] === 'baskets') {
+    return handleBasket({ method: ctx.method, parts, actor: ctx.actor, body, pool: ctx.pool, env: ctx.env });
   }
 
   if (parts[1] === 'broadcasts' && parts[2] === 'preview') {
@@ -895,6 +1475,60 @@ export async function handleAudience(ctx: {
     const locationId = scopeLocation(ctx.actor, parts[2]);
     assertFinance(ctx.actor);
     return { status: 200, body: { sender: await senderForLocation(ctx.pool, locationId), sent: false } };
+  }
+
+  throw new CrmError(404, 'not_found', 'Not found.');
+}
+
+/** Dispatch the saved-basket routes under /v1/audience/baskets. Actor is non-null here. */
+async function handleBasket(ctx: {
+  method: string;
+  parts: string[];
+  actor: Actor;
+  body: Record<string, unknown>;
+  pool: SqlPool;
+  env?: AudienceEnv;
+}): Promise<DispatchResult> {
+  const { method, parts, actor, body, pool, env } = ctx;
+
+  // /v1/audience/baskets
+  if (parts.length === 3) {
+    if (method === 'GET') return listBaskets(pool, actor);
+    return createBasket(pool, actor, env, {
+      name: body.name,
+      note: body.note,
+      location: body.location ?? body.locationId,
+      memberIds: body.memberIds ?? body.includeIds,
+    });
+  }
+
+  const id = parts[3];
+
+  // /v1/audience/baskets/:id/items  and  /v1/audience/baskets/:id/resolve
+  if (parts.length === 5 && parts[4] === 'items') {
+    return addBasketItems(pool, actor, env, id, { memberIds: body.memberIds ?? body.includeIds });
+  }
+  if (parts.length === 5 && parts[4] === 'resolve') {
+    return resolveBasket(pool, actor, id, {
+      filter: body.filter ? readFilter(body.filter) : undefined,
+      excludeIds: cleanList(body.excludeIds),
+      asOf: readAsOf(body),
+      sampleSize: body.sampleSize == null ? undefined : Number(body.sampleSize),
+    });
+  }
+
+  // /v1/audience/baskets/:id/items/:memberId
+  if (parts.length === 6 && parts[4] === 'items') {
+    return removeBasketItem(pool, actor, env, id, parts[5]);
+  }
+
+  // /v1/audience/baskets/:id
+  if (parts.length === 4) {
+    if (method === 'GET') return getBasket(pool, actor, id);
+    if (method === 'PATCH') {
+      return updateBasket(pool, actor, env, id, { name: body.name, note: body.note, location: body.location ?? body.locationId });
+    }
+    if (method === 'DELETE') return deleteBasket(pool, actor, env, id);
   }
 
   throw new CrmError(404, 'not_found', 'Not found.');
