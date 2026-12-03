@@ -39,6 +39,7 @@ import { isRefundPath, postAccountAdjustment } from '../../src/refunds.ts';
 import { handleSchoolGates, isSchoolGatePath } from '../../src/charge-ledger.ts';
 import { handleJan1Amounts, isJan1AmountPath } from '../../src/jan1-amounts.ts';
 import { handleTaxReceipts, isTaxReceiptPath } from '../../src/tax.ts';
+import { handleRank, isRankPath } from '../../src/rank.ts';
 import { handleShadowRuns, isShadowBillingPath } from '../../src/shadow-billing.ts';
 import { handleParallelReconcile, isParallelReconcilePath } from '../../src/parallel-reconcile.ts';
 import { handleQboParallel, isQboParallelPath } from '../../src/qbo-parallel.ts';
@@ -49,6 +50,7 @@ import { handleAudience, isAudiencePath } from '../../src/audience.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
+import { handleEventsImport, isEventsImportPath } from '../../src/events-import.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
 import { handlePartyRsvp } from '../../src/parties.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
@@ -96,6 +98,11 @@ export type CrmRuntimeEnv = {
    *  hold, resume, cancel, reactivate) returns disabled and writes nothing. No
    *  transition ever charges a card or touches billing. */
   MEMBERS_PIPELINE_WRITE_ENABLED?: string;
+  /** Member self-service rank correction (member rank & belt system). Off ('0')
+   *  ships the write path dark: the self-report and instructor-confirm endpoints
+   *  return disabled and write nothing. Reads stay available. Rank is a record;
+   *  nothing here ever charges. */
+  RANK_SELF_SERVICE_ENABLED?: string;
   WATCHLIST_WEBHOOK_SECRET?: string;
   /** Resend email provider. The API key is a secret (`wrangler secret put`); the
    *  from-addresses are non-secret verified-identity config. Email delivery is
@@ -653,6 +660,25 @@ export async function dispatchCrm(input: {
         env,
       });
     }
+    // Member rank & belt system (member-portal belt progression + self-service
+    // rank correction). GET /v1/members/:id/rank reads a member's verified rank,
+    // any pending self-report, the next belt, and the projected test date. POST
+    // .../rank/correct lets a MEMBER self-correct within ±2 ranks (recorded pending
+    // an instructor's confirmation; the verified rank does NOT move). POST
+    // /v1/rank-requests/:id/confirm is the instructor's confirm/deny (confirm sets
+    // the verified rank). The writes are gated behind RANK_SELF_SERVICE_ENABLED
+    // (default off ⇒ 503); reads stay available. It writes ONLY its own tables
+    // (member_belt_status, rank_change_requests) and NEVER charges a card.
+    if (isRankPath(method, parts)) {
+      return await handleRank({
+        method,
+        parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
     // Persisted shadow-billing runs (par-shadow). A finance-scoped staff route
     // computes what the NEW (gated-off) billing engine WOULD charge on a day and
     // compares it to what GymDesk actually charged, then PERSISTS the counts +
@@ -726,6 +752,20 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
         actor,
+      });
+    }
+    // Events importer (events-import). A staff/admin-scoped preview route that copies
+    // FUTURE events from the current dashboard's Firebase `ceo/events` export into the
+    // CRM `events` table, idempotently keyed on the Firebase event key via an
+    // `external_ids` crosswalk (system `firebase_events`). It writes event RECORDS only
+    // — no registration, no charge — and imported rows land published=false. Checked
+    // before the general platform routes so /v1/platform/events/import is not swallowed.
+    if (isEventsImportPath(method, parts)) {
+      return await handleEventsImport({
+        actor,
+        body: await readJson(),
+        pool: pool as unknown as SqlPool,
+        asOf: url.searchParams.get('asOf') || undefined,
       });
     }
     if (isAuthedPlatformPath(parts)) {
