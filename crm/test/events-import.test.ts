@@ -306,3 +306,34 @@ test('isEventsImportPath matches only POST /v1/platform/events/import', () => {
   assert.equal(isEventsImportPath('POST', ['v1', 'platform', 'events']), false);
   assert.equal(isEventsImportPath('POST', ['v1', 'platform', 'events', 'import', 'x']), false);
 });
+
+// Regression: the LIVE dashboard `ceo/events` shape, which differs from the
+// fixture — the title lives in `event` (not name/title), and many real events are
+// COMPANY-WIDE with a blank `loc`. Verified against the 2026-12-03 live export.
+test('parseCeoEvents handles the live ceo/events shape: event title + company-wide (no loc)', () => {
+  const live = {
+    evt_school: { event: 'Belt Testing', date: '2099-12-18', loc: 'waunakee', type: 'testing' },
+    evt_company: { event: 'LVLUP Gala', date: '2099-01-09', loc: '', type: 'special' },
+    evt_eastmad: { event: 'Belt Testing', date: '2099-12-18', loc: 'east madison', type: 'testing' },
+    evt_badloc: { event: 'Mystery', date: '2099-05-01', loc: 'atlantis', type: 'other' },
+  };
+  const { events, skipped } = parseCeoEvents(live, '2026-12-03');
+  const byId = Object.fromEntries(events.map((e) => [e.externalId, e]));
+
+  // Title read from `event`.
+  assert.equal(byId.evt_school?.title, 'Belt Testing');
+  // `testing` type normalizes to the belt_test kind.
+  assert.equal(byId.evt_school?.dbKind, 'belt_test');
+  // School event gets a location + derived brand.
+  assert.equal(byId.evt_school?.locationId, 'waunakee');
+  assert.equal(byId.evt_school?.brand, 'lvlup');
+  // `east madison` → canonical eastmad (never eastmadison).
+  assert.equal(byId.evt_eastmad?.locationId, 'eastmad');
+  // Company-wide (blank loc) imports with null location + null brand, NOT skipped.
+  assert.ok(byId.evt_company, 'company-wide event kept');
+  assert.equal(byId.evt_company?.locationId, null);
+  assert.equal(byId.evt_company?.brand, null);
+  // A loc that is present but unplaceable is still a bad_location skip.
+  assert.equal(byId.evt_badloc, undefined);
+  assert.deepEqual(skipped.map((s) => s.reason), ['bad_location']);
+});
