@@ -37,6 +37,7 @@ import { isCheckinPath, recordCheckin } from '../../src/door-checkin.ts';
 import { bookClassSeat, cancelClassSeat, isBookingPath } from '../../src/booking-capacity.ts';
 import { isRefundPath, postAccountAdjustment } from '../../src/refunds.ts';
 import { handleTaxReceipts, isTaxReceiptPath } from '../../src/tax.ts';
+import { handleShadowRuns, isShadowBillingPath } from '../../src/shadow-billing.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -535,6 +536,23 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+      });
+    }
+    // Persisted shadow-billing runs (par-shadow). A finance-scoped staff route
+    // computes what the NEW (gated-off) billing engine WOULD charge on a day and
+    // compares it to what GymDesk actually charged, then PERSISTS the counts +
+    // dollar drift (and the member-level discrepancies) for review across the
+    // parallel-run window. It writes ONLY its own tables (shadow_billing_runs,
+    // shadow_billing_discrepancies) and NEVER charges a card or calls the gateway —
+    // the shadow module has no charge code path. No new flag: record-only + finance.
+    if (isShadowBillingPath(method, parts)) {
+      return await handleShadowRuns({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: await readJson(),
+        pool: pool as unknown as SqlPool,
       });
     }
     if (isStaffWave1Path(method, parts, url.searchParams)) {
