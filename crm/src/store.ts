@@ -113,6 +113,7 @@ export async function listMembers(pool: pg.Pool, locationId?: string) {
   if (locationId) { params.push(locationId); where = 'where m.location_id = $1'; }
   const res = await pool.query(
     `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status,
+            m.ata_membership_number,
             ms.gymdesk_member_id, ms.biller, ms.status as membership_status,
             p.name as plan_name
      from members m
@@ -128,6 +129,7 @@ export async function listMembers(pool: pg.Pool, locationId?: string) {
 export async function getMember(pool: pg.Pool, id: string) {
   const res = await pool.query(
     `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status,
+            m.ata_membership_number,
             ms.id as membership_id, ms.gymdesk_member_id, ms.biller, ms.status as membership_status,
             ms.next_bill_on, ms.paid_through_on, p.name as plan_name, p.amount_cents, p.interval
      from members m
