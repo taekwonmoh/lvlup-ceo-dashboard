@@ -1,0 +1,44 @@
+{
+  "gnw-summer-2027": {
+    "name": "Go Ninja Summer Camp",
+    "type": "Summer Camp",
+    "loc": "goninjaW",
+    "startDate": "2027-06-14",
+    "end": "2027-06-18",
+    "capacity": 24,
+    "memberPriceCents": 14900,
+    "nonMemberPriceCents": 17900,
+    "description": "Half day and full day at Go Ninja Waunakee. Ages 5 to 12."
+  },
+  "belt-2027-01": {
+    "title": "Winter Belt Test",
+    "type": "belt test",
+    "location": "East Madison",
+    "date": "2027-01-20",
+    "capacity": 40,
+    "description": "Color belts at East Madison. Belt testing is included with tuition."
+  },
+  "winter-tourney-2027": {
+    "name": "Winter Tournament",
+    "type": "Tournament",
+    "loc": "verona",
+    "startDate": "2027-02-15",
+    "capacity": 80,
+    "price": 7500,
+    "description": "Sample tournament day at Verona."
+  },
+  "holiday-party-2026": {
+    "name": "Holiday Party 2026",
+    "type": "party",
+    "loc": "waunakee",
+    "date": "2026-01-10",
+    "capacity": 30,
+    "description": "A past LVLUP members' party. Should be filtered out as past."
+  },
+  "tbd-clinic": {
+    "name": "TBD Sparring Clinic",
+    "type": "clinic",
+    "loc": "deforest",
+    "description": "No date yet. Should be skipped until a date is set."
+  }
+}

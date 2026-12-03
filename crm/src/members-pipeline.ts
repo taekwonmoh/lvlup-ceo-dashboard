@@ -1,0 +1,654 @@
+/**
+ * Staff Members pipeline (members-pipeline).
+ *
+ * The real backend for the staff Members view: ONE pipeline that runs
+ * Leads -> Trials -> Active / On Hold / Canceled, grouped exactly as the owner's
+ * mock describes:
+ *
+ *   Pipeline  : Leads  (website prospects, not yet a trial)
+ *               Trials (a prospect with a booked or attended trial)
+ *   Members   : Active, On Hold, Canceled (enrolled students)
+ *
+ * It builds on the schema that already exists and adds no new table or enum
+ * (migration 059 only annotates existing rows):
+ *   - Leads + Trials live on the `leads` table via `leads.pipeline_status`
+ *       ('new' | 'trial_booked' | 'trial_attended' | 'converted' | 'lost').
+ *       The owner's shorthand maps on: new = Lead, trial_booked / trial_attended
+ *       = Trial, converted = enrolled, lost = dropped. Leads come from the
+ *       lvlupma.com website form (see forms.ts submitPublicForm), which is why a
+ *       lead carries the "lvlupma.com" source badge.
+ *   - Active / On Hold / Canceled are `members.status` active / hold / cancelled.
+ *
+ * READS are always available (staff + location scoped). The WRITE transitions
+ * are gated OFF behind MEMBERS_PIPELINE_WRITE_ENABLED (default '0'): with the flag
+ * off a transition returns a disabled response and writes NOTHING. A card / phone
+ * payload is rejected defensively on every entry point, gate or no gate.
+ *
+ * NOTHING here moves money. Placing a hold, canceling, converting a trial — none
+ * of it charges a card, calls the Authorize.net gateway, writes an invoice, or
+ * reconciles billing. Suspending and resuming billing for an On Hold member is the
+ * (gated-off) billing engine's job; this board only records the status, the reason,
+ * and the date. The richer holds / cancellation_requests tables (the approval +
+ * notice-period workflow) are intentionally left untouched.
+ */
+import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { isLocationId } from './automations.ts';
+import { findCardPayload } from './card-guard.ts';
+import { chicagoToday } from './dates.ts';
+import { CrmError } from './errors.ts';
+import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+
+// ===========================================================================
+// Flag — WRITES gated OFF by default. READS need no flag.
+// ===========================================================================
+
+export type MembersPipelineEnv = { MEMBERS_PIPELINE_WRITE_ENABLED?: string };
+
+/** The write flag is on only for the exact string '1'. Any other value stays off. */
+export function membersPipelineWriteEnabled(env: MembersPipelineEnv | undefined): boolean {
+  return env?.MEMBERS_PIPELINE_WRITE_ENABLED === '1';
+}
+
+// ===========================================================================
+// Buckets and the funnel status mapping.
+// ===========================================================================
+
+export type PipelineBucket = 'leads' | 'trials' | 'active' | 'hold' | 'canceled';
+const BUCKETS: readonly PipelineBucket[] = ['leads', 'trials', 'active', 'hold', 'canceled'];
+
+/** Hold reasons mirror the live hold_reason enum. Never a new value. */
+const HOLD_REASONS = new Set(['injury', 'travel', 'financial', 'schedule', 'other']);
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+type DispatchResult = { status: number; body: unknown };
+
+// ===========================================================================
+// Defensive guards.
+// ===========================================================================
+
+/**
+ * Reject a card number or a phone field anywhere in the body. The pipeline never
+ * accepts either — it is a status board, not a payment or contact-capture path.
+ */
+function assertCleanPayload(body: Record<string, unknown>): void {
+  if (findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted.');
+  for (const key of Object.keys(body || {})) {
+    if (/phone|sms|^tel$/i.test(key)) {
+      throw new CrmError(400, 'phone_not_accepted', 'This endpoint does not collect phone numbers.');
+    }
+  }
+}
+
+function requireStaff(actor: Actor | null): Actor {
+  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  assertStaff(actor);
+  return actor;
+}
+
+/** When writes are gated off, a transition returns this 503 and touches nothing. */
+function disabledResult(): DispatchResult {
+  return { status: 503, body: { error: { code: 'members_pipeline_disabled', message: 'Pipeline edits are not enabled.' } } };
+}
+
+function assertDate(value: unknown, field: string): string {
+  const text = String(value ?? '').trim();
+  if (!DATE_RE.test(text)) throw new CrmError(400, 'bad_date', `${field} must be a YYYY-MM-DD date.`);
+  return text;
+}
+
+/**
+ * Resolve the location scope for a read. A named location must be canonical and
+ * visible to the actor. With no location, an admin sees every school and other
+ * staff see only their granted schools.
+ *   returns null  -> no location filter (admin, all schools)
+ *   returns [...]  -> restrict to these location ids (possibly empty)
+ */
+function resolveScope(actor: Actor, location: string | undefined): string[] | null {
+  const loc = (location || '').trim();
+  if (loc) {
+    if (!isLocationId(loc)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+    if (!canSeeLocation(actor, loc)) throw new CrmError(404, 'not_found', 'Not found.');
+    return [loc];
+  }
+  if (actor.role === 'admin') return null;
+  return actor.locationIds.slice();
+}
+
+// ===========================================================================
+// Row shaping.
+// ===========================================================================
+
+type LeadRow = {
+  id: string;
+  location_id: string;
+  pipeline_status: string;
+  guardian_name: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  child_name: string | null;
+  child_age: string | null;
+  email: string | null;
+  source: string | null;
+  trial_on: string | Date | null;
+  created_at: string | Date | null;
+};
+
+function dateText(value: string | Date | null): string | null {
+  if (value == null) return null;
+  return value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10);
+}
+
+/** A lead carries the website origin badge the mock shows on the Leads tab. */
+function sourceBadge(source: string | null): string {
+  const raw = String(source || '').trim().toLowerCase();
+  if (!raw) return 'lvlupma.com';
+  if (raw === 'lvlupma.com' || raw === 'website' || raw.startsWith('form:') || raw.startsWith('web')) {
+    return 'lvlupma.com';
+  }
+  return source as string;
+}
+
+function leadDisplayName(row: LeadRow): string {
+  const child = String(row.child_name || '').trim();
+  if (child) return child;
+  const full = [row.first_name, row.last_name].map(s => String(s || '').trim()).filter(Boolean).join(' ');
+  if (full) return full;
+  return String(row.guardian_name || '').trim() || 'Lead';
+}
+
+function leadView(row: LeadRow) {
+  return {
+    kind: 'lead' as const,
+    id: String(row.id),
+    locationId: String(row.location_id),
+    pipelineStatus: String(row.pipeline_status),
+    name: leadDisplayName(row),
+    guardianName: row.guardian_name ? String(row.guardian_name) : null,
+    childAge: row.child_age ? String(row.child_age) : null,
+    email: row.email ? String(row.email) : null,
+    source: row.source ? String(row.source) : null,
+    sourceBadge: sourceBadge(row.source),
+    trialOn: dateText(row.trial_on),
+    createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
+  };
+}
+
+type MemberRow = {
+  id: string;
+  family_id: string;
+  location_id: string;
+  first_name: string;
+  last_name: string;
+  status: string;
+  program_label: string | null;
+  rank_label: string | null;
+  plan_name: string | null;
+  hold_reason: string | null;
+  hold_resume_on: string | Date | null;
+  cancel_reason: string | null;
+  canceled_on: string | Date | null;
+  status_changed_at: string | Date | null;
+};
+
+function memberRowView(row: MemberRow) {
+  return {
+    kind: 'member' as const,
+    id: String(row.id),
+    familyId: String(row.family_id),
+    locationId: String(row.location_id),
+    status: String(row.status),
+    name: [row.first_name, row.last_name].map(s => String(s || '').trim()).filter(Boolean).join(' '),
+    programLabel: row.program_label ? String(row.program_label) : null,
+    rankLabel: row.rank_label ? String(row.rank_label) : null,
+    planName: row.plan_name ? String(row.plan_name) : null,
+    holdReason: row.hold_reason ? String(row.hold_reason) : null,
+    holdResumeOn: dateText(row.hold_resume_on),
+    cancelReason: row.cancel_reason ? String(row.cancel_reason) : null,
+    canceledOn: dateText(row.canceled_on),
+    statusChangedAt: row.status_changed_at instanceof Date ? row.status_changed_at.toISOString() : row.status_changed_at,
+  };
+}
+
+const MEMBER_STATUS_OF: Record<string, string> = { active: 'active', hold: 'hold', canceled: 'cancelled' };
+
+// ===========================================================================
+// listPipeline — rows for one bucket + per-bucket counts for the sub-nav.
+// ===========================================================================
+
+export async function listPipeline(
+  pool: SqlPool,
+  actor: Actor | null,
+  opts: { status?: string; location?: string; q?: string },
+): Promise<DispatchResult> {
+  const staff = requireStaff(actor);
+  // A query string may ride in as an object on the search params; guard it too.
+  assertCleanPayload(opts as Record<string, unknown>);
+
+  const bucket = (opts.status || 'leads').trim() as PipelineBucket;
+  if (!BUCKETS.includes(bucket)) throw new CrmError(400, 'bad_status', 'Unknown pipeline status.');
+
+  const scope = resolveScope(staff, opts.location);
+  const q = String(opts.q || '').trim();
+  const like = q ? `%${q.replace(/[%_]/g, m => '\\' + m)}%` : null;
+
+  // Location filter shared by every query. $1 = scope array or null.
+  const locParams: unknown[] = [scope];
+  const locFilter = '($1::text[] is null or location_id = any ($1::text[]))';
+
+  // --- per-bucket counts (sub-nav badges) ---
+  const leadCounts = await pool.query(
+    `select
+       count(*) filter (where pipeline_status = 'new') as leads,
+       count(*) filter (where pipeline_status in ('trial_booked', 'trial_attended')) as trials
+     from leads
+     where ${locFilter}`,
+    locParams,
+  );
+  const memberCounts = await pool.query(
+    `select
+       count(*) filter (where status = 'active') as active,
+       count(*) filter (where status = 'hold') as hold,
+       count(*) filter (where status = 'cancelled') as canceled
+     from members
+     where ${locFilter}`,
+    locParams,
+  );
+  const counts = {
+    leads: Number(leadCounts.rows[0]?.leads || 0),
+    trials: Number(leadCounts.rows[0]?.trials || 0),
+    active: Number(memberCounts.rows[0]?.active || 0),
+    hold: Number(memberCounts.rows[0]?.hold || 0),
+    canceled: Number(memberCounts.rows[0]?.canceled || 0),
+  };
+
+  // --- rows for the requested bucket ---
+  let rows: unknown[];
+  if (bucket === 'leads' || bucket === 'trials') {
+    const statusList = bucket === 'leads' ? ['new'] : ['trial_booked', 'trial_attended'];
+    const params: unknown[] = [scope, statusList, like];
+    const r = await pool.query(
+      `select id, location_id, pipeline_status, guardian_name, first_name, last_name,
+              child_name, child_age, email, source, trial_on, created_at
+       from leads
+       where ${locFilter}
+         and pipeline_status = any ($2::text[])
+         and ($3::text is null
+              or guardian_name ilike $3 or first_name ilike $3 or last_name ilike $3
+              or child_name ilike $3 or email ilike $3)
+       order by coalesce(trial_on, created_at::date) desc nulls last, created_at desc
+       limit 500`,
+      params,
+    );
+    rows = (r.rows as LeadRow[]).map(leadView);
+  } else {
+    const memberStatus = MEMBER_STATUS_OF[bucket];
+    const params: unknown[] = [scope, memberStatus, like];
+    const r = await pool.query(
+      `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status,
+              m.program_label, m.rank_label, m.hold_reason, m.hold_resume_on,
+              m.cancel_reason, m.canceled_on, m.status_changed_at,
+              p.name as plan_name
+       from members m
+       left join membership_members mm on mm.member_id = m.id
+       left join memberships ms on ms.id = mm.membership_id
+       left join plans p on p.id = ms.plan_id
+       where ($1::text[] is null or m.location_id = any ($1::text[]))
+         and m.status = $2
+         and ($3::text is null or m.first_name ilike $3 or m.last_name ilike $3)
+       order by m.last_name, m.first_name
+       limit 500`,
+      params,
+    );
+    rows = (r.rows as MemberRow[]).map(memberRowView);
+  }
+
+  return {
+    status: 200,
+    body: {
+      status: bucket,
+      scope: scope === null ? null : scope,
+      counts,
+      rows,
+      readOnly: true,
+      live: false,
+    },
+  };
+}
+
+// ===========================================================================
+// Transitions. Each validates the move, is idempotent, and moves NO money.
+// ===========================================================================
+
+async function loadLeadForWrite(pool: SqlPool, actor: Actor, leadId: string): Promise<LeadRow & { converted_member_id: string | null }> {
+  const id = assertUuid(leadId);
+  const r = await pool.query(
+    `select id, location_id, pipeline_status, guardian_name, first_name, last_name,
+            child_name, child_age, email, source, trial_on, created_at, converted_member_id
+     from leads where id = $1`,
+    [id],
+  );
+  if (!r.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+  const row = r.rows[0] as LeadRow & { converted_member_id: string | null };
+  if (!canSeeLocation(actor, String(row.location_id))) throw new CrmError(404, 'not_found', 'Not found.');
+  return row;
+}
+
+async function loadMemberForWrite(pool: SqlPool, actor: Actor, memberId: string): Promise<MemberRow> {
+  const id = assertUuid(memberId);
+  const r = await pool.query(
+    `select id, family_id, location_id, first_name, last_name, status,
+            program_label, rank_label, hold_reason, hold_resume_on,
+            cancel_reason, canceled_on, status_changed_at
+     from members where id = $1`,
+    [id],
+  );
+  if (!r.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+  const row = r.rows[0] as MemberRow;
+  if (!canSeeLocation(actor, String(row.location_id))) throw new CrmError(404, 'not_found', 'Not found.');
+  return row;
+}
+
+/** POST /v1/members/pipeline/book-trial — a lead books a trial (new -> trial_booked). */
+export async function bookTrial(
+  pool: SqlPool,
+  actor: Actor | null,
+  body: Record<string, unknown>,
+  env: MembersPipelineEnv,
+): Promise<DispatchResult> {
+  const staff = requireStaff(actor);
+  assertCleanPayload(body);
+  if (!membersPipelineWriteEnabled(env)) return disabledResult();
+
+  const row = await loadLeadForWrite(pool, staff, String(body.leadId ?? body.lead_id ?? ''));
+  const trialOn = assertDate(body.trialOn ?? body.trial_on, 'trialOn');
+  const current = String(row.pipeline_status);
+
+  if (current !== 'new' && current !== 'trial_booked') {
+    throw new CrmError(409, 'bad_transition', `A ${current} lead cannot book a trial.`);
+  }
+  const idempotent = current === 'trial_booked' && dateText(row.trial_on) === trialOn;
+  if (!idempotent) {
+    await pool.query(
+      `update leads set pipeline_status = 'trial_booked', trial_on = $2::date where id = $1`,
+      [row.id, trialOn],
+    );
+  }
+  return { status: 200, body: { leadId: String(row.id), pipelineStatus: 'trial_booked', trialOn, idempotent, charged: false } };
+}
+
+function leadToMemberName(row: LeadRow): { first: string; last: string } {
+  const first = String(row.first_name || '').trim();
+  const last = String(row.last_name || '').trim();
+  if (first) return { first, last: last || first };
+  const child = String(row.child_name || '').trim();
+  if (child) {
+    const parts = child.split(/\s+/);
+    return { first: parts[0], last: parts.slice(1).join(' ') || parts[0] };
+  }
+  const guardian = String(row.guardian_name || '').trim();
+  if (guardian) {
+    const parts = guardian.split(/\s+/);
+    return { first: parts[0], last: parts.slice(1).join(' ') || parts[0] };
+  }
+  return { first: 'Member', last: 'Member' };
+}
+
+/** POST /v1/members/pipeline/convert — convert a trial into an active member. */
+export async function convertTrial(
+  pool: SqlPool,
+  actor: Actor | null,
+  body: Record<string, unknown>,
+  env: MembersPipelineEnv,
+): Promise<DispatchResult> {
+  const staff = requireStaff(actor);
+  assertCleanPayload(body);
+  if (!membersPipelineWriteEnabled(env)) return disabledResult();
+
+  const row = await loadLeadForWrite(pool, staff, String(body.leadId ?? body.lead_id ?? ''));
+  const current = String(row.pipeline_status);
+
+  // Already converted -> idempotent return of the member it became.
+  if (current === 'converted' && row.converted_member_id) {
+    return {
+      status: 200,
+      body: { leadId: String(row.id), memberId: String(row.converted_member_id), pipelineStatus: 'converted', idempotent: true, charged: false },
+    };
+  }
+  if (current !== 'trial_booked' && current !== 'trial_attended') {
+    throw new CrmError(409, 'bad_transition', `A ${current} lead cannot be converted — book a trial first.`);
+  }
+
+  const name = leadToMemberName(row);
+  const email = String(row.email || '').trim().toLowerCase();
+  let memberId = '';
+  try {
+    memberId = await withTx(pool, async (client: Sql) => {
+      // Guardian + family (mirror the forms.ts signup path). No billing is set up.
+      let guardianId: string | null = null;
+      if (email && email.includes('@')) {
+        const existing = await client.query(`select id from guardians where email = $1`, [email]);
+        guardianId = existing.rowCount
+          ? String(existing.rows[0].id)
+          : String((await client.query(
+              `insert into guardians (email, first_name, last_name) values ($1, $2, $3) returning id`,
+              [email, name.first, name.last],
+            )).rows[0].id);
+      }
+      const family = await client.query(
+        `insert into families (display_name) values ($1) returning id`,
+        [[name.first, name.last].filter(Boolean).join(' ') || name.first],
+      );
+      const familyId = String(family.rows[0].id);
+      if (guardianId) {
+        await client.query(
+          `insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'payer') on conflict do nothing`,
+          [familyId, guardianId],
+        );
+      }
+      const member = await client.query(
+        `insert into members (family_id, location_id, first_name, last_name, status, status_changed_at)
+         values ($1, $2, $3, $4, 'active', now()) returning id`,
+        [familyId, String(row.location_id), name.first, name.last],
+      );
+      const newMemberId = String(member.rows[0].id);
+      await client.query(
+        `update leads set pipeline_status = 'converted', converted_member_id = $2 where id = $1`,
+        [row.id, newMemberId],
+      );
+      return newMemberId;
+    });
+  } catch (err) {
+    rethrowDb(err);
+  }
+
+  return {
+    status: 201,
+    body: { leadId: String(row.id), memberId, pipelineStatus: 'converted', idempotent: false, charged: false },
+  };
+}
+
+/** POST /v1/members/pipeline/hold — place an active member On Hold. No billing change. */
+export async function placeHold(
+  pool: SqlPool,
+  actor: Actor | null,
+  body: Record<string, unknown>,
+  env: MembersPipelineEnv,
+): Promise<DispatchResult> {
+  const staff = requireStaff(actor);
+  assertCleanPayload(body);
+  if (!membersPipelineWriteEnabled(env)) return disabledResult();
+
+  const row = await loadMemberForWrite(pool, staff, String(body.memberId ?? body.member_id ?? ''));
+  const current = String(row.status);
+
+  const reason = String(body.reason ?? '').trim().toLowerCase();
+  if (!HOLD_REASONS.has(reason)) {
+    throw new CrmError(400, 'bad_reason', 'reason must be injury, travel, financial, schedule, or other.');
+  }
+  const resumeOn = body.resumeOn == null && body.resume_on == null
+    ? null
+    : assertDate(body.resumeOn ?? body.resume_on, 'resumeOn');
+
+  if (current !== 'active' && current !== 'hold') {
+    throw new CrmError(409, 'bad_transition', `A ${current} member cannot be placed on hold.`);
+  }
+  const idempotent = current === 'hold'
+    && String(row.hold_reason || '') === reason
+    && dateText(row.hold_resume_on) === resumeOn;
+  if (!idempotent) {
+    await pool.query(
+      `update members
+       set status = 'hold', hold_reason = $2, hold_resume_on = $3::date,
+           cancel_reason = null, canceled_on = null, status_changed_at = now()
+       where id = $1`,
+      [row.id, reason, resumeOn],
+    );
+  }
+  return {
+    status: 200,
+    body: { memberId: String(row.id), status: 'hold', holdReason: reason, holdResumeOn: resumeOn, idempotent, charged: false },
+  };
+}
+
+/** POST /v1/members/pipeline/resume — resume an On Hold member (hold -> active). */
+export async function resumeHold(
+  pool: SqlPool,
+  actor: Actor | null,
+  body: Record<string, unknown>,
+  env: MembersPipelineEnv,
+): Promise<DispatchResult> {
+  const staff = requireStaff(actor);
+  assertCleanPayload(body);
+  if (!membersPipelineWriteEnabled(env)) return disabledResult();
+
+  const row = await loadMemberForWrite(pool, staff, String(body.memberId ?? body.member_id ?? ''));
+  const current = String(row.status);
+
+  if (current === 'active') {
+    return { status: 200, body: { memberId: String(row.id), status: 'active', idempotent: true, charged: false } };
+  }
+  if (current !== 'hold') {
+    throw new CrmError(409, 'bad_transition', `A ${current} member is not on hold.`);
+  }
+  await pool.query(
+    `update members
+     set status = 'active', hold_reason = null, hold_resume_on = null, status_changed_at = now()
+     where id = $1`,
+    [row.id],
+  );
+  return { status: 200, body: { memberId: String(row.id), status: 'active', idempotent: false, charged: false } };
+}
+
+/** POST /v1/members/pipeline/cancel — cancel a member. Status + reason + date only. */
+export async function cancelMember(
+  pool: SqlPool,
+  actor: Actor | null,
+  body: Record<string, unknown>,
+  env: MembersPipelineEnv,
+): Promise<DispatchResult> {
+  const staff = requireStaff(actor);
+  assertCleanPayload(body);
+  if (!membersPipelineWriteEnabled(env)) return disabledResult();
+
+  const row = await loadMemberForWrite(pool, staff, String(body.memberId ?? body.member_id ?? ''));
+  const current = String(row.status);
+
+  const reason = String(body.reason ?? '').trim();
+  if (!reason) throw new CrmError(400, 'bad_reason', 'A cancel reason is required.');
+  if (reason.length > 500) throw new CrmError(400, 'bad_reason', 'The cancel reason is too long.');
+  const canceledOn = body.canceledOn == null && body.canceled_on == null
+    ? chicagoToday()
+    : assertDate(body.canceledOn ?? body.canceled_on, 'canceledOn');
+
+  if (current === 'cancelled') {
+    return {
+      status: 200,
+      body: { memberId: String(row.id), status: 'cancelled', cancelReason: row.cancel_reason ? String(row.cancel_reason) : reason, canceledOn: dateText(row.canceled_on) ?? canceledOn, idempotent: true, charged: false },
+    };
+  }
+  if (current !== 'active' && current !== 'hold') {
+    throw new CrmError(409, 'bad_transition', `A ${current} member cannot be canceled.`);
+  }
+  await pool.query(
+    `update members
+     set status = 'cancelled', cancel_reason = $2, canceled_on = $3::date,
+         hold_reason = null, hold_resume_on = null, status_changed_at = now()
+     where id = $1`,
+    [row.id, reason, canceledOn],
+  );
+  return {
+    status: 200,
+    body: { memberId: String(row.id), status: 'cancelled', cancelReason: reason, canceledOn, idempotent: false, charged: false },
+  };
+}
+
+/** POST /v1/members/pipeline/reactivate — reactivate a canceled member (cancelled -> active). */
+export async function reactivate(
+  pool: SqlPool,
+  actor: Actor | null,
+  body: Record<string, unknown>,
+  env: MembersPipelineEnv,
+): Promise<DispatchResult> {
+  const staff = requireStaff(actor);
+  assertCleanPayload(body);
+  if (!membersPipelineWriteEnabled(env)) return disabledResult();
+
+  const row = await loadMemberForWrite(pool, staff, String(body.memberId ?? body.member_id ?? ''));
+  const current = String(row.status);
+
+  if (current === 'active') {
+    return { status: 200, body: { memberId: String(row.id), status: 'active', idempotent: true, charged: false } };
+  }
+  if (current !== 'cancelled') {
+    throw new CrmError(409, 'bad_transition', `A ${current} member cannot be reactivated.`);
+  }
+  await pool.query(
+    `update members
+     set status = 'active', cancel_reason = null, canceled_on = null, status_changed_at = now()
+     where id = $1`,
+    [row.id],
+  );
+  return { status: 200, body: { memberId: String(row.id), status: 'active', idempotent: false, charged: false } };
+}
+
+// ===========================================================================
+// Route — GET /v1/members/pipeline, POST /v1/members/pipeline/<action>.
+// ===========================================================================
+
+const ACTIONS: Record<string, (pool: SqlPool, actor: Actor | null, body: Record<string, unknown>, env: MembersPipelineEnv) => Promise<DispatchResult>> = {
+  'book-trial': bookTrial,
+  convert: convertTrial,
+  hold: placeHold,
+  resume: resumeHold,
+  cancel: cancelMember,
+  reactivate,
+};
+
+export function isMembersPipelinePath(method: string, parts: string[]): boolean {
+  if (parts[0] !== 'v1' || parts[1] !== 'members' || parts[2] !== 'pipeline') return false;
+  if (parts.length === 3) return method === 'GET';
+  if (parts.length === 4) return method === 'POST' && parts[3] in ACTIONS;
+  return false;
+}
+
+export async function handleMembersPipeline(ctx: {
+  method: string;
+  parts: string[];
+  search: URLSearchParams;
+  actor: Actor | null;
+  body: Record<string, unknown>;
+  pool: SqlPool;
+  env: MembersPipelineEnv;
+}): Promise<DispatchResult> {
+  if (!ctx.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  if (ctx.parts.length === 3) {
+    return listPipeline(ctx.pool, ctx.actor, {
+      status: ctx.search.get('status') || undefined,
+      location: ctx.search.get('locationId') || ctx.search.get('location') || undefined,
+      q: ctx.search.get('q') || undefined,
+    });
+  }
+  const handler = ACTIONS[ctx.parts[3]];
+  return handler(ctx.pool, ctx.actor, ctx.body, ctx.env);
+}
