@@ -259,3 +259,46 @@ test('local tokens are accepted only when CRM_ALLOW_LOCAL_TOKENS is 1', async ()
   const off = await call('/v1/me', flags({ FIREBASE_PROJECT_ID: '' }), { token });
   assert.equal(off.status, 401);
 });
+
+test('a parent token with no staff claim gets family ids from the directory', async () => {
+  const { publicKey, privateKey } = makeKeyPair();
+  const certs = { k: spkiPemFromX509(certPemFor(publicKey)) };
+  let lookups = 0;
+  const verifyFirebase = createFirebaseVerifier({
+    projectId: PROJECT,
+    certProvider: { getCerts: async () => certs },
+    lookupParent: async (email) => {
+      lookups += 1;
+      assert.equal(email, 'parent@example.test');
+      return { role: 'guardian', familyIds: ['fam_sample', 'fam_other'], memberId: 'mem_sample' };
+    },
+  });
+
+  const parentTok = idToken(privateKey, 'k', { email: 'parent@example.test' });
+  const parent = await call('/v1/me', flags(), { token: parentTok, verifyFirebase });
+  assert.equal(parent.status, 200);
+  assert.equal(parent.json.role, 'guardian');
+  assert.deepEqual(parent.json.familyIds, ['fam_sample', 'fam_other']);
+  assert.equal(parent.json.memberId, 'mem_sample');
+  assert.equal(parent.json.canFinance, false);
+  assert.equal(lookups, 1);
+
+  const unknownTok = idToken(privateKey, 'k', { email: 'visitor@example.test' });
+  const unknown = await call('/v1/me', flags(), {
+    token: unknownTok,
+    verifyFirebase: createFirebaseVerifier({
+      projectId: PROJECT,
+      certProvider: { getCerts: async () => certs },
+      lookupParent: async () => null,
+    }),
+  });
+  assert.equal(unknown.json.role, 'member');
+  assert.deepEqual(unknown.json.familyIds, []);
+  assert.equal(unknown.json.memberId, null);
+
+  lookups = 0;
+  const staffTok = idToken(privateKey, 'k', { email: 'lead@example.test', crm: { role: 'staff', schools: ['waunakee'] } });
+  const staff = await call('/v1/me', flags(), { token: staffTok, verifyFirebase });
+  assert.equal(staff.json.role, 'staff');
+  assert.equal(lookups, 0, 'a staff claim does not consult the parent directory');
+});

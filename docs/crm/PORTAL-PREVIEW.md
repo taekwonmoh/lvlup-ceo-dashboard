@@ -99,7 +99,7 @@ Member → More → **Documents** (`member.html#documents`) lists signed copies 
 
 **Demo** is the default and needs no sign-in.
 
-**Live** reads `GET /v1/pro-shop/items` from the sandbox worker. The response includes `charges: false`. Sign in from the card on Home, Pro Shop, or the staff Today page. Email delivery stays off, so a sandbox code is shown on screen when the API offers one. You can also paste a bearer session token. Sign out clears that token. Protected calls fall back to the sample studio when you are signed out, the token is refused, or the API is offline. This repo does not deploy the worker.
+**Live** reads `GET /v1/pro-shop/items` from the sandbox worker. The response includes `charges: false`. Sign in from the card on Home, Pro Shop, or the staff Today page. A pasted Firebase ID token is what live calls send. Demo mode stays on the sample studio and does not call the API. The sandbox code and session token remain for a local demo; they are not sent while a Firebase ID token is saved, and local tokens stay off. Sign out clears both. Protected calls fall back to the sample studio when you are signed out, the token is refused, or the API is offline. This repo does not deploy the worker.
 
 `GET /v1/pro-shop/items` returns the catalog.
 
