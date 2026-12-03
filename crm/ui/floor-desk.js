@@ -4,12 +4,20 @@
   var VIEWS = [
     ['door', 'Door'],
     ['roster', 'Roster'],
+    ['proshop', 'Pro shop'],
     ['refunds', 'Refunds'],
     ['dunning', 'Failed payments'],
     ['cutover', 'Cutover'],
   ];
 
   var view = 'door';
+  // Pro shop (preview). GET /v1/pro-shop/board + /v1/shop/inventory, live fallback.
+  var shopTab = 'board';
+  var shopMethod = 'studio_pickup';
+  var shopInvFilter = 'all';
+  var shopLiveBoard = null;
+  var shopLiveInv = null;
+  var shopForm = null; // { id?, sku, name, brand, category, priceDollars, stockQty, lowStockAt }
   var doorCode = '';
   var doorMessage = '';
   var refundAmount = '50.00';
@@ -87,6 +95,7 @@
     if (value === '#refunds' || value === '#credits') return 'refunds';
     if (value === '#dunning' || value === '#failed-payments') return 'dunning';
     if (value === '#cutover' || value === '#reconcile') return 'cutover';
+    if (value === '#proshop' || value === '#pro-shop' || value === '#fulfillment' || value === '#inventory') return 'proshop';
     if (value === '#floor' || value === '#door' || value === '#checkin') return 'door';
     return '';
   }
@@ -207,9 +216,220 @@
       '<p class="meta">Reports: mig-validate, par-reconcile, par-qbo, and waiver coverage. This console does not load them from a database.</p>';
   }
 
+  /* ---- Pro shop: fulfillment board + inventory (preview/sample) ---- */
+
+  var BOARD_COLS = [
+    ['ordered', 'Needs fulfilling'],
+    ['partially_ready', 'Partially ready'],
+    ['ready_for_pickup', 'Ready for pickup'],
+    ['backorder', 'Backorder'],
+    ['picked_up', 'Picked up'],
+  ];
+
+  var shopOrders = [
+    { id: 'po-1', memberId: 'riley', locationId: 'waunakee', fulfillmentMethod: 'studio_pickup', fulfillmentStatus: 'ordered', lines: [{ name: 'LVLUP Team Tee', variant: 'YM', qty: 1, backordered: false }], backorderedLines: 0 },
+    { id: 'po-2', memberId: 'casey', locationId: 'verona', fulfillmentMethod: 'studio_pickup', fulfillmentStatus: 'partially_ready', lines: [{ name: 'Sparring gloves', variant: 'M', qty: 1, backordered: false }, { name: 'Headgear', variant: 'L', qty: 1, backordered: true }], backorderedLines: 1 },
+    { id: 'po-3', memberId: 'avery', locationId: 'eastmad', fulfillmentMethod: 'studio_pickup', fulfillmentStatus: 'ready_for_pickup', lines: [{ name: 'LVLUP Hoodie', variant: 'AS', qty: 1, backordered: false }], backorderedLines: 0 },
+    { id: 'po-4', memberId: 'quinn', locationId: 'deforest', fulfillmentMethod: 'studio_pickup', fulfillmentStatus: 'backorder', lines: [{ name: 'Weapons case', variant: '', qty: 1, backordered: true }], backorderedLines: 1 },
+    { id: 'po-5', memberId: 'riley', locationId: 'waunakee', fulfillmentMethod: 'studio_pickup', fulfillmentStatus: 'picked_up', lines: [{ name: 'Water bottle', variant: '', qty: 2, backordered: false }], backorderedLines: 0 },
+  ];
+
+  var ADVANCE = {
+    ordered: { to: 'ready_for_pickup', label: 'Mark ready' },
+    partially_ready: { to: 'ready_for_pickup', label: 'Mark ready' },
+    ready_for_pickup: { to: 'picked_up', label: 'Mark picked up' },
+    backorder: { to: 'ready_for_pickup', label: 'Stock arrived · ready' },
+  };
+
+  var shopInventory = [
+    { id: 'inv-1', sku: 'lvlup-tee', name: 'LVLUP Team Tee', brand: 'lvlup', category: 'Apparel', priceCents: 2200, stockStatus: 'in', stockQty: 42, lowStockAt: 5 },
+    { id: 'inv-2', sku: 'spar-gloves', name: 'Sparring gloves', brand: 'lvlup', category: 'Gear', priceCents: 3900, stockStatus: 'low', stockQty: 3, lowStockAt: 5 },
+    { id: 'inv-3', sku: 'headgear', name: 'Headgear', brand: 'lvlup', category: 'Gear', priceCents: 4900, stockStatus: 'out', stockQty: 0, lowStockAt: 4 },
+    { id: 'inv-4', sku: 'ninja-band', name: 'Go Ninja Wristband', brand: 'goninja', category: 'Apparel', priceCents: 900, stockStatus: 'in', stockQty: 60, lowStockAt: 8 },
+    { id: 'inv-5', sku: 'water-bottle', name: 'Water bottle', brand: 'shared', category: 'Accessories', priceCents: 1500, stockStatus: 'low', stockQty: 4, lowStockAt: 6 },
+  ];
+
+  function inScope(ctx, locationId) {
+    var scope = ctx.schoolId ? ctx.schoolId() : 'all';
+    return !scope || scope === 'all' || scope === locationId;
+  }
+
+  function boardData(ctx) {
+    if (shopLiveBoard && ctx.live) return shopLiveBoard;
+    var orders = shopOrders.filter(function (o) { return inScope(ctx, o.locationId); });
+    var counts = { needs_fulfilling: 0, backorder: 0, partially_ready: 0, ready_for_pickup: 0, picked_up: 0, total: orders.length };
+    orders.forEach(function (o) {
+      if (o.fulfillmentStatus === 'ordered') counts.needs_fulfilling++;
+      else if (counts[o.fulfillmentStatus] != null) counts[o.fulfillmentStatus]++;
+    });
+    return { counts: counts, orders: orders, charges: false, preview: true, sample: true };
+  }
+
+  function invData(ctx) {
+    if (shopLiveInv && ctx.live) return shopLiveInv;
+    var items = shopInventory.slice();
+    var counts = { total: items.length, tracked: items.length, low: 0, out: 0 };
+    items.forEach(function (it) { if (it.stockStatus === 'low') counts.low++; if (it.stockStatus === 'out') counts.out++; });
+    return { items: items, counts: counts, charges: false, preview: true, sample: true };
+  }
+
+  function pullShop(ctx) {
+    if (!ctx.live || !ctx.token || !ctx.token() || !ctx.api) { shopLiveBoard = null; shopLiveInv = null; return; }
+    var scope = ctx.schoolId ? ctx.schoolId() : 'all';
+    var q = scope && scope !== 'all' ? '&locationId=' + encodeURIComponent(scope) : '';
+    ctx.api('/v1/pro-shop/board?method=' + encodeURIComponent(shopMethod) + q).then(function (res) {
+      if (res.ok && res.body && res.body.orders) { shopLiveBoard = res.body; if (ctx.render) ctx.render(); }
+      else shopLiveBoard = null;
+    });
+    ctx.api('/v1/shop/inventory' + (shopInvFilter === 'all' ? '' : '?status=' + encodeURIComponent(shopInvFilter))).then(function (res) {
+      if (res.ok && res.body && res.body.items) { shopLiveInv = res.body; if (ctx.render) ctx.render(); }
+      else shopLiveInv = null;
+    });
+  }
+
+  function orderCard(ctx, order) {
+    var esc = ctx.esc;
+    var who = personName(ctx, order.memberId);
+    var lines = (order.lines || []).map(function (l) {
+      return '<li>' + esc(l.name + (l.variant ? ' · ' + l.variant : '') + ' × ' + l.qty) + (l.backordered ? ' <span class="badge backorder">Backorder</span>' : '') + '</li>';
+    }).join('');
+    var adv = ADVANCE[order.fulfillmentStatus];
+    var action = adv
+      ? '<button type="button" class="big" data-act="shop-advance" data-id="' + esc(order.id) + '" data-to="' + esc(adv.to) + '">' + esc(adv.label) + '</button>'
+      : '';
+    return '<article class="card shop-order"><div class="split"><strong>' + esc(who) + '</strong><span class="meta">' + esc(ctx.school(order.locationId).name) + '</span></div>' +
+      '<ul class="shop-lines">' + lines + '</ul>' + action + '</article>';
+  }
+
+  function proshopBoard(ctx) {
+    var esc = ctx.esc;
+    var data0 = boardData(ctx);
+    var counts = data0.counts || {};
+    var pills = '<div class="kpis shop-counts">' +
+      '<div class="kpi"><span>Needs fulfilling</span><strong>' + (counts.needs_fulfilling || 0) + '</strong></div>' +
+      '<div class="kpi"><span>Ready for pickup</span><strong>' + (counts.ready_for_pickup || 0) + '</strong></div>' +
+      '<div class="kpi"><span>Backorder</span><strong>' + (counts.backorder || 0) + '</strong></div>' +
+      '<div class="kpi"><span>Picked up</span><strong>' + (counts.picked_up || 0) + '</strong></div></div>';
+    var cols = BOARD_COLS.map(function (col) {
+      var rows = (data0.orders || []).filter(function (o) { return o.fulfillmentStatus === col[0]; });
+      var body = rows.length ? rows.map(function (o) { return orderCard(ctx, o); }).join('') : '<p class="quiet">None.</p>';
+      return '<div class="shop-col"><h3 class="shop-col-head">' + esc(col[1]) + ' <span class="chip-count">' + rows.length + '</span></h3>' + body + '</div>';
+    }).join('');
+    return pills + '<div class="shop-board">' + cols + '</div>';
+  }
+
+  function stockBadge(status) {
+    if (status === 'out') return '<span class="badge out">Out of stock</span>';
+    if (status === 'low') return '<span class="badge low">Low stock</span>';
+    if (status === 'in') return '<span class="badge in">In stock</span>';
+    return '';
+  }
+
+  function invForm(ctx) {
+    if (!shopForm) return '';
+    var esc = ctx.esc;
+    var f = shopForm;
+    var editing = !!f.id;
+    var brandOpt = function (v, label) { return '<option value="' + esc(v) + '"' + (f.brand === v ? ' selected' : '') + '>' + esc(label) + '</option>'; };
+    return '<form class="card inv-form" data-inv-form="1"><h3>' + (editing ? 'Edit item' : 'New item') + '</h3>' +
+      '<label>Name<input id="inv-name" value="' + esc(f.name || '') + '" placeholder="LVLUP Team Tee" autocomplete="off"></label>' +
+      (editing ? '' : '<label>SKU<input id="inv-sku" value="' + esc(f.sku || '') + '" placeholder="lvlup-tee" autocomplete="off"></label>') +
+      '<div class="inv-grid"><label>Brand<select id="inv-brand">' + brandOpt('lvlup', 'LVLUP') + brandOpt('goninja', 'Go Ninja') + brandOpt('shared', 'Shared') + '</select></label>' +
+      '<label>Category<input id="inv-category" value="' + esc(f.category || 'Apparel') + '" autocomplete="off"></label></div>' +
+      '<div class="inv-grid"><label>Price, dollars<input id="inv-price" inputmode="decimal" value="' + esc(f.priceDollars || '') + '" placeholder="22.00"></label>' +
+      '<label>Stock qty<input id="inv-stock" inputmode="numeric" value="' + esc(f.stockQty == null ? '' : f.stockQty) + '" placeholder="24"></label>' +
+      '<label>Low at<input id="inv-low" inputmode="numeric" value="' + esc(f.lowStockAt == null ? '5' : f.lowStockAt) + '" placeholder="5"></label></div>' +
+      '<div class="event-actions"><button type="button" class="big primary" data-act="shop-inv-save">' + (editing ? 'Save item' : 'Add item') + '</button>' +
+      '<button type="button" class="big" data-act="shop-inv-cancel">Cancel</button></div>' +
+      '<p class="meta">Preview only. Writes POST /v1/shop/inventory when live. Nothing is charged.</p></form>';
+  }
+
+  function proshopInventory(ctx) {
+    var esc = ctx.esc;
+    var data0 = invData(ctx);
+    var counts = data0.counts || {};
+    var filters = [['all', 'All'], ['low', 'Low'], ['out', 'Out'], ['attention', 'Needs attention']].map(function (f) {
+      var on = shopInvFilter === f[0];
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="shop-inv-filter" data-id="' + f[0] + '">' + esc(f[1]) + '</button>';
+    }).join('');
+    var items = (data0.items || []).filter(function (it) {
+      if (shopInvFilter === 'low') return it.stockStatus === 'low';
+      if (shopInvFilter === 'out') return it.stockStatus === 'out';
+      if (shopInvFilter === 'attention') return it.stockStatus === 'low' || it.stockStatus === 'out';
+      return true;
+    });
+    var rows = items.length ? items.map(function (it) {
+      var qty = it.stockQty == null ? 'Untracked' : (it.stockQty + ' in stock');
+      return '<button type="button" class="rowbtn inv-row' + (it.stockStatus === 'out' ? ' out' : it.stockStatus === 'low' ? ' low' : '') + '" data-act="shop-inv-edit" data-id="' + esc(it.id) + '">' +
+        '<span><strong>' + esc(it.name) + '</strong><span class="meta">' + esc((it.category || '') + ' · ' + ctx.money(it.priceCents) + ' · ' + qty) + '</span></span>' + stockBadge(it.stockStatus) + '</button>';
+    }).join('') : '<p class="quiet">No items in this filter.</p>';
+    return '<div class="kpis shop-counts"><div class="kpi"><span>Items</span><strong>' + (counts.total || 0) + '</strong></div>' +
+      '<div class="kpi"><span>Low</span><strong>' + (counts.low || 0) + '</strong></div>' +
+      '<div class="kpi"><span>Out</span><strong>' + (counts.out || 0) + '</strong></div></div>' +
+      '<div class="split"><div class="chips">' + filters + '</div><button type="button" class="big primary" data-act="shop-inv-new">Add item</button></div>' +
+      invForm(ctx) +
+      '<div class="stack">' + rows + '</div>';
+  }
+
+  function proshopPage(ctx) {
+    var esc = ctx.esc;
+    var tabs = '<div class="segment cols-2" role="tablist" aria-label="Pro shop">' +
+      '<button type="button" role="tab" class="' + (shopTab === 'board' ? 'on' : '') + '" data-act="shop-tab" data-tab="board" aria-selected="' + (shopTab === 'board' ? 'true' : 'false') + '">Fulfillment</button>' +
+      '<button type="button" role="tab" class="' + (shopTab === 'inventory' ? 'on' : '') + '" data-act="shop-tab" data-tab="inventory" aria-selected="' + (shopTab === 'inventory' ? 'true' : 'false') + '">Inventory</button></div>';
+    return '<h1>Pro shop</h1><p class="lede">Studio-pickup fulfillment and inventory. Preview only — nothing is charged.</p>' +
+      banner() + tabs +
+      (shopTab === 'inventory' ? proshopInventory(ctx) : proshopBoard(ctx));
+  }
+
+  function stockStatusFor(qty, lowAt) {
+    if (qty == null) return null;
+    if (qty <= 0) return 'out';
+    if (qty <= (lowAt == null ? 5 : lowAt)) return 'low';
+    return 'in';
+  }
+
+  function saveInventory(ctx) {
+    var name = readValue('inv-name').trim();
+    var sku = (shopForm && shopForm.id) ? shopForm.sku : readValue('inv-sku').trim().toLowerCase();
+    var brand = readValue('inv-brand') || 'lvlup';
+    var category = readValue('inv-category').trim() || 'Apparel';
+    var priceDollars = readValue('inv-price');
+    var stockRaw = readValue('inv-stock').trim();
+    var lowRaw = readValue('inv-low').trim();
+    if (!name) { if (ctx.toast) ctx.toast('bad', 'A name is required.'); return; }
+    if (!shopForm.id && !/^[a-z0-9-]{3,40}$/.test(sku)) { if (ctx.toast) ctx.toast('bad', 'SKU must be 3–40 lowercase letters, numbers, or hyphens.'); return; }
+    var priceCents = dollarsToCents(priceDollars);
+    if (priceCents == null) { if (ctx.toast) ctx.toast('bad', 'Enter a price in dollars.'); return; }
+    var stockQty = stockRaw === '' ? null : Math.max(0, parseInt(stockRaw, 10) || 0);
+    var lowStockAt = lowRaw === '' ? 5 : Math.max(0, parseInt(lowRaw, 10) || 0);
+    var payload = { name: name, brand: brand, category: category, priceCents: priceCents, fulfillmentModes: ['studio_pickup'], variants: [], stockQty: stockQty, lowStockAt: lowStockAt };
+    if (shopForm.id) payload.id = shopForm.id; else payload.sku = sku;
+    if (!ctx.live || !ctx.token || !ctx.token()) {
+      if (shopForm.id) {
+        shopInventory.forEach(function (it) {
+          if (it.id !== shopForm.id) return;
+          it.name = name; it.brand = brand; it.category = category; it.priceCents = priceCents;
+          it.stockQty = stockQty; it.lowStockAt = lowStockAt; it.stockStatus = stockStatusFor(stockQty, lowStockAt);
+        });
+      } else {
+        shopInventory.unshift({ id: 'inv-' + Date.now(), sku: sku, name: name, brand: brand, category: category, priceCents: priceCents, stockQty: stockQty, lowStockAt: lowStockAt, stockStatus: stockStatusFor(stockQty, lowStockAt) });
+      }
+      shopForm = null;
+      shopLiveInv = null;
+      if (ctx.toast) ctx.toast('ok', 'Saved to the sample catalog. Nothing was charged.');
+      else if (ctx.render) ctx.render();
+      return;
+    }
+    ctx.api('/v1/shop/inventory', { method: 'POST', body: payload }).then(function (res) {
+      if (res.ok || res.status === 201) { shopForm = null; if (ctx.toast) ctx.toast('ok', 'Saved to the catalog. Nothing was charged.'); pullShop(ctx); }
+      else if (ctx.toast) ctx.toast('bad', 'The sandbox did not accept that item. Nothing was charged.');
+    });
+  }
+
   function page(ctx) {
     var esc = ctx.esc;
     var body = view === 'roster' ? rosterPage(ctx)
+      : view === 'proshop' ? proshopPage(ctx)
       : view === 'refunds' ? refundsPage(ctx)
       : view === 'dunning' ? dunningPage(ctx)
       : view === 'cutover' ? cutoverPage(ctx)
@@ -225,7 +445,55 @@
   function handle(act, el, ctx) {
     if (act === 'floor-view') {
       view = el.getAttribute('data-view') || 'door';
+      if (view === 'proshop') pullShop(ctx);
       if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'shop-tab') {
+      shopTab = el.getAttribute('data-tab') || 'board';
+      shopForm = null;
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'shop-inv-filter') {
+      shopInvFilter = el.getAttribute('data-id') || 'all';
+      if (ctx.live) pullShop(ctx);
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'shop-advance') {
+      var oid = el.getAttribute('data-id');
+      var to = el.getAttribute('data-to');
+      if (!ctx.live || !ctx.token || !ctx.token()) {
+        shopOrders.forEach(function (o) { if (o.id === oid) o.fulfillmentStatus = to; });
+        shopLiveBoard = null;
+        if (ctx.toast) ctx.toast('ok', 'Order advanced on the sample board. Nothing was charged.');
+        else if (ctx.render) ctx.render();
+        return true;
+      }
+      ctx.api('/v1/pro-shop/orders/' + encodeURIComponent(oid) + '/fulfillment', { method: 'PATCH', body: { status: to } }).then(function (res) {
+        if (res.ok) { if (ctx.toast) ctx.toast('ok', 'Order advanced. Nothing was charged.'); pullShop(ctx); }
+        else if (ctx.toast) ctx.toast('bad', 'The sandbox did not accept that change. Nothing was charged.');
+      });
+      return true;
+    }
+    if (act === 'shop-inv-new') {
+      shopForm = { sku: '', name: '', brand: 'lvlup', category: 'Apparel', priceDollars: '', stockQty: '', lowStockAt: 5 };
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'shop-inv-edit') {
+      var iid = el.getAttribute('data-id');
+      var item = invData(ctx).items.filter(function (it) { return it.id === iid; })[0];
+      if (item) {
+        shopForm = { id: item.id, sku: item.sku, name: item.name, brand: item.brand, category: item.category, priceDollars: (item.priceCents / 100).toFixed(2), stockQty: item.stockQty == null ? '' : item.stockQty, lowStockAt: item.lowStockAt == null ? 5 : item.lowStockAt };
+      }
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'shop-inv-cancel') { shopForm = null; if (ctx.render) ctx.render(); return true; }
+    if (act === 'shop-inv-save') {
+      saveInventory(ctx);
       return true;
     }
     if (act === 'floor-checkin') {

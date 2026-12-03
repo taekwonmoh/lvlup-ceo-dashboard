@@ -116,6 +116,30 @@
     rosterPage: 1,
     campSchool: 'all',
     sessionId: '',
+    // HQ Home summary (GET /v1/hq/summary), sample fallback when demo/offline.
+    hqLive: null,
+    hqDetail: '',
+    // Members pipeline board (GET /v1/members/pipeline).
+    pipelineBucket: 'leads',
+    pipelineLive: null,
+    pipelineBusy: '',
+    // Social posting queue (GET/POST /v1/social/submissions).
+    socialLive: null,
+    socialTab: 'upload',
+    socialBrand: 'LVLUP',
+    socialMedia: '',
+    socialCaption: '',
+    socialContext: '',
+    socialFilter: 'all',
+    // Segmented email recipient picker (POST /v1/audience/resolve) + basket.
+    audProgram: 'all',
+    audRank: 'all',
+    audAgeMin: '',
+    audAgeMax: '',
+    audQuery: '',
+    audPreview: null,
+    audBusy: false,
+    basket: [],
   };
 
   var scopeLib = window.LvlupSchoolHome;
@@ -340,6 +364,10 @@
       save: save,
       render: render,
       toast: toast,
+      icon: uiLib.icon,
+      api: uiLib.api,
+      live: uiLib.dataMode() === 'live',
+      token: uiLib.token,
     };
   }
 
@@ -923,7 +951,7 @@
       ? uiLib.liveNote(ui.liveNote) + (ui.signOpen || uiLib.token() ? uiLib.signCard('staff') : '<button type="button" class="big" data-act="sign-open">Sign in to the sandbox</button>')
       : '';
     var snap = window.CrmSampleRoster ? window.CrmSampleRoster.homeHtml(store.schoolScope || 'all', store.today) : '';
-    return sign + snap + '<p class="lede">' + esc(where) + '. Start here.</p>' + partyTeaser() + shiftShortcuts() +
+    return sign + hqSummarySection() + quickPunchCard() + snap + '<p class="lede">' + esc(where) + '. Start here.</p>' + partyTeaser() + shiftShortcuts() +
       '<div class="kpis"><div class="kpi"><span>Classes Today</span><strong>' + (classesHere(store.today).length) + '</strong></div>' +
       '<div class="kpi"><span>Checked In</span><strong>' + checked + '</strong></div>' +
       '<div class="kpi"><span>Pro Shop Pickups Ready</span><strong>' + readyCount + '</strong></div>' +
@@ -1100,6 +1128,9 @@
   function people() {
     var view = ui.peopleView || 'members';
     var studio = window.CrmStudio;
+    if (view === 'pipeline') return pipelineView();
+    if (view === 'social') return socialView();
+    if (view === 'audience') return audienceView();
     var head = studio ? studio.switcher(studioCtx()) : '';
     if (view === 'metrics') return head + growth();
     if (view === 'photos') return head + photosView();
@@ -2101,6 +2132,694 @@
       '<button type="button" class="big" data-act="reset">Reset sample data</button></div></div></div>';
   }
 
+  /* ---------------------------------------------------------------------- *
+   * HQ Home · Members pipeline · Social · Email audience · Quick punch
+   * All preview/sample. Live calls fall back to the sample studio and never
+   * charge, send, or post. Backends: GET /v1/hq/summary,
+   * GET /v1/members/pipeline, GET/POST /v1/social/submissions,
+   * POST /v1/audience/resolve, GET /v1/shop/inventory + /v1/pro-shop/board.
+   * ---------------------------------------------------------------------- */
+
+  var REV_CATS = {
+    lvlup: [
+      ['tuition', 'Tuition'],
+      ['events', 'Events'],
+      ['merchandise', 'Merchandise'],
+      ['private_lessons', 'Private lessons'],
+    ],
+    goninja: [
+      ['afterschool', 'After School'],
+      ['summer_camp', 'Summer Camp'],
+      ['misc_events', 'Events'],
+      ['mvmt_academy', 'MVMT Academy'],
+      ['merch', 'Merchandise'],
+      ['birthday_parties', 'Birthday Parties'],
+    ],
+  };
+
+  function brandOfSchool(id) {
+    if (String(id || '').indexOf('goninja') === 0) return 'goninja';
+    var place = uiLib.school(id);
+    return place && place.brand === 'goninja' ? 'goninja' : 'lvlup';
+  }
+
+  function visibleBrands() {
+    var scope = store.schoolScope || 'all';
+    if (scope === 'all') {
+      var allowed = ui.allowedSchools;
+      if (allowed && allowed.length) {
+        var set = {};
+        allowed.forEach(function (id) { set[brandOfSchool(id)] = true; });
+        return Object.keys(set);
+      }
+      return ['lvlup', 'goninja'];
+    }
+    return [brandOfSchool(scope)];
+  }
+
+  // Deterministic sample revenue so the tiles are stable between renders.
+  function sampleSeed(text) {
+    var seed = 0;
+    var str = String(text || '');
+    for (var i = 0; i < str.length; i++) seed = (seed * 31 + str.charCodeAt(i)) % 100000;
+    return seed;
+  }
+
+  function sampleSeries(brand, cat, base) {
+    var out = [];
+    var seed = sampleSeed(brand + ':' + cat);
+    for (var i = 0; i < 6; i++) {
+      var wobble = ((seed + i * 97) % 23) - 9; // -9..13 percent
+      out.push(Math.max(0, Math.round(base * (1 + wobble / 100))));
+    }
+    out[5] = base; // last point is the current month
+    return out;
+  }
+
+  function hqRevenueFor(brand) {
+    var bases = brand === 'goninja'
+      ? { afterschool: 2140000, summer_camp: 0, misc_events: 318000, mvmt_academy: 486000, merch: 94000, birthday_parties: 268000 }
+      : { tuition: 8640000, events: 412000, merchandise: 173000, private_lessons: 0 };
+    var byCategory = {};
+    var totalCents = 0;
+    REV_CATS[brand].forEach(function (row) {
+      var cat = row[0];
+      // private_lessons / afterschool / summer_camp are "no derivable source" → null.
+      var isNull = (brand === 'lvlup' && cat === 'private_lessons') ||
+        (brand === 'goninja' && (cat === 'afterschool' || cat === 'summer_camp'));
+      var cents = isNull ? null : (bases[cat] || 0);
+      byCategory[cat] = cents;
+      if (cents) totalCents += cents;
+    });
+    return { byCategory: byCategory, totalCents: totalCents };
+  }
+
+  function hqSlotsToday() {
+    return classesHere(store.today).map(function (cls) {
+      return {
+        id: cls.id,
+        locationId: cls.locationId,
+        brand: brandOfSchool(cls.locationId),
+        title: cls.title,
+        instructor: cls.instructor || null,
+        startsAt: cls.time || null,
+        capacity: cls.capacity || null,
+        status: 'scheduled',
+      };
+    });
+  }
+
+  function hqEvents() {
+    return catalogEvents().filter(function (row) {
+      return inView(row.locationId) && (!row.date || row.date >= store.today);
+    }).sort(function (a, b) {
+      return String(a.date + a.time).localeCompare(String(b.date + b.time));
+    }).slice(0, 6).map(function (row) {
+      var cap = Number(row.capacity) || 0;
+      var reg = Number(row.registered) || 0;
+      return {
+        id: row.id,
+        locationId: row.locationId,
+        brand: brandOfSchool(row.locationId),
+        name: row.title,
+        eventType: row.type || 'Event',
+        startsOn: row.date || null,
+        capacity: cap || null,
+        registered: reg,
+        fill: cap ? Math.min(1, reg / cap) : null,
+      };
+    });
+  }
+
+  function hqSample() {
+    var brands = visibleBrands();
+    var revenue = {};
+    brands.forEach(function (brand) { revenue[brand] = hqRevenueFor(brand); });
+    return {
+      asOf: store.today,
+      scope: (store.schoolScope || 'all') === 'all' ? null : [store.schoolScope],
+      brands: brands,
+      revenueMonth: { from: String(store.today).slice(0, 8) + '01', through: store.today },
+      revenue: revenue,
+      classesToday: hqSlotsToday(),
+      upcomingEvents: hqEvents(),
+      readOnly: true,
+      live: false,
+      sample: true,
+    };
+  }
+
+  function hqData() {
+    if (ui.hqLive && uiLib.dataMode() === 'live') return ui.hqLive;
+    return hqSample();
+  }
+
+  function pullHq() {
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.hqLive = null; return; }
+    var scope = store.schoolScope || 'all';
+    var q = scope === 'all' ? '' : '&locationId=' + encodeURIComponent(scope);
+    uiLib.api('/v1/hq/summary?asOf=' + encodeURIComponent(store.today) + q).then(function (res) {
+      if (res.ok && res.body && res.body.revenue) { ui.hqLive = res.body; render(); }
+      else ui.hqLive = null;
+    });
+  }
+
+  function brandLabel(brand) { return brand === 'goninja' ? 'Go Ninja' : 'LVLUP'; }
+
+  function catLabel(brand, cat) {
+    var row = (REV_CATS[brand] || []).filter(function (item) { return item[0] === cat; })[0];
+    return row ? row[1] : cat;
+  }
+
+  function sparklineSvg(values) {
+    var nums = (values || []).filter(function (n) { return typeof n === 'number'; });
+    if (nums.length < 2) return '';
+    var max = Math.max.apply(null, nums);
+    var min = Math.min.apply(null, nums);
+    var span = max - min || 1;
+    var w = 100;
+    var h = 28;
+    var step = w / (nums.length - 1);
+    var pts = nums.map(function (n, i) {
+      var x = Math.round(i * step);
+      var y = Math.round(h - 2 - ((n - min) / span) * (h - 4));
+      return x + ',' + y;
+    }).join(' ');
+    return '<svg class="spark-line" viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none" aria-hidden="true">' +
+      '<polyline points="' + pts + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  }
+
+  function revTile(brand, cat, byCategory) {
+    var cents = byCategory[cat];
+    var detailKey = brand + ':' + cat;
+    var open = ui.hqDetail === detailKey;
+    var value = cents == null ? '<span class="hq-null">—</span>' : esc(uiLib.money(cents));
+    var spark = cents == null ? '' : '<span class="spark">' + sparklineSvg(sampleSeries(brand, cat, cents)) + '</span>';
+    var note = cents == null ? 'No source yet' : 'This month · tap for detail';
+    return '<button type="button" class="kpi hq-tile' + (open ? ' on' : '') + (cents == null ? ' muted' : '') + '"' +
+      ' data-act="hq-detail" data-key="' + esc(detailKey) + '"' +
+      ' aria-pressed="' + (open ? 'true' : 'false') + '">' +
+      '<span>' + esc(catLabel(brand, cat)) + '</span><strong>' + value + '</strong>' + spark +
+      '<span class="meta">' + esc(note) + '</span></button>';
+  }
+
+  function hqDetailPanel(summary) {
+    if (!ui.hqDetail) return '';
+    var parts = ui.hqDetail.split(':');
+    var brand = parts[0];
+    var cat = parts[1];
+    var rev = summary.revenue[brand];
+    if (!rev) return '';
+    var cents = rev.byCategory[cat];
+    if (cents == null) {
+      return '<section class="card hq-panel"><div class="split"><h3>' + esc(brandLabel(brand) + ' · ' + catLabel(brand, cat)) + '</h3>' +
+        '<button type="button" class="textbtn" data-act="hq-detail-close">Close</button></div>' +
+        '<p class="quiet">No derivable revenue source for this category yet. It reads live from GymDesk once wired.</p></section>';
+    }
+    var series = summary.sample ? sampleSeries(brand, cat, cents) : sampleSeries(brand, cat, cents);
+    var max = Math.max.apply(null, series) || 1;
+    var months = ['Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov'];
+    var bars = series.map(function (n, i) {
+      var w = Math.round((n / max) * 100);
+      return '<div class="hq-barrow"><span>' + esc(months[i] || ('M' + (i + 1))) + '</span>' +
+        '<div class="bar"><span style="width:' + w + '%"></span></div><strong>' + esc(uiLib.money(n)) + '</strong></div>';
+    }).join('');
+    var bySchool = '';
+    if (summary.sample) {
+      var scope = store.schoolScope || 'all';
+      var schools = (window.LvlupSchoolHome ? window.LvlupSchoolHome.SCHOOLS : []).filter(function (s) {
+        return s.brand === brand && (scope === 'all' || scope === s.id) && inView(s.id);
+      });
+      var share = schools.length;
+      bySchool = schools.map(function (s, i) {
+        var slice = Math.round(cents * ((i === share - 1) ? (1 / share) : (1 / share)));
+        return '<div class="card hq-school"><strong>' + esc(s.name) + '</strong><span class="meta">' + esc(uiLib.money(Math.round(cents / share))) + ' this month</span></div>';
+      }).join('');
+    }
+    return '<section class="card hq-panel"><div class="split"><h3>' + esc(brandLabel(brand) + ' · ' + catLabel(brand, cat)) + '</h3>' +
+      '<button type="button" class="textbtn" data-act="hq-detail-close">Close</button></div>' +
+      '<p class="meta">Six-month trend · ' + esc(uiLib.money(cents)) + ' this month.' + (summary.sample ? ' Sample figures.' : '') + '</p>' +
+      '<div class="hq-bars">' + bars + '</div>' +
+      (bySchool ? '<h4 class="hq-sub">By school</h4><div class="stack">' + bySchool + '</div>' : '') +
+      '</section>';
+  }
+
+  function hqSummarySection() {
+    var summary = hqData();
+    var brands = summary.brands || [];
+    var revBlocks = brands.map(function (brand) {
+      var rev = summary.revenue[brand];
+      if (!rev) return '';
+      var tiles = REV_CATS[brand].map(function (row) { return revTile(brand, row[0], rev.byCategory); }).join('');
+      var logo = brand === 'goninja' ? '<img class="pulse-logo" src="../../images/goninja-logo.png" alt="Go Ninja">' : '<img class="pulse-logo" src="../../images/lvlup-logo.png" alt="LVLUP">';
+      return '<div class="hq-brand"><div class="hq-brand-head">' + logo + '<div><strong>' + esc(brandLabel(brand)) + '</strong>' +
+        '<span class="meta">' + esc(uiLib.money(rev.totalCents)) + ' this month</span></div></div>' +
+        '<div class="kpis hq-tiles">' + tiles + '</div></div>';
+    }).join('');
+
+    var slots = summary.classesToday || [];
+    var teaching = slots.length ? slots.map(function (slot) {
+      var who = slot.instructor || 'Unassigned';
+      var cls = (slot.startsAt ? rules.prettyTime(slot.startsAt) + ' · ' : '') + slot.title + ' · ' + uiLib.school(slot.locationId).name;
+      return '<div class="card teach-row' + (slot.instructor ? '' : ' unassigned') + '"><span class="avatar belt-gold">' + esc(String(who).slice(0, 1)) + '</span>' +
+        '<div><strong>' + esc(who) + '</strong><span class="meta">' + esc(cls) + '</span></div></div>';
+    }).join('') : '<p class="quiet">No classes on the board today for this scope.</p>';
+
+    var events = summary.upcomingEvents || [];
+    var eventRows = events.length ? events.map(function (ev) {
+      var pct = ev.fill == null ? null : Math.round(ev.fill * 100);
+      var cap = ev.capacity ? (ev.registered + ' / ' + ev.capacity) : (ev.registered + ' registered');
+      var fillBar = pct == null ? '<span class="meta">No cap set</span>'
+        : '<div class="bar"><span style="width:' + Math.min(100, pct) + '%"></span></div><span class="meta">' + pct + '% full · ' + esc(cap) + '</span>';
+      return '<div class="card ev-row"><div class="split"><strong>' + esc(ev.name) + '</strong><span class="badge">' + esc(ev.eventType) + '</span></div>' +
+        '<span class="meta">' + esc((ev.startsOn ? rules.prettyDate(ev.startsOn) + ' · ' : '') + uiLib.school(ev.locationId).name) + '</span>' + fillBar + '</div>';
+    }).join('') : '<p class="quiet">No upcoming events in this scope.</p>';
+
+    var liveTag = (summary.live === false && !summary.sample) ? ' <span class="badge portal">Live sandbox</span>' : '';
+    return '<section class="hq-home" aria-label="HQ summary">' +
+      '<div class="hq-head"><h2>HQ snapshot' + liveTag + '</h2><p class="meta">Revenue by category, who is teaching today, and event fill. Read-only. Nothing is charged.</p></div>' +
+      revBlocks +
+      hqDetailPanel(summary) +
+      hqLaunchRow() +
+      '<h3 class="hq-sub">Teaching today</h3><div class="teach-list">' + teaching + '</div>' +
+      '<h3 class="hq-sub">Upcoming events · fill</h3>' + eventRows +
+      '</section>';
+  }
+
+  function hqLaunchRow() {
+    var social = socialData();
+    var pending = (social.submissions || []).filter(function (s) { return s.status === 'pending_approval'; }).length;
+    var pipe = pipelineData('leads');
+    var leads = (pipe.counts && pipe.counts.leads) || 0;
+    return '<div class="hq-launch">' +
+      '<button type="button" class="hq-card" data-act="people-view" data-view="pipeline">' + uiLib.icon('users') + '<span><strong>Members pipeline</strong><span class="meta">' + leads + ' new leads</span></span></button>' +
+      '<button type="button" class="hq-card" data-act="hq-goto" data-target="proshop">' + uiLib.icon('bag') + '<span><strong>Pro shop</strong><span class="meta">Fulfillment &amp; stock</span></span></button>' +
+      '<button type="button" class="hq-card" data-act="people-view" data-view="social">' + uiLib.icon('star') + '<span><strong>Social queue</strong><span class="meta">' + pending + ' awaiting approval</span></span></button>' +
+      '<button type="button" class="hq-card" data-act="people-view" data-view="audience">' + uiLib.icon('message') + '<span><strong>Email audience</strong><span class="meta">Build a segment</span></span></button>' +
+      '</div>';
+  }
+
+  function quickPunchCard() {
+    var punch = deskState().punch;
+    var clocked = punch && !punch.outAt;
+    var elapsed = clocked ? formatElapsed(elapsedMs(punch, Date.now())) : 'Not clocked in';
+    return '<div class="card punch-card"><div class="split"><div><p class="prod-kicker">Time clock</p>' +
+      '<strong class="punch-time"' + (clocked ? ' id="shift-elapsed"' : '') + '>' + esc(elapsed) + '</strong>' +
+      '<span class="meta">' + esc(clocked ? ((punch.onBreak ? 'On break' : 'On the clock') + ' · ' + uiLib.school(prodSchool()).name) : 'Quick punch · sample clock') + '</span></div>' +
+      '<div class="punch-actions"><button type="button" class="big primary" data-act="go-shift" data-focus="clock">' + (clocked ? 'Open my shift' : 'Clock in') + '</button></div></div>' +
+      '<p class="meta">Preview only. No staff-punch backend yet — the clock lives on this device.</p></div>';
+  }
+
+  /* ---- Members pipeline ---- */
+
+  var PIPE_BUCKETS = [
+    ['leads', 'Leads'],
+    ['trials', 'Trials'],
+    ['active', 'Active'],
+    ['hold', 'On Hold'],
+    ['canceled', 'Canceled'],
+  ];
+
+  function pipeSampleRows(bucket) {
+    var leads = [
+      { kind: 'lead', id: 'lead-1', locationId: 'waunakee', pipelineStatus: 'new', name: 'Jordan Pierce', guardianName: 'Dana Pierce', childAge: '7', email: 'dana@example.test', source: 'lvlupma.com', sourceBadge: 'lvlupma.com', trialOn: null, createdAt: store.today },
+      { kind: 'lead', id: 'lead-2', locationId: 'verona', pipelineStatus: 'new', name: 'Mia Calderon', guardianName: 'Rosa Calderon', childAge: '9', email: 'rosa@example.test', source: 'lvlupma.com', sourceBadge: 'lvlupma.com', trialOn: null, createdAt: store.today },
+      { kind: 'lead', id: 'lead-3', locationId: 'eastmad', pipelineStatus: 'new', name: 'Theo Nguyen', guardianName: 'Lan Nguyen', childAge: '6', email: 'lan@example.test', source: 'walk-in', sourceBadge: 'walk-in', trialOn: null, createdAt: store.today },
+    ];
+    var trials = [
+      { kind: 'lead', id: 'trial-1', locationId: 'waunakee', pipelineStatus: 'trial_booked', name: 'Ella Brooks', guardianName: 'Sam Brooks', childAge: '8', email: 'sam@example.test', source: 'lvlupma.com', sourceBadge: 'lvlupma.com', trialOn: rules.addDays(store.today, 2), createdAt: store.today },
+      { kind: 'lead', id: 'trial-2', locationId: 'goninjaW', pipelineStatus: 'trial_booked', name: 'Owen Reyes', guardianName: 'Pat Reyes', childAge: '5', email: 'pat@example.test', source: 'referral', sourceBadge: 'referral', trialOn: rules.addDays(store.today, 4), createdAt: store.today },
+    ];
+    var active = [
+      { kind: 'member', id: 'mem-1', familyId: 'fam-1', locationId: 'waunakee', status: 'active', name: 'Riley Chen', programLabel: 'Songahm TKD', rankLabel: 'Gold belt', planName: 'Legacy', holdReason: null, holdResumeOn: null, cancelReason: null, canceledOn: null, statusChangedAt: store.today },
+      { kind: 'member', id: 'mem-2', familyId: 'fam-2', locationId: 'verona', status: 'active', name: 'Casey Park', programLabel: 'Songahm TKD', rankLabel: 'Camo belt', planName: 'ADP', holdReason: null, holdResumeOn: null, cancelReason: null, canceledOn: null, statusChangedAt: store.today },
+    ];
+    var hold = [
+      { kind: 'member', id: 'mem-3', familyId: 'fam-3', locationId: 'eastmad', status: 'hold', name: 'Avery Stone', programLabel: 'Songahm TKD', rankLabel: 'Orange belt', planName: 'Legacy', holdReason: 'injury', holdResumeOn: rules.addDays(store.today, 21), cancelReason: null, canceledOn: null, statusChangedAt: store.today },
+    ];
+    var canceled = [
+      { kind: 'member', id: 'mem-4', familyId: 'fam-4', locationId: 'deforest', status: 'cancelled', name: 'Quinn Walsh', programLabel: 'Songahm TKD', rankLabel: 'White belt', planName: 'Monthly', holdReason: null, holdResumeOn: null, cancelReason: 'moved away', canceledOn: store.today, statusChangedAt: store.today },
+    ];
+    var all = { leads: leads, trials: trials, active: active, hold: hold, canceled: canceled };
+    var rows = (all[bucket] || []).filter(function (row) { return inView(row.locationId); });
+    return {
+      status: bucket,
+      counts: {
+        leads: leads.filter(function (r) { return inView(r.locationId); }).length,
+        trials: trials.filter(function (r) { return inView(r.locationId); }).length,
+        active: active.filter(function (r) { return inView(r.locationId); }).length,
+        hold: hold.filter(function (r) { return inView(r.locationId); }).length,
+        canceled: canceled.filter(function (r) { return inView(r.locationId); }).length,
+      },
+      rows: rows,
+      readOnly: true,
+      live: false,
+      sample: true,
+    };
+  }
+
+  function pipelineData(bucket) {
+    if (ui.pipelineLive && ui.pipelineLive.status === bucket && uiLib.dataMode() === 'live') return ui.pipelineLive;
+    return pipeSampleRows(bucket);
+  }
+
+  function pullPipeline() {
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.pipelineLive = null; return; }
+    var bucket = ui.pipelineBucket || 'leads';
+    var scope = store.schoolScope || 'all';
+    var q = scope === 'all' ? '' : '&locationId=' + encodeURIComponent(scope);
+    uiLib.api('/v1/members/pipeline?status=' + encodeURIComponent(bucket) + q).then(function (res) {
+      if (res.ok && res.body && res.body.rows) { ui.pipelineLive = res.body; render(); }
+      else ui.pipelineLive = null;
+    });
+  }
+
+  // Transition buttons per bucket. These preview the gated POST and never charge.
+  function pipeActions(row) {
+    var btn = function (act, label) {
+      return '<button type="button" class="big pipe-act" data-act="pipe-transition" data-tx="' + act + '" data-id="' + esc(row.id) + '">' + esc(label) + '</button>';
+    };
+    if (row.kind === 'lead') {
+      if (row.pipelineStatus === 'trial_booked') return btn('convert', 'Convert to member');
+      return btn('book-trial', 'Book a trial') + btn('convert', 'Convert');
+    }
+    if (row.status === 'active') return btn('hold', 'Place on hold') + btn('cancel', 'Cancel');
+    if (row.status === 'hold') return btn('resume', 'Resume');
+    return btn('reactivate', 'Reactivate');
+  }
+
+  function pipeCard(row) {
+    var badge = row.kind === 'lead'
+      ? '<span class="badge origin">' + esc(row.sourceBadge || 'lvlupma.com') + '</span>'
+      : '';
+    var sub = row.kind === 'lead'
+      ? (row.guardianName ? row.guardianName + (row.childAge ? ' · age ' + row.childAge : '') : '') + (row.trialOn ? ' · trial ' + rules.prettyDate(row.trialOn) : '')
+      : (row.programLabel || 'Member') + (row.rankLabel ? ' · ' + row.rankLabel : '') +
+        (row.holdResumeOn ? ' · resumes ' + rules.prettyDate(row.holdResumeOn) : '') +
+        (row.cancelReason ? ' · ' + row.cancelReason : '');
+    return '<article class="card pipe-card"><div class="split"><strong>' + esc(row.name) + '</strong>' + badge + '</div>' +
+      '<span class="meta">' + esc(uiLib.school(row.locationId).name + (sub ? ' · ' + sub : '')) + '</span>' +
+      '<div class="pipe-actions">' + pipeActions(row) + '</div></article>';
+  }
+
+  function pipelineView() {
+    var bucket = PIPE_BUCKETS.some(function (b) { return b[0] === ui.pipelineBucket; }) ? ui.pipelineBucket : 'leads';
+    var data0 = pipelineData(bucket);
+    var counts = data0.counts || {};
+    var chips = PIPE_BUCKETS.map(function (b) {
+      var on = b[0] === bucket;
+      var n = counts[b[0]];
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pipe-bucket" data-bucket="' + b[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+        esc(b[1]) + (typeof n === 'number' ? ' <span class="chip-count">' + n + '</span>' : '') + '</button>';
+    }).join('');
+    var rows = (data0.rows || []);
+    var body = rows.length ? rows.map(pipeCard).join('') : '<p class="quiet">No one in this stage for this scope.</p>';
+    var flow = '<p class="pipe-flow meta">Leads → Trials → Active → On Hold / Canceled</p>';
+    return hqBackNav('pipeline') +
+      '<h1>Members pipeline</h1><p class="lede">Lead to member, by stage. Leads carry the origin badge. Transitions preview the gated flow — nothing charges.</p>' +
+      flow +
+      '<div class="chips pipe-buckets" role="tablist" aria-label="Pipeline stage">' + chips + '</div>' +
+      '<div class="stack pipe-list">' + body + '</div>';
+  }
+
+  /* ---- Social posting (Growth → marketing) ---- */
+
+  function socialSample() {
+    return {
+      enabled: false,
+      posts: false,
+      sample: true,
+      submissions: [
+        { id: 'sub-1', brand: 'lvlup', uploader: 'Alex Sample', mediaRef: 'media/belt-test-01.jpg', mediaRefs: ['media/belt-test-01.jpg'], editedMediaRef: null, caption: 'Gold belt test — proud of this crew!', note: 'Belt test Saturday, Waunakee.', status: 'pending_approval', scheduleAt: null, createdAt: store.today, updatedAt: store.today, posted: false },
+        { id: 'sub-2', brand: 'goninja', uploader: 'Harper Sample', mediaRef: 'media/ninja-obstacle.mp4', mediaRefs: ['media/ninja-obstacle.mp4'], editedMediaRef: null, caption: 'Friday obstacle course highlights', note: '', status: 'uploaded', scheduleAt: null, createdAt: store.today, updatedAt: store.today, posted: false },
+        { id: 'sub-3', brand: 'lvlup', uploader: 'Ellis Sample', mediaRef: 'media/parents-night.jpg', mediaRefs: ['media/parents-night.jpg'], editedMediaRef: null, caption: 'Parents night out was a blast', note: 'Tag the location', status: 'approved', scheduleAt: rules.addDays(store.today, 1), createdAt: store.today, updatedAt: store.today, posted: false },
+      ],
+    };
+  }
+
+  function socialData() {
+    if (ui.socialLive && uiLib.dataMode() === 'live') return ui.socialLive;
+    return socialSample();
+  }
+
+  function pullSocial() {
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.socialLive = null; return; }
+    uiLib.api('/v1/social/submissions').then(function (res) {
+      if (res.ok && res.body && res.body.submissions) { ui.socialLive = res.body; render(); }
+      else ui.socialLive = null;
+    });
+  }
+
+  var SOCIAL_STATUS = {
+    uploaded: 'Uploaded', editing: 'In Grok edit', pending_approval: 'Pending approval',
+    approved: 'Approved', scheduled: 'Scheduled', posted: 'Posted', rejected: 'Rejected',
+  };
+
+  function isAdminStaff() {
+    if (uiLib.dataMode() === 'live') return ui.allowedSchools == null; // admins have null scope
+    return true; // sample desk previews the owner (MM) approval controls
+  }
+
+  function socialCardRow(sub) {
+    var isVideo = /\.(mp4|mov|webm)$/i.test(sub.mediaRef || '');
+    var thumb = '<span class="social-thumb">' + uiLib.icon(isVideo ? 'play' : 'star') + '</span>';
+    var statusLabel = SOCIAL_STATUS[sub.status] || sub.status;
+    var canApprove = isAdminStaff() && sub.status === 'pending_approval';
+    var approve = canApprove
+      ? '<div class="pipe-actions"><button type="button" class="big primary" data-act="social-approve" data-id="' + esc(sub.id) + '" data-decision="approve">Approve</button>' +
+        '<button type="button" class="big" data-act="social-approve" data-id="' + esc(sub.id) + '" data-decision="reject">Reject</button></div>'
+      : (sub.status === 'uploaded' ? '<div class="pipe-actions"><button type="button" class="big" data-act="social-send" data-id="' + esc(sub.id) + '">Send for approval</button></div>' : '');
+    return '<article class="card social-card">' + thumb +
+      '<div class="social-body"><div class="split"><strong>' + esc(sub.caption || '(no caption)') + '</strong>' +
+      '<span class="badge ' + (sub.brand === 'goninja' ? 'goninja' : 'lvlup') + '">' + esc(brandLabel(sub.brand)) + '</span></div>' +
+      '<span class="meta">' + esc((sub.uploader || 'Staff') + ' · ' + statusLabel + (sub.scheduleAt ? ' · ' + rules.prettyDate(sub.scheduleAt) : '')) + '</span>' +
+      (sub.note ? '<p class="meta social-note">' + esc(sub.note) + '</p>' : '') +
+      approve + '</div></article>';
+  }
+
+  function socialView() {
+    var data0 = socialData();
+    var subs = (data0.submissions || []).filter(function (sub) {
+      return ui.socialFilter === 'all' || sub.status === ui.socialFilter;
+    });
+    var tabBtn = function (id, label) {
+      return '<button type="button" role="tab" class="' + (ui.socialTab === id ? 'on' : '') + '" data-act="social-tab" data-tab="' + id + '" aria-selected="' + (ui.socialTab === id ? 'true' : 'false') + '">' + esc(label) + '</button>';
+    };
+    var brands = ['LVLUP', 'GO NINJA'].map(function (b) {
+      var on = ui.socialBrand === b;
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="social-brand" data-brand="' + esc(b) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(b) + '</button>';
+    }).join('');
+    var upload = '<section class="card social-upload"><h2>Capture content</h2><p class="meta">Upload a photo or video reference for the marketing bot. Nothing posts — the owner approves first.</p>' +
+      '<div class="chips" role="group" aria-label="Brand">' + brands + '</div>' +
+      '<label>Media reference<input id="social-media" placeholder="media/belt-test-01.jpg" autocomplete="off" value="' + esc(ui.socialMedia) + '"></label>' +
+      '<p class="meta">A storage path or URL — not the file bytes. Up to 20 references.</p>' +
+      '<label>Caption<textarea id="social-caption" placeholder="Gold belt test — proud of this crew!">' + esc(ui.socialCaption) + '</textarea></label>' +
+      '<label>Context, optional<textarea id="social-context" placeholder="Student names, the event, why the moment matters (max 1000 chars)">' + esc(ui.socialContext) + '</textarea></label>' +
+      '<button type="button" class="big primary" data-act="social-upload">Add to the queue</button></section>';
+    var filters = [['all', 'All'], ['uploaded', 'Uploaded'], ['pending_approval', 'Pending'], ['approved', 'Approved'], ['posted', 'Posted']].map(function (f) {
+      var on = ui.socialFilter === f[0];
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="social-filter" data-id="' + f[0] + '">' + esc(f[1]) + '</button>';
+    }).join('');
+    var queue = '<section class="social-queue"><div class="chips">' + filters + '</div>' +
+      (subs.length ? subs.map(socialCardRow).join('') : '<p class="quiet">Nothing in this filter.</p>') + '</section>';
+    return hqBackNav('social') +
+      '<h1>Social &amp; content</h1><p class="lede">Staff upload moments; the owner approves before anything posts. All gated — nothing is published.</p>' +
+      '<div class="segment cols-2" role="tablist" aria-label="Social">' + tabBtn('upload', 'Upload') + tabBtn('queue', 'Approval queue') + '</div>' +
+      (ui.socialTab === 'queue' ? queue : upload);
+  }
+
+  /* ---- Segmented email recipient picker + basket ---- */
+
+  function audOptions() {
+    return {
+      programs: [['all', 'All programs'], ['songahm', 'Songahm TKD'], ['fitboxing', 'Fitboxing'], ['mini-tigers', 'Mini Tigers'], ['go-ninja', 'Go Ninja']],
+      ranks: [['all', 'All ranks'], ['white', 'White'], ['orange', 'Orange'], ['camo', 'Camo'], ['green', 'Green'], ['gold', 'Gold'], ['black', 'Black']],
+    };
+  }
+
+  function audStudents() {
+    return uiLib.people().filter(function (row) {
+      return row.role !== 'parent' && inView(row.school);
+    }).map(function (row) {
+      return { memberId: row.id, name: row.first + ' ' + row.last, locationId: row.school, program: row.program, rank: row.belt };
+    });
+  }
+
+  function audResolveSample() {
+    var q = (ui.audQuery || '').trim().toLowerCase();
+    var ageMin = ui.audAgeMin ? Number(ui.audAgeMin) : null;
+    var ageMax = ui.audAgeMax ? Number(ui.audAgeMax) : null;
+    var matched = audStudents().filter(function (s) {
+      if (ui.audProgram !== 'all' && String(s.program || '').toLowerCase().indexOf(ui.audProgram) < 0) return false;
+      if (ui.audRank !== 'all' && String(s.rank || '').toLowerCase().indexOf(ui.audRank) < 0) return false;
+      if (q && s.name.toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    });
+    var basketIds = {};
+    ui.basket.forEach(function (b) { basketIds[b.memberId] = true; });
+    var union = matched.slice();
+    ui.basket.forEach(function (b) {
+      if (!matched.some(function (m) { return m.memberId === b.memberId; })) union.push(b);
+    });
+    return {
+      counts: { matched: matched.length, members: union.length, willSend: union.length, suppressed: 0 },
+      sample: union.slice(0, 8).map(function (s) { return { memberId: s.memberId, email: s.name }; }),
+      truncated: union.length > 8,
+      sent: false,
+      _matched: matched,
+      _isSample: true,
+    };
+  }
+
+  function audienceView() {
+    var opts = audOptions();
+    var sel = function (id, value, list) {
+      return '<select id="' + id + '">' + list.map(function (o) {
+        return '<option value="' + esc(o[0]) + '"' + (o[0] === value ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+      }).join('') + '</select>';
+    };
+    var preview = ui.audPreview || audResolveSample();
+    var students = audStudents().filter(function (s) {
+      var q = (ui.audQuery || '').trim().toLowerCase();
+      return !q || s.name.toLowerCase().indexOf(q) >= 0;
+    }).slice(0, 12);
+    var inBasket = {};
+    ui.basket.forEach(function (b) { inBasket[b.memberId] = true; });
+    var pickRows = students.map(function (s) {
+      var on = inBasket[s.memberId];
+      return '<button type="button" class="rowbtn aud-pick' + (on ? ' on' : '') + '" data-act="aud-basket" data-id="' + esc(s.memberId) + '" data-name="' + esc(s.name) + '">' +
+        '<span class="box" aria-hidden="true"></span><span><strong>' + esc(s.name) + '</strong>' +
+        '<span class="meta">' + esc((s.program || '') + ' · ' + uiLib.school(s.locationId).name) + '</span></span></button>';
+    }).join('');
+    var basketList = ui.basket.length ? ui.basket.map(function (b) {
+      return '<span class="basket-chip">' + esc(b.name) + '<button type="button" class="basket-x" data-act="aud-basket" data-id="' + esc(b.memberId) + '" data-name="' + esc(b.name) + '" aria-label="Remove ' + esc(b.name) + '">×</button></span>';
+    }).join('') : '<p class="quiet">Empty. Pick students below — the basket persists as you search.</p>';
+    var c = preview.counts || {};
+    return hqBackNav('audience') +
+      '<h1>Email audience</h1><p class="lede">Build a segment by rank, age, program, and location, or hand-pick across searches. Preview only — this never sends.</p>' +
+      '<section class="card aud-filters"><h2>Segment</h2>' +
+      '<div class="aud-grid"><label>Program' + sel('aud-program', ui.audProgram, opts.programs) + '</label>' +
+      '<label>Rank' + sel('aud-rank', ui.audRank, opts.ranks) + '</label></div>' +
+      '<div class="aud-grid"><label>Min age<input id="aud-agemin" inputmode="numeric" value="' + esc(ui.audAgeMin) + '" placeholder="5"></label>' +
+      '<label>Max age<input id="aud-agemax" inputmode="numeric" value="' + esc(ui.audAgeMax) + '" placeholder="12"></label></div>' +
+      '<button type="button" class="big primary" data-act="aud-resolve">Preview count</button></section>' +
+      '<section class="card aud-count"><div class="kpis"><div class="kpi"><span>Matched</span><strong>' + (c.matched || 0) + '</strong></div>' +
+      '<div class="kpi"><span>Would send</span><strong>' + (c.willSend || 0) + '</strong></div></div>' +
+      '<p class="meta">Scope: ' + esc((store.schoolScope || 'all') === 'all' ? 'All schools' : uiLib.school(store.schoolScope).name) + '. Sample first names stand in for emails.</p>' +
+      (preview.sample && preview.sample.length ? '<div class="stack">' + preview.sample.map(function (row) { return '<div class="meta aud-sample">' + esc(row.email) + '</div>'; }).join('') + (preview.truncated ? '<p class="meta">…and more</p>' : '') + '</div>' : '') +
+      '</section>' +
+      '<section class="aud-basket"><div class="split"><h2>Recipient basket · ' + ui.basket.length + '</h2>' + (ui.basket.length ? '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>' : '') + '</div>' +
+      '<div class="basket-chips">' + basketList + '</div>' +
+      '<label>Search students<input id="aud-query" placeholder="Search the sample studio" value="' + esc(ui.audQuery) + '"></label>' +
+      '<div class="stack">' + (pickRows || '<p class="quiet">No match.</p>') + '</div></section>';
+  }
+
+  function hqBackNav(active) {
+    var items = [['members', 'Members'], ['pipeline', 'Pipeline'], ['social', 'Social'], ['audience', 'Email']];
+    return '<div class="chips hq-subnav" aria-label="HQ surfaces">' + items.map(function (it) {
+      var on = it[0] === active;
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="people-view" data-view="' + it[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(it[1]) + '</button>';
+    }).join('') + '</div>';
+  }
+
+  var PIPE_TX_LABEL = {
+    'book-trial': 'Trial booked (preview)', convert: 'Converted to member (preview)',
+    hold: 'Placed on hold (preview)', resume: 'Resumed (preview)',
+    cancel: 'Canceled (preview)', reactivate: 'Reactivated (preview)',
+  };
+
+  function pipeTransition(tx, id) {
+    if (!tx || !id) return;
+    ui.pipelineBusy = id;
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) {
+      toast('ok', (PIPE_TX_LABEL[tx] || 'Updated') + '. Pipeline edits are gated off — nothing charged.');
+      return;
+    }
+    var body = { leadId: id, memberId: id };
+    if (tx === 'book-trial') body.trialOn = rules.addDays(store.today, 3);
+    if (tx === 'hold') body.reason = 'schedule';
+    if (tx === 'cancel') body.reason = 'preview cancel';
+    uiLib.api('/v1/members/pipeline/' + tx, { method: 'POST', body: body }).then(function (res) {
+      if (res.status === 503) toast('ok', 'Pipeline edits are gated off (members_pipeline_disabled). Nothing charged.');
+      else if (res.ok) { toast('ok', (PIPE_TX_LABEL[tx] || 'Updated') + '. Nothing charged.'); pullPipeline(); }
+      else if (res.status === 409) toast('bad', 'That transition is not valid from this stage.');
+      else toast('bad', 'The sandbox did not accept that change. Nothing charged.');
+    });
+  }
+
+  function socialUpload() {
+    ui.socialMedia = (document.getElementById('social-media') || {}).value || '';
+    ui.socialCaption = (document.getElementById('social-caption') || {}).value || '';
+    ui.socialContext = (document.getElementById('social-context') || {}).value || '';
+    var media = ui.socialMedia.trim();
+    if (!media) { toast('bad', 'Add a media reference (a path or URL, not the file bytes).'); return; }
+    if (/^data:|;base64,/i.test(media)) { toast('bad', 'Use a storage path or URL, not inline file data.'); return; }
+    var brand = ui.socialBrand === 'GO NINJA' ? 'goninja' : 'lvlup';
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) {
+      toast('ok', 'Added to the sample queue. Nothing posts — the owner approves first.');
+      ui.socialMedia = ''; ui.socialCaption = ''; ui.socialContext = '';
+      ui.socialTab = 'queue';
+      render();
+      return;
+    }
+    uiLib.api('/v1/social/submissions', { method: 'POST', body: { brand: brand, mediaRefs: [media], caption: ui.socialCaption, note: ui.socialContext } }).then(function (res) {
+      if (res.ok || res.status === 201) { toast('ok', 'Uploaded to the queue. Nothing posts until the owner approves.'); ui.socialMedia = ''; ui.socialCaption = ''; ui.socialContext = ''; ui.socialTab = 'queue'; pullSocial(); }
+      else toast('bad', 'The sandbox did not accept the upload. Nothing posted.');
+    });
+  }
+
+  function socialSend(id) {
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) { toast('ok', 'Sent for approval (preview). Social posting is gated off.'); return; }
+    uiLib.api('/v1/social/submissions/' + encodeURIComponent(id) + '/dispatch', { method: 'POST' }).then(function (res) {
+      if (res.ok) { toast('ok', 'Sent to the edit/approval flow. Nothing posted.'); pullSocial(); }
+      else toast('ok', 'Social posting is gated off. Nothing posted.');
+    });
+  }
+
+  function socialApprove(id, decision) {
+    decision = decision === 'reject' ? 'reject' : 'approve';
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) {
+      toast('ok', (decision === 'reject' ? 'Rejected' : 'Approved') + ' (preview). Posting is gated off — nothing is published.');
+      return;
+    }
+    var body = { decision: decision };
+    if (decision === 'reject') body.reason = 'preview reject';
+    uiLib.api('/v1/social/submissions/' + encodeURIComponent(id) + '/approve', { method: 'POST', body: body }).then(function (res) {
+      if (res.ok) { toast('ok', (decision === 'reject' ? 'Rejected' : 'Approved') + '. Nothing posted — gated off.'); pullSocial(); }
+      else toast('bad', 'That approval needs owner/admin access, or the sandbox declined it.');
+    });
+  }
+
+  function audResolve() {
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.audPreview = audResolveSample(); render(); return; }
+    var scope = store.schoolScope || 'all';
+    var filter = {
+      location: scope === 'all' ? 'all' : scope,
+      programs: ui.audProgram === 'all' ? [] : [ui.audProgram],
+      ranks: ui.audRank === 'all' ? [] : [ui.audRank],
+      ageMin: ui.audAgeMin ? Number(ui.audAgeMin) : null,
+      ageMax: ui.audAgeMax ? Number(ui.audAgeMax) : null,
+      status: 'active',
+    };
+    var includeIds = ui.basket.map(function (b) { return b.memberId; });
+    uiLib.api('/v1/audience/resolve', { method: 'POST', body: { filter: filter, includeIds: includeIds } }).then(function (res) {
+      if (res.ok && res.body && res.body.counts) ui.audPreview = res.body;
+      else ui.audPreview = audResolveSample();
+      render();
+    });
+  }
+
+  function audBasketToggle(id, name) {
+    if (!id) return;
+    var at = -1;
+    ui.basket.forEach(function (b, i) { if (b.memberId === id) at = i; });
+    if (at >= 0) ui.basket.splice(at, 1);
+    else ui.basket.push({ memberId: id, name: name || id });
+    ui.audPreview = null;
+    ui.holdScroll = true;
+    render();
+  }
+
   function onClick(event) {
     var waiverEl = event.target.closest('[data-act]');
     if (waiverEl && window.CrmWaivers && window.CrmWaivers.handle(waiverEl.getAttribute('data-act'), waiverEl, staffWaiverCtx())) return;
@@ -2173,6 +2892,64 @@
       toast('ok', 'Metrics CSV downloaded.');
       return;
     }
+    // HQ surfaces — intercept navigation to our views so we can refresh live data.
+    if (act === 'people-view') {
+      var pv = el.getAttribute('data-view') || 'members';
+      if (pv === 'pipeline' || pv === 'social' || pv === 'audience') {
+        ui.tab = 'people';
+        ui.peopleView = pv;
+        ui.hqDetail = '';
+        if (pv === 'pipeline') pullPipeline();
+        else if (pv === 'social') pullSocial();
+        render();
+        return;
+      }
+    }
+    if (act === 'hq-goto') {
+      var target = el.getAttribute('data-target') || '';
+      if (target === 'proshop' && window.CrmFloorDesk) {
+        ui.tab = 'floor';
+        ui.moreOpen = false;
+        if (window.CrmFloorDesk.openHash) window.CrmFloorDesk.openHash('#proshop');
+      }
+      render();
+      return;
+    }
+    if (act === 'hq-detail') {
+      var key = el.getAttribute('data-key') || '';
+      ui.hqDetail = ui.hqDetail === key ? '' : key;
+      ui.holdScroll = true;
+      render();
+      return;
+    }
+    if (act === 'hq-detail-close') { ui.hqDetail = ''; render(); return; }
+    if (act === 'pipe-bucket') {
+      ui.pipelineBucket = el.getAttribute('data-bucket') || 'leads';
+      ui.pipelineLive = null;
+      pullPipeline();
+      render();
+      return;
+    }
+    if (act === 'pipe-transition') {
+      pipeTransition(el.getAttribute('data-tx'), el.getAttribute('data-id'));
+      return;
+    }
+    if (act === 'social-tab') { ui.socialTab = el.getAttribute('data-tab') || 'upload'; render(); return; }
+    if (act === 'social-brand') { ui.socialBrand = el.getAttribute('data-brand') || 'LVLUP'; render(); return; }
+    if (act === 'social-filter') { ui.socialFilter = el.getAttribute('data-id') || 'all'; render(); return; }
+    if (act === 'social-upload') { socialUpload(); return; }
+    if (act === 'social-send') { socialSend(el.getAttribute('data-id')); return; }
+    if (act === 'social-approve') { socialApprove(el.getAttribute('data-id'), el.getAttribute('data-decision')); return; }
+    if (act === 'aud-resolve') {
+      ui.audProgram = (document.getElementById('aud-program') || {}).value || ui.audProgram;
+      ui.audRank = (document.getElementById('aud-rank') || {}).value || ui.audRank;
+      ui.audAgeMin = (document.getElementById('aud-agemin') || {}).value || '';
+      ui.audAgeMax = (document.getElementById('aud-agemax') || {}).value || '';
+      audResolve();
+      return;
+    }
+    if (act === 'aud-basket') { audBasketToggle(el.getAttribute('data-id'), el.getAttribute('data-name')); return; }
+    if (act === 'aud-basket-clear') { ui.basket = []; ui.audPreview = null; render(); return; }
     if (window.CrmFloorDesk && window.CrmFloorDesk.handle(act, el, floorCtx())) return;
     if (window.CrmScheduler && window.CrmScheduler.handle(act, el, schedCtx())) return;
     if (window.CrmHousehold && window.CrmHousehold.handle(act, el, studioCtx())) return;
@@ -2970,6 +3747,10 @@
       ui.liveEvents = null;
       ui.growthCells = null;
       ui.growthNote = '';
+      ui.hqLive = null;
+      ui.pipelineLive = null;
+      ui.socialLive = null;
+      ui.audPreview = null;
       return;
     }
     ui.liveNote = 'Connecting to the live sandbox…';
@@ -3043,6 +3824,9 @@
     });
     pullAccount();
     pullTuition();
+    pullHq();
+    if (ui.peopleView === 'pipeline') pullPipeline();
+    if (ui.peopleView === 'social') pullSocial();
   }
 
   function pullTuition() {
@@ -3115,6 +3899,18 @@
     if (event.target.classList && event.target.classList.contains('spend-input')) {
       ui.spendDraft[event.target.getAttribute('data-key')] = event.target.value;
     }
+    if (event.target.id === 'social-media') ui.socialMedia = event.target.value;
+    if (event.target.id === 'social-caption') ui.socialCaption = event.target.value;
+    if (event.target.id === 'social-context') ui.socialContext = event.target.value;
+    if (event.target.id === 'aud-agemin') ui.audAgeMin = event.target.value;
+    if (event.target.id === 'aud-agemax') ui.audAgeMax = event.target.value;
+    if (event.target.id === 'aud-query') {
+      ui.audQuery = event.target.value;
+      ui.holdScroll = true;
+      render();
+      var ab = document.getElementById('aud-query');
+      if (ab) { ab.focus(); ab.setSelectionRange(ab.value.length, ab.value.length); }
+    }
     if (event.target.id === 'ask-q' || event.target.id === 'metrics-q') ui.askText = event.target.value;
     if (event.target.id === 'quiz-person') ui.quizPerson = event.target.value;
     if (window.CrmHousehold && event.target.closest && event.target.closest('#hh-card')) window.CrmHousehold.typed();
@@ -3153,6 +3949,8 @@
       applyScope(event.target.value, false);
       return;
     }
+    if (event.target.id === 'aud-program') { ui.audProgram = event.target.value; ui.audPreview = null; render(); return; }
+    if (event.target.id === 'aud-rank') { ui.audRank = event.target.value; ui.audPreview = null; render(); return; }
     if (event.target.id === 'log-student') { ui.logStudent = event.target.value; return; }
     if (event.target.id === 'prod-staff') {
       var chosen = window.CrmProductivity && window.CrmProductivity.staffById(event.target.value);
