@@ -377,7 +377,68 @@ export async function bookTrial(
   return { status: 200, body: { leadId: String(row.id), pipelineStatus: 'trial_booked', trialOn, idempotent, charged: false } };
 }
 
-function leadToMemberName(row: LeadRow): { first: string; last: string } {
+/**
+ * A lead row carrying the fields the member-creation transaction needs. Both
+ * `convertTrial` here and `convertWithPlan` (conversion-enroll.ts) build a member
+ * from one of these, so the member-creation SQL lives in ONE place.
+ */
+export type ConvertibleLead = {
+  id: string;
+  location_id: string;
+  first_name: string | null;
+  last_name: string | null;
+  child_name: string | null;
+  guardian_name: string | null;
+  email: string | null;
+};
+
+/**
+ * Create the family + guardian + member for a converting lead and flip the lead
+ * to `converted`, inside the caller's transaction. Mirrors the forms.ts signup
+ * path. This sets up NO billing and moves NO money — attaching a plan and setting
+ * up (gated-off) recurring billing is conversion-enroll.ts's job. Returns the new
+ * member id and its family id. The caller owns the transaction and idempotency (a
+ * lead already `converted` should not reach here).
+ */
+export async function insertConvertedMember(client: Sql, row: ConvertibleLead): Promise<{ memberId: string; familyId: string }> {
+  const name = leadToMemberName(row);
+  const email = String(row.email || '').trim().toLowerCase();
+  // Guardian + family (mirror the forms.ts signup path). No billing is set up.
+  let guardianId: string | null = null;
+  if (email && email.includes('@')) {
+    const existing = await client.query(`select id from guardians where email = $1`, [email]);
+    guardianId = existing.rowCount
+      ? String(existing.rows[0].id)
+      : String((await client.query(
+          `insert into guardians (email, first_name, last_name) values ($1, $2, $3) returning id`,
+          [email, name.first, name.last],
+        )).rows[0].id);
+  }
+  const family = await client.query(
+    `insert into families (display_name) values ($1) returning id`,
+    [[name.first, name.last].filter(Boolean).join(' ') || name.first],
+  );
+  const familyId = String(family.rows[0].id);
+  if (guardianId) {
+    await client.query(
+      `insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'payer') on conflict do nothing`,
+      [familyId, guardianId],
+    );
+  }
+  const member = await client.query(
+    `insert into members (family_id, location_id, first_name, last_name, status, status_changed_at)
+     values ($1, $2, $3, $4, 'active', now()) returning id`,
+    [familyId, String(row.location_id), name.first, name.last],
+  );
+  const newMemberId = String(member.rows[0].id);
+  await client.query(
+    `update leads set pipeline_status = 'converted', converted_member_id = $2 where id = $1`,
+    [row.id, newMemberId],
+  );
+  return { memberId: newMemberId, familyId };
+}
+
+function leadToMemberName(row: ConvertibleLead): { first: string; last: string } {
   const first = String(row.first_name || '').trim();
   const last = String(row.last_name || '').trim();
   if (first) return { first, last: last || first };
@@ -419,45 +480,9 @@ export async function convertTrial(
     throw new CrmError(409, 'bad_transition', `A ${current} lead cannot be converted — book a trial first.`);
   }
 
-  const name = leadToMemberName(row);
-  const email = String(row.email || '').trim().toLowerCase();
   let memberId = '';
   try {
-    memberId = await withTx(pool, async (client: Sql) => {
-      // Guardian + family (mirror the forms.ts signup path). No billing is set up.
-      let guardianId: string | null = null;
-      if (email && email.includes('@')) {
-        const existing = await client.query(`select id from guardians where email = $1`, [email]);
-        guardianId = existing.rowCount
-          ? String(existing.rows[0].id)
-          : String((await client.query(
-              `insert into guardians (email, first_name, last_name) values ($1, $2, $3) returning id`,
-              [email, name.first, name.last],
-            )).rows[0].id);
-      }
-      const family = await client.query(
-        `insert into families (display_name) values ($1) returning id`,
-        [[name.first, name.last].filter(Boolean).join(' ') || name.first],
-      );
-      const familyId = String(family.rows[0].id);
-      if (guardianId) {
-        await client.query(
-          `insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'payer') on conflict do nothing`,
-          [familyId, guardianId],
-        );
-      }
-      const member = await client.query(
-        `insert into members (family_id, location_id, first_name, last_name, status, status_changed_at)
-         values ($1, $2, $3, $4, 'active', now()) returning id`,
-        [familyId, String(row.location_id), name.first, name.last],
-      );
-      const newMemberId = String(member.rows[0].id);
-      await client.query(
-        `update leads set pipeline_status = 'converted', converted_member_id = $2 where id = $1`,
-        [row.id, newMemberId],
-      );
-      return newMemberId;
-    });
+    memberId = (await withTx(pool, async (client: Sql) => insertConvertedMember(client, row))).memberId;
   } catch (err) {
     rethrowDb(err);
   }

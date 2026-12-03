@@ -46,6 +46,7 @@ import { handleQboParallel, isQboParallelPath } from '../../src/qbo-parallel.ts'
 import { handleWaiverCoverage, isWaiverCoveragePath } from '../../src/waiver-coverage.ts';
 import { handleRetention, isRetentionPath } from '../../src/retention-report.ts';
 import { handleMembersPipeline, isMembersPipelinePath } from '../../src/members-pipeline.ts';
+import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
 import { handleHqSummary, isHqSummaryPath } from '../../src/hq-kpis.ts';
 import { handleAudience, isAudiencePath } from '../../src/audience.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
@@ -113,6 +114,15 @@ export type CrmRuntimeEnv = {
    *  hold, resume, cancel, reactivate) returns disabled and writes nothing. No
    *  transition ever charges a card or touches billing. */
   MEMBERS_PIPELINE_WRITE_ENABLED?: string;
+  /** Trial conversion -> plan selection + billing setup (conversion-enroll). Off
+   *  ('0', default) records the chosen plan + a billing INTENT and creates the member
+   *  on convert-with-plan / self-serve convert, but the membership carries NO scheduled
+   *  draft (next_bill_on null) and the intent stays 'recorded', so nothing downstream
+   *  can draft it. On ('1') marks the intent 'active' and schedules a first draft date —
+   *  which the gated billing engine would draft ONLY while BILLING_CHARGES_ENABLED is
+   *  separately on. This flow NEVER charges a card, NEVER calls the gateway, and refuses
+   *  to run against a live gateway. */
+  CONVERSION_BILLING_ENABLED?: string;
   /** Member self-service rank correction (member rank & belt system). Off ('0')
    *  ships the write path dark: the self-report and instructor-confirm endpoints
    *  return disabled and write nothing. Reads stay available. Rank is a record;
@@ -760,6 +770,31 @@ export async function dispatchCrm(input: {
     // member id.
     if (isMembersPipelinePath(method, parts)) {
       return await handleMembersPipeline({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Trial conversion -> plan selection + billing setup (conversion-enroll).
+    // Makes a trial able to ENROLL without a front-desk person. GET /v1/enroll/plans
+    // lists the program+tier tuition plans (one rate each) + one-time team add-ons.
+    // POST /v1/enroll/convert is the SELF-SERVE path (a guardian/member completing
+    // their OWN enrollment — email-scoped to their own lead). POST
+    // /v1/members/pipeline/convert-with-plan is the STAFF-ASSISTED fallback (staff +
+    // location scoped). Both convert the trial, attach the chosen plan, and record a
+    // billing INTENT, gated by CONVERSION_BILLING_ENABLED (default '0'): off ⇒ the
+    // plan + intent are recorded and the member is created, but the membership
+    // carries NO scheduled draft and the intent stays 'recorded'. It NEVER charges a
+    // card, NEVER calls the gateway, and refuses to run against a live gateway — the
+    // shared charge gate stays the only money path and is closed by default. Checked
+    // before the generic /v1/members routes and alongside the pipeline routes
+    // (convert-with-plan is not a pipeline action, so the two never collide).
+    if (isConversionEnrollPath(method, parts)) {
+      return await handleConversionEnroll({
         method,
         parts,
         search: url.searchParams,
