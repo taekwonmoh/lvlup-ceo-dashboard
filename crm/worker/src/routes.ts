@@ -40,6 +40,7 @@ import { handleTaxReceipts, isTaxReceiptPath } from '../../src/tax.ts';
 import { handleShadowRuns, isShadowBillingPath } from '../../src/shadow-billing.ts';
 import { handleParallelReconcile, isParallelReconcilePath } from '../../src/parallel-reconcile.ts';
 import { handleQboParallel, isQboParallelPath } from '../../src/qbo-parallel.ts';
+import { handleWaiverCoverage, isWaiverCoveragePath } from '../../src/waiver-coverage.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -406,6 +407,24 @@ export async function dispatchCrm(input: {
       return handleSandboxSession(await readJson(), env, input.tokenSecret, input.allowLocalTokens);
     }
     const actor = await actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens, input.verifyFirebase);
+    // Waiver coverage / compliance report (leg-waiver). The go-live proof layer over
+    // the existing waiver library: a finance-scoped staff route that classifies every
+    // ACTIVE member against the membership waiver template(s) that apply to them
+    // (covered / missing / needs_resign) and, optionally, RECORDS a point-in-time
+    // attestation for the owner's par-signoff. It reads the waiver tables and writes
+    // ONLY its own snapshot table (waiver_coverage_snapshots) — it signs NO waiver,
+    // charges NO card, and flips NO gate. Checked before the general waiver routes so
+    // /v1/waivers/coverage is not swallowed by them.
+    if (isWaiverCoveragePath(method, parts)) {
+      return await handleWaiverCoverage({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+      });
+    }
     if (isWaiverPath(method, parts)) {
       return handleWaivers({
         method,
