@@ -46,6 +46,7 @@ import { handleQboParallel, isQboParallelPath } from '../../src/qbo-parallel.ts'
 import { handleWaiverCoverage, isWaiverCoveragePath } from '../../src/waiver-coverage.ts';
 import { handleRetention, isRetentionPath } from '../../src/retention-report.ts';
 import { handleMembersPipeline, isMembersPipelinePath } from '../../src/members-pipeline.ts';
+import { handleHqSummary, isHqSummaryPath } from '../../src/hq-kpis.ts';
 import { handleAudience, isAudiencePath } from '../../src/audience.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
@@ -706,6 +707,23 @@ export async function dispatchCrm(input: {
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+      });
+    }
+    // HQ Home owner KPI summary (hq-kpis). GET /v1/hq/summary is the real,
+    // actor-scoped, per-brand aggregation behind the owner's HQ Home mock: revenue
+    // by category for the current month (LVLUP tuition/events/merchandise/
+    // private_lessons, Go Ninja afterschool/summer_camp/misc_events/mvmt_academy/
+    // merch/birthday_parties — buckets with no derivable source come back null, not
+    // fabricated), today's class slate / who's-teaching-where, and the next ~30
+    // days of events with fill % = registered ÷ capacity. Staff + location scoped;
+    // admins see every school. READ-ONLY: it only SELECTs, needs NO feature flag,
+    // and never charges a card, calls a gateway, writes a table, or enables anything.
+    if (isHqSummaryPath(method, parts)) {
+      assertStaff(actor);
+      return await handleHqSummary({
+        search: url.searchParams,
+        actor,
+        pool: pool as unknown as SqlPool,
       });
     }
     // Member rank & belt system (member-portal belt progression + self-service
