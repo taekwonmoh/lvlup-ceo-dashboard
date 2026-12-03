@@ -7,6 +7,13 @@ import { canSeeLocation } from './auth.ts';
 import { findCardPayload } from './charge-gate.ts';
 import { CrmError } from './errors.ts';
 import { assertUuid, type SqlPool } from './query.ts';
+import {
+  importShopCatalog,
+  fetchShopCatalog,
+  MEMBER_CATEGORIES,
+  type MemberCategory,
+  type ShopImportCategoryInput,
+} from './gymdesk-shop-import.ts';
 
 export const PRO_SHOP_SHIPPING_CENTS = 800;
 
@@ -96,7 +103,27 @@ export const FULFILLMENT_ACTION_LABEL: Record<string, string> = {
   delivered: 'Mark delivered',
 };
 
-export type ProShopEnv = { BILLING_CHARGES_ENABLED?: string };
+export type ProShopEnv = { BILLING_CHARGES_ENABLED?: string; SHOP_IMPORT_LIVE_FETCH?: string };
+
+/** The member storefront's 7 categories, in nav order. */
+const STOREFRONT_CATEGORIES = MEMBER_CATEGORIES;
+const STOREFRONT_FALLBACK: MemberCategory = 'Accessories & Gifts';
+const FULFILLMENT_MODES = ['studio_pickup', 'ship_to_home'] as const;
+
+export type StockStatus = 'in' | 'low' | 'out' | null;
+
+/**
+ * Stock status for the inventory badges. NULL stock_qty means the item is not
+ * stock-tracked (print-on-demand, gift cards) and has no badge. 0 is Out, at or
+ * below the low threshold (but > 0) is Low, otherwise In stock.
+ */
+export function stockStatus(stockQty: number | null | undefined, lowStockAt?: number | null): StockStatus {
+  if (stockQty == null) return null;
+  const low = lowStockAt == null ? 5 : Number(lowStockAt);
+  if (stockQty <= 0) return 'out';
+  if (stockQty <= low) return 'low';
+  return 'in';
+}
 
 type OrderRow = {
   id: string;
@@ -130,6 +157,26 @@ export function isProShopPath(method: string, parts: string[]): boolean {
   if (parts[2] === 'board' && method === 'GET' && parts.length === 3) return true;
   if (parts[2] === 'orders' && method === 'PATCH' && parts[4] === 'fulfillment' && parts.length === 5) return true;
   if (parts[2] === 'orders' && method === 'PATCH' && parts[4] === 'lines' && parts[6] === 'backorder' && parts.length === 7) return true;
+  return false;
+}
+
+/** Public member storefront read: GET /v1/shop/catalog (no auth needed). */
+export function isPublicShopPath(method: string, parts: string[]): boolean {
+  return method === 'GET' && parts[0] === 'v1' && parts[1] === 'shop' && parts[2] === 'catalog' && parts.length === 3;
+}
+
+/**
+ * Shop catalog + inventory + importer routes:
+ *   GET  /v1/shop/catalog           (public member storefront read)
+ *   GET  /v1/shop/inventory         (staff)
+ *   POST /v1/shop/inventory         (staff add/edit)
+ *   POST /v1/platform/shop/import   (staff — GymDesk catalog import)
+ */
+export function isShopPath(method: string, parts: string[]): boolean {
+  if (parts[0] !== 'v1') return false;
+  if (parts[1] === 'shop' && parts[2] === 'catalog' && method === 'GET' && parts.length === 3) return true;
+  if (parts[1] === 'shop' && parts[2] === 'inventory' && (method === 'GET' || method === 'POST') && parts.length === 3) return true;
+  if (parts[1] === 'platform' && parts[2] === 'shop' && parts[3] === 'import' && method === 'POST' && parts.length === 4) return true;
   return false;
 }
 
@@ -784,6 +831,262 @@ async function readBoard(pool: SqlPool, actor: Actor, search: URLSearchParams) {
       preview: true,
     },
   };
+}
+
+// ===========================================================================
+// Member storefront catalog + staff inventory + GymDesk importer (gated, preview).
+// ===========================================================================
+
+const CATALOG_COLS =
+  'id, sku, name, brand, category, description, price_cents, fulfillment_modes, variants, photo_url, stock_qty, low_stock_at, active, gymdesk_product_id';
+
+function presentCatalogItem(row: Record<string, unknown>) {
+  const modes = Array.isArray(row.fulfillment_modes) ? (row.fulfillment_modes as string[]) : [];
+  const variants = Array.isArray(row.variants) ? row.variants : [];
+  const status = stockStatus(row.stock_qty as number | null, row.low_stock_at as number | null);
+  return {
+    id: row.id,
+    sku: row.sku,
+    name: row.name,
+    brand: row.brand,
+    category: row.category,
+    description: row.description,
+    priceCents: row.price_cents,
+    photoUrl: (row.photo_url as string | null) ?? null,
+    fulfillmentModes: modes,
+    pickup: modes.includes('studio_pickup'),
+    shipToHome: modes.includes('ship_to_home'),
+    variants,
+    stockStatus: status,
+    available: status !== 'out',
+  };
+}
+
+function presentInventoryItem(row: Record<string, unknown>) {
+  return {
+    ...presentCatalogItem(row),
+    active: row.active,
+    stockQty: (row.stock_qty as number | null) ?? null,
+    lowStockAt: row.low_stock_at ?? 5,
+    gymdeskProductId: (row.gymdesk_product_id as string | null) ?? null,
+  };
+}
+
+/** Which storefront bucket an item lands in; off-list categories fall to the catch-all. */
+function storefrontBucket(category: unknown): MemberCategory {
+  return (STOREFRONT_CATEGORIES as readonly string[]).includes(String(category))
+    ? (category as MemberCategory)
+    : STOREFRONT_FALLBACK;
+}
+
+/** Public member storefront: active items grouped into the 7 categories, in nav order. */
+async function readCatalog(pool: SqlPool) {
+  const rows = await pool.query(
+    `select ${CATALOG_COLS} from pro_shop_items where active = true order by sort_order, name`,
+  );
+  const byCat = new Map<MemberCategory, ReturnType<typeof presentCatalogItem>[]>();
+  for (const row of rows.rows) {
+    const item = presentCatalogItem(row);
+    const bucket = storefrontBucket(item.category);
+    if (!byCat.has(bucket)) byCat.set(bucket, []);
+    byCat.get(bucket)!.push(item);
+  }
+  const groups = STOREFRONT_CATEGORIES
+    .filter(cat => byCat.has(cat))
+    .map(cat => ({ category: cat, items: byCat.get(cat)! }));
+  const itemCount = groups.reduce((sum, g) => sum + g.items.length, 0);
+  return {
+    status: 200,
+    body: {
+      categories: [...STOREFRONT_CATEGORIES],
+      groups,
+      itemCount,
+      shippingCents: PRO_SHOP_SHIPPING_CENTS,
+      charges: false,
+      preview: true,
+    },
+  };
+}
+
+/** Staff inventory list with stock badges and an optional low/out filter. */
+async function listInventory(pool: SqlPool, actor: Actor, search: URLSearchParams) {
+  if (actor.role !== 'admin' && actor.role !== 'staff') {
+    throw new CrmError(403, 'forbidden', 'Staff only.');
+  }
+  const rows = await pool.query(
+    `select ${CATALOG_COLS} from pro_shop_items order by active desc, sort_order, name`,
+  );
+  const items = rows.rows.map(presentInventoryItem);
+  const counts = {
+    total: items.length,
+    tracked: items.filter(i => i.stockStatus !== null).length,
+    low: items.filter(i => i.stockStatus === 'low').length,
+    out: items.filter(i => i.stockStatus === 'out').length,
+  };
+  let filtered = items;
+  const filter = search.get('status');
+  if (filter === 'low') filtered = items.filter(i => i.stockStatus === 'low');
+  else if (filter === 'out') filtered = items.filter(i => i.stockStatus === 'out');
+  else if (filter === 'attention') filtered = items.filter(i => i.stockStatus === 'low' || i.stockStatus === 'out');
+  return { status: 200, body: { items: filtered, counts, charges: false, preview: true } };
+}
+
+function cleanPhotoUrl(raw: unknown): string | null {
+  if (raw == null || raw === '') return null;
+  const url = String(raw).trim();
+  if (!url) return null;
+  if (url.length > 500 || !/^https?:\/\//i.test(url) || /(tel|sms):/i.test(url)) {
+    throw new CrmError(400, 'bad_photo', 'Photo must be an http(s) URL.');
+  }
+  return url;
+}
+
+function cleanStock(raw: unknown): number | null {
+  if (raw == null || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) throw new CrmError(400, 'bad_stock', 'Stock must be a whole number, 0 or more.');
+  return n;
+}
+
+function cleanModes(raw: unknown): string[] {
+  const modes = Array.isArray(raw) ? raw.map(m => String(m)) : ['studio_pickup'];
+  const unique = [...new Set(modes)];
+  if (!unique.length || unique.length > 2 || !unique.every(m => (FULFILLMENT_MODES as readonly string[]).includes(m))) {
+    throw new CrmError(400, 'bad_modes', 'Fulfillment must be studio pickup, ship to home, or both.');
+  }
+  return unique;
+}
+
+function cleanVariants(raw: unknown): string[] {
+  if (raw == null) return [];
+  if (!Array.isArray(raw)) throw new CrmError(400, 'bad_variants', 'Variants must be a list.');
+  const out = raw.map(v => String(v).trim()).filter(Boolean);
+  for (const v of out) {
+    if (v.length > 40 || /(tel|sms):/i.test(v)) throw new CrmError(400, 'bad_variants', 'A variant is too long or has a bad link.');
+  }
+  return out;
+}
+
+/** Staff add/edit of a catalog item. Validates; never charges; rejects card/phone. */
+async function upsertInventoryItem(pool: SqlPool, actor: Actor, body: Record<string, unknown>, env: ProShopEnv) {
+  rejectUnsafe(body);
+  if (chargesEnabled(env)) throw new CrmError(403, 'charges_disabled', 'Charging is off.');
+  if (actor.role !== 'admin' && actor.role !== 'staff') throw new CrmError(403, 'forbidden', 'Staff only.');
+
+  const name = String(body.name || '').trim();
+  if (name.length < 1 || name.length > 80 || /(tel|sms):/i.test(name)) {
+    throw new CrmError(400, 'bad_name', 'Add a product name (1–80 characters).');
+  }
+  const brand = String(body.brand || 'shared').trim().toLowerCase();
+  if (!['lvlup', 'goninja', 'shared'].includes(brand)) throw new CrmError(400, 'bad_brand', 'Brand must be lvlup, goninja, or shared.');
+  const category = String(body.category || '').trim();
+  if (!(STOREFRONT_CATEGORIES as readonly string[]).includes(category)) {
+    throw new CrmError(400, 'bad_category', 'Pick one of the storefront categories.');
+  }
+  const description = String(body.description || name).trim();
+  if (description.length < 1 || description.length > 400 || /(tel|sms):/i.test(description)) {
+    throw new CrmError(400, 'bad_description', 'Add a short description (1–400 characters).');
+  }
+  const priceRaw = Number(body.priceCents);
+  if (!Number.isInteger(priceRaw) || priceRaw < 0) throw new CrmError(400, 'bad_price', 'Price (in cents) must be a whole number, 0 or more.');
+  const modes = cleanModes(body.fulfillmentModes);
+  const variants = cleanVariants(body.variants);
+  const photoUrl = cleanPhotoUrl(body.photoUrl);
+  const stockQty = cleanStock(body.stockQty);
+  const lowStockAt = body.lowStockAt == null || body.lowStockAt === '' ? 5 : cleanStock(body.lowStockAt);
+
+  const idRaw = body.id == null || body.id === '' ? null : String(body.id);
+  if (idRaw) {
+    assertUuid(idRaw);
+    const updated = await pool.query(
+      `update pro_shop_items set
+         name = $2, brand = $3, category = $4, description = $5, price_cents = $6,
+         fulfillment_modes = $7::text[], variants = $8::jsonb, photo_url = $9,
+         stock_qty = $10, low_stock_at = $11, active = $12
+       where id = $1
+       returning ${CATALOG_COLS}`,
+      [idRaw, name, brand, category, description, priceRaw, modes, JSON.stringify(variants), photoUrl, stockQty, lowStockAt, body.active === false ? false : true],
+    );
+    if (!updated.rows[0]) throw new CrmError(404, 'not_found', 'Not found.');
+    return { status: 200, body: { item: presentInventoryItem(updated.rows[0]), charges: false, preview: true } };
+  }
+
+  const sku = String(body.sku || '').trim().toLowerCase();
+  if (!/^[a-z0-9-]{3,40}$/.test(sku)) throw new CrmError(400, 'bad_sku', 'SKU must be 3–40 chars of a–z, 0–9, and dashes.');
+  const inserted = await pool.query(
+    `insert into pro_shop_items
+       (sku, name, brand, category, description, price_cents, fulfillment_modes, variants, photo_url, stock_qty, low_stock_at, active, sort_order)
+     values ($1,$2,$3,$4,$5,$6,$7::text[],$8::jsonb,$9,$10,$11,true,
+             coalesce((select max(sort_order) + 1 from pro_shop_items), 0))
+     returning ${CATALOG_COLS}`,
+    [sku, name, brand, category, description, priceRaw, modes, JSON.stringify(variants), photoUrl, stockQty, lowStockAt],
+  );
+  return { status: 201, body: { item: presentInventoryItem(inserted.rows[0]), charges: false, preview: true } };
+}
+
+/**
+ * Staff GymDesk catalog import. Upserts parsed store HTML into pro_shop_items,
+ * keyed on the GymDesk product id (idempotent). Pass `categories` (already-fetched
+ * HTML). A live fetch of the public store is dev-only and gated by
+ * SHOP_IMPORT_LIVE_FETCH='1' (default off). It never charges and never takes a card.
+ */
+async function runShopImport(pool: SqlPool, actor: Actor, body: Record<string, unknown>, env: ProShopEnv) {
+  rejectUnsafe(body);
+  if (chargesEnabled(env)) throw new CrmError(403, 'charges_disabled', 'Charging is off.');
+  if (actor.role !== 'admin' && actor.role !== 'staff') throw new CrmError(403, 'forbidden', 'Staff only.');
+  const markMissingInactive = body.markMissingInactive === true;
+
+  if (Array.isArray(body.categories) && body.categories.length) {
+    const categories: ShopImportCategoryInput[] = [];
+    for (const raw of body.categories) {
+      const c = raw as Record<string, unknown>;
+      const gymdeskCategoryId = String(c.gymdeskCategoryId || '').trim();
+      const html = typeof c.html === 'string' ? c.html : '';
+      if (!/^[0-9]{1,18}$/.test(gymdeskCategoryId) || !html) {
+        throw new CrmError(400, 'bad_category_input', 'Each category needs a numeric GymDesk id and its page HTML.');
+      }
+      const category = c.category == null || c.category === '' ? undefined : String(c.category) as MemberCategory;
+      categories.push({ gymdeskCategoryId, html, category });
+    }
+    const summary = await importShopCatalog(pool, { categories, markMissingInactive });
+    return { status: 200, body: { ...summary, charges: false, preview: true } };
+  }
+
+  if (body.fetchLive === true) {
+    if (env.SHOP_IMPORT_LIVE_FETCH !== '1') {
+      throw new CrmError(409, 'live_fetch_disabled', 'Live store fetch is off. Send the category HTML, or enable SHOP_IMPORT_LIVE_FETCH for a dev run.');
+    }
+    const ids = Array.isArray(body.gymdeskCategoryIds)
+      ? body.gymdeskCategoryIds.map(id => String(id)).filter(id => /^[0-9]{1,18}$/.test(id))
+      : undefined;
+    const summary = await fetchShopCatalog(pool, { gymdeskCategoryIds: ids, markMissingInactive });
+    return { status: 200, body: { ...summary, charges: false, preview: true } };
+  }
+
+  throw new CrmError(400, 'no_input', 'Send category HTML to import, or fetchLive for a gated dev run.');
+}
+
+export async function handleShop(input: {
+  method: string;
+  parts: string[];
+  search: URLSearchParams;
+  actor: Actor | null;
+  body: Record<string, unknown>;
+  pool: SqlPool;
+  env: ProShopEnv;
+}): Promise<{ status: number; body: unknown }> {
+  const { method, parts, search, actor, body, pool, env } = input;
+  // Public member storefront read.
+  if (method === 'GET' && parts[1] === 'shop' && parts[2] === 'catalog') return readCatalog(pool);
+  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  if (parts[1] === 'shop' && parts[2] === 'inventory') {
+    if (method === 'GET') return listInventory(pool, actor, search);
+    if (method === 'POST') return upsertInventoryItem(pool, actor, body, env);
+  }
+  if (parts[1] === 'platform' && parts[2] === 'shop' && parts[3] === 'import' && method === 'POST') {
+    return runShopImport(pool, actor, body, env);
+  }
+  return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
 }
 
 export async function handleProShop(input: {
