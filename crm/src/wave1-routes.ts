@@ -10,6 +10,7 @@ import {
   createNote,
   createStatus,
   createTag,
+  getMemberAta,
   listContacts,
   listNotes,
   listPeopleByTag,
@@ -21,6 +22,7 @@ import {
   patchTag,
   pinNote,
   replaceContacts,
+  setMemberAta,
 } from './profiles.ts';
 import type { SqlPool } from './query.ts';
 
@@ -40,6 +42,7 @@ export function isStaffWave1Path(method: string, parts: string[], search: URLSea
   if (head === 'members' && method === 'POST' && parts[2] === 'bulk-status') return true;
   if (head === 'members' && parts[3] === 'notes') return method === 'GET' || method === 'POST' || method === 'PATCH';
   if (head === 'members' && parts[3] === 'photo') return method === 'GET' || method === 'POST';
+  if (head === 'members' && parts[3] === 'ata') return method === 'GET' || method === 'PUT';
   if (head === 'notes' && method === 'POST' && parts[3] === 'pin') return true;
   if (head === 'families' && parts[3] === 'contacts') return method === 'GET' || method === 'PUT';
   if (head === 'statuses') return method === 'GET' || method === 'POST' || method === 'PATCH';
@@ -81,6 +84,10 @@ export async function handleWave1(input: {
   }
   if (parts[1] === 'members' && parts[3] === 'photo') {
     return memberPhoto(pool, actor, parts[2], method, search, env);
+  }
+  if (parts[1] === 'members' && parts[3] === 'ata') {
+    if (method === 'GET') return getMemberAta(pool, actor, parts[2]);
+    if (method === 'PUT') return setMemberAta(pool, actor, parts[2], body);
   }
   if (parts[1] === 'notes' && method === 'POST' && parts[3] === 'pin') {
     return pinNote(pool, actor, parts[2], body);

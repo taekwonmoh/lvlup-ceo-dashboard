@@ -6,6 +6,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { Actor } from './auth.ts';
 import { assertStaff, canSeeLocation } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { findCardPayload } from './card-guard.ts';
 import { isLocationId } from './automations.ts';
 import { assertNoPhoneText, joinName } from './names.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
@@ -13,6 +14,10 @@ import { applyTaskTags, writeTag } from './tag-effects.ts';
 
 const HEX = /^#[0-9A-Fa-f]{6}$/;
 const CONTACT_KINDS = new Set(['emergency', 'pickup', 'other']);
+// ATA membership numbers are short alphanumeric/hyphen tokens. Kept permissive —
+// ATA numbering is not standardized here — and deliberately with no spaces, '+' or
+// long digit runs, so it can never read as a phone or card number.
+const ATA_NUMBER = /^[A-Za-z0-9-]{3,32}$/;
 
 function requireStaff(actor: Actor | null): Actor {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
@@ -355,6 +360,54 @@ export async function memberPhoto(
     );
   }
   return { status: 200, body: urls };
+}
+
+/**
+ * Read a member's ATA (American Taekwondo Association) membership number. Staff-scoped
+ * to the member's school, the same gate as the other profile reads here. The number
+ * also rides along on the member GET; this endpoint is the single-field view.
+ */
+export async function getMemberAta(db: Sql, actor: Actor | null, memberId: string) {
+  const staff = requireStaff(actor);
+  assertUuid(memberId);
+  const member = await memberRow(db, memberId);
+  requireSchool(staff, String(member.location_id));
+  const row = await db.query(`select ata_membership_number from members where id = $1`, [memberId]);
+  return { status: 200, body: { id: memberId, ataMembershipNumber: row.rows[0]?.ata_membership_number || null } };
+}
+
+/**
+ * Set or clear a member's ATA membership number. Staff-scoped to the member's school
+ * (the member-edit gate used by the neighboring profile writers). An empty string
+ * clears the field to NULL; a non-empty value must match ATA_NUMBER. This is a plain
+ * profile edit — never a charge or gateway path — so a card/phone-shaped payload is
+ * rejected up front.
+ */
+export async function setMemberAta(db: Sql, actor: Actor | null, memberId: string, body: Record<string, unknown>) {
+  const staff = requireStaff(actor);
+  assertUuid(memberId);
+  const member = await memberRow(db, memberId);
+  requireSchool(staff, String(member.location_id));
+  const cardPath = findCardPayload(body);
+  if (cardPath) throw new CrmError(400, 'card_not_allowed', 'Card or account numbers are not accepted here.');
+  const hasCamel = Object.prototype.hasOwnProperty.call(body, 'ataMembershipNumber');
+  const hasSnake = Object.prototype.hasOwnProperty.call(body, 'ata_membership_number');
+  if (!hasCamel && !hasSnake) throw new CrmError(400, 'bad_ata', 'Send an ataMembershipNumber (empty to clear).');
+  const raw = hasCamel ? body.ataMembershipNumber : body.ata_membership_number;
+  const trimmed = raw == null ? '' : String(raw).trim();
+  const value = trimmed === '' ? null : trimmed;
+  if (value != null && !ATA_NUMBER.test(value)) {
+    throw new CrmError(400, 'bad_ata', 'ATA number must be 3-32 letters, digits, or hyphens.');
+  }
+  try {
+    const saved = await db.query(
+      `update members set ata_membership_number = $2 where id = $1 returning id, ata_membership_number`,
+      [memberId, value],
+    );
+    return { status: 200, body: { id: saved.rows[0].id, ataMembershipNumber: saved.rows[0].ata_membership_number || null } };
+  } catch (err) {
+    rethrowDb(err);
+  }
 }
 
 export async function listStatuses(db: Sql, actor: Actor | null, search: URLSearchParams) {

@@ -173,6 +173,7 @@ function memberView(row: Record<string, unknown>, actor: Actor) {
   if (actor.role === 'member') return base;
   return {
     ...base,
+    ataMembershipNumber: row.ata_membership_number || null,
     gymdeskMemberId: row.gymdesk_member_id || null,
     biller: row.biller || null,
     membershipStatus: row.membership_status || null,
