@@ -10,10 +10,13 @@ import {
   buildChargeProfileRequest,
   buildCreateCustomerPaymentProfileRequest,
   buildCreateCustomerProfileRequest,
+  buildRefundProfileRequest,
   createCimProfile,
   submitCharge,
+  submitRefund,
   type ChargeResult,
   type CreateCimProfileResult,
+  type RefundResult,
   type SubmitChargeDeps,
 } from './authorize.ts';
 
@@ -120,6 +123,118 @@ export async function attemptCharge(
       paymentProfileId,
       amountCents: Number(body.amountCents),
       invoiceNumber: String(body.invoiceNumber || 'shadow'),
+    },
+    deps,
+  );
+  return { ...result, paymentProfileType };
+}
+
+// ---------------------------------------------------------------------------
+// Gateway REFUND (refundTransaction against a prior transaction + CIM profile).
+// Same gate as the charge path: default off, sandbox only, live refused, no card
+// number ever accepted. A refund references the original transaction id and a
+// stored CIM profile — nothing but those ids crosses the wire.
+// ---------------------------------------------------------------------------
+
+export type RefundBody = {
+  customerProfileId?: string;
+  paymentProfileId?: string;
+  amountCents?: number;
+  /** The original Authorize.net transaction id being refunded. */
+  refTransId?: string;
+  invoiceNumber?: string;
+  apiLoginId?: string;
+  /** Which CIM profile type backs the refund. Kept off the processor body. */
+  paymentProfileType?: 'card' | 'bank';
+  cardNumber?: string;
+  cvv?: string;
+  pan?: string;
+};
+
+/**
+ * Shared gate for the refund preview builder and the live-sandbox submitter.
+ * Refuses a card payload, refuses unless the charge flag is on and the mode is
+ * sandbox, refuses live, requires an existing CIM profile id, and requires a
+ * numeric original transaction id. Returns the validated ids and the declared
+ * (off-body) profile type.
+ */
+function guardRefund(env: ChargeEnv, body: RefundBody): {
+  customerProfileId: string;
+  paymentProfileId: string;
+  refTransId: string;
+  paymentProfileType: 'card' | 'bank' | null;
+} {
+  if (findCardPayload(body)) {
+    throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. A refund references the prior transaction.');
+  }
+  if (env.BILLING_CHARGES_ENABLED !== '1') {
+    throw new CrmError(403, 'charges_disabled', 'Charging is off.');
+  }
+  authorizeMode(env);
+  if (env.AUTHORIZENET_LIVE === '1') {
+    throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off.');
+  }
+  const customerProfileId = String(body.customerProfileId || '');
+  const paymentProfileId = String(body.paymentProfileId || '');
+  if (!/^\d{1,12}$/.test(customerProfileId) || !/^\d{1,12}$/.test(paymentProfileId)) {
+    throw new CrmError(400, 'profile_required', 'An existing CIM profile id is required.');
+  }
+  const refTransId = String(body.refTransId || '');
+  if (!/^\d{1,20}$/.test(refTransId)) {
+    throw new CrmError(400, 'bad_ref_trans', 'A numeric original transaction id is required to refund.');
+  }
+  const paymentProfileType = body.paymentProfileType === 'bank' || body.paymentProfileType === 'card'
+    ? body.paymentProfileType
+    : null;
+  return { customerProfileId, paymentProfileId, refTransId, paymentProfileType };
+}
+
+/**
+ * Builds the CIM refund body when the flag is on and the mode is sandbox, without
+ * calling the network. A test sink may observe the body. The transaction key stays
+ * the `[secret]` placeholder, so nothing secret is built in.
+ */
+export function prepareRefund(env: ChargeEnv, body: RefundBody, sink?: ChargeSink) {
+  const { customerProfileId, paymentProfileId, refTransId, paymentProfileType } = guardRefund(env, body);
+  const request = buildRefundProfileRequest({
+    apiLoginId: body.apiLoginId || 'sandbox-login',
+    customerProfileId,
+    paymentProfileId,
+    amountCents: Number(body.amountCents),
+    refTransId,
+    invoiceNumber: String(body.invoiceNumber || 'refund'),
+  });
+  if (env.BILLING_CHARGE_SINK === 'mock' && sink) sink(request);
+  return { submitted: false as const, mode: 'sandbox' as const, paymentProfileType, request };
+}
+
+/**
+ * Actually submit a CIM-profile refund against the Authorize.net SANDBOX. Same
+ * gate as `prepareRefund` (card payload refused, charges flag + sandbox required,
+ * live refused, existing CIM profile id + original transaction id required), then
+ * hands off to `submitRefund`, which reads real credentials from env and POSTs to
+ * the sandbox endpoint. Default off → the gate throws before any network call,
+ * exactly like `attemptCharge`.
+ *
+ * On approval returns the submitter's structured result plus the declared profile
+ * type. On a decline or gateway error it throws the `CrmError` that `submitRefund`
+ * raised (carrying the gateway code in `details.gatewayCode`).
+ */
+export async function attemptRefund(
+  env: ChargeEnv,
+  body: RefundBody,
+  deps: SubmitChargeDeps = {},
+): Promise<RefundResult & { paymentProfileType: 'card' | 'bank' | null }> {
+  const { customerProfileId, paymentProfileId, refTransId, paymentProfileType } = guardRefund(env, body);
+  const result = await submitRefund(
+    env,
+    {
+      apiLoginId: body.apiLoginId,
+      customerProfileId,
+      paymentProfileId,
+      amountCents: Number(body.amountCents),
+      refTransId,
+      invoiceNumber: String(body.invoiceNumber || 'refund'),
     },
     deps,
   );

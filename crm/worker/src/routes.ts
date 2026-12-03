@@ -35,6 +35,7 @@ import { handleProductivity } from '../../src/productivity.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
 import { isCheckinPath, recordCheckin } from '../../src/door-checkin.ts';
 import { bookClassSeat, cancelClassSeat, isBookingPath } from '../../src/booking-capacity.ts';
+import { isRefundPath, postAccountAdjustment } from '../../src/refunds.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -508,6 +509,15 @@ export async function dispatchCrm(input: {
         return await cancelClassSeat(sqlPool, actor, { ...payload, bookingId: parts[2] }, env);
       }
       return await bookClassSeat(sqlPool, actor, payload, env);
+    }
+    // Refunds, credits & account adjustments (ops-refunds). A finance-scoped staff
+    // route posts the refund/credit/adjustment to the member/family ledger, which
+    // always works. The matching Authorize.net gateway refund is built but SANDBOX-
+    // ONLY and gated OFF: it reuses the existing BILLING_CHARGES_ENABLED charge gate
+    // (off), so with the gate off the ledger intent is recorded and the gateway is
+    // never touched — no new live flag, and a live refund is never silently done.
+    if (isRefundPath(method, parts)) {
+      return await postAccountAdjustment(pool as unknown as SqlPool, actor, await readJson(), env);
     }
     if (isStaffWave1Path(method, parts, url.searchParams)) {
       return await handleWave1({
