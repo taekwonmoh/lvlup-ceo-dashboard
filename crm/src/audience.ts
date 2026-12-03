@@ -143,25 +143,35 @@ export type AudienceFilter = {
   /** REQUIRED — a bulk send is per-location. */
   location: string;
   /**
-   * Match any of these PRIMARY program codes. These are NOT hard-coded to today's
-   * values — they are matched as opaque strings against the member's active-membership
-   * `program_code`, so when the enum is expanded (Taekwondo / Mini Tigers / Tigers /
-   * ADP / Legacy / … — Go Ninja is a separate brand) the filter keeps working with no
-   * code change. The picker should source the available values from the data via
+   * PRIMARY program — match any of these program codes (a student has one). These are
+   * NOT hard-coded to today's values — they are matched as opaque strings against the
+   * member's active-membership `program_code`, so the primary set (Taekwondo / Mini
+   * Tigers / Tigers — Go Ninja is a separate brand) keeps working if the enum is
+   * reworked. The picker sources the available values from the data via
    * `audienceOptions()` (GET /v1/audience/options), not a hard-coded list.
    */
   programs?: string[];
   /** Match any of these ranks, each by rank id, rank name, or canonical_id. */
   ranks?: string[];
   /**
-   * RESERVED — team / group membership (many-to-many: a student may be on 0..N teams
-   * such as Competition Team, Tiger Leaders, Demo Team, Fight Team, ALONGSIDE their
-   * primary program). The teams data model is not built yet, so this dimension is not
-   * resolvable yet: `assertResolvableFilter` rejects a non-empty `teams` with
-   * `teams_not_available` rather than silently over-sending. It lives on the type (and
-   * is round-tripped through `audience_json`) so the picker and this filter already
-   * speak it; when the `member_teams` table lands, add the join in `buildAudienceQuery`
-   * + the predicate in `matchesAudience` and drop the guard — no rewrite.
+   * TIER / upgrade level — e.g. ADP, Legacy (Taekwondo track), Tiger Leaders (Tigers
+   * track). A student has ONE current tier. Pluggable: the tier data model is not built
+   * yet, so this dimension is ACCEPTED but degrades gracefully to a no-op (it does not
+   * narrow the audience today) — see `unappliedDimensions`, which surfaces that on the
+   * count/preview so a tier selection is never a SILENT over-match. It is round-tripped
+   * through `audience_json` so the picker and this filter already speak it; when the
+   * backing column/table lands, add its predicate in `matchesAudience` + clause in
+   * `buildAudienceQuery` and drop it from `UNBACKED_DIMENSIONS` — no rewrite.
+   */
+  tiers?: string[];
+  /**
+   * TEAM / group membership — many-to-many: a student may be on 0..N teams (Competition
+   * Team, Demo Team, Fight Team) ALONGSIDE their primary program. Pluggable, same as
+   * `tiers`: ACCEPTED but a graceful no-op until the `member_teams` data model exists,
+   * and the no-op is surfaced via `unappliedDimensions` rather than silently over-
+   * matching. Round-tripped through `audience_json`; when the model lands, add the join
+   * in `buildAudienceQuery` + the predicate in `matchesAudience` and drop it from
+   * `UNBACKED_DIMENSIONS` — no rewrite.
    */
   teams?: string[];
   /** Inclusive minimum age in whole years at `asOf`. */
@@ -173,16 +183,25 @@ export type AudienceFilter = {
 };
 
 /**
- * Guard a filter against dimensions that are shaped-but-not-yet-resolvable. Today
- * that is `teams[]` (the team/group data model isn't built): a non-empty `teams`
- * selection is refused with `teams_not_available` so a caller can never silently send
- * to the whole location when it meant "only this team". Drop the `teams` branch here
- * once the join exists.
+ * Pluggable filter dimensions that are accepted but have no backing data model yet, so
+ * they cannot narrow the audience and degrade to a no-op. Shrinks to `[]` as each one
+ * is wired up (add its join + predicate, remove it here).
  */
-export function assertResolvableFilter(filter: AudienceFilter): void {
-  if (cleanList(filter.teams).length) {
-    throw new CrmError(400, 'teams_not_available', 'Filtering by team/group is not available yet.');
-  }
+const UNBACKED_DIMENSIONS = ['tiers', 'teams'] as const;
+
+/**
+ * The pluggable dimensions a filter requests that are not yet backed by data (`tiers`,
+ * `teams`). Each is accepted and simply does not narrow the audience — a graceful
+ * no-op — so the picker can send all three dimensions today without the schema. This
+ * is surfaced on the count/preview result so a caller sees that a tier/team selection
+ * had NO effect yet, instead of a silent over-match. When a dimension's backing model
+ * lands, remove it from `UNBACKED_DIMENSIONS` and add its SQL clause + predicate.
+ */
+export function unappliedDimensions(filter: AudienceFilter): string[] {
+  const out: string[] = [];
+  if (UNBACKED_DIMENSIONS.includes('tiers') && cleanList(filter.tiers).length) out.push('tiers');
+  if (UNBACKED_DIMENSIONS.includes('teams') && cleanList(filter.teams).length) out.push('teams');
+  return out;
 }
 
 /** A member row as the segment query returns it (also the shape the pure predicate takes). */
@@ -253,10 +272,13 @@ export function matchesAudience(member: AudienceMember, filter: AudienceFilter, 
     if (!ranks.some(r => memberRankKeys.includes(r))) return false;
   }
 
-  // TEAMS insertion point (many-to-many): once `AudienceMember` carries `teams: string[]`,
-  // add `if (teams.length && !member.teams.some(t => teams.includes(t))) return false;`
-  // here. Until the data model exists, `assertResolvableFilter` rejects a teams[] filter
-  // upstream, so this predicate never has to guess.
+  // TIER / TEAM insertion point (pluggable). `tiers` (one current tier) and `teams`
+  // (many-to-many) are accepted but have no backing data yet, so they are a no-op here
+  // (see UNBACKED_DIMENSIONS / unappliedDimensions). Once `AudienceMember` carries
+  // `tier: string | null` / `teams: string[]`, add:
+  //   if (tiers.length && !(member.tier && tiers.includes(member.tier))) return false;
+  //   if (teams.length && !member.teams.some(t => teams.includes(t))) return false;
+  // and drop the dimension from UNBACKED_DIMENSIONS — no rewrite elsewhere.
 
   const ageBounded = filter.ageMin != null || filter.ageMax != null;
   if (ageBounded) {
@@ -321,10 +343,13 @@ export function buildAudienceQuery(filter: AudienceFilter, asOf: string): BuiltQ
     where.push(`(rk.id::text = any(${p}) or rk.name = any(${p}) or rk.canonical_id = any(${p}))`);
   }
 
-  // TEAMS insertion point: when the many-to-many team/group model lands, add a
-  //   left join lateral (... member_teams ...) tm on true
-  // and a `tm.team = any($n::text[])` clause here. `assertResolvableFilter` refuses a
-  // teams[] selection until then, so no over-send can slip through in the meantime.
+  // TIER / TEAM insertion point (pluggable). `tiers` (one current tier) and `teams`
+  // (many-to-many) are accepted but unbacked, so no clause is emitted for them yet —
+  // they degrade to a no-op (see UNBACKED_DIMENSIONS; the no-op is surfaced via
+  // unappliedDimensions so a selection is never a silent over-match). When the models
+  // land, add a `prog`-style tier column/clause and a
+  //   left join lateral (... member_teams ...) tm on true  →  tm.team = any($n::text[])
+  // here, and drop the dimension from UNBACKED_DIMENSIONS — no rewrite.
 
   const { latest, earliestExclusive } = ageBirthdateBounds(asOf, filter.ageMin, filter.ageMax);
   if (latest != null) where.push(`m.birth_date is not null and m.birth_date <= ${push(latest)}::date`);
@@ -387,6 +412,8 @@ export type ResolvedRecipients = {
   willSend: RecipientLine[];
   /** Addresses withheld because the address is hard-suppressed. */
   suppressed: RecipientLine[];
+  /** Pluggable dimensions requested but not yet backed (accepted as a no-op). */
+  unapplied: string[];
 };
 
 export type ResolveInput = {
@@ -436,9 +463,9 @@ export async function resolveRecipients(
   const byId = new Map<string, AudienceMember>();
 
   let filterMatched = 0;
+  const unapplied = input.filter ? unappliedDimensions(input.filter) : [];
   if (input.filter) {
     scopeLocation(actor, input.filter.location);
-    assertResolvableFilter(input.filter);
     const built = buildAudienceQuery(input.filter, asOf);
     let rows: Record<string, any>[] = [];
     try {
@@ -511,6 +538,7 @@ export async function resolveRecipients(
     filterMatched,
     willSend,
     suppressed,
+    unapplied,
   };
 }
 
@@ -536,14 +564,18 @@ export async function countAudience(
   actor: Actor,
   filter: AudienceFilter,
   asOf?: string,
-): Promise<{ matched: number; suppressed: number }> {
+): Promise<{ matched: number; suppressed: number; unappliedDimensions: string[] }> {
   assertFinance(actor);
   if (findCardPayload(filter as unknown)) {
     throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. An audience count never charges.');
   }
   scopeLocation(actor, filter.location);
   const resolved = await resolveRecipients(pool, actor, { filter, asOf });
-  return { matched: resolved.filterMatched, suppressed: resolved.suppressed.length };
+  return {
+    matched: resolved.filterMatched,
+    suppressed: resolved.suppressed.length,
+    unappliedDimensions: resolved.unapplied,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -679,6 +711,7 @@ export async function previewBroadcast(
         willSend: resolved.willSend.length,
         suppressed: resolved.suppressed.length,
       },
+      unappliedDimensions: resolved.unapplied,
       dryRun: true as const,
       sent: false as const,
     },
@@ -919,8 +952,10 @@ export function readFilter(raw: unknown): AudienceFilter {
     location,
     programs: cleanList(b.programs),
     ranks: cleanList(b.ranks),
-    // Round-tripped so the picker and filter already speak `teams`; refused by
-    // assertResolvableFilter until the team data model lands (see AudienceFilter).
+    // Pluggable dimensions — accepted and round-tripped so the picker and filter speak
+    // them today; a graceful no-op until their data models land (see AudienceFilter /
+    // unappliedDimensions). `tier` is accepted as a singular alias of `tiers`.
+    tiers: cleanList(b.tiers ?? b.tier),
     teams: cleanList(b.teams ?? b.groups),
     ageMin: num(b.ageMin ?? b.age_min),
     ageMax: num(b.ageMax ?? b.age_max),
@@ -931,10 +966,11 @@ export function readFilter(raw: unknown): AudienceFilter {
 /**
  * Data-driven filter options for the picker at a location: the PRIMARY programs and
  * the ranks that are actually present among the location's active members, read from
- * the data — never a hard-coded enum list, so an expanded `program_code` enum (ADP,
- * Legacy, …) shows up automatically. `teams` is returned as an empty, `available:
- * false` dimension until the team data model is built (the shape the picker renders
- * a disabled "Teams" section from).
+ * the data — never a hard-coded enum list, so a reworked `program_code` set shows up
+ * automatically. `tiers` and `teams` are returned as empty `available: false`
+ * dimensions until their data models are built (the shape the picker renders a disabled
+ * "Tier" / "Teams" section from). A filter may still send a tier/team selection; it is
+ * accepted as a no-op and reported back via the count/preview `unappliedDimensions`.
  */
 export async function audienceOptions(
   pool: Sql,
@@ -984,7 +1020,10 @@ export async function audienceOptions(
       locationId,
       programs,
       ranks,
-      // Reserved pluggable dimension — not resolvable until the team data model ships.
+      // Pluggable dimensions — accepted by the filter but not yet backed by data, so
+      // the picker renders them disabled. A selection degrades to a no-op (surfaced via
+      // the count/preview `unappliedDimensions`).
+      tiers: { available: false, values: [] as string[] },
       teams: { available: false, values: [] as string[] },
       sent: false,
     },

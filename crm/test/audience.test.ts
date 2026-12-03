@@ -19,7 +19,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ageBirthdateBounds,
-  assertResolvableFilter,
   audienceOptions,
   buildAudienceQuery,
   computeAge,
@@ -33,6 +32,7 @@ import {
   resolveRecipients,
   senderForLocation,
   sendBroadcast,
+  unappliedDimensions,
   type AudienceMember,
   type AudienceFilter,
 } from '../src/audience.ts';
@@ -171,13 +171,27 @@ test('program filter is not tied to a hard-coded enum — an expanded program co
   assert.deepEqual(q.params.find(p => Array.isArray(p)), ['adp', 'legacy']);
 });
 
-test('assertResolvableFilter: a teams[] selection is refused until the data model lands', () => {
-  assert.doesNotThrow(() => assertResolvableFilter({ location: 'waunakee', programs: ['adp'] }));
-  assert.doesNotThrow(() => assertResolvableFilter({ location: 'waunakee', teams: [] }));
-  assert.throws(
-    () => assertResolvableFilter({ location: 'waunakee', teams: ['competition_team'] }),
-    (e: unknown) => e instanceof CrmError && e.code === 'teams_not_available',
+test('unappliedDimensions: tiers/teams are accepted but reported as not-yet-backed', () => {
+  // A backed-only filter has nothing unapplied.
+  assert.deepEqual(unappliedDimensions({ location: 'waunakee', programs: ['adp'], ranks: ['songahm.orange'] }), []);
+  assert.deepEqual(unappliedDimensions({ location: 'waunakee', tiers: [], teams: [] }), []);
+  // A tier/team selection is surfaced, not refused.
+  assert.deepEqual(unappliedDimensions({ location: 'waunakee', tiers: ['adp'] }), ['tiers']);
+  assert.deepEqual(unappliedDimensions({ location: 'waunakee', teams: ['demo_team'] }), ['teams']);
+  assert.deepEqual(
+    unappliedDimensions({ location: 'waunakee', tiers: ['legacy'], teams: ['competition_team', 'fight_team'] }),
+    ['tiers', 'teams'],
   );
+});
+
+test('tiers/teams are a no-op in the predicate and the query (accepted, not applied)', () => {
+  // A tier/team selection must NOT narrow the match while unbacked — it degrades to a no-op.
+  const f: AudienceFilter = { location: 'waunakee', tiers: ['adp'], teams: ['demo_team'] };
+  assert.equal(matchesAudience(mem({ memberId: 'a', program: 'taekwondo' }), f, ASOF), true);
+  // buildAudienceQuery emits no tier/team clause (and never an enum cast for them).
+  const q = buildAudienceQuery(f, ASOF);
+  assert.doesNotMatch(q.text.toLowerCase(), /tier|team|member_teams/);
+  assert.doesNotMatch(q.text.toLowerCase(), /insert|update|delete|charge|authorize/);
 });
 
 // ===========================================================================
@@ -447,20 +461,27 @@ test('resolveRecipients: empty audience (no filter, no includes) is refused', as
   );
 });
 
-test('resolveRecipients: a teams[] filter is refused before any query runs', async () => {
-  const mock = makeMock({ segmentMembers: [] });
-  await assert.rejects(
-    resolveRecipients(mock.pool, financeAdmin(), { filter: { location: 'waunakee', teams: ['demo_team'] } }),
-    (e: unknown) => e instanceof CrmError && e.code === 'teams_not_available',
-  );
-  assert.ok(!mock.seenSql.some(s => s.toLowerCase().includes('from members')));
+test('resolveRecipients: a tiers/teams filter is accepted as a no-op and surfaced in unapplied', async () => {
+  const mock = makeMock({
+    segmentMembers: [segRow({ member_id: M1, family_id: 'f1' }), segRow({ member_id: M2, family_id: 'f2' })],
+    guardians: { f1: { email: 'a@x.com', phone: null, secondary_email: null }, f2: { email: 'b@x.com', phone: null, secondary_email: null } },
+  });
+  const res = await resolveRecipients(mock.pool, financeAdmin(), {
+    filter: { location: 'waunakee', tiers: ['adp'], teams: ['demo_team'] },
+  });
+  // The segment query DID run (no over-send guard throwing), and tier/team didn't narrow it.
+  assert.ok(mock.seenSql.some(s => s.toLowerCase().includes('from members')));
+  assert.equal(res.filterMatched, 2);
+  assert.deepEqual(res.willSend.map(r => r.email).sort(), ['a@x.com', 'b@x.com']);
+  // The no-op is surfaced, not silent.
+  assert.deepEqual(res.unapplied, ['tiers', 'teams']);
 });
 
 // ---- audienceOptions (data-driven) --------------------------------------
 
-test('audienceOptions: programs + ranks come from the data; teams is a reserved, unavailable dimension', async () => {
+test('audienceOptions: programs + ranks come from the data; tiers/teams are reserved, unavailable dimensions', async () => {
   const mock = makeMock({
-    optionPrograms: ['adp', 'legacy', 'taekwondo'],
+    optionPrograms: ['mini_tigers', 'taekwondo', 'tigers'],
     optionRanks: [
       { id: 'r-white', name: 'White Belt', canonical_id: 'songahm.white' },
       { id: 'r-orange', name: 'Orange Belt', canonical_id: 'songahm.orange' },
@@ -468,9 +489,10 @@ test('audienceOptions: programs + ranks come from the data; teams is a reserved,
   });
   const res = await audienceOptions(mock.pool, financeAdmin(), 'waunakee');
   const body = res.body as any;
-  assert.deepEqual(body.programs, ['adp', 'legacy', 'taekwondo']); // includes post-enum values
+  assert.deepEqual(body.programs, ['mini_tigers', 'taekwondo', 'tigers']); // whatever the data holds, not a hard-coded list
   assert.equal(body.ranks.length, 2);
   assert.equal(body.ranks[0].canonical, 'songahm.white');
+  assert.deepEqual(body.tiers, { available: false, values: [] });
   assert.deepEqual(body.teams, { available: false, values: [] });
   // Finance + location scope still applies.
   await assert.rejects(
@@ -492,7 +514,11 @@ test('countAudience: returns matched members and suppressed address count', asyn
     suppressed: ['b@x.com'],
   });
   const res = await countAudience(mock.pool, financeAdmin(), { location: 'waunakee' });
-  assert.deepEqual(res, { matched: 2, suppressed: 1 });
+  assert.deepEqual(res, { matched: 2, suppressed: 1, unappliedDimensions: [] });
+  // A tier/team selection is counted (as a no-op) and the no-op is reported back.
+  const withTier = await countAudience(mock.pool, financeAdmin(), { location: 'waunakee', tiers: ['adp'] });
+  assert.equal(withTier.matched, 2);
+  assert.deepEqual(withTier.unappliedDimensions, ['tiers']);
 });
 
 // ---- previewBroadcast ---------------------------------------------------
@@ -518,6 +544,7 @@ test('previewBroadcast: records a gated broadcast + recipient children with corr
   assert.equal(body.broadcast.from.email, body.sender.fromEmail);
   assert.equal(body.sender.source, 'default');
   assert.equal(body.sent, false);
+  assert.deepEqual(body.unappliedDimensions, []); // backed-only filter → nothing unapplied
   // Children persisted: 2 will-send + 1 suppressed.
   assert.equal(mock.recipients.filter(r => r.skip_reason == null).length, 2);
   assert.equal(mock.recipients.filter(r => r.skip_reason === 'suppressed').length, 1);
