@@ -36,7 +36,7 @@ jobs:
           cache: npm
           cache-dependency-path: crm/package-lock.json
       - name: Postgres client
-        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client zbar-tools
       - name: Block new sensitive values
         env:
           SCAN_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
