@@ -57,6 +57,12 @@ import { handlePartyRsvp } from '../../src/parties.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
 import { handleAuthnetWebhook, isAuthnetWebhookPath } from '../../src/authnet-webhook.ts';
+import {
+  handleGrokAtaCallback,
+  handleGrokAtaStaff,
+  isGrokAtaCallbackPath,
+  isGrokAtaStaffPath,
+} from '../../src/grok-ata.ts';
 import { handleTwilioInbound, isTwilioInboundPath } from '../../src/sms-inbound.ts';
 import { handleUnsubscribe, isUnsubscribePath } from '../../src/unsubscribe.ts';
 import type { SqlPool } from '../../src/query.ts';
@@ -110,6 +116,16 @@ export type CrmRuntimeEnv = {
    *  return disabled and write nothing. Reads stay available. Rank is a record;
    *  nothing here ever charges. */
   RANK_SELF_SERVICE_ENABLED?: string;
+  /** Grokbot -> ATA belt-testing promotion hook (grok-ata). Off ('0') ships the
+   *  emit path dark for OUTBOUND: POST /v1/grok-ata/promote still RECORDS a signed
+   *  job as `queued` (and GET .../jobs/:id reads it), but NO dispatch leaves the
+   *  Worker — the module imports no HTTP client, so atamartialarts.com or any other
+   *  host is unreachable while off. A job is a record; nothing here charges. */
+  GROK_ATA_ENABLED?: string;
+  /** HMAC signing secret for the emitted Grok/ATA job and the inbound status
+   *  callback. Absent → emit is unconfigured (503) and the callback route is
+   *  disabled (404). Secret: redacted (name ends in SECRET), never echoed. */
+  GROK_ATA_SIGNING_SECRET?: string;
   WATCHLIST_WEBHOOK_SECRET?: string;
   /** Resend email provider. The API key is a secret (`wrangler secret put`); the
    *  from-addresses are non-secret verified-identity config. Email delivery is
@@ -249,6 +265,8 @@ export async function dispatchCrm(input: {
   anetSignature?: string;
   /** Raw `X-Twilio-Signature` header for the inbound Twilio SMS webhook. */
   twilioSignature?: string;
+  /** Raw `X-Grok-Signature` header for the inbound Grok/ATA status callback. */
+  grokSignature?: string;
   pool: pg.Pool;
   env: CrmRuntimeEnv;
   tokenSecret: string;
@@ -342,6 +360,23 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
       });
       if (inbound) return inbound;
+    }
+    // Inbound Grok/ATA status callback (grok-ata): the agent reports promotion
+    // progress/result. Session-less — the agent authenticates by SIGNING the body
+    // (X-Grok-Signature, HMAC over the raw body), verified before any parse/write.
+    // Disabled (404) without GROK_ATA_SIGNING_SECRET; a bad signature is 401; a
+    // redelivered callbackId is an idempotent no-op. It records status only — no
+    // charge, no outbound.
+    if (isGrokAtaCallbackPath(method, parts)) {
+      const cb = await handleGrokAtaCallback({
+        method,
+        parts,
+        rawBody: await readBody(),
+        signature: input.grokSignature,
+        env,
+        pool: pool as unknown as SqlPool,
+      });
+      if (cb) return cb;
     }
     // Email one-click unsubscribe: public, token-verified (no auth, no open action
     // on an unsigned request). The token rides in the `t` query param on both the
@@ -719,6 +754,23 @@ export async function dispatchCrm(input: {
     // (member_belt_status, rank_change_requests) and NEVER charges a card.
     if (isRankPath(method, parts)) {
       return await handleRank({
+        method,
+        parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Grokbot -> ATA belt-testing promotion hook (grok-ata), staff/admin side.
+    // POST /v1/grok-ata/promote builds a SIGNED promotion job (each student's
+    // from->to rank, test date, location, ATA number) and emits it; GET
+    // /v1/grok-ata/jobs/:id reads the job status. Emit is gated by GROK_ATA_ENABLED
+    // (off ⇒ records `queued`, NO outbound). The signed callback the agent calls
+    // back on is handled above (session-less, HMAC-verified). The agent + ATA
+    // automation are out of scope. It writes ONLY its own tables and never charges.
+    if (isGrokAtaStaffPath(method, parts)) {
+      return await handleGrokAtaStaff({
         method,
         parts,
         actor,
