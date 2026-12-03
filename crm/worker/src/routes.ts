@@ -49,6 +49,7 @@ import { handleAudience, isAudiencePath } from '../../src/audience.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
+import { handleEventsImport, isEventsImportPath } from '../../src/events-import.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
 import { handlePartyRsvp } from '../../src/parties.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
@@ -723,6 +724,20 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
         actor,
+      });
+    }
+    // Events importer (events-import). A staff/admin-scoped preview route that copies
+    // FUTURE events from the current dashboard's Firebase `ceo/events` export into the
+    // CRM `events` table, idempotently keyed on the Firebase event key via an
+    // `external_ids` crosswalk (system `firebase_events`). It writes event RECORDS only
+    // — no registration, no charge — and imported rows land published=false. Checked
+    // before the general platform routes so /v1/platform/events/import is not swallowed.
+    if (isEventsImportPath(method, parts)) {
+      return await handleEventsImport({
+        actor,
+        body: await readJson(),
+        pool: pool as unknown as SqlPool,
+        asOf: url.searchParams.get('asOf') || undefined,
       });
     }
     if (isAuthedPlatformPath(parts)) {
