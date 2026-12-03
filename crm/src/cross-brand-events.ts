@@ -111,7 +111,7 @@ export function normalizeEventType(value: string): PortalEventType {
     .trim();
   if (text === 'camp' || text === 'summer camp' || text === 'summercamp') return 'summer_camp';
   if (text === 'pno' || text === 'parents night out' || text === 'parents night') return 'pno';
-  if (text === 'belt test' || text === 'belttest') return 'belt_test';
+  if (text === 'belt test' || text === 'belttest' || text === 'testing' || text === 'belt testing') return 'belt_test';
   if (text === 'clinic') return 'clinic';
   if (text === 'tournament') return 'tournament';
   if (text === 'party') return 'party';

@@ -29,8 +29,10 @@ export type NormalizedEvent = {
   /** The Firebase `ceo/events/{key}` key — the idempotency anchor. */
   externalId: string;
   title: string;
-  locationId: string;
-  brand: 'lvlup' | 'goninja';
+  /** Null for a company-wide event with no `loc`. */
+  locationId: string | null;
+  /** Null when there is no location to derive a brand from. */
+  brand: 'lvlup' | 'goninja' | null;
   /** Portal-facing kind (may be summer_camp / pno). */
   kind: PortalEventType;
   /** The value written to events.event_type (base check-constraint set). */
@@ -165,15 +167,22 @@ type RawCeoEvent = Record<string, unknown>;
  * can report `past` distinctly.
  */
 function normalizeOne(key: string, raw: RawCeoEvent): NormalizedEvent | { reason: EventSkipReason; title: string | null } {
-  const title = firstString(raw.name, raw.title);
+  // The live dashboard (`ceo/events`) stores the title in `event`; `name`/`title`
+  // are only used by a couple of hand-entered rows. Read `event` first.
+  const title = firstString(raw.event, raw.name, raw.title);
   if (!title) return { reason: 'no_title', title: null };
 
   const startsOn = firstDay(raw.date, raw.startDate, raw.start);
   if (!startsOn) return { reason: 'no_date', title };
   const endsOn = firstDay(raw.end, raw.endDate);
 
-  const locationId = normalizeLocationId(raw.loc ?? raw.location ?? raw.locationId ?? raw.school);
-  if (!locationId) return { reason: 'bad_location', title };
+  // A missing/blank `loc` is a legitimate COMPANY-WIDE event (gala, PNO, an
+  // invitational, the belt-testing blocks) — it imports with a null location and
+  // null brand. Only a loc that IS present but cannot be placed is `bad_location`.
+  const rawLoc = raw.loc ?? raw.location ?? raw.locationId ?? raw.school;
+  const hasLoc = String(rawLoc ?? '').trim() !== '';
+  const locationId = hasLoc ? normalizeLocationId(rawLoc) : null;
+  if (hasLoc && !locationId) return { reason: 'bad_location', title };
 
   const kind = normalizeEventType(firstString(raw.type, raw.kind, raw.eventType));
   const description = firstString(raw.description, raw.blurb, raw.notes) || null;
@@ -189,7 +198,7 @@ function normalizeOne(key: string, raw: RawCeoEvent): NormalizedEvent | { reason
     externalId: key,
     title,
     locationId,
-    brand: brandForLocation(locationId),
+    brand: locationId ? brandForLocation(locationId) : null,
     kind,
     dbKind: DB_KIND[kind],
     startsOn,
