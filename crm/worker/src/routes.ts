@@ -36,6 +36,7 @@ import { handleStudio } from '../../src/studio-ops.ts';
 import { isCheckinPath, recordCheckin } from '../../src/door-checkin.ts';
 import { bookClassSeat, cancelClassSeat, isBookingPath } from '../../src/booking-capacity.ts';
 import { isRefundPath, postAccountAdjustment } from '../../src/refunds.ts';
+import { handleTaxReceipts, isTaxReceiptPath } from '../../src/tax.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -518,6 +519,23 @@ export async function dispatchCrm(input: {
     // never touched — no new live flag, and a live refund is never silently done.
     if (isRefundPath(method, parts)) {
       return await postAccountAdjustment(pool as unknown as SqlPool, actor, await readJson(), env);
+    }
+    // Sales tax & compliant receipts (ops-tax). A finance-scoped staff route reads
+    // or sets a location's tax rate and issues an itemized receipt (tax separately
+    // stated, totals reconcile). It writes ONLY its own tables (tax_rates, receipts,
+    // receipt_line_items) and NEVER charges a card or calls the gateway. Inert by
+    // data: with no tax_rates row for a location its effective rate is 0, so a
+    // receipt issues with no tax until finance staff seed a rate — no new flag.
+    if (isTaxReceiptPath(method, parts)) {
+      return await handleTaxReceipts({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
     }
     if (isStaffWave1Path(method, parts, url.searchParams)) {
       return await handleWave1({
