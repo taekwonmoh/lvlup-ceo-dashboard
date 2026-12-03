@@ -464,6 +464,26 @@
     return member('jordan') || book.members.filter(function (row) { return row.isBilling && row.householdId === 'hh_sample'; })[0];
   }
 
+  // Member belt card for the family profile — shares window.CrmBelts with the
+  // member app. "Update My Rank" emits the same rank-open action member.js owns,
+  // so the ±2 picker sheet opens. Accessed lazily so load order does not matter.
+  function rankCardHtml(person) {
+    var B = root.CrmBelts;
+    if (!B || !person || person.role === 'parent') return '';
+    var state = B.stateFor(person, {});
+    if (!state || !state.verified) return '';
+    var next = state.hasLadder && state.nextRank
+      ? '<div class="meta">Next · ' + esc(state.nextRank.name) + (state.projectedTestDate ? ' · projected ' + esc(B.prettyDate(state.projectedTestDate)) : '') + '</div>'
+      : (state.hasLadder ? '<div class="meta">Top of the ladder — degree tests are set by the instructor.</div>'
+        : '<div class="meta">Go Ninja progresses by skill level, set by the coach.</div>');
+    var btn = state.hasLadder
+      ? '<button type="button" class="big" data-act="rank-open" data-id="' + esc(person.id) + '">Update My Rank</button>'
+      : '';
+    return '<div class="card belt-card"><h3>Belt</h3><div class="belt-hero">' + B.beltIcon(state.verified) +
+      '<div><strong>' + esc(state.verified.name) + '</strong><small>Current belt on file</small></div></div>' +
+      next + btn + '</div>';
+  }
+
   function parentScreen(person, ui) {
     ensure();
     ui = ui || {};
@@ -473,6 +493,7 @@
     var history = run('history', { mode: 'parent', ui: ui }, { memberId: row.id });
     return '<section id="profile-editor" class="profile-editor" aria-label="Family profile"><h1>Family profile</h1><p class="lede">Update contact info, emergency contacts, and medical notes for ' + esc(row.firstName) + '.</p>' +
       errorBox(ui) +
+      rankCardHtml(person) +
       '<div class="profile-actions"><button type="button" class="big primary" data-act="profile-parent-save" data-id="' + esc(row.id) + '">Save</button><button type="button" class="big" data-act="tab" data-tab="profile">Cancel</button></div>' +
       '<div class="profile-form">' +
       field('pp-email', 'Email', val(ui, 'pp-email', payer.email), { type: 'email' }) +
