@@ -119,6 +119,7 @@
     // HQ Home summary (GET /v1/hq/summary), sample fallback when demo/offline.
     hqLive: null,
     hqDetail: '',
+    actorEmail: '',
     // Members pipeline board (GET /v1/members/pipeline).
     pipelineBucket: 'leads',
     pipelineLive: null,
@@ -2364,6 +2365,68 @@
       '</section>';
   }
 
+  function firstNameFromEmail(email) {
+    var local = String(email || '').split('@')[0].split(/[.+_-]/)[0];
+    if (!local || /\d/.test(local)) return '';
+    return local.charAt(0).toUpperCase() + local.slice(1).toLowerCase();
+  }
+
+  // Greeting name: the signed-in actor's first name. Live reads /v1/me's email
+  // (shown only to that signed-in user, on their own dashboard); demo falls back
+  // to the sample desk staff. Never a hard-coded real person.
+  function hqGreetName() {
+    if (uiLib.dataMode() === 'live' && ui.actorEmail) return firstNameFromEmail(ui.actorEmail);
+    var staff = currentStaff();
+    if (staff && staff.name) return String(staff.name).split(' ')[0];
+    return '';
+  }
+
+  // Admin / owner view mirrors the existing role-based default-location logic:
+  // allowedSchools == null means admin (sees every school; the demo default).
+  function hqIsAdmin() { return ui.allowedSchools == null; }
+
+  function hqSchoolCount() {
+    if (hqIsAdmin()) {
+      var all = window.LvlupSchoolHome ? window.LvlupSchoolHome.SCHOOLS : [];
+      return all.length || 6;
+    }
+    return (ui.allowedSchools || []).length || 1;
+  }
+
+  function hqHomeName() {
+    var scope = store.schoolScope || 'all';
+    var homeId = scope !== 'all' ? scope : (ui.allowedSchools && ui.allowedSchools[0]);
+    return homeId ? uiLib.school(homeId).name : 'your school';
+  }
+
+  function hqDayLine(n, m) {
+    var parts = String(store.today).split('-').map(Number);
+    var dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+    var day;
+    try {
+      day = new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' }).format(dt);
+    } catch (err) { day = rules.prettyDate(store.today); }
+    return day + ' · ' + n + ' school' + (n === 1 ? '' : 's') + ' · ' + m + ' class' + (m === 1 ? '' : 'es') + ' today';
+  }
+
+  function hqHeaderHtml(summary) {
+    var first = hqGreetName();
+    var admin = hqIsAdmin();
+    var n = hqSchoolCount();
+    var m = (summary.classesToday || []).length;
+    var liveTag = (summary.live === false && !summary.sample) ? ' <span class="badge portal">Live sandbox</span>' : '';
+    var scopeNote = admin
+      ? 'Owner view — all ' + n + ' schools rolled up by default.'
+      : 'Defaulting to your home school (' + esc(hqHomeName()) + ') — switch the picker to see others.';
+    return '<div class="hq-header">' +
+      '<span class="hq-logo" role="img" aria-label="LVLUP Martial Arts"></span>' +
+      '<h2 class="hq-greeting">Good morning' + (first ? ', ' + esc(first) : '') + liveTag + '</h2>' +
+      '<p class="hq-dayline">' + esc(hqDayLine(n, m)) + '</p>' +
+      '<p class="hq-scope">' + scopeNote + '</p>' +
+      '<p class="meta hq-reassure">Revenue by category, who is teaching today, and event fill. Read-only. Nothing is charged.</p>' +
+      '</div>';
+  }
+
   function hqSummarySection() {
     var summary = hqData();
     var brands = summary.brands || [];
@@ -2395,9 +2458,8 @@
         '<span class="meta">' + esc((ev.startsOn ? rules.prettyDate(ev.startsOn) + ' · ' : '') + uiLib.school(ev.locationId).name) + '</span>' + fillBar + '</div>';
     }).join('') : '<p class="quiet">No upcoming events in this scope.</p>';
 
-    var liveTag = (summary.live === false && !summary.sample) ? ' <span class="badge portal">Live sandbox</span>' : '';
     return '<section class="hq-home" aria-label="HQ summary">' +
-      '<div class="hq-head"><h2>HQ snapshot' + liveTag + '</h2><p class="meta">Revenue by category, who is teaching today, and event fill. Read-only. Nothing is charged.</p></div>' +
+      hqHeaderHtml(summary) +
       revBlocks +
       hqDetailPanel(summary) +
       hqLaunchRow() +
@@ -3845,6 +3907,7 @@
     uiLib.api('/v1/me').then(function (res) {
       if (!res.ok || !res.body) return;
       ui.allowedSchools = res.body.role === 'admin' ? null : (res.body.locationIds || []);
+      ui.actorEmail = res.body.email || '';
       uiLib.api('/v1/me/prefs').then(function (prefs) {
         var saved = prefs.ok && prefs.body ? prefs.body.home_school : '';
         if (saved && saved !== (store.schoolScope || 'all')) applyScope(saved, true);
