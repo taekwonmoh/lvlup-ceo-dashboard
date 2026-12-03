@@ -44,6 +44,7 @@ import { handleParallelReconcile, isParallelReconcilePath } from '../../src/para
 import { handleQboParallel, isQboParallelPath } from '../../src/qbo-parallel.ts';
 import { handleWaiverCoverage, isWaiverCoveragePath } from '../../src/waiver-coverage.ts';
 import { handleRetention, isRetentionPath } from '../../src/retention-report.ts';
+import { handleMembersPipeline, isMembersPipelinePath } from '../../src/members-pipeline.ts';
 import { handleAudience, isAudiencePath } from '../../src/audience.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
@@ -89,6 +90,12 @@ export type CrmRuntimeEnv = {
    *  self-service booking/cancel path dark: the route returns disabled and reads
    *  and writes nothing. Scheduling-only; a reserved or waitlisted seat never charges. */
   BOOKING_ENABLED?: string;
+  /** Members pipeline WRITE transitions (members-pipeline). Off ('0') ships the
+   *  staff pipeline board read-only: GET /v1/members/pipeline still lists leads,
+   *  trials, and members with counts, but every transition (book-trial, convert,
+   *  hold, resume, cancel, reactivate) returns disabled and writes nothing. No
+   *  transition ever charges a card or touches billing. */
+  MEMBERS_PIPELINE_WRITE_ENABLED?: string;
   WATCHLIST_WEBHOOK_SECRET?: string;
   /** Resend email provider. The API key is a secret (`wrangler secret put`); the
    *  from-addresses are non-secret verified-identity config. Email delivery is
@@ -621,6 +628,27 @@ export async function dispatchCrm(input: {
         search: url.searchParams,
         actor,
         body: await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Staff Members pipeline (members-pipeline). The real backend for the Members
+    // view: one board running Leads -> Trials -> Active / On Hold / Canceled.
+    // GET /v1/members/pipeline lists one bucket with per-bucket counts (staff +
+    // location scoped, always available). The POST transitions (book-trial,
+    // convert, hold, resume, cancel, reactivate) are gated OFF by
+    // MEMBERS_PIPELINE_WRITE_ENABLED (default '0') and return disabled while off.
+    // It reuses leads.pipeline_status + members.status and the 059 annotation
+    // columns; it NEVER charges a card, calls the gateway, or touches billing.
+    // Checked before the generic /v1/members routes so /pipeline is not read as a
+    // member id.
+    if (isMembersPipelinePath(method, parts)) {
+      return await handleMembersPipeline({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
         env,
       });
