@@ -7,8 +7,13 @@
     var P = (window.CrmPrices && window.CrmPrices.goninja) || {};
     return track === 'obstacle' ? (P.academyAges812Cents || 15900) : (P.academyAges57Cents || 13900);
   }
-  var HALF_CENTS = 14900;
-  var FULL_CENTS = 24900;
+  // Sample per-child, per-week camp price. The live backend uses each event's own
+  // non-member price; this is only the preview fallback when the API isn't reachable.
+  var CAMP_WEEK_CENTS = 24900;
+  // Optional API base override, e.g. goninja.html?api=http://localhost:8787 to point the
+  // camp flow at a running worker. Empty = same origin (the static preview has no worker,
+  // so every call falls back to sample data — which is the intended preview behavior).
+  var CAMP_API_BASE = (new URLSearchParams(location.search).get('api') || '').replace(/\/+$/, '');
   var AFTER_PRICE = { 1: 8000, 2: 15000, 3: 19500, 4: 24000, 5: 28000 };
   var CHILDREN = [
     { key: 'avery', name: 'Avery Sample' },
@@ -72,6 +77,9 @@
     track: 'all',
     academy: [],
     camp: null,
+    campWeeks: [],
+    campSource: 'sample',
+    campLoading: false,
     after: null,
   };
 
@@ -106,10 +114,6 @@
     return slots().filter(function (row) { return row.id === id; })[0] || null;
   }
 
-  function weekById(id) {
-    return WEEKS.filter(function (row) { return row.id === id; })[0];
-  }
-
   function freshAcademy(loc) {
     var list = SLOTS[loc];
     return [
@@ -118,14 +122,26 @@
     ];
   }
 
+  // The public camp-registration wizard. Steps: weeks → campers → cart → waivers →
+  // checkout (gated preview, no charge) → done (calendar + emailed-receipt summary).
   function freshCamp() {
     return {
-      mode: 'multi',
-      weeks: ['w1', 'w2', 'w3'],
-      kids: ['avery', 'jordan'],
-      cells: { 'avery|w1': 'full', 'avery|w2': 'full', 'avery|w3': 'full', 'jordan|w1': 'full' },
+      step: 'weeks',
+      weeks: [],                 // selected camp-week eventIds
+      kids: [                    // sample campers to start; visitor edits/adds/removes
+        { id: 'k1', name: 'Avery Sample', age: 7 },
+        { id: 'k2', name: 'Jordan Sample', age: 10 },
+      ],
+      waivers: {},               // kidId -> { name, agree }
+      contact: { name: 'Sam Sample', email: 'sample@example.com' },
+      submitting: false,
+      error: '',
+      reg: null,                 // register result (regKey, totals, waiversNeeded)
+      done: null,                // confirmation payload (receipt, calendar, mode)
     };
   }
+
+  var kidSeq = 2;
 
   function freshAfter() {
     return {
@@ -156,7 +172,10 @@
     state.flow = flowFromHash();
     state.academy = freshAcademy(state.loc);
     state.camp = freshCamp();
+    state.campWeeks = sampleCampWeeks(state.loc);
+    state.campSource = 'sample';
     state.after = freshAfter();
+    loadCampWeeks();
   }
 
   function rules() {
@@ -264,72 +283,462 @@
     return shell(stage, summary(academyLines()));
   }
 
-  function campLines() {
+  // ---- Camp registration: data + API ------------------------------------
+
+  // Sample bookable weeks for a location, shaped exactly like the backend's CampWeek
+  // (GET /v1/public/camps/goninja). Used until a live worker answers, and whenever it
+  // can't be reached — the static preview has no worker, so this is the usual path.
+  function sampleCampWeeks(loc) {
+    var base = Date.UTC(2027, 5, 14); // Mon Jun 14, 2027
+    var caps = CAMP_SPOTS[loc] || CAMP_SPOTS.goninjaW;
+    var school = LOCS.filter(function (row) { return row.id === loc; })[0];
+    return WEEKS.map(function (w, i) {
+      var start = new Date(base + i * 7 * 86400000);
+      var end = new Date(start.getTime() + 4 * 86400000);
+      var remaining = caps[i];
+      var capacity = remaining + 8;
+      return {
+        eventId: loc + '-camp-' + w.id,
+        locationId: loc,
+        schoolName: school ? school.name : 'Go Ninja',
+        brand: 'goninja',
+        title: 'Week ' + w.n + ': ' + w.theme,
+        startsOn: start.toISOString().slice(0, 10),
+        endsOn: end.toISOString().slice(0, 10),
+        priceCents: CAMP_WEEK_CENTS,
+        priceLabel: money(CAMP_WEEK_CENTS),
+        capacity: capacity,
+        registered: capacity - remaining,
+        remaining: remaining,
+        full: remaining <= 0,
+      };
+    });
+  }
+
+  function campApi(path, opts) {
+    return fetch(CAMP_API_BASE + path, opts).then(function (res) {
+      if (!res.ok) throw new Error('http ' + res.status);
+      var type = res.headers.get('content-type') || '';
+      return type.indexOf('text/calendar') >= 0 ? res.text() : res.json();
+    });
+  }
+
+  // Try the live worker; on any failure keep the sample weeks already in place.
+  function loadCampWeeks() {
+    var loc = state.loc;
+    state.campLoading = true;
+    campApi('/v1/public/camps/goninja?loc=' + encodeURIComponent(loc)).then(function (data) {
+      if (loc !== state.loc) return; // location changed while in flight
+      var weeks = ((data && data.weeks) || []).filter(function (w) { return w && w.locationId === loc; });
+      if (weeks.length) {
+        state.campWeeks = weeks;
+        state.campSource = 'live';
+        // Drop any selected weeks that don't exist in the live list.
+        state.camp.weeks = state.camp.weeks.filter(function (id) { return campWeekById(id); });
+      }
+      state.campLoading = false;
+      if (state.flow === 'camp') render();
+    }).catch(function () {
+      if (loc !== state.loc) return;
+      state.campLoading = false;
+      if (state.flow === 'camp') render();
+    });
+  }
+
+  function campWeekById(id) {
+    return state.campWeeks.filter(function (w) { return w.eventId === id; })[0] || null;
+  }
+
+  function selectedCampWeeks() {
+    return state.campWeeks.filter(function (w) { return state.camp.weeks.indexOf(w.eventId) >= 0; });
+  }
+
+  function campKidById(id) {
+    return state.camp.kids.filter(function (k) { return k.id === id; })[0] || null;
+  }
+
+  function validKids() {
+    return state.camp.kids.filter(function (k) { return String(k.name || '').trim().length >= 2; });
+  }
+
+  // One line item per (child, week). Mirrors the backend's priceCart — no discount.
+  function campLineItems() {
     var lines = [];
-    state.camp.weeks.forEach(function (weekId) {
-      var week = weekById(weekId);
-      state.camp.kids.forEach(function (key) {
-        var day = state.camp.cells[key + '|' + weekId];
-        if (day !== 'half' && day !== 'full') return;
+    selectedCampWeeks().forEach(function (week) {
+      validKids().forEach(function (kid) {
         lines.push({
-          lineId: key + '-' + weekId,
-          childKey: key,
-          label: childName(key) + ' · Week ' + week.n + ' ' + week.theme + ' · ' + (day === 'half' ? 'Half day' : 'Full day'),
-          program: 'summer_camp',
-          locationId: state.loc,
-          unitPriceCents: day === 'half' ? HALF_CENTS : FULL_CENTS,
-          quantity: 1,
-          weeks: 1,
+          eventId: week.eventId,
+          childId: kid.id,
+          childName: kid.name.trim(),
+          weekTitle: week.title,
+          startsOn: week.startsOn,
+          endsOn: week.endsOn,
+          schoolName: week.schoolName,
+          priceCents: week.priceCents,
         });
       });
     });
     return lines;
   }
 
-  function renderCamp() {
-    var assigned = {};
-    state.camp.weeks.forEach(function (weekId) {
-      assigned[weekId] = state.camp.kids.filter(function (key) {
-        return state.camp.cells[key + '|' + weekId];
-      }).length;
+  function campTotalCents() {
+    return campLineItems().reduce(function (sum, line) { return sum + line.priceCents; }, 0);
+  }
+
+  function waiverState(kidId) {
+    return state.camp.waivers[kidId] || { name: '', agree: false };
+  }
+
+  function waiverSigned(kid) {
+    var w = waiverState(kid.id);
+    return !!w.agree && String(w.name || '').trim().length >= 2;
+  }
+
+  function allWaiversSigned() {
+    return validKids().every(waiverSigned);
+  }
+
+  function emailOk(value) {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(value || '').trim());
+  }
+
+  // ---- Camp registration: calendar + receipt (client-built preview) ------
+
+  function icsDate(day) {
+    return String(day || '').replace(/-/g, '');
+  }
+
+  // One VEVENT per booked week (not per child), mirroring registrationCalendar.
+  function campCalendar() {
+    var lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Go Ninja//Camp registration preview//EN'];
+    var invoice = (state.camp.reg && state.camp.reg.regKey) || 'camp_preview';
+    selectedCampWeeks().forEach(function (week) {
+      var d = icsDate(week.startsOn);
+      var e = icsDate(week.endsOn || week.startsOn);
+      lines.push(
+        'BEGIN:VEVENT',
+        'UID:' + invoice + '-' + week.eventId + '@goninja.net',
+        'DTSTART:' + d + 'T090000',
+        'DTEND:' + e + 'T170000',
+        'SUMMARY:' + week.title,
+        'LOCATION:' + week.schoolName,
+        'DESCRIPTION:Preview registration. Nothing was charged.',
+        'END:VEVENT'
+      );
     });
-    var cards = WEEKS.map(function (week, index) {
-      var on = state.camp.weeks.indexOf(week.id) >= 0;
-      var left = Math.max(0, CAMP_SPOTS[state.loc][index] - (assigned[week.id] || 0));
-      return '<button type="button" class="week' + (on ? ' on' : '') + '" data-act="week" data-id="' + week.id + '" aria-pressed="' + on + '">' +
-        '<span class="meta">Week ' + week.n + '</span><strong>' + esc(week.theme) + '</strong>' +
-        '<span class="meta">' + esc(week.dates) + '</span>' +
-        '<span class="meta">Half ' + esc(money(HALF_CENTS)) + ' · Full ' + esc(money(FULL_CENTS)) + '</span>' +
-        '<span class="spot">' + left + ' spots left</span></button>';
+    lines.push('END:VCALENDAR');
+    return lines.join('\r\n');
+  }
+
+  function calendarHref() {
+    return 'data:text/calendar;charset=utf-8,' + encodeURIComponent(campCalendar());
+  }
+
+  // ---- Camp registration: submit (preview / no-charge) -------------------
+
+  function submitCampRegistration() {
+    if (state.camp.submitting) return;
+    state.camp.error = '';
+    if (!campLineItems().length) { state.camp.error = 'Add at least one week and one camper.'; render(); return; }
+    if (!allWaiversSigned()) { state.camp.error = 'Each camper needs a signed waiver.'; render(); return; }
+    if (!emailOk(state.camp.contact.email) || String(state.camp.contact.name || '').trim().length < 2) {
+      state.camp.error = 'Add your name and a valid email for the receipt.';
+      render();
+      return;
+    }
+    state.camp.submitting = true;
+    render();
+
+    var body = {
+      weeks: state.camp.weeks.slice(),
+      children: validKids().map(function (k) {
+        return { name: k.name.trim(), age: k.age == null || k.age === '' ? null : Number(k.age) };
+      }),
+      contact: { name: state.camp.contact.name.trim(), email: state.camp.contact.email.trim() },
+      clientKey: 'preview-' + Date.now().toString(36),
+    };
+
+    // Try the real endpoints: POST /register then the GATED POST /complete. On any
+    // failure (the static preview has no worker) fall back to a client-built preview.
+    campApi('/v1/public/camps/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }).then(function (data) {
+      var reg = (data && data.registration) || null;
+      state.camp.reg = reg;
+      var regKey = reg && reg.regKey;
+      if (!regKey) throw new Error('no reg key');
+      return campApi('/v1/public/camps/register/' + encodeURIComponent(regKey) + '/complete', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+    }).then(function (complete) {
+      finishCamp(complete && complete.disabled ? 'gated' : 'live', complete || null);
+    }).catch(function () {
+      finishCamp('sample', null);
+    });
+  }
+
+  function finishCamp(mode, complete) {
+    state.camp.submitting = false;
+    state.camp.done = {
+      mode: mode,                    // 'live' | 'gated' | 'sample'
+      completion: complete,
+      lines: campLineItems(),
+      totalCents: campTotalCents(),
+      weeks: selectedCampWeeks(),
+      kids: validKids().slice(),
+      contact: {
+        name: state.camp.contact.name.trim(),
+        email: state.camp.contact.email.trim(),
+      },
+      calendar: campCalendar(),
+      invoiceNumber: (state.camp.reg && state.camp.reg.regKey) || 'camp_preview',
+    };
+    state.camp.step = 'done';
+    render();
+  }
+
+  // ---- Camp registration: render ----------------------------------------
+
+  var CAMP_STEPS = [
+    { id: 'weeks', label: 'Weeks' },
+    { id: 'campers', label: 'Campers' },
+    { id: 'cart', label: 'Cart' },
+    { id: 'waivers', label: 'Waivers' },
+    { id: 'checkout', label: 'Checkout' },
+  ];
+
+  function campStepIndex() {
+    if (state.camp.step === 'done') return CAMP_STEPS.length;
+    for (var i = 0; i < CAMP_STEPS.length; i++) if (CAMP_STEPS[i].id === state.camp.step) return i;
+    return 0;
+  }
+
+  function campStepper() {
+    var current = campStepIndex();
+    return '<ol class="stepper" aria-label="Registration steps">' + CAMP_STEPS.map(function (s, i) {
+      var cls = i < current ? 'done' : i === current ? 'now' : '';
+      return '<li class="' + cls + '"><span class="dot">' + (i < current ? '✓' : (i + 1)) + '</span>' + esc(s.label) + '</li>';
+    }).join('') + '</ol>';
+  }
+
+  function campWeeksStep() {
+    var cards = state.campWeeks.map(function (week) {
+      var on = state.camp.weeks.indexOf(week.eventId) >= 0;
+      var spot = week.full
+        ? '<span class="spot full">Full</span>'
+        : '<span class="spot">' + (week.remaining == null ? 'Open' : week.remaining + ' spots left') + '</span>';
+      return '<button type="button" class="week' + (on ? ' on' : '') + (week.full ? ' is-full' : '') + '" data-act="camp-week" data-id="' + esc(week.eventId) + '" aria-pressed="' + on + '"' + (week.full ? ' disabled' : '') + '>' +
+        '<span class="meta">' + esc(campDates(week)) + '</span>' +
+        '<strong>' + esc(week.title) + '</strong>' +
+        '<span class="meta">' + esc(week.priceLabel) + ' · per camper</span>' +
+        spot +
+        '<span class="pickmark" aria-hidden="true">' + (on ? '✓ Added' : '+ Add week') + '</span></button>';
     }).join('');
-    var selected = state.camp.weeks.slice().sort(function (a, b) { return weekById(a).n - weekById(b).n; });
-    var assign = selected.map(function (weekId) {
-      var week = weekById(weekId);
-      var kids = state.camp.kids.map(function (key) {
-        var day = state.camp.cells[key + '|' + weekId] || '';
-        var on = day === 'half' || day === 'full';
-        var select = on
-          ? '<label class="meta">Day<select data-act="camp-day" data-child="' + esc(key) + '" data-week="' + weekId + '">' +
-            '<option value="half"' + (day === 'half' ? ' selected' : '') + '>Half day</option>' +
-            '<option value="full"' + (day === 'full' ? ' selected' : '') + '>Full day</option></select></label>'
-          : '';
-        return '<button type="button" class="kid" data-act="camp-kid" data-child="' + esc(key) + '" data-week="' + weekId + '" aria-pressed="' + on + '">' + esc(childName(key)) + '</button>' + select;
-      }).join('');
-      return '<div class="panel"><strong>Week ' + week.n + ' · ' + esc(week.theme) + '</strong><div class="assign-kids">' + kids + '</div></div>';
+    return '<div class="section"><h2>Pick your weeks</h2>' +
+      '<p class="meta">Choose one week or as many as you like. ' + esc(campSourceNote()) + '</p>' +
+      '<div class="weeks" style="margin-top:8px">' + cards + '</div></div>';
+  }
+
+  function campDates(week) {
+    // Fall back to the sample display label for live rows without a tidy range.
+    if (week.startsOn && week.endsOn) {
+      return fmtDay(week.startsOn) + ' – ' + fmtDay(week.endsOn);
+    }
+    return fmtDay(week.startsOn || '');
+  }
+
+  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function fmtDay(iso) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+    if (!m) return String(iso || '');
+    return MONTHS[Number(m[2]) - 1] + ' ' + Number(m[3]);
+  }
+
+  function campCampersStep() {
+    var kids = state.camp.kids.map(function (kid) {
+      return '<div class="person"><div class="row"><strong>Camper</strong>' +
+        (state.camp.kids.length > 1 ? '<button type="button" class="textbtn" data-act="camp-remove-kid" data-id="' + esc(kid.id) + '">Remove</button>' : '') + '</div>' +
+        '<label>Full name<input data-act="camp-kid-name" data-id="' + esc(kid.id) + '" maxlength="60" autocomplete="off" value="' + esc(kid.name) + '" placeholder="Camper name"></label>' +
+        '<label>Age (optional)<input data-act="camp-kid-age" data-id="' + esc(kid.id) + '" inputmode="numeric" maxlength="2" autocomplete="off" value="' + esc(kid.age == null ? '' : kid.age) + '" placeholder="e.g. 8"></label></div>';
     }).join('');
-    var household = state.camp.kids.map(function (key) {
-      return '<span class="badge">' + esc(childName(key)) + '</span>';
-    }).join(' ');
-    var stage = '<section class="hero"><p class="kicker">' + esc(locName()) + ' · Summer 2027</p><h1>Summer Camp</h1>' +
-      '<p class="lede">Tap one week, or turn on multiple weeks. Assign each child, then check out once.</p></section>' +
-      '<div class="mode" role="group" aria-label="Week picker">' +
-      '<button type="button" data-act="camp-mode" data-id="single" aria-pressed="' + (state.camp.mode === 'single') + '">1 specific week</button>' +
-      '<button type="button" data-act="camp-mode" data-id="multi" aria-pressed="' + (state.camp.mode === 'multi') + '">Multiple weeks</button></div>' +
-      '<div class="weeks" style="margin-top:8px">' + cards + '</div>' +
-      '<div class="section"><div class="row"><h2>Who is going</h2><div>' + household + '</div></div>' +
-      (assign || '<p class="meta">Pick a week to assign children.</p>') +
-      '<button type="button" class="btn" data-act="add-camp">Add a sibling</button></div>';
-    return shell(stage, summary(campLines()));
+    return '<div class="section"><h2>Add your campers</h2>' +
+      '<p class="meta">Add every child you\'re registering — they\'ll share one cart and checkout.</p>' +
+      kids +
+      '<button type="button" class="btn ghost" data-act="camp-add-kid">+ Add another camper</button></div>';
+  }
+
+  function campCartStep() {
+    var lines = campLineItems();
+    var rows = lines.map(function (line) {
+      return '<div class="line"><span>' + esc(line.childName) + ' · ' + esc(line.weekTitle) + '</span>' +
+        '<strong class="price">' + esc(money(line.priceCents)) + '</strong></div>';
+    }).join('');
+    var body = rows
+      ? rows + '<div class="total"><span>Total</span><strong>' + esc(money(campTotalCents())) + '</strong></div>' +
+        '<p class="fine">' + lines.length + ' line items · ' + selectedCampWeeks().length + ' weeks × ' + validKids().length + ' campers. No automatic discount, no charge.</p>'
+      : '<p class="empty">Go back and pick at least one week and one camper.</p>';
+    return '<div class="section"><h2>Your cart</h2>' +
+      '<p class="meta">One line per camper, per week.</p>' +
+      '<div class="cart-lines">' + body + '</div></div>';
+  }
+
+  function campWaiversStep() {
+    var kids = validKids();
+    var cards = kids.map(function (kid) {
+      var w = waiverState(kid.id);
+      var done = waiverSigned(kid);
+      return '<div class="person waiver' + (done ? ' signed' : '') + '"><div class="row"><strong>' + esc(kid.name.trim()) + '</strong>' +
+        (done ? '<span class="badge ok">Signed</span>' : '<span class="badge">Needed</span>') + '</div>' +
+        '<p class="meta">Go Ninja Camp Waiver &amp; Release of Liability. Sample text for preview — read and type the parent/guardian name to agree.</p>' +
+        '<label class="agree"><input type="checkbox" data-act="camp-waiver-agree" data-id="' + esc(kid.id) + '"' + (w.agree ? ' checked' : '') + '> I have read and agree to the waiver for this camper.</label>' +
+        '<label>Parent / guardian signature (type full name)<input data-act="camp-waiver-name" data-id="' + esc(kid.id) + '" maxlength="60" autocomplete="off" value="' + esc(w.name) + '" placeholder="Full name"></label></div>';
+    }).join('');
+    return '<div class="section"><h2>Sign a waiver per camper</h2>' +
+      '<p class="meta">A signed waiver is required for each child before checkout.</p>' +
+      (cards || '<p class="empty">Add a camper first.</p>') + '</div>';
+  }
+
+  function campCheckoutStep() {
+    var c = state.camp.contact;
+    return '<div class="section"><h2>Checkout</h2>' +
+      '<p class="meta">Where should the receipt go? This is a preview — <strong>nothing is charged</strong>.</p>' +
+      '<label>Your name<input data-act="camp-contact-name" maxlength="60" autocomplete="off" value="' + esc(c.name) + '" placeholder="Parent / guardian name"></label>' +
+      '<label>Email for receipt<input data-act="camp-contact-email" type="email" maxlength="80" autocomplete="off" value="' + esc(c.email) + '" placeholder="you@example.com"></label>' +
+      '<div class="preview-pay"><strong>Payment</strong>' +
+      '<p class="meta">Card payment is disabled in this preview. Completing records a preview registration only — no card is collected and no money moves.</p></div>' +
+      (state.camp.error ? '<p class="error">' + esc(state.camp.error) + '</p>' : '') +
+      '</div>';
+  }
+
+  function campDoneStep() {
+    var done = state.camp.done;
+    var modeNote = done.mode === 'live'
+      ? 'Registration confirmed in the worker as a preview intent — no charge.'
+      : done.mode === 'gated'
+        ? 'Checkout is gated off on the backend, so this is a local preview confirmation — nothing was recorded or charged.'
+        : 'Previewed on sample data (no worker reachable) — nothing was recorded or charged.';
+    var receipt = done.lines.map(function (line) {
+      return '<div class="line"><span>' + esc(line.childName) + ' · ' + esc(line.weekTitle) + '</span>' +
+        '<strong class="price">' + esc(money(line.priceCents)) + '</strong></div>';
+    }).join('');
+    var weeksList = done.weeks.map(function (w) {
+      return '<li>' + esc(w.title) + ' <span class="meta">(' + esc(campDates(w)) + ')</span></li>';
+    }).join('');
+    return '<div class="section confirm">' +
+      '<div class="confirm-head"><span class="confirm-check" aria-hidden="true">✓</span>' +
+      '<div><h2>You\'re registered — preview</h2><p class="meta">' + esc(modeNote) + '</p></div></div>' +
+      '<div class="panel"><div class="row"><strong>Add to your calendar</strong></div>' +
+      '<p class="meta">One event per booked week.</p>' +
+      '<ul class="weeks-list">' + weeksList + '</ul>' +
+      '<a class="btn" href="' + calendarHref() + '" download="goninja-camp.ics">⬇ Add to calendar (.ics)</a></div>' +
+      '<div class="panel"><div class="row"><strong>Receipt</strong><span class="badge">Emailed to ' + esc(done.contact.email) + '</span></div>' +
+      '<p class="fine">Invoice ' + esc(done.invoiceNumber) + ' · ' + esc(done.contact.name) + '</p>' +
+      receipt +
+      '<div class="total"><span>Total</span><strong>' + esc(money(done.totalCents)) + '</strong></div>' +
+      '<p class="fine">This is a preview receipt summary. No charge was made.</p></div>' +
+      '<button type="button" class="btn ghost" data-act="camp-start-over">Start another registration</button></div>';
+  }
+
+  function campSourceNote() {
+    if (state.campLoading && state.campSource === 'sample') return 'Loading live weeks…';
+    return state.campSource === 'live' ? 'Live camp weeks.' : 'Sample camp weeks (preview).';
+  }
+
+  // The right-hand sticky cart, shown on every step before confirmation.
+  function campAside() {
+    var lines = campLineItems();
+    var rows = lines.length
+      ? lines.map(function (line) {
+          return '<div class="line"><span>' + esc(line.childName) + ' · ' + esc(line.weekTitle) + '</span>' +
+            '<strong class="price">' + esc(money(line.priceCents)) + '</strong></div>';
+        }).join('') +
+        '<div class="total"><span>Total</span><strong>' + esc(money(campTotalCents())) + '</strong></div>'
+      : '<p class="empty">Pick weeks and add campers to build your cart.</p>';
+    return '<aside class="summary" id="summary"><p class="kicker">Sample studio preview</p><h2>Your cart</h2>' +
+      '<p class="rule">' + selectedCampWeeks().length + ' weeks · ' + validKids().length + ' campers</p>' +
+      rows +
+      '<p class="fine">No real charges. ' + esc(locName()) + '.</p></aside>';
+  }
+
+  function campCanContinue() {
+    var step = state.camp.step;
+    if (step === 'weeks') return state.camp.weeks.length > 0;
+    if (step === 'campers') return validKids().length > 0;
+    if (step === 'cart') return campLineItems().length > 0;
+    if (step === 'waivers') return allWaiversSigned();
+    return true;
+  }
+
+  function campNav() {
+    var step = state.camp.step;
+    var idx = campStepIndex();
+    var back = idx > 0
+      ? '<button type="button" class="btn ghost" data-act="camp-back">Back</button>'
+      : '<span></span>';
+    var next;
+    if (step === 'checkout') {
+      next = '<button type="button" class="btn" data-act="camp-complete"' + (state.camp.submitting ? ' disabled' : '') + '>' +
+        (state.camp.submitting ? 'Completing…' : 'Complete registration (preview)') + '</button>';
+    } else {
+      next = '<button type="button" class="btn" data-act="camp-next">Continue</button>';
+    }
+    return (state.camp.error && step !== 'checkout' ? '<p class="error">' + esc(state.camp.error) + '</p>' : '') +
+      '<div class="camp-nav">' + back + next + '</div>';
+  }
+
+  function renderCamp() {
+    var hero = '<section class="hero"><p class="kicker">' + esc(locName()) + ' · Summer 2027</p><h1>Summer Camp registration</h1>' +
+      '<p class="lede">Pick your weeks, add every camper, sign a waiver each, and check out once. Preview only — nothing is charged.</p></section>';
+
+    if (state.camp.step === 'done') {
+      return shell(hero + campDoneStep(), '');
+    }
+
+    var body;
+    switch (state.camp.step) {
+      case 'campers': body = campCampersStep(); break;
+      case 'cart': body = campCartStep(); break;
+      case 'waivers': body = campWaiversStep(); break;
+      case 'checkout': body = campCheckoutStep(); break;
+      default: body = campWeeksStep();
+    }
+    var stage = hero + campStepper() + body + campNav();
+    return shell(stage, campAside());
+  }
+
+  function campGoToStep(id) {
+    state.camp.step = id;
+    state.camp.error = '';
+    render();
+  }
+
+  var CAMP_BLOCKED = {
+    weeks: 'Pick at least one camp week.',
+    campers: 'Add at least one camper with a name.',
+    cart: 'Pick at least one week and one camper.',
+    waivers: 'Each camper needs a checked box and a typed signature.',
+  };
+
+  function campNextStep() {
+    var order = CAMP_STEPS.map(function (s) { return s.id; });
+    var i = order.indexOf(state.camp.step);
+    if (i < 0 || i >= order.length - 1) return;
+    if (!campCanContinue()) {
+      state.camp.error = CAMP_BLOCKED[state.camp.step] || 'Finish this step to continue.';
+      render();
+      return;
+    }
+    campGoToStep(order[i + 1]);
+  }
+
+  function campBackStep() {
+    var order = CAMP_STEPS.map(function (s) { return s.id; });
+    var i = order.indexOf(state.camp.step);
+    if (i > 0) campGoToStep(order[i - 1]);
   }
 
   function dayLabel(days) {
@@ -423,6 +832,30 @@
     if (relation) state.after.draftRelation = relation.value;
     var extra = document.getElementById('gn-contact-note');
     if (extra) state.after.draftNote = extra.value;
+    if (state.flow === 'camp') captureCamp();
+  }
+
+  // Read camp text inputs into state before any re-render, so typing is never lost.
+  function captureCamp() {
+    document.querySelectorAll('[data-act="camp-kid-name"]').forEach(function (el) {
+      var kid = campKidById(el.getAttribute('data-id'));
+      if (kid) kid.name = el.value;
+    });
+    document.querySelectorAll('[data-act="camp-kid-age"]').forEach(function (el) {
+      var kid = campKidById(el.getAttribute('data-id'));
+      if (!kid) return;
+      var v = String(el.value || '').replace(/[^0-9]/g, '');
+      kid.age = v === '' ? null : Number(v);
+    });
+    document.querySelectorAll('[data-act="camp-waiver-name"]').forEach(function (el) {
+      var id = el.getAttribute('data-id');
+      var w = state.camp.waivers[id] || (state.camp.waivers[id] = { name: '', agree: false });
+      w.name = el.value;
+    });
+    var cn = document.querySelector('[data-act="camp-contact-name"]');
+    if (cn) state.camp.contact.name = cn.value;
+    var ce = document.querySelector('[data-act="camp-contact-email"]');
+    if (ce) state.camp.contact.email = ce.value;
   }
 
   function nextChild(used) {
@@ -450,6 +883,12 @@
     if (act === 'loc') {
       state.loc = el.getAttribute('data-id') === 'goninjaV' ? 'goninjaV' : 'goninjaW';
       state.academy.forEach(function (row) { if (!slotById(row.slotId)) row.slotId = slots()[0].id; });
+      // Camp weeks are per-location; reseed with sample for the new loc, drop selected
+      // weeks, and re-attempt the live fetch.
+      state.campWeeks = sampleCampWeeks(state.loc);
+      state.campSource = 'sample';
+      state.camp.weeks = [];
+      loadCampWeeks();
       syncUrl();
       render();
       return;
@@ -468,31 +907,37 @@
       render();
       return;
     }
-    if (act === 'week') {
-      var id = el.getAttribute('data-id');
-      if (state.camp.mode === 'single') state.camp.weeks = [id];
-      else if (state.camp.weeks.indexOf(id) >= 0) state.camp.weeks = state.camp.weeks.filter(function (week) { return week !== id; });
-      else state.camp.weeks.push(id);
+    if (act === 'camp-week') {
+      var weekId = el.getAttribute('data-id');
+      var week = campWeekById(weekId);
+      if (!week || week.full) return;
+      if (state.camp.weeks.indexOf(weekId) >= 0) state.camp.weeks = state.camp.weeks.filter(function (w) { return w !== weekId; });
+      else state.camp.weeks.push(weekId);
+      state.camp.error = '';
       render();
       return;
     }
-    if (act === 'camp-mode') {
-      state.camp.mode = el.getAttribute('data-id') === 'single' ? 'single' : 'multi';
-      if (state.camp.mode === 'single') state.camp.weeks = state.camp.weeks.slice(0, 1);
-      if (!state.camp.weeks.length) state.camp.weeks = ['w1'];
+    if (act === 'camp-add-kid') {
+      kidSeq += 1;
+      state.camp.kids.push({ id: 'k' + kidSeq, name: '', age: null });
+      state.camp.error = '';
       render();
       return;
     }
-    if (act === 'camp-kid') {
-      var key = el.getAttribute('data-child') + '|' + el.getAttribute('data-week');
-      if (state.camp.cells[key]) delete state.camp.cells[key];
-      else state.camp.cells[key] = 'full';
+    if (act === 'camp-remove-kid') {
+      if (state.camp.kids.length <= 1) return;
+      var rid = el.getAttribute('data-id');
+      state.camp.kids = state.camp.kids.filter(function (k) { return k.id !== rid; });
+      delete state.camp.waivers[rid];
+      state.camp.error = '';
       render();
       return;
     }
-    if (act === 'add-camp') {
-      var campNext = nextChild(state.camp.kids);
-      if (campNext) state.camp.kids.push(campNext.key);
+    if (act === 'camp-next') { campNextStep(); return; }
+    if (act === 'camp-back') { campBackStep(); return; }
+    if (act === 'camp-complete') { submitCampRegistration(); return; }
+    if (act === 'camp-start-over') {
+      state.camp = freshCamp();
       render();
       return;
     }
@@ -546,8 +991,21 @@
       render();
       return;
     }
-    if (act === 'camp-day') {
-      state.camp.cells[el.getAttribute('data-child') + '|' + el.getAttribute('data-week')] = el.value === 'half' ? 'half' : 'full';
+    if (act === 'camp-waiver-agree') {
+      captureCamp(); // keep any typed waiver names / contact fields
+      var id = el.getAttribute('data-id');
+      var w = state.camp.waivers[id] || (state.camp.waivers[id] = { name: '', agree: false });
+      w.agree = !!el.checked;
+      state.camp.error = '';
+      render();
+      return;
+    }
+    // Camp text inputs commit on blur (change) — capture + re-render so the cart,
+    // waiver badges, and validation stay current without stealing focus mid-type.
+    if (act === 'camp-kid-name' || act === 'camp-kid-age' || act === 'camp-waiver-name' ||
+        act === 'camp-contact-name' || act === 'camp-contact-email') {
+      captureCamp();
+      state.camp.error = '';
       render();
       return;
     }
