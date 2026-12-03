@@ -77,6 +77,53 @@ export function buildChargeProfileRequest(input: {
   };
 }
 
+/**
+ * `refundTransaction` referencing a PRIOR transaction and a stored CIM profile.
+ *
+ * Mirrors `buildChargeProfileRequest` exactly, except the transactionType is
+ * `refundTransaction` and the body carries `refTransId` (the original
+ * Authorize.net transaction id being reversed). The money is returned to the
+ * card/bank already on file via the CIM profile reference — NO card number is
+ * ever placed in this body, only the customer/payment profile ids and the prior
+ * transaction id. An unlinked credit (no refTransId) would require a raw PAN and
+ * is deliberately NOT built here.
+ *
+ * The transaction key defaults to the `[secret]` placeholder (so a previewed or
+ * logged request never carries a real key), exactly like the charge builder.
+ */
+export function buildRefundProfileRequest(input: {
+  apiLoginId: string;
+  customerProfileId: string;
+  paymentProfileId: string;
+  amountCents: number;
+  /** The original Authorize.net transaction id being refunded. */
+  refTransId: string;
+  invoiceNumber: string;
+  transactionKey?: string;
+}) {
+  if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) {
+    throw new CrmError(400, 'bad_amount', 'amountCents must be a positive integer');
+  }
+  if (!/^\d{1,20}$/.test(String(input.refTransId || ''))) {
+    throw new CrmError(400, 'bad_ref_trans', 'A numeric original transaction id is required to refund.');
+  }
+  return {
+    createTransactionRequest: {
+      merchantAuthentication: { name: input.apiLoginId, transactionKey: input.transactionKey ?? '[secret]' },
+      transactionRequest: {
+        transactionType: 'refundTransaction',
+        amount: (input.amountCents / 100).toFixed(2),
+        profile: {
+          customerProfileId: input.customerProfileId,
+          paymentProfile: { paymentProfileId: input.paymentProfileId },
+        },
+        refTransId: String(input.refTransId),
+        order: { invoiceNumber: input.invoiceNumber },
+      },
+    },
+  };
+}
+
 export type AcceptOpaqueData = { dataDescriptor: string; dataValue: string };
 
 /**
@@ -184,6 +231,7 @@ type AuthNetTxnResponse = {
   avsResultCode?: string;
   cvvResultCode?: string;
   transId?: string;
+  refTransID?: string;
   messages?: AuthNetMessage[];
   errors?: { errorCode?: string; errorText?: string }[];
 };
@@ -313,6 +361,164 @@ async function postCharge(doFetch: typeof fetch, request: unknown): Promise<Char
   throw new CrmError(
     402,
     declined ? 'charge_declined' : 'charge_error',
+    gatewayText,
+    { gatewayCode, gatewayText, responseCode: responseCode || null, resultCode: resultCode || null },
+  );
+}
+
+export type SubmitRefundInput = {
+  customerProfileId: string;
+  paymentProfileId: string;
+  amountCents: number;
+  /** The original Authorize.net transaction id being refunded. */
+  refTransId: string;
+  invoiceNumber: string;
+  /** Overrides the api login id from env when supplied (e.g. a per-merchant login). */
+  apiLoginId?: string;
+};
+
+export type RefundResult = {
+  submitted: true;
+  refunded: true;
+  mode: 'sandbox';
+  transactionId: string;
+  responseCode: string;
+  /** The original transaction id the gateway echoed back on the refund. */
+  refTransId: string | null;
+  messages: { code: string; text: string }[];
+  raw: unknown;
+};
+
+/**
+ * Submit a CIM-profile-referenced REFUND against the Authorize.net SANDBOX.
+ *
+ * Gated IDENTICALLY to `submitCharge`: the guard throws synchronously (so
+ * `submitRefund()` with no args is a synchronous `charges_disabled` throw, and no
+ * network is touched) unless BILLING_CHARGES_ENABLED is on and the mode is
+ * sandbox. Live mode still throws through `authorizeMode`, and `AUTHORIZENET_LIVE`
+ * is refused. The only endpoint reached is the sandbox one; the refund references
+ * a prior transaction id and a stored CIM profile, never a card number.
+ *
+ * Returns a structured result on approval. Throws a `CrmError` carrying the
+ * gateway decline/error code (in `code` and `details.gatewayCode`) otherwise,
+ * exactly like `postCharge`.
+ */
+export function submitRefund(
+  env?: SubmitChargeEnv,
+  input?: SubmitRefundInput,
+  deps: SubmitChargeDeps = {},
+): Promise<RefundResult> {
+  // Synchronous gate — default off means no network and a sync throw, exactly
+  // like submitCharge. A refund moves money and must never be weaker than a charge.
+  if (!env || env.BILLING_CHARGES_ENABLED !== '1') {
+    throw new CrmError(403, 'charges_disabled', 'This backbone never submits a refund.');
+  }
+  authorizeMode(env); // sandbox only; throws for any live mode.
+  if (env.AUTHORIZENET_LIVE === '1') {
+    throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off.');
+  }
+  if (!input) {
+    throw new CrmError(400, 'refund_input_required', 'A refund needs a customer and payment profile and an original transaction id.');
+  }
+  // A raw PAN never reaches the processor layer; a refund references a prior
+  // transaction and a stored CIM profile, never a card number.
+  if (findCardPayload(input)) {
+    throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. A refund references the prior transaction.');
+  }
+  const apiLoginId = (input.apiLoginId || env.AUTHORIZENET_API_LOGIN_ID || '').trim();
+  const transactionKey = (env.AUTHORIZENET_TRANSACTION_KEY || '').trim();
+  if (!apiLoginId || !transactionKey) {
+    throw new CrmError(500, 'gateway_credentials_missing', 'Sandbox apiLoginId and transactionKey are required to submit a refund.');
+  }
+  const customerProfileId = String(input.customerProfileId || '');
+  const paymentProfileId = String(input.paymentProfileId || '');
+  if (!/^\d{1,20}$/.test(customerProfileId) || !/^\d{1,20}$/.test(paymentProfileId)) {
+    throw new CrmError(400, 'profile_required', 'An existing CIM profile id is required.');
+  }
+  const refTransId = String(input.refTransId || '');
+  if (!/^\d{1,20}$/.test(refTransId)) {
+    throw new CrmError(400, 'bad_ref_trans', 'A numeric original transaction id is required to refund.');
+  }
+  const request = buildRefundProfileRequest({
+    apiLoginId,
+    transactionKey,
+    customerProfileId,
+    paymentProfileId,
+    amountCents: input.amountCents,
+    refTransId,
+    invoiceNumber: input.invoiceNumber,
+  });
+  const doFetch = deps.fetch || (globalThis.fetch as typeof fetch | undefined);
+  if (!doFetch) {
+    throw new CrmError(500, 'fetch_unavailable', 'No fetch implementation is available to submit the refund.');
+  }
+  return postRefund(doFetch, request);
+}
+
+async function postRefund(doFetch: typeof fetch, request: unknown): Promise<RefundResult> {
+  let res: Response;
+  try {
+    res = await doFetch(AUTHNET_SANDBOX_ENDPOINT, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(request),
+    });
+  } catch (err) {
+    throw new CrmError(502, 'gateway_unreachable', 'Could not reach the Authorize.net sandbox.', {
+      cause: err instanceof Error ? err.message : String(err),
+    });
+  }
+  const text = await res.text();
+  if (!res.ok) {
+    throw new CrmError(502, 'gateway_http_error', `Authorize.net sandbox returned HTTP ${res.status}.`, {
+      httpStatus: res.status,
+    });
+  }
+  let parsed: AuthNetResponse;
+  try {
+    parsed = parseAuthNetJson(text);
+  } catch {
+    throw new CrmError(502, 'gateway_bad_response', 'Authorize.net sandbox returned an unparseable response.');
+  }
+  const txn = parsed.transactionResponse;
+  const resultCode = parsed.messages?.resultCode || '';
+  const responseCode = txn?.responseCode || '';
+  const messages: { code: string; text: string }[] = (txn?.messages || []).map(m => ({
+    code: String(m.code ?? ''),
+    text: String(m.description ?? m.text ?? ''),
+  }));
+
+  // Approved: top-level Ok and a transactionResponse responseCode of 1.
+  if (resultCode === 'Ok' && responseCode === '1') {
+    return {
+      submitted: true,
+      refunded: true,
+      mode: 'sandbox',
+      transactionId: String(txn?.transId ?? ''),
+      responseCode,
+      refTransId: txn?.refTransID != null ? String(txn.refTransID) : null,
+      messages,
+      raw: parsed,
+    };
+  }
+
+  // Declined (responseCode 2) or an error (3 / top-level Error). A common refund
+  // error is E00027 (the original transaction is not yet settled — it must be
+  // voided, not refunded); it surfaces like any other gateway error.
+  const txnError = txn?.errors?.[0];
+  const topMessage = parsed.messages?.message?.[0];
+  const gatewayCode = txnError?.errorCode
+    || txn?.messages?.[0]?.code
+    || topMessage?.code
+    || 'unknown';
+  const gatewayText = txnError?.errorText
+    || txn?.messages?.[0]?.description
+    || topMessage?.text
+    || 'Refund was not approved.';
+  const declined = responseCode === '2';
+  throw new CrmError(
+    402,
+    declined ? 'refund_declined' : 'refund_error',
     gatewayText,
     { gatewayCode, gatewayText, responseCode: responseCode || null, resultCode: resultCode || null },
   );
