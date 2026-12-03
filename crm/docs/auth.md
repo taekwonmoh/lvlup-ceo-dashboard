@@ -45,6 +45,7 @@ actorFrom(authorization, tokenSecret, allowLocalTokens, verifyFirebase)   (worke
                     ├─ certProvider.getCerts(kid)       → Google x509 certs, cached (see §3)
                     ├─ verifyFirebaseIdToken(...)        → RS256 sig + aud/iss/exp/email_verified
                     └─ firebaseActor(claims)             → Actor from signed custom claims (§4)
+                          └─ no staff claim → lookupParentByEmail(verified email)
 ```
 
 The two modes never overlap. A local HMAC token is `payload.sig` (two parts) and is
@@ -112,8 +113,13 @@ and does not read the Realtime DB; the signed token *is* the identity record.
 Mapping rules (all validated server-side):
 - `role` must be exactly `"admin"` or `"staff"`; anything else (or a missing `crm`
   claim) yields a **most-restrictive** actor — `role: "member"`, no schools, no
-  finance — so a random signed-in Google account is authenticated but passes **no**
-  staff gate.
+  finance, empty `familyIds`, `memberId: null` — so a random signed-in Google
+  account is authenticated but passes **no** staff gate.
+- A verified token with **no** staff claim is then looked up by that email in
+  `guardians` (primary and secondary) and `members`. A guardian row becomes
+  `role: "guardian"` with that household's `familyIds`. One matching member row
+  also sets `memberId`. No matching row stays on the empty actor. Parents do
+  not need a custom claim, and this lookup does not write Firebase.
 - `platformRole` is honored only if it is a known non-`family` platform role, else it
   is derived (`admin → owner`, `staff → school_lead`).
 - `schools` entries are filtered to the six canonical ids
@@ -165,8 +171,9 @@ Nothing in this repo provisions Firebase. For production sign-in to work:
    });
    ```
    The user must obtain a fresh ID token (re-sign-in or token refresh) for a new claim
-   to take effect. A user with **no** `crm` claim can sign in but reaches no staff
-   route — grant the claim to admit them.
+   to take effect. A user with **no** `crm` claim is not a staff login. If that
+   verified email is a guardian or member in the CRM, family access comes from
+   the directory lookup above. This repo does not set custom claims.
 4. **No Worker secret is required for auth.** Verification uses only Google's public
    certs. There is no Firebase service-account key in the Worker; if one is ever
    introduced it becomes a `wrangler secret put` value and must never be committed

@@ -118,8 +118,13 @@ function openRecord(item: ChargeRunItem, runOn: string): DunningRecord {
   };
 }
 
-/** Advance an open ladder by one failed attempt (mutates `rec` in place). */
-function advanceRecord(rec: DunningRecord, item: ChargeRunItem, runOn: string): void {
+/**
+ * Advance an open ladder by one failed attempt (mutates `rec` in place).
+ * Returns the status after the advance. Callers must branch on this return
+ * value: a prior `status === 'open'` narrow stays in effect for TypeScript
+ * even though this function writes `exhausted` onto the same object.
+ */
+function advanceRecord(rec: DunningRecord, item: ChargeRunItem, runOn: string): DunningStatus {
   const schedule = dunningSchedule(rec.firstFailedOn);
   const attempt = Math.min(rec.attempt + 1, schedule.length);
   const step = schedule[attempt - 1];
@@ -137,6 +142,7 @@ function advanceRecord(rec: DunningRecord, item: ChargeRunItem, runOn: string): 
     rec.status = 'exhausted';
     rec.membershipStatus = 'past_due';
   }
+  return rec.status;
 }
 
 /**
@@ -184,8 +190,8 @@ export function advanceDunning(input: AdvanceDunningInput): AdvanceDunningResult
       byKey.set(key, rec);
       opened.push(rec);
     } else if (existing.status === 'open') {
-      advanceRecord(existing, item, runOn);
-      if (existing.status === 'exhausted') exhausted.push(existing);
+      const status = advanceRecord(existing, item, runOn);
+      if (status === 'exhausted') exhausted.push(existing);
       else advanced.push(existing);
     }
     // existing resolved/exhausted -> terminal for this cycle; a stray failure is ignored.

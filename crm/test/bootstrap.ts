@@ -1,6 +1,17 @@
 import { execFileSync } from 'node:child_process';
 
 function psql(database: string, sql: string) {
+  if (process.env.PGHOST) {
+    execFileSync('psql', [
+      '-h', process.env.PGHOST,
+      '-p', process.env.PGPORT || '5432',
+      '-U', process.env.PGUSER || 'postgres',
+      '-v', 'ON_ERROR_STOP=1',
+      '-d', database,
+      '-c', sql,
+    ], { stdio: 'pipe' });
+    return;
+  }
   execFileSync('sudo', ['-u', 'postgres', 'psql', '-v', 'ON_ERROR_STOP=1', '-d', database, '-c', sql], { stdio: 'pipe' });
 }
 

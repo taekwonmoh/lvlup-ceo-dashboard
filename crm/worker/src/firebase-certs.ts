@@ -15,6 +15,7 @@
 import { CrmError } from '../../src/errors.ts';
 import { firebaseTokenKid, verifyFirebaseIdToken, type FirebaseClaims } from '../../src/firebase-auth.ts';
 import { firebaseActor } from '../../src/firebase-identity.ts';
+import { applyParentMatch, type ParentMatch } from '../../src/parent-identity.ts';
 import type { Actor } from '../../src/auth.ts';
 
 export const GOOGLE_SECURETOKEN_CERTS_URL =
@@ -161,6 +162,11 @@ export function createFirebaseVerifier(input: {
   projectId: string;
   certProvider: CertProvider;
   now?: () => number;
+  /**
+   * Read-only CRM lookup for a verified email. Used only when the token has no
+   * staff `crm` claim. Omit it and a parent stays on the empty member actor.
+   */
+  lookupParent?: (email: string) => Promise<ParentMatch | null>;
 }): FirebaseVerifier {
   const { projectId, certProvider } = input;
   const nowSec = () => Math.floor((input.now ? input.now() : Date.now()) / 1000);
@@ -169,6 +175,9 @@ export function createFirebaseVerifier(input: {
     if (!kid) throw new CrmError(401, 'unauthorized', 'Sign in required.');
     const certs = await certProvider.getCerts(kid);
     const verified: FirebaseClaims = await verifyFirebaseIdToken(token, { projectId, certs, nowSec: nowSec() });
-    return firebaseActor(verified);
+    const actor = firebaseActor(verified);
+    if (actor.role === 'admin' || actor.role === 'staff' || !input.lookupParent) return actor;
+    const match = await input.lookupParent(actor.email);
+    return applyParentMatch(actor, match);
   };
 }

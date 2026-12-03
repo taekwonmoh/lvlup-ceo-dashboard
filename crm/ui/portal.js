@@ -3,6 +3,7 @@
   var KEY = 'lvlupCrmPreviewV1';
   var API_KEY = 'lvlupCrmApiBase';
   var TOKEN_KEY = 'lvlupCrmApiToken';
+  var FB_KEY = 'lvlupCrmFirebaseIdToken';
   var MODE_KEY = 'lvlupCrmDataMode';
   var EMAIL_KEY = 'lvlupCrmAuthEmail';
   var OTP_KEY = 'lvlupCrmOtpPreview';
@@ -210,6 +211,28 @@
     try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch (err) { return ''; }
   }
 
+  function firebaseIdToken() {
+    try { return sessionStorage.getItem(FB_KEY) || ''; } catch (err) { return ''; }
+  }
+
+  function setFirebaseIdToken(value) {
+    try {
+      if (value) sessionStorage.setItem(FB_KEY, value);
+      else sessionStorage.removeItem(FB_KEY);
+    } catch (err) { /* ignore */ }
+  }
+
+  function chooseBearer(firebaseToken, sessionToken) {
+    var firebase = String(firebaseToken || '').trim();
+    if (firebase) return firebase;
+    return String(sessionToken || '').trim();
+  }
+
+  function isFirebaseIdToken(value) {
+    var parts = String(value || '').trim().split('.');
+    return parts.length === 3 && parts.every(function (part) { return part.length > 0; });
+  }
+
   function setApi(base, bearer) {
     try {
       if (base) sessionStorage.setItem(API_KEY, String(base).replace(/\/$/, ''));
@@ -262,7 +285,7 @@
     if (dataMode() !== 'live') return Promise.resolve({ ok: false, status: 0, body: null, offline: false, demo: true });
     var headers = { accept: 'application/json' };
     if (options.body != null) headers['content-type'] = 'application/json';
-    var bearer = token();
+    var bearer = chooseBearer(firebaseIdToken(), token());
     if (bearer) headers.authorization = 'Bearer ' + bearer;
     return fetch(LIVE_API + path, {
       method: options.method || 'GET',
@@ -282,19 +305,26 @@
   function signCard(kind) {
     if (dataMode() !== 'live') return '';
     var email = authEmail();
-    if (token()) {
-      return '<div class="card sign-card"><h3>Signed in</h3><p>' + esc(email || 'Session token saved in this browser tab.') + '</p><p class="meta">Sandbox session. Nothing is charged.</p>' +
+    if (firebaseIdToken() || token()) {
+      var how = firebaseIdToken()
+        ? 'Firebase ID token. Local tokens stay off.'
+        : 'Sandbox session token. A Firebase ID token replaces it when you paste one.';
+      return '<div class="card sign-card"><h3>Signed in</h3><p>' + esc(email || 'Token saved in this browser tab.') + '</p><p class="meta">' + esc(how) + ' Nothing is charged.</p>' +
         '<button type="button" class="big" data-act="sign-out">Sign out</button></div>';
     }
     var desk = kind === 'staff'
-      ? '<p class="meta">This desk asks for a staff session. Charges stay off.</p>'
+      ? '<p class="meta">Staff sign-in sends a Firebase ID token. Local tokens stay off. Charges stay off.</p>'
       : '<label class="checkline"><input id="auth-desk" type="checkbox"> I work at the front desk</label>';
-    return '<div class="card sign-card"><h3>Sign in</h3><p>Sandbox only. Email delivery is off, so the code shows here. You can also paste a session token.</p>' +
+    return '<div class="card sign-card"><h3>Sign in</h3><p>Demo mode stays available and does not call the API. For a live call, paste a Firebase ID token from the email-link sign-in. The sandbox code below is only a demo session.</p>' +
+      '<div class="stack"><label>Firebase ID token<input id="auth-firebase" type="password" autocomplete="off" placeholder="Paste a Firebase ID token"></label>' +
+      '<button type="button" class="big primary" data-act="auth-firebase">Use Firebase ID token</button>' +
+      '<button type="button" class="big" data-act="auth-firebase-user">Use the Firebase sign-in already in this browser</button></div>' +
+      '<p class="meta">Sandbox session. Email delivery is off, so a code shows here when the API offers one.</p>' +
       '<div class="stack"><label>Email<input id="auth-email" type="email" autocomplete="username" value="' + esc(email) + '" placeholder="you@example.test"></label>' +
       '<button type="button" class="big" data-act="auth-otp">Email me a sandbox code</button>' +
       '<label>Code<input id="auth-code" inputmode="text" autocomplete="one-time-code" value="' + esc(previewCode()) + '" placeholder="Sandbox code"></label>' +
       desk +
-      '<button type="button" class="big primary" data-act="auth-code">Sign in</button>' +
+      '<button type="button" class="big" data-act="auth-code">Sign in with sandbox code</button>' +
       '<label>Session token<input id="auth-token" type="password" autocomplete="off" placeholder="Paste a bearer token"></label>' +
       '<button type="button" class="big" data-act="auth-token">Use token</button></div></div>';
   }
@@ -311,8 +341,48 @@
   function handleAuthAct(act, done) {
     if (act === 'sign-out') {
       setApi(dataMode() === 'live' ? LIVE_API : '', '');
+      setFirebaseIdToken('');
       try { sessionStorage.removeItem(EMAIL_KEY); sessionStorage.removeItem(OTP_KEY); } catch (err) { /* ignore */ }
-      done('ok', 'Signed out. The public catalog stays available. Nothing was charged.');
+      done('ok', 'Signed out. Demo mode still works. Nothing was charged.');
+      return true;
+    }
+    if (act === 'auth-firebase' || act === 'auth-firebase-user') {
+      var applyFirebase = function (raw) {
+        var value = String(raw || '').trim();
+        if (!isFirebaseIdToken(value)) {
+          done('bad', 'That is not a Firebase ID token. Demo mode still works, and you can paste the token from the email-link sign-in.');
+          return;
+        }
+        setFirebaseIdToken(value);
+        setApi(LIVE_API, '');
+        api('/v1/me').then(function (res) {
+          if (res.demo) { done('ok', 'Firebase ID token saved. Demo mode is on, so this page is still the sample studio.'); return; }
+          if (res.offline) { done('bad', 'Token saved, but the API is offline. Demo mode still works.'); return; }
+          if (!res.ok) {
+            done('bad', 'That Firebase ID token was not accepted. The sample studio stays on screen.');
+            return;
+          }
+          if (res.body && res.body.email) rememberEmail(res.body.email);
+          var families = res.body && res.body.familyIds && res.body.familyIds.length;
+          done('ok', families ? 'Signed in. Family access comes from the verified email. Nothing was charged.' : 'Signed in with the Firebase ID token. Nothing was charged.');
+        });
+      };
+      if (act === 'auth-firebase-user') {
+        var current = null;
+        try {
+          current = root.firebase && root.firebase.auth && root.firebase.auth().currentUser;
+        } catch (err) { current = null; }
+        if (!current || !current.getIdToken) {
+          done('bad', 'No Firebase sign-in is on this page. Paste an ID token, or stay in Demo.');
+          return true;
+        }
+        current.getIdToken().then(applyFirebase, function () {
+          done('bad', 'The Firebase sign-in on this page did not return an ID token. Paste one, or stay in Demo.');
+        });
+        return true;
+      }
+      var firebaseBox = document.getElementById('auth-firebase');
+      applyFirebase(firebaseBox && firebaseBox.value);
       return true;
     }
     if (act === 'auth-otp') {
@@ -446,6 +516,9 @@
     reset: reset,
     apiBase: apiBase,
     token: token,
+    firebaseIdToken: firebaseIdToken,
+    chooseBearer: chooseBearer,
+    isFirebaseIdToken: isFirebaseIdToken,
     setApi: setApi,
     dataMode: dataMode,
     setDataMode: setDataMode,

@@ -7,7 +7,9 @@ import { parseMembersCsv, type CimProfile, type LeadRow } from './gymdesk.ts';
 import { migrate } from './migrate.ts';
 import type { FirebaseTaskExport } from './tasks.ts';
 import type { ScheduleExport } from './schedule.ts';
-import { dispatchCrm, type CrmLoaders } from '../worker/src/routes.ts';
+import { lookupParentByEmail } from './parent-identity.ts';
+import { createFirebaseVerifier, createGoogleCertProvider, type CertProvider } from '../worker/src/firebase-certs.ts';
+import { dispatchCrm, type CrmLoaders, type FirebaseVerifier } from '../worker/src/routes.ts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -60,6 +62,21 @@ function nodeAllowsLocalTokens() {
   const flag = process.env.CRM_ALLOW_LOCAL_TOKENS;
   if (flag == null || flag === '') return true;
   return flag === '1';
+}
+
+let nodeCerts: CertProvider | null = null;
+
+/** Same Firebase path as the Worker, only when local tokens are explicitly off. */
+function nodeFirebaseVerifier(pool: pg.Pool): FirebaseVerifier | undefined {
+  if (nodeAllowsLocalTokens()) return undefined;
+  const projectId = String(process.env.FIREBASE_PROJECT_ID || '').trim();
+  if (!projectId) return undefined;
+  if (!nodeCerts) nodeCerts = createGoogleCertProvider();
+  return createFirebaseVerifier({
+    projectId,
+    certProvider: nodeCerts,
+    lookupParent: (email) => lookupParentByEmail(pool, email),
+  });
 }
 
 function loaders(): CrmLoaders {
@@ -120,6 +137,7 @@ export function createApp(pool: pg.Pool): App {
       env: process.env,
       tokenSecret: process.env.CRM_TOKEN_SECRET || 'dev-only-secret',
       allowLocalTokens: nodeAllowsLocalTokens(),
+      verifyFirebase: nodeFirebaseVerifier(pool),
       loaders: fixtureLoaders,
     });
     send(res, result.status, result.body, { text: result.text, contentType: result.contentType, bytes: result.bytes });

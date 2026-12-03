@@ -16,8 +16,11 @@
  *   }
  *
  * A verified user with NO valid `crm` claim is authenticated but unprivileged
- * (role "member", no schools, no finance) — `assertStaff` / `assertFinance` then
- * reject every staff route, so a random signed-in Google account gets nothing.
+ * (role "member", no schools, no finance, no family, no member id). Staff and
+ * finance gates reject that actor. A parent is not given a custom claim: after
+ * this mapping, `lookupParentByEmail` (`parent-identity.ts`) fills `familyIds`
+ * and `memberId` from the CRM guardian and member rows for the verified email.
+ * A verified email that matches neither stays on this empty actor.
  */
 import type { Actor } from './auth.ts';
 import { isPlatformRole, platformRoleOf, type PlatformRole } from './scope.ts';

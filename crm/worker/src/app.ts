@@ -6,6 +6,7 @@ import type pg from 'pg';
 import { createCrmPool, probePool, resolveDatabase, type DbStatus } from './db.ts';
 import { sanitizeJson, secretValues } from './redact.ts';
 import { dispatchCrm, unconfiguredPool, type CrmLoaders, type CrmRuntimeEnv, type FirebaseVerifier } from './routes.ts';
+import { lookupParentByEmail } from '../../src/parent-identity.ts';
 import { createFirebaseVerifier, createGoogleCertProvider, type CertProvider } from './firebase-certs.ts';
 
 export type CrmWorkerEnv = CrmRuntimeEnv & {
@@ -33,12 +34,17 @@ const MAX_BODY = 1_000_000;
 let certProvider: CertProvider | null = null;
 
 /** The live Firebase verifier, or null when `FIREBASE_PROJECT_ID` is unset (then no
- *  bearer can be verified in prod and every protected request is denied). */
-function firebaseVerifier(env: CrmWorkerEnv): FirebaseVerifier | undefined {
+ *  bearer can be verified in prod and every protected request is denied).
+ *  A verified token with no staff claim is looked up by email on `pool`. */
+function firebaseVerifier(env: CrmWorkerEnv, pool: pg.Pool): FirebaseVerifier | undefined {
   const projectId = (env.FIREBASE_PROJECT_ID || '').trim();
   if (!projectId) return undefined;
   if (!certProvider) certProvider = createGoogleCertProvider();
-  return createFirebaseVerifier({ projectId, certProvider });
+  return createFirebaseVerifier({
+    projectId,
+    certProvider,
+    lookupParent: (email) => lookupParentByEmail(pool, email),
+  });
 }
 
 function previewOrigin(origin: string) {
@@ -202,7 +208,7 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       env: handlerEnv(env),
       tokenSecret: env.CRM_TOKEN_SECRET || '',
       allowLocalTokens,
-      verifyFirebase: allowLocalTokens ? undefined : (deps.verifyFirebase ?? firebaseVerifier(env)),
+      verifyFirebase: allowLocalTokens ? undefined : (deps.verifyFirebase ?? firebaseVerifier(env, pool)),
       loaders: deps.loaders,
       redact: true,
       secrets,
