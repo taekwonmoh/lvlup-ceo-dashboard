@@ -41,6 +41,7 @@ import { handleShadowRuns, isShadowBillingPath } from '../../src/shadow-billing.
 import { handleParallelReconcile, isParallelReconcilePath } from '../../src/parallel-reconcile.ts';
 import { handleQboParallel, isQboParallelPath } from '../../src/qbo-parallel.ts';
 import { handleWaiverCoverage, isWaiverCoveragePath } from '../../src/waiver-coverage.ts';
+import { handleRetention, isRetentionPath } from '../../src/retention-report.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -417,6 +418,24 @@ export async function dispatchCrm(input: {
     // /v1/waivers/coverage is not swallowed by them.
     if (isWaiverCoveragePath(method, parts)) {
       return await handleWaiverCoverage({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+      });
+    }
+    // Data-retention candidate report (leg-retention). The go-live proof of a retention
+    // posture: a finance-scoped staff route that, per data class, COUNTS records past
+    // their retention window (candidates) and, optionally, RECORDS a counts-only
+    // point-in-time attestation for the owner's sign-off. It issues only select/count
+    // queries over the data-class tables and writes ONLY its own attestation table
+    // (retention_review_snapshots) — it deletes NOTHING, signs NO waiver, charges NO
+    // card, and flips NO gate. Disposition of past-window records is out of scope and
+    // left to a future, owner-gated step.
+    if (isRetentionPath(method, parts)) {
+      return await handleRetention({
         method,
         parts,
         search: url.searchParams,
