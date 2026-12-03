@@ -12,10 +12,11 @@
 -- PDF bytes. Opt-out rows are also written to message_suppressions by the
 -- loader so an address that already opted out stays suppressed.
 --
--- Numbered 054 so it does not collide with migrations 051–053 on open pull
--- requests. Additive and idempotent.
+-- Numbered 056. Migrations 051–053 are on other open pull requests, and
+-- 054–055 are the billing charge ledger and Jan 1 amounts on PR #172.
+-- Additive and idempotent.
 -- Local tests may read this file. They do not need Postgres to run.
--- The ordered Supabase copy would be 20261203000054_imported_gymdesk_archive.sql.
+-- The ordered Supabase copy would be 20261203000056_imported_gymdesk_archive.sql.
 -- Do not apply this file to Supabase project xxyndswrierztzdbjvrd
 -- or any other live database. Do not deploy it.
 -- Does not enable charging, QuickBooks, delivery, or webhooks.
