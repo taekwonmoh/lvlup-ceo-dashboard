@@ -39,6 +39,7 @@ import { isRefundPath, postAccountAdjustment } from '../../src/refunds.ts';
 import { handleTaxReceipts, isTaxReceiptPath } from '../../src/tax.ts';
 import { handleShadowRuns, isShadowBillingPath } from '../../src/shadow-billing.ts';
 import { handleParallelReconcile, isParallelReconcilePath } from '../../src/parallel-reconcile.ts';
+import { handleQboParallel, isQboParallelPath } from '../../src/qbo-parallel.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -571,6 +572,26 @@ export async function dispatchCrm(input: {
         actor,
         body: await readJson(),
         pool: pool as unknown as SqlPool,
+      });
+    }
+    // Parallel-run QuickBooks reconciliation (par-qbo). The QBO tie-out layer: a
+    // finance-scoped staff route derives the would-be QuickBooks journal/revenue the
+    // NEW (gated-off) engine produces for a window and reconciles it, per
+    // category/account/school, against the GymDesk-booked figures the reviewer
+    // supplies — recording a prepared "books match / off by $X" check for the owner's
+    // sign-off. It writes ONLY its own tables (qbo_parallel_reconciliations,
+    // qbo_parallel_line_variances), runs under assertQboOffline, and NEVER charges a
+    // card, calls a gateway, or SYNCS to QuickBooks. No new flag: it reuses the
+    // existing QBO_ENABLED / QBO_SYNC_ENABLED gates (both "0") and works read-only.
+    if (isQboParallelPath(method, parts)) {
+      return await handleQboParallel({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
       });
     }
     if (isStaffWave1Path(method, parts, url.searchParams)) {
