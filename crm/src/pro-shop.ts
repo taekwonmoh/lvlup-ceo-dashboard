@@ -22,12 +22,60 @@ export const LOCATION_NAMES: Record<string, string> = {
 const PICKUP_FLOW = ['ordered', 'ready_for_pickup', 'picked_up'] as const;
 const SHIP_FLOW = ['ordered', 'packed', 'shipped', 'delivered'] as const;
 
+/**
+ * The studio-pickup transition graph the board drives. 'ordered' is the stored
+ * value of the "Needs fulfilling" state (never renamed). 'partially_ready' is
+ * DERIVED from per-line backorder flags (see deriveOrderStatus), so it is a valid
+ * source here but the board never targets it directly.
+ */
+const PICKUP_EDGES: Record<string, string[]> = {
+  ordered: ['ready_for_pickup', 'backorder'],
+  backorder: ['ready_for_pickup', 'ordered'],
+  partially_ready: ['ready_for_pickup', 'ordered', 'backorder'],
+  ready_for_pickup: ['picked_up', 'ordered'],
+  picked_up: ['ready_for_pickup'],
+};
+
+/** The pickup order statuses the fulfillment board buckets by, in display order. */
+export const PICKUP_BOARD_STATUSES = ['ordered', 'backorder', 'partially_ready', 'ready_for_pickup', 'picked_up'] as const;
+
+type BoardAction = { action: string; target: string; label: string };
+
+/** Named board moves per pickup state (what each button does + its label). */
+const PICKUP_ACTIONS: Record<string, BoardAction[]> = {
+  ordered: [
+    { action: 'mark_ready', target: 'ready_for_pickup', label: 'Mark ready for pickup' },
+    { action: 'move_to_backorder', target: 'backorder', label: 'Move to backorder' },
+  ],
+  backorder: [
+    { action: 'back_in_stock', target: 'ready_for_pickup', label: 'Back in stock → ready' },
+    { action: 'back_to_queue', target: 'ordered', label: 'Back to queue' },
+  ],
+  partially_ready: [
+    { action: 'mark_ready', target: 'ready_for_pickup', label: 'Mark ready for pickup' },
+    { action: 'move_to_backorder', target: 'backorder', label: 'Move to backorder' },
+    { action: 'back_to_queue', target: 'ordered', label: 'Back to queue' },
+  ],
+  ready_for_pickup: [
+    { action: 'mark_picked_up', target: 'picked_up', label: 'Mark picked up' },
+    { action: 'undo', target: 'ordered', label: 'Undo' },
+  ],
+  picked_up: [
+    { action: 'undo', target: 'ready_for_pickup', label: 'Undo' },
+  ],
+};
+
 const ACTION_STATUS: Record<string, string> = {
   mark_ready: 'ready_for_pickup',
   ready_for_pickup: 'ready_for_pickup',
+  back_in_stock: 'ready_for_pickup',
   mark_picked_up: 'picked_up',
   handed_to_family: 'picked_up',
   picked_up: 'picked_up',
+  move_to_backorder: 'backorder',
+  backorder: 'backorder',
+  back_to_queue: 'ordered',
+  ordered: 'ordered',
   mark_packed: 'packed',
   packed: 'packed',
   mark_shipped: 'shipped',
@@ -37,11 +85,15 @@ const ACTION_STATUS: Record<string, string> = {
 };
 
 export const FULFILLMENT_ACTION_LABEL: Record<string, string> = {
-  ready_for_pickup: 'Mark Ready for Pickup',
-  picked_up: 'Mark Picked Up',
-  packed: 'Mark Packed',
-  shipped: 'Mark Shipped',
-  delivered: 'Mark Delivered',
+  ready_for_pickup: 'Mark ready for pickup',
+  backorder: 'Move to backorder',
+  back_in_stock: 'Back in stock → ready',
+  ordered: 'Back to queue',
+  undo: 'Undo',
+  picked_up: 'Mark picked up',
+  packed: 'Mark packed',
+  shipped: 'Mark shipped',
+  delivered: 'Mark delivered',
 };
 
 export type ProShopEnv = { BILLING_CHARGES_ENABLED?: string };
@@ -63,6 +115,7 @@ type OrderRow = {
   preview: boolean;
   created_at: string;
   lines: Array<Record<string, unknown>>;
+  latest_note?: string | null;
 };
 
 export function isPublicProShopPath(method: string, parts: string[]): boolean {
@@ -74,7 +127,9 @@ export function isProShopPath(method: string, parts: string[]): boolean {
   if (parts[2] === 'items' && method === 'GET' && parts.length === 3) return true;
   if (parts[2] === 'orders' && method === 'GET' && parts.length === 3) return true;
   if (parts[2] === 'orders' && method === 'POST' && parts.length === 3) return true;
+  if (parts[2] === 'board' && method === 'GET' && parts.length === 3) return true;
   if (parts[2] === 'orders' && method === 'PATCH' && parts[4] === 'fulfillment' && parts.length === 5) return true;
+  if (parts[2] === 'orders' && method === 'PATCH' && parts[4] === 'lines' && parts[6] === 'backorder' && parts.length === 7) return true;
   return false;
 }
 
@@ -83,6 +138,53 @@ export function nextFulfillmentStatus(method: string, status: string): string | 
   const index = flow.indexOf(status as never);
   if (index < 0 || index >= flow.length - 1) return null;
   return flow[index + 1];
+}
+
+/**
+ * Is `to` a legal manual transition from `from`? Ship-to-home stays strictly one
+ * linear step forward (as in migration 014). Studio pickup uses the explicit
+ * board graph in PICKUP_EDGES. The board never hand-sets 'partially_ready' — that
+ * status is only ever written by the derive path when a line flag changes.
+ */
+export function canTransition(method: string, from: string, to: string): boolean {
+  if (method === 'ship_to_home') return to === nextFulfillmentStatus('ship_to_home', from);
+  if (method !== 'studio_pickup') return false;
+  return (PICKUP_EDGES[from] || []).includes(to);
+}
+
+/** Where "Undo" lands from the current pickup state; null when there is nothing to undo. */
+export function undoTarget(method: string, status: string): string | null {
+  if (method !== 'studio_pickup') return null;
+  if (status === 'picked_up') return 'ready_for_pickup';
+  if (status === 'ready_for_pickup') return 'ordered';
+  return null;
+}
+
+/** The board buttons available from the current state, in display order. */
+export function availableActions(method: string, status: string): BoardAction[] {
+  if (method === 'ship_to_home') {
+    const next = nextFulfillmentStatus('ship_to_home', status);
+    if (!next) return [];
+    const action = 'mark_' + next;
+    return [{ action, target: next, label: FULFILLMENT_ACTION_LABEL[next] || 'Next' }];
+  }
+  return PICKUP_ACTIONS[status] || [];
+}
+
+/**
+ * Pure derivation of an order's pickup status from its lines. Leaves a
+ * ready/picked-up order alone (fulfillment has moved past the stock stage).
+ * Otherwise: every line on backorder => 'backorder'; a mix of ready and
+ * backordered lines => 'partially_ready'; nothing on backorder => 'ordered'
+ * ("Needs fulfilling"), so clearing the last hold returns the order to the queue.
+ */
+export function deriveOrderStatus(lines: Array<{ backordered?: boolean }>, currentStatus: string): string {
+  if (currentStatus === 'ready_for_pickup' || currentStatus === 'picked_up') return currentStatus;
+  if (!lines.length) return currentStatus;
+  const back = lines.filter(line => !!line.backordered).length;
+  if (back === 0) return 'ordered';
+  if (back === lines.length) return 'backorder';
+  return 'partially_ready';
 }
 
 export function orderStatusLabel(order: {
@@ -95,7 +197,9 @@ export function orderStatusLabel(order: {
     const place = LOCATION_NAMES[order.pickupLocationId || ''] || 'the studio';
     if (order.fulfillmentStatus === 'ready_for_pickup') return `Ready for pickup at ${place}`;
     if (order.fulfillmentStatus === 'picked_up') return `Picked up at ${place}`;
-    return `Ordered for pickup at ${place}`;
+    if (order.fulfillmentStatus === 'backorder') return `Backorder · ${place}`;
+    if (order.fulfillmentStatus === 'partially_ready') return `Partially ready · ${place}`;
+    return `Needs fulfilling · ${place}`;
   }
   if (order.fulfillmentStatus === 'packed') return 'Packed';
   if (order.fulfillmentStatus === 'shipped') {
@@ -168,7 +272,10 @@ function presentOrder(row: OrderRow) {
     submitted: false,
     createdAt: row.created_at,
     lines: row.lines || [],
+    backorderedLines: (row.lines || []).filter(line => !!(line as Record<string, unknown>).backordered).length,
     nextStatus: nextFulfillmentStatus(row.fulfillment_method, row.fulfillment_status),
+    actions: availableActions(row.fulfillment_method, row.fulfillment_status),
+    latestNote: row.latest_note ?? null,
   };
   return {
     ...view,
@@ -199,6 +306,9 @@ const ORDER_SQL = `
   select o.id, o.family_id, o.member_id, o.location_id, o.fulfillment_method,
          o.pickup_location_id, o.shipping_address, o.shipping_cents, o.tracking_number,
          o.fulfillment_status, o.subtotal_cents, o.total_cents, o.charged, o.preview, o.created_at,
+         (select e.note from pro_shop_order_events e
+            where e.order_id = o.id and e.note is not null
+            order by e.created_at desc limit 1) as latest_note,
          coalesce(json_agg(json_build_object(
            'id', l.id,
            'sku', i.sku,
@@ -206,7 +316,8 @@ const ORDER_SQL = `
            'variant', l.variant,
            'qty', l.qty,
            'unitPriceCents', l.unit_price_cents,
-           'lineCents', l.line_cents
+           'lineCents', l.line_cents,
+           'backordered', coalesce(l.backordered, false)
          ) order by l.id) filter (where l.id is not null), '[]'::json) as lines
   from pro_shop_orders o
   left join pro_shop_order_lines l on l.order_id = o.id
@@ -255,6 +366,44 @@ function cleanAddress(raw: unknown) {
 function assertSchool(id: string) {
   if (!LOCATION_NAMES[id]) throw new CrmError(400, 'bad_location', 'Pick a school.');
   return id;
+}
+
+/** Optional staff fulfillment note: trimmed, <= 1000 chars, no tel:/sms:. */
+function cleanNote(raw: unknown): string | null {
+  if (raw == null || raw === '') return null;
+  const note = String(raw).trim();
+  if (!note) return null;
+  if (note.length > 1000) throw new CrmError(400, 'bad_note', 'Keep the note under 1000 characters.');
+  if (/tel:|sms:/i.test(note)) throw new CrmError(400, 'bad_note', 'The note cannot contain a tel: or sms: link.');
+  return note;
+}
+
+/** Record one append-only fulfillment-board event on a sandbox-preview order. */
+async function logOrderEvent(
+  client: { query: (sql: string, params?: unknown[]) => Promise<unknown> },
+  event: {
+    orderId: string;
+    lineId?: string | null;
+    eventType: 'status_change' | 'backorder_set' | 'backorder_clear' | 'note';
+    fromStatus?: string | null;
+    toStatus?: string | null;
+    note?: string | null;
+    actorEmail?: string | null;
+  },
+) {
+  await client.query(
+    `insert into pro_shop_order_events (order_id, line_id, event_type, from_status, to_status, note, actor_email)
+     values ($1,$2,$3,$4,$5,$6,$7)`,
+    [
+      event.orderId,
+      event.lineId ?? null,
+      event.eventType,
+      event.fromStatus ?? null,
+      event.toStatus ?? null,
+      event.note ?? null,
+      event.actorEmail ?? null,
+    ],
+  );
 }
 
 async function createOrder(pool: SqlPool, actor: Actor, body: Record<string, unknown>, env: ProShopEnv) {
@@ -444,11 +593,19 @@ async function patchFulfillment(pool: SqlPool, actor: Actor, id: string, body: R
   assertUuid(id);
   const current = await loadOrder(pool, id);
   if (!canSeeOrder(actor, current)) throw new CrmError(404, 'not_found', 'Not found.');
+  const note = cleanNote(body.note);
   const requested = String(body.status || body.action || '');
-  const next = ACTION_STATUS[requested];
-  if (!next) throw new CrmError(400, 'bad_status', 'Pick the next step.');
-  const expected = nextFulfillmentStatus(current.fulfillment_method, current.fulfillment_status);
-  if (next !== expected) throw new CrmError(409, 'bad_status', 'That step is not next.');
+  let next: string | null;
+  if (requested === 'undo') {
+    next = undoTarget(current.fulfillment_method, current.fulfillment_status);
+    if (!next) throw new CrmError(409, 'bad_status', 'There is nothing to undo.');
+  } else {
+    next = ACTION_STATUS[requested] ?? null;
+    if (!next) throw new CrmError(400, 'bad_status', 'Pick the next step.');
+  }
+  if (!canTransition(current.fulfillment_method, current.fulfillment_status, next)) {
+    throw new CrmError(409, 'bad_status', 'That step is not available.');
+  }
   let tracking: string | null = null;
   if (body.trackingNumber != null && String(body.trackingNumber).trim()) {
     tracking = String(body.trackingNumber).trim();
@@ -456,15 +613,177 @@ async function patchFulfillment(pool: SqlPool, actor: Actor, id: string, body: R
       throw new CrmError(400, 'bad_tracking', 'Tracking can be added when the order ships.');
     }
   }
-  await pool.query(
-    `update pro_shop_orders
-     set fulfillment_status = $2,
-         tracking_number = case when $3::text is null then tracking_number else $3 end
-     where id = $1`,
-    [id, next, tracking],
-  );
+  const client = await pool.connect();
+  try {
+    await client.query('begin');
+    await client.query(
+      `update pro_shop_orders
+       set fulfillment_status = $2,
+           tracking_number = case when $3::text is null then tracking_number else $3 end
+       where id = $1`,
+      [id, next, tracking],
+    );
+    await logOrderEvent(client, {
+      orderId: id,
+      eventType: 'status_change',
+      fromStatus: current.fulfillment_status,
+      toStatus: next,
+      note,
+      actorEmail: actor.email,
+    });
+    await client.query('commit');
+  } catch (err) {
+    try { await client.query('rollback'); } catch { /* keep the original error */ }
+    throw err;
+  } finally {
+    client.release?.();
+  }
   const full = await loadOrder(pool, id);
   return { status: 200, body: { ...presentOrder(full), chargesEnabled: false } };
+}
+
+const BACKORDER_ELIGIBLE = ['ordered', 'backorder', 'partially_ready'];
+
+async function patchLineBackorder(
+  pool: SqlPool,
+  actor: Actor,
+  orderId: string,
+  lineId: string,
+  body: Record<string, unknown>,
+  env: ProShopEnv,
+) {
+  rejectUnsafe(body);
+  if (chargesEnabled(env)) throw new CrmError(403, 'charges_disabled', 'Charging is off.');
+  if (actor.role !== 'admin' && actor.role !== 'staff') {
+    throw new CrmError(403, 'forbidden', 'Staff only.');
+  }
+  assertUuid(orderId);
+  assertUuid(lineId);
+  if (typeof body.backordered !== 'boolean') {
+    throw new CrmError(400, 'bad_flag', 'Set backordered to true or false.');
+  }
+  const backordered = body.backordered;
+  const note = cleanNote(body.note);
+  const current = await loadOrder(pool, orderId);
+  if (!canSeeOrder(actor, current)) throw new CrmError(404, 'not_found', 'Not found.');
+  if (current.fulfillment_method !== 'studio_pickup') {
+    throw new CrmError(422, 'ship_no_backorder', 'Backorder applies to studio-pickup orders.');
+  }
+  if (!BACKORDER_ELIGIBLE.includes(current.fulfillment_status)) {
+    throw new CrmError(409, 'too_late', 'This order has already moved to pickup.');
+  }
+  const lines = (current.lines || []) as Array<Record<string, unknown>>;
+  const line = lines.find(l => String(l.id) === lineId);
+  if (!line) throw new CrmError(404, 'not_found', 'Not found.');
+  const after = lines.map(l => (String(l.id) === lineId ? { ...l, backordered } : l));
+  const derived = deriveOrderStatus(after, current.fulfillment_status);
+  const statusChanged = derived !== current.fulfillment_status;
+
+  const client = await pool.connect();
+  try {
+    await client.query('begin');
+    await client.query(
+      `update pro_shop_order_lines set backordered = $2 where id = $1 and order_id = $3`,
+      [lineId, backordered, orderId],
+    );
+    if (statusChanged) {
+      await client.query(
+        `update pro_shop_orders set fulfillment_status = $2 where id = $1`,
+        [orderId, derived],
+      );
+    }
+    await logOrderEvent(client, {
+      orderId,
+      lineId,
+      eventType: backordered ? 'backorder_set' : 'backorder_clear',
+      fromStatus: current.fulfillment_status,
+      toStatus: derived,
+      note,
+      actorEmail: actor.email,
+    });
+    await client.query('commit');
+  } catch (err) {
+    try { await client.query('rollback'); } catch { /* keep the original error */ }
+    throw err;
+  } finally {
+    client.release?.();
+  }
+  const full = await loadOrder(pool, orderId);
+  return { status: 200, body: { ...presentOrder(full), chargesEnabled: false } };
+}
+
+/**
+ * Staff fulfillment board. Pickup-focused by default (method=studio_pickup). The
+ * per-status counts ignore any ?status filter (badges show totals); the order
+ * list applies it. Scoped by canSeeLocation — staff see only their schools.
+ */
+async function readBoard(pool: SqlPool, actor: Actor, search: URLSearchParams) {
+  if (actor.role !== 'admin' && actor.role !== 'staff') {
+    throw new CrmError(403, 'forbidden', 'Staff only.');
+  }
+  const scopeParams: unknown[] = [];
+  const scope: string[] = [];
+  if (actor.role === 'staff') {
+    scopeParams.push(actor.locationIds);
+    scope.push(`(o.location_id = any($${scopeParams.length}::text[]) or o.pickup_location_id = any($${scopeParams.length}::text[]))`);
+  }
+  const locationId = search.get('locationId');
+  if (locationId) {
+    assertSchool(locationId);
+    if (actor.role === 'staff' && !canSeeLocation(actor, locationId)) {
+      throw new CrmError(403, 'forbidden', 'That school is outside your access.');
+    }
+    scopeParams.push(locationId);
+    scope.push(`(o.pickup_location_id = $${scopeParams.length} or (o.fulfillment_method = 'ship_to_home' and o.location_id = $${scopeParams.length}))`);
+  }
+  const methodParam = search.get('method') || 'studio_pickup';
+  if (methodParam !== 'all') {
+    if (methodParam !== 'studio_pickup' && methodParam !== 'ship_to_home') {
+      throw new CrmError(400, 'bad_method', 'Choose studio pickup or ship to home.');
+    }
+    scopeParams.push(methodParam);
+    scope.push(`o.fulfillment_method = $${scopeParams.length}`);
+  }
+  const scopeWhere = scope.length ? ' where ' + scope.join(' and ') : '';
+
+  const countRows = await pool.query(
+    `select o.fulfillment_status as status, count(*)::int as n from pro_shop_orders o${scopeWhere} group by o.fulfillment_status`,
+    scopeParams,
+  );
+  const byStatus: Record<string, number> = {};
+  for (const row of countRows.rows as Array<{ status: string; n: number }>) {
+    byStatus[row.status] = Number(row.n) || 0;
+  }
+  const counts = {
+    needs_fulfilling: byStatus.ordered || 0,
+    backorder: byStatus.backorder || 0,
+    partially_ready: byStatus.partially_ready || 0,
+    ready_for_pickup: byStatus.ready_for_pickup || 0,
+    picked_up: byStatus.picked_up || 0,
+    total: Object.values(byStatus).reduce((sum, n) => sum + n, 0),
+  };
+
+  const listParams = scopeParams.slice();
+  const listWhere = scope.slice();
+  const status = search.get('status');
+  if (status) {
+    const normalized = status === 'needs_fulfilling' ? 'ordered' : status;
+    listParams.push(normalized);
+    listWhere.push(`o.fulfillment_status = $${listParams.length}`);
+  }
+  const listSql = ORDER_SQL
+    + (listWhere.length ? ' where ' + listWhere.join(' and ') : '')
+    + ' group by o.id order by o.created_at desc limit 100';
+  const rows = await pool.query(listSql, listParams);
+  return {
+    status: 200,
+    body: {
+      counts,
+      orders: (rows.rows as OrderRow[]).map(presentOrder),
+      charges: false,
+      preview: true,
+    },
+  };
 }
 
 export async function handleProShop(input: {
@@ -479,8 +798,14 @@ export async function handleProShop(input: {
   const { method, parts, search, actor, body, pool, env } = input;
   if (method === 'GET' && parts[2] === 'items') return listItems(pool);
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  if (method === 'GET' && parts[2] === 'board' && parts.length === 3) return readBoard(pool, actor, search);
   if (method === 'GET' && parts[2] === 'orders' && parts.length === 3) return listOrders(pool, actor, search);
   if (method === 'POST' && parts[2] === 'orders' && parts.length === 3) return createOrder(pool, actor, body, env);
-  if (method === 'PATCH' && parts[4] === 'fulfillment') return patchFulfillment(pool, actor, parts[3], body, env);
+  if (method === 'PATCH' && parts[2] === 'orders' && parts[4] === 'lines' && parts[6] === 'backorder') {
+    return patchLineBackorder(pool, actor, parts[3], parts[5], body, env);
+  }
+  if (method === 'PATCH' && parts[2] === 'orders' && parts[4] === 'fulfillment') {
+    return patchFulfillment(pool, actor, parts[3], body, env);
+  }
   return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
 }
