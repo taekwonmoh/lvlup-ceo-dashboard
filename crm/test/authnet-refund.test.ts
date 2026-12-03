@@ -248,12 +248,16 @@ function makeMock() {
     if (q.includes('from families where id =')) {
       return families.has(String(params[0])) ? { rows: [{ id: params[0] }], rowCount: 1 } : empty;
     }
+    if (q.includes('pg_advisory_xact_lock')) return empty;
     if (q.includes('select coalesce(sum(amount_cents)')) {
       const [loc, orig] = params as [string, string];
-      const refunded = rows
-        .filter(r => r.kind === 'refund' && r.location_id === loc && r.original_trans_id === orig)
-        .reduce((s, r) => s + Number(r.amount_cents), 0);
-      return { rows: [{ refunded }], rowCount: 1 };
+      const matching = rows.filter(r => r.kind === 'refund' && r.location_id === loc && r.original_trans_id === orig);
+      const refunded = matching.reduce((s, r) => s + Number(r.amount_cents), 0);
+      const originals = matching
+        .map(r => Number(r.original_amount_cents))
+        .filter(n => Number.isInteger(n) && n > 0);
+      const original_amount = originals.length ? Math.min(...originals) : null;
+      return { rows: [{ refunded, original_amount }], rowCount: 1 };
     }
     if (q.startsWith('select') && q.includes('from account_adjustments where idempotency_key =')) {
       const hit = rows.find(r => r.idempotency_key === String(params[0]));
@@ -491,6 +495,74 @@ test('with the charge gate OFF, the gateway submitter is never called even when 
   assert.equal(called, false);
   assert.equal((res.body as any).gateway.attempted, false);
   assert.equal((res.body as any).gatewayStatus, 'none');
+});
+
+test('several partial refunds post to the ledger and a further one that would pass the original is refused', async () => {
+  const mock = makeMock();
+  mock.addMember(MEMBER, FAMILY);
+  const base = {
+    kind: 'refund', locationId: 'waunakee', memberId: MEMBER,
+    originalTransId: '40056789012', originalAmountCents: 10000,
+  };
+  const first = await postAccountAdjustment(mock.pool, financeActor(), { ...base, amountCents: 4000, reason: 'partial one' }, GATE_OFF);
+  const second = await postAccountAdjustment(mock.pool, financeActor(), { ...base, amountCents: 3500, reason: 'partial two' }, GATE_OFF);
+  const third = await postAccountAdjustment(mock.pool, financeActor(), { ...base, amountCents: 2500, reason: 'partial three' }, GATE_OFF);
+  assert.equal(first.status, 201);
+  assert.equal(second.status, 201);
+  assert.equal(third.status, 201);
+  assert.equal((first.body as any).ledger, 'posted');
+  assert.equal((third.body as any).amountCents, 2500);
+  assert.equal(mock.rows.reduce((sum, row) => sum + Number(row.amount_cents), 0), 10000);
+  await assert.rejects(
+    postAccountAdjustment(mock.pool, financeActor(), { ...base, amountCents: 1, reason: 'one cent over' }, GATE_OFF),
+    (err: unknown) => err instanceof CrmError && err.code === 'refund_exceeds_original',
+  );
+  assert.equal(mock.rows.length, 3);
+  assert.equal(mock.rows.every(row => row.gateway_status === 'none'), true);
+});
+
+test('a later partial cannot raise the original amount to slip past the cap', async () => {
+  const mock = makeMock();
+  mock.addMember(MEMBER, FAMILY);
+  const base = { kind: 'refund', locationId: 'waunakee', memberId: MEMBER, originalTransId: '40056789012' };
+  await postAccountAdjustment(mock.pool, financeActor(), {
+    ...base, amountCents: 6000, originalAmountCents: 10000, reason: 'first partial',
+  }, GATE_OFF);
+  await assert.rejects(
+    postAccountAdjustment(mock.pool, financeActor(), {
+      ...base, amountCents: 5000, originalAmountCents: 20000, reason: 'raised original',
+    }, GATE_OFF),
+    (err: unknown) => err instanceof CrmError && err.code === 'original_amount_mismatch',
+  );
+  assert.equal(mock.rows.length, 1);
+});
+
+test('a partial gateway refund submits the partial amount, and the gate off path never calls it', async () => {
+  const mock = makeMock();
+  mock.addMember(MEMBER, FAMILY);
+  const calls: Record<string, unknown>[] = [];
+  const stubRefund = (async (_env: unknown, body: Record<string, unknown>) => {
+    calls.push(body);
+    return { submitted: true, refunded: true, mode: 'sandbox', transactionId: '40056799999', responseCode: '1', refTransId: '40056789012', messages: [], raw: {}, paymentProfileType: 'card' };
+  }) as any;
+  const payload = {
+    kind: 'refund', locationId: 'waunakee', memberId: MEMBER, amountCents: 2500, reason: 'partial card refund',
+    originalTransId: '40056789012', originalAmountCents: 10000,
+    gateway: true, customerProfileId: '910000020', paymentProfileId: '810000012', paymentProfileType: 'card',
+  };
+  const off = await postAccountAdjustment(mock.pool, financeActor(), payload, GATE_OFF, { attemptRefund: stubRefund });
+  assert.equal((off.body as any).gateway.attempted, false);
+  assert.equal(calls.length, 0);
+
+  const on = await postAccountAdjustment(mock.pool, financeActor(), {
+    ...payload, amountCents: 1500, reason: 'partial card refund two',
+  }, { ...SANDBOX_ENV }, { attemptRefund: stubRefund });
+  assert.equal(on.status, 201);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].amountCents, 1500);
+  assert.notEqual(calls[0].amountCents, 10000);
+  assert.equal((on.body as any).gatewayStatus, 'submitted');
+  assert.equal((on.body as any).ledger, 'posted');
 });
 
 test('an unknown school and an unknown member are refused', async () => {

@@ -25,8 +25,10 @@
  *
  * A refund references a prior transaction id and a stored CIM profile, never a
  * card number — `findCardPayload` refuses a PAN in the request body, exactly like
- * the charge path. A refund amount can never exceed the original payment, and the
- * sum of all refunds against one original transaction can never exceed it either.
+ * the charge path. Staff can refund part of a captured payment. One refund cannot
+ * exceed the original, and the sum of every partial refund against that original
+ * cannot exceed it either. A later partial that quotes a different original
+ * amount is refused, so the cap cannot be raised after the first refund.
  *
  * Staff-only and finance-scoped: `assertFinance` (admin or a staff login with
  * finance access) plus `canSeeLocation`. Posting a refund/credit/adjustment is a
@@ -269,18 +271,30 @@ export async function postAccountAdjustment(
       );
       if (existing.rowCount) return { row: existing.rows[0] as AdjustmentRow, created: false };
 
-      // Cumulative rule: the sum of all refunds against one original transaction
-      // (at this school) can never exceed the original payment. Computed over the
-      // OTHER already-posted refunds, before this new row is inserted.
+      // Cumulative rule: the sum of all partial refunds against one original
+      // transaction (at this school) can never exceed the original payment.
+      // The lock serializes two staff posts against the same payment. The cap
+      // is the original amount already stored, so a later post cannot raise it.
       if (norm.kind === 'refund') {
+        await client.query(
+          `select pg_advisory_xact_lock(hashtext($1))`,
+          [`refund:${locationId}:${norm.originalTransId}`],
+        );
         const prior = await client.query(
-          `select coalesce(sum(amount_cents), 0)::int as refunded
+          `select coalesce(sum(amount_cents), 0)::int as refunded,
+                  min(original_amount_cents)::int as original_amount
            from account_adjustments
            where kind = 'refund' and location_id = $1 and original_trans_id = $2`,
           [locationId, norm.originalTransId],
         );
         const already = Number(prior.rows[0]?.refunded ?? 0);
-        if (already + norm.amountCents > (norm.originalAmountCents ?? 0)) {
+        const storedRaw = prior.rows[0]?.original_amount;
+        const storedOriginal = storedRaw == null ? null : Number(storedRaw);
+        if (storedOriginal != null && storedOriginal !== norm.originalAmountCents) {
+          throw new CrmError(409, 'original_amount_mismatch', 'This payment was already refunded against a different original amount.');
+        }
+        const cap = storedOriginal ?? norm.originalAmountCents ?? 0;
+        if (already + norm.amountCents > cap) {
           throw new CrmError(409, 'refund_exceeds_original', 'Refunds against this payment would exceed the original.');
         }
       }

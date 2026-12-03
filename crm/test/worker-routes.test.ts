@@ -277,6 +277,53 @@ test('routes that need Postgres report the database is unavailable', async () =>
   assert.equal(missing.json.error.code, 'not_found');
 });
 
+test('jan 1 preview and the school pause route are wired and do not charge', async () => {
+  const sqls: string[] = [];
+  const pool = stubPool(async (sql: string) => {
+    sqls.push(sql);
+    if (sql.toLowerCase().includes('insert into merchant_accounts')) {
+      return {
+        rows: [{ location_id: 'waunakee', billing_paused: true, live_billing_enabled: false, environment: 'sandbox' }],
+        rowCount: 1,
+      };
+    }
+    throw new Error('unexpected sql');
+  });
+  const env = flags({ CRM_ALLOW_LOCAL_TOKENS: '1', CRM_TOKEN_SECRET: SECRET, BILLING_CHARGES_ENABLED: '0' });
+  const preview = await call('/v1/billing/jan1-amounts/preview', env, {
+    method: 'POST',
+    token: token('admin'),
+    pool,
+    body: {
+      lines: [{
+        membershipId: '00000000-0000-4000-8000-0000000000a1',
+        locationId: 'waunakee',
+        currentAmountCents: 6000,
+        gymdeskDraftCents: 5500,
+        approvedAmountCents: 6200,
+      }],
+    },
+  });
+  assert.equal(preview.status, 200);
+  assert.equal(preview.json.lines[0].beforeCents, 5500);
+  assert.equal(preview.json.lines[0].afterCents, 6200);
+  assert.equal(preview.json.appliedToMembership, false);
+  assert.equal(sqls.length, 0);
+
+  const pause = await call('/v1/billing/school-gates', env, {
+    method: 'POST',
+    token: token('admin'),
+    pool,
+    body: { locationId: 'waunakee', paused: true },
+  });
+  assert.equal(pause.status, 200);
+  assert.equal(pause.json.paused, true);
+  assert.equal(pause.json.chargeable, false);
+  assert.equal(pause.json.liveMode, 'refused');
+  assert.match(sqls[0], /billing_paused/);
+  assert.equal(env.BILLING_CHARGES_ENABLED, '0');
+});
+
 test('wrangler config binds Hyperdrive by id and keeps the sandbox defaults', () => {
   const root = dirname(fileURLToPath(import.meta.url));
   const raw = readFileSync(join(root, '../worker/wrangler.jsonc'), 'utf8');
