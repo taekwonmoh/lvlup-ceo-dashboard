@@ -295,27 +295,57 @@ export function eventQuote(event: LinkedEvent, buyer: BuyerKind, code: string, o
   }
 }
 
-export function calendarIcs(event: LinkedEvent): string {
-  const stamp = event.date.replace(/-/g, '');
-  const hm = (event.time || '09:00').replace(':', '');
-  const endMin = Number(hm.slice(0, 2)) * 60 + Number(hm.slice(2)) + 90;
+/**
+ * The lines of ONE VEVENT, America/Chicago, from a day + start time. Reused by the
+ * single-event `calendarIcs` and by any caller that needs several VEVENTs in one
+ * VCALENDAR (e.g. a camp registration with a VEVENT per booked week). Commas,
+ * semicolons, and backslashes are flattened to spaces so a title or a school name
+ * can never break the line structure. `durationMinutes` defaults to 90.
+ */
+export function icsVevent(input: {
+  uid: string;
+  startDay: string;
+  time: string;
+  endDay?: string;
+  summary: string;
+  location: string;
+  description: string;
+  durationMinutes?: number;
+}): string[] {
+  const stamp = String(input.startDay).replace(/-/g, '');
+  const hm = (input.time || '09:00').replace(':', '');
+  const dur = Number.isFinite(input.durationMinutes as number) ? Number(input.durationMinutes) : 90;
+  const endMin = Number(hm.slice(0, 2)) * 60 + Number(hm.slice(2)) + dur;
   const endH = String(Math.floor(endMin / 60)).padStart(2, '0');
   const endM = String(endMin % 60).padStart(2, '0');
-  const endDay = (event.endDate || event.date).replace(/-/g, '');
-  const summary = event.title.replace(/[,;\\]/g, ' ');
-  const where = schoolLabel(event.locationId).replace(/[,;\\]/g, ' ');
+  const endDay = String(input.endDay || input.startDay).replace(/-/g, '');
+  const clean = (text: string) => String(text).replace(/[,;\\]/g, ' ');
+  return [
+    'BEGIN:VEVENT',
+    'UID:' + input.uid,
+    'DTSTART;TZID=America/Chicago:' + stamp + 'T' + hm + '00',
+    'DTEND;TZID=America/Chicago:' + endDay + 'T' + endH + endM + '00',
+    'SUMMARY:' + clean(input.summary),
+    'LOCATION:' + clean(input.location),
+    'DESCRIPTION:' + clean(input.description),
+    'END:VEVENT',
+  ];
+}
+
+export function calendarIcs(event: LinkedEvent): string {
   return [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'PRODID:-//LVLUP//Event preview//EN',
-    'BEGIN:VEVENT',
-    'UID:' + event.slug + '@lvlupma.com',
-    'DTSTART;TZID=America/Chicago:' + stamp + 'T' + hm + '00',
-    'DTEND;TZID=America/Chicago:' + endDay + 'T' + endH + endM + '00',
-    'SUMMARY:' + summary,
-    'LOCATION:' + where,
-    'DESCRIPTION:Preview booking. Nothing was charged.',
-    'END:VEVENT',
+    ...icsVevent({
+      uid: event.slug + '@lvlupma.com',
+      startDay: event.date,
+      time: event.time,
+      endDay: event.endDate || event.date,
+      summary: event.title,
+      location: schoolLabel(event.locationId),
+      description: 'Preview booking. Nothing was charged.',
+    }),
     'END:VCALENDAR',
   ].join('\r\n');
 }
