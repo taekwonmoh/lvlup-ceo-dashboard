@@ -52,6 +52,7 @@ import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
 import { handleEventsImport, isEventsImportPath } from '../../src/events-import.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
+import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-registration.ts';
 import { handlePartyRsvp } from '../../src/parties.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
@@ -82,6 +83,12 @@ export type CrmRuntimeEnv = {
   EVENT_PUBLIC_BOOKING_ENABLED?: string;
   PARTY_RSVP_ENABLED?: string;
   PARTY_HOST_VIEW_DAYS?: string;
+  /** Go Ninja public camp-registration COMPLETION (camp-registration). Off ('0') ships
+   *  the complete step dark: it returns {disabled:true}, writes nothing, and can never
+   *  charge. Listing weeks, pricing a cart, starting a pending registration, the ICS,
+   *  and the receipt payload stay available. Payment is always a PREVIEW / no-charge
+   *  intent — no row in this feature can record a settled charge. */
+  CAMP_REGISTRATION_ENABLED?: string;
   WAIVER_ENFORCEMENT_ENABLED?: string;
   PROFILE_EDIT_ENABLED?: string;
   MEMBER_SELF_EDIT_ENABLED?: string;
@@ -416,6 +423,21 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
         events: sampleStudioEvents(),
+      });
+    }
+    // Public Go Ninja camp registration (camp-registration). No auth: a website
+    // visitor picks several camp weeks, adds several children, and registers under an
+    // opaque reg key — reading ONLY their own registration. Listing weeks / starting a
+    // pending registration / the ICS / the receipt stay open; the COMPLETE step is
+    // gated by CAMP_REGISTRATION_ENABLED and, even on, is a PREVIEW / no-charge intent.
+    if (isCampRegistrationPath(parts)) {
+      return await handleCampRegistration({
+        method,
+        parts,
+        search: url.searchParams,
+        body: await readJson(),
+        env,
+        pool: pool as unknown as SqlPool,
       });
     }
     if (parts[0] === 'v1' && parts[1] === 'public' && (parts[2] === 'parties' || parts[2] === 'party-host')) {
