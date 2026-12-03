@@ -1,0 +1,878 @@
+/**
+ * Segmented bulk-email backend — the API the recipient picker calls.
+ *
+ * The owner wants to email GROUPS of students filtered by rank / age / program /
+ * location, AND hand-pick individuals, and have each send go FROM that location's
+ * email address. This module is the backend for that picker (the approved mock):
+ *
+ *   - `buildAudienceQuery` / `matchesAudience` — the segment: members matching any
+ *     combination of location (required), programs, ranks, and an age window, active
+ *     only by default. `buildAudienceQuery` is a pure, parameterized SQL builder;
+ *     `matchesAudience` is the pure predicate the unit tests exercise at the age
+ *     boundaries so the age math is proven without a database.
+ *   - `countAudience` — the live preview count `{ matched, suppressed }`.
+ *   - `resolveRecipients` — the picker's basket made concrete: start from the filter
+ *     matches, UNION the hand-picked `includeIds` (which may sit OUTSIDE the filter),
+ *     minus `excludeIds`, expand each member to its deliverable email(s) via the
+ *     shared `resolveEmailRecipients` fan-out (primary + household secondary), and
+ *     split into `willSend` vs `suppressed` honoring the hard-suppression store.
+ *   - `senderForLocation` — the per-location From/Reply-To (from
+ *     `location_email_senders`, else a documented per-brand default).
+ *   - `previewBroadcast` — resolve + record a gated `email_broadcasts` row (status
+ *     `previewed`, `dry_run` true) with its recipient children, and return the counts.
+ *   - `sendBroadcast` — DELIBERATELY a guarded stub. With delivery gated off it
+ *     refuses; this build has NO path that puts real email on the wire.
+ *
+ * DB-free testable: every handler takes a minimal `Sql`/`SqlPool`, so an in-memory
+ * query mock stands in for Postgres (see test/audience.test.ts). Consent is honored
+ * through `suppressionCheckFor(db, 'email')` — a hard-suppressed address is never in
+ * `willSend`. No charge, no new enabling flag: sending reuses the single
+ * `AUTOMATION_DELIVERY_ENABLED` gate and that stays `0` in this build.
+ */
+import { CrmError } from './errors.ts';
+import type { Sql, SqlPool } from './query.ts';
+import { rethrowDb, isUuid } from './query.ts';
+import { assertFinance, canSeeLocation, platformRoleOf, seesAllSchools, type Actor } from './auth.ts';
+import { isLocationId } from './automations.ts';
+import { findCardPayload } from './card-guard.ts';
+import { resolveEmailRecipients } from './automation-run.ts';
+import { suppressionCheckFor } from './message-suppressions.ts';
+import { isValidEmail, isValidFromAddress, type EmailSender } from './email-send.ts';
+
+export type DispatchResult = { status: number; body: unknown };
+
+// ---------------------------------------------------------------------------
+// Brand + documented default sender
+// ---------------------------------------------------------------------------
+
+/** Canonical Go Ninja location ids (shared contract). Everything else is LVLUP. */
+const GONINJA_LOC_IDS = new Set(['goninjaW', 'goninjaV']);
+
+export type Brand = 'lvlup' | 'goninja';
+
+export function brandForLocation(locationId: string): Brand {
+  return GONINJA_LOC_IDS.has(locationId) ? 'goninja' : 'lvlup';
+}
+
+export type LocationSender = {
+  locationId: string;
+  brand: Brand;
+  fromName: string | null;
+  fromEmail: string | null;
+  replyTo: string | null;
+  /** 'stored' = a row in location_email_senders; 'default' = the documented fallback. */
+  source: 'stored' | 'default';
+  active: boolean;
+};
+
+/**
+ * The documented per-brand default used when a location has no (active) row in
+ * `location_email_senders`. These are PLACEHOLDER display identities only — the
+ * actual verified sending identity used at real send time comes from the Resend
+ * config (RESEND_FROM* env), and sending is gated off in this build. They give the
+ * picker a sensible From to show until a real per-location identity is saved.
+ */
+export const DEFAULT_LOCATION_SENDER: Record<Brand, { fromName: string; fromEmail: string }> = {
+  lvlup: { fromName: 'LVLUP Martial Arts', fromEmail: 'no-reply@lvlupma.com' },
+  goninja: { fromName: 'Go Ninja', fromEmail: 'no-reply@goninjama.com' },
+};
+
+function defaultSenderFor(locationId: string): LocationSender {
+  const brand = brandForLocation(locationId);
+  const base = DEFAULT_LOCATION_SENDER[brand];
+  return {
+    locationId,
+    brand,
+    fromName: base.fromName,
+    fromEmail: base.fromEmail,
+    replyTo: null,
+    source: 'default',
+    active: true,
+  };
+}
+
+/**
+ * The per-location From/Reply-To a bulk send uses. Reads `location_email_senders`;
+ * an absent OR inactive OR mis-shaped row falls back to the documented per-brand
+ * default. The returned `from_email` is always a valid-looking address.
+ */
+export async function senderForLocation(db: Sql, locationId: string): Promise<LocationSender> {
+  if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+  let rows: Record<string, any>[] = [];
+  try {
+    const res = await db.query(
+      `select location_id, from_name, from_email, reply_to, active
+         from location_email_senders
+        where location_id = $1`,
+      [locationId],
+    );
+    rows = res.rows;
+  } catch (err) {
+    rethrowDb(err);
+  }
+  const row = rows[0];
+  if (!row || row.active === false) return defaultSenderFor(locationId);
+  const fromEmail = row.from_email == null ? null : String(row.from_email);
+  // A stored row with no usable From address falls back to the default From but keeps
+  // any stored name/reply-to.
+  if (!fromEmail || !isValidFromAddress(fromEmail)) {
+    const fallback = defaultSenderFor(locationId);
+    return {
+      ...fallback,
+      fromName: row.from_name == null ? fallback.fromName : String(row.from_name),
+      replyTo: row.reply_to == null ? null : String(row.reply_to),
+      source: 'default',
+    };
+  }
+  return {
+    locationId,
+    brand: brandForLocation(locationId),
+    fromName: row.from_name == null ? null : String(row.from_name),
+    fromEmail,
+    replyTo: row.reply_to == null ? null : String(row.reply_to),
+    source: 'stored',
+    active: true,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The audience filter — pure predicate + parameterized SQL
+// ---------------------------------------------------------------------------
+
+export type AudienceFilter = {
+  /** REQUIRED — a bulk send is per-location. */
+  location: string;
+  /** Match any of these program_code values (taekwondo / mini_tigers / tigers / leadership / goninja). */
+  programs?: string[];
+  /** Match any of these ranks, each by rank id, rank name, or canonical_id. */
+  ranks?: string[];
+  /** Inclusive minimum age in whole years at `asOf`. */
+  ageMin?: number | null;
+  /** Inclusive maximum age in whole years at `asOf`. */
+  ageMax?: number | null;
+  /** Member status to include; defaults to 'active'. 'any' drops the status filter. */
+  status?: string;
+};
+
+/** A member row as the segment query returns it (also the shape the pure predicate takes). */
+export type AudienceMember = {
+  memberId: string;
+  familyId: string | null;
+  locationId: string;
+  birthDate: string | null;
+  program: string | null;
+  rankId: string | null;
+  rankName: string | null;
+  rankCanonical: string | null;
+  status: string;
+};
+
+function cleanList(values: unknown): string[] {
+  if (!Array.isArray(values)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const v of values) {
+    const s = String(v ?? '').trim();
+    if (s && !seen.has(s)) { seen.add(s); out.push(s); }
+  }
+  return out;
+}
+
+/**
+ * Whole years from `birthDate` to `asOf` (both `YYYY-MM-DD`). Pure and calendar-
+ * correct: a birthday that has not yet occurred this year counts one fewer. Returns
+ * `null` when the birth date is missing or unparseable.
+ */
+export function computeAge(birthDate: string | null | undefined, asOf: string): number | null {
+  if (!birthDate) return null;
+  const b = parseYmd(birthDate);
+  const a = parseYmd(asOf);
+  if (!b || !a) return null;
+  let age = a.y - b.y;
+  if (a.m < b.m || (a.m === b.m && a.d < b.d)) age -= 1;
+  return age;
+}
+
+function parseYmd(value: string): { y: number; m: number; d: number } | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value).trim());
+  if (!m) return null;
+  return { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) };
+}
+
+/**
+ * The pure segment predicate: does this member match the filter at `asOf`? Location
+ * is required and always checked. An empty `programs`/`ranks` means "no restriction
+ * on that dimension" — a location-only filter matches every active member there.
+ * Age bounds are inclusive and use `computeAge`; a member with no birth date is
+ * EXCLUDED only when an age bound is set (there is no age to test against).
+ */
+export function matchesAudience(member: AudienceMember, filter: AudienceFilter, asOf: string): boolean {
+  if (member.locationId !== filter.location) return false;
+
+  const status = (filter.status ?? 'active').toLowerCase();
+  if (status !== 'any' && member.status !== status) return false;
+
+  const programs = cleanList(filter.programs);
+  if (programs.length && !(member.program && programs.includes(member.program))) return false;
+
+  const ranks = cleanList(filter.ranks);
+  if (ranks.length) {
+    const memberRankKeys = [member.rankId, member.rankName, member.rankCanonical]
+      .filter((v): v is string => !!v);
+    if (!ranks.some(r => memberRankKeys.includes(r))) return false;
+  }
+
+  const ageBounded = filter.ageMin != null || filter.ageMax != null;
+  if (ageBounded) {
+    const age = computeAge(member.birthDate, asOf);
+    if (age == null) return false;
+    if (filter.ageMin != null && age < filter.ageMin) return false;
+    if (filter.ageMax != null && age > filter.ageMax) return false;
+  }
+  return true;
+}
+
+/**
+ * The birth-date cutoffs (as `YYYY-MM-DD`) for an age window at `asOf`, so the SQL
+ * filters on `birth_date` directly and stays consistent with `computeAge`:
+ *
+ *   age >= ageMin  ⟺  birth_date <= (asOf − ageMin years)         [latest]
+ *   age <= ageMax  ⟺  birth_date >  (asOf − (ageMax+1) years)     [earliest, strict]
+ *
+ * Exported for the test to assert the SQL bounds without a database.
+ */
+export function ageBirthdateBounds(asOf: string, ageMin?: number | null, ageMax?: number | null): {
+  latest: string | null;
+  earliestExclusive: string | null;
+} {
+  const a = parseYmd(asOf);
+  if (!a) return { latest: null, earliestExclusive: null };
+  const fmt = (y: number, m: number, d: number) =>
+    `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const latest = ageMin != null ? fmt(a.y - ageMin, a.m, a.d) : null;
+  const earliestExclusive = ageMax != null ? fmt(a.y - (ageMax + 1), a.m, a.d) : null;
+  return { latest, earliestExclusive };
+}
+
+export type BuiltQuery = { text: string; params: unknown[] };
+
+/**
+ * Build the parameterized segment query for a filter at `asOf`. Returns every active
+ * (or `status`-matched) member at `filter.location` whose program / rank / age match,
+ * with the fields needed to resolve email and record a recipient line. Pure: it only
+ * assembles SQL + params; it runs nothing.
+ *
+ * Program is the member's representative active-membership program (most recently
+ * started), and rank is the member's latest rank event — the same derivations the
+ * rest of the CRM uses. Ranks match on id OR name OR canonical_id.
+ */
+export function buildAudienceQuery(filter: AudienceFilter, asOf: string): BuiltQuery {
+  const params: unknown[] = [];
+  const push = (v: unknown) => { params.push(v); return `$${params.length}`; };
+
+  const loc = push(filter.location);
+  const where: string[] = [`m.location_id = ${loc}`];
+
+  const status = (filter.status ?? 'active').toLowerCase();
+  if (status !== 'any') where.push(`m.status = ${push(status)}::member_status`);
+
+  const programs = cleanList(filter.programs);
+  if (programs.length) where.push(`prog.program = any(${push(programs)}::text[])`);
+
+  const ranks = cleanList(filter.ranks);
+  if (ranks.length) {
+    const p = push(ranks);
+    where.push(`(rk.id::text = any(${p}) or rk.name = any(${p}) or rk.canonical_id = any(${p}))`);
+  }
+
+  const { latest, earliestExclusive } = ageBirthdateBounds(asOf, filter.ageMin, filter.ageMax);
+  if (latest != null) where.push(`m.birth_date is not null and m.birth_date <= ${push(latest)}::date`);
+  if (earliestExclusive != null) where.push(`m.birth_date is not null and m.birth_date > ${push(earliestExclusive)}::date`);
+
+  const text =
+    `select m.id as member_id, m.family_id, m.location_id, m.birth_date, m.status,
+            prog.program as program,
+            rk.id as rank_id, rk.name as rank_name, rk.canonical_id as rank_canonical
+       from members m
+       left join lateral (
+         select p.program
+           from membership_members mm
+           join memberships ms on ms.id = mm.membership_id
+           join plans p on p.id = ms.plan_id
+          where mm.member_id = m.id and ms.status = 'active'
+          order by ms.started_on desc
+          limit 1
+       ) prog on true
+       left join lateral (
+         select rk2.id, rk2.name, rk2.canonical_id
+           from member_rank_events e
+           join ranks rk2 on rk2.id = e.rank_id
+          where e.member_id = m.id
+          order by e.awarded_on desc
+          limit 1
+       ) rk on true
+      where ${where.join('\n        and ')}
+      order by m.last_name, m.first_name`;
+
+  return { text, params };
+}
+
+function rowToMember(r: Record<string, any>): AudienceMember {
+  return {
+    memberId: String(r.member_id ?? r.id),
+    familyId: r.family_id == null ? null : String(r.family_id),
+    locationId: String(r.location_id),
+    birthDate: r.birth_date == null ? null : String(r.birth_date).slice(0, 10),
+    program: r.program == null ? null : String(r.program),
+    rankId: r.rank_id == null ? null : String(r.rank_id),
+    rankName: r.rank_name == null ? null : String(r.rank_name),
+    rankCanonical: r.rank_canonical == null ? null : String(r.rank_canonical),
+    status: r.status == null ? 'active' : String(r.status),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Recipient resolution
+// ---------------------------------------------------------------------------
+
+export type RecipientLine = { memberId: string | null; email: string };
+
+export type ResolvedRecipients = {
+  /** Distinct members contributing to this send (from filter ∪ includeIds − excludeIds). */
+  memberIds: string[];
+  /** How many members the filter alone matched (before include/exclude). */
+  filterMatched: number;
+  /** Addresses that WOULD send (consent-clear), one line per distinct address. */
+  willSend: RecipientLine[];
+  /** Addresses withheld because the address is hard-suppressed. */
+  suppressed: RecipientLine[];
+};
+
+export type ResolveInput = {
+  filter?: AudienceFilter;
+  includeIds?: string[];
+  excludeIds?: string[];
+  asOf?: string;
+};
+
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function assertMemberIds(ids: string[], field: string): void {
+  for (const id of ids) {
+    if (!isUuid(id)) throw new CrmError(400, 'bad_id', `${field} must be member uuids.`);
+  }
+}
+
+/**
+ * Resolve the final recipient list for the picker's basket. Starts from the filter
+ * matches (if a filter is given), UNIONs the explicit `includeIds` (hand-picked
+ * individuals, which may sit OUTSIDE the filter), removes `excludeIds`, expands each
+ * member to its deliverable email(s) via the shared primary+secondary fan-out, and
+ * splits into `willSend` vs `suppressed` using the hard-suppression store. Addresses
+ * are de-duplicated across members (one line per address; the first contributing
+ * member is kept), so a shared household inbox is a single recipient.
+ *
+ * `includeIds` and `excludeIds` are validated as member uuids. A member in both ends
+ * up excluded (exclude wins).
+ */
+export async function resolveRecipients(
+  db: Sql,
+  actor: Actor,
+  input: ResolveInput,
+): Promise<ResolvedRecipients> {
+  const asOf = input.asOf && parseYmd(input.asOf) ? input.asOf : todayIso();
+  const includeIds = cleanList(input.includeIds);
+  const excludeIds = cleanList(input.excludeIds);
+  assertMemberIds(includeIds, 'includeIds');
+  assertMemberIds(excludeIds, 'excludeIds');
+
+  if (!input.filter && includeIds.length === 0) {
+    throw new CrmError(400, 'empty_audience', 'Provide a filter or at least one included member.');
+  }
+
+  const byId = new Map<string, AudienceMember>();
+
+  let filterMatched = 0;
+  if (input.filter) {
+    scopeLocation(actor, input.filter.location);
+    const built = buildAudienceQuery(input.filter, asOf);
+    let rows: Record<string, any>[] = [];
+    try {
+      rows = (await db.query(built.text, built.params)).rows;
+    } catch (err) {
+      rethrowDb(err);
+    }
+    filterMatched = rows.length;
+    for (const r of rows) {
+      const m = rowToMember(r);
+      byId.set(m.memberId, m);
+    }
+  }
+
+  if (includeIds.length) {
+    let rows: Record<string, any>[] = [];
+    try {
+      rows = (await db.query(
+        `select m.id as member_id, m.family_id, m.location_id, m.birth_date, m.status,
+                null::text as program, null::text as rank_id, null::text as rank_name, null::text as rank_canonical
+           from members m
+          where m.id = any($1::uuid[])`,
+        [includeIds],
+      )).rows;
+    } catch (err) {
+      rethrowDb(err);
+    }
+    for (const r of rows) {
+      const m = rowToMember(r);
+      // A hand-picked member must still be one this actor can see.
+      if (!canSeeLocation(actor, m.locationId)) {
+        throw new CrmError(404, 'not_found', 'Not found.');
+      }
+      if (!byId.has(m.memberId)) byId.set(m.memberId, m);
+    }
+  }
+
+  for (const id of excludeIds) byId.delete(id);
+
+  const members = [...byId.values()];
+  const willSend: RecipientLine[] = [];
+  const suppressed: RecipientLine[] = [];
+  const seenAddr = new Set<string>();
+  const isAddrSuppressed = suppressionCheckFor(db, 'email');
+
+  for (const member of members) {
+    let emails: string[] = [];
+    try {
+      emails = await resolveEmailRecipients(
+        db,
+        { trigger: 'bulk_broadcast', locationId: member.locationId, memberId: member.memberId, familyId: member.familyId },
+        member.familyId,
+      );
+    } catch (err) {
+      rethrowDb(err);
+    }
+    for (const email of emails) {
+      if (!isValidEmail(email)) continue;
+      const key = email.trim().toLowerCase();
+      if (seenAddr.has(key)) continue;
+      seenAddr.add(key);
+      const line: RecipientLine = { memberId: member.memberId, email: email.trim() };
+      if (await isAddrSuppressed(email)) suppressed.push(line);
+      else willSend.push(line);
+    }
+  }
+
+  return {
+    memberIds: members.map(m => m.memberId),
+    filterMatched,
+    willSend,
+    suppressed,
+  };
+}
+
+/** Location scope for an audience filter: a known school this actor can see. */
+function scopeLocation(actor: Actor, location: unknown): string {
+  const loc = String(location ?? '').trim();
+  if (!isLocationId(loc)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+  if (!canSeeLocation(actor, loc)) throw new CrmError(404, 'not_found', 'Not found.');
+  return loc;
+}
+
+// ---------------------------------------------------------------------------
+// Count (live preview)
+// ---------------------------------------------------------------------------
+
+/**
+ * The live-preview count for a filter: `{ matched, suppressed }`. `matched` is how
+ * many members the filter matches; `suppressed` is how many of their resolved
+ * addresses are hard-suppressed (and would be skipped). Finance + location scoped.
+ */
+export async function countAudience(
+  pool: Sql,
+  actor: Actor,
+  filter: AudienceFilter,
+  asOf?: string,
+): Promise<{ matched: number; suppressed: number }> {
+  assertFinance(actor);
+  if (findCardPayload(filter as unknown)) {
+    throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. An audience count never charges.');
+  }
+  scopeLocation(actor, filter.location);
+  const resolved = await resolveRecipients(pool, actor, { filter, asOf });
+  return { matched: resolved.filterMatched, suppressed: resolved.suppressed.length };
+}
+
+// ---------------------------------------------------------------------------
+// Preview (record a gated broadcast)
+// ---------------------------------------------------------------------------
+
+export type PreviewInput = {
+  locationId: string;
+  subject: string;
+  filter?: AudienceFilter;
+  includeIds?: string[];
+  excludeIds?: string[];
+  /** Re-preview an existing draft/previewed broadcast in place (UPSERT). */
+  broadcastId?: string;
+  asOf?: string;
+};
+
+function assertSubject(raw: unknown): string {
+  const subject = String(raw ?? '').trim();
+  if (!subject || subject.length > 200) {
+    throw new CrmError(400, 'bad_subject', 'Write a subject under 200 characters.');
+  }
+  return subject;
+}
+
+/**
+ * Resolve the recipient basket and RECORD it as a gated `email_broadcasts` row
+ * (status `previewed`, `dry_run` true) with its recipient children. Idempotent when
+ * `broadcastId` names an existing draft/previewed row for this location — the
+ * snapshot, counts, and children are replaced in place. Sends NOTHING.
+ *
+ * Finance + location scoped; rejects a card/phone payload up front. The From is the
+ * selected location's identity (`senderForLocation`).
+ */
+export async function previewBroadcast(
+  pool: SqlPool,
+  actor: Actor,
+  input: PreviewInput,
+): Promise<DispatchResult> {
+  assertFinance(actor);
+  if (findCardPayload(input as unknown)) {
+    throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. A broadcast preview never charges.');
+  }
+  const locationId = scopeLocation(actor, input.locationId);
+  const subject = assertSubject(input.subject);
+  // The filter (when present) must target the same school as the broadcast.
+  if (input.filter) {
+    const filterLoc = scopeLocation(actor, input.filter.location);
+    if (filterLoc !== locationId) {
+      throw new CrmError(400, 'location_mismatch', 'The audience filter must target the broadcast location.');
+    }
+  }
+
+  const sender = await senderForLocation(pool, locationId);
+  const resolved = await resolveRecipients(pool, actor, {
+    filter: input.filter,
+    includeIds: input.includeIds,
+    excludeIds: input.excludeIds,
+    asOf: input.asOf,
+  });
+
+  const audience = {
+    filter: input.filter ?? null,
+    includeIds: cleanList(input.includeIds),
+    excludeIds: cleanList(input.excludeIds),
+    matched: resolved.filterMatched,
+  };
+
+  let broadcast: Record<string, any> | null = null;
+  try {
+    broadcast = await withTxLocal(pool, async client => {
+      let id = input.broadcastId && isUuid(input.broadcastId) ? input.broadcastId : null;
+      if (id) {
+        const up = await client.query(
+          `update email_broadcasts
+              set subject = $2, from_name = $3, from_email = $4, reply_to = $5,
+                  audience_json = $6::jsonb, recipient_count = $7, suppressed_count = $8,
+                  status = 'previewed', dry_run = true, actor = $9, updated_at = now()
+            where id = $1 and location_id = $10 and status in ('draft', 'previewed')
+          returning id, location_id, subject, from_name, from_email, reply_to, audience_json,
+                    recipient_count, suppressed_count, status, dry_run, actor, created_at, updated_at`,
+          [id, subject, sender.fromName, sender.fromEmail, sender.replyTo,
+            JSON.stringify(audience), resolved.willSend.length, resolved.suppressed.length,
+            actor.email, locationId],
+        );
+        if (!up.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+        broadcast = up.rows[0];
+        await client.query(`delete from email_broadcast_recipients where broadcast_id = $1`, [id]);
+      } else {
+        const ins = await client.query(
+          `insert into email_broadcasts
+             (location_id, subject, from_name, from_email, reply_to, audience_json,
+              recipient_count, suppressed_count, status, dry_run, actor)
+           values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, 'previewed', true, $9)
+          returning id, location_id, subject, from_name, from_email, reply_to, audience_json,
+                    recipient_count, suppressed_count, status, dry_run, actor, created_at, updated_at`,
+          [locationId, subject, sender.fromName, sender.fromEmail, sender.replyTo,
+            JSON.stringify(audience), resolved.willSend.length, resolved.suppressed.length, actor.email],
+        );
+        broadcast = ins.rows[0];
+        id = String(broadcast.id);
+      }
+      for (const line of resolved.willSend) {
+        await client.query(
+          `insert into email_broadcast_recipients (broadcast_id, member_id, email, skip_reason)
+           values ($1, $2, $3, null)`,
+          [id, line.memberId, line.email],
+        );
+      }
+      for (const line of resolved.suppressed) {
+        await client.query(
+          `insert into email_broadcast_recipients (broadcast_id, member_id, email, skip_reason)
+           values ($1, $2, $3, 'suppressed')`,
+          [id, line.memberId, line.email],
+        );
+      }
+      return broadcast;
+    });
+  } catch (err) {
+    rethrowDb(err);
+  }
+
+  return {
+    status: input.broadcastId ? 200 : 201,
+    body: {
+      broadcast: publicBroadcast(broadcast!),
+      sender,
+      willSend: resolved.willSend,
+      suppressed: resolved.suppressed,
+      counts: {
+        matched: resolved.filterMatched,
+        members: resolved.memberIds.length,
+        willSend: resolved.willSend.length,
+        suppressed: resolved.suppressed.length,
+      },
+      dryRun: true as const,
+      sent: false as const,
+    },
+  };
+}
+
+async function withTxLocal<T>(pool: SqlPool, fn: (client: Sql) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('begin');
+    const out = await fn(client);
+    await client.query('commit');
+    return out;
+  } catch (err) {
+    try { await client.query('rollback'); } catch { /* original error wins */ }
+    throw err;
+  } finally {
+    client.release?.();
+  }
+}
+
+function publicBroadcast(row: Record<string, any>) {
+  return {
+    id: String(row.id),
+    locationId: String(row.location_id),
+    subject: String(row.subject),
+    from: {
+      name: row.from_name == null ? null : String(row.from_name),
+      email: row.from_email == null ? null : String(row.from_email),
+      replyTo: row.reply_to == null ? null : String(row.reply_to),
+    },
+    audience: row.audience_json ?? {},
+    recipientCount: Number(row.recipient_count),
+    suppressedCount: Number(row.suppressed_count),
+    status: String(row.status),
+    dryRun: row.dry_run !== false,
+    actor: row.actor == null ? null : String(row.actor),
+    createdAt: row.created_at ? String(row.created_at) : null,
+    updatedAt: row.updated_at ? String(row.updated_at) : null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// List / drill
+// ---------------------------------------------------------------------------
+
+/** List recent broadcasts the actor can see (owner → all; staff → their schools). */
+export async function listBroadcasts(
+  pool: Sql,
+  actor: Actor,
+  opts: { location?: string | null } = {},
+): Promise<DispatchResult> {
+  assertFinance(actor);
+  const owner = seesAllSchools(platformRoleOf(actor));
+  const location = opts.location ? scopeLocation(actor, opts.location) : null;
+  let rows: Record<string, any>[] = [];
+  try {
+    rows = (await pool.query(
+      `select id, location_id, subject, from_name, from_email, reply_to, audience_json,
+              recipient_count, suppressed_count, status, dry_run, actor, created_at, updated_at
+         from email_broadcasts
+        where ($1::text is null or location_id = $1)
+          and ($2 = true or location_id = any($3::text[]))
+        order by created_at desc
+        limit 100`,
+      [location, owner, actor.locationIds],
+    )).rows;
+  } catch (err) {
+    rethrowDb(err);
+  }
+  return { status: 200, body: { broadcasts: rows.map(publicBroadcast), sent: false } };
+}
+
+/** One broadcast with its resolved recipient lines (the picker's drill-in). */
+export async function getBroadcast(pool: Sql, actor: Actor, id: string): Promise<DispatchResult> {
+  assertFinance(actor);
+  if (!isUuid(id)) throw new CrmError(400, 'bad_id', 'Use a uuid.');
+  let row: Record<string, any> | undefined;
+  let recipients: Record<string, any>[] = [];
+  try {
+    row = (await pool.query(
+      `select id, location_id, subject, from_name, from_email, reply_to, audience_json,
+              recipient_count, suppressed_count, status, dry_run, actor, created_at, updated_at
+         from email_broadcasts where id = $1`,
+      [id],
+    )).rows[0];
+    if (!row) throw new CrmError(404, 'not_found', 'Not found.');
+    if (!canSeeLocation(actor, String(row.location_id))) throw new CrmError(404, 'not_found', 'Not found.');
+    recipients = (await pool.query(
+      `select member_id, email, skip_reason
+         from email_broadcast_recipients where broadcast_id = $1
+        order by skip_reason nulls first, email`,
+      [id],
+    )).rows;
+  } catch (err) {
+    rethrowDb(err);
+  }
+  return {
+    status: 200,
+    body: {
+      broadcast: publicBroadcast(row!),
+      willSend: recipients.filter(r => r.skip_reason == null)
+        .map(r => ({ memberId: r.member_id == null ? null : String(r.member_id), email: String(r.email) })),
+      suppressed: recipients.filter(r => r.skip_reason != null)
+        .map(r => ({ memberId: r.member_id == null ? null : String(r.member_id), email: String(r.email), reason: String(r.skip_reason) })),
+      sent: false,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Send — a DELIBERATELY guarded stub. This build never puts email on the wire.
+// ---------------------------------------------------------------------------
+
+export type SendBroadcastEnv = { AUTOMATION_DELIVERY_ENABLED?: string };
+export type SendBroadcastDeps = { sender?: EmailSender };
+
+/**
+ * The real-send entry point — mirrored on the delivery adapters' gating and kept a
+ * STUB in this build. It refuses with `email_delivery_disabled` whenever the single
+ * `AUTOMATION_DELIVERY_ENABLED` gate is not `'1'` (the only state this build ships),
+ * and it NEVER calls `deps.sender` — no Resend request, no `fetch`, nothing on the
+ * wire. Even past the gate it throws `broadcast_send_not_implemented`: the live send
+ * loop is intentionally not built here and is a future, owner-gated step. The guard
+ * is first so a mis-wired caller can never send.
+ */
+export async function sendBroadcast(
+  _pool: SqlPool,
+  actor: Actor,
+  _input: PreviewInput,
+  env: SendBroadcastEnv | undefined,
+  _deps: SendBroadcastDeps = {},
+): Promise<DispatchResult> {
+  assertFinance(actor);
+  if (env?.AUTOMATION_DELIVERY_ENABLED !== '1') {
+    throw new CrmError(403, 'email_delivery_disabled', 'Email delivery is off. AUTOMATION_DELIVERY_ENABLED=1 is required to send.');
+  }
+  // Even with delivery enabled, this build has no live broadcast send path. The
+  // recipient resolution + gated preview are what ship; the actual per-location send
+  // loop is a future, owner-gated step and is intentionally not implemented here.
+  throw new CrmError(501, 'broadcast_send_not_implemented', 'Live broadcast send is not available in this build.');
+}
+
+// ---------------------------------------------------------------------------
+// HTTP dispatch
+// ---------------------------------------------------------------------------
+
+/**
+ * Matches the segmented bulk-email routes:
+ *   POST /v1/audience/count                 — filter → { matched, suppressed }
+ *   POST /v1/broadcasts/preview             — filter + include/exclude → recipients + gated broadcast
+ *   GET  /v1/broadcasts                     — list recent broadcasts
+ *   GET  /v1/broadcasts/:id                 — one broadcast + recipient lines
+ *   GET  /v1/locations/:id/email-sender     — the per-location From/Reply-To
+ * All finance + location scoped. No real send.
+ */
+export function isAudiencePath(method: string, parts: string[]): boolean {
+  if (parts[0] !== 'v1') return false;
+  if (parts[1] === 'audience' && parts[2] === 'count' && parts.length === 3) return method === 'POST';
+  if (parts[1] === 'broadcasts') {
+    if (parts.length === 2) return method === 'GET';
+    if (parts.length === 3 && parts[2] === 'preview') return method === 'POST';
+    if (parts.length === 3) return method === 'GET';
+    return false;
+  }
+  if (parts[1] === 'locations' && parts[3] === 'email-sender' && parts.length === 4) return method === 'GET';
+  return false;
+}
+
+export async function handleAudience(ctx: {
+  method: string;
+  parts: string[];
+  search: URLSearchParams;
+  actor: Actor | null;
+  body: Record<string, unknown>;
+  pool: SqlPool;
+  env?: SendBroadcastEnv;
+}): Promise<DispatchResult> {
+  if (!ctx.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  const { parts, body } = ctx;
+
+  if (parts[1] === 'audience' && parts[2] === 'count') {
+    const filter = readFilter(body.filter ?? body);
+    return { status: 200, body: { ...(await countAudience(ctx.pool, ctx.actor, filter, readAsOf(body))), sent: false } };
+  }
+
+  if (parts[1] === 'broadcasts' && parts[2] === 'preview') {
+    return previewBroadcast(ctx.pool, ctx.actor, {
+      locationId: String(body.locationId ?? body.location ?? ''),
+      subject: String(body.subject ?? ''),
+      filter: body.filter ? readFilter(body.filter) : undefined,
+      includeIds: cleanList(body.includeIds),
+      excludeIds: cleanList(body.excludeIds),
+      broadcastId: body.broadcastId ? String(body.broadcastId) : undefined,
+      asOf: readAsOf(body),
+    });
+  }
+
+  if (parts[1] === 'broadcasts' && parts.length === 2) {
+    return listBroadcasts(ctx.pool, ctx.actor, { location: ctx.search.get('locationId') ?? ctx.search.get('location') });
+  }
+
+  if (parts[1] === 'broadcasts' && parts.length === 3) {
+    return getBroadcast(ctx.pool, ctx.actor, parts[2]);
+  }
+
+  if (parts[1] === 'locations' && parts[3] === 'email-sender') {
+    const locationId = scopeLocation(ctx.actor, parts[2]);
+    assertFinance(ctx.actor);
+    return { status: 200, body: { sender: await senderForLocation(ctx.pool, locationId), sent: false } };
+  }
+
+  throw new CrmError(404, 'not_found', 'Not found.');
+}
+
+function readAsOf(body: Record<string, unknown>): string | undefined {
+  const raw = body.asOf ?? body.as_of;
+  return raw == null ? undefined : String(raw);
+}
+
+/** Parse an untrusted filter body into an AudienceFilter (location required). */
+export function readFilter(raw: unknown): AudienceFilter {
+  const b = (raw && typeof raw === 'object') ? raw as Record<string, unknown> : {};
+  const location = String(b.location ?? b.locationId ?? b.location_id ?? '').trim();
+  const num = (v: unknown): number | null => {
+    if (v == null || v === '') return null;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0 || n > 120) throw new CrmError(400, 'bad_age', 'Ages must be 0–120.');
+    return Math.floor(n);
+  };
+  return {
+    location,
+    programs: cleanList(b.programs),
+    ranks: cleanList(b.ranks),
+    ageMin: num(b.ageMin ?? b.age_min),
+    ageMax: num(b.ageMax ?? b.age_max),
+    status: b.status == null ? 'active' : String(b.status),
+  };
+}
