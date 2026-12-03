@@ -39,6 +39,7 @@ import { isRefundPath, postAccountAdjustment } from '../../src/refunds.ts';
 import { handleSchoolGates, isSchoolGatePath } from '../../src/charge-ledger.ts';
 import { handleJan1Amounts, isJan1AmountPath } from '../../src/jan1-amounts.ts';
 import { handleTaxReceipts, isTaxReceiptPath } from '../../src/tax.ts';
+import { handleRank, isRankPath } from '../../src/rank.ts';
 import { handleShadowRuns, isShadowBillingPath } from '../../src/shadow-billing.ts';
 import { handleParallelReconcile, isParallelReconcilePath } from '../../src/parallel-reconcile.ts';
 import { handleQboParallel, isQboParallelPath } from '../../src/qbo-parallel.ts';
@@ -89,6 +90,11 @@ export type CrmRuntimeEnv = {
    *  self-service booking/cancel path dark: the route returns disabled and reads
    *  and writes nothing. Scheduling-only; a reserved or waitlisted seat never charges. */
   BOOKING_ENABLED?: string;
+  /** Member self-service rank correction (member rank & belt system). Off ('0')
+   *  ships the write path dark: the self-report and instructor-confirm endpoints
+   *  return disabled and write nothing. Reads stay available. Rank is a record;
+   *  nothing here ever charges. */
+  RANK_SELF_SERVICE_ENABLED?: string;
   WATCHLIST_WEBHOOK_SECRET?: string;
   /** Resend email provider. The API key is a secret (`wrangler secret put`); the
    *  from-addresses are non-secret verified-identity config. Email delivery is
@@ -621,6 +627,25 @@ export async function dispatchCrm(input: {
         search: url.searchParams,
         actor,
         body: await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Member rank & belt system (member-portal belt progression + self-service
+    // rank correction). GET /v1/members/:id/rank reads a member's verified rank,
+    // any pending self-report, the next belt, and the projected test date. POST
+    // .../rank/correct lets a MEMBER self-correct within ±2 ranks (recorded pending
+    // an instructor's confirmation; the verified rank does NOT move). POST
+    // /v1/rank-requests/:id/confirm is the instructor's confirm/deny (confirm sets
+    // the verified rank). The writes are gated behind RANK_SELF_SERVICE_ENABLED
+    // (default off ⇒ 503); reads stay available. It writes ONLY its own tables
+    // (member_belt_status, rank_change_requests) and NEVER charges a card.
+    if (isRankPath(method, parts)) {
+      return await handleRank({
+        method,
+        parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
         env,
       });
