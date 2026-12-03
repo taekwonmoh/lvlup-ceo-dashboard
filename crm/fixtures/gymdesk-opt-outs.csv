@@ -1,0 +1,4 @@
+channel,address,reason,location,member_id
+email,drew.sample@example.test,unsubscribe,East Madison,10000004
+email,avery.sample@example.test,opt_out,Waunakee,10000001
+sms,+15555550100,stop,Waunakee,10000001

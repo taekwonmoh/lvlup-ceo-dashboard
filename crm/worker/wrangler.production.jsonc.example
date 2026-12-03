@@ -1,33 +1,40 @@
 // wrangler.production.jsonc.EXAMPLE — reference shape only. NOT loaded by wrangler.
 //
 // This file ends in `.example` on purpose: wrangler never reads it, so it cannot
-// route traffic or change a deploy. It is a template the owner can consult (or copy)
-// when standing up the production Worker. The ACTIVE config is `wrangler.jsonc`, and
-// a production deploy ships THAT file unchanged (see crm/docs/deploy-runbook.md).
+// route traffic or change a deploy. It is a template the owner can copy when
+// standing up production. Do not deploy it from this repository, and do not create
+// the Worker or the Hyperdrive config from this file as part of a code change.
 //
-// The only production-specific difference from `wrangler.jsonc` is the OPTIONAL,
-// owner-only custom-domain attach — shown here COMMENTED OUT. Do not uncomment it in
-// the active `wrangler.jsonc` until going live (deploy-runbook.md §4); doing so
-// reverses the "api.lvlupma.com stays unattached" guard.
+// Production is a separate Worker name and a separate Hyperdrive config.
+// Do not reuse the sandbox Worker name lvlup-crm-api.
+// Do not reuse the sandbox Hyperdrive id d711e181a6bb4f869ca9ac79f69382f7.
+// Do not run `wrangler hyperdrive update` on that sandbox id to point it at
+// the production database. That would move the sandbox Worker onto production.
+// The committed sandbox config stays worker/wrangler.jsonc.
+//
+// The production differences from `wrangler.jsonc` are the Worker name and the
+// Hyperdrive id. The custom-domain attach stays COMMENTED OUT. Do not uncomment it
+// in the sandbox `wrangler.jsonc`. Uncomment it only in the production copy at
+// go-live (deploy-runbook.md §4).
 //
 // Secrets are NEVER in this file — they are set with `wrangler secret put` (see
 // crm/docs/secrets-and-env.md §b). The Supabase password is NEVER here — it lives in
 // the Hyperdrive config (secrets-and-env.md §c).
 {
-  "name": "lvlup-crm-api",
+  "name": "lvlup-crm-api-prod",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-26",
   "compatibility_flags": ["nodejs_compat"],
 
   // Initial prod deploy keeps workers_dev true and NO route — the Worker answers at
-  // lvlup-crm-api.<subdomain>.workers.dev. Attaching the custom domain is a separate,
-  // deliberate go-live step.
+  // lvlup-crm-api-prod.<subdomain>.workers.dev. Attaching the custom domain is a
+  // separate, deliberate go-live step. This file does not create that Worker.
   "workers_dev": true,
   "preview_urls": false,
 
   // ── OWNER-ONLY GO-LIVE STEP — leave commented until api.lvlupma.com should attach ──
-  // Uncommenting this (in the ACTIVE wrangler.jsonc, then `wrangler deploy`) attaches
-  // the custom domain. The committed active config must NOT carry this block.
+  // Uncommenting this in the production copy, then deploying that copy, attaches
+  // the custom domain. The committed sandbox wrangler.jsonc must NOT carry this block.
   // "routes": [
   //   { "pattern": "api.lvlupma.com", "custom_domain": true }
   // ],
@@ -37,13 +44,13 @@
     "traces": { "enabled": true }
   },
 
-  // Hyperdrive config lvlup-crm-db. The id is not a secret; the DB password it yields
-  // stays inside Hyperdrive and is never written here. Point this id's config at the
-  // PRODUCTION Supabase Postgres (see deploy-runbook.md §1.2).
+  // A NEW Hyperdrive config for the production database. Replace the placeholder.
+  // Do not put the sandbox id d711e181a6bb4f869ca9ac79f69382f7 here.
+  // The database password stays inside that new Hyperdrive config.
   "hyperdrive": [
     {
       "binding": "HYPERDRIVE",
-      "id": "d711e181a6bb4f869ca9ac79f69382f7"
+      "id": "REPLACE_WITH_NEW_PRODUCTION_HYPERDRIVE_ID"
     }
   ],
 

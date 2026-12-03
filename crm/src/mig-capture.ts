@@ -1,0 +1,770 @@
+/**
+ * mig-archive — capture the GymDesk exports the earlier mig-* loaders do not
+ * write, including former and inactive members.
+ *
+ * importStaging still creates live memberships for active and hold members
+ * only. This module records everyone else, plus payment history, bookings,
+ * leads and trials, notes, pro shop sales, waiver document references, and
+ * email/SMS opt-outs. Former members' check-ins and rank awards are recorded
+ * here because mig-history skips anyone importStaging did not keep.
+ *
+ * It writes only the imported_* archive tables and message_suppressions (so an
+ * existing opt-out stays suppressed). It does not create a membership, does
+ * not charge, does not delete, and does not cancel GymDesk.
+ */
+import { normalizeSuppressionAddress } from './message-suppressions.ts';
+import type {
+  BookingExportRow,
+  CheckinRow,
+  ExportRejection,
+  LeadExportRow,
+  MemberNoteExportRow,
+  OptOutExportRow,
+  PaymentHistoryRow,
+  ProShopExportRow,
+  RankHistoryRow,
+  WaiverDocumentExportRow,
+} from './gymdesk-export.ts';
+
+export type Db = {
+  query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }>;
+};
+
+export type ArchiveMember = {
+  memberId: string;
+  locationId: string;
+  status: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  plan: string;
+  joined: string | null;
+};
+
+const LIVE = new Set(['active', 'hold']);
+
+/** True for inactive, cancelled, former, and any other non-billing status. */
+export function isFormerStatus(status: string): boolean {
+  const value = String(status || '').trim().toLowerCase();
+  return value !== '' && !LIVE.has(value);
+}
+
+export type RosterPerson = ArchiveMember & { former: boolean };
+
+export function rosterFromMembers(members: ArchiveMember[]): Map<string, RosterPerson> {
+  const roster = new Map<string, RosterPerson>();
+  for (const member of members) {
+    const memberId = String(member.memberId || '').trim();
+    const locationId = String(member.locationId || '').trim();
+    if (!memberId || !locationId || roster.has(memberId)) continue;
+    roster.set(memberId, {
+      ...member,
+      memberId,
+      locationId,
+      status: String(member.status || '').trim().toLowerCase(),
+      former: isFormerStatus(member.status),
+    });
+  }
+  return roster;
+}
+
+export type PlannedFormerMember = {
+  locationId: string;
+  memberId: string;
+  status: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  planName: string;
+  joinedOn: string | null;
+};
+
+export type PlannedPayment = PaymentHistoryRow & { locationId: string };
+export type PlannedBooking = BookingExportRow & { locationId: string };
+export type PlannedNote = MemberNoteExportRow & { locationId: string };
+export type PlannedProShop = ProShopExportRow & { locationId: string };
+export type PlannedWaiver = WaiverDocumentExportRow & { locationId: string };
+export type PlannedOptOut = {
+  ref: string;
+  channel: 'email' | 'sms';
+  address: string;
+  reason: 'email_unsubscribe' | 'sms_stop';
+  locationId: string;
+  memberId: string;
+};
+export type PlannedCheckin = {
+  ref: string;
+  memberId: string;
+  locationId: string;
+  checkinOn: string;
+  className: string;
+  program: string;
+  instructor: string;
+};
+export type PlannedRank = {
+  ref: string;
+  memberId: string;
+  locationId: string;
+  rank: string;
+  program: string;
+  awardedOn: string | null;
+  eventType: string;
+  instructor: string;
+};
+
+export type ArchiveSkip = { entity: string; ref: string; reason: string };
+
+export type ArchivePlan = {
+  formerMembers: PlannedFormerMember[];
+  payments: PlannedPayment[];
+  bookings: PlannedBooking[];
+  leads: LeadExportRow[];
+  notes: PlannedNote[];
+  proShop: PlannedProShop[];
+  waiverDocuments: PlannedWaiver[];
+  emailOptOuts: PlannedOptOut[];
+  smsOptOuts: PlannedOptOut[];
+  formerCheckins: PlannedCheckin[];
+  formerRanks: PlannedRank[];
+  skipped: ArchiveSkip[];
+  rejections: ExportRejection[];
+};
+
+export type ArchiveInput = {
+  members: ArchiveMember[];
+  payments?: PaymentHistoryRow[];
+  bookings?: BookingExportRow[];
+  leads?: LeadExportRow[];
+  notes?: MemberNoteExportRow[];
+  proShop?: ProShopExportRow[];
+  waivers?: WaiverDocumentExportRow[];
+  optOuts?: OptOutExportRow[];
+  checkins?: CheckinRow[];
+  ranks?: RankHistoryRow[];
+  parserRejected?: ExportRejection[];
+};
+
+function slug(value: string): string {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+}
+
+function homeOf(roster: Map<string, RosterPerson>, memberId: string, rowLocation: string): string {
+  if (rowLocation) return rowLocation;
+  return roster.get(memberId)?.locationId || '';
+}
+
+function skip(plan: ArchivePlan, entity: string, ref: string, reason: string) {
+  plan.skipped.push({ entity, ref, reason });
+}
+
+/**
+ * The rows the loader will write. Pure: same input, same plan. A member is
+ * kept when the members export placed them at a canonical school, whatever
+ * their status. Active and hold members are not copied into the former-member
+ * table. Their payments, notes, bookings, waivers, and pro shop rows are.
+ */
+export function planGymdeskArchive(input: ArchiveInput): ArchivePlan {
+  const roster = rosterFromMembers(input.members);
+  const plan: ArchivePlan = {
+    formerMembers: [],
+    payments: [],
+    bookings: [],
+    leads: [],
+    notes: [],
+    proShop: [],
+    waiverDocuments: [],
+    emailOptOuts: [],
+    smsOptOuts: [],
+    formerCheckins: [],
+    formerRanks: [],
+    skipped: [],
+    rejections: [...(input.parserRejected || [])],
+  };
+  const seen = new Set<string>();
+  const take = (ref: string) => {
+    if (seen.has(ref)) return false;
+    seen.add(ref);
+    return true;
+  };
+
+  for (const person of roster.values()) {
+    if (!person.former) continue;
+    plan.formerMembers.push({
+      locationId: person.locationId,
+      memberId: person.memberId,
+      status: person.status,
+      firstName: person.firstName,
+      lastName: person.lastName,
+      email: person.email,
+      planName: person.plan,
+      joinedOn: person.joined,
+    });
+  }
+
+  for (const row of input.payments || []) {
+    if (!take(row.ref)) continue;
+    const person = roster.get(row.memberId);
+    if (!person) {
+      skip(plan, 'payments', row.ref, 'member_not_in_export');
+      continue;
+    }
+    const locationId = homeOf(roster, row.memberId, row.locationId);
+    if (!locationId) {
+      skip(plan, 'payments', row.ref, 'unknown_location');
+      continue;
+    }
+    plan.payments.push({ ...row, locationId });
+  }
+
+  for (const row of input.bookings || []) {
+    if (!take(row.ref)) continue;
+    if (row.kind === 'member' || row.memberId) {
+      if (!roster.has(row.memberId)) {
+        skip(plan, 'bookings', row.ref, 'member_not_in_export');
+        continue;
+      }
+    } else if (!row.leadId) {
+      skip(plan, 'bookings', row.ref, 'member_not_in_export');
+      continue;
+    }
+    const locationId = row.memberId
+      ? homeOf(roster, row.memberId, row.locationId)
+      : row.locationId;
+    if (!locationId) {
+      skip(plan, 'bookings', row.ref, 'unknown_location');
+      continue;
+    }
+    plan.bookings.push({ ...row, locationId });
+  }
+
+  for (const row of input.leads || []) {
+    if (!row.locationId) {
+      skip(plan, 'leads', row.leadId, 'unknown_location');
+      continue;
+    }
+    const ref = `lead:${row.locationId}:${row.leadId}`;
+    if (!take(ref)) continue;
+    plan.leads.push(row);
+  }
+
+  for (const row of input.notes || []) {
+    if (!take(row.ref)) continue;
+    if (!roster.has(row.memberId)) {
+      skip(plan, 'notes', row.ref, 'member_not_in_export');
+      continue;
+    }
+    const locationId = homeOf(roster, row.memberId, row.locationId);
+    if (!locationId) {
+      skip(plan, 'notes', row.ref, 'unknown_location');
+      continue;
+    }
+    plan.notes.push({ ...row, locationId });
+  }
+
+  for (const row of input.proShop || []) {
+    if (!take(row.ref)) continue;
+    if (row.memberId && !roster.has(row.memberId)) {
+      skip(plan, 'proShop', row.ref, 'member_not_in_export');
+      continue;
+    }
+    const locationId = row.memberId
+      ? homeOf(roster, row.memberId, row.locationId)
+      : row.locationId;
+    if (!locationId) {
+      skip(plan, 'proShop', row.ref, 'unknown_location');
+      continue;
+    }
+    plan.proShop.push({ ...row, locationId });
+  }
+
+  for (const row of input.waivers || []) {
+    if (!take(row.ref)) continue;
+    if (!roster.has(row.memberId)) {
+      skip(plan, 'waiverDocuments', row.ref, 'member_not_in_export');
+      continue;
+    }
+    const locationId = homeOf(roster, row.memberId, row.locationId);
+    if (!locationId) {
+      skip(plan, 'waiverDocuments', row.ref, 'unknown_location');
+      continue;
+    }
+    plan.waiverDocuments.push({ ...row, locationId });
+  }
+
+  for (const row of input.optOuts || []) {
+    const address = normalizeSuppressionAddress(row.channel, row.address);
+    if (!address) {
+      plan.rejections.push({
+        row: 0,
+        reason: 'bad_address',
+        message: `Opt-out ${row.ref} is not a usable ${row.channel} address.`,
+      });
+      skip(plan, 'optOuts', row.ref, 'bad_address');
+      continue;
+    }
+    const ref = `opt:${row.channel}:${address}`;
+    const locationId = row.memberId
+      ? homeOf(roster, row.memberId, row.locationId)
+      : row.locationId;
+    if (!locationId) {
+      plan.rejections.push({
+        row: 0,
+        reason: 'unknown_location',
+        message: `Opt-out ${ref} has no school.`,
+      });
+      skip(plan, 'optOuts', ref, 'unknown_location');
+      continue;
+    }
+    if (!take(ref)) continue;
+    const planned: PlannedOptOut = {
+      ref,
+      channel: row.channel,
+      address,
+      reason: row.channel === 'sms' ? 'sms_stop' : 'email_unsubscribe',
+      locationId,
+      memberId: row.memberId,
+    };
+    if (row.channel === 'sms') plan.smsOptOuts.push(planned);
+    else plan.emailOptOuts.push(planned);
+  }
+
+  for (const row of input.checkins || []) {
+    const person = roster.get(row.memberId);
+    if (!person?.former) continue;
+    const locationId = homeOf(roster, row.memberId, row.locationId);
+    if (!locationId) continue;
+    const ref = `fci:${row.memberId}:${row.date}:${slug(row.className || row.program || 'class')}`;
+    if (!take(ref)) continue;
+    plan.formerCheckins.push({
+      ref,
+      memberId: row.memberId,
+      locationId,
+      checkinOn: row.date,
+      className: row.className,
+      program: row.program,
+      instructor: row.instructor,
+    });
+  }
+
+  for (const row of input.ranks || []) {
+    const person = roster.get(row.memberId);
+    if (!person?.former) continue;
+    const ref = `frank:${row.memberId}:${slug(row.rank)}:${row.awardedOn || 'none'}`;
+    if (!take(ref)) continue;
+    plan.formerRanks.push({
+      ref,
+      memberId: row.memberId,
+      locationId: person.locationId,
+      rank: row.rank,
+      program: row.program,
+      awardedOn: row.awardedOn,
+      eventType: row.type,
+      instructor: row.instructor,
+    });
+  }
+
+  return plan;
+}
+
+export type RowOutcome = 'inserted' | 'updated' | 'unchanged';
+
+export type ArchiveSummary = {
+  source: 'gymdesk-archive';
+  charges: false;
+  deletes: false;
+  cancels: false;
+  formerMembers: number;
+  payments: number;
+  bookings: number;
+  leads: number;
+  notes: number;
+  proShop: number;
+  waiverDocuments: number;
+  emailOptOuts: number;
+  smsOptOuts: number;
+  formerCheckins: number;
+  formerRanks: number;
+  inserted: number;
+  updated: number;
+  unchanged: number;
+  skipped: ArchiveSkip[];
+  rejections: ExportRejection[];
+};
+
+function tally(summary: ArchiveSummary, outcome: RowOutcome) {
+  summary[outcome] += 1;
+}
+
+async function memberUuid(client: Db, cache: Map<string, string | null>, memberId: string): Promise<string | null> {
+  if (!memberId) return null;
+  if (cache.has(memberId)) return cache.get(memberId) ?? null;
+  const found = await client.query(
+    `select id from members where firebase_student_key = $1 limit 1`,
+    [`gymdesk_${memberId}`],
+  );
+  const id = found.rows[0] ? String(found.rows[0].id) : null;
+  cache.set(memberId, id);
+  return id;
+}
+
+async function saveByRef(client: Db, spec: {
+  select: string;
+  selectParams: unknown[];
+  insert: string;
+  insertParams: unknown[];
+  update: string;
+  updateParams: unknown[];
+  same: (prev: Record<string, unknown>) => boolean;
+}): Promise<RowOutcome> {
+  const existing = await client.query(spec.select, spec.selectParams);
+  const prev = existing.rows[0];
+  if (!prev) {
+    await client.query(spec.insert, spec.insertParams);
+    return 'inserted';
+  }
+  if (spec.same(prev)) return 'unchanged';
+  await client.query(spec.update, spec.updateParams);
+  return 'updated';
+}
+
+function same(prev: Record<string, unknown>, next: Record<string, unknown>, keys: string[]): boolean {
+  return keys.every(key => String(prev[key] ?? '') === String(next[key] ?? ''));
+}
+
+/**
+ * Write the archive plan. Opens no network connection. The only live table it
+ * touches is message_suppressions, and only to upsert an opt-out.
+ */
+export async function importGymdeskArchive(client: Db, input: ArchiveInput): Promise<ArchiveSummary> {
+  const plan = planGymdeskArchive(input);
+  await client.query(`select crm_private.set_actor('import', '', '')`);
+  const cache = new Map<string, string | null>();
+  const summary: ArchiveSummary = {
+    source: 'gymdesk-archive',
+    charges: false,
+    deletes: false,
+    cancels: false,
+    formerMembers: plan.formerMembers.length,
+    payments: plan.payments.length,
+    bookings: plan.bookings.length,
+    leads: plan.leads.length,
+    notes: plan.notes.length,
+    proShop: plan.proShop.length,
+    waiverDocuments: plan.waiverDocuments.length,
+    emailOptOuts: plan.emailOptOuts.length,
+    smsOptOuts: plan.smsOptOuts.length,
+    formerCheckins: plan.formerCheckins.length,
+    formerRanks: plan.formerRanks.length,
+    inserted: 0,
+    updated: 0,
+    unchanged: 0,
+    skipped: plan.skipped,
+    rejections: plan.rejections,
+  };
+
+  for (const row of plan.formerMembers) {
+    const outcome = await saveByRef(client, {
+      select: `select status, first_name, last_name, email, plan_name, joined_on
+                 from imported_former_members
+                where location_id = $1 and gymdesk_member_id = $2`,
+      selectParams: [row.locationId, row.memberId],
+      insert: `insert into imported_former_members
+                 (location_id, gymdesk_member_id, status, first_name, last_name, email, plan_name, joined_on)
+               values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      insertParams: [row.locationId, row.memberId, row.status, row.firstName, row.lastName, row.email, row.planName, row.joinedOn],
+      update: `update imported_former_members
+                  set status = $3, first_name = $4, last_name = $5, email = $6, plan_name = $7, joined_on = $8, imported_at = now()
+                where location_id = $1 and gymdesk_member_id = $2`,
+      updateParams: [row.locationId, row.memberId, row.status, row.firstName, row.lastName, row.email, row.planName, row.joinedOn],
+      same: prev => same(prev, {
+        status: row.status,
+        first_name: row.firstName,
+        last_name: row.lastName,
+        email: row.email,
+        plan_name: row.planName,
+        joined_on: row.joinedOn ?? '',
+      }, ['status', 'first_name', 'last_name', 'email', 'plan_name', 'joined_on']),
+    });
+    tally(summary, outcome);
+  }
+
+  for (const row of plan.payments) {
+    const memberId = await memberUuid(client, cache, row.memberId);
+    const fields = {
+      location_id: row.locationId,
+      gymdesk_member_id: row.memberId,
+      member_id: memberId ?? '',
+      paid_on: row.paidOn,
+      amount_cents: String(row.amountCents),
+      status: row.status,
+      kind: row.kind,
+      method_label: row.methodLabel,
+    };
+    const outcome = await saveByRef(client, {
+      select: `select location_id, gymdesk_member_id, member_id, paid_on, amount_cents, status, kind, method_label
+                 from imported_payments where gymdesk_ref = $1`,
+      selectParams: [row.ref],
+      insert: `insert into imported_payments
+                 (location_id, gymdesk_member_id, member_id, gymdesk_ref, paid_on, amount_cents, status, kind, method_label)
+               values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      insertParams: [row.locationId, row.memberId, memberId, row.ref, row.paidOn, row.amountCents, row.status, row.kind, row.methodLabel],
+      update: `update imported_payments
+                  set location_id = $2, gymdesk_member_id = $3, member_id = $4, paid_on = $5,
+                      amount_cents = $6, status = $7, kind = $8, method_label = $9, imported_at = now()
+                where gymdesk_ref = $1`,
+      updateParams: [row.ref, row.locationId, row.memberId, memberId, row.paidOn, row.amountCents, row.status, row.kind, row.methodLabel],
+      same: prev => same(prev, fields, Object.keys(fields)),
+    });
+    tally(summary, outcome);
+  }
+
+  for (const row of plan.bookings) {
+    const memberId = await memberUuid(client, cache, row.memberId);
+    const fields = {
+      location_id: row.locationId,
+      gymdesk_member_id: row.memberId,
+      gymdesk_lead_id: row.leadId,
+      member_id: memberId ?? '',
+      booked_on: row.bookedOn,
+      class_name: row.className,
+      kind: row.kind,
+      status: row.status,
+    };
+    const outcome = await saveByRef(client, {
+      select: `select location_id, gymdesk_member_id, gymdesk_lead_id, member_id, booked_on, class_name, kind, status
+                 from imported_bookings where gymdesk_ref = $1`,
+      selectParams: [row.ref],
+      insert: `insert into imported_bookings
+                 (location_id, gymdesk_member_id, gymdesk_lead_id, member_id, gymdesk_ref, booked_on, class_name, kind, status)
+               values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      insertParams: [row.locationId, row.memberId || null, row.leadId || null, memberId, row.ref, row.bookedOn, row.className, row.kind, row.status],
+      update: `update imported_bookings
+                  set location_id = $2, gymdesk_member_id = $3, gymdesk_lead_id = $4, member_id = $5,
+                      booked_on = $6, class_name = $7, kind = $8, status = $9, imported_at = now()
+                where gymdesk_ref = $1`,
+      updateParams: [row.ref, row.locationId, row.memberId || null, row.leadId || null, memberId, row.bookedOn, row.className, row.kind, row.status],
+      same: prev => same(prev, fields, Object.keys(fields)),
+    });
+    tally(summary, outcome);
+  }
+
+  for (const row of plan.leads) {
+    const fields = {
+      guardian_name: row.guardianName,
+      email: row.email,
+      child_name: row.childName,
+      child_age: row.childAge,
+      source: row.source,
+      status: row.status,
+      trial_on: row.trialOn ?? '',
+    };
+    const outcome = await saveByRef(client, {
+      select: `select guardian_name, email, child_name, child_age, source, status, trial_on
+                 from imported_leads where location_id = $1 and gymdesk_lead_id = $2`,
+      selectParams: [row.locationId, row.leadId],
+      insert: `insert into imported_leads
+                 (location_id, gymdesk_lead_id, guardian_name, email, child_name, child_age, source, status, trial_on)
+               values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      insertParams: [row.locationId, row.leadId, row.guardianName, row.email, row.childName, row.childAge, row.source, row.status, row.trialOn],
+      update: `update imported_leads
+                  set guardian_name = $3, email = $4, child_name = $5, child_age = $6,
+                      source = $7, status = $8, trial_on = $9, imported_at = now()
+                where location_id = $1 and gymdesk_lead_id = $2`,
+      updateParams: [row.locationId, row.leadId, row.guardianName, row.email, row.childName, row.childAge, row.source, row.status, row.trialOn],
+      same: prev => same(prev, fields, Object.keys(fields)),
+    });
+    tally(summary, outcome);
+  }
+
+  for (const row of plan.notes) {
+    const memberId = await memberUuid(client, cache, row.memberId);
+    const fields = {
+      location_id: row.locationId,
+      gymdesk_member_id: row.memberId,
+      member_id: memberId ?? '',
+      noted_on: row.notedOn,
+      body: row.body,
+      author_label: row.author,
+    };
+    const outcome = await saveByRef(client, {
+      select: `select location_id, gymdesk_member_id, member_id, noted_on, body, author_label
+                 from imported_member_notes where gymdesk_ref = $1`,
+      selectParams: [row.ref],
+      insert: `insert into imported_member_notes
+                 (location_id, gymdesk_member_id, member_id, gymdesk_ref, noted_on, body, author_label)
+               values ($1, $2, $3, $4, $5, $6, $7)`,
+      insertParams: [row.locationId, row.memberId, memberId, row.ref, row.notedOn, row.body, row.author],
+      update: `update imported_member_notes
+                  set location_id = $2, gymdesk_member_id = $3, member_id = $4, noted_on = $5,
+                      body = $6, author_label = $7, imported_at = now()
+                where gymdesk_ref = $1`,
+      updateParams: [row.ref, row.locationId, row.memberId, memberId, row.notedOn, row.body, row.author],
+      same: prev => same(prev, fields, Object.keys(fields)),
+    });
+    tally(summary, outcome);
+  }
+
+  for (const row of plan.proShop) {
+    const memberId = await memberUuid(client, cache, row.memberId);
+    const fields = {
+      location_id: row.locationId,
+      gymdesk_member_id: row.memberId,
+      member_id: memberId ?? '',
+      sold_on: row.soldOn,
+      sku: row.sku,
+      item_name: row.itemName,
+      qty: String(row.qty),
+      amount_cents: String(row.amountCents),
+      status: row.status,
+    };
+    const outcome = await saveByRef(client, {
+      select: `select location_id, gymdesk_member_id, member_id, sold_on, sku, item_name, qty, amount_cents, status
+                 from imported_pro_shop_sales where gymdesk_ref = $1`,
+      selectParams: [row.ref],
+      insert: `insert into imported_pro_shop_sales
+                 (location_id, gymdesk_member_id, member_id, gymdesk_ref, sold_on, sku, item_name, qty, amount_cents, status)
+               values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      insertParams: [row.locationId, row.memberId || null, memberId, row.ref, row.soldOn, row.sku, row.itemName, row.qty, row.amountCents, row.status],
+      update: `update imported_pro_shop_sales
+                  set location_id = $2, gymdesk_member_id = $3, member_id = $4, sold_on = $5,
+                      sku = $6, item_name = $7, qty = $8, amount_cents = $9, status = $10, imported_at = now()
+                where gymdesk_ref = $1`,
+      updateParams: [row.ref, row.locationId, row.memberId || null, memberId, row.soldOn, row.sku, row.itemName, row.qty, row.amountCents, row.status],
+      same: prev => same(prev, fields, Object.keys(fields)),
+    });
+    tally(summary, outcome);
+  }
+
+  for (const row of plan.waiverDocuments) {
+    const memberId = await memberUuid(client, cache, row.memberId);
+    const fields = {
+      location_id: row.locationId,
+      gymdesk_member_id: row.memberId,
+      member_id: memberId ?? '',
+      signed_on: row.signedOn,
+      template_code: row.templateCode,
+      document_ref: row.documentRef,
+      minor: row.minor ? 'true' : 'false',
+      signer_role: row.signerRole,
+      retention_class: row.retentionClass,
+    };
+    const outcome = await saveByRef(client, {
+      select: `select location_id, gymdesk_member_id, member_id, signed_on, template_code, document_ref, minor, signer_role, retention_class
+                 from imported_waiver_documents where gymdesk_ref = $1`,
+      selectParams: [row.ref],
+      insert: `insert into imported_waiver_documents
+                 (location_id, gymdesk_member_id, member_id, gymdesk_ref, signed_on, template_code, document_ref, minor, signer_role, retention_class)
+               values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      insertParams: [row.locationId, row.memberId, memberId, row.ref, row.signedOn, row.templateCode, row.documentRef, row.minor, row.signerRole, row.retentionClass],
+      update: `update imported_waiver_documents
+                  set location_id = $2, gymdesk_member_id = $3, member_id = $4, signed_on = $5,
+                      template_code = $6, document_ref = $7, minor = $8, signer_role = $9,
+                      retention_class = $10, imported_at = now()
+                where gymdesk_ref = $1`,
+      updateParams: [row.ref, row.locationId, row.memberId, memberId, row.signedOn, row.templateCode, row.documentRef, row.minor, row.signerRole, row.retentionClass],
+      same: prev => same(prev, fields, Object.keys(fields)),
+    });
+    tally(summary, outcome);
+  }
+
+  for (const row of [...plan.emailOptOuts, ...plan.smsOptOuts]) {
+    const fields = {
+      channel: row.channel,
+      address: row.address,
+      reason: row.reason,
+      location_id: row.locationId,
+      gymdesk_member_id: row.memberId,
+    };
+    const outcome = await saveByRef(client, {
+      select: `select channel, address, reason, location_id, gymdesk_member_id
+                 from imported_message_suppressions where gymdesk_ref = $1`,
+      selectParams: [row.ref],
+      insert: `insert into imported_message_suppressions
+                 (gymdesk_ref, channel, address, reason, location_id, gymdesk_member_id)
+               values ($1, $2, $3, $4, $5, $6)`,
+      insertParams: [row.ref, row.channel, row.address, row.reason, row.locationId || null, row.memberId || null],
+      update: `update imported_message_suppressions
+                  set channel = $2, address = $3, reason = $4, location_id = $5, gymdesk_member_id = $6, imported_at = now()
+                where gymdesk_ref = $1`,
+      updateParams: [row.ref, row.channel, row.address, row.reason, row.locationId || null, row.memberId || null],
+      same: prev => same(prev, fields, Object.keys(fields)),
+    });
+    tally(summary, outcome);
+    await client.query(
+      `insert into message_suppressions (channel, address, reason)
+       values ($1, $2, $3)
+       on conflict (channel, address) do update
+         set reason = excluded.reason, updated_at = now()`,
+      [row.channel, row.address, row.reason],
+    );
+  }
+
+  for (const row of plan.formerCheckins) {
+    const memberId = await memberUuid(client, cache, row.memberId);
+    const fields = {
+      location_id: row.locationId,
+      gymdesk_member_id: row.memberId,
+      member_id: memberId ?? '',
+      checkin_on: row.checkinOn,
+      class_name: row.className,
+      program: row.program,
+      instructor: row.instructor,
+    };
+    const outcome = await saveByRef(client, {
+      select: `select location_id, gymdesk_member_id, member_id, checkin_on, class_name, program, instructor
+                 from imported_former_checkins where gymdesk_ref = $1`,
+      selectParams: [row.ref],
+      insert: `insert into imported_former_checkins
+                 (location_id, gymdesk_member_id, member_id, gymdesk_ref, checkin_on, class_name, program, instructor)
+               values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      insertParams: [row.locationId, row.memberId, memberId, row.ref, row.checkinOn, row.className, row.program, row.instructor],
+      update: `update imported_former_checkins
+                  set location_id = $2, gymdesk_member_id = $3, member_id = $4, checkin_on = $5,
+                      class_name = $6, program = $7, instructor = $8, imported_at = now()
+                where gymdesk_ref = $1`,
+      updateParams: [row.ref, row.locationId, row.memberId, memberId, row.checkinOn, row.className, row.program, row.instructor],
+      same: prev => same(prev, fields, Object.keys(fields)),
+    });
+    tally(summary, outcome);
+  }
+
+  for (const row of plan.formerRanks) {
+    const memberId = await memberUuid(client, cache, row.memberId);
+    const fields = {
+      location_id: row.locationId,
+      gymdesk_member_id: row.memberId,
+      member_id: memberId ?? '',
+      raw_rank: row.rank,
+      program: row.program,
+      awarded_on: row.awardedOn ?? '',
+      event_type: row.eventType,
+      instructor: row.instructor,
+    };
+    const outcome = await saveByRef(client, {
+      select: `select location_id, gymdesk_member_id, member_id, raw_rank, program, awarded_on, event_type, instructor
+                 from imported_former_rank_history where gymdesk_ref = $1`,
+      selectParams: [row.ref],
+      insert: `insert into imported_former_rank_history
+                 (location_id, gymdesk_member_id, member_id, gymdesk_ref, raw_rank, program, awarded_on, event_type, instructor)
+               values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      insertParams: [row.locationId, row.memberId, memberId, row.ref, row.rank, row.program, row.awardedOn, row.eventType, row.instructor],
+      update: `update imported_former_rank_history
+                  set location_id = $2, gymdesk_member_id = $3, member_id = $4, raw_rank = $5,
+                      program = $6, awarded_on = $7, event_type = $8, instructor = $9, imported_at = now()
+                where gymdesk_ref = $1`,
+      updateParams: [row.ref, row.locationId, row.memberId, memberId, row.rank, row.program, row.awardedOn, row.eventType, row.instructor],
+      same: prev => same(prev, fields, Object.keys(fields)),
+    });
+    tally(summary, outcome);
+  }
+
+  await client.query(
+    `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-archive', 'ok', $1::jsonb, now())`,
+    [JSON.stringify(summary)],
+  );
+  return summary;
+}

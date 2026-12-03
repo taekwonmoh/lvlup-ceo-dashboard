@@ -1,0 +1,4 @@
+lead_id,location,guardian_name,email,child_name,child_age,source,status,trial_on
+LD-501,Waunakee,Jordan Sample,jordan.sample@example.test,Riley Sample,8,book,trial,2026-11-20
+LD-502,East Madison,Quinn Sample,quinn.sample@example.test,Drew Sample,10,walk-in,lost,
+LD-503,Go Ninja Verona,Pat Sample,pat.sample@example.test,Rowan Sample,7,web,new,

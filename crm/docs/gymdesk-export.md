@@ -17,8 +17,12 @@ Postgres is owned by the later `mig-*` items.
 
 ## 0. TL;DR
 
-1. From the GymDesk admin, pull the exports in the table below — **once, at the
-   cutover freeze**, after billing is paused.
+1. From the GymDesk admin, pull the exports in the table below. Do a first pass
+   on 13 January, a delta on 15 January, and a final pull at the freeze, after
+   billing is paused in GymDesk. Include former and inactive members, and confirm
+   Go Ninja Verona (a real zero is a result). After GymDesk is cancelled on
+   18 January 2027 it is not readable. The files and the row-count manifest stay
+   on the box, outside git.
 2. Save each as UTF-8 **CSV or TSV** (both are accepted). Keep the header row.
 3. Every file is keyed by the **numeric GymDesk member id** (`member_id`) so the
    entities join. Households also carry a `household_id`.
@@ -44,6 +48,13 @@ number, never silently dropped.
 | 5 | Account balances & credits | `gymdesk-balances.csv` | `parseBalancesCsv` | balances & prepaid credits |
 | 6 | Attendance / check-ins | `gymdesk-checkins.csv` | `parseCheckinsCsv` | attendance / check-ins |
 | 7 | Belt / rank history | `gymdesk-rank-history.csv` | `parseRankHistoryCsv` | belt / rank history |
+| 8 | Payments / transactions | `gymdesk-payments.csv` | `parsePaymentHistoryCsv` | payment history |
+| 9 | Bookings, including trials | `gymdesk-bookings.csv` | `parseBookingsCsv` | bookings |
+| 10 | Leads and trials | `gymdesk-leads-export.csv` | `parseLeadsCsv` | leads |
+| 11 | Member notes | `gymdesk-notes.csv` | `parseMemberNotesCsv` | notes |
+| 12 | Pro shop sales | `gymdesk-pro-shop.csv` | `parseProShopCsv` | pro shop |
+| 13 | Signed waivers (reference only) | `gymdesk-waiver-documents.csv` | `parseWaiverDocumentsCsv` | waiver archive keys |
+| 14 | Email unsubscribe and SMS opt-out | `gymdesk-opt-outs.csv` | `parseOptOutsCsv` | suppressions |
 
 Representative synthetic fixtures for every file live in
 [`fixtures/`](../fixtures) (`gymdesk-*.csv`). They contain no real member PII and
@@ -67,6 +78,12 @@ Required: `member_id` (numeric GymDesk id, 4–12 digits), `first_name`.
 Optional: `last_name`, `status`, `joined`, `rank`, `email`, `location`, `plan`,
 `amount`. See `gymdesk.ts`/`import-job.ts`; this runbook does not restate the
 member/billing load, which is already built.
+
+`status` includes former and inactive members. `importStaging` still creates
+live memberships for `active` and `hold` only. Everyone else is recorded by
+`importGymdeskArchive` in `imported_former_members`, with no membership and no
+billing schedule. Class tiers in the export are Standard, ADP, and Legacy.
+Leadership is not a class tier. ATA numbers are not imported by this loader.
 
 ### 2. Guardians / households (`gymdesk-guardians.csv`)
 
@@ -112,6 +129,54 @@ resolution happens in the history import via `ranks.ts`).
 Optional: `awarded_on`, `program`, `type` (defaults to `promotion`),
 `instructor`. One row per award; order within a member is preserved.
 
+### 8. Payments (`gymdesk-payments.csv`)
+
+Required: `member_id`, a readable `date`, and `amount`.
+Optional: `status`, `kind`, `method` (the words "Payment Card" or "Bank Account",
+never a card or account number), `reference`, `location`. A card-like value is
+rejected. Rows for former members are kept.
+
+### 9. Bookings (`gymdesk-bookings.csv`)
+
+Required: a readable `date`, and either `member_id` or `lead_id`.
+Optional: `class`, `kind` (`member` or `trial`), `status`, `location`. A trial
+may have a lead id and no member id.
+
+### 10. Leads and trials (`gymdesk-leads-export.csv`)
+
+Required: `lead_id`, a known `location`, and a guardian or child name.
+Optional: `email`, `child_age`, `source`, `status`, `trial_on`. A trial date or
+a trial status marks the row as a trial. Sample files use `@example.test`
+addresses and do not include a phone column.
+
+### 11. Notes (`gymdesk-notes.csv`)
+
+Required: `member_id`, a readable `date`, and a `body`.
+Optional: `author`, `location`. A `tel:` or `sms:` link is rejected.
+
+### 12. Pro shop (`gymdesk-pro-shop.csv`)
+
+Required: a readable `date`, an item name or sku, and `amount`.
+Optional: `member_id` (blank is a walk-up), `qty`, `status`, `location`. This
+is a sales record. It does not create a class tier.
+
+### 13. Waiver documents (`gymdesk-waiver-documents.csv`)
+
+Required: `member_id`, `signed_on`, and `document_ref`.
+Optional: `template`, `minor`, `signer_role`, `location`. `document_ref` is an
+archive key such as `box/waivers/sample-10000001`. A signed date with no
+reference is rejected. The PDF stays in the off-git archive. A minor waiver is
+stored as `minor_21_year` so the retention floor is visible. No PDF bytes are
+loaded into Postgres.
+
+### 14. Opt-outs (`gymdesk-opt-outs.csv`)
+
+Required: `channel` (`email` or `sms`) and `address`.
+Optional: `reason`, `location`, `member_id`. The loader upserts
+`message_suppressions` so an address that already opted out stays suppressed.
+It does not send a message. Sample SMS rows use a fictional `+15555550100`
+number. Do not put a `tel:` or `sms:` link in the file.
+
 ---
 
 ## 3. Order downstream imports consume them
@@ -128,11 +193,15 @@ and household ids created first:
    memberships. Gated OFF; nothing bills.
 4. **`mig-balances`** — account balances & prepaid credits (file 5).
 5. **`mig-history`** — attendance/check-ins (file 6) and belt/rank history
-   (file 7).
-6. **`mig-cards`** — the on-file payment methods. **Not a CSV from this export**;
+   (file 7) for members `importStaging` kept.
+6. **`mig-archive`** — payments, bookings, leads and trials, notes, pro shop,
+   waiver references, and opt-outs (files 8–14), plus former members and their
+   check-ins and rank awards. This extends the earlier loaders. It does not
+   replace them and it does not create billing memberships for former members.
+7. **`mig-cards`** — the on-file payment methods. **Not a CSV from this export**;
    an Authorize.net CIM hand-off, decided separately.
-7. **`mig-validate`** — re-parses the whole set and reconciles counts per entity
-   and per location against GymDesk.
+8. **`mig-validate`** — re-parses the whole set and reconciles counts per entity
+   and per location against GymDesk, including the archive categories.
 
 ## 4. Location ids
 
@@ -169,7 +238,12 @@ delta, and PASS/FAIL for:
 - **CIM link coverage** — every imported member has a reconciliation record;
   linked vs. unlinked (by `unlinked_reason`), plus orphan CIM profiles.
 - **attendance / rank rows** — export vs. `imported_checkins` /
-  `imported_rank_history`.
+  `imported_rank_history`, for active and hold members.
+- **archive counts** — former members, payments, bookings, leads, notes, pro
+  shop, waiver document references, email opt-outs, SMS opt-outs, and former
+  members' check-ins and rank rows. Former and inactive members are included.
+  The comparison is exact. `GET /v1/platform/migration/safe-to-cancel` reads
+  these counts. It does not delete data and it does not cancel GymDesk.
 
 Tolerance is **exact** for counts and **zero-cent** for dollar totals. It rolls
 up, as explicit FAILs, the loader outcomes it does not recompute: a schedule

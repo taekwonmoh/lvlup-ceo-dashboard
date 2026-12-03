@@ -149,10 +149,12 @@ If Hyperdrive (or the migrator) connects as `authenticated`/`anon` or any non-ow
 - Create the Hyperdrive config from the Supabase **direct/owner** connection string
   (the `postgres://postgres:…` one from §2), **not** a PostgREST/pooler credential that
   authenticates as `authenticated`/`anon`.
-- The binding id is already committed in `crm/worker/wrangler.jsonc`
-  (`d711e181a6bb4f869ca9ac79f69382f7`, per `inf-deploy`); only its **connection string**
-  (which carries the owner role + password) is set by the owner, outside git. Rotate it
-  via Hyperdrive only (`secrets-and-env.md` rotation runbook).
+- The binding id committed in `crm/worker/wrangler.jsonc`
+  (`d711e181a6bb4f869ca9ac79f69382f7`) is the **sandbox** Hyperdrive config. Do not
+  point that id at the production database. Production uses a new Hyperdrive config
+  and the Worker name `lvlup-crm-api-prod` (`deploy-runbook.md`). The connection
+  string (owner role + password) stays inside Hyperdrive, outside git. Rotate a
+  config via Hyperdrive only (`secrets-and-env.md` rotation runbook).
 
 > If Supabase RLS on `anon`/`authenticated` is ever wanted as defence-in-depth for a
 > future PostgREST/edge path, that is a **separate** future change: add explicit

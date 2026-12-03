@@ -196,13 +196,15 @@ values are never passed on the command line.
 ### 1. Supabase DB password (via Hyperdrive — no code or wrangler change)
 1. In the Supabase dashboard → Project Settings → Database, reset the database
    password (or rotate the pooler credential).
-2. Update the **Hyperdrive** config with the new connection string so the Worker
-   picks it up — the password never touches wrangler or git:
+2. Update the **Hyperdrive** config that already points at that database. The
+   password never touches wrangler or git. The id below is the **sandbox**
+   config. Production rotation uses the separate production Hyperdrive id, not
+   this one. Do not use this command to point the sandbox Worker at production.
    ```bash
    wrangler hyperdrive update d711e181a6bb4f869ca9ac79f69382f7 \
      --connection-string "postgres://<user>:<new-password>@<host>:<port>/<db>"
    ```
-3. No redeploy is required (the binding id is unchanged). Verify with
+3. No redeploy is required when the binding id is unchanged. Verify with
    `GET /v1/health` → `db.connected: true`.
 
 ### 2. Authorize.net Transaction Key / API Login ID
@@ -291,8 +293,10 @@ wrangler secret delete <NAME> --config worker/wrangler.jsonc # remove one
 
 ## What the owner must do with his own accounts
 
-1. Provision Hyperdrive against the Supabase **production** Postgres and set the
-   connection string there (bucket c). Nothing in this repo sets it.
+1. Create a **new** Hyperdrive config for the Supabase **production** Postgres and
+   set the connection string there (bucket c). Do not point the sandbox Hyperdrive
+   id `d711e181a6bb4f869ca9ac79f69382f7` at production. Production uses Worker name
+   `lvlup-crm-api-prod`. Nothing in this repo creates the config or sets the string.
 2. `wrangler secret put` each bucket-(b) secret into the production Worker:
    `AUTHORIZENET_API_LOGIN_ID`, `AUTHORIZENET_TRANSACTION_KEY`,
    `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY`, `CRM_TOKEN_SECRET`,

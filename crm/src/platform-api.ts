@@ -13,8 +13,10 @@ import { compareShadowDay, type ShadowMember } from './shadow-billing.ts';
 import { membershipCadence, merchantAccountFor } from './billing.ts';
 import { billingRunGates } from './billing-run.ts';
 import { blankMemberIdReport, importAccountBalances, importAttendanceAndRankHistory, importBillingSchedules, importCimLinks, importHouseholdsAndContacts, importStaging, parsePayments, parseStagingImport, type AccountBalancesSummary, type AttendanceRankHistorySummary, type BillingSchedulesSummary, type CimLinksSummary, type HouseholdContactsSummary, type StagingHold, type StagingWaiver } from './import-job.ts';
-import { parseGuardiansCsv, parseEmergencyContactsCsv, parseBillingSchedulesCsv, parseBalancesCsv, parseCheckinsCsv, parseRankHistoryCsv } from './gymdesk-export.ts';
+import { parseGuardiansCsv, parseEmergencyContactsCsv, parseBillingSchedulesCsv, parseBalancesCsv, parseBookingsCsv, parseCheckinsCsv, parseLeadsCsv, parseMemberNotesCsv, parseOptOutsCsv, parsePaymentHistoryCsv, parseProShopCsv, parseRankHistoryCsv, parseWaiverDocumentsCsv } from './gymdesk-export.ts';
+import { importGymdeskArchive } from './mig-capture.ts';
 import { runMigrationValidation } from './mig-validate.ts';
+import { buildSafeToCancelReport, parseArchiveManifest, readSafeToCancelInputs } from './safe-to-cancel.ts';
 import { importPaymentCrosswalk, normalizeCimProfiles, storeVaultedProfile } from './payment-link.ts';
 import type { CimProfile } from './gymdesk.ts';
 import { pathAhead } from './journey.ts';
@@ -59,7 +61,7 @@ export function isAuthedPlatformPath(parts: string[]) {
     return true;
   }
   if (head === 'imports' && parts[2] === 'gymdesk-staging') return true;
-  if (head === 'migration' && parts[2] === 'validate') return true;
+  if (head === 'migration' && (parts[2] === 'validate' || parts[2] === 'safe-to-cancel')) return true;
   if (head === 'payment-profiles' && parts[2] === 'accept') return true;
   if (head === 'families' && (parts[3] === 'switcher' || parts[3] === 'timeline' || parts[3] === 'statements' || parts[3] === 'geofence-opt-in' || parts[3] === 'credits')) return true;
   if (head === 'referrals') return true;
@@ -150,6 +152,16 @@ export async function handlePlatform(input: {
     checkinsCsv?: string;
     /** GymDesk belt/rank-history export (mig-history). Optional; the loader runs only when present. */
     rankHistoryCsv?: string;
+    /** GymDesk payment / transaction history (mig-archive). Optional. */
+    paymentsHistoryCsv?: string;
+    bookingsCsv?: string;
+    leadsCsv?: string;
+    notesCsv?: string;
+    proShopCsv?: string;
+    waiverDocumentsCsv?: string;
+    optOutsCsv?: string;
+    /** Off-git archive manifest JSON for the read-only safe-to-cancel report. */
+    archiveManifestJson?: string;
   }>;
   now?: Date;
 }): Promise<{ status: number; body: unknown } | null> {
@@ -460,7 +472,54 @@ export async function handlePlatform(input: {
     const paymentCrosswalk = crosswalkCsv
       ? await withTx(pool, client => importPaymentCrosswalk(client, crosswalkCsv))
       : null;
-    return { status: 200, body: { ...summary, households, billingSchedules, accountBalances, cimLinks, attendanceRankHistory, paymentCrosswalk } };
+    // mig-archive: record the exports the earlier loaders do not write, including
+    // former and inactive members. Record-only aside from message_suppressions
+    // upserts for addresses that already opted out. It does not create a
+    // membership, charge, delete, or cancel. Absent files leave the route as before.
+    let gymdeskArchive = null;
+    if (fx.paymentsHistoryCsv || fx.bookingsCsv || fx.leadsCsv || fx.notesCsv || fx.proShopCsv || fx.waiverDocumentsCsv || fx.optOutsCsv) {
+      const payments = fx.paymentsHistoryCsv ? parsePaymentHistoryCsv(fx.paymentsHistoryCsv) : { rows: [], rejected: [] };
+      const bookings = fx.bookingsCsv ? parseBookingsCsv(fx.bookingsCsv) : { rows: [], rejected: [] };
+      const leads = fx.leadsCsv ? parseLeadsCsv(fx.leadsCsv) : { rows: [], rejected: [] };
+      const notes = fx.notesCsv ? parseMemberNotesCsv(fx.notesCsv) : { rows: [], rejected: [] };
+      const proShop = fx.proShopCsv ? parseProShopCsv(fx.proShopCsv) : { rows: [], rejected: [] };
+      const waivers = fx.waiverDocumentsCsv ? parseWaiverDocumentsCsv(fx.waiverDocumentsCsv) : { rows: [], rejected: [] };
+      const optOuts = fx.optOutsCsv ? parseOptOutsCsv(fx.optOutsCsv) : { rows: [], rejected: [] };
+      gymdeskArchive = await withTx(pool, client => importGymdeskArchive(client, {
+        members: parsed.members,
+        payments: payments.rows,
+        bookings: bookings.rows,
+        leads: leads.rows,
+        notes: notes.rows,
+        proShop: proShop.rows,
+        waivers: waivers.rows,
+        optOuts: optOuts.rows,
+        checkins: fx.checkinsCsv ? parseCheckinsCsv(fx.checkinsCsv).rows : [],
+        ranks: fx.rankHistoryCsv ? parseRankHistoryCsv(fx.rankHistoryCsv).rows : [],
+        parserRejected: [
+          ...payments.rejected,
+          ...bookings.rejected,
+          ...leads.rejected,
+          ...notes.rejected,
+          ...proShop.rejected,
+          ...waivers.rejected,
+          ...optOuts.rejected,
+        ],
+      }));
+    }
+    return {
+      status: 200,
+      body: {
+        ...summary,
+        households,
+        billingSchedules,
+        accountBalances,
+        cimLinks,
+        attendanceRankHistory,
+        paymentCrosswalk,
+        ...(gymdeskArchive ? { gymdeskArchive } : {}),
+      },
+    };
   }
 
   // mig-validate: READ-ONLY reconciliation of the migrated CRM state against the
@@ -479,9 +538,51 @@ export async function handlePlatform(input: {
       balancesCsv: fx.balancesCsv,
       checkinsCsv: fx.checkinsCsv,
       rankHistoryCsv: fx.rankHistoryCsv,
+      paymentsHistoryCsv: fx.paymentsHistoryCsv,
+      bookingsCsv: fx.bookingsCsv,
+      leadsCsv: fx.leadsCsv,
+      notesCsv: fx.notesCsv,
+      proShopCsv: fx.proShopCsv,
+      waiverDocumentsCsv: fx.waiverDocumentsCsv,
+      optOutsCsv: fx.optOutsCsv,
       profiles: fx.profiles,
     });
     return { status: 200, body: report };
+  }
+
+  // Safe-to-cancel: READ-ONLY recommendation. It does not delete rows and it
+  // does not cancel GymDesk. Finance/owner only.
+  if (method === 'GET' && parts[1] === 'migration' && parts[2] === 'safe-to-cancel') {
+    if (role !== 'owner' && !actor.canFinance) throw new CrmError(403, 'forbidden', 'Finance access required.');
+    const fx = input.loadStaging ? await input.loadStaging() : null;
+    const manifest = parseArchiveManifest(fx?.archiveManifestJson);
+    let migValidatePass = false;
+    if (fx) {
+      try {
+        const validation = await runMigrationValidation(pool, {
+          membersCsv: fx.membersCsv,
+          billingSchedulesCsv: fx.billingSchedulesCsv,
+          balancesCsv: fx.balancesCsv,
+          checkinsCsv: fx.checkinsCsv,
+          rankHistoryCsv: fx.rankHistoryCsv,
+          paymentsHistoryCsv: fx.paymentsHistoryCsv,
+          bookingsCsv: fx.bookingsCsv,
+          leadsCsv: fx.leadsCsv,
+          notesCsv: fx.notesCsv,
+          proShopCsv: fx.proShopCsv,
+          waiverDocumentsCsv: fx.waiverDocumentsCsv,
+          optOutsCsv: fx.optOutsCsv,
+          profiles: fx.profiles,
+        });
+        migValidatePass = validation.pass;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (!/does not exist|42P01/i.test(message)) throw err;
+        migValidatePass = false;
+      }
+    }
+    const reportInput = await readSafeToCancelInputs(pool, { migValidatePass, manifest });
+    return { status: 200, body: buildSafeToCancelReport(reportInput) };
   }
 
   if (method === 'POST' && parts[1] === 'imports' && parts[2] === 'payment-crosswalk') {

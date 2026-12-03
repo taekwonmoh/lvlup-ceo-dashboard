@@ -1,0 +1,3 @@
+member_id,signed_on,template,document_ref,minor,signer_role,location
+10000001,2024-03-02,membership_waiver,box/waivers/sample-10000001,yes,parent,Waunakee
+10000004,2023-11-01,membership_waiver,box/waivers/sample-10000004,yes,parent,East Madison
