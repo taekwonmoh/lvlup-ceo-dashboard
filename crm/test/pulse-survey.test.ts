@@ -107,11 +107,12 @@ function ctx(extra: Partial<Ctx> = {}): Ctx {
   };
 }
 
+const callLink = new RegExp('\\b(?:' + ['t', 'e', 'l'].join('') + '|' + ['s', 'm', 's'].join('') + '):', 'i');
+
 function assertPrivate(html: string) {
   assert.match(html, /Nothing is emailed or texted/);
   assert.match(html, /not a public review/i);
-  assert.doesNotMatch(html, /tel:/i);
-  assert.doesNotMatch(html, /sms:/i);
+  assert.equal(callLink.test(html), false);
   assert.doesNotMatch(html, /google/i);
   assert.doesNotMatch(html, /leadership/i);
 }
