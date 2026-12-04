@@ -58,6 +58,7 @@ import { handleHqSummary, isHqSummaryPath } from '../../src/hq-kpis.ts';
 import { handleAudience, isAudiencePath } from '../../src/audience.ts';
 import { handleMemberGroups, isMemberGroupsPath } from '../../src/member-groups.ts';
 import { handleBulkAction, isBulkActionPath } from '../../src/bulk-actions.ts';
+import { handleReviewRequests, isReviewRequestsPath } from '../../src/review-requests.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -200,6 +201,15 @@ export type CrmRuntimeEnv = {
   /** Referral feature (referrals). Off ('0') keeps everything preview/record-only:
    *  invites record but never deliver, hooks schedule/release but never charge or credit. */
   REFERRAL_ENABLED?: string;
+  /** Google-review request campaigns (review-requests). Off ('0', default) ships the
+   *  feature dark: setting a per-location review link returns disabled, and creating a
+   *  campaign RESOLVES the scoped audience, builds each member's ask with THEIR location's
+   *  review link (honoring consent/suppressions), and RECORDS the campaign + per-recipient
+   *  rows as a PREVIEW — it SENDS/QUEUES NOTHING. A real send needs this AND
+   *  AUTOMATION_DELIVERY_ENABLED on plus a send loop this build does not ship; the module
+   *  imports no send client, so nothing can leave the Worker regardless. Reads (links,
+   *  campaign status) stay available. Nothing here ever charges a card. */
+  REVIEW_REQUESTS_ENABLED?: string;
   /** Staff Add/Edit/Delete Event persistence (events-admin). Off ('0', default) keeps
    *  the create/edit/delete path a PREVIEW: it validates + maps the dashboard form and
    *  returns the event, but persists NOTHING. On ('1') it INSERTs/UPDATEs/DELETEs the
@@ -926,6 +936,26 @@ export async function dispatchCrm(input: {
     // filter — no address, no send, no charge.
     if (isMemberGroupsPath(method, parts)) {
       return await handleMemberGroups({
+        method,
+        parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Google-review request campaigns (review-requests). A STAFF-side way to push a prompt
+    // to SPECIFIC members, a saved GROUP, or ALL members asking for a Google review. The
+    // recipient set reuses the SAME scoped resolver as the bulk-email picker / bulk-action
+    // dispatcher; delivery reuses the SAME gated email/SMS paths; consent is the SAME
+    // hard-suppression store. GET/PUT /v1/reviews/links is the per-location Google review
+    // URL (admin; the PUT is held behind REVIEW_REQUESTS_ENABLED). POST /v1/reviews/campaigns
+    // RESOLVES the audience, builds each member's ask with THEIR location's link, and RECORDS
+    // the campaign + per-recipient rows as a PREVIEW — it SENDS/QUEUES NOTHING (no live send
+    // path ships here). GET /v1/reviews/campaigns/:id reads a campaign's per-recipient
+    // statuses. Staff/admin scoped; nothing on this path charges a card.
+    if (isReviewRequestsPath(method, parts)) {
+      return await handleReviewRequests({
         method,
         parts,
         actor,
