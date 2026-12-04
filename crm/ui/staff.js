@@ -3544,7 +3544,6 @@
       ? 'Owner view — all ' + n + ' schools rolled up by default.'
       : 'Defaulting to your home school (' + esc(hqHomeName()) + ') — switch the picker to see others.';
     return '<div class="hq-header">' +
-      '<span class="hq-logo" role="img" aria-label="LVLUP Martial Arts"></span>' +
       '<h2 class="hq-greeting">Good morning' + (first ? ', ' + esc(first) : '') + liveTag + '</h2>' +
       '<p class="hq-dayline">' + esc(hqDayLine(n, m)) + '</p>' +
       '<p class="hq-scope">' + scopeNote + '</p>' +
@@ -4048,8 +4047,13 @@
       return '<span class="basket-chip">' + esc(b.name) + '<button type="button" class="basket-x" data-act="aud-basket" data-id="' + esc(b.memberId) + '" data-name="' + esc(b.name) + '" aria-label="Remove ' + esc(b.name) + '">×</button></span>';
     }).join('') : '<p class="quiet">Empty. Pick students below — the basket persists as you search.</p>';
     var c = preview.counts || {};
+    var channel = ui.audChannel === 'sms' ? 'sms' : 'email';
+    var channelToggle = '<div class="chips aud-channel" role="group" aria-label="Channel">' +
+      '<button type="button" class="chip' + (channel === 'email' ? ' on' : '') + '" data-act="aud-channel" data-channel="email">✉ Email</button>' +
+      '<button type="button" class="chip' + (channel === 'sms' ? ' on' : '') + '" data-act="aud-channel" data-channel="sms">💬 Text</button></div>';
     return hqBackNav('audience') +
-      '<h1>Email audience</h1><p class="lede">Build a segment by rank, age, program, and location, or hand-pick across searches. Preview only — this never sends.</p>' +
+      '<h1>' + (channel === 'sms' ? 'Text audience' : 'Email audience') + '</h1><p class="lede">Build a segment by rank, age, program, and location, or hand-pick across searches. Preview only — this never ' + (channel === 'sms' ? 'texts' : 'sends') + '.</p>' +
+      channelToggle +
       '<section class="card aud-filters"><h2>Segment</h2>' +
       '<div class="aud-grid"><label>Program' + sel('aud-program', ui.audProgram, opts.programs) + '</label>' +
       '<label>Rank' + sel('aud-rank', ui.audRank, opts.ranks) + '</label></div>' +
@@ -4057,8 +4061,8 @@
       '<label>Max age<input id="aud-agemax" inputmode="numeric" value="' + esc(ui.audAgeMax) + '" placeholder="12"></label></div>' +
       '<button type="button" class="big primary" data-act="aud-resolve">Preview count</button></section>' +
       '<section class="card aud-count"><div class="kpis"><div class="kpi"><span>Matched</span><strong>' + (c.matched || 0) + '</strong></div>' +
-      '<div class="kpi"><span>Would send</span><strong>' + (c.willSend || 0) + '</strong></div></div>' +
-      '<p class="meta">Scope: ' + esc((store.schoolScope || 'all') === 'all' ? 'All schools' : uiLib.school(store.schoolScope).name) + '. Sample first names stand in for emails.</p>' +
+      '<div class="kpi"><span>Would ' + (channel === 'sms' ? 'text' : 'send') + '</span><strong>' + (c.willSend || 0) + '</strong></div></div>' +
+      '<p class="meta">Scope: ' + esc((store.schoolScope || 'all') === 'all' ? 'All schools' : uiLib.school(store.schoolScope).name) + '. Sample first names stand in for ' + (channel === 'sms' ? 'phone numbers' : 'emails') + '.</p>' +
       (preview.sample && preview.sample.length ? '<div class="stack">' + preview.sample.map(function (row) { return '<div class="meta aud-sample">' + esc(row.email) + '</div>'; }).join('') + (preview.truncated ? '<p class="meta">…and more</p>' : '') + '</div>' : '') +
       '</section>' +
       '<section class="aud-basket"><div class="split"><h2>Recipient basket · ' + ui.basket.length + '</h2>' + (ui.basket.length ? '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>' : '') + '</div>' +
@@ -4826,6 +4830,40 @@
     render();
   }
 
+  // Bulk actions on the members-list selection. Email / Text drop the selected
+  // students into the recipient basket and open the message audience on that
+  // channel (preview only — never sends). Other actions are sandbox previews.
+  function rosterBulk(action) {
+    var members = (window.CrmSampleRoster && window.CrmSampleRoster.selectedMembers)
+      ? window.CrmSampleRoster.selectedMembers(ui) : [];
+    if (!members.length) { toast('bad', 'Select at least one student first.'); return; }
+    var n = members.length;
+    var noun = n === 1 ? 'student' : 'students';
+    if (action === 'email' || action === 'sms') {
+      ui.basket = ui.basket || [];
+      var have = {};
+      ui.basket.forEach(function (b) { have[b.memberId] = true; });
+      members.forEach(function (m) {
+        if (!have[m.id]) ui.basket.push({ memberId: m.id, name: ((m.first || '') + ' ' + (m.last || '')).trim() || m.id });
+      });
+      ui.audChannel = action === 'sms' ? 'sms' : 'email';
+      ui.audPreview = null;
+      ui.peopleView = 'audience';
+      try { history.replaceState(null, '', '#'); } catch (err) { /* ignore */ }
+      toast('ok', n + ' ' + noun + ' added to the recipient basket. Preview only — nothing is sent.');
+      render();
+      return;
+    }
+    if (action === 'group') {
+      toast('ok', 'Sandbox: would add ' + n + ' ' + noun + ' to a group. Nothing is saved.');
+      return;
+    }
+    if (action === 'hold') {
+      toast('ok', 'Sandbox: would place ' + n + ' ' + noun + ' on hold. Nothing is charged or changed.');
+      return;
+    }
+  }
+
   function onClick(event) {
     var waiverEl = event.target.closest('[data-act]');
     if (waiverEl && window.CrmWaivers && window.CrmWaivers.handle(waiverEl.getAttribute('data-act'), waiverEl, staffWaiverCtx())) return;
@@ -5016,6 +5054,8 @@
       audResolve();
       return;
     }
+    if (act === 'aud-channel') { ui.audChannel = el.getAttribute('data-channel') === 'sms' ? 'sms' : 'email'; render(); return; }
+    if (act === 'roster-bulk') { rosterBulk(el.getAttribute('data-action')); return; }
     if (act === 'aud-basket') { audBasketToggle(el.getAttribute('data-id'), el.getAttribute('data-name')); return; }
     if (act === 'aud-basket-clear') { ui.basket = []; ui.audPreview = null; ui.reviewPreview = null; render(); return; }
     // --- Financials → Payroll (record / calc / export only; never pays) ---
