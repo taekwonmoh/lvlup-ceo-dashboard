@@ -661,13 +661,25 @@
     var allOn = result.rows.length > 0 && onPage === result.rows.length;
     var mixed = onPage > 0 && !allOn;
     var selectLabel = result.pageSize === 'all' ? 'Select all ' + result.matches : 'Select page';
+    var n = summary.total;
+    var bulkBar = n > 0
+      ? '<div class="roster-bulk" role="group" aria-label="Bulk actions for the ' + n + ' selected students">' +
+          '<span class="roster-bulk-count">' + n + ' selected</span>' +
+          '<button type="button" class="chip bulk-go" data-act="roster-bulk" data-action="email">✉ Email</button>' +
+          '<button type="button" class="chip bulk-go" data-act="roster-bulk" data-action="sms">💬 Text</button>' +
+          '<button type="button" class="chip" data-act="roster-bulk" data-action="group">🏷 Add to group</button>' +
+          '<button type="button" class="chip" data-act="roster-bulk" data-action="hold">⏸ Hold</button>' +
+          '<button type="button" class="textbtn" data-act="roster-clear">Clear</button>' +
+        '</div>'
+      : '';
     return '<div class="roster-tools" aria-label="Member selection and lines per page">' +
       '<label class="checkline roster-select-all"><input type="checkbox" class="roster-select-page" aria-label="' + esc(selectLabel) + '"' +
       (allOn ? ' checked' : '') + (mixed ? ' data-mixed="1"' : '') + (result.rows.length ? '' : ' disabled') + '> ' + esc(selectLabel) + '</label>' +
       '<span class="roster-selected-count">' + esc(summary.text) + '</span>' +
       '<button type="button" class="textbtn" data-act="roster-clear"' + (summary.total ? '' : ' disabled') + '>Clear</button>' +
       linesControl(result.pageSize) +
-      '<p class="meta roster-select-note">Selection stays while you change pages. Nothing is emailed or charged.</p></div>';
+      '<p class="meta roster-select-note">Selection stays while you change pages. Nothing is emailed or charged.</p>' +
+      bulkBar + '</div>';
   }
 
   function membersHtml(ui) {
@@ -1002,6 +1014,12 @@
     uniqueFromBookings: uniqueFromBookings,
     members: function () { return built().members; },
     member: function (id) { return built().byId[id] || null; },
+    selectedMembers: function (ui) {
+      var map = (ui && ui.rosterSelected) || {};
+      var byId = built().byId;
+      return Object.keys(map).filter(function (id) { return map[id]; })
+        .map(function (id) { return byId[id]; }).filter(Boolean);
+    },
     bookings: function () { return built().bookings; },
     counts: function () { return built().config; },
     filterMembers: filterMembers,

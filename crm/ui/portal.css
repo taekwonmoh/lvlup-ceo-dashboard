@@ -3361,3 +3361,31 @@ body[data-app="staff"] .gd-mail-btn {
   gap: 12px;
 }
 #black-belt-list .bb-school .rowbtn > span { min-width: 0; }
+
+/* Members-list bulk actions (appear once students are selected). */
+.roster-bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.roster-bulk-count {
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-right: 2px;
+}
+.roster-bulk .chip.bulk-go {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+}
+.roster-bulk .chip.bulk-go:hover { filter: brightness(1.05); }
+.aud-channel { margin: 2px 0 10px; }
