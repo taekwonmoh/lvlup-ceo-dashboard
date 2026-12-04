@@ -119,6 +119,25 @@ export function verifyTwilioSignature(
 /** Empty TwiML — an explicit "no app-level reply" (carrier handles STOP replies). */
 export const EMPTY_TWIML = '<?xml version="1.0" encoding="UTF-8"?><Response></Response>';
 
+/**
+ * Record an inbound SMS in `inbound_messages` (the "received" half of the messaging
+ * history). Best-effort and additive: it runs AFTER the signature check and consent
+ * handling, is wrapped by the caller so a write failure (including the table not yet
+ * existing) never blocks the carrier reply, and holds leak-safe columns only. The body
+ * is bounded to the column's length; the keyword is the consent classification so a
+ * STOP reply still shows in history as what it was.
+ */
+export async function recordInboundSms(
+  pool: Queryable,
+  message: { from: string; body: string; providerMessageId: string | null; keyword: InboundKeyword },
+): Promise<void> {
+  await pool.query(
+    `insert into inbound_messages (channel, from_address, body, provider_message_id, keyword)
+     values ('sms', $1, $2, $3, $4)`,
+    [message.from, String(message.body || '').slice(0, 4000), message.providerMessageId, message.keyword],
+  );
+}
+
 export type InboundResponse = { status: number; body: unknown; text?: string; contentType?: string };
 
 /** True when the request targets the inbound Twilio SMS route. */
@@ -175,6 +194,19 @@ export async function handleTwilioInbound(input: {
     }
     // HELP / none: no consent-state change. The carrier auto-replies to HELP for a
     // registered 10DLC campaign, so we intentionally do not send our own reply.
+
+    // Record the inbound message for the history view. Best-effort: a write failure
+    // (or a missing table on an un-migrated deploy) must never stop the carrier reply.
+    try {
+      await recordInboundSms(input.pool, {
+        from,
+        body: params.Body || '',
+        providerMessageId: params.MessageSid || params.SmsSid || null,
+        keyword: action,
+      });
+    } catch {
+      // Swallow: consent was already applied and the webhook still acks below.
+    }
   }
 
   // Twilio accepts empty TwiML as "message received, nothing to send back".

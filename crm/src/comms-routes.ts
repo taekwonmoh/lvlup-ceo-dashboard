@@ -418,6 +418,122 @@ async function queuePush(client: Db, thread: any, message: { id: string; body: s
   return payload;
 }
 
+/** Human label for a transactional message's `kind`, used as its history preview. */
+const TRANSACTIONAL_LABEL: Record<string, string> = {
+  receipt: 'Payment receipt',
+  payment_failed: 'Payment failed notice',
+  waiver_request: 'Waiver request',
+};
+
+/** A short, single-line preview of a message body. */
+function previewOf(value: unknown, max = 140): string {
+  const text = String(value || '').replace(/\s+/g, ' ').trim();
+  return text.length > max ? text.slice(0, max - 1) + '…' : text;
+}
+
+/**
+ * Unified, read-only messaging history across the records the CRM already logs:
+ *   - OUTBOUND transactional email/SMS (`transactional_messages`);
+ *   - OUTBOUND automation email/SMS message steps (`automation_step_runs`);
+ *   - INBOUND SMS replies (`inbound_messages`).
+ * Normalized to { direction, channel, party, subjectOrPreview, body, status, at } and
+ * returned newest-first. Filterable by channel and direction; paginated with a `before`
+ * timestamp cursor. Staff-only; an owner sees every school, other staff see their own
+ * locations (a row with no location is owner-only). Reading only — no send path here.
+ */
+async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams) {
+  const role = staffRole(actor);
+  const channel = search.get('channel') || '';
+  if (channel && channel !== 'email' && channel !== 'sms') {
+    throw new CrmError(400, 'bad_channel', 'Channel must be email or sms.');
+  }
+  const direction = search.get('direction') || '';
+  if (direction && direction !== 'sent' && direction !== 'received') {
+    throw new CrmError(400, 'bad_direction', 'Direction must be sent or received.');
+  }
+  const before = search.get('before') || '';
+  if (before && Number.isNaN(Date.parse(before))) {
+    throw new CrmError(400, 'bad_before', 'Cursor must be a timestamp.');
+  }
+  const limitRaw = Number(search.get('limit') || '50');
+  const limit = Math.min(200, Math.max(1, Number.isFinite(limitRaw) ? Math.trunc(limitRaw) : 50));
+
+  const rows = await pool.query(
+    `select h.* from (
+       select
+         'tx:' || t.id::text as id,
+         'tx' as source,
+         'sent' as direction,
+         t.channel as channel,
+         null::text as party,
+         t.kind as label,
+         null::text as subject,
+         null::text as body,
+         t.status as status,
+         t.created_at as at
+       from transactional_messages t
+       where ($1 = 'owner' or t.location_id = any($2::text[]))
+       union all
+       select
+         'auto:' || r.id::text,
+         'auto',
+         'sent',
+         r.rendered->>'channel',
+         nullif(btrim(coalesce(m.first_name, '') || ' ' || coalesce(m.last_name, '')), ''),
+         null,
+         r.rendered->>'subject',
+         r.rendered->>'body',
+         r.status,
+         r.created_at
+       from automation_step_runs r
+       join automation_enrollments e on e.id = r.enrollment_id
+       left join members m on m.id = e.member_id
+       where r.rendered->>'channel' in ('email', 'sms')
+         and ($1 = 'owner' or e.location_id = any($2::text[]))
+       union all
+       select
+         'in:' || i.id::text,
+         'in',
+         'received',
+         i.channel,
+         i.from_address,
+         null,
+         null,
+         i.body,
+         'received',
+         i.received_at
+       from inbound_messages i
+       where ($1 = 'owner' or i.location_id = any($2::text[]))
+     ) h
+     where ($3 = '' or h.channel = $3)
+       and ($4 = '' or h.direction = $4)
+       and ($5 = '' or h.at < $5::timestamptz)
+     order by h.at desc
+     limit $6`,
+    [role, actor.locationIds, channel, direction, before, limit + 1],
+  );
+
+  const hasMore = rows.rows.length > limit;
+  const page = hasMore ? rows.rows.slice(0, limit) : rows.rows;
+  const items = page.map(row => {
+    const subjectOrPreview = row.source === 'tx'
+      ? (TRANSACTIONAL_LABEL[row.label] || 'Message')
+      : (row.subject && String(row.subject).trim() ? String(row.subject).trim() : previewOf(row.body));
+    return {
+      id: row.id,
+      direction: row.direction as 'sent' | 'received',
+      channel: row.channel as 'email' | 'sms',
+      party: row.party || null,
+      subjectOrPreview,
+      body: row.body == null ? null : previewOf(row.body, 400),
+      status: row.status,
+      at: row.at,
+    };
+  });
+  const nextBefore = hasMore ? page[page.length - 1].at : null;
+  return { status: 200, body: { sent: false, items, nextBefore } };
+}
+
 export async function handleComms(input: {
   method: string;
   parts: string[];
@@ -560,6 +676,10 @@ export async function handleComms(input: {
       [role, actor.locationIds],
     );
     return { status: 200, body: { sent: false, delivered: false, dryRun: true, items: rows.rows } };
+  }
+
+  if (parts[1] === 'messages' && parts[2] === 'history' && method === 'GET') {
+    return messageHistory(pool, actor, search);
   }
 
   if (parts[1] === 'messages' && parts[2] === 'threads' && method === 'GET' && !parts[3]) {
