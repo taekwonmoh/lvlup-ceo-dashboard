@@ -37,6 +37,7 @@ import { isCheckinPath, recordCheckin } from '../../src/door-checkin.ts';
 import { bookClassSeat, cancelClassSeat, isBookingPath } from '../../src/booking-capacity.ts';
 import { isRefundPath, postAccountAdjustment } from '../../src/refunds.ts';
 import { handleSchoolGates, isSchoolGatePath } from '../../src/charge-ledger.ts';
+import { memberBillingSummary, payBalance, updateCardOnFile } from '../../src/member-billing.ts';
 import { handleJan1Amounts, isJan1AmountPath } from '../../src/jan1-amounts.ts';
 import { handleTaxReceipts, isTaxReceiptPath } from '../../src/tax.ts';
 import { handleRank, isRankPath } from '../../src/rank.ts';
@@ -48,6 +49,7 @@ import { handleRetention, isRetentionPath } from '../../src/retention-report.ts'
 import { handleMembersPipeline, isMembersPipelinePath } from '../../src/members-pipeline.ts';
 import { handleTimeclock, isTimeclockPath } from '../../src/timeclock.ts';
 import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
+import { handleMembershipLifecycle, isMembershipLifecyclePath } from '../../src/membership-lifecycle.ts';
 import { handlePlanCatalog, isPlanCatalogPath } from '../../src/plan-catalog.ts';
 import { handleAdminSettings, isAdminSettingsPath } from '../../src/admin-settings.ts';
 import { handleDiscounts, isDiscountPath } from '../../src/discounts.ts';
@@ -161,6 +163,14 @@ export type CrmRuntimeEnv = {
    *  admin-only regardless of the flag. Editing staff access or a school's name /
    *  active flag NEVER charges a card or calls a gateway — a record operation only. */
   ADMIN_SETTINGS_WRITE_ENABLED?: string;
+  /** Membership lifecycle: date-ranged FREEZE / PAUSE (auto-resume) + program /
+   *  location / plan TRANSFER (membership-lifecycle). Off ('0', default) ships the
+   *  write path dark: freeze / resume / transfer return disabled and persist
+   *  NOTHING; reads (a membership's freezes / transfers) stay available. A freeze
+   *  SUSPENDS the gated billing engine's scheduled drafts (via an 'active' holds
+   *  row) and resumes after the window; nothing here charges a card, calls the
+   *  gateway, writes an invoice, or moves money. */
+  MEMBERSHIP_LIFECYCLE_ENABLED?: string;
   /** Member self-service rank correction (member rank & belt system). Off ('0')
    *  ships the write path dark: the self-report and instructor-confirm endpoints
    *  return disabled and write nothing. Reads stay available. Rank is a record;
@@ -945,6 +955,31 @@ export async function dispatchCrm(input: {
         env,
       });
     }
+    // Membership lifecycle (membership-lifecycle). The owner-readiness MUST-HAVE on
+    // top of the coarse "On Hold" pipeline status: a true DATE-RANGED FREEZE with
+    // AUTO-RESUME and a program/location/plan TRANSFER. POST /v1/memberships/:id/freeze
+    // suspends recurring billing for [startOn, endOn] by writing an 'active' holds row
+    // (the billing engine's existing draft selection already skips a membership with an
+    // active hold covering the day, and resumes after end_on — no engine change).
+    // POST /v1/memberships/:id/resume ends a freeze early; POST /v1/memberships/:id/transfer
+    // repoints the membership's plan_id (+ location) so the next draft bills the new rate,
+    // validating the target (canonical school, active plan, legal program/tier combo).
+    // GET /v1/memberships/:id/lifecycle lists the freezes + transfers. Writes are
+    // staff/admin-scoped and gated OFF by MEMBERSHIP_LIFECYCLE_ENABLED (default '0'):
+    // while off every write returns disabled and persists nothing; reads stay available.
+    // NOTHING here charges a card, calls the gateway, writes an invoice, or moves money
+    // — a freeze SUSPENDS billing, it does not move it. Checked before the generic
+    // /v1/members routes under the distinct /v1/memberships prefix.
+    if (isMembershipLifecyclePath(method, parts)) {
+      return await handleMembershipLifecycle({
+        method,
+        parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
     // Plan-catalog admin (plan-catalog). The WRITE side of the plan model the
     // conversion picker READS: GET /v1/plan-catalog/plans and /addons list the
     // membership plans (program + frequency + tier -> one monthly rate, + offered
@@ -1190,6 +1225,38 @@ export async function dispatchCrm(input: {
 
     if (method === 'GET' && url.pathname === '/v1/me') {
       return { status: 200, body: actor };
+    }
+    // Member-facing billing self-service (member-billing). Member/guardian scoped:
+    // a signed-in member or guardian sees ONLY their own family's billing, and a
+    // staff/admin/anonymous actor with no member identity is rejected inside
+    // memberFamilyScope. GET returns history + balance + masked cards. The pay and
+    // card routes are GATED, PREVIEW-ONLY: pay routes through the existing gated
+    // charge builder and charges NOTHING while the charge gate is off; card routes
+    // through the existing CIM vault builder with an Accept.js token and writes no
+    // live gateway profile. No new flag — the existing BILLING_CHARGES_ENABLED
+    // charge gate governs both.
+    if (parts[0] === 'v1' && parts[1] === 'me' && parts[2] === 'billing') {
+      const billingPool = pool as unknown as SqlPool;
+      if (method === 'GET' && parts.length === 3) {
+        return { status: 200, body: await memberBillingSummary(billingPool, { actor }) };
+      }
+      if (method === 'POST' && parts.length === 4 && parts[3] === 'pay') {
+        const payBody = await readJson();
+        return {
+          status: 200,
+          body: await payBalance(billingPool, env, { actor, amountCents: Number(payBody.amountCents) }),
+        };
+      }
+      if (method === 'POST' && parts.length === 4 && parts[3] === 'card') {
+        const cardBody = await readJson();
+        return {
+          status: 200,
+          body: await updateCardOnFile(billingPool, env, {
+            actor,
+            paymentNonce: cardBody.paymentNonce ?? cardBody.opaqueData ?? null,
+          }),
+        };
+      }
     }
     if (parts[0] === 'v1' && parts[1] === 'desk' && parts[2] === 'productivity') {
       return handleProductivity({

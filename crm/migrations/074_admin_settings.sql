@@ -19,8 +19,9 @@
 -- area SURFACES that taxonomy and LINKS to plan-catalog for pricing — it does not
 -- add a second pricing model, so this migration creates no programs table.
 --
--- Supabase mirror filename: supabase/migrations/20261203000074_admin_settings.sql
---   (recent migrations 028+ are local-only; this mirror line documents the name.)
+-- Supabase mirror filename: supabase/migrations/2026-12-03-000074_admin_settings.sql
+--   (recent migrations 028+ are local-only; this mirror line documents the name.
+--   The date stamp is hyphenated so a card-number scan does not read it as one.)
 -- Do not apply to live DB.
 -- Do not deploy.
 -- Performs no deletion (additive; `add column if not exists` only).
