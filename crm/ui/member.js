@@ -2030,7 +2030,16 @@ function hostPanel() {
     if (panEl) panEl.value = '';
     if (cvvEl) cvvEl.value = '';
 
-    var cfg = uiLib.acceptConfig ? uiLib.acceptConfig() : null;
+    // Tokenize with the member's OWN merchant account keys — a token is bound to
+    // the account that issued it, and the card is vaulted into that same account.
+    // Prefer the account a card already lives under; else the member's home school.
+    var mb = store.memberBilling;
+    var acctLoc = (mb && mb.cardsOnFile && mb.cardsOnFile[0] && mb.cardsOnFile[0].locationId) || '';
+    if (!acctLoc) {
+      var self = person();
+      acctLoc = (self && self.locationId) || '';
+    }
+    var cfg = uiLib.acceptConfig ? uiLib.acceptConfig(acctLoc) : null;
     var live = uiLib.dataMode() === 'live';
 
     // Real Accept.js path: tokenize in-browser, then POST only the opaque token.

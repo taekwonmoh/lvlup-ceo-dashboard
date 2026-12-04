@@ -245,7 +245,7 @@ test('a cross-merchant link is rejected and the January draft is held', async ()
   assert.equal(preview.charged, false);
 });
 
-test('card and bank crosswalk rows stay on that method, including DeForest and Go Ninja Waunakee', async () => {
+test('crosswalk rows keep their method; Go Ninja Waunakee routes onto the Waunakee account', async () => {
   const { calls, client } = clientFor({
     '90006051': 'deforest',
     '90006052': 'goninjaW',
@@ -257,13 +257,16 @@ test('card and bank crosswalk rows stay on that method, including DeForest and G
   ].join('\n');
   const result = await importPaymentCrosswalk(client, csv);
   assert.equal(result.rejected.length, 0, result.rejected.map(row => row.message).join(' '));
+  // A Go Ninja Waunakee card belongs to the shared WAUNAKEE merchant account, not a
+  // goninjaW account (there are four accounts; goninjaW→waunakee). The method is kept.
   assert.deepEqual(result.linked.map(row => [row.locationId, row.methodType]), [
     ['deforest', 'bank'],
-    ['goninjaW', 'card'],
+    ['waunakee', 'card'],
   ]);
   const inserts = profileInserts(calls);
-  assert.deepEqual(inserts.map(call => call.params[0]), ['deforest', 'goninjaW']);
-  assert.equal(inserts.some(call => call.params[0] === 'waunakee'), false);
+  assert.deepEqual(inserts.map(call => call.params[0]), ['deforest', 'waunakee']);
+  // Nothing is ever stored under a bare 'goninjaW' merchant — it collapses to waunakee.
+  assert.equal(inserts.some(call => call.params[0] === 'goninjaW'), false);
   const parsed = parsePaymentCrosswalk(csv);
   const profiles = parsed.rows.map(row => ({
     locationId: row.merchantLocationId,
@@ -288,20 +291,22 @@ test('card and bank crosswalk rows stay on that method, including DeForest and G
     profiles,
   });
   assert.equal(cardOnBankSchool.linked, false);
+  // The Go Ninja Waunakee card is found by querying its WAUNAKEE merchant account.
   const card = resolveLinkedChargeProfile({
-    merchantLocationId: 'goninjaW',
+    merchantLocationId: 'waunakee',
     autopayMethod: 'card',
     profiles,
   });
   assert.equal(card.linked, true);
   if (card.linked) assert.equal(card.paymentProfileId, '810000652');
-  const wrongSchool = resolveLinkedChargeProfile({
-    merchantLocationId: 'waunakee',
+  // Querying the old per-school 'goninjaW' merchant finds nothing now (cross_merchant).
+  const staleGoninja = resolveLinkedChargeProfile({
+    merchantLocationId: 'goninjaW',
     autopayMethod: 'card',
     profiles,
   });
-  assert.equal(wrongSchool.linked, false);
-  if (!wrongSchool.linked) assert.equal(wrongSchool.reason, 'cross_merchant');
+  assert.equal(staleGoninja.linked, false);
+  if (!staleGoninja.linked) assert.equal(staleGoninja.reason, 'cross_merchant');
 });
 
 test('a last4 column and a card number are refused and nothing is written', async () => {

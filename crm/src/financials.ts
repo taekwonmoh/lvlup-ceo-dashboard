@@ -26,21 +26,25 @@ export const SCHOOL_META: Record<FinSchool, {
   goalCents: number;
   merchant: FinSchool;
 }> = {
+  // `merchant` is which Authorize.net account a school's revenue reconciles to.
+  // There are FOUR accounts — Go Ninja Waunakee shares the Waunakee account and Go
+  // Ninja Verona shares the Verona account. KEEP IN SYNC with MERCHANT_ROUTES in
+  // billing.ts (the canonical routing).
   waunakee: { name: 'Waunakee', brand: 'lvlup', goalCents: 120000, merchant: 'waunakee' },
   eastmad: { name: 'East Madison', brand: 'lvlup', goalCents: 80000, merchant: 'eastmad' },
   verona: { name: 'Verona', brand: 'lvlup', goalCents: 70000, merchant: 'verona' },
   deforest: { name: 'DeForest', brand: 'lvlup', goalCents: 60000, merchant: 'deforest' },
-  goninjaW: { name: 'Go Ninja Waunakee', brand: 'goninja', goalCents: 36000, merchant: 'goninjaW' },
-  goninjaV: { name: 'Go Ninja Verona', brand: 'goninja', goalCents: 20000, merchant: 'goninjaV' },
+  goninjaW: { name: 'Go Ninja Waunakee', brand: 'goninja', goalCents: 36000, merchant: 'waunakee' },
+  goninjaV: { name: 'Go Ninja Verona', brand: 'goninja', goalCents: 20000, merchant: 'verona' },
 };
 
+// The four Authorize.net merchant accounts and the schools that reconcile to each.
+// KEEP IN SYNC with MERCHANT_ROUTES in billing.ts.
 export const MERCHANT_META: Record<string, { name: string; schools: FinSchool[] }> = {
-  waunakee: { name: 'Waunakee account', schools: ['waunakee'] },
+  waunakee: { name: 'Waunakee account', schools: ['waunakee', 'goninjaW'] },
   eastmad: { name: 'East Madison account', schools: ['eastmad'] },
-  verona: { name: 'Verona account', schools: ['verona'] },
+  verona: { name: 'Verona account', schools: ['verona', 'goninjaV'] },
   deforest: { name: 'DeForest account', schools: ['deforest'] },
-  goninjaW: { name: 'Go Ninja Waunakee account', schools: ['goninjaW'] },
-  goninjaV: { name: 'Go Ninja Verona account', schools: ['goninjaV'] },
 };
 
 const MOVEMENT_GOALS: Record<FinSchool, { neu: number; upgrade: number; renewal: number; hold: number; cancel: number }> = {

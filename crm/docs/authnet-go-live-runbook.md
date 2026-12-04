@@ -94,7 +94,55 @@ All server flags are worker secrets (never committed). The two Accept.js values 
 The source types are `SubmitChargeEnv` (`authorize.ts`) and `ChargeEnv`
 (`charge-gate.ts`) — both carry `AUTHORIZENET_MODE`, `AUTHORIZENET_LIVE`,
 `BILLING_CHARGES_ENABLED`, `AUTHORIZENET_API_LOGIN_ID`,
-`AUTHORIZENET_TRANSACTION_KEY`, and `ChargeEnv` adds `BILLING_CHARGE_SINK`.
+`AUTHORIZENET_TRANSACTION_KEY`, the per-account `__<ACCOUNT>` variants (below), and
+`ChargeEnv` adds `BILLING_CHARGE_SINK`.
+
+### 2.1 Four merchant accounts (multi-account routing)
+
+There are **four** Authorize.net accounts, not one. The canonical map is
+`MERCHANT_ROUTES` in `crm/src/billing.ts` (and mirrored for display in
+`financials.ts` `MERCHANT_META` and in the front-end `CrmUi.merchantAccountFor`):
+
+| Account id | Schools that draft on it |
+|------------|--------------------------|
+| `waunakee` | LVLUP Waunakee **and** Go Ninja Waunakee (`goninjaW`) |
+| `eastmad`  | LVLUP East Madison |
+| `verona`   | LVLUP Verona **and** Go Ninja Verona (`goninjaV`) |
+| `deforest` | LVLUP DeForest |
+
+Every charge, refund, and card-vault is routed to the correct account from the
+member's school: `merchantAccountFor(locationId).merchantLocationId` →
+`submitCharge`/`submitRefund`/`createCimProfile` resolve that account's
+credentials. `recurring-billing` passes the member's `locationId` automatically;
+`member-billing` self-pay/card routes to the account the stored CIM profile already
+lives under.
+
+**Per-account credential vars** — suffix the base var with the UPPERCASED account
+id. The unsuffixed base var is the fallback for any account with no suffixed var
+(so a single-account setup still works). Set, per account you go live on:
+
+- `AUTHORIZENET_API_LOGIN_ID__<ACCOUNT>` (e.g. `…__WAUNAKEE`, `…__EASTMAD`, `…__VERONA`, `…__DEFOREST`)
+- `AUTHORIZENET_TRANSACTION_KEY__<ACCOUNT>`
+- `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__<ACCOUNT>`
+
+`merchantCredentials(env, merchantLocationId)` in `authorize.ts` does the lookup;
+a missing credential for a routed account **fails closed** with
+`gateway_credentials_missing` (it never falls through to another account's keys).
+
+**Webhooks** — each account has its own Signature Key. Two supported setups:
+1. One shared endpoint `POST /v1/webhooks/authnet`: set every account's
+   `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__<ACCOUNT>` (and/or the global). A delivery
+   is accepted if it verifies against **any** configured key (`webhookSignatureKeys`).
+2. Per-account endpoint `POST /v1/webhooks/authnet/<account>`: only that account's
+   `__<ACCOUNT>` key (plus the global fallback) is tried. Register each account's
+   webhook at its own path.
+
+**Accept.js (public, client-side)** — a card must be tokenized with the **same**
+account's public keys it will be vaulted into. `window.CRM_ACCEPT` accepts either
+the single-account `{ clientKey, apiLoginId }` or a multi-account shape:
+`{ default: {clientKey, apiLoginId}, byAccount: { waunakee:{…}, eastmad:{…}, verona:{…}, deforest:{…} } }`.
+`CrmUi.acceptConfig(merchantLocationId)` picks the member's account; `member.js`
+passes the account the member's card/home school resolves to.
 
 ---
 
