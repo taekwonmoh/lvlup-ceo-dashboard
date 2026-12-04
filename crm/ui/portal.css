@@ -2388,8 +2388,8 @@ fieldset.card { border: 1px solid var(--line); }
 .hq-brand-head { display: flex; align-items: center; gap: 10px; margin: 10px 0 6px; }
 .hq-brand-head .pulse-logo { height: 22px; width: auto; }
 .hq-brand-head strong { display: block; font-weight: 800; letter-spacing: -0.02em; }
-.hq-tiles { grid-template-columns: 1fr 1fr; }
-.hq-tile { position: relative; text-align: left; cursor: pointer; overflow: hidden; }
+.hq-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.hq-tile { position: relative; text-align: left; cursor: pointer; overflow: hidden; min-width: 0; }
 .hq-tile strong { font-size: 22px; }
 .hq-tile.muted strong { color: var(--muted); }
 .hq-tile.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
@@ -2588,7 +2588,7 @@ h4.hq-sub { margin: 12px 0 6px; }
 .inv-form { border-color: var(--accent); }
 
 @media (min-width: 720px) {
-  .hq-tiles { grid-template-columns: repeat(4, 1fr); }
+  .hq-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .hq-launch { grid-template-columns: repeat(4, 1fr); }
   /* Fulfillment board: fit as many stage columns as the content width allows,
      wrapping the rest, so it never overflows the desk when the left rail is shown. */
