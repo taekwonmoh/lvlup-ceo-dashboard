@@ -9,6 +9,18 @@
   var OTP_KEY = 'lvlupCrmOtpPreview';
   var LIVE_API = 'https://lvlup-crm-api.mike-moh.workers.dev';
 
+  // Live API base override for LOCAL testing: open the preview with ?api=<url>
+  // (e.g. ?api=http://127.0.0.1:8787) or set window.CRM_API_BASE before this loads.
+  // Production leaves both unset and uses LIVE_API, so this is a no-op there.
+  function liveApiBase() {
+    try {
+      var q = new URLSearchParams(location.search).get('api');
+      if (q) return String(q).replace(/\/$/, '');
+    } catch (err) { /* ignore */ }
+    if (root.CRM_API_BASE) return String(root.CRM_API_BASE).replace(/\/$/, '');
+    return LIVE_API;
+  }
+
   function esc(value) {
     return String(value == null ? '' : value)
       .replace(/&/g, '&amp;')
@@ -314,7 +326,7 @@
     if (options.body != null) headers['content-type'] = 'application/json';
     var bearer = chooseBearer(firebaseIdToken(), token());
     if (bearer) headers.authorization = 'Bearer ' + bearer;
-    return fetch(LIVE_API + path, {
+    return fetch(liveApiBase() + path, {
       method: options.method || 'GET',
       headers: headers,
       body: options.body == null ? undefined : JSON.stringify(options.body),
@@ -551,7 +563,7 @@
     setDataMode: setDataMode,
     acceptConfig: acceptConfig,
     merchantAccountFor: merchantAccountFor,
-    liveApi: function () { return LIVE_API; },
+    liveApi: function () { return liveApiBase(); },
     api: api,
     signCard: signCard,
     liveNote: liveNote,

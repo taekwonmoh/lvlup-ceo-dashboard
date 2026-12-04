@@ -149,7 +149,17 @@ export async function start(port = 0) {
   const pool = new pg.Pool({ connectionString: process.env.CRM_DATABASE_URL });
   await migrate(pool);
   const app = createApp(pool);
-  const server = createServer((req, res) => { app.handle(req, res).catch(err => { console.error(err); res.statusCode = 500; res.end(); }); });
+  const server = createServer((req, res) => {
+    // Permissive CORS for LOCAL testing only (this Node server binds 127.0.0.1 and
+    // is a dev/test harness, never production — production is the Cloudflare Worker).
+    // Lets a preview served from another local port call this API with a Bearer token.
+    res.setHeader('access-control-allow-origin', '*');
+    res.setHeader('access-control-allow-headers', 'authorization, content-type');
+    res.setHeader('access-control-allow-methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader('access-control-max-age', '600');
+    if (req.method === 'OPTIONS') { res.statusCode = 204; res.end(); return; }
+    app.handle(req, res).catch(err => { console.error(err); res.statusCode = 500; res.end(); });
+  });
   await new Promise<void>(resolve => server.listen(port, '127.0.0.1', () => resolve()));
   const addr = server.address();
   const got = typeof addr === 'object' && addr ? addr.port : port;
