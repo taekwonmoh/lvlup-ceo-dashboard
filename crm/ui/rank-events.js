@@ -115,33 +115,85 @@
   };
 
   /** Labels already on DEGREE_REQUIREMENTS. Counts are not invented here. */
-  var REQUIREMENTS = {
+  var CHAMPION_NOTE = 'All tournaments must be entered in the Champion (competitive) division — recreational does not count toward rank.';
+  var INSTRUCTOR_NOTE = '5th Degree requirements are set with your instructor — keep training and earning midterm points';
+
+  /** Members tracker BB_RANKS. Notes are shown and do not block eligibility. */
+  var BLACK_BELT = {
     'songahm.red_black': {
       nextRank: '1st Degree Black Belt',
-      tournaments: ['LVLUP in-school tournament'],
+      pass: '7/10',
       notes: null,
+      items: [
+        { kind: 'classes', target: 32, label: 'Attend a minimum of 32 classes' },
+        { kind: 'stripes', label: 'Earn 4 stripes' },
+        { kind: 'tournament', key: 'in_school', target: 1, label: 'Compete in a LVLUP in-school tournament' },
+        { kind: 'registered', label: 'Register for testing' },
+      ],
     },
     'songahm.bb1': {
       nextRank: '2nd Degree Black Belt',
-      tournaments: ['Class B+ x1', 'Class C (in-school) x1', 'Champion division'],
-      notes: null,
+      pass: '8/10',
+      notes: CHAMPION_NOTE,
+      items: [
+        { kind: 'years', target: 1, label: '1-year minimum time in rank' },
+        { kind: 'points', target: 36, label: '36 midterm points' },
+        { kind: 'note', label: CHAMPION_NOTE },
+        { kind: 'tournament', key: 'tourB', target: 1, label: 'Class B+ tournament — Champion division' },
+        { kind: 'tournament', key: 'tourC', target: 1, label: 'Class C (in-school) tournament — Champion division' },
+      ],
     },
     'songahm.bb2': {
       nextRank: '3rd Degree Black Belt',
-      tournaments: ['Class B+ ATA x1', 'Class C x2', 'Champion division'],
-      notes: null,
+      pass: '8/10',
+      notes: CHAMPION_NOTE,
+      items: [
+        { kind: 'years', target: 2, label: '2-year minimum time in rank' },
+        { kind: 'points', target: 70, label: '70 midterm points' },
+        { kind: 'note', label: CHAMPION_NOTE },
+        { kind: 'tournament', key: 'tourB', target: 1, label: 'Class B+ ATA tournament — Champion division' },
+        { kind: 'tournament', key: 'tourC', target: 2, label: 'Class C tournaments — Champion division' },
+      ],
     },
     'songahm.bb3': {
       nextRank: '4th Degree Black Belt',
-      tournaments: ['Class AA (Nationals/Worlds) x1', 'Class C+ x2'],
-      notes: null,
+      pass: '8/10',
+      notes: CHAMPION_NOTE,
+      items: [
+        { kind: 'team', label: 'Must be an Athlete Development or Legacy team member' },
+        { kind: 'years', target: 3, label: '3-year minimum time in rank' },
+        { kind: 'points', target: 100, label: '100 midterm points' },
+        { kind: 'note', label: CHAMPION_NOTE },
+        { kind: 'tournament', key: 'tourAA', target: 1, label: 'Class AA (Nationals) or World Championships — Champion division' },
+        { kind: 'tournament', key: 'tourC', target: 2, label: 'Class C+ tournaments — Champion division' },
+      ],
     },
     'songahm.bb4': {
       nextRank: '5th Degree Black Belt',
-      tournaments: [],
-      notes: 'Set with the instructor. No coded requirements.',
+      pass: '8/10',
+      notes: INSTRUCTOR_NOTE,
+      items: [
+        { kind: 'instructor', label: INSTRUCTOR_NOTE },
+      ],
     },
   };
+
+  var STRIPES = [
+    { key: 'blue', label: 'Blue Stripe — Weapons Form' },
+    { key: 'black', label: 'Black Stripe — Board Breaks' },
+    { key: 'silver', label: 'Silver Stripe — Forms Mastery' },
+    { key: 'gold', label: 'Gold Stripe — Sparring Proficiency' },
+  ];
+
+  function requirementFor(id) {
+    var rule = BLACK_BELT[id];
+    if (!rule) return null;
+    return {
+      nextRank: rule.nextRank,
+      tournaments: rule.items.filter(function (item) { return item.kind === 'tournament'; }).map(function (item) { return item.label; }),
+      notes: rule.notes,
+    };
+  }
 
   var THEMES = [
     ['Discipline', 'Do the right thing even when it is hard.'],
@@ -255,6 +307,113 @@
     return checkedIn(row.attendance);
   }
 
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
+  function addYears(iso, years) {
+    var parts = String(iso || '').split('-');
+    if (parts.length < 3) return '';
+    return (Number(parts[0]) + years) + '-' + parts[1] + '-' + parts[2];
+  }
+
+  /** Legacy key "cycle" is weapons. A total-only row uses its total. */
+  function midtermScore(row) {
+    if (!row) return 0;
+    if (row.total != null && row.total !== '') return Number(row.total) || 0;
+    var weapons = row.weapons != null && row.weapons !== '' ? Number(row.weapons) : Number(row.cycle) || 0;
+    return (Number(row.form) || 0) + weapons + (Number(row.spar) || 0);
+  }
+
+  function midtermPoints(rows) {
+    return (rows || []).reduce(function (sum, row) { return sum + midtermScore(row); }, 0);
+  }
+
+  function tourChoices(canonicalId) {
+    var rule = BLACK_BELT[canonicalId];
+    if (!rule) return [];
+    return rule.items.filter(function (item) { return item.kind === 'tournament'; }).map(function (item) {
+      return { key: item.key, label: item.label };
+    });
+  }
+
+  function countingTournaments(progress, rankStartedOn) {
+    return ((progress && progress.tournaments) || []).filter(function (row) {
+      if (!row || !row.date || !row.req) return false;
+      if (rankStartedOn && row.date < rankStartedOn) return false;
+      return row.division === 'champion';
+    });
+  }
+
+  function blackBeltEligibility(input) {
+    var id = input.canonicalId;
+    var rule = BLACK_BELT[id];
+    var progress = input.progress || {};
+    if (!rule) {
+      if (isDegreeBlackBelt(id)) {
+        return {
+          tracked: true,
+          eligible: false,
+          pass: null,
+          points: midtermPoints(progress.midterms),
+          pointsTarget: 0,
+          items: [{ kind: 'instructor', label: 'No coded checklist for this degree.', met: false, detail: '' }],
+          missing: ['No coded checklist for this degree.'],
+        };
+      }
+      return { tracked: false, eligible: true, items: [], missing: [], points: 0, pointsTarget: 0 };
+    }
+    var points = midtermPoints(progress.midterms);
+    var pointsTarget = 0;
+    rule.items.forEach(function (item) { if (item.kind === 'points') pointsTarget = item.target; });
+    var tours = countingTournaments(progress, input.rankStartedOn);
+    var items = rule.items.map(function (item) {
+      if (item.kind === 'note') return { kind: 'note', label: item.label, met: true, detail: '' };
+      if (item.kind === 'instructor') return { kind: 'instructor', label: item.label, met: false, detail: 'No coded checklist.' };
+      if (item.kind === 'classes') {
+        var have = Number(progress.classes) || 0;
+        return { kind: 'classes', label: item.label, met: have >= item.target, detail: have + ' of ' + item.target };
+      }
+      if (item.kind === 'stripes') {
+        var stripes = progress.stripes || {};
+        var earned = STRIPES.filter(function (stripe) { return stripes[stripe.key]; }).length;
+        return { kind: 'stripes', label: item.label, met: earned >= 4, detail: earned + ' of 4', stripes: STRIPES.map(function (stripe) {
+          return { key: stripe.key, label: stripe.label, met: !!stripes[stripe.key] };
+        }) };
+      }
+      if (item.kind === 'registered') {
+        return { kind: 'registered', label: item.label, met: progress.registered === true, detail: '' };
+      }
+      if (item.kind === 'team') {
+        var team = String(progress.team || '').toLowerCase();
+        var onTeam = team === 'adp' || team === 'legacy' || team === 'athlete development';
+        return { kind: 'team', label: item.label, met: onTeam, detail: onTeam ? progress.team : 'Not on Athlete Development or Legacy' };
+      }
+      if (item.kind === 'years') {
+        var due = input.rankStartedOn ? addYears(input.rankStartedOn, item.target) : '';
+        var met = !!(input.rankStartedOn && input.asOf && input.asOf >= due);
+        return { kind: 'years', label: item.label, met: met, detail: input.rankStartedOn ? 'In rank since ' + input.rankStartedOn : 'No rank-start date' };
+      }
+      if (item.kind === 'points') {
+        return { kind: 'points', label: item.label, met: points >= item.target, detail: points + ' of ' + item.target };
+      }
+      if (item.kind === 'tournament') {
+        var count = tours.filter(function (row) { return row.req === item.key; }).length;
+        return { kind: 'tournament', key: item.key, label: item.label, met: count >= item.target, detail: count + ' of ' + item.target };
+      }
+      return { kind: item.kind, label: item.label, met: false, detail: '' };
+    });
+    var blocking = items.filter(function (item) { return item.kind !== 'note'; });
+    var missing = blocking.filter(function (item) { return !item.met; }).map(function (item) { return item.label; });
+    return {
+      tracked: true,
+      eligible: missing.length === 0,
+      pass: rule.pass,
+      points: points,
+      pointsTarget: pointsTarget,
+      items: items,
+      missing: missing,
+    };
+  }
+
   function findPrior(rows, eventId, memberId) {
     var i;
     for (i = 0; i < (rows || []).length; i++) {
@@ -282,6 +441,17 @@
     if (!toId) {
       return { changed: false, reason: 'top_of_ladder', application: null, visits: visits };
     }
+    if (countsTournamentCredit(student.canonicalId)) {
+      var gate = blackBeltEligibility({
+        canonicalId: student.canonicalId,
+        asOf: event.date,
+        rankStartedOn: student.rankStartedOn,
+        progress: student.blackBelt || {},
+      });
+      if (!gate.eligible) {
+        return { changed: false, reason: 'not_eligible', application: null, visits: visits, eligibility: gate };
+      }
+    }
     return {
       changed: true,
       reason: 'advanced',
@@ -298,11 +468,11 @@
     };
   }
 
-  function requirementFor(id) {
-    return REQUIREMENTS[id] || null;
-  }
-
-  function tournamentNote(id) {
+  function tournamentNote(id, matched) {
+    if (matched) {
+      var choice = tourChoices(id).filter(function (row) { return row.key === matched; })[0];
+      return choice ? 'Matched to ' + choice.label + '.' : 'Matched to ' + matched + '.';
+    }
     var req = requirementFor(id);
     var unset = 'Recorded as a tournament credit. The event has no class (in-school, C, B+, or AA) and no division, so this credit is not matched to a ladder line yet.';
     if (req && req.tournaments && req.tournaments.length) return unset;
@@ -320,9 +490,18 @@
     if (existing) return { changed: false, reason: 'already_recorded', credit: existing };
     var started = student.rankStartedOn || null;
     var onOrAfter = !!(started && event.date >= started);
-    var counted = !!(started && onOrAfter);
-    var reason = !started ? 'no_rank_start' : (onOrAfter ? 'recorded' : 'before_rank_start');
+    var reqKey = student.tournamentReq || '';
+    var division = student.tournamentDivision || '';
+    var recreational = division === 'recreational';
+    var matched = (onOrAfter && !recreational && division === 'champion' && reqKey) ? reqKey : null;
+    var counted = !!(onOrAfter && !recreational);
+    var reason = !started ? 'no_rank_start' : (!onOrAfter ? 'before_rank_start' : (recreational ? 'recreational' : 'recorded'));
     var req = requirementFor(student.canonicalId);
+    var note = recreational
+      ? 'Recreational division does not count toward rank.'
+      : (!onOrAfter
+        ? (started ? 'This tournament is before the rank-start date, so it does not count.' : 'No rank-start date is on file, so this tournament does not count.')
+        : tournamentNote(student.canonicalId, matched));
     return {
       changed: true,
       reason: reason,
@@ -333,15 +512,12 @@
         attendedOn: event.date,
         rankStartedOn: started,
         counted: counted,
-        matchedRequirement: null,
-        classSet: false,
-        divisionSet: false,
+        matchedRequirement: matched,
+        classSet: !!reqKey,
+        divisionSet: division === 'champion' || division === 'recreational',
+        division: division || null,
         requirementLabels: req ? req.tournaments.slice() : [],
-        note: counted || reason === 'before_rank_start' || reason === 'no_rank_start'
-          ? (reason === 'recorded' ? tournamentNote(student.canonicalId) : (reason === 'before_rank_start'
-            ? 'This tournament is before the rank-start date, so it does not count.'
-            : 'No rank-start date is on file, so this tournament does not count.'))
-          : tournamentNote(student.canonicalId),
+        note: note,
       },
     };
   }
@@ -542,8 +718,22 @@
         var view = personView(row, { ranks: [], tournaments: [] });
         var on = attendance[row.id] === 'attended' || attendance[row.id] === 'checked_in' || attendance[row.id] === 'present';
         var school = row.school || '';
-        return '<label class="checkline"><input type="checkbox" data-attend="1" data-person="' + esc(row.id) + '"' + (on ? ' checked' : '') + '>' +
-          esc(row.first + ' ' + row.last) + ' <span class="meta">' + esc(view.rankLabel) + (school ? ' · ' + esc(school) : '') + ' · ' + (on ? 'Attended' : 'Registered, not attended') + '</span></label>';
+        var canon = canonicalForPerson(row);
+        var picks = (input.tourneyPicks && input.tourneyPicks[row.id]) || {};
+        var tour = '';
+        if (tourneyOn && countsTournamentCredit(canon)) {
+          var options = tourChoices(canon).map(function (choice) {
+            return '<option value="' + esc(choice.key) + '"' + (picks.req === choice.key ? ' selected' : '') + '>' + esc(choice.label) + '</option>';
+          }).join('');
+          tour = '<div class="event-grid"><label>Requirement<select data-tour-req="1" data-person="' + esc(row.id) + '"><option value="">Not matched yet</option>' + options + '</select></label>' +
+            '<label>Division<select data-tour-div="1" data-person="' + esc(row.id) + '">' +
+            '<option value="">Not set</option>' +
+            '<option value="champion"' + (picks.division === 'champion' ? ' selected' : '') + '>Champion (competitive)</option>' +
+            '<option value="recreational"' + (picks.division === 'recreational' ? ' selected' : '') + '>Recreational</option>' +
+            '</select></label></div>';
+        }
+        return '<div class="bb-attend"><label class="checkline"><input type="checkbox" data-attend="1" data-person="' + esc(row.id) + '"' + (on ? ' checked' : '') + '>' +
+          esc(row.first + ' ' + row.last) + ' <span class="meta">' + esc(view.rankLabel) + (school ? ' · ' + esc(school) : '') + ' · ' + (on ? 'Attended' : 'Registered, not attended') + '</span></label>' + tour + '</div>';
       }).join('');
       rows = '<fieldset class="rank-attendance" id="event-attendance"><legend>Who attended</legend>' +
         '<p class="meta">Checked students were checked in. An unchecked name is only registered. A registration alone does not rank anyone up and does not record a tournament.</p>' +
@@ -553,7 +743,7 @@
       '<label class="checkline"><input id="event-rank-advancement" type="checkbox"' + (rankOn ? ' checked' : '') + '>Rank advancement event</label>' +
       '<p class="meta">Students who attended move up one rank. Their promotion attendance starts over on this date. Earlier check-ins stay on the record. Running it again does not move them a second time.</p>' +
       '<label class="checkline"><input id="event-tournament" type="checkbox"' + (tourneyOn ? ' checked' : '') + '>Tournament</label>' +
-      '<p class="meta">A black belt who was checked in gets one tournament credit toward the requirement already on their rank. This does not change a rank and does not reset attendance. Class and division are not on the event yet, so the credit is not matched to a ladder line.</p>' +
+      '<p class="meta">A black belt who was checked in can log which requirement this tournament fulfills. Champion division counts. Recreational does not. This toggle does not change a rank and does not reset attendance. A rank-advancement event does not move a black belt who is missing a requirement.</p>' +
       '<p class="meta">Preview only. Nothing is written to the studio database.</p>' +
       rows + '</fieldset>';
   }
@@ -576,6 +766,69 @@
     if (!parts.length) return '';
     return '<article class="card" id="rank-event-result">' + parts.join('') +
       '<p class="meta">Preview only. Nothing was written to the studio database.</p></article>';
+  }
+
+  function blackBeltPanelHtml(input) {
+    var esc = input.esc;
+    var gate = blackBeltEligibility({
+      canonicalId: input.canonicalId,
+      asOf: input.asOf,
+      rankStartedOn: input.rankStartedOn,
+      progress: input.progress || {},
+    });
+    if (!gate.tracked) return '';
+    var progress = input.progress || {};
+    var lines = (gate.items || []).map(function (item) {
+      if (item.kind === 'note') return '<li class="meta">' + esc(item.label) + '</li>';
+      var mark = item.met ? '✓' : '○';
+      var extra = '';
+      if (item.stripes) {
+        extra = '<ul>' + item.stripes.map(function (stripe) {
+          return '<li>' + (stripe.met ? '✓' : '○') + ' ' + esc(stripe.label) + '</li>';
+        }).join('') + '</ul>';
+      }
+      return '<li>' + mark + ' ' + esc(item.label) + (item.detail ? ' <span class="meta">' + esc(item.detail) + '</span>' : '') + extra + '</li>';
+    }).join('');
+    var status = gate.eligible
+      ? 'Eligible. A rank-advancement event can move this student one step.'
+      : 'Not eligible. A rank-advancement event will not change this rank.';
+    var current = rankLabel(input.canonicalId);
+    var history = (progress.midterms || []).slice().sort(function (a, b) {
+      return String(a.date || '').localeCompare(String(b.date || ''));
+    }).map(function (row) {
+      var split = row.total == null || row.total === '';
+      var weapons = split ? (row.weapons != null && row.weapons !== '' ? row.weapons : (row.cycle || 0)) : '—';
+      return '<tr><td>' + esc(row.date || '') + '</td><td>' + (split ? esc(row.form || 0) : '—') + '</td><td>' + esc(weapons) + '</td><td>' + (split ? esc(row.spar || 0) : '—') + '</td><td>' + esc(midtermScore(row)) + '</td><td>' + esc(split ? '' : (row.note || 'total only')) + '</td></tr>';
+    }).join('');
+    var target = gate.pointsTarget ? ' of ' + esc(gate.pointsTarget) : '';
+    var choices = tourChoices(input.canonicalId).map(function (choice) {
+      return '<option value="' + esc(choice.key) + '">' + esc(choice.label) + '</option>';
+    }).join('');
+    var logged = countingTournaments(progress, input.rankStartedOn).map(function (row) {
+      return '<li>' + esc(row.date) + ' · ' + esc(row.name || 'Tournament') + ' · ' + esc(row.req) + ' · Champion</li>';
+    }).join('') || '<li class="meta">No Champion-division tournaments on or after the rank-start date.</li>';
+    return '<section class="card" id="bb-eligibility"><h2>Black belt eligibility</h2>' +
+      '<p><strong>' + esc(current) + '</strong></p>' +
+      '<p id="bb-eligibility-status">' + esc(status) + (gate.pass ? ' Pass score ' + esc(gate.pass) + '.' : '') + '</p>' +
+      '<ul class="cycle-list">' + lines + '</ul>' +
+      '<h3>Midterm scores</h3>' +
+      '<p class="meta">In-house evaluation, not a tournament and not the rank test. Form 0–4, Weapons 0–2, Sparring 0–4. The total carries forward. Preview only.</p>' +
+      '<p><strong id="bb-running">' + esc(gate.points) + target + '</strong> running midterm points</p>' +
+      '<div class="event-grid"><label>Date<input id="bb-mt-date" type="date" value="' + esc(input.asOf || '') + '"></label>' +
+      '<label>Form /4<input id="bb-mt-form" inputmode="numeric" value="0"></label>' +
+      '<label>Weapons /2<input id="bb-mt-weapons" inputmode="numeric" value="0"></label>' +
+      '<label>Sparring /4<input id="bb-mt-spar" inputmode="numeric" value="0"></label></div>' +
+      '<p id="bb-mt-live">This midterm totals 0 of 10.</p>' +
+      '<button type="button" class="big" data-act="bb-midterm-add" data-id="' + esc(input.personId) + '">Add midterm score</button>' +
+      (history ? '<table class="bb-midterms"><thead><tr><th>Date</th><th>Form</th><th>Weapons</th><th>Sparring</th><th>Total</th><th>Note</th></tr></thead><tbody>' + history + '</tbody></table>' : '<p class="meta">No midterms yet.</p>') +
+      '<h3>Tournament log</h3><ul>' + logged + '</ul>' +
+      (choices ? '<div class="event-grid"><label>Requirement<select id="bb-tour-req"><option value="">Choose</option>' + choices + '</select></label>' +
+        '<label>Division<select id="bb-tour-div"><option value="champion">Champion (competitive)</option><option value="recreational">Recreational</option></select></label>' +
+        '<label>Date<input id="bb-tour-date" type="date" value="' + esc(input.asOf || '') + '"></label>' +
+        '<label>Name<input id="bb-tour-name" value="" placeholder="Sample tournament"></label>' +
+        '<label>City<input id="bb-tour-city" value="" placeholder="Waunakee"></label></div>' +
+        '<button type="button" class="big" data-act="bb-tour-add" data-id="' + esc(input.personId) + '">Add tournament</button>' : '') +
+      '<p class="meta">Only Champion division on or after the rank-start date counts. Preview only. Nothing is written to the studio database.</p></section>';
   }
 
   function cycleCardHtml(esc) {
@@ -631,6 +884,11 @@
     testingCycleSchedule: testingCycleSchedule,
     privateLessonClasses: privateLessonClasses,
     requirementFor: requirementFor,
+    blackBeltEligibility: blackBeltEligibility,
+    midtermScore: midtermScore,
+    midtermPoints: midtermPoints,
+    tourChoices: tourChoices,
+    blackBeltPanelHtml: blackBeltPanelHtml,
     canonicalForPerson: canonicalForPerson,
     personView: personView,
     editorHtml: editorHtml,

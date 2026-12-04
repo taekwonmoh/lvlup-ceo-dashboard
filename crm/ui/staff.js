@@ -1072,25 +1072,27 @@
   function applyRankView(person) {
     if (!person || !window.CrmRankEvents) return person;
     var view = window.CrmRankEvents.personView(person, store.rankLedger || { ranks: [], tournaments: [] });
-    if (!view || (!view.advanced && !(view.tournaments && view.tournaments.length))) return person;
-    var next = Object.assign({}, person, {
+    var hasResult = view && (view.advanced || (view.tournaments && view.tournaments.length));
+    var next = hasResult ? Object.assign({}, person, {
       belt: view.rankName || person.belt,
       canonicalId: view.canonicalId,
       progressSince: view.progressSince,
       classesSinceReset: view.progressSince ? 0 : person.classesSinceReset,
       lastPromotionOn: view.rankStartedOn || person.lastPromotionOn,
       rankEventView: view,
-    });
+    }) : Object.assign({}, person);
     // The rank math uses the preview roster. A studio row can reuse the same
     // sample id for a different program (Skyler is Songahm in the preview and
     // a Go Ninja trial in the studio catalog). Keep the preview program and
     // school when the result is on the Songahm ladder.
     var preview = uiLib.people().filter(function (row) { return row.id === person.id; })[0];
-    if (preview && view.canonicalId && String(view.canonicalId).indexOf('songahm.') === 0 && preview.program && preview.program !== person.program) {
+    var canon = (view && view.canonicalId) || (preview && window.CrmRankEvents.canonicalForPerson(preview));
+    if (preview && canon && window.CrmRankEvents.countsTournamentCredit(canon) && preview.program && preview.program !== next.program) {
       next.program = preview.program;
       next.programCode = preview.programCode;
       next.programLabel = preview.programLabel || preview.program;
       next.school = preview.school;
+      if (!(view && view.advanced)) next.belt = preview.belt || next.belt;
     }
     return next;
   }
@@ -1292,6 +1294,35 @@
     });
   }
 
+  function blackBeltState(id) {
+    store.blackBeltProgress = store.blackBeltProgress || {};
+    if (!store.blackBeltProgress[id]) {
+      store.blackBeltProgress[id] = {
+        midterms: id === 'skyler' ? [{ date: '2025-10-18', total: 8, note: 'Older total-only row' }] : [],
+        tournaments: [],
+        stripes: {},
+        registered: false,
+        team: '',
+        classes: 0,
+      };
+    }
+    return store.blackBeltProgress[id];
+  }
+
+  function blackBeltPanel(who) {
+    if (!who || !window.CrmRankEvents) return '';
+    var canon = window.CrmRankEvents.canonicalForPerson(who);
+    if (!window.CrmRankEvents.countsTournamentCredit(canon)) return '';
+    return window.CrmRankEvents.blackBeltPanelHtml({
+      esc: esc,
+      personId: who.id,
+      canonicalId: canon,
+      asOf: store.today,
+      rankStartedOn: who.lastPromotionOn || who.rankStartedOn || '',
+      progress: blackBeltState(who.id),
+    });
+  }
+
   function drawer() {
     if (!ui.drawer) return '';
     var who = findPerson(ui.drawer);
@@ -1315,6 +1346,7 @@
         return '<div class="card"><strong>' + esc(row.name) + '</strong><div class="meta">' + esc(row.kind + ' · ' + row.relationship) + '</div></div>';
       }).join('') : '<p class="quiet">None saved.</p>') +
       '<h2>Rank</h2>' + (window.CrmRankEvents && who.rankEventView ? window.CrmRankEvents.resultHtml(who.rankEventView, esc) : '') +
+      blackBeltPanel(who) +
       '<p>' + esc(who.belt) + ' belt · ' + esc(who.stripes) + ' of ' + esc(who.stripesNeed) + ' stripes</p><div class="bar"><span style="width:' + Math.round((who.stripes / Math.max(1, who.stripesNeed)) * 100) + '%"></span></div>' +
       (window.CrmScheduler ? window.CrmScheduler.progressHtml(who, store.today, esc) : '') +
       '<h2>Tags</h2><span class="badge">' + esc(who.tag) + '</span> <span class="badge">' + esc(who.soldBy) + '</span>' +
@@ -1495,6 +1527,7 @@
         rankAdvancement: ui.eventRankAdvancement === true,
         tournament: ui.eventTournament === true,
         attendance: ui.eventAttendance || {},
+        tourneyPicks: ui.eventTour || {},
         people: uiLib.people(),
         esc: esc,
       }) : '') +
@@ -1516,11 +1549,12 @@
     var hidden = row.hiddenFromStudents ? '<span class="badge">Hidden</span>' : '';
     var rankPills = window.CrmRankEvents ? window.CrmRankEvents.eventBadges(row, esc) : '';
     var rankLines = (row.rankEventPreview || []).filter(function (item) {
-      return item && ((item.rank && item.rank.reason === 'advanced') || (item.tournament && item.tournament.reason === 'recorded'));
+      return item && ((item.rank && (item.rank.reason === 'advanced' || item.rank.reason === 'not_eligible')) || (item.tournament && item.tournament.reason === 'recorded'));
     }).map(function (item) {
       var who = uiLib.people().filter(function (person) { return person.id === item.memberId; })[0];
       var name = who ? who.first + ' ' + who.last : item.memberId;
       var bits = [];
+      if (item.rank && item.rank.reason === 'not_eligible') bits.push('Rank advancement · not eligible, rank unchanged');
       if (item.rank && item.rank.application) bits.push('Rank advancement · ' + item.rank.application.fromLabel + ' → ' + item.rank.application.toLabel);
       if (item.tournament && item.tournament.credit && item.tournament.credit.counted) bits.push('Tournament credit · rank not changed by this toggle');
       return '<button type="button" class="rowbtn" data-act="open" data-id="' + esc(item.memberId) + '"><span><strong>' + esc(name) + '</strong><span class="meta">' + esc(bits.join(' · ')) + '</span></span></button>';
@@ -4047,6 +4081,8 @@
     if (act === 'event-cal-prev') { shiftEventMonth(-1); render(); return; }
     if (act === 'event-cal-next') { shiftEventMonth(1); render(); return; }
     if (act === 'event-save' || act === 'add-event') { saveEvent(); return; }
+    if (act === 'bb-midterm-add') { addBlackBeltMidterm(el.getAttribute('data-id')); return; }
+    if (act === 'bb-tour-add') { addBlackBeltTournament(el.getAttribute('data-id')); return; }
     if (act === 'event-delete') { deleteEvent(el.getAttribute('data-id')); return; }
     if (act === 'event-tier-add') { syncTiersFromDom(); ui.eventTiers = (ui.eventTiers || []).concat([{ name: '', price: '0.00', cap: '', memberOnly: false }]); render(); return; }
     if (act === 'event-tier-remove') { syncTiersFromDom(); ui.eventTiers.splice(Number(el.getAttribute('data-i')) || 0, 1); render(); return; }
@@ -4230,6 +4266,39 @@
     toast('ok', 'Copied. The new class has no bookings.');
   }
 
+  function addBlackBeltMidterm(id) {
+    if (!id || !window.CrmRankEvents) return;
+    var date = (document.getElementById('bb-mt-date') || {}).value || '';
+    var form = Number((document.getElementById('bb-mt-form') || {}).value);
+    var weapons = Number((document.getElementById('bb-mt-weapons') || {}).value);
+    var spar = Number((document.getElementById('bb-mt-spar') || {}).value);
+    if (!date) { toast('bad', 'Pick a midterm date.'); return; }
+    if (form < 0 || form > 4 || weapons < 0 || weapons > 2 || spar < 0 || spar > 4) {
+      toast('bad', 'Scores: Form 0–4, Weapons 0–2, Sparring 0–4.');
+      return;
+    }
+    var bag = blackBeltState(id);
+    bag.midterms.push({ date: date, form: form, weapons: weapons, spar: spar });
+    save();
+    toast('ok', 'Midterm added in this preview. Total ' + (form + weapons + spar) + ' of 10.');
+  }
+
+  function addBlackBeltTournament(id) {
+    if (!id) return;
+    var req = (document.getElementById('bb-tour-req') || {}).value || '';
+    var division = (document.getElementById('bb-tour-div') || {}).value || '';
+    var date = (document.getElementById('bb-tour-date') || {}).value || '';
+    var name = ((document.getElementById('bb-tour-name') || {}).value || '').trim();
+    var city = ((document.getElementById('bb-tour-city') || {}).value || '').trim();
+    if (!req || !date || !name || !city) { toast('bad', 'Add the requirement, date, name, and city.'); return; }
+    var bag = blackBeltState(id);
+    var started = (findPerson(id).lastPromotionOn) || '';
+    if (started && date < started) { toast('bad', 'That date is before this rank started.'); return; }
+    bag.tournaments.push({ date: date, name: name, city: city, req: req, division: division });
+    save();
+    toast('ok', division === 'champion' ? 'Champion tournament added in this preview.' : 'Saved in this preview. Recreational does not count toward rank.');
+  }
+
   function readAttendance() {
     var map = Object.assign({}, ui.eventAttendance || {});
     document.querySelectorAll('[data-attend]').forEach(function (box) {
@@ -4238,6 +4307,19 @@
       map[id] = box.checked ? 'attended' : 'registered';
     });
     ui.eventAttendance = map;
+    ui.eventTour = ui.eventTour || {};
+    document.querySelectorAll('[data-tour-req]').forEach(function (box) {
+      var id = box.getAttribute('data-person');
+      if (!id) return;
+      ui.eventTour[id] = ui.eventTour[id] || {};
+      ui.eventTour[id].req = box.value;
+    });
+    document.querySelectorAll('[data-tour-div]').forEach(function (box) {
+      var id = box.getAttribute('data-person');
+      if (!id) return;
+      ui.eventTour[id] = ui.eventTour[id] || {};
+      ui.eventTour[id].division = box.value;
+    });
     return map;
   }
 
@@ -4348,6 +4430,9 @@
           attendance: attendance[person.id] || 'registered',
           testingStatus: null,
           visits: [],
+          blackBelt: blackBeltState(person.id),
+          tournamentReq: (ui.eventTour && ui.eventTour[person.id] && ui.eventTour[person.id].req) || '',
+          tournamentDivision: (ui.eventTour && ui.eventTour[person.id] && ui.eventTour[person.id].division) || '',
         };
       });
       var applied = window.CrmRankEvents.applyEvent({
@@ -4357,6 +4442,21 @@
       });
       store.rankLedger = { ranks: applied.ranks, tournaments: applied.tournaments };
       row.rankEventPreview = applied.results;
+      (applied.results || []).forEach(function (item) {
+        var credit = item.tournament && item.tournament.credit;
+        if (!credit || !credit.matchedRequirement || credit.division !== 'champion') return;
+        var bag = blackBeltState(item.memberId);
+        bag.tournaments = bag.tournaments || [];
+        if (bag.tournaments.some(function (logged) { return logged.eventId === credit.eventId; })) return;
+        bag.tournaments.push({
+          eventId: credit.eventId,
+          date: credit.attendedOn,
+          name: row.title,
+          city: '',
+          req: credit.matchedRequirement,
+          division: 'champion',
+        });
+      });
     }
     var inCatalog = rules.studioEvents(store.today).some(function (item) { return item.id === row.id; });
     if (!prior) {
@@ -4915,6 +5015,14 @@
     if (window.CrmGrowth) window.CrmGrowth.move(event.dataTransfer.getData('text/plain'), col.getAttribute('data-stage'), studioCtx());
   });
   document.getElementById('app').addEventListener('input', function (event) {
+    if (event.target.id === 'bb-mt-form' || event.target.id === 'bb-mt-weapons' || event.target.id === 'bb-mt-spar') {
+      var formScore = Number((document.getElementById('bb-mt-form') || {}).value) || 0;
+      var weaponScore = Number((document.getElementById('bb-mt-weapons') || {}).value) || 0;
+      var sparScore = Number((document.getElementById('bb-mt-spar') || {}).value) || 0;
+      var live = document.getElementById('bb-mt-live');
+      if (live) live.textContent = 'This midterm totals ' + (formScore + weaponScore + sparScore) + ' of 10.';
+      return;
+    }
     if (event.target.id === 'ref-referrer') {
       ui.referrerQuery = event.target.value;
       ui.holdScroll = true;
@@ -5015,6 +5123,14 @@
       render();
       var toggles = document.getElementById('event-rank-toggles');
       if (toggles && toggles.scrollIntoView) toggles.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (event.target.id === 'bb-mt-form' || event.target.id === 'bb-mt-weapons' || event.target.id === 'bb-mt-spar') {
+      var formScore = Number((document.getElementById('bb-mt-form') || {}).value) || 0;
+      var weaponScore = Number((document.getElementById('bb-mt-weapons') || {}).value) || 0;
+      var sparScore = Number((document.getElementById('bb-mt-spar') || {}).value) || 0;
+      var live = document.getElementById('bb-mt-live');
+      if (live) live.textContent = 'This midterm totals ' + (formScore + weaponScore + sparScore) + ' of 10.';
       return;
     }
     if (event.target.id === 'private-lesson-classes') {

@@ -25,7 +25,7 @@ type Engine = typeof globalThis & {
     applyEvent: (input: Record<string, unknown>) => {
       ranks: Array<Record<string, string>>;
       tournaments: Array<Record<string, unknown>>;
-      results: Array<{ rank: { reason: string; application: { toCanonicalId: string; progressSince: string } | null }; tournament: { reason: string; credit: Record<string, unknown> | null }; visitsKept: number }>;
+      results: Array<{ memberId: string; rank: { reason: string; application: { toCanonicalId: string; progressSince: string } | null }; tournament: { reason: string; credit: Record<string, unknown> | null }; visitsKept: number }>;
     };
     promotionCredits: (visits: unknown[], options: Record<string, unknown>) => { credits: number; kept: number };
     effectiveProgressSince: (input: Record<string, unknown>) => { since: string | null; cycleApplied: boolean; reason: string };
@@ -40,6 +40,9 @@ type Engine = typeof globalThis & {
     };
     privateLessonClasses: (setting: unknown) => { ok: boolean; value: number; placeholder: boolean };
     requirementFor: (id: string) => { tournaments: string[]; notes: string | null } | null;
+    blackBeltEligibility: (input: Record<string, unknown>) => { eligible: boolean; points: number; pointsTarget: number; missing: string[] };
+    midtermScore: (row: Record<string, unknown>) => number;
+    midtermPoints: (rows: Array<Record<string, unknown>>) => number;
     canonicalForPerson: (person: Record<string, unknown>) => string | null;
   };
   CrmScheduler: {
@@ -266,11 +269,119 @@ test('both toggles can be on without one replacing the other', () => {
     ],
     prior: { ranks: [], tournaments: [] },
   });
-  assert.equal(applied.ranks.length, 2);
-  assert.equal(applied.ranks.find(row => row.memberId === 'riley')?.toCanonicalId, 'songahm.camo_recommended');
-  assert.equal(applied.ranks.find(row => row.memberId === 'skyler')?.toCanonicalId, 'songahm.bb2');
+  assert.equal(applied.ranks.length, 1);
+  assert.equal(applied.ranks[0].memberId, 'riley');
+  assert.equal(applied.ranks[0].toCanonicalId, 'songahm.camo_recommended');
+  const skyler = applied.results.find(row => row.memberId === 'skyler');
+  assert.equal(skyler?.rank.reason, 'not_eligible');
+  assert.equal(skyler?.rank.application, null);
   assert.equal(applied.tournaments.length, 1);
   assert.equal(applied.tournaments[0].memberId, 'skyler');
+});
+
+test('a black belt who attended a rank-advancement event stays put until the members requirements are met', () => {
+  const blocked = api.blackBeltEligibility({
+    canonicalId: 'songahm.bb1',
+    asOf: '2026-12-04',
+    rankStartedOn: '2026-01-15',
+    progress: { midterms: [{ date: '2025-10-18', total: 8, note: 'Older total-only row' }], tournaments: [] },
+  });
+  assert.equal(blocked.eligible, false);
+  assert.equal(blocked.points, 8);
+  assert.equal(blocked.pointsTarget, 36);
+  assert.ok(blocked.missing.some(line => line.includes('36 midterm')));
+  const event = api.applyEvent({
+    event: { id: 'test-day', date: '2026-12-04', rankAdvancement: true, tournament: false },
+    students: [student({
+      memberId: 'skyler',
+      canonicalId: 'songahm.bb1',
+      rankStartedOn: '2026-01-15',
+      attendance: 'attended',
+      blackBelt: { midterms: [{ date: '2025-10-18', total: 8 }], tournaments: [] },
+    })],
+    prior: { ranks: [], tournaments: [] },
+  });
+  assert.equal(event.ranks.length, 0);
+  assert.equal(event.results[0].rank.reason, 'not_eligible');
+});
+
+test('midterm scores add up, legacy weapons key counts, and points carry forward', () => {
+  assert.equal(api.midtermScore({ form: 4, weapons: 2, spar: 4 }), 10);
+  assert.equal(api.midtermScore({ form: 3, cycle: 1, spar: 2 }), 6);
+  assert.equal(api.midtermScore({ date: '2024-01-01', total: 7, note: 'older' }), 7);
+  assert.equal(api.midtermPoints([
+    { total: 8 },
+    { form: 4, weapons: 1, spar: 3 },
+  ]), 16);
+  const ready = api.blackBeltEligibility({
+    canonicalId: 'songahm.bb1',
+    asOf: '2026-12-04',
+    rankStartedOn: '2024-01-15',
+    progress: {
+      midterms: [{ total: 20 }, { form: 4, weapons: 2, spar: 4 }, { form: 2, cycle: 2, spar: 4 }],
+      tournaments: [
+        { date: '2025-03-01', req: 'tourB', division: 'champion', name: 'Regional' },
+        { date: '2025-06-01', req: 'tourC', division: 'champion', name: 'In school' },
+        { date: '2023-01-01', req: 'tourB', division: 'champion', name: 'Before rank' },
+        { date: '2025-04-01', req: 'tourC', division: 'recreational', name: 'Rec' },
+      ],
+    },
+  });
+  assert.equal(ready.points, 38);
+  assert.equal(ready.eligible, true);
+  const promoted = api.applyEvent({
+    event: { id: 'ready-test', date: '2026-12-04', rankAdvancement: true, tournament: false },
+    students: [student({
+      memberId: 'skyler',
+      canonicalId: 'songahm.bb1',
+      rankStartedOn: '2024-01-15',
+      attendance: 'attended',
+      blackBelt: {
+        midterms: [{ total: 36 }],
+        tournaments: [
+          { date: '2025-03-01', req: 'tourB', division: 'champion' },
+          { date: '2025-06-01', req: 'tourC', division: 'champion' },
+        ],
+      },
+    })],
+    prior: { ranks: [], tournaments: [] },
+  });
+  assert.equal(promoted.results[0].rank.reason, 'advanced');
+  assert.equal(promoted.ranks[0].toCanonicalId, 'songahm.bb2');
+});
+
+test('a recreational tournament does not satisfy a Champion requirement', () => {
+  const credit = api.applyEvent({
+    event: { id: 'rec', date: '2026-11-14', rankAdvancement: false, tournament: true },
+    students: [student({
+      memberId: 'skyler',
+      canonicalId: 'songahm.bb1',
+      rankStartedOn: '2026-01-15',
+      attendance: 'checked_in',
+      tournamentReq: 'tourB',
+      tournamentDivision: 'recreational',
+    })],
+    prior: { ranks: [], tournaments: [] },
+  });
+  assert.equal(credit.results[0].rank.reason, 'not_rank_event');
+  assert.equal(credit.tournaments[0].counted, false);
+  assert.equal(credit.tournaments[0].matchedRequirement, null);
+  assert.match(String(credit.tournaments[0].note), /Recreational/);
+  const champion = api.applyEvent({
+    event: { id: 'champ', date: '2026-11-14', rankAdvancement: false, tournament: true },
+    students: [student({
+      memberId: 'skyler',
+      canonicalId: 'songahm.bb1',
+      rankStartedOn: '2026-01-15',
+      attendance: 'checked_in',
+      tournamentReq: 'tourB',
+      tournamentDivision: 'champion',
+    })],
+    prior: { ranks: [], tournaments: [] },
+  });
+  assert.equal(champion.ranks.length, 0);
+  assert.equal(champion.tournaments[0].matchedRequirement, 'tourB');
+  assert.equal(champion.tournaments[0].counted, true);
 });
 
 test('color belts reset on a confirmed cycle date; degree black belts do not', () => {
@@ -470,9 +581,9 @@ test('uuid members insert once per kind when the flag is on', async () => {
   const body = res.body as { persisted: boolean; charges: boolean };
   assert.equal(body.persisted, true);
   assert.equal(body.charges, false);
-  assert.equal(sql.length, 3);
+  assert.equal(sql.length, 2);
   assert.ok(sql.every(row => row.includes('rank_event_applications') && row.includes('on conflict')));
-  assert.equal(sql.filter(row => row.includes("'rank_advancement'")).length, 2);
+  assert.equal(sql.filter(row => row.includes("'rank_advancement'")).length, 1);
   assert.equal(sql.filter(row => row.includes("'tournament'")).length, 1);
 });
 
