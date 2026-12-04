@@ -63,6 +63,7 @@ import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
 import { handleEventsImport, isEventsImportPath } from '../../src/events-import.ts';
 import { handleEventsAdmin, isEventsAdminPath } from '../../src/events-admin.ts';
+import { handleRankEvents, isRankEventPath } from '../../src/rank-events.ts';
 import { handleEventsPublic } from '../../src/events-public.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
 import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-registration.ts';
@@ -205,6 +206,10 @@ export type CrmRuntimeEnv = {
    *  events table. Listing/reads stay available either way. An event is a record;
    *  nothing on this path ever registers a member or charges a card. */
   EVENTS_WRITE_ENABLED?: string;
+  /** Rank-advancement and tournament credit writes. Off ('0', default) returns
+   *  the preview and inserts nothing. On ('1') inserts one rank_event_applications
+   *  row per uuid member. Sample ids are never written. Nothing here charges. */
+  RANK_EVENT_APPLY_ENABLED?: string;
   /** HMAC signing secret for the emitted Grok/ATA job and the inbound status
    *  callback. Absent → emit is unconfigured (503) and the callback route is
    *  disabled (404). Secret: redacted (name ends in SECRET), never echoed. */
@@ -715,6 +720,19 @@ export async function dispatchCrm(input: {
         body: raw || method === 'GET' || method === 'HEAD' ? {} : await readJson(),
         rawBody: raw ? await input.readRawBody?.() : undefined,
         contentType: input.contentType,
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Rank-advancement and tournament preview. Staff only. RANK_EVENT_APPLY_ENABLED
+    // defaults off, so this validates and returns the plan without inserting.
+    // Sample member ids are never written. Nothing here charges a card.
+    if (isRankEventPath(method, parts)) {
+      return await handleRankEvents({
+        method,
+        parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
         env,
       });

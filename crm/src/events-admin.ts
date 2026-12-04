@@ -82,6 +82,9 @@ export type AdminEventInput = {
   purpose?: unknown;
   tiers?: unknown;
   spotsDisplay?: unknown;
+  rankAdvancement?: unknown;
+  rank_advancement?: unknown;
+  tournament?: unknown;
 };
 
 /** Public availability DISPLAY mode. Cosmetic only — real capacity still enforces. */
@@ -120,6 +123,10 @@ export type AdminEvent = {
   nonMemberPriceCents: number | null;
   purpose: string | null;
   spotsDisplay: SpotsDisplay;
+  /** Checked-in students advance one rank and promotion attendance restarts. */
+  rankAdvancement: boolean;
+  /** Checked-in black belts record one tournament credit. Does not change rank. */
+  tournament: boolean;
   /** Base public slug (slugifyEvent); the handler finalizes it unique at persist. */
   slug: string;
   tiers: AdminTier[];
@@ -261,6 +268,8 @@ export function normalizeAdminEvent(input: AdminEventInput): AdminEvent {
     nonMemberPriceCents,
     purpose,
     spotsDisplay,
+    rankAdvancement: boolFlag(input.rankAdvancement ?? input.rank_advancement, 'bad_rank_advancement', 'Rank advancement'),
+    tournament: boolFlag(input.tournament, 'bad_tournament', 'Tournament'),
     slug: slugifyEvent(name, startsOn),
     tiers: normalizeTiers(input.tiers),
   };
@@ -293,6 +302,8 @@ export function adminEventView(event: AdminEvent, id: string | null, persisted: 
     nonMemberPriceCents: event.nonMemberPriceCents,
     purpose: event.purpose,
     spotsDisplay: event.spotsDisplay,
+    rankAdvancement: event.rankAdvancement,
+    tournament: event.tournament,
     tiers: event.tiers,
     // Never published by the staff writer: public booking stays behind its own
     // gate. Hidden-from-students controls member-site visibility separately.
@@ -306,7 +317,7 @@ const INSERT_COLUMNS = [
   'location_id', 'name', 'event_type', 'purpose', 'starts_on', 'ends_on',
   'start_time', 'end_time', 'description', 'brand', 'capacity', 'price_cents',
   'member_price_cents', 'non_member_price_cents', 'photo_url',
-  'featured', 'hidden_from_students', 'spots_display', 'slug',
+  'featured', 'hidden_from_students', 'spots_display', 'rank_advancement', 'tournament', 'slug',
 ] as const;
 
 function writeParams(event: AdminEvent, slug: string): unknown[] {
@@ -314,7 +325,7 @@ function writeParams(event: AdminEvent, slug: string): unknown[] {
     event.locationId, event.name, event.eventType, event.purpose, event.startsOn, event.endsOn,
     event.startTime, event.endTime, event.description, event.brand, event.capacity, event.priceCents,
     event.memberPriceCents, event.nonMemberPriceCents, event.photoUrl,
-    event.featured, event.hiddenFromStudents, event.spotsDisplay, slug,
+    event.featured, event.hiddenFromStudents, event.spotsDisplay, event.rankAdvancement, event.tournament, slug,
   ];
 }
 
@@ -396,7 +407,7 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
         `select id, location_id, name, event_type, purpose, starts_on, ends_on,
                 start_time, end_time, description, brand, capacity, price_cents,
                 member_price_cents, non_member_price_cents, photo_url,
-                featured, hidden_from_students, spots_display, slug, published, registered
+                featured, hidden_from_students, spots_display, rank_advancement, tournament, slug, published, registered
          from events order by starts_on nulls last, name`,
         [],
       );
@@ -414,6 +425,8 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
       endTime: null,
       featured: false,
       hiddenFromStudents: false,
+      rankAdvancement: false,
+      tournament: false,
       published: row.published,
     }));
     return { status: 200, body: { events: sample, persisted: false, charges: false } };

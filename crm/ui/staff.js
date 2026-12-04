@@ -51,6 +51,9 @@
     eventPhoto: '',
     eventFeatured: false,
     eventHidden: false,
+    eventRankAdvancement: false,
+    eventTournament: false,
+    eventAttendance: {},
     eventSpots: 'precise',
     eventTiers: [],
     eventCalMonth: '',
@@ -1066,15 +1069,28 @@
     return uiLib.people();
   }
 
+  function applyRankView(person) {
+    if (!person || !window.CrmRankEvents) return person;
+    var view = window.CrmRankEvents.personView(person, store.rankLedger || { ranks: [], tournaments: [] });
+    if (!view || (!view.advanced && !(view.tournaments && view.tournaments.length))) return person;
+    return Object.assign({}, person, {
+      belt: view.rankName || person.belt,
+      canonicalId: view.canonicalId,
+      progressSince: view.progressSince,
+      classesSinceReset: view.progressSince ? 0 : person.classesSinceReset,
+      lastPromotionOn: view.rankStartedOn || person.lastPromotionOn,
+      rankEventView: view,
+    });
+  }
+
   function findPerson(id) {
     var sample = window.CrmSampleRoster && window.CrmSampleRoster.member(id);
-    if (sample) return sample;
     var live = (ui.liveMembers || []).filter(function (row) { return row.id === id; })[0];
-    if (live) return live;
     var preview = uiLib.people().filter(function (row) { return row.id === id; })[0];
     var extra = window.CrmStudio && window.CrmStudio.lookup(id);
-    if (preview && extra) {
-      return Object.assign({}, preview, extra, {
+    var base = sample || live;
+    if (!base && preview && extra) {
+      base = Object.assign({}, preview, extra, {
         note: preview.note || extra.note,
         card: preview.card,
         tag: preview.tag,
@@ -1082,7 +1098,7 @@
         planCents: preview.planCents,
       });
     }
-    return preview || extra || uiLib.person(id);
+    return applyRankView(base || preview || extra || uiLib.person(id));
   }
 
   function checkinRows() {
@@ -1286,7 +1302,8 @@
       '<h2>Emergency and pickup</h2>' + (contacts.length ? contacts.map(function (row) {
         return '<div class="card"><strong>' + esc(row.name) + '</strong><div class="meta">' + esc(row.kind + ' · ' + row.relationship) + '</div></div>';
       }).join('') : '<p class="quiet">None saved.</p>') +
-      '<h2>Rank</h2><p>' + esc(who.belt) + ' belt · ' + esc(who.stripes) + ' of ' + esc(who.stripesNeed) + ' stripes</p><div class="bar"><span style="width:' + Math.round((who.stripes / Math.max(1, who.stripesNeed)) * 100) + '%"></span></div>' +
+      '<h2>Rank</h2>' + (window.CrmRankEvents && who.rankEventView ? window.CrmRankEvents.resultHtml(who.rankEventView, esc) : '') +
+      '<p>' + esc(who.belt) + ' belt · ' + esc(who.stripes) + ' of ' + esc(who.stripesNeed) + ' stripes</p><div class="bar"><span style="width:' + Math.round((who.stripes / Math.max(1, who.stripesNeed)) * 100) + '%"></span></div>' +
       (window.CrmScheduler ? window.CrmScheduler.progressHtml(who, store.today, esc) : '') +
       '<h2>Tags</h2><span class="badge">' + esc(who.tag) + '</span> <span class="badge">' + esc(who.soldBy) + '</span>' +
       (window.CrmWaivers ? window.CrmWaivers.profileCard(who, null, 'staff') : '') +
@@ -1308,7 +1325,7 @@
   // from the stored raw onto the decorated row so edit/card/calendar keep them.
   function withEventExtras(decorated, raw) {
     if (!raw) return decorated;
-    ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'spotsDisplay', 'locationAll', 'tiers'].forEach(function (key) {
+    ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'spotsDisplay', 'locationAll', 'tiers', 'rankAdvancement', 'tournament', 'attendanceMap', 'rankEventPreview'].forEach(function (key) {
       if (raw[key] != null) decorated[key] = raw[key];
     });
     return decorated;
@@ -1368,6 +1385,9 @@
       ui.eventPhoto = row.photoUrl || row.photo || '';
       ui.eventFeatured = row.featured === true;
       ui.eventHidden = row.hiddenFromStudents === true;
+      ui.eventRankAdvancement = row.rankAdvancement === true;
+      ui.eventTournament = row.tournament === true;
+      ui.eventAttendance = Object.assign({}, row.attendanceMap || {});
       ui.eventSpots = row.spotsDisplay || 'precise';
       ui.eventTiers = (row.tiers || []).map(function (t) {
         return { name: t.name || '', price: ((Number(t.amountCents) || 0) / 100).toFixed(2), memberOnly: t.memberOnly === true, cap: t.capacity == null ? '' : String(t.capacity) };
@@ -1395,6 +1415,9 @@
       ui.eventPhoto = '';
       ui.eventFeatured = false;
       ui.eventHidden = false;
+      ui.eventRankAdvancement = false;
+      ui.eventTournament = false;
+      ui.eventAttendance = {};
       ui.eventSpots = 'precise';
       ui.eventTiers = [];
     }
@@ -1456,6 +1479,13 @@
       '<p class="meta">Cosmetic only. Booking always stops at the true capacity.</p>' +
       '<label class="checkline"><input id="event-hidden" type="checkbox"' + (ui.eventHidden ? ' checked' : '') + '>Hide from students (keep off the member site)</label>' +
       '<label class="checkline"><input id="event-featured" type="checkbox"' + (ui.eventFeatured ? ' checked' : '') + '>Featured (pin to the top)</label>' +
+      (window.CrmRankEvents ? window.CrmRankEvents.editorHtml({
+        rankAdvancement: ui.eventRankAdvancement === true,
+        tournament: ui.eventTournament === true,
+        attendance: ui.eventAttendance || {},
+        people: uiLib.people(),
+        esc: esc,
+      }) : '') +
       eventTierEditor() +
       '<div class="event-actions"><button type="button" class="big primary" data-act="event-save">' + (editing ? 'Save event' : 'Add event') + '</button>' +
       '<button type="button" class="big" data-act="event-cancel">Cancel</button>' +
@@ -1472,14 +1502,26 @@
       : '';
     var featured = row.featured ? '<span class="badge portal">Featured</span>' : '';
     var hidden = row.hiddenFromStudents ? '<span class="badge">Hidden</span>' : '';
+    var rankPills = window.CrmRankEvents ? window.CrmRankEvents.eventBadges(row, esc) : '';
+    var rankLines = (row.rankEventPreview || []).filter(function (item) {
+      return item && ((item.rank && item.rank.reason === 'advanced') || (item.tournament && item.tournament.reason === 'recorded'));
+    }).map(function (item) {
+      var who = uiLib.people().filter(function (person) { return person.id === item.memberId; })[0];
+      var name = who ? who.first + ' ' + who.last : item.memberId;
+      var bits = [];
+      if (item.rank && item.rank.application) bits.push(item.rank.application.fromLabel + ' → ' + item.rank.application.toLabel);
+      if (item.tournament && item.tournament.credit && item.tournament.credit.counted) bits.push('tournament credit');
+      return '<button type="button" class="rowbtn" data-act="open" data-id="' + esc(item.memberId) + '"><span><strong>' + esc(name) + '</strong><span class="meta">' + esc(bits.join(' · ')) + '</span></span></button>';
+    }).join('');
     return '<article class="card event-card ' + (row.brand === 'goninja' ? 'goninja' : 'lvlup') + '">' +
       '<span class="ev-swatch" style="--ev:' + eventLocColor(row.locationId) + '" aria-hidden="true"></span>' +
-      '<div class="event-pills"><span class="badge">' + esc(row.type) + '</span>' + pill + featured + hidden + '</div>' +
+      '<div class="event-pills"><span class="badge">' + esc(row.type) + '</span>' + pill + featured + hidden + rankPills + '</div>' +
       '<h3>' + esc(row.title) + '</h3>' +
       '<div>' + esc(when) + '</div>' +
       '<div class="meta">' + esc(placeName) + (place.city ? ' · ' + place.city : '') + '</div>' +
       '<p>' + esc(row.blurb || '') + '</p>' +
       '<p class="meta share-link">' + esc(row.publicUrl || rules.publicEventUrl(row.brand, row.slug)) + '</p>' +
+      (rankLines ? '<div class="stack">' + rankLines + '</div>' : '') +
       '<div class="event-actions"><button type="button" class="big" data-act="event-edit" data-id="' + esc(row.id) + '">Edit</button>' +
       '<button type="button" class="big" data-act="copy-event-link" data-url="' + esc(row.publicUrl || rules.publicEventUrl(row.brand, row.slug)) + '">Copy link</button>' +
       '<button type="button" class="big" data-act="event-jump" data-id="' + esc(row.id) + '">Event details</button></div></article>';
@@ -1688,6 +1730,7 @@
     var editor = ui.eventFocus ? '' : eventEditor();
     return '<section class="event-section"><div class="event-head"><h2>Events</h2>' +
       '<p class="lede">Go Ninja Waunakee and Go Ninja Verona Summer Camps and Parents\' Night Out can show in the LVLUP Member Portal. Added events are a preview and never charge.</p></div>' +
+      (window.CrmRankEvents ? window.CrmRankEvents.cycleCardHtml(esc) : '') +
       '<div class="event-tools"><div class="chips" aria-label="Event filter">' + chips + '</div></div>' +
       editor +
       eventsCalendar() +
@@ -1715,6 +1758,7 @@
       '<p class="lede">' + esc(scheduleWhere) + '. ' + (classesOn ? 'Tap a class for the sample roster.' : 'Camps, tests, and nights out for this school.') + '</p></div>' +
       '<button type="button" class="big primary sched-add" data-act="event-new">+ Event</button></div>';
     var classPane = '<p class="note sched-note">👀 This is the live class list families book from in their app — changes here are what they see.</p>' +
+      (window.CrmRankEvents ? window.CrmRankEvents.privateLessonHtml(esc, store.privateLessonClasses) : '') +
       (formOpen ? manager : '') +
       dayStrip() +
       '<div class="chips sched-views" role="group" aria-label="Calendar view">' + viewChips + '</div>' + viewBody() +
@@ -4174,6 +4218,35 @@
     toast('ok', 'Copied. The new class has no bookings.');
   }
 
+  function readAttendance() {
+    var map = Object.assign({}, ui.eventAttendance || {});
+    document.querySelectorAll('[data-attend]').forEach(function (box) {
+      var id = box.getAttribute('data-person');
+      if (!id) return;
+      map[id] = box.checked ? 'attended' : 'registered';
+    });
+    ui.eventAttendance = map;
+    return map;
+  }
+
+  function syncEventDraft() {
+    var nameEl = document.getElementById('event-name');
+    if (nameEl) ui.eventName = nameEl.value;
+    var dateEl = document.getElementById('event-date');
+    if (dateEl && dateEl.value) ui.eventDate = dateEl.value;
+    var timeEl = document.getElementById('event-time');
+    if (timeEl && timeEl.value) ui.eventTime = timeEl.value;
+    var locEl = document.getElementById('event-location');
+    if (locEl && locEl.value) ui.eventLocation = locEl.value;
+    var typeEl = document.getElementById('event-type');
+    if (typeEl && typeEl.value) ui.eventType = typeEl.value;
+    var rankEl = document.getElementById('event-rank-advancement');
+    if (rankEl) ui.eventRankAdvancement = !!rankEl.checked;
+    var tourneyEl = document.getElementById('event-tournament');
+    if (tourneyEl) ui.eventTournament = !!tourneyEl.checked;
+    readAttendance();
+  }
+
   function saveEvent() {
     var nameEl = document.getElementById('event-name');
     var dateEl = document.getElementById('event-date');
@@ -4203,6 +4276,9 @@
     var endTime = (document.getElementById('event-end-time') || {}).value || '';
     var featured = !!((document.getElementById('event-featured') || {}).checked);
     var hidden = !!((document.getElementById('event-hidden') || {}).checked);
+    var rankAdvancement = !!((document.getElementById('event-rank-advancement') || {}).checked);
+    var tournament = !!((document.getElementById('event-tournament') || {}).checked);
+    var attendance = readAttendance();
     var spots = (document.getElementById('event-spots') || {}).value || 'precise';
     syncTiersFromDom();
     var tiers = tiersForSave();
@@ -4244,6 +4320,32 @@
     row.spotsDisplay = spots;
     row.locationAll = locValue === 'all';
     row.tiers = tiers;
+    row.rankAdvancement = rankAdvancement;
+    row.tournament = tournament;
+    row.attendanceMap = attendance;
+    if (window.CrmRankEvents) {
+      var ledger = store.rankLedger || { ranks: [], tournaments: [] };
+      var students = uiLib.people().filter(function (person) {
+        return person && person.role !== 'parent' && window.CrmRankEvents.canonicalForPerson(person);
+      }).map(function (person) {
+        var current = window.CrmRankEvents.personView(person, ledger);
+        return {
+          memberId: person.id,
+          canonicalId: current.canonicalId,
+          rankStartedOn: current.rankStartedOn,
+          attendance: attendance[person.id] || 'registered',
+          testingStatus: null,
+          visits: [],
+        };
+      });
+      var applied = window.CrmRankEvents.applyEvent({
+        event: { id: row.id, date: row.date, rankAdvancement: rankAdvancement, tournament: tournament },
+        students: students,
+        prior: ledger,
+      });
+      store.rankLedger = { ranks: applied.ranks, tournaments: applied.tournaments };
+      row.rankEventPreview = applied.results;
+    }
     var inCatalog = rules.studioEvents(store.today).some(function (item) { return item.id === row.id; });
     if (!prior) {
       store.extraEvents = store.extraEvents || [];
@@ -4261,9 +4363,19 @@
     save();
     var listed = catalogEvents().filter(function (item) { return item.id === row.id; })[0];
     var shown = rules.isCrossBrandLvlupOffer(row);
+    var moved = (row.rankEventPreview || []).filter(function (item) {
+      return item && item.rank && item.rank.reason === 'advanced';
+    }).length;
+    var credits = (row.rankEventPreview || []).filter(function (item) {
+      return item && item.tournament && item.tournament.reason === 'recorded';
+    }).length;
+    var rankNote = '';
+    if (moved) rankNote = ' ' + moved + (moved === 1 ? ' student ranked up.' : ' students ranked up.');
+    if (credits) rankNote += ' ' + credits + (credits === 1 ? ' tournament credit recorded.' : ' tournament credits recorded.');
     var note = slug && listed && listed.slug !== slug
       ? 'That link was taken. Saved as ' + listed.slug + '. Nothing was charged.'
-      : (shown ? 'Saved. Shown to LVLUP members. Nothing was charged.' : 'Saved. Nothing was charged.');
+      : (shown ? 'Saved. Shown to LVLUP members. Nothing was charged.' : 'Saved. Preview only. Nothing was written to the studio database.');
+    note += rankNote;
     if (uiLib.dataMode() === 'live' && uiLib.token()) {
       // The persisting staff endpoint (events-admin). It is gated by
       // EVENTS_WRITE_ENABLED: while off it previews (persisted:false) and writes
@@ -4284,6 +4396,8 @@
           description: row.blurb,
           featured: featured,
           hiddenFromStudents: hidden,
+          rankAdvancement: rankAdvancement,
+          tournament: tournament,
           spotsDisplay: spots,
           photoUrl: photoUrl || null,
           capacity: row.capacity,
@@ -4882,6 +4996,27 @@
     }
     if (event.target.getAttribute('data-act') === 'pipe-move' && window.CrmGrowth) {
       window.CrmGrowth.move(event.target.getAttribute('data-id'), event.target.value, studioCtx());
+      return;
+    }
+    if (event.target.id === 'event-rank-advancement' || event.target.id === 'event-tournament') {
+      syncEventDraft();
+      render();
+      var toggles = document.getElementById('event-rank-toggles');
+      if (toggles && toggles.scrollIntoView) toggles.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (event.target.id === 'private-lesson-classes') {
+      store.privateLessonClasses = event.target.value;
+      save();
+      return;
+    }
+    if (event.target.getAttribute && event.target.getAttribute('data-attend')) {
+      readAttendance();
+      var label = event.target.parentNode && event.target.parentNode.querySelector('.meta');
+      if (label) {
+        var text = label.textContent || '';
+        label.textContent = text.replace(/Attended|Registered, not attended/, event.target.checked ? 'Attended' : 'Registered, not attended');
+      }
       return;
     }
     if (event.target.id === 'event-portal') {
