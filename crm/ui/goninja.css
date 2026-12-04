@@ -547,3 +547,41 @@ label.agree input { width: auto; min-height: 0; margin-top: 2px; }
 .weeks-list { margin: 4px 0 8px; padding-left: 18px; display: grid; gap: 3px; }
 .weeks-list li { font-weight: 650; }
 .confirm .panel .btn { justify-self: start; text-decoration: none; display: inline-flex; align-items: center; }
+
+/* Birthday-party booking: package + slot pickmarks and the add-on picker */
+.slot .pickmark, .party-pkg .pickmark {
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  font-family: var(--sans);
+  letter-spacing: -0.01em;
+  color: var(--muted);
+}
+.slot.on .pickmark, .party-pkg.on .pickmark { color: var(--accent); }
+
+.addons { display: grid; grid-template-columns: 1fr; gap: 10px; }
+@media (min-width: 640px) { .addons { grid-template-columns: 1fr 1fr; } }
+.addon {
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  padding: 13px 14px;
+  display: grid;
+  gap: 6px;
+  cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, border-color 0.08s ease;
+}
+.addon:hover { transform: translateY(-1px); }
+.addon.on {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), var(--shadow);
+  background: linear-gradient(0deg, var(--accent-bg, var(--surface-2)), var(--accent-bg, var(--surface-2))), var(--surface);
+}
+.addon-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.addon-head strong { font-family: var(--sans); font-size: 15.5px; letter-spacing: -0.02em; }
+.addon-head .pickmark { font-size: 12px; font-weight: 700; font-family: var(--sans); color: var(--muted); }
+.addon.on .addon-head .pickmark { color: var(--accent); }
+.addon .meta { color: var(--muted); font-size: 13px; }
+.addon-price { font-family: var(--sans); font-weight: 700; letter-spacing: -0.01em; color: var(--fg); }
