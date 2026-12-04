@@ -222,6 +222,10 @@
     window.CrmFloorDesk.openHash(location.hash);
     ui.tab = 'floor';
   }
+  if (window.CrmPulse && window.CrmPulse.ownsHash(location.hash)) {
+    window.CrmPulse.openHash(location.hash);
+    ui.tab = 'pulse';
+  }
   if (startParams.get('filter') === 'portal' || startParams.get('filter') === 'cross-brand') ui.eventFilter = 'portal';
   if (startParams.get('parties') === 'list') ui.partyScreen = 'list';
   if (startParams.get('event')) openEventEditor(startParams.get('event'), true);
@@ -235,6 +239,7 @@
     ['floor', 'Door & money', 'check', 'Floor'],
     ['money', 'Financials & Billing', 'chart', 'Billing'],
     ['inbox', 'Messages & Automations', 'message', 'Messages'],
+    ['pulse', 'Class pulse', 'star', 'Pulse'],
   ];
   var BOTTOM = ['today', 'people', 'schedule', 'shift'];
 
@@ -385,6 +390,33 @@
     };
   }
 
+  function pulseCtx() {
+    return {
+      esc: esc,
+      store: store,
+      today: store.today,
+      inView: inView,
+      schoolName: function (id) { return uiLib.school(id).name; },
+      classesOn: function (date) {
+        return classesHere(date).slice().sort(function (a, b) {
+          return (a.time + a.locationId + a.title).localeCompare(b.time + b.locationId + b.title);
+        });
+      },
+      bookings: store.bookings || [],
+      people: uiLib.people(),
+      save: save,
+      refresh: function () { render(); },
+      toast: toast,
+      holdScroll: function () { ui.holdScroll = true; },
+      addDays: rules.addDays,
+      prettyDate: rules.prettyDate,
+      prettyTime: rules.prettyTime,
+      replaceHash: function (hash) {
+        try { history.replaceState(null, '', hash); } catch (err) { /* file preview */ }
+      },
+    };
+  }
+
   function staffWaiverCtx() {
     return {
       mode: 'staff',
@@ -429,6 +461,7 @@
     if (ui.tab === 'money') return money();
     if (ui.tab === 'inbox') return inbox();
     if (ui.tab === 'floor' && window.CrmFloorDesk) return window.CrmFloorDesk.page(floorCtx());
+    if (ui.tab === 'pulse' && window.CrmPulse) return window.CrmPulse.staffPage(pulseCtx());
     return today();
   }
 
@@ -570,7 +603,7 @@
 
   function bottomNav() {
     var primary = TABS.filter(function (tab) { return BOTTOM.indexOf(tab[0]) >= 0; });
-    var moreOn = ui.moreOpen || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor';
+    var moreOn = ui.moreOpen || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pulse';
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
       uiLib.icon('grid') + '<span>More</span></button>';
@@ -579,11 +612,12 @@
   function moreSheet() {
     if (!ui.moreOpen) return '';
     var rows = TABS.filter(function (tab) { return tab[0] === 'floor' || tab[0] === 'money' || tab[0] === 'inbox'; });
-    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">Door, billing, and messages stay one tap away.</p>' +
+    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">Door, billing, messages, and the class pulse stay one tap away.</p>' +
       rows.map(function (tab) {
         return '<button type="button" class="big' + (ui.tab === tab[0] ? ' primary' : '') + '" data-act="tab" data-tab="' + tab[0] + '">' + esc(tab[1]) + '</button>';
       }).join('') +
-      '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">Waiver rules</button></div></div>';
+      '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">Waiver rules</button>' +
+      '<button type="button" class="big' + (ui.tab === 'pulse' ? ' primary' : '') + '" data-act="tab" data-tab="pulse">Class pulse</button></div></div>';
   }
 
   function shiftShortcuts() {
@@ -3239,6 +3273,7 @@
     var el = event.target.closest('[data-act]');
     if (!el) return;
     var act = el.getAttribute('data-act');
+    if (window.CrmPulse && window.CrmPulse.handle(act, el, pulseCtx())) return;
     if (act === 'new-menu') { ui.newMenuOpen = !ui.newMenuOpen; render(); return; }
     if (act === 'open-enroll') { ui.newMenuOpen = false; if (window.CrmEnroll) window.CrmEnroll.openDesk({ school: schoolId() }); render(); return; }
     if (act === 'open-giftcards') { ui.newMenuOpen = false; if (window.CrmGiftCards) window.CrmGiftCards.openDesk(); render(); return; }
@@ -3410,6 +3445,10 @@
       if (ui.tab === 'people' && ui.peopleView === 'metrics') history.replaceState(null, '', '#metrics');
       if (ui.tab === 'waivers') history.replaceState(null, '', '#waivers');
       if (ui.tab === 'floor') history.replaceState(null, '', '#floor');
+      if (ui.tab === 'pulse' && window.CrmPulse) {
+        window.CrmPulse.openHash('#pulse');
+        history.replaceState(null, '', '#pulse');
+      }
       if (ui.tab === 'schedule') {
         var next = upcomingHere()[0];
         if (next) ui.day = next.date;
@@ -4391,6 +4430,7 @@
     if (window.CrmHousehold && event.target.closest && event.target.closest('#hh-card')) window.CrmHousehold.typed();
   });
   document.getElementById('app').addEventListener('change', function (event) {
+    if (window.CrmPulse && window.CrmPulse.onChange(event, pulseCtx())) return;
     if (window.CrmHousehold && event.target.closest && event.target.closest('#hh-card')) {
       window.CrmHousehold.changed(event.target, studioCtx());
       return;
@@ -4485,6 +4525,13 @@
     if (window.CrmFloorDesk && window.CrmFloorDesk.ownsHash(hash)) {
       window.CrmFloorDesk.openHash(hash);
       ui.tab = 'floor';
+      ui.moreOpen = false;
+      render();
+      return;
+    }
+    if (window.CrmPulse && window.CrmPulse.ownsHash(hash)) {
+      window.CrmPulse.openHash(hash);
+      ui.tab = 'pulse';
       ui.moreOpen = false;
       render();
       return;

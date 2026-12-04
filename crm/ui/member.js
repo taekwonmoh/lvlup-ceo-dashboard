@@ -337,11 +337,12 @@
       ['shop', 'Pro Shop', 'bag'],
       ['parties', 'Parties', 'star'],
       ['messages', 'Messages', 'message'],
+      ['pulse', 'Class check', 'star'],
     ]],
   ];
   var TAB_IDS = {
     home: 1, classes: 1, events: 1, profile: 1, documents: 1,
-    shop: 1, practice: 1, billing: 1, upgrade: 1, parties: 1, messages: 1, family: 1, compete: 1,
+    shop: 1, practice: 1, billing: 1, upgrade: 1, parties: 1, messages: 1, family: 1, compete: 1, pulse: 1,
   };
   var PRIMARY = { home: 1, classes: 1, events: 1, profile: 1 };
 
@@ -494,6 +495,7 @@
     if (ui.tab === 'practice') return practice(who);
     if (ui.tab === 'messages') return messages();
     if (ui.tab === 'compete' && window.CrmCompete) return window.CrmCompete.screen(competeCtx(who));
+    if (ui.tab === 'pulse' && window.CrmPulse) return window.CrmPulse.memberPage(memberPulseCtx(who));
     return home(who);
   }
 
@@ -503,6 +505,30 @@
     return portalEvents(who).filter(function (ev) {
       return ev.eventType === 'tournament' && ev.date >= store.today;
     }).sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); });
+  }
+
+  function memberPulseCtx(who) {
+    var monday = rules.mondayOf(store.today);
+    var classes = rules.classesForWeek(monday).concat(
+      rules.classesForWeek(rules.addDays(monday, -7)),
+      rules.classesForWeek(rules.addDays(monday, 7)),
+      store.duplicated || []
+    );
+    return {
+      esc: esc,
+      store: store,
+      today: store.today,
+      person: who,
+      classes: classes,
+      bookings: store.bookings || [],
+      schoolName: function (id) { return uiLib.school(id).name; },
+      save: save,
+      refresh: render,
+      toast: toast,
+      addDays: rules.addDays,
+      prettyDate: rules.prettyDate,
+      prettyTime: rules.prettyTime,
+    };
   }
 
   function competeCtx(who) {
@@ -553,7 +579,8 @@
       : '';
     var attention = cardDue + waiverHome;
     var attnBlock = attention ? '<h2 class="attn-head">Needs your attention</h2>' + attention : '';
-    return '<h1>Hi, ' + esc(who.first) + '</h1>' + gate + '<p class="lede">Here is what to do next.</p>' + attnBlock +
+    var pulseHome = (window.CrmPulse && who.role !== 'parent') ? window.CrmPulse.homeCard(memberPulseCtx(who)) : '';
+    return '<h1>Hi, ' + esc(who.first) + '</h1>' + gate + '<p class="lede">Here is what to do next.</p>' + attnBlock + pulseHome +
       banners + nextHtml + (who.role !== 'parent' ? beltStrip(who) : '') + readyHtml + refer +
       '<div class="tiles">' +
       tile('classes', 'Book a Class', 'See this week') +
@@ -1405,6 +1432,7 @@ function hostPanel() {
     var who = person();
     if (act === 'toast-off') { ui.toast = null; render(); return; }
     if (window.CrmWaivers && window.CrmWaivers.handle(act, el, waiverCtx())) return;
+    if (window.CrmPulse && window.CrmPulse.handle(act, el, memberPulseCtx(who))) return;
     if (uiLib.handleAuthAct(act, function (tone, text) {
       if (tone === 'ok' && (act === 'auth-code' || act === 'auth-token' || act === 'sign-out')) pullLive();
       toast(tone, text);
@@ -2023,6 +2051,10 @@ function hostPanel() {
   document.getElementById('app').addEventListener('click', onClick);
   if (uiLib.dataMode() === 'live') pullLive();
   document.getElementById('app').addEventListener('input', function (event) {
+    if (event.target.id === 'pulse-comment' && window.CrmPulse) {
+      window.CrmPulse.noteComment(event.target.value);
+      return;
+    }
     if (event.target.id === 'msg-draft') ui.draft = event.target.value;
   });
   render();
