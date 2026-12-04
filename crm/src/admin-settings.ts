@@ -35,7 +35,8 @@
  * at 120 minutes. Delivery and charges stay off.
  */
 import { assertStaff, type Actor } from './auth.ts';
-import { isLocationId } from './automations.ts';
+import { isLocationId, LOCATION_IDS } from './automations.ts';
+import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import {
   applyAttendancePatch,
@@ -55,6 +56,7 @@ import {
   shopSettings,
 } from './gymdesk-policy.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import { categoryTaxableDefault, normalizeRateBps } from './tax.ts';
 
 export type AdminSettingsEnv = { ADMIN_SETTINGS_WRITE_ENABLED?: string };
 
@@ -704,6 +706,171 @@ export function updateEmailSettings(
 }
 
 // ===========================================================================
+// Sales tax — per-location tax_rates (migration 044). Admin-only; the write is
+// gated behind ADMIN_SETTINGS_WRITE_ENABLED. This reuses the EXACT tax_rates
+// columns — it adds no table and no second rate model. Taxability (tangible retail
+// taxable, tuition/membership exempt) is surfaced READ-ONLY straight from
+// src/tax.ts so this panel never forks the engine's category map. With no row for a
+// school its effective rate is 0 ⇒ nothing is taxed. NEVER charges.
+// ===========================================================================
+
+type TaxRateRow = {
+  location_id: string;
+  rate_bps: number;
+  jurisdiction: string | null;
+  effective_on: string | Date;
+  active: boolean;
+};
+
+/** An effective_on may come back from pg as a Date; normalize to YYYY-MM-DD. */
+function dateOnly(value: string | Date | null | undefined): string | null {
+  if (!value) return null;
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  return String(value).slice(0, 10);
+}
+
+function taxRateView(locationId: string, row: TaxRateRow | undefined) {
+  if (!row) {
+    return { locationId, rateBps: 0, ratePercent: 0, jurisdiction: null, effectiveOn: null, active: false, configured: false };
+  }
+  const bps = Number(row.rate_bps) || 0;
+  return {
+    locationId,
+    rateBps: bps,
+    ratePercent: bps / 100,
+    jurisdiction: row.jurisdiction ? String(row.jurisdiction) : null,
+    effectiveOn: dateOnly(row.effective_on),
+    active: row.active !== false,
+    configured: true,
+  };
+}
+
+/**
+ * A representative set of item categories, labeled, with each one's DEFAULT
+ * taxability read from the tax engine (src/tax.ts categoryTaxableDefault). This is
+ * display-only reference for the owner — it does not drive any write, and it is the
+ * single source (the receipt engine reads the same map), never a second list.
+ */
+const TAX_CATEGORY_REFERENCE: Array<{ category: string; label: string }> = [
+  { category: 'membership', label: 'Membership / tuition' },
+  { category: 'private-lesson', label: 'Private lessons' },
+  { category: 'proshop', label: 'Pro shop / retail' },
+  { category: 'uniform', label: 'Uniforms & gis' },
+  { category: 'gear', label: 'Gear & equipment' },
+  { category: 'merch', label: 'Merchandise' },
+  { category: 'party', label: 'Birthday parties' },
+  { category: 'camp', label: 'Camps & clinics' },
+  { category: 'dropin', label: 'Drop-ins / open gym' },
+  { category: 'belt-test', label: 'Belt testing' },
+];
+
+function taxCategoryReference() {
+  return TAX_CATEGORY_REFERENCE.map(c => ({
+    category: c.category,
+    label: c.label,
+    taxable: categoryTaxableDefault(c.category),
+  }));
+}
+
+/**
+ * GET /v1/admin/tax-rates — admin-only. The current active rate for each canonical
+ * school (latest effective row), plus the read-only taxable-category reference. A
+ * school with no row reads as 0% (tax inert until a rate is set).
+ */
+export async function listTaxRates(pool: SqlPool, actor: Actor | null, env: AdminSettingsEnv): Promise<DispatchResult> {
+  requireAdmin(actor);
+  const byLoc: Record<string, TaxRateRow> = {};
+  try {
+    const r = await pool.query(
+      `select distinct on (location_id) location_id, rate_bps, jurisdiction, effective_on, active
+       from tax_rates
+       where active = true
+       order by location_id, effective_on desc`,
+    );
+    for (const row of r.rows as TaxRateRow[]) byLoc[String(row.location_id)] = row;
+  } catch (err) {
+    rethrowDb(err);
+  }
+  const rates = LOCATION_IDS.map(id => taxRateView(id, byLoc[id]));
+  return {
+    status: 200,
+    body: {
+      rates,
+      taxableCategories: taxCategoryReference(),
+      note: 'A school with no rate row charges 0% — tax stays inert until finance staff set a rate. Tuition is exempt; tangible retail is taxable.',
+      writeEnabled: adminSettingsWriteEnabled(env),
+      readOnly: true,
+      live: false,
+      charged: false,
+    },
+  };
+}
+
+export type UpdateTaxRateInput = {
+  rateBps?: unknown;
+  rate_bps?: unknown;
+  ratePercent?: unknown;
+  jurisdiction?: unknown;
+  effectiveOn?: unknown;
+  active?: unknown;
+};
+
+/**
+ * PUT /v1/admin/tax-rates/:locationId — admin-only + gated. Upsert a school's rate
+ * into the exact tax_rates columns (one row per location + effective_on, so a re-set
+ * of the same date updates in place). While ADMIN_SETTINGS_WRITE_ENABLED is off this
+ * returns disabled and persists NOTHING. Rate from rateBps or a percent. NEVER charges.
+ */
+export async function updateTaxRate(
+  pool: SqlPool,
+  actor: Actor | null,
+  locationId: string,
+  input: UpdateTaxRateInput,
+  env: AdminSettingsEnv,
+): Promise<DispatchResult> {
+  const admin = requireAdmin(actor);
+  const id = String(locationId ?? '').trim();
+  if (!isLocationId(id)) throw new CrmError(404, 'not_found', 'Unknown school. Only the canonical schools have a tax rate.');
+  if (!adminSettingsWriteEnabled(env)) return disabledResult();
+
+  // Accept a basis-points value directly, or a percent (5.5 → 550 bps).
+  let rawBps: unknown = input.rateBps ?? input.rate_bps;
+  if (rawBps == null && input.ratePercent != null) {
+    const pct = Number(input.ratePercent);
+    if (!Number.isFinite(pct)) throw new CrmError(400, 'bad_rate', 'ratePercent must be a number.');
+    rawBps = Math.round(pct * 100);
+  }
+  const rateBps = normalizeRateBps(rawBps);
+
+  const jurisdiction = String(input.jurisdiction ?? '').trim();
+  if (!jurisdiction) throw new CrmError(400, 'jurisdiction_required', 'A jurisdiction label is required.');
+  if (jurisdiction.length > 200) throw new CrmError(400, 'jurisdiction_too_long', 'jurisdiction is too long.');
+
+  const effectiveOn = input.effectiveOn ? String(input.effectiveOn).trim() : chicagoToday();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveOn)) throw new CrmError(400, 'bad_date', 'effectiveOn must be YYYY-MM-DD.');
+  const active = input.active === false ? false : true;
+
+  let row: TaxRateRow | null = null;
+  try {
+    const r = await pool.query(
+      `insert into tax_rates (location_id, rate_bps, jurisdiction, effective_on, active, actor_email)
+       values ($1, $2, $3, $4::date, $5, $6)
+       on conflict (location_id, effective_on)
+         do update set rate_bps = excluded.rate_bps,
+                       jurisdiction = excluded.jurisdiction,
+                       active = excluded.active,
+                       actor_email = excluded.actor_email
+       returning location_id, rate_bps, jurisdiction, effective_on, active`,
+      [id, rateBps, jurisdiction, effectiveOn, active, admin.email],
+    );
+    row = r.rows[0] as TaxRateRow;
+  } catch (err) {
+    rethrowDb(err);
+  }
+  return { status: 200, body: { rate: taxRateView(id, row!), charged: false, live: false } };
+}
+
+// ===========================================================================
 // Routes.
 //   GET    /v1/admin/staff              — list staff (admin)
 //   POST   /v1/admin/staff              — add staff (admin + gated)
@@ -712,6 +879,8 @@ export function updateEmailSettings(
 //   GET    /v1/admin/locations          — list locations (admin)
 //   PATCH  /v1/admin/locations/:id      — edit a location's name/active (admin + gated)
 //   GET    /v1/admin/programs           — program taxonomy + plan-catalog links (admin)
+//   GET    /v1/admin/tax-rates          — per-location sales-tax rates + taxable ref (admin)
+//   PUT    /v1/admin/tax-rates/:id       — set a school's sales-tax rate (admin + gated)
 //   GET    /v1/admin/bookings/:id       — sample booking policy (admin)
 //   PATCH  /v1/admin/bookings/:id       — gated echo, not stored
 //   GET    /v1/admin/membership/:id     — sample membership policy (admin)
@@ -743,6 +912,11 @@ export function isAdminSettingsPath(method: string, parts: string[]): boolean {
   }
   if (kind === 'programs') {
     return parts.length === 3 && method === 'GET';
+  }
+  if (kind === 'tax-rates') {
+    if (parts.length === 3) return method === 'GET';
+    if (parts.length === 4) return method === 'PUT';
+    return false;
   }
   if (kind === 'bookings' || kind === 'membership' || kind === 'attendance' || kind === 'billing' || kind === 'leads' || kind === 'shop' || kind === 'email') {
     return parts.length === 4 && (method === 'GET' || method === 'PATCH');
@@ -777,6 +951,11 @@ export async function handleAdminSettings(ctx: {
 
   if (kind === 'programs') {
     if (ctx.method === 'GET') return listPrograms(ctx.pool, ctx.actor);
+  }
+
+  if (kind === 'tax-rates') {
+    if (ctx.method === 'GET') return listTaxRates(ctx.pool, ctx.actor, ctx.env);
+    if (ctx.method === 'PUT') return updateTaxRate(ctx.pool, ctx.actor, String(id), body as UpdateTaxRateInput, ctx.env);
   }
 
   if (kind === 'bookings') {
