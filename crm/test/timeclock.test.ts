@@ -72,7 +72,7 @@ function makeMock(seed: { staff?: Row[]; punches?: Row[] } = {}) {
     }
 
     // insert a new open punch
-    if (q.startsWith('insert into time_punches')) {
+    if (q.startsWith('insert into staff_time_punches')) {
       const id = uuid();
       const row = {
         id, staff_id: params[0], location_id: params[1], source: params[2],
@@ -99,7 +99,7 @@ function makeMock(seed: { staff?: Row[]; punches?: Row[] } = {}) {
     }
 
     // the current open punch
-    if (q.includes('from time_punches') && q.includes('clock_out_at is null') && q.includes('order by clock_in_at desc')) {
+    if (q.includes('from staff_time_punches') && q.includes('clock_out_at is null') && q.includes('order by clock_in_at desc')) {
       const rows = punches
         .filter(p => p.staff_id === params[0] && p.clock_out_at == null)
         .sort((a, b) => (a.clock_in_at < b.clock_in_at ? 1 : -1));
@@ -107,7 +107,7 @@ function makeMock(seed: { staff?: Row[]; punches?: Row[] } = {}) {
     }
 
     // status recent window
-    if (q.includes('from time_punches') && q.includes('clock_in_at >= $2::date')) {
+    if (q.includes('from staff_time_punches') && q.includes('clock_in_at >= $2::date')) {
       const lb = Date.parse(String(params[1]) + 'T00:00:00Z');
       const rows = punches
         .filter(p => p.staff_id === params[0] && Date.parse(p.clock_in_at) >= lb)
@@ -116,7 +116,7 @@ function makeMock(seed: { staff?: Row[]; punches?: Row[] } = {}) {
     }
 
     // correctPunch load
-    if (q.includes('from time_punches where id = $1')) {
+    if (q.includes('from staff_time_punches where id = $1')) {
       const row = punches.find(p => p.id === params[0]);
       return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };
     }
