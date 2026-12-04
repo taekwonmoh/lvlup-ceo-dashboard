@@ -2464,7 +2464,7 @@
       hqDetailPanel(summary) +
       hqLaunchRow() +
       '<h3 class="hq-sub">Teaching today</h3><div class="teach-list">' + teaching + '</div>' +
-      '<h3 class="hq-sub">Upcoming events · fill</h3>' + eventRows +
+      '<h3 class="hq-sub">Upcoming events · fill</h3><div class="ev-list">' + eventRows + '</div>' +
       '</section>';
   }
 
