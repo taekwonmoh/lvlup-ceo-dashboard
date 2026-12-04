@@ -63,6 +63,7 @@ import { handleAudience, isAudiencePath } from '../../src/audience.ts';
 import { handleMemberGroups, isMemberGroupsPath } from '../../src/member-groups.ts';
 import { handleBulkAction, isBulkActionPath } from '../../src/bulk-actions.ts';
 import { handleReviewRequests, isReviewRequestsPath } from '../../src/review-requests.ts';
+import { handleReviewAutomation, isReviewAutomationPath } from '../../src/review-automation.ts';
 import { handleIncidents, isIncidentsPath } from '../../src/incidents.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
@@ -1019,6 +1020,26 @@ export async function dispatchCrm(input: {
         parts,
         actor,
         body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Automated milestone review asks + reputation (review-automation). Siblings of the
+    // review-request routes: GET/PUT /v1/reviews/milestones is the per-(school, milestone)
+    // auto-ask config — which milestones (first check-in, belt test / promotion) fire an
+    // ask, after how long, on which channel (admin; the PUT is held behind
+    // REVIEW_REQUESTS_ENABLED, so a milestone ships dark). GET /v1/reviews/reputation is a
+    // read-only roll-up over the review-ask recipient rows (asked / sent / clicked /
+    // reviewed), scoped to the actor's locations. The automated ask itself reuses the
+    // review-request campaign path (createReviewCampaign) — it RECORDS a preview and
+    // SENDS/QUEUES NOTHING; nothing here charges a card.
+    if (isReviewAutomationPath(method, parts)) {
+      return await handleReviewAutomation({
+        method,
+        parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        query: url.searchParams,
         pool: pool as unknown as SqlPool,
         env,
       });
