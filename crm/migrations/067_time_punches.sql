@@ -32,9 +32,9 @@
 -- webhooks. Local tests apply it through crm/src/migrate.ts.
 
 -- ---------------------------------------------------------------------------
--- time_punches — one row per clock-in, closed on clock-out.
+-- staff_time_punches — one row per clock-in, closed on clock-out.
 -- ---------------------------------------------------------------------------
-create table if not exists time_punches (
+create table if not exists staff_time_punches (
   id uuid primary key default gen_random_uuid(),
   -- The staff member who owns the punch (resolved from the session email).
   staff_id uuid not null references staff_users (id),
@@ -51,21 +51,21 @@ create table if not exists time_punches (
   location_verified boolean not null default false,
   created_at timestamptz not null default now(),
   -- A closed punch never clocks out before it clocked in.
-  constraint time_punches_out_after_in_chk
+  constraint staff_time_punches_out_after_in_chk
     check (clock_out_at is null or clock_out_at >= clock_in_at)
 );
 
 -- At most ONE open punch per staff member — the clock-in conflict guard. A
 -- partial unique index so re-clocking while already in is rejected at the DB,
 -- and closed punches (clock_out_at not null) never collide.
-create unique index if not exists time_punches_one_open_idx
-  on time_punches (staff_id)
+create unique index if not exists staff_time_punches_one_open_idx
+  on staff_time_punches (staff_id)
   where clock_out_at is null;
 
 -- Open-punch lookup / per-staff range queries (status, self timesheet).
-create index if not exists time_punches_staff_in_idx
-  on time_punches (staff_id, clock_in_at);
+create index if not exists staff_time_punches_staff_in_idx
+  on staff_time_punches (staff_id, clock_in_at);
 
 -- Per-location range queries (location timesheet for Payroll).
-create index if not exists time_punches_loc_in_idx
-  on time_punches (location_id, clock_in_at);
+create index if not exists staff_time_punches_loc_in_idx
+  on staff_time_punches (location_id, clock_in_at);
