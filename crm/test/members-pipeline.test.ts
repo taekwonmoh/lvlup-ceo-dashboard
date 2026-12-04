@@ -41,9 +41,10 @@ function chargeOrBillingMarkers(seenSql: string[]): boolean {
     /authorize|gateway|refundtransaction|intuit|\bcharge\b|into invoices|into charges|into memberships\b|into holds\b|into cancellation_requests/i.test(s));
 }
 
-function makeMock(seed: { leads?: Row[]; members?: Row[] } = {}) {
+function makeMock(seed: { leads?: Row[]; members?: Row[]; registrations?: Row[] } = {}) {
   const leads: Row[] = (seed.leads ?? []).map(r => ({ ...r }));
   const members: Row[] = (seed.members ?? []).map(r => ({ ...r }));
+  const registrations: Row[] = (seed.registrations ?? []).map(r => ({ ...r }));
   const families: Row[] = [];
   const guardians: Row[] = [];
   const guardianFamilies: Row[] = [];
@@ -51,6 +52,20 @@ function makeMock(seed: { leads?: Row[]; members?: Row[] } = {}) {
   let seq = 0;
   const uuid = () => '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0');
   const inScope = (row: Row, scope: string[] | null) => scope == null || scope.includes(row.location_id);
+
+  // Mirror the optional event-registration EXISTS clause: when the SQL joins
+  // event_registrations, keep only rows that HAVE (exists) or HAVE NOT (not exists) an
+  // active (non-cancelled) registration for the eventId (the last bound param).
+  const applyEventFilter = (rows: Row[], q: string, params: unknown[], col: 'member_id' | 'lead_id'): Row[] => {
+    if (!q.includes('event_registrations')) return rows;
+    const eventId = params[params.length - 1];
+    const want = !q.includes('not exists');
+    return rows.filter(r => {
+      const has = registrations.some(er =>
+        er[col] === r.id && er.event_id === eventId && er.status !== 'cancelled');
+      return want ? has : !has;
+    });
+  };
 
   const query = async (sql: string, params: unknown[] = []) => {
     seenSql.push(sql);
@@ -92,6 +107,7 @@ function makeMock(seed: { leads?: Row[]; members?: Row[] } = {}) {
         rows = rows.filter(r => [r.guardian_name, r.first_name, r.last_name, r.child_name, r.email]
           .some(v => String(v || '').toLowerCase().includes(n)));
       }
+      rows = applyEventFilter(rows, q, params, 'lead_id');
       return { rows: rows.map(r => ({ ...r })), rowCount: rows.length };
     }
     if (q.includes('from members m') && q.includes('left join membership_members')) {
@@ -101,6 +117,7 @@ function makeMock(seed: { leads?: Row[]; members?: Row[] } = {}) {
         const n = String(like).replace(/[%\\]/g, '').toLowerCase();
         rows = rows.filter(r => [r.first_name, r.last_name].some(v => String(v || '').toLowerCase().includes(n)));
       }
+      rows = applyEventFilter(rows, q, params, 'member_id');
       return { rows: rows.map(r => ({ plan_name: null, ...r })), rowCount: rows.length };
     }
 
@@ -320,6 +337,102 @@ test('listPipeline: an unknown bucket is refused', async () => {
   await assert.rejects(
     () => listPipeline(mock.pool, admin(), { status: 'whatever' }),
     (e: unknown) => e instanceof CrmError && e.code === 'bad_status',
+  );
+});
+
+// ===========================================================================
+// listPipeline — event-registration segment (registered / not registered for X)
+// ===========================================================================
+
+const EVENT_A = '00000000-0000-4000-a000-000000000001';
+const EVENT_B = '00000000-0000-4000-a000-000000000002';
+const M_REG = '00000000-0000-4000-b000-000000000001';       // active, registered for A
+const M_UNREG = '00000000-0000-4000-b000-000000000002';     // active, no registration
+const M_CANCELLED = '00000000-0000-4000-b000-000000000003'; // active, only a cancelled reg for A
+const L_REG = '00000000-0000-4000-c000-000000000001';       // new lead, registered for A
+const L_UNREG = '00000000-0000-4000-c000-000000000002';     // new lead, no registration
+
+function member(id: string, first: string): Row {
+  return {
+    id, family_id: 'fam-' + id.slice(-1), location_id: 'waunakee', first_name: first, last_name: 'Student',
+    status: 'active', program_label: 'Taekwondo', rank_label: 'White',
+    hold_reason: null, hold_resume_on: null, cancel_reason: null, canceled_on: null, status_changed_at: null,
+  };
+}
+function lead(id: string, first: string): Row {
+  return {
+    id, location_id: 'waunakee', pipeline_status: 'new', guardian_name: first + ' Parent',
+    first_name: first, last_name: 'Prospect', child_name: first + ' Prospect', child_age: '8',
+    email: first.toLowerCase() + '@example.com', source: 'lvlupma.com', trial_on: null, created_at: '2026-12-01T10:00:00Z',
+  };
+}
+function eventSeed() {
+  return {
+    members: [member(M_REG, 'Reg'), member(M_UNREG, 'Unreg'), member(M_CANCELLED, 'Cancelled')],
+    leads: [lead(L_REG, 'Leadreg'), lead(L_UNREG, 'Leadunreg')],
+    registrations: [
+      { id: 'r1', event_id: EVENT_A, member_id: M_REG, lead_id: null, status: 'registered' },
+      { id: 'r2', event_id: EVENT_A, member_id: M_CANCELLED, lead_id: null, status: 'cancelled' },
+      { id: 'r3', event_id: EVENT_A, member_id: null, lead_id: L_REG, status: 'registered' },
+    ],
+  };
+}
+const idsOf = (body: any): string[] => body.rows.map((r: any) => r.id).sort();
+
+test('listPipeline: registered-for-event keeps only members with an active registration', async () => {
+  const mock = makeMock(eventSeed());
+  const body = (await listPipeline(mock.pool, admin(), { status: 'active', eventId: EVENT_A, eventMode: 'registered' })).body as any;
+  assert.deepEqual(idsOf(body), [M_REG]);
+  // A cancelled registration does NOT count as registered.
+  assert.ok(!idsOf(body).includes(M_CANCELLED));
+  // The filter is echoed back; stage counts stay bucket totals (all 3 active), not the filtered count.
+  assert.deepEqual(body.eventFilter, { eventId: EVENT_A, mode: 'registered' });
+  assert.equal(body.counts.active, 3);
+});
+
+test('listPipeline: not-registered-for-event returns the complement (cancelled counts as not registered)', async () => {
+  const mock = makeMock(eventSeed());
+  const body = (await listPipeline(mock.pool, admin(), { status: 'active', eventId: EVENT_A, eventMode: 'not_registered' })).body as any;
+  assert.deepEqual(idsOf(body), [M_UNREG, M_CANCELLED].sort());
+  assert.deepEqual(body.eventFilter, { eventId: EVENT_A, mode: 'not_registered' });
+});
+
+test('listPipeline: no event filter returns every member in the bucket (default behavior)', async () => {
+  const mock = makeMock(eventSeed());
+  const body = (await listPipeline(mock.pool, admin(), { status: 'active' })).body as any;
+  assert.deepEqual(idsOf(body), [M_REG, M_UNREG, M_CANCELLED].sort());
+  assert.equal(body.eventFilter, null);
+});
+
+test('listPipeline: an event with zero registrations behaves sanely', async () => {
+  const mock = makeMock(eventSeed());
+  const none = (await listPipeline(mock.pool, admin(), { status: 'active', eventId: EVENT_B, eventMode: 'registered' })).body as any;
+  assert.deepEqual(none.rows, []);
+  const all = (await listPipeline(mock.pool, admin(), { status: 'active', eventId: EVENT_B, eventMode: 'not_registered' })).body as any;
+  assert.deepEqual(idsOf(all), [M_REG, M_UNREG, M_CANCELLED].sort());
+});
+
+test('listPipeline: the event filter also segments the leads bucket (via lead_id)', async () => {
+  const mock = makeMock(eventSeed());
+  const reg = (await listPipeline(mock.pool, admin(), { status: 'leads', eventId: EVENT_A, eventMode: 'registered' })).body as any;
+  assert.deepEqual(idsOf(reg), [L_REG]);
+  const unreg = (await listPipeline(mock.pool, admin(), { status: 'leads', eventId: EVENT_A, eventMode: 'not_registered' })).body as any;
+  assert.deepEqual(idsOf(unreg), [L_UNREG]);
+});
+
+test('listPipeline: eventMode defaults to registered, and a bad mode or non-uuid eventId is refused', async () => {
+  const mock = makeMock(eventSeed());
+  // Default mode is 'registered' when only eventId is given.
+  const def = (await listPipeline(mock.pool, admin(), { status: 'active', eventId: EVENT_A })).body as any;
+  assert.deepEqual(idsOf(def), [M_REG]);
+  assert.deepEqual(def.eventFilter, { eventId: EVENT_A, mode: 'registered' });
+  await assert.rejects(
+    () => listPipeline(mock.pool, admin(), { status: 'active', eventId: EVENT_A, eventMode: 'maybe' }),
+    (e: unknown) => e instanceof CrmError && e.code === 'bad_event_mode',
+  );
+  await assert.rejects(
+    () => listPipeline(mock.pool, admin(), { status: 'active', eventId: 'not-a-uuid' }),
+    (e: unknown) => e instanceof CrmError && e.status === 400,
   );
 });
 
