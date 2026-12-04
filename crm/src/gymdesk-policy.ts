@@ -1,10 +1,11 @@
 /**
- * Sample GymDesk booking and membership policy for the six schools.
+ * Sample GymDesk policy for the six schools.
  *
- * The numbers are the Waunakee GymDesk screen from Dec 4, 2026, used as the
- * starting sample for every school. Nothing here reads or writes Firebase,
- * GymDesk, or a database. A PATCH may echo a preview change, and the next GET
- * is still this document.
+ * Booking, membership, attendance, billing, leads, the pro shop, and email
+ * use the Waunakee GymDesk screen from Dec 4, 2026 as the starting sample for
+ * every school. Nothing here reads or writes Firebase, GymDesk, or a database.
+ * A PATCH may echo a preview change, and the next GET is still this document.
+ * Billing rows are visible and stay off. Delivery and charges stay off.
  *
  * crm/ui/gymdesk-settings.js mirrors this document for the staff desk. The
  * gymdesk-policy test compares the two.
@@ -87,8 +88,42 @@ function stamp(locationId: string) {
   };
 }
 
+export const ACQUISITION_SOURCES = [
+  { id: 'search', label: 'Search engine (Google, Bing, etc)' },
+  { id: 'maps', label: 'Google Maps search' },
+  { id: 'referral', label: 'Referral' },
+  { id: 'social', label: 'Social Media' },
+  { id: 'communities', label: 'Online communities / forums' },
+  { id: 'online-ad', label: 'Online advertisement' },
+  { id: 'offline-ad', label: 'Offline advertisement' },
+  { id: 'storefront', label: 'Noticed the physical location' },
+  { id: 'website', label: 'Website' },
+  { id: 'event', label: 'Event' },
+  { id: 'school', label: 'School' },
+  { id: 'other', label: 'Other' },
+  { id: 'milo', label: 'Milo Chat' },
+  { id: 'meta', label: 'Ad - Meta' },
+  { id: 'google', label: 'Ad - Google' },
+  { id: 'mailer', label: 'Mailer QR' },
+  { id: 'walkin', label: 'Walk-in / Phone' },
+  { id: 'party', label: 'Birthday Party Guest' },
+] as const;
+
+export const LEAD_STATUSES = ['Contact Later', 'Cold'] as const;
+
+const RETRY_SCHEDULE = [
+  { type: 'Auto Payments', afterDays: 1 },
+  { type: 'Auto Payments', afterDays: 4 },
+  { type: 'Auto Payments', afterDays: 7 },
+] as const;
+
 export type BookingSettings = ReturnType<typeof bookingSettings>;
 export type MembershipSettings = ReturnType<typeof membershipSettings>;
+export type AttendanceSettings = ReturnType<typeof attendanceSettings>;
+export type BillingSettings = ReturnType<typeof billingSettings>;
+export type LeadSettings = ReturnType<typeof leadSettings>;
+export type ShopSettings = ReturnType<typeof shopSettings>;
+export type EmailSettings = ReturnType<typeof emailSettings>;
 
 /** Waunakee GymDesk booking values, as the sample for one school. */
 export function bookingSettings(locationId: string) {
@@ -201,10 +236,154 @@ export function membershipSettings(locationId: string) {
   };
 }
 
+/** Waunakee attendance and check-in values. Check-in itself stays off. */
+export function attendanceSettings(locationId: string) {
+  if (!isGymLocationId(locationId)) throw new CrmError(404, 'not_found', 'Unknown school.');
+  return {
+    ...stamp(locationId),
+    enableTracking: true,
+    showRecentCheckins: true,
+    nameSearch: true,
+    checkoutDuration: false,
+    logoutFrontDesk: false,
+    managersUnscheduled: true,
+    membersEditCode: true,
+    codeDigits: 4,
+    checkinSound: false,
+    trackingWithoutSchedule: false,
+    promotionOnCheckin: false,
+    requireActiveMembership: true,
+    rosterOnlyNeedsMembership: false,
+    onlineCheckin: false,
+    requireCardOnFile: false,
+    requireCardOnFileEnabled: false,
+    requireDocumentSignature: false,
+    disableOverdue: 'No',
+    requireBooking: false,
+    otherGyms: false,
+    failedCheckinEmail: true,
+    showLeadsInSearch: true,
+    frozenCheckin: false,
+    onlyBeforeStart: false,
+    firstPaymentRequired: false,
+    multipleSessions: true,
+    autoFirstSession: false,
+    checkinWindow: 'Unlimited',
+    checkinAfterStart: 'Always',
+    unconfirmedSignups: false,
+    showWaiver: false,
+    checkinMethod: 'Barcode',
+    showMembershipOnCard: false,
+    deliveryEnabled: false,
+  };
+}
+
+/**
+ * Waunakee billing values, shown for the preview only.
+ * controlsEnabled is false: nothing here retries, fees, or charges.
+ */
+export function billingSettings(locationId: string) {
+  if (!isGymLocationId(locationId)) throw new CrmError(404, 'not_found', 'Unknown school.');
+  return {
+    ...stamp(locationId),
+    controlsEnabled: false,
+    retryFailedPayments: true,
+    retrySchedule: RETRY_SCHEDULE.map(row => ({ ...row })),
+    lateFeeGraceDays: 5,
+    showInvoiceNumber: false,
+    cardFeePercent: 2.9,
+    bankDebitFeePercent: 0.8,
+    emailInvoicesByDefault: false,
+    receiptEmails: true,
+    failedOverdueEmails: true,
+    scheduledPaymentReminders: false,
+    autopayTime: '6:00am',
+    manualInvoiceTime: '6:00am',
+    markManualPaidOnDue: false,
+    defaultPaymentDay: false,
+    discountsOnProrated: true,
+    dailyPaymentReport: true,
+    deliveryEnabled: false,
+  };
+}
+
+/** Waunakee lead sources, statuses, and the one custom field. No reward amount. */
+export function leadSettings(locationId: string) {
+  if (!isGymLocationId(locationId)) throw new CrmError(404, 'not_found', 'Unknown school.');
+  return {
+    ...stamp(locationId),
+    sources: ACQUISITION_SOURCES.map(row => ({ ...row })),
+    requireSource: false,
+    statuses: [...LEAD_STATUSES],
+    customField: {
+      label: 'Which program would you like to learn more about?',
+      fieldType: 'Dropdown',
+      optionCount: 5,
+      optionsCaptured: false,
+      useFor: 'Leads',
+    },
+  };
+}
+
+/** Waunakee pro shop. No checkout phone field. Nothing is sent. */
+export function shopSettings(locationId: string) {
+  if (!isGymLocationId(locationId)) throw new CrmError(404, 'not_found', 'Unknown school.');
+  return {
+    ...stamp(locationId),
+    lowInventoryEmail: true,
+    lowInventoryThreshold: 2,
+    showProductImages: true,
+    openCartPopup: true,
+    onlineShopActive: true,
+    pickup: true,
+    shipping: false,
+    internationalOrders: false,
+    saleEmail: true,
+    deliveryEnabled: false,
+  };
+}
+
+/**
+ * Waunakee email preferences. sendingActive is the global switch.
+ * deliveryEnabled stays false, so the preview does not send.
+ * Welcome, birthday, and expiry notices are mirrored for display and edited
+ * on the membership document. Booking confirmation is not stored here.
+ */
+export function emailSettings(locationId: string) {
+  if (!isGymLocationId(locationId)) throw new CrmError(404, 'not_found', 'Unknown school.');
+  return {
+    ...stamp(locationId),
+    sendingActive: true,
+    directReplies: true,
+    trackOpens: false,
+    bccAddress: '',
+    automationCopies: false,
+    memberNotificationTime: '9:00am',
+    bookingNotificationTime: '8:00am',
+    billingNotificationTime: '8:00am',
+    welcomeEmail: true,
+    birthdayNotices: true,
+    birthdayAudience: 'Active members',
+    expiryWeekPrior: true,
+    expirationNotification: true,
+    design: {
+      header: 'Dark Header',
+      nameAndLogo: 'Show both',
+      alignment: 'Center aligned',
+    },
+    deliveryEnabled: false,
+  };
+}
+
 export function canonicalPolicy(locationId: string) {
   return {
     booking: bookingSettings(locationId),
     membership: membershipSettings(locationId),
+    attendance: attendanceSettings(locationId),
+    billing: billingSettings(locationId),
+    leads: leadSettings(locationId),
+    shop: shopSettings(locationId),
+    email: emailSettings(locationId),
   };
 }
 
@@ -363,4 +542,187 @@ export function applyMembershipPatch(locationId: string, body: Record<string, un
   next.persisted = false;
   next.live = false;
   return next;
+}
+
+function cleanSpan(value: unknown, min: number, max: number, message: string): number {
+  const n = typeof value === 'number' ? value : Number(String(value ?? '').trim());
+  if (!Number.isFinite(n) || n < min || n > max || Math.round(n) !== n) {
+    throw new CrmError(400, 'bad_field', message);
+  }
+  return n;
+}
+
+function rejectPhoneKeys(body: Record<string, unknown>): void {
+  for (const key of Object.keys(body)) {
+    if (key.toLowerCase().includes('phone')) {
+      throw new CrmError(400, 'bad_field', 'Settings are email only.');
+    }
+  }
+}
+
+function sealSample<T extends { charged: boolean; sent: boolean; persisted: boolean; live: boolean }>(next: T): T {
+  next.charged = false;
+  next.sent = false;
+  next.persisted = false;
+  next.live = false;
+  return next;
+}
+
+const ATTENDANCE_TOGGLES = [
+  'enableTracking', 'showRecentCheckins', 'nameSearch', 'checkoutDuration', 'logoutFrontDesk',
+  'managersUnscheduled', 'membersEditCode', 'checkinSound', 'trackingWithoutSchedule',
+  'promotionOnCheckin', 'requireActiveMembership', 'rosterOnlyNeedsMembership', 'onlineCheckin',
+  'requireDocumentSignature', 'requireBooking', 'otherGyms', 'failedCheckinEmail',
+  'showLeadsInSearch', 'frozenCheckin', 'onlyBeforeStart', 'firstPaymentRequired',
+  'multipleSessions', 'autoFirstSession', 'unconfirmedSignups', 'showWaiver', 'showMembershipOnCard',
+] as const;
+
+const ATTENDANCE_FIXED: Record<string, string> = {
+  disableOverdue: 'No',
+  checkinWindow: 'Unlimited',
+  checkinAfterStart: 'Always',
+  checkinMethod: 'Barcode',
+};
+
+/** Echo a preview attendance patch. Card-on-file stays off. Nothing is sent. */
+export function applyAttendancePatch(locationId: string, body: Record<string, unknown>) {
+  assertNoMessaging(body || {});
+  const input = body || {};
+  rejectPhoneKeys(input);
+  assertLocked(input, 'requireCardOnFile', false);
+  for (const key of Object.keys(ATTENDANCE_FIXED)) {
+    if (input[key] !== undefined && input[key] !== ATTENDANCE_FIXED[key]) {
+      throw new CrmError(400, 'bad_field', 'That choice is not in the Waunakee sample.');
+    }
+  }
+  const next = attendanceSettings(locationId);
+  for (const key of ATTENDANCE_TOGGLES) {
+    if (input[key] !== undefined) next[key] = input[key] === true;
+  }
+  if (input.codeDigits !== undefined) {
+    next.codeDigits = cleanSpan(input.codeDigits, 1, 12, 'Check-in code length is a whole number from 1 to 12.');
+  }
+  next.deliveryEnabled = false;
+  return sealSample(next);
+}
+
+const BILLING_FIXED: Record<string, unknown> = {
+  retryFailedPayments: true,
+  lateFeeGraceDays: 5,
+  showInvoiceNumber: false,
+  cardFeePercent: 2.9,
+  bankDebitFeePercent: 0.8,
+  emailInvoicesByDefault: false,
+  receiptEmails: true,
+  failedOverdueEmails: true,
+  scheduledPaymentReminders: false,
+  autopayTime: '6:00am',
+  manualInvoiceTime: '6:00am',
+  markManualPaidOnDue: false,
+  defaultPaymentDay: false,
+  discountsOnProrated: true,
+  dailyPaymentReport: true,
+  controlsEnabled: false,
+};
+
+/** Billing is preview-only. A change is refused. The sample is not stored. */
+export function applyBillingPatch(locationId: string, body: Record<string, unknown>) {
+  assertNoMessaging(body || {});
+  const input = body || {};
+  rejectPhoneKeys(input);
+  for (const key of Object.keys(input)) {
+    if (/tax|processor|credential|sync/i.test(key)) {
+      throw new CrmError(400, 'billing_phase', 'That row stays off while charges are off.');
+    }
+  }
+  if (input.retrySchedule !== undefined) {
+    throw new CrmError(400, 'billing_phase', 'That row stays off while charges are off.');
+  }
+  for (const key of Object.keys(BILLING_FIXED)) {
+    if (input[key] !== undefined && input[key] !== BILLING_FIXED[key]) {
+      throw new CrmError(400, 'billing_phase', 'That row stays off while charges are off.');
+    }
+  }
+  const next = billingSettings(locationId);
+  next.controlsEnabled = false;
+  next.deliveryEnabled = false;
+  return sealSample(next);
+}
+
+/** Echo a source-required flip. The source list, statuses, and custom field stay put. */
+export function applyLeadPatch(locationId: string, body: Record<string, unknown>) {
+  assertNoMessaging(body || {});
+  const input = body || {};
+  rejectPhoneKeys(input);
+  for (const key of ['sources', 'statuses', 'customField', 'referralReward', 'rewardAmount', 'rewardCents']) {
+    if (Object.prototype.hasOwnProperty.call(input, key)) {
+      throw new CrmError(400, 'not_in_phase', 'That list is not stored in this preview.');
+    }
+  }
+  const next = leadSettings(locationId);
+  if (input.requireSource !== undefined) next.requireSource = input.requireSource === true;
+  return sealSample(next);
+}
+
+const SHOP_TOGGLES = [
+  'lowInventoryEmail', 'showProductImages', 'openCartPopup', 'onlineShopActive',
+  'pickup', 'shipping', 'internationalOrders', 'saleEmail',
+] as const;
+
+/** Echo a preview shop patch. A phone field on checkout is refused. */
+export function applyShopPatch(locationId: string, body: Record<string, unknown>) {
+  assertNoMessaging(body || {});
+  const input = body || {};
+  rejectPhoneKeys(input);
+  const next = shopSettings(locationId);
+  for (const key of SHOP_TOGGLES) {
+    if (input[key] !== undefined) next[key] = input[key] === true;
+  }
+  if (input.lowInventoryThreshold !== undefined) {
+    next.lowInventoryThreshold = cleanSpan(input.lowInventoryThreshold, 0, 99, 'Low inventory threshold is a whole number from 0 to 99.');
+  }
+  next.deliveryEnabled = false;
+  return sealSample(next);
+}
+
+const EMAIL_TOGGLES = ['sendingActive', 'directReplies', 'trackOpens', 'automationCopies'] as const;
+
+const EMAIL_FIXED: Record<string, string> = {
+  memberNotificationTime: '9:00am',
+  bookingNotificationTime: '8:00am',
+  billingNotificationTime: '8:00am',
+  birthdayAudience: 'Active members',
+};
+
+/** Echo a preview email patch. Delivery stays off. Membership notices stay on that tab. */
+export function applyEmailPatch(locationId: string, body: Record<string, unknown>) {
+  assertNoMessaging(body || {});
+  const input = body || {};
+  rejectPhoneKeys(input);
+  if (input.bookingConfirmation !== undefined || input.confirmationAudience !== undefined) {
+    throw new CrmError(400, 'not_in_phase', 'Booking confirmation stays on the Bookings tab.');
+  }
+  if (input.design !== undefined) {
+    throw new CrmError(400, 'not_in_phase', 'Email design is not stored in this preview.');
+  }
+  for (const key of ['welcomeEmail', 'birthdayNotices', 'expiryWeekPrior', 'expirationNotification']) {
+    if (Object.prototype.hasOwnProperty.call(input, key)) {
+      throw new CrmError(400, 'not_in_phase', 'That notice is edited on the Membership tab.');
+    }
+  }
+  if (input.bccAddress !== undefined && input.bccAddress !== '') {
+    throw new CrmError(400, 'bad_field', 'A BCC address is not stored in this preview.');
+  }
+  for (const key of Object.keys(EMAIL_FIXED)) {
+    if (input[key] !== undefined && input[key] !== EMAIL_FIXED[key]) {
+      throw new CrmError(400, 'bad_field', 'That choice is not in the Waunakee sample.');
+    }
+  }
+  const next = emailSettings(locationId);
+  for (const key of EMAIL_TOGGLES) {
+    if (input[key] !== undefined) next[key] = input[key] === true;
+  }
+  next.bccAddress = '';
+  next.deliveryEnabled = false;
+  return sealSample(next);
 }

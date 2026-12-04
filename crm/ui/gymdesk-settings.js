@@ -1,4 +1,4 @@
-/* GymDesk-style booking and membership policy for the staff desk preview.
+/* GymDesk-style settings for the staff desk preview.
    Sample only. The Waunakee values from Dec 4, 2026 are the starting point
    for every school. Nothing here is stored, sent, or charged.
    crm/src/gymdesk-policy.ts mirrors the same document. */
@@ -58,6 +58,32 @@
     ],
   };
   var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  var ACQUISITION_SOURCES = [
+    { id: 'search', label: 'Search engine (Google, Bing, etc)' },
+    { id: 'maps', label: 'Google Maps search' },
+    { id: 'referral', label: 'Referral' },
+    { id: 'social', label: 'Social Media' },
+    { id: 'communities', label: 'Online communities / forums' },
+    { id: 'online-ad', label: 'Online advertisement' },
+    { id: 'offline-ad', label: 'Offline advertisement' },
+    { id: 'storefront', label: 'Noticed the physical location' },
+    { id: 'website', label: 'Website' },
+    { id: 'event', label: 'Event' },
+    { id: 'school', label: 'School' },
+    { id: 'other', label: 'Other' },
+    { id: 'milo', label: 'Milo Chat' },
+    { id: 'meta', label: 'Ad - Meta' },
+    { id: 'google', label: 'Ad - Google' },
+    { id: 'mailer', label: 'Mailer QR' },
+    { id: 'walkin', label: 'Walk-in / Phone' },
+    { id: 'party', label: 'Birthday Party Guest' },
+  ];
+  var LEAD_STATUSES = ['Contact Later', 'Cold'];
+  var RETRY_SCHEDULE = [
+    { type: 'Auto Payments', afterDays: 1 },
+    { type: 'Auto Payments', afterDays: 4 },
+    { type: 'Auto Payments', afterDays: 7 },
+  ];
 
   function known(id) { return LOCATIONS.indexOf(id) >= 0; }
 
@@ -183,11 +209,145 @@
     return row;
   }
 
+  function attendanceSettings(id) {
+    if (!known(id)) return null;
+    var row = stamp(id);
+    row.enableTracking = true;
+    row.showRecentCheckins = true;
+    row.nameSearch = true;
+    row.checkoutDuration = false;
+    row.logoutFrontDesk = false;
+    row.managersUnscheduled = true;
+    row.membersEditCode = true;
+    row.codeDigits = 4;
+    row.checkinSound = false;
+    row.trackingWithoutSchedule = false;
+    row.promotionOnCheckin = false;
+    row.requireActiveMembership = true;
+    row.rosterOnlyNeedsMembership = false;
+    row.onlineCheckin = false;
+    row.requireCardOnFile = false;
+    row.requireCardOnFileEnabled = false;
+    row.requireDocumentSignature = false;
+    row.disableOverdue = 'No';
+    row.requireBooking = false;
+    row.otherGyms = false;
+    row.failedCheckinEmail = true;
+    row.showLeadsInSearch = true;
+    row.frozenCheckin = false;
+    row.onlyBeforeStart = false;
+    row.firstPaymentRequired = false;
+    row.multipleSessions = true;
+    row.autoFirstSession = false;
+    row.checkinWindow = 'Unlimited';
+    row.checkinAfterStart = 'Always';
+    row.unconfirmedSignups = false;
+    row.showWaiver = false;
+    row.checkinMethod = 'Barcode';
+    row.showMembershipOnCard = false;
+    row.deliveryEnabled = false;
+    return row;
+  }
+
+  function billingSettings(id) {
+    if (!known(id)) return null;
+    var row = stamp(id);
+    row.controlsEnabled = false;
+    row.retryFailedPayments = true;
+    row.retrySchedule = clone(RETRY_SCHEDULE);
+    row.lateFeeGraceDays = 5;
+    row.showInvoiceNumber = false;
+    row.cardFeePercent = 2.9;
+    row.bankDebitFeePercent = 0.8;
+    row.emailInvoicesByDefault = false;
+    row.receiptEmails = true;
+    row.failedOverdueEmails = true;
+    row.scheduledPaymentReminders = false;
+    row.autopayTime = '6:00am';
+    row.manualInvoiceTime = '6:00am';
+    row.markManualPaidOnDue = false;
+    row.defaultPaymentDay = false;
+    row.discountsOnProrated = true;
+    row.dailyPaymentReport = true;
+    row.deliveryEnabled = false;
+    return row;
+  }
+
+  function leadSettings(id) {
+    if (!known(id)) return null;
+    var row = stamp(id);
+    row.sources = clone(ACQUISITION_SOURCES);
+    row.requireSource = false;
+    row.statuses = LEAD_STATUSES.slice();
+    row.customField = {
+      label: 'Which program would you like to learn more about?',
+      fieldType: 'Dropdown',
+      optionCount: 5,
+      optionsCaptured: false,
+      useFor: 'Leads',
+    };
+    return row;
+  }
+
+  function shopSettings(id) {
+    if (!known(id)) return null;
+    var row = stamp(id);
+    row.lowInventoryEmail = true;
+    row.lowInventoryThreshold = 2;
+    row.showProductImages = true;
+    row.openCartPopup = true;
+    row.onlineShopActive = true;
+    row.pickup = true;
+    row.shipping = false;
+    row.internationalOrders = false;
+    row.saleEmail = true;
+    row.deliveryEnabled = false;
+    return row;
+  }
+
+  function emailSettings(id) {
+    if (!known(id)) return null;
+    var row = stamp(id);
+    row.sendingActive = true;
+    row.directReplies = true;
+    row.trackOpens = false;
+    row.bccAddress = '';
+    row.automationCopies = false;
+    row.memberNotificationTime = '9:00am';
+    row.bookingNotificationTime = '8:00am';
+    row.billingNotificationTime = '8:00am';
+    row.welcomeEmail = true;
+    row.birthdayNotices = true;
+    row.birthdayAudience = 'Active members';
+    row.expiryWeekPrior = true;
+    row.expirationNotification = true;
+    row.design = {
+      header: 'Dark Header',
+      nameAndLogo: 'Show both',
+      alignment: 'Center aligned',
+    };
+    row.deliveryEnabled = false;
+    return row;
+  }
+
   function canonical(id) {
     var booking = bookingSettings(id);
     var membership = membershipSettings(id);
-    if (!booking || !membership) return null;
-    return { booking: booking, membership: membership };
+    var attendance = attendanceSettings(id);
+    var billing = billingSettings(id);
+    var leads = leadSettings(id);
+    var shop = shopSettings(id);
+    var email = emailSettings(id);
+    if (!booking || !membership || !attendance || !billing || !leads || !shop || !email) return null;
+    return {
+      booking: booking,
+      membership: membership,
+      attendance: attendance,
+      billing: billing,
+      leads: leads,
+      shop: shop,
+      email: email,
+    };
   }
 
   function result(draft, locked, note) {
@@ -211,6 +371,12 @@
   function cleanWhole(value, previous, max) {
     var n = typeof value === 'number' ? value : Number(String(value == null ? '' : value).trim());
     if (!Number.isFinite(n) || n < 0 || n > max || Math.round(n) !== n) return previous;
+    return n;
+  }
+
+  function cleanSpan(value, previous, min, max) {
+    var n = typeof value === 'number' ? value : Number(String(value == null ? '' : value).trim());
+    if (!Number.isFinite(n) || n < min || n > max || Math.round(n) !== n) return previous;
     return n;
   }
 
@@ -358,6 +524,86 @@
     return result(draft, true, '');
   }
 
+  var ATTENDANCE_TOGGLES = {
+    enableTracking: 1, showRecentCheckins: 1, nameSearch: 1, checkoutDuration: 1, logoutFrontDesk: 1,
+    managersUnscheduled: 1, membersEditCode: 1, checkinSound: 1, trackingWithoutSchedule: 1,
+    promotionOnCheckin: 1, requireActiveMembership: 1, rosterOnlyNeedsMembership: 1, onlineCheckin: 1,
+    requireDocumentSignature: 1, requireBooking: 1, otherGyms: 1, failedCheckinEmail: 1,
+    showLeadsInSearch: 1, frozenCheckin: 1, onlyBeforeStart: 1, firstPaymentRequired: 1,
+    multipleSessions: 1, autoFirstSession: 1, unconfirmedSignups: 1, showWaiver: 1, showMembershipOnCard: 1,
+  };
+
+  function applyAttendance(draft, action) {
+    var next = clone(draft);
+    var key = action && action.key;
+    var type = action && action.type ? action.type : 'toggle';
+    if (key === 'requireCardOnFile') return result(draft, true, 'That row stays off while charges are off.');
+    if (type === 'number' && key === 'codeDigits') {
+      next.codeDigits = cleanSpan(action.value, next.codeDigits, 1, 12);
+      next.deliveryEnabled = false;
+      return result(next, false, '');
+    }
+    if (type !== 'toggle' || !ATTENDANCE_TOGGLES[key]) return result(draft, true, '');
+    next[key] = !next[key];
+    next.deliveryEnabled = false;
+    next.sent = false;
+    return result(next, false, '');
+  }
+
+  function applyBilling(draft) {
+    return result(draft, true, 'That row stays off while charges are off.');
+  }
+
+  function applyLeads(draft, action) {
+    var next = clone(draft);
+    var key = action && action.key;
+    if (key === 'sources' || key === 'statuses' || key === 'customField') {
+      return result(draft, true, 'Reorder and edit stay off while writes are off.');
+    }
+    if (key !== 'requireSource') return result(draft, true, '');
+    next.requireSource = !next.requireSource;
+    return result(next, false, '');
+  }
+
+  var SHOP_TOGGLES = {
+    lowInventoryEmail: 1, showProductImages: 1, openCartPopup: 1, onlineShopActive: 1,
+    pickup: 1, shipping: 1, internationalOrders: 1, saleEmail: 1,
+  };
+
+  function applyShop(draft, action) {
+    var next = clone(draft);
+    var key = action && action.key;
+    var type = action && action.type ? action.type : 'toggle';
+    if (type === 'number' && key === 'lowInventoryThreshold') {
+      next.lowInventoryThreshold = cleanSpan(action.value, next.lowInventoryThreshold, 0, 99);
+      next.deliveryEnabled = false;
+      return result(next, false, '');
+    }
+    if (type !== 'toggle' || !SHOP_TOGGLES[key]) return result(draft, true, '');
+    next[key] = !next[key];
+    next.deliveryEnabled = false;
+    next.sent = false;
+    return result(next, false, '');
+  }
+
+  var EMAIL_TOGGLES = { sendingActive: 1, directReplies: 1, trackOpens: 1, automationCopies: 1 };
+  var EMAIL_ON_MEMBERSHIP = { welcomeEmail: 1, birthdayNotices: 1, expiryWeekPrior: 1, expirationNotification: 1 };
+
+  function applyEmail(draft, action) {
+    var next = clone(draft);
+    var key = action && action.key;
+    if (key === 'bookingConfirmation' || key === 'confirmationAudience') {
+      return result(draft, true, 'Booking confirmation stays on the Bookings tab.');
+    }
+    if (EMAIL_ON_MEMBERSHIP[key]) return result(draft, true, 'That notice is edited on the Membership tab.');
+    if (!EMAIL_TOGGLES[key]) return result(draft, true, '');
+    next[key] = !next[key];
+    next.deliveryEnabled = false;
+    next.sent = false;
+    next.bccAddress = '';
+    return result(next, false, '');
+  }
+
   function esc(value) {
     return String(value == null ? '' : value)
       .replace(/&/g, '&amp;')
@@ -384,13 +630,23 @@
     }).join('') + '</div>';
   }
 
-  function yn(on, key, locked, scope) {
+  function yn(on, key, locked, scope, words) {
+    var label = words === 'onoff' ? (on ? 'ON' : 'OFF') : (on ? 'YES' : 'NO');
     var cls = 'gd-switch' + (on ? ' on' : '') + (locked ? ' is-locked' : '');
     var attrs = ' type="button" class="' + cls + '" data-key="' + esc(key) + '" aria-pressed="' + (on ? 'true' : 'false') + '"';
     if (scope) attrs += ' data-scope="' + esc(scope) + '"';
     if (locked) attrs += ' disabled aria-disabled="true"';
     else attrs += ' data-act="gd-toggle"';
-    return '<button' + attrs + '><span class="gd-knob" aria-hidden="true"></span><span class="gd-yn">' + (on ? 'YES' : 'NO') + '</span></button>';
+    return '<button' + attrs + '><span class="gd-knob" aria-hidden="true"></span><span class="gd-yn">' + label + '</span></button>';
+  }
+
+  function tick(on, key) {
+    var cls = 'gd-tick' + (on ? ' on' : '');
+    return '<button type="button" class="' + cls + '" data-act="gd-toggle" data-key="' + esc(key) + '" aria-pressed="' + (on ? 'true' : 'false') + '" aria-label="' + (on ? 'Checked' : 'Unchecked') + '"><span class="gd-box" aria-hidden="true"></span></button>';
+  }
+
+  function percent(value) {
+    return Number(value).toFixed(2);
   }
 
   function emailSwitch(on, key) {
@@ -545,7 +801,7 @@
       row('Remind of membership expiry 1 week prior', 'On matches Waunakee. Nothing is sent.', yn(notices.expiryWeekPrior, 'expiryWeekPrior', false, 'notices')) +
       row('Membership expiration notification', 'On matches Waunakee. Nothing is sent.', yn(notices.expirationNotification, 'expirationNotification', false, 'notices')) +
       row('Show upcoming birthdays on the dashboard', 'On matches Waunakee. Sample names only.', yn(notices.dashboardBirthdays, 'dashboardBirthdays', false, 'notices')) +
-      row('Absence dashboard notification', 'Waunakee shows a notice after 2 weeks without a check-in. Attendance tracking stays off in this preview.', choiceField(notices.absenceDashboard, 'Absence dashboard notification')) +
+      row('Absence dashboard notification', 'Waunakee shows a notice after 2 weeks without a check-in. The Attendance tab is where tracking is turned on. This preview does not record a check-in.', choiceField(notices.absenceDashboard, 'Absence dashboard notification')) +
       '</div>' +
       '<p class="meta">A GymDesk row that mixes a new email with a text alert is not on this page.</p>' +
       '<h2>Documents</h2><div class="card gd-list">' +
@@ -558,16 +814,235 @@
     return '<section class="admin-section gd-settings" data-panel="membership" data-school="' + esc(id) + '">' + body + '</section>';
   }
 
+  function openPanel(panelName, id, body) {
+    return '<section class="admin-section gd-settings" data-panel="' + esc(panelName) + '" data-school="' + esc(id) + '">' + body + '</section>';
+  }
+
+  function lockedNumber(fieldId, value, label, unit) {
+    return '<div class="gd-measure"><span class="gd-measure-label">' + esc(label) + '</span><span class="gd-fields"><input id="' + fieldId + '" class="gd-num" disabled aria-disabled="true" inputmode="decimal" aria-label="' + esc(label) + '" value="' + esc(value) + '"><span class="gd-unit">' + esc(unit) + '</span></span></div>';
+  }
+
+  function attendanceHtml(opts) {
+    opts = opts || {};
+    var id = known(opts.locationId) ? opts.locationId : 'waunakee';
+    var draft = useDraft(attendanceSettings(id), opts.draft);
+    var body = (opts.omitChips ? '' : chips(schoolsOf(opts), id)) + intro(draft.schoolName) +
+      '<h2>Attendance tracking</h2><div class="card gd-list">' +
+      row('Enable Attendance Tracking', 'On matches Waunakee. This preview does not record a check-in.', yn(draft.enableTracking, 'enableTracking', false)) +
+      row('Show recent check-ins', 'On matches Waunakee.', yn(draft.showRecentCheckins, 'showRecentCheckins', false)) +
+      row('Allow check-in with name search', 'On matches Waunakee.', yn(draft.nameSearch, 'nameSearch', false)) +
+      row('Allow members to check-out for exact visit duration tracking', 'Off matches Waunakee.', yn(draft.checkoutDuration, 'checkoutDuration', false)) +
+      row('Allow to log-out from front-desk mode', 'Off matches Waunakee.', yn(draft.logoutFrontDesk, 'logoutFrontDesk', false)) +
+      row('Allow managers to add unscheduled sessions', 'On matches Waunakee. This preview does not add a session.', yn(draft.managersUnscheduled, 'managersUnscheduled', false)) +
+      row('Allow members to edit their check-in code', 'On matches Waunakee.', yn(draft.membersEditCode, 'membersEditCode', false, '', 'onoff')) +
+      row('Check-in Code Digit Count', 'Waunakee uses 4 digits.', '', { below: measureField('gd-code-digits', 'codeDigits', draft.codeDigits, 'Digits', 'Digits', 'attendance') }) +
+      row('Check-in notification sound', 'Off matches Waunakee.', yn(draft.checkinSound, 'checkinSound', false, '', 'onoff')) +
+      row('Enable attendance tracking with no schedule/classes', 'Off matches Waunakee.', yn(draft.trackingWithoutSchedule, 'trackingWithoutSchedule', false, '', 'onoff')) +
+      row('Show promotion progress on the check-in screen', 'Off matches Waunakee.', yn(draft.promotionOnCheckin, 'promotionOnCheckin', false)) +
+      '</div>' +
+      '<h2>Check-in control</h2><div class="card gd-list">' +
+      row('Require Active Membership', 'On matches Waunakee.', yn(draft.requireActiveMembership, 'requireActiveMembership', false)) +
+      row('Require an active membership for roster-only members', 'When on, a member whose access comes only from a directly assigned roster (with no active membership) can no longer check in.', yn(draft.rosterOnlyNeedsMembership, 'rosterOnlyNeedsMembership', false)) +
+      row('Allow members to check-in through online account', 'Off matches Waunakee.', yn(draft.onlineCheckin, 'onlineCheckin', false)) +
+      row('Require Card-on-file', 'Shown as NO. Stays off while charges are off.', yn(false, 'requireCardOnFile', true), { locked: true, badge: 'Billing phase' }) +
+      row('Require Document Signature', 'Off matches Waunakee. A missing signature does not block check-in in this preview.', yn(draft.requireDocumentSignature, 'requireDocumentSignature', false)) +
+      row('Disable check-in for overdue payments', 'Waunakee leaves this at No.', choiceField(draft.disableOverdue, 'Disable check-in for overdue payments')) +
+      row('Require booking for bookable sessions', 'Off matches Waunakee.', yn(draft.requireBooking, 'requireBooking', false)) +
+      row('Members can check-in at other account gyms', 'Off matches Waunakee.', yn(draft.otherGyms, 'otherGyms', false)) +
+      row('Receive Email notifications for failed check-ins', 'On matches Waunakee. Nothing is sent.', yn(draft.failedCheckinEmail, 'failedCheckinEmail', false)) +
+      row('Show leads in check-in name search', 'On matches Waunakee.', yn(draft.showLeadsInSearch, 'showLeadsInSearch', false)) +
+      row('Allow frozen members to check-in', 'Off matches Waunakee.', yn(draft.frozenCheckin, 'frozenCheckin', false)) +
+      row('Members can only check-in before session starts', 'Off matches Waunakee.', yn(draft.onlyBeforeStart, 'onlyBeforeStart', false)) +
+      row('First membership payment required to check-in', 'Off matches Waunakee. This preview does not take a payment.', yn(draft.firstPaymentRequired, 'firstPaymentRequired', false)) +
+      row('Members can check-in to multiple sessions at once', 'On matches Waunakee.', yn(draft.multipleSessions, 'multipleSessions', false)) +
+      row('Automatically check-in to first available session', 'Off matches Waunakee.', yn(draft.autoFirstSession, 'autoFirstSession', false)) +
+      row('Time to check-in before class', 'Waunakee leaves this Unlimited.', choiceField(draft.checkinWindow, 'Time to check-in before class')) +
+      row('Allow check-in after class has started', 'Waunakee leaves this at Always.', choiceField(draft.checkinAfterStart, 'Allow check-in after class has started')) +
+      row('Allow unconfirmed website sign-ups to check-in', 'Off matches Waunakee.', yn(draft.unconfirmedSignups, 'unconfirmedSignups', false)) +
+      '</div>' +
+      '<h2>Check-in waiver</h2><div class="card gd-list">' +
+      row('Show check-in waiver', 'Off matches Waunakee.', yn(draft.showWaiver, 'showWaiver', false)) +
+      '</div>' +
+      '<h2>Membership cards</h2><div class="card gd-list">' +
+      row('Check-in Method', 'Waunakee prints a barcode. Choose which type of code to use on the card.', choiceField(draft.checkinMethod, 'Check-in method')) +
+      row('Show current membership on card', 'Off matches Waunakee.', yn(draft.showMembershipOnCard, 'showMembershipOnCard', false)) +
+      '</div>' +
+      '<p class="gd-later">No extra fields are printed on the card. Importing attendance is not in this preview.</p>' +
+      saveBar();
+    return openPanel('attendance', id, body);
+  }
+
+  function billingHtml(opts) {
+    opts = opts || {};
+    var id = known(opts.locationId) ? opts.locationId : 'waunakee';
+    var draft = useDraft(billingSettings(id), opts.draft);
+    var phase = { locked: true, badge: 'Billing phase' };
+    var retries = (draft.retrySchedule || []).map(function (item) {
+      var unit = item.afterDays === 1 ? 'day' : 'days';
+      return '<li><span class="gd-reason">' + esc(item.type) + '</span><span>after ' + esc(item.afterDays) + ' ' + unit + '</span></li>';
+    }).join('');
+    var body = (opts.omitChips ? '' : chips(schoolsOf(opts), id)) + intro(draft.schoolName) +
+      '<p class="gd-later">Billing phase. Every control on this tab is visible and stays off. Nothing is charged, retried, or sent.</p>' +
+      '<h2>Billing settings</h2><div class="card gd-list">' +
+      row('Retry failed payments', 'Shown as YES. Retry failed payments after several days. This preview does not retry a payment.', yn(true, 'retryFailedPayments', true), phase) +
+      row('Retry schedule', 'Auto payments after 1 day, after 4 days, and after 7 days.', '', { locked: true, badge: 'Billing phase', below: '<ol class="gd-sources">' + retries + '</ol>' }) +
+      row('Late fee grace period', 'Shown as 5 days. A late fee stays off while charges are off.', '', Object.assign({ below: lockedNumber('gd-grace', draft.lateFeeGraceDays, 'Days', 'Days') }, phase)) +
+      row('Show Invoice number', 'Shown as NO.', yn(false, 'showInvoiceNumber', true), phase) +
+      row('Processing fees', 'Card 2.90%. Bank debit 0.80%. Add an additional fee for a card or a bank debit. Fees stay off while charges are off.', '', Object.assign({ below: lockedNumber('gd-card-fee', percent(draft.cardFeePercent), 'Payment card fee', '%') + lockedNumber('gd-bank-fee', percent(draft.bankDebitFeePercent), 'Bank debit fee', '%') }, phase)) +
+      '</div>' +
+      '<p class="meta">GymDesk retries auto payments after 1, 4, and 7 days. The CRM retry schedule is day 0, +3, +7, and +14. This page does not change billing.</p>' +
+      '<h2>Payment notifications</h2><div class="card gd-list">' +
+      '<div class="gd-row is-plain"><div class="gd-copy"><p>Email only. Delivery stays off, so these switches do not send.</p></div></div>' +
+      row('Send Email invoices by default', 'Shown as NO. Nothing is sent.', yn(false, 'emailInvoicesByDefault', true), phase) +
+      row('Receipt Emails', 'Shown as YES. Nothing is sent.', yn(true, 'receiptEmails', true), phase) +
+      row('Failed/overdue payments Emails', 'Shown as YES. Nothing is sent.', yn(true, 'failedOverdueEmails', true), phase) +
+      row('Send Scheduled Payment Reminders', 'Shown as NO. Nothing is sent.', yn(false, 'scheduledPaymentReminders', true), phase) +
+      '</div>' +
+      '<h2>Payment schedule</h2><div class="card gd-list">' +
+      row('Autopay', 'Waunakee runs autopay at 6:00am. This preview does not run it.', choiceField(draft.autopayTime, 'Autopay time'), phase) +
+      row('Manual and Invoice Payments', 'Waunakee runs these at 6:00am. This preview does not run them.', choiceField(draft.manualInvoiceTime, 'Manual and invoice payment time'), phase) +
+      row('Automatically mark manual payments as paid on the due date', 'Shown as NO.', yn(false, 'markManualPaidOnDue', true), phase) +
+      row('Set a default Payment Day', 'Shown as NO. Set a default payment day for recurring payments. The initial payment would be prorated to that day. This preview does not set one.', yn(false, 'defaultPaymentDay', true), phase) +
+      row('Apply discounts to prorated payments', 'Shown as YES. Discounts stay off while charges are off.', yn(true, 'discountsOnProrated', true), phase) +
+      row('Receive a daily payment report via Email', 'Shown as YES. Nothing is sent.', yn(true, 'dailyPaymentReport', true), phase) +
+      '</div>' +
+      '<p class="gd-later">Retail sales are taxable. Martial-arts tuition is not. This preview does not put one tax rate on every product sale.</p>' +
+      saveBar();
+    return openPanel('billing', id, body);
+  }
+
+  function leadsHtml(opts) {
+    opts = opts || {};
+    var id = known(opts.locationId) ? opts.locationId : 'waunakee';
+    var draft = useDraft(leadSettings(id), opts.draft);
+    var sources = (draft.sources || []).map(function (item) { return '<li>' + esc(item.label) + '</li>'; }).join('');
+    var statuses = (draft.statuses || []).map(function (label) { return '<li>' + esc(label) + '</li>'; }).join('');
+    var field = draft.customField || {};
+    var body = (opts.omitChips ? '' : chips(schoolsOf(opts), id)) + intro(draft.schoolName) +
+      '<h2>Acquisition sources</h2><div class="card gd-reasons-card"><ol class="gd-sources">' + sources + '</ol><p class="meta">Reorder and edit stay off while writes are off. The list matches GymDesk on Dec 4, 2026.</p></div>' +
+      '<div class="card gd-list">' +
+      row('Require a source on leads', 'Staff must select a source when they create or edit a lead. Off matches Waunakee.', yn(draft.requireSource, 'requireSource', false, '', 'onoff')) +
+      '</div>' +
+      '<h2>Lead statuses</h2><div class="card gd-reasons-card"><ol class="gd-sources">' + statuses + '</ol><p class="meta">Customize the status a lead can have. Reorder and edit stay off while writes are off.</p></div>' +
+      '<h2>Custom lead field</h2><div class="card gd-list">' +
+      row('Which program would you like to learn more about?', 'Capture additional information on the lead profile. Field type is Dropdown. Use for Leads. The five option labels were not on the Dec 4 capture, so this preview does not list them.', choiceField(field.fieldType || 'Dropdown', 'Custom lead field type'), { below: '<p class="meta">5 options · Use for Leads</p>' }) +
+      '</div>' +
+      '<p class="gd-later">The CRM uses its own referral reward. A GymDesk reward amount is not shown here.</p>' +
+      saveBar();
+    return openPanel('leads', id, body);
+  }
+
+  function absenceHtml(opts) {
+    opts = opts || {};
+    var id = known(opts.locationId) ? opts.locationId : 'waunakee';
+    var membership = useDraft(membershipSettings(id), opts.draft);
+    var notices = membership.notices || {};
+    var docs = membership.documents || {};
+    var ynText = function (on) { return on ? 'YES' : 'NO'; };
+    var body = (opts.omitChips ? '' : chips(schoolsOf(opts), id)) + intro(membership.schoolName) +
+      '<h2>Absence alert</h2><div class="card gd-list">' +
+      '<div class="gd-row is-plain"><div class="gd-copy"><h3>Absence dashboard notification</h3><p>' + esc(notices.absenceDashboard || '2 Weeks absence') + '. Show a notification when a member has not checked in for that long. This row lives on the Membership tab, under Member notifications. It is not a second control here.</p></div>' +
+      '<button type="button" class="textbtn" data-act="admin-tab" data-tab="membership">Open Membership</button></div></div>' +
+      '<h2>Documents</h2><div class="card gd-list"><div class="gd-row is-plain"><div class="gd-copy"><h3>Signature rules</h3><p>These rows already live on the Membership tab: Require Guardian Signature for minors (' + ynText(docs.guardianForMinors) + '), Minor age ' + esc(docs.minorAge) + ', Require both minor and guardian signatures (' + ynText(docs.bothSignatures) + '), and Email membership contracts for signature (' + ynText(docs.emailContracts) + ', not sent).</p></div></div></div>' +
+      saveBar();
+    return openPanel('absence', id, body);
+  }
+
+  function shopHtml(opts) {
+    opts = opts || {};
+    var id = known(opts.locationId) ? opts.locationId : 'waunakee';
+    var draft = useDraft(shopSettings(id), opts.draft);
+    var body = (opts.omitChips ? '' : chips(schoolsOf(opts), id)) + intro(draft.schoolName) +
+      '<h2>Inventory</h2><div class="card gd-list">' +
+      row('Receive Email notifications when inventory falls below a certain amount', 'On matches Waunakee. Nothing is sent.', yn(draft.lowInventoryEmail, 'lowInventoryEmail', false, '', 'onoff'), { below: measureField('gd-low-stock', 'lowInventoryThreshold', draft.lowInventoryThreshold, 'Low inventory threshold', 'Items', 'shop') }) +
+      '</div>' +
+      '<h2>Point of sale</h2><div class="card gd-list">' +
+      row('Show product images', 'On matches Waunakee.', yn(draft.showProductImages, 'showProductImages', false)) +
+      row('Open cart popup when adding products to sale', 'On matches Waunakee.', yn(draft.openCartPopup, 'openCartPopup', false)) +
+      '</div>' +
+      '<h2>Online shop</h2><div class="card gd-list">' +
+      row('Online Shop Active', 'On matches Waunakee. This preview does not open a live shop.', yn(draft.onlineShopActive, 'onlineShopActive', false)) +
+      row('In-person pickup', 'Checked matches Waunakee.', tick(draft.pickup, 'pickup')) +
+      row('Shipping', 'Unchecked matches Waunakee.', tick(draft.shipping, 'shipping')) +
+      row('Accept international orders', 'Off matches Waunakee.', yn(draft.internationalOrders, 'internationalOrders', false, '', 'onoff')) +
+      row('Receive an Email notification when a sale is completed through the online shop', 'On matches Waunakee. Nothing is sent.', yn(draft.saleEmail, 'saleEmail', false, '', 'onoff')) +
+      '</div>' +
+      saveBar();
+    return openPanel('shop', id, body);
+  }
+
+  function mailTitle(draft) {
+    if (draft.locationId === 'goninjaW' || draft.locationId === 'goninjaV') return draft.schoolName;
+    return 'LVLUP Martial Arts - ' + draft.schoolName;
+  }
+
+  function emailHtml(opts) {
+    opts = opts || {};
+    var id = known(opts.locationId) ? opts.locationId : 'waunakee';
+    var draft = useDraft(emailSettings(id), opts.draft);
+    var notices = opts.notices || draft;
+    var onMembership = { locked: true, badge: 'On Membership' };
+    var design = draft.design || {};
+    var mark = (draft.locationId === 'goninjaW' || draft.locationId === 'goninjaV') ? 'GO NINJA' : 'LVLUP';
+    var preview = '<div class="gd-mail"><div class="gd-mail-head"><strong>' + mark + '</strong><span>' + esc(mailTitle(draft)) + '</span></div><div class="gd-mail-body"><p>Email content would be here</p><span class="gd-mail-btn">Example button</span></div></div>';
+    var body = (opts.omitChips ? '' : chips(schoolsOf(opts), id)) + intro(draft.schoolName) +
+      '<h2>Email sending</h2><div class="card gd-list">' +
+      '<div class="gd-row is-plain"><div class="gd-copy"><p>The global switch is shown here. Delivery stays off, so nothing is sent.</p></div></div>' +
+      row('Email Sending Active', 'On matches Waunakee. Enable or disable email sending globally. This preview still does not send.', yn(draft.sendingActive, 'sendingActive', false)) +
+      row('Direct replies to member / lead profile', 'On matches Waunakee.', yn(draft.directReplies, 'directReplies', false)) +
+      row('Track Email Opens', 'Off matches Waunakee. Opens would be tracked with an image at the bottom of the email. Many providers hide images, so that count is incomplete. This preview does not add a tracking image.', yn(draft.trackOpens, 'trackOpens', false)) +
+      '</div>' +
+      '<h2>Bcc all outgoing emails</h2><div class="card gd-list">' +
+      row('BCC address', 'Empty matches Waunakee. Set the address you want to receive a copy to. This preview does not store one.', '', { below: '<input class="gd-bcc" disabled aria-disabled="true" aria-label="BCC address" value="" placeholder="None">' }) +
+      row('Receive a copy of emails sent via automations', 'Off matches Waunakee. Nothing is sent.', yn(draft.automationCopies, 'automationCopies', false)) +
+      '</div>' +
+      '<h2>Notification timing</h2><div class="card gd-list">' +
+      row('Member notification timing', 'Waunakee sends member notices at 9:00am. Nothing is sent.', choiceField(draft.memberNotificationTime, 'Member notification timing')) +
+      row('Booking notification timing', 'Waunakee sends booking notices at 8:00am. Nothing is sent.', choiceField(draft.bookingNotificationTime, 'Booking notification timing')) +
+      row('Billing notification timing', 'Waunakee sends billing notices at 8:00am. Nothing is sent.', choiceField(draft.billingNotificationTime, 'Billing notification timing')) +
+      '</div>' +
+      '<h2>Email notifications</h2><div class="card gd-list">' +
+      row('Send Welcome Email to new signups', 'YES matches Waunakee. Edited on the Membership tab. Nothing is sent.', yn(!!notices.welcomeEmail, 'welcomeEmail', true), onMembership) +
+      row('Send Happy Birthday Notices', 'YES matches Waunakee. Recipients are Active members. Edited on the Membership tab. Nothing is sent.', yn(!!notices.birthdayNotices, 'birthdayNotices', true), Object.assign({ below: '<div class="gd-measure"><span class="gd-measure-label">Send happy birthday to</span>' + choiceField(notices.birthdayAudience || 'Active members', 'Birthday notice audience') + '</div>' }, onMembership)) +
+      row('Membership expiration reminder - 1 week prior', 'YES matches Waunakee. Edited on the Membership tab. Nothing is sent.', yn(!!notices.expiryWeekPrior, 'expiryWeekPrior', true), onMembership) +
+      row('Membership expiration notification', 'YES matches Waunakee. Edited on the Membership tab. Nothing is sent.', yn(!!notices.expirationNotification, 'expirationNotification', true), onMembership) +
+      '</div>' +
+      '<p class="gd-later">Booking confirmation stays on the Bookings tab, set to To members only. This page does not add a second switch.</p>' +
+      '<h2>Email design</h2><div class="card gd-list">' +
+      row('Email Header', 'Waunakee uses a dark header.', choiceField(design.header, 'Email header')) +
+      row('Gym name and logo', 'Waunakee shows both.', choiceField(design.nameAndLogo, 'Gym name and logo')) +
+      row('Text alignment', 'Waunakee centers the email.', choiceField(design.alignment, 'Text alignment'), { below: preview }) +
+      '</div>' +
+      saveBar();
+    return openPanel('email', id, body);
+  }
+
   var api = {
     LOCATIONS: LOCATIONS,
     bookingSettings: bookingSettings,
     membershipSettings: membershipSettings,
+    attendanceSettings: attendanceSettings,
+    billingSettings: billingSettings,
+    leadSettings: leadSettings,
+    shopSettings: shopSettings,
+    emailSettings: emailSettings,
     canonical: canonical,
     applyBooking: applyBooking,
     applyMembership: applyMembership,
+    applyAttendance: applyAttendance,
+    applyBilling: applyBilling,
+    applyLeads: applyLeads,
+    applyShop: applyShop,
+    applyEmail: applyEmail,
     schoolChipsHtml: schoolChipsHtml,
     bookingsHtml: bookingsHtml,
     membershipHtml: membershipHtml,
+    attendanceHtml: attendanceHtml,
+    billingHtml: billingHtml,
+    leadsHtml: leadsHtml,
+    absenceHtml: absenceHtml,
+    shopHtml: shopHtml,
+    emailHtml: emailHtml,
   };
   root.CrmGymdeskSettings = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

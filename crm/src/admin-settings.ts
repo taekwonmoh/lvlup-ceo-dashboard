@@ -27,16 +27,33 @@
  * 'admin' or 'staff' (never a dashboard tier), mirroring the members-site rules so
  * a dashboard edit can't break them.
  *
- * BOOKINGS + MEMBERSHIP (gymdesk-policy) are the same admin console, per school.
- * GET returns the Waunakee GymDesk sample. PATCH is behind the same write flag.
- * Even when the flag is on, those two patches are not stored: there is no table,
- * and the handlers never touch the pool. Class-template cutoffs stay at 120
- * minutes. Delivery and charges stay off.
+ * BOOKINGS, MEMBERSHIP, ATTENDANCE, BILLING, LEADS, SHOP, and EMAIL
+ * (gymdesk-policy) are the same admin console, per school. GET returns the
+ * Waunakee GymDesk sample. PATCH is behind the same write flag. Even when the
+ * flag is on, those patches are not stored: there is no table, and the handlers
+ * never touch the pool. Billing controls stay off. Class-template cutoffs stay
+ * at 120 minutes. Delivery and charges stay off.
  */
 import { assertStaff, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { CrmError } from './errors.ts';
-import { applyBookingPatch, applyMembershipPatch, bookingSettings, isGymLocationId, membershipSettings } from './gymdesk-policy.ts';
+import {
+  applyAttendancePatch,
+  applyBillingPatch,
+  applyBookingPatch,
+  applyEmailPatch,
+  applyLeadPatch,
+  applyMembershipPatch,
+  applyShopPatch,
+  attendanceSettings,
+  billingSettings,
+  bookingSettings,
+  emailSettings,
+  isGymLocationId,
+  leadSettings,
+  membershipSettings,
+  shopSettings,
+} from './gymdesk-policy.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 export type AdminSettingsEnv = { ADMIN_SETTINGS_WRITE_ENABLED?: string };
@@ -591,6 +608,101 @@ export function updateMembershipSettings(
   return policyEcho(applyMembershipPatch(id, input || {}));
 }
 
+/** GET /v1/admin/attendance/:locationId — admin-only sample. No database. */
+export function listAttendanceSettings(actor: Actor | null, locationId: string, env: AdminSettingsEnv): DispatchResult {
+  requireAdmin(actor);
+  return policyRead(attendanceSettings(gymId(locationId)), env);
+}
+
+/** PATCH /v1/admin/attendance/:locationId — gated echo, not stored. */
+export function updateAttendanceSettings(
+  actor: Actor | null,
+  locationId: string,
+  input: Record<string, unknown>,
+  env: AdminSettingsEnv,
+): DispatchResult {
+  requireAdmin(actor);
+  const id = gymId(locationId);
+  if (!adminSettingsWriteEnabled(env)) return disabledResult();
+  return policyEcho(applyAttendancePatch(id, input || {}));
+}
+
+/** GET /v1/admin/billing/:locationId — admin-only sample. Controls stay off. */
+export function listBillingSettings(actor: Actor | null, locationId: string, env: AdminSettingsEnv): DispatchResult {
+  requireAdmin(actor);
+  return policyRead(billingSettings(gymId(locationId)), env);
+}
+
+/** PATCH /v1/admin/billing/:locationId — gated. A change is refused. Not stored. */
+export function updateBillingSettings(
+  actor: Actor | null,
+  locationId: string,
+  input: Record<string, unknown>,
+  env: AdminSettingsEnv,
+): DispatchResult {
+  requireAdmin(actor);
+  const id = gymId(locationId);
+  if (!adminSettingsWriteEnabled(env)) return disabledResult();
+  return policyEcho(applyBillingPatch(id, input || {}));
+}
+
+/** GET /v1/admin/leads/:locationId — admin-only sample sources. No database. */
+export function listLeadSettings(actor: Actor | null, locationId: string, env: AdminSettingsEnv): DispatchResult {
+  requireAdmin(actor);
+  return policyRead(leadSettings(gymId(locationId)), env);
+}
+
+/** PATCH /v1/admin/leads/:locationId — gated echo. The source list is not stored. */
+export function updateLeadSettings(
+  actor: Actor | null,
+  locationId: string,
+  input: Record<string, unknown>,
+  env: AdminSettingsEnv,
+): DispatchResult {
+  requireAdmin(actor);
+  const id = gymId(locationId);
+  if (!adminSettingsWriteEnabled(env)) return disabledResult();
+  return policyEcho(applyLeadPatch(id, input || {}));
+}
+
+/** GET /v1/admin/shop/:locationId — admin-only sample. No database. */
+export function listShopSettings(actor: Actor | null, locationId: string, env: AdminSettingsEnv): DispatchResult {
+  requireAdmin(actor);
+  return policyRead(shopSettings(gymId(locationId)), env);
+}
+
+/** PATCH /v1/admin/shop/:locationId — gated echo, not stored. */
+export function updateShopSettings(
+  actor: Actor | null,
+  locationId: string,
+  input: Record<string, unknown>,
+  env: AdminSettingsEnv,
+): DispatchResult {
+  requireAdmin(actor);
+  const id = gymId(locationId);
+  if (!adminSettingsWriteEnabled(env)) return disabledResult();
+  return policyEcho(applyShopPatch(id, input || {}));
+}
+
+/** GET /v1/admin/email/:locationId — admin-only sample. Delivery stays off. */
+export function listEmailSettings(actor: Actor | null, locationId: string, env: AdminSettingsEnv): DispatchResult {
+  requireAdmin(actor);
+  return policyRead(emailSettings(gymId(locationId)), env);
+}
+
+/** PATCH /v1/admin/email/:locationId — gated echo, not stored. Nothing is sent. */
+export function updateEmailSettings(
+  actor: Actor | null,
+  locationId: string,
+  input: Record<string, unknown>,
+  env: AdminSettingsEnv,
+): DispatchResult {
+  requireAdmin(actor);
+  const id = gymId(locationId);
+  if (!adminSettingsWriteEnabled(env)) return disabledResult();
+  return policyEcho(applyEmailPatch(id, input || {}));
+}
+
 // ===========================================================================
 // Routes.
 //   GET    /v1/admin/staff              — list staff (admin)
@@ -604,6 +716,16 @@ export function updateMembershipSettings(
 //   PATCH  /v1/admin/bookings/:id       — gated echo, not stored
 //   GET    /v1/admin/membership/:id     — sample membership policy (admin)
 //   PATCH  /v1/admin/membership/:id     — gated echo, not stored
+//   GET    /v1/admin/attendance/:id     — sample attendance policy (admin)
+//   PATCH  /v1/admin/attendance/:id     — gated echo, not stored
+//   GET    /v1/admin/billing/:id        — sample billing policy, controls off
+//   PATCH  /v1/admin/billing/:id        — gated, changes refused, not stored
+//   GET    /v1/admin/leads/:id          — sample lead sources (admin)
+//   PATCH  /v1/admin/leads/:id          — gated echo, list not stored
+//   GET    /v1/admin/shop/:id           — sample pro shop (admin)
+//   PATCH  /v1/admin/shop/:id           — gated echo, not stored
+//   GET    /v1/admin/email/:id          — sample email prefs, delivery off
+//   PATCH  /v1/admin/email/:id          — gated echo, not stored
 // ===========================================================================
 
 export function isAdminSettingsPath(method: string, parts: string[]): boolean {
@@ -622,7 +744,7 @@ export function isAdminSettingsPath(method: string, parts: string[]): boolean {
   if (kind === 'programs') {
     return parts.length === 3 && method === 'GET';
   }
-  if (kind === 'bookings' || kind === 'membership') {
+  if (kind === 'bookings' || kind === 'membership' || kind === 'attendance' || kind === 'billing' || kind === 'leads' || kind === 'shop' || kind === 'email') {
     return parts.length === 4 && (method === 'GET' || method === 'PATCH');
   }
   return false;
@@ -665,6 +787,31 @@ export async function handleAdminSettings(ctx: {
   if (kind === 'membership') {
     if (ctx.method === 'GET') return listMembershipSettings(ctx.actor, String(id), ctx.env);
     if (ctx.method === 'PATCH') return updateMembershipSettings(ctx.actor, String(id), body, ctx.env);
+  }
+
+  if (kind === 'attendance') {
+    if (ctx.method === 'GET') return listAttendanceSettings(ctx.actor, String(id), ctx.env);
+    if (ctx.method === 'PATCH') return updateAttendanceSettings(ctx.actor, String(id), body, ctx.env);
+  }
+
+  if (kind === 'billing') {
+    if (ctx.method === 'GET') return listBillingSettings(ctx.actor, String(id), ctx.env);
+    if (ctx.method === 'PATCH') return updateBillingSettings(ctx.actor, String(id), body, ctx.env);
+  }
+
+  if (kind === 'leads') {
+    if (ctx.method === 'GET') return listLeadSettings(ctx.actor, String(id), ctx.env);
+    if (ctx.method === 'PATCH') return updateLeadSettings(ctx.actor, String(id), body, ctx.env);
+  }
+
+  if (kind === 'shop') {
+    if (ctx.method === 'GET') return listShopSettings(ctx.actor, String(id), ctx.env);
+    if (ctx.method === 'PATCH') return updateShopSettings(ctx.actor, String(id), body, ctx.env);
+  }
+
+  if (kind === 'email') {
+    if (ctx.method === 'GET') return listEmailSettings(ctx.actor, String(id), ctx.env);
+    if (ctx.method === 'PATCH') return updateEmailSettings(ctx.actor, String(id), body, ctx.env);
   }
 
   throw new CrmError(404, 'not_found', 'Not found.');
