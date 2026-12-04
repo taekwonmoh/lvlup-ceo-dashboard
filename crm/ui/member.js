@@ -308,6 +308,8 @@
     signOpen: false,
     billingLive: null,
     cardOnFile: null,
+    memberBilling: null,   // GET /v1/me/billing: { items, balance, cardsOnFile }
+    payPreview: null,      // last POST /v1/me/billing/pay preview result
     product: '',          // Pro Shop: open product detail (sku), '' = storefront grid
     rankPanel: null,      // Update My Rank: person id whose picker is open, else null
     rankPick: '',         // the rank key currently selected in the picker
@@ -762,8 +764,19 @@
   // answered, a graceful empty state when the sandbox is configured but nothing
   // is vaulted, otherwise the local sandbox token preview.
   function cardOnFileCard() {
+    var open = '<button type="button" class="big" data-act="card-open">Update payment method</button>';
+    // Prefer the member-scoped masked cards from GET /v1/me/billing when present.
+    var mb = ui.memberBilling;
+    if (mb && mb.cardsOnFile && mb.cardsOnFile.length) {
+      var lines = mb.cardsOnFile.map(maskedMethodLine).join('');
+      return '<div class="card"><h3>Card on file</h3>' + lines +
+        '<p class="meta">Masked — the card number is never stored here. Updating is a preview; nothing is charged.</p>' + open + '</div>';
+    }
+    if (mb && mb.cardsOnFile && uiLib.dataMode() === 'live' && uiLib.token()) {
+      return '<div class="card"><h3>Card on file</h3><p class="quiet">No card on file.</p>' +
+        '<p class="meta">Add one below. Nothing is charged here.</p>' + open + '</div>';
+    }
     var live = ui.cardOnFile;
-    var open = '<button type="button" class="big" data-act="card-open">Change credit card</button>';
     if (live && live.methods && live.methods.length) {
       var lines = live.methods.map(maskedMethodLine).join('');
       var note = live.source === 'stored'
@@ -777,6 +790,61 @@
     }
     var card = store.card;
     return '<div class="card"><h3>Card on file</h3><p>' + esc(card.brand) + (card.exp ? ' · ' + esc(card.exp) : '') + '</p><p class="meta">Token ' + esc(card.token) + '</p>' + open + '</div>';
+  }
+
+  // Member billing self-service (GET/POST /v1/me/billing). Preview/gated: the
+  // balance can be "paid" and the card updated, but nothing is ever charged and
+  // no live gateway profile is written — the server routes both through the
+  // existing gated charge/CIM paths, which stay blocked while charges are off.
+  var HISTORY_PILL = {
+    paid: ['ok', 'Paid'],
+    due: ['wait', 'Upcoming'],
+    failed: ['bad', 'Past due'],
+    returned: ['ok', 'Refunded'],
+    posted: ['ok', 'Credit'],
+  };
+  function historyPill(status) {
+    var p = HISTORY_PILL[status] || ['wait', status];
+    return '<span class="bill-pill ' + p[0] + '">' + esc(p[1]) + '</span>';
+  }
+  function balanceCard() {
+    var mb = ui.memberBilling;
+    if (!mb || !mb.balance) return '';
+    var bal = mb.balance;
+    var owes = bal.outstandingCents > 0;
+    var creditLine = bal.creditCents > 0
+      ? '<p class="meta">Account credit available: <strong>' + esc(uiLib.money(bal.creditCents)) + '</strong></p>'
+      : '';
+    var payBtn = owes
+      ? '<button type="button" class="big primary" data-act="pay-balance">Pay ' + esc(uiLib.money(bal.outstandingCents)) + ' (preview)</button>'
+      : '';
+    var prev = ui.payPreview
+      ? '<div class="note">' + esc(ui.payPreview) + '</div>'
+      : '';
+    return '<div class="card bill-balance' + (owes ? ' attn' : '') + '">' +
+      '<div class="meta">Balance due</div>' +
+      '<div class="price">' + esc(uiLib.money(bal.outstandingCents)) + '</div>' +
+      (owes
+        ? '<p>' + (bal.pastDueCount > 0 ? esc(bal.pastDueCount) + ' past-due ' + (bal.pastDueCount === 1 ? 'draft' : 'drafts') + '. ' : '') + 'Preview only — nothing is charged here.</p>'
+        : '<p class="quiet">You are all paid up. Nothing is due.</p>') +
+      creditLine + payBtn + prev + '</div>';
+  }
+  function historyList() {
+    var mb = ui.memberBilling;
+    if (!mb || !mb.items || !mb.items.length) {
+      return uiLib.dataMode() === 'live'
+        ? '<div class="card"><h3>Billing history</h3><p class="quiet">No billing activity yet.</p></div>'
+        : '';
+    }
+    var rows = mb.items.slice(0, 30).map(function (it) {
+      var amt = (it.kind === 'refund' || it.kind === 'credit')
+        ? '− ' + esc(uiLib.money(it.amountCents))
+        : esc(uiLib.money(it.amountCents));
+      return '<div class="card split bill-row"><div><strong>' + esc(it.label) + '</strong>' +
+        '<div class="meta">' + esc(rules.prettyDate(it.date)) + '</div></div>' +
+        '<div class="bill-amt">' + historyPill(it.status) + '<span>' + amt + '</span></div></div>';
+    }).join('');
+    return '<h2>Billing history</h2>' + rows;
   }
 
   function billing(who) {
@@ -793,11 +861,13 @@
       ? '<div class="note">Sandbox billing summary. Collected ' + esc(uiLib.money(ui.billingLive.tiles.collected.cents)) + '. Nothing was charged.</div>'
       : '';
     return '<h1>Payments</h1>' + uiLib.liveNote(ui.liveNote) + liveBill + '<p class="lede">Preview only. Nothing is charged from this screen.</p>' +
+      balanceCard() +
       '<div class="card" data-bonus-month="true"><div class="meta">Next draft</div><div class="price">' + esc(uiLib.money(0)) + '</div><div>' + esc(rules.prettyDate(data.nextDraftOn)) + ' · Referral bonus month</div>' +
       '<p class="meta">Sample tuition is waived for this draft. Pro Shop stays full price. Nothing was charged.</p></div>' +
       '<div class="card"><div class="meta">Following draft</div><div class="price">' + esc(uiLib.money(amount)) + '</div><div>' + esc(who.plan) + '</div>' +
       '<p>Tuition credit ready: <strong>' + esc(uiLib.money(data.creditCents)) + '</strong></p></div>' +
       cardOnFileCard() + form +
+      historyList() +
       '<h2>Receipts</h2>' + data.receipts.map(function (row) {
         return '<div class="card split"><div><strong>' + esc(row.label) + '</strong><div class="meta">' + esc(rules.prettyDate(row.on)) + '</div></div><div>' + esc(uiLib.money(row.cents)) + '</div></div>';
       }).join('');
@@ -1538,6 +1608,7 @@ function hostPanel() {
     }
     if (act === 'card-open') { ui.cardOpen = true; render(); return; }
     if (act === 'card-save') { saveCard(); return; }
+    if (act === 'pay-balance') { payBalancePreview(); return; }
     if (act === 'contact-kind') { ui.contactKind = el.getAttribute('data-kind'); return; }
     if (act === 'contact-add') { addContact(who); return; }
   }
@@ -1601,6 +1672,34 @@ function hostPanel() {
     return { month: month, year: year };
   }
 
+  // Preview a payment of the outstanding balance. The server routes this through
+  // the existing gated charge path, which stays blocked while charges are off, so
+  // nothing is ever charged. We only surface the preview.
+  function payBalancePreview() {
+    var mb = ui.memberBilling;
+    var cents = mb && mb.balance ? mb.balance.outstandingCents : 0;
+    if (!cents || cents <= 0) { toast('ok', 'Nothing is due. Nothing was charged.'); return; }
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) {
+      ui.payPreview = 'Preview only. Sign in to the live sandbox to preview a real payment. Nothing was charged.';
+      toast('ok', 'Preview only. Nothing was charged.');
+      return;
+    }
+    toast('ok', 'Previewing the payment…');
+    uiLib.api('/v1/me/billing/pay', { method: 'POST', body: { amountCents: cents } }).then(function (res) {
+      if (res.offline) { ui.payPreview = 'The sandbox API is offline. Nothing was charged.'; render(); return; }
+      if (res.ok && res.body && res.body.charged === false) {
+        ui.payPreview = 'Payment preview for ' + uiLib.money(res.body.amountCents) +
+          '. Charges are gated off — nothing was charged.';
+      } else {
+        ui.payPreview = 'The sandbox would not take a payment right now. Nothing was charged.';
+      }
+      render();
+    }).catch(function () {
+      ui.payPreview = 'Could not reach the sandbox. Nothing was charged.';
+      render();
+    });
+  }
+
   function saveCard() {
     var panEl = document.getElementById('card-pan');
     var expEl = document.getElementById('card-exp');
@@ -1624,17 +1723,16 @@ function hostPanel() {
           store.card = { brand: 'Card', exp: expRaw || store.card.exp, token: String(opaqueData.dataValue || '').slice(0, 12) + '…' };
           ui.cardOpen = false;
           save();
-          return uiLib.api('/v1/payment-profiles/accept', {
+          return uiLib.api('/v1/me/billing/card', {
             method: 'POST',
-            body: { opaqueData: opaqueData, methodType: 'card' },
+            body: { paymentNonce: opaqueData },
           });
         })
         .then(function (res) {
           if (!res) return;
           if (res.offline) toast('bad', 'Token made. The sandbox API is offline. The card number was not stored.');
-          else if (!res.ok) toast('ok', 'Token sent. The sandbox did not store a profile. Nothing was charged.');
-          else if (res.body && res.body.stored) toast('ok', 'Card stored in the sandbox vault. The card number was not stored here. Nothing was charged.');
-          else toast('ok', 'Accept.js sandbox token sent. Nothing was charged.');
+          else if (!res.ok) toast('ok', 'Token sent. The sandbox did not update the card. Nothing was charged.');
+          else toast('ok', 'Update preview sent. Updating is gated — no live card was changed, and nothing was charged.');
           render();
         })
         .catch(function (err) {
@@ -1845,6 +1943,10 @@ function hostPanel() {
     });
     uiLib.api('/v1/me/payment-method').then(function (res) {
       if (res.ok && res.body && res.body.methods) { ui.cardOnFile = res.body; render(); }
+    });
+    // Member-scoped billing self-service: history + balance + masked cards.
+    uiLib.api('/v1/me/billing').then(function (res) {
+      if (res.ok && res.body && res.body.balance) { ui.memberBilling = res.body; render(); }
     });
     uiLib.api('/v1/pro-shop/orders').then(function (res) {
       if (!res.ok || !res.body || !res.body.orders) return;

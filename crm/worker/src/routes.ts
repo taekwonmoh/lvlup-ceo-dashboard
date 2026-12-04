@@ -37,6 +37,7 @@ import { isCheckinPath, recordCheckin } from '../../src/door-checkin.ts';
 import { bookClassSeat, cancelClassSeat, isBookingPath } from '../../src/booking-capacity.ts';
 import { isRefundPath, postAccountAdjustment } from '../../src/refunds.ts';
 import { handleSchoolGates, isSchoolGatePath } from '../../src/charge-ledger.ts';
+import { memberBillingSummary, payBalance, updateCardOnFile } from '../../src/member-billing.ts';
 import { handleJan1Amounts, isJan1AmountPath } from '../../src/jan1-amounts.ts';
 import { handleTaxReceipts, isTaxReceiptPath } from '../../src/tax.ts';
 import { handleRank, isRankPath } from '../../src/rank.ts';
@@ -1161,6 +1162,38 @@ export async function dispatchCrm(input: {
 
     if (method === 'GET' && url.pathname === '/v1/me') {
       return { status: 200, body: actor };
+    }
+    // Member-facing billing self-service (member-billing). Member/guardian scoped:
+    // a signed-in member or guardian sees ONLY their own family's billing, and a
+    // staff/admin/anonymous actor with no member identity is rejected inside
+    // memberFamilyScope. GET returns history + balance + masked cards. The pay and
+    // card routes are GATED, PREVIEW-ONLY: pay routes through the existing gated
+    // charge builder and charges NOTHING while the charge gate is off; card routes
+    // through the existing CIM vault builder with an Accept.js token and writes no
+    // live gateway profile. No new flag — the existing BILLING_CHARGES_ENABLED
+    // charge gate governs both.
+    if (parts[0] === 'v1' && parts[1] === 'me' && parts[2] === 'billing') {
+      const billingPool = pool as unknown as SqlPool;
+      if (method === 'GET' && parts.length === 3) {
+        return { status: 200, body: await memberBillingSummary(billingPool, { actor }) };
+      }
+      if (method === 'POST' && parts.length === 4 && parts[3] === 'pay') {
+        const payBody = await readJson();
+        return {
+          status: 200,
+          body: await payBalance(billingPool, env, { actor, amountCents: Number(payBody.amountCents) }),
+        };
+      }
+      if (method === 'POST' && parts.length === 4 && parts[3] === 'card') {
+        const cardBody = await readJson();
+        return {
+          status: 200,
+          body: await updateCardOnFile(billingPool, env, {
+            actor,
+            paymentNonce: cardBody.paymentNonce ?? cardBody.opaqueData ?? null,
+          }),
+        };
+      }
     }
     if (parts[0] === 'v1' && parts[1] === 'desk' && parts[2] === 'productivity') {
       return handleProductivity({
