@@ -313,7 +313,7 @@
     var cols = BOARD_COLS.map(function (col) {
       var rows = (data0.orders || []).filter(function (o) { return o.fulfillmentStatus === col[0]; });
       var body = rows.length ? rows.map(function (o) { return orderCard(ctx, o); }).join('') : '<p class="quiet">None.</p>';
-      return '<div class="shop-col"><h3 class="shop-col-head">' + esc(col[1]) + ' <span class="chip-count">' + rows.length + '</span></h3>' + body + '</div>';
+      return '<div class="shop-col s-' + esc(col[0]) + '"><h3 class="shop-col-head">' + esc(col[1]) + ' <span class="chip-count">' + rows.length + '</span></h3>' + body + '</div>';
     }).join('');
     return pills + '<div class="shop-board">' + cols + '</div>';
   }
