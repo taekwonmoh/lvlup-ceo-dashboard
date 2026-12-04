@@ -179,7 +179,7 @@ body[data-app="member"] .belt-cell strong {
   letter-spacing: -0.01em;
 }
 body[data-app="member"] .belt-cell small { color: var(--muted); font-size: 11px; font-weight: 600; }
-body[data-app="member"] .belt-cell.belt-next { background: var(--ice); border-color: #bfdbfe; }
+body[data-app="member"] .belt-cell.belt-next { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
 body[data-app="member"] .belt-arrow {
   flex: none;
   font-size: 24px;
@@ -198,9 +198,9 @@ body[data-app="member"] .rank-pending {
   margin-top: 12px;
   padding: 10px 12px;
   border-radius: 12px;
-  background: #fffbeb;
-  border: 1px solid #fde68a;
-  color: #92400e;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-line);
+  color: var(--warn-ink);
   font-size: 12.5px;
   line-height: 1.4;
 }
@@ -209,7 +209,7 @@ body[data-app="member"] .rank-pending-dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #f59e0b;
+  background: var(--warn);
   margin-right: 6px;
   vertical-align: middle;
 }
@@ -233,7 +233,7 @@ body[data-app="member"] .belt-next-row {
   padding: 10px;
   border-radius: 12px;
   background: var(--ice);
-  border: 1px solid #bfdbfe;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
 }
 body[data-app="member"] .belt-next-row .belt-svg { width: 90px; height: 28px; }
 body[data-app="member"] .belt-card .big { margin-top: 12px; }
@@ -264,7 +264,7 @@ body[data-app="member"] .rank-opt {
   min-height: var(--tap);
 }
 body[data-app="member"] .rank-opt .belt-svg { width: 84px; height: 26px; }
-body[data-app="member"] .rank-opt.on { border-color: var(--obsidian); box-shadow: 0 0 0 2px var(--obsidian); }
+body[data-app="member"] .rank-opt.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
 body[data-app="member"] .rank-opt-name { flex: 1 1 auto; min-width: 0; font-weight: 700; font-size: 13.5px; }
 body[data-app="member"] .rank-opt-delta {
   flex: none;
@@ -282,8 +282,8 @@ body[data-app="member"] .rank-opt-delta.down { color: var(--bad); background: va
 body[data-app="member"] .shop-cats { margin-bottom: 14px; }
 body[data-app="member"] .shop-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(166px, 1fr));
+  gap: 15px;
   margin: 0 0 18px;
 }
 body[data-app="member"] .product-tile {
@@ -291,18 +291,24 @@ body[data-app="member"] .product-tile {
   flex-direction: column;
   padding: 0;
   overflow: hidden;
-  border-radius: 16px;
+  border-radius: var(--radius);
   border: 1px solid var(--line);
-  background: var(--card);
+  background: var(--surface);
   cursor: pointer;
   text-align: left;
   box-shadow: var(--shadow);
+  transition: transform .14s ease, box-shadow .14s ease, border-color .14s ease;
 }
-body[data-app="member"] .product-tile:active { transform: scale(0.99); }
+body[data-app="member"] .product-tile:hover {
+  transform: translateY(-3px);
+  border-color: var(--line-2);
+  box-shadow: 0 1px 2px rgba(16,22,32,.05), 0 16px 36px rgba(16,30,54,.12);
+}
+body[data-app="member"] .product-tile:active { transform: translateY(-1px) scale(0.995); }
 body[data-app="member"] .product-tile .product-art {
   position: relative;
-  aspect-ratio: 4 / 3;
-  background: #0b1220;
+  aspect-ratio: 1 / 1;
+  background: var(--surface-2);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -310,23 +316,61 @@ body[data-app="member"] .product-tile .product-art {
 body[data-app="member"] .product-photo {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
+  padding: 10px;
   display: block;
 }
-body[data-app="member"] .product-art svg:not(.belt-svg) { width: 72px; height: 72px; color: #fff; }
+body[data-app="member"] .product-art svg:not(.belt-svg) { width: 64px; height: 64px; color: var(--silver); }
 body[data-app="member"] .product-tile-body {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 10px 12px 12px;
+  gap: 7px;
+  padding: 11px 12px 13px;
 }
 body[data-app="member"] .product-tile-body strong { font-size: 13.5px; line-height: 1.25; }
+body[data-app="member"] .product-tile-foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
 body[data-app="member"] .product-tile-body .price,
-body[data-app="member"] .product-detail-meta .price { font-weight: 800; color: var(--ink); font-size: 15px; }
-body[data-app="member"] .brand-chip.go {
+body[data-app="member"] .product-detail-meta .price { font-weight: 800; color: var(--fg); font-size: 16px; }
+body[data-app="member"] .product-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 1px;
+  min-height: 34px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 800;
+  font-size: 13px;
+  letter-spacing: -0.01em;
+}
+body[data-app="member"] .product-add .ico { width: 15px; height: 15px; }
+
+/* Fulfillment pill on the product thumb (mock: pickup = accent, digital = teal) */
+body[data-app="member"] .ful {
   position: absolute;
   top: 8px;
   left: 8px;
+  z-index: 1;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+body[data-app="member"] .ful.pickup { background: var(--accent-soft); color: var(--accent); }
+body[data-app="member"] .ful.digital { background: var(--teal-bg); color: var(--teal); }
+body[data-app="member"] .brand-chip.go {
+  position: absolute;
+  top: 8px;
+  right: 8px;
   font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.04em;
@@ -344,7 +388,7 @@ body[data-app="member"] .stock {
   border-radius: 999px;
 }
 body[data-app="member"] .stock.in { color: var(--emerald); background: var(--emerald-soft); }
-body[data-app="member"] .stock.low { color: #b45309; background: #fffbeb; }
+body[data-app="member"] .stock.low { color: var(--warn-ink); background: var(--warn-bg); }
 body[data-app="member"] .stock.out { color: var(--bad); background: var(--bad-soft); }
 
 body[data-app="member"] .shop-back { width: auto; padding: 0; margin: 0 0 8px; color: var(--blue-deep); font-weight: 700; }
@@ -359,12 +403,12 @@ body[data-app="member"] .product-detail {
 body[data-app="member"] .product-detail-art {
   position: relative;
   aspect-ratio: 16 / 10;
-  background: #0b1220;
+  background: var(--surface-2);
   display: flex;
   align-items: center;
   justify-content: center;
 }
-body[data-app="member"] .product-detail-art svg:not(.belt-svg) { width: 96px; height: 96px; color: #fff; }
+body[data-app="member"] .product-detail-art svg:not(.belt-svg) { width: 96px; height: 96px; color: var(--silver); }
 body[data-app="member"] .product-detail-body { padding: 16px; }
 body[data-app="member"] .product-detail-body h1 { margin: 0 0 6px; }
 body[data-app="member"] .product-detail-meta { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
@@ -430,3 +474,25 @@ body[data-app="member"] .cart-total .split strong { font-size: 18px; }
   body[data-app="member"] .product-detail { display: grid; grid-template-columns: 1fr 1fr; }
   body[data-app="member"] .product-detail-art { aspect-ratio: auto; height: 100%; min-height: 220px; }
 }
+
+/* ============================================================
+   Member-scoped overrides for generic rules that leak from
+   party-page.css (not owned here) so the member app stays
+   theme-correct in dark.
+   ============================================================ */
+body[data-app="member"] .chip {
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+}
+body[data-app="member"] .chip.on { background: var(--sel); color: var(--sel-ink); border-color: var(--sel); }
+body[data-app="member"] .party-stats span {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--fg);
+}
+body[data-app="member"] .party-guests li { border-top: 1px solid var(--line); }
+body[data-app="member"] .party-guests span { color: var(--muted); }
+body[data-app="member"] .sign-pad { border: 1px dashed var(--line-2); background: var(--surface); }
+body[data-app="member"] .sign-preview,
+body[data-app="member"] .sign-scroll { background: var(--surface); border: 1px solid var(--line-2); }
+body[data-app="member"] .textbtn { color: var(--accent); }

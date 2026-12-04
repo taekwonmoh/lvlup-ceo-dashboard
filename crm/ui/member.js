@@ -405,7 +405,7 @@
     document.getElementById('app').innerHTML =
       uiLib.header('member') +
       '<div class="stage"><div class="device">' +
-      '<header class="appbar"><div class="brand-row">' + uiLib.logo('mark') + (who.program === 'Go Ninja' ? uiLib.logo('go') : '') + '</div><div class="appbar-meta">' + (who.program === 'Go Ninja' ? 'Go Ninja' : 'Family') + '</div></header>' +
+      '<header class="appbar"><div class="brand-row"><span class="brand-lockup" role="img" aria-label="LVLUP Martial Arts"></span>' + (who.program === 'Go Ninja' ? uiLib.logo('go') : '') + '</div><div class="appbar-meta">' + (who.program === 'Go Ninja' ? 'Go Ninja' : 'Family') + '</div></header>' +
       '<div class="layout"><nav class="sidebar" aria-label="Sections">' + sideNav() + '</nav><main class="main">' +
       switcher() + uiLib.toast(ui.toast) + body(who) +
       '</main></div>' + bottom() + sheet() + rankSheet() +
@@ -874,6 +874,11 @@
   function brandMark(item) {
     return item.brand === 'goninja' ? '<span class="brand-chip go">Go Ninja</span>' : '';
   }
+  function fulPill(item) {
+    return defaultMode(item) === 'digital'
+      ? '<span class="ful digital">Emailed</span>'
+      : '<span class="ful pickup">Lobby pickup</span>';
+  }
 
   function shopLiveHead() {
     if (uiLib.dataMode() !== 'live') return '';
@@ -894,9 +899,10 @@
     var grid = items.length
       ? '<div class="shop-grid">' + items.map(function (item) {
         return '<button type="button" class="product-tile" data-act="product-open" data-sku="' + esc(item.sku) + '">' +
-          '<span class="product-art">' + productImg(item) + brandMark(item) + '</span>' +
+          '<span class="product-art">' + productImg(item) + fulPill(item) + brandMark(item) + '</span>' +
           '<span class="product-tile-body"><strong>' + esc(item.name) + '</strong>' +
-          '<span class="price">' + esc(uiLib.money(item.priceCents)) + '</span>' + stockBadge(item) + '</span></button>';
+          '<span class="product-tile-foot"><span class="price">' + esc(uiLib.money(item.priceCents)) + '</span>' + stockBadge(item) + '</span>' +
+          '<span class="product-add">' + uiLib.icon('bag') + 'View</span></span></button>';
       }).join('') + '</div>'
       : '<p class="quiet">Nothing in this category yet.</p>';
     return '<h1>Pro Shop</h1>' + shopLiveHead() +
@@ -926,7 +932,7 @@
       : '<button type="button" class="big primary" data-act="add-item" data-sku="' + esc(item.sku) + '"' + (needSize ? ' disabled' : '') + '>' + (needSize ? 'Tap a size' : 'Add to bag') + '</button>';
     return '<button type="button" class="textbtn shop-back" data-act="product-back">‹ Back to the shop</button>' +
       '<article class="product-detail ' + (item.brand === 'goninja' ? 'brand-go' : 'brand-lvlup') + '">' +
-      '<div class="product-detail-art">' + productImg(item) + brandMark(item) + '</div>' +
+      '<div class="product-detail-art">' + productImg(item) + fulPill(item) + brandMark(item) + '</div>' +
       '<div class="product-detail-body"><h1>' + esc(item.name) + '</h1>' +
       '<div class="product-detail-meta"><span class="price">' + esc(uiLib.money(item.priceCents)) + '</span>' + stockBadge(item) + '</div>' +
       '<p>' + esc(item.description) + '</p>' +
