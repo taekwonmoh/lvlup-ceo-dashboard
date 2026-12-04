@@ -247,15 +247,42 @@
     catch (err) { return 'demo'; }
   }
 
+  // Which Authorize.net merchant account a school's drafts land on. Mirrors
+  // MERCHANT_ROUTES in crm/src/billing.ts — KEEP IN SYNC. Mike runs four accounts:
+  // Go Ninja Waunakee shares the Waunakee account; Go Ninja Verona shares Verona.
+  var MERCHANT_ROUTES = {
+    waunakee: 'waunakee',
+    goninjaW: 'waunakee',
+    eastmad: 'eastmad',
+    verona: 'verona',
+    goninjaV: 'verona',
+    deforest: 'deforest'
+  };
+  function merchantAccountFor(locationId) {
+    var id = String(locationId || '');
+    return MERCHANT_ROUTES[id] || id || null;
+  }
+
   // Public Accept.js config: a sandbox PUBLIC client key + api login id (NOT the
-  // transaction key). Set window.CRM_ACCEPT = { clientKey, apiLoginId } to enable
-  // real in-browser tokenization; left unset, the Change card box falls back to
-  // the fixture token so the preview still works. These values are safe to expose.
-  function acceptConfig() {
+  // transaction key). These values are safe to expose. Two shapes are supported:
+  //   window.CRM_ACCEPT = { clientKey, apiLoginId }                 (single account)
+  //   window.CRM_ACCEPT = { default: {clientKey, apiLoginId},       (four accounts)
+  //                         byAccount: { waunakee:{...}, eastmad:{...},
+  //                                      verona:{...}, deforest:{...} } }
+  // A card MUST be tokenized with the keys of the SAME account it will be vaulted
+  // into, so pass the member's merchant account id (from merchantAccountFor). Left
+  // unset, the Change card box falls back to the fixture token so preview works.
+  function acceptConfig(merchantLocationId) {
     var cfg = root.CRM_ACCEPT;
     if (!cfg || typeof cfg !== 'object') return null;
-    var clientKey = String(cfg.clientKey || '').trim();
-    var apiLoginId = String(cfg.apiLoginId || cfg.apiLoginID || '').trim();
+    var picked = cfg;
+    if (cfg.byAccount || cfg.default) {
+      var acct = merchantLocationId ? merchantAccountFor(merchantLocationId) : null;
+      picked = (acct && cfg.byAccount && cfg.byAccount[acct]) || cfg.default || null;
+    }
+    if (!picked || typeof picked !== 'object') return null;
+    var clientKey = String(picked.clientKey || '').trim();
+    var apiLoginId = String(picked.apiLoginId || picked.apiLoginID || '').trim();
     if (!clientKey || !apiLoginId) return null;
     return { clientKey: clientKey, apiLoginId: apiLoginId };
   }
@@ -523,6 +550,7 @@
     dataMode: dataMode,
     setDataMode: setDataMode,
     acceptConfig: acceptConfig,
+    merchantAccountFor: merchantAccountFor,
     liveApi: function () { return LIVE_API; },
     api: api,
     signCard: signCard,

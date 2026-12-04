@@ -304,20 +304,32 @@ export function monthsWithTwoDrafts(dates: string[]): string[] {
 }
 
 /**
- * Where a school's tuition is drafted.
- * Mike, 2026-11-30: each school has its own Authorize.net merchant.
- * DeForest and both Go Ninja schools do not draft on Waunakee's account.
- * The brand on the member record does not change.
- * Reconciliation matches on `locationId`, not on a shared merchant.
+ * Where a school's tuition is drafted — which Authorize.net merchant account.
+ *
+ * Mike, 2026-12-04: there are FOUR Authorize.net accounts, not one per school.
+ * Two schools share each of the Waunakee and Verona accounts:
+ *   - `waunakee` account  ← LVLUP Waunakee + Go Ninja Waunakee (goninjaW)
+ *   - `eastmad`  account  ← LVLUP East Madison only
+ *   - `verona`   account  ← LVLUP Verona + Go Ninja Verona (goninjaV)
+ *   - `deforest` account  ← LVLUP DeForest only
+ * (Supersedes the 2026-11-30 "each school has its own merchant" placeholder.)
+ *
+ * The brand on the member record does not change; a Go Ninja member still reads
+ * as Go Ninja. Only the merchant account the draft lands on is shared.
+ * Reconciliation matches on the member's own `locationId`, then rolls up to the
+ * merchant account via `merchantAccountFor`.
  */
 export const MERCHANT_ROUTES: Record<string, string> = {
   waunakee: 'waunakee',
+  goninjaW: 'waunakee',
   eastmad: 'eastmad',
   verona: 'verona',
+  goninjaV: 'verona',
   deforest: 'deforest',
-  goninjaW: 'goninjaW',
-  goninjaV: 'goninjaV',
 };
+
+/** The distinct merchant accounts (4), deduped from the routes above. */
+export const MERCHANT_ACCOUNTS: string[] = [...new Set(Object.values(MERCHANT_ROUTES))].sort();
 
 export function merchantAccountFor(locationId: string): { locationId: string; merchantLocationId: string; shared: boolean } {
   const merchantLocationId = MERCHANT_ROUTES[locationId];

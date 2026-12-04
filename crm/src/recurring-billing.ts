@@ -313,6 +313,9 @@ export async function runScheduledCharges(
           paymentProfileId: picked.paymentProfileId!,
           amountCents: due.amountCents,
           invoiceNumber: due.invoiceNumber,
+          // Routes the draft to the member's own merchant account (goninjaW→waunakee,
+          // goninjaV→verona, each other school→itself) via merchantAccountFor.
+          locationId: due.locationId,
           paymentProfileType: paymentProfileType ?? undefined,
         },
         { fetch: deps.fetch },

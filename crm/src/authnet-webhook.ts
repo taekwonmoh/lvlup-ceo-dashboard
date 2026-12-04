@@ -39,12 +39,45 @@ import {
 import { reportDunning } from './monitoring.ts';
 import type { ChargeRunItem } from './recurring-billing.ts';
 import type { Queryable } from './payment-link.ts';
+import { MERCHANT_ACCOUNTS } from './billing.ts';
+import { merchantEnvSuffix } from './authorize.ts';
 
 /** Lower-cased header name Authorize.net signs the body with. */
 export const WEBHOOK_SIGNATURE_HEADER = 'x-anet-signature';
 
-/** Env this endpoint reads. The key alone turns the route on. */
-export type WebhookEnv = { AUTHORIZENET_WEBHOOK_SIGNATURE_KEY?: string };
+/**
+ * Env this endpoint reads. The key alone turns the route on.
+ *
+ * Mike runs FOUR Authorize.net accounts, each with its OWN webhook Signature Key.
+ * All four may deliver to the same endpoint, so a per-account key may be set,
+ * suffixed by the uppercased merchant account id, e.g.
+ * `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__WAUNAKEE`. The unsuffixed global stays the
+ * single-account default (and every existing test's key).
+ */
+export type WebhookEnv = {
+  AUTHORIZENET_WEBHOOK_SIGNATURE_KEY?: string;
+  [key: `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__${string}`]: string | undefined;
+};
+
+/**
+ * The webhook signature keys to verify an inbound delivery against. When the path
+ * names a merchant account (`/v1/webhooks/authnet/<account>`), only that account's
+ * key plus the global are tried; otherwise every configured per-account key plus
+ * the global is tried, so a signature from any of the four accounts is accepted.
+ * Empty => the route is off (404), exactly as before when no key was set.
+ */
+export function webhookSignatureKeys(env: WebhookEnv, accountId?: string): string[] {
+  const bag = env as Record<string, string | undefined>;
+  const keys: string[] = [];
+  const add = (v?: string) => { if (v && v.trim()) keys.push(v.trim()); };
+  if (accountId) {
+    add(bag[`AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__${merchantEnvSuffix(accountId)}`]);
+  } else {
+    for (const acct of MERCHANT_ACCOUNTS) add(bag[`AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__${merchantEnvSuffix(acct)}`]);
+  }
+  add(bag.AUTHORIZENET_WEBHOOK_SIGNATURE_KEY);
+  return [...new Set(keys)];
+}
 
 /**
  * A settled capture — the sync approval is now confirmed settled. Reconciling it
@@ -322,7 +355,10 @@ export async function reconcileWebhookEvent(
 
 /** True when the request targets the inbound Authorize.net webhook route. */
 export function isAuthnetWebhookPath(method: string, parts: string[]): boolean {
-  return method === 'POST' && parts[0] === 'v1' && parts[1] === 'webhooks' && parts[2] === 'authnet';
+  // `/v1/webhooks/authnet` (shared endpoint, multi-key verify) or
+  // `/v1/webhooks/authnet/<account>` (one account registers its own endpoint).
+  return method === 'POST' && parts[0] === 'v1' && parts[1] === 'webhooks' && parts[2] === 'authnet'
+    && (parts.length === 3 || parts.length === 4);
 }
 
 export type WebhookResponse = { status: number; body: unknown };
@@ -346,14 +382,18 @@ export async function handleAuthnetWebhook(input: {
 }): Promise<WebhookResponse | null> {
   if (!isAuthnetWebhookPath(input.method, input.parts)) return null;
 
-  const key = input.env.AUTHORIZENET_WEBHOOK_SIGNATURE_KEY;
-  if (!key) {
+  // Optional `/v1/webhooks/authnet/<account>` names which of the four merchant
+  // accounts delivered this. Absent → verify against every configured key.
+  const account = input.parts.length === 4 && input.parts[3] ? input.parts[3] : undefined;
+  const keys = webhookSignatureKeys(input.env, account);
+  if (keys.length === 0) {
     // Not configured → the route does not exist as far as the outside world knows.
     return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
   }
 
   // Constant-time signature check over the RAW body, before parsing or any write.
-  if (!verifyWebhookSignature(input.rawBody, input.signature, key)) {
+  // A delivery from any of the configured accounts verifies; none → 401.
+  if (!keys.some(key => verifyWebhookSignature(input.rawBody, input.signature, key))) {
     return { status: 401, body: { error: { code: 'bad_signature', message: 'Invalid webhook signature.' } } };
   }
 

@@ -326,6 +326,9 @@ async function payBalanceImpl(
         customerProfileId: profile.customerProfileId,
         paymentProfileId: profile.paymentProfileId,
         paymentProfileType: profile.methodType ?? undefined,
+        // The stored CIM profile already lives under its merchant account; charge
+        // it there so a member self-pay lands on the right one of the four accounts.
+        merchantLocationId: profile.locationId || undefined,
         amountCents: cents,
         invoiceNumber: 'member-self-pay',
       }
@@ -410,6 +413,10 @@ async function updateCardOnFileImpl(
   const body: CreateProfileBody = {
     opaqueData: { dataDescriptor, dataValue },
     customerProfileId: existing ? existing.customerProfileId : undefined,
+    // Add the new payment method to the SAME merchant account the family's CIM
+    // customer already lives under. (First-ever card for a family with no profile
+    // yet routes to the global default for now — see follow-up in the PR.)
+    merchantLocationId: existing ? (existing.locationId || undefined) : undefined,
     description: 'member-self-update',
   };
 

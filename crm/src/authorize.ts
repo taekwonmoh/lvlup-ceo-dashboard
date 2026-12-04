@@ -196,7 +196,52 @@ export type SubmitChargeEnv = AuthNetEnv & {
   BILLING_CHARGES_ENABLED?: string;
   AUTHORIZENET_API_LOGIN_ID?: string;
   AUTHORIZENET_TRANSACTION_KEY?: string;
+  /**
+   * Per-merchant-account credentials. Mike runs FOUR Authorize.net accounts
+   * (see MERCHANT_ROUTES in billing.ts). A charge is routed to its account by
+   * suffixing the base var with the uppercased merchant account id, e.g.
+   * `AUTHORIZENET_API_LOGIN_ID__WAUNAKEE`, `AUTHORIZENET_TRANSACTION_KEY__VERONA`.
+   * When no per-account var is set, the unsuffixed global is used (single-account
+   * behaviour, which every existing test relies on).
+   */
+  [key: `AUTHORIZENET_API_LOGIN_ID__${string}`]: string | undefined;
+  [key: `AUTHORIZENET_TRANSACTION_KEY__${string}`]: string | undefined;
 };
+
+/**
+ * Normalize a merchant account id into the env-var suffix it uses: uppercased,
+ * non-alphanumerics stripped (so `goninjaW` could never arrive here — routing in
+ * billing.ts maps it to `waunakee` first — but a defensive strip keeps the key legal).
+ */
+export function merchantEnvSuffix(merchantLocationId: string): string {
+  return String(merchantLocationId || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+/**
+ * Resolve the Authorize.net credentials for a given merchant account. A per-account
+ * `__<SUFFIX>` var wins; otherwise the unsuffixed global is used. `merchantLocationId`
+ * is the ACCOUNT id from `merchantAccountFor(locationId).merchantLocationId`, not the
+ * raw school location. With no merchant id, only the globals are consulted.
+ */
+export function merchantCredentials(
+  env: SubmitChargeEnv,
+  merchantLocationId?: string,
+): { apiLoginId: string; transactionKey: string } {
+  const bag = env as Record<string, string | undefined>;
+  const suffix = merchantLocationId ? merchantEnvSuffix(merchantLocationId) : '';
+  const pick = (base: string): string => {
+    if (suffix) {
+      const scoped = bag[`${base}__${suffix}`];
+      if (scoped && scoped.trim()) return scoped.trim();
+    }
+    const global = bag[base];
+    return global ? global.trim() : '';
+  };
+  return {
+    apiLoginId: pick('AUTHORIZENET_API_LOGIN_ID'),
+    transactionKey: pick('AUTHORIZENET_TRANSACTION_KEY'),
+  };
+}
 
 export type SubmitChargeInput = {
   customerProfileId: string;
@@ -205,6 +250,13 @@ export type SubmitChargeInput = {
   invoiceNumber: string;
   /** Overrides the api login id from env when supplied (e.g. a per-merchant login). */
   apiLoginId?: string;
+  /**
+   * The merchant ACCOUNT id (from `merchantAccountFor(locationId)`). When set, the
+   * api login id AND transaction key are resolved from that account's per-account
+   * env vars, falling back to the globals. This is how a charge lands on the right
+   * one of the four Authorize.net accounts.
+   */
+  merchantLocationId?: string;
 };
 
 export type SubmitChargeDeps = {
@@ -273,8 +325,9 @@ export function submitCharge(
   if (!input) {
     throw new CrmError(400, 'charge_input_required', 'A charge needs a customer and payment profile.');
   }
-  const apiLoginId = (input.apiLoginId || env.AUTHORIZENET_API_LOGIN_ID || '').trim();
-  const transactionKey = (env.AUTHORIZENET_TRANSACTION_KEY || '').trim();
+  const creds = merchantCredentials(env, input.merchantLocationId);
+  const apiLoginId = (input.apiLoginId || creds.apiLoginId || '').trim();
+  const transactionKey = creds.transactionKey;
   if (!apiLoginId || !transactionKey) {
     throw new CrmError(500, 'gateway_credentials_missing', 'Sandbox apiLoginId and transactionKey are required to submit a charge.');
   }
@@ -375,6 +428,8 @@ export type SubmitRefundInput = {
   invoiceNumber: string;
   /** Overrides the api login id from env when supplied (e.g. a per-merchant login). */
   apiLoginId?: string;
+  /** Merchant ACCOUNT id (from `merchantAccountFor`). Routes to that account's credentials. */
+  merchantLocationId?: string;
 };
 
 export type RefundResult = {
@@ -425,8 +480,9 @@ export function submitRefund(
   if (findCardPayload(input)) {
     throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. A refund references the prior transaction.');
   }
-  const apiLoginId = (input.apiLoginId || env.AUTHORIZENET_API_LOGIN_ID || '').trim();
-  const transactionKey = (env.AUTHORIZENET_TRANSACTION_KEY || '').trim();
+  const creds = merchantCredentials(env, input.merchantLocationId);
+  const apiLoginId = (input.apiLoginId || creds.apiLoginId || '').trim();
+  const transactionKey = creds.transactionKey;
   if (!apiLoginId || !transactionKey) {
     throw new CrmError(500, 'gateway_credentials_missing', 'Sandbox apiLoginId and transactionKey are required to submit a refund.');
   }
@@ -533,6 +589,12 @@ export type CreateCimProfileInput = {
   email?: string;
   /** Overrides the api login id from env when supplied. */
   apiLoginId?: string;
+  /**
+   * Merchant ACCOUNT id (from `merchantAccountFor`). A card must be vaulted into the
+   * SAME account whose Accept.js public keys tokenized it, or the vault fails; this
+   * routes the create to that account's credentials.
+   */
+  merchantLocationId?: string;
 };
 
 export type CreateCimProfileResult = {
@@ -594,8 +656,9 @@ export function createCimProfile(
   if (!dataDescriptor || dataValue.length < 8) {
     throw new CrmError(400, 'bad_token', 'An Accept.js token is required.');
   }
-  const apiLoginId = (input.apiLoginId || env.AUTHORIZENET_API_LOGIN_ID || '').trim();
-  const transactionKey = (env.AUTHORIZENET_TRANSACTION_KEY || '').trim();
+  const creds = merchantCredentials(env, input.merchantLocationId);
+  const apiLoginId = (input.apiLoginId || creds.apiLoginId || '').trim();
+  const transactionKey = creds.transactionKey;
   if (!apiLoginId || !transactionKey) {
     throw new CrmError(500, 'gateway_credentials_missing', 'Sandbox apiLoginId and transactionKey are required to store a card.');
   }

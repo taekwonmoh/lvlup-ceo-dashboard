@@ -88,15 +88,17 @@ test('the open month reconciles collected, expected, past due, and projected', (
   assert.equal(summary.schools.reduce((total, row) => total + row.collectedCents, 0), 279130);
   assert.equal(summary.schools.reduce((total, row) => total + row.pastDueCents, 0), 43300);
   assert.equal(summary.merchants.reduce((total, row) => total + row.collectedCents, 0), 279130);
+  // Four Authorize.net accounts. The Waunakee account aggregates LVLUP Waunakee AND
+  // Go Ninja Waunakee (which shares it); there is no standalone goninjaW account.
   const waunakeeAccount = summary.merchants.find(row => row.id === 'waunakee');
-  assert.deepEqual(waunakeeAccount?.schools, ['Waunakee']);
-  assert.equal(waunakeeAccount?.collectedCents, 104780);
+  assert.deepEqual(waunakeeAccount?.schools, ['Waunakee', 'Go Ninja Waunakee']);
+  assert.equal(waunakeeAccount?.collectedCents, 104780 + 33900);
   const deforestAccount = summary.merchants.find(row => row.id === 'deforest');
   assert.deepEqual(deforestAccount?.schools, ['DeForest']);
   assert.equal(deforestAccount?.collectedCents, 24400);
-  const ninjaAccount = summary.merchants.find(row => row.id === 'goninjaW');
-  assert.deepEqual(ninjaAccount?.schools, ['Go Ninja Waunakee']);
-  assert.equal(ninjaAccount?.collectedCents, 33900);
+  // Go Ninja no longer has its own merchant — it folded into the shared account.
+  assert.equal(summary.merchants.some(row => row.id === 'goninjaW' || row.id === 'goninjaV'), false);
+  assert.ok(summary.merchants.every(row => ['waunakee', 'eastmad', 'verona', 'deforest'].includes(row.id)));
 
   const november = summary.series.mrrTrend.find(row => row.key === '2026-11');
   assert.equal(november?.collectedCents, 279130);
