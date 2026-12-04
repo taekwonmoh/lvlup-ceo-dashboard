@@ -26,10 +26,17 @@
  * charge, calls a gateway, or schedules a draft. firebase_role is always kept to
  * 'admin' or 'staff' (never a dashboard tier), mirroring the members-site rules so
  * a dashboard edit can't break them.
+ *
+ * BOOKINGS + MEMBERSHIP (gymdesk-policy) are the same admin console, per school.
+ * GET returns the Waunakee GymDesk sample. PATCH is behind the same write flag.
+ * Even when the flag is on, those two patches are not stored: there is no table,
+ * and the handlers never touch the pool. Class-template cutoffs stay at 120
+ * minutes. Delivery and charges stay off.
  */
 import { assertStaff, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { CrmError } from './errors.ts';
+import { applyBookingPatch, applyMembershipPatch, bookingSettings, isGymLocationId, membershipSettings } from './gymdesk-policy.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 export type AdminSettingsEnv = { ADMIN_SETTINGS_WRITE_ENABLED?: string };
@@ -502,6 +509,89 @@ export async function listPrograms(pool: SqlPool, actor: Actor | null): Promise<
 }
 
 // ===========================================================================
+// Booking + membership policy. Sample reads. Writes are gated, and even a
+// gated-on PATCH is not stored (no SQL, no table).
+// ===========================================================================
+
+function gymId(locationId: string): string {
+  const id = String(locationId ?? '').trim();
+  if (!isGymLocationId(id)) throw new CrmError(404, 'not_found', 'Unknown school.');
+  return id;
+}
+
+function policyRead(settings: unknown, env: AdminSettingsEnv): DispatchResult {
+  return {
+    status: 200,
+    body: {
+      settings,
+      writeEnabled: adminSettingsWriteEnabled(env),
+      readOnly: true,
+      persisted: false,
+      charged: false,
+      sent: false,
+      live: false,
+    },
+  };
+}
+
+function policyEcho(settings: unknown): DispatchResult {
+  return {
+    status: 200,
+    body: {
+      settings,
+      writeEnabled: true,
+      readOnly: true,
+      persisted: false,
+      charged: false,
+      sent: false,
+      live: false,
+    },
+  };
+}
+
+/** GET /v1/admin/bookings/:locationId — admin-only sample policy. No database. */
+export function listBookingSettings(actor: Actor | null, locationId: string, env: AdminSettingsEnv): DispatchResult {
+  requireAdmin(actor);
+  return policyRead(bookingSettings(gymId(locationId)), env);
+}
+
+/**
+ * PATCH /v1/admin/bookings/:locationId — admin-only + gated. While the flag is
+ * off, nothing is validated into a write. While it is on, the body is checked
+ * and echoed, and still not stored.
+ */
+export function updateBookingSettings(
+  actor: Actor | null,
+  locationId: string,
+  input: Record<string, unknown>,
+  env: AdminSettingsEnv,
+): DispatchResult {
+  requireAdmin(actor);
+  const id = gymId(locationId);
+  if (!adminSettingsWriteEnabled(env)) return disabledResult();
+  return policyEcho(applyBookingPatch(id, input || {}));
+}
+
+/** GET /v1/admin/membership/:locationId — admin-only sample policy. No database. */
+export function listMembershipSettings(actor: Actor | null, locationId: string, env: AdminSettingsEnv): DispatchResult {
+  requireAdmin(actor);
+  return policyRead(membershipSettings(gymId(locationId)), env);
+}
+
+/** PATCH /v1/admin/membership/:locationId — admin-only + gated. Not stored. */
+export function updateMembershipSettings(
+  actor: Actor | null,
+  locationId: string,
+  input: Record<string, unknown>,
+  env: AdminSettingsEnv,
+): DispatchResult {
+  requireAdmin(actor);
+  const id = gymId(locationId);
+  if (!adminSettingsWriteEnabled(env)) return disabledResult();
+  return policyEcho(applyMembershipPatch(id, input || {}));
+}
+
+// ===========================================================================
 // Routes.
 //   GET    /v1/admin/staff              — list staff (admin)
 //   POST   /v1/admin/staff              — add staff (admin + gated)
@@ -510,6 +600,10 @@ export async function listPrograms(pool: SqlPool, actor: Actor | null): Promise<
 //   GET    /v1/admin/locations          — list locations (admin)
 //   PATCH  /v1/admin/locations/:id      — edit a location's name/active (admin + gated)
 //   GET    /v1/admin/programs           — program taxonomy + plan-catalog links (admin)
+//   GET    /v1/admin/bookings/:id       — sample booking policy (admin)
+//   PATCH  /v1/admin/bookings/:id       — gated echo, not stored
+//   GET    /v1/admin/membership/:id     — sample membership policy (admin)
+//   PATCH  /v1/admin/membership/:id     — gated echo, not stored
 // ===========================================================================
 
 export function isAdminSettingsPath(method: string, parts: string[]): boolean {
@@ -527,6 +621,9 @@ export function isAdminSettingsPath(method: string, parts: string[]): boolean {
   }
   if (kind === 'programs') {
     return parts.length === 3 && method === 'GET';
+  }
+  if (kind === 'bookings' || kind === 'membership') {
+    return parts.length === 4 && (method === 'GET' || method === 'PATCH');
   }
   return false;
 }
@@ -558,6 +655,16 @@ export async function handleAdminSettings(ctx: {
 
   if (kind === 'programs') {
     if (ctx.method === 'GET') return listPrograms(ctx.pool, ctx.actor);
+  }
+
+  if (kind === 'bookings') {
+    if (ctx.method === 'GET') return listBookingSettings(ctx.actor, String(id), ctx.env);
+    if (ctx.method === 'PATCH') return updateBookingSettings(ctx.actor, String(id), body, ctx.env);
+  }
+
+  if (kind === 'membership') {
+    if (ctx.method === 'GET') return listMembershipSettings(ctx.actor, String(id), ctx.env);
+    if (ctx.method === 'PATCH') return updateMembershipSettings(ctx.actor, String(id), body, ctx.env);
   }
 
   throw new CrmError(404, 'not_found', 'Not found.');

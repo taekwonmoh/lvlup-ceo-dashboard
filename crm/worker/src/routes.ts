@@ -157,11 +157,12 @@ export type CrmRuntimeEnv = {
    *  a card, calls a gateway, or schedules a draft — it is a record operation only. */
   PLAN_CATALOG_WRITE_ENABLED?: string;
   /** Admin / Settings WRITES (admin-settings). Off ('0', default) ships the settings
-   *  console dark: GET /v1/admin/staff, /admin/locations, /admin/programs still read
-   *  (admin-only), but every write (add / edit / deactivate staff, edit a location)
-   *  returns disabled and persists NOTHING. All admin-settings endpoints are
-   *  admin-only regardless of the flag. Editing staff access or a school's name /
-   *  active flag NEVER charges a card or calls a gateway — a record operation only. */
+   *  console dark: GET /v1/admin/staff, /admin/locations, /admin/programs, and the
+   *  sample /admin/bookings and /admin/membership reads still work (admin-only),
+   *  but every write returns disabled and persists NOTHING. Booking and membership
+   *  patches are not stored even when this flag is on. All admin-settings endpoints
+   *  are admin-only regardless of the flag. Nothing here charges a card or calls a
+   *  gateway — a record operation only. */
   ADMIN_SETTINGS_WRITE_ENABLED?: string;
   /** Membership lifecycle: date-ranged FREEZE / PAUSE (auto-resume) + program /
    *  location / plan TRANSFER (membership-lifecycle). Off ('0', default) ships the
@@ -1013,10 +1014,13 @@ export async function dispatchCrm(input: {
     // dash tier, home school and school scope; /admin/locations lists the canonical
     // six (display name, brand, active); /admin/programs surfaces the program /
     // tier / team taxonomy and links to the plan catalog for pricing (no second
-    // pricing model). Every endpoint is ADMIN-ONLY (reads included); the writes
-    // (add / edit / deactivate staff, edit a location's name / active) are gated
+    // pricing model). GET /v1/admin/bookings/:id and /admin/membership/:id return
+    // the sample GymDesk policy for that school. Every endpoint is ADMIN-ONLY
+    // (reads included); the writes (add / edit / deactivate staff, edit a
+    // location's name / active, and the booking / membership patches) are gated
     // behind ADMIN_SETTINGS_WRITE_ENABLED (default '0') — while off they return
-    // disabled and persist nothing. Nothing here charges a card or calls a gateway.
+    // disabled and persist nothing. Booking and membership patches are not stored
+    // even when the flag is on. Nothing here charges a card or calls a gateway.
     // Checked under the distinct /v1/admin prefix, so it never collides with
     // /v1/members or /v1/plan-catalog.
     if (isAdminSettingsPath(method, parts)) {
