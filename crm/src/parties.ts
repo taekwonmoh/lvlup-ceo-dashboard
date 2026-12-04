@@ -4,10 +4,23 @@
  * The public page reuses the event slug host from event-links.ts.
  * The host list is a separate unguessable token.
  */
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { CrmError } from './errors.ts';
-import { assertEventSlug, chicagoToday, publicEventUrl, schoolLabel, uniqueEventSlug } from './event-links.ts';
+import { assertEventSlug, chicagoToday, icsVevent, priceLabel, publicEventUrl, schoolLabel, uniqueEventSlug } from './event-links.ts';
 import { acceptPartyWaiver, requiredPartyWaivers, type PartyWaiverContext } from './party-waiver.ts';
+import type { Sql, SqlPool } from './query.ts';
+import { findCardPayload } from './card-guard.ts';
+import { isGoNinjaLocation } from './cross-brand-events.ts';
+import {
+  brandName,
+  formatMoney,
+  sendReceipt,
+  type Brand,
+  type ReceiptInfo,
+  type Recipient,
+  type TransactionalDeps,
+  type TransactionalOutcome,
+} from './transactional.ts';
 
 export type PartyBrand = 'lvlup' | 'goninja';
 export type FullPolicy = 'waitlist' | 'contact_host';
@@ -1059,4 +1072,845 @@ export function handlePartyRsvp(input: {
   }
 
   throw new CrmError(404, 'not_found', 'Party not found.');
+}
+
+// ===========================================================================
+// Public birthday-party booking with add-ons (DB-backed, gated preview).
+//
+// The owner's words, in effect: on goninja.net / letsgoninja.com a website
+// visitor should be able to reserve a birthday party in a few taps and bolt on
+// extras — laser tag, gaga ball, headbands for the whole guest list, and the
+// like — then sign a waiver and see a no-charge preview checkout.
+//
+// This is NOT a fork of the party model. It reuses the SAME tables shipped in
+// migration 006 (party_slots, party_packages, party_addons, party_bookings,
+// party_booking_addons, party_waivers), the SAME waiver engine the RSVP flow
+// uses (acceptPartyWaiver → crm/ui/waivers.js + migration 026 tables), and the
+// SAME public-booking shape the Go Ninja camp registration proved
+// (camp-registration.ts): read catalog → record a PENDING booking by an opaque
+// key → a GATED, preview / no-charge completion → a built ICS + receipt.
+//
+// Nothing here charges. The party_bookings.charged column is pinned false by a
+// DB CHECK (migration 006), the completion only records a payment INTENT
+// (payment_status 'full_intent', charged still false), and this module imports
+// no gateway submitter, so a live charge is unreachable no matter what any flag
+// says. A per-guest add-on (headbands) priced per head scales with the guest
+// count. The add-on catalog is DATA in party_addons (seeded in migration 079),
+// never a new table.
+// ===========================================================================
+
+/** The env the gated booking completion reads. Off (`!== '1'`) by default. */
+export type PartyBookingEnv = {
+  PARTY_BOOKING_ENABLED?: string;
+  AUTOMATION_DELIVERY_ENABLED?: string;
+} | null | undefined;
+
+/** True only when the booking completion step is explicitly enabled. */
+export function partyBookingEnabled(env?: PartyBookingEnv): boolean {
+  return env?.PARTY_BOOKING_ENABLED === '1';
+}
+
+// --- Catalog types (read from the party_* tables) --------------------------
+
+export type PartyPackageOption = {
+  packageId: string;
+  name: string;
+  durationMin: number;
+  priceCents: number;
+  priceLabel: string;
+  depositCents: number;
+  guestCapacity: number | null;
+};
+
+export type PartySlotOption = {
+  slotId: string;
+  locationId: string;
+  startsAt: string;
+  endsAt: string;
+  date: string;
+  time: string;
+  when: string;
+};
+
+export type PartyAddonOption = {
+  addonId: string;
+  code: string;
+  name: string;
+  description: string;
+  priceCents: number;
+  priceLabel: string;
+  perGuest: boolean;
+};
+
+export type PartyBookingCatalog = {
+  locationId: string;
+  schoolName: string;
+  brand: 'goninja';
+  packages: PartyPackageOption[];
+  slots: PartySlotOption[];
+  addons: PartyAddonOption[];
+};
+
+// --- Quote types (pure pricing) --------------------------------------------
+
+export type PricedAddon = {
+  addonId: string;
+  code: string;
+  name: string;
+  perGuest: boolean;
+  unitPriceCents: number;
+  quantity: number;
+  lineCents: number;
+  lineLabel: string;
+};
+
+export type PartyQuote = {
+  packageId: string;
+  packageName: string;
+  packageCents: number;
+  guestCount: number;
+  addons: PricedAddon[];
+  addonsCents: number;
+  subtotalCents: number;
+  totalCents: number;
+  totalLabel: string;
+  /** Always false — this build never discounts and never charges. */
+  discountCents: number;
+};
+
+const GONINJA_LOCATIONS = ['goninjaW', 'goninjaV'] as const;
+const DEFAULT_PARTY_DURATION_MIN = 120;
+const MAX_PARTY_GUESTS = 60;
+
+function assertGoNinja(locationId: string): string {
+  const id = String(locationId || '').trim();
+  if (!(GONINJA_LOCATIONS as readonly string[]).includes(id) || !isGoNinjaLocation(id)) {
+    throw new CrmError(400, 'not_goninja', 'Pick a Go Ninja location.');
+  }
+  return id;
+}
+
+function cleanGuestCount(value: unknown): number {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n) || n < 1 || n > MAX_PARTY_GUESTS) {
+    throw new CrmError(400, 'bad_guest_count', `Guest count has to be between 1 and ${MAX_PARTY_GUESTS}.`);
+  }
+  return n;
+}
+
+/** Refuse a card payload or a phone field anywhere in a public booking body. */
+function assertNoSensitivePayload(body: Record<string, unknown>) {
+  if (findCardPayload(body)) {
+    throw new CrmError(400, 'card_not_accepted', 'Card numbers are not accepted here. Checkout is a preview and never charges.');
+  }
+  // rejectPrivate already walks for phone/card-shaped KEYS and throws.
+  rejectPrivate(body);
+}
+
+// --- Catalog reads ----------------------------------------------------------
+
+type PackageRow = { id: string; name: string | null; duration_min: number | null; price_cents: number | null; deposit_cents: number | null; guest_capacity: number | null };
+type SlotRow = { id: string; location_id: string | null; starts_at: string | null; ends_at: string | null };
+type AddonRow = { id: string; code: string | null; name: string | null; description: string | null; price_cents: number | null; per_guest: boolean | null };
+
+function isoDay(value: string): string {
+  return String(value || '').slice(0, 10);
+}
+
+function isoTime(value: string): string {
+  // "2027-05-15T15:30:00.000Z" / "2027-05-15 15:30:00+00" → "HH:MM" (as stored).
+  const m = /[T ](\d{2}):(\d{2})/.exec(String(value || ''));
+  return m ? m[1] + ':' + m[2] : '00:00';
+}
+
+function packageFromRow(row: PackageRow): PartyPackageOption {
+  const priceCents = Math.max(0, Number(row.price_cents ?? 0));
+  return {
+    packageId: String(row.id),
+    name: String(row.name || 'Birthday party'),
+    durationMin: Math.max(1, Number(row.duration_min ?? DEFAULT_PARTY_DURATION_MIN)),
+    priceCents,
+    priceLabel: priceLabel(priceCents),
+    depositCents: Math.max(0, Number(row.deposit_cents ?? 0)),
+    guestCapacity: row.guest_capacity == null ? null : Number(row.guest_capacity),
+  };
+}
+
+function slotFromRow(row: SlotRow): PartySlotOption {
+  const startsAt = String(row.starts_at || '');
+  const endsAt = String(row.ends_at || '');
+  const date = isoDay(startsAt);
+  const time = isoTime(startsAt);
+  return {
+    slotId: String(row.id),
+    locationId: String(row.location_id || ''),
+    startsAt,
+    endsAt,
+    date,
+    time,
+    when: prettyPartyWhen(date, time),
+  };
+}
+
+function addonFromRow(row: AddonRow): PartyAddonOption {
+  const priceCents = Math.max(0, Number(row.price_cents ?? 0));
+  const perGuest = row.per_guest === true;
+  return {
+    addonId: String(row.id),
+    code: String(row.code || row.id),
+    name: String(row.name || 'Add-on'),
+    description: String(row.description || ''),
+    priceCents,
+    priceLabel: priceLabel(priceCents) + (perGuest ? ' / guest' : ''),
+    perGuest,
+  };
+}
+
+/**
+ * The bookable catalog for a Go Ninja location: active packages, open FUTURE
+ * party slots, and the active add-on menu. Read-only; stays available even when
+ * the completion gate is off (listing never charges and never writes).
+ */
+export async function listPartyBookingCatalog(
+  pool: Sql,
+  opts: { locationId: string; asOf?: string },
+): Promise<PartyBookingCatalog> {
+  const locationId = assertGoNinja(opts.locationId);
+  const asOf = /^\d{4}-\d{2}-\d{2}$/.test(String(opts.asOf || '')) ? String(opts.asOf) : chicagoToday();
+
+  const packages = await pool.query(
+    `select id, name, duration_min, price_cents, deposit_cents, guest_capacity
+     from party_packages
+     where location_id = $1 and active = true
+     order by price_cents, name`,
+    [locationId],
+  );
+  const slots = await pool.query(
+    `select id, location_id, starts_at, ends_at
+     from party_slots
+     where location_id = $1 and status = 'open' and starts_at >= $2
+     order by starts_at`,
+    [locationId, asOf],
+  );
+  const addons = await pool.query(
+    `select id, code, name, description, price_cents, per_guest
+     from party_addons
+     where location_id = $1 and active = true
+     order by per_guest, price_cents, name`,
+    [locationId],
+  );
+  return {
+    locationId,
+    schoolName: schoolLabel(locationId),
+    brand: 'goninja',
+    packages: (packages.rows as PackageRow[]).map(packageFromRow),
+    slots: (slots.rows as SlotRow[]).map(slotFromRow),
+    addons: (addons.rows as AddonRow[]).map(addonFromRow),
+  };
+}
+
+// --- Pure pricing -----------------------------------------------------------
+
+/**
+ * Price one party: the package, plus each chosen add-on. A per-guest add-on
+ * (headbands for the guest list) is quantity = guest count and scales with it;
+ * every other add-on is quantity 1. Pure, no DB. Total = subtotal — this build
+ * invents no discount and charges nothing.
+ */
+export function priceParty(input: {
+  pkg: PartyPackageOption;
+  guestCount: number;
+  addons: PartyAddonOption[];
+}): PartyQuote {
+  const guestCount = cleanGuestCount(input.guestCount);
+  const packageCents = Math.max(0, Number(input.pkg.priceCents));
+  const priced: PricedAddon[] = (input.addons || []).map(addon => {
+    const unit = Math.max(0, Number(addon.priceCents));
+    const quantity = addon.perGuest ? guestCount : 1;
+    const lineCents = unit * quantity;
+    return {
+      addonId: addon.addonId,
+      code: addon.code,
+      name: addon.name,
+      perGuest: addon.perGuest,
+      unitPriceCents: unit,
+      quantity,
+      lineCents,
+      lineLabel: addon.perGuest
+        ? `${priceLabel(unit)} × ${quantity} guests = ${priceLabel(lineCents)}`
+        : priceLabel(lineCents),
+    };
+  });
+  const addonsCents = priced.reduce((sum, row) => sum + row.lineCents, 0);
+  const subtotalCents = packageCents + addonsCents;
+  return {
+    packageId: input.pkg.packageId,
+    packageName: input.pkg.name,
+    packageCents,
+    guestCount,
+    addons: priced,
+    addonsCents,
+    subtotalCents,
+    totalCents: subtotalCents,
+    totalLabel: priceLabel(subtotalCents),
+    discountCents: 0,
+  };
+}
+
+// --- Booking persistence ----------------------------------------------------
+
+/** A fresh opaque public handle. Hex only, so it carries no card-shaped run. */
+export function newBookingKey(): string {
+  return 'party_' + randomBytes(16).toString('hex');
+}
+
+function accessKeyHash(bookingKey: string): string {
+  return createHash('sha256').update(String(bookingKey)).digest('hex');
+}
+
+type BookingRow = {
+  id: string;
+  booking_key: string;
+  client_key: string | null;
+  location_id: string | null;
+  slot_id: string;
+  package_id: string;
+  package_name: string | null;
+  host_name: string;
+  host_email: string;
+  child_name: string;
+  child_age: string;
+  guest_count: number;
+  party_starts_at: string | null;
+  party_ends_at: string | null;
+  subtotal_cents: number;
+  total_cents: number;
+  status: 'booked' | 'cancelled';
+  payment_status: 'unpaid' | 'deposit_intent' | 'full_intent';
+  charged: boolean;
+  created_at: string | null;
+};
+
+type BookingAddonRow = {
+  addon_id: string;
+  addon_name: string | null;
+  quantity: number;
+  unit_price_cents: number;
+  per_guest: boolean | null;
+};
+
+type BookingWaiverRow = { role: string; signer_name: string; waiver_version: string | null };
+
+export type LoadedPartyBooking = {
+  booking: BookingRow;
+  addons: BookingAddonRow[];
+  waivers: BookingWaiverRow[];
+};
+
+const BOOKING_COLUMNS =
+  'id, booking_key, client_key, location_id, slot_id, package_id, package_name, host_name, host_email, ' +
+  'child_name, child_age, guest_count, party_starts_at, party_ends_at, subtotal_cents, total_cents, ' +
+  'status, payment_status, charged, created_at';
+
+async function loadBookingByColumn(db: Sql, column: 'booking_key' | 'client_key', value: string): Promise<BookingRow | null> {
+  const found = await db.query(
+    `select ${BOOKING_COLUMNS} from party_bookings where ${column} = $1 limit 1`,
+    [value],
+  );
+  return (found.rows[0] as BookingRow | undefined) ?? null;
+}
+
+async function loadBookingParts(db: Sql, bookingId: string): Promise<{ addons: BookingAddonRow[]; waivers: BookingWaiverRow[] }> {
+  const addons = await db.query(
+    `select addon_id, addon_name, quantity, unit_price_cents, per_guest
+     from party_booking_addons where booking_id = $1 order by per_guest, addon_name`,
+    [bookingId],
+  );
+  const waivers = await db.query(
+    `select role, signer_name, waiver_version
+     from party_waivers where booking_id = $1 order by role`,
+    [bookingId],
+  );
+  return { addons: addons.rows as BookingAddonRow[], waivers: waivers.rows as BookingWaiverRow[] };
+}
+
+/** Load a booking (with its add-ons + waivers) by its opaque public key, or null. */
+export async function loadPartyBooking(db: Sql, bookingKey: string): Promise<LoadedPartyBooking | null> {
+  const booking = await loadBookingByColumn(db, 'booking_key', bookingKey);
+  if (!booking) return null;
+  const { addons, waivers } = await loadBookingParts(db, booking.id);
+  return { booking, addons, waivers };
+}
+
+export type StartBookingInput = {
+  locationId: unknown;
+  slotId: unknown;
+  packageId: unknown;
+  guestCount: unknown;
+  childName: unknown;
+  childAge: unknown;
+  hostName: unknown;
+  hostEmail: unknown;
+  addons?: unknown;
+  waiver?: Record<string, unknown>;
+  clientKey?: unknown;
+};
+
+export type StartBookingResult = {
+  bookingKey: string;
+  status: 'booked';
+  brand: 'goninja';
+  locationId: string;
+  schoolName: string;
+  slotId: string;
+  when: string;
+  date: string;
+  time: string;
+  childName: string;
+  childAge: string;
+  guestCount: number;
+  quote: PartyQuote;
+  waiverSigned: boolean;
+  reused: boolean;
+  persisted: boolean;
+  charged: false;
+};
+
+/** Resolve the client's chosen add-on ids/codes against the authoritative catalog. */
+function resolveAddonSelection(catalog: PartyBookingCatalog, raw: unknown): PartyAddonOption[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const wanted = new Set<string>();
+  for (const item of list) {
+    const id = typeof item === 'string'
+      ? item
+      : (item && typeof item === 'object'
+          ? String((item as Record<string, unknown>).addonId ?? (item as Record<string, unknown>).id ?? (item as Record<string, unknown>).code ?? '')
+          : '');
+    const trimmed = id.trim();
+    if (trimmed) wanted.add(trimmed);
+  }
+  if (!wanted.size) return [];
+  const byId = new Map(catalog.addons.map(a => [a.addonId, a]));
+  const byCode = new Map(catalog.addons.map(a => [a.code, a]));
+  const chosen: PartyAddonOption[] = [];
+  for (const key of wanted) {
+    const addon = byId.get(key) || byCode.get(key);
+    if (!addon) throw new CrmError(404, 'addon_not_found', 'That add-on is not available at this location.');
+    if (!chosen.some(a => a.addonId === addon.addonId)) chosen.push(addon);
+  }
+  return chosen;
+}
+
+/**
+ * Record a PENDING party booking from a public (no-login) request. Prices from
+ * the authoritative catalog (never the client's numbers), requires a signed host
+ * waiver, and is idempotent on `clientKey`. It writes the booking, one
+ * party_booking_addons row per chosen add-on (with the per-guest quantity), and
+ * the host waiver — and NEVER charges (charged is pinned false by the schema).
+ */
+export async function startPartyBooking(
+  pool: Sql,
+  input: StartBookingInput,
+  opts: { asOf?: string } = {},
+): Promise<StartBookingResult> {
+  const body = input as unknown as Record<string, unknown>;
+  assertNoSensitivePayload(body);
+
+  const locationId = assertGoNinja(input.locationId as string);
+  const catalog = await listPartyBookingCatalog(pool, { locationId, asOf: opts.asOf });
+
+  const slot = catalog.slots.find(s => s.slotId === String(input.slotId || ''));
+  if (!slot) throw new CrmError(404, 'slot_not_found', 'That party time is not open for booking.');
+  const pkg = catalog.packages.find(p => p.packageId === String(input.packageId || ''));
+  if (!pkg) throw new CrmError(400, 'bad_package', 'Pick a party package.');
+
+  const child = splitChild(input.childName);
+  const childAge = cleanAge(input.childAge);
+  const hostName = cleanName(input.hostName, 'Your name');
+  const hostEmail = cleanEmail(input.hostEmail);
+  const guestCount = cleanGuestCount(input.guestCount);
+  if (pkg.guestCapacity != null && guestCount > pkg.guestCapacity) {
+    throw new CrmError(400, 'over_capacity', `${pkg.name} holds up to ${pkg.guestCapacity} guests.`);
+  }
+
+  const addons = resolveAddonSelection(catalog, input.addons);
+  const quote = priceParty({ pkg, guestCount, addons });
+
+  // A signed host waiver is required before a booking is recorded.
+  const context = waiverContext(
+    { id: 'party', brand: 'goninja', locationId, childFirst: child.childFirst, childLast: child.childLast } as unknown as PartyBooking,
+    'host',
+  );
+  const waiver = acceptPartyWaiver(context, {
+    signerName: (input.waiver && (input.waiver.signerName as unknown)) || hostName,
+    accepted: input.waiver ? input.waiver.accepted ?? input.waiver.waiverAccepted : undefined,
+    childName: child.childFirst + ' ' + child.childLast,
+    childAge,
+    guardianName: hostName,
+  });
+
+  const clientKey = input.clientKey ? String(input.clientKey).trim().slice(0, 120) : '';
+  if (clientKey) {
+    const existing = await loadBookingByColumn(pool, 'client_key', clientKey);
+    if (existing) {
+      return startResultFrom(catalog, existing, quote, slot, true);
+    }
+  }
+
+  const bookingKey = newBookingKey();
+  const inserted = await pool.query(
+    `insert into party_bookings
+       (slot_id, package_id, location_id, host_name, host_email, child_name, child_age,
+        guest_count, status, payment_status, access_key_hash, booking_key, client_key,
+        package_name, party_starts_at, party_ends_at, subtotal_cents, total_cents)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, 'booked', 'unpaid', $9, $10, $11, $12, $13, $14, $15, $16)
+     returning id`,
+    [
+      slot.slotId, pkg.packageId, locationId, hostName, hostEmail,
+      child.childFirst + ' ' + child.childLast, childAge, guestCount,
+      accessKeyHash(bookingKey), bookingKey, clientKey || null,
+      pkg.name, slot.startsAt || null, slot.endsAt || null, quote.subtotalCents, quote.totalCents,
+    ],
+  );
+  const bookingId = String(inserted.rows[0].id);
+
+  for (const addon of quote.addons) {
+    await pool.query(
+      `insert into party_booking_addons
+         (booking_id, addon_id, quantity, unit_price_cents, addon_name, per_guest)
+       values ($1, $2, $3, $4, $5, $6)
+       on conflict (booking_id, addon_id) do nothing`,
+      [bookingId, addon.addonId, addon.quantity, addon.unitPriceCents, addon.name, addon.perGuest],
+    );
+  }
+
+  await pool.query(
+    `insert into party_waivers (booking_id, role, signer_name, waiver_version, signed_on)
+     values ($1, 'host', $2, $3, $4)`,
+    [bookingId, waiver.signerName, waiver.versionId, /^\d{4}-\d{2}-\d{2}$/.test(String(opts.asOf || '')) ? String(opts.asOf) : chicagoToday()],
+  );
+
+  const row: BookingRow = {
+    id: bookingId,
+    booking_key: bookingKey,
+    client_key: clientKey || null,
+    location_id: locationId,
+    slot_id: slot.slotId,
+    package_id: pkg.packageId,
+    package_name: pkg.name,
+    host_name: hostName,
+    host_email: hostEmail,
+    child_name: child.childFirst + ' ' + child.childLast,
+    child_age: childAge,
+    guest_count: guestCount,
+    party_starts_at: slot.startsAt || null,
+    party_ends_at: slot.endsAt || null,
+    subtotal_cents: quote.subtotalCents,
+    total_cents: quote.totalCents,
+    status: 'booked',
+    payment_status: 'unpaid',
+    charged: false,
+    created_at: null,
+  };
+  return startResultFrom(catalog, row, quote, slot, false);
+}
+
+function quoteFromLoaded(loaded: LoadedPartyBooking): PartyQuote {
+  const packageCents = Math.max(0, Number(loaded.booking.subtotal_cents) - loaded.addons.reduce((s, a) => s + Number(a.quantity) * Number(a.unit_price_cents), 0));
+  const priced: PricedAddon[] = loaded.addons.map(a => {
+    const unit = Math.max(0, Number(a.unit_price_cents));
+    const quantity = Math.max(1, Number(a.quantity));
+    const lineCents = unit * quantity;
+    const perGuest = a.per_guest === true;
+    return {
+      addonId: a.addon_id,
+      code: a.addon_id,
+      name: String(a.addon_name || 'Add-on'),
+      perGuest,
+      unitPriceCents: unit,
+      quantity,
+      lineCents,
+      lineLabel: perGuest ? `${priceLabel(unit)} × ${quantity} guests = ${priceLabel(lineCents)}` : priceLabel(lineCents),
+    };
+  });
+  const addonsCents = priced.reduce((s, a) => s + a.lineCents, 0);
+  return {
+    packageId: loaded.booking.package_id,
+    packageName: String(loaded.booking.package_name || 'Birthday party'),
+    packageCents: Math.max(0, packageCents),
+    guestCount: Number(loaded.booking.guest_count),
+    addons: priced,
+    addonsCents,
+    subtotalCents: Number(loaded.booking.subtotal_cents),
+    totalCents: Number(loaded.booking.total_cents),
+    totalLabel: priceLabel(Number(loaded.booking.total_cents)),
+    discountCents: 0,
+  };
+}
+
+function startResultFrom(
+  catalog: PartyBookingCatalog,
+  row: BookingRow,
+  quote: PartyQuote,
+  slot: PartySlotOption | undefined,
+  reused: boolean,
+): StartBookingResult {
+  const date = slot ? slot.date : isoDay(String(row.party_starts_at || ''));
+  const time = slot ? slot.time : isoTime(String(row.party_starts_at || ''));
+  return {
+    bookingKey: row.booking_key,
+    status: 'booked',
+    brand: 'goninja',
+    locationId: String(row.location_id || catalog.locationId),
+    schoolName: catalog.schoolName,
+    slotId: row.slot_id,
+    when: prettyPartyWhen(date, time),
+    date,
+    time,
+    childName: row.child_name,
+    childAge: row.child_age,
+    guestCount: Number(row.guest_count),
+    quote,
+    waiverSigned: true,
+    reused,
+    persisted: true,
+    charged: false,
+  };
+}
+
+// --- Calendar + receipt (built; completion may deliver when enabled) --------
+
+/** One VEVENT for the party, reusing the shared icsVevent builder. */
+export function partyBookingCalendar(loaded: LoadedPartyBooking): string {
+  const date = isoDay(String(loaded.booking.party_starts_at || ''));
+  const time = isoTime(String(loaded.booking.party_starts_at || ''));
+  const endDate = loaded.booking.party_ends_at ? isoDay(String(loaded.booking.party_ends_at)) : date;
+  const school = schoolLabel(String(loaded.booking.location_id || ''));
+  return [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Go Ninja//Birthday party booking preview//EN',
+    ...icsVevent({
+      uid: loaded.booking.booking_key + '@goninja.net',
+      startDay: date,
+      time,
+      endDay: endDate,
+      summary: (loaded.booking.child_name || 'Birthday party') + ' birthday party',
+      location: school,
+      description: 'Preview booking. Nothing was charged.',
+      durationMinutes: DEFAULT_PARTY_DURATION_MIN,
+    }),
+    'END:VCALENDAR',
+  ].join('\r\n');
+}
+
+export type PartyReceiptPayload = {
+  invoiceNumber: string;
+  brand: Brand;
+  locationName: string;
+  contactName: string;
+  on: string;
+  amountCents: number;
+  amountLabel: string;
+  lines: Array<{ label: string; amountCents: number; amountLabel: string }>;
+  charged: false;
+};
+
+/** Build the receipt payload (package + each add-on line). Does NOT send. */
+export function partyBookingReceipt(loaded: LoadedPartyBooking, on: string): PartyReceiptPayload {
+  const quote = quoteFromLoaded(loaded);
+  const lines: Array<{ label: string; amountCents: number; amountLabel: string }> = [];
+  lines.push({
+    label: `${loaded.booking.package_name || 'Birthday party'} — ${loaded.booking.child_name}`,
+    amountCents: quote.packageCents,
+    amountLabel: formatMoney(quote.packageCents),
+  });
+  for (const addon of quote.addons) {
+    lines.push({
+      label: addon.perGuest ? `${addon.name} (×${addon.quantity} guests)` : addon.name,
+      amountCents: addon.lineCents,
+      amountLabel: formatMoney(addon.lineCents),
+    });
+  }
+  const amountCents = Number(loaded.booking.total_cents);
+  return {
+    invoiceNumber: loaded.booking.booking_key,
+    brand: 'goninja',
+    locationName: schoolLabel(String(loaded.booking.location_id || '')) || brandName('goninja'),
+    contactName: loaded.booking.host_name,
+    on,
+    amountCents,
+    amountLabel: formatMoney(amountCents),
+    lines,
+    charged: false,
+  };
+}
+
+/** Gated DELIVERY seam — self-gates on AUTOMATION_DELIVERY_ENABLED via sendReceipt. */
+export async function deliverPartyBookingReceipt(
+  deps: TransactionalDeps,
+  loaded: LoadedPartyBooking,
+  on: string,
+): Promise<TransactionalOutcome> {
+  const payload = partyBookingReceipt(loaded, on);
+  const payer: Recipient = { email: loaded.booking.host_email, emails: [loaded.booking.host_email] };
+  const charge: ReceiptInfo = {
+    brand: payload.brand,
+    locationId: String(loaded.booking.location_id || ''),
+    locationName: payload.locationName,
+    amountCents: payload.amountCents,
+    on,
+    invoiceNumber: payload.invoiceNumber,
+    transactionId: null, // a PREVIEW intent has no gateway transaction id
+  };
+  return sendReceipt(deps, { payer, charge });
+}
+
+// --- Gated preview completion ----------------------------------------------
+
+export type CompletePartyBookingResult =
+  | { disabled: true; charged: false; persisted: false; mode: 'preview' }
+  | {
+      disabled: false;
+      status: 'booked';
+      bookingKey: string;
+      mode: 'preview';
+      charged: false;
+      persisted: true;
+      paymentIntent: { status: 'full_intent'; amountCents: number; charged: false; settled: false };
+      receipt: PartyReceiptPayload;
+      calendar: string;
+      delivery: { enabled: boolean; sent: false; note: string };
+    };
+
+/**
+ * Complete a party booking. GATED by PARTY_BOOKING_ENABLED:
+ *   - OFF (default) ⇒ `{disabled:true}`, writes nothing, cannot charge.
+ *   - ON ⇒ records a PREVIEW / no-charge payment INTENT (payment_status
+ *     'full_intent'; the `charged` column stays false by a DB CHECK), then builds
+ *     (does not necessarily send) the receipt + ICS.
+ * There is no live-charge path here: this module imports no gateway submitter.
+ * Idempotent — re-completing a booking returns the same confirmation.
+ */
+export async function completePartyBooking(
+  pool: Sql,
+  env: PartyBookingEnv,
+  bookingKey: string,
+  opts: { on?: string } = {},
+): Promise<CompletePartyBookingResult> {
+  if (!partyBookingEnabled(env)) {
+    return { disabled: true, charged: false, persisted: false, mode: 'preview' };
+  }
+  const loaded = await loadPartyBooking(pool, bookingKey);
+  if (!loaded) throw new CrmError(404, 'not_found', 'Booking not found.');
+  if (loaded.booking.status === 'cancelled') throw new CrmError(409, 'cancelled', 'This booking was cancelled.');
+
+  if (loaded.booking.payment_status === 'unpaid') {
+    await pool.query(
+      `update party_bookings set payment_status = 'full_intent'
+       where id = $1 and payment_status = 'unpaid' and charged = false`,
+      [loaded.booking.id],
+    );
+    loaded.booking.payment_status = 'full_intent';
+  }
+
+  const on = /^\d{4}-\d{2}-\d{2}$/.test(String(opts.on || '')) ? String(opts.on) : chicagoToday();
+  const deliveryEnabled = env?.AUTOMATION_DELIVERY_ENABLED === '1';
+  return {
+    disabled: false,
+    status: 'booked',
+    bookingKey: loaded.booking.booking_key,
+    mode: 'preview',
+    charged: false,
+    persisted: true,
+    paymentIntent: { status: 'full_intent', amountCents: Number(loaded.booking.total_cents), charged: false, settled: false },
+    receipt: partyBookingReceipt(loaded, on),
+    calendar: partyBookingCalendar(loaded),
+    delivery: {
+      enabled: deliveryEnabled,
+      sent: false,
+      note: deliveryEnabled
+        ? 'Delivery is enabled; call deliverPartyBookingReceipt to send. Completion itself never sends.'
+        : 'Delivery is gated off (AUTOMATION_DELIVERY_ENABLED). The receipt is built but not sent.',
+    },
+  };
+}
+
+// --- Public dispatcher (no auth) --------------------------------------------
+
+/** True for any /v1/public/party-booking/* path. */
+export function isPartyBookingPath(parts: string[]): boolean {
+  return parts[0] === 'v1' && parts[1] === 'public' && parts[2] === 'party-booking';
+}
+
+export type PartyBookingDispatchResult = { status: number; body: unknown; text?: string; contentType?: string };
+
+function partyBookingContact(body: Record<string, unknown>): Record<string, unknown> {
+  return (body.contact && typeof body.contact === 'object' ? body.contact : body) as Record<string, unknown>;
+}
+
+export async function handlePartyBooking(input: {
+  method: string;
+  parts: string[];
+  search: URLSearchParams;
+  body: Record<string, unknown>;
+  env: PartyBookingEnv;
+  pool: SqlPool;
+  asOf?: string;
+}): Promise<PartyBookingDispatchResult> {
+  const { method, parts, search, body, env, pool } = input;
+  const db = pool as unknown as Sql;
+  const asOf = /^\d{4}-\d{2}-\d{2}$/.test(String(input.asOf || search.get('asOf') || ''))
+    ? String(input.asOf || search.get('asOf'))
+    : chicagoToday();
+
+  // GET /v1/public/party-booking/options?locationId=goninjaW — bookable catalog.
+  if (method === 'GET' && parts.length === 4 && parts[3] === 'options') {
+    const catalog = await listPartyBookingCatalog(db, { locationId: search.get('locationId') || '', asOf });
+    return { status: 200, body: { catalog, enabled: partyBookingEnabled(env), charges: false, persisted: false } };
+  }
+
+  // POST /v1/public/party-booking/book — record a PENDING booking.
+  if (method === 'POST' && parts.length === 4 && parts[3] === 'book') {
+    const contact = partyBookingContact(body);
+    const result = await startPartyBooking(db, {
+      locationId: body.locationId,
+      slotId: body.slotId,
+      packageId: body.packageId,
+      guestCount: body.guestCount,
+      childName: body.childName,
+      childAge: body.childAge,
+      hostName: contact.name ?? contact.hostName ?? body.hostName,
+      hostEmail: contact.email ?? contact.hostEmail ?? body.hostEmail,
+      addons: body.addons,
+      waiver: (body.waiver && typeof body.waiver === 'object' ? body.waiver : body) as Record<string, unknown>,
+      clientKey: body.clientKey ?? contact.clientKey,
+    }, { asOf });
+    return { status: result.reused ? 200 : 201, body: { booking: result, charges: false } };
+  }
+
+  const bookingKey = String(parts[4] || '');
+
+  // POST /v1/public/party-booking/book/:key/complete — GATED preview completion.
+  if (method === 'POST' && parts.length === 6 && parts[3] === 'book' && parts[5] === 'complete') {
+    assertNoSensitivePayload(body);
+    const result = await completePartyBooking(db, env, bookingKey, { on: asOf });
+    return { status: 200, body: result };
+  }
+
+  // GET /v1/public/party-booking/book/:key/calendar.ics — one VEVENT.
+  if (method === 'GET' && parts.length === 6 && parts[3] === 'book' && parts[5] === 'calendar.ics') {
+    const loaded = await loadPartyBooking(db, bookingKey);
+    if (!loaded) throw new CrmError(404, 'not_found', 'Booking not found.');
+    return { status: 200, body: null, text: partyBookingCalendar(loaded), contentType: 'text/calendar; charset=utf-8' };
+  }
+
+  // GET /v1/public/party-booking/book/:key/receipt — the built receipt (not sent).
+  if (method === 'GET' && parts.length === 6 && parts[3] === 'book' && parts[5] === 'receipt') {
+    const loaded = await loadPartyBooking(db, bookingKey);
+    if (!loaded) throw new CrmError(404, 'not_found', 'Booking not found.');
+    return { status: 200, body: { receipt: partyBookingReceipt(loaded, asOf), status: loaded.booking.status, charges: false } };
+  }
+
+  throw new CrmError(404, 'not_found', 'Unknown party booking route.');
 }

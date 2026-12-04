@@ -67,7 +67,7 @@ import { handleRankEvents, isRankEventPath } from '../../src/rank-events.ts';
 import { handleEventsPublic } from '../../src/events-public.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
 import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-registration.ts';
-import { handlePartyRsvp } from '../../src/parties.ts';
+import { handlePartyRsvp, handlePartyBooking, isPartyBookingPath } from '../../src/parties.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
 import { handleAuthnetWebhook, isAuthnetWebhookPath } from '../../src/authnet-webhook.ts';
@@ -104,6 +104,11 @@ export type CrmRuntimeEnv = {
   EVENT_PUBLIC_BOOKING_ENABLED?: string;
   PARTY_RSVP_ENABLED?: string;
   PARTY_HOST_VIEW_DAYS?: string;
+  /** Go Ninja public birthday-party booking COMPLETION (parties). Off ('0') ships the
+   *  complete step dark: it returns {disabled:true}, writes nothing, and can never
+   *  charge. Listing the catalog, recording a pending booking, the ICS, and the receipt
+   *  payload stay available. Payment is always a PREVIEW / no-charge intent. */
+  PARTY_BOOKING_ENABLED?: string;
   /** Go Ninja public camp-registration COMPLETION (camp-registration). Off ('0') ships
    *  the complete step dark: it returns {disabled:true}, writes nothing, and can never
    *  charge. Listing weeks, pricing a cart, starting a pending registration, the ICS,
@@ -613,6 +618,22 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
         actor: null,
+      });
+    }
+    // Public Go Ninja birthday-party booking (parties). No auth: a website visitor picks
+    // a party slot + package for a Go Ninja location, enters the birthday child + guest
+    // count, selects add-ons (laser tag, gaga ball, headbands per guest), signs a host
+    // waiver, and reaches a PREVIEW / no-charge checkout under an opaque booking key —
+    // reading ONLY their own booking. The COMPLETE step is gated by PARTY_BOOKING_ENABLED
+    // and, even on, records only a payment INTENT (charged stays false by a DB CHECK).
+    if (isPartyBookingPath(parts)) {
+      return await handlePartyBooking({
+        method,
+        parts,
+        search: url.searchParams,
+        body: await readJson(),
+        env,
+        pool: pool as unknown as SqlPool,
       });
     }
     if (isPublicPlatformPath(parts)) {

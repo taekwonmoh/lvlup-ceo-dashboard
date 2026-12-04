@@ -81,6 +81,7 @@
     campSource: 'sample',
     campLoading: false,
     after: null,
+    party: null,
   };
 
   function esc(value) {
@@ -163,6 +164,7 @@
     var hash = String(location.hash || '').replace(/^#/, '');
     if (hash === 'camp' || hash === 'summer' || hash === 'summer-camp') return 'camp';
     if (hash === 'afterschool' || hash === 'after-school' || hash === 'family') return 'afterschool';
+    if (hash === 'party' || hash === 'parties' || hash === 'birthday' || hash === 'birthdays') return 'party';
     return 'academy';
   }
 
@@ -175,7 +177,10 @@
     state.campWeeks = sampleCampWeeks(state.loc);
     state.campSource = 'sample';
     state.after = freshAfter();
+    state.party = freshParty();
+    partyCatalog = null;
     loadCampWeeks();
+    loadPartyCatalog();
   }
 
   function rules() {
@@ -233,6 +238,7 @@
       '<a href="#academy" data-act="flow" data-id="academy"' + (state.flow === 'academy' ? ' aria-current="page"' : '') + '>8-Week Academy</a>' +
       '<a href="#camp" data-act="flow" data-id="camp"' + (state.flow === 'camp' ? ' aria-current="page"' : '') + '>Summer Camp</a>' +
       '<a href="#afterschool" data-act="flow" data-id="afterschool"' + (state.flow === 'afterschool' ? ' aria-current="page"' : '') + '>Afterschool</a>' +
+      '<a href="#party" data-act="flow" data-id="party"' + (state.flow === 'party' ? ' aria-current="page"' : '') + '>Birthday Parties</a>' +
       '</nav><div class="layout" data-flow="' + state.flow + '"><div class="stage">' + stage + '</div>' + aside + '</div>';
   }
 
@@ -741,6 +747,489 @@
     if (i > 0) campGoToStep(order[i - 1]);
   }
 
+  // ====================================================================
+  // Birthday-party booking: the public page goninja.net / letsgoninja.com
+  // link to. Reserve a party (slot + package), add the birthday child +
+  // guest count, bolt on add-ons (laser tag, gaga ball, headbands for the
+  // whole guest list — priced per guest), sign a host waiver, and reach a
+  // PREVIEW / no-charge checkout. Mirrors the parties.ts backend
+  // (GET /v1/public/party-booking/options, POST …/book, gated …/complete).
+  // The static preview has no worker, so it falls back to sample data —
+  // nothing is recorded or charged either way.
+  // ====================================================================
+
+  var PARTY_DEFAULT_GUESTS = 12;
+
+  function freshParty() {
+    return {
+      step: 'when',          // when → details → addons → waiver → checkout → done
+      slotId: '',
+      packageId: '',
+      guestCount: PARTY_DEFAULT_GUESTS,
+      child: { name: 'Robin Sample', age: 7 },
+      host: { name: 'Sam Sample', email: 'sample@example.com' },
+      addons: [],            // selected add-on codes
+      waiver: { name: 'Sam Sample', agree: false },
+      submitting: false,
+      error: '',
+      booking: null,         // start result (bookingKey, quote…)
+      done: null,            // confirmation payload
+    };
+  }
+
+  // Sample catalog shaped exactly like the backend PartyBookingCatalog. Used until a
+  // live worker answers, and whenever it can't be reached (the usual preview path).
+  function samplePartyCatalog(loc) {
+    var school = LOCS.filter(function (row) { return row.id === loc; })[0];
+    var slotDays = ['2027-05-15', '2027-05-16', '2027-05-22', '2027-05-29', '2027-06-05'];
+    var times = ['11:00', '14:00'];
+    var slots = [];
+    slotDays.forEach(function (day) {
+      times.forEach(function (time, i) {
+        slots.push({
+          slotId: loc + '-slot-' + day + '-' + i,
+          locationId: loc,
+          date: day,
+          time: time,
+          when: partyWhen(day, time),
+          startsAt: day + 'T' + time + ':00-05',
+          endsAt: day + 'T' + (time === '11:00' ? '13:00' : '16:00') + ':00-05',
+        });
+      });
+    });
+    return {
+      locationId: loc,
+      schoolName: school ? school.name : 'Go Ninja',
+      brand: 'goninja',
+      slots: slots,
+      packages: [
+        { packageId: loc + '-pkg-ninja', name: 'Ninja Party', durationMin: 90, priceCents: 29900, priceLabel: money(29900), depositCents: 7500, guestCapacity: 15 },
+        { packageId: loc + '-pkg-plus', name: 'Ninja Party Plus', durationMin: 120, priceCents: 39900, priceLabel: money(39900), depositCents: 10000, guestCapacity: 20 },
+        { packageId: loc + '-pkg-ult', name: 'Ultimate Ninja Party', durationMin: 120, priceCents: 49900, priceLabel: money(49900), depositCents: 12500, guestCapacity: 25 },
+      ],
+      addons: [
+        { addonId: loc + '-add-laser', code: 'laser_tag', name: 'Laser Tag Arena', description: 'A 30-minute laser tag battle in the arena.', priceCents: 12000, priceLabel: money(12000), perGuest: false },
+        { addonId: loc + '-add-gaga', code: 'gaga_ball', name: 'Gaga Ball Pit', description: 'Open the gaga ball pit for a tournament.', priceCents: 7500, priceLabel: money(7500), perGuest: false },
+        { addonId: loc + '-add-pizza', code: 'pizza_party', name: 'Pizza Party', description: 'Pizza spread set up in the party room.', priceCents: 6000, priceLabel: money(6000), perGuest: false },
+        { addonId: loc + '-add-time', code: 'extra_time', name: 'Extra 30 Minutes', description: 'Add 30 minutes to the party room.', priceCents: 5000, priceLabel: money(5000), perGuest: false },
+        { addonId: loc + '-add-bands', code: 'headbands', name: 'Ninja Headbands for the Guest List', description: 'A Go Ninja headband for every guest.', priceCents: 600, priceLabel: money(600) + ' / guest', perGuest: true },
+        { addonId: loc + '-add-goody', code: 'goody_bags', name: 'Goody Bags', description: 'A take-home goody bag for every guest.', priceCents: 800, priceLabel: money(800) + ' / guest', perGuest: true },
+      ],
+    };
+  }
+
+  function partyWhen(date, time) {
+    var bits = String(time || '00:00').split(':');
+    var h = Number(bits[0]);
+    var hour = h % 12 || 12;
+    var ampm = h >= 12 ? 'PM' : 'AM';
+    return fmtDay(date) + ' · ' + hour + ':' + bits[1] + ' ' + ampm;
+  }
+
+  var partyCatalog = null;
+  var partyCatalogSource = 'sample';
+  var partyCatalogLoading = false;
+
+  function loadPartyCatalog() {
+    var loc = state.loc;
+    partyCatalogLoading = true;
+    campApi('/v1/public/party-booking/options?locationId=' + encodeURIComponent(loc)).then(function (data) {
+      if (loc !== state.loc) return;
+      var cat = data && data.catalog;
+      if (cat && cat.packages && cat.slots && cat.addons && (cat.packages.length || cat.slots.length)) {
+        partyCatalog = cat;
+        partyCatalogSource = 'live';
+        // Drop selections that no longer exist in the live catalog.
+        if (!partyPackageById(state.party.packageId)) state.party.packageId = '';
+        if (!partySlotById(state.party.slotId)) state.party.slotId = '';
+        state.party.addons = state.party.addons.filter(function (code) { return partyAddonByKey(code); });
+      }
+      partyCatalogLoading = false;
+      if (state.flow === 'party') render();
+    }).catch(function () {
+      if (loc !== state.loc) return;
+      partyCatalogLoading = false;
+      if (state.flow === 'party') render();
+    });
+  }
+
+  function partyCat() {
+    if (!partyCatalog || partyCatalog.locationId !== state.loc) {
+      partyCatalog = samplePartyCatalog(state.loc);
+      partyCatalogSource = 'sample';
+    }
+    return partyCatalog;
+  }
+
+  function partyPackageById(id) {
+    return partyCat().packages.filter(function (p) { return p.packageId === id; })[0] || null;
+  }
+  function partySlotById(id) {
+    return partyCat().slots.filter(function (s) { return s.slotId === id; })[0] || null;
+  }
+  function partyAddonByKey(key) {
+    return partyCat().addons.filter(function (a) { return a.code === key || a.addonId === key; })[0] || null;
+  }
+
+  function partyGuestCount() {
+    var n = Math.round(Number(state.party.guestCount));
+    if (!isFinite(n) || n < 1) return 1;
+    return Math.min(60, n);
+  }
+
+  // Pure pricing: package + add-ons, per-guest add-on scales with the guest count.
+  function partyPricedAddons() {
+    var guests = partyGuestCount();
+    return state.party.addons.map(function (code) {
+      var addon = partyAddonByKey(code);
+      if (!addon) return null;
+      var quantity = addon.perGuest ? guests : 1;
+      return {
+        code: addon.code,
+        name: addon.name,
+        perGuest: addon.perGuest,
+        unitPriceCents: addon.priceCents,
+        quantity: quantity,
+        lineCents: addon.priceCents * quantity,
+      };
+    }).filter(Boolean);
+  }
+
+  function partyAddonsCents() {
+    return partyPricedAddons().reduce(function (sum, row) { return sum + row.lineCents; }, 0);
+  }
+  function partyPackageCents() {
+    var pkg = partyPackageById(state.party.packageId);
+    return pkg ? pkg.priceCents : 0;
+  }
+  function partyTotalCents() {
+    return partyPackageCents() + partyAddonsCents();
+  }
+
+  function partyChildNameOk() {
+    return String(state.party.child.name || '').trim().split(/\s+/).length >= 2;
+  }
+  function partyHostOk() {
+    return String(state.party.host.name || '').trim().length >= 2 && emailOk(state.party.host.email);
+  }
+  function partyWaiverSigned() {
+    return !!state.party.waiver.agree && String(state.party.waiver.name || '').trim().length >= 2;
+  }
+
+  var PARTY_STEPS = [
+    { id: 'when', label: 'Date & package' },
+    { id: 'details', label: 'Party details' },
+    { id: 'addons', label: 'Add-ons' },
+    { id: 'waiver', label: 'Waiver' },
+    { id: 'checkout', label: 'Checkout' },
+  ];
+
+  function partyStepIndex() {
+    if (state.party.step === 'done') return PARTY_STEPS.length;
+    for (var i = 0; i < PARTY_STEPS.length; i++) if (PARTY_STEPS[i].id === state.party.step) return i;
+    return 0;
+  }
+
+  function partyStepper() {
+    var current = partyStepIndex();
+    return '<ol class="stepper" aria-label="Booking steps">' + PARTY_STEPS.map(function (s, i) {
+      var cls = i < current ? 'done' : i === current ? 'now' : '';
+      return '<li class="' + cls + '"><span class="dot">' + (i < current ? '✓' : (i + 1)) + '</span>' + esc(s.label) + '</li>';
+    }).join('') + '</ol>';
+  }
+
+  function partySourceNote() {
+    if (partyCatalogLoading && partyCatalogSource === 'sample') return 'Loading live availability…';
+    return partyCatalogSource === 'live' ? 'Live availability.' : 'Sample availability (preview).';
+  }
+
+  function partyWhenStep() {
+    var cat = partyCat();
+    var slotCards = cat.slots.map(function (slot) {
+      var on = state.party.slotId === slot.slotId;
+      return '<button type="button" class="week' + (on ? ' on' : '') + '" data-act="party-slot" data-id="' + esc(slot.slotId) + '" aria-pressed="' + on + '">' +
+        '<span class="meta">' + esc(fmtDay(slot.date)) + '</span>' +
+        '<strong>' + esc(slot.when.split(' · ')[1] || slot.time) + '</strong>' +
+        '<span class="meta">2-hour reservation</span>' +
+        '<span class="pickmark" aria-hidden="true">' + (on ? '✓ Picked' : '+ Pick time') + '</span></button>';
+    }).join('');
+    var pkgCards = cat.packages.map(function (pkg) {
+      var on = state.party.packageId === pkg.packageId;
+      return '<button type="button" class="slot party-pkg' + (on ? ' on' : '') + '" data-act="party-package" data-id="' + esc(pkg.packageId) + '" aria-pressed="' + on + '">' +
+        '<strong>' + esc(pkg.name) + '</strong>' +
+        '<span class="meta">' + esc(pkg.priceLabel) + ' · up to ' + (pkg.guestCapacity == null ? 'any' : esc(pkg.guestCapacity)) + ' guests</span>' +
+        '<span class="meta">' + esc(pkg.durationMin) + ' min</span>' +
+        '<span class="pickmark" aria-hidden="true">' + (on ? '✓ Selected' : 'Select') + '</span></button>';
+    }).join('');
+    return '<div class="section"><h2>Pick a date &amp; time</h2>' +
+      '<p class="meta">' + esc(partySourceNote()) + '</p>' +
+      '<div class="weeks" style="margin-top:8px">' + slotCards + '</div></div>' +
+      '<div class="section"><h2>Choose a party package</h2>' +
+      '<div class="slots" style="margin-top:8px">' + pkgCards + '</div></div>';
+  }
+
+  function partyDetailsStep() {
+    var p = state.party;
+    return '<div class="section"><h2>Birthday child</h2>' +
+      '<label>Child\'s full name<input data-act="party-child-name" maxlength="40" autocomplete="off" value="' + esc(p.child.name) + '" placeholder="First and last name"></label>' +
+      '<label>Age<input data-act="party-child-age" inputmode="numeric" maxlength="2" autocomplete="off" value="' + esc(p.child.age == null ? '' : p.child.age) + '" placeholder="e.g. 7"></label>' +
+      '<label>How many guests?<input data-act="party-guests" inputmode="numeric" maxlength="2" autocomplete="off" value="' + esc(p.guestCount) + '" placeholder="e.g. 12"></label>' +
+      '<p class="meta">Guest count sets the total for per-guest add-ons like headbands.</p></div>' +
+      '<div class="section"><h2>Who should we contact?</h2>' +
+      '<label>Your name<input data-act="party-host-name" maxlength="40" autocomplete="off" value="' + esc(p.host.name) + '" placeholder="Parent / guardian name"></label>' +
+      '<label>Email for the confirmation<input data-act="party-host-email" type="email" maxlength="80" autocomplete="off" value="' + esc(p.host.email) + '" placeholder="you@example.com"></label></div>';
+  }
+
+  function partyAddonsStep() {
+    var guests = partyGuestCount();
+    var cards = partyCat().addons.map(function (addon) {
+      var on = state.party.addons.indexOf(addon.code) >= 0;
+      var priceNote = addon.perGuest
+        ? money(addon.priceCents) + ' / guest · ' + money(addon.priceCents * guests) + ' for ' + guests + ' guests'
+        : money(addon.priceCents);
+      return '<button type="button" class="addon' + (on ? ' on' : '') + '" data-act="party-addon" data-id="' + esc(addon.code) + '" aria-pressed="' + on + '">' +
+        '<span class="addon-head"><strong>' + esc(addon.name) + '</strong><span class="pickmark">' + (on ? '✓ Added' : '+ Add') + '</span></span>' +
+        '<span class="meta">' + esc(addon.description) + '</span>' +
+        '<span class="addon-price">' + esc(priceNote) + '</span></button>';
+    }).join('');
+    return '<div class="section"><h2>Make it epic — add extras</h2>' +
+      '<p class="meta">Optional. Per-guest add-ons use your guest count (' + guests + ').</p>' +
+      '<div class="addons" style="margin-top:8px">' + cards + '</div></div>';
+  }
+
+  function partyWaiverStep() {
+    var w = state.party.waiver;
+    var done = partyWaiverSigned();
+    return '<div class="section"><h2>Sign the party waiver</h2>' +
+      '<div class="person waiver' + (done ? ' signed' : '') + '"><div class="row"><strong>Host waiver</strong>' +
+      (done ? '<span class="badge ok">Signed</span>' : '<span class="badge">Needed</span>') + '</div>' +
+      '<p class="meta">Go Ninja Birthday Party Waiver &amp; Release of Liability. Sample text for preview — read and type your name to agree on behalf of your party.</p>' +
+      '<label class="agree"><input type="checkbox" data-act="party-waiver-agree"' + (w.agree ? ' checked' : '') + '> I have read and agree to the party waiver.</label>' +
+      '<label>Parent / guardian signature (type full name)<input data-act="party-waiver-name" maxlength="60" autocomplete="off" value="' + esc(w.name) + '" placeholder="Full name"></label></div></div>';
+  }
+
+  function partyCheckoutStep() {
+    return '<div class="section"><h2>Checkout</h2>' +
+      '<p class="meta">This is a preview — <strong>nothing is charged</strong> and no card is collected. Completing records a preview reservation only.</p>' +
+      partyCartLines(true) +
+      '<div class="preview-pay"><strong>Payment</strong>' +
+      '<p class="meta">Card payment is disabled in this preview. You\'ll settle the balance with the studio when the party is confirmed.</p></div>' +
+      (state.party.error ? '<p class="error">' + esc(state.party.error) + '</p>' : '') + '</div>';
+  }
+
+  function partyCartLines(withTotal) {
+    var pkg = partyPackageById(state.party.packageId);
+    var rows = '';
+    if (pkg) rows += '<div class="line"><span>' + esc(pkg.name) + '</span><strong class="price">' + esc(money(pkg.priceCents)) + '</strong></div>';
+    partyPricedAddons().forEach(function (row) {
+      var label = row.perGuest ? row.name + ' (×' + row.quantity + ' guests)' : row.name;
+      rows += '<div class="line"><span>' + esc(label) + '</span><strong class="price">' + esc(money(row.lineCents)) + '</strong></div>';
+    });
+    if (!rows) return '<p class="empty">Pick a package to start your cart.</p>';
+    return '<div class="cart-lines">' + rows +
+      (withTotal ? '<div class="total"><span>Total</span><strong>' + esc(money(partyTotalCents())) + '</strong></div>' +
+        '<p class="fine">No automatic discount, no charge.</p>' : '') + '</div>';
+  }
+
+  function partyAside() {
+    var slot = partySlotById(state.party.slotId);
+    var pkg = partyPackageById(state.party.packageId);
+    return '<aside class="summary" id="summary"><p class="kicker">Sample studio preview</p><h2>Your party</h2>' +
+      '<p class="rule">' + (slot ? esc(slot.when) : 'Pick a date') + (pkg ? ' · ' + esc(pkg.name) : '') + '</p>' +
+      partyCartLines(true) +
+      '<p class="fine">No real charges. ' + esc(locName()) + '.</p></aside>';
+  }
+
+  function partyIcs() {
+    var slot = partySlotById(state.party.slotId);
+    var invoice = (state.party.booking && state.party.booking.bookingKey) || 'party_preview';
+    var d = slot ? String(slot.date).replace(/-/g, '') : '';
+    var t = slot ? String(slot.time).replace(':', '') : '1100';
+    var endMin = Number(t.slice(0, 2)) * 60 + Number(t.slice(2)) + 120;
+    var endH = String(Math.floor(endMin / 60)).padStart(2, '0');
+    var endM = String(endMin % 60).padStart(2, '0');
+    var child = String(state.party.child.name || 'Birthday child').trim();
+    return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Go Ninja//Birthday party booking preview//EN',
+      'BEGIN:VEVENT', 'UID:' + invoice + '@goninja.net',
+      'DTSTART;TZID=America/Chicago:' + d + 'T' + t + '00',
+      'DTEND;TZID=America/Chicago:' + d + 'T' + endH + endM + '00',
+      'SUMMARY:' + child.replace(/[,;\\]/g, ' ') + ' birthday party',
+      'LOCATION:' + partyCat().schoolName.replace(/[,;\\]/g, ' '),
+      'DESCRIPTION:Preview booking. Nothing was charged.', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  }
+
+  function partyIcsHref() {
+    return 'data:text/calendar;charset=utf-8,' + encodeURIComponent(partyIcs());
+  }
+
+  function partyDoneStep() {
+    var done = state.party.done;
+    var modeNote = done.mode === 'live'
+      ? 'Reservation confirmed in the worker as a preview intent — no charge.'
+      : done.mode === 'gated'
+        ? 'Checkout is gated off on the backend, so this is a local preview confirmation — nothing was recorded or charged.'
+        : 'Previewed on sample data (no worker reachable) — nothing was recorded or charged.';
+    var slot = partySlotById(state.party.slotId);
+    var pkg = partyPackageById(state.party.packageId);
+    var lines = '';
+    if (pkg) lines += '<div class="line"><span>' + esc(pkg.name) + ' · ' + esc(done.child) + '</span><strong class="price">' + esc(money(pkg.priceCents)) + '</strong></div>';
+    partyPricedAddons().forEach(function (row) {
+      var label = row.perGuest ? row.name + ' (×' + row.quantity + ' guests)' : row.name;
+      lines += '<div class="line"><span>' + esc(label) + '</span><strong class="price">' + esc(money(row.lineCents)) + '</strong></div>';
+    });
+    return '<div class="section confirm">' +
+      '<div class="confirm-head"><span class="confirm-check" aria-hidden="true">✓</span>' +
+      '<div><h2>Party reserved — preview</h2><p class="meta">' + esc(modeNote) + '</p></div></div>' +
+      '<div class="panel"><div class="row"><strong>' + esc(done.child) + '\'s birthday party</strong></div>' +
+      '<p class="meta">' + (slot ? esc(slot.when) : '') + ' · ' + esc(partyCat().schoolName) + ' · ' + done.guestCount + ' guests</p>' +
+      '<a class="btn" href="' + partyIcsHref() + '" download="goninja-party.ics">⬇ Add to calendar (.ics)</a></div>' +
+      '<div class="panel"><div class="row"><strong>Receipt</strong><span class="badge">Emailed to ' + esc(done.email) + '</span></div>' +
+      '<p class="fine">Invoice ' + esc(done.invoiceNumber) + ' · ' + esc(done.host) + '</p>' +
+      lines +
+      '<div class="total"><span>Total</span><strong>' + esc(money(done.totalCents)) + '</strong></div>' +
+      '<p class="fine">This is a preview receipt summary. No charge was made.</p></div>' +
+      '<button type="button" class="btn ghost" data-act="party-start-over">Book another party</button></div>';
+  }
+
+  var PARTY_BLOCKED = {
+    when: 'Pick a date and a party package.',
+    details: 'Add the birthday child\'s full name, a guest count, and your contact details.',
+    addons: '',
+    waiver: 'Check the box and type your name to sign the waiver.',
+  };
+
+  function partyCanContinue() {
+    var step = state.party.step;
+    if (step === 'when') return !!state.party.slotId && !!state.party.packageId;
+    if (step === 'details') return partyChildNameOk() && partyGuestCount() >= 1 && partyHostOk();
+    if (step === 'addons') return true;
+    if (step === 'waiver') return partyWaiverSigned();
+    return true;
+  }
+
+  function partyNav() {
+    var step = state.party.step;
+    var idx = partyStepIndex();
+    var back = idx > 0 ? '<button type="button" class="btn ghost" data-act="party-back">Back</button>' : '<span></span>';
+    var next;
+    if (step === 'checkout') {
+      next = '<button type="button" class="btn" data-act="party-complete"' + (state.party.submitting ? ' disabled' : '') + '>' +
+        (state.party.submitting ? 'Reserving…' : 'Reserve party (preview)') + '</button>';
+    } else {
+      next = '<button type="button" class="btn" data-act="party-next">Continue</button>';
+    }
+    return (state.party.error && step !== 'checkout' ? '<p class="error">' + esc(state.party.error) + '</p>' : '') +
+      '<div class="camp-nav">' + back + next + '</div>';
+  }
+
+  function renderParty() {
+    var hero = '<section class="hero"><p class="kicker">' + esc(locName()) + '</p><h1>Book a birthday party</h1>' +
+      '<p class="lede">Reserve a date, pick a package, add the fun extras, and sign the waiver. Preview only — nothing is charged.</p></section>';
+    if (state.party.step === 'done') {
+      return shell(hero + partyDoneStep(), '');
+    }
+    var body;
+    switch (state.party.step) {
+      case 'details': body = partyDetailsStep(); break;
+      case 'addons': body = partyAddonsStep(); break;
+      case 'waiver': body = partyWaiverStep(); break;
+      case 'checkout': body = partyCheckoutStep(); break;
+      default: body = partyWhenStep();
+    }
+    return shell(hero + partyStepper() + body + partyNav(), partyAside());
+  }
+
+  function partyGoToStep(id) { state.party.step = id; state.party.error = ''; render(); }
+
+  function partyNextStep() {
+    var order = PARTY_STEPS.map(function (s) { return s.id; });
+    var i = order.indexOf(state.party.step);
+    if (i < 0 || i >= order.length - 1) return;
+    if (!partyCanContinue()) {
+      state.party.error = PARTY_BLOCKED[state.party.step] || 'Finish this step to continue.';
+      render();
+      return;
+    }
+    partyGoToStep(order[i + 1]);
+  }
+
+  function partyBackStep() {
+    var order = PARTY_STEPS.map(function (s) { return s.id; });
+    var i = order.indexOf(state.party.step);
+    if (i > 0) partyGoToStep(order[i - 1]);
+  }
+
+  function capturePartyInputs() {
+    var map = {
+      'party-child-name': function (v) { state.party.child.name = v; },
+      'party-child-age': function (v) { var n = String(v).replace(/[^0-9]/g, ''); state.party.child.age = n === '' ? null : Number(n); },
+      'party-guests': function (v) { var n = String(v).replace(/[^0-9]/g, ''); state.party.guestCount = n === '' ? '' : Number(n); },
+      'party-host-name': function (v) { state.party.host.name = v; },
+      'party-host-email': function (v) { state.party.host.email = v; },
+      'party-waiver-name': function (v) { state.party.waiver.name = v; },
+    };
+    Object.keys(map).forEach(function (act) {
+      var el = document.querySelector('[data-act="' + act + '"]');
+      if (el) map[act](el.value);
+    });
+  }
+
+  function submitPartyBooking() {
+    if (state.party.submitting) return;
+    state.party.error = '';
+    if (!state.party.slotId || !state.party.packageId) { state.party.error = 'Pick a date and a package.'; render(); return; }
+    if (!partyChildNameOk()) { state.party.error = 'Add the birthday child\'s first and last name.'; render(); return; }
+    if (!partyHostOk()) { state.party.error = 'Add your name and a valid email.'; render(); return; }
+    if (!partyWaiverSigned()) { state.party.error = 'Sign the waiver to continue.'; render(); return; }
+    state.party.submitting = true;
+    render();
+
+    var body = {
+      locationId: state.loc,
+      slotId: state.party.slotId,
+      packageId: state.party.packageId,
+      guestCount: partyGuestCount(),
+      childName: String(state.party.child.name || '').trim(),
+      childAge: state.party.child.age == null ? '' : String(state.party.child.age),
+      hostName: String(state.party.host.name || '').trim(),
+      hostEmail: String(state.party.host.email || '').trim(),
+      addons: state.party.addons.slice(),
+      waiver: { accepted: true, signerName: String(state.party.waiver.name || '').trim() },
+      clientKey: 'preview-' + Date.now().toString(36),
+    };
+
+    campApi('/v1/public/party-booking/book', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    }).then(function (data) {
+      var booking = data && data.booking;
+      state.party.booking = booking || null;
+      var key = booking && booking.bookingKey;
+      if (!key) throw new Error('no booking key');
+      return campApi('/v1/public/party-booking/book/' + encodeURIComponent(key) + '/complete', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}),
+      });
+    }).then(function (complete) {
+      finishParty(complete && complete.disabled ? 'gated' : 'live');
+    }).catch(function () {
+      finishParty('sample');
+    });
+  }
+
+  function finishParty(mode) {
+    state.party.submitting = false;
+    state.party.done = {
+      mode: mode,
+      child: String(state.party.child.name || 'Birthday child').trim(),
+      host: String(state.party.host.name || '').trim(),
+      email: String(state.party.host.email || '').trim(),
+      guestCount: partyGuestCount(),
+      totalCents: partyTotalCents(),
+      invoiceNumber: (state.party.booking && state.party.booking.bookingKey) || 'party_preview',
+    };
+    state.party.step = 'done';
+    render();
+  }
+
   function dayLabel(days) {
     if (days.length === 5) return 'Mon–Fri';
     return days.slice().sort(function (a, b) { return a - b; }).map(function (day) { return DAY_NAMES[day - 1]; }).join(' ');
@@ -813,13 +1302,23 @@
   }
 
   function render() {
-    var html = state.flow === 'camp' ? renderCamp() : state.flow === 'afterschool' ? renderAfter() : renderAcademy();
+    var html = state.flow === 'camp' ? renderCamp()
+      : state.flow === 'afterschool' ? renderAfter()
+      : state.flow === 'party' ? renderParty()
+      : renderAcademy();
     document.getElementById('app').innerHTML = html;
-    document.title = (state.flow === 'camp' ? 'Summer Camp' : state.flow === 'afterschool' ? 'Afterschool' : 'Ninja Movement Academy') + ' · Go Ninja sample preview';
+    var name = state.flow === 'camp' ? 'Summer Camp'
+      : state.flow === 'afterschool' ? 'Afterschool'
+      : state.flow === 'party' ? 'Birthday Parties'
+      : 'Ninja Movement Academy';
+    document.title = name + ' · Go Ninja sample preview';
   }
 
   function syncUrl() {
-    var hash = state.flow === 'camp' ? '#camp' : state.flow === 'afterschool' ? '#afterschool' : '#academy';
+    var hash = state.flow === 'camp' ? '#camp'
+      : state.flow === 'afterschool' ? '#afterschool'
+      : state.flow === 'party' ? '#party'
+      : '#academy';
     history.replaceState(null, '', location.pathname + '?loc=' + state.loc + hash);
   }
 
@@ -833,6 +1332,7 @@
     var extra = document.getElementById('gn-contact-note');
     if (extra) state.after.draftNote = extra.value;
     if (state.flow === 'camp') captureCamp();
+    if (state.flow === 'party') capturePartyInputs();
   }
 
   // Read camp text inputs into state before any re-render, so typing is never lost.
@@ -889,6 +1389,12 @@
       state.campSource = 'sample';
       state.camp.weeks = [];
       loadCampWeeks();
+      // Party catalog is per-location too; reseed sample, drop selections, refetch.
+      partyCatalog = null;
+      state.party.slotId = '';
+      state.party.packageId = '';
+      state.party.addons = [];
+      loadPartyCatalog();
       syncUrl();
       render();
       return;
@@ -938,6 +1444,34 @@
     if (act === 'camp-complete') { submitCampRegistration(); return; }
     if (act === 'camp-start-over') {
       state.camp = freshCamp();
+      render();
+      return;
+    }
+    if (act === 'party-slot') {
+      state.party.slotId = state.party.slotId === el.getAttribute('data-id') ? '' : el.getAttribute('data-id');
+      state.party.error = '';
+      render();
+      return;
+    }
+    if (act === 'party-package') {
+      state.party.packageId = el.getAttribute('data-id');
+      state.party.error = '';
+      render();
+      return;
+    }
+    if (act === 'party-addon') {
+      var code = el.getAttribute('data-id');
+      var at = state.party.addons.indexOf(code);
+      if (at >= 0) state.party.addons.splice(at, 1);
+      else state.party.addons.push(code);
+      render();
+      return;
+    }
+    if (act === 'party-next') { partyNextStep(); return; }
+    if (act === 'party-back') { partyBackStep(); return; }
+    if (act === 'party-complete') { submitPartyBooking(); return; }
+    if (act === 'party-start-over') {
+      state.party = freshParty();
       render();
       return;
     }
@@ -1006,6 +1540,22 @@
         act === 'camp-contact-name' || act === 'camp-contact-email') {
       captureCamp();
       state.camp.error = '';
+      render();
+      return;
+    }
+    if (act === 'party-waiver-agree') {
+      capturePartyInputs();
+      state.party.waiver.agree = !!el.checked;
+      state.party.error = '';
+      render();
+      return;
+    }
+    // Party text inputs commit on blur (change) — capture + re-render so the cart,
+    // per-guest add-on totals, and validation stay current without stealing focus.
+    if (act === 'party-child-name' || act === 'party-child-age' || act === 'party-guests' ||
+        act === 'party-host-name' || act === 'party-host-email' || act === 'party-waiver-name') {
+      capturePartyInputs();
+      state.party.error = '';
       render();
       return;
     }
