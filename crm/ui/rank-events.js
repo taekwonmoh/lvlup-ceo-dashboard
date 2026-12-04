@@ -886,19 +886,45 @@
 
   function blackBeltListHtml(input) {
     var esc = input.esc;
-    var mode = input.sort || 'name';
-    var rows = sortBlackBelts(input.rows, mode);
-    function chip(id, label) {
-      return '<button type="button" class="chip' + (mode === id ? ' on' : '') + '" data-act="bb-sort" data-sort="' + id + '">' + esc(label) + '</button>';
+    var rows = input.rows || [];
+    // Group by black-belt rank (Red/Black, then 1st–9th Degree), ordered by the
+    // Songahm ladder; split each rank into its schools; highest points first.
+    var order = ORDER.songahm || [];
+    function rankIndex(canon) {
+      var i = order.indexOf(canon);
+      return i < 0 ? 999 : i;
     }
-    var list = rows.map(function (row) {
-      return '<button type="button" class="rowbtn" data-act="open" data-id="' + esc(row.id) + '"><span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + esc(row.rankLabel || '') + (row.school ? ' · ' + esc(row.school) : '') + '</span></span><strong>' + esc(row.points) + ' pts</strong></button>';
+    var byRank = {};
+    var rankSeen = [];
+    rows.forEach(function (row) {
+      var canon = row.rank || '';
+      if (!byRank[canon]) { byRank[canon] = []; rankSeen.push(canon); }
+      byRank[canon].push(row);
+    });
+    rankSeen.sort(function (a, b) { return rankIndex(a) - rankIndex(b); });
+    var groups = rankSeen.map(function (canon) {
+      var list = byRank[canon];
+      var title = rankName(canon) || (list[0] && list[0].rankLabel) || 'Black belt';
+      var bySchool = {};
+      var schoolSeen = [];
+      list.forEach(function (row) {
+        var s = row.school || '—';
+        if (!bySchool[s]) { bySchool[s] = []; schoolSeen.push(s); }
+        bySchool[s].push(row);
+      });
+      schoolSeen.sort();
+      var schoolBlocks = schoolSeen.map(function (s) {
+        var people = sortBlackBelts(bySchool[s], 'points-desc');
+        var rowsHtml = people.map(function (row) {
+          return '<button type="button" class="rowbtn" data-act="open" data-id="' + esc(row.id) + '"><span><strong>' + esc(row.first + ' ' + row.last) + '</strong></span><strong>' + esc(row.points) + ' pts</strong></button>';
+        }).join('');
+        return '<div class="bb-school"><p class="bb-school-name">' + esc(s) + '</p><div class="stack">' + rowsHtml + '</div></div>';
+      }).join('');
+      return '<div class="bb-rank-group"><h3 class="bb-rank-title">' + esc(title) + ' <span class="bb-count">' + list.length + '</span></h3>' + schoolBlocks + '</div>';
     }).join('');
-    return '<section class="card" id="black-belt-list"><h2>Black belts</h2>' +
-      '<p class="meta">The members roster lists students by last name and shows midterm points on each row. This list can also sort by the running point total. Sample names only. Preview only.</p>' +
-      '<div class="chips" role="group" aria-label="Sort black belts">' +
-      chip('name', 'Last name') + chip('points-desc', 'Highest points') + chip('points-asc', 'Lowest points') +
-      '</div><div class="stack" id="black-belt-rows">' + (list || '<p class="quiet">No black belts in this preview.</p>') + '</div></section>';
+    return '<section class="card" id="black-belt-list"><h2>Black belt progress</h2>' +
+      '<p class="meta">Grouped by rank, then by school. Each row shows the student\'s running midterm points. Sample names only. Preview only.</p>' +
+      (groups || '<p class="quiet">No black belts in this preview.</p>') + '</section>';
   }
 
   function cycleCardHtml(esc) {

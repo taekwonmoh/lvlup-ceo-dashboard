@@ -1295,7 +1295,10 @@
     if (view === 'academy' && window.CrmSampleRoster) return head + window.CrmSampleRoster.nmaHtml(ui, store.today);
     if (view === 'members' && ui.profileScreen && window.CrmProfile) return head + window.CrmProfile.screen(ui);
     if (view === 'members' && window.CrmSampleRoster) {
-      return head + blackBeltList() + (window.CrmProfile ? window.CrmProfile.rosterBar() : '') + window.CrmSampleRoster.membersHtml(ui);
+      // All members first, then rank-progress for color belts, then the black-belt
+      // section (grouped by degree, split by school).
+      return head + (window.CrmProfile ? window.CrmProfile.rosterBar() : '') + window.CrmSampleRoster.membersHtml(ui) +
+        colorBeltProgress() + blackBeltList();
     }
     var rows = filtered();
     var title = view === 'leads' ? 'Leads' : 'Members';
@@ -1357,12 +1360,52 @@
         id: person.id,
         first: person.first,
         last: person.last,
+        rank: canon,
         rankLabel: window.CrmRankEvents.rankLabel(canon),
         school: (uiLib.school(person.school) || {}).name || person.school,
         points: window.CrmRankEvents.midtermPoints(progress.midterms),
       };
     });
-    return window.CrmRankEvents.blackBeltListHtml({ esc: esc, sort: ui.bbSort || 'name', rows: rows });
+    return window.CrmRankEvents.blackBeltListHtml({ esc: esc, rows: rows });
+  }
+
+  // Rank-progress for COLOR belts (Mini Tiger, Tiger, Songahm color belts — not
+  // Red/Black or the degree black belts). Class credits toward the next belt and
+  // time in rank, grouped by school. Read-only, sample data.
+  function colorBeltProgress() {
+    if (!window.CrmScheduler || !window.CrmRankEvents) return '';
+    var people = uiLib.people().filter(function (p) {
+      if (!p || p.role === 'parent') return false;
+      var canon = window.CrmRankEvents.canonicalForPerson(p);
+      return canon && !window.CrmRankEvents.countsTournamentCredit(canon);
+    });
+    if (!people.length) return '';
+    var bySchool = {};
+    var schoolSeen = [];
+    people.forEach(function (p) {
+      var bar = null;
+      try { bar = window.CrmScheduler.progressFor(p, store.today); } catch (err) { bar = null; }
+      if (!bar) return;
+      var s = (uiLib.school(p.school) || {}).name || p.school || '—';
+      if (!bySchool[s]) { bySchool[s] = []; schoolSeen.push(s); }
+      bySchool[s].push({ p: p, bar: bar });
+    });
+    if (!schoolSeen.length) return '';
+    schoolSeen.sort();
+    var blocks = schoolSeen.map(function (s) {
+      var rows = bySchool[s].sort(function (a, b) { return (b.bar.creditPct || 0) - (a.bar.creditPct || 0); }).map(function (row) {
+        var bar = row.bar;
+        var pct = Math.max(0, Math.min(100, Math.round(bar.creditPct || 0)));
+        var ready = bar.ready ? '<span class="cb-ready">Ready to test</span>' : '';
+        return '<button type="button" class="rowbtn cb-row" data-act="open" data-id="' + esc(row.p.id) + '">' +
+          '<span class="cb-main"><strong>' + esc(row.p.first + ' ' + row.p.last) + '</strong>' +
+          '<span class="meta">' + esc((bar.belt || row.p.belt || '') + ' belt · ' + bar.credits + ' of ' + bar.minCredits + ' credits') + '</span></span>' +
+          '<span class="cb-bar"><span class="bar" role="progressbar" aria-valuenow="' + esc(bar.credits) + '" aria-valuemin="0" aria-valuemax="' + esc(bar.minCredits) + '"><span style="width:' + pct + '%"></span></span>' + ready + '</span></button>';
+      }).join('');
+      return '<div class="cb-school"><p class="bb-school-name">' + esc(s) + '</p><div class="stack">' + rows + '</div></div>';
+    }).join('');
+    return '<section class="card" id="color-belt-progress"><h2>Color-belt progress</h2>' +
+      '<p class="meta">Class credits toward the next belt and time in rank, grouped by school. Included with tuition. Sample credits. Preview only.</p>' + blocks + '</section>';
   }
 
   function blackBeltPanel(who) {
