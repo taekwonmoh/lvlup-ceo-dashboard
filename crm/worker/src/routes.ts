@@ -12,6 +12,7 @@ import { activeCycle } from '../../src/cycles.ts';
 import { financialReport, financialsSummary, scopeAllowed, schoolsInScope } from '../../src/financials.ts';
 import { handleGrowthHttp } from '../../src/growth-routes.ts';
 import { handleQuickbooksHttp } from '../../src/qbo-export-routes.ts';
+import { handleAccounting, isAccountingPath } from '../../src/accounting-export.ts';
 import { homeSummary, previewPaymentRetry } from '../../src/home.ts';
 import { loadTuitionSource, normalizeMonths, scheduledTuitionReport, TuitionInputError } from '../../src/scheduled-tuition.ts';
 import { quoteBooking, type PromoCode } from '../../src/pricing.ts';
@@ -1581,6 +1582,22 @@ export async function dispatchCrm(input: {
         env,
       });
       if (qbo) return qbo;
+    }
+    // Accounting export hub + sales-tax liability (accounting-export). ONE place to
+    // pull the books for a date range + brand/location: a revenue + transactions
+    // CSV, a BALANCED QuickBooks journal (download only — QBO stays offline), and
+    // the sales-tax-collected-by-jurisdiction report an accountant files. Reuses the
+    // QBO export engine, the financials CSV helper, and the ops-tax receipts
+    // (read-only). Finance/admin only; writes nothing and never charges.
+    if (isAccountingPath(method, parts)) {
+      return await handleAccounting({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        pool: pool as unknown as SqlPool,
+        env,
+      });
     }
     if (method === 'GET' && (url.pathname === '/v1/financials/summary' || (parts[0] === 'v1' && parts[1] === 'financials' && parts[2] === 'reports' && parts[3]))) {
       assertFinance(actor);

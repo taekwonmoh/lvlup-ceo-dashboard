@@ -763,3 +763,282 @@ on conflict (id) do update set
   }
   return __toCommonJS(qbo_export_exports);
 })();
+
+/* ===========================================================================
+ * Accounting Export Hub UI (accounting-export). HAND-WRITTEN — separate from the
+ * generated LvlupQbo bundle above; it does not touch it.
+ *
+ * ONE consolidated place to pull the books for a date range + brand/location:
+ *   - date-range + brand + location pickers
+ *   - a revenue + transactions CSV download and a BALANCED QuickBooks journal
+ *     download (QuickBooks direct sync stays OFFLINE — the journal is a file)
+ *   - the sales-tax liability report (collected by jurisdiction, taxable vs
+ *     exempt) with its own CSV download
+ *
+ * Reuses the shared design system (portal.css custom properties; theme-aware via
+ * the same tokens), is responsive, and emits no console output. Rendering is a
+ * pure string builder; IO is injected so a static preview needs no backend.
+ * exposes window.LvlupAccountingHub.
+ * =========================================================================== */
+(function (root) {
+  'use strict';
+  var STYLE_ID = 'lvlup-accounting-hub-style';
+
+  var BRANDS = [
+    { id: 'all', label: 'All brands' },
+    { id: 'lvlup', label: 'LVLUP' },
+    { id: 'goninja', label: 'Go Ninja' },
+  ];
+  var SCHOOLS = [
+    { id: 'all', label: 'All schools', brand: 'all' },
+    { id: 'waunakee', label: 'LVLUP Waunakee', brand: 'lvlup' },
+    { id: 'eastmad', label: 'LVLUP East Madison', brand: 'lvlup' },
+    { id: 'verona', label: 'LVLUP Verona', brand: 'lvlup' },
+    { id: 'deforest', label: 'LVLUP DeForest', brand: 'lvlup' },
+    { id: 'goninjaW', label: 'Go Ninja Waunakee', brand: 'goninja' },
+    { id: 'goninjaV', label: 'Go Ninja Verona', brand: 'goninja' },
+  ];
+
+  function esc(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function money(cents) {
+    var n = Number(cents) || 0;
+    var neg = n < 0;
+    var abs = Math.abs(Math.round(n));
+    var s = '$' + Math.floor(abs / 100).toLocaleString('en-US') + '.' + String(abs % 100).padStart(2, '0');
+    return neg ? '-' + s : s;
+  }
+
+  var CSS = [
+    '.acct-hub{--r:14px;color:var(--fg,#101620);font:inherit;max-width:1040px}',
+    '.acct-hub *{box-sizing:border-box}',
+    '.acct-hub h2{margin:0 0 4px;font-size:1.25rem}',
+    '.acct-hub h3{margin:0 0 10px;font-size:1rem}',
+    '.acct-hub .acct-sub{color:var(--muted,#5a6675);margin:0 0 18px;font-size:.9rem}',
+    '.acct-card{background:var(--surface,#fff);border:1px solid var(--line,#dde3ec);border-radius:var(--r);box-shadow:var(--shadow,0 1px 2px rgba(16,22,32,.05));padding:18px;margin:0 0 18px}',
+    '.acct-controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;align-items:end}',
+    '.acct-field{display:flex;flex-direction:column;gap:5px}',
+    '.acct-field label{font-size:.78rem;font-weight:600;color:var(--muted,#5a6675);text-transform:uppercase;letter-spacing:.03em}',
+    '.acct-field input,.acct-field select{padding:9px 10px;border:1px solid var(--line-2,#c7d0dd);border-radius:10px;background:var(--surface-2,#f3f6fb);color:var(--fg,#101620);font:inherit}',
+    '.acct-field input:focus,.acct-field select:focus{outline:2px solid var(--accent,#1b5fd1);outline-offset:1px;border-color:var(--accent,#1b5fd1)}',
+    '.acct-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}',
+    '.acct-btn{appearance:none;cursor:pointer;border-radius:10px;padding:9px 14px;font:inherit;font-weight:600;border:1px solid var(--line-2,#c7d0dd);background:var(--surface-2,#f3f6fb);color:var(--fg,#101620)}',
+    '.acct-btn.primary{background:var(--accent,#1b5fd1);border-color:var(--accent,#1b5fd1);color:var(--accent-ink,#fff)}',
+    '.acct-btn:hover{filter:brightness(1.03)}',
+    '.acct-btn:disabled{opacity:.55;cursor:default}',
+    '.acct-note{font-size:.8rem;color:var(--muted,#5a6675);margin:12px 0 0;display:flex;gap:7px;align-items:flex-start}',
+    '.acct-badge{display:inline-flex;align-items:center;gap:6px;font-size:.78rem;font-weight:700;padding:3px 10px;border-radius:999px}',
+    '.acct-badge.ok{background:var(--green-bg,#e4f1ea);color:var(--green,#2f8f5b)}',
+    '.acct-badge.bad{background:var(--bad-soft,#fff1f2);color:var(--bad,#be123c)}',
+    '.acct-badge.off{background:var(--surface-2,#f3f6fb);color:var(--muted,#5a6675);border:1px solid var(--line,#dde3ec)}',
+    '.acct-tablewrap{overflow-x:auto;-webkit-overflow-scrolling:touch}',
+    '.acct-table{width:100%;border-collapse:collapse;font-size:.88rem;min-width:520px}',
+    '.acct-table th,.acct-table td{padding:8px 10px;text-align:left;border-bottom:1px solid var(--line,#dde3ec);white-space:nowrap}',
+    '.acct-table th{color:var(--muted,#5a6675);font-size:.74rem;text-transform:uppercase;letter-spacing:.03em}',
+    '.acct-table td.num,.acct-table th.num{text-align:right;font-variant-numeric:tabular-nums}',
+    '.acct-table tr.total td{font-weight:700;border-top:2px solid var(--line-2,#c7d0dd);border-bottom:none}',
+    '.acct-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:12px}',
+    '.acct-scope{font-size:.82rem;color:var(--muted,#5a6675)}',
+    '.acct-empty{color:var(--muted,#5a6675);font-size:.9rem;padding:14px 0}',
+    '.acct-error{background:var(--bad-soft,#fff1f2);color:var(--bad,#be123c);border:1px solid var(--bad,#be123c);border-radius:10px;padding:10px 12px;font-size:.85rem;margin:0 0 14px}',
+    '@media (max-width:560px){.acct-actions .acct-btn{flex:1 1 auto}}',
+  ].join('');
+
+  function injectStyles(doc) {
+    doc = doc || (typeof document !== 'undefined' ? document : null);
+    if (!doc || doc.getElementById(STYLE_ID)) return;
+    var el = doc.createElement('style');
+    el.id = STYLE_ID;
+    el.textContent = CSS;
+    (doc.head || doc.documentElement).appendChild(el);
+  }
+
+  function optionTags(list, selected) {
+    return list.map(function (o) {
+      return '<option value="' + esc(o.id) + '"' + (o.id === selected ? ' selected' : '') + '>' + esc(o.label) + '</option>';
+    }).join('');
+  }
+
+  // Schools are filtered to the chosen brand (All shows every school).
+  function schoolsForBrand(brand) {
+    if (!brand || brand === 'all') return SCHOOLS;
+    return SCHOOLS.filter(function (s) { return s.brand === 'all' || s.brand === brand; });
+  }
+
+  function controlsMarkup(state) {
+    return '' +
+      '<div class="acct-controls">' +
+        '<div class="acct-field"><label for="acct-from">From</label>' +
+          '<input type="date" id="acct-from" data-acct="from" value="' + esc(state.from) + '"></div>' +
+        '<div class="acct-field"><label for="acct-to">To</label>' +
+          '<input type="date" id="acct-to" data-acct="to" value="' + esc(state.to) + '"></div>' +
+        '<div class="acct-field"><label for="acct-brand">Brand</label>' +
+          '<select id="acct-brand" data-acct="brand">' + optionTags(BRANDS, state.brand || 'all') + '</select></div>' +
+        '<div class="acct-field"><label for="acct-location">Location</label>' +
+          '<select id="acct-location" data-acct="location">' + optionTags(schoolsForBrand(state.brand), state.location || 'all') + '</select></div>' +
+      '</div>' +
+      '<div class="acct-actions">' +
+        '<button type="button" class="acct-btn primary" data-acct-action="csv">Download revenue + transactions (CSV)</button>' +
+        '<button type="button" class="acct-btn" data-acct-action="journal">Download QuickBooks journal</button>' +
+        '<button type="button" class="acct-btn" data-acct-action="refresh">Refresh</button>' +
+      '</div>' +
+      '<p class="acct-note"><span class="acct-badge off">Offline</span>' +
+        '<span>QuickBooks direct sync is off in this build — the journal downloads as a balanced CSV you import. Nothing is charged.</span></p>';
+  }
+
+  function revenueMarkup(preview) {
+    if (!preview) return '<p class="acct-empty">Choose a date range and press Refresh to preview the revenue in that window.</p>';
+    var cats = preview.categories || [];
+    var t = preview.totals || {};
+    var j = preview.journal || {};
+    var balanced = j.balanced
+      ? '<span class="acct-badge ok">Journal balances</span>'
+      : '<span class="acct-badge bad">Journal out of balance</span>';
+    var rows = cats.length
+      ? cats.map(function (c) {
+          return '<tr><td>' + esc(c.name) + '</td><td class="num">' + (Number(c.count) || 0) +
+            '</td><td class="num">' + money(c.grossCents) + '</td><td class="num">' + money(c.refundCents) +
+            '</td><td class="num">' + money(c.netCents) + '</td></tr>';
+        }).join('')
+      : '<tr><td colspan="5" class="acct-empty">No revenue in this window.</td></tr>';
+    return '' +
+      '<div class="acct-head"><div class="acct-scope">' +
+        esc((preview.scope && preview.scope.label) || '') +
+        ' · ' + esc(preview.window ? preview.window.from + ' → ' + preview.window.to : '') +
+        ' · ' + (Number(preview.transactionCount) || 0) + ' transactions</div>' + balanced + '</div>' +
+      '<div class="acct-tablewrap"><table class="acct-table"><thead><tr>' +
+        '<th>Category</th><th class="num">Payments</th><th class="num">Gross</th><th class="num">Refunds</th><th class="num">Net</th>' +
+        '</tr></thead><tbody>' + rows + '</tbody><tfoot>' +
+        '<tr class="total"><td>Total</td><td class="num">' + (Number(t.count) || 0) + '</td><td class="num">' +
+        money(t.grossCents) + '</td><td class="num">' + money(t.refundCents) + '</td><td class="num">' + money(t.netCents) +
+        '</td></tr></tfoot></table></div>';
+  }
+
+  function taxMarkup(tax) {
+    if (!tax) return '<p class="acct-empty">Press Refresh to load the sales tax collected in this window.</p>';
+    var rows = tax.rows || [];
+    var t = tax.totals || {};
+    var body = rows.length
+      ? rows.map(function (r) {
+          return '<tr><td>' + esc(r.locationLabel || r.locationId) + '</td><td>' + esc(r.jurisdiction || '—') +
+            '</td><td class="num">' + (Number(r.receiptCount) || 0) + '</td><td class="num">' + money(r.taxableBaseCents) +
+            '</td><td class="num">' + money(r.exemptBaseCents) + '</td><td class="num">' + money(r.salesBaseCents) +
+            '</td><td class="num">' + money(r.taxCollectedCents) + '</td></tr>';
+        }).join('')
+      : '<tr><td colspan="7" class="acct-empty">No receipts with tax in this window.</td></tr>';
+    return '' +
+      '<div class="acct-head"><h3>Sales tax liability</h3>' +
+        '<button type="button" class="acct-btn" data-acct-action="tax-csv"' + (rows.length ? '' : ' disabled') + '>Download CSV</button></div>' +
+      '<div class="acct-tablewrap"><table class="acct-table"><thead><tr>' +
+        '<th>Location</th><th>Jurisdiction</th><th class="num">Receipts</th><th class="num">Taxable</th><th class="num">Exempt</th><th class="num">Total sales</th><th class="num">Tax collected</th>' +
+        '</tr></thead><tbody>' + body + '</tbody><tfoot>' +
+        '<tr class="total"><td>Total</td><td></td><td class="num">' + (Number(t.receiptCount) || 0) + '</td><td class="num">' +
+        money(t.taxableBaseCents) + '</td><td class="num">' + money(t.exemptBaseCents) + '</td><td class="num">' +
+        money(t.salesBaseCents) + '</td><td class="num">' + money(t.taxCollectedCents) + '</td></tr>' +
+        '</tfoot></table></div>' +
+      '<p class="acct-note"><span>Tax collected is read from issued receipts. Taxable vs exempt follows each line’s category — instruction and tuition are exempt, retail is taxable.</span></p>';
+  }
+
+  function render(state) {
+    state = state || {};
+    return '' +
+      '<div class="acct-hub">' +
+        '<h2>Accounting export</h2>' +
+        '<p class="acct-sub">Pull revenue, transactions, and sales tax for a date range and brand or school — in one place, ready for the books.</p>' +
+        (state.error ? '<div class="acct-error">' + esc(state.error) + '</div>' : '') +
+        '<section class="acct-card">' + controlsMarkup(state) + '</section>' +
+        '<section class="acct-card"><h3>Revenue &amp; transactions</h3>' + revenueMarkup(state.preview) + '</section>' +
+        '<section class="acct-card">' + taxMarkup(state.tax) + '</section>' +
+      '</div>';
+  }
+
+  // --- Optional controller: wires the markup to a data provider. -------------
+  // provider.preview(state) -> Promise<report>, provider.tax(state) -> Promise<report>,
+  // provider.download(kind, state) -> Promise<{filename,text}> | void. All optional.
+  function triggerDownload(doc, filename, text) {
+    try {
+      var blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
+      var url = URL.createObjectURL(blob);
+      var a = doc.createElement('a');
+      a.href = url; a.download = filename || 'export.csv';
+      doc.body.appendChild(a); a.click(); doc.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 0);
+    } catch (e) { /* preview sandboxes may block downloads; ignore */ }
+  }
+
+  function mount(rootEl, opts) {
+    opts = opts || {};
+    var doc = rootEl.ownerDocument || document;
+    injectStyles(doc);
+    var today = new Date();
+    var firstOfMonth = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0') + '-01';
+    var state = {
+      from: opts.from || firstOfMonth,
+      to: opts.to || today.toISOString().slice(0, 10),
+      brand: opts.brand || 'all',
+      location: opts.location || 'all',
+      preview: opts.preview || null,
+      tax: opts.tax || null,
+      error: null,
+    };
+    var provider = opts.provider || {};
+
+    function paint() { rootEl.innerHTML = render(state); }
+
+    function readControls() {
+      var map = { from: 'from', to: 'to', brand: 'brand', location: 'location' };
+      Object.keys(map).forEach(function (k) {
+        var el = rootEl.querySelector('[data-acct="' + k + '"]');
+        if (el) state[k] = el.value;
+      });
+      // A brand change can orphan the location; snap it back to All.
+      var allowed = schoolsForBrand(state.brand).map(function (s) { return s.id; });
+      if (allowed.indexOf(state.location) === -1) state.location = 'all';
+    }
+
+    function refresh() {
+      state.error = null;
+      var jobs = [];
+      if (provider.preview) jobs.push(Promise.resolve(provider.preview(state)).then(function (p) { state.preview = p; }));
+      if (provider.tax) jobs.push(Promise.resolve(provider.tax(state)).then(function (t) { state.tax = t; }));
+      Promise.all(jobs).then(paint, function (err) {
+        state.error = (err && err.message) || 'Could not load the report.';
+        paint();
+      });
+    }
+
+    rootEl.addEventListener('change', function (ev) {
+      if (!ev.target || !ev.target.getAttribute('data-acct')) return;
+      readControls();
+      paint();
+    });
+    rootEl.addEventListener('click', function (ev) {
+      var btn = ev.target && ev.target.closest ? ev.target.closest('[data-acct-action]') : null;
+      if (!btn) return;
+      readControls();
+      var action = btn.getAttribute('data-acct-action');
+      if (action === 'refresh') { refresh(); return; }
+      if (!provider.download) return;
+      var kind = action === 'csv' ? 'csv' : action === 'journal' ? 'qbo_journal' : action === 'tax-csv' ? 'tax-csv' : null;
+      if (!kind) return;
+      Promise.resolve(provider.download(kind, state)).then(function (file) {
+        if (file && file.text != null) triggerDownload(doc, file.filename, file.text);
+      }, function (err) { state.error = (err && err.message) || 'Download failed.'; paint(); });
+    });
+
+    paint();
+    if (opts.autoRefresh !== false && (provider.preview || provider.tax)) refresh();
+    return {
+      getState: function () { return state; },
+      refresh: refresh,
+      setState: function (patch) { Object.assign(state, patch || {}); paint(); },
+    };
+  }
+
+  var api = { STYLE_ID: STYLE_ID, CSS: CSS, BRANDS: BRANDS, SCHOOLS: SCHOOLS, injectStyles: injectStyles, render: render, mount: mount, money: money, schoolsForBrand: schoolsForBrand };
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  if (root) root.LvlupAccountingHub = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
