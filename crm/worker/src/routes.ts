@@ -59,6 +59,7 @@ import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
 import { handleEventsImport, isEventsImportPath } from '../../src/events-import.ts';
+import { handleEventsAdmin, isEventsAdminPath } from '../../src/events-admin.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
 import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-registration.ts';
 import { handlePartyRsvp } from '../../src/parties.ts';
@@ -178,6 +179,12 @@ export type CrmRuntimeEnv = {
   /** Referral feature (referrals). Off ('0') keeps everything preview/record-only:
    *  invites record but never deliver, hooks schedule/release but never charge or credit. */
   REFERRAL_ENABLED?: string;
+  /** Staff Add/Edit/Delete Event persistence (events-admin). Off ('0', default) keeps
+   *  the create/edit/delete path a PREVIEW: it validates + maps the dashboard form and
+   *  returns the event, but persists NOTHING. On ('1') it INSERTs/UPDATEs/DELETEs the
+   *  events table. Listing/reads stay available either way. An event is a record;
+   *  nothing on this path ever registers a member or charges a card. */
+  EVENTS_WRITE_ENABLED?: string;
   /** HMAC signing secret for the emitted Grok/ATA job and the inbound status
    *  callback. Absent → emit is unconfigured (503) and the callback route is
    *  disabled (404). Secret: redacted (name ends in SECRET), never echoed. */
@@ -660,6 +667,21 @@ export async function dispatchCrm(input: {
         body: raw || method === 'GET' || method === 'HEAD' ? {} : await readJson(),
         rawBody: raw ? await input.readRawBody?.() : undefined,
         contentType: input.contentType,
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Staff Add/Edit/Delete Event (events-admin). A persisting create/edit/delete,
+    // staff/admin-scoped and gated by EVENTS_WRITE_ENABLED. While off it keeps the
+    // PREVIEW behavior (validate + map the dashboard form, persist nothing). Wired
+    // BEFORE the general /v1/events handler so /v1/events/admin is not swallowed.
+    // Nothing here registers a member or charges a card.
+    if (isEventsAdminPath(parts)) {
+      return await handleEventsAdmin({
+        method,
+        parts,
+        actor,
+        body: await readJson(),
         pool: pool as unknown as SqlPool,
         env,
       });
