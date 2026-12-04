@@ -372,9 +372,12 @@ test('listPrograms surfaces the taxonomy and links to the plan catalog', async (
   });
   const res = await listPrograms(mock.pool, ADMIN);
   const body = res.body as any;
-  // 3 primary + Go Ninja + Mini Tigers + Leadership = 5 taxonomy rows.
+  // 3 primary + Go Ninja + Mini Tigers + ADP (code stays leadership) = 5 taxonomy rows.
   assert.ok(body.programs.some((p: any) => p.code === 'taekwondo' && p.tierable === true));
   assert.ok(body.programs.some((p: any) => p.code === 'mini_tigers' && p.tierable === false));
+  const adp = body.programs.find((p: any) => p.code === 'leadership');
+  assert.equal(adp.label, 'ADP');
+  assert.equal(adp.tierable, true);
   const tkd = body.programs.find((p: any) => p.code === 'taekwondo');
   assert.equal(tkd.activePlans, 1);
   assert.equal(tkd.totalPlans, 2);

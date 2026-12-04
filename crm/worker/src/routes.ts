@@ -559,15 +559,21 @@ export async function dispatchCrm(input: {
       // Persisted CRM events (events-admin) resolve by slug here — the staff
       // "Copy link" URL. Member-or-guest, capacity, price tiers, and promo codes
       // (via the unified discount engine). Preview / no-charge. When the slug is
-      // not a persisted event, fall through to the sample preview path.
-      const persisted = await handleEventsPublic({
-        method,
-        parts,
-        search: url.searchParams,
-        body: publicBody,
-        actor: viewer ? { role: viewer.role, memberId: viewer.memberId } : null,
-        pool: pool as unknown as SqlPool,
-      });
+      // not a persisted event, or this host has no database, fall through to the
+      // sample preview path. A real database error still fails the request.
+      let persisted: { status: number; body: unknown } | null = null;
+      try {
+        persisted = await handleEventsPublic({
+          method,
+          parts,
+          search: url.searchParams,
+          body: publicBody,
+          actor: viewer ? { role: viewer.role, memberId: viewer.memberId } : null,
+          pool: pool as unknown as SqlPool,
+        });
+      } catch (err) {
+        if (!isCode(err, DATABASE_UNCONFIGURED)) throw err;
+      }
       if (persisted) return persisted;
       return handlePublicEvents({
         method,
