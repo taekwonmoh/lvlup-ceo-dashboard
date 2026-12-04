@@ -2653,6 +2653,8 @@ h4.hq-sub { margin: 12px 0 6px; }
 /* Email audience */
 .aud-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .aud-grid label { display: block; }
+.pipe-event-filter { margin: 12px 0; }
+.pipe-event-filter .meta { margin-top: 8px; }
 .aud-sample { padding: 4px 0; border-bottom: 1px dashed var(--line); }
 .aud-basket { margin-top: 16px; }
 .basket-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }

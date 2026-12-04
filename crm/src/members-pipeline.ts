@@ -219,7 +219,7 @@ const MEMBER_STATUS_OF: Record<string, string> = { active: 'active', hold: 'hold
 export async function listPipeline(
   pool: SqlPool,
   actor: Actor | null,
-  opts: { status?: string; location?: string; q?: string },
+  opts: { status?: string; location?: string; q?: string; eventId?: string; eventMode?: string },
 ): Promise<DispatchResult> {
   const staff = requireStaff(actor);
   // A query string may ride in as an object on the search params; guard it too.
@@ -231,6 +231,39 @@ export async function listPipeline(
   const scope = resolveScope(staff, opts.location);
   const q = String(opts.q || '').trim();
   const like = q ? `%${q.replace(/[%_]/g, m => '\\' + m)}%` : null;
+
+  // Optional event-registration segment. When an eventId is given, restrict the
+  // listed students to those who HAVE ('registered') or HAVE NOT ('not_registered')
+  // an active (non-cancelled) registration for that ONE event. With no eventId the
+  // list matches current behavior (all students). Like the `q` search, this filters
+  // the listed ROWS only; the per-bucket count badges stay bucket totals. Events are
+  // native to the CRM (`event_registrations` ties a member OR a lead to an event), so
+  // the same filter works for the lead/trial buckets and the member buckets.
+  let eventId = '';
+  let eventMode: 'registered' | 'not_registered' = 'registered';
+  if (opts.eventId != null && String(opts.eventId).trim() !== '') {
+    eventId = assertUuid(String(opts.eventId).trim());
+    const mode = String(opts.eventMode ?? 'registered').trim().toLowerCase();
+    if (mode !== 'registered' && mode !== 'not_registered') {
+      throw new CrmError(400, 'bad_event_mode', "eventMode must be 'registered' or 'not_registered'.");
+    }
+    eventMode = mode;
+  }
+
+  /**
+   * The parameterized EXISTS clause for the event-registration segment, keyed on the
+   * member (`m.id`) or lead (`leads.id`) column. `param` is the already-pushed eventId
+   * placeholder. A `cancelled` registration does not count as registered, so
+   * `not_registered` includes someone whose only registration for this event was
+   * cancelled. Pure string assembly — no value is interpolated.
+   */
+  const eventClauseFor = (idExpr: string, col: 'member_id' | 'lead_id', param: string): string => {
+    const exists =
+      `exists (select 1 from event_registrations er
+                where er.${col} = ${idExpr} and er.event_id = ${param}::uuid
+                  and er.status <> 'cancelled')`;
+    return eventMode === 'registered' ? exists : `not ${exists}`;
+  };
 
   // Location filter shared by every query. $1 = scope array or null.
   const locParams: unknown[] = [scope];
@@ -267,6 +300,11 @@ export async function listPipeline(
   if (bucket === 'leads' || bucket === 'trials') {
     const statusList = bucket === 'leads' ? ['new'] : ['trial_booked', 'trial_attended'];
     const params: unknown[] = [scope, statusList, like];
+    let eventClause = '';
+    if (eventId) {
+      params.push(eventId);
+      eventClause = `\n         and ${eventClauseFor('leads.id', 'lead_id', '$' + params.length)}`;
+    }
     const r = await pool.query(
       `select id, location_id, pipeline_status, guardian_name, first_name, last_name,
               child_name, child_age, email, source, trial_on, created_at
@@ -275,7 +313,7 @@ export async function listPipeline(
          and pipeline_status = any ($2::text[])
          and ($3::text is null
               or guardian_name ilike $3 or first_name ilike $3 or last_name ilike $3
-              or child_name ilike $3 or email ilike $3)
+              or child_name ilike $3 or email ilike $3)${eventClause}
        order by coalesce(trial_on, created_at::date) desc nulls last, created_at desc
        limit 500`,
       params,
@@ -284,6 +322,11 @@ export async function listPipeline(
   } else {
     const memberStatus = MEMBER_STATUS_OF[bucket];
     const params: unknown[] = [scope, memberStatus, like];
+    let eventClause = '';
+    if (eventId) {
+      params.push(eventId);
+      eventClause = `\n         and ${eventClauseFor('m.id', 'member_id', '$' + params.length)}`;
+    }
     const r = await pool.query(
       `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status,
               m.program_label, m.rank_label, m.hold_reason, m.hold_resume_on,
@@ -295,7 +338,7 @@ export async function listPipeline(
        left join plans p on p.id = ms.plan_id
        where ($1::text[] is null or m.location_id = any ($1::text[]))
          and m.status = $2
-         and ($3::text is null or m.first_name ilike $3 or m.last_name ilike $3)
+         and ($3::text is null or m.first_name ilike $3 or m.last_name ilike $3)${eventClause}
        order by m.last_name, m.first_name
        limit 500`,
       params,
@@ -310,6 +353,7 @@ export async function listPipeline(
       scope: scope === null ? null : scope,
       counts,
       rows,
+      eventFilter: eventId ? { eventId, mode: eventMode } : null,
       readOnly: true,
       live: false,
     },
@@ -672,6 +716,8 @@ export async function handleMembersPipeline(ctx: {
       status: ctx.search.get('status') || undefined,
       location: ctx.search.get('locationId') || ctx.search.get('location') || undefined,
       q: ctx.search.get('q') || undefined,
+      eventId: ctx.search.get('eventId') || undefined,
+      eventMode: ctx.search.get('eventMode') || undefined,
     });
   }
   const handler = ACTIONS[ctx.parts[3]];
