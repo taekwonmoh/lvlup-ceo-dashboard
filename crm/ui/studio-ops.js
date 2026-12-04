@@ -793,7 +793,7 @@
     }
     var empty = schools.length ? '' : '<p class="quiet">No school is assigned to this login.</p>';
     return '<section class="pulse vital" aria-label="Vital Stats"><div class="pulse-head"><h2>Vital Stats</h2><p class="meta">' + esc(title) + '. Sandbox totals. Belt testing is included with tuition. Nothing was sent or charged.</p></div>' +
-      empty + '<div class="vital-feature">' + vitalTrendsHtml(ctx, schools) + '<p class="vital-today-kicker">Today</p><div class="kpis vital-kpis vital-today">' + tiles + '</div><p class="meta">Projected is collected plus 96% of tuition still ahead this month.</p></div>' + tuitionCard(ctx, report, picked.scope) + breakdown + '</section>';
+      empty + '<div class="vital-feature">' + vitalTrendsHtml(ctx, schools) + '<p class="vital-today-kicker">Today</p><div class="kpis vital-kpis vital-today">' + tiles + '</div><p class="meta">Projected is collected plus 96% of tuition still ahead this month.</p></div>' + (ctx.afterToday || '') + tuitionCard(ctx, report, picked.scope) + breakdown + '</section>';
   }
 
   function switcher(ctx) {

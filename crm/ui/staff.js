@@ -1012,10 +1012,24 @@
     });
   }
 
+  function homeGreeting() {
+    var first = hqGreetName();
+    var h = new Date().getHours();
+    var hi = h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
+    var n = hqSchoolCount();
+    var m = classesHere(store.today).length;
+    return '<div class="home-greeting"><h1>' + hi + (first ? ', ' + esc(first) : '') + '</h1>' +
+      '<p class="hq-dayline">' + esc(hqDayLine(n, m)) + '</p></div>';
+  }
+
   function today() {
     var view = ui.todayView === 'tasks' ? 'tasks' : ui.todayView === 'lobby' ? 'lobby' : 'desk';
-    var pulse = view === 'desk' && window.CrmStudio ? window.CrmStudio.pulseHtml(studioCtx()) : '';
+    // The scrollable event banners sit inside the Vital Stats block, between the
+    // Today tiles and the Monthly Tuition Check (passed to pulseHtml as afterToday).
     var strip = view === 'desk' ? eventsStrip() : '';
+    var pulse = view === 'desk' && window.CrmStudio
+      ? window.CrmStudio.pulseHtml(Object.assign({}, studioCtx(), { afterToday: strip }))
+      : '';
     var attention = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.feedHtml(studioCtx()) : '';
     var ask = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.askHtml(studioCtx()) : '';
     var body = view === 'lobby' ? window.CrmStudio.lobbyHtml(studioCtx()) : frontDesk();
@@ -1024,15 +1038,14 @@
         '<button type="button" data-act="open-enroll">🥋 Enroll or upgrade someone</button>' +
         '<button type="button" data-act="open-giftcards">🎁 Issue a gift card</button>' +
         '</div>' : '') + '</div>';
-    // Lead with the Vital Stats dashboard (the at-a-glance KPIs); the operational
-    // blocks — front desk (who's here / what's next), the needs-attention queue,
-    // events and Ask — sit below in a collapsible section so the home stays calm.
-    // Routine (enroll, gift cards) is self-serve behind "＋ New".
-    var opsInner = body + attention + strip + ask;
+    // Greeting at the top, then the Vital Stats dashboard (with the event banners
+    // between the Today tiles and the tuition check). The operational blocks sit
+    // below in a collapsible section. Routine (enroll, gift cards) behind "＋ New".
+    var opsInner = body + attention + ask;
     var ops = view === 'desk'
       ? '<details class="home-ops"' + (ui.homeOpsOpen === false ? '' : ' open') + '><summary><span>Front desk &amp; what needs you</span></summary><div class="home-ops-body">' + opsInner + '</div></details>'
       : opsInner;
-    return '<h1>Today</h1>' + enrollCta + pulse + todaySwitch(view) + ops;
+    return homeGreeting() + enrollCta + pulse + todaySwitch(view) + ops;
   }
 
   function partyTeaser() {
@@ -3686,11 +3699,6 @@
 
   function hqSummarySection() {
     var summary = hqData();
-    var kpiModel = hqKpiModel(summary, hqMovement());
-    var kpiRow = '<div class="kpis hq-tiles" aria-label="Revenue, attrition, new members, and ARM">' +
-      ['revenue', 'attrition', 'members', 'arm'].map(function (id) { return hqKpiTile(id, kpiModel); }).join('') +
-      '</div>';
-
     var slots = summary.classesToday || [];
     var teaching = teachingTodayHtml(slots);
 
@@ -3704,11 +3712,7 @@
         '<span class="meta">' + esc((ev.startsOn ? rules.prettyDate(ev.startsOn) + ' · ' : '') + uiLib.school(ev.locationId).name) + '</span>' + fillBar + '</div>';
     }).join('') : '<p class="quiet">No upcoming events in this scope.</p>';
 
-    return '<section class="hq-home" aria-label="HQ summary">' +
-      hqHeaderHtml(summary) +
-      kpiRow +
-      hqDetailPanel(summary) +
-      hqLaunchRow() +
+    return '<section class="hq-home" aria-label="Today at a glance">' +
       '<div class="teach-wrap"><h3 class="hq-sub">Teaching today</h3>' + teaching + '</div>' +
       birthdaysInClassHtml(summary) +
       '<h3 class="hq-sub">Upcoming events · fill</h3><div class="ev-list">' + eventRows + '</div>' +

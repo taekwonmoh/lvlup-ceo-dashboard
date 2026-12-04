@@ -3389,3 +3389,8 @@ body[data-app="staff"] .gd-mail-btn {
 }
 .roster-bulk .chip.bulk-go:hover { filter: brightness(1.05); }
 .aud-channel { margin: 2px 0 10px; }
+
+/* Staff home greeting (top of the page). */
+.home-greeting { margin: 0 0 6px; }
+.home-greeting h1 { margin: 0; }
+.home-greeting .hq-dayline { margin: 2px 0 0; }
