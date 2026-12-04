@@ -3059,10 +3059,52 @@
       revenue: revenue,
       classesToday: hqSlotsToday(),
       upcomingEvents: hqEvents(),
+      birthdaysInClass: hqBirthdaysSample(),
       readOnly: true,
       live: false,
       sample: true,
     };
+  }
+
+  // Birthdays-in-class heads-up (GET /v1/hq/summary -> birthdaysInClass): students
+  // whose birthday lands on a day their school holds a class they attend. This is
+  // the offline/demo fallback; the live list comes from hqData().birthdaysInClass.
+  // Self-contained home-render block (hqBirthdaysSample + birthdaysInClassHtml).
+  function hqBirthdaysSample() {
+    var scope = store.schoolScope || 'all';
+    var base = scope === 'all' ? 'waunakee' : scope;
+    if (!inView(base)) return [];
+    var ninja = brandOfSchool(base) === 'goninja';
+    var dow = new Date(store.today + 'T12:00:00Z').getUTCDay();
+    return [{
+      memberId: 'bday-sample-1',
+      name: 'Avery Sample',
+      locationId: base,
+      brand: brandOfSchool(base),
+      date: store.today,
+      weekday: dow,
+      turnsAge: 9,
+      classes: [{ title: ninja ? 'Ninja class' : 'Tigers', program: ninja ? 'goninja' : 'tigers', startLocal: '16:00' }],
+    }];
+  }
+
+  function birthdaysInClassHtml(summary) {
+    var rows = (summary && summary.birthdaysInClass) || [];
+    if (!rows.length) return '';
+    var items = rows.map(function (b) {
+      var isToday = b.date === store.today;
+      var when = isToday ? 'Today' : rules.prettyDate(b.date);
+      var age = (b.turnsAge != null && b.turnsAge > 0) ? ('turns ' + b.turnsAge) : '';
+      var meta = [when, age, uiLib.school(b.locationId).name].filter(Boolean).join(' · ');
+      var classes = (b.classes || []).map(function (c) {
+        return esc(c.title) + (c.startLocal ? ' · ' + esc(rules.prettyTime(c.startLocal)) : '');
+      }).join('  ·  ');
+      return '<div class="card bday-row"><div class="split"><strong>🎂 ' + esc(b.name) + '</strong>' +
+        (isToday ? '<span class="badge ok">In class today</span>' : '') + '</div>' +
+        '<span class="meta">' + esc(meta) + '</span>' +
+        (classes ? '<span class="meta">' + classes + '</span>' : '') + '</div>';
+    }).join('');
+    return '<div class="bday-wrap"><h3 class="hq-sub">Birthdays in class</h3><div class="bday-list">' + items + '</div></div>';
   }
 
   function hqData() {
@@ -3513,6 +3555,7 @@
       hqDetailPanel(summary) +
       hqLaunchRow() +
       '<div class="teach-wrap"><h3 class="hq-sub">Teaching today</h3>' + teaching + '</div>' +
+      birthdaysInClassHtml(summary) +
       '<h3 class="hq-sub">Upcoming events · fill</h3><div class="ev-list">' + eventRows + '</div>' +
       '</section>';
   }
