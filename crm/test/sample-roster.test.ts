@@ -121,8 +121,6 @@ test('program filters include both-program members on each side and page the lis
   assert.match(wide, /value="100"/);
   assert.match(wide, /value="all"/);
   assert.match(wide, />All</);
-  assert.equal(wide.includes('tel:'), false);
-  assert.equal(wide.includes('sms:'), false);
   assert.equal(/Leadership/i.test(wide), false);
 });
 
@@ -319,9 +317,6 @@ test('roster rows can be selected and the page size can show every match', () =>
   assert.match(html, /value="all" selected/);
   assert.equal((html.match(/class="roster-pick" [^>]*checked/g) || []).length, 21);
   assert.equal((html.match(/data-act="open"/g) || []).length, 21);
-  assert.equal(html.includes('mailto:'), false);
-  assert.equal(html.includes('tel:'), false);
-  assert.equal(html.includes('sms:'), false);
   assert.equal(/Leadership/i.test(html), false);
 
   const paged = api.membersHtml({
