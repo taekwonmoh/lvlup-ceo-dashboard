@@ -496,3 +496,23 @@ body[data-app="member"] .sign-pad { border: 1px dashed var(--line-2); background
 body[data-app="member"] .sign-preview,
 body[data-app="member"] .sign-scroll { background: var(--surface); border: 1px solid var(--line-2); }
 body[data-app="member"] .textbtn { color: var(--accent); }
+
+/* Member billing self-service (My Billing). Preview/gated; theme-aware via the
+   portal.css tokens, so light and dark both read correctly. No horizontal
+   scroll — the rows wrap within the device column. */
+body[data-app="member"] .bill-balance .price { color: var(--ink); }
+body[data-app="member"] .bill-balance.attn { border-color: var(--warn-line); background: var(--warn-bg); }
+body[data-app="member"] .bill-row { align-items: center; gap: 12px; }
+body[data-app="member"] .bill-row strong { font-weight: 600; }
+body[data-app="member"] .bill-amt {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end;
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+body[data-app="member"] .bill-pill {
+  display: inline-block; padding: 2px 9px; border-radius: 999px;
+  font-size: 11px; font-weight: 700; line-height: 1.5; letter-spacing: .02em;
+  border: 1px solid transparent;
+}
+body[data-app="member"] .bill-pill.ok { color: var(--green); background: var(--green-bg); }
+body[data-app="member"] .bill-pill.wait { color: var(--warn-ink); background: var(--warn-bg); border-color: var(--warn-line); }
+body[data-app="member"] .bill-pill.bad { color: var(--bad); background: var(--bad-soft); }
