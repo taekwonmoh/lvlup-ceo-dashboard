@@ -54,3 +54,11 @@ body[data-app="event"] #app { min-height: 100vh; }
 .buyer-switch { margin-top: 8px; }
 .buyer-switch .text { color: var(--accent); font-weight: 650; background: none; border: none; padding: 4px 0; cursor: pointer; }
 .event-page select { min-height: 44px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); padding: 0 10px; font: inherit; width: 100%; }
+
+/* Family "Who's coming?" multi-member select on the member registration path. */
+.event-page .who-box { margin: 10px 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); display: flex; flex-direction: column; gap: 8px; }
+.event-page .who-head { margin: 0; font-size: 12px; font-weight: 700; letter-spacing: 0.02em; text-transform: uppercase; color: var(--muted); }
+.event-page .who-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); font-size: 15px; color: var(--fg); cursor: pointer; min-height: 44px; }
+.event-page .who-row input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
+.event-page .who-row .who-name { font-weight: 600; }
+.event-page .who-row .who-price { margin-left: auto; color: var(--muted); font-size: 14px; }

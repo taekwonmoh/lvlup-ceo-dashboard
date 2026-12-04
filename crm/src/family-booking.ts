@@ -1,0 +1,597 @@
+/**
+ * Family multi-member booking & event registration.
+ *
+ * Today a parent books ONE family member at a time: they tap a child in the member
+ * app's family switcher, then book a class or register for an event for just that
+ * child. The Go Ninja CAMP flow already lets a parent add several children in one
+ * checkout; this module brings that same "pick several of my kids and do it once"
+ * convenience to the two everyday flows — a class seat and a persisted CRM event —
+ * WITHOUT forking either backend.
+ *
+ * It is a thin orchestrator over the shipped per-member paths:
+ *   - CLASS: it reuses `bookClassSeat` (booking-capacity.ts) once per selected member.
+ *     That path already locks the session row, enforces capacity (full → waitlist),
+ *     refuses a double-book, scopes the member to the signed-in family, and NEVER
+ *     charges. Booking each member through it in turn gives capacity → waitlist PER
+ *     MEMBER for free (the second booker counts the seats the first one just took).
+ *   - EVENT: it reuses the pure pricing / capacity helpers from events-public.ts
+ *     (`basePriceCents`, `spotsLeft`, `isFull`, `tiersForBuyer`). Event registration
+ *     there is PREVIEW-only — it persists nothing and charges nothing — so the family
+ *     path is preview too: one member-priced quote per child, with the overflow past
+ *     capacity marked waitlisted.
+ *
+ * Household scope is the hard rule: a parent may book / register ONLY their own
+ * family members. Any member id outside the signed-in actor's household is rejected
+ * with the same 404 the per-member routes use, so the endpoint never reveals another
+ * family's member.
+ *
+ * Gating mirrors the existing flows. The class path is gated by BOOKING_ENABLED: OFF
+ * (the default) it returns a PREVIEW of what each member's seat WOULD be and writes
+ * nothing; ON it books each member live through `bookClassSeat`. The event path is
+ * always preview (events-public persists nothing). Neither path charges — every
+ * result carries `charged: false`.
+ */
+import type { Actor } from './auth.ts';
+import { CrmError } from './errors.ts';
+import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
+import { sessionSeatCapacity } from './eligibility.ts';
+import { familyHasLocationAccess } from './schedule-booking.ts';
+import {
+  bookClassSeat,
+  bookingEnabled,
+  seatDecision,
+  type BookingEnv,
+} from './booking-capacity.ts';
+import {
+  basePriceCents,
+  spotsLeft,
+  isFull,
+  tiersForBuyer,
+  type PublicEvent,
+  type PublicTier,
+} from './events-public.ts';
+import { priceLabel } from './event-links.ts';
+
+export type FamilyBookingEnv = BookingEnv & { EVENT_PUBLIC_BOOKING_ENABLED?: string };
+
+/** The live-event flag, read the same way as every other gate: on only for '1'. */
+export function eventRegistrationEnabled(env: FamilyBookingEnv | null | undefined): boolean {
+  return env?.EVENT_PUBLIC_BOOKING_ENABLED === '1';
+}
+
+// ---------------------------------------------------------------------------
+// Household resolution — a parent's OWN members only.
+// ---------------------------------------------------------------------------
+
+export type FamilyMember = {
+  id: string;
+  familyId: string | null;
+  firstName: string;
+  lastName: string;
+  locationId: string;
+};
+
+type MemberRow = {
+  id: string;
+  family_id: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  location_id: string | null;
+};
+
+function toFamilyMember(row: MemberRow): FamilyMember {
+  return {
+    id: String(row.id),
+    familyId: row.family_id == null ? null : String(row.family_id),
+    firstName: String(row.first_name || ''),
+    lastName: String(row.last_name || ''),
+    locationId: String(row.location_id || ''),
+  };
+}
+
+/** Only a signed-in parent (guardian) or member may use the family flows. */
+function requireFamilyActor(actor: Actor | null): Actor {
+  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  if (actor.role !== 'guardian' && actor.role !== 'member') {
+    throw new CrmError(403, 'forbidden', 'A family account books for its own members.');
+  }
+  return actor;
+}
+
+/**
+ * Every member the signed-in actor is allowed to act for. A guardian gets the whole
+ * household (every member whose family_id is on the actor); a member-role actor gets
+ * only themselves. Read-only.
+ */
+export async function loadHouseholdMembers(db: Sql, actor: Actor): Promise<FamilyMember[]> {
+  if (actor.role === 'member') {
+    if (!actor.memberId) return [];
+    const row = await db.query(
+      `select id, family_id, first_name, last_name, location_id from members where id = $1`,
+      [actor.memberId],
+    );
+    // A member actor may act only for its own record, and only when that record is
+    // in a family the token carries.
+    return (row.rows as MemberRow[])
+      .filter(r => r.family_id == null || actor.familyIds.includes(String(r.family_id)))
+      .map(toFamilyMember);
+  }
+  const families = actor.familyIds.filter(Boolean);
+  if (!families.length) return [];
+  const rows = await db.query(
+    `select id, family_id, first_name, last_name, location_id
+     from members where family_id = any($1::uuid[])
+     order by first_name, last_name, id`,
+    [families],
+  );
+  return (rows.rows as MemberRow[]).map(toFamilyMember);
+}
+
+/**
+ * Resolve the requested member ids against the actor's household, preserving the
+ * requested order with duplicates removed. Any id that is not a member of the
+ * actor's own household is a 404 — the same answer the per-member routes give, so
+ * the endpoint never confirms another family's member even exists.
+ */
+export async function resolveFamilySelection(
+  db: Sql,
+  actor: Actor,
+  requested: unknown,
+): Promise<FamilyMember[]> {
+  const ids: string[] = [];
+  const raw = Array.isArray(requested) ? requested : [];
+  for (const item of raw) {
+    const id = assertUuid(String(item == null ? '' : item));
+    if (!ids.includes(id)) ids.push(id);
+  }
+  if (!ids.length) throw new CrmError(400, 'no_members', 'Pick at least one family member.');
+  if (ids.length > 12) throw new CrmError(400, 'too_many_members', 'That is too many members for one booking.');
+
+  const household = await loadHouseholdMembers(db, actor);
+  const byId = new Map(household.map(m => [m.id, m]));
+  const selected: FamilyMember[] = [];
+  for (const id of ids) {
+    const member = byId.get(id);
+    if (!member) throw new CrmError(404, 'not_found', 'Not found.');
+    selected.push(member);
+  }
+  return selected;
+}
+
+// ---------------------------------------------------------------------------
+// CLASS booking — reuse bookClassSeat per member.
+// ---------------------------------------------------------------------------
+
+export type ClassMemberOutcome = {
+  memberId: string;
+  memberName: string;
+  /** booked | waitlisted | already (already on the class) | unavailable | failed */
+  result: 'booked' | 'waitlisted' | 'already' | 'unavailable' | 'failed';
+  bookingId: string | null;
+  message: string;
+  charged: false;
+};
+
+export type FamilyClassResult = {
+  mode: 'live' | 'preview';
+  enabled: boolean;
+  sessionId: string;
+  locationId: string;
+  persisted: boolean;
+  charged: false;
+  booked: number;
+  waitlisted: number;
+  results: ClassMemberOutcome[];
+};
+
+type SessionRow = {
+  id: string;
+  location_id: string;
+  capacity: number;
+  waitlist_capacity: number;
+  status: string;
+};
+
+async function loadSession(db: Sql, sessionId: string): Promise<SessionRow> {
+  const found = await db.query(
+    `select id, location_id, capacity, waitlist_capacity, status from class_sessions where id = $1`,
+    [sessionId],
+  );
+  if (!found.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+  return found.rows[0] as SessionRow;
+}
+
+/**
+ * A read-only PREVIEW of what each selected member's seat would be, used when the
+ * live gate is off. It never writes. It reuses the shared pure `seatDecision`, and
+ * it walks the members in order so the running seat count rolls the overflow to the
+ * waitlist exactly as the live per-member path would. A member already holding an
+ * active seat shows `already`; a member whose membership does not reach the school
+ * shows `unavailable`.
+ */
+async function previewClassSeats(
+  db: Sql,
+  session: SessionRow,
+  members: FamilyMember[],
+): Promise<ClassMemberOutcome[]> {
+  const school = String(session.location_id);
+  const ids = members.map(m => m.id);
+  const held = await db.query(
+    `select member_id from bookings
+     where session_id = $1 and member_id = any($2::uuid[]) and status in ('booked', 'waitlist')`,
+    [session.id, ids],
+  );
+  const alreadyIds = new Set((held.rows as Array<{ member_id: string }>).map(r => String(r.member_id)));
+
+  const bookedRow = await db.query(
+    `select count(*)::int as n from bookings where session_id = $1 and status = 'booked'`,
+    [session.id],
+  );
+  const waitRow = await db.query(
+    `select count(*)::int as n from bookings where session_id = $1 and status = 'waitlist'`,
+    [session.id],
+  );
+  let bookedCount = Number(bookedRow.rows[0]?.n || 0);
+  let waitlistCount = Number(waitRow.rows[0]?.n || 0);
+  const capacity = sessionSeatCapacity(Number(session.capacity));
+  const waitlistCapacity = Number(session.waitlist_capacity);
+
+  const outcomes: ClassMemberOutcome[] = [];
+  for (const member of members) {
+    const name = memberName(member);
+    if (alreadyIds.has(member.id)) {
+      outcomes.push({ memberId: member.id, memberName: name, result: 'already', bookingId: null, message: `${name} is already on this class.`, charged: false });
+      continue;
+    }
+    if (session.status !== 'scheduled') {
+      outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: 'That class is not open for booking.', charged: false });
+      continue;
+    }
+    const reaches = await familyHasLocationAccess(db, member.id, school);
+    if (!reaches) {
+      outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: `${name}'s membership is not valid at this school.`, charged: false });
+      continue;
+    }
+    const decision = seatDecision({ bookedCount, capacity, waitlistCount, waitlistCapacity });
+    if (decision === 'booked') {
+      bookedCount += 1;
+      outcomes.push({ memberId: member.id, memberName: name, result: 'booked', bookingId: null, message: `${name} would be booked.`, charged: false });
+    } else if (decision === 'waitlist') {
+      waitlistCount += 1;
+      outcomes.push({ memberId: member.id, memberName: name, result: 'waitlisted', bookingId: null, message: `${name} would join the waitlist.`, charged: false });
+    } else {
+      outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: 'That class is full.', charged: false });
+    }
+  }
+  return outcomes;
+}
+
+function memberName(member: FamilyMember): string {
+  const full = `${member.firstName} ${member.lastName}`.trim();
+  return full || 'That member';
+}
+
+/**
+ * Map one `bookClassSeat` outcome (its happy body, or the CrmError it throws) to a
+ * per-member result. A full class or an already-booked member is a normal per-member
+ * outcome here, NOT a hard failure — one member's full seat must not abort the rest.
+ */
+function classOutcomeFromError(member: FamilyMember, err: unknown): ClassMemberOutcome {
+  const name = memberName(member);
+  if (err instanceof CrmError) {
+    if (err.code === 'already_booked') return { memberId: member.id, memberName: name, result: 'already', bookingId: null, message: `${name} is already on this class.`, charged: false };
+    if (err.code === 'full') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: 'That class is full.', charged: false };
+    if (err.code === 'no_location_access') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: `${name}'s membership is not valid at this school.`, charged: false };
+    if (err.code === 'session_closed') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: 'That class is not open for booking.', charged: false };
+    return { memberId: member.id, memberName: name, result: 'failed', bookingId: null, message: err.message, charged: false };
+  }
+  throw err; // a non-CrmError (e.g. a real DB fault) is not a per-member outcome.
+}
+
+/**
+ * Book a class for several of the signed-in parent's own family members at once.
+ * Household-scoped. Gated by BOOKING_ENABLED: off ⇒ a read-only PREVIEW of each
+ * member's seat; on ⇒ each member is booked live through the shipped `bookClassSeat`
+ * path (capacity → waitlist, double-book guard, ownership, no charge). Returns a
+ * per-member result either way; nothing here ever charges.
+ */
+export async function bookFamilyForClass(
+  pool: SqlPool,
+  env: FamilyBookingEnv | null | undefined,
+  input: { actor: Actor | null; sessionId: unknown; memberIds: unknown },
+): Promise<FamilyClassResult> {
+  const actor = requireFamilyActor(input.actor);
+  const sessionId = assertUuid(String(input.sessionId == null ? '' : input.sessionId));
+  const members = await resolveFamilySelection(pool, actor, input.memberIds);
+  const session = await loadSession(pool, sessionId);
+
+  // Gate OFF — a read-only preview, no writes, no charge.
+  if (!bookingEnabled(env ?? undefined)) {
+    const results = await previewClassSeats(pool, session, members);
+    return summariseClass(session, results, { enabled: false, mode: 'preview', persisted: false });
+  }
+
+  // Gate ON — book each member live through the existing per-member path, in order,
+  // so capacity rolls to the waitlist per member. A per-member capacity/double-book
+  // result is caught and recorded; a real fault still throws.
+  const results: ClassMemberOutcome[] = [];
+  for (const member of members) {
+    try {
+      const res = await bookClassSeat(pool, actor, { sessionId, memberId: member.id }, env ?? {});
+      if (res.status === 201 && res.body && typeof res.body === 'object') {
+        const body = res.body as { result?: string; id?: string };
+        const booked = body.result === 'booked';
+        results.push({
+          memberId: member.id,
+          memberName: memberName(member),
+          result: booked ? 'booked' : 'waitlisted',
+          bookingId: body.id ? String(body.id) : null,
+          message: booked ? `${memberName(member)} is booked.` : `${memberName(member)} is on the waitlist.`,
+          charged: false,
+        });
+      } else {
+        // A disabled/other non-201 (should not happen with the gate on) → failed.
+        results.push({ memberId: member.id, memberName: memberName(member), result: 'failed', bookingId: null, message: 'Booking was not accepted.', charged: false });
+      }
+    } catch (err) {
+      results.push(classOutcomeFromError(member, err));
+    }
+  }
+  return summariseClass(session, results, { enabled: true, mode: 'live', persisted: results.some(r => r.bookingId) });
+}
+
+function summariseClass(
+  session: SessionRow,
+  results: ClassMemberOutcome[],
+  flags: { enabled: boolean; mode: 'live' | 'preview'; persisted: boolean },
+): FamilyClassResult {
+  return {
+    mode: flags.mode,
+    enabled: flags.enabled,
+    sessionId: String(session.id),
+    locationId: String(session.location_id),
+    persisted: flags.persisted,
+    charged: false,
+    booked: results.filter(r => r.result === 'booked').length,
+    waitlisted: results.filter(r => r.result === 'waitlisted').length,
+    results,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// EVENT registration — reuse the events-public pricing / capacity helpers.
+// Preview only (events-public persists nothing, charges nothing).
+// ---------------------------------------------------------------------------
+
+export type EventMemberOutcome = {
+  memberId: string;
+  memberName: string;
+  result: 'registered' | 'waitlisted';
+  tierId: string | null;
+  priceCents: number;
+  priceLabel: string;
+  charged: false;
+};
+
+export type FamilyEventResult = {
+  mode: 'preview';
+  enabled: boolean;
+  eventId: string;
+  name: string;
+  tierId: string | null;
+  persisted: false;
+  charged: false;
+  registered: number;
+  waitlisted: number;
+  subtotalCents: number;
+  subtotalLabel: string;
+  results: EventMemberOutcome[];
+};
+
+type EventRow = {
+  id: string;
+  slug: string | null;
+  name: string | null;
+  brand: string | null;
+  location_id: string | null;
+  event_type: string | null;
+  starts_on: string | null;
+  ends_on: string | null;
+  start_time: string | null;
+  end_time: string | null;
+  description: string | null;
+  capacity: number | null;
+  registered: number | null;
+  member_price_cents: number | null;
+  non_member_price_cents: number | null;
+  published: boolean | null;
+  spots_display: string | null;
+};
+
+type TierRow = {
+  id: string;
+  name: string | null;
+  amount_cents: number | null;
+  member_only: boolean | null;
+  capacity: number | null;
+  sort: number | null;
+};
+
+function intOr(value: unknown, fallback: number): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round(n) : fallback;
+}
+
+function nullableInt(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round(n) : null;
+}
+
+/**
+ * Load a persisted event by id, as a `PublicEvent`, so the exported events-public
+ * pricing / capacity helpers can be reused verbatim. Read-only. Returns null when no
+ * such event exists (the dispatcher turns that into a 404).
+ */
+export async function loadPublicEventById(db: Sql, eventId: string): Promise<PublicEvent | null> {
+  const id = assertUuid(String(eventId || ''));
+  const found = await db.query(
+    `select id, slug, name, brand, location_id, event_type, starts_on, ends_on,
+            start_time, end_time, description, capacity, registered,
+            member_price_cents, non_member_price_cents, published, spots_display
+     from events where id = $1 limit 1`,
+    [id],
+  );
+  const row = found.rows[0] as EventRow | undefined;
+  if (!row) return null;
+  const tierRows = await db.query(
+    `select id, name, amount_cents, member_only, capacity, sort
+     from event_price_tiers where event_id = $1 and active = true
+     order by sort, name`,
+    [row.id],
+  );
+  const tiers: PublicTier[] = (tierRows.rows as TierRow[]).map(t => ({
+    id: String(t.id),
+    name: String(t.name ?? ''),
+    amountCents: intOr(t.amount_cents, 0),
+    memberOnly: t.member_only === true,
+    capacity: nullableInt(t.capacity),
+    sort: intOr(t.sort, 0),
+  }));
+  return {
+    id: String(row.id),
+    slug: String(row.slug ?? ''),
+    name: String(row.name ?? ''),
+    brand: row.brand === 'goninja' ? 'goninja' : 'lvlup',
+    locationId: row.location_id == null ? null : String(row.location_id),
+    eventType: String(row.event_type ?? 'other'),
+    startsOn: row.starts_on == null ? null : String(row.starts_on),
+    endsOn: row.ends_on == null ? null : String(row.ends_on),
+    startTime: row.start_time == null ? null : String(row.start_time),
+    endTime: row.end_time == null ? null : String(row.end_time),
+    description: row.description == null ? null : String(row.description),
+    capacity: nullableInt(row.capacity),
+    registered: intOr(row.registered, 0),
+    memberPriceCents: intOr(row.member_price_cents, 0),
+    nonMemberPriceCents: intOr(row.non_member_price_cents, 0),
+    published: row.published === true,
+    tiers: tiers.slice().sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)),
+    spotsDisplay: (['precise', 'half', 'limited', 'none'].includes(String(row.spots_display))
+      ? String(row.spots_display) : 'precise') as PublicEvent['spotsDisplay'],
+  };
+}
+
+/**
+ * Register several of the signed-in parent's own family members for one persisted
+ * event. Household-scoped. MEMBER pricing per child (the member price, or a chosen
+ * price tier), reusing the events-public `basePriceCents`. Capacity → the overflow
+ * members are waitlisted, walked in order against the event's real spots-left. This
+ * mirrors events-public: it is PREVIEW only — it persists nothing and charges
+ * nothing — so the family path does too. Guests are not part of this flow (a guest
+ * registers one at a time on the public page).
+ */
+export async function registerFamilyForEvent(
+  pool: SqlPool,
+  env: FamilyBookingEnv | null | undefined,
+  input: { actor: Actor | null; eventId: unknown; memberIds: unknown; tier?: unknown },
+): Promise<FamilyEventResult> {
+  const actor = requireFamilyActor(input.actor);
+  const members = await resolveFamilySelection(pool, actor, input.memberIds);
+  const event = await loadPublicEventById(pool, String(input.eventId == null ? '' : input.eventId));
+  if (!event) throw new CrmError(404, 'not_found', 'Event not found.');
+
+  const tierId = input.tier == null || input.tier === '' ? null : String(input.tier);
+  // Validate the tier up front against the member buyer (a member may pick any tier,
+  // member-only included). basePriceCents throws on an unknown or guest-blocked tier.
+  if (tierId) {
+    const allowed = tiersForBuyer(event, 'member').some(t => t.id === tierId);
+    if (!allowed) throw new CrmError(400, 'bad_tier', 'That price tier is not on this event.');
+  }
+  const priceCents = basePriceCents(event, 'member', tierId);
+  const label = priceLabel(priceCents);
+
+  // Capacity → waitlist, walked in order: the first `remaining` members register,
+  // the rest are waitlisted. A null capacity (open event) registers everyone.
+  let remaining = spotsLeft(event);
+  const full = isFull(event);
+  const results: EventMemberOutcome[] = members.map(member => {
+    let status: EventMemberOutcome['result'];
+    if (full) {
+      status = 'waitlisted';
+    } else if (remaining == null) {
+      status = 'registered';
+    } else if (remaining > 0) {
+      status = 'registered';
+      remaining -= 1;
+    } else {
+      status = 'waitlisted';
+    }
+    return {
+      memberId: member.id,
+      memberName: memberName(member),
+      result: status,
+      tierId,
+      priceCents,
+      priceLabel: label,
+      charged: false,
+    };
+  });
+
+  const registered = results.filter(r => r.result === 'registered').length;
+  const subtotalCents = results.reduce((sum, r) => sum + r.priceCents, 0);
+  return {
+    mode: 'preview',
+    enabled: eventRegistrationEnabled(env),
+    eventId: event.id,
+    name: event.name,
+    tierId,
+    persisted: false,
+    charged: false,
+    registered,
+    waitlisted: results.length - registered,
+    subtotalCents,
+    subtotalLabel: priceLabel(subtotalCents),
+    results,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Dispatcher — authenticated family routes. Additive.
+//   POST /v1/family/class-bookings      { sessionId, memberIds }
+//   POST /v1/family/event-registrations { eventId, memberIds, tier? }
+// ---------------------------------------------------------------------------
+
+export function isFamilyBookingPath(method: string, parts: string[]): boolean {
+  if (method !== 'POST' || parts[0] !== 'v1' || parts[1] !== 'family') return false;
+  return parts.length === 3 && (parts[2] === 'class-bookings' || parts[2] === 'event-registrations');
+}
+
+export async function handleFamilyBooking(input: {
+  method: string;
+  parts: string[];
+  body: Record<string, unknown>;
+  actor: Actor | null;
+  pool: SqlPool;
+  env: FamilyBookingEnv;
+}): Promise<{ status: number; body: unknown }> {
+  const { parts, body, actor, pool, env } = input;
+  try {
+    if (parts[2] === 'class-bookings') {
+      const result = await bookFamilyForClass(pool, env, {
+        actor,
+        sessionId: body.sessionId ?? body.session_id,
+        memberIds: body.memberIds ?? body.member_ids,
+      });
+      return { status: 200, body: { booking: result, charges: false } };
+    }
+    const result = await registerFamilyForEvent(pool, env, {
+      actor,
+      eventId: body.eventId ?? body.event_id,
+      memberIds: body.memberIds ?? body.member_ids,
+      tier: body.tier ?? body.tierId ?? body.tier_id,
+    });
+    return { status: 200, body: { registration: result, charges: false } };
+  } catch (err) {
+    rethrowDb(err);
+  }
+}
