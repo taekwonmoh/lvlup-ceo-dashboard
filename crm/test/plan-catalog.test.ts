@@ -70,7 +70,17 @@ function makeMock(seed: { plans?: Row[]; addons?: Row[]; memberships?: Row[]; en
     amount_cents: p.amount_cents, interval: p.interval, active: p.active,
     membership_frequency: p.membership_frequency ?? null, tier: p.tier ?? null,
     billing_term: p.billing_term ?? null, prepaid_amount_cents: p.prepaid_amount_cents ?? null,
+    // Membership-config columns (migration 085 + reused 012 columns).
+    sessions_per_period: p.sessions_per_period ?? null, attendance_period: p.attendance_period ?? null,
+    session_rollover: p.session_rollover ?? false, membership_capacity: p.membership_capacity ?? null,
+    pricing_type: p.pricing_type ?? null, billing_interval: p.billing_interval ?? null,
+    billing_period: p.billing_period ?? null, max_payments: p.max_payments ?? null,
+    start_on_first_checkin: p.start_on_first_checkin ?? false,
+    signup_fee_cents: p.signup_fee_cents ?? 0, late_fee_cents: p.late_fee_cents ?? 0,
+    late_fee_days: p.late_fee_days ?? 0,
   });
+  const programAccess: Row[] = [];
+  const familyDiscounts: Row[] = [];
   const addonCols = (a: Row) => ({
     id: a.id, location_id: a.location_id, name: a.name, kind: a.kind,
     team_kind: a.team_kind ?? null, amount_cents: a.amount_cents, one_time: a.one_time, active: a.active,
@@ -112,6 +122,10 @@ function makeMock(seed: { plans?: Row[]; addons?: Row[]; memberships?: Row[]; en
         id, location_id: params[0], name: params[1], program: params[2], amount_cents: params[3],
         interval: params[4], active: params[5], membership_frequency: params[6], tier: params[7],
         billing_term: params[8], prepaid_amount_cents: params[9],
+        sessions_per_period: params[10], attendance_period: params[11], session_rollover: params[12],
+        membership_capacity: params[13], pricing_type: params[14], billing_interval: params[15],
+        billing_period: params[16], max_payments: params[17], start_on_first_checkin: params[18],
+        signup_fee_cents: params[19], late_fee_cents: params[20], late_fee_days: params[21],
       };
       plans.push(row);
       return { rows: [planCols(row)], rowCount: 1 };
@@ -127,7 +141,46 @@ function makeMock(seed: { plans?: Row[]; addons?: Row[]; memberships?: Row[]; en
       const p = plans.find(x => x.id === params[0])!;
       p.name = params[1]; p.amount_cents = params[2]; p.membership_frequency = params[3];
       p.tier = params[4]; p.billing_term = params[5]; p.prepaid_amount_cents = params[6]; p.active = params[7];
+      p.sessions_per_period = params[8]; p.attendance_period = params[9]; p.session_rollover = params[10];
+      p.membership_capacity = params[11]; p.pricing_type = params[12]; p.billing_interval = params[13];
+      p.billing_period = params[14]; p.max_payments = params[15]; p.start_on_first_checkin = params[16];
+      p.signup_fee_cents = params[17]; p.late_fee_cents = params[18]; p.late_fee_days = params[19];
       return { rows: [planCols(p)], rowCount: 1 };
+    }
+    // --- plan_program_access + plan_family_discounts (migration 085) ---
+    if (q.startsWith('select plan_id, program, all_sessions from plan_program_access')) {
+      const idset = params[0] as string[];
+      const rows = programAccess.filter(a => idset.includes(a.plan_id));
+      return { rows: rows.map(a => ({ plan_id: a.plan_id, program: a.program, all_sessions: a.all_sessions })), rowCount: rows.length };
+    }
+    if (q.startsWith('select program, all_sessions from plan_program_access')) {
+      const rows = programAccess.filter(a => a.plan_id === params[0]);
+      return { rows: rows.map(a => ({ program: a.program, all_sessions: a.all_sessions })), rowCount: rows.length };
+    }
+    if (q.startsWith('delete from plan_program_access')) {
+      for (let i = programAccess.length - 1; i >= 0; i--) if (programAccess[i].plan_id === params[0]) programAccess.splice(i, 1);
+      return { rows: [], rowCount: 0 };
+    }
+    if (q.startsWith('insert into plan_program_access')) {
+      programAccess.push({ plan_id: params[0], program: params[1], all_sessions: params[2] });
+      return { rows: [], rowCount: 1 };
+    }
+    if (q.startsWith('select plan_id, ordinal, discount_kind') && q.includes('from plan_family_discounts')) {
+      const idset = params[0] as string[];
+      const rows = familyDiscounts.filter(f => idset.includes(f.plan_id));
+      return { rows: rows.map(f => ({ ...f })), rowCount: rows.length };
+    }
+    if (q.startsWith('select ordinal, discount_kind') && q.includes('from plan_family_discounts')) {
+      const rows = familyDiscounts.filter(f => f.plan_id === params[0]);
+      return { rows: rows.map(f => ({ ordinal: f.ordinal, discount_kind: f.discount_kind, percent_off: f.percent_off, amount_off_cents: f.amount_off_cents })), rowCount: rows.length };
+    }
+    if (q.startsWith('delete from plan_family_discounts')) {
+      for (let i = familyDiscounts.length - 1; i >= 0; i--) if (familyDiscounts[i].plan_id === params[0]) familyDiscounts.splice(i, 1);
+      return { rows: [], rowCount: 0 };
+    }
+    if (q.startsWith('insert into plan_family_discounts')) {
+      familyDiscounts.push({ plan_id: params[0], ordinal: params[1], discount_kind: params[2], percent_off: params[3], amount_off_cents: params[4] });
+      return { rows: [], rowCount: 1 };
     }
     // --- deletePlan ref checks ---
     if (q.includes('as refs from memberships where plan_id')) {

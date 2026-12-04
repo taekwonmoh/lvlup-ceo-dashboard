@@ -14,6 +14,23 @@
 <link rel="stylesheet" href="../ui/enroll.css">
 <link rel="stylesheet" href="../ui/giftcards.css">
 <link rel="stylesheet" href="../ui/pulse.css">
+<style>
+/* Membership configuration (GymDesk parity) — the two owner panels. Theme-aware
+   via portal.css tokens; falls back to existing admin classes for the fields. */
+.mc-config .mc-sample-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 12px; }
+.mc-panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.mc-panel { display: flex; flex-direction: column; gap: 14px; }
+.mc-panel h3 { margin: 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.mc-group { display: flex; flex-direction: column; gap: 8px; }
+.mc-group .mc-h { font-size: .82rem; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.mc-field { display: flex; flex-direction: column; gap: 6px; }
+.mc-access-row { justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.mc-access-row:last-child { border-bottom: 0; }
+.mc-check { display: flex; align-items: center; gap: 8px; }
+.mc-check input, .mc-allsessions input { width: auto; }
+.mc-allsessions { display: flex; align-items: center; gap: 6px; flex: none; }
+@media (max-width: 720px) { .mc-panels { grid-template-columns: 1fr; } }
+</style>
 </head>
 <body data-app="staff">
 <div id="app"></div>

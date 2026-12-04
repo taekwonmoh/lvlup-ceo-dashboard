@@ -3645,6 +3645,165 @@
       '<div class="stack admin-loc-list">' + rows + '</div></section>';
   }
 
+  // GymDesk-parity membership configuration. The two owner panels — "Access To
+  // Training" and "Pricing" — rendered for a sample plan. Preview/read-only while
+  // the plan-catalog write flag is off (PLAN_CATALOG_WRITE_ENABLED); the backend
+  // (plan-catalog.ts, migration 085) persists every field shown here. Never charges.
+  var MC_ACCESS_PROGRAMS = [
+    ['ata_instructor_certification', 'ATA Instructor Certification'],
+    ['athlete_development', 'Athlete Development Program'],
+    ['competition_team', 'Competition Team'],
+    ['events_camps', 'Events and Camps'],
+    ['fitboxing', 'Fitboxing'],
+    ['lvlup_legacy', 'LVLUP Legacy'],
+    ['mini_tigers', 'Mini Tigers'],
+    ['taekwondo', 'Taekwondo'],
+    ['tiger_leadership', 'Tiger Leadership Team'],
+    ['tigers', 'Tigers'],
+  ];
+
+  // A representative LVLUP membership, matching GymDesk's two config panels.
+  function mcSamplePlan() {
+    return {
+      name: 'Taekwondo — Standard (2×/week)',
+      amountCents: 16900,
+      // Panel 1 — Access To Training
+      sessionsPerPeriod: 2,
+      attendancePeriod: 'week',
+      membershipCapacity: null, // Unlimited
+      sessionRollover: false,
+      access: {
+        taekwondo: true,
+        competition_team: false,
+        events_camps: true,
+        tiger_leadership: false,
+      },
+      // Panel 2 — Pricing
+      pricingType: 'recurring',
+      billingInterval: 1,
+      billingPeriod: 'month',
+      maxPayments: null, // No Limit
+      startOnFirstCheckin: true,
+      signupFeeCents: 5000,
+      lateFeeCents: 2500,
+      lateFeeDays: 10,
+      family: {
+        2: { kind: 'percent', percentOff: 10 },
+        3: { kind: 'percent', percentOff: 20 },
+        4: { kind: 'amount', amountOffCents: 5000 },
+      },
+    };
+  }
+
+  function mcMoney(cents) {
+    return uiLib.money(Number(cents) || 0);
+  }
+
+  // A small segmented control rendered read-only (one option marked on).
+  function mcSegment(label, options, current) {
+    var btns = options.map(function (opt) {
+      var on = opt[0] === current;
+      return '<button type="button" class="' + (on ? 'on' : '') + '" aria-selected="' + (on ? 'true' : 'false') + '" disabled>' + esc(opt[1]) + '</button>';
+    }).join('');
+    return '<div class="mc-field"><span class="admin-label">' + esc(label) + '</span>' +
+      '<div class="segment" role="tablist">' + btns + '</div></div>';
+  }
+
+  function mcToggle(label, note, on) {
+    return '<label class="portal-toggle"><input type="checkbox"' + (on ? ' checked' : '') + ' disabled>' +
+      '<span><strong>' + esc(label) + '</strong>' + (note ? '<small>' + esc(note) + '</small>' : '') + '</span></label>';
+  }
+
+  // Panel 1 — Access To Training.
+  function mcAccessPanel(plan) {
+    var period = plan.attendancePeriod || 'week';
+    var attendance = '<div class="admin-tax-grid">' +
+      '<label>How many times can a member attend?<input type="number" inputmode="numeric" value="' + (plan.sessionsPerPeriod == null ? '' : esc(String(plan.sessionsPerPeriod))) + '" placeholder="Unlimited" disabled></label>' +
+      '<label>Per<select disabled><option' + (period === 'week' ? ' selected' : '') + '>Week</option><option' + (period === 'month' ? ' selected' : '') + '>Month</option></select></label>' +
+      '</div>' +
+      '<p class="meta">' + (plan.sessionsPerPeriod == null ? 'Unlimited attendance — no session count set.' : esc(plan.sessionsPerPeriod + ' session' + (plan.sessionsPerPeriod === 1 ? '' : 's') + ' per ' + period + '.')) + '</p>';
+
+    var capacity = '<div class="admin-tax-grid">' +
+      '<label class="admin-tax-active"><input type="checkbox"' + (plan.membershipCapacity == null ? ' checked' : '') + ' disabled> Unlimited</label>' +
+      '<label>Capacity<input type="number" inputmode="numeric" value="' + (plan.membershipCapacity == null ? '' : esc(String(plan.membershipCapacity))) + '" placeholder="Unlimited" disabled></label>' +
+      '</div>';
+
+    var accessRows = MC_ACCESS_PROGRAMS.map(function (p) {
+      var granted = !!(plan.access && plan.access[p[0]]);
+      var allSessions = granted && plan.access[p[0]] === true;
+      return '<div class="admin-field prog-row mc-access-row">' +
+        '<label class="mc-check"><input type="checkbox"' + (granted ? ' checked' : '') + ' disabled> <span>' + esc(p[1]) + '</span></label>' +
+        '<label class="mc-allsessions"><input type="checkbox"' + (allSessions ? ' checked' : '') + ' disabled> <span class="meta">All sessions</span></label>' +
+        '</div>';
+    }).join('');
+
+    return '<section class="card mc-panel">' +
+      '<h3>Access To Training</h3>' +
+      '<div class="mc-group"><strong class="mc-h">Attendance</strong>' + attendance + '</div>' +
+      '<div class="mc-group"><strong class="mc-h">Membership capacity</strong>' + capacity + '</div>' +
+      '<div class="mc-group">' + mcToggle('Session roll over', 'Unused sessions carry into the next period.', plan.sessionRollover) + '</div>' +
+      '<div class="mc-group"><strong class="mc-h">Programs</strong>' +
+      '<p class="meta">The programs this membership grants, each with an all-sessions toggle (vs specific rosters).</p>' +
+      '<div class="stack mc-access-list">' + accessRows + '</div></div>' +
+      '</section>';
+  }
+
+  // Panel 2 — Pricing.
+  function mcFamilyRow(ordinalLabel, spec) {
+    var isPct = !spec || spec.kind !== 'amount';
+    var val = spec ? (isPct ? (spec.percentOff + '%') : mcMoney(spec.amountOffCents)) : '—';
+    return '<div class="admin-field prog-row"><span>' + esc(ordinalLabel) + ' family member</span>' +
+      '<span class="badge' + (spec ? '' : ' off') + '">' + esc(spec ? (val + ' off') : 'No discount') + '</span></div>';
+  }
+
+  function mcPricingPanel(plan) {
+    var typeTabs = mcSegment('Type', [
+      ['recurring', 'Recurring'], ['one_time', 'One-time'], ['per_session', 'Per-session'], ['trial', 'Trial'],
+    ], plan.pricingType);
+
+    var price = '<div class="admin-tax-grid">' +
+      '<label>Price<input type="text" inputmode="decimal" value="' + esc(mcMoney(plan.amountCents)) + '" disabled></label>' +
+      '<label>Every<input type="number" inputmode="numeric" value="' + (plan.billingInterval == null ? '' : esc(String(plan.billingInterval))) + '" disabled></label>' +
+      '</div>' +
+      '<div class="admin-tax-grid">' +
+      '<label>Period<select disabled><option' + (plan.billingPeriod === 'week' ? ' selected' : '') + '>Week(s)</option><option' + (plan.billingPeriod !== 'week' ? ' selected' : '') + '>Month(s)</option></select></label>' +
+      '<label>Max number of payments<input type="text" value="' + (plan.maxPayments == null ? 'No Limit' : esc(String(plan.maxPayments))) + '" disabled></label>' +
+      '</div>';
+
+    var fees = '<div class="admin-tax-grid">' +
+      '<label>Sign-up fee<input type="text" inputmode="decimal" value="' + esc(mcMoney(plan.signupFeeCents)) + '" disabled></label>' +
+      '<label>Late fee<input type="text" inputmode="decimal" value="' + esc(mcMoney(plan.lateFeeCents)) + '" disabled></label>' +
+      '</div>' +
+      '<p class="meta">' + (Number(plan.lateFeeCents) > 0 ? esc('Charged when a payment is ' + plan.lateFeeDays + ' day' + (plan.lateFeeDays === 1 ? '' : 's') + ' overdue.') : 'No late fee.') + '</p>';
+
+    var family = '<div class="stack">' +
+      mcFamilyRow('2nd', plan.family && plan.family[2]) +
+      mcFamilyRow('3rd', plan.family && plan.family[3]) +
+      mcFamilyRow('4th+', plan.family && plan.family[4]) +
+      '</div>' +
+      '<p class="meta">Applied when other paying members share the family account.</p>';
+
+    return '<section class="card mc-panel">' +
+      '<h3>Pricing</h3>' +
+      '<div class="mc-group">' + typeTabs + '</div>' +
+      '<div class="mc-group"><strong class="mc-h">Price</strong>' + price + '</div>' +
+      '<div class="mc-group">' + mcToggle('Start membership on first check-in', 'Billing anchors to the first attendance.', plan.startOnFirstCheckin) + '</div>' +
+      '<div class="mc-group"><strong class="mc-h">Fees</strong>' + fees + '</div>' +
+      '<div class="mc-group"><strong class="mc-h">Family discounts</strong>' + family + '</div>' +
+      '</section>';
+  }
+
+  function membershipConfigHtml() {
+    var plan = mcSamplePlan();
+    return '<section class="admin-section mc-config">' +
+      '<div class="split"><h2>Membership configuration</h2>' +
+      '<button type="button" class="big primary" disabled title="Enable plan-catalog writes to save">Save membership</button></div>' +
+      '<p class="lede">GymDesk-parity configuration for a membership plan — <strong>Access To Training</strong> and <strong>Pricing</strong>. Preview below: editing is off (<code>PLAN_CATALOG_WRITE_ENABLED=0</code>) and nothing here charges. The backend persists every field (plan-catalog · <code>/v1/plan-catalog/plans</code>).</p>' +
+      '<div class="card mc-sample-head"><strong>' + esc(plan.name) + '</strong><span class="meta">' + esc(mcMoney(plan.amountCents)) + ' / month · Waunakee · sample</span></div>' +
+      '<div class="mc-panels">' + mcAccessPanel(plan) + mcPricingPanel(plan) + '</div>' +
+      '</section>';
+  }
+
   function adminProgramsTab(d) {
     var p = d.programs || {};
     var tierNote = function (t) { return t ? ' <span class="chip">Tierable</span>' : ''; };
@@ -3662,7 +3821,8 @@
       '<div class="card"><h3>Teams</h3><div class="chips">' + (teamChips || '<span class="meta">None</span>') + '</div></div>' +
       '<div class="card admin-link"><strong>Pricing &amp; plans</strong>' +
       '<p class="meta">Prices, names, and activation for concrete plans and add-ons are managed in the <strong>Plan catalog</strong> — this console links there rather than keeping a second pricing model.</p>' +
-      '<button type="button" class="big" data-act="admin-catalog">Open the Plan catalog</button></div></section>';
+      '<button type="button" class="big" data-act="admin-catalog">Open the Plan catalog</button></div></section>' +
+      membershipConfigHtml();
   }
 
   function adminTaxTab(d) {
