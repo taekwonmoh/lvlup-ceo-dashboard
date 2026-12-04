@@ -50,6 +50,7 @@ import { handleRetention, isRetentionPath } from '../../src/retention-report.ts'
 import { handleMembersPipeline, isMembersPipelinePath } from '../../src/members-pipeline.ts';
 import { handleTimeclock, isTimeclockPath } from '../../src/timeclock.ts';
 import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
+import { handleFamilyEnroll, isFamilyEnrollPath } from '../../src/family-enroll.ts';
 import { handleMembershipLifecycle, isMembershipLifecyclePath } from '../../src/membership-lifecycle.ts';
 import { handlePlanCatalog, isPlanCatalogPath } from '../../src/plan-catalog.ts';
 import { handleAdminSettings, isAdminSettingsPath } from '../../src/admin-settings.ts';
@@ -1028,6 +1029,33 @@ export async function dispatchCrm(input: {
         search: url.searchParams,
         actor,
         body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Family multi-member enrollment + link-to-existing-household (family-enroll).
+    // The owner's GymDesk pain point: linked family members have to SWITCH PROFILES
+    // to enroll each kid. POST /v1/enroll/family enrolls SEVERAL children in one
+    // pass (each with their own plan), applies the sibling rate across the set, and
+    // sets up ONE payer for the family; POST /v1/families/:id/members adds a NEW kid
+    // to an EXISTING household at the sibling rate. It builds on the family/member
+    // model (household/forms) and the conversion-enroll plan + billing-intent path —
+    // it does NOT fork them. Scope: a guardian/member may only enroll into THEIR OWN
+    // family; staff/admin may enroll for any (location scoped per plan). Gated by the
+    // REUSED CONVERSION_BILLING_ENABLED (default '0', NO new charge flag): off ⇒ the
+    // family + members + plans + a billing INTENT are recorded and the members are
+    // created, but each membership carries NO scheduled draft and the intent stays
+    // 'recorded'. It NEVER charges a card, NEVER calls the gateway, refuses a live
+    // gateway, and takes only an existing vaulted CIM profile REFERENCE (no card
+    // number). Checked alongside the enroll routes, before the generic /v1/members
+    // and the GET /v1/families/:id read, which it never collides with (distinct
+    // method + path shape).
+    if (isFamilyEnrollPath(method, parts)) {
+      return await handleFamilyEnroll({
+        method,
+        parts,
+        actor,
+        body: await readJson(),
         pool: pool as unknown as SqlPool,
         env,
       });
