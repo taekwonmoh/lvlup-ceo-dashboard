@@ -62,6 +62,7 @@ import { handleAudience, isAudiencePath } from '../../src/audience.ts';
 import { handleMemberGroups, isMemberGroupsPath } from '../../src/member-groups.ts';
 import { handleBulkAction, isBulkActionPath } from '../../src/bulk-actions.ts';
 import { handleReviewRequests, isReviewRequestsPath } from '../../src/review-requests.ts';
+import { handleIncidents, isIncidentsPath } from '../../src/incidents.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -226,6 +227,14 @@ export type CrmRuntimeEnv = {
    *  imports no send client, so nothing can leave the Worker regardless. Reads (links,
    *  campaign status) stay available. Nothing here ever charges a card. */
   REVIEW_REQUESTS_ENABLED?: string;
+  /** Incident reports (incidents). Off ('0', default) ships the WRITE path dark: logging
+   *  an incident against a member, updating its follow-up status / guardian-notified flag,
+   *  and adding a follow-up note return { disabled: true } and persist NOTHING. Reads (an
+   *  incident, a member's incidents, a location's incidents) stay available. Staff/admin
+   *  only; every read/write is scoped to the actor's locations through the shared member
+   *  loader. An incident is a record — nothing here charges a card, calls a gateway, or
+   *  sends a message; the guardian-notified flag is a RECORD only. */
+  INCIDENTS_ENABLED?: string;
   /** Staff Add/Edit/Delete Event persistence (events-admin). Off ('0', default) keeps
    *  the create/edit/delete path a PREVIEW: it validates + maps the dashboard form and
    *  returns the event, but persists NOTHING. On ('1') it INSERTs/UPDATEs/DELETEs the
@@ -993,6 +1002,28 @@ export async function dispatchCrm(input: {
         actor,
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Incident reports (incidents). The old dashboard lets a staffer LOG an injury /
+    // behavior incident against a student and track its follow-up; the CRM had no
+    // equivalent. POST /v1/incidents logs one against a member (the member is loaded with
+    // the shared scoped loader, so a member outside the actor's locations is refused). GET
+    // /v1/incidents?member=&location= lists incidents scoped to the actor's locations; GET
+    // /v1/incidents/:id reads one with its follow-up notes; PATCH /v1/incidents/:id sets the
+    // follow-up status, flips the guardian-notified RECORD flag, and/or adds a follow-up
+    // note. Staff/admin only. WRITES are gated OFF by INCIDENTS_ENABLED (default '0') and
+    // return { disabled: true } while off; reads stay available. An incident is a record —
+    // nothing here charges a card, calls a gateway, or sends a message. (The staff UI to
+    // log / view incidents is a follow-up; this ships the backend only.)
+    if (isIncidentsPath(method, parts)) {
+      return await handleIncidents({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        db: pool as unknown as SqlPool,
         env,
       });
     }
