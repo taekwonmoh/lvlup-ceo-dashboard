@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Accounting Export Hub — preview</title>
+<link rel="stylesheet" href="../ui/portal.css">
+<style>
+  body { background: var(--bg, #eef1f6); color: var(--fg, #101620); margin: 0; font: 15px/1.5 -apple-system, Segoe UI, Roboto, system-ui, sans-serif; }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 24px 16px 60px; }
+  .preview-flag { font-size: .8rem; color: var(--muted, #5a6675); margin: 0 0 18px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="preview-flag">Static preview · sample ledger only · nothing is charged and QuickBooks stays offline.</p>
+  <div id="hub"></div>
+</div>
+<noscript><p>Turn on JavaScript to use the preview.</p></noscript>
+<script src="../ui/qbo-export.js"></script>
+<script>
+(function () {
+  'use strict';
+  var Qbo = window.LvlupQbo;
+  var Hub = window.LvlupAccountingHub;
+
+  var LVLUP = ['waunakee', 'eastmad', 'verona', 'deforest'];
+  var GONINJA = ['goninjaW', 'goninjaV'];
+  var LABELS = {
+    waunakee: 'LVLUP Waunakee', eastmad: 'LVLUP East Madison', verona: 'LVLUP Verona',
+    deforest: 'LVLUP DeForest', goninjaW: 'Go Ninja Waunakee', goninjaV: 'Go Ninja Verona',
+  };
+  function scopeOf(state) {
+    if (state.location && state.location !== 'all') {
+      return { schools: [state.location], label: LABELS[state.location] || state.location };
+    }
+    if (state.brand === 'lvlup') return { schools: LVLUP, label: 'LVLUP (all schools)' };
+    if (state.brand === 'goninja') return { schools: GONINJA, label: 'Go Ninja (all gyms)' };
+    return { schools: LVLUP.concat(GONINJA), label: 'All brands' };
+  }
+  function reportFor(state) {
+    var scope = scopeOf(state);
+    var inScope = {};
+    scope.schools.forEach(function (s) { inScope[s] = true; });
+    var scoped = Qbo.QBO_SANDBOX_LINES.filter(function (l) {
+      return inScope[l.locationId] && l.on >= state.from && l.on <= state.to;
+    });
+    var rep = Qbo.buildQuickbooksExport({ period: 'custom', from: state.from, through: state.to, lines: scoped });
+    return { rep: rep, scope: scope, scoped: scoped };
+  }
+
+  // Sample sales-tax liability: two LVLUP schools with a 5.5% Dane County rate.
+  function taxFor(state) {
+    var scope = scopeOf(state);
+    var base = [
+      { locationId: 'waunakee', locationLabel: 'LVLUP Waunakee', jurisdiction: 'Dane County, WI', receiptCount: 4, taxableBaseCents: 18000, exemptBaseCents: 92000, salesBaseCents: 110000, taxCollectedCents: 990 },
+      { locationId: 'eastmad', locationLabel: 'LVLUP East Madison', jurisdiction: 'Dane County, WI', receiptCount: 3, taxableBaseCents: 12500, exemptBaseCents: 60000, salesBaseCents: 72500, taxCollectedCents: 688 },
+    ].filter(function (r) { return scope.schools.indexOf(r.locationId) !== -1; });
+    var totals = base.reduce(function (a, r) {
+      return {
+        receiptCount: a.receiptCount + r.receiptCount,
+        taxableBaseCents: a.taxableBaseCents + r.taxableBaseCents,
+        exemptBaseCents: a.exemptBaseCents + r.exemptBaseCents,
+        salesBaseCents: a.salesBaseCents + r.salesBaseCents,
+        taxCollectedCents: a.taxCollectedCents + r.taxCollectedCents,
+      };
+    }, { receiptCount: 0, taxableBaseCents: 0, exemptBaseCents: 0, salesBaseCents: 0, taxCollectedCents: 0 });
+    return { rows: base, totals: totals, window: { from: state.from, to: state.to } };
+  }
+
+  var provider = {
+    preview: function (state) {
+      var out = reportFor(state);
+      var cats = (out.rep.summary.categories || []).filter(function (c) { return c.count || c.grossCents || c.refundCents; });
+      return {
+        scope: out.scope,
+        window: { from: state.from, to: state.to },
+        categories: cats,
+        totals: out.rep.summary,
+        journal: { balanced: out.rep.summary.balanced, debitCents: out.rep.summary.debitCents, creditCents: out.rep.summary.journalCreditCents },
+        transactionCount: out.scoped.length,
+      };
+    },
+    tax: function (state) { return taxFor(state); },
+    download: function (kind, state) {
+      var out = reportFor(state);
+      if (kind === 'qbo_journal') {
+        var j = out.rep.journalFiles && out.rep.journalFiles[0];
+        return { filename: 'qbo-journal-preview.csv', text: j ? j.body : '' };
+      }
+      if (kind === 'tax-csv') {
+        return { filename: 'sales-tax-liability-preview.csv', text: 'Location,Jurisdiction,Tax Collected\n(sample)\n' };
+      }
+      var f = out.rep.files && out.rep.files[0];
+      return { filename: 'accounting-preview.csv', text: f ? f.body : '' };
+    },
+  };
+
+  Hub.mount(document.getElementById('hub'), {
+    from: '2026-11-01',
+    to: '2026-11-30',
+    provider: provider,
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,508 @@
+/**
+ * Accounting export hub + sales-tax liability report (accounting-export).
+ *
+ * ONE place for Richelle's accountant to pull the books for a DATE RANGE and a
+ * brand/location:
+ *
+ *   * exportAccounting(pool, {actor, from, to, brand?, locationId?, format}) —
+ *     the consolidated export. `format: 'csv'` builds a transaction-level revenue
+ *     CSV (every sample payment in the window, carrying its revenue category and
+ *     QuickBooks account). `format: 'qbo_journal'` builds ONE balanced,
+ *     double-entry QuickBooks journal across the three LLCs (debits === credits).
+ *     No format (or 'preview') returns the structured report the UI renders.
+ *
+ *   * salesTaxLiability(pool, {actor, from, to, locationId?}) — the sales tax
+ *     COLLECTED by location and jurisdiction over the window, read from the tax
+ *     engine's receipts (receipts + receipt_line_items, migration 044), split into
+ *     taxable vs exempt sales. This is the figure an accountant files.
+ *
+ * REUSE, not reimplementation. The revenue and the balanced journal come straight
+ * from the QBO export engine (src/qbo-export.ts — buildQuickbooksExport, the
+ * sample ledger, the CSV/journal builders). The CSV helper is src/financials.ts
+ * toCsv. The tax figures come from the ops-tax receipts tables via a read-only
+ * aggregate; the labels come from src/tax.ts. Nothing here is new accounting math.
+ *
+ * READ-ONLY and OFFLINE. No table is created. Nothing is written, nothing is
+ * charged, and QuickBooks stays offline — the journal is a DOWNLOAD, never a sync
+ * (there is no submitter imported here). Finance/admin only (assertFinance), and
+ * every school is scoped by canSeeLocation. No new feature flag: a read-only report
+ * needs none.
+ */
+import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
+import { isLocationId, LOCATION_IDS } from './automations.ts';
+import { CrmError } from './errors.ts';
+import { toCsv as finToCsv } from './financials.ts';
+import {
+  assertIsoDate,
+  buildQuickbooksExport,
+  defaultCatalog,
+  formatDollars,
+  parseCsv,
+  processingFeeCents,
+  QBO_JOURNAL_HEADER,
+  QBO_SANDBOX_LINES,
+  toCsv as qboToCsv,
+  type CategoryTotal,
+  type MoneyTotals,
+  type QboCatalog,
+  type QboLedgerLine,
+} from './qbo-export.ts';
+import { readCatalog, type MapPool } from './qbo-export-routes.ts';
+import type { SqlPool } from './query.ts';
+import { brandForLocation, locationLabel } from './tax.ts';
+
+export type AccountingBrand = 'lvlup' | 'goninja';
+export type AccountingFormat = 'csv' | 'qbo_journal' | 'preview';
+
+/** The response posture shared by every accounting export: read-only, offline, nothing charged. */
+export const ACCOUNTING_OFF = {
+  live: false as const,
+  charged: false as const,
+  submitted: false as const,
+  synced: false as const,
+  qboSyncEnabled: false as const,
+  readOnly: true as const,
+  qboOffline: true as const,
+};
+
+export type DispatchResult = { status: number; body: unknown; text?: string; contentType?: string };
+
+/** Canonical schools by brand. LVLUP = the four dojang; Go Ninja = the two gyms. */
+const LVLUP_SCHOOLS = ['waunakee', 'eastmad', 'verona', 'deforest'];
+const GONINJA_SCHOOLS = ['goninjaW', 'goninjaV'];
+
+export function brandSchools(brand: AccountingBrand): string[] {
+  return brand === 'goninja' ? [...GONINJA_SCHOOLS] : [...LVLUP_SCHOOLS];
+}
+
+function brandOf(locationId: string): AccountingBrand {
+  return GONINJA_SCHOOLS.includes(locationId) ? 'goninja' : 'lvlup';
+}
+
+type Scope = {
+  brand: AccountingBrand | 'all';
+  locationId: string | null;
+  /** The schools actually in scope, already filtered to what the actor may see. */
+  locations: string[];
+  label: string;
+};
+
+function normalizeBrand(raw: unknown): AccountingBrand | null {
+  if (raw == null || raw === '' || raw === 'all') return null;
+  const b = String(raw).trim().toLowerCase();
+  if (b === 'lvlup' || b === 'goninja') return b;
+  throw new CrmError(400, 'bad_brand', 'Brand must be lvlup, goninja, or all.');
+}
+
+/**
+ * Work out which schools a request may read. A single location is validated and
+ * scope-checked (404 if the actor cannot see it). A brand (or all) is the set of
+ * that brand's schools the actor can see — the same "filter to canSeeLocation"
+ * pattern the finance routes already use. Throws 403 if none are visible.
+ */
+export function resolveScope(actor: Actor, input: { brand?: unknown; locationId?: unknown }): Scope {
+  const brand = normalizeBrand(input.brand);
+  const rawLoc = input.locationId == null ? '' : String(input.locationId).trim();
+
+  if (rawLoc && rawLoc !== 'all') {
+    if (!isLocationId(rawLoc)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+    if (brand && brandOf(rawLoc) !== brand) {
+      throw new CrmError(400, 'brand_location_mismatch', 'That school is not in the chosen brand.');
+    }
+    if (!canSeeLocation(actor, rawLoc)) throw new CrmError(404, 'not_found', 'Not found.');
+    return { brand: brand ?? brandOf(rawLoc), locationId: rawLoc, locations: [rawLoc], label: locationLabel(rawLoc) };
+  }
+
+  const base = brand ? brandSchools(brand) : [...LOCATION_IDS];
+  const locations = base.filter(id => canSeeLocation(actor, id));
+  if (!locations.length) throw new CrmError(403, 'forbidden', 'That scope is outside your schools.');
+  return {
+    brand: brand ?? 'all',
+    locationId: null,
+    locations,
+    label: brand === 'lvlup' ? 'LVLUP (all schools)' : brand === 'goninja' ? 'Go Ninja (all gyms)' : 'All brands',
+  };
+}
+
+/** Validate the date window. YYYY-MM-DD, from on or before to. */
+function assertWindow(from: string, to: string) {
+  assertIsoDate(from);
+  assertIsoDate(to);
+  if (from > to) throw new CrmError(400, 'bad_range', 'The start date has to be on or before the end date.');
+}
+
+export type AccountingExportInput = {
+  actor: Actor;
+  from: string;
+  to: string;
+  brand?: unknown;
+  locationId?: unknown;
+  format?: string;
+  /** Injectable for tests / a future gated-on build. Defaults to the QBO sample ledger. */
+  lines?: QboLedgerLine[];
+  /** Injectable catalog; otherwise read read-only from the stored QBO mappings. */
+  catalog?: QboCatalog;
+};
+
+const TXN_CSV_HEADER = [
+  'Date',
+  'Brand',
+  'School',
+  'Financial Category',
+  'QuickBooks Account',
+  'Payment Count',
+  'Gross',
+  'Refunds',
+  'Fees',
+  'Family Credits',
+  'Net',
+  'Memo',
+];
+
+function normalizeFormat(raw: string | undefined): AccountingFormat {
+  const f = (raw || 'preview').toLowerCase();
+  if (f === 'csv' || f === 'qbo_journal' || f === 'preview') return f;
+  throw new CrmError(400, 'bad_format', 'Format must be csv, qbo_journal, or preview.');
+}
+
+/** Build the consolidated transaction-level revenue CSV from the scoped sample lines. */
+function transactionsCsv(lines: QboLedgerLine[], catalog: QboCatalog): string {
+  const byCategory = new Map(catalog.categories.map(row => [row.id, row]));
+  const ordered = [...lines].sort((a, b) => (a.on !== b.on ? (a.on < b.on ? -1 : 1) : a.locationId.localeCompare(b.locationId)));
+  const rows: Array<Array<string | number>> = ordered.map(line => {
+    const cat = byCategory.get(line.categoryId);
+    const captured = line.grossCents - line.creditCents;
+    const feeCents = processingFeeCents(captured, line.method);
+    const netCents = line.grossCents - line.refundCents - feeCents;
+    return [
+      line.on,
+      brandOf(line.locationId) === 'goninja' ? 'Go Ninja' : 'LVLUP',
+      locationLabel(line.locationId),
+      cat ? cat.name : line.categoryId,
+      cat ? cat.accountName : '',
+      line.count,
+      formatDollars(line.grossCents),
+      formatDollars(line.refundCents),
+      formatDollars(feeCents),
+      formatDollars(line.creditCents),
+      formatDollars(netCents),
+      line.memo,
+    ];
+  });
+  return finToCsv(TXN_CSV_HEADER, rows);
+}
+
+/**
+ * Combine the per-LLC journals the QBO engine produced into ONE balanced journal.
+ * Each entity journal already carries its own JE numbers (JE-<company>-<date>), so
+ * concatenating the data rows keeps them distinct. The debits and credits sum to
+ * the engine's balanced totals, so the combined file balances too.
+ */
+function combinedJournalCsv(entities: Array<{ journalCsv: string }>): string {
+  const rows: string[][] = [[...QBO_JOURNAL_HEADER]];
+  for (const entity of entities) {
+    const parsed = parseCsv(entity.journalCsv);
+    // Drop each entity's header row; keep its data rows.
+    for (const row of parsed.slice(1)) rows.push(row);
+  }
+  return qboToCsv(rows);
+}
+
+function fileStamp(from: string, to: string): string {
+  if (from.slice(0, 7) === to.slice(0, 7) && from.endsWith('-01')) return from.slice(0, 7);
+  return from + '_' + to;
+}
+
+function scopeTag(scope: Scope): string {
+  if (scope.locationId) return scope.locationId;
+  return scope.brand;
+}
+
+/**
+ * The accounting export hub. Finance/admin only, read-only, offline. Honors the
+ * date range + brand/location and the revenue categories. Returns a DispatchResult:
+ * a downloadable CSV/journal (text/csv) or the preview report (JSON).
+ */
+export async function exportAccounting(pool: SqlPool, input: AccountingExportInput): Promise<DispatchResult> {
+  assertFinance(input.actor);
+  assertWindow(input.from, input.to);
+  const scope = resolveScope(input.actor, { brand: input.brand, locationId: input.locationId });
+  const format = normalizeFormat(input.format);
+
+  const catalog = input.catalog ?? (await readCatalog(pool as unknown as MapPool));
+  const source = input.lines ?? QBO_SANDBOX_LINES;
+  const inScope = new Set(scope.locations);
+  const scoped = source.filter(line => inScope.has(line.locationId) && line.on >= input.from && line.on <= input.to);
+
+  // The balanced double-entry journal + category revenue totals come from the QBO engine.
+  const report = buildQuickbooksExport({ period: 'custom', from: input.from, through: input.to, catalog, lines: scoped });
+  const window = { from: input.from, to: input.to };
+  const tag = scopeTag(scope);
+  const stamp = fileStamp(input.from, input.to);
+
+  if (format === 'csv') {
+    return {
+      status: 200,
+      body: { ...ACCOUNTING_OFF, format: 'csv', filename: `accounting-${tag}-${stamp}.csv` },
+      text: transactionsCsv(scoped, catalog),
+      contentType: 'text/csv; charset=utf-8',
+    };
+  }
+
+  if (format === 'qbo_journal') {
+    return {
+      status: 200,
+      body: {
+        ...ACCOUNTING_OFF,
+        format: 'qbo_journal',
+        filename: `qbo-journal-${tag}-${stamp}.csv`,
+        balanced: report.summary.balanced,
+        debitCents: report.summary.debitCents,
+        creditCents: report.summary.journalCreditCents,
+      },
+      text: combinedJournalCsv(report.entities),
+      contentType: 'text/csv; charset=utf-8',
+    };
+  }
+
+  // preview — the structured report the hub renders.
+  const categories: CategoryTotal[] = report.summary.categories.filter(c => c.count || c.grossCents || c.refundCents);
+  const totals: MoneyTotals = {
+    count: report.summary.count,
+    grossCents: report.summary.grossCents,
+    refundCents: report.summary.refundCents,
+    feeCents: report.summary.feeCents,
+    creditCents: report.summary.creditCents,
+    netCents: report.summary.netCents,
+    depositCents: report.summary.depositCents,
+    formulaOk: report.summary.formulaOk,
+  };
+  return {
+    status: 200,
+    body: {
+      ...ACCOUNTING_OFF,
+      scope: { brand: scope.brand, locationId: scope.locationId, label: scope.label, schools: scope.locations },
+      window,
+      categories,
+      totals,
+      journal: {
+        balanced: report.summary.balanced,
+        debitCents: report.summary.debitCents,
+        creditCents: report.summary.journalCreditCents,
+      },
+      transactionCount: scoped.length,
+    },
+  };
+}
+
+// ===========================================================================
+// salesTaxLiability — tax COLLECTED by location + jurisdiction (read-only).
+// ===========================================================================
+
+export type SalesTaxLiabilityInput = {
+  actor: Actor;
+  from: string;
+  to: string;
+  locationId?: unknown;
+  format?: string;
+};
+
+export type TaxLiabilityRow = {
+  locationId: string;
+  locationLabel: string;
+  brand: string;
+  jurisdiction: string | null;
+  receiptCount: number;
+  taxableBaseCents: number;
+  exemptBaseCents: number;
+  salesBaseCents: number;
+  taxCollectedCents: number;
+};
+
+export type TaxLiabilityTotals = {
+  receiptCount: number;
+  taxableBaseCents: number;
+  exemptBaseCents: number;
+  salesBaseCents: number;
+  taxCollectedCents: number;
+};
+
+const TAX_LIABILITY_CSV_HEADER = [
+  'Location',
+  'Jurisdiction',
+  'Receipts',
+  'Taxable Sales',
+  'Exempt Sales',
+  'Total Sales',
+  'Tax Collected',
+];
+
+/**
+ * Read the sales tax collected over the window, grouped by location + jurisdiction.
+ * Tax collected and the taxable/exempt split both come from the receipt LINE ITEMS
+ * (their per-line tax sums to the receipt tax; their subtotal splits taxable vs
+ * exempt), which is exactly what the ops-tax engine wrote. Read-only: one SELECT,
+ * no write. `$3` restricts to the actor's visible schools.
+ */
+const TAX_LIABILITY_SQL = `
+  select r.location_id as location_id,
+         coalesce(r.jurisdiction, '') as jurisdiction,
+         count(distinct r.id)::int as receipt_count,
+         coalesce(sum(li.line_subtotal_cents) filter (where li.taxable), 0)::bigint as taxable_base_cents,
+         coalesce(sum(li.line_subtotal_cents) filter (where not li.taxable), 0)::bigint as exempt_base_cents,
+         coalesce(sum(li.line_subtotal_cents), 0)::bigint as sales_base_cents,
+         coalesce(sum(li.tax_cents), 0)::bigint as tax_collected_cents
+  from receipts r
+  join receipt_line_items li on li.receipt_id = r.id
+  where r.occurred_on >= $1::date and r.occurred_on <= $2::date
+    and r.location_id = any($3::text[])
+  group by r.location_id, coalesce(r.jurisdiction, '')
+  order by r.location_id, jurisdiction`;
+
+function dbMissing(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: string }).code;
+  return code === 'database_unconfigured' || code === '42P01' || code === '42703';
+}
+
+function liabilityCsv(rows: TaxLiabilityRow[], totals: TaxLiabilityTotals): string {
+  const body: Array<Array<string | number>> = rows.map(row => [
+    row.locationLabel,
+    row.jurisdiction ?? '',
+    row.receiptCount,
+    formatDollars(row.taxableBaseCents),
+    formatDollars(row.exemptBaseCents),
+    formatDollars(row.salesBaseCents),
+    formatDollars(row.taxCollectedCents),
+  ]);
+  body.push([
+    'TOTAL',
+    '',
+    totals.receiptCount,
+    formatDollars(totals.taxableBaseCents),
+    formatDollars(totals.exemptBaseCents),
+    formatDollars(totals.salesBaseCents),
+    formatDollars(totals.taxCollectedCents),
+  ]);
+  return finToCsv(TAX_LIABILITY_CSV_HEADER, body);
+}
+
+/**
+ * The sales-tax liability report an accountant uses at filing time. Finance/admin
+ * only, location-scoped, read-only. Sums tax collected by location + jurisdiction
+ * with a taxable/exempt breakdown, as a report + a downloadable CSV.
+ */
+export async function salesTaxLiability(pool: SqlPool, input: SalesTaxLiabilityInput): Promise<DispatchResult> {
+  assertFinance(input.actor);
+  assertWindow(input.from, input.to);
+  const scope = resolveScope(input.actor, { locationId: input.locationId });
+  const format = (input.format || 'report').toLowerCase();
+  if (format !== 'report' && format !== 'csv') {
+    throw new CrmError(400, 'bad_format', 'Format must be report or csv.');
+  }
+
+  let dbRows: Array<Record<string, unknown>> = [];
+  try {
+    const res = await pool.query(TAX_LIABILITY_SQL, [input.from, input.to, scope.locations]);
+    dbRows = res.rows || [];
+  } catch (err) {
+    if (!dbMissing(err)) throw err;
+    dbRows = [];
+  }
+
+  const rows: TaxLiabilityRow[] = dbRows.map(r => {
+    const locationId = String(r.location_id);
+    const jurisdiction = r.jurisdiction == null || String(r.jurisdiction) === '' ? null : String(r.jurisdiction);
+    return {
+      locationId,
+      locationLabel: locationLabel(locationId),
+      brand: brandForLocation(locationId),
+      jurisdiction,
+      receiptCount: Number(r.receipt_count) || 0,
+      taxableBaseCents: Number(r.taxable_base_cents) || 0,
+      exemptBaseCents: Number(r.exempt_base_cents) || 0,
+      salesBaseCents: Number(r.sales_base_cents) || 0,
+      taxCollectedCents: Number(r.tax_collected_cents) || 0,
+    };
+  });
+
+  const totals: TaxLiabilityTotals = rows.reduce<TaxLiabilityTotals>((acc, row) => ({
+    receiptCount: acc.receiptCount + row.receiptCount,
+    taxableBaseCents: acc.taxableBaseCents + row.taxableBaseCents,
+    exemptBaseCents: acc.exemptBaseCents + row.exemptBaseCents,
+    salesBaseCents: acc.salesBaseCents + row.salesBaseCents,
+    taxCollectedCents: acc.taxCollectedCents + row.taxCollectedCents,
+  }), { receiptCount: 0, taxableBaseCents: 0, exemptBaseCents: 0, salesBaseCents: 0, taxCollectedCents: 0 });
+
+  const csv = liabilityCsv(rows, totals);
+  const stamp = fileStamp(input.from, input.to);
+  const tag = scope.locationId || 'all';
+
+  if (format === 'csv') {
+    return {
+      status: 200,
+      body: { ...ACCOUNTING_OFF, format: 'csv', filename: `sales-tax-liability-${tag}-${stamp}.csv` },
+      text: csv,
+      contentType: 'text/csv; charset=utf-8',
+    };
+  }
+
+  return {
+    status: 200,
+    body: {
+      ...ACCOUNTING_OFF,
+      scope: { locationId: scope.locationId, label: scope.label, schools: scope.locations },
+      window: { from: input.from, to: input.to },
+      rows,
+      totals,
+      csv,
+      filename: `sales-tax-liability-${tag}-${stamp}.csv`,
+    },
+  };
+}
+
+// ===========================================================================
+// Route — GET /v1/accounting/export, GET /v1/accounting/tax-liability.
+// ===========================================================================
+
+export function isAccountingPath(method: string, parts: string[]): boolean {
+  if (method !== 'GET') return false;
+  if (parts[0] !== 'v1' || parts[1] !== 'accounting' || parts.length !== 3) return false;
+  return parts[2] === 'export' || parts[2] === 'tax-liability';
+}
+
+/** Env is accepted for symmetry with the sibling routes; QBO stays offline regardless. */
+export type AccountingEnv = unknown;
+
+export async function handleAccounting(ctx: {
+  method: string;
+  parts: string[];
+  search: URLSearchParams;
+  actor: Actor | null;
+  pool: SqlPool;
+  env?: AccountingEnv;
+}): Promise<DispatchResult> {
+  if (!ctx.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  const search = ctx.search;
+  const from = (search.get('from') || '').trim();
+  const to = (search.get('to') || search.get('through') || '').trim();
+
+  if (ctx.parts[2] === 'export') {
+    return exportAccounting(ctx.pool, {
+      actor: ctx.actor,
+      from,
+      to,
+      brand: search.get('brand') ?? undefined,
+      locationId: search.get('location') ?? search.get('locationId') ?? undefined,
+      format: search.get('format') ?? undefined,
+    });
+  }
+  // tax-liability
+  return salesTaxLiability(ctx.pool, {
+    actor: ctx.actor,
+    from,
+    to,
+    locationId: search.get('location') ?? search.get('locationId') ?? undefined,
+    format: search.get('format') ?? undefined,
+  });
+}
