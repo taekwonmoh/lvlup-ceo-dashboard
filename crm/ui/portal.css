@@ -3297,3 +3297,63 @@ body[data-app="staff"] .gd-mail-btn {
   }
   .pay-row > span[data-label]::before, .rep-row > span[data-label]::before { display: inline-block; margin: 0; }
 }
+
+/* Members tab — color-belt progress + black-belt groups (by degree, split by school). */
+#color-belt-progress .cb-school,
+#black-belt-list .bb-school { margin-top: 8px; }
+.bb-school-name {
+  margin: 10px 0 4px;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.bb-rank-group { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--line); }
+.bb-rank-group:first-of-type { border-top: 0; }
+.bb-rank-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 2px;
+  font-size: 15px;
+}
+.bb-count {
+  min-width: 20px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--blue);
+  font-size: 12px;
+  font-weight: 800;
+  text-align: center;
+}
+.cb-row { display: flex; align-items: center; gap: 12px; }
+.cb-row .cb-main { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; }
+.cb-row .cb-bar { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; flex: 0 0 38%; max-width: 160px; }
+.cb-row .cb-bar .bar {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(16, 24, 40, 0.08);
+  overflow: hidden;
+}
+.cb-row .cb-bar .bar > span { display: block; height: 100%; border-radius: 999px; background: var(--blue); }
+.cb-ready {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--good, #15803d);
+  letter-spacing: 0.02em;
+}
+@media (max-width: 520px) {
+  .cb-row { flex-wrap: wrap; }
+  .cb-row .cb-bar { flex-basis: 100%; max-width: none; align-items: stretch; }
+}
+#black-belt-list .bb-school .rowbtn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+#black-belt-list .bb-school .rowbtn > span { min-width: 0; }
