@@ -2472,3 +2472,25 @@ h4.hq-sub { margin: 12px 0 6px; }
   .tier-row { grid-template-columns: 1fr 1fr; }
   .tier-row .tier-member { grid-column: 1 / -1; }
 }
+
+/* Admin / Settings console (staff.js adminSettingsView). Theme-aware; reuses
+   card / chip / badge / segment tokens. Admin-only, read-only until writes on. */
+.admin-section { margin-top: 14px; }
+.admin-section > .lede { margin-top: 2px; }
+.admin-gated { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 10px 0; }
+.admin-gated code { background: var(--surface-2); border-radius: 6px; padding: 1px 5px; font-size: .9em; }
+.admin-staff-list, .admin-loc-list { gap: 10px; }
+.admin-staff, .admin-loc { gap: 8px; }
+.admin-staff.is-off, .admin-loc.is-off { opacity: .62; }
+.admin-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.admin-badges:empty { display: none; }
+.badge.off { background: var(--surface-2); color: var(--muted); }
+.role-pill { align-self: flex-start; flex: none; background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 3px 12px; font-weight: 700; font-size: .82rem; white-space: nowrap; }
+.admin-field { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+.admin-label { color: var(--muted); font-size: .82rem; min-width: 96px; }
+.scope-chips { gap: 6px; }
+.admin-staff .pipe-actions, .admin-loc .pipe-actions { margin-top: 2px; }
+.prog-row { justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+.prog-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.admin-link { gap: 6px; }
+.admin-section h3 { margin: 0 0 6px; }

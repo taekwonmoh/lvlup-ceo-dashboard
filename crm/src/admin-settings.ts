@@ -1,0 +1,564 @@
+/**
+ * Admin / Settings — the in-CRM place the owner manages, without a developer:
+ *   1. STAFF ACCESS & ROLES — who may sign in, their dash tier + scope, their home
+ *      school and school scope; add / edit / deactivate.
+ *   2. LOCATIONS — the canonical six (display name, brand, active). A school's name
+ *      and active flag are editable; its id is NOT — a non-canonical school can
+ *      never be invented.
+ *   3. PROGRAMS — the program / tier / team taxonomy, surfaced for management and
+ *      LINKED to the plan catalog (migration 069 / plan-catalog.ts) where the
+ *      actual pricing lives. This area never duplicates the pricing model.
+ *
+ * This is the CRM equivalent of the old dashboard's "Team Access". It does NOT
+ * fork the staff / role / scope model: it reads and writes the existing
+ * staff_users + staff_location_grants + locations tables (migration 001, extended
+ * additively by migration 074 with locations.active and staff_users.home_location_id).
+ *
+ * ACCESS + GATING:
+ *   - Every endpoint here is ADMIN-ONLY. A non-admin is refused 403 — reads
+ *     included (the settings area is the owner's console, not a staff surface).
+ *   - WRITES (create / edit / deactivate staff, edit a location) are additionally
+ *     gated behind ADMIN_SETTINGS_WRITE_ENABLED (default '0'). While the flag is
+ *     off every write returns a disabled result and persists NOTHING.
+ *
+ * NEVER CHARGES. Editing staff access, a school's name / active flag, or reading
+ * the program taxonomy is a record operation only: no function here submits a
+ * charge, calls a gateway, or schedules a draft. firebase_role is always kept to
+ * 'admin' or 'staff' (never a dashboard tier), mirroring the members-site rules so
+ * a dashboard edit can't break them.
+ */
+import { assertStaff, type Actor } from './auth.ts';
+import { isLocationId } from './automations.ts';
+import { CrmError } from './errors.ts';
+import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+
+export type AdminSettingsEnv = { ADMIN_SETTINGS_WRITE_ENABLED?: string };
+
+/** Admin-settings WRITES are on only for the exact string '1'. */
+export function adminSettingsWriteEnabled(env: AdminSettingsEnv | undefined): boolean {
+  return env?.ADMIN_SETTINGS_WRITE_ENABLED === '1';
+}
+
+type DispatchResult = { status: number; body: unknown };
+
+/** The gated-off result: the write path is dark and nothing is persisted. */
+function disabledResult(): DispatchResult {
+  return {
+    status: 503,
+    body: { error: { code: 'admin_settings_disabled', message: 'Admin settings editing is not enabled.' } },
+  };
+}
+
+// ===========================================================================
+// Taxonomy + validation.
+// ===========================================================================
+
+/** firebase_role mirrors staff.role: only admin or staff. Never a dashboard tier. */
+const FIREBASE_ROLES = new Set(['admin', 'staff']);
+/** Dashboard tiers (staff_tier enum, migration 001). */
+const DASH_ROLES = new Set(['admin', 'lead', 'ops', 'frontdesk']);
+
+const DASH_ROLE_LABEL: Record<string, string> = {
+  admin: 'Admin',
+  lead: 'School Lead',
+  ops: 'Ops',
+  frontdesk: 'Front Desk',
+};
+
+/**
+ * The fixed program taxonomy: 3 primary programs, the tiers that change the
+ * single tuition RATE on the 2x_week track, and the one-time per-season team
+ * add-ons. Pricing / active for a concrete plan lives in the PLAN CATALOG — this
+ * is only the shape, surfaced for management and linked there.
+ */
+const PROGRAM_TAXONOMY = {
+  primary: [
+    { code: 'taekwondo', label: 'Taekwondo', tierable: true },
+    { code: 'mini_tigers', label: 'Mini Tigers', tierable: false },
+    { code: 'tigers', label: 'Tigers', tierable: true },
+    { code: 'leadership', label: 'Leadership', tierable: true },
+    { code: 'goninja', label: 'Go Ninja', tierable: false },
+  ],
+  // A tier is a RATE, not a second charge, and only on the 2x_week martial-arts track.
+  tiers: [
+    { code: 'adp', label: 'ADP' },
+    { code: 'legacy', label: 'Legacy' },
+    { code: 'tiger_leaders', label: 'Tiger Leaders' },
+  ],
+  // Teams are a SEPARATE one-time per-season add-on, never a tuition rate.
+  teams: [
+    { code: 'competition', label: 'Competition' },
+    { code: 'demo', label: 'Demo' },
+    { code: 'fight', label: 'Fight' },
+  ],
+} as const;
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function cleanEmail(value: unknown): string {
+  const s = String(value ?? '').trim().toLowerCase();
+  if (!s) throw new CrmError(400, 'bad_field', 'email is required.');
+  if (s.length > 200 || !EMAIL_RE.test(s)) throw new CrmError(400, 'bad_email', 'Enter a valid email.');
+  return s;
+}
+
+function cleanName(value: unknown, required: boolean): string | null {
+  const s = String(value ?? '').trim();
+  if (!s) {
+    if (required) throw new CrmError(400, 'bad_field', 'name is required.');
+    return null;
+  }
+  if (s.length > 120) throw new CrmError(400, 'bad_field', 'name is too long.');
+  return s;
+}
+
+function cleanFirebaseRole(value: unknown, fallback = 'staff'): string {
+  const s = String(value ?? '').trim().toLowerCase() || fallback;
+  if (!FIREBASE_ROLES.has(s)) throw new CrmError(400, 'bad_role', 'role must be admin or staff.');
+  return s;
+}
+
+function cleanDashRole(value: unknown, fallback = 'frontdesk'): string {
+  const s = String(value ?? '').trim().toLowerCase() || fallback;
+  if (!DASH_ROLES.has(s)) throw new CrmError(400, 'bad_dash_role', 'dashRole must be admin, lead, ops, or frontdesk.');
+  return s;
+}
+
+/** Parse a school-scope list; every entry must be one of the canonical six. */
+function cleanSchools(value: unknown): string[] {
+  if (value == null) return [];
+  if (!Array.isArray(value)) throw new CrmError(400, 'bad_schools', 'schools must be a list of school ids.');
+  const out: string[] = [];
+  for (const raw of value) {
+    const id = String(raw ?? '').trim();
+    if (!isLocationId(id)) throw new CrmError(400, 'bad_location', 'Unknown school in scope.');
+    if (!out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+/** Home school: null, or one of the canonical six (and, if scope given, inside it). */
+function cleanHomeSchool(value: unknown, schools: string[]): string | null {
+  if (value == null || value === '') return null;
+  const id = String(value).trim();
+  if (!isLocationId(id)) throw new CrmError(400, 'bad_location', 'Unknown home school.');
+  if (schools.length && !schools.includes(id)) {
+    throw new CrmError(400, 'home_out_of_scope', 'The home school must be one of the login’s schools.');
+  }
+  return id;
+}
+
+// ===========================================================================
+// Access helpers.
+// ===========================================================================
+
+/** The settings console is admin-only — reads included. */
+function requireAdmin(actor: Actor | null): Actor {
+  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  assertStaff(actor);
+  if (actor.role !== 'admin') throw new CrmError(403, 'forbidden', 'Only an admin can manage settings.');
+  return actor;
+}
+
+// ===========================================================================
+// Staff — views + CRUD.
+// ===========================================================================
+
+type StaffRow = {
+  id: string;
+  email: string;
+  name: string | null;
+  firebase_role: string;
+  dash_role: string;
+  can_finance: boolean;
+  active: boolean;
+  home_location_id: string | null;
+  schools?: string[] | null;
+};
+
+function staffView(row: StaffRow) {
+  const schools = Array.isArray(row.schools) ? row.schools.filter(Boolean).map(String) : [];
+  return {
+    staffId: String(row.id),
+    email: String(row.email),
+    name: row.name ? String(row.name) : null,
+    firebaseRole: String(row.firebase_role),
+    dashRole: String(row.dash_role),
+    dashRoleLabel: DASH_ROLE_LABEL[String(row.dash_role)] || String(row.dash_role),
+    canFinance: row.can_finance === true,
+    active: row.active !== false,
+    homeSchool: row.home_location_id ? String(row.home_location_id) : null,
+    schools,
+  };
+}
+
+/** The columns + grant aggregate every staff read returns. */
+const STAFF_SELECT =
+  `select s.id, s.email, s.name, s.firebase_role, s.dash_role, s.can_finance, s.active,
+          s.home_location_id,
+          coalesce(array_agg(g.location_id) filter (where g.location_id is not null), '{}') as schools
+   from staff_users s
+   left join staff_location_grants g on g.staff_id = s.id`;
+
+/** GET /v1/admin/staff — admin-only list of staff logins + their scope. */
+export async function listStaff(pool: SqlPool, actor: Actor | null): Promise<DispatchResult> {
+  requireAdmin(actor);
+  const r = await pool.query(
+    `${STAFF_SELECT}
+     group by s.id
+     order by s.active desc, lower(s.email)`,
+  );
+  return {
+    status: 200,
+    body: {
+      staff: (r.rows as StaffRow[]).map(staffView),
+      dashRoles: Array.from(DASH_ROLES).map(code => ({ code, label: DASH_ROLE_LABEL[code] })),
+      readOnly: true,
+      writeEnabled: false,
+      live: false,
+    },
+  };
+}
+
+async function loadStaff(pool: Sql, staffId: string): Promise<StaffRow> {
+  const id = assertUuid(staffId);
+  const r = await pool.query(
+    `${STAFF_SELECT}
+     where s.id = $1
+     group by s.id`,
+    [id],
+  );
+  if (!r.rowCount) throw new CrmError(404, 'not_found', 'Staff member not found.');
+  return r.rows[0] as StaffRow;
+}
+
+/** Replace a staff member's school-scope grants with exactly `schools`. */
+async function writeGrants(client: Sql, staffId: string, schools: string[]): Promise<void> {
+  await client.query(`delete from staff_location_grants where staff_id = $1`, [staffId]);
+  for (const loc of schools) {
+    await client.query(
+      `insert into staff_location_grants (staff_id, location_id) values ($1, $2)
+       on conflict (staff_id, location_id) do nothing`,
+      [staffId, loc],
+    );
+  }
+}
+
+export type CreateStaffInput = {
+  email?: unknown;
+  name?: unknown;
+  role?: unknown;
+  dashRole?: unknown;
+  canFinance?: unknown;
+  homeSchool?: unknown;
+  schools?: unknown;
+  active?: unknown;
+};
+
+/** POST /v1/admin/staff — admin-only + gated. Adds a staff login. */
+export async function createStaff(
+  pool: SqlPool,
+  actor: Actor | null,
+  input: CreateStaffInput,
+  env: AdminSettingsEnv,
+): Promise<DispatchResult> {
+  requireAdmin(actor);
+  if (!adminSettingsWriteEnabled(env)) return disabledResult();
+
+  const email = cleanEmail(input.email);
+  const name = cleanName(input.name, false);
+  // A brand-new login is 'staff' unless explicitly made an admin — the dashboard tier
+  // is dash_role, never firebase_role.
+  const firebaseRole = cleanFirebaseRole(input.role, 'staff');
+  const dashRole = cleanDashRole(input.dashRole, 'frontdesk');
+  const canFinance = input.canFinance === true;
+  const schools = cleanSchools(input.schools);
+  const homeSchool = cleanHomeSchool(input.homeSchool, schools);
+  const active = input.active === undefined ? true : input.active !== false;
+
+  try {
+    return await withTx(pool, async (client) => {
+      const r = await client.query(
+        `insert into staff_users (email, name, firebase_role, dash_role, can_finance, active, home_location_id)
+         values ($1, $2, $3, $4::staff_tier, $5, $6, $7)
+         returning id`,
+        [email, name, firebaseRole, dashRole, canFinance, active, homeSchool],
+      );
+      const staffId = String((r.rows[0] as { id: string }).id);
+      await writeGrants(client, staffId, schools);
+      const row = await loadStaff(client, staffId);
+      return { status: 201, body: { staff: staffView(row), charged: false, live: false } };
+    });
+  } catch (err) {
+    rethrowDb(err);
+  }
+}
+
+export type UpdateStaffInput = {
+  name?: unknown;
+  role?: unknown;
+  dashRole?: unknown;
+  canFinance?: unknown;
+  homeSchool?: unknown;
+  schools?: unknown;
+  active?: unknown;
+};
+
+/** PATCH /v1/admin/staff/:id — admin-only + gated. Edits role / scope / schools. */
+export async function updateStaff(
+  pool: SqlPool,
+  actor: Actor | null,
+  staffId: string,
+  input: UpdateStaffInput,
+  env: AdminSettingsEnv,
+): Promise<DispatchResult> {
+  requireAdmin(actor);
+  if (!adminSettingsWriteEnabled(env)) return disabledResult();
+
+  try {
+    return await withTx(pool, async (client) => {
+      const existing = await loadStaff(client, staffId);
+
+      const name = input.name === undefined ? (existing.name ?? null) : cleanName(input.name, false);
+      const firebaseRole = input.role === undefined
+        ? String(existing.firebase_role)
+        : cleanFirebaseRole(input.role, existing.firebase_role);
+      const dashRole = input.dashRole === undefined
+        ? String(existing.dash_role)
+        : cleanDashRole(input.dashRole, existing.dash_role);
+      const canFinance = input.canFinance === undefined ? existing.can_finance === true : input.canFinance === true;
+      const active = input.active === undefined ? existing.active !== false : input.active !== false;
+
+      const schools = input.schools === undefined
+        ? (Array.isArray(existing.schools) ? existing.schools.map(String) : [])
+        : cleanSchools(input.schools);
+      const homeSchool = input.homeSchool === undefined
+        ? cleanHomeSchool(existing.home_location_id, schools)
+        : cleanHomeSchool(input.homeSchool, schools);
+
+      await client.query(
+        `update staff_users
+           set name = $2, firebase_role = $3, dash_role = $4::staff_tier,
+               can_finance = $5, active = $6, home_location_id = $7
+         where id = $1`,
+        [existing.id, name, firebaseRole, dashRole, canFinance, active, homeSchool],
+      );
+      if (input.schools !== undefined) await writeGrants(client, String(existing.id), schools);
+
+      const row = await loadStaff(client, String(existing.id));
+      return { status: 200, body: { staff: staffView(row), charged: false, live: false } };
+    });
+  } catch (err) {
+    rethrowDb(err);
+  }
+}
+
+/**
+ * DELETE /v1/admin/staff/:id — admin-only + gated. Deactivates the login (mirrors
+ * the dashboard's "remove": access off, the record is kept). Reversible via PATCH.
+ */
+export async function deactivateStaff(
+  pool: SqlPool,
+  actor: Actor | null,
+  staffId: string,
+  env: AdminSettingsEnv,
+): Promise<DispatchResult> {
+  requireAdmin(actor);
+  if (!adminSettingsWriteEnabled(env)) return disabledResult();
+  const existing = await loadStaff(pool, staffId);
+  await pool.query(`update staff_users set active = false where id = $1`, [existing.id]);
+  const row = await loadStaff(pool, String(existing.id));
+  return { status: 200, body: { staff: staffView(row), deactivated: true, charged: false, live: false } };
+}
+
+// ===========================================================================
+// Locations — view + edit (name + active only; id is immutable / canonical).
+// ===========================================================================
+
+type LocationRow = {
+  id: string;
+  brand: string;
+  name: string;
+  active: boolean;
+  timezone?: string | null;
+};
+
+function locationView(row: LocationRow) {
+  return {
+    locationId: String(row.id),
+    brand: String(row.brand),
+    name: String(row.name),
+    active: row.active !== false,
+    timezone: row.timezone ? String(row.timezone) : null,
+  };
+}
+
+/** GET /v1/admin/locations — admin-only list of the canonical six. */
+export async function listLocations(pool: SqlPool, actor: Actor | null): Promise<DispatchResult> {
+  requireAdmin(actor);
+  const r = await pool.query(
+    `select id, brand, name, active, timezone from locations order by brand, name`,
+  );
+  return {
+    status: 200,
+    body: {
+      locations: (r.rows as LocationRow[]).map(locationView),
+      readOnly: true,
+      writeEnabled: false,
+      live: false,
+    },
+  };
+}
+
+export type UpdateLocationInput = { name?: unknown; active?: unknown };
+
+/**
+ * PATCH /v1/admin/locations/:id — admin-only + gated. Edits the display name and
+ * active flag of a canonical school. The id must be one of the six; a non-canonical
+ * id is refused (404) so a school can never be invented here.
+ */
+export async function updateLocation(
+  pool: SqlPool,
+  actor: Actor | null,
+  locationId: string,
+  input: UpdateLocationInput,
+  env: AdminSettingsEnv,
+): Promise<DispatchResult> {
+  requireAdmin(actor);
+  if (!adminSettingsWriteEnabled(env)) return disabledResult();
+
+  const id = String(locationId ?? '').trim();
+  if (!isLocationId(id)) throw new CrmError(404, 'not_found', 'Unknown school. Only the canonical schools can be edited.');
+
+  const r0 = await pool.query(`select id, brand, name, active, timezone from locations where id = $1`, [id]);
+  if (!r0.rowCount) throw new CrmError(404, 'not_found', 'School not found.');
+  const existing = r0.rows[0] as LocationRow;
+
+  const name = input.name === undefined ? String(existing.name) : cleanName(input.name, true)!;
+  const active = input.active === undefined ? existing.active !== false : input.active !== false;
+
+  const r = await pool.query(
+    `update locations set name = $2, active = $3 where id = $1
+     returning id, brand, name, active, timezone`,
+    [id, name, active],
+  );
+  return { status: 200, body: { location: locationView(r.rows[0] as LocationRow), charged: false, live: false } };
+}
+
+// ===========================================================================
+// Programs — surface the taxonomy; link to the plan catalog for pricing.
+// ===========================================================================
+
+/**
+ * GET /v1/admin/programs — admin-only. Surfaces the fixed program / tier / team
+ * taxonomy and the per-program count of active plans (read from the plan catalog),
+ * and points at /v1/plan-catalog for the actual pricing CRUD. There is NO second
+ * pricing model here: names / rates / activation of a concrete plan are managed in
+ * plan-catalog, and this view only links to it.
+ */
+export async function listPrograms(pool: SqlPool, actor: Actor | null): Promise<DispatchResult> {
+  requireAdmin(actor);
+
+  // Count active plans per program so the owner sees where the catalog is built out.
+  let planCounts: Record<string, { active: number; total: number }> = {};
+  try {
+    const r = await pool.query(
+      `select program::text as program,
+              count(*)::int as total,
+              count(*) filter (where active = true)::int as active
+       from plans group by program`,
+    );
+    for (const row of r.rows as Array<{ program: string; total: number; active: number }>) {
+      planCounts[String(row.program)] = { active: Number(row.active) || 0, total: Number(row.total) || 0 };
+    }
+  } catch {
+    // The plans table should exist; if a counts read fails, surface the taxonomy anyway.
+    planCounts = {};
+  }
+
+  const primary = PROGRAM_TAXONOMY.primary.map(p => ({
+    code: p.code,
+    label: p.label,
+    tierable: p.tierable,
+    activePlans: planCounts[p.code]?.active ?? 0,
+    totalPlans: planCounts[p.code]?.total ?? 0,
+  }));
+
+  return {
+    status: 200,
+    body: {
+      programs: primary,
+      tiers: PROGRAM_TAXONOMY.tiers.map(t => ({ ...t })),
+      teams: PROGRAM_TAXONOMY.teams.map(t => ({ ...t })),
+      // A tier changes the single tuition rate on the 2x_week track; a team is a
+      // separate one-time per-season add-on. Pricing is managed in the plan catalog.
+      managedVia: 'plan-catalog',
+      catalog: { plans: '/v1/plan-catalog/plans', addons: '/v1/plan-catalog/addons' },
+      readOnly: true,
+      writeEnabled: false,
+      live: false,
+    },
+  };
+}
+
+// ===========================================================================
+// Routes.
+//   GET    /v1/admin/staff              — list staff (admin)
+//   POST   /v1/admin/staff              — add staff (admin + gated)
+//   PATCH  /v1/admin/staff/:id          — edit staff (admin + gated)
+//   DELETE /v1/admin/staff/:id          — deactivate staff (admin + gated)
+//   GET    /v1/admin/locations          — list locations (admin)
+//   PATCH  /v1/admin/locations/:id      — edit a location's name/active (admin + gated)
+//   GET    /v1/admin/programs           — program taxonomy + plan-catalog links (admin)
+// ===========================================================================
+
+export function isAdminSettingsPath(method: string, parts: string[]): boolean {
+  if (parts[0] !== 'v1' || parts[1] !== 'admin') return false;
+  const kind = parts[2];
+  if (kind === 'staff') {
+    if (parts.length === 3) return method === 'GET' || method === 'POST';
+    if (parts.length === 4) return method === 'PATCH' || method === 'DELETE';
+    return false;
+  }
+  if (kind === 'locations') {
+    if (parts.length === 3) return method === 'GET';
+    if (parts.length === 4) return method === 'PATCH';
+    return false;
+  }
+  if (kind === 'programs') {
+    return parts.length === 3 && method === 'GET';
+  }
+  return false;
+}
+
+export async function handleAdminSettings(ctx: {
+  method: string;
+  parts: string[];
+  actor: Actor | null;
+  body: Record<string, unknown>;
+  pool: SqlPool;
+  env: AdminSettingsEnv;
+}): Promise<DispatchResult> {
+  if (!ctx.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  const kind = ctx.parts[2];
+  const id = ctx.parts[3];
+  const body = ctx.body || {};
+
+  if (kind === 'staff') {
+    if (ctx.method === 'GET') return listStaff(ctx.pool, ctx.actor);
+    if (ctx.method === 'POST') return createStaff(ctx.pool, ctx.actor, body as CreateStaffInput, ctx.env);
+    if (ctx.method === 'PATCH') return updateStaff(ctx.pool, ctx.actor, String(id), body as UpdateStaffInput, ctx.env);
+    if (ctx.method === 'DELETE') return deactivateStaff(ctx.pool, ctx.actor, String(id), ctx.env);
+  }
+
+  if (kind === 'locations') {
+    if (ctx.method === 'GET') return listLocations(ctx.pool, ctx.actor);
+    if (ctx.method === 'PATCH') return updateLocation(ctx.pool, ctx.actor, String(id), body as UpdateLocationInput, ctx.env);
+  }
+
+  if (kind === 'programs') {
+    if (ctx.method === 'GET') return listPrograms(ctx.pool, ctx.actor);
+  }
+
+  throw new CrmError(404, 'not_found', 'Not found.');
+}
