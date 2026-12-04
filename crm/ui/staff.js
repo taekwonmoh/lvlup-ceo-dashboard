@@ -51,6 +51,7 @@
     eventPhoto: '',
     eventFeatured: false,
     eventHidden: false,
+    eventSpots: 'precise',
     eventTiers: [],
     eventCalMonth: '',
     partyScreen: '',
@@ -1236,7 +1237,7 @@
   // from the stored raw onto the decorated row so edit/card/calendar keep them.
   function withEventExtras(decorated, raw) {
     if (!raw) return decorated;
-    ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'locationAll', 'tiers'].forEach(function (key) {
+    ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'spotsDisplay', 'locationAll', 'tiers'].forEach(function (key) {
       if (raw[key] != null) decorated[key] = raw[key];
     });
     return decorated;
@@ -1296,6 +1297,7 @@
       ui.eventPhoto = row.photoUrl || row.photo || '';
       ui.eventFeatured = row.featured === true;
       ui.eventHidden = row.hiddenFromStudents === true;
+      ui.eventSpots = row.spotsDisplay || 'precise';
       ui.eventTiers = (row.tiers || []).map(function (t) {
         return { name: t.name || '', price: ((Number(t.amountCents) || 0) / 100).toFixed(2), memberOnly: t.memberOnly === true, cap: t.capacity == null ? '' : String(t.capacity) };
       });
@@ -1322,6 +1324,7 @@
       ui.eventPhoto = '';
       ui.eventFeatured = false;
       ui.eventHidden = false;
+      ui.eventSpots = 'precise';
       ui.eventTiers = [];
     }
     if (!silent) render();
@@ -1369,6 +1372,13 @@
       '<label>End time<input id="event-end-time" type="time" value="' + esc(ui.eventEndTime) + '"></label></div>' +
       '<label>Add photo<input id="event-photo" value="' + esc(ui.eventPhoto) + '" placeholder="https://… or a storage path" autocomplete="off"></label>' +
       '<p class="meta">A link or storage path. The image is referenced, not uploaded from this preview.</p>' +
+      '<label>Availability display<select id="event-spots">' +
+        eventOption('precise', 'Show precise spots left', ui.eventSpots) +
+        eventOption('half', 'Show 50% of actual (look busy)', ui.eventSpots) +
+        eventOption('limited', 'Show “Limited space available”', ui.eventSpots) +
+        eventOption('none', 'Show nothing', ui.eventSpots) +
+      '</select></label>' +
+      '<p class="meta">Cosmetic only. Booking always stops at the true capacity.</p>' +
       '<label class="checkline"><input id="event-hidden" type="checkbox"' + (ui.eventHidden ? ' checked' : '') + '>Hide from students (keep off the member site)</label>' +
       '<label class="checkline"><input id="event-featured" type="checkbox"' + (ui.eventFeatured ? ' checked' : '') + '>Featured (pin to the top)</label>' +
       eventTierEditor() +
@@ -3575,6 +3585,7 @@
     var endTime = (document.getElementById('event-end-time') || {}).value || '';
     var featured = !!((document.getElementById('event-featured') || {}).checked);
     var hidden = !!((document.getElementById('event-hidden') || {}).checked);
+    var spots = (document.getElementById('event-spots') || {}).value || 'precise';
     syncTiersFromDom();
     var tiers = tiersForSave();
     var locValue = locEl ? locEl.value : schoolId();
@@ -3612,6 +3623,7 @@
     row.photoUrl = photoUrl;
     row.featured = featured;
     row.hiddenFromStudents = hidden;
+    row.spotsDisplay = spots;
     row.locationAll = locValue === 'all';
     row.tiers = tiers;
     var inCatalog = rules.studioEvents(store.today).some(function (item) { return item.id === row.id; });
@@ -3654,6 +3666,7 @@
           description: row.blurb,
           featured: featured,
           hiddenFromStudents: hidden,
+          spotsDisplay: spots,
           photoUrl: photoUrl || null,
           capacity: row.capacity,
           memberPriceCents: row.memberPriceCents,
