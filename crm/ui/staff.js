@@ -163,6 +163,31 @@
     adminLive: null,
     adminSchool: 'waunakee',
     policyDrafts: {},
+    // Payroll view (Financials & Billing → Payroll). Record / calc / export only —
+    // never pays anyone. GET/PUT /v1/payroll/rates, GET/POST /v1/payroll/run,
+    // GET /v1/payroll/run.csv. PAYROLL_ENABLED off → preview/compute, no write.
+    moneyView: 'billing',
+    payFrom: '',
+    payTo: '',
+    payLocation: 'all',
+    payRateDraft: {},
+    payRun: null,
+    // Incident reports (on a member record). POST/GET/GET:id/PATCH /v1/incidents.
+    // INCIDENTS_ENABLED off → preview/local only, writes nothing.
+    incidentForm: false,
+    incidentOpen: '',
+    incidentType: 'injury',
+    incidentSeverity: 'low',
+    incidentGuardian: false,
+    // Reviews (HQ → Reviews). GET/PUT /v1/reviews/links, POST /v1/reviews/campaigns,
+    // GET/PUT /v1/reviews/milestones, GET /v1/reviews/reputation.
+    // REVIEW_REQUESTS_ENABLED + delivery both off → preview only, sends nothing.
+    reviewsTab: 'compose',
+    reviewChannel: 'email',
+    reviewMessage: '',
+    reviewPreview: null,
+    reviewLinkDraft: {},
+    milestoneDraft: {},
   };
 
   var scopeLib = window.LvlupSchoolHome;
@@ -495,7 +520,7 @@
     if (ui.tab === 'people') return people();
     if (ui.tab === 'schedule') return schedule();
     if (ui.tab === 'shift') return myShift();
-    if (ui.tab === 'money') return money();
+    if (ui.tab === 'money') return moneyNav() + ((ui.moneyView || 'billing') === 'payroll' ? payrollView() : money());
     if (ui.tab === 'inbox') return inbox();
     if (ui.tab === 'floor' && window.CrmFloorDesk) return window.CrmFloorDesk.page(floorCtx());
     if (ui.tab === 'pulse' && window.CrmPulse) return window.CrmPulse.staffPage(pulseCtx());
@@ -1243,6 +1268,7 @@
     if (view === 'pipeline') return pipelineView();
     if (view === 'social') return socialView();
     if (view === 'audience') return audienceView();
+    if (view === 'reviews') return reviewsView();
     if (view === 'settings') return adminSettingsView();
     var head = studio ? studio.switcher(studioCtx()) : '';
     if (view === 'metrics') return head + growth();
@@ -1440,6 +1466,177 @@
       '</div>';
   }
 
+  /* ---------------------------------------------------------------------- *
+   * Incident reports — a member-record subsection. Log an injury / behavior
+   * incident, list the member's incidents, and update follow-up. Backend:
+   * POST /v1/incidents · GET /v1/incidents?member= · PATCH /v1/incidents/:id,
+   * gated by INCIDENTS_ENABLED (off in this build ⇒ preview, stored on this
+   * device only). Records only — it never notifies a guardian or charges.
+   * ---------------------------------------------------------------------- */
+
+  var INCIDENT_TYPES = [['injury', 'Injury'], ['behavior', 'Behavior'], ['other', 'Other']];
+  var INCIDENT_SEVERITY = [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']];
+  var INCIDENT_SEV_TONE = { low: 'ok', medium: 'warn', high: 'bad' };
+
+  // Deterministic sample incidents for one known member, so the section demos with
+  // content. Everything a staffer logs here lands in store.incidents and is merged on
+  // top. Nothing in this list is real member data.
+  var SAMPLE_INCIDENTS = {
+    devon: [
+      { id: 'inc-sample-1', type: 'injury', severity: 'low', occurredAt: '2026-11-21T22:10:00.000Z',
+        description: 'Rolled left ankle during sparring footwork drill. Able to walk it off.',
+        actionTaken: 'Iced on the bench for ten minutes, sat out the last round.',
+        followUpStatus: 'resolved', guardianNotified: true, createdBy: 'bryan@lvlup.example',
+        followups: [{ note: 'Guardian confirmed by text the ankle was fine next morning.', createdAt: '2026-11-22T15:00:00.000Z' }] },
+      { id: 'inc-sample-2', type: 'behavior', severity: 'medium', occurredAt: '2026-11-28T23:30:00.000Z',
+        description: 'Repeatedly left the mat line and distracted the younger Tigers.',
+        actionTaken: 'Quiet reset on the wall, paired with a leadership student for the rest of class.',
+        followUpStatus: 'open', guardianNotified: false, createdBy: 'ash@lvlup.example', followups: [] },
+    ],
+  };
+
+  function memberIncidents(id) {
+    var stored = (store.incidents && store.incidents[id]) || [];
+    var sample = SAMPLE_INCIDENTS[id] || [];
+    // Stored (newest first) above the seeded sample.
+    return stored.concat(sample);
+  }
+
+  function incidentTypeLabel(type) {
+    var found = INCIDENT_TYPES.filter(function (t) { return t[0] === type; })[0];
+    return found ? found[1] : type;
+  }
+
+  function incidentDate(iso) {
+    if (!iso) return '';
+    try {
+      return new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/Chicago', month: 'short', day: 'numeric', year: 'numeric',
+      }).format(new Date(iso));
+    } catch (err) { return String(iso).slice(0, 10); }
+  }
+
+  function incidentCard(row) {
+    var open = ui.incidentOpen === row.id;
+    var sevTone = INCIDENT_SEV_TONE[row.severity] || '';
+    var statusTone = row.followUpStatus === 'resolved' ? 'ok' : 'warn';
+    var followups = row.followups || [];
+    var followBlock = followups.length
+      ? '<div class="inc-followups">' + followups.map(function (f) {
+        return '<div class="inc-follow"><span class="meta">' + esc(incidentDate(f.createdAt)) + '</span><p>' + esc(f.note || '') + '</p></div>';
+      }).join('') + '</div>'
+      : '';
+    var editable = String(row.id).indexOf('inc-sample') !== 0;
+    var panel = open
+      ? '<div class="inc-edit">' +
+        (editable
+          ? '<div class="inc-edit-row">' +
+            '<button type="button" class="chip' + (row.followUpStatus === 'open' ? ' on' : '') + '" data-act="inc-status" data-id="' + esc(row.id) + '" data-status="open">Open</button>' +
+            '<button type="button" class="chip' + (row.followUpStatus === 'resolved' ? ' on' : '') + '" data-act="inc-status" data-id="' + esc(row.id) + '" data-status="resolved">Resolved</button>' +
+            '</div>' +
+            '<label>Add a follow-up note<textarea id="inc-note-' + esc(row.id) + '" rows="2" placeholder="What changed, who you spoke with…"></textarea></label>' +
+            '<button type="button" class="big primary" data-act="inc-note" data-id="' + esc(row.id) + '">Save follow-up</button>'
+          : '<p class="meta">This is a seeded sample incident, so follow-up edits are read-only. Log a new incident to try the flow.</p>') +
+        '</div>'
+      : '';
+    return '<div class="inc-card">' +
+      '<div class="split inc-head"><div class="inc-tags">' +
+      '<span class="badge">' + esc(incidentTypeLabel(row.type)) + '</span>' +
+      '<span class="badge ' + sevTone + '">' + esc((INCIDENT_SEVERITY.filter(function (s) { return s[0] === row.severity; })[0] || ['', row.severity])[1]) + '</span>' +
+      '<span class="badge ' + statusTone + '">' + (row.followUpStatus === 'resolved' ? 'Resolved' : 'Follow-up open') + '</span>' +
+      '</div><span class="meta">' + esc(incidentDate(row.occurredAt)) + '</span></div>' +
+      '<p class="inc-desc">' + esc(row.description || '') + '</p>' +
+      (row.actionTaken ? '<p class="meta inc-action"><strong>Action taken:</strong> ' + esc(row.actionTaken) + '</p>' : '') +
+      '<p class="meta">Guardian notified: ' + (row.guardianNotified ? 'Yes' : 'No') + (row.createdBy ? ' · logged by ' + esc(row.createdBy) : '') + '</p>' +
+      followBlock +
+      '<div class="inc-card-foot"><button type="button" class="textbtn" data-act="inc-open" data-id="' + esc(row.id) + '">' + (open ? 'Close' : 'Update follow-up') + '</button></div>' +
+      panel +
+      '</div>';
+  }
+
+  function incidentForm(who) {
+    if (!ui.incidentForm) {
+      return '<button type="button" class="big" data-act="inc-log-open">Log an incident</button>';
+    }
+    var typeSel = '<select id="inc-type">' + INCIDENT_TYPES.map(function (t) {
+      return '<option value="' + t[0] + '"' + (ui.incidentType === t[0] ? ' selected' : '') + '>' + esc(t[1]) + '</option>';
+    }).join('') + '</select>';
+    var sevSel = '<select id="inc-severity">' + INCIDENT_SEVERITY.map(function (s) {
+      return '<option value="' + s[0] + '"' + (ui.incidentSeverity === s[0] ? ' selected' : '') + '>' + esc(s[1]) + '</option>';
+    }).join('') + '</select>';
+    return '<div class="card inc-form">' +
+      '<div class="inc-form-row"><label>Type' + typeSel + '</label><label>Severity' + sevSel + '</label></div>' +
+      '<label>Occurred<input id="inc-occurred" type="date" value="' + esc(store.today) + '"></label>' +
+      '<label>What happened<textarea id="inc-desc" rows="3" placeholder="Describe the incident"></textarea></label>' +
+      '<label>Action taken<textarea id="inc-action" rows="2" placeholder="What you did at the time (optional)"></textarea></label>' +
+      '<label class="inc-check"><input type="checkbox" id="inc-guardian"' + (ui.incidentGuardian ? ' checked' : '') + '> Guardian notified</label>' +
+      '<div class="pipe-actions"><button type="button" class="big primary" data-act="inc-save">Save incident</button>' +
+      '<button type="button" class="ghost" data-act="inc-cancel">Cancel</button></div>' +
+      '<p class="meta">Incident reports are gated off (<code>INCIDENTS_ENABLED=0</code>). This preview stores the record on this device and notifies no one.</p>' +
+      '</div>';
+  }
+
+  function incidentsPanel(who) {
+    if (!who || who.role === 'parent') return '';
+    var rows = memberIncidents(who.id);
+    var openCount = rows.filter(function (r) { return r.followUpStatus !== 'resolved'; }).length;
+    var list = rows.length
+      ? rows.map(incidentCard).join('')
+      : '<p class="quiet">No incidents logged for ' + esc(who.first) + '.</p>';
+    return '<h2>Incidents' + (openCount ? ' <span class="badge warn">' + openCount + ' open</span>' : '') + '</h2>' +
+      '<div class="inc-list">' + list + '</div>' +
+      incidentForm(who);
+  }
+
+  function saveIncident() {
+    var who = findPerson(ui.drawer);
+    if (!who || !who.id) return;
+    var desc = (document.getElementById('inc-desc') || {}).value || '';
+    if (!desc.trim()) { toast('bad', 'Describe what happened first.'); return; }
+    var type = (document.getElementById('inc-type') || {}).value || ui.incidentType;
+    var severity = (document.getElementById('inc-severity') || {}).value || ui.incidentSeverity;
+    var occurred = (document.getElementById('inc-occurred') || {}).value || store.today;
+    var action = (document.getElementById('inc-action') || {}).value || '';
+    var guardian = !!(document.getElementById('inc-guardian') || {}).checked;
+    var record = {
+      id: 'inc-' + Date.now(),
+      type: type, severity: severity,
+      occurredAt: new Date(occurred + 'T12:00:00').toISOString(),
+      description: desc.trim(), actionTaken: action.trim(),
+      followUpStatus: 'open', guardianNotified: guardian,
+      createdBy: ui.actorEmail || 'you@desk', followups: [],
+    };
+    store.incidents = store.incidents || {};
+    store.incidents[who.id] = [record].concat(store.incidents[who.id] || []);
+    ui.incidentForm = false;
+    ui.incidentGuardian = false;
+    save();
+    toast('ok', 'Incident recorded in this preview. INCIDENTS_ENABLED is off, so nothing was sent and no guardian was notified.');
+  }
+
+  function setIncidentStatus(id, status) {
+    var who = findPerson(ui.drawer);
+    var list = (store.incidents && store.incidents[who.id]) || [];
+    var row = list.filter(function (r) { return r.id === id; })[0];
+    if (!row) return;
+    row.followUpStatus = status === 'resolved' ? 'resolved' : 'open';
+    save();
+    render();
+  }
+
+  function saveIncidentNote(id) {
+    var who = findPerson(ui.drawer);
+    var list = (store.incidents && store.incidents[who.id]) || [];
+    var row = list.filter(function (r) { return r.id === id; })[0];
+    if (!row) return;
+    var box = document.getElementById('inc-note-' + id);
+    var note = box ? (box.value || '').trim() : '';
+    if (!note) { toast('bad', 'Write a follow-up note first.'); return; }
+    row.followups = (row.followups || []).concat([{ note: note, createdAt: new Date().toISOString() }]);
+    save();
+    toast('ok', 'Follow-up saved in this preview. Nothing was sent.');
+  }
+
   function drawer() {
     if (!ui.drawer) return '';
     var who = findPerson(ui.drawer);
@@ -1470,6 +1667,7 @@
       (window.CrmWaivers ? window.CrmWaivers.profileCard(who, null, 'staff') : '') +
       '<h2>Upcoming payment</h2><div class="card">' + pay + '<p class="meta">Preview only. Nothing was charged.</p></div>' +
       memberLifecyclePanel(who) +
+      incidentsPanel(who) +
       (next ? '<button type="button" class="big primary" data-act="book-next" data-id="' + esc(next.id) + '">Book into ' + esc(next.title) + '</button>' : '<p class="quiet">No open class this week for this program.</p>') +
       '</div></div>';
   }
@@ -2422,6 +2620,134 @@
       }).join('') + '</div>';
   }
 
+  function moneyNav() {
+    var items = [['billing', 'Billing'], ['payroll', 'Payroll']];
+    return '<div class="chips hq-subnav" aria-label="Financials">' + items.map(function (it) {
+      var on = (ui.moneyView || 'billing') === it[0];
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="money-view" data-view="' + it[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(it[1]) + '</button>';
+    }).join('') + '</div>';
+  }
+
+  /* ---------------------------------------------------------------------- *
+   * Payroll — record / calculate / export only. It NEVER pays anyone and has
+   * no payout rail. Backend: GET/PUT /v1/payroll/rates, GET/POST
+   * /v1/payroll/run, GET /v1/payroll/run.csv (admin/finance, PAYROLL_ENABLED
+   * gates only the writes). This preview computes straight-time gross from a
+   * sample timesheet; a live finance sign-in would read the real run.
+   * ---------------------------------------------------------------------- */
+
+  // Sample staff with a current hourly rate (cents) and worked hours for the demo
+  // period. Deterministic; no real pay data. Hours are a plausible fortnight.
+  var SAMPLE_PAY_STAFF = [
+    { staffId: 'pay-bryan', name: 'Bryan Goad', locationId: 'waunakee', rateCents: 2400, hours: 68.5 },
+    { staffId: 'pay-sue', name: 'Sue Kondratowicz', locationId: 'waunakee', rateCents: 1850, hours: 54.0 },
+    { staffId: 'pay-ash', name: 'Ash Mouille', locationId: 'eastmad', rateCents: 2250, hours: 61.25 },
+    { staffId: 'pay-joey', name: 'Joey Zaworski', locationId: 'verona', rateCents: 2300, hours: 58.75 },
+    { staffId: 'pay-cat', name: 'Cat Trevino', locationId: 'verona', rateCents: 1800, hours: 32.5 },
+    { staffId: 'pay-erika', name: 'Erika Weiss', locationId: 'deforest', rateCents: 1800, hours: 40.0 },
+    { staffId: 'pay-miranda', name: 'Miranda Smith', locationId: 'goninjaW', rateCents: 2100, hours: 46.5 },
+  ];
+
+  function payRateCents(row) {
+    var draft = ui.payRateDraft[row.staffId];
+    if (draft != null && draft !== '' && !Number.isNaN(Number(draft))) return Math.round(Number(draft) * 100);
+    return row.rateCents;
+  }
+
+  function payScopeStaff() {
+    var loc = ui.payLocation || 'all';
+    return SAMPLE_PAY_STAFF.filter(function (row) {
+      if (loc !== 'all' && row.locationId !== loc) return false;
+      return inView(row.locationId);
+    });
+  }
+
+  function payLocOptions() {
+    var opts = [['all', 'All schools']].concat((data.schools || []).filter(function (s) {
+      return inView(s.id);
+    }).map(function (s) { return [s.id, s.name]; }));
+    return '<select id="pay-location">' + opts.map(function (o) {
+      return '<option value="' + esc(o[0]) + '"' + ((ui.payLocation || 'all') === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+    }).join('') + '</select>';
+  }
+
+  function payComputeRun() {
+    var staff = payScopeStaff();
+    var lines = staff.map(function (row) {
+      var rate = payRateCents(row);
+      return {
+        staffId: row.staffId, staffName: row.name, locationId: row.locationId,
+        workedHours: row.hours, hourlyRateCents: rate,
+        grossCents: Math.round((row.hours) * rate),
+      };
+    });
+    var totals = {
+      staffCount: lines.length,
+      workedHours: lines.reduce(function (s, l) { return s + l.workedHours; }, 0),
+      grossCents: lines.reduce(function (s, l) { return s + l.grossCents; }, 0),
+    };
+    return { lines: lines, totals: totals, from: ui.payFrom, to: ui.payTo, locationId: ui.payLocation };
+  }
+
+  function payrollCsv(run) {
+    var header = 'Staff,Staff ID,Worked Hours,Hourly Rate,Gross Pay';
+    var lines = run.lines.map(function (l) {
+      return [l.staffName, l.staffId, l.workedHours.toFixed(2), (l.hourlyRateCents / 100).toFixed(2), (l.grossCents / 100).toFixed(2)].map(csvEscape).join(',');
+    });
+    lines.push(['TOTAL', '', run.totals.workedHours.toFixed(2), '', (run.totals.grossCents / 100).toFixed(2)].map(csvEscape).join(','));
+    return [header].concat(lines).join('\n') + '\n';
+  }
+
+  function payrollView() {
+    var staff = payScopeStaff();
+    var rateRows = staff.map(function (row) {
+      var rate = payRateCents(row);
+      return '<div class="pay-rate-row"><div class="pay-rate-who"><strong>' + esc(row.name) + '</strong>' +
+        '<span class="meta">' + esc(uiLib.school(row.locationId).name) + '</span></div>' +
+        '<label class="pay-rate-field">Hourly rate ($)<input inputmode="decimal" class="pay-rate-input" data-id="' + esc(row.staffId) + '" value="' + esc((rate / 100).toFixed(2)) + '"></label>' +
+        '<button type="button" class="ghost pay-rate-save" data-act="pay-rate-save" data-id="' + esc(row.staffId) + '">Save rate</button>' +
+        '</div>';
+    }).join('');
+
+    var run = ui.payRun;
+    var runCard = '';
+    if (run) {
+      var body = run.lines.length
+        ? '<div class="pay-table" role="table" aria-label="Payroll run">' +
+          '<div class="pay-row pay-head" role="row"><span role="columnheader">Staff</span><span role="columnheader">Hours</span><span role="columnheader">Rate</span><span role="columnheader">Gross</span></div>' +
+          run.lines.map(function (l) {
+            return '<div class="pay-row" role="row"><span data-label="Staff"><strong>' + esc(l.staffName) + '</strong><span class="meta">' + esc(uiLib.school(l.locationId).name) + '</span></span>' +
+              '<span class="tabular" data-label="Hours">' + l.workedHours.toFixed(2) + '</span>' +
+              '<span class="tabular" data-label="Rate">' + esc(uiLib.money(l.hourlyRateCents)) + '/hr</span>' +
+              '<span class="tabular" data-label="Gross">' + esc(uiLib.money(l.grossCents)) + '</span></div>';
+          }).join('') +
+          '<div class="pay-row pay-total" role="row"><span data-label="Staff">' + run.totals.staffCount + ' staff</span>' +
+          '<span class="tabular" data-label="Hours">' + run.totals.workedHours.toFixed(2) + '</span>' +
+          '<span class="tabular" data-label="Rate">Total gross</span>' +
+          '<span class="tabular" data-label="Gross"><strong>' + esc(uiLib.money(run.totals.grossCents)) + '</strong></span></div>' +
+          '</div>' +
+          '<div class="pipe-actions"><button type="button" class="big" data-act="pay-csv">Download CSV</button></div>'
+        : '<p class="quiet">No staff with hours in this range and scope.</p>';
+      runCard = '<section class="card pay-run-result"><div class="split"><h2>Run · ' + esc(run.from || '—') + ' to ' + esc(run.to || '—') + '</h2>' +
+        '<span class="badge">' + esc(run.locationId === 'all' || !run.locationId ? 'All schools' : uiLib.school(run.locationId).name) + '</span></div>' +
+        '<p class="meta">Straight-time gross (hours × rate). No overtime multiplier. This is a calculation and export only — <strong>no one is paid</strong>.</p>' +
+        body + '</section>';
+    }
+
+    return '<h1>Payroll</h1>' +
+      '<p class="lede">Hourly rates, a pay-period calculation, and a CSV export. Finance &amp; admin only. This <strong>records and calculates</strong> pay — it never pays anyone and has no payout rail.</p>' +
+      '<div class="note">Gated off (<code>PAYROLL_ENABLED=0</code>) for writes. Rates and runs here are a sample timesheet; a finance sign-in would read the live run. Nothing is paid, charged, or settled.</div>' +
+      '<section class="card pay-rates"><h2>Hourly rates</h2>' +
+      '<p class="meta">Effective today. Saving is a preview while the flag is off.</p>' +
+      '<div class="pay-rate-list">' + (rateRows || '<p class="quiet">No staff in this scope.</p>') + '</div></section>' +
+      '<section class="card pay-run"><h2>Run a pay period</h2>' +
+      '<div class="pay-run-form"><label>From<input id="pay-from" type="date" value="' + esc(ui.payFrom || payBounds(store.today).start) + '"></label>' +
+      '<label>To<input id="pay-to" type="date" value="' + esc(ui.payTo || payBounds(store.today).end) + '"></label>' +
+      '<label>School' + payLocOptions() + '</label></div>' +
+      '<button type="button" class="big primary" data-act="pay-run">Calculate period</button></section>' +
+      runCard;
+  }
+
   function growthApi() { return window.LvlupGrowth; }
 
   function storedSpendRows() {
@@ -3201,6 +3527,7 @@
       '<button type="button" class="hq-card" data-act="hq-goto" data-target="proshop">' + uiLib.icon('bag') + '<span><strong>Pro shop</strong><span class="meta">Fulfillment &amp; stock</span></span></button>' +
       '<button type="button" class="hq-card" data-act="people-view" data-view="social">' + uiLib.icon('star') + '<span><strong>Social queue</strong><span class="meta">' + pending + ' awaiting approval</span></span></button>' +
       '<button type="button" class="hq-card" data-act="people-view" data-view="audience">' + uiLib.icon('message') + '<span><strong>Email audience</strong><span class="meta">Build a segment</span></span></button>' +
+      '<button type="button" class="hq-card" data-act="people-view" data-view="reviews">' + uiLib.icon('star') + '<span><strong>Reviews</strong><span class="meta">Asks &amp; reputation</span></span></button>' +
       (isAdminStaff() ? '<button type="button" class="hq-card" data-act="people-view" data-view="settings">' + uiLib.icon('grid') + '<span><strong>Admin settings</strong><span class="meta">Staff, schools, settings</span></span></button>' : '') +
       '</div>';
   }
@@ -3500,8 +3827,222 @@
       '<div class="stack">' + (pickRows || '<p class="quiet">No match.</p>') + '</div></section>';
   }
 
+  /* ---------------------------------------------------------------------- *
+   * Reviews — ask members for a Google review, automate milestone asks, and
+   * read a reputation roll-up. Backend: GET/PUT /v1/reviews/links,
+   * POST /v1/reviews/campaigns, GET/PUT /v1/reviews/milestones,
+   * GET /v1/reviews/reputation. REVIEW_REQUESTS_ENABLED + delivery both off ⇒
+   * every path is preview: a campaign resolves and shows the count, SENDS
+   * NOTHING; links + milestones are preview writes; reputation is read-only.
+   * The compose flow reuses the shared audience picker + recipient basket.
+   * ---------------------------------------------------------------------- */
+
+  var REVIEW_CHANNELS = [['email', 'Email'], ['sms', 'Text'], ['in_app', 'In-app']];
+  var REVIEW_MILESTONES = [
+    { key: 'first_checkin', label: 'After first check-in', defaultDelayHours: 24 },
+    { key: 'belt_test', label: 'After belt test / promotion', defaultDelayHours: 48 },
+  ];
+
+  // Sample per-location Google review links + reputation roll-up. No member data;
+  // the links are plausible Google place URLs, the counts are a demo funnel.
+  var SAMPLE_REVIEW_LINKS = {
+    waunakee: 'https://g.page/r/lvlup-waunakee/review',
+    verona: 'https://g.page/r/lvlup-verona/review',
+    eastmad: 'https://g.page/r/lvlup-eastmad/review',
+    deforest: '',
+    goninjaW: 'https://g.page/r/goninja-waunakee/review',
+    goninjaV: '',
+  };
+  var SAMPLE_REPUTATION = {
+    waunakee: { asked: 48, sent: 44, clicked: 21, reviewed: 12 },
+    verona: { asked: 31, sent: 30, clicked: 14, reviewed: 9 },
+    eastmad: { asked: 26, sent: 24, clicked: 10, reviewed: 5 },
+    deforest: { asked: 9, sent: 8, clicked: 3, reviewed: 1 },
+    goninjaW: { asked: 17, sent: 16, clicked: 7, reviewed: 4 },
+    goninjaV: { asked: 0, sent: 0, clicked: 0, reviewed: 0 },
+  };
+
+  function reviewSchools() {
+    return (data.schools || []).filter(function (s) { return inView(s.id); });
+  }
+
+  function reviewLinkValue(id) {
+    var draft = ui.reviewLinkDraft[id];
+    if (draft != null) return draft;
+    return SAMPLE_REVIEW_LINKS[id] || '';
+  }
+
+  function reviewMilestoneState(loc, key) {
+    var def = REVIEW_MILESTONES.filter(function (m) { return m.key === key; })[0];
+    var draft = ui.milestoneDraft[loc + '|' + key] || {};
+    return {
+      enabled: draft.enabled != null ? draft.enabled : false,
+      delayHours: draft.delayHours != null ? draft.delayHours : (def ? def.defaultDelayHours : 24),
+      channel: draft.channel || 'in_app',
+    };
+  }
+
+  function reviewsNav() {
+    var items = [['compose', 'Compose'], ['links', 'Review links'], ['milestones', 'Automation'], ['reputation', 'Reputation']];
+    return '<div class="chips review-subnav" aria-label="Reviews">' + items.map(function (it) {
+      var on = (ui.reviewsTab || 'compose') === it[0];
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="reviews-tab" data-tab="' + it[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(it[1]) + '</button>';
+    }).join('') + '</div>';
+  }
+
+  function reviewComposeView() {
+    var opts = audOptions();
+    var sel = function (id, value, list) {
+      return '<select id="' + id + '">' + list.map(function (o) {
+        return '<option value="' + esc(o[0]) + '"' + (o[0] === value ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+      }).join('') + '</select>';
+    };
+    var students = audStudents().filter(function (s) {
+      var q = (ui.audQuery || '').trim().toLowerCase();
+      return !q || s.name.toLowerCase().indexOf(q) >= 0;
+    }).slice(0, 12);
+    var inBasket = {};
+    ui.basket.forEach(function (b) { inBasket[b.memberId] = true; });
+    var pickRows = students.map(function (s) {
+      var on = inBasket[s.memberId];
+      return '<button type="button" class="rowbtn aud-pick' + (on ? ' on' : '') + '" data-act="aud-basket" data-id="' + esc(s.memberId) + '" data-name="' + esc(s.name) + '">' +
+        '<span class="box" aria-hidden="true"></span><span><strong>' + esc(s.name) + '</strong>' +
+        '<span class="meta">' + esc((s.program || '') + ' · ' + uiLib.school(s.locationId).name) + '</span></span></button>';
+    }).join('');
+    var basketList = ui.basket.length ? ui.basket.map(function (b) {
+      return '<span class="basket-chip">' + esc(b.name) + '<button type="button" class="basket-x" data-act="aud-basket" data-id="' + esc(b.memberId) + '" data-name="' + esc(b.name) + '" aria-label="Remove ' + esc(b.name) + '">×</button></span>';
+    }).join('') : '<p class="quiet">Pick members below, or set a segment above and preview the count.</p>';
+    var channelChips = REVIEW_CHANNELS.map(function (c) {
+      var on = (ui.reviewChannel || 'email') === c[0];
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="review-channel" data-channel="' + c[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(c[1]) + '</button>';
+    }).join('');
+    var preview = ui.reviewPreview;
+    var previewCard = preview
+      ? '<section class="card review-preview"><div class="kpis"><div class="kpi"><span>Resolved</span><strong>' + preview.resolved + '</strong></div>' +
+        '<div class="kpi"><span>Would ask</span><strong>' + preview.requested + '</strong></div></div>' +
+        '<p class="meta">Channel: ' + esc((REVIEW_CHANNELS.filter(function (c) { return c[0] === preview.channel; })[0] || ['', preview.channel])[1]) +
+        ' · each ask links to the member’s own school review page.' + (preview.skipped ? ' ' + preview.skipped + ' skipped (no address / opted out).' : '') + '</p>' +
+        '<div class="note">Preview only. <code>REVIEW_REQUESTS_ENABLED=0</code> and delivery are off, so this resolved the recipients and <strong>sent nothing</strong>.</div></section>'
+      : '';
+    return '<section class="card aud-filters"><h2>Who to ask</h2>' +
+      '<div class="aud-grid"><label>Program' + sel('aud-program', ui.audProgram, opts.programs) + '</label>' +
+      '<label>Rank' + sel('aud-rank', ui.audRank, opts.ranks) + '</label></div>' +
+      '<div class="aud-grid"><label>Min age<input id="aud-agemin" inputmode="numeric" value="' + esc(ui.audAgeMin) + '" placeholder="5"></label>' +
+      '<label>Max age<input id="aud-agemax" inputmode="numeric" value="' + esc(ui.audAgeMax) + '" placeholder="12"></label></div></section>' +
+      '<section class="aud-basket"><div class="split"><h2>Recipients · ' + ui.basket.length + '</h2>' + (ui.basket.length ? '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>' : '') + '</div>' +
+      '<div class="basket-chips">' + basketList + '</div>' +
+      '<label>Search members<input id="aud-query" placeholder="Search the sample studio" value="' + esc(ui.audQuery) + '"></label>' +
+      '<div class="stack">' + (pickRows || '<p class="quiet">No match.</p>') + '</div></section>' +
+      '<section class="card review-compose"><h2>The ask</h2>' +
+      '<div class="review-channels"><span class="meta">Channel</span><div class="chips">' + channelChips + '</div></div>' +
+      '<label>Message<textarea id="review-message" rows="3" placeholder="Hi {{first}}, would you leave us a quick Google review? {{link}}">' + esc(ui.reviewMessage) + '</textarea></label>' +
+      '<p class="meta">Leave blank for the default ask. <code>{{link}}</code> becomes the member’s own school review link.</p>' +
+      '<button type="button" class="big primary" data-act="review-resolve">Preview recipients</button></section>' +
+      previewCard;
+  }
+
+  function reviewLinksView() {
+    var rows = reviewSchools().map(function (s) {
+      var val = reviewLinkValue(s.id);
+      return '<div class="review-link-row"><div class="review-link-who"><strong>' + esc(s.name) + '</strong>' +
+        (val ? '<a class="meta review-link-a" href="' + esc(val) + '" target="_blank" rel="noopener">Open page ↗</a>' : '<span class="meta">No link yet</span>') + '</div>' +
+        '<input class="review-link-input" data-id="' + esc(s.id) + '" value="' + esc(val) + '" placeholder="https://g.page/r/…/review">' +
+        '<button type="button" class="ghost" data-act="review-link-save" data-id="' + esc(s.id) + '">Save</button></div>';
+    }).join('');
+    return '<section class="card"><h2>Google review links</h2>' +
+      '<p class="meta">One public Google review URL per school. Each ask uses the member’s own school link.</p>' +
+      '<div class="review-link-list">' + rows + '</div>' +
+      '<div class="note">Saving a link is gated off (<code>REVIEW_REQUESTS_ENABLED=0</code>) — preview only.</div></section>';
+  }
+
+  function reviewMilestonesView() {
+    var schools = reviewSchools();
+    var grid = schools.map(function (s) {
+      var cells = REVIEW_MILESTONES.map(function (m) {
+        var st = reviewMilestoneState(s.id, m.key);
+        var key = s.id + '|' + m.key;
+        var chanSel = '<select class="milestone-channel" data-key="' + esc(key) + '">' + REVIEW_CHANNELS.map(function (c) {
+          return '<option value="' + c[0] + '"' + (st.channel === c[0] ? ' selected' : '') + '>' + esc(c[1]) + '</option>';
+        }).join('') + '</select>';
+        return '<div class="milestone-cell' + (st.enabled ? ' on' : '') + '">' +
+          '<div class="split"><strong>' + esc(m.label) + '</strong>' +
+          '<button type="button" class="pill-toggle' + (st.enabled ? ' on' : '') + '" role="switch" aria-checked="' + (st.enabled ? 'true' : 'false') + '" data-act="milestone-toggle" data-key="' + esc(key) + '"><span class="pill-knob"></span></button></div>' +
+          '<div class="milestone-fields"><label>Delay (hrs)<input class="milestone-delay" inputmode="numeric" data-key="' + esc(key) + '" value="' + st.delayHours + '"></label>' +
+          '<label>Channel' + chanSel + '</label></div></div>';
+      }).join('');
+      return '<div class="milestone-school"><h3>' + esc(s.name) + '</h3><div class="milestone-row">' + cells + '</div></div>';
+    }).join('');
+    return '<section class="card"><h2>Milestone auto-asks</h2>' +
+      '<p class="meta">Automatically ask for a review a set time after a member’s first check-in or belt test. Per school.</p>' +
+      '<div class="milestone-grid">' + grid + '</div>' +
+      '<div class="note">Automation ships dark (<code>REVIEW_REQUESTS_ENABLED=0</code>): every milestone is off and nothing fires. Toggles here are a preview.</div></section>';
+  }
+
+  function reviewReputationView() {
+    var schools = reviewSchools();
+    var totals = { asked: 0, sent: 0, clicked: 0, reviewed: 0 };
+    var rows = schools.map(function (s) {
+      var r = SAMPLE_REPUTATION[s.id] || { asked: 0, sent: 0, clicked: 0, reviewed: 0 };
+      totals.asked += r.asked; totals.sent += r.sent; totals.clicked += r.clicked; totals.reviewed += r.reviewed;
+      var rate = r.asked ? Math.round((r.reviewed / r.asked) * 100) : 0;
+      return '<div class="rep-row" role="row"><span data-label="School"><strong>' + esc(s.name) + '</strong></span>' +
+        '<span class="tabular" data-label="Asked">' + r.asked + '</span>' +
+        '<span class="tabular" data-label="Sent">' + r.sent + '</span>' +
+        '<span class="tabular" data-label="Clicked">' + r.clicked + '</span>' +
+        '<span class="tabular" data-label="Reviewed">' + r.reviewed + '</span>' +
+        '<span class="tabular" data-label="Rate">' + rate + '%</span></div>';
+    }).join('');
+    var totalRate = totals.asked ? Math.round((totals.reviewed / totals.asked) * 100) : 0;
+    return '<section class="card"><h2>Reputation</h2>' +
+      '<p class="meta">Review-ask funnel across campaigns and milestone auto-asks. Sample roll-up.</p>' +
+      '<div class="kpis rep-kpis"><div class="kpi"><span>Asked</span><strong>' + totals.asked + '</strong></div>' +
+      '<div class="kpi"><span>Sent</span><strong>' + totals.sent + '</strong></div>' +
+      '<div class="kpi"><span>Clicked</span><strong>' + totals.clicked + '</strong></div>' +
+      '<div class="kpi"><span>Reviewed</span><strong>' + totals.reviewed + '</strong></div></div>' +
+      '<div class="rep-table" role="table" aria-label="Reputation by school">' +
+      '<div class="rep-row rep-head" role="row"><span role="columnheader">School</span><span role="columnheader">Asked</span><span role="columnheader">Sent</span><span role="columnheader">Clicked</span><span role="columnheader">Reviewed</span><span role="columnheader">Rate</span></div>' +
+      rows +
+      '<div class="rep-row rep-total" role="row"><span data-label="School">All schools</span>' +
+      '<span class="tabular" data-label="Asked">' + totals.asked + '</span>' +
+      '<span class="tabular" data-label="Sent">' + totals.sent + '</span>' +
+      '<span class="tabular" data-label="Clicked">' + totals.clicked + '</span>' +
+      '<span class="tabular" data-label="Reviewed">' + totals.reviewed + '</span>' +
+      '<span class="tabular" data-label="Rate">' + totalRate + '%</span></div></div></section>';
+  }
+
+  function reviewsView() {
+    var tab = ui.reviewsTab || 'compose';
+    var body = tab === 'links' ? reviewLinksView()
+      : tab === 'milestones' ? reviewMilestonesView()
+      : tab === 'reputation' ? reviewReputationView()
+      : reviewComposeView();
+    return hqBackNav('reviews') +
+      '<h1>Reviews</h1><p class="lede">Ask members for a Google review, automate milestone asks, and watch your reputation. Preview only — this never sends.</p>' +
+      reviewsNav() + body;
+  }
+
+  function resolveReviewPreview() {
+    ui.audProgram = (document.getElementById('aud-program') || {}).value || ui.audProgram;
+    ui.audRank = (document.getElementById('aud-rank') || {}).value || ui.audRank;
+    ui.audAgeMin = (document.getElementById('aud-agemin') || {}).value || '';
+    ui.audAgeMax = (document.getElementById('aud-agemax') || {}).value || '';
+    var box = document.getElementById('review-message');
+    if (box) ui.reviewMessage = box.value;
+    var resolved = audResolveSample();
+    var count = (resolved.counts && resolved.counts.members) || 0;
+    // A small, deterministic "skipped" share stands in for no-address / opted-out.
+    var skipped = Math.floor(count * 0.08);
+    ui.reviewPreview = {
+      channel: ui.reviewChannel || 'email',
+      resolved: count,
+      requested: Math.max(0, count - skipped),
+      skipped: skipped,
+    };
+    render();
+  }
+
   function hqBackNav(active) {
-    var items = [['members', 'Members'], ['pipeline', 'Pipeline'], ['social', 'Social'], ['audience', 'Email']];
+    var items = [['members', 'Members'], ['pipeline', 'Pipeline'], ['social', 'Social'], ['audience', 'Email'], ['reviews', 'Reviews']];
     if (isAdminStaff()) items.push(['settings', 'Settings']);
     return '<div class="chips hq-subnav" aria-label="HQ surfaces">' + items.map(function (it) {
       var on = it[0] === active;
@@ -4121,7 +4662,7 @@
     // HQ surfaces — intercept navigation to our views so we can refresh live data.
     if (act === 'people-view') {
       var pv = el.getAttribute('data-view') || 'members';
-      if (pv === 'pipeline' || pv === 'social' || pv === 'audience' || (pv === 'settings' && isAdminStaff())) {
+      if (pv === 'pipeline' || pv === 'social' || pv === 'audience' || pv === 'reviews' || (pv === 'settings' && isAdminStaff())) {
         ui.tab = 'people';
         ui.peopleView = pv;
         ui.hqDetail = '';
@@ -4236,7 +4777,61 @@
       return;
     }
     if (act === 'aud-basket') { audBasketToggle(el.getAttribute('data-id'), el.getAttribute('data-name')); return; }
-    if (act === 'aud-basket-clear') { ui.basket = []; ui.audPreview = null; render(); return; }
+    if (act === 'aud-basket-clear') { ui.basket = []; ui.audPreview = null; ui.reviewPreview = null; render(); return; }
+    // --- Financials → Payroll (record / calc / export only; never pays) ---
+    if (act === 'money-view') {
+      ui.moneyView = el.getAttribute('data-view') === 'payroll' ? 'payroll' : 'billing';
+      render();
+      return;
+    }
+    if (act === 'pay-rate-save') {
+      toast('ok', 'Rate saved in this preview. PAYROLL_ENABLED is off, so nothing was written — and payroll never pays anyone.');
+      return;
+    }
+    if (act === 'pay-run') {
+      ui.payFrom = (document.getElementById('pay-from') || {}).value || ui.payFrom;
+      ui.payTo = (document.getElementById('pay-to') || {}).value || ui.payTo;
+      if (ui.payFrom && ui.payTo && ui.payTo < ui.payFrom) { toast('bad', 'The end date is before the start date.'); return; }
+      ui.payRun = payComputeRun();
+      render();
+      return;
+    }
+    if (act === 'pay-csv') {
+      if (!ui.payRun) return;
+      downloadCsv(payrollCsv(ui.payRun), 'payroll-' + (ui.payRun.from || 'period') + '-to-' + (ui.payRun.to || 'period') + '.csv');
+      toast('ok', 'Payroll CSV downloaded. It is a record only — no one was paid.');
+      return;
+    }
+    // --- Incidents (member record; INCIDENTS_ENABLED off ⇒ preview) ---
+    if (act === 'inc-log-open') { ui.incidentForm = true; ui.holdScroll = true; render(); return; }
+    if (act === 'inc-cancel') { ui.incidentForm = false; ui.holdScroll = true; render(); return; }
+    if (act === 'inc-save') { saveIncident(); return; }
+    if (act === 'inc-open') {
+      var incId = el.getAttribute('data-id') || '';
+      ui.incidentOpen = ui.incidentOpen === incId ? '' : incId;
+      ui.holdScroll = true;
+      render();
+      return;
+    }
+    if (act === 'inc-status') { setIncidentStatus(el.getAttribute('data-id'), el.getAttribute('data-status')); return; }
+    if (act === 'inc-note') { saveIncidentNote(el.getAttribute('data-id')); return; }
+    // --- Reviews (HQ; REVIEW_REQUESTS_ENABLED + delivery off ⇒ preview) ---
+    if (act === 'reviews-tab') { ui.reviewsTab = el.getAttribute('data-tab') || 'compose'; render(); return; }
+    if (act === 'review-channel') { ui.reviewChannel = el.getAttribute('data-channel') || 'email'; ui.reviewPreview = null; render(); return; }
+    if (act === 'review-resolve') { resolveReviewPreview(); return; }
+    if (act === 'review-link-save') {
+      toast('ok', 'Review link saved in this preview. REVIEW_REQUESTS_ENABLED is off — nothing was written.');
+      return;
+    }
+    if (act === 'milestone-toggle') {
+      var mKey = el.getAttribute('data-key') || '';
+      var parts = mKey.split('|');
+      var cur = reviewMilestoneState(parts[0], parts[1]);
+      ui.milestoneDraft[mKey] = { enabled: !cur.enabled, delayHours: cur.delayHours, channel: cur.channel };
+      ui.holdScroll = true;
+      render();
+      return;
+    }
     if (window.CrmFloorDesk && window.CrmFloorDesk.handle(act, el, floorCtx())) return;
     if (window.CrmScheduler && window.CrmScheduler.handle(act, el, schedCtx())) return;
     if (window.CrmHousehold && window.CrmHousehold.handle(act, el, studioCtx())) return;
@@ -4370,7 +4965,7 @@
       return;
     }
     if (act === 'filter') { ui.filter = el.getAttribute('data-id'); render(); return; }
-    if (act === 'close') { ui.drawer = ''; ui.lifeForm = ''; render(); return; }
+    if (act === 'close') { ui.drawer = ''; ui.lifeForm = ''; ui.incidentForm = false; ui.incidentOpen = ''; render(); return; }
     if (act === 'life-open') { ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-cancel') { ui.lifeForm = ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-submit') { lifecycleSubmit(el.getAttribute('data-kind') || ''); return; }
@@ -4382,6 +4977,8 @@
       ui.quickId = '';
       ui.editPay = false;
       ui.lifeForm = '';
+      ui.incidentForm = false;
+      ui.incidentOpen = '';
       var opened = findPerson(ui.drawer);
       render();
       if (opened.live && uiLib.token()) {
@@ -5429,6 +6026,21 @@
     if (event.target.id === 'social-context') ui.socialContext = event.target.value;
     if (event.target.id === 'aud-agemin') ui.audAgeMin = event.target.value;
     if (event.target.id === 'aud-agemax') ui.audAgeMax = event.target.value;
+    if (event.target.id === 'review-message') ui.reviewMessage = event.target.value;
+    if (event.target.id === 'pay-from') ui.payFrom = event.target.value;
+    if (event.target.id === 'pay-to') ui.payTo = event.target.value;
+    if (event.target.classList && event.target.classList.contains('pay-rate-input')) {
+      ui.payRateDraft[event.target.getAttribute('data-id')] = event.target.value;
+    }
+    if (event.target.classList && event.target.classList.contains('review-link-input')) {
+      ui.reviewLinkDraft[event.target.getAttribute('data-id')] = event.target.value;
+    }
+    if (event.target.classList && event.target.classList.contains('milestone-delay')) {
+      var mdKey = event.target.getAttribute('data-key');
+      var mdParts = mdKey.split('|');
+      var mdCur = reviewMilestoneState(mdParts[0], mdParts[1]);
+      ui.milestoneDraft[mdKey] = { enabled: mdCur.enabled, delayHours: Number(event.target.value) || 0, channel: mdCur.channel };
+    }
     if (event.target.id === 'aud-query') {
       ui.audQuery = event.target.value;
       ui.holdScroll = true;
@@ -5523,8 +6135,19 @@
       applyScope(event.target.value, false);
       return;
     }
-    if (event.target.id === 'aud-program') { ui.audProgram = event.target.value; ui.audPreview = null; render(); return; }
-    if (event.target.id === 'aud-rank') { ui.audRank = event.target.value; ui.audPreview = null; render(); return; }
+    if (event.target.id === 'aud-program') { ui.audProgram = event.target.value; ui.audPreview = null; ui.reviewPreview = null; render(); return; }
+    if (event.target.id === 'aud-rank') { ui.audRank = event.target.value; ui.audPreview = null; ui.reviewPreview = null; render(); return; }
+    if (event.target.id === 'pay-location') { ui.payLocation = event.target.value; render(); return; }
+    if (event.target.classList && event.target.classList.contains('milestone-channel')) {
+      var mcKey = event.target.getAttribute('data-key');
+      var mcParts = mcKey.split('|');
+      var mcCur = reviewMilestoneState(mcParts[0], mcParts[1]);
+      ui.milestoneDraft[mcKey] = { enabled: mcCur.enabled, delayHours: mcCur.delayHours, channel: event.target.value };
+      return;
+    }
+    if (event.target.id === 'inc-type') { ui.incidentType = event.target.value; return; }
+    if (event.target.id === 'inc-severity') { ui.incidentSeverity = event.target.value; return; }
+    if (event.target.id === 'inc-guardian') { ui.incidentGuardian = !!event.target.checked; return; }
     if (event.target.id === 'log-student') { ui.logStudent = event.target.value; return; }
     if (event.target.id === 'prod-staff') {
       var chosen = window.CrmProductivity && window.CrmProductivity.staffById(event.target.value);

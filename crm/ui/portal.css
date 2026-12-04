@@ -3091,3 +3091,119 @@ body[data-app="staff"] .gd-mail-btn {
     font-size: 12px;
   }
 }
+
+/* =========================================================================
+   Staff desk — Payroll, Incidents, Reviews (deferred UIs). Theme-aware via
+   the canonical tokens above; no literal colors. Record / calc / preview
+   only — these surfaces never pay, charge, or send.
+   ========================================================================= */
+
+/* ---- Shared tone on the status badge (ok/bad already defined) ---- */
+.badge.warn { background: var(--warn-bg); color: var(--warn-ink); }
+
+/* ---- Payroll ---- */
+.pay-rates .pay-rate-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.pay-rate-row {
+  display: grid; grid-template-columns: 1fr 160px auto; gap: 12px; align-items: end;
+  padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2);
+}
+.pay-rate-who { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pay-rate-who strong { letter-spacing: -0.02em; }
+.pay-rate-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); font-weight: 700; margin: 0; }
+.pay-rate-field input { margin: 0; }
+.pay-rate-save { min-height: 44px; white-space: nowrap; }
+.pay-run-form { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+.pay-run-form label { margin: 0; }
+.pay-table { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; }
+.pay-row {
+  display: grid; grid-template-columns: 2fr 1fr 1.2fr 1.2fr; gap: 8px; align-items: center;
+  padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+}
+.pay-row > span:first-child { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pay-row .tabular { text-align: right; }
+.pay-head { background: transparent; border: 0; padding: 4px 14px; }
+.pay-head span { color: var(--muted); font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
+.pay-head span:not(:first-child) { text-align: right; }
+.pay-total { background: var(--surface-2); border-color: var(--line-2); }
+
+/* ---- Incidents (member drawer) ---- */
+.inc-list { display: flex; flex-direction: column; gap: 10px; margin: 8px 0 12px; }
+.inc-card { border: 1px solid var(--line); border-radius: 14px; padding: 14px; background: var(--surface); box-shadow: var(--shadow); }
+.inc-head { align-items: flex-start; gap: 8px; }
+.inc-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.inc-desc { margin: 10px 0 6px; }
+.inc-action { margin: 0 0 6px; }
+.inc-followups { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+.inc-follow { background: var(--surface-2); border-radius: 10px; padding: 8px 10px; }
+.inc-follow p { margin: 2px 0 0; }
+.inc-card-foot { margin-top: 8px; }
+.inc-edit { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; }
+.inc-edit-row { display: flex; gap: 8px; margin-bottom: 8px; }
+.inc-form .inc-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.inc-form label { margin: 10px 0 0; }
+.inc-check { display: flex; align-items: center; gap: 8px; flex-direction: row !important; }
+.inc-check input { width: auto; margin: 0; }
+
+/* ---- Reviews ---- */
+.review-channels { margin: 6px 0 10px; }
+.review-channels .meta { display: block; margin-bottom: 4px; }
+.review-preview .kpis { margin-bottom: 8px; }
+.review-link-list { display: flex; flex-direction: column; gap: 10px; margin: 10px 0; }
+.review-link-row { display: grid; grid-template-columns: 1fr 1.4fr auto; gap: 12px; align-items: center; padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2); }
+.review-link-who { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.review-link-a { color: var(--accent); }
+.review-link-input { margin: 0; }
+.review-link-row .ghost { min-height: 44px; }
+
+/* Milestone automation grid */
+.milestone-grid { display: flex; flex-direction: column; gap: 14px; margin: 10px 0; }
+.milestone-school h3 { margin: 0 0 8px; letter-spacing: -0.02em; }
+.milestone-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.milestone-cell { border: 1px solid var(--line); border-radius: 14px; padding: 12px; background: var(--surface-2); }
+.milestone-cell.on { border-color: var(--accent); background: var(--accent-soft); }
+.milestone-cell strong { letter-spacing: -0.02em; }
+.milestone-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.milestone-fields label { margin: 0; font-size: 12px; color: var(--muted); font-weight: 700; }
+.milestone-fields input, .milestone-fields select { margin: 0; }
+
+/* Pill toggle (switch) */
+.pill-toggle { width: 44px; height: 26px; border-radius: 999px; border: 1px solid var(--line-2); background: var(--surface); position: relative; cursor: pointer; flex: none; padding: 0; transition: background .14s ease, border-color .14s ease; }
+.pill-toggle .pill-knob { position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: var(--muted); transition: transform .14s ease, background .14s ease; }
+.pill-toggle.on { background: var(--accent); border-color: var(--accent); }
+.pill-toggle.on .pill-knob { transform: translateX(18px); background: var(--accent-ink); }
+
+/* Reputation table */
+.rep-kpis { grid-template-columns: repeat(4, 1fr); }
+.rep-table { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.rep-row { display: grid; grid-template-columns: 2fr repeat(5, 1fr); gap: 8px; align-items: center; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.rep-row > span:not(:first-child) { text-align: right; }
+.rep-head { background: transparent; border: 0; padding: 4px 14px; }
+.rep-head span { color: var(--muted); font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
+.rep-total { background: var(--surface-2); border-color: var(--line-2); font-weight: 700; }
+
+/* ---- Responsive: collapse the dense tables + rows on narrow screens ---- */
+@media (max-width: 720px) {
+  .pay-rate-row { grid-template-columns: 1fr; gap: 8px; }
+  .pay-rate-save { width: 100%; }
+  .pay-run-form { grid-template-columns: 1fr; }
+  .rep-kpis { grid-template-columns: 1fr 1fr; }
+  .review-link-row { grid-template-columns: 1fr; gap: 8px; }
+  .review-link-row .ghost { width: 100%; }
+  .milestone-row { grid-template-columns: 1fr; }
+
+  .pay-head, .rep-head { display: none; }
+  .pay-row, .rep-row {
+    grid-template-columns: 1fr; gap: 6px; padding: 14px;
+    border-radius: 14px; box-shadow: var(--shadow);
+  }
+  .pay-row .tabular, .rep-row > span:not(:first-child) { text-align: left; }
+  .pay-row > span:not(:first-child)::before,
+  .rep-row > span[data-label]::before {
+    content: attr(data-label); display: block;
+    color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: 0;
+  }
+  .pay-row > span[data-label], .rep-row > span[data-label] {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+  }
+  .pay-row > span[data-label]::before, .rep-row > span[data-label]::before { display: inline-block; margin: 0; }
+}
