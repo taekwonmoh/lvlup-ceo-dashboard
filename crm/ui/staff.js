@@ -2890,13 +2890,21 @@
   }
 
   function inbox() {
+    if (!ui.inboxView) ui.inboxView = 'family';
+    var subTabs = '<div class="chips inbox-subtabs" role="tablist">' +
+      '<button type="button" class="chip' + (ui.inboxView === 'family' ? ' on' : '') + '" role="tab" aria-selected="' + (ui.inboxView === 'family' ? 'true' : 'false') + '" data-act="inbox-view" data-view="family">Family messages</button>' +
+      '<button type="button" class="chip' + (ui.inboxView === 'history' ? ' on' : '') + '" role="tab" aria-selected="' + (ui.inboxView === 'history' ? 'true' : 'false') + '" data-act="inbox-view" data-view="history">History</button>' +
+      '</div>';
+    if (ui.inboxView === 'history') {
+      return '<h1>Messages</h1>' + subTabs + historyView();
+    }
     var changed = false;
     store.messages.forEach(function (row) {
       if (row.author === 'family' && !row.readByStaff) { row.readByStaff = true; changed = true; }
     });
     if (changed) save();
     var school = schoolId();
-    return '<h1>Messages</h1><p class="lede">Family inbox for the sample studio. Toggles do not send email.</p>' +
+    return '<h1>Messages</h1>' + subTabs + '<p class="lede">Family inbox for the sample studio. Toggles do not send email.</p>' +
       store.messages.map(function (row) {
         var label = row.author === 'studio' ? 'Studio' : 'Family';
         var read = row.author === 'studio' ? (row.readByFamily ? 'Read by the family' : 'Not read yet') : 'Read';
@@ -2913,6 +2921,97 @@
         return '<button type="button" class="rowbtn email-row" data-act="email" data-code="' + esc(row.code) + '"><span>' + esc(row.name) + '</span><span class="meta">' + (on ? 'On' : 'Off') + ' · tap to switch</span></button>';
       }).join('') +
       '<button type="button" class="textbtn" data-act="connect">Sandbox connection</button>';
+  }
+
+  /* ---------------------------------------------------------------------- *
+   * Messaging history (read-only). Unified log of messages OUT and IN
+   * across email + SMS. Live: GET /v1/messages/history (outbound
+   * transactional + automation steps, inbound SMS replies), scoped to the
+   * signed-in staff's schools. Demo: a small deterministic sample. Reading
+   * only — no send actions here, nothing leaves the device.
+   * ---------------------------------------------------------------------- */
+
+  function sampleHistory() {
+    var day = String(store.today || '2026-12-04');
+    return [
+      { id: 's1', direction: 'received', channel: 'sms', party: 'Texter (sample)', subjectOrPreview: 'Thanks! See you Monday 🙌', body: 'Thanks! See you Monday 🙌', status: 'received', at: day + 'T15:12:00-06:00' },
+      { id: 's2', direction: 'sent', channel: 'email', party: 'Riley Chen', subjectOrPreview: 'Your payment receipt', body: 'Receipt for November tuition. Thank you!', status: 'sent', at: day + 'T09:04:00-06:00' },
+      { id: 's3', direction: 'sent', channel: 'sms', party: 'Jordan Lee', subjectOrPreview: 'Class reminder: 5:00pm today', body: 'Class reminder: 5:00pm today', status: 'delivered', at: day + 'T08:30:00-06:00' },
+      { id: 's4', direction: 'received', channel: 'sms', party: 'Texter (sample)', subjectOrPreview: 'STOP', body: 'STOP', status: 'received', at: day + 'T07:58:00-06:00' },
+      { id: 's5', direction: 'sent', channel: 'email', party: null, subjectOrPreview: 'Payment failed notice', body: null, status: 'failed', at: day + 'T06:45:00-06:00' },
+      { id: 's6', direction: 'sent', channel: 'email', party: 'Sam Rivera', subjectOrPreview: 'Welcome to the dojang!', body: 'Hi Sam, welcome! Here is what to expect in week one.', status: 'sent', at: day + 'T06:10:00-06:00' }
+    ];
+  }
+
+  function histWhen(iso) {
+    var dt = new Date(iso);
+    if (isNaN(dt.getTime())) return String(iso || '');
+    try {
+      return new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(dt);
+    } catch (err) { return String(iso || ''); }
+  }
+
+  function histStatusBadge(status) {
+    var s = String(status || '');
+    var cls = (s === 'failed') ? ' bad' : (s === 'sent' || s === 'delivered') ? ' ok' : '';
+    var label = s ? (s.charAt(0).toUpperCase() + s.slice(1)) : '—';
+    return '<span class="badge' + cls + '">' + esc(label) + '</span>';
+  }
+
+  function histCard(it) {
+    var dirBadge = it.direction === 'received'
+      ? '<span class="badge">Received</span>'
+      : '<span class="badge ok">Sent</span>';
+    var chanBadge = '<span class="badge">' + (it.channel === 'sms' ? 'SMS' : 'Email') + '</span>';
+    var party = it.party ? esc(it.party) : (it.direction === 'received' ? 'Unknown sender' : 'Recipient not stored');
+    var lead = it.direction === 'received' ? 'From ' : 'To ';
+    return '<div class="card hist-card">' +
+      '<div class="meta hist-tags">' + dirBadge + ' ' + chanBadge + ' · ' + esc(histWhen(it.at)) + '</div>' +
+      '<strong>' + esc(it.subjectOrPreview || '(no subject)') + '</strong>' +
+      (it.body ? '<p>' + esc(it.body) + '</p>' : '') +
+      '<div class="meta">' + lead + party + ' · ' + histStatusBadge(it.status) + '</div>' +
+      '</div>';
+  }
+
+  function historyView() {
+    var chCur = ui.histChannel || 'all';
+    var dirCur = ui.histDir || 'all';
+    var live = uiLib.dataMode() === 'live' && uiLib.token();
+    var usingLive = live && ui.histLive;
+    var items = usingLive ? ui.histLive : sampleHistory();
+    var filtered = items.filter(function (it) {
+      return (chCur === 'all' || it.channel === chCur) && (dirCur === 'all' || it.direction === dirCur);
+    });
+    function chipRow(act, cur, opts) {
+      return '<div class="chips">' + opts.map(function (o) {
+        return '<button type="button" class="chip' + (cur === o[0] ? ' on' : '') + '" data-act="' + act + '" data-val="' + o[0] + '" aria-pressed="' + (cur === o[0] ? 'true' : 'false') + '">' + esc(o[1]) + '</button>';
+      }).join('') + '</div>';
+    }
+    var filters =
+      chipRow('hist-channel', chCur, [['all', 'All channels'], ['email', 'Email'], ['sms', 'SMS']]) +
+      chipRow('hist-dir', dirCur, [['all', 'In & out'], ['sent', 'Sent'], ['received', 'Received']]);
+    var note = usingLive
+      ? 'Live messaging history, newest first. Reading only — nothing sends from here.'
+      : (live
+        ? 'Live sandbox is up; messaging history arrives with the next API deploy. Showing the sample log.'
+        : 'Sample history for the preview studio. No messages are sent. Sign in to the sandbox for the live log.');
+    var list = filtered.length
+      ? filtered.map(histCard).join('')
+      : '<div class="card"><p class="meta">No messages match these filters.</p></div>';
+    return filters + '<p class="lede">' + esc(note) + '</p>' + list;
+  }
+
+  function pullHistory() {
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.histLive = null; return; }
+    var q = ['limit=100'];
+    var ch = ui.histChannel && ui.histChannel !== 'all' ? ui.histChannel : '';
+    var dir = ui.histDir && ui.histDir !== 'all' ? ui.histDir : '';
+    if (ch) q.push('channel=' + encodeURIComponent(ch));
+    if (dir) q.push('direction=' + encodeURIComponent(dir));
+    uiLib.api('/v1/messages/history?' + q.join('&')).then(function (res) {
+      if (res.ok && res.body && Array.isArray(res.body.items)) { ui.histLive = res.body.items; render(); }
+      else ui.histLive = null;
+    });
   }
 
   function emailOn(school, code) {
@@ -5058,6 +5157,14 @@
       toast('ok', 'Saved for this preview. No email was sent.');
       return;
     }
+    if (act === 'inbox-view') {
+      ui.inboxView = el.getAttribute('data-view') === 'history' ? 'history' : 'family';
+      if (ui.inboxView === 'history') pullHistory();
+      render();
+      return;
+    }
+    if (act === 'hist-channel') { ui.histChannel = el.getAttribute('data-val') || 'all'; pullHistory(); render(); return; }
+    if (act === 'hist-dir') { ui.histDir = el.getAttribute('data-val') || 'all'; pullHistory(); render(); return; }
     if (act === 'connect') { ui.connect = true; render(); return; }
     if (act === 'connect-off') { uiLib.setDataMode('demo'); ui.connect = false; ui.liveMembers = null; toast('ok', 'Back on Demo. The sample studio stays on this device.'); return; }
     if (act === 'clock') { clockShift(); return; }
@@ -5917,6 +6024,7 @@
     pullAccount();
     pullTuition();
     pullHq();
+    if (ui.tab === 'inbox' && ui.inboxView === 'history') pullHistory();
     if (ui.peopleView === 'pipeline') pullPipeline();
     if (ui.peopleView === 'social') pullSocial();
   }
