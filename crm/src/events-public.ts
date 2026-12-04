@@ -1,0 +1,341 @@
+/**
+ * Public, no-login event booking for PERSISTED CRM events (events-admin).
+ *
+ * The staff "Copy link" URL (`publicEventUrl(brand, slug)`) resolves here. A
+ * visitor opens the page in any browser and books WITHOUT a login as a GUEST, or
+ * signs in as a MEMBER and books tied to their account. Either way this is
+ * preview / no-charge:
+ *   - It reads a persisted event by its public slug and that event's price tiers.
+ *   - It prices a booking with the one unified discount engine (`applyDiscounts`,
+ *     reused — not re-implemented) when a promo code is entered.
+ *   - It enforces capacity (full → waitlist) and shows spots-left.
+ *   - It NEVER writes a registration and NEVER charges a card. Live booking stays
+ *     behind EVENT_PUBLIC_BOOKING_ENABLED (the existing sample path); this module
+ *     persists nothing.
+ *
+ * Member vs guest pricing:
+ *   - Member path → `events.member_price_cents` (or a non-member-only tier).
+ *   - Guest path  → `events.non_member_price_cents` (member-only tiers are hidden).
+ *
+ * It does not fork the event model or the discount engine: it reuses
+ * `event-links.ts` (slug/url/priceLabel) and `discounts.ts`
+ * (`loadDiscounts` + `applyDiscounts`).
+ */
+import { CrmError } from './errors.ts';
+import type { SqlPool, Sql } from './query.ts';
+import { priceLabel, publicEventUrl, chicagoToday } from './event-links.ts';
+import { loadDiscounts, applyDiscounts, type Cart, type DiscountContext } from './discounts.ts';
+
+export type PublicTier = {
+  id: string;
+  name: string;
+  amountCents: number;
+  memberOnly: boolean;
+  capacity: number | null;
+  sort: number;
+};
+
+export type PublicEvent = {
+  id: string;
+  slug: string;
+  name: string;
+  brand: 'lvlup' | 'goninja';
+  locationId: string | null;
+  eventType: string;
+  startsOn: string | null;
+  endsOn: string | null;
+  startTime: string | null;
+  endTime: string | null;
+  description: string | null;
+  capacity: number | null;
+  registered: number;
+  memberPriceCents: number;
+  nonMemberPriceCents: number;
+  published: boolean;
+  tiers: PublicTier[];
+};
+
+export type Buyer = 'member' | 'guest';
+
+function rowBrand(value: unknown): 'lvlup' | 'goninja' {
+  return value === 'goninja' ? 'goninja' : 'lvlup';
+}
+
+function intOr(value: unknown, fallback: number): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round(n) : fallback;
+}
+
+function nullableInt(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round(n) : null;
+}
+
+function mapTier(row: Record<string, unknown>): PublicTier {
+  return {
+    id: String(row.id),
+    name: String(row.name ?? ''),
+    amountCents: intOr(row.amount_cents, 0),
+    memberOnly: row.member_only === true,
+    capacity: nullableInt(row.capacity),
+    sort: intOr(row.sort, 0),
+  };
+}
+
+function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEvent {
+  return {
+    id: String(row.id),
+    slug: String(row.slug ?? ''),
+    name: String(row.name ?? ''),
+    brand: rowBrand(row.brand),
+    locationId: row.location_id == null ? null : String(row.location_id),
+    eventType: String(row.event_type ?? 'other'),
+    startsOn: row.starts_on == null ? null : String(row.starts_on),
+    endsOn: row.ends_on == null ? null : String(row.ends_on),
+    startTime: row.start_time == null ? null : String(row.start_time),
+    endTime: row.end_time == null ? null : String(row.end_time),
+    description: row.description == null ? null : String(row.description),
+    capacity: nullableInt(row.capacity),
+    registered: intOr(row.registered, 0),
+    memberPriceCents: intOr(row.member_price_cents, 0),
+    nonMemberPriceCents: intOr(row.non_member_price_cents, 0),
+    published: row.published === true,
+    tiers: tiers.slice().sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)),
+  };
+}
+
+/** Load a persisted event by its public slug, with its price tiers. Null when none. */
+export async function loadPublicEvent(db: Sql, slug: string): Promise<PublicEvent | null> {
+  const key = String(slug || '').trim().toLowerCase();
+  if (!key) return null;
+  const found = await db.query(
+    `select id, slug, name, brand, location_id, event_type, starts_on, ends_on,
+            start_time, end_time, description, capacity, registered,
+            member_price_cents, non_member_price_cents, published
+     from events where slug = $1 limit 1`,
+    [key],
+  );
+  const row = found.rows[0];
+  if (!row) return null;
+  const tierRows = await db.query(
+    `select id, name, amount_cents, member_only, capacity, sort
+     from event_price_tiers where event_id = $1 and active = true
+     order by sort, name`,
+    [row.id],
+  );
+  return mapEvent(row, tierRows.rows.map(mapTier));
+}
+
+/** Tiers a given buyer may pick (member-only tiers are hidden from a guest). */
+export function tiersForBuyer(event: PublicEvent, buyer: Buyer): PublicTier[] {
+  return event.tiers.filter(t => buyer === 'member' || !t.memberOnly);
+}
+
+/** The base (pre-discount) price in cents for a buyer and an optional tier id. */
+export function basePriceCents(event: PublicEvent, buyer: Buyer, tierId?: string | null): number {
+  if (tierId) {
+    const tier = event.tiers.find(t => t.id === tierId);
+    if (!tier) throw new CrmError(400, 'bad_tier', 'That price tier is not on this event.');
+    if (tier.memberOnly && buyer !== 'member') {
+      throw new CrmError(403, 'member_tier', 'That tier is for members. Sign in to pick it.');
+    }
+    return tier.amountCents;
+  }
+  return buyer === 'member' ? event.memberPriceCents : event.nonMemberPriceCents;
+}
+
+export function spotsLeft(event: PublicEvent): number | null {
+  if (event.capacity == null) return null;
+  return Math.max(0, event.capacity - Math.max(0, event.registered));
+}
+
+export function isFull(event: PublicEvent): boolean {
+  const left = spotsLeft(event);
+  return left != null && left === 0;
+}
+
+/** The public page payload: the event, the buyer-visible tiers, and spots-left. */
+export function publicEventView(event: PublicEvent) {
+  const left = spotsLeft(event);
+  return {
+    slug: event.slug,
+    publicUrl: publicEventUrl(event.brand, event.slug),
+    id: event.id,
+    name: event.name,
+    brand: event.brand,
+    locationId: event.locationId,
+    eventType: event.eventType,
+    startsOn: event.startsOn,
+    endsOn: event.endsOn,
+    startTime: event.startTime,
+    endTime: event.endTime,
+    description: event.description,
+    capacity: event.capacity,
+    registered: event.registered,
+    spotsLeft: left,
+    full: isFull(event),
+    memberPriceCents: event.memberPriceCents,
+    nonMemberPriceCents: event.nonMemberPriceCents,
+    memberPriceLabel: priceLabel(event.memberPriceCents),
+    nonMemberPriceLabel: priceLabel(event.nonMemberPriceCents),
+    tiers: event.tiers.map(t => ({
+      id: t.id,
+      name: t.name,
+      amountCents: t.amountCents,
+      priceLabel: priceLabel(t.amountCents),
+      memberOnly: t.memberOnly,
+    })),
+    published: event.published,
+  };
+}
+
+export type QuoteResult = {
+  buyer: Buyer;
+  tierId: string | null;
+  subtotalCents: number;
+  discountCents: number;
+  totalCents: number;
+  priceLabel: string;
+  code: string | null;
+  applied: Array<{ code: string | null; label: string; amountCents: number }>;
+  charges: false;
+};
+
+/**
+ * Price a booking. The base price (tier or member/non-member) runs through the one
+ * unified discount engine when a promo code is supplied. Preview / no-charge.
+ */
+export async function quotePublicBooking(
+  db: Sql,
+  event: PublicEvent,
+  input: { buyer: Buyer; tierId?: string | null; code?: unknown; on?: string },
+): Promise<QuoteResult> {
+  const buyer = input.buyer === 'member' ? 'member' : 'guest';
+  const subtotal = basePriceCents(event, buyer, input.tierId);
+  const code = String(input.code || '').trim() || null;
+  const on = /^\d{4}-\d{2}-\d{2}$/.test(String(input.on || '')) ? String(input.on) : chicagoToday();
+
+  let discountCents = 0;
+  const applied: QuoteResult['applied'] = [];
+  if (code && subtotal > 0) {
+    const catalog = await loadDiscounts(db, {
+      locationId: event.locationId || '',
+      brand: event.brand,
+      code,
+    });
+    const cart: Cart = {
+      lines: [{ lineId: 'event', kind: 'event', amountCents: subtotal }],
+      locationId: event.locationId || '',
+      brand: event.brand,
+      code,
+    };
+    const ctx: DiscountContext = { on, customerStatus: buyer === 'member' ? 'existing' : 'new' };
+    const result = applyDiscounts(cart, ctx, catalog);
+    discountCents = result.discountCents;
+    for (const a of result.applied) applied.push({ code: a.code, label: a.label, amountCents: a.amountCents });
+  }
+
+  const total = Math.max(0, subtotal - discountCents);
+  return {
+    buyer,
+    tierId: input.tierId || null,
+    subtotalCents: subtotal,
+    discountCents,
+    totalCents: total,
+    priceLabel: priceLabel(total),
+    code,
+    applied,
+    charges: false,
+  };
+}
+
+function cleanName(value: unknown, label: string): string {
+  const text = String(value || '').trim().replace(/\s+/g, ' ');
+  if (text.length < 2 || text.length > 60) throw new CrmError(400, 'bad_name', label + ' is required.');
+  if (/@/.test(text) || /\d{3}[-.\s]?\d{3}[-.\s]?\d{4}/.test(text)) {
+    throw new CrmError(400, 'bad_name', 'Leave email and phone numbers out of the name.');
+  }
+  return text;
+}
+
+function cleanEmail(value: unknown): string {
+  const email = String(value || '').trim().toLowerCase();
+  if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email)) {
+    throw new CrmError(400, 'bad_email', 'Add an email address.');
+  }
+  return email;
+}
+
+export type BookingPreview = {
+  status: 'registered' | 'waitlisted';
+  buyer: Buyer;
+  memberId: string | null;
+  guestName: string | null;
+  guestEmail: string | null;
+  tierId: string | null;
+  quote: QuoteResult;
+  persisted: false;
+  charges: false;
+};
+
+/**
+ * Preview a booking as a MEMBER (memberId present) or a GUEST (name + email).
+ * Enforces capacity (full → waitlisted). Persists nothing and charges nothing.
+ */
+export async function previewPublicBooking(
+  db: Sql,
+  event: PublicEvent,
+  body: Record<string, unknown>,
+  opts: { memberId?: string | null; on?: string },
+): Promise<BookingPreview> {
+  const memberId = opts.memberId ? String(opts.memberId) : (body.memberId ? String(body.memberId) : null);
+  const buyer: Buyer = memberId ? 'member' : 'guest';
+  let guestName: string | null = null;
+  let guestEmail: string | null = null;
+  if (buyer === 'guest') {
+    guestName = cleanName(body.guestName ?? body.name, 'Your name');
+    guestEmail = cleanEmail(body.email ?? body.guestEmail);
+  }
+  const tierId = body.tierId ? String(body.tierId) : null;
+  const quote = await quotePublicBooking(db, event, { buyer, tierId, code: body.code ?? body.promoCode, on: opts.on });
+  const status: BookingPreview['status'] = isFull(event) ? 'waitlisted' : 'registered';
+  return { status, buyer, memberId, guestName, guestEmail, tierId, quote, persisted: false, charges: false };
+}
+
+/** GET /v1/public/events/:slug (+ /quote, /book) for PERSISTED events. */
+export async function handleEventsPublic(input: {
+  method: string;
+  parts: string[];
+  search: URLSearchParams;
+  body: Record<string, unknown>;
+  actor: { role?: string; memberId?: string | null } | null;
+  pool: SqlPool;
+}): Promise<{ status: number; body: unknown } | null> {
+  const { method, parts, search, body, actor, pool } = input;
+  if (parts[0] !== 'v1' || parts[1] !== 'public' || parts[2] !== 'events' || parts.length < 4) return null;
+  const event = await loadPublicEvent(pool, parts[3] || '');
+  if (!event) return null; // Not a persisted event — the caller falls back to the sample path.
+
+  const on = String(body.on || search.get('on') || '') || undefined;
+  const memberId = actor && actor.role === 'member' ? (actor.memberId || null) : null;
+
+  if (method === 'GET' && parts.length === 4) {
+    return { status: 200, body: { event: publicEventView(event), persisted: false, charges: false } };
+  }
+  if (method === 'POST' && parts.length === 5 && parts[4] === 'quote') {
+    const buyer: Buyer = memberId || body.buyer === 'member' ? 'member' : 'guest';
+    const quote = await quotePublicBooking(pool, event, {
+      buyer,
+      tierId: body.tierId ? String(body.tierId) : null,
+      code: body.code ?? body.promoCode,
+      on,
+    });
+    return { status: 200, body: { quote, persisted: false, charges: false } };
+  }
+  if (method === 'POST' && parts.length === 5 && parts[4] === 'book') {
+    const preview = await previewPublicBooking(pool, event, body, { memberId, on });
+    return { status: 200, body: { booking: preview, persisted: false, charges: false } };
+  }
+  throw new CrmError(405, 'method_not_allowed', 'Use GET or POST.');
+}

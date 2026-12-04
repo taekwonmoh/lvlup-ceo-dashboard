@@ -59,6 +59,8 @@ import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
 import { handleEventsImport, isEventsImportPath } from '../../src/events-import.ts';
+import { handleEventsAdmin, isEventsAdminPath } from '../../src/events-admin.ts';
+import { handleEventsPublic } from '../../src/events-public.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
 import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-registration.ts';
 import { handlePartyRsvp } from '../../src/parties.ts';
@@ -178,6 +180,12 @@ export type CrmRuntimeEnv = {
   /** Referral feature (referrals). Off ('0') keeps everything preview/record-only:
    *  invites record but never deliver, hooks schedule/release but never charge or credit. */
   REFERRAL_ENABLED?: string;
+  /** Staff Add/Edit/Delete Event persistence (events-admin). Off ('0', default) keeps
+   *  the create/edit/delete path a PREVIEW: it validates + maps the dashboard form and
+   *  returns the event, but persists NOTHING. On ('1') it INSERTs/UPDATEs/DELETEs the
+   *  events table. Listing/reads stay available either way. An event is a record;
+   *  nothing on this path ever registers a member or charges a card. */
+  EVENTS_WRITE_ENABLED?: string;
   /** HMAC signing secret for the emitted Grok/ATA job and the inbound status
    *  callback. Absent → emit is unconfigured (503) and the callback route is
    *  disabled (404). Secret: redacted (name ends in SECRET), never echoed. */
@@ -521,11 +529,33 @@ export async function dispatchCrm(input: {
       });
     }
     if (parts[0] === 'v1' && parts[1] === 'public' && parts[2] === 'events') {
+      const publicBody = await readJson();
+      // Optional member actor: a signed-in member books with member pricing; an
+      // anonymous visitor (no/invalid token) books as a guest. The public page
+      // never REQUIRES a login.
+      let viewer: Actor | null = null;
+      if (input.authorization && input.authorization.startsWith('Bearer ')) {
+        try { viewer = await actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens, input.verifyFirebase); }
+        catch { viewer = null; }
+      }
+      // Persisted CRM events (events-admin) resolve by slug here — the staff
+      // "Copy link" URL. Member-or-guest, capacity, price tiers, and promo codes
+      // (via the unified discount engine). Preview / no-charge. When the slug is
+      // not a persisted event, fall through to the sample preview path.
+      const persisted = await handleEventsPublic({
+        method,
+        parts,
+        search: url.searchParams,
+        body: publicBody,
+        actor: viewer ? { role: viewer.role, memberId: viewer.memberId } : null,
+        pool: pool as unknown as SqlPool,
+      });
+      if (persisted) return persisted;
       return handlePublicEvents({
         method,
         parts,
         search: url.searchParams,
-        body: await readJson(),
+        body: publicBody,
         env,
         events: sampleStudioEvents(),
       });
@@ -660,6 +690,21 @@ export async function dispatchCrm(input: {
         body: raw || method === 'GET' || method === 'HEAD' ? {} : await readJson(),
         rawBody: raw ? await input.readRawBody?.() : undefined,
         contentType: input.contentType,
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Staff Add/Edit/Delete Event (events-admin). A persisting create/edit/delete,
+    // staff/admin-scoped and gated by EVENTS_WRITE_ENABLED. While off it keeps the
+    // PREVIEW behavior (validate + map the dashboard form, persist nothing). Wired
+    // BEFORE the general /v1/events handler so /v1/events/admin is not swallowed.
+    // Nothing here registers a member or charges a card.
+    if (isEventsAdminPath(parts)) {
+      return await handleEventsAdmin({
+        method,
+        parts,
+        actor,
+        body: await readJson(),
         pool: pool as unknown as SqlPool,
         env,
       });

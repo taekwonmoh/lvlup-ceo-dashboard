@@ -46,6 +46,13 @@
     eventPromo: '',
     eventWaiver: false,
     eventBlurb: '',
+    eventEndDate: '',
+    eventEndTime: '',
+    eventPhoto: '',
+    eventFeatured: false,
+    eventHidden: false,
+    eventTiers: [],
+    eventCalMonth: '',
     partyScreen: '',
     partyLeads: '',
     portalTouched: false,
@@ -1225,20 +1232,33 @@
     return rows[0] || null;
   }
 
+  // The dashboard-form extras rules.decorateEvent does not know about. Carry them
+  // from the stored raw onto the decorated row so edit/card/calendar keep them.
+  function withEventExtras(decorated, raw) {
+    if (!raw) return decorated;
+    ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'locationAll', 'tiers'].forEach(function (key) {
+      if (raw[key] != null) decorated[key] = raw[key];
+    });
+    return decorated;
+  }
+
   function catalogEvents() {
     var source = (ui.liveEvents && ui.liveEvents.length) ? ui.liveEvents : rules.studioEvents(store.today);
     var edits = store.eventEdits || {};
     var rows = source.map(function (row) {
       var edit = edits[row.id];
-      return rules.decorateEvent(edit ? Object.assign({}, row, edit) : row);
+      var raw = edit ? Object.assign({}, row, edit) : row;
+      return withEventExtras(rules.decorateEvent(raw), raw);
     });
     var ids = {};
     rows.forEach(function (row) { ids[row.id] = true; });
     (store.extraEvents || []).forEach(function (row) {
       if (!row || ids[row.id]) return;
-      rows.push(rules.decorateEvent(row));
+      rows.push(withEventExtras(rules.decorateEvent(row), row));
     });
-    return rules.sortStaffEvents(rules.assignPublicLinks(rows));
+    var removed = store.eventRemoved || {};
+    var kept = rows.filter(function (row) { return !removed[row.id]; });
+    return rules.sortStaffEvents(rules.assignPublicLinks(kept));
   }
 
   function listedEvents() {
@@ -1271,6 +1291,14 @@
       ui.eventPromo = row.promoCode || '';
       ui.eventWaiver = row.waiverRequired === true;
       ui.eventBlurb = row.blurb || '';
+      ui.eventEndDate = row.endDate || row.date || '';
+      ui.eventEndTime = row.endTime || '';
+      ui.eventPhoto = row.photoUrl || row.photo || '';
+      ui.eventFeatured = row.featured === true;
+      ui.eventHidden = row.hiddenFromStudents === true;
+      ui.eventTiers = (row.tiers || []).map(function (t) {
+        return { name: t.name || '', price: ((Number(t.amountCents) || 0) / 100).toFixed(2), memberOnly: t.memberOnly === true, cap: t.capacity == null ? '' : String(t.capacity) };
+      });
     } else if (ui.eventEditor === 'new') {
       ui.eventName = '';
       ui.eventType = 'Summer Camp';
@@ -1289,6 +1317,12 @@
       ui.eventPromo = '';
       ui.eventWaiver = false;
       ui.eventBlurb = '';
+      ui.eventEndDate = store.today;
+      ui.eventEndTime = '';
+      ui.eventPhoto = '';
+      ui.eventFeatured = false;
+      ui.eventHidden = false;
+      ui.eventTiers = [];
     }
     if (!silent) render();
   }
@@ -1323,37 +1357,107 @@
       '<small>On by default for Summer Camp and Parents\' Night Out at Go Ninja Waunakee and Go Ninja Verona. You can change it for any event.</small></span></label>' +
       eventBookingFields() +
       '<label>Name<input id="event-name" value="' + esc(ui.eventName) + '" placeholder="Summer Camp"></label>' +
-      '<label>Host school<select id="event-location">' + data.schools.map(function (row) {
+      '<label>Location<select id="event-location">' + eventOption('all', 'All schools', ui.eventLocation) + data.schools.map(function (row) {
         return eventOption(row.id, row.name, ui.eventLocation);
       }).join('') + '</select></label>' +
       '<label>Type<select id="event-type">' + types.map(function (type) {
         return eventOption(type, type, ui.eventType);
       }).join('') + '</select></label>' +
-      '<div class="event-grid"><label>Date<input id="event-date" type="date" value="' + esc(ui.eventDate) + '"></label>' +
-      '<label>Start<input id="event-time" type="time" value="' + esc(ui.eventTime) + '"></label></div>' +
+      '<div class="event-grid"><label>Start date<input id="event-date" type="date" value="' + esc(ui.eventDate) + '"></label>' +
+      '<label>Start time<input id="event-time" type="time" value="' + esc(ui.eventTime) + '"></label></div>' +
+      '<div class="event-grid"><label>End date<input id="event-end-date" type="date" value="' + esc(ui.eventEndDate) + '"></label>' +
+      '<label>End time<input id="event-end-time" type="time" value="' + esc(ui.eventEndTime) + '"></label></div>' +
+      '<label>Add photo<input id="event-photo" value="' + esc(ui.eventPhoto) + '" placeholder="https://… or a storage path" autocomplete="off"></label>' +
+      '<p class="meta">A link or storage path. The image is referenced, not uploaded from this preview.</p>' +
+      '<label class="checkline"><input id="event-hidden" type="checkbox"' + (ui.eventHidden ? ' checked' : '') + '>Hide from students (keep off the member site)</label>' +
+      '<label class="checkline"><input id="event-featured" type="checkbox"' + (ui.eventFeatured ? ' checked' : '') + '>Featured (pin to the top)</label>' +
+      eventTierEditor() +
       '<div class="event-actions"><button type="button" class="big primary" data-act="event-save">' + (editing ? 'Save event' : 'Add event') + '</button>' +
-      '<button type="button" class="big" data-act="event-cancel">Cancel</button></div></form>';
+      '<button type="button" class="big" data-act="event-cancel">Cancel</button>' +
+      (editing ? '<button type="button" class="big danger" data-act="event-delete" data-id="' + esc(ui.eventEditor) + '">Delete</button>' : '') +
+      '</div></form>';
   }
 
   function eventCard(row) {
+    var placeName = row.locationId ? (uiLib.school(row.locationId).name || row.locationId) : 'All schools';
     var place = uiLib.school(row.locationId);
     var when = rules.prettyDate(row.date) + (row.endDate && row.endDate !== row.date ? ' – ' + rules.prettyDate(row.endDate) : '') + ' · ' + rules.prettyTime(row.time);
     var pill = rules.isCrossBrandLvlupOffer(row)
       ? '<span class="badge portal">Shown to LVLUP members</span>'
       : '';
+    var featured = row.featured ? '<span class="badge portal">Featured</span>' : '';
+    var hidden = row.hiddenFromStudents ? '<span class="badge">Hidden</span>' : '';
     return '<article class="card event-card ' + (row.brand === 'goninja' ? 'goninja' : 'lvlup') + '">' +
-      '<div class="event-pills"><span class="badge">' + esc(row.type) + '</span>' + pill + '</div>' +
+      '<span class="ev-swatch" style="--ev:' + eventLocColor(row.locationId) + '" aria-hidden="true"></span>' +
+      '<div class="event-pills"><span class="badge">' + esc(row.type) + '</span>' + pill + featured + hidden + '</div>' +
       '<h3>' + esc(row.title) + '</h3>' +
       '<div>' + esc(when) + '</div>' +
-      '<div class="meta">' + esc(place.name) + (place.city ? ' · ' + place.city : '') + '</div>' +
+      '<div class="meta">' + esc(placeName) + (place.city ? ' · ' + place.city : '') + '</div>' +
       '<p>' + esc(row.blurb || '') + '</p>' +
-      '<button type="button" class="big" data-act="event-jump" data-id="' + esc(row.id) + '">Event details</button></article>';
+      '<p class="meta share-link">' + esc(row.publicUrl || rules.publicEventUrl(row.brand, row.slug)) + '</p>' +
+      '<div class="event-actions"><button type="button" class="big" data-act="event-edit" data-id="' + esc(row.id) + '">Edit</button>' +
+      '<button type="button" class="big" data-act="copy-event-link" data-url="' + esc(row.publicUrl || rules.publicEventUrl(row.brand, row.slug)) + '">Copy link</button>' +
+      '<button type="button" class="big" data-act="event-jump" data-id="' + esc(row.id) + '">Event details</button></div></article>';
   }
 
   function dollarsToCents(value) {
     var n = Number(String(value || '').replace(/[^0-9.]/g, ''));
     if (!isFinite(n) || n < 0) return 0;
     return Math.round(n * 100);
+  }
+
+  // Optional named price tiers (events-admin migration 073). A repeatable editor;
+  // the public booking page lists the active tiers and the booker picks one.
+  function eventTierEditor() {
+    var rows = (ui.eventTiers || []).map(function (t, i) {
+      return '<div class="tier-row" data-tier-row="' + i + '">' +
+        '<input class="tier-name" placeholder="Early bird" value="' + esc(t.name || '') + '">' +
+        '<input class="tier-price" inputmode="decimal" placeholder="0.00" value="' + esc(t.price || '') + '">' +
+        '<input class="tier-cap" inputmode="numeric" placeholder="cap" value="' + esc(t.cap || '') + '">' +
+        '<label class="checkline tier-member"><input type="checkbox" class="tier-member-only"' + (t.memberOnly ? ' checked' : '') + '>Members</label>' +
+        '<button type="button" class="textbtn tier-remove" data-act="event-tier-remove" data-i="' + i + '" aria-label="Remove tier">✕</button>' +
+        '</div>';
+    }).join('');
+    return '<fieldset class="tier-editor"><legend>Price tiers (optional)</legend>' +
+      '<p class="meta">Name a few options (Early bird, Regular, Competitor, Spectator). The public page lets the booker pick one. Leave empty to use the member / guest price.</p>' +
+      rows +
+      '<button type="button" class="textbtn" data-act="event-tier-add">＋ Add tier</button></fieldset>';
+  }
+
+  function syncTiersFromDom() {
+    var rows = document.querySelectorAll('[data-tier-row]');
+    if (!rows.length) return;
+    var next = [];
+    rows.forEach(function (row) {
+      next.push({
+        name: (row.querySelector('.tier-name') || {}).value || '',
+        price: (row.querySelector('.tier-price') || {}).value || '',
+        cap: (row.querySelector('.tier-cap') || {}).value || '',
+        memberOnly: !!((row.querySelector('.tier-member-only') || {}).checked),
+      });
+    });
+    ui.eventTiers = next;
+  }
+
+  // Map the editor rows to the admin API tier shape; blank-name rows are dropped.
+  function tiersForSave() {
+    return (ui.eventTiers || []).filter(function (t) { return String(t.name || '').trim(); }).map(function (t, i) {
+      var cap = String(t.cap || '').trim();
+      return {
+        name: String(t.name).trim(),
+        amountCents: dollarsToCents(t.price),
+        memberOnly: t.memberOnly === true,
+        capacity: cap === '' ? null : Math.max(0, Number(cap) || 0),
+        sort: i,
+      };
+    });
+  }
+
+  // Map a staff-desk event row to the admin API location: All / company-wide → null.
+  function eventAdminLoc(row) {
+    if (row && row.locationAll) return null;
+    var id = row ? row.locationId : '';
+    return id ? id : null;
   }
 
   function eventBookingFields() {
@@ -1416,6 +1520,79 @@
       '</div></div>';
   }
 
+  // One hue per location so the events calendar reads at a glance. '' = All/company-wide.
+  var EVENT_LOC_COLORS = {
+    waunakee: '#2563eb', eastmad: '#7c3aed', verona: '#0d9488',
+    deforest: '#d97706', goninjaW: '#dc2626', goninjaV: '#db2777', '': '#64748b',
+  };
+
+  function eventLocColor(locationId) {
+    return EVENT_LOC_COLORS[locationId || ''] || EVENT_LOC_COLORS[''];
+  }
+
+  function eventLocLabel(locationId) {
+    if (!locationId) return 'All schools';
+    return uiLib.school(locationId).name || locationId;
+  }
+
+  function eventMonthKey() {
+    return ui.eventCalMonth || String(store.today).slice(0, 7);
+  }
+
+  function shiftEventMonth(delta) {
+    var key = eventMonthKey();
+    var y = Number(key.slice(0, 4));
+    var m = Number(key.slice(5, 7)) - 1 + delta;
+    var d = new Date(Date.UTC(y, m, 1));
+    ui.eventCalMonth = d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0');
+  }
+
+  function eventsByDay() {
+    var map = {};
+    listedEvents().forEach(function (row) {
+      var start = row.date;
+      var end = row.endDate && row.endDate > start ? row.endDate : start;
+      var cursor = start;
+      var guard = 0;
+      while (cursor <= end && guard < 400) {
+        (map[cursor] = map[cursor] || []).push(row);
+        cursor = rules.addDays(cursor, 1);
+        guard++;
+      }
+    });
+    return map;
+  }
+
+  function eventsCalendar() {
+    var key = eventMonthKey();
+    var cells = rules.monthCells(key + '-01');
+    var byDay = eventsByDay();
+    var monthLabel = new Date(Date.UTC(Number(key.slice(0, 4)), Number(key.slice(5, 7)) - 1, 1))
+      .toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    var seenLoc = {};
+    var grid = cells.map(function (cell) {
+      if (!cell.inMonth) return '<span class="ev-cell empty"></span>';
+      var items = (byDay[cell.iso] || []);
+      var dots = items.slice(0, 4).map(function (row) {
+        seenLoc[row.locationId || ''] = true;
+        return '<button type="button" class="ev-dot" data-act="event-edit" data-id="' + esc(row.id) + '" style="--ev:' + eventLocColor(row.locationId) + '" title="' + esc(row.title + ' · ' + eventLocLabel(row.locationId)) + '"><i></i><span>' + esc(row.title) + '</span></button>';
+      }).join('');
+      var more = items.length > 4 ? '<span class="ev-more">+' + (items.length - 4) + '</span>' : '';
+      var today = cell.iso === store.today ? ' today' : '';
+      return '<div class="ev-cell' + (items.length ? ' has' : '') + today + '"><b>' + cell.day + '</b>' + dots + more + '</div>';
+    }).join('');
+    var legend = Object.keys(seenLoc).map(function (id) {
+      return '<span class="ev-legend-item"><i style="--ev:' + eventLocColor(id) + '"></i>' + esc(eventLocLabel(id)) + '</span>';
+    }).join('');
+    return '<div class="event-cal-wrap"><div class="event-cal-head">' +
+      '<button type="button" class="textbtn" data-act="event-cal-prev" aria-label="Previous month">‹</button>' +
+      '<strong>' + esc(monthLabel) + '</strong>' +
+      '<button type="button" class="textbtn" data-act="event-cal-next" aria-label="Next month">›</button></div>' +
+      '<div class="cal ev-cal">' + ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(function (d) { return '<div class="dow">' + d + '</div>'; }).join('') + grid + '</div>' +
+      (legend ? '<div class="ev-legend">' + legend + '</div>' : '<p class="meta">No events this month in this filter.</p>') +
+      '</div>';
+  }
+
   function eventsSection() {
     var filters = [['all', 'All events'], ['school', 'This school'], ['portal', 'Shown to LVLUP members']];
     var chips = filters.map(function (row) {
@@ -1424,9 +1601,10 @@
     }).join('');
     var rows = listedEvents();
     return '<section class="event-section"><div class="event-head"><h2>Events</h2>' +
-      '<p class="lede">Go Ninja Waunakee and Go Ninja Verona Summer Camps and Parents\' Night Out can show in the LVLUP Member Portal.</p></div>' +
+      '<p class="lede">Go Ninja Waunakee and Go Ninja Verona Summer Camps and Parents\' Night Out can show in the LVLUP Member Portal. Added events are a preview and never charge.</p></div>' +
       '<div class="event-tools"><div class="chips" aria-label="Event filter">' + chips + '</div>' +
-      '<button type="button" class="big primary" data-act="event-new">New event</button></div>' +
+      '<button type="button" class="big primary" data-act="event-new">＋ Add Event</button></div>' +
+      eventsCalendar() +
       '<div class="event-board' + (ui.eventEditor ? ' open' : '') + '"><div class="event-list">' +
       (rows.length ? rows.map(eventCard).join('') : '<p class="quiet">No events in this filter.</p>') +
       '</div>' + (ui.eventFocus ? '' : eventEditor()) + '</div></section>';
@@ -3182,7 +3360,12 @@
     if (act === 'event-edit') { openEventEditor(el.getAttribute('data-id')); return; }
     if (act === 'event-cancel') { ui.eventEditor = ''; ui.eventFocus = ''; render(); return; }
     if (act === 'event-filter') { ui.eventFilter = el.getAttribute('data-filter') || 'all'; render(); return; }
+    if (act === 'event-cal-prev') { shiftEventMonth(-1); render(); return; }
+    if (act === 'event-cal-next') { shiftEventMonth(1); render(); return; }
     if (act === 'event-save' || act === 'add-event') { saveEvent(); return; }
+    if (act === 'event-delete') { deleteEvent(el.getAttribute('data-id')); return; }
+    if (act === 'event-tier-add') { syncTiersFromDom(); ui.eventTiers = (ui.eventTiers || []).concat([{ name: '', price: '0.00', cap: '', memberOnly: false }]); render(); return; }
+    if (act === 'event-tier-remove') { syncTiersFromDom(); ui.eventTiers.splice(Number(el.getAttribute('data-i')) || 0, 1); render(); return; }
     if (act === 'template') {
       var template = data.templates.filter(function (row) { return row.id === el.getAttribute('data-id'); })[0];
       ui.draft = template ? template.body : '';
@@ -3386,6 +3569,16 @@
     document.querySelectorAll('[data-program]').forEach(function (box) {
       if (box.checked) programs.push(box.getAttribute('data-program'));
     });
+    var endDate = (document.getElementById('event-end-date') || {}).value || date;
+    if (endDate < date) { toast('bad', 'The end date is before the start date.'); return; }
+    var photoUrl = ((document.getElementById('event-photo') || {}).value || '').trim();
+    var endTime = (document.getElementById('event-end-time') || {}).value || '';
+    var featured = !!((document.getElementById('event-featured') || {}).checked);
+    var hidden = !!((document.getElementById('event-hidden') || {}).checked);
+    syncTiersFromDom();
+    var tiers = tiersForSave();
+    var locValue = locEl ? locEl.value : schoolId();
+    var localLoc = locValue === 'all' ? '' : locValue;
     var prior = ui.eventEditor && ui.eventEditor !== 'new'
       ? catalogEvents().filter(function (item) { return item.id === ui.eventEditor; })[0]
       : null;
@@ -3395,9 +3588,9 @@
       title: name,
       type: typeEl ? typeEl.value : ui.eventType,
       date: date,
-      endDate: prior && prior.date === date ? prior.endDate : date,
+      endDate: endDate,
       time: timeEl && timeEl.value ? timeEl.value : '18:00',
-      locationId: locEl ? locEl.value : schoolId(),
+      locationId: localLoc,
       showInLvlupMemberPortal: !!(portalEl && portalEl.checked),
       blurb: blurbEl ? blurbEl.value.trim().slice(0, 240) : (prior ? prior.blurb : 'Added from the staff desk. Nothing was charged.'),
       capacity: Math.max(1, Math.min(200, Number((document.getElementById('event-capacity') || {}).value) || (prior ? prior.capacity : 16))),
@@ -3412,8 +3605,15 @@
       registrationClosesOn: (document.getElementById('event-closes') || {}).value || date,
       promoCode: promo,
       waitlist: prior ? prior.waitlist : 0,
-      photo: prior ? prior.photo : '',
+      photo: photoUrl || (prior ? prior.photo : ''),
     });
+    // decorateEvent returns a fixed shape; carry the dashboard-form extras on the row.
+    row.endTime = endTime;
+    row.photoUrl = photoUrl;
+    row.featured = featured;
+    row.hiddenFromStudents = hidden;
+    row.locationAll = locValue === 'all';
+    row.tiers = tiers;
     var inCatalog = rules.studioEvents(store.today).some(function (item) { return item.id === row.id; });
     if (!prior) {
       store.extraEvents = store.extraEvents || [];
@@ -3435,36 +3635,61 @@
       ? 'That link was taken. Saved as ' + listed.slug + '. Nothing was charged.'
       : (shown ? 'Saved. Shown to LVLUP members. Nothing was charged.' : 'Saved. Nothing was charged.');
     if (uiLib.dataMode() === 'live' && uiLib.token()) {
-      uiLib.api((prior ? '/v1/events/' + encodeURIComponent(row.id) : '/v1/events'), {
-        method: prior ? 'PATCH' : 'POST',
+      // The persisting staff endpoint (events-admin). It is gated by
+      // EVENTS_WRITE_ENABLED: while off it previews (persisted:false) and writes
+      // nothing. A persisted row carries a uuid id, so edit/delete PATCH/DELETE it;
+      // a sample/local id is always a create preview.
+      var isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(row.id));
+      var persisting = prior && isUuid;
+      uiLib.api((persisting ? '/v1/events/admin/' + encodeURIComponent(row.id) : '/v1/events/admin'), {
+        method: persisting ? 'PATCH' : 'POST',
         body: {
-          id: row.id,
-          title: row.title,
-          locationId: row.locationId,
+          name: row.title,
           eventType: row.eventType,
+          locationId: eventAdminLoc(row),
           startsOn: row.date,
           endsOn: row.endDate,
-          time: row.time,
+          startTime: row.time,
+          endTime: endTime || null,
+          description: row.blurb,
+          featured: featured,
+          hiddenFromStudents: hidden,
+          photoUrl: photoUrl || null,
           capacity: row.capacity,
-          slug: listed ? listed.slug : row.slug,
-          audience: row.audience,
-          eligiblePrograms: row.eligiblePrograms,
-          waiverRequired: row.waiverRequired,
-          registrationOpensOn: row.registrationOpensOn,
-          registrationClosesOn: row.registrationClosesOn,
-          promoCode: row.promoCode,
           memberPriceCents: row.memberPriceCents,
           nonMemberPriceCents: row.nonMemberPriceCents,
-          showInLvlupMemberPortal: row.showInLvlupMemberPortal,
+          tiers: tiers,
         },
       }).then(function (res) {
         if (res.offline) toast('bad', note + ' The sandbox API is offline.');
         else if (!res.ok) toast('ok', note + ' The sandbox copy was left as it was.');
+        else if (res.body && res.body.persisted) toast('ok', note.replace('Nothing was charged.', 'Saved to the CRM. Nothing was charged.'));
         else toast('ok', note);
       });
       return;
     }
     toast('ok', note);
+  }
+
+  function deleteEvent(id) {
+    if (!id || id === 'new') { ui.eventEditor = ''; render(); return; }
+    store.extraEvents = (store.extraEvents || []).filter(function (item) { return item.id !== id; });
+    if (store.eventEdits && store.eventEdits[id]) delete store.eventEdits[id];
+    store.eventRemoved = store.eventRemoved || {};
+    store.eventRemoved[id] = true;
+    ui.eventEditor = '';
+    ui.eventFocus = '';
+    save();
+    var isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id));
+    if (uiLib.dataMode() === 'live' && uiLib.token() && isUuid) {
+      uiLib.api('/v1/events/admin/' + encodeURIComponent(id), { method: 'DELETE' }).then(function (res) {
+        if (res.offline) toast('bad', 'Removed on this device. The sandbox API is offline.');
+        else if (!res.ok) toast('ok', 'Removed on this device. The sandbox copy was left as it was.');
+        else toast('ok', 'Event removed. Nothing was charged.');
+      });
+      return;
+    }
+    toast('ok', 'Event removed. Nothing was charged.');
   }
 
   function initialsOf() {
