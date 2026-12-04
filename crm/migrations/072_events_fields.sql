@@ -34,6 +34,11 @@ alter table events add column if not exists end_time text;
 alter table events add column if not exists featured boolean not null default false;
 alter table events add column if not exists hidden_from_students boolean not null default false;
 alter table events add column if not exists photo_url text;
+-- Availability DISPLAY mode (MyStudio-style). Cosmetic/marketing only: it changes
+-- how spots-left is shown on the public page, never the real capacity. Booking is
+-- always enforced against the true capacity − registered.
+alter table events add column if not exists spots_display text not null default 'precise'
+  check (spots_display in ('precise', 'half', 'limited', 'none'));
 
 comment on column events.end_time is
   'Optional end time of day, stored as an "HH:MM" string (mirrors start_time).';
@@ -43,3 +48,5 @@ comment on column events.hidden_from_students is
   'When true the event is hidden from the member site. Independent of published (the booking gate).';
 comment on column events.photo_url is
   'Optional banner/photo reference. The image file is stored elsewhere, not in this column.';
+comment on column events.spots_display is
+  'Public availability DISPLAY mode (precise|half|limited|none). Cosmetic only; real capacity enforcement is unchanged.';

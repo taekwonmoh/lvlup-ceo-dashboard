@@ -22,6 +22,7 @@ import {
   quotePublicBooking,
   previewPublicBooking,
   handleEventsPublic,
+  availabilityDisplay,
   isFull,
   spotsLeft,
   type PublicEvent,
@@ -122,6 +123,30 @@ test('publicEventView shows spots-left, member/guest prices, and tiers', async (
   assert.equal(view.nonMemberPriceCents, 17900);
   assert.equal(view.tiers.length, 2);
   assert.equal(view.publicUrl, 'https://goninja.net/events/summer-camp-2027-06-14');
+});
+
+test('spots_display is display-only: the label changes, enforcement does not', async () => {
+  const base = await sampleEvent(); // capacity 3, registered 1 → true spotsLeft 2
+  // precise shows the real number.
+  assert.deepEqual(availabilityDisplay({ ...base, spotsDisplay: 'precise' }), { spotsLeftDisplay: 2, label: '2 spots left' });
+  // half of 2 is 1, but 1-2 real falls back to "Limited".
+  assert.deepEqual(availabilityDisplay({ ...base, spotsDisplay: 'half' }), { spotsLeftDisplay: null, label: 'Limited space available' });
+  // half of 7 is 3 (never more than reality).
+  assert.deepEqual(availabilityDisplay({ ...base, capacity: 10, registered: 3, spotsDisplay: 'half' }), { spotsLeftDisplay: 3, label: '3 spots left' });
+  // limited: text only; none: nothing.
+  assert.deepEqual(availabilityDisplay({ ...base, spotsDisplay: 'limited' }), { spotsLeftDisplay: null, label: 'Limited space available' });
+  assert.deepEqual(availabilityDisplay({ ...base, spotsDisplay: 'none' }), { spotsLeftDisplay: null, label: null });
+  // Sold out at 0 for every mode except none.
+  assert.equal(availabilityDisplay({ ...base, registered: 3, spotsDisplay: 'precise' }).label, 'Sold out');
+  assert.equal(availabilityDisplay({ ...base, registered: 3, spotsDisplay: 'half' }).label, 'Sold out');
+  assert.equal(availabilityDisplay({ ...base, registered: 3, spotsDisplay: 'none' }).label, null);
+
+  // Enforcement is unchanged by the mode: a full 'none' event still waitlists.
+  const fullPool = makePool({ event: { ...eventRow, registered: 3, spots_display: 'none' }, tiers: tierRows });
+  const ev = (await loadPublicEvent(fullPool.pool as Sql, 'summer-camp-2027-06-14'))!;
+  assert.equal(isFull(ev), true, 'true capacity still governs');
+  const booking = await previewPublicBooking(fullPool.pool as Sql, ev, { guestName: 'Pat Sample', email: 'pat@example.test' }, {});
+  assert.equal(booking.status, 'waitlisted');
 });
 
 test('capacity: full when registered >= capacity → waitlisted', async () => {
