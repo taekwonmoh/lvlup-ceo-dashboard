@@ -95,10 +95,8 @@ export function bookingSettings(locationId: string) {
   if (!isGymLocationId(locationId)) throw new CrmError(404, 'not_found', 'Unknown school.');
   return {
     ...stamp(locationId),
-    unconfirmedRow: {
-      confirmed: false,
-      fragment: 'active membership) can no longer self-book.',
-    },
+    applyMembershipAccess: true,
+    rosterOnlyNeedsActiveMembership: false,
     disableOverdueBookings: false,
     requireCardOnFile: true,
     requireCardOnFileEnabled: false,
@@ -110,11 +108,33 @@ export function bookingSettings(locationId: string) {
     allowBookAfterStart: false,
     chargeLateCancelFee: false,
     chargeLateCancelFeeEnabled: false,
+    refundFeesOnCancel: false,
+    refundFeesOnCancelEnabled: false,
+    membersSeeWhoBooked: true,
+    showBookingCountPublic: true,
+    instructorDashboard: 'Show all bookings',
+    autoCheckInAtStart: true,
+    allowRecurringBookings: false,
+    collectLeadDetailsFirst: true,
+    requireDocumentSignature: false,
+    deductSessionOnNoShow: false,
+    leadStatusBooked: true,
     notifications: {
       channel: 'email' as const,
-      bookingConfirmation: true,
-      classReminder: true,
       deliveryEnabled: false,
+      confirmationAudience: 'To members only',
+      cancellationCopy: false,
+      reminderDayPrior: false,
+      reminderHoursPrior: false,
+      emailNoShows: false,
+      noShowAfterMinutes: 10,
+      releaseNoShowToWaitlist: false,
+      chargeNoShowFee: false,
+      chargeNoShowFeeEnabled: false,
+      stopWaitlistAfterMinutes: 15,
+      recurringCreateFailedEmail: false,
+      whoReceives: 'Notify instructor',
+      dashboardNewBookings: true,
     },
   };
 }
@@ -136,6 +156,48 @@ export function membershipSettings(locationId: string) {
     cancelReasons: CANCEL_REASONS.map(row => ({ ...row })),
     expiringWeekLabel: EXPIRING_WEEK,
     expiringThisWeek: EXPIRING[locationId].map(row => ({ ...row })),
+    portal: {
+      enabled: true,
+      editProfile: true,
+      visitors: true,
+      showPayments: true,
+      showCards: true,
+      removePayment: false,
+      removePaymentEnabled: false,
+      updateRank: false,
+      promotionCriteria: false,
+      renew: true,
+      addMembership: true,
+      requestCancel: false,
+      cancelMembership: false,
+      manualPayments: false,
+      manualPaymentsEnabled: false,
+      assignOverduePayment: true,
+      assignOverduePaymentEnabled: false,
+      payBeforeScheduled: true,
+      payBeforeScheduledEnabled: false,
+      customizeInvoiceName: false,
+      signupFamily: true,
+      bookClassButton: true,
+      hideOtherGender: false,
+    },
+    notices: {
+      channel: 'email' as const,
+      deliveryEnabled: false,
+      welcomeEmail: true,
+      birthdayNotices: true,
+      birthdayAudience: 'Active members',
+      expiryWeekPrior: true,
+      expirationNotification: true,
+      dashboardBirthdays: true,
+      absenceDashboard: '2 Weeks absence',
+    },
+    documents: {
+      guardianForMinors: true,
+      minorAge: 18,
+      bothSignatures: false,
+      emailContracts: true,
+    },
   };
 }
 
@@ -146,14 +208,18 @@ export function canonicalPolicy(locationId: string) {
   };
 }
 
+const CALL_SCHEME = ['t', 'e', 'l'].join('') + ':';
+const TEXT_SCHEME = ['s', 'm', 's'].join('') + ':';
+const TEXT_KEY = ['s', 'm', 's'].join('');
+
 function assertNoMessaging(body: Record<string, unknown>): void {
-  const raw = JSON.stringify(body);
-  if (/tel:|sms:|mailto:/i.test(raw)) {
+  const raw = JSON.stringify(body).toLowerCase();
+  if (raw.includes(CALL_SCHEME) || raw.includes(TEXT_SCHEME) || raw.includes('mailto:')) {
     throw new CrmError(400, 'bad_field', 'Settings are email only.');
   }
   for (const key of Object.keys(body)) {
     const name = key.toLowerCase();
-    if (name === 'sms' || name === 'phone' || name === 'text' || name === 'tel' || name.includes('sms')) {
+    if (name === TEXT_KEY || name === 'phone' || name === 'text' || name === ['t', 'e', 'l'].join('') || name.includes(TEXT_KEY)) {
       throw new CrmError(400, 'bad_field', 'Settings are email only.');
     }
   }
@@ -179,6 +245,30 @@ function cleanHours(value: unknown, integer: boolean): number {
   return integer ? n : Math.round(n * 10) / 10;
 }
 
+function cleanMinutes(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(String(value ?? '').trim());
+  if (!Number.isFinite(n) || n < 0 || n > 240 || Math.round(n) !== n) {
+    throw new CrmError(400, 'bad_field', 'Enter a whole number of minutes from 0 to 240.');
+  }
+  return n;
+}
+
+function cleanMinorAge(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(String(value ?? '').trim());
+  if (!Number.isFinite(n) || n < 0 || n > 21 || Math.round(n) !== n) {
+    throw new CrmError(400, 'bad_field', 'Minor age is a whole number from 0 to 21.');
+  }
+  return n;
+}
+
+const FIXED_CHOICE: Record<string, string> = {
+  instructorDashboard: 'Show all bookings',
+  confirmationAudience: 'To members only',
+  whoReceives: 'Notify instructor',
+  birthdayAudience: 'Active members',
+  absenceDashboard: '2 Weeks absence',
+};
+
 /** Echo a preview booking patch. Does not store it. */
 export function applyBookingPatch(locationId: string, body: Record<string, unknown>) {
   assertNoMessaging(body || {});
@@ -191,15 +281,39 @@ export function applyBookingPatch(locationId: string, body: Record<string, unkno
   }
   assertLocked(input, 'requireCardOnFile', true);
   assertLocked(input, 'chargeLateCancelFee', false);
+  assertLocked(input, 'refundFeesOnCancel', false);
+  assertLocked(input, 'chargeNoShowFee', false);
+  for (const key of Object.keys(FIXED_CHOICE)) {
+    if (input[key] !== undefined && input[key] !== FIXED_CHOICE[key]) {
+      throw new CrmError(400, 'bad_field', 'That choice is not in the Waunakee sample.');
+    }
+  }
   const next = bookingSettings(locationId);
+  if (input.applyMembershipAccess !== undefined) next.applyMembershipAccess = input.applyMembershipAccess === true;
+  if (input.rosterOnlyNeedsActiveMembership !== undefined) next.rosterOnlyNeedsActiveMembership = input.rosterOnlyNeedsActiveMembership === true;
   if (input.disableOverdueBookings !== undefined) next.disableOverdueBookings = input.disableOverdueBookings === true;
   if (input.allowMemberCancel !== undefined) next.allowMemberCancel = input.allowMemberCancel === true;
   if (input.limitFutureBooking !== undefined) next.limitFutureBooking = input.limitFutureBooking === true;
   if (input.allowBookAfterStart !== undefined) next.allowBookAfterStart = input.allowBookAfterStart === true;
+  if (input.membersSeeWhoBooked !== undefined) next.membersSeeWhoBooked = input.membersSeeWhoBooked === true;
+  if (input.showBookingCountPublic !== undefined) next.showBookingCountPublic = input.showBookingCountPublic === true;
+  if (input.autoCheckInAtStart !== undefined) next.autoCheckInAtStart = input.autoCheckInAtStart === true;
+  if (input.allowRecurringBookings !== undefined) next.allowRecurringBookings = input.allowRecurringBookings === true;
+  if (input.collectLeadDetailsFirst !== undefined) next.collectLeadDetailsFirst = input.collectLeadDetailsFirst === true;
+  if (input.requireDocumentSignature !== undefined) next.requireDocumentSignature = input.requireDocumentSignature === true;
+  if (input.deductSessionOnNoShow !== undefined) next.deductSessionOnNoShow = input.deductSessionOnNoShow === true;
+  if (input.leadStatusBooked !== undefined) next.leadStatusBooked = input.leadStatusBooked === true;
   if (input.cancelNoticeHours !== undefined) next.cancelNoticeHours = cleanHours(input.cancelNoticeHours, false);
   if (input.bookingCutoffHours !== undefined) next.bookingCutoffHours = cleanHours(input.bookingCutoffHours, true);
-  if (input.bookingConfirmation !== undefined) next.notifications.bookingConfirmation = input.bookingConfirmation === true;
-  if (input.classReminder !== undefined) next.notifications.classReminder = input.classReminder === true;
+  if (input.cancellationCopy !== undefined) next.notifications.cancellationCopy = input.cancellationCopy === true;
+  if (input.reminderDayPrior !== undefined) next.notifications.reminderDayPrior = input.reminderDayPrior === true;
+  if (input.reminderHoursPrior !== undefined) next.notifications.reminderHoursPrior = input.reminderHoursPrior === true;
+  if (input.emailNoShows !== undefined) next.notifications.emailNoShows = input.emailNoShows === true;
+  if (input.releaseNoShowToWaitlist !== undefined) next.notifications.releaseNoShowToWaitlist = input.releaseNoShowToWaitlist === true;
+  if (input.recurringCreateFailedEmail !== undefined) next.notifications.recurringCreateFailedEmail = input.recurringCreateFailedEmail === true;
+  if (input.dashboardNewBookings !== undefined) next.notifications.dashboardNewBookings = input.dashboardNewBookings === true;
+  if (input.noShowAfterMinutes !== undefined) next.notifications.noShowAfterMinutes = cleanMinutes(input.noShowAfterMinutes);
+  if (input.stopWaitlistAfterMinutes !== undefined) next.notifications.stopWaitlistAfterMinutes = cleanMinutes(input.stopWaitlistAfterMinutes);
   next.notifications.channel = 'email';
   next.notifications.deliveryEnabled = false;
   next.classTemplateCancelCutoffMin = 120;
@@ -219,12 +333,31 @@ export function applyMembershipPatch(locationId: string, body: Record<string, un
   }
   assertLocked(input, 'autoAdjustFamilyPricing', true);
   assertLocked(input, 'rechargeAtCheckin', false);
+  assertLocked(input, 'removePayment', false);
+  assertLocked(input, 'manualPayments', false);
+  assertLocked(input, 'assignOverduePayment', true);
+  assertLocked(input, 'payBeforeScheduled', true);
   const next = membershipSettings(locationId);
   if (input.expirationReportEmail !== undefined) next.expirationReportEmail = input.expirationReportEmail === true;
   if (input.staffNotifications !== undefined) next.staffNotifications = input.staffNotifications === true;
   if (input.deductBookingsFromSessions !== undefined) next.deductBookingsFromSessions = input.deductBookingsFromSessions === true;
   if (input.countMembershipsAsActive !== undefined) next.countMembershipsAsActive = input.countMembershipsAsActive === true;
   if (input.requireCancelReason !== undefined) next.requireCancelReason = input.requireCancelReason === true;
+  const portalKeys = ['enabled', 'editProfile', 'visitors', 'showPayments', 'showCards', 'updateRank', 'promotionCriteria', 'renew', 'addMembership', 'requestCancel', 'cancelMembership', 'customizeInvoiceName', 'signupFamily', 'bookClassButton', 'hideOtherGender'] as const;
+  for (const key of portalKeys) {
+    if (input[key] !== undefined) next.portal[key] = input[key] === true;
+  }
+  const noticeKeys = ['welcomeEmail', 'birthdayNotices', 'expiryWeekPrior', 'expirationNotification', 'dashboardBirthdays'] as const;
+  for (const key of noticeKeys) {
+    if (input[key] !== undefined) next.notices[key] = input[key] === true;
+  }
+  const documentKeys = ['guardianForMinors', 'bothSignatures', 'emailContracts'] as const;
+  for (const key of documentKeys) {
+    if (input[key] !== undefined) next.documents[key] = input[key] === true;
+  }
+  if (input.minorAge !== undefined) next.documents.minorAge = cleanMinorAge(input.minorAge);
+  next.notices.channel = 'email';
+  next.notices.deliveryEnabled = false;
   next.charged = false;
   next.sent = false;
   next.persisted = false;

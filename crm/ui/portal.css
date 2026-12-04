@@ -2801,6 +2801,24 @@ body[data-app="staff"] .segment.admin-tabs button {
   padding-left: 14px;
   padding-right: 14px;
 }
+body[data-app="staff"] .admin-schools {
+  gap: 6px;
+}
+body[data-app="staff"] .admin-schools .chip {
+  padding: 6px 10px;
+  min-height: 36px;
+  font-size: 13px;
+  font-weight: 600;
+}
+body[data-app="staff"] .gd-choice {
+  width: auto;
+  max-width: 220px;
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: 10px;
+  font-weight: 600;
+  font-size: 13px;
+}
 body[data-app="staff"] .gd-settings + .gd-settings,
 body[data-app="staff"] .admin-school-chips { margin-bottom: 4px; }
 body[data-app="staff"] .gd-settings h2 {

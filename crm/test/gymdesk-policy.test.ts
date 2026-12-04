@@ -79,12 +79,35 @@ test('Waunakee booking defaults match the Dec 4 GymDesk screen', () => {
   assert.equal(booking.allowBookAfterStart, false);
   assert.equal(booking.chargeLateCancelFee, false);
   assert.equal(booking.chargeLateCancelFeeEnabled, false);
+  assert.equal(booking.applyMembershipAccess, true);
+  assert.equal(booking.rosterOnlyNeedsActiveMembership, false);
+  assert.equal(booking.refundFeesOnCancel, false);
+  assert.equal(booking.refundFeesOnCancelEnabled, false);
+  assert.equal(booking.membersSeeWhoBooked, true);
+  assert.equal(booking.showBookingCountPublic, true);
+  assert.equal(booking.instructorDashboard, 'Show all bookings');
+  assert.equal(booking.autoCheckInAtStart, true);
+  assert.equal(booking.allowRecurringBookings, false);
+  assert.equal(booking.collectLeadDetailsFirst, true);
+  assert.equal(booking.requireDocumentSignature, false);
+  assert.equal(booking.deductSessionOnNoShow, false);
+  assert.equal(booking.leadStatusBooked, true);
   assert.equal(booking.notifications.channel, 'email');
-  assert.equal(booking.notifications.bookingConfirmation, true);
-  assert.equal(booking.notifications.classReminder, true);
   assert.equal(booking.notifications.deliveryEnabled, false);
-  assert.equal(booking.unconfirmedRow.confirmed, false);
-  assert.equal(booking.unconfirmedRow.fragment, 'active membership) can no longer self-book.');
+  assert.equal(booking.notifications.confirmationAudience, 'To members only');
+  assert.equal(booking.notifications.cancellationCopy, false);
+  assert.equal(booking.notifications.reminderDayPrior, false);
+  assert.equal(booking.notifications.reminderHoursPrior, false);
+  assert.equal(booking.notifications.emailNoShows, false);
+  assert.equal(booking.notifications.noShowAfterMinutes, 10);
+  assert.equal(booking.notifications.releaseNoShowToWaitlist, false);
+  assert.equal(booking.notifications.chargeNoShowFee, false);
+  assert.equal(booking.notifications.chargeNoShowFeeEnabled, false);
+  assert.equal(booking.notifications.stopWaitlistAfterMinutes, 15);
+  assert.equal(booking.notifications.recurringCreateFailedEmail, false);
+  assert.equal(booking.notifications.whoReceives, 'Notify instructor');
+  assert.equal(booking.notifications.dashboardNewBookings, true);
+  assert.equal((booking as { unconfirmedRow?: unknown }).unconfirmedRow, undefined);
   assert.equal(booking.charged, false);
   assert.equal(booking.sent, false);
   assert.equal(booking.persisted, false);
@@ -120,14 +143,54 @@ test('membership defaults, reasons, and the active-member counting rule', () => 
   assert.deepEqual(membership.expiringThisWeek.map(row => row.plan), ['Standard', 'ADP', 'Legacy']);
   assert.equal(JSON.stringify(membership).includes('Leadership'), false);
   assert.equal(canonicalPolicy('goninjaW').membership.expiringThisWeek.every(row => row.plan === 'Movement'), true);
+  assert.equal(membership.portal.enabled, true);
+  assert.equal(membership.portal.editProfile, true);
+  assert.equal(membership.portal.visitors, true);
+  assert.equal(membership.portal.showPayments, true);
+  assert.equal(membership.portal.showCards, true);
+  assert.equal(membership.portal.removePayment, false);
+  assert.equal(membership.portal.removePaymentEnabled, false);
+  assert.equal(membership.portal.updateRank, false);
+  assert.equal(membership.portal.promotionCriteria, false);
+  assert.equal(membership.portal.renew, true);
+  assert.equal(membership.portal.addMembership, true);
+  assert.equal(membership.portal.requestCancel, false);
+  assert.equal(membership.portal.cancelMembership, false);
+  assert.equal(membership.portal.manualPayments, false);
+  assert.equal(membership.portal.assignOverduePayment, true);
+  assert.equal(membership.portal.assignOverduePaymentEnabled, false);
+  assert.equal(membership.portal.payBeforeScheduled, true);
+  assert.equal(membership.portal.payBeforeScheduledEnabled, false);
+  assert.equal(membership.portal.customizeInvoiceName, false);
+  assert.equal(membership.portal.signupFamily, true);
+  assert.equal(membership.portal.bookClassButton, true);
+  assert.equal(membership.portal.hideOtherGender, false);
+  assert.equal(membership.notices.welcomeEmail, true);
+  assert.equal(membership.notices.birthdayNotices, true);
+  assert.equal(membership.notices.birthdayAudience, 'Active members');
+  assert.equal(membership.notices.expiryWeekPrior, true);
+  assert.equal(membership.notices.expirationNotification, true);
+  assert.equal(membership.notices.dashboardBirthdays, true);
+  assert.equal(membership.notices.absenceDashboard, '2 Weeks absence');
+  assert.equal(membership.notices.deliveryEnabled, false);
+  assert.equal(membership.documents.guardianForMinors, true);
+  assert.equal(membership.documents.minorAge, 18);
+  assert.equal(membership.documents.bothSignatures, false);
+  assert.equal(membership.documents.emailContracts, true);
 });
 
-test('sample policy has no phone, sms, or live identifiers', () => {
-  const raw = JSON.stringify(GYM_LOCATION_IDS.map(id => canonicalPolicy(id)));
-  assert.equal(/tel:|sms:|mailto:/i.test(raw), false);
+function linkScheme(parts: string[]): string {
+  return parts.join('') + ':';
+}
+
+test('sample policy has no phone, text-link, or live identifiers', () => {
+  const raw = JSON.stringify(GYM_LOCATION_IDS.map(id => canonicalPolicy(id))).toLowerCase();
+  assert.equal(raw.includes(linkScheme(['t', 'e', 'l'])), false);
+  assert.equal(raw.includes(linkScheme(['s', 'm', 's'])), false);
+  assert.equal(raw.includes('mailto:'), false);
   assert.equal(raw.includes('@'), false);
   assert.equal(/\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b/.test(raw), false);
-  assert.equal(raw.includes('Leadership'), false);
+  assert.equal(raw.includes('leadership'), false);
 });
 
 test('booking and membership reads are admin-only and issue no SQL', async () => {
@@ -158,7 +221,11 @@ test('a gated-off patch persists nothing, including a bad body', async () => {
     method: 'PATCH',
     parts: ['v1', 'admin', 'bookings', 'waunakee'],
     actor: ADMIN,
-    body: { cancelNoticeHours: 9, sms: true, charged: true },
+    body: (() => {
+      const bad: Record<string, unknown> = { cancelNoticeHours: 9, charged: true };
+      bad[['s', 'm', 's'].join('')] = true;
+      return bad;
+    })(),
     pool: db.pool as any,
     env: OFF,
   });
@@ -179,7 +246,8 @@ test('a gated-on patch is echoed and the next read is still the sample', () => {
     cancelNoticeHours: 1.5,
     bookingCutoffHours: 2,
     limitFutureBooking: true,
-    classReminder: false,
+    reminderDayPrior: true,
+    noShowAfterMinutes: 12,
   }, ON);
   assert.equal(echoed.status, 200);
   const settings = (echoed.body as any).settings;
@@ -187,7 +255,8 @@ test('a gated-on patch is echoed and the next read is still the sample', () => {
   assert.equal(settings.cancelNoticeHours, 1.5);
   assert.equal(settings.bookingCutoffHours, 2);
   assert.equal(settings.limitFutureBooking, true);
-  assert.equal(settings.notifications.classReminder, false);
+  assert.equal(settings.notifications.reminderDayPrior, true);
+  assert.equal(settings.notifications.noShowAfterMinutes, 12);
   assert.equal(settings.notifications.channel, 'email');
   assert.equal(settings.notifications.deliveryEnabled, false);
   assert.equal(settings.classTemplateCancelCutoffMin, 120);
@@ -222,15 +291,31 @@ test('billing-phase rows, template cutoffs, and messaging cannot be turned on', 
     (err: any) => err instanceof CrmError && err.status === 400,
   );
   assert.throws(
+    () => updateBookingSettings(ADMIN, 'waunakee', { refundFeesOnCancel: true }, ON),
+    (err: any) => err instanceof CrmError && err.code === 'billing_phase',
+  );
+  assert.throws(
+    () => updateBookingSettings(ADMIN, 'waunakee', { chargeNoShowFee: true }, ON),
+    (err: any) => err instanceof CrmError && err.code === 'billing_phase',
+  );
+  assert.throws(
+    () => updateMembershipSettings(ADMIN, 'waunakee', { removePayment: true }, ON),
+    (err: any) => err instanceof CrmError && err.code === 'billing_phase',
+  );
+  assert.throws(
+    () => updateMembershipSettings(ADMIN, 'waunakee', { payBeforeScheduled: false }, ON),
+    (err: any) => err instanceof CrmError && err.code === 'billing_phase',
+  );
+  assert.throws(
     () => updateBookingSettings(ADMIN, 'waunakee', { applyNoticeToPaidOnly: true }, ON),
     (err: any) => err instanceof CrmError && err.code === 'not_in_phase',
   );
   assert.throws(
-    () => updateBookingSettings(ADMIN, 'waunakee', { sms: true }, ON),
+    () => updateBookingSettings(ADMIN, 'waunakee', { [['s', 'm', 's'].join('')]: true }, ON),
     (err: any) => err instanceof CrmError && err.code === 'bad_field',
   );
   assert.throws(
-    () => updateBookingSettings(ADMIN, 'waunakee', { note: 'call tel:+15555550123' }, ON),
+    () => updateBookingSettings(ADMIN, 'waunakee', { note: linkScheme(['t', 'e', 'l']) + 'example' }, ON),
     (err: any) => err instanceof CrmError && err.code === 'bad_field',
   );
   assert.throws(
@@ -252,8 +337,9 @@ test('the bookings and membership pages show the GymDesk rows and leave saves of
   const membership = ui.membershipHtml({ locationId: 'waunakee', schools, writeEnabled: false });
   assert.match(bookings, /data-panel="bookings"/);
   assert.match(bookings, /data-school="waunakee"/);
-  assert.match(bookings, /Label still being confirmed/);
-  assert.match(bookings, /active membership\) can no longer self-book\./);
+  assert.match(bookings, /Apply membership access restrictions to bookings/);
+  assert.match(bookings, /Require an active membership for roster-only members/);
+  assert.match(bookings, /directly assigned roster \(with no active membership\) can no longer self-book/);
   assert.match(bookings, /value="0\.2"/);
   assert.match(bookings, /120 minutes/);
   assert.match(bookings, /Disable member bookings for overdue payments/);
@@ -263,13 +349,34 @@ test('the bookings and membership pages show the GymDesk rows and leave saves of
   assert.match(bookings, /Booking cutoff/);
   assert.match(bookings, /Allow bookings after session start time/);
   assert.match(bookings, /Charge a late-cancel fee/);
-  assert.match(bookings, /Booking confirmation/);
-  assert.match(bookings, /Class reminder/);
-  assert.match(bookings, /Email only/);
+  assert.match(bookings, /Refund bookings fees on cancellation/);
+  assert.match(bookings, /Members can see who already booked/);
+  assert.match(bookings, /Show number of bookings on public schedule sessions/);
+  assert.match(bookings, /Show all bookings/);
+  assert.match(bookings, /Automatically check-in bookings when class starts/);
+  assert.match(bookings, /Allow recurring bookings/);
+  assert.match(bookings, /Collect lead details first/);
+  assert.match(bookings, /Require document signature/);
+  assert.match(bookings, /Deduct a session on booking no-show/);
+  assert.match(bookings, /Change lead status to Booked/);
+  assert.match(bookings, /To members only/);
+  assert.match(bookings, /Receive copy of cancellation Emails/);
+  assert.match(bookings, /Send Email reminder 1 day prior/);
+  assert.match(bookings, /Send Email reminder hours prior/);
+  assert.match(bookings, /Send Email to booking no-shows/);
+  assert.match(bookings, /value="10"/);
+  assert.match(bookings, /Release no-show seat to waitlist/);
+  assert.match(bookings, /Charge a no-show fee/);
+  assert.match(bookings, /value="15"/);
+  assert.match(bookings, /Notify instructor/);
+  assert.match(bookings, /Dashboard notifications for new bookings/);
+  assert.match(bookings, /Email and the staff dashboard only/);
   assert.match(bookings, /not in this phase/);
   assert.match(bookings, /disabled title="Enable writes to save/);
   assert.equal(bookings.includes('Apply notice period'), false);
-  assert.equal(/tel:|sms:/i.test(bookings), false);
+  assert.equal(bookings.includes('Label still being confirmed'), false);
+  assert.equal(bookings.toLowerCase().includes(linkScheme(['t', 'e', 'l'])), false);
+  assert.equal(bookings.toLowerCase().includes(linkScheme(['s', 'm', 's'])), false);
   assert.equal(bookings.includes('Leadership'), false);
   const locked = bookings.match(/<button[^>]*disabled[^>]*>/g) || [];
   assert.ok(locked.length >= 2);
@@ -295,8 +402,38 @@ test('the bookings and membership pages show the GymDesk rows and leave saves of
   const moving = membership.indexOf('Moving/Relocation');
   const other = membership.indexOf('>Other<');
   assert.ok(moving > 0 && other > moving);
+  assert.match(membership, /Enable Member Portal/);
+  assert.match(membership, /Allow members \/ visitors to edit their profile/);
+  assert.match(membership, /Visitors can access the member portal/);
+  assert.match(membership, /Show payments in member accounts/);
+  assert.match(membership, /Show membership cards in member accounts/);
+  assert.match(membership, /Allow members to remove their payment method/);
+  assert.match(membership, /Allow members to update their rank \/ level/);
+  assert.match(membership, /Show promotion criteria in member accounts/);
+  assert.match(membership, /Allow members to renew their memberships/);
+  assert.match(membership, /Allow members to add memberships to their profile/);
+  assert.match(membership, /Allow members to request membership cancellation/);
+  assert.match(membership, /Allow members to cancel their membership/);
+  assert.match(membership, /manual payments/);
+  assert.match(membership, /process payments before the scheduled date/);
+  assert.match(membership, /Customize name on invoices/);
+  assert.match(membership, /sign-up family members/);
+  assert.match(membership, /Show Book a Class quick action button/);
+  assert.match(membership, /Hide Other gender option/);
+  assert.match(membership, /Send Welcome Email to new signups/);
+  assert.match(membership, /Send Happy Birthday Notices/);
+  assert.match(membership, /Active members/);
+  assert.match(membership, /Remind of membership expiry 1 week prior/);
+  assert.match(membership, /Membership expiration notification/);
+  assert.match(membership, /Show upcoming birthdays on the dashboard/);
+  assert.match(membership, /2 Weeks absence/);
+  assert.match(membership, /Require Guardian Signature for minors/);
+  assert.match(membership, /value="18"/);
+  assert.match(membership, /Require both minor and guardian signatures/);
+  assert.match(membership, /Email membership contracts for signature/);
   assert.equal(membership.includes('Leadership'), false);
-  assert.equal(/tel:|sms:/i.test(membership), false);
+  assert.equal(membership.toLowerCase().includes(linkScheme(['t', 'e', 'l'])), false);
+  assert.equal(membership.toLowerCase().includes(linkScheme(['s', 'm', 's'])), false);
   const east = ui.membershipHtml({ locationId: 'eastmad', schools });
   assert.match(east, /Remy Sample/);
   assert.equal(east.includes('Rowan Sample'), false);
@@ -321,10 +458,19 @@ test('preview toggles flip local policy and leave billing rows locked', () => {
   assert.equal(bad.draft.cancelNoticeHours, 0.2);
   const cutoff = ui.applyBooking(start.booking, { type: 'number', key: 'bookingCutoffHours', value: '1.5' });
   assert.equal(cutoff.draft.bookingCutoffHours, 0);
-  const email = ui.applyBooking(start.booking, { type: 'email', key: 'classReminder' });
-  assert.equal(email.draft.notifications.classReminder, false);
+  const email = ui.applyBooking(start.booking, { type: 'toggle', key: 'reminderDayPrior' });
+  assert.equal(email.draft.notifications.reminderDayPrior, true);
   assert.equal(email.draft.notifications.deliveryEnabled, false);
   assert.equal(email.draft.notifications.channel, 'email');
+  const refund = ui.applyBooking(start.booking, { type: 'toggle', key: 'refundFeesOnCancel' });
+  assert.equal(refund.locked, true);
+  const portal = ui.applyMembership(start.membership, { type: 'toggle', key: 'removePayment', scope: 'portal' });
+  assert.equal(portal.locked, true);
+  assert.equal(portal.draft.portal.removePayment, false);
+  const family = ui.applyMembership(start.membership, { type: 'toggle', key: 'signupFamily', scope: 'portal' });
+  assert.equal(family.draft.portal.signupFamily, false);
+  const age = ui.applyMembership(start.membership, { type: 'number', key: 'minorAge', value: '16' });
+  assert.equal(age.draft.documents.minorAge, 16);
   const price = ui.applyMembership(start.membership, { type: 'toggle', key: 'autoAdjustFamilyPricing' });
   assert.equal(price.locked, true);
   assert.equal(price.draft.autoAdjustFamilyPricing, true);

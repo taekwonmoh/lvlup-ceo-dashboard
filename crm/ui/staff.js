@@ -3706,10 +3706,11 @@
       var policy = policyLib ? policyState(policySchool) : null;
       if (!policyLib || !policy) return;
       var policyKey = el.getAttribute('data-key') || '';
+      var policyScope = el.getAttribute('data-scope') || '';
       var policyPanel = ui.adminTab === 'membership' ? 'membership' : 'booking';
       var applied = policyPanel === 'membership'
-        ? policyLib.applyMembership(policy.membership, { type: 'toggle', key: policyKey })
-        : policyLib.applyBooking(policy.booking, { type: act === 'gd-email' ? 'email' : 'toggle', key: policyKey });
+        ? policyLib.applyMembership(policy.membership, { type: 'toggle', key: policyKey, scope: policyScope })
+        : policyLib.applyBooking(policy.booking, { type: 'toggle', key: policyKey });
       if (applied.locked) {
         toast('ok', applied.note || 'That row stays off while charges are off.');
         return;
@@ -4765,13 +4766,18 @@
     if (event.target.id === 'ref-email') ui.referrerEmail = event.target.value;
     if (event.target.id === 'ref-reason') ui.referrerReason = event.target.value;
     if (event.target.id === 'pf-dob' && window.CrmProfile) window.CrmProfile.paintAge(event.target.value, store.today);
-    if (event.target.id === 'gd-notice' || event.target.id === 'gd-cutoff') {
-      var hoursLib = window.CrmGymdeskSettings;
-      var hoursState = hoursLib ? policyState(ui.adminSchool || 'waunakee') : null;
-      if (hoursLib && hoursState) {
-        var hoursKey = event.target.id === 'gd-notice' ? 'cancelNoticeHours' : 'bookingCutoffHours';
-        var hoursApplied = hoursLib.applyBooking(hoursState.booking, { type: 'number', key: hoursKey, value: event.target.value });
-        if (!hoursApplied.locked) hoursState.booking = hoursApplied.draft;
+    if (event.target.classList && event.target.classList.contains('gd-num')) {
+      var numLib = window.CrmGymdeskSettings;
+      var numState = numLib ? policyState(ui.adminSchool || 'waunakee') : null;
+      if (numLib && numState) {
+        var numPanel = event.target.getAttribute('data-panel') === 'membership' ? 'membership' : 'booking';
+        var numApplied = numPanel === 'membership'
+          ? numLib.applyMembership(numState.membership, { type: 'number', key: event.target.getAttribute('data-key'), value: event.target.value })
+          : numLib.applyBooking(numState.booking, { type: 'number', key: event.target.getAttribute('data-key'), value: event.target.value });
+        if (!numApplied.locked) {
+          if (numPanel === 'membership') numState.membership = numApplied.draft;
+          else numState.booking = numApplied.draft;
+        }
       }
       return;
     }
