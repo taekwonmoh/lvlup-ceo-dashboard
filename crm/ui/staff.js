@@ -123,6 +123,8 @@
     rosterSchool: 'all',
     program: 'all',
     rosterPage: 1,
+    rosterPageSize: 40,
+    rosterSelected: {},
     campSchool: 'all',
     sessionId: '',
     // HQ Home summary (GET /v1/hq/summary), sample fallback when demo/offline.
@@ -333,6 +335,9 @@
       bottomNav() +
       '</nav>' + moreSheet() + connectSheet() + drawer() + classRosterSheet() + eventDetailSheet() + qboDrawer() +
       (window.CrmStudio ? window.CrmStudio.bubbleHtml(studioCtx()) : '');
+    document.querySelectorAll('.roster-select-page').forEach(function (box) {
+      box.indeterminate = box.getAttribute('data-mixed') === '1';
+    });
     if (window.CrmWaivers) window.CrmWaivers.mount(document);
     if (keepY != null) window.scrollTo(0, keepY);
     ui.holdScroll = false;
@@ -3789,7 +3794,11 @@
     }
     if (act === 'fulfill') { advance(el.getAttribute('data-id')); return; }
     if (window.CrmProfile && window.CrmProfile.handle(act, el, Object.assign({ findPerson: findPerson, today: store.today }, studioCtx()))) return;
-    if (window.CrmSampleRoster && window.CrmSampleRoster.handle(act, el, ui)) { render(); return; }
+    if (window.CrmSampleRoster && window.CrmSampleRoster.handle(act, el, ui)) {
+      if (act === 'roster-clear') ui.holdScroll = true;
+      render();
+      return;
+    }
     if (act === 'filter') { ui.filter = el.getAttribute('data-id'); render(); return; }
     if (act === 'close') { ui.drawer = ''; render(); return; }
     if (act === 'pay-edit') { ui.editPay = true; render(); return; }
@@ -4685,6 +4694,25 @@
   });
   document.getElementById('app').addEventListener('change', function (event) {
     if (window.CrmPulse && window.CrmPulse.onChange(event, pulseCtx())) return;
+    var rosterClass = event.target.classList;
+    var rosterAct = rosterClass && rosterClass.contains('roster-lines-select') ? 'roster-page-size'
+      : rosterClass && rosterClass.contains('roster-select-page') ? 'roster-select-page'
+      : rosterClass && rosterClass.contains('roster-pick') ? 'roster-pick' : '';
+    if (rosterAct && window.CrmSampleRoster && window.CrmSampleRoster.handle(rosterAct, event.target, ui)) {
+      if (rosterAct !== 'roster-page-size') ui.holdScroll = true;
+      var rosterId = event.target.getAttribute('data-id') || '';
+      render();
+      var rosterNext = null;
+      if (rosterAct === 'roster-pick' && rosterId) rosterNext = document.querySelector('.roster-pick[data-id="' + rosterId.replace(/"/g, '') + '"]');
+      else if (rosterAct === 'roster-select-page') rosterNext = document.querySelector('.roster-select-page');
+      else {
+        var tools = document.querySelector('#member-roster .roster-tools');
+        if (tools && tools.scrollIntoView) tools.scrollIntoView({ block: 'nearest' });
+        rosterNext = document.querySelector('#member-roster .roster-lines-select');
+      }
+      if (rosterNext && rosterNext.focus) rosterNext.focus({ preventScroll: rosterAct !== 'roster-page-size' });
+      return;
+    }
     if (window.CrmHousehold && event.target.closest && event.target.closest('#hh-card')) {
       window.CrmHousehold.changed(event.target, studioCtx());
       return;

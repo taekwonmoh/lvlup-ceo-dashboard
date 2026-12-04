@@ -804,6 +804,33 @@ th, td { text-align: left; padding: 10px 6px; border-bottom: 1px solid var(--lin
   }
 }
 
+/* Staff desk only. Member portal and the public previews keep Outfit and DM Sans. */
+body[data-app="staff"] {
+  --sans: "Barlow", "Avenir Next", "Segoe UI", sans-serif;
+  --body: "Barlow", "Avenir Next", "Segoe UI", sans-serif;
+  font-family: var(--body);
+  font-synthesis-weight: none;
+}
+body[data-app="staff"] h1,
+body[data-app="staff"] h2,
+body[data-app="staff"] h3,
+body[data-app="staff"] .navbtn,
+body[data-app="staff"] .railbtn,
+body[data-app="staff"] .utility,
+body[data-app="staff"] .appbar,
+body[data-app="staff"] .chip,
+body[data-app="staff"] .big,
+body[data-app="staff"] .choice,
+body[data-app="staff"] .teach-who,
+body[data-app="staff"] .teach-col-head h4,
+body[data-app="staff"] .hq-greeting {
+  letter-spacing: -0.012em;
+}
+body[data-app="staff"] h1 { font-size: 28px; font-weight: 600; line-height: 1.12; }
+body[data-app="staff"] .teach-who { font-size: 16px; font-weight: 600; line-height: 1.25; }
+body[data-app="staff"] .teach-col-head h4 { font-weight: 600; }
+body[data-app="staff"] .party-stats strong { font-family: var(--sans); }
+
 /* Staff desk: phone and tablet use a frosted bottom tab bar. Desktop keeps the left rail. */
 html:has(body[data-app="staff"]) { overflow-x: clip; }
 body[data-app="staff"] { overflow-x: clip; max-width: 100%; }
@@ -858,7 +885,8 @@ body[data-app="staff"] .roster-row {
 body[data-app="staff"] .roster-row > .avatar { flex: none; }
 body[data-app="staff"] .roster-row > span:not(.avatar):not(.badge) { flex: 1 1 auto; min-width: 0; }
 body[data-app="staff"] .roster-row .badge { flex: none; }
-body[data-app="staff"] .roster-row strong { display: block; line-height: 1.25; }
+body[data-app="staff"] .roster-row strong { display: block; line-height: 1.2; font-weight: 600; letter-spacing: -0.01em; }
+body[data-app="staff"] .roster-pick-row > .roster-row { padding-top: 8px; padding-bottom: 8px; }
 body[data-app="staff"] .queue-card > strong {
   display: flex;
   align-items: flex-start;
@@ -2096,8 +2124,79 @@ body[data-app="staff"] .time-custom .big { width: auto; min-width: 88px; }
 .count-chip strong { font-size: 20px; font-variant-numeric: tabular-nums; }
 .badge.both { background: #e0e7ff; color: #1e3a8a; }
 .page-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0 12px; }
-.page-bar .big { width: auto; min-width: 108px; margin: 0; }
-.page-bar span { font-weight: 750; font-variant-numeric: tabular-nums; }
+.page-bar .big { width: auto; flex: 1 1 108px; min-width: 0; margin: 0; }
+.page-bar > span { flex: none; white-space: nowrap; text-align: center; padding: 0 4px; font-weight: 750; font-variant-numeric: tabular-nums; }
+body[data-app="staff"] .page-bar .big { width: auto; flex: 1 1 108px; min-width: 0; }
+.roster-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+}
+.roster-tools .roster-select-all { width: auto; margin: 0; min-height: 40px; }
+.roster-tools .roster-select-all input,
+.roster-check input {
+  width: 22px;
+  height: 22px;
+  min-height: 22px;
+  margin: 0;
+  padding: 0;
+  flex: none;
+  accent-color: var(--blue);
+}
+.roster-selected-count { font-weight: 800; font-variant-numeric: tabular-nums; }
+.roster-tools .roster-lines {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: auto;
+  margin-left: auto;
+  font-size: 14px;
+  font-weight: 750;
+}
+.roster-tools .roster-lines select {
+  width: auto;
+  min-width: 88px;
+  min-height: 40px;
+  padding: 4px 10px;
+}
+.roster-select-note { flex-basis: 100%; margin: 0; }
+.roster-tools-foot { justify-content: flex-end; margin-top: 4px; }
+.roster-pick-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.roster-check {
+  flex: none;
+  width: 48px;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-right: 1px solid var(--line);
+  background: transparent;
+}
+.roster-pick-row > .roster-row {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.roster-pick-row.is-selected { box-shadow: 0 0 0 2px var(--sel); }
+body[data-app="staff"] .roster-pick-row > .roster-row { width: auto; }
 button.kpi { width: 100%; font: inherit; color: inherit; text-align: left; cursor: pointer; }
 .approx {
   display: inline-block;
