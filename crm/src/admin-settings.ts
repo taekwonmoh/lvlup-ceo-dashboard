@@ -76,7 +76,7 @@ const PROGRAM_TAXONOMY = {
     { code: 'taekwondo', label: 'Taekwondo', tierable: true },
     { code: 'mini_tigers', label: 'Mini Tigers', tierable: false },
     { code: 'tigers', label: 'Tigers', tierable: true },
-    { code: 'leadership', label: 'Leadership', tierable: true },
+    { code: 'leadership', label: 'ADP', tierable: true },
     { code: 'goninja', label: 'Go Ninja', tierable: false },
   ],
   // A tier is a RATE, not a second charge, and only on the 2x_week martial-arts track.

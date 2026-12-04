@@ -1033,13 +1033,13 @@ var LVLUPFin = (() => {
     M("parker", "Parker Sample", "waunakee", "Mini-Tigers", "Mini Tigers", "monthly", 11900, 11900, 0, "active", "2026-02-05", "2026-11-05", "2027-06", "card"),
     M("hayden", "Hayden Sample", "waunakee", "Standard", "Taekwondo", "every_4_weeks", 15680, 22400, 30, "active", "2025-09-06", "2026-11-06", "2027-03", "card"),
     M("reese", "Reese Sample", "waunakee", "Grandfathered", "Taekwondo", "monthly", 17900, 17900, 0, "active", "2019-04-28", "2026-10-28", "2027-11", "card"),
-    M("drew", "Drew Sample", "waunakee", "Leadership", "Leadership", "every_4_weeks", 29900, 29900, 0, "active", "2026-11-10", "2026-11-10", "2028-02", "card"),
+    M("drew", "Drew Sample", "waunakee", "ADP", "ADP", "every_4_weeks", 29900, 29900, 0, "active", "2026-11-10", "2026-11-10", "2028-02", "card"),
     M("emerson", "Emerson Sample", "waunakee", "Standard", "Taekwondo", "every_4_weeks", 22400, 22400, 0, "hold", "2024-01-18", "2026-10-21", "2027-09", "card", { holdStart: "2026-11-01", holdEnd: "2026-12-15" }),
     M("finley", "Finley Sample", "waunakee", "Standard", "Taekwondo", "every_4_weeks", 22400, 22400, 0, "cancelled", "2022-08-08", "2022-08-08", "2026-12", "card", { endedOn: "2026-11-08" }),
     M("harper", "Harper Sample", "waunakee", "Standard", "Taekwondo", "every_4_weeks", 17900, 22400, 0, "active", "2023-11-12", "2026-11-26", "2027-04", "card"),
     M("casey", "Casey Sample", "waunakee", "Mini-Tigers", "Mini Tigers", "monthly", 11900, 11900, 0, "past_due", "2025-11-02", "2026-10-02", "2026-11", "card"),
     M("noah", "Noah Sample", "eastmad", "Prepaid Year", "Taekwondo", "prepaid_term", 291200, 291200, 0, "active", "2026-01-15", "2026-01-15", "2027-09", "card", { prepaidMonths: 12 }),
-    M("jordan", "Jordan Sample", "eastmad", "Leadership", "Leadership", "every_4_weeks", 29900, 29900, 0, "active", "2024-03-04", "2026-11-04", "2027-07", "card"),
+    M("jordan", "Jordan Sample", "eastmad", "ADP", "ADP", "every_4_weeks", 29900, 29900, 0, "active", "2024-03-04", "2026-11-04", "2027-07", "card"),
     M("blake", "Blake Sample", "verona", "Tigers", "Tigers", "every_4_weeks", 20900, 20900, 0, "active", "2025-04-07", "2026-11-07", "2027-12", "card"),
     M("skyler", "Skyler Sample", "verona", "BB Club", "Black Belt", "every_4_weeks", 22400, 22400, 0, "active", "2021-09-09", "2026-11-09", "2026-11", "card"),
     M("sage", "Sage Sample", "verona", "Standard", "Taekwondo", "every_4_weeks", 10450, 20900, 50, "active", "2026-11-09", "2026-11-09", "2027-10", "card"),
@@ -1069,11 +1069,11 @@ var LVLUPFin = (() => {
     ch({ id: "ch_rowan", membershipId: "rowan", name: "Rowan Sample", locationId: "waunakee", on: "2026-11-06", amountCents: 22400 }),
     ch({ id: "ch_parker", membershipId: "parker", name: "Parker Sample", locationId: "waunakee", on: "2026-11-05", amountCents: 11900, plan: "Mini-Tigers", program: "Mini Tigers" }),
     ch({ id: "ch_hayden", membershipId: "hayden", name: "Hayden Sample", locationId: "waunakee", on: "2026-11-06", amountCents: 15680 }),
-    ch({ id: "ch_drew", membershipId: "drew", name: "Drew Sample", locationId: "waunakee", on: "2026-11-10", amountCents: 29900, plan: "Leadership", program: "Leadership", firstCharge: true }),
+    ch({ id: "ch_drew", membershipId: "drew", name: "Drew Sample", locationId: "waunakee", on: "2026-11-10", amountCents: 29900, plan: "ADP", program: "ADP", firstCharge: true }),
     ch({ id: "ch_shop", name: "Avery Sample", locationId: "waunakee", on: "2026-11-12", amountCents: 4500, taxCents: 248, method: "cash", status: "settled", category: "proshop", program: "Pro Shop", plan: "Retail", authStatus: "cash" }),
     ch({ id: "ch_refund", name: "Avery Sample", locationId: "waunakee", on: "2026-11-18", amountCents: -2e3, taxCents: -110, status: "refund", category: "proshop", program: "Pro Shop", plan: "Retail" }),
     ch({ id: "ch_jordan", membershipId: "jordan", name: "Jordan Sample", locationId: "eastmad", on: "2026-11-04", amountCents: 22400 }),
-    ch({ id: "ch_jordan_up", membershipId: "jordan", name: "Jordan Sample", locationId: "eastmad", on: "2026-11-12", amountCents: 7500, plan: "Leadership", program: "Leadership" }),
+    ch({ id: "ch_jordan_up", membershipId: "jordan", name: "Jordan Sample", locationId: "eastmad", on: "2026-11-12", amountCents: 7500, plan: "ADP", program: "ADP" }),
     ch({ id: "ch_camp", name: "Jordan Sample", locationId: "eastmad", on: "2026-11-15", amountCents: 12e3, category: "camps", program: "Camp", plan: "Holiday camp" }),
     ch({ id: "ch_today", name: "Alex Sample", locationId: "eastmad", on: "2026-11-24", amountCents: 3500, method: "cash", status: "settled", category: "other", program: "Drop-in", plan: "Drop-in", authStatus: "cash" }),
     ch({ id: "ch_blake", membershipId: "blake", name: "Blake Sample", locationId: "verona", on: "2026-11-07", amountCents: 20900, plan: "Tigers", program: "Tigers" }),
@@ -1110,10 +1110,10 @@ var LVLUPFin = (() => {
     };
   }
   var MOVEMENTS = [
-    mv({ id: "mv_drew", membershipId: "drew", name: "Drew Sample", locationId: "waunakee", kind: "new_day1", plan: "Leadership", cadence: "every_4_weeks", amountCents: 29900, sign: 1, chargedCents: 29900, on: "2026-11-10" }),
+    mv({ id: "mv_drew", membershipId: "drew", name: "Drew Sample", locationId: "waunakee", kind: "new_day1", plan: "ADP", cadence: "every_4_weeks", amountCents: 29900, sign: 1, chargedCents: 29900, on: "2026-11-10" }),
     mv({ id: "mv_sage", membershipId: "sage", name: "Sage Sample", locationId: "verona", kind: "new_later", plan: "Standard", cadence: "every_4_weeks", amountCents: 10450, sign: 1, chargedCents: 10450, on: "2026-11-09" }),
     mv({ id: "mv_taylor", membershipId: "taylor", name: "Taylor Sample", locationId: "goninjaV", kind: "new_later", plan: "Movement Academy", cadence: "every_4_weeks", amountCents: 8900, sign: 1, chargedCents: 8900, on: "2026-11-08" }),
-    mv({ id: "mv_jordan", membershipId: "jordan", name: "Jordan Sample", locationId: "eastmad", kind: "upgrade", plan: "Leadership", cadence: "every_4_weeks", amountCents: 7500, sign: 1, chargedCents: 7500, on: "2026-11-12", monthlyCents: monthlyEquivalentCents(7500, "every_4_weeks") }),
+    mv({ id: "mv_jordan", membershipId: "jordan", name: "Jordan Sample", locationId: "eastmad", kind: "upgrade", plan: "ADP", cadence: "every_4_weeks", amountCents: 7500, sign: 1, chargedCents: 7500, on: "2026-11-12", monthlyCents: monthlyEquivalentCents(7500, "every_4_weeks") }),
     mv({ id: "mv_avery", membershipId: "avery", name: "Avery Sample", locationId: "waunakee", kind: "renewal", plan: "Standard", cadence: "every_4_weeks", amountCents: 22400, sign: 1, chargedCents: 22400, on: "2026-11-03" }),
     mv({ id: "mv_blake", membershipId: "blake", name: "Blake Sample", locationId: "verona", kind: "renewal", plan: "Tigers", cadence: "every_4_weeks", amountCents: 20900, sign: 1, chargedCents: 20900, on: "2026-11-07" }),
     mv({ id: "mv_logan", membershipId: "logan", name: "Logan Sample", locationId: "deforest", kind: "renewal", plan: "Standard", cadence: "every_4_weeks", amountCents: 19900, sign: 1, chargedCents: 19900, on: "2026-11-11" }),
@@ -2254,7 +2254,7 @@ const GONINJA_METRICS = [
 const INSTRUCTOR_METRICS = [
   { id: 'dayOneEnroll', label: 'Day-One Enrollments', hint: 'Kids who joined the same day they tried. From the GymDesk new-member report.' },
   { id: 'dayOneClose',  label: 'Day-One Close %', auto: true, pct: true, hint: 'Auto: day-one enrollments ÷ trials shown.' },
-  { id: 'upgrades',     label: 'Upgrades', hint: 'Members who moved up a program (Leadership, Black Belt Club, ADP).' },
+  { id: 'upgrades',     label: 'Upgrades', hint: 'Members who moved up a program (ADP, Black Belt Club, Legacy).' },
   { id: 'attendance',   label: 'Attendance %', pct: true, hint: 'Share of your students who showed up this week.' },
   { id: 'touchpoints',  label: 'Onboarding Touchpoints Done', hint: 'First-90-Days touchpoints you completed this week.' },
   { id: 'saves',        label: 'At-Risk Saves', hint: 'At-risk kids you kept from quitting this week.' },
@@ -3166,8 +3166,8 @@ const LVLUP_CYCLE = {
     {id:'w2s4',cat:'Student Mgmt',text:'Promote PNO & upcoming events'},
     {id:'w2c1',cat:'Cleaning',text:'Deep clean front desk & lobby'},
   ]},
-  3:{name:'Momentum + Leadership Push',tasks:[
-    {id:'w3a1',cat:'Admin',text:'Leadership/Legacy golden tickets awarded'},
+  3:{name:'Momentum + ADP Push',tasks:[
+    {id:'w3a1',cat:'Admin',text:'ADP and Legacy golden tickets awarded'},
     {id:'w3a2',cat:'Admin',text:'Launch retail promo'},
     {id:'w3a3',cat:'Admin',text:'Promote upcoming PNO'},
     {id:'w3a4',cat:'Admin',text:'Secure community event/engagement'},
@@ -3181,7 +3181,7 @@ const LVLUP_CYCLE = {
   4:{name:'Mid-Cycle Calibration',tasks:[
     {id:'w4a1',cat:'Admin',text:'Update signage (testing dates, tourney, events)'},
     {id:'w4a2',cat:'Admin',text:'Send parent email - testing date reminder'},
-    {id:'w4a3',cat:'Admin',text:'Close leadership upgrades'},
+    {id:'w4a3',cat:'Admin',text:'Close ADP upgrades'},
     {id:'w4s1',cat:'Student Mgmt',text:'Update stoplight report'},
     {id:'w4s2',cat:'Student Mgmt',text:'Attendance follow-up (book boosters)'},
     {id:'w4s3',cat:'Student Mgmt',text:'Extra outreach to yellow students'},
@@ -3198,7 +3198,7 @@ const LVLUP_CYCLE = {
     {id:'w5c1',cat:'Cleaning',text:'Digital cleaning (clean up email inbox, etc.)'},
   ]},
   6:{name:'Prep Intensifies (Target 70%)',tasks:[
-    {id:'w6a1',cat:'Admin',text:'Push leadership/extra classes'},
+    {id:'w6a1',cat:'Admin',text:'Push ADP and extra classes'},
     {id:'w6a2',cat:'Admin',text:'Social: testing prep tips'},
     {id:'w6a3',cat:'Admin',text:'Secure community event/engagement'},
     {id:'w6s1',cat:'Student Mgmt',text:'Update stoplight report'},
@@ -3346,14 +3346,14 @@ const MAT_CHATS = {
       {w:3,
         boc:'"Goals" is one of the pillars of Discipline! Today, we have the goal to be better than yesterday!',
         boc_key:'Be BETTER Than Yesterday',
-        dur:'Your goal today is to earn your stripe. If we see that you are working towards that goal, you may also earn an invitation to the Leadership Program. Who\'s going to train hard today?',
+        dur:'Your goal today is to earn your stripe. If we see that you are working towards that goal, you may also earn an invitation to ADP. Who\'s going to train hard today?',
         dur_key:'Train HARD To Earn Rewards',
         eoc:'Your goal at home this week is to follow your parents\' directions the first time they give them to you. Parents, let us know if your child accomplishes this goal.',
         eoc_key:'Follow Directions The FIRST Time'},
       {w:4,
         boc:'This week, we will focus on determination. Disciplined students have the determination to never quit! Let\'s get started.',
         boc_key:'NEVER Quit',
-        dur:'Last week\'s goal was to earn your stripe or an invitation to Leadership. Let\'s show determination to accomplish it this week or reach a new goal.',
+        dur:'Last week\'s goal was to earn your stripe or an invitation to ADP. Let\'s show determination to accomplish it this week or reach a new goal.',
         dur_key:'Determination Leads To SUCCESS',
         eoc:'Let\'s have the determination to be the best role model for your siblings and/or friends by showing obedience to our parents at home this week.',
         eoc_key:'Be A POSITIVE Role Model'},
@@ -3421,7 +3421,7 @@ const MAT_CHATS = {
       {w:5,
         boc:'We have discussed Honesty with yourself, others and even society. Finally, one of the ways we show Honesty with the world is being an Honest leader. You must remember that leaders take action and actions speak louder than words.',
         boc_key:'Leaders Take ACTION',
-        dur:'We are halfway through the cycle of Honesty and one of the best ways to be Honest in the world is being a positive leader. Whoever is the best leader in class today may win an invitation to leadership class.',
+        dur:'We are halfway through the cycle of Honesty and one of the best ways to be Honest in the world is being a positive leader. Whoever is the best leader in class today may win an invitation to ADP.',
         dur_key:'Step Up And LEAD',
         eoc:'You can also be a leader at home with your siblings or friends by showing Honesty to your parents. Lead by example!',
         eoc_key:'Lead By EXAMPLE'},
@@ -3503,7 +3503,7 @@ const MAT_CHATS = {
       {w:8,
         boc:'This is the last week of the Respect cycle so we will be working on the 7th pillar of Respect today — which is listening. Throughout today\'s class, I want to see how well you listen and react right away.',
         boc_key:'Listen And React IMMEDIATELY',
-        dur:'Listening is probably one of the best ways we can show Respect in class. Today, I will give a leadership invitation to whoever demonstrates they are listening the best.',
+        dur:'Listening is probably one of the best ways we can show Respect in class. Today, I will give an ADP invitation to whoever demonstrates they are listening the best.',
         dur_key:'Listening In Class = REWARDS',
         eoc:'This final week of the cycle is dedicated to the pillar of listening. The best way to develop Respect for your parents is by listening and reacting the very first time they ask.',
         eoc_key:'Listening To Your Parents Develops RESPECT'}
@@ -3625,7 +3625,7 @@ const MAT_CHATS = {
       {w:8,
         boc:'Congratulations to all of you! This is the last week of the Communication cycle. Let\'s recap… You worked on how you look, listen, talk and finally lead. Remember, leaders take ACTION. Are you a leader?',
         boc_key:'Leaders Take ACTION',
-        dur:'As you know, we are having belt promotion next week. Leaders will shine during testing by being role models. Who will be a role model during this final week and possibly earn an invitation to the leadership class?',
+        dur:'As you know, we are having belt promotion next week. Leaders will shine during testing by being role models. Who will be a role model during this final week and possibly earn an invitation to ADP?',
         dur_key:'Leaders Earn REWARDS',
         eoc:'Be a leader this week and take action at home by taking care of things before your parents ask, such as cleaning your room, doing the dishes or anything you think will be helpful to your parents.',
         eoc_key:'Leaders Help Without Being ASKED'}
@@ -3703,7 +3703,7 @@ const PLAN_EVENT_PURPOSES = [['leads','Leads'],['profit','Profit'],['retention',
 const PLAN_STREAM_DEFS = {
   lvlup: [
     { id:'newMem', label:'New memberships', defPrice:60, legacy:'revNewMem' },
-    { id:'leadership', label:'Leadership upgrades', defPrice:299, legacy:'revLeadership' },
+    { id:'leadership', label:'ADP upgrades', defPrice:299, legacy:'revLeadership' },
     { id:'legacy', label:'Legacy upgrades', defPrice:349, legacy:'revLegacy' },
     { id:'merch', label:'Merchandise', merch:true, legacy:'revMerch' }
   ],
@@ -4441,9 +4441,9 @@ function renderTestingPrepPage(){
 /* ── Applications & Rollovers — unified processing queue ───── */
 const ATA_PORTAL_URL = 'https://www.atamartialarts.com';
 const APP_TYPES = {
-  leadership: { label: 'Athlete Development', color: '#7c3aed', ata: true, steps: [
+  leadership: { label: 'ADP', color: '#7c3aed', ata: true, steps: [
     { id: 'ata',        label: 'Register in ATA as Leadership' },
-    { id: 'uniform',    label: 'Order leadership uniform' },
+    { id: 'uniform',    label: 'Order the ADP uniform' },
     { id: 'bme',        label: 'Order combat weapon (BME)' },
     { id: 'belt_notified', label: 'R. Moh notified to make the embroidered belt', auto: function(a){ return a.source === 'adp-form' || a.source === 'tiger-form'; } },
     { id: 'belt_wall',  label: 'Embroidered belt is up on the wall' },
@@ -4624,7 +4624,7 @@ function renderApplicationsPage(){
   else if (filter !== 'all') filtered = all.filter(a => a.type === filter);
 
   let h = '<div class="page" style="max-width:900px;">';
-  h += '<div style="margin-bottom:16px;"><h2 style="margin:0 0 2px;font-size:18px;font-weight:800;color:#1a1a2e;">📋 Applications &amp; Rollovers</h2><p style="margin:0;font-size:13px;color:#888;">Process Leadership, Legacy, and membership-rollover paperwork — every step tracked so nothing is skipped.</p></div>';
+  h += '<div style="margin-bottom:16px;"><h2 style="margin:0 0 2px;font-size:18px;font-weight:800;color:#1a1a2e;">📋 Applications &amp; Rollovers</h2><p style="margin:0;font-size:13px;color:#888;">Process ADP, Legacy, and membership-rollover paperwork — every step tracked so nothing is skipped.</p></div>';
   h += '<div style="background:#fff;border:1px solid #e8eaf0;border-radius:12px;padding:12px 14px;margin-bottom:16px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">';
   h += '<input id="appNewName" placeholder="Student name" onkeydown="if(event.key===\'Enter\')appAdd()" style="flex:1;min-width:150px;padding:8px 11px;border:1px solid #dde1ec;border-radius:8px;font-size:13px;">';
   h += '<select id="appNewType" style="padding:8px 10px;border:1px solid #dde1ec;border-radius:8px;font-size:13px;background:#fff;">' + APP_ORDER.map(t => '<option value="' + t + '">' + APP_TYPES[t].label + '</option>').join('') + '</select>';
@@ -4702,7 +4702,7 @@ function renderAppCard(a){
 
 function appCopyForAta(id, btn){
   const a = (state.applications || {})[id] || {};
-  const prog = a.type === 'leadership' ? 'Leadership (Athlete Development)' : a.type === 'legacy' ? 'Legacy' : (a.type || '');
+  const prog = a.type === 'leadership' ? 'ADP' : a.type === 'legacy' ? 'Legacy' : (a.type || '');
   const txt = 'Student: ' + (a.name || '') + '\nProgram: ' + prog + '\nLocation: ' + (APP_LOC[a.location] || a.location || '');
   try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).catch(function(){}); } catch (e) {}
   if (btn){ const o = btn.textContent; btn.textContent = '✓ Copied'; btn.style.color = '#16a34a'; setTimeout(() => { btn.textContent = o; btn.style.color = '#555'; }, 1300); }
@@ -9927,7 +9927,7 @@ const INSTRUCTOR_DAILY_COLS = [
   { id:'firstDayTrials', label:'First-Day Trial Students', short:'First-Day Trials', hint:'Students who came in for their first trial class today.', captureTrials:true },
   { id:'dayOneEnroll',   label:'Day-One Enrollments',      short:'Day-One Enroll',   hint:'Kids who joined the same day they tried.', captureNames:true },
   { id:'laterEnroll',    label:'Later Enrollments',        short:'Later Enroll',     hint:'Members who enrolled after their trial — not the same day (e.g. a week later).', captureNames:true },
-  { id:'upgrades',       label:'Upgrades',                 short:'Upgrades',         hint:'Members who moved up a program (Leadership, Black Belt Club, ADP).' },
+  { id:'upgrades',       label:'Upgrades',                 short:'Upgrades',         hint:'Members who moved up a program (ADP, Black Belt Club, Legacy).' },
   { id:'attrition',      label:'Cancellations',            short:'Cancellations',    hint:'Members who cancelled today.' },
   { id:'monthlyRevenue', label:'Monthly Revenue to Date',  short:'Rev to Date',      hint:'Total revenue collected so far this month — enter the running total.', snapshot:true, currency:true },
   { id:'totalMembers',   label:'Total Members',            short:'Total Members',    hint:'Current total active members right now.', snapshot:true },
@@ -18510,7 +18510,7 @@ function crmWeekRows(school) {
     add(day, 15 * 60, 50, 'tigers', helper, 'Room A', 18, 14, 'White–Orange');
     add(day, 16 * 60, 55, 'beginners', lead, 'Room A', 24, 18, 'White–Yellow');
     add(day, 17 * 60, 55, 'intermediate', lead, 'Room A', 20, 12, 'Camo–Green');
-    add(day, 17 * 60 + 30, 90, 'adp', lead, 'Room B', 10, 8, 'Leadership');
+    add(day, 17 * 60 + 30, 90, 'adp', lead, 'Room B', 10, 8, 'All ranks');
     add(day, 18 * 60, 60, 'advanced', lead, 'Room A', 16, 9, 'Blue–Black');
     if (school === 'waunakee') add(day, 19 * 60, 80, 'fit', helper, 'Room B', 18, 11, 'All ranks');
     if (day === 2) add(day, 19 * 60, 75, 'comp', lead, 'Mat', 12, 8, 'Invite');
@@ -19194,7 +19194,7 @@ function crmFinMovement(model) {
   var m = source.movement;
   var tiles = [
     ['New enrollments', String(m.newDay1 + m.newLater), 'Day-one ' + m.newDay1 + ' · Later ' + m.newLater, m.newDay1 + m.newLater, m.goals.neu, false, 'new'],
-    ['Upgrades', String(m.upgrades), 'Leadership and plan changes', m.upgrades, m.goals.upgrade, false, 'upgrade'],
+    ['Upgrades', String(m.upgrades), 'ADP and plan changes', m.upgrades, m.goals.upgrade, false, 'upgrade'],
     ['Renewals', String(m.renewals), 'Memberships that renewed', m.renewals, m.goals.renewal, false, 'renewal'],
     ['Holds started', String(m.holds), 'Not counted in net billing', m.holds, m.goals.hold, true, 'hold'],
     ['Cancellations', String(m.cancels), 'Attrition ' + (m.attritionPct == null ? '—' : m.attritionPct + '%') + ' · target ≤ 3%', m.cancels, m.goals.cancel, true, 'cancel']

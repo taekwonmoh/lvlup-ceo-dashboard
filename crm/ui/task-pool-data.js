@@ -1792,7 +1792,7 @@
     },
     {
       "id": "w3a1",
-      "title": "Award Leadership and Legacy golden tickets",
+      "title": "Award ADP and Legacy golden tickets",
       "category": "upgrades",
       "weightKey": "upgrades",
       "minutes": 15,
@@ -1987,7 +1987,7 @@
     },
     {
       "id": "w4a3",
-      "title": "Close leadership upgrades",
+      "title": "Close ADP upgrades",
       "category": "upgrades",
       "weightKey": "upgrades",
       "minutes": 20,
@@ -2200,7 +2200,7 @@
     },
     {
       "id": "w6a1",
-      "title": "Push leadership and extra classes",
+      "title": "Push ADP and extra classes",
       "category": "upgrades",
       "weightKey": "upgrades",
       "minutes": 15,

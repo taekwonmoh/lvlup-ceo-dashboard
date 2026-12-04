@@ -167,8 +167,19 @@ h1, h2, h3, .price, .diff, .navbtn, .railbtn, .utility, .appbar, .chip, .big, .c
 }
 .brand-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .brand-row .go-mark { height: 18px; width: auto; display: block; }
-.rail-logo { display: flex; align-items: center; gap: 8px; padding: 6px 12px 12px; }
+.rail-logo { display: flex; align-items: center; gap: 10px; padding: 4px 8px 16px; }
 .rail-logo img { height: 28px; width: auto; display: block; }
+/* Main LVLUP wordmark (images/lvlup-logo-white.png). Masked so the
+   white artwork reads in brand blue on the light rail, with no box. */
+.rail-wordmark {
+  display: block;
+  width: 132px;
+  height: 66px;
+  flex: none;
+  background-color: #0056ff;
+  -webkit-mask: url(../../images/lvlup-logo-white.png) left center / contain no-repeat;
+  mask: url(../../images/lvlup-logo-white.png) left center / contain no-repeat;
+}
 .sandbox-pill {
   white-space: nowrap;
   font-size: 11px;
@@ -1843,6 +1854,63 @@ label.portal-toggle .badge { justify-self: start; }
 }
 .jump-chip span { font-size: 12px; font-weight: 700; color: var(--muted); }
 .jump-chip strong { font-size: 16px; font-weight: 800; }
+.sched-page { display: block; }
+.sched-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 20px;
+  margin: 0 0 14px;
+}
+.sched-title { min-width: 0; flex: 1 1 240px; }
+.sched-page h1 { margin: 0; }
+.sched-head .lede { margin: 6px 0 0; max-width: 40rem; }
+body[data-app="staff"] .sched-head .sched-add {
+  width: auto;
+  min-width: 128px;
+  margin: 2px 0 0;
+  flex: none;
+  padding: 0 18px;
+}
+.sched-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0 0 16px;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  box-shadow: var(--shadow);
+}
+.sched-switch button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 999px;
+  min-height: 40px;
+  padding: 0 18px;
+  font-family: var(--sans);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+.sched-switch button.on {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.sched-page .sched-note { margin: 0 0 14px; line-height: 1.45; }
+.sched-page .sched-views { margin: 2px 0 4px; }
+.sched-page .sched-day { margin: 14px 0 8px; font-size: 18px; }
+.sched-page .sched-list { display: grid; gap: 8px; }
+.sched-page .event-section { margin-top: 0; }
+.sched-page .event-head h2 { margin-top: 0; }
+.sched-page .event-editor { scroll-margin-top: 72px; margin: 0 0 16px; }
+@media (max-width: 640px) {
+  .sched-head { flex-wrap: wrap; }
+  body[data-app="staff"] .sched-head .sched-add { width: 100%; }
+  .sched-switch { display: flex; width: 100%; }
+  .sched-switch button { flex: 1; }
+}
 .day-strip {
   display: flex;
   gap: 6px;
@@ -1881,6 +1949,40 @@ label.portal-toggle .badge { justify-self: start; }
   font-family: var(--sans);
 }
 .signup-row.card { padding: 8px 12px; margin: 6px 0; }
+.sched-page .signup-row.card {
+  grid-template-columns: 5.75rem minmax(0, 1fr) auto;
+  column-gap: 14px;
+  row-gap: 6px;
+  align-items: center;
+  padding: 12px 14px;
+  margin: 0;
+}
+.sched-page .signup-row .signup-name {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+}
+.sched-page .signup-row .signup-name strong { font-size: 16px; line-height: 1.2; }
+.sched-page .signup-row .signup-name .meta { display: block; font-size: 12px; line-height: 1.25; }
+.sched-page .signup-row .signup-time { font-size: 14px; font-variant-numeric: tabular-nums; }
+.sched-page .signup-row .signup-count { font-size: 15px; align-self: center; }
+.sched-page .signup-row .bar { grid-column: 2 / 3; height: 4px; margin: 0; }
+.sched-page .day-strip { gap: 8px; margin: 0 0 12px; }
+.sched-page .day-chip {
+  background: var(--surface);
+  color: var(--fg);
+  border-color: var(--line);
+  min-width: 58px;
+  min-height: 64px;
+  border-radius: 14px;
+}
+.sched-page .day-chip.on {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+.sched-page .day-chip.on small { color: inherit; opacity: 0.82; }
 .signup-row .signup-time { font-weight: 800; }
 .signup-row .signup-name { min-width: 0; }
 .signup-row .signup-name strong { font-weight: 700; }

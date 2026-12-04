@@ -372,6 +372,18 @@
   }
 
   var EVENT_PROGRAMS = ['taekwondo', 'tigers', 'leadership', 'legacy', 'go-ninja', 'trials'];
+  var EVENT_PROGRAM_LABELS = {
+    taekwondo: 'Taekwondo',
+    tigers: 'Tigers',
+    leadership: 'ADP',
+    legacy: 'Legacy',
+    'go-ninja': 'Go Ninja',
+    trials: 'Trials',
+  };
+
+  function eventProgramLabel(id) {
+    return EVENT_PROGRAM_LABELS[id] || (String(id || '').charAt(0).toUpperCase() + String(id || '').slice(1));
+  }
 
   function slugifyEvent(title, date) {
     var words = String(title || '').toLowerCase().replace(/['’]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48).replace(/-+$/g, '');
@@ -675,6 +687,7 @@
     priceLabel: priceLabel,
     quoteEventPrice: quoteEventPrice,
     eventPrograms: EVENT_PROGRAMS,
+    eventProgramLabel: eventProgramLabel,
     memberPortalEvents: memberPortalEvents,
     deskUpcomingEvents: deskUpcomingEvents,
     eventStripHtml: eventStripHtml,

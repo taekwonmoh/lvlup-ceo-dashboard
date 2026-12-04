@@ -54,6 +54,7 @@
     eventSpots: 'precise',
     eventTiers: [],
     eventCalMonth: '',
+    schedPane: 'classes',
     partyScreen: '',
     partyLeads: '',
     portalTouched: false,
@@ -224,6 +225,7 @@
   if (startParams.get('filter') === 'portal' || startParams.get('filter') === 'cross-brand') ui.eventFilter = 'portal';
   if (startParams.get('parties') === 'list') ui.partyScreen = 'list';
   if (startParams.get('event')) openEventEditor(startParams.get('event'), true);
+  if (ui.eventEditor || ui.eventFilter === 'portal' || startParams.get('pane') === 'events') ui.schedPane = 'events';
 
   var TABS = [
     ['today', 'Today', 'home', 'Today'],
@@ -316,7 +318,7 @@
     document.getElementById('app').innerHTML =
       uiLib.header('staff') +
       schoolBar() +
-      '<div class="desk"><nav class="rail" aria-label="Front desk"><div class="rail-logo">' + uiLib.logo('mark') + go + '</div>' +
+      '<div class="desk"><nav class="rail" aria-label="Front desk"><div class="rail-logo"><span class="rail-wordmark" role="img" aria-label="LVLUP Martial Arts"></span>' + go + '</div>' +
       TABS.map(function (tab) { return tabButton(tab, 'full'); }).join('') +
       '</nav><main class="desk-main">' +
       uiLib.toast(ui.toast) +
@@ -1331,7 +1333,11 @@
       ui.eventSpots = 'precise';
       ui.eventTiers = [];
     }
-    if (!silent) render();
+    if (!silent) {
+      render();
+      var form = document.querySelector('.event-editor');
+      if (form && form.scrollIntoView) form.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   function syncPortalDefault() {
@@ -1477,7 +1483,7 @@
   function eventBookingFields() {
     var programs = rules.eventPrograms.map(function (id) {
       var on = ui.eventPrograms.indexOf(id) >= 0;
-      var label = id === 'go-ninja' ? 'Go Ninja' : id.charAt(0).toUpperCase() + id.slice(1);
+      var label = rules.eventProgramLabel(id);
       return '<label class="checkline"><input type="checkbox" data-program="' + esc(id) + '"' + (on ? ' checked' : '') + '>' + esc(label) + '</label>';
     }).join('');
     return '<label>Public link<input id="event-slug" value="' + esc(ui.eventSlug) + '" placeholder="parents-night-out-2026-12-04" autocomplete="off"></label>' +
@@ -1614,14 +1620,15 @@
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="event-filter" data-filter="' + row[0] + '"' + (on ? ' aria-pressed="true"' : '') + '>' + esc(row[1]) + '</button>';
     }).join('');
     var rows = listedEvents();
+    var editor = ui.eventFocus ? '' : eventEditor();
     return '<section class="event-section"><div class="event-head"><h2>Events</h2>' +
       '<p class="lede">Go Ninja Waunakee and Go Ninja Verona Summer Camps and Parents\' Night Out can show in the LVLUP Member Portal. Added events are a preview and never charge.</p></div>' +
-      '<div class="event-tools"><div class="chips" aria-label="Event filter">' + chips + '</div>' +
-      '<button type="button" class="big primary" data-act="event-new">＋ Add Event</button></div>' +
+      '<div class="event-tools"><div class="chips" aria-label="Event filter">' + chips + '</div></div>' +
+      editor +
       eventsCalendar() +
-      '<div class="event-board' + (ui.eventEditor ? ' open' : '') + '"><div class="event-list">' +
+      '<div class="event-board"><div class="event-list">' +
       (rows.length ? rows.map(eventCard).join('') : '<p class="quiet">No events in this filter.</p>') +
-      '</div>' + (ui.eventFocus ? '' : eventEditor()) + '</div></section>';
+      '</div></div></section>';
   }
 
   function schedule() {
@@ -1635,16 +1642,22 @@
     var manager = window.CrmScheduler ? window.CrmScheduler.panelHtml(schedCtx()) : '';
     var ready = window.CrmScheduler ? window.CrmScheduler.readyHtml(uiLib.people(), store.today, esc, inView) : '';
     var formOpen = ui.schedOpen === 'new' || ui.schedOpen === 'edit' || ui.schedOpen === 'exceptions';
-    return '<h1>Schedule &amp; Events</h1>' + uiLib.liveNote(ui.liveNote) + '<p class="lede">' + esc(scheduleWhere) + '. Tap a class for the sample roster.</p>' +
-      '<p class="note">👀 This is the live class list families book from in their app — changes here are what they see.</p>' +
+    var classesOn = ui.schedPane !== 'events';
+    var switcher = '<div class="sched-switch" role="tablist" aria-label="Classes or events">' +
+      '<button type="button" role="tab" class="' + (classesOn ? 'on' : '') + '" data-act="sched-pane" data-pane="classes" aria-selected="' + (classesOn ? 'true' : 'false') + '">Classes</button>' +
+      '<button type="button" role="tab" class="' + (classesOn ? '' : 'on') + '" data-act="sched-pane" data-pane="events" aria-selected="' + (classesOn ? 'false' : 'true') + '">Events</button></div>';
+    var head = '<div class="sched-head"><div class="sched-title"><h1>Schedule &amp; Events</h1>' +
+      '<p class="lede">' + esc(scheduleWhere) + '. ' + (classesOn ? 'Tap a class for the sample roster.' : 'Camps, tests, and nights out for this school.') + '</p></div>' +
+      '<button type="button" class="big primary sched-add" data-act="event-new">+ Event</button></div>';
+    var classPane = '<p class="note sched-note">👀 This is the live class list families book from in their app — changes here are what they see.</p>' +
       (formOpen ? manager : '') +
       dayStrip() +
-      '<div class="chips">' + viewChips + '</div>' + viewBody() +
+      '<div class="chips sched-views" role="group" aria-label="Calendar view">' + viewChips + '</div>' + viewBody() +
       (formOpen ? '' : manager) +
       ready +
       (shifts ? '<h2>Sandbox shifts</h2>' + shifts : '') +
-      eventsSection() +
       '<h2>Bookings and waitlist</h2>' + bookingList();
+    return '<div class="sched-page">' + head + uiLib.liveNote(ui.liveNote) + switcher + (classesOn ? classPane : eventsSection()) + '</div>';
   }
 
   function dayStrip() {
@@ -1688,7 +1701,7 @@
     var rows = classesHere(ui.day);
     var closed = !anyOpen(ui.day);
     var empty = closed ? 'Closed this day.' : 'No classes this day.';
-    return '<h2>' + esc(rules.prettyDate(ui.day)) + '</h2>' + (rows.length ? rows.map(signupRow).join('') : '<p class="quiet">' + empty + '</p>') + extraEvents();
+    return '<h2 class="sched-day">' + esc(rules.prettyDate(ui.day)) + '</h2>' + (rows.length ? '<div class="sched-list">' + rows.map(signupRow).join('') + '</div>' : '<p class="quiet">' + empty + '</p>');
   }
 
   function monthGrid() {
@@ -1867,15 +1880,6 @@
       (window.CrmScheduler ? window.CrmScheduler.rosterExtra(cls, schedCtx()) : '') +
       '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button>' +
       '<button type="button" class="big" data-act="class-close">Close</button></div></div>';
-  }
-
-  function extraEvents() {
-    var rows = catalogEvents().filter(function (row) {
-      var end = row.endDate || row.date;
-      return inView(row.locationId) && row.date <= ui.day && end >= ui.day;
-    });
-    if (!rows.length) return '';
-    return '<h2>Events this day</h2>' + rows.map(eventCard).join('');
   }
 
   function bookingList() {
@@ -3001,7 +3005,7 @@
           { code: 'taekwondo', label: 'Taekwondo', tierable: true },
           { code: 'mini_tigers', label: 'Mini Tigers', tierable: false },
           { code: 'tigers', label: 'Tigers', tierable: true },
-          { code: 'leadership', label: 'Leadership', tierable: true },
+          { code: 'leadership', label: 'ADP', tierable: true },
           { code: 'goninja', label: 'Go Ninja', tierable: false },
         ],
         tiers: [{ code: 'adp', label: 'ADP' }, { code: 'legacy', label: 'Legacy' }, { code: 'tiger_leaders', label: 'Tiger Leaders' }],
@@ -3099,7 +3103,8 @@
     var tierNote = function (t) { return t ? ' <span class="chip">Tierable</span>' : ''; };
     var progRows = (p.programs || []).map(function (row) {
       var counts = (typeof row.activePlans === 'number') ? '<span class="meta">' + row.activePlans + ' active · ' + (row.totalPlans || 0) + ' total plans</span>' : '';
-      return '<div class="admin-field prog-row"><span><strong>' + esc(row.label) + '</strong>' + tierNote(row.tierable) + '</span>' + counts + '</div>';
+      var expansion = row.code === 'leadership' ? ' <span class="meta">Athlete development program</span>' : '';
+      return '<div class="admin-field prog-row"><span><strong>' + esc(row.label) + '</strong>' + expansion + tierNote(row.tierable) + '</span>' + counts + '</div>';
     }).join('');
     var tierChips = (p.tiers || []).map(function (t) { return '<span class="chip">' + esc(t.label) + '</span>'; }).join('');
     var teamChips = (p.teams || []).map(function (t) { return '<span class="chip">' + esc(t.label) + '</span>'; }).join('');
@@ -3532,10 +3537,11 @@
       return;
     }
     if (act === 'view') { ui.view = el.getAttribute('data-view'); render(); return; }
-    if (act === 'pick-day') { ui.day = el.getAttribute('data-date'); ui.view = 'day'; render(); return; }
+    if (act === 'sched-pane') { ui.schedPane = el.getAttribute('data-pane') === 'events' ? 'events' : 'classes'; render(); return; }
+    if (act === 'pick-day') { ui.day = el.getAttribute('data-date'); ui.view = 'day'; ui.schedPane = 'classes'; render(); return; }
     if (act === 'duplicate') { duplicate(el.getAttribute('data-id')); return; }
-    if (act === 'event-new') { ui.eventFocus = ''; openEventEditor('new'); return; }
-    if (act === 'event-edit') { openEventEditor(el.getAttribute('data-id')); return; }
+    if (act === 'event-new') { ui.schedPane = 'events'; ui.eventFocus = ''; openEventEditor('new'); return; }
+    if (act === 'event-edit') { ui.schedPane = 'events'; openEventEditor(el.getAttribute('data-id')); return; }
     if (act === 'event-cancel') { ui.eventEditor = ''; ui.eventFocus = ''; render(); return; }
     if (act === 'event-filter') { ui.eventFilter = el.getAttribute('data-filter') || 'all'; render(); return; }
     if (act === 'event-cal-prev') { shiftEventMonth(-1); render(); return; }

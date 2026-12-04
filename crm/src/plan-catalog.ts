@@ -79,7 +79,7 @@ const PROGRAM_LABEL: Record<string, string> = {
   taekwondo: 'Taekwondo',
   mini_tigers: 'Mini Tigers',
   tigers: 'Tigers',
-  leadership: 'Leadership',
+  leadership: 'ADP',
   goninja: 'Go Ninja',
 };
 

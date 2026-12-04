@@ -17,7 +17,7 @@
  * THE PLAN MODEL (reuses the existing plans table — one tuition charge per student).
  * The picker is: program -> frequency/access -> payment term -> [tier if 2x/week]
  * -> optional one-time team add-on. Still exactly ONE tuition charge per student.
- *   - Each `plans` row is a program (Taekwondo / Mini Tigers / Tigers / Leadership /
+ *   - Each `plans` row is a program (Taekwondo / Mini Tigers / Tigers / ADP /
  *     Go Ninja) at a single MONTHLY tuition RATE, for one frequency/access level.
  *   - FREQUENCY / ACCESS (parsed from the plan name):
  *       * 2x/week — the STANDARD/main track. This is the ONLY track that can carry an
@@ -181,7 +181,7 @@ function specialtyAccess(freq: PlanFrequency | null): boolean {
 function tierOf(name: string): string | null {
   const n = String(name || '').toLowerCase();
   if (/\btiger\s*leader/.test(n)) return 'Tiger Leaders';
-  if (/\bleadership\b/.test(n)) return 'Leadership';
+  if (/\bleadership\b/.test(n)) return 'ADP';
   if (/\blegacy\b/.test(n)) return 'Legacy';
   if (/\badp\b|accelerated/.test(n)) return 'ADP';
   return null;
@@ -191,7 +191,7 @@ const PROGRAM_LABEL: Record<string, string> = {
   taekwondo: 'Taekwondo',
   mini_tigers: 'Mini Tigers',
   tigers: 'Tigers',
-  leadership: 'Leadership',
+  leadership: 'ADP',
   goninja: 'Go Ninja',
 };
 
