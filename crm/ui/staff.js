@@ -2483,9 +2483,129 @@
 
   function brandLabel(brand) { return brand === 'goninja' ? 'Go Ninja' : 'LVLUP'; }
 
-  function catLabel(brand, cat) {
-    var row = (REV_CATS[brand] || []).filter(function (item) { return item[0] === cat; })[0];
-    return row ? row[1] : cat;
+  function hqRevenueTotal(summary) {
+    var total = 0;
+    (summary.brands || []).forEach(function (brand) {
+      var rev = summary.revenue && summary.revenue[brand];
+      if (rev && typeof rev.totalCents === 'number') total += rev.totalCents;
+    });
+    return total;
+  }
+
+  // Attrition and new members come from the growth book:
+  // cancellations ÷ starting active members, and new enrollments.
+  // The book runs through November 2026. December has no rows.
+  function hqMovement() {
+    var api = growthApi();
+    if (!api || !api.attritionReport) return null;
+    var cells = growthCells() || [];
+    var scope = store.schoolScope || 'all';
+    var allowed = ui.allowedSchools;
+    if (scope === 'all' && allowed && allowed.length) {
+      cells = cells.filter(function (cell) { return allowed.indexOf(cell.locationId) >= 0; });
+    }
+    var months = api.GROWTH_MONTHS || [];
+    var month = months.indexOf(ui.growthMonth) >= 0 ? ui.growthMonth : months[months.length - 1];
+    if (!month) return null;
+    try { return api.attritionReport(scope, month, cells); }
+    catch (err) { return null; }
+  }
+
+  function hqMovementIsSample() {
+    return !(uiLib.dataMode() === 'live' && ui.growthCells && ui.growthCells.length);
+  }
+
+  function hqMonthShort(isoMonth) {
+    var names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    var n = Number(String(isoMonth || '').slice(5, 7));
+    return names[n - 1] || String(isoMonth || '');
+  }
+
+  function hqRecentMonthLabels() {
+    var parts = String(store.today || '2026-12-01').split('-').map(Number);
+    var names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    var out = [];
+    var i;
+    for (i = 5; i >= 0; i--) {
+      var dt = new Date(Date.UTC(parts[0], (parts[1] || 1) - 1 - i, 1));
+      out.push(names[dt.getUTCMonth()]);
+    }
+    return out;
+  }
+
+  function hqSchoolName(id, fallback) {
+    var place = uiLib.school(id);
+    if (place && place.name && place.name !== id) return place.name;
+    return fallback || id;
+  }
+
+  function hqKpiModel(summary, movement) {
+    var sampleMove = hqMovementIsSample();
+    var moveNote = 'No source yet';
+    if (movement && movement.summary) {
+      moveNote = hqMonthShort(movement.month) + (sampleMove ? ' · sample' : '');
+    }
+    var revenue = hqRevenueTotal(summary);
+    var attrition = movement && movement.summary ? movement.summary.attritionPct : null;
+    var members = movement && movement.summary ? movement.summary.newEnrollments : null;
+    return {
+      revenue: {
+        label: 'Revenue',
+        value: uiLib.money(revenue),
+        empty: false,
+        note: summary.sample
+          ? ((store.schoolScope || 'all') === 'all' ? 'This month · sample' : brandLabel(brandOfSchool(store.schoolScope)) + ' · sample')
+          : 'This month',
+        series: summary.sample ? sampleSeries('scope', 'revenue', revenue) : null,
+        seriesLabels: hqRecentMonthLabels(),
+        kind: 'money',
+      },
+      attrition: {
+        label: 'Attrition',
+        value: attrition == null ? '—' : attrition.toFixed(1) + '%',
+        empty: attrition == null,
+        note: attrition == null ? 'No source yet' : moveNote,
+        series: movement ? movement.trend.map(function (row) { return row.attritionPct; }) : null,
+        seriesLabels: movement ? movement.trend.map(function (row) { return row.short || hqMonthShort(row.month); }) : [],
+        kind: 'pct',
+      },
+      members: {
+        label: 'New members',
+        value: members == null ? '—' : String(members),
+        empty: members == null,
+        note: members == null ? 'No source yet' : moveNote,
+        series: movement ? movement.trend.map(function (row) { return row.newEnrollments; }) : null,
+        seriesLabels: movement ? movement.trend.map(function (row) { return row.short || hqMonthShort(row.month); }) : [],
+        kind: 'count',
+      },
+      arm: {
+        label: 'ARM',
+        value: '—',
+        empty: true,
+        note: 'No source yet',
+        series: null,
+        seriesLabels: [],
+        kind: 'money',
+      },
+    };
+  }
+
+  function hqFormatPoint(kind, n) {
+    if (typeof n !== 'number') return '—';
+    if (kind === 'money') return uiLib.money(n);
+    if (kind === 'pct') return n.toFixed(1) + '%';
+    return String(Math.round(n));
+  }
+
+  function hqBars(labels, series, kind) {
+    var nums = (series || []).filter(function (n) { return typeof n === 'number'; });
+    if (nums.length < 2) return '';
+    var max = Math.max.apply(null, nums) || 1;
+    return (series || []).map(function (n, i) {
+      var w = typeof n === 'number' ? Math.round((n / max) * 100) : 0;
+      return '<div class="hq-barrow"><span>' + esc(labels[i] || '') + '</span>' +
+        '<div class="bar"><span style="width:' + w + '%"></span></div><strong>' + esc(hqFormatPoint(kind, n)) + '</strong></div>';
+    }).join('');
   }
 
   function sparklineSvg(values) {
@@ -2506,58 +2626,72 @@
       '<polyline points="' + pts + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   }
 
-  function revTile(brand, cat, byCategory) {
-    var cents = byCategory[cat];
-    var detailKey = brand + ':' + cat;
-    var open = ui.hqDetail === detailKey;
-    var value = cents == null ? '<span class="hq-null">—</span>' : esc(uiLib.money(cents));
-    var spark = cents == null ? '' : '<span class="spark">' + sparklineSvg(sampleSeries(brand, cat, cents)) + '</span>';
-    var note = cents == null ? 'No source yet' : 'This month · tap for detail';
-    return '<button type="button" class="kpi hq-tile' + (open ? ' on' : '') + (cents == null ? ' muted' : '') + '"' +
-      ' data-act="hq-detail" data-key="' + esc(detailKey) + '"' +
+  function hqKpiTile(id, model) {
+    var row = model[id];
+    var open = ui.hqDetail === id;
+    var nums = (row.series || []).filter(function (n) { return typeof n === 'number'; });
+    var spark = nums.length > 1 ? '<span class="spark">' + sparklineSvg(nums) + '</span>' : '';
+    var shown = row.empty ? '<span class="hq-null">' + row.value + '</span>' : esc(row.value);
+    return '<button type="button" class="kpi hq-tile' + (open ? ' on' : '') + (row.empty ? ' muted' : '') + '"' +
+      ' data-act="hq-detail" data-key="' + esc(id) + '"' +
       ' aria-pressed="' + (open ? 'true' : 'false') + '">' +
-      '<span>' + esc(catLabel(brand, cat)) + '</span><strong>' + value + '</strong>' + spark +
-      '<span class="meta">' + esc(note) + '</span></button>';
+      '<span>' + esc(row.label) + '</span><strong>' + shown + '</strong>' + spark +
+      '<span class="meta">' + esc(row.note) + '</span></button>';
   }
 
   function hqDetailPanel(summary) {
     if (!ui.hqDetail) return '';
-    var parts = ui.hqDetail.split(':');
-    var brand = parts[0];
-    var cat = parts[1];
-    var rev = summary.revenue[brand];
-    if (!rev) return '';
-    var cents = rev.byCategory[cat];
-    if (cents == null) {
-      return '<section class="card hq-panel"><div class="split"><h3>' + esc(brandLabel(brand) + ' · ' + catLabel(brand, cat)) + '</h3>' +
-        '<button type="button" class="textbtn" data-act="hq-detail-close">Close</button></div>' +
-        '<p class="quiet">No derivable revenue source for this category yet. It reads live from GymDesk once wired.</p></section>';
+    var movement = hqMovement();
+    var model = hqKpiModel(summary, movement);
+    var row = model[ui.hqDetail];
+    if (!row) return '';
+    var close = '<button type="button" class="textbtn" data-act="hq-detail-close">Close</button>';
+    if (ui.hqDetail === 'arm') {
+      return '<section class="card hq-panel"><div class="split"><h3>ARM</h3>' + close + '</div>' +
+        '<p class="quiet">No source yet. Average revenue per member is all revenue — memberships + sales/POS + pending — divided by paying members. This sandbox summary does not have those GymDesk parts, so there is no figure to show.</p></section>';
     }
-    var series = summary.sample ? sampleSeries(brand, cat, cents) : sampleSeries(brand, cat, cents);
-    var max = Math.max.apply(null, series) || 1;
-    var months = ['Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov'];
-    var bars = series.map(function (n, i) {
-      var w = Math.round((n / max) * 100);
-      return '<div class="hq-barrow"><span>' + esc(months[i] || ('M' + (i + 1))) + '</span>' +
-        '<div class="bar"><span style="width:' + w + '%"></span></div><strong>' + esc(uiLib.money(n)) + '</strong></div>';
-    }).join('');
+    var explain = '';
     var bySchool = '';
-    if (summary.sample) {
+    if (ui.hqDetail === 'revenue') {
+      explain = summary.sample
+        ? 'Sample total for this month. It adds the category totals on this summary. Private lessons, After School, and Summer Camp have no source and are left out.'
+        : 'This month, from open and paid invoices in the current scope.';
       var scope = store.schoolScope || 'all';
-      var schools = (window.LvlupSchoolHome ? window.LvlupSchoolHome.SCHOOLS : []).filter(function (s) {
-        return s.brand === brand && (scope === 'all' || scope === s.id) && inView(s.id);
-      });
-      var share = schools.length;
-      bySchool = schools.map(function (s, i) {
-        var slice = Math.round(cents * ((i === share - 1) ? (1 / share) : (1 / share)));
-        return '<div class="card hq-school"><strong>' + esc(s.name) + '</strong><span class="meta">' + esc(uiLib.money(Math.round(cents / share))) + ' this month</span></div>';
+      if (summary.sample && scope !== 'all') {
+        explain += ' The sandbox ledger is per brand, so ' + hqSchoolName(scope) + ' shows the ' + brandLabel(brandOfSchool(scope)) + ' total.';
+      }
+      bySchool = (summary.brands || []).map(function (brand) {
+        var rev = summary.revenue[brand];
+        if (!rev) return '';
+        return '<div class="card hq-school"><strong>' + esc(brandLabel(brand)) + '</strong><span class="meta">' + esc(uiLib.money(rev.totalCents)) + ' this month</span></div>';
       }).join('');
+    } else if (ui.hqDetail === 'attrition') {
+      explain = 'Cancellations divided by members active at the start of the month. The goal is 3% or under.' +
+        (hqMovementIsSample() ? ' Sample counts from the growth book, through ' + (movement ? movement.monthLabel : 'November') + '.' : '');
+      bySchool = movement ? movement.bySchool.map(function (school) {
+        var bit = school.attritionPct == null ? '—' : school.attritionPct.toFixed(1) + '%';
+        return '<div class="card hq-school"><strong>' + esc(hqSchoolName(school.id, school.name)) + '</strong><span class="meta">' + esc(bit) + '</span></div>';
+      }).join('') : '';
+    } else if (ui.hqDetail === 'members') {
+      explain = 'New enrollments.' + (hqMovementIsSample() ? ' Sample counts from the growth book, through ' + (movement ? movement.monthLabel : 'November') + '.' : '');
+      bySchool = movement ? movement.bySchool.map(function (school) {
+        return '<div class="card hq-school"><strong>' + esc(hqSchoolName(school.id, school.name)) + '</strong><span class="meta">' + esc(String(school.newEnrollments)) + '</span></div>';
+      }).join('') : '';
     }
-    return '<section class="card hq-panel"><div class="split"><h3>' + esc(brandLabel(brand) + ' · ' + catLabel(brand, cat)) + '</h3>' +
-      '<button type="button" class="textbtn" data-act="hq-detail-close">Close</button></div>' +
-      '<p class="meta">Six-month trend · ' + esc(uiLib.money(cents)) + ' this month.' + (summary.sample ? ' Sample figures.' : '') + '</p>' +
-      '<div class="hq-bars">' + bars + '</div>' +
-      (bySchool ? '<h4 class="hq-sub">By school</h4><div class="stack">' + bySchool + '</div>' : '') +
+    var bars = hqBars(row.seriesLabels, row.series, row.kind);
+    var trendNote = '';
+    if (ui.hqDetail === 'revenue' && summary.sample && bars) {
+      trendNote = 'Sample trend. The latest month is this month’s total. Earlier months are a stable sample shape, not a ledger.';
+    } else if (bars) {
+      trendNote = (hqMovementIsSample() ? 'Sample. ' : '') + 'Six-month trend.';
+    } else if (ui.hqDetail === 'revenue') {
+      trendNote = 'No monthly history on this summary yet.';
+    }
+    return '<section class="card hq-panel"><div class="split"><h3>' + esc(row.label) + '</h3>' + close + '</div>' +
+      '<p>' + explain + '</p>' +
+      (trendNote ? '<p class="meta">' + esc(trendNote) + '</p>' : '') +
+      (bars ? '<div class="hq-bars">' + bars + '</div>' : '') +
+      (bySchool ? '<h4 class="hq-sub">' + (ui.hqDetail === 'revenue' ? 'By brand' : 'By school') + '</h4><div class="stack">' + bySchool + '</div>' : '') +
       '</section>';
   }
 
@@ -2619,30 +2753,150 @@
       '<h2 class="hq-greeting">Good morning' + (first ? ', ' + esc(first) : '') + liveTag + '</h2>' +
       '<p class="hq-dayline">' + esc(hqDayLine(n, m)) + '</p>' +
       '<p class="hq-scope">' + scopeNote + '</p>' +
-      '<p class="meta hq-reassure">Revenue by category, who is teaching today, and event fill. Read-only. Nothing is charged.</p>' +
+      '<p class="meta hq-reassure">Revenue, attrition, new members, and ARM. Who is teaching today, and event fill. Read-only. Nothing is charged.</p>' +
       '</div>';
+  }
+
+  // Schools that get a Teaching today column. The owner "all schools" view
+  // keeps every in-scope school, including one with an empty day. A picker
+  // set to one school does not invent empty columns for the others.
+  function teachColumnSchools() {
+    var list = (window.LvlupSchoolHome && window.LvlupSchoolHome.SCHOOLS) || [];
+    var scope = store.schoolScope || 'all';
+    var allowed = ui.allowedSchools;
+    return list.filter(function (school) {
+      if (allowed && allowed.length && allowed.indexOf(school.id) < 0) return false;
+      if (scope !== 'all' && school.id !== scope) return false;
+      return true;
+    });
+  }
+
+  function teachBrand(school) {
+    var brand = String(school.brand || '').toLowerCase();
+    if (brand === 'goninja' || brand === 'go ninja') return 'goninja';
+    if (String(school.id || '').indexOf('goninja') === 0) return 'goninja';
+    return 'lvlup';
+  }
+
+  // Minutes after midnight in America/Chicago, so HH:MM sample times and
+  // live ISO instants sort onto the same clock the card displays.
+  function teachMinutes(startsAt) {
+    var raw = String(startsAt || '');
+    var clock = raw.match(/^(\d{1,2}):(\d{2})/);
+    if (clock && raw.indexOf('T') < 0 && raw.length <= 8) return Number(clock[1]) * 60 + Number(clock[2]);
+    var ms = Date.parse(raw);
+    if (isNaN(ms)) return 24 * 60 + 59;
+    try {
+      var parts = new Intl.DateTimeFormat('en-US', {
+        hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'America/Chicago',
+      }).formatToParts(new Date(ms));
+      var h = 0;
+      var m = 0;
+      parts.forEach(function (part) {
+        if (part.type === 'hour') h = Number(part.value) % 24;
+        if (part.type === 'minute') m = Number(part.value);
+      });
+      return h * 60 + m;
+    } catch (err) {
+      return 24 * 60 + 59;
+    }
+  }
+
+  function teachTimeLabel(startsAt) {
+    if (!startsAt) return '';
+    var raw = String(startsAt);
+    if (/^\d{1,2}:\d{2}/.test(raw) && raw.indexOf('T') < 0) return rules.prettyTime(raw.slice(0, 5));
+    var ms = Date.parse(raw);
+    if (isNaN(ms)) return '';
+    try {
+      return new Intl.DateTimeFormat('en-US', {
+        hour: 'numeric', minute: '2-digit', timeZone: 'America/Chicago',
+      }).format(new Date(ms));
+    } catch (err) {
+      return '';
+    }
+  }
+
+  function sortTeachSlots(list) {
+    list.sort(function (a, b) {
+      var delta = teachMinutes(a.startsAt) - teachMinutes(b.startsAt);
+      if (delta) return delta;
+      return String(a.title || '').localeCompare(String(b.title || ''));
+    });
+  }
+
+  function teachSlotHtml(slot) {
+    var who = slot.instructor && String(slot.instructor).trim();
+    var when = teachTimeLabel(slot.startsAt);
+    var title = slot.title || 'Class';
+    var detail = (when ? '<span class="teach-when">' + esc(when) + '</span> · ' : '') + esc(title);
+    if (slot.status === 'cancelled') detail += ' · Cancelled';
+    var name = who ? esc(who) : 'Unassigned';
+    return '<li class="teach-slot' + (who ? '' : ' unassigned') + '"><strong class="teach-who">' + name + '</strong>' +
+      '<span class="teach-meta">' + detail + '</span></li>';
+  }
+
+  function teachColumnHtml(school, slots) {
+    var body = slots.length
+      ? '<ol class="teach-slots">' + slots.map(teachSlotHtml).join('') + '</ol>'
+      : '<p class="teach-empty">No classes</p>';
+    return '<section class="teach-col' + (slots.length ? '' : ' is-empty') + '">' +
+      '<header class="teach-col-head"><h4>' + esc(school.name) + '</h4></header>' + body + '</section>';
+  }
+
+  function teachingTodayHtml(slots) {
+    var schools = teachColumnSchools().map(function (school) {
+      return { id: school.id, name: school.name, brand: school.brand };
+    });
+    var byId = {};
+    schools.forEach(function (school) { byId[school.id] = []; });
+    var extraMap = {};
+    (slots || []).forEach(function (slot) {
+      var id = slot.locationId || '';
+      if (byId[id]) {
+        byId[id].push(slot);
+        return;
+      }
+      if (!extraMap[id]) {
+        var place = id ? uiLib.school(id) : null;
+        var named = place && place.name && place.name !== id;
+        extraMap[id] = {
+          id: id,
+          name: named ? place.name : (id ? id : 'No school'),
+          brand: (place && place.brand) || (String(id).indexOf('goninja') === 0 ? 'goninja' : 'lvlup'),
+        };
+        schools.push(extraMap[id]);
+        byId[id] = [];
+      }
+      byId[id].push(slot);
+    });
+    Object.keys(byId).forEach(function (id) { sortTeachSlots(byId[id]); });
+    if (!schools.length) return '<p class="quiet">No classes on the board today for this scope.</p>';
+
+    var lvlup = schools.filter(function (school) { return teachBrand(school) !== 'goninja'; });
+    var ninja = schools.filter(function (school) { return teachBrand(school) === 'goninja'; });
+    var both = lvlup.length && ninja.length;
+    function group(label, rows, kind) {
+      if (!rows.length) return '';
+      var kicker = (both || rows.length > 1)
+        ? '<p class="teach-kicker">' + esc(label) + '</p>'
+        : '';
+      var cols = rows.map(function (school) { return teachColumnHtml(school, byId[school.id] || []); }).join('');
+      return '<section class="teach-brand' + (kind === 'goninja' ? ' teach-brand-ninja' : '') + '" aria-label="' + esc(label) + '">' +
+        kicker + '<div class="teach-cols" data-cols="' + rows.length + '">' + cols + '</div></section>';
+    }
+    return '<div class="teach-board">' + group('LVLUP', lvlup, 'lvlup') + group('Go Ninja', ninja, 'goninja') + '</div>';
   }
 
   function hqSummarySection() {
     var summary = hqData();
-    var brands = summary.brands || [];
-    var revBlocks = brands.map(function (brand) {
-      var rev = summary.revenue[brand];
-      if (!rev) return '';
-      var tiles = REV_CATS[brand].map(function (row) { return revTile(brand, row[0], rev.byCategory); }).join('');
-      var logo = brand === 'goninja' ? '<img class="pulse-logo" src="../../images/goninja-logo.png" alt="Go Ninja">' : '<img class="pulse-logo" src="../../images/lvlup-logo.png" alt="LVLUP">';
-      return '<div class="hq-brand"><div class="hq-brand-head">' + logo + '<div><strong>' + esc(brandLabel(brand)) + '</strong>' +
-        '<span class="meta">' + esc(uiLib.money(rev.totalCents)) + ' this month</span></div></div>' +
-        '<div class="kpis hq-tiles">' + tiles + '</div></div>';
-    }).join('');
+    var kpiModel = hqKpiModel(summary, hqMovement());
+    var kpiRow = '<div class="kpis hq-tiles" aria-label="Revenue, attrition, new members, and ARM">' +
+      ['revenue', 'attrition', 'members', 'arm'].map(function (id) { return hqKpiTile(id, kpiModel); }).join('') +
+      '</div>';
 
     var slots = summary.classesToday || [];
-    var teaching = slots.length ? slots.map(function (slot) {
-      var who = slot.instructor || 'Unassigned';
-      var cls = (slot.startsAt ? rules.prettyTime(slot.startsAt) + ' · ' : '') + slot.title + ' · ' + uiLib.school(slot.locationId).name;
-      return '<div class="card teach-row' + (slot.instructor ? '' : ' unassigned') + '"><span class="avatar belt-gold">' + esc(String(who).slice(0, 1)) + '</span>' +
-        '<div><strong>' + esc(who) + '</strong><span class="meta">' + esc(cls) + '</span></div></div>';
-    }).join('') : '<p class="quiet">No classes on the board today for this scope.</p>';
+    var teaching = teachingTodayHtml(slots);
 
     var events = summary.upcomingEvents || [];
     var eventRows = events.length ? events.map(function (ev) {
@@ -2656,10 +2910,10 @@
 
     return '<section class="hq-home" aria-label="HQ summary">' +
       hqHeaderHtml(summary) +
-      revBlocks +
+      kpiRow +
       hqDetailPanel(summary) +
       hqLaunchRow() +
-      '<h3 class="hq-sub">Teaching today</h3><div class="teach-list">' + teaching + '</div>' +
+      '<div class="teach-wrap"><h3 class="hq-sub">Teaching today</h3>' + teaching + '</div>' +
       '<h3 class="hq-sub">Upcoming events · fill</h3><div class="ev-list">' + eventRows + '</div>' +
       '</section>';
   }
