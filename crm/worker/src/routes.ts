@@ -49,6 +49,8 @@ import { handleMembersPipeline, isMembersPipelinePath } from '../../src/members-
 import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
 import { handleHqSummary, isHqSummaryPath } from '../../src/hq-kpis.ts';
 import { handleAudience, isAudiencePath } from '../../src/audience.ts';
+import { handleMemberGroups, isMemberGroupsPath } from '../../src/member-groups.ts';
+import { handleBulkAction, isBulkActionPath } from '../../src/bulk-actions.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -114,6 +116,14 @@ export type CrmRuntimeEnv = {
    *  hold, resume, cancel, reactivate) returns disabled and writes nothing. No
    *  transition ever charges a card or touches billing. */
   MEMBERS_PIPELINE_WRITE_ENABLED?: string;
+  /** Bulk member actions + member-group writes (bulk-member-actions). Off ('0', default)
+   *  ships the whole feature preview-only: member_groups CRUD writes are disabled, and the
+   *  bulk-action dispatcher (POST /v1/members/bulk-action) RESOLVES the selected set and
+   *  returns a per-member PREVIEW + counts but performs NO send, NO hold, NO cancel, and
+   *  NO group mutation. Beneath it each action keeps its own gate (email/sms stay dry-run
+   *  behind AUTOMATION_DELIVERY_ENABLED; hold/cancel stay behind
+   *  MEMBERS_PIPELINE_WRITE_ENABLED). Nothing here ever charges a card. */
+  BULK_ACTIONS_ENABLED?: string;
   /** Trial conversion -> plan selection + billing setup (conversion-enroll). Off
    *  ('0', default) records the chosen plan + a billing INTENT and creates the member
    *  on convert-with-plan / self-serve convert, but the membership carries NO scheduled
@@ -773,6 +783,39 @@ export async function dispatchCrm(input: {
         method,
         parts,
         search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Bulk member actions (bulk-member-actions). The owner's GymDesk-style "check off
+    // students → bulk action" dispatcher. POST /v1/members/bulk-action resolves a
+    // selection ({ memberIds | basketId | groupId | audienceQuery }) to a SCOPED member
+    // set — reusing the bulk-email picker's own resolution — then fans out into the
+    // EXISTING per-member operation: email/sms (reuse recipient resolution; delivery stays
+    // gated), hold/cancel (reuse the members-pipeline transition), or add_to_group. Gated
+    // OFF by BULK_ACTIONS_ENABLED (default '0'): while off it resolves + previews the
+    // affected set and performs NO send, hold, cancel, or mutation; nothing charges.
+    // Checked before the generic /v1/members routes so /bulk-action is not read as an id.
+    if (isBulkActionPath(method, parts)) {
+      return await handleBulkAction({
+        actor,
+        body: await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Member groups (bulk-member-actions). The durable, named GROUPINGS the "save these
+    // students as a group" flow writes and the dispatcher targets. GET lists / reads a
+    // group (static members or a live rule filter). Writes (create / rename / add / remove
+    // / delete) are gated OFF by BULK_ACTIONS_ENABLED (default '0') and return disabled
+    // while off. Staff-scoped (created-by + location); a group stores member ids or a
+    // filter — no address, no send, no charge.
+    if (isMemberGroupsPath(method, parts)) {
+      return await handleMemberGroups({
+        method,
+        parts,
         actor,
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
