@@ -884,9 +884,55 @@ function accessOk(person, row) {
     };
   }
 
+  function canonicalForProgress(person, known) {
+    var events = root.CrmRankEvents;
+    if (!events || !events.effectiveProgressSince) return null;
+    if (person && person.canonicalId) return person.canonicalId;
+    var program = (person && person.programCode) || (known && known.program) || '';
+    if (!program && person && person.program === 'Go Ninja') program = 'goninja';
+    if (!program || program === 'goninja' || program === 'legacy' || program === 'ata_instructor') return null;
+    if (events.canonicalForPerson) {
+      var mapped = events.canonicalForPerson({
+        programCode: program,
+        rankKey: (person && person.rankKey) || '',
+        rankId: (person && person.rankId) || (known && known.rankId) || '',
+        belt: (person && person.belt) || '',
+      });
+      if (mapped) return mapped;
+    }
+    var rankId = (person && person.rankId) || (known && known.rankId) || '';
+    if (program !== 'songahm' && program !== 'mini_tiger' && program !== 'tiger') return null;
+    var table = {
+      yellow: 'songahm.yellow',
+      green: 'songahm.green_recommended',
+      black: 'songahm.bb1',
+      red_black: 'songahm.red_black',
+      white: program === 'mini_tiger' ? 'mini_tiger.white' : (program === 'tiger' ? 'tiger.white' : 'songahm.white'),
+    };
+    return table[rankId] || null;
+  }
+
+  /** Monday the color-belt attendance counter restarts, when a confirmed cycle has begun. */
+  function cycleAttendanceReset(person, asOf, known) {
+    var events = root.CrmRankEvents;
+    if (!events || !events.effectiveProgressSince) return null;
+    var canonical = canonicalForProgress(person, known);
+    if (!canonical) return null;
+    var rankSince = person && person.progressSince ? person.progressSince : null;
+    var boundary = events.effectiveProgressSince({
+      canonicalId: canonical,
+      asOf: asOf,
+      rankEventSince: rankSince,
+    });
+    if (!boundary || !boundary.cycleApplied || !boundary.since) return null;
+    if (rankSince && rankSince >= boundary.since) return null;
+    return boundary.since;
+  }
+
   function progressFor(person, asOf) {
     var known = person && PROFILES[person.id];
     var reset = !!(person && person.progressSince);
+    var cycleOn = cycleAttendanceReset(person, asOf, known);
     var program = known ? known.program : ((person && person.programCode) || (person && person.program === 'Go Ninja' ? 'goninja' : 'songahm'));
     var rankId = known ? known.rankId : ((person && person.rankId) || 'white');
     var rule = rankRule(program, rankId) || { program: program, rankId: rankId, minCredits: Number(person && person.classesNeed) || 24, minDays: 90 };
@@ -894,6 +940,7 @@ function accessOk(person, row) {
     var promoted = reset ? person.progressSince : (known ? known.promoted : ((person && person.lastPromotionOn) || asOf));
     var trial = reset ? false : (known ? known.trial : isTrial(person));
     var wanted = reset ? (Number(person.classesSinceReset) || 0) : (known ? known.credits : Number(person && person.classes) || 0);
+    if (cycleOn) wanted = (person && person.progressSince === cycleOn) ? (Number(person.classesSinceReset) || 0) : 0;
     var visits = [];
     if (trial) {
       visits.push({ date: asOf, weight: 1, program: program, creditProgram: program, trial: true, membershipStartedOn: started, status: 'present' });
@@ -916,6 +963,7 @@ function accessOk(person, row) {
     progress.program = program;
     progress.rankId = rankId;
     progress.belt = person && person.belt ? person.belt : rankId;
+    progress.cycleResetOn = cycleOn;
     return progress;
   }
 
@@ -1047,7 +1095,10 @@ function accessOk(person, row) {
     var ready = bar.ready ? '<p class="note">Ready to test. Belt testing is included with tuition.</p>' : '<p class="meta">' + (still ? still + ' still to go.' : 'Almost there.') + '</p>';
     // Avoid the "533 of 90 days" look once the minimum is met.
     var daysLine = bar.days >= bar.minDays ? '<p class="meta">✓ Time-in-rank met (' + esc(bar.minDays) + '-day minimum)</p>' : '<p class="meta">' + esc(bar.days) + ' of ' + esc(bar.minDays) + ' days since the last promotion</p>';
-    return '<article class="card rank-progress" data-ready="' + (bar.ready ? 'yes' : 'no') + '"><h3>' + esc(bar.belt) + ' belt</h3><p>' + esc(bar.credits) + ' of ' + esc(bar.minCredits) + ' class credits toward the next belt</p><div class="bar" role="progressbar" aria-label="Class credits toward the next belt" aria-valuenow="' + esc(bar.credits) + '" aria-valuemin="0" aria-valuemax="' + esc(bar.minCredits) + '"><span style="width:' + bar.creditPct + '%"></span></div>' + daysLine + ready + '<p class="meta">Credits start when the membership starts. A trial class does not count.</p></article>';
+    var creditNote = bar.cycleResetOn
+      ? '<p class="meta">Promotion attendance restarted on ' + esc(bar.cycleResetOn) + '. Earlier check-ins stay on the record.</p>'
+      : '<p class="meta">Credits start when the membership starts. A trial class does not count.</p>';
+    return '<article class="card rank-progress" data-ready="' + (bar.ready ? 'yes' : 'no') + '"><h3>' + esc(bar.belt) + ' belt</h3><p>' + esc(bar.credits) + ' of ' + esc(bar.minCredits) + ' class credits toward the next belt</p><div class="bar" role="progressbar" aria-label="Class credits toward the next belt" aria-valuenow="' + esc(bar.credits) + '" aria-valuemin="0" aria-valuemax="' + esc(bar.minCredits) + '"><span style="width:' + bar.creditPct + '%"></span></div>' + daysLine + ready + creditNote + '</article>';
   }
 
   function readyHtml(people, asOf, esc, inView) {

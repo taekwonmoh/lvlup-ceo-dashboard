@@ -41,7 +41,11 @@ export function daysBetween(from: string, to: string) {
   return Math.round((b - a) / 86400000);
 }
 
-/** Belt test is the Saturday of week 8, 54 days after the Monday the cycle starts. */
+/** Belt test is the Saturday of week 8, 54 days after the Monday the cycle starts.
+ *  The 2027 curriculum year starts 2026-12-14, the Monday after the curriculum
+ *  cycle-6 belt test on 2026-12-12. That Monday is not a testing-cycle start.
+ *  Color-belt testing cycles are the confirmed schedule in crm/ui/rank-events.js.
+ */
 function cycleYear(year: number): Cycle[] {
   let start = `${year}-01-12`;
   if (year === 2026) start = '2026-01-12';
