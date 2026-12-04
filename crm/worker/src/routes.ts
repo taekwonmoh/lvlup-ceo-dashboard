@@ -13,6 +13,7 @@ import { financialReport, financialsSummary, scopeAllowed, schoolsInScope } from
 import { handleGrowthHttp } from '../../src/growth-routes.ts';
 import { handleQuickbooksHttp } from '../../src/qbo-export-routes.ts';
 import { handleAccounting, isAccountingPath } from '../../src/accounting-export.ts';
+import { handleReports, isReportsPath } from '../../src/reports.ts';
 import { homeSummary, previewPaymentRetry } from '../../src/home.ts';
 import { loadTuitionSource, normalizeMonths, scheduledTuitionReport, TuitionInputError } from '../../src/scheduled-tuition.ts';
 import { quoteBooking, type PromoCode } from '../../src/pricing.ts';
@@ -1651,6 +1652,21 @@ export async function dispatchCrm(input: {
         actor,
         pool: pool as unknown as SqlPool,
         env,
+      });
+    }
+    // Reports hub (reports) — READ-ONLY rolled-up reports: AR aging (open
+    // receivable bucketed by age), attendance analytics (door check-in counts /
+    // trend / per-member streaks), and a retention rollup (membership-status
+    // share + at-risk students). GET /v1/reports/{ar-aging|attendance|retention}
+    // (append .csv or ?format=csv for the CSV). Finance/admin + location scoped;
+    // every query is a SELECT, so it needs NO feature flag and never charges a
+    // card, calls a gateway, or writes a table.
+    if (isReportsPath(method, parts)) {
+      return await handleReports({
+        parts,
+        search: url.searchParams,
+        actor,
+        pool: pool as unknown as SqlPool,
       });
     }
     if (method === 'GET' && (url.pathname === '/v1/financials/summary' || (parts[0] === 'v1' && parts[1] === 'financials' && parts[2] === 'reports' && parts[3]))) {

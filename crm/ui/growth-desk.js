@@ -634,3 +634,350 @@
     cards: cards,
   };
 });
+
+/* Reports hub (reports): READ-ONLY rolled-up reports — AR aging, attendance
+   analytics, and retention — with brand/location + date-range filters and CSV
+   download. Theme-aware, responsive, no charges. Exposes window.CrmReportsHub.
+   The renderer only consumes report-shaped objects from a provider, so the same
+   view backs the static preview (fixtures) and the live finance API. */
+(function (root, factory) {
+  var api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  if (root) root.CrmReportsHub = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  var STYLE_ID = 'crm-reports-hub-css';
+  var BRANDS = [
+    { id: 'all', name: 'All brands' },
+    { id: 'lvlup', name: 'LVLUP' },
+    { id: 'goninja', name: 'Go Ninja' },
+  ];
+  var SCHOOLS = [
+    { id: 'waunakee', name: 'LVLUP Waunakee', brand: 'lvlup' },
+    { id: 'eastmad', name: 'LVLUP East Madison', brand: 'lvlup' },
+    { id: 'verona', name: 'LVLUP Verona', brand: 'lvlup' },
+    { id: 'deforest', name: 'LVLUP DeForest', brand: 'lvlup' },
+    { id: 'goninjaW', name: 'Go Ninja Waunakee', brand: 'goninja' },
+    { id: 'goninjaV', name: 'Go Ninja Verona', brand: 'goninja' },
+  ];
+  var AR_BUCKETS = ['current', '1-30', '31-60', '61-90', '90+'];
+  var AR_LABEL = { current: 'Current', '1-30': '1–30d', '31-60': '31–60d', '61-90': '61–90d', '90+': '90+ days' };
+  var TABS = [
+    { id: 'ar-aging', name: 'AR aging' },
+    { id: 'attendance', name: 'Attendance' },
+    { id: 'retention', name: 'Retention' },
+  ];
+
+  var CSS = [
+    '.rh { color: var(--fg, #101620); font: 15px/1.5 -apple-system, Segoe UI, Roboto, system-ui, sans-serif;',
+    // Severity ramp for AR aging buckets — fixed hues legible on light AND dark.
+    '  --rh-b1: #3aa66f; --rh-b2: #4f86e6; --rh-b3: #e8a93a; --rh-b4: #e8733a; --rh-b5: #d2462f;',
+    '  --rh-grid: var(--line, #dde3ec); }',
+    '.rh * { box-sizing: border-box; }',
+    '.rh-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin: 0 0 16px; }',
+    '.rh-field { display: flex; flex-direction: column; gap: 4px; }',
+    '.rh-field label { font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted, #5a6675); }',
+    '.rh-field select, .rh-field input { font: inherit; padding: 7px 9px; border: 1px solid var(--line-2, #c7d0dd);',
+    '  border-radius: 8px; background: var(--surface, #fff); color: inherit; min-width: 120px; }',
+    '.rh-tabs { display: flex; gap: 6px; margin: 0 0 16px; flex-wrap: wrap; }',
+    '.rh-tab { font: inherit; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line-2, #c7d0dd);',
+    '  background: transparent; color: var(--muted, #5a6675); cursor: pointer; }',
+    '.rh-tab[aria-pressed="true"] { background: var(--accent, #1b5fd1); color: var(--accent-ink, #fff); border-color: var(--accent, #1b5fd1); }',
+    '.rh-btn { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line-2, #c7d0dd);',
+    '  background: var(--surface, #fff); color: inherit; cursor: pointer; }',
+    '.rh-btn.primary { background: var(--accent, #1b5fd1); color: var(--accent-ink, #fff); border-color: var(--accent, #1b5fd1); }',
+    '.rh-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 0 0 18px; }',
+    '.rh-tile { border: 1px solid var(--line, #dde3ec); border-radius: 12px; padding: 14px 16px; background: var(--surface, #fff); }',
+    '.rh-tile span { display: block; font-size: .74rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted, #5a6675); }',
+    '.rh-tile strong { display: block; font-size: 1.5rem; margin-top: 4px; font-variant-numeric: tabular-nums; }',
+    '.rh-card { border: 1px solid var(--line, #dde3ec); border-radius: 14px; padding: 16px 18px; background: var(--surface, #fff); margin: 0 0 16px; }',
+    '.rh-card h3 { margin: 0 0 4px; font-size: 1.05rem; }',
+    '.rh-card .rh-sub { margin: 0 0 14px; color: var(--muted, #5a6675); font-size: .86rem; }',
+    '.rh-legend { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0 0; font-size: .82rem; }',
+    '.rh-legend span { display: inline-flex; align-items: center; gap: 6px; color: var(--muted, #5a6675); }',
+    '.rh-swatch { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }',
+    '.rh-stack { display: flex; height: 26px; border-radius: 6px; overflow: hidden; border: 1px solid var(--line, #dde3ec); }',
+    '.rh-stack i { display: block; height: 100%; }',
+    'table.rh-table { width: 100%; border-collapse: collapse; font-size: .88rem; }',
+    'table.rh-table th, table.rh-table td { padding: 8px 10px; text-align: right; border-bottom: 1px solid var(--line, #dde3ec); font-variant-numeric: tabular-nums; }',
+    'table.rh-table th:first-child, table.rh-table td:first-child { text-align: left; }',
+    'table.rh-table thead th { color: var(--muted, #5a6675); font-weight: 600; font-size: .76rem; text-transform: uppercase; letter-spacing: .03em; }',
+    'table.rh-table tfoot td, table.rh-table tr.rh-total td { font-weight: 700; border-top: 2px solid var(--line-2, #c7d0dd); }',
+    '.rh-chart { width: 100%; height: auto; display: block; }',
+    '.rh-chart text { fill: var(--muted, #5a6675); font-size: 11px; }',
+    '.rh-chart .rh-axis { stroke: var(--rh-grid); stroke-width: 1; }',
+    '.rh-chart rect.rh-col { fill: var(--accent, #1b5fd1); }',
+    '.rh-empty { color: var(--muted, #5a6675); font-size: .9rem; padding: 10px 0; }',
+    '.rh-err { color: var(--rh-b5); font-size: .9rem; margin: 0 0 12px; }',
+    '.rh-pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: .74rem; background: var(--accent-soft, #e7eefc); color: var(--accent, #1b5fd1); }',
+    '.rh-foot { color: var(--muted, #5a6675); font-size: .78rem; margin: 14px 0 0; }',
+  ].join('\n');
+
+  function esc(v) {
+    return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function money(cents) {
+    var n = (Number(cents) || 0) / 100;
+    return '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  function bucketColor(i) { return ['var(--rh-b1)', 'var(--rh-b2)', 'var(--rh-b3)', 'var(--rh-b4)', 'var(--rh-b5)'][i] || 'var(--rh-b3)'; }
+
+  function injectStyles(doc) {
+    if (doc.getElementById(STYLE_ID)) return;
+    var el = doc.createElement('style');
+    el.id = STYLE_ID;
+    el.textContent = CSS;
+    (doc.head || doc.documentElement).appendChild(el);
+  }
+
+  function schoolsForBrand(brand) {
+    if (brand === 'lvlup' || brand === 'goninja') return SCHOOLS.filter(function (s) { return s.brand === brand; });
+    return SCHOOLS;
+  }
+
+  function filterBar(state) {
+    var opts = function (list, cur) {
+      return list.map(function (o) {
+        return '<option value="' + esc(o.id) + '"' + (o.id === cur ? ' selected' : '') + '>' + esc(o.name) + '</option>';
+      }).join('');
+    };
+    var schoolOpts = [{ id: 'all', name: 'All schools' }].concat(schoolsForBrand(state.brand));
+    var showDates = state.tab !== 'ar-aging';
+    var dates = showDates
+      ? '<div class="rh-field"><label>From</label><input type="date" data-rh="from" value="' + esc(state.from) + '"></div>'
+        + '<div class="rh-field"><label>To</label><input type="date" data-rh="to" value="' + esc(state.to) + '"></div>'
+      : '<div class="rh-field"><label>As of</label><input type="date" data-rh="asOf" value="' + esc(state.asOf) + '"></div>';
+    return '<div class="rh-bar">'
+      + '<div class="rh-field"><label>Brand</label><select data-rh="brand">' + opts(BRANDS, state.brand) + '</select></div>'
+      + '<div class="rh-field"><label>School</label><select data-rh="location">' + opts(schoolOpts, state.location) + '</select></div>'
+      + dates
+      + '<div class="rh-field"><label>&nbsp;</label><button type="button" class="rh-btn primary" data-rh-action="refresh">Refresh</button></div>'
+      + '<div class="rh-field"><label>&nbsp;</label><button type="button" class="rh-btn" data-rh-action="csv">Download CSV</button></div>'
+      + '</div>';
+  }
+
+  function tabs(state) {
+    return '<div class="rh-tabs" role="tablist">' + TABS.map(function (t) {
+      return '<button type="button" class="rh-tab" role="tab" data-rh-tab="' + t.id + '" aria-pressed="' + (t.id === state.tab) + '">' + esc(t.name) + '</button>';
+    }).join('') + '</div>';
+  }
+
+  // --- AR aging ---------------------------------------------------------------
+  function renderAr(rep) {
+    if (!rep) return '<div class="rh-empty">No data.</div>';
+    var total = rep.totalCents || 0;
+    var tiles = '<div class="rh-tiles">'
+      + tile('Outstanding', money(total))
+      + tile('Open invoices', String(rep.openCount || 0))
+      + tile('90+ days', money((rep.buckets.filter(function (b) { return b.bucket === '90+'; })[0] || {}).balanceCents || 0))
+      + '</div>';
+    // Stacked bar across buckets.
+    var segs = rep.buckets.map(function (b, i) {
+      var pct = total > 0 ? (b.balanceCents / total) * 100 : 0;
+      return pct > 0 ? '<i style="width:' + pct.toFixed(2) + '%;background:' + bucketColor(i) + '" title="' + esc(AR_LABEL[b.bucket]) + ' ' + money(b.balanceCents) + '"></i>' : '';
+    }).join('');
+    var legend = '<div class="rh-legend">' + rep.buckets.map(function (b, i) {
+      return '<span><i class="rh-swatch" style="background:' + bucketColor(i) + '"></i>' + esc(AR_LABEL[b.bucket]) + ' · ' + money(b.balanceCents) + '</span>';
+    }).join('') + '</div>';
+    var bar = '<div class="rh-card"><h3>Receivable by age</h3><p class="rh-sub">Open, unpaid invoices as of ' + esc(rep.asOf) + '. Nothing is charged.</p>'
+      + (total > 0 ? '<div class="rh-stack">' + segs + '</div>' + legend : '<div class="rh-empty">No outstanding balances.</div>') + '</div>';
+    // Per-school table.
+    var head = '<tr><th>School</th>' + AR_BUCKETS.map(function (b) { return '<th>' + esc(AR_LABEL[b]) + '</th>'; }).join('') + '<th>Open</th><th>Total</th></tr>';
+    var body = rep.byLocation.map(function (loc) {
+      return '<tr><td>' + esc(loc.label) + '</td>' + AR_BUCKETS.map(function (b) { return '<td>' + money(loc.buckets[b]) + '</td>'; }).join('')
+        + '<td>' + loc.count + '</td><td>' + money(loc.balanceCents) + '</td></tr>';
+    }).join('');
+    var totalRow = '<tr class="rh-total"><td>All schools</td>' + rep.buckets.map(function (b) { return '<td>' + money(b.balanceCents) + '</td>'; }).join('')
+      + '<td>' + (rep.openCount || 0) + '</td><td>' + money(total) + '</td></tr>';
+    var table = rep.byLocation.length
+      ? '<div class="rh-card"><h3>By school</h3><table class="rh-table"><thead>' + head + '</thead><tbody>' + body + totalRow + '</tbody></table></div>'
+      : '';
+    return tiles + bar + table;
+  }
+
+  // --- Attendance -------------------------------------------------------------
+  function barChart(byDay) {
+    if (!byDay || !byDay.length) return '<div class="rh-empty">No check-ins in range.</div>';
+    var W = 720, H = 220, padL = 34, padB = 26, padT = 10, padR = 8;
+    var max = Math.max(1, byDay.reduce(function (m, d) { return Math.max(m, d.count); }, 0));
+    var plotW = W - padL - padR, plotH = H - padT - padB;
+    var n = byDay.length;
+    var gap = n > 1 ? Math.min(6, plotW / n * 0.25) : 0;
+    var bw = (plotW - gap * (n - 1)) / n;
+    var ticks = [0, Math.ceil(max / 2), max];
+    var gridlines = ticks.map(function (t) {
+      var y = padT + plotH - (t / max) * plotH;
+      return '<line class="rh-axis" x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '"></line>'
+        + '<text x="' + (padL - 6) + '" y="' + (y + 3).toFixed(1) + '" text-anchor="end">' + t + '</text>';
+    }).join('');
+    var cols = byDay.map(function (d, i) {
+      var h = (d.count / max) * plotH;
+      var x = padL + i * (bw + gap);
+      var y = padT + plotH - h;
+      return '<rect class="rh-col" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + Math.max(1, bw).toFixed(1) + '" height="' + Math.max(0, h).toFixed(1) + '" rx="1.5"><title>' + esc(d.on) + ': ' + d.count + ' check-ins</title></rect>';
+    }).join('');
+    // Label first, middle, last day to avoid crowding.
+    var labelIdx = n <= 10 ? byDay.map(function (_, i) { return i; }) : [0, Math.floor(n / 2), n - 1];
+    var labels = labelIdx.map(function (i) {
+      var x = padL + i * (bw + gap) + bw / 2;
+      return '<text x="' + x.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle">' + esc(byDay[i].on.slice(5)) + '</text>';
+    }).join('');
+    return '<svg class="rh-chart" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Daily check-ins">'
+      + gridlines + cols + labels
+      + '<text x="' + padL + '" y="' + (padT) + '" text-anchor="start" opacity="0"></text>'
+      + '</svg>';
+  }
+  function renderAttendance(rep) {
+    if (!rep) return '<div class="rh-empty">No data.</div>';
+    var tiles = '<div class="rh-tiles">'
+      + tile('Check-ins', String(rep.totalCheckins || 0))
+      + tile('Unique members', String(rep.uniqueMembers || 0))
+      + tile('Active days', String(rep.activeDays || 0))
+      + tile('Avg / day', String(rep.avgPerDay == null ? '—' : rep.avgPerDay))
+      + '</div>';
+    var chart = '<div class="rh-card"><h3>Daily check-ins</h3><p class="rh-sub">' + esc(rep.from) + ' → ' + esc(rep.to) + '</p>' + barChart(rep.byDay) + '</div>';
+    var streaks = (rep.topStreaks || []).slice(0, 12);
+    var streakTable = streaks.length
+      ? '<div class="rh-card"><h3>Attendance streaks</h3><p class="rh-sub">Longest and current run of consecutive days attended.</p>'
+        + '<table class="rh-table"><thead><tr><th>Member</th><th>School</th><th>Visits</th><th>Longest</th><th>Current</th></tr></thead><tbody>'
+        + streaks.map(function (s) {
+            return '<tr><td>' + esc(s.name) + '</td><td>' + esc(s.label) + '</td><td>' + s.visits + '</td><td>' + s.longestStreak + '</td><td>' + s.currentStreak + '</td></tr>';
+          }).join('')
+        + '</tbody></table></div>'
+      : '';
+    return tiles + chart + streakTable;
+  }
+
+  // --- Retention --------------------------------------------------------------
+  function renderRetention(rep) {
+    if (!rep) return '<div class="rh-empty">No data.</div>';
+    var tiles = '<div class="rh-tiles">'
+      + tile('Retention', rep.retentionPct == null ? '—' : rep.retentionPct + '%')
+      + tile('Attrition', rep.attritionPct == null ? '—' : rep.attritionPct + '%')
+      + tile('Enrolled', String(rep.enrolled || 0))
+      + tile('At risk', String(rep.atRiskCount || 0))
+      + '</div>';
+    var statusBars = (rep.statuses || []).length
+      ? '<div class="rh-card"><h3>Membership status</h3><table class="rh-table"><thead><tr><th>Status</th><th>Members</th></tr></thead><tbody>'
+        + rep.statuses.map(function (s) { return '<tr><td>' + esc(s.status) + '</td><td>' + s.count + '</td></tr>'; }).join('')
+        + '</tbody></table></div>'
+      : '';
+    var locTable = (rep.byLocation || []).length
+      ? '<div class="rh-card"><h3>Retention by school</h3><table class="rh-table"><thead><tr><th>School</th><th>Enrolled</th><th>Cancelled</th><th>Retention %</th></tr></thead><tbody>'
+        + rep.byLocation.map(function (l) {
+            return '<tr><td>' + esc(l.label) + '</td><td>' + l.enrolled + '</td><td>' + l.cancelled + '</td><td>' + (l.retentionPct == null ? '—' : l.retentionPct + '%') + '</td></tr>';
+          }).join('')
+        + '</tbody></table></div>'
+      : '';
+    var atRisk = (rep.atRisk || []).slice(0, 15);
+    var riskTable = atRisk.length
+      ? '<div class="rh-card"><h3>At-risk students <span class="rh-pill">attendance dropped</span></h3>'
+        + '<p class="rh-sub">Recent check-ins fell off the student\'s own baseline.</p>'
+        + '<table class="rh-table"><thead><tr><th>Member</th><th>School</th><th>Recent</th><th>Baseline</th></tr></thead><tbody>'
+        + atRisk.map(function (a) { return '<tr><td>' + esc(a.name) + '</td><td>' + esc(a.label) + '</td><td>' + a.recent + '</td><td>' + a.baseline + '</td></tr>'; }).join('')
+        + '</tbody></table></div>'
+      : '<div class="rh-card"><h3>At-risk students</h3><div class="rh-empty">No students flagged in range.</div></div>';
+    return tiles + statusBars + locTable + riskTable;
+  }
+
+  function tile(label, value) {
+    return '<div class="rh-tile"><span>' + esc(label) + '</span><strong>' + esc(value) + '</strong></div>';
+  }
+
+  function body(state) {
+    if (state.error) return '<p class="rh-err">' + esc(state.error) + '</p>';
+    if (state.loading) return '<div class="rh-empty">Loading…</div>';
+    if (state.tab === 'ar-aging') return renderAr(state.data['ar-aging']);
+    if (state.tab === 'attendance') return renderAttendance(state.data.attendance);
+    return renderRetention(state.data.retention);
+  }
+
+  function render(state) {
+    return '<div class="rh">' + tabs(state) + filterBar(state) + body(state)
+      + '<p class="rh-foot">Read-only · finance view · ' + esc(state.scopeLabel || 'All brands') + '. No cards are charged and nothing is written.</p></div>';
+  }
+
+  function dataKey(tab) { return tab; }
+
+  function mount(rootEl, opts) {
+    opts = opts || {};
+    var doc = rootEl.ownerDocument || document;
+    injectStyles(doc);
+    var today = new Date();
+    var iso = function (d) { return d.toISOString().slice(0, 10); };
+    var ago = new Date(today.getTime() - 29 * 86400000);
+    var state = {
+      tab: opts.tab || 'ar-aging',
+      brand: opts.brand || 'all',
+      location: opts.location || 'all',
+      from: opts.from || iso(ago),
+      to: opts.to || iso(today),
+      asOf: opts.asOf || iso(today),
+      scopeLabel: 'All brands',
+      data: {},
+      loading: false,
+      error: null,
+    };
+    var provider = opts.provider || {};
+
+    function paint() { rootEl.innerHTML = render(state); }
+    function readControls() {
+      ['brand', 'location', 'from', 'to', 'asOf'].forEach(function (k) {
+        var el = rootEl.querySelector('[data-rh="' + k + '"]');
+        if (el) state[k] = el.value;
+      });
+      var allowed = schoolsForBrand(state.brand).map(function (s) { return s.id; });
+      if (state.location !== 'all' && allowed.indexOf(state.location) === -1) state.location = 'all';
+    }
+    function refresh() {
+      state.error = null;
+      if (!provider.load) { paint(); return; }
+      state.loading = true; paint();
+      Promise.resolve(provider.load(state.tab, state)).then(function (rep) {
+        state.loading = false;
+        state.data[dataKey(state.tab)] = rep;
+        if (rep && rep.scope && rep.scope.label) state.scopeLabel = rep.scope.label;
+        paint();
+      }, function (err) {
+        state.loading = false;
+        state.error = (err && err.message) || 'Could not load the report.';
+        paint();
+      });
+    }
+
+    rootEl.addEventListener('change', function (ev) {
+      if (!ev.target || !ev.target.getAttribute('data-rh')) return;
+      readControls(); paint();
+    });
+    rootEl.addEventListener('click', function (ev) {
+      var tab = ev.target && ev.target.closest ? ev.target.closest('[data-rh-tab]') : null;
+      if (tab) { state.tab = tab.getAttribute('data-rh-tab'); refresh(); return; }
+      var btn = ev.target && ev.target.closest ? ev.target.closest('[data-rh-action]') : null;
+      if (!btn) return;
+      readControls();
+      var action = btn.getAttribute('data-rh-action');
+      if (action === 'refresh') { refresh(); return; }
+      if (action === 'csv' && provider.download) {
+        Promise.resolve(provider.download(state.tab, state)).then(function (file) {
+          if (file && file.text != null) triggerDownload(doc, file.filename, file.text);
+        }, function (err) { state.error = (err && err.message) || 'Download failed.'; paint(); });
+      }
+    });
+
+    paint();
+    refresh();
+    return { getState: function () { return state; }, refresh: refresh };
+  }
+
+  function triggerDownload(doc, filename, text) {
+    var blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
+    var url = (doc.defaultView || window).URL.createObjectURL(blob);
+    var a = doc.createElement('a');
+    a.href = url; a.download = filename || 'report.csv';
+    (doc.body || doc.documentElement).appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { (doc.defaultView || window).URL.revokeObjectURL(url); }, 0);
+  }
+
+  return { STYLE_ID: STYLE_ID, CSS: CSS, injectStyles: injectStyles, render: render, mount: mount, money: money, BRANDS: BRANDS, SCHOOLS: SCHOOLS, schoolsForBrand: schoolsForBrand };
+});
