@@ -20,9 +20,9 @@
 -- pool) reaches it.
 --
 -- Additive and idempotent: the table, its CHECKs, and its indexes are created only
--- when absent; no shipped table is altered or dropped. Numbered 090 (after
--- 089_review_milestone_automations.sql). The ordered Supabase copy would be
--- 20261204000090_inbound_messages.sql.
+-- when absent; no shipped table is altered or dropped. Numbered 091 (after
+-- 090_event_registration_member_filter.sql). The ordered Supabase copy would be
+-- 20261204000091_inbound_messages.sql.
 -- Do not apply this file to Supabase project xxyndswrierztzdbjvrd
 -- or any other live database. Do not deploy it.
 -- Performs no deletion. Does not enable charging, deletion, delivery, or webhooks.
