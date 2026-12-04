@@ -49,6 +49,7 @@ import { handleRetention, isRetentionPath } from '../../src/retention-report.ts'
 import { handleMembersPipeline, isMembersPipelinePath } from '../../src/members-pipeline.ts';
 import { handleTimeclock, isTimeclockPath } from '../../src/timeclock.ts';
 import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
+import { handleMembershipLifecycle, isMembershipLifecyclePath } from '../../src/membership-lifecycle.ts';
 import { handlePlanCatalog, isPlanCatalogPath } from '../../src/plan-catalog.ts';
 import { handleDiscounts, isDiscountPath } from '../../src/discounts.ts';
 import { handleReferrals, isReferralPath } from '../../src/referrals.ts';
@@ -154,6 +155,14 @@ export type CrmRuntimeEnv = {
    *  WRITES are admin-only regardless of the flag. Editing the catalog NEVER charges
    *  a card, calls a gateway, or schedules a draft — it is a record operation only. */
   PLAN_CATALOG_WRITE_ENABLED?: string;
+  /** Membership lifecycle: date-ranged FREEZE / PAUSE (auto-resume) + program /
+   *  location / plan TRANSFER (membership-lifecycle). Off ('0', default) ships the
+   *  write path dark: freeze / resume / transfer return disabled and persist
+   *  NOTHING; reads (a membership's freezes / transfers) stay available. A freeze
+   *  SUSPENDS the gated billing engine's scheduled drafts (via an 'active' holds
+   *  row) and resumes after the window; nothing here charges a card, calls the
+   *  gateway, writes an invoice, or moves money. */
+  MEMBERSHIP_LIFECYCLE_ENABLED?: string;
   /** Member self-service rank correction (member rank & belt system). Off ('0')
    *  ships the write path dark: the self-report and instructor-confirm endpoints
    *  return disabled and write nothing. Reads stay available. Rank is a record;
@@ -932,6 +941,31 @@ export async function dispatchCrm(input: {
         method,
         parts,
         search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Membership lifecycle (membership-lifecycle). The owner-readiness MUST-HAVE on
+    // top of the coarse "On Hold" pipeline status: a true DATE-RANGED FREEZE with
+    // AUTO-RESUME and a program/location/plan TRANSFER. POST /v1/memberships/:id/freeze
+    // suspends recurring billing for [startOn, endOn] by writing an 'active' holds row
+    // (the billing engine's existing draft selection already skips a membership with an
+    // active hold covering the day, and resumes after end_on — no engine change).
+    // POST /v1/memberships/:id/resume ends a freeze early; POST /v1/memberships/:id/transfer
+    // repoints the membership's plan_id (+ location) so the next draft bills the new rate,
+    // validating the target (canonical school, active plan, legal program/tier combo).
+    // GET /v1/memberships/:id/lifecycle lists the freezes + transfers. Writes are
+    // staff/admin-scoped and gated OFF by MEMBERSHIP_LIFECYCLE_ENABLED (default '0'):
+    // while off every write returns disabled and persists nothing; reads stay available.
+    // NOTHING here charges a card, calls the gateway, writes an invoice, or moves money
+    // — a freeze SUSPENDS billing, it does not move it. Checked before the generic
+    // /v1/members routes under the distinct /v1/memberships prefix.
+    if (isMembershipLifecyclePath(method, parts)) {
+      return await handleMembershipLifecycle({
+        method,
+        parts,
         actor,
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
