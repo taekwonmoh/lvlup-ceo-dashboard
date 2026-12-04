@@ -51,6 +51,8 @@
     "SOCIAL_POSTING_ENABLED": "0",
     "EMAIL_BASKETS_ENABLED": "0",
     "GROK_ATA_ENABLED": "0",
+    "DISCOUNTS_ENABLED": "0",
+    "REFERRAL_ENABLED": "0",
     "CRM_ALLOW_LOCAL_TOKENS": "0",
     "FIREBASE_PROJECT_ID": "lvlup-members-app"
   }

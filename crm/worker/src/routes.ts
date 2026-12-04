@@ -49,6 +49,8 @@ import { handleMembersPipeline, isMembersPipelinePath } from '../../src/members-
 import { handleTimeclock, isTimeclockPath } from '../../src/timeclock.ts';
 import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
 import { handlePlanCatalog, isPlanCatalogPath } from '../../src/plan-catalog.ts';
+import { handleDiscounts, isDiscountPath } from '../../src/discounts.ts';
+import { handleReferrals, isReferralPath } from '../../src/referrals.ts';
 import { handleHqSummary, isHqSummaryPath } from '../../src/hq-kpis.ts';
 import { handleAudience, isAudiencePath } from '../../src/audience.ts';
 import { handleMemberGroups, isMemberGroupsPath } from '../../src/member-groups.ts';
@@ -170,6 +172,12 @@ export type CrmRuntimeEnv = {
    *  Worker — the module imports no HTTP client, so atamartialarts.com or any other
    *  host is unreachable while off. A job is a record; nothing here charges. */
   GROK_ATA_ENABLED?: string;
+  /** Unified discount engine (discounts). Off ('0') surfaces discountsEnabled:false on
+   *  every response; resolution/preview math runs regardless and never charges. */
+  DISCOUNTS_ENABLED?: string;
+  /** Referral feature (referrals). Off ('0') keeps everything preview/record-only:
+   *  invites record but never deliver, hooks schedule/release but never charge or credit. */
+  REFERRAL_ENABLED?: string;
   /** HMAC signing secret for the emitted Grok/ATA job and the inbound status
    *  callback. Absent → emit is unconfigured (503) and the callback route is
    *  disabled (404). Secret: redacted (name ends in SECRET), never echoed. */
@@ -897,6 +905,42 @@ export async function dispatchCrm(input: {
     // /plan-catalog prefix, so it never collides with /v1/members or /v1/enroll.
     if (isPlanCatalogPath(method, parts)) {
       return await handlePlanCatalog({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Unified discount engine (discounts). GET/POST /v1/discounts manage the one
+    // discount primitive (staff/admin; config only). POST /v1/discounts/apply-preview
+    // resolves a cart through the single applyDiscounts layer every checkout calls —
+    // best-wins non-stacking plus stackable opt-in, with deferred (installment-
+    // targeted) discounts surfaced separately. It is pure preview math: nothing is
+    // charged, and tax applies AFTER on the discounted line subtotals. Gated by
+    // DISCOUNTS_ENABLED (default '0'), surfaced on every response.
+    if (isDiscountPath(method, parts)) {
+      return await handleDiscounts({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Referral feature (referrals). A member invites friends by phone/email
+    // (member-scoped; delivery stays a gated dry run). The internal hooks are
+    // staff/admin: enrolled schedules the friend's FREE 2ND INSTALLMENT as a
+    // deferred discount at cycle 2 (the friend pays the full first installment —
+    // no free first month), and payment-success releases the referrer's bonus,
+    // which enrollment never does. Gated by REFERRAL_ENABLED (default '0'):
+    // everything records/previews, nothing credits or sends live.
+    if (isReferralPath(method, parts)) {
+      return await handleReferrals({
         method,
         parts,
         search: url.searchParams,
