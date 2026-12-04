@@ -200,7 +200,7 @@ export async function clockIn(
   // Refuse a second clock-in while one is still open (also enforced by the DB's
   // partial unique index).
   const open = await pool.query(
-    `select id, location_id, clock_in_at from time_punches where staff_id = $1 and clock_out_at is null order by clock_in_at desc limit 1`,
+    `select id, location_id, clock_in_at from staff_time_punches where staff_id = $1 and clock_out_at is null order by clock_in_at desc limit 1`,
     [staffId],
   );
   if (open.rowCount) {
@@ -211,7 +211,7 @@ export async function clockIn(
   }
 
   const ins = await pool.query(
-    `insert into time_punches (staff_id, location_id, source, location_verified)
+    `insert into staff_time_punches (staff_id, location_id, source, location_verified)
      values ($1, $2, $3, $4)
      returning id, clock_in_at`,
     [staffId, locationId, source, locationVerified],
@@ -240,14 +240,14 @@ export async function clockOut(
 
   const staffId = await requireOwnStaffId(pool, actor);
   const open = await pool.query(
-    `select id, location_id, clock_in_at from time_punches where staff_id = $1 and clock_out_at is null order by clock_in_at desc limit 1`,
+    `select id, location_id, clock_in_at from staff_time_punches where staff_id = $1 and clock_out_at is null order by clock_in_at desc limit 1`,
     [staffId],
   );
   if (!open.rowCount) throw new CrmError(409, 'not_clocked_in', 'You are not clocked in.');
 
   const punchId = String(open.rows[0].id);
   const upd = await pool.query(
-    `update time_punches set clock_out_at = now() where id = $1 and clock_out_at is null returning clock_in_at, clock_out_at`,
+    `update staff_time_punches set clock_out_at = now() where id = $1 and clock_out_at is null returning clock_in_at, clock_out_at`,
     [punchId],
   );
   // A concurrent clock-out already closed it — treat the already-closed row as done.
@@ -294,7 +294,7 @@ export async function status(
   // The current open punch (no lower bound — it may have started before the window).
   const openQ = await pool.query(
     `select id, location_id, clock_in_at, clock_out_at, location_verified
-     from time_punches where staff_id = $1 and clock_out_at is null
+     from staff_time_punches where staff_id = $1 and clock_out_at is null
      order by clock_in_at desc limit 1`,
     [staffId],
   );
@@ -304,7 +304,7 @@ export async function status(
   const windowStart = addDays(weekStart, -1);
   const recentQ = await pool.query(
     `select id, location_id, clock_in_at, clock_out_at, location_verified
-     from time_punches where staff_id = $1 and clock_in_at >= $2::date
+     from staff_time_punches where staff_id = $1 and clock_in_at >= $2::date
      order by clock_in_at`,
     [staffId, windowStart],
   );
@@ -387,7 +387,7 @@ export async function timesheet(
   // edges, then bucket precisely by Chicago day in JS.
   const r = await pool.query(
     `select id, staff_id, location_id, clock_in_at, clock_out_at, location_verified
-     from time_punches
+     from staff_time_punches
      where ($1::uuid is null or staff_id = $1::uuid)
        and ($2::text is null or location_id = $2::text)
        and clock_in_at >= ($3::date - interval '1 day')
@@ -454,7 +454,7 @@ export async function correctPunch(
   const newOut = hasOut ? assertTimestamp(input.clockOutAt, 'clockOutAt') : null;
 
   const existing = await pool.query(
-    `select id, staff_id, location_id, clock_in_at, clock_out_at, location_verified from time_punches where id = $1`,
+    `select id, staff_id, location_id, clock_in_at, clock_out_at, location_verified from staff_time_punches where id = $1`,
     [punchId],
   );
   if (!existing.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
@@ -467,7 +467,7 @@ export async function correctPunch(
   }
 
   const upd = await pool.query(
-    `update time_punches
+    `update staff_time_punches
      set clock_in_at = coalesce($2::timestamptz, clock_in_at),
          clock_out_at = case when $3::boolean then $4::timestamptz else clock_out_at end
      where id = $1
