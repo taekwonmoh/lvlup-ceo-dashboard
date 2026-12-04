@@ -2283,55 +2283,59 @@ button.kpi { width: 100%; font: inherit; color: inherit; text-align: left; curso
 }
 .vital-card.ink { border-top-color: var(--obsidian); }
 .vital-card.open { grid-column: 1 / -1; }
-/* Hover-reveal (desktop/pointer only): lift the card and drop a month-breakdown
-   popover, without reflowing the grid. Touch devices keep tap-to-expand. */
-@media (hover: hover) {
-  .vital-card:not(.open):hover { transform: translateY(-2px); box-shadow: 0 14px 34px rgba(16, 24, 40, 0.14); z-index: 6; }
-  .vital-card .vital-hint-hover { display: none; }
-  .vital-card:not(.open):hover .vital-hint-tap { display: none; }
-  .vital-card:not(.open):hover .vital-hint-hover { display: inline; }
-  .vital-card:not(.open):hover .vital-pop,
-  .vital-card:not(.open):focus-within .vital-pop { opacity: 1; visibility: visible; transform: translateY(0); pointer-events: auto; }
-}
+/* Per-bar hover (pointer devices): each chart slot has an invisible hit column
+   lined up with trendSvg's slots; hovering shows that month's exact value in a
+   small tooltip. No second chart. Touch keeps tap-to-expand. */
 .vital-card .vital-hint-hover { display: none; }
-.vital-pop {
+.vital-spark { position: relative; }
+.spark-hits {
   position: absolute;
-  left: 8px;
-  right: 8px;
-  top: calc(100% - 6px);
-  z-index: 20;
-  padding: 12px;
-  background: #fff;
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  box-shadow: 0 18px 44px rgba(16, 24, 40, 0.18);
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(var(--n), 1fr);
+}
+.vital-hit { position: relative; }
+.vital-tip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 7px);
+  transform: translateX(-50%) translateY(4px);
+  white-space: nowrap;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: #0b1220;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 8px 22px rgba(16, 24, 40, 0.28);
   opacity: 0;
   visibility: hidden;
-  transform: translateY(-6px);
-  transition: opacity 0.14s ease, transform 0.14s ease, visibility 0.14s;
+  transition: opacity 0.12s ease, transform 0.12s ease, visibility 0.12s;
   pointer-events: none;
+  z-index: 25;
 }
-.vital-pop-plot svg { display: block; width: 100%; height: 120px; }
-.vital-pop-list {
-  list-style: none;
-  margin: 8px 0 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
-  gap: 2px 10px;
+.vital-hit:first-child .vital-tip { left: 0; transform: translateY(4px); }
+.vital-hit:last-child .vital-tip { left: auto; right: 0; transform: translateY(4px); }
+.vital-tip::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+  border-top-color: #0b1220;
 }
-.vital-pop-list li {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 3px 6px;
-  border-radius: 7px;
-  font-size: 12px;
+.vital-hit:first-child .vital-tip::after { left: 16px; }
+.vital-hit:last-child .vital-tip::after { left: auto; right: 16px; transform: none; }
+@media (hover: hover) {
+  .vital-card:not(.open):hover .vital-hint-tap { display: none; }
+  .vital-card:not(.open):hover .vital-hint-hover { display: inline; }
+  .vital-hit:hover { background: rgba(37, 99, 235, 0.08); border-radius: 6px; }
+  .vital-hit:hover .vital-tip { opacity: 1; visibility: visible; transform: translateX(-50%) translateY(0); }
+  .vital-hit:first-child:hover .vital-tip,
+  .vital-hit:last-child:hover .vital-tip { transform: translateY(0); }
 }
-.vital-pop-list li:hover { background: rgba(37, 99, 235, 0.08); }
-.vital-pop-list li.cur { background: rgba(37, 99, 235, 0.12); font-weight: 800; }
-.vital-pop-list .vp-m { color: var(--muted); }
-.vital-pop-list .vp-v { font-weight: 700; font-variant-numeric: tabular-nums; }
 /* Collapsible operational section on the home (calmer landing). */
 .home-ops { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 6px; }
 .home-ops > summary {

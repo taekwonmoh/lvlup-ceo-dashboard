@@ -697,24 +697,21 @@
           legend +
           '<p class="vital-readout">' + esc(chosen.yearLabel) + ' · ' + esc(metric.tip(chosen)) + '</p></div>';
       }
-      // Hover popover: on a hover-capable device, hovering the card reveals the
-      // month-by-month breakdown without reflowing the grid (absolutely positioned,
-      // @media (hover:hover) only). Tap-to-expand below still works for touch.
-      var popRows = rows.map(function (row) {
-        var cur = row.key === last.key ? ' class="cur"' : '';
-        return '<li' + cur + '><span class="vp-m">' + esc(row.label) + '</span><span class="vp-v">' + esc(metric.tip(row)) + '</span></li>';
+      // Hover (pointer devices): each bar / point carries its month and exact value
+      // in a small tooltip right on the chart — no second chart. The hit columns are
+      // evenly spaced to line up with trendSvg's slots. Tap-to-expand still serves touch.
+      var sparkHits = rows.map(function (row) {
+        return '<span class="vital-hit"><span class="vital-tip">' + esc(row.label) + ' · ' + esc(metric.tip(row)) + '</span></span>';
       }).join('');
-      var pop = '<div class="vital-pop" aria-hidden="true">' +
-        '<div class="vital-pop-plot">' + trendSvg(metric.kind, rows, metric.pick, true) + '</div>' +
-        '<ul class="vital-pop-list">' + popRows + '</ul>' + legend + '</div>';
+      var spark = '<span class="vital-spark">' + trendSvg(metric.kind, rows, metric.pick, false) +
+        '<span class="spark-hits" style="--n:' + rows.length + '" aria-hidden="true">' + sparkHits + '</span></span>';
       return '<article class="vital-card' + (open ? ' open' : '') + (metric.kind === 'line-ink' ? ' ink' : '') + '" data-metric="' + metric.id + '">' +
         '<button type="button" class="vital-card-hit" data-act="vital-card" data-id="' + metric.id + '" aria-expanded="' + (open ? 'true' : 'false') + '">' +
         '<span class="vital-k">' + esc(metric.title) + sampleMark + '</span>' +
         '<span class="vital-top"><strong>' + esc(metric.text(last)) + '</strong>' + flowExtra +
         (prior ? trendDelta(esc, metric.pick(last), metric.pick(prior), metric.good) : '') + '</span>' +
-        (open ? '' : '<span class="vital-spark">' + trendSvg(metric.kind, rows, metric.pick, false) + '</span>' + legend) +
-        '<span class="vital-hint"><span class="vital-hint-tap">' + (open ? 'Tap to close' : 'Tap for months') + '</span><span class="vital-hint-hover">Hover for the month breakdown</span></span></button>' +
-        (open ? '' : pop) +
+        (open ? '' : spark + legend) +
+        '<span class="vital-hint"><span class="vital-hint-tap">' + (open ? 'Tap to close' : 'Tap for months') + '</span><span class="vital-hint-hover">Hover a bar for its month</span></span></button>' +
         expand + '</article>';
     }).join('');
     var sixOn = range === 6;
