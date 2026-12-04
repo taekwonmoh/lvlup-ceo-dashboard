@@ -48,6 +48,7 @@ import { handleRetention, isRetentionPath } from '../../src/retention-report.ts'
 import { handleMembersPipeline, isMembersPipelinePath } from '../../src/members-pipeline.ts';
 import { handleTimeclock, isTimeclockPath } from '../../src/timeclock.ts';
 import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
+import { handlePlanCatalog, isPlanCatalogPath } from '../../src/plan-catalog.ts';
 import { handleHqSummary, isHqSummaryPath } from '../../src/hq-kpis.ts';
 import { handleAudience, isAudiencePath } from '../../src/audience.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
@@ -131,6 +132,13 @@ export type CrmRuntimeEnv = {
    *  separately on. This flow NEVER charges a card, NEVER calls the gateway, and refuses
    *  to run against a live gateway. */
   CONVERSION_BILLING_ENABLED?: string;
+  /** Plan-catalog admin WRITES (plan-catalog). Off ('0', default) ships the catalog
+   *  editor dark: GET /v1/plan-catalog/plans and /addons still list the membership
+   *  plans and team / membership add-ons (staff-scoped), but every write
+   *  (create / edit / activate / delete) returns disabled and persists NOTHING.
+   *  WRITES are admin-only regardless of the flag. Editing the catalog NEVER charges
+   *  a card, calls a gateway, or schedules a draft — it is a record operation only. */
+  PLAN_CATALOG_WRITE_ENABLED?: string;
   /** Member self-service rank correction (member rank & belt system). Off ('0')
    *  ships the write path dark: the self-report and instructor-confirm endpoints
    *  return disabled and write nothing. Reads stay available. Rank is a record;
@@ -824,6 +832,28 @@ export async function dispatchCrm(input: {
     // (convert-with-plan is not a pipeline action, so the two never collide).
     if (isConversionEnrollPath(method, parts)) {
       return await handleConversionEnroll({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Plan-catalog admin (plan-catalog). The WRITE side of the plan model the
+    // conversion picker READS: GET /v1/plan-catalog/plans and /addons list the
+    // membership plans (program + frequency + tier -> one monthly rate, + offered
+    // term) and the team / membership add-ons, staff-scoped (admins see every
+    // school). POST / PATCH / DELETE create / edit / activate / delete a plan or
+    // add-on — ADMIN-ONLY and gated behind PLAN_CATALOG_WRITE_ENABLED (default
+    // '0'): while off every write returns disabled and persists nothing. Editing
+    // the catalog NEVER charges a card, calls the gateway, or schedules a draft —
+    // conversion-enroll stays the only (gated, non-charging) place a plan becomes a
+    // billing intent. Checked alongside the enroll routes under the distinct
+    // /plan-catalog prefix, so it never collides with /v1/members or /v1/enroll.
+    if (isPlanCatalogPath(method, parts)) {
+      return await handlePlanCatalog({
         method,
         parts,
         search: url.searchParams,
