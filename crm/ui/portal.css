@@ -3394,3 +3394,43 @@ body[data-app="staff"] .gd-mail-btn {
 .home-greeting { margin: 0 0 6px; }
 .home-greeting h1 { margin: 0; }
 .home-greeting .hq-dayline { margin: 2px 0 0; }
+
+/* Messages composer (staff → Messages tab). */
+.msg-compose .msg-field { display: block; margin-top: 10px; font-weight: 700; font-size: 13px; color: var(--muted); }
+.msg-compose .msg-field input,
+.msg-compose .msg-field textarea {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font: inherit;
+  color: var(--fg);
+  background: var(--card, #fff);
+  box-sizing: border-box;
+  resize: vertical;
+}
+.msg-compose [data-act="msg-send"] { margin-top: 12px; }
+.aud-segment { margin-top: 14px; }
+.aud-segment > summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 800;
+  font-size: 13px;
+}
+.aud-segment > summary::-webkit-details-marker { display: none; }
+.aud-segment > summary::before {
+  content: "";
+  width: 7px; height: 7px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.15s ease;
+}
+.aud-segment[open] > summary::before { transform: rotate(45deg); }
+.aud-segment-body { padding-top: 10px; }
+.aud-matched { align-items: center; margin: 8px 0; }

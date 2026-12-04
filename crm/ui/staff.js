@@ -4052,29 +4052,52 @@
     var basketList = ui.basket.length ? ui.basket.map(function (b) {
       return '<span class="basket-chip">' + esc(b.name) + '<button type="button" class="basket-x" data-act="aud-basket" data-id="' + esc(b.memberId) + '" data-name="' + esc(b.name) + '" aria-label="Remove ' + esc(b.name) + '">×</button></span>';
     }).join('') : '<p class="quiet">Empty. Pick students below — the basket persists as you search.</p>';
-    var c = preview.counts || {};
     var channel = ui.audChannel === 'sms' ? 'sms' : 'email';
+    var isText = channel === 'sms';
+    var n = ui.basket.length;
     var channelToggle = '<div class="chips aud-channel" role="group" aria-label="Channel">' +
-      '<button type="button" class="chip' + (channel === 'email' ? ' on' : '') + '" data-act="aud-channel" data-channel="email">✉ Email</button>' +
-      '<button type="button" class="chip' + (channel === 'sms' ? ' on' : '') + '" data-act="aud-channel" data-channel="sms">💬 Text</button></div>';
-    return hqBackNav('audience') +
-      '<h1>' + (channel === 'sms' ? 'Text audience' : 'Email audience') + '</h1><p class="lede">Build a segment by rank, age, program, and location, or hand-pick across searches. Preview only — this never ' + (channel === 'sms' ? 'texts' : 'sends') + '.</p>' +
-      channelToggle +
-      '<section class="card aud-filters"><h2>Segment</h2>' +
+      '<button type="button" class="chip' + (!isText ? ' on' : '') + '" data-act="aud-channel" data-channel="email">✉ Email</button>' +
+      '<button type="button" class="chip' + (isText ? ' on' : '') + '" data-act="aud-channel" data-channel="sms">💬 Text</button></div>';
+
+    var emptyRecipients = '<p class="quiet">No recipients yet. Select students in the Members list and choose ' + (isText ? 'Text' : 'Email') + ', or add them by filter below.</p>';
+    var recipientChips = n ? '<div class="basket-chips">' + basketList + '</div>' : emptyRecipients;
+
+    var body = ui.msgBody || '';
+    var composer = isText
+      ? '<label class="msg-field">Message<textarea id="msg-body" rows="4" maxlength="480" placeholder="Hi {first}, ...">' + esc(body) + '</textarea></label>' +
+        '<p class="meta">' + body.length + '/480 characters · {first} becomes each recipient’s first name.</p>'
+      : '<label class="msg-field">Subject<input id="msg-subject" value="' + esc(ui.msgSubject || '') + '" placeholder="Subject line"></label>' +
+        '<label class="msg-field">Message<textarea id="msg-body" rows="6" placeholder="Hi {first}, ...">' + esc(body) + '</textarea></label>' +
+        '<p class="meta">{first} becomes each recipient’s first name.</p>';
+    // Always clickable; messageSend() validates recipients + body (+ subject for
+    // email) and toasts what's missing. Avoids a stuck-disabled button while typing.
+    var sendBtn = '<button type="button" class="big primary" data-act="msg-send">Preview ' + (isText ? 'text' : 'email') + ' to ' + n + ' recipient' + (n === 1 ? '' : 's') + '</button>';
+
+    // Secondary: add recipients by filter (a segment). Collapsed once there are
+    // recipients, so the count reflects who you picked — not everyone.
+    var c = (ui.audPreview && ui.audPreview.counts) || null;
+    var matchedLine = c
+      ? '<div class="split aud-matched"><span class="meta">' + (c.matched || 0) + ' student' + ((c.matched || 0) === 1 ? '' : 's') + ' match this filter</span>' +
+        ((c.matched || 0) ? '<button type="button" class="textbtn" data-act="aud-add-matched">Add all ' + (c.matched || 0) + ' to recipients</button>' : '') + '</div>'
+      : '';
+    var segment = '<details class="card aud-segment"' + (n ? '' : ' open') + '><summary><span>Add recipients by filter</span></summary><div class="aud-segment-body">' +
       '<div class="aud-grid"><label>Program' + sel('aud-program', ui.audProgram, opts.programs) + '</label>' +
       '<label>Rank' + sel('aud-rank', ui.audRank, opts.ranks) + '</label></div>' +
       '<div class="aud-grid"><label>Min age<input id="aud-agemin" inputmode="numeric" value="' + esc(ui.audAgeMin) + '" placeholder="5"></label>' +
       '<label>Max age<input id="aud-agemax" inputmode="numeric" value="' + esc(ui.audAgeMax) + '" placeholder="12"></label></div>' +
-      '<button type="button" class="big primary" data-act="aud-resolve">Preview count</button></section>' +
-      '<section class="card aud-count"><div class="kpis"><div class="kpi"><span>Matched</span><strong>' + (c.matched || 0) + '</strong></div>' +
-      '<div class="kpi"><span>Would ' + (channel === 'sms' ? 'text' : 'send') + '</span><strong>' + (c.willSend || 0) + '</strong></div></div>' +
-      '<p class="meta">Scope: ' + esc((store.schoolScope || 'all') === 'all' ? 'All schools' : uiLib.school(store.schoolScope).name) + '. Sample first names stand in for ' + (channel === 'sms' ? 'phone numbers' : 'emails') + '.</p>' +
-      (preview.sample && preview.sample.length ? '<div class="stack">' + preview.sample.map(function (row) { return '<div class="meta aud-sample">' + esc(row.email) + '</div>'; }).join('') + (preview.truncated ? '<p class="meta">…and more</p>' : '') + '</div>' : '') +
-      '</section>' +
-      '<section class="aud-basket"><div class="split"><h2>Recipient basket · ' + ui.basket.length + '</h2>' + (ui.basket.length ? '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>' : '') + '</div>' +
-      '<div class="basket-chips">' + basketList + '</div>' +
-      '<label>Search students<input id="aud-query" placeholder="Search the sample studio" value="' + esc(ui.audQuery) + '"></label>' +
-      '<div class="stack">' + (pickRows || '<p class="quiet">No match.</p>') + '</div></section>';
+      '<button type="button" class="big" data-act="aud-resolve">Preview count</button>' + matchedLine +
+      '<label>Search students<input id="aud-query" placeholder="Search students" value="' + esc(ui.audQuery) + '"></label>' +
+      '<div class="stack">' + (pickRows || '<p class="quiet">No match.</p>') + '</div></div></details>';
+
+    return hqBackNav('audience') +
+      '<h1>Messages</h1><p class="lede">' + (isText ? 'Text' : 'Email') + ' the students you’ve picked. Preview only — this never ' + (isText ? 'texts' : 'sends') + '.</p>' +
+      channelToggle +
+      '<section class="card msg-compose"><div class="split"><h2>Recipients · ' + n + '</h2>' + (n ? '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>' : '') + '</div>' +
+      recipientChips +
+      composer +
+      sendBtn +
+      '<p class="meta">Nothing is sent — delivery is off.</p></section>' +
+      segment;
   }
 
   /* ---------------------------------------------------------------------- *
@@ -4292,7 +4315,7 @@
   }
 
   function hqBackNav(active) {
-    var items = [['members', 'Members'], ['pipeline', 'Pipeline'], ['social', 'Social'], ['audience', 'Email'], ['reviews', 'Reviews']];
+    var items = [['members', 'Members'], ['pipeline', 'Pipeline'], ['social', 'Social'], ['audience', 'Messages'], ['reviews', 'Reviews']];
     if (isAdminStaff()) items.push(['settings', 'Settings']);
     return '<div class="chips hq-subnav" aria-label="HQ surfaces">' + items.map(function (it) {
       var on = it[0] === active;
@@ -4827,12 +4850,37 @@
 
   function audBasketToggle(id, name) {
     if (!id) return;
+    captureMsgDraft();
     var at = -1;
     ui.basket.forEach(function (b, i) { if (b.memberId === id) at = i; });
     if (at >= 0) ui.basket.splice(at, 1);
     else ui.basket.push({ memberId: id, name: name || id });
     ui.audPreview = null;
     ui.holdScroll = true;
+    render();
+  }
+
+  // Keep the in-progress message text across re-renders (the composer textarea is
+  // not re-read on every keystroke).
+  function captureMsgDraft() {
+    var b = document.getElementById('msg-body');
+    if (b) ui.msgBody = b.value;
+    var s = document.getElementById('msg-subject');
+    if (s) ui.msgSubject = s.value;
+  }
+
+  // Preview-send the composed message to the recipient basket. Delivery is OFF, so
+  // this never sends — it confirms what WOULD go out.
+  function messageSend() {
+    captureMsgDraft();
+    var isText = ui.audChannel === 'sms';
+    var n = ui.basket.length;
+    var body = (ui.msgBody || '').trim();
+    if (!n) { toast('bad', 'Add at least one recipient first.'); return; }
+    if (!body) { toast('bad', 'Write a message first.'); return; }
+    if (!isText && !(ui.msgSubject || '').trim()) { toast('bad', 'Add a subject first.'); return; }
+    var verb = isText ? 'text' : 'email';
+    toast('ok', 'Preview: would ' + verb + ' ' + n + ' recipient' + (n === 1 ? '' : 's') + '. Delivery is off — nothing was sent.');
     render();
   }
 
@@ -5060,10 +5108,20 @@
       audResolve();
       return;
     }
-    if (act === 'aud-channel') { ui.audChannel = el.getAttribute('data-channel') === 'sms' ? 'sms' : 'email'; render(); return; }
+    if (act === 'aud-channel') { captureMsgDraft(); ui.audChannel = el.getAttribute('data-channel') === 'sms' ? 'sms' : 'email'; render(); return; }
     if (act === 'roster-bulk') { rosterBulk(el.getAttribute('data-action')); return; }
     if (act === 'aud-basket') { audBasketToggle(el.getAttribute('data-id'), el.getAttribute('data-name')); return; }
-    if (act === 'aud-basket-clear') { ui.basket = []; ui.audPreview = null; ui.reviewPreview = null; render(); return; }
+    if (act === 'aud-basket-clear') { ui.basket = []; ui.audPreview = null; ui.reviewPreview = null; ui.msgBody = ''; ui.msgSubject = ''; render(); return; }
+    if (act === 'msg-send') { messageSend(); return; }
+    if (act === 'aud-add-matched') {
+      var matched = (ui.audPreview && ui.audPreview._matched) || [];
+      var have = {}; ui.basket.forEach(function (b) { have[b.memberId] = true; });
+      var added = 0;
+      matched.forEach(function (s) { if (!have[s.memberId]) { ui.basket.push({ memberId: s.memberId, name: s.name }); added += 1; } });
+      toast('ok', added ? (added + ' added to recipients.') : 'Those are already recipients.');
+      render();
+      return;
+    }
     // --- Financials → Payroll (record / calc / export only; never pays) ---
     if (act === 'money-view') {
       ui.moneyView = el.getAttribute('data-view') === 'payroll' ? 'payroll' : 'billing';
@@ -6343,6 +6401,8 @@
       var ab = document.getElementById('aud-query');
       if (ab) { ab.focus(); ab.setSelectionRange(ab.value.length, ab.value.length); }
     }
+    if (event.target.id === 'msg-body') ui.msgBody = event.target.value;
+    if (event.target.id === 'msg-subject') ui.msgSubject = event.target.value;
     if (event.target.id === 'ask-q' || event.target.id === 'metrics-q') ui.askText = event.target.value;
     if (event.target.id === 'quiz-person') ui.quizPerson = event.target.value;
     if (window.CrmHousehold && event.target.closest && event.target.closest('#hh-card')) window.CrmHousehold.typed();
