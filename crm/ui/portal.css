@@ -2412,11 +2412,101 @@ h4.hq-sub { margin: 12px 0 6px; }
 .hq-card .ico { width: 24px; height: 24px; flex: none; color: var(--accent); }
 .hq-card strong { display: block; font-weight: 800; letter-spacing: -0.02em; }
 .hq-card .meta { margin-top: 2px; }
-.teach-list { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
 .ev-list { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); margin-bottom: 4px; }
-.teach-row { display: flex; align-items: center; gap: 10px; padding: 12px 14px; margin: 0; }
-.teach-row .avatar { width: 34px; height: 34px; flex: none; display: flex; align-items: center; justify-content: center; font-weight: 800; }
-.teach-row.unassigned { border-style: dashed; }
+/* Teaching today: one labeled column per school. LVLUP is its own row of
+   columns; Go Ninja sits in a second group so those classes stay visible. */
+.teach-wrap { margin: 0 0 4px; }
+.teach-board { display: flex; flex-direction: column; gap: 16px; }
+.teach-kicker {
+  margin: 0 0 8px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.teach-cols {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+.teach-cols[data-cols="1"] { grid-template-columns: minmax(0, 1fr); }
+.teach-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--accent);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.teach-brand-ninja .teach-col { border-top-color: var(--green); }
+.teach-col.is-empty {
+  border-style: dashed;
+  border-top-style: solid;
+  box-shadow: none;
+}
+.teach-col-head {
+  padding: 10px 12px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+}
+.teach-col.is-empty .teach-col-head { border-bottom-style: dashed; }
+.teach-col-head h4 {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+.teach-slots { list-style: none; margin: 0; padding: 0; }
+.teach-slot { padding: 10px 12px 9px; border-top: 1px solid var(--line); }
+.teach-slot:first-child { border-top: 0; }
+.teach-who {
+  display: block;
+  font-family: var(--sans);
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.teach-meta {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+.teach-when { font-variant-numeric: tabular-nums; font-weight: 750; }
+.teach-slot.unassigned { background: var(--warn-bg); }
+.teach-slot.unassigned .teach-who { color: var(--warn-ink); }
+.teach-empty {
+  margin: 0;
+  padding: 16px 12px 18px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 750;
+}
+@media (min-width: 700px) {
+  .teach-cols[data-cols="1"] { grid-template-columns: minmax(0, 420px); }
+  .teach-cols[data-cols="2"],
+  .teach-cols[data-cols="3"],
+  .teach-cols[data-cols="4"],
+  .teach-cols[data-cols="5"],
+  .teach-cols[data-cols="6"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (min-width: 1200px) {
+  .teach-cols[data-cols="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .teach-cols[data-cols="4"],
+  .teach-cols[data-cols="5"],
+  .teach-cols[data-cols="6"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 .ev-row .bar { margin: 8px 0 4px; }
 
 /* Quick punch */

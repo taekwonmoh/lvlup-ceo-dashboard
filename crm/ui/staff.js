@@ -2623,6 +2623,137 @@
       '</div>';
   }
 
+  // Schools that get a Teaching today column. The owner "all schools" view
+  // keeps every in-scope school, including one with an empty day. A picker
+  // set to one school does not invent empty columns for the others.
+  function teachColumnSchools() {
+    var list = (window.LvlupSchoolHome && window.LvlupSchoolHome.SCHOOLS) || [];
+    var scope = store.schoolScope || 'all';
+    var allowed = ui.allowedSchools;
+    return list.filter(function (school) {
+      if (allowed && allowed.length && allowed.indexOf(school.id) < 0) return false;
+      if (scope !== 'all' && school.id !== scope) return false;
+      return true;
+    });
+  }
+
+  function teachBrand(school) {
+    var brand = String(school.brand || '').toLowerCase();
+    if (brand === 'goninja' || brand === 'go ninja') return 'goninja';
+    if (String(school.id || '').indexOf('goninja') === 0) return 'goninja';
+    return 'lvlup';
+  }
+
+  // Minutes after midnight in America/Chicago, so HH:MM sample times and
+  // live ISO instants sort onto the same clock the card displays.
+  function teachMinutes(startsAt) {
+    var raw = String(startsAt || '');
+    var clock = raw.match(/^(\d{1,2}):(\d{2})/);
+    if (clock && raw.indexOf('T') < 0 && raw.length <= 8) return Number(clock[1]) * 60 + Number(clock[2]);
+    var ms = Date.parse(raw);
+    if (isNaN(ms)) return 24 * 60 + 59;
+    try {
+      var parts = new Intl.DateTimeFormat('en-US', {
+        hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'America/Chicago',
+      }).formatToParts(new Date(ms));
+      var h = 0;
+      var m = 0;
+      parts.forEach(function (part) {
+        if (part.type === 'hour') h = Number(part.value) % 24;
+        if (part.type === 'minute') m = Number(part.value);
+      });
+      return h * 60 + m;
+    } catch (err) {
+      return 24 * 60 + 59;
+    }
+  }
+
+  function teachTimeLabel(startsAt) {
+    if (!startsAt) return '';
+    var raw = String(startsAt);
+    if (/^\d{1,2}:\d{2}/.test(raw) && raw.indexOf('T') < 0) return rules.prettyTime(raw.slice(0, 5));
+    var ms = Date.parse(raw);
+    if (isNaN(ms)) return '';
+    try {
+      return new Intl.DateTimeFormat('en-US', {
+        hour: 'numeric', minute: '2-digit', timeZone: 'America/Chicago',
+      }).format(new Date(ms));
+    } catch (err) {
+      return '';
+    }
+  }
+
+  function sortTeachSlots(list) {
+    list.sort(function (a, b) {
+      var delta = teachMinutes(a.startsAt) - teachMinutes(b.startsAt);
+      if (delta) return delta;
+      return String(a.title || '').localeCompare(String(b.title || ''));
+    });
+  }
+
+  function teachSlotHtml(slot) {
+    var who = slot.instructor && String(slot.instructor).trim();
+    var when = teachTimeLabel(slot.startsAt);
+    var title = slot.title || 'Class';
+    var detail = (when ? '<span class="teach-when">' + esc(when) + '</span> · ' : '') + esc(title);
+    if (slot.status === 'cancelled') detail += ' · Cancelled';
+    var name = who ? esc(who) : 'Unassigned';
+    return '<li class="teach-slot' + (who ? '' : ' unassigned') + '"><strong class="teach-who">' + name + '</strong>' +
+      '<span class="teach-meta">' + detail + '</span></li>';
+  }
+
+  function teachColumnHtml(school, slots) {
+    var body = slots.length
+      ? '<ol class="teach-slots">' + slots.map(teachSlotHtml).join('') + '</ol>'
+      : '<p class="teach-empty">No classes</p>';
+    return '<section class="teach-col' + (slots.length ? '' : ' is-empty') + '">' +
+      '<header class="teach-col-head"><h4>' + esc(school.name) + '</h4></header>' + body + '</section>';
+  }
+
+  function teachingTodayHtml(slots) {
+    var schools = teachColumnSchools().map(function (school) {
+      return { id: school.id, name: school.name, brand: school.brand };
+    });
+    var byId = {};
+    schools.forEach(function (school) { byId[school.id] = []; });
+    var extraMap = {};
+    (slots || []).forEach(function (slot) {
+      var id = slot.locationId || '';
+      if (byId[id]) {
+        byId[id].push(slot);
+        return;
+      }
+      if (!extraMap[id]) {
+        var place = id ? uiLib.school(id) : null;
+        var named = place && place.name && place.name !== id;
+        extraMap[id] = {
+          id: id,
+          name: named ? place.name : (id ? id : 'No school'),
+          brand: (place && place.brand) || (String(id).indexOf('goninja') === 0 ? 'goninja' : 'lvlup'),
+        };
+        schools.push(extraMap[id]);
+        byId[id] = [];
+      }
+      byId[id].push(slot);
+    });
+    Object.keys(byId).forEach(function (id) { sortTeachSlots(byId[id]); });
+    if (!schools.length) return '<p class="quiet">No classes on the board today for this scope.</p>';
+
+    var lvlup = schools.filter(function (school) { return teachBrand(school) !== 'goninja'; });
+    var ninja = schools.filter(function (school) { return teachBrand(school) === 'goninja'; });
+    var both = lvlup.length && ninja.length;
+    function group(label, rows, kind) {
+      if (!rows.length) return '';
+      var kicker = (both || rows.length > 1)
+        ? '<p class="teach-kicker">' + esc(label) + '</p>'
+        : '';
+      var cols = rows.map(function (school) { return teachColumnHtml(school, byId[school.id] || []); }).join('');
+      return '<section class="teach-brand' + (kind === 'goninja' ? ' teach-brand-ninja' : '') + '" aria-label="' + esc(label) + '">' +
+        kicker + '<div class="teach-cols" data-cols="' + rows.length + '">' + cols + '</div></section>';
+    }
+    return '<div class="teach-board">' + group('LVLUP', lvlup, 'lvlup') + group('Go Ninja', ninja, 'goninja') + '</div>';
+  }
+
   function hqSummarySection() {
     var summary = hqData();
     var brands = summary.brands || [];
@@ -2637,12 +2768,7 @@
     }).join('');
 
     var slots = summary.classesToday || [];
-    var teaching = slots.length ? slots.map(function (slot) {
-      var who = slot.instructor || 'Unassigned';
-      var cls = (slot.startsAt ? rules.prettyTime(slot.startsAt) + ' · ' : '') + slot.title + ' · ' + uiLib.school(slot.locationId).name;
-      return '<div class="card teach-row' + (slot.instructor ? '' : ' unassigned') + '"><span class="avatar belt-gold">' + esc(String(who).slice(0, 1)) + '</span>' +
-        '<div><strong>' + esc(who) + '</strong><span class="meta">' + esc(cls) + '</span></div></div>';
-    }).join('') : '<p class="quiet">No classes on the board today for this scope.</p>';
+    var teaching = teachingTodayHtml(slots);
 
     var events = summary.upcomingEvents || [];
     var eventRows = events.length ? events.map(function (ev) {
@@ -2659,7 +2785,7 @@
       revBlocks +
       hqDetailPanel(summary) +
       hqLaunchRow() +
-      '<h3 class="hq-sub">Teaching today</h3><div class="teach-list">' + teaching + '</div>' +
+      '<div class="teach-wrap"><h3 class="hq-sub">Teaching today</h3>' + teaching + '</div>' +
       '<h3 class="hq-sub">Upcoming events · fill</h3><div class="ev-list">' + eventRows + '</div>' +
       '</section>';
   }
