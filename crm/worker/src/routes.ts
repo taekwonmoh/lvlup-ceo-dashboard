@@ -1033,7 +1033,10 @@ export async function dispatchCrm(input: {
     // six (display name, brand, active); /admin/programs surfaces the program /
     // tier / team taxonomy and links to the plan catalog for pricing (no second
     // pricing model). GET /v1/admin/bookings/:id and /admin/membership/:id return
-    // the sample GymDesk policy for that school. Every endpoint is ADMIN-ONLY
+    // the sample GymDesk policy for that school. GET /v1/admin/tax-rates lists each
+    // school's sales-tax rate (reusing migration 044's tax_rates columns, no new
+    // table) with the read-only taxable-category reference, and PUT
+    // /v1/admin/tax-rates/:id sets one. Every endpoint is ADMIN-ONLY
     // (reads included); the writes (add / edit / deactivate staff, edit a
     // location's name / active, and the booking / membership patches) are gated
     // behind ADMIN_SETTINGS_WRITE_ENABLED (default '0') — while off they return

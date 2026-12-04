@@ -2797,6 +2797,26 @@ h4.hq-sub { margin: 12px 0 6px; }
 .admin-link { gap: 6px; }
 .admin-section h3 { margin: 0 0 6px; }
 
+/* Sales-tax panel (admin settings) — reuses the card/badge tokens. */
+.admin-tabs-policy { margin-top: 6px; }
+.admin-tax-list { gap: 10px; }
+.admin-tax { gap: 8px; }
+.admin-tax-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
+.admin-tax-grid label { display: flex; flex-direction: column; gap: 4px; font-size: .82rem; color: var(--muted); }
+.admin-tax-grid input { width: 100%; }
+.admin-tax-grid .admin-tax-active { flex-direction: row; align-items: center; gap: 6px; color: var(--ink); align-self: end; }
+.admin-tax-grid .admin-tax-active input { width: auto; }
+
+/* Membership lifecycle (freeze / transfer) on a member's record. */
+.life-card { gap: 8px; }
+.life-form { gap: 8px; margin-top: 4px; background: var(--surface-2); }
+.life-form label { display: flex; flex-direction: column; gap: 4px; font-size: .82rem; color: var(--muted); }
+.life-form input, .life-form select { width: 100%; }
+.life-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
+@media (max-width: 540px) {
+  .admin-tax-grid, .life-row { grid-template-columns: 1fr; }
+}
+
 /* GymDesk-style booking and membership rows. Staff desk only. */
 body[data-app="staff"] .segment.admin-tabs {
   display: flex;
