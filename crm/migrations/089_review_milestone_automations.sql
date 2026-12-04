@@ -45,9 +45,9 @@
 -- role (the API pool) reaches it.
 --
 -- Additive and idempotent: both tables, their indexes, and the RLS enablement are created
--- only when absent; no shipped table is altered or dropped. Numbered 083 (079 is the latest
+-- only when absent; no shipped table is altered or dropped. Numbered 089 (079 is the latest
 -- committed; 080-082 are left clear for sibling sessions in flight, so this takes the next
--- unclaimed slot). The ordered Supabase copy would be 20261204000083_review_milestone_automations.sql.
+-- unclaimed slot). The ordered Supabase copy would be 20261204000089_review_milestone_automations.sql.
 --   * Do not apply to Supabase project xxyndswrierztzdbjvrd or any other live database.
 --   * Do not deploy it. Local tests may read this file; they do not need Postgres.
 --   * Performs no deletion of shipped data. Does not enable charging, deletion, delivery,

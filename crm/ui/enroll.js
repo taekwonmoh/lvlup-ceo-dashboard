@@ -319,9 +319,196 @@
     return '<label class="enp-field"><span>' + esc(label) + '</span><input type="' + type + '" data-enp="' + key + '" value="' + esc(val) + '"></label>';
   }
 
+  // ───────────────────── Family multi-member enrollment ─────────────────────
+  // One parent enrolls SEVERAL children in one pass (each with their own plan),
+  // or adds a new child to their existing household — sibling rates applied
+  // across the set, ONE payer for the family, no profile switching. Sample
+  // preview: nothing is charged. The sibling model mirrors the family-enroll
+  // backend (1st child list price, 2nd 10% off, 3rd+ 20% off).
+  var SIBLING_SECOND_BPS = 1000;
+  var SIBLING_THIRD_PLUS_BPS = 2000;
+
+  function siblingOffCents(rank, cents) {
+    if (rank <= 1 || cents <= 0) return 0;
+    var bps = rank === 2 ? SIBLING_SECOND_BPS : SIBLING_THIRD_PLUS_BPS;
+    return Math.min(cents, Math.round(cents * bps / 10000));
+  }
+  function siblingLabel(rank) {
+    if (rank === 2) return '2nd child · 10% off';
+    if (rank >= 3) return '3rd+ child · 20% off';
+    return '';
+  }
+
+  // A sample existing household for the "add to my household" path — these
+  // occupy the earliest sibling ranks, so a new child picks up at the next rank.
+  function sampleSiblings(school) {
+    return [{ name: brandOf(school) === 'Go Ninja' ? 'Mia (Movement Academy)' : 'Mia (Taekwondo)' }];
+  }
+
+  // Price each new child by its household rank. Existing siblings shift the rank.
+  function familyQuote(st) {
+    var startRank = (st.mode === 'existing' ? st.siblings.length : 0) + 1;
+    var lines = st.kids.map(function (kid, i) {
+      var m = membershipById(st.school, kid.plan) || membershipsFor(st.school, 'new')[0] || null;
+      var base = m ? m.cents : 0;
+      var rank = startRank + i;
+      var off = siblingOffCents(rank, base);
+      return {
+        id: kid.id, name: kid.name, plan: m, rank: rank,
+        baseCents: base, discountCents: off, dueCents: Math.max(0, base - off),
+        every: m ? m.every : 'mo', siblingLabel: off > 0 ? siblingLabel(rank) : '',
+      };
+    });
+    var subtotal = lines.reduce(function (s, l) { return s + l.baseCents; }, 0);
+    var discount = lines.reduce(function (s, l) { return s + l.discountCents; }, 0);
+    return { lines: lines, subtotalCents: subtotal, discountCents: discount, totalCents: subtotal - discount };
+  }
+
+  var famState = null;
+  function newKid() { return { id: 'k' + Math.random().toString(36).slice(2, 8), name: '', plan: '' }; }
+  function defaultKid(school) { var k = newKid(); k.plan = (membershipsFor(school, 'new')[0] || {}).id || ''; return k; }
+
+  function mountFamily(hostId) {
+    var host = document.getElementById(hostId || 'app');
+    if (!host) return;
+    var sel = decodeHash();
+    var school = (sel && sel.school) || 'waunakee';
+    famState = {
+      mode: 'new',
+      school: school,
+      siblings: sampleSiblings(school),
+      kids: [defaultKid(school)],
+      payer: { parent: (sel && sel.family) || '', email: '' },
+      waiver: false,
+      cardOnFile: false,
+      step: 'build',
+    };
+    renderFamily(host);
+  }
+
+  function famValid(st) {
+    if (!st.payer.parent.trim() || !/.+@.+\..+/.test(st.payer.email) || !st.waiver) return false;
+    if (!st.kids.length) return false;
+    return st.kids.every(function (k) { return k.name.trim() && k.plan; });
+  }
+
+  function renderFamily(host) {
+    var st = famState;
+    var school = schoolById(st.school);
+    var brandClass = school.brand === 'Go Ninja' ? 'ninja' : 'lvlup';
+    var q = familyQuote(st);
+
+    if (st.step === 'done') {
+      var names = st.kids.map(function (k) { return k.name.trim() || 'Your child'; });
+      var joined = names.length === 1 ? names[0] : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
+      host.innerHTML = '<div class="enp ' + brandClass + '"><div class="enp-done">' +
+        '<div class="enp-check">✓</div><h1>' + (names.length > 1 ? 'Your family is enrolled!' : 'You’re enrolled!') + '</h1>' +
+        '<p>' + esc(joined) + ' ' + (names.length > 1 ? 'are' : 'is') + ' all set at ' + esc(school.name) + ', on one family account.</p>' +
+        '<div class="enp-sandbox">Sample preview — nothing was charged.</div></div></div>';
+      return;
+    }
+
+    var h = '<div class="enp ' + brandClass + '">';
+    h += '<div class="enp-top"><span class="enp-brand">' + esc(school.brand) + '</span><span class="enp-school">' + esc(school.name) + '</span></div>';
+    h += '<div class="enp-intro"><h1 class="enp-h1">Enroll your family</h1><p class="enp-sub">Add everyone in one pass — one account, one card, sibling pricing applied automatically.</p></div>';
+
+    // Mode: new household vs add to an existing one.
+    h += '<div class="enp-seg" role="tablist">' +
+      '<button type="button" class="enp-seg-btn' + (st.mode === 'new' ? ' on' : '') + '" data-fam="mode" data-v="new">New family</button>' +
+      '<button type="button" class="enp-seg-btn' + (st.mode === 'existing' ? ' on' : '') + '" data-fam="mode" data-v="existing">Add to my household</button>' +
+      '</div>';
+
+    // School.
+    h += '<label class="enp-field"><span>School</span><select data-fam="school">' +
+      SCHOOLS.map(function (o) { return '<option value="' + o.id + '"' + (o.id === st.school ? ' selected' : '') + '>' + esc(o.name) + '</option>'; }).join('') +
+      '</select></label>';
+
+    // Existing household (sets the starting sibling rank).
+    if (st.mode === 'existing') {
+      h += '<div class="enp-card enp-household"><div class="enp-house-h">Your household</div>' +
+        st.siblings.map(function (s) { return '<div class="enp-house-row">' + esc(s.name) + '<span class="enp-house-tag">Enrolled</span></div>'; }).join('') +
+        '<p class="enp-house-note">New children you add below join this account and pick up the sibling rate.</p></div>';
+    }
+
+    // Children.
+    h += '<div class="enp-card"><h2>Children to enroll</h2>';
+    h += st.kids.map(function (kid, i) {
+      var line = q.lines[i];
+      var rowH = '<div class="enp-kid" data-kid="' + kid.id + '">';
+      rowH += '<div class="enp-kid-head"><span class="enp-kid-num">Child ' + (i + 1) + '</span>' +
+        (st.kids.length > 1 ? '<button type="button" class="enp-kid-x" data-fam="remove" data-v="' + kid.id + '" aria-label="Remove child">Remove</button>' : '') + '</div>';
+      rowH += '<label class="enp-field"><span>Name</span><input type="text" data-fam="kidname" data-v="' + kid.id + '" value="' + esc(kid.name) + '" placeholder="Child’s name"></label>';
+      rowH += '<label class="enp-field"><span>Program</span><select data-fam="kidplan" data-v="' + kid.id + '">' +
+        membershipsFor(st.school, 'new').map(function (m) {
+          return '<option value="' + m.id + '"' + (m.id === kid.plan ? ' selected' : '') + '>' + esc(m.name) + ' · ' + money(m.cents) + '/' + everyLabel(m.every) + '</option>';
+        }).join('') + '</select></label>';
+      if (line && line.siblingLabel) rowH += '<div class="enp-kid-sib">★ ' + esc(line.siblingLabel) + '</div>';
+      rowH += '</div>';
+      return rowH;
+    }).join('');
+    h += '<button type="button" class="enp-add" data-fam="add">＋ Add another child</button></div>';
+
+    // Family total.
+    h += '<div class="enp-card enp-summary"><div class="enp-sum-title">Family total</div>';
+    q.lines.forEach(function (line) {
+      var nm = (line.name.trim() || 'Child') + (line.plan ? ' · ' + line.plan.name : '');
+      h += '<div class="enp-sum-row"><span>' + esc(nm) + '</span><strong>' + money(line.baseCents) + '</strong></div>';
+      if (line.discountCents > 0) h += '<div class="enp-sum-row off"><span>' + esc(line.siblingLabel) + '</span><strong>−' + money(line.discountCents) + '</strong></div>';
+    });
+    if (q.discountCents > 0) h += '<div class="enp-sum-row sib-total"><span>Sibling savings</span><strong>−' + money(q.discountCents) + '</strong></div>';
+    var every = (q.lines[0] && q.lines[0].every) || 'mo';
+    h += '<div class="enp-price">' + money(q.totalCents) + '<small>/' + everyLabel(every) + ' · whole family</small></div>';
+    h += '<div class="enp-payer">One card on file for the whole family — ' + st.kids.length + ' ' + (st.kids.length === 1 ? 'child' : 'children') + ', one payment.</div></div>';
+
+    // One payer + waiver.
+    h += '<div class="enp-card"><h2>One payer for the family</h2>' +
+      '<label class="enp-field"><span>Parent / guardian</span><input type="text" data-fam="parent" value="' + esc(st.payer.parent) + '"></label>' +
+      '<label class="enp-field"><span>Email</span><input type="email" data-fam="email" value="' + esc(st.payer.email) + '"></label>' +
+      '<div class="enp-sandbox small">Sandbox — this never charges a card. One card would cover every child above.</div>' +
+      '<label class="enp-check-row"><input type="checkbox" data-fam="waiver"' + (st.waiver ? ' checked' : '') + '> I agree to the liability waiver for everyone enrolling.</label></div>';
+
+    var ok = famValid(st);
+    h += '<button type="button" class="enp-submit' + (ok ? '' : ' off') + '" data-fam="submit"' + (ok ? '' : ' disabled') + '>' +
+      (st.kids.length > 1 ? 'Enroll all ' + st.kids.length + ' children' : 'Enroll') + '</button>';
+    h += '<p class="enp-foot">Sample preview on staff.lvlupma.com. Not a real enrollment.</p></div>';
+
+    host.innerHTML = h;
+    wireFamily(host);
+  }
+
+  function wireFamily(host) {
+    var st = famState;
+    host.querySelectorAll('[data-fam]').forEach(function (el) {
+      var k = el.getAttribute('data-fam');
+      if (k === 'mode') el.addEventListener('click', function () { st.mode = el.getAttribute('data-v'); renderFamily(host); });
+      else if (k === 'school') el.addEventListener('change', function () {
+        st.school = el.value; st.siblings = sampleSiblings(st.school);
+        st.kids.forEach(function (kid) { kid.plan = (membershipsFor(st.school, 'new')[0] || {}).id || ''; });
+        renderFamily(host);
+      });
+      else if (k === 'add') el.addEventListener('click', function () { st.kids.push(defaultKid(st.school)); renderFamily(host); });
+      else if (k === 'remove') el.addEventListener('click', function () { st.kids = st.kids.filter(function (kid) { return kid.id !== el.getAttribute('data-v'); }); if (!st.kids.length) st.kids = [defaultKid(st.school)]; renderFamily(host); });
+      else if (k === 'kidplan') el.addEventListener('change', function () { var kid = findKid(el.getAttribute('data-v')); if (kid) { kid.plan = el.value; renderFamily(host); } });
+      else if (k === 'kidname') el.addEventListener('input', function () { var kid = findKid(el.getAttribute('data-v')); if (kid) { kid.name = el.value; refreshFamilySubmit(host); } });
+      else if (k === 'parent') el.addEventListener('input', function () { st.payer.parent = el.value; refreshFamilySubmit(host); });
+      else if (k === 'email') el.addEventListener('input', function () { st.payer.email = el.value; refreshFamilySubmit(host); });
+      else if (k === 'waiver') el.addEventListener('change', function () { st.waiver = el.checked; refreshFamilySubmit(host); });
+      else if (k === 'submit') el.addEventListener('click', function () { if (famValid(st)) { st.step = 'done'; renderFamily(host); } });
+    });
+  }
+  function findKid(id) { return famState.kids.filter(function (k) { return k.id === id; })[0] || null; }
+  function refreshFamilySubmit(host) {
+    var btn = host.querySelector('[data-fam="submit"]');
+    if (!btn) return;
+    var ok = famValid(famState);
+    btn.classList.toggle('off', !ok);
+    btn.disabled = !ok;
+  }
+
   root.CrmEnroll = {
     SCHOOLS: SCHOOLS, MEMBERSHIPS: MEMBERSHIPS, DISCOUNTS: DISCOUNTS, PATHS: PATHS,
     quote: quote, enrollUrl: enrollUrl, membershipsFor: membershipsFor, discountsFor: discountsFor,
-    openDesk: openDesk, closeDesk: closeDesk, mountPhone: mountPhone,
+    siblingOffCents: siblingOffCents, familyQuote: familyQuote,
+    openDesk: openDesk, closeDesk: closeDesk, mountPhone: mountPhone, mountFamily: mountFamily,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

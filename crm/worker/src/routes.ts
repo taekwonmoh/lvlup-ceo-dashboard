@@ -13,6 +13,7 @@ import { financialReport, financialsSummary, scopeAllowed, schoolsInScope } from
 import { handleGrowthHttp } from '../../src/growth-routes.ts';
 import { handleQuickbooksHttp } from '../../src/qbo-export-routes.ts';
 import { handleAccounting, isAccountingPath } from '../../src/accounting-export.ts';
+import { handleReports, isReportsPath } from '../../src/reports.ts';
 import { homeSummary, previewPaymentRetry } from '../../src/home.ts';
 import { loadTuitionSource, normalizeMonths, scheduledTuitionReport, TuitionInputError } from '../../src/scheduled-tuition.ts';
 import { quoteBooking, type PromoCode } from '../../src/pricing.ts';
@@ -49,7 +50,9 @@ import { handleWaiverCoverage, isWaiverCoveragePath } from '../../src/waiver-cov
 import { handleRetention, isRetentionPath } from '../../src/retention-report.ts';
 import { handleMembersPipeline, isMembersPipelinePath } from '../../src/members-pipeline.ts';
 import { handleTimeclock, isTimeclockPath } from '../../src/timeclock.ts';
+import { handlePayroll, isPayrollPath } from '../../src/payroll.ts';
 import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
+import { handleFamilyEnroll, isFamilyEnrollPath } from '../../src/family-enroll.ts';
 import { handleMembershipLifecycle, isMembershipLifecyclePath } from '../../src/membership-lifecycle.ts';
 import { handlePlanCatalog, isPlanCatalogPath } from '../../src/plan-catalog.ts';
 import { handleAdminSettings, isAdminSettingsPath } from '../../src/admin-settings.ts';
@@ -61,6 +64,7 @@ import { handleMemberGroups, isMemberGroupsPath } from '../../src/member-groups.
 import { handleBulkAction, isBulkActionPath } from '../../src/bulk-actions.ts';
 import { handleReviewRequests, isReviewRequestsPath } from '../../src/review-requests.ts';
 import { handleReviewAutomation, isReviewAutomationPath } from '../../src/review-automation.ts';
+import { handleIncidents, isIncidentsPath } from '../../src/incidents.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -149,6 +153,14 @@ export type CrmRuntimeEnv = {
    *  from the dashboard's Firebase ceo/timeclock. A punch is a worked-time
    *  record; nothing here ever charges a card or touches billing. */
   TIMECLOCK_ENABLED?: string;
+  /** CRM payroll WRITES (payroll). Off ('0', default) ships payroll read-only:
+   *  GET /v1/payroll/rates, /run and /run.csv still compute gross from the time
+   *  clock's punch rows × each staff member's effective-dated hourly rate, but
+   *  PUT /v1/payroll/rates (rate edits) and POST /v1/payroll/run (persisting a
+   *  run) return disabled and write nothing. Payroll is a RECORD + CALCULATION +
+   *  EXPORT only — it never moves money, has no payout rail, and every response
+   *  carries paid:false / charged:false. Admin/finance scoped. */
+  PAYROLL_ENABLED?: string;
   /** Trial conversion -> plan selection + billing setup (conversion-enroll). Off
    *  ('0', default) records the chosen plan + a billing INTENT and creates the member
    *  on convert-with-plan / self-serve convert, but the membership carries NO scheduled
@@ -217,6 +229,14 @@ export type CrmRuntimeEnv = {
    *  imports no send client, so nothing can leave the Worker regardless. Reads (links,
    *  campaign status) stay available. Nothing here ever charges a card. */
   REVIEW_REQUESTS_ENABLED?: string;
+  /** Incident reports (incidents). Off ('0', default) ships the WRITE path dark: logging
+   *  an incident against a member, updating its follow-up status / guardian-notified flag,
+   *  and adding a follow-up note return { disabled: true } and persist NOTHING. Reads (an
+   *  incident, a member's incidents, a location's incidents) stay available. Staff/admin
+   *  only; every read/write is scoped to the actor's locations through the shared member
+   *  loader. An incident is a record — nothing here charges a card, calls a gateway, or
+   *  sends a message; the guardian-notified flag is a RECORD only. */
+  INCIDENTS_ENABLED?: string;
   /** Staff Add/Edit/Delete Event persistence (events-admin). Off ('0', default) keeps
    *  the create/edit/delete path a PREVIEW: it validates + maps the dashboard form and
    *  returns the event, but persists NOTHING. On ('1') it INSERTs/UPDATEs/DELETEs the
@@ -1007,6 +1027,28 @@ export async function dispatchCrm(input: {
         env,
       });
     }
+    // Incident reports (incidents). The old dashboard lets a staffer LOG an injury /
+    // behavior incident against a student and track its follow-up; the CRM had no
+    // equivalent. POST /v1/incidents logs one against a member (the member is loaded with
+    // the shared scoped loader, so a member outside the actor's locations is refused). GET
+    // /v1/incidents?member=&location= lists incidents scoped to the actor's locations; GET
+    // /v1/incidents/:id reads one with its follow-up notes; PATCH /v1/incidents/:id sets the
+    // follow-up status, flips the guardian-notified RECORD flag, and/or adds a follow-up
+    // note. Staff/admin only. WRITES are gated OFF by INCIDENTS_ENABLED (default '0') and
+    // return { disabled: true } while off; reads stay available. An incident is a record —
+    // nothing here charges a card, calls a gateway, or sends a message. (The staff UI to
+    // log / view incidents is a follow-up; this ships the backend only.)
+    if (isIncidentsPath(method, parts)) {
+      return await handleIncidents({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        db: pool as unknown as SqlPool,
+        env,
+      });
+    }
     // CRM time clock (timeclock). The CRM's OWN staff clock behind the staff-desk
     // clock UI and the Home quick-punch — SEPARATE from the dashboard's Firebase
     // ceo/timeclock. POST /v1/timeclock/clock-in and /clock-out open and close the
@@ -1019,6 +1061,27 @@ export async function dispatchCrm(input: {
     // is a worked-time record; nothing here charges a card or touches billing.
     if (isTimeclockPath(method, parts)) {
       return await handleTimeclock({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // CRM payroll (payroll). Turns the time clock's punch rows into what to PAY:
+    // GET /v1/payroll/rates lists per-staff effective-dated hourly rates; GET
+    // /v1/payroll/run computes, for each staff member in scope, worked hours ×
+    // the rate effective on each day = gross; GET /v1/payroll/run.csv is that run
+    // as a CSV download. The WRITES — PUT /v1/payroll/rates (edit a rate) and POST
+    // /v1/payroll/run (persist a run snapshot) — are gated OFF by PAYROLL_ENABLED
+    // (default '0') and return disabled while off, with the computed preview still
+    // included. Admin/finance only (assertFinance), school-scoped. Payroll is a
+    // RECORD + CALCULATION + EXPORT only: there is no payout rail and nothing here
+    // charges a card or pays anyone — every response carries paid:false.
+    if (isPayrollPath(method, parts)) {
+      return await handlePayroll({
         method,
         parts,
         search: url.searchParams,
@@ -1049,6 +1112,33 @@ export async function dispatchCrm(input: {
         search: url.searchParams,
         actor,
         body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Family multi-member enrollment + link-to-existing-household (family-enroll).
+    // The owner's GymDesk pain point: linked family members have to SWITCH PROFILES
+    // to enroll each kid. POST /v1/enroll/family enrolls SEVERAL children in one
+    // pass (each with their own plan), applies the sibling rate across the set, and
+    // sets up ONE payer for the family; POST /v1/families/:id/members adds a NEW kid
+    // to an EXISTING household at the sibling rate. It builds on the family/member
+    // model (household/forms) and the conversion-enroll plan + billing-intent path —
+    // it does NOT fork them. Scope: a guardian/member may only enroll into THEIR OWN
+    // family; staff/admin may enroll for any (location scoped per plan). Gated by the
+    // REUSED CONVERSION_BILLING_ENABLED (default '0', NO new charge flag): off ⇒ the
+    // family + members + plans + a billing INTENT are recorded and the members are
+    // created, but each membership carries NO scheduled draft and the intent stays
+    // 'recorded'. It NEVER charges a card, NEVER calls the gateway, refuses a live
+    // gateway, and takes only an existing vaulted CIM profile REFERENCE (no card
+    // number). Checked alongside the enroll routes, before the generic /v1/members
+    // and the GET /v1/families/:id read, which it never collides with (distinct
+    // method + path shape).
+    if (isFamilyEnrollPath(method, parts)) {
+      return await handleFamilyEnroll({
+        method,
+        parts,
+        actor,
+        body: await readJson(),
         pool: pool as unknown as SqlPool,
         env,
       });
@@ -1672,6 +1762,21 @@ export async function dispatchCrm(input: {
         actor,
         pool: pool as unknown as SqlPool,
         env,
+      });
+    }
+    // Reports hub (reports) — READ-ONLY rolled-up reports: AR aging (open
+    // receivable bucketed by age), attendance analytics (door check-in counts /
+    // trend / per-member streaks), and a retention rollup (membership-status
+    // share + at-risk students). GET /v1/reports/{ar-aging|attendance|retention}
+    // (append .csv or ?format=csv for the CSV). Finance/admin + location scoped;
+    // every query is a SELECT, so it needs NO feature flag and never charges a
+    // card, calls a gateway, or writes a table.
+    if (isReportsPath(method, parts)) {
+      return await handleReports({
+        parts,
+        search: url.searchParams,
+        actor,
+        pool: pool as unknown as SqlPool,
       });
     }
     if (method === 'GET' && (url.pathname === '/v1/financials/summary' || (parts[0] === 'v1' && parts[1] === 'financials' && parts[2] === 'reports' && parts[3]))) {
