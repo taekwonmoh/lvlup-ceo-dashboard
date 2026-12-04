@@ -81,7 +81,12 @@ export type AdminEventInput = {
   nonMemberPriceCents?: unknown;
   purpose?: unknown;
   tiers?: unknown;
+  spotsDisplay?: unknown;
 };
+
+/** Public availability DISPLAY mode. Cosmetic only — real capacity still enforces. */
+export type SpotsDisplay = 'precise' | 'half' | 'limited' | 'none';
+const SPOTS_DISPLAY_MODES: SpotsDisplay[] = ['precise', 'half', 'limited', 'none'];
 
 /** One named price tier (migration 073 event_price_tiers). amount in whole cents. */
 export type AdminTier = {
@@ -114,6 +119,7 @@ export type AdminEvent = {
   memberPriceCents: number | null;
   nonMemberPriceCents: number | null;
   purpose: string | null;
+  spotsDisplay: SpotsDisplay;
   /** Base public slug (slugifyEvent); the handler finalizes it unique at persist. */
   slug: string;
   tiers: AdminTier[];
@@ -229,6 +235,11 @@ export function normalizeAdminEvent(input: AdminEventInput): AdminEvent {
   const priceCents = nonNegInt(input.priceCents) ?? nonMemberPriceCents;
   const purposeRaw = str(input.purpose).trim();
   const purpose = ['leads', 'profit', 'retention'].includes(purposeRaw) ? purposeRaw : null;
+  const spotsRaw = str(input.spotsDisplay).trim().toLowerCase();
+  if (spotsRaw && !SPOTS_DISPLAY_MODES.includes(spotsRaw as SpotsDisplay)) {
+    throw new CrmError(400, 'bad_spots_display', 'Pick an availability display option.');
+  }
+  const spotsDisplay = (spotsRaw || 'precise') as SpotsDisplay;
 
   return {
     name,
@@ -249,6 +260,7 @@ export function normalizeAdminEvent(input: AdminEventInput): AdminEvent {
     memberPriceCents,
     nonMemberPriceCents,
     purpose,
+    spotsDisplay,
     slug: slugifyEvent(name, startsOn),
     tiers: normalizeTiers(input.tiers),
   };
@@ -280,6 +292,7 @@ export function adminEventView(event: AdminEvent, id: string | null, persisted: 
     memberPriceCents: event.memberPriceCents,
     nonMemberPriceCents: event.nonMemberPriceCents,
     purpose: event.purpose,
+    spotsDisplay: event.spotsDisplay,
     tiers: event.tiers,
     // Never published by the staff writer: public booking stays behind its own
     // gate. Hidden-from-students controls member-site visibility separately.
@@ -293,7 +306,7 @@ const INSERT_COLUMNS = [
   'location_id', 'name', 'event_type', 'purpose', 'starts_on', 'ends_on',
   'start_time', 'end_time', 'description', 'brand', 'capacity', 'price_cents',
   'member_price_cents', 'non_member_price_cents', 'photo_url',
-  'featured', 'hidden_from_students', 'slug',
+  'featured', 'hidden_from_students', 'spots_display', 'slug',
 ] as const;
 
 function writeParams(event: AdminEvent, slug: string): unknown[] {
@@ -301,7 +314,7 @@ function writeParams(event: AdminEvent, slug: string): unknown[] {
     event.locationId, event.name, event.eventType, event.purpose, event.startsOn, event.endsOn,
     event.startTime, event.endTime, event.description, event.brand, event.capacity, event.priceCents,
     event.memberPriceCents, event.nonMemberPriceCents, event.photoUrl,
-    event.featured, event.hiddenFromStudents, slug,
+    event.featured, event.hiddenFromStudents, event.spotsDisplay, slug,
   ];
 }
 
@@ -383,7 +396,7 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
         `select id, location_id, name, event_type, purpose, starts_on, ends_on,
                 start_time, end_time, description, brand, capacity, price_cents,
                 member_price_cents, non_member_price_cents, photo_url,
-                featured, hidden_from_students, slug, published, registered
+                featured, hidden_from_students, spots_display, slug, published, registered
          from events order by starts_on nulls last, name`,
         [],
       );

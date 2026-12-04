@@ -53,9 +53,12 @@ export type PublicEvent = {
   nonMemberPriceCents: number;
   published: boolean;
   tiers: PublicTier[];
+  /** Cosmetic availability DISPLAY mode. Never affects enforcement. */
+  spotsDisplay: SpotsDisplay;
 };
 
 export type Buyer = 'member' | 'guest';
+export type SpotsDisplay = 'precise' | 'half' | 'limited' | 'none';
 
 function rowBrand(value: unknown): 'lvlup' | 'goninja' {
   return value === 'goninja' ? 'goninja' : 'lvlup';
@@ -102,6 +105,8 @@ function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEven
     nonMemberPriceCents: intOr(row.non_member_price_cents, 0),
     published: row.published === true,
     tiers: tiers.slice().sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)),
+    spotsDisplay: (['precise', 'half', 'limited', 'none'].includes(String(row.spots_display))
+      ? String(row.spots_display) : 'precise') as SpotsDisplay,
   };
 }
 
@@ -112,7 +117,7 @@ export async function loadPublicEvent(db: Sql, slug: string): Promise<PublicEven
   const found = await db.query(
     `select id, slug, name, brand, location_id, event_type, starts_on, ends_on,
             start_time, end_time, description, capacity, registered,
-            member_price_cents, non_member_price_cents, published
+            member_price_cents, non_member_price_cents, published, spots_display
      from events where slug = $1 limit 1`,
     [key],
   );
@@ -155,9 +160,36 @@ export function isFull(event: PublicEvent): boolean {
   return left != null && left === 0;
 }
 
+/**
+ * The PUBLIC-facing availability (MyStudio-style). Display only: enforcement always
+ * uses the true spots-left (`isFull`/`spotsLeft`). Returns the number to show (or
+ * null) and the label to show (or null). Never shows MORE than reality.
+ *   - precise: the real number ("7 spots left").
+ *   - half:    floor(real/2) to look busier; 1-2 left → "Limited space available".
+ *   - limited: "Limited space available" whenever any remain.
+ *   - none:    nothing.
+ * "Sold out" at 0 for every mode except none (which shows nothing). An event with
+ * no capacity has no availability to show.
+ */
+export function availabilityDisplay(event: PublicEvent): { spotsLeftDisplay: number | null; label: string | null } {
+  const left = spotsLeft(event);
+  const mode = event.spotsDisplay;
+  if (left == null) return { spotsLeftDisplay: null, label: null }; // no capacity set
+  if (mode === 'none') return { spotsLeftDisplay: null, label: null };
+  if (left === 0) return { spotsLeftDisplay: 0, label: 'Sold out' };
+  if (mode === 'limited') return { spotsLeftDisplay: null, label: 'Limited space available' };
+  if (mode === 'half') {
+    if (left <= 2) return { spotsLeftDisplay: null, label: 'Limited space available' };
+    const shown = Math.floor(left / 2); // always <= reality
+    return { spotsLeftDisplay: shown, label: shown === 1 ? '1 spot left' : shown + ' spots left' };
+  }
+  // precise
+  return { spotsLeftDisplay: left, label: left === 1 ? '1 spot left' : left + ' spots left' };
+}
+
 /** The public page payload: the event, the buyer-visible tiers, and spots-left. */
 export function publicEventView(event: PublicEvent) {
-  const left = spotsLeft(event);
+  const availability = availabilityDisplay(event);
   return {
     slug: event.slug,
     publicUrl: publicEventUrl(event.brand, event.slug),
@@ -173,7 +205,10 @@ export function publicEventView(event: PublicEvent) {
     description: event.description,
     capacity: event.capacity,
     registered: event.registered,
-    spotsLeft: left,
+    // DISPLAY-only: the number/label honor spots_display; `full` is real capacity.
+    spotsDisplay: event.spotsDisplay,
+    spotsLeft: availability.spotsLeftDisplay,
+    availabilityLabel: availability.label,
     full: isFull(event),
     memberPriceCents: event.memberPriceCents,
     nonMemberPriceCents: event.nonMemberPriceCents,

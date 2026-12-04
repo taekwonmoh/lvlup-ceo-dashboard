@@ -317,6 +317,15 @@ test('a tier with a negative price is rejected', () => {
     (err: unknown) => err instanceof CrmError && err.code === 'bad_tier_name');
 });
 
+test('spotsDisplay defaults to precise and accepts the four modes; anything else is rejected', () => {
+  assert.equal(normalizeAdminEvent(baseForm()).spotsDisplay, 'precise');
+  for (const mode of ['precise', 'half', 'limited', 'none']) {
+    assert.equal(normalizeAdminEvent(baseForm({ spotsDisplay: mode })).spotsDisplay, mode);
+  }
+  assert.throws(() => normalizeAdminEvent(baseForm({ spotsDisplay: 'invisible' })),
+    (err: unknown) => err instanceof CrmError && err.code === 'bad_spots_display');
+});
+
 test('PATCH with the flag ON updates the row; OFF previews only', async () => {
   const seeded: EventRow = { id: UUID };
   const on = makePool([seeded]);
