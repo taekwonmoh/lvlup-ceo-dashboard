@@ -46,6 +46,7 @@ import { handleQboParallel, isQboParallelPath } from '../../src/qbo-parallel.ts'
 import { handleWaiverCoverage, isWaiverCoveragePath } from '../../src/waiver-coverage.ts';
 import { handleRetention, isRetentionPath } from '../../src/retention-report.ts';
 import { handleMembersPipeline, isMembersPipelinePath } from '../../src/members-pipeline.ts';
+import { handleTimeclock, isTimeclockPath } from '../../src/timeclock.ts';
 import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
 import { handleHqSummary, isHqSummaryPath } from '../../src/hq-kpis.ts';
 import { handleAudience, isAudiencePath } from '../../src/audience.ts';
@@ -124,6 +125,13 @@ export type CrmRuntimeEnv = {
    *  behind AUTOMATION_DELIVERY_ENABLED; hold/cancel stay behind
    *  MEMBERS_PIPELINE_WRITE_ENABLED). Nothing here ever charges a card. */
   BULK_ACTIONS_ENABLED?: string;
+  /** CRM time-clock punch WRITES (timeclock). Off ('0', default) ships the clock
+   *  read-only: GET /v1/timeclock/status and /timesheet still compute from
+   *  whatever punch rows exist, but POST clock-in / clock-out / punch correction
+   *  return disabled and write nothing. This is the CRM's OWN clock, separate
+   *  from the dashboard's Firebase ceo/timeclock. A punch is a worked-time
+   *  record; nothing here ever charges a card or touches billing. */
+  TIMECLOCK_ENABLED?: string;
   /** Trial conversion -> plan selection + billing setup (conversion-enroll). Off
    *  ('0', default) records the chosen plan + a billing INTENT and creates the member
    *  on convert-with-plan / self-serve convert, but the membership carries NO scheduled
@@ -816,6 +824,27 @@ export async function dispatchCrm(input: {
       return await handleMemberGroups({
         method,
         parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // CRM time clock (timeclock). The CRM's OWN staff clock behind the staff-desk
+    // clock UI and the Home quick-punch — SEPARATE from the dashboard's Firebase
+    // ceo/timeclock. POST /v1/timeclock/clock-in and /clock-out open and close the
+    // actor's own punch; POST /v1/timeclock/punches/:id/correct is an admin/ops
+    // payroll correction. All three are gated OFF by TIMECLOCK_ENABLED (default
+    // '0') and return disabled while off. GET /v1/timeclock/status (the actor's
+    // own clock state + today's / this-week's worked totals) and GET
+    // /v1/timeclock/timesheet (hours by day for a staff member or a location,
+    // scoped so a plain staff member reads only their own) stay available. A punch
+    // is a worked-time record; nothing here charges a card or touches billing.
+    if (isTimeclockPath(method, parts)) {
+      return await handleTimeclock({
+        method,
+        parts,
+        search: url.searchParams,
         actor,
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
