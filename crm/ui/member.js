@@ -541,6 +541,62 @@
     };
   }
 
+  // "Did you know?" — a daily rotating fact about Songahm Taekwondo, martial arts,
+  // and the benefits of training. A fact can be tagged to a life-skill theme
+  // (Discipline / Belief / Communication / Respect / Self-Esteem / Honesty) so the
+  // card can favor one that matches the current cycle's life skill.
+  var DYK_FACTS = [
+    { t: 'Songahm Taekwondo was founded by Grand Master Haeng Ung Lee in 1983. "Songahm" means "pine tree and rock" — strength that stays green and keeps growing.' },
+    { t: '"Taekwondo" means "the way of the hand and foot" — tae (foot), kwon (hand), do (the way).' },
+    { t: 'The Songahm star has nine points, one for each rank on the path to 1st-degree black belt.' },
+    { t: 'The kihap (your shout) tightens your core, adds power, and keeps you breathing — it is training, not noise.' },
+    { t: 'Breaking a board is about 90% mindset: aim through the target, not at it.' },
+    { t: 'A black belt is simply a white belt who never quit.', skill: 'Belief' },
+    { t: 'Camo belt means you are "hidden in the forest" — growing stronger where others cannot see it yet.' },
+    { t: 'A red belt is a warning: "danger — control your power, and control your temper."', skill: 'Respect' },
+    { t: 'Power in a kick comes from your hips and core, not just your leg.' },
+    { t: 'Forms are moving meditation — they sharpen memory, focus, and body awareness all at once.' },
+    { t: 'Training two to three times a week builds cardio fitness on par with many team sports.' },
+    { t: 'Flexibility improves fastest when you stretch gently right after class, while your muscles are warm.' },
+    { t: 'Studies link regular martial arts training in kids to better focus and classroom behavior.' },
+    { t: 'The first rule of self-defense is awareness — the best fight is the one you avoid.' },
+    { t: 'Bowing before class is a sign of respect and readiness, never submission.', skill: 'Respect' },
+    { t: 'Showing up on the days you do not feel like it is exactly where black belts are made.', skill: 'Discipline' },
+    { t: 'Teaching a technique to a lower belt is how you truly learn it yourself.', skill: 'Communication' },
+    { t: 'In sparring, calling your own missed points builds real integrity.', skill: 'Honesty' },
+    { t: 'Setting a belt goal and earning it builds confidence that is real because you did the work.', skill: 'Self-Esteem' },
+    { t: 'Saying "yes sir" and "yes ma\'am" is practice — you repeat respect until it becomes a habit.', skill: 'Respect' },
+    { t: 'Grand Master Lee\'s vision was to build better people through the martial arts, not just better fighters.', skill: 'Belief' },
+    { t: 'Keep your hands up and your chin down — protect yourself at all times, on the mat and off.' },
+    { t: 'Balance and coordination built in Taekwondo transfer to every other sport you play.' },
+    { t: 'Martial arts is one of the few activities a family can train together and keep for life.' },
+    { t: 'Every Songahm form adds a new principle; by black belt you have lived all of them.' },
+    { t: 'Belief in yourself is a skill you practice — start by finishing what you start today.', skill: 'Belief' },
+    { t: 'Honesty on the mat means admitting what you still need to work on. That is where growth starts.', skill: 'Honesty' },
+    { t: 'Discipline is just remembering what you want most instead of what you want right now.', skill: 'Discipline' }
+  ];
+  function dykIndex(iso) {
+    var p = String(iso || '').split('-').map(Number);
+    if (p.length !== 3 || !p[0]) return 0;
+    var days = Math.floor(Date.UTC(p[0], p[1] - 1, p[2]) / 86400000);
+    return ((days % DYK_FACTS.length) + DYK_FACTS.length) % DYK_FACTS.length;
+  }
+  function didYouKnowCard() {
+    var skill = '';
+    try { skill = rules.cycleTheme(store.today); } catch (err) { skill = ''; }
+    // Favor a fact tagged to this cycle's life skill, rotating daily within that set;
+    // otherwise rotate through all facts by the day.
+    var pool = DYK_FACTS;
+    if (skill) {
+      var themed = DYK_FACTS.filter(function (f) { return f.skill === skill; });
+      if (themed.length) pool = themed;
+    }
+    var fact = pool[dykIndex(store.today) % pool.length];
+    var skillLine = skill ? '<span class="dyk-skill">This cycle’s life skill: <strong>' + esc(skill) + '</strong></span>' : '';
+    return '<article class="card dyk"><div class="dyk-head"><span class="dyk-kicker">' + uiLib.icon('spark') + 'Did you know?</span>' + skillLine + '</div>' +
+      '<p class="dyk-body">' + esc(fact.t) + '</p></article>';
+  }
+
   function home(who) {
     var mine = ordersFor(who);
     var ready = mine.filter(function (order) { return order.fulfillmentStatus === 'ready_for_pickup'; });
@@ -581,7 +637,7 @@
     var attnBlock = attention ? '<h2 class="attn-head">Needs your attention</h2>' + attention : '';
     var pulseHome = (window.CrmPulse && who.role !== 'parent') ? window.CrmPulse.homeCard(memberPulseCtx(who)) : '';
     return '<h1>Hi, ' + esc(who.first) + '</h1>' + gate + '<p class="lede">Here is what to do next.</p>' + attnBlock + pulseHome +
-      banners + nextHtml + (who.role !== 'parent' ? beltStrip(who) : '') + readyHtml + refer +
+      banners + nextHtml + (who.role !== 'parent' ? beltStrip(who) : '') + didYouKnowCard() + readyHtml + refer +
       '<div class="tiles">' +
       tile('classes', 'Book a Class', 'See this week') +
       tile('practice', 'Practice Videos', rules.cycleTheme(store.today)) +
