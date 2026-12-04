@@ -886,13 +886,14 @@ function accessOk(person, row) {
 
   function progressFor(person, asOf) {
     var known = person && PROFILES[person.id];
+    var reset = !!(person && person.progressSince);
     var program = known ? known.program : ((person && person.programCode) || (person && person.program === 'Go Ninja' ? 'goninja' : 'songahm'));
     var rankId = known ? known.rankId : ((person && person.rankId) || 'white');
     var rule = rankRule(program, rankId) || { program: program, rankId: rankId, minCredits: Number(person && person.classesNeed) || 24, minDays: 90 };
     var started = known ? known.started : (person && person.membershipStartedOn) || null;
-    var promoted = known ? known.promoted : ((person && person.lastPromotionOn) || asOf);
-    var trial = known ? known.trial : isTrial(person);
-    var wanted = known ? known.credits : Number(person && person.classes) || 0;
+    var promoted = reset ? person.progressSince : (known ? known.promoted : ((person && person.lastPromotionOn) || asOf));
+    var trial = reset ? false : (known ? known.trial : isTrial(person));
+    var wanted = reset ? (Number(person.classesSinceReset) || 0) : (known ? known.credits : Number(person && person.classes) || 0);
     var visits = [];
     if (trial) {
       visits.push({ date: asOf, weight: 1, program: program, creditProgram: program, trial: true, membershipStartedOn: started, status: 'present' });

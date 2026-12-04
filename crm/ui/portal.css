@@ -830,6 +830,17 @@ body[data-app="staff"] h1 { font-size: 28px; font-weight: 600; line-height: 1.12
 body[data-app="staff"] .teach-who { font-size: 16px; font-weight: 600; line-height: 1.25; }
 body[data-app="staff"] .teach-col-head h4 { font-weight: 600; }
 body[data-app="staff"] .party-stats strong { font-family: var(--sans); }
+body[data-app="staff"] .rank-toggles,
+body[data-app="staff"] .rank-attendance {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin: 12px 0;
+  padding: 8px 12px;
+}
+body[data-app="staff"] .rank-toggles legend,
+body[data-app="staff"] .rank-attendance legend { font-weight: 700; padding: 0 6px; }
+body[data-app="staff"] .cycle-list { margin: 8px 0 0; padding-left: 18px; }
+body[data-app="staff"] .cycle-list li { margin: 4px 0; }
 
 /* Staff desk: phone and tablet use a frosted bottom tab bar. Desktop keeps the left rail. */
 html:has(body[data-app="staff"]) { overflow-x: clip; }

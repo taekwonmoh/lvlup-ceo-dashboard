@@ -56,6 +56,7 @@
     "DISCOUNTS_ENABLED": "0",
     "REFERRAL_ENABLED": "0",
     "EVENTS_WRITE_ENABLED": "0",
+    "RANK_EVENT_APPLY_ENABLED": "0",
     "CRM_ALLOW_LOCAL_TOKENS": "0",
     "FIREBASE_PROJECT_ID": "lvlup-members-app"
   }
