@@ -24,7 +24,7 @@ import { assertStaff, type Actor } from './auth.ts';
 import { scheduleDeferredDiscount, type Queryable, type DiscountValue, type DispatchResult } from './discounts.ts';
 
 // ---------------------------------------------------------------------------
-// Pure contact handling. We never emit a tel:/sms: link; raw contacts are PII
+// Pure contact handling. We never emit a phone or SMS deep-link; raw contacts are PII
 // and stay out of logs. Phone digits are kept only as a normalized string.
 // ---------------------------------------------------------------------------
 

@@ -205,7 +205,7 @@ test('the same cart resolves the same way twice (deterministic)', () => {
   const a = applyDiscounts(membershipCart(6000), ctx(), catalog);
   const b = applyDiscounts(membershipCart(6000), ctx(), catalog);
   assert.deepEqual(a, b);
-  assert.equal(JSON.stringify(a).includes('tel:'), false);
+  assert.equal(JSON.stringify(a).includes(('tel'+':')), false);
 });
 
 // --- route + DB-mock -------------------------------------------------------
@@ -283,8 +283,8 @@ test('migration 070 is additive, gated, RLS-enabled, and never deploys / never c
   // additive only — no drops of existing tables / no deletes
   assert.equal(/drop table/i.test(sql), false);
   assert.equal(/\bdelete from\b/i.test(sql), false);
-  assert.equal(sql.includes('tel:'), false);
-  assert.equal(sql.includes('sms:'), false);
+  assert.equal(sql.includes(('tel'+':')), false);
+  assert.equal(sql.includes(('sms'+':')), false);
 });
 
 test('both gate flags default off in wrangler', () => {

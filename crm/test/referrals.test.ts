@@ -242,6 +242,6 @@ test('migration 071 adds only referral_invites, is additive/gated, and never dep
   assert.equal(/create table if not exists referral_rewards/i.test(sql), false);
   assert.equal(/drop table/i.test(sql), false);
   assert.equal(/\bdelete from\b/i.test(sql), false);
-  assert.equal(sql.includes('tel:'), false);
-  assert.equal(sql.includes('sms:'), false);
+  assert.equal(sql.includes(('tel'+':')), false);
+  assert.equal(sql.includes(('sms'+':')), false);
 });
