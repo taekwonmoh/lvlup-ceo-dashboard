@@ -2457,3 +2457,18 @@ h4.hq-sub { margin: 12px 0 6px; }
   .ev-cell { min-height: 58px; padding: 3px; }
   .ev-dot span { font-size: 10px; }
 }
+
+/* Event price-tier editor (Add/Edit Event) */
+.tier-editor { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 6px 0; }
+.tier-editor legend { font-weight: 800; font-size: 13px; padding: 0 6px; }
+.tier-row { display: grid; grid-template-columns: 1.4fr 0.8fr 0.6fr auto auto; gap: 6px; align-items: center; margin-bottom: 6px; }
+.tier-row input[type="text"], .tier-row .tier-name, .tier-row .tier-price, .tier-row .tier-cap {
+  min-height: 36px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink); padding: 0 8px; font: inherit;
+}
+.tier-row .tier-member { margin: 0; font-size: 12px; white-space: nowrap; display: inline-flex; gap: 4px; align-items: center; }
+.tier-row .tier-remove { font-size: 15px; padding: 2px 8px; color: var(--muted); }
+.event-card .share-link { word-break: break-all; font-size: 11px; opacity: 0.85; }
+@media (max-width: 560px) {
+  .tier-row { grid-template-columns: 1fr 1fr; }
+  .tier-row .tier-member { grid-column: 1 / -1; }
+}

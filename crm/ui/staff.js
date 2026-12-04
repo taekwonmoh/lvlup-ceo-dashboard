@@ -48,10 +48,10 @@
     eventBlurb: '',
     eventEndDate: '',
     eventEndTime: '',
-    eventGymdeskLink: '',
     eventPhoto: '',
     eventFeatured: false,
     eventHidden: false,
+    eventTiers: [],
     eventCalMonth: '',
     partyScreen: '',
     partyLeads: '',
@@ -1236,7 +1236,7 @@
   // from the stored raw onto the decorated row so edit/card/calendar keep them.
   function withEventExtras(decorated, raw) {
     if (!raw) return decorated;
-    ['endTime', 'gymdeskLink', 'photoUrl', 'featured', 'hiddenFromStudents', 'locationAll'].forEach(function (key) {
+    ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'locationAll', 'tiers'].forEach(function (key) {
       if (raw[key] != null) decorated[key] = raw[key];
     });
     return decorated;
@@ -1293,10 +1293,12 @@
       ui.eventBlurb = row.blurb || '';
       ui.eventEndDate = row.endDate || row.date || '';
       ui.eventEndTime = row.endTime || '';
-      ui.eventGymdeskLink = row.gymdeskLink || '';
       ui.eventPhoto = row.photoUrl || row.photo || '';
       ui.eventFeatured = row.featured === true;
       ui.eventHidden = row.hiddenFromStudents === true;
+      ui.eventTiers = (row.tiers || []).map(function (t) {
+        return { name: t.name || '', price: ((Number(t.amountCents) || 0) / 100).toFixed(2), memberOnly: t.memberOnly === true, cap: t.capacity == null ? '' : String(t.capacity) };
+      });
     } else if (ui.eventEditor === 'new') {
       ui.eventName = '';
       ui.eventType = 'Summer Camp';
@@ -1317,10 +1319,10 @@
       ui.eventBlurb = '';
       ui.eventEndDate = store.today;
       ui.eventEndTime = '';
-      ui.eventGymdeskLink = '';
       ui.eventPhoto = '';
       ui.eventFeatured = false;
       ui.eventHidden = false;
+      ui.eventTiers = [];
     }
     if (!silent) render();
   }
@@ -1365,11 +1367,11 @@
       '<label>Start time<input id="event-time" type="time" value="' + esc(ui.eventTime) + '"></label></div>' +
       '<div class="event-grid"><label>End date<input id="event-end-date" type="date" value="' + esc(ui.eventEndDate) + '"></label>' +
       '<label>End time<input id="event-end-time" type="time" value="' + esc(ui.eventEndTime) + '"></label></div>' +
-      '<label>GymDesk link<input id="event-gymdesk" value="' + esc(ui.eventGymdeskLink) + '" placeholder="https://…" autocomplete="off" inputmode="url"></label>' +
       '<label>Add photo<input id="event-photo" value="' + esc(ui.eventPhoto) + '" placeholder="https://… or a storage path" autocomplete="off"></label>' +
       '<p class="meta">A link or storage path. The image is referenced, not uploaded from this preview.</p>' +
       '<label class="checkline"><input id="event-hidden" type="checkbox"' + (ui.eventHidden ? ' checked' : '') + '>Hide from students (keep off the member site)</label>' +
       '<label class="checkline"><input id="event-featured" type="checkbox"' + (ui.eventFeatured ? ' checked' : '') + '>Featured (pin to the top)</label>' +
+      eventTierEditor() +
       '<div class="event-actions"><button type="button" class="big primary" data-act="event-save">' + (editing ? 'Save event' : 'Add event') + '</button>' +
       '<button type="button" class="big" data-act="event-cancel">Cancel</button>' +
       (editing ? '<button type="button" class="big danger" data-act="event-delete" data-id="' + esc(ui.eventEditor) + '">Delete</button>' : '') +
@@ -1392,7 +1394,9 @@
       '<div>' + esc(when) + '</div>' +
       '<div class="meta">' + esc(placeName) + (place.city ? ' · ' + place.city : '') + '</div>' +
       '<p>' + esc(row.blurb || '') + '</p>' +
+      '<p class="meta share-link">' + esc(row.publicUrl || rules.publicEventUrl(row.brand, row.slug)) + '</p>' +
       '<div class="event-actions"><button type="button" class="big" data-act="event-edit" data-id="' + esc(row.id) + '">Edit</button>' +
+      '<button type="button" class="big" data-act="copy-event-link" data-url="' + esc(row.publicUrl || rules.publicEventUrl(row.brand, row.slug)) + '">Copy link</button>' +
       '<button type="button" class="big" data-act="event-jump" data-id="' + esc(row.id) + '">Event details</button></div></article>';
   }
 
@@ -1400,6 +1404,53 @@
     var n = Number(String(value || '').replace(/[^0-9.]/g, ''));
     if (!isFinite(n) || n < 0) return 0;
     return Math.round(n * 100);
+  }
+
+  // Optional named price tiers (events-admin migration 073). A repeatable editor;
+  // the public booking page lists the active tiers and the booker picks one.
+  function eventTierEditor() {
+    var rows = (ui.eventTiers || []).map(function (t, i) {
+      return '<div class="tier-row" data-tier-row="' + i + '">' +
+        '<input class="tier-name" placeholder="Early bird" value="' + esc(t.name || '') + '">' +
+        '<input class="tier-price" inputmode="decimal" placeholder="0.00" value="' + esc(t.price || '') + '">' +
+        '<input class="tier-cap" inputmode="numeric" placeholder="cap" value="' + esc(t.cap || '') + '">' +
+        '<label class="checkline tier-member"><input type="checkbox" class="tier-member-only"' + (t.memberOnly ? ' checked' : '') + '>Members</label>' +
+        '<button type="button" class="textbtn tier-remove" data-act="event-tier-remove" data-i="' + i + '" aria-label="Remove tier">✕</button>' +
+        '</div>';
+    }).join('');
+    return '<fieldset class="tier-editor"><legend>Price tiers (optional)</legend>' +
+      '<p class="meta">Name a few options (Early bird, Regular, Competitor, Spectator). The public page lets the booker pick one. Leave empty to use the member / guest price.</p>' +
+      rows +
+      '<button type="button" class="textbtn" data-act="event-tier-add">＋ Add tier</button></fieldset>';
+  }
+
+  function syncTiersFromDom() {
+    var rows = document.querySelectorAll('[data-tier-row]');
+    if (!rows.length) return;
+    var next = [];
+    rows.forEach(function (row) {
+      next.push({
+        name: (row.querySelector('.tier-name') || {}).value || '',
+        price: (row.querySelector('.tier-price') || {}).value || '',
+        cap: (row.querySelector('.tier-cap') || {}).value || '',
+        memberOnly: !!((row.querySelector('.tier-member-only') || {}).checked),
+      });
+    });
+    ui.eventTiers = next;
+  }
+
+  // Map the editor rows to the admin API tier shape; blank-name rows are dropped.
+  function tiersForSave() {
+    return (ui.eventTiers || []).filter(function (t) { return String(t.name || '').trim(); }).map(function (t, i) {
+      var cap = String(t.cap || '').trim();
+      return {
+        name: String(t.name).trim(),
+        amountCents: dollarsToCents(t.price),
+        memberOnly: t.memberOnly === true,
+        capacity: cap === '' ? null : Math.max(0, Number(cap) || 0),
+        sort: i,
+      };
+    });
   }
 
   // Map a staff-desk event row to the admin API location: All / company-wide → null.
@@ -3313,6 +3364,8 @@
     if (act === 'event-cal-next') { shiftEventMonth(1); render(); return; }
     if (act === 'event-save' || act === 'add-event') { saveEvent(); return; }
     if (act === 'event-delete') { deleteEvent(el.getAttribute('data-id')); return; }
+    if (act === 'event-tier-add') { syncTiersFromDom(); ui.eventTiers = (ui.eventTiers || []).concat([{ name: '', price: '0.00', cap: '', memberOnly: false }]); render(); return; }
+    if (act === 'event-tier-remove') { syncTiersFromDom(); ui.eventTiers.splice(Number(el.getAttribute('data-i')) || 0, 1); render(); return; }
     if (act === 'template') {
       var template = data.templates.filter(function (row) { return row.id === el.getAttribute('data-id'); })[0];
       ui.draft = template ? template.body : '';
@@ -3518,12 +3571,12 @@
     });
     var endDate = (document.getElementById('event-end-date') || {}).value || date;
     if (endDate < date) { toast('bad', 'The end date is before the start date.'); return; }
-    var gymdeskLink = ((document.getElementById('event-gymdesk') || {}).value || '').trim();
-    if (gymdeskLink && !/^https?:\/\//i.test(gymdeskLink)) { toast('bad', 'Use a full https link for GymDesk.'); return; }
     var photoUrl = ((document.getElementById('event-photo') || {}).value || '').trim();
     var endTime = (document.getElementById('event-end-time') || {}).value || '';
     var featured = !!((document.getElementById('event-featured') || {}).checked);
     var hidden = !!((document.getElementById('event-hidden') || {}).checked);
+    syncTiersFromDom();
+    var tiers = tiersForSave();
     var locValue = locEl ? locEl.value : schoolId();
     var localLoc = locValue === 'all' ? '' : locValue;
     var prior = ui.eventEditor && ui.eventEditor !== 'new'
@@ -3556,11 +3609,11 @@
     });
     // decorateEvent returns a fixed shape; carry the dashboard-form extras on the row.
     row.endTime = endTime;
-    row.gymdeskLink = gymdeskLink;
     row.photoUrl = photoUrl;
     row.featured = featured;
     row.hiddenFromStudents = hidden;
     row.locationAll = locValue === 'all';
+    row.tiers = tiers;
     var inCatalog = rules.studioEvents(store.today).some(function (item) { return item.id === row.id; });
     if (!prior) {
       store.extraEvents = store.extraEvents || [];
@@ -3598,7 +3651,6 @@
           endsOn: row.endDate,
           startTime: row.time,
           endTime: endTime || null,
-          gymdeskLink: gymdeskLink || null,
           description: row.blurb,
           featured: featured,
           hiddenFromStudents: hidden,
@@ -3606,6 +3658,7 @@
           capacity: row.capacity,
           memberPriceCents: row.memberPriceCents,
           nonMemberPriceCents: row.nonMemberPriceCents,
+          tiers: tiers,
         },
       }).then(function (res) {
         if (res.offline) toast('bad', note + ' The sandbox API is offline.');

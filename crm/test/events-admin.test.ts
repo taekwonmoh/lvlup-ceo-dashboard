@@ -46,7 +46,6 @@ function baseForm(extra: Record<string, unknown> = {}) {
     endsOn: '2027-06-18',
     startTime: '09:00',
     endTime: '15:00',
-    gymdeskLink: 'https://lvlupwaunakee.gymdesk.com/signup',
     description: 'A sample week. Nothing is charged.',
     featured: true,
     hiddenFromStudents: false,
@@ -73,7 +72,6 @@ test('normalizeAdminEvent maps the dashboard form onto the events columns', () =
   assert.equal(e.endTime, '15:00');
   assert.equal(e.featured, true);
   assert.equal(e.hiddenFromStudents, false);
-  assert.equal(e.gymdeskLink, 'https://lvlupwaunakee.gymdesk.com/signup');
   assert.equal(e.photoUrl, 'https://example.com/banner.jpg');
   assert.equal(e.capacity, 24);
 });
@@ -108,17 +106,16 @@ test('end date defaults to the start date and may not precede it', () => {
     (err: unknown) => err instanceof CrmError && err.code === 'bad_end_date');
 });
 
-test('optional times and links validate; blanks become null', () => {
-  const e = normalizeAdminEvent(baseForm({ startTime: '', endTime: '', gymdeskLink: '', photoUrl: '' }));
+test('optional times validate; blanks become null', () => {
+  const e = normalizeAdminEvent(baseForm({ startTime: '', endTime: '', photoUrl: '' }));
   assert.equal(e.startTime, null);
   assert.equal(e.endTime, null);
-  assert.equal(e.gymdeskLink, null);
   assert.equal(e.photoUrl, null);
   assert.throws(() => normalizeAdminEvent(baseForm({ startTime: '25:00' })),
     (err: unknown) => err instanceof CrmError && err.code === 'bad_time');
 });
 
-test('bad name, bad date, bad location, and a non-http link are rejected', () => {
+test('bad name, bad date, and bad location are rejected', () => {
   assert.throws(() => normalizeAdminEvent(baseForm({ name: 'x' })),
     (err: unknown) => err instanceof CrmError && err.code === 'bad_name');
   assert.throws(() => normalizeAdminEvent(baseForm({ name: 'Call 608-555-0100 now' })),
@@ -127,8 +124,6 @@ test('bad name, bad date, bad location, and a non-http link are rejected', () =>
     (err: unknown) => err instanceof CrmError && err.code === 'bad_date');
   assert.throws(() => normalizeAdminEvent(baseForm({ locationId: 'nowhere' })),
     (err: unknown) => err instanceof CrmError && err.code === 'bad_location');
-  assert.throws(() => normalizeAdminEvent(baseForm({ gymdeskLink: 'ftp://x/y' })),
-    (err: unknown) => err instanceof CrmError && err.code === 'bad_link');
 });
 
 test('a non-boolean featured / hidden flag is rejected', () => {
@@ -162,12 +157,14 @@ type MockState = {
   inserts: number;
   updates: number;
   deletes: number;
+  tierInserts: number;
+  tierDeletes: number;
   forbiddenSql: number; // any registration/charge statement would bump this
 };
 
 function makePool(seed: EventRow[] = []): { pool: SqlPool; state: MockState } {
   let seq = 0;
-  const state: MockState = { events: new Map(), inserts: 0, updates: 0, deletes: 0, forbiddenSql: 0 };
+  const state: MockState = { events: new Map(), inserts: 0, updates: 0, deletes: 0, tierInserts: 0, tierDeletes: 0, forbiddenSql: 0 };
   for (const row of seed) state.events.set(row.id, row);
 
   const run = async (text: string, params: unknown[] = []) => {
@@ -183,10 +180,20 @@ function makePool(seed: EventRow[] = []): { pool: SqlPool; state: MockState } {
       return { rows: [...state.events.values()], rowCount: state.events.size };
     }
 
+    // Slug uniqueness probe (resolveUniqueSlug).
+    if (sql.startsWith('select id, slug from events where slug')) {
+      const base = params[0] as string;
+      const rows = [...state.events.values()]
+        .filter(r => typeof r.slug === 'string' && (r.slug === base || String(r.slug).startsWith(base + '-')))
+        .map(r => ({ id: r.id, slug: r.slug }));
+      return { rows, rowCount: rows.length };
+    }
+
     if (sql.startsWith('insert into events')) {
       state.inserts++;
       const id = '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0');
-      state.events.set(id, { id, params });
+      // slug is the last param before the literal published/registered.
+      state.events.set(id, { id, params, slug: params[params.length - 1] });
       return { rows: [{ id }], rowCount: 1 };
     }
 
@@ -194,8 +201,18 @@ function makePool(seed: EventRow[] = []): { pool: SqlPool; state: MockState } {
       state.updates++;
       const id = params[0] as string;
       const exists = state.events.has(id);
-      if (exists) state.events.set(id, { id, params });
+      if (exists) state.events.set(id, { id, params, slug: params[params.length - 1] });
       return { rows: [], rowCount: exists ? 1 : 0 };
+    }
+
+    if (sql.startsWith('delete from event_price_tiers')) {
+      state.tierDeletes++;
+      return { rows: [], rowCount: 0 };
+    }
+
+    if (sql.startsWith('insert into event_price_tiers')) {
+      state.tierInserts++;
+      return { rows: [], rowCount: 1 };
     }
 
     if (sql.startsWith('delete from events')) {
@@ -257,9 +274,47 @@ test('POST with the flag ON inserts into events and returns the id', async () =>
   assert.equal(body.charges, false);
   assert.ok(body.event.id, 'an id is returned');
   assert.equal(body.event.published, false, 'a staff-created event is never auto-published');
+  assert.equal(body.event.slug, 'summer-camp-2027-06-14', 'a public slug is minted');
+  assert.equal(body.event.publicUrl, 'https://goninja.net/events/summer-camp-2027-06-14');
   assert.equal(state.inserts, 1);
   assert.equal(state.events.size, 1);
   assert.equal(state.forbiddenSql, 0, 'no registration/charge SQL issued');
+});
+
+test('a second event with the same name+date gets a unique slug (-2)', async () => {
+  const { pool } = makePool();
+  const first = await handleEventsAdmin({ method: 'POST', parts: ['v1', 'events', 'admin'], actor: admin, body: baseForm({ name: 'Open Mat', startsOn: '2027-02-01', endsOn: '2027-02-01' }), pool, env: ON });
+  const second = await handleEventsAdmin({ method: 'POST', parts: ['v1', 'events', 'admin'], actor: admin, body: baseForm({ name: 'Open Mat', startsOn: '2027-02-01', endsOn: '2027-02-01' }), pool, env: ON });
+  assert.equal((first.body as any).event.slug, 'open-mat-2027-02-01');
+  assert.equal((second.body as any).event.slug, 'open-mat-2027-02-01-2');
+});
+
+test('price tiers: validate, map, and persist (delete + insert per tier)', async () => {
+  const tiers = [
+    { name: 'Early bird', amountCents: 9000, sort: 0 },
+    { name: 'Regular', amountCents: 12000, sort: 1 },
+    { name: 'Spectator', amountCents: 0, memberOnly: false, capacity: 50, sort: 2 },
+  ];
+  // Preview maps them without persisting.
+  const prev = normalizeAdminEvent(baseForm({ tiers }));
+  assert.equal(prev.tiers.length, 3);
+  assert.equal(prev.tiers[0].name, 'Early bird');
+  assert.equal(prev.tiers[0].amountCents, 9000);
+  assert.equal(prev.tiers[2].capacity, 50);
+
+  const { pool, state } = makePool();
+  const res = await handleEventsAdmin({ method: 'POST', parts: ['v1', 'events', 'admin'], actor: admin, body: baseForm({ tiers }), pool, env: ON });
+  assert.deepEqual((res.body as any).event.tiers.map((t: any) => t.name), ['Early bird', 'Regular', 'Spectator']);
+  assert.equal(state.tierDeletes, 1, 'clears the old tier set first');
+  assert.equal(state.tierInserts, 3, 'one insert per tier');
+  assert.equal(state.forbiddenSql, 0);
+});
+
+test('a tier with a negative price is rejected', () => {
+  assert.throws(() => normalizeAdminEvent(baseForm({ tiers: [{ name: 'Bad', amountCents: -1 }] })),
+    (err: unknown) => err instanceof CrmError && err.code === 'bad_tier_amount');
+  assert.throws(() => normalizeAdminEvent(baseForm({ tiers: [{ name: '', amountCents: 100 }] })),
+    (err: unknown) => err instanceof CrmError && err.code === 'bad_tier_name');
 });
 
 test('PATCH with the flag ON updates the row; OFF previews only', async () => {

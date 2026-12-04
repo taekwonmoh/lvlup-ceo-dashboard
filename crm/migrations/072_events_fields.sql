@@ -19,7 +19,6 @@
 --   END time            -> end_time             (NEW here, text "HH:MM")
 --   LOCATION (All/each)  -> location_id (null = all/company-wide, already present)
 --   TYPE                -> event_type           (check-set, already present, 001)
---   GymDesk LINK         -> gymdesk_link         (NEW here)
 --   DESCRIPTION          -> description          (already present, 025)
 --   HIDE FROM STUDENTS   -> hidden_from_students (NEW here; see note below)
 --   FEATURED (pin)       -> featured             (NEW here)
@@ -34,7 +33,6 @@
 alter table events add column if not exists end_time text;
 alter table events add column if not exists featured boolean not null default false;
 alter table events add column if not exists hidden_from_students boolean not null default false;
-alter table events add column if not exists gymdesk_link text;
 alter table events add column if not exists photo_url text;
 
 comment on column events.end_time is
@@ -43,7 +41,5 @@ comment on column events.featured is
   'Staff pin: a featured event floats to the top of the member-site list.';
 comment on column events.hidden_from_students is
   'When true the event is hidden from the member site. Independent of published (the booking gate).';
-comment on column events.gymdesk_link is
-  'Optional external GymDesk (or other) registration URL shown on the member site.';
 comment on column events.photo_url is
   'Optional banner/photo reference. The image file is stored elsewhere, not in this column.';

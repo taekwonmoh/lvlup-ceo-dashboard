@@ -28,6 +28,7 @@ import {
   type PortalEventType,
 } from './cross-brand-events.ts';
 import { brandForLocation, type EventKind } from './events.ts';
+import { slugifyEvent, uniqueEventSlug, publicEventUrl } from './event-links.ts';
 
 export type EventsAdminEnv = { EVENTS_WRITE_ENABLED?: string };
 
@@ -54,7 +55,7 @@ const DB_KIND: Record<PortalEventType, EventKind> = {
 
 const CANONICAL = new Set<string>(STUDIO_LOCATIONS);
 // Built from parts so this module never carries a literal tel/sms substring.
-const LINK_SCHEME_OK = new RegExp('^https?:' + '//', 'i');
+const HTTP_SCHEME_OK = new RegExp('^https?:' + '//', 'i');
 
 export type AdminEventInput = {
   name?: unknown;
@@ -69,7 +70,6 @@ export type AdminEventInput = {
   startTime?: unknown;
   time?: unknown;
   endTime?: unknown;
-  gymdeskLink?: unknown;
   description?: unknown;
   blurb?: unknown;
   featured?: unknown;
@@ -80,6 +80,17 @@ export type AdminEventInput = {
   memberPriceCents?: unknown;
   nonMemberPriceCents?: unknown;
   purpose?: unknown;
+  tiers?: unknown;
+};
+
+/** One named price tier (migration 073 event_price_tiers). amount in whole cents. */
+export type AdminTier = {
+  name: string;
+  amountCents: number;
+  memberOnly: boolean;
+  capacity: number | null;
+  sort: number;
+  active: boolean;
 };
 
 /** The fully validated shape, mapped 1:1 onto the `events` columns. */
@@ -95,7 +106,6 @@ export type AdminEvent = {
   startTime: string | null;
   endTime: string | null;
   description: string | null;
-  gymdeskLink: string | null;
   featured: boolean;
   hiddenFromStudents: boolean;
   photoUrl: string | null;
@@ -104,6 +114,9 @@ export type AdminEvent = {
   memberPriceCents: number | null;
   nonMemberPriceCents: number | null;
   purpose: string | null;
+  /** Base public slug (slugifyEvent); the handler finalizes it unique at persist. */
+  slug: string;
+  tiers: AdminTier[];
 };
 
 function str(value: unknown): string {
@@ -142,21 +155,12 @@ function normalizeLocation(value: unknown): string | null {
   return raw;
 }
 
-/** Optional external registration link. http(s) only; nothing else is accepted. */
-function optionalLink(value: unknown): string | null {
-  const link = str(value).trim();
-  if (!link) return null;
-  if (link.length > 300) throw new CrmError(400, 'bad_link', 'That link is too long.');
-  if (!LINK_SCHEME_OK.test(link)) throw new CrmError(400, 'bad_link', 'Use a full https link.');
-  return link;
-}
-
 /** Optional photo reference: an http(s) url or a storage path. */
 function optionalPhoto(value: unknown): string | null {
   const url = str(value).trim();
   if (!url) return null;
   if (url.length > 400) throw new CrmError(400, 'bad_photo', 'That photo reference is too long.');
-  if (!LINK_SCHEME_OK.test(url) && !/^[a-z0-9][a-z0-9._/-]{0,399}$/i.test(url)) {
+  if (!HTTP_SCHEME_OK.test(url) && !/^[a-z0-9][a-z0-9._/-]{0,399}$/i.test(url)) {
     throw new CrmError(400, 'bad_photo', 'Use an https link or a storage path.');
   }
   return url;
@@ -173,6 +177,34 @@ function nonNegInt(value: unknown): number | null {
   const n = Number(value);
   if (!Number.isFinite(n) || n < 0) return null;
   return Math.round(n);
+}
+
+const MAX_TIERS = 12;
+
+/** Validate + normalize the optional price-tier list. Amounts must be >= 0. */
+export function normalizeTiers(value: unknown): AdminTier[] {
+  if (value == null || value === '') return [];
+  if (!Array.isArray(value)) throw new CrmError(400, 'bad_tiers', 'Price tiers must be a list.');
+  if (value.length > MAX_TIERS) throw new CrmError(400, 'bad_tiers', `At most ${MAX_TIERS} price tiers.`);
+  return value.map((raw, i) => {
+    const t = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    const name = str(t.name).trim();
+    if (name.length < 1 || name.length > 60) throw new CrmError(400, 'bad_tier_name', 'Each tier needs a short name.');
+    if (/@/.test(name) || /\d{3}[-.\s]?\d{3}[-.\s]?\d{4}/.test(name)) {
+      throw new CrmError(400, 'bad_tier_name', 'Leave contact details off a tier name.');
+    }
+    const amount = Number(t.amountCents ?? t.amount_cents);
+    if (!Number.isFinite(amount) || amount < 0) throw new CrmError(400, 'bad_tier_amount', 'A tier price must be 0 or more.');
+    const cap = t.capacity == null || t.capacity === '' ? null : nonNegInt(t.capacity);
+    return {
+      name,
+      amountCents: Math.round(amount),
+      memberOnly: boolFlag(t.memberOnly ?? t.member_only, 'bad_tier_flag', 'Member-only'),
+      capacity: cap,
+      sort: Number.isFinite(Number(t.sort)) ? Math.round(Number(t.sort)) : i,
+      active: t.active == null ? true : boolFlag(t.active, 'bad_tier_flag', 'Tier active'),
+    };
+  });
 }
 
 /**
@@ -209,7 +241,6 @@ export function normalizeAdminEvent(input: AdminEventInput): AdminEvent {
     startTime,
     endTime,
     description: descriptionRaw ? descriptionRaw.slice(0, 1000) : null,
-    gymdeskLink: optionalLink(input.gymdeskLink),
     featured: boolFlag(input.featured, 'bad_featured', 'Featured'),
     hiddenFromStudents: boolFlag(input.hiddenFromStudents, 'bad_hidden', 'Hide from students'),
     photoUrl: optionalPhoto(input.photoUrl),
@@ -218,14 +249,20 @@ export function normalizeAdminEvent(input: AdminEventInput): AdminEvent {
     memberPriceCents,
     nonMemberPriceCents,
     purpose,
+    slug: slugifyEvent(name, startsOn),
+    tiers: normalizeTiers(input.tiers),
   };
 }
 
 /** The event as it is returned to the client (preview or persisted). */
-export function adminEventView(event: AdminEvent, id: string | null, persisted: boolean) {
+export function adminEventView(event: AdminEvent, id: string | null, persisted: boolean, slug?: string) {
+  const finalSlug = slug || event.slug;
   return {
     id,
     name: event.name,
+    slug: finalSlug,
+    // The shareable, no-login public booking URL for this event.
+    publicUrl: publicEventUrl(event.brand || 'lvlup', finalSlug),
     locationId: event.locationId,
     brand: event.brand,
     eventType: event.eventType,
@@ -235,7 +272,6 @@ export function adminEventView(event: AdminEvent, id: string | null, persisted: 
     startTime: event.startTime,
     endTime: event.endTime,
     description: event.description,
-    gymdeskLink: event.gymdeskLink,
     featured: event.featured,
     hiddenFromStudents: event.hiddenFromStudents,
     photoUrl: event.photoUrl,
@@ -244,6 +280,7 @@ export function adminEventView(event: AdminEvent, id: string | null, persisted: 
     memberPriceCents: event.memberPriceCents,
     nonMemberPriceCents: event.nonMemberPriceCents,
     purpose: event.purpose,
+    tiers: event.tiers,
     // Never published by the staff writer: public booking stays behind its own
     // gate. Hidden-from-students controls member-site visibility separately.
     published: false,
@@ -255,37 +292,65 @@ export function adminEventView(event: AdminEvent, id: string | null, persisted: 
 const INSERT_COLUMNS = [
   'location_id', 'name', 'event_type', 'purpose', 'starts_on', 'ends_on',
   'start_time', 'end_time', 'description', 'brand', 'capacity', 'price_cents',
-  'member_price_cents', 'non_member_price_cents', 'gymdesk_link', 'photo_url',
-  'featured', 'hidden_from_students',
+  'member_price_cents', 'non_member_price_cents', 'photo_url',
+  'featured', 'hidden_from_students', 'slug',
 ] as const;
 
-function writeParams(event: AdminEvent): unknown[] {
+function writeParams(event: AdminEvent, slug: string): unknown[] {
   return [
     event.locationId, event.name, event.eventType, event.purpose, event.startsOn, event.endsOn,
     event.startTime, event.endTime, event.description, event.brand, event.capacity, event.priceCents,
-    event.memberPriceCents, event.nonMemberPriceCents, event.gymdeskLink, event.photoUrl,
-    event.featured, event.hiddenFromStudents,
+    event.memberPriceCents, event.nonMemberPriceCents, event.photoUrl,
+    event.featured, event.hiddenFromStudents, slug,
   ];
 }
 
+/**
+ * A public slug unique across events. Reuses uniqueEventSlug: reads the existing
+ * slugs that collide with the base and appends -2/-3/... when taken by another row.
+ */
+async function resolveUniqueSlug(pool: SqlPool, base: string, selfId: string): Promise<string> {
+  const found = await pool.query(
+    'select id, slug from events where slug = $1 or slug like $2',
+    [base, base + '-%'],
+  );
+  const taken = new Map<string, string>();
+  for (const row of found.rows) {
+    if (row.slug) taken.set(String(row.slug), String(row.id));
+  }
+  return uniqueEventSlug(base, taken, selfId);
+}
+
+/** Replace an event's price tiers (delete the old set, insert the new one). */
+async function replaceTiers(pool: SqlPool, eventId: string, tiers: AdminTier[]): Promise<void> {
+  await pool.query('delete from event_price_tiers where event_id = $1', [eventId]);
+  for (const t of tiers) {
+    await pool.query(
+      `insert into event_price_tiers (event_id, name, amount_cents, member_only, capacity, sort, active)
+       values ($1, $2, $3, $4, $5, $6, $7)`,
+      [eventId, t.name, t.amountCents, t.memberOnly, t.capacity, t.sort, t.active],
+    );
+  }
+}
+
 /** INSERT a new events row. published=false, registered=0 (preview / no booking). */
-async function insertEvent(pool: SqlPool, event: AdminEvent): Promise<string> {
+async function insertEvent(pool: SqlPool, event: AdminEvent, slug: string): Promise<string> {
   const placeholders = INSERT_COLUMNS.map((_, i) => '$' + (i + 1)).join(', ');
   const inserted = await pool.query(
     `insert into events (${INSERT_COLUMNS.join(', ')}, published, registered)
      values (${placeholders}, false, 0)
      returning id`,
-    writeParams(event),
+    writeParams(event, slug),
   );
   return inserted.rows[0].id as string;
 }
 
 /** UPDATE every mapped column on an existing events row, keyed on its id. */
-async function updateEvent(pool: SqlPool, id: string, event: AdminEvent): Promise<boolean> {
+async function updateEvent(pool: SqlPool, id: string, event: AdminEvent, slug: string): Promise<boolean> {
   const sets = INSERT_COLUMNS.map((col, i) => `${col} = $${i + 2}`).join(', ');
   const res = await pool.query(
     `update events set ${sets} where id = $1`,
-    [id, ...writeParams(event)],
+    [id, ...writeParams(event, slug)],
   );
   return (res.rowCount ?? 0) > 0;
 }
@@ -317,8 +382,8 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
       const rows = await pool.query(
         `select id, location_id, name, event_type, purpose, starts_on, ends_on,
                 start_time, end_time, description, brand, capacity, price_cents,
-                member_price_cents, non_member_price_cents, gymdesk_link, photo_url,
-                featured, hidden_from_students, published, registered
+                member_price_cents, non_member_price_cents, photo_url,
+                featured, hidden_from_students, slug, published, registered
          from events order by starts_on nulls last, name`,
         [],
       );
@@ -347,8 +412,10 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
     if (!enabled) {
       return { status: 200, body: { event: adminEventView(event, null, false), persisted: false, charges: false } };
     }
-    const id = await insertEvent(pool, event);
-    return { status: 201, body: { event: adminEventView(event, id, true), persisted: true, charges: false } };
+    const slug = await resolveUniqueSlug(pool, event.slug, '__new__');
+    const id = await insertEvent(pool, event, slug);
+    await replaceTiers(pool, id, event.tiers);
+    return { status: 201, body: { event: adminEventView(event, id, true, slug), persisted: true, charges: false } };
   }
 
   // PATCH /v1/events/admin/:id — edit (full re-validate, keyed on id).
@@ -358,9 +425,11 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
     if (!enabled) {
       return { status: 200, body: { event: adminEventView(event, id, false), persisted: false, charges: false } };
     }
-    const found = await updateEvent(pool, id, event);
+    const slug = await resolveUniqueSlug(pool, event.slug, id);
+    const found = await updateEvent(pool, id, event, slug);
     if (!found) throw new CrmError(404, 'not_found', 'Event not found.');
-    return { status: 200, body: { event: adminEventView(event, id, true), persisted: true, charges: false } };
+    await replaceTiers(pool, id, event.tiers);
+    return { status: 200, body: { event: adminEventView(event, id, true, slug), persisted: true, charges: false } };
   }
 
   // DELETE /v1/events/admin/:id — delete the event record.
