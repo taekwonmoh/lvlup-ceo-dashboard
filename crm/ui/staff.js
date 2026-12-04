@@ -1072,8 +1072,10 @@
     var sign = uiLib.dataMode() === 'live'
       ? uiLib.liveNote(ui.liveNote) + (ui.signOpen || uiLib.token() ? uiLib.signCard('staff') : '<button type="button" class="big" data-act="sign-open">Sign in to the sandbox</button>')
       : '';
-    var snap = window.CrmSampleRoster ? window.CrmSampleRoster.homeHtml(store.schoolScope || 'all', store.today) : '';
-    return sign + hqSummarySection() + quickPunchCard() + snap + '<p class="lede">' + esc(where) + '. Start here.</p>' + partyTeaser() + shiftShortcuts() +
+    // The time-clock punch lives on My Shift; the per-school / per-program counts
+    // duplicate the Vital Stats dashboard and the Members tab — both dropped from the
+    // home. Keep the genuine front-desk operational items (what needs a person today).
+    return sign + hqSummarySection() + partyTeaser() + shiftShortcuts() +
       '<div class="kpis"><div class="kpi"><span>Classes Today</span><strong>' + (classesHere(store.today).length) + '</strong></div>' +
       '<div class="kpi"><span>Checked In</span><strong>' + checked + '</strong></div>' +
       '<div class="kpi"><span>Pro Shop Pickups Ready</span><strong>' + readyCount + '</strong></div>' +
