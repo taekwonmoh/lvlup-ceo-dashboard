@@ -113,6 +113,17 @@ test('program filters include both-program members on each side and page the lis
   assert.match(wide, /data-act="program" data-id="movement" data-count="200"/);
   assert.match(wide, /data-act="program" data-id="afterschool" data-count="30"/);
   assert.equal((wide.match(/data-act="open"/g) || []).length, 40);
+  assert.equal((wide.match(/class="roster-pick"/g) || []).length, 40);
+  assert.match(wide, /Lines per page/);
+  assert.match(wide, /value="25"/);
+  assert.match(wide, /value="40" selected/);
+  assert.match(wide, /value="50"/);
+  assert.match(wide, /value="100"/);
+  assert.match(wide, /value="all"/);
+  assert.match(wide, />All</);
+  assert.equal(wide.includes('tel:'), false);
+  assert.equal(wide.includes('sms:'), false);
+  assert.equal(/Leadership/i.test(wide), false);
 });
 
 test('camp unique campers are computed from bookings', () => {
@@ -230,4 +241,105 @@ test('staff desk wires the snapshot without turning flags on or rewriting tasks'
   assert.match(home, />13</);
   assert.equal(/BILLING_CHARGES_ENABLED[^0]/.test(readFileSync(rosterPath, 'utf8')), false);
   assert.equal(/firebaseio|supabase\.co|gymdesk\.com/i.test(readFileSync(rosterPath, 'utf8')), false);
+});
+
+test('roster rows can be selected and the page size can show every match', () => {
+  const page1 = api.filterMembers({ school: 'all', program: 'all', page: 1, pageSize: 25 });
+  const page2 = api.filterMembers({ school: 'all', program: 'all', page: 2, pageSize: 25 });
+  assert.equal(page1.rows.length, 25);
+  assert.equal(page1.pageSize, 25);
+  assert.equal(page1.pages, Math.ceil(920 / 25));
+  assert.equal(api.filterMembers({ school: 'all', program: 'all', pageSize: 50 }).rows.length, 50);
+  assert.equal(api.filterMembers({ school: 'all', program: 'all', pageSize: 100, page: 3 }).rows.length, 100);
+  const everyone = api.filterMembers({ school: 'all', program: 'all', pageSize: 'all', page: 9 });
+  assert.equal(everyone.matches, 920);
+  assert.equal(everyone.rows.length, 920);
+  assert.equal(everyone.pages, 1);
+  assert.equal(everyone.page, 1);
+  assert.equal(everyone.pageSize, 'all');
+  assert.equal(everyone.from, 1);
+  assert.equal(everyone.to, 920);
+  const both = api.filterMembers({ school: 'waunakee', program: 'both', pageSize: 'all', page: 4 });
+  assert.equal(both.rows.length, 21);
+  assert.equal(both.page, 1);
+
+  const el = (attrs: Record<string, any>) => ({
+    value: attrs.value,
+    checked: !!attrs.checked,
+    getAttribute: (key: string) => (attrs[key] == null ? null : String(attrs[key])),
+  });
+  const ui: any = {
+    rosterSchool: 'all',
+    program: 'all',
+    query: '',
+    sessionId: '',
+    rosterPage: 1,
+    rosterPageSize: 25,
+    rosterSelected: {},
+  };
+  assert.equal(api.handle('roster-pick', el({ 'data-id': page1.rows[0].id, checked: true }), ui), true);
+  assert.equal(ui.rosterSelected[page1.rows[0].id], true);
+  assert.equal(api.handle('roster-pick', el({ 'data-id': page1.rows[0].id, checked: false }), ui), true);
+  assert.equal(ui.rosterSelected[page1.rows[0].id], undefined);
+  assert.equal(api.handle('roster-pick', el({ 'data-id': page1.rows[0].id, checked: true }), ui), true);
+  assert.equal(api.handle('roster-page', el({ 'data-page': 'next' }), ui), true);
+  assert.equal(ui.rosterPage, 2);
+  assert.equal(ui.rosterSelected[page1.rows[0].id], true);
+  assert.equal(api.handle('roster-select-page', el({ checked: true }), ui), true);
+  page2.rows.forEach((member: any) => assert.equal(ui.rosterSelected[member.id], true));
+  assert.equal(Object.keys(ui.rosterSelected).length, 26);
+  assert.equal(page1.rows.filter((member: any) => ui.rosterSelected[member.id]).length, 1);
+  assert.equal(api.handle('roster-select-page', el({ checked: false }), ui), true);
+  page2.rows.forEach((member: any) => assert.equal(ui.rosterSelected[member.id], undefined));
+  assert.equal(ui.rosterSelected[page1.rows[0].id], true);
+
+  ui.rosterPage = 6;
+  assert.equal(api.handle('roster-page-size', el({ value: '100' }), ui), true);
+  assert.equal(ui.rosterPage, 1);
+  assert.equal(ui.rosterPageSize, 100);
+  assert.equal(ui.rosterSelected[page1.rows[0].id], true);
+  assert.equal(api.handle('roster-page-size', el({ value: 'nope' }), ui), true);
+  assert.equal(ui.rosterPageSize, 40);
+  assert.equal(ui.rosterPage, 1);
+
+  ui.rosterSelected = {};
+  ui.rosterSchool = 'waunakee';
+  ui.program = 'both';
+  ui.rosterPage = 3;
+  assert.equal(api.handle('roster-page-size', el({ value: 'all' }), ui), true);
+  assert.equal(ui.rosterPage, 1);
+  assert.equal(ui.rosterPageSize, 'all');
+  assert.equal(api.handle('roster-select-page', el({ checked: true }), ui), true);
+  assert.equal(Object.keys(ui.rosterSelected).length, 21);
+  both.rows.forEach((member: any) => assert.equal(ui.rosterSelected[member.id], true));
+
+  const html = api.membersHtml(ui);
+  assert.match(html, /Select all 21/);
+  assert.match(html, /21 selected/);
+  assert.match(html, /value="all" selected/);
+  assert.equal((html.match(/class="roster-pick" [^>]*checked/g) || []).length, 21);
+  assert.equal((html.match(/data-act="open"/g) || []).length, 21);
+  assert.equal(html.includes('mailto:'), false);
+  assert.equal(html.includes('tel:'), false);
+  assert.equal(html.includes('sms:'), false);
+  assert.equal(/Leadership/i.test(html), false);
+
+  const paged = api.membersHtml({
+    rosterSchool: 'all',
+    program: 'all',
+    query: '',
+    rosterPage: 2,
+    rosterPageSize: 25,
+    rosterSelected: { [page1.rows[0].id]: true, [page2.rows[0].id]: true },
+  });
+  assert.match(paged, /2 selected · 1 on this page/);
+  assert.match(paged, /data-mixed="1"/);
+  assert.match(paged, new RegExp('class="roster-pick" data-id="' + page2.rows[0].id + '"[^>]*checked'));
+  assert.equal(paged.includes('data-id="' + page1.rows[0].id + '"'), false);
+  const cleared = Object.assign({}, ui);
+  assert.equal(api.handle('roster-clear', el({}), cleared), true);
+  assert.equal(Object.keys(cleared.rosterSelected).length, 0);
+  const clearedHtml = api.membersHtml(cleared);
+  assert.match(clearedHtml, /0 selected/);
+  assert.equal((clearedHtml.match(/class="roster-pick" [^>]*checked/g) || []).length, 0);
 });

@@ -3,6 +3,7 @@
    Unique campers are counted from booking member ids. */
 (function (root) {
   var PAGE_SIZE = 40;
+  var LINE_OPTIONS = [25, 40, 50, 100];
   var LVLUP = { waunakee: 1, verona: 1, eastmad: 1, deforest: 1 };
   var COLORS = {
     waunakee: '#1d4ed8',
@@ -463,19 +464,50 @@
       }
       return weight(a) - weight(b) || a.last.localeCompare(b.last) || a.first.localeCompare(b.first) || a.id.localeCompare(b.id);
     });
-    var pageSize = opts.pageSize || PAGE_SIZE;
-    var pages = Math.max(1, Math.ceil(rows.length / pageSize));
-    var page = Math.min(pages, Math.max(1, opts.page || 1));
-    var start = (page - 1) * pageSize;
+    var pageSize = pageSizeOf(opts.pageSize == null ? PAGE_SIZE : opts.pageSize);
+    var showAll = pageSize === 'all';
+    var size = showAll ? Math.max(rows.length, 1) : pageSize;
+    var pages = showAll ? 1 : Math.max(1, Math.ceil(rows.length / size));
+    var page = showAll ? 1 : Math.min(pages, Math.max(1, opts.page || 1));
+    var start = showAll ? 0 : (page - 1) * size;
+    var visible = showAll ? rows.slice() : rows.slice(start, start + size);
     return {
-      rows: rows.slice(start, start + pageSize),
+      rows: visible,
+      matchIds: rows.map(function (member) { return member.id; }),
       matches: rows.length,
       page: page,
       pages: pages,
+      pageSize: showAll ? 'all' : size,
       from: rows.length ? start + 1 : 0,
-      to: Math.min(rows.length, start + pageSize),
+      to: showAll ? rows.length : Math.min(rows.length, start + size),
       counts: counts,
     };
+  }
+
+  function pageSizeOf(value) {
+    if (typeof value === 'string' && value.toLowerCase() === 'all') return 'all';
+    var n = Number(value);
+    if (!isFinite(n) || n < 1) return PAGE_SIZE;
+    return Math.floor(n);
+  }
+
+  function selectedMap(ui) {
+    if (!ui.rosterSelected || typeof ui.rosterSelected !== 'object' || Array.isArray(ui.rosterSelected)) ui.rosterSelected = {};
+    return ui.rosterSelected;
+  }
+
+  function selectionSummary(ui, result) {
+    var map = selectedMap(ui);
+    var total = 0;
+    Object.keys(map).forEach(function (id) { if (map[id]) total += 1; });
+    var onPage = result.rows.filter(function (member) { return map[member.id]; }).length;
+    var inList = 0;
+    (result.matchIds || []).forEach(function (id) { if (map[id]) inList += 1; });
+    var hidden = total - inList;
+    var text = total + ' selected';
+    if (total > 0 && onPage !== total) text += ' · ' + onPage + ' on this page';
+    if (hidden > 0) text += ' · ' + hidden + ' not in this list';
+    return { total: total, onPage: onPage, hidden: hidden, text: text };
   }
 
   function campBookings(school) {
@@ -604,12 +636,38 @@
     return html;
   }
 
-  function memberRow(member) {
+  function memberRow(member, on) {
     var place = schoolName(built().config, member.school);
-    return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(member.id) + '">' +
+    var name = member.first + ' ' + member.last;
+    return '<div class="roster-pick-row' + (on ? ' is-selected' : '') + '">' +
+      '<label class="roster-check"><input type="checkbox" class="roster-pick" data-id="' + esc(member.id) + '" aria-label="' + esc('Select ' + name) + '"' + (on ? ' checked' : '') + '></label>' +
+      '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(member.id) + '">' +
       '<span class="avatar"><span class="face">' + esc(member.first.slice(0, 1)) + '</span></span>' +
-      '<span><strong>' + esc(member.first + ' ' + member.last) + '</strong><span class="meta">' + esc(member.programLabel + ' · ' + place) + '</span></span>' +
-      badges(member) + '</button>';
+      '<span><strong>' + esc(name) + '</strong><span class="meta">' + esc(member.programLabel + ' · ' + place) + '</span></span>' +
+      badges(member) + '</button></div>';
+  }
+
+  function linesControl(current) {
+    var cur = current === 'all' ? 'all' : String(current);
+    var options = LINE_OPTIONS.map(function (size) {
+      return '<option value="' + size + '"' + (cur === String(size) ? ' selected' : '') + '>' + size + '</option>';
+    }).join('') + '<option value="all"' + (cur === 'all' ? ' selected' : '') + '>All</option>';
+    return '<label class="roster-lines">Lines per page <select class="roster-lines-select" aria-label="Lines per page">' + options + '</select></label>';
+  }
+
+  function rosterTools(ui, result) {
+    var summary = selectionSummary(ui, result);
+    var onPage = summary.onPage;
+    var allOn = result.rows.length > 0 && onPage === result.rows.length;
+    var mixed = onPage > 0 && !allOn;
+    var selectLabel = result.pageSize === 'all' ? 'Select all ' + result.matches : 'Select page';
+    return '<div class="roster-tools" aria-label="Member selection and lines per page">' +
+      '<label class="checkline roster-select-all"><input type="checkbox" class="roster-select-page" aria-label="' + esc(selectLabel) + '"' +
+      (allOn ? ' checked' : '') + (mixed ? ' data-mixed="1"' : '') + (result.rows.length ? '' : ' disabled') + '> ' + esc(selectLabel) + '</label>' +
+      '<span class="roster-selected-count">' + esc(summary.text) + '</span>' +
+      '<button type="button" class="textbtn" data-act="roster-clear"' + (summary.total ? '' : ' disabled') + '>Clear</button>' +
+      linesControl(result.pageSize) +
+      '<p class="meta roster-select-note">Selection stays while you change pages. Nothing is emailed or charged.</p></div>';
   }
 
   function membersHtml(ui) {
@@ -622,7 +680,9 @@
       query: ui.query || '',
       sessionId: ui.sessionId || '',
       page: ui.rosterPage || 1,
+      pageSize: ui.rosterPageSize || PAGE_SIZE,
     });
+    var picked = selectedMap(ui);
     var brands = brandsFor(school);
     var counts = result.counts;
     var schools = built().config.schools;
@@ -669,9 +729,11 @@
       '<div id="program-filters">' + programChips + allChip + '</div>' +
       (notes.length ? '<p class="meta">' + esc(notes.join(' · ')) + '</p>' : '') +
       sessionNote +
+      rosterTools(ui, result) +
       pager +
-      '<div class="stack">' + (result.rows.length ? result.rows.map(memberRow).join('') : '<p class="quiet">No one in this view.</p>') + '</div>' +
-      pager + '</section>';
+      '<div class="stack">' + (result.rows.length ? result.rows.map(function (member) { return memberRow(member, !!picked[member.id]); }).join('') : '<p class="quiet">No one in this view.</p>') + '</div>' +
+      pager +
+      '<div class="roster-tools roster-tools-foot">' + linesControl(result.pageSize) + '</div></section>';
   }
 
   function sessionTitle(session) {
@@ -864,6 +926,40 @@
       ui.rosterPage = Math.max(1, (ui.rosterPage || 1) + dir);
       return true;
     }
+    if (act === 'roster-page-size') {
+      var raw = el.value != null ? el.value : '';
+      ui.rosterPageSize = pageSizeOf(raw);
+      ui.rosterPage = 1;
+      return true;
+    }
+    if (act === 'roster-pick') {
+      var pickId = el.getAttribute('data-id') || '';
+      if (!pickId) return true;
+      var picks = selectedMap(ui);
+      if (el.checked) picks[pickId] = true;
+      else delete picks[pickId];
+      return true;
+    }
+    if (act === 'roster-select-page') {
+      var pageRows = filterMembers({
+        school: ui.rosterSchool || 'all',
+        program: ui.program || 'all',
+        query: ui.query || '',
+        sessionId: ui.sessionId || '',
+        page: ui.rosterPage || 1,
+        pageSize: ui.rosterPageSize || PAGE_SIZE,
+      }).rows;
+      var pagePicks = selectedMap(ui);
+      pageRows.forEach(function (member) {
+        if (el.checked) pagePicks[member.id] = true;
+        else delete pagePicks[member.id];
+      });
+      return true;
+    }
+    if (act === 'roster-clear') {
+      ui.rosterSelected = {};
+      return true;
+    }
     if (act === 'camp-school') {
       ui.campSchool = el.getAttribute('data-id') || 'all';
       return true;
@@ -901,6 +997,7 @@
 
   var api = {
     PAGE_SIZE: PAGE_SIZE,
+    LINE_OPTIONS: LINE_OPTIONS,
     generate: generate,
     uniqueFromBookings: uniqueFromBookings,
     members: function () { return built().members; },
