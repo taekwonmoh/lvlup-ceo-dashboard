@@ -315,6 +315,8 @@
     rankPick: '',         // the rank key currently selected in the picker
     rankPending: {},      // preview self-reports by person id: { toKey, at }
     rankLive: {},         // live GET /v1/members/:id/rank bodies by person id
+    classPick: {},        // "Who's coming?" checked members by class id (family multi-book)
+    eventPick: {},        // "Who's coming?" checked members by event id (family multi-register)
   };
   var NAV = [
     ['home', 'Home', 'home'],
@@ -1202,6 +1204,45 @@
     })[0];
   }
 
+  // Every student in the family (the parent is never a bookable person).
+  function familyStudents() {
+    return (data.family || []).filter(function (row) { return row.role !== 'parent'; });
+  }
+
+  // The family members this class fits (program + age + school), for the
+  // "Who's coming?" multi-select. Reuses the same classFits the single flow uses.
+  function studentsForClass(cls) {
+    return familyStudents().filter(function (member) { return rules.classFits(member, cls); });
+  }
+
+  function bookingForMember(classId, memberId) {
+    return store.bookings.filter(function (row) {
+      return row.classId === classId && row.personId === memberId && row.status !== 'cancelled';
+    })[0];
+  }
+
+  // Per-member scheduler check (mirror of classOffer, but for a named member).
+  function classOfferFor(who, cls, waitlist) {
+    if (!window.CrmScheduler) return { ok: true, code: 'ok', message: '', limit: null, priceCents: 0 };
+    return window.CrmScheduler.evaluateBooking({
+      person: who, session: cls, bookings: store.bookings, sessions: weekClasses(),
+      now: store.today + 'T12:00:00', waitlist: waitlist === true,
+    });
+  }
+
+  // The checked set for a class's multi-select. Lazily defaults to the currently
+  // selected person when they fit, otherwise the first eligible member.
+  function classPickSet(cls, eligible) {
+    if (!ui.classPick[cls.id]) {
+      var seed = {};
+      var current = eligible.filter(function (m) { return m.id === store.personId; })[0];
+      var first = current || eligible[0];
+      if (first && !bookingForMember(cls.id, first.id)) seed[first.id] = true;
+      ui.classPick[cls.id] = seed;
+    }
+    return ui.classPick[cls.id];
+  }
+
   function classOffer(cls, waitlist) {
     if (!window.CrmScheduler) return { ok: true, code: 'ok', message: '', limit: null, priceCents: 0 };
     return window.CrmScheduler.evaluateBooking({
@@ -1215,12 +1256,20 @@
   }
 
   function classCard(cls) {
-    var mine = bookingFor(cls.id);
     var left = rules.seatsLeft(cls, store.bookings);
     var where = uiLib.school(cls.locationId).name;
+    var credit = window.CrmScheduler ? '<div class="meta">' + esc(window.CrmScheduler.creditLabel(cls.creditWeight)) + '</div>' : '';
+    var head = '<h3>' + esc(cls.title) + '</h3><div>' + esc(rules.prettyTime(cls.time)) + ' · ' + esc(where) + '</div><div class="meta">' + (left > 0 ? left + ' spots left' : 'Full') + '</div>' + credit;
+    var students = familyStudents();
+    // A family with more than one student gets the "Who's coming?" multi-select;
+    // students whose program/age/school does not fit are shown but not bookable.
+    if (students.length > 1) {
+      return '<div class="card">' + head + whoIsComing(cls, students, left) + '</div>';
+    }
+    // A single-student family: the original single-person flow.
+    var mine = bookingFor(cls.id);
     var offer = classOffer(cls, false);
     var limit = offer.limit && offer.limit.max ? '<div class="meta">' + offer.limit.used + ' of ' + offer.limit.max + ' this ' + offer.limit.period + '</div>' : '';
-    var credit = window.CrmScheduler ? '<div class="meta">' + esc(window.CrmScheduler.creditLabel(cls.creditWeight)) + '</div>' : '';
     var blocked = !mine && offer && !offer.ok && offer.code !== 'full';
     var state = mine
       ? '<div class="note">' + (mine.status === 'waitlist' ? 'You are on the waitlist.' : mine.status === 'late_cancel' ? 'Late cancel. This still counts on the plan.' : 'You are booked.') + '</div><button type="button" class="big" data-act="cancel-book" data-id="' + esc(cls.id) + '">Cancel</button>'
@@ -1229,7 +1278,43 @@
         : (left > 0
           ? '<button type="button" class="big primary" data-act="book" data-id="' + esc(cls.id) + '">Book</button>'
           : '<button type="button" class="big" data-act="wait" data-id="' + esc(cls.id) + '">Join Waitlist</button>');
-    return '<div class="card"><h3>' + esc(cls.title) + '</h3><div>' + esc(rules.prettyTime(cls.time)) + ' · ' + esc(where) + '</div><div class="meta">' + (left > 0 ? left + ' spots left' : 'Full') + '</div>' + credit + limit + state + '</div>';
+    return '<div class="card">' + head + limit + state + '</div>';
+  }
+
+  // The "Who's coming?" multi-select for a class: a checkbox per eligible family
+  // member (defaulting to the current person), each showing their state, with one
+  // "Book (N)" action that books every checked member at once. Classes are included
+  // with the membership, so each row shows "Included" — nothing is charged.
+  function whoIsComing(cls, students, left) {
+    var eligible = students.filter(function (member) { return rules.classFits(member, cls); });
+    var picks = classPickSet(cls, eligible);
+    var available = 0;
+    var rows = students.map(function (member) {
+      if (!rules.classFits(member, cls)) {
+        return '<div class="who-row is-off"><span class="who-name">' + esc(member.first) + '</span><span class="who-state">Not in this class</span></div>';
+      }
+      var mine = bookingForMember(cls.id, member.id);
+      if (mine) {
+        var word = mine.status === 'waitlist' ? 'Waitlist' : mine.status === 'late_cancel' ? 'Late cancel' : 'Booked';
+        return '<div class="who-row is-on"><span class="who-name">' + esc(member.first) + '</span>' +
+          '<span class="who-state">' + esc(word) + '</span>' +
+          '<button type="button" class="textbtn" data-act="cancel-book-for" data-id="' + esc(cls.id) + '" data-member="' + esc(member.id) + '">Cancel</button></div>';
+      }
+      var offer = classOfferFor(member, cls, false);
+      if (offer && !offer.ok && offer.code !== 'full') {
+        return '<div class="who-row is-off"><span class="who-name">' + esc(member.first) + '</span><span class="who-state">' + esc(offer.message) + '</span></div>';
+      }
+      available += 1;
+      var checked = picks[member.id] ? ' checked' : '';
+      return '<label class="who-row"><input type="checkbox" data-act="fam-pick-class" data-id="' + esc(cls.id) + '" data-member="' + esc(member.id) + '"' + checked + '>' +
+        '<span class="who-name">' + esc(member.first) + '</span><span class="who-price">Included</span></label>';
+    }).join('');
+    var count = eligible.filter(function (m) { return picks[m.id] && !bookingForMember(cls.id, m.id); }).length;
+    var label = left > 0 ? 'Book' : 'Join waitlist';
+    var action = available
+      ? '<button type="button" class="big primary" data-act="fam-book-class" data-id="' + esc(cls.id) + '"' + (count ? '' : ' disabled') + '>' + esc(label) + (count ? ' (' + count + ')' : '') + '</button>'
+      : '<p class="quiet">Everyone eligible is already on this class.</p>';
+    return '<div class="who-box"><p class="who-head">Who’s coming?</p>' + rows + action + '</div>';
   }
 
   function placeLabel(id) {
@@ -1249,13 +1334,70 @@
     return rules.prettyDate(event.date) + (event.endDate && event.endDate !== event.date ? ' – ' + rules.prettyDate(event.endDate) : '') + ' · ' + rules.prettyTime(event.time);
   }
 
+  // The family members this event is offered to (its brand shows on their portal).
+  function studentsForEvent(event) {
+    return familyStudents().filter(function (member) {
+      return portalEvents(member).some(function (e) { return e.id === event.id; });
+    });
+  }
+
+  function eventSignedFor(eventId, memberId) {
+    return store.eventSignups.some(function (row) { return row.eventId === eventId && row.personId === memberId; });
+  }
+
+  function eventPickSet(event, eligible) {
+    if (!ui.eventPick[event.id]) {
+      var seed = {};
+      var current = eligible.filter(function (m) { return m.id === store.personId; })[0];
+      var first = current || eligible[0];
+      if (first && !eventSignedFor(event.id, first.id)) seed[first.id] = true;
+      ui.eventPick[event.id] = seed;
+    }
+    return ui.eventPick[event.id];
+  }
+
+  function eventPriceLabel(event) {
+    var cents = Number(event.memberPriceCents) || 0;
+    return cents > 0 ? rules.priceLabel(cents) + ' (member)' : 'Included';
+  }
+
   function eventSignup(who, event) {
+    var eligible = studentsForEvent(event);
+    // More than one of my kids can go → register several at once.
+    if (eligible.length > 1) return whoIsComingEvent(who, event, eligible);
     var on = store.eventSignups.some(function (row) { return row.eventId === event.id && row.personId === store.personId; });
     var prompt = eventWaiverPrompt(who, event);
     if (on) {
       return prompt + '<div class="note">' + esc(who.first) + ' is signed up.</div><button type="button" class="big" data-act="event-off" data-id="' + esc(event.id) + '">Remove</button>';
     }
     return prompt + '<button type="button" class="big primary" data-act="event-go" data-id="' + esc(event.id) + '">Register</button>';
+  }
+
+  // "Who's coming?" for an event: a checkbox per eligible family member (member
+  // pricing per child), their own waiver prompt when one is required, and a single
+  // "Register (N)" action. Preview only — nothing is charged.
+  function whoIsComingEvent(who, event, eligible) {
+    var picks = eventPickSet(event, eligible);
+    var price = eventPriceLabel(event);
+    var available = 0;
+    var rows = eligible.map(function (member) {
+      if (eventSignedFor(event.id, member.id)) {
+        return '<div class="who-row is-on"><span class="who-name">' + esc(member.first) + '</span>' +
+          '<span class="who-state">Signed up</span>' +
+          '<button type="button" class="textbtn" data-act="event-off-for" data-id="' + esc(event.id) + '" data-member="' + esc(member.id) + '">Remove</button></div>';
+      }
+      available += 1;
+      var checked = picks[member.id] ? ' checked' : '';
+      return '<label class="who-row"><input type="checkbox" data-act="fam-pick-event" data-id="' + esc(event.id) + '" data-member="' + esc(member.id) + '"' + checked + '>' +
+        '<span class="who-name">' + esc(member.first) + '</span><span class="who-price">' + esc(price) + '</span></label>';
+    }).join('');
+    // Each eligible member's own waiver prompt (empty when none is required).
+    var waivers = eligible.map(function (member) { return eventWaiverPrompt(member, event); }).join('');
+    var count = eligible.filter(function (m) { return picks[m.id] && !eventSignedFor(event.id, m.id); }).length;
+    var action = available
+      ? '<button type="button" class="big primary" data-act="fam-register-event" data-id="' + esc(event.id) + '"' + (count ? '' : ' disabled') + '>Register' + (count ? ' (' + count + ')' : '') + '</button>'
+      : '<p class="quiet">Everyone is already signed up.</p>';
+    return '<div class="who-box"><p class="who-head">Who’s coming?</p>' + rows + waivers + action + '</div>';
   }
 
   function eventWaiverPrompt(who, event) {
@@ -1611,6 +1753,99 @@ function hostPanel() {
       });
       save();
       toast('ok', late ? 'Late cancel. It still counts on this plan.' : 'Canceled.');
+      return;
+    }
+    if (act === 'fam-pick-class') {
+      var pcId = el.getAttribute('data-id');
+      var pcMember = el.getAttribute('data-member');
+      var pcSet = ui.classPick[pcId] || (ui.classPick[pcId] = {});
+      if (pcSet[pcMember]) delete pcSet[pcMember]; else pcSet[pcMember] = true;
+      render();
+      return;
+    }
+    if (act === 'cancel-book-for') {
+      var cbId = el.getAttribute('data-id');
+      var cbMember = el.getAttribute('data-member');
+      store.bookings.forEach(function (row) {
+        if (row.classId === cbId && row.personId === cbMember && row.status !== 'cancelled') row.status = 'cancelled';
+      });
+      save();
+      toast('ok', 'Canceled.');
+      return;
+    }
+    if (act === 'fam-book-class') {
+      var fbId = el.getAttribute('data-id');
+      var fbClass = weekClasses().filter(function (cls) { return cls.id === fbId; })[0];
+      if (!fbClass) return;
+      var fbPicks = ui.classPick[fbId] || {};
+      var booked = 0;
+      var waited = 0;
+      var blockedCount = 0;
+      studentsForClass(fbClass).forEach(function (member) {
+        if (!fbPicks[member.id] || bookingForMember(fbId, member.id)) return;
+        var seats = rules.seatsLeft(fbClass, store.bookings);
+        var wantWait = seats <= 0;
+        var offer = classOfferFor(member, fbClass, wantWait);
+        if (offer && !offer.ok && offer.code !== 'full') { blockedCount += 1; return; }
+        var status = wantWait ? 'waitlist' : 'booked';
+        store.bookings.push({ classId: fbId, personId: member.id, status: status });
+        if (status === 'waitlist') waited += 1; else booked += 1;
+      });
+      ui.classPick[fbId] = {};
+      save();
+      if (uiLib.dataMode() === 'live' && uiLib.token() && booked + waited > 0) {
+        var liveIds = store.bookings.filter(function (r) { return r.classId === fbId && r.status === 'booked'; }).map(function (r) { return r.personId; });
+        uiLib.api('/v1/family/class-bookings', { method: 'POST', body: { sessionId: fbId, memberIds: liveIds } }).then(function (res) {
+          if (res.offline) toast('bad', 'Saved on this device. The sandbox API is offline.');
+          else if (!res.ok) toast('ok', 'Saved on this device. The sandbox did not take this booking. Nothing was charged.');
+          else toast('ok', 'Booked on the sandbox. Nothing was charged.');
+        });
+      } else {
+        var msg = booked + waited === 0 ? (blockedCount ? 'No one could be booked.' : 'Pick at least one person.')
+          : (booked + ' booked' + (waited ? ', ' + waited + ' on the waitlist' : '') + '.');
+        toast(booked + waited === 0 ? 'bad' : 'ok', msg);
+      }
+      render();
+      return;
+    }
+    if (act === 'fam-pick-event') {
+      var peId = el.getAttribute('data-id');
+      var peMember = el.getAttribute('data-member');
+      var peSet = ui.eventPick[peId] || (ui.eventPick[peId] = {});
+      if (peSet[peMember]) delete peSet[peMember]; else peSet[peMember] = true;
+      render();
+      return;
+    }
+    if (act === 'event-off-for') {
+      var eoId = el.getAttribute('data-id');
+      var eoMember = el.getAttribute('data-member');
+      store.eventSignups = store.eventSignups.filter(function (row) { return !(row.eventId === eoId && row.personId === eoMember); });
+      save();
+      toast('ok', 'Signup removed.');
+      return;
+    }
+    if (act === 'fam-register-event') {
+      var feId = el.getAttribute('data-id');
+      // Resolve the event from any eligible member's portal (brands can differ).
+      var feEvent = portalEvents(who).filter(function (e) { return e.id === feId; })[0] || null;
+      if (!feEvent) {
+        familyStudents().some(function (m) {
+          var hit = portalEvents(m).filter(function (e) { return e.id === feId; })[0];
+          if (hit) { feEvent = hit; return true; }
+          return false;
+        });
+      }
+      if (!feEvent) return;
+      var fePicks = ui.eventPick[feId] || {};
+      var signed = 0;
+      studentsForEvent(feEvent).forEach(function (member) {
+        if (!fePicks[member.id] || eventSignedFor(feId, member.id)) return;
+        store.eventSignups.push({ eventId: feId, personId: member.id });
+        signed += 1;
+      });
+      ui.eventPick[feId] = {};
+      save();
+      toast(signed ? 'ok' : 'bad', signed ? (signed === 1 ? '1 person is signed up.' : signed + ' people are signed up.') : 'Pick at least one person.');
       return;
     }
     if (act === 'event-share') {

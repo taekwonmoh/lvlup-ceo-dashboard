@@ -526,3 +526,44 @@ body[data-app="member"] .bill-pill.bad { color: var(--bad); background: var(--ba
 .dyk-skill strong { color: var(--fg); }
 .dyk-body { margin: 0; font-size: 14px; line-height: 1.5; color: var(--fg); }
 @media (max-width: 420px) { .dyk-skill { margin-left: 0; width: 100%; } }
+
+/* Family "Who's coming?" multi-member select (classes + events). Preview only. */
+body[data-app="member"] .who-box {
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+body[data-app="member"] .who-head {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+body[data-app="member"] .who-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 14px;
+  color: var(--fg);
+  cursor: pointer;
+}
+body[data-app="member"] .who-row input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
+body[data-app="member"] .who-row .who-name { font-weight: 600; }
+body[data-app="member"] .who-row .who-price { margin-left: auto; color: var(--muted); font-size: 13px; }
+body[data-app="member"] .who-row .who-state { margin-left: auto; color: var(--muted); font-size: 13px; }
+body[data-app="member"] .who-row.is-on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 35%, transparent); cursor: default; }
+body[data-app="member"] .who-row.is-on .who-state { color: var(--accent); font-weight: 600; margin-left: auto; }
+body[data-app="member"] .who-row.is-on .textbtn { margin-left: 8px; }
+body[data-app="member"] .who-row.is-off { opacity: 0.7; cursor: default; }
+body[data-app="member"] .who-box .big { margin-top: 2px; }

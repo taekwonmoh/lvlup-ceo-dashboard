@@ -67,6 +67,7 @@ import { handleRankEvents, isRankEventPath } from '../../src/rank-events.ts';
 import { handleEventsPublic } from '../../src/events-public.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
 import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-registration.ts';
+import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booking.ts';
 import { handlePartyRsvp } from '../../src/parties.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
@@ -829,6 +830,22 @@ export async function dispatchCrm(input: {
         return await cancelClassSeat(sqlPool, actor, { ...payload, bookingId: parts[2] }, env);
       }
       return await bookClassSeat(sqlPool, actor, payload, env);
+    }
+    // Family multi-member booking (family-booking). A signed-in parent books a class
+    // or registers for an event for SEVERAL of their OWN family members at once,
+    // reusing the per-member booking/event backends — household-scoped, member
+    // pricing per child, capacity → waitlist per member. The class path honors the
+    // same BOOKING_ENABLED gate (off ⇒ preview); the event path is preview only, as
+    // events-public persists nothing. Neither ever charges.
+    if (isFamilyBookingPath(method, parts)) {
+      return await handleFamilyBooking({
+        method,
+        parts,
+        body: await readJson(),
+        actor,
+        pool: pool as unknown as SqlPool,
+        env,
+      });
     }
     // Refunds, credits & account adjustments (ops-refunds). A finance-scoped staff
     // route posts the refund/credit/adjustment to the member/family ledger, which

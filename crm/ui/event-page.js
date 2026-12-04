@@ -27,7 +27,7 @@
     email: 'jordan.sample@example.test',
     program: 'taekwondo',
   };
-  var ui = { step: 'detail', waiver: false, promo: '', error: '', result: null, extra: 0, tierId: '', dueCents: null, quoteError: '' };
+  var ui = { step: 'detail', waiver: false, promo: '', error: '', result: null, results: null, extra: 0, tierId: '', dueCents: null, quoteError: '', memberPick: {} };
   var app = document.getElementById('app');
   var model = null;
 
@@ -264,7 +264,51 @@
       '<button type="button" class="big primary" data-act="guest-next">' + ((ui.dueCents || basePriceCents(m)) > 0 ? 'Continue' : (spots(m) === 0 && hasCapacity(m) ? 'Join the waitlist' : 'Confirm')) + '</button></div>';
   }
 
+  // The sample family's students (role !== 'parent'). A signed-in parent books/
+  // registers several of their own kids at once; a guest stays one at a time.
+  function family() {
+    return (data.family || []).filter(function (row) { return row.role !== 'parent'; });
+  }
+  function memberPickSet(kids) {
+    var any = false;
+    var k;
+    for (k in ui.memberPick) { if (ui.memberPick[k]) { any = true; break; } }
+    if (!any && kids.length) ui.memberPick[kids[0].id] = true;
+    return ui.memberPick;
+  }
+  function pickedKids(kids) {
+    return kids.filter(function (kid) { return ui.memberPick[kid.id]; });
+  }
+
   function memberConfirm(m) {
+    var kids = family();
+    // One student (or no sample family): keep the single-member confirm.
+    if (kids.length <= 1) return memberConfirmSingle(m);
+    var picks = memberPickSet(kids);
+    var each = ui.dueCents == null ? basePriceCents(m) : ui.dueCents;
+    var count = pickedKids(kids).length;
+    var rows = kids.map(function (kid) {
+      var checked = picks[kid.id] ? ' checked' : '';
+      return '<label class="who-row"><input type="checkbox" data-act="fam-pick" data-member="' + esc(kid.id) + '"' + checked + '>' +
+        '<span class="who-name">' + esc(kid.first) + '</span>' +
+        '<span class="who-price">' + esc(rules.priceLabel(each)) + '</span></label>';
+    }).join('');
+    var label = (each > 0 ? 'Confirm sandbox payment' : (spots(m) === 0 && hasCapacity(m) ? 'Join the waitlist' : 'Register')) + (count ? ' (' + count + ')' : '');
+    return '<div class="event-body"><button type="button" class="text" data-act="back">Back</button><h1>Register your family</h1>' +
+      '<p>' + esc(MEMBER.guardianName) + '</p><p class="meta">' + esc(MEMBER.email) + '</p>' +
+      '<p class="when">' + esc(m.title) + ' · ' + esc(when(m)) + '</p>' +
+      '<p class="where">' + esc(schoolName(m.locationId)) + '</p>' +
+      tierPicker(m) +
+      '<div class="who-box"><p class="who-head">Who’s coming?</p>' + rows + '</div>' +
+      '<label>Promo code<input id="promo" value="' + esc(ui.promo) + '" placeholder="' + esc(m.promoCode || '') + '" autocomplete="off"></label>' +
+      (m.waiverRequired ? '<label class="check"><input id="waiver" type="checkbox"' + (ui.waiver ? ' checked' : '') + '> I agree to the event waiver</label>' : '') +
+      (ui.quoteError ? '<p class="note">' + esc(ui.quoteError) + '</p>' : '') +
+      (ui.error ? '<p class="note">' + esc(ui.error) + '</p>' : '') +
+      '<p class="price">' + esc(rules.priceLabel(each * Math.max(1, count))) + '</p>' +
+      '<button type="button" class="big primary" data-act="member-confirm-family"' + (count ? '' : ' disabled') + '>' + esc(label) + '</button></div>';
+  }
+
+  function memberConfirmSingle(m) {
     var left = spots(m);
     return '<div class="event-body"><button type="button" class="text" data-act="back">Back</button><h1>Confirm as member</h1>' +
       '<p>' + esc(MEMBER.guardianName) + ' · ' + esc(MEMBER.childName) + ', age ' + esc(MEMBER.childAge) + '</p>' +
@@ -288,6 +332,19 @@
   }
 
   function confirm(m) {
+    // Family multi-member result: one line per child.
+    if (ui.results && ui.results.length) {
+      var anyReg = ui.results.some(function (r) { return r.status === 'registered'; });
+      var lines = ui.results.map(function (r) {
+        return '<p>' + esc(r.name) + ' · ' + esc(r.priceLabel) + ' · ' + (r.status === 'waitlisted' ? 'Waitlist' : 'Registered') + '</p>';
+      }).join('');
+      return '<div class="event-body"><p class="kicker">Confirmed</p><h1>' + esc(anyReg ? 'Your family is registered' : 'Your family is on the waitlist') + '</h1>' +
+        '<p class="when">' + esc(m.title) + '</p><p>' + esc(when(m)) + '</p>' +
+        '<p class="where">' + esc(schoolName(m.locationId)) + '</p>' + lines +
+        '<p class="quiet">Preview only. This does not hold a live spot. Nothing was charged.</p>' +
+        '<button type="button" class="big primary" data-act="calendar">Add to calendar</button>' +
+        '<button type="button" class="big" data-act="reset">Back to the event</button></div>';
+    }
     var result = ui.result;
     return '<div class="event-body"><p class="kicker">Confirmed</p><h1>' + esc(result.status === 'waitlisted' ? 'You’re on the waitlist' : 'You’re booked') + '</h1>' +
       '<p class="when">' + esc(m.title) + '</p><p>' + esc(when(m)) + '</p>' +
@@ -333,6 +390,27 @@
       priceLabel: rules.priceLabel(ui.dueCents == null ? basePriceCents(m) : ui.dueCents),
     };
     if (!full) ui.extra += 1;
+    ui.results = null;
+    ui.step = 'done';
+    ui.error = '';
+    render();
+  }
+
+  // Register several checked family members at once. Member pricing per child;
+  // capacity rolls the overflow to the waitlist, walked in order. Preview only.
+  function finishFamily(m) {
+    var kids = pickedKids(family());
+    if (!kids.length) { ui.error = 'Pick at least one family member.'; render(); return; }
+    var each = ui.dueCents == null ? basePriceCents(m) : ui.dueCents;
+    var label = rules.priceLabel(each);
+    ui.results = kids.map(function (kid) {
+      var full = hasCapacity(m) && spots(m) === 0;
+      var status = full ? 'waitlisted' : 'registered';
+      if (!full) ui.extra += 1; // consume a seat so the next child sees one fewer
+      return { name: kid.first, status: status, priceLabel: label };
+    });
+    ui.result = null;
+    ui.memberPick = {};
     ui.step = 'done';
     ui.error = '';
     render();
@@ -369,6 +447,19 @@
       return;
     }
     if (act === 'pay') { finish(m, isMember() ? MEMBER.childName : ui.child.trim(), isMember() ? 'member' : 'guest'); return; }
+    if (act === 'fam-pick') {
+      var pid = el.getAttribute('data-member');
+      if (ui.memberPick[pid]) delete ui.memberPick[pid]; else ui.memberPick[pid] = true;
+      render();
+      return;
+    }
+    if (act === 'member-confirm-family') {
+      var fbox = document.getElementById('waiver');
+      if (fbox) ui.waiver = fbox.checked;
+      if (m.waiverRequired && !ui.waiver) { ui.error = 'Check the waiver to continue.'; render(); return; }
+      finishFamily(m);
+      return;
+    }
     if (act === 'member-confirm') {
       var box = document.getElementById('waiver');
       if (box) ui.waiver = box.checked;
