@@ -202,7 +202,7 @@ test('member home shows upcoming event banners and a tap opens Register', () => 
   assert.equal(activeLabel(home.app.innerHTML), 'events');
   assert.match(home.app.innerHTML, /id="event-gnw-summer-camp"/);
   assert.match(home.app.innerHTML, /images\/event-banners\/summer-camp\.svg/);
-  assert.match(home.app.innerHTML, />Register</);
+  assert.match(home.app.innerHTML, />Register(?: \(\d+\))?</);
   assert.match(home.app.innerHTML, /class="bottom member-tabs"/);
   assert.equal(home.app.innerHTML.includes('tel:'), false);
 });
