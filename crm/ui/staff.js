@@ -149,6 +149,9 @@
     audPreview: null,
     audBusy: false,
     basket: [],
+    // Admin / Settings console (GET /v1/admin/staff|locations|programs). Admin-only.
+    adminTab: 'staff',
+    adminLive: null,
   };
 
   var scopeLib = window.LvlupSchoolHome;
@@ -1140,6 +1143,7 @@
     if (view === 'pipeline') return pipelineView();
     if (view === 'social') return socialView();
     if (view === 'audience') return audienceView();
+    if (view === 'settings') return adminSettingsView();
     var head = studio ? studio.switcher(studioCtx()) : '';
     if (view === 'metrics') return head + growth();
     if (view === 'photos') return head + photosView();
@@ -2666,6 +2670,7 @@
       '<button type="button" class="hq-card" data-act="hq-goto" data-target="proshop">' + uiLib.icon('bag') + '<span><strong>Pro shop</strong><span class="meta">Fulfillment &amp; stock</span></span></button>' +
       '<button type="button" class="hq-card" data-act="people-view" data-view="social">' + uiLib.icon('star') + '<span><strong>Social queue</strong><span class="meta">' + pending + ' awaiting approval</span></span></button>' +
       '<button type="button" class="hq-card" data-act="people-view" data-view="audience">' + uiLib.icon('message') + '<span><strong>Email audience</strong><span class="meta">Build a segment</span></span></button>' +
+      (isAdminStaff() ? '<button type="button" class="hq-card" data-act="people-view" data-view="settings">' + uiLib.icon('grid') + '<span><strong>Admin settings</strong><span class="meta">Staff, schools, programs</span></span></button>' : '') +
       '</div>';
   }
 
@@ -2966,10 +2971,163 @@
 
   function hqBackNav(active) {
     var items = [['members', 'Members'], ['pipeline', 'Pipeline'], ['social', 'Social'], ['audience', 'Email']];
+    if (isAdminStaff()) items.push(['settings', 'Settings']);
     return '<div class="chips hq-subnav" aria-label="HQ surfaces">' + items.map(function (it) {
       var on = it[0] === active;
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="people-view" data-view="' + it[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(it[1]) + '</button>';
     }).join('') + '</div>';
+  }
+
+  /* ---- Admin / Settings console (admin-only) ---- */
+
+  var DASH_ROLE_LABEL = { admin: 'Admin', lead: 'School Lead', ops: 'Ops', frontdesk: 'Front Desk' };
+
+  function adminSample() {
+    var schoolName = function (id) { return uiLib.school(id).name; };
+    return {
+      sample: true,
+      staff: [
+        { staffId: 'adm-1', email: 'owner@lvlup.example', name: 'Morgan Sample', firebaseRole: 'admin', dashRole: 'admin', canFinance: true, active: true, homeSchool: null, schools: [] },
+        { staffId: 'adm-2', email: 'lead.waunakee@lvlup.example', name: 'Bryan Sample', firebaseRole: 'staff', dashRole: 'lead', canFinance: false, active: true, homeSchool: 'waunakee', schools: ['waunakee'] },
+        { staffId: 'adm-3', email: 'ops.hq@lvlup.example', name: 'Riley Sample', firebaseRole: 'staff', dashRole: 'ops', canFinance: true, active: true, homeSchool: null, schools: ['waunakee', 'eastmad', 'verona', 'deforest'] },
+        { staffId: 'adm-4', email: 'desk.verona@lvlup.example', name: 'Cat Sample', firebaseRole: 'staff', dashRole: 'frontdesk', canFinance: false, active: true, homeSchool: 'verona', schools: ['verona'] },
+        { staffId: 'adm-5', email: 'former.desk@lvlup.example', name: 'Jamie Sample', firebaseRole: 'staff', dashRole: 'frontdesk', canFinance: false, active: false, homeSchool: 'deforest', schools: ['deforest'] },
+      ],
+      locations: (data.schools || []).map(function (s) {
+        return { locationId: s.id, name: s.name, brand: s.partyBrand || (String(s.id).indexOf('goninja') === 0 ? 'goninja' : 'lvlup'), active: true };
+      }),
+      programs: {
+        programs: [
+          { code: 'taekwondo', label: 'Taekwondo', tierable: true },
+          { code: 'mini_tigers', label: 'Mini Tigers', tierable: false },
+          { code: 'tigers', label: 'Tigers', tierable: true },
+          { code: 'leadership', label: 'Leadership', tierable: true },
+          { code: 'goninja', label: 'Go Ninja', tierable: false },
+        ],
+        tiers: [{ code: 'adp', label: 'ADP' }, { code: 'legacy', label: 'Legacy' }, { code: 'tiger_leaders', label: 'Tiger Leaders' }],
+        teams: [{ code: 'competition', label: 'Competition' }, { code: 'demo', label: 'Demo' }, { code: 'fight', label: 'Fight' }],
+        managedVia: 'plan-catalog',
+      },
+      _schoolName: schoolName,
+    };
+  }
+
+  function pullAdmin() {
+    if (uiLib.dataMode() !== 'live' || !uiLib.token() || !isAdminStaff()) { ui.adminLive = null; return; }
+    Promise.all([
+      uiLib.api('/v1/admin/staff'),
+      uiLib.api('/v1/admin/locations'),
+      uiLib.api('/v1/admin/programs'),
+    ]).then(function (res) {
+      var staffRes = res[0], locRes = res[1], progRes = res[2];
+      if (staffRes.ok && staffRes.body && staffRes.body.staff) {
+        ui.adminLive = {
+          sample: false,
+          staff: staffRes.body.staff,
+          locations: (locRes.ok && locRes.body && locRes.body.locations) || [],
+          programs: (progRes.ok && progRes.body) || null,
+        };
+        render();
+      } else {
+        ui.adminLive = null;
+      }
+    });
+  }
+
+  function adminData() {
+    if (ui.adminLive && uiLib.dataMode() === 'live') return ui.adminLive;
+    return adminSample();
+  }
+
+  function adminSchoolName(id) {
+    if (!id) return '—';
+    try { return uiLib.school(id).name; } catch (err) { return id; }
+  }
+
+  // The write flag ships off; the console is read-only until an admin enables it.
+  function adminGatedNote() {
+    return '<p class="note admin-gated" role="note">Editing is off in this preview (<code>ADMIN_SETTINGS_WRITE_ENABLED=0</code>). Reads are live for admins; add / edit / deactivate are shown but disabled until the owner turns writes on. Nothing here charges.</p>';
+  }
+
+  function adminStaffCard(row) {
+    var pill = DASH_ROLE_LABEL[row.dashRole] || row.dashRole;
+    var brand = row.firebaseRole === 'admin' ? '<span class="badge">Admin login</span>' : '';
+    var fin = row.canFinance ? '<span class="badge">Finance</span>' : '';
+    var schools = (row.schools && row.schools.length)
+      ? row.schools.map(function (id) { return '<span class="chip">' + esc(adminSchoolName(id)) + '</span>'; }).join('')
+      : '<span class="meta">All schools</span>';
+    var home = row.homeSchool ? adminSchoolName(row.homeSchool) : 'No single home';
+    return '<article class="card admin-staff' + (row.active ? '' : ' is-off') + '">' +
+      '<div class="split"><div><strong>' + esc(row.name || row.email) + '</strong>' +
+      '<span class="meta">' + esc(row.email) + '</span></div>' +
+      '<span class="role-pill">' + esc(pill) + '</span></div>' +
+      '<div class="admin-badges">' + brand + fin + (row.active ? '' : '<span class="badge off">Inactive</span>') + '</div>' +
+      '<div class="admin-field"><span class="admin-label">Home school</span><span>' + esc(home) + '</span></div>' +
+      '<div class="admin-field"><span class="admin-label">School scope</span><span class="chips scope-chips">' + schools + '</span></div>' +
+      '<div class="pipe-actions"><button type="button" class="big" disabled title="Enable writes to edit">Edit role &amp; scope</button>' +
+      '<button type="button" class="big" disabled title="Enable writes to deactivate">' + (row.active ? 'Deactivate' : 'Reactivate') + '</button></div>' +
+      '</article>';
+  }
+
+  function adminStaffTab(d) {
+    var rows = (d.staff || []).map(adminStaffCard).join('') || '<p class="quiet">No staff logins.</p>';
+    return '<section class="admin-section">' +
+      '<div class="split"><h2>Staff access &amp; roles</h2>' +
+      '<button type="button" class="big primary" disabled title="Enable writes to add a login">＋ Add staff</button></div>' +
+      '<p class="lede">Who can sign in, their dashboard tier, home school, and school scope. Mirrors the dashboard’s Team Access on the CRM’s own staff model.</p>' +
+      '<div class="stack admin-staff-list">' + rows + '</div></section>';
+  }
+
+  function adminLocationsTab(d) {
+    var rows = (d.locations || []).map(function (loc) {
+      var brandLabel = loc.brand === 'goninja' ? 'Go Ninja' : 'LVLUP';
+      return '<article class="card admin-loc' + (loc.active ? '' : ' is-off') + '">' +
+        '<div class="split"><div><strong>' + esc(loc.name) + '</strong>' +
+        '<span class="meta">' + esc(loc.locationId) + ' · ' + esc(brandLabel) + '</span></div>' +
+        '<span class="badge ' + (loc.brand === 'goninja' ? 'goninja' : 'lvlup') + '">' + esc(brandLabel) + '</span></div>' +
+        '<div class="pipe-actions"><button type="button" class="big" disabled title="Enable writes to rename">Rename</button>' +
+        '<button type="button" class="big" disabled title="Enable writes to toggle">' + (loc.active ? 'Set inactive' : 'Set active') + '</button></div>' +
+        '</article>';
+    }).join('');
+    return '<section class="admin-section">' +
+      '<h2>Locations</h2><p class="lede">The canonical six. The display name and active flag are editable — the id is fixed, so a non-canonical school can never be invented.</p>' +
+      '<div class="stack admin-loc-list">' + rows + '</div></section>';
+  }
+
+  function adminProgramsTab(d) {
+    var p = d.programs || {};
+    var tierNote = function (t) { return t ? ' <span class="chip">Tierable</span>' : ''; };
+    var progRows = (p.programs || []).map(function (row) {
+      var counts = (typeof row.activePlans === 'number') ? '<span class="meta">' + row.activePlans + ' active · ' + (row.totalPlans || 0) + ' total plans</span>' : '';
+      return '<div class="admin-field prog-row"><span><strong>' + esc(row.label) + '</strong>' + tierNote(row.tierable) + '</span>' + counts + '</div>';
+    }).join('');
+    var tierChips = (p.tiers || []).map(function (t) { return '<span class="chip">' + esc(t.label) + '</span>'; }).join('');
+    var teamChips = (p.teams || []).map(function (t) { return '<span class="chip">' + esc(t.label) + '</span>'; }).join('');
+    return '<section class="admin-section">' +
+      '<h2>Programs</h2><p class="lede">The program, tier, and team taxonomy. A tier changes the single tuition rate on the 2×/week track; a team is a separate one-time per-season add-on.</p>' +
+      '<div class="card"><h3>Primary programs</h3><div class="stack">' + (progRows || '<p class="quiet">No programs.</p>') + '</div></div>' +
+      '<div class="card"><h3>Tiers</h3><div class="chips">' + (tierChips || '<span class="meta">None</span>') + '</div></div>' +
+      '<div class="card"><h3>Teams</h3><div class="chips">' + (teamChips || '<span class="meta">None</span>') + '</div></div>' +
+      '<div class="card admin-link"><strong>Pricing &amp; plans</strong>' +
+      '<p class="meta">Prices, names, and activation for concrete plans and add-ons are managed in the <strong>Plan catalog</strong> — this console links there rather than keeping a second pricing model.</p>' +
+      '<button type="button" class="big" data-act="admin-catalog">Open the Plan catalog</button></div></section>';
+  }
+
+  function adminSettingsView() {
+    if (!isAdminStaff()) {
+      return hqBackNav('members') + '<h1>Admin · Settings</h1><p class="lede">This console is for administrators only.</p>';
+    }
+    var d = adminData();
+    var tab = ['staff', 'locations', 'programs'].indexOf(ui.adminTab) >= 0 ? ui.adminTab : 'staff';
+    var tabBtn = function (id, label) {
+      return '<button type="button" role="tab" class="' + (tab === id ? 'on' : '') + '" data-act="admin-tab" data-tab="' + id + '" aria-selected="' + (tab === id ? 'true' : 'false') + '">' + esc(label) + '</button>';
+    };
+    var body = tab === 'locations' ? adminLocationsTab(d) : (tab === 'programs' ? adminProgramsTab(d) : adminStaffTab(d));
+    return hqBackNav('settings') +
+      '<h1>Admin · Settings</h1><p class="lede">Manage staff access, locations, and programs without a developer. Admin-only. ' + (d.sample ? 'Sample data shown.' : 'Live reads.') + '</p>' +
+      adminGatedNote() +
+      '<div class="segment cols-3" role="tablist" aria-label="Settings">' + tabBtn('staff', 'Staff access') + tabBtn('locations', 'Locations') + tabBtn('programs', 'Programs') + '</div>' +
+      body;
   }
 
   var PIPE_TX_LABEL = {
@@ -3145,15 +3303,25 @@
     // HQ surfaces — intercept navigation to our views so we can refresh live data.
     if (act === 'people-view') {
       var pv = el.getAttribute('data-view') || 'members';
-      if (pv === 'pipeline' || pv === 'social' || pv === 'audience') {
+      if (pv === 'pipeline' || pv === 'social' || pv === 'audience' || (pv === 'settings' && isAdminStaff())) {
         ui.tab = 'people';
         ui.peopleView = pv;
         ui.hqDetail = '';
         if (pv === 'pipeline') pullPipeline();
         else if (pv === 'social') pullSocial();
+        else if (pv === 'settings') pullAdmin();
         render();
         return;
       }
+    }
+    if (act === 'admin-tab') {
+      ui.adminTab = el.getAttribute('data-tab') || 'staff';
+      render();
+      return;
+    }
+    if (act === 'admin-catalog') {
+      toast('ok', 'Plan pricing lives in the Plan catalog (GET/POST /v1/plan-catalog). This console links there rather than duplicating pricing.');
+      return;
     }
     if (act === 'hq-goto') {
       var target = el.getAttribute('data-target') || '';

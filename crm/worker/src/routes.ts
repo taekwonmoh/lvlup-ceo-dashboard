@@ -49,6 +49,7 @@ import { handleMembersPipeline, isMembersPipelinePath } from '../../src/members-
 import { handleTimeclock, isTimeclockPath } from '../../src/timeclock.ts';
 import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
 import { handlePlanCatalog, isPlanCatalogPath } from '../../src/plan-catalog.ts';
+import { handleAdminSettings, isAdminSettingsPath } from '../../src/admin-settings.ts';
 import { handleDiscounts, isDiscountPath } from '../../src/discounts.ts';
 import { handleReferrals, isReferralPath } from '../../src/referrals.ts';
 import { handleHqSummary, isHqSummaryPath } from '../../src/hq-kpis.ts';
@@ -153,6 +154,13 @@ export type CrmRuntimeEnv = {
    *  WRITES are admin-only regardless of the flag. Editing the catalog NEVER charges
    *  a card, calls a gateway, or schedules a draft — it is a record operation only. */
   PLAN_CATALOG_WRITE_ENABLED?: string;
+  /** Admin / Settings WRITES (admin-settings). Off ('0', default) ships the settings
+   *  console dark: GET /v1/admin/staff, /admin/locations, /admin/programs still read
+   *  (admin-only), but every write (add / edit / deactivate staff, edit a location)
+   *  returns disabled and persists NOTHING. All admin-settings endpoints are
+   *  admin-only regardless of the flag. Editing staff access or a school's name /
+   *  active flag NEVER charges a card or calls a gateway — a record operation only. */
+  ADMIN_SETTINGS_WRITE_ENABLED?: string;
   /** Member self-service rank correction (member rank & belt system). Off ('0')
    *  ships the write path dark: the self-report and instructor-confirm endpoints
    *  return disabled and write nothing. Reads stay available. Rank is a record;
@@ -953,6 +961,27 @@ export async function dispatchCrm(input: {
         method,
         parts,
         search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Admin / Settings console (admin-settings). The CRM equivalent of the old
+    // dashboard's "Team Access": GET /v1/admin/staff lists staff logins + their
+    // dash tier, home school and school scope; /admin/locations lists the canonical
+    // six (display name, brand, active); /admin/programs surfaces the program /
+    // tier / team taxonomy and links to the plan catalog for pricing (no second
+    // pricing model). Every endpoint is ADMIN-ONLY (reads included); the writes
+    // (add / edit / deactivate staff, edit a location's name / active) are gated
+    // behind ADMIN_SETTINGS_WRITE_ENABLED (default '0') — while off they return
+    // disabled and persist nothing. Nothing here charges a card or calls a gateway.
+    // Checked under the distinct /v1/admin prefix, so it never collides with
+    // /v1/members or /v1/plan-catalog.
+    if (isAdminSettingsPath(method, parts)) {
+      return await handleAdminSettings({
+        method,
+        parts,
         actor,
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
