@@ -3,7 +3,7 @@
  *
  * The real backend for the owner's HQ Home mock (crm/src/home.ts is the fixture
  * design spec; this is the live, actor-scoped aggregation that replaces it). It
- * reads three things the mock shows and returns them per brand:
+ * reads these things the mock shows and returns them per brand:
  *
  *   1. Revenue by category, current month, per brand. The owner's categories:
  *        LVLUP   : tuition, events, merchandise, private_lessons
@@ -11,6 +11,9 @@
  *                  birthday_parties
  *   2. Today's class slate / who's-teaching-where (class_sessions + templates).
  *   3. Upcoming events (next ~30 days) with fill % = registered ÷ capacity.
+ *   4. Birthdays-in-class: students whose birthday lands on a day their school
+ *      holds a class they're enrolled in, over a short look-ahead window — the
+ *      celebrate-in-class heads-up, NOT a generic birthday feed (see below).
  *
  * It is strictly READ-ONLY: it SELECTs from shipped tables and never INSERTs,
  * UPDATEs, DELETEs, charges a card, calls a gateway, or enables anything. Because
@@ -123,6 +126,8 @@ export type HqSummaryOptions = {
   asOf?: string;
   /** The HQ location switch: one canonical school id, or several. Omitted ⇒ admin sees all, other staff see their granted schools. */
   locationScope?: string | string[] | null;
+  /** Birthdays-in-class look-ahead (days, incl. asOf). Default 7, clamped 1..31. */
+  birthdayWindowDays?: number;
 };
 
 function requireStaff(actor: Actor | null): Actor {
@@ -352,6 +357,181 @@ async function loadUpcomingEvents(pool: SqlPool, scope: string[] | null, asOf: s
 }
 
 // ---------------------------------------------------------------------------
+// Birthdays that land on a class day (the celebrate-in-class heads-up).
+// ---------------------------------------------------------------------------
+//
+// The owner does NOT want a generic "upcoming birthdays" feed. This surfaces
+// ONLY the students whose birthday falls on a date the studio actually holds a
+// class they attend — so an instructor gets a heads-up to celebrate the kid who
+// is in the room that day.
+//
+// v1 match (birthday ∩ class-day): a member appears for date D in the window
+// when ALL hold —
+//   - the member is active (members.status='active') with an active membership
+//     (memberships.status='active'), and has a birth_date;
+//   - D's month+day equals the member's birth month+day (a leap-day birthday
+//     only matches an actual Feb 29 in the window);
+//   - the member's SCHOOL holds an active class template on D's weekday whose
+//     program is one the member is enrolled in (plans.program via the active
+//     membership). class_templates.weekday is the getUTCDay() convention
+//     (0=Sunday … 6=Saturday), same as the rest of the scheduler.
+// Richer signals (exact per-session booking/attendance, upgrade tiers that
+// attend a base-program class) are a documented follow-up, not v1.
+
+export type BirthdayClass = { title: string; program: string; startLocal: string | null };
+
+export type BirthdayInClass = {
+  memberId: string;
+  name: string;
+  locationId: string;
+  brand: Brand;
+  /** The class/birthday date inside the window (YYYY-MM-DD). */
+  date: string;
+  /** 0=Sunday … 6=Saturday (getUTCDay convention; matches class_templates.weekday). */
+  weekday: number;
+  /** Age the student turns on that date, or null when the birth year is unreadable. */
+  turnsAge: number | null;
+  /** The matching class template(s) that meet that day, for the "which class" line. */
+  classes: BirthdayClass[];
+};
+
+/** Default heads-up window: today plus the next 6 days. Clamped to 1..31. */
+export const BIRTHDAY_WINDOW_DAYS = 7;
+
+function clampWindow(days: number | undefined): number {
+  if (days == null || !Number.isFinite(days)) return BIRTHDAY_WINDOW_DAYS;
+  return Math.max(1, Math.min(31, Math.trunc(days)));
+}
+
+function weekdayOf(iso: string): number {
+  return new Date(iso + 'T12:00:00Z').getUTCDay();
+}
+
+type BirthdayMember = {
+  id: string;
+  firstName: string;
+  lastName: string;
+  preferredName: string | null;
+  locationId: string;
+  /** YYYY-MM-DD. */
+  birthDate: string;
+  programs: string[];
+};
+
+type BirthdayTemplate = {
+  locationId: string;
+  program: string;
+  weekday: number;
+  title: string;
+  startLocal: string | null;
+};
+
+async function loadActiveMembersWithPrograms(pool: SqlPool, scope: string[] | null): Promise<BirthdayMember[]> {
+  const r = await pool.query(
+    `select m.id, m.first_name, m.last_name, m.preferred_name, m.location_id,
+            to_char(m.birth_date, 'YYYY-MM-DD') as birth_date,
+            array_agg(distinct pl.program::text) as programs
+     from members m
+     join membership_members mm on mm.member_id = m.id
+     join memberships ms on ms.id = mm.membership_id
+     join plans pl on pl.id = ms.plan_id
+     where m.status = 'active'
+       and ms.status = 'active'
+       and m.birth_date is not null
+       and ($1::text[] is null or m.location_id = any ($1::text[]))
+     group by m.id, m.first_name, m.last_name, m.preferred_name, m.location_id, m.birth_date`,
+    [scope],
+  );
+  return r.rows
+    .filter(row => row.location_id != null && isLocationId(String(row.location_id)))
+    .map(row => ({
+      id: String(row.id),
+      firstName: String(row.first_name ?? ''),
+      lastName: String(row.last_name ?? ''),
+      preferredName: row.preferred_name == null || String(row.preferred_name).trim() === '' ? null : String(row.preferred_name),
+      locationId: String(row.location_id),
+      birthDate: asDay(row.birth_date) ?? '',
+      programs: Array.isArray(row.programs) ? row.programs.map((p: unknown) => String(p)).filter(Boolean) : [],
+    }))
+    .filter(row => DATE_RE.test(row.birthDate));
+}
+
+async function loadActiveTemplates(pool: SqlPool, scope: string[] | null): Promise<BirthdayTemplate[]> {
+  const r = await pool.query(
+    `select location_id, program::text as program, weekday, title,
+            to_char(start_local, 'HH24:MI') as start_local
+     from class_templates
+     where active = true
+       and ($1::text[] is null or location_id = any ($1::text[]))`,
+    [scope],
+  );
+  return r.rows
+    .filter(row => row.location_id != null && isLocationId(String(row.location_id)))
+    .map(row => ({
+      locationId: String(row.location_id),
+      program: String(row.program ?? ''),
+      weekday: Number(row.weekday),
+      title: String(row.title ?? ''),
+      startLocal: row.start_local == null || String(row.start_local).trim() === '' ? null : String(row.start_local),
+    }));
+}
+
+function memberName(m: BirthdayMember): string {
+  const first = m.preferredName || m.firstName;
+  return [first, m.lastName].map(s => String(s).trim()).filter(Boolean).join(' ') || m.firstName || 'Student';
+}
+
+/**
+ * Pure intersection: the birthdays that coincide with a class day in
+ * [asOf, asOf + windowDays - 1]. Exported so it can be unit-tested without a DB.
+ * Each member appears at most once (a month+day recurs at most once in <=31 days).
+ */
+export function birthdaysInClass(
+  members: BirthdayMember[],
+  templates: BirthdayTemplate[],
+  asOf: string,
+  windowDays: number,
+): BirthdayInClass[] {
+  const span = clampWindow(windowDays);
+  const out: BirthdayInClass[] = [];
+  for (let i = 0; i < span; i++) {
+    const date = addDays(asOf, i);
+    const monthDay = date.slice(5); // MM-DD
+    const dow = weekdayOf(date);
+    for (const m of members) {
+      if (m.birthDate.slice(5) !== monthDay) continue;
+      const classes = templates
+        .filter(t => t.locationId === m.locationId && t.weekday === dow && m.programs.includes(t.program))
+        .map(t => ({ title: t.title, program: t.program, startLocal: t.startLocal }))
+        .sort((a, b) =>
+          (a.startLocal ?? '').localeCompare(b.startLocal ?? '') || a.title.localeCompare(b.title));
+      if (!classes.length) continue;
+      const birthYear = Number(m.birthDate.slice(0, 4));
+      const turnsAge = Number.isFinite(birthYear) ? Number(date.slice(0, 4)) - birthYear : null;
+      out.push({
+        memberId: m.id,
+        name: memberName(m),
+        locationId: m.locationId,
+        brand: brandForLocation(m.locationId),
+        date,
+        weekday: dow,
+        turnsAge,
+        classes,
+      });
+    }
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
+}
+
+async function loadBirthdaysInClass(pool: SqlPool, scope: string[] | null, asOf: string, windowDays: number): Promise<BirthdayInClass[]> {
+  const [members, templates] = await Promise.all([
+    loadActiveMembersWithPrograms(pool, scope),
+    loadActiveTemplates(pool, scope),
+  ]);
+  return birthdaysInClass(members, templates, asOf, windowDays);
+}
+
+// ---------------------------------------------------------------------------
 // hqSummary — the one read-only aggregation.
 // ---------------------------------------------------------------------------
 
@@ -363,6 +543,8 @@ export type HqSummary = {
   revenue: Record<string, { byCategory: Record<string, number | null>; totalCents: number }>;
   classesToday: ClassSlot[];
   upcomingEvents: UpcomingEvent[];
+  /** Students whose birthday coincides with a class day in the look-ahead window. */
+  birthdaysInClass: BirthdayInClass[];
   readOnly: true;
   live: false;
 };
@@ -372,11 +554,13 @@ export async function hqSummary(pool: SqlPool, opts: HqSummaryOptions): Promise<
   const asOf = opts.asOf && DATE_RE.test(opts.asOf) ? opts.asOf : chicagoToday();
   const scope = resolveScope(actor, opts.locationScope);
   const brands = brandsInScope(scope);
+  const birthdayWindow = clampWindow(opts.birthdayWindowDays);
 
-  const [revenueRows, classesToday, upcomingEvents] = await Promise.all([
+  const [revenueRows, classesToday, upcomingEvents, birthdays] = await Promise.all([
     loadRevenue(pool, scope, asOf),
     loadClassesToday(pool, scope, asOf),
     loadUpcomingEvents(pool, scope, asOf),
+    loadBirthdaysInClass(pool, scope, asOf, birthdayWindow),
   ]);
 
   const { start, nextStart } = monthWindow(asOf);
@@ -388,6 +572,7 @@ export async function hqSummary(pool: SqlPool, opts: HqSummaryOptions): Promise<
     revenue: foldRevenue(revenueRows, brands),
     classesToday,
     upcomingEvents,
+    birthdaysInClass: birthdays,
     readOnly: true,
     live: false,
   };
@@ -410,10 +595,15 @@ export async function handleHqSummary(ctx: {
   // Accept either ?locationId=waunakee (the switch) or repeated ?location=…; both are optional.
   const locationScope =
     ctx.search.getAll('locationId').concat(ctx.search.getAll('location')).filter(Boolean);
+  const birthdayDaysRaw = ctx.search.get('birthdayDays');
+  const birthdayWindowDays = birthdayDaysRaw != null && /^\d+$/.test(birthdayDaysRaw)
+    ? Number(birthdayDaysRaw)
+    : undefined;
   const body = await hqSummary(ctx.pool, {
     actor: ctx.actor,
     asOf,
     locationScope: locationScope.length ? locationScope : null,
+    birthdayWindowDays,
   });
   return { status: 200, body };
 }

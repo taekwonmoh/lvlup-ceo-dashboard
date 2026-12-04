@@ -20,6 +20,7 @@ import {
   hqSummary,
   handleHqSummary,
   isHqSummaryPath,
+  birthdaysInClass,
   LVLUP_BUCKETS,
   GONINJA_BUCKETS,
 } from '../src/hq-kpis.ts';
@@ -40,10 +41,12 @@ function inScope(locationId: string | null, scope: string[] | null): boolean {
   return scope == null || (locationId != null && scope.includes(locationId));
 }
 
-function makeMock(seed: { lines?: Row[]; sessions?: Row[]; events?: Row[] } = {}) {
+function makeMock(seed: { lines?: Row[]; sessions?: Row[]; events?: Row[]; members?: Row[]; templates?: Row[] } = {}) {
   const lines: Row[] = (seed.lines ?? []).map(r => ({ ...r }));
   const sessions: Row[] = (seed.sessions ?? []).map(r => ({ ...r }));
   const events: Row[] = (seed.events ?? []).map(r => ({ ...r }));
+  const members: Row[] = (seed.members ?? []).map(r => ({ ...r }));
+  const templates: Row[] = (seed.templates ?? []).map(r => ({ ...r }));
   const seenSql: string[] = [];
 
   const query = async (sql: string, params: unknown[] = []) => {
@@ -81,6 +84,25 @@ function makeMock(seed: { lines?: Row[]; sessions?: Row[]; events?: Row[] } = {}
       const [scope, asOf, through] = params as [string[] | null, string, string];
       const rows = events.filter(e =>
         e.starts_on != null && e.starts_on >= asOf && e.starts_on <= through && inScope(e.location_id, scope));
+      return { rows: rows.map(r => ({ ...r })), rowCount: rows.length };
+    }
+
+    // --- birthdays-in-class: active members + their programs ---
+    if (q.includes('from members m') && q.includes('join membership_members mm')) {
+      const [scope] = params as [string[] | null];
+      const rows = members.filter(m =>
+        (m.status ?? 'active') === 'active' &&
+        (m.ms_status ?? 'active') === 'active' &&
+        m.birth_date != null &&
+        inScope(m.location_id, scope));
+      return { rows: rows.map(r => ({ ...r })), rowCount: rows.length };
+    }
+
+    // --- birthdays-in-class: active class templates ---
+    if (q.includes('from class_templates')) {
+      const [scope] = params as [string[] | null];
+      const rows = templates.filter(t =>
+        (t.active ?? true) === true && inScope(t.location_id, scope));
       return { rows: rows.map(r => ({ ...r })), rowCount: rows.length };
     }
 
@@ -302,6 +324,132 @@ test('the summary issues only reads — no write/charge SQL at all', async () =>
   for (const sql of mock.seenSql) {
     assert.match(sql.trim().toLowerCase(), /^select/);
   }
+});
+
+// ===========================================================================
+// Birthdays in class — the celebrate-in-class heads-up (birthday ∩ class-day)
+// ===========================================================================
+
+function dowOf(iso: string): number {
+  return new Date(iso + 'T12:00:00Z').getUTCDay();
+}
+
+/** A member as the active-members⋈programs query presents it (for the pure matcher). */
+function bdayMember(over: Partial<Record<string, any>> = {}) {
+  return {
+    id: 'm1',
+    firstName: 'Avery',
+    lastName: 'Chen',
+    preferredName: null,
+    locationId: 'waunakee',
+    birthDate: '2017-11-26', // month-day 11-26, within the 11-24 window
+    programs: ['tigers'],
+    ...over,
+  };
+}
+
+function tmpl(over: Partial<Record<string, any>> = {}) {
+  return {
+    locationId: 'waunakee',
+    program: 'tigers',
+    weekday: dowOf('2026-11-26'),
+    title: 'Tigers',
+    startLocal: '16:00',
+    ...over,
+  };
+}
+
+test('a birthday on a class day appears, with the age turned and the matching class', () => {
+  const rows = birthdaysInClass([bdayMember()], [tmpl()], ASOF, 7);
+  assert.equal(rows.length, 1);
+  const b = rows[0];
+  assert.equal(b.memberId, 'm1');
+  assert.equal(b.name, 'Avery Chen');
+  assert.equal(b.locationId, 'waunakee');
+  assert.equal(b.brand, 'lvlup');
+  assert.equal(b.date, '2026-11-26');
+  assert.equal(b.weekday, dowOf('2026-11-26'));
+  assert.equal(b.turnsAge, 2026 - 2017);
+  assert.deepEqual(b.classes, [{ title: 'Tigers', program: 'tigers', startLocal: '16:00' }]);
+});
+
+test('preferred name substitutes the first name in the display name', () => {
+  const rows = birthdaysInClass([bdayMember({ preferredName: 'AJ' })], [tmpl()], ASOF, 7);
+  assert.equal(rows[0].name, 'AJ Chen');
+});
+
+test('a birthday on a NON-class day does not appear (wrong weekday, program, or school)', () => {
+  // Template meets on a different weekday than the birthday.
+  assert.equal(birthdaysInClass([bdayMember()], [tmpl({ weekday: (dowOf('2026-11-26') + 1) % 7 })], ASOF, 7).length, 0);
+  // Template is a program the member is not enrolled in.
+  assert.equal(birthdaysInClass([bdayMember()], [tmpl({ program: 'goninja' })], ASOF, 7).length, 0);
+  // Template is at a different school.
+  assert.equal(birthdaysInClass([bdayMember()], [tmpl({ locationId: 'verona' })], ASOF, 7).length, 0);
+  // No class templates at all.
+  assert.equal(birthdaysInClass([bdayMember()], [], ASOF, 7).length, 0);
+});
+
+test('a class day that is not the member birthday does not appear — only the birthday date does', () => {
+  // The member has class on both their birthday (11-28) and another day in the
+  // window (11-24); they must surface ONCE, on their birthday, not for the
+  // non-birthday class day.
+  const member = bdayMember({ birthDate: '2016-11-28' });
+  const templates = [
+    tmpl({ weekday: dowOf('2026-11-28'), title: 'Sat Tigers' }),
+    tmpl({ weekday: dowOf('2026-11-24'), title: 'Tue Tigers' }),
+  ];
+  const rows = birthdaysInClass([member], templates, ASOF, 7);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].date, '2026-11-28');
+  assert.deepEqual(rows[0].classes.map(c => c.title), ['Sat Tigers']);
+});
+
+test('an empty window (no members / no templates) returns nothing', () => {
+  assert.deepEqual(birthdaysInClass([], [tmpl()], ASOF, 7), []);
+  assert.deepEqual(birthdaysInClass([bdayMember()], [], ASOF, 7), []);
+});
+
+test('the look-ahead window is honored and clamped (1..31)', () => {
+  // Birthday 11-30 is inside a 7-day window from 11-24 but outside a 1-day window.
+  const member = bdayMember({ birthDate: '2015-11-30' });
+  const t = tmpl({ weekday: dowOf('2026-11-30') });
+  assert.equal(birthdaysInClass([member], [t], ASOF, 7).length, 1);
+  assert.equal(birthdaysInClass([member], [t], ASOF, 1).length, 0); // windowDays 1 ⇒ only 11-24
+  assert.equal(birthdaysInClass([member], [t], ASOF, 0).length, 0); // clamps to 1
+  // A birthday 20 days out is caught only once the window is widened.
+  const far = bdayMember({ id: 'm2', birthDate: '2015-12-14' });
+  const tFar = tmpl({ weekday: dowOf('2026-12-14') });
+  assert.equal(birthdaysInClass([far], [tFar], ASOF, 7).length, 0);
+  assert.equal(birthdaysInClass([far], [tFar], ASOF, 999).length, 1); // clamps up to 31 ⇒ reaches 12-14
+});
+
+test('hqSummary wires birthdaysInClass through the DB, scoped to the actor', async () => {
+  const seed = {
+    ...fullSeed(),
+    members: [
+      { id: 'wk1', first_name: 'Avery', last_name: 'Chen', preferred_name: null, location_id: 'waunakee', birth_date: '2017-11-24', programs: ['tigers'] },
+      { id: 'vr1', first_name: 'Rowan', last_name: 'Diaz', preferred_name: null, location_id: 'verona', birth_date: '2016-11-24', programs: ['tigers'] },
+    ],
+    templates: [
+      { location_id: 'waunakee', program: 'tigers', weekday: dowOf(ASOF), title: 'Tigers', start_local: '16:00' },
+      { location_id: 'verona', program: 'tigers', weekday: dowOf(ASOF), title: 'Tigers', start_local: '16:00' },
+    ],
+  };
+  // Waunakee staff sees only the waunakee birthday.
+  const scoped = await hqSummary(makeMock(seed).pool, { actor: staff(['waunakee']), asOf: ASOF });
+  assert.equal(scoped.birthdaysInClass.length, 1);
+  assert.equal(scoped.birthdaysInClass[0].memberId, 'wk1');
+  assert.equal(scoped.birthdaysInClass[0].turnsAge, 2026 - 2017);
+  // Admin sees both schools.
+  const all = await hqSummary(makeMock(seed).pool, { actor: admin(), asOf: ASOF });
+  assert.deepEqual(all.birthdaysInClass.map(b => b.memberId).sort(), ['vr1', 'wk1']);
+});
+
+test('birthdaysInClass is always an array, and the new reads are read-only', async () => {
+  const mock = makeMock(fullSeed()); // no members/templates seeded
+  const res = await hqSummary(mock.pool, { actor: admin(), asOf: ASOF });
+  assert.deepEqual(res.birthdaysInClass, []);
+  assert.equal(writeMarkers(mock.seenSql), false);
 });
 
 test('handleHqSummary dispatches a GET with the location switch', async () => {
