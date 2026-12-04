@@ -152,12 +152,15 @@ test('needs attention is a short prioritized list with dismiss and snooze', () =
   assert.equal(growth.attentionItems(store, '2026-12-08').some(row => row.key === 'lead:indigo'), true);
 });
 
-test('the staff today screen leads with the front desk and needs-attention', () => {
+test('the staff today screen leads with the Vital Stats dashboard, ops collapsible below', () => {
   const staff = readFileSync(join(root, '../ui/staff.js'), 'utf8');
   const today = staff.slice(staff.indexOf('function today('), staff.indexOf('function frontDesk('));
-  // Lead with what needs a person: the front desk (who's here / what's next) and
-  // the needs-attention queue, above the events strip / snapshot / ask.
-  assert.match(today, /todaySwitch\(view\) \+ body \+ attention \+ strip \+ pulse \+ ask/);
+  // Lead with the at-a-glance Vital Stats dashboard; the operational blocks
+  // (front desk / who's here, needs-attention, events, ask) sit below in a
+  // collapsible section so the landing stays calm.
+  assert.match(today, /enrollCta \+ pulse \+ todaySwitch\(view\) \+ ops/);
+  assert.match(today, /var opsInner = body \+ attention \+ strip \+ ask;/);
+  assert.match(today, /class="home-ops"/);
   assert.match(staff, /function eventsSection\(/);
   assert.match(staff, /rows\.map\(eventCard\)/);
 });
@@ -183,13 +186,13 @@ test('today ask suggestions are one pill row and hide once an answer is showing'
   assert.match(answered, /data-act="ask-go"/);
 });
 
-test('vital stats follows the ask block without a brand badge', () => {
+test('vital stats leads the home without a brand badge', () => {
   const staff = readFileSync(join(root, '../ui/staff.js'), 'utf8');
   const studio = readFileSync(join(root, '../ui/studio-ops.js'), 'utf8');
   const css = readFileSync(join(root, '../ui/portal.css'), 'utf8');
   const today = staff.slice(staff.indexOf('function today('), staff.indexOf('function frontDesk('));
   const pulse = studio.slice(studio.indexOf('function pulseHtml('), studio.indexOf('function switcher('));
-  assert.match(today, /pulse \+ ask/);
+  assert.match(today, /enrollCta \+ pulse \+/);
   assert.match(pulse, /aria-label="Vital Stats"/);
   assert.equal(pulse.includes('vital-brand'), false);
   assert.equal(pulse.includes('lvlup-logo.png'), false);
