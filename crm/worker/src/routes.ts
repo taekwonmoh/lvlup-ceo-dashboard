@@ -29,6 +29,7 @@ import type { StagingHold, StagingWaiver } from '../../src/import-job.ts';
 import { handleWave1, isPublicWave1Path, isStaffWave1Path } from '../../src/wave1-routes.ts';
 import { handleWave2, isStaffWave2Path, quoteProcessingFee } from '../../src/wave2-routes.ts';
 import { handleClassScheduler, isClassSchedulerPath } from '../../src/class-scheduler-routes.ts';
+import { handleClassSchedule, isClassSchedulePath } from '../../src/class-schedule.ts';
 import { handleWaivers, isPublicWaiverPath, isWaiverPath } from '../../src/waiver-routes.ts';
 import { handleProShop, handleShop, isProShopPath, isPublicProShopPath, isPublicShopPath, isShopPath } from '../../src/pro-shop.ts';
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
@@ -133,6 +134,11 @@ export type CrmRuntimeEnv = {
    *  self-service booking/cancel path dark: the route returns disabled and reads
    *  and writes nothing. Scheduling-only; a reserved or waitlisted seat never charges. */
   BOOKING_ENABLED?: string;
+  /** Class schedule BUILDER writes (schedule-builder). Off ('0') ships the builder
+   *  dark: create/update/publish validate and report what WOULD be written but persist
+   *  no class_templates and materialize no class_sessions. Listing templates is always
+   *  live. Scheduling-only; never charges or sends. */
+  SCHEDULE_BUILDER_ENABLED?: string;
   /** Members pipeline WRITE transitions (members-pipeline). Off ('0') ships the
    *  staff pipeline board read-only: GET /v1/members/pipeline still lists leads,
    *  trials, and members with counts, but every transition (book-trial, convert,
@@ -762,6 +768,22 @@ export async function dispatchCrm(input: {
         actor,
         body: await readJson(),
         search: url.searchParams,
+      });
+    }
+    // Class schedule BUILDER (schedule-builder). Persists recurring class_templates
+    // and materializes dated class_sessions — the same sessions the live booking and
+    // check-in paths read. Staff/admin, school-scoped, gated by SCHEDULE_BUILDER_ENABLED:
+    // while off, create/update/publish are PREVIEW (validate + report what WOULD be
+    // written, persist nothing). Reads (list) are always live. Never charges or sends.
+    if (isClassSchedulePath(method, parts)) {
+      return await handleClassSchedule({
+        method,
+        parts,
+        actor,
+        pool: pool as unknown as SqlPool,
+        env,
+        search: url.searchParams,
+        body: method === 'GET' ? {} : await readJson(),
       });
     }
     if (isMemberMediaPath(method, parts)) {
