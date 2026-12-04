@@ -49,6 +49,7 @@ import { handleWaiverCoverage, isWaiverCoveragePath } from '../../src/waiver-cov
 import { handleRetention, isRetentionPath } from '../../src/retention-report.ts';
 import { handleMembersPipeline, isMembersPipelinePath } from '../../src/members-pipeline.ts';
 import { handleTimeclock, isTimeclockPath } from '../../src/timeclock.ts';
+import { handlePayroll, isPayrollPath } from '../../src/payroll.ts';
 import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
 import { handleFamilyEnroll, isFamilyEnrollPath } from '../../src/family-enroll.ts';
 import { handleMembershipLifecycle, isMembershipLifecyclePath } from '../../src/membership-lifecycle.ts';
@@ -149,6 +150,14 @@ export type CrmRuntimeEnv = {
    *  from the dashboard's Firebase ceo/timeclock. A punch is a worked-time
    *  record; nothing here ever charges a card or touches billing. */
   TIMECLOCK_ENABLED?: string;
+  /** CRM payroll WRITES (payroll). Off ('0', default) ships payroll read-only:
+   *  GET /v1/payroll/rates, /run and /run.csv still compute gross from the time
+   *  clock's punch rows × each staff member's effective-dated hourly rate, but
+   *  PUT /v1/payroll/rates (rate edits) and POST /v1/payroll/run (persisting a
+   *  run) return disabled and write nothing. Payroll is a RECORD + CALCULATION +
+   *  EXPORT only — it never moves money, has no payout rail, and every response
+   *  carries paid:false / charged:false. Admin/finance scoped. */
+  PAYROLL_ENABLED?: string;
   /** Trial conversion -> plan selection + billing setup (conversion-enroll). Off
    *  ('0', default) records the chosen plan + a billing INTENT and creates the member
    *  on convert-with-plan / self-serve convert, but the membership carries NO scheduled
@@ -999,6 +1008,27 @@ export async function dispatchCrm(input: {
     // is a worked-time record; nothing here charges a card or touches billing.
     if (isTimeclockPath(method, parts)) {
       return await handleTimeclock({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // CRM payroll (payroll). Turns the time clock's punch rows into what to PAY:
+    // GET /v1/payroll/rates lists per-staff effective-dated hourly rates; GET
+    // /v1/payroll/run computes, for each staff member in scope, worked hours ×
+    // the rate effective on each day = gross; GET /v1/payroll/run.csv is that run
+    // as a CSV download. The WRITES — PUT /v1/payroll/rates (edit a rate) and POST
+    // /v1/payroll/run (persist a run snapshot) — are gated OFF by PAYROLL_ENABLED
+    // (default '0') and return disabled while off, with the computed preview still
+    // included. Admin/finance only (assertFinance), school-scoped. Payroll is a
+    // RECORD + CALCULATION + EXPORT only: there is no payout rail and nothing here
+    // charges a card or pays anyone — every response carries paid:false.
+    if (isPayrollPath(method, parts)) {
+      return await handlePayroll({
         method,
         parts,
         search: url.searchParams,
