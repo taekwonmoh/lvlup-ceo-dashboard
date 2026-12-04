@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reports Hub — preview</title>
+<link rel="stylesheet" href="../ui/portal.css">
+<style>
+  body { background: var(--bg, #eef1f6); color: var(--fg, #101620); margin: 0; font: 15px/1.5 -apple-system, Segoe UI, Roboto, system-ui, sans-serif; }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 24px 16px 60px; }
+  h1 { font-size: 1.3rem; margin: 0 0 4px; }
+  .preview-flag { font-size: .8rem; color: var(--muted, #5a6675); margin: 0 0 18px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Reports Hub</h1>
+  <p class="preview-flag">Static preview · sample ledger &amp; check-ins only · read-only, nothing is charged.</p>
+  <div id="hub"></div>
+</div>
+<noscript><p>Turn on JavaScript to use the preview.</p></noscript>
+<script src="../ui/growth-desk.js"></script>
+<script>
+(function () {
+  'use strict';
+  var Hub = window.CrmReportsHub;
+  var AR_BUCKETS = ['current', '1-30', '31-60', '61-90', '90+'];
+  var AR_LABEL = { current: 'Current (not yet due)', '1-30': '1–30 days', '31-60': '31–60 days', '61-90': '61–90 days', '90+': '90+ days' };
+  var LABELS = {
+    waunakee: 'LVLUP Waunakee', eastmad: 'LVLUP East Madison', verona: 'LVLUP Verona',
+    deforest: 'LVLUP DeForest', goninjaW: 'Go Ninja Waunakee', goninjaV: 'Go Ninja Verona',
+  };
+  var AS_OF = '2026-12-04';
+
+  function brandOf(id) { return id.indexOf('goninja') === 0 ? 'goninja' : 'lvlup'; }
+  function scopeOf(state) {
+    if (state.location && state.location !== 'all') {
+      return { brand: brandOf(state.location), locationId: state.location, locations: [state.location], label: LABELS[state.location] || state.location };
+    }
+    var all = Object.keys(LABELS);
+    if (state.brand === 'lvlup' || state.brand === 'goninja') {
+      return { brand: state.brand, locationId: null, locations: all.filter(function (id) { return brandOf(id) === state.brand; }), label: state.brand === 'lvlup' ? 'LVLUP (all schools)' : 'Go Ninja (all gyms)' };
+    }
+    return { brand: 'all', locationId: null, locations: all, label: 'All brands' };
+  }
+  function inScope(scope, id) { return scope.locations.indexOf(id) !== -1; }
+  function daysBetween(a, b) {
+    var pa = a.split('-').map(Number), pb = b.split('-').map(Number);
+    return Math.round((Date.UTC(pb[0], pb[1] - 1, pb[2]) - Date.UTC(pa[0], pa[1] - 1, pa[2])) / 86400000);
+  }
+  function addDays(iso, n) {
+    var p = iso.split('-').map(Number);
+    return new Date(Date.UTC(p[0], p[1] - 1, p[2] + n)).toISOString().slice(0, 10);
+  }
+  function csv(cols, rows) {
+    var esc = function (v) { var t = String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+    return [cols].concat(rows).map(function (r) { return r.map(esc).join(','); }).join('\n') + '\n';
+  }
+  function money(c) { return ((Number(c) || 0) / 100).toFixed(2); }
+
+  // --- Sample open invoices (receivable) -------------------------------------
+  var INVOICES = [
+    { locationId: 'waunakee', balanceCents: 22400, agedOn: '2026-12-10' },
+    { locationId: 'waunakee', balanceCents: 11900, agedOn: '2026-11-20' },
+    { locationId: 'waunakee', balanceCents: 17900, agedOn: '2026-10-28' },
+    { locationId: 'eastmad', balanceCents: 29900, agedOn: '2026-11-15' },
+    { locationId: 'eastmad', balanceCents: 22400, agedOn: '2026-09-30' },
+    { locationId: 'verona', balanceCents: 15680, agedOn: '2026-08-05' },
+    { locationId: 'verona', balanceCents: 22400, agedOn: '2026-11-29' },
+    { locationId: 'deforest', balanceCents: 11900, agedOn: '2026-07-18' },
+    { locationId: 'goninjaW', balanceCents: 8000, agedOn: '2026-11-25' },
+    { locationId: 'goninjaV', balanceCents: 7000, agedOn: '2026-10-01' },
+  ];
+  function bucketForAge(d) { return d <= 0 ? 'current' : d <= 30 ? '1-30' : d <= 60 ? '31-60' : d <= 90 ? '61-90' : '90+'; }
+  function emptyB() { return { current: 0, '1-30': 0, '31-60': 0, '61-90': 0, '90+': 0 }; }
+  function arReport(state) {
+    var scope = scopeOf(state), asOf = state.asOf || AS_OF;
+    var buckets = emptyB(), counts = emptyB(), byLoc = {}, total = 0, open = 0;
+    INVOICES.filter(function (r) { return inScope(scope, r.locationId) && r.balanceCents > 0; }).forEach(function (r) {
+      var b = bucketForAge(daysBetween(r.agedOn, asOf));
+      buckets[b] += r.balanceCents; counts[b]++; total += r.balanceCents; open++;
+      if (!byLoc[r.locationId]) byLoc[r.locationId] = { locationId: r.locationId, label: LABELS[r.locationId], buckets: emptyB(), count: 0, balanceCents: 0 };
+      byLoc[r.locationId].buckets[b] += r.balanceCents; byLoc[r.locationId].count++; byLoc[r.locationId].balanceCents += r.balanceCents;
+    });
+    return {
+      asOf: asOf, scope: scope, totalCents: total, openCount: open,
+      buckets: AR_BUCKETS.map(function (b) { return { bucket: b, label: AR_LABEL[b], count: counts[b], balanceCents: buckets[b] }; }),
+      byLocation: Object.keys(byLoc).map(function (k) { return byLoc[k]; }).sort(function (a, b) { return b.balanceCents - a.balanceCents; }),
+    };
+  }
+  function arCsv(rep) {
+    var cols = ['School'].concat(AR_BUCKETS.map(function (b) { return AR_LABEL[b]; })).concat(['Open Invoices', 'Total']);
+    var rows = rep.byLocation.map(function (l) { return [l.label].concat(AR_BUCKETS.map(function (b) { return money(l.buckets[b]); })).concat([l.count, money(l.balanceCents)]); });
+    rows.push(['All schools'].concat(rep.buckets.map(function (b) { return money(b.balanceCents); })).concat([rep.openCount, money(rep.totalCents)]));
+    return csv(cols, rows);
+  }
+
+  // --- Sample check-ins ------------------------------------------------------
+  var MEMBERS = [
+    { id: 'avery', name: 'Avery Sample', loc: 'waunakee', pattern: 'daily' },
+    { id: 'rowan', name: 'Rowan Sample', loc: 'waunakee', pattern: 'mwf' },
+    { id: 'parker', name: 'Parker Sample', loc: 'eastmad', pattern: 'tth' },
+    { id: 'hayden', name: 'Hayden Sample', loc: 'eastmad', pattern: 'fading' },
+    { id: 'reese', name: 'Reese Sample', loc: 'verona', pattern: 'mwf' },
+    { id: 'drew', name: 'Drew Sample', loc: 'deforest', pattern: 'tth' },
+    { id: 'noah', name: 'Noah Sample', loc: 'goninjaW', pattern: 'sat' },
+  ];
+  function buildCheckins(from, to) {
+    var rows = [];
+    for (var cursor = from; cursor <= to; cursor = addDays(cursor, 1)) {
+      var dow = new Date(cursor + 'T12:00:00Z').getUTCDay(); // 0 Sun
+      var daysIn = daysBetween(from, cursor);
+      MEMBERS.forEach(function (m) {
+        var go = false;
+        if (m.pattern === 'daily') go = dow >= 1 && dow <= 6;
+        else if (m.pattern === 'mwf') go = dow === 1 || dow === 3 || dow === 5;
+        else if (m.pattern === 'tth') go = dow === 2 || dow === 4;
+        else if (m.pattern === 'tth'.toUpperCase()) go = false;
+        else if (m.pattern === 'sat') go = dow === 6;
+        else if (m.pattern === 'fading') go = (dow === 2 || dow === 4) && daysIn < 16; // stops showing up
+        if (go) rows.push({ memberId: m.id, memberName: m.name, locationId: m.loc, on: cursor });
+      });
+    }
+    return rows;
+  }
+  function streak(days, endOn) {
+    var uniq = Object.keys(days.reduce(function (a, d) { a[d] = 1; return a; }, {})).sort();
+    if (!uniq.length) return { longest: 0, current: 0 };
+    var longest = 1, run = 1;
+    for (var i = 1; i < uniq.length; i++) { run = daysBetween(uniq[i - 1], uniq[i]) === 1 ? run + 1 : 1; if (run > longest) longest = run; }
+    var set = uniq.reduce(function (a, d) { a[d] = 1; return a; }, {});
+    var cur = 0;
+    if (set[endOn]) { cur = 1; for (var c = addDays(endOn, -1); set[c]; c = addDays(c, -1)) cur++; }
+    return { longest: longest, current: cur };
+  }
+  function attendanceReport(state) {
+    var scope = scopeOf(state), from = state.from, to = state.to;
+    var rows = buildCheckins(from, to).filter(function (r) { return inScope(scope, r.locationId); });
+    var dayCount = {}, dayMembers = {}, perMember = {}, locCount = {}, locMembers = {}, uniq = {};
+    rows.forEach(function (r) {
+      dayCount[r.on] = (dayCount[r.on] || 0) + 1;
+      (dayMembers[r.on] = dayMembers[r.on] || {})[r.memberId] = 1;
+      locCount[r.locationId] = (locCount[r.locationId] || 0) + 1;
+      (locMembers[r.locationId] = locMembers[r.locationId] || {})[r.memberId] = 1;
+      uniq[r.memberId] = 1;
+      var m = perMember[r.memberId] = perMember[r.memberId] || { name: r.memberName, loc: r.locationId, days: [], visits: 0 };
+      m.days.push(r.on); m.visits++;
+    });
+    var byDay = [];
+    for (var cursor = from; cursor <= to; cursor = addDays(cursor, 1)) byDay.push({ on: cursor, count: dayCount[cursor] || 0, members: Object.keys(dayMembers[cursor] || {}).length });
+    var windowDays = daysBetween(from, to) + 1;
+    var topStreaks = Object.keys(perMember).map(function (id) {
+      var m = perMember[id], s = streak(m.days, to);
+      return { memberId: id, name: m.name, locationId: m.loc, label: LABELS[m.loc], visits: m.visits, longestStreak: s.longest, currentStreak: s.current };
+    }).sort(function (a, b) { return b.longestStreak - a.longestStreak || b.visits - a.visits; });
+    return {
+      from: from, to: to, scope: scope, totalCheckins: rows.length, uniqueMembers: Object.keys(uniq).length,
+      activeDays: Object.keys(dayCount).length, avgPerDay: windowDays > 0 ? Math.round((rows.length / windowDays) * 10) / 10 : 0,
+      byDay: byDay,
+      byLocation: scope.locations.map(function (id) { return { locationId: id, label: LABELS[id], checkins: locCount[id] || 0, members: Object.keys(locMembers[id] || {}).length }; }).filter(function (r) { return r.checkins > 0; }),
+      topStreaks: topStreaks,
+    };
+  }
+  function attendanceCsv(rep) {
+    return csv(['Date', 'Check-ins', 'Unique members'], rep.byDay.map(function (d) { return [d.on, d.count, d.members]; }));
+  }
+
+  // --- Retention -------------------------------------------------------------
+  var MEMBERSHIPS = [
+    { loc: 'waunakee', status: 'active' }, { loc: 'waunakee', status: 'active' }, { loc: 'waunakee', status: 'active' },
+    { loc: 'waunakee', status: 'hold' }, { loc: 'waunakee', status: 'past_due' }, { loc: 'waunakee', status: 'cancelled' },
+    { loc: 'eastmad', status: 'active' }, { loc: 'eastmad', status: 'active' }, { loc: 'eastmad', status: 'cancelled' },
+    { loc: 'verona', status: 'active' }, { loc: 'verona', status: 'trial' }, { loc: 'verona', status: 'cancelled' },
+    { loc: 'deforest', status: 'active' }, { loc: 'deforest', status: 'cancelled' },
+    { loc: 'goninjaW', status: 'active' }, { loc: 'goninjaV', status: 'active' },
+  ];
+  var ENROLLED = { active: 1, trial: 1, hold: 1, past_due: 1, pending_cancel: 1 };
+  var STATUS_ORDER = ['active', 'trial', 'hold', 'past_due', 'pending_cancel', 'cancelled'];
+  function isAtRisk(recent, baseline) { return baseline >= 4 && recent <= baseline * 0.5; }
+  function retentionReport(state) {
+    var scope = scopeOf(state);
+    var statusCount = {}, locAgg = {}, enrolled = 0, cancelled = 0;
+    MEMBERSHIPS.filter(function (m) { return inScope(scope, m.loc); }).forEach(function (m) {
+      statusCount[m.status] = (statusCount[m.status] || 0) + 1;
+      locAgg[m.loc] = locAgg[m.loc] || { enrolled: 0, cancelled: 0 };
+      if (ENROLLED[m.status]) { enrolled++; locAgg[m.loc].enrolled++; }
+      else if (m.status === 'cancelled') { cancelled++; locAgg[m.loc].cancelled++; }
+    });
+    var total = enrolled + cancelled;
+    var retentionPct = total > 0 ? Math.round((enrolled / total) * 1000) / 10 : null;
+    // At-risk derived from attendance over the window.
+    var att = buildCheckins(state.from, state.to).filter(function (r) { return inScope(scope, r.locationId); });
+    var recentStart = addDays(state.to, -13), agg = {};
+    att.forEach(function (r) {
+      agg[r.memberId] = agg[r.memberId] || { name: r.memberName, loc: r.locationId, recent: 0, baseline: 0 };
+      if (r.on >= recentStart) agg[r.memberId].recent++; else agg[r.memberId].baseline++;
+    });
+    var atRisk = Object.keys(agg).map(function (id) { return { memberId: id, name: agg[id].name, locationId: agg[id].loc, label: LABELS[agg[id].loc], recent: agg[id].recent, baseline: agg[id].baseline }; })
+      .filter(function (a) { return isAtRisk(a.recent, a.baseline); })
+      .sort(function (a, b) { return (a.recent / Math.max(1, a.baseline)) - (b.recent / Math.max(1, b.baseline)); });
+    return {
+      asOf: state.to, scope: scope,
+      statuses: STATUS_ORDER.filter(function (s) { return statusCount[s]; }).map(function (s) { return { status: s, count: statusCount[s] }; }),
+      enrolled: enrolled, cancelled: cancelled, total: total, retentionPct: retentionPct,
+      attritionPct: retentionPct == null ? null : Math.round((100 - retentionPct) * 10) / 10,
+      byLocation: scope.locations.map(function (id) {
+        var a = locAgg[id] || { enrolled: 0, cancelled: 0 }, t = a.enrolled + a.cancelled;
+        return { locationId: id, label: LABELS[id], enrolled: a.enrolled, cancelled: a.cancelled, retentionPct: t > 0 ? Math.round((a.enrolled / t) * 1000) / 10 : null };
+      }).filter(function (r) { return r.enrolled + r.cancelled > 0; }),
+      atRisk: atRisk, atRiskCount: atRisk.length,
+    };
+  }
+  function retentionCsv(rep) {
+    var rows = rep.byLocation.map(function (r) { return [r.label, r.enrolled, r.cancelled, r.retentionPct == null ? '' : r.retentionPct]; });
+    rows.push(['All schools', rep.enrolled, rep.cancelled, rep.retentionPct == null ? '' : rep.retentionPct]);
+    return csv(['School', 'Enrolled', 'Cancelled', 'Retention %'], rows);
+  }
+
+  var provider = {
+    load: function (tab, state) {
+      if (tab === 'ar-aging') return arReport(state);
+      if (tab === 'attendance') return attendanceReport(state);
+      return retentionReport(state);
+    },
+    download: function (tab, state) {
+      if (tab === 'ar-aging') { var a = arReport(state); return { filename: 'ar-aging-' + a.asOf + '.csv', text: arCsv(a) }; }
+      if (tab === 'attendance') { var t = attendanceReport(state); return { filename: 'attendance-' + t.from + '-to-' + t.to + '.csv', text: attendanceCsv(t) }; }
+      var r = retentionReport(state); return { filename: 'retention-' + r.asOf + '.csv', text: retentionCsv(r) };
+    },
+  };
+
+  Hub.mount(document.getElementById('hub'), {
+    from: '2026-11-05',
+    to: AS_OF,
+    asOf: AS_OF,
+    provider: provider,
+  });
+})();
+</script>
+</body>
+</html>
