@@ -43,6 +43,8 @@ type Engine = typeof globalThis & {
     blackBeltEligibility: (input: Record<string, unknown>) => { eligible: boolean; points: number; pointsTarget: number; missing: string[] };
     midtermScore: (row: Record<string, unknown>) => number;
     midtermPoints: (rows: Array<Record<string, unknown>>) => number;
+    sampleBlackBeltProgress: (id: string) => { midterms: Array<Record<string, unknown>> };
+    sortBlackBelts: (rows: Array<{ id: string; first: string; last: string; points: number }>, mode: string) => Array<{ id: string; points: number }>;
     canonicalForPerson: (person: Record<string, unknown>) => string | null;
   };
   CrmScheduler: {
@@ -348,6 +350,26 @@ test('midterm scores add up, legacy weapons key counts, and points carry forward
   });
   assert.equal(promoted.results[0].rank.reason, 'advanced');
   assert.equal(promoted.ranks[0].toCanonicalId, 'songahm.bb2');
+});
+
+test('staff can sort sample black belts by running midterm points', () => {
+  const rows = ['skyler', 'devon', 'sloane'].map(id => {
+    const progress = api.sampleBlackBeltProgress(id);
+    return {
+      id,
+      first: id === 'skyler' ? 'Skyler' : id === 'devon' ? 'Devon' : 'Sloane',
+      last: 'Sample',
+      points: api.midtermPoints(progress.midterms),
+    };
+  });
+  assert.deepEqual(rows.map(row => [row.id, row.points]), [
+    ['skyler', 8],
+    ['devon', 12],
+    ['sloane', 36],
+  ]);
+  assert.deepEqual(api.sortBlackBelts(rows, 'name').map(row => row.id), ['devon', 'skyler', 'sloane']);
+  assert.deepEqual(api.sortBlackBelts(rows, 'points-desc').map(row => row.id), ['sloane', 'devon', 'skyler']);
+  assert.deepEqual(api.sortBlackBelts(rows, 'points-asc').map(row => row.id), ['skyler', 'devon', 'sloane']);
 });
 
 test('a recreational tournament does not satisfy a Champion requirement', () => {

@@ -655,6 +655,7 @@
     if (key === 'green_decided') return 'songahm.green_decided';
     if (key === 'camo_recommended') return 'songahm.camo_recommended';
     if (key === 'camo_decided') return 'songahm.camo_decided';
+    if (key === 'red_black' || key === 'red/black') return 'songahm.red_black';
     if (/^bb[1-9]$/.test(key)) return 'songahm.' + key;
     if (key === 'turtle') return 'tiger.ara';
     if (key === 'white' || key === '') {
@@ -797,8 +798,11 @@
       return String(a.date || '').localeCompare(String(b.date || ''));
     }).map(function (row) {
       var split = row.total == null || row.total === '';
-      var weapons = split ? (row.weapons != null && row.weapons !== '' ? row.weapons : (row.cycle || 0)) : '—';
-      return '<tr><td>' + esc(row.date || '') + '</td><td>' + (split ? esc(row.form || 0) : '—') + '</td><td>' + esc(weapons) + '</td><td>' + (split ? esc(row.spar || 0) : '—') + '</td><td>' + esc(midtermScore(row)) + '</td><td>' + esc(split ? '' : (row.note || 'total only')) + '</td></tr>';
+      var weapons = split ? (row.weapons != null && row.weapons !== '' ? Number(row.weapons) : Number(row.cycle) || 0) : null;
+      var line = split
+        ? 'Form ' + (Number(row.form) || 0) + '/4 · Weapons ' + weapons + '/2 · Sparring ' + (Number(row.spar) || 0) + '/4 · ' + midtermScore(row) + ' of 10'
+        : 'Total only · ' + midtermScore(row) + ' of 10';
+      return '<li><strong>' + esc(row.date || '') + '</strong> <span>' + esc(line) + '</span>' + (row.note ? ' <span class="meta">' + esc(row.note) + '</span>' : '') + '</li>';
     }).join('');
     var target = gate.pointsTarget ? ' of ' + esc(gate.pointsTarget) : '';
     var choices = tourChoices(input.canonicalId).map(function (choice) {
@@ -807,20 +811,20 @@
     var logged = countingTournaments(progress, input.rankStartedOn).map(function (row) {
       return '<li>' + esc(row.date) + ' · ' + esc(row.name || 'Tournament') + ' · ' + esc(row.req) + ' · Champion</li>';
     }).join('') || '<li class="meta">No Champion-division tournaments on or after the rank-start date.</li>';
-    return '<section class="card" id="bb-eligibility"><h2>Black belt eligibility</h2>' +
-      '<p><strong>' + esc(current) + '</strong></p>' +
-      '<p id="bb-eligibility-status">' + esc(status) + (gate.pass ? ' Pass score ' + esc(gate.pass) + '.' : '') + '</p>' +
-      '<ul class="cycle-list">' + lines + '</ul>' +
-      '<h3>Midterm scores</h3>' +
-      '<p class="meta">In-house evaluation, not a tournament and not the rank test. Form 0–4, Weapons 0–2, Sparring 0–4. The total carries forward. Preview only.</p>' +
-      '<p><strong id="bb-running">' + esc(gate.points) + target + '</strong> running midterm points</p>' +
+    return '<section class="card" id="bb-midterm-profile"><h2>Midterm scores</h2>' +
+      '<p class="meta">On this profile. An in-house evaluation, not a tournament and not the rank test. Form 0–4, Weapons 0–2, Sparring 0–4. Each score is out of 10 and adds to the running total. Preview only.</p>' +
+      '<p><strong id="bb-running">' + esc(gate.points) + target + '</strong> running midterm points' + (gate.pointsTarget ? ' toward this rank' : '') + '</p>' +
+      (history ? '<ul id="bb-midterm-history">' + history + '</ul>' : '<p class="meta">No midterms on this profile yet.</p>') +
       '<div class="event-grid"><label>Date<input id="bb-mt-date" type="date" value="' + esc(input.asOf || '') + '"></label>' +
       '<label>Form /4<input id="bb-mt-form" inputmode="numeric" value="0"></label>' +
       '<label>Weapons /2<input id="bb-mt-weapons" inputmode="numeric" value="0"></label>' +
       '<label>Sparring /4<input id="bb-mt-spar" inputmode="numeric" value="0"></label></div>' +
       '<p id="bb-mt-live">This midterm totals 0 of 10.</p>' +
-      '<button type="button" class="big" data-act="bb-midterm-add" data-id="' + esc(input.personId) + '">Add midterm score</button>' +
-      (history ? '<table class="bb-midterms"><thead><tr><th>Date</th><th>Form</th><th>Weapons</th><th>Sparring</th><th>Total</th><th>Note</th></tr></thead><tbody>' + history + '</tbody></table>' : '<p class="meta">No midterms yet.</p>') +
+      '<button type="button" class="big" data-act="bb-midterm-add" data-id="' + esc(input.personId) + '">Add midterm score</button></section>' +
+      '<section class="card" id="bb-eligibility"><h2>Black belt eligibility</h2>' +
+      '<p><strong>' + esc(current) + '</strong></p>' +
+      '<p id="bb-eligibility-status">' + esc(status) + (gate.pass ? ' Pass score ' + esc(gate.pass) + '.' : '') + '</p>' +
+      '<ul class="cycle-list">' + lines + '</ul>' +
       '<h3>Tournament log</h3><ul>' + logged + '</ul>' +
       (choices ? '<div class="event-grid"><label>Requirement<select id="bb-tour-req"><option value="">Choose</option>' + choices + '</select></label>' +
         '<label>Division<select id="bb-tour-div"><option value="champion">Champion (competitive)</option><option value="recreational">Recreational</option></select></label>' +
@@ -829,6 +833,72 @@
         '<label>City<input id="bb-tour-city" value="" placeholder="Waunakee"></label></div>' +
         '<button type="button" class="big" data-act="bb-tour-add" data-id="' + esc(input.personId) + '">Add tournament</button>' : '') +
       '<p class="meta">Only Champion division on or after the rank-start date counts. Preview only. Nothing is written to the studio database.</p></section>';
+  }
+
+  function sampleBlackBeltProgress(id) {
+    var samples = {
+      skyler: { midterms: [{ date: '2025-10-18', total: 8, note: 'Older total-only row' }] },
+      devon: {
+        midterms: [
+          { date: '2025-06-14', total: 7, note: 'Older total-only row' },
+          { date: '2025-10-11', form: 2, weapons: 1, spar: 2 },
+        ],
+      },
+      sloane: {
+        team: 'legacy',
+        midterms: [
+          { date: '2024-05-04', total: 9, note: 'Older total-only row' },
+          { date: '2024-10-19', form: 4, weapons: 2, spar: 3 },
+          { date: '2025-03-08', form: 4, weapons: 2, spar: 4 },
+          { date: '2025-08-16', form: 3, weapons: 1, spar: 4 },
+        ],
+      },
+    };
+    var seed = samples[id] || {};
+    return {
+      midterms: (seed.midterms || []).map(function (row) { return Object.assign({}, row); }),
+      tournaments: [],
+      stripes: {},
+      registered: false,
+      team: seed.team || '',
+      classes: 0,
+    };
+  }
+
+  function sortBlackBelts(rows, mode) {
+    var list = (rows || []).slice();
+    function nameKey(row) {
+      return String(row.last || '').toLowerCase() + '\n' + String(row.first || '').toLowerCase();
+    }
+    list.sort(function (a, b) {
+      if (mode === 'points-desc' || mode === 'points-asc') {
+        var diff = (Number(a.points) || 0) - (Number(b.points) || 0);
+        if (diff) return mode === 'points-desc' ? -diff : diff;
+      }
+      var an = nameKey(a);
+      var bn = nameKey(b);
+      if (an < bn) return -1;
+      if (an > bn) return 1;
+      return 0;
+    });
+    return list;
+  }
+
+  function blackBeltListHtml(input) {
+    var esc = input.esc;
+    var mode = input.sort || 'name';
+    var rows = sortBlackBelts(input.rows, mode);
+    function chip(id, label) {
+      return '<button type="button" class="chip' + (mode === id ? ' on' : '') + '" data-act="bb-sort" data-sort="' + id + '">' + esc(label) + '</button>';
+    }
+    var list = rows.map(function (row) {
+      return '<button type="button" class="rowbtn" data-act="open" data-id="' + esc(row.id) + '"><span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + esc(row.rankLabel || '') + (row.school ? ' · ' + esc(row.school) : '') + '</span></span><strong>' + esc(row.points) + ' pts</strong></button>';
+    }).join('');
+    return '<section class="card" id="black-belt-list"><h2>Black belts</h2>' +
+      '<p class="meta">The members roster lists students by last name and shows midterm points on each row. This list can also sort by the running point total. Sample names only. Preview only.</p>' +
+      '<div class="chips" role="group" aria-label="Sort black belts">' +
+      chip('name', 'Last name') + chip('points-desc', 'Highest points') + chip('points-asc', 'Lowest points') +
+      '</div><div class="stack" id="black-belt-rows">' + (list || '<p class="quiet">No black belts in this preview.</p>') + '</div></section>';
   }
 
   function cycleCardHtml(esc) {
@@ -889,6 +959,9 @@
     midtermPoints: midtermPoints,
     tourChoices: tourChoices,
     blackBeltPanelHtml: blackBeltPanelHtml,
+    sampleBlackBeltProgress: sampleBlackBeltProgress,
+    sortBlackBelts: sortBlackBelts,
+    blackBeltListHtml: blackBeltListHtml,
     canonicalForPerson: canonicalForPerson,
     personView: personView,
     editorHtml: editorHtml,

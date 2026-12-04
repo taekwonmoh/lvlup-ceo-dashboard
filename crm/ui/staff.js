@@ -54,6 +54,7 @@
     eventRankAdvancement: false,
     eventTournament: false,
     eventAttendance: {},
+    bbSort: 'name',
     eventSpots: 'precise',
     eventTiers: [],
     eventCalMonth: '',
@@ -1254,7 +1255,7 @@
     if (view === 'academy' && window.CrmSampleRoster) return head + window.CrmSampleRoster.nmaHtml(ui, store.today);
     if (view === 'members' && ui.profileScreen && window.CrmProfile) return head + window.CrmProfile.screen(ui);
     if (view === 'members' && window.CrmSampleRoster) {
-      return head + (window.CrmProfile ? window.CrmProfile.rosterBar() : '') + window.CrmSampleRoster.membersHtml(ui);
+      return head + blackBeltList() + (window.CrmProfile ? window.CrmProfile.rosterBar() : '') + window.CrmSampleRoster.membersHtml(ui);
     }
     var rows = filtered();
     var title = view === 'leads' ? 'Leads' : 'Members';
@@ -1296,17 +1297,32 @@
 
   function blackBeltState(id) {
     store.blackBeltProgress = store.blackBeltProgress || {};
+    if (!store.blackBeltProgress[id] && window.CrmRankEvents) {
+      store.blackBeltProgress[id] = window.CrmRankEvents.sampleBlackBeltProgress(id);
+    }
     if (!store.blackBeltProgress[id]) {
-      store.blackBeltProgress[id] = {
-        midterms: id === 'skyler' ? [{ date: '2025-10-18', total: 8, note: 'Older total-only row' }] : [],
-        tournaments: [],
-        stripes: {},
-        registered: false,
-        team: '',
-        classes: 0,
-      };
+      store.blackBeltProgress[id] = { midterms: [], tournaments: [], stripes: {}, registered: false, team: '', classes: 0 };
     }
     return store.blackBeltProgress[id];
+  }
+
+  function blackBeltList() {
+    if (!window.CrmRankEvents) return '';
+    var rows = uiLib.people().filter(function (person) {
+      return person && person.role !== 'parent' && window.CrmRankEvents.countsTournamentCredit(window.CrmRankEvents.canonicalForPerson(person));
+    }).map(function (person) {
+      var canon = window.CrmRankEvents.canonicalForPerson(person);
+      var progress = blackBeltState(person.id);
+      return {
+        id: person.id,
+        first: person.first,
+        last: person.last,
+        rankLabel: window.CrmRankEvents.rankLabel(canon),
+        school: (uiLib.school(person.school) || {}).name || person.school,
+        points: window.CrmRankEvents.midtermPoints(progress.midterms),
+      };
+    });
+    return window.CrmRankEvents.blackBeltListHtml({ esc: esc, sort: ui.bbSort || 'name', rows: rows });
   }
 
   function blackBeltPanel(who) {
@@ -4081,6 +4097,15 @@
     if (act === 'event-cal-prev') { shiftEventMonth(-1); render(); return; }
     if (act === 'event-cal-next') { shiftEventMonth(1); render(); return; }
     if (act === 'event-save' || act === 'add-event') { saveEvent(); return; }
+    if (act === 'bb-sort') {
+      ui.bbSort = el.getAttribute('data-sort') || 'name';
+      ui.tab = 'people';
+      ui.peopleView = 'members';
+      render();
+      var list = document.getElementById('black-belt-list');
+      if (list && list.scrollIntoView) list.scrollIntoView({ block: 'start' });
+      return;
+    }
     if (act === 'bb-midterm-add') { addBlackBeltMidterm(el.getAttribute('data-id')); return; }
     if (act === 'bb-tour-add') { addBlackBeltTournament(el.getAttribute('data-id')); return; }
     if (act === 'event-delete') { deleteEvent(el.getAttribute('data-id')); return; }
