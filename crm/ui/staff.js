@@ -79,6 +79,7 @@
     photoMods: {},
     listScope: 'all',
     quickId: '',
+    lifeForm: '',
     holdScroll: false,
     quizId: '',
     quizAnswers: {},
@@ -178,6 +179,7 @@
     ui.campSchool = store.schoolScope;
   }
   var SETTINGS_HASH = {
+    '#settings-tax': 'tax',
     '#settings-bookings': 'bookings',
     '#settings-membership': 'membership',
     '#settings-attendance': 'attendance',
@@ -1339,6 +1341,105 @@
     });
   }
 
+  var LIFE_PREVIEW = {
+    freeze: 'Freeze recorded (preview).',
+    resume: 'Freeze ended (preview).',
+    transfer: 'Transfer recorded (preview).',
+  };
+  var LIFE_DONE = {
+    freeze: 'Membership frozen — billing suspended and set to auto-resume.',
+    resume: 'Freeze ended — billing resumes.',
+    transfer: 'Membership transferred — the next draft bills the new plan.',
+  };
+
+  // Freeze / resume / transfer on a member's record. Wired to the
+  // membership-lifecycle routes; gated OFF (MEMBERSHIP_LIFECYCLE_ENABLED=0) ⇒ preview.
+  // A freeze SUSPENDS billing (auto-resume); a transfer repoints the plan. Never charges.
+  function lifecycleAction(kind, who, body) {
+    var membershipId = who && who.membershipId;
+    if (uiLib.dataMode() !== 'live' || !uiLib.token() || !membershipId) {
+      toast('ok', (LIFE_PREVIEW[kind] || 'Updated (preview).') + ' Membership freeze / transfer is gated off — nothing was charged.');
+      ui.lifeForm = '';
+      ui.holdScroll = true;
+      render();
+      return;
+    }
+    uiLib.api('/v1/memberships/' + encodeURIComponent(membershipId) + '/' + kind, { method: 'POST', body: body || {} }).then(function (res) {
+      if (res.status === 503) toast('ok', 'Membership freeze / transfer is gated off (membership_lifecycle_disabled). Nothing was charged.');
+      else if (res.ok) toast('ok', (LIFE_DONE[kind] || 'Updated.') + ' Nothing was charged.');
+      else if (res.status === 400 || res.status === 409) toast('bad', (res.body && res.body.error && res.body.error.message) || 'That change was not accepted. Nothing was charged.');
+      else toast('bad', 'The sandbox did not accept that change. Nothing was charged.');
+      ui.lifeForm = '';
+      ui.holdScroll = true;
+      render();
+    });
+  }
+
+  function lifecycleSubmit(kind) {
+    var who = findPerson(ui.drawer);
+    if (kind === 'resume') { lifecycleAction('resume', who, {}); return; }
+    if (kind === 'freeze') {
+      var startOn = (document.getElementById('life-start') || {}).value || '';
+      var endOn = (document.getElementById('life-end') || {}).value || '';
+      var reason = (document.getElementById('life-reason') || {}).value || '';
+      if (!startOn || !endOn) { toast('bad', 'Pick a freeze start and a resume date.'); return; }
+      if (endOn < startOn) { toast('bad', 'The resume date must be on or after the start.'); return; }
+      lifecycleAction('freeze', who, { startOn: startOn, endOn: endOn, reason: reason, autoResume: true });
+      return;
+    }
+    if (kind === 'transfer') {
+      var toProgram = (document.getElementById('life-prog') || {}).value || '';
+      var toLocationId = (document.getElementById('life-loc') || {}).value || '';
+      var toPlanId = (document.getElementById('life-plan') || {}).value || '';
+      var effectiveOn = (document.getElementById('life-eff') || {}).value || '';
+      var reason2 = (document.getElementById('life-reason2') || {}).value || '';
+      lifecycleAction('transfer', who, { toProgram: toProgram, toLocationId: toLocationId, toPlanId: toPlanId, effectiveOn: effectiveOn, reason: reason2 });
+      return;
+    }
+  }
+
+  function memberLifecyclePanel(who) {
+    if (!who || who.role === 'parent') return '';
+    var form = ui.lifeForm || '';
+    var today = store.today;
+    var resumeDefault = rules.addDays(today, 30);
+    var progOptions = [['taekwondo', 'Taekwondo'], ['mini_tigers', 'Mini Tigers'], ['tigers', 'Tigers'], ['leadership', 'ADP'], ['goninja', 'Go Ninja']]
+      .map(function (p) { return '<option value="' + p[0] + '">' + esc(p[1]) + '</option>'; }).join('');
+    var locOptions = (data.schools || []).map(function (s) { return '<option value="' + esc(s.id) + '">' + esc(s.name) + '</option>'; }).join('');
+    var freezeForm = form === 'freeze'
+      ? '<div class="card life-form">' +
+        '<div class="life-row"><label>Freeze start<input id="life-start" type="date" value="' + esc(today) + '"></label>' +
+        '<label>Auto-resume on<input id="life-end" type="date" value="' + esc(resumeDefault) + '"></label></div>' +
+        '<label>Reason<input id="life-reason" type="text" placeholder="e.g. injury, travel, financial"></label>' +
+        '<p class="meta">Billing is suspended for the range and <strong>auto-resumes</strong> on the resume date. Nothing is charged.</p>' +
+        '<div class="pipe-actions"><button type="button" class="big primary" data-act="life-submit" data-kind="freeze">Freeze membership</button>' +
+        '<button type="button" class="ghost" data-act="life-cancel">Cancel</button></div></div>'
+      : '';
+    var transferForm = form === 'transfer'
+      ? '<div class="card life-form">' +
+        '<div class="life-row"><label>To program<select id="life-prog">' + progOptions + '</select></label>' +
+        '<label>To school<select id="life-loc">' + locOptions + '</select></label></div>' +
+        '<div class="life-row"><label>Target plan id<input id="life-plan" type="text" placeholder="plan id at the new school"></label>' +
+        '<label>Effective<input id="life-eff" type="date" value="' + esc(today) + '"></label></div>' +
+        '<label>Reason<input id="life-reason2" type="text" placeholder="optional"></label>' +
+        '<p class="meta">Repoints the plan so the next draft bills the new rate. No proration is charged here.</p>' +
+        '<div class="pipe-actions"><button type="button" class="big primary" data-act="life-submit" data-kind="transfer">Transfer membership</button>' +
+        '<button type="button" class="ghost" data-act="life-cancel">Cancel</button></div></div>'
+      : '';
+    return '<h2>Membership</h2>' +
+      '<div class="card life-card"><div class="split"><div><strong>' + esc(who.plan || 'Membership') + '</strong>' +
+      '<span class="meta">' + esc((who.programLabel || who.program || '') + ' · ' + uiLib.school(who.school).name) + '</span></div>' +
+      '<span class="badge">' + esc(who.status || 'active') + '</span></div>' +
+      '<div class="pipe-actions">' +
+      '<button type="button" class="big' + (form === 'freeze' ? ' primary' : '') + '" data-act="life-open" data-form="freeze">Freeze</button>' +
+      '<button type="button" class="big' + (form === 'transfer' ? ' primary' : '') + '" data-act="life-open" data-form="transfer">Transfer</button>' +
+      '<button type="button" class="big" data-act="life-submit" data-kind="resume">Resume / cancel freeze</button>' +
+      '</div>' +
+      freezeForm + transferForm +
+      '<p class="meta">Freeze and transfer are gated off (<code>MEMBERSHIP_LIFECYCLE_ENABLED=0</code>) — preview only, nothing is charged.</p>' +
+      '</div>';
+  }
+
   function drawer() {
     if (!ui.drawer) return '';
     var who = findPerson(ui.drawer);
@@ -1368,6 +1469,7 @@
       '<h2>Tags</h2><span class="badge">' + esc(who.tag) + '</span> <span class="badge">' + esc(who.soldBy) + '</span>' +
       (window.CrmWaivers ? window.CrmWaivers.profileCard(who, null, 'staff') : '') +
       '<h2>Upcoming payment</h2><div class="card">' + pay + '<p class="meta">Preview only. Nothing was charged.</p></div>' +
+      memberLifecyclePanel(who) +
       (next ? '<button type="button" class="big primary" data-act="book-next" data-id="' + esc(next.id) + '">Book into ' + esc(next.title) + '</button>' : '<p class="quiet">No open class this week for this program.</p>') +
       '</div></div>';
   }
@@ -3437,6 +3539,24 @@
         teams: [{ code: 'competition', label: 'Competition' }, { code: 'demo', label: 'Demo' }, { code: 'fight', label: 'Fight' }],
         managedVia: 'plan-catalog',
       },
+      taxRates: {
+        rates: ['waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV'].map(function (id) {
+          if (id === 'waunakee') return { locationId: id, rateBps: 550, ratePercent: 5.5, jurisdiction: 'WI 5% + Dane County 0.5%', effectiveOn: '2026-01-01', active: true, configured: true };
+          return { locationId: id, rateBps: 0, ratePercent: 0, jurisdiction: null, effectiveOn: null, active: false, configured: false };
+        }),
+        taxableCategories: [
+          { category: 'membership', label: 'Membership / tuition', taxable: false },
+          { category: 'private-lesson', label: 'Private lessons', taxable: false },
+          { category: 'proshop', label: 'Pro shop / retail', taxable: true },
+          { category: 'uniform', label: 'Uniforms & gis', taxable: true },
+          { category: 'gear', label: 'Gear & equipment', taxable: true },
+          { category: 'merch', label: 'Merchandise', taxable: true },
+          { category: 'party', label: 'Birthday parties', taxable: false },
+          { category: 'camp', label: 'Camps & clinics', taxable: false },
+          { category: 'dropin', label: 'Drop-ins / open gym', taxable: false },
+          { category: 'belt-test', label: 'Belt testing', taxable: false },
+        ],
+      },
       _schoolName: schoolName,
     };
   }
@@ -3447,14 +3567,16 @@
       uiLib.api('/v1/admin/staff'),
       uiLib.api('/v1/admin/locations'),
       uiLib.api('/v1/admin/programs'),
+      uiLib.api('/v1/admin/tax-rates'),
     ]).then(function (res) {
-      var staffRes = res[0], locRes = res[1], progRes = res[2];
+      var staffRes = res[0], locRes = res[1], progRes = res[2], taxRes = res[3];
       if (staffRes.ok && staffRes.body && staffRes.body.staff) {
         ui.adminLive = {
           sample: false,
           staff: staffRes.body.staff,
           locations: (locRes.ok && locRes.body && locRes.body.locations) || [],
           programs: (progRes.ok && progRes.body) || null,
+          taxRates: (taxRes.ok && taxRes.body) || null,
         };
         render();
       } else {
@@ -3543,6 +3665,42 @@
       '<button type="button" class="big" data-act="admin-catalog">Open the Plan catalog</button></div></section>';
   }
 
+  function adminTaxTab(d) {
+    var tax = d.taxRates || {};
+    var rates = tax.rates || [];
+    var cats = tax.taxableCategories || [];
+    var rows = rates.map(function (r) {
+      var bps = Number(r.rateBps) || 0;
+      var pct = (typeof r.ratePercent === 'number') ? r.ratePercent : (bps / 100);
+      var charging = r.active !== false && bps > 0;
+      var badge = charging
+        ? '<span class="badge">' + esc(pct.toFixed(2)) + '% tax</span>'
+        : '<span class="badge off">No tax · 0%</span>';
+      return '<article class="card admin-tax">' +
+        '<div class="split"><div><strong>' + esc(adminSchoolName(r.locationId)) + '</strong>' +
+        '<span class="meta">' + esc(r.locationId) + (r.jurisdiction ? ' · ' + esc(r.jurisdiction) : '') + '</span></div>' + badge + '</div>' +
+        '<div class="admin-tax-grid">' +
+        '<label>Rate %<input type="text" inputmode="decimal" value="' + (bps ? esc(pct.toFixed(2)) : '') + '" placeholder="0.00" disabled></label>' +
+        '<label>Jurisdiction<input type="text" value="' + esc(r.jurisdiction || '') + '" placeholder="WI 5% + Dane 0.5%" disabled></label>' +
+        '<label>Effective date<input type="date" value="' + esc(r.effectiveOn || '') + '" disabled></label>' +
+        '<label class="admin-tax-active"><input type="checkbox"' + (charging ? ' checked' : '') + ' disabled> Active</label>' +
+        '</div>' +
+        '<div class="pipe-actions"><button type="button" class="big" disabled title="Enable writes to set this rate">Save rate</button></div>' +
+        '</article>';
+    }).join('');
+    var catRows = cats.map(function (c) {
+      return '<div class="admin-field prog-row"><span>' + esc(c.label) + '</span>' +
+        '<span class="badge' + (c.taxable ? '' : ' off') + '">' + (c.taxable ? 'Taxable' : 'Exempt') + '</span></div>';
+    }).join('');
+    return '<section class="admin-section">' +
+      '<h2>Sales tax</h2><p class="lede">Per-school sales-tax rate (basis points, stored in <code>tax_rates</code>). A school with no rate charges 0% — tax stays inert until a rate is set. Tuition is exempt; tangible retail is taxable.</p>' +
+      '<div class="stack admin-tax-list">' + (rows || '<p class="quiet">No schools.</p>') + '</div>' +
+      '<div class="card"><h3>What’s taxable</h3>' +
+      '<p class="meta">Read-only reference from the receipt engine. Each receipt line is taxed from this map, tax is always stated separately, and taxability is never guessed from text.</p>' +
+      '<div class="stack">' + (catRows || '<p class="quiet">No categories.</p>') + '</div></div>' +
+      '</section>';
+  }
+
   function policyState(school) {
     var lib = window.CrmGymdeskSettings;
     if (!lib) return null;
@@ -3601,24 +3759,28 @@
       return hqBackNav('members') + '<h1>Admin · Settings</h1><p class="lede">This console is for administrators only.</p>';
     }
     var d = adminData();
-    var tabIds = ['staff', 'locations', 'programs', 'bookings', 'membership', 'attendance', 'billing', 'leads', 'absence', 'shop', 'email'];
+    var tabIds = ['staff', 'locations', 'programs', 'tax', 'bookings', 'membership', 'attendance', 'billing', 'leads', 'absence', 'shop', 'email'];
     var tab = tabIds.indexOf(ui.adminTab) >= 0 ? ui.adminTab : 'staff';
     var tabBtn = function (id, label) {
       return '<button type="button" role="tab" class="' + (tab === id ? 'on' : '') + '" data-act="admin-tab" data-tab="' + id + '" aria-selected="' + (tab === id ? 'true' : 'false') + '">' + esc(label) + '</button>';
     };
     var body = tab === 'locations' ? adminLocationsTab(d)
       : (tab === 'programs' ? adminProgramsTab(d)
-        : (POLICY_VIEW[tab] ? adminPolicyHtml(tab) : adminStaffTab(d)));
+        : (tab === 'tax' ? adminTaxTab(d)
+          : (POLICY_VIEW[tab] ? adminPolicyHtml(tab) : adminStaffTab(d))));
     var liveNote = d.sample
       ? 'Sample data shown.'
-      : 'Staff, locations, and programs are live reads. GymDesk-style policy on this page is sample.';
+      : 'Staff, locations, programs, and sales-tax rates are live reads. GymDesk-style policy on this page is sample.';
     var schoolPick = POLICY_VIEW[tab] ? adminSchoolChips() : '';
+    // One nav, grouped: who-and-what the owner manages, then each school's GymDesk-style policy.
     return hqBackNav('settings') +
-      '<h1>Admin · Settings</h1><p class="lede">Manage staff access, locations, programs, and each school’s settings. Admin-only. ' + liveNote + '</p>' +
+      '<h1>Admin · Settings</h1><p class="lede">Manage staff access, locations, programs, sales tax, and each school’s settings. Admin-only. ' + liveNote + '</p>' +
       schoolPick +
       adminGatedNote() +
-      '<div class="segment admin-tabs" role="tablist" aria-label="Settings">' +
+      '<div class="segment admin-tabs" role="tablist" aria-label="Access &amp; catalog">' +
       tabBtn('staff', 'Staff access') + tabBtn('locations', 'Locations') + tabBtn('programs', 'Programs') +
+      tabBtn('tax', 'Sales tax') + '</div>' +
+      '<div class="segment admin-tabs admin-tabs-policy" role="tablist" aria-label="School policy">' +
       tabBtn('bookings', 'Bookings') + tabBtn('membership', 'Membership') +
       tabBtn('attendance', 'Attendance') + tabBtn('billing', 'Billing') + tabBtn('leads', 'Leads') +
       tabBtn('absence', 'Absence') + tabBtn('shop', 'Pro shop') + tabBtn('email', 'Email') + '</div>' +
@@ -4048,7 +4210,10 @@
       return;
     }
     if (act === 'filter') { ui.filter = el.getAttribute('data-id'); render(); return; }
-    if (act === 'close') { ui.drawer = ''; render(); return; }
+    if (act === 'close') { ui.drawer = ''; ui.lifeForm = ''; render(); return; }
+    if (act === 'life-open') { ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
+    if (act === 'life-cancel') { ui.lifeForm = ''; ui.holdScroll = true; render(); return; }
+    if (act === 'life-submit') { lifecycleSubmit(el.getAttribute('data-kind') || ''); return; }
     if (act === 'pay-edit') { ui.editPay = true; render(); return; }
     if (act === 'pay-save') { savePay(); return; }
     if (act === 'pay-undo') { delete store.paymentPreview[ui.drawer]; ui.editPay = false; save(); toast('ok', 'Draft restored. Nothing was charged.'); return; }
@@ -4056,6 +4221,7 @@
       ui.drawer = el.getAttribute('data-id');
       ui.quickId = '';
       ui.editPay = false;
+      ui.lifeForm = '';
       var opened = findPerson(ui.drawer);
       render();
       if (opened.live && uiLib.token()) {

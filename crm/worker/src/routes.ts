@@ -12,6 +12,7 @@ import { activeCycle } from '../../src/cycles.ts';
 import { financialReport, financialsSummary, scopeAllowed, schoolsInScope } from '../../src/financials.ts';
 import { handleGrowthHttp } from '../../src/growth-routes.ts';
 import { handleQuickbooksHttp } from '../../src/qbo-export-routes.ts';
+import { handleAccounting, isAccountingPath } from '../../src/accounting-export.ts';
 import { homeSummary, previewPaymentRetry } from '../../src/home.ts';
 import { loadTuitionSource, normalizeMonths, scheduledTuitionReport, TuitionInputError } from '../../src/scheduled-tuition.ts';
 import { quoteBooking, type PromoCode } from '../../src/pricing.ts';
@@ -58,6 +59,7 @@ import { handleHqSummary, isHqSummaryPath } from '../../src/hq-kpis.ts';
 import { handleAudience, isAudiencePath } from '../../src/audience.ts';
 import { handleMemberGroups, isMemberGroupsPath } from '../../src/member-groups.ts';
 import { handleBulkAction, isBulkActionPath } from '../../src/bulk-actions.ts';
+import { handleReviewRequests, isReviewRequestsPath } from '../../src/review-requests.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -68,7 +70,7 @@ import { handleEventsPublic } from '../../src/events-public.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
 import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-registration.ts';
 import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booking.ts';
-import { handlePartyRsvp } from '../../src/parties.ts';
+import { handlePartyRsvp, handlePartyBooking, isPartyBookingPath } from '../../src/parties.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
 import { handleAuthnetWebhook, isAuthnetWebhookPath } from '../../src/authnet-webhook.ts';
@@ -105,6 +107,11 @@ export type CrmRuntimeEnv = {
   EVENT_PUBLIC_BOOKING_ENABLED?: string;
   PARTY_RSVP_ENABLED?: string;
   PARTY_HOST_VIEW_DAYS?: string;
+  /** Go Ninja public birthday-party booking COMPLETION (parties). Off ('0') ships the
+   *  complete step dark: it returns {disabled:true}, writes nothing, and can never
+   *  charge. Listing the catalog, recording a pending booking, the ICS, and the receipt
+   *  payload stay available. Payment is always a PREVIEW / no-charge intent. */
+  PARTY_BOOKING_ENABLED?: string;
   /** Go Ninja public camp-registration COMPLETION (camp-registration). Off ('0') ships
    *  the complete step dark: it returns {disabled:true}, writes nothing, and can never
    *  charge. Listing weeks, pricing a cart, starting a pending registration, the ICS,
@@ -201,6 +208,15 @@ export type CrmRuntimeEnv = {
   /** Referral feature (referrals). Off ('0') keeps everything preview/record-only:
    *  invites record but never deliver, hooks schedule/release but never charge or credit. */
   REFERRAL_ENABLED?: string;
+  /** Google-review request campaigns (review-requests). Off ('0', default) ships the
+   *  feature dark: setting a per-location review link returns disabled, and creating a
+   *  campaign RESOLVES the scoped audience, builds each member's ask with THEIR location's
+   *  review link (honoring consent/suppressions), and RECORDS the campaign + per-recipient
+   *  rows as a PREVIEW — it SENDS/QUEUES NOTHING. A real send needs this AND
+   *  AUTOMATION_DELIVERY_ENABLED on plus a send loop this build does not ship; the module
+   *  imports no send client, so nothing can leave the Worker regardless. Reads (links,
+   *  campaign status) stay available. Nothing here ever charges a card. */
+  REVIEW_REQUESTS_ENABLED?: string;
   /** Staff Add/Edit/Delete Event persistence (events-admin). Off ('0', default) keeps
    *  the create/edit/delete path a PREVIEW: it validates + maps the dashboard form and
    *  returns the event, but persists NOTHING. On ('1') it INSERTs/UPDATEs/DELETEs the
@@ -616,6 +632,22 @@ export async function dispatchCrm(input: {
         actor: null,
       });
     }
+    // Public Go Ninja birthday-party booking (parties). No auth: a website visitor picks
+    // a party slot + package for a Go Ninja location, enters the birthday child + guest
+    // count, selects add-ons (laser tag, gaga ball, headbands per guest), signs a host
+    // waiver, and reaches a PREVIEW / no-charge checkout under an opaque booking key —
+    // reading ONLY their own booking. The COMPLETE step is gated by PARTY_BOOKING_ENABLED
+    // and, even on, records only a payment INTENT (charged stays false by a DB CHECK).
+    if (isPartyBookingPath(parts)) {
+      return await handlePartyBooking({
+        method,
+        parts,
+        search: url.searchParams,
+        body: await readJson(),
+        env,
+        pool: pool as unknown as SqlPool,
+      });
+    }
     if (isPublicPlatformPath(parts)) {
       const result = await platformCtx(null);
       if (result) return result;
@@ -951,6 +983,26 @@ export async function dispatchCrm(input: {
         env,
       });
     }
+    // Google-review request campaigns (review-requests). A STAFF-side way to push a prompt
+    // to SPECIFIC members, a saved GROUP, or ALL members asking for a Google review. The
+    // recipient set reuses the SAME scoped resolver as the bulk-email picker / bulk-action
+    // dispatcher; delivery reuses the SAME gated email/SMS paths; consent is the SAME
+    // hard-suppression store. GET/PUT /v1/reviews/links is the per-location Google review
+    // URL (admin; the PUT is held behind REVIEW_REQUESTS_ENABLED). POST /v1/reviews/campaigns
+    // RESOLVES the audience, builds each member's ask with THEIR location's link, and RECORDS
+    // the campaign + per-recipient rows as a PREVIEW — it SENDS/QUEUES NOTHING (no live send
+    // path ships here). GET /v1/reviews/campaigns/:id reads a campaign's per-recipient
+    // statuses. Staff/admin scoped; nothing on this path charges a card.
+    if (isReviewRequestsPath(method, parts)) {
+      return await handleReviewRequests({
+        method,
+        parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
     // CRM time clock (timeclock). The CRM's OWN staff clock behind the staff-desk
     // clock UI and the Home quick-punch — SEPARATE from the dashboard's Firebase
     // ceo/timeclock. POST /v1/timeclock/clock-in and /clock-out open and close the
@@ -1050,7 +1102,10 @@ export async function dispatchCrm(input: {
     // six (display name, brand, active); /admin/programs surfaces the program /
     // tier / team taxonomy and links to the plan catalog for pricing (no second
     // pricing model). GET /v1/admin/bookings/:id and /admin/membership/:id return
-    // the sample GymDesk policy for that school. Every endpoint is ADMIN-ONLY
+    // the sample GymDesk policy for that school. GET /v1/admin/tax-rates lists each
+    // school's sales-tax rate (reusing migration 044's tax_rates columns, no new
+    // table) with the read-only taxable-category reference, and PUT
+    // /v1/admin/tax-rates/:id sets one. Every endpoint is ADMIN-ONLY
     // (reads included); the writes (add / edit / deactivate staff, edit a
     // location's name / active, and the booking / membership patches) are gated
     // behind ADMIN_SETTINGS_WRITE_ENABLED (default '0') — while off they return
@@ -1598,6 +1653,22 @@ export async function dispatchCrm(input: {
         env,
       });
       if (qbo) return qbo;
+    }
+    // Accounting export hub + sales-tax liability (accounting-export). ONE place to
+    // pull the books for a date range + brand/location: a revenue + transactions
+    // CSV, a BALANCED QuickBooks journal (download only — QBO stays offline), and
+    // the sales-tax-collected-by-jurisdiction report an accountant files. Reuses the
+    // QBO export engine, the financials CSV helper, and the ops-tax receipts
+    // (read-only). Finance/admin only; writes nothing and never charges.
+    if (isAccountingPath(method, parts)) {
+      return await handleAccounting({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        pool: pool as unknown as SqlPool,
+        env,
+      });
     }
     if (method === 'GET' && (url.pathname === '/v1/financials/summary' || (parts[0] === 'v1' && parts[1] === 'financials' && parts[2] === 'reports' && parts[3]))) {
       assertFinance(actor);
