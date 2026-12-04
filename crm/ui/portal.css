@@ -2528,6 +2528,11 @@ h4.hq-sub { margin: 12px 0 6px; }
 .hq-card strong { display: block; font-weight: 800; letter-spacing: -0.02em; }
 .hq-card .meta { margin-top: 2px; }
 .ev-list { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); margin-bottom: 4px; }
+/* Birthdays in class: students whose birthday lands on a day they have class. */
+.bday-wrap { margin: 0 0 4px; }
+.bday-list { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); margin-bottom: 4px; }
+.bday-row { border-left: 3px solid var(--accent); }
+.bday-row strong { font-weight: 800; letter-spacing: -0.02em; }
 /* Teaching today: one labeled column per school. LVLUP is its own row of
    columns; Go Ninja sits in a second group so those classes stay visible. */
 .teach-wrap { margin: 0 0 4px; }
@@ -2658,6 +2663,8 @@ h4.hq-sub { margin: 12px 0 6px; }
 /* Email audience */
 .aud-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .aud-grid label { display: block; }
+.pipe-event-filter { margin: 12px 0; }
+.pipe-event-filter .meta { margin-top: 8px; }
 .aud-sample { padding: 4px 0; border-bottom: 1px dashed var(--line); }
 .aud-basket { margin-top: 16px; }
 .basket-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }

@@ -31,13 +31,37 @@ CRM_ALLOW_LOCAL_TOKENS=1 # local dev ONLY — keep 0 in prod
 # apitest.authorize.net. Leave blank to stay on fixtures. These are SANDBOX keys
 # from the Authorize.net sandbox merchant account — never live keys.
 # In prod these are `wrangler secret put`, not .dev.vars.
-AUTHORIZENET_API_LOGIN_ID= # sandbox API Login ID (blank = fixtures only)
-AUTHORIZENET_TRANSACTION_KEY= # sandbox Transaction Key (blank = fixtures only)
+#
+# MULTI-ACCOUNT: there are FOUR Authorize.net accounts (see MERCHANT_ROUTES in
+# crm/src/billing.ts): waunakee (LVLUP Waunakee + Go Ninja Waunakee), eastmad,
+# verona (LVLUP Verona + Go Ninja Verona), deforest. A charge/refund/vault is
+# routed to its account from the member's school. To test more than one account,
+# set a per-account var suffixed with the UPPERCASED account id; the unsuffixed
+# var below is the fallback for any account with no suffixed var.
+AUTHORIZENET_API_LOGIN_ID= # fallback sandbox API Login ID (blank = fixtures only)
+AUTHORIZENET_TRANSACTION_KEY= # fallback sandbox Transaction Key (blank = fixtures only)
+# Per-account overrides (uncomment + fill to route a specific account's charges):
+# AUTHORIZENET_API_LOGIN_ID__WAUNAKEE=
+# AUTHORIZENET_TRANSACTION_KEY__WAUNAKEE=
+# AUTHORIZENET_API_LOGIN_ID__EASTMAD=
+# AUTHORIZENET_TRANSACTION_KEY__EASTMAD=
+# AUTHORIZENET_API_LOGIN_ID__VERONA=
+# AUTHORIZENET_TRANSACTION_KEY__VERONA=
+# AUTHORIZENET_API_LOGIN_ID__DEFOREST=
+# AUTHORIZENET_TRANSACTION_KEY__DEFOREST=
 
 # ---- Authorize.net inbound webhook signature key (optional locally) ----
 # HMAC-SHA512 key for verifying X-ANET-Signature on inbound webhooks.
 # Blank/unset => the webhook route reports 404 (disabled), which is the default.
-AUTHORIZENET_WEBHOOK_SIGNATURE_KEY= # sandbox webhook Signature Key (blank = webhook route off)
+# Each of the four accounts has its OWN Signature Key. Either register one shared
+# endpoint (POST /v1/webhooks/authnet) and set every account's key below (a
+# delivery from any account verifies), or register a per-account endpoint
+# (POST /v1/webhooks/authnet/<account>) and the matching __<ACCOUNT> key is used.
+AUTHORIZENET_WEBHOOK_SIGNATURE_KEY= # fallback webhook Signature Key (blank = route off)
+# AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__WAUNAKEE=
+# AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__EASTMAD=
+# AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__VERONA=
+# AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__DEFOREST=
 
 # ---- Outbound watchlist webhook signing secret (optional locally) ----
 # Signs the outbound watchlist automation webhook. Delivery is gated off by

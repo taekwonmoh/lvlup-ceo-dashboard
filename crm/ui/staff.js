@@ -140,6 +140,11 @@
     pipelineBucket: 'leads',
     pipelineLive: null,
     pipelineBusy: '',
+    // Event-registration segment on the pipeline list (GET /v1/events/admin for the
+    // picker). '' = no event filter (all students); mode 'registered'|'not_registered'.
+    pipelineEvents: null,
+    pipelineEventId: '',
+    pipelineEventMode: 'registered',
     // Social posting queue (GET/POST /v1/social/submissions).
     socialLive: null,
     socialTab: 'upload',
@@ -3158,10 +3163,52 @@
       revenue: revenue,
       classesToday: hqSlotsToday(),
       upcomingEvents: hqEvents(),
+      birthdaysInClass: hqBirthdaysSample(),
       readOnly: true,
       live: false,
       sample: true,
     };
+  }
+
+  // Birthdays-in-class heads-up (GET /v1/hq/summary -> birthdaysInClass): students
+  // whose birthday lands on a day their school holds a class they attend. This is
+  // the offline/demo fallback; the live list comes from hqData().birthdaysInClass.
+  // Self-contained home-render block (hqBirthdaysSample + birthdaysInClassHtml).
+  function hqBirthdaysSample() {
+    var scope = store.schoolScope || 'all';
+    var base = scope === 'all' ? 'waunakee' : scope;
+    if (!inView(base)) return [];
+    var ninja = brandOfSchool(base) === 'goninja';
+    var dow = new Date(store.today + 'T12:00:00Z').getUTCDay();
+    return [{
+      memberId: 'bday-sample-1',
+      name: 'Avery Sample',
+      locationId: base,
+      brand: brandOfSchool(base),
+      date: store.today,
+      weekday: dow,
+      turnsAge: 9,
+      classes: [{ title: ninja ? 'Ninja class' : 'Tigers', program: ninja ? 'goninja' : 'tigers', startLocal: '16:00' }],
+    }];
+  }
+
+  function birthdaysInClassHtml(summary) {
+    var rows = (summary && summary.birthdaysInClass) || [];
+    if (!rows.length) return '';
+    var items = rows.map(function (b) {
+      var isToday = b.date === store.today;
+      var when = isToday ? 'Today' : rules.prettyDate(b.date);
+      var age = (b.turnsAge != null && b.turnsAge > 0) ? ('turns ' + b.turnsAge) : '';
+      var meta = [when, age, uiLib.school(b.locationId).name].filter(Boolean).join(' · ');
+      var classes = (b.classes || []).map(function (c) {
+        return esc(c.title) + (c.startLocal ? ' · ' + esc(rules.prettyTime(c.startLocal)) : '');
+      }).join('  ·  ');
+      return '<div class="card bday-row"><div class="split"><strong>🎂 ' + esc(b.name) + '</strong>' +
+        (isToday ? '<span class="badge ok">In class today</span>' : '') + '</div>' +
+        '<span class="meta">' + esc(meta) + '</span>' +
+        (classes ? '<span class="meta">' + classes + '</span>' : '') + '</div>';
+    }).join('');
+    return '<div class="bday-wrap"><h3 class="hq-sub">Birthdays in class</h3><div class="bday-list">' + items + '</div></div>';
   }
 
   function hqData() {
@@ -3612,6 +3659,7 @@
       hqDetailPanel(summary) +
       hqLaunchRow() +
       '<div class="teach-wrap"><h3 class="hq-sub">Teaching today</h3>' + teaching + '</div>' +
+      birthdaysInClassHtml(summary) +
       '<h3 class="hq-sub">Upcoming events · fill</h3><div class="ev-list">' + eventRows + '</div>' +
       '</section>';
   }
@@ -3697,12 +3745,28 @@
 
   function pullPipeline() {
     if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.pipelineLive = null; return; }
+    pullPipelineEvents();
     var bucket = ui.pipelineBucket || 'leads';
     var scope = store.schoolScope || 'all';
     var q = scope === 'all' ? '' : '&locationId=' + encodeURIComponent(scope);
-    uiLib.api('/v1/members/pipeline?status=' + encodeURIComponent(bucket) + q).then(function (res) {
+    var ev = ui.pipelineEventId
+      ? '&eventId=' + encodeURIComponent(ui.pipelineEventId) +
+        '&eventMode=' + encodeURIComponent(ui.pipelineEventMode || 'registered')
+      : '';
+    uiLib.api('/v1/members/pipeline?status=' + encodeURIComponent(bucket) + q + ev).then(function (res) {
       if (res.ok && res.body && res.body.rows) { ui.pipelineLive = res.body; render(); }
       else ui.pipelineLive = null;
+    });
+  }
+
+  // Events for the registration-filter picker. Reuses the staff events list; cached
+  // once per session. The picker only appears when there are events to pick, so in
+  // sample/preview mode (no live events) the pipeline list behaves exactly as before.
+  function pullPipelineEvents() {
+    if (uiLib.dataMode() !== 'live' || !uiLib.token() || ui.pipelineEvents) return;
+    ui.pipelineEvents = [];
+    uiLib.api('/v1/events/admin').then(function (res) {
+      if (res.ok && res.body && res.body.events) { ui.pipelineEvents = res.body.events; render(); }
     });
   }
 
@@ -3751,7 +3815,34 @@
       '<h1>Members pipeline</h1><p class="lede">Lead to member, by stage. Leads carry the origin badge. Transitions preview the gated flow — nothing charges.</p>' +
       flow +
       '<div class="chips pipe-buckets" role="tablist" aria-label="Pipeline stage">' + chips + '</div>' +
+      pipeEventFilter() +
       '<div class="stack pipe-list">' + body + '</div>';
+  }
+
+  // Event-registration segment control: pick an event, then show only students who
+  // HAVE or HAVE NOT registered for it. Only rendered when live events exist to pick,
+  // so the default (no control, all students) is unchanged in sample/preview mode.
+  function pipeEventFilter() {
+    var events = ui.pipelineEvents || [];
+    if (!events.length) return '';
+    var eventOpts = [['', 'All students (no event filter)']].concat(events.map(function (ev) {
+      var when = ev.startsOn || ev.starts_on || '';
+      var label = (ev.name || 'Event') + (when ? ' · ' + rules.prettyDate(when) : '');
+      return [String(ev.id), label];
+    }));
+    var opt = function (o, value) {
+      return '<option value="' + esc(o[0]) + '"' + (o[0] === value ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+    };
+    var eventSelect = '<label>Event<select id="pipe-event">' +
+      eventOpts.map(function (o) { return opt(o, ui.pipelineEventId || ''); }).join('') + '</select></label>';
+    var modeSelect = ui.pipelineEventId
+      ? '<label>Show<select id="pipe-event-mode">' +
+          [['registered', 'Registered for it'], ['not_registered', 'Not registered']]
+            .map(function (o) { return opt(o, ui.pipelineEventMode || 'registered'); }).join('') +
+        '</select></label>'
+      : '';
+    return '<section class="card pipe-event-filter"><div class="aud-grid">' + eventSelect + modeSelect + '</div>' +
+      '<p class="meta">Filters the listed students only. Stage counts above stay totals.</p></section>';
   }
 
   /* ---- Social posting (Growth → marketing) ---- */
@@ -6241,6 +6332,20 @@
     }
     if (event.target.id === 'school-scope') {
       applyScope(event.target.value, false);
+      return;
+    }
+    if (event.target.id === 'pipe-event') {
+      ui.pipelineEventId = event.target.value || '';
+      ui.pipelineLive = null;
+      pullPipeline();
+      render();
+      return;
+    }
+    if (event.target.id === 'pipe-event-mode') {
+      ui.pipelineEventMode = event.target.value || 'registered';
+      ui.pipelineLive = null;
+      pullPipeline();
+      render();
       return;
     }
     if (event.target.id === 'aud-program') { ui.audProgram = event.target.value; ui.audPreview = null; ui.reviewPreview = null; render(); return; }

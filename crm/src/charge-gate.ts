@@ -5,6 +5,7 @@
  */
 import { CrmError } from './errors.ts';
 import { findCardPayload } from './card-guard.ts';
+import { merchantAccountFor } from './billing.ts';
 import {
   authorizeMode,
   buildChargeProfileRequest,
@@ -31,7 +32,23 @@ export type ChargeEnv = {
   BILLING_CHARGE_SINK?: string;
   AUTHORIZENET_API_LOGIN_ID?: string;
   AUTHORIZENET_TRANSACTION_KEY?: string;
+  // Per-merchant-account credentials (four accounts; see MERCHANT_ROUTES in
+  // billing.ts). Suffixed by the uppercased merchant account id.
+  [key: `AUTHORIZENET_API_LOGIN_ID__${string}`]: string | undefined;
+  [key: `AUTHORIZENET_TRANSACTION_KEY__${string}`]: string | undefined;
 };
+
+/**
+ * The merchant ACCOUNT id a draft belongs to. An explicit `merchantLocationId`
+ * on the body wins; otherwise it is derived from the member's school `locationId`
+ * via `merchantAccountFor` (so goninjaW→waunakee, goninjaV→verona, each other
+ * school→itself). Undefined when neither is present (falls back to global creds).
+ */
+function merchantIdFor(body: { merchantLocationId?: string; locationId?: string }): string | undefined {
+  if (body.merchantLocationId) return String(body.merchantLocationId);
+  if (body.locationId) return merchantAccountFor(String(body.locationId)).merchantLocationId;
+  return undefined;
+}
 
 export type ChargeBody = {
   customerProfileId?: string;
@@ -39,6 +56,10 @@ export type ChargeBody = {
   amountCents?: number;
   invoiceNumber?: string;
   apiLoginId?: string;
+  /** The member's school location; routed to its merchant account via merchantAccountFor. */
+  locationId?: string;
+  /** The merchant ACCOUNT id directly, if already resolved. Overrides locationId. */
+  merchantLocationId?: string;
   /** Which CIM profile type this draft intends to charge. Kept off the processor body. */
   paymentProfileType?: 'card' | 'bank';
   cardNumber?: string;
@@ -119,6 +140,7 @@ export async function attemptCharge(
     env,
     {
       apiLoginId: body.apiLoginId,
+      merchantLocationId: merchantIdFor(body),
       customerProfileId,
       paymentProfileId,
       amountCents: Number(body.amountCents),
@@ -144,6 +166,10 @@ export type RefundBody = {
   refTransId?: string;
   invoiceNumber?: string;
   apiLoginId?: string;
+  /** The member's school location; routed to its merchant account via merchantAccountFor. */
+  locationId?: string;
+  /** The merchant ACCOUNT id directly, if already resolved. Overrides locationId. */
+  merchantLocationId?: string;
   /** Which CIM profile type backs the refund. Kept off the processor body. */
   paymentProfileType?: 'card' | 'bank';
   cardNumber?: string;
@@ -230,6 +256,7 @@ export async function attemptRefund(
     env,
     {
       apiLoginId: body.apiLoginId,
+      merchantLocationId: merchantIdFor(body),
       customerProfileId,
       paymentProfileId,
       amountCents: Number(body.amountCents),
@@ -256,6 +283,10 @@ export type CreateProfileBody = {
   description?: string;
   email?: string;
   apiLoginId?: string;
+  /** The member's school location; routed to its merchant account via merchantAccountFor. */
+  locationId?: string;
+  /** The merchant ACCOUNT id directly, if already resolved. Overrides locationId. */
+  merchantLocationId?: string;
   /** Present only so the gate can reject it if someone slips a card in. */
   cardNumber?: string;
   cvv?: string;
@@ -338,6 +369,7 @@ export async function attemptCreateProfile(
     env,
     {
       apiLoginId: body.apiLoginId,
+      merchantLocationId: merchantIdFor(body),
       opaqueData: { dataDescriptor, dataValue },
       customerProfileId: customerProfileId || undefined,
       merchantCustomerId: body.merchantCustomerId,
