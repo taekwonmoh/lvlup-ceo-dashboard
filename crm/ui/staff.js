@@ -1073,7 +1073,7 @@
     if (!person || !window.CrmRankEvents) return person;
     var view = window.CrmRankEvents.personView(person, store.rankLedger || { ranks: [], tournaments: [] });
     if (!view || (!view.advanced && !(view.tournaments && view.tournaments.length))) return person;
-    return Object.assign({}, person, {
+    var next = Object.assign({}, person, {
       belt: view.rankName || person.belt,
       canonicalId: view.canonicalId,
       progressSince: view.progressSince,
@@ -1081,6 +1081,18 @@
       lastPromotionOn: view.rankStartedOn || person.lastPromotionOn,
       rankEventView: view,
     });
+    // The rank math uses the preview roster. A studio row can reuse the same
+    // sample id for a different program (Skyler is Songahm in the preview and
+    // a Go Ninja trial in the studio catalog). Keep the preview program and
+    // school when the result is on the Songahm ladder.
+    var preview = uiLib.people().filter(function (row) { return row.id === person.id; })[0];
+    if (preview && view.canonicalId && String(view.canonicalId).indexOf('songahm.') === 0 && preview.program && preview.program !== person.program) {
+      next.program = preview.program;
+      next.programCode = preview.programCode;
+      next.programLabel = preview.programLabel || preview.program;
+      next.school = preview.school;
+    }
+    return next;
   }
 
   function findPerson(id) {
@@ -1509,8 +1521,8 @@
       var who = uiLib.people().filter(function (person) { return person.id === item.memberId; })[0];
       var name = who ? who.first + ' ' + who.last : item.memberId;
       var bits = [];
-      if (item.rank && item.rank.application) bits.push(item.rank.application.fromLabel + ' → ' + item.rank.application.toLabel);
-      if (item.tournament && item.tournament.credit && item.tournament.credit.counted) bits.push('tournament credit');
+      if (item.rank && item.rank.application) bits.push('Rank advancement · ' + item.rank.application.fromLabel + ' → ' + item.rank.application.toLabel);
+      if (item.tournament && item.tournament.credit && item.tournament.credit.counted) bits.push('Tournament credit · rank not changed by this toggle');
       return '<button type="button" class="rowbtn" data-act="open" data-id="' + esc(item.memberId) + '"><span><strong>' + esc(name) + '</strong><span class="meta">' + esc(bits.join(' · ')) + '</span></span></button>';
     }).join('');
     return '<article class="card event-card ' + (row.brand === 'goninja' ? 'goninja' : 'lvlup') + '">' +

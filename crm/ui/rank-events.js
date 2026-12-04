@@ -563,14 +563,15 @@
     var parts = [];
     if (view.advanced && view.progressSince) {
       var earlier = view.earlierClasses === 1 ? '1 earlier check-in stays on the record.' : esc(view.earlierClasses) + ' earlier check-ins stay on the record.';
-      parts.push('<p><strong>' + esc(view.fromLabel) + ' → ' + esc(view.rankLabel) + '</strong></p>' +
-        '<p>Promotion attendance restarted on ' + esc(view.progressSince) + '. ' + earlier + '</p>');
+      parts.push('<p><strong>Rank advancement</strong></p>' +
+        '<p>' + esc(view.fromLabel) + ' → ' + esc(view.rankLabel) + '</p>' +
+        '<p>This move is from the rank-advancement toggle. Promotion attendance restarted on ' + esc(view.progressSince) + '. ' + earlier + '</p>');
     }
     (view.tournaments || []).forEach(function (row) {
       var state = row.counted ? 'Counts toward the competition requirement.' : 'Does not count.';
       var labels = (row.requirementLabels || []).join('; ');
-      parts.push('<p><strong>Tournament credit</strong> · ' + esc(row.attendedOn) + '</p>' +
-        '<p>' + esc(state) + ' ' + esc(row.note) + (labels ? ' Requirement on file: ' + esc(labels) + '.' : '') + '</p>');
+      parts.push('<p><strong>Tournament</strong> · ' + esc(row.attendedOn) + '</p>' +
+        '<p>This credit is from the tournament toggle. That toggle does not change a rank and does not reset attendance. ' + esc(state) + ' ' + esc(row.note) + (labels ? ' Requirement on file: ' + esc(labels) + '.' : '') + '</p>');
     });
     if (!parts.length) return '';
     return '<article class="card" id="rank-event-result">' + parts.join('') +
