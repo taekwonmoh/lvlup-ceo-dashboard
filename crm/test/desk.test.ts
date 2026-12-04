@@ -110,9 +110,34 @@ test('preview classes fill open hours and the sample clock-in is relative', () =
     const start = rules.minutesOf(row.time);
     return window && start >= window.start && start + row.dur <= window.end;
   }), true);
+  // Sample bookings only land on a class that actually runs that day. Monday of the
+  // pinned week has one class for every sample student (8 seats, at least 2 waitlist).
+  // A Friday such as 2026-12-04 only has Waunakee, so seed() is smaller that day.
+  function sampleCount(day: string) {
+    const week = rules.classesForWeek(rules.mondayOf(day));
+    const find = (locationId: string, title: string) => week.find((row: any) => row.date === day && row.locationId === locationId && row.title === title);
+    const slots = [
+      ['booked', find('waunakee', 'Beginners')],
+      ['waitlist', find('waunakee', 'Tigers')],
+      ['booked', find('deforest', 'Beginners')],
+      ['booked', find('verona', 'Tigers')],
+      ['waitlist', find('verona', 'Legacy') || find('verona', 'Black belt class')],
+      ['booked', find('eastmad', 'Mini Tigers')],
+      ['booked', find('goninjaW', 'Junior Ninjas')],
+      ['waitlist', find('goninjaV', 'Little Ninjas')],
+    ].filter(row => row[1]);
+    return {
+      total: slots.length,
+      waitlist: slots.filter(row => row[0] === 'waitlist').length,
+    };
+  }
+  const mondaySample = sampleCount(monday);
+  assert.equal(mondaySample.total, 8);
+  assert.ok(mondaySample.waitlist >= 2);
   const seeded = sandbox.CrmUi.seed();
-  assert.equal(seeded.bookings.length, 8);
-  assert.equal(seeded.bookings.filter((row: any) => row.status === 'waitlist').length >= 2, true);
+  const todaySample = sampleCount(rules.chicagoToday());
+  assert.equal(seeded.bookings.length, todaySample.total);
+  assert.equal(seeded.bookings.filter((row: any) => row.status === 'waitlist').length, todaySample.waitlist);
   assert.equal(seeded.bookings.every((row: any) => row.source === 'member'), true);
   const ageHours = (Date.now() - Date.parse(seeded.desk.punch.inAt)) / 3600000;
   assert.ok(ageHours > 2 && ageHours < 4, String(ageHours));
