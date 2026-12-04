@@ -49,3 +49,8 @@ body[data-app="event"] #app { min-height: 100vh; }
 .event-body .big.primary { background: #1d4ed8; color: #fff; }
 .event-body .big:disabled { opacity: 0.5; }
 .event-body .text { border: 0; background: transparent; color: #1d4ed8; font: inherit; font-weight: 800; padding: 0; }
+
+/* Member/guest switch + tier picker on the public event page */
+.buyer-switch { margin-top: 8px; }
+.buyer-switch .text { color: var(--accent); font-weight: 650; background: none; border: none; padding: 4px 0; cursor: pointer; }
+.event-page select { min-height: 44px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); padding: 0 10px; font: inherit; width: 100%; }
