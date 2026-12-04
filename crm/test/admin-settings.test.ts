@@ -183,6 +183,13 @@ test('isAdminSettingsPath matches the admin surface only', () => {
   assert.equal(isAdminSettingsPath('GET', ['v1', 'admin', 'locations']), true);
   assert.equal(isAdminSettingsPath('PATCH', ['v1', 'admin', 'locations', 'waunakee']), true);
   assert.equal(isAdminSettingsPath('GET', ['v1', 'admin', 'programs']), true);
+  assert.equal(isAdminSettingsPath('GET', ['v1', 'admin', 'bookings', 'waunakee']), true);
+  assert.equal(isAdminSettingsPath('PATCH', ['v1', 'admin', 'bookings', 'waunakee']), true);
+  assert.equal(isAdminSettingsPath('GET', ['v1', 'admin', 'membership', 'verona']), true);
+  assert.equal(isAdminSettingsPath('PATCH', ['v1', 'admin', 'membership', 'verona']), true);
+  assert.equal(isAdminSettingsPath('GET', ['v1', 'admin', 'bookings']), false);
+  assert.equal(isAdminSettingsPath('POST', ['v1', 'admin', 'bookings', 'waunakee']), false);
+  assert.equal(isAdminSettingsPath('POST', ['v1', 'admin', 'membership', 'waunakee']), false);
   // Not matched: a write to the whole collection with no id, or a program write.
   assert.equal(isAdminSettingsPath('POST', ['v1', 'admin', 'locations']), false);
   assert.equal(isAdminSettingsPath('POST', ['v1', 'admin', 'programs']), false);

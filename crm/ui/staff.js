@@ -152,9 +152,12 @@
     audPreview: null,
     audBusy: false,
     basket: [],
-    // Admin / Settings console (GET /v1/admin/staff|locations|programs). Admin-only.
+    // Admin / Settings console. Staff, locations, and programs can read live.
+    // Bookings and membership stay on the sample GymDesk policy.
     adminTab: 'staff',
     adminLive: null,
+    adminSchool: 'waunakee',
+    policyDrafts: {},
   };
 
   var scopeLib = window.LvlupSchoolHome;
@@ -170,10 +173,22 @@
     ui.rosterSchool = store.schoolScope;
     ui.campSchool = store.schoolScope;
   }
+  function openSettingsHash(hash) {
+    if (hash !== '#settings' && hash !== '#settings-bookings' && hash !== '#settings-membership') return false;
+    ui.tab = 'people';
+    ui.peopleView = 'settings';
+    ui.profileScreen = '';
+    ui.drawer = '';
+    if (hash === '#settings-bookings') ui.adminTab = 'bookings';
+    else if (hash === '#settings-membership') ui.adminTab = 'membership';
+    return true;
+  }
+
   if (location.hash === '#camp' || location.hash === '#academy' || location.hash === '#members') {
     ui.tab = 'people';
     ui.peopleView = location.hash.slice(1);
   }
+  openSettingsHash(location.hash);
   if (location.hash === '#waivers') ui.tab = 'waivers';
 
   var startParams = new URLSearchParams(location.search);
@@ -338,6 +353,8 @@
     document.querySelectorAll('.roster-select-page').forEach(function (box) {
       box.indeterminate = box.getAttribute('data-mixed') === '1';
     });
+    var adminOn = document.querySelector('.admin-tabs button.on');
+    if (adminOn && adminOn.scrollIntoView) adminOn.scrollIntoView({ inline: 'nearest', block: 'nearest' });
     if (window.CrmWaivers) window.CrmWaivers.mount(document);
     if (keepY != null) window.scrollTo(0, keepY);
     ui.holdScroll = false;
@@ -2967,7 +2984,7 @@
       '<button type="button" class="hq-card" data-act="hq-goto" data-target="proshop">' + uiLib.icon('bag') + '<span><strong>Pro shop</strong><span class="meta">Fulfillment &amp; stock</span></span></button>' +
       '<button type="button" class="hq-card" data-act="people-view" data-view="social">' + uiLib.icon('star') + '<span><strong>Social queue</strong><span class="meta">' + pending + ' awaiting approval</span></span></button>' +
       '<button type="button" class="hq-card" data-act="people-view" data-view="audience">' + uiLib.icon('message') + '<span><strong>Email audience</strong><span class="meta">Build a segment</span></span></button>' +
-      (isAdminStaff() ? '<button type="button" class="hq-card" data-act="people-view" data-view="settings">' + uiLib.icon('grid') + '<span><strong>Admin settings</strong><span class="meta">Staff, schools, programs</span></span></button>' : '') +
+      (isAdminStaff() ? '<button type="button" class="hq-card" data-act="people-view" data-view="settings">' + uiLib.icon('grid') + '<span><strong>Admin settings</strong><span class="meta">Staff, schools, bookings</span></span></button>' : '') +
       '</div>';
   }
 
@@ -3411,20 +3428,70 @@
       '<button type="button" class="big" data-act="admin-catalog">Open the Plan catalog</button></div></section>';
   }
 
+  function policyState(school) {
+    var lib = window.CrmGymdeskSettings;
+    if (!lib) return null;
+    if (!ui.policyDrafts) ui.policyDrafts = {};
+    if (!ui.policyDrafts[school]) ui.policyDrafts[school] = lib.canonical(school);
+    return ui.policyDrafts[school];
+  }
+
+  function adminSchoolList() {
+    return (data.schools || []).map(function (school) { return { id: school.id, name: school.name }; });
+  }
+
+  function adminSchoolId() {
+    var lib = window.CrmGymdeskSettings;
+    var id = ui.adminSchool && lib && lib.bookingSettings(ui.adminSchool) ? ui.adminSchool : 'waunakee';
+    ui.adminSchool = id;
+    return id;
+  }
+
+  function adminSchoolChips() {
+    var lib = window.CrmGymdeskSettings;
+    if (!lib) return '';
+    return lib.schoolChipsHtml({ locationId: adminSchoolId(), schools: adminSchoolList() });
+  }
+
+  function adminPolicyHtml(panel) {
+    var lib = window.CrmGymdeskSettings;
+    if (!lib) return '<section class="admin-section"><p class="quiet">Booking and membership settings did not load.</p></section>';
+    var id = adminSchoolId();
+    var state = policyState(id);
+    var opts = {
+      locationId: id,
+      schools: adminSchoolList(),
+      draft: panel === 'membership' ? state.membership : state.booking,
+      writeEnabled: false,
+      omitChips: true,
+    };
+    return panel === 'membership' ? lib.membershipHtml(opts) : lib.bookingsHtml(opts);
+  }
+
   function adminSettingsView() {
     if (!isAdminStaff()) {
       return hqBackNav('members') + '<h1>Admin · Settings</h1><p class="lede">This console is for administrators only.</p>';
     }
     var d = adminData();
-    var tab = ['staff', 'locations', 'programs'].indexOf(ui.adminTab) >= 0 ? ui.adminTab : 'staff';
+    var tab = ['staff', 'locations', 'programs', 'bookings', 'membership'].indexOf(ui.adminTab) >= 0 ? ui.adminTab : 'staff';
     var tabBtn = function (id, label) {
       return '<button type="button" role="tab" class="' + (tab === id ? 'on' : '') + '" data-act="admin-tab" data-tab="' + id + '" aria-selected="' + (tab === id ? 'true' : 'false') + '">' + esc(label) + '</button>';
     };
-    var body = tab === 'locations' ? adminLocationsTab(d) : (tab === 'programs' ? adminProgramsTab(d) : adminStaffTab(d));
+    var body = tab === 'locations' ? adminLocationsTab(d)
+      : (tab === 'programs' ? adminProgramsTab(d)
+        : (tab === 'bookings' ? adminPolicyHtml('bookings')
+          : (tab === 'membership' ? adminPolicyHtml('membership') : adminStaffTab(d))));
+    var liveNote = d.sample
+      ? 'Sample data shown.'
+      : 'Staff, locations, and programs are live reads. Booking and membership policy on this page is sample.';
+    var schoolPick = (tab === 'bookings' || tab === 'membership') ? adminSchoolChips() : '';
     return hqBackNav('settings') +
-      '<h1>Admin · Settings</h1><p class="lede">Manage staff access, locations, and programs without a developer. Admin-only. ' + (d.sample ? 'Sample data shown.' : 'Live reads.') + '</p>' +
+      '<h1>Admin · Settings</h1><p class="lede">Manage staff access, locations, programs, and each school’s booking and membership policy. Admin-only. ' + liveNote + '</p>' +
+      schoolPick +
       adminGatedNote() +
-      '<div class="segment cols-3" role="tablist" aria-label="Settings">' + tabBtn('staff', 'Staff access') + tabBtn('locations', 'Locations') + tabBtn('programs', 'Programs') + '</div>' +
+      '<div class="segment admin-tabs" role="tablist" aria-label="Settings">' +
+      tabBtn('staff', 'Staff access') + tabBtn('locations', 'Locations') + tabBtn('programs', 'Programs') +
+      tabBtn('bookings', 'Bookings') + tabBtn('membership', 'Membership') + '</div>' +
       body;
   }
 
@@ -3608,14 +3675,53 @@
         ui.hqDetail = '';
         if (pv === 'pipeline') pullPipeline();
         else if (pv === 'social') pullSocial();
-        else if (pv === 'settings') pullAdmin();
+        else if (pv === 'settings') {
+          pullAdmin();
+          try { history.replaceState(null, '', '#settings'); } catch (err) { /* file preview */ }
+        }
         render();
         return;
       }
     }
     if (act === 'admin-tab') {
-      ui.adminTab = el.getAttribute('data-tab') || 'staff';
+      var nextTab = el.getAttribute('data-tab') || 'staff';
+      ui.adminTab = nextTab;
+      var settingsHash = nextTab === 'bookings' ? '#settings-bookings' : (nextTab === 'membership' ? '#settings-membership' : '#settings');
+      try { history.replaceState(null, '', settingsHash); } catch (err) { /* file preview */ }
       render();
+      return;
+    }
+    if (act === 'admin-school') {
+      var nextSchool = el.getAttribute('data-id') || 'waunakee';
+      if (window.CrmGymdeskSettings && window.CrmGymdeskSettings.bookingSettings(nextSchool)) {
+        ui.adminSchool = nextSchool;
+        ui.holdScroll = true;
+        render();
+      }
+      return;
+    }
+    if (act === 'gd-toggle' || act === 'gd-email') {
+      var policyLib = window.CrmGymdeskSettings;
+      var policySchool = ui.adminSchool || 'waunakee';
+      var policy = policyLib ? policyState(policySchool) : null;
+      if (!policyLib || !policy) return;
+      var policyKey = el.getAttribute('data-key') || '';
+      var policyPanel = ui.adminTab === 'membership' ? 'membership' : 'booking';
+      var applied = policyPanel === 'membership'
+        ? policyLib.applyMembership(policy.membership, { type: 'toggle', key: policyKey })
+        : policyLib.applyBooking(policy.booking, { type: act === 'gd-email' ? 'email' : 'toggle', key: policyKey });
+      if (applied.locked) {
+        toast('ok', applied.note || 'That row stays off while charges are off.');
+        return;
+      }
+      if (policyPanel === 'membership') policy.membership = applied.draft;
+      else policy.booking = applied.draft;
+      ui.holdScroll = true;
+      render();
+      return;
+    }
+    if (act === 'gd-save') {
+      toast('ok', 'Writes are off. Nothing was saved, sent, or charged.');
       return;
     }
     if (act === 'admin-catalog') {
@@ -4659,6 +4765,16 @@
     if (event.target.id === 'ref-email') ui.referrerEmail = event.target.value;
     if (event.target.id === 'ref-reason') ui.referrerReason = event.target.value;
     if (event.target.id === 'pf-dob' && window.CrmProfile) window.CrmProfile.paintAge(event.target.value, store.today);
+    if (event.target.id === 'gd-notice' || event.target.id === 'gd-cutoff') {
+      var hoursLib = window.CrmGymdeskSettings;
+      var hoursState = hoursLib ? policyState(ui.adminSchool || 'waunakee') : null;
+      if (hoursLib && hoursState) {
+        var hoursKey = event.target.id === 'gd-notice' ? 'cancelNoticeHours' : 'bookingCutoffHours';
+        var hoursApplied = hoursLib.applyBooking(hoursState.booking, { type: 'number', key: hoursKey, value: event.target.value });
+        if (!hoursApplied.locked) hoursState.booking = hoursApplied.draft;
+      }
+      return;
+    }
     if (event.target.id === 'people-q' || event.target.id === 'checkin-q') {
       ui.query = event.target.value;
       if (event.target.id === 'people-q') ui.rosterPage = 1;
@@ -4780,6 +4896,10 @@
       ui.profileContacts = null;
       ui.profileError = '';
       ui.profileConfirm = '';
+      render();
+      return;
+    }
+    if (openSettingsHash(hash)) {
       render();
       return;
     }
