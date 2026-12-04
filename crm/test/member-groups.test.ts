@@ -297,13 +297,13 @@ test('a group round-trips: create, list, add (de-dupe), remove, rename, resolve,
   assert.deepEqual((resolution as any).memberIds.sort(), [M1, M3].sort());
 
   // get
-  const got = (await getGroup(pool, a, id)).body as any;
+  const got = ((await getGroup(pool, a, id)) as any).body;
   assert.deepEqual(got.group.memberIds.sort(), [M1, M3].sort());
 
   // delete
   const del = (await deleteGroup(pool, a, ON, id)).body as any;
   assert.equal(del.deleted, true);
-  assert.equal((await listGroups(pool, a)).body.groups.length, 0);
+  assert.equal(((await listGroups(pool, a)) as any).body.groups.length, 0);
 });
 
 test('resolveGroup returns the live filter for a rule group', async () => {
