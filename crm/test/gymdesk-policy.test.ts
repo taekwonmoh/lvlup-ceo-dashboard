@@ -17,10 +17,20 @@ import {
 import {
   handleAdminSettings,
   isAdminSettingsPath,
+  listAttendanceSettings,
+  listBillingSettings,
   listBookingSettings,
+  listEmailSettings,
+  listLeadSettings,
   listMembershipSettings,
+  listShopSettings,
+  updateAttendanceSettings,
+  updateBillingSettings,
   updateBookingSettings,
+  updateEmailSettings,
+  updateLeadSettings,
   updateMembershipSettings,
+  updateShopSettings,
 } from '../src/admin-settings.ts';
 import type { Actor } from '../src/auth.ts';
 
@@ -500,9 +510,435 @@ test('class-template cancel cutoff and the write flags stay as they were', () =>
     assert.match(wrangler, new RegExp('"' + flag + '": "0"'));
   }
   assert.equal(isAdminSettingsPath('GET', ['v1', 'admin', 'bookings', 'waunakee']), true);
+  for (const kind of ['attendance', 'billing', 'leads', 'shop', 'email']) {
+    assert.equal(isAdminSettingsPath('GET', ['v1', 'admin', kind, 'waunakee']), true);
+    assert.equal(isAdminSettingsPath('PATCH', ['v1', 'admin', kind, 'waunakee']), true);
+    assert.equal(isAdminSettingsPath('POST', ['v1', 'admin', kind, 'waunakee']), false);
+  }
   const staff = readFileSync(join(root, '../ui/staff.js'), 'utf8');
   const roster = readFileSync(join(root, '../ui/sample-roster.js'), 'utf8');
   assert.match(staff, /rosterPageSize/);
   assert.match(staff, /roster-lines-select/);
   assert.match(roster, /Lines per page/);
+  for (const hash of ['settings-attendance', 'settings-billing', 'settings-leads', 'settings-absence', 'settings-shop', 'settings-email']) {
+    assert.match(staff, new RegExp(hash));
+  }
+});
+
+test('Waunakee attendance, billing, leads, shop, and email match the Dec 4 screen', () => {
+  const policy = canonicalPolicy('waunakee');
+  const attendance = policy.attendance;
+  assert.equal(attendance.enableTracking, true);
+  assert.equal(attendance.showRecentCheckins, true);
+  assert.equal(attendance.nameSearch, true);
+  assert.equal(attendance.checkoutDuration, false);
+  assert.equal(attendance.logoutFrontDesk, false);
+  assert.equal(attendance.managersUnscheduled, true);
+  assert.equal(attendance.membersEditCode, true);
+  assert.equal(attendance.codeDigits, 4);
+  assert.equal(attendance.checkinSound, false);
+  assert.equal(attendance.trackingWithoutSchedule, false);
+  assert.equal(attendance.promotionOnCheckin, false);
+  assert.equal(attendance.requireActiveMembership, true);
+  assert.equal(attendance.rosterOnlyNeedsMembership, false);
+  assert.equal(attendance.onlineCheckin, false);
+  assert.equal(attendance.requireCardOnFile, false);
+  assert.equal(attendance.requireCardOnFileEnabled, false);
+  assert.equal(attendance.requireDocumentSignature, false);
+  assert.equal(attendance.disableOverdue, 'No');
+  assert.equal(attendance.requireBooking, false);
+  assert.equal(attendance.otherGyms, false);
+  assert.equal(attendance.failedCheckinEmail, true);
+  assert.equal(attendance.showLeadsInSearch, true);
+  assert.equal(attendance.frozenCheckin, false);
+  assert.equal(attendance.onlyBeforeStart, false);
+  assert.equal(attendance.firstPaymentRequired, false);
+  assert.equal(attendance.multipleSessions, true);
+  assert.equal(attendance.autoFirstSession, false);
+  assert.equal(attendance.checkinWindow, 'Unlimited');
+  assert.equal(attendance.checkinAfterStart, 'Always');
+  assert.equal(attendance.unconfirmedSignups, false);
+  assert.equal(attendance.showWaiver, false);
+  assert.equal(attendance.checkinMethod, 'Barcode');
+  assert.equal(attendance.showMembershipOnCard, false);
+  assert.equal(attendance.deliveryEnabled, false);
+  assert.equal(attendance.sent, false);
+
+  const billing = policy.billing;
+  assert.equal(billing.controlsEnabled, false);
+  assert.equal(billing.retryFailedPayments, true);
+  assert.deepEqual(billing.retrySchedule.map(row => row.afterDays), [1, 4, 7]);
+  assert.deepEqual(billing.retrySchedule.map(row => row.type), ['Auto Payments', 'Auto Payments', 'Auto Payments']);
+  assert.equal(billing.lateFeeGraceDays, 5);
+  assert.equal(billing.showInvoiceNumber, false);
+  assert.equal(billing.cardFeePercent, 2.9);
+  assert.equal(billing.bankDebitFeePercent, 0.8);
+  assert.equal(billing.emailInvoicesByDefault, false);
+  assert.equal(billing.receiptEmails, true);
+  assert.equal(billing.failedOverdueEmails, true);
+  assert.equal(billing.scheduledPaymentReminders, false);
+  assert.equal(billing.autopayTime, '6:00am');
+  assert.equal(billing.manualInvoiceTime, '6:00am');
+  assert.equal(billing.markManualPaidOnDue, false);
+  assert.equal(billing.defaultPaymentDay, false);
+  assert.equal(billing.discountsOnProrated, true);
+  assert.equal(billing.dailyPaymentReport, true);
+  assert.equal((billing as { taxRate?: unknown }).taxRate, undefined);
+  assert.equal(billing.charged, false);
+
+  const leads = policy.leads;
+  assert.deepEqual(leads.sources.map(row => row.label), [
+    'Search engine (Google, Bing, etc)',
+    'Google Maps search',
+    'Referral',
+    'Social Media',
+    'Online communities / forums',
+    'Online advertisement',
+    'Offline advertisement',
+    'Noticed the physical location',
+    'Website',
+    'Event',
+    'School',
+    'Other',
+    'Milo Chat',
+    'Ad - Meta',
+    'Ad - Google',
+    'Mailer QR',
+    'Walk-in / Phone',
+    'Birthday Party Guest',
+  ]);
+  assert.equal(leads.requireSource, false);
+  assert.deepEqual(leads.statuses, ['Contact Later', 'Cold']);
+  assert.equal(leads.customField.label, 'Which program would you like to learn more about?');
+  assert.equal(leads.customField.fieldType, 'Dropdown');
+  assert.equal(leads.customField.optionCount, 5);
+  assert.equal(leads.customField.optionsCaptured, false);
+  assert.equal(leads.customField.useFor, 'Leads');
+  assert.equal((leads.customField as { options?: unknown }).options, undefined);
+  assert.equal((leads as { referralReward?: unknown }).referralReward, undefined);
+
+  const shop = policy.shop;
+  assert.equal(shop.lowInventoryEmail, true);
+  assert.equal(shop.lowInventoryThreshold, 2);
+  assert.equal(shop.showProductImages, true);
+  assert.equal(shop.openCartPopup, true);
+  assert.equal(shop.onlineShopActive, true);
+  assert.equal(shop.pickup, true);
+  assert.equal(shop.shipping, false);
+  assert.equal(shop.internationalOrders, false);
+  assert.equal(shop.saleEmail, true);
+  assert.equal(shop.deliveryEnabled, false);
+  assert.equal((shop as { phone?: unknown }).phone, undefined);
+
+  const email = policy.email;
+  assert.equal(email.sendingActive, true);
+  assert.equal(email.deliveryEnabled, false);
+  assert.equal(email.directReplies, true);
+  assert.equal(email.trackOpens, false);
+  assert.equal(email.bccAddress, '');
+  assert.equal(email.automationCopies, false);
+  assert.equal(email.memberNotificationTime, '9:00am');
+  assert.equal(email.bookingNotificationTime, '8:00am');
+  assert.equal(email.billingNotificationTime, '8:00am');
+  assert.equal(email.welcomeEmail, true);
+  assert.equal(email.birthdayNotices, true);
+  assert.equal(email.birthdayAudience, 'Active members');
+  assert.equal(email.expiryWeekPrior, true);
+  assert.equal(email.expirationNotification, true);
+  assert.equal(email.design.header, 'Dark Header');
+  assert.equal(email.design.nameAndLogo, 'Show both');
+  assert.equal(email.design.alignment, 'Center aligned');
+  assert.equal((email as { bookingConfirmation?: unknown }).bookingConfirmation, undefined);
+  assert.equal((email as { confirmationAudience?: unknown }).confirmationAudience, undefined);
+});
+
+test('the new settings pages show Waunakee values and leave billing and documents unduplicated', () => {
+  const schools = GYM_LOCATION_IDS.map(id => ({ id, name: canonicalPolicy(id).booking.schoolName }));
+  const attendance = ui.attendanceHtml({ locationId: 'waunakee', schools, writeEnabled: false });
+  const billing = ui.billingHtml({ locationId: 'waunakee', schools, writeEnabled: false });
+  const leads = ui.leadsHtml({ locationId: 'waunakee', schools, writeEnabled: false });
+  const absence = ui.absenceHtml({ locationId: 'waunakee', schools, writeEnabled: false });
+  const shop = ui.shopHtml({ locationId: 'waunakee', schools, writeEnabled: false });
+  const email = ui.emailHtml({ locationId: 'waunakee', schools, writeEnabled: false });
+
+  assert.match(attendance, /data-panel="attendance"/);
+  assert.match(attendance, /Enable Attendance Tracking/);
+  assert.match(attendance, /Show recent check-ins/);
+  assert.match(attendance, /Allow check-in with name search/);
+  assert.match(attendance, /exact visit duration/);
+  assert.match(attendance, /log-out from front-desk mode/);
+  assert.match(attendance, /unscheduled sessions/);
+  const codeAt = attendance.indexOf('Allow members to edit their check-in code');
+  assert.match(attendance.slice(codeAt, codeAt + 500), />ON</);
+  assert.match(attendance, /value="4"/);
+  const soundAt = attendance.indexOf('Check-in notification sound');
+  assert.match(attendance.slice(soundAt, soundAt + 400), />OFF</);
+  assert.match(attendance, /no schedule\/classes/);
+  assert.match(attendance, /promotion progress/);
+  assert.match(attendance, /Require Active Membership/);
+  assert.match(attendance, /can no longer check in/);
+  assert.match(attendance, /online account/);
+  assert.match(attendance, /Require Card-on-file/);
+  assert.match(attendance, /Billing phase/);
+  assert.match(attendance, /Require Document Signature/);
+  assert.match(attendance, /Disable check-in for overdue payments/);
+  assert.match(attendance, />No</);
+  assert.match(attendance, /bookable sessions/);
+  assert.match(attendance, /other account gyms/);
+  assert.match(attendance, /failed check-ins/);
+  assert.match(attendance, /Nothing is sent/);
+  assert.match(attendance, /Show leads in check-in name search/);
+  assert.match(attendance, /frozen members/);
+  assert.match(attendance, /before session starts/);
+  assert.match(attendance, /First membership payment required/);
+  assert.match(attendance, /multiple sessions at once/);
+  assert.match(attendance, /first available session/);
+  assert.match(attendance, /Unlimited/);
+  assert.match(attendance, /Always/);
+  assert.match(attendance, /unconfirmed website sign-ups/);
+  assert.match(attendance, /Show check-in waiver/);
+  assert.match(attendance, /Barcode/);
+  assert.match(attendance, /Show current membership on card/);
+  assert.equal(attendance.toLowerCase().includes(linkScheme(['t', 'e', 'l'])), false);
+  assert.equal(attendance.toLowerCase().includes(linkScheme(['s', 'm', 's'])), false);
+
+  assert.match(billing, /data-panel="billing"/);
+  assert.match(billing, /Billing phase/);
+  assert.match(billing, /Retry failed payments/);
+  assert.match(billing, /Auto Payments/);
+  assert.match(billing, /after 1 day/);
+  assert.match(billing, /after 4 days/);
+  assert.match(billing, /after 7 days/);
+  assert.match(billing, /value="5"/);
+  assert.match(billing, /value="2\.90"/);
+  assert.match(billing, /value="0\.80"/);
+  assert.match(billing, /Show Invoice number/);
+  assert.match(billing, /Send Email invoices by default/);
+  assert.match(billing, /Receipt Emails/);
+  assert.match(billing, /Failed\/overdue payments Emails/);
+  assert.match(billing, /Scheduled Payment Reminders/);
+  assert.match(billing, /6:00am/);
+  assert.match(billing, /mark manual payments as paid/);
+  assert.match(billing, /default Payment Day/);
+  assert.match(billing, /prorated payments/);
+  assert.match(billing, /daily payment report/);
+  assert.match(billing, /day 0, \+3, \+7, and \+14/);
+  assert.match(billing, /Retail sales are taxable/);
+  assert.match(billing, /tuition is not/);
+  assert.equal(billing.includes('5.5'), false);
+  assert.equal(billing.includes('5.500'), false);
+  assert.equal(/processor/i.test(billing), false);
+  const billingSwitches = billing.match(/class="gd-switch[^"]*"/g) || [];
+  assert.ok(billingSwitches.length >= 8);
+  assert.equal(billing.includes('data-act="gd-toggle"'), false);
+  assert.equal(billing.toLowerCase().includes(linkScheme(['s', 'm', 's'])), false);
+
+  assert.match(leads, /data-panel="leads"/);
+  for (const label of canonicalPolicy('waunakee').leads.sources.map(row => row.label)) {
+    assert.ok(leads.includes(label), label);
+  }
+  const searchAt = leads.indexOf('Search engine (Google, Bing, etc)');
+  const partyAt = leads.indexOf('Birthday Party Guest');
+  assert.ok(searchAt > 0 && partyAt > searchAt);
+  assert.match(leads, /Require a source on leads/);
+  const sourceAt = leads.indexOf('Require a source on leads');
+  assert.match(leads.slice(sourceAt, sourceAt + 400), />OFF</);
+  assert.match(leads, /Contact Later/);
+  assert.match(leads, /Cold/);
+  assert.match(leads, /Which program would you like to learn more about\?/);
+  assert.match(leads, /Dropdown/);
+  assert.match(leads, /5 options/);
+  assert.match(leads, /does not list them/);
+  assert.match(leads, /own referral reward/);
+  assert.equal(leads.includes('150'), false);
+  assert.equal(leads.includes('Option 1'), false);
+
+  assert.match(absence, /data-panel="absence"/);
+  assert.match(absence, /2 Weeks absence/);
+  assert.match(absence, /lives on the Membership tab/);
+  assert.match(absence, /Require Guardian Signature for minors \(YES\)/);
+  assert.match(absence, /Minor age 18/);
+  assert.match(absence, /both minor and guardian signatures \(NO\)/);
+  assert.match(absence, /Email membership contracts for signature \(YES, not sent\)/);
+  assert.equal(absence.includes('data-key="guardianForMinors"'), false);
+  assert.equal(absence.includes('data-key="minorAge"'), false);
+  assert.equal(absence.includes('data-act="gd-toggle"'), false);
+  assert.match(absence, /data-tab="membership"/);
+
+  assert.match(shop, /data-panel="shop"/);
+  assert.match(shop, /inventory falls below/);
+  const lowAt = shop.indexOf('inventory falls below');
+  assert.match(shop.slice(lowAt, lowAt + 900), />ON</);
+  assert.match(shop, /value="2"/);
+  assert.match(shop, /Show product images/);
+  assert.match(shop, /Open cart popup/);
+  assert.match(shop, /Online Shop Active/);
+  assert.match(shop, /In-person pickup/);
+  assert.match(shop, /aria-pressed="true"/);
+  assert.match(shop, /Shipping/);
+  assert.match(shop, /aria-pressed="false"/);
+  assert.match(shop, /Accept international orders/);
+  const intlAt = shop.indexOf('Accept international orders');
+  assert.match(shop.slice(intlAt, intlAt + 400), />OFF</);
+  assert.match(shop, /sale is completed/);
+  assert.equal(/phone/i.test(shop), false);
+  assert.equal(shop.toLowerCase().includes(linkScheme(['t', 'e', 'l'])), false);
+
+  assert.match(email, /data-panel="email"/);
+  assert.match(email, /Email Sending Active/);
+  assert.match(email, /Delivery stays off/);
+  assert.match(email, /Direct replies to member \/ lead profile/);
+  assert.match(email, /Track Email Opens/);
+  assert.match(email, /aria-label="BCC address"/);
+  assert.match(email, /placeholder="None"/);
+  assert.match(email, /emails sent via automations/);
+  assert.match(email, /9:00am/);
+  assert.match(email, /8:00am/);
+  assert.match(email, /Send Welcome Email to new signups/);
+  assert.match(email, /On Membership/);
+  assert.match(email, /Active members/);
+  assert.match(email, /1 week prior/);
+  assert.match(email, /Membership expiration notification/);
+  assert.match(email, /To members only/);
+  assert.equal(email.includes('Send a booking confirmation'), false);
+  assert.equal(email.includes('data-key="bookingConfirmation"'), false);
+  assert.match(email, /Dark Header/);
+  assert.match(email, /Show both/);
+  assert.match(email, /Center aligned/);
+  assert.match(email, /LVLUP Martial Arts - Waunakee/);
+  assert.match(email, /Email content would be here/);
+  assert.equal(email.toLowerCase().includes(linkScheme(['s', 'm', 's'])), false);
+  assert.equal(email.includes('Leadership'), false);
+});
+
+test('preview edits on the new tabs stay local, and billing cannot change', () => {
+  const start = ui.canonical('waunakee');
+  const sound = ui.applyAttendance(start.attendance, { type: 'toggle', key: 'checkinSound' });
+  assert.equal(sound.locked, false);
+  assert.equal(sound.draft.checkinSound, true);
+  assert.equal(sound.draft.deliveryEnabled, false);
+  assert.equal(sound.sent, false);
+  assert.equal(start.attendance.checkinSound, false);
+  const card = ui.applyAttendance(start.attendance, { type: 'toggle', key: 'requireCardOnFile' });
+  assert.equal(card.locked, true);
+  assert.equal(card.draft.requireCardOnFile, false);
+  const digits = ui.applyAttendance(start.attendance, { type: 'number', key: 'codeDigits', value: '6' });
+  assert.equal(digits.draft.codeDigits, 6);
+  const badDigits = ui.applyAttendance(start.attendance, { type: 'number', key: 'codeDigits', value: '0' });
+  assert.equal(badDigits.draft.codeDigits, 4);
+
+  const bill = ui.applyBilling(start.billing, { type: 'toggle', key: 'retryFailedPayments' });
+  assert.equal(bill.locked, true);
+  assert.equal(bill.draft.retryFailedPayments, true);
+  assert.equal(bill.draft.controlsEnabled, false);
+
+  const source = ui.applyLeads(start.leads, { type: 'toggle', key: 'requireSource' });
+  assert.equal(source.draft.requireSource, true);
+  assert.equal(source.persisted, false);
+  const list = ui.applyLeads(start.leads, { type: 'toggle', key: 'sources' });
+  assert.equal(list.locked, true);
+  assert.equal(list.draft.sources.length, 18);
+
+  const stock = ui.applyShop(start.shop, { type: 'number', key: 'lowInventoryThreshold', value: '5' });
+  assert.equal(stock.draft.lowInventoryThreshold, 5);
+  assert.equal(stock.draft.deliveryEnabled, false);
+  const ship = ui.applyShop(start.shop, { type: 'toggle', key: 'shipping' });
+  assert.equal(ship.draft.shipping, true);
+  assert.equal(start.shop.shipping, false);
+
+  const track = ui.applyEmail(start.email, { type: 'toggle', key: 'trackOpens' });
+  assert.equal(track.draft.trackOpens, true);
+  assert.equal(track.draft.deliveryEnabled, false);
+  assert.equal(track.draft.sent, false);
+  const welcome = ui.applyEmail(start.email, { type: 'toggle', key: 'welcomeEmail' });
+  assert.equal(welcome.locked, true);
+  assert.equal(welcome.draft.welcomeEmail, true);
+  const confirm = ui.applyEmail(start.email, { type: 'toggle', key: 'bookingConfirmation' });
+  assert.equal(confirm.locked, true);
+});
+
+test('gated policy reads and patches for the new tabs never touch the database', async () => {
+  const db = sqlPool();
+  assert.throws(() => listAttendanceSettings(STAFF, 'waunakee', OFF), (err: any) => err instanceof CrmError && err.status === 403);
+  const attendance = listAttendanceSettings(ADMIN, 'waunakee', OFF);
+  assert.equal((attendance.body as any).settings.codeDigits, 4);
+  assert.equal((attendance.body as any).persisted, false);
+  assert.equal((attendance.body as any).charged, false);
+  const billing = listBillingSettings(ADMIN, 'eastmad', ON);
+  assert.equal((billing.body as any).settings.schoolName, 'East Madison');
+  assert.equal((billing.body as any).settings.controlsEnabled, false);
+  assert.equal((billing.body as any).writeEnabled, true);
+  assert.equal((billing.body as any).persisted, false);
+
+  const off = await handleAdminSettings({
+    method: 'PATCH',
+    parts: ['v1', 'admin', 'billing', 'waunakee'],
+    actor: ADMIN,
+    body: { retryFailedPayments: false, taxRate: 5.5 },
+    pool: db.pool as any,
+    env: OFF,
+  });
+  assert.equal(off.status, 503);
+  assert.equal((listBillingSettings(ADMIN, 'waunakee', OFF).body as any).settings.retryFailedPayments, true);
+
+  const echoed = updateAttendanceSettings(ADMIN, 'verona', { nameSearch: false, codeDigits: 6 }, ON);
+  assert.equal((echoed.body as any).settings.nameSearch, false);
+  assert.equal((echoed.body as any).settings.codeDigits, 6);
+  assert.equal((echoed.body as any).settings.deliveryEnabled, false);
+  assert.equal((echoed.body as any).persisted, false);
+  assert.equal((echoed.body as any).sent, false);
+  assert.equal((listAttendanceSettings(ADMIN, 'verona', ON).body as any).settings.nameSearch, true);
+  assert.equal((listAttendanceSettings(ADMIN, 'verona', ON).body as any).settings.codeDigits, 4);
+
+  assert.throws(
+    () => updateBillingSettings(ADMIN, 'waunakee', { retryFailedPayments: false }, ON),
+    (err: any) => err instanceof CrmError && err.code === 'billing_phase',
+  );
+  assert.throws(
+    () => updateBillingSettings(ADMIN, 'waunakee', { taxRate: 5.5 }, ON),
+    (err: any) => err instanceof CrmError && err.code === 'billing_phase',
+  );
+  assert.throws(
+    () => updateAttendanceSettings(ADMIN, 'waunakee', { requireCardOnFile: true }, ON),
+    (err: any) => err instanceof CrmError && err.code === 'billing_phase',
+  );
+  assert.throws(
+    () => updateLeadSettings(ADMIN, 'waunakee', { sources: [] }, ON),
+    (err: any) => err instanceof CrmError && err.code === 'not_in_phase',
+  );
+  assert.throws(
+    () => updateLeadSettings(ADMIN, 'waunakee', { referralReward: 150 }, ON),
+    (err: any) => err instanceof CrmError && err.code === 'not_in_phase',
+  );
+  const lead = updateLeadSettings(ADMIN, 'deforest', { requireSource: true }, ON);
+  assert.equal((lead.body as any).settings.requireSource, true);
+  assert.equal((lead.body as any).persisted, false);
+  assert.equal((listLeadSettings(ADMIN, 'deforest', ON).body as any).settings.requireSource, false);
+
+  assert.throws(
+    () => updateShopSettings(ADMIN, 'waunakee', { phone: '555' }, ON),
+    (err: any) => err instanceof CrmError && err.code === 'bad_field',
+  );
+  const shop = updateShopSettings(ADMIN, 'waunakee', { shipping: true, lowInventoryThreshold: 3 }, ON);
+  assert.equal((shop.body as any).settings.shipping, true);
+  assert.equal((shop.body as any).settings.lowInventoryThreshold, 3);
+  assert.equal((shop.body as any).settings.deliveryEnabled, false);
+  assert.equal((listShopSettings(ADMIN, 'waunakee', ON).body as any).settings.shipping, false);
+
+  assert.throws(
+    () => updateEmailSettings(ADMIN, 'waunakee', { bookingConfirmation: false }, ON),
+    (err: any) => err instanceof CrmError && err.code === 'not_in_phase',
+  );
+  assert.throws(
+    () => updateEmailSettings(ADMIN, 'waunakee', { welcomeEmail: false }, ON),
+    (err: any) => err instanceof CrmError && err.code === 'not_in_phase',
+  );
+  const email = updateEmailSettings(ADMIN, 'waunakee', { trackOpens: true, sendingActive: false }, ON);
+  assert.equal((email.body as any).settings.trackOpens, true);
+  assert.equal((email.body as any).settings.sendingActive, false);
+  assert.equal((email.body as any).settings.deliveryEnabled, false);
+  assert.equal((email.body as any).sent, false);
+  assert.equal((listEmailSettings(ADMIN, 'waunakee', ON).body as any).settings.trackOpens, false);
+  assert.equal((listEmailSettings(ADMIN, 'waunakee', ON).body as any).settings.sendingActive, true);
+  assert.deepEqual(db.seen, []);
 });

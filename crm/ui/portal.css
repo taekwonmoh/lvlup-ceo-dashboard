@@ -2837,6 +2837,7 @@ body[data-app="staff"] .gd-row {
 }
 body[data-app="staff"] .gd-row:last-child { border-bottom: 0; }
 body[data-app="staff"] .gd-row.is-locked { background: var(--surface-2); }
+body[data-app="staff"] .gd-row .textbtn { width: auto; align-self: center; white-space: nowrap; }
 body[data-app="staff"] .gd-copy { min-width: 0; }
 body[data-app="staff"] .gd-copy h3 {
   margin: 0;
@@ -2985,3 +2986,77 @@ body[data-app="staff"] .gd-reasons .textbtn {
 }
 body[data-app="staff"] .gd-reasons .textbtn:disabled,
 body[data-app="staff"] .gd-grip:disabled { opacity: 0.55; cursor: not-allowed; }
+body[data-app="staff"] ol.gd-sources { margin: 0; padding: 0 0 0 1.4em; }
+body[data-app="staff"] ol.gd-sources li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  font-weight: 600;
+}
+body[data-app="staff"] ol.gd-sources li:last-child { border-bottom: 0; padding-bottom: 0; }
+body[data-app="staff"] ol.gd-sources .gd-reason { margin-right: 8px; }
+body[data-app="staff"] .gd-tick {
+  width: 28px;
+  height: 28px;
+  margin-top: 2px;
+  padding: 0;
+  border: 2px solid var(--line-2);
+  border-radius: 7px;
+  background: #fff;
+}
+body[data-app="staff"] .gd-tick.on { border-color: #1fbfa7; background: #1fbfa7; }
+body[data-app="staff"] .gd-tick .gd-box {
+  display: block;
+  width: 6px;
+  height: 11px;
+  margin: 1px auto 0;
+  border: solid transparent;
+  border-width: 0 2px 2px 0;
+}
+body[data-app="staff"] .gd-tick.on .gd-box { border-color: #fff; transform: rotate(45deg); }
+body[data-app="staff"] .gd-bcc {
+  width: 100%;
+  max-width: 280px;
+  min-height: 40px;
+  margin-top: 8px;
+  padding: 0 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--surface);
+}
+body[data-app="staff"] .gd-mail {
+  margin-top: 12px;
+  max-width: 320px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+body[data-app="staff"] .gd-mail-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 12px;
+  background: #1a2332;
+  color: #fff;
+  text-align: center;
+  font-weight: 600;
+}
+body[data-app="staff"] .gd-mail-head strong { font-size: 12px; letter-spacing: 0.08em; }
+body[data-app="staff"] .gd-mail-body { padding: 16px 12px 18px; text-align: center; }
+body[data-app="staff"] .gd-mail-body p { margin: 0; color: var(--muted); font-weight: 500; }
+body[data-app="staff"] .gd-mail-btn {
+  display: inline-block;
+  margin-top: 12px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+}
+@media (max-width: 430px) {
+  body[data-app="staff"] .admin-schools { gap: 6px; }
+  body[data-app="staff"] .admin-schools .chip {
+    padding: 6px 8px;
+    font-size: 12px;
+  }
+}

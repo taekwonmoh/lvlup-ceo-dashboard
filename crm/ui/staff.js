@@ -153,7 +153,7 @@
     audBusy: false,
     basket: [],
     // Admin / Settings console. Staff, locations, and programs can read live.
-    // Bookings and membership stay on the sample GymDesk policy.
+    // GymDesk-style policy tabs stay on the sample document.
     adminTab: 'staff',
     adminLive: null,
     adminSchool: 'waunakee',
@@ -173,14 +173,23 @@
     ui.rosterSchool = store.schoolScope;
     ui.campSchool = store.schoolScope;
   }
+  var SETTINGS_HASH = {
+    '#settings-bookings': 'bookings',
+    '#settings-membership': 'membership',
+    '#settings-attendance': 'attendance',
+    '#settings-billing': 'billing',
+    '#settings-leads': 'leads',
+    '#settings-absence': 'absence',
+    '#settings-shop': 'shop',
+    '#settings-email': 'email',
+  };
   function openSettingsHash(hash) {
-    if (hash !== '#settings' && hash !== '#settings-bookings' && hash !== '#settings-membership') return false;
+    if (hash !== '#settings' && !SETTINGS_HASH[hash]) return false;
     ui.tab = 'people';
     ui.peopleView = 'settings';
     ui.profileScreen = '';
     ui.drawer = '';
-    if (hash === '#settings-bookings') ui.adminTab = 'bookings';
-    else if (hash === '#settings-membership') ui.adminTab = 'membership';
+    if (SETTINGS_HASH[hash]) ui.adminTab = SETTINGS_HASH[hash];
     return true;
   }
 
@@ -2984,7 +2993,7 @@
       '<button type="button" class="hq-card" data-act="hq-goto" data-target="proshop">' + uiLib.icon('bag') + '<span><strong>Pro shop</strong><span class="meta">Fulfillment &amp; stock</span></span></button>' +
       '<button type="button" class="hq-card" data-act="people-view" data-view="social">' + uiLib.icon('star') + '<span><strong>Social queue</strong><span class="meta">' + pending + ' awaiting approval</span></span></button>' +
       '<button type="button" class="hq-card" data-act="people-view" data-view="audience">' + uiLib.icon('message') + '<span><strong>Email audience</strong><span class="meta">Build a segment</span></span></button>' +
-      (isAdminStaff() ? '<button type="button" class="hq-card" data-act="people-view" data-view="settings">' + uiLib.icon('grid') + '<span><strong>Admin settings</strong><span class="meta">Staff, schools, bookings</span></span></button>' : '') +
+      (isAdminStaff() ? '<button type="button" class="hq-card" data-act="people-view" data-view="settings">' + uiLib.icon('grid') + '<span><strong>Admin settings</strong><span class="meta">Staff, schools, settings</span></span></button>' : '') +
       '</div>';
   }
 
@@ -3453,19 +3462,32 @@
     return lib.schoolChipsHtml({ locationId: adminSchoolId(), schools: adminSchoolList() });
   }
 
+  var POLICY_VIEW = {
+    bookings: { draft: 'booking', html: 'bookingsHtml' },
+    membership: { draft: 'membership', html: 'membershipHtml' },
+    attendance: { draft: 'attendance', html: 'attendanceHtml' },
+    billing: { draft: 'billing', html: 'billingHtml' },
+    leads: { draft: 'leads', html: 'leadsHtml' },
+    absence: { draft: 'membership', html: 'absenceHtml' },
+    shop: { draft: 'shop', html: 'shopHtml' },
+    email: { draft: 'email', html: 'emailHtml' },
+  };
+
   function adminPolicyHtml(panel) {
     var lib = window.CrmGymdeskSettings;
-    if (!lib) return '<section class="admin-section"><p class="quiet">Booking and membership settings did not load.</p></section>';
+    var view = POLICY_VIEW[panel];
+    if (!lib || !view || !lib[view.html]) return '<section class="admin-section"><p class="quiet">Settings did not load.</p></section>';
     var id = adminSchoolId();
     var state = policyState(id);
     var opts = {
       locationId: id,
       schools: adminSchoolList(),
-      draft: panel === 'membership' ? state.membership : state.booking,
+      draft: state[view.draft],
+      notices: state.membership && state.membership.notices,
       writeEnabled: false,
       omitChips: true,
     };
-    return panel === 'membership' ? lib.membershipHtml(opts) : lib.bookingsHtml(opts);
+    return lib[view.html](opts);
   }
 
   function adminSettingsView() {
@@ -3473,25 +3495,27 @@
       return hqBackNav('members') + '<h1>Admin · Settings</h1><p class="lede">This console is for administrators only.</p>';
     }
     var d = adminData();
-    var tab = ['staff', 'locations', 'programs', 'bookings', 'membership'].indexOf(ui.adminTab) >= 0 ? ui.adminTab : 'staff';
+    var tabIds = ['staff', 'locations', 'programs', 'bookings', 'membership', 'attendance', 'billing', 'leads', 'absence', 'shop', 'email'];
+    var tab = tabIds.indexOf(ui.adminTab) >= 0 ? ui.adminTab : 'staff';
     var tabBtn = function (id, label) {
       return '<button type="button" role="tab" class="' + (tab === id ? 'on' : '') + '" data-act="admin-tab" data-tab="' + id + '" aria-selected="' + (tab === id ? 'true' : 'false') + '">' + esc(label) + '</button>';
     };
     var body = tab === 'locations' ? adminLocationsTab(d)
       : (tab === 'programs' ? adminProgramsTab(d)
-        : (tab === 'bookings' ? adminPolicyHtml('bookings')
-          : (tab === 'membership' ? adminPolicyHtml('membership') : adminStaffTab(d))));
+        : (POLICY_VIEW[tab] ? adminPolicyHtml(tab) : adminStaffTab(d)));
     var liveNote = d.sample
       ? 'Sample data shown.'
-      : 'Staff, locations, and programs are live reads. Booking and membership policy on this page is sample.';
-    var schoolPick = (tab === 'bookings' || tab === 'membership') ? adminSchoolChips() : '';
+      : 'Staff, locations, and programs are live reads. GymDesk-style policy on this page is sample.';
+    var schoolPick = POLICY_VIEW[tab] ? adminSchoolChips() : '';
     return hqBackNav('settings') +
-      '<h1>Admin · Settings</h1><p class="lede">Manage staff access, locations, programs, and each school’s booking and membership policy. Admin-only. ' + liveNote + '</p>' +
+      '<h1>Admin · Settings</h1><p class="lede">Manage staff access, locations, programs, and each school’s settings. Admin-only. ' + liveNote + '</p>' +
       schoolPick +
       adminGatedNote() +
       '<div class="segment admin-tabs" role="tablist" aria-label="Settings">' +
       tabBtn('staff', 'Staff access') + tabBtn('locations', 'Locations') + tabBtn('programs', 'Programs') +
-      tabBtn('bookings', 'Bookings') + tabBtn('membership', 'Membership') + '</div>' +
+      tabBtn('bookings', 'Bookings') + tabBtn('membership', 'Membership') +
+      tabBtn('attendance', 'Attendance') + tabBtn('billing', 'Billing') + tabBtn('leads', 'Leads') +
+      tabBtn('absence', 'Absence') + tabBtn('shop', 'Pro shop') + tabBtn('email', 'Email') + '</div>' +
       body;
   }
 
@@ -3686,7 +3710,10 @@
     if (act === 'admin-tab') {
       var nextTab = el.getAttribute('data-tab') || 'staff';
       ui.adminTab = nextTab;
-      var settingsHash = nextTab === 'bookings' ? '#settings-bookings' : (nextTab === 'membership' ? '#settings-membership' : '#settings');
+      var settingsHash = '#settings';
+      Object.keys(SETTINGS_HASH).forEach(function (hash) {
+        if (SETTINGS_HASH[hash] === nextTab) settingsHash = hash;
+      });
       try { history.replaceState(null, '', settingsHash); } catch (err) { /* file preview */ }
       render();
       return;
@@ -3707,16 +3734,24 @@
       if (!policyLib || !policy) return;
       var policyKey = el.getAttribute('data-key') || '';
       var policyScope = el.getAttribute('data-scope') || '';
-      var policyPanel = ui.adminTab === 'membership' ? 'membership' : 'booking';
-      var applied = policyPanel === 'membership'
-        ? policyLib.applyMembership(policy.membership, { type: 'toggle', key: policyKey, scope: policyScope })
+      var policyApply = {
+        membership: function () { return policyLib.applyMembership(policy.membership, { type: 'toggle', key: policyKey, scope: policyScope }); },
+        attendance: function () { return policyLib.applyAttendance(policy.attendance, { type: 'toggle', key: policyKey }); },
+        billing: function () { return policyLib.applyBilling(policy.billing, { type: 'toggle', key: policyKey }); },
+        leads: function () { return policyLib.applyLeads(policy.leads, { type: 'toggle', key: policyKey }); },
+        shop: function () { return policyLib.applyShop(policy.shop, { type: 'toggle', key: policyKey }); },
+        email: function () { return policyLib.applyEmail(policy.email, { type: 'toggle', key: policyKey }); },
+      };
+      var policyName = policyApply[ui.adminTab] ? ui.adminTab : 'bookings';
+      var applied = policyApply[policyName]
+        ? policyApply[policyName]()
         : policyLib.applyBooking(policy.booking, { type: 'toggle', key: policyKey });
       if (applied.locked) {
         toast('ok', applied.note || 'That row stays off while charges are off.');
         return;
       }
-      if (policyPanel === 'membership') policy.membership = applied.draft;
-      else policy.booking = applied.draft;
+      var draftName = policyName === 'bookings' ? 'booking' : policyName;
+      policy[draftName] = applied.draft;
       ui.holdScroll = true;
       render();
       return;
@@ -4770,13 +4805,19 @@
       var numLib = window.CrmGymdeskSettings;
       var numState = numLib ? policyState(ui.adminSchool || 'waunakee') : null;
       if (numLib && numState) {
-        var numPanel = event.target.getAttribute('data-panel') === 'membership' ? 'membership' : 'booking';
+        var numPanel = event.target.getAttribute('data-panel') || 'booking';
+        var numKey = event.target.getAttribute('data-key');
+        var numValue = event.target.value;
         var numApplied = numPanel === 'membership'
-          ? numLib.applyMembership(numState.membership, { type: 'number', key: event.target.getAttribute('data-key'), value: event.target.value })
-          : numLib.applyBooking(numState.booking, { type: 'number', key: event.target.getAttribute('data-key'), value: event.target.value });
+          ? numLib.applyMembership(numState.membership, { type: 'number', key: numKey, value: numValue })
+          : (numPanel === 'attendance'
+            ? numLib.applyAttendance(numState.attendance, { type: 'number', key: numKey, value: numValue })
+            : (numPanel === 'shop'
+              ? numLib.applyShop(numState.shop, { type: 'number', key: numKey, value: numValue })
+              : numLib.applyBooking(numState.booking, { type: 'number', key: numKey, value: numValue })));
         if (!numApplied.locked) {
-          if (numPanel === 'membership') numState.membership = numApplied.draft;
-          else numState.booking = numApplied.draft;
+          var numDraft = numPanel === 'membership' ? 'membership' : (numPanel === 'attendance' ? 'attendance' : (numPanel === 'shop' ? 'shop' : 'booking'));
+          numState[numDraft] = numApplied.draft;
         }
       }
       return;
