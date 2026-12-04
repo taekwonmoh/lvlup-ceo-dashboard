@@ -401,6 +401,8 @@
     var adminOn = document.querySelector('.admin-tabs button.on');
     if (adminOn && adminOn.scrollIntoView) adminOn.scrollIntoView({ inline: 'nearest', block: 'nearest' });
     if (window.CrmWaivers) window.CrmWaivers.mount(document);
+    var homeOps = document.querySelector('.home-ops');
+    if (homeOps) homeOps.addEventListener('toggle', function () { ui.homeOpsOpen = homeOps.open; });
     if (keepY != null) window.scrollTo(0, keepY);
     ui.holdScroll = false;
     if (window.CrmStudio) window.CrmStudio.placeQuick();
@@ -1022,10 +1024,15 @@
         '<button type="button" data-act="open-enroll">🥋 Enroll or upgrade someone</button>' +
         '<button type="button" data-act="open-giftcards">🎁 Issue a gift card</button>' +
         '</div>' : '') + '</div>';
-    // Lead with what needs a person: today's front desk (who's here / what's next)
-    // and the needs-attention queue. Routine (enroll, gift cards) is self-serve
-    // behind "＋ New"; events, the snapshot, and Ask sit lower.
-    return '<h1>Today</h1>' + enrollCta + todaySwitch(view) + body + attention + strip + pulse + ask;
+    // Lead with the Vital Stats dashboard (the at-a-glance KPIs); the operational
+    // blocks — front desk (who's here / what's next), the needs-attention queue,
+    // events and Ask — sit below in a collapsible section so the home stays calm.
+    // Routine (enroll, gift cards) is self-serve behind "＋ New".
+    var opsInner = body + attention + strip + ask;
+    var ops = view === 'desk'
+      ? '<details class="home-ops"' + (ui.homeOpsOpen === false ? '' : ' open') + '><summary><span>Front desk &amp; what needs you</span></summary><div class="home-ops-body">' + opsInner + '</div></details>'
+      : opsInner;
+    return '<h1>Today</h1>' + enrollCta + pulse + todaySwitch(view) + ops;
   }
 
   function partyTeaser() {
