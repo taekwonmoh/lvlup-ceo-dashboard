@@ -567,3 +567,8 @@ body[data-app="member"] .who-row.is-on .who-state { color: var(--accent); font-w
 body[data-app="member"] .who-row.is-on .textbtn { margin-left: 8px; }
 body[data-app="member"] .who-row.is-off { opacity: 0.7; cursor: default; }
 body[data-app="member"] .who-box .big { margin-top: 2px; }
+
+/* Live Go Ninja party booking: quote line items in the confirm card. */
+body[data-app="member"] .party-quote-line { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line-2); font-weight: 600; }
+body[data-app="member"] .party-quote-line:first-of-type { border-top: none; }
+body[data-app="member"] .party-quote-line span:last-child { white-space: nowrap; }
