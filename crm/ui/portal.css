@@ -193,6 +193,16 @@ h1, h2, h3, .price, .diff, .navbtn, .railbtn, .utility, .appbar, .chip, .big, .c
 }
 .mode { display: flex; background: rgba(255,255,255,0.08); border-radius: 999px; padding: 3px; gap: 2px; flex: none; }
 .utility .mode:last-child { margin-left: auto; }
+.test-copy-banner {
+  margin: 0;
+  padding: 8px 14px;
+  background: #7f1d1d;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-align: center;
+}
 .preview-sites {
   margin: 0;
   padding: 8px 14px;
