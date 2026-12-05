@@ -184,6 +184,9 @@
     incidentType: 'injury',
     incidentSeverity: 'low',
     incidentGuardian: false,
+    incidentsLive: {},   // GET /v1/incidents?member=UUID results, by member id
+    incidentsLoaded: {}, // one-time load guard, by member id
+    incidentBusy: false,
     // Reviews (HQ → Reviews). GET/PUT /v1/reviews/links, POST /v1/reviews/campaigns,
     // GET/PUT /v1/reviews/milestones, GET /v1/reviews/reputation.
     // REVIEW_REQUESTS_ENABLED + delivery both off → preview only, sends nothing.
@@ -1588,7 +1591,43 @@
     ],
   };
 
+  // A real member id is a UUID; preview roster ids ('devon') are not. Live
+  // incident calls only fire for real members.
+  function incidentUuid(id) {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id || ''));
+  }
+  function incidentLive(id) {
+    return uiLib.dataMode() === 'live' && uiLib.token() && incidentUuid(id);
+  }
+
+  // Load this member's real incidents once (GET /v1/incidents?member=UUID). Reads
+  // need no gate, so the list is real even while INCIDENTS_ENABLED is off.
+  function loadIncidentsLive(id) {
+    if (!incidentLive(id) || ui.incidentsLoaded[id]) return;
+    ui.incidentsLoaded[id] = true;
+    uiLib.api('/v1/incidents?member=' + encodeURIComponent(id)).then(function (res) {
+      if (res.ok && res.body && res.body.incidents) {
+        ui.incidentsLive[id] = res.body.incidents.map(function (row) {
+          return {
+            id: row.id, type: row.type, severity: row.severity, occurredAt: row.occurredAt,
+            description: row.description, actionTaken: row.actionTaken,
+            followUpStatus: row.followUpStatus, guardianNotified: row.guardianNotified,
+            createdBy: row.createdBy, followups: row.followups || [], live: true,
+          };
+        });
+        render();
+      }
+    });
+  }
+
   function memberIncidents(id) {
+    // Live members: real incidents from the backend (loaded once). Preview members
+    // keep the on-device sample + anything logged locally.
+    if (incidentLive(id)) {
+      loadIncidentsLive(id);
+      if (ui.incidentsLive[id]) return ui.incidentsLive[id].slice();
+      return []; // loading; render empty until the fetch returns
+    }
     var stored = (store.incidents && store.incidents[id]) || [];
     var sample = SAMPLE_INCIDENTS[id] || [];
     // Stored (newest first) above the seeded sample.
@@ -1665,7 +1704,9 @@
       '<label class="inc-check"><input type="checkbox" id="inc-guardian"' + (ui.incidentGuardian ? ' checked' : '') + '> Guardian notified</label>' +
       '<div class="pipe-actions"><button type="button" class="big primary" data-act="inc-save">Save incident</button>' +
       '<button type="button" class="ghost" data-act="inc-cancel">Cancel</button></div>' +
-      '<p class="meta">Incident reports are gated off (<code>INCIDENTS_ENABLED=0</code>). This preview stores the record on this device and notifies no one.</p>' +
+      '<p class="meta">' + (incidentLive(who.id)
+        ? 'Incident reports are gated off (<code>INCIDENTS_ENABLED=0</code>). This records nothing server-side and notifies no one until an admin turns it on.'
+        : 'Incident reports are gated off (<code>INCIDENTS_ENABLED=0</code>). This preview stores the record on this device and notifies no one.') + '</p>' +
       '</div>';
   }
 
@@ -1691,6 +1732,45 @@
     var occurred = (document.getElementById('inc-occurred') || {}).value || store.today;
     var action = (document.getElementById('inc-action') || {}).value || '';
     var guardian = !!(document.getElementById('inc-guardian') || {}).checked;
+    // Live member: POST the real incident. While INCIDENTS_ENABLED is off the
+    // backend returns { disabled } and writes nothing — reported honestly.
+    if (incidentLive(who.id)) {
+      if (ui.incidentBusy) return;
+      ui.incidentBusy = true;
+      uiLib.api('/v1/incidents', {
+        method: 'POST',
+        body: {
+          memberId: who.id, type: type, severity: severity,
+          occurredAt: new Date(occurred + 'T12:00:00').toISOString(),
+          description: desc.trim(), actionTaken: action.trim(), guardianNotified: guardian,
+        },
+      }).then(function (res) {
+        ui.incidentBusy = false;
+        if (res.offline) { toast('bad', 'The sandbox API is offline. Nothing was saved.'); return; }
+        if (res.ok && res.body && res.body.saved && res.body.incident) {
+          var inc = res.body.incident;
+          ui.incidentsLive[who.id] = [{
+            id: inc.id, type: inc.type, severity: inc.severity, occurredAt: inc.occurredAt,
+            description: inc.description, actionTaken: inc.actionTaken, followUpStatus: inc.followUpStatus,
+            guardianNotified: inc.guardianNotified, createdBy: inc.createdBy, followups: [], live: true,
+          }].concat(ui.incidentsLive[who.id] || []);
+          ui.incidentForm = false; ui.incidentGuardian = false;
+          toast('ok', 'Incident logged. Nothing was sent to the guardian.');
+          render();
+          return;
+        }
+        if (res.ok && res.body && res.body.disabled) {
+          ui.incidentForm = false; ui.incidentGuardian = false;
+          toast('ok', 'Incident reports are gated off (INCIDENTS_ENABLED=0). Nothing was saved and no guardian was notified.');
+          render();
+          return;
+        }
+        var msg = res.body && res.body.error && res.body.error.message ? res.body.error.message : 'That incident could not be saved.';
+        toast('bad', msg);
+        render();
+      });
+      return;
+    }
     var record = {
       id: 'inc-' + Date.now(),
       type: type, severity: severity,
@@ -1707,24 +1787,54 @@
     toast('ok', 'Incident recorded in this preview. INCIDENTS_ENABLED is off, so nothing was sent and no guardian was notified.');
   }
 
+  // PATCH /v1/incidents/:id for a live member; falls back to the local preview
+  // record otherwise. `patch` is { followUpStatus? , note? }.
+  function patchIncidentLive(who, id, patch, okMsg) {
+    uiLib.api('/v1/incidents/' + encodeURIComponent(id), { method: 'PATCH', body: patch }).then(function (res) {
+      if (res.offline) { toast('bad', 'The sandbox API is offline. Nothing was saved.'); return; }
+      if (res.ok && res.body && res.body.disabled) {
+        toast('ok', 'Incident reports are gated off (INCIDENTS_ENABLED=0). Nothing was saved.');
+        return;
+      }
+      if (!res.ok) {
+        var msg = res.body && res.body.error && res.body.error.message ? res.body.error.message : 'That update could not be saved.';
+        toast('bad', msg);
+        return;
+      }
+      // Apply the confirmed change to the loaded live list.
+      var list = ui.incidentsLive[who.id] || [];
+      var row = list.filter(function (r) { return r.id === id; })[0];
+      if (row && res.body.incident) {
+        row.followUpStatus = res.body.incident.followUpStatus;
+        row.guardianNotified = res.body.incident.guardianNotified;
+      }
+      if (row && patch.note) row.followups = (row.followups || []).concat([{ note: patch.note, createdAt: new Date().toISOString() }]);
+      toast('ok', okMsg);
+      render();
+    });
+  }
+
   function setIncidentStatus(id, status) {
     var who = findPerson(ui.drawer);
+    var next = status === 'resolved' ? 'resolved' : 'open';
+    if (incidentLive(who.id)) { patchIncidentLive(who, id, { followUpStatus: next }, 'Follow-up status updated.'); return; }
     var list = (store.incidents && store.incidents[who.id]) || [];
     var row = list.filter(function (r) { return r.id === id; })[0];
     if (!row) return;
-    row.followUpStatus = status === 'resolved' ? 'resolved' : 'open';
+    row.followUpStatus = next;
     save();
     render();
   }
 
   function saveIncidentNote(id) {
     var who = findPerson(ui.drawer);
-    var list = (store.incidents && store.incidents[who.id]) || [];
-    var row = list.filter(function (r) { return r.id === id; })[0];
-    if (!row) return;
     var box = document.getElementById('inc-note-' + id);
     var note = box ? (box.value || '').trim() : '';
     if (!note) { toast('bad', 'Write a follow-up note first.'); return; }
+    if (incidentLive(who.id)) { patchIncidentLive(who, id, { note: note }, 'Follow-up saved. Nothing was sent.'); return; }
+    var list = (store.incidents && store.incidents[who.id]) || [];
+    var row = list.filter(function (r) { return r.id === id; })[0];
+    if (!row) return;
     row.followups = (row.followups || []).concat([{ note: note, createdAt: new Date().toISOString() }]);
     save();
     toast('ok', 'Follow-up saved in this preview. Nothing was sent.');
