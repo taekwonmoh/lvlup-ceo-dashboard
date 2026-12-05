@@ -561,6 +561,25 @@
     return patch;
   }
 
+  var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  // When live and the member is a real (UUID) row, also persist through the real
+  // backend (POST /v1/profile/edit): scalar fields, a staff note, and the emergency
+  // contacts. Gated by PROFILE_EDIT_ENABLED / MEMBER_SELF_EDIT_ENABLED — while off the
+  // backend validates and reports but writes nothing. The client book still updates
+  // for immediate display; this adds the real persistence + an honest toast.
+  function liveProfilePost(ctx, memberId, patch, contacts) {
+    if (!ctx || !ctx.api || !ctx.live || !UUID_RE.test(String(memberId || ''))) return false;
+    ctx.api('/v1/profile/edit', { method: 'POST', body: { memberId: memberId, patch: patch, contacts: contacts || [], today: todayOf(ctx), at: atNow() } }).then(function (res) {
+      if (res.offline) { toast(ctx, 'bad', 'The sandbox API is offline. The studio database was not updated.'); return; }
+      if (!res.ok) { toast(ctx, 'bad', (res.body && res.body.error && res.body.error.message) || 'The studio database was not updated.'); return; }
+      var b = res.body || {};
+      if (b.persisted) toast(ctx, 'ok', 'Saved to the studio database. Nothing was charged.');
+      else toast(ctx, 'ok', 'Profile edits are gated off (' + (b.writeFlag || 'PROFILE_EDIT_ENABLED') + '=0). Validated but not saved.');
+    });
+    return true;
+  }
+
   function saveProfile(ctx) {
     var row = member(ctx.ui.profileId);
     if (!row || typeof document === 'undefined') return;
@@ -585,7 +604,10 @@
     ctx.ui.profileContacts = null;
     ctx.ui.profilePhoto = '';
     ctx.ui.profileScreen = 'view';
-    toast(ctx, 'ok', 'Saved in this preview. Nothing was written to the studio database.');
+    // Live + real member: persist through the backend and let it toast the result.
+    if (!liveProfilePost(ctx, row.id, patch, readContacts('pf-ec'))) {
+      toast(ctx, 'ok', 'Saved in this preview. Nothing was written to the studio database.');
+    }
   }
 
   function saveParent(ctx, id) {
@@ -615,7 +637,11 @@
     persist();
     ctx.ui.profileDraft = null;
     ctx.ui.profileContacts = null;
-    toast(ctx, 'ok', 'Saved. Staff will see a changed by parent entry in History.');
+    // Live + real member: persist the member's own medical note + contacts through the
+    // backend (member self-edit path). Falls back to the preview toast otherwise.
+    if (!liveProfilePost(ctx, row.id, { medicalNotes: medical }, readContacts('pp-ec'))) {
+      toast(ctx, 'ok', 'Saved. Staff will see a changed by parent entry in History.');
+    }
   }
 
   function handle(act, el, ctx) {
