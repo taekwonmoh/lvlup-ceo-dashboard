@@ -25,6 +25,7 @@
  */
 import { CrmError } from './errors.ts';
 import { marketingSuppressed } from './automations.ts';
+import { parkedDeliveryAllowed } from './parked-access.ts';
 import { unsubscribeHeaders, type UnsubscribeHeaderEnv } from './unsubscribe.ts';
 
 /** The transport contract. A provider adapter implements exactly this. */
@@ -73,6 +74,8 @@ export type EmailSendRequest = EmailMessage & {
 
 export type SendEmailEnv = {
   AUTOMATION_DELIVERY_ENABLED?: string;
+  CRM_PARKED?: string;
+  CRM_PARKED_ALLOWLIST?: string;
 } & UnsubscribeHeaderEnv;
 
 export type SendEmailDeps = {
@@ -161,6 +164,9 @@ export async function sendEmail(
   // 2) Shape checks. A bad recipient never reaches a provider.
   if (!req || !isValidEmail(req.to)) {
     throw new CrmError(400, 'bad_recipient', 'A valid recipient email address is required.');
+  }
+  if (!parkedDeliveryAllowed(env, req.to)) {
+    throw new CrmError(403, 'parked_recipient', 'This test copy only messages addresses on the allowlist.');
   }
   if (!isValidFromAddress(req.from)) {
     throw new CrmError(400, 'bad_sender', 'A valid from address is required.');

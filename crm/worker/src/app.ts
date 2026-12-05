@@ -8,6 +8,8 @@ import { sanitizeJson, secretValues } from './redact.ts';
 import { dispatchCrm, unconfiguredPool, type CrmLoaders, type CrmRuntimeEnv, type FirebaseVerifier } from './routes.ts';
 import { lookupParentByEmail } from '../../src/parent-identity.ts';
 import { createFirebaseVerifier, createGoogleCertProvider, type CertProvider } from './firebase-certs.ts';
+import { isParked, parkedActorAllowed, parkedAllowlist } from '../../src/parked-access.ts';
+import type { Actor } from '../../src/auth.ts';
 
 export type CrmWorkerEnv = CrmRuntimeEnv & {
   DATABASE_URL?: string;
@@ -121,6 +123,7 @@ export function healthBody(env: CrmWorkerEnv, db: DbStatus) {
     configuredWebhookDelivery: env.WEBHOOK_DELIVERY_ENABLED || '0',
     intendedHost: 'api.lvlupma.com',
     db,
+    ...(isParked(env) ? { parked: true as const } : {}),
   };
 }
 
@@ -129,6 +132,41 @@ async function closePool(pool: pg.Pool, ctx?: WorkerContext) {
   const done = Promise.resolve(pool.end()).catch(() => undefined);
   if (ctx?.waitUntil) ctx.waitUntil(done);
   else await done;
+}
+
+function parkedDenied(secrets: string[]) {
+  return json(403, {
+    error: { code: 'parked', message: 'This test copy is limited to the allowlist.' },
+  }, secrets);
+}
+
+/**
+ * When CRM_PARKED=1, only a verified Firebase admin or staff user on the
+ * allowlist continues. Local tokens are not accepted. An empty allowlist
+ * denies every request that is not health or OPTIONS.
+ */
+async function parkedStaffDenied(
+  request: Request,
+  env: CrmWorkerEnv,
+  pool: pg.Pool,
+  deps: WorkerDeps,
+  secrets: string[],
+): Promise<Response | null> {
+  const allow = parkedAllowlist(env.CRM_PARKED_ALLOWLIST);
+  if (allow.size === 0) return parkedDenied(secrets);
+  const header = request.headers.get('authorization') || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token) return parkedDenied(secrets);
+  const verify = deps.verifyFirebase ?? firebaseVerifier(env, pool);
+  if (!verify) return parkedDenied(secrets);
+  let actor: Actor;
+  try {
+    actor = await verify(token);
+  } catch {
+    return parkedDenied(secrets);
+  }
+  if (!parkedActorAllowed(actor, allow)) return parkedDenied(secrets);
+  return null;
 }
 
 export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, ctx?: WorkerContext, deps: WorkerDeps = {}): Promise<Response> {
@@ -194,7 +232,12 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       }
       return cached;
     };
-    const allowLocalTokens = env.CRM_ALLOW_LOCAL_TOKENS === '1';
+    if (isParked(env)) {
+      const denied = await parkedStaffDenied(request, env, pool, deps, secrets);
+      if (denied) return withCors(denied, request);
+    }
+
+    const allowLocalTokens = isParked(env) ? false : env.CRM_ALLOW_LOCAL_TOKENS === '1';
     const result = await dispatchCrm({
       method: request.method,
       url,

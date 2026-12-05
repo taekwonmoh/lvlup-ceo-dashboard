@@ -28,6 +28,7 @@
  */
 import { CrmError } from './errors.ts';
 import { marketingSuppressed } from './automations.ts';
+import { parkedDeliveryAllowed } from './parked-access.ts';
 
 /** The transport contract. A provider adapter implements exactly this. */
 export type SmsMessage = {
@@ -78,6 +79,8 @@ export type SmsSendRequest = {
 
 export type SendSmsEnv = {
   AUTOMATION_DELIVERY_ENABLED?: string;
+  CRM_PARKED?: string;
+  CRM_PARKED_ALLOWLIST?: string;
 };
 
 export type SendSmsDeps = {
@@ -160,6 +163,9 @@ export async function sendSms(
   // 2) Shape checks. A bad recipient never reaches a provider.
   if (!req || !isValidE164(req.to)) {
     throw new CrmError(400, 'bad_recipient', 'A valid E.164 recipient phone number is required.');
+  }
+  if (!parkedDeliveryAllowed(env, req.to)) {
+    throw new CrmError(403, 'parked_recipient', 'This test copy only messages addresses on the allowlist.');
   }
   if (!String(req.body || '').trim()) {
     throw new CrmError(400, 'sms_body_required', 'An SMS needs a non-empty body.');
