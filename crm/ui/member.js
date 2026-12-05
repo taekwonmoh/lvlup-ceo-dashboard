@@ -302,6 +302,8 @@
     partyCatalogLive: null, // GET /v1/public/party-booking/options for the chosen Go Ninja school
     partyBooking: null,     // last live booking result (POST /book → /complete)
     partyBusy: false,       // a live /book call is in flight
+    referLive: null,        // GET /v1/referrals/invites (live invites + reward state)
+    referBusy: false,       // a live referral invite POST is in flight
     day: store.today,
     cardOpen: false,
     draft: '',
@@ -621,12 +623,26 @@
       var ref = new URLSearchParams(location.search).get('ref');
       if (ref) share = '<p class="meta">This visit used referral code ' + esc(ref) + '.</p>';
     } catch (err) { share = ''; }
+    // Live invites (GET /v1/referrals/invites) replace the sample friend list when
+    // present. The invite form POSTs a real referral invite; the backend records it
+    // charge-free and only sends it when REFERRAL_ENABLED is on (gated off here).
+    var liveInvites = uiLib.dataMode() === 'live' && ui.referLive && ui.referLive.invites;
+    var friendRows = liveInvites
+      ? ui.referLive.invites.map(function (row) {
+          return '<p class="meta">' + esc(row.contact) + ' · ' + esc(referStatusLabel(row)) + '</p>';
+        }).join('')
+      : (card.friends || []).map(function (row) {
+          return '<p class="meta">' + esc(row.name) + ' · ' + esc(row.status) + '</p>';
+        }).join('');
+    var inviteForm = uiLib.dataMode() === 'live'
+      ? '<label>Invite a friend by email<input id="refer-email" type="email" autocomplete="off" placeholder="friend@example.test"></label>' +
+        '<button type="button" class="big primary" data-act="refer-invite"' + (ui.referBusy ? ' disabled' : '') + '>' + (ui.referBusy ? 'Sending…' : 'Send invite') + '</button>' +
+        '<p class="meta">' + (ui.referLive && ui.referLive.referralEnabled ? 'Invites are sent by email.' : 'Preview only — the invite is recorded but nothing is sent while referrals are gated off.') + '</p>'
+      : '';
     var refer = '<article class="card" data-refer-card="true"><h3>Refer a Friend</h3><p>Share your link. When your friend becomes a paying member and the first tuition draft succeeds, you earn a bonus month.</p>' +
       '<p><strong>' + esc(card.code) + '</strong></p><p class="meta">' + esc(card.shareUrl) + '</p>' + share +
       '<p>Bonus months earned: <strong>' + esc(card.earned) + '</strong> · Pending ' + esc(card.pending) + ' · Applied ' + esc(card.applied) + '</p>' +
-      (card.friends || []).map(function (row) {
-        return '<p class="meta">' + esc(row.name) + ' · ' + esc(row.status) + '</p>';
-      }).join('') + '</article>';
+      friendRows + inviteForm + '</article>';
     var banners = rules.memberEventBannersHtml(portalEvents(who), store.today, esc, placeLabel);
     // "Needs your attention" — the things a family must do themselves so no front
     // desk has to chase them. Surface expired cards and unsigned waivers up top.
@@ -1664,6 +1680,51 @@
     return { name: name, email: email };
   }
 
+  // A short human label for a referral invite's lifecycle.
+  function referStatusLabel(row) {
+    var reward = row.referrerRewardState;
+    if (reward === 'released') return 'Bonus earned';
+    if (reward === 'pending' && row.status === 'enrolled') return 'Friend enrolled · bonus pending';
+    if (row.status === 'enrolled') return 'Friend enrolled';
+    if (row.status === 'sent') return 'Invited';
+    return row.status || 'Invited';
+  }
+
+  function sendReferralInvite(who) {
+    if (ui.referBusy) return;
+    var box = document.getElementById('refer-email');
+    var email = ((box && box.value) || '').trim();
+    if (!email || email.indexOf('@') < 1) { toast('bad', 'Enter a friend’s email like friend@example.test.'); return; }
+    ui.referBusy = true;
+    render();
+    // Preview member ids are not UUIDs; only send a real UUID so the uuid column
+    // never sees a sample id. The backend derives the family from the actor.
+    var isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(who.id || ''));
+    uiLib.api('/v1/referrals/invite', {
+      method: 'POST',
+      body: {
+        contacts: [{ channel: 'email', contact: email }],
+        locationId: who.school || 'waunakee',
+        referrerMemberId: (who.role !== 'parent' && isUuid) ? who.id : null,
+      },
+    }).then(function (res) {
+      ui.referBusy = false;
+      if (res.offline) { toast('bad', 'The sandbox API is offline. Nothing was sent.'); render(); return; }
+      if (!res.ok) {
+        var msg = res.body && res.body.error && res.body.error.message ? res.body.error.message : 'That invite could not be saved.';
+        toast('bad', msg);
+        render();
+        return;
+      }
+      toast('ok', res.body && res.body.referralEnabled ? 'Invite sent.' : 'Invite recorded. Nothing was sent while referrals are gated off.');
+      // Refresh the live list so the new invite shows.
+      uiLib.api('/v1/referrals/invites').then(function (list) {
+        if (list.ok && list.body && list.body.invites) ui.referLive = list.body;
+        render();
+      });
+    });
+  }
+
   function confirmPartyLive(who) {
     if (ui.partyBusy) return;
     var cat = ui.partyCatalogLive;
@@ -2152,6 +2213,7 @@ function hostPanel() {
     if (act === 'party-next') { ui.partyStep = 3; render(); return; }
     if (act === 'party-confirm') { confirmParty(who); return; }
     if (act === 'party-confirm-live') { confirmPartyLive(who); return; }
+    if (act === 'refer-invite') { sendReferralInvite(who); return; }
     if (act === 'party-host') { ui.partyHost = el.getAttribute('data-id') || ''; ui.tab = 'parties'; render(); return; }
     if (act === 'party-host-back') { ui.partyHost = ''; render(); return; }
     if (act === 'party-copy') {
@@ -2527,6 +2589,10 @@ function hostPanel() {
       });
     });
     if (!uiLib.token()) return;
+    // Real referral invites for this family (masked contacts + reward state).
+    uiLib.api('/v1/referrals/invites').then(function (res) {
+      if (res.ok && res.body && res.body.invites) { ui.referLive = res.body; render(); }
+    });
     // Belt progression from the real rank backend (GET /v1/members/:id/rank).
     // Preview member ids are not UUIDs, so this usually 400s and the belt strip
     // falls back to the sample rank — exactly the documented preview behavior.
