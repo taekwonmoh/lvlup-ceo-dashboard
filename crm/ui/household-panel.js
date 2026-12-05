@@ -3,6 +3,24 @@
   var HD = window.HouseholdDiscounts;
   var view = { locationId: 'goninjaW', program: 'all' };
   var bag = null;
+  var liveLoaded = false; // one-time GET guard in live mode
+  var liveNote = '';      // gate-honest status for the live panel
+
+  // In live mode, load the published rules from the backend once, replacing the
+  // local bag. Reads need no gate, so the rules are real even while writes are off.
+  function loadLiveRules(ctx) {
+    if (!ctx || !ctx.live || !ctx.api || liveLoaded) return;
+    liveLoaded = true;
+    ctx.api('/v1/households/discount-rules').then(function (res) {
+      if (res && res.ok && res.body && res.body.rules && res.body.rules.length) {
+        try { bag = res.body.rules.map(HD.cleanRule); } catch (err) { /* keep local */ }
+      }
+      liveNote = (res && res.body && res.body.enabled)
+        ? 'Live — saved rules apply to Go Ninja enrollment quotes.'
+        : 'Live — editing is gated off (HOUSEHOLD_DISCOUNTS_ENABLED=0); Save validates but stores nothing.';
+      ctx.render();
+    });
+  }
 
   function esc(value) {
     return String(value == null ? '' : value)
@@ -166,8 +184,10 @@
     box.innerHTML = liveHtml(read.rule, read.error);
   }
 
-  function panel() {
+  function panel(ctx) {
+    if (ctx && ctx.live) loadLiveRules(ctx);
     var rule = current();
+    var noteHtml = (ctx && ctx.live && liveNote) ? '<div class="note live-note" role="status">' + esc(liveNote) + '</div>' : '';
     var programs = [
       ['all', 'All Go Ninja programs'],
       ['ninja_8wk', '8-week academy'],
@@ -191,6 +211,7 @@
     return '<section class="hh-card" id="hh-card"><div class="hh-top"><div><p class="qbo-kicker">Go Ninja</p><h2>Household &amp; Sibling Discounts</h2>' +
       '<p class="lede">1st child pays the sample price. The 2nd child and each child after that discount automatically, including when a sibling is already enrolled.</p></div>' +
       '<a class="big primary" href="goninja.html">Open Go Ninja web preview</a></div>' +
+      noteHtml +
       '<div class="hh-grid"><label>School<select id="hh-loc">' + opts([['goninjaW', 'Go Ninja Waunakee'], ['goninjaV', 'Go Ninja Verona'], ['all', 'Both Go Ninja schools']], rule.locationId) + '</select></label>' +
       '<label>Program<select id="hh-program">' + opts(programs, rule.program) + '</select></label>' +
       '<label>When two discounts apply<select id="hh-mode"><option value="stackable"' + (rule.mode === 'stackable' ? ' selected' : '') + '>Stack both</option><option value="best"' + (rule.mode === 'best' ? ' selected' : '') + '>Use the larger one</option></select></label>' +
@@ -237,6 +258,26 @@
       if (saved.error) { ctx.toast('bad', saved.error); return true; }
       view = { locationId: saved.rule.locationId, program: saved.rule.program };
       upsert(saved.rule);
+      // Live: PUT the full rule set. The backend validates and, when
+      // HOUSEHOLD_DISCOUNTS_ENABLED is on, persists; while off it returns
+      // { disabled } and stores nothing — reported honestly, no charge.
+      if (ctx.live && ctx.api) {
+        ensure();
+        ctx.api('/v1/households/discount-rules', { method: 'PUT', body: { rules: bag } }).then(function (res) {
+          if (res.offline) { ctx.toast('bad', 'The sandbox API is offline. Nothing was saved.'); return; }
+          if (!res.ok) {
+            var msg = res.body && res.body.error && res.body.error.message ? res.body.error.message : 'Those rules could not be saved.';
+            ctx.toast('bad', msg);
+            return;
+          }
+          if (res.body && res.body.rules) { try { bag = res.body.rules.map(HD.cleanRule); } catch (err) { /* keep */ } }
+          ctx.toast('ok', res.body && res.body.persisted
+            ? 'Discount rules saved. Nothing was charged.'
+            : 'Editing is gated off (HOUSEHOLD_DISCOUNTS_ENABLED=0). Rules validated but not saved.');
+          ctx.render();
+        });
+        return true;
+      }
       persist(ctx, 'Discount rules saved on this iPad. Nothing was charged.');
       return true;
     }
