@@ -66,6 +66,7 @@ import { handleBulkAction, isBulkActionPath } from '../../src/bulk-actions.ts';
 import { handleReviewRequests, isReviewRequestsPath } from '../../src/review-requests.ts';
 import { handleReviewAutomation, isReviewAutomationPath } from '../../src/review-automation.ts';
 import { handleIncidents, isIncidentsPath } from '../../src/incidents.ts';
+import { handleHouseholdDiscounts, isHouseholdDiscountsPath } from '../../src/household-discount-rules.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -248,6 +249,7 @@ export type CrmRuntimeEnv = {
    *  loader. An incident is a record — nothing here charges a card, calls a gateway, or
    *  sends a message; the guardian-notified flag is a RECORD only. */
   INCIDENTS_ENABLED?: string;
+  HOUSEHOLD_DISCOUNTS_ENABLED?: string;
   /** Staff Add/Edit/Delete Event persistence (events-admin). Off ('0', default) keeps
    *  the create/edit/delete path a PREVIEW: it validates + maps the dashboard form and
    *  returns the event, but persists NOTHING. On ('1') it INSERTs/UPDATEs/DELETEs the
@@ -1096,6 +1098,20 @@ export async function dispatchCrm(input: {
         actor,
         body: method === 'GET' ? {} : await readJson(),
         db: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Go Ninja household sibling-discount RULES config (staff Household discounts
+    // control). GET reads the published rules; PUT upserts them, gated OFF by
+    // HOUSEHOLD_DISCOUNTS_ENABLED (default '0') — while off it validates and echoes
+    // but persists nothing. Config only; nothing here charges, credits, or sends.
+    if (isHouseholdDiscountsPath(method, parts)) {
+      return await handleHouseholdDiscounts({
+        method,
+        parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
         env,
       });
     }
