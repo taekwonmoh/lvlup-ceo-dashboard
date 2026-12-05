@@ -942,16 +942,24 @@
       '<p class="meta">Dates are the curriculum calendar. They are not edited here.</p></section>';
   }
 
-  function privateLessonHtml(esc, setting) {
+  function privateLessonHtml(esc, setting, opts) {
     var parsed = privateLessonClasses(setting);
     var shown = String(parsed.value);
+    var live = opts && opts.live;
     var label = parsed.placeholder
       ? 'Placeholder: 1 class per private lesson until a staff member sets it.'
       : 'One private lesson counts as ' + parsed.value + ' class attendance' + (parsed.value === 1 ? '' : 's') + '.';
+    // The note tells the truth for the mode. In the sandbox it is preview-only.
+    // In live mode the backend owns the value (PATCH /v1/rank-events/private-lesson),
+    // which only persists once RANK_EVENT_APPLY_ENABLED is on — so until then a live
+    // edit is still validated-but-not-saved.
+    var note = live
+      ? 'A regular class still counts as its own credit. Saved to the live studio when private-lesson editing is enabled; otherwise this is validated only.'
+      : 'A regular class still counts as its own credit. Preview only. This number is not saved to the studio database.';
     return '<section class="card" id="private-lesson-credit"><h2>Private lessons</h2>' +
       '<p>' + esc(label) + '</p>' +
       '<label>Classes one private lesson is worth<input id="private-lesson-classes" inputmode="decimal" placeholder="1" value="' + esc(shown) + '"></label>' +
-      '<p class="meta" id="private-lesson-preview">A regular class still counts as its own credit. Preview only. This number is not saved to the studio database.</p></section>';
+      '<p class="meta" id="private-lesson-preview">' + esc(note) + '</p></section>';
   }
 
   function eventBadges(row, esc) {
