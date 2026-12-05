@@ -2172,6 +2172,13 @@
   }
 
   function schedule() {
+    // Live mode: load the real class_templates into the builder once. reloadLive
+    // re-renders when the templates arrive; the guard stops it re-fetching every
+    // render. In demo mode this is a no-op and the sample schedule shows.
+    if (window.CrmScheduler && uiLib.dataMode() === 'live' && !ui.schedLiveLoaded) {
+      ui.schedLiveLoaded = true;
+      window.CrmScheduler.reloadLive(schedCtx());
+    }
     var viewChips = ['day', 'week', 'month'].map(function (view) {
       return '<button type="button" class="chip' + (ui.view === view ? ' on' : '') + '" data-act="view" data-view="' + view + '">' + esc(view[0].toUpperCase() + view.slice(1)) + '</button>';
     }).join('');
