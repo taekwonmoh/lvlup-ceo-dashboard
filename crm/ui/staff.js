@@ -5095,7 +5095,7 @@
     if (window.CrmPulse && window.CrmPulse.handle(act, el, pulseCtx())) return;
     if (act === 'new-menu') { ui.newMenuOpen = !ui.newMenuOpen; render(); return; }
     if (act === 'open-enroll') { ui.newMenuOpen = false; if (window.CrmEnroll) window.CrmEnroll.openDesk({ school: schoolId() }); render(); return; }
-    if (act === 'open-giftcards') { ui.newMenuOpen = false; if (window.CrmGiftCards) window.CrmGiftCards.openDesk(); render(); return; }
+    if (act === 'open-giftcards') { ui.newMenuOpen = false; if (window.CrmGiftCards) { if (window.CrmGiftCards.configure) window.CrmGiftCards.configure({ api: uiLib.api, live: uiLib.dataMode() === 'live' && !!uiLib.token() }); window.CrmGiftCards.openDesk(); } render(); return; }
     if (act === 'toast-off') { ui.toast = null; render(); return; }
     if (uiLib.handleAuthAct(act, function (tone, text) {
       if (tone === 'ok' && (act === 'auth-code' || act === 'auth-token' || act === 'auth-firebase' || act === 'auth-firebase-user' || act === 'sign-out')) pullLive();
