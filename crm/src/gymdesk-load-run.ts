@@ -1,0 +1,316 @@
+/**
+ * Reads a GymDesk export folder, scrubs payment and ATA columns, and runs the
+ * existing loaders. Dry-run is the default. Prints counts only.
+ */
+import { createHash } from 'node:crypto';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import pg from 'pg';
+import {
+  importAccountBalances,
+  importAttendanceAndRankHistory,
+  importBillingSchedules,
+  importHouseholdsAndContacts,
+  importStaging,
+  parseStagingImport,
+  type StagingHold,
+  type StagingWaiver,
+} from './import-job.ts';
+import {
+  parseBalancesCsv,
+  parseBillingSchedulesCsv,
+  parseBookingsCsv,
+  parseCheckinsCsv,
+  parseEmergencyContactsCsv,
+  parseGuardiansCsv,
+  parseLeadsCsv,
+  parseMemberNotesCsv,
+  parseOptOutsCsv,
+  parsePaymentHistoryCsv,
+  parseProShopCsv,
+  parseRankHistoryCsv,
+  parseWaiverDocumentsCsv,
+} from './gymdesk-export.ts';
+import { importGymdeskArchive, planGymdeskArchive, type ArchiveMember } from './mig-capture.ts';
+import { scrubDelimited, scrubJson } from './gymdesk-scrub.ts';
+import { targetRefusal } from './test-copy-guard.ts';
+
+export type LoadTier = 'parked' | 'full';
+
+export type GymdeskLoadOptions = {
+  dir: string;
+  manifestPath: string;
+  tier: LoadTier;
+  commit: boolean;
+  expectHost: string;
+  databaseUrl: string;
+};
+
+type Db = {
+  query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }>;
+};
+
+type FileText = { name: string; text: string };
+
+const NAMES: Record<string, string[]> = {
+  members: ['gymdesk-members.csv'],
+  guardians: ['gymdesk-guardians.csv'],
+  emergency: ['gymdesk-emergency-contacts.csv'],
+  schedules: ['gymdesk-billing-schedules.csv'],
+  balances: ['gymdesk-balances.csv'],
+  checkins: ['gymdesk-checkins.csv', 'gymdesk-attendance.csv'],
+  ranks: ['gymdesk-rank-history.csv'],
+  payments: ['gymdesk-payments.csv'],
+  bookings: ['gymdesk-bookings.csv'],
+  leads: ['gymdesk-leads-export.csv', 'gymdesk-leads.csv'],
+  notes: ['gymdesk-notes.csv'],
+  proShop: ['gymdesk-pro-shop.csv'],
+  waivers: ['gymdesk-waiver-documents.csv'],
+  optOuts: ['gymdesk-opt-outs.csv'],
+  holds: ['holds.json'],
+  signedWaivers: ['waivers.json'],
+};
+
+function pick(files: Map<string, string>, names: string[]): string {
+  for (const name of names) {
+    const text = files.get(name);
+    if (text != null) return text;
+  }
+  return '';
+}
+
+function numericCounts(value: unknown, prefix = ''): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (Array.isArray(value)) {
+    if (prefix) out[prefix] = value.length;
+    return out;
+  }
+  if (!value || typeof value !== 'object') return out;
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    const path = prefix ? `${prefix}.${key}` : key;
+    if (typeof child === 'number' && Number.isFinite(child)) out[path] = child;
+    else if (typeof child === 'boolean') out[path] = child ? 1 : 0;
+    else Object.assign(out, numericCounts(child, path));
+  }
+  return out;
+}
+
+async function readExport(dir: string): Promise<{ files: FileText[]; cardLike: number; scrubbedCells: number }> {
+  const names = (await readdir(dir)).filter(name => /\.(csv|tsv|json)$/i.test(name)).sort();
+  const files: FileText[] = [];
+  let cardLike = 0;
+  let scrubbedCells = 0;
+  for (const name of names) {
+    const raw = await readFile(join(dir, name), 'utf8');
+    const scrubbed = name.toLowerCase().endsWith('.json') ? scrubJson(raw) : scrubDelimited(raw);
+    cardLike += scrubbed.cardLike;
+    scrubbedCells += scrubbed.scrubbedCells;
+    files.push({ name: name.toLowerCase(), text: scrubbed.text });
+  }
+  return { files, cardLike, scrubbedCells };
+}
+
+function sha256(files: FileText[]): string {
+  const hash = createHash('sha256');
+  for (const file of files) {
+    hash.update(file.name);
+    hash.update('\0');
+    hash.update(file.text);
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+function readList<T>(text: string, key: string): T[] {
+  if (!text.trim()) return [];
+  const parsed = JSON.parse(text) as unknown;
+  if (Array.isArray(parsed)) return parsed as T[];
+  if (parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>)[key])) {
+    return (parsed as Record<string, T[]>)[key];
+  }
+  return [];
+}
+
+async function withTx<T>(pool: pg.Pool, fn: (client: Db) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('begin');
+    const out = await fn(client);
+    await client.query('commit');
+    return out;
+  } catch (err) {
+    await client.query('rollback');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+function archiveMembers(members: { memberId: string; locationId: string; status: string; firstName: string; lastName: string; email: string; plan: string; joined: string | null }[]): ArchiveMember[] {
+  return members.map(member => ({
+    memberId: member.memberId,
+    locationId: member.locationId,
+    status: member.status,
+    firstName: member.firstName,
+    lastName: member.lastName,
+    email: member.email,
+    plan: member.plan,
+    joined: member.joined,
+  }));
+}
+
+export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{ code: number; text: string }> {
+  if (options.tier !== 'parked' && options.tier !== 'full') {
+    return { code: 1, text: 'tier must be parked or full\n' };
+  }
+  let read: { files: FileText[]; cardLike: number; scrubbedCells: number };
+  try {
+    read = await readExport(options.dir);
+  } catch {
+    return { code: 1, text: 'export folder could not be read\n' };
+  }
+  if (read.cardLike > 0) {
+    return { code: 1, text: `cardLike: ${read.cardLike}\n` };
+  }
+  const byName = new Map(read.files.map(file => [file.name, file.text]));
+  const membersText = pick(byName, NAMES.members);
+  if (!membersText.trim()) return { code: 1, text: 'members export is required\n' };
+
+  let parsed: ReturnType<typeof parseStagingImport>;
+  try {
+    parsed = parseStagingImport(membersText);
+  } catch {
+    return { code: 1, text: 'members export could not be parsed\n' };
+  }
+
+  const includePayments = options.tier === 'full';
+  const guardians = parseGuardiansCsv(pick(byName, NAMES.guardians));
+  const emergency = parseEmergencyContactsCsv(pick(byName, NAMES.emergency));
+  const schedulesParsed = parseBillingSchedulesCsv(pick(byName, NAMES.schedules));
+  const balancesParsed = parseBalancesCsv(pick(byName, NAMES.balances));
+  const paymentsParsed = parsePaymentHistoryCsv(pick(byName, NAMES.payments));
+  const schedules = includePayments ? schedulesParsed : { rows: [], rejected: [] };
+  const balances = includePayments ? balancesParsed : { rows: [], rejected: [] };
+  const payments = includePayments ? paymentsParsed : { rows: [], rejected: [] };
+  const checkins = parseCheckinsCsv(pick(byName, NAMES.checkins));
+  const ranks = parseRankHistoryCsv(pick(byName, NAMES.ranks));
+  const bookings = parseBookingsCsv(pick(byName, NAMES.bookings));
+  const leads = parseLeadsCsv(pick(byName, NAMES.leads));
+  const notes = parseMemberNotesCsv(pick(byName, NAMES.notes));
+  const proShop = parseProShopCsv(pick(byName, NAMES.proShop));
+  const waiverDocs = parseWaiverDocumentsCsv(pick(byName, NAMES.waivers));
+  const optOuts = parseOptOutsCsv(pick(byName, NAMES.optOuts));
+  const holds = readList<StagingHold>(pick(byName, NAMES.holds), 'holds');
+  const signed = readList<StagingWaiver>(pick(byName, NAMES.signedWaivers), 'waivers');
+  const archivePlan = planGymdeskArchive({
+    members: archiveMembers(parsed.members),
+    payments: payments.rows,
+    bookings: bookings.rows,
+    leads: leads.rows,
+    notes: notes.rows,
+    proShop: proShop.rows,
+    waivers: waiverDocs.rows,
+    optOuts: optOuts.rows,
+    checkins: checkins.rows,
+    ranks: ranks.rows,
+  });
+
+  const counts: Record<string, number> = {
+    files: read.files.length,
+    scrubbedCells: read.scrubbedCells,
+    cardLike: 0,
+    members: parsed.members.length,
+    membersRejected: parsed.rejected.length,
+    guardians: guardians.rows.length,
+    emergencyContacts: emergency.rows.length,
+    billingSchedules: schedules.rows.length,
+    billingSchedulesParsed: schedulesParsed.rows.length,
+    balances: balances.rows.length,
+    balancesParsed: balancesParsed.rows.length,
+    checkins: checkins.rows.length,
+    ranks: ranks.rows.length,
+    payments: payments.rows.length,
+    paymentsParsed: paymentsParsed.rows.length,
+    bookings: bookings.rows.length,
+    leads: leads.rows.length,
+    notes: notes.rows.length,
+    proShop: proShop.rows.length,
+    waiverDocuments: waiverDocs.rows.length,
+    optOuts: optOuts.rows.length,
+    holds: holds.length,
+    signedWaivers: signed.length,
+    formerMembers: archivePlan.formerMembers.length,
+    archiveSkipped: archivePlan.skipped.length,
+  };
+
+  if (options.commit) {
+    const refusal = targetRefusal(options.databaseUrl, options.expectHost);
+    if (refusal) return { code: 1, text: `refused: ${refusal}\n` };
+    const pool = new pg.Pool({ connectionString: options.databaseUrl, max: 2 });
+    try {
+      const loaded = await withTx(pool, async client => {
+        const staging = await importStaging(client, {
+          members: parsed.members,
+          profiles: [],
+          holds,
+          waivers: signed,
+          rejected: parsed.rejected,
+        });
+        const household = (guardians.rows.length || emergency.rows.length)
+          ? await importHouseholdsAndContacts(client, { guardians: guardians.rows, emergencyContacts: emergency.rows })
+          : null;
+        const schedule = schedules.rows.length
+          ? await importBillingSchedules(client, { schedules: schedules.rows, parserRejected: schedules.rejected })
+          : null;
+        const balance = balances.rows.length
+          ? await importAccountBalances(client, { balances: balances.rows, parserRejected: balances.rejected })
+          : null;
+        const history = (checkins.rows.length || ranks.rows.length)
+          ? await importAttendanceAndRankHistory(client, {
+            checkins: checkins.rows,
+            rankHistory: ranks.rows,
+            checkinRejected: checkins.rejected,
+            rankRejected: ranks.rejected,
+          })
+          : null;
+        const archive = await importGymdeskArchive(client, {
+          members: archiveMembers(parsed.members),
+          payments: payments.rows,
+          bookings: bookings.rows,
+          leads: leads.rows,
+          notes: notes.rows,
+          proShop: proShop.rows,
+          waivers: waiverDocs.rows,
+          optOuts: optOuts.rows,
+          checkins: checkins.rows,
+          ranks: ranks.rows,
+        });
+        return { staging, household, schedule, balance, history, archive };
+      });
+      Object.assign(counts, numericCounts(loaded, 'loaded'));
+    } catch {
+      return { code: 1, text: 'load failed\n' };
+    } finally {
+      await pool.end();
+    }
+  }
+
+  const manifest = {
+    dryRun: !options.commit,
+    tier: options.tier,
+    sha256: sha256(read.files),
+    counts,
+  };
+  try {
+    await writeFile(options.manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+  } catch {
+    return { code: 1, text: 'manifest could not be written\n' };
+  }
+  const lines = [
+    `dryRun: ${manifest.dryRun}`,
+    `tier: ${manifest.tier}`,
+    `sha256: ${manifest.sha256}`,
+    ...Object.keys(counts).sort().map(key => `${key}: ${counts[key]}`),
+  ];
+  return { code: 0, text: lines.join('\n') + '\n' };
+}

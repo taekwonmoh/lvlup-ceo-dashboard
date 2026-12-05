@@ -1,0 +1,66 @@
+/**
+ * Load a GymDesk export into a test-copy database.
+ * Dry-run unless --commit. Connection string: CRM_TEST_DATABASE_URL only.
+ * Prints counts. Does not print the connection string or row contents.
+ */
+import { pathToFileURL } from 'node:url';
+import { executeGymdeskLoad, type LoadTier } from '../src/gymdesk-load-run.ts';
+
+function arg(argv: string[], flag: string): string {
+  const index = argv.indexOf(flag);
+  if (index < 0) return '';
+  const value = argv[index + 1];
+  if (!value || value.startsWith('--')) return '';
+  return value;
+}
+
+function unknownArg(argv: string[]): boolean {
+  const known = new Set(['--dir', '--manifest', '--tier', '--expect-host', '--commit']);
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (!token.startsWith('--')) continue;
+    if (!known.has(token)) return true;
+    if (token !== '--commit') i += 1;
+  }
+  return false;
+}
+
+export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  if (unknownArg(argv)) {
+    console.error('unknown argument');
+    return 1;
+  }
+  const tier = arg(argv, '--tier');
+  if (tier !== 'parked' && tier !== 'full') {
+    console.error('tier must be parked or full');
+    return 1;
+  }
+  const dir = arg(argv, '--dir');
+  const manifestPath = arg(argv, '--manifest');
+  if (!dir || !manifestPath) {
+    console.error('dir and manifest are required');
+    return 1;
+  }
+  const commit = argv.includes('--commit');
+  const result = await executeGymdeskLoad({
+    dir,
+    manifestPath,
+    tier: tier as LoadTier,
+    commit,
+    expectHost: arg(argv, '--expect-host'),
+    databaseUrl: commit ? String(env.CRM_TEST_DATABASE_URL || '') : '',
+  });
+  if (result.code === 0) console.log(result.text.trimEnd());
+  else console.error(result.text.trimEnd());
+  return result.code;
+}
+
+const invoked = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (invoked) {
+  main(process.argv.slice(2)).then(code => {
+    process.exitCode = code;
+  }).catch(() => {
+    console.error('load failed');
+    process.exitCode = 1;
+  });
+}
