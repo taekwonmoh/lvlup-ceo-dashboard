@@ -125,6 +125,10 @@ export type CrmRuntimeEnv = {
    *  intent — no row in this feature can record a settled charge. */
   CAMP_REGISTRATION_ENABLED?: string;
   WAIVER_ENFORCEMENT_ENABLED?: string;
+  /** Persist signed waivers (as dry_run=true preview rows) to waiver_signatures.
+   *  Off ('0') keeps signing a no-op mirror; nothing is written. These rows are
+   *  never binding — the table's dry_run guard stays, and enforcement stays off. */
+  WAIVER_SIGN_PERSIST_ENABLED?: string;
   PROFILE_EDIT_ENABLED?: string;
   MEMBER_SELF_EDIT_ENABLED?: string;
   /** Live door check-in capture (ops-checkin). Off ('0') ships the recorder dark:
@@ -597,6 +601,7 @@ export async function dispatchCrm(input: {
         actor: null,
         body: await readJson(),
         env,
+        pool: pool as unknown as SqlPool,
         public: true,
       });
     }
@@ -753,6 +758,7 @@ export async function dispatchCrm(input: {
         actor,
         body: await readJson(),
         env,
+        pool: pool as unknown as SqlPool,
       });
     }
     if (isProfilePath(method, parts)) {

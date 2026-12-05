@@ -294,8 +294,8 @@ test('waiver routes stay dry-run without a database', async () => {
     memberId: null,
     canFinance: true,
   }, secret);
-  assert.throws(() => handleWaivers({ method: 'GET', parts: ['v1', 'waivers', 'templates'], actor: null, body: {} }), /Sign in/);
-  const templates = handleWaivers({
+  await assert.rejects(() => handleWaivers({ method: 'GET', parts: ['v1', 'waivers', 'templates'], actor: null, body: {} }), /Sign in/);
+  const templates = await handleWaivers({
     method: 'GET',
     parts: ['v1', 'waivers', 'templates'],
     actor: { role: 'admin', email: 'admin@example.test', locationIds: ['waunakee'], familyIds: [], memberId: null, canFinance: true, exp: 9_999_999_999 },
@@ -308,7 +308,7 @@ test('waiver routes stay dry-run without a database', async () => {
   assert.equal(listed.enforced, false);
   assert.equal(listed.sends, false);
   assert.equal(listed.templates.length, 7);
-  const required = handleWaivers({
+  const required = await handleWaivers({
     method: 'POST',
     parts: ['v1', 'public', 'waivers', 'required'],
     actor: null,
@@ -319,7 +319,7 @@ test('waiver routes stay dry-run without a database', async () => {
   assert.equal(required.status, 200);
   assert.deepEqual(pack.required.map(row => row.templateCode), ['party_guest']);
   assert.equal(pack.enforced, false);
-  const signed = handleWaivers({
+  const signed = await handleWaivers({
     method: 'POST',
     parts: ['v1', 'public', 'waivers', 'sign'],
     actor: null,
@@ -340,7 +340,7 @@ test('waiver routes stay dry-run without a database', async () => {
   assert.equal(signedBody.persisted, false);
   assert.equal(signedBody.enforced, false);
   assert.equal(signedBody.records[0].ip, 'sample');
-  const docs = handleWaivers({
+  const docs = await handleWaivers({
     method: 'GET',
     parts: ['v1', 'public', 'waivers', 'documents'],
     actor: null,
@@ -349,7 +349,7 @@ test('waiver routes stay dry-run without a database', async () => {
     public: true,
   });
   assert.equal(docs.status, 200);
-  const again = handleWaivers({
+  const again = await handleWaivers({
     method: 'GET',
     parts: ['v1', 'waivers', 'templates'],
     actor: { role: 'admin', email: 'admin@example.test', locationIds: ['waunakee'], familyIds: [], memberId: null, canFinance: true, exp: 9_999_999_999 },
