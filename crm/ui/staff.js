@@ -4827,8 +4827,28 @@
     var lib = window.CrmGymdeskSettings;
     if (!lib) return null;
     if (!ui.policyDrafts) ui.policyDrafts = {};
+    if (uiLib.dataMode() === 'live' && uiLib.token()) loadGymdeskSettingsLive(school);
     if (!ui.policyDrafts[school]) ui.policyDrafts[school] = lib.canonical(school);
     return ui.policyDrafts[school];
+  }
+
+  // Load this school's saved settings once (GET /v1/gymdesk-settings). Reads need no
+  // gate, so saved settings show even while writes are gated off. The stored object is
+  // the canonical 7-category shape, so it merges cleanly over the defaults.
+  function loadGymdeskSettingsLive(school) {
+    if (!ui.policyServerLoaded) ui.policyServerLoaded = {};
+    if (ui.policyServerLoaded[school]) return;
+    ui.policyServerLoaded[school] = true;
+    uiLib.api('/v1/gymdesk-settings?locationId=' + encodeURIComponent(school)).then(function (res) {
+      ui.policySettingsEnabled = !!(res.ok && res.body && res.body.enabled);
+      if (res.ok && res.body && res.body.settings) {
+        var lib = window.CrmGymdeskSettings;
+        var base = lib ? lib.canonical(school) : {};
+        ui.policyDrafts = ui.policyDrafts || {};
+        ui.policyDrafts[school] = Object.assign({}, base, res.body.settings);
+        render();
+      }
+    });
   }
 
   function adminSchoolList() {
@@ -5206,6 +5226,18 @@
       return;
     }
     if (act === 'gd-save') {
+      var saveSchool = ui.adminSchool || 'waunakee';
+      if (uiLib.dataMode() === 'live' && uiLib.token()) {
+        var draft = policyState(saveSchool);
+        uiLib.api('/v1/gymdesk-settings', { method: 'PUT', body: { locationId: saveSchool, settings: draft } }).then(function (res) {
+          if (res.offline) { toast('bad', 'The sandbox API is offline. Nothing was saved.'); return; }
+          if (!res.ok) { toast('bad', (res.body && res.body.error && res.body.error.message) || 'Settings could not be saved.'); return; }
+          toast('ok', res.body && res.body.persisted
+            ? 'Settings saved. Nothing was charged.'
+            : 'Settings editing is gated off (GYMDESK_SETTINGS_ENABLED=0). Validated but not saved.');
+        });
+        return;
+      }
       toast('ok', 'Writes are off. Nothing was saved, sent, or charged.');
       return;
     }

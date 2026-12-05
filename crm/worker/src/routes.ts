@@ -67,6 +67,7 @@ import { handleReviewRequests, isReviewRequestsPath } from '../../src/review-req
 import { handleReviewAutomation, isReviewAutomationPath } from '../../src/review-automation.ts';
 import { handleIncidents, isIncidentsPath } from '../../src/incidents.ts';
 import { handleHouseholdDiscounts, isHouseholdDiscountsPath } from '../../src/household-discount-rules.ts';
+import { handleGymdeskSettings, isGymdeskSettingsPath } from '../../src/gymdesk-settings-store.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -250,6 +251,7 @@ export type CrmRuntimeEnv = {
    *  sends a message; the guardian-notified flag is a RECORD only. */
   INCIDENTS_ENABLED?: string;
   HOUSEHOLD_DISCOUNTS_ENABLED?: string;
+  GYMDESK_SETTINGS_ENABLED?: string;
   /** Staff Add/Edit/Delete Event persistence (events-admin). Off ('0', default) keeps
    *  the create/edit/delete path a PREVIEW: it validates + maps the dashboard form and
    *  returns the event, but persists NOTHING. On ('1') it INSERTs/UPDATEs/DELETEs the
@@ -1109,6 +1111,21 @@ export async function dispatchCrm(input: {
       return await handleHouseholdDiscounts({
         method,
         parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Per-location GymDesk-style operations settings (staff HQ Settings console).
+    // GET reads the saved settings; PUT upserts, gated OFF by GYMDESK_SETTINGS_ENABLED
+    // (default '0') — while off it validates and echoes but persists nothing.
+    // Operational config; nothing here charges, credits, or sends.
+    if (isGymdeskSettingsPath(method, parts)) {
+      return await handleGymdeskSettings({
+        method,
+        parts,
+        search: url.searchParams,
         actor,
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
