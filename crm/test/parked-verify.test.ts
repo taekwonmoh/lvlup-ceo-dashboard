@@ -53,15 +53,27 @@ test('the cli rejects a connection string passed as a flag', async () => {
   assert.equal(code, 1);
 });
 
-test('a migrated database fails until every table has RLS, then passes, and a card-like value fails', async () => {
+test('the verifier fails while a table lacks RLS, then passes, and a card-like value fails', async (t) => {
   const name = 'crm_verify_check';
   bootstrapDatabase(name);
   const url = `postgres://crm:crm@127.0.0.1:5432/${name}`;
   const pool = new pg.Pool({ connectionString: url });
+  let health: { url: string; close: () => Promise<void> } | undefined;
+  let badHealth: { url: string; close: () => Promise<void> } | undefined;
+  // Close even when an assertion throws. An open pool or a listening server
+  // keeps the test process alive, and CI waits until the job times out.
+  t.after(async () => {
+    if (health) await health.close();
+    if (badHealth) await badHealth.close();
+    await pool.end();
+  });
+
   await migrate(pool);
-  const health = await listen({ parked: true, billingFlag: '0' });
+  health = await listen({ parked: true, billingFlag: '0' });
   const options = { databaseUrl: url, expectHost: '127.0.0.1', healthUrl: health.url };
 
+  // Migration 093 already enables RLS. Turn it off on one table so the check has something to catch.
+  await pool.query('alter table public.locations disable row level security');
   const before = await executeParkedVerify(options);
   assert.equal(before.code, 1);
   assert.match(before.text, /rlsMissing: [1-9]/);
@@ -75,7 +87,7 @@ test('a migrated database fails until every table has RLS, then passes, and a ca
   assert.match(ok.text, /paymentRows: 0/);
   assert.match(ok.text, /cardLike: 0/);
 
-  const badHealth = await listen({ parked: false, billingFlag: '1' });
+  badHealth = await listen({ parked: false, billingFlag: '1' });
   const unhealthy = await executeParkedVerify({ ...options, healthUrl: badHealth.url });
   assert.equal(unhealthy.code, 1);
   assert.match(unhealthy.text, /healthParked: 0/);
@@ -88,8 +100,4 @@ test('a migrated database fails until every table has RLS, then passes, and a ca
   assert.match(flagged.text, /cardLike: [1-9]/);
   assert.equal(flagged.text.includes(card), false);
   await pool.query('update locations set finance_note = null where id = $1', ['waunakee']);
-
-  await pool.end();
-  await health.close();
-  await badHealth.close();
 });
