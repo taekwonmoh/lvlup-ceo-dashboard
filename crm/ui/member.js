@@ -298,7 +298,10 @@
     address: { line1: '100 Sample Lane', city: 'Waunakee', region: 'WI', postal: '53597' },
     partyStep: 1,
     partyHost: '',
-    party: { locationId: '', date: '', time: '', packageId: '' },
+    party: { locationId: '', date: '', time: '', packageId: '', slotId: '', guestCount: 0, addons: [], clientKey: '', waiverOk: false },
+    partyCatalogLive: null, // GET /v1/public/party-booking/options for the chosen Go Ninja school
+    partyBooking: null,     // last live booking result (POST /book → /complete)
+    partyBusy: false,       // a live /book call is in flight
     day: store.today,
     cardOpen: false,
     draft: '',
@@ -1464,9 +1467,11 @@
     }
     if (step === 2) {
       var school = uiLib.school(ui.party.locationId);
+      if (partyLiveActive()) return partyLiveStep2(who, school, bars);
       var packs = data.packages.filter(function (row) { return row.brand === school.partyBrand; });
       var dates = rules.partyDates(store.today);
       return '<h1>Date and package</h1><p class="lede">Step 2 of 3 · ' + esc(school.name) + '</p>' + bars +
+        partyLiveNote(school) +
         '<h2>Date</h2><div class="chips">' + dates.map(function (iso) {
           return '<button type="button" class="chip' + (ui.party.date === iso ? ' on' : '') + '" data-act="party-date" data-date="' + iso + '">' + esc(rules.prettyDate(iso)) + '</button>';
         }).join('') + '</div><h2>Time</h2><div class="stack">' + data.partyTimes.map(function (time) {
@@ -1480,6 +1485,7 @@
         '<button type="button" class="textbtn" data-act="party-back">Back</button>';
     }
     var school = uiLib.school(ui.party.locationId);
+    if (partyLiveActive()) return partyLiveStep3(who, school, bars);
     var pack = data.packages.filter(function (row) { return row.id === ui.party.packageId; })[0];
     var time = data.partyTimes.filter(function (row) { return row.id === ui.party.time; })[0];
     return '<h1>Confirm</h1><p class="lede">Step 3 of 3 · Check this, then tap Book party.</p>' + bars +
@@ -1489,6 +1495,248 @@
       '<button type="button" class="textbtn" data-act="party-back">Back</button>' +
       familyParties(who) +
       partyList();
+  }
+
+  // --- Live Go Ninja booking (real catalog + POST /book, gated /complete) ----
+  // The real party-booking backend serves Go Ninja only. In live mode, when a Go
+  // Ninja school is chosen, the wizard books against the authoritative slot/package
+  // catalog instead of the sample slot model. LVLUP schools and demo mode keep the
+  // sample flow. Nothing here charges: /book records a charge-free pending booking,
+  // and /complete is gated by PARTY_BOOKING_ENABLED (returns a preview).
+
+  function partyLiveActive() {
+    var school = uiLib.school(ui.party.locationId);
+    return uiLib.dataMode() === 'live' &&
+      school && school.partyBrand === 'goninja' &&
+      !!ui.partyCatalogLive && ui.partyCatalogLive.locationId === ui.party.locationId;
+  }
+
+  function partyLiveNote(school) {
+    if (uiLib.dataMode() !== 'live' || !school || school.partyBrand !== 'goninja') return '';
+    if (ui.partyCatalogLive && ui.partyCatalogLive.locationId === ui.party.locationId) return '';
+    return '<p class="meta">Loading the live party catalog…</p>';
+  }
+
+  function partyCatalogPackage(packageId) {
+    var cat = ui.partyCatalogLive;
+    if (!cat) return null;
+    return (cat.packages || []).filter(function (p) { return p.packageId === packageId; })[0] || null;
+  }
+
+  // Package + per-guest add-on math, mirrors priceParty() in crm/src/parties.ts.
+  function partyLiveQuote() {
+    var cat = ui.partyCatalogLive;
+    var pack = partyCatalogPackage(ui.party.packageId);
+    if (!cat || !pack) return null;
+    var guests = Math.max(1, Number(ui.party.guestCount) || 1);
+    var lines = [];
+    var total = Number(pack.priceCents) || 0;
+    (cat.addons || []).forEach(function (addon) {
+      if (ui.party.addons.indexOf(addon.addonId) < 0) return;
+      var qty = addon.perGuest ? guests : 1;
+      var lineCents = (Number(addon.priceCents) || 0) * qty;
+      total += lineCents;
+      lines.push({ name: addon.name, perGuest: addon.perGuest, qty: qty, lineCents: lineCents });
+    });
+    return { pack: pack, guests: guests, addons: lines, totalCents: total };
+  }
+
+  function partyLiveStep2(who, school, bars) {
+    var cat = ui.partyCatalogLive;
+    var slots = (cat.slots || []);
+    var slotHtml = slots.length
+      ? '<div class="stack">' + slots.map(function (slot) {
+          var on = ui.party.slotId === slot.slotId;
+          return '<button type="button" class="choice' + (on ? ' on' : '') + '" data-act="party-slot" data-id="' + esc(slot.slotId) + '"><strong>' + esc(slot.when) + '</strong></button>';
+        }).join('') + '</div>'
+      : '<p class="meta">No open party times at this school right now. Check back soon.</p>';
+    var packs = (cat.packages || []);
+    var packHtml = '<div class="stack">' + packs.map(function (pack) {
+      var cap = pack.guestCapacity != null ? ' · up to ' + pack.guestCapacity + ' kids' : '';
+      return '<button type="button" class="choice' + (ui.party.packageId === pack.packageId ? ' on' : '') + '" data-act="party-pack-live" data-id="' + esc(pack.packageId) + '"><strong>' + esc(pack.name) + '</strong><span class="meta">' + esc(pack.priceLabel + ' · ' + pack.durationMin + ' min' + cap) + '</span></button>';
+    }).join('') + '</div>';
+    var pack = partyCatalogPackage(ui.party.packageId);
+    var capNote = pack && pack.guestCapacity != null ? ' (max ' + pack.guestCapacity + ')' : '';
+    var guestHtml = '<h2>How many kids' + esc(capNote) + '</h2>' +
+      '<input id="party-guest" type="number" inputmode="numeric" min="1" step="1" value="' + esc(String(ui.party.guestCount || '')) + '" placeholder="e.g. 10">';
+    var addons = (cat.addons || []);
+    var addonHtml = addons.length
+      ? '<h2>Add-ons</h2><div class="stack">' + addons.map(function (addon) {
+          var on = ui.party.addons.indexOf(addon.addonId) >= 0;
+          return '<label class="checkline"><input type="checkbox"' + (on ? ' checked' : '') + ' data-act="party-addon" data-id="' + esc(addon.addonId) + '"> ' + esc(addon.name + ' · ' + addon.priceLabel) + '</label>';
+        }).join('') + '</div>'
+      : '';
+    var ready = ui.party.slotId && ui.party.packageId && Number(ui.party.guestCount) >= 1;
+    return '<h1>Time and package</h1><p class="lede">Step 2 of 3 · ' + esc(cat.schoolName || school.name) + '</p>' + bars +
+      uiLib.liveNote(ui.liveNote) +
+      '<h2>Party time</h2>' + slotHtml +
+      '<h2>Package</h2>' + packHtml +
+      guestHtml +
+      addonHtml +
+      '<button type="button" class="big primary" data-act="party-next"' + (ready ? '' : ' disabled') + '>Continue</button>' +
+      '<button type="button" class="textbtn" data-act="party-back">Back</button>';
+  }
+
+  function partyLiveStep3(who, school, bars) {
+    var cat = ui.partyCatalogLive;
+    var slot = (cat.slots || []).filter(function (s) { return s.slotId === ui.party.slotId; })[0];
+    var quote = partyLiveQuote();
+    if (!slot || !quote) {
+      // The chosen slot aged out of the catalog (or the package is gone). Send the
+      // host back to step 2 to re-pick against the current list.
+      return '<h1>Confirm</h1>' + bars + '<p class="meta">That party time is no longer open. Pick another.</p>' +
+        '<button type="button" class="big primary" data-act="party-back">Back to times</button>';
+    }
+    var addonLines = quote.addons.map(function (l) {
+      return '<div class="party-quote-line"><span>' + esc(l.name) + (l.perGuest ? ' (×' + l.qty + ' kids)' : '') + '</span><span>' + esc(uiLib.money(l.lineCents)) + '</span></div>';
+    }).join('');
+    return '<h1>Confirm</h1><p class="lede">Step 3 of 3 · Check this, then tap Book party.</p>' + bars +
+      uiLib.liveNote(ui.liveNote) +
+      '<div class="card"><h3>' + esc(quote.pack.name) + '</h3>' +
+      '<p>' + esc((cat.schoolName || school.name)) + '</p>' +
+      '<p>' + esc(slot.when) + ' · ' + esc(quote.guests + ' kids') + '</p>' +
+      '<div class="party-quote-line"><span>' + esc(quote.pack.name) + '</span><span>' + esc(quote.pack.priceLabel) + '</span></div>' +
+      addonLines +
+      '<div class="price">' + esc(uiLib.money(quote.totalCents)) + '</div>' +
+      '<p class="meta">Preview only. This holds the room and never charges a card. Payment is arranged with the school.</p></div>' +
+      '<label class="checkline"><input type="checkbox"' + (ui.party.waiverOk ? ' checked' : '') + ' data-act="party-live-waiver"> I agree to the party host waiver on behalf of my family.</label>' +
+      '<button type="button" class="big primary" data-act="party-confirm-live"' + (ui.party.waiverOk && !ui.partyBusy ? '' : ' disabled') + '>' + (ui.partyBusy ? 'Booking…' : 'Book party') + '</button>' +
+      '<button type="button" class="textbtn" data-act="party-back">Back</button>' +
+      partyList();
+  }
+
+  function loadPartyCatalog(locationId) {
+    if (uiLib.dataMode() !== 'live') return;
+    var school = uiLib.school(locationId);
+    if (!school || school.partyBrand !== 'goninja') { ui.partyCatalogLive = null; return; }
+    uiLib.api('/v1/public/party-booking/options?locationId=' + encodeURIComponent(locationId)).then(function (res) {
+      if (res.offline) { ui.liveNote = 'The sandbox API is offline. Showing the sample party flow. Nothing was charged.'; ui.partyCatalogLive = null; render(); return; }
+      if (res.ok && res.body && res.body.catalog) {
+        ui.partyCatalogLive = res.body.catalog;
+        ui.liveNote = 'Live party catalog. Nothing is charged.';
+        // Seed a sensible default guest count within the first package's capacity.
+        if (!ui.party.guestCount) {
+          var firstPack = (res.body.catalog.packages || [])[0];
+          var cap = firstPack && firstPack.guestCapacity != null ? firstPack.guestCapacity : 12;
+          ui.party.guestCount = Math.min(10, cap);
+        }
+        render();
+        return;
+      }
+      ui.partyCatalogLive = null;
+      render();
+    });
+  }
+
+  // Clamp the typed guest count to [1, package capacity]; 0 means "empty".
+  function setPartyGuestCount(raw) {
+    var g = Math.round(Number(raw));
+    var gp = partyCatalogPackage(ui.party.packageId);
+    if (!Number.isFinite(g) || g < 1) g = 0;
+    if (gp && gp.guestCapacity != null && g > gp.guestCapacity) g = gp.guestCapacity;
+    ui.party.guestCount = g;
+  }
+
+  // Update just the Continue button's enabled state without a full render, so the
+  // guest-count field keeps focus while the host is still typing.
+  function updatePartyGuestDependents() {
+    var btn = document.querySelector('[data-act="party-next"]');
+    if (!btn) return;
+    var ready = ui.party.slotId && ui.party.packageId && Number(ui.party.guestCount) >= 1;
+    btn.disabled = !ready;
+  }
+
+  // Idempotency key for the live booking so a double-tap or a retry does not book
+  // the same party twice (the backend dedupes on client_key).
+  function partyClientKey() {
+    if (!ui.party.clientKey) {
+      ui.party.clientKey = 'mw_' + (store.personId || 'anon') + '_' + Date.now() + '_' + Math.random().toString(16).slice(2, 8);
+    }
+    return ui.party.clientKey;
+  }
+
+  // A plausible sandbox host contact. No real PII — the member sample carries no
+  // email, so this derives an example.test address from the signed-in name.
+  function partyHostContact(who) {
+    var host = who.role === 'parent' ? who : (data.family.filter(function (r) { return r.role === 'parent'; })[0] || who);
+    var name = (host.first + ' ' + host.last).trim();
+    var email = (host.first + '.' + host.last).toLowerCase().replace(/[^a-z.]/g, '') + '@example.test';
+    return { name: name, email: email };
+  }
+
+  function confirmPartyLive(who) {
+    if (ui.partyBusy) return;
+    var cat = ui.partyCatalogLive;
+    var quote = partyLiveQuote();
+    if (!cat || !quote) { toast('bad', 'Pick a time and package first.'); ui.partyStep = 2; render(); return; }
+    if (!ui.party.waiverOk) { toast('bad', 'Please agree to the host waiver.'); return; }
+    var host = partyHostContact(who);
+    var child = who.role === 'parent'
+      ? (data.family.filter(function (r) { return r.role !== 'parent'; })[0] || who)
+      : who;
+    ui.partyBusy = true;
+    render();
+    uiLib.api('/v1/public/party-booking/book', {
+      method: 'POST',
+      body: {
+        locationId: ui.party.locationId,
+        slotId: ui.party.slotId,
+        packageId: ui.party.packageId,
+        guestCount: Number(ui.party.guestCount),
+        childName: child.first + ' ' + child.last,
+        childAge: String(child.age || ''),
+        contact: { name: host.name, email: host.email },
+        addons: ui.party.addons.slice(),
+        waiver: { signerName: host.name, accepted: true },
+        clientKey: partyClientKey(),
+      },
+    }).then(function (res) {
+      if (res.offline) { ui.partyBusy = false; toast('bad', 'The sandbox API is offline. Nothing was booked or charged.'); render(); return; }
+      if (!res.ok || !res.body || !res.body.booking) {
+        ui.partyBusy = false;
+        var msg = res.body && res.body.error && res.body.error.message ? res.body.error.message : 'That party time could not be booked. Pick another.';
+        toast('bad', msg);
+        // A stale slot (someone booked it, or it aged out): refresh and step back.
+        ui.party.slotId = '';
+        loadPartyCatalog(ui.party.locationId);
+        ui.partyStep = 2;
+        render();
+        return;
+      }
+      var booking = res.body.booking;
+      ui.partyBooking = booking;
+      // Mirror it into the local list so "Booked" shows it. Live Go Ninja bookings
+      // use the backend booking key (no sample RSVP host page).
+      store.parties.push({
+        id: booking.bookingKey,
+        bookingKey: booking.bookingKey,
+        locationId: booking.locationId,
+        date: booking.date,
+        time: booking.time,
+        packageId: booking.quote ? booking.quote.packageId : ui.party.packageId,
+        personId: who.id,
+        status: 'booked',
+        live: true,
+        slug: '',
+        publicUrl: '',
+      });
+      save();
+      // Ask the gated completion seam. While PARTY_BOOKING_ENABLED is off it returns
+      // {disabled:true} and writes nothing more — the booking stays a charge-free
+      // hold. We surface that honestly rather than claiming a confirmed checkout.
+      uiLib.api('/v1/public/party-booking/book/' + encodeURIComponent(booking.bookingKey) + '/complete', { method: 'POST', body: {} })
+        .then(function (cres) {
+          ui.partyBusy = false;
+          var completed = cres.ok && cres.body && cres.body.disabled === false;
+          ui.partyStep = 1;
+          ui.party = { locationId: '', date: '', time: '', packageId: '', slotId: '', guestCount: 0, addons: [], clientKey: '', waiverOk: false };
+          ui.partyCatalogLive = null;
+          toast('ok', completed
+            ? 'Party booked (preview). Nothing was charged.'
+            : 'Party held. The school will confirm and arrange payment. Nothing was charged.');
+          render();
+        });
+    });
   }
 
 function hostPanel() {
@@ -1871,17 +2119,39 @@ function hostPanel() {
       return;
     }
     if (act === 'party-school') {
-      ui.party = { locationId: el.getAttribute('data-id'), date: rules.partyDates(store.today)[0], time: '', packageId: '' };
+      var pickedLoc = el.getAttribute('data-id');
+      ui.party = { locationId: pickedLoc, date: rules.partyDates(store.today)[0], time: '', packageId: '', slotId: '', guestCount: 0, addons: [], clientKey: '', waiverOk: false };
+      ui.partyCatalogLive = null;
+      ui.partyBooking = null;
       ui.partyStep = 2;
+      loadPartyCatalog(pickedLoc);
       render();
       return;
     }
     if (act === 'party-date') { ui.party.date = el.getAttribute('data-date'); ui.party.time = ''; render(); return; }
     if (act === 'party-time') { ui.party.time = el.getAttribute('data-time'); render(); return; }
     if (act === 'party-pack') { ui.party.packageId = el.getAttribute('data-id'); render(); return; }
+    if (act === 'party-slot') { ui.party.slotId = el.getAttribute('data-id'); render(); return; }
+    if (act === 'party-pack-live') {
+      ui.party.packageId = el.getAttribute('data-id');
+      // Clamp the guest count to the chosen package's capacity.
+      var cp = partyCatalogPackage(ui.party.packageId);
+      if (cp && cp.guestCapacity != null && Number(ui.party.guestCount) > cp.guestCapacity) ui.party.guestCount = cp.guestCapacity;
+      render();
+      return;
+    }
+    if (act === 'party-addon') {
+      var aid = el.getAttribute('data-id');
+      var at = ui.party.addons.indexOf(aid);
+      if (at >= 0) ui.party.addons.splice(at, 1); else ui.party.addons.push(aid);
+      render();
+      return;
+    }
+    if (act === 'party-live-waiver') { ui.party.waiverOk = !!el.checked; render(); return; }
     if (act === 'party-back') { ui.partyStep = Math.max(1, ui.partyStep - 1); render(); return; }
     if (act === 'party-next') { ui.partyStep = 3; render(); return; }
     if (act === 'party-confirm') { confirmParty(who); return; }
+    if (act === 'party-confirm-live') { confirmPartyLive(who); return; }
     if (act === 'party-host') { ui.partyHost = el.getAttribute('data-id') || ''; ui.tab = 'parties'; render(); return; }
     if (act === 'party-host-back') { ui.partyHost = ''; render(); return; }
     if (act === 'party-copy') {
@@ -2356,6 +2626,7 @@ function hostPanel() {
       return;
     }
     if (event.target.id === 'msg-draft') ui.draft = event.target.value;
+    if (event.target.id === 'party-guest') { setPartyGuestCount(event.target.value); updatePartyGuestDependents(); }
   });
   render();
 })();
