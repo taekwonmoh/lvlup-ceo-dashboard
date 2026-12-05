@@ -2178,6 +2178,14 @@
     if (window.CrmScheduler && uiLib.dataMode() === 'live' && !ui.schedLiveLoaded) {
       ui.schedLiveLoaded = true;
       window.CrmScheduler.reloadLive(schedCtx());
+      // Rank-events: load the real private-lesson credit setting into the card.
+      uiLib.api('/v1/rank-events/private-lesson').then(function (res) {
+        if (res && res.ok && res.body && res.body.classesPerLesson != null && !res.body.placeholder) {
+          store.privateLessonClasses = String(res.body.classesPerLesson);
+          save();
+          render();
+        }
+      });
     }
     var viewChips = ['day', 'week', 'month'].map(function (view) {
       return '<button type="button" class="chip' + (ui.view === view ? ' on' : '') + '" data-act="view" data-view="' + view + '">' + esc(view[0].toUpperCase() + view.slice(1)) + '</button>';
@@ -2197,7 +2205,7 @@
       '<p class="lede">' + esc(scheduleWhere) + '. ' + (classesOn ? 'Tap a class for the sample roster.' : 'Camps, tests, and nights out for this school.') + '</p></div>' +
       '<button type="button" class="big primary sched-add" data-act="event-new">+ Event</button></div>';
     var classPane = '<p class="note sched-note">👀 This is the live class list families book from in their app — changes here are what they see.</p>' +
-      (window.CrmRankEvents ? window.CrmRankEvents.privateLessonHtml(esc, store.privateLessonClasses) : '') +
+      (window.CrmRankEvents ? window.CrmRankEvents.privateLessonHtml(esc, store.privateLessonClasses, { live: uiLib.dataMode() === 'live' }) : '') +
       (formOpen ? manager : '') +
       dayStrip() +
       '<div class="chips sched-views" role="group" aria-label="Calendar view">' + viewChips + '</div>' + viewBody() +
@@ -5749,6 +5757,19 @@
       });
       store.rankLedger = { ranks: applied.ranks, tournaments: applied.tournaments };
       row.rankEventPreview = applied.results;
+      // Live mode: record the rank-advancement / tournament results through the
+      // gated backend. It shares this same engine, so the server math matches the
+      // preview above. It persists rank_event_applications only when
+      // RANK_EVENT_APPLY_ENABLED is on AND the event + members are real uuids;
+      // sample events return a preview and write nothing. Never charges.
+      if (uiLib.dataMode() === 'live' && uiLib.token()) {
+        uiLib.api('/v1/rank-events/preview', {
+          method: 'POST',
+          body: { event: { id: row.id, date: row.date, rankAdvancement: rankAdvancement, tournament: tournament }, students: students, prior: ledger },
+        }).then(function (res) {
+          if (res && res.ok && res.body && res.body.persisted) toast('ok', 'Recorded the rank results on the live studio.');
+        });
+      }
       (applied.results || []).forEach(function (item) {
         var credit = item.tournament && item.tournament.credit;
         if (!credit || !credit.matchedRequirement || credit.division !== 'champion') return;
@@ -6461,6 +6482,19 @@
     if (event.target.id === 'private-lesson-classes') {
       store.privateLessonClasses = event.target.value;
       save();
+      // Live mode: persist the credit through the gated backend, debounced so a
+      // keystroke run is one PATCH. While RANK_EVENT_APPLY_ENABLED is off the
+      // route returns disabled (503) and nothing is written — the card's note
+      // already says the live edit is validated-only until then.
+      if (uiLib.dataMode() === 'live' && uiLib.token()) {
+        var value = event.target.value;
+        if (ui._plTimer) clearTimeout(ui._plTimer);
+        ui._plTimer = setTimeout(function () {
+          uiLib.api('/v1/rank-events/private-lesson', { method: 'PATCH', body: { classesPerLesson: value } }).then(function (res) {
+            if (res && res.ok && res.body && res.body.writeEnabled) toast('ok', 'Saved the private-lesson credit.');
+          });
+        }, 600);
+      }
       return;
     }
     if (event.target.getAttribute && event.target.getAttribute('data-attend')) {
