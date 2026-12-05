@@ -1223,6 +1223,36 @@ function isoTime(value: string): string {
   return m ? m[1] + ':' + m[2] : '00:00';
 }
 
+// A timestamptz column can arrive as a Date (node-pg) or an ISO string. These
+// normalize either: the stored instant as a UTC ISO string, and the wall-clock
+// date/time in America/Chicago (the brand's timezone) for display.
+function instantIso(value: unknown): string {
+  if (!value) return '';
+  const d = value instanceof Date ? value : new Date(String(value));
+  return Number.isNaN(d.getTime()) ? String(value) : d.toISOString();
+}
+function chicagoParts(value: unknown): { day: string; time: string } | null {
+  if (!value) return null;
+  const d = value instanceof Date ? value : new Date(String(value));
+  if (Number.isNaN(d.getTime())) return null;
+  const fmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+  const m: Record<string, string> = {};
+  for (const part of fmt.formatToParts(d)) m[part.type] = part.value;
+  const hour = m.hour === '24' ? '00' : m.hour;
+  return { day: `${m.year}-${m.month}-${m.day}`, time: `${hour}:${m.minute}` };
+}
+function chicagoDay(value: unknown): string {
+  const p = chicagoParts(value);
+  return p ? p.day : isoDay(String(value ?? ''));
+}
+function chicagoTime(value: unknown): string {
+  const p = chicagoParts(value);
+  return p ? p.time : isoTime(String(value ?? ''));
+}
+
 function packageFromRow(row: PackageRow): PartyPackageOption {
   const priceCents = Math.max(0, Number(row.price_cents ?? 0));
   return {
@@ -1237,10 +1267,10 @@ function packageFromRow(row: PackageRow): PartyPackageOption {
 }
 
 function slotFromRow(row: SlotRow): PartySlotOption {
-  const startsAt = String(row.starts_at || '');
-  const endsAt = String(row.ends_at || '');
-  const date = isoDay(startsAt);
-  const time = isoTime(startsAt);
+  const startsAt = instantIso(row.starts_at);
+  const endsAt = instantIso(row.ends_at);
+  const date = chicagoDay(row.starts_at);
+  const time = chicagoTime(row.starts_at);
   return {
     slotId: String(row.id),
     locationId: String(row.location_id || ''),
@@ -1655,8 +1685,8 @@ function startResultFrom(
   slot: PartySlotOption | undefined,
   reused: boolean,
 ): StartBookingResult {
-  const date = slot ? slot.date : isoDay(String(row.party_starts_at || ''));
-  const time = slot ? slot.time : isoTime(String(row.party_starts_at || ''));
+  const date = slot ? slot.date : chicagoDay(row.party_starts_at);
+  const time = slot ? slot.time : chicagoTime(row.party_starts_at);
   return {
     bookingKey: row.booking_key,
     status: 'booked',
@@ -1682,9 +1712,9 @@ function startResultFrom(
 
 /** One VEVENT for the party, reusing the shared icsVevent builder. */
 export function partyBookingCalendar(loaded: LoadedPartyBooking): string {
-  const date = isoDay(String(loaded.booking.party_starts_at || ''));
-  const time = isoTime(String(loaded.booking.party_starts_at || ''));
-  const endDate = loaded.booking.party_ends_at ? isoDay(String(loaded.booking.party_ends_at)) : date;
+  const date = chicagoDay(loaded.booking.party_starts_at);
+  const time = chicagoTime(loaded.booking.party_starts_at);
+  const endDate = loaded.booking.party_ends_at ? chicagoDay(loaded.booking.party_ends_at) : date;
   const school = schoolLabel(String(loaded.booking.location_id || ''));
   return [
     'BEGIN:VCALENDAR',
@@ -1839,6 +1869,46 @@ export async function completePartyBooking(
 // --- Public dispatcher (no auth) --------------------------------------------
 
 /** True for any /v1/public/party-booking/* path. */
+/** GET /v1/parties/bookings — staff list of real party bookings. */
+export function isStaffPartyListPath(method: string, parts: string[]): boolean {
+  return method === 'GET' && parts[0] === 'v1' && parts[1] === 'parties' && parts[2] === 'bookings' && parts.length === 3;
+}
+
+/**
+ * List real party_bookings for staff, scoped to the actor's Go Ninja schools.
+ * Read-only; never charges. locationId '' lists every school the actor can see.
+ */
+export async function listStaffPartyBookings(
+  pool: SqlPool,
+  actor: ActorLike,
+  locationId: string,
+): Promise<{ status: number; body: unknown }> {
+  assertStaff(actor);
+  const loc = String(locationId || '');
+  if (loc) assertGoNinja(loc);
+  const rows = await pool.query(
+    `select ${BOOKING_COLUMNS} from party_bookings
+     where ($1 = '' or location_id = $1)
+     order by party_starts_at desc nulls last limit 200`,
+    [loc],
+  );
+  const bookings = (rows.rows as BookingRow[])
+    .filter(r => canSee(actor, String(r.location_id)))
+    .map(r => ({
+      bookingKey: String(r.booking_key),
+      locationId: String(r.location_id),
+      school: schoolLabel(String(r.location_id)),
+      packageName: String(r.package_name || ''),
+      childName: String(r.child_name || ''),
+      guestCount: Number(r.guest_count || 0),
+      when: prettyPartyWhen(chicagoDay(r.party_starts_at), chicagoTime(r.party_starts_at)),
+      status: String(r.status || ''),
+      paymentStatus: String(r.payment_status || ''),
+      charged: r.charged === true,
+    }));
+  return { status: 200, body: { bookings, charges: false } };
+}
+
 export function isPartyBookingPath(parts: string[]): boolean {
   return parts[0] === 'v1' && parts[1] === 'public' && parts[2] === 'party-booking';
 }

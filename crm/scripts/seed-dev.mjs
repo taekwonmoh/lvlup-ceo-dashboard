@@ -77,4 +77,54 @@ const n = async (t) => (await pool.query(`select count(*)::int c from ${t}`)).ro
 console.log(`Seeded from ${parsed.members.length} rows →`,
   `families=${await n('families')} members=${await n('members')} memberships=${await n('memberships')} plans=${await n('plans')}`);
 console.log('matched active/hold:', result.matched ?? '(see summary)');
+
+// Go Ninja birthday-party catalog: packages + bookable weekend slots. This makes
+// GET /v1/public/party-booking/options return real data so the booking flow works
+// end to end in the local stack. Dev-only synthetic data; guarded so a re-run on
+// an existing DB does not duplicate. Nothing here is a booking or a charge.
+async function seedPartyCatalog() {
+  const PACKAGES = [
+    { name: 'Ninja Warrior Party', durationMin: 90, priceCents: 29900, depositCents: 5000, guestCapacity: 15 },
+    { name: 'Ninja Deluxe Party', durationMin: 120, priceCents: 39900, depositCents: 7500, guestCapacity: 25 },
+  ];
+  // Upcoming Saturdays + Sundays, two time blocks each, for ~4 weeks.
+  function weekendSlots(fromDays, weeks) {
+    const out = [];
+    const base = new Date();
+    base.setUTCHours(0, 0, 0, 0);
+    for (let d = fromDays; d < fromDays + weeks * 7; d += 1) {
+      const day = new Date(base.getTime() + d * 86400000);
+      const dow = day.getUTCDay(); // 0 Sun .. 6 Sat
+      if (dow !== 0 && dow !== 6) continue;
+      const iso = day.toISOString().slice(0, 10);
+      for (const start of ['11:00', '14:00']) {
+        out.push({ iso, start });
+      }
+    }
+    return out;
+  }
+  const slots = weekendSlots(2, 4);
+  for (const loc of ['goninjaW', 'goninjaV']) {
+    const has = (await pool.query(`select 1 from party_packages where location_id = $1 limit 1`, [loc])).rowCount;
+    if (has) continue;
+    for (const p of PACKAGES) {
+      await pool.query(
+        `insert into party_packages (location_id, name, duration_min, price_cents, deposit_cents, active, brand, guest_capacity)
+         values ($1,$2,$3,$4,$5,true,'goninja',$6)`,
+        [loc, p.name, p.durationMin, p.priceCents, p.depositCents, p.guestCapacity],
+      );
+    }
+    for (const s of slots) {
+      await pool.query(
+        `insert into party_slots (location_id, starts_at, ends_at, status)
+         values ($1, ($2::text || ' ' || $3::text)::timestamp at time zone 'America/Chicago',
+                     ($2::text || ' ' || $3::text)::timestamp at time zone 'America/Chicago' + interval '120 minutes', 'open')`,
+        [loc, s.iso, s.start],
+      );
+    }
+  }
+}
+await seedPartyCatalog();
+console.log('party catalog:',
+  `packages=${await n('party_packages')} slots=${await n('party_slots')}`);
 await pool.end();
