@@ -1,11 +1,18 @@
 /**
- * Profile edit API. Dry-run only.
- * PROFILE_EDIT_ENABLED and MEMBER_SELF_EDIT_ENABLED stay off.
- * This module never receives a database pool and never deletes a person.
+ * Profile edit API.
+ *
+ * Every action still runs through the sample engine for the preview (demo mode,
+ * sample ids, or a flag that is off). When a real member uuid is edited and the
+ * matching write flag is on, the `edit` action additionally PERSISTS the scalar
+ * members columns + a profile_audit row via applyRealProfileEdit — gated, scoped
+ * to the real actor, and never charging or calling an outside service. Household,
+ * contact, tag, note, and photo edits stay preview-only here.
  */
 import '../lib/profile-edit.js';
 import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
+import type { SqlPool } from './query.ts';
+import { applyRealProfileEdit } from './profile-edit-apply.ts';
 
 type ProfileEnv = {
   PROFILE_EDIT_ENABLED?: string;
@@ -89,8 +96,35 @@ export async function handleProfileEdit(input: {
   actor: Actor | null;
   body: Record<string, unknown>;
   env: ProfileEnv;
+  pool?: SqlPool;
 }) {
   if (!input.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+
+  // Real persistence path: a single-member `edit` of a real member uuid. When
+  // the write flag is off this still validates and reports what would change
+  // (persisted:false); when on it writes the scalar columns + audit. A sample id
+  // returns null here and falls through to the preview engine below.
+  if (input.parts[2] === 'edit' && input.method === 'POST' && input.pool) {
+    const outcome = await applyRealProfileEdit({ pool: input.pool, actor: input.actor, env: input.env, body: input.body });
+    if (outcome) {
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          dryRun: !outcome.persisted,
+          persisted: outcome.persisted,
+          enabled: outcome.enabled,
+          charged: false,
+          memberId: outcome.memberId,
+          changedFields: outcome.changedFields,
+          unpersistedFields: outcome.unpersistedFields,
+          flags: lib.flags(),
+          configuredProfileEdit: input.env.PROFILE_EDIT_ENABLED === '1',
+          configuredMemberSelfEdit: input.env.MEMBER_SELF_EDIT_ENABLED === '1',
+        },
+      };
+    }
+  }
   const configuredProfileEdit = input.env.PROFILE_EDIT_ENABLED === '1';
   const configuredMemberSelfEdit = input.env.MEMBER_SELF_EDIT_ENABLED === '1';
   const role = profileRole(input.actor);

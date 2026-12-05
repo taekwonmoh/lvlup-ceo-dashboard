@@ -763,6 +763,7 @@ export async function dispatchCrm(input: {
         actor,
         body: await readJson(),
         env,
+        pool: pool as unknown as SqlPool,
       });
     }
     if (isClassSchedulerPath(method, parts)) {
