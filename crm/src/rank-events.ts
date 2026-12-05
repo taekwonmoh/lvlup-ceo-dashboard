@@ -68,6 +68,7 @@ export async function handleRankEvents(input: {
   const api = engine();
   const head = input.parts[2];
 
+  // Confirmed 2027 testing cycles for the staff preview. Read only.
   if (input.method === 'GET' && head === 'testing-cycles') {
     return {
       status: 200,
