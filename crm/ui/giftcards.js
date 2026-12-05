@@ -65,7 +65,27 @@
   function save(cards) {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(cards)); } catch (e) { /* private mode */ }
   }
-  function list() { return load().slice().sort(function (a, b) { return (b.issuedAt || 0) - (a.issuedAt || 0); }); }
+  // Live wiring: when the staff desk is in live mode it passes an api fn via
+  // configure(); issue/redeem then go to the real gift-card backend (gated by
+  // GIFT_CARDS_ENABLED), and the list reads from the server. Demo mode is unchanged.
+  var apiFn = null;
+  var isLive = false;
+  var serverCards = null; // cached GET /v1/giftcards result in live mode
+  function configure(ctx) {
+    apiFn = ctx && ctx.api ? ctx.api : null;
+    isLive = !!(ctx && ctx.live && apiFn);
+  }
+  function refreshServer() {
+    if (!isLive || !apiFn) return;
+    apiFn('/v1/giftcards').then(function (res) {
+      if (res && res.ok && res.body && res.body.cards) { serverCards = res.body.cards; renderDesk(); }
+    });
+  }
+
+  function list() {
+    if (isLive && serverCards) return serverCards.slice();
+    return load().slice().sort(function (a, b) { return (b.issuedAt || 0) - (a.issuedAt || 0); });
+  }
   function lookup(code) {
     var c = normalizeCode(code);
     return load().filter(function (card) { return card.code === c; })[0] || null;
@@ -122,6 +142,7 @@
     var host = document.getElementById('gc-desk-root');
     if (!host) { host = document.createElement('div'); host.id = 'gc-desk-root'; document.body.appendChild(host); }
     renderDesk();
+    if (isLive) refreshServer();
     document.addEventListener('keydown', escClose);
   }
   function closeDesk() {
@@ -196,6 +217,17 @@
       else if (act === 'note') el.addEventListener('input', function () { deskState.note = el.value; });
       else if (act === 'brand') el.addEventListener('click', function () { deskState.brand = el.getAttribute('data-v'); renderDesk(); });
       else if (act === 'issue') el.addEventListener('click', function () {
+        if (isLive && apiFn) {
+          var cents = parseAmount(deskState.amount);
+          if (!Number.isFinite(cents) || cents <= 0) { deskState.error = 'Enter a dollar amount.'; renderDesk(); return; }
+          apiFn('/v1/giftcards', { method: 'POST', body: { amountCents: cents, brand: deskState.brand, recipient: deskState.recipient, note: deskState.note } }).then(function (res) {
+            if (res.offline) { deskState.error = 'The sandbox API is offline. Nothing was issued.'; renderDesk(); return; }
+            if (res.body && res.body.disabled) { deskState.error = 'Gift cards are gated off (GIFT_CARDS_ENABLED=0). Nothing was issued.'; renderDesk(); return; }
+            if (!res.ok || !res.body || !res.body.card) { deskState.error = (res.body && res.body.error && res.body.error.message) || 'Could not issue the card.'; renderDesk(); return; }
+            deskState.issued = res.body.card; deskState.error = ''; refreshServer(); renderDesk();
+          });
+          return;
+        }
         var res = issue({ amount: deskState.amount, recipient: deskState.recipient, note: deskState.note, brand: deskState.brand });
         if (res.error) { deskState.error = res.error; renderDesk(); return; }
         deskState.issued = res.card; deskState.error = ''; renderDesk();
@@ -209,6 +241,15 @@
         var code = el.getAttribute('data-code');
         var cents = parseAmount(deskState.redeemAmt);
         if (!Number.isFinite(cents)) { deskState.redeemError = 'Enter an amount.'; deskState.redeemOk = ''; renderDesk(); return; }
+        if (isLive && apiFn) {
+          apiFn('/v1/giftcards/' + encodeURIComponent(normalizeCode(code)) + '/redeem', { method: 'POST', body: { amountCents: cents, use: deskState.redeemFor || USES[0] } }).then(function (res) {
+            if (res.offline) { deskState.redeemError = 'The sandbox API is offline. Nothing was applied.'; deskState.redeemOk = ''; renderDesk(); return; }
+            if (res.body && res.body.disabled) { deskState.redeemError = 'Gift cards are gated off (GIFT_CARDS_ENABLED=0). Nothing was applied.'; deskState.redeemOk = ''; renderDesk(); return; }
+            if (!res.ok || !res.body) { deskState.redeemError = (res.body && res.body.error && res.body.error.message) || 'Could not apply the card.'; deskState.redeemOk = ''; renderDesk(); return; }
+            deskState.redeemError = ''; deskState.redeemOk = money(res.body.appliedCents) + ' (' + money(res.body.remainingCents) + ' left)'; deskState.redeemAmt = ''; refreshServer(); renderDesk();
+          });
+          return;
+        }
         var res = redeem(code, cents, deskState.redeemFor || USES[0]);
         if (res.error) { deskState.redeemError = res.error; deskState.redeemOk = ''; renderDesk(); return; }
         deskState.redeemError = ''; deskState.redeemOk = money(res.applied) + ' (' + money(res.remaining) + ' left)'; deskState.redeemAmt = ''; renderDesk();
@@ -352,7 +393,7 @@
   }
 
   root.CrmGiftCards = {
-    issue: issue, redeem: redeem, lookup: lookup, list: list,
+    issue: issue, redeem: redeem, lookup: lookup, list: list, configure: configure,
     parseAmount: parseAmount, redeemAmount: redeemAmount, giftUrl: giftUrl,
     openDesk: openDesk, closeDesk: closeDesk, mountPhone: mountPhone, mountBuy: mountBuy,
   };

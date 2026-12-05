@@ -68,6 +68,7 @@ import { handleReviewAutomation, isReviewAutomationPath } from '../../src/review
 import { handleIncidents, isIncidentsPath } from '../../src/incidents.ts';
 import { handleHouseholdDiscounts, isHouseholdDiscountsPath } from '../../src/household-discount-rules.ts';
 import { handleGymdeskSettings, isGymdeskSettingsPath } from '../../src/gymdesk-settings-store.ts';
+import { handleGiftcards, isGiftcardsPath } from '../../src/giftcards-store.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -252,6 +253,7 @@ export type CrmRuntimeEnv = {
   INCIDENTS_ENABLED?: string;
   HOUSEHOLD_DISCOUNTS_ENABLED?: string;
   GYMDESK_SETTINGS_ENABLED?: string;
+  GIFT_CARDS_ENABLED?: string;
   /** Staff Add/Edit/Delete Event persistence (events-admin). Off ('0', default) keeps
    *  the create/edit/delete path a PREVIEW: it validates + maps the dashboard form and
    *  returns the event, but persists NOTHING. On ('1') it INSERTs/UPDATEs/DELETEs the
@@ -1109,6 +1111,20 @@ export async function dispatchCrm(input: {
     // but persists nothing. Config only; nothing here charges, credits, or sends.
     if (isHouseholdDiscountsPath(method, parts)) {
       return await handleHouseholdDiscounts({
+        method,
+        parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Gift cards (stored-value). Issue / look up / list / redeem. WRITES gated OFF by
+    // GIFT_CARDS_ENABLED (default '0') — while off they return { disabled: true } and
+    // persist nothing. A gift card is an internal balance ledger: nothing here charges,
+    // authorizes, or touches a card/gateway.
+    if (isGiftcardsPath(method, parts)) {
+      return await handleGiftcards({
         method,
         parts,
         actor,
