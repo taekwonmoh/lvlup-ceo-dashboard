@@ -280,6 +280,10 @@ export type CrmRuntimeEnv = {
   CRM_PUBLIC_BASE_URL?: string;
   UNSUBSCRIBE_MAILTO?: string;
   CRM_ALLOW_LOCAL_TOKENS?: string;
+  /** "1" limits this Worker to the allowlist. Any other value, including unset, is not parked. */
+  CRM_PARKED?: string;
+  /** Comma-separated emails (and phone numbers, for outbound SMS) allowed while parked. */
+  CRM_PARKED_ALLOWLIST?: string;
   CRM_TOKEN_SECRET?: string;
   FIREBASE_PROJECT_ID?: string;
   /** Optional build marker surfaced on `/v1/health` (never a secret). */
