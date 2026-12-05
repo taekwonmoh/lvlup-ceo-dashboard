@@ -67,6 +67,41 @@ var over `--url` in shared shells so the URL does not land in your shell history
 
 ---
 
+## 1a. Apply order — never rename a migration file
+
+The CLI reads **only** `crm/migrations/*.sql`. It applies those files in
+**lexical filename order** (`listMigrationFiles` sorts the names, then
+`migrate` runs each one that is not already recorded). `schema_migrations.name`
+is that filename. A later run skips a name that is already in the table.
+
+`crm/supabase/migrations/` is a **stale copy**. Do not apply it. The note in
+that folder says the same thing. New SQL goes in `crm/migrations/` only.
+
+**Never rename an applied file.** The filename is the identity of the
+migration. Renaming it makes the runner treat the new name as pending and run
+the SQL again, while the old name stays behind as a row with no matching file
+(the `[?]` line in `migrate:status`). Do not renumber a file to "fix" a gap
+or a shared number. Do not edit a file that has already been applied to a
+database you care about; add a new `NNN_*.sql` instead.
+
+**Do not reuse a migration number.** One number, one new file. Four numbers
+already have more than one file, from before this rule. Those filenames are
+grandfathered and must stay exactly as they are:
+
+| Number | Files (applied in this lexical order) |
+|---|---|
+| 016 | `016_marketing_spend_attrition.sql`, then `016_studio_ops.sql` |
+| 017 | `017_cross_brand_event_visibility.sql`, then `017_growth_desk.sql` |
+| 025 | `025_class_scheduler.sql`, then `025_event_public_links.sql` |
+| 026 | `026_party_rsvp.sql`, then `026_profile_editing.sql`, then `026_waivers.sql` |
+
+A new file that reuses any number, including 016, 017, 025, or 026, fails CI
+(`crm/test/migration-numbers.test.ts`). A brand-new number that no file uses
+yet is the next migration. Open pull requests may already be holding a
+number; look before you pick one.
+
+---
+
 ## 2. Provision the prod Supabase project
 
 Owner-only (Mike's Supabase account):
