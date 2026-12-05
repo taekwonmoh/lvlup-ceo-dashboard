@@ -448,3 +448,66 @@ test('the worker serves the dry-run scheduler without a database', async () => {
   assert.equal(json.charges, false);
   assert.equal(json.persisted, false);
 });
+
+// ---- Live schedule bridge: class_templates <-> sandbox series ----
+// These wire the builder UI to the gated backend (src/class-schedule.ts).
+// The field mapping must round-trip and the program enum must be respected.
+
+const bridge = engine as unknown as {
+  templateToSeries: (row: Record<string, unknown>) => Record<string, unknown>;
+  seriesToTemplate: (row: Record<string, unknown>) => Record<string, unknown> | null;
+  liveProgramOf: (code: string) => string | null;
+  sandboxProgramOf: (p: string) => string;
+};
+
+const sampleTemplateRow = {
+  id: 'abc-123', location_id: 'waunakee', program: 'taekwondo', title: 'Little Tigers',
+  weekdays: [1, 3, 5], weekday: 1, start_local: '16:30', duration_min: 45, capacity: 20,
+  waitlist_capacity: 4, instructors: ['Alex Sample'], room: 'Mat', rank_range: null,
+  age_min: 5, age_max: 9, credit_weight: 1, credit_program: 'taekwondo', fee_mode: 'free',
+  price_cents: 0, drop_in_cents: null, book_open_hours: 168, book_close_min: 0,
+  cancel_cutoff_min: 120, session_kind: 'class', plan_codes: [], week_of_month: null,
+  starts_on: '2026-12-07', ends_on: null, active: true,
+};
+
+test('templateToSeries maps a backend row and keeps the real template id', () => {
+  const s = bridge.templateToSeries(sampleTemplateRow);
+  assert.equal(s.templateId, 'abc-123');
+  assert.equal(s.programCode, 'songahm'); // taekwondo -> sandbox code
+  assert.equal(s.startLocal, '16:30');
+  assert.equal(s.durationMin, 45);
+  assert.deepEqual(s.weekdays, [1, 3, 5]);
+  assert.equal(s.waitlistSize, 4);
+  assert.equal(s.ageMin, 5);
+  assert.equal(s.kind, 'class');
+});
+
+test('seriesToTemplate produces the backend body with the live program enum', () => {
+  const s = bridge.templateToSeries(sampleTemplateRow);
+  const body = bridge.seriesToTemplate(s)!;
+  assert.equal(body.program, 'taekwondo'); // sandbox songahm -> enum
+  assert.equal(body.title, 'Little Tigers');
+  assert.deepEqual(body.weekdays, [1, 3, 5]);
+  assert.equal(body.startLocal, '16:30');
+  assert.equal(body.durationMin, 45);
+  assert.equal(body.capacity, 20);
+  assert.equal(body.waitlistCapacity, 4);
+  assert.equal(body.sessionKind, 'class');
+  assert.equal(body.feeMode, 'free');
+  assert.equal(body.startsOn, '2026-12-07');
+});
+
+test('program enum round-trips for the four shared programs', () => {
+  for (const [sandbox, live] of [['songahm', 'taekwondo'], ['mini_tiger', 'mini_tigers'], ['tiger', 'tigers'], ['goninja', 'goninja']]) {
+    assert.equal(bridge.liveProgramOf(sandbox), live);
+    assert.equal(bridge.sandboxProgramOf(live), sandbox);
+  }
+});
+
+test('sandbox-only programs have no live equivalent (save is blocked)', () => {
+  assert.equal(bridge.liveProgramOf('fitboxing'), null);
+  assert.equal(bridge.liveProgramOf('competition'), null);
+  const s = bridge.templateToSeries(sampleTemplateRow);
+  s.programCode = 'fitboxing';
+  assert.equal(bridge.seriesToTemplate(s), null); // refused, not mis-mapped
+});

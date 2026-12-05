@@ -68,6 +68,21 @@
   };
   var PATCH_KEYS = ['title', 'startLocal', 'durationMin', 'room', 'instructors', 'capacity', 'waitlistSize', 'ageMin', 'ageMax', 'creditWeight', 'creditProgram', 'feeMode', 'priceCents', 'dropInCents', 'bookOpenHours', 'bookCloseMin', 'cancelCutoffMin', 'rankRange', 'programs', 'planIds', 'access', 'gateLabel', 'kind', 'weekdays', 'endsOn', 'visibility', 'weekOfMonth'];
 
+  // Live schedule bridge. The backend class_templates.program is a fixed enum
+  // (taekwondo, mini_tigers, tigers, leadership, goninja). The sandbox has a
+  // richer program list; four map 1:1, and fitboxing/competition have no live
+  // equivalent yet — those stay sandbox-only (liveProgramOf returns null, and a
+  // save tells the user). leadership shows as Taekwondo in the builder.
+  var LIVE_PROGRAM = { songahm: 'taekwondo', mini_tiger: 'mini_tigers', tiger: 'tigers', goninja: 'goninja' };
+  var SANDBOX_PROGRAM = { taekwondo: 'songahm', mini_tigers: 'mini_tiger', tigers: 'tiger', goninja: 'goninja', leadership: 'songahm' };
+
+  function liveProgramOf(code) {
+    return Object.prototype.hasOwnProperty.call(LIVE_PROGRAM, String(code)) ? LIVE_PROGRAM[String(code)] : null;
+  }
+  function sandboxProgramOf(programEnum) {
+    return SANDBOX_PROGRAM[String(programEnum)] || 'songahm';
+  }
+
   function fail(message) { throw new Error(message); }
 
   function clone(value) { return JSON.parse(JSON.stringify(value)); }
@@ -557,7 +572,7 @@
   }
 
   function emptyState() {
-    return { oneOffs: [], closures: [], seriesPatches: [], customSeries: [], checkins: [] };
+    return { oneOffs: [], closures: [], seriesPatches: [], customSeries: [], checkins: [], liveSeries: null };
   }
 
   function ensureState(state) {
@@ -567,12 +582,17 @@
     bag.seriesPatches = bag.seriesPatches || [];
     bag.customSeries = bag.customSeries || [];
     bag.checkins = bag.checkins || [];
+    if (bag.liveSeries === undefined) bag.liveSeries = null;
     return bag;
   }
 
   function materializeSeries(state) {
     var bag = ensureState(state);
-    var rows = sampleSeries().concat(bag.customSeries || []);
+    // In live mode the builder shows real templates loaded from the backend
+    // (bag.liveSeries). Until that load runs, or in the sandbox, it shows the
+    // sample series. customSeries holds unsaved sandbox drafts and is additive.
+    var base = bag.liveSeries ? bag.liveSeries.slice() : sampleSeries();
+    var rows = base.concat(bag.customSeries || []);
     var patches = bag.seriesPatches.slice().sort(function (a, b) {
       return String(a.date).localeCompare(String(b.date));
     });
@@ -1078,7 +1098,10 @@ function accessOk(person, row) {
     var list = mine.slice(0, 8).map(function (row) {
       return '<button type="button" class="rowbtn" data-act="sched-edit-series" data-origin="' + esc(row.originId) + '"><span><strong>' + esc(row.title) + '</strong><span class="meta">' + esc(row.startLocal) + ' · ' + esc(row.gateLabel) + ' · ' + esc(creditLabel(row.creditWeight)) + '</span></span></button>';
     }).join('');
-    return tools + '<section class="card sched-manager" id="sched-manager"><h2>Recurring classes</h2><p class="meta">' + esc(String(mine.length)) + ' templates at this school. Sample schedule only.</p>' + list + '</section>';
+    var count = mine.length;
+    var noun = count === 1 ? ' template' : ' templates';
+    var source = ctx.live ? ' Live schedule.' : ' Sample schedule only.';
+    return tools + '<section class="card sched-manager" id="sched-manager"><h2>Recurring classes</h2><p class="meta">' + esc(String(count)) + noun + ' at this school.' + source + '</p>' + list + '</section>';
   }
 
   function formHtml(ctx) {
@@ -1265,6 +1288,144 @@ function accessOk(person, row) {
     return materializeSeries(state).filter(function (row) { return row.originId === originId || row.id === originId; })[0] || null;
   }
 
+  // ---- Live schedule bridge: class_templates <-> sandbox series ----
+
+  // A backend template row (snake_case) -> a sandbox series object. The real
+  // template id is kept on `templateId` so edit/publish can address it.
+  function templateToSeries(row) {
+    var weekdays = (row.weekdays && row.weekdays.length) ? row.weekdays.map(Number) : [Number(row.weekday)];
+    var built = series({
+      id: 'tpl-' + row.id,
+      originId: 'tpl-' + row.id,
+      locationId: row.location_id,
+      programCode: sandboxProgramOf(row.program),
+      title: row.title,
+      weekdays: weekdays,
+      weekOfMonth: row.week_of_month == null ? null : Number(row.week_of_month),
+      startLocal: row.start_local,
+      durationMin: Number(row.duration_min),
+      startsOn: row.starts_on || undefined,
+      endsOn: row.ends_on || null,
+      room: row.room || 'Mat',
+      instructors: (row.instructors && row.instructors.length) ? row.instructors.slice() : undefined,
+      capacity: Number(row.capacity),
+      waitlistSize: row.waitlist_capacity == null ? 0 : Number(row.waitlist_capacity),
+      ageMin: row.age_min == null ? null : Number(row.age_min),
+      ageMax: row.age_max == null ? null : Number(row.age_max),
+      rankRange: row.rank_range || '',
+      creditWeight: row.credit_weight == null ? 1 : Number(row.credit_weight),
+      creditProgram: row.credit_program ? sandboxProgramOf(row.credit_program) : null,
+      feeMode: row.fee_mode || 'free',
+      priceCents: row.price_cents == null ? 0 : Number(row.price_cents),
+      dropInCents: row.drop_in_cents == null ? null : Number(row.drop_in_cents),
+      bookOpenHours: row.book_open_hours == null ? 168 : Number(row.book_open_hours),
+      bookCloseMin: row.book_close_min == null ? 0 : Number(row.book_close_min),
+      cancelCutoffMin: row.cancel_cutoff_min == null ? 120 : Number(row.cancel_cutoff_min),
+      kind: row.session_kind || 'class',
+      planIds: (row.plan_codes && row.plan_codes.length) ? row.plan_codes.slice() : [],
+      active: row.active !== false,
+    });
+    built.templateId = row.id;
+    return built;
+  }
+
+  // A sandbox series -> the backend template body. Returns null when the
+  // program has no live equivalent (fitboxing / competition).
+  function seriesToTemplate(row) {
+    var program = liveProgramOf(row.programCode);
+    if (!program) return null;
+    return {
+      locationId: row.locationId,
+      program: program,
+      title: row.title,
+      weekdays: (row.weekdays || []).slice(),
+      startLocal: row.startLocal,
+      durationMin: row.durationMin,
+      capacity: row.capacity,
+      waitlistCapacity: row.waitlistSize == null ? 0 : row.waitlistSize,
+      instructors: (row.instructors || []).slice(),
+      room: row.room || null,
+      rankRange: row.rankRange || null,
+      ageMin: row.ageMin == null ? null : row.ageMin,
+      ageMax: row.ageMax == null ? null : row.ageMax,
+      creditWeight: row.creditWeight == null ? 1 : row.creditWeight,
+      creditProgram: liveProgramOf(row.creditProgram) || null,
+      feeMode: row.feeMode || 'free',
+      priceCents: row.priceCents || 0,
+      dropInCents: row.dropInCents == null ? null : row.dropInCents,
+      bookOpenHours: row.bookOpenHours == null ? 168 : row.bookOpenHours,
+      bookCloseMin: row.bookCloseMin == null ? 0 : row.bookCloseMin,
+      cancelCutoffMin: row.cancelCutoffMin == null ? 120 : row.cancelCutoffMin,
+      sessionKind: row.kind || 'class',
+      planCodes: (row.planIds || []).slice(),
+      weekOfMonth: row.weekOfMonth || null,
+      startsOn: row.startsOn || null,
+      endsOn: row.endsOn || null,
+      active: row.active !== false,
+    };
+  }
+
+  // Load the live templates into the builder (bag.liveSeries) and re-render.
+  // Safe to call in demo mode — ctx.api resolves inert and nothing changes.
+  function reloadLive(ctx) {
+    if (!ctx || !ctx.live || !ctx.api) return Promise.resolve(false);
+    return ctx.api('/v1/schedule/templates').then(function (res) {
+      if (!res || !res.ok || !res.body || !res.body.templates) return false;
+      var bag = ensureState(ctx.store.scheduleState);
+      bag.liveSeries = res.body.templates.map(templateToSeries);
+      ctx.store.scheduleState = bag;
+      if (ctx.save) ctx.save();
+      if (ctx.render) ctx.render();
+      return true;
+    }).catch(function () { return false; });
+  }
+
+  // Create or update a template from a cleaned series, publish its window so
+  // real class_sessions appear (the booking + check-in paths read those), then
+  // reload. Gated: with SCHEDULE_BUILDER_ENABLED off the backend previews and
+  // persists nothing, and the toast says so. Never charges, never sends.
+  function saveLive(ctx, draft, saved, done) {
+    var body = seriesToTemplate(saved);
+    if (!body) {
+      ctx.toast('bad', 'The live schedule has no "' + (saved.programCode || 'that') + '" program yet. Switch the program, or keep it in the sandbox.');
+      return true;
+    }
+    var existingId = draft.templateId || (saved && saved.templateId) || null;
+    var path = existingId ? '/v1/schedule/templates/' + encodeURIComponent(existingId) : '/v1/schedule/templates';
+    var method = existingId ? 'PATCH' : 'POST';
+    ctx.api(path, { method: method, body: body }).then(function (res) {
+      if (!res || !res.ok || !res.body) {
+        ctx.toast('bad', 'The live schedule did not accept that class.');
+        return;
+      }
+      var persisted = res.body.persisted === true;
+      var id = existingId || res.body.id;
+      // Publish the recurrence window so sessions materialize. Default to eight
+      // weeks when the class is open-ended.
+      var from = saved.startsOn;
+      var through = saved.endsOn || addDays(saved.startsOn, 56);
+      function finishToast(pubPersisted) {
+        if (!persisted) {
+          ctx.toast('ok', 'Validated against the live schedule. Saving is gated off, so nothing was written.');
+        } else {
+          ctx.toast('ok', existingId ? 'Updated the live class and refreshed its sessions.' : 'Saved the class and scheduled its sessions.');
+        }
+        reloadLive(ctx);
+      }
+      if (id && from) {
+        ctx.api('/v1/schedule/templates/' + encodeURIComponent(id) + '/publish', { method: 'POST', body: { from: from, through: through } })
+          .then(function (pub) { finishToast(pub && pub.body && pub.body.persisted === true); })
+          .catch(function () { finishToast(false); });
+      } else {
+        finishToast(false);
+      }
+    }).catch(function () {
+      ctx.toast('bad', 'Could not reach the live schedule.');
+    });
+    ctx.render();
+    return true;
+  }
+
   function handle(act, el, ctx) {
     if (!act || act.indexOf('sched') !== 0 && act.indexOf('closure-') !== 0) return false;
     var ui = ctx.ui;
@@ -1333,6 +1494,14 @@ function accessOk(person, row) {
       try {
         var draft = readForm(ui.schedDraft || {});
         var saved = cleanSeries(draft);
+        // Live mode: the builder is backed by real class_templates. Create or
+        // update the template and publish its sessions through the backend
+        // (gated: previews only while the flag is off). The sandbox in-memory
+        // path below stays for demo mode.
+        if (ctx.live && ctx.api) {
+          ui.schedOpen = '';
+          return saveLive(ctx, draft, saved, done);
+        }
         if (!draft.originId) {
           saved.originId = saved.id;
           bag.customSeries.push(saved);
@@ -1481,6 +1650,11 @@ function accessOk(person, row) {
     checkInDecision: checkInDecision,
     closureNeedsPrompt: closureNeedsPrompt,
     cleanSeries: cleanSeries,
+    templateToSeries: templateToSeries,
+    seriesToTemplate: seriesToTemplate,
+    liveProgramOf: liveProgramOf,
+    sandboxProgramOf: sandboxProgramOf,
+    reloadLive: reloadLive,
     creditLabel: creditLabel,
     dollars: dollars,
     progressHtml: progressHtml,
