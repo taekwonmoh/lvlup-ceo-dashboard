@@ -26,6 +26,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { waiverGate, type WaiverEnforcementEnv } from './waiver-enforcement.ts';
 import { assertUuid, type SqlPool } from './query.ts';
 
 export type DoorCheckinEnv = { CHECKIN_ENABLED?: string };
@@ -94,7 +95,7 @@ export async function hasActiveMembershipAt(pool: SqlPool, memberId: string, loc
  *   duplicate — the same member already punched this session/day; no new row.
  * Rejections (unknown member, no membership, bad location/session) throw CrmError.
  */
-export async function recordCheckin(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>, env: DoorCheckinEnv) {
+export async function recordCheckin(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>, env: DoorCheckinEnv & WaiverEnforcementEnv) {
   // Flag-off path is inert: refuse before any database work so nothing is written.
   if (!checkinEnabled(env)) {
     return { status: 503, body: { error: { code: 'checkin_disabled', message: 'Door check-in is not enabled.' } } };
@@ -117,6 +118,14 @@ export async function recordCheckin(pool: SqlPool, actor: Actor | null, body: Re
   // train here; a lapsed/held membership is turned away at the door.
   if (!await hasActiveMembershipAt(pool, member.id, locationId)) {
     throw new CrmError(409, 'inactive_membership', 'That membership is not active at this school.');
+  }
+
+  // Waiver enforcement gate. Inert and query-free while WAIVER_ENFORCEMENT_ENABLED
+  // is off (the state this build ships in); when on, a member with a required
+  // waiver that is missing or needs a re-sign is turned away at the door.
+  const gate = await waiverGate(pool, env, member.id);
+  if (gate.enforced && !gate.allow) {
+    throw new CrmError(409, 'waiver_required', gate.reason || 'A required waiver is not signed for this member.');
   }
 
   // Optional class the arrival is for. Must belong to this school when given.
