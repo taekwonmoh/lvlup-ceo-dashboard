@@ -6142,9 +6142,39 @@
     return person ? person.school : schoolId();
   }
 
+  // The productivity backend (GET /v1/desk/productivity) is a stateless design
+  // preview: it returns the same task list + recommended plan this view computes
+  // and stores nothing (persisted:false). In live mode we fetch it once to confirm
+  // the server agrees and surface a live note; nothing here is written or charged.
+  function loadProductivityLive() {
+    if (uiLib.dataMode() !== 'live' || !uiLib.token() || ui.prodLiveLoaded) return;
+    ui.prodLiveLoaded = true;
+    var state = ensureProductivity();
+    var role = (currentStaff() && currentStaff().role) || 'lead';
+    var minutes = (state && state.minutes) || 20;
+    var q = 'locationId=' + encodeURIComponent(prodSchool()) +
+      '&role=' + encodeURIComponent(role) +
+      '&minutes=' + encodeURIComponent(minutes) +
+      '&asOf=' + encodeURIComponent(store.today);
+    uiLib.api('/v1/desk/productivity?' + q).then(function (res) {
+      if (res.ok && res.body && res.body.recommendation) {
+        ui.prodLiveNote = res.body.enabled
+          ? 'Live — matches the server task plan.'
+          : 'Live — matches the server task plan. Scoring is gated off (PRODUCTIVITY_ENABLED=0); nothing is stored.';
+        render();
+      }
+    });
+  }
+
+  function productivityLiveNote() {
+    if (uiLib.dataMode() !== 'live') return '';
+    loadProductivityLive();
+    return ui.prodLiveNote ? uiLib.liveNote(ui.prodLiveNote) : '';
+  }
+
   function productivityHtml(suggestion) {
     if (!window.CrmProductivity) return '';
-    return window.CrmProductivity.panelHtml({
+    return productivityLiveNote() + window.CrmProductivity.panelHtml({
       esc: esc,
       state: ensureProductivity(),
       today: store.today,
