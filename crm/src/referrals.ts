@@ -383,7 +383,11 @@ export async function handleReferrals(ctx: {
   // POST /v1/referrals/invite — member submits friends' phone/email.
   if (ctx.parts[2] === 'invite') {
     const body = ctx.body || {};
-    const referrerFamilyId = String(body.referrerFamilyId ?? body.familyId ?? body.referrer_family_id ?? '');
+    // A member's own app need not know its family UUID: default to the actor's
+    // first family when the caller omits it (staff must still name one).
+    const requestedFamilyId = String(body.referrerFamilyId ?? body.familyId ?? body.referrer_family_id ?? '');
+    const referrerFamilyId = requestedFamilyId
+      || ((ctx.actor.role !== 'admin' && ctx.actor.role !== 'staff') ? (ctx.actor.familyIds[0] ?? '') : '');
     if (!referrerFamilyId) throw new CrmError(400, 'bad_family', 'A referrerFamilyId is required.');
     assertFamilyScope(ctx.actor, referrerFamilyId);
     const contacts = Array.isArray(body.contacts) ? body.contacts : [];

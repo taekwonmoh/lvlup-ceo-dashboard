@@ -226,6 +226,23 @@ test('a guardian can invite for their own family and the hooks are staff-only', 
   }), /Staff only/);
 });
 
+test('a member app may omit the family: it defaults to the actor\'s own', async () => {
+  const db = mock();
+  const fam = actor('guardian', { familyIds: ['fam-1'] });
+  const ok = await handleReferrals({
+    method: 'POST', parts: ['v1', 'referrals', 'invite'], search: new URLSearchParams(), actor: fam,
+    body: { locationId: 'waunakee', contacts: [{ channel: 'email', contact: 'friend@example.test' }] }, // no referrerFamilyId
+    pool: db, env: { REFERRAL_ENABLED: '0' },
+  });
+  assert.equal(ok.status, 201);
+  // Staff still must name a family (no implicit family to default to).
+  await assert.rejects(() => handleReferrals({
+    method: 'POST', parts: ['v1', 'referrals', 'invite'], search: new URLSearchParams(), actor: actor('staff'),
+    body: { locationId: 'waunakee', contacts: [{ channel: 'email', contact: 'friend@example.test' }] },
+    pool: db, env: { REFERRAL_ENABLED: '0' },
+  }), /referrerFamilyId is required/);
+});
+
 test('migration 071 adds only referral_invites, is additive/gated, and never deploys / never charges', () => {
   const sql = readFileSync(join(root, '../migrations/071_referrals.sql'), 'utf8');
   assert.match(sql, /create table if not exists referral_invites/i);
