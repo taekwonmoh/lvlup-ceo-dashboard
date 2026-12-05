@@ -58,9 +58,10 @@
     { "type": "Text", "globs": ["**/*.csv"], "fallthrough": true }
   ],
 
-  // Public config (bucket a). Every gate ships OFF for the initial production deploy.
-  // Flip each one later, deliberately, in its own phase — never as part of standing up
-  // the deploy. CRM_ALLOW_LOCAL_TOKENS MUST stay "0" in prod.
+  // Public config. Every gate stays OFF. This example is also the shape for a
+  // parked test copy: CRM_PARKED is "1" here and "0" in the sandbox wrangler.jsonc.
+  // Wrangler does not load this file. Copy it only when standing up a separate
+  // Worker. CRM_ALLOW_LOCAL_TOKENS stays "0". AUTHORIZENET_MODE stays sandbox.
   "vars": {
     "AUTHORIZENET_MODE": "sandbox",
     "BILLING_CHARGES_ENABLED": "0",
@@ -73,7 +74,36 @@
     "EVENT_PUBLIC_BOOKING_ENABLED": "0",
     "PARTY_RSVP_ENABLED": "0",
     "PARTY_HOST_VIEW_DAYS": "7",
+    "PARTY_BOOKING_ENABLED": "0",
+    "CAMP_REGISTRATION_ENABLED": "0",
+    "CLASS_SCHEDULER_ENABLED": "0",
+    "SCHEDULE_BUILDER_ENABLED": "0",
+    "WAIVER_ENFORCEMENT_ENABLED": "0",
+    "PROFILE_EDIT_ENABLED": "0",
+    "MEMBER_SELF_EDIT_ENABLED": "0",
+    "CHECKIN_ENABLED": "0",
+    "BOOKING_ENABLED": "0",
+    "SHOP_IMPORT_LIVE_FETCH": "0",
+    "MEMBERS_PIPELINE_WRITE_ENABLED": "0",
+    "BULK_ACTIONS_ENABLED": "0",
+    "TIMECLOCK_ENABLED": "0",
+    "PAYROLL_ENABLED": "0",
+    "CONVERSION_BILLING_ENABLED": "0",
+    "PLAN_CATALOG_WRITE_ENABLED": "0",
+    "ADMIN_SETTINGS_WRITE_ENABLED": "0",
+    "MEMBERSHIP_LIFECYCLE_ENABLED": "0",
+    "RANK_SELF_SERVICE_ENABLED": "0",
+    "SOCIAL_POSTING_ENABLED": "0",
+    "EMAIL_BASKETS_ENABLED": "0",
+    "GROK_ATA_ENABLED": "0",
+    "DISCOUNTS_ENABLED": "0",
+    "REFERRAL_ENABLED": "0",
+    "EVENTS_WRITE_ENABLED": "0",
+    "RANK_EVENT_APPLY_ENABLED": "0",
+    "REVIEW_REQUESTS_ENABLED": "0",
+    "INCIDENTS_ENABLED": "0",
     "CRM_ALLOW_LOCAL_TOKENS": "0",
+    "CRM_PARKED": "1",
     "FIREBASE_PROJECT_ID": "lvlup-members-app"
   }
 }
