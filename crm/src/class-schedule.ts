@@ -1,0 +1,330 @@
+/**
+ * Class schedule BUILDER — the missing write side of scheduling.
+ *
+ * Classes are defined as recurring `class_templates` (weekday(s), local start, length,
+ * capacity, credits, booking windows, …). Publishing a template MATERIALIZES concrete
+ * dated `class_sessions` over a date window — and `class_sessions` is exactly what the
+ * booking path (booking-capacity.ts) and the check-in path (door-checkin.ts) already
+ * read, so the schedule you build is the one people book into and get checked in against.
+ *
+ * Gated by SCHEDULE_BUILDER_ENABLED (default off). While off, create/update/publish are
+ * PREVIEW: they validate and report what WOULD be written, persist nothing, and never
+ * charge or send. Reads (list templates/sessions) are always live.
+ */
+import type { Actor } from './auth.ts';
+import { CrmError } from './errors.ts';
+import { assertStaff, canSeeLocation } from './auth.ts';
+import { isLocationId } from './automations.ts';
+import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
+
+export type ScheduleBuilderEnv = { SCHEDULE_BUILDER_ENABLED?: string };
+
+/** On only for the exact string '1'. Any other value keeps the builder preview-only. */
+export function scheduleBuilderEnabled(env: ScheduleBuilderEnv | undefined): boolean {
+  return env?.SCHEDULE_BUILDER_ENABLED === '1';
+}
+
+/** `class_templates.program` is the program_code enum. */
+const PROGRAMS = ['taekwondo', 'mini_tigers', 'tigers', 'leadership', 'goninja'] as const;
+// Must match the class_templates CHECK constraints (migration-defined).
+const FEE_MODES = ['free', 'charge_everyone', 'members_free'];
+const SESSION_KINDS = ['class', 'private', 'belt_test', 'seminar', 'open_mat', 'clinic'];
+
+function requireStaff(actor: Actor | null): Actor {
+  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  assertStaff(actor);
+  return actor;
+}
+function requireSchool(actor: Actor, locationId: string) {
+  if (!canSeeLocation(actor, locationId)) {
+    throw new CrmError(403, 'forbidden', 'That school is outside your access.');
+  }
+}
+
+function str(v: unknown): string { return String(v ?? '').trim(); }
+function intOrNull(v: unknown): number | null {
+  if (v == null || v === '') return null;
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? n : null;
+}
+function reqInt(v: unknown, field: string, min: number, max: number): number {
+  const n = intOrNull(v);
+  if (n == null || n < min || n > max) throw new CrmError(400, 'bad_field', `${field} must be a number from ${min} to ${max}.`);
+  return n;
+}
+/** Local start time as HH:MM (24h). */
+function cleanTime(v: unknown): string {
+  const s = str(v);
+  const m = /^(\d{1,2}):(\d{2})$/.exec(s);
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) throw new CrmError(400, 'bad_time', 'start time must be HH:MM (24-hour).');
+  return `${m[1].padStart(2, '0')}:${m[2]}`;
+}
+/** Weekdays: JS convention 0=Sun … 6=Sat (matches the builder engine's getUTCDay). */
+function cleanWeekdays(v: unknown): number[] {
+  const arr = Array.isArray(v) ? v : [];
+  const out: number[] = [];
+  for (const d of arr) {
+    const n = Math.round(Number(d));
+    if (Number.isInteger(n) && n >= 0 && n <= 6 && out.indexOf(n) < 0) out.push(n);
+  }
+  if (!out.length) throw new CrmError(400, 'no_weekdays', 'Pick at least one day of the week.');
+  return out.sort((a, b) => a - b);
+}
+function cleanDate(v: unknown): string | null {
+  const s = str(v);
+  if (!s) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || Number.isNaN(Date.parse(s + 'T12:00:00Z'))) {
+    throw new CrmError(400, 'bad_date', 'Dates must be YYYY-MM-DD.');
+  }
+  return s;
+}
+function cleanProgram(v: unknown): string {
+  const s = str(v);
+  if ((PROGRAMS as readonly string[]).indexOf(s) < 0) throw new CrmError(400, 'bad_program', `program must be one of: ${PROGRAMS.join(', ')}.`);
+  return s;
+}
+
+export type TemplateFields = {
+  locationId: string; program: string; title: string;
+  weekdays: number[]; startLocal: string; durationMin: number;
+  capacity: number; waitlistCapacity: number;
+  instructors: string[]; room: string | null; rankRange: string | null;
+  ageMin: number | null; ageMax: number | null;
+  creditWeight: number; creditProgram: string | null;
+  feeMode: string; priceCents: number | null; dropInCents: number | null;
+  bookOpenHours: number | null; bookCloseMin: number | null; cancelCutoffMin: number | null;
+  sessionKind: string; planCodes: string[]; weekOfMonth: number | null;
+  startsOn: string | null; endsOn: string | null; active: boolean;
+};
+
+/** Validate + normalize a template from the builder's body. Throws CrmError on bad input. */
+export function cleanTemplate(body: Record<string, unknown>): TemplateFields {
+  const locationId = str(body.locationId || body.location_id);
+  if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'A valid school is required.');
+  const title = str(body.title);
+  if (!title || title.length > 120) throw new CrmError(400, 'bad_title', 'A title (1–120 chars) is required.');
+  const feeMode = FEE_MODES.indexOf(str(body.feeMode || body.fee_mode)) >= 0 ? str(body.feeMode || body.fee_mode) : 'free';
+  const sessionKind = SESSION_KINDS.indexOf(str(body.sessionKind || body.session_kind)) >= 0 ? str(body.sessionKind || body.session_kind) : 'class';
+  const instructors = (Array.isArray(body.instructors) ? body.instructors : []).map(str).filter(Boolean).slice(0, 8);
+  const planCodes = (Array.isArray(body.planCodes || body.plan_codes) ? (body.planCodes || body.plan_codes) as unknown[] : []).map(str).filter(Boolean).slice(0, 24);
+  const creditWeightRaw = body.creditWeight ?? body.credit_weight;
+  const creditWeight = creditWeightRaw == null || creditWeightRaw === '' ? 1 : Math.max(0, Math.min(10, Number(creditWeightRaw)));
+  if (!Number.isFinite(creditWeight)) throw new CrmError(400, 'bad_credit', 'credit weight must be a number.');
+  const ageMin = intOrNull(body.ageMin ?? body.age_min);
+  const ageMax = intOrNull(body.ageMax ?? body.age_max);
+  if (ageMin != null && ageMax != null && ageMin > ageMax) throw new CrmError(400, 'bad_age', 'min age cannot exceed max age.');
+  const weekOfMonth = intOrNull(body.weekOfMonth ?? body.week_of_month);
+  if (weekOfMonth != null && (weekOfMonth < 1 || weekOfMonth > 5)) throw new CrmError(400, 'bad_wom', 'week of month must be 1–5.');
+  const startsOn = cleanDate(body.startsOn ?? body.starts_on);
+  const endsOn = cleanDate(body.endsOn ?? body.ends_on);
+  if (startsOn && endsOn && endsOn < startsOn) throw new CrmError(400, 'bad_range', 'ends-on cannot be before starts-on.');
+  return {
+    locationId,
+    program: cleanProgram(body.program),
+    title,
+    weekdays: cleanWeekdays(body.weekdays),
+    startLocal: cleanTime(body.startLocal ?? body.start_local ?? body.start),
+    durationMin: reqInt(body.durationMin ?? body.duration_min ?? body.dur, 'duration', 5, 480),
+    capacity: reqInt(body.capacity, 'capacity', 1, 500),
+    waitlistCapacity: intOrNull(body.waitlistCapacity ?? body.waitlist_capacity) ?? 0,
+    instructors,
+    room: str(body.room) || null,
+    rankRange: str(body.rankRange ?? body.rank_range) || null,
+    ageMin, ageMax,
+    creditWeight,
+    creditProgram: str(body.creditProgram ?? body.credit_program) || null,
+    feeMode,
+    // These columns are NOT NULL in class_templates; default to the schema's own
+    // defaults so an omitted field never violates the constraint.
+    priceCents: intOrNull(body.priceCents ?? body.price_cents) ?? 0,
+    dropInCents: intOrNull(body.dropInCents ?? body.drop_in_cents),
+    bookOpenHours: intOrNull(body.bookOpenHours ?? body.book_open_hours) ?? 168,
+    bookCloseMin: intOrNull(body.bookCloseMin ?? body.book_close_min) ?? 0,
+    cancelCutoffMin: intOrNull(body.cancelCutoffMin ?? body.cancel_cutoff_min) ?? 120,
+    sessionKind,
+    planCodes,
+    weekOfMonth,
+    startsOn, endsOn,
+    active: body.active === false ? false : true,
+  };
+}
+
+/**
+ * The concrete dates a template occurs on within [from, through], inclusive. Pure, so the
+ * recurrence is unit-tested without a database. Weekday is JS 0=Sun…6=Sat, matching the
+ * builder engine; week-of-month is ceil(day/7). Guarded at 5000 dates.
+ */
+export function occurrenceDates(
+  tpl: { weekdays: number[]; weekOfMonth?: number | null; startsOn?: string | null; endsOn?: string | null },
+  from: string,
+  through: string,
+): string[] {
+  const start = Date.parse(from + 'T12:00:00Z');
+  const end = Date.parse(through + 'T12:00:00Z');
+  const out: string[] = [];
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return out;
+  const wk = new Set((tpl.weekdays || []).map(Number));
+  const lo = tpl.startsOn || null;
+  const hi = tpl.endsOn || null;
+  const wom = tpl.weekOfMonth ? Number(tpl.weekOfMonth) : null;
+  const d = new Date(start);
+  while (d.getTime() <= end && out.length <= 5000) {
+    const iso = d.toISOString().slice(0, 10);
+    const dow = d.getUTCDay();
+    if (wk.has(dow) && (!lo || iso >= lo) && (!hi || iso <= hi)) {
+      if (wom == null || Math.floor((d.getUTCDate() - 1) / 7) + 1 === wom) out.push(iso);
+    }
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return out;
+}
+
+const SELECT_TEMPLATE = `select id, location_id, program, title, weekdays, weekday,
+  to_char(start_local, 'HH24:MI') as start_local, duration_min, capacity, waitlist_capacity,
+  instructors, room, rank_range, age_min, age_max, credit_weight, credit_program, fee_mode,
+  price_cents, drop_in_cents, book_open_hours, book_close_min, cancel_cutoff_min, session_kind,
+  plan_codes, week_of_month, starts_on::text as starts_on, ends_on::text as ends_on, active`;
+
+export async function listTemplates(pool: Sql, actor: Actor | null, locationId?: string) {
+  const staff = requireStaff(actor);
+  const loc = str(locationId);
+  if (loc) requireSchool(staff, loc);
+  try {
+    const rows = await pool.query(
+      `${SELECT_TEMPLATE} from class_templates
+       where ($1 = '' or location_id = $1) order by location_id, start_local`,
+      [loc],
+    );
+    const scoped = rows.rows.filter(r => canSeeLocation(staff, String(r.location_id)));
+    return { status: 200, body: { templates: scoped } };
+  } catch (err) { throw rethrowDb(err); }
+}
+
+function templateRowToSession(/* placeholder for symmetry */) { /* materialize is done in SQL */ }
+
+/** Insert a template. Gated: off ⇒ preview (nothing written). */
+export async function createTemplate(env: ScheduleBuilderEnv, pool: SqlPool, actor: Actor | null, body: Record<string, unknown>) {
+  const staff = requireStaff(actor);
+  const t = cleanTemplate(body);
+  requireSchool(staff, t.locationId);
+  if (!scheduleBuilderEnabled(env)) {
+    return { status: 200, body: { enabled: false, persisted: false, mode: 'preview' as const, template: t } };
+  }
+  try {
+    const res = await pool.query(
+      `insert into class_templates
+        (location_id, program, title, weekdays, weekday, start_local, duration_min, capacity,
+         waitlist_capacity, instructors, room, rank_range, age_min, age_max, credit_weight,
+         credit_program, fee_mode, price_cents, drop_in_cents, book_open_hours, book_close_min,
+         cancel_cutoff_min, session_kind, plan_codes, week_of_month, starts_on, ends_on, active)
+       values ($1,$2,$3,$4::int[],$5,$6::time,$7,$8,$9,$10::text[],$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24::text[],$25,$26,$27,$28)
+       returning id`,
+      [t.locationId, t.program, t.title, t.weekdays, t.weekdays[0], t.startLocal, t.durationMin, t.capacity,
+       t.waitlistCapacity, t.instructors, t.room, t.rankRange, t.ageMin, t.ageMax, t.creditWeight,
+       t.creditProgram, t.feeMode, t.priceCents, t.dropInCents, t.bookOpenHours, t.bookCloseMin,
+       t.cancelCutoffMin, t.sessionKind, t.planCodes, t.weekOfMonth, t.startsOn, t.endsOn, t.active],
+    );
+    return { status: 201, body: { enabled: true, persisted: true, id: String(res.rows[0].id), template: t } };
+  } catch (err) { throw rethrowDb(err); }
+}
+
+export async function updateTemplate(env: ScheduleBuilderEnv, pool: SqlPool, actor: Actor | null, id: string, body: Record<string, unknown>) {
+  const staff = requireStaff(actor);
+  const templateId = assertUuid(id);
+  const t = cleanTemplate(body);
+  requireSchool(staff, t.locationId);
+  if (!scheduleBuilderEnabled(env)) {
+    return { status: 200, body: { enabled: false, persisted: false, mode: 'preview' as const, id: templateId, template: t } };
+  }
+  try {
+    const owner = await pool.query(`select location_id from class_templates where id = $1`, [templateId]);
+    if (!owner.rowCount) throw new CrmError(404, 'not_found', 'That class is not on file.');
+    requireSchool(staff, String(owner.rows[0].location_id));
+    await pool.query(
+      `update class_templates set location_id=$2, program=$3, title=$4, weekdays=$5::int[], weekday=$6,
+         start_local=$7::time, duration_min=$8, capacity=$9, waitlist_capacity=$10, instructors=$11::text[],
+         room=$12, rank_range=$13, age_min=$14, age_max=$15, credit_weight=$16, credit_program=$17,
+         fee_mode=$18, price_cents=$19, drop_in_cents=$20, book_open_hours=$21, book_close_min=$22,
+         cancel_cutoff_min=$23, session_kind=$24, plan_codes=$25::text[], week_of_month=$26,
+         starts_on=$27, ends_on=$28, active=$29
+       where id = $1`,
+      [templateId, t.locationId, t.program, t.title, t.weekdays, t.weekdays[0], t.startLocal, t.durationMin,
+       t.capacity, t.waitlistCapacity, t.instructors, t.room, t.rankRange, t.ageMin, t.ageMax, t.creditWeight,
+       t.creditProgram, t.feeMode, t.priceCents, t.dropInCents, t.bookOpenHours, t.bookCloseMin,
+       t.cancelCutoffMin, t.sessionKind, t.planCodes, t.weekOfMonth, t.startsOn, t.endsOn, t.active],
+    );
+    return { status: 200, body: { enabled: true, persisted: true, id: templateId, template: t } };
+  } catch (err) { throw rethrowDb(err); }
+}
+
+/**
+ * Publish a template: materialize class_sessions for each occurrence in [from, through].
+ * Idempotent on (template_id, occurrence_on). starts_at is built from the occurrence date +
+ * the template's local time in America/Chicago. Gated: off ⇒ preview the dates, write nothing.
+ */
+export async function publishTemplate(env: ScheduleBuilderEnv, pool: SqlPool, actor: Actor | null, id: string, body: Record<string, unknown>) {
+  const staff = requireStaff(actor);
+  const templateId = assertUuid(id);
+  const from = cleanDate(body.from) || '';
+  const through = cleanDate(body.through) || '';
+  if (!from || !through) throw new CrmError(400, 'bad_range', 'from and through dates are required.');
+  if (through < from) throw new CrmError(400, 'bad_range', 'through cannot be before from.');
+  try {
+    const tpl = await pool.query(`${SELECT_TEMPLATE} from class_templates where id = $1`, [templateId]);
+    if (!tpl.rowCount) throw new CrmError(404, 'not_found', 'That class is not on file.');
+    const row = tpl.rows[0];
+    requireSchool(staff, String(row.location_id));
+    const weekdays = Array.isArray(row.weekdays) && row.weekdays.length ? (row.weekdays as number[]) : [Number(row.weekday)];
+    const dates = occurrenceDates({ weekdays, weekOfMonth: row.week_of_month, startsOn: row.starts_on, endsOn: row.ends_on }, from, through);
+    if (!scheduleBuilderEnabled(env)) {
+      return { status: 200, body: { enabled: false, persisted: false, mode: 'preview' as const, id: templateId, wouldCreate: dates.length, dates: dates.slice(0, 60) } };
+    }
+    let created = 0;
+    for (const on of dates) {
+      const res = await pool.query(
+        `insert into class_sessions
+           (template_id, location_id, title, starts_at, ends_at, capacity, status, program,
+            waitlist_capacity, age_min, age_max, occurrence_on, credit_weight, credit_program,
+            fee_mode, price_cents, drop_in_cents, session_kind, book_open_hours, book_close_min, cancel_cutoff_min)
+         select t.id, t.location_id, t.title,
+                ($2::text || ' ' || t.start_local::text)::timestamp at time zone 'America/Chicago',
+                ($2::text || ' ' || t.start_local::text)::timestamp at time zone 'America/Chicago' + make_interval(mins => t.duration_min),
+                t.capacity, 'scheduled', t.program, t.waitlist_capacity, t.age_min, t.age_max, $2::date,
+                t.credit_weight, t.credit_program, t.fee_mode, t.price_cents, t.drop_in_cents, t.session_kind,
+                t.book_open_hours, t.book_close_min, t.cancel_cutoff_min
+         from class_templates t where t.id = $1
+         on conflict (template_id, occurrence_on) where template_id is not null do nothing
+         returning id`,
+        [templateId, on],
+      );
+      created += res.rowCount || 0;
+    }
+    return { status: 200, body: { enabled: true, persisted: true, id: templateId, matched: dates.length, created, skipped: dates.length - created } };
+  } catch (err) { throw rethrowDb(err); }
+}
+
+export function isClassSchedulePath(method: string, parts: string[]): boolean {
+  return parts[0] === 'v1' && parts[1] === 'schedule' && parts[2] === 'templates';
+}
+
+/**
+ * GET    /v1/schedule/templates           list (optionally ?locationId=)
+ * POST   /v1/schedule/templates           create
+ * PATCH  /v1/schedule/templates/:id       update
+ * POST   /v1/schedule/templates/:id/publish   materialize sessions over {from, through}
+ */
+export async function handleClassSchedule(ctx: {
+  method: string; parts: string[]; actor: Actor | null; pool: SqlPool;
+  env: ScheduleBuilderEnv; search: URLSearchParams; body: Record<string, unknown>;
+}): Promise<{ status: number; body: unknown }> {
+  const { method, parts, body } = ctx;
+  const id = parts[3];
+  if (!id) {
+    if (method === 'GET') return listTemplates(ctx.pool, ctx.actor, ctx.search.get('locationId') || '');
+    if (method === 'POST') return createTemplate(ctx.env, ctx.pool, ctx.actor, body);
+    return { status: 405, body: { error: { code: 'method', message: 'Method not allowed.' } } };
+  }
+  if (parts[4] === 'publish' && method === 'POST') return publishTemplate(ctx.env, ctx.pool, ctx.actor, id, body);
+  if (!parts[4] && method === 'PATCH') return updateTemplate(ctx.env, ctx.pool, ctx.actor, id, body);
+  return { status: 405, body: { error: { code: 'method', message: 'Method not allowed.' } } };
+}
