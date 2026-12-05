@@ -1066,7 +1066,30 @@
       if (!row) ui.partyScreen = 'list';
       else return lib.staffDetailHtml(row, { leadsOpen: ui.partyLeads === row.id });
     }
+    // Live mode: show the real party_bookings for the actor's Go Ninja schools.
+    if (uiLib.dataMode() === 'live') {
+      if (!ui.partyLiveLoaded) {
+        ui.partyLiveLoaded = true;
+        uiLib.api('/v1/parties/bookings').then(function (res) {
+          if (res && res.ok && res.body) { ui.liveParties = res.body.bookings || []; render(); }
+        });
+      }
+      return livePartyListHtml(ui.liveParties);
+    }
     return lib.staffListHtml(lib.staffGroups(new Date(), inView));
+  }
+
+  function livePartyListHtml(rows) {
+    if (!rows) return '<section class="card"><h2>Parties</h2><p class="meta">Loading booked parties…</p></section>';
+    if (!rows.length) return '<section class="card"><h2>Parties</h2><p class="meta">No parties booked yet. Bookings families make show here.</p></section>';
+    var items = rows.map(function (r) {
+      var pay = r.charged ? 'Paid' : (r.paymentStatus === 'full_intent' ? 'Deposit intent' : 'Unpaid');
+      return '<div class="card party-card"><strong>' + esc(r.childName || 'Birthday') + '</strong>' +
+        '<span class="meta">' + esc(r.school) + ' · ' + esc(r.packageName) + '</span>' +
+        '<span class="meta">' + esc(r.when) + ' · ' + esc(String(r.guestCount)) + ' guests</span>' +
+        '<span class="meta">' + esc(r.status) + ' · ' + esc(pay) + '</span></div>';
+    }).join('');
+    return '<section class="sched-manager"><h2>Parties</h2><p class="meta">Live bookings. Nothing here charges a card.</p>' + items + '</section>';
   }
 
   function frontDesk() {

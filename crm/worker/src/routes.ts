@@ -76,7 +76,7 @@ import { handleEventsPublic } from '../../src/events-public.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
 import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-registration.ts';
 import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booking.ts';
-import { handlePartyRsvp, handlePartyBooking, isPartyBookingPath } from '../../src/parties.ts';
+import { handlePartyRsvp, handlePartyBooking, isPartyBookingPath, isStaffPartyListPath, listStaffPartyBookings } from '../../src/parties.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
 import { handleAuthnetWebhook, isAuthnetWebhookPath } from '../../src/authnet-webhook.ts';
@@ -1437,6 +1437,11 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
         env,
       });
+    }
+    // Staff list of real party bookings (parties). Read-only, scoped to the
+    // actor's Go Ninja schools. Never charges. Wired before /v1/parties/rsvp.
+    if (isStaffPartyListPath(method, parts)) {
+      return await listStaffPartyBookings(pool as unknown as SqlPool, actor, url.searchParams.get('locationId') || '');
     }
     if (parts[0] === 'v1' && parts[1] === 'parties' && parts[2] === 'rsvp') {
       return handlePartyRsvp({
