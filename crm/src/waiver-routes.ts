@@ -1,13 +1,54 @@
 /**
- * Dry-run waiver routes.
- * They read the in-memory library and return a signature record.
- * They do not write a database, send a message, or block a booking.
- * WAIVER_ENFORCEMENT_ENABLED stays off in this build.
+ * Waiver routes.
+ *
+ * Reads and the role checks run through the in-memory engine. SIGNING can now
+ * PERSIST the engine's signature record to waiver_signatures when
+ * WAIVER_SIGN_PERSIST_ENABLED is on. Those rows are written dry_run=true: the
+ * table's CHECK (dry_run = true) is a deliberate preview guard, so these are
+ * durable, queryable, auditable PREVIEW signatures — never binding. Making them
+ * binding is a go-live step (relaxing that CHECK + certification) and is NOT
+ * done here. No route sends a message or blocks a booking; WAIVER_ENFORCEMENT_ENABLED
+ * stays off.
  */
 import '../ui/waivers.js';
 import type { Actor } from './auth.ts';
 import { assertStaff } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { rethrowDb, type Sql, type SqlPool } from './query.ts';
+
+export type WaiverEnv = { WAIVER_ENFORCEMENT_ENABLED?: string; WAIVER_SIGN_PERSIST_ENABLED?: string };
+
+/** Persist each engine signature record as a dry_run row. Idempotent on id. */
+async function persistSignatures(pool: SqlPool, records: Array<Record<string, unknown>>): Promise<number> {
+  let written = 0;
+  for (const r of records) {
+    // The engine always sets dry_run true + a sample/doc IP + consent true, which
+    // the waiver_signatures CHECKs require. We pass those values straight through
+    // rather than inventing binding ones, so the preview guard can never be
+    // violated from here.
+    const res = await pool.query(
+      `insert into waiver_signatures (
+         id, template_code, version_id, version_number, subject_kind, subject_id,
+         participant_id, participant_name, minor, guardian_name, relationship, method,
+         signature_data, initials, checks, consent_accepted, consent_text, signed_at,
+         ip_address, user_agent, document_hash, signer_group_id, html_record, dry_run
+       ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15::jsonb,$16,$17,$18,$19,$20,$21,$22,$23, true)
+       on conflict (id) do nothing
+       returning id`,
+      [
+        String(r.id), String(r.templateCode), String(r.versionId), Number(r.versionNumber),
+        String(r.subjectKind), String(r.subjectId), String(r.participantId), String(r.participantName),
+        r.minor === true, String(r.guardianName || ''), String(r.relationship || ''), String(r.method),
+        String(r.signatureData || ''), JSON.stringify(r.initials || {}), JSON.stringify(r.checks || {}),
+        r.consentAccepted === true, String(r.consentText || ''), String(r.signedAt),
+        String(r.ip || 'sample'), String(r.userAgent || 'sample'), String(r.documentHash || ''),
+        String(r.signerGroupId || ''), r.html == null ? null : String(r.html),
+      ],
+    );
+    written += res.rowCount || 0;
+  }
+  return written;
+}
 
 type WaiverEngine = {
   FLAGS: Record<string, unknown>;
@@ -91,15 +132,16 @@ function summary(template: Record<string, unknown>, api: WaiverEngine) {
   };
 }
 
-export function handleWaivers(input: {
+export async function handleWaivers(input: {
   method: string;
   parts: string[];
   actor: Actor | null;
   body: Record<string, unknown>;
   search?: URLSearchParams;
-  env?: { WAIVER_ENFORCEMENT_ENABLED?: string };
+  env?: WaiverEnv;
+  pool?: SqlPool;
   public?: boolean;
-}): { status: number; body: unknown; text?: string; contentType?: string } {
+}): Promise<{ status: number; body: unknown; text?: string; contentType?: string }> {
   const api = engine();
   const state = api.seed();
   const head = input.public ? input.parts[3] : input.parts[2];
@@ -143,13 +185,28 @@ export function handleWaivers(input: {
     if (input.method === 'POST' && head === 'sign') {
       const signed = api.signGroup(input.body, state);
       const record = signed.records[0] || {};
+      // Gated persistence: write the engine's records as dry_run signatures.
+      const persistOn = input.env?.WAIVER_SIGN_PERSIST_ENABLED === '1';
+      let persisted = false;
+      if (persistOn && input.pool) {
+        try {
+          await persistSignatures(input.pool, signed.records);
+          persisted = true;
+        } catch (err) { throw rethrowDb(err); }
+      }
       return {
         status: 200,
-        body: offline({
-          signerGroupId: record.signerGroupId,
-          records: signed.records.map(row => ({ ...row, html: undefined })),
-          html: record.html || '',
-        }),
+        // offline() spreads the engine FLAGS (persisted:false among them), so set
+        // our real persisted flag AFTER the spread or it gets clobbered.
+        body: {
+          ...offline({
+            signerGroupId: record.signerGroupId,
+            records: signed.records.map(row => ({ ...row, html: undefined })),
+            html: record.html || '',
+          }),
+          persisted,
+          dryRun: true,
+        },
       };
     }
     if (input.method === 'GET' && head === 'documents') {
