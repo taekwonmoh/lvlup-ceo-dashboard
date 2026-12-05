@@ -5,20 +5,31 @@
   var TOKEN_KEY = 'lvlupCrmApiToken';
   var FB_KEY = 'lvlupCrmFirebaseIdToken';
   var MODE_KEY = 'lvlupCrmDataMode';
+  var ENV_KEY = 'lvlupCrmEnvironment';
   var EMAIL_KEY = 'lvlupCrmAuthEmail';
   var OTP_KEY = 'lvlupCrmOtpPreview';
   var LIVE_API = 'https://lvlup-crm-api.mike-moh.workers.dev';
 
-  // Live API base override for LOCAL testing: open the preview with ?api=<url>
-  // (e.g. ?api=http://127.0.0.1:8787) or set window.CRM_API_BASE before this loads.
-  // Production leaves both unset and uses LIVE_API, so this is a no-op there.
+  // Sample data is the default. Live uses the sandbox origin unless ?api= or
+  // window.CRM_API_BASE names a host on the allowlist (including localhost).
+  function currentEnvironment() {
+    var query = '';
+    try { query = new URLSearchParams(location.search).get('api') || ''; } catch (err) { /* ignore */ }
+    var configured = root.CRM_API_BASE ? String(root.CRM_API_BASE) : '';
+    if (root.CrmStaffEnv) {
+      return root.CrmStaffEnv.resolve({
+        mode: dataMode(),
+        queryApi: query,
+        configuredApi: configured,
+      });
+    }
+    if (dataMode() !== 'live') return { name: 'sample', api: '', sample: true, banner: false };
+    return { name: 'sandbox', api: LIVE_API, sample: false, banner: true };
+  }
+
   function liveApiBase() {
-    try {
-      var q = new URLSearchParams(location.search).get('api');
-      if (q) return String(q).replace(/\/$/, '');
-    } catch (err) { /* ignore */ }
-    if (root.CRM_API_BASE) return String(root.CRM_API_BASE).replace(/\/$/, '');
-    return LIVE_API;
+    var env = currentEnvironment();
+    return env.api || (root.CrmStaffEnv ? root.CrmStaffEnv.SANDBOX_ORIGIN : LIVE_API);
   }
 
   function esc(value) {
@@ -303,9 +314,13 @@
     try {
       if (mode === 'live') {
         sessionStorage.setItem(MODE_KEY, 'live');
-        sessionStorage.setItem(API_KEY, LIVE_API);
+        var env = currentEnvironment();
+        sessionStorage.setItem(ENV_KEY, env.name);
+        if (env.api) sessionStorage.setItem(API_KEY, env.api);
+        else sessionStorage.removeItem(API_KEY);
       } else {
         sessionStorage.setItem(MODE_KEY, 'demo');
+        sessionStorage.setItem(ENV_KEY, 'sample');
         sessionStorage.removeItem(API_KEY);
       }
     } catch (err) { /* ignore */ }
@@ -518,11 +533,16 @@
     return '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICONS[name] || ICONS.spark) + '</svg>';
   }
 
+  function testCopyBanner() {
+    if (!currentEnvironment().banner) return '';
+    return '<p class="test-copy-banner" role="status">TEST COPY</p>';
+  }
+
   function header(mode) {
     var memberOn = mode === 'member' ? ' on' : '';
     var staffOn = mode === 'staff' ? ' on' : '';
     var live = dataMode() === 'live';
-    return '<div class="utility">' +
+    return testCopyBanner() + '<div class="utility">' +
       '<div class="brand-row">' + logo('white') + '</div>' +
       '<div class="mode data-mode" role="group" aria-label="Data">' +
       '<button type="button" class="' + (live ? '' : 'on') + '" data-act="data-mode" data-mode="demo" aria-pressed="' + (live ? 'false' : 'true') + '">Demo</button>' +
@@ -561,6 +581,7 @@
     setApi: setApi,
     dataMode: dataMode,
     setDataMode: setDataMode,
+    environment: currentEnvironment,
     acceptConfig: acceptConfig,
     merchantAccountFor: merchantAccountFor,
     liveApi: function () { return liveApiBase(); },
