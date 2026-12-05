@@ -31,7 +31,7 @@ test('a new file that reuses a migration number is rejected', () => {
     newDuplicateMigrationFiles([...names, '099_one.sql', '099_two.sql']),
     ['099_one.sql', '099_two.sql'],
   );
-  assert.deepEqual(newDuplicateMigrationFiles([...names, '093_enable_rls_catchall.sql']), []);
+  assert.deepEqual(newDuplicateMigrationFiles([...names, '900_unique_number.sql']), []);
 });
 
 test('the grandfathered duplicate groups are exactly those four numbers', () => {
