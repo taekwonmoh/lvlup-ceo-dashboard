@@ -114,11 +114,43 @@ test('a lead may edit a name field, and it persists when the flag is on', async 
   assert.ok(pool.calls.some(c => /update members set/i.test(c)));
 });
 
-test('unpersistable fields are reported, not written to members', async () => {
-  // staffNotes is instructor-editable but has no scalar members column.
-  const pool = mockPool();
-  const out = await applyRealProfileEdit({ pool, actor: instructor, env: envStaffOn, body: { memberId: UUID, patch: { medicalNotes: 'ok', staffNotes: 'see front desk' }, today: '2026-12-05' } });
-  assert.deepEqual(out!.changedFields, ['medicalNotes']);
-  assert.deepEqual(out!.unpersistedFields, ['staffNotes']);
-  assert.equal(out!.persisted, true); // medicalNotes still persisted
+test('staff note persists to member_notes (staff only), gated', async () => {
+  // Gated OFF: reported, not written.
+  const off = mockPool();
+  const o1 = await applyRealProfileEdit({ pool: off, actor: instructor, env: envOff, body: { memberId: UUID, patch: { staffNotes: 'Prefers mornings' }, today: '2026-12-05' } });
+  assert.equal(o1!.persisted, false);
+  assert.ok(o1!.unpersistedFields.includes('staffNotes'));
+  assert.ok(!off.calls.some(c => /insert into member_notes/i.test(c)));
+  // Gated ON: a member_notes row is written and staffNotes is a changed field.
+  const on = mockPool();
+  const o2 = await applyRealProfileEdit({ pool: on, actor: instructor, env: envStaffOn, body: { memberId: UUID, patch: { staffNotes: 'Prefers mornings' }, today: '2026-12-05' } });
+  assert.equal(o2!.persisted, true);
+  assert.ok(o2!.changedFields.includes('staffNotes'));
+  assert.ok(on.calls.some(c => /insert into member_notes/i.test(c)));
+});
+
+test('a parent self-edit cannot write a staff note (role matrix refuses it)', async () => {
+  const on = mockPool();
+  await assert.rejects(
+    () => applyRealProfileEdit({ pool: on, actor: parent, env: envSelfOn, body: { memberId: UUID, patch: { staffNotes: 'secret' }, today: '2026-12-05' } }),
+    (e: unknown) => e instanceof CrmError && e.status === 403,
+  );
+  assert.ok(!on.calls.some(c => /insert into member_notes/i.test(c)));
+});
+
+test('emergency contacts persist to member_contacts (replace), gated', async () => {
+  const body = { memberId: UUID, patch: { medicalNotes: 'ok' }, contacts: [{ name: 'Pat Guardian', relationship: 'Aunt', phone: 'sample' }], today: '2026-12-05' };
+  // Gated OFF: reported, not written.
+  const off = mockPool();
+  const o1 = await applyRealProfileEdit({ pool: off, actor: instructor, env: envOff, body });
+  assert.equal(o1!.persisted, false);
+  assert.ok(o1!.unpersistedFields.includes('contacts'));
+  assert.ok(!off.calls.some(c => /insert into member_contacts/i.test(c)));
+  // Gated ON: delete + insert, and contacts is a changed field.
+  const on = mockPool();
+  const o2 = await applyRealProfileEdit({ pool: on, actor: instructor, env: envStaffOn, body });
+  assert.equal(o2!.persisted, true);
+  assert.ok(o2!.changedFields.includes('contacts'));
+  assert.ok(on.calls.some(c => /delete from member_contacts/i.test(c)));
+  assert.ok(on.calls.some(c => /insert into member_contacts/i.test(c)));
 });

@@ -8,9 +8,10 @@
  *
  * Validation is NOT reimplemented: a one-member engine `book` is built from the
  * real row and the SAME engine runs the edit, so the field cleaners and the
- * lead/instructor/parent field matrix are reused verbatim. Only the scalar
- * members columns that map 1:1 are persisted; relational edits (contacts, tags,
- * staff notes, photo, household ops) stay preview-only here and are reported.
+ * lead/instructor/parent field matrix are reused verbatim. The scalar members
+ * columns persist; a staff note (member_notes, staff-only) and the emergency
+ * contacts (member_contacts) persist too. Tags, photo, and household ops stay
+ * preview-only here and are reported in unpersistedFields.
  *
  * Gated: staff edits need PROFILE_EDIT_ENABLED, a member/guardian self-edit needs
  * MEMBER_SELF_EDIT_ENABLED. With the flag off this validates and reports what
@@ -93,6 +94,46 @@ export type ProfileEditOutcome = {
   unpersistedFields: string[];
 };
 
+const CONTACT_KINDS = ['emergency', 'pickup', 'other'];
+
+type CleanContact = { kind: string; firstName: string; lastName: string; relationship: string | null; phone: string | null; email: string | null };
+
+/**
+ * Clean the emergency-contact rows the editor sends ({ name, relationship, ... }).
+ * The client never sends a real phone (it is the literal "sample"), so a phone that
+ * is not a real digit string is dropped. Each contact needs a name.
+ */
+function cleanContacts(raw: unknown[]): CleanContact[] {
+  const out: CleanContact[] = [];
+  for (const item of raw) {
+    const row = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    const full = String(row.name ?? '').trim();
+    const first = String(row.firstName ?? '').trim();
+    const last = String(row.lastName ?? '').trim();
+    let firstName = first;
+    let lastName = last;
+    if (!firstName && full) {
+      const parts = full.split(/\s+/);
+      firstName = parts.shift() || '';
+      lastName = parts.join(' ');
+    }
+    if (!firstName) continue; // a contact needs at least a name
+    const kindRaw = String(row.kind ?? 'emergency');
+    const kind = CONTACT_KINDS.indexOf(kindRaw) >= 0 ? kindRaw : 'emergency';
+    const phoneRaw = String(row.phone ?? '').replace(/\D/g, '');
+    out.push({
+      kind,
+      firstName: firstName.slice(0, 120),
+      lastName: (lastName || '').slice(0, 120),
+      relationship: row.relationship ? String(row.relationship).trim().slice(0, 120) || null : null,
+      phone: phoneRaw.length >= 7 ? phoneRaw.slice(0, 20) : null, // "sample" → null
+      email: row.email && String(row.email).indexOf('@') > 0 ? String(row.email).trim().slice(0, 200) : null,
+    });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
 /**
  * Apply a real single-member profile edit. Returns null when `memberId` is not a
  * real uuid (a sample id) so the caller falls back to the preview engine path.
@@ -150,34 +191,72 @@ export async function applyRealProfileEdit(input: {
     const unpersistedFields: string[] = [];
     const sets: Array<{ col: string; val: unknown }> = [];
     for (const field of Object.keys(patch)) {
-      if (!(field in COLUMN)) { unpersistedFields.push(field); continue; }
-      changedFields.push(field);
-      sets.push({ col: COLUMN[field], val: columnValue(field, after[field]) });
+      if (field in COLUMN) { changedFields.push(field); sets.push({ col: COLUMN[field], val: columnValue(field, after[field]) }); continue; }
+      if (field === 'staffNotes') continue; // relational — handled below
+      unpersistedFields.push(field); // photo, tags, … stay preview-only (noted)
     }
 
-    if (!flagOn || !sets.length) {
+    // Relational edits that DO persist now: a staff note and the emergency contacts.
+    const noteBody = typeof patch.staffNotes === 'string' ? (patch.staffNotes as string).trim() : '';
+    const hasNote = noteBody.length > 0;
+    const rawContacts = Array.isArray(input.body.contacts) ? (input.body.contacts as unknown[]) : null;
+    const contacts = rawContacts ? cleanContacts(rawContacts) : null;
+    const hasContacts = contacts != null; // a provided array (even empty) means "set the contacts"
+
+    if (!flagOn || (!sets.length && !hasNote && !hasContacts)) {
+      if (hasNote) unpersistedFields.push('staffNotes');
+      if (hasContacts) unpersistedFields.push('contacts');
       return { ok: true, persisted: false, enabled: flagOn, writeFlag, memberId, changedFields, unpersistedFields };
     }
 
-    // Persist: one UPDATE for the member, plus a profile_audit row per change.
+    // Persist: the member UPDATE (+ audit) when scalars changed, a member_notes row
+    // for a staff note, and a replace of this member's emergency contacts.
     const auditRows = (result.audit || []).filter(a => a.field && (a.field as string) in COLUMN);
     await withTx(input.pool, async (tx: Sql) => {
-      const assignments = sets.map((s, i) => `${s.col} = $${i + 2}`).join(', ');
-      await tx.query(`update members set ${assignments} where id = $1`, [memberId, ...sets.map(s => s.val)]);
-      for (const a of auditRows) {
-        await tx.query(
-          `insert into profile_audit
-             (actor_email, actor_role, actor_kind, action, entity_type, entity_id, family_id, field, old_value, new_value, changed_by_parent, location_id)
-           values ($1,$2,$3,'profile.edit','member',$4,$5,$6,$7,$8,$9,$10)`,
-          [
-            input.actor.email, role, isSelf ? 'parent' : 'staff',
-            memberId, String(row.family_id), String(a.field),
-            a.from == null ? null : String(a.from), a.to == null ? null : String(a.to),
-            isSelf, String(row.location_id),
-          ],
-        );
+      if (sets.length) {
+        const assignments = sets.map((s, i) => `${s.col} = $${i + 2}`).join(', ');
+        await tx.query(`update members set ${assignments} where id = $1`, [memberId, ...sets.map(s => s.val)]);
+        for (const a of auditRows) {
+          await tx.query(
+            `insert into profile_audit
+               (actor_email, actor_role, actor_kind, action, entity_type, entity_id, family_id, field, old_value, new_value, changed_by_parent, location_id)
+             values ($1,$2,$3,'profile.edit','member',$4,$5,$6,$7,$8,$9,$10)`,
+            [
+              input.actor.email, role, isSelf ? 'parent' : 'staff',
+              memberId, String(row.family_id), String(a.field),
+              a.from == null ? null : String(a.from), a.to == null ? null : String(a.to),
+              isSelf, String(row.location_id),
+            ],
+          );
+        }
+      }
+      if (hasNote) {
+        // Append a staff note (internal; never shown to families). A parent self-edit
+        // cannot write staff notes, so this is staff-only.
+        if (!isSelf) {
+          // Exactly one of member_id/lead_id/family_id may be set (table CHECK).
+          await tx.query(
+            `insert into member_notes (member_id, body, pinned) values ($1, $2, false)`,
+            [memberId, noteBody.slice(0, 4000)],
+          );
+        }
+      }
+      if (hasContacts && contacts) {
+        // Replace this member's emergency contacts.
+        await tx.query(`delete from member_contacts where member_id = $1`, [memberId]);
+        for (let i = 0; i < contacts.length; i++) {
+          const c = contacts[i];
+          await tx.query(
+            `insert into member_contacts (family_id, member_id, kind, first_name, last_name, phone, email, relationship, sort_order)
+             values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+            [String(row.family_id), memberId, c.kind, c.firstName, c.lastName, c.phone, c.email, c.relationship, i],
+          );
+        }
       }
     });
+    if (hasNote && !isSelf) changedFields.push('staffNotes');
+    else if (hasNote) unpersistedFields.push('staffNotes');
+    if (hasContacts) changedFields.push('contacts');
     return { ok: true, persisted: true, enabled: true, writeFlag, memberId, changedFields, unpersistedFields };
   } catch (err) {
     if (err instanceof CrmError) throw err;
