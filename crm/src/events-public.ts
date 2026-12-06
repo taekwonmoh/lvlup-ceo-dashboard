@@ -25,6 +25,7 @@ import { CrmError } from './errors.ts';
 import type { SqlPool, Sql } from './query.ts';
 import { priceLabel, publicEventUrl, chicagoToday } from './event-links.ts';
 import { loadDiscounts, applyDiscounts, type Cart, type DiscountContext } from './discounts.ts';
+import { readCustomFields, type CustomField } from './event-custom-fields.ts';
 
 export type PublicTier = {
   id: string;
@@ -55,6 +56,8 @@ export type PublicEvent = {
   tiers: PublicTier[];
   /** Cosmetic availability DISPLAY mode. Never affects enforcement. */
   spotsDisplay: SpotsDisplay;
+  /** SmartPages registration form field schema (display/validation only). */
+  customFields: CustomField[];
 };
 
 export type Buyer = 'member' | 'guest';
@@ -107,6 +110,7 @@ function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEven
     tiers: tiers.slice().sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)),
     spotsDisplay: (['precise', 'half', 'limited', 'none'].includes(String(row.spots_display))
       ? String(row.spots_display) : 'precise') as SpotsDisplay,
+    customFields: readCustomFields(row.custom_fields),
   };
 }
 
@@ -117,7 +121,7 @@ export async function loadPublicEvent(db: Sql, slug: string): Promise<PublicEven
   const found = await db.query(
     `select id, slug, name, brand, location_id, event_type, starts_on, ends_on,
             start_time, end_time, description, capacity, registered,
-            member_price_cents, non_member_price_cents, published, spots_display
+            member_price_cents, non_member_price_cents, published, spots_display, custom_fields
      from events where slug = $1 limit 1`,
     [key],
   );

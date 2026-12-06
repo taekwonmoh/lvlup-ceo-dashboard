@@ -19,6 +19,12 @@
   var apiBase = (window.CRM_API_BASE || params.get('api') || '').replace(/\/$/, '');
   var demoSpots = params.get('spots');
   var demoTiers = params.get('tiers') === '1';
+  var demoFields = params.get('fields') === '1';
+  var SAMPLE_CUSTOM_FIELDS = [
+    { key: 'division', label: 'Division', type: 'select', required: true, options: ['Tigers', 'Recreation', 'Champion'] },
+    { key: 'dob', label: 'Birthdate', type: 'date', required: false, options: [] },
+    { key: 'notes', label: 'Anything we should know?', type: 'text', required: false, options: [] },
+  ];
   var asMember = params.get('as') === 'member';
   var MEMBER = {
     guardianName: 'Jordan Sample',
@@ -88,6 +94,7 @@
       registrationOpensOn: row.registrationOpensOn, registrationClosesOn: row.registrationClosesOn,
       promoCode: row.promoCode, eligiblePrograms: row.eligiblePrograms || [],
       spotsDisplay: demoSpots || 'precise', tiers: demoTiers ? sampleTiers(row) : [],
+      customFields: demoFields ? SAMPLE_CUSTOM_FIELDS : [],
       publicUrl: row.publicUrl || rules.publicEventUrl(row.brand, row.slug),
     };
   }
@@ -104,6 +111,7 @@
       promoCode: '', eligiblePrograms: [],
       spotsDisplay: ev.spotsDisplay || 'precise',
       tiers: (ev.tiers || []).map(function (t) { return { id: t.id, name: t.name, amountCents: t.amountCents, memberOnly: t.memberOnly === true }; }),
+      customFields: (ev.customFields || []).map(function (f) { return { key: f.key, label: f.label, type: f.type, required: f.required === true, options: f.options || [] }; }),
       publicUrl: ev.publicUrl,
     };
   }
@@ -244,6 +252,45 @@
       '<p class="quiet">' + (m.live ? 'Preview only. Nothing was charged.' : 'Preview only. Booking moves here on January 1, 2027. Nothing was charged.') + '</p></div>';
   }
 
+  // SmartPages custom registration fields (the event's custom_fields schema). Rendered on
+  // the public page; answers are read into ui.cfData and validated server-side.
+  function customFieldsHtml(m) {
+    var fields = m.customFields || [];
+    if (!fields.length) return '';
+    ui.cfData = ui.cfData || {};
+    return '<div class="cf-fields">' + fields.map(function (f) {
+      var val = ui.cfData[f.key] || '';
+      var req = f.required ? ' <span class="req">*</span>' : '';
+      var input;
+      if (f.type === 'select') {
+        input = '<select id="cf_' + esc(f.key) + '" data-act="cf-field" data-key="' + esc(f.key) + '"><option value="">Choose…</option>' +
+          (f.options || []).map(function (o) { return '<option' + (val === o ? ' selected' : '') + '>' + esc(o) + '</option>'; }).join('') + '</select>';
+      } else if (f.type === 'date') {
+        input = '<input id="cf_' + esc(f.key) + '" type="date" data-act="cf-field" data-key="' + esc(f.key) + '" value="' + esc(val) + '">';
+      } else if (f.type === 'number') {
+        input = '<input id="cf_' + esc(f.key) + '" inputmode="numeric" data-act="cf-field" data-key="' + esc(f.key) + '" value="' + esc(val) + '">';
+      } else {
+        input = '<input id="cf_' + esc(f.key) + '" data-act="cf-field" data-key="' + esc(f.key) + '" value="' + esc(val) + '">';
+      }
+      return '<label>' + esc(f.label) + req + input + '</label>';
+    }).join('') + '</div>';
+  }
+  function readCustomFieldInputs() {
+    ui.cfData = ui.cfData || {};
+    Array.prototype.forEach.call(document.querySelectorAll('[data-act="cf-field"]'), function (el) {
+      ui.cfData[el.getAttribute('data-key')] = el.value || '';
+    });
+  }
+  // The label of the first required custom field left blank, or '' when all are filled.
+  function cfMissing(m) {
+    var fields = m.customFields || [];
+    ui.cfData = ui.cfData || {};
+    for (var i = 0; i < fields.length; i++) {
+      if (fields[i].required && !String(ui.cfData[fields[i].key] || '').trim()) return fields[i].label;
+    }
+    return '';
+  }
+
   function form(m) {
     var waiver = m.waiverRequired
       ? '<label class="check"><input id="waiver" type="checkbox"' + (ui.waiver ? ' checked' : '') + '> I agree to the event waiver</label>'
@@ -256,6 +303,7 @@
       '<label>Child name<input id="child" autocomplete="off" value="' + esc(ui.child || '') + '"></label>' +
       '<label>Child age<input id="age" inputmode="numeric" value="' + esc(ui.age || '') + '"></label>' +
       '<label>Email<input id="email" type="email" autocomplete="email" value="' + esc(ui.email || '') + '"></label>' +
+      customFieldsHtml(m) +
       '<label>Promo code<input id="promo" value="' + esc(ui.promo) + '" placeholder="' + esc(m.promoCode || '') + '" autocomplete="off"></label>' +
       waiver +
       (ui.quoteError ? '<p class="note">' + esc(ui.quoteError) + '</p>' : '') +
@@ -300,6 +348,7 @@
       '<p class="where">' + esc(schoolName(m.locationId)) + '</p>' +
       tierPicker(m) +
       '<div class="who-box"><p class="who-head">Who’s coming?</p>' + rows + '</div>' +
+      customFieldsHtml(m) +
       '<label>Promo code<input id="promo" value="' + esc(ui.promo) + '" placeholder="' + esc(m.promoCode || '') + '" autocomplete="off"></label>' +
       (m.waiverRequired ? '<label class="check"><input id="waiver" type="checkbox"' + (ui.waiver ? ' checked' : '') + '> I agree to the event waiver</label>' : '') +
       (ui.quoteError ? '<p class="note">' + esc(ui.quoteError) + '</p>' : '') +
@@ -378,6 +427,7 @@
     if (promoEl) ui.promo = (promoEl.value || '').trim();
     var box = document.getElementById('waiver');
     if (box) ui.waiver = box.checked;
+    readCustomFieldInputs();
   }
 
   function finish(m, name, buyerKind) {
@@ -440,6 +490,8 @@
       if (!/^\d{1,2}$/.test(ui.age.trim()) || Number(ui.age) < 3 || Number(ui.age) > 17) { ui.error = 'Add the child’s age.'; render(); return; }
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ui.email.trim())) { ui.error = 'Add an email address.'; render(); return; }
       if (m.waiverRequired && !ui.waiver) { ui.error = 'Check the waiver to continue.'; render(); return; }
+      var missGuest = cfMissing(m);
+      if (missGuest) { ui.error = '“' + missGuest + '” is required.'; render(); return; }
       recompute();
       if (ui.quoteError) { ui.error = ui.quoteError; render(); return; }
       if ((ui.dueCents || 0) > 0) { ui.step = 'pay'; render(); return; }
@@ -456,7 +508,10 @@
     if (act === 'member-confirm-family') {
       var fbox = document.getElementById('waiver');
       if (fbox) ui.waiver = fbox.checked;
+      readCustomFieldInputs();
       if (m.waiverRequired && !ui.waiver) { ui.error = 'Check the waiver to continue.'; render(); return; }
+      var missFam = cfMissing(m);
+      if (missFam) { ui.error = '“' + missFam + '” is required.'; render(); return; }
       finishFamily(m);
       return;
     }
@@ -481,6 +536,11 @@
   app.addEventListener('change', function (evt) {
     if (evt.target.id === 'tier') { ui.tierId = evt.target.value; recompute(); render(); return; }
     if (evt.target.id === 'promo') { ui.promo = (evt.target.value || '').trim(); recompute(); render(); return; }
+    if (evt.target.getAttribute && evt.target.getAttribute('data-act') === 'cf-field') {
+      ui.cfData = ui.cfData || {};
+      ui.cfData[evt.target.getAttribute('data-key')] = evt.target.value || '';
+      return;
+    }
     if (evt.target.id === 'waiver') ui.waiver = evt.target.checked;
   });
 

@@ -62,3 +62,8 @@ body[data-app="event"] #app { min-height: 100vh; }
 .event-page .who-row input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
 .event-page .who-row .who-name { font-weight: 600; }
 .event-page .who-row .who-price { margin-left: auto; color: var(--muted); font-size: 14px; }
+
+/* SmartPages custom registration fields */
+.event-page .cf-fields { display: flex; flex-direction: column; gap: 10px; margin: 4px 0; }
+.event-page .cf-fields label { display: flex; flex-direction: column; gap: 4px; }
+.event-page .cf-fields .req { color: #d7263d; }
