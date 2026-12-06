@@ -5,6 +5,7 @@
 import type { Actor } from './auth.ts';
 import { canSeeLocation } from './auth.ts';
 import { findCardPayload } from './charge-gate.ts';
+import { loadActivePromo, normalizePromoCode, promoDiscountCents } from './shop-promos.ts';
 import { CrmError } from './errors.ts';
 import { assertUuid, type SqlPool } from './query.ts';
 import {
@@ -137,6 +138,8 @@ type OrderRow = {
   tracking_number: string | null;
   fulfillment_status: string;
   subtotal_cents: number;
+  discount_cents?: number | null;
+  promo_code?: string | null;
   total_cents: number;
   charged: boolean;
   preview: boolean;
@@ -313,6 +316,8 @@ function presentOrder(row: OrderRow) {
       trackingNumber: row.tracking_number,
     }),
     subtotalCents: row.subtotal_cents,
+    discountCents: row.discount_cents ?? 0,
+    promoCode: row.promo_code ?? null,
     totalCents: row.total_cents,
     charged: false,
     preview: true,
@@ -352,7 +357,7 @@ function presentItem(row: Record<string, unknown>) {
 const ORDER_SQL = `
   select o.id, o.family_id, o.member_id, o.location_id, o.fulfillment_method,
          o.pickup_location_id, o.shipping_address, o.shipping_cents, o.tracking_number,
-         o.fulfillment_status, o.subtotal_cents, o.total_cents, o.charged, o.preview, o.created_at,
+         o.fulfillment_status, o.subtotal_cents, o.discount_cents, o.promo_code, o.total_cents, o.charged, o.preview, o.created_at,
          (select e.note from pro_shop_order_events e
             where e.order_id = o.id and e.note is not null
             order by e.created_at desc limit 1) as latest_note,
@@ -516,16 +521,40 @@ async function createOrder(pool: SqlPool, actor: Actor, body: Record<string, unk
     if (!modes.includes(method)) throw new CrmError(422, 'fulfillment_not_allowed', 'That item cannot use this fulfillment choice.');
     const qty = Number(line.qty ?? 1);
     if (!Number.isInteger(qty) || qty < 1 || qty > 20) throw new CrmError(400, 'bad_qty', 'Quantity must be from 1 to 20.');
-    const variants: string[] = Array.isArray(item.variants) ? item.variants : [];
+    const labels = variantLabels(item.variants);
     const variant = line.variant == null || line.variant === '' ? null : String(line.variant);
-    if (variants.length && (variant == null || !variants.includes(variant))) {
+    if (labels.length && (variant == null || !labels.includes(variant))) {
       throw new CrmError(400, 'bad_variant', 'Pick a size.');
     }
     const unit = Number(item.price_cents);
     priced.push({ itemId: item.id, variant, qty, unit, line: unit * qty });
   }
   const subtotal = priced.reduce((sum, line) => sum + line.line, 0);
-  const total = subtotal + shippingCents;
+
+  // Optional discounts. A promo code (any active, in-window code) plus an optional staff
+  // "desk" override (percent or fixed), both capped so the total never goes negative.
+  // This changes the preview total only — the order still charges nothing.
+  let discount = 0;
+  let appliedPromo: string | null = null;
+  const promoCodeRaw = body.promoCode == null ? '' : normalizePromoCode(body.promoCode);
+  if (promoCodeRaw) {
+    const promo = await loadActivePromo(pool, promoCodeRaw);
+    if (!promo) throw new CrmError(400, 'bad_promo', 'That promo code is not valid.');
+    discount += promoDiscountCents(promo, subtotal);
+    appliedPromo = promo.code;
+  }
+  if (body.deskDiscount && (actor.role === 'admin' || actor.role === 'staff')) {
+    const dd = body.deskDiscount as Record<string, unknown>;
+    const remaining = Math.max(0, subtotal - discount);
+    if (dd.kind === 'percent') {
+      const pct = Math.max(0, Math.min(100, Math.round(Number(dd.value))));
+      discount += Math.floor((remaining * pct) / 100);
+    } else if (dd.kind === 'fixed') {
+      discount += Math.min(remaining, Math.max(0, Math.round(Number(dd.value))));
+    }
+  }
+  discount = Math.max(0, Math.min(subtotal, discount));
+  const total = Math.max(0, subtotal - discount) + shippingCents;
 
   const client = await pool.connect();
   try {
@@ -533,9 +562,9 @@ async function createOrder(pool: SqlPool, actor: Actor, body: Record<string, unk
     const inserted = await client.query(
       `insert into pro_shop_orders (
          family_id, member_id, location_id, fulfillment_method, pickup_location_id,
-         shipping_address, shipping_cents, fulfillment_status, subtotal_cents, total_cents,
-         charged, preview
-       ) values ($1,$2,$3,$4,$5,$6::jsonb,$7,'ordered',$8,$9,false,true)
+         shipping_address, shipping_cents, fulfillment_status, subtotal_cents, discount_cents,
+         promo_code, total_cents, charged, preview
+       ) values ($1,$2,$3,$4,$5,$6::jsonb,$7,'ordered',$8,$9,$10,$11,false,true)
        returning id`,
       [
         who.family_id,
@@ -546,6 +575,8 @@ async function createOrder(pool: SqlPool, actor: Actor, body: Record<string, unk
         shippingAddress ? JSON.stringify(shippingAddress) : null,
         shippingCents,
         subtotal,
+        discount,
+        appliedPromo,
         total,
       ],
     );
@@ -957,14 +988,36 @@ function cleanModes(raw: unknown): string[] {
   return unique;
 }
 
-function cleanVariants(raw: unknown): string[] {
+// A variant is either a size string, or a { label, color } object for a color swatch.
+type Variant = string | { label: string; color?: string };
+
+function cleanVariants(raw: unknown): Variant[] {
   if (raw == null) return [];
   if (!Array.isArray(raw)) throw new CrmError(400, 'bad_variants', 'Variants must be a list.');
-  const out = raw.map(v => String(v).trim()).filter(Boolean);
-  for (const v of out) {
-    if (v.length > 40 || /(tel|sms):/i.test(v)) throw new CrmError(400, 'bad_variants', 'A variant is too long or has a bad link.');
+  const out: Variant[] = [];
+  for (const v of raw) {
+    // Object form: { label, color } — color is a hex swatch for the UI only.
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      const label = String((v as Record<string, unknown>).label ?? '').trim();
+      if (!label) continue;
+      if (label.length > 40 || /(tel|sms):/i.test(label)) throw new CrmError(400, 'bad_variants', 'A variant is too long or has a bad link.');
+      const colorRaw = String((v as Record<string, unknown>).color ?? '').trim();
+      const color = /^#[0-9a-fA-F]{3,8}$/.test(colorRaw) ? colorRaw : undefined;
+      out.push(color ? { label, color } : { label });
+      continue;
+    }
+    const s = String(v).trim();
+    if (!s) continue;
+    if (s.length > 40 || /(tel|sms):/i.test(s)) throw new CrmError(400, 'bad_variants', 'A variant is too long or has a bad link.');
+    out.push(s);
   }
   return out;
+}
+
+/** The selectable labels of a variants array (strings pass through; objects give label). */
+function variantLabels(variants: unknown): string[] {
+  if (!Array.isArray(variants)) return [];
+  return variants.map(v => (v && typeof v === 'object' ? String((v as Record<string, unknown>).label ?? '') : String(v))).filter(Boolean);
 }
 
 /** Staff add/edit of a catalog item. Validates; never charges; rejects card/phone. */

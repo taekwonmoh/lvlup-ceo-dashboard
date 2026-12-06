@@ -572,3 +572,8 @@ body[data-app="member"] .who-box .big { margin-top: 2px; }
 body[data-app="member"] .party-quote-line { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line-2); font-weight: 600; }
 body[data-app="member"] .party-quote-line:first-of-type { border-top: none; }
 body[data-app="member"] .party-quote-line span:last-child { white-space: nowrap; }
+
+/* Color-accurate variant swatches + promo code field (storefront). */
+body[data-app="member"] .swatch-dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 6px; vertical-align: middle; border: 1px solid rgba(0,0,0,.18); box-shadow: inset 0 0 0 1px rgba(255,255,255,.35); }
+body[data-app="member"] .promo-field { display: flex; flex-direction: column; gap: 4px; margin: 10px 0 2px; font-size: .85rem; }
+body[data-app="member"] .promo-field input { text-transform: uppercase; }

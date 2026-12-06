@@ -398,3 +398,57 @@ test('localhost preview origins get CORS and other origins do not', async () => 
   }), env, undefined, { pool: null });
   assert.equal(blocked.headers.get('access-control-allow-origin'), null);
 });
+
+test('checkout applies a promo code + desk discount; color-swatch variants work', async () => {
+  const home = await seedMember('Dakota');
+  const guardian = token('guardian', { familyIds: [home.familyId], locationIds: [] });
+  const staff = token('staff', { locationIds: ['waunakee'] });
+
+  // An active 10%-off promo and a color-swatch item, inserted directly (applying a promo
+  // at checkout is pure math and is not gated; the order is already a charge-free preview).
+  await pool.query(`insert into shop_promo_codes (code, kind, percent, brand) values ('TEN10', 'percent', 10, 'shared') on conflict (code) do nothing`);
+  await pool.query(
+    `insert into pro_shop_items (sku, name, brand, category, description, price_cents, fulfillment_modes, variants, sort_order)
+     values ('red-belt', 'Red Belt', 'lvlup', 'uniforms', 'Sample', 2000, array['studio_pickup']::text[], '[{"label":"Red","color":"#d7263d"}]'::jsonb, 99)
+     on conflict (sku) do nothing`,
+  );
+
+  // A 10% promo on a $45 hoodie → $4.50 off, total $40.50, promo recorded.
+  const promo = await api('POST', '/v1/pro-shop/orders', guardian, {
+    memberId: home.memberId, fulfillmentMethod: 'studio_pickup', pickupLocationId: 'waunakee',
+    lines: [{ sku: 'lvlup-hoodie', variant: 'YM', qty: 1 }], promoCode: 'ten10',
+  });
+  assert.equal(promo.status, 201, JSON.stringify(promo.json));
+  assert.equal(promo.json.discountCents, 450);
+  assert.equal(promo.json.totalCents, 4050);
+  assert.equal(promo.json.promoCode, 'TEN10');
+  assert.equal(promo.json.charged, false);
+
+  // A staff desk discount ($10 off) stacks on the promo; never below zero.
+  const desk = await api('POST', '/v1/pro-shop/orders', staff, {
+    memberId: home.memberId, fulfillmentMethod: 'studio_pickup', pickupLocationId: 'waunakee',
+    lines: [{ sku: 'lvlup-hoodie', variant: 'YM', qty: 1 }], promoCode: 'TEN10', deskDiscount: { kind: 'fixed', value: 1000 },
+  });
+  assert.equal(desk.status, 201, JSON.stringify(desk.json));
+  assert.equal(desk.json.discountCents, 1450); // 450 promo + 1000 desk
+  assert.equal(desk.json.totalCents, 3050);
+
+  // An unknown promo code is rejected.
+  const bad = await api('POST', '/v1/pro-shop/orders', guardian, {
+    memberId: home.memberId, fulfillmentMethod: 'studio_pickup', pickupLocationId: 'waunakee',
+    lines: [{ sku: 'lvlup-hoodie', variant: 'YM', qty: 1 }], promoCode: 'NOPE',
+  });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.json.error.code, 'bad_promo');
+
+  // A color-swatch variant is selectable by its label, and the catalog returns the object.
+  const swatch = await api('POST', '/v1/pro-shop/orders', guardian, {
+    memberId: home.memberId, fulfillmentMethod: 'studio_pickup', pickupLocationId: 'waunakee',
+    lines: [{ sku: 'red-belt', variant: 'Red', qty: 1 }],
+  });
+  assert.equal(swatch.status, 201, JSON.stringify(swatch.json));
+  assert.equal(swatch.json.totalCents, 2000);
+  const catalog = await api('GET', '/v1/pro-shop/items');
+  const red = catalog.json.items.find((i: { sku: string }) => i.sku === 'red-belt');
+  assert.deepEqual(red.variants, [{ label: 'Red', color: '#d7263d' }]);
+});
