@@ -71,6 +71,7 @@ import { handleGymdeskSettings, isGymdeskSettingsPath } from '../../src/gymdesk-
 import { handleGiftcards, isGiftcardsPath } from '../../src/giftcards-store.ts';
 import { handleCardUpdateLinks, handlePublicCardUpdate, isCardUpdateLinksPath, isPublicCardUpdatePath } from '../../src/card-update-links.ts';
 import { handleGeoStudents, isGeoStudentsPath } from '../../src/geo-students.ts';
+import { handlePaymentMethods, handleInstallmentPlans, isPaymentMethodsPath, isInstallmentPlansPath } from '../../src/flexible-payments.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -257,6 +258,8 @@ export type CrmRuntimeEnv = {
   GYMDESK_SETTINGS_ENABLED?: string;
   GIFT_CARDS_ENABLED?: string;
   CARD_UPDATE_LINKS_ENABLED?: string;
+  CARD_ON_FILE_ENABLED?: string;
+  INSTALLMENTS_ENABLED?: string;
   /** Staff Add/Edit/Delete Event persistence (events-admin). Off ('0', default) keeps
    *  the create/edit/delete path a PREVIEW: it validates + maps the dashboard form and
    *  returns the event, but persists NOTHING. On ('1') it INSERTs/UPDATEs/DELETEs the
@@ -1154,6 +1157,34 @@ export async function dispatchCrm(input: {
     // calls no external geocoder; it returns counts per postal, never a home address.
     if (isGeoStudentsPath(method, parts)) {
       return await handleGeoStudents({ actor, search: url.searchParams, pool: pool as unknown as SqlPool });
+    }
+    // Card-on-file: an OPAQUE processor token per member (never a card number). List is a
+    // read; add / set-default / remove are gated OFF by CARD_ON_FILE_ENABLED (default '0').
+    // Storing a method charges nothing.
+    if (isPaymentMethodsPath(method, parts)) {
+      return await handlePaymentMethods({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Installment plans: split a total into scheduled future payments. Preview + list are
+    // reads; creating a plan is gated OFF by INSTALLMENTS_ENABLED (default '0'). charged is
+    // always false — this schedules, it never charges.
+    if (isInstallmentPlansPath(method, parts)) {
+      return await handleInstallmentPlans({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
     }
     // Self-service card-update links (staff side): issue a per-member tokenized link and
     // list a member's links. Issuing is gated OFF by CARD_UPDATE_LINKS_ENABLED (default
