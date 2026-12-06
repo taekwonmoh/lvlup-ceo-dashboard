@@ -211,7 +211,7 @@
     contentLoaded: false,
     contentBusy: false,
     contentForm: { title: '', kind: 'video', system: 'shared', minRankIndex: 0, url: '', vimeoId: '' },
-    // AI concierge "Sensei" admin (Admin → Sensei). GET/PUT /v1/concierge/config,
+    // AI concierge "Milo" admin (Admin → Milo). GET/PUT /v1/concierge/config,
     // POST /v1/concierge/handle. Writes gated by CONCIERGE_ENABLED.
     senseiSchool: 'waunakee',
     senseiForm: null,         // loaded config form
@@ -5561,12 +5561,12 @@
     });
   }
 
-  // AI concierge "Sensei" admin (Admin → Sensei). Configure the bot (on/off, booking link,
+  // AI concierge "Milo" admin (Admin → Milo). Configure the bot (on/off, booking link,
   // offer, follow-up cap, active hours) and test what it would reply. Backend:
   // GET/PUT /v1/concierge/config, POST /v1/concierge/handle. Writes gated by CONCIERGE_ENABLED.
   function senseiLive() { return uiLib.dataMode() === 'live' && uiLib.token(); }
   var SENSEI_SCHOOLS = [['waunakee', 'Waunakee'], ['eastmad', 'East Madison'], ['verona', 'Verona'], ['deforest', 'DeForest'], ['goninjaW', 'Go Ninja Waunakee'], ['goninjaV', 'Go Ninja Verona']];
-  function loadSenseiConfig() {
+  function loadMiloConfig() {
     var s = ui.senseiSchool;
     if (!senseiLive() || ui.senseiLoaded[s]) { if (!ui.senseiForm) ui.senseiForm = { enabled: false, bookingLink: '', offer: '', followupCap: 3, hoursAlways: true, hoursStart: '09:00', hoursEnd: '21:00' }; return; }
     ui.senseiLoaded[s] = true;
@@ -5578,47 +5578,47 @@
       }
     });
   }
-  function adminSenseiTab() {
-    loadSenseiConfig();
+  function adminMiloTab() {
+    loadMiloConfig();
     var f = ui.senseiForm || { enabled: false, bookingLink: '', offer: '', followupCap: 3, hoursAlways: true, hoursStart: '09:00', hoursEnd: '21:00' };
     var sel = '<select id="sn-school" data-act="sn-school">' + SENSEI_SCHOOLS.map(function (s) { return '<option value="' + s[0] + '"' + (ui.senseiSchool === s[0] ? ' selected' : '') + '>' + esc(s[1]) + '</option>'; }).join('') + '</select>';
     var r = ui.senseiResult;
     var resultHtml = r ? '<div class="card sn-result"><div class="meta">Decision: <strong>' + esc(r.action) + '</strong> · ' + esc(r.reason) + '</div>' +
-      (r.draft ? '<p class="sn-draft">' + esc(r.draft) + '</p>' : '<p class="quiet">Sensei would stay quiet here.</p>') +
+      (r.draft ? '<p class="sn-draft">' + esc(r.draft) + '</p>' : '<p class="quiet">Milo would stay quiet here.</p>') +
       '<p class="meta">' + (r.sent === false ? 'Preview only — nothing was sent.' : '') + '</p></div>' : '';
-    return '<h2>Sensei — AI front desk</h2>' +
-      '<p class="lede">Sensei answers an inbound lead, qualifies them, and offers a free intro — and auto-pauses the moment a human replies. Configure it per school and test what it would say.</p>' +
+    return '<h2>Milo — AI front desk</h2>' +
+      '<p class="lede">Milo answers an inbound lead, qualifies them, and offers a free intro — and auto-pauses the moment a human replies. Configure it per school and test what it would say.</p>' +
       '<div class="split"><label>School' + sel + '</label></div>' +
       '<div class="card"><h3>Settings</h3>' +
-      '<label class="sn-check"><input type="checkbox"' + (f.enabled ? ' checked' : '') + ' data-act="sn-field" data-field="enabled"> Sensei is on for this school</label>' +
+      '<label class="sn-check"><input type="checkbox"' + (f.enabled ? ' checked' : '') + ' data-act="sn-field" data-field="enabled"> Milo is on for this school</label>' +
       '<label>Booking link<input value="' + esc(f.bookingLink) + '" data-act="sn-field" data-field="bookingLink" placeholder="https://…"></label>' +
       '<label>Offer line<input value="' + esc(f.offer) + '" data-act="sn-field" data-field="offer" placeholder="Two free weeks!"></label>' +
       '<div class="plan-fields"><label>Follow-up cap<input inputmode="numeric" value="' + esc(String(f.followupCap)) + '" data-act="sn-field" data-field="followupCap"></label>' +
       '<label class="sn-check"><input type="checkbox"' + (f.hoursAlways ? ' checked' : '') + ' data-act="sn-field" data-field="hoursAlways"> Answer 24/7</label></div>' +
       (f.hoursAlways ? '' : '<div class="plan-fields"><label>Open<input type="time" value="' + esc(f.hoursStart) + '" data-act="sn-field" data-field="hoursStart"></label><label>Close<input type="time" value="' + esc(f.hoursEnd) + '" data-act="sn-field" data-field="hoursEnd"></label></div>') +
-      '<button type="button" class="big primary" data-act="sn-save"' + (ui.senseiBusy ? ' disabled' : '') + '>Save Sensei settings</button>' +
-      '<p class="meta">Gated off (<code>CONCIERGE_ENABLED=0</code>). While off, settings don’t save and Sensei sends nothing.</p></div>' +
+      '<button type="button" class="big primary" data-act="sn-save"' + (ui.senseiBusy ? ' disabled' : '') + '>Save Milo settings</button>' +
+      '<p class="meta">Gated off (<code>CONCIERGE_ENABLED=0</code>). While off, settings don’t save and Milo sends nothing.</p></div>' +
       '<div class="card"><h3>Test a message</h3>' +
       '<label>A lead texts in<input id="sn-test" value="' + esc(ui.senseiTest) + '" data-act="sn-testfield"></label>' +
-      '<button type="button" class="big" data-act="sn-test-run"' + (ui.senseiBusy ? ' disabled' : '') + '>See what Sensei would reply</button>' +
+      '<button type="button" class="big" data-act="sn-test-run"' + (ui.senseiBusy ? ' disabled' : '') + '>See what Milo would reply</button>' +
       resultHtml + '</div>';
   }
-  function saveSenseiConfig() {
+  function saveMiloConfig() {
     if (ui.senseiBusy) return;
-    if (!senseiLive()) { toast('ok', 'Sensei config is live-data only.'); return; }
+    if (!senseiLive()) { toast('ok', 'Milo config is live-data only.'); return; }
     var f = ui.senseiForm;
     var body = { locationId: ui.senseiSchool, enabled: !!f.enabled, bookingLink: f.bookingLink, offer: f.offer, followupCap: parseInt(f.followupCap, 10) || 0,
       activeHours: f.hoursAlways ? { always: true } : { always: false, start: f.hoursStart, end: f.hoursEnd } };
     ui.senseiBusy = true; render();
     uiLib.api('/v1/concierge/config', { method: 'PUT', body: body }).then(function (res) {
       ui.senseiBusy = false;
-      if (res.ok && res.body && res.body.disabled) toast('ok', 'Sensei is gated off (CONCIERGE_ENABLED=0). Nothing was saved.');
-      else if (res.ok && res.body && res.body.config) { ui.senseiLoaded[ui.senseiSchool] = false; toast('ok', 'Sensei settings saved.'); }
+      if (res.ok && res.body && res.body.disabled) toast('ok', 'Milo is gated off (CONCIERGE_ENABLED=0). Nothing was saved.');
+      else if (res.ok && res.body && res.body.config) { ui.senseiLoaded[ui.senseiSchool] = false; toast('ok', 'Milo settings saved.'); }
       else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not save.');
       render();
     });
   }
-  function runSenseiTest() {
+  function runMiloTest() {
     if (ui.senseiBusy) return;
     if (!senseiLive()) { toast('ok', 'The tester is live-data only.'); return; }
     ui.senseiBusy = true; render();
@@ -5645,7 +5645,7 @@
         : (tab === 'tax' ? adminTaxTab(d)
           : (tab === 'import' ? adminImportTab()
             : (tab === 'content' ? adminContentTab()
-              : (tab === 'sensei' ? adminSenseiTab()
+              : (tab === 'sensei' ? adminMiloTab()
                 : (POLICY_VIEW[tab] ? adminPolicyHtml(tab) : adminStaffTab(d)))))));
     var liveNote = d.sample
       ? 'Sample data shown.'
@@ -5662,7 +5662,7 @@
       '<div class="segment admin-tabs admin-tabs-policy" role="tablist" aria-label="School policy">' +
       tabBtn('bookings', 'Bookings') + tabBtn('membership', 'Membership') +
       tabBtn('attendance', 'Attendance') + tabBtn('billing', 'Billing') + tabBtn('leads', 'Leads') +
-      tabBtn('absence', 'Absence') + tabBtn('shop', 'Pro shop') + tabBtn('email', 'Email') + tabBtn('content', 'Content') + tabBtn('sensei', 'Sensei (AI)') + tabBtn('import', 'GymDesk import') + '</div>' +
+      tabBtn('absence', 'Absence') + tabBtn('shop', 'Pro shop') + tabBtn('email', 'Email') + tabBtn('content', 'Content') + tabBtn('sensei', 'Milo (AI)') + tabBtn('import', 'GymDesk import') + '</div>' +
       body;
   }
 
@@ -6096,8 +6096,8 @@
     if (act === 'bt-back') { ui.btOpen = null; render(); return; }
     if (act === 'bt-create') { ui.holdScroll = true; createBtEvent(); return; }
     if (act === 'bt-promote') { ui.holdScroll = true; btPatch(el.getAttribute('data-id'), { promoted: true }); return; }
-    if (act === 'sn-save') { ui.holdScroll = true; saveSenseiConfig(); return; }
-    if (act === 'sn-test-run') { ui.holdScroll = true; runSenseiTest(); return; }
+    if (act === 'sn-save') { ui.holdScroll = true; saveMiloConfig(); return; }
+    if (act === 'sn-test-run') { ui.holdScroll = true; runMiloTest(); return; }
     // --- Reviews (HQ; REVIEW_REQUESTS_ENABLED + delivery off ⇒ preview) ---
     if (act === 'reviews-tab') { ui.reviewsTab = el.getAttribute('data-tab') || 'compose'; render(); return; }
     if (act === 'review-channel') { ui.reviewChannel = el.getAttribute('data-channel') || 'email'; ui.reviewPreview = null; render(); return; }

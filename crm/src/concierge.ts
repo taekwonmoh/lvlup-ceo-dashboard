@@ -1,5 +1,5 @@
 /**
- * AI booking concierge ("Sensei"). An AI front desk that answers an inbound lead, qualifies
+ * AI booking concierge ("Milo"). An AI front desk that answers an inbound lead, qualifies
  * them, offers a trial booking link, and AUTO-PAUSES the moment a human staffer replies so
  * it never talks over your team. Configurable identity, tone, active hours and a follow-up
  * cap.
