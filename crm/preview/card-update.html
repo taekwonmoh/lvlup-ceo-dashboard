@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Update your card · Sample preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&display=swap" rel="stylesheet">
+<style>
+  :root { --sans: 'DM Sans', system-ui, -apple-system, sans-serif; --bg: #f4f6fb; --fg: #1a2233; --quiet: #5b6577; --accent: #2b59ff; --card: #fff; --line: #e3e8f2; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); }
+  body { font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+  .cu-wrap { max-width: 28rem; margin: 0 auto; padding: 3rem max(16px, env(safe-area-inset-left, 0px)) 3rem max(16px, env(safe-area-inset-right, 0px)); }
+  h1 { font-size: 1.5rem; margin: 0 0 .5rem; text-wrap: balance; }
+  .cu-lede { color: var(--fg); margin: 0 0 1.25rem; }
+  .cu-quiet { color: var(--quiet); }
+  .cu-note { color: var(--quiet); font-size: .85rem; margin: .75rem 0 0; }
+  .cu-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 1.25rem; }
+  .cu-btn { display: block; width: 100%; margin-top: 1rem; padding: .85rem 1rem; border: 0; border-radius: 10px; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  .cu-btn[disabled] { background: #c2cbe0; cursor: not-allowed; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #11151f; --fg: #eef1f8; --quiet: #9aa4ba; --card: #1a2030; --line: #2a3346; }
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<noscript><p style="padding:2rem">Turn on JavaScript to open your card-update link.</p></noscript>
+<script src="../ui/staff-env.js"></script>
+<script src="../ui/card-update.js"></script>
+<script>window.CrmCardUpdate && window.CrmCardUpdate.mount('app');</script>
+</body>
+</html>

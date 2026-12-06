@@ -187,6 +187,13 @@
     incidentsLive: {},   // GET /v1/incidents?member=UUID results, by member id
     incidentsLoaded: {}, // one-time load guard, by member id
     incidentBusy: false,
+    // Self-service card-update links (on a member record). POST/GET
+    // /v1/card-update-links. CARD_UPDATE_LINKS_ENABLED off → issuing a link returns
+    // disabled and persists nothing; the member enters their card at the processor.
+    cardLinks: {},       // GET results by member id
+    cardLinksLoaded: {}, // one-time load guard, by member id
+    cardLinkNew: {},     // freshly issued link (token+path) by member id, for the copy UI
+    cardLinkBusy: false,
     // Reviews (HQ → Reviews). GET/PUT /v1/reviews/links, POST /v1/reviews/campaigns,
     // GET/PUT /v1/reviews/milestones, GET /v1/reviews/reputation.
     // REVIEW_REQUESTS_ENABLED + delivery both off → preview only, sends nothing.
@@ -1710,6 +1717,109 @@
       '</div>';
   }
 
+  // ---------------------------------------------------------------------------
+  // Self-service card-update link — a member-record control under Upcoming payment.
+  // Staff issue a tokenized link the member opens to replace the card on file at the
+  // processor's hosted form. Backend: POST /v1/card-update-links · GET
+  // /v1/card-update-links?memberId=. Reads are ungated; issuing is gated by
+  // CARD_UPDATE_LINKS_ENABLED. No card data ever flows through this UI.
+  // ---------------------------------------------------------------------------
+  function cardLinkUuid(id) {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id || ''));
+  }
+  function cardLinkLive(id) {
+    return uiLib.dataMode() === 'live' && uiLib.token() && cardLinkUuid(id);
+  }
+  // The member-facing URL for a link. Under /preview/ it points at the sample page so
+  // the flow is openable here; in production it uses the backend's canonical path.
+  function cardLinkHref(l) {
+    var token = l && l.token ? l.token : '';
+    try {
+      if (location.pathname.indexOf('/preview/') !== -1) return location.origin + '/preview/card-update.html?t=' + encodeURIComponent(token);
+      return location.origin + (l && l.path ? l.path : '/pay/card?t=' + token);
+    } catch (err) { return (l && l.path) || ''; }
+  }
+  function loadCardLinksLive(id) {
+    if (!cardLinkLive(id) || ui.cardLinksLoaded[id]) return;
+    ui.cardLinksLoaded[id] = true;
+    uiLib.api('/v1/card-update-links?memberId=' + encodeURIComponent(id)).then(function (res) {
+      if (res.ok && res.body && res.body.links) { ui.cardLinks[id] = res.body.links; render(); }
+    });
+  }
+  function cardLinkDate(iso) {
+    if (!iso) return '';
+    try {
+      return new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric' }).format(new Date(iso));
+    } catch (err) { return String(iso).slice(0, 10); }
+  }
+  function cardLinkStatusTone(status) {
+    return status === 'used' ? 'ok' : status === 'expired' || status === 'void' ? 'warn' : '';
+  }
+  function cardUpdateLinkPanel(who) {
+    if (!who || who.role === 'parent') return '';
+    if (cardLinkLive(who.id)) loadCardLinksLive(who.id);
+    var links = (cardLinkLive(who.id) ? (ui.cardLinks[who.id] || []) : []).slice();
+    var fresh = ui.cardLinkNew[who.id];
+    var freshBlock = fresh
+      ? '<div class="card cardlink-fresh"><div class="meta">Share this link with ' + esc(who.first) + '</div>' +
+        '<code class="cardlink-url">' + esc(cardLinkHref(fresh)) + '</code>' +
+        '<button type="button" class="big" data-act="cardlink-copy" data-url="' + esc(cardLinkHref(fresh)) + '">Copy link</button></div>'
+      : '';
+    var list = links.length
+      ? '<div class="cardlink-list">' + links.map(function (l) {
+        return '<div class="split cardlink-row"><span class="badge ' + cardLinkStatusTone(l.status) + '">' + esc(l.status) + '</span>' +
+          '<span class="meta">issued ' + esc(cardLinkDate(l.createdAt)) + ' · expires ' + esc(cardLinkDate(l.expiresAt)) + '</span>' +
+          (l.status === 'pending' ? '<button type="button" class="textbtn" data-act="cardlink-copy" data-url="' + esc(cardLinkHref(l)) + '">Copy</button>' : '<span></span>') +
+          '</div>';
+      }).join('') + '</div>'
+      : '<p class="quiet">No card-update links yet.</p>';
+    return '<h2>Card-update link</h2>' +
+      '<div class="card">' +
+      '<p class="meta">Send ' + esc(who.first) + ' a secure link to replace the card on file. They enter their card at the processor — it never passes through here.</p>' +
+      freshBlock + list +
+      '<button type="button" class="big primary" data-act="cardlink-create" data-id="' + esc(who.id) + '"' + (ui.cardLinkBusy ? ' disabled' : '') + '>' + (ui.cardLinkBusy ? 'Creating…' : 'Create card-update link') + '</button>' +
+      '<p class="meta">Links are gated off (<code>CARD_UPDATE_LINKS_ENABLED=0</code>). ' + (cardLinkLive(who.id)
+        ? 'Nothing persists server-side until an admin turns it on.'
+        : 'This preview makes a sample link on this device only.') + '</p>' +
+      '</div>';
+  }
+  function createCardLink(who) {
+    if (!who || !who.id || ui.cardLinkBusy) return;
+    if (cardLinkLive(who.id)) {
+      ui.cardLinkBusy = true; render();
+      uiLib.api('/v1/card-update-links', { method: 'POST', body: { memberId: who.id } }).then(function (res) {
+        ui.cardLinkBusy = false;
+        if (res.ok && res.body && res.body.link) {
+          ui.cardLinkNew[who.id] = res.body.link;
+          ui.cardLinksLoaded[who.id] = false; // re-pull the list so it shows the new row
+          toast('ok', 'Card-update link created.');
+        } else if (res.ok && res.body && res.body.disabled) {
+          toast('ok', 'Card-update links are gated off (CARD_UPDATE_LINKS_ENABLED=0). Nothing was saved.');
+        } else {
+          toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not create a link.');
+        }
+        render();
+      });
+      return;
+    }
+    // Preview mode: a sample token on this device only, so the flow demos.
+    var token = 'demo' + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12);
+    ui.cardLinkNew[who.id] = { token: token, path: '/pay/card?t=' + token, status: 'pending' };
+    toast('ok', 'Sample card-update link created (preview only).');
+    render();
+  }
+  function copyCardLink(url) {
+    if (!url) return;
+    var done = function () { toast('ok', 'Link copied.'); };
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(done, function () { toast('ok', 'Select and copy: ' + url); });
+        return;
+      }
+    } catch (err) { /* fall through */ }
+    toast('ok', 'Select and copy: ' + url);
+  }
+
   function incidentsPanel(who) {
     if (!who || who.role === 'parent') return '';
     var rows = memberIncidents(who.id);
@@ -1869,6 +1979,7 @@
       '<h2>Tags</h2><span class="badge">' + esc(who.tag) + '</span> <span class="badge">' + esc(who.soldBy) + '</span>' +
       (window.CrmWaivers ? window.CrmWaivers.profileCard(who, null, 'staff') : '') +
       '<h2>Upcoming payment</h2><div class="card">' + pay + '<p class="meta">Preview only. Nothing was charged.</p></div>' +
+      cardUpdateLinkPanel(who) +
       memberLifecyclePanel(who) +
       incidentsPanel(who) +
       (next ? '<button type="button" class="big primary" data-act="book-next" data-id="' + esc(next.id) + '">Book into ' + esc(next.title) + '</button>' : '<p class="quiet">No open class this week for this program.</p>') +
@@ -5339,6 +5450,8 @@
     }
     if (act === 'inc-status') { setIncidentStatus(el.getAttribute('data-id'), el.getAttribute('data-status')); return; }
     if (act === 'inc-note') { saveIncidentNote(el.getAttribute('data-id')); return; }
+    if (act === 'cardlink-create') { ui.holdScroll = true; createCardLink(findPerson(el.getAttribute('data-id'))); return; }
+    if (act === 'cardlink-copy') { copyCardLink(el.getAttribute('data-url')); return; }
     // --- Reviews (HQ; REVIEW_REQUESTS_ENABLED + delivery off ⇒ preview) ---
     if (act === 'reviews-tab') { ui.reviewsTab = el.getAttribute('data-tab') || 'compose'; render(); return; }
     if (act === 'review-channel') { ui.reviewChannel = el.getAttribute('data-channel') || 'email'; ui.reviewPreview = null; render(); return; }
