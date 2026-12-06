@@ -291,6 +291,7 @@
     connect: false,
     toast: null,
     cart: [],
+    shopPromo: '',
     sizes: {},
     category: 'All',
     fulfill: 'studio_pickup',
@@ -1096,9 +1097,14 @@
     var modeLine = modes.map(function (m) {
       return '<span class="mode-tag">' + uiLib.icon(MODE_ICON[m] || 'spark') + (MODE_LABEL[m] || m) + (m === 'ship_to_home' ? ' · ' + uiLib.money(data.shippingCents) : m === 'studio_pickup' ? ' · Free' : '') + '</span>';
     }).join('');
+    // A variant is a size string OR a { label, color } object (color-accurate swatch).
+    var anyColor = (item.variants || []).some(function (v) { return v && typeof v === 'object' && v.color; });
     var sizeChips = hasVariants
-      ? '<h3 class="field-head">Size</h3><div class="chips">' + item.variants.map(function (variant) {
-        return '<button type="button" class="chip' + (size === variant ? ' on' : '') + '" data-act="size" data-sku="' + esc(item.sku) + '" data-size="' + esc(variant) + '">' + esc(variant) + '</button>';
+      ? '<h3 class="field-head">' + (anyColor ? 'Options' : 'Size') + '</h3><div class="chips">' + item.variants.map(function (variant) {
+        var label = (variant && typeof variant === 'object') ? variant.label : variant;
+        var color = (variant && typeof variant === 'object') ? variant.color : '';
+        var dot = color ? '<span class="swatch-dot" style="background:' + esc(color) + '"></span>' : '';
+        return '<button type="button" class="chip' + (size === label ? ' on' : '') + '" data-act="size" data-sku="' + esc(item.sku) + '" data-size="' + esc(label) + '">' + dot + esc(label) + '</button>';
       }).join('') + '</div>'
       : '';
     var btn = out
@@ -1180,7 +1186,8 @@
     }).join('');
     return '<h2>Your bag</h2>' + blocks +
       '<div class="card cart-total"><div class="split"><span>Total</span><strong>' + esc(uiLib.money(grand)) + '</strong></div>' +
-      '<p class="meta">Preview checkout. No card is charged.</p>' +
+      '<label class="promo-field">Promo code<input id="shop-promo" value="' + esc(ui.shopPromo || '') + '" placeholder="e.g. BLACK26" autocapitalize="characters"></label>' +
+      '<p class="meta">Preview checkout. No card is charged. A valid code is applied when the order is placed.</p>' +
       '<button type="button" class="big primary" data-act="place-order">Place sandbox preview order</button></div>';
   }
 
@@ -2478,6 +2485,7 @@ function hostPanel() {
       var payload = { memberId: who.id, fulfillmentMethod: g.mode, lines: uiLines(g.lines) };
       if (g.mode === 'studio_pickup') payload.pickupLocationId = pickup;
       else payload.shippingAddress = address;
+      if (ui.shopPromo && String(ui.shopPromo).trim()) payload.promoCode = String(ui.shopPromo).trim();
       uiLib.api('/v1/pro-shop/orders', { method: 'POST', body: payload }).then(function (res) {
         if (res.offline || !res.ok) failed = true;
         if (--pending === 0) {
@@ -2692,6 +2700,7 @@ function hostPanel() {
       return;
     }
     if (event.target.id === 'msg-draft') ui.draft = event.target.value;
+    if (event.target.id === 'shop-promo') ui.shopPromo = event.target.value;
     if (event.target.id === 'party-guest') { setPartyGuestCount(event.target.value); updatePartyGuestDependents(); }
   });
   render();

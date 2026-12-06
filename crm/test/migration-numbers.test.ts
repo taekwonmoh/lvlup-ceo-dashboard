@@ -28,8 +28,8 @@ test('a new file that reuses a migration number is rejected', () => {
   const names = sqlNames(migrationsDir);
   assert.deepEqual(newDuplicateMigrationFiles([...names, '016_another.sql']), ['016_another.sql']);
   assert.deepEqual(
-    newDuplicateMigrationFiles([...names, '099_one.sql', '099_two.sql']),
-    ['099_one.sql', '099_two.sql'],
+    newDuplicateMigrationFiles([...names, '901_one.sql', '901_two.sql']),
+    ['901_one.sql', '901_two.sql'],
   );
   assert.deepEqual(newDuplicateMigrationFiles([...names, '900_unique_number.sql']), []);
 });

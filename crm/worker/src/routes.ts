@@ -72,6 +72,7 @@ import { handleGiftcards, isGiftcardsPath } from '../../src/giftcards-store.ts';
 import { handleCardUpdateLinks, handlePublicCardUpdate, isCardUpdateLinksPath, isPublicCardUpdatePath } from '../../src/card-update-links.ts';
 import { handleGeoStudents, isGeoStudentsPath } from '../../src/geo-students.ts';
 import { handlePaymentMethods, handleInstallmentPlans, isPaymentMethodsPath, isInstallmentPlansPath } from '../../src/flexible-payments.ts';
+import { handleShopPromos, isShopPromosPath } from '../../src/shop-promos.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -260,6 +261,7 @@ export type CrmRuntimeEnv = {
   CARD_UPDATE_LINKS_ENABLED?: string;
   CARD_ON_FILE_ENABLED?: string;
   INSTALLMENTS_ENABLED?: string;
+  PROMO_CODES_ENABLED?: string;
   /** Staff Add/Edit/Delete Event persistence (events-admin). Off ('0', default) keeps
    *  the create/edit/delete path a PREVIEW: it validates + maps the dashboard form and
    *  returns the event, but persists NOTHING. On ('1') it INSERTs/UPDATEs/DELETEs the
@@ -1157,6 +1159,19 @@ export async function dispatchCrm(input: {
     // calls no external geocoder; it returns counts per postal, never a home address.
     if (isGeoStudentsPath(method, parts)) {
       return await handleGeoStudents({ actor, search: url.searchParams, pool: pool as unknown as SqlPool });
+    }
+    // Pro-shop promo codes (staff management). List is a read; create / deactivate are
+    // gated OFF by PROMO_CODES_ENABLED (default '0'). A code carries no money and charges
+    // nothing — applying one at checkout only reduces a charge-free preview order total.
+    if (isShopPromosPath(method, parts)) {
+      return await handleShopPromos({
+        method,
+        parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
     }
     // Card-on-file: an OPAQUE processor token per member (never a card number). List is a
     // read; add / set-default / remove are gated OFF by CARD_ON_FILE_ENABLED (default '0').
