@@ -194,6 +194,18 @@
     cardLinksLoaded: {}, // one-time load guard, by member id
     cardLinkNew: {},     // freshly issued link (token+path) by member id, for the copy UI
     cardLinkBusy: false,
+    // Flexible payments on a member record: cards on file + installment plans.
+    // GET/POST /v1/payment-methods, /v1/installment-plans. CARD_ON_FILE_ENABLED and
+    // INSTALLMENTS_ENABLED both off → reads work, writes return disabled (nothing stored).
+    pmLiveData: {},      // cards on file by member id
+    pmLoaded: {},
+    planLiveData: {},    // installment plans by member id
+    plansLoaded: {},
+    payBusy: false,
+    planTotal: '',       // builder input: dollars
+    planCount: 3,
+    planCadence: 'monthly',
+    planPreview: null,   // last computed schedule (client-side), for display
     // Student map (People → Map). Read-only aggregation of where members live, by postal.
     // Live: GET /v1/geo/students (counts only, no addresses). Preview: synthesized from
     // the sample roster. geoHidden toggles a school off the map (client-side only).
@@ -1827,6 +1839,133 @@
     toast('ok', 'Select and copy: ' + url);
   }
 
+  // ---------------------------------------------------------------------------
+  // Flexible payments — cards on file + an installment-plan builder, on the member
+  // drawer. Backend: GET/POST /v1/payment-methods, /v1/installment-plans. Reads are
+  // ungated; adding a card or saving a plan is gated (CARD_ON_FILE_ENABLED /
+  // INSTALLMENTS_ENABLED). No card number ever flows through this UI, and a plan only
+  // schedules future amounts — nothing charges.
+  // ---------------------------------------------------------------------------
+  function payLive(id) {
+    return uiLib.dataMode() === 'live' && uiLib.token() && cardLinkUuid(id);
+  }
+  function loadPaymentMethodsLive(id) {
+    if (!payLive(id) || ui.pmLoaded[id]) return;
+    ui.pmLoaded[id] = true;
+    uiLib.api('/v1/payment-methods?memberId=' + encodeURIComponent(id)).then(function (res) {
+      if (res.ok && res.body && res.body.methods) { ui.pmLiveData[id] = res.body.methods; render(); }
+    });
+  }
+  function loadPlansLive(id) {
+    if (!payLive(id) || ui.plansLoaded[id]) return;
+    ui.plansLoaded[id] = true;
+    uiLib.api('/v1/installment-plans?memberId=' + encodeURIComponent(id)).then(function (res) {
+      if (res.ok && res.body && res.body.plans) { ui.planLiveData[id] = res.body.plans; render(); }
+    });
+  }
+  // Even split mirroring the backend builder (remainder on the first payment).
+  function buildScheduleLocal(totalCents, count, cadence) {
+    count = Math.max(2, Math.min(24, count | 0));
+    var base = Math.floor(totalCents / count), rem = totalCents - base * count;
+    var out = [], d = new Date();
+    for (var i = 0; i < count; i++) {
+      var due = new Date(d.getTime());
+      if (cadence === 'weekly') due.setDate(d.getDate() + 7 * i);
+      else if (cadence === 'biweekly') due.setDate(d.getDate() + 14 * i);
+      else due.setMonth(d.getMonth() + i);
+      out.push({ seq: i + 1, dueDate: due.toISOString().slice(0, 10), amountCents: base + (i === 0 ? rem : 0) });
+    }
+    return out;
+  }
+  function paymentToolsPanel(who) {
+    if (!who || who.role === 'parent') return '';
+    if (payLive(who.id)) { loadPaymentMethodsLive(who.id); loadPlansLive(who.id); }
+    var cards = (payLive(who.id) ? (ui.pmLiveData[who.id] || []) : []).slice();
+    var plans = (payLive(who.id) ? (ui.planLiveData[who.id] || []) : []).slice();
+
+    var cardList = cards.length
+      ? '<div class="pm-list">' + cards.map(function (c) {
+        return '<div class="split pm-row"><span>' + esc(c.label || c.brand || 'Card on file') + (c.isDefault ? ' <span class="badge ok">Default</span>' : '') + '</span>' +
+          '<span class="pm-acts">' + (c.isDefault ? '' : '<button type="button" class="textbtn" data-act="pm-default" data-id="' + esc(c.id) + '">Make default</button> ') +
+          '<button type="button" class="textbtn" data-act="pm-remove" data-id="' + esc(c.id) + '">Remove</button></span></div>';
+      }).join('') + '</div>'
+      : '<p class="quiet">No cards on file.</p>';
+
+    // Plan builder preview (client-side math).
+    var totalCents = Math.round((parseFloat(ui.planTotal) || 0) * 100);
+    var preview = totalCents > 0 ? buildScheduleLocal(totalCents, ui.planCount, ui.planCadence) : [];
+    var previewHtml = preview.length
+      ? '<div class="plan-preview">' + preview.map(function (r) {
+        return '<div class="split"><span class="meta">' + esc(r.dueDate) + '</span><strong>' + esc(uiLib.money(r.amountCents)) + '</strong></div>';
+      }).join('') + '</div>'
+      : '<p class="quiet">Enter a total to preview a plan.</p>';
+
+    var existingPlans = plans.length
+      ? '<div class="plan-list">' + plans.map(function (p) {
+        return '<div class="card plan-card"><div class="split"><strong>' + esc(uiLib.money(p.totalCents)) + '</strong><span class="meta">' + (p.payments ? p.payments.length : 0) + ' payments · ' + esc(p.status) + '</span></div></div>';
+      }).join('') + '</div>'
+      : '';
+
+    var cad = [['monthly', 'Monthly'], ['biweekly', 'Every 2 weeks'], ['weekly', 'Weekly']];
+    return '<h2>Payments</h2>' +
+      '<div class="card"><div class="meta">Cards on file</div>' + cardList +
+      '<button type="button" class="big" data-act="pm-add" data-id="' + esc(who.id) + '"' + (ui.payBusy ? ' disabled' : '') + '>Add a card on file</button>' +
+      '<p class="meta">A card is stored at the processor; only its token is kept here. Gated off (<code>CARD_ON_FILE_ENABLED=0</code>).</p></div>' +
+      '<div class="card plan-build"><div class="meta">Payment plan</div>' +
+      '<div class="plan-fields">' +
+      '<label>Total $<input id="plan-total" inputmode="decimal" value="' + esc(ui.planTotal) + '" data-act="plan-field" data-field="total"></label>' +
+      '<label>Payments<input id="plan-count" inputmode="numeric" value="' + esc(String(ui.planCount)) + '" data-act="plan-field" data-field="count"></label>' +
+      '<label>Cadence<select id="plan-cadence" data-act="plan-field" data-field="cadence">' + cad.map(function (c) {
+        return '<option value="' + c[0] + '"' + (ui.planCadence === c[0] ? ' selected' : '') + '>' + esc(c[1]) + '</option>';
+      }).join('') + '</select></label>' +
+      '</div>' + previewHtml +
+      '<button type="button" class="big primary" data-act="plan-save" data-id="' + esc(who.id) + '"' + (ui.payBusy || !preview.length ? ' disabled' : '') + '>Save payment plan</button>' +
+      existingPlans +
+      '<p class="meta">A plan schedules future amounts only — it never charges. Gated off (<code>INSTALLMENTS_ENABLED=0</code>).</p></div>';
+  }
+  function addCardOnFile(who) {
+    if (!who || !who.id || ui.payBusy) return;
+    if (!payLive(who.id)) { toast('ok', 'Add a card on file is live-data only (preview is read-only here).'); return; }
+    ui.payBusy = true; render();
+    // The processor returns an opaque token at its hosted form; gated off, the server
+    // records nothing. We send a placeholder ref to exercise the (gated) endpoint.
+    uiLib.api('/v1/payment-methods', { method: 'POST', body: { memberId: who.id, processorRef: 'pending-hosted-form', label: 'Card on file' } }).then(function (res) {
+      ui.payBusy = false;
+      if (res.ok && res.body && res.body.disabled) toast('ok', 'Cards on file are gated off (CARD_ON_FILE_ENABLED=0). Nothing was saved.');
+      else if (res.ok && res.body && res.body.method) { ui.pmLoaded[who.id] = false; toast('ok', 'Card on file added.'); }
+      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not add a card.');
+      render();
+    });
+  }
+  function removeCardOnFile(id, memberId) {
+    if (!payLive(memberId)) return;
+    uiLib.api('/v1/payment-methods/' + encodeURIComponent(id), { method: 'DELETE' }).then(function (res) {
+      if (res.ok && res.body && res.body.disabled) toast('ok', 'Gated off — nothing changed.');
+      else { ui.pmLoaded[memberId] = false; render(); }
+    });
+  }
+  function defaultCardOnFile(id, memberId) {
+    if (!payLive(memberId)) return;
+    uiLib.api('/v1/payment-methods/' + encodeURIComponent(id) + '/default', { method: 'POST', body: {} }).then(function (res) {
+      if (res.ok && res.body && res.body.disabled) toast('ok', 'Gated off — nothing changed.');
+      else { ui.pmLoaded[memberId] = false; render(); }
+    });
+  }
+  function savePaymentPlan(who) {
+    if (!who || !who.id || ui.payBusy) return;
+    var totalCents = Math.round((parseFloat(ui.planTotal) || 0) * 100);
+    if (totalCents <= 0) { toast('bad', 'Enter a total first.'); return; }
+    if (!payLive(who.id)) { toast('ok', 'Saving a plan is live-data only; this preview just shows the split.'); return; }
+    ui.payBusy = true; render();
+    uiLib.api('/v1/installment-plans', { method: 'POST', body: { memberId: who.id, totalCents: totalCents, count: ui.planCount, cadence: ui.planCadence } }).then(function (res) {
+      ui.payBusy = false;
+      if (res.ok && res.body && res.body.disabled) toast('ok', 'Payment plans are gated off (INSTALLMENTS_ENABLED=0). Nothing was saved.');
+      else if (res.ok && res.body && res.body.persisted) { ui.plansLoaded[who.id] = false; toast('ok', 'Payment plan saved.'); }
+      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not save the plan.');
+      render();
+    });
+  }
+
   function incidentsPanel(who) {
     if (!who || who.role === 'parent') return '';
     var rows = memberIncidents(who.id);
@@ -1987,6 +2126,7 @@
       (window.CrmWaivers ? window.CrmWaivers.profileCard(who, null, 'staff') : '') +
       '<h2>Upcoming payment</h2><div class="card">' + pay + '<p class="meta">Preview only. Nothing was charged.</p></div>' +
       cardUpdateLinkPanel(who) +
+      paymentToolsPanel(who) +
       memberLifecyclePanel(who) +
       incidentsPanel(who) +
       (next ? '<button type="button" class="big primary" data-act="book-next" data-id="' + esc(next.id) + '">Book into ' + esc(next.title) + '</button>' : '<p class="quiet">No open class this week for this program.</p>') +
@@ -5551,6 +5691,10 @@
       ui.geoHidden[gs] = !ui.geoHidden[gs];
       ui.holdScroll = true; render(); return;
     }
+    if (act === 'pm-add') { ui.holdScroll = true; addCardOnFile(findPerson(el.getAttribute('data-id'))); return; }
+    if (act === 'pm-remove') { ui.holdScroll = true; removeCardOnFile(el.getAttribute('data-id'), ui.drawer); return; }
+    if (act === 'pm-default') { ui.holdScroll = true; defaultCardOnFile(el.getAttribute('data-id'), ui.drawer); return; }
+    if (act === 'plan-save') { ui.holdScroll = true; savePaymentPlan(findPerson(el.getAttribute('data-id'))); return; }
     // --- Reviews (HQ; REVIEW_REQUESTS_ENABLED + delivery off ⇒ preview) ---
     if (act === 'reviews-tab') { ui.reviewsTab = el.getAttribute('data-tab') || 'compose'; render(); return; }
     if (act === 'review-channel') { ui.reviewChannel = el.getAttribute('data-channel') || 'email'; ui.reviewPreview = null; render(); return; }
@@ -6766,6 +6910,16 @@
       var referrerBox = document.getElementById('ref-referrer');
       if (referrerBox) { referrerBox.focus(); referrerBox.setSelectionRange(referrerBox.value.length, referrerBox.value.length); }
     }
+    if (event.target.id === 'plan-total' || event.target.id === 'plan-count') {
+      if (event.target.id === 'plan-total') ui.planTotal = event.target.value;
+      else ui.planCount = Math.max(2, Math.min(24, parseInt(event.target.value, 10) || 2));
+      var planFocusId = event.target.id;
+      ui.holdScroll = true;
+      render();
+      var planBox = document.getElementById(planFocusId);
+      if (planBox) { planBox.focus(); try { planBox.setSelectionRange(planBox.value.length, planBox.value.length); } catch (e) { /* number input */ } }
+      return;
+    }
     if (event.target.id === 'ref-code') ui.referrerCode = event.target.value;
     if (event.target.id === 'ref-friend') ui.referrerFriend = event.target.value;
     if (event.target.id === 'ref-email') ui.referrerEmail = event.target.value;
@@ -6844,6 +6998,7 @@
   });
   document.getElementById('app').addEventListener('change', function (event) {
     if (window.CrmPulse && window.CrmPulse.onChange(event, pulseCtx())) return;
+    if (event.target.id === 'plan-cadence') { ui.planCadence = event.target.value; ui.holdScroll = true; render(); return; }
     var rosterClass = event.target.classList;
     var rosterAct = rosterClass && rosterClass.contains('roster-lines-select') ? 'roster-page-size'
       : rosterClass && rosterClass.contains('roster-select-page') ? 'roster-select-page'
