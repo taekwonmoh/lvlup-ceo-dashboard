@@ -89,6 +89,10 @@ function publicLink(row: LinkRow) {
 export function isCardUpdateLinksPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'card-update-links') return false;
   if (parts.length === 2) return method === 'GET' || method === 'POST';
+  // Bulk-issue a link for many members (cutover "collect cards" campaign), and read the
+  // campaign-wide status across a school.
+  if (parts.length === 3 && parts[2] === 'bulk') return method === 'POST';
+  if (parts.length === 3 && parts[2] === 'campaign') return method === 'GET';
   return false;
 }
 
@@ -179,7 +183,104 @@ export async function handleCardUpdateLinks(input: {
     return { status: 201, body: { link: row ? publicLink(row) : null, enabled: true as const, persisted: true as const, charged: false as const } };
   }
 
+  // POST /v1/card-update-links/bulk — issue a link for many members at once (the cutover
+  // "collect cards" campaign). Takes an explicit memberIds list, or a school to issue for
+  // every member in it. Gated the same as a single issue. Nothing charges.
+  if (method === 'POST' && parts.length === 3 && parts[2] === 'bulk') {
+    if (findCardPayload(input.body as unknown)) throw new CrmError(400, 'card_not_allowed', 'A link carries no card data.');
+    const ttlDays = cleanTtlDays(input.body.expiresInDays);
+    const members = await resolveBulkMembers(pool, input.actor, input.body);
+    if (!members.length) throw new CrmError(400, 'no_members', 'No members in scope to collect cards from.');
+
+    if (!enabled) {
+      return { status: 200, body: { enabled: false as const, persisted: false as const, disabled: true as const, requested: members.length, issued: 0, charged: false as const } };
+    }
+
+    const expiresAt = new Date(Date.now() + ttlDays * 24 * 60 * 60 * 1000).toISOString();
+    let issued = 0;
+    const links: Array<{ memberId: string; token: string; path: string }> = [];
+    for (const m of members) {
+      let token = newToken();
+      for (let i = 0; i < 5 && (await loadLink(pool, token)); i++) token = newToken();
+      try {
+        const row = (await pool.query(
+          `insert into card_update_links (token, member_id, status, created_by, expires_at)
+           values ($1, $2, 'pending', $3, $4)
+           returning token, member_id`,
+          [token, m.id, input.actor.email || null, expiresAt],
+        )).rows[0] as { token: string; member_id: string };
+        issued += 1;
+        links.push({ memberId: String(row.member_id), token: row.token, path: '/pay/card?t=' + row.token });
+      } catch (err) {
+        rethrowDb(err);
+      }
+    }
+    return { status: 201, body: { requested: members.length, issued, links, enabled: true as const, persisted: true as const, charged: false as const } };
+  }
+
+  // GET /v1/card-update-links/campaign?school= — campaign-wide status: how many members
+  // have a pending / used / expired link, for a school in scope (read, ungated).
+  if (method === 'GET' && parts.length === 3 && parts[2] === 'campaign') {
+    const school = String(input.search?.get('school') || '').trim();
+    const locations = school ? [school] : (input.actor.role === 'admin' ? null : input.actor.locationIds.slice());
+    if (school && !canSeeLocation(input.actor, school)) throw new CrmError(404, 'not_found', 'Not found.');
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (locations) { params.push(locations); where.push(`m.location_id = any($${params.length})`); }
+    const whereSql = where.length ? 'where ' + where.join(' and ') : '';
+    let counts = { pending: 0, used: 0, expired: 0, membersWithLink: 0 };
+    try {
+      // Per member, their most recent link's effective status.
+      const rows = (await pool.query(
+        `select l.status, l.expires_at
+           from card_update_links l
+           join members m on m.id = l.member_id
+           join (select member_id, max(created_at) as latest from card_update_links group by member_id) latest
+             on latest.member_id = l.member_id and latest.latest = l.created_at
+           ${whereSql}`,
+        params,
+      )).rows as Array<{ status: string; expires_at: string | Date }>;
+      for (const r of rows) {
+        counts.membersWithLink += 1;
+        const st = r.status === 'pending' && new Date(r.expires_at).getTime() < Date.now() ? 'expired' : r.status;
+        if (st === 'pending') counts.pending += 1;
+        else if (st === 'used') counts.used += 1;
+        else if (st === 'expired') counts.expired += 1;
+      }
+    } catch (err) {
+      rethrowDb(err);
+    }
+    return { status: 200, body: { ...counts, enabled, charged: false as const } };
+  }
+
   throw new CrmError(404, 'not_found', 'Unknown card-update-links route.');
+}
+
+/**
+ * Resolve the members a bulk card-collection targets: an explicit `memberIds` list (each
+ * validated + scope-checked), or every member in a `school` the actor can see.
+ */
+async function resolveBulkMembers(pool: Sql, actor: Actor, body: Record<string, unknown>): Promise<Array<{ id: string; location_id: string }>> {
+  if (Array.isArray(body.memberIds) && body.memberIds.length) {
+    if (body.memberIds.length > 2000) throw new CrmError(400, 'too_many', 'Too many members in one batch.');
+    const ids = body.memberIds.map(v => assertUuid(String(v)));
+    let rows: Array<{ id: string; location_id: string }> = [];
+    try {
+      rows = (await pool.query(`select id, location_id from members where id = any($1::uuid[])`, [ids])).rows as typeof rows;
+    } catch (err) { rethrowDb(err); }
+    for (const r of rows) {
+      if (!canSeeLocation(actor, r.location_id)) throw new CrmError(404, 'not_found', 'A member is outside your access.');
+    }
+    return rows;
+  }
+  const school = String(body.school || '').trim();
+  if (!school) throw new CrmError(400, 'no_scope', 'Pass memberIds or a school.');
+  if (!canSeeLocation(actor, school)) throw new CrmError(404, 'not_found', 'Not found.');
+  let rows: Array<{ id: string; location_id: string }> = [];
+  try {
+    rows = (await pool.query(`select id, location_id from members where location_id = $1 limit 2000`, [school])).rows as typeof rows;
+  } catch (err) { rethrowDb(err); }
+  return rows;
 }
 
 // ---------------------------------------------------------------------------
