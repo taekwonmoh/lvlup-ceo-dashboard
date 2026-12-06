@@ -292,6 +292,8 @@
     toast: null,
     cart: [],
     shopPromo: '',
+    contentLib: null,       // live rank-gated content items
+    contentLibLoaded: false,
     sizes: {},
     category: 'All',
     fulfill: 'studio_pickup',
@@ -1894,10 +1896,58 @@ function hostPanel() {
     }).join('');
   }
 
+  // Rank-gated content library (GET /v1/content). The member sees items their rank has
+  // unlocked; the backend does the gating. System + rank index are derived best-effort
+  // from the member's belt — a miss defaults LOW, so a member never sees too much.
+  function memberSystemOf(who) {
+    var p = String((who && (who.program || who.belt)) || '').toLowerCase();
+    if (p.indexOf('mini') !== -1) return 'mini_tigers';
+    if (p.indexOf('tiger') !== -1) return 'tigers';
+    return 'taekwondo';
+  }
+  function memberRankIndexOf(who) {
+    try {
+      var belts = window.CrmBelts;
+      if (belts && belts.ladder) {
+        var ladder = belts.ladder('taekwondo') || [];
+        for (var i = 0; i < ladder.length; i++) {
+          if (ladder[i].name && who && who.belt && ladder[i].name.toLowerCase().indexOf(String(who.belt).toLowerCase()) === 0) return ladder[i].index != null ? ladder[i].index : i;
+        }
+      }
+    } catch (e) { /* default low */ }
+    return 0;
+  }
+  function contentLibLive() { return uiLib.dataMode() === 'live' && uiLib.token(); }
+  function loadContentLib(who) {
+    if (!contentLibLive() || ui.contentLibLoaded) return;
+    ui.contentLibLoaded = true;
+    uiLib.api('/v1/content?system=' + encodeURIComponent(memberSystemOf(who)) + '&rankIndex=' + memberRankIndexOf(who)).then(function (res) {
+      if (res.ok && res.body && res.body.items) { ui.contentLib = res.body.items; render(); }
+    });
+  }
+  var CONTENT_SAMPLE = [
+    { id: 's1', title: 'Front stance — fundamentals', kind: 'video', system: 'shared', minRankIndex: 0 },
+    { id: 's2', title: 'Your first form, step by step', kind: 'video', system: 'taekwondo', minRankIndex: 0 },
+    { id: 's3', title: 'Belt-care & tying guide (PDF)', kind: 'document', system: 'shared', minRankIndex: 0 },
+  ];
+  function rankLibrarySection(who) {
+    var live = contentLibLive();
+    if (live) loadContentLib(who);
+    var items = live ? (ui.contentLib || []) : CONTENT_SAMPLE;
+    if (!items.length) return '';
+    var rows = items.map(function (it) {
+      var icon = it.kind === 'document' ? 'card' : it.kind === 'link' ? 'spark' : 'play';
+      return '<div class="card lib-item"><span class="theme-badge">' + uiLib.icon(icon) + esc(it.kind) + '</span><h3>' + esc(it.title) + '</h3>' +
+        (it.kind !== 'video' && it.url ? '<a class="textbtn" href="' + (/^https:\/\//.test(it.url) ? esc(it.url) : '#') + '" target="_blank" rel="noopener">Open</a>' : '<div class="meta">Unlocked for your rank</div>') + '</div>';
+    }).join('');
+    return '<h2>Your library</h2><p class="lede">Content unlocked for ' + esc(who.first || who.belt || 'your') + '’s rank.' + (live ? '' : ' Sample items.') + '</p>' + rows;
+  }
+
   function practice(who) {
     var theme = rules.cycleTheme(store.today);
     var videos = rules.videosFor(who, theme);
-    if (!videos.length) return '<h1>Practice at home</h1><p class="lede">Tap a student. Videos follow their belt and this cycle.</p>';
+    var library = rankLibrarySection(who);
+    if (!videos.length) return '<h1>Practice at home</h1><p class="lede">Tap a student. Videos follow their belt and this cycle.</p>' + library;
     return '<h1>Practice at home</h1><p class="lede">' + esc(who.belt) + ' belt · ' + esc(theme) + ' cycle</p>' +
       videos.map(function (video) {
         var key = who.id + '|' + store.today + '|' + video.id;
@@ -1905,7 +1955,7 @@ function hostPanel() {
         return '<div class="card"><span class="theme-badge">' + uiLib.icon('spark') + esc(theme) + '</span><h3>' + esc(video.title) + '</h3><div class="meta">' + esc(video.meta) + '</div>' +
           '<div class="cinema"><iframe class="video" src="' + esc(rules.vimeoUrl) + '" title="' + esc(video.title) + '" allow="fullscreen" allowfullscreen></iframe><div class="playcap">' + uiLib.icon('play') + ' Play</div></div>' +
           '<button type="button" class="big' + (done ? ' ok' : '') + '" data-act="practiced" data-id="' + esc(video.id) + '">' + (done ? 'Practiced today' : 'Mark practiced today') + '</button></div>';
-      }).join('');
+      }).join('') + library;
   }
 
   function messages() {

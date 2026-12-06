@@ -206,6 +206,11 @@
     gdImportPreview: null,
     gdImportBusy: false,
     gdImportError: '',
+    // Rank-gated content library (Admin → Content). GET/POST /v1/content.
+    contentItems: null,
+    contentLoaded: false,
+    contentBusy: false,
+    contentForm: { title: '', kind: 'video', system: 'shared', minRankIndex: 0, url: '', vimeoId: '' },
     // Flexible payments on a member record: cards on file + installment plans.
     // GET/POST /v1/payment-methods, /v1/installment-plans. CARD_ON_FILE_ENABLED and
     // INSTALLMENTS_ENABLED both off → reads work, writes return disabled (nothing stored).
@@ -5400,12 +5405,64 @@
     });
   }
 
+  // Rank-gated content library admin (Admin → Content). List items + add one with a
+  // minimum rank. Backend: GET/POST /v1/content. Writes gated by CONTENT_LIBRARY_ENABLED.
+  function contentAdminLive() { return uiLib.dataMode() === 'live' && uiLib.token(); }
+  function loadContentAdmin() {
+    if (!contentAdminLive() || ui.contentLoaded) return;
+    ui.contentLoaded = true;
+    uiLib.api('/v1/content').then(function (res) {
+      if (res.ok && res.body && res.body.items) { ui.contentItems = res.body.items; render(); }
+    });
+  }
+  function adminContentTab() {
+    if (contentAdminLive()) loadContentAdmin();
+    var items = contentAdminLive() ? (ui.contentItems || []) : [
+      { id: 'd1', title: 'Front stance — fundamentals', kind: 'video', system: 'shared', minRankIndex: 0, active: true },
+      { id: 'd2', title: 'Blue-belt form walkthrough', kind: 'video', system: 'taekwondo', minRankIndex: 40, active: true },
+    ];
+    var f = ui.contentForm;
+    var kinds = ['video', 'document', 'link'], systems = ['shared', 'taekwondo', 'tigers', 'mini_tigers'];
+    var opt = function (list, val) { return list.map(function (x) { return '<option value="' + x + '"' + (val === x ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join(''); };
+    var list = items.length ? items.map(function (it) {
+      return '<div class="split content-row"><span><strong>' + esc(it.title) + '</strong> <span class="badge">' + esc(it.kind) + '</span> <span class="badge">' + esc(it.system) + '</span></span>' +
+        '<span class="meta">unlocks at rank ' + (it.minRankIndex || 0) + (it.lockedForRank === true ? ' · locked' : '') + '</span></div>';
+    }).join('') : '<p class="quiet">No content items yet.</p>';
+    return '<h2>Content library</h2>' +
+      '<p class="lede">Videos, documents and links that unlock as students rank up. Members see only what their rank has reached.</p>' +
+      '<div class="card"><div class="content-list">' + list + '</div></div>' +
+      '<div class="card"><h3>Add an item</h3>' +
+      '<label>Title<input id="ct-title" value="' + esc(f.title) + '" data-act="ct-field" data-field="title"></label>' +
+      '<div class="plan-fields"><label>Kind<select id="ct-kind" data-act="ct-field" data-field="kind">' + opt(kinds, f.kind) + '</select></label>' +
+      '<label>Belt system<select id="ct-system" data-act="ct-field" data-field="system">' + opt(systems, f.system) + '</select></label>' +
+      '<label>Unlocks at rank index<input id="ct-rank" inputmode="numeric" value="' + esc(String(f.minRankIndex)) + '" data-act="ct-field" data-field="minRankIndex"></label></div>' +
+      '<label>Vimeo id or URL<input id="ct-url" value="' + esc(f.url) + '" data-act="ct-field" data-field="url" placeholder="vimeo id, or https://…"></label>' +
+      '<button type="button" class="big primary" data-act="ct-add"' + (ui.contentBusy ? ' disabled' : '') + '>Add to library</button>' +
+      '<p class="meta">Gated off (<code>CONTENT_LIBRARY_ENABLED=0</code>). While off, nothing is saved.</p></div>';
+  }
+  function addContentItem() {
+    if (ui.contentBusy) return;
+    var f = ui.contentForm;
+    if (!String(f.title).trim()) { toast('bad', 'Give the item a title.'); return; }
+    if (!contentAdminLive()) { toast('ok', 'Content admin is live-data only.'); return; }
+    var body = { title: f.title, kind: f.kind, system: f.system, minRankIndex: parseInt(f.minRankIndex, 10) || 0 };
+    if (/^https?:\/\//i.test(f.url)) body.url = f.url; else if (f.url) body.vimeoId = f.url;
+    ui.contentBusy = true; render();
+    uiLib.api('/v1/content', { method: 'POST', body: body }).then(function (res) {
+      ui.contentBusy = false;
+      if (res.ok && res.body && res.body.disabled) toast('ok', 'Content library is gated off (CONTENT_LIBRARY_ENABLED=0). Nothing was saved.');
+      else if (res.ok && res.body && res.body.item) { ui.contentForm = { title: '', kind: 'video', system: 'shared', minRankIndex: 0, url: '', vimeoId: '' }; ui.contentLoaded = false; toast('ok', 'Added to the library.'); }
+      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not add the item.');
+      render();
+    });
+  }
+
   function adminSettingsView() {
     if (!isAdminStaff()) {
       return hqBackNav('members') + '<h1>Admin · Settings</h1><p class="lede">This console is for administrators only.</p>';
     }
     var d = adminData();
-    var tabIds = ['staff', 'locations', 'programs', 'tax', 'bookings', 'membership', 'attendance', 'billing', 'leads', 'absence', 'shop', 'email', 'import'];
+    var tabIds = ['staff', 'locations', 'programs', 'tax', 'bookings', 'membership', 'attendance', 'billing', 'leads', 'absence', 'shop', 'email', 'content', 'import'];
     var tab = tabIds.indexOf(ui.adminTab) >= 0 ? ui.adminTab : 'staff';
     var tabBtn = function (id, label) {
       return '<button type="button" role="tab" class="' + (tab === id ? 'on' : '') + '" data-act="admin-tab" data-tab="' + id + '" aria-selected="' + (tab === id ? 'true' : 'false') + '">' + esc(label) + '</button>';
@@ -5414,7 +5471,8 @@
       : (tab === 'programs' ? adminProgramsTab(d)
         : (tab === 'tax' ? adminTaxTab(d)
           : (tab === 'import' ? adminImportTab()
-            : (POLICY_VIEW[tab] ? adminPolicyHtml(tab) : adminStaffTab(d)))));
+            : (tab === 'content' ? adminContentTab()
+              : (POLICY_VIEW[tab] ? adminPolicyHtml(tab) : adminStaffTab(d))))));
     var liveNote = d.sample
       ? 'Sample data shown.'
       : 'Staff, locations, programs, and sales-tax rates are live reads. GymDesk-style policy on this page is sample.';
@@ -5430,7 +5488,7 @@
       '<div class="segment admin-tabs admin-tabs-policy" role="tablist" aria-label="School policy">' +
       tabBtn('bookings', 'Bookings') + tabBtn('membership', 'Membership') +
       tabBtn('attendance', 'Attendance') + tabBtn('billing', 'Billing') + tabBtn('leads', 'Leads') +
-      tabBtn('absence', 'Absence') + tabBtn('shop', 'Pro shop') + tabBtn('email', 'Email') + tabBtn('import', 'GymDesk import') + '</div>' +
+      tabBtn('absence', 'Absence') + tabBtn('shop', 'Pro shop') + tabBtn('email', 'Email') + tabBtn('content', 'Content') + tabBtn('import', 'GymDesk import') + '</div>' +
       body;
   }
 
@@ -5859,6 +5917,7 @@
     if (act === 'cc-issue') { ui.holdScroll = true; issueCardCampaign(); return; }
     if (act === 'gd-sample') { ui.gdImportText = GD_IMPORT_SAMPLE; ui.gdImportPreview = null; ui.gdImportError = ''; ui.holdScroll = true; render(); return; }
     if (act === 'gd-preview') { ui.holdScroll = true; gdImportPreviewRun(); return; }
+    if (act === 'ct-add') { ui.holdScroll = true; addContentItem(); return; }
     // --- Reviews (HQ; REVIEW_REQUESTS_ENABLED + delivery off ⇒ preview) ---
     if (act === 'reviews-tab') { ui.reviewsTab = el.getAttribute('data-tab') || 'compose'; render(); return; }
     if (act === 'review-channel') { ui.reviewChannel = el.getAttribute('data-channel') || 'email'; ui.reviewPreview = null; render(); return; }
@@ -7085,6 +7144,7 @@
       return;
     }
     if (event.target.id === 'gd-import') ui.gdImportText = event.target.value;
+    if (event.target.getAttribute && event.target.getAttribute('data-act') === 'ct-field') { ui.contentForm[event.target.getAttribute('data-field')] = event.target.value; return; }
     if (event.target.id === 'ref-code') ui.referrerCode = event.target.value;
     if (event.target.id === 'ref-friend') ui.referrerFriend = event.target.value;
     if (event.target.id === 'ref-email') ui.referrerEmail = event.target.value;
@@ -7165,6 +7225,7 @@
     if (window.CrmPulse && window.CrmPulse.onChange(event, pulseCtx())) return;
     if (event.target.id === 'plan-cadence') { ui.planCadence = event.target.value; ui.holdScroll = true; render(); return; }
     if (event.target.id === 'cc-school') { ui.cardCampaignSchool = event.target.value; ui.cardCampaignLoaded = false; ui.cardCampaign = null; ui.holdScroll = true; render(); return; }
+    if (event.target.getAttribute && event.target.getAttribute('data-act') === 'ct-field') { ui.contentForm[event.target.getAttribute('data-field')] = event.target.value; ui.holdScroll = true; render(); return; }
     var rosterClass = event.target.classList;
     var rosterAct = rosterClass && rosterClass.contains('roster-lines-select') ? 'roster-page-size'
       : rosterClass && rosterClass.contains('roster-select-page') ? 'roster-select-page'

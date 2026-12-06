@@ -76,6 +76,7 @@ import { handleCalendarScan, isCalendarScanPath } from '../../src/automation-cal
 import { handleFacebookLead, isFacebookLeadsPath } from '../../src/facebook-leads.ts';
 import { handleGymdeskImport, isGymdeskImportPath } from '../../src/gymdesk-import.ts';
 import { handleRosterAlerts, isRosterAlertsPath } from '../../src/roster-alerts.ts';
+import { handleContent, isContentPath } from '../../src/content-library.ts';
 import { handlePaymentMethods, handleInstallmentPlans, isPaymentMethodsPath, isInstallmentPlansPath } from '../../src/flexible-payments.ts';
 import { handleShopPromos, isShopPromosPath } from '../../src/shop-promos.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
@@ -269,6 +270,7 @@ export type CrmRuntimeEnv = {
   PROMO_CODES_ENABLED?: string;
   FB_LEADS_ENABLED?: string;
   GYMDESK_IMPORT_ENABLED?: string;
+  CONTENT_LIBRARY_ENABLED?: string;
   /** Staff Add/Edit/Delete Event persistence (events-admin). Off ('0', default) keeps
    *  the create/edit/delete path a PREVIEW: it validates + maps the dashboard form and
    *  returns the event, but persists NOTHING. On ('1') it INSERTs/UPDATEs/DELETEs the
@@ -1167,6 +1169,20 @@ export async function dispatchCrm(input: {
     // own run path (AUTOMATION_DELIVERY_ENABLED). Staff/admin, school-scoped.
     if (isCalendarScanPath(method, parts)) {
       return await handleCalendarScan({ actor, search: url.searchParams, pool: pool as unknown as SqlPool });
+    }
+    // Rank-gated content library: members read only what their rank unlocks; staff see all
+    // and manage items (create/update/delete) gated OFF by CONTENT_LIBRARY_ENABLED (default
+    // '0'). Reading is open to signed-in members. Nothing here charges.
+    if (isContentPath(method, parts)) {
+      return await handleContent({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' || method === 'DELETE' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
     }
     // Attendance-roster alerts: a READ-ONLY per-member flag set (past-due, expired,
     // birthday, pinned note) for the floor-desk roster + kiosk. Staff/admin, school-scoped.
