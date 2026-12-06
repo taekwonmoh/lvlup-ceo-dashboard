@@ -5473,20 +5473,21 @@
   // GymDesk roster migration importer (Admin → GymDesk import). Paste a GymDesk export
   // (families + members JSON), run a DRY-RUN preview (create vs update), then import when
   // GYMDESK_IMPORT_ENABLED is on. Idempotent via external_ids; nothing charges.
-  var GD_IMPORT_SAMPLE = '{\n  "families": [{ "gymdeskId": "fam-1", "name": "Nguyen" }],\n  "members": [\n    { "gymdeskId": "mem-1", "familyGymdeskId": "fam-1", "firstName": "Riley", "lastName": "Nguyen", "locationId": "waunakee", "status": "active", "birthDate": "2016-05-01" }\n  ]\n}';
+  var GD_IMPORT_SAMPLE = '{\n  "families": [{ "gymdeskId": "fam-1", "name": "Nguyen" }],\n  "members": [\n    { "gymdeskId": "mem-1", "familyGymdeskId": "fam-1", "firstName": "Riley", "lastName": "Nguyen", "locationId": "waunakee", "status": "active", "birthDate": "2016-05-01" }\n  ],\n  "classes": [\n    { "gymdeskId": "cls-1", "locationId": "waunakee", "program": "taekwondo", "title": "Little Tigers", "weekday": "monday", "startLocal": "16:30", "durationMin": 45, "capacity": 20 }\n  ]\n}';
   function adminImportTab() {
     var live = uiLib.dataMode() === 'live' && uiLib.token();
-    var p = ui.gdImportPreview;
-    var previewHtml = p && p.preview
-      ? '<div class="tiles"><div class="card"><div class="meta">Families</div><div class="price">' + p.preview.families.create + ' new · ' + p.preview.families.update + ' update</div></div>' +
-        '<div class="card"><div class="meta">Members</div><div class="price">' + p.preview.members.create + ' new · ' + p.preview.members.update + ' update</div></div></div>'
+    var p = ui.gdImportPreview, pv = p && p.preview;
+    var tile = function (label, s) { return '<div class="card"><div class="meta">' + label + '</div><div class="price">' + s.create + ' new · ' + s.update + ' update</div></div>'; };
+    var previewHtml = pv
+      ? '<div class="tiles">' + (pv.families ? tile('Families', pv.families) : '') + (pv.members ? tile('Members', pv.members) : '') + (pv.classes ? tile('Classes', pv.classes) : '') + '</div>'
       : '';
     return '<h2>Import from GymDesk</h2>' +
-      '<p class="lede">Paste a GymDesk roster export (families + members). A dry run previews exactly what would be created or updated before anything is written. Re-running updates records instead of duplicating them.</p>' +
+      '<p class="lede">Paste a GymDesk export — a roster (families + members) and/or the class schedule. A dry run previews exactly what would be created or updated before anything is written. Re-running updates records instead of duplicating them.</p>' +
       '<div class="card">' +
-      '<label>Roster JSON<textarea id="gd-import" rows="10" placeholder="' + esc(GD_IMPORT_SAMPLE) + '">' + esc(ui.gdImportText) + '</textarea></label>' +
+      '<label>Export JSON<textarea id="gd-import" rows="10" placeholder="' + esc(GD_IMPORT_SAMPLE) + '">' + esc(ui.gdImportText) + '</textarea></label>' +
       '<div class="pipe-actions"><button type="button" class="big" data-act="gd-sample">Load sample</button>' +
-      '<button type="button" class="big primary" data-act="gd-preview"' + (ui.gdImportBusy ? ' disabled' : '') + '>' + (ui.gdImportBusy ? 'Checking…' : 'Preview import (dry run)') + '</button></div>' +
+      '<button type="button" class="big primary" data-act="gd-preview"' + (ui.gdImportBusy ? ' disabled' : '') + '>' + (ui.gdImportBusy ? 'Checking…' : 'Preview roster (dry run)') + '</button>' +
+      '<button type="button" class="big" data-act="gd-preview-classes"' + (ui.gdImportBusy ? ' disabled' : '') + '>Preview classes (dry run)</button></div>' +
       (ui.gdImportError ? '<p class="note">' + esc(ui.gdImportError) + '</p>' : '') +
       previewHtml +
       '<p class="meta">' + (live ? 'Dry run reads your live data and writes nothing.' : 'Connect live data to preview against your real roster.') + '</p>' +
@@ -5505,6 +5506,21 @@
       ui.gdImportBusy = false;
       if (res.ok && res.body && res.body.preview) { ui.gdImportPreview = res.body; toast('ok', 'Dry run complete. Nothing was written.'); }
       else ui.gdImportError = (res.body && res.body.error && res.body.error.message) || 'Could not preview the import.';
+      render();
+    });
+  }
+  function gdClassPreviewRun() {
+    if (ui.gdImportBusy) return;
+    ui.gdImportError = '';
+    var parsed;
+    try { parsed = JSON.parse(ui.gdImportText || ''); } catch (e) { ui.gdImportError = 'That is not valid JSON.'; render(); return; }
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.gdImportError = 'Preview is live-data only.'; render(); return; }
+    ui.gdImportBusy = true; render();
+    parsed.dryRun = true;
+    uiLib.api('/v1/import/gymdesk/classes', { method: 'POST', body: parsed }).then(function (res) {
+      ui.gdImportBusy = false;
+      if (res.ok && res.body && res.body.preview) { ui.gdImportPreview = res.body; toast('ok', 'Class dry run complete. Nothing was written.'); }
+      else ui.gdImportError = (res.body && res.body.error && res.body.error.message) || 'Could not preview the class import.';
       render();
     });
   }
@@ -6091,6 +6107,7 @@
     if (act === 'cc-issue') { ui.holdScroll = true; issueCardCampaign(); return; }
     if (act === 'gd-sample') { ui.gdImportText = GD_IMPORT_SAMPLE; ui.gdImportPreview = null; ui.gdImportError = ''; ui.holdScroll = true; render(); return; }
     if (act === 'gd-preview') { ui.holdScroll = true; gdImportPreviewRun(); return; }
+    if (act === 'gd-preview-classes') { ui.holdScroll = true; gdClassPreviewRun(); return; }
     if (act === 'ct-add') { ui.holdScroll = true; addContentItem(); return; }
     if (act === 'bt-open') { openBtEvent(el.getAttribute('data-id')); return; }
     if (act === 'bt-back') { ui.btOpen = null; render(); return; }
