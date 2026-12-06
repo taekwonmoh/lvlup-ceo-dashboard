@@ -75,6 +75,7 @@ import { handleFunnel, isFunnelPath } from '../../src/conversion-funnel.ts';
 import { handleCalendarScan, isCalendarScanPath } from '../../src/automation-calendar-scan.ts';
 import { handleFacebookLead, isFacebookLeadsPath } from '../../src/facebook-leads.ts';
 import { handleGymdeskImport, isGymdeskImportPath } from '../../src/gymdesk-import.ts';
+import { handleRosterAlerts, isRosterAlertsPath } from '../../src/roster-alerts.ts';
 import { handlePaymentMethods, handleInstallmentPlans, isPaymentMethodsPath, isInstallmentPlansPath } from '../../src/flexible-payments.ts';
 import { handleShopPromos, isShopPromosPath } from '../../src/shop-promos.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
@@ -1166,6 +1167,12 @@ export async function dispatchCrm(input: {
     // own run path (AUTOMATION_DELIVERY_ENABLED). Staff/admin, school-scoped.
     if (isCalendarScanPath(method, parts)) {
       return await handleCalendarScan({ actor, search: url.searchParams, pool: pool as unknown as SqlPool });
+    }
+    // Attendance-roster alerts: a READ-ONLY per-member flag set (past-due, expired,
+    // birthday, pinned note) for the floor-desk roster + kiosk. Staff/admin, school-scoped.
+    // Nothing to gate — it writes nothing and reads only data staff already see.
+    if (isRosterAlertsPath(method, parts)) {
+      return await handleRosterAlerts({ actor, search: url.searchParams, pool: pool as unknown as SqlPool });
     }
     // GymDesk roster migration importer: bring a GymDesk export (families + members) into
     // the CRM, idempotently via external_ids. Admin only. dryRun previews (ungated, writes

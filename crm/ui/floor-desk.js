@@ -132,7 +132,7 @@
     var esc = ctx.esc;
     var rows = arrivals.filter(function (row) { return !ctx.schoolId || ctx.schoolId() === 'all' || row.school === ctx.schoolId(); });
     var list = rows.length ? rows.map(function (row) {
-      return '<div class="card"><strong>' + esc(personName(ctx, row.personId)) + '</strong><div class="meta">' + esc(ctx.school(row.school).name) + ' · ' + esc(row.at) + ' · ' + esc(row.source) + '</div><div>' + esc(row.status) + '</div></div>';
+      return '<div class="card"><strong>' + esc(personName(ctx, row.personId)) + '</strong>' + alertBadges(ctx, row.personId) + '<div class="meta">' + esc(ctx.school(row.school).name) + ' · ' + esc(row.at) + ' · ' + esc(row.source) + '</div><div>' + esc(row.status) + '</div></div>';
     }).join('') : '<p class="quiet">No sample arrivals at this school yet.</p>';
     return '<h1>Door check-in</h1><p class="lede">Mark a sample student here. The live recorder stays off, so this list is only the sample studio.</p>' +
       banner() +
@@ -141,6 +141,24 @@
       '<button type="button" class="big primary" data-act="floor-checkin">Mark here</button>' +
       (doorMessage ? '<p class="meta">' + esc(doorMessage) + '</p>' : '') +
       '</div>' + list;
+  }
+
+  // Attendance-roster alerts (SPARK-style): per-person flags an instructor should see at a
+  // glance. Live they come from GET /v1/roster/alerts (read-only, computed by
+  // src/roster-alerts.ts); in this sample studio they are a small fixed map.
+  var SAMPLE_ALERTS = {
+    quinn: [{ kind: 'past_due', label: 'Past due' }],
+    blake: [{ kind: 'expired', label: 'Membership expired' }, { kind: 'needs_note', label: 'See notes' }],
+    riley: [{ kind: 'birthday', label: 'Birthday today' }],
+  };
+  var ALERT_TONE = { past_due: 'warn', expired: 'warn', birthday: 'ok', needs_note: '' };
+  var ALERT_ICON = { past_due: '⚠️', expired: '⛔', birthday: '🎂', needs_note: '📝' };
+  function alertBadges(ctx, personId) {
+    var a = SAMPLE_ALERTS[personId] || [];
+    if (!a.length) return '';
+    return '<div class="roster-alerts">' + a.map(function (x) {
+      return '<span class="badge ' + (ALERT_TONE[x.kind] || '') + '" title="' + ctx.esc(x.label) + '">' + (ALERT_ICON[x.kind] || '') + ' ' + ctx.esc(x.label) + '</span>';
+    }).join('') + '</div>';
   }
 
   function rosterPage(ctx) {
@@ -162,7 +180,7 @@
       var action = row.status === 'waitlist'
         ? '<button type="button" class="big" data-act="floor-promote" data-id="' + esc(row.classId) + '" data-person="' + esc(row.personId) + '">Move into class</button>'
         : '';
-      return '<div class="card"><strong>' + esc(personName(ctx, row.personId)) + '</strong><div class="meta">' + esc(title) + '</div><div>' + esc(seat) + '</div>' + action + '</div>';
+      return '<div class="card"><strong>' + esc(personName(ctx, row.personId)) + '</strong>' + alertBadges(ctx, row.personId) + '<div class="meta">' + esc(title) + '</div><div>' + esc(seat) + '</div>' + action + '</div>';
     }).join('') : '<p class="quiet">No sample bookings for this school today.</p>';
     return '<h1>Class roster</h1><p class="lede">Booked seats and the waitlist for the sample week. Promoting a waitlist name only changes this preview.</p>' + banner() + list;
   }
