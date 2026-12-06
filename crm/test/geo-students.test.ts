@@ -83,8 +83,8 @@ test('staff with no schools get an empty map', async () => {
 });
 
 test('UI renderer builds an aggregation and SVG from the centroids', async () => {
-  await import('../ui/geo-centroids.js');
-  await import('../ui/geo-map.js');
+  await import(new URL('../ui/geo-centroids.js', import.meta.url).href);
+  await import(new URL('../ui/geo-map.js', import.meta.url).href);
   const g = (globalThis as any).CrmGeoMap;
   const agg = g.buildAgg([
     { school: 'waunakee', postal: '53597' },
