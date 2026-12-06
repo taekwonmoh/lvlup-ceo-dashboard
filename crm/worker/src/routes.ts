@@ -70,6 +70,7 @@ import { handleHouseholdDiscounts, isHouseholdDiscountsPath } from '../../src/ho
 import { handleGymdeskSettings, isGymdeskSettingsPath } from '../../src/gymdesk-settings-store.ts';
 import { handleGiftcards, isGiftcardsPath } from '../../src/giftcards-store.ts';
 import { handleCardUpdateLinks, handlePublicCardUpdate, isCardUpdateLinksPath, isPublicCardUpdatePath } from '../../src/card-update-links.ts';
+import { handleGeoStudents, isGeoStudentsPath } from '../../src/geo-students.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -1147,6 +1148,12 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
         env,
       });
+    }
+    // Student map: a READ-ONLY aggregation of where members live, by postal code. Staff/
+    // admin, school-scoped. Nothing to gate — it writes nothing, charges nothing, and
+    // calls no external geocoder; it returns counts per postal, never a home address.
+    if (isGeoStudentsPath(method, parts)) {
+      return await handleGeoStudents({ actor, search: url.searchParams, pool: pool as unknown as SqlPool });
     }
     // Self-service card-update links (staff side): issue a per-member tokenized link and
     // list a member's links. Issuing is gated OFF by CARD_UPDATE_LINKS_ENABLED (default

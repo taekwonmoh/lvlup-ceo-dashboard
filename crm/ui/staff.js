@@ -194,6 +194,12 @@
     cardLinksLoaded: {}, // one-time load guard, by member id
     cardLinkNew: {},     // freshly issued link (token+path) by member id, for the copy UI
     cardLinkBusy: false,
+    // Student map (People → Map). Read-only aggregation of where members live, by postal.
+    // Live: GET /v1/geo/students (counts only, no addresses). Preview: synthesized from
+    // the sample roster. geoHidden toggles a school off the map (client-side only).
+    geoAgg: null,        // live API body
+    geoLoaded: false,
+    geoHidden: {},       // schoolId -> true to hide from the map
     // Reviews (HQ → Reviews). GET/PUT /v1/reviews/links, POST /v1/reviews/campaigns,
     // GET/PUT /v1/reviews/milestones, GET /v1/reviews/reputation.
     // REVIEW_REQUESTS_ENABLED + delivery both off → preview only, sends nothing.
@@ -1332,6 +1338,7 @@
     if (view === 'settings') return adminSettingsView();
     var head = studio ? studio.switcher(studioCtx()) : '';
     if (view === 'metrics') return head + growth();
+    if (view === 'map') return head + studentMapView();
     if (view === 'photos') return head + photosView();
     if (view === 'referrals' && window.CrmReferrals) return head + window.CrmReferrals.page(studioCtx());
     if (view === 'growth' && window.CrmGrowth) return head + window.CrmGrowth.page(studioCtx());
@@ -3105,6 +3112,91 @@
     return ui.spendSchool || schoolId() || 'waunakee';
   }
 
+  // ---------------------------------------------------------------------------
+  // Student map (People → Map). Shows where members live, aggregated by postal code,
+  // with each school pinned. Read-only: GET /v1/geo/students returns counts only (no
+  // addresses). Preview synthesizes a plausible spread from the sample roster. A school
+  // chip toggles that school off the map, client-side.
+  // ---------------------------------------------------------------------------
+  function geoLive() {
+    return uiLib.dataMode() === 'live' && uiLib.token();
+  }
+  function loadGeoLive() {
+    if (!geoLive() || ui.geoLoaded) return;
+    ui.geoLoaded = true;
+    uiLib.api('/v1/geo/students').then(function (res) {
+      if (res.ok && res.body) { ui.geoAgg = res.body; render(); }
+    });
+  }
+  // Deterministic preview postals near each school, so clusters form for the demo.
+  var GEO_PREVIEW_RINGS = {
+    waunakee: ['53597', '53597', '53532', '53562', '53529', '53598'],
+    eastmad: ['53704', '53714', '53716', '53718', '53704', '53527'],
+    verona: ['53593', '53593', '53711', '53719', '53562'],
+    deforest: ['53532', '53598', '53590', '53597'],
+    goninjaW: ['53597', '53562', '53532'],
+    goninjaV: ['53593', '53719', '53711'],
+  };
+  function buildPreviewGeoAgg() {
+    if (!window.CrmSampleRoster || !window.CrmGeoMap) return { points: [], total: 0, located: 0, offMap: 0 };
+    var members = window.CrmSampleRoster.members().map(function (m, i) {
+      var ring = GEO_PREVIEW_RINGS[m.school] || ['53703'];
+      return { school: m.school, postal: ring[i % ring.length] };
+    });
+    return window.CrmGeoMap.buildAgg(members);
+  }
+  function geoFilterAgg(agg) {
+    // Drop hidden schools from each postal's bySchool, recompute counts, drop empties.
+    var hidden = ui.geoHidden || {};
+    var points = (agg.points || []).map(function (p) {
+      var bySchool = {}, count = 0;
+      Object.keys(p.bySchool || {}).forEach(function (s) { if (!hidden[s]) { bySchool[s] = p.bySchool[s]; count += p.bySchool[s]; } });
+      return { postal: p.postal, count: count, bySchool: bySchool };
+    }).filter(function (p) { return p.count > 0; });
+    return { points: points, total: agg.total, located: agg.located, offMap: agg.offMap, unlocated: agg.unlocated };
+  }
+  function studentMapView() {
+    if (!window.CrmGeoMap || !window.CrmGeoCentroids) {
+      return '<h1>Student map</h1><p class="lede">The map is not in this preview.</p>';
+    }
+    var live = geoLive();
+    if (live) loadGeoLive();
+    var baseAgg = live
+      ? (ui.geoAgg ? window.CrmGeoMap.aggFromApi(ui.geoAgg) : null)
+      : buildPreviewGeoAgg();
+    if (!baseAgg) return '<h1>Student map</h1><p class="lede">Loading the map…</p>';
+
+    // Which schools appear in the data (plus any the actor scopes to).
+    var present = {};
+    (baseAgg.points || []).forEach(function (p) { Object.keys(p.bySchool || {}).forEach(function (s) { present[s] = true; }); });
+    var schoolIds = Object.keys(present);
+    if (!schoolIds.length) schoolIds = Object.keys(window.CrmGeoCentroids.SCHOOLS);
+
+    var agg = geoFilterAgg(baseAgg);
+    var visibleSchools = schoolIds.filter(function (s) { return !(ui.geoHidden || {})[s]; });
+
+    var chips = schoolIds.map(function (s) {
+      var sc = window.CrmGeoCentroids.school(s);
+      var on = !(ui.geoHidden || {})[s];
+      return '<button type="button" class="chip geo-chip' + (on ? ' on' : '') + '" data-act="geo-toggle" data-school="' + esc(s) + '">' +
+        '<span class="geo-dot" style="background:' + window.CrmGeoMap.schoolColor(s) + '"></span>' + esc(sc ? sc.name : s) + '</button>';
+    }).join('');
+
+    var unlocated = baseAgg.unlocated != null ? baseAgg.unlocated : baseAgg.offMap || 0;
+    var summary = '<p class="meta">' + agg.located + ' of ' + baseAgg.total + ' students placed by home postal code' +
+      (unlocated ? ' · ' + unlocated + ' without a mappable postal' : '') +
+      (baseAgg.offMap && baseAgg.offMap !== unlocated ? '' : '') + '.</p>';
+
+    return '<h1>Student map</h1>' +
+      '<p class="lede">Where your students live, grouped by postal code. Schools are pinned; bubble size is how many students live in that area.</p>' +
+      '<div class="geo-chips">' + chips + '</div>' +
+      '<div class="geo-wrap">' + window.CrmGeoMap.svg(agg, { schools: visibleSchools }) + '</div>' +
+      summary +
+      '<p class="meta">' + (live
+        ? 'Live counts from your schools — this view reads aggregates only (no home addresses leave the system) and changes nothing.'
+        : 'Preview — a sample spread on this device. Connect live data to map your real roster.') + '</p>';
+  }
+
   function growth() {
     var view = window.LvlupGrowthView;
     if (!view) return '<h1>Growth &amp; Metrics</h1><p class="lede">Metrics are not in this preview.</p>';
@@ -3989,6 +4081,7 @@
       '<button type="button" class="hq-card" data-act="people-view" data-view="social">' + uiLib.icon('star') + '<span><strong>Social queue</strong><span class="meta">' + pending + ' awaiting approval</span></span></button>' +
       '<button type="button" class="hq-card" data-act="people-view" data-view="audience">' + uiLib.icon('message') + '<span><strong>Email audience</strong><span class="meta">Build a segment</span></span></button>' +
       '<button type="button" class="hq-card" data-act="people-view" data-view="reviews">' + uiLib.icon('star') + '<span><strong>Reviews</strong><span class="meta">Asks &amp; reputation</span></span></button>' +
+      '<button type="button" class="hq-card" data-act="people-view" data-view="map">' + uiLib.icon('pin') + '<span><strong>Student map</strong><span class="meta">Where students live</span></span></button>' +
       (isAdminStaff() ? '<button type="button" class="hq-card" data-act="people-view" data-view="settings">' + uiLib.icon('grid') + '<span><strong>Admin settings</strong><span class="meta">Staff, schools, settings</span></span></button>' : '') +
       '</div>';
   }
@@ -5452,6 +5545,12 @@
     if (act === 'inc-note') { saveIncidentNote(el.getAttribute('data-id')); return; }
     if (act === 'cardlink-create') { ui.holdScroll = true; createCardLink(findPerson(el.getAttribute('data-id'))); return; }
     if (act === 'cardlink-copy') { copyCardLink(el.getAttribute('data-url')); return; }
+    if (act === 'geo-toggle') {
+      var gs = el.getAttribute('data-school');
+      ui.geoHidden = ui.geoHidden || {};
+      ui.geoHidden[gs] = !ui.geoHidden[gs];
+      ui.holdScroll = true; render(); return;
+    }
     // --- Reviews (HQ; REVIEW_REQUESTS_ENABLED + delivery off ⇒ preview) ---
     if (act === 'reviews-tab') { ui.reviewsTab = el.getAttribute('data-tab') || 'compose'; render(); return; }
     if (act === 'review-channel') { ui.reviewChannel = el.getAttribute('data-channel') || 'email'; ui.reviewPreview = null; render(); return; }

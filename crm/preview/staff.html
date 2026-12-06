@@ -30,6 +30,20 @@
 .mc-check input, .mc-allsessions input { width: auto; }
 .mc-allsessions { display: flex; align-items: center; gap: 6px; flex: none; }
 @media (max-width: 720px) { .mc-panels { grid-template-columns: 1fr; } }
+/* Student map (People → Map) */
+.geo-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.geo-chip { display: inline-flex; align-items: center; gap: 7px; opacity: .55; }
+.geo-chip.on { opacity: 1; }
+.geo-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
+.geo-wrap { max-width: 680px; }
+.geo-svg { display: block; border-radius: 12px; }
+.geo-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; }
+.geo-leg { display: inline-flex; align-items: center; gap: 6px; font-size: .85rem; }
+/* Card-update link (member drawer) */
+.cardlink-url { display: block; word-break: break-all; margin: 6px 0; padding: 8px; border-radius: 8px; background: var(--chip, #f1f4fa); font-size: .82rem; }
+.cardlink-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.cardlink-row { align-items: center; gap: 8px; }
+.cardlink-fresh { margin-bottom: 10px; }
 </style>
 </head>
 <body data-app="staff">
@@ -65,6 +79,8 @@
 <script src="../ui/pulse-survey.js"></script>
 <script src="../ui/gymdesk-settings.js"></script>
 <script src="../ui/rank-events.js"></script>
+<script src="../ui/geo-centroids.js"></script>
+<script src="../ui/geo-map.js"></script>
 <script src="../ui/staff.js"></script>
 </body>
 </html>
