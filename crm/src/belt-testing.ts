@@ -19,6 +19,37 @@ import { CrmError } from './errors.ts';
 import { rethrowDb, assertUuid, type Sql } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
+import { platformRoleOf } from './scope.ts';
+import { testingRegistrationGate } from './eligibility.ts';
+
+/**
+ * Count a member's classes since their last promotion (member_rank_events), across
+ * both attendance (roster + imported history, status 'present') and door check-ins,
+ * de-duplicated by (date, session) so a class recorded in both sources counts once.
+ * No promotion on file ⇒ lifetime. This is the input to the testing class gate.
+ */
+async function classesSinceLastPromotion(pool: Sql, memberId: string): Promise<number> {
+  const since = (await pool.query(`select max(awarded_on)::text as d from member_rank_events where member_id = $1`, [memberId])).rows[0];
+  const sinceDay = since && since.d ? String(since.d) : '1900-01-01';
+  const row = (await pool.query(
+    `select count(*)::int as n from (
+       select distinct attended_on as d, session_id as s
+         from attendance where member_id = $1 and status = 'present' and attended_on >= $2::date
+       union
+       select distinct checkin_on as d, class_session_id as s
+         from checkins where member_id = $1 and checkin_on >= $2::date
+     ) x`,
+    [memberId, sinceDay],
+  )).rows[0];
+  return Number(row?.n) || 0;
+}
+
+/** Admin or a school lead / owner may override the testing class minimum. */
+function canOverrideTestingGate(actor: Actor): boolean {
+  if (actor.role === 'admin') return true;
+  const pr = platformRoleOf(actor);
+  return pr === 'owner' || pr === 'school_lead';
+}
 
 export type BeltTestingEnv = { BELT_TESTING_ENABLED?: string };
 
@@ -79,6 +110,7 @@ async function loadRoster(pool: Sql, eventId: string): Promise<Array<Record<stri
   try {
     return (await pool.query(
       `select r.id, r.member_id, r.next_rank, r.score, r.paid, r.nominated, r.promoted, r.status,
+              r.classes_at_registration, r.under_min_override,
               m.first_name, m.last_name
          from testing_registrations r join members m on m.id = r.member_id
         where r.testing_event_id = $1 order by m.last_name, m.first_name`,
@@ -95,6 +127,8 @@ function publicReg(r: Record<string, unknown>) {
     score: r.score == null ? null : Number(r.score),
     paid: r.paid === true, nominated: r.nominated === true, promoted: r.promoted === true,
     status: String(r.status),
+    classesAtRegistration: r.classes_at_registration == null ? null : Number(r.classes_at_registration),
+    underMinOverride: r.under_min_override === true,
   };
 }
 
@@ -159,19 +193,36 @@ export async function handleTestingEvents(input: {
     if (!member) throw new CrmError(404, 'not_found', 'No such member.');
     if (!canSeeLocation(actor, String(member.location_id))) throw new CrmError(404, 'not_found', 'Not found.');
     const nextRank = clean(input.body.nextRank, 80) || null;
-    if (!enabled) return { status: 200, body: disabled };
+
+    // Class gate: a student needs at least TESTING_MIN_CLASSES classes since their last
+    // promotion to register (attendance replaced the testing fee as the readiness floor).
+    // Admins / leads may override for an under-threshold student; the override is logged.
+    // This runs before the enabled gate so a dry-run preview shows the block too.
+    const classesAttended = await classesSinceLastPromotion(pool, memberId);
+    const gate = testingRegistrationGate({
+      classesAttended,
+      override: input.body.override === true || input.body.override === 'true',
+      canOverride: canOverrideTestingGate(actor),
+    });
+    if (!gate.allowed) {
+      throw new CrmError(409, 'not_enough_classes', gate.reason || 'This student has not attended enough classes to register for testing.', {
+        classesAttended: gate.classesAttended, classesRequired: gate.classesRequired,
+      });
+    }
+
+    if (!enabled) return { status: 200, body: { ...disabled, classesAttended: gate.classesAttended, classesRequired: gate.classesRequired, overrideRequired: gate.overridden } };
     let reg: Record<string, unknown> | null = null;
     try {
       reg = (await pool.query(
-        `insert into testing_registrations (testing_event_id, member_id, next_rank) values ($1,$2,$3)
-         on conflict (testing_event_id, member_id) do update set next_rank = coalesce(excluded.next_rank, testing_registrations.next_rank), status = 'registered'
+        `insert into testing_registrations (testing_event_id, member_id, next_rank, classes_at_registration, under_min_override) values ($1,$2,$3,$4,$5)
+         on conflict (testing_event_id, member_id) do update set next_rank = coalesce(excluded.next_rank, testing_registrations.next_rank), status = 'registered', classes_at_registration = excluded.classes_at_registration, under_min_override = excluded.under_min_override
          returning id, member_id, next_rank, score, paid, nominated, promoted, status`,
-        [ev.id, memberId, nextRank],
+        [ev.id, memberId, nextRank, gate.classesAttended, gate.overridden],
       )).rows[0];
     } catch (err) { rethrowDb(err); }
     // Fill in the name for the response.
     const full = reg ? (await loadRoster(pool, ev.id)).find(r => String(r.id) === String(reg!.id)) : null;
-    return { status: 201, body: { registration: full ? publicReg(full) : null, enabled: true as const, persisted: true as const, charged: false as const } };
+    return { status: 201, body: { registration: full ? publicReg(full) : null, classesAttended: gate.classesAttended, classesRequired: gate.classesRequired, overridden: gate.overridden, enabled: true as const, persisted: true as const, charged: false as const } };
   }
 
   // PATCH /v1/testing-events/:id/registrations/:rid — score / paid / nominate / promote
