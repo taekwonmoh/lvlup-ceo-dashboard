@@ -10,8 +10,12 @@
  * real row and the SAME engine runs the edit, so the field cleaners and the
  * lead/instructor/parent field matrix are reused verbatim. The scalar members
  * columns persist; a staff note (member_notes, staff-only) and the emergency
- * contacts (member_contacts) persist too. Tags, photo, and household ops stay
- * preview-only here and are reported in unpersistedFields.
+ * contacts (member_contacts) persist too. The member photo reference
+ * (members.photo_storage_path) and staff tags (entity_tags) also persist, and
+ * are lead-only — the same roles the engine's field matrix allows them for. The
+ * engine's cleanPhoto only knows the sample photo, so photo + tags are validated
+ * and written here (like contacts), not through the engine. Household link/merge
+ * stays preview-only here and is reported in unpersistedFields.
  *
  * Gated: staff edits need PROFILE_EDIT_ENABLED, a member/guardian self-edit needs
  * MEMBER_SELF_EDIT_ENABLED. With the flag off this validates and reports what
@@ -135,6 +139,22 @@ function cleanContacts(raw: unknown[]): CleanContact[] {
 }
 
 /**
+ * Clean a member photo reference. This is the STORAGE PATH (the signed-upload
+ * object key), never a public URL — it must satisfy members_photo_path_chk:
+ * no http(s)://, no contact-scheme link, no '/object/public/', ≤300 chars. An empty value
+ * clears the photo. The bytes themselves are uploaded to Storage out of band;
+ * this only records which object the member's photo is.
+ */
+function cleanPhotoPath(value: unknown): string | null {
+  const s = String(value ?? '').trim();
+  if (s === '') return null;
+  if (/https?:\/\//i.test(s) || /(?:tel|sms):/i.test(s) || s.indexOf('/object/public/') >= 0 || s.length > 300) {
+    throw new CrmError(400, 'bad_photo', 'A photo reference must be a storage path, not a public URL.');
+  }
+  return s;
+}
+
+/**
  * Apply a real single-member profile edit. Returns null when `memberId` is not a
  * real uuid (a sample id) so the caller falls back to the preview engine path.
  */
@@ -179,22 +199,58 @@ export async function applyRealProfileEdit(input: {
     };
     const today = typeof input.body.today === 'string' ? input.body.today : new Date().toISOString().slice(0, 10);
     const at = typeof input.body.at === 'string' ? input.body.at : new Date().toISOString();
-    const result = engine().apply('edit', {
-      actor: { role, familyIds: [String(row.family_id)], email: input.actor.email, name: input.actor.email },
-      memberId, patch, today, at, book,
-    });
-    if (!result.ok) throw new CrmError(result.status || 400, result.code || 'bad_profile', result.message || 'Check the profile fields.');
-    const after = result.member || (result.book && result.book.members[0]) || {};
+    // photo + tags are lead-only and persisted here, not by the engine (its cleanPhoto
+    // only accepts the sample photo). For a lead, strip them from the engine patch and
+    // handle them below; for any other role leave them in so the engine's field matrix
+    // rejects them exactly as before.
+    const canRel = role === 'lead';
+    const enginePatch: Record<string, unknown> = { ...patch };
+    if (canRel) { delete enginePatch.photo; delete enginePatch.tags; }
+    // Run the engine only for the scalar/other fields. A pure photo/tags edit leaves
+    // enginePatch empty (the engine rejects an empty patch), so skip it and carry the
+    // row forward unchanged; the photo/tags blocks below do their own validation.
+    let after: Record<string, unknown> = before;
+    let result: ReturnType<Engine['apply']> = { ok: true };
+    if (Object.keys(enginePatch).length) {
+      result = engine().apply('edit', {
+        actor: { role, familyIds: [String(row.family_id)], email: input.actor.email, name: input.actor.email },
+        memberId, patch: enginePatch, today, at, book,
+      });
+      if (!result.ok) throw new CrmError(result.status || 400, result.code || 'bad_profile', result.message || 'Check the profile fields.');
+      after = result.member || (result.book && result.book.members[0]) || {};
+    }
 
     // What changed, split into persistable scalar columns vs the rest.
     const changedFields: string[] = [];
     const unpersistedFields: string[] = [];
     const sets: Array<{ col: string; val: unknown }> = [];
+    const RELATIONAL = new Set(['staffNotes', 'photo', 'tags']);
     for (const field of Object.keys(patch)) {
       if (field in COLUMN) { changedFields.push(field); sets.push({ col: COLUMN[field], val: columnValue(field, after[field]) }); continue; }
-      if (field === 'staffNotes') continue; // relational — handled below
-      unpersistedFields.push(field); // photo, tags, … stay preview-only (noted)
+      if (canRel && RELATIONAL.has(field)) continue; // handled below
+      if (field === 'staffNotes') continue; // staff note — handled below
+      unpersistedFields.push(field); // household ops etc. stay preview-only (noted)
     }
+
+    // Lead-only relational edits: the member photo reference + the staff tag set.
+    const hasPhoto = canRel && 'photo' in patch;
+    const photoPath = hasPhoto ? cleanPhotoPath(patch.photo) : null;
+    let tagIds: string[] | null = null;
+    if (canRel && 'tags' in patch) {
+      const raw = Array.isArray(patch.tags) ? (patch.tags as unknown[]) : [];
+      const ids = [...new Set(raw.map((t) => String(t)))].slice(0, 50);
+      for (const id of ids) if (!UUID.test(id)) throw new CrmError(400, 'bad_tag', 'A tag must be a tag id.');
+      // Validate existence, not archived, and in the actor's schools (a null-location tag is global).
+      const tagRows = ids.length ? (await input.pool.query(`select id, location_id from tags where id = any($1::uuid[]) and archived = false`, [ids])).rows as Array<Record<string, unknown>> : [];
+      const seen = new Map(tagRows.map((r) => [String(r.id), r.location_id == null ? null : String(r.location_id)]));
+      for (const id of ids) {
+        if (!seen.has(id)) throw new CrmError(400, 'bad_tag', 'A tag is unknown or archived.');
+        const loc = seen.get(id)!;
+        if (loc && input.actor.role !== 'admin' && !canSeeLocation(input.actor, loc)) throw new CrmError(403, 'forbidden', 'A tag is outside your schools.');
+      }
+      tagIds = ids;
+    }
+    const hasTags = tagIds != null;
 
     // Relational edits that DO persist now: a staff note and the emergency contacts.
     const noteBody = typeof patch.staffNotes === 'string' ? (patch.staffNotes as string).trim() : '';
@@ -203,9 +259,11 @@ export async function applyRealProfileEdit(input: {
     const contacts = rawContacts ? cleanContacts(rawContacts) : null;
     const hasContacts = contacts != null; // a provided array (even empty) means "set the contacts"
 
-    if (!flagOn || (!sets.length && !hasNote && !hasContacts)) {
+    if (!flagOn || (!sets.length && !hasNote && !hasContacts && !hasPhoto && !hasTags)) {
       if (hasNote) unpersistedFields.push('staffNotes');
       if (hasContacts) unpersistedFields.push('contacts');
+      if (hasPhoto) unpersistedFields.push('photo');
+      if (hasTags) unpersistedFields.push('tags');
       return { ok: true, persisted: false, enabled: flagOn, writeFlag, memberId, changedFields, unpersistedFields };
     }
 
@@ -253,10 +311,33 @@ export async function applyRealProfileEdit(input: {
           );
         }
       }
+      if (hasPhoto) {
+        // Record the photo's storage path (or clear it). Bytes live in Storage.
+        await tx.query(
+          `update members set photo_storage_path = $2, photo_updated_at = case when $2 is null then null else now() end where id = $1`,
+          [memberId, photoPath],
+        );
+      }
+      if (hasTags && tagIds) {
+        // Replace the member's STAFF tag set, leaving automation/bulk/task/form tags
+        // in place. The (tag_id, member_id) unique index means a tag can appear once
+        // per member regardless of source, so add only tags not already present.
+        await tx.query(`delete from entity_tags where member_id = $1 and source = 'staff' and tag_id <> all($2::uuid[])`, [memberId, tagIds]);
+        if (tagIds.length) {
+          await tx.query(
+            `insert into entity_tags (tag_id, member_id, source)
+             select t, $1, 'staff' from unnest($2::uuid[]) as t
+             where not exists (select 1 from entity_tags e where e.member_id = $1 and e.tag_id = t)`,
+            [memberId, tagIds],
+          );
+        }
+      }
     });
     if (hasNote && !isSelf) changedFields.push('staffNotes');
     else if (hasNote) unpersistedFields.push('staffNotes');
     if (hasContacts) changedFields.push('contacts');
+    if (hasPhoto) changedFields.push('photo');
+    if (hasTags) changedFields.push('tags');
     return { ok: true, persisted: true, enabled: true, writeFlag, memberId, changedFields, unpersistedFields };
   } catch (err) {
     if (err instanceof CrmError) throw err;
