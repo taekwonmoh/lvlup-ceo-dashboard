@@ -248,6 +248,7 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       anetSignature: request.headers.get('x-anet-signature') || '',
       twilioSignature: request.headers.get('x-twilio-signature') || '',
       grokSignature: request.headers.get('x-grok-signature') || '',
+      fbSignature: request.headers.get('x-hub-signature-256') || '',
       pool,
       env: handlerEnv(env),
       tokenSecret: env.CRM_TOKEN_SECRET || '',
