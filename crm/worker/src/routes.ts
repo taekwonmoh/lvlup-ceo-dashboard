@@ -78,6 +78,7 @@ import { handleGymdeskImport, isGymdeskImportPath } from '../../src/gymdesk-impo
 import { handleRosterAlerts, isRosterAlertsPath } from '../../src/roster-alerts.ts';
 import { handleContent, isContentPath } from '../../src/content-library.ts';
 import { handleTestingEvents, isTestingEventsPath } from '../../src/belt-testing.ts';
+import { handleConciergeConfig, handleConciergeHandle, isConciergeConfigPath, isConciergeHandlePath } from '../../src/concierge.ts';
 import { handlePaymentMethods, handleInstallmentPlans, isPaymentMethodsPath, isInstallmentPlansPath } from '../../src/flexible-payments.ts';
 import { handleShopPromos, isShopPromosPath } from '../../src/shop-promos.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
@@ -273,6 +274,7 @@ export type CrmRuntimeEnv = {
   GYMDESK_IMPORT_ENABLED?: string;
   CONTENT_LIBRARY_ENABLED?: string;
   BELT_TESTING_ENABLED?: string;
+  CONCIERGE_ENABLED?: string;
   /** Staff Add/Edit/Delete Event persistence (events-admin). Off ('0', default) keeps
    *  the create/edit/delete path a PREVIEW: it validates + maps the dashboard form and
    *  returns the event, but persists NOTHING. On ('1') it INSERTs/UPDATEs/DELETEs the
@@ -1171,6 +1173,23 @@ export async function dispatchCrm(input: {
     // own run path (AUTOMATION_DELIVERY_ENABLED). Staff/admin, school-scoped.
     if (isCalendarScanPath(method, parts)) {
       return await handleCalendarScan({ actor, search: url.searchParams, pool: pool as unknown as SqlPool });
+    }
+    // AI booking concierge ("Sensei"): config + an inbound-message handler that drafts a
+    // reply and auto-pauses when a human replies. Staff-authed. The handler is a PREVIEW
+    // (persists/sends nothing) while CONCIERGE_ENABLED is off (default '0'); config PUT is
+    // gated too. It never sends over a carrier here and never charges.
+    if (isConciergeConfigPath(method, parts)) {
+      return await handleConciergeConfig({
+        method,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    if (isConciergeHandlePath(method, parts)) {
+      return await handleConciergeHandle({ actor, body: await readJson(), pool: pool as unknown as SqlPool, env });
     }
     // Belt-testing events: roster + scoring + belt-order report + promote tracking. Staff/
     // admin, school-scoped. Writes gated OFF by BELT_TESTING_ENABLED (default '0'). Nothing
