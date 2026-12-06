@@ -39,6 +39,20 @@
 .geo-svg { display: block; border-radius: 12px; }
 .geo-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; }
 .geo-leg { display: inline-flex; align-items: center; gap: 6px; font-size: .85rem; }
+/* Conversion funnel (People → Funnel) */
+.funnel-stats { display: flex; flex-wrap: wrap; gap: 12px; margin: 10px 0; }
+.funnel-stat { flex: 1 1 110px; text-align: center; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+.funnel-stat-num { font-size: 1.6rem; font-weight: 700; }
+.funnel-chart { display: flex; flex-direction: column; gap: 12px; }
+.funnel-row { display: flex; flex-direction: column; gap: 4px; }
+.funnel-bar { height: 14px; border-radius: 7px; background: var(--chip, #eef2f8); overflow: hidden; }
+.funnel-bar span { display: block; height: 100%; border-radius: 7px; }
+.funnel-bar .f-lead { background: #2b6cff; }
+.funnel-bar .f-trial { background: #0ca678; }
+.funnel-bar .f-member { background: #ae3ec9; }
+.funnel-table-wrap { overflow-x: auto; }
+.funnel-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.funnel-table th, .funnel-table td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 /* Card-update link (member drawer) */
 .cardlink-url { display: block; word-break: break-all; margin: 6px 0; padding: 8px; border-radius: 8px; background: var(--chip, #f1f4fa); font-size: .82rem; }
 .cardlink-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }

@@ -212,6 +212,10 @@
     geoAgg: null,        // live API body
     geoLoaded: false,
     geoHidden: {},       // schoolId -> true to hide from the map
+    // Conversion funnel (People → Funnel). Read-only lead → trial → member report.
+    // Live: GET /v1/reports/funnel. Preview: a sample funnel on this device.
+    funnelData: null,
+    funnelLoaded: false,
     // Reviews (HQ → Reviews). GET/PUT /v1/reviews/links, POST /v1/reviews/campaigns,
     // GET/PUT /v1/reviews/milestones, GET /v1/reviews/reputation.
     // REVIEW_REQUESTS_ENABLED + delivery both off → preview only, sends nothing.
@@ -1351,6 +1355,7 @@
     var head = studio ? studio.switcher(studioCtx()) : '';
     if (view === 'metrics') return head + growth();
     if (view === 'map') return head + studentMapView();
+    if (view === 'funnel') return head + conversionFunnelView();
     if (view === 'photos') return head + photosView();
     if (view === 'referrals' && window.CrmReferrals) return head + window.CrmReferrals.page(studioCtx());
     if (view === 'growth' && window.CrmGrowth) return head + window.CrmGrowth.page(studioCtx());
@@ -3337,6 +3342,61 @@
         : 'Preview — a sample spread on this device. Connect live data to map your real roster.') + '</p>';
   }
 
+  // ---------------------------------------------------------------------------
+  // Conversion funnel (People → Funnel). Read-only lead → trial → member report with
+  // stage rates and a per-source breakdown. Live: GET /v1/reports/funnel. Preview: a
+  // sample funnel on this device. Reads only; writes nothing, charges nothing.
+  // ---------------------------------------------------------------------------
+  var FUNNEL_SAMPLE = {
+    leads: 268, trials: 171, converted: 119,
+    trialRate: 63.8, conversionRate: 69.6, overallRate: 44.4,
+    bySource: [
+      { source: 'website', leads: 120, trials: 86, converted: 64, trialRate: 71.7, conversionRate: 74.4, overallRate: 53.3 },
+      { source: 'referral', leads: 64, trials: 48, converted: 37, trialRate: 75.0, conversionRate: 77.1, overallRate: 57.8 },
+      { source: 'facebook', leads: 52, trials: 24, converted: 12, trialRate: 46.2, conversionRate: 50.0, overallRate: 23.1 },
+      { source: 'walk-in', leads: 32, trials: 13, converted: 6, trialRate: 40.6, conversionRate: 46.2, overallRate: 18.8 },
+    ],
+    window: { from: null, to: null },
+  };
+  function funnelLive() { return uiLib.dataMode() === 'live' && uiLib.token(); }
+  function loadFunnelLive() {
+    if (!funnelLive() || ui.funnelLoaded) return;
+    ui.funnelLoaded = true;
+    uiLib.api('/v1/reports/funnel').then(function (res) {
+      if (res.ok && res.body) { ui.funnelData = res.body; render(); }
+    });
+  }
+  function funnelBar(label, value, max, tone) {
+    var pct = max > 0 ? Math.round((value / max) * 100) : 0;
+    return '<div class="funnel-row"><div class="split"><span>' + esc(label) + '</span><strong>' + value + '</strong></div>' +
+      '<div class="funnel-bar"><span class="' + tone + '" style="width:' + Math.max(3, pct) + '%"></span></div></div>';
+  }
+  function conversionFunnelView() {
+    var live = funnelLive();
+    if (live) loadFunnelLive();
+    var f = live ? ui.funnelData : FUNNEL_SAMPLE;
+    if (!f) return '<h1>Conversion funnel</h1><p class="lede">Loading…</p>';
+    var max = Math.max(1, f.leads || 0);
+    var rateChip = function (label, val) {
+      return '<div class="funnel-stat"><div class="funnel-stat-num">' + (val || 0) + '%</div><div class="meta">' + esc(label) + '</div></div>';
+    };
+    var rows = (f.bySource || []).map(function (s) {
+      return '<tr><td>' + esc(s.source) + '</td><td>' + s.leads + '</td><td>' + s.trials + '</td><td>' + s.converted + '</td>' +
+        '<td>' + s.trialRate + '%</td><td>' + s.conversionRate + '%</td><td>' + s.overallRate + '%</td></tr>';
+    }).join('');
+    return '<h1>Conversion funnel</h1>' +
+      '<p class="lede">How prospects move from a lead to a trial to a member.</p>' +
+      '<div class="funnel-stats">' + rateChip('Lead → trial', f.trialRate) + rateChip('Trial → member', f.conversionRate) + rateChip('Lead → member', f.overallRate) + '</div>' +
+      '<div class="card funnel-chart">' +
+      funnelBar('Leads', f.leads || 0, max, 'f-lead') +
+      funnelBar('Trials', f.trials || 0, max, 'f-trial') +
+      funnelBar('Members', f.converted || 0, max, 'f-member') +
+      '</div>' +
+      '<h2>By source</h2>' +
+      '<div class="funnel-table-wrap"><table class="funnel-table"><thead><tr><th>Source</th><th>Leads</th><th>Trials</th><th>Members</th><th>Trial %</th><th>Conv %</th><th>Overall %</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '<p class="meta">' + (live ? 'Live from your schools — a read-only report; nothing is changed.' : 'Preview — a sample funnel on this device. Connect live data for your real numbers.') + '</p>';
+  }
+
   function growth() {
     var view = window.LvlupGrowthView;
     if (!view) return '<h1>Growth &amp; Metrics</h1><p class="lede">Metrics are not in this preview.</p>';
@@ -4222,6 +4282,7 @@
       '<button type="button" class="hq-card" data-act="people-view" data-view="audience">' + uiLib.icon('message') + '<span><strong>Email audience</strong><span class="meta">Build a segment</span></span></button>' +
       '<button type="button" class="hq-card" data-act="people-view" data-view="reviews">' + uiLib.icon('star') + '<span><strong>Reviews</strong><span class="meta">Asks &amp; reputation</span></span></button>' +
       '<button type="button" class="hq-card" data-act="people-view" data-view="map">' + uiLib.icon('pin') + '<span><strong>Student map</strong><span class="meta">Where students live</span></span></button>' +
+      '<button type="button" class="hq-card" data-act="people-view" data-view="funnel">' + uiLib.icon('chart') + '<span><strong>Conversion funnel</strong><span class="meta">Lead → trial → member</span></span></button>' +
       (isAdminStaff() ? '<button type="button" class="hq-card" data-act="people-view" data-view="settings">' + uiLib.icon('grid') + '<span><strong>Admin settings</strong><span class="meta">Staff, schools, settings</span></span></button>' : '') +
       '</div>';
   }

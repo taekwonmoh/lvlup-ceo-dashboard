@@ -71,6 +71,7 @@ import { handleGymdeskSettings, isGymdeskSettingsPath } from '../../src/gymdesk-
 import { handleGiftcards, isGiftcardsPath } from '../../src/giftcards-store.ts';
 import { handleCardUpdateLinks, handlePublicCardUpdate, isCardUpdateLinksPath, isPublicCardUpdatePath } from '../../src/card-update-links.ts';
 import { handleGeoStudents, isGeoStudentsPath } from '../../src/geo-students.ts';
+import { handleFunnel, isFunnelPath } from '../../src/conversion-funnel.ts';
 import { handlePaymentMethods, handleInstallmentPlans, isPaymentMethodsPath, isInstallmentPlansPath } from '../../src/flexible-payments.ts';
 import { handleShopPromos, isShopPromosPath } from '../../src/shop-promos.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
@@ -1153,6 +1154,11 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
         env,
       });
+    }
+    // Conversion funnel: a READ-ONLY lead → trial → member report. Staff/admin, school-
+    // scoped. Nothing to gate — it writes nothing and reads only data staff already see.
+    if (isFunnelPath(method, parts)) {
+      return await handleFunnel({ actor, search: url.searchParams, pool: pool as unknown as SqlPool });
     }
     // Student map: a READ-ONLY aggregation of where members live, by postal code. Staff/
     // admin, school-scoped. Nothing to gate — it writes nothing, charges nothing, and
