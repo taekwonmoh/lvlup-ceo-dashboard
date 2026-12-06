@@ -39,9 +39,10 @@ import { platformRoleOf } from './scope.ts';
 import { CrmError } from './errors.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { familyHasLocationAccess, promoteEarliestWaitlist } from './schedule-booking.ts';
+import { waiverGate, type WaiverEnforcementEnv } from './waiver-enforcement.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
-export type BookingEnv = { BOOKING_ENABLED?: string };
+export type BookingEnv = { BOOKING_ENABLED?: string } & WaiverEnforcementEnv;
 
 /** The flag is on only for the exact string '1'. Any other value stays off. */
 export function bookingEnabled(env: BookingEnv | undefined): boolean {
@@ -155,6 +156,16 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
       // the same gate the staff booking path uses.
       if (!await familyHasLocationAccess(client, memberId, school)) {
         throw new CrmError(403, 'no_location_access', 'That membership is not valid at this school.');
+      }
+
+      // Waiver enforcement gate — the same gate the door check-in uses, applied at
+      // booking time. Inert and query-free while WAIVER_ENFORCEMENT_ENABLED is off
+      // (the state this build ships in); when on, a member whose required membership
+      // waiver is missing or needs a re-sign cannot reserve a seat. This does NOT
+      // flip the flag or relax the waiver_signatures dry_run CHECK.
+      const gate = await waiverGate(client as unknown as SqlPool, env, memberId);
+      if (gate.enforced && !gate.allow) {
+        throw new CrmError(409, 'waiver_required', gate.reason || 'A required waiver is not signed for this member.');
       }
 
       // Double-book guard, inside the locked transaction: a member already holding

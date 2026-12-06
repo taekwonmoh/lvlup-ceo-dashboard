@@ -50,6 +50,8 @@ type Mock = {
   addBooking: (b: Omit<Booking, 'seq'>) => void;
   /** Force the double-book pre-check to read empty, to isolate the insert backstop. */
   blindHeldCheck: boolean;
+  /** Seed the waiver-coverage inputs the enforcement gate reads (default: none → allow). */
+  setWaiver: (c: { rules?: Record<string, unknown>[]; versions?: Record<string, unknown>[]; signatures?: Record<string, unknown>[] }) => void;
 };
 
 function makeMock(): Mock {
@@ -61,6 +63,7 @@ function makeMock(): Mock {
   const bookings: Booking[] = [];
   const seenSql: string[] = [];
   const state = { blindHeldCheck: false };
+  const waiver = { rules: [] as Record<string, unknown>[], versions: [] as Record<string, unknown>[], signatures: [] as Record<string, unknown>[] };
   const empty = { rows: [] as Record<string, unknown>[], rowCount: 0 };
 
   const activeInSession = (sessionId: string, memberId: string) =>
@@ -131,6 +134,11 @@ function makeMock(): Mock {
       const n = bookings.filter(b => b.sessionId === String(params[0]) && b.status === 'waitlist').length;
       return { rows: [{ n }], rowCount: 1 };
     }
+    // Waiver-enforcement gate reads (only issued when WAIVER_ENFORCEMENT_ENABLED is on).
+    if (q.includes('from waiver_rules')) return { rows: waiver.rules, rowCount: waiver.rules.length };
+    if (q.includes('from waiver_template_versions')) return { rows: waiver.versions, rowCount: waiver.versions.length };
+    if (q.includes('from waiver_signatures')) return { rows: waiver.signatures, rowCount: waiver.signatures.length };
+    if (q.includes('from waiver_item_overrides')) return empty;
     // Insert — honors the partial unique index (one active seat per member/session).
     if (q.includes('insert into bookings')) {
       const [sessionId, memberId, status] = params as string[];
@@ -154,6 +162,7 @@ function makeMock(): Mock {
     addBooking: b => bookings.push({ ...b, seq: ++seq }),
     get blindHeldCheck() { return state.blindHeldCheck; },
     set blindHeldCheck(v: boolean) { state.blindHeldCheck = v; },
+    setWaiver: c => { if (c.rules) waiver.rules = c.rules; if (c.versions) waiver.versions = c.versions; if (c.signatures) waiver.signatures = c.signatures; },
   } as Mock;
 
   function grant(memberId: string, schools: string[]) {
@@ -242,6 +251,51 @@ test('a booking into an open session confirms (and never charges)', async () => 
   // nothing charges.
   assert.ok(mock.seenSql.some(s => /from class_sessions where id = \$1\s+for update/i.test(s)), 'the session row must be locked for update');
   assert.ok(!mock.seenSql.some(s => /charge|authorize|payment|insert into charges/i.test(s)));
+});
+
+// --- waiver enforcement gate ----------------------------------------------
+
+test('waiver enforcement is inert while off: booking succeeds and reads no waiver table', async () => {
+  const mock = makeMock();
+  openSession(mock);
+  mock.addMember({ id: MEMBER, familyId: 'fam', locationId: 'waunakee' });
+  // Even with a blocking rule seeded, the gate is query-free while the flag is off,
+  // so none of it is consulted and the booking confirms.
+  mock.setWaiver({ rules: [{ subject_kind: 'membership', subject_type: 'tkd', template_code: 'liability', location_id: null, brand: null, required: true }], versions: [{ template_code: 'liability', version_id: 'v1', version_number: 1, require_resign: false, published: true }] });
+  const res = await bookClassSeat(mock.pool, family(['fam']), { sessionId: SESSION, memberId: MEMBER }, ON);
+  assert.equal(res.status, 201);
+  assert.equal((res.body as any).result, 'booked');
+  assert.ok(!mock.seenSql.some(s => /from waiver_/i.test(s)), 'the gate must not read any waiver table while off');
+});
+
+test('with enforcement on, a member missing a required waiver is refused at booking', async () => {
+  const mock = makeMock();
+  openSession(mock, 5, 5);
+  mock.addMember({ id: MEMBER, familyId: 'fam', locationId: 'waunakee' });
+  mock.setWaiver({
+    rules: [{ subject_kind: 'membership', subject_type: 'tkd', template_code: 'liability', location_id: null, brand: null, required: true }],
+    versions: [{ template_code: 'liability', version_id: 'v1', version_number: 1, require_resign: false, published: true }],
+    signatures: [], // nothing signed → missing
+  });
+  await assert.rejects(
+    bookClassSeat(mock.pool, family(['fam']), { sessionId: SESSION, memberId: MEMBER }, { BOOKING_ENABLED: '1', WAIVER_ENFORCEMENT_ENABLED: '1' }),
+    (err: any) => err.status === 409 && err.code === 'waiver_required',
+  );
+  assert.equal(mock.bookings.length, 0, 'no seat is taken when the waiver gate blocks');
+});
+
+test('with enforcement on, a covered member books normally', async () => {
+  const mock = makeMock();
+  openSession(mock, 5, 5);
+  mock.addMember({ id: MEMBER, familyId: 'fam', locationId: 'waunakee' });
+  mock.setWaiver({
+    rules: [{ subject_kind: 'membership', subject_type: 'tkd', template_code: 'liability', location_id: null, brand: null, required: true }],
+    versions: [{ template_code: 'liability', version_id: 'v1', version_number: 1, require_resign: false, published: true }],
+    signatures: [{ template_code: 'liability', version_id: 'v1', version_number: 1 }], // signed current → covered
+  });
+  const res = await bookClassSeat(mock.pool, family(['fam']), { sessionId: SESSION, memberId: MEMBER }, { BOOKING_ENABLED: '1', WAIVER_ENFORCEMENT_ENABLED: '1' });
+  assert.equal(res.status, 201);
+  assert.equal((res.body as any).result, 'booked');
 });
 
 // --- capacity -> waitlist --------------------------------------------------
