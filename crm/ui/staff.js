@@ -194,6 +194,12 @@
     cardLinksLoaded: {}, // one-time load guard, by member id
     cardLinkNew: {},     // freshly issued link (token+path) by member id, for the copy UI
     cardLinkBusy: false,
+    // Bulk "collect cards" campaign (cutover tool). POST /v1/card-update-links/bulk +
+    // GET /v1/card-update-links/campaign. Same gate as a single link (CARD_UPDATE_LINKS_ENABLED).
+    cardCampaign: null,      // campaign status counts
+    cardCampaignLoaded: false,
+    cardCampaignBusy: false,
+    cardCampaignSchool: 'waunakee',
     // Flexible payments on a member record: cards on file + installment plans.
     // GET/POST /v1/payment-methods, /v1/installment-plans. CARD_ON_FILE_ENABLED and
     // INSTALLMENTS_ENABLED both off → reads work, writes return disabled (nothing stored).
@@ -1971,6 +1977,53 @@
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // Bulk "collect cards" campaign — a cutover tool on the Financials page. Issues a
+  // card-update link for every member in a school at once, and shows how many have
+  // re-entered their card. Backend: POST /v1/card-update-links/bulk +
+  // GET /v1/card-update-links/campaign. Same gate as a single link. Nothing charges.
+  // ---------------------------------------------------------------------------
+  function cardCampaignLive() { return uiLib.dataMode() === 'live' && uiLib.token(); }
+  function loadCardCampaign() {
+    if (!cardCampaignLive() || ui.cardCampaignLoaded) return;
+    ui.cardCampaignLoaded = true;
+    uiLib.api('/v1/card-update-links/campaign?school=' + encodeURIComponent(ui.cardCampaignSchool)).then(function (res) {
+      if (res.ok && res.body) { ui.cardCampaign = res.body; render(); }
+    });
+  }
+  function cardCampaignPanel() {
+    if (!isAdminStaff()) return '';
+    if (cardCampaignLive()) loadCardCampaign();
+    var schools = [['waunakee', 'Waunakee'], ['eastmad', 'East Madison'], ['verona', 'Verona'], ['deforest', 'DeForest'], ['goninjaW', 'Go Ninja Waunakee'], ['goninjaV', 'Go Ninja Verona']];
+    var sel = '<select id="cc-school" data-act="cc-school">' + schools.map(function (s) {
+      return '<option value="' + s[0] + '"' + (ui.cardCampaignSchool === s[0] ? ' selected' : '') + '>' + esc(s[1]) + '</option>';
+    }).join('') + '</select>';
+    var c = ui.cardCampaign;
+    var status = (cardCampaignLive() && c)
+      ? '<div class="tiles"><div class="card"><div class="meta">Card re-entered</div><div class="price">' + (c.used || 0) + '</div></div>' +
+        '<div class="card"><div class="meta">Link pending</div><div class="price">' + (c.pending || 0) + '</div></div>' +
+        '<div class="card"><div class="meta">Expired</div><div class="price">' + (c.expired || 0) + '</div></div></div>'
+      : '<p class="quiet">' + (cardCampaignLive() ? 'Loading campaign status…' : 'Connect live data to run a real campaign.') + '</p>';
+    return '<h2>Collect cards (cutover)</h2>' +
+      '<div class="card"><p class="meta">Send every member at a school a secure link to add their card on file. They enter it at the processor — no card data passes through here.</p>' +
+      '<div class="split"><label>School' + sel + '</label>' +
+      '<button type="button" class="big primary" data-act="cc-issue"' + (ui.cardCampaignBusy ? ' disabled' : '') + '>' + (ui.cardCampaignBusy ? 'Issuing…' : 'Issue links to all members') + '</button></div>' +
+      status +
+      '<p class="meta">Gated off (<code>CARD_UPDATE_LINKS_ENABLED=0</code>). While off, nothing is issued or sent.</p></div>';
+  }
+  function issueCardCampaign() {
+    if (ui.cardCampaignBusy) return;
+    if (!cardCampaignLive()) { toast('ok', 'The collect-cards campaign is live-data only.'); return; }
+    ui.cardCampaignBusy = true; render();
+    uiLib.api('/v1/card-update-links/bulk', { method: 'POST', body: { school: ui.cardCampaignSchool } }).then(function (res) {
+      ui.cardCampaignBusy = false;
+      if (res.ok && res.body && res.body.disabled) toast('ok', 'Card links are gated off (CARD_UPDATE_LINKS_ENABLED=0). Nothing was issued.');
+      else if (res.ok && res.body && res.body.issued != null) { ui.cardCampaignLoaded = false; toast('ok', 'Issued ' + res.body.issued + ' card-update link(s).'); }
+      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not issue links.');
+      render();
+    });
+  }
+
   function incidentsPanel(who) {
     if (!who || who.role === 'parent') return '';
     var rows = memberIncidents(who.id);
@@ -3091,6 +3144,7 @@
       '<div class="card"><div class="meta">Last month</div><div class="price">' + esc(uiLib.money(fin.lastMonthCents)) + '</div></div>' +
       '<div class="card"><div class="meta">Scheduled</div><div class="price">' + esc(uiLib.money(fin.scheduledCents)) + '</div></div>' +
       '<div class="card"><div class="meta">Past due</div><div class="price">' + esc(uiLib.money(fin.pastDueCents)) + '</div></div></div>' +
+      cardCampaignPanel() +
       '<h2>Income categories</h2>' + fin.categories.map(function (row) {
         return '<div class="card"><div class="split"><strong>' + esc(row.name) + '</strong><span class="tabular">' + esc(uiLib.money(row.cents)) + '</span></div><div class="bar"><span style="width:' + Math.round((row.cents / max) * 100) + '%"></span></div></div>';
       }).join('') +
@@ -5756,6 +5810,7 @@
     if (act === 'pm-remove') { ui.holdScroll = true; removeCardOnFile(el.getAttribute('data-id'), ui.drawer); return; }
     if (act === 'pm-default') { ui.holdScroll = true; defaultCardOnFile(el.getAttribute('data-id'), ui.drawer); return; }
     if (act === 'plan-save') { ui.holdScroll = true; savePaymentPlan(findPerson(el.getAttribute('data-id'))); return; }
+    if (act === 'cc-issue') { ui.holdScroll = true; issueCardCampaign(); return; }
     // --- Reviews (HQ; REVIEW_REQUESTS_ENABLED + delivery off ⇒ preview) ---
     if (act === 'reviews-tab') { ui.reviewsTab = el.getAttribute('data-tab') || 'compose'; render(); return; }
     if (act === 'review-channel') { ui.reviewChannel = el.getAttribute('data-channel') || 'email'; ui.reviewPreview = null; render(); return; }
@@ -7060,6 +7115,7 @@
   document.getElementById('app').addEventListener('change', function (event) {
     if (window.CrmPulse && window.CrmPulse.onChange(event, pulseCtx())) return;
     if (event.target.id === 'plan-cadence') { ui.planCadence = event.target.value; ui.holdScroll = true; render(); return; }
+    if (event.target.id === 'cc-school') { ui.cardCampaignSchool = event.target.value; ui.cardCampaignLoaded = false; ui.cardCampaign = null; ui.holdScroll = true; render(); return; }
     var rosterClass = event.target.classList;
     var rosterAct = rosterClass && rosterClass.contains('roster-lines-select') ? 'roster-page-size'
       : rosterClass && rosterClass.contains('roster-select-page') ? 'roster-select-page'
