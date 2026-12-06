@@ -154,3 +154,93 @@ test('emergency contacts persist to member_contacts (replace), gated', async () 
   assert.ok(on.calls.some(c => /delete from member_contacts/i.test(c)));
   assert.ok(on.calls.some(c => /insert into member_contacts/i.test(c)));
 });
+
+const TAG_UUID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+
+/** Mock pool that also answers the tags-validation SELECT with one in-scope tag. */
+function tagPool(tagLoc: string | null = null): SqlPool & { calls: string[] } {
+  const calls: string[] = [];
+  const run = async (text: string) => {
+    calls.push(text);
+    if (/from members where id/i.test(text)) return { rows: [memberRow()], rowCount: 1 };
+    if (/from tags where id/i.test(text)) return { rows: [{ id: TAG_UUID, location_id: tagLoc }], rowCount: 1 };
+    return { rows: [], rowCount: 0 };
+  };
+  const client = { query: (t: string) => run(t), release() {} } as unknown as Sql;
+  const pool = { calls, query: (t: string) => run(t), connect: async () => client };
+  return pool as unknown as SqlPool & { calls: string[] };
+}
+
+test('photo reference persists to members.photo_storage_path (lead only), gated', async () => {
+  // Gated OFF: reported, not written.
+  const off = mockPool();
+  const o1 = await applyRealProfileEdit({ pool: off, actor: lead, env: envOff, body: { memberId: UUID, patch: { photo: 'member-avatars/jules.jpg' }, today: '2026-12-05' } });
+  assert.equal(o1!.persisted, false);
+  assert.ok(o1!.unpersistedFields.includes('photo'));
+  assert.ok(!off.calls.some(c => /photo_storage_path/i.test(c)));
+  // Gated ON: the photo column is written and photo is a changed field.
+  const on = mockPool();
+  const o2 = await applyRealProfileEdit({ pool: on, actor: lead, env: envStaffOn, body: { memberId: UUID, patch: { photo: 'member-avatars/jules.jpg' }, today: '2026-12-05' } });
+  assert.equal(o2!.persisted, true);
+  assert.ok(o2!.changedFields.includes('photo'));
+  assert.ok(on.calls.some(c => /update members set photo_storage_path/i.test(c)));
+});
+
+test('a public-URL photo is rejected (storage path only)', async () => {
+  const pool = mockPool();
+  await assert.rejects(
+    () => applyRealProfileEdit({ pool, actor: lead, env: envStaffOn, body: { memberId: UUID, patch: { photo: 'https://evil.example/x.jpg' } } }),
+    (e: unknown) => e instanceof CrmError && e.code === 'bad_photo',
+  );
+  assert.ok(!pool.calls.some(c => /update members set photo_storage_path/i.test(c)));
+});
+
+test('an instructor cannot set a photo (lead-only field, engine refuses)', async () => {
+  const pool = mockPool();
+  await assert.rejects(
+    () => applyRealProfileEdit({ pool, actor: instructor, env: envStaffOn, body: { memberId: UUID, patch: { photo: 'member-avatars/x.jpg' } } }),
+    (e: unknown) => e instanceof CrmError && e.status === 403,
+  );
+});
+
+test('tags replace the staff tag set in entity_tags (lead only), gated', async () => {
+  // Gated OFF: reported, not written.
+  const off = tagPool();
+  const o1 = await applyRealProfileEdit({ pool: off, actor: lead, env: envOff, body: { memberId: UUID, patch: { tags: [TAG_UUID] }, today: '2026-12-05' } });
+  assert.equal(o1!.persisted, false);
+  assert.ok(o1!.unpersistedFields.includes('tags'));
+  assert.ok(!off.calls.some(c => /insert into entity_tags/i.test(c)));
+  // Gated ON: staff tags are replaced (delete stale + insert missing).
+  const on = tagPool();
+  const o2 = await applyRealProfileEdit({ pool: on, actor: lead, env: envStaffOn, body: { memberId: UUID, patch: { tags: [TAG_UUID] }, today: '2026-12-05' } });
+  assert.equal(o2!.persisted, true);
+  assert.ok(o2!.changedFields.includes('tags'));
+  assert.ok(on.calls.some(c => /delete from entity_tags where member_id/i.test(c)));
+  assert.ok(on.calls.some(c => /insert into entity_tags/i.test(c)));
+});
+
+test('an unknown or non-uuid tag is rejected before any write', async () => {
+  // Non-uuid.
+  const p1 = tagPool();
+  await assert.rejects(
+    () => applyRealProfileEdit({ pool: p1, actor: lead, env: envStaffOn, body: { memberId: UUID, patch: { tags: ['not-a-uuid'] } } }),
+    (e: unknown) => e instanceof CrmError && e.code === 'bad_tag',
+  );
+  // A uuid the tags table does not return (unknown/archived): members-only pool answers [] for tags.
+  const p2 = mockPool();
+  await assert.rejects(
+    () => applyRealProfileEdit({ pool: p2, actor: lead, env: envStaffOn, body: { memberId: UUID, patch: { tags: [TAG_UUID] } } }),
+    (e: unknown) => e instanceof CrmError && e.code === 'bad_tag',
+  );
+  assert.ok(!p2.calls.some(c => /insert into entity_tags/i.test(c)));
+});
+
+test('a tag outside the actor schools is refused for non-admin staff', async () => {
+  // A school_lead scoped to waunakee; the tag belongs to verona.
+  const schoolLead: Actor = { role: 'staff', platformRole: 'school_lead', email: 'joey@lvlupma.com', locationIds: ['waunakee'], familyIds: [] } as unknown as Actor;
+  const pool = tagPool('verona');
+  await assert.rejects(
+    () => applyRealProfileEdit({ pool, actor: schoolLead, env: envStaffOn, body: { memberId: UUID, patch: { tags: [TAG_UUID] } } }),
+    (e: unknown) => e instanceof CrmError && e.status === 403,
+  );
+});
