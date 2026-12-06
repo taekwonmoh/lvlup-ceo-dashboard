@@ -69,6 +69,7 @@ import { handleIncidents, isIncidentsPath } from '../../src/incidents.ts';
 import { handleHouseholdDiscounts, isHouseholdDiscountsPath } from '../../src/household-discount-rules.ts';
 import { handleGymdeskSettings, isGymdeskSettingsPath } from '../../src/gymdesk-settings-store.ts';
 import { handleGiftcards, isGiftcardsPath } from '../../src/giftcards-store.ts';
+import { handleCardUpdateLinks, handlePublicCardUpdate, isCardUpdateLinksPath, isPublicCardUpdatePath } from '../../src/card-update-links.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
@@ -254,6 +255,7 @@ export type CrmRuntimeEnv = {
   HOUSEHOLD_DISCOUNTS_ENABLED?: string;
   GYMDESK_SETTINGS_ENABLED?: string;
   GIFT_CARDS_ENABLED?: string;
+  CARD_UPDATE_LINKS_ENABLED?: string;
   /** Staff Add/Edit/Delete Event persistence (events-admin). Off ('0', default) keeps
    *  the create/edit/delete path a PREVIEW: it validates + maps the dashboard form and
    *  returns the event, but persists NOTHING. On ('1') it INSERTs/UPDATEs/DELETEs the
@@ -571,6 +573,19 @@ export async function dispatchCrm(input: {
         search: url.searchParams,
         actor: null,
         body: {},
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Member-facing self-service card-update link: public, token-verified (no auth, same
+    // posture as unsubscribe). GET resolves the link to a minimal confirmation; the
+    // COMPLETE write is gated by CARD_UPDATE_LINKS_ENABLED (default '0'). No card data ever
+    // reaches this endpoint — the member enters their card at the processor's hosted form.
+    if (isPublicCardUpdatePath(method, parts)) {
+      return await handlePublicCardUpdate({
+        method,
+        parts,
+        body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
         env,
       });
@@ -1127,6 +1142,21 @@ export async function dispatchCrm(input: {
       return await handleGiftcards({
         method,
         parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Self-service card-update links (staff side): issue a per-member tokenized link and
+    // list a member's links. Issuing is gated OFF by CARD_UPDATE_LINKS_ENABLED (default
+    // '0') — while off it returns { disabled: true } and persists nothing. The member
+    // uses the link through the public card-update route above. Nothing here charges.
+    if (isCardUpdateLinksPath(method, parts)) {
+      return await handleCardUpdateLinks({
+        method,
+        parts,
+        search: url.searchParams,
         actor,
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
