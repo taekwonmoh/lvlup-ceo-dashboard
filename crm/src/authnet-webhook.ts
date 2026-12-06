@@ -37,6 +37,7 @@ import {
   type DunningRecord,
 } from './dunning-run.ts';
 import { reportDunning } from './monitoring.ts';
+import { fireDryRun } from './automation-run.ts';
 import type { ChargeRunItem } from './recurring-billing.ts';
 import type { Queryable } from './payment-link.ts';
 import { MERCHANT_ACCOUNTS } from './billing.ts';
@@ -347,6 +348,16 @@ export async function reconcileWebhookEvent(
   const advanced = advanceDunning({ result: { items: [decision.item] }, open, runOn: onDate });
   const changed = [...advanced.opened, ...advanced.advanced, ...advanced.exhausted];
   await storeDunningRecords(client, changed);
+  // Fire the `payment_failed` automation for this member, in DRY-RUN (preview) — the
+  // established integration pattern (forms/booking use fireDryRun too). It enrolls in the
+  // dunning flow and drafts the "update your card" message but DELIVERS NOTHING; real
+  // delivery is the separately gated AUTOMATION_DELIVERY_ENABLED path. Best-effort: a
+  // failure here must never break webhook reconciliation (which already succeeded).
+  if (decision.item.memberId) {
+    try {
+      await fireDryRun(client, { trigger: 'payment_failed', locationId: decision.item.locationId, memberId: decision.item.memberId });
+    } catch { /* observability only; reconciliation stands */ }
+  }
   // Observability only: raise the alertable `dunning_exhausted` event if this
   // webhook reopen drove any ladder to its terminal attempt. Silent otherwise.
   reportDunning(advanced, { runOn: onDate, source: 'webhook' });
