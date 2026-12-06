@@ -96,6 +96,7 @@ import { handlePartyRsvp, handlePartyBooking, isPartyBookingPath, isStaffPartyLi
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
 import { handleAuthnetWebhook, isAuthnetWebhookPath } from '../../src/authnet-webhook.ts';
+import { handleFacebookWebhook, isFacebookWebhookPath } from '../../src/facebook-webhook.ts';
 import { handleSocial, handleSocialCallback, isSocialCallbackPath, isSocialPath } from '../../src/social-posts.ts';
 import {
   handleGrokAtaCallback,
@@ -272,6 +273,11 @@ export type CrmRuntimeEnv = {
   INSTALLMENTS_ENABLED?: string;
   PROMO_CODES_ENABLED?: string;
   FB_LEADS_ENABLED?: string;
+  /** Facebook app secret — the HMAC key for the Lead Ads webhook. Without it the webhook
+   *  is disabled (404). A secret (name ends in _SECRET), never in wrangler.jsonc. */
+  FB_APP_SECRET?: string;
+  /** Facebook webhook subscription verify token (the GET handshake). A secret. */
+  FB_WEBHOOK_VERIFY_TOKEN?: string;
   GYMDESK_IMPORT_ENABLED?: string;
   CONTENT_LIBRARY_ENABLED?: string;
   BELT_TESTING_ENABLED?: string;
@@ -435,6 +441,8 @@ export async function dispatchCrm(input: {
   twilioSignature?: string;
   /** Raw `X-Grok-Signature` header for the inbound Grok social-edit and Grok/ATA status callbacks. */
   grokSignature?: string;
+  /** Raw `X-Hub-Signature-256` header for the inbound Facebook Lead Ads webhook. */
+  fbSignature?: string;
   pool: pg.Pool;
   env: CrmRuntimeEnv;
   tokenSecret: string;
@@ -512,6 +520,23 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
       });
       if (webhook) return webhook;
+    }
+    // Inbound Facebook Lead Ads webhook: public to the user-auth layer but signature-gated
+    // (X-Hub-Signature-256, HMAC-SHA256 over the raw body) and disabled (404) without
+    // FB_APP_SECRET. GET is the subscription handshake. A verified notification is ACKed;
+    // creating a lead from an inline field_data payload is gated by FB_LEADS_ENABLED. The
+    // Graph API fetch + page→school mapping are a go-live step. Never charges.
+    if (isFacebookWebhookPath(method, parts)) {
+      const fb = await handleFacebookWebhook({
+        method,
+        parts,
+        search: url.searchParams,
+        rawBody: await readBody(),
+        signature: input.fbSignature,
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+      if (fb) return fb;
     }
     // Inbound Twilio SMS webhook (STOP/START/HELP): public to the user-auth layer
     // but X-Twilio-Signature-gated, disabled (404) without TWILIO_AUTH_TOKEN. The
