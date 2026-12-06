@@ -51,6 +51,7 @@ import {
   type PublicTier,
 } from './events-public.ts';
 import { priceLabel } from './event-links.ts';
+import { validateEventFormData, readCustomFields } from './event-custom-fields.ts';
 
 export type FamilyBookingEnv = BookingEnv & { EVENT_PUBLIC_BOOKING_ENABLED?: string };
 
@@ -386,6 +387,8 @@ export type FamilyEventResult = {
   subtotalCents: number;
   subtotalLabel: string;
   results: EventMemberOutcome[];
+  /** Validated SmartPages custom-field answers (echoed; not persisted). */
+  formData: Record<string, string>;
 };
 
 type EventRow = {
@@ -438,7 +441,7 @@ export async function loadPublicEventById(db: Sql, eventId: string): Promise<Pub
   const found = await db.query(
     `select id, slug, name, brand, location_id, event_type, starts_on, ends_on,
             start_time, end_time, description, capacity, registered,
-            member_price_cents, non_member_price_cents, published, spots_display
+            member_price_cents, non_member_price_cents, published, spots_display, custom_fields
      from events where id = $1 limit 1`,
     [id],
   );
@@ -478,6 +481,7 @@ export async function loadPublicEventById(db: Sql, eventId: string): Promise<Pub
     tiers: tiers.slice().sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)),
     spotsDisplay: (['precise', 'half', 'limited', 'none'].includes(String(row.spots_display))
       ? String(row.spots_display) : 'precise') as PublicEvent['spotsDisplay'],
+    customFields: readCustomFields((row as Record<string, unknown>).custom_fields),
   };
 }
 
@@ -493,12 +497,16 @@ export async function loadPublicEventById(db: Sql, eventId: string): Promise<Pub
 export async function registerFamilyForEvent(
   pool: SqlPool,
   env: FamilyBookingEnv | null | undefined,
-  input: { actor: Actor | null; eventId: unknown; memberIds: unknown; tier?: unknown },
+  input: { actor: Actor | null; eventId: unknown; memberIds: unknown; tier?: unknown; formData?: unknown },
 ): Promise<FamilyEventResult> {
   const actor = requireFamilyActor(input.actor);
   const members = await resolveFamilySelection(pool, actor, input.memberIds);
   const event = await loadPublicEventById(pool, String(input.eventId == null ? '' : input.eventId));
   if (!event) throw new CrmError(404, 'not_found', 'Event not found.');
+
+  // Validate any SmartPages custom-field answers against the event's schema. The cleaned
+  // answers are echoed back in the preview result; nothing is persisted.
+  const formData = validateEventFormData(event.customFields, input.formData);
 
   const tierId = input.tier == null || input.tier === '' ? null : String(input.tier);
   // Validate the tier up front against the member buyer (a member may pick any tier,
@@ -552,6 +560,7 @@ export async function registerFamilyForEvent(
     subtotalCents,
     subtotalLabel: priceLabel(subtotalCents),
     results,
+    formData,
   };
 }
 
@@ -589,6 +598,7 @@ export async function handleFamilyBooking(input: {
       eventId: body.eventId ?? body.event_id,
       memberIds: body.memberIds ?? body.member_ids,
       tier: body.tier ?? body.tierId ?? body.tier_id,
+      formData: body.formData ?? body.form_data,
     });
     return { status: 200, body: { registration: result, charges: false } };
   } catch (err) {

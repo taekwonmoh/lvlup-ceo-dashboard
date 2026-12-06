@@ -29,6 +29,7 @@ import {
 } from './cross-brand-events.ts';
 import { brandForLocation, type EventKind } from './events.ts';
 import { slugifyEvent, uniqueEventSlug, publicEventUrl } from './event-links.ts';
+import { normalizeCustomFields, type CustomField } from './event-custom-fields.ts';
 
 export type EventsAdminEnv = { EVENTS_WRITE_ENABLED?: string };
 
@@ -81,6 +82,7 @@ export type AdminEventInput = {
   nonMemberPriceCents?: unknown;
   purpose?: unknown;
   tiers?: unknown;
+  customFields?: unknown;
   spotsDisplay?: unknown;
   rankAdvancement?: unknown;
   rank_advancement?: unknown;
@@ -130,6 +132,8 @@ export type AdminEvent = {
   /** Base public slug (slugifyEvent); the handler finalizes it unique at persist. */
   slug: string;
   tiers: AdminTier[];
+  /** SmartPages registration form field schema (display/validation only). */
+  customFields: CustomField[];
 };
 
 function str(value: unknown): string {
@@ -272,6 +276,7 @@ export function normalizeAdminEvent(input: AdminEventInput): AdminEvent {
     tournament: boolFlag(input.tournament, 'bad_tournament', 'Tournament'),
     slug: slugifyEvent(name, startsOn),
     tiers: normalizeTiers(input.tiers),
+    customFields: normalizeCustomFields(input.customFields),
   };
 }
 
@@ -305,6 +310,7 @@ export function adminEventView(event: AdminEvent, id: string | null, persisted: 
     rankAdvancement: event.rankAdvancement,
     tournament: event.tournament,
     tiers: event.tiers,
+    customFields: event.customFields,
     // Never published by the staff writer: public booking stays behind its own
     // gate. Hidden-from-students controls member-site visibility separately.
     published: false,
@@ -317,7 +323,8 @@ const INSERT_COLUMNS = [
   'location_id', 'name', 'event_type', 'purpose', 'starts_on', 'ends_on',
   'start_time', 'end_time', 'description', 'brand', 'capacity', 'price_cents',
   'member_price_cents', 'non_member_price_cents', 'photo_url',
-  'featured', 'hidden_from_students', 'spots_display', 'rank_advancement', 'tournament', 'slug',
+  'featured', 'hidden_from_students', 'spots_display', 'rank_advancement', 'tournament',
+  'custom_fields', 'slug',
 ] as const;
 
 function writeParams(event: AdminEvent, slug: string): unknown[] {
@@ -325,7 +332,8 @@ function writeParams(event: AdminEvent, slug: string): unknown[] {
     event.locationId, event.name, event.eventType, event.purpose, event.startsOn, event.endsOn,
     event.startTime, event.endTime, event.description, event.brand, event.capacity, event.priceCents,
     event.memberPriceCents, event.nonMemberPriceCents, event.photoUrl,
-    event.featured, event.hiddenFromStudents, event.spotsDisplay, event.rankAdvancement, event.tournament, slug,
+    event.featured, event.hiddenFromStudents, event.spotsDisplay, event.rankAdvancement, event.tournament,
+    JSON.stringify(event.customFields), slug,
   ];
 }
 
@@ -407,7 +415,7 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
         `select id, location_id, name, event_type, purpose, starts_on, ends_on,
                 start_time, end_time, description, brand, capacity, price_cents,
                 member_price_cents, non_member_price_cents, photo_url,
-                featured, hidden_from_students, spots_display, rank_advancement, tournament, slug, published, registered
+                featured, hidden_from_students, spots_display, rank_advancement, tournament, slug, published, registered, custom_fields
          from events order by starts_on nulls last, name`,
         [],
       );
