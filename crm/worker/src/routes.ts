@@ -72,6 +72,7 @@ import { handleGiftcards, isGiftcardsPath } from '../../src/giftcards-store.ts';
 import { handleCardUpdateLinks, handlePublicCardUpdate, isCardUpdateLinksPath, isPublicCardUpdatePath } from '../../src/card-update-links.ts';
 import { handleGeoStudents, isGeoStudentsPath } from '../../src/geo-students.ts';
 import { handleFunnel, isFunnelPath } from '../../src/conversion-funnel.ts';
+import { handleCalendarScan, isCalendarScanPath } from '../../src/automation-calendar-scan.ts';
 import { handlePaymentMethods, handleInstallmentPlans, isPaymentMethodsPath, isInstallmentPlansPath } from '../../src/flexible-payments.ts';
 import { handleShopPromos, isShopPromosPath } from '../../src/shop-promos.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
@@ -1154,6 +1155,13 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
         env,
       });
+    }
+    // Calendar automation scan: a READ-ONLY preview of which calendar automations
+    // (birthday, anniversary, membership_ending) would fire on a date, for members in
+    // scope. Enrolls nothing and delivers nothing — delivery stays gated on the engine's
+    // own run path (AUTOMATION_DELIVERY_ENABLED). Staff/admin, school-scoped.
+    if (isCalendarScanPath(method, parts)) {
+      return await handleCalendarScan({ actor, search: url.searchParams, pool: pool as unknown as SqlPool });
     }
     // Conversion funnel: a READ-ONLY lead → trial → member report. Staff/admin, school-
     // scoped. Nothing to gate — it writes nothing and reads only data staff already see.
