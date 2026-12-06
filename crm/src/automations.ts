@@ -22,6 +22,8 @@ export const TRIGGER_TYPES = [
   'anniversary',
   'membership_ending',
   'payment_failed',
+  // Fired by the class-reminder scan ahead of an upcoming class a member is booked into.
+  'class_reminder',
 ] as const;
 
 export const STEP_TYPES = [

@@ -673,6 +673,19 @@ function build(): AutomationWorkflow[] {
         task('Follow up on a failed payment', 'Call {first_name} about the failed payment at {location_name}.'),
       ]),
     },
+    {
+      code: 'class_reminder',
+      category: 'BOOK',
+      brand: 'shared',
+      name: 'Upcoming class reminder',
+      trigger: 'class_reminder',
+      rules: {},
+      exits: [],
+      steps: linear([
+        { stepType: 'push', config: { title: 'Class reminder', body: 'See you soon at {location_name}, {first_name}!' } },
+        email('Your class is coming up', 'Hi {first_name}, this is a reminder about your upcoming class at {location_name}. See you on the mat!'),
+      ]),
+    },
   );
 
   assertCatalogSafe(flows);
@@ -682,7 +695,7 @@ function build(): AutomationWorkflow[] {
 export const AUTOMATION_CATALOG: AutomationWorkflow[] = build();
 
 export const CATALOG_COUNTS: Record<string, number> = {
-  BOOK: 7,
+  BOOK: 8,
   LEAD: 11,
   NOSHOW: 6,
   ONB: 2,
