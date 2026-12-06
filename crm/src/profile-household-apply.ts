@@ -1,0 +1,151 @@
+/**
+ * Real persistence for household link/merge — the household half of profile editing.
+ *
+ * The profile engine (lib/profile-edit.js) validates and previews household moves/merges
+ * against its in-memory sample book but never touched the database. This applies a validated
+ * `move` or `merge` to the real rows and writes a profile_audit trail.
+ *
+ * The AUTHORITATIVE household link in the live schema is members.family_id (NOT NULL, FK to
+ * families). The richer household_memberships ledger from migration 026 is not populated by
+ * anything in this codebase and members carry no child/adult `kind`, so this deliberately
+ * does NOT invent household_memberships rows — it moves members.family_id and keeps
+ * families.billing_member_id / archived_at / merged_into consistent. Nothing is deleted: a
+ * merged household is archived (archived_at + merged_into), its members reassigned.
+ *
+ *   move  — reassign ONE member to another existing household (reversible).
+ *   merge — fold a whole source household into a target: reassign every member, then archive
+ *           the source. Requires confirm (destructive-ish, though non-deleting).
+ *
+ * Lead-only, matching the engine's role gate (admin / owner / school_lead). Gated by
+ * PROFILE_EDIT_ENABLED: off ⇒ validates + reports what would change (persisted:false),
+ * writes nothing; on ⇒ writes in one transaction. Never charges, never calls out.
+ * Returns null when the ids are sample (non-uuid) ids so the caller previews via the engine.
+ */
+import { canSeeLocation, type Actor } from './auth.ts';
+import { platformRoleOf } from './scope.ts';
+import { CrmError } from './errors.ts';
+import { rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+
+export type HouseholdApplyEnv = { PROFILE_EDIT_ENABLED?: string };
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export type HouseholdOutcome = {
+  ok: true;
+  op: 'move' | 'merge';
+  persisted: boolean;
+  enabled: boolean;
+  memberId?: string;
+  sourceFamilyId?: string;
+  targetFamilyId: string;
+  movedMembers: number;
+  archivedSource?: boolean;
+};
+
+/** admin / owner / school_lead — the roles the engine lets move or merge households. */
+function isLead(actor: Actor): boolean {
+  if (actor.role === 'admin') return true;
+  const pr = platformRoleOf(actor);
+  return pr === 'owner' || pr === 'school_lead';
+}
+
+/** A non-admin lead may act on a family only when it has a member in their schools. */
+async function familyInScope(pool: SqlPool, actor: Actor, familyId: string): Promise<boolean> {
+  if (actor.role === 'admin' || platformRoleOf(actor) === 'owner') return true;
+  const r = await pool.query(
+    `select 1 from members where family_id = $1 and location_id = any($2) limit 1`,
+    [familyId, actor.locationIds],
+  );
+  return (r.rowCount ?? 0) > 0;
+}
+
+async function auditRow(tx: Sql, actor: Actor, action: string, entityType: string, entityId: string, familyId: string, from: string, to: string, locationId: string | null) {
+  await tx.query(
+    `insert into profile_audit
+       (actor_email, actor_role, actor_kind, action, entity_type, entity_id, family_id, field, old_value, new_value, changed_by_parent, location_id)
+     values ($1,$2,'staff',$3,$4,$5,$6,'householdId',$7,$8,false,$9)`,
+    [actor.email, actor.role, action, entityType, entityId, familyId, from.slice(0, 4000), to.slice(0, 4000), locationId],
+  );
+}
+
+/**
+ * Apply a real household move/merge. Returns null for sample ids (caller previews via the
+ * engine). Throws CrmError for a real request that fails validation or scope.
+ */
+export async function applyRealHouseholdOp(input: {
+  pool: SqlPool; actor: Actor; env: HouseholdApplyEnv; op: string; body: Record<string, unknown>;
+}): Promise<HouseholdOutcome | null> {
+  const { pool, actor, op } = input;
+  if (op !== 'move' && op !== 'merge') return null; // other ops stay on the engine
+  const flagOn = input.env.PROFILE_EDIT_ENABLED === '1';
+
+  if (op === 'move') {
+    const memberId = String(input.body.memberId || '');
+    const targetFamilyId = String(input.body.householdId || input.body.targetId || '');
+    if (!UUID.test(memberId) || !UUID.test(targetFamilyId)) return null; // sample ids → preview
+    if (!isLead(actor)) throw new CrmError(403, 'forbidden', 'Only a lead or owner can move a member between households.');
+    try {
+      const m = (await pool.query(`select id, family_id, location_id from members where id = $1`, [memberId])).rows[0] as Record<string, unknown> | undefined;
+      if (!m) throw new CrmError(404, 'not_found', 'That member is not on file.');
+      const sourceFamilyId = String(m.family_id);
+      if (sourceFamilyId === targetFamilyId) throw new CrmError(400, 'same_household', 'That member is already in this household.');
+      const target = (await pool.query(`select id, archived_at from families where id = $1`, [targetFamilyId])).rows[0] as Record<string, unknown> | undefined;
+      if (!target) throw new CrmError(404, 'not_found', 'That household does not exist.');
+      if (target.archived_at) throw new CrmError(400, 'archived_household', 'That household has been merged away.');
+      if (!(await familyInScope(pool, actor, sourceFamilyId)) || !(await familyInScope(pool, actor, targetFamilyId))) {
+        throw new CrmError(404, 'not_found', 'Not found.');
+      }
+      if (!flagOn) {
+        return { ok: true, op, persisted: false, enabled: false, memberId, sourceFamilyId, targetFamilyId, movedMembers: 1 };
+      }
+      await withTx(pool, async (tx: Sql) => {
+        // If this member was the source household's billing contact, clear it first
+        // (the FK would otherwise still point at a member who has left the family).
+        await tx.query(`update families set billing_member_id = null where id = $1 and billing_member_id = $2`, [sourceFamilyId, memberId]);
+        await tx.query(`update members set family_id = $2 where id = $1`, [memberId, targetFamilyId]);
+        await auditRow(tx, actor, 'household.move', 'member', memberId, targetFamilyId, sourceFamilyId, targetFamilyId, String(m.location_id));
+      });
+      return { ok: true, op, persisted: true, enabled: true, memberId, sourceFamilyId, targetFamilyId, movedMembers: 1 };
+    } catch (err) {
+      if (err instanceof CrmError) throw err;
+      throw rethrowDb(err);
+    }
+  }
+
+  // merge
+  const sourceId = String(input.body.sourceId || '');
+  const targetId = String(input.body.targetId || input.body.householdId || '');
+  if (!UUID.test(sourceId) || !UUID.test(targetId)) return null; // sample ids → preview
+  if (!isLead(actor)) throw new CrmError(403, 'forbidden', 'Only a lead or owner can merge households.');
+  if (sourceId === targetId) throw new CrmError(400, 'same_household', 'Choose a different household to merge into.');
+  try {
+    const rows = (await pool.query(`select id, archived_at from families where id = any($1::uuid[])`, [[sourceId, targetId]])).rows as Array<Record<string, unknown>>;
+    const byId = new Map(rows.map((r) => [String(r.id), r]));
+    const source = byId.get(sourceId), target = byId.get(targetId);
+    if (!source || !target) throw new CrmError(404, 'not_found', 'A household does not exist.');
+    if (source.archived_at) throw new CrmError(400, 'archived_household', 'That source household is already merged.');
+    if (target.archived_at) throw new CrmError(400, 'archived_household', 'That target household has been merged away.');
+    if (!(await familyInScope(pool, actor, sourceId)) || !(await familyInScope(pool, actor, targetId))) {
+      throw new CrmError(404, 'not_found', 'Not found.');
+    }
+    const memberCount = Number((await pool.query(`select count(*)::int as n from members where family_id = $1`, [sourceId])).rows[0]?.n) || 0;
+    if (input.body.confirm !== true && input.body.confirm !== 'true') {
+      throw new CrmError(400, 'needs_confirm', `Merge this household into the target? ${memberCount} member(s) move and the old household is archived. Nothing is deleted.`);
+    }
+    if (!flagOn) {
+      return { ok: true, op, persisted: false, enabled: false, sourceFamilyId: sourceId, targetFamilyId: targetId, movedMembers: memberCount, archivedSource: true };
+    }
+    let moved = 0;
+    await withTx(pool, async (tx: Sql) => {
+      const upd = await tx.query(`update members set family_id = $2 where family_id = $1`, [sourceId, targetId]);
+      moved = upd.rowCount ?? 0;
+      // Archive the source household, clear its billing pointer, and record the merge.
+      await tx.query(`update families set billing_member_id = null, archived_at = now(), merged_into = $2 where id = $1`, [sourceId, targetId]);
+      await auditRow(tx, actor, 'household.merge', 'family', sourceId, targetId, sourceId, targetId, null);
+    });
+    return { ok: true, op, persisted: true, enabled: true, sourceFamilyId: sourceId, targetFamilyId: targetId, movedMembers: moved, archivedSource: true };
+  } catch (err) {
+    if (err instanceof CrmError) throw err;
+    throw rethrowDb(err);
+  }
+}
