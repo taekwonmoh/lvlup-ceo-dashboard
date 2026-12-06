@@ -73,6 +73,7 @@ import { handleCardUpdateLinks, handlePublicCardUpdate, isCardUpdateLinksPath, i
 import { handleGeoStudents, isGeoStudentsPath } from '../../src/geo-students.ts';
 import { handleFunnel, isFunnelPath } from '../../src/conversion-funnel.ts';
 import { handleCalendarScan, isCalendarScanPath } from '../../src/automation-calendar-scan.ts';
+import { handleFacebookLead, isFacebookLeadsPath } from '../../src/facebook-leads.ts';
 import { handlePaymentMethods, handleInstallmentPlans, isPaymentMethodsPath, isInstallmentPlansPath } from '../../src/flexible-payments.ts';
 import { handleShopPromos, isShopPromosPath } from '../../src/shop-promos.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
@@ -264,6 +265,7 @@ export type CrmRuntimeEnv = {
   CARD_ON_FILE_ENABLED?: string;
   INSTALLMENTS_ENABLED?: string;
   PROMO_CODES_ENABLED?: string;
+  FB_LEADS_ENABLED?: string;
   /** Staff Add/Edit/Delete Event persistence (events-admin). Off ('0', default) keeps
    *  the create/edit/delete path a PREVIEW: it validates + maps the dashboard form and
    *  returns the event, but persists NOTHING. On ('1') it INSERTs/UPDATEs/DELETEs the
@@ -1162,6 +1164,13 @@ export async function dispatchCrm(input: {
     // own run path (AUTOMATION_DELIVERY_ENABLED). Staff/admin, school-scoped.
     if (isCalendarScanPath(method, parts)) {
       return await handleCalendarScan({ actor, search: url.searchParams, pool: pool as unknown as SqlPool });
+    }
+    // Facebook lead-ads ingestion: map a Facebook lead to a CRM lead (source 'facebook')
+    // so it enters the pipeline + fires new_lead automations. Staff-authed. Writing the
+    // lead is gated OFF by FB_LEADS_ENABLED (default '0') — while off it maps + validates
+    // and returns { disabled: true }, persisting nothing. Nothing here charges or calls FB.
+    if (isFacebookLeadsPath(method, parts)) {
+      return await handleFacebookLead({ actor, body: await readJson(), pool: pool as unknown as SqlPool, env });
     }
     // Conversion funnel: a READ-ONLY lead → trial → member report. Staff/admin, school-
     // scoped. Nothing to gate — it writes nothing and reads only data staff already see.
