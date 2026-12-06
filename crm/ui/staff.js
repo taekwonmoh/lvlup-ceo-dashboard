@@ -200,6 +200,12 @@
     cardCampaignLoaded: false,
     cardCampaignBusy: false,
     cardCampaignSchool: 'waunakee',
+    // GymDesk roster import (Admin → GymDesk import). POST /v1/import/gymdesk.
+    // dryRun previews; the real import is gated by GYMDESK_IMPORT_ENABLED.
+    gdImportText: '',
+    gdImportPreview: null,
+    gdImportBusy: false,
+    gdImportError: '',
     // Flexible payments on a member record: cards on file + installment plans.
     // GET/POST /v1/payment-methods, /v1/installment-plans. CARD_ON_FILE_ENABLED and
     // INSTALLMENTS_ENABLED both off → reads work, writes return disabled (nothing stored).
@@ -5355,12 +5361,51 @@
     return lib[view.html](opts);
   }
 
+  // GymDesk roster migration importer (Admin → GymDesk import). Paste a GymDesk export
+  // (families + members JSON), run a DRY-RUN preview (create vs update), then import when
+  // GYMDESK_IMPORT_ENABLED is on. Idempotent via external_ids; nothing charges.
+  var GD_IMPORT_SAMPLE = '{\n  "families": [{ "gymdeskId": "fam-1", "name": "Nguyen" }],\n  "members": [\n    { "gymdeskId": "mem-1", "familyGymdeskId": "fam-1", "firstName": "Riley", "lastName": "Nguyen", "locationId": "waunakee", "status": "active", "birthDate": "2016-05-01" }\n  ]\n}';
+  function adminImportTab() {
+    var live = uiLib.dataMode() === 'live' && uiLib.token();
+    var p = ui.gdImportPreview;
+    var previewHtml = p && p.preview
+      ? '<div class="tiles"><div class="card"><div class="meta">Families</div><div class="price">' + p.preview.families.create + ' new · ' + p.preview.families.update + ' update</div></div>' +
+        '<div class="card"><div class="meta">Members</div><div class="price">' + p.preview.members.create + ' new · ' + p.preview.members.update + ' update</div></div></div>'
+      : '';
+    return '<h2>Import from GymDesk</h2>' +
+      '<p class="lede">Paste a GymDesk roster export (families + members). A dry run previews exactly what would be created or updated before anything is written. Re-running updates records instead of duplicating them.</p>' +
+      '<div class="card">' +
+      '<label>Roster JSON<textarea id="gd-import" rows="10" placeholder="' + esc(GD_IMPORT_SAMPLE) + '">' + esc(ui.gdImportText) + '</textarea></label>' +
+      '<div class="pipe-actions"><button type="button" class="big" data-act="gd-sample">Load sample</button>' +
+      '<button type="button" class="big primary" data-act="gd-preview"' + (ui.gdImportBusy ? ' disabled' : '') + '>' + (ui.gdImportBusy ? 'Checking…' : 'Preview import (dry run)') + '</button></div>' +
+      (ui.gdImportError ? '<p class="note">' + esc(ui.gdImportError) + '</p>' : '') +
+      previewHtml +
+      '<p class="meta">' + (live ? 'Dry run reads your live data and writes nothing.' : 'Connect live data to preview against your real roster.') + '</p>' +
+      '<p class="meta">Importing is gated off (<code>GYMDESK_IMPORT_ENABLED=0</code>). While off, even a real import writes nothing.</p>' +
+      '</div>';
+  }
+  function gdImportPreviewRun() {
+    if (ui.gdImportBusy) return;
+    ui.gdImportError = '';
+    var parsed;
+    try { parsed = JSON.parse(ui.gdImportText || ''); } catch (e) { ui.gdImportError = 'That is not valid JSON.'; render(); return; }
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.gdImportError = 'Preview is live-data only.'; render(); return; }
+    ui.gdImportBusy = true; render();
+    parsed.dryRun = true;
+    uiLib.api('/v1/import/gymdesk', { method: 'POST', body: parsed }).then(function (res) {
+      ui.gdImportBusy = false;
+      if (res.ok && res.body && res.body.preview) { ui.gdImportPreview = res.body; toast('ok', 'Dry run complete. Nothing was written.'); }
+      else ui.gdImportError = (res.body && res.body.error && res.body.error.message) || 'Could not preview the import.';
+      render();
+    });
+  }
+
   function adminSettingsView() {
     if (!isAdminStaff()) {
       return hqBackNav('members') + '<h1>Admin · Settings</h1><p class="lede">This console is for administrators only.</p>';
     }
     var d = adminData();
-    var tabIds = ['staff', 'locations', 'programs', 'tax', 'bookings', 'membership', 'attendance', 'billing', 'leads', 'absence', 'shop', 'email'];
+    var tabIds = ['staff', 'locations', 'programs', 'tax', 'bookings', 'membership', 'attendance', 'billing', 'leads', 'absence', 'shop', 'email', 'import'];
     var tab = tabIds.indexOf(ui.adminTab) >= 0 ? ui.adminTab : 'staff';
     var tabBtn = function (id, label) {
       return '<button type="button" role="tab" class="' + (tab === id ? 'on' : '') + '" data-act="admin-tab" data-tab="' + id + '" aria-selected="' + (tab === id ? 'true' : 'false') + '">' + esc(label) + '</button>';
@@ -5368,7 +5413,8 @@
     var body = tab === 'locations' ? adminLocationsTab(d)
       : (tab === 'programs' ? adminProgramsTab(d)
         : (tab === 'tax' ? adminTaxTab(d)
-          : (POLICY_VIEW[tab] ? adminPolicyHtml(tab) : adminStaffTab(d))));
+          : (tab === 'import' ? adminImportTab()
+            : (POLICY_VIEW[tab] ? adminPolicyHtml(tab) : adminStaffTab(d)))));
     var liveNote = d.sample
       ? 'Sample data shown.'
       : 'Staff, locations, programs, and sales-tax rates are live reads. GymDesk-style policy on this page is sample.';
@@ -5384,7 +5430,7 @@
       '<div class="segment admin-tabs admin-tabs-policy" role="tablist" aria-label="School policy">' +
       tabBtn('bookings', 'Bookings') + tabBtn('membership', 'Membership') +
       tabBtn('attendance', 'Attendance') + tabBtn('billing', 'Billing') + tabBtn('leads', 'Leads') +
-      tabBtn('absence', 'Absence') + tabBtn('shop', 'Pro shop') + tabBtn('email', 'Email') + '</div>' +
+      tabBtn('absence', 'Absence') + tabBtn('shop', 'Pro shop') + tabBtn('email', 'Email') + tabBtn('import', 'GymDesk import') + '</div>' +
       body;
   }
 
@@ -5811,6 +5857,8 @@
     if (act === 'pm-default') { ui.holdScroll = true; defaultCardOnFile(el.getAttribute('data-id'), ui.drawer); return; }
     if (act === 'plan-save') { ui.holdScroll = true; savePaymentPlan(findPerson(el.getAttribute('data-id'))); return; }
     if (act === 'cc-issue') { ui.holdScroll = true; issueCardCampaign(); return; }
+    if (act === 'gd-sample') { ui.gdImportText = GD_IMPORT_SAMPLE; ui.gdImportPreview = null; ui.gdImportError = ''; ui.holdScroll = true; render(); return; }
+    if (act === 'gd-preview') { ui.holdScroll = true; gdImportPreviewRun(); return; }
     // --- Reviews (HQ; REVIEW_REQUESTS_ENABLED + delivery off ⇒ preview) ---
     if (act === 'reviews-tab') { ui.reviewsTab = el.getAttribute('data-tab') || 'compose'; render(); return; }
     if (act === 'review-channel') { ui.reviewChannel = el.getAttribute('data-channel') || 'email'; ui.reviewPreview = null; render(); return; }
@@ -7036,6 +7084,7 @@
       if (planBox) { planBox.focus(); try { planBox.setSelectionRange(planBox.value.length, planBox.value.length); } catch (e) { /* number input */ } }
       return;
     }
+    if (event.target.id === 'gd-import') ui.gdImportText = event.target.value;
     if (event.target.id === 'ref-code') ui.referrerCode = event.target.value;
     if (event.target.id === 'ref-friend') ui.referrerFriend = event.target.value;
     if (event.target.id === 'ref-email') ui.referrerEmail = event.target.value;

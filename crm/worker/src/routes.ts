@@ -74,6 +74,7 @@ import { handleGeoStudents, isGeoStudentsPath } from '../../src/geo-students.ts'
 import { handleFunnel, isFunnelPath } from '../../src/conversion-funnel.ts';
 import { handleCalendarScan, isCalendarScanPath } from '../../src/automation-calendar-scan.ts';
 import { handleFacebookLead, isFacebookLeadsPath } from '../../src/facebook-leads.ts';
+import { handleGymdeskImport, isGymdeskImportPath } from '../../src/gymdesk-import.ts';
 import { handlePaymentMethods, handleInstallmentPlans, isPaymentMethodsPath, isInstallmentPlansPath } from '../../src/flexible-payments.ts';
 import { handleShopPromos, isShopPromosPath } from '../../src/shop-promos.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
@@ -266,6 +267,7 @@ export type CrmRuntimeEnv = {
   INSTALLMENTS_ENABLED?: string;
   PROMO_CODES_ENABLED?: string;
   FB_LEADS_ENABLED?: string;
+  GYMDESK_IMPORT_ENABLED?: string;
   /** Staff Add/Edit/Delete Event persistence (events-admin). Off ('0', default) keeps
    *  the create/edit/delete path a PREVIEW: it validates + maps the dashboard form and
    *  returns the event, but persists NOTHING. On ('1') it INSERTs/UPDATEs/DELETEs the
@@ -1164,6 +1166,13 @@ export async function dispatchCrm(input: {
     // own run path (AUTOMATION_DELIVERY_ENABLED). Staff/admin, school-scoped.
     if (isCalendarScanPath(method, parts)) {
       return await handleCalendarScan({ actor, search: url.searchParams, pool: pool as unknown as SqlPool });
+    }
+    // GymDesk roster migration importer: bring a GymDesk export (families + members) into
+    // the CRM, idempotently via external_ids. Admin only. dryRun previews (ungated, writes
+    // nothing); a real import is gated OFF by GYMDESK_IMPORT_ENABLED (default '0'). Nothing
+    // here charges, sends, or touches billing — it migrates roster records only.
+    if (isGymdeskImportPath(method, parts)) {
+      return await handleGymdeskImport({ actor, body: await readJson(), pool: pool as unknown as SqlPool, env });
     }
     // Facebook lead-ads ingestion: map a Facebook lead to a CRM lead (source 'facebook')
     // so it enters the pipeline + fires new_lead automations. Staff-authed. Writing the
