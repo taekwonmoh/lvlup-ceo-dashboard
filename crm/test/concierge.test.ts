@@ -142,9 +142,9 @@ test('non-staff refused; cross-school blocked', async () => {
   );
 });
 
-test('staff UI exposes the Sensei admin + tester', () => {
+test('staff UI exposes the Milo admin + tester', () => {
   const js = readFileSync(join(root, '../ui/staff.js'), 'utf8');
-  assert.match(js, /adminSenseiTab\(\)/);
+  assert.match(js, /adminMiloTab\(\)/);
   assert.match(js, /\/v1\/concierge\/config/);
   assert.match(js, /\/v1\/concierge\/handle/);
   assert.match(js, /act === 'sn-save'/);
