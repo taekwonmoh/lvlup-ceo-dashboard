@@ -16,6 +16,12 @@ export const TRIGGER_TYPES = [
   'form_submitted',
   'booking_cancelled',
   'lead_invite_accepted',
+  // Calendar / date-anchored triggers (fired by a daily scan) + a billing trigger.
+  // These bring GymDesk-style automations (birthday, anniversary, expiring, dunning).
+  'birthday',
+  'anniversary',
+  'membership_ending',
+  'payment_failed',
 ] as const;
 
 export const STEP_TYPES = [

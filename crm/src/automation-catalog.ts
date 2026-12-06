@@ -620,6 +620,59 @@ function build(): AutomationWorkflow[] {
         task('Confirm the invited start date', 'Review the accepted invite for {first_name} at {location_name}.'),
       ]),
     },
+    // Calendar / date-anchored triggers (fired by the daily calendar scan) + dunning.
+    // These give GymDesk-style birthday, anniversary, expiring and payment-failed flows.
+    {
+      code: 'cal_birthday',
+      category: 'RET',
+      brand: 'shared',
+      name: 'Birthday',
+      trigger: 'birthday',
+      rules: {},
+      exits: [],
+      steps: linear([
+        email('Happy birthday, {first_name}!', 'Happy birthday from everyone at {location_name}, {first_name}!'),
+        task('Wish them in person', 'Say happy birthday to {first_name} at their next class.'),
+      ]),
+    },
+    {
+      code: 'cal_anniversary',
+      category: 'RET',
+      brand: 'shared',
+      name: 'Membership anniversary',
+      trigger: 'anniversary',
+      rules: {},
+      exits: [],
+      steps: linear([
+        email('Your training anniversary', 'Thanks for training with {location_name}, {first_name}!'),
+      ]),
+    },
+    {
+      code: 'cal_membership_ending',
+      category: 'RET',
+      brand: 'shared',
+      name: 'Membership expiring',
+      trigger: 'membership_ending',
+      rules: {},
+      exits: [],
+      steps: linear([
+        email('Your membership is ending soon', 'Hi {first_name}, your membership at {location_name} is ending soon — let us know if you want to renew.'),
+        task('Offer a renewal', 'Reach out to {first_name} about renewing at {location_name}.'),
+      ]),
+    },
+    {
+      code: 'bill_payment_failed',
+      category: 'RET',
+      brand: 'shared',
+      name: 'Payment failed',
+      trigger: 'payment_failed',
+      rules: {},
+      exits: [],
+      steps: linear([
+        email('We could not process your payment', 'Hi {first_name}, a payment at {location_name} did not go through. Please update your card.'),
+        task('Follow up on a failed payment', 'Call {first_name} about the failed payment at {location_name}.'),
+      ]),
+    },
   );
 
   assertCatalogSafe(flows);
@@ -636,7 +689,7 @@ export const CATALOG_COUNTS: Record<string, number> = {
   ONB90: 1,
   OPS: 1,
   PROG: 9,
-  RET: 10,
+  RET: 14,
   SRC: 8,
   TRIAL: 3,
   WATCHLIST: 1,
