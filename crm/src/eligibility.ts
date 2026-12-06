@@ -47,6 +47,48 @@ export function testingEligibility(input: {
   };
 }
 
+/**
+ * Minimum classes a student must have attended (since their last promotion) to
+ * register for a belt test. The gym stopped charging a separate testing fee, so
+ * attendance — not payment — is the readiness floor. A flat floor under the
+ * per-rank rank_requirements, not a replacement for them.
+ */
+export const TESTING_MIN_CLASSES = 12;
+
+export type TestingRegistrationGate = {
+  allowed: boolean;
+  classesAttended: number;
+  classesRequired: number;
+  overridden: boolean;
+  reason?: string;
+};
+
+/**
+ * Decide whether a student may register for a testing event given how many classes
+ * they have attended since their last promotion. Pure — the count comes from the
+ * caller. A staff override lets an authorized actor register an under-threshold
+ * student (the fact is returned so it can be logged). `canOverride` gates who may.
+ */
+export function testingRegistrationGate(input: {
+  classesAttended: number;
+  minClasses?: number;
+  override?: boolean;
+  canOverride?: boolean;
+}): TestingRegistrationGate {
+  const classesRequired = Number.isFinite(input.minClasses) && (input.minClasses as number) >= 0 ? Math.floor(input.minClasses as number) : TESTING_MIN_CLASSES;
+  const attended = Math.max(0, Math.floor(input.classesAttended || 0));
+  const meets = attended >= classesRequired;
+  const overridden = !meets && input.override === true && input.canOverride === true;
+  const allowed = meets || overridden;
+  return {
+    allowed,
+    classesAttended: attended,
+    classesRequired,
+    overridden,
+    reason: allowed ? undefined : `This student has ${attended} of ${classesRequired} classes required to register for testing.`,
+  };
+}
+
 /** One attendance row counts toward every program attached to that session. */
 export function programsCredited(programs: string[]): string[] {
   const seen = new Set<string>();

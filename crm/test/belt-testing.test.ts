@@ -14,6 +14,7 @@ import type { Sql } from '../src/query.ts';
 import { CrmError } from '../src/errors.ts';
 import type { Actor } from '../src/auth.ts';
 import { handleTestingEvents, isTestingEventsPath, beltTestingEnabled, beltOrderReport } from '../src/belt-testing.ts';
+import { testingRegistrationGate, TESTING_MIN_CLASSES } from '../src/eligibility.ts';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const MEMBER = '00000000-0000-4000-8000-0000000000aa';
@@ -28,19 +29,26 @@ function pool() {
   const regs: Record<string, any>[] = [];
   const members: Record<string, string> = { [MEMBER]: 'waunakee', [OTHER]: 'verona' };
   let seq = 0;
+  let classCount = 20; // default: comfortably over the 12-class minimum
+  let lastPromotion: string | null = null;
   const uid = () => '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0');
   return {
     _events: events, _regs: regs,
+    setClasses: (n: number) => { classCount = n; },
+    setLastPromotion: (d: string | null) => { lastPromotion = d; },
     query: async (sql: string, params: unknown[] = []) => {
+      // Testing class gate: last promotion + classes-since count.
+      if (/from member_rank_events/i.test(sql)) return { rows: [{ d: lastPromotion }], rowCount: 1 };
+      if (/count\(\*\)::int as n from \(/i.test(sql)) return { rows: [{ n: classCount }], rowCount: 1 };
       if (/^\s*insert into testing_events/i.test(sql)) { const [name, test_on, location_id, price_cents] = params as any[]; const r = { id: uid(), name, test_on, location_id, price_cents, status: 'planned' }; events.push(r); return { rows: [r], rowCount: 1 }; }
       if (/from testing_events where id/i.test(sql)) { const e = events.find(x => x.id === params[0]); return { rows: e ? [e] : [], rowCount: e ? 1 : 0 }; }
       if (/from testing_events/i.test(sql)) { const scope = params.find(p => Array.isArray(p)) as string[] | undefined; const out = scope ? events.filter(e => scope.includes(e.location_id)) : events; return { rows: out, rowCount: out.length }; }
       if (/select id, location_id from members where id/i.test(sql)) { const loc = members[params[0] as string]; return { rows: loc ? [{ id: params[0], location_id: loc }] : [], rowCount: loc ? 1 : 0 }; }
       if (/^\s*insert into testing_registrations/i.test(sql)) {
-        const [event_id, member_id, next_rank] = params as any[];
+        const [event_id, member_id, next_rank, classes_at_registration, under_min_override] = params as any[];
         let r = regs.find(x => x.testing_event_id === event_id && x.member_id === member_id);
-        if (r) { if (next_rank) r.next_rank = next_rank; r.status = 'registered'; }
-        else { r = { id: uid(), testing_event_id: event_id, member_id, next_rank, score: null, paid: false, nominated: false, promoted: false, status: 'registered', first_name: 'Test', last_name: 'Student' }; regs.push(r); }
+        if (r) { if (next_rank) r.next_rank = next_rank; r.status = 'registered'; r.classes_at_registration = classes_at_registration; r.under_min_override = under_min_override; }
+        else { r = { id: uid(), testing_event_id: event_id, member_id, next_rank, score: null, paid: false, nominated: false, promoted: false, status: 'registered', classes_at_registration, under_min_override, first_name: 'Test', last_name: 'Student' }; regs.push(r); }
         return { rows: [r], rowCount: 1 };
       }
       if (/from testing_registrations r join members m/i.test(sql)) { const rows = regs.filter(r => r.testing_event_id === params[0]); return { rows, rowCount: rows.length }; }
@@ -56,7 +64,7 @@ function pool() {
       }
       return { rows: [], rowCount: 0 };
     },
-  } as unknown as Sql & { _events: any[]; _regs: any[] };
+  } as unknown as Sql & { _events: any[]; _regs: any[]; setClasses: (n: number) => void; setLastPromotion: (d: string | null) => void };
 }
 
 test('path + flag helpers', () => {
@@ -128,6 +136,57 @@ test('add student, score + paid, promote once (anti-double), belt-order', async 
   const order = (await handleTestingEvents({ method: 'GET', parts: ['v1', 'testing-events', eid, 'belt-order'], actor: actor('admin'), body: {}, pool: p, env: {} })).body as any;
   assert.deepEqual(order.beltOrder, [{ nextRank: 'Yellow', count: 1 }]);
   assert.equal(order.charged, false);
+});
+
+test('testingRegistrationGate: pure floor + override logic', () => {
+  assert.equal(TESTING_MIN_CLASSES, 12);
+  // At or over the floor is allowed, not overridden.
+  assert.deepEqual(testingRegistrationGate({ classesAttended: 12 }), { allowed: true, classesAttended: 12, classesRequired: 12, overridden: false, reason: undefined });
+  // Under the floor is blocked with a reason.
+  const under = testingRegistrationGate({ classesAttended: 5 });
+  assert.equal(under.allowed, false);
+  assert.match(under.reason || '', /5 of 12/);
+  // A staff override lifts the block and is flagged for logging.
+  assert.deepEqual(testingRegistrationGate({ classesAttended: 5, override: true, canOverride: true }), { allowed: true, classesAttended: 5, classesRequired: 12, overridden: true, reason: undefined });
+  // An override from someone who may not override does nothing.
+  assert.equal(testingRegistrationGate({ classesAttended: 5, override: true, canOverride: false }).allowed, false);
+});
+
+test('registration is blocked under the class minimum, and nothing is written', async () => {
+  const p = pool() as any;
+  p.setClasses(8); // under 12
+  const ev = (await handleTestingEvents({ method: 'POST', parts: ['v1', 'testing-events'], actor: actor('admin'), body: { name: 'T', testOn: '2026-06-20', locationId: 'waunakee' }, pool: p, env: { BELT_TESTING_ENABLED: '1' } })).body as any;
+  await assert.rejects(
+    () => handleTestingEvents({ method: 'POST', parts: ['v1', 'testing-events', ev.event.id, 'registrations'], actor: actor('admin'), body: { memberId: MEMBER }, pool: p, env: { BELT_TESTING_ENABLED: '1' } }),
+    (e: unknown) => e instanceof CrmError && e.status === 409 && e.code === 'not_enough_classes',
+  );
+  assert.equal(p._regs.length, 0, 'no registration row is written when the gate blocks');
+});
+
+test('an admin can override the class minimum, and the override is logged', async () => {
+  const p = pool() as any;
+  p.setClasses(3);
+  const ev = (await handleTestingEvents({ method: 'POST', parts: ['v1', 'testing-events'], actor: actor('admin'), body: { name: 'T', testOn: '2026-06-20', locationId: 'waunakee' }, pool: p, env: { BELT_TESTING_ENABLED: '1' } })).body as any;
+  const res = (await handleTestingEvents({ method: 'POST', parts: ['v1', 'testing-events', ev.event.id, 'registrations'], actor: actor('admin'), body: { memberId: MEMBER, override: true }, pool: p, env: { BELT_TESTING_ENABLED: '1' } })).body as any;
+  assert.equal(res.overridden, true);
+  assert.equal(res.classesAttended, 3);
+  assert.equal(res.classesRequired, 12);
+  assert.equal(p._regs.length, 1);
+  assert.equal(p._regs[0].under_min_override, true);
+  assert.equal(p._regs[0].classes_at_registration, 3);
+  assert.equal(res.registration.underMinOverride, true);
+});
+
+test('a front-desk staffer cannot override the class minimum', async () => {
+  const p = pool() as any;
+  p.setClasses(4);
+  const ev = (await handleTestingEvents({ method: 'POST', parts: ['v1', 'testing-events'], actor: actor('admin'), body: { name: 'T', testOn: '2026-06-20', locationId: 'waunakee' }, pool: p, env: { BELT_TESTING_ENABLED: '1' } })).body as any;
+  const deskStaff: Actor = { role: 'staff', platformRole: 'front_desk', email: 'desk@example.test', locationIds: ['waunakee'], familyIds: [], memberId: null, canFinance: false, exp: 9999999999 } as unknown as Actor;
+  await assert.rejects(
+    () => handleTestingEvents({ method: 'POST', parts: ['v1', 'testing-events', ev.event.id, 'registrations'], actor: deskStaff, body: { memberId: MEMBER, override: true }, pool: p, env: { BELT_TESTING_ENABLED: '1' } }),
+    (e: unknown) => e instanceof CrmError && e.status === 409 && e.code === 'not_enough_classes',
+  );
+  assert.equal(p._regs.length, 0);
 });
 
 test('a bad score is rejected', async () => {
