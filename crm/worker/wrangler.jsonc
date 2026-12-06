@@ -77,6 +77,7 @@
     "FB_LEADS_ENABLED": "0",
     "GYMDESK_IMPORT_ENABLED": "0",
     "CONTENT_LIBRARY_ENABLED": "0",
+    "BELT_TESTING_ENABLED": "0",
     "CRM_ALLOW_LOCAL_TOKENS": "0",
     "CRM_PARKED": "0",
     "FIREBASE_PROJECT_ID": "lvlup-members-app"

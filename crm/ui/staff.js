@@ -233,6 +233,13 @@
     // Live: GET /v1/reports/funnel. Preview: a sample funnel on this device.
     funnelData: null,
     funnelLoaded: false,
+    // Belt-testing events (People → Testing events). GET/POST /v1/testing-events + roster.
+    // Writes gated by BELT_TESTING_ENABLED.
+    btEvents: null,
+    btLoaded: false,
+    btOpen: null,        // { event, roster } of the opened event
+    btBusy: false,
+    btForm: { name: '', testOn: '', school: 'waunakee' },
     // Reviews (HQ → Reviews). GET/PUT /v1/reviews/links, POST /v1/reviews/campaigns,
     // GET/PUT /v1/reviews/milestones, GET /v1/reviews/reputation.
     // REVIEW_REQUESTS_ENABLED + delivery both off → preview only, sends nothing.
@@ -1373,6 +1380,7 @@
     if (view === 'metrics') return head + growth();
     if (view === 'map') return head + studentMapView();
     if (view === 'funnel') return head + conversionFunnelView();
+    if (view === 'belttest') return head + beltTestingView();
     if (view === 'photos') return head + photosView();
     if (view === 'referrals' && window.CrmReferrals) return head + window.CrmReferrals.page(studioCtx());
     if (view === 'growth' && window.CrmGrowth) return head + window.CrmGrowth.page(studioCtx());
@@ -3460,6 +3468,94 @@
       '<h2>By source</h2>' +
       '<div class="funnel-table-wrap"><table class="funnel-table"><thead><tr><th>Source</th><th>Leads</th><th>Trials</th><th>Members</th><th>Trial %</th><th>Conv %</th><th>Overall %</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
       '<p class="meta">' + (live ? 'Live from your schools — a read-only report; nothing is changed.' : 'Preview — a sample funnel on this device. Connect live data for your real numbers.') + '</p>';
+  }
+
+  // ---------------------------------------------------------------------------
+  // Belt-testing events (People → Testing events). Create a test, build a roster, mark
+  // each student's next rank / score / paid / promoted, and see the belt-order report.
+  // Backend: /v1/testing-events*. Writes gated by BELT_TESTING_ENABLED. Nothing charges.
+  // ---------------------------------------------------------------------------
+  var BT_SCHOOLS = [['waunakee', 'Waunakee'], ['eastmad', 'East Madison'], ['verona', 'Verona'], ['deforest', 'DeForest'], ['goninjaW', 'Go Ninja Waunakee'], ['goninjaV', 'Go Ninja Verona']];
+  var BT_SAMPLE_EVENT = {
+    event: { id: 'sample', name: 'Spring belt test', testOn: '2026-06-20', locationId: 'waunakee', priceCents: 4000, status: 'planned' },
+    roster: [
+      { id: 'r1', name: 'Ada Nguyen', nextRank: 'Yellow', score: 95, paid: true, nominated: true, promoted: false, status: 'registered' },
+      { id: 'r2', name: 'Ben Ortiz', nextRank: 'Yellow', score: null, paid: false, nominated: false, promoted: false, status: 'registered' },
+      { id: 'r3', name: 'Cy Park', nextRank: 'Orange', score: 88, paid: true, nominated: true, promoted: true, status: 'registered' },
+    ],
+  };
+  function btLive() { return uiLib.dataMode() === 'live' && uiLib.token(); }
+  function loadBtEvents() {
+    if (!btLive() || ui.btLoaded) return;
+    ui.btLoaded = true;
+    uiLib.api('/v1/testing-events').then(function (res) { if (res.ok && res.body && res.body.events) { ui.btEvents = res.body.events; render(); } });
+  }
+  function openBtEvent(id) {
+    if (!btLive()) { ui.btOpen = BT_SAMPLE_EVENT; render(); return; }
+    uiLib.api('/v1/testing-events/' + encodeURIComponent(id)).then(function (res) {
+      if (res.ok && res.body && res.body.event) { ui.btOpen = { event: res.body.event, roster: res.body.roster || [] }; render(); }
+    });
+  }
+  function btBeltOrder(roster) {
+    var by = {};
+    (roster || []).forEach(function (r) { if (r.status !== 'registered') return; var k = (r.nextRank || 'Unassigned'); by[k] = (by[k] || 0) + 1; });
+    return Object.keys(by).map(function (k) { return { nextRank: k, count: by[k] }; }).sort(function (a, b) { return b.count - a.count; });
+  }
+  function beltTestingView() {
+    if (btLive()) loadBtEvents();
+    if (ui.btOpen) {
+      var ev = ui.btOpen.event, roster = ui.btOpen.roster || [];
+      var order = btBeltOrder(roster);
+      var rows = roster.length ? roster.map(function (r) {
+        return '<div class="card bt-reg"><div class="split"><strong>' + esc(r.name) + '</strong>' +
+          (r.promoted ? '<span class="badge ok">Promoted</span>' : '<button type="button" class="chip" data-act="bt-promote" data-id="' + esc(r.id) + '">Promote</button>') + '</div>' +
+          '<div class="bt-fields"><label>Next rank<input value="' + esc(r.nextRank || '') + '" data-act="bt-rank" data-id="' + esc(r.id) + '"></label>' +
+          '<label>Score<input inputmode="numeric" value="' + (r.score == null ? '' : esc(String(r.score))) + '" data-act="bt-score" data-id="' + esc(r.id) + '"></label>' +
+          '<label class="bt-paid"><input type="checkbox"' + (r.paid ? ' checked' : '') + ' data-act="bt-paid" data-id="' + esc(r.id) + '"> Paid</label></div></div>';
+      }).join('') : '<p class="quiet">No students on this roster yet.</p>';
+      var orderHtml = order.length ? '<div class="bt-order">' + order.map(function (o) { return '<span class="badge">' + esc(o.nextRank) + ': ' + o.count + '</span>'; }).join('') + '</div>' : '';
+      return '<button type="button" class="textbtn" data-act="bt-back">‹ All testing events</button>' +
+        '<h1>' + esc(ev.name) + '</h1><p class="lede">' + esc(ev.testOn) + ' · ' + esc(uiLib.school(ev.locationId).name) + (ev.priceCents ? ' · ' + esc(uiLib.money(ev.priceCents)) : '') + '</p>' +
+        '<h2>Belt order</h2>' + (orderHtml || '<p class="quiet">No ranks assigned yet.</p>') +
+        '<h2>Roster</h2>' + rows +
+        '<p class="meta">' + (btLive() ? 'Editing is gated off (BELT_TESTING_ENABLED=0). Promotion is recorded here; the rank advance runs through the rank engine.' : 'Sample event. Connect live data to manage a real test.') + '</p>';
+    }
+    var events = btLive() ? (ui.btEvents || []) : [BT_SAMPLE_EVENT.event];
+    var list = events.length ? events.map(function (e) {
+      return '<button type="button" class="card bt-event" data-act="bt-open" data-id="' + esc(e.id) + '"><strong>' + esc(e.name) + '</strong><div class="meta">' + esc(e.testOn) + ' · ' + esc(uiLib.school(e.locationId).name) + ' · ' + esc(e.status) + '</div></button>';
+    }).join('') : '<p class="quiet">No testing events yet.</p>';
+    var f = ui.btForm;
+    var sel = '<select id="bt-school" data-act="bt-field" data-field="school">' + BT_SCHOOLS.map(function (s) { return '<option value="' + s[0] + '"' + (f.school === s[0] ? ' selected' : '') + '>' + esc(s[1]) + '</option>'; }).join('') + '</select>';
+    return '<h1>Testing events</h1><p class="lede">Create a belt test, build the roster, score and promote, and pull a belt-order report.</p>' +
+      '<div class="bt-list">' + list + '</div>' +
+      '<div class="card"><h3>New testing event</h3>' +
+      '<div class="bt-fields"><label>Name<input id="bt-name" value="' + esc(f.name) + '" data-act="bt-field" data-field="name"></label>' +
+      '<label>Date<input id="bt-date" type="date" value="' + esc(f.testOn) + '" data-act="bt-field" data-field="testOn"></label>' +
+      '<label>School' + sel + '</label></div>' +
+      '<button type="button" class="big primary" data-act="bt-create"' + (ui.btBusy ? ' disabled' : '') + '>Create testing event</button>' +
+      '<p class="meta">Gated off (<code>BELT_TESTING_ENABLED=0</code>). While off, nothing is saved.</p></div>';
+  }
+  function createBtEvent() {
+    if (ui.btBusy) return;
+    var f = ui.btForm;
+    if (!String(f.name).trim() || !String(f.testOn).trim()) { toast('bad', 'Add a name and a date.'); return; }
+    if (!btLive()) { toast('ok', 'Testing events are live-data only (this preview shows a sample).'); return; }
+    ui.btBusy = true; render();
+    uiLib.api('/v1/testing-events', { method: 'POST', body: { name: f.name, testOn: f.testOn, locationId: f.school } }).then(function (res) {
+      ui.btBusy = false;
+      if (res.ok && res.body && res.body.disabled) toast('ok', 'Testing events are gated off (BELT_TESTING_ENABLED=0). Nothing was saved.');
+      else if (res.ok && res.body && res.body.event) { ui.btForm = { name: '', testOn: '', school: f.school }; ui.btLoaded = false; toast('ok', 'Testing event created.'); }
+      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not create the event.');
+      render();
+    });
+  }
+  function btPatch(rid, patch) {
+    if (!btLive() || !ui.btOpen) { toast('ok', 'Editing is live-data only here.'); return; }
+    uiLib.api('/v1/testing-events/' + encodeURIComponent(ui.btOpen.event.id) + '/registrations/' + encodeURIComponent(rid), { method: 'PATCH', body: patch }).then(function (res) {
+      if (res.ok && res.body && res.body.disabled) toast('ok', 'Editing is gated off (BELT_TESTING_ENABLED=0). Nothing was saved.');
+      else if (res.ok && res.body && res.body.registration) { openBtEvent(ui.btOpen.event.id); }
+      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not save.');
+    });
   }
 
   function growth() {
@@ -5918,6 +6014,10 @@
     if (act === 'gd-sample') { ui.gdImportText = GD_IMPORT_SAMPLE; ui.gdImportPreview = null; ui.gdImportError = ''; ui.holdScroll = true; render(); return; }
     if (act === 'gd-preview') { ui.holdScroll = true; gdImportPreviewRun(); return; }
     if (act === 'ct-add') { ui.holdScroll = true; addContentItem(); return; }
+    if (act === 'bt-open') { openBtEvent(el.getAttribute('data-id')); return; }
+    if (act === 'bt-back') { ui.btOpen = null; render(); return; }
+    if (act === 'bt-create') { ui.holdScroll = true; createBtEvent(); return; }
+    if (act === 'bt-promote') { ui.holdScroll = true; btPatch(el.getAttribute('data-id'), { promoted: true }); return; }
     // --- Reviews (HQ; REVIEW_REQUESTS_ENABLED + delivery off ⇒ preview) ---
     if (act === 'reviews-tab') { ui.reviewsTab = el.getAttribute('data-tab') || 'compose'; render(); return; }
     if (act === 'review-channel') { ui.reviewChannel = el.getAttribute('data-channel') || 'email'; ui.reviewPreview = null; render(); return; }
@@ -7145,6 +7245,7 @@
     }
     if (event.target.id === 'gd-import') ui.gdImportText = event.target.value;
     if (event.target.getAttribute && event.target.getAttribute('data-act') === 'ct-field') { ui.contentForm[event.target.getAttribute('data-field')] = event.target.value; return; }
+    if (event.target.getAttribute && event.target.getAttribute('data-act') === 'bt-field') { ui.btForm[event.target.getAttribute('data-field')] = event.target.value; return; }
     if (event.target.id === 'ref-code') ui.referrerCode = event.target.value;
     if (event.target.id === 'ref-friend') ui.referrerFriend = event.target.value;
     if (event.target.id === 'ref-email') ui.referrerEmail = event.target.value;
@@ -7226,6 +7327,11 @@
     if (event.target.id === 'plan-cadence') { ui.planCadence = event.target.value; ui.holdScroll = true; render(); return; }
     if (event.target.id === 'cc-school') { ui.cardCampaignSchool = event.target.value; ui.cardCampaignLoaded = false; ui.cardCampaign = null; ui.holdScroll = true; render(); return; }
     if (event.target.getAttribute && event.target.getAttribute('data-act') === 'ct-field') { ui.contentForm[event.target.getAttribute('data-field')] = event.target.value; ui.holdScroll = true; render(); return; }
+    var btAct = event.target.getAttribute && event.target.getAttribute('data-act');
+    if (btAct === 'bt-field') { ui.btForm[event.target.getAttribute('data-field')] = event.target.value; ui.holdScroll = true; render(); return; }
+    if (btAct === 'bt-rank') { btPatch(event.target.getAttribute('data-id'), { nextRank: event.target.value }); return; }
+    if (btAct === 'bt-score') { btPatch(event.target.getAttribute('data-id'), { score: event.target.value === '' ? null : Number(event.target.value) }); return; }
+    if (btAct === 'bt-paid') { btPatch(event.target.getAttribute('data-id'), { paid: event.target.checked }); return; }
     var rosterClass = event.target.classList;
     var rosterAct = rosterClass && rosterClass.contains('roster-lines-select') ? 'roster-page-size'
       : rosterClass && rosterClass.contains('roster-select-page') ? 'roster-select-page'
