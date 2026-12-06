@@ -77,6 +77,7 @@ import { handleClassReminderScan, isClassReminderScanPath } from '../../src/clas
 import { handleFacebookLead, isFacebookLeadsPath } from '../../src/facebook-leads.ts';
 import { handleGymdeskImport, isGymdeskImportPath } from '../../src/gymdesk-import.ts';
 import { handleGymdeskClassImport, isGymdeskClassImportPath } from '../../src/gymdesk-class-import.ts';
+import { handleGymdeskHistoryImport, isGymdeskHistoryImportPath } from '../../src/gymdesk-history-import.ts';
 import { handleRosterAlerts, isRosterAlertsPath } from '../../src/roster-alerts.ts';
 import { handleContent, isContentPath } from '../../src/content-library.ts';
 import { handleTestingEvents, isTestingEventsPath } from '../../src/belt-testing.ts';
@@ -1264,6 +1265,13 @@ export async function dispatchCrm(input: {
     // import is gated OFF by GYMDESK_IMPORT_ENABLED. Books no one and charges nothing.
     if (isGymdeskClassImportPath(method, parts)) {
       return await handleGymdeskClassImport({ actor, body: await readJson(), pool: pool as unknown as SqlPool, env });
+    }
+    // GymDesk history importer (v2): the rest of a member's record — belt/rank history,
+    // attendance, notes, and the pro-shop catalogue. Admin only, idempotent via external_ids
+    // (products key on sku). dryRun previews; a real import is gated OFF by
+    // GYMDESK_IMPORT_ENABLED. Promotes/books/charges no one; migrates records only.
+    if (isGymdeskHistoryImportPath(method, parts)) {
+      return await handleGymdeskHistoryImport({ actor, body: await readJson(), pool: pool as unknown as SqlPool, env });
     }
     // Facebook lead-ads ingestion: map a Facebook lead to a CRM lead (source 'facebook')
     // so it enters the pipeline + fires new_lead automations. Staff-authed. Writing the
