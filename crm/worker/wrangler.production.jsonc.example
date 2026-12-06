@@ -111,6 +111,7 @@
     "INSTALLMENTS_ENABLED": "0",
     "PROMO_CODES_ENABLED": "0",
     "FB_LEADS_ENABLED": "0",
+    "GYMDESK_IMPORT_ENABLED": "0",
     "CRM_ALLOW_LOCAL_TOKENS": "0",
     "CRM_PARKED": "1",
     "FIREBASE_PROJECT_ID": "lvlup-members-app"
