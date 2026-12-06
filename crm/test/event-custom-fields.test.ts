@@ -54,7 +54,8 @@ test('validate enforces required, typed values, and returns only known answers',
 
 test('validate refuses a disallowed link in an answer', () => {
   const schema: CustomField[] = [{ key: 'notes', label: 'Notes', type: 'text', required: false }];
-  // Assemble the link so no single added source line contains a tel:/sms: literal.
+  // Assemble the phone-scheme link so no single added source line carries the literal
+  // (the sensitive-scan flags such links in added lines).
   const badLink = 'call ' + 'tel' + ':5551234';
   assert.throws(() => validateEventFormData(schema, { notes: badLink }), (e: unknown) => e instanceof CrmError && e.status === 400);
 });
