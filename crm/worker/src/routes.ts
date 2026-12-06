@@ -76,6 +76,7 @@ import { handleCalendarScan, isCalendarScanPath } from '../../src/automation-cal
 import { handleClassReminderScan, isClassReminderScanPath } from '../../src/class-reminders.ts';
 import { handleFacebookLead, isFacebookLeadsPath } from '../../src/facebook-leads.ts';
 import { handleGymdeskImport, isGymdeskImportPath } from '../../src/gymdesk-import.ts';
+import { handleGymdeskClassImport, isGymdeskClassImportPath } from '../../src/gymdesk-class-import.ts';
 import { handleRosterAlerts, isRosterAlertsPath } from '../../src/roster-alerts.ts';
 import { handleContent, isContentPath } from '../../src/content-library.ts';
 import { handleTestingEvents, isTestingEventsPath } from '../../src/belt-testing.ts';
@@ -1257,6 +1258,12 @@ export async function dispatchCrm(input: {
     // here charges, sends, or touches billing — it migrates roster records only.
     if (isGymdeskImportPath(method, parts)) {
       return await handleGymdeskImport({ actor, body: await readJson(), pool: pool as unknown as SqlPool, env });
+    }
+    // GymDesk class-schedule importer: bring the weekly schedule over as class_templates so
+    // members can book. Admin only, idempotent via external_ids. dryRun previews; a real
+    // import is gated OFF by GYMDESK_IMPORT_ENABLED. Books no one and charges nothing.
+    if (isGymdeskClassImportPath(method, parts)) {
+      return await handleGymdeskClassImport({ actor, body: await readJson(), pool: pool as unknown as SqlPool, env });
     }
     // Facebook lead-ads ingestion: map a Facebook lead to a CRM lead (source 'facebook')
     // so it enters the pipeline + fires new_lead automations. Staff-authed. Writing the
