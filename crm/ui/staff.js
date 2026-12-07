@@ -5415,13 +5415,17 @@
     ui.policyServerLoaded[school] = true;
     uiLib.api('/v1/gymdesk-settings?locationId=' + encodeURIComponent(school)).then(function (res) {
       ui.policySettingsEnabled = !!(res.ok && res.body && res.body.enabled);
+      if (res.ok && res.body) {
+        ui.policyMeta = ui.policyMeta || {};
+        ui.policyMeta[school] = { updatedBy: res.body.updatedBy || null, updatedAt: res.body.updatedAt || null };
+      }
       if (res.ok && res.body && res.body.settings) {
         var lib = window.CrmGymdeskSettings;
         var base = lib ? lib.canonical(school) : {};
         ui.policyDrafts = ui.policyDrafts || {};
         ui.policyDrafts[school] = Object.assign({}, base, res.body.settings);
-        render();
       }
+      render();
     });
   }
 
@@ -5467,7 +5471,16 @@
       writeEnabled: false,
       omitChips: true,
     };
-    return lib[view.html](opts);
+    return policyAuditLine(id) + lib[view.html](opts);
+  }
+
+  // "Last saved by X" accountability line for the settings console (from GET
+  // /v1/gymdesk-settings updatedBy/updatedAt). Shown only in live mode once loaded.
+  function policyAuditLine(id) {
+    var meta = ui.policyMeta && ui.policyMeta[id];
+    if (!meta || !meta.updatedBy) return '';
+    var when = meta.updatedAt ? new Date(meta.updatedAt).toLocaleDateString() : '';
+    return '<p class="meta gd-audit">Last saved by ' + esc(meta.updatedBy) + (when ? ' · ' + esc(when) : '') + '</p>';
   }
 
   // GymDesk roster migration importer (Admin → GymDesk import). Paste a GymDesk export
@@ -6003,6 +6016,11 @@
         uiLib.api('/v1/gymdesk-settings', { method: 'PUT', body: { locationId: saveSchool, settings: draft } }).then(function (res) {
           if (res.offline) { toast('bad', 'The sandbox API is offline. Nothing was saved.'); return; }
           if (!res.ok) { toast('bad', (res.body && res.body.error && res.body.error.message) || 'Settings could not be saved.'); return; }
+          if (res.body && res.body.persisted && res.body.updatedBy) {
+            ui.policyMeta = ui.policyMeta || {};
+            ui.policyMeta[saveSchool] = { updatedBy: res.body.updatedBy, updatedAt: new Date().toISOString() };
+            render();
+          }
           toast('ok', res.body && res.body.persisted
             ? 'Settings saved. Nothing was charged.'
             : 'Settings editing is gated off (GYMDESK_SETTINGS_ENABLED=0). Validated but not saved.');
