@@ -1174,8 +1174,9 @@ function accessOk(person, row) {
     var esc = ctx.esc;
     var ui = ctx.ui;
     var open = ui.schedOpen || '';
-    var tools = '<div class="chips" aria-label="Schedule manager"><button type="button" class="chip' + (open === 'new' || open === 'edit' ? ' on' : '') + '" data-act="sched-new">New recurring class</button><button type="button" class="chip' + (open === 'exceptions' ? ' on' : '') + '" data-act="sched-exceptions">Cancel classes</button></div>';
+    var tools = '<div class="chips" aria-label="Schedule manager"><button type="button" class="chip' + (open === 'new' || open === 'edit' ? ' on' : '') + '" data-act="sched-new">New recurring class</button><button type="button" class="chip' + (open === 'exceptions' ? ' on' : '') + '" data-act="sched-exceptions">Cancel classes</button><button type="button" class="chip' + (open === 'copy' ? ' on' : '') + '" data-act="sched-copy">Copy from school</button></div>';
     if (open === 'exceptions') return tools + exceptionsHtml(ctx);
+    if (open === 'copy') return tools + copyHtml(ctx);
     if (open === 'new' || open === 'edit') return tools + formHtml(ctx);
     var bag = ensureState(ctx.store.scheduleState);
     var mine = materializeSeries(bag).filter(function (row) {
@@ -1307,6 +1308,37 @@ function accessOk(person, row) {
     return '<section class="card" id="sched-exceptions"><h2>Cancel classes</h2>' +
       '<p class="meta">Pick a day, choose the classes to cancel, and give a reason members will see. Nothing is emailed in the sandbox.</p>' +
       header + '<div class="cc-list">' + list + '</div>' + (openRows.length ? reasonBox + action : '') + '</section>';
+  }
+
+  var DOW_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+  // Copy a school's recurring classes onto another school (GymDesk-style migrate).
+  function copyHtml(ctx) {
+    var esc = ctx.esc;
+    var ui = ctx.ui;
+    var bag = ensureState(ctx.store.scheduleState);
+    var from = ui.copyFrom || '';
+    var to = ui.copyTo || ((ctx.store.schoolScope && ctx.store.schoolScope !== 'all') ? ctx.store.schoolScope : '');
+    var options = function (sel) {
+      return '<option value="">Pick a school</option>' + SCHOOLS.map(function (s) { return '<option value="' + s + '"' + (sel === s ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('');
+    };
+    var src = from ? materializeSeries(bag).filter(function (r) { return r.locationId === from; }) : [];
+    var body = '';
+    if (from && to && from === to) {
+      body = '<p class="cc-empty">Pick a different school to copy to.</p>';
+    } else if (from && to) {
+      if (!src.length) body = '<p class="cc-empty">' + esc(from) + ' has no classes to copy.</p>';
+      else body = '<div class="cc-list">' + src.map(function (r) {
+        return '<div class="cc-row cc-done"><span><strong>' + esc(r.title) + '</strong><span class="meta">' + esc((r.weekdays || []).map(function (d) { return DOW_NAMES[d] || d; }).join(' ')) + ' · ' + esc(r.startLocal) + '</span></span></div>';
+      }).join('') + '</div>' +
+        '<button type="button" class="big primary" data-act="sched-copy-do">Copy ' + src.length + ' class' + (src.length === 1 ? '' : 'es') + ' to ' + esc(to) + '</button>';
+    } else {
+      body = '<p class="cc-empty">Choose a school to copy from and a school to copy to.</p>';
+    }
+    return '<section class="card" id="sched-copy"><h2>Copy classes from another school</h2>' +
+      '<p class="meta">Duplicate a school’s recurring classes onto another school — the fast way to stand up a new location. School settings (booking, membership, billing) are migrated from Admin · Settings. Nothing is emailed in the sandbox.</p>' +
+      '<div class="cc-reason"><label class="cc-field"><span>Copy from</span><select id="copy-from">' + options(from) + '</select></label>' +
+      '<label class="cc-field"><span>Copy to</span><select id="copy-to">' + options(to) + '</select></label></div>' + body + '</section>';
   }
 
   function rosterExtra(cls, ctx) {
@@ -1579,6 +1611,26 @@ function accessOk(person, row) {
       ui.schedOpen = 'exceptions';
       ui.closureAsk = null;
       ctx.render();
+      return true;
+    }
+    if (act === 'sched-copy') {
+      ui.schedOpen = 'copy';
+      ctx.render();
+      return true;
+    }
+    if (act === 'sched-copy-do') {
+      var cf = ui.copyFrom;
+      var ct = ui.copyTo;
+      if (!cf || !ct || cf === ct) { done('bad', 'Pick two different schools.'); return true; }
+      var toCopy = materializeSeries(bag).filter(function (r) { return r.locationId === cf; });
+      toCopy.forEach(function (r) {
+        var copy = clone(r);
+        copy.id = 'custom-' + Math.random().toString(36).slice(2, 10);
+        copy.originId = copy.id;
+        copy.locationId = ct;
+        bag.customSeries.push(copy);
+      });
+      done('ok', 'Copied ' + toCopy.length + ' class' + (toCopy.length === 1 ? '' : 'es') + ' to ' + ct + '.');
       return true;
     }
     if (act === 'sched-close') {
