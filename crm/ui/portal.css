@@ -1339,21 +1339,48 @@ body[data-app="staff"] .sold-row span[data-label]::before {
 }
 .tuition-now.small { font-size: 26px; }
 .tuition-split { margin: 16px 0 4px; }
+/* Revenue by location — month × school comparison matrix */
+.loc-compare { margin: 10px 0 14px; padding: 0; }
+.loc-compare > summary { cursor: pointer; padding: 14px 16px; font-weight: 800; list-style: none; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.loc-compare > summary::-webkit-details-marker { display: none; }
+.loc-compare > summary::before { content: "▸"; color: var(--muted); }
+.loc-compare[open] > summary::before { content: "▾"; }
+.loc-compare > summary .meta { font-weight: 600; }
+.loc-compare > .meta { padding: 0 16px; }
+.loc-compare-wrap { overflow-x: auto; padding: 8px 12px 14px; }
+.loc-compare-table { border-collapse: separate; border-spacing: 3px; width: 100%; font-size: 12.5px; }
+.loc-compare-table th, .loc-compare-table td { padding: 7px 9px; text-align: right; white-space: nowrap; border-radius: 7px; }
+.loc-compare-table thead th { color: var(--muted); font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.02em; }
+.loc-compare-table .lc-month { text-align: left; font-weight: 700; position: sticky; left: 0; background: var(--surface, #fff); z-index: 1; }
+.loc-compare-table td { font-weight: 700; color: var(--fg); }
+.loc-compare-table .lc-total { font-weight: 800; background: var(--surface-2, #f1f5ff); }
+.loc-compare-table .lc-now .lc-month,
+.loc-compare-table .lc-now .lc-total { background: var(--ice, #e8f0ff); }
+.lc-tag { font-size: 9px; font-weight: 800; text-transform: uppercase; color: var(--blue, #2563eb); border: 1px solid currentColor; border-radius: 99px; padding: 0 5px; vertical-align: middle; }
+
+.tuition-months { margin-top: 6px; }
+.tuition-months > summary {
+  cursor: pointer; font-weight: 700; font-size: 13px; padding: 6px 0; list-style: none;
+}
+.tuition-months > summary::-webkit-details-marker { display: none; }
+.tuition-months > summary::before { content: "▸ "; color: var(--muted); }
+.tuition-months[open] > summary::before { content: "▾ "; }
+.tuition-months > summary .meta { font-weight: 600; }
 .tuition-row {
   display: grid;
-  grid-template-columns: 88px minmax(0, 1fr) auto;
-  grid-template-areas: "month bar amt" "month meta meta";
-  gap: 2px 8px;
+  grid-template-columns: 62px minmax(0, 1fr) auto auto;
+  grid-template-areas: "month bar amt meta";
+  gap: 0 8px;
   align-items: center;
-  padding: 5px 0;
+  padding: 2px 0;
 }
-.tuition-row.on { background: var(--ice); border-radius: 12px; padding: 8px; }
-.tuition-month { grid-area: month; font-weight: 700; font-size: 13px; }
-.tuition-bar { grid-area: bar; height: 10px; background: var(--silver); border-radius: 99px; overflow: hidden; }
+.tuition-row.on { background: var(--ice); border-radius: 8px; padding: 3px 6px; }
+.tuition-month { grid-area: month; font-weight: 700; font-size: 12px; }
+.tuition-bar { grid-area: bar; height: 6px; background: var(--silver); border-radius: 99px; overflow: hidden; }
 .tuition-bar i { display: block; height: 100%; background: var(--blue); border-radius: 99px; }
 .tuition-row.on .tuition-bar i { background: var(--blue-deep); }
-.tuition-amt { grid-area: amt; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.tuition-meta { grid-area: meta; color: var(--muted); font-size: 12px; font-weight: 600; }
+.tuition-amt { grid-area: amt; font-weight: 700; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tuition-meta { grid-area: meta; color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap; text-align: right; min-width: 54px; font-variant-numeric: tabular-nums; }
 .school-break-wrap { overflow-x: auto; }
 .school-break { width: 100%; border-collapse: collapse; }
 .school-break th, .school-break td {
