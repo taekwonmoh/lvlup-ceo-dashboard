@@ -160,20 +160,20 @@ test('curriculum dates match cycles.ts and cycle 6 is kept', () => {
   ]);
   assert.equal(schedule.confirmedStarts.includes('2026-12-14'), false);
   const card = api.cycleCardHtml(value => String(value));
-  const testingCard = card.split('Curriculum calendar')[0];
-  const curriculumCard = card.split('Curriculum calendar')[1];
-  assert.equal((testingCard.match(/data-cycle="/g) || []).length, 5);
-  assert.match(testingCard, /1\/5/);
-  assert.match(testingCard, /5\/5/);
-  assert.match(testingCard, /Monday, December 21, 2026/);
-  assert.match(testingCard, /Friday-Saturday, March 12-13, 2027/);
-  assert.match(testingCard, /Monday, December 20, 2027/);
-  assert.equal(testingCard.includes('2026-12-14'), false);
-  assert.equal(testingCard.includes('Honesty'), false);
-  assert.equal(testingCard.includes('not confirmed'), false);
-  assert.equal((curriculumCard.match(/data-curriculum="/g) || []).length, 6);
-  assert.match(curriculumCard, /Cycle 6 · Honesty/);
-  assert.match(curriculumCard, /not a testing-cycle start/);
+  assert.equal((card.match(/data-cycle="/g) || []).length, 5);
+  assert.match(card, /1\/5/);
+  assert.match(card, /5\/5/);
+  assert.match(card, /Monday, December 21, 2026/);
+  assert.match(card, /Friday-Saturday, March 12-13, 2027/);
+  assert.match(card, /Monday, December 20, 2027/);
+  assert.equal(card.includes('not confirmed'), false);
+  // The life-skill theme is folded into each testing cycle, not a separate card.
+  assert.match(card, /Discipline/); // cycle 1/5
+  assert.match(card, /Self-Esteem/); // cycle 5/5
+  assert.match(card, /Honesty/); // the next cycle after 5/5
+  assert.equal(card.includes('Curriculum calendar'), false);
+  assert.equal(card.includes('data-curriculum="'), false);
+  assert.equal(card.includes('2026-12-14'), false);
   assert.equal(card.includes('Riley'), false);
   assert.equal(card.includes('@'), false);
 });
