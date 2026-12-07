@@ -2193,6 +2193,26 @@ body[data-app="staff"] .sched-head .sched-add {
 .signup-row.full .bar span { background: #b45309; }
 .roster-list { margin: 8px 0 14px; padding-left: 18px; }
 .roster-list li { margin: 4px 0; font-weight: 700; }
+/* Staff event roster (Manage & roster sheet). */
+.roster-summary { font-weight: 700; margin: 2px 0 10px; }
+ul.roster-list { list-style: none; padding-left: 0; }
+.roster-item { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 10px; border: 1px solid var(--line, #e2e8f0); border-radius: 10px; margin: 6px 0;
+  background: var(--surface, #fff); font-weight: 600; }
+.roster-item .roster-who strong { font-weight: 800; }
+.roster-item .roster-end { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.roster-item.is-cancelled { opacity: 0.55; }
+.roster-item.is-cancelled .roster-who strong { text-decoration: line-through; }
+.roster-x { color: var(--danger, #dc2626); font-weight: 700; }
+.roster-price { margin: 8px 0 10px; }
+.roster-add { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.roster-add label { display: flex; flex-direction: column; gap: 4px; font-weight: 700; }
+.roster-add select, .roster-add input { padding: 10px; border: 1px solid var(--line, #e2e8f0);
+  border-radius: 10px; background: var(--surface, #fff); color: var(--fg); font: inherit; }
+.roster-add-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.roster-add-actions, .roster-add-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.roster-add-buttons { margin-top: 10px; }
+@media (max-width: 420px) { .roster-add-grid { grid-template-columns: 1fr; } }
 .shift-day.off { opacity: 0.72; }
 .more-sheet, .roster-sheet, .event-sheet { z-index: 40; }
 .more-sheet .sheet-back, .roster-sheet .sheet-back, .event-sheet .sheet-back {

@@ -130,6 +130,8 @@
     rosterPage: 1,
     rosterPageSize: 40,
     rosterSelected: {},
+    // Event roster add form: '' | 'member' | 'guest' (the Manage & roster sheet).
+    rosterAdd: '',
     campSchool: 'all',
     sessionId: '',
     // HQ Home summary (GET /v1/hq/summary), sample fallback when demo/offline.
@@ -2539,19 +2541,164 @@
       '<label>Description<textarea id="event-blurb">' + esc(ui.eventBlurb) + '</textarea></label>';
   }
 
-  function eventRoster(row) {
+  // A persisted event id is a real UUID; sample / local ids are not. Live register /
+  // cancel calls (gated by EVENT_REGISTRATION_ENABLED on the API) run only then.
+  function isLiveUuid(id) {
+    return uiLib.dataMode() === 'live' && !!uiLib.token() &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id));
+  }
+
+  // Seed a working roster from the sample registered/waitlist counts so the sheet opens
+  // populated; staff then add or remove on top. Lives in `store` so demo edits persist.
+  function rosterSeed(row) {
     var seed = 0;
     var id = String(row.id || '');
     var i;
     for (i = 0; i < id.length; i++) seed = (seed + id.charCodeAt(i) * (i + 1)) % 997;
-    var items = '';
+    var list = [];
+    var mc = Number(row.memberPriceCents) || 0;
     var n = Number(row.registered) || 0;
-    for (i = 0; i < n; i++) items += '<li>' + esc(rules.samplePersonName(seed + i)) + ' <span class="meta">Registered</span></li>';
+    for (i = 0; i < n; i++) list.push({ rid: 'seed-' + row.id + '-' + i, kind: 'member', name: rules.samplePersonName(seed + i), memberId: null, status: 'registered', priceCents: mc });
     var wait = Number(row.waitlist) || 0;
-    for (i = 0; i < wait; i++) items += '<li>' + esc(rules.samplePersonName(seed + 100 + i)) + ' <span class="meta">Waitlist</span></li>';
-    var left = Math.max(0, (Number(row.capacity) || 0) - n);
-    return '<p class="meta">' + n + ' registered' + (wait ? ' · ' + wait + ' waitlisted' : '') + ' · ' + left + ' spots left</p>' +
-      '<ul class="roster-list">' + items + '</ul>';
+    for (i = 0; i < wait; i++) list.push({ rid: 'seedw-' + row.id + '-' + i, kind: 'member', name: rules.samplePersonName(seed + 100 + i), memberId: null, status: 'waitlisted', priceCents: mc });
+    return list;
+  }
+
+  function rosterAttendeesFor(row) {
+    store.eventRoster = store.eventRoster || {};
+    if (!store.eventRoster[row.id]) store.eventRoster[row.id] = rosterSeed(row);
+    return store.eventRoster[row.id];
+  }
+
+  function eventRoster(row) {
+    var list = rosterAttendeesFor(row);
+    var active = list.filter(function (a) { return a.status === 'registered'; });
+    var waits = list.filter(function (a) { return a.status === 'waitlisted'; });
+    var cancelled = list.filter(function (a) { return a.status === 'cancelled'; });
+    var cap = Math.max(0, Number(row.capacity) || 0);
+    var left = cap ? Math.max(0, cap - active.length) : null;
+    var full = cap && active.length >= cap;
+    var memberCents = Number(row.memberPriceCents) || 0;
+    var guestCents = Number(row.nonMemberPriceCents) || 0;
+
+    var summary = '<p class="meta roster-summary">' + active.length + ' registered' +
+      (waits.length ? ' · ' + waits.length + ' waitlisted' : '') +
+      (cap ? ' · ' + (full ? 'Full' : left + ' spots left') : ' · No cap set') + '</p>';
+
+    function itemHtml(a) {
+      var pill = a.status === 'waitlisted' ? '<span class="badge">Waitlist</span>'
+        : a.status === 'cancelled' ? '<span class="badge">Removed</span>'
+        : '<span class="badge portal">Registered</span>';
+      var kindTag = a.kind === 'guest' ? '<span class="meta"> · Guest</span>' : '';
+      var remove = a.status !== 'cancelled'
+        ? '<button type="button" class="textbtn roster-x" data-act="roster-cancel" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Remove</button>'
+        : '';
+      return '<li class="roster-item' + (a.status === 'cancelled' ? ' is-cancelled' : '') + '">' +
+        '<span class="roster-who"><strong>' + esc(a.name) + '</strong>' + kindTag + '</span>' +
+        '<span class="roster-end">' + pill + remove + '</span></li>';
+    }
+    var items = active.concat(waits).concat(cancelled).map(itemHtml).join('');
+
+    var bits = [];
+    if (memberCents) bits.push('Members ' + uiLib.money(memberCents));
+    if (guestCents) bits.push('Guests ' + uiLib.money(guestCents));
+    var priceNote = bits.length
+      ? '<p class="meta roster-price">' + esc(bits.join(' · ')) + '. Paid member spots can be charged on the member profile (Create charge); guest spots are collected at the desk. Nothing is charged here.</p>'
+      : '';
+
+    var mode = ui.rosterAdd;
+    var form;
+    if (mode === 'member') {
+      var opts = roster().slice(0, 200).map(function (m) {
+        return '<option value="' + esc(m.id) + '">' + esc(m.first + ' ' + m.last) + '</option>';
+      }).join('');
+      form = '<div class="roster-add"><label>Member<select id="roster-member"><option value="">Pick a member…</option>' + opts + '</select></label>' + priceNote +
+        '<div class="roster-add-actions"><button type="button" class="big primary" data-act="roster-register" data-event="' + esc(row.id) + '" data-kind="member">Add to roster</button>' +
+        '<button type="button" class="big" data-act="roster-mode" data-mode="">Cancel</button></div></div>';
+    } else if (mode === 'guest') {
+      form = '<div class="roster-add"><label>Guest name<input id="roster-guest-name" type="text" placeholder="Walk-in name" maxlength="60"></label>' +
+        '<div class="roster-add-grid"><label>Email <span class="meta">(optional)</span><input id="roster-guest-email" type="email" placeholder="for a receipt"></label>' +
+        '<label>Age <span class="meta">(optional)</span><input id="roster-guest-age" type="number" min="2" max="99" inputmode="numeric"></label></div>' + priceNote +
+        '<div class="roster-add-actions"><button type="button" class="big primary" data-act="roster-register" data-event="' + esc(row.id) + '" data-kind="guest">Add guest</button>' +
+        '<button type="button" class="big" data-act="roster-mode" data-mode="">Cancel</button></div></div>';
+    } else {
+      form = '<div class="roster-add-buttons">' +
+        '<button type="button" class="big" data-act="roster-mode" data-mode="member">+ Add member</button>' +
+        '<button type="button" class="big" data-act="roster-mode" data-mode="guest">+ Add walk-in guest</button></div>';
+    }
+
+    return summary +
+      (items ? '<ul class="roster-list">' + items + '</ul>' : '<p class="quiet">No one on the roster yet.</p>') +
+      form;
+  }
+
+  // Add a member or a walk-in guest to an event roster. Optimistic / demo-first; when
+  // the event is persisted (live + uuid) it also POSTs the gated register endpoint.
+  function registerAttendee(eventId, kind) {
+    var row = catalogEvents().filter(function (i) { return i.id === eventId; })[0];
+    if (!row) { render(); return; }
+    var list = rosterAttendeesFor(row);
+    var cap = Math.max(0, Number(row.capacity) || 0);
+    var active = list.filter(function (a) { return a.status === 'registered'; }).length;
+    var status = cap && active >= cap ? 'waitlisted' : 'registered';
+    var attendee, body;
+    if (kind === 'guest') {
+      var name = ((document.getElementById('roster-guest-name') || {}).value || '').trim().replace(/\s+/g, ' ');
+      if (name.length < 2) { toast('bad', 'Add the guest name.'); return; }
+      if (/@/.test(name) || /\d{3}[-.\s]?\d{3}/.test(name)) { toast('bad', 'Leave phone numbers and email addresses out of the name.'); return; }
+      var email = ((document.getElementById('roster-guest-email') || {}).value || '').trim();
+      var age = ((document.getElementById('roster-guest-age') || {}).value || '').trim();
+      attendee = { rid: 'r' + Date.now() + Math.floor(Math.random() * 1000), kind: 'guest', name: name, memberId: null, status: status, priceCents: Number(row.nonMemberPriceCents) || 0 };
+      body = { guest: { name: name, email: email || undefined, age: age || undefined }, waitlist: status === 'waitlisted' };
+    } else {
+      var sel = document.getElementById('roster-member');
+      var mid = sel ? sel.value : '';
+      if (!mid) { toast('bad', 'Pick a member.'); return; }
+      var m = roster().filter(function (x) { return x.id === mid; })[0];
+      var mname = m ? (m.first + ' ' + m.last) : 'Member';
+      if (list.some(function (a) { return a.kind === 'member' && a.memberId === mid && a.status !== 'cancelled'; })) {
+        toast('bad', mname + ' is already on this roster.');
+        return;
+      }
+      attendee = { rid: 'r' + Date.now() + Math.floor(Math.random() * 1000), kind: 'member', name: mname, memberId: mid, status: status, priceCents: Number(row.memberPriceCents) || 0 };
+      body = { memberId: mid, waitlist: status === 'waitlisted' };
+    }
+    list.push(attendee);
+    ui.rosterAdd = '';
+    save();
+    var paid = attendee.priceCents > 0;
+    var note = (status === 'waitlisted' ? 'Added to the waitlist.' : 'Added to the roster.') +
+      (paid ? ' Paid spot — charge ' + (kind === 'guest' ? 'at the desk' : 'on the member profile (Create charge)') + '.' : '') +
+      ' Nothing was charged.';
+    if (isLiveUuid(eventId)) {
+      uiLib.api('/v1/events/' + encodeURIComponent(eventId) + '/register', { method: 'POST', body: body }).then(function (res) {
+        if (res.offline) toast('bad', note + ' The sandbox API is offline.');
+        else if (!res.ok) toast('ok', note + ' The sandbox copy was left as it was.');
+        else if (res.body && res.body.persisted) { if (res.body.registrationId) attendee.rid = res.body.registrationId; toast('ok', note.replace('Nothing was charged.', 'Saved to the CRM. Nothing was charged.')); }
+        else toast('ok', note);
+        render();
+      });
+      return;
+    }
+    toast('ok', note);
+  }
+
+  function cancelAttendee(eventId, rid) {
+    store.eventRoster = store.eventRoster || {};
+    var list = store.eventRoster[eventId] || [];
+    var a = list.filter(function (x) { return x.rid === rid; })[0];
+    if (!a) { render(); return; }
+    a.status = 'cancelled';
+    save();
+    var note = 'Removed from the roster. Nothing was charged.';
+    if (isLiveUuid(eventId) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(rid))) {
+      uiLib.api('/v1/events/' + encodeURIComponent(eventId) + '/registrations/' + encodeURIComponent(rid) + '/cancel', { method: 'POST', body: {} }).then(function (res) {
+        toast('ok', res.ok ? note : note);
+        render();
+      });
+      return;
+    }
+    toast('ok', note);
   }
 
   function eventDetailSheet() {
@@ -6066,15 +6213,20 @@
     if (act === 'event-jump') {
       openEventEditor(el.getAttribute('data-id'), true);
       ui.eventFocus = ui.eventEditor && ui.eventEditor !== 'new' ? ui.eventEditor : '';
+      ui.rosterAdd = '';
       render();
       return;
     }
     if (act === 'event-close') {
       ui.eventFocus = '';
       ui.eventEditor = '';
+      ui.rosterAdd = '';
       render();
       return;
     }
+    if (act === 'roster-mode') { ui.rosterAdd = el.getAttribute('data-mode') || ''; render(); return; }
+    if (act === 'roster-register') { ui.holdScroll = true; registerAttendee(el.getAttribute('data-event'), el.getAttribute('data-kind')); return; }
+    if (act === 'roster-cancel') { ui.holdScroll = true; cancelAttendee(el.getAttribute('data-event'), el.getAttribute('data-rid')); return; }
     if (act === 'copy-event-link') {
       var link = el.getAttribute('data-url') || '';
       var copied = function () { toast('ok', 'Link copied.'); };
