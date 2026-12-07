@@ -13,6 +13,7 @@ import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import type { SqlPool } from './query.ts';
 import { applyRealProfileEdit } from './profile-edit-apply.ts';
+import { applyRealHouseholdOp } from './profile-household-apply.ts';
 
 type ProfileEnv = {
   PROFILE_EDIT_ENABLED?: string;
@@ -165,6 +166,27 @@ export async function handleProfileEdit(input: {
     const op = String(input.body.op || 'quote');
     const allowed = ['quote', 'add-member', 'link', 'move', 'unlink', 'billing', 'adults', 'merge', 'contacts'];
     if (!allowed.includes(op)) throw new CrmError(404, 'unknown_action', 'That profile action is not available.');
+    // Real persistence path for household move/merge of real (uuid) households. When the
+    // write flag is off this validates and reports what would change (persisted:false);
+    // when on it reassigns members.family_id + archives a merged source. Sample ids return
+    // null here and fall through to the preview engine below.
+    if ((op === 'move' || op === 'merge') && input.pool) {
+      const outcome = await applyRealHouseholdOp({ pool: input.pool, actor: input.actor, env: input.env, op, body: input.body });
+      if (outcome) {
+        return {
+          status: 200,
+          body: {
+            ok: true, op: outcome.op,
+            dryRun: !outcome.persisted, persisted: outcome.persisted, enabled: outcome.enabled, charged: false,
+            memberId: outcome.memberId, sourceFamilyId: outcome.sourceFamilyId, targetFamilyId: outcome.targetFamilyId,
+            movedMembers: outcome.movedMembers, archivedSource: outcome.archivedSource,
+            flags: lib.flags(),
+            configuredProfileEdit: input.env.PROFILE_EDIT_ENABLED === '1',
+            configuredMemberSelfEdit: input.env.MEMBER_SELF_EDIT_ENABLED === '1',
+          },
+        };
+      }
+    }
     result = lib.apply(op, payload);
   }
   const response = envelope(result);
