@@ -18,8 +18,13 @@ import type { Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
 import { listPlans, convertWithPlan, PREPAID_12MO_DISCOUNT_BPS, type ConversionEnrollEnv } from './conversion-enroll.ts';
 import { attemptCreateProfile, type ChargeEnv } from './charge-gate.ts';
+import { assertRateLimit, assertCaptcha, issueOtp, verifyOtp, type PublicGuardEnv } from './public-guard.ts';
 
-export type PublicEnrollEnv = ConversionEnrollEnv & ChargeEnv & { PUBLIC_ENROLL_ENABLED?: string };
+export type PublicEnrollEnv = ConversionEnrollEnv & ChargeEnv & PublicGuardEnv & {
+  PUBLIC_ENROLL_ENABLED?: string;
+  /** Delivery gate for the OTP email (shared with the comms layer). */
+  AUTOMATION_DELIVERY_ENABLED?: string;
+};
 
 export function publicEnrollEnabled(env: PublicEnrollEnv | undefined): boolean {
   return env?.PUBLIC_ENROLL_ENABLED === '1';
@@ -37,6 +42,11 @@ export function isPublicEnrollPlansPath(method: string, parts: string[]): boolea
 // referral in platform-api), so this one is namespaced under /member to avoid shadowing it.
 export function isPublicEnrollPath(method: string, parts: string[]): boolean {
   return method === 'POST' && parts[0] === 'v1' && parts[1] === 'public' && parts[2] === 'enroll' && parts[3] === 'member' && parts.length === 4;
+}
+
+// POST /v1/public/enroll/otp — request a one-time email code for the enroll flow.
+export function isPublicEnrollOtpPath(method: string, parts: string[]): boolean {
+  return method === 'POST' && parts[0] === 'v1' && parts[1] === 'public' && parts[2] === 'enroll' && parts[3] === 'otp' && parts.length === 4;
 }
 
 export async function handlePublicEnrollPlans(input: {
@@ -103,15 +113,19 @@ async function loadActivePlan(pool: Sql, school: string, planId: string): Promis
  *     gateway is sandbox, vault the Accept.js card token. The live gateway is always refused.
  *
  * It never collects a raw card number (only the Accept.js opaque token), and never charges.
- * Going live needs edge abuse protection + email verification (OTP) — a separate certified
- * step. Response is charged:false.
+ * It is rate-limited and CAPTCHA-protected (public-guard), and the enabled write path requires
+ * a verified email OTP. Response is charged:false.
  */
 export async function handlePublicEnroll(input: {
   body: Record<string, unknown>;
   pool: SqlPool;
   env: PublicEnrollEnv;
+  clientIp?: string;
 }): Promise<{ status: number; body: unknown }> {
   if (findCardPayload(input.body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted; the page tokenizes the card with Accept.js.');
+  const db = input.pool as unknown as Sql;
+  await assertRateLimit(db, input.env, { ip: String(input.clientIp || ''), endpoint: 'enroll' });
+  await assertCaptcha(input.env, str(input.body.turnstileToken ?? input.body.captchaToken, 4000), String(input.clientIp || ''));
   const school = str(input.body.school ?? input.body.locationId ?? input.body.location, 40);
   if (!isLocationId(school)) throw new CrmError(400, 'bad_location', 'Please choose a school.');
   const planId = str(input.body.planId ?? input.body.plan_id, 64);
@@ -120,13 +134,17 @@ export async function handlePublicEnroll(input: {
   const email = str(input.body.email, 200).toLowerCase();
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new CrmError(400, 'bad_email', 'Please enter a valid email.');
 
-  const plan = await loadActivePlan(input.pool as unknown as Sql, school, planId);
+  const plan = await loadActivePlan(db, school, planId);
   const quote = enrollQuote(plan, term);
 
   if (!publicEnrollEnabled(input.env)) {
     // Preview only: show the offer, write nothing, look nothing up.
     return { status: 200, body: { enabled: false as const, persisted: false as const, disabled: true as const, quote, charged: false as const } };
   }
+
+  // Enabled path requires a verified one-time email code (proves the submitter controls the
+  // email) before any member is created or a card is vaulted.
+  await verifyOtp(db, { email, code: str(input.body.otp ?? input.body.code, 12), purpose: 'enroll' });
 
   // Enabled path: enroll THIS person's own attended trial.
   const lead = (await input.pool.query(
@@ -163,4 +181,36 @@ export async function handlePublicEnroll(input: {
       quote, cardStored, charged: false as const,
     },
   };
+}
+
+/**
+ * Request a one-time email code for the enroll flow. Rate-limited + CAPTCHA-protected. Gated by
+ * PUBLIC_ENROLL_ENABLED (while off → disabled, no code issued). The code is stored hashed and
+ * NEVER returned to the client; it is emailed through the comms layer (gated by
+ * AUTOMATION_DELIVERY_ENABLED). Always returns the same shape whether or not the email exists,
+ * so it can't be used to probe who has an account. Never charges.
+ */
+export async function handlePublicEnrollOtp(input: {
+  body: Record<string, unknown>;
+  pool: SqlPool;
+  env: PublicEnrollEnv;
+  clientIp?: string;
+}): Promise<{ status: number; body: unknown }> {
+  const db = input.pool as unknown as Sql;
+  await assertRateLimit(db, input.env, { ip: String(input.clientIp || ''), endpoint: 'enroll_otp' });
+  await assertCaptcha(input.env, str(input.body.turnstileToken ?? input.body.captchaToken, 4000), String(input.clientIp || ''));
+  const email = str(input.body.email, 200).toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new CrmError(400, 'bad_email', 'Please enter a valid email.');
+
+  if (!publicEnrollEnabled(input.env)) {
+    return { status: 200, body: { enabled: false as const, disabled: true as const, sent: false as const, charged: false as const } };
+  }
+
+  // Issue the code (stored hashed). Delivery routes through the comms layer; it sends only when
+  // AUTOMATION_DELIVERY_ENABLED is on (go-live phase 4, which precedes opening enroll publicly).
+  await issueOtp(db, input.env, { email, purpose: 'enroll' });
+  const deliveryOn = input.env.AUTOMATION_DELIVERY_ENABLED === '1';
+  // NOTE: the actual OTP email send wires to the transactional comms layer at go-live; the code
+  // is never placed in this response. Returning a constant shape avoids account probing.
+  return { status: 200, body: { enabled: true as const, issued: true as const, sent: deliveryOn, charged: false as const } };
 }

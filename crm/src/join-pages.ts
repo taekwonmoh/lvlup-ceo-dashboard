@@ -19,6 +19,7 @@ import { CrmError } from './errors.ts';
 import { rethrowDb, type Sql } from './query.ts';
 import { isLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
+import { assertRateLimit, assertCaptcha, type PublicGuardEnv } from './public-guard.ts';
 
 export type JoinPagesEnv = { JOIN_PAGES_ENABLED?: string };
 
@@ -78,8 +79,12 @@ function cleanUtm(raw: unknown): Record<string, string> {
 export async function handlePublicJoin(input: {
   body: Record<string, unknown>;
   pool: Sql;
-  env: JoinPagesEnv;
+  env: JoinPagesEnv & PublicGuardEnv;
+  clientIp?: string;
 }): Promise<{ status: number; body: unknown }> {
+  // Rate-limit + CAPTCHA this public, unauthenticated write before anything else.
+  await assertRateLimit(input.pool, input.env, { ip: String(input.clientIp || ''), endpoint: 'join' });
+  await assertCaptcha(input.env, String((input.body.turnstileToken ?? input.body.captchaToken) || ''), String(input.clientIp || ''));
   const lead = normalizeJoinLead(input.body);
   const enabled = joinPagesEnabled(input.env);
 

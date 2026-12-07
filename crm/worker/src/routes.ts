@@ -96,7 +96,7 @@ import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-r
 import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booking.ts';
 import { handlePartyRsvp, handlePartyBooking, isPartyBookingPath, isStaffPartyListPath, listStaffPartyBookings } from '../../src/parties.ts';
 import { handlePublicJoin, isPublicJoinPath } from '../../src/join-pages.ts';
-import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath } from '../../src/public-enroll.ts';
+import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath, handlePublicEnrollOtp, isPublicEnrollOtpPath } from '../../src/public-enroll.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
 import { handleAuthnetWebhook, isAuthnetWebhookPath } from '../../src/authnet-webhook.ts';
@@ -146,6 +146,13 @@ export type CrmRuntimeEnv = {
    *  writes nothing; on creates a member + membership from the person's own attended trial
    *  and sandbox-vaults the card. Never charges; the live gateway is always refused. */
   PUBLIC_ENROLL_ENABLED?: string;
+  /** Public-endpoint hardening (public-guard): Cloudflare Turnstile secret (a SECRET, not set
+   *  in wrangler) — when present, the public join/enroll POSTs require a valid CAPTCHA token.
+   *  The rate-limit + OTP knobs have safe defaults. */
+  TURNSTILE_SECRET?: string;
+  PUBLIC_RATE_LIMIT?: string;
+  PUBLIC_RATE_WINDOW_SEC?: string;
+  OTP_TTL_SEC?: string;
   /** Go Ninja public camp-registration COMPLETION (camp-registration). Off ('0') ships
    *  the complete step dark: it returns {disabled:true}, writes nothing, and can never
    *  charge. Listing weeks, pricing a cart, starting a pending registration, the ICS,
@@ -454,6 +461,8 @@ export async function dispatchCrm(input: {
   grokSignature?: string;
   /** Raw `X-Hub-Signature-256` header for the inbound Facebook Lead Ads webhook. */
   fbSignature?: string;
+  /** Client IP (cf-connecting-ip) for rate-limiting the public endpoints. */
+  clientIp?: string;
   pool: pg.Pool;
   env: CrmRuntimeEnv;
   tokenSecret: string;
@@ -765,7 +774,7 @@ export async function dispatchCrm(input: {
     // it becomes a CRM lead (source 'join_page'). No auth. Gated OFF by JOIN_PAGES_ENABLED
     // (default '0') — while off it validates + echoes and writes no lead. Never charges.
     if (isPublicJoinPath(method, parts)) {
-      return await handlePublicJoin({ body: await readJson(), pool: pool as unknown as SqlPool, env });
+      return await handlePublicJoin({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
     }
     // Public enrollment plan catalog for the join pages: lists a school's active membership
     // options so a post-trial prospect can pick one. No auth, read-only — it reflects the
@@ -779,8 +788,12 @@ export async function dispatchCrm(input: {
     // while off it returns the quote/preview and writes nothing; when on it creates a member +
     // membership (via the self-serve converter, tied to their own attended trial) and
     // sandbox-vaults the card. Never charges; the live gateway is always refused.
+    // Request a one-time email code for the public enroll flow (rate-limited + CAPTCHA).
+    if (isPublicEnrollOtpPath(method, parts)) {
+      return await handlePublicEnrollOtp({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
+    }
     if (isPublicEnrollPath(method, parts)) {
-      return await handlePublicEnroll({ body: await readJson(), pool: pool as unknown as SqlPool, env });
+      return await handlePublicEnroll({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
     }
     if (isPublicPlatformPath(parts)) {
       const result = await platformCtx(null);
