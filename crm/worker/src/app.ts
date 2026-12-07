@@ -27,6 +27,8 @@ export type WorkerDeps = {
   probe?: (pool: pg.Pool) => Promise<boolean>;
   /** Test seam: inject a network-free Firebase verifier instead of the live one. */
   verifyFirebase?: FirebaseVerifier;
+  /** Test seam: signing certs so the live verifier runs without fetching Google. */
+  certProvider?: CertProvider;
 };
 
 const MAX_BODY = 1_000_000;
@@ -38,14 +40,18 @@ let certProvider: CertProvider | null = null;
 /** The live Firebase verifier, or null when `FIREBASE_PROJECT_ID` is unset (then no
  *  bearer can be verified in prod and every protected request is denied).
  *  A verified token with no staff claim is looked up by email on `pool`. */
-function firebaseVerifier(env: CrmWorkerEnv, pool: pg.Pool): FirebaseVerifier | undefined {
+function firebaseVerifier(env: CrmWorkerEnv, pool: pg.Pool, certs?: CertProvider): FirebaseVerifier | undefined {
   const projectId = (env.FIREBASE_PROJECT_ID || '').trim();
   if (!projectId) return undefined;
-  if (!certProvider) certProvider = createGoogleCertProvider();
+  const provider = certs || (certProvider ||= createGoogleCertProvider());
   return createFirebaseVerifier({
     projectId,
-    certProvider,
+    certProvider: provider,
     lookupParent: (email) => lookupParentByEmail(pool, email),
+    // The allowlist grant exists only while this copy is parked. Any other
+    // CRM_PARKED value leaves the argument unset, so a verified email cannot
+    // become an admin here.
+    parkedAllowlist: isParked(env) ? parkedAllowlist(env.CRM_PARKED_ALLOWLIST) : undefined,
   });
 }
 
@@ -141,9 +147,11 @@ function parkedDenied(secrets: string[]) {
 }
 
 /**
- * When CRM_PARKED=1, only a verified Firebase admin or staff user on the
- * allowlist continues. Local tokens are not accepted. An empty allowlist
- * denies every request that is not health or OPTIONS.
+ * When CRM_PARKED=1, only a verified Firebase user on the allowlist continues.
+ * The verifier turns a signature-checked token with email_verified true into
+ * an admin when that email is on the list, even with no crm claim. Local
+ * tokens are not accepted. An empty allowlist denies every request that is
+ * not health or OPTIONS.
  */
 async function parkedStaffDenied(
   request: Request,
@@ -157,7 +165,7 @@ async function parkedStaffDenied(
   const header = request.headers.get('authorization') || '';
   const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
   if (!token) return parkedDenied(secrets);
-  const verify = deps.verifyFirebase ?? firebaseVerifier(env, pool);
+  const verify = deps.verifyFirebase ?? firebaseVerifier(env, pool, deps.certProvider);
   if (!verify) return parkedDenied(secrets);
   let actor: Actor;
   try {
@@ -255,7 +263,7 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       env: handlerEnv(env),
       tokenSecret: env.CRM_TOKEN_SECRET || '',
       allowLocalTokens,
-      verifyFirebase: allowLocalTokens ? undefined : (deps.verifyFirebase ?? firebaseVerifier(env, pool)),
+      verifyFirebase: allowLocalTokens ? undefined : (deps.verifyFirebase ?? firebaseVerifier(env, pool, deps.certProvider)),
       loaders: deps.loaders,
       redact: true,
       secrets,

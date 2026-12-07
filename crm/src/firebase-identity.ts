@@ -21,6 +21,10 @@
  * this mapping, `lookupParentByEmail` (`parent-identity.ts`) fills `familyIds`
  * and `memberId` from the CRM guardian and member rows for the verified email.
  * A verified email that matches neither stays on this empty actor.
+ *
+ * The one exception is `parkedAllowlistAdmin`, and only when the verifier was
+ * given an allowlist because `CRM_PARKED` is exactly `"1"`. That path is not
+ * used for any other value of the flag.
  */
 import type { Actor } from './auth.ts';
 import { isPlatformRole, platformRoleOf, type PlatformRole } from './scope.ts';
@@ -90,5 +94,30 @@ export function firebaseActor(verified: FirebaseClaims): Actor {
     canFinance,
     platformRole,
     exp,
+  };
+}
+
+/**
+ * Parked test copy only. `verified` must already be the return value of
+ * `verifyFirebaseIdToken` (signature, audience, issuer, and expiry checked).
+ * The caller passes `allow` only when `CRM_PARKED` is exactly `"1"`.
+ *
+ * A boolean `email_verified: true` whose email is on that list becomes an
+ * admin, with or without a `crm` claim. Anything else returns null so the
+ * normal claim mapping still runs. This function does no crypto of its own.
+ */
+export function parkedAllowlistAdmin(verified: FirebaseClaims, allow: ReadonlySet<string>): Actor | null {
+  if (verified.claims.email_verified !== true) return null;
+  const email = String(verified.email || '').trim().toLowerCase();
+  if (!email || !allow.has(email)) return null;
+  return {
+    role: 'admin',
+    email,
+    locationIds: [],
+    familyIds: [],
+    memberId: null,
+    canFinance: true,
+    platformRole: 'owner',
+    exp: verified.exp,
   };
 }

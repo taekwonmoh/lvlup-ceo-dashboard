@@ -14,7 +14,7 @@
  */
 import { CrmError } from '../../src/errors.ts';
 import { firebaseTokenKid, verifyFirebaseIdToken, type FirebaseClaims } from '../../src/firebase-auth.ts';
-import { firebaseActor } from '../../src/firebase-identity.ts';
+import { firebaseActor, parkedAllowlistAdmin } from '../../src/firebase-identity.ts';
 import { applyParentMatch, type ParentMatch } from '../../src/parent-identity.ts';
 import type { Actor } from '../../src/auth.ts';
 
@@ -167,6 +167,12 @@ export function createFirebaseVerifier(input: {
    * staff `crm` claim. Omit it and a parent stays on the empty member actor.
    */
   lookupParent?: (email: string) => Promise<ParentMatch | null>;
+  /**
+   * Set only when `CRM_PARKED` is exactly `"1"`. A signature-verified token
+   * with `email_verified: true` whose email is in this set becomes an admin
+   * even with no `crm` claim. Omit it and that grant never runs.
+   */
+  parkedAllowlist?: ReadonlySet<string>;
 }): FirebaseVerifier {
   const { projectId, certProvider } = input;
   const nowSec = () => Math.floor((input.now ? input.now() : Date.now()) / 1000);
@@ -175,6 +181,10 @@ export function createFirebaseVerifier(input: {
     if (!kid) throw new CrmError(401, 'unauthorized', 'Sign in required.');
     const certs = await certProvider.getCerts(kid);
     const verified: FirebaseClaims = await verifyFirebaseIdToken(token, { projectId, certs, nowSec: nowSec() });
+    if (input.parkedAllowlist) {
+      const admin = parkedAllowlistAdmin(verified, input.parkedAllowlist);
+      if (admin) return admin;
+    }
     const actor = firebaseActor(verified);
     if (actor.role === 'admin' || actor.role === 'staff' || !input.lookupParent) return actor;
     const match = await input.lookupParent(actor.email);

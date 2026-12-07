@@ -12,6 +12,8 @@
 
   // Sample data is the default. Live uses the sandbox origin unless ?api= or
   // window.CRM_API_BASE names a host on the allowlist (including localhost).
+  // ?testApi= saves an https://*.workers.dev origin in localStorage. While that
+  // saved origin is set, the TEST COPY banner and noindex stay on.
   function currentEnvironment() {
     var query = '';
     try { query = new URLSearchParams(location.search).get('api') || ''; } catch (err) { /* ignore */ }

@@ -7,7 +7,7 @@ import pg from 'pg';
 import { migrate } from '../src/migrate.ts';
 import { executeGymdeskLoad } from '../src/gymdesk-load-run.ts';
 import { main } from '../scripts/gymdesk-load.ts';
-import { scrubDelimited } from '../src/gymdesk-scrub.ts';
+import { normHeader, scrubDelimited } from '../src/gymdesk-scrub.ts';
 import { DENIED_PROJECT_REFS, targetRefusal } from '../src/test-copy-guard.ts';
 import { bootstrapDatabase } from './bootstrap.ts';
 
@@ -23,6 +23,16 @@ function cardCell(): string {
 test('the cli rejects an unknown flag without reading a database', async () => {
   const code = await main(['--url', 'postgres://crm:crm@127.0.0.1:5432/postgres']);
   assert.equal(code, 1);
+});
+
+test('ATA Member Number normalizes to ata_member_number and is scrubbed', () => {
+  assert.equal(normHeader('ATA Member Number'), 'ata_member_number');
+  const header = ['member_id', 'first_name', 'ATA Member Number'].join(',');
+  const row = ['10000001', 'Avery', '22222222'].join(',');
+  const clean = scrubDelimited(header + '\n' + row + '\n');
+  assert.equal(clean.text.includes('22222222'), false);
+  assert.ok(clean.scrubbedCells >= 1);
+  assert.equal(clean.cardLike, 0);
 });
 
 test('payment and ATA columns are scrubbed and a leftover card-like value fails', () => {

@@ -38,6 +38,7 @@ const ALWAYS_SCRUB = new Set([
   'ata_no',
   'ata_membership',
   'ata_membership_number',
+  'ata_member_number',
 ]);
 
 const AMBIGUOUS = new Set(['card', 'bank']);
