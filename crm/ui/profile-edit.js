@@ -112,6 +112,139 @@
     return '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
   }
 
+  function cashIcon() {
+    return '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></svg>';
+  }
+
+  // ---- Point-of-sale "Create a charge" (preview; nothing is charged) -----------
+  // The revenue categories a charge line can use. Ids match the backend
+  // POS_REVENUE_CATEGORIES / qbo-export, so a line posts to the right income account.
+  var POS_CATEGORIES = [
+    { id: 'tuition', label: 'Tuition', brand: 'LVLUP' },
+    { id: 'events', label: 'Events', brand: 'LVLUP' },
+    { id: 'tournaments', label: 'Tournaments', brand: 'LVLUP' },
+    { id: 'retail', label: 'Retail / Pro Shop', brand: 'LVLUP' },
+    { id: 'private_lessons', label: 'Private Lessons', brand: 'LVLUP' },
+    { id: 'lvlup_parties', label: 'Birthday Parties', brand: 'LVLUP' },
+    { id: 'gn_classes', label: 'Classes', brand: 'GO NINJA' },
+    { id: 'gn_after_school', label: 'After School', brand: 'GO NINJA' },
+    { id: 'gn_summer_camp', label: 'Summer Camp', brand: 'GO NINJA' },
+    { id: 'gn_events', label: 'Events', brand: 'GO NINJA' },
+    { id: 'gn_parties', label: 'Birthday Parties', brand: 'GO NINJA' },
+    { id: 'gn_retail', label: 'Retail', brand: 'GO NINJA' },
+  ];
+  // Sample saved payment methods (opaque ids — never a real card number).
+  var POS_METHODS = [
+    { id: 'pm_visa_4242', label: 'Visa ···· 4242' },
+    { id: 'pm_mc_5309', label: 'Mastercard ···· 5309' },
+    { id: 'pm_ach_1121', label: 'Bank ···· 1121 (ACH)' },
+  ];
+  // Sample upcoming events a member can be registered for (price in cents).
+  var POS_EVENTS = [
+    { id: 'ev_winter_camp', name: 'Winter Break Camp', cents: 29900, cat: 'events' },
+    { id: 'ev_belt_test', name: 'Belt Test', cents: 4900, cat: 'events' },
+    { id: 'ev_tournament', name: 'In-house Tournament', cents: 5500, cat: 'tournaments' },
+    { id: 'ev_pno', name: "Parents' Night Out", cents: 3500, cat: 'gn_events' },
+    { id: 'ev_gn_camp', name: 'Go Ninja Summer Camp', cents: 29900, cat: 'gn_summer_camp' },
+  ];
+  // Sample pro-shop items.
+  var POS_ITEMS = [
+    { id: 'it_belt', name: 'Replacement belt', cents: 2500 },
+    { id: 'it_socks', name: 'Grip socks', cents: 1200 },
+    { id: 'it_tee', name: 'LVLUP tee', cents: 2000 },
+    { id: 'it_gloves', name: 'Sparring gloves', cents: 3900 },
+    { id: 'it_bottle', name: 'Water bottle', cents: 1500 },
+  ];
+
+  function isNinja(row) { return row && row.brand === 'GO NINJA'; }
+  function catLabel(id) {
+    var c = POS_CATEGORIES.filter(function (x) { return x.id === id; })[0];
+    return c ? c.label : id;
+  }
+  function categorySelect(id, selected) {
+    var byBrand = { LVLUP: [], 'GO NINJA': [] };
+    POS_CATEGORIES.forEach(function (c) { byBrand[c.brand].push(c); });
+    function group(brand) {
+      return '<optgroup label="' + esc(brand === 'LVLUP' ? 'LVLUP' : 'Go Ninja') + '">' + byBrand[brand].map(function (c) {
+        return '<option value="' + esc(c.id) + '"' + (c.id === selected ? ' selected' : '') + '>' + esc(c.label) + '</option>';
+      }).join('') + '</optgroup>';
+    }
+    return '<select id="' + esc(id) + '">' + group('LVLUP') + group('GO NINJA') + '</select>';
+  }
+
+  function posLines(ui) { return Array.isArray(ui.posLines) ? ui.posLines : []; }
+  function posTotal(ui) {
+    return posLines(ui).reduce(function (sum, l) { return sum + l.amountCents * (l.qty || 1); }, 0);
+  }
+  function posByCategory(ui) {
+    var map = {};
+    var order = [];
+    posLines(ui).forEach(function (l) {
+      if (map[l.category] == null) { map[l.category] = 0; order.push(l.category); }
+      map[l.category] += l.amountCents * (l.qty || 1);
+    });
+    return order.map(function (id) { return { category: id, label: catLabel(id), amountCents: map[id] }; });
+  }
+
+  function addLineForm(ui, row) {
+    var kind = ui.posAddKind || 'misc';
+    function tab(k, label) {
+      return '<button type="button" class="chip' + (kind === k ? ' on' : '') + '" data-act="profile-charge-kind" data-kind="' + k + '" aria-pressed="' + (kind === k ? 'true' : 'false') + '">' + esc(label) + '</button>';
+    }
+    var body = '';
+    if (kind === 'misc') {
+      body = '<label>Category' + categorySelect('pos-misc-cat', isNinja(row) ? 'gn_retail' : 'retail') + '</label>' +
+        '<label>Description<input id="pos-misc-desc" placeholder="What is this charge for?"></label>' +
+        '<label>Amount<input id="pos-misc-amt" inputmode="decimal" placeholder="0.00"></label>';
+    } else if (kind === 'event') {
+      body = '<label>Event<select id="pos-event-id">' + POS_EVENTS.map(function (e) {
+        return '<option value="' + esc(e.id) + '">' + esc(e.name) + ' — ' + money(e.cents) + '</option>';
+      }).join('') + '</select></label>' +
+        '<p class="meta">Registers ' + esc(row.firstName) + ' and adds the fee. Preview only.</p>';
+    } else {
+      body = '<label>Item<select id="pos-item-id">' + POS_ITEMS.map(function (i) {
+        return '<option value="' + esc(i.id) + '">' + esc(i.name) + ' — ' + money(i.cents) + '</option>';
+      }).join('') + '</select></label>' +
+        '<label>Quantity<input id="pos-item-qty" inputmode="numeric" value="1"></label>';
+    }
+    return '<div class="card pos-add"><div class="chips" role="group" aria-label="Line type">' +
+      tab('misc', 'Misc charge') + tab('event', 'Event') + tab('item', 'Pro shop') + '</div>' +
+      '<div class="profile-form">' + body + '</div>' +
+      '<button type="button" class="big" data-act="profile-charge-add">Add to charge</button></div>';
+  }
+
+  function chargeHtml(ui, row) {
+    var lines = posLines(ui);
+    var method = ui.posMethod || POS_METHODS[0].id;
+    var total = posTotal(ui);
+    var linesHtml = lines.length ? lines.map(function (l, i) {
+      var qty = l.qty || 1;
+      return '<div class="pos-line"><div><strong>' + esc(l.description || catLabel(l.category)) + '</strong>' +
+        '<div class="meta">' + esc(catLabel(l.category)) + (qty > 1 ? ' · ×' + qty : '') + '</div></div>' +
+        '<div class="pos-line-amt">' + money(l.amountCents * qty) + '</div>' +
+        '<button type="button" class="textbtn" data-act="profile-charge-remove" data-index="' + i + '" aria-label="Remove line">Remove</button></div>';
+    }).join('') : '<p class="quiet">No lines yet. Add a misc charge, an event, or a pro-shop item.</p>';
+    var breakdown = total > 0 ? '<div class="pos-breakdown"><div class="pos-breakdown-k">By category</div>' +
+      posByCategory(ui).map(function (c) {
+        return '<div class="pos-break-row"><span>' + esc(c.label) + '</span><span>' + money(c.amountCents) + '</span></div>';
+      }).join('') + '</div>' : '';
+    var methodSel = '<label>Charge to<select id="pos-method">' + POS_METHODS.map(function (m) {
+      return '<option value="' + esc(m.id) + '"' + (m.id === method ? ' selected' : '') + '>' + esc(m.label) + '</option>';
+    }).join('') + '</select></label>';
+    return '<section id="profile-editor" class="profile-editor" aria-label="Create a charge">' +
+      '<h1>Create a charge</h1><p class="lede">For ' + esc(row.firstName + ' ' + row.lastName) + ' · ' + esc(isNinja(row) ? 'Go Ninja' : 'LVLUP') + '</p>' +
+      errorBox(ui) +
+      addLineForm(ui, row) +
+      '<h2>Charge</h2><div class="pos-lines">' + linesHtml + '</div>' +
+      breakdown +
+      '<div class="pos-total"><span>Total</span><strong>' + money(total) + '</strong></div>' +
+      '<div class="card">' + methodSel + '</div>' +
+      '<p class="internal-flag">Preview only. Point-of-sale charging is gated off — nothing is sent or charged.</p>' +
+      '<div class="profile-actions"><button type="button" class="big primary"' + (total > 0 ? '' : ' disabled') + ' data-act="profile-charge-submit" data-id="' + esc(row.id) + '">Charge ' + money(total) + '</button>' +
+      '<button type="button" class="big" data-act="profile-charge-cancel">Cancel</button></div>' +
+      banner() + '</section>';
+  }
+
   function field(id, label, value, opts) {
     opts = opts || {};
     var locked = opts.locked ? ' disabled' : '';
@@ -271,7 +404,7 @@
     var history = run('history', { ui: ui }, { memberId: row.id });
     var contacts = row.householdId ? activeContacts(row.householdId) : [];
     return '<section id="profile-editor" class="profile-editor" aria-label="Member profile"><div class="profile-head"><img class="profile-photo" alt="" src="' + esc(row.photo || PE.samplePhoto(row.firstName)) + '"><div><h1>' + esc(row.firstName + ' ' + row.lastName) + '</h1><p class="lede">' + esc((row.program || 'Member') + ' · ' + row.rank) + '</p></div></div>' +
-      '<div class="profile-actions"><button type="button" class="big primary" data-act="profile-edit" data-id="' + esc(row.id) + '">' + pencil() + ' Edit</button><button type="button" class="big" data-act="profile-household" data-id="' + esc(row.id) + '">Household</button><button type="button" class="big" data-act="profile-history" data-id="' + esc(row.id) + '">History</button></div>' +
+      '<div class="profile-actions"><button type="button" class="big primary" data-act="profile-edit" data-id="' + esc(row.id) + '">' + pencil() + ' Edit</button><button type="button" class="big" data-act="profile-charge" data-id="' + esc(row.id) + '">' + cashIcon() + ' Create charge</button><button type="button" class="big" data-act="profile-household" data-id="' + esc(row.id) + '">Household</button><button type="button" class="big" data-act="profile-history" data-id="' + esc(row.id) + '">History</button></div>' +
       '<div class="card"><div class="meta">Age</div><strong>' + esc(ageText(row.dob, '2026-12-01')) + '</strong><p>' + esc(row.email || 'No email yet') + '</p><p>' + esc(row.addressLine1 + ', ' + row.addressCity) + '</p><p class="meta">' + esc(row.brand === 'GO NINJA' ? 'Go Ninja' : 'LVLUP') + ' · ' + esc(row.locationId) + '</p></div>' +
       '<h2>Emergency contacts</h2>' + (contacts.length ? contacts.map(function (item) {
         return '<div class="card"><strong>' + esc(item.name) + '</strong><div class="meta">' + esc(item.relationship) + ' · Phone sample</div></div>';
@@ -457,6 +590,7 @@
     if (mode === 'edit') return editForm(ui, row, ui.profileRole === 'instructor');
     if (mode === 'household') return householdHtml(ui, row);
     if (mode === 'history') return historyPage(ui, row);
+    if (mode === 'charge') return chargeHtml(ui, row);
     return viewHtml(ui, row);
   }
 
@@ -545,7 +679,12 @@
     ctx.ui.profilePhoto = '';
     ctx.ui.profileMatches = null;
     ctx.ui.drawer = '';
-    var hash = mode === 'add' ? '#member-add' : mode === 'household' ? '#member-household' : mode === 'history' ? '#member-history' : mode === 'edit' ? '#member-profile' : '#member-profile';
+    if (mode === 'charge') {
+      ctx.ui.posLines = [];
+      ctx.ui.posAddKind = 'misc';
+      ctx.ui.posMethod = POS_METHODS[0].id;
+    }
+    var hash = mode === 'add' ? '#member-add' : mode === 'household' ? '#member-household' : mode === 'history' ? '#member-history' : mode === 'charge' ? '#member-charge' : mode === 'edit' ? '#member-profile' : '#member-profile';
     try { history.replaceState(null, '', hash); } catch (err) { /* file preview */ }
     if (ctx.render) ctx.render();
   }
@@ -644,6 +783,70 @@
     }
   }
 
+  function parseCents(raw) {
+    var n = Number(String(raw == null ? '' : raw).replace(/[^0-9.]/g, ''));
+    if (!isFinite(n) || n <= 0) return 0;
+    return Math.round(n * 100);
+  }
+
+  function addChargeLine(ctx) {
+    if (typeof document === 'undefined') return;
+    var row = member(ctx.ui.profileId);
+    var kind = ctx.ui.posAddKind || 'misc';
+    var line = null;
+    if (kind === 'misc') {
+      var cat = (document.getElementById('pos-misc-cat') || {}).value || '';
+      var desc = (document.getElementById('pos-misc-desc') || {}).value || '';
+      var cents = parseCents((document.getElementById('pos-misc-amt') || {}).value);
+      if (!cents) { toast(ctx, 'bad', 'Enter an amount over $0.'); return; }
+      line = { kind: 'misc', category: cat, description: desc || catLabel(cat), amountCents: cents, qty: 1 };
+    } else if (kind === 'event') {
+      var evId = (document.getElementById('pos-event-id') || {}).value || '';
+      var ev = POS_EVENTS.filter(function (e) { return e.id === evId; })[0];
+      if (!ev) { toast(ctx, 'bad', 'Pick an event.'); return; }
+      line = { kind: 'event', category: ev.cat, description: ev.name, amountCents: ev.cents, qty: 1, refId: ev.id };
+    } else {
+      var itId = (document.getElementById('pos-item-id') || {}).value || '';
+      var it = POS_ITEMS.filter(function (i) { return i.id === itId; })[0];
+      if (!it) { toast(ctx, 'bad', 'Pick an item.'); return; }
+      var qty = Math.max(1, Math.min(999, Math.round(Number((document.getElementById('pos-item-qty') || {}).value) || 1)));
+      line = { kind: 'item', category: isNinja(row) ? 'gn_retail' : 'retail', description: it.name, amountCents: it.cents, qty: qty, refId: it.id };
+    }
+    if (!ctx.ui.posLines) ctx.ui.posLines = [];
+    ctx.ui.posLines.push(line);
+    ctx.ui.profileError = '';
+    if (ctx.render) ctx.render();
+  }
+
+  function submitCharge(ctx) {
+    var row = member(ctx.ui.profileId);
+    var lines = posLines(ctx.ui);
+    if (!row || !lines.length) { toast(ctx, 'bad', 'Add at least one line.'); return; }
+    if (typeof document !== 'undefined') {
+      var sel = document.getElementById('pos-method');
+      if (sel) ctx.ui.posMethod = sel.value;
+    }
+    var method = ctx.ui.posMethod || POS_METHODS[0].id;
+    var total = posTotal(ctx.ui);
+    // Live + real (UUID) member: validate the cart through the gated backend, which
+    // returns charged:false (disabled while POS_CHARGES_ENABLED is off). Otherwise a
+    // preview toast. Either way nothing is charged.
+    if (ctx.api && ctx.live && UUID_RE.test(String(row.id || ''))) {
+      ctx.api('/v1/pos/charge', { method: 'POST', body: {
+        memberId: row.id, locationId: row.locationId, paymentMethodId: method,
+        lineItems: lines.map(function (l) { return { kind: l.kind, category: l.category, description: l.description, amountCents: l.amountCents, qty: l.qty || 1, refId: l.refId }; }),
+      } }).then(function (res) {
+        if (res.offline) { toast(ctx, 'bad', 'The sandbox API is offline. Nothing was charged.'); return; }
+        if (!res.ok) { toast(ctx, 'bad', (res.body && res.body.error && res.body.error.message) || 'The charge was not accepted.'); return; }
+        toast(ctx, 'ok', 'Charge of ' + money(total) + ' validated. POS charging is gated off — nothing was charged.');
+        openScreen(ctx, 'view', row.id);
+      });
+      return;
+    }
+    toast(ctx, 'ok', 'Preview: ' + money(total) + ' to ' + (POS_METHODS.filter(function (m) { return m.id === method; })[0] || {}).label + '. Nothing was charged.');
+    openScreen(ctx, 'view', row.id);
+  }
+
   function handle(act, el, ctx) {
     if (!act || act.indexOf('profile-') !== 0) return false;
     if (!ctx.ui) ctx.ui = {};
@@ -653,6 +856,22 @@
     if (act === 'profile-edit') { openScreen(ctx, 'edit', el.getAttribute('data-id') || ctx.ui.profileId); return true; }
     if (act === 'profile-household') { openScreen(ctx, 'household', el.getAttribute('data-id') || ctx.ui.profileId); return true; }
     if (act === 'profile-history') { openScreen(ctx, 'history', el.getAttribute('data-id') || ctx.ui.profileId); return true; }
+    if (act === 'profile-charge') { openScreen(ctx, 'charge', el.getAttribute('data-id') || ctx.ui.profileId); return true; }
+    if (act === 'profile-charge-cancel') { openScreen(ctx, 'view', ctx.ui.profileId); return true; }
+    if (act === 'profile-charge-kind') {
+      ctx.ui.posAddKind = el.getAttribute('data-kind') || 'misc';
+      ctx.ui.profileError = '';
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'profile-charge-remove') {
+      var idx = Number(el.getAttribute('data-index'));
+      if (Array.isArray(ctx.ui.posLines) && idx >= 0) ctx.ui.posLines.splice(idx, 1);
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'profile-charge-add') { addChargeLine(ctx); return true; }
+    if (act === 'profile-charge-submit') { submitCharge(ctx); return true; }
     if (act === 'profile-back' || act === 'profile-cancel') {
       ctx.ui.profileScreen = act === 'profile-cancel' ? 'view' : '';
       ctx.ui.profileDraft = null;
