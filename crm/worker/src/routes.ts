@@ -96,7 +96,7 @@ import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-r
 import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booking.ts';
 import { handlePartyRsvp, handlePartyBooking, isPartyBookingPath, isStaffPartyListPath, listStaffPartyBookings } from '../../src/parties.ts';
 import { handlePublicJoin, isPublicJoinPath } from '../../src/join-pages.ts';
-import { handlePublicEnrollPlans, isPublicEnrollPlansPath } from '../../src/public-enroll.ts';
+import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath } from '../../src/public-enroll.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
 import { handleAuthnetWebhook, isAuthnetWebhookPath } from '../../src/authnet-webhook.ts';
@@ -142,6 +142,10 @@ export type CrmRuntimeEnv = {
   /** Public per-school "join" landing pages: a cold web prospect becomes a lead. Off ('0')
    *  validates + echoes and writes no lead; on records the lead (source 'join_page'). */
   JOIN_PAGES_ENABLED?: string;
+  /** Public post-trial ENROLL on the join pages. Off ('0') returns the quote/preview and
+   *  writes nothing; on creates a member + membership from the person's own attended trial
+   *  and sandbox-vaults the card. Never charges; the live gateway is always refused. */
+  PUBLIC_ENROLL_ENABLED?: string;
   /** Go Ninja public camp-registration COMPLETION (camp-registration). Off ('0') ships
    *  the complete step dark: it returns {disabled:true}, writes nothing, and can never
    *  charge. Listing weeks, pricing a cart, starting a pending registration, the ICS,
@@ -768,6 +772,15 @@ export async function dispatchCrm(input: {
     // admin-managed catalog and never charges or writes.
     if (isPublicEnrollPlansPath(method, parts)) {
       return await handlePublicEnrollPlans({ search: url.searchParams, pool: pool as unknown as SqlPool });
+    }
+    // Public enroll WRITE for the join pages (POST /v1/public/enroll/member — namespaced so it
+    // does not shadow the existing /v1/public/enroll lead endpoint). A post-trial prospect
+    // picks a plan and enrolls. No auth. Gated OFF by PUBLIC_ENROLL_ENABLED (default '0') —
+    // while off it returns the quote/preview and writes nothing; when on it creates a member +
+    // membership (via the self-serve converter, tied to their own attended trial) and
+    // sandbox-vaults the card. Never charges; the live gateway is always refused.
+    if (isPublicEnrollPath(method, parts)) {
+      return await handlePublicEnroll({ body: await readJson(), pool: pool as unknown as SqlPool, env });
     }
     if (isPublicPlatformPath(parts)) {
       const result = await platformCtx(null);
