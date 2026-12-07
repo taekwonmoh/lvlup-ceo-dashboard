@@ -18,13 +18,35 @@
     goninjaV: 'Sam Preview',
   };
   var PROGRAMS = [
+    ['songahm', 'Taekwondo'],
     ['mini_tiger', 'Mini Tigers'],
     ['tiger', 'Tigers'],
-    ['songahm', 'Taekwondo'],
+    ['athlete_development', 'Athlete Development'],
     ['fitboxing', 'Fitboxing'],
+    ['legacy', 'Legacy'],
     ['competition', 'Competition team'],
     ['goninja', 'Go Ninja'],
   ];
+  // Which membership PLANS may book each class category. The source of truth for booking
+  // eligibility — a class of a given program admits exactly these plans (plus age/active).
+  //   - Mini Tigers / Tigers classes: only that plan.
+  //   - Taekwondo: Standard (and Core) + the ADP / Legacy upgrades.
+  //   - Athlete Development: only ADP and Legacy.
+  //   - Legacy: only Legacy.
+  //   - Fitboxing: Fitboxing (1x/2x) plus ADP and Legacy.
+  // (Go Ninja / Competition keep their own single plan.)
+  var CLASS_ELIGIBLE_PLANS = {
+    songahm: ['core', 'standard', 'adp', 'legacy'],
+    mini_tiger: ['mini-1x'],
+    tiger: ['tigers-2x'],
+    athlete_development: ['adp', 'legacy'],
+    fitboxing: ['fitboxing', 'fitboxing-2x', 'adp', 'legacy'],
+    legacy: ['legacy'],
+    competition: ['competition'],
+    goninja: ['movement'],
+  };
+  function classProgramOf(row) { return (row && (row.creditProgram || (row.programs || [])[0])) || ''; }
+  function eligiblePlansForProgram(program) { return CLASS_ELIGIBLE_PLANS[program] || null; }
   var PLANS = [
     ['core', 'Core'],
     ['standard', 'Standard'],
@@ -708,8 +730,18 @@ function tierAllows(person, tier, legacyIncludesAdp) {
 
 function accessOk(person, row) {
   if (row.tier) return tierAllows(person, row.tier, LEGACY_INCLUDES_ADP) === true;
-  var programs = memberPrograms(person);
   var plan = person.planId || '';
+  // Category booking matrix: a class in a known program admits exactly the plans allowed for
+  // that category (mini→mini, tigers→tigers, Standard/ADP/Legacy→taekwondo, ADP/Legacy→athlete
+  // development, Legacy→legacy, Fitboxing/ADP/Legacy→fitboxing). An explicit per-class planIds
+  // (staff override) wins. Enforced only when the member has a known plan, so a member with no
+  // plan on file falls back to the program gate below rather than being blocked from everything.
+  var allowed = CLASS_ELIGIBLE_PLANS[classProgramOf(row)];
+  if (allowed && plan) {
+    var list = (row.planIds && row.planIds.length) ? row.planIds : allowed;
+    return list.indexOf(plan) >= 0;
+  }
+  var programs = memberPrograms(person);
   var programOk = (row.programs || []).some(function (code) { return programs.indexOf(code) >= 0; });
   var planOk = (row.planIds || []).indexOf(plan) >= 0;
   var access = row.access || 'either';
@@ -1713,6 +1745,16 @@ function accessOk(person, row) {
     panelHtml: panelHtml,
     rosterExtra: rosterExtra,
     handle: handle,
+    eligiblePlansForProgram: eligiblePlansForProgram,
+    // When the class program changes in the editor, default the Plans checkboxes to the plans
+    // that may book that category (the booking matrix), so a new class is gated correctly out
+    // of the box. Reads the current form first so no other typed input is lost.
+    applyProgramDefault: function (ctx) {
+      if (!ctx || !ctx.ui) return;
+      ctx.ui.schedDraft = readForm(ctx.ui.schedDraft || {});
+      var allowed = eligiblePlansForProgram(ctx.ui.schedDraft.programCode);
+      if (allowed) { ctx.ui.schedDraft.planIds = allowed.slice(); ctx.ui.schedDraft.access = 'plan'; }
+    },
     sampleRoster: function () {
     return [
       { id: 'riley', first: 'Riley', last: 'Sample', role: 'student', belt: 'Yellow', school: 'waunakee', programCode: 'songahm' },

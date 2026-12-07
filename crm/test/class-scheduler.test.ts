@@ -49,6 +49,8 @@ type Scheduler = {
   openHours: (locationId: string, iso: string) => { start: string; end: string } | null;
   fitsHours: (locationId: string, iso: string, start: string, duration: number) => boolean;
   memberCanSee: (person: Person, row: Session) => boolean;
+  eligible: (person: Person, row: Session) => boolean;
+  eligiblePlansForProgram: (program: string) => string[] | null;
   evaluateBooking: (input: Record<string, unknown>) => { ok: boolean; code: string; message: string; priceCents?: number; overrideReason?: string };
   limitStatus: (input: { planId: string; bookings: Array<{ date: string; status: string; counts?: boolean }>; classDate: string }) => { ok: boolean; used: number; max: number | null };
   rankCredits: (visits: Visit[], program: string) => number;
@@ -198,6 +200,33 @@ test('members only see classes their plan, program, and age allow', () => {
   assert.equal(engine.tierAllows(legacy, 'adp', true), true);
   assert.equal(engine.tierAllows(legacy, 'adp', false), false);
   assert.equal(engine.tierAllows(legacy, 'legacy', false), true);
+
+  // Booking matrix by class category (program-based classes, no tier). A member's single plan
+  // decides which categories they may book.
+  function cls(program: string) { return { creditProgram: program, programs: [program], planIds: [], access: 'program' } as unknown as Session; }
+  function who(planId: string) { return { role: 'student', status: 'active', planId: planId } as unknown as Person; }
+  assert.deepEqual(engine.eligiblePlansForProgram('fitboxing'), ['fitboxing', 'fitboxing-2x', 'adp', 'legacy']);
+  // Mini Tigers class: only the Mini plan.
+  assert.equal(engine.eligible(who('mini-1x'), cls('mini_tiger')), true);
+  assert.equal(engine.eligible(who('core'), cls('mini_tiger')), false);
+  assert.equal(engine.eligible(who('tigers-2x'), cls('mini_tiger')), false);
+  // Tigers class: only the Tigers plan.
+  assert.equal(engine.eligible(who('tigers-2x'), cls('tiger')), true);
+  assert.equal(engine.eligible(who('mini-1x'), cls('tiger')), false);
+  // Taekwondo: Core/Standard + ADP/Legacy; not Mini/Tigers/Fitboxing-only.
+  ['core', 'standard', 'adp', 'legacy'].forEach(function (p) { assert.equal(engine.eligible(who(p), cls('songahm')), true, p + ' books taekwondo'); });
+  assert.equal(engine.eligible(who('mini-1x'), cls('songahm')), false);
+  assert.equal(engine.eligible(who('fitboxing'), cls('songahm')), false);
+  // Athlete Development (program): ADP + Legacy only.
+  assert.equal(engine.eligible(who('adp'), cls('athlete_development')), true);
+  assert.equal(engine.eligible(who('legacy'), cls('athlete_development')), true);
+  assert.equal(engine.eligible(who('standard'), cls('athlete_development')), false);
+  // Legacy class (program): Legacy only.
+  assert.equal(engine.eligible(who('legacy'), cls('legacy')), true);
+  assert.equal(engine.eligible(who('adp'), cls('legacy')), false);
+  // Fitboxing: Fitboxing (1x/2x) + ADP + Legacy; not base taekwondo.
+  ['fitboxing', 'fitboxing-2x', 'adp', 'legacy'].forEach(function (p) { assert.equal(engine.eligible(who(p), cls('fitboxing')), true, p + ' books fitboxing'); });
+  assert.equal(engine.eligible(who('core'), cls('fitboxing')), false);
   assert.equal(engine.LEGACY_INCLUDES_ADP, true);
   const trial: Person = { id: 'casey', role: 'lead', programCode: 'tiger', age: 6, tag: 'Trial', status: 'lead' };
   assert.equal(rows.some(row => row.title === 'Tigers' && engine.memberCanSee(trial, row)), false);
