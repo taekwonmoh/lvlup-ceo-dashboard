@@ -83,6 +83,7 @@ import { handleContent, isContentPath } from '../../src/content-library.ts';
 import { handleTestingEvents, isTestingEventsPath } from '../../src/belt-testing.ts';
 import { handleConciergeConfig, handleConciergeHandle, isConciergeConfigPath, isConciergeHandlePath } from '../../src/concierge.ts';
 import { handlePaymentMethods, handleInstallmentPlans, isPaymentMethodsPath, isInstallmentPlansPath } from '../../src/flexible-payments.ts';
+import { handlePosCharge, isPosChargePath } from '../../src/pos-charge.ts';
 import { handleShopPromos, isShopPromosPath } from '../../src/shop-promos.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
@@ -1365,6 +1366,20 @@ export async function dispatchCrm(input: {
         actor,
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Point-of-sale "Create a charge" (staff, on a member profile): assemble a cart of
+    // misc / event / item lines, each tagged with a revenue category, and get the priced
+    // draft back. GET /v1/pos/categories is an ungated read. POST /v1/pos/charge validates
+    // the cart; it NEVER charges a card and returns charged:false (disabled when
+    // POS_CHARGES_ENABLED is off, the shipped state).
+    if (isPosChargePath(method, parts)) {
+      return handlePosCharge({
+        method,
+        parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
         env,
       });
     }
