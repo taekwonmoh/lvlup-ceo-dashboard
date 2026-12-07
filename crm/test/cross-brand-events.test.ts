@@ -238,5 +238,7 @@ test('the migration keeps RLS and defaults Go Ninja camps and PNOs on', () => {
   assert.match(staff, /Shown to LVLUP members/);
   assert.match(staff, /Go Ninja Waunakee and Go Ninja Verona/);
   assert.match(preview, /staff\.js/);
-  assert.equal(staff.includes("['today'") && staff.includes("['schedule', 'Schedule & Events'"), true);
+  // Events are their own top-level tab, separate from the class schedule.
+  assert.equal(staff.includes("['today'") && staff.includes("['schedule', 'Schedule'"), true);
+  assert.equal(staff.includes("['events', 'Events'"), true);
 });

@@ -1885,6 +1885,36 @@ body[data-app="staff"] .event-strip .textbtn { width: auto; min-height: 32px; }
 .event-card h3 { margin: 8px 0 4px; }
 .event-card p { margin: 8px 0 0; }
 .event-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* Events home dashboard */
+.events-page .ev-sec { display: flex; align-items: baseline; gap: 8px; margin: 18px 0 8px; }
+.events-page .ev-sec-n { font-size: 13px; font-weight: 800; color: var(--muted); background: var(--surface-2, #eef2ff); border-radius: 999px; padding: 1px 9px; }
+.ev-manage-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+.ev-manage { position: relative; margin: 0; display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
+.ev-manage .ev-swatch { position: absolute; top: 0; left: 0; width: 5px; height: 100%; background: var(--ev, var(--accent)); }
+.ev-manage.goninja { border-top: 3px solid var(--obsidian); }
+.ev-manage.lvlup { border-top: 3px solid var(--blue); }
+.ev-manage-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding-left: 6px; }
+.ev-manage-head h3 { margin: 6px 0 3px; }
+.ev-manage-head .meta { margin: 1px 0; }
+.ev-manage-price { font-weight: 700; color: var(--fg); margin-top: 4px; }
+.ev-cap { text-align: right; flex: 0 0 auto; }
+.ev-cap-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ev-cap-num strong { font-size: 22px; }
+.ev-cap-num span { color: var(--muted); font-weight: 700; }
+.ev-cap-bar { height: 6px; border-radius: 99px; background: var(--silver, #e2e8f0); overflow: hidden; margin-left: 6px; }
+.ev-cap-bar i { display: block; height: 100%; background: var(--blue, #2563eb); border-radius: 99px; }
+.ev-manage.is-full .ev-cap-bar i { background: #c2410c; }
+.ev-manage .event-actions { margin-top: auto; }
+.events-page .ev-past, .events-page .ev-calendar-wrap { margin-top: 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface, #fff); }
+.events-page .ev-past > summary, .events-page .ev-calendar-wrap > summary {
+  cursor: pointer; padding: 14px 16px; font-weight: 800; list-style: none; display: flex; gap: 8px; align-items: baseline;
+}
+.events-page .ev-past > summary::-webkit-details-marker, .events-page .ev-calendar-wrap > summary::-webkit-details-marker { display: none; }
+.events-page .ev-past > summary::before, .events-page .ev-calendar-wrap > summary::before { content: "▸"; color: var(--muted); }
+.events-page .ev-past[open] > summary::before, .events-page .ev-calendar-wrap[open] > summary::before { content: "▾"; }
+.events-page .ev-past[open], .events-page .ev-calendar-wrap[open] { padding-bottom: 12px; }
+.events-page .ev-past .ev-manage-list, .events-page .ev-calendar-wrap > .event-cal-wrap, .events-page .ev-calendar-wrap > #testing-cycle-card { margin: 0 14px; }
 .event-card.goninja { border-top: 4px solid var(--obsidian); }
 .event-card.lvlup { border-top: 4px solid var(--blue); }
 .badge.portal {

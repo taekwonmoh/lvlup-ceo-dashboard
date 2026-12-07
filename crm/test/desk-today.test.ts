@@ -163,8 +163,8 @@ test('the staff today screen greets at the top, then the Vital Stats dashboard, 
   assert.match(today, /afterToday: strip/);
   assert.match(today, /var opsInner = body \+ attention \+ ask;/);
   assert.match(today, /class="home-ops"/);
-  assert.match(staff, /function eventsSection\(/);
-  assert.match(staff, /rows\.map\(eventCard\)/);
+  assert.match(staff, /function eventsHome\(/);
+  assert.match(staff, /\.map\(eventManageRow\)/);
 });
 
 test('today ask suggestions are one pill row and hide once an answer is showing', () => {
