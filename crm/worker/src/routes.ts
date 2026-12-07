@@ -96,6 +96,7 @@ import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-r
 import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booking.ts';
 import { handlePartyRsvp, handlePartyBooking, isPartyBookingPath, isStaffPartyListPath, listStaffPartyBookings } from '../../src/parties.ts';
 import { handlePublicJoin, isPublicJoinPath } from '../../src/join-pages.ts';
+import { handlePublicEnrollPlans, isPublicEnrollPlansPath } from '../../src/public-enroll.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
 import { handleAuthnetWebhook, isAuthnetWebhookPath } from '../../src/authnet-webhook.ts';
@@ -761,6 +762,12 @@ export async function dispatchCrm(input: {
     // (default '0') — while off it validates + echoes and writes no lead. Never charges.
     if (isPublicJoinPath(method, parts)) {
       return await handlePublicJoin({ body: await readJson(), pool: pool as unknown as SqlPool, env });
+    }
+    // Public enrollment plan catalog for the join pages: lists a school's active membership
+    // options so a post-trial prospect can pick one. No auth, read-only — it reflects the
+    // admin-managed catalog and never charges or writes.
+    if (isPublicEnrollPlansPath(method, parts)) {
+      return await handlePublicEnrollPlans({ search: url.searchParams, pool: pool as unknown as SqlPool });
     }
     if (isPublicPlatformPath(parts)) {
       const result = await platformCtx(null);
