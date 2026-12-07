@@ -7463,6 +7463,9 @@
     if (event.target.id === 'sch-program' && window.CrmScheduler && window.CrmScheduler.applyProgramDefault) {
       window.CrmScheduler.applyProgramDefault(schedCtx()); ui.holdScroll = true; render(); return;
     }
+    if (event.target.id === 'cancel-date') { ui.cancelDate = event.target.value; ui.cancelPicks = {}; ui.holdScroll = true; render(); return; }
+    if (event.target.id === 'cancel-reason') { ui.cancelReason = event.target.value; ui.holdScroll = true; render(); return; }
+    if (event.target.id === 'cancel-reason-text') { ui.cancelReasonText = event.target.value; return; }
     if (event.target.id === 'plan-cadence') { ui.planCadence = event.target.value; ui.holdScroll = true; render(); return; }
     if (event.target.id === 'cc-school') { ui.cardCampaignSchool = event.target.value; ui.cardCampaignLoaded = false; ui.cardCampaign = null; ui.holdScroll = true; render(); return; }
     if (event.target.getAttribute && event.target.getAttribute('data-act') === 'ct-field') { ui.contentForm[event.target.getAttribute('data-field')] = event.target.value; ui.holdScroll = true; render(); return; }

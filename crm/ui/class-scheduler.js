@@ -549,6 +549,7 @@
         if (closed) {
           occ.status = 'cancelled';
           occ.bookingsPolicy = closed.bookings === 'cancel' ? 'cancel' : 'keep';
+          occ.cancelReason = closed.reason || '';
         }
         out.push(occ);
       });
@@ -652,6 +653,8 @@
       locationId: occ.locationId,
       capacity: occ.capacity,
       booked: occ.seedBooked,
+      status: occ.status || 'scheduled',
+      cancelReason: occ.cancelReason || '',
       instructor: lead,
       instructors: occ.instructors,
       substitute: occ.substitute,
@@ -1171,7 +1174,7 @@ function accessOk(person, row) {
     var esc = ctx.esc;
     var ui = ctx.ui;
     var open = ui.schedOpen || '';
-    var tools = '<div class="chips" aria-label="Schedule manager"><button type="button" class="chip' + (open === 'new' || open === 'edit' ? ' on' : '') + '" data-act="sched-new">New recurring class</button><button type="button" class="chip' + (open === 'exceptions' ? ' on' : '') + '" data-act="sched-exceptions">Exceptions</button></div>';
+    var tools = '<div class="chips" aria-label="Schedule manager"><button type="button" class="chip' + (open === 'new' || open === 'edit' ? ' on' : '') + '" data-act="sched-new">New recurring class</button><button type="button" class="chip' + (open === 'exceptions' ? ' on' : '') + '" data-act="sched-exceptions">Cancel classes</button></div>';
     if (open === 'exceptions') return tools + exceptionsHtml(ctx);
     if (open === 'new' || open === 'edit') return tools + formHtml(ctx);
     var bag = ensureState(ctx.store.scheduleState);
@@ -1237,27 +1240,71 @@ function accessOk(person, row) {
       '<button type="button" class="big primary" data-act="sched-save">Save class</button><button type="button" class="big" data-act="sched-close">Close</button></form>';
   }
 
+  var CANCEL_REASONS = ['Holiday break', 'Tournament weekend', 'Weather', 'Instructor unavailable', 'Facility closed', 'Special event'];
+
+  function cancelReasonValue(ui) {
+    var pick = ui.cancelReason || CANCEL_REASONS[0];
+    return pick === 'Other' ? String(ui.cancelReasonText || '').trim() : pick;
+  }
+
+  // "Cancel classes": pick a date, tick the classes to cancel (or all), give a reason members
+  // will see, and cancel. Replaces the blank month grid with a day + class list.
   function exceptionsHtml(ctx) {
     var esc = ctx.esc;
-    var rules = ctx.rules;
     var ui = ctx.ui;
-    var month = ui.day || ctx.asOf;
-    var cells = rules.monthCells(month);
     var bag = ensureState(ctx.store.scheduleState);
-    var closed = {};
-    bag.closures.forEach(function (row) { closed[row.date] = row; });
-    var grid = '<div class="cal month-cal" aria-label="Exceptions">' + ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(function (label) {
-      return '<div class="dow">' + label + '</div>';
-    }).join('') + cells.map(function (cell) {
-      if (!cell.inMonth) return '<span></span>';
-      var mark = closed[cell.iso];
-      var text = mark ? (mark.bookings === 'cancel' ? 'Cancel bookings' : 'Keep bookings') : 'Open';
-      return '<button type="button" class="' + (mark ? 'closed' : '') + '" data-act="sched-close-day" data-date="' + cell.iso + '"><b>' + cell.day + '</b><span class="meta">' + esc(text) + '</span></button>';
-    }).join('') + '</div>';
-    var ask = ui.closureAsk
-      ? '<div class="card" id="closure-prompt"><p>This day has booked members. Keep those bookings, or cancel them too?</p><button type="button" class="big primary" data-act="closure-keep" data-date="' + esc(ui.closureAsk.date) + '">Keep bookings</button><button type="button" class="big" data-act="closure-cancel" data-date="' + esc(ui.closureAsk.date) + '">Cancel bookings</button></div>'
-      : '';
-    return '<section class="card" id="sched-exceptions"><h2>Exceptions</h2><p class="meta">Close a day at ' + esc(ctx.schoolId) + '. Nothing is emailed.</p>' + ask + grid + '</section>';
+    var date = ui.cancelDate || ctx.asOf;
+    var rows = sessionsOn(date, bag).filter(function (row) { return !ctx.inView || ctx.inView(row.locationId); });
+    rows.sort(function (a, b) { return String(a.time).localeCompare(String(b.time)); });
+    var picks = ui.cancelPicks || {};
+    var closedFor = function (row) {
+      return (bag.closures || []).filter(function (c) {
+        return c.date === date && (!c.locationId || c.locationId === row.locationId) && (c.originId === row.originId || (!c.originId));
+      })[0] || null;
+    };
+    var openRows = rows.filter(function (r) { return !closedFor(r); });
+    var cancelledRows = rows.filter(function (r) { return !!closedFor(r); });
+    var pickedCount = openRows.filter(function (r) { return picks[r.originId]; }).length;
+    var allOn = openRows.length && pickedCount === openRows.length;
+
+    var pretty = (function () { try { return new Date(date + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' }); } catch (e) { return date; } })();
+
+    var header = '<div class="cc-daybar">' +
+      '<button type="button" class="cc-day-nav" data-act="sched-cancel-step" data-step="-1" aria-label="Previous day">‹</button>' +
+      '<label class="cc-day-field"><span>' + esc(pretty) + '</span><input type="date" id="cancel-date" value="' + esc(date) + '"></label>' +
+      '<button type="button" class="cc-day-nav" data-act="sched-cancel-step" data-step="1" aria-label="Next day">›</button></div>';
+
+    var list = '';
+    if (!openRows.length && !cancelledRows.length) {
+      list = '<p class="cc-empty">No classes scheduled on this day.</p>';
+    } else {
+      if (openRows.length) {
+        list += '<label class="cc-row cc-all"><input type="checkbox" data-act="sched-cancel-all"' + (allOn ? ' checked' : '') + '><span><strong>Select all ' + openRows.length + ' classes</strong></span></label>';
+        list += openRows.map(function (r) {
+          return '<label class="cc-row"><input type="checkbox" data-act="sched-cancel-pick" data-id="' + esc(r.originId) + '"' + (picks[r.originId] ? ' checked' : '') + '>' +
+            '<span><strong>' + esc(r.time) + ' · ' + esc(r.title) + '</strong><span class="meta">' + (Number(r.booked) || 0) + ' booked' + (ctx.inView && (ctx.store.schoolScope === 'all') ? ' · ' + esc(r.locationId) : '') + '</span></span></label>';
+        }).join('');
+      }
+      if (cancelledRows.length) {
+        list += '<div class="cc-cancelled"><div class="cc-cancelled-k">Cancelled on this day</div>' + cancelledRows.map(function (r) {
+          var c = closedFor(r);
+          return '<div class="cc-row cc-done"><span><strong>' + esc(r.time) + ' · ' + esc(r.title) + '</strong><span class="meta">Cancelled' + (c && c.reason ? ' · ' + esc(c.reason) : '') + '</span></span>' +
+            '<button type="button" class="textbtn" data-act="sched-cancel-restore" data-id="' + esc(r.originId) + '" data-date="' + esc(date) + '">Restore</button></div>';
+        }).join('') + '</div>';
+      }
+    }
+
+    var reasonOpts = CANCEL_REASONS.concat(['Other']).map(function (r) {
+      return '<option value="' + esc(r) + '"' + ((ui.cancelReason || CANCEL_REASONS[0]) === r ? ' selected' : '') + '>' + esc(r) + '</option>';
+    }).join('');
+    var reasonBox = '<div class="cc-reason"><label class="cc-field"><span>Reason members see</span><select id="cancel-reason">' + reasonOpts + '</select></label>' +
+      ((ui.cancelReason === 'Other') ? '<label class="cc-field"><span>Custom reason</span><input id="cancel-reason-text" value="' + esc(ui.cancelReasonText || '') + '" placeholder="e.g. Instructor training"></label>' : '') + '</div>';
+
+    var action = '<button type="button" class="big primary" data-act="sched-cancel-do"' + (pickedCount ? '' : ' disabled') + '>' + (pickedCount ? 'Cancel ' + pickedCount + ' class' + (pickedCount === 1 ? '' : 'es') : 'Pick classes to cancel') + '</button>';
+
+    return '<section class="card" id="sched-exceptions"><h2>Cancel classes</h2>' +
+      '<p class="meta">Pick a day, choose the classes to cancel, and give a reason members will see. Nothing is emailed in the sandbox.</p>' +
+      header + '<div class="cc-list">' + list + '</div>' + (openRows.length ? reasonBox + action : '') + '</section>';
   }
 
   function rosterExtra(cls, ctx) {
@@ -1665,6 +1712,52 @@ function accessOk(person, row) {
       }
       bag.closures.push({ date: cancelCls.date, originId: cancelCls.originId, locationId: cancelCls.locationId, bookings: 'keep' });
       done('ok', 'Class cancelled. There were no bookings to change.');
+      return true;
+    }
+    // --- Cancel classes panel ---
+    if (act === 'sched-cancel-step') {
+      ui.cancelDate = addDays(ui.cancelDate || ctx.asOf, Number(el.getAttribute('data-step')) || 1);
+      ui.cancelPicks = {};
+      ctx.render();
+      return true;
+    }
+    if (act === 'sched-cancel-pick') {
+      ui.cancelPicks = ui.cancelPicks || {};
+      ui.cancelPicks[el.getAttribute('data-id')] = !!el.checked;
+      ctx.render();
+      return true;
+    }
+    if (act === 'sched-cancel-all') {
+      var allDate = ui.cancelDate || ctx.asOf;
+      ui.cancelPicks = {};
+      if (el.checked) {
+        sessionsOn(allDate, bag).filter(function (r) { return !ctx.inView || ctx.inView(r.locationId); }).forEach(function (r) {
+          var isClosed = (bag.closures || []).some(function (c) { return c.date === allDate && (c.originId === r.originId || !c.originId) && (!c.locationId || c.locationId === r.locationId); });
+          if (!isClosed) ui.cancelPicks[r.originId] = true;
+        });
+      }
+      ctx.render();
+      return true;
+    }
+    if (act === 'sched-cancel-do') {
+      var cdDate = ui.cancelDate || ctx.asOf;
+      var reason = cancelReasonValue(ui);
+      var picks = ui.cancelPicks || {};
+      var n = 0;
+      sessionsOn(cdDate, bag).forEach(function (r) {
+        if (!picks[r.originId]) return;
+        bag.closures.push({ date: cdDate, originId: r.originId, locationId: r.locationId, bookings: 'cancel', reason: reason });
+        n += 1;
+      });
+      ui.cancelPicks = {};
+      done('ok', n ? ('Cancelled ' + n + ' class' + (n === 1 ? '' : 'es') + (reason ? ' — members see “' + reason + '”.' : '.')) : 'Pick at least one class.');
+      return true;
+    }
+    if (act === 'sched-cancel-restore') {
+      var rDate = el.getAttribute('data-date');
+      var rId = el.getAttribute('data-id');
+      bag.closures = bag.closures.filter(function (c) { return !(c.date === rDate && (c.originId === rId || !c.originId)); });
+      done('ok', 'Restored the class.');
       return true;
     }
     if (act === 'sched-close-day') {
