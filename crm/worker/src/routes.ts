@@ -723,6 +723,7 @@ export async function dispatchCrm(input: {
           body: publicBody,
           actor: viewer ? { role: viewer.role, memberId: viewer.memberId } : null,
           pool: pool as unknown as SqlPool,
+          env,
         });
       } catch (err) {
         if (!isCode(err, DATABASE_UNCONFIGURED)) throw err;

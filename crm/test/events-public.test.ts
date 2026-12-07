@@ -268,3 +268,69 @@ test('handleEventsPublic: POST book previews a guest booking; bad method is 405'
     (err: unknown) => err instanceof CrmError && err.status === 405,
   );
 });
+
+// A write-aware pool for the gated persist path: it answers the event/tier reads and
+// returns ids for the lead / registration inserts, recording every statement.
+function makeWritePool(seed: Seed = {}): { pool: SqlPool; calls: string[] } {
+  const calls: string[] = [];
+  const run = async (text: string, _params: unknown[] = []) => {
+    const sql = text.replace(/\s+/g, ' ').trim().toLowerCase();
+    calls.push(sql);
+    if (sql.startsWith('select id, slug, name, brand')) return { rows: seed.event ? [seed.event] : [], rowCount: 1 };
+    if (sql.includes('from event_price_tiers')) return { rows: seed.tiers || [], rowCount: (seed.tiers || []).length };
+    if (sql.includes('from discount_definitions')) return { rows: seed.discounts || [], rowCount: 0 };
+    if (sql.startsWith('select family_id from members')) return { rows: [{ family_id: 'fam-1' }], rowCount: 1 };
+    if (sql.startsWith('insert into leads')) return { rows: [{ id: 'lead-1' }], rowCount: 1 };
+    if (sql.startsWith('insert into event_registrations')) return { rows: [{ id: 'reg-1' }], rowCount: 1 };
+    if (sql.startsWith('update events set registered')) return { rows: [], rowCount: 1 };
+    throw new Error('unexpected SQL: ' + sql);
+  };
+  const pool: SqlPool = { query: run as SqlPool['query'], connect: async () => ({ query: run as SqlPool['query'], release() {} }) };
+  return { pool, calls };
+}
+
+test('book persists a guest registration only when EVENT_PUBLIC_BOOKING_ENABLED is on', async () => {
+  const { pool, calls } = makeWritePool({ event: eventRow, tiers: tierRows });
+  const res = await handleEventsPublic({
+    method: 'POST', parts: ['v1', 'public', 'events', 'summer-camp-2027-06-14', 'book'],
+    search: new URLSearchParams(),
+    body: { name: 'Jordan Guardian', child: 'Sam', age: 8, email: 'jordan@example.test', on: '2027-05-01' },
+    actor: null, pool, env: { EVENT_PUBLIC_BOOKING_ENABLED: '1' },
+  });
+  assert.equal(res!.status, 201);
+  const b = res!.body as any;
+  assert.equal(b.persisted, true);
+  assert.equal(b.booking.persisted, true);
+  assert.equal(b.booking.status, 'registered');
+  assert.equal(b.booking.registrationId, 'reg-1');
+  assert.equal(b.charges, false);
+  // A guest becomes a lead tied to an event_registrations row; a seat is counted.
+  assert.ok(calls.some(s => s.startsWith('insert into leads')));
+  assert.ok(calls.some(s => s.startsWith('insert into event_registrations')));
+  assert.ok(calls.some(s => s.startsWith('update events set registered')));
+});
+
+test('book stays a preview when the flag is off even with a write-aware pool', async () => {
+  const { pool, calls } = makeWritePool({ event: eventRow, tiers: tierRows });
+  const res = await handleEventsPublic({
+    method: 'POST', parts: ['v1', 'public', 'events', 'summer-camp-2027-06-14', 'book'],
+    search: new URLSearchParams(),
+    body: { name: 'Jordan Guardian', email: 'jordan@example.test', on: '2027-05-01' },
+    actor: null, pool, env: { EVENT_PUBLIC_BOOKING_ENABLED: '0' },
+  });
+  assert.equal((res!.body as any).persisted, false);
+  assert.equal(calls.some(s => s.startsWith('insert')), false, 'nothing is written while the gate is off');
+});
+
+test('book refuses a card payload in the body', async () => {
+  const { pool } = makeWritePool({ event: eventRow, tiers: tierRows });
+  await assert.rejects(
+    handleEventsPublic({
+      method: 'POST', parts: ['v1', 'public', 'events', 'summer-camp-2027-06-14', 'book'],
+      search: new URLSearchParams(),
+      body: { name: 'Jordan Guardian', email: 'jordan@example.test', cardNumber: ['4111', '1111', '1111', '1111'].join('') },
+      actor: null, pool, env: { EVENT_PUBLIC_BOOKING_ENABLED: '1' },
+    }),
+    (err: unknown) => err instanceof CrmError && err.code === 'card_not_accepted',
+  );
+});

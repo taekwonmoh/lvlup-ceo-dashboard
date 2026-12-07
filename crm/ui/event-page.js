@@ -395,11 +395,17 @@
         '<button type="button" class="big" data-act="reset">Back to the event</button></div>';
     }
     var result = ui.result;
-    return '<div class="event-body"><p class="kicker">Confirmed</p><h1>' + esc(result.status === 'waitlisted' ? 'You’re on the waitlist' : 'You’re booked') + '</h1>' +
+    var heading = result.status === 'waitlisted'
+      ? (result.persisted ? 'You’re on the waitlist' : 'You’re on the waitlist')
+      : (result.persisted ? 'You’re registered' : 'You’re booked');
+    var footnote = result.persisted
+      ? 'Registered. Payment is collected at the studio — nothing was charged online.'
+      : 'Preview only. This does not hold a live spot. Nothing was charged.';
+    return '<div class="event-body"><p class="kicker">Confirmed</p><h1>' + esc(heading) + '</h1>' +
       '<p class="when">' + esc(m.title) + '</p><p>' + esc(when(m)) + '</p>' +
       '<p class="where">' + esc(schoolName(m.locationId)) + '</p>' +
       '<p>' + esc(result.name) + ' · ' + esc(result.priceLabel) + ' · ' + esc(result.buyer === 'member' ? 'Member' : 'Guest') + '</p>' +
-      '<p class="quiet">Preview only. This does not hold a live spot. Nothing was charged.</p>' +
+      '<p class="quiet">' + esc(footnote) + '</p>' +
       '<button type="button" class="big primary" data-act="calendar">Add to calendar</button>' +
       '<button type="button" class="big" data-act="reset">Back to the event</button></div>';
   }
@@ -433,17 +439,31 @@
   function finish(m, name, buyerKind) {
     var left = spots(m);
     var full = hasCapacity(m) && left === 0;
-    ui.result = {
-      status: full ? 'waitlisted' : 'registered',
-      name: name,
-      buyer: buyerKind,
-      priceLabel: rules.priceLabel(ui.dueCents == null ? basePriceCents(m) : ui.dueCents),
-    };
-    if (!full) ui.extra += 1;
-    ui.results = null;
-    ui.step = 'done';
-    ui.error = '';
-    render();
+    var localStatus = full ? 'waitlisted' : 'registered';
+    var priceLabel = rules.priceLabel(ui.dueCents == null ? basePriceCents(m) : ui.dueCents);
+    function show(status, persisted) {
+      ui.result = { status: status, name: name, buyer: buyerKind, priceLabel: priceLabel, persisted: !!persisted };
+      if (status === 'registered') ui.extra += 1;
+      ui.results = null;
+      ui.step = 'done';
+      ui.error = '';
+      render();
+    }
+    // Live guest self-registration: POST the gated public booking. The server records
+    // the registration only when EVENT_PUBLIC_BOOKING_ENABLED is on (else it previews);
+    // either way it never charges. Member bookings here stay a local preview — a real
+    // member books from the signed-in member app, which carries their token.
+    if (m.live && apiBase && buyerKind === 'guest') {
+      var body = { name: ui.guardian, child: ui.child, age: ui.age, email: ui.email, tierId: ui.tierId || null, code: ui.promo || null, on: today() };
+      fetch(apiBase + '/v1/public/events/' + encodeURIComponent(slug) + '/book', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+        if (j && j.booking) show(j.booking.status, j.booking.persisted);
+        else show(localStatus, false);
+      }).catch(function () { show(localStatus, false); });
+      return;
+    }
+    show(localStatus, false);
   }
 
   // Register several checked family members at once. Member pricing per child;

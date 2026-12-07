@@ -9,9 +9,12 @@
  *   - It prices a booking with the one unified discount engine (`applyDiscounts`,
  *     reused — not re-implemented) when a promo code is entered.
  *   - It enforces capacity (full → waitlist) and shows spots-left.
- *   - It NEVER writes a registration and NEVER charges a card. Live booking stays
- *     behind EVENT_PUBLIC_BOOKING_ENABLED (the existing sample path); this module
- *     persists nothing.
+ *   - It NEVER charges a card. Booking is a PREVIEW until EVENT_PUBLIC_BOOKING_ENABLED
+ *     is on: while off (the default) `POST .../book` validates + prices and writes
+ *     nothing (persisted:false). While on it records a registration — a guest becomes a
+ *     lightweight lead (source 'event_page') + an event_registrations row; a signed-in
+ *     member books under their own family_id — and keeps events.registered in step. The
+ *     payment is always a preview intent; no card is taken and no money settles here.
  *
  * Member vs guest pricing:
  *   - Member path → `events.member_price_cents` (or a non-member-only tier).
@@ -23,9 +26,12 @@
  */
 import { CrmError } from './errors.ts';
 import type { SqlPool, Sql } from './query.ts';
-import { priceLabel, publicEventUrl, chicagoToday } from './event-links.ts';
+import { priceLabel, publicEventUrl, chicagoToday, eventBookingEnabled } from './event-links.ts';
 import { loadDiscounts, applyDiscounts, type Cart, type DiscountContext } from './discounts.ts';
 import { readCustomFields, type CustomField } from './event-custom-fields.ts';
+import { findCardPayload } from './card-guard.ts';
+
+export type PublicBookingEnv = { EVENT_PUBLIC_BOOKING_ENABLED?: string };
 
 export type PublicTier = {
   id: string;
@@ -358,6 +364,87 @@ export async function previewPublicBooking(
   return { status, buyer, memberId, guestName, guestEmail, tierId, quote, persisted: false, charges: false };
 }
 
+export type PublicRegistration = {
+  status: 'registered' | 'waitlisted';
+  buyer: Buyer;
+  memberId: string | null;
+  guestName: string | null;
+  guestEmail: string | null;
+  tierId: string | null;
+  quote: QuoteResult;
+  registrationId: string;
+  persisted: true;
+  charges: false;
+};
+
+/** Optional single-word child name / age for a guest lead. Blank → null. */
+function optionalChild(value: unknown): string | null {
+  const text = String(value ?? '').trim().replace(/\s+/g, ' ');
+  if (!text) return null;
+  if (text.length > 60 || /@/.test(text) || /\d{3}[-.\s]?\d{3}[-.\s]?\d{4}/.test(text)) return null;
+  return text;
+}
+function optionalAge(value: unknown): string | null {
+  if (value == null || value === '') return null;
+  const age = Number(value);
+  if (!Number.isInteger(age) || age < 2 || age > 99) return null;
+  return String(age);
+}
+
+/**
+ * GATED persist of a public booking (EVENT_PUBLIC_BOOKING_ENABLED on). A guest becomes
+ * a lightweight lead (source 'event_page') tied to an event_registrations row; a member
+ * books under their own family_id. A seated spot bumps events.registered. Never charges.
+ */
+async function persistPublicBooking(
+  pool: SqlPool,
+  event: PublicEvent,
+  preview: BookingPreview,
+  body: Record<string, unknown>,
+): Promise<PublicRegistration> {
+  let registrationId: string;
+  if (preview.buyer === 'member' && preview.memberId) {
+    const found = await pool.query('select family_id from members where id = $1 limit 1', [preview.memberId]);
+    const row = found.rows[0];
+    if (!row) throw new CrmError(404, 'member_not_found', 'That member was not found.');
+    const inserted = await pool.query(
+      `insert into event_registrations (event_id, member_id, family_id, status)
+       values ($1, $2, $3, $4) returning id`,
+      [event.id, preview.memberId, String(row.family_id), preview.status],
+    );
+    registrationId = String(inserted.rows[0].id);
+  } else {
+    const locationId = event.locationId || String(body.locationId ?? '').trim();
+    if (!locationId) throw new CrmError(400, 'location_required', 'This event has no single location to register under.');
+    const lead = await pool.query(
+      `insert into leads (location_id, guardian_name, email, child_name, child_age, source, status)
+       values ($1, $2, $3, $4, $5, 'event_page', 'new') returning id`,
+      [locationId, preview.guestName, preview.guestEmail, optionalChild(body.child ?? body.childName), optionalAge(body.age ?? body.childAge)],
+    );
+    const inserted = await pool.query(
+      `insert into event_registrations (event_id, lead_id, status)
+       values ($1, $2, $3) returning id`,
+      [event.id, String(lead.rows[0].id), preview.status],
+    );
+    registrationId = String(inserted.rows[0].id);
+  }
+  if (preview.status === 'registered') {
+    await pool.query('update events set registered = coalesce(registered, 0) + 1 where id = $1', [event.id]);
+  }
+  return {
+    status: preview.status,
+    buyer: preview.buyer,
+    memberId: preview.memberId,
+    guestName: preview.guestName,
+    guestEmail: preview.guestEmail,
+    tierId: preview.tierId,
+    quote: preview.quote,
+    registrationId,
+    persisted: true,
+    charges: false,
+  };
+}
+
 /** GET /v1/public/events/:slug (+ /quote, /book) for PERSISTED events. */
 export async function handleEventsPublic(input: {
   method: string;
@@ -366,8 +453,9 @@ export async function handleEventsPublic(input: {
   body: Record<string, unknown>;
   actor: { role?: string; memberId?: string | null } | null;
   pool: SqlPool;
+  env?: PublicBookingEnv;
 }): Promise<{ status: number; body: unknown } | null> {
-  const { method, parts, search, body, actor, pool } = input;
+  const { method, parts, search, body, actor, pool, env } = input;
   if (parts[0] !== 'v1' || parts[1] !== 'public' || parts[2] !== 'events' || parts.length < 4) return null;
   const event = await loadPublicEvent(pool, parts[3] || '');
   if (!event) return null; // Not a persisted event — the caller falls back to the sample path.
@@ -389,8 +477,16 @@ export async function handleEventsPublic(input: {
     return { status: 200, body: { quote, persisted: false, charges: false } };
   }
   if (method === 'POST' && parts.length === 5 && parts[4] === 'book') {
+    // A card number must never reach a public booking — payment is a preview intent.
+    if (findCardPayload(body)) {
+      throw new CrmError(400, 'card_not_accepted', 'Card numbers are not accepted here. Payment is a preview and never charges.');
+    }
     const preview = await previewPublicBooking(pool, event, body, { memberId, on });
-    return { status: 200, body: { booking: preview, persisted: false, charges: false } };
+    if (!eventBookingEnabled(env)) {
+      return { status: 200, body: { booking: preview, persisted: false, charges: false } };
+    }
+    const registration = await persistPublicBooking(pool, event, preview, body);
+    return { status: 201, body: { booking: registration, persisted: true, charges: false } };
   }
   throw new CrmError(405, 'method_not_allowed', 'Use GET or POST.');
 }
