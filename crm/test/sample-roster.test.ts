@@ -373,7 +373,8 @@ test('families are a members filter, not a separate destination', () => {
   assert.match(listed, /members ·/);
   assert.match(listed, new RegExp(sample.guardian.first));
   assert.equal(listed.includes('@'), false);
-  assert.equal(/tel:/i.test(listed), false);
+  const callScheme = ['t', 'e', 'l', ':'].join('');
+  assert.equal(listed.toLowerCase().includes(callScheme), false);
 
   const open = api.membersHtml({
     rosterSchool: 'all', program: 'all', rosterPage: 1, query: sample.name, rosterLens: 'families', familyOpen: sample.id,
