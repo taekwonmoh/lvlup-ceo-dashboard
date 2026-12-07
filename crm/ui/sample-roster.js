@@ -727,6 +727,31 @@
     if (brands.goninja && counts.waitlist) notes.push(counts.waitlist + ' on the 2027-28 after school waitlist, included in Movement Academy');
     if (counts.none) notes.push(counts.none + ' with no program on file, included in All');
     if (counts.frozen) notes.push(counts.frozen + ' frozen, not in the active counts');
+
+    // Collapse the school/program filter chips behind a Filters button, with a one-line
+    // summary of the current selection. The chips live in a panel that opens on click.
+    var PROGRAM_LABELS = { all: 'All members', tkd: 'Active TKD', fitboxing: 'Active Fitboxing', both: 'Both', movement: 'Movement Academy', afterschool: 'After School', 'both-ninja': 'Both', frozen: 'Frozen' };
+    var schoolName = school === 'all' ? 'All schools' : school === 'lvlup' ? 'All LVLUP schools' : (schools[school] && schools[school].name) || school;
+    var programName = PROGRAM_LABELS[program] || 'All members';
+    var activeCount = (school !== 'all' ? 1 : 0) + (program !== 'all' ? 1 : 0);
+    var summary = schoolName + ' · ' + programName + ' (' + result.matches + ')';
+    var funnel = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon></svg>';
+    var filterBar = '<div class="roster-filterbar">' +
+      '<button type="button" class="roster-filter-btn' + (ui.filtersOpen ? ' open' : '') + (activeCount ? ' active' : '') + '" data-act="filters-toggle" aria-expanded="' + (ui.filtersOpen ? 'true' : 'false') + '">' +
+        '<span class="rf-icon">' + funnel + '</span><span class="rf-label">Filters</span>' +
+        (activeCount ? '<span class="rf-badge">' + activeCount + '</span>' : '') +
+        '<span class="rf-summary">' + esc(summary) + '</span>' +
+        '<span class="rf-chev" aria-hidden="true">▾</span>' +
+      '</button>' +
+      (activeCount ? '<button type="button" class="rf-clear" data-act="filters-clear">Clear</button>' : '') +
+    '</div>';
+    var filterPanel = ui.filtersOpen
+      ? '<div class="roster-filterpanel">' +
+          '<div class="rf-group"><div class="rf-group-k">School</div><div class="count-filters" role="group" aria-label="School">' + schoolChips + '</div></div>' +
+          '<div class="rf-group"><div class="rf-group-k">Program</div><div id="program-filters">' + programChips + allChip + '</div></div>' +
+          (notes.length ? '<p class="meta">' + esc(notes.join(' · ')) + '</p>' : '') +
+        '</div>'
+      : '';
     var session = ui.sessionId ? nmaSession(ui.sessionId) : null;
     var sessionNote = session
       ? '<div class="note">Showing ' + session.memberIds.length + ' enrolled in ' + esc(sessionTitle(session)) + ' at ' + esc(session.schoolName) + '. <button type="button" class="textbtn" data-act="session-clear">Show the full list</button></div>'
@@ -737,9 +762,8 @@
     return banner() + '<section id="member-roster" aria-label="Members"><h1>Members</h1>' +
       '<p class="lede">Active counts match the Nov 30, 2026 snapshot. Names are generated samples. Frozen and canceled members are not in the active counts.</p>' +
       '<label class="roster-search">🔎 Find a student<input id="people-q" placeholder="Search by name" value="' + esc(ui.query || '') + '"></label>' +
-      '<div class="count-filters" role="group" aria-label="School">' + schoolChips + '</div>' +
-      '<div id="program-filters">' + programChips + allChip + '</div>' +
-      (notes.length ? '<p class="meta">' + esc(notes.join(' · ')) + '</p>' : '') +
+      filterBar +
+      filterPanel +
       sessionNote +
       rosterTools(ui, result) +
       pager +
@@ -919,6 +943,17 @@
       ui.tab = 'people';
       ui.peopleView = view;
       if (typeof history !== 'undefined' && history.replaceState) history.replaceState(null, '', '#' + view);
+    }
+    if (act === 'filters-toggle') {
+      ui.filtersOpen = !ui.filtersOpen;
+      return true;
+    }
+    if (act === 'filters-clear') {
+      ui.rosterSchool = 'all';
+      ui.program = 'all';
+      ui.sessionId = '';
+      ui.rosterPage = 1;
+      return true;
     }
     if (act === 'roster-school') {
       ui.rosterSchool = el.getAttribute('data-id') || 'all';

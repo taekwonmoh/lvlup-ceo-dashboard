@@ -100,7 +100,8 @@ test('program filters include both-program members on each side and page the lis
   const page = api.filterMembers({ school: 'all', program: 'all', page: 1 });
   assert.equal(page.rows.length, 40);
   assert.equal(page.pages, 23);
-  const html = api.membersHtml({ rosterSchool: 'waunakee', program: 'both', rosterPage: 1, query: '' });
+  // Filters collapse into a panel; open it so the school/program buttons render.
+  const html = api.membersHtml({ rosterSchool: 'waunakee', program: 'both', rosterPage: 1, query: '', filtersOpen: true });
   assert.match(html, /Sample names, real counts as of Nov 30, 2026/);
   assert.match(html, /data-act="program" data-id="tkd" data-count="338"/);
   assert.match(html, /data-act="program" data-id="fitboxing" data-count="46"/);
@@ -108,7 +109,7 @@ test('program filters include both-program members on each side and page the lis
   assert.match(html, /data-act="roster-school" data-id="lvlup" data-count="691"/);
   assert.equal((html.match(/class="badge both"/g) || []).length, 21);
   assert.equal((html.match(/data-act="open"/g) || []).length, 21);
-  const wide = api.membersHtml({ rosterSchool: 'all', program: 'all', rosterPage: 1, query: '' });
+  const wide = api.membersHtml({ rosterSchool: 'all', program: 'all', rosterPage: 1, query: '', filtersOpen: true });
   assert.match(wide, /data-act="program" data-id="tkd" data-count="659"/);
   assert.match(wide, /data-act="program" data-id="movement" data-count="200"/);
   assert.match(wide, /data-act="program" data-id="afterschool" data-count="30"/);
