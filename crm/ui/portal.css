@@ -819,11 +819,14 @@ th, td { text-align: left; padding: 10px 6px; border-bottom: 1px solid var(--lin
   }
 }
 
-/* Staff desk only. Member portal and the public previews keep Outfit and DM Sans. */
+/* Staff desk only. Member portal and the public previews keep Outfit and DM Sans.
+   Barlow Semi Condensed is the narrower cut of the same family. */
 body[data-app="staff"] {
-  --sans: "Barlow", "Avenir Next", "Segoe UI", sans-serif;
-  --body: "Barlow", "Avenir Next", "Segoe UI", sans-serif;
+  --sans: "Barlow Semi Condensed", "Avenir Next Condensed", "Avenir Next", "Segoe UI", sans-serif;
+  --body: "Barlow Semi Condensed", "Avenir Next Condensed", "Avenir Next", "Segoe UI", sans-serif;
   font-family: var(--body);
+  font-size: 14px;
+  line-height: 1.35;
   font-synthesis-weight: none;
 }
 body[data-app="staff"] h1,
@@ -841,8 +844,10 @@ body[data-app="staff"] .teach-col-head h4,
 body[data-app="staff"] .hq-greeting {
   letter-spacing: -0.012em;
 }
-body[data-app="staff"] h1 { font-size: 28px; font-weight: 600; line-height: 1.12; }
-body[data-app="staff"] .teach-who { font-size: 16px; font-weight: 600; line-height: 1.25; }
+body[data-app="staff"] h1 { font-size: 22px; font-weight: 600; line-height: 1.15; margin: 4px 0; }
+body[data-app="staff"] h2 { margin: 12px 0 6px; line-height: 1.3; }
+body[data-app="staff"] h3 { font-size: 17px; line-height: 1.25; }
+body[data-app="staff"] .teach-who { font-size: 15px; font-weight: 600; line-height: 1.25; }
 body[data-app="staff"] .teach-col-head h4 { font-weight: 600; }
 body[data-app="staff"] .party-stats strong { font-family: var(--sans); }
 body[data-app="staff"] .rank-toggles,
@@ -897,9 +902,10 @@ body[data-app="staff"] .desk-main {
   body[data-app="staff"] .qr-grid { grid-template-columns: 1fr; }
   body[data-app="staff"] .pulse-stat em { font-size: 18px; }
   body[data-app="staff"] .kpis { grid-template-columns: 1fr 1fr; gap: 8px; }
-body[data-app="staff"] .kpi { min-width: 0; padding: 12px 12px 10px; }
+body[data-app="staff"] .kpi { min-width: 0; padding: 10px 10px 8px; }
 body[data-app="staff"] .kpi span { font-size: 11px; line-height: 1.3; letter-spacing: 0; }
-body[data-app="staff"] .kpi strong { font-size: 26px; font-variant-numeric: tabular-nums; }
+body[data-app="staff"] .kpi strong { font-size: 22px; font-variant-numeric: tabular-nums; }
+body[data-app="staff"] .kpis { margin: 4px 0 10px; }
 body[data-app="staff"] .chips,
 body[data-app="staff"] .school-strip {
   max-width: 100%;
@@ -911,7 +917,7 @@ body[data-app="staff"] .school-strip {
 body[data-app="staff"] .school-strip::-webkit-scrollbar,
 body[data-app="staff"] .chips::-webkit-scrollbar { display: none; width: 0; height: 0; }
 body[data-app="staff"] .big { min-height: 48px; width: 100%; }
-body[data-app="staff"] .card .big { margin-top: 12px; }
+body[data-app="staff"] .card .big { margin-top: 8px; }
 body[data-app="staff"] .roster-row {
   display: flex;
   align-items: center;
@@ -1132,8 +1138,8 @@ body[data-app="staff"] .tx-tag { font-size: 11px; font-weight: 700; color: #c241
   body[data-app="member"] .mode button { font-size: 11px; padding: 4px 7px; }
   body[data-app="staff"] .desk-main { padding-left: 14px; padding-right: 14px; }
   body[data-app="staff"] .kpi { padding: 10px 10px 8px; }
-  body[data-app="staff"] .kpi strong { font-size: 24px; }
-  body[data-app="staff"] h1 { font-size: 30px; }
+  body[data-app="staff"] .kpi strong { font-size: 20px; }
+  body[data-app="staff"] h1 { font-size: 22px; }
   body[data-app="staff"] .money-tiles { grid-template-columns: 1fr; }
 }
 
@@ -1141,29 +1147,30 @@ body[data-app="staff"] .tx-tag { font-size: 11px; font-weight: 700; color: #c241
   body[data-app="staff"] .desk { flex-direction: row; align-items: flex-start; }
   body[data-app="staff"] .rail {
     display: flex;
-    width: 248px;
+    width: 210px;
     flex-direction: column;
+    gap: 2px;
     overflow: visible;
     border-right: 1px solid var(--line);
     border-bottom: 0;
-    padding: 18px 12px;
+    padding: 10px 8px;
     background: #fff;
   }
-  body[data-app="staff"] .railbtn { width: 100%; }
+  body[data-app="staff"] .railbtn { width: 100%; min-height: 36px; padding: 8px 10px; gap: 6px; font-size: 13.5px; }
   body[data-app="staff"] .staff-tabs { display: none; }
-  body[data-app="staff"] .desk-main { padding: 28px 32px 48px; overflow-x: visible; }
+  body[data-app="staff"] .desk-main { padding: 16px 20px 28px; overflow-x: visible; }
   body[data-app="staff"] .pulse-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   body[data-app="staff"] .qr-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  body[data-app="staff"] .kpis { grid-template-columns: repeat(4, 1fr); gap: 10px; }
-  body[data-app="staff"] .kpi { padding: 14px; }
+  body[data-app="staff"] .kpis { grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  body[data-app="staff"] .kpi { padding: 10px 12px; }
   body[data-app="staff"] .kpi span { font-size: 12px; }
-  body[data-app="staff"] .kpi strong { font-size: 28px; }
+  body[data-app="staff"] .kpi strong { font-size: 22px; }
   body[data-app="staff"] .money-tiles { grid-template-columns: 1fr 1fr; }
   body[data-app="staff"] .sold-head,
   body[data-app="staff"] .sold-row {
     display: grid;
     grid-template-columns: 1.4fr 0.7fr 0.8fr;
-    gap: 12px;
+    gap: 8px;
     align-items: center;
     background: transparent;
     border: 0;
@@ -1171,7 +1178,7 @@ body[data-app="staff"] .tx-tag { font-size: 11px; font-weight: 700; color: #c241
     border-radius: 0;
     box-shadow: none;
     margin: 0;
-    padding: 12px 4px;
+    padding: 8px 4px;
   }
   body[data-app="staff"] .sold-head {
     color: var(--muted);
@@ -1181,6 +1188,42 @@ body[data-app="staff"] .tx-tag { font-size: 11px; font-weight: 700; color: #c241
   }
   body[data-app="staff"] .sold-row span[data-label]::before { content: none; }
 }
+
+/* Staff desk density. Higher specificity than the shared card, table, and
+   vital-stat rules, so member, Go Ninja, and public pages stay as they are.
+   Nothing here drops below 11px. Primary buttons stay at the 48px tap size;
+   form fields stay 16px so a phone does not zoom on focus. */
+body[data-app="staff"] .hq-greeting { font-size: 20px; line-height: 1.2; margin: 4px 0 2px; }
+body[data-app="staff"] .hq-header { margin: 0 0 10px; }
+body[data-app="staff"] .hq-dayline { font-size: 13px; line-height: 1.35; margin: 0 0 4px; }
+body[data-app="staff"] .lede { font-size: 13.5px; line-height: 1.35; margin: 0 0 10px; }
+body[data-app="staff"] .hero h3 { font-size: 22px; margin: 4px 0 2px; }
+body[data-app="staff"] .vital-top strong { font-size: 22px; letter-spacing: -0.02em; }
+body[data-app="staff"] .hq-tile strong { font-size: 18px; }
+body[data-app="staff"] .price { font-size: 22px; }
+body[data-app="staff"] .diff { font-size: 26px; }
+body[data-app="staff"] .pulse-stat em { font-size: 17px; }
+body[data-app="staff"] .tx-sum-total strong { font-size: 18px; }
+body[data-app="staff"] .card { padding: 12px; margin: 8px 0; }
+body[data-app="staff"] th,
+body[data-app="staff"] td { padding: 6px 6px; }
+body[data-app="staff"] .stack { gap: 8px; }
+body[data-app="staff"] .perks li { margin: 3px 0; }
+body[data-app="staff"] .note,
+body[data-app="staff"] .pin-note { padding: 10px 12px; }
+body[data-app="staff"] .hq-card { padding: 10px 12px; gap: 8px; }
+body[data-app="staff"] .hq-launch { gap: 8px; margin: 8px 0; }
+body[data-app="staff"] .hq-sub { margin: 10px 0 6px; }
+body[data-app="staff"] .vital-card-hit { padding: 10px 10px 8px; }
+body[data-app="staff"] .vital-trends { gap: 8px; }
+body[data-app="staff"] .vital-today-kicker { margin: 10px 0 0; }
+body[data-app="staff"] .home-ops { margin-top: 8px; }
+body[data-app="staff"] .tx-row { padding: 8px 10px; }
+body[data-app="staff"] .rail-logo { padding: 2px 4px 8px; }
+body[data-app="staff"] .school-bar { padding: 6px 12px; gap: 8px; }
+body[data-app="staff"] input,
+body[data-app="staff"] select,
+body[data-app="staff"] textarea { font-size: 16px; }
 
 .metrics-banner {
   display: flex;
