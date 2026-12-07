@@ -856,6 +856,19 @@ body[data-app="staff"] .rank-toggles legend,
 body[data-app="staff"] .rank-attendance legend { font-weight: 700; padding: 0 6px; }
 body[data-app="staff"] .cycle-list { margin: 8px 0 0; padding-left: 18px; }
 body[data-app="staff"] .cycle-list li { margin: 4px 0; }
+body[data-app="staff"] .cycle-skill {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .02em;
+  text-transform: uppercase;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--chip-bg, rgba(99,102,241,.14));
+  color: var(--chip-ink, #4f46e5);
+  margin-right: 4px;
+  vertical-align: 1px;
+}
 
 /* Staff desk: phone and tablet use a frosted bottom tab bar. Desktop keeps the left rail. */
 html:has(body[data-app="staff"]) { overflow-x: clip; }
@@ -1817,8 +1830,18 @@ body[data-app="staff"] .event-strip .textbtn { width: auto; min-height: 32px; }
   color: var(--blue-deep);
   border: 1px solid #bfdbfe;
 }
-.event-editor { display: grid; gap: 10px; margin: 0; }
+.event-editor { display: grid; gap: 14px; margin: 0; }
 .event-editor h2 { margin: 0; }
+.ev-form-group { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.ev-form-head {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.ev-form-hint { margin: -4px 0 2px; }
 label.portal-toggle {
   display: flex;
   align-items: flex-start;
@@ -2918,10 +2941,10 @@ h4.hq-sub { margin: 12px 0 6px; }
 .ev-cell > b { font-size: 12px; font-weight: 800; color: var(--muted); }
 .ev-cell.today { outline: 2px solid var(--accent); outline-offset: -2px; }
 .ev-cell.has { background: var(--surface-2); }
-.ev-dot { display: flex; align-items: center; gap: 5px; width: 100%; text-align: left; background: transparent; border: none; padding: 1px 2px; border-radius: 7px; cursor: pointer; font: inherit; }
-.ev-dot:hover { background: var(--accent-soft); }
-.ev-dot i { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: var(--ev, var(--accent)); }
-.ev-dot span { font-size: 11px; font-weight: 700; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ev-cal .ev-dot { display: flex; align-items: center; gap: 5px; width: 100%; min-height: 0; text-align: left; background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--ev, var(--accent)); padding: 2px 5px; border-radius: 5px; cursor: pointer; font: inherit; font-weight: 700; box-shadow: none; }
+.ev-cal .ev-dot:hover { background: var(--accent-soft); border-color: var(--ev, var(--accent)); }
+.ev-cal .ev-dot i { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: var(--ev, var(--accent)); }
+.ev-cal .ev-dot span { font-size: 11px; font-weight: 700; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ev-more { font-size: 10px; font-weight: 700; color: var(--muted); padding-left: 4px; }
 .ev-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; }
 .ev-legend-item { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 650; color: var(--muted); }
@@ -2934,7 +2957,7 @@ h4.hq-sub { margin: 12px 0 6px; }
 @media (max-width: 560px) {
   .ev-cal { gap: 3px; }
   .ev-cell { min-height: 58px; padding: 3px; }
-  .ev-dot span { font-size: 10px; }
+  .ev-cal .ev-dot span { font-size: 10px; }
 }
 
 /* Event price-tier editor (Add/Edit Event) */
