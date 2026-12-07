@@ -172,6 +172,11 @@
     // never pays anyone. GET/PUT /v1/payroll/rates, GET/POST /v1/payroll/run,
     // GET /v1/payroll/run.csv. PAYROLL_ENABLED off → preview/compute, no write.
     moneyView: 'billing',
+    // Transactions ledger filters (Financials → Transactions).
+    txFrom: '',
+    txTo: '',
+    txCat: 'all',
+    txMethod: 'all',
     payFrom: '',
     payTo: '',
     payLocation: 'all',
@@ -595,7 +600,10 @@
     if (ui.tab === 'people') return people();
     if (ui.tab === 'schedule') return schedule();
     if (ui.tab === 'shift') return myShift();
-    if (ui.tab === 'money') return moneyNav() + ((ui.moneyView || 'billing') === 'payroll' ? payrollView() : money());
+    if (ui.tab === 'money') {
+      var mv = ui.moneyView || 'billing';
+      return moneyNav() + (mv === 'payroll' ? payrollView() : mv === 'transactions' ? transactionsView() : money());
+    }
     if (ui.tab === 'inbox') return inbox();
     if (ui.tab === 'floor' && window.CrmFloorDesk) return window.CrmFloorDesk.page(floorCtx());
     if (ui.tab === 'pulse' && window.CrmPulse) return window.CrmPulse.staffPage(pulseCtx());
@@ -3177,33 +3185,136 @@
       ? '<div class="note">Sandbox billing summary. Charges are off. Collected ' + esc(uiLib.money(ui.liveBilling.tiles.collected.cents)) + '.</div>'
       : '';
     var scopeNote = (store.schoolScope || 'all') === 'all' ? '' : '<div class="note">This sample ledger is the whole sandbox. Vital Stats on Today follows ' + esc(uiLib.school(store.schoolScope).name) + '.</div>';
-    return '<h1>Financials &amp; Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote +
-      '<p class="lede">Sample month unless a finance sign-in loaded the sandbox summary. Nothing is charged.</p>' +
-      (window.CrmGrowth ? window.CrmGrowth.feePanel(studioCtx()) : '') +
-      (window.CrmHousehold ? window.CrmHousehold.panel(studioCtx()) : '') +
-      qboCard() +
-      '<div class="note">' + esc(data.tuitionNote) + '</div>' +
-      '<div class="tiles money-tiles"><div class="card"><div class="meta">Collected</div><div class="price">' + esc(uiLib.money(fin.collectedCents)) + '</div></div>' +
+    // Numbers first (This month → Income by category → Sold by → Transactions link),
+    // then the configuration panels tucked into a collapsible Settings section so the
+    // page reads as a report rather than a stack of mixed cards.
+    var tiles = '<div class="tiles money-tiles"><div class="card"><div class="meta">Collected</div><div class="price">' + esc(uiLib.money(fin.collectedCents)) + '</div></div>' +
       '<div class="card"><div class="meta">Last month</div><div class="price">' + esc(uiLib.money(fin.lastMonthCents)) + '</div></div>' +
       '<div class="card"><div class="meta">Scheduled</div><div class="price">' + esc(uiLib.money(fin.scheduledCents)) + '</div></div>' +
-      '<div class="card"><div class="meta">Past due</div><div class="price">' + esc(uiLib.money(fin.pastDueCents)) + '</div></div></div>' +
-      cardCampaignPanel() +
-      '<h2>Income categories</h2>' + fin.categories.map(function (row) {
-        return '<div class="card"><div class="split"><strong>' + esc(row.name) + '</strong><span class="tabular">' + esc(uiLib.money(row.cents)) + '</span></div><div class="bar"><span style="width:' + Math.round((row.cents / max) * 100) + '%"></span></div></div>';
-      }).join('') +
-      '<h2>Sold by</h2><div class="sold" role="table" aria-label="Sold by">' +
+      '<div class="card"><div class="meta">Past due</div><div class="price">' + esc(uiLib.money(fin.pastDueCents)) + '</div></div></div>';
+    var categories = fin.categories.map(function (row) {
+      return '<div class="card"><div class="split"><strong>' + esc(row.name) + '</strong><span class="tabular">' + esc(uiLib.money(row.cents)) + '</span></div><div class="bar"><span style="width:' + Math.round((row.cents / max) * 100) + '%"></span></div></div>';
+    }).join('');
+    var soldBy = '<div class="sold" role="table" aria-label="Sold by">' +
       '<div class="sold-row sold-head" role="row"><span role="columnheader">Name</span><span role="columnheader">Memberships</span><span role="columnheader">Amount</span></div>' +
       fin.soldBy.map(function (row) {
         return '<div class="sold-row" role="row"><span data-label="Name">' + esc(row.name) + '</span><span data-label="Memberships">' + esc(row.memberships) + '</span><span class="tabular" data-label="Amount">' + esc(uiLib.money(row.cents)) + '</span></div>';
       }).join('') + '</div>';
+    var settings = '<details class="fin-settings"><summary><span>Billing settings</span><span class="meta">Fees · household discounts · QuickBooks · card campaign</span></summary>' +
+      '<div class="fin-settings-body">' +
+      (window.CrmGrowth ? window.CrmGrowth.feePanel(studioCtx()) : '') +
+      (window.CrmHousehold ? window.CrmHousehold.panel(studioCtx()) : '') +
+      qboCard() +
+      cardCampaignPanel() +
+      '</div></details>';
+    return '<h1>Financials &amp; Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote +
+      '<p class="lede">Sample month unless a finance sign-in loaded the sandbox summary. Nothing is charged.</p>' +
+      '<div class="note">' + esc(data.tuitionNote) + '</div>' +
+      '<div class="fin-section-head"><h2>This month</h2><button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
+      tiles +
+      '<h2>Income by category</h2>' + categories +
+      '<h2>Sold by</h2>' + soldBy +
+      settings;
   }
 
   function moneyNav() {
-    var items = [['billing', 'Billing'], ['payroll', 'Payroll']];
+    var items = [['billing', 'Billing'], ['transactions', 'Transactions'], ['payroll', 'Payroll']];
     return '<div class="chips hq-subnav" aria-label="Financials">' + items.map(function (it) {
       var on = (ui.moneyView || 'billing') === it[0];
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="money-view" data-view="' + it[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(it[1]) + '</button>';
     }).join('') + '</div>';
+  }
+
+  /* ---------------------------------------------------------------------- *
+   * Transactions — a filterable ledger of every charge, refund, and credit.
+   * Reads the sample ledger (CrmQboExport.QBO_SANDBOX_LINES) and filters by
+   * date range, revenue category, payment method, and the header school scope.
+   * Preview only — these are sample rows; nothing here charges or posts.
+   * ---------------------------------------------------------------------- */
+
+  // Revenue-category labels, keyed by the same ids the ledger + QBO export use.
+  var TX_CATEGORIES = [
+    ['tuition', 'Tuition', 'LVLUP'], ['events', 'Events', 'LVLUP'], ['tournaments', 'Tournaments', 'LVLUP'],
+    ['retail', 'Retail / Pro Shop', 'LVLUP'], ['private_lessons', 'Private Lessons', 'LVLUP'], ['lvlup_parties', 'Birthday Parties', 'LVLUP'],
+    ['gn_classes', 'Classes', 'GO NINJA'], ['gn_after_school', 'After School', 'GO NINJA'], ['gn_summer_camp', 'Summer Camp', 'GO NINJA'],
+    ['gn_events', 'Events', 'GO NINJA'], ['gn_parties', 'Birthday Parties', 'GO NINJA'], ['gn_retail', 'Retail', 'GO NINJA'],
+  ];
+  function txCatLabel(id) {
+    var row = TX_CATEGORIES.filter(function (c) { return c[0] === id; })[0];
+    return row ? row[1] : id;
+  }
+  function txAllRows() {
+    var src = window.LvlupQbo || window.CrmQboExport;
+    if (!src || !src.QBO_SANDBOX_LINES) return [];
+    var lines = typeof src.QBO_SANDBOX_LINES === 'function' ? src.QBO_SANDBOX_LINES() : src.QBO_SANDBOX_LINES;
+    return Array.isArray(lines) ? lines : [];
+  }
+  function txNet(row) {
+    return (row.grossCents || 0) - (row.refundCents || 0) - (row.creditCents || 0);
+  }
+  function txFiltered() {
+    var from = ui.txFrom || '';
+    var to = ui.txTo || '';
+    var cat = ui.txCat || 'all';
+    var method = ui.txMethod || 'all';
+    return txAllRows().filter(function (row) {
+      if (!inView(row.locationId)) return false;
+      if (from && row.on < from) return false;
+      if (to && row.on > to) return false;
+      if (cat !== 'all' && row.categoryId !== cat) return false;
+      if (method !== 'all' && (row.method || 'card') !== method) return false;
+      return true;
+    }).sort(function (a, b) { return a.on < b.on ? 1 : a.on > b.on ? -1 : 0; });
+  }
+
+  function txCategorySelect() {
+    var sel = ui.txCat || 'all';
+    function opt(v, label) { return '<option value="' + esc(v) + '"' + (sel === v ? ' selected' : '') + '>' + esc(label) + '</option>'; }
+    var byBrand = { LVLUP: [], 'GO NINJA': [] };
+    TX_CATEGORIES.forEach(function (c) { byBrand[c[2]].push(c); });
+    function group(brand) {
+      return '<optgroup label="' + esc(brand === 'LVLUP' ? 'LVLUP' : 'Go Ninja') + '">' +
+        byBrand[brand].map(function (c) { return opt(c[0], c[1]); }).join('') + '</optgroup>';
+    }
+    return '<select id="tx-cat">' + opt('all', 'All categories') + group('LVLUP') + group('GO NINJA') + '</select>';
+  }
+
+  function transactionsView() {
+    var rows = txFiltered();
+    var total = rows.reduce(function (sum, r) { return sum + txNet(r); }, 0);
+    var method = ui.txMethod || 'all';
+    function methodOpt(v, label) { return '<option value="' + esc(v) + '"' + (method === v ? ' selected' : '') + '>' + esc(label) + '</option>'; }
+    var scopeName = (store.schoolScope || 'all') === 'all' ? 'All schools' : uiLib.school(store.schoolScope).name;
+    var filterBar = '<div class="card tx-filters"><div class="tx-filter-grid">' +
+      '<label>From<input id="tx-from" type="date" value="' + esc(ui.txFrom || '') + '"></label>' +
+      '<label>To<input id="tx-to" type="date" value="' + esc(ui.txTo || '') + '"></label>' +
+      '<label>Category' + txCategorySelect() + '</label>' +
+      '<label>Method<select id="tx-method">' + methodOpt('all', 'All methods') + methodOpt('card', 'Card') + methodOpt('cash', 'Cash') + methodOpt('check', 'Check') + '</select></label>' +
+      '</div><div class="tx-filter-actions"><button type="button" class="big primary" data-act="tx-filter">Apply filters</button>' +
+      '<button type="button" class="chip" data-act="tx-quick" data-range="nov">November</button>' +
+      '<button type="button" class="chip" data-act="tx-quick" data-range="all">All dates</button>' +
+      '<button type="button" class="textbtn" data-act="tx-clear">Clear</button></div></div>';
+    var summary = '<div class="tx-summary"><div><span class="meta">' + rows.length + (rows.length === 1 ? ' transaction' : ' transactions') + ' · ' + esc(scopeName) + '</span></div>' +
+      '<div class="tx-sum-total"><span class="meta">Net total</span><strong class="tabular">' + esc(uiLib.money(total)) + '</strong></div></div>';
+    var list = rows.length ? '<div class="tx-table" role="table" aria-label="Transactions">' +
+      '<div class="tx-row tx-head" role="row"><span role="columnheader">Date</span><span role="columnheader">Description</span><span role="columnheader">Category</span><span role="columnheader">School</span><span role="columnheader">Method</span><span role="columnheader" class="tx-amt-h">Amount</span></div>' +
+      rows.map(function (r) {
+        var net = txNet(r);
+        var isRefund = net < 0 || (r.refundCents || 0) > 0;
+        var school = uiLib.school(r.locationId);
+        return '<div class="tx-row" role="row">' +
+          '<span class="tabular" data-label="Date">' + esc(r.on) + '</span>' +
+          '<span data-label="Description">' + esc(r.memo || '') + (r.creditCents ? ' <span class="tx-tag">credit ' + esc(uiLib.money(r.creditCents)) + '</span>' : '') + '</span>' +
+          '<span data-label="Category"><span class="tx-cat-chip">' + esc(txCatLabel(r.categoryId)) + '</span></span>' +
+          '<span data-label="School">' + esc((school && school.name) || r.locationId) + '</span>' +
+          '<span data-label="Method" class="tx-method">' + esc(r.method || 'card') + '</span>' +
+          '<span class="tabular tx-amt' + (isRefund ? ' tx-neg' : '') + '" data-label="Amount">' + esc(uiLib.money(net)) + '</span>' +
+          '</div>';
+      }).join('') + '</div>'
+      : '<p class="quiet">No transactions match these filters.</p>';
+    return '<h1>Transactions</h1>' + uiLib.liveNote(ui.liveNote) +
+      '<p class="lede">Every charge, refund, and credit. Filter by date, category, method, or the school in the header. Sample rows — nothing here charges or posts.</p>' +
+      filterBar + summary + list;
   }
 
   /* ---------------------------------------------------------------------- *
@@ -6109,7 +6220,30 @@
     }
     // --- Financials → Payroll (record / calc / export only; never pays) ---
     if (act === 'money-view') {
-      ui.moneyView = el.getAttribute('data-view') === 'payroll' ? 'payroll' : 'billing';
+      var mvPick = el.getAttribute('data-view');
+      ui.moneyView = (mvPick === 'payroll' || mvPick === 'transactions') ? mvPick : 'billing';
+      render();
+      return;
+    }
+    if (act === 'tx-filter') {
+      ui.txFrom = (document.getElementById('tx-from') || {}).value || '';
+      ui.txTo = (document.getElementById('tx-to') || {}).value || '';
+      ui.txCat = (document.getElementById('tx-cat') || {}).value || 'all';
+      ui.txMethod = (document.getElementById('tx-method') || {}).value || 'all';
+      if (ui.txFrom && ui.txTo && ui.txTo < ui.txFrom) { toast('bad', 'The end date is before the start date.'); return; }
+      render();
+      return;
+    }
+    if (act === 'tx-clear') {
+      ui.txFrom = ''; ui.txTo = ''; ui.txCat = 'all'; ui.txMethod = 'all';
+      render();
+      return;
+    }
+    if (act === 'tx-quick') {
+      var q = el.getAttribute('data-range') || '';
+      if (q === 'nov') { ui.txFrom = '2026-11-01'; ui.txTo = '2026-11-30'; }
+      else if (q === 'all') { ui.txFrom = ''; ui.txTo = ''; }
+      ui.txCat = ui.txCat || 'all';
       render();
       return;
     }
