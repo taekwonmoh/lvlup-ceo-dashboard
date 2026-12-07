@@ -2369,24 +2369,22 @@
       showInLvlupMemberPortal: ui.eventPortal === true,
     });
     var livePill = rules.isCrossBrandLvlupOffer(preview) ? '<span class="badge portal">Shown to LVLUP members</span>' : '';
-    return '<form class="card event-editor" role="dialog" aria-labelledby="event-editor-title" data-event-editor="' + esc(ui.eventEditor) + '">' +
-      '<h2 id="event-editor-title">' + (editing ? 'Edit event' : 'New event') + '</h2>' +
-      '<label class="portal-toggle"><input id="event-portal" type="checkbox"' + (ui.eventPortal ? ' checked' : '') + '>' +
-      '<span><strong>Also show in LVLUP Member Portal</strong>' + livePill +
-      '<small>On by default for Summer Camp and Parents\' Night Out at Go Ninja Waunakee and Go Ninja Verona. You can change it for any event.</small></span></label>' +
-      eventBookingFields() +
-      '<label>Name<input id="event-name" value="' + esc(ui.eventName) + '" placeholder="Summer Camp"></label>' +
-      '<label>Location<select id="event-location">' + eventOption('all', 'All schools', ui.eventLocation) + data.schools.map(function (row) {
-        return eventOption(row.id, row.name, ui.eventLocation);
-      }).join('') + '</select></label>' +
-      '<label>Type<select id="event-type">' + types.map(function (type) {
+    function group(title, body, hint) {
+      return '<div class="ev-form-group"><h3 class="ev-form-head">' + esc(title) + '</h3>' +
+        (hint ? '<p class="meta ev-form-hint">' + esc(hint) + '</p>' : '') + body + '</div>';
+    }
+    var basics = '<label>Name<input id="event-name" value="' + esc(ui.eventName) + '" placeholder="Summer Camp"></label>' +
+      '<div class="event-grid"><label>Type<select id="event-type">' + types.map(function (type) {
         return eventOption(type, type, ui.eventType);
       }).join('') + '</select></label>' +
-      '<div class="event-grid"><label>Start date<input id="event-date" type="date" value="' + esc(ui.eventDate) + '"></label>' +
+      '<label>Location<select id="event-location">' + eventOption('all', 'All schools', ui.eventLocation) + data.schools.map(function (row) {
+        return eventOption(row.id, row.name, ui.eventLocation);
+      }).join('') + '</select></label></div>';
+    var when = '<div class="event-grid"><label>Start date<input id="event-date" type="date" value="' + esc(ui.eventDate) + '"></label>' +
       '<label>Start time<input id="event-time" type="time" value="' + esc(ui.eventTime) + '"></label></div>' +
       '<div class="event-grid"><label>End date<input id="event-end-date" type="date" value="' + esc(ui.eventEndDate) + '"></label>' +
-      '<label>End time<input id="event-end-time" type="time" value="' + esc(ui.eventEndTime) + '"></label></div>' +
-      '<label>Add photo<input id="event-photo" value="' + esc(ui.eventPhoto) + '" placeholder="https://… or a storage path" autocomplete="off"></label>' +
+      '<label>End time<input id="event-end-time" type="time" value="' + esc(ui.eventEndTime) + '"></label></div>';
+    var media = '<label>Add photo<input id="event-photo" value="' + esc(ui.eventPhoto) + '" placeholder="https://… or a storage path" autocomplete="off"></label>' +
       '<p class="meta">A link or storage path. The image is referenced, not uploaded from this preview.</p>' +
       '<label>Availability display<select id="event-spots">' +
         eventOption('precise', 'Show precise spots left', ui.eventSpots) +
@@ -2394,18 +2392,28 @@
         eventOption('limited', 'Show “Limited space available”', ui.eventSpots) +
         eventOption('none', 'Show nothing', ui.eventSpots) +
       '</select></label>' +
-      '<p class="meta">Cosmetic only. Booking always stops at the true capacity.</p>' +
+      '<p class="meta">Cosmetic only. Booking always stops at the true capacity.</p>';
+    var visibility = '<label class="portal-toggle"><input id="event-portal" type="checkbox"' + (ui.eventPortal ? ' checked' : '') + '>' +
+      '<span><strong>Also show in LVLUP Member Portal</strong>' + livePill +
+      '<small>On by default for Summer Camp and Parents\' Night Out at Go Ninja Waunakee and Go Ninja Verona. You can change it for any event.</small></span></label>' +
       '<label class="checkline"><input id="event-hidden" type="checkbox"' + (ui.eventHidden ? ' checked' : '') + '>Hide from students (keep off the member site)</label>' +
-      '<label class="checkline"><input id="event-featured" type="checkbox"' + (ui.eventFeatured ? ' checked' : '') + '>Featured (pin to the top)</label>' +
-      (window.CrmRankEvents ? window.CrmRankEvents.editorHtml({
+      '<label class="checkline"><input id="event-featured" type="checkbox"' + (ui.eventFeatured ? ' checked' : '') + '>Featured (pin to the top)</label>';
+    var rankBlock = (window.CrmRankEvents ? window.CrmRankEvents.editorHtml({
         rankAdvancement: ui.eventRankAdvancement === true,
         tournament: ui.eventTournament === true,
         attendance: ui.eventAttendance || {},
         tourneyPicks: ui.eventTour || {},
         people: uiLib.people(),
         esc: esc,
-      }) : '') +
-      eventTierEditor() +
+      }) : '') + eventTierEditor();
+    return '<form class="card event-editor" role="dialog" aria-labelledby="event-editor-title" data-event-editor="' + esc(ui.eventEditor) + '">' +
+      '<h2 id="event-editor-title">' + (editing ? 'Edit event' : 'New event') + '</h2>' +
+      group('Basics', basics) +
+      group('When', when) +
+      group('Capacity & booking', eventBookingFields()) +
+      group('Photo & display', media) +
+      group('Visibility', visibility) +
+      (rankBlock ? group('Advanced', rankBlock, 'Rank advancement, tournament credit, and plan/tier access.') : '') +
       '<div class="event-actions"><button type="button" class="big primary" data-act="event-save">' + (editing ? 'Save event' : 'Add event') + '</button>' +
       '<button type="button" class="big" data-act="event-cancel">Cancel</button>' +
       (editing ? '<button type="button" class="big danger" data-act="event-delete" data-id="' + esc(ui.eventEditor) + '">Delete</button>' : '') +
@@ -2648,9 +2656,13 @@
     }).join('');
     var rows = listedEvents();
     var editor = ui.eventFocus ? '' : eventEditor();
+    // Go Ninja runs on a separate calendar and has no ATA testing cycles, so the testing-cycle
+    // + curriculum card only shows for LVLUP schools (or All schools).
+    var evScope = store.schoolScope || 'all';
+    var isGoNinjaScope = evScope === 'goninjaW' || evScope === 'goninjaV';
     return '<section class="event-section"><div class="event-head"><h2>Events</h2>' +
       '<p class="lede">Go Ninja Waunakee and Go Ninja Verona Summer Camps and Parents\' Night Out can show in the LVLUP Member Portal. Added events are a preview and never charge.</p></div>' +
-      (window.CrmRankEvents ? window.CrmRankEvents.cycleCardHtml(esc) : '') +
+      ((!isGoNinjaScope && window.CrmRankEvents) ? window.CrmRankEvents.cycleCardHtml(esc) : '') +
       '<div class="event-tools"><div class="chips" aria-label="Event filter">' + chips + '</div></div>' +
       editor +
       eventsCalendar() +
