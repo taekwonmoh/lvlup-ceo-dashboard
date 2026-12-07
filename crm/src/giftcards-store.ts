@@ -8,9 +8,12 @@
  *   - GET  /v1/giftcards/:code           → one card + its ledger
  *   - POST /v1/giftcards                 → issue; GATED by GIFT_CARDS_ENABLED
  *   - POST /v1/giftcards/:code/redeem    → redeem; GATED by GIFT_CARDS_ENABLED
+ *   - POST /v1/giftcards/:code/void      → deactivate (lost / refunded / fraud); GATED
  *
  * Staff/admin only. While the gate is off, writes return { disabled: true } and
  * persist nothing (reads still work). The code is an opaque GIFT-XXXX-XXXX handle.
+ * Voiding sets status='void' so the card can no longer be redeemed; it keeps the
+ * remaining balance on record and never deletes the card or its ledger.
  */
 import { randomInt } from 'node:crypto';
 import { CrmError } from './errors.ts';
@@ -88,7 +91,7 @@ export function isGiftcardsPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'giftcards') return false;
   if (parts.length === 2) return method === 'GET' || method === 'POST';
   if (parts.length === 3) return method === 'GET';
-  if (parts.length === 4 && parts[3] === 'redeem') return method === 'POST';
+  if (parts.length === 4 && (parts[3] === 'redeem' || parts[3] === 'void')) return method === 'POST';
   return false;
 }
 
@@ -221,6 +224,41 @@ export async function handleGiftcards(input: {
       rethrowDb(err);
     }
     return { status: 200, body: { appliedCents: applied, remainingCents: remaining, enabled: true as const, persisted: true as const, charged: false as const } };
+  }
+
+  // POST /v1/giftcards/:code/void — deactivate a card (lost / refunded / fraud)
+  if (method === 'POST' && parts.length === 4 && parts[3] === 'void') {
+    const code = assertCodeShape(normalizeCode(parts[2]));
+    const reason = cleanText(input.body.reason || input.body.memo, 120) || 'Voided';
+
+    // Existence + state check runs regardless of the gate.
+    const card = await loadCard(pool, code);
+    if (!card) throw new CrmError(404, 'not_found', 'No gift card with that code.');
+    if (card.status === 'void') throw new CrmError(409, 'already_void', 'This card is already void.');
+
+    if (!enabled) {
+      return { status: 200, body: { enabled: false as const, persisted: false as const, disabled: true as const, charged: false as const } };
+    }
+
+    const remaining = Number(card.balance_cents);
+    try {
+      // Only void a card that is still active (guards a concurrent redeem/void race).
+      const upd = await pool.query(
+        `update gift_cards set status = 'void' where code = $1 and status = 'active'`,
+        [code],
+      );
+      if (!upd.rowCount) throw new CrmError(409, 'balance_changed', 'The card changed; try again.');
+      // Record the void in the ledger (zero amount; the balance stays on record).
+      await pool.query(
+        `insert into gift_card_transactions (card_code, kind, amount_cents, memo, created_by)
+         values ($1, 'void', 0, $2, $3)`,
+        [code, reason, input.actor.email || null],
+      );
+    } catch (err) {
+      if (err instanceof CrmError) throw err;
+      rethrowDb(err);
+    }
+    return { status: 200, body: { code, status: 'void', remainingCents: remaining, enabled: true as const, persisted: true as const, charged: false as const } };
   }
 
   throw new CrmError(404, 'not_found', 'Unknown gift card route.');
