@@ -307,6 +307,7 @@
 
   var startParams = new URLSearchParams(location.search);
   if (startParams.get('tab') === 'schedule' || location.hash === '#schedule') ui.tab = 'schedule';
+  if (startParams.get('tab') === 'events' || location.hash === '#events') ui.tab = 'events';
   if (startParams.get('view') === 'week' || startParams.get('view') === 'day' || startParams.get('view') === 'month') ui.view = startParams.get('view');
   if (startParams.get('manager') === '1' && window.CrmScheduler) {
     ui.tab = 'schedule';
@@ -360,19 +361,20 @@
   if (startParams.get('filter') === 'portal' || startParams.get('filter') === 'cross-brand') ui.eventFilter = 'portal';
   if (startParams.get('parties') === 'list') ui.partyScreen = 'list';
   if (startParams.get('event')) openEventEditor(startParams.get('event'), true);
-  if (ui.eventEditor || ui.eventFilter === 'portal' || startParams.get('pane') === 'events') ui.schedPane = 'events';
+  if (ui.eventEditor || ui.eventFilter === 'portal' || startParams.get('pane') === 'events') ui.tab = 'events';
 
   var TABS = [
     ['today', 'Today', 'home', 'Today'],
     ['people', 'Members & Leads', 'users', 'Members'],
-    ['schedule', 'Schedule & Events', 'calendar', 'Schedule'],
+    ['schedule', 'Schedule', 'calendar', 'Schedule'],
+    ['events', 'Events', 'calendar', 'Events'],
     ['shift', 'My Shift', 'clock', 'My Shift'],
     ['floor', 'Door & money', 'check', 'Floor'],
     ['money', 'Financials & Billing', 'chart', 'Billing'],
     ['inbox', 'Messages & Automations', 'message', 'Messages'],
     ['pulse', 'Class pulse', 'star', 'Pulse'],
   ];
-  var BOTTOM = ['today', 'people', 'schedule', 'shift'];
+  var BOTTOM = ['today', 'people', 'schedule', 'events'];
 
   function save() { uiLib.save(store); }
   function toast(tone, text) { ui.toast = { tone: tone, text: text }; render(); }
@@ -599,6 +601,7 @@
     if (ui.partyScreen && ui.tab === 'today') return partyScreen();
     if (ui.tab === 'people') return people();
     if (ui.tab === 'schedule') return schedule();
+    if (ui.tab === 'events') return eventsHome();
     if (ui.tab === 'shift') return myShift();
     if (ui.tab === 'money') {
       var mv = ui.moneyView || 'billing';
@@ -748,7 +751,7 @@
 
   function bottomNav() {
     var primary = TABS.filter(function (tab) { return BOTTOM.indexOf(tab[0]) >= 0; });
-    var moreOn = ui.moreOpen || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pulse';
+    var moreOn = ui.moreOpen || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pulse';
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
       uiLib.icon('grid') + '<span>More</span></button>';
@@ -756,8 +759,8 @@
 
   function moreSheet() {
     if (!ui.moreOpen) return '';
-    var rows = TABS.filter(function (tab) { return tab[0] === 'floor' || tab[0] === 'money' || tab[0] === 'inbox'; });
-    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">Door, billing, messages, and the class pulse stay one tap away.</p>' +
+    var rows = TABS.filter(function (tab) { return tab[0] === 'shift' || tab[0] === 'floor' || tab[0] === 'money' || tab[0] === 'inbox'; });
+    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">Your shift, the door, billing, messages, and the class pulse stay one tap away.</p>' +
       rows.map(function (tab) {
         return '<button type="button" class="big' + (ui.tab === tab[0] ? ' primary' : '') + '" data-act="tab" data-tab="' + tab[0] + '">' + esc(tab[1]) + '</button>';
       }).join('') +
@@ -2648,27 +2651,72 @@
       '</div>';
   }
 
-  function eventsSection() {
+  // Capacity + registration summary row for the Events dashboard.
+  function eventManageRow(row) {
+    var place = row.locationId ? (uiLib.school(row.locationId).name || row.locationId) : 'All schools';
+    var when = rules.prettyDate(row.date) + (row.endDate && row.endDate !== row.date ? ' – ' + rules.prettyDate(row.endDate) : '') + ' · ' + rules.prettyTime(row.time);
+    var reg = Math.max(0, Number(row.registered) || 0);
+    var cap = Math.max(0, Number(row.capacity) || 0);
+    var wait = Math.max(0, Number(row.waitlist) || 0);
+    var pct = cap ? Math.min(100, Math.round((reg / cap) * 100)) : 0;
+    var full = cap && reg >= cap;
+    var capText = cap
+      ? (full ? 'Full' + (wait ? ' · ' + wait + ' waitlisted' : '') : Math.max(0, cap - reg) + ' spots left')
+      : 'No cap set';
+    var memberCents = Number(row.memberPriceCents) || 0;
+    var guestCents = Number(row.nonMemberPriceCents) || 0;
+    var priceBits = [];
+    if (memberCents) priceBits.push('Members ' + uiLib.money(memberCents));
+    if (guestCents) priceBits.push('Guests ' + uiLib.money(guestCents));
+    var priceLine = priceBits.length ? '<div class="meta ev-manage-price">' + esc(priceBits.join(' · ')) + '</div>' : '';
+    var pill = rules.isCrossBrandLvlupOffer(row) ? '<span class="badge portal">LVLUP portal</span>' : '';
+    var featured = row.featured ? '<span class="badge portal">Featured</span>' : '';
+    var hidden = row.hiddenFromStudents ? '<span class="badge">Hidden</span>' : '';
+    var rankPills = window.CrmRankEvents ? window.CrmRankEvents.eventBadges(row, esc) : '';
+    return '<article class="card ev-manage ' + (row.brand === 'goninja' ? 'goninja' : 'lvlup') + (full ? ' is-full' : '') + '">' +
+      '<span class="ev-swatch" style="--ev:' + eventLocColor(row.locationId) + '" aria-hidden="true"></span>' +
+      '<div class="ev-manage-top"><div class="ev-manage-head">' +
+      '<div class="event-pills"><span class="badge">' + esc(row.type) + '</span>' + pill + featured + hidden + rankPills + '</div>' +
+      '<h3>' + esc(row.title) + '</h3><div class="meta">' + esc(when) + '</div><div class="meta">' + esc(place) + '</div>' + priceLine + '</div>' +
+      '<div class="ev-cap"><div class="ev-cap-num"><strong>' + reg + '</strong><span>/ ' + (cap || '∞') + '</span></div>' +
+      '<div class="meta">' + esc(capText) + '</div></div></div>' +
+      '<div class="ev-cap-bar" aria-hidden="true"><i style="width:' + pct + '%"></i></div>' +
+      '<div class="event-actions"><button type="button" class="big primary" data-act="event-jump" data-id="' + esc(row.id) + '">Manage &amp; roster</button>' +
+      '<button type="button" class="big" data-act="event-edit" data-id="' + esc(row.id) + '">Edit</button>' +
+      '<button type="button" class="big" data-act="copy-event-link" data-url="' + esc(row.publicUrl || rules.publicEventUrl(row.brand, row.slug)) + '">Copy link</button></div></article>';
+  }
+
+  function eventsHome() {
     var filters = [['all', 'All events'], ['school', 'This school'], ['portal', 'Shown to LVLUP members']];
     var chips = filters.map(function (row) {
       var on = ui.eventFilter === row[0];
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="event-filter" data-filter="' + row[0] + '"' + (on ? ' aria-pressed="true"' : '') + '>' + esc(row[1]) + '</button>';
     }).join('');
     var rows = listedEvents();
+    var today = store.today;
+    var upcoming = rows.filter(function (r) { return (r.endDate || r.date) >= today; });
+    var past = rows.filter(function (r) { return (r.endDate || r.date) < today; });
     var editor = ui.eventFocus ? '' : eventEditor();
-    // Go Ninja runs on a separate calendar and has no ATA testing cycles, so the testing-cycle
-    // + curriculum card only shows for LVLUP schools (or All schools).
+    var where = (store.schoolScope || 'all') === 'all' ? 'All Schools' : uiLib.school(store.schoolScope).name;
     var evScope = store.schoolScope || 'all';
     var isGoNinjaScope = evScope === 'goninjaW' || evScope === 'goninjaV';
-    return '<section class="event-section"><div class="event-head"><h2>Events</h2>' +
-      '<p class="lede">Go Ninja Waunakee and Go Ninja Verona Summer Camps and Parents\' Night Out can show in the LVLUP Member Portal. Added events are a preview and never charge.</p></div>' +
-      ((!isGoNinjaScope && window.CrmRankEvents) ? window.CrmRankEvents.cycleCardHtml(esc) : '') +
+    function section(title, list, emptyText) {
+      return '<h2 class="ev-sec">' + esc(title) + ' <span class="ev-sec-n">' + list.length + '</span></h2>' +
+        (list.length ? '<div class="ev-manage-list">' + list.map(eventManageRow).join('') + '</div>' : '<p class="quiet">' + esc(emptyText) + '</p>');
+    }
+    var head = '<div class="sched-head"><div class="sched-title"><h1>Events</h1>' +
+      '<p class="lede">' + esc(where) + '. Camps, tournaments, parties, belt tests, and nights out — managed here, separate from the class schedule. Added events are a preview and never charge.</p></div>' +
+      '<button type="button" class="big primary sched-add" data-act="event-new">+ Create event</button></div>';
+    return '<div class="events-page">' + head + uiLib.liveNote(ui.liveNote) +
       '<div class="event-tools"><div class="chips" aria-label="Event filter">' + chips + '</div></div>' +
       editor +
+      section('Upcoming', upcoming, 'No upcoming events in this filter.') +
+      (past.length ? '<details class="ev-past"><summary>Past events <span class="ev-sec-n">' + past.length + '</span></summary>' +
+        '<div class="ev-manage-list">' + past.map(eventManageRow).join('') + '</div></details>' : '') +
+      '<details class="ev-calendar-wrap"><summary>Calendar view' + (isGoNinjaScope ? '' : ' &amp; testing cycles') + '</summary>' +
       eventsCalendar() +
-      '<div class="event-board"><div class="event-list">' +
-      (rows.length ? rows.map(eventCard).join('') : '<p class="quiet">No events in this filter.</p>') +
-      '</div></div></section>';
+      ((!isGoNinjaScope && window.CrmRankEvents) ? window.CrmRankEvents.cycleCardHtml(esc) : '') +
+      '</details></div>';
   }
 
   function schedule() {
@@ -2697,13 +2745,8 @@
     var manager = window.CrmScheduler ? window.CrmScheduler.panelHtml(schedCtx()) : '';
     var ready = window.CrmScheduler ? window.CrmScheduler.readyHtml(uiLib.people(), store.today, esc, inView) : '';
     var formOpen = ui.schedOpen === 'new' || ui.schedOpen === 'edit' || ui.schedOpen === 'exceptions';
-    var classesOn = ui.schedPane !== 'events';
-    var switcher = '<div class="sched-switch" role="tablist" aria-label="Classes or events">' +
-      '<button type="button" role="tab" class="' + (classesOn ? 'on' : '') + '" data-act="sched-pane" data-pane="classes" aria-selected="' + (classesOn ? 'true' : 'false') + '">Classes</button>' +
-      '<button type="button" role="tab" class="' + (classesOn ? '' : 'on') + '" data-act="sched-pane" data-pane="events" aria-selected="' + (classesOn ? 'false' : 'true') + '">Events</button></div>';
-    var head = '<div class="sched-head"><div class="sched-title"><h1>Schedule &amp; Events</h1>' +
-      '<p class="lede">' + esc(scheduleWhere) + '. ' + (classesOn ? 'Tap a class for the sample roster.' : 'Camps, tests, and nights out for this school.') + '</p></div>' +
-      '<button type="button" class="big primary sched-add" data-act="event-new">+ Event</button></div>';
+    var head = '<div class="sched-head"><div class="sched-title"><h1>Schedule</h1>' +
+      '<p class="lede">' + esc(scheduleWhere) + '. Tap a class for the sample roster. Camps, tests, and parties live in Events.</p></div></div>';
     var classPane = '<p class="note sched-note">👀 This is the live class list families book from in their app — changes here are what they see.</p>' +
       (window.CrmRankEvents ? window.CrmRankEvents.privateLessonHtml(esc, store.privateLessonClasses, { live: uiLib.dataMode() === 'live' }) : '') +
       (formOpen ? manager : '') +
@@ -2713,7 +2756,7 @@
       ready +
       (shifts ? '<h2>Sandbox shifts</h2>' + shifts : '') +
       '<h2>Bookings and waitlist</h2>' + bookingList();
-    return '<div class="sched-page">' + head + uiLib.liveNote(ui.liveNote) + switcher + (classesOn ? classPane : eventsSection()) + '</div>';
+    return '<div class="sched-page">' + head + uiLib.liveNote(ui.liveNote) + classPane + '</div>';
   }
 
   function dayStrip() {
@@ -6500,8 +6543,8 @@
     if (act === 'sched-pane') { ui.schedPane = el.getAttribute('data-pane') === 'events' ? 'events' : 'classes'; render(); return; }
     if (act === 'pick-day') { ui.day = el.getAttribute('data-date'); ui.view = 'day'; ui.schedPane = 'classes'; render(); return; }
     if (act === 'duplicate') { duplicate(el.getAttribute('data-id')); return; }
-    if (act === 'event-new') { ui.schedPane = 'events'; ui.eventFocus = ''; openEventEditor('new'); return; }
-    if (act === 'event-edit') { ui.schedPane = 'events'; openEventEditor(el.getAttribute('data-id')); return; }
+    if (act === 'event-new') { ui.tab = 'events'; ui.eventFocus = ''; openEventEditor('new'); return; }
+    if (act === 'event-edit') { ui.tab = 'events'; openEventEditor(el.getAttribute('data-id')); return; }
     if (act === 'event-cancel') { ui.eventEditor = ''; ui.eventFocus = ''; render(); return; }
     if (act === 'event-filter') { ui.eventFilter = el.getAttribute('data-filter') || 'all'; render(); return; }
     if (act === 'event-cal-prev') { shiftEventMonth(-1); render(); return; }
