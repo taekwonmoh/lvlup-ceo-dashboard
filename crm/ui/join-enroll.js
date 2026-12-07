@@ -2,7 +2,7 @@
  *
  * A student who finished their trial scans the studio QR → this page. They see the school's
  * memberships (from GET /v1/public/enroll/plans), pick one + a term, enter their info, and
- * enroll (POST /v1/public/enroll). While the enroll gate is OFF (shipped), the server returns
+ * enroll (POST /v1/public/enroll/member). While the enroll gate is OFF (shipped), the server returns
  * a QUOTE preview and creates nothing; the page shows the price + the $100 trial credit and
  * says a coach will finish it. No raw card is ever collected on the page — card capture is
  * the processor's own tokenizer (Accept.js), wired on at go-live. Nothing here charges.
@@ -79,7 +79,7 @@
         render(); return;
       }
       state.busy = true; render();
-      apiPost('/v1/public/enroll', body).then(function (res) {
+      apiPost('/v1/public/enroll/member', body).then(function (res) {
         state.busy = false;
         if (res && (res.quote || res.persisted)) { state.result = { preview: !res.persisted, disabled: !!res.disabled, quote: res.quote, memberId: res.memberId }; state.error = ''; }
         else state.error = (res && res.error && res.error.message) || 'We could not start your enrollment. Please see the front desk.';
