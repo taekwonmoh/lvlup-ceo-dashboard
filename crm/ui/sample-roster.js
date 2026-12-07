@@ -327,6 +327,57 @@
     });
   }
 
+  var GUARDIAN_FIRST = ['Morgan', 'Quinn', 'Rowan', 'Skyler', 'Harper', 'Reese', 'Cameron', 'Drew'];
+  var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  // Group the generated roster into fictional families. Names stay as assigned.
+  // Every 8th person in a school is left unlinked so a profile can start a family.
+  function assignFamilies(bucket) {
+    var bySchool = {};
+    var schoolOrder = [];
+    bucket.members.forEach(function (member) {
+      member.familyId = '';
+      if (!bySchool[member.school]) {
+        bySchool[member.school] = [];
+        schoolOrder.push(member.school);
+      }
+      bySchool[member.school].push(member);
+    });
+    var families = [];
+    schoolOrder.forEach(function (school) {
+      var list = bySchool[school];
+      var cursor = 0;
+      var seq = 0;
+      var previous = null;
+      while (cursor < list.length) {
+        seq += 1;
+        if (seq % 8 === 0) {
+          cursor += 1;
+          continue;
+        }
+        var size = seq % 2 === 0 ? 3 : 2;
+        var group = list.slice(cursor, cursor + size);
+        if (group.length < 2 && previous) {
+          group.forEach(function (member) { member.familyId = previous.id; });
+          cursor += group.length;
+          continue;
+        }
+        var primary = group[0];
+        var fam = {
+          id: 'fam-' + school + '-' + String(seq).padStart(3, '0'),
+          name: primary.first + ' ' + primary.last + ' family',
+          school: school,
+          guardian: seq % 2 === 1 ? { first: GUARDIAN_FIRST[seq % GUARDIAN_FIRST.length], last: primary.last } : null,
+        };
+        group.forEach(function (member) { member.familyId = fam.id; });
+        families.push(fam);
+        previous = fam;
+        cursor += group.length;
+      }
+    });
+    bucket.families = families;
+  }
+
   function assignNames(members) {
     if (S1.length * S2.length < members.length) fail('Name mixer is smaller than the roster.');
     var rng = mulberry32(0x5eed2026);
@@ -387,8 +438,9 @@
     var bookings = buildBookings(config, bucket);
     assignAcademy(config, bucket);
     assignNames(bucket.members);
+    assignFamilies(bucket);
     if (sameWeekTwice(bookings)) fail('A sample camper is booked twice in the same week.');
-    return { config: config, members: bucket.members, byId: bucket.byId, bookings: bookings };
+    return { config: config, members: bucket.members, byId: bucket.byId, bookings: bookings, families: bucket.families };
   }
 
   var cache = null;
@@ -682,6 +734,169 @@
       bulkBar + '</div>';
   }
 
+  function familyById(id) {
+    var found = null;
+    (built().families || []).forEach(function (fam) { if (fam.id === id) found = fam; });
+    return found;
+  }
+
+  function membersOf(familyId) {
+    if (!familyId) return [];
+    return built().members.filter(function (member) { return member.familyId === familyId; });
+  }
+
+  function familyIdOf(member, ui) {
+    if (!member) return '';
+    var links = ui && ui.familyLinks;
+    if (links && Object.prototype.hasOwnProperty.call(links, member.id)) return links[member.id] || '';
+    var cached = built().byId[member.id];
+    if (cached) return cached.familyId || '';
+    return member.familyId || '';
+  }
+
+  function setFamilyId(member, ui, familyId) {
+    var next = familyId || '';
+    var cached = built().byId[member.id];
+    if (cached) cached.familyId = next;
+    member.familyId = next;
+    if (!ui) return;
+    ui.familyLinks = ui.familyLinks || {};
+    if (next) ui.familyLinks[member.id] = next;
+    else delete ui.familyLinks[member.id];
+  }
+
+  function familyView(fam) {
+    var members = membersOf(fam.id).slice().sort(function (a, b) {
+      return a.first.localeCompare(b.first) || a.last.localeCompare(b.last) || a.id.localeCompare(b.id);
+    });
+    var schools = {};
+    members.forEach(function (member) { schools[member.school] = schoolName(built().config, member.school); });
+    var schoolIds = Object.keys(schools);
+    var label = schoolIds.length === 1 ? schools[schoolIds[0]] : (schoolIds.length ? 'Multiple schools' : schoolName(built().config, fam.school));
+    return {
+      id: fam.id,
+      name: fam.name,
+      school: schoolIds.length === 1 ? schoolIds[0] : fam.school,
+      schoolName: label,
+      memberCount: members.length,
+      guardianName: fam.guardian ? fam.guardian.first + ' ' + fam.guardian.last : '',
+      members: members,
+    };
+  }
+
+  function listFamilies(opts) {
+    opts = opts || {};
+    var query = String(opts.query || '').trim().toLowerCase();
+    var rows = (built().families || []).map(familyView).filter(function (fam) {
+      if (!fam.memberCount) return false;
+      if (opts.sessionId && !fam.members.some(function (member) { return member.nmaSession === opts.sessionId; })) return false;
+      if (!fam.members.some(function (member) { return schoolOk(member, opts.school); })) return false;
+      if (opts.program && opts.program !== 'all' && !fam.members.some(function (member) { return programOk(member, opts.program); })) return false;
+      if (!query) return true;
+      if (fam.name.toLowerCase().indexOf(query) >= 0) return true;
+      if (fam.guardianName && fam.guardianName.toLowerCase().indexOf(query) >= 0) return true;
+      return fam.members.some(function (member) {
+        return (member.first + ' ' + member.last).toLowerCase().indexOf(query) >= 0;
+      });
+    });
+    rows.sort(function (a, b) { return a.name.localeCompare(b.name) || a.id.localeCompare(b.id); });
+    var pageSize = pageSizeOf(opts.pageSize == null ? PAGE_SIZE : opts.pageSize);
+    var showAll = pageSize === 'all';
+    var size = showAll ? Math.max(rows.length, 1) : pageSize;
+    var pages = showAll ? 1 : Math.max(1, Math.ceil(rows.length / size));
+    var page = showAll ? 1 : Math.min(pages, Math.max(1, opts.page || 1));
+    var start = showAll ? 0 : (page - 1) * size;
+    var visible = showAll ? rows.slice() : rows.slice(start, start + size);
+    return {
+      rows: visible,
+      matches: rows.length,
+      page: page,
+      pages: pages,
+      pageSize: showAll ? 'all' : size,
+      from: rows.length ? start + 1 : 0,
+      to: showAll ? rows.length : Math.min(rows.length, start + size),
+    };
+  }
+
+  function familyBlock(fam, open) {
+    var meta = fam.memberCount + (fam.memberCount === 1 ? ' member' : ' members') + ' · ' + fam.schoolName;
+    if (fam.guardianName) meta += ' · ' + fam.guardianName;
+    var people = open ? '<div class="family-members">' + fam.members.map(function (member) {
+      var place = schoolName(built().config, member.school);
+      return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(member.id) + '">' +
+        '<span class="avatar"><span class="face">' + esc(member.first.slice(0, 1)) + '</span></span>' +
+        '<span><strong>' + esc(member.first + ' ' + member.last) + '</strong><span class="meta">' + esc(member.programLabel + ' · ' + place) + '</span></span></button>';
+    }).join('') + '</div>' : '';
+    return '<article class="family-block">' +
+      '<button type="button" class="rowbtn roster-row" data-act="family-open" data-id="' + esc(fam.id) + '" aria-expanded="' + (open ? 'true' : 'false') + '">' +
+      '<span class="avatar"><span class="face">' + esc(fam.name.slice(0, 1)) + '</span></span>' +
+      '<span><strong>' + esc(fam.name) + '</strong><span class="meta">' + esc(meta) + '</span></span></button>' +
+      people + '</article>';
+  }
+
+  function profileFamilyHtml(member, ui) {
+    if (!member || !member.id) return '';
+    ui = ui || {};
+    var familyId = familyIdOf(member, ui);
+    var fam = familyId ? familyById(familyId) : null;
+    var view = fam ? familyView(fam) : null;
+    var others = view ? view.members.filter(function (row) { return row.id !== member.id; }) : [];
+    var heading = view
+      ? '<div class="card"><strong>' + esc(view.name) + '</strong><p class="meta">' + esc(view.memberCount + (view.memberCount === 1 ? ' member' : ' members') + ' · ' + view.schoolName + (view.guardianName ? ' · ' + view.guardianName : '')) + '</p></div>'
+      : '<p class="quiet">Not in a family yet.</p>';
+    var links = others.length ? '<div class="stack">' + others.map(function (row) {
+      var place = schoolName(built().config, row.school);
+      return '<button type="button" class="rowbtn" data-act="open" data-id="' + esc(row.id) + '"><span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + esc(row.programLabel + ' · ' + place) + '</span></span></button>';
+    }).join('') + '</div>' : (view ? '<p class="meta">No other members in this family.</p>' : '');
+    var confirm = '';
+    if (ui.familyConfirm === member.id && view) {
+      confirm = '<div class="card" role="alert"><strong>Remove ' + esc(member.first + ' ' + member.last) + ' from ' + esc(view.name) + '?</strong><p>The member stays on file. This only unlinks them.</p>' +
+        '<button type="button" class="big primary" data-act="family-remove-confirm" data-id="' + esc(member.id) + '">Confirm remove</button>' +
+        '<button type="button" class="big" data-act="family-confirm-cancel">Cancel</button></div>';
+    }
+    var picker = '';
+    if (ui.familyPicker === member.id) {
+      var q = String(ui.familyQuery || '').trim();
+      var matches = q ? listFamilies({ query: q, school: 'all', program: 'all', page: 1, pageSize: 'all' }).rows.filter(function (row) {
+        return row.id !== familyId;
+      }).slice(0, 8) : [];
+      var choices = !q
+        ? '<p class="meta">Type a family or member name.</p>'
+        : (matches.length ? matches.map(function (row) {
+          var line = row.memberCount + (row.memberCount === 1 ? ' member' : ' members') + ' · ' + row.schoolName;
+          if (row.guardianName) line += ' · ' + row.guardianName;
+          return '<button type="button" class="rowbtn" data-act="family-link" data-id="' + esc(row.id) + '" data-member="' + esc(member.id) + '"><span><strong>' + esc(row.name) + '</strong><span class="meta">' + esc(line) + '</span></span></button>';
+        }).join('') : '<p class="quiet">No family matches.</p>');
+      picker = '<div class="family-pick"><label>Search families<input id="family-find" placeholder="Family or member name" value="' + esc(q) + '"></label><div class="stack">' + choices + '</div></div>';
+    }
+    var remove = view
+      ? '<button type="button" class="textbtn" data-act="family-remove" data-id="' + esc(member.id) + '">Remove from family</button>'
+      : '';
+    return '<section class="family-section" aria-label="Family"><h2>Family</h2>' + heading + links + confirm +
+      '<div class="family-actions">' +
+      '<button type="button" class="big" data-act="family-picker" data-id="' + esc(member.id) + '">' + (ui.familyPicker === member.id ? 'Hide family search' : 'Link to a family') + '</button>' +
+      picker +
+      '<button type="button" class="big" data-act="family-create" data-id="' + esc(member.id) + '">Create a new family</button>' +
+      remove + '</div></section>';
+  }
+
+  function note(ui, tone, text) {
+    if (ui) ui.toast = { tone: tone, text: text };
+  }
+
+  function stashFamilyWrite(ui, write) {
+    if (ui) ui.familyWrite = write;
+  }
+
+  function familyRequest(write) {
+    if (!write || !UUID_RE.test(String(write.memberId || ''))) return null;
+    if (write.op !== 'link' && write.op !== 'move' && write.op !== 'unlink') return null;
+    var body = { op: write.op, memberId: write.memberId };
+    if (write.op === 'unlink') body.confirm = true;
+    else body.householdId = write.householdId || '';
+    return { path: '/v1/profile/household', body: body };
+  }
+
   function membersHtml(ui) {
     ui = ui || {};
     var school = ui.rosterSchool || 'all';
@@ -733,9 +948,21 @@
     var PROGRAM_LABELS = { all: 'All members', tkd: 'Active TKD', fitboxing: 'Active Fitboxing', both: 'Both', movement: 'Movement Academy', afterschool: 'After School', 'both-ninja': 'Both', frozen: 'Frozen' };
     var schoolName = school === 'all' ? 'All schools' : school === 'lvlup' ? 'All LVLUP schools' : (schools[school] && schools[school].name) || school;
     var programName = PROGRAM_LABELS[program] || 'All members';
+    var familiesOn = ui.rosterLens === 'families';
+    var famResult = familiesOn ? listFamilies({
+      school: school,
+      program: program,
+      query: ui.query || '',
+      sessionId: ui.sessionId || '',
+      page: ui.rosterPage || 1,
+      pageSize: ui.rosterPageSize || PAGE_SIZE,
+    }) : null;
     var activeCount = (school !== 'all' ? 1 : 0) + (program !== 'all' ? 1 : 0);
-    var summary = schoolName + ' · ' + programName + ' (' + result.matches + ')';
+    var summary = familiesOn
+      ? schoolName + ' · Families (' + famResult.matches + ')'
+      : schoolName + ' · ' + programName + ' (' + result.matches + ')';
     var funnel = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon></svg>';
+    var familiesBtn = '<button type="button" class="chip roster-families' + (familiesOn ? ' on' : '') + '" data-act="roster-lens" data-id="families" aria-pressed="' + (familiesOn ? 'true' : 'false') + '">Families</button>';
     var filterBar = '<div class="roster-filterbar">' +
       '<button type="button" class="roster-filter-btn' + (ui.filtersOpen ? ' open' : '') + (activeCount ? ' active' : '') + '" data-act="filters-toggle" aria-expanded="' + (ui.filtersOpen ? 'true' : 'false') + '">' +
         '<span class="rf-icon">' + funnel + '</span><span class="rf-label">Filters</span>' +
@@ -743,6 +970,7 @@
         '<span class="rf-summary">' + esc(summary) + '</span>' +
         '<span class="rf-chev" aria-hidden="true">▾</span>' +
       '</button>' +
+      familiesBtn +
       (activeCount ? '<button type="button" class="rf-clear" data-act="filters-clear">Clear</button>' : '') +
     '</div>';
     var filterPanel = ui.filtersOpen
@@ -756,20 +984,34 @@
     var sessionNote = session
       ? '<div class="note">Showing ' + session.memberIds.length + ' enrolled in ' + esc(sessionTitle(session)) + ' at ' + esc(session.schoolName) + '. <button type="button" class="textbtn" data-act="session-clear">Show the full list</button></div>'
       : '';
-    var pager = '<div class="page-bar"><button type="button" class="big" data-act="roster-page" data-page="prev"' + (result.page <= 1 ? ' disabled' : '') + '>Previous</button>' +
-      '<span>' + result.from + '–' + result.to + ' of ' + result.matches + '</span>' +
-      '<button type="button" class="big" data-act="roster-page" data-page="next"' + (result.page >= result.pages ? ' disabled' : '') + '>Next</button></div>';
-    return banner() + '<section id="member-roster" aria-label="Members"><h1>Members</h1>' +
-      '<p class="lede">Active counts match the Nov 30, 2026 snapshot. Names are generated samples. Frozen and canceled members are not in the active counts.</p>' +
-      '<label class="roster-search">🔎 Find a student<input id="people-q" placeholder="Search by name" value="' + esc(ui.query || '') + '"></label>' +
+    function pageBar(pageResult) {
+      return '<div class="page-bar"><button type="button" class="big" data-act="roster-page" data-page="prev"' + (pageResult.page <= 1 ? ' disabled' : '') + '>Previous</button>' +
+        '<span>' + pageResult.from + '–' + pageResult.to + ' of ' + pageResult.matches + '</span>' +
+        '<button type="button" class="big" data-act="roster-page" data-page="next"' + (pageResult.page >= pageResult.pages ? ' disabled' : '') + '>Next</button></div>';
+    }
+    var shown = familiesOn ? famResult : result;
+    var pager = pageBar(shown);
+    var searchLabel = familiesOn ? '🔎 Find a family' : '🔎 Find a student';
+    var searchHint = familiesOn ? 'Search families or members' : 'Search by name';
+    var lede = familiesOn
+      ? 'Families group the sample members. Tap a family to see everyone in it. Search matches family names and member names.'
+      : 'Active counts match the Nov 30, 2026 snapshot. Names are generated samples. Frozen and canceled members are not in the active counts.';
+    var tools = familiesOn ? '' : rosterTools(ui, result);
+    var list = familiesOn
+      ? (famResult.rows.length ? '<div class="stack">' + famResult.rows.map(function (fam) { return familyBlock(fam, ui.familyOpen === fam.id); }).join('') + '</div>' : '<p class="quiet">No families match.</p>')
+      : '<div class="stack">' + (result.rows.length ? result.rows.map(function (member) { return memberRow(member, !!picked[member.id]); }).join('') : '<p class="quiet">No one in this view.</p>') + '</div>';
+    var foot = familiesOn ? '' : '<div class="roster-tools roster-tools-foot">' + linesControl(result.pageSize) + '</div>';
+    return banner() + '<section id="member-roster" aria-label="' + (familiesOn ? 'Families' : 'Members') + '"><h1>Members</h1>' +
+      '<p class="lede">' + lede + '</p>' +
+      '<label class="roster-search">' + searchLabel + '<input id="people-q" placeholder="' + searchHint + '" value="' + esc(ui.query || '') + '"></label>' +
       filterBar +
       filterPanel +
       sessionNote +
-      rosterTools(ui, result) +
+      tools +
       pager +
-      '<div class="stack">' + (result.rows.length ? result.rows.map(function (member) { return memberRow(member, !!picked[member.id]); }).join('') : '<p class="quiet">No one in this view.</p>') + '</div>' +
+      list +
       pager +
-      '<div class="roster-tools roster-tools-foot">' + linesControl(result.pageSize) + '</div></section>';
+      foot + '</section>';
   }
 
   function sessionTitle(session) {
@@ -1039,6 +1281,82 @@
       go('members');
       return true;
     }
+    if (act === 'roster-lens') {
+      var lens = el.getAttribute('data-id') || '';
+      ui.rosterLens = ui.rosterLens === lens ? '' : lens;
+      ui.rosterPage = 1;
+      ui.familyOpen = '';
+      ui.familyPicker = '';
+      ui.familyConfirm = '';
+      return true;
+    }
+    if (act === 'family-open') {
+      var opened = el.getAttribute('data-id') || '';
+      ui.familyOpen = ui.familyOpen === opened ? '' : opened;
+      return true;
+    }
+    if (act === 'family-picker') {
+      var pickFor = el.getAttribute('data-id') || '';
+      ui.familyPicker = ui.familyPicker === pickFor ? '' : pickFor;
+      ui.familyQuery = '';
+      ui.familyConfirm = '';
+      return true;
+    }
+    if (act === 'family-confirm-cancel') {
+      ui.familyConfirm = '';
+      return true;
+    }
+    if (act === 'family-link') {
+      var targetId = el.getAttribute('data-id') || '';
+      var linkId = el.getAttribute('data-member') || '';
+      var linkMember = built().byId[linkId];
+      var target = familyById(targetId);
+      if (!linkMember || !target) { note(ui, 'bad', 'That family is not on file.'); return true; }
+      var previous = familyIdOf(linkMember, ui);
+      if (previous === targetId) { note(ui, 'bad', 'They are already in this family.'); return true; }
+      stashFamilyWrite(ui, { op: previous ? 'move' : 'link', memberId: linkId, householdId: targetId });
+      setFamilyId(linkMember, ui, targetId);
+      ui.familyPicker = '';
+      ui.familyQuery = '';
+      ui.familyOpen = targetId;
+      note(ui, 'ok', 'Linked in this preview. Nothing was written to the studio database.');
+      return true;
+    }
+    if (act === 'family-create') {
+      var createId = el.getAttribute('data-id') || '';
+      var createMember = built().byId[createId];
+      if (!createMember) { note(ui, 'bad', 'That member is not on file.'); return true; }
+      var created = {
+        id: 'fam-new-' + String((built().families || []).length + 1).padStart(3, '0'),
+        name: createMember.first + ' ' + createMember.last + ' family',
+        school: createMember.school,
+        guardian: null,
+      };
+      built().families.push(created);
+      setFamilyId(createMember, ui, created.id);
+      ui.familyPicker = '';
+      ui.familyOpen = created.id;
+      ui.rosterLens = 'families';
+      note(ui, 'ok', 'New family saved in this preview. Nothing was written to the studio database.');
+      return true;
+    }
+    if (act === 'family-remove') {
+      var removeId = el.getAttribute('data-id') || '';
+      var removeMember = built().byId[removeId];
+      if (!removeMember || !familyIdOf(removeMember, ui)) { note(ui, 'bad', 'They are not in a family.'); return true; }
+      ui.familyConfirm = removeId;
+      return true;
+    }
+    if (act === 'family-remove-confirm') {
+      var confirmId = el.getAttribute('data-id') || '';
+      var confirmMember = built().byId[confirmId];
+      if (!confirmMember || !familyIdOf(confirmMember, ui)) { note(ui, 'bad', 'They are not in a family.'); return true; }
+      stashFamilyWrite(ui, { op: 'unlink', memberId: confirmId, confirm: true });
+      setFamilyId(confirmMember, ui, '');
+      ui.familyConfirm = '';
+      note(ui, 'ok', 'Removed from the family. The member stays on file.');
+      return true;
+    }
     return false;
   }
 
@@ -1058,6 +1376,10 @@
     bookings: function () { return built().bookings; },
     counts: function () { return built().config; },
     filterMembers: filterMembers,
+    families: function () { return built().families; },
+    listFamilies: listFamilies,
+    profileFamilyHtml: profileFamilyHtml,
+    familyRequest: familyRequest,
     programCounts: programCounts,
     campReport: campReport,
     nmaBoard: nmaBoard,

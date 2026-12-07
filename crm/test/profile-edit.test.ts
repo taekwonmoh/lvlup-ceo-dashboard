@@ -49,6 +49,7 @@ const UI = (globalThis as typeof globalThis & {
     screen: (ui: Record<string, unknown>) => string;
     parentScreen: (person: { id: string }, ui: Record<string, unknown>) => string;
     reset: () => void;
+    handle: (act: string, el: { getAttribute: (name: string) => string }, ctx: { ui: Record<string, unknown>; render?: () => void }) => boolean;
   };
 }).CrmProfile;
 
@@ -309,11 +310,46 @@ test('preview screens show edit, household, add family, and parent self-edit', (
   assert.match(parent, /changed by parent/);
   assert.equal(parent.includes('Staff notes'), false);
   assert.equal(parent.includes('Prefers the left side'), false);
+  const view = UI.screen({ profileId: 'riley', profileRole: 'lead' });
+  assert.match(view, /aria-label="Family"/);
+  assert.match(view, /Sample family/);
+  assert.match(view, /Jordan Sample/);
+  assert.match(view, /data-act="profile-open" data-id="avery"/);
+  assert.match(view, /Link to a family/);
+  assert.match(view, /Create a new family/);
+  assert.match(view, /Remove from family/);
+  const lockedView = UI.screen({ profileId: 'riley', profileRole: 'instructor' });
+  assert.match(lockedView, /Only a lead or owner can link this profile to a family/);
+  assert.equal(lockedView.includes('Create a new family'), false);
   const files = ['../ui/profile-edit.js', '../ui/profile-edit.css', '../preview/staff.html', '../preview/member.html']
     .map((file) => readFileSync(join(root, file), 'utf8')).join('\n');
   assert.equal(files.includes(scheme), false);
   assert.equal(/sms:/i.test(files), false);
   assert.equal(/\d{3}-\d{3}-\d{4}/.test(files), false);
+});
+
+test('profile family section can link, create, and remove in the sample book', () => {
+  UI.reset();
+  const ui: Record<string, unknown> = { profileId: 'riley', profileRole: 'lead', profileScreen: 'view' };
+  const ctx = { ui, render() {} };
+  const button = (attrs: Record<string, string>) => ({ getAttribute: (name: string) => attrs[name] || '' });
+  assert.equal(UI.handle('profile-family-link', button({ 'data-household': 'hh_preview' }), ctx), true);
+  const moved = UI.screen(ui);
+  assert.match(moved, /Preview household/);
+  assert.match(moved, /data-act="profile-open" data-id="remy"/);
+  UI.reset();
+  ui.profileId = 'riley';
+  assert.equal(UI.handle('profile-family-create', button({}), ctx), true);
+  const created = UI.screen(ui);
+  assert.match(created, /Riley Sample family/);
+  assert.match(created, /No other members in this family/);
+  UI.reset();
+  ui.profileId = 'riley';
+  assert.equal(UI.handle('profile-family-remove', button({ 'data-id': 'riley' }), ctx), true);
+  assert.match(UI.screen(ui), /Confirm remove/);
+  assert.equal(UI.handle('profile-unlink-confirm', button({ 'data-id': 'riley' }), ctx), true);
+  assert.match(UI.screen(ui), /Not in a family yet/);
+  UI.reset();
 });
 
 test('the profile migration is shared and does not delete members', () => {

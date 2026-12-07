@@ -130,6 +130,12 @@
     rosterPage: 1,
     rosterPageSize: 40,
     rosterSelected: {},
+    rosterLens: '',
+    familyOpen: '',
+    familyQuery: '',
+    familyPicker: '',
+    familyConfirm: '',
+    familyLinks: {},
     // Event roster add form: '' | 'member' | 'guest' (the Manage & roster sheet).
     rosterAdd: '',
     campSchool: 'all',
@@ -2215,6 +2221,7 @@
       '<div class="sheet-pin"><div class="pin-note">Pinned note · ' + esc(who.note) + '</div>' +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
       '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1><p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p></div></div>' +
+      (window.CrmSampleRoster && window.CrmSampleRoster.profileFamilyHtml ? window.CrmSampleRoster.profileFamilyHtml(who, ui) : '') +
       (window.CrmProfile ? window.CrmProfile.drawerActions(who) : '') +
       journeyHtml(who) +
       '<h2>Emergency and pickup</h2>' + (contacts.length ? contacts.map(function (row) {
@@ -6643,6 +6650,19 @@
     if (window.CrmProfile && window.CrmProfile.handle(act, el, Object.assign({ findPerson: findPerson, today: store.today }, studioCtx()))) return;
     if (window.CrmSampleRoster && window.CrmSampleRoster.handle(act, el, ui)) {
       if (act === 'roster-clear') ui.holdScroll = true;
+      var familyPending = ui.familyWrite;
+      ui.familyWrite = null;
+      if (familyPending && window.CrmSampleRoster.familyRequest && uiLib.dataMode() === 'live' && uiLib.token()) {
+        var familyReq = window.CrmSampleRoster.familyRequest(familyPending);
+        if (familyReq) {
+          uiLib.api(familyReq.path, { method: 'POST', body: familyReq.body }).then(function (res) {
+            if (res.offline) toast('bad', 'The sandbox API is offline. The family change stayed in this preview.');
+            else if (!res.ok) toast('bad', (res.body && res.body.error && res.body.error.message) || 'The family was not updated.');
+            else if (res.body && res.body.persisted) toast('ok', 'Family updated in the studio database. Nothing was charged.');
+            else toast('ok', 'Family change checked. The studio database was not updated.');
+          });
+        }
+      }
       render();
       return;
     }
@@ -7753,9 +7773,14 @@
       }
       return;
     }
-    if (event.target.id === 'people-q' || event.target.id === 'checkin-q') {
-      ui.query = event.target.value;
-      if (event.target.id === 'people-q') ui.rosterPage = 1;
+    if (event.target.id === 'people-q' || event.target.id === 'checkin-q' || event.target.id === 'family-find' || event.target.id === 'profile-family-q') {
+      if (event.target.id === 'family-find' || event.target.id === 'profile-family-q') {
+        ui.familyQuery = event.target.value;
+        ui.holdScroll = true;
+      } else {
+        ui.query = event.target.value;
+        if (event.target.id === 'people-q') ui.rosterPage = 1;
+      }
       render();
       var box = document.getElementById(event.target.id);
       if (box) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
