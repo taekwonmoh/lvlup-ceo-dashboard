@@ -32,14 +32,18 @@ from either file or is not `"0"`.
 ## Who can open it
 
 When `CRM_PARKED` is `"1"`, the Worker answers `OPTIONS` and `GET /v1/health`
-(health adds `parked: true`) for anyone. Every other request needs a verified
-Firebase user whose email is in `CRM_PARKED_ALLOWLIST` and whose token carries
-an admin or staff claim. Those people get normal staff access on this copy,
-including writes, because the copy is disposable.
+(health adds `parked: true`) for anyone. Every other request needs a
+signature-verified Firebase ID token. If `email_verified` is boolean `true`
+and that email is in `CRM_PARKED_ALLOWLIST`, the copy treats the caller as an
+admin even when the token has no `crm` claim. The Worker does not write
+Firebase Auth. A token that is invalid, unverified, or not on the list is
+still refused. Any other value of `CRM_PARKED`, including unset, does not
+grant this.
 
 The allowlist is a comma-separated list, for example
 `ada@example.test,blair@example.test`. An empty list serves health only.
-Guardian and member actors are refused. A local HMAC token is refused.
+A verified email on the list is an admin on this copy. A guardian or member
+token that is not on the list is refused. A local HMAC token is refused.
 
 If email or SMS delivery is ever turned on while the copy is parked, a message
 can go only to an address that is also on that allowlist.
@@ -100,5 +104,20 @@ card-like value is stored, and that health reports `parked: true` and
 ## Front end
 
 The staff preview defaults to sample data. Pointing it at any other allowed
-host shows a TEST COPY banner. The allowlist of API hosts is in the preview
-script. A host that is not on that list is ignored.
+host shows a TEST COPY banner. `?api=` still only accepts the sandbox host,
+`crm-test.example.test`, or localhost. A host that is not on that list is ignored.
+
+To aim the staff desk at the parked Worker without putting that Worker's URL
+in this repo, open the staff preview with `?testApi=` set to an `https` origin
+whose hostname ends in `.workers.dev`. The origin is saved in this browser's
+localStorage and reused on later visits. Example:
+
+`https://staff.lvlupma.com/crm/preview/staff.html?testApi=https://your-worker.workers.dev`
+
+Switch the data toggle to **Live** and sign in with the same Google account
+the staff site uses. While that test API is saved, the page shows the TEST
+COPY banner and `noindex`, including before Live is selected.
+
+Clear it by opening the same page with an empty value (`?testApi=`) or
+`?testApi=clear`. `http` URLs, other hosts, a custom port, and a name that
+does not end in `.workers.dev` are ignored and do not replace a saved origin.

@@ -115,6 +115,12 @@ Mapping rules (all validated server-side):
   claim) yields a **most-restrictive** actor — `role: "member"`, no schools, no
   finance, empty `familyIds`, `memberId: null` — so a random signed-in Google
   account is authenticated but passes **no** staff gate.
+- **Parked test copy only.** When `CRM_PARKED` is exactly `"1"`, a
+  signature-verified token whose `email_verified` claim is boolean `true` and
+  whose email is in `CRM_PARKED_ALLOWLIST` is an admin on that copy, even with
+  no `crm` claim. The Worker does not write Firebase. Any other value of
+  `CRM_PARKED`, including unset, does not grant this. Everyone else on a
+  parked copy is still refused.
 - A verified token with **no** staff claim is then looked up by that email in
   `guardians` (primary and secondary) and `members`. A guardian row becomes
   `role: "guardian"` with that household's `familyIds`. One matching member row
