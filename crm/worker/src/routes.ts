@@ -95,6 +95,7 @@ import { handlePublicEvents } from '../../src/event-links.ts';
 import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-registration.ts';
 import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booking.ts';
 import { handlePartyRsvp, handlePartyBooking, isPartyBookingPath, isStaffPartyListPath, listStaffPartyBookings } from '../../src/parties.ts';
+import { handlePublicJoin, isPublicJoinPath } from '../../src/join-pages.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
 import { handleAuthnetWebhook, isAuthnetWebhookPath } from '../../src/authnet-webhook.ts';
@@ -137,6 +138,9 @@ export type CrmRuntimeEnv = {
    *  charge. Listing the catalog, recording a pending booking, the ICS, and the receipt
    *  payload stay available. Payment is always a PREVIEW / no-charge intent. */
   PARTY_BOOKING_ENABLED?: string;
+  /** Public per-school "join" landing pages: a cold web prospect becomes a lead. Off ('0')
+   *  validates + echoes and writes no lead; on records the lead (source 'join_page'). */
+  JOIN_PAGES_ENABLED?: string;
   /** Go Ninja public camp-registration COMPLETION (camp-registration). Off ('0') ships
    *  the complete step dark: it returns {disabled:true}, writes nothing, and can never
    *  charge. Listing weeks, pricing a cart, starting a pending registration, the ICS,
@@ -751,6 +755,12 @@ export async function dispatchCrm(input: {
         env,
         pool: pool as unknown as SqlPool,
       });
+    }
+    // Public per-school "join" landing pages: a cold website prospect submits interest and
+    // it becomes a CRM lead (source 'join_page'). No auth. Gated OFF by JOIN_PAGES_ENABLED
+    // (default '0') — while off it validates + echoes and writes no lead. Never charges.
+    if (isPublicJoinPath(method, parts)) {
+      return await handlePublicJoin({ body: await readJson(), pool: pool as unknown as SqlPool, env });
     }
     if (isPublicPlatformPath(parts)) {
       const result = await platformCtx(null);
