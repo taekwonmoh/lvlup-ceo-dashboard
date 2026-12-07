@@ -26,7 +26,7 @@ test('module parses and registers CrmJoinEnroll.mount; missing host is a no-op',
 
 test('it reads the public plan catalog and posts to the public enroll endpoint', () => {
   assert.match(src, /\/v1\/public\/enroll\/plans\?school=/);
-  assert.match(src, /\/v1\/public\/enroll\b/);
+  assert.match(src, /\/v1\/public\/enroll\/member/);
 });
 
 test('plans are data-driven (no hardcoded tier names/prices in the live path)', () => {
