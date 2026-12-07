@@ -18,13 +18,35 @@
     goninjaV: 'Sam Preview',
   };
   var PROGRAMS = [
+    ['songahm', 'Taekwondo'],
     ['mini_tiger', 'Mini Tigers'],
     ['tiger', 'Tigers'],
-    ['songahm', 'Taekwondo'],
+    ['athlete_development', 'Athlete Development'],
     ['fitboxing', 'Fitboxing'],
+    ['legacy', 'Legacy'],
     ['competition', 'Competition team'],
     ['goninja', 'Go Ninja'],
   ];
+  // Which membership PLANS may book each class category. The source of truth for booking
+  // eligibility — a class of a given program admits exactly these plans (plus age/active).
+  //   - Mini Tigers / Tigers classes: only that plan.
+  //   - Taekwondo: Standard (and Core) + the ADP / Legacy upgrades.
+  //   - Athlete Development: only ADP and Legacy.
+  //   - Legacy: only Legacy.
+  //   - Fitboxing: Fitboxing (1x/2x) plus ADP and Legacy.
+  // (Go Ninja / Competition keep their own single plan.)
+  var CLASS_ELIGIBLE_PLANS = {
+    songahm: ['core', 'standard', 'adp', 'legacy'],
+    mini_tiger: ['mini-1x'],
+    tiger: ['tigers-2x'],
+    athlete_development: ['adp', 'legacy'],
+    fitboxing: ['fitboxing', 'fitboxing-2x', 'adp', 'legacy'],
+    legacy: ['legacy'],
+    competition: ['competition'],
+    goninja: ['movement'],
+  };
+  function classProgramOf(row) { return (row && (row.creditProgram || (row.programs || [])[0])) || ''; }
+  function eligiblePlansForProgram(program) { return CLASS_ELIGIBLE_PLANS[program] || null; }
   var PLANS = [
     ['core', 'Core'],
     ['standard', 'Standard'],
@@ -527,6 +549,7 @@
         if (closed) {
           occ.status = 'cancelled';
           occ.bookingsPolicy = closed.bookings === 'cancel' ? 'cancel' : 'keep';
+          occ.cancelReason = closed.reason || '';
         }
         out.push(occ);
       });
@@ -630,6 +653,8 @@
       locationId: occ.locationId,
       capacity: occ.capacity,
       booked: occ.seedBooked,
+      status: occ.status || 'scheduled',
+      cancelReason: occ.cancelReason || '',
       instructor: lead,
       instructors: occ.instructors,
       substitute: occ.substitute,
@@ -708,8 +733,18 @@ function tierAllows(person, tier, legacyIncludesAdp) {
 
 function accessOk(person, row) {
   if (row.tier) return tierAllows(person, row.tier, LEGACY_INCLUDES_ADP) === true;
-  var programs = memberPrograms(person);
   var plan = person.planId || '';
+  // Category booking matrix: a class in a known program admits exactly the plans allowed for
+  // that category (mini→mini, tigers→tigers, Standard/ADP/Legacy→taekwondo, ADP/Legacy→athlete
+  // development, Legacy→legacy, Fitboxing/ADP/Legacy→fitboxing). An explicit per-class planIds
+  // (staff override) wins. Enforced only when the member has a known plan, so a member with no
+  // plan on file falls back to the program gate below rather than being blocked from everything.
+  var allowed = CLASS_ELIGIBLE_PLANS[classProgramOf(row)];
+  if (allowed && plan) {
+    var list = (row.planIds && row.planIds.length) ? row.planIds : allowed;
+    return list.indexOf(plan) >= 0;
+  }
+  var programs = memberPrograms(person);
   var programOk = (row.programs || []).some(function (code) { return programs.indexOf(code) >= 0; });
   var planOk = (row.planIds || []).indexOf(plan) >= 0;
   var access = row.access || 'either';
@@ -1139,8 +1174,9 @@ function accessOk(person, row) {
     var esc = ctx.esc;
     var ui = ctx.ui;
     var open = ui.schedOpen || '';
-    var tools = '<div class="chips" aria-label="Schedule manager"><button type="button" class="chip' + (open === 'new' || open === 'edit' ? ' on' : '') + '" data-act="sched-new">New recurring class</button><button type="button" class="chip' + (open === 'exceptions' ? ' on' : '') + '" data-act="sched-exceptions">Exceptions</button></div>';
+    var tools = '<div class="chips" aria-label="Schedule manager"><button type="button" class="chip' + (open === 'new' || open === 'edit' ? ' on' : '') + '" data-act="sched-new">New recurring class</button><button type="button" class="chip' + (open === 'exceptions' ? ' on' : '') + '" data-act="sched-exceptions">Cancel classes</button><button type="button" class="chip' + (open === 'copy' ? ' on' : '') + '" data-act="sched-copy">Copy from school</button></div>';
     if (open === 'exceptions') return tools + exceptionsHtml(ctx);
+    if (open === 'copy') return tools + copyHtml(ctx);
     if (open === 'new' || open === 'edit') return tools + formHtml(ctx);
     var bag = ensureState(ctx.store.scheduleState);
     var mine = materializeSeries(bag).filter(function (row) {
@@ -1162,8 +1198,10 @@ function accessOk(person, row) {
       var on = (draft.weekdays || []).indexOf(index) >= 0;
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="sched-weekday" data-day="' + index + '">' + label + '</button>';
     }).join('');
+    var locPicks = (draft.locationIds && draft.locationIds.length) ? draft.locationIds : [draft.locationId].filter(Boolean);
     var schools = SCHOOLS.map(function (id) {
-      return '<option value="' + id + '"' + (draft.locationId === id ? ' selected' : '') + '>' + esc(id) + '</option>';
+      var on = locPicks.indexOf(id) >= 0;
+      return '<label class="checkline"><input type="checkbox" data-loc="' + id + '"' + (on ? ' checked' : '') + (draft.originId && id !== draft.locationId ? ' disabled' : '') + '>' + esc(id) + '</label>';
     }).join('');
     var programs = PROGRAMS.map(function (row) {
       return '<option value="' + row[0] + '"' + (draft.programCode === row[0] ? ' selected' : '') + '>' + esc(row[1]) + '</option>';
@@ -1178,7 +1216,7 @@ function accessOk(person, row) {
     return '<form class="card sched-form" id="sched-form" data-sched="manager"><h2>' + (draft.originId ? 'Edit class' : 'New recurring class') + '</h2>' +
       scope +
       field('Name', '<input id="sch-title" value="' + esc(draft.title || '') + '">') +
-      field('School', '<select id="sch-school">' + schools + '</select>') +
+      '<fieldset><legend>Schools' + (draft.originId ? '' : ' <span class="meta">— add to one or several</span>') + '</legend>' + schools + '</fieldset>' +
       field('Program', '<select id="sch-program">' + programs + '</select>') +
       field('Who can book', '<select id="sch-access"><option value="program"' + (draft.access === 'program' ? ' selected' : '') + '>This program</option><option value="plan"' + (draft.access === 'plan' ? ' selected' : '') + '>Selected plans</option><option value="either"' + (draft.access === 'either' ? ' selected' : '') + '>Program or plan</option><option value="both"' + (draft.access === 'both' ? ' selected' : '') + '>Program and plan</option></select>') +
       '<fieldset><legend>Plans</legend>' + plans + '</fieldset>' +
@@ -1205,27 +1243,102 @@ function accessOk(person, row) {
       '<button type="button" class="big primary" data-act="sched-save">Save class</button><button type="button" class="big" data-act="sched-close">Close</button></form>';
   }
 
+  var CANCEL_REASONS = ['Holiday break', 'Tournament weekend', 'Weather', 'Instructor unavailable', 'Facility closed', 'Special event'];
+
+  function cancelReasonValue(ui) {
+    var pick = ui.cancelReason || CANCEL_REASONS[0];
+    return pick === 'Other' ? String(ui.cancelReasonText || '').trim() : pick;
+  }
+
+  // "Cancel classes": pick a date, tick the classes to cancel (or all), give a reason members
+  // will see, and cancel. Replaces the blank month grid with a day + class list.
   function exceptionsHtml(ctx) {
     var esc = ctx.esc;
-    var rules = ctx.rules;
     var ui = ctx.ui;
-    var month = ui.day || ctx.asOf;
-    var cells = rules.monthCells(month);
     var bag = ensureState(ctx.store.scheduleState);
-    var closed = {};
-    bag.closures.forEach(function (row) { closed[row.date] = row; });
-    var grid = '<div class="cal month-cal" aria-label="Exceptions">' + ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(function (label) {
-      return '<div class="dow">' + label + '</div>';
-    }).join('') + cells.map(function (cell) {
-      if (!cell.inMonth) return '<span></span>';
-      var mark = closed[cell.iso];
-      var text = mark ? (mark.bookings === 'cancel' ? 'Cancel bookings' : 'Keep bookings') : 'Open';
-      return '<button type="button" class="' + (mark ? 'closed' : '') + '" data-act="sched-close-day" data-date="' + cell.iso + '"><b>' + cell.day + '</b><span class="meta">' + esc(text) + '</span></button>';
-    }).join('') + '</div>';
-    var ask = ui.closureAsk
-      ? '<div class="card" id="closure-prompt"><p>This day has booked members. Keep those bookings, or cancel them too?</p><button type="button" class="big primary" data-act="closure-keep" data-date="' + esc(ui.closureAsk.date) + '">Keep bookings</button><button type="button" class="big" data-act="closure-cancel" data-date="' + esc(ui.closureAsk.date) + '">Cancel bookings</button></div>'
-      : '';
-    return '<section class="card" id="sched-exceptions"><h2>Exceptions</h2><p class="meta">Close a day at ' + esc(ctx.schoolId) + '. Nothing is emailed.</p>' + ask + grid + '</section>';
+    var date = ui.cancelDate || ctx.asOf;
+    var rows = sessionsOn(date, bag).filter(function (row) { return !ctx.inView || ctx.inView(row.locationId); });
+    rows.sort(function (a, b) { return String(a.time).localeCompare(String(b.time)); });
+    var picks = ui.cancelPicks || {};
+    var closedFor = function (row) {
+      return (bag.closures || []).filter(function (c) {
+        return c.date === date && (!c.locationId || c.locationId === row.locationId) && (c.originId === row.originId || (!c.originId));
+      })[0] || null;
+    };
+    var openRows = rows.filter(function (r) { return !closedFor(r); });
+    var cancelledRows = rows.filter(function (r) { return !!closedFor(r); });
+    var pickedCount = openRows.filter(function (r) { return picks[r.originId]; }).length;
+    var allOn = openRows.length && pickedCount === openRows.length;
+
+    var pretty = (function () { try { return new Date(date + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' }); } catch (e) { return date; } })();
+
+    var header = '<div class="cc-daybar">' +
+      '<button type="button" class="cc-day-nav" data-act="sched-cancel-step" data-step="-1" aria-label="Previous day">‹</button>' +
+      '<label class="cc-day-field"><span>' + esc(pretty) + '</span><input type="date" id="cancel-date" value="' + esc(date) + '"></label>' +
+      '<button type="button" class="cc-day-nav" data-act="sched-cancel-step" data-step="1" aria-label="Next day">›</button></div>';
+
+    var list = '';
+    if (!openRows.length && !cancelledRows.length) {
+      list = '<p class="cc-empty">No classes scheduled on this day.</p>';
+    } else {
+      if (openRows.length) {
+        list += '<label class="cc-row cc-all"><input type="checkbox" data-act="sched-cancel-all"' + (allOn ? ' checked' : '') + '><span><strong>Select all ' + openRows.length + ' classes</strong></span></label>';
+        list += openRows.map(function (r) {
+          return '<label class="cc-row"><input type="checkbox" data-act="sched-cancel-pick" data-id="' + esc(r.originId) + '"' + (picks[r.originId] ? ' checked' : '') + '>' +
+            '<span><strong>' + esc(r.time) + ' · ' + esc(r.title) + '</strong><span class="meta">' + (Number(r.booked) || 0) + ' booked' + (ctx.inView && (ctx.store.schoolScope === 'all') ? ' · ' + esc(r.locationId) : '') + '</span></span></label>';
+        }).join('');
+      }
+      if (cancelledRows.length) {
+        list += '<div class="cc-cancelled"><div class="cc-cancelled-k">Cancelled on this day</div>' + cancelledRows.map(function (r) {
+          var c = closedFor(r);
+          return '<div class="cc-row cc-done"><span><strong>' + esc(r.time) + ' · ' + esc(r.title) + '</strong><span class="meta">Cancelled' + (c && c.reason ? ' · ' + esc(c.reason) : '') + '</span></span>' +
+            '<button type="button" class="textbtn" data-act="sched-cancel-restore" data-id="' + esc(r.originId) + '" data-date="' + esc(date) + '">Restore</button></div>';
+        }).join('') + '</div>';
+      }
+    }
+
+    var reasonOpts = CANCEL_REASONS.concat(['Other']).map(function (r) {
+      return '<option value="' + esc(r) + '"' + ((ui.cancelReason || CANCEL_REASONS[0]) === r ? ' selected' : '') + '>' + esc(r) + '</option>';
+    }).join('');
+    var reasonBox = '<div class="cc-reason"><label class="cc-field"><span>Reason members see</span><select id="cancel-reason">' + reasonOpts + '</select></label>' +
+      ((ui.cancelReason === 'Other') ? '<label class="cc-field"><span>Custom reason</span><input id="cancel-reason-text" value="' + esc(ui.cancelReasonText || '') + '" placeholder="e.g. Instructor training"></label>' : '') + '</div>';
+
+    var action = '<button type="button" class="big primary" data-act="sched-cancel-do"' + (pickedCount ? '' : ' disabled') + '>' + (pickedCount ? 'Cancel ' + pickedCount + ' class' + (pickedCount === 1 ? '' : 'es') : 'Pick classes to cancel') + '</button>';
+
+    return '<section class="card" id="sched-exceptions"><h2>Cancel classes</h2>' +
+      '<p class="meta">Pick a day, choose the classes to cancel, and give a reason members will see. Nothing is emailed in the sandbox.</p>' +
+      header + '<div class="cc-list">' + list + '</div>' + (openRows.length ? reasonBox + action : '') + '</section>';
+  }
+
+  var DOW_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+  // Copy a school's recurring classes onto another school (GymDesk-style migrate).
+  function copyHtml(ctx) {
+    var esc = ctx.esc;
+    var ui = ctx.ui;
+    var bag = ensureState(ctx.store.scheduleState);
+    var from = ui.copyFrom || '';
+    var to = ui.copyTo || ((ctx.store.schoolScope && ctx.store.schoolScope !== 'all') ? ctx.store.schoolScope : '');
+    var options = function (sel) {
+      return '<option value="">Pick a school</option>' + SCHOOLS.map(function (s) { return '<option value="' + s + '"' + (sel === s ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('');
+    };
+    var src = from ? materializeSeries(bag).filter(function (r) { return r.locationId === from; }) : [];
+    var body = '';
+    if (from && to && from === to) {
+      body = '<p class="cc-empty">Pick a different school to copy to.</p>';
+    } else if (from && to) {
+      if (!src.length) body = '<p class="cc-empty">' + esc(from) + ' has no classes to copy.</p>';
+      else body = '<div class="cc-list">' + src.map(function (r) {
+        return '<div class="cc-row cc-done"><span><strong>' + esc(r.title) + '</strong><span class="meta">' + esc((r.weekdays || []).map(function (d) { return DOW_NAMES[d] || d; }).join(' ')) + ' · ' + esc(r.startLocal) + '</span></span></div>';
+      }).join('') + '</div>' +
+        '<button type="button" class="big primary" data-act="sched-copy-do">Copy ' + src.length + ' class' + (src.length === 1 ? '' : 'es') + ' to ' + esc(to) + '</button>';
+    } else {
+      body = '<p class="cc-empty">Choose a school to copy from and a school to copy to.</p>';
+    }
+    return '<section class="card" id="sched-copy"><h2>Copy classes from another school</h2>' +
+      '<p class="meta">Duplicate a school’s recurring classes onto another school — the fast way to stand up a new location. School settings (booking, membership, billing) are migrated from Admin · Settings. Nothing is emailed in the sandbox.</p>' +
+      '<div class="cc-reason"><label class="cc-field"><span>Copy from</span><select id="copy-from">' + options(from) + '</select></label>' +
+      '<label class="cc-field"><span>Copy to</span><select id="copy-to">' + options(to) + '</select></label></div>' + body + '</section>';
   }
 
   function rosterExtra(cls, ctx) {
@@ -1306,7 +1419,8 @@ function accessOk(person, row) {
     }
     var next = clone(draft || {});
     next.title = val('sch-title');
-    next.locationId = val('sch-school') || next.locationId;
+    next.locationIds = Array.prototype.map.call(document.querySelectorAll('[data-loc]:checked'), function (n) { return n.getAttribute('data-loc'); });
+    next.locationId = next.locationIds[0] || next.locationId;
     next.programCode = val('sch-program') || next.programCode;
     next.programs = [next.programCode];
     next.access = val('sch-access') || next.access;
@@ -1499,6 +1613,26 @@ function accessOk(person, row) {
       ctx.render();
       return true;
     }
+    if (act === 'sched-copy') {
+      ui.schedOpen = 'copy';
+      ctx.render();
+      return true;
+    }
+    if (act === 'sched-copy-do') {
+      var cf = ui.copyFrom;
+      var ct = ui.copyTo;
+      if (!cf || !ct || cf === ct) { done('bad', 'Pick two different schools.'); return true; }
+      var toCopy = materializeSeries(bag).filter(function (r) { return r.locationId === cf; });
+      toCopy.forEach(function (r) {
+        var copy = clone(r);
+        copy.id = 'custom-' + Math.random().toString(36).slice(2, 10);
+        copy.originId = copy.id;
+        copy.locationId = ct;
+        bag.customSeries.push(copy);
+      });
+      done('ok', 'Copied ' + toCopy.length + ' class' + (toCopy.length === 1 ? '' : 'es') + ' to ' + ct + '.');
+      return true;
+    }
     if (act === 'sched-close') {
       ui.schedOpen = '';
       ui.schedDraft = null;
@@ -1554,8 +1688,16 @@ function accessOk(person, row) {
           return saveLive(ctx, draft, saved, done);
         }
         if (!draft.originId) {
-          saved.originId = saved.id;
-          bag.customSeries.push(saved);
+          // New class: create it at every school checked (add to one or several at once).
+          var locs = (draft.locationIds && draft.locationIds.length) ? draft.locationIds : [saved.locationId];
+          locs.forEach(function (loc) {
+            var one = cleanSeries(Object.assign({}, draft, { locationId: loc, id: null, originId: null }));
+            one.originId = one.id;
+            bag.customSeries.push(one);
+          });
+          ui.schedOpen = '';
+          done('ok', locs.length > 1 ? ('Added the class at ' + locs.length + ' schools.') : 'Saved the recurring class.');
+          return true;
         } else if (draft.scope === 'one') {
           bag.oneOffs.push({ originId: draft.originId, date: draft.date, patch: saved });
         } else {
@@ -1633,6 +1775,52 @@ function accessOk(person, row) {
       }
       bag.closures.push({ date: cancelCls.date, originId: cancelCls.originId, locationId: cancelCls.locationId, bookings: 'keep' });
       done('ok', 'Class cancelled. There were no bookings to change.');
+      return true;
+    }
+    // --- Cancel classes panel ---
+    if (act === 'sched-cancel-step') {
+      ui.cancelDate = addDays(ui.cancelDate || ctx.asOf, Number(el.getAttribute('data-step')) || 1);
+      ui.cancelPicks = {};
+      ctx.render();
+      return true;
+    }
+    if (act === 'sched-cancel-pick') {
+      ui.cancelPicks = ui.cancelPicks || {};
+      ui.cancelPicks[el.getAttribute('data-id')] = !!el.checked;
+      ctx.render();
+      return true;
+    }
+    if (act === 'sched-cancel-all') {
+      var allDate = ui.cancelDate || ctx.asOf;
+      ui.cancelPicks = {};
+      if (el.checked) {
+        sessionsOn(allDate, bag).filter(function (r) { return !ctx.inView || ctx.inView(r.locationId); }).forEach(function (r) {
+          var isClosed = (bag.closures || []).some(function (c) { return c.date === allDate && (c.originId === r.originId || !c.originId) && (!c.locationId || c.locationId === r.locationId); });
+          if (!isClosed) ui.cancelPicks[r.originId] = true;
+        });
+      }
+      ctx.render();
+      return true;
+    }
+    if (act === 'sched-cancel-do') {
+      var cdDate = ui.cancelDate || ctx.asOf;
+      var reason = cancelReasonValue(ui);
+      var picks = ui.cancelPicks || {};
+      var n = 0;
+      sessionsOn(cdDate, bag).forEach(function (r) {
+        if (!picks[r.originId]) return;
+        bag.closures.push({ date: cdDate, originId: r.originId, locationId: r.locationId, bookings: 'cancel', reason: reason });
+        n += 1;
+      });
+      ui.cancelPicks = {};
+      done('ok', n ? ('Cancelled ' + n + ' class' + (n === 1 ? '' : 'es') + (reason ? ' — members see “' + reason + '”.' : '.')) : 'Pick at least one class.');
+      return true;
+    }
+    if (act === 'sched-cancel-restore') {
+      var rDate = el.getAttribute('data-date');
+      var rId = el.getAttribute('data-id');
+      bag.closures = bag.closures.filter(function (c) { return !(c.date === rDate && (c.originId === rId || !c.originId)); });
+      done('ok', 'Restored the class.');
       return true;
     }
     if (act === 'sched-close-day') {
@@ -1713,6 +1901,16 @@ function accessOk(person, row) {
     panelHtml: panelHtml,
     rosterExtra: rosterExtra,
     handle: handle,
+    eligiblePlansForProgram: eligiblePlansForProgram,
+    // When the class program changes in the editor, default the Plans checkboxes to the plans
+    // that may book that category (the booking matrix), so a new class is gated correctly out
+    // of the box. Reads the current form first so no other typed input is lost.
+    applyProgramDefault: function (ctx) {
+      if (!ctx || !ctx.ui) return;
+      ctx.ui.schedDraft = readForm(ctx.ui.schedDraft || {});
+      var allowed = eligiblePlansForProgram(ctx.ui.schedDraft.programCode);
+      if (allowed) { ctx.ui.schedDraft.planIds = allowed.slice(); ctx.ui.schedDraft.access = 'plan'; }
+    },
     sampleRoster: function () {
     return [
       { id: 'riley', first: 'Riley', last: 'Sample', role: 'student', belt: 'Yellow', school: 'waunakee', programCode: 'songahm' },
