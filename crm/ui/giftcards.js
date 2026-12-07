@@ -130,6 +130,18 @@
     return { applied: r.applied, remaining: r.remaining, card: card };
   }
 
+  function voidCard(code) {
+    var cards = load();
+    var c = normalizeCode(code);
+    var card = cards.filter(function (x) { return x.code === c; })[0];
+    if (!card) return { error: 'No gift card with that code.' };
+    if (card.status === 'void') return { error: 'This card is already void.' };
+    card.status = 'void';
+    card.history.push({ on: Date.now(), kind: 'void', amountCents: 0, memo: 'Voided' });
+    save(cards);
+    return { card: card };
+  }
+
   function giftUrl(code) {
     var base = location.pathname.replace(/[^/]*$/, 'gift.html');
     return location.origin + base + '#' + normalizeCode(code);
@@ -182,16 +194,26 @@
       var cards = list();
       if (!cards.length) h += '<p class="gc-empty">No gift cards issued yet.</p>';
       cards.forEach(function (card) {
-        h += '<div class="gc-row"><div class="gc-row-main"><div class="gc-row-code">' + esc(card.code) + '</div>' +
+        var isVoid = card.status === 'void';
+        h += '<div class="gc-row' + (isVoid ? ' gc-row-void' : '') + '"><div class="gc-row-main"><div class="gc-row-code">' + esc(card.code) + (isVoid ? ' <span class="gc-void-tag">Void</span>' : '') + '</div>' +
           '<div class="gc-meta">' + (card.recipient ? esc(card.recipient) + ' · ' : '') + money(card.amountCents) + ' issued</div></div>' +
           '<div class="gc-row-bal">' + money(card.balanceCents) + '<small>left</small></div>' +
-          '<button type="button" class="gc-btn small" data-gc="redeem-open" data-code="' + esc(card.code) + '">Apply</button></div>';
-        if (s.redeemOpen === card.code) {
+          (isVoid
+            ? ''
+            : '<button type="button" class="gc-btn small" data-gc="redeem-open" data-code="' + esc(card.code) + '">Apply</button>' +
+              '<button type="button" class="gc-btn small ghost" data-gc="void-open" data-code="' + esc(card.code) + '">Void</button>') +
+          '</div>';
+        if (s.redeemOpen === card.code && !isVoid) {
           h += '<div class="gc-redeem"><label class="gc-field"><span>Apply amount</span><input type="text" data-gc="redeem-amt" value="' + esc(s.redeemAmt || '') + '" inputmode="decimal" placeholder="$25"></label>' +
             '<label class="gc-field"><span>For</span><select data-gc="redeem-for">' + USES.map(function (u) { return '<option' + (s.redeemFor === u ? ' selected' : '') + '>' + esc(u) + '</option>'; }).join('') + '</select></label>' +
             (s.redeemError ? '<div class="gc-error">' + esc(s.redeemError) + '</div>' : '') +
             (s.redeemOk ? '<div class="gc-ok">Applied ' + esc(s.redeemOk) + '. Nothing was charged.</div>' : '') +
             '<button type="button" class="gc-btn primary" data-gc="redeem-do" data-code="' + esc(card.code) + '">Apply to a purchase</button></div>';
+        }
+        if (s.voidOpen === card.code && !isVoid) {
+          h += '<div class="gc-redeem"><div class="gc-meta">Void this card? It keeps its balance on record but can no longer be redeemed. Nothing is deleted.</div>' +
+            (s.voidError ? '<div class="gc-error">' + esc(s.voidError) + '</div>' : '') +
+            '<button type="button" class="gc-btn primary" data-gc="void-do" data-code="' + esc(card.code) + '">Void card</button></div>';
         }
       });
     }
@@ -253,6 +275,22 @@
         var res = redeem(code, cents, deskState.redeemFor || USES[0]);
         if (res.error) { deskState.redeemError = res.error; deskState.redeemOk = ''; renderDesk(); return; }
         deskState.redeemError = ''; deskState.redeemOk = money(res.applied) + ' (' + money(res.remaining) + ' left)'; deskState.redeemAmt = ''; renderDesk();
+      });
+      else if (act === 'void-open') el.addEventListener('click', function () { var code = el.getAttribute('data-code'); deskState.voidOpen = deskState.voidOpen === code ? '' : code; deskState.voidError = ''; deskState.redeemOpen = ''; renderDesk(); });
+      else if (act === 'void-do') el.addEventListener('click', function () {
+        var code = el.getAttribute('data-code');
+        if (isLive && apiFn) {
+          apiFn('/v1/giftcards/' + encodeURIComponent(normalizeCode(code)) + '/void', { method: 'POST', body: { reason: 'Voided from the desk' } }).then(function (res) {
+            if (res.offline) { deskState.voidError = 'The sandbox API is offline. Nothing was voided.'; renderDesk(); return; }
+            if (res.body && res.body.disabled) { deskState.voidError = 'Gift cards are gated off (GIFT_CARDS_ENABLED=0). Nothing was voided.'; renderDesk(); return; }
+            if (!res.ok || !res.body) { deskState.voidError = (res.body && res.body.error && res.body.error.message) || 'Could not void the card.'; renderDesk(); return; }
+            deskState.voidOpen = ''; deskState.voidError = ''; refreshServer(); renderDesk();
+          });
+          return;
+        }
+        var res = voidCard(code);
+        if (res.error) { deskState.voidError = res.error; renderDesk(); return; }
+        deskState.voidOpen = ''; deskState.voidError = ''; renderDesk();
       });
     });
   }

@@ -43,6 +43,12 @@ function pool() {
         row.balance_cents = next;
         return { rows: [], rowCount: 1 };
       }
+      if (/^\s*update gift_cards set status = 'void'/i.test(sql)) {
+        const row = cards.get(params[0] as string);
+        if (!row || row.status !== 'active') return { rows: [], rowCount: 0 };
+        row.status = 'void';
+        return { rows: [], rowCount: 1 };
+      }
       if (/from gift_cards where code/i.test(sql)) {
         const row = cards.get(params[0] as string);
         return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
@@ -104,6 +110,58 @@ test('redeem is gated off: disabled, balance unchanged', async () => {
   const res = await handleGiftcards({ method: 'POST', parts: ['v1', 'giftcards', code, 'redeem'], actor: actor('admin'), body: { amountCents: 2000 }, pool: p, env: { GIFT_CARDS_ENABLED: '0' } });
   assert.equal((res.body as { disabled: boolean }).disabled, true);
   assert.equal(p._cards.get(code).balance_cents, 5000);
+});
+
+test('void path helper matches', () => {
+  assert.equal(isGiftcardsPath('POST', ['v1', 'giftcards', 'GIFT-ABCD-2345', 'void']), true);
+});
+
+test('void is gated off: disabled, card stays active', async () => {
+  const p = pool() as any;
+  const issued = await handleGiftcards({ method: 'POST', parts: ['v1', 'giftcards'], actor: actor('admin'), body: { amountCents: 5000, brand: 'LVLUP' }, pool: p, env: { GIFT_CARDS_ENABLED: '1' } });
+  const code = (issued.body as { card: { code: string } }).card.code;
+  const res = await handleGiftcards({ method: 'POST', parts: ['v1', 'giftcards', code, 'void'], actor: actor('admin'), body: {}, pool: p, env: { GIFT_CARDS_ENABLED: '0' } });
+  assert.equal((res.body as { disabled: boolean }).disabled, true);
+  assert.equal(p._cards.get(code).status, 'active');
+});
+
+test('void when enabled deactivates the card; a voided card cannot be redeemed; double-void is 409', async () => {
+  const p = pool() as any;
+  const issued = await handleGiftcards({ method: 'POST', parts: ['v1', 'giftcards'], actor: actor('admin'), body: { amountCents: 5000, brand: 'LVLUP' }, pool: p, env: { GIFT_CARDS_ENABLED: '1' } });
+  const code = (issued.body as { card: { code: string } }).card.code;
+
+  const voided = await handleGiftcards({ method: 'POST', parts: ['v1', 'giftcards', code, 'void'], actor: actor('admin'), body: { reason: 'Lost card' }, pool: p, env: { GIFT_CARDS_ENABLED: '1' } });
+  const vb = voided.body as { status: string; remainingCents: number; persisted: boolean; charged: boolean };
+  assert.equal(vb.status, 'void');
+  assert.equal(vb.remainingCents, 5000); // balance stays on record
+  assert.equal(vb.persisted, true);
+  assert.equal(vb.charged, false);
+  assert.equal(p._cards.get(code).status, 'void');
+
+  // A voided card can no longer be redeemed.
+  await assert.rejects(
+    () => handleGiftcards({ method: 'POST', parts: ['v1', 'giftcards', code, 'redeem'], actor: actor('admin'), body: { amountCents: 1000 }, pool: p, env: { GIFT_CARDS_ENABLED: '1' } }),
+    (e: unknown) => e instanceof CrmError && e.code === 'void',
+  );
+
+  // Voiding again is a 409.
+  await assert.rejects(
+    () => handleGiftcards({ method: 'POST', parts: ['v1', 'giftcards', code, 'void'], actor: actor('admin'), body: {}, pool: p, env: { GIFT_CARDS_ENABLED: '1' } }),
+    (e: unknown) => e instanceof CrmError && e.code === 'already_void',
+  );
+});
+
+test('voiding an unknown card is a 404', async () => {
+  await assert.rejects(
+    () => handleGiftcards({ method: 'POST', parts: ['v1', 'giftcards', 'GIFT-ZZZZ-9999', 'void'], actor: actor('admin'), body: {}, pool: pool(), env: { GIFT_CARDS_ENABLED: '1' } }),
+    (e: unknown) => e instanceof CrmError && e.status === 404,
+  );
+});
+
+test('the staff UI can void a card', () => {
+  const js = readFileSync(join(root, '../ui/giftcards.js'), 'utf8');
+  assert.match(js, /\/void/);
+  assert.match(js, /void-do/);
 });
 
 test('a card number in the body is refused', async () => {
