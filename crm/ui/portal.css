@@ -996,6 +996,68 @@ body[data-app="staff"] .sold-row span[data-label]::before {
   letter-spacing: 0;
 }
 
+/* Financials → Billing: section headers + collapsible settings */
+body[data-app="staff"] .fin-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+body[data-app="staff"] .fin-section-head h2 { margin-bottom: 0; }
+body[data-app="staff"] .fin-settings {
+  margin-top: 18px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface, #fff); overflow: hidden;
+}
+body[data-app="staff"] .fin-settings > summary {
+  display: flex; flex-direction: column; gap: 2px; cursor: pointer; padding: 14px 16px; font-weight: 800; list-style: none;
+}
+body[data-app="staff"] .fin-settings > summary::-webkit-details-marker { display: none; }
+body[data-app="staff"] .fin-settings > summary::after { content: "▾"; position: absolute; right: 18px; color: var(--muted); }
+body[data-app="staff"] .fin-settings { position: relative; }
+body[data-app="staff"] .fin-settings[open] > summary::after { content: "▴"; }
+body[data-app="staff"] .fin-settings-body { padding: 0 14px 14px; }
+
+/* Transactions ledger (Financials → Transactions) */
+body[data-app="staff"] .tx-filters { display: grid; gap: 12px; }
+body[data-app="staff"] .tx-filter-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+body[data-app="staff"] .tx-filter-grid label { display: grid; gap: 4px; font-weight: 700; font-size: 13px; min-width: 0; }
+body[data-app="staff"] .tx-filter-grid input,
+body[data-app="staff"] .tx-filter-grid select {
+  min-height: 44px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px;
+  font: inherit; background: var(--surface, #fff); color: var(--fg, #10131c); width: 100%;
+}
+body[data-app="staff"] .tx-filter-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+body[data-app="staff"] .tx-filter-actions .big { width: auto; margin-top: 0; flex: 0 0 auto; }
+body[data-app="staff"] .tx-summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  margin: 12px 0 6px;
+}
+body[data-app="staff"] .tx-sum-total { display: flex; align-items: baseline; gap: 8px; }
+body[data-app="staff"] .tx-sum-total strong { font-size: 20px; }
+body[data-app="staff"] .tx-table { display: flex; flex-direction: column; gap: 6px; }
+body[data-app="staff"] .tx-row {
+  display: grid; grid-template-columns: 96px 1.6fr 1fr 1fr 70px 100px; gap: 10px; align-items: center;
+  border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--surface, #fff);
+}
+body[data-app="staff"] .tx-head {
+  background: transparent; border: none; padding: 2px 12px; border-radius: 0;
+  font-size: 11px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted);
+}
+body[data-app="staff"] .tx-amt-h { text-align: right; }
+body[data-app="staff"] .tx-amt { text-align: right; font-weight: 800; }
+body[data-app="staff"] .tx-neg { color: #c2410c; }
+body[data-app="staff"] .tx-method { text-transform: capitalize; color: var(--muted); }
+body[data-app="staff"] .tx-cat-chip {
+  display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+  background: var(--accent-soft, #eef2ff); color: var(--accent, #4338ca); border: 1px solid var(--line);
+}
+body[data-app="staff"] .tx-tag { font-size: 11px; font-weight: 700; color: #c2410c; }
+@media (max-width: 760px) {
+  body[data-app="staff"] .tx-filter-grid { grid-template-columns: 1fr 1fr; }
+  body[data-app="staff"] .tx-head { display: none; }
+  body[data-app="staff"] .tx-row { grid-template-columns: 1fr auto; row-gap: 4px; }
+  body[data-app="staff"] .tx-row span[data-label="Description"] { grid-column: 1 / -1; order: -1; font-weight: 700; }
+  body[data-app="staff"] .tx-row span[data-label]::before {
+    content: attr(data-label) ": "; color: var(--muted); font-size: 11px; font-weight: 700;
+  }
+  body[data-app="staff"] .tx-row span[data-label="Description"]::before { content: none; }
+  body[data-app="staff"] .tx-amt { text-align: left; }
+}
+
 @media (max-width: 900px) {
   body[data-app="staff"] .utility {
     gap: 8px;
