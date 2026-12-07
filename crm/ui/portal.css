@@ -2161,6 +2161,22 @@ body[data-app="staff"] .time-custom .big { width: auto; min-width: 88px; }
 .rf-group-k { font-size: 11px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
 .roster-filterpanel .count-filters { margin: 0; }
 @media (max-width: 640px) { .roster-filter-btn .rf-summary { display: none; } }
+/* People views: a dropdown that collapses the 15 view tabs into one picker. */
+.people-switch { position: relative; display: inline-block; margin: 8px 0 12px; }
+.people-switch-btn {
+  display: inline-flex; align-items: center; gap: 10px; cursor: pointer; list-style: none;
+  padding: 10px 16px; min-width: 170px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--surface, #fff); color: var(--fg, #10131c); font-weight: 800;
+}
+.people-switch-btn::-webkit-details-marker, .people-switch-btn::marker { display: none; content: ''; }
+.people-switch[open] .people-switch-btn { border-color: var(--blue, #2c4bff); }
+.people-switch .ps-chev { margin-left: auto; color: var(--muted); transition: transform 0.15s ease; }
+.people-switch[open] .ps-chev { transform: rotate(180deg); }
+.people-switch-menu {
+  position: absolute; z-index: 40; margin-top: 6px; display: flex; flex-wrap: wrap; gap: 8px;
+  padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface, #fff);
+  box-shadow: var(--shadow-lg, 0 20px 50px rgba(16, 24, 40, 0.22)); max-width: min(92vw, 540px);
+}
 .count-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
 .count-chip {
   display: inline-flex;

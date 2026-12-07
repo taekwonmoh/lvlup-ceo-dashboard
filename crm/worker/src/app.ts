@@ -249,6 +249,8 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       twilioSignature: request.headers.get('x-twilio-signature') || '',
       grokSignature: request.headers.get('x-grok-signature') || '',
       fbSignature: request.headers.get('x-hub-signature-256') || '',
+      // Client IP (Cloudflare sets cf-connecting-ip) for rate-limiting the public endpoints.
+      clientIp: request.headers.get('cf-connecting-ip') || request.headers.get('x-forwarded-for') || '',
       pool,
       env: handlerEnv(env),
       tokenSecret: env.CRM_TOKEN_SECRET || '',
