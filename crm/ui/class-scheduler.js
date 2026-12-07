@@ -1197,8 +1197,10 @@ function accessOk(person, row) {
       var on = (draft.weekdays || []).indexOf(index) >= 0;
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="sched-weekday" data-day="' + index + '">' + label + '</button>';
     }).join('');
+    var locPicks = (draft.locationIds && draft.locationIds.length) ? draft.locationIds : [draft.locationId].filter(Boolean);
     var schools = SCHOOLS.map(function (id) {
-      return '<option value="' + id + '"' + (draft.locationId === id ? ' selected' : '') + '>' + esc(id) + '</option>';
+      var on = locPicks.indexOf(id) >= 0;
+      return '<label class="checkline"><input type="checkbox" data-loc="' + id + '"' + (on ? ' checked' : '') + (draft.originId && id !== draft.locationId ? ' disabled' : '') + '>' + esc(id) + '</label>';
     }).join('');
     var programs = PROGRAMS.map(function (row) {
       return '<option value="' + row[0] + '"' + (draft.programCode === row[0] ? ' selected' : '') + '>' + esc(row[1]) + '</option>';
@@ -1213,7 +1215,7 @@ function accessOk(person, row) {
     return '<form class="card sched-form" id="sched-form" data-sched="manager"><h2>' + (draft.originId ? 'Edit class' : 'New recurring class') + '</h2>' +
       scope +
       field('Name', '<input id="sch-title" value="' + esc(draft.title || '') + '">') +
-      field('School', '<select id="sch-school">' + schools + '</select>') +
+      '<fieldset><legend>Schools' + (draft.originId ? '' : ' <span class="meta">— add to one or several</span>') + '</legend>' + schools + '</fieldset>' +
       field('Program', '<select id="sch-program">' + programs + '</select>') +
       field('Who can book', '<select id="sch-access"><option value="program"' + (draft.access === 'program' ? ' selected' : '') + '>This program</option><option value="plan"' + (draft.access === 'plan' ? ' selected' : '') + '>Selected plans</option><option value="either"' + (draft.access === 'either' ? ' selected' : '') + '>Program or plan</option><option value="both"' + (draft.access === 'both' ? ' selected' : '') + '>Program and plan</option></select>') +
       '<fieldset><legend>Plans</legend>' + plans + '</fieldset>' +
@@ -1385,7 +1387,8 @@ function accessOk(person, row) {
     }
     var next = clone(draft || {});
     next.title = val('sch-title');
-    next.locationId = val('sch-school') || next.locationId;
+    next.locationIds = Array.prototype.map.call(document.querySelectorAll('[data-loc]:checked'), function (n) { return n.getAttribute('data-loc'); });
+    next.locationId = next.locationIds[0] || next.locationId;
     next.programCode = val('sch-program') || next.programCode;
     next.programs = [next.programCode];
     next.access = val('sch-access') || next.access;
@@ -1633,8 +1636,16 @@ function accessOk(person, row) {
           return saveLive(ctx, draft, saved, done);
         }
         if (!draft.originId) {
-          saved.originId = saved.id;
-          bag.customSeries.push(saved);
+          // New class: create it at every school checked (add to one or several at once).
+          var locs = (draft.locationIds && draft.locationIds.length) ? draft.locationIds : [saved.locationId];
+          locs.forEach(function (loc) {
+            var one = cleanSeries(Object.assign({}, draft, { locationId: loc, id: null, originId: null }));
+            one.originId = one.id;
+            bag.customSeries.push(one);
+          });
+          ui.schedOpen = '';
+          done('ok', locs.length > 1 ? ('Added the class at ' + locs.length + ' schools.') : 'Saved the recurring class.');
+          return true;
         } else if (draft.scope === 'one') {
           bag.oneOffs.push({ originId: draft.originId, date: draft.date, patch: saved });
         } else {
