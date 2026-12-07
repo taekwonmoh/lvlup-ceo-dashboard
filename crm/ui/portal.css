@@ -2285,6 +2285,14 @@ button.kpi { width: 100%; font: inherit; color: inherit; text-align: left; curso
   position: relative;
   min-width: 0;
   background: #fff;
+  /* The card is always white in both themes (its charts are drawn for a light
+     surface), so pin the text tokens to their light values. Otherwise dark mode
+     flips --ink/--fg to near-white and the big numbers vanish into the white card. */
+  --ink: #101620;
+  --fg: #101620;
+  --muted: #5a6675;
+  --faint: #8a94a4;
+  color: #101620;
   border: 1px solid var(--line);
   border-top: 3px solid var(--blue);
   border-radius: 18px;
