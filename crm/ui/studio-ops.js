@@ -346,12 +346,75 @@
     var max = series.months.reduce(function (n, month) { return Math.max(n, month.scheduledCents); }, 0) || 1;
     return series.months.map(function (month) {
       var width = Math.max(month.scheduledCents ? 4 : 0, Math.round((month.scheduledCents / max) * 100));
-      return '<div class="tuition-row' + (month.current ? ' on' : '') + '">' +
+      return '<div class="tuition-row' + (month.current ? ' on' : '') + '" title="' + esc(month.chargeCount + ' charges · ' + month.memberCount + ' members') + '">' +
         '<span class="tuition-month">' + esc(month.label) + '</span>' +
         '<span class="tuition-bar" aria-hidden="true"><i style="width:' + width + '%"></i></span>' +
         '<span class="tuition-amt">' + esc(moneyText(month.scheduledCents)) + '</span>' +
-        '<span class="tuition-meta">' + month.chargeCount + ' charges · ' + month.memberCount + ' members</span></div>';
+        '<span class="tuition-meta">' + month.chargeCount + ' · ' + month.memberCount + '</span></div>';
     }).join('');
+  }
+
+  // The 12-month outlook is collapsed by default — the current month's number shows
+  // in the headline above, so the long bar list does not need to be open to read.
+  function tuitionMonths(esc, series) {
+    return '<details class="tuition-months"><summary>12-month outlook <span class="meta">· charges · members</span></summary>' +
+      tuitionBars(esc, series) + '</details>';
+  }
+
+  var LOC_SHORT = { waunakee: 'Waunakee', verona: 'Verona', eastmad: 'E. Madison', deforest: 'DeForest', goninjaW: 'GN Waun.', goninjaV: 'GN Verona' };
+
+  function compactMoney(cents) {
+    var d = (cents || 0) / 100;
+    if (d >= 1000) return '$' + (d / 1000).toFixed(d >= 10000 ? 0 : 1) + 'k';
+    return '$' + Math.round(d);
+  }
+
+  // Per-location revenue for each of the trailing 13 months, so every school can be
+  // read side by side month to month. Reuses the same seeded trend rows as Vital Stats.
+  function locationRevenueMatrix() {
+    var book = trendAnchorBook();
+    var ids = TREND_ORDER.filter(function (id) { return book.anchors[id] != null; });
+    if (!ids.length) return { ids: [], months: [], colMax: {} };
+    var keys = trendKeysEnding(book.month, 13);
+    var bySchool = {};
+    ids.forEach(function (id) { bySchool[id] = trendSchoolRows(id, book.anchors[id], keys); });
+    var template = bySchool[ids[0]];
+    var colMax = {};
+    ids.forEach(function (id) {
+      colMax[id] = bySchool[id].reduce(function (n, r) { return Math.max(n, r.revenueCents); }, 0) || 1;
+    });
+    var months = template.map(function (r, i) {
+      var locs = ids.map(function (id) { return { id: id, cents: bySchool[id][i].revenueCents }; });
+      var total = locs.reduce(function (s, l) { return s + l.cents; }, 0);
+      return { key: r.key, label: r.label, yearLabel: r.yearLabel, current: i === template.length - 1, locs: locs, total: total };
+    });
+    months.reverse(); // newest month first
+    return { ids: ids, months: months, colMax: colMax };
+  }
+
+  // A compact comparison table: rows are months (newest first), columns are schools,
+  // so you can scan one school down a column or compare all schools across a row. Each
+  // cell is lightly shaded by that school's own busiest month. Collapsed by default.
+  function locationCompareCard(ctx) {
+    var esc = ctx.esc;
+    var m = locationRevenueMatrix();
+    if (!m.ids.length || !m.months.length) return '';
+    var head = '<tr><th class="lc-month">Month</th>' +
+      m.ids.map(function (id) { return '<th>' + esc(LOC_SHORT[id] || id) + '</th>'; }).join('') +
+      '<th class="lc-total">Total</th></tr>';
+    var body = m.months.map(function (month) {
+      var cells = month.locs.map(function (loc) {
+        var ratio = Math.max(0, Math.min(1, loc.cents / (m.colMax[loc.id] || 1)));
+        var shade = 'background:rgba(37,99,235,' + (0.06 + ratio * 0.20).toFixed(3) + ')';
+        return '<td class="tabular" style="' + shade + '" data-label="' + esc(LOC_SHORT[loc.id] || loc.id) + '">' + esc(compactMoney(loc.cents)) + '</td>';
+      }).join('');
+      return '<tr' + (month.current ? ' class="lc-now"' : '') + '><th class="lc-month" scope="row">' + esc(month.yearLabel) +
+        (month.current ? ' <span class="lc-tag">now</span>' : '') + '</th>' + cells +
+        '<td class="tabular lc-total">' + esc(compactMoney(month.total)) + '</td></tr>';
+    }).join('');
+    return '<details class="card loc-compare"><summary><span>Revenue by location</span><span class="meta">· every school, month by month</span></summary>' +
+      '<p class="meta">Sample monthly revenue per school, newest month first. Compare one school down a column or all schools across a row. Nothing here is charged.</p>' +
+      '<div class="loc-compare-wrap"><table class="loc-compare-table"><thead>' + head + '</thead><tbody>' + body + '</tbody></table></div></details>';
   }
 
   function tuitionCard(ctx, report, scope) {
@@ -369,12 +432,12 @@
       '<p class="tuition-now">' + esc(moneyText(now.scheduledCents)) + '</p>' +
       '<p class="meta">Scheduled this month · ' + now.chargeCount + ' charges · ' + now.memberCount + ' members</p>' +
       '<p class="meta">Tuition and membership drafts only. Belt testing is included. Pro shop, events, camps, parties, fees, and processing fees are left out.</p>' +
-      tuitionBars(esc, primary);
+      tuitionMonths(esc, primary);
     if (separate && separate.current) {
       body += '<h3 class="tuition-split">Go Ninja, shown separately</h3>' +
         '<p class="tuition-now small">' + esc(moneyText(separate.current.scheduledCents)) + '</p>' +
         '<p class="meta">Not included in the LVLUP number. ' + separate.current.chargeCount + ' charges · ' + separate.current.memberCount + ' members this month.</p>' +
-        tuitionBars(esc, separate);
+        tuitionMonths(esc, separate);
     }
     return body + '</section>';
   }
@@ -793,7 +856,7 @@
     }
     var empty = schools.length ? '' : '<p class="quiet">No school is assigned to this login.</p>';
     return '<section class="pulse vital" aria-label="Vital Stats"><div class="pulse-head"><h2>Vital Stats</h2><p class="meta">' + esc(title) + '. Sandbox totals. Belt testing is included with tuition. Nothing was sent or charged.</p></div>' +
-      empty + '<div class="vital-feature">' + vitalTrendsHtml(ctx, schools) + '<p class="vital-today-kicker">Today</p><div class="kpis vital-kpis vital-today">' + tiles + '</div><p class="meta">Projected is collected plus 96% of tuition still ahead this month.</p></div>' + (ctx.afterToday || '') + tuitionCard(ctx, report, picked.scope) + breakdown + '</section>';
+      empty + '<div class="vital-feature">' + vitalTrendsHtml(ctx, schools) + '<p class="vital-today-kicker">Today</p><div class="kpis vital-kpis vital-today">' + tiles + '</div><p class="meta">Projected is collected plus 96% of tuition still ahead this month.</p></div>' + (ctx.afterToday || '') + tuitionCard(ctx, report, picked.scope) + locationCompareCard(ctx) + breakdown + '</section>';
   }
 
   function switcher(ctx) {
