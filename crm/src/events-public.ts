@@ -114,17 +114,15 @@ function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEven
   };
 }
 
-/** Load a persisted event by its public slug, with its price tiers. Null when none. */
-export async function loadPublicEvent(db: Sql, slug: string): Promise<PublicEvent | null> {
-  const key = String(slug || '').trim().toLowerCase();
-  if (!key) return null;
-  const found = await db.query(
-    `select id, slug, name, brand, location_id, event_type, starts_on, ends_on,
-            start_time, end_time, description, capacity, registered,
-            member_price_cents, non_member_price_cents, published, spots_display, custom_fields
-     from events where slug = $1 limit 1`,
-    [key],
-  );
+const EVENT_SELECT =
+  `select id, slug, name, brand, location_id, event_type, starts_on, ends_on,
+          start_time, end_time, description, capacity, registered,
+          member_price_cents, non_member_price_cents, published, spots_display, custom_fields
+   from events`;
+
+/** Shared loader: one event row by a unique column, plus its active price tiers. */
+async function loadEventWhere(db: Sql, column: 'slug' | 'id', value: string): Promise<PublicEvent | null> {
+  const found = await db.query(`${EVENT_SELECT} where ${column} = $1 limit 1`, [value]);
   const row = found.rows[0];
   if (!row) return null;
   const tierRows = await db.query(
@@ -134,6 +132,24 @@ export async function loadPublicEvent(db: Sql, slug: string): Promise<PublicEven
     [row.id],
   );
   return mapEvent(row, tierRows.rows.map(mapTier));
+}
+
+/** Load a persisted event by its public slug, with its price tiers. Null when none. */
+export async function loadPublicEvent(db: Sql, slug: string): Promise<PublicEvent | null> {
+  const key = String(slug || '').trim().toLowerCase();
+  if (!key) return null;
+  return loadEventWhere(db, 'slug', key);
+}
+
+/**
+ * Load a persisted event by its id, with its price tiers. Null when none. Unlike
+ * loadPublicEvent this does not lower-case or require `published` — staff register
+ * for an event by id, including an unpublished one.
+ */
+export async function loadEventById(db: Sql, id: string): Promise<PublicEvent | null> {
+  const key = String(id || '').trim();
+  if (!key) return null;
+  return loadEventWhere(db, 'id', key);
 }
 
 /** Tiers a given buyer may pick (member-only tiers are hidden from a guest). */

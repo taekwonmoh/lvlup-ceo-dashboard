@@ -90,6 +90,7 @@ import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
 import { handleEventsImport, isEventsImportPath } from '../../src/events-import.ts';
 import { handleEventsAdmin, isEventsAdminPath } from '../../src/events-admin.ts';
+import { handleEventRegistration, isEventRegistrationPath } from '../../src/event-registration-staff.ts';
 import { handleRankEvents, isRankEventPath } from '../../src/rank-events.ts';
 import { handleEventsPublic } from '../../src/events-public.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
@@ -307,6 +308,12 @@ export type CrmRuntimeEnv = {
    *  events table. Listing/reads stay available either way. An event is a record;
    *  nothing on this path ever registers a member or charges a card. */
   EVENTS_WRITE_ENABLED?: string;
+  /** Staff event roster writes (event-registration-staff). Off ('0', default) keeps
+   *  register/cancel a PREVIEW: validate + price the request (incl. the POS charge line
+   *  a paid spot would create) and persist NOTHING. On ('1') it INSERTs/UPDATEs
+   *  event_registrations and keeps events.registered in step. The roster READ stays
+   *  available either way. Nothing here charges a card. */
+  EVENT_REGISTRATION_ENABLED?: string;
   /** Rank-advancement and tournament credit writes. Off ('0', default) returns
    *  the preview and inserts nothing. On ('1') inserts one rank_event_applications
    *  row per uuid member. Sample ids are never written. Nothing here charges. */
@@ -943,6 +950,20 @@ export async function dispatchCrm(input: {
     // Nothing here registers a member or charges a card.
     if (isEventsAdminPath(parts)) {
       return await handleEventsAdmin({
+        method,
+        parts,
+        actor,
+        body: await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Staff event roster: add members / quick-add walk-in guests, cancel a spot, read
+    // the roster. Wired BEFORE the general /v1/events handler so /v1/events/:id/roster
+    // and /v1/events/:id/register are not swallowed. Writes gated by
+    // EVENT_REGISTRATION_ENABLED; the roster read is always available. Never charges.
+    if (isEventRegistrationPath(parts)) {
+      return await handleEventRegistration({
         method,
         parts,
         actor,
