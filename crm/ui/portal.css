@@ -2158,6 +2158,32 @@ body[data-app="staff"] .time-custom .big { width: auto; min-width: 88px; }
 .cc-field { display: grid; gap: 4px; }
 .cc-field span { font-weight: 600; font-size: 13px; }
 .cc-field select, .cc-field input { padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; font: inherit; background: var(--surface, #fff); color: var(--fg); }
+/* Members filter: a Filters button that collapses the school/program chips into a panel. */
+.roster-filterbar { display: flex; align-items: center; gap: 8px; margin: 8px 0 12px; flex-wrap: wrap; }
+.roster-filter-btn {
+  display: inline-flex; align-items: center; gap: 8px; min-width: 0;
+  padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--surface, #fff); color: var(--fg, #10131c); font: inherit; font-weight: 700; cursor: pointer;
+}
+.roster-filter-btn:hover { border-color: var(--blue, #2c4bff); }
+.roster-filter-btn.active { border-color: var(--blue, #2c4bff); }
+.roster-filter-btn .rf-icon { display: inline-flex; color: var(--blue, #2c4bff); }
+.roster-filter-btn .rf-badge {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px;
+  padding: 0 5px; border-radius: 999px; background: var(--blue, #2c4bff); color: #fff; font-size: 11px; font-weight: 800;
+}
+.roster-filter-btn .rf-summary { color: var(--muted); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.roster-filter-btn .rf-chev { margin-left: auto; color: var(--muted); transition: transform 0.15s ease; }
+.roster-filter-btn.open .rf-chev { transform: rotate(180deg); }
+.rf-clear { border: 0; background: none; color: var(--blue, #2c4bff); font: inherit; font-weight: 700; cursor: pointer; padding: 6px 8px; }
+.roster-filterpanel {
+  border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin: 0 0 12px;
+  background: var(--surface-2, #fafbff);
+}
+.rf-group + .rf-group { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 10px; }
+.rf-group-k { font-size: 11px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+.roster-filterpanel .count-filters { margin: 0; }
+@media (max-width: 640px) { .roster-filter-btn .rf-summary { display: none; } }
 /* People views: a dropdown that collapses the 15 view tabs into one picker. */
 .people-switch { position: relative; display: inline-block; margin: 8px 0 12px; }
 .people-switch-btn {
