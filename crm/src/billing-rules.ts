@@ -4,9 +4,9 @@
  * Family percents come from FAMILY_DISCOUNT_PERCENT (Waunakee 30, Verona /
  * East Madison / DeForest 50, 3rd paying member and beyond). Go Ninja program
  * lines use the household rules in crm/lib/household-discounts.js. Card and
- * bank fees use processingFeeCents. The default schedule is GymDesk's Waunakee
- * Billing Settings (card 2.90%, bank/eCheck debit 0.80%, no flat add-on).
- * The other five schools use that same schedule until each one is confirmed.
+ * bank fees use processingFeeCents. Confirmed against GymDesk Dec 8, 2026:
+ * card 2.90% at every school, bank/eCheck debit 0.80% at five schools, and
+ * no bank/eCheck fee at DeForest. There is no flat add-on.
  *
  * A decline gets exactly one automatic retry, 3 days later when
  * BILLING_DECLINE_RETRY_DELAY is 3d (the worker default), then the account is
@@ -29,12 +29,11 @@ export type FeeConfig = {
 };
 
 /**
- * GymDesk Waunakee Billing Settings: card 2.90%, bank/eCheck debit 0.80%.
+ * Confirmed against GymDesk Dec 8, 2026.
+ * Card is 2.90% at every school. Bank/eCheck debit is 0.80% at Waunakee,
+ * East Madison, Verona, Go Ninja Waunakee, and Go Ninja Verona.
  * Both are a percent of the charge. There is no flat add-on.
- *
- * CONFIRMED for Waunakee. East Madison, Verona, DeForest, Go Ninja Waunakee,
- * and Go Ninja Verona use these same numbers until each school's GymDesk
- * billing settings are confirmed.
+ * DeForest's bank/eCheck rate is 0% (`processingFeeForLocation`).
  */
 export const DEFAULT_PROCESSING_FEE: FeeConfig = {
   passThrough: true,
@@ -43,6 +42,21 @@ export const DEFAULT_PROCESSING_FEE: FeeConfig = {
   achFeeBps: 80,
   achFeeCents: 0,
 };
+
+/** DeForest GymDesk Billing Settings: card 2.90%, bank/eCheck 0%. Confirmed against GymDesk Dec 8, 2026. */
+export const DEFOREST_PROCESSING_FEE: FeeConfig = {
+  passThrough: true,
+  cardFeeBps: 290,
+  cardFeeFixedCents: 0,
+  achFeeBps: 0,
+  achFeeCents: 0,
+};
+
+/** The school's confirmed pass-through. An explicit `fee` on a charge still wins. */
+export function processingFeeForLocation(locationId: string): FeeConfig {
+  if (locationId === 'deforest') return DEFOREST_PROCESSING_FEE;
+  return DEFAULT_PROCESSING_FEE;
+}
 
 /** Worker default. One automatic retry this many days after a decline. */
 export const DEFAULT_DECLINE_RETRY_DELAY = '3d';
@@ -155,7 +169,7 @@ export async function priceCharge(input: PricedInput): Promise<PricedCharge> {
     }
   }
 
-  const schedule = input.fee ?? DEFAULT_PROCESSING_FEE;
+  const schedule = input.fee ?? processingFeeForLocation(input.locationId);
   const feeConfigured = schedule.passThrough;
   const feeCents = processingFeeCents({
     amountCents: tuitionCents,

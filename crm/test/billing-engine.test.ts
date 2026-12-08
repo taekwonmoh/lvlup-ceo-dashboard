@@ -1,13 +1,13 @@
 /**
  * Go-live billing rules and idempotent charges. Mock fetch only.
- * Fee rates in this file are fixtures, not the school's rates.
+ * A caller-supplied fee is a fixture. An omitted fee uses the school's confirmed rate.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { priceCharge, declineFollowUp, parseRetryDelay, DEFAULT_PROCESSING_FEE } from '../src/billing-rules.ts';
+import { priceCharge, declineFollowUp, parseRetryDelay, DEFAULT_PROCESSING_FEE, DEFOREST_PROCESSING_FEE, processingFeeForLocation } from '../src/billing-rules.ts';
 import { chargeStoredProfile, handleOneOffCharge } from '../src/billing-collect.ts';
 import { memoryClaimStore } from '../src/gateway-claim.ts';
 import { handlePosCharge } from '../src/pos-charge.ts';
@@ -139,7 +139,7 @@ test('card and bank fees differ when a school sets its own schedule', async () =
   assert.equal(combined.totalCents, 5155);
 });
 
-test('a $249 card and a $249 bank charge use the Waunakee percents, and a decline retries once after 3 days', async () => {
+test('a $249 charge uses the confirmed card and bank percents, and a decline retries once after 3 days', async () => {
   const card = await priceCharge({ listCents: 24900, method: 'card', locationId: 'waunakee' });
   const bank = await priceCharge({ listCents: 24900, method: 'bank', locationId: 'eastmad' });
   assert.equal(card.feeCents, 722);
@@ -150,6 +150,22 @@ test('a $249 card and a $249 bank charge use the Waunakee percents, and a declin
   assert.equal(bank.feeCents, Math.round(24900 * DEFAULT_PROCESSING_FEE.achFeeBps / 10000));
   assert.equal(DEFAULT_PROCESSING_FEE.cardFeeFixedCents, 0);
   assert.equal(DEFAULT_PROCESSING_FEE.achFeeCents, 0);
+  assert.equal(DEFAULT_PROCESSING_FEE.cardFeeBps, 290);
+  assert.equal(DEFAULT_PROCESSING_FEE.achFeeBps, 80);
+
+  const deforestCard = await priceCharge({ listCents: 24900, method: 'card', locationId: 'deforest' });
+  const deforestBank = await priceCharge({ listCents: 24900, method: 'bank', locationId: 'deforest' });
+  assert.equal(deforestCard.feeCents, 722);
+  assert.equal(deforestCard.totalCents, 25622);
+  assert.equal(deforestBank.feeCents, 0);
+  assert.equal(deforestBank.totalCents, 24900);
+  assert.equal(DEFOREST_PROCESSING_FEE.achFeeBps, 0);
+  assert.equal(DEFOREST_PROCESSING_FEE.cardFeeBps, 290);
+  assert.equal(processingFeeForLocation('deforest'), DEFOREST_PROCESSING_FEE);
+  for (const locationId of ['waunakee', 'verona', 'goninjaW', 'goninjaV']) {
+    const otherBank = await priceCharge({ listCents: 24900, method: 'bank', locationId });
+    assert.equal(otherBank.feeCents, 199, locationId);
+  }
 
   const root = join(dirname(fileURLToPath(import.meta.url)), '..');
   for (const name of ['worker/wrangler.jsonc', 'worker/wrangler.production.jsonc.example']) {
@@ -159,11 +175,23 @@ test('a $249 card and a $249 bank charge use the Waunakee percents, and a declin
     assert.match(text, /"BILLING_DECLINE_RETRY_DELAY": "3d"/);
     assert.equal(text.includes('"AUTHORIZENET_LIVE"'), false);
   }
-  const migration = readFileSync(join(root, 'migrations/113_processing_fee_defaults.sql'), 'utf8');
-  assert.match(migration, /NOT YET CONFIRMED/);
+  const prior = readFileSync(join(root, 'migrations/113_processing_fee_defaults.sql'), 'utf8');
+  assert.match(prior, /card_fee_bps = 290/);
+  assert.match(prior, /ach_fee_bps = 80/);
+  const migration = readFileSync(join(root, 'migrations/114_deforest_bank_fee.sql'), 'utf8');
+  assert.match(migration, /confirmed against GymDesk Dec 8, 2026/i);
+  assert.match(migration, /location_id = 'deforest'/);
   assert.match(migration, /card_fee_bps = 290/);
-  assert.match(migration, /ach_fee_bps = 80/);
+  assert.match(migration, /ach_fee_bps = 0/);
+  assert.equal(/ach_fee_bps = 80/.test(migration), false);
   assert.equal(/live_billing_enabled\s*=\s*true/i.test(migration), false);
+  assert.equal(/until confirmed|NOT YET CONFIRMED|pending confirmation/i.test(migration), false);
+  const rules = readFileSync(join(root, 'src/billing-rules.ts'), 'utf8');
+  const billingDoc = readFileSync(join(root, '../docs/crm/BILLING.md'), 'utf8');
+  for (const text of [rules, billingDoc]) {
+    assert.match(text, /confirmed against GymDesk Dec 8, 2026/i);
+    assert.equal(/until each|NOT YET CONFIRMED|pending confirmation/i.test(text), false);
+  }
 
   const { fetchImpl, calls } = mockFetch(DECLINED);
   const store = memoryClaimStore();

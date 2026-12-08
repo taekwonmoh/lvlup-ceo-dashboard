@@ -131,7 +131,7 @@ The charge run allows **one** automatic retry after a decline, then flags the ac
 
 Mike set that retry at 3 days (`BILLING_DECLINE_RETRY_DELAY=3d` in the worker config). A decline on the 15th is tried again on the 18th. If that second attempt declines, the account is flagged and the run stops. An empty or invalid delay still flags immediately and does not retry. The table below is the old unsigned suggestion. `dunning.ts` still describes it. The charge run does not use it.
 
-Processing fees are on. Waunakee’s GymDesk Billing Settings are card 2.90% and bank/eCheck debit 0.80%, each a percent of the charge, with no flat add-on. East Madison, Verona, DeForest, Go Ninja Waunakee, and Go Ninja Verona use those same numbers until each school’s settings are confirmed. Charging stays off until `BILLING_CHARGES_ENABLED=1`.
+Processing fees are on. Confirmed against GymDesk Dec 8, 2026: card is 2.90% at every school, and bank/eCheck debit is 0.80% at Waunakee, East Madison, Verona, Go Ninja Waunakee, and Go Ninja Verona. DeForest’s bank/eCheck debit is 0%. Each rate is a percent of the charge, with no flat add-on. Charging stays off until `BILLING_CHARGES_ENABLED=1`.
 
 | Attempt | When | Member status |
 |---|---|---|
