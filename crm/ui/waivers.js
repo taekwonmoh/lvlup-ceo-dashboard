@@ -705,10 +705,20 @@ function planTypesOf(person) {
     var method = input.method === 'drawn' ? 'drawn' : 'typed';
     var signatureData = '';
     var signatureImage = '';
-    if (method === 'drawn') {
-      signatureData = encodeDrawn(cleanPoints(input.points));
-      signatureImage = cleanSignatureImage(input.signatureImage, signatureData);
-    } else signatureData = cleanName(input.signature || input.signatureData, 'Typed signature');
+    var typedName = '';
+    var drawnSignature = '';
+    var typedRaw = String(input.typedName || '').trim();
+    if (!typedRaw && method === 'typed') typedRaw = String(input.signature || input.signatureData || '').trim();
+    if (typedRaw) typedName = cleanName(typedRaw, 'Typed name');
+    var hasPoints = Array.isArray(input.points) && input.points.length >= 8;
+    if (method === 'drawn' || hasPoints) {
+      drawnSignature = encodeDrawn(cleanPoints(input.points));
+      if (method === 'drawn') {
+        signatureData = drawnSignature;
+        signatureImage = cleanSignatureImage(input.signatureImage, signatureData);
+      }
+    }
+    if (method !== 'drawn') signatureData = cleanName(input.signature || input.signatureData || typedName, 'Typed signature');
     var signedAt = String(input.signedAt || new Date().toISOString());
     if (!/^\d{4}-\d{2}-\d{2}T/.test(signedAt)) fail('bad_sign', 'The signature time is not valid.');
     var group = 'grp-' + sha256(signedAt + '|' + children.map(function (child) { return (child.participant || child).id || (child.participant || child).name; }).join('|')).slice(0, 12);
@@ -753,6 +763,9 @@ function planTypesOf(person) {
         method: method,
         signatureData: signatureData,
         signatureImage: signatureImage,
+        typedName: typedName,
+        drawnSignature: drawnSignature,
+        signedText: plainWaiver(versionRow, fields),
         initials: initials,
         checks: checks,
         consentAccepted: true,
@@ -959,9 +972,11 @@ function planTypesOf(person) {
     var nav = '<div class="chips" aria-label="Waiver settings">' +
       chipAct('waiver-admin', 'rules', 'Rules', view) +
       chipAct('waiver-admin', 'library', 'Library', view) +
+      chipAct('waiver-admin', 'outstanding', 'Outstanding', view) +
       chipAct('waiver-admin', 'item', 'One item', view) +
       '</div>';
-    var note = '<p class="quiet">Dry run. Enforcement is off. Edits stay in this browser. Nothing is sent.</p>';
+    var note = '<p class="quiet">Binding storage is off. A signature in this browser is not the legal copy. Enforcement is off. Nothing is sent.</p>';
+    if (view === 'outstanding') return '<h1>Missing and outdated waivers</h1>' + note + nav + outstandingHtml(state);
     if (view === 'library') return '<h1>Waiver library</h1>' + note + nav + libraryHtml(state);
     if (view === 'edit') return '<h1>Edit waiver</h1>' + note + nav + editorHtml(state, ui.waiverEdit);
     if (view === 'item') return '<h1>Waivers on one item</h1>' + note + nav + itemHtml(state, ui.waiverItem || 'riley');
@@ -970,6 +985,15 @@ function planTypesOf(person) {
       schoolChips(ui.waiverSchool || '') + brandChips(ui.waiverBrand || '') +
       rulesMatrixHtml(state, { locationId: ui.waiverSchool || '', brand: ui.waiverBrand || '' }) +
       '<p class="meta">Photo is optional until a cell is On. A school or brand chip writes an override for that scope only.</p>';
+  }
+
+  function outstandingHtml(state) {
+    var rows = outstandingPeople(state);
+    if (!rows.length) return '<p class="quiet">No one in this preview is missing a current waiver.</p>';
+    return '<div class="stack">' + rows.map(function (row) {
+      var label = row.status === 'outdated' ? 'Outdated' : 'Missing';
+      return '<article class="card"><span class="badge bad">' + label + '</span><h3>' + esc(row.name) + '</h3><p class="meta">' + esc(row.detail) + '</p></article>';
+    }).join('') + '</div>';
   }
 
   function chipAct(act, id, label, currentId) {
@@ -1036,22 +1060,44 @@ function planTypesOf(person) {
     return requiredWaivers(contextForPerson(person), state || current());
   }
 
-  function badgeHtml(person, state) {
+  function memberWaiverStatus(person, state) {
+    if (!person || person.role === 'parent') return { status: 'none', missing: [], resign: [], satisfied: [] };
     var pack = statusFor(person, state);
-    if (!pack.missing.length && !pack.resign.length) return '';
-    return '<span class="badge bad">Waiver missing</span>';
+    var status = pack.missing.length ? 'missing' : (pack.resign.length ? 'outdated' : 'current');
+    return { status: status, missing: pack.missing, resign: pack.resign, satisfied: pack.satisfied };
+  }
+
+  function outstandingPeople(state) {
+    state = state || current();
+    return peopleCatalog().filter(function (person) { return person.role !== 'parent'; }).map(function (person) {
+      var view = memberWaiverStatus(person, state);
+      var rows = view.status === 'outdated' ? view.resign : view.missing;
+      return {
+        id: person.id,
+        name: person.first + ' ' + person.last,
+        school: person.school || '',
+        status: view.status,
+        detail: rows.map(function (row) { return row.title; }).join(', '),
+      };
+    }).filter(function (row) { return row.status === 'missing' || row.status === 'outdated'; });
+  }
+
+  function badgeHtml(person, state) {
+    var view = memberWaiverStatus(person, state);
+    if (view.status === 'missing') return '<span class="badge bad">Waiver missing</span>';
+    if (view.status === 'outdated') return '<span class="badge bad">Waiver outdated</span>';
+    return '';
   }
 
   function rosterBadge(member, state) {
-    if (!member || member.role === 'parent') return '';
-    var pack = statusFor(member, state);
-    if (!pack.missing.length && !pack.resign.length) return '';
+    var badge = badgeHtml(member, state);
+    if (!badge) return '';
     if (String(member.id || '').indexOf('sample-') === 0) {
       var digits = String(member.id).replace(/\D/g, '');
       var n = Number(digits.slice(-4) || '0');
       if (n % 17 !== 0) return '';
     }
-    return '<span class="badge bad">Waiver missing</span>';
+    return badge;
   }
 
 function promptHtml(pack, extra) {
@@ -1142,27 +1188,27 @@ function promptHtml(pack, extra) {
       var toggle = plan.allowSkip ? '<label class="checkline"><input type="checkbox" data-include="' + esc(child.person.id) + '"' + (included ? ' checked' : '') + '> Include ' + esc(child.person.first + ' ' + child.person.last) + '</label>' : '<h3>' + esc(child.person.first + ' ' + child.person.last) + '</h3>';
       return '<article class="card" data-sign-child="' + esc(child.person.id) + '">' + toggle + blocks + '</article>';
     }).join('');
-    var drawn = plan.method !== 'typed';
     return '<div data-waiver-form="true"><button type="button" class="textbtn" data-act="waiver-back">Back</button><h1>Sign</h1>' +
       '<p class="lede">Scroll each waiver. Initial or check the marked sections. One signature covers every child included here.</p>' +
       guardian + cards +
-      '<div class="chips" aria-label="Signature type"><button type="button" class="chip' + (drawn ? ' on' : '') + '" data-act="waiver-method" data-id="drawn">Draw</button><button type="button" class="chip' + (!drawn ? ' on' : '') + '" data-act="waiver-method" data-id="typed">Type</button></div>' +
-      (drawn
-        ? '<canvas class="sign-pad" data-sign-pad="true" aria-label="Draw a signature"></canvas><button type="button" class="textbtn" data-act="waiver-clear">Clear</button>'
-        : '<label>Type the signer’s name<input id="waiver-typed" autocomplete="name" value="' + esc(plan.typedName || '') + '"></label>') +
+      '<label>Type the signer’s name<input id="waiver-typed" autocomplete="name" value="' + esc(plan.typedName || '') + '"></label>' +
+      '<canvas class="sign-pad" data-sign-pad="true" aria-label="Draw a signature"></canvas><button type="button" class="textbtn" data-act="waiver-clear">Clear</button>' +
       '<label class="checkline"><input id="waiver-consent" type="checkbox"' + (plan.consent ? ' checked' : '') + '> ' + esc(CONSENT) + '</label>' +
       '<button type="button" class="big primary" data-act="waiver-submit">Sign</button>' +
-      '<p class="quiet">Sample only. This electronic-signature sentence is not legal advice. The copy stays in this browser.</p></div>';
+      '<p class="quiet">Type the name and draw the signature. This preview stays in the browser until binding records are turned on. The consent sentence is not legal advice.</p></div>';
   }
 
   function recordHtml(record) {
     if (!record) return '<p class="quiet">That signed copy is not in this preview.</p>';
     var look = signatureLook(record);
+    var who = record.minor
+      ? esc(record.guardianName || record.typedName || '') + ' (' + esc(record.relationship || '') + ')'
+      : esc(record.typedName || record.participantName || '');
     return '<button type="button" class="textbtn" data-act="waiver-back">Back</button><h1>' + esc(record.title || 'Signed waiver') + '</h1>' +
-      '<p class="meta">' + esc(record.participantName) + ' · ' + esc(record.versionId) + '</p>' +
-      '<div class="card">' + look + '<p class="meta">' + esc(record.signedAt) + ' · hash ' + esc(record.documentHash) + '</p>' +
+      '<p class="meta">' + esc(record.participantName) + ' · ' + esc(record.versionId) + ' · signed by ' + who + '</p>' +
+      '<div class="card">' + look + '<p class="meta">' + esc(record.signedAt) + ' · hash ' + esc(record.documentHash) + (record.recordHash ? ' · record ' + esc(record.recordHash) : '') + '</p>' +
       '<p>' + esc(record.consentText || CONSENT) + '</p></div>' +
-      '<p class="quiet">Print-ready HTML is on the record. It was not saved on a server.</p>';
+      '<p class="quiet">The PDF download is the signed copy once binding storage is on. This preview was not saved on a server.</p>';
   }
 
 function profileCard(person, state, mode) {
@@ -1172,12 +1218,17 @@ function profileCard(person, state, mode) {
       : '<button type="button" class="big" data-act="tab" data-tab="documents">Open Documents</button>';
     return '<h2>Documents</h2><div class="card"><p>Waivers for the students in this family are on Documents.</p>' + parentBtn + '</div>';
   }
-  var badge = badgeHtml(person, state);
-  var line = badge ? '<p>' + badge + '</p>' : '<p><span class="badge ok">Waivers signed</span></p>';
+  var view = memberWaiverStatus(person, state);
+  var line = view.status === 'missing'
+    ? '<p><span class="badge bad">Waiver missing</span></p>'
+    : view.status === 'outdated'
+      ? '<p><span class="badge bad">Waiver outdated</span></p><p class="meta">Signed version ' + esc(view.resign[0] ? view.resign[0].signedVersion : '') + '. Version ' + esc(view.resign[0] ? view.resign[0].versionNumber : '') + ' needs a new signature.</p>'
+      : '<p><span class="badge ok">Waiver current</span></p>';
   var button = mode === 'staff'
-    ? (badge ? '<button type="button" class="big" data-act="waiver-sign-open" data-person="' + esc(person.id) + '">Review waivers</button>' : '')
+    ? (view.status === 'current' ? '' : '<button type="button" class="big" data-act="waiver-sign-open" data-person="' + esc(person.id) + '">Review waivers</button>')
     : '<button type="button" class="big" data-act="tab" data-tab="documents">Open Documents</button>';
-  return '<h2>Documents</h2><div class="card">' + line + button + '</div>';
+  return '<h2>Documents</h2><div class="card">' + line + button +
+    '<p class="meta">Imported GymDesk PDFs attach on this profile. None are stored in this preview.</p></div>';
 }
 
   function readEditor(root) {
@@ -1447,7 +1498,8 @@ function profileCard(person, state, mode) {
         var result = signGroup({
           guardianName: form.guardianName,
           relationship: form.relationship,
-          method: ctx.ui.waiverMethod || plan.method || 'drawn',
+          method: form.points && form.points.length >= 8 ? 'drawn' : 'typed',
+          typedName: form.signature,
           signature: form.signature,
           points: form.points,
           signatureImage: padImage(),
@@ -1504,6 +1556,8 @@ function profileCard(person, state, mode) {
     setOverride: setOverride,
     cellOn: cellOn,
     documentsFor: documentsFor,
+    memberWaiverStatus: memberWaiverStatus,
+    outstandingPeople: outstandingPeople,
     badgeHtml: badgeHtml,
     rosterBadge: rosterBadge,
     promptHtml: promptHtml,

@@ -166,6 +166,10 @@ export type CrmRuntimeEnv = {
    *  Off ('0') keeps signing a no-op mirror; nothing is written. These rows are
    *  never binding — the table's dry_run guard stays, and enforcement stays off. */
   WAIVER_SIGN_PERSIST_ENABLED?: string;
+  /** Write legally binding waiver rows (waiver_signed_records, dry_run=false)
+   *  and accept imported GymDesk PDF archive keys. Off ('0') keeps signing a
+   *  preview. Enforcement stays a separate flag and stays off. */
+  WAIVER_BINDING_ENABLED?: string;
   PROFILE_EDIT_ENABLED?: string;
   MEMBER_SELF_EDIT_ENABLED?: string;
   /** Live door check-in capture (ops-checkin). Off ('0') ships the recorder dark:
@@ -696,6 +700,7 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
         pool: pool as unknown as SqlPool,
+        clientIp: input.clientIp,
         public: true,
       });
     }
@@ -879,6 +884,7 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
         pool: pool as unknown as SqlPool,
+        clientIp: input.clientIp,
       });
     }
     if (isProfilePath(method, parts)) {

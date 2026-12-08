@@ -1,22 +1,37 @@
 /**
  * Waiver routes.
  *
- * Reads and the role checks run through the in-memory engine. SIGNING can now
- * PERSIST the engine's signature record to waiver_signatures when
- * WAIVER_SIGN_PERSIST_ENABLED is on. Those rows are written dry_run=true: the
- * table's CHECK (dry_run = true) is a deliberate preview guard, so these are
- * durable, queryable, auditable PREVIEW signatures — never binding. Making them
- * binding is a go-live step (relaxing that CHECK + certification) and is NOT
- * done here. No route sends a message or blocks a booking; WAIVER_ENFORCEMENT_ENABLED
- * stays off.
+ * The in-memory engine still previews every signature. Two stores sit behind
+ * flags that default off:
+ *   WAIVER_SIGN_PERSIST_ENABLED writes waiver_signatures with dry_run=true.
+ *     That table's check keeps those rows as previews.
+ *   WAIVER_BINDING_ENABLED writes waiver_signed_records with dry_run=false:
+ *     exact text, typed name, drawn signature, relationship, time, IP,
+ *     user agent, hashes, and the PDF. No pool means the route refuses
+ *     instead of pretending the signature was saved.
+ * WAIVER_ENFORCEMENT_ENABLED stays off. Nothing here sends a message or
+ * blocks a booking, and nothing here opens a live database on its own.
  */
 import '../ui/waivers.js';
 import type { Actor } from './auth.ts';
 import { assertStaff } from './auth.ts';
 import { CrmError } from './errors.ts';
-import { rethrowDb, type Sql, type SqlPool } from './query.ts';
+import { rethrowDb, type SqlPool } from './query.ts';
+import {
+  bindingEnabled,
+  bindingIp,
+  renderWaiverPdf,
+  sealBindingRecord,
+  validateImportAttachment,
+  type BindingRecord,
+  type BindingSource,
+} from './waiver-record.ts';
 
-export type WaiverEnv = { WAIVER_ENFORCEMENT_ENABLED?: string; WAIVER_SIGN_PERSIST_ENABLED?: string };
+export type WaiverEnv = {
+  WAIVER_ENFORCEMENT_ENABLED?: string;
+  WAIVER_SIGN_PERSIST_ENABLED?: string;
+  WAIVER_BINDING_ENABLED?: string;
+};
 
 /** Persist each engine signature record as a dry_run row. Idempotent on id. */
 async function persistSignatures(pool: SqlPool, records: Array<Record<string, unknown>>): Promise<number> {
@@ -50,6 +65,108 @@ async function persistSignatures(pool: SqlPool, records: Array<Record<string, un
   return written;
 }
 
+async function persistBinding(
+  pool: SqlPool,
+  sealed: Array<{ record: BindingRecord; pdfBytes: Uint8Array }>,
+): Promise<number> {
+  let written = 0;
+  for (const item of sealed) {
+    const r = item.record;
+    const res = await pool.query(
+      `insert into waiver_signed_records (
+         id, template_code, version_id, version_number, signed_text,
+         participant_id, participant_name, minor, typed_name, drawn_signature,
+         relationship, guardian_name, signed_at, ip_address, user_agent,
+         document_hash, record_hash, consent_text, consent_accepted,
+         pdf_sha256, pdf_bytes, signer_group_id, subject_kind, subject_id, dry_run
+       ) values (
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,true,$19,$20,$21,$22,$23,false
+       )
+       on conflict (id) do nothing
+       returning id`,
+      [
+        r.id, r.templateCode, r.versionId, r.versionNumber, r.signedText,
+        r.participantId, r.participantName, r.minor, r.typedName, r.drawnSignature,
+        r.relationship, r.guardianName, r.signedAt, r.ip, r.userAgent,
+        r.documentHash, r.recordHash, r.consentText,
+        r.pdfSha256, Buffer.from(item.pdfBytes), r.signerGroupId, r.subjectKind, r.subjectId,
+      ],
+    );
+    written += res.rowCount || 0;
+  }
+  return written;
+}
+
+function sourceFrom(row: Record<string, unknown>): BindingSource {
+  return {
+    id: String(row.id || ''),
+    templateCode: String(row.templateCode || ''),
+    versionId: String(row.versionId || ''),
+    versionNumber: Number(row.versionNumber || 0),
+    signedText: String(row.signedText || ''),
+    participantId: String(row.participantId || ''),
+    participantName: String(row.participantName || ''),
+    minor: row.minor === true,
+    typedName: String(row.typedName || ''),
+    drawnSignature: String(row.drawnSignature || ''),
+    relationship: String(row.relationship || ''),
+    guardianName: String(row.guardianName || ''),
+    signedAt: String(row.signedAt || ''),
+    documentHash: String(row.documentHash || ''),
+    consentText: String(row.consentText || ''),
+    signerGroupId: String(row.signerGroupId || ''),
+    subjectKind: String(row.subjectKind || 'membership'),
+    subjectId: String(row.subjectId || row.participantId || ''),
+  };
+}
+
+function pdfBytesOf(value: unknown): Uint8Array {
+  if (value instanceof Uint8Array) return value;
+  if (typeof value === 'string') return new Uint8Array(Buffer.from(value, 'latin1'));
+  throw new CrmError(404, 'pdf_unavailable', 'That signed copy has no PDF.');
+}
+
+function ipForBinding(bodyIp: unknown, clientIp?: string): string {
+  const body = String(bodyIp || '').trim();
+  if (body && body !== 'sample') return bindingIp(body);
+  if (clientIp) return bindingIp(clientIp);
+  return bindingIp(body);
+}
+
+type SignatureOverlay = {
+  id?: string;
+  template_code?: string;
+  version_id?: string;
+  version_number?: number;
+  participant_id?: string;
+  subject_id?: string;
+  subject_kind?: string;
+};
+
+async function bindingOverlays(pool: SqlPool | undefined, env: WaiverEnv | undefined): Promise<SignatureOverlay[]> {
+  if (!bindingEnabled(env) || !pool) return [];
+  const res = await pool.query(
+    `select id, template_code, version_id, version_number, participant_id, subject_id, subject_kind
+       from waiver_signed_records`,
+  );
+  return res.rows as SignatureOverlay[];
+}
+
+function applyOverlays(state: WaiverState, rows: SignatureOverlay[]): WaiverState {
+  for (const row of rows) {
+    state.signatures.push({
+      id: row.id,
+      templateCode: row.template_code,
+      versionId: row.version_id,
+      versionNumber: Number(row.version_number || 0),
+      participantId: row.participant_id,
+      subjectId: row.subject_id,
+      subjectKind: row.subject_kind || 'membership',
+    });
+  }
+  return state;
+}
+
 type WaiverEngine = {
   FLAGS: Record<string, unknown>;
   seed: () => WaiverState;
@@ -63,6 +180,8 @@ type WaiverEngine = {
   documentsFor: (person: Record<string, unknown>, household: unknown[], state?: WaiverState) => Record<string, unknown>;
   signGroup: (input: Record<string, unknown>, state?: WaiverState) => { records: Array<Record<string, unknown>> };
   publishVersion: (state: WaiverState, code: string, input: Record<string, unknown>) => { version: { id: string; number: number } };
+  memberWaiverStatus: (person: Record<string, unknown>, state?: WaiverState) => { status: string; missing: unknown[]; resign: unknown[]; satisfied: unknown[] };
+  outstandingPeople: (state?: WaiverState) => Array<{ id: string; name: string; school: string; status: string; detail: string }>;
   toggleCell: (state: WaiverState, spec: Record<string, unknown>) => WaiverState;
   CONSENT: string;
 };
@@ -108,10 +227,10 @@ export function isPublicWaiverPath(method: string, parts: string[]) {
 
 export function isWaiverPath(method: string, parts: string[]) {
   if (parts[0] !== 'v1' || parts[1] !== 'waivers') return false;
-  if (method === 'GET' && parts.length === 3 && (parts[2] === 'templates' || parts[2] === 'rules' || parts[2] === 'documents')) return true;
+  if (method === 'GET' && parts.length === 3 && (parts[2] === 'templates' || parts[2] === 'rules' || parts[2] === 'documents' || parts[2] === 'outstanding' || parts[2] === 'status' || parts[2] === 'imports')) return true;
   if (method === 'GET' && parts.length === 4 && parts[2] === 'templates') return true;
   if (method === 'GET' && parts.length === 5 && parts[2] === 'signed') return true;
-  if (method === 'POST' && parts.length === 3 && (parts[2] === 'templates' || parts[2] === 'required' || parts[2] === 'sign')) return true;
+  if (method === 'POST' && parts.length === 3 && (parts[2] === 'templates' || parts[2] === 'required' || parts[2] === 'sign' || parts[2] === 'imports')) return true;
   if ((method === 'PATCH' || method === 'POST') && parts.length === 4 && parts[2] === 'templates') return true;
   if (method === 'PUT' && parts.length === 3 && parts[2] === 'rules') return true;
   return false;
@@ -140,8 +259,9 @@ export async function handleWaivers(input: {
   search?: URLSearchParams;
   env?: WaiverEnv;
   pool?: SqlPool;
+  clientIp?: string;
   public?: boolean;
-}): Promise<{ status: number; body: unknown; text?: string; contentType?: string }> {
+}): Promise<{ status: number; body: unknown; text?: string; contentType?: string; bytes?: Uint8Array }> {
   const api = engine();
   const state = api.seed();
   const head = input.public ? input.parts[3] : input.parts[2];
@@ -185,7 +305,35 @@ export async function handleWaivers(input: {
     if (input.method === 'POST' && head === 'sign') {
       const signed = api.signGroup(input.body, state);
       const record = signed.records[0] || {};
-      // Gated persistence: write the engine's records as dry_run signatures.
+      if (bindingEnabled(input.env)) {
+        if (!input.pool) {
+          throw new CrmError(503, 'database_unavailable', 'Waiver records are not saved because the database is not configured.');
+        }
+        const ip = ipForBinding(input.body.ip, input.clientIp);
+        const userAgent = String(input.body.userAgent || 'unknown');
+        const sealed = signed.records.map(row => sealBindingRecord(sourceFrom(row), { ip, userAgent }));
+        try {
+          await persistBinding(input.pool, sealed);
+        } catch (err) { throw rethrowDb(err); }
+        const first = sealed[0]?.record;
+        return {
+          status: 200,
+          body: {
+            signerGroupId: record.signerGroupId,
+            records: sealed.map(item => item.record),
+            html: record.html || '',
+            persisted: true,
+            dryRun: false,
+            binding: true,
+            enforced: false,
+            sends: false,
+            charges: false,
+            pdfSha256: first?.pdfSha256 || '',
+            pdfPath: first ? '/v1/waivers/signed/' + first.id + '?format=pdf' : '',
+          },
+        };
+      }
+      // Preview persistence: dry_run rows only. The binding flag above is the legal store.
       const persistOn = input.env?.WAIVER_SIGN_PERSIST_ENABLED === '1';
       let persisted = false;
       if (persistOn && input.pool) {
@@ -206,8 +354,83 @@ export async function handleWaivers(input: {
           }),
           persisted,
           dryRun: true,
+          binding: false,
         },
       };
+    }
+    if (input.method === 'GET' && head === 'outstanding') {
+      const overlays = await bindingOverlays(input.pool, input.env).catch(err => { throw rethrowDb(err); });
+      const people = api.outstandingPeople(applyOverlays(state, overlays));
+      const binding = bindingEnabled(input.env) && !!input.pool;
+      return { status: 200, body: offline({ members: people, binding, dryRun: !binding }) };
+    }
+    if (input.method === 'GET' && head === 'status') {
+      const person = api.personById(memberId);
+      if (!person) throw new CrmError(404, 'unknown_member', 'That sample member is not in this preview.');
+      const overlays = await bindingOverlays(input.pool, input.env).catch(err => { throw rethrowDb(err); });
+      const view = api.memberWaiverStatus(person, applyOverlays(state, overlays));
+      const binding = bindingEnabled(input.env) && !!input.pool;
+      return {
+        status: 200,
+        body: offline({
+          memberId,
+          name: String(person.first || '') + ' ' + String(person.last || ''),
+          status: view.status,
+          missing: view.missing,
+          resign: view.resign,
+          satisfied: view.satisfied,
+          binding,
+          dryRun: !binding,
+        }),
+      };
+    }
+    if (input.method === 'GET' && head === 'imports') {
+      if (!bindingEnabled(input.env) || !input.pool) {
+        return { status: 200, body: offline({ imports: [], binding: false, dryRun: true }) };
+      }
+      const ref = String((input.search && input.search.get('memberId')) || '');
+      try {
+        const res = await input.pool.query(
+          `select id, member_id, participant_ref, archive_key, content_sha256, label, signed_on, template_code, location_id
+             from member_waiver_imports
+            where ($1 = '' or participant_ref = $1 or member_id::text = $1)
+            order by attached_at desc
+            limit 50`,
+          [ref],
+        );
+        return { status: 200, body: { imports: res.rows, binding: true, dryRun: false, enforced: false, sends: false } };
+      } catch (err) { throw rethrowDb(err); }
+    }
+    if (input.method === 'POST' && head === 'imports') {
+      const attachment = validateImportAttachment(input.body);
+      if (!bindingEnabled(input.env)) {
+        return { status: 200, body: offline({ attachment, saved: false, binding: false, dryRun: true }) };
+      }
+      if (!input.pool) {
+        throw new CrmError(503, 'database_unavailable', 'Imported waivers are not saved because the database is not configured.');
+      }
+      try {
+        const res = await input.pool.query(
+          `insert into member_waiver_imports
+             (member_id, location_id, participant_ref, source, archive_key, content_sha256, label, signed_on, template_code)
+           values ($1, $2, $3, 'gymdesk', $4, $5, $6, $7, $8)
+           returning id`,
+          [
+            attachment.memberId,
+            attachment.locationId,
+            attachment.memberId ? attachment.participantRef : attachment.participantRef,
+            attachment.archiveKey,
+            attachment.contentSha256,
+            attachment.label,
+            attachment.signedOn,
+            attachment.templateCode,
+          ],
+        );
+        return {
+          status: 201,
+          body: { id: res.rows[0]?.id || null, saved: true, binding: true, dryRun: false, enforced: false, sends: false },
+        };
+      } catch (err) { throw rethrowDb(err); }
     }
     if (input.method === 'GET' && head === 'documents') {
       const person = api.personById(memberId);
@@ -217,11 +440,57 @@ export async function handleWaivers(input: {
     }
     if (input.method === 'GET' && head === 'signed') {
       const id = input.parts[input.parts.length - 1];
+      const wantPdf = !!(input.search && input.search.get('format') === 'pdf');
+      if (!input.public && bindingEnabled(input.env) && input.pool) {
+        try {
+          const stored = await input.pool.query(
+            `select id, pdf_bytes, participant_name, version_id, record_hash, document_hash, minor, relationship, typed_name
+               from waiver_signed_records where id = $1`,
+            [id],
+          );
+          const row = stored.rows[0] as Record<string, unknown> | undefined;
+          if (row) {
+            if (wantPdf) {
+              const bytes = pdfBytesOf(row.pdf_bytes);
+              return {
+                status: 200,
+                body: { id },
+                bytes,
+                contentType: 'application/pdf',
+              };
+            }
+            return {
+              status: 200,
+              body: {
+                signature: row,
+                binding: true,
+                dryRun: false,
+                enforced: false,
+                persisted: true,
+              },
+            };
+          }
+        } catch (err) { throw rethrowDb(err); }
+      }
       const record = (state.signatures as Array<Record<string, unknown>>).find(row => row.id === id);
       if (!record) throw new CrmError(404, 'unknown_signature', 'That signed copy is not in the sample library.');
       const template = api.templateByCode(String(record.templateCode), state);
       const version = template ? api.currentVersion(template) : null;
       const text = record.html ? String(record.html) : '';
+      if (wantPdf && record.recordHash && record.signedText && record.drawnSignature && record.typedName) {
+        const preview = {
+          ...sourceFrom(record),
+          ip: String(record.ip || '203.0.113.10'),
+          userAgent: String(record.userAgent || 'unknown'),
+          recordHash: String(record.recordHash),
+          pdfSha256: '',
+          dryRun: false as const,
+          binding: true as const,
+        };
+        const bytes = renderWaiverPdf(preview);
+        return { status: 200, body: { id }, bytes, contentType: 'application/pdf' };
+      }
+      if (wantPdf) throw new CrmError(404, 'pdf_unavailable', 'That preview copy has no PDF yet.');
       if (input.search && input.search.get('format') === 'html' && text) {
         return { status: 200, body: offline({ id }), text, contentType: 'text/html; charset=utf-8' };
       }
