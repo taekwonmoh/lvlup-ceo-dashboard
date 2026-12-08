@@ -77,7 +77,7 @@ Safety vars in that file stay sandbox / off: `AUTHORIZENET_MODE=sandbox`, `BILLI
 5. DNS for `api.lvlupma.com` is a later change. Do not add it in this phase.
 6. Firebase stays the login provider (`lvlup-members-app`). The Worker verifies ID tokens. It does not write Firebase.
 7. GymDesk exports and CIM profile checks stay outside git. The import job in tests reads `crm/fixtures/platform/` only.
-8. QuickBooks OAuth for three companies is a separate approval. See [QUICKBOOKS.md](QUICKBOOKS.md). Authorize.net is one merchant per school (Mike, 2026-11-30). DeForest and Go Ninja Waunakee do not charge on Waunakee's account. Go Ninja Verona’s account is unverified. Payment profiles link by the CIM customer profile id inside that school’s merchant, with no cross-merchant link. The QuickBooks company for Moh's Martial Arts still groups Waunakee, DeForest, and Go Ninja Waunakee.
+8. QuickBooks OAuth for three companies is a separate approval. See [QUICKBOOKS.md](QUICKBOOKS.md). Authorize.net is four merchant accounts (Mike, 2026-12-08). Go Ninja Waunakee charges on Waunakee's account and Go Ninja Verona charges on Verona's. Payment profiles link by the CIM customer profile id inside that merchant, with no cross-merchant link. The QuickBooks company for Moh's Martial Arts still groups Waunakee, DeForest, and Go Ninja Waunakee.
 9. School geofence coordinates are not in git. Mike enters latitude, longitude, and a radius (100–150 m is the example) per school before any phone build uses check-in.
 10. Career milestones that say `needs_signoff` stay blank until Mike sets them. See [RANK-JOURNEY.md](RANK-JOURNEY.md).
 
@@ -92,7 +92,7 @@ Safety vars in that file stay sandbox / off: `AUTHORIZENET_MODE=sandbox`, `BILLI
 7. For 48 hours, compare new transaction ids with GymDesk. Any member charged in both systems for the same period is refunded on our side by a person, not by an unattended script.
 8. Rollback before any live approval: `live_billing_enabled` false and `biller` back to `gymdesk`. After an approval exists, leave `lvlup` on people we successfully charged.
 
-Waunakee first, then East Madison, then Verona, then DeForest, then the two Go Ninja schools. Each school uses its own Authorize.net merchant.
+Waunakee first, then East Madison, then Verona, then DeForest, then the two Go Ninja schools. Go Ninja Waunakee uses the Waunakee merchant and Go Ninja Verona uses the Verona merchant.
 
 The week of December 28, 2026, re-run the shadow dry run on a fresh GymDesk export before the December 31 cutover. January 1, 2027 billing runs on the CRM. That export must include each membership's billing frequency and its scheduled last-paid date (`last_paid_on`) and/or next payment date (`next_payment_date` or `next_bill_on`). `last_paid_on` is the scheduled date of the last tuition draft, the date that draft was supposed to run. Keep a charge date, a settlement date, and GymDesk's any-purchase Last Payment column out of that field. A frequency with neither schedule date rejects the row. Blank GymDesk member ids are counted and listed with their source row on the import summary and the billing-run gate. See [MIGRATION.md](MIGRATION.md).
 

@@ -4,12 +4,10 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
-import { migrate } from '../src/migrate.ts';
 import { executeGymdeskLoad } from '../src/gymdesk-load-run.ts';
 import { main } from '../scripts/gymdesk-load.ts';
 import { normHeader, scrubDelimited } from '../src/gymdesk-scrub.ts';
 import { DENIED_PROJECT_REFS, targetRefusal } from '../src/test-copy-guard.ts';
-import { bootstrapDatabase } from './bootstrap.ts';
 
 const MEMBERS = [
   'member_id,first_name,last_name,status,email,location,plan,card_number,ata_number',
@@ -94,46 +92,50 @@ test('commit refuses the known project refs and any other host', () => {
     assert.equal(targetRefusal(url, `db.${ref}.example.test`), 'known live project');
   }
   assert.equal(
-    targetRefusal('postgres://crm:crm@127.0.0.1:5432/postgres', 'db.example.test'),
+    targetRefusal('postgres://crm:crm@127.0.0.1:5432/postgres', '127.0.0.1'),
+    'host is not the test project',
+  );
+  assert.equal(
+    targetRefusal('postgres://crm:crm@db.fzsnmkcayqhwsvicwppb.supabase.co:5432/postgres', 'db.example.test'),
     'host does not match --expect-host',
   );
-  assert.equal(targetRefusal('postgres://crm:crm@127.0.0.1:5432/postgres', '127.0.0.1'), null);
+  assert.equal(
+    targetRefusal('postgres://crm:crm@db.fzsnmkcayqhwsvicwppb.supabase.co:5432/postgres', 'db.fzsnmkcayqhwsvicwppb.supabase.co'),
+    null,
+  );
 });
 
-test('commit loads non-payment rows and leaves payment tables empty', async () => {
-  const name = 'crm_load_check';
-  bootstrapDatabase(name);
-  const url = `postgres://crm:crm@127.0.0.1:5432/${name}`;
-  const setup = new pg.Pool({ connectionString: url });
-  await migrate(setup);
-  await setup.end();
-
+test('commit refuses any host other than the test project and does not connect', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'gymdesk-load-'));
   const manifest = join(dir, 'manifest.json');
   await writeFile(join(dir, 'gymdesk-members.csv'), MEMBERS);
-  const missing = await executeGymdeskLoad({
-    dir, manifestPath: manifest, tier: 'parked', commit: true, expectHost: 'db.example.test', databaseUrl: '',
-  });
-  assert.equal(missing.code, 1);
-  assert.match(missing.text, /refused/);
-
-  const result = await executeGymdeskLoad({
-    dir, manifestPath: manifest, tier: 'parked', commit: true, expectHost: '127.0.0.1', databaseUrl: url,
-  });
-  assert.equal(result.code, 0, result.text);
-  assert.match(result.text, /dryRun: false/);
-  assert.equal(result.text.includes('example.test'), false);
-  assert.equal(result.text.includes(url), false);
-
-  const check = new pg.Pool({ connectionString: url });
-  const members = await check.query('select count(*)::int as n from members');
-  const payments = await check.query("select to_regclass('public.payment_profiles') as t");
-  const rows = await check.query('select count(*)::int as n from payment_profiles');
-  const imported = await check.query("select count(*)::int as n from imported_payments");
-  assert.equal(members.rows[0].n, 1);
-  assert.ok(payments.rows[0].t);
-  assert.equal(rows.rows[0].n, 0);
-  assert.equal(imported.rows[0].n, 0);
-  await check.end();
-  await rm(dir, { recursive: true, force: true });
+  const original = pg.Pool;
+  let pools = 0;
+  (pg as { Pool: typeof pg.Pool }).Pool = class extends original {
+    constructor(...args: ConstructorParameters<typeof pg.Pool>) {
+      pools += 1;
+      super(...args);
+    }
+  };
+  try {
+    const missing = await executeGymdeskLoad({
+      dir, manifestPath: manifest, tier: 'parked', commit: true, expectHost: 'db.example.test', databaseUrl: '',
+    });
+    assert.equal(missing.code, 1);
+    assert.match(missing.text, /refused/);
+    const local = await executeGymdeskLoad({
+      dir,
+      manifestPath: manifest,
+      tier: 'parked',
+      commit: true,
+      expectHost: '127.0.0.1',
+      databaseUrl: 'postgres://crm:crm@127.0.0.1:5432/postgres',
+    });
+    assert.equal(local.code, 1);
+    assert.match(local.text, /not the test project/);
+    assert.equal(pools, 0);
+  } finally {
+    (pg as { Pool: typeof pg.Pool }).Pool = original;
+    await rm(dir, { recursive: true, force: true });
+  }
 });

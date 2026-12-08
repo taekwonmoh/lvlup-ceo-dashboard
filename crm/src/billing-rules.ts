@@ -145,7 +145,7 @@ export async function priceCharge(input: PricedInput): Promise<PricedCharge> {
     tuitionCents = quoted.dueCents;
     discountCents = quoted.discountCents;
     discountRule = discountCents > 0 ? 'household' : 'none';
-  } else if (input.family && input.membershipId) {
+  } else if (input.family && input.membershipId && input.locationId !== 'goninjaW' && input.locationId !== 'goninjaV') {
     const preview = familyDiscountPreview(input.family).find(row => row.id === input.membershipId);
     if (preview) {
       tuitionCents = preview.proposedAmountCents;

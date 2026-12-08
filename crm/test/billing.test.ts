@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  billingAnchor, cadenceForPlan, draftDates, familyDiscountPreview,
-  guardedPriceChange, merchantAccountFor, MERCHANT_ACCOUNTS, monthsWithTwoDrafts, prepaidPaymentCount,
+  addMonths, anchorDayFromFrequency, billingAnchor, cadenceForPlan, campWeeksDiscountPercent,
+  draftDates, familyDiscountPercent, familyDiscountPreview,
+  guardedPriceChange, merchantAccountFor, MERCHANT_ACCOUNTS, monthsWithTwoDrafts, parseBillingFrequency, prepaidPaymentCount,
 } from '../src/billing.ts';
 import { videosByCycleTheme } from '../src/curriculum.ts';
 import { payHours, punchesFromFirebase, shiftsFromFirebase } from '../src/schedule.ts';
@@ -88,6 +89,39 @@ test('the third paying family member is discounted, and a hold drops them out', 
   ]);
   assert.equal(afterHold.find(r => r.id === 'c')?.percentOff, 0);
   assert.equal(afterHold.find(r => r.id === 'd')?.proposedAmountCents, 7000);
+});
+
+test('monthly drafts clamp from the anchor day, including 29 through 31', () => {
+  assert.equal(addMonths('2027-01-31', 1, 31), '2027-02-28');
+  assert.equal(addMonths('2027-02-28', 1, 31), '2027-03-31');
+  assert.deepEqual(draftDates({
+    anchor: '2027-01-31',
+    cadence: 'monthly',
+    from: '2027-01-31',
+    through: '2027-04-30',
+    anchorDay: 31,
+  }).slice(0, 4), ['2027-01-31', '2027-02-28', '2027-03-31', '2027-04-30']);
+  assert.equal(addMonths('2027-01-30', 1, 30), '2027-02-28');
+  assert.equal(addMonths('2027-02-28', 1, 30), '2027-03-30');
+  assert.equal(addMonths('2027-01-29', 1, 29), '2027-02-28');
+  assert.equal(parseBillingFrequency('monthly on the 1st'), 'monthly');
+  assert.equal(anchorDayFromFrequency('monthly on the 1st'), 1);
+});
+
+test('Go Ninja sibling preview is 10 percent then 20 percent and does not change the stored price', () => {
+  const base = { status: 'active' as const, currentAmountCents: 10000, locationId: 'goninjaW', startedOn: '2024-01-01' };
+  const preview = familyDiscountPreview([
+    { ...base, id: 'a' },
+    { ...base, id: 'b', startedOn: '2024-06-01' },
+    { ...base, id: 'c', startedOn: '2025-01-01' },
+  ]);
+  assert.equal(familyDiscountPercent('goninjaW', 0), 0);
+  assert.equal(preview[1].percentOff, 10);
+  assert.equal(preview[2].percentOff, 20);
+  assert.equal(preview[2].currentAmountCents, 10000);
+  assert.equal(preview[2].priceUnchanged, true);
+  assert.equal(campWeeksDiscountPercent('goninjaV', 3), 5);
+  assert.equal(campWeeksDiscountPercent('waunakee', 4), 0);
 });
 
 test('a price does not change without a snapshot of the upcoming charges', () => {

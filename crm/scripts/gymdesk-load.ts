@@ -15,7 +15,10 @@ function arg(argv: string[], flag: string): string {
 }
 
 function unknownArg(argv: string[]): boolean {
-  const known = new Set(['--dir', '--manifest', '--tier', '--expect-host', '--commit']);
+  const known = new Set([
+    '--dir', '--manifest', '--tier', '--expect-host', '--commit', '--school', '--layout',
+    '--overrides', '--rates-final', '--rates-live', '--crosswalk', '--reject-file', '--expect-counts',
+  ]);
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (!token.startsWith('--')) continue;
@@ -42,6 +45,11 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     return 1;
   }
   const commit = argv.includes('--commit');
+  const layout = arg(argv, '--layout');
+  if (layout && layout !== 'flat' && layout !== 'full-export') {
+    console.error('layout must be flat or full-export');
+    return 1;
+  }
   const result = await executeGymdeskLoad({
     dir,
     manifestPath,
@@ -49,6 +57,15 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     commit,
     expectHost: arg(argv, '--expect-host'),
     databaseUrl: commit ? String(env.CRM_TEST_DATABASE_URL || '') : '',
+    layout: layout === 'full-export' || layout === 'flat' ? layout : undefined,
+    school: arg(argv, '--school'),
+    overridesPath: arg(argv, '--overrides'),
+    ratesFinalPath: arg(argv, '--rates-final'),
+    ratesLivePath: arg(argv, '--rates-live'),
+    crosswalkPath: arg(argv, '--crosswalk'),
+    rejectPath: arg(argv, '--reject-file'),
+    expectCountsPath: arg(argv, '--expect-counts'),
+    loadConfirm: String(env.LOAD_CONFIRM || ''),
   });
   if (result.code === 0) console.log(result.text.trimEnd());
   else console.error(result.text.trimEnd());

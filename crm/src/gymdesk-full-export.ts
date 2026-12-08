@@ -1,0 +1,654 @@
+/**
+ * Dry-run and commit for one full GymDesk export folder.
+ * Dry-run opens no database. Commit is only the test project, and only when
+ * LOAD_CONFIRM matches the manifest hash.
+ */
+import { createHash } from 'node:crypto';
+import { chmod, readdir, readFile, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import pg from 'pg';
+import { CUTOVER_ON, merchantAccountFor } from './billing.ts';
+import { parseBillingOverrides, readBillingOverrides, type BillingOverride } from './billing-overrides.ts';
+import {
+  adaptFullExport,
+  canonicalSchool,
+  expectCounts,
+  SCHOOL_BY_FOLDER,
+  type ExportFile,
+} from './gymdesk-export-adapter.ts';
+import {
+  parseBookingsCsv,
+  parseCheckinsCsv,
+  parseEmergencyContactsCsv,
+  parseLeadsCsv,
+  parseMemberNotesCsv,
+  parsePaymentHistoryCsv,
+  parseProShopCsv,
+  parseRankHistoryCsv,
+} from './gymdesk-export.ts';
+import { scrubDelimited } from './gymdesk-scrub.ts';
+import {
+  importAttendanceAndRankHistory,
+  importBillingSchedules,
+  importStaging,
+  importVisitors,
+  parseStagingImport,
+  redactRunSummary,
+  type StagingMember,
+} from './import-job.ts';
+import { importGymdeskArchive, planGymdeskArchive, type ArchiveDirectoryPerson, type ArchiveMember } from './mig-capture.ts';
+import { importPaymentCrosswalk, parsePaymentCrosswalk } from './payment-link.ts';
+import { insideGitWorkTree, privateInputRefusal } from './private-path.ts';
+import { applyRateOverlay, parseRateCsv, readRateFile, rateDiffCsv, type LiveLine } from './rate-overlay.ts';
+import { ALLOWED_DIRECT_HOST, loadConfirmRefusal, markerRefusal, targetRefusal } from './test-copy-guard.ts';
+
+export const GYMDESK_LOAD_VERSION = '2026-12-08';
+
+const SKIP_REASONS = new Set([
+  'blank_person_id', 'person_not_in_export', 'status_not_history', 'dedup_same_class_same_day',
+  'dedup_duplicate_invoice', 'rank_promotions_ids_only', 'no_target_in_scope', 'stopped_line',
+  'member_not_live', 'blank_member_id', 'unknown_frequency', 'missing_bill_date',
+  'missing_payment_method', 'unknown_payment_method', 'bad_discount', 'zero_amount_line',
+  'override_ambiguous', 'card_like', 'unsafe_text',
+]);
+
+export type FullExportOptions = {
+  dir: string;
+  manifestPath: string;
+  tier: 'parked' | 'full';
+  commit: boolean;
+  expectHost: string;
+  databaseUrl: string;
+  school: string;
+  overridesPath?: string;
+  ratesFinalPath?: string;
+  ratesLivePath?: string;
+  crosswalkPath?: string;
+  rejectPath?: string;
+  expectCountsPath?: string;
+  loadConfirm?: string;
+  importDate?: string;
+};
+
+type Skip = { entity: string; sourceFile: string; row: number; reason: string; gymdeskId: string };
+
+function sha256(parts: { name: string; text: string }[]): string {
+  const hash = createHash('sha256');
+  for (const part of parts) {
+    hash.update(part.name);
+    hash.update('\0');
+    hash.update(part.text);
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+function folderMismatch(dir: string, school: string): boolean {
+  const names = [basename(dir), basename(dirname(dir))];
+  for (const name of names) {
+    if (!SCHOOL_BY_FOLDER[name] && !SCHOOL_BY_FOLDER[name.toLowerCase()]) continue;
+    if (canonicalSchool(name) !== school) return true;
+  }
+  return false;
+}
+
+async function readDirFiles(dir: string): Promise<{ files: ExportFile[]; cardLike: number } | { error: string }> {
+  if (insideGitWorkTree(dir)) return { error: 'input path is inside a git work tree' };
+  let names: string[];
+  try {
+    names = (await readdir(dir)).filter(name => name.toLowerCase().endsWith('.csv')).sort();
+  } catch {
+    return { error: 'export folder could not be read' };
+  }
+  const files: ExportFile[] = [];
+  let cardLike = 0;
+  for (const name of names) {
+    const raw = await readFile(join(dir, name), 'utf8');
+    if (!raw.trim()) {
+      files.push({ name, text: '' });
+      continue;
+    }
+    const scrubbed = scrubDelimited(raw);
+    cardLike += scrubbed.cardLike;
+    files.push({ name, text: scrubbed.text });
+  }
+  return { files, cardLike };
+}
+
+function rosterById(members: StagingMember[]): Map<string, StagingMember> {
+  const map = new Map<string, StagingMember>();
+  for (const member of members) if (member.memberId && !map.has(member.memberId)) map.set(member.memberId, member);
+  return map;
+}
+
+export async function executeFullExport(options: FullExportOptions): Promise<{ code: number; text: string }> {
+  const school = canonicalSchool(options.school);
+  if (!school) return { code: 1, text: 'school is required\n' };
+  if (folderMismatch(options.dir, school)) return { code: 1, text: 'school does not match the export folder\n' };
+  let merchant = '';
+  try {
+    merchant = merchantAccountFor(school).merchantLocationId;
+  } catch {
+    return { code: 1, text: 'school has no merchant route\n' };
+  }
+  const read = await readDirFiles(options.dir);
+  if ('error' in read) return { code: 1, text: `${read.error}\n` };
+  if (read.cardLike > 0) return { code: 1, text: `cardLike: ${read.cardLike}\n` };
+
+  const hashed: { name: string; text: string }[] = read.files.map(file => ({ name: file.name, text: file.text }));
+  const importDate = options.importDate || new Date().toISOString().slice(0, 10);
+  const adapted = adaptFullExport(read.files, school, importDate);
+  if ('error' in adapted) return { code: 1, text: `${adapted.error}\n` };
+
+  let overrides: BillingOverride[] = [];
+  let nameMismatches = 0;
+  if (options.overridesPath) {
+    const loaded = readBillingOverrides(options.overridesPath);
+    if (loaded.refusal) return { code: 1, text: `${loaded.refusal}\n` };
+    hashed.push({ name: 'overrides', text: loaded.text });
+    const parsed = parseBillingOverrides(loaded.text, (rowSchool, id) => {
+      const member = rosterPreview(adapted.rosterCsv).get(id);
+      if (!member || canonicalSchool(rowSchool) !== school) return '';
+      return `${member.firstName} ${member.lastName}`.trim();
+    });
+    if (parsed.failures.length) return { code: 1, text: `${parsed.failures[0].reason}\n` };
+    nameMismatches = parsed.nameMismatches;
+    overrides = parsed.rows.filter(row => canonicalSchool(row.school) === school);
+  }
+
+  let finalRows: ReturnType<typeof parseRateCsv> = [];
+  let liveRows: ReturnType<typeof parseRateCsv> = [];
+  let liveText = '';
+  if (options.ratesFinalPath) {
+    const loaded = readRateFile(options.ratesFinalPath);
+    if (loaded.refusal) return { code: 1, text: `${loaded.refusal}\n` };
+    hashed.push({ name: 'rates-final', text: loaded.text });
+    finalRows = parseRateCsv(loaded.text, 'final');
+  }
+  if (options.ratesLivePath) {
+    const loaded = readRateFile(options.ratesLivePath);
+    if (loaded.refusal) return { code: 1, text: `${loaded.refusal}\n` };
+    hashed.push({ name: 'rates-live', text: loaded.text });
+    liveText = loaded.text;
+    liveRows = parseRateCsv(loaded.text, 'live');
+  }
+
+  let crosswalkText = '';
+  let crosswalkLinked = 0;
+  if (options.crosswalkPath) {
+    const refusal = privateInputRefusal(options.crosswalkPath, true);
+    if (refusal) return { code: 1, text: `${refusal}\n` };
+    try {
+      crosswalkText = await readFile(options.crosswalkPath, 'utf8');
+    } catch {
+      return { code: 1, text: 'crosswalk file could not be read\n' };
+    }
+    hashed.push({ name: 'crosswalk', text: crosswalkText });
+    try {
+      crosswalkLinked = parsePaymentCrosswalk(crosswalkText).rows.length;
+    } catch {
+      return { code: 1, text: 'crosswalk file could not be parsed\n' };
+    }
+  }
+  if (options.rejectPath) {
+    const refusal = privateInputRefusal(options.rejectPath, false);
+    if (refusal) return { code: 1, text: `${refusal}\n` };
+  }
+
+  const roster = parseStagingImport(adapted.rosterCsv);
+  const recurring = parseStagingImport(adapted.recurringCsv);
+  const payments = options.tier === 'full' ? parsePaymentHistoryCsv(adapted.paymentsCsv) : { rows: [], rejected: [] };
+  const bookings = parseBookingsCsv(adapted.bookingsCsv);
+  const checkins = parseCheckinsCsv(adapted.checkinsCsv);
+  const leads = parseLeadsCsv(adapted.leadsCsv);
+  const notes = parseMemberNotesCsv(adapted.notesCsv);
+  const ranks = parseRankHistoryCsv(adapted.ranksCsv);
+  const emergency = parseEmergencyContactsCsv(adapted.emergencyCsv);
+  const proshop = parseProShopCsv(adapted.proshopCsv);
+  const rosterMap = rosterById(roster.members);
+  const stopped = stoppedSubscriptions(liveText);
+  const lastPaid = lastPaidByMember(payments.rows);
+
+  const skips: Skip[] = [];
+  const lines: LiveLine[] = [];
+  let stoppedLines = 0;
+  let blankMemberIds = 0;
+  for (const rejected of recurring.rejected) {
+    if (rejected.reason === 'blank_member_id') {
+      blankMemberIds += 1;
+      skips.push({ entity: 'billing', sourceFile: 'recurring.csv', row: rejected.row, reason: 'blank_member_id', gymdeskId: '' });
+    } else if (SKIP_REASONS.has(rejected.reason)) {
+      skips.push({ entity: 'billing', sourceFile: 'recurring.csv', row: rejected.row, reason: rejected.reason, gymdeskId: '' });
+    }
+  }
+  for (const member of recurring.members) {
+    const person = rosterMap.get(member.memberId);
+    const live = !person || person.status === 'active' || person.status === 'hold';
+    if (person && person.status !== 'active' && person.status !== 'hold') {
+      skips.push({ entity: 'billing', sourceFile: 'recurring.csv', row: 0, reason: 'member_not_live', gymdeskId: member.memberId });
+      continue;
+    }
+    if (!live) continue;
+    if (stopped.has(member.memberId) || (member.subscriptionId && stopped.has(member.subscriptionId))) {
+      stoppedLines += 1;
+      skips.push({ entity: 'billing', sourceFile: 'recurring.csv', row: 0, reason: 'stopped_line', gymdeskId: member.memberId });
+      continue;
+    }
+    if (!member.billingCadence) {
+      skips.push({ entity: 'billing', sourceFile: 'recurring.csv', row: 0, reason: 'unknown_frequency', gymdeskId: member.memberId });
+      continue;
+    }
+    lines.push({
+      key: `${member.memberId}|${member.plan}|${member.amountCents}|${member.billingCadence}|${lines.length}`,
+      memberId: member.memberId,
+      plan: member.plan,
+      amountCents: member.amountCents,
+      cadence: member.billingCadence,
+      anchorDay: member.anchorDay ?? null,
+      nextPaymentOn: member.nextBillOn,
+      lastPaidOn: lastPaid.get(member.memberId) || member.lastPaidOn,
+      subscriptionId: member.subscriptionId || '',
+      stopped: false,
+      manual: member.manualPayment,
+      locationId: school,
+    });
+  }
+
+  const overlay = applyRateOverlay({
+    school,
+    lines,
+    overrides,
+    finalRows,
+    liveRows,
+  });
+  if (overlay.failures.length) return { code: 1, text: `${overlay.failures[0].reason}\n` };
+
+  const lineIds = new Set(overlay.applied.map(line => line.memberId));
+  const staged: StagingMember[] = [];
+  let zeroAmount = 0;
+  for (const line of overlay.applied) {
+    const person = rosterMap.get(line.memberId);
+    const base = person || recurring.members.find(member => member.memberId === line.memberId);
+    if (!base) continue;
+    if (line.zeroAmount || line.amountCents === 0) {
+      zeroAmount += 1;
+      skips.push({ entity: 'billing', sourceFile: 'recurring.csv', row: 0, reason: 'zero_amount_line', gymdeskId: line.memberId });
+    }
+    staged.push({
+      ...base,
+      locationId: school,
+      plan: line.override?.plan || line.plan,
+      amountCents: line.rate2027Cents,
+      billingCadence: line.cadence,
+      anchorDay: line.anchorDay,
+      nextBillOn: line.gymdeskNextOn,
+      lastPaidOn: line.lastPaidOn,
+      explicitNextBillOn: line.nextBillOn,
+      explicitAnchorOn: line.anchorOn,
+      subscriptionId: line.subscriptionId || undefined,
+      rate2027Cents: line.rate2027Cents,
+      rateSource: line.rateSource,
+      rateEffectiveOn: line.rateEffectiveOn,
+      discountBps: 0,
+      discountBlank: true,
+      zeroAmount: line.amountCents === 0 || line.rate2027Cents === 0,
+      status: base.status === 'former' ? 'former' : base.status,
+    });
+  }
+  let noRecurring = 0;
+  let noRecurringLabeled = 0;
+  for (const member of roster.members) {
+    if (lineIds.has(member.memberId)) continue;
+    staged.push({ ...member, locationId: member.locationId || school, billingCadence: null, amountCents: member.billingCadence ? member.amountCents : 0 });
+    if (member.status === 'active' || member.status === 'hold') {
+      noRecurring += 1;
+      if (adapted.labeledMembershipIds.includes(member.memberId)) noRecurringLabeled += 1;
+    }
+  }
+
+  const people: ArchiveDirectoryPerson[] = [
+    ...roster.members.map(member => ({
+      id: member.memberId,
+      locationId: school,
+      kind: 'member' as const,
+      former: member.status !== 'active' && member.status !== 'hold',
+    })),
+    ...roster.visitors.map(visitor => ({ id: visitor.memberId, locationId: school, kind: 'visitor' as const })),
+    ...leads.rows.map(lead => ({ id: lead.leadId, locationId: school, kind: 'lead' as const })),
+  ];
+  const archiveMembers: ArchiveMember[] = roster.members.map(member => ({
+    memberId: member.memberId,
+    locationId: school,
+    status: member.status,
+    firstName: member.firstName,
+    lastName: member.lastName,
+    email: member.email,
+    plan: '',
+    joined: member.joined,
+  }));
+  const archive = planGymdeskArchive({
+    members: archiveMembers,
+    payments: payments.rows.map(row => ({ ...row, locationId: row.locationId || school })),
+    bookings: bookings.rows.map(row => ({ ...row, locationId: row.locationId || school })),
+    leads: leads.rows,
+    notes: notes.rows,
+    proShop: proshop.rows,
+    checkins: checkins.rows.map(row => ({ ...row, locationId: row.locationId || school })),
+    ranks: ranks.rows,
+    people,
+  });
+  for (const skip of archive.skipped) {
+    const reason = SKIP_REASONS.has(skip.reason) ? skip.reason : 'person_not_in_export';
+    skips.push({ entity: skip.entity, sourceFile: '', row: 0, reason, gymdeskId: '' });
+  }
+  if (adapted.rankPromotionIds) {
+    skips.push({
+      entity: 'ranks',
+      sourceFile: 'rank-promotions',
+      row: 0,
+      reason: 'rank_promotions_ids_only',
+      gymdeskId: '',
+    });
+  }
+  if (adapted.noTargetRows) {
+    skips.push({ entity: 'files', sourceFile: '', row: 0, reason: 'no_target_in_scope', gymdeskId: '' });
+  }
+
+  const crosswalkIds = crosswalkIdsForMerchant(crosswalkText, merchant);
+  let held = 0;
+  let eligible = 0;
+  for (const line of overlay.applied) {
+    if (line.amountCents === 0 || line.manual) continue;
+    if (crosswalkIds.has(line.memberId)) eligible += 1;
+    else held += 1;
+  }
+
+  const reasonCounts: Record<string, number> = {};
+  for (const skip of skips) {
+    if (!SKIP_REASONS.has(skip.reason)) return { code: 1, text: `unknown skip reason\n` };
+    reasonCounts[skip.reason] = (reasonCounts[skip.reason] || 0) + 1;
+  }
+  const counts: Record<string, number> = {
+    cardLike: 0,
+    members: new Set(staged.filter(member => member.status === 'active' || member.status === 'hold').map(member => member.memberId)).size,
+    former: new Set(staged.filter(member => member.status !== 'active' && member.status !== 'hold').map(member => member.memberId)).size,
+    visitors: roster.visitors.length,
+    leads: leads.rows.length,
+    payments: archive.payments.length,
+    bookings: archive.bookings.length,
+    checkins: archive.formerCheckins.length + archive.otherCheckins.length + checkins.rows.filter(row => {
+      const hit = people.find(person => person.kind === 'member' && !person.former && person.id === row.memberId);
+      return !!hit;
+    }).length,
+    billingLines: lines.length + blankMemberIds + stoppedLines,
+    billingLoaded: overlay.applied.length,
+    billingRejected: blankMemberIds,
+    stoppedLines,
+    zeroAmountLines: zeroAmount,
+    noRecurring,
+    noRecurringLabeled,
+    manualLines: overlay.applied.filter(line => line.manual).length,
+    heldNoLinkedProfile: held,
+    eligibleToCharge: crosswalkText ? eligible : 0,
+    crosswalkRows: crosswalkLinked,
+    overrideRows: overrides.length,
+    overrideNameMismatches: nameMismatches,
+    rateFilesDisagree: overlay.rateFilesDisagree,
+    firstChargeConflicts: overlay.rateDiff.filter(row => row.firstChargeConflict).length,
+    rateDiffRows: overlay.rateDiff.length,
+    ataNonBlank: adapted.ataNonBlank,
+    rankPromotionIds: adapted.rankPromotionIds,
+    noTargetRows: adapted.noTargetRows,
+    emptyFiles: adapted.emptyFiles,
+    emergencyContacts: emergency.rows.length,
+    siblingFamilies: siblingFamilyCount(overlay.applied, rosterMap),
+    frozenOpen: staged.filter(member => member.frozenOpen).length,
+    skipped: skips.length,
+  };
+  for (const [reason, count] of Object.entries(reasonCounts)) counts[`skip_${reason}`] = count;
+  for (const status of ['rate_differs', 'same_as_gymdesk', 'override_applies', 'no_2027_rate_in_files', 'ambiguous_multi_line_rate_rows', 'rate_row_without_active_live_line', 'rate_row_blank_id']) {
+    counts[`rate_${status}`] = overlay.rateDiff.filter(row => row.status === status).length;
+  }
+
+  const digest = sha256(hashed);
+  let expectFailure = '';
+  if (options.expectCountsPath) {
+    if (insideGitWorkTree(options.expectCountsPath)) return { code: 1, text: 'input path is inside a git work tree\n' };
+    try {
+      const expected = expectCounts(await readFile(options.expectCountsPath, 'utf8'));
+      for (const [name, rows] of Object.entries(expected)) {
+        if (name.startsWith('rank-promotions')) continue;
+        if (adapted.sourceRows[name] !== rows) expectFailure = 'expect_counts';
+      }
+    } catch {
+      expectFailure = 'expect_counts';
+    }
+  }
+  const nextBillBad = overlay.applied.some(line => !line.nextBillOn || line.nextBillOn < CUTOVER_ON);
+  const acceptanceFailed = !!expectFailure || nextBillBad || (crosswalkText === '' && eligible !== 0);
+  const manifest = {
+    dryRun: !options.commit,
+    tier: options.tier,
+    layout: 'full-export',
+    school,
+    toolVersion: GYMDESK_LOAD_VERSION,
+    targetHostExpected: ALLOWED_DIRECT_HOST,
+    sha256: digest,
+    counts,
+    acceptance: acceptanceFailed ? 'fail' : 'pass',
+  };
+  const manifestText = JSON.stringify(manifest, null, 2) + '\n';
+  if (privateLeak(manifestText)) return { code: 1, text: 'manifest failed the privacy check\n' };
+  try {
+    await writeFile(options.manifestPath, manifestText, 'utf8');
+  } catch {
+    return { code: 1, text: 'manifest could not be written\n' };
+  }
+  if (options.rejectPath) {
+    const body = rejectCsv(school, skips) + rateDiffCsv(overlay.rateDiff);
+    await writeFile(options.rejectPath, body, { encoding: 'utf8', mode: 0o600 });
+    await chmod(options.rejectPath, 0o600);
+  }
+  if (acceptanceFailed) return { code: 1, text: report(manifest, counts) };
+
+  if (options.commit) {
+    const refusal = targetRefusal(options.databaseUrl, options.expectHost);
+    if (refusal) return { code: 1, text: `refused: ${refusal}\n` };
+    const confirm = loadConfirmRefusal(digest, options.loadConfirm || '');
+    if (confirm) return { code: 1, text: `refused: ${confirm}\n` };
+    const pool = new pg.Pool({ connectionString: options.databaseUrl, max: 1 });
+    try {
+      const marker = await pool.query(`select kind from crm_private.environment_marker`);
+      const markerError = markerRefusal(marker.rows.map(row => String(row.kind || '')));
+      if (markerError) return { code: 1, text: `refused: ${markerError}\n` };
+      const account = await pool.query(`select 1 from merchant_accounts where location_id = $1`, [merchant]);
+      if (!account.rowCount) return { code: 1, text: 'refused: merchant account missing\n' };
+      const client = await pool.connect();
+      try {
+        await client.query('begin');
+        const liveMembers = staged.filter(member => member.status === 'active' || member.status === 'hold');
+        await importStaging(client, { members: liveMembers, profiles: [], holds: [], waivers: [], rejected: roster.rejected });
+        await importVisitors(client, roster.visitors.map(visitor => ({ ...visitor, locationId: school })));
+        if (options.tier === 'full') {
+          await importBillingSchedules(client, {
+            schedules: overlay.applied.map(line => ({
+              memberId: line.memberId,
+              planName: line.override?.plan || line.plan,
+              amountCents: line.amountCents,
+              frequency: line.cadence,
+              nextBillOn: line.gymdeskNextOn,
+              paymentMethodType: line.manual ? 'manual' : '',
+              status: 'active',
+              discountBps: 0,
+              locationId: school,
+              locationName: adapted.locationName,
+              subscriptionId: line.subscriptionId,
+              anchorDay: line.anchorDay,
+              rate2027Cents: line.rate2027Cents,
+              rateSource: line.rateSource,
+              rateEffectiveOn: line.rateEffectiveOn,
+            })),
+            matchLine: true,
+          });
+        }
+        const liveCheckins = checkins.rows.filter(row => people.some(person => person.kind === 'member' && !person.former && person.id === row.memberId));
+        if (liveCheckins.length || ranks.rows.length) {
+          await importAttendanceAndRankHistory(client, { checkins: liveCheckins, rankHistory: ranks.rows });
+        }
+        await importGymdeskArchive(client, {
+          members: archiveMembers,
+          payments: payments.rows,
+          bookings: bookings.rows,
+          leads: leads.rows,
+          notes: notes.rows,
+          proShop: proshop.rows,
+          checkins: checkins.rows,
+          ranks: ranks.rows,
+          people,
+        });
+        if (crosswalkText) await importPaymentCrosswalk(client, crosswalkText);
+        for (const override of overrides) {
+          await client.query(
+            `insert into imported_billing_overrides
+               (location_id, gymdesk_member_id, plan_name, amount_cents, billing_cadence,
+                first_charge_on, ignore_gymdesk_next_draft, source, recorded_at)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             on conflict (location_id, gymdesk_member_id, plan_name) do update set
+               amount_cents = excluded.amount_cents,
+               billing_cadence = excluded.billing_cadence,
+               first_charge_on = excluded.first_charge_on,
+               ignore_gymdesk_next_draft = excluded.ignore_gymdesk_next_draft,
+               source = excluded.source,
+               recorded_at = excluded.recorded_at
+             where imported_billing_overrides.amount_cents is distinct from excluded.amount_cents
+                or imported_billing_overrides.billing_cadence is distinct from excluded.billing_cadence
+                or imported_billing_overrides.first_charge_on is distinct from excluded.first_charge_on
+                or imported_billing_overrides.ignore_gymdesk_next_draft is distinct from excluded.ignore_gymdesk_next_draft`,
+            [
+              school,
+              override.gymdeskId,
+              override.plan,
+              override.amountCents,
+              override.cadence,
+              override.firstChargeOn,
+              override.ignoreGymdeskNextDraft,
+              override.source,
+              override.recordedAt,
+            ],
+          );
+        }
+        await client.query(
+          `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1::jsonb, now())`,
+          [JSON.stringify(redactRunSummary(counts))],
+        );
+        await client.query('commit');
+      } catch {
+        await client.query('rollback');
+        return { code: 1, text: 'load failed\n' };
+      } finally {
+        client.release();
+      }
+    } catch {
+      return { code: 1, text: 'load failed\n' };
+    } finally {
+      await pool.end();
+    }
+  }
+
+  return { code: 0, text: report({ ...manifest, dryRun: !options.commit }, counts) };
+}
+
+function report(manifest: { dryRun: boolean; tier: string; sha256: string; school: string; acceptance: string }, counts: Record<string, number>): string {
+  const lines = [
+    `dryRun: ${manifest.dryRun}`,
+    `tier: ${manifest.tier}`,
+    `layout: full-export`,
+    `school: ${manifest.school}`,
+    `sha256: ${manifest.sha256}`,
+    `acceptance: ${manifest.acceptance}`,
+    ...Object.keys(counts).sort().map(key => `${key}: ${counts[key]}`),
+  ];
+  return lines.join('\n') + '\n';
+}
+
+function rosterPreview(csv: string): Map<string, { firstName: string; lastName: string }> {
+  const parsed = parseStagingImport(csv);
+  const map = new Map<string, { firstName: string; lastName: string }>();
+  for (const member of parsed.members) map.set(member.memberId, member);
+  return map;
+}
+
+function lastPaidByMember(rows: { memberId: string; status: string; kind: string; amountCents: number; scheduledOn?: string | null; paidOn: string; countsAsHistory?: boolean }[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const row of rows) {
+    if (row.countsAsHistory === false) continue;
+    if (row.status !== 'paid' && row.status !== 'approved') continue;
+    if (row.kind !== 'recurring') continue;
+    if (!(row.amountCents > 0)) continue;
+    const on = row.scheduledOn || row.paidOn;
+    const prev = map.get(row.memberId);
+    if (!prev || on > prev) map.set(row.memberId, on);
+  }
+  return map;
+}
+
+function stoppedSubscriptions(text: string): Set<string> {
+  const stopped = new Set<string>();
+  if (!text.trim()) return stopped;
+  const table = text.split(/\r?\n/);
+  if (!table.length) return stopped;
+  const header = table[0].split(',').map(cell => cell.trim().toLowerCase());
+  const status = header.indexOf('recurring_status');
+  const id = header.indexOf('gymdesk_member_id');
+  const sub = header.indexOf('subscription_id');
+  if (status < 0) return stopped;
+  for (const line of table.slice(1)) {
+    const cells = line.split(',');
+    if ((cells[status] || '').trim().toLowerCase() !== 'stopped') continue;
+    if (id >= 0 && cells[id]) stopped.add(cells[id].trim());
+    if (sub >= 0 && cells[sub]) stopped.add(cells[sub].trim());
+  }
+  return stopped;
+}
+
+function crosswalkIdsForMerchant(text: string, merchant: string): Set<string> {
+  const ids = new Set<string>();
+  if (!text.trim()) return ids;
+  try {
+    for (const row of parsePaymentCrosswalk(text).rows) {
+      if (row.merchantLocationId === merchant) ids.add(row.gymdeskMemberId);
+    }
+  } catch {
+    return ids;
+  }
+  return ids;
+}
+
+function siblingFamilyCount(lines: { memberId: string }[], roster: Map<string, StagingMember>): number {
+  const byEmail = new Map<string, Set<string>>();
+  for (const line of lines) {
+    const email = (roster.get(line.memberId)?.email || '').trim().toLowerCase();
+    if (!email) continue;
+    const set = byEmail.get(email) || new Set<string>();
+    set.add(line.memberId);
+    byEmail.set(email, set);
+  }
+  let count = 0;
+  for (const set of byEmail.values()) if (set.size >= 3) count += 1;
+  return count;
+}
+
+function rejectCsv(school: string, skips: Skip[]): string {
+  const lines = ['school,entity,source_file,row_number,reason,gymdesk_id'];
+  for (const skip of skips) {
+    lines.push([school, skip.entity, skip.sourceFile, String(skip.row), skip.reason, skip.gymdeskId].join(','));
+  }
+  return lines.join('\n') + '\n';
+}
+
+function privateLeak(text: string): boolean {
+  if (/@/.test(text)) return true;
+  if (/\(\d{3}\)\s*\d{3}/.test(text)) return true;
+  if (/\+1\d{10}/.test(text)) return true;
+  return false;
+}

@@ -53,6 +53,15 @@ const LOC: Record<string, string> = {
   deforest: 'deforest',
   'go ninja waunakee': 'goninjaW',
   'go ninja verona': 'goninjaV',
+  goninjaw: 'goninjaW',
+  goninjav: 'goninjaV',
+  'lvlup-waunakee': 'waunakee',
+  'lvlup-verona': 'verona',
+  'lvlup-east-madison': 'eastmad',
+  'lvlup-eastmad': 'eastmad',
+  'lvlup-deforest': 'deforest',
+  'goninja-waunakee': 'goninjaW',
+  'goninja-verona': 'goninjaV',
 };
 
 export function locationIdFromName(name: string) {
