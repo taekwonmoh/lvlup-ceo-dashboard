@@ -339,3 +339,104 @@ test('roster rows can be selected and the page size can show every match', () =>
   assert.match(clearedHtml, /0 selected/);
   assert.equal((clearedHtml.match(/class="roster-pick" [^>]*checked/g) || []).length, 0);
 });
+
+test('families are a members filter, not a separate destination', () => {
+  const members = api.members();
+  const families = api.families();
+  assert.ok(families.length > 20);
+  const linked = members.filter((member: any) => member.familyId);
+  const unlinked = members.filter((member: any) => !member.familyId);
+  assert.ok(linked.length > unlinked.length);
+  assert.ok(unlinked.length > 0);
+  const ids = new Set(families.map((fam: any) => fam.id));
+  linked.forEach((member: any) => assert.equal(ids.has(member.familyId), true));
+  assert.equal(members.filter((member: any) => member.status === 'active').length, 920);
+  const withGuardian = families.filter((fam: any) => fam.guardian);
+  const withoutGuardian = families.filter((fam: any) => !fam.guardian);
+  assert.ok(withGuardian.length > 0);
+  assert.ok(withoutGuardian.length > 0);
+
+  const sample = withGuardian[0];
+  const kid = members.find((member: any) => member.familyId === sample.id);
+  assert.ok(kid);
+  const byFamily = api.listFamilies({ query: sample.name, school: 'all', pageSize: 200 });
+  assert.ok(byFamily.rows.some((row: any) => row.id === sample.id));
+  const byKid = api.listFamilies({ query: kid.first + ' ' + kid.last, school: 'all', pageSize: 'all' });
+  assert.ok(byKid.rows.some((row: any) => row.id === sample.id));
+  assert.equal(byKid.rows.every((row: any) => row.memberCount >= 1), true);
+  assert.ok(byKid.rows.find((row: any) => row.id === sample.id).guardianName);
+
+  const listed = api.membersHtml({ rosterSchool: 'all', program: 'all', rosterPage: 1, query: '', rosterLens: 'families' });
+  assert.match(listed, /data-act="roster-lens" data-id="families"/);
+  assert.match(listed, /aria-pressed="true"/);
+  assert.match(listed, /class="family-block"/);
+  assert.match(listed, /members ·/);
+  assert.match(listed, new RegExp(sample.guardian.first));
+  assert.equal(listed.includes('@'), false);
+  const callScheme = ['t', 'e', 'l', ':'].join('');
+  assert.equal(listed.toLowerCase().includes(callScheme), false);
+
+  const open = api.membersHtml({
+    rosterSchool: 'all', program: 'all', rosterPage: 1, query: sample.name, rosterLens: 'families', familyOpen: sample.id,
+  });
+  assert.match(open, new RegExp('data-act="open" data-id="' + kid.id + '"'));
+  assert.match(open, /aria-expanded="true"/);
+  sample && api.members().filter((member: any) => member.familyId === sample.id).forEach((member: any) => {
+    assert.match(open, new RegExp(member.first + ' ' + member.last));
+  });
+
+  const plain = api.membersHtml({ rosterSchool: 'all', program: 'all', rosterPage: 1, query: '', filtersOpen: true });
+  assert.match(plain, /data-act="roster-lens" data-id="families"/);
+  assert.match(plain, /aria-pressed="false"/);
+  assert.equal((plain.match(/data-act="open"/g) || []).length, 40);
+  assert.equal(plain.includes('class="family-block"'), false);
+
+  const profile = api.profileFamilyHtml(kid, {});
+  assert.match(profile, /aria-label="Family"/);
+  assert.match(profile, /Link to a family/);
+  assert.match(profile, /Create a new family/);
+  assert.match(profile, /Remove from family/);
+  assert.match(profile, new RegExp(sample.name));
+  assert.equal(profile.includes('@'), false);
+
+  const ui: any = {};
+  const button = (attrs: Record<string, string>) => ({ getAttribute: (key: string) => attrs[key] || '' });
+  const original = kid.familyId;
+  const before = api.families().length;
+  try {
+    assert.equal(api.handle('family-remove', button({ 'data-id': kid.id }), ui), true);
+    assert.equal(ui.familyConfirm, kid.id);
+    assert.equal(api.handle('family-remove-confirm', button({ 'data-id': kid.id }), ui), true);
+    assert.equal(kid.familyId, '');
+    assert.match(api.profileFamilyHtml(kid, ui), /Not in a family yet/);
+    assert.equal(api.handle('family-create', button({ 'data-id': kid.id }), ui), true);
+    assert.ok(kid.familyId);
+    assert.notEqual(kid.familyId, original);
+    assert.match(api.profileFamilyHtml(kid, ui), new RegExp(kid.first + ' ' + kid.last + ' family'));
+    assert.equal(api.handle('family-link', button({ 'data-id': original, 'data-member': kid.id }), ui), true);
+    assert.equal(kid.familyId, original);
+    assert.equal(api.familyRequest({ op: 'move', memberId: kid.id, householdId: original }), null);
+    const uuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const unlink = api.familyRequest({ op: 'unlink', memberId: uuid, confirm: true });
+    assert.equal(unlink.path, '/v1/profile/household');
+    assert.equal(unlink.body.op, 'unlink');
+    assert.equal(unlink.body.memberId, uuid);
+    assert.equal(unlink.body.confirm, true);
+    const link = api.familyRequest({ op: 'link', memberId: uuid, householdId: original });
+    assert.equal(link.path, '/v1/profile/household');
+    assert.equal(link.body.op, 'link');
+    assert.equal(link.body.memberId, uuid);
+    assert.equal(link.body.householdId, original);
+  } finally {
+    kid.familyId = original;
+    const all = api.families();
+    for (let i = all.length - 1; i >= before; i -= 1) {
+      if (String(all[i].id).indexOf('fam-new-') === 0) all.splice(i, 1);
+    }
+  }
+
+  const studio = readFileSync(join(root, '../ui/studio-ops.js'), 'utf8');
+  const staff = readFileSync(join(root, '../ui/staff.js'), 'utf8');
+  assert.equal(studio.includes("['families'"), false);
+  assert.equal(/peopleView === 'families'|data-view="families"/.test(staff), false);
+});

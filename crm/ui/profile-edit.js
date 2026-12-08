@@ -400,7 +400,6 @@
   }
 
   function viewHtml(ui, row) {
-    var home = householdOf(row);
     var history = run('history', { ui: ui }, { memberId: row.id });
     var contacts = row.householdId ? activeContacts(row.householdId) : [];
     return '<section id="profile-editor" class="profile-editor" aria-label="Member profile"><div class="profile-head"><img class="profile-photo" alt="" src="' + esc(row.photo || PE.samplePhoto(row.firstName)) + '"><div><h1>' + esc(row.firstName + ' ' + row.lastName) + '</h1><p class="lede">' + esc((row.program || 'Member') + ' · ' + row.rank) + '</p></div></div>' +
@@ -412,8 +411,60 @@
       '<h2>Medical notes</h2><div class="card">' + esc(row.medicalNotes || 'None') + '</div>' +
       '<h2>Staff notes</h2><p class="internal-flag">Internal. Never shown to members or parents.</p><div class="card">' + esc(row.staffNotes || 'None') + '</div>' +
       '<h2>History</h2>' + historyHtml((history.history || []).slice(0, 3)) +
-      (home ? '<p class="meta">Household: ' + esc(home.name) + '</p>' : '<p class="meta">Not in a household yet.</p>') +
+      familySection(ui, row) +
       '<button type="button" class="textbtn" data-act="profile-back">Back to members</button>' + banner() + '</section>';
+  }
+
+  function familySection(ui, row) {
+    var home = householdOf(row);
+    var people = home ? book.members.filter(function (item) { return item.householdId === home.id && !item.unlinkedAt; }) : [];
+    var guardian = null;
+    people.forEach(function (item) { if (item.isBilling || item.guardian) guardian = guardian || item; });
+    var others = people.filter(function (item) { return item.id !== row.id; });
+    var lead = ui.profileRole !== 'instructor';
+    var heading = home
+      ? '<div class="card"><strong>' + esc(home.name) + '</strong><p class="meta">' + people.length + (people.length === 1 ? ' member' : ' members') + (guardian ? ' · ' + esc(guardian.firstName + ' ' + guardian.lastName) : '') + '</p></div>'
+      : '<p class="quiet">Not in a family yet.</p>';
+    var links = others.length ? '<div class="stack">' + others.map(function (item) {
+      return '<button type="button" class="rowbtn" data-act="profile-open" data-id="' + esc(item.id) + '"><span><strong>' + esc(item.firstName + ' ' + item.lastName) + '</strong><span class="meta">' + esc((item.program || 'Member') + (item.rank ? ' · ' + item.rank : '')) + '</span></span></button>';
+    }).join('') + '</div>' : (home ? '<p class="meta">No other members in this family.</p>' : '');
+    if (!lead) {
+      return '<section class="family-section" aria-label="Family"><h2>Family</h2>' + heading + links +
+        '<p class="meta">Only a lead or owner can link this profile to a family.</p></section>';
+    }
+    var confirm = '';
+    if (ui.profileConfirm === 'unlink:' + row.id && home) {
+      confirm = '<div class="card" role="alert"><strong>Remove ' + esc(row.firstName + ' ' + row.lastName) + ' from ' + esc(home.name) + '?</strong><p>The member stays on file. This only unlinks them.</p>' +
+        '<button type="button" class="big primary" data-act="profile-unlink-confirm" data-id="' + esc(row.id) + '">Confirm remove</button>' +
+        '<button type="button" class="big" data-act="profile-confirm-cancel">Cancel</button></div>';
+    }
+    var picker = '';
+    if (ui.familyPicker === row.id) {
+      var q = String(ui.familyQuery || '').trim().toLowerCase();
+      var matches = q ? book.households.filter(function (item) {
+        if (item.archivedAt || (home && item.id === home.id)) return false;
+        if (item.name.toLowerCase().indexOf(q) >= 0) return true;
+        return book.members.some(function (person) {
+          return person.householdId === item.id && !person.unlinkedAt && (person.firstName + ' ' + person.lastName).toLowerCase().indexOf(q) >= 0;
+        });
+      }).slice(0, 8) : [];
+      var choices = !q
+        ? '<p class="meta">Type a family or member name.</p>'
+        : (matches.length ? matches.map(function (item) {
+          var count = book.members.filter(function (person) { return person.householdId === item.id && !person.unlinkedAt; }).length;
+          return '<button type="button" class="rowbtn" data-act="profile-family-link" data-household="' + esc(item.id) + '"><span><strong>' + esc(item.name) + '</strong><span class="meta">' + count + (count === 1 ? ' member' : ' members') + '</span></span></button>';
+        }).join('') : '<p class="quiet">No family matches.</p>');
+      picker = '<div class="family-pick"><label>Search families<input id="profile-family-q" placeholder="Family or member name" value="' + esc(ui.familyQuery || '') + '"></label><div class="stack">' + choices + '</div></div>';
+    }
+    var remove = home
+      ? '<button type="button" class="textbtn" data-act="profile-family-remove" data-id="' + esc(row.id) + '">Remove from family</button>'
+      : '';
+    return '<section class="family-section" aria-label="Family"><h2>Family</h2>' + heading + links + confirm +
+      '<div class="family-actions">' +
+      '<button type="button" class="big" data-act="profile-family-picker" data-id="' + esc(row.id) + '">' + (ui.familyPicker === row.id ? 'Hide family search' : 'Link to a family') + '</button>' +
+      picker +
+      '<button type="button" class="big" data-act="profile-family-create" data-id="' + esc(row.id) + '">Create a new family</button>' +
+      remove + '</div></section>';
   }
 
   function quoteHtml(quote) {
@@ -707,6 +758,24 @@
   // contacts. Gated by PROFILE_EDIT_ENABLED / MEMBER_SELF_EDIT_ENABLED — while off the
   // backend validates and reports but writes nothing. The client book still updates
   // for immediate display; this adds the real persistence + an honest toast.
+  function liveHouseholdPost(ctx, op, body) {
+    var memberId = body && body.memberId;
+    if (!ctx || !ctx.api || !ctx.live || !UUID_RE.test(String(memberId || ''))) return false;
+    ctx.api('/v1/profile/household', { method: 'POST', body: {
+      op: op,
+      memberId: memberId,
+      householdId: body.householdId || '',
+      confirm: body.confirm === true,
+    } }).then(function (res) {
+      if (res.offline) { toast(ctx, 'bad', 'The sandbox API is offline. The family change stayed in this preview.'); return; }
+      if (!res.ok) { toast(ctx, 'bad', (res.body && res.body.error && res.body.error.message) || 'The family was not updated.'); return; }
+      var saved = res.body || {};
+      if (saved.persisted) toast(ctx, 'ok', 'Family updated in the studio database. Nothing was charged.');
+      else toast(ctx, 'ok', 'Family change checked. The studio database was not updated.');
+    });
+    return true;
+  }
+
   function liveProfilePost(ctx, memberId, patch, contacts) {
     if (!ctx || !ctx.api || !ctx.live || !UUID_RE.test(String(memberId || ''))) return false;
     ctx.api('/v1/profile/edit', { method: 'POST', body: { memberId: memberId, patch: patch, contacts: contacts || [], today: todayOf(ctx), at: atNow() } }).then(function (res) {
@@ -968,12 +1037,83 @@
       return true;
     }
     if (act === 'profile-unlink-confirm') {
-      var removed = run('unlink', ctx, { memberId: el.getAttribute('data-id'), confirm: true });
+      var removedId = el.getAttribute('data-id');
+      var removed = run('unlink', ctx, { memberId: removedId, confirm: true });
       if (!removed.ok) { toast(ctx, 'bad', removed.message); return true; }
       book = removed.book;
       persist();
       ctx.ui.profileConfirm = '';
-      toast(ctx, 'ok', 'Removed from the household. The member stays on file.');
+      if (!liveHouseholdPost(ctx, 'unlink', { memberId: removedId, confirm: true })) {
+        toast(ctx, 'ok', 'Removed from the family. The member stays on file.');
+      }
+      return true;
+    }
+    if (act === 'profile-family-picker') {
+      var pickId = el.getAttribute('data-id') || ctx.ui.profileId;
+      ctx.ui.familyPicker = ctx.ui.familyPicker === pickId ? '' : pickId;
+      ctx.ui.familyQuery = '';
+      ctx.ui.profileConfirm = '';
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'profile-family-remove') {
+      var dropId = el.getAttribute('data-id') || ctx.ui.profileId;
+      var drop = member(dropId);
+      if (!drop || !drop.householdId || drop.unlinkedAt) { toast(ctx, 'bad', 'They are not in a family.'); return true; }
+      ctx.ui.profileConfirm = 'unlink:' + dropId;
+      if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'profile-family-link') {
+      var here = member(ctx.ui.profileId);
+      var householdId = el.getAttribute('data-household') || '';
+      if (!here || !householdId) { toast(ctx, 'bad', 'Choose a family first.'); return true; }
+      var linkOp = here.householdId && !here.unlinkedAt ? 'move' : 'link';
+      var linkedFamily = run(linkOp, ctx, { memberId: here.id, householdId: householdId });
+      if (!linkedFamily.ok) { toast(ctx, 'bad', linkedFamily.message); return true; }
+      book = linkedFamily.book;
+      persist();
+      ctx.ui.familyPicker = '';
+      ctx.ui.familyQuery = '';
+      if (!liveHouseholdPost(ctx, linkOp, { memberId: here.id, householdId: householdId })) {
+        toast(ctx, 'ok', 'Linked in this preview. Nothing was written to the studio database.');
+      }
+      return true;
+    }
+    if (act === 'profile-family-create') {
+      var subject = member(ctx.ui.profileId);
+      if (!subject) { toast(ctx, 'bad', 'That member is not on file.'); return true; }
+      ensure();
+      book.next = (book.next || 100) + 1;
+      var newId = 'hh_staff_' + book.next;
+      var newName = (subject.firstName || 'New') + ' ' + (subject.lastName || 'Family') + ' family';
+      book.households.push({
+        id: newId,
+        name: newName,
+        address: {
+          line1: subject.addressLine1 || '',
+          city: subject.addressCity || '',
+          region: subject.addressRegion || '',
+          postal: subject.addressPostal || '',
+        },
+        billingId: '',
+        archivedAt: '',
+        mergedInto: '',
+      });
+      var createOp = subject.householdId && !subject.unlinkedAt ? 'move' : 'link';
+      var started = run(createOp, ctx, { memberId: subject.id, householdId: newId });
+      if (!started.ok) {
+        book.households = book.households.filter(function (item) { return item.id !== newId; });
+        toast(ctx, 'bad', started.message);
+        return true;
+      }
+      book = started.book;
+      persist();
+      ctx.ui.familyPicker = '';
+      ctx.ui.profileConfirm = '';
+      if (!liveHouseholdPost(ctx, createOp, { memberId: subject.id, householdId: newId })) {
+        toast(ctx, 'ok', 'New family saved in this preview. Nothing was written to the studio database.');
+      }
       return true;
     }
     if (act === 'profile-billing') {
