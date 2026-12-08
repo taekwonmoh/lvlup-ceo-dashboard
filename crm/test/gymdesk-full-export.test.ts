@@ -157,6 +157,54 @@ test('full-export dry-run counts visitors, holds, and the override without a dat
   }
 });
 
+test('a long phone does not abort the school, and recurring can come from outside the folder', async () => {
+  const bad = '9'.repeat(14);
+  const dir = await mkdtemp(join(tmpdir(), 'gymdesk-phone-'));
+  const manifest = join(dir, 'manifest.json');
+  const reject = join(tmpdir(), `gymdesk-phone-reject-${Date.now()}.csv`);
+  const recurring = join(tmpdir(), `gymdesk-recurring-${Date.now()}.csv`);
+  await writeFile(join(dir, 'members-active.csv'), [
+    'Member ID,First Name,Last Name,Email,Phone,Status,Type,Joined',
+    '9000001,Test,Student,test.student@example.test,(608) 555-0101,Active,Member,1/2/2024',
+  ].join('\n') + '\n');
+  await writeFile(join(dir, 'leads-all.csv'), [
+    'ID,First Name,Last Name,Phone,Email,Status,Guardian First Name',
+    `9000101,Test,Lead,${bad},bad.phone@example.test,New,Jordan Sample`,
+  ].join('\n') + '\n');
+  await writeFile(recurring, [
+    'member_name,gymdesk_member_id,plan,amount,frequency,next_payment_date,discount,payment_method_type,card_on_file',
+    'Test Student,9000001,Alpha,100.00,Every Month,2/1/2027,,Payment Card,yes',
+  ].join('\n') + '\n');
+  try {
+    const result = await executeGymdeskLoad({
+      dir,
+      manifestPath: manifest,
+      tier: 'full',
+      commit: false,
+      expectHost: '',
+      databaseUrl: '',
+      layout: 'full-export',
+      school: 'waunakee',
+      rejectPath: reject,
+      recurringPath: recurring,
+    });
+    assert.equal(result.code, 0, result.text);
+    assert.match(result.text, /billingLoaded: 1/);
+    assert.match(result.text, /skip_phone_invalid: 1/);
+    assert.equal(result.text.includes(bad), false);
+    const saved = await readFile(manifest, 'utf8');
+    assert.equal(saved.includes(bad), false);
+    const rejected = await readFile(reject, 'utf8');
+    assert.match(rejected, /phone_invalid/);
+    assert.match(rejected, /9000101/);
+    assert.equal(rejected.includes(bad), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+    await rm(reject, { force: true });
+    await rm(recurring, { force: true });
+  }
+});
+
 test('an ambiguous override fails the dry-run', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'gymdesk-full-'));
   const manifest = join(dir, 'manifest.json');

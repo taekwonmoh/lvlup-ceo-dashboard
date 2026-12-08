@@ -54,6 +54,7 @@ export type GymdeskLoadOptions = {
   rejectPath?: string;
   expectCountsPath?: string;
   loadConfirm?: string;
+  recurringPath?: string;
 };
 
 type Db = {
@@ -203,6 +204,7 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
       rejectPath: options.rejectPath,
       expectCountsPath: options.expectCountsPath,
       loadConfirm: options.loadConfirm,
+      recurringPath: options.recurringPath,
     });
   }
   let read: { files: FileText[]; cardLike: number; scrubbedCells: number };

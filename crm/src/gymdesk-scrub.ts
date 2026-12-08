@@ -43,8 +43,38 @@ const ALWAYS_SCRUB = new Set([
 
 const AMBIGUOUS = new Set(['card', 'bank']);
 
+const PERSON_ID_HEADERS = new Set([
+  'member_id',
+  'gymdesk_member_id',
+  'gymdesk_id',
+  'lead_id',
+  'id',
+]);
+
 export function normHeader(value: string): string {
   return String(value || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+}
+
+/** Phone columns are not card columns. A digit run here is a phone, not a PAN. */
+export function isPhoneHeader(header: string): boolean {
+  const key = normHeader(header);
+  if (!key) return false;
+  if (key === 'phone' || key === 'mobile' || key === 'cell' || key === 'telephone') return true;
+  if (key === 'phone_number' || key === 'phone_2' || key === 'second_phone' || key === '2nd_phone') return true;
+  return key.endsWith('_phone') || key.endsWith('_mobile') || key.endsWith('_cell');
+}
+
+/**
+ * Keep a 10-digit phone, or 11 digits that start with 1.
+ * Anything else is not a phone. The original text is not returned.
+ */
+export function keepPhoneDigits(raw: string): { ok: true; digits: string } | { ok: false } {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return { ok: true, digits: '' };
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length === 10) return { ok: true, digits };
+  if (digits.length === 11 && digits.startsWith('1')) return { ok: true, digits };
+  return { ok: false };
 }
 
 export function hasCardLike(value: string): boolean {
@@ -81,34 +111,70 @@ function serialize(rows: string[][], delim: ',' | '\t'): string {
   return rows.map(row => row.map(cell).join(delim)).join('\n') + (rows.length ? '\n' : '');
 }
 
+export type PhoneInvalid = {
+  row: number;
+  gymdeskId: string;
+};
+
 export type ScrubbedText = {
   text: string;
   cardLike: number;
   scrubbedCells: number;
+  phoneInvalid: PhoneInvalid[];
 };
+
+function personId(header: string[], row: string[]): string {
+  for (let col = 0; col < header.length; col++) {
+    if (!PERSON_ID_HEADERS.has(normHeader(header[col]))) continue;
+    const value = String(row[col] ?? '').trim();
+    if (/^\d{4,12}$/.test(value)) return value;
+  }
+  return '';
+}
 
 export function scrubDelimited(text: string): ScrubbedText {
   const delim = delimiterOf(text);
   const rows = parseTable(text, delim);
-  if (!rows.length) return { text, cardLike: 0, scrubbedCells: 0 };
+  if (!rows.length) return { text, cardLike: 0, scrubbedCells: 0, phoneInvalid: [] };
   const header = rows[0];
   let scrubbedCells = 0;
   let cardLike = 0;
+  const phoneInvalid: PhoneInvalid[] = [];
   const next = rows.map((row, index) => {
     if (index === 0) return row;
     return header.map((name, col) => {
       const original = row[col] ?? '';
+      if (isPhoneHeader(name)) {
+        const phone = keepPhoneDigits(original);
+        if (!phone.ok) {
+          phoneInvalid.push({ row: index + 1, gymdeskId: personId(header, row) });
+          if (original !== '') scrubbedCells += 1;
+          return '';
+        }
+        if (phone.digits !== original) scrubbedCells += 1;
+        return phone.digits;
+      }
       const cleaned = scrubCell(name, original);
       if (cleaned !== original) scrubbedCells += 1;
       if (hasCardLike(cleaned)) cardLike += 1;
       return cleaned;
     });
   });
-  return { text: serialize(next, delim), cardLike, scrubbedCells };
+  return { text: serialize(next, delim), cardLike, scrubbedCells, phoneInvalid };
 }
 
-function scrubNode(node: unknown, key: string, tally: { cardLike: number; scrubbedCells: number }): unknown {
+function scrubNode(node: unknown, key: string, tally: { cardLike: number; scrubbedCells: number; phoneInvalid: PhoneInvalid[] }): unknown {
   if (typeof node === 'string') {
+    if (isPhoneHeader(key)) {
+      const phone = keepPhoneDigits(node);
+      if (!phone.ok) {
+        tally.phoneInvalid.push({ row: 0, gymdeskId: '' });
+        if (node !== '') tally.scrubbedCells += 1;
+        return '';
+      }
+      if (phone.digits !== node) tally.scrubbedCells += 1;
+      return phone.digits;
+    }
     if (ALWAYS_SCRUB.has(normHeader(key)) || (AMBIGUOUS.has(normHeader(key)) && hasCardLike(node))) {
       tally.scrubbedCells += 1;
       return '';
@@ -135,7 +201,7 @@ function scrubNode(node: unknown, key: string, tally: { cardLike: number; scrubb
 }
 
 export function scrubJson(text: string): ScrubbedText {
-  const tally = { cardLike: 0, scrubbedCells: 0 };
+  const tally = { cardLike: 0, scrubbedCells: 0, phoneInvalid: [] as PhoneInvalid[] };
   const value = JSON.parse(text) as unknown;
   const cleaned = scrubNode(value, '', tally);
   return { text: JSON.stringify(cleaned), ...tally };

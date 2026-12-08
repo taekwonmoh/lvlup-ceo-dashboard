@@ -87,6 +87,25 @@ node --experimental-strip-types scripts/gymdesk-load.ts \
   --commit
 ```
 
+A full GymDesk export is one school folder (`--layout full-export` and `--school`).
+That folder has no recurring-plan file. The Nov 29 `recurring.csv` lives in the
+parent school folder. Pass it with `--recurring`. The path has to be outside
+the git work tree. A phone column is checked as a phone: 10 digits, or 11
+digits starting with 1, are kept as digits. Any other phone is blanked and
+recorded as `phone_invalid` with the number omitted. A card-like value in any
+other column still stops the load.
+
+```bash
+node --experimental-strip-types scripts/gymdesk-load.ts \
+  --dir /path/to/lvlup-waunakee/full-2026-12-08 \
+  --school waunakee \
+  --layout full-export \
+  --tier full \
+  --manifest /tmp/gymdesk-load-manifest.json \
+  --recurring /path/to/lvlup-waunakee/recurring.csv \
+  --expect-host db.fzsnmkcayqhwsvicwppb.supabase.co
+```
+
 The checker prints counts and exits 1 on failure:
 
 ```bash

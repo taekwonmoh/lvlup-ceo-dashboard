@@ -33,6 +33,27 @@ test('ATA Member Number normalizes to ata_member_number and is scrubbed', () => 
   assert.equal(clean.cardLike, 0);
 });
 
+test('a phone column keeps 10 or 11 digits and does not treat a longer run as a card', () => {
+  const bad = '9'.repeat(14);
+  const clean = scrubDelimited([
+    'ID,First Name,Phone,Mobile',
+    `9000101,Test,${bad},(608) 555-0101`,
+    '9000102,Test,16085550102,6085550103',
+  ].join('\n') + '\n');
+  assert.equal(clean.cardLike, 0);
+  assert.equal(clean.text.includes(bad), false);
+  assert.equal(clean.phoneInvalid.length, 1);
+  assert.equal(clean.phoneInvalid[0].row, 2);
+  assert.equal(clean.phoneInvalid[0].gymdeskId, '9000101');
+  assert.equal(JSON.stringify(clean.phoneInvalid).includes(bad), false);
+  assert.match(clean.text, /6085550101/);
+  assert.match(clean.text, /16085550102/);
+  assert.match(clean.text, /6085550103/);
+  const notes = scrubDelimited(`member_id,notes\n9000101,${bad}\n`);
+  assert.equal(notes.cardLike, 1);
+  assert.equal(notes.phoneInvalid.length, 0);
+});
+
 test('payment and ATA columns are scrubbed and a leftover card-like value fails', () => {
   const clean = scrubDelimited(MEMBERS);
   assert.equal(clean.cardLike, 0);
