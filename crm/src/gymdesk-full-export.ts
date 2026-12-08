@@ -26,7 +26,7 @@ import {
   parseProShopCsv,
   parseRankHistoryCsv,
 } from './gymdesk-export.ts';
-import { scrubDelimited } from './gymdesk-scrub.ts';
+import { scrubDelimited, type PhoneInvalid } from './gymdesk-scrub.ts';
 import {
   importAttendanceAndRankHistory,
   importBillingSchedules,
@@ -49,7 +49,7 @@ const SKIP_REASONS = new Set([
   'dedup_duplicate_invoice', 'rank_promotions_ids_only', 'no_target_in_scope', 'stopped_line',
   'member_not_live', 'blank_member_id', 'unknown_frequency', 'missing_bill_date',
   'missing_payment_method', 'unknown_payment_method', 'bad_discount', 'zero_amount_line',
-  'override_ambiguous', 'card_like', 'unsafe_text',
+  'override_ambiguous', 'card_like', 'unsafe_text', 'phone_invalid',
 ]);
 
 export type FullExportOptions = {
@@ -68,6 +68,8 @@ export type FullExportOptions = {
   expectCountsPath?: string;
   loadConfirm?: string;
   importDate?: string;
+  /** Nov 29 recurring plans, when the full-export folder does not include recurring.csv. */
+  recurringPath?: string;
 };
 
 type Skip = { entity: string; sourceFile: string; row: number; reason: string; gymdeskId: string };
@@ -92,7 +94,17 @@ function folderMismatch(dir: string, school: string): boolean {
   return false;
 }
 
-async function readDirFiles(dir: string): Promise<{ files: ExportFile[]; cardLike: number } | { error: string }> {
+type PhoneAudit = PhoneInvalid & { sourceFile: string };
+
+function scrubCsv(name: string, raw: string, into: { cardLike: number; phoneInvalid: PhoneAudit[] }): string {
+  if (!raw.trim()) return '';
+  const scrubbed = scrubDelimited(raw);
+  into.cardLike += scrubbed.cardLike;
+  for (const row of scrubbed.phoneInvalid) into.phoneInvalid.push({ ...row, sourceFile: name });
+  return scrubbed.text;
+}
+
+async function readDirFiles(dir: string): Promise<{ files: ExportFile[]; cardLike: number; phoneInvalid: PhoneAudit[] } | { error: string }> {
   if (insideGitWorkTree(dir)) return { error: 'input path is inside a git work tree' };
   let names: string[];
   try {
@@ -101,18 +113,24 @@ async function readDirFiles(dir: string): Promise<{ files: ExportFile[]; cardLik
     return { error: 'export folder could not be read' };
   }
   const files: ExportFile[] = [];
-  let cardLike = 0;
+  const tally = { cardLike: 0, phoneInvalid: [] as PhoneAudit[] };
   for (const name of names) {
     const raw = await readFile(join(dir, name), 'utf8');
-    if (!raw.trim()) {
-      files.push({ name, text: '' });
-      continue;
-    }
-    const scrubbed = scrubDelimited(raw);
-    cardLike += scrubbed.cardLike;
-    files.push({ name, text: scrubbed.text });
+    files.push({ name, text: scrubCsv(name, raw, tally) });
   }
-  return { files, cardLike };
+  return { files, cardLike: tally.cardLike, phoneInvalid: tally.phoneInvalid };
+}
+
+async function readRecurringFile(filePath: string, into: { cardLike: number; phoneInvalid: PhoneAudit[] }): Promise<{ text: string } | { error: string }> {
+  const refusal = privateInputRefusal(filePath, false);
+  if (refusal) return { error: refusal };
+  let raw = '';
+  try {
+    raw = await readFile(filePath, 'utf8');
+  } catch {
+    return { error: 'recurring file could not be read' };
+  }
+  return { text: scrubCsv('recurring.csv', raw, into) };
 }
 
 function rosterById(members: StagingMember[]): Map<string, StagingMember> {
@@ -133,6 +151,13 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
   }
   const read = await readDirFiles(options.dir);
   if ('error' in read) return { code: 1, text: `${read.error}\n` };
+  if (options.recurringPath) {
+    const extra = await readRecurringFile(options.recurringPath, read);
+    if ('error' in extra) return { code: 1, text: `${extra.error}\n` };
+    const without = read.files.filter(file => file.name.toLowerCase() !== 'recurring.csv');
+    without.push({ name: 'recurring.csv', text: extra.text });
+    read.files = without;
+  }
   if (read.cardLike > 0) return { code: 1, text: `cardLike: ${read.cardLike}\n` };
 
   const hashed: { name: string; text: string }[] = read.files.map(file => ({ name: file.name, text: file.text }));
@@ -209,7 +234,13 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
   const stopped = stoppedSubscriptions(liveText);
   const lastPaid = lastPaidByMember(payments.rows);
 
-  const skips: Skip[] = [];
+  const skips: Skip[] = read.phoneInvalid.map(row => ({
+    entity: 'phone',
+    sourceFile: row.sourceFile,
+    row: row.row,
+    reason: 'phone_invalid',
+    gymdeskId: row.gymdeskId,
+  }));
   const lines: LiveLine[] = [];
   let stoppedLines = 0;
   let blankMemberIds = 0;

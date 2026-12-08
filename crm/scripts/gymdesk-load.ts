@@ -18,6 +18,7 @@ function unknownArg(argv: string[]): boolean {
   const known = new Set([
     '--dir', '--manifest', '--tier', '--expect-host', '--commit', '--school', '--layout',
     '--overrides', '--rates-final', '--rates-live', '--crosswalk', '--reject-file', '--expect-counts',
+    '--recurring',
   ]);
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
@@ -66,6 +67,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     rejectPath: arg(argv, '--reject-file'),
     expectCountsPath: arg(argv, '--expect-counts'),
     loadConfirm: String(env.LOAD_CONFIRM || ''),
+    recurringPath: arg(argv, '--recurring'),
   });
   if (result.code === 0) console.log(result.text.trimEnd());
   else console.error(result.text.trimEnd());
