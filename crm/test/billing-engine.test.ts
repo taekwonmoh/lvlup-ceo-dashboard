@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { priceCharge, declineFollowUp, parseRetryDelay } from '../src/billing-rules.ts';
+import { priceCharge, declineFollowUp, parseRetryDelay, DEFAULT_PROCESSING_FEE } from '../src/billing-rules.ts';
 import { chargeStoredProfile, handleOneOffCharge } from '../src/billing-collect.ts';
 import { memoryClaimStore } from '../src/gateway-claim.ts';
 import { handlePosCharge } from '../src/pos-charge.ts';
@@ -54,8 +54,7 @@ test('the 3rd paying member is 30% off at Waunakee and 50% off at the other LVLU
   assert.equal(priced.percentOff, 30);
   assert.equal(priced.discountRule, 'family');
   assert.equal(priced.storedPriceUnchanged, true);
-  assert.equal(priced.feeConfigured, false);
-  assert.equal(priced.feeCents, 0);
+  assert.equal(priced.feeCents, 203);
 
   for (const locationId of ['verona', 'eastmad', 'deforest'] as const) {
     const members = family().map(member => ({ ...member, locationId }));
@@ -116,8 +115,8 @@ test('Go Ninja uses the household rules, not the LVLUP family percent', async ()
   assert.equal(notFamily.tuitionCents, 10000);
 });
 
-test('card and bank fees differ, and a missing fee config adds nothing', async () => {
-  const fee = { passThrough: true, cardFeeBps: 250, cardFeeFixedCents: 30, achFeeCents: 80 };
+test('card and bank fees differ when a school sets its own schedule', async () => {
+  const fee = { passThrough: true, cardFeeBps: 250, cardFeeFixedCents: 30, achFeeBps: 0, achFeeCents: 80 };
   const card = await priceCharge({ listCents: 10000, method: 'card', locationId: 'waunakee', fee });
   const bank = await priceCharge({ listCents: 10000, method: 'bank', locationId: 'waunakee', fee });
   assert.equal(card.feeCents, 280);
@@ -127,9 +126,6 @@ test('card and bank fees differ, and a missing fee config adds nothing', async (
     listCents: 10000, method: 'card', locationId: 'waunakee', fee: { ...fee, passThrough: false },
   });
   assert.equal(off.feeCents, 0);
-  const unset = await priceCharge({ listCents: 10000, method: 'bank', locationId: 'verona' });
-  assert.equal(unset.feeConfigured, false);
-  assert.equal(unset.feeCents, 0);
   const combined = await priceCharge({
     listCents: 10000,
     method: 'card',
@@ -141,6 +137,65 @@ test('card and bank fees differ, and a missing fee config adds nothing', async (
   assert.equal(combined.tuitionCents, 5000);
   assert.equal(combined.feeCents, 155);
   assert.equal(combined.totalCents, 5155);
+});
+
+test('a $249 card and a $249 bank charge use the Waunakee percents, and a decline retries once after 3 days', async () => {
+  const card = await priceCharge({ listCents: 24900, method: 'card', locationId: 'waunakee' });
+  const bank = await priceCharge({ listCents: 24900, method: 'bank', locationId: 'eastmad' });
+  assert.equal(card.feeCents, 722);
+  assert.equal(card.totalCents, 25622);
+  assert.equal(bank.feeCents, 199);
+  assert.equal(bank.totalCents, 25099);
+  assert.equal(card.feeCents, Math.round(24900 * DEFAULT_PROCESSING_FEE.cardFeeBps / 10000));
+  assert.equal(bank.feeCents, Math.round(24900 * DEFAULT_PROCESSING_FEE.achFeeBps / 10000));
+  assert.equal(DEFAULT_PROCESSING_FEE.cardFeeFixedCents, 0);
+  assert.equal(DEFAULT_PROCESSING_FEE.achFeeCents, 0);
+
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+  for (const name of ['worker/wrangler.jsonc', 'worker/wrangler.production.jsonc.example']) {
+    const text = readFileSync(join(root, name), 'utf8');
+    assert.match(text, /"BILLING_CHARGES_ENABLED": "0"/);
+    assert.match(text, /"AUTHORIZENET_MODE": "sandbox"/);
+    assert.match(text, /"BILLING_DECLINE_RETRY_DELAY": "3d"/);
+    assert.equal(text.includes('"AUTHORIZENET_LIVE"'), false);
+  }
+  const migration = readFileSync(join(root, 'migrations/113_processing_fee_defaults.sql'), 'utf8');
+  assert.match(migration, /NOT YET CONFIRMED/);
+  assert.match(migration, /card_fee_bps = 290/);
+  assert.match(migration, /ach_fee_bps = 80/);
+  assert.equal(/live_billing_enabled\s*=\s*true/i.test(migration), false);
+
+  const { fetchImpl, calls } = mockFetch(DECLINED);
+  const store = memoryClaimStore();
+  const env = { ...SANDBOX, BILLING_DECLINE_RETRY_DELAY: '3d' };
+  const input = {
+    idempotencyKey: 'tuition-249-01',
+    customerProfileId: '910000020',
+    paymentProfileId: '810000012',
+    listCents: 24900,
+    invoiceNumber: 't249',
+    locationId: 'waunakee',
+    method: 'card' as const,
+    runOn: '2027-01-15',
+  };
+  const first = await chargeStoredProfile(env, input, { store, fetch: fetchImpl });
+  assert.equal(first.priced.feeCents, 722);
+  assert.equal(first.priced.totalCents, 25622);
+  assert.equal(first.outcome, 'awaiting_retry');
+  assert.equal(first.retryOn, '2027-01-18');
+  assert.equal(first.needsStaff, false);
+  assert.equal(calls.length, 1);
+  const early = await chargeStoredProfile(env, { ...input, runOn: '2027-01-17' }, { store, fetch: fetchImpl });
+  assert.equal(early.outcome, 'awaiting_retry');
+  assert.equal(calls.length, 1);
+  const retried = await chargeStoredProfile(env, { ...input, runOn: '2027-01-18' }, { store, fetch: fetchImpl });
+  assert.equal(retried.outcome, 'failed');
+  assert.equal(retried.needsStaff, true);
+  assert.equal(calls.length, 2);
+  const stopped = await chargeStoredProfile(env, { ...input, runOn: '2027-01-21' }, { store, fetch: fetchImpl });
+  assert.equal(stopped.needsStaff, true);
+  assert.equal(stopped.charged, false);
+  assert.equal(calls.length, 2);
 });
 
 test('an unset retry delay does not schedule a retry', () => {
@@ -178,7 +233,7 @@ test('a retried charge key does not call the gateway twice', async () => {
   assert.equal(second.transactionId, '40056789012');
   assert.equal(calls.length, 1);
   const sent = JSON.parse(String(calls[0].init?.body));
-  assert.equal(sent.createTransactionRequest.transactionRequest.amount, '100.00');
+  assert.equal(sent.createTransactionRequest.transactionRequest.amount, '102.90');
   assert.equal(JSON.stringify(sent).includes('cardNumber'), false);
 });
 

@@ -65,6 +65,7 @@
   "vars": {
     "AUTHORIZENET_MODE": "sandbox",
     "BILLING_CHARGES_ENABLED": "0",
+    "BILLING_DECLINE_RETRY_DELAY": "3d",
     "QBO_ENABLED": "0",
     "QBO_SYNC_ENABLED": "0",
     "AUTOMATION_DELIVERY_ENABLED": "0",

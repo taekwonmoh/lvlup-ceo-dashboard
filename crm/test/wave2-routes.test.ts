@@ -321,8 +321,9 @@ test('billing preview, sold-by, credits, fees, and categories stay dry-run', asy
   assert.equal(allowedAfter.status, 201, JSON.stringify(allowedAfter.json));
 
   await pool.query(
-    `insert into merchant_accounts (location_id, label, card_fee_bps, card_fee_fixed_cents, ach_fee_cents, pass_through)
-     values ('waunakee', 'Waunakee sandbox', 250, 30, 0, false)`,
+    `update merchant_accounts
+     set card_fee_bps = 250, card_fee_fixed_cents = 30, ach_fee_bps = 0, ach_fee_cents = 0, pass_through = false
+     where location_id = 'waunakee'`,
   );
   const quiet = await api('POST', '/v1/quotes', admin, {
     listPriceCents: 10000, on: '2026-11-27', locationId: 'waunakee', brand: 'lvlup', buyer: 'member', codes: [],

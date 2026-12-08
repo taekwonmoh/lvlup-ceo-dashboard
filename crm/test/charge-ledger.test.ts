@@ -479,6 +479,7 @@ test('billing flags stay off and the hyperdrive binding is unchanged', () => {
   const wrangler = readFileSync(join(root, 'worker', 'wrangler.jsonc'), 'utf8');
   assert.match(wrangler, /"BILLING_CHARGES_ENABLED": "0"/);
   assert.match(wrangler, /"AUTHORIZENET_MODE": "sandbox"/);
+  assert.match(wrangler, /"BILLING_DECLINE_RETRY_DELAY": "3d"/);
   assert.match(wrangler, /"id": "d711e181a6bb4f869ca9ac79f69382f7"/);
   assert.equal(wrangler.includes('"AUTHORIZENET_LIVE"'), false);
   const ledger = readFileSync(join(root, 'migrations', '054_billing_charge_ledger.sql'), 'utf8');

@@ -112,7 +112,8 @@ test('staff import, family scope, quotes, and schedule adapters', async () => {
     codes: ['CLINIC10'],
   });
   assert.equal(quote.status, 200);
-  assert.equal(quote.json.dueCents, 4500);
+  // 10% off $50 is $45, then Waunakee's 2.90% card pass-through (131 cents).
+  assert.equal(quote.json.dueCents, 4631);
 
   const redeemed = await api('POST', '/v1/promo-redemptions', admin, {
     listPriceCents: 5000,
