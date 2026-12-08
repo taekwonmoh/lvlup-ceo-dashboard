@@ -112,7 +112,8 @@ test('flag on: a due membership with a stored profile is charged with the right 
   assert.equal(result.submitted, true);
   assert.equal(result.charged, true);
   assert.equal(result.chargedCount, 1);
-  assert.equal(result.chargedCents, 24900);
+  assert.equal(result.chargedCents, 25622);
+  assert.equal(result.items[0].feeCents, 722);
   const item = result.items[0];
   assert.equal(item.outcome, 'charged');
   assert.equal(item.transactionId, '40056789012');
@@ -123,7 +124,7 @@ test('flag on: a due membership with a stored profile is charged with the right 
   assert.equal(calls[0].url, AUTHNET_SANDBOX_ENDPOINT);
   assert.equal(calls[0].url, 'https://apitest.authorize.net/xml/v1/request.api');
   const tx = calls[0].body.createTransactionRequest.transactionRequest;
-  assert.equal(tx.amount, '249.00');
+  assert.equal(tx.amount, '256.22');
   assert.equal(tx.profile.customerProfileId, '910000020');
   assert.equal(tx.profile.paymentProfile.paymentProfileId, '810000012');
   assert.equal(tx.order.invoiceNumber, 'm1-2026-12');

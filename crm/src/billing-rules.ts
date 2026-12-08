@@ -4,14 +4,13 @@
  * Family percents come from FAMILY_DISCOUNT_PERCENT (Waunakee 30, Verona /
  * East Madison / DeForest 50, 3rd paying member and beyond). Go Ninja program
  * lines use the household rules in crm/lib/household-discounts.js. Card and
- * bank fees use processingFeeCents and whatever the caller loaded from
- * merchant_accounts. Those columns default to 0 and pass_through false. This
- * file does not invent a rate.
+ * bank fees use processingFeeCents. The default schedule is GymDesk's Waunakee
+ * Billing Settings (card 2.90%, bank/eCheck debit 0.80%, no flat add-on).
+ * The other five schools use that same schedule until each one is confirmed.
  *
- * A decline gets exactly one automatic retry, and only when
- * BILLING_DECLINE_RETRY_DELAY is set (a day count such as 3d). Unset is not a
- * hidden default: the account is flagged for staff and nothing is retried.
- * The 4-step ladder in dunning.ts is not this policy.
+ * A decline gets exactly one automatic retry, 3 days later when
+ * BILLING_DECLINE_RETRY_DELAY is 3d (the worker default), then the account is
+ * flagged for staff. The 4-step ladder in dunning.ts is not this policy.
  *
  * Nothing here calls Authorize.net or writes a stored price.
  */
@@ -23,8 +22,30 @@ export type FeeConfig = {
   passThrough: boolean;
   cardFeeBps: number;
   cardFeeFixedCents: number;
+  /** Bank/eCheck percent of the charge, in basis points. 80 is 0.80%. */
+  achFeeBps: number;
+  /** Flat bank/eCheck cents. The Waunakee schedule is 0. */
   achFeeCents: number;
 };
+
+/**
+ * GymDesk Waunakee Billing Settings: card 2.90%, bank/eCheck debit 0.80%.
+ * Both are a percent of the charge. There is no flat add-on.
+ *
+ * CONFIRMED for Waunakee. East Madison, Verona, DeForest, Go Ninja Waunakee,
+ * and Go Ninja Verona use these same numbers until each school's GymDesk
+ * billing settings are confirmed.
+ */
+export const DEFAULT_PROCESSING_FEE: FeeConfig = {
+  passThrough: true,
+  cardFeeBps: 290,
+  cardFeeFixedCents: 0,
+  achFeeBps: 80,
+  achFeeCents: 0,
+};
+
+/** Worker default. One automatic retry this many days after a decline. */
+export const DEFAULT_DECLINE_RETRY_DELAY = '3d';
 
 export type PayMethod = 'card' | 'bank';
 
@@ -134,17 +155,17 @@ export async function priceCharge(input: PricedInput): Promise<PricedCharge> {
     }
   }
 
-  const feeConfigured = input.fee != null;
-  const feeCents = feeConfigured
-    ? processingFeeCents({
-      amountCents: tuitionCents,
-      method: input.method === 'bank' ? 'ach' : 'card',
-      cardFeeBps: input.fee!.cardFeeBps,
-      cardFeeFixedCents: input.fee!.cardFeeFixedCents,
-      achFeeCents: input.fee!.achFeeCents,
-      passThrough: input.fee!.passThrough,
-    })
-    : 0;
+  const schedule = input.fee ?? DEFAULT_PROCESSING_FEE;
+  const feeConfigured = schedule.passThrough;
+  const feeCents = processingFeeCents({
+    amountCents: tuitionCents,
+    method: input.method === 'bank' ? 'ach' : 'card',
+    cardFeeBps: schedule.cardFeeBps,
+    cardFeeFixedCents: schedule.cardFeeFixedCents,
+    achFeeBps: schedule.achFeeBps,
+    achFeeCents: schedule.achFeeCents,
+    passThrough: schedule.passThrough,
+  });
 
   return {
     listCents,

@@ -131,6 +131,8 @@ export type CrmRuntimeEnv = {
   /** Inbound-webhook Signature Key. Absent → the webhook route is disabled (404). */
   AUTHORIZENET_WEBHOOK_SIGNATURE_KEY?: string;
   BILLING_CHARGES_ENABLED?: string;
+  /** One automatic retry this many days after a decline, then staff follow-up. Default 3d. */
+  BILLING_DECLINE_RETRY_DELAY?: string;
   BILLING_CHARGE_SINK?: string;
   QBO_ENABLED?: string;
   QBO_SYNC_ENABLED?: string;

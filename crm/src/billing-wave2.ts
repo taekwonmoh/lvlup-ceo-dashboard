@@ -92,11 +92,17 @@ export function processingFeeCents(input: {
   method: 'card' | 'ach';
   cardFeeBps: number;
   cardFeeFixedCents: number;
+  /** Flat bank/eCheck cents. The pass-through default is 0; the percent is achFeeBps. */
   achFeeCents: number;
+  /** Bank/eCheck percent in basis points. Omitted means no percent, only the flat cents. */
+  achFeeBps?: number;
   passThrough: boolean;
 }): number {
   if (!input.passThrough) return 0;
-  if (input.method === 'ach') return Math.max(0, Math.round(input.achFeeCents));
+  if (input.method === 'ach') {
+    const bps = Math.min(10000, Math.max(0, input.achFeeBps ?? 0));
+    return Math.round(input.amountCents * bps / 10000) + Math.max(0, Math.round(input.achFeeCents));
+  }
   const bps = Math.min(10000, Math.max(0, input.cardFeeBps));
   return Math.round(input.amountCents * bps / 10000) + Math.max(0, Math.round(input.cardFeeFixedCents));
 }
@@ -589,7 +595,7 @@ export async function replaceLocationAccess(db: Sql, actor: Actor | null, member
 export async function feeForLocation(db: Sql, locationId: string, amountCents: number, method: 'card' | 'ach'): Promise<number> {
   if (!locationId) return 0;
   const row = await db.query(
-    `select card_fee_bps, card_fee_fixed_cents, ach_fee_cents, pass_through
+    `select card_fee_bps, card_fee_fixed_cents, ach_fee_bps, ach_fee_cents, pass_through
      from merchant_accounts where location_id = $1`,
     [locationId],
   );
@@ -600,6 +606,7 @@ export async function feeForLocation(db: Sql, locationId: string, amountCents: n
     method,
     cardFeeBps: Number(found.card_fee_bps || 0),
     cardFeeFixedCents: Number(found.card_fee_fixed_cents || 0),
+    achFeeBps: Number(found.ach_fee_bps || 0),
     achFeeCents: Number(found.ach_fee_cents || 0),
     passThrough: found.pass_through === true,
   });

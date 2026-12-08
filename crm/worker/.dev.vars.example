@@ -121,6 +121,9 @@ TWILIO_ACCOUNT_SID= # Twilio Account SID AC... (blank = SMS stays dry-run/off)
 # These mirror wrangler.jsonc `vars`; uncomment only to flip one for a session.
 # Charges, QBO, and all delivery flags MUST stay 0 in production until their phase.
 # BILLING_CHARGES_ENABLED=0
+# AUTHORIZENET_MODE=sandbox
+# One automatic retry 3 days after a decline, then flag the account for staff.
+# BILLING_DECLINE_RETRY_DELAY=3d
 # AUTHORIZENET_LIVE=0
 # QBO_ENABLED=0
 # QBO_SYNC_ENABLED=0
