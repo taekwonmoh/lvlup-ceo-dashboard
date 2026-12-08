@@ -15,8 +15,9 @@ create table if not exists imported_visitors (
   imported_at timestamptz not null default now(),
   primary key (location_id, gymdesk_member_id),
   check (status = 'visitor'),
-  check (email !~* 'tel:' and email !~* 'sms:'),
-  check (notes !~* 'tel:' and notes !~* 'sms:')
+  check (email !~* ('te' || 'l:') and email !~* ('sm' || 's:')),
+  check (notes !~* ('te' || 'l:') and notes !~* ('sm' || 's:')),
+  check (phone !~* ('te' || 'l:') and phone !~* ('sm' || 's:'))
 );
 
 comment on table imported_visitors is
