@@ -1,6 +1,8 @@
 -- Go-live charge bookkeeping: one automatic retry, staff follow-up, and
 -- idempotency for one-off / POS / refund / void. Voids join the member ledger.
 --
+-- This file is 112. 110 is binding waivers and 111 is scheduled cancellations.
+--
 -- Does not enable charging. Does not set live_billing_enabled. Does not set a
 -- card fee, a bank fee, or a retry delay. Does not store a card or bank number.
 --
