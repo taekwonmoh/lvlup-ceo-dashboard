@@ -1,6 +1,13 @@
 /**
- * Authorize.net request shapes. Sandbox fixtures only.
- * This module never calls the network and never submits a charge.
+ * Authorize.net request shapes.
+ *
+ * Profile vaulting stays sandbox-only (`authorizeMode`). Charging, refunding,
+ * and voiding a stored CIM profile can target the sandbox or the live endpoint.
+ * Live is reached only when BILLING_CHARGES_ENABLED=1, AUTHORIZENET_MODE=live,
+ * and AUTHORIZENET_LIVE=1. All three default off / sandbox, so a normal process
+ * never calls the live host. Callers pass a mock fetch in tests.
+ *
+ * No card number is placed in a request. The transaction key is not logged.
  */
 import { CrmError } from './errors.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -10,8 +17,41 @@ export type AuthNetEnv = {
   AUTHORIZENET_LIVE?: string;
 };
 
-/** The only endpoint this module ever POSTs to. Live/production is never targeted here. */
+/** Sandbox host. Used whenever the charge flag is on and the mode is sandbox. */
 export const AUTHNET_SANDBOX_ENDPOINT = 'https://apitest.authorize.net/xml/v1/request.api';
+
+/**
+ * Production host. Used only when the charge flag is on, AUTHORIZENET_MODE is
+ * live, and AUTHORIZENET_LIVE is 1. Tests mock fetch and never open this URL.
+ */
+export const AUTHNET_LIVE_ENDPOINT = 'https://api.authorize.net/xml/v1/request.api';
+
+export type GatewayTarget = { mode: 'sandbox' | 'live'; endpoint: string };
+
+/**
+ * Where a charge, refund, or void is allowed to go.
+ * Throws synchronously when charging is off or live is not fully armed, before
+ * any network call. Profile vaulting does not use this; it stays on authorizeMode.
+ */
+export function resolveChargeGateway(env?: AuthNetEnv & { BILLING_CHARGES_ENABLED?: string }): GatewayTarget {
+  if (!env || env.BILLING_CHARGES_ENABLED !== '1') {
+    throw new CrmError(403, 'charges_disabled', 'This backbone never submits a charge.');
+  }
+  const mode = (env.AUTHORIZENET_MODE || 'sandbox').toLowerCase();
+  if (mode === 'live') {
+    if (env.AUTHORIZENET_LIVE !== '1') {
+      throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off. AUTHORIZENET_LIVE=1 is required with AUTHORIZENET_MODE=live.');
+    }
+    return { mode: 'live', endpoint: AUTHNET_LIVE_ENDPOINT };
+  }
+  if (mode !== 'sandbox') {
+    throw new CrmError(400, 'bad_mode', 'AUTHORIZENET_MODE must be sandbox or live.');
+  }
+  if (env.AUTHORIZENET_LIVE === '1') {
+    throw new CrmError(403, 'live_disabled', 'AUTHORIZENET_LIVE=1 is set while AUTHORIZENET_MODE is sandbox.');
+  }
+  return { mode: 'sandbox', endpoint: AUTHNET_SANDBOX_ENDPOINT };
+}
 
 export function authorizeMode(env: AuthNetEnv) {
   const mode = (env.AUTHORIZENET_MODE || 'sandbox').toLowerCase();
@@ -117,6 +157,32 @@ export function buildRefundProfileRequest(input: {
           customerProfileId: input.customerProfileId,
           paymentProfile: { paymentProfileId: input.paymentProfileId },
         },
+        refTransId: String(input.refTransId),
+        order: { invoiceNumber: input.invoiceNumber },
+      },
+    },
+  };
+}
+
+/**
+ * `voidTransaction` for an unsettled charge. Authorize.net voids the whole
+ * transaction; a partial return is a refund, not a void. The body carries the
+ * prior transaction id only — no card number, no bank account, no amount.
+ */
+export function buildVoidRequest(input: {
+  apiLoginId: string;
+  refTransId: string;
+  invoiceNumber: string;
+  transactionKey?: string;
+}) {
+  if (!/^\d{1,20}$/.test(String(input.refTransId || ''))) {
+    throw new CrmError(400, 'bad_ref_trans', 'A numeric original transaction id is required to void.');
+  }
+  return {
+    createTransactionRequest: {
+      merchantAuthentication: { name: input.apiLoginId, transactionKey: input.transactionKey ?? '[secret]' },
+      transactionRequest: {
+        transactionType: 'voidTransaction',
         refTransId: String(input.refTransId),
         order: { invoiceNumber: input.invoiceNumber },
       },
@@ -267,7 +333,7 @@ export type SubmitChargeDeps = {
 export type ChargeResult = {
   submitted: true;
   approved: true;
-  mode: 'sandbox';
+  mode: 'sandbox' | 'live';
   transactionId: string;
   responseCode: string;
   authCode: string | null;
@@ -298,38 +364,72 @@ function parseAuthNetJson(text: string): AuthNetResponse {
   return JSON.parse(cleaned) as AuthNetResponse;
 }
 
+function txnMessages(txn: AuthNetTxnResponse | undefined): { code: string; text: string }[] {
+  return (txn?.messages || []).map(m => ({
+    code: String(m.code ?? ''),
+    text: String(m.description ?? m.text ?? ''),
+  }));
+}
+
+/** POST one JSON request. The body is not logged. HTTP failures carry no payload. */
+async function postAuthNet(
+  doFetch: typeof fetch,
+  target: GatewayTarget,
+  request: unknown,
+  kind: 'charge' | 'refund' | 'void',
+): Promise<AuthNetResponse> {
+  const host = target.mode === 'live' ? 'Authorize.net' : 'the Authorize.net sandbox';
+  let res: Response;
+  try {
+    res = await doFetch(target.endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(request),
+    });
+  } catch (err) {
+    throw new CrmError(502, 'gateway_unreachable', `Could not reach ${host}.`, {
+      cause: err instanceof Error ? err.message : String(err),
+    });
+  }
+  const text = await res.text();
+  if (!res.ok) {
+    throw new CrmError(502, 'gateway_http_error', `${host} returned HTTP ${res.status}.`, {
+      httpStatus: res.status,
+    });
+  }
+  try {
+    return parseAuthNetJson(text);
+  } catch {
+    throw new CrmError(502, 'gateway_bad_response', `${host} returned an unparseable ${kind} response.`);
+  }
+}
+
 /**
- * Submit a CIM profile charge against the Authorize.net SANDBOX.
+ * Submit a CIM profile charge.
  *
  * Gated: the guard throws synchronously (so `submitCharge()` with no args is a
- * synchronous throw, exactly as the old stub was) and no network is touched
- * unless BILLING_CHARGES_ENABLED is on and the mode is sandbox. Live mode still
- * throws through `authorizeMode`. The only endpoint reached is the sandbox one.
+ * synchronous throw) and no network is touched unless BILLING_CHARGES_ENABLED
+ * is on. Sandbox is the default host. The live host is used only when
+ * AUTHORIZENET_MODE=live and AUTHORIZENET_LIVE=1 are both set.
  *
  * Returns a structured result on approval. Throws a `CrmError` carrying the
  * gateway decline/error code (in `code` and `details.gatewayCode`) otherwise.
+ * The thrown error does not include the request body or the transaction key.
  */
 export function submitCharge(
   env?: SubmitChargeEnv,
   input?: SubmitChargeInput,
   deps: SubmitChargeDeps = {},
 ): Promise<ChargeResult> {
-  // Synchronous gate — default off means no network and a sync throw.
-  if (!env || env.BILLING_CHARGES_ENABLED !== '1') {
-    throw new CrmError(403, 'charges_disabled', 'This backbone never submits a charge.');
-  }
-  authorizeMode(env); // sandbox only; throws for any live mode.
-  if (env.AUTHORIZENET_LIVE === '1') {
-    throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off.');
-  }
-  if (!input) {
+  const target = resolveChargeGateway(env);
+  if (!env || !input) {
     throw new CrmError(400, 'charge_input_required', 'A charge needs a customer and payment profile.');
   }
   const creds = merchantCredentials(env, input.merchantLocationId);
   const apiLoginId = (input.apiLoginId || creds.apiLoginId || '').trim();
   const transactionKey = creds.transactionKey;
   if (!apiLoginId || !transactionKey) {
-    throw new CrmError(500, 'gateway_credentials_missing', 'Sandbox apiLoginId and transactionKey are required to submit a charge.');
+    throw new CrmError(500, 'gateway_credentials_missing', 'An apiLoginId and transactionKey are required to submit a charge.');
   }
   const customerProfileId = String(input.customerProfileId || '');
   const paymentProfileId = String(input.paymentProfileId || '');
@@ -348,48 +448,25 @@ export function submitCharge(
   if (!doFetch) {
     throw new CrmError(500, 'fetch_unavailable', 'No fetch implementation is available to submit the charge.');
   }
-  return postCharge(doFetch, request);
+  return postCharge(doFetch, target, request);
 }
 
-async function postCharge(doFetch: typeof fetch, request: unknown): Promise<ChargeResult> {
-  let res: Response;
-  try {
-    res = await doFetch(AUTHNET_SANDBOX_ENDPOINT, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(request),
-    });
-  } catch (err) {
-    throw new CrmError(502, 'gateway_unreachable', 'Could not reach the Authorize.net sandbox.', {
-      cause: err instanceof Error ? err.message : String(err),
-    });
-  }
-  const text = await res.text();
-  if (!res.ok) {
-    throw new CrmError(502, 'gateway_http_error', `Authorize.net sandbox returned HTTP ${res.status}.`, {
-      httpStatus: res.status,
-    });
-  }
-  let parsed: AuthNetResponse;
-  try {
-    parsed = parseAuthNetJson(text);
-  } catch {
-    throw new CrmError(502, 'gateway_bad_response', 'Authorize.net sandbox returned an unparseable response.');
-  }
+async function postCharge(
+  doFetch: typeof fetch,
+  target: GatewayTarget,
+  request: unknown,
+): Promise<ChargeResult> {
+  const parsed = await postAuthNet(doFetch, target, request, 'charge');
   const txn = parsed.transactionResponse;
   const resultCode = parsed.messages?.resultCode || '';
   const responseCode = txn?.responseCode || '';
-  const messages: { code: string; text: string }[] = (txn?.messages || []).map(m => ({
-    code: String(m.code ?? ''),
-    text: String(m.description ?? m.text ?? ''),
-  }));
+  const messages = txnMessages(txn);
 
-  // Approved: top-level Ok and a transactionResponse responseCode of 1.
   if (resultCode === 'Ok' && responseCode === '1') {
     return {
       submitted: true,
       approved: true,
-      mode: 'sandbox',
+      mode: target.mode,
       transactionId: String(txn?.transId ?? ''),
       responseCode,
       authCode: txn?.authCode != null ? String(txn.authCode) : null,
@@ -435,7 +512,7 @@ export type SubmitRefundInput = {
 export type RefundResult = {
   submitted: true;
   refunded: true;
-  mode: 'sandbox';
+  mode: 'sandbox' | 'live';
   transactionId: string;
   responseCode: string;
   /** The original transaction id the gateway echoed back on the refund. */
@@ -445,34 +522,17 @@ export type RefundResult = {
 };
 
 /**
- * Submit a CIM-profile-referenced REFUND against the Authorize.net SANDBOX.
- *
- * Gated IDENTICALLY to `submitCharge`: the guard throws synchronously (so
- * `submitRefund()` with no args is a synchronous `charges_disabled` throw, and no
- * network is touched) unless BILLING_CHARGES_ENABLED is on and the mode is
- * sandbox. Live mode still throws through `authorizeMode`, and `AUTHORIZENET_LIVE`
- * is refused. The only endpoint reached is the sandbox one; the refund references
- * a prior transaction id and a stored CIM profile, never a card number.
- *
- * Returns a structured result on approval. Throws a `CrmError` carrying the
- * gateway decline/error code (in `code` and `details.gatewayCode`) otherwise,
- * exactly like `postCharge`.
+ * Submit a CIM-profile refund. Same gate as `submitCharge`: off by default, sandbox
+ * unless AUTHORIZENET_MODE=live and AUTHORIZENET_LIVE=1. A refund references a
+ * prior transaction id and a stored CIM profile, never a card number.
  */
 export function submitRefund(
   env?: SubmitChargeEnv,
   input?: SubmitRefundInput,
   deps: SubmitChargeDeps = {},
 ): Promise<RefundResult> {
-  // Synchronous gate — default off means no network and a sync throw, exactly
-  // like submitCharge. A refund moves money and must never be weaker than a charge.
-  if (!env || env.BILLING_CHARGES_ENABLED !== '1') {
-    throw new CrmError(403, 'charges_disabled', 'This backbone never submits a refund.');
-  }
-  authorizeMode(env); // sandbox only; throws for any live mode.
-  if (env.AUTHORIZENET_LIVE === '1') {
-    throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off.');
-  }
-  if (!input) {
+  const target = resolveChargeGateway(env);
+  if (!env || !input) {
     throw new CrmError(400, 'refund_input_required', 'A refund needs a customer and payment profile and an original transaction id.');
   }
   // A raw PAN never reaches the processor layer; a refund references a prior
@@ -484,7 +544,7 @@ export function submitRefund(
   const apiLoginId = (input.apiLoginId || creds.apiLoginId || '').trim();
   const transactionKey = creds.transactionKey;
   if (!apiLoginId || !transactionKey) {
-    throw new CrmError(500, 'gateway_credentials_missing', 'Sandbox apiLoginId and transactionKey are required to submit a refund.');
+    throw new CrmError(500, 'gateway_credentials_missing', 'An apiLoginId and transactionKey are required to submit a refund.');
   }
   const customerProfileId = String(input.customerProfileId || '');
   const paymentProfileId = String(input.paymentProfileId || '');
@@ -508,48 +568,21 @@ export function submitRefund(
   if (!doFetch) {
     throw new CrmError(500, 'fetch_unavailable', 'No fetch implementation is available to submit the refund.');
   }
-  return postRefund(doFetch, request);
+  return postRefund(doFetch, target, request);
 }
 
-async function postRefund(doFetch: typeof fetch, request: unknown): Promise<RefundResult> {
-  let res: Response;
-  try {
-    res = await doFetch(AUTHNET_SANDBOX_ENDPOINT, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(request),
-    });
-  } catch (err) {
-    throw new CrmError(502, 'gateway_unreachable', 'Could not reach the Authorize.net sandbox.', {
-      cause: err instanceof Error ? err.message : String(err),
-    });
-  }
-  const text = await res.text();
-  if (!res.ok) {
-    throw new CrmError(502, 'gateway_http_error', `Authorize.net sandbox returned HTTP ${res.status}.`, {
-      httpStatus: res.status,
-    });
-  }
-  let parsed: AuthNetResponse;
-  try {
-    parsed = parseAuthNetJson(text);
-  } catch {
-    throw new CrmError(502, 'gateway_bad_response', 'Authorize.net sandbox returned an unparseable response.');
-  }
+async function postRefund(doFetch: typeof fetch, target: GatewayTarget, request: unknown): Promise<RefundResult> {
+  const parsed = await postAuthNet(doFetch, target, request, 'refund');
   const txn = parsed.transactionResponse;
   const resultCode = parsed.messages?.resultCode || '';
   const responseCode = txn?.responseCode || '';
-  const messages: { code: string; text: string }[] = (txn?.messages || []).map(m => ({
-    code: String(m.code ?? ''),
-    text: String(m.description ?? m.text ?? ''),
-  }));
+  const messages = txnMessages(txn);
 
-  // Approved: top-level Ok and a transactionResponse responseCode of 1.
   if (resultCode === 'Ok' && responseCode === '1') {
     return {
       submitted: true,
       refunded: true,
-      mode: 'sandbox',
+      mode: target.mode,
       transactionId: String(txn?.transId ?? ''),
       responseCode,
       refTransId: txn?.refTransID != null ? String(txn.refTransID) : null,
@@ -578,6 +611,91 @@ async function postRefund(doFetch: typeof fetch, request: unknown): Promise<Refu
     gatewayText,
     { gatewayCode, gatewayText, responseCode: responseCode || null, resultCode: resultCode || null },
   );
+}
+
+export type SubmitVoidInput = {
+  refTransId: string;
+  invoiceNumber: string;
+  apiLoginId?: string;
+  merchantLocationId?: string;
+};
+
+export type VoidResult = {
+  submitted: true;
+  voided: true;
+  mode: 'sandbox' | 'live';
+  transactionId: string;
+  responseCode: string;
+  refTransId: string | null;
+  messages: { code: string; text: string }[];
+};
+
+/**
+ * Void an unsettled transaction. Same gate as a charge. A void is always for
+ * the full original transaction; partial amounts are refused by the ledger
+ * caller before this runs. The request carries the transaction id only.
+ */
+export function submitVoid(
+  env?: SubmitChargeEnv,
+  input?: SubmitVoidInput,
+  deps: SubmitChargeDeps = {},
+): Promise<VoidResult> {
+  const target = resolveChargeGateway(env);
+  if (!env || !input) {
+    throw new CrmError(400, 'void_input_required', 'A void needs the original transaction id.');
+  }
+  if (findCardPayload(input)) {
+    throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. A void references the prior transaction.');
+  }
+  const creds = merchantCredentials(env, input.merchantLocationId);
+  const apiLoginId = (input.apiLoginId || creds.apiLoginId || '').trim();
+  const transactionKey = creds.transactionKey;
+  if (!apiLoginId || !transactionKey) {
+    throw new CrmError(500, 'gateway_credentials_missing', 'An apiLoginId and transactionKey are required to submit a void.');
+  }
+  const refTransId = String(input.refTransId || '');
+  if (!/^\d{1,20}$/.test(refTransId)) {
+    throw new CrmError(400, 'bad_ref_trans', 'A numeric original transaction id is required to void.');
+  }
+  const request = buildVoidRequest({
+    apiLoginId,
+    transactionKey,
+    refTransId,
+    invoiceNumber: input.invoiceNumber,
+  });
+  const doFetch = deps.fetch || (globalThis.fetch as typeof fetch | undefined);
+  if (!doFetch) {
+    throw new CrmError(500, 'fetch_unavailable', 'No fetch implementation is available to submit the void.');
+  }
+  return postVoid(doFetch, target, request);
+}
+
+async function postVoid(doFetch: typeof fetch, target: GatewayTarget, request: unknown): Promise<VoidResult> {
+  const parsed = await postAuthNet(doFetch, target, request, 'void');
+  const txn = parsed.transactionResponse;
+  const resultCode = parsed.messages?.resultCode || '';
+  const responseCode = txn?.responseCode || '';
+  if (resultCode === 'Ok' && responseCode === '1') {
+    return {
+      submitted: true,
+      voided: true,
+      mode: target.mode,
+      transactionId: String(txn?.transId ?? ''),
+      responseCode,
+      refTransId: txn?.refTransID != null ? String(txn.refTransID) : null,
+      messages: txnMessages(txn),
+    };
+  }
+  const txnError = txn?.errors?.[0];
+  const topMessage = parsed.messages?.message?.[0];
+  const gatewayCode = txnError?.errorCode || txn?.messages?.[0]?.code || topMessage?.code || 'unknown';
+  const gatewayText = txnError?.errorText || txn?.messages?.[0]?.description || topMessage?.text || 'Void was not approved.';
+  throw new CrmError(402, responseCode === '2' ? 'void_declined' : 'void_error', gatewayText, {
+    gatewayCode,
+    gatewayText,
+    responseCode: responseCode || null,
+    resultCode: resultCode || null,
+  });
 }
 
 export type CreateCimProfileInput = {

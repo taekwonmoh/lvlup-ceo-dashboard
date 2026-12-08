@@ -127,7 +127,9 @@ The public form still writes Firebase while `HOLD_CANCEL_CRM_ENABLED` is `0`. Th
 
 ## Failures, retries, dunning
 
-One invoice, many attempts.
+The charge run allows **one** automatic retry after a decline, then flags the account for staff (`needs_staff`). It does not try a third time.
+
+When that retry runs is **not** a signed rule. `BILLING_DECLINE_RETRY_DELAY` is empty unless Mike sets it (a day count such as `3d`, or `0d` for the same run). Empty means the decline is flagged immediately and nothing is retried. A bad value is treated the same way. The table below is the old unsigned suggestion. `dunning.ts` still describes it. The charge run does not use it.
 
 | Attempt | When | Member status |
 |---|---|---|
@@ -136,7 +138,7 @@ One invoice, many attempts.
 | 3 | +7 days from the first attempt | `past_due` |
 | 4 | +14 days from the first attempt | `past_due` |
 
-After attempt 4 the invoice stays `open`, the membership stays `past_due`, and the job stops retrying that invoice. Staff decide to retry, to write it off (`uncollectible`), or to cancel. This schedule is a default, not a policy Mike has signed. Training access is not turned off by the engine. The schools can keep a student on the mat while the card is failing; the front desk sees `past_due` on the roster.
+Training access is not turned off by the engine. The schools can keep a student on the mat while the card is failing; the front desk sees the staff flag on the charge.
 
 Dunning email (Resend), to the payer guardian:
 
@@ -172,7 +174,9 @@ membership.location_id
 
 There is no “default merchant.” A missing secret fails the attempt with `error` and pages nobody by charging a sibling school. Go Ninja keys are separate even if a LVLUP staff member is signed in.
 
-Sandbox and live are different secrets and different profile ids. A sandbox profile id is rejected when `live_billing_enabled` is true.
+Sandbox and live are different secrets and different profile ids. A sandbox school is not charged while `AUTHORIZENET_MODE=live`. A live school is not charged while the mode is sandbox.
+
+A charge, refund, or void reaches Authorize.net only when `BILLING_CHARGES_ENABLED=1`. The host is the sandbox unless `AUTHORIZENET_MODE=live` and `AUTHORIZENET_LIVE=1` are both set. Those default off. Card and bank (eCheck) fees are whatever is stored on `merchant_accounts` (`card_fee_bps`, `card_fee_fixed_cents`, `ach_fee_cents`, `pass_through`). Those default to 0 and off. The run does not fill in a rate.
 
 ## Idempotency
 

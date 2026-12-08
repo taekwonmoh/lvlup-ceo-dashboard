@@ -13,9 +13,11 @@
  * membership and draft date, inserted `pending` before the gateway call and
  * updated after. That unique key is what stops a second charge. The daily
  * `billing_charge_runs` summary is not that key — it is overwritten on rerun.
- * The same db read pauses a school whose merchant row is not sandbox-chargeable
- * (`billing_paused`, or `live_billing_enabled` still false). Live Authorize.net
- * mode is still refused before any ledger row and before any network call.
+ * The same db read pauses a school whose merchant environment does not match
+ * the process (`billing_paused`, `live_billing_enabled` still false, or a
+ * sandbox school during a live run). Live Authorize.net is used only when
+ * BILLING_CHARGES_ENABLED, AUTHORIZENET_MODE=live, and AUTHORIZENET_LIVE=1
+ * are all set, and only for schools whose environment is live.
  *
  * Gated OFF by default, sandbox only, mirroring #132 / #133:
  *   - `BILLING_CHARGES_ENABLED !== '1'` → a pure dry-run: no network, nothing
@@ -32,7 +34,16 @@
  */
 import { attemptCharge, type ChargeEnv } from './charge-gate.ts';
 import { paymentMethodMissing } from './billing-run.ts';
-import { selectCimProfile, type CimMethodType } from './authorize.ts';
+import { resolveChargeGateway, selectCimProfile, type CimMethodType } from './authorize.ts';
+import {
+  declineFollowUp,
+  parseRetryDelay,
+  priceCharge,
+  type FeeConfig,
+  type HouseholdChargeContext,
+  type PayMethod,
+} from './billing-rules.ts';
+import type { FamilyMember } from './billing.ts';
 import {
   claimChargePeriod,
   finishChargePeriod,
@@ -82,6 +93,15 @@ export type DueCharge = {
   hasBankProfile?: boolean;
   paymentMethodOnFile?: boolean;
   noPaymentMethod?: boolean;
+  /** Paying household at this school. When set, the family discount is applied. */
+  family?: FamilyMember[];
+  /** Go Ninja program line. When set, the household discount is applied. */
+  household?: HouseholdChargeContext | null;
+  /**
+   * Card vs bank fee config from merchant_accounts. Omit when it has not been
+   * set: the fee is then 0, not a guessed rate.
+   */
+  fee?: FeeConfig | null;
 };
 
 export type ChargeRunOutcome =
@@ -90,7 +110,8 @@ export type ChargeRunOutcome =
   | 'payment_method_missing'
   | 'skipped_already_charged'
   | 'skipped_school_paused'
-  | 'dry_run';
+  | 'dry_run'
+  | 'awaiting_retry';
 
 export type ChargeRunItem = {
   id: string;
@@ -107,10 +128,15 @@ export type ChargeRunItem = {
   gatewayCode: string | null;
   /** A short human reason for a skip/missing/failure. */
   reason: string | null;
+  /** True when staff have to follow up and the run will not retry again. */
+  needsStaff?: boolean;
+  discountCents?: number;
+  feeCents?: number;
+  retryOn?: string | null;
 };
 
 export type ChargeRunResult = {
-  mode: 'sandbox';
+  mode: 'sandbox' | 'live';
   /** True only when the charge flag was on (the real sandbox submit path ran). */
   submitted: boolean;
   /** True only when at least one charge was approved. */
@@ -177,13 +203,22 @@ function methodMissing(due: DueCharge): boolean {
  * sandbox → each due item with a usable stored profile is submitted through the
  * gated `attemptCharge`; a decline/error is recorded and the batch continues.
  */
+function isDecline(err: unknown): boolean {
+  if (!(err instanceof CrmError)) return false;
+  if (err.code === 'charge_declined' || err.code === 'declined') return true;
+  const response = String(err.details?.responseCode ?? '');
+  const gateway = String(err.details?.gatewayCode ?? '');
+  return response === '2' || gateway === '2';
+}
+
 export async function runScheduledCharges(
-  env: ChargeEnv,
-  input: { due: DueCharge[]; alreadyChargedInvoices?: Iterable<string> },
+  env: ChargeEnv & { BILLING_DECLINE_RETRY_DELAY?: string },
+  input: { due: DueCharge[]; alreadyChargedInvoices?: Iterable<string>; runOn?: string },
   deps: RunChargesDeps = {},
 ): Promise<ChargeRunResult> {
   const charge = deps.attemptCharge || attemptCharge;
   const enabled = env.BILLING_CHARGES_ENABLED === '1';
+  const retryDelay = parseRetryDelay(env.BILLING_DECLINE_RETRY_DELAY);
   const charged = new Set<string>();
   for (const key of input.alreadyChargedInvoices || []) charged.add(key);
   const items: ChargeRunItem[] = [];
@@ -191,6 +226,19 @@ export async function runScheduledCharges(
   const gates: Map<string, SchoolGate> | null = enabled && deps.db
     ? await loadSchoolChargeGates(deps.db)
     : null;
+  let gatewayMode: 'sandbox' | 'live' = 'sandbox';
+  let gatewayBlocked: CrmError | null = null;
+  if (enabled) {
+    try {
+      gatewayMode = resolveChargeGateway(env).mode;
+    } catch (err) {
+      if (err instanceof CrmError && (err.code === 'live_disabled' || err.code === 'live_network_disabled' || err.code === 'bad_mode')) {
+        gatewayBlocked = err;
+      } else {
+        throw err;
+      }
+    }
+  }
 
   for (const due of input.due) {
     const base = {
@@ -220,40 +268,74 @@ export async function runScheduledCharges(
 
     const picked = selectCimProfile(due.profiles, due.autopayMethod)!;
     const paymentProfileType = picked.methodType ?? null;
+    const method: PayMethod = paymentProfileType === 'bank' || due.autopayMethod === 'bank' ? 'bank' : 'card';
+    let priced;
+    try {
+      priced = await priceCharge({
+        listCents: due.amountCents,
+        method,
+        locationId: due.locationId,
+        membershipId: due.id,
+        family: due.family,
+        household: due.household,
+        fee: due.fee,
+      });
+    } catch (err) {
+      items.push({
+        ...base,
+        outcome: 'failed',
+        paymentProfileType,
+        gatewayCode: 'bad_price',
+        reason: err instanceof Error ? err.message : 'Could not price this charge.',
+      });
+      continue;
+    }
+    const row = {
+      ...base,
+      amountCents: priced.totalCents,
+      discountCents: priced.discountCents,
+      feeCents: priced.feeCents,
+    };
+    if (priced.totalCents <= 0) {
+      items.push({ ...row, outcome: 'failed', paymentProfileType, gatewayCode: 'bad_amount', reason: 'The priced charge is not a positive amount.' });
+      continue;
+    }
 
     // Flag OFF (default): dry-run. No network, nothing charged, gateway untouched.
     // No ledger row either, so turning the flag on later can still charge.
     if (!enabled) {
-      items.push({ ...base, outcome: 'dry_run', paymentProfileType });
+      items.push({ ...row, outcome: 'dry_run', paymentProfileType });
       continue;
     }
 
     if (gates) {
       const gate = gates.get(due.locationId);
-      if (!schoolChargeAllowed(gate)) {
+      if (!schoolChargeAllowed(gate, gatewayMode)) {
         items.push({
-          ...base,
+          ...row,
           outcome: 'skipped_school_paused',
           paymentProfileType: null,
-          reason: schoolBlockReason(gate),
+          reason: schoolBlockReason(gate, gatewayMode),
         });
         continue;
       }
     }
 
-    // Live mode is refused before a ledger row and before any network call.
-    const mode = (env.AUTHORIZENET_MODE || 'sandbox').toLowerCase();
-    if (env.AUTHORIZENET_LIVE === '1' || mode === 'live') {
+    // Live is refused until both the mode and the acknowledgement are set.
+    // That throw happens before a ledger row and before any network call.
+    if (gatewayBlocked) {
       items.push({
-        ...base,
+        ...row,
         outcome: 'failed',
         paymentProfileType: null,
-        gatewayCode: 'live_disabled',
-        reason: 'Live Authorize.net is off.',
+        gatewayCode: gatewayBlocked.code,
+        reason: gatewayBlocked.message,
       });
       continue;
     }
 
+    const runOn = input.runOn || due.on;
+    let claimedAsRetry = false;
     if (deps.db) {
       if (!isUuid(due.id)) {
         items.push({
@@ -272,12 +354,13 @@ export async function runScheduledCharges(
           locationId: due.locationId,
           periodOn: due.on,
           invoiceNumber: due.invoiceNumber,
-          amountCents: due.amountCents,
+          amountCents: priced.totalCents,
+          asOf: runOn,
         });
       } catch (err) {
         if (err instanceof CrmError && (err.code === 'bad_amount' || err.code === 'bad_period' || err.code === 'bad_membership')) {
           items.push({
-            ...base,
+            ...row,
             outcome: 'failed',
             paymentProfileType: null,
             gatewayCode: err.code,
@@ -286,7 +369,7 @@ export async function runScheduledCharges(
           continue;
         }
         items.push({
-          ...base,
+          ...row,
           outcome: 'failed',
           paymentProfileType: null,
           gatewayCode: 'ledger_error',
@@ -295,72 +378,180 @@ export async function runScheduledCharges(
         continue;
       }
       if (!claim.claimed) {
+        const waiting = claim.reason === 'retry_not_due';
         items.push({
-          ...base,
-          outcome: 'skipped_already_charged',
+          ...row,
+          outcome: waiting ? 'awaiting_retry' : 'skipped_already_charged',
           paymentProfileType: null,
           reason: claim.reason,
+          needsStaff: claim.reason === 'retry_exhausted' || claim.reason === 'retry_unscheduled',
         });
         continue;
       }
+      claimedAsRetry = claim.reason === 'retried';
     }
 
-    try {
-      const result = await charge(
-        env,
-        {
-          customerProfileId: picked.customerProfileId,
-          paymentProfileId: picked.paymentProfileId!,
-          amountCents: due.amountCents,
-          invoiceNumber: due.invoiceNumber,
-          // Routes the draft to the member's own merchant account (goninjaW→waunakee,
-          // goninjaV→verona, each other school→itself) via merchantAccountFor.
-          locationId: due.locationId,
-          paymentProfileType: paymentProfileType ?? undefined,
-        },
-        { fetch: deps.fetch },
-      );
-      if (deps.db) {
-        try {
-          await finishChargePeriod(deps.db, { membershipId: due.id, periodOn: due.on }, {
-            status: 'charged',
-            gatewayTransId: result.transactionId ?? null,
-          });
-        } catch {
-          // The gateway approved. Leave the row pending so a rerun does not charge again.
-        }
+    const chargeBody = {
+      customerProfileId: picked.customerProfileId,
+      paymentProfileId: picked.paymentProfileId!,
+      amountCents: priced.totalCents,
+      invoiceNumber: due.invoiceNumber,
+      // Routes the draft to the member's own merchant account (goninjaW→waunakee,
+      // goninjaV→verona, each other school→itself) via merchantAccountFor.
+      locationId: due.locationId,
+      paymentProfileType: paymentProfileType ?? undefined,
+    };
+
+    const note = async (outcome: {
+      status: 'charged' | 'failed';
+      gatewayTransId?: string | null;
+      gatewayCode?: string | null;
+      failureReason?: string | null;
+      automaticRetries?: number | null;
+      needsStaff?: boolean | null;
+      retryOn?: string | null;
+    }) => {
+      if (!deps.db) return;
+      try {
+        await finishChargePeriod(deps.db, { membershipId: due.id, periodOn: due.on }, {
+          ...outcome,
+          discountCents: priced.discountCents,
+          feeCents: priced.feeCents,
+        });
+      } catch {
+        // Leave the row as it is. A pending row blocks a second charge.
       }
+    };
+
+    let approved: { transactionId?: string | null; paymentProfileType?: 'card' | 'bank' | null } | null = null;
+    let failure: unknown = null;
+    try {
+      approved = await charge(env, chargeBody, { fetch: deps.fetch });
+    } catch (err) {
+      failure = err;
+    }
+
+    if (approved) {
+      await note({
+        status: 'charged',
+        gatewayTransId: approved.transactionId ?? null,
+        automaticRetries: claimedAsRetry ? 1 : 0,
+        needsStaff: false,
+        retryOn: null,
+      });
       charged.add(due.invoiceNumber);
       items.push({
-        ...base,
+        ...row,
         outcome: 'charged',
-        paymentProfileType: result.paymentProfileType ?? paymentProfileType,
-        transactionId: result.transactionId ?? null,
+        paymentProfileType: approved.paymentProfileType ?? paymentProfileType,
+        transactionId: approved.transactionId ?? null,
       });
-    } catch (err) {
-      // One decline / gateway error must not abort the rest of the batch.
-      const gatewayCode = err instanceof CrmError
-        ? String(err.details?.gatewayCode ?? err.code)
-        : 'charge_error';
-      const reason = err instanceof Error ? err.message : String(err);
-      if (deps.db) {
-        try {
-          await finishChargePeriod(deps.db, { membershipId: due.id, periodOn: due.on }, {
-            status: 'failed',
-            gatewayCode,
-            failureReason: reason,
-          });
-        } catch {
-          // Leave pending. A pending row blocks a second charge of this period.
-        }
-      }
-      items.push({ ...base, outcome: 'failed', paymentProfileType, gatewayCode, reason });
+      continue;
     }
+
+    const gatewayCode = failure instanceof CrmError
+      ? String(failure.details?.gatewayCode ?? failure.code)
+      : 'charge_error';
+    const reason = failure instanceof Error ? failure.message : String(failure);
+    const decline = isDecline(failure);
+
+    if (!decline || claimedAsRetry) {
+      await note({
+        status: 'failed',
+        gatewayCode,
+        failureReason: reason,
+        automaticRetries: claimedAsRetry ? 1 : 0,
+        needsStaff: true,
+        retryOn: null,
+      });
+      items.push({ ...row, outcome: 'failed', paymentProfileType, gatewayCode, reason, needsStaff: true });
+      continue;
+    }
+
+    const follow = declineFollowUp({ automaticRetries: 0, delay: retryDelay, declinedOn: runOn });
+    if (follow.action === 'retry_now') {
+      try {
+        const second = await charge(env, chargeBody, { fetch: deps.fetch });
+        await note({
+          status: 'charged',
+          gatewayTransId: second.transactionId ?? null,
+          automaticRetries: 1,
+          needsStaff: false,
+          retryOn: null,
+        });
+        charged.add(due.invoiceNumber);
+        items.push({
+          ...row,
+          outcome: 'charged',
+          paymentProfileType: second.paymentProfileType ?? paymentProfileType,
+          transactionId: second.transactionId ?? null,
+        });
+      } catch (err2) {
+        const code2 = err2 instanceof CrmError ? String(err2.details?.gatewayCode ?? err2.code) : 'charge_error';
+        const reason2 = err2 instanceof Error ? err2.message : String(err2);
+        await note({
+          status: 'failed',
+          gatewayCode: code2,
+          failureReason: reason2,
+          automaticRetries: 1,
+          needsStaff: true,
+          retryOn: null,
+        });
+        items.push({
+          ...row,
+          outcome: 'failed',
+          paymentProfileType,
+          gatewayCode: code2,
+          reason: reason2,
+          needsStaff: true,
+          retryOn: null,
+        });
+      }
+      continue;
+    }
+
+    if (follow.action === 'retry_later') {
+      await note({
+        status: 'failed',
+        gatewayCode,
+        failureReason: reason,
+        automaticRetries: 0,
+        needsStaff: false,
+        retryOn: follow.retryOn,
+      });
+      items.push({
+        ...row,
+        outcome: 'awaiting_retry',
+        paymentProfileType,
+        gatewayCode,
+        reason,
+        needsStaff: false,
+        retryOn: follow.retryOn,
+      });
+      continue;
+    }
+
+    await note({
+      status: 'failed',
+      gatewayCode,
+      failureReason: follow.reason,
+      automaticRetries: 0,
+      needsStaff: true,
+      retryOn: null,
+    });
+    items.push({
+      ...row,
+      outcome: 'failed',
+      paymentProfileType,
+      gatewayCode,
+      reason: follow.reason,
+      needsStaff: true,
+    });
   }
 
   const chargedItems = items.filter(i => i.outcome === 'charged');
   const result: ChargeRunResult = {
-    mode: 'sandbox',
+    mode: enabled && !gatewayBlocked ? gatewayMode : 'sandbox',
     submitted: enabled,
     charged: chargedItems.length > 0,
     items,

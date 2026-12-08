@@ -9,8 +9,10 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  AUTHNET_LIVE_ENDPOINT,
   AUTHNET_SANDBOX_ENDPOINT,
   submitCharge,
+  submitVoid,
   type SubmitChargeEnv,
 } from '../src/authorize.ts';
 import { attemptCharge } from '../src/charge-gate.ts';
@@ -68,7 +70,7 @@ test('default off: attemptCharge rejects with charges_disabled and never fetches
   assert.equal(calls.length, 0);
 });
 
-test('live mode is refused even with the flag and credentials on, no fetch', () => {
+test('live mode without the live acknowledgement is refused and never fetches', () => {
   const { fetchImpl, calls } = mockFetch(APPROVED);
   assert.throws(
     () => submitCharge({ ...SANDBOX_ENV, AUTHORIZENET_MODE: 'live' }, CHARGE, { fetch: fetchImpl }),
@@ -197,4 +199,44 @@ test('a non-integer amount is refused by the request builder, no fetch', () => {
     (err: unknown) => err instanceof CrmError && err.code === 'bad_amount',
   );
   assert.equal(calls.length, 0);
+});
+
+test('live mode with both flags POSTs to the live host and still sends no card number', async () => {
+  const { fetchImpl, calls } = mockFetch(APPROVED);
+  const result = await submitCharge(
+    { ...SANDBOX_ENV, AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1' },
+    CHARGE,
+    { fetch: fetchImpl },
+  );
+  assert.equal(result.mode, 'live');
+  assert.equal(result.approved, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, AUTHNET_LIVE_ENDPOINT);
+  assert.equal(calls[0].url.includes('apitest'), false);
+  const sent = JSON.parse(String(calls[0].init?.body));
+  assert.equal(sent.createTransactionRequest.transactionRequest.profile.customerProfileId, '910000020');
+  assert.equal(JSON.stringify(sent).includes('cardNumber'), false);
+});
+
+test('a void posts voidTransaction for the whole prior id, and a partial amount is refused', async () => {
+  const { fetchImpl, calls } = mockFetch(APPROVED);
+  const { attemptVoid } = await import('../src/charge-gate.ts');
+  await assert.rejects(
+    () => attemptVoid(SANDBOX_ENV, { refTransId: '40056789012', originalAmountCents: 20900, amountCents: 1000 }, { fetch: fetchImpl }),
+    (err: unknown) => err instanceof CrmError && err.code === 'partial_void',
+  );
+  assert.equal(calls.length, 0);
+  const result = await submitVoid(
+    SANDBOX_ENV,
+    { refTransId: '40056789012', invoiceNumber: 'void-1' },
+    { fetch: fetchImpl },
+  );
+  assert.equal(result.voided, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, AUTHNET_SANDBOX_ENDPOINT);
+  const sent = JSON.parse(String(calls[0].init?.body));
+  assert.equal(sent.createTransactionRequest.transactionRequest.transactionType, 'voidTransaction');
+  assert.equal(sent.createTransactionRequest.transactionRequest.refTransId, '40056789012');
+  assert.equal(sent.createTransactionRequest.transactionRequest.amount, undefined);
+  assert.equal(JSON.stringify(sent).includes('cardNumber'), false);
 });

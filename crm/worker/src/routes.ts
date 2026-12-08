@@ -38,7 +38,10 @@ import { handleProductivity } from '../../src/productivity.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
 import { isCheckinPath, recordCheckin } from '../../src/door-checkin.ts';
 import { bookClassSeat, cancelClassSeat, isBookingPath } from '../../src/booking-capacity.ts';
-import { isRefundPath, postAccountAdjustment } from '../../src/refunds.ts';
+import { isRefundPath, isVoidPath, postAccountAdjustment, postVoid } from '../../src/refunds.ts';
+import { handleOneOffCharge, isOneOffChargePath } from '../../src/billing-collect.ts';
+import { sqlClaimStore } from '../../src/gateway-claim.ts';
+import type { Queryable } from '../../src/payment-link.ts';
 import { handleSchoolGates, isSchoolGatePath } from '../../src/charge-ledger.ts';
 import { memberBillingSummary, payBalance, updateCardOnFile } from '../../src/member-billing.ts';
 import { handleJan1Amounts, isJan1AmountPath } from '../../src/jan1-amounts.ts';
@@ -1096,14 +1099,23 @@ export async function dispatchCrm(input: {
         env,
       });
     }
-    // Refunds, credits & account adjustments (ops-refunds). A finance-scoped staff
-    // route posts the refund/credit/adjustment to the member/family ledger, which
-    // always works. The matching Authorize.net gateway refund is built but SANDBOX-
-    // ONLY and gated OFF: it reuses the existing BILLING_CHARGES_ENABLED charge gate
-    // (off), so with the gate off the ledger intent is recorded and the gateway is
-    // never touched — no new live flag, and a live refund is never silently done.
+    // Refunds, credits, and account adjustments. The ledger write always works.
+    // The gateway refund runs only when BILLING_CHARGES_ENABLED is on. The host is
+    // sandbox unless AUTHORIZENET_MODE=live and AUTHORIZENET_LIVE=1. With the flag
+    // off the ledger is recorded and the gateway is not called.
     if (isRefundPath(method, parts)) {
       return await postAccountAdjustment(pool as unknown as SqlPool, actor, await readJson(), env);
+    }
+    if (isVoidPath(method, parts)) {
+      return await postVoid(pool as unknown as SqlPool, actor, await readJson(), env);
+    }
+    if (isOneOffChargePath(method, parts)) {
+      return await handleOneOffCharge({
+        actor,
+        body: await readJson(),
+        env,
+        store: sqlClaimStore(pool as unknown as Queryable),
+      });
     }
     // Per-school billing pause. Finance-only. Sets billing_paused and nothing
     // else: it cannot turn on live Authorize.net or the global charge flag.
@@ -1426,12 +1438,13 @@ export async function dispatchCrm(input: {
     // the cart; it NEVER charges a card and returns charged:false (disabled when
     // POS_CHARGES_ENABLED is off, the shipped state).
     if (isPosChargePath(method, parts)) {
-      return handlePosCharge({
+      return await handlePosCharge({
         method,
         parts,
         actor,
         body: method === 'GET' ? {} : await readJson(),
         env,
+        store: sqlClaimStore(pool as unknown as Queryable),
       });
     }
     // Installment plans: split a total into scheduled future payments. Preview + list are

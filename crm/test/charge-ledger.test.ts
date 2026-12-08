@@ -47,6 +47,9 @@ type LedgerRow = {
   gateway_trans_id: string | null;
   gateway_code: string | null;
   failure_reason: string | null;
+  automatic_retries: number;
+  needs_staff: boolean;
+  retry_on: string | null;
 };
 
 function makeDb() {
@@ -94,14 +97,27 @@ function makeDb() {
         gateway_trans_id: null,
         gateway_code: null,
         failure_reason: null,
+        automatic_retries: 0,
+        needs_staff: false,
+        retry_on: null,
       };
       ledger.push(row);
       return { rows: [{ id: row.id }], rowCount: 1 };
     }
-    if (q.startsWith('select status from billing_charge_ledger')) {
+    if (q.startsWith('select status')) {
       const [membershipId, periodOn] = params as [string, string];
       const row = ledger.find(item => item.membership_id === membershipId && item.period_on === periodOn);
-      return row ? { rows: [{ status: row.status }], rowCount: 1 } : empty;
+      return row
+        ? {
+          rows: [{
+            status: row.status,
+            automatic_retries: row.automatic_retries,
+            needs_staff: row.needs_staff,
+            retry_on: row.retry_on,
+          }],
+          rowCount: 1,
+        }
+        : empty;
     }
     if (q.startsWith('update billing_charge_ledger') && q.includes("and status = 'failed'")) {
       const [membershipId, periodOn, invoice, amount] = params as [string, string, string, number];
@@ -113,16 +129,22 @@ function makeDb() {
       row.gateway_trans_id = null;
       row.gateway_code = null;
       row.failure_reason = null;
+      row.automatic_retries = 1;
       return { rows: [{ id: row.id }], rowCount: 1 };
     }
     if (q.startsWith('update billing_charge_ledger') && q.includes("and status = 'pending'")) {
-      const [membershipId, periodOn, status, transId, code, reason] = params as [string, string, string, string | null, string | null, string | null];
+      const [membershipId, periodOn, status, transId, code, reason, retries, needsStaff, retryOn] = params as [
+        string, string, string, string | null, string | null, string | null, number | null, boolean | null, string | null,
+      ];
       const row = ledger.find(item => item.membership_id === membershipId && item.period_on === periodOn && item.status === 'pending');
       if (!row) return empty;
       row.status = status;
       row.gateway_trans_id = transId;
       row.gateway_code = code;
       row.failure_reason = reason;
+      if (retries != null) row.automatic_retries = retries;
+      if (needsStaff != null) row.needs_staff = needsStaff;
+      row.retry_on = retryOn;
       return { rows: [], rowCount: 1 };
     }
     throw new Error('unexpected sql: ' + sql);
@@ -281,26 +303,51 @@ test('a pending row left by a crash blocks a second gateway call', async () => {
   assert.equal(db.ledger[0].status, 'pending');
 });
 
-test('a failed period can be retried once, and the successful retry cannot be charged again', async () => {
+test('a decline with no retry delay flags staff and is not charged again', async () => {
+  const db = makeDb();
+  db.allow('waunakee');
+  let attempts = 0;
+  const attemptCharge = (async () => {
+    attempts += 1;
+    throw new CrmError(402, 'declined', 'declined', { gatewayCode: '2' });
+  }) as any;
+  const input = { due: [due({ id: M1, invoiceNumber: 'm1-2027-01', on: '2027-01-15' })], runOn: '2027-01-15' };
+  const failed = await runScheduledCharges(SANDBOX, input, { db: db.db, attemptCharge });
+  assert.equal(failed.items[0].outcome, 'failed');
+  assert.equal(failed.items[0].needsStaff, true);
+  assert.equal(failed.items[0].reason, 'retry_delay_unconfigured');
+  assert.equal(db.ledger[0].needs_staff, true);
+  const again = await runScheduledCharges(SANDBOX, input, { db: db.db, attemptCharge });
+  assert.equal(again.items[0].reason, 'retry_exhausted');
+  assert.equal(attempts, 1);
+});
+
+test('a configured delay retries exactly once, then a second decline flags staff', async () => {
   const db = makeDb();
   db.allow('waunakee');
   let attempts = 0;
   const attemptCharge = (async () => {
     attempts += 1;
     if (attempts === 1) throw new CrmError(402, 'declined', 'declined', { gatewayCode: '2' });
-    return { transactionId: '40000022222', paymentProfileType: 'card' as const };
+    if (attempts === 2) throw new CrmError(402, 'declined', 'declined again', { gatewayCode: '2' });
+    return { transactionId: 'should-not-charge', paymentProfileType: 'card' as const };
   }) as any;
-  const input = { due: [due({ id: M1, invoiceNumber: 'm1-2027-01', on: '2027-01-15' })] };
-  const failed = await runScheduledCharges(SANDBOX, input, { db: db.db, attemptCharge });
-  assert.equal(failed.items[0].outcome, 'failed');
-  assert.equal(db.ledger[0].status, 'failed');
-  const retried = await runScheduledCharges(SANDBOX, input, { db: db.db, attemptCharge });
-  assert.equal(retried.items[0].outcome, 'charged');
-  assert.equal(retried.items[0].transactionId, '40000022222');
-  assert.equal(db.ledger.length, 1);
-  assert.equal(db.ledger[0].status, 'charged');
-  const again = await runScheduledCharges(SANDBOX, input, { db: db.db, attemptCharge });
-  assert.equal(again.items[0].reason, 'already_charged');
+  const env = { ...SANDBOX, BILLING_DECLINE_RETRY_DELAY: '3d' };
+  const dueRow = due({ id: M1, invoiceNumber: 'm1-2027-01', on: '2027-01-15' });
+  const failed = await runScheduledCharges(env, { due: [dueRow], runOn: '2027-01-15' }, { db: db.db, attemptCharge });
+  assert.equal(failed.items[0].outcome, 'awaiting_retry');
+  assert.equal(failed.items[0].retryOn, '2027-01-18');
+  assert.equal(attempts, 1);
+  const early = await runScheduledCharges(env, { due: [dueRow], runOn: '2027-01-16' }, { db: db.db, attemptCharge });
+  assert.equal(early.items[0].outcome, 'awaiting_retry');
+  assert.equal(early.items[0].reason, 'retry_not_due');
+  assert.equal(attempts, 1);
+  const retried = await runScheduledCharges(env, { due: [dueRow], runOn: '2027-01-18' }, { db: db.db, attemptCharge });
+  assert.equal(retried.items[0].outcome, 'failed');
+  assert.equal(retried.items[0].needsStaff, true);
+  assert.equal(attempts, 2);
+  const stopped = await runScheduledCharges(env, { due: [dueRow], runOn: '2027-01-20' }, { db: db.db, attemptCharge });
+  assert.equal(stopped.items[0].reason, 'retry_exhausted');
   assert.equal(attempts, 2);
 });
 
@@ -346,8 +393,18 @@ test('live mode is refused before the ledger and before the gateway', async () =
     { due: [due({ id: M1, invoiceNumber: 'm1-2027-01', on: '2027-01-15' })] },
     { db: db.db, attemptCharge: gate.attemptCharge as any },
   );
-  assert.equal(liveMode.items[0].gatewayCode, 'live_disabled');
+  assert.equal(liveMode.items[0].reason, 'school_environment_mismatch');
   assert.equal(gate.calls.length, 0);
+
+  db.allow('waunakee', { environment: 'live', live_billing_enabled: true });
+  const liveSchool = await runScheduledCharges(
+    { ...SANDBOX, AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1' },
+    { due: [due({ id: M1, invoiceNumber: 'm1-live', on: '2027-01-15' })] },
+    { db: db.db, attemptCharge: gate.attemptCharge as any },
+  );
+  assert.equal(liveSchool.items[0].outcome, 'charged');
+  assert.equal(liveSchool.mode, 'live');
+  assert.equal(gate.calls.length, 1);
 });
 
 test('the charge flag off stays a dry run and writes no ledger row', async () => {

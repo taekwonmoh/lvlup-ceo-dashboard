@@ -40,7 +40,7 @@ import { isLocationId } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { findCardPayload } from './card-guard.ts';
-import { attemptRefund, type ChargeEnv, type RefundBody } from './charge-gate.ts';
+import { attemptRefund, attemptVoid, type ChargeEnv, type RefundBody } from './charge-gate.ts';
 import type { SubmitChargeDeps } from './authorize.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
@@ -204,6 +204,8 @@ async function resolveSubject(pool: SqlPool, body: Record<string, unknown>): Pro
 export type PostAdjustmentDeps = SubmitChargeDeps & {
   /** Injected in tests. Defaults to the gated `attemptRefund`. */
   attemptRefund?: typeof attemptRefund;
+  /** Injected in tests. Defaults to the gated `attemptVoid`. */
+  attemptVoid?: typeof attemptVoid;
 };
 
 type AdjustmentRow = {
@@ -280,6 +282,13 @@ export async function postAccountAdjustment(
           `select pg_advisory_xact_lock(hashtext($1))`,
           [`refund:${locationId}:${norm.originalTransId}`],
         );
+        const voided = await client.query(
+          `select id from account_adjustments where kind = 'void' and location_id = $1 and original_trans_id = $2 limit 1`,
+          [locationId, norm.originalTransId],
+        );
+        if (voided.rowCount) {
+          throw new CrmError(409, 'already_voided', 'This payment was voided. It cannot also be refunded.');
+        }
         const prior = await client.query(
           `select coalesce(sum(amount_cents), 0)::int as refunded,
                   min(original_amount_cents)::int as original_amount
@@ -373,5 +382,125 @@ export async function postAccountAdjustment(
   return {
     status: idempotent ? 200 : 201,
     body: adjustmentResponse(row, { idempotent, gateway }),
+  };
+}
+
+/** `POST /v1/billing/voids` — full void of an unsettled charge, on the member ledger. */
+export function isVoidPath(method: string, parts: string[]): boolean {
+  return method === 'POST' && parts[0] === 'v1' && parts[1] === 'billing' && parts[2] === 'voids' && parts.length === 3;
+}
+
+/**
+ * Record a full void and, when the charge flag is on, submit it. A smaller
+ * amount is refused (that is a refund). The same idempotency key does not
+ * call the gateway twice.
+ */
+export async function postVoid(
+  pool: SqlPool,
+  actor: Actor | null,
+  body: Record<string, unknown>,
+  env: RefundEnv,
+  deps: PostAdjustmentDeps = {},
+) {
+  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  assertFinance(actor);
+  if (findCardPayload(body)) {
+    throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. A void references the prior transaction.');
+  }
+  const locationId = body.locationId == null ? '' : String(body.locationId).trim();
+  if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+  if (!canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
+  const idempotencyKey = String(body.idempotencyKey ?? body.idempotency_key ?? '').trim();
+  if (!idempotencyKey) throw new CrmError(400, 'idempotency_required', 'A void requires an Idempotency-Key.');
+  const originalTransId = String(body.originalTransId ?? body.original_trans_id ?? '').trim();
+  if (!/^\d{1,20}$/.test(originalTransId)) {
+    throw new CrmError(400, 'bad_ref_trans', 'A void must reference the original transaction id.');
+  }
+  const originalAmountCents = Number(body.originalAmountCents ?? body.original_amount_cents);
+  if (!Number.isInteger(originalAmountCents) || originalAmountCents <= 0) {
+    throw new CrmError(400, 'original_amount_required', 'A void must carry the original payment amount.');
+  }
+  if (body.amountCents != null && Number(body.amountCents) !== originalAmountCents) {
+    throw new CrmError(400, 'partial_void', 'A void reverses the whole transaction. Use a refund for a partial amount.');
+  }
+  const reason = String(body.reason ?? '').trim();
+  if (!reason) throw new CrmError(400, 'reason_required', 'A reason is required.');
+  const subject = await resolveSubject(pool, body);
+  const dedupeKey = `void:${idempotencyKey}`;
+  const occurredOn = body.occurredOn ? String(body.occurredOn).trim() : chicagoToday();
+
+  let inserted: AdjustmentRow | null = null;
+  let idempotent = false;
+  const result = await withTx(pool, async (client: Sql) => {
+    const existing = await client.query(
+      `select id, kind, amount_cents, location_id, family_id, member_id, occurred_on, gateway_status, gateway_trans_id
+       from account_adjustments where idempotency_key = $1`,
+      [dedupeKey],
+    );
+    if (existing.rowCount) return { row: existing.rows[0] as AdjustmentRow, created: false };
+    const prior = await client.query(
+      `select kind from account_adjustments where location_id = $1 and original_trans_id = $2`,
+      [locationId, originalTransId],
+    );
+    if (prior.rows.some(row => row.kind === 'void' || row.kind === 'refund')) {
+      throw new CrmError(409, 'already_reversed', 'This payment already has a refund or a void.');
+    }
+    const ins = await client.query(
+      `insert into account_adjustments
+         (occurred_on, location_id, family_id, member_id, kind, amount_cents, reason, category,
+          original_trans_id, original_invoice_number, original_amount_cents,
+          gateway_status, actor_staff_id, actor_email, idempotency_key)
+       values ($1::date, $2, $3, $4, 'void', $5, $6, 'refund', $7, $8, $9, 'none', $10, $11, $12)
+       on conflict (idempotency_key) do nothing
+       returning id, kind, amount_cents, location_id, family_id, member_id, occurred_on, gateway_status, gateway_trans_id`,
+      [
+        occurredOn, locationId, subject.familyId, subject.memberId, originalAmountCents, reason,
+        originalTransId, body.originalInvoiceNumber ?? null, originalAmountCents,
+        null, actor.email, dedupeKey,
+      ],
+    );
+    if (ins.rowCount) return { row: ins.rows[0] as AdjustmentRow, created: true };
+    const winner = await client.query(
+      `select id, kind, amount_cents, location_id, family_id, member_id, occurred_on, gateway_status, gateway_trans_id
+       from account_adjustments where idempotency_key = $1`,
+      [dedupeKey],
+    );
+    return { row: winner.rows[0] as AdjustmentRow, created: false };
+  });
+  inserted = result.row;
+  idempotent = !result.created;
+  const row = inserted!;
+  let gateway: Record<string, unknown> = {
+    attempted: false,
+    status: row.gateway_status,
+    reason: idempotent ? 'already_posted' : 'charges_disabled',
+  };
+  if (!idempotent && env.BILLING_CHARGES_ENABLED === '1') {
+    const doVoid = deps.attemptVoid || attemptVoid;
+    try {
+      const res = await doVoid(env, {
+        refTransId: originalTransId,
+        originalAmountCents,
+        amountCents: originalAmountCents,
+        invoiceNumber: String(body.originalInvoiceNumber || 'void').slice(0, 20),
+        locationId,
+      }, { fetch: deps.fetch });
+      await pool.query(
+        `update account_adjustments set gateway_status = 'submitted', gateway_trans_id = $2 where id = $1`,
+        [row.id, res.transactionId],
+      );
+      row.gateway_status = 'submitted';
+      row.gateway_trans_id = res.transactionId;
+      gateway = { attempted: true, status: 'submitted', transactionId: res.transactionId };
+    } catch (err) {
+      await pool.query(`update account_adjustments set gateway_status = 'failed' where id = $1`, [row.id]);
+      row.gateway_status = 'failed';
+      const code = err instanceof CrmError ? String(err.details?.gatewayCode ?? err.code) : 'void_error';
+      gateway = { attempted: true, status: 'failed', code };
+    }
+  }
+  return {
+    status: idempotent ? 200 : 201,
+    body: adjustmentResponse(row, { idempotent, gateway, voided: row.gateway_status === 'submitted' }),
   };
 }

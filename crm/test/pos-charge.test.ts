@@ -49,21 +49,21 @@ test('categories are the canonical twelve and validate strictly', () => {
   assert.equal(posCategoryOk(undefined), false);
 });
 
-test('GET categories is an ungated read for staff', () => {
-  const res = handlePosCharge({ method: 'GET', parts: ['v1', 'pos', 'categories'], actor: actor('staff'), body: {}, env: {} });
+test('GET categories is an ungated read for staff', async () => {
+  const res = await handlePosCharge({ method: 'GET', parts: ['v1', 'pos', 'categories'], actor: actor('staff'), body: {}, env: {} });
   assert.equal(res.status, 200);
   assert.equal((res.body as any).categories.length, 12);
 });
 
-test('a non-staff member cannot use the POS endpoint', () => {
-  assert.throws(
+test('a non-staff member cannot use the POS endpoint', async () => {
+  await assert.rejects(
     () => handlePosCharge({ method: 'GET', parts: ['v1', 'pos', 'categories'], actor: actor('member'), body: {}, env: {} }),
     (err: unknown) => err instanceof CrmError && err.code === 'forbidden',
   );
 });
 
-test('the draft prices the cart and groups by category; never charges while gated off', () => {
-  const res = handlePosCharge({ method: 'POST', parts: ['v1', 'pos', 'charge'], actor: actor('staff'), body: { ...CART }, env: {} });
+test('the draft prices the cart and groups by category; never charges while gated off', async () => {
+  const res = await handlePosCharge({ method: 'POST', parts: ['v1', 'pos', 'charge'], actor: actor('staff'), body: { ...CART }, env: {} });
   assert.equal(res.status, 200);
   const b = res.body as any;
   assert.equal(b.enabled, false);
@@ -79,8 +79,8 @@ test('the draft prices the cart and groups by category; never charges while gate
   assert.equal(retail.label, 'Retail / Pro Shop');
 });
 
-test('with the flag on the cart is accepted but still charged:false (pending)', () => {
-  const res = handlePosCharge({
+test('with the flag on the cart is accepted but still charged:false (pending)', async () => {
+  const res = await handlePosCharge({
     method: 'POST', parts: ['v1', 'pos', 'charge'], actor: actor('admin'),
     body: { ...CART }, env: { POS_CHARGES_ENABLED: '1' },
   });
