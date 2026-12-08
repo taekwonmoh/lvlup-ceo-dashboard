@@ -206,6 +206,7 @@ export function previewBillingRun(input: {
       from: input.from < cutover ? cutover : input.from,
       through: input.through,
     }).filter(day => day >= cutover && day >= row.nextBillOn!);
+    if (!(row.amountCents > 0)) continue;
     const amountCents = netTuitionCents(row.amountCents, row.discountBps || 0);
     for (const on of dates) {
       drafts.push({

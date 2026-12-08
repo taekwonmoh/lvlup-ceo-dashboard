@@ -65,6 +65,28 @@ export type StagingMember = {
   firebaseFamilyId: string | null;
   firebaseFamilyScheme: string;
   firebaseStudentKey: string;
+  phone?: string;
+  email2?: string;
+  phone2?: string;
+  guardianFirst?: string;
+  guardianLast?: string;
+  dateOfBirth?: string | null;
+  checkinCode?: string;
+  restrictions?: string;
+  addressLine?: string;
+  city?: string;
+  region?: string;
+  postal?: string;
+  beltSize?: string;
+  frozenOpen?: boolean;
+  subscriptionId?: string;
+  anchorDay?: number | null;
+  explicitNextBillOn?: string | null;
+  explicitAnchorOn?: string | null;
+  rate2027Cents?: number | null;
+  rateSource?: string;
+  rateEffectiveOn?: string | null;
+  zeroAmount?: boolean;
 };
 
 export type StagingRejection = {
@@ -149,7 +171,7 @@ const MANUAL_PAYMENTS = new Set([
 export type PaymentMethodKind = 'card' | 'bank' | 'manual' | 'blank' | 'unknown';
 export type AutopayMethod = 'card' | 'bank';
 
-const MEMBER_ID_COLUMNS = ['member_id', 'gymdesk_member_id', 'gymdesk member id'];
+const MEMBER_ID_COLUMNS = ['member_id', 'gymdesk_member_id', 'gymdesk member id', 'member id'];
 
 /**
  * A real "no method" answer besides `card_on_file`. `card_on_file` of no or
@@ -169,6 +191,18 @@ const NO_METHOD_FLAG_COLUMNS = [
   'no_method',
   'no method',
 ];
+
+export type StagingVisitor = {
+  memberId: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string;
+  joined: string | null;
+  status: string;
+  locationId: string;
+  notes: string;
+};
 
 export type StagingHold = { memberId: string; startOn: string; endOn: string; reason: string };
 export type StagingWaiver = { memberId: string; version: string; signedOn: string };
@@ -312,13 +346,47 @@ function readMemberId(row: string[], header: string[]): string {
 
 /** `member_name` is the recurring-export name. `first_name` still wins when it is set. */
 function readMemberName(row: string[], header: string[]): { firstName: string; lastName: string } {
-  const first = cell(row, header, 'first_name');
-  const last = cell(row, header, 'last_name');
+  const first = cell(row, header, 'first_name') || cell(row, header, 'first name');
+  const last = cell(row, header, 'last_name') || cell(row, header, 'last name');
   if (first) return { firstName: first, lastName: last };
   const combined = cell(row, header, 'member_name') || cell(row, header, 'member name');
   if (!combined) return { firstName: '', lastName: last };
   const parts = combined.split(/\s+/).filter(Boolean);
   return { firstName: parts[0] || '', lastName: parts.slice(1).join(' ') || last };
+}
+
+function rosterStatus(raw: string): { status: string; frozenOpen: boolean } {
+  const value = raw.trim().toLowerCase();
+  if (value === 'frozen') return { status: 'hold', frozenOpen: true };
+  if (value === 'canceled') return { status: 'former', frozenOpen: false };
+  return { status: value || 'active', frozenOpen: false };
+}
+
+function phoneE164(raw: string): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 10) return `+1${digits}`;
+  if (digits.length === 11 && digits.startsWith('1')) return `+${digits}`;
+  return digits;
+}
+
+function optionalContact(row: string[], header: string[]) {
+  const dob = parseIsoDate(cell(row, header, 'date of birth') || cell(row, header, 'date_of_birth') || cell(row, header, 'dob'));
+  return {
+    phone: phoneE164(cell(row, header, 'phone')),
+    email2: (cell(row, header, '2nd email') || cell(row, header, 'email_2')).toLowerCase(),
+    phone2: phoneE164(cell(row, header, '2nd phone') || cell(row, header, 'phone_2')),
+    guardianFirst: cell(row, header, 'guardian first name') || cell(row, header, 'guardian_first_name'),
+    guardianLast: cell(row, header, 'guardian last name') || cell(row, header, 'guardian_last_name'),
+    dateOfBirth: dob,
+    checkinCode: cell(row, header, 'check-in code') || cell(row, header, 'checkin_code'),
+    restrictions: cell(row, header, 'restrictions or allergies') || cell(row, header, 'restrictions'),
+    addressLine: cell(row, header, 'address'),
+    city: cell(row, header, 'city'),
+    region: cell(row, header, 'state'),
+    postal: cell(row, header, 'zip code') || cell(row, header, 'postal_code') || cell(row, header, 'zip'),
+    beltSize: cell(row, header, 'belt size') || cell(row, header, 'belt_size'),
+  };
 }
 
 function explicitNoPaymentMethod(row: string[], header: string[]): boolean {
@@ -337,16 +405,17 @@ function explicitNoPaymentMethod(row: string[], header: string[]): boolean {
   return false;
 }
 
-export function parseStagingImport(text: string): { members: StagingMember[]; rejected: StagingRejection[] } {
+export function parseStagingImport(text: string): { members: StagingMember[]; rejected: StagingRejection[]; visitors: StagingVisitor[] } {
   if (findCardPayload(text)) throw new Error('Import rejected a card-like value');
   const rows = parseCsv(text.replace(/^\uFEFF/, ''));
-  if (!rows.length) return { members: [], rejected: [] };
+  if (!rows.length) return { members: [], rejected: [], visitors: [] };
   const header = rows[0].map((h, index) => {
     const name = h.trim().toLowerCase();
     return index === 0 ? name.replace(/^\uFEFF/, '') : name;
   });
   const members: StagingMember[] = [];
   const rejected: StagingRejection[] = [];
+  const visitors: StagingVisitor[] = [];
   const frequencyHeader = FREQUENCY_COLUMNS.some(name => header.includes(name));
   const paymentHeader = PAYMENT_METHOD_COLUMNS.some(name => header.includes(name));
   rows.slice(1).forEach((row, index) => {
@@ -371,6 +440,21 @@ export function parseStagingImport(text: string): { members: StagingMember[]; re
     }
     if (!firstName) return;
     if (!/^\d{4,12}$/.test(memberId)) throw new Error('member_id must be the numeric GymDesk id');
+    const typeRaw = cell(row, header, 'type').toLowerCase();
+    if (typeRaw === 'visitor') {
+      visitors.push({
+        memberId,
+        firstName,
+        lastName: name.lastName,
+        email,
+        phone: phoneE164(cell(row, header, 'phone')),
+        joined: parseIsoDate(cell(row, header, 'joined')),
+        status: 'visitor',
+        locationId: locationIdFromName(locationName),
+        notes: '',
+      });
+      return;
+    }
     const frequency = pick(row, header, FREQUENCY_COLUMNS);
     const membership = pick(row, header, MEMBERSHIP_COLUMNS);
     const payment = readPaymentMethod(row, header);
@@ -470,8 +554,10 @@ export function parseStagingImport(text: string): { members: StagingMember[]; re
       : autopayMethod === 'bank' || autopayMethod === 'card'
         ? cardOnFile
         : false;
-    const amount = Number(cell(row, header, 'amount') || 0);
+    const amount = Number((cell(row, header, 'amount') || '0').replace(/[$,]/g, '') || 0);
     const joined = parseIsoDate(cell(row, header, 'joined'));
+    const mappedStatus = rosterStatus(cell(row, header, 'status') || 'active');
+    const contact = optionalContact(row, header);
     const lastPaid = readScheduleDate(row, header, LAST_PAID_COLUMNS);
     const nextPayment = readScheduleDate(row, header, NEXT_PAYMENT_COLUMNS);
     if (billingCadence && !importedNextBillOn({
@@ -494,7 +580,7 @@ export function parseStagingImport(text: string): { members: StagingMember[]; re
       memberId,
       firstName,
       lastName: name.lastName,
-      status: (cell(row, header, 'status') || 'active').toLowerCase(),
+      status: mappedStatus.status,
       joined,
       rank: cell(row, header, 'rank'),
       email,
@@ -516,9 +602,12 @@ export function parseStagingImport(text: string): { members: StagingMember[]; re
       firebaseFamilyId: cell(row, header, 'firebase_family_id') || null,
       firebaseFamilyScheme: cell(row, header, 'firebase_family_scheme'),
       firebaseStudentKey: cell(row, header, 'firebase_student_key') || `gymdesk_${memberId}`,
+      ...contact,
+      frozenOpen: mappedStatus.frozenOpen,
+      zeroAmount: Math.round(amount * 100) === 0 && !!billingCadence,
     });
   });
-  return { members, rejected };
+  return { members, rejected, visitors };
 }
 
 export function parseStagingMembers(text: string): StagingMember[] {
@@ -589,15 +678,17 @@ export function blankMemberIdReport(input: {
  * The join date is not read.
  */
 export function scheduleImportedMember(
-  member: Pick<StagingMember, 'billingCadence' | 'lastPaidOn' | 'nextBillOn'>,
+  member: Pick<StagingMember, 'billingCadence' | 'lastPaidOn' | 'nextBillOn' | 'explicitNextBillOn' | 'anchorDay'>,
   cutover?: string,
 ): string | null {
+  if (member.explicitNextBillOn) return member.explicitNextBillOn;
   if (!member.billingCadence) return member.nextBillOn;
   return importedNextBillOn({
     cadence: member.billingCadence,
     lastPaidOn: member.lastPaidOn,
     nextPaymentOn: member.nextBillOn,
     cutover,
+    anchorDay: member.anchorDay,
   });
 }
 
@@ -641,6 +732,35 @@ function rankProgram(plan: string) {
   return 'songahm';
 }
 
+function payerName(member: StagingMember): { first: string; last: string } {
+  const rawFirst = (member.guardianFirst || '').trim();
+  const rawLast = (member.guardianLast || '').trim();
+  if (rawFirst.includes(' ') && !rawLast) {
+    const parts = rawFirst.split(/\s+/).filter(Boolean);
+    return { first: parts[0] || 'Guardian', last: parts.slice(1).join(' ') || member.lastName || 'Sample' };
+  }
+  return {
+    first: rawFirst || 'Guardian',
+    last: rawLast || member.lastName || 'Sample',
+  };
+}
+
+const RUN_LOG_SECRET = /email|phone|name|note|rank|plan|message|address|body|ref/i;
+
+export function redactRunSummary(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactRunSummary);
+  if (!value || typeof value !== 'object') {
+    if (typeof value === 'string' && (/@/.test(value) || /\d{7,}/.test(value))) return '';
+    return value;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    if (RUN_LOG_SECRET.test(key)) continue;
+    out[key] = redactRunSummary(child);
+  }
+  return out;
+}
+
 export async function importStaging(client: Db, input: {
   members: StagingMember[];
   profiles: CimProfile[];
@@ -659,8 +779,18 @@ export async function importStaging(client: Db, input: {
   await client.query(`select crm_private.set_actor('import', '', '')`);
   const familyByEmail = new Map<string, string>();
   for (const member of located) {
-    let familyId = familyByEmail.get(member.email);
+    const emailKey = member.email.trim().toLowerCase()
+      ? member.email.trim().toLowerCase()
+      : `gymdesk:${member.locationId}:${member.memberId}`;
+    let familyId = familyByEmail.get(emailKey);
     if (!familyId) {
+      const existingMember = await client.query(
+        `select family_id from members where firebase_student_key = $1 limit 1`,
+        [member.firebaseStudentKey],
+      );
+      familyId = existingMember.rows[0]?.family_id as string | undefined;
+    }
+    if (!familyId && member.email.trim()) {
       const existing = await client.query(
         `select gf.family_id from guardians g
          join guardian_families gf on gf.guardian_id = g.id and gf.role = 'payer'
@@ -668,16 +798,27 @@ export async function importStaging(client: Db, input: {
         [member.email],
       );
       familyId = existing.rows[0]?.family_id as string | undefined;
-      if (!familyId) {
-        const fam = await client.query(
-          `insert into families (display_name) values ($1) returning id`,
-          [member.lastName || 'Sample'],
-        );
-        familyId = fam.rows[0].id as string;
+    }
+    if (!familyId) {
+      const payer = payerName(member);
+      const fam = await client.query(
+        `insert into families (display_name) values ($1) returning id`,
+        [payer.last || member.lastName || 'Sample'],
+      );
+      familyId = fam.rows[0].id as string;
+      if (member.email.trim()) {
         const guardian = await client.query(
-          `insert into guardians (email, first_name, last_name) values ($1, $2, $3)
-           on conflict (email) do update set last_name = excluded.last_name returning id`,
-          [member.email, 'Guardian', member.lastName || 'Sample'],
+          `insert into guardians (email, first_name, last_name, phone, secondary_email, email_2, phone_2)
+           values ($1, $2, $3, $4, $5, $6, $7)
+           on conflict (email) do update set
+             first_name = excluded.first_name,
+             last_name = excluded.last_name,
+             phone = coalesce(excluded.phone, guardians.phone),
+             secondary_email = coalesce(excluded.secondary_email, guardians.secondary_email),
+             email_2 = coalesce(excluded.email_2, guardians.email_2),
+             phone_2 = coalesce(excluded.phone_2, guardians.phone_2)
+           returning id`,
+          [member.email, payer.first, payer.last, member.phone || null, member.email2 || null, member.email2 || null, member.phone2 || null],
         );
         await client.query(
           `insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'payer')
@@ -685,8 +826,14 @@ export async function importStaging(client: Db, input: {
           [familyId, guardian.rows[0].id],
         );
       }
-      familyByEmail.set(member.email, familyId);
+      if (member.addressLine || member.city || member.region || member.postal) {
+        await client.query(
+          `update families set address_line = $2, city = $3, state = $4, postal_code = $5 where id = $1`,
+          [familyId, member.addressLine || null, member.city || null, member.region || null, member.postal || null],
+        );
+      }
     }
+    if (familyId) familyByEmail.set(emailKey, familyId);
     const saved = await client.query(
       `insert into members (family_id, location_id, first_name, last_name, status, firebase_student_key)
        values ($1, $2, $3, $4, $5, $6)
@@ -695,6 +842,32 @@ export async function importStaging(client: Db, input: {
       [familyId, member.locationId, member.firstName, member.lastName, member.status === 'hold' ? 'hold' : 'active', member.firebaseStudentKey],
     );
     const memberUuid = saved.rows[0].id as string;
+    if (member.dateOfBirth || member.checkinCode || member.restrictions || member.beltSize || member.phone) {
+      const postal = member.postal && /^\d{5}$/.test(member.postal) ? member.postal : null;
+      await client.query(
+        `update members set
+           birth_date = coalesce($2::date, birth_date),
+           checkin_code = coalesce($3, checkin_code),
+           restrictions = coalesce($4, restrictions),
+           belt_size = coalesce($5, belt_size),
+           address_line1 = coalesce($6, address_line1),
+           address_city = coalesce($7, address_city),
+           address_region = coalesce($8, address_region),
+           address_postal = coalesce($9, address_postal)
+         where id = $1`,
+        [
+          memberUuid,
+          member.dateOfBirth || null,
+          member.checkinCode || null,
+          member.restrictions || null,
+          member.beltSize || null,
+          member.addressLine || null,
+          member.city || null,
+          member.region || null,
+          postal,
+        ],
+      );
+    }
     const keptIds = collapse.groups.get(member.email)?.familyIds || new Set<string>();
     await client.query(
       `insert into crm_private.identity_crosswalk
@@ -807,6 +980,16 @@ export async function importStaging(client: Db, input: {
       `insert into membership_members (membership_id, member_id) values ($1, $2) on conflict do nothing`,
       [membershipId, memberUuid],
     );
+    if (member.subscriptionId || member.anchorDay || member.explicitAnchorOn) {
+      await client.query(
+        `update memberships
+            set gymdesk_subscription_id = coalesce($2, gymdesk_subscription_id),
+                anchor_day = coalesce($3, anchor_day),
+                anchor_on = coalesce($4::date, anchor_on)
+          where id = $1`,
+        [membershipId, member.subscriptionId || null, member.anchorDay ?? null, member.explicitAnchorOn || null],
+      );
+    }
     const resolved = resolveRank(rankProgram(member.plan), member.rank);
     if (resolved?.rank) {
       const rank = await client.query(`select id from ranks where canonical_id = $1`, [resolved.rank.canonicalId]);
@@ -878,9 +1061,39 @@ export async function importStaging(client: Db, input: {
   };
   await client.query(
     `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-staging', 'ok', $1::jsonb, now())`,
-    [JSON.stringify(summary)],
+    [JSON.stringify(redactRunSummary(summary))],
   );
   return summary;
+}
+
+export async function importVisitors(client: Db, visitors: StagingVisitor[]) {
+  let inserted = 0;
+  for (const visitor of visitors) {
+    if (!visitor.locationId || !visitor.memberId) continue;
+    const saved = await client.query(
+      `insert into imported_visitors
+         (location_id, gymdesk_member_id, first_name, last_name, email, phone, joined_on, status, notes)
+       values ($1, $2, $3, $4, $5, $6, $7, 'visitor', $8)
+       on conflict (location_id, gymdesk_member_id) do update set
+         first_name = excluded.first_name,
+         last_name = excluded.last_name,
+         email = excluded.email,
+         phone = excluded.phone
+       returning (xmax = 0) as inserted`,
+      [
+        visitor.locationId,
+        visitor.memberId,
+        visitor.firstName || '',
+        visitor.lastName || '',
+        visitor.email || '',
+        visitor.phone || '',
+        visitor.joined,
+        '',
+      ],
+    );
+    if (saved.rows[0]?.inserted === true || saved.rows[0]?.inserted === 't') inserted += 1;
+  }
+  return { visitors: visitors.length, inserted };
 }
 
 // ---------------------------------------------------------------------------
@@ -1264,6 +1477,8 @@ export async function importBillingSchedules(client: Db, input: {
   /** Parser rejections (from parseBillingSchedulesCsv) to surface in the summary. */
   parserRejected?: ExportRejection[];
   cutoverOn?: string;
+  /** Match the schedule line to its membership instead of the latest start date. */
+  matchLine?: boolean;
 }): Promise<BillingSchedulesSummary> {
   await client.query(`select crm_private.set_actor('import', '', '')`);
   const cutover = input.cutoverOn || CUTOVER_ON;
@@ -1280,21 +1495,40 @@ export async function importBillingSchedules(client: Db, input: {
   // means the member was not imported (inactive, unknown location, out of scope)
   // — the schedule row is skipped, not failed, and no record is written.
   const membershipCache = new Map<string, ResolvedMembership | null>();
-  async function resolveMembership(memberId: string, locationId: string): Promise<ResolvedMembership | null> {
+  async function resolveMembership(memberId: string, locationId: string, line?: BillingScheduleRow): Promise<ResolvedMembership | null> {
     const id = String(memberId || '').trim();
     if (!id) return null;
-    const key = `${id}|${locationId}`;
+    const lineKey = input.matchLine
+      ? `${line?.subscriptionId || ''}|${line?.planName || ''}|${line?.amountCents || ''}`
+      : '';
+    const key = `${id}|${locationId}|${lineKey}`;
     if (membershipCache.has(key)) return membershipCache.get(key)!;
-    const found = await client.query(
-      `select ms.id, ms.location_id, ms.billing_cadence, ms.next_bill_on, ms.discount_bps,
-              ms.paid_through_on, p.amount_cents as plan_amount_cents
-       from memberships ms
-       join plans p on p.id = ms.plan_id
-       where ms.gymdesk_member_id = $1 and ($2 = '' or ms.location_id = $2)
-       order by ms.started_on desc
-       limit 1`,
-      [id, locationId],
-    );
+    const found = input.matchLine
+      ? await client.query(
+        `select ms.id, ms.location_id, ms.billing_cadence, ms.next_bill_on, ms.discount_bps,
+                ms.paid_through_on, p.amount_cents as plan_amount_cents, p.name as plan_name
+         from memberships ms
+         join plans p on p.id = ms.plan_id
+         where ms.gymdesk_member_id = $1 and ($2 = '' or ms.location_id = $2)
+           and ($3 = '' or ms.gymdesk_subscription_id = $3)
+           and ($4 = '' or lower(p.name) = lower($4))
+         order by ms.started_on desc`,
+        [id, locationId, line?.subscriptionId || '', line?.planName || ''],
+      )
+      : await client.query(
+        `select ms.id, ms.location_id, ms.billing_cadence, ms.next_bill_on, ms.discount_bps,
+                ms.paid_through_on, p.amount_cents as plan_amount_cents
+         from memberships ms
+         join plans p on p.id = ms.plan_id
+         where ms.gymdesk_member_id = $1 and ($2 = '' or ms.location_id = $2)
+         order by ms.started_on desc
+         limit 1`,
+        [id, locationId],
+      );
+    if (input.matchLine && found.rows.length !== 1) {
+      membershipCache.set(key, null);
+      return null;
+    }
     const row = found.rows[0];
     const resolved: ResolvedMembership | null = row
       ? {
@@ -1335,7 +1569,7 @@ export async function importBillingSchedules(client: Db, input: {
       continue;
     }
 
-    const membership = await resolveMembership(memberId, s.locationId);
+    const membership = await resolveMembership(memberId, s.locationId, s);
     if (!membership) {
       skipped += 1;
       outcomes.push({
@@ -1364,7 +1598,12 @@ export async function importBillingSchedules(client: Db, input: {
     // CRM draft from it with the same stepper the member load uses. Never step
     // past the first date on/after cutover.
     const gymdeskNextBillOn = s.nextBillOn;
-    const crmNextBillOn = importedNextBillOn({ cadence, nextPaymentOn: gymdeskNextBillOn, cutover });
+    const crmNextBillOn = importedNextBillOn({
+      cadence,
+      nextPaymentOn: gymdeskNextBillOn,
+      cutover,
+      anchorDay: s.anchorDay,
+    });
 
     // Reconcile against what the member load already stored on the membership.
     // The membership is authoritative-for-comparison only; we never overwrite it.
@@ -1385,6 +1624,9 @@ export async function importBillingSchedules(client: Db, input: {
 
     // Read-then-write so the disposition is exact (inserted / updated /
     // unchanged) and a re-run of the same export writes nothing.
+    const lineSql = input.matchLine
+      ? `and plan_name = $3 and amount_cents = $4 and coalesce(gymdesk_subscription_id, '') = coalesce($5, '')`
+      : '';
     const existing = await client.query(
       `select amount_cents, billing_cadence, discount_bps, payment_method_type, schedule_status,
               merchant_location_id, gymdesk_next_bill_on, paid_through_on, crm_next_bill_on,
@@ -1392,8 +1634,11 @@ export async function importBillingSchedules(client: Db, input: {
               membership_amount_cents, membership_cadence, membership_next_bill_on
        from imported_billing_schedules
        where location_id = $1 and gymdesk_member_id = $2
+       ${lineSql}
        limit 1`,
-      [membership.locationId, memberId],
+      input.matchLine
+        ? [membership.locationId, memberId, s.planName || 'Standard', s.amountCents, s.subscriptionId || '']
+        : [membership.locationId, memberId],
     );
 
     const next = {
@@ -1443,13 +1688,16 @@ export async function importBillingSchedules(client: Db, input: {
            gymdesk_next_bill_on = $11, paid_through_on = $12, crm_next_bill_on = $13,
            reconciliation = $14, conflict_fields = $15, membership_amount_cents = $16,
            membership_cadence = $17, membership_next_bill_on = $18, imported_at = now()
-         where location_id = $1 and gymdesk_member_id = $2`,
+         where location_id = $1 and gymdesk_member_id = $2
+           and ($19::boolean is false or (plan_name = $4 and amount_cents = $5 and coalesce(gymdesk_subscription_id, '') = coalesce($20, '')))`,
         [
           membership.locationId, memberId, next.membership_id, next.plan_name, next.amount_cents,
           next.billing_cadence, next.discount_bps, next.payment_method_type, next.schedule_status,
           next.merchant_location_id, next.gymdesk_next_bill_on, next.paid_through_on, next.crm_next_bill_on,
           next.reconciliation, next.conflict_fields, next.membership_amount_cents, next.membership_cadence,
           next.membership_next_bill_on,
+          !!input.matchLine,
+          s.subscriptionId || '',
         ],
       );
       write = 'updated';
@@ -1460,6 +1708,26 @@ export async function importBillingSchedules(client: Db, input: {
     }
 
     if (reconciliation === 'conflict') conflicts += 1;
+    if (s.subscriptionId || s.rateSource || s.rate2027Cents != null) {
+      await client.query(
+        `update imported_billing_schedules
+            set gymdesk_subscription_id = $3,
+                rate_2027_cents = $4,
+                rate_source = $5,
+                rate_effective_on = $6
+          where location_id = $1 and gymdesk_member_id = $2 and plan_name = $7 and amount_cents = $8`,
+        [
+          membership.locationId,
+          memberId,
+          s.subscriptionId || null,
+          s.rate2027Cents ?? null,
+          s.rateSource || null,
+          s.rateEffectiveOn || null,
+          s.planName || 'Standard',
+          s.amountCents,
+        ],
+      );
+    }
 
     outcomes.push({
       memberId,
@@ -2430,7 +2698,10 @@ export async function importAttendanceAndRankHistory(client: Db, input: {
       // The check-in's own school (where they trained) is authoritative; fall back
       // to the member's home school so the row always has a valid location.
       const locationId = c.locationId || member.locationId;
-      const ref = `ci:${memberId}:${c.date}:${slug(c.className || c.program || 'class')}`;
+      const classSlug = slug(c.className || c.program || 'class');
+      const ref = c.checkinTime
+        ? `ci:${locationId}:${memberId}:${c.date}:${c.checkinTime}:${classSlug}`
+        : `ci:${memberId}:${c.date}:${classSlug}`;
       const next = {
         location_id: locationId,
         member_id: member.id,

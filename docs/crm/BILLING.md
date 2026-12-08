@@ -36,17 +36,20 @@ The charge uses the merchant account for `merchant_routes.merchant_location_id`,
 
 | School | Authorize.net account | Brand on reports |
 |---|---|---|
-| Waunakee, East Madison, Verona, DeForest | Each its own | LVLUP |
-| Go Ninja Waunakee | Its own | Go Ninja |
-| Go Ninja Verona | Its own in the route table. The live account is unverified. | Go Ninja |
+| Waunakee | Waunakee | LVLUP |
+| East Madison | East Madison | LVLUP |
+| Verona | Verona | LVLUP |
+| DeForest | DeForest | LVLUP |
+| Go Ninja Waunakee | Waunakee (shared) | Go Ninja |
+| Go Ninja Verona | Verona (shared) | Go Ninja |
 
-Mike, 2026-11-30: each school has its own Authorize.net merchant. DeForest and Go Ninja Waunakee do not draft on Waunakee's account. Go Ninja Verona’s account is unverified. A payment profile links by the exact CIM customer profile id inside that school’s merchant. There is no cross-merchant link. Reconciliation matches one school at a time. QuickBooks company grouping is unchanged. The CRM does not store or show a card number or a last four.
+Mike, 2026-12-08: there are four Authorize.net accounts. Go Ninja Waunakee bills through the LVLUP Waunakee merchant. Go Ninja Verona bills through the LVLUP Verona merchant. East Madison and DeForest each keep their own account. This matches `MERCHANT_ROUTES` in `crm/src/billing.ts`. A payment profile links by the exact CIM customer profile id inside that merchant account. There is no cross-merchant link. Reconciliation matches the member's school, then rolls up to the merchant account. The CRM does not store or show a card number or a last four.
 
 ## Payment profile crosswalk
 
 A read-only check of the live Authorize.net CIM accounts found that about half of GymDesk families have the stored payment profile under a **different** household member's merchant customer id. That id is often the GymDesk member id plus or minus one, and sometimes it is not a member id we can find at all. The import must not treat `gymdesk_member_id` as `merchantCustomerId`.
 
-The link is a CSV, one row per payment profile, applied with `importPaymentCrosswalk` (`POST /v1/imports/payment-crosswalk`, or the staging import when the loader has `paymentCrosswalkCsv`). It writes `payment_profiles` for that family with `link_status = confirmed`, using the exact `customer_profile_id` and `payment_profile_id` from the file. The location column is that school's merchant account (`MERCHANT_ROUTES`): Waunakee, East Madison, Verona, DeForest, and Go Ninja Waunakee each keep their own. Go Ninja Verona stays on its own route; its live account is unverified. A row whose school is not the membership's merchant is rejected as `cross_merchant` and is not stored.
+The link is a CSV, one row per payment profile, applied with `importPaymentCrosswalk` (`POST /v1/imports/payment-crosswalk`, the full-export loader `--crosswalk` file, or the staging import when the loader has `paymentCrosswalkCsv`). The file stays outside the repo. It writes `payment_profiles` for that family with `link_status = confirmed`, using the exact `customer_profile_id` and `payment_profile_id` from the file. The location column is the merchant account from `MERCHANT_ROUTES`: Go Ninja Waunakee rows belong to the Waunakee account and Go Ninja Verona rows belong to the Verona account. A row whose school is not the membership's merchant is rejected as `cross_merchant` and is not stored. A full-export dry-run with no crosswalk file holds every billable line as `no_linked_profile`.
 
 Headers are matched case-insensitively.
 
@@ -69,7 +72,7 @@ A January 1 draft for an imported family with no confirmed profile on the right 
 
 ## Family discount
 
-The 3rd paying member at a school, ordered by start date, is 30% off at Waunakee and 50% off at Verona, East Madison, and DeForest. A hold or a cancellation drops that person out of the count and the discount moves. The preview does not change the stored price. A write requires a snapshot of the upcoming charges taken first. Go Ninja is not in this rule. GymDesk’s exact auto-adjust settings are still unverified, and a manual code can disagree with the automatic percent.
+The 3rd paying member at a school, ordered by start date, is 30% off at Waunakee and 50% off at Verona, East Madison, and DeForest. A hold or a cancellation drops that person out of the count and the discount moves. Go Ninja Waunakee and Go Ninja Verona preview a second child at 10% and the third and later at 20%, and a camp of 3 or more weeks at 5%. The preview does not change the stored price. Imported GymDesk amounts are already net, so the loader stores `discount_bps = 0` and does not apply this percent again. A write requires a snapshot of the upcoming charges taken first.
 
 `next_bill_on` is the date the draft runs, not the date the period ends. For a 4-week plan the period is `[next_bill_on, next_bill_on + 28 days)`.
 

@@ -34,9 +34,9 @@ Hide stats leaves the charts, calendar, and reports on screen.
 
 ## Metric definitions
 
-Money is integer cents. The open ledger month is November 2026, as of 2026-11-24. The sandbox roster still shows Mini-Tigers and grandfathered plans as monthly and the other sample plans as every 4 weeks. Imported memberships use the frequency stored on the membership. A 4-week plan can still land twice in one month. Family prices are the snapshotted post-discount amount: 30% at Waunakee and 50% at Verona, East Madison, and DeForest for the 3rd paying member. Go Ninja is not in that rule.
+Money is integer cents. The open ledger month is November 2026, as of 2026-11-24. The sandbox roster still shows Mini-Tigers and grandfathered plans as monthly and the other sample plans as every 4 weeks. Imported memberships use the frequency stored on the membership. A 4-week plan can still land twice in one month. Family prices are the snapshotted post-discount amount: 30% at Waunakee and 50% at Verona, East Madison, and DeForest for the 3rd paying member. Go Ninja previews a second child at 10% and the third and later at 20%. Imported GymDesk amounts are already net.
 
-Monthly equivalent: weekly × 52/12, every 2 weeks × 26/12, every 4 weeks × 13/12, monthly × 1, every 6 months ÷ 6, yearly ÷ 12, prepaid ÷ months covered. Each school’s collected tile stays on that school’s own merchant.
+Monthly equivalent: weekly × 52/12, every 2 weeks × 26/12, every 4 weeks × 13/12, monthly × 1, every 6 months ÷ 6, yearly ÷ 12, prepaid ÷ months covered. Each school’s collected tile stays on that school. Go Ninja Waunakee’s drafts use the Waunakee merchant and Go Ninja Verona’s use the Verona merchant.
 
 | Tile | Definition |
 |---|---|
@@ -52,7 +52,7 @@ Monthly equivalent: weekly × 52/12, every 2 weeks × 26/12, every 4 weeks × 13
 
 November’s chart point matches the ledger. Earlier months, Stats history, Last month, and the year-to-date total outside November are **stored snapshots**. They are not recomputed from named charges. A custom range sums named charges only.
 
-Merchant accounts, for the batch view: each school is its own Authorize.net account. DeForest and Go Ninja Waunakee do not roll into Waunakee. Go Ninja Verona’s account is unverified, so that row stays on Go Ninja Verona and is not folded into Verona. Collected is still attributed to the school. A payment profile links by the CIM customer profile id inside that school’s merchant. The preview does not show a card number or a last four.
+Merchant accounts, for the batch view: four Authorize.net accounts (Mike, 2026-12-08). Waunakee, East Madison, Verona, and DeForest each have one. Go Ninja Waunakee rolls into the Waunakee account and Go Ninja Verona rolls into the Verona account. Collected is still attributed to the school. A payment profile links by the CIM customer profile id inside that merchant. The preview does not show a card number or a last four.
 
 ## API
 

@@ -78,8 +78,28 @@ export function parseExportDate(raw: string): string | null {
   if (!v) return null;
   const us = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
   if (us) return `${us[3]}-${us[1].padStart(2, '0')}-${us[2].padStart(2, '0')}`;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+  const stamped = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\b/);
+  if (stamped) return `${stamped[3]}-${stamped[1].padStart(2, '0')}-${stamped[2].padStart(2, '0')}`;
+  if (/^\d{4}-\d{2}-\d{2}/.test(v)) return v.slice(0, 10);
   return null;
+}
+
+/** `M/D/YYYY h:mma` with a 1- or 2-digit hour. Time is 24-hour `HH:MM`. */
+export function parseExportDateTime(raw: string): { date: string; time: string } | null {
+  const v = (raw || '').trim();
+  const match = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2})\s*([ap]m)$/i);
+  if (!match) {
+    const date = parseExportDate(v);
+    return date ? { date, time: '' } : null;
+  }
+  let hour = Number(match[4]);
+  const minute = match[5];
+  const ap = match[6].toLowerCase();
+  if (ap === 'pm' && hour < 12) hour += 12;
+  if (ap === 'am' && hour === 12) hour = 0;
+  if (hour > 23) return null;
+  const date = `${match[3]}-${match[1].padStart(2, '0')}-${match[2].padStart(2, '0')}`;
+  return { date, time: `${String(hour).padStart(2, '0')}:${minute}` };
 }
 
 /**
@@ -259,6 +279,11 @@ export type BillingScheduleRow = {
   discountBps: number | null;
   locationId: string;
   locationName: string;
+  subscriptionId?: string;
+  anchorDay?: number | null;
+  rate2027Cents?: number | null;
+  rateSource?: string;
+  rateEffectiveOn?: string | null;
 };
 
 export function parseBillingSchedulesCsv(text: string): ParseResult<BillingScheduleRow> {
@@ -383,6 +408,9 @@ export type CheckinRow = {
   instructor: string;
   locationId: string;
   locationName: string;
+  checkinTime?: string;
+  rankLevel?: string;
+  personType?: string;
 };
 
 export function parseCheckinsCsv(text: string): ParseResult<CheckinRow> {
@@ -398,13 +426,18 @@ export function parseCheckinsCsv(text: string): ParseResult<CheckinRow> {
       rejected.push({ row: rowNumber, reason: 'missing_id', message: `Row ${rowNumber}: check-in has no member id.` });
       return;
     }
-    const dateRaw = pick(row, header, ['date', 'checkin_date', 'check_in_date', 'attended_on', 'checkin date']);
-    const date = parseExportDate(dateRaw);
+    const stamped = pick(row, header, ['checked in', 'checked_in']);
+    const parsedStamp = stamped ? parseExportDateTime(stamped) : null;
+    const dateRaw = parsedStamp?.date
+      ? parsedStamp.date
+      : pick(row, header, ['date', 'checkin_date', 'check_in_date', 'attended_on', 'checkin date']);
+    const date = parsedStamp?.date || parseExportDate(dateRaw);
     if (!date) {
-      rejected.push({ row: rowNumber, reason: 'bad_date', message: `Row ${rowNumber}: check-in date "${dateRaw}" is missing or unreadable.` });
+      rejected.push({ row: rowNumber, reason: 'bad_date', message: `Row ${rowNumber}: check-in date is missing or unreadable.` });
       return;
     }
     const locationName = pick(row, header, ['location', 'school']);
+    const time = parsedStamp?.time || pick(row, header, ['time', 'checkin_time']);
     rows.push({
       memberId,
       date,
@@ -413,6 +446,9 @@ export function parseCheckinsCsv(text: string): ParseResult<CheckinRow> {
       instructor: pick(row, header, ['instructor', 'coach', 'teacher']),
       locationId: locationIdFromName(locationName),
       locationName,
+      checkinTime: time || undefined,
+      rankLevel: pick(row, header, ['rank / level', 'rank_level', 'rank']) || undefined,
+      personType: pick(row, header, ['type']) || undefined,
     });
   });
   return { rows, rejected };
@@ -481,6 +517,16 @@ export type PaymentHistoryRow = {
   locationId: string;
   locationName: string;
   ref: string;
+  scheduledOn?: string | null;
+  invoiceRef?: string;
+  taxCents?: number | null;
+  feeCents?: number | null;
+  totalCents?: number | null;
+  refundedCents?: number | null;
+  gatewayTxnRef?: string;
+  signupChannel?: string;
+  /** Paid rows feed last_paid_on. Scheduled, pending, and overdue do not. */
+  countsAsHistory?: boolean;
 };
 
 export function parsePaymentHistoryCsv(text: string): ParseResult<PaymentHistoryRow> {
@@ -504,31 +550,65 @@ export function parsePaymentHistoryCsv(text: string): ParseResult<PaymentHistory
       rejected.push({ row: rowNumber, reason: 'missing_id', message: `Row ${rowNumber}: payment has no member id.` });
       return;
     }
-    const paidOn = parseExportDate(pick(row, header, ['date', 'paid_on', 'payment_date', 'created_on']));
+    const fullExport = header.includes('charge date') || header.includes('payment class') || header.includes('invoice #');
+    const scheduledOn = parseExportDate(pick(row, header, ['scheduled', 'scheduled_on']));
+    const chargeOn = parseExportDate(pick(row, header, ['charge date', 'charge_date']));
+    const paidOn = fullExport
+      ? (chargeOn || scheduledOn)
+      : parseExportDate(pick(row, header, ['date', 'paid_on', 'payment_date', 'created_on', 'charge date']));
     if (!paidOn) {
       rejected.push({ row: rowNumber, reason: 'bad_date', message: `Row ${rowNumber}: payment date is missing or unreadable.` });
       return;
     }
-    const amountCents = parseMoneyCents(pick(row, header, ['amount', 'total', 'paid']));
+    const amountCents = parseMoneyCents(fullExport
+      ? pick(row, header, ['amount', 'paid'])
+      : pick(row, header, ['amount', 'total', 'paid']));
     if (amountCents == null) {
       rejected.push({ row: rowNumber, reason: 'missing_amount', message: `Row ${rowNumber}: payment amount is missing or not a number.` });
       return;
     }
     const locationName = pick(row, header, ['location', 'school']);
-    const kind = (pick(row, header, ['kind', 'type', 'category']) || 'membership').toLowerCase();
-    const reference = pick(row, header, ['reference', 'ref', 'transaction_id', 'receipt']);
-    const methodLabel = pick(row, header, ['method', 'payment_method', 'payment_method_type', 'tender']);
+    const locationId = locationIdFromName(locationName);
+    const statusRaw = (pick(row, header, ['status', 'result']) || (fullExport ? '' : 'approved')).trim().toLowerCase();
+    const status = statusRaw === 'paid' ? 'paid' : statusRaw || 'approved';
+    const paymentClass = pick(row, header, ['payment class', 'payment_class']);
+    const kind = fullExport
+      ? (paymentClass || 'other').toLowerCase()
+      : (pick(row, header, ['kind', 'type', 'category']) || 'membership').toLowerCase();
+    const methodLabel = fullExport
+      ? pick(row, header, ['type', 'payment method', 'method'])
+      : pick(row, header, ['method', 'payment_method', 'payment_method_type', 'tender']);
+    const invoiceRef = pick(row, header, ['invoice #', 'invoice', 'invoice_number']);
+    const gatewayTxnRef = pick(row, header, ['transaction id', 'transaction_id']);
+    const reference = gatewayTxnRef || pick(row, header, ['reference', 'ref', 'receipt']);
+    const history = !fullExport || !['scheduled', 'pending', 'overdue'].includes(status);
+    const taxCents = parseMoneyCents(pick(row, header, ['tax'])) ;
+    const feeCents = parseMoneyCents(pick(row, header, ['processing fee', 'processing_fee']));
+    const totalCents = parseMoneyCents(pick(row, header, ['total']));
+    const refundedCents = parseMoneyCents(pick(row, header, ['refunded']));
+    const ref = fullExport
+      ? `pay:${locationId || 'school'}:${slugPart(invoiceRef || 'noinv')}:${scheduledOn || paidOn}:${amountCents}:${slugPart(gatewayTxnRef || '')}`
+      : `pay:${memberId}:${paidOn}:${amountCents}:${slugPart(kind)}:${slugPart(reference || String(rowNumber))}`;
     rows.push({
       memberId,
       paidOn,
       amountCents,
-      status: (pick(row, header, ['status', 'result']) || 'approved').toLowerCase(),
+      status,
       kind,
       methodLabel,
       reference,
-      locationId: locationIdFromName(locationName),
+      locationId,
       locationName,
-      ref: `pay:${memberId}:${paidOn}:${amountCents}:${slugPart(kind)}:${slugPart(reference || String(rowNumber))}`,
+      ref,
+      scheduledOn,
+      invoiceRef: invoiceRef || undefined,
+      taxCents,
+      feeCents,
+      totalCents,
+      refundedCents,
+      gatewayTxnRef: gatewayTxnRef || undefined,
+      signupChannel: pick(row, header, ['sign-up channel', 'signup channel', 'sign_up_channel']) || undefined,
+      countsAsHistory: history,
     });
   });
   return { rows, rejected };
@@ -547,6 +627,11 @@ export type BookingExportRow = {
   locationId: string;
   locationName: string;
   ref: string;
+  classTime?: string;
+  instructor?: string;
+  bookedAt?: string;
+  checkedIn?: boolean | null;
+  source?: string;
 };
 
 export function parseBookingsCsv(text: string): ParseResult<BookingExportRow> {
@@ -573,10 +658,24 @@ export function parseBookingsCsv(text: string): ParseResult<BookingExportRow> {
       return;
     }
     const locationName = pick(row, header, ['location', 'school']);
-    const kindRaw = (pick(row, header, ['kind', 'type', 'booking_type']) || (memberId ? 'member' : 'trial')).toLowerCase();
+    const locationId = locationIdFromName(locationName);
+    const fullExport = header.includes('checked in') || header.includes('booked on');
+    const kindRaw = (pick(row, header, ['kind', 'booking_type']) || (memberId ? 'member' : 'trial')).toLowerCase();
     const kind = kindRaw === 'trial' || (!memberId && leadId) ? 'trial' : 'member';
     const className = pick(row, header, ['class', 'class_name', 'session', 'class name']);
-    const status = (pick(row, header, ['status']) || 'booked').toLowerCase();
+    const classTime = pick(row, header, ['time', 'class_time']);
+    const checkedRaw = pick(row, header, ['checked in', 'checked_in']);
+    const checkedIn = checkedRaw === '' ? null : flag(checkedRaw) || checkedRaw === '1';
+    let status = (pick(row, header, ['status']) || 'booked').toLowerCase();
+    if (fullExport && !header.includes('status')) {
+      const today = new Date().toISOString().slice(0, 10);
+      if (bookedOn > today) status = 'booked';
+      else status = checkedIn ? 'attended' : 'no_show';
+    }
+    const bookedAtRaw = pick(row, header, ['booked on', 'booked_at']);
+    const ref = fullExport
+      ? `bk:${locationId || 'school'}:${memberId || leadId}:${bookedOn}:${slugPart(classTime || 't')}:${slugPart(className || kind)}`
+      : `bk:${memberId || leadId}:${bookedOn}:${slugPart(className || kind)}:${slugPart(String(rowNumber))}`;
     rows.push({
       memberId,
       leadId,
@@ -584,9 +683,14 @@ export function parseBookingsCsv(text: string): ParseResult<BookingExportRow> {
       className,
       kind,
       status,
-      locationId: locationIdFromName(locationName),
+      locationId,
       locationName,
-      ref: `bk:${memberId || leadId}:${bookedOn}:${slugPart(className || kind)}:${slugPart(String(rowNumber))}`,
+      ref,
+      classTime: classTime || undefined,
+      instructor: pick(row, header, ['instructor']) || undefined,
+      bookedAt: bookedAtRaw || undefined,
+      checkedIn,
+      source: pick(row, header, ['source']) || undefined,
     });
   });
   return { rows, rejected };
@@ -606,6 +710,15 @@ export type LeadExportRow = {
   source: string;
   status: string;
   trialOn: string | null;
+  phone?: string;
+  dob?: string | null;
+  joinedOn?: string | null;
+  notes?: string;
+  contacts?: string;
+  guardianFirst?: string;
+  guardianLast?: string;
+  programInterest?: string;
+  gymdeskStatus?: string;
 };
 
 export function parseLeadsCsv(text: string): ParseResult<LeadExportRow> {
@@ -625,8 +738,14 @@ export function parseLeadsCsv(text: string): ParseResult<LeadExportRow> {
       rejected.push({ row: rowNumber, reason: 'missing_id', message: `Row ${rowNumber}: lead has no id.` });
       return;
     }
-    const guardianName = pick(row, header, ['guardian_name', 'guardian', 'name', 'contact_name']);
-    const childName = pick(row, header, ['child_name', 'child', 'student_name']);
+    const guardianFirst = pick(row, header, ['guardian first name', 'guardian_first_name', 'guardian_first']);
+    const guardianLast = pick(row, header, ['guardian last name', 'guardian_last_name', 'guardian_last']);
+    const childFirst = cell(row, header, 'first name') || cell(row, header, 'first_name');
+    const childLast = cell(row, header, 'last name') || cell(row, header, 'last_name');
+    const guardianName = pick(row, header, ['guardian_name', 'guardian', 'name', 'contact_name'])
+      || [guardianFirst, guardianLast].filter(Boolean).join(' ');
+    const childName = pick(row, header, ['child_name', 'child', 'student_name'])
+      || [childFirst, childLast].filter(Boolean).join(' ');
     if (!guardianName && !childName) {
       rejected.push({ row: rowNumber, reason: 'missing_name', message: `Row ${rowNumber}: lead has no guardian or child name.` });
       return;
@@ -637,13 +756,25 @@ export function parseLeadsCsv(text: string): ParseResult<LeadExportRow> {
       rejected.push({ row: rowNumber, reason: 'unknown_location', message: `Row ${rowNumber}: lead location is blank or not a known school.` });
       return;
     }
-    const status = (pick(row, header, ['status', 'stage']) || 'new').toLowerCase();
+    const rawStatus = (pick(row, header, ['status', 'stage']) || 'new').trim();
     const trialRaw = pick(row, header, ['trial_on', 'trial_date', 'trial']);
     const trialOn = parseExportDate(trialRaw);
-    if (trialRaw && !trialOn) {
+    if (trialRaw && !trialOn && !header.includes('guardian first name')) {
       rejected.push({ row: rowNumber, reason: 'bad_date', message: `Row ${rowNumber}: trial date is unreadable.` });
       return;
     }
+    const gymdeskStatus = rawStatus;
+    const statusKey = rawStatus.toLowerCase();
+    let status = statusKey || 'new';
+    if (['booked'].includes(statusKey)) status = 'trial';
+    else if (['conversation', 'new', 'invited'].includes(statusKey)) status = statusKey === 'new' ? 'new' : 'open';
+    else if (['cold', 'contact later'].includes(statusKey)) status = 'cold';
+    else if (statusKey === 'trial' || trialOn) status = statusKey === 'lost' || statusKey === 'converted' ? statusKey : 'trial';
+    const program = pick(row, header, [
+      'which program would you like to learn more about?',
+      'program',
+      'program_interest',
+    ]);
     rows.push({
       leadId,
       locationId,
@@ -653,8 +784,17 @@ export function parseLeadsCsv(text: string): ParseResult<LeadExportRow> {
       childName,
       childAge: pick(row, header, ['child_age', 'age']),
       source: (pick(row, header, ['source']) || 'unknown').toLowerCase(),
-      status: status === 'trial' || trialOn ? (status === 'lost' || status === 'converted' ? status : 'trial') : status,
+      status,
       trialOn,
+      phone: pick(row, header, ['phone']) || undefined,
+      dob: parseExportDate(pick(row, header, ['date of birth', 'dob', 'date_of_birth'])),
+      joinedOn: parseExportDate(pick(row, header, ['joined', 'created_on'])),
+      notes: pick(row, header, ['notes', 'note']) || undefined,
+      contacts: pick(row, header, ['contacts']) || undefined,
+      guardianFirst: guardianFirst || undefined,
+      guardianLast: guardianLast || undefined,
+      programInterest: program || undefined,
+      gymdeskStatus,
     });
   });
   return { rows, rejected };
@@ -731,6 +871,10 @@ export type ProShopExportRow = {
   locationId: string;
   locationName: string;
   ref: string;
+  channel?: string;
+  taxCents?: number | null;
+  feeCents?: number | null;
+  totalCents?: number | null;
 };
 
 export function parseProShopCsv(text: string): ParseResult<ProShopExportRow> {
@@ -749,7 +893,10 @@ export function parseProShopCsv(text: string): ParseResult<ProShopExportRow> {
       });
       return;
     }
-    const itemName = pick(row, header, ['item', 'item_name', 'product', 'name']);
+    const fullSales = header.includes('charge date') || header.includes('description');
+    const itemName = pick(row, header, ['item', 'item_name', 'product'])
+      || (fullSales ? pick(row, header, ['description']) : '')
+      || (header.includes('item') || header.includes('product') || header.includes('sku') ? '' : pick(row, header, ['name']));
     const sku = pick(row, header, ['sku', 'item_sku', 'code']);
     if (!itemName && !sku) {
       rejected.push({ row: rowNumber, reason: 'missing_name', message: `Row ${rowNumber}: pro shop row has no item.` });
@@ -759,7 +906,7 @@ export function parseProShopCsv(text: string): ParseResult<ProShopExportRow> {
       rejected.push({ row: rowNumber, reason: 'missing_name', message: `Row ${rowNumber}: Leadership is not a class tier. Record an add-on under a different item name.` });
       return;
     }
-    const soldOn = parseExportDate(pick(row, header, ['date', 'sold_on', 'created_on']));
+    const soldOn = parseExportDate(pick(row, header, ['date', 'sold_on', 'created_on', 'charge date', 'charge_date']));
     if (!soldOn) {
       rejected.push({ row: rowNumber, reason: 'bad_date', message: `Row ${rowNumber}: pro shop date is missing or unreadable.` });
       return;
@@ -769,7 +916,8 @@ export function parseProShopCsv(text: string): ParseResult<ProShopExportRow> {
       rejected.push({ row: rowNumber, reason: 'missing_amount', message: `Row ${rowNumber}: pro shop amount is missing or not a number.` });
       return;
     }
-    const qtyRaw = pick(row, header, ['qty', 'quantity']) || '1';
+    const describedQty = (itemName.match(/^\s*(\d+)\s*[x×]/i) || [])[1];
+    const qtyRaw = pick(row, header, ['qty', 'quantity']) || describedQty || '1';
     const qty = Number(qtyRaw);
     if (!Number.isInteger(qty) || qty < 1 || qty > 100) {
       rejected.push({ row: rowNumber, reason: 'bad_amount', message: `Row ${rowNumber}: pro shop quantity is not a whole number from 1 to 100.` });
@@ -789,6 +937,10 @@ export function parseProShopCsv(text: string): ParseResult<ProShopExportRow> {
       locationId: locationIdFromName(locationName),
       locationName,
       ref: `shop:${memberId || 'walkup'}:${soldOn}:${slugPart(sku || itemName)}:${rowNumber}`,
+      channel: pick(row, header, ['channel']) || undefined,
+      taxCents: parseMoneyCents(pick(row, header, ['tax'])),
+      feeCents: parseMoneyCents(pick(row, header, ['processing fee', 'processing_fee'])),
+      totalCents: parseMoneyCents(pick(row, header, ['total'])),
     });
   });
   return { rows, rejected };
@@ -934,6 +1086,61 @@ function rowHasCard(row: string[]): boolean {
 
 function rowHasUnsafe(row: string[]): boolean {
   return row.some(value => /tel:/i.test(value) || /sms:/i.test(value));
+}
+
+const RANK_LINE = /^(.+?)\s+-\s+(.+?)\s+\([^)]*\)\s+\[(\d{1,2}\/\d{1,2}\/\d{4})\]\s*$/;
+
+/** One dated rank line from a member's Ranks cell. Undated lines are rejected. */
+export function parseRanksCell(memberId: string, raw: string, rowNumber = 0): ParseResult<RankHistoryRow> {
+  const rows: RankHistoryRow[] = [];
+  const rejected: ExportRejection[] = [];
+  const lines = String(raw || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  lines.forEach((line, index) => {
+    const match = line.match(RANK_LINE);
+    if (!match) {
+      rejected.push({
+        row: rowNumber || index + 1,
+        reason: 'missing_rank',
+        message: 'Rank line has no bracket date.',
+      });
+      return;
+    }
+    rows.push({
+      memberId,
+      program: match[1].trim(),
+      rank: match[2].trim(),
+      awardedOn: parseExportDate(match[3]),
+      type: 'promotion',
+      instructor: '',
+    });
+  });
+  return { rows, rejected };
+}
+
+/**
+ * Rank-promotions export is sectioned ids only: a program title, a `Member ID`
+ * header, then ids. It is not rank history. Returns the id count, not the
+ * count-tool's extra title and header rows.
+ */
+export function parseRankPromotionIds(text: string): { ids: number; programs: number } {
+  const lines = String(text || '').split(/\r?\n/);
+  let ids = 0;
+  let programs = 0;
+  let headerSeen = false;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) {
+      headerSeen = false;
+      continue;
+    }
+    if (/^member id$/i.test(line)) {
+      headerSeen = true;
+      programs += 1;
+      continue;
+    }
+    if (headerSeen && /^\d{4,12}$/.test(line)) ids += 1;
+  }
+  return { ids, programs };
 }
 
 /**

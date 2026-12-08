@@ -33,7 +33,8 @@ import {
 } from './gymdesk-export.ts';
 import { importGymdeskArchive, planGymdeskArchive, type ArchiveMember } from './mig-capture.ts';
 import { scrubDelimited, scrubJson } from './gymdesk-scrub.ts';
-import { targetRefusal } from './test-copy-guard.ts';
+import { executeFullExport } from './gymdesk-full-export.ts';
+import { loadConfirmRefusal, targetRefusal } from './test-copy-guard.ts';
 
 export type LoadTier = 'parked' | 'full';
 
@@ -44,6 +45,15 @@ export type GymdeskLoadOptions = {
   commit: boolean;
   expectHost: string;
   databaseUrl: string;
+  layout?: 'flat' | 'full-export';
+  school?: string;
+  overridesPath?: string;
+  ratesFinalPath?: string;
+  ratesLivePath?: string;
+  crosswalkPath?: string;
+  rejectPath?: string;
+  expectCountsPath?: string;
+  loadConfirm?: string;
 };
 
 type Db = {
@@ -159,9 +169,41 @@ function archiveMembers(members: { memberId: string; locationId: string; status:
   }));
 }
 
+async function detectLayout(dir: string, requested?: string): Promise<'flat' | 'full-export' | 'bad'> {
+  if (requested === 'flat' || requested === 'full-export') return requested;
+  try {
+    const names = await readdir(dir);
+    if (names.some(name => name.toLowerCase() === 'gymdesk-members.csv')) return 'flat';
+    if (names.some(name => name.toLowerCase().startsWith('members-'))) return 'full-export';
+  } catch {
+    return 'bad';
+  }
+  return 'flat';
+}
+
 export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{ code: number; text: string }> {
   if (options.tier !== 'parked' && options.tier !== 'full') {
     return { code: 1, text: 'tier must be parked or full\n' };
+  }
+  const layout = await detectLayout(options.dir, options.layout);
+  if (layout === 'bad') return { code: 1, text: 'export folder could not be read\n' };
+  if (layout === 'full-export') {
+    return executeFullExport({
+      dir: options.dir,
+      manifestPath: options.manifestPath,
+      tier: options.tier,
+      commit: options.commit,
+      expectHost: options.expectHost,
+      databaseUrl: options.databaseUrl,
+      school: options.school || '',
+      overridesPath: options.overridesPath,
+      ratesFinalPath: options.ratesFinalPath,
+      ratesLivePath: options.ratesLivePath,
+      crosswalkPath: options.crosswalkPath,
+      rejectPath: options.rejectPath,
+      expectCountsPath: options.expectCountsPath,
+      loadConfirm: options.loadConfirm,
+    });
   }
   let read: { files: FileText[]; cardLike: number; scrubbedCells: number };
   try {
@@ -246,6 +288,8 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
   if (options.commit) {
     const refusal = targetRefusal(options.databaseUrl, options.expectHost);
     if (refusal) return { code: 1, text: `refused: ${refusal}\n` };
+    const confirm = loadConfirmRefusal(sha256(read.files), options.loadConfirm || '');
+    if (confirm) return { code: 1, text: `refused: ${confirm}\n` };
     const pool = new pg.Pool({ connectionString: options.databaseUrl, max: 2 });
     try {
       const loaded = await withTx(pool, async client => {

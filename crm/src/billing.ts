@@ -78,7 +78,16 @@ const FREQUENCY_LABELS: Record<string, RecurringCadence> = {
   'every year': 'yearly',
   'every 12 months': 'yearly',
   '12 months': 'yearly',
+  'monthly on the 1st': 'monthly',
+  'monthly on the 1': 'monthly',
 };
+
+/** `monthly on the 1st` bills on day 1. Other labels do not set an anchor day. */
+export function anchorDayFromFrequency(raw: string): number | null {
+  const key = normalizeFrequencyText(raw);
+  if (key === 'monthly on the 1st' || key === 'monthly on the 1') return 1;
+  return null;
+}
 
 export class BillingFrequencyError extends Error {
   code = 'unknown_frequency';
@@ -175,23 +184,40 @@ export function addDays(iso: string, days: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
-export function addMonths(iso: string, months: number): string {
+/**
+ * Move `months` ahead and clamp to that month.
+ * `anchorDay` is the original billing day (29–31). Each step clamps from that
+ * day, so Feb 28 does not become the new anchor and March does not stay on the 28th.
+ */
+export function addMonths(iso: string, months: number, anchorDay?: number | null): string {
   const [y, m, d] = iso.split('-').map(Number);
+  const wanted = anchorDay != null && anchorDay >= 1 && anchorDay <= 31 ? anchorDay : d;
   const dt = new Date(Date.UTC(y, m - 1 + months, 1));
   const last = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 0)).getUTCDate();
-  const day = Math.min(d, last);
+  const day = Math.min(wanted, last);
   return dt.toISOString().slice(0, 8) + String(day).padStart(2, '0');
 }
 
 /** One step forward on the cadence grid. Prepaid does not move. */
-export function stepCadence(iso: string, cadence: Cadence): string {
+export function stepCadence(iso: string, cadence: Cadence, anchorDay?: number | null): string {
   if (cadence === 'weekly') return addDays(iso, 7);
   if (cadence === 'every_2_weeks') return addDays(iso, 14);
   if (cadence === 'every_4_weeks') return addDays(iso, 28);
-  if (cadence === 'monthly') return addMonths(iso, 1);
-  if (cadence === 'every_6_months') return addMonths(iso, 6);
-  if (cadence === 'yearly') return addMonths(iso, 12);
+  if (cadence === 'monthly') return addMonths(iso, 1, anchorDay);
+  if (cadence === 'every_6_months') return addMonths(iso, 6, anchorDay);
+  if (cadence === 'yearly') return addMonths(iso, 12, anchorDay);
   return iso;
+}
+
+function monthSpan(cadence: Cadence): number {
+  if (cadence === 'monthly') return 1;
+  if (cadence === 'every_6_months') return 6;
+  if (cadence === 'yearly') return 12;
+  return 0;
+}
+
+function dayOf(iso: string): number {
+  return Number(iso.slice(8, 10));
 }
 
 /** Inclusive last day of the period that starts on `start`. */
@@ -223,14 +249,30 @@ export function nextBillOnAfterCutover(input: {
   anchor: string;
   lastPaidOn?: string | null;
   cutover?: string;
+  /** Original billing day. Monthly steps clamp from this day, not from a short month. */
+  anchorDay?: number | null;
 }): string | null {
   if (input.cadence === 'prepaid_term') return null;
   const cutover = isoDay(input.cutover) || CUTOVER_ON;
   const lastPaid = isoDay(input.lastPaidOn);
-  let cursor = '';
-  if (lastPaid) cursor = stepCadence(lastPaid, input.cadence);
-  else if (isoDay(input.anchor)) cursor = input.anchor;
-  else throw new Error('A membership needs a last paid date or an anchor to schedule the next draft.');
+  const anchor = isoDay(input.anchor);
+  const origin = lastPaid || anchor;
+  if (!origin) throw new Error('A membership needs a last paid date or an anchor to schedule the next draft.');
+  const span = monthSpan(input.cadence);
+  const anchorDay = input.anchorDay ?? dayOf(origin);
+  if (span) {
+    let steps = lastPaid ? 1 : 0;
+    let cursor = addMonths(origin, steps * span, anchorDay);
+    let guard = 0;
+    while (cursor < cutover) {
+      steps += 1;
+      const next = addMonths(origin, steps * span, anchorDay);
+      if (next === cursor || ++guard > 5000) break;
+      cursor = next;
+    }
+    return cursor;
+  }
+  let cursor = lastPaid ? stepCadence(lastPaid, input.cadence) : anchor;
   let guard = 0;
   while (cursor < cutover) {
     const next = stepCadence(cursor, input.cadence);
@@ -254,6 +296,7 @@ export function importedNextBillOn(input: {
   lastPaidOn?: string | null;
   nextPaymentOn?: string | null;
   cutover?: string;
+  anchorDay?: number | null;
 }): string | null {
   if (input.cadence === 'prepaid_term') return null;
   const cutover = isoDay(input.cutover) || CUTOVER_ON;
@@ -265,6 +308,7 @@ export function importedNextBillOn(input: {
     anchor: lastPaid || nextPayment,
     lastPaidOn: lastPaid || null,
     cutover,
+    anchorDay: input.anchorDay,
   });
 }
 
@@ -274,8 +318,26 @@ export function draftDates(input: {
   cadence: Cadence;
   from: string;
   through: string;
+  anchorDay?: number | null;
 }): string[] {
   if (input.cadence === 'prepaid_term') return [];
+  const span = monthSpan(input.cadence);
+  const anchorDay = input.anchorDay ?? dayOf(input.anchor);
+  if (span) {
+    const out: string[] = [];
+    let steps = 0;
+    let guard = 0;
+    let prev = '';
+    while (guard++ < 5000) {
+      const cursor = addMonths(input.anchor, steps * span, anchorDay);
+      if (cursor === prev) break;
+      prev = cursor;
+      if (cursor > input.through) break;
+      if (cursor >= input.from) out.push(cursor);
+      steps += 1;
+    }
+    return out;
+  }
   const out: string[] = [];
   let cursor = input.anchor;
   let guard = 0;
@@ -312,6 +374,8 @@ export function monthsWithTwoDrafts(dates: string[]): string[] {
  *   - `eastmad`  account  ← LVLUP East Madison only
  *   - `verona`   account  ← LVLUP Verona + Go Ninja Verona (goninjaV)
  *   - `deforest` account  ← LVLUP DeForest only
+ * Confirmed by Mike on 2026-12-08. Go Ninja Waunakee bills on the Waunakee
+ * account and Go Ninja Verona on the Verona account.
  * (Supersedes the 2026-11-30 "each school has its own merchant" placeholder.)
  *
  * The brand on the member record does not change; a Go Ninja member still reads
@@ -347,13 +411,45 @@ export type FamilyMember = {
   currentAmountCents: number;
 };
 
-/** 3rd paying member and beyond. A hold or a cancellation drops them out of the count. */
+/**
+ * LVLUP: 3rd paying member and beyond. A hold or a cancellation drops them out of the count.
+ * Preview only. Imported GymDesk amounts are already net and are not discounted again.
+ */
 export const FAMILY_DISCOUNT_PERCENT: Record<string, number> = {
   waunakee: 30,
   verona: 50,
   eastmad: 50,
   deforest: 50,
 };
+
+/** Go Ninja sibling preview. Second child 10%, third and later 20%. Not applied to imported amounts. */
+export const GONINJA_FAMILY_DISCOUNT = {
+  secondChildPercent: 10,
+  thirdAndLaterPercent: 20,
+  campMinWeeks: 3,
+  campWeeksPercent: 5,
+} as const;
+
+const GONINJA_LOCATIONS = new Set(['goninjaW', 'goninjaV']);
+
+export function familyDiscountPercent(locationId: string, place: number): number {
+  if (place < 0) return 0;
+  if (GONINJA_LOCATIONS.has(locationId)) {
+    if (place === 1) return GONINJA_FAMILY_DISCOUNT.secondChildPercent;
+    if (place >= 2) return GONINJA_FAMILY_DISCOUNT.thirdAndLaterPercent;
+    return 0;
+  }
+  const rate = FAMILY_DISCOUNT_PERCENT[locationId];
+  if (rate == null || place < 2) return 0;
+  return rate;
+}
+
+/** Camps of 3 or more weeks at Go Ninja. Preview only. */
+export function campWeeksDiscountPercent(locationId: string, weeks: number): number {
+  if (!GONINJA_LOCATIONS.has(locationId)) return 0;
+  if (weeks >= GONINJA_FAMILY_DISCOUNT.campMinWeeks) return GONINJA_FAMILY_DISCOUNT.campWeeksPercent;
+  return 0;
+}
 
 function countsTowardFamily(status: FamilyMember['status']) {
   return status === 'active' || status === 'past_due';
@@ -375,16 +471,15 @@ export function familyDiscountPreview(members: FamilyMember[]): DiscountPreview[
     .sort((a, b) => a.startedOn.localeCompare(b.startedOn) || a.id.localeCompare(b.id));
   return members.map(m => {
     const place = paying.findIndex(p => p.id === m.id);
-    const rate = FAMILY_DISCOUNT_PERCENT[m.locationId];
-    const eligible = place >= 2 && rate != null;
-    const proposed = eligible
+    const rate = familyDiscountPercent(m.locationId, place);
+    const proposed = rate
       ? Math.round(m.currentAmountCents * (100 - rate) / 100)
       : m.currentAmountCents;
     return {
       id: m.id,
       currentAmountCents: m.currentAmountCents,
       proposedAmountCents: proposed,
-      percentOff: eligible ? rate : 0,
+      percentOff: rate,
       priceUnchanged: true,
     };
   });

@@ -79,8 +79,8 @@ export type PlannedFormerMember = {
   joinedOn: string | null;
 };
 
-export type PlannedPayment = PaymentHistoryRow & { locationId: string };
-export type PlannedBooking = BookingExportRow & { locationId: string };
+export type PlannedPayment = PaymentHistoryRow & { locationId: string; personKind?: string; gymdeskLeadId?: string };
+export type PlannedBooking = BookingExportRow & { locationId: string; personKind?: string };
 export type PlannedNote = MemberNoteExportRow & { locationId: string };
 export type PlannedProShop = ProShopExportRow & { locationId: string };
 export type PlannedWaiver = WaiverDocumentExportRow & { locationId: string };
@@ -100,6 +100,9 @@ export type PlannedCheckin = {
   className: string;
   program: string;
   instructor: string;
+  checkinTime?: string;
+  personKind?: string;
+  rankLevel?: string;
 };
 export type PlannedRank = {
   ref: string;
@@ -125,6 +128,7 @@ export type ArchivePlan = {
   emailOptOuts: PlannedOptOut[];
   smsOptOuts: PlannedOptOut[];
   formerCheckins: PlannedCheckin[];
+  otherCheckins: PlannedCheckin[];
   formerRanks: PlannedRank[];
   skipped: ArchiveSkip[];
   rejections: ExportRejection[];
@@ -142,7 +146,32 @@ export type ArchiveInput = {
   checkins?: CheckinRow[];
   ranks?: RankHistoryRow[];
   parserRejected?: ExportRejection[];
+  /** When set, ids resolve member then visitor then lead at the row's school. */
+  people?: ArchiveDirectoryPerson[];
 };
+
+export type ArchiveDirectoryPerson = {
+  id: string;
+  locationId: string;
+  kind: 'member' | 'visitor' | 'lead';
+  former?: boolean;
+};
+
+function directoryIndex(people: ArchiveDirectoryPerson[] | undefined): Map<string, ArchiveDirectoryPerson> | null {
+  if (!people) return null;
+  const map = new Map<string, ArchiveDirectoryPerson>();
+  for (const person of people) {
+    if (!person.id || !person.locationId) continue;
+    map.set(`${person.locationId}|${person.id}`, person);
+  }
+  return map;
+}
+
+function checkinRef(row: CheckinRow): string {
+  const classSlug = slug(row.className || row.program || 'class');
+  if (row.checkinTime) return `ci:${row.locationId}:${row.memberId}:${row.date}:${row.checkinTime}:${classSlug}`;
+  return `fci:${row.memberId}:${row.date}:${classSlug}`;
+}
 
 function slug(value: string): string {
   return String(value || '')
@@ -180,6 +209,7 @@ export function planGymdeskArchive(input: ArchiveInput): ArchivePlan {
     emailOptOuts: [],
     smsOptOuts: [],
     formerCheckins: [],
+    otherCheckins: [],
     formerRanks: [],
     skipped: [],
     rejections: [...(input.parserRejected || [])],
@@ -205,8 +235,30 @@ export function planGymdeskArchive(input: ArchiveInput): ArchivePlan {
     });
   }
 
+  const people = directoryIndex(input.people);
   for (const row of input.payments || []) {
-    if (!take(row.ref)) continue;
+    if (!take(row.ref)) {
+      if (people) skip(plan, 'payments', row.ref, 'dedup_duplicate_invoice');
+      continue;
+    }
+    if (people) {
+      if (!String(row.memberId || '').trim()) {
+        skip(plan, 'payments', row.ref, 'blank_person_id');
+        continue;
+      }
+      const hit = people.get(`${row.locationId}|${row.memberId}`);
+      if (!hit) {
+        skip(plan, 'payments', row.ref, 'person_not_in_export');
+        continue;
+      }
+      plan.payments.push({
+        ...row,
+        locationId: hit.locationId,
+        personKind: hit.kind,
+        gymdeskLeadId: hit.kind === 'lead' ? row.memberId : '',
+      });
+      continue;
+    }
     const person = roster.get(row.memberId);
     if (!person) {
       skip(plan, 'payments', row.ref, 'member_not_in_export');
@@ -221,7 +273,32 @@ export function planGymdeskArchive(input: ArchiveInput): ArchivePlan {
   }
 
   for (const row of input.bookings || []) {
-    if (!take(row.ref)) continue;
+    if (!take(row.ref)) {
+      if (people) skip(plan, 'bookings', row.ref, 'dedup_duplicate_invoice');
+      continue;
+    }
+    if (people) {
+      const rawId = row.memberId || row.leadId;
+      if (!String(rawId || '').trim()) {
+        skip(plan, 'bookings', row.ref, 'blank_person_id');
+        continue;
+      }
+      const hit = people.get(`${row.locationId}|${rawId}`);
+      if (!hit) {
+        skip(plan, 'bookings', row.ref, 'person_not_in_export');
+        continue;
+      }
+      const lead = hit.kind === 'lead';
+      plan.bookings.push({
+        ...row,
+        memberId: lead ? '' : rawId,
+        leadId: lead ? rawId : row.leadId,
+        kind: lead ? 'trial' : 'member',
+        personKind: hit.kind,
+        locationId: hit.locationId,
+      });
+      continue;
+    }
     if (row.kind === 'member' || row.memberId) {
       if (!roster.has(row.memberId)) {
         skip(plan, 'bookings', row.ref, 'member_not_in_export');
@@ -333,6 +410,37 @@ export function planGymdeskArchive(input: ArchiveInput): ArchivePlan {
   }
 
   for (const row of input.checkins || []) {
+    if (people) {
+      if (!String(row.memberId || '').trim()) {
+        skip(plan, 'checkins', row.memberId || 'blank', 'blank_person_id');
+        continue;
+      }
+      const hit = people.get(`${row.locationId}|${row.memberId}`);
+      if (!hit) {
+        skip(plan, 'checkins', row.memberId, 'person_not_in_export');
+        continue;
+      }
+      const ref = checkinRef(row);
+      if (!take(ref)) {
+        skip(plan, 'checkins', ref, 'dedup_same_class_same_day');
+        continue;
+      }
+      const planned: PlannedCheckin = {
+        ref,
+        memberId: row.memberId,
+        locationId: hit.locationId,
+        checkinOn: row.date,
+        className: row.className,
+        program: row.program,
+        instructor: row.instructor,
+        checkinTime: row.checkinTime,
+        personKind: hit.kind,
+        rankLevel: row.rankLevel,
+      };
+      if (hit.kind === 'member' && hit.former) plan.formerCheckins.push(planned);
+      else if (hit.kind !== 'member') plan.otherCheckins.push(planned);
+      continue;
+    }
     const person = roster.get(row.memberId);
     if (!person?.former) continue;
     const locationId = homeOf(roster, row.memberId, row.locationId);
@@ -730,6 +838,32 @@ export async function importGymdeskArchive(client: Db, input: ArchiveInput): Pro
       same: prev => same(prev, fields, Object.keys(fields)),
     });
     tally(summary, outcome);
+  }
+
+  for (const row of plan.otherCheckins || []) {
+    const linked = row.personKind === 'member' ? await memberUuid(client, cache, row.memberId) : null;
+    const saved = await client.query(
+      `insert into imported_checkins
+         (location_id, gymdesk_member_id, member_id, gymdesk_ref, checkin_on, class_name, program, instructor,
+          checkin_time, rank_level, person_kind, gymdesk_lead_id)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       on conflict (gymdesk_ref) do nothing`,
+      [
+        row.locationId,
+        row.personKind === 'lead' ? null : row.memberId,
+        linked,
+        row.ref,
+        row.checkinOn,
+        row.className || null,
+        row.program || null,
+        row.instructor || null,
+        row.checkinTime || null,
+        row.rankLevel || null,
+        row.personKind || 'member',
+        row.personKind === 'lead' ? row.memberId : null,
+      ],
+    );
+    tally(summary, saved.rowCount ? 'inserted' : 'unchanged');
   }
 
   for (const row of plan.formerRanks) {
