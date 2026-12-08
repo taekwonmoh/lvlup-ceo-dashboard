@@ -55,6 +55,8 @@ import { handlePayroll, isPayrollPath } from '../../src/payroll.ts';
 import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
 import { handleFamilyEnroll, isFamilyEnrollPath } from '../../src/family-enroll.ts';
 import { handleMembershipLifecycle, isMembershipLifecyclePath } from '../../src/membership-lifecycle.ts';
+import { handleHoldCancelStaff, handlePublicHoldCancel, isHoldCancelStaffPath, isPublicHoldCancelPath } from '../../src/scheduled-cancel.ts';
+import { chicagoToday } from '../../src/dates.ts';
 import { handlePlanCatalog, isPlanCatalogPath } from '../../src/plan-catalog.ts';
 import { handleAdminSettings, isAdminSettingsPath } from '../../src/admin-settings.ts';
 import { handleDiscounts, isDiscountPath } from '../../src/discounts.ts';
@@ -241,6 +243,15 @@ export type CrmRuntimeEnv = {
    *  row) and resumes after the window; nothing here charges a card, calls the
    *  gateway, writes an invoice, or moves money. */
   MEMBERSHIP_LIFECYCLE_ENABLED?: string;
+  /** CRM hold/cancel form path and future-dated cancel writes. Off ('0', default)
+   *  leaves the live form on Firebase: every write returns disabled and persists
+   *  nothing. Reads of an already-stored schedule stay available. Nothing here
+   *  charges a card, calls a gateway, or writes an invoice. */
+  HOLD_CANCEL_CRM_ENABLED?: string;
+  HOLD_CANCEL_NOTICE_DAYS?: string;
+  HOLD_CANCEL_NOTICE_ANCHOR?: string;
+  HOLD_CANCEL_HOLD_DAYS_EXTEND?: string;
+  HOLD_CANCEL_PRORATE_FINAL?: string;
   /** Member self-service rank correction (member rank & belt system). Off ('0')
    *  ships the write path dark: the self-report and instructor-confirm endpoints
    *  return disabled and write nothing. Reads stay available. Rank is a record;
@@ -803,6 +814,18 @@ export async function dispatchCrm(input: {
     }
     if (isPublicEnrollPath(method, parts)) {
       return await handlePublicEnroll({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
+    }
+    // Public hold/cancel intake. No auth. Off (HOLD_CANCEL_CRM_ENABLED '0') returns
+    // disabled and writes nothing, so lvlupma.com/hold-cancel keeps writing Firebase.
+    // On, the request lands in the staff queue. It does not approve, pause billing,
+    // or charge. Checked before the session so the form does not need a staff token.
+    if (isPublicHoldCancelPath(method, parts)) {
+      return handlePublicHoldCancel({
+        body: await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+        today: chicagoToday(),
+      });
     }
     if (isPublicPlatformPath(parts)) {
       const result = await platformCtx(null);
@@ -1566,6 +1589,23 @@ export async function dispatchCrm(input: {
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+      });
+    }
+    // Future-dated cancellations and the hold/cancel approval queue. Writes are
+    // staff-scoped and gated OFF by HOLD_CANCEL_CRM_ENABLED (default '0'): while
+    // off they return disabled and persist nothing, and the public form stays on
+    // Firebase. Reads (upcoming cancels, the member profile, the queue) stay
+    // available. Approving a cancel schedules it; approving a hold writes an
+    // approved hold for those dates. Nothing here charges or writes an invoice.
+    if (isHoldCancelStaffPath(method, parts)) {
+      return await handleHoldCancelStaff({
+        method,
+        parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+        today: chicagoToday(),
       });
     }
     // Plan-catalog admin (plan-catalog). The WRITE side of the plan model the

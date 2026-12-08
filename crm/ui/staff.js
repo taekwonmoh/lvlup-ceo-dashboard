@@ -306,7 +306,7 @@
     return true;
   }
 
-  if (location.hash === '#camp' || location.hash === '#academy' || location.hash === '#members') {
+  if (location.hash === '#camp' || location.hash === '#academy' || location.hash === '#members' || location.hash === '#cancels') {
     ui.tab = 'people';
     ui.peopleView = location.hash.slice(1);
   }
@@ -1408,6 +1408,7 @@
     if (view === 'reviews') return reviewsView();
     if (view === 'settings') return adminSettingsView();
     var head = studio ? studio.switcher(studioCtx()) : '';
+    if (view === 'cancels') return head + cancelsPage();
     if (view === 'metrics') return head + growth();
     if (view === 'map') return head + studentMapView();
     if (view === 'funnel') return head + conversionFunnelView();
@@ -1605,6 +1606,72 @@
       lifecycleAction('transfer', who, { toProgram: toProgram, toLocationId: toLocationId, toPlanId: toPlanId, effectiveOn: effectiveOn, reason: reason2 });
       return;
     }
+  }
+
+  function scheduledCancelPanel(who) {
+    if (!window.CrmScheduledCancel || !who || who.role === 'parent') return '';
+    var id = String(who.id || '');
+    var uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+    if (uuid && uiLib.dataMode() === 'live' && uiLib.token()) {
+      ui.cancelProfileLoaded = ui.cancelProfileLoaded || {};
+      if (!ui.cancelProfileLoaded[id]) {
+        ui.cancelProfileLoaded[id] = true;
+        uiLib.api('/v1/members/' + encodeURIComponent(id) + '/scheduled-cancel').then(function (res) {
+          if (!res.ok || !res.body || !res.body.cancels) return;
+          var hit = res.body.cancels.filter(function (item) { return item.scheduled && item.cancel; })[0];
+          if (!hit) return;
+          ui.cancelByMembership = ui.cancelByMembership || {};
+          ui.cancelByMembership[id] = hit.cancel;
+          if (ui.drawer === id) render();
+        });
+      }
+    }
+    var row = ui.cancelByMembership && (ui.cancelByMembership[id] || (who.membershipId && ui.cancelByMembership[who.membershipId])) || null;
+    return window.CrmScheduledCancel.profileHtml(row, esc);
+  }
+
+  function cancelsPage() {
+    if (!window.CrmScheduledCancel) return '';
+    if (!ui.cancelUpcoming) ui.cancelUpcoming = window.CrmScheduledCancel.sampleUpcoming();
+    if (!ui.cancelQueue) ui.cancelQueue = window.CrmScheduledCancel.sampleQueue();
+    if (uiLib.dataMode() === 'live' && uiLib.token() && !ui.cancelsLoaded) {
+      ui.cancelsLoaded = true;
+      uiLib.api('/v1/scheduled-cancellations').then(function (res) {
+        if (res.ok && res.body && res.body.cancellations) { ui.cancelUpcoming = res.body.cancellations; render(); }
+      });
+      uiLib.api('/v1/hold-cancel-requests').then(function (res) {
+        if (res.ok && res.body && res.body.requests) { ui.cancelQueue = res.body.requests; render(); }
+      });
+    }
+    return window.CrmScheduledCancel.pageHtml({ esc: esc, upcoming: ui.cancelUpcoming, queue: ui.cancelQueue });
+  }
+
+  function decideCancel(id, decision) {
+    var queue = ui.cancelQueue || [];
+    var row = queue.filter(function (item) { return item.id === id; })[0];
+    if (uiLib.dataMode() === 'live' && uiLib.token()) {
+      uiLib.api('/v1/hold-cancel-requests/' + encodeURIComponent(id) + '/decision', { method: 'POST', body: { decision: decision } }).then(function (res) {
+        if (res.status === 503) toast('ok', 'The CRM path is off. The form still writes to Firebase. Nothing was saved here.');
+        else if (res.ok) toast('ok', (decision === 'approved' ? 'Approved.' : 'Denied.') + ' Nothing was charged.');
+        else toast('bad', (res.body && res.body.error && res.body.error.message) || 'That decision was not saved.');
+        ui.cancelsLoaded = false;
+      });
+      return;
+    }
+    if (row) row.status = decision === 'approved' ? 'approved' : 'denied';
+    if (decision === 'approved' && row && row.kind === 'cancel') {
+      ui.cancelUpcoming = (ui.cancelUpcoming || []).concat([{
+        id: 'preview-' + id,
+        locationId: row.locationId,
+        effectiveOn: row.requestedOn || row.earliestOn,
+        earliestOn: row.earliestOn,
+        receivedOn: row.receivedOn,
+        status: 'scheduled',
+        reason: row.reason,
+      }]);
+    }
+    toast('ok', 'Preview only. The CRM path is off, so this did not write to the CRM or to Firebase.');
+    render();
   }
 
   function memberLifecyclePanel(who) {
@@ -2237,6 +2304,7 @@
       cardUpdateLinkPanel(who) +
       paymentToolsPanel(who) +
       memberLifecyclePanel(who) +
+      scheduledCancelPanel(who) +
       incidentsPanel(who) +
       (next ? '<button type="button" class="big primary" data-act="book-next" data-id="' + esc(next.id) + '">Book into ' + esc(next.title) + '</button>' : '<p class="quiet">No open class this week for this program.</p>') +
       '</div></div>';
@@ -6671,6 +6739,7 @@
     if (act === 'life-open') { ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-cancel') { ui.lifeForm = ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-submit') { lifecycleSubmit(el.getAttribute('data-kind') || ''); return; }
+    if (act === 'cancel-decide') { decideCancel(el.getAttribute('data-id'), el.getAttribute('data-decision')); return; }
     if (act === 'pay-edit') { ui.editPay = true; render(); return; }
     if (act === 'pay-save') { savePay(); return; }
     if (act === 'pay-undo') { delete store.paymentPreview[ui.drawer]; ui.editPay = false; save(); toast('ok', 'Draft restored. Nothing was charged.'); return; }

@@ -122,6 +122,8 @@ The current Firebase row is richer than staff use (agreement text, eligibility, 
 
 Dashboard fields staff already edit (`completedBy`, `cancelDate`, `retentionNotes`, `resumeDate`) map to columns here. The bridge phase keeps writing `ceo/cancellationRequests` so the current Holds page does not go blank.
 
+`scheduled_cancellations` is the future date itself: one open row per membership, `effective_on` on or after `earliest_completion_on`, status `scheduled`, `withdrawn`, or `executed`. Execute sets the membership to `cancelled` and clears `next_bill_on`. `hold_cancel_requests` is the CRM copy of the public form (hold or cancel, `pending` / `approved` / `denied`). It is written only when `HOLD_CANCEL_CRM_ENABLED` is on. Until then the form keeps writing Firebase. Approving a cancel creates the scheduled row. Approving a hold creates an approved `holds` row for those dates. Neither path creates an invoice.
+
 ## Invoices, charges, profiles
 
 `invoices`: membership, location, `period_start`, `period_end`, `status` (`draft`, `open`, `paid`, `void`, `uncollectible`), `total_cents`. Unique on `(membership_id, period_start)` where status is not void.
