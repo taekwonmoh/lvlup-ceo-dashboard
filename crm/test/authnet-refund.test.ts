@@ -249,6 +249,11 @@ function makeMock() {
       return families.has(String(params[0])) ? { rows: [{ id: params[0] }], rowCount: 1 } : empty;
     }
     if (q.includes('pg_advisory_xact_lock')) return empty;
+    if (q.includes("kind = 'void'")) {
+      const [loc, orig] = params as [string, string];
+      const hit = rows.find(r => r.kind === 'void' && r.location_id === loc && r.original_trans_id === orig);
+      return hit ? { rows: [hit], rowCount: 1 } : empty;
+    }
     if (q.includes('select coalesce(sum(amount_cents)')) {
       const [loc, orig] = params as [string, string];
       const matching = rows.filter(r => r.kind === 'refund' && r.location_id === loc && r.original_trans_id === orig);

@@ -12,13 +12,17 @@ import {
   buildCreateCustomerPaymentProfileRequest,
   buildCreateCustomerProfileRequest,
   buildRefundProfileRequest,
+  buildVoidRequest,
   createCimProfile,
+  resolveChargeGateway,
   submitCharge,
   submitRefund,
+  submitVoid,
   type ChargeResult,
   type CreateCimProfileResult,
   type RefundResult,
   type SubmitChargeDeps,
+  type VoidResult,
 } from './authorize.ts';
 
 // Re-exported so existing importers (payment-link.ts, platform-api.ts) keep
@@ -70,10 +74,8 @@ export type ChargeBody = {
 export type ChargeSink = (request: unknown) => void;
 
 /**
- * Shared gate for both the preview builder and the live-sandbox submitter.
- * Refuses a card payload, refuses unless the charge flag is on and the mode is
- * sandbox, refuses live, and requires an existing CIM profile id. Returns the
- * validated profile ids and the declared (off-body) profile type.
+ * Preview gate. Sandbox body only. Live mode is refused here so a preview never
+ * looks like a production request. The submitter uses `guardChargeSubmit`.
  */
 function guardCharge(env: ChargeEnv, body: ChargeBody): {
   customerProfileId: string;
@@ -120,22 +122,40 @@ export function prepareCharge(env: ChargeEnv, body: ChargeBody, sink?: ChargeSin
 }
 
 /**
- * Actually submit a CIM profile charge against the Authorize.net SANDBOX.
- * Same gate as `prepareCharge` (card payload refused, charges flag + sandbox
- * required, live refused, existing CIM profile id required), then hands off to
- * `submitCharge`, which reads real credentials from env and POSTs to the
- * sandbox endpoint. Default off → the gate throws before any network call.
- *
- * On approval returns the submitter's structured result plus the declared
- * profile type. On a decline or gateway error it throws the `CrmError` that
- * `submitCharge` raised (carrying the gateway code in `details.gatewayCode`).
+ * Submit gate. Same checks as the preview, except the host follows
+ * `resolveChargeGateway`: sandbox by default, live only when the mode and the
+ * live acknowledgement are both set. Throws before any network call otherwise.
+ */
+function guardChargeSubmit(env: ChargeEnv, body: ChargeBody): {
+  customerProfileId: string;
+  paymentProfileId: string;
+  paymentProfileType: 'card' | 'bank' | null;
+} {
+  if (findCardPayload(body)) {
+    throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. Use Accept.js.');
+  }
+  resolveChargeGateway(env);
+  const customerProfileId = String(body.customerProfileId || '');
+  const paymentProfileId = String(body.paymentProfileId || '');
+  if (!/^\d{1,12}$/.test(customerProfileId) || !/^\d{1,12}$/.test(paymentProfileId)) {
+    throw new CrmError(400, 'profile_required', 'An existing CIM profile id is required.');
+  }
+  const paymentProfileType = body.paymentProfileType === 'bank' || body.paymentProfileType === 'card'
+    ? body.paymentProfileType
+    : null;
+  return { customerProfileId, paymentProfileId, paymentProfileType };
+}
+
+/**
+ * Submit a CIM profile charge. Default off. Sandbox unless live mode is fully
+ * armed. On a decline it throws the `CrmError` from `submitCharge`.
  */
 export async function attemptCharge(
   env: ChargeEnv,
   body: ChargeBody,
   deps: SubmitChargeDeps = {},
 ): Promise<ChargeResult & { paymentProfileType: 'card' | 'bank' | null }> {
-  const { customerProfileId, paymentProfileId, paymentProfileType } = guardCharge(env, body);
+  const { customerProfileId, paymentProfileId, paymentProfileType } = guardChargeSubmit(env, body);
   const result = await submitCharge(
     env,
     {
@@ -246,12 +266,37 @@ export function prepareRefund(env: ChargeEnv, body: RefundBody, sink?: ChargeSin
  * type. On a decline or gateway error it throws the `CrmError` that `submitRefund`
  * raised (carrying the gateway code in `details.gatewayCode`).
  */
+function guardRefundSubmit(env: ChargeEnv, body: RefundBody): {
+  customerProfileId: string;
+  paymentProfileId: string;
+  refTransId: string;
+  paymentProfileType: 'card' | 'bank' | null;
+} {
+  if (findCardPayload(body)) {
+    throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. A refund references the prior transaction.');
+  }
+  resolveChargeGateway(env);
+  const customerProfileId = String(body.customerProfileId || '');
+  const paymentProfileId = String(body.paymentProfileId || '');
+  if (!/^\d{1,12}$/.test(customerProfileId) || !/^\d{1,12}$/.test(paymentProfileId)) {
+    throw new CrmError(400, 'profile_required', 'An existing CIM profile id is required.');
+  }
+  const refTransId = String(body.refTransId || '');
+  if (!/^\d{1,20}$/.test(refTransId)) {
+    throw new CrmError(400, 'bad_ref_trans', 'A numeric original transaction id is required to refund.');
+  }
+  const paymentProfileType = body.paymentProfileType === 'bank' || body.paymentProfileType === 'card'
+    ? body.paymentProfileType
+    : null;
+  return { customerProfileId, paymentProfileId, refTransId, paymentProfileType };
+}
+
 export async function attemptRefund(
   env: ChargeEnv,
   body: RefundBody,
   deps: SubmitChargeDeps = {},
 ): Promise<RefundResult & { paymentProfileType: 'card' | 'bank' | null }> {
-  const { customerProfileId, paymentProfileId, refTransId, paymentProfileType } = guardRefund(env, body);
+  const { customerProfileId, paymentProfileId, refTransId, paymentProfileType } = guardRefundSubmit(env, body);
   const result = await submitRefund(
     env,
     {
@@ -266,6 +311,78 @@ export async function attemptRefund(
     deps,
   );
   return { ...result, paymentProfileType };
+}
+
+export type VoidBody = {
+  refTransId?: string;
+  /** Full original amount. A smaller amount is a refund, not a void. */
+  amountCents?: number;
+  originalAmountCents?: number;
+  invoiceNumber?: string;
+  apiLoginId?: string;
+  locationId?: string;
+  merchantLocationId?: string;
+  cardNumber?: string;
+  cvv?: string;
+  pan?: string;
+};
+
+/**
+ * Void an unsettled transaction on the same merchant. Partial amounts are
+ * refused. Default off, same host rules as a charge.
+ */
+export async function attemptVoid(
+  env: ChargeEnv,
+  body: VoidBody,
+  deps: SubmitChargeDeps = {},
+): Promise<VoidResult> {
+  if (findCardPayload(body)) {
+    throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. A void references the prior transaction.');
+  }
+  resolveChargeGateway(env);
+  const refTransId = String(body.refTransId || '');
+  if (!/^\d{1,20}$/.test(refTransId)) {
+    throw new CrmError(400, 'bad_ref_trans', 'A numeric original transaction id is required to void.');
+  }
+  const original = Number(body.originalAmountCents);
+  if (!Number.isInteger(original) || original <= 0) {
+    throw new CrmError(400, 'original_amount_required', 'A void must carry the original payment amount.');
+  }
+  if (body.amountCents != null && Number(body.amountCents) !== original) {
+    throw new CrmError(400, 'partial_void', 'A void reverses the whole transaction. Use a refund for a partial amount.');
+  }
+  return submitVoid(
+    env,
+    {
+      apiLoginId: body.apiLoginId,
+      merchantLocationId: merchantIdFor(body),
+      refTransId,
+      invoiceNumber: String(body.invoiceNumber || 'void'),
+    },
+    deps,
+  );
+}
+
+/** Preview of a void body. Does not call the network. Sandbox gate only. */
+export function prepareVoid(env: ChargeEnv, body: VoidBody, sink?: ChargeSink) {
+  if (findCardPayload(body)) {
+    throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. A void references the prior transaction.');
+  }
+  if (env.BILLING_CHARGES_ENABLED !== '1') {
+    throw new CrmError(403, 'charges_disabled', 'Charging is off.');
+  }
+  authorizeMode(env);
+  if (env.AUTHORIZENET_LIVE === '1') {
+    throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off.');
+  }
+  const refTransId = String(body.refTransId || '');
+  const request = buildVoidRequest({
+    apiLoginId: body.apiLoginId || 'sandbox-login',
+    refTransId,
+    invoiceNumber: String(body.invoiceNumber || 'void'),
+  });
+  if (env.BILLING_CHARGE_SINK === 'mock' && sink) sink(request);
+  return { submitted: false as const, mode: 'sandbox' as const, request };
 }
 
 // ---------------------------------------------------------------------------

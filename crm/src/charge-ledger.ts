@@ -7,11 +7,11 @@
  * updates it after. The unique key is (membership_id, period_on).
  *
  * A school is chargeable only when merchant_accounts says live_billing_enabled,
- * billing_paused is false, and environment is sandbox. live_billing_enabled
- * defaults false. billing_paused is the kill switch: setting it true pauses
- * one school without a redeploy and without turning the global charge flag on.
- * Neither flag selects Authorize.net live mode. Live mode stays refused in
- * authorize.ts / charge-gate.ts.
+ * billing_paused is false, and environment matches the process mode. Sandbox
+ * runs charge sandbox schools. A live run (AUTHORIZENET_MODE=live and
+ * AUTHORIZENET_LIVE=1, plus the charge flag) charges schools whose environment
+ * is live. live_billing_enabled defaults false. billing_paused is the kill
+ * switch. The school-gates route still cannot flip a school to live.
  *
  * This module never calls the network and never accepts a card number.
  */
@@ -20,6 +20,7 @@ import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
 import { CrmError } from './errors.ts';
 import type { Queryable } from './payment-link.ts';
+import { asDay } from './dates.ts';
 import { isUuid, type SqlPool } from './query.ts';
 
 export type SchoolGate = {
@@ -30,7 +31,7 @@ export type SchoolGate = {
 
 export type ChargeClaim = {
   claimed: boolean;
-  reason: 'inserted' | 'already_charged' | 'in_flight' | 'retried';
+  reason: 'inserted' | 'already_charged' | 'in_flight' | 'retried' | 'retry_exhausted' | 'retry_not_due' | 'retry_unscheduled';
 };
 
 const GATE_SELECT =
@@ -40,18 +41,22 @@ function asBool(value: unknown): boolean {
   return value === true;
 }
 
-export function schoolChargeAllowed(gate: SchoolGate | undefined): boolean {
+export function schoolChargeAllowed(gate: SchoolGate | undefined, mode: 'sandbox' | 'live' = 'sandbox'): boolean {
   if (!gate) return false;
   if (gate.paused) return false;
   if (!gate.liveEnabled) return false;
-  if (gate.environment !== 'sandbox') return false;
-  return true;
+  return gate.environment === mode;
 }
 
-export function schoolBlockReason(gate: SchoolGate | undefined): string {
+export function schoolBlockReason(gate: SchoolGate | undefined, mode: 'sandbox' | 'live' = 'sandbox'): string {
   if (!gate) return 'school_billing_off';
   if (gate.paused) return 'school_paused';
-  if (gate.environment !== 'sandbox') return 'school_environment_live';
+  if (!gate.liveEnabled) return 'school_billing_off';
+  if (gate.environment !== mode) {
+    return mode === 'sandbox' && gate.environment === 'live'
+      ? 'school_environment_live'
+      : 'school_environment_mismatch';
+  }
   return 'school_billing_off';
 }
 
@@ -92,6 +97,8 @@ export async function claimChargePeriod(
     periodOn: string;
     invoiceNumber: string;
     amountCents: number;
+    /** Run date. A scheduled retry is claimed only when this is on or after retry_on. */
+    asOf?: string;
   },
 ): Promise<ChargeClaim> {
   if (!isUuid(input.membershipId)) {
@@ -114,17 +121,25 @@ export async function claimChargePeriod(
   if (inserted.rowCount) return { claimed: true, reason: 'inserted' };
 
   const existing = await client.query(
-    `select status from billing_charge_ledger
+    `select status, automatic_retries, needs_staff, retry_on from billing_charge_ledger
      where membership_id = $1 and period_on = $2::date
      for update`,
     [input.membershipId, input.periodOn],
   );
-  const status = String(existing.rows[0]?.status || '');
+  const prior = existing.rows[0] || {};
+  const status = String(prior.status || '');
   if (status === 'failed') {
+    const retries = Number(prior.automatic_retries ?? 0);
+    const needsStaff = prior.needs_staff === true;
+    const retryOn = asDay(prior.retry_on);
+    if (needsStaff || retries >= 1) return { claimed: false, reason: 'retry_exhausted' };
+    if (!retryOn || !input.asOf) return { claimed: false, reason: 'retry_unscheduled' };
+    if (input.asOf < retryOn) return { claimed: false, reason: 'retry_not_due' };
     const retry = await client.query(
       `update billing_charge_ledger
          set status = 'pending', invoice_number = $3, amount_cents = $4, updated_at = now(),
-             gateway_trans_id = null, gateway_code = null, failure_reason = null
+             gateway_trans_id = null, gateway_code = null, failure_reason = null,
+             automatic_retries = 1
        where membership_id = $1 and period_on = $2::date and status = 'failed'
        returning id`,
       [input.membershipId, input.periodOn, input.invoiceNumber, input.amountCents],
@@ -145,11 +160,22 @@ export async function finishChargePeriod(
     gatewayTransId?: string | null;
     gatewayCode?: string | null;
     failureReason?: string | null;
+    automaticRetries?: number | null;
+    needsStaff?: boolean | null;
+    retryOn?: string | null;
+    discountCents?: number | null;
+    feeCents?: number | null;
   },
 ): Promise<void> {
   await client.query(
     `update billing_charge_ledger
-       set status = $3, gateway_trans_id = $4, gateway_code = $5, failure_reason = $6, updated_at = now()
+       set status = $3, gateway_trans_id = $4, gateway_code = $5, failure_reason = $6,
+           automatic_retries = coalesce($7, automatic_retries),
+           needs_staff = coalesce($8, needs_staff),
+           retry_on = $9,
+           discount_cents = coalesce($10, discount_cents),
+           fee_cents = coalesce($11, fee_cents),
+           updated_at = now()
      where membership_id = $1 and period_on = $2::date and status = 'pending'`,
     [
       input.membershipId,
@@ -158,6 +184,11 @@ export async function finishChargePeriod(
       outcome.gatewayTransId ?? null,
       outcome.gatewayCode ?? null,
       safeReason(outcome.failureReason),
+      outcome.automaticRetries ?? null,
+      outcome.needsStaff ?? null,
+      outcome.retryOn ?? null,
+      outcome.discountCents ?? null,
+      outcome.feeCents ?? null,
     ],
   );
 }

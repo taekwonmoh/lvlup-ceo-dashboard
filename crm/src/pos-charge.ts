@@ -9,16 +9,18 @@
  *   - POST /v1/pos/charge      → validate the cart, return the priced draft + the
  *                                per-category breakdown. GATED by POS_CHARGES_ENABLED.
  *
- * This endpoint NEVER charges a card. Default (POS_CHARGES_ENABLED !== '1') it
- * returns { disabled: true, persisted: false, charged: false } with the validated
- * draft so staff can preview the cart. Even with the flag on it returns
- * charged: false — the processor call + ledger write (via charge-gate / charge-ledger,
- * which stay gated by BILLING_CHARGES_ENABLED and sandbox-only) is a separate,
- * out-of-scope step. Staff/admin only.
+ * Default (POS_CHARGES_ENABLED !== '1') it returns a priced draft and does not
+ * charge. With only that flag on, the cart is still not charged. A charge runs
+ * only when BILLING_CHARGES_ENABLED is also on, against a stored CIM profile,
+ * with an idempotency key. Staff/admin only. No card number is accepted.
  */
 import { CrmError } from './errors.ts';
 import { assertStaff, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
+import { isLocationId } from './automations.ts';
+import { chargeStoredProfile, type CollectEnv } from './billing-collect.ts';
+import type { ClaimStore } from './gateway-claim.ts';
+import type { FeeConfig, PayMethod } from './billing-rules.ts';
 
 export type PosChargeEnv = {
   /** Gates persistence of a POS charge. Default off. While off, draft-only. */
@@ -184,13 +186,15 @@ export function isPosChargePath(method: string, parts: string[]): boolean {
   return false;
 }
 
-export function handlePosCharge(input: {
+export async function handlePosCharge(input: {
   method: string;
   parts: string[];
   actor: Actor | null;
   body: Record<string, unknown>;
-  env: PosChargeEnv;
-}): { status: number; body: unknown } {
+  env: PosChargeEnv & CollectEnv;
+  store?: ClaimStore;
+  fetch?: typeof fetch;
+}): Promise<{ status: number; body: unknown }> {
   const { method, parts, actor, body, env } = input;
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
@@ -215,17 +219,47 @@ export function handlePosCharge(input: {
       },
     };
   }
-  // Flag on: the cart is accepted, but this endpoint still does not charge or
-  // persist. The processor call + ledger write stay behind BILLING_CHARGES_ENABLED
-  // (sandbox only) and are a separate step — so we report the priced draft and that
-  // nothing has been charged yet.
+  // POS on, billing still off: the cart is accepted and nothing is charged.
+  if (env.BILLING_CHARGES_ENABLED !== '1') {
+    return {
+      status: 200,
+      body: {
+        enabled: true as const,
+        persisted: false as const,
+        charged: false as const,
+        pending: true as const,
+        draft,
+      },
+    };
+  }
+  if (!isLocationId(draft.locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+  const payMethod: PayMethod = body.method === 'bank' ? 'bank' : 'card';
+  const fee = body.fee && typeof body.fee === 'object' ? body.fee as FeeConfig : null;
+  const result = await chargeStoredProfile(env, {
+    idempotencyKey: body.idempotencyKey == null ? undefined : String(body.idempotencyKey),
+    customerProfileId: body.customerProfileId == null ? undefined : String(body.customerProfileId),
+    paymentProfileId: body.paymentProfileId == null ? undefined : String(body.paymentProfileId),
+    listCents: draft.totalCents,
+    invoiceNumber: String(body.invoiceNumber || 'pos'),
+    locationId: draft.locationId,
+    method: payMethod,
+    fee,
+    runOn: body.runOn == null ? undefined : String(body.runOn),
+  }, { store: input.store, fetch: input.fetch });
   return {
-    status: 200,
+    status: result.outcome === 'failed' ? 402 : 200,
     body: {
       enabled: true as const,
-      persisted: false as const,
-      charged: false as const,
-      pending: true as const,
+      persisted: result.submitted || result.duplicate || result.inFlight,
+      charged: result.charged,
+      pending: !result.charged,
+      duplicate: result.duplicate,
+      inFlight: result.inFlight,
+      needsStaff: result.needsStaff,
+      staffReason: result.staffReason,
+      transactionId: result.transactionId,
+      outcome: result.outcome,
+      priced: result.priced,
       draft,
     },
   };
