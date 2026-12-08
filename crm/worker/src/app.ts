@@ -117,6 +117,7 @@ export function healthBody(env: CrmWorkerEnv, db: DbStatus) {
     bookingEnabled: env.BOOKING_ENABLED || '0',
     waiverEnforcement: '0',
     configuredWaiverEnforcement: env.WAIVER_ENFORCEMENT_ENABLED || '0',
+    waiverBinding: env.WAIVER_BINDING_ENABLED === '1' ? '1' : '0',
     qboFlag: env.QBO_ENABLED || '0',
     qboSyncFlag: env.QBO_SYNC_ENABLED || '0',
     automationDelivery: '0',

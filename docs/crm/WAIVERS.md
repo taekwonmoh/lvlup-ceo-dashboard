@@ -1,8 +1,10 @@
 # Waivers
 
-Dry-run replacement for GymDesk documents and waivers, ahead of the January 1, 2027 cutover. Staff keep one library. Memberships, events, and parties pick waivers up from rules. A person signs in the browser. Nothing in this build writes Firebase, Supabase, or GymDesk, and nothing is emailed or texted.
+Replacement for GymDesk documents and waivers, ahead of the January 1, 2027 cutover. Staff keep one library. Memberships, events, and parties pick waivers up from rules. A person signs in the browser.
 
-`WAIVER_ENFORCEMENT_ENABLED` stays `0`. This build never blocks a booking. The preview still shows the prompt so staff can see who is missing a signature.
+Two flags default off. `WAIVER_BINDING_ENABLED` is the one that stores a real signature. While it is `0`, signing stays a dry run in this browser (and, if `WAIVER_SIGN_PERSIST_ENABLED=1`, a `dry_run=true` preview row). Nothing in this build writes Firebase, live Storage, GymDesk, or Supabase project `xxyndswrierztzdbjvrd`, and nothing is emailed or texted.
+
+`WAIVER_ENFORCEMENT_ENABLED` stays `0`. A stored signature does not block a booking. The preview still shows the prompt so staff can see who is missing a signature.
 
 This is not legal advice. The consent sentence is sample ESIGN/UETA-style wording for the preview. Counsel should review the real waiver text before anyone relies on it.
 
@@ -71,7 +73,7 @@ A school chip or a brand chip writes an override for that scope only. A Verona c
 
 The signing screen is one scrollable waiver per child, with initials or a checkbox on each marked section. The signer draws on the canvas (finger or mouse) or types a name. A minor needs a guardian first and last name and a relationship: Parent, Guardian, or Grandparent. One submit can include several children. They share one `signerGroupId`, one guardian, and one signature. Each child gets their own document hash, because the merged text is different.
 
-The record stores:
+The preview record stores:
 
 - the drawn signature as a PNG when the pad was used, or the typed name
 - template version id
@@ -81,11 +83,23 @@ The record stores:
 - SHA-256 of the merged waiver text and version id
 - consent accepted
 
+A **binding** record (`WAIVER_BINDING_ENABLED=1`, and a database pool) stores all of the following, and the route refuses with `database_unavailable` if the flag is on and there is no database:
+
+- the exact merged waiver text that was signed, plus `version_id` and the version number
+- the signer’s typed name and the drawn signature (both are required)
+- for a minor, the guardian’s name and relationship (`Parent`, `Guardian`, or `Grandparent`). An adult’s relationship is blank and the typed name matches the adult
+- timestamp, IP, and user agent
+- `document_hash`, the SHA-256 of that exact text
+- `record_hash`, a tamper-evident SHA-256 over the text, the version, the typed name, the drawn signature, the relationship, the timestamp, the IP, and the user agent. Changing any of those without the hash fails a check
+- the PDF bytes and `pdf_sha256`
+
+The PDF is downloaded at `GET /v1/waivers/signed/{id}?format=pdf`. It prints the version, the names, the relationship, the time, the IP, the user agent, both hashes, the exact text, and the drawn mark.
+
 The consent text:
 
 > I agree that this electronic signature is the same as a handwritten signature under the federal ESIGN Act and the Uniform Electronic Transactions Act (UETA). I can ask the school for a paper copy. This is sample text in a preview. It is not legal advice.
 
-`printHtml` returns a print-ready HTML document for that version. A PDF renderer is not in this build. The HTML is the signed copy.
+`printHtml` returns a print-ready HTML document for the preview. The binding PDF is the downloadable copy. The HTML remains the preview copy.
 
 Names, waiver text, and signatures reject `tel:`, `sms:`, and phone-number shapes. Sample names only.
 
@@ -108,6 +122,10 @@ requiredWaivers({
 
 The result is `{ required, missing, resign, satisfied, prompt, enforced: false, persisted: false, dryRun: true, sends: false }`.
 
+Staff see the same status on the member profile: **Waiver current**, **Waiver missing**, or **Waiver outdated** (signed an older version that now requires a new signature). Settings → Waiver rules → **Outstanding** lists those members. `GET /v1/waivers/outstanding` and `GET /v1/waivers/status?memberId=` return the same split. When binding storage is on, signatures in `waiver_signed_records` count toward that status.
+
+Publishing a version with **Require a new signature** leaves the old row in place and marks anyone on an older version outdated. Publishing without that box keeps the older signature. The old row’s hash still verifies against the text that was signed.
+
 Check-in uses the person’s membership waivers. An event or party waiver is also included when that context is present. Membership waivers follow the person. Event and party-guest waivers follow that event or party, so a signature for one party does not cover the next.
 
 Callers:
@@ -119,7 +137,7 @@ Callers:
 
 ## API
 
-Flags stay off. Responses include `enforced: false`, `persisted: false`, and `sends: false` even if `WAIVER_ENFORCEMENT_ENABLED=1`. The next GET still returns the seed. The preview keeps edits in this browser.
+`WAIVER_ENFORCEMENT_ENABLED` stays off in responses (`enforced: false`) even if the variable is `1`. `WAIVER_BINDING_ENABLED` defaults off. When it is on, `POST /v1/waivers/sign` writes a binding row and returns `dryRun: false`, `binding: true`, `persisted: true`. The preview keeps library edits in this browser.
 
 Staff (`Authorization` bearer, staff or admin):
 
@@ -131,7 +149,10 @@ Staff (`Authorization` bearer, staff or admin):
 - `POST /v1/waivers/required`
 - `POST /v1/waivers/sign`
 - `GET /v1/waivers/documents?memberId=avery`
-- `GET /v1/waivers/signed/{id}`
+- `GET /v1/waivers/signed/{id}` and `GET /v1/waivers/signed/{id}?format=pdf`
+- `GET /v1/waivers/outstanding`
+- `GET /v1/waivers/status?memberId=avery`
+- `GET /v1/waivers/imports?memberId=avery` and `POST /v1/waivers/imports` (archive key only; the flag must be on to save)
 
 Public, sample members only, no session:
 
@@ -139,13 +160,22 @@ Public, sample members only, no session:
 - `POST /v1/public/waivers/sign`
 - `GET /v1/public/waivers/documents?memberId=avery`
 
-`GET /v1/health` reports `waiverEnforcement: "0"`.
+`GET /v1/health` reports `waiverEnforcement: "0"` and `waiverBinding` (`"0"` unless `WAIVER_BINDING_ENABLED=1`).
 
 ## Schema
 
-`crm/migrations/026_waivers.sql` adds `waiver_templates`, `waiver_template_versions`, `waiver_rules`, `waiver_item_overrides`, and `waiver_signatures`. Row level security is on. `crm_app` can select. There is no insert policy and no anon policy. `waiver_signatures.dry_run` must stay true.
+`crm/migrations/026_waivers.sql` adds `waiver_templates`, `waiver_template_versions`, `waiver_rules`, `waiver_item_overrides`, and `waiver_signatures`. Row level security is on. `crm_app` can select. There is no insert policy and no anon policy. `waiver_signatures.dry_run` must stay true. That table is the preview store.
 
-Do not apply this file to Supabase project `xxyndswrierztzdbjvrd` or any other live database. The ordered copy for a new empty project is `crm/supabase/migrations/20261201000026_waivers.sql`.
+`crm/migrations/110_waiver_binding_records.sql` adds `waiver_signed_records` (`dry_run` must be false) and `member_waiver_imports`. The import table stores an archive key for a GymDesk PDF, not the bytes. Both files stay in the repo until Mike applies them to the **new** CRM database. Do not apply either file to Supabase project `xxyndswrierztzdbjvrd` or any other live database. The ordered copy for the preview tables on a new empty project is `crm/supabase/migrations/20261201000026_waivers.sql`.
+
+## What flips at cutover
+
+1. Apply `crm/migrations/110_waiver_binding_records.sql` to the new CRM database only. Do not apply it to `xxyndswrierztzdbjvrd`, live Firebase, or GymDesk.
+2. Set `WAIVER_BINDING_ENABLED=1`. New signatures then write `waiver_signed_records` with the exact text, both signature marks, the guardian relationship, the time, the IP, the user agent, both hashes, and the PDF.
+3. Leave `WAIVER_ENFORCEMENT_ENABLED` at `0` until check-in should actually stop for a missing waiver. Binding storage does not block a booking.
+4. Turn `WAIVER_SIGN_PERSIST_ENABLED` off once binding is on. That flag only writes preview rows.
+5. Attach imported GymDesk waiver PDFs with `POST /v1/waivers/imports` and an archive key such as `archive/waivers/sample-avery.pdf`. The file itself stays outside git.
+6. Counsel still reviews the real waiver text before anyone relies on a signature. The consent sentence in this repo is sample wording.
 
 ## Preview
 
