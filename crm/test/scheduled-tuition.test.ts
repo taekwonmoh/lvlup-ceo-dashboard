@@ -187,7 +187,8 @@ test('database rows use the plan price after the membership discount', async () 
   const report = scheduledTuitionReport({ ...source, locationId: 'waunakee', months: 1, asOf: '2026-11-24' });
   assert.equal(report.fixture, false);
   assert.equal(report.lvlup && report.lvlup.current.scheduledCents, 10000);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
+  assert.equal(calls.some(sql => sql.includes('scheduled_cancellations')), true);
 });
 
 test('school selector remembers a valid school and drops one the login cannot see', () => {

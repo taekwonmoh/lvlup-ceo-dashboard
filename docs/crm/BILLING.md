@@ -93,7 +93,7 @@ All of these must be true:
 
 Rows that fail the last four are blocked and listed. They are not drafted. The charge does not look up a CIM profile by GymDesk member id.
 
-`pending_cancel` still drafts through `earliest_completion_on`. A period that starts on or after the completion date is not created.
+`pending_cancel` still drafts through the effective date. A period that starts on or after that date is not created. The effective date is `earliest_completion_on` (received + 30 calendar days) or a later staff-chosen date, never an earlier one. `billingDecision` uses `cancelEffectiveOn` when a schedule exists, and `cancelReceivedOn` otherwise.
 
 ## Proration
 
@@ -116,6 +116,14 @@ A requested or denied hold does nothing to the job.
 Hold fee: no invoice while `hold_fee_policy.enabled` is false. The proposed $15 is 1500 cents in the website code and is explicitly not approved. If it is later enabled, it is its own monthly (or 4-week) invoice with `kind = hold_fee`, it does not satisfy notice-period tuition, and it is credited back on overlapping notice days only under the approved draft.
 
 A hold cannot be retroactive. The API rejects `start_on` before today for a new request, same as `/api/hold-cancel`.
+
+## Scheduled cancellation
+
+Staff, or an approved request, can set a future cancel date. The schedule can be moved later or undone until the effective date. On that date, execute sets the membership to `cancelled` and clears `next_bill_on`. It does not create an invoice. The unpublished prorated final charge stays off (`HOLD_CANCEL_PRORATE_FINAL` is `0`); turning that flag on only marks the charge deferred.
+
+The notice policy defaults are 30 calendar days from the written request, and days already spent on hold are recorded without lengthening the clock. `HOLD_CANCEL_NOTICE_ANCHOR=approval` counts from the staff decision instead. `HOLD_CANCEL_HOLD_DAYS_EXTEND=1` adds those prior hold days. Both stay at the safer defaults until Mike decides.
+
+The public form still writes Firebase while `HOLD_CANCEL_CRM_ENABLED` is `0`. The CRM path stores the request for staff to approve or deny. Approving a cancel creates the schedule above. Approving a hold writes an approved `holds` row for the requested dates, which is what pauses those drafts. A requested or denied row does not.
 
 ## Failures, retries, dunning
 
@@ -196,7 +204,7 @@ Webhooks get missed. A nightly job pulls settled batches per merchant (`getSettl
 - Use ARB.
 - Charge a membership whose `biller` is `gymdesk`.
 - Charge a period covered by `paid_through_on`. A prepaid membership with rollover enabled is still skipped until `paid_through_on`. On or after that date the shadow draft follows the rollover cadence. See [ROLLOVER-CREDITS-REFERRALS.md](ROLLOVER-CREDITS-REFERRALS.md).
-- Auto-complete a cancellation.
+- Auto-complete a public-form request. A staff-scheduled cancel executes only when its effective date has arrived, and that step still creates no invoice.
 - Apply the unpublished hold-fee or notice-tuition formula.
 - Charge a membership with no card on file, a manual payment, or a blank GymDesk member id. Those rows are blocked and listed before the run.
 - Charge an imported January draft that has no confirmed CIM profile on that school’s merchant, or use a GymDesk member id as the merchant customer id at charge time.

@@ -21,6 +21,8 @@ export type TuitionMembership = {
   /** Net tuition in cents. Processing fees are not part of this number. */
   amountCents: number;
   endsOn?: string | null;
+  /** Drafts on or after this date are not created. A scheduled cancellation. */
+  cancelEffectiveOn?: string | null;
   kind?: TuitionKind;
   /** Ignored. A pass-through fee is never added to scheduled tuition. */
   feeCents?: number;
@@ -208,9 +210,15 @@ function draftsFor(row: TuitionMembership, from: string, through: string, holds:
   if (!row.amountCents || row.amountCents < 0) return [];
   if (row.cadence === 'prepaid_term') return [];
   return draftDates({ anchor: row.anchor, cadence: row.cadence, from, through }).filter(day => {
+    if (row.cancelEffectiveOn && day >= row.cancelEffectiveOn) return false;
     if (row.endsOn && day > row.endsOn) return false;
     return !held(holds, row.id, day);
   });
+}
+
+/** Draft dates the tuition report would schedule. Same filter as the report. */
+export function tuitionDraftDays(row: TuitionMembership, from: string, through: string, holds: TuitionHold[] = []): string[] {
+  return draftsFor(row, from, through, holds);
 }
 
 function blankMonth(key: string, currentKey: string): TuitionMonth {
@@ -426,6 +434,22 @@ select membership_id::text as membership_id,
  where status in ('approved', 'active')
 `;
 
+const CANCEL_SQL = `
+select membership_id::text as membership_id,
+       effective_on::text as effective_on,
+       status::text as status
+  from scheduled_cancellations
+ where status = 'scheduled'
+`;
+
+function scheduledCancelEffective(row: Record<string, unknown>): { membershipId: string; effectiveOn: string } | null {
+  if (String(row.status || '') !== 'scheduled') return null;
+  const membershipId = row.membership_id == null ? '' : String(row.membership_id);
+  const effectiveOn = asDay(row.effective_on);
+  if (!membershipId || !effectiveOn) return null;
+  return { membershipId, effectiveOn };
+}
+
 export async function loadTuitionSource(db: Querier): Promise<{
   memberships: TuitionMembership[];
   holds: TuitionHold[];
@@ -434,8 +458,25 @@ export async function loadTuitionSource(db: Querier): Promise<{
   try {
     const members = await db.query(MEMBER_SQL);
     const holds = await db.query(HOLD_SQL);
+    const memberships = members.rows.map(tuitionMembershipFromRow);
+    try {
+      const cancels = await db.query(CANCEL_SQL);
+      const byId = new Map<string, string>();
+      for (const row of cancels.rows) {
+        const hit = scheduledCancelEffective(row);
+        if (hit) byId.set(hit.membershipId, hit.effectiveOn);
+      }
+      for (const row of memberships) {
+        const effective = byId.get(row.id);
+        if (effective) row.cancelEffectiveOn = effective;
+      }
+    } catch (err) {
+      const code = err && typeof err === 'object' ? (err as { code?: string }).code : '';
+      // The table is added by migration 111, which is not applied on older databases.
+      if (code !== '42P01') throw err;
+    }
     return {
-      memberships: members.rows.map(tuitionMembershipFromRow),
+      memberships,
       holds: holds.rows.map(tuitionHoldFromRow),
       fixture: false,
     };

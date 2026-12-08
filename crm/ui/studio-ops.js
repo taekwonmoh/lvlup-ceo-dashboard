@@ -861,14 +861,14 @@
 
   function switcher(ctx) {
     var esc = ctx.esc;
-    var views = [['members', 'Members'], ['camp', 'Camp'], ['academy', 'Academy'], ['leads', 'Leads'], ['photos', 'Photos'], ['referrals', 'Referrals'], ['map', 'Map'], ['funnel', 'Funnel'], ['belttest', 'Testing events'], ['metrics', 'Metrics'], ['retention', 'Retention'], ['testing', 'Testing'], ['report', 'Report'], ['quizzes', 'Quizzes'], ['growth', 'Growth']];
+    var views = [['members', 'Members'], ['cancels', 'Cancels'], ['camp', 'Camp'], ['academy', 'Academy'], ['leads', 'Leads'], ['photos', 'Photos'], ['referrals', 'Referrals'], ['map', 'Map'], ['funnel', 'Funnel'], ['belttest', 'Testing events'], ['metrics', 'Metrics'], ['retention', 'Retention'], ['testing', 'Testing'], ['report', 'Report'], ['quizzes', 'Quizzes'], ['growth', 'Growth']];
     var current = views[0];
     var chips = views.map(function (view) {
       var on = ctx.ui.peopleView === view[0];
       if (on) current = view;
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" role="menuitem" data-act="people-view" data-view="' + view[0] + '">' + esc(view[1]) + '</button>';
     }).join('');
-    // A native <details> dropdown: the picker collapses the 15 views into one button, and it
+    // A native <details> dropdown: the picker collapses the people views into one button, and it
     // re-closes automatically on re-render (the markup is replaced after a pick). The buttons
     // keep their existing data-act="people-view" wiring.
     return '<details class="people-switch"><summary class="people-switch-btn"><span class="ps-current">' + esc(current[1]) + '</span><span class="ps-chev" aria-hidden="true">▾</span></summary>' +
@@ -1326,6 +1326,7 @@
       else if (ctx.ui.peopleView === 'camp') history.replaceState(null, '', '#camp');
       else if (ctx.ui.peopleView === 'academy') history.replaceState(null, '', '#academy');
       else if (ctx.ui.peopleView === 'members') history.replaceState(null, '', '#members');
+      else if (ctx.ui.peopleView === 'cancels') history.replaceState(null, '', '#cancels');
       ctx.render();
       return true;
     }

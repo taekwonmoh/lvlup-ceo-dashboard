@@ -236,7 +236,7 @@ test('scheduled tuition is read-only and stays inside the login schools', async 
   let sawMembers = false;
   const pool = stubPool(async (sql: string) => {
     if (sql.includes('from holds')) return { rows: [], rowCount: 0 };
-    sawMembers = sql.includes('from memberships');
+    if (sql.includes('from memberships')) sawMembers = true;
     return {
       rows: [{
         id: 'm1',

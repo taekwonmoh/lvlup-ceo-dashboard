@@ -177,6 +177,7 @@
     if (!row.amountCents || row.amountCents < 0) return [];
     if (row.cadence === "prepaid_term") return [];
     return draftDates({ anchor: row.anchor, cadence: row.cadence, from, through }).filter((day) => {
+      if (row.cancelEffectiveOn && day >= row.cancelEffectiveOn) return false;
       if (row.endsOn && day > row.endsOn) return false;
       return !held(holds, row.id, day);
     });
