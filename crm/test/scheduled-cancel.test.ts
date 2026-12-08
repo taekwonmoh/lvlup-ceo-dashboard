@@ -569,7 +569,7 @@ test('staff routes reject a guardian, another school, a phone, and a card', asyn
 
 test('the migration stays in the repo and the flag ships off', () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-  const sql = readFileSync(join(root, 'migrations/110_scheduled_cancellations.sql'), 'utf8');
+  const sql = readFileSync(join(root, 'migrations/111_scheduled_cancellations.sql'), 'utf8');
   assert.match(sql, /scheduled_cancellations/);
   assert.match(sql, /hold_cancel_requests/);
   assert.match(sql, /xxyndswrierztzdbjvrd/);

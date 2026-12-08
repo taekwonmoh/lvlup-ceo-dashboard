@@ -472,7 +472,7 @@ export async function loadTuitionSource(db: Querier): Promise<{
       }
     } catch (err) {
       const code = err && typeof err === 'object' ? (err as { code?: string }).code : '';
-      // The table is added by migration 110, which is not applied on older databases.
+      // The table is added by migration 111, which is not applied on older databases.
       if (code !== '42P01') throw err;
     }
     return {
