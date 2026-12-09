@@ -7,8 +7,9 @@
 -- Record-only. It does not charge, does not write memberships, and does not
 -- write the live charges or invoices tables.
 --
--- Numbered 120. 001-119 are used. The next migration must be 121_*.
--- A file that reuses 120 fails crm/test/migration-numbers.test.ts.
+-- Numbered 123. 120 and 121 are the merchant-account migrations.
+-- 122 is the outbound message log. The next migration must be 124_*.
+-- A file that reuses 123 fails crm/test/migration-numbers.test.ts.
 -- Do not apply this file to Supabase project xxyndswrierztzdbjvrd
 -- or any other live database. Do not deploy it.
 
