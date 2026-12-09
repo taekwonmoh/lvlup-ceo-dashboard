@@ -2,6 +2,12 @@
 -- sandbox token, cannot read member_notes. That includes a note on a sibling
 -- enrolled at the other brand. School staff still read notes for their schools.
 -- visibility stays 'staff' (see 026_profile_editing.sql).
+--
+-- Numbered 124. 120 and 121 are the merchant-account migrations.
+-- 122 is the outbound message log and 123 is the GymDesk history capture.
+-- The next migration must be 125_*.
+-- Do not apply this file to Supabase project xxyndswrierztzdbjvrd
+-- or any other live database. Do not deploy it.
 
 create or replace function crm_private.can_read_note(p_member uuid, p_lead uuid, p_family uuid)
 returns boolean
