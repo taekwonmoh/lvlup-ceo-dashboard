@@ -83,10 +83,12 @@ export async function sendViaTwilio(msg: SmsMessage, deps: TwilioDeps): Promise<
     throw new CrmError(500, 'sms_credentials_missing', 'A Twilio Account SID and Auth Token are required to send SMS.');
   }
 
-  // A sending identity is required: PREFER the messaging service, else a from-number
-  // (adapter config first, then one the choke point passed on the message).
-  const messagingServiceSid = (deps.messagingServiceSid || '').trim();
-  const fromNumber = (deps.from || msg.from || '').trim();
+  // A sending identity is required. A SID on the message (one school) wins over
+  // the adapter default. A From on the message wins over the adapter default
+  // when no SID was chosen. The adapter default still prefers its own service
+  // over its own From, which is the 10DLC path.
+  const messagingServiceSid = (msg.messagingServiceSid || deps.messagingServiceSid || '').trim();
+  const fromNumber = (msg.from || deps.from || '').trim();
   if (!messagingServiceSid && !fromNumber) {
     throw new CrmError(500, 'sms_sender_identity_missing', 'A Twilio Messaging Service SID or From number is required.');
   }
