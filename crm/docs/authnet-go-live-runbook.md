@@ -97,18 +97,20 @@ The source types are `SubmitChargeEnv` (`authorize.ts`) and `ChargeEnv`
 `AUTHORIZENET_TRANSACTION_KEY`, the per-account `__<ACCOUNT>` variants (below), and
 `ChargeEnv` adds `BILLING_CHARGE_SINK`.
 
-### 2.1 Four merchant accounts (multi-account routing)
+### 2.1 Six merchant accounts (multi-account routing)
 
-There are **four** Authorize.net accounts, not one. The canonical map is
+There are **six** Authorize.net accounts, one per school. The canonical map is
 `MERCHANT_ROUTES` in `crm/src/billing.ts` (and mirrored for display in
 `financials.ts` `MERCHANT_META` and in the front-end `CrmUi.merchantAccountFor`):
 
-| Account id | Schools that draft on it |
+| Account id | School that drafts on it |
 |------------|--------------------------|
-| `waunakee` | LVLUP Waunakee **and** Go Ninja Waunakee (`goninjaW`) |
-| `eastmad`  | LVLUP East Madison |
-| `verona`   | LVLUP Verona **and** Go Ninja Verona (`goninjaV`) |
+| `waunakee` | LVLUP Waunakee |
+| `eastmad` | LVLUP East Madison |
+| `verona` | LVLUP Verona |
 | `deforest` | LVLUP DeForest |
+| `goninja_waunakee` | Go Ninja Waunakee (`goninjaW`) |
+| `goninja_verona` | Go Ninja Verona (`goninjaV`) |
 
 Every charge, refund, and card-vault is routed to the correct account from the
 member's school: `merchantAccountFor(locationId).merchantLocationId` →
@@ -117,13 +119,14 @@ credentials. `recurring-billing` passes the member's `locationId` automatically;
 `member-billing` self-pay/card routes to the account the stored CIM profile already
 lives under.
 
-**Per-account credential vars** — suffix the base var with the UPPERCASED account
-id. The unsuffixed base var is the fallback for any account with no suffixed var
-(so a single-account setup still works). Set, per account you go live on:
+**Per-account credential vars** — suffix the base var with `merchantEnvSuffix`
+(uppercased account id, underscores kept). The unsuffixed base var is the
+fallback for any account with no suffixed var (so a single-account setup still
+works). Names only. Values stay out of git. The six slots are:
 
-- `AUTHORIZENET_API_LOGIN_ID__<ACCOUNT>` (e.g. `…__WAUNAKEE`, `…__EASTMAD`, `…__VERONA`, `…__DEFOREST`)
-- `AUTHORIZENET_TRANSACTION_KEY__<ACCOUNT>`
-- `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__<ACCOUNT>`
+- `AUTHORIZENET_API_LOGIN_ID__WAUNAKEE`, `__EASTMAD`, `__VERONA`, `__DEFOREST`, `__GONINJA_WAUNAKEE`, `__GONINJA_VERONA`
+- `AUTHORIZENET_TRANSACTION_KEY__WAUNAKEE`, `__EASTMAD`, `__VERONA`, `__DEFOREST`, `__GONINJA_WAUNAKEE`, `__GONINJA_VERONA`
+- `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__WAUNAKEE`, `__EASTMAD`, `__VERONA`, `__DEFOREST`, `__GONINJA_WAUNAKEE`, `__GONINJA_VERONA`
 
 `merchantCredentials(env, merchantLocationId)` in `authorize.ts` does the lookup;
 a missing credential for a routed account **fails closed** with
@@ -140,7 +143,7 @@ a missing credential for a routed account **fails closed** with
 **Accept.js (public, client-side)** — a card must be tokenized with the **same**
 account's public keys it will be vaulted into. `window.CRM_ACCEPT` accepts either
 the single-account `{ clientKey, apiLoginId }` or a multi-account shape:
-`{ default: {clientKey, apiLoginId}, byAccount: { waunakee:{…}, eastmad:{…}, verona:{…}, deforest:{…} } }`.
+`{ default: {clientKey, apiLoginId}, byAccount: { waunakee:{…}, eastmad:{…}, verona:{…}, deforest:{…}, goninja_waunakee:{…}, goninja_verona:{…} } }`.
 `CrmUi.acceptConfig(merchantLocationId)` picks the member's account; `member.js`
 passes the account the member's card/home school resolves to.
 

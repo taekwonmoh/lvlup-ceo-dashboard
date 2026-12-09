@@ -29,6 +29,11 @@ export function netTuitionCents(amountCents: number, discountBps: number) {
 export type ShadowMember = {
   memberId: string;
   locationId: string;
+  /** Keeps a second plan from collapsing into the first when the member id matches. */
+  plan?: string;
+  membershipId?: string;
+  /** Cash, check, or ACH manual. Listed for staff. Not drafted. */
+  manualPayment?: boolean;
   status: 'active' | 'hold' | 'pending_cancel' | 'cancelled' | 'past_due' | 'trial';
   biller: 'gymdesk' | 'lvlup';
   nextBillOn: string | null;
@@ -65,6 +70,9 @@ function lineBase(member: ShadowMember, merchantLocationId: string, amountCents:
 export function classifyMember(member: ShadowMember, on: string): ShadowLine {
   const merchantLocationId = merchantAccountFor(member.locationId).merchantLocationId;
   const amountCents = netTuitionCents(member.amountCents, member.discountBps);
+  if (member.manualPayment) {
+    return lineBase(member, merchantLocationId, amountCents, 'manual_payment', 'skip');
+  }
   const credits = member.credits || [];
   if (member.prepaid) {
     const cadence = normalizeRolloverCadence(member.rolloverCadence);
@@ -85,6 +93,9 @@ export function classifyMember(member: ShadowMember, on: string): ShadowLine {
     }
     const gross = netTuitionCents(member.rolloverAmountCents ?? member.amountCents, member.discountBps);
     const applied = applyTuitionCredits(gross, on, credits);
+    if (!(applied.chargeAmountCents > 0)) {
+      return lineBase(member, merchantLocationId, 0, 'skipped_zero', 'skip');
+    }
     return lineBase(member, merchantLocationId, applied.chargeAmountCents, 'would_charge', 'charge', {
       grossCents: applied.grossCents,
       creditAppliedCents: applied.creditAppliedCents,
@@ -112,6 +123,9 @@ export function classifyMember(member: ShadowMember, on: string): ShadowLine {
     return lineBase(member, merchantLocationId, amountCents, reason, 'skip');
   }
   const applied = applyTuitionCredits(amountCents, on, credits);
+  if (!(applied.chargeAmountCents > 0)) {
+    return lineBase(member, merchantLocationId, 0, 'skipped_zero', 'skip');
+  }
   return lineBase(member, merchantLocationId, applied.chargeAmountCents, 'would_charge', 'charge', {
     grossCents: applied.grossCents,
     creditAppliedCents: applied.creditAppliedCents,
@@ -148,8 +162,9 @@ export function compareShadowDay(input: {
   const lines = input.members
     .map(m => classifyMember(m, input.on))
     .filter(line => line.merchantLocationId === input.merchantLocationId);
-  const charges = new Map(lines.filter(l => l.action === 'charge').map(l => [l.memberId, l]));
-  const skips = new Map(lines.filter(l => l.action === 'skip').map(l => [l.memberId, l]));
+  const chargeLines = lines.filter(l => l.action === 'charge');
+  const skipLines = lines.filter(l => l.action === 'skip');
+  const usedCharges = new Set<ShadowLine>();
   const payments = input.payments.filter(p =>
     p.on === input.on
     && p.status === 'approved'
@@ -158,14 +173,15 @@ export function compareShadowDay(input: {
   const amountMismatch: ShadowReport['amountMismatch'] = [];
   const wouldOnly: ShadowReport['wouldOnly'] = [];
   const gymdeskOnly: ShadowReport['gymdeskOnly'] = [];
-  const seen = new Set<string>();
   for (const pay of payments) {
-    seen.add(pay.memberId);
-    const charge = charges.get(pay.memberId);
-    const skip = skips.get(pay.memberId);
+    const open = chargeLines.filter(line => line.memberId === pay.memberId && !usedCharges.has(line));
+    const charge = open.find(line => line.amountCents === pay.amountCents) || open[0];
+    const skip = skipLines.find(line => line.memberId === pay.memberId);
     if (charge && charge.amountCents === pay.amountCents) {
+      usedCharges.add(charge);
       matched.push({ memberId: pay.memberId, amountCents: pay.amountCents });
     } else if (charge) {
+      usedCharges.add(charge);
       amountMismatch.push({ memberId: pay.memberId, ourCents: charge.amountCents, gymdeskCents: pay.amountCents });
     } else {
       gymdeskOnly.push({
@@ -175,8 +191,8 @@ export function compareShadowDay(input: {
       });
     }
   }
-  for (const charge of charges.values()) {
-    if (!seen.has(charge.memberId)) wouldOnly.push({ memberId: charge.memberId, amountCents: charge.amountCents });
+  for (const charge of chargeLines) {
+    if (!usedCharges.has(charge)) wouldOnly.push({ memberId: charge.memberId, amountCents: charge.amountCents });
   }
   return {
     on: input.on,
