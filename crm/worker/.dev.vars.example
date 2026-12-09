@@ -79,7 +79,14 @@ RESEND_API_KEY= # Resend API key re_... (blank = email stays dry-run/off)
 # default. These may instead live in wrangler.jsonc vars in prod.
 # RESEND_FROM= # shared default, e.g. "LVLUP <noreply@mail.lvlupma.com>"
 # RESEND_FROM_LVLUP= # LVLUP brand sender, e.g. "LVLUP Martial Arts <noreply@mail.lvlupma.com>"
-# RESEND_FROM_GONINJA= # Go Ninja brand sender, e.g. "Go Ninja <noreply@mail.goninja...>"
+# RESEND_FROM_GONINJA= # Go Ninja brand sender, e.g. "Go Ninja <noreply@mail.goninjama.com>"
+# Per-school From (non-secret). Unset uses the placeholder in school-senders.ts.
+# RESEND_FROM_WAUNAKEE=
+# RESEND_FROM_EASTMAD=
+# RESEND_FROM_VERONA=
+# RESEND_FROM_DEFOREST=
+# RESEND_FROM_GONINJAW=
+# RESEND_FROM_GONINJAV=
 
 # ---- Twilio SMS provider (optional locally) ----
 # The Twilio Auth Token. SECRET — in prod this is `wrangler secret put TWILIO_AUTH_TOKEN`,
@@ -92,9 +99,24 @@ TWILIO_ACCOUNT_SID= # Twilio Account SID AC... (blank = SMS stays dry-run/off)
 # Sending identity: PREFER the Messaging Service SID (MG...) for 10DLC routing; the
 # per-brand from-numbers (E.164) are the fallback. All non-secret. These may instead
 # live in wrangler.jsonc vars in prod.
-# TWILIO_MESSAGING_SERVICE_SID= # preferred, e.g. "MG0123..."
-# TWILIO_FROM_LVLUP= # LVLUP brand sender number, e.g. "+16085550001"
-# TWILIO_FROM_GONINJA= # Go Ninja brand sender number, e.g. "+16085550002"
+# TWILIO_MESSAGING_SERVICE_SID= # preferred shared MG SID, not a phone number
+# Per-school Messaging Service SID (preferred) or From. Numbers stay in Twilio, not in git.
+# TWILIO_MESSAGING_SERVICE_SID_WAUNAKEE=
+# TWILIO_MESSAGING_SERVICE_SID_EASTMAD=
+# TWILIO_MESSAGING_SERVICE_SID_VERONA=
+# TWILIO_MESSAGING_SERVICE_SID_DEFOREST=
+# TWILIO_MESSAGING_SERVICE_SID_GONINJAW=
+# TWILIO_MESSAGING_SERVICE_SID_GONINJAV=
+# TWILIO_MESSAGING_SERVICE_SID_LVLUP=
+# TWILIO_MESSAGING_SERVICE_SID_GONINJA=
+# TWILIO_FROM_WAUNAKEE=
+# TWILIO_FROM_EASTMAD=
+# TWILIO_FROM_VERONA=
+# TWILIO_FROM_DEFOREST=
+# TWILIO_FROM_GONINJAW=
+# TWILIO_FROM_GONINJAV=
+# TWILIO_FROM_LVLUP=
+# TWILIO_FROM_GONINJA=
 # Inbound STOP/START webhook. The route POST /v1/webhooks/twilio-inbound is
 # DISABLED (404) unless TWILIO_AUTH_TOKEN (above) is set — it reuses it as the
 # X-Twilio-Signature HMAC-SHA1 key. Unlike outbound SMS, the inbound route is NOT
@@ -128,5 +150,10 @@ TWILIO_ACCOUNT_SID= # Twilio Account SID AC... (blank = SMS stays dry-run/off)
 # QBO_ENABLED=0
 # QBO_SYNC_ENABLED=0
 # AUTOMATION_DELIVERY_ENABLED=0
+# EMAIL_DELIVERY_ENABLED=0
+# SMS_DELIVERY_ENABLED=0
+# OUTBOUND_MODE=test
+# QUIET_HOURS_START=21:00
+# QUIET_HOURS_END=08:00
 # PUSH_DELIVERY_ENABLED=0
 # WEBHOOK_DELIVERY_ENABLED=0

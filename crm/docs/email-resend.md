@@ -1,10 +1,11 @@
 # Resend Email — Setup & Go-Live Runbook
 
-**Status: documentation + adapter only.** This file provisions nothing, verifies no
-domain, and sets no secret. The CRM ships an email sender that is **gated OFF by
-default** and sends nothing until `AUTOMATION_DELIVERY_ENABLED=1` **and** a Resend
-domain is verified and a test send passes. Every account, DNS, and key step below is
-**Mike's** — done with his own Resend account and DNS provider.
+**Status: adapter wired, flag off.** This file provisions nothing, verifies no
+domain, and sets no secret. Transactional email (receipts, notices, confirmations,
+staff codes) goes through `deliverOutbound` and stays off until
+`EMAIL_DELIVERY_ENABLED=1`. Journey mail still uses `AUTOMATION_DELIVERY_ENABLED`,
+which stays `0`. See [docs/crm/OUTBOUND.md](../../docs/crm/OUTBOUND.md). Every
+account, DNS, and key step below is **Mike's**.
 
 > **Mike already uses Resend** for his other venture (Junbi). The LVLUP / Go Ninja
 > sending domains can be **added to that same Resend account** (Resend supports many

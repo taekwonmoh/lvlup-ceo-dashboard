@@ -1,10 +1,12 @@
 # Twilio SMS — Setup & Go-Live Runbook
 
-**Status: documentation + adapter only.** This file provisions nothing, registers no
-campaign, and sets no secret. The CRM ships an SMS sender that is **gated OFF by
-default** and sends nothing until `AUTOMATION_DELIVERY_ENABLED=1` **and** an approved
-Twilio sending identity is linked and a test SMS passes. Every Twilio-console step
-below is **Mike's**, done with his own Twilio account.
+**Status: adapter wired, flag off.** This file provisions nothing, registers no
+campaign, and sets no secret. Transactional SMS goes through `deliverOutbound` and
+stays off until `SMS_DELIVERY_ENABLED=1`. Journey SMS still uses
+`AUTOMATION_DELIVERY_ENABLED`, which stays `0`. Inbound STOP/HELP is signature-checked
+and is 404 until `TWILIO_AUTH_TOKEN` is set. See
+[docs/crm/OUTBOUND.md](../../docs/crm/OUTBOUND.md). Every Twilio-console step below
+is **Mike's**.
 
 > **Mike already has APPROVED Twilio accounts for this**, with **10DLC cleared on his
 > side** (A2P brand + campaign registered). So the long registration/approval wait is

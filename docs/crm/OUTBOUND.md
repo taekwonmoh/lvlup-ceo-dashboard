@@ -1,0 +1,113 @@
+# Outbound email and SMS
+
+Wired and off. Go-live is **31 December 2026**. API keys are due **14 December 2026**. This pull request does not put a key in git, does not send a message, and does not apply a migration.
+
+Nothing here is applied to Supabase project `xxyndswrierztzdbjvrd`, live Firebase, or GymDesk. Do not deploy the Worker from this change.
+
+The journey catalog in [AUTOMATIONS-AND-MESSAGING.md](AUTOMATIONS-AND-MESSAGING.md) stays dry-run. `AUTOMATION_DELIVERY_ENABLED` stays `0`. Receipts, notices, confirmations, and staff codes use their own flags.
+
+## What sends
+
+| Kind | When | Channels |
+|---|---|---|
+| `receipt` | A payment is recorded | Email, SMS |
+| `payment_failed` | A decline. Copy says the charge retries **once**, 3 days later (`BILLING_DECLINE_RETRY_DELAY=3d`). After that retry fails, the copy says it was the one automatic retry. | Email, SMS |
+| `booking_confirmation` | A class is booked | Email, SMS |
+| `trial_confirmation` | A trial is booked | Email, SMS |
+| `staff_2fa` | A staff sign-in code. Not held for quiet hours. Not blocked by a member opt-out. The code is not written to the log. Email goes only to the signed-in staff address. A texted code stays on the allowlist until a staff mobile is stored on the login. | Email, SMS |
+
+`POST /v1/outbound/messages` renders the template on the server. Callers do not send a free-form body. `GET /v1/outbound/status` shows the flags, the six From lines, and whether SMS identity is configured. It does not show a key or a number.
+
+Providers: Resend (`crm/src/email-resend.ts`) and Twilio (`crm/src/sms-twilio.ts`), behind `deliverOutbound` in `crm/src/outbound.ts`.
+
+## Flags (all default off)
+
+| Var | Default | Go-live |
+|---|---|---|
+| `EMAIL_DELIVERY_ENABLED` | `0` | `1` on 31 Dec, after a test send to the allowlist |
+| `SMS_DELIVERY_ENABLED` | `0` | `1` on 31 Dec, after a test send to the allowlist |
+| `OUTBOUND_MODE` | `test` | `live` on 31 Dec, on the production Worker only |
+| `AUTOMATION_DELIVERY_ENABLED` | `0` | Leave `0`. This is the journey catalog, not these templates. |
+| `PUSH_DELIVERY_ENABLED` | `0` | Leave `0` |
+| `WEBHOOK_DELIVERY_ENABLED` | `0` | Leave `0` |
+| `QUIET_HOURS_START` / `QUIET_HOURS_END` | `21:00` / `08:00` | America/Chicago. Member SMS inside the window is logged `deferred` and sent by `POST /v1/outbound/flush` after the end. Email is not held. |
+
+`0`, unset, and any value other than `1` are off. Off means the provider is not called.
+
+## Allowlist while parked or in test
+
+`OUTBOUND_MODE` other than `live`, and `CRM_PARKED=1` even if mode is `live`, deliver only to `CRM_PARKED_ALLOWLIST`. Every other recipient is stored as `dropped` / `allowlist` and is not sent. The list is comma-separated emails and SMS recipients, lowercase. Put Mike's address there. Do not commit it.
+
+A second send with the same idempotency key does not go out again.
+
+## Opt-out, STOP, and HELP
+
+- A per-member opt-out, or a row in `message_suppressions`, blocks every member template on that channel, including receipts.
+- `POST /v1/webhooks/twilio-inbound` verifies `X-Twilio-Signature` (HMAC-SHA1, constant-time) before it writes. `STOP` / `STOPALL` / `UNSUBSCRIBE` / `CANCEL` / `END` / `QUIT` suppress the sender. `START` / `YES` / `UNSTOP` lift it. `HELP` / `INFO` change nothing; the carrier answers HELP for a registered 10DLC campaign, and this app does not send a second reply.
+- The inbound route is **404 until `TWILIO_AUTH_TOKEN` is set**. It is not gated by `SMS_DELIVERY_ENABLED`, so STOP is recorded before outbound SMS is turned on.
+- Set `TWILIO_INBOUND_WEBHOOK_URL` to the exact public URL Twilio signs when a proxy rewrites the host.
+
+## Message log
+
+`crm/migrations/120_outbound_message_log.sql` creates `outbound_message_log`. Row level security is on. There is no client policy, so only the service role used by the Worker can read it. Apply this file with the rest of `crm/migrations/` to the **new** CRM database. Do not apply it to `xxyndswrierztzdbjvrd`.
+
+The log stores kind, channel, school, status, a short reason, and a preview. A staff code is stored as the words "Staff sign-in code." Quiet-hours SMS keep a payload until flush, then the payload is cleared.
+
+## Per-school From
+
+| School | Placeholder From |
+|---|---|
+| LVLUP Waunakee | `LVLUP Waunakee <waunakee@mail.lvlupma.com>` |
+| LVLUP East Madison | `LVLUP East Madison <eastmad@mail.lvlupma.com>` |
+| LVLUP Verona | `LVLUP Verona <verona@mail.lvlupma.com>` |
+| LVLUP DeForest | `LVLUP DeForest <deforest@mail.lvlupma.com>` |
+| Go Ninja Waunakee | `Go Ninja Waunakee <waunakee@mail.goninjama.com>` |
+| Go Ninja Verona | `Go Ninja Verona <verona@mail.goninjama.com>` |
+
+`RESEND_FROM_WAUNAKEE`, `RESEND_FROM_EASTMAD`, `RESEND_FROM_VERONA`, `RESEND_FROM_DEFOREST`, `RESEND_FROM_GONINJAW`, and `RESEND_FROM_GONINJAV` replace a placeholder. They are not secrets. The domain in the address must be verified in Resend or the send fails.
+
+SMS uses, in order, `TWILIO_MESSAGING_SERVICE_SID_<SCHOOL>`, `TWILIO_FROM_<SCHOOL>`, the brand service (`TWILIO_MESSAGING_SERVICE_SID_LVLUP` or `_GONINJA`), then `TWILIO_MESSAGING_SERVICE_SID`. A Messaging Service SID is the 10DLC path. Numbers stay in Twilio. They are not written into this repo or into public website copy.
+
+## Secrets and env (Mike, by 14 Dec)
+
+Secrets, `wrangler secret put` only. Never in git, never in `vars`, never printed.
+
+| Secret | Purpose |
+|---|---|
+| `RESEND_API_KEY` | Resend sending key (`re_...`), Sending access scope |
+| `TWILIO_AUTH_TOKEN` | Twilio Basic-auth password and the inbound signature key |
+
+Non-secret config. Set before either delivery flag is turned on.
+
+| Var | Purpose |
+|---|---|
+| `TWILIO_ACCOUNT_SID` | `AC...`. Not a secret. |
+| `TWILIO_MESSAGING_SERVICE_SID` and the per-school or per-brand SIDs above | Approved 10DLC routing |
+| `TWILIO_FROM_*` | Only if a school sends from a number instead of a Messaging Service |
+| `RESEND_FROM_*` | Verified From, if it differs from the placeholder |
+| `CRM_PARKED_ALLOWLIST` | Mike's email and the test SMS recipient, for the test Worker |
+| `TWILIO_INBOUND_WEBHOOK_URL` | Exact URL Twilio signs |
+| `CRM_PUBLIC_BASE_URL`, `UNSUBSCRIBE_MAILTO` | Marketing one-click unsubscribe. These templates are transactional and do not use it. |
+| `BILLING_DECLINE_RETRY_DELAY` | Already `3d` |
+
+DNS (Mike, at the DNS host, records copied from the Resend dashboard): SPF, DKIM, and DMARC for each sending domain. Details and the rotation steps are in [crm/docs/email-resend.md](../../crm/docs/email-resend.md) and [crm/docs/sms-twilio.md](../../crm/docs/sms-twilio.md).
+
+## A2P 10DLC — what to confirm
+
+Mike's Twilio account is already described as approved. Before `SMS_DELIVERY_ENABLED=1`, confirm the campaign that will carry this traffic, or register one. Do not put the EIN, a sample number, or a brand id in git. Keep them in Twilio and in Mike's notes.
+
+Provide or confirm:
+
+1. **Brand.** Legal business name, EIN, business type, website, and the address The Campaign Registry has on the brand. One brand can cover both LVLUP and Go Ninja if that is how the approved brand was filed; otherwise one brand per legal entity.
+2. **Campaign use case.** Mixed account notifications: payment receipts, a failed-payment notice, class and trial confirmations, and staff one-time codes. Not marketing. If the approved campaign is marketing-only, these templates need a separate low-volume or account-notification campaign.
+3. **Sample messages.** Use the templates in `crm/src/outbound-templates.ts`. Each sample includes the school name and, for anything other than the staff code, the opt-out is the carrier STOP keyword rather than a sentence this app appends. Staff codes are one-time and are not marketing.
+4. **Opt-in.** The member gave the number at enrollment and agreed to account texts. Staff codes go to the address or number of the staff member who asked for the code.
+5. **Opt-out and help.** STOP and HELP are handled by the inbound webhook above, with Twilio Advanced Opt-Out left on so the carrier still answers.
+6. **Throughput.** The campaign's approved daily volume, and which Messaging Service SID is attached to which of the six schools.
+7. **Numbers.** The sender pool on that Messaging Service. Store the numbers in Twilio only.
+
+## Order of operations
+
+1. By 14 Dec: create the Resend key and confirm the Twilio auth token. Put both in Worker secrets. Verify the sending domains. Confirm the 10DLC campaign and the six sender identities. Set the allowlist on the test Worker. Point Twilio's inbound webhook at `/v1/webhooks/twilio-inbound`. Apply migration `120` to the new CRM database only.
+2. On the test Worker, with `OUTBOUND_MODE=test`, set `EMAIL_DELIVERY_ENABLED=1` and send one receipt to the allowlist. Confirm a non-allowlisted address is a log row and not a delivery. Repeat for SMS. Turn the test flags back to `0` if that Worker is not the one that should keep sending to Mike.
+3. On 31 Dec, on the production Worker only: `EMAIL_DELIVERY_ENABLED=1`, `SMS_DELIVERY_ENABLED=1`, `OUTBOUND_MODE=live`. Leave `AUTOMATION_DELIVERY_ENABLED` at `0`. Leave the production Worker unparked (`CRM_PARKED` unset or `0`).

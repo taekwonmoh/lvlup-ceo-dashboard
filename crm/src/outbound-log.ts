@@ -1,0 +1,178 @@
+/**
+ * Outbound message log. Service role only (RLS on, no client policy).
+ * Rows record the outcome of a send. They do not store a staff sign-in code.
+ */
+import type { Queryable } from './message-suppressions.ts';
+import type { OutboundKind } from './outbound-templates.ts';
+
+export const LOG_STATUSES = ['sent', 'dropped', 'deferred', 'suppressed', 'disabled', 'failed'] as const;
+export type LogStatus = (typeof LOG_STATUSES)[number];
+
+export type LogEntry = {
+  id?: string;
+  kind: OutboundKind;
+  channel: 'email' | 'sms';
+  locationId: string | null;
+  status: LogStatus;
+  reason: string | null;
+  providerMessageId: string | null;
+  idempotencyKey: string;
+  memberId: string | null;
+  notBefore: string | null;
+  preview: string | null;
+  /** Present only while a quiet-hours SMS is waiting. Service role only. */
+  payload: Record<string, unknown> | null;
+  createdAt?: string;
+};
+
+const BLOCKING = new Set(['sent', 'dropped', 'suppressed', 'deferred']);
+
+export type OutboundLog = {
+  findBlocking(kind: string, channel: string, idempotencyKey: string): Promise<LogEntry | null>;
+  insert(entry: LogEntry): Promise<void>;
+  due(nowIso: string): Promise<LogEntry[]>;
+  markSent(id: string, providerMessageId: string): Promise<void>;
+  markFailed(id: string, reason: string): Promise<void>;
+  markDropped(id: string): Promise<void>;
+};
+
+export function memoryOutboundLog(): OutboundLog & { rows: LogEntry[] } {
+  const rows: LogEntry[] = [];
+  return {
+    rows,
+    async findBlocking(kind, channel, idempotencyKey) {
+      return rows.find(row =>
+        row.kind === kind
+        && row.channel === channel
+        && row.idempotencyKey === idempotencyKey
+        && BLOCKING.has(row.status)) || null;
+    },
+    async insert(entry) {
+      rows.push({ ...entry, id: entry.id || `mem-${rows.length + 1}`, createdAt: new Date().toISOString() });
+    },
+    async due(nowIso) {
+      const now = Date.parse(nowIso);
+      return rows.filter(row =>
+        row.status === 'deferred'
+        && row.id
+        && row.notBefore
+        && Date.parse(row.notBefore) <= now);
+    },
+    async markSent(id, providerMessageId) {
+      const row = rows.find(item => item.id === id);
+      if (!row) return;
+      row.status = 'sent';
+      row.providerMessageId = providerMessageId;
+      row.reason = null;
+      row.payload = null;
+    },
+    async markFailed(id, reason) {
+      const row = rows.find(item => item.id === id);
+      if (!row) return;
+      row.status = 'failed';
+      row.reason = reason;
+      row.payload = null;
+    },
+    async markDropped(id) {
+      const row = rows.find(item => item.id === id);
+      if (!row) return;
+      row.status = 'dropped';
+      row.reason = 'allowlist';
+      row.payload = null;
+    },
+  };
+}
+
+function view(row: Record<string, unknown>): LogEntry {
+  return {
+    id: row.id == null ? undefined : String(row.id),
+    kind: String(row.kind) as OutboundKind,
+    channel: row.channel === 'sms' ? 'sms' : 'email',
+    locationId: row.location_id == null ? null : String(row.location_id),
+    status: String(row.status) as LogStatus,
+    reason: row.reason == null ? null : String(row.reason),
+    providerMessageId: row.provider_message_id == null ? null : String(row.provider_message_id),
+    idempotencyKey: String(row.idempotency_key),
+    memberId: row.member_id == null ? null : String(row.member_id),
+    notBefore: row.not_before == null ? null : new Date(String(row.not_before)).toISOString(),
+    preview: row.preview == null ? null : String(row.preview),
+    payload: row.payload && typeof row.payload === 'object' ? row.payload as Record<string, unknown> : null,
+    createdAt: row.created_at == null ? undefined : String(row.created_at),
+  };
+}
+
+/** Postgres log. The table is migration 120. A missing table surfaces as a query error. */
+export function dbOutboundLog(db: Queryable): OutboundLog {
+  return {
+    async findBlocking(kind, channel, idempotencyKey) {
+      const res = await db.query(
+        `select id, kind, channel, location_id, status, reason, provider_message_id,
+                idempotency_key, member_id, not_before, preview, payload, created_at
+           from outbound_message_log
+          where kind = $1 and channel = $2 and idempotency_key = $3
+            and status in ('sent', 'dropped', 'suppressed', 'deferred')
+          order by created_at desc
+          limit 1`,
+        [kind, channel, idempotencyKey],
+      );
+      return res.rows[0] ? view(res.rows[0]) : null;
+    },
+    async insert(entry) {
+      await db.query(
+        `insert into outbound_message_log
+           (kind, channel, location_id, status, reason, provider_message_id,
+            idempotency_key, member_id, not_before, preview, payload)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)`,
+        [
+          entry.kind,
+          entry.channel,
+          entry.locationId,
+          entry.status,
+          entry.reason,
+          entry.providerMessageId,
+          entry.idempotencyKey,
+          entry.memberId,
+          entry.notBefore,
+          entry.preview,
+          entry.payload ? JSON.stringify(entry.payload) : null,
+        ],
+      );
+    },
+    async due(nowIso) {
+      const res = await db.query(
+        `select id, kind, channel, location_id, status, reason, provider_message_id,
+                idempotency_key, member_id, not_before, preview, payload, created_at
+           from outbound_message_log
+          where status = 'deferred' and not_before <= $1::timestamptz
+          order by not_before
+          limit 50`,
+        [nowIso],
+      );
+      return res.rows.map(view);
+    },
+    async markSent(id, providerMessageId) {
+      await db.query(
+        `update outbound_message_log
+            set status = 'sent', provider_message_id = $2, reason = null, payload = null
+          where id = $1 and status = 'deferred'`,
+        [id, providerMessageId],
+      );
+    },
+    async markFailed(id, reason) {
+      await db.query(
+        `update outbound_message_log
+            set status = 'failed', reason = $2, payload = null
+          where id = $1 and status = 'deferred'`,
+        [id, reason],
+      );
+    },
+    async markDropped(id) {
+      await db.query(
+        `update outbound_message_log
+            set status = 'dropped', reason = 'allowlist', payload = null
+          where id = $1 and status = 'deferred'`,
+        [id],
+      );
+    },
+  };
+}
