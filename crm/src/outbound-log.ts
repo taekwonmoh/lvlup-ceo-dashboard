@@ -101,7 +101,7 @@ function view(row: Record<string, unknown>): LogEntry {
   };
 }
 
-/** Postgres log. The table is migration 120. A missing table surfaces as a query error. */
+/** Postgres log. The table is migration 122. A missing table surfaces as a query error. */
 export function dbOutboundLog(db: Queryable): OutboundLog {
   return {
     async findBlocking(kind, channel, idempotencyKey) {

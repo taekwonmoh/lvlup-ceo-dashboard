@@ -17,8 +17,9 @@
 -- sending subdomain. RESEND_FROM_<SCHOOL> replaces one without editing this file.
 -- No phone number is stored.
 --
--- Additive. Numbered 120. Do not apply this file to Supabase project
--- xxyndswrierztzdbjvrd or any other live database. Do not deploy it.
+-- Additive. Numbered 122. 120 and 121 are the merchant-account migrations.
+-- Do not apply this file to Supabase project xxyndswrierztzdbjvrd
+-- or any other live database. Do not deploy it.
 -- Performs no deletion. Does not enable charging or delivery.
 
 create table if not exists outbound_message_log (

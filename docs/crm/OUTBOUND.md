@@ -49,7 +49,7 @@ A second send with the same idempotency key does not go out again.
 
 ## Message log
 
-`crm/migrations/120_outbound_message_log.sql` creates `outbound_message_log`. Row level security is on. There is no client policy, so only the service role used by the Worker can read it. Apply this file with the rest of `crm/migrations/` to the **new** CRM database. Do not apply it to `xxyndswrierztzdbjvrd`.
+`crm/migrations/122_outbound_message_log.sql` creates `outbound_message_log`. Row level security is on. There is no client policy, so only the service role used by the Worker can read it. Apply this file with the rest of `crm/migrations/` to the **new** CRM database. Do not apply it to `xxyndswrierztzdbjvrd`.
 
 The log stores kind, channel, school, status, a short reason, and a preview. A staff code is stored as the words "Staff sign-in code." Quiet-hours SMS keep a payload until flush, then the payload is cleared.
 
@@ -108,6 +108,6 @@ Provide or confirm:
 
 ## Order of operations
 
-1. By 14 Dec: create the Resend key and confirm the Twilio auth token. Put both in Worker secrets. Verify the sending domains. Confirm the 10DLC campaign and the six sender identities. Set the allowlist on the test Worker. Point Twilio's inbound webhook at `/v1/webhooks/twilio-inbound`. Apply migration `120` to the new CRM database only.
+1. By 14 Dec: create the Resend key and confirm the Twilio auth token. Put both in Worker secrets. Verify the sending domains. Confirm the 10DLC campaign and the six sender identities. Set the allowlist on the test Worker. Point Twilio's inbound webhook at `/v1/webhooks/twilio-inbound`. Apply migration `122` to the new CRM database only.
 2. On the test Worker, with `OUTBOUND_MODE=test`, set `EMAIL_DELIVERY_ENABLED=1` and send one receipt to the allowlist. Confirm a non-allowlisted address is a log row and not a delivery. Repeat for SMS. Turn the test flags back to `0` if that Worker is not the one that should keep sending to Mike.
 3. On 31 Dec, on the production Worker only: `EMAIL_DELIVERY_ENABLED=1`, `SMS_DELIVERY_ENABLED=1`, `OUTBOUND_MODE=live`. Leave `AUTOMATION_DELIVERY_ENABLED` at `0`. Leave the production Worker unparked (`CRM_PARKED` unset or `0`).

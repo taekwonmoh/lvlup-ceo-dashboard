@@ -313,7 +313,7 @@ test('templates and the migration contain no phone-number copy', () => {
     assert.equal(callScheme.test(blob), false);
     assert.equal(textScheme.test(blob), false);
   }
-  const sql = readFileSync(join(root, '../migrations/120_outbound_message_log.sql'), 'utf8');
+  const sql = readFileSync(join(root, '../migrations/122_outbound_message_log.sql'), 'utf8');
   assert.match(sql, /enable row level security/i);
   assert.match(sql, /outbound_message_log/);
   assert.match(sql, /waunakee@mail\.lvlupma\.com/);
