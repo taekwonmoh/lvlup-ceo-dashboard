@@ -61,6 +61,8 @@ export type SmsSendRequest = {
   to: string;
   /** Optional explicit sending number; otherwise the configured identity is used. */
   from?: string;
+  /** Per-school Messaging Service SID. Wins over the adapter's default service. */
+  messagingServiceSid?: string;
   body: string;
   kind: SmsKind;
   /**
@@ -202,6 +204,9 @@ export async function sendSms(
     to: req.to.trim(),
     body: req.body,
     ...(req.from != null && String(req.from).trim() ? { from: String(req.from).trim() } : {}),
+    ...(req.messagingServiceSid != null && String(req.messagingServiceSid).trim()
+      ? { messagingServiceSid: String(req.messagingServiceSid).trim() }
+      : {}),
   };
   const { providerMessageId } = await deps.sender(message);
   return { sent: true, kind: req.kind, providerMessageId };

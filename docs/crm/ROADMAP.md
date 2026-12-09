@@ -28,7 +28,7 @@ Phase 1 is the platform in this repository. It is code, migrations, and tests. M
 
 - iOS and Android UI, App Store, and Play Store
 - Live Apple or Google push (the outbox already queues a dry-run payload)
-- Live email, SMS, or webhook delivery from the journey engine (`AUTOMATION_DELIVERY_ENABLED`, `PUSH_DELIVERY_ENABLED`, and `WEBHOOK_DELIVERY_ENABLED` stay `0`)
+- Live email, SMS, or webhook delivery from the journey engine (`AUTOMATION_DELIVERY_ENABLED`, `PUSH_DELIVERY_ENABLED`, and `WEBHOOK_DELIVERY_ENABLED` stay `0`). Receipts, the one 3-day failed-payment notice, class and trial confirmations, and staff codes are wired in [OUTBOUND.md](OUTBOUND.md) and stay off until `EMAIL_DELIVERY_ENABLED`, `SMS_DELIVERY_ENABLED`, and `OUTBOUND_MODE=live` on 31 Dec 2026.
 - Certificate PDF files
 - Authorize.net `createTransactionRequest` over the network
 - Intuit OAuth and a real journal or bill post

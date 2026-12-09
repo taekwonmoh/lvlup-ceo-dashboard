@@ -1,0 +1,438 @@
+/**
+ * Go-live outbound path for email (Resend) and SMS (Twilio).
+ *
+ * Flags default off. While the copy is parked or OUTBOUND_MODE is not `live`,
+ * only the parked allowlist is delivered. Everyone else is dropped and logged.
+ * Member SMS during quiet hours (21:00–08:00 America/Chicago) is deferred.
+ * Staff sign-in codes skip opt-out and quiet hours. Nothing here charges a card.
+ */
+import { CrmError } from './errors.ts';
+import { sendEmail, isValidEmail, isValidFromAddress, type EmailSender } from './email-send.ts';
+import { sendSms, isValidE164, type SmsSender } from './sms-send.ts';
+import { parkedAllowlist, isParked, type ParkedEnv } from './parked-access.ts';
+import { emailFromForSchool, schoolSender, smsIdentityForSchool } from './school-senders.ts';
+import {
+  previewForLog,
+  renderOutbound,
+  type OutboundKind,
+  type TemplateFields,
+} from './outbound-templates.ts';
+import type { LogEntry, OutboundLog } from './outbound-log.ts';
+
+const CHICAGO = 'America/Chicago';
+
+export type OutboundEnv = ParkedEnv & {
+  EMAIL_DELIVERY_ENABLED?: string;
+  SMS_DELIVERY_ENABLED?: string;
+  /** `live` delivers beyond the allowlist. Anything else, including unset, is test. */
+  OUTBOUND_MODE?: string;
+  QUIET_HOURS_START?: string;
+  QUIET_HOURS_END?: string;
+  BILLING_DECLINE_RETRY_DELAY?: string;
+  AUTOMATION_DELIVERY_ENABLED?: string;
+};
+
+export type OutboundRequest = {
+  kind: OutboundKind;
+  channel: 'email' | 'sms';
+  locationId: string;
+  to: string;
+  idempotencyKey: string;
+  memberId?: string | null;
+  /** Per-member opt-out for this channel. Staff codes ignore it. */
+  optedOut?: boolean;
+  hardSuppressed?: boolean;
+  fields: TemplateFields;
+  now?: Date;
+};
+
+export type OutboundResult = {
+  status: 'sent' | 'dropped' | 'deferred' | 'suppressed' | 'disabled' | 'failed' | 'duplicate' | 'skipped';
+  kind: OutboundKind;
+  channel: 'email' | 'sms';
+  reason: string | null;
+  providerMessageId: string | null;
+  sent: boolean;
+  notBefore: string | null;
+};
+
+export type OutboundDeps = {
+  emailSender?: EmailSender;
+  smsSender?: SmsSender;
+  log?: OutboundLog;
+  checkSuppressed?: (channel: 'email' | 'sms', address: string) => boolean | Promise<boolean>;
+};
+
+export function emailChannelEnabled(env: OutboundEnv | undefined): boolean {
+  return env?.EMAIL_DELIVERY_ENABLED === '1';
+}
+
+export function smsChannelEnabled(env: OutboundEnv | undefined): boolean {
+  return env?.SMS_DELIVERY_ENABLED === '1';
+}
+
+/** Parked, or any mode other than an explicit live cutover. */
+export function outboundRestricted(env: OutboundEnv | undefined): boolean {
+  if (isParked(env)) return true;
+  return env?.OUTBOUND_MODE !== 'live';
+}
+
+export function allowlisted(env: OutboundEnv | undefined, address: string): boolean {
+  const target = String(address || '').trim().toLowerCase();
+  if (!target) return false;
+  return parkedAllowlist(env?.CRM_PARKED_ALLOWLIST).has(target);
+}
+
+function parseClock(value: string | undefined, fallback: number): number {
+  const match = String(value || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return fallback;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (hour > 23 || minute > 59) return fallback;
+  return hour * 60 + minute;
+}
+
+export function quietWindow(env: OutboundEnv | undefined): { start: number; end: number } {
+  return {
+    start: parseClock(env?.QUIET_HOURS_START, 21 * 60),
+    end: parseClock(env?.QUIET_HOURS_END, 8 * 60),
+  };
+}
+
+function chicagoParts(now: Date): { year: number; month: number; day: number; minutes: number } {
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: CHICAGO,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const bag: Record<string, string> = {};
+  for (const part of fmt.formatToParts(now)) bag[part.type] = part.value;
+  let hour = Number(bag.hour);
+  if (hour === 24) hour = 0;
+  return {
+    year: Number(bag.year),
+    month: Number(bag.month),
+    day: Number(bag.day),
+    minutes: hour * 60 + Number(bag.minute),
+  };
+}
+
+function tzOffsetMs(date: Date): number {
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: CHICAGO,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  const bag: Record<string, string> = {};
+  for (const part of fmt.formatToParts(date)) bag[part.type] = part.value;
+  let hour = Number(bag.hour);
+  if (hour === 24) hour = 0;
+  const asUtc = Date.UTC(
+    Number(bag.year),
+    Number(bag.month) - 1,
+    Number(bag.day),
+    hour,
+    Number(bag.minute),
+    Number(bag.second),
+  );
+  return asUtc - date.getTime();
+}
+
+function chicagoWallToUtc(year: number, month: number, day: number, minutes: number): Date {
+  const hour = Math.floor(minutes / 60);
+  const minute = minutes % 60;
+  const guess = Date.UTC(year, month - 1, day, hour, minute, 0);
+  const offset = tzOffsetMs(new Date(guess));
+  let utc = guess - offset;
+  const second = tzOffsetMs(new Date(utc));
+  if (second !== offset) utc = guess - second;
+  return new Date(utc);
+}
+
+export function inQuietHours(now: Date, env?: OutboundEnv): boolean {
+  const window = quietWindow(env);
+  if (window.start === window.end) return false;
+  const minutes = chicagoParts(now).minutes;
+  if (window.start < window.end) return minutes >= window.start && minutes < window.end;
+  return minutes >= window.start || minutes < window.end;
+}
+
+/** Next 08:00 America/Chicago (or the configured end) as a UTC instant. */
+export function quietUntil(now: Date, env?: OutboundEnv): Date {
+  const window = quietWindow(env);
+  const wall = chicagoParts(now);
+  let year = wall.year;
+  let month = wall.month;
+  let day = wall.day;
+  if (wall.minutes >= window.end) {
+    const next = new Date(Date.UTC(year, month - 1, day + 1));
+    year = next.getUTCFullYear();
+    month = next.getUTCMonth() + 1;
+    day = next.getUTCDate();
+  }
+  return chicagoWallToUtc(year, month, day, window.end);
+}
+
+function result(
+  req: Pick<OutboundRequest, 'kind' | 'channel'>,
+  status: OutboundResult['status'],
+  reason: string | null = null,
+  providerMessageId: string | null = null,
+  notBefore: string | null = null,
+): OutboundResult {
+  return {
+    status,
+    kind: req.kind,
+    channel: req.channel,
+    reason,
+    providerMessageId,
+    sent: status === 'sent',
+    notBefore,
+  };
+}
+
+function channelOn(env: OutboundEnv | undefined, channel: 'email' | 'sms'): boolean {
+  return channel === 'email' ? emailChannelEnabled(env) : smsChannelEnabled(env);
+}
+
+async function writeLog(log: OutboundLog | undefined, entry: LogEntry): Promise<boolean> {
+  if (!log) return true;
+  try {
+    await log.insert(entry);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function baseEntry(req: OutboundRequest, status: LogEntry['status'], reason: string | null, extra: Partial<LogEntry> = {}): LogEntry {
+  return {
+    kind: req.kind,
+    channel: req.channel,
+    locationId: req.locationId,
+    status,
+    reason,
+    providerMessageId: extra.providerMessageId ?? null,
+    idempotencyKey: req.idempotencyKey,
+    memberId: req.memberId ?? null,
+    notBefore: extra.notBefore ?? null,
+    preview: extra.preview ?? null,
+    payload: extra.payload ?? null,
+  };
+}
+
+/**
+ * Deliver one templated message, or record why it was not delivered.
+ * Refusals do not call the provider. A thrown provider error is logged and
+ * returned; it is not rethrown.
+ */
+export async function deliverOutbound(
+  env: OutboundEnv | undefined,
+  req: OutboundRequest,
+  deps: OutboundDeps = {},
+): Promise<OutboundResult> {
+  const school = schoolSender(req.locationId);
+  if (!school) return result(req, 'skipped', 'bad_location');
+  const to = String(req.to || '').trim();
+  const addressOk = req.channel === 'email' ? isValidEmail(to) : isValidE164(to);
+  if (!addressOk) return result(req, 'skipped', 'bad_recipient');
+  if (!req.idempotencyKey || req.idempotencyKey.length > 160) return result(req, 'skipped', 'bad_key');
+
+  if (deps.log) {
+    try {
+      const prior = await deps.log.findBlocking(req.kind, req.channel, req.idempotencyKey);
+      if (prior) {
+        return result(req, 'duplicate', prior.status, prior.providerMessageId, prior.notBefore);
+      }
+    } catch {
+      return result(req, 'failed', 'log_unavailable');
+    }
+  }
+
+  if (!channelOn(env, req.channel)) {
+    const ok = await writeLog(deps.log, baseEntry(req, 'disabled', 'delivery_off'));
+    if (!ok) return result(req, 'failed', 'log_unavailable');
+    return result(req, 'disabled', 'delivery_off');
+  }
+
+  if (outboundRestricted(env) && !allowlisted(env, to)) {
+    const ok = await writeLog(deps.log, baseEntry(req, 'dropped', 'allowlist'));
+    if (!ok) return result(req, 'failed', 'log_unavailable');
+    return result(req, 'dropped', 'allowlist');
+  }
+
+  if (req.kind !== 'staff_2fa') {
+    if (req.optedOut === true || req.hardSuppressed === true) {
+      const ok = await writeLog(deps.log, baseEntry(req, 'suppressed', 'opt_out'));
+      if (!ok) return result(req, 'failed', 'log_unavailable');
+      return result(req, 'suppressed', 'opt_out');
+    }
+    if (deps.checkSuppressed) {
+      try {
+        if (await deps.checkSuppressed(req.channel, to)) {
+          const ok = await writeLog(deps.log, baseEntry(req, 'suppressed', 'opt_out'));
+          if (!ok) return result(req, 'failed', 'log_unavailable');
+          return result(req, 'suppressed', 'opt_out');
+        }
+      } catch {
+        return result(req, 'failed', 'suppression_lookup');
+      }
+    }
+  }
+
+  const fields: TemplateFields = { ...req.fields, schoolName: req.fields.schoolName || school.name };
+  let rendered;
+  try {
+    rendered = renderOutbound(req.kind, fields);
+  } catch (err) {
+    const reason = err instanceof CrmError ? err.code : 'bad_template';
+    await writeLog(deps.log, baseEntry(req, 'failed', reason));
+    return result(req, 'failed', reason);
+  }
+  const preview = previewForLog(req.kind, rendered, req.channel);
+  const now = req.now || new Date();
+
+  if (req.channel === 'sms' && req.kind !== 'staff_2fa' && inQuietHours(now, env)) {
+    const notBefore = quietUntil(now, env).toISOString();
+    const identity = smsIdentityForSchool(env, req.locationId);
+    const ok = await writeLog(deps.log, baseEntry(req, 'deferred', 'quiet_hours', {
+      notBefore,
+      preview,
+      payload: {
+        to,
+        body: rendered.textBody,
+        from: identity.from || null,
+        messagingServiceSid: identity.messagingServiceSid || null,
+      },
+    }));
+    if (!ok) return result(req, 'failed', 'log_unavailable');
+    return result(req, 'deferred', 'quiet_hours', null, notBefore);
+  }
+
+  try {
+    const providerMessageId = await putOnWire(env, req, to, rendered, deps);
+    const ok = await writeLog(deps.log, baseEntry(req, 'sent', null, { providerMessageId, preview }));
+    if (!ok) return result(req, 'sent', 'log_unavailable', providerMessageId);
+    return result(req, 'sent', null, providerMessageId);
+  } catch (err) {
+    const reason = err instanceof CrmError ? err.code : 'send_error';
+    if (reason === 'recipient_suppressed' || reason === 'parked_recipient') {
+      const status = reason === 'parked_recipient' ? 'dropped' : 'suppressed';
+      const logged = reason === 'parked_recipient' ? 'allowlist' : 'opt_out';
+      await writeLog(deps.log, baseEntry(req, status, logged, { preview }));
+      return result(req, status, logged);
+    }
+    await writeLog(deps.log, baseEntry(req, 'failed', reason, { preview }));
+    return result(req, 'failed', reason);
+  }
+}
+
+async function putOnWire(
+  env: OutboundEnv | undefined,
+  req: OutboundRequest,
+  to: string,
+  rendered: { subject: string; text: string; textBody: string },
+  deps: OutboundDeps,
+): Promise<string> {
+  // The channel flag is the gate. The shared automation flag stays whatever the
+  // Worker has (default 0) so journey mail does not turn on with receipts.
+  const gate = {
+    ...(env || {}),
+    AUTOMATION_DELIVERY_ENABLED: '1' as const,
+  };
+  if (req.channel === 'email') {
+    if (!deps.emailSender) throw new CrmError(500, 'email_sender_unavailable', 'No email sender is configured.');
+    const from = emailFromForSchool(env, req.locationId);
+    if (!isValidFromAddress(from)) throw new CrmError(400, 'bad_sender', 'A valid from address is required.');
+    const sent = await sendEmail(
+      gate,
+      { to, from, subject: rendered.subject, text: rendered.text, kind: 'transactional' },
+      { sender: deps.emailSender },
+    );
+    return sent.providerMessageId;
+  }
+  if (!deps.smsSender) throw new CrmError(500, 'sms_sender_unavailable', 'No SMS sender is configured.');
+  const identity = smsIdentityForSchool(env, req.locationId);
+  const sent = await sendSms(
+    gate,
+    {
+      to,
+      body: rendered.textBody,
+      kind: 'transactional',
+      ...(identity.from ? { from: identity.from } : {}),
+      ...(identity.messagingServiceSid ? { messagingServiceSid: identity.messagingServiceSid } : {}),
+    },
+    { sender: deps.smsSender },
+  );
+  return sent.providerMessageId;
+}
+
+/**
+ * Send SMS that were deferred for quiet hours and are now due.
+ * Still honors the SMS flag, the allowlist, and opt-out. Returns counts only.
+ */
+export async function flushDeferred(
+  env: OutboundEnv | undefined,
+  deps: OutboundDeps,
+  now = new Date(),
+): Promise<{ flushed: number; dropped: number; failed: number; waiting: number }> {
+  const counts = { flushed: 0, dropped: 0, failed: 0, waiting: 0 };
+  if (!deps.log) return counts;
+  if (!smsChannelEnabled(env)) return counts;
+  let due: LogEntry[] = [];
+  try {
+    due = await deps.log.due(now.toISOString());
+  } catch {
+    return counts;
+  }
+  for (const row of due) {
+    if (!row.id || !row.payload) {
+      counts.failed += 1;
+      continue;
+    }
+    if (inQuietHours(now, env)) {
+      counts.waiting += 1;
+      continue;
+    }
+    const to = String(row.payload.to || '');
+    if (outboundRestricted(env) && !allowlisted(env, to)) {
+      try { await deps.log.markDropped(row.id); } catch { /* count it anyway */ }
+      counts.dropped += 1;
+      continue;
+    }
+    if (!deps.smsSender || !isValidE164(to)) {
+      try { await deps.log.markFailed(row.id, 'bad_recipient'); } catch { /* count it anyway */ }
+      counts.failed += 1;
+      continue;
+    }
+    try {
+      const sent = await sendSms(
+        { ...(env || {}), AUTOMATION_DELIVERY_ENABLED: '1' },
+        {
+          to,
+          body: String(row.payload.body || ''),
+          kind: 'transactional',
+          ...(row.payload.from ? { from: String(row.payload.from) } : {}),
+          ...(row.payload.messagingServiceSid ? { messagingServiceSid: String(row.payload.messagingServiceSid) } : {}),
+        },
+        { sender: deps.smsSender },
+      );
+      await deps.log.markSent(row.id, sent.providerMessageId);
+      counts.flushed += 1;
+    } catch (err) {
+      const reason = err instanceof CrmError ? err.code : 'send_error';
+      try { await deps.log.markFailed(row.id, reason); } catch { /* still a failure */ }
+      counts.failed += 1;
+    }
+  }
+  return counts;
+}
