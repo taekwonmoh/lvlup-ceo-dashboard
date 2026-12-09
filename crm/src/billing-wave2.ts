@@ -5,7 +5,7 @@
 import type { Actor } from './auth.ts';
 import { assertFinance, assertStaff, canSeeLocation } from './auth.ts';
 import {
-  addMonths, billingAnchor, draftDates, guardedPriceChange, membershipCadence, type Cadence,
+  addMonths, billingAnchor, draftDates, guardedPriceChange, membershipCadence, merchantAccountKey, type Cadence,
 } from './billing.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -594,10 +594,16 @@ export async function replaceLocationAccess(db: Sql, actor: Actor | null, member
 
 export async function feeForLocation(db: Sql, locationId: string, amountCents: number, method: 'card' | 'ach'): Promise<number> {
   if (!locationId) return 0;
+  let accountId = '';
+  try {
+    accountId = merchantAccountKey(locationId);
+  } catch {
+    return 0;
+  }
   const row = await db.query(
     `select card_fee_bps, card_fee_fixed_cents, ach_fee_bps, ach_fee_cents, pass_through
      from merchant_accounts where location_id = $1`,
-    [locationId],
+    [accountId],
   );
   if (!row.rowCount) return 0;
   const found = row.rows[0];
