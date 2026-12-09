@@ -10,7 +10,7 @@ Money is integer cents. Dates that staff think of as “the day it happened” a
 
 `locations`: one row per school. Brand, display name, timezone (`America/Chicago` for all six today), public booking slug, and the GymDesk gym id and member-portal host kept as `external_refs` so the migration can reconcile widgets. Those GymDesk ids are public (they are in the website) and they are not secrets.
 
-`merchant_accounts`: one per location that drafts tuition. Columns are the Authorize.net account label, the API-login **id** (not the transaction key), `environment` (`sandbox` or `live`), and `live_billing_enabled` (default false). The transaction key and the webhook signature key are Worker secrets, named by `location_id`. A row existing here does not mean we are allowed to charge.
+`merchant_accounts`: fee config, one row per school. The Authorize.net account a school drafts on is `merchant_routes`: `waunakee`, `eastmad`, `verona`, `deforest`, `goninja_waunakee`, `goninja_verona`. Columns on the fee row are the account label, the API-login **id** (not the transaction key), `environment` (`sandbox` or `live`), and `live_billing_enabled` (default false). The transaction key and the webhook signature key are Worker secrets, named by that account id (`AUTHORIZENET_API_LOGIN_ID__<SUFFIX>`, `AUTHORIZENET_TRANSACTION_KEY__<SUFFIX>`, `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__<SUFFIX>`). A row existing here does not mean we are allowed to charge.
 
 DeForest may need a second “reporting” note for the MPK split and for MyStudio collections. That is a `location_finance_notes` text field, not a second merchant, until Mike says which account actually drafts.
 

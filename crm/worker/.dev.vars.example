@@ -32,15 +32,16 @@ CRM_ALLOW_LOCAL_TOKENS=1 # local dev ONLY — keep 0 in prod
 # from the Authorize.net sandbox merchant account — never live keys.
 # In prod these are `wrangler secret put`, not .dev.vars.
 #
-# MULTI-ACCOUNT: there are FOUR Authorize.net accounts (see MERCHANT_ROUTES in
-# crm/src/billing.ts): waunakee (LVLUP Waunakee + Go Ninja Waunakee), eastmad,
-# verona (LVLUP Verona + Go Ninja Verona), deforest. A charge/refund/vault is
-# routed to its account from the member's school. To test more than one account,
-# set a per-account var suffixed with the UPPERCASED account id; the unsuffixed
-# var below is the fallback for any account with no suffixed var.
+# MULTI-ACCOUNT: there are SIX Authorize.net accounts (see MERCHANT_ROUTES in
+# crm/src/billing.ts). Each school drafts on its own:
+#   waunakee, eastmad, verona, deforest, goninja_waunakee, goninja_verona.
+# A charge/refund/vault is routed to its account from the member's school.
+# The suffix is merchantEnvSuffix: uppercased, underscores kept. The unsuffixed
+# var below is the fallback for any account with no suffixed var. Names only.
+# Leave the values blank in git.
 AUTHORIZENET_API_LOGIN_ID= # fallback sandbox API Login ID (blank = fixtures only)
 AUTHORIZENET_TRANSACTION_KEY= # fallback sandbox Transaction Key (blank = fixtures only)
-# Per-account overrides (uncomment + fill to route a specific account's charges):
+# Per-account overrides (uncomment + fill locally to route a specific account):
 # AUTHORIZENET_API_LOGIN_ID__WAUNAKEE=
 # AUTHORIZENET_TRANSACTION_KEY__WAUNAKEE=
 # AUTHORIZENET_API_LOGIN_ID__EASTMAD=
@@ -49,19 +50,27 @@ AUTHORIZENET_TRANSACTION_KEY= # fallback sandbox Transaction Key (blank = fixtur
 # AUTHORIZENET_TRANSACTION_KEY__VERONA=
 # AUTHORIZENET_API_LOGIN_ID__DEFOREST=
 # AUTHORIZENET_TRANSACTION_KEY__DEFOREST=
+# AUTHORIZENET_API_LOGIN_ID__GONINJA_WAUNAKEE=
+# AUTHORIZENET_TRANSACTION_KEY__GONINJA_WAUNAKEE=
+# AUTHORIZENET_API_LOGIN_ID__GONINJA_VERONA=
+# AUTHORIZENET_TRANSACTION_KEY__GONINJA_VERONA=
 
 # ---- Authorize.net inbound webhook signature key (optional locally) ----
 # HMAC-SHA512 key for verifying X-ANET-Signature on inbound webhooks.
 # Blank/unset => the webhook route reports 404 (disabled), which is the default.
-# Each of the four accounts has its OWN Signature Key. Either register one shared
+# Each of the six accounts has its OWN Signature Key. Either register one shared
 # endpoint (POST /v1/webhooks/authnet) and set every account's key below (a
 # delivery from any account verifies), or register a per-account endpoint
-# (POST /v1/webhooks/authnet/<account>) and the matching __<ACCOUNT> key is used.
+# (POST /v1/webhooks/authnet/<account>) and the matching __<SUFFIX> key is used.
+# Account ids in the path: waunakee, eastmad, verona, deforest,
+# goninja_waunakee, goninja_verona.
 AUTHORIZENET_WEBHOOK_SIGNATURE_KEY= # fallback webhook Signature Key (blank = route off)
 # AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__WAUNAKEE=
 # AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__EASTMAD=
 # AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__VERONA=
 # AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__DEFOREST=
+# AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__GONINJA_WAUNAKEE=
+# AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__GONINJA_VERONA=
 
 # ---- Outbound watchlist webhook signing secret (optional locally) ----
 # Signs the outbound watchlist automation webhook. Delivery is gated off by

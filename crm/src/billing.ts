@@ -124,17 +124,21 @@ export function isRecurringCadence(value: string | null | undefined): value is R
 
 /**
  * Default for a plan created in the CRM when the caller did not pass a frequency.
- * An interval that is already stored is kept, including weekly, every 2 weeks,
- * every 6 months, and yearly. The Mini-Tigers / grandfathered monthly rule still
- * applies only when this function is choosing from the plan name.
+ * A stored interval wins, including monthly, weekly, every 2 weeks, every 6 months,
+ * and yearly. The plan name does not rewrite it. Mini-Tigers and grandfathered
+ * plans are monthly only when no interval was stored. An unknown interval throws.
  * Imported memberships call `membershipCadence` instead of this.
  */
 export function cadenceForPlan(plan: PlanCadenceInput): Cadence {
-  if (plan.interval === 'prepaid_term') return 'prepaid_term';
+  const raw = plan.interval == null ? '' : String(plan.interval).trim();
+  if (raw === 'prepaid_term') return 'prepaid_term';
+  if (raw) {
+    if (isRecurringCadence(raw)) return raw;
+    return parseBillingFrequency(raw);
+  }
   if (plan.grandfathered) return 'monthly';
   const label = `${plan.name || ''} ${plan.program || ''}`;
   if (MINI.test(label) || /grandfather/i.test(label)) return 'monthly';
-  if (isRecurringCadence(plan.interval)) return plan.interval;
   return 'every_4_weeks';
 }
 
@@ -368,31 +372,28 @@ export function monthsWithTwoDrafts(dates: string[]): string[] {
 /**
  * Where a school's tuition is drafted — which Authorize.net merchant account.
  *
- * Mike, 2026-12-04: there are FOUR Authorize.net accounts, not one per school.
- * Two schools share each of the Waunakee and Verona accounts:
- *   - `waunakee` account  ← LVLUP Waunakee + Go Ninja Waunakee (goninjaW)
- *   - `eastmad`  account  ← LVLUP East Madison only
- *   - `verona`   account  ← LVLUP Verona + Go Ninja Verona (goninjaV)
- *   - `deforest` account  ← LVLUP DeForest only
- * Confirmed by Mike on 2026-12-08. Go Ninja Waunakee bills on the Waunakee
- * account and Go Ninja Verona on the Verona account.
- * (Supersedes the 2026-11-30 "each school has its own merchant" placeholder.)
+ * Six accounts. Each school drafts on its own. DeForest is not the Waunakee
+ * account, and the two Go Ninja schools do not share an account:
+ *   - `waunakee`          ← LVLUP Waunakee
+ *   - `eastmad`           ← LVLUP East Madison
+ *   - `verona`            ← LVLUP Verona
+ *   - `deforest`          ← LVLUP DeForest
+ *   - `goninja_waunakee`  ← Go Ninja Waunakee
+ *   - `goninja_verona`    ← Go Ninja Verona
  *
- * The brand on the member record does not change; a Go Ninja member still reads
- * as Go Ninja. Only the merchant account the draft lands on is shared.
- * Reconciliation matches on the member's own `locationId`, then rolls up to the
- * merchant account via `merchantAccountFor`.
+ * The brand on the member record does not change. Reconciliation groups by
+ * this merchant account and keeps two plans for the same member apart.
  */
 export const MERCHANT_ROUTES: Record<string, string> = {
   waunakee: 'waunakee',
-  goninjaW: 'waunakee',
   eastmad: 'eastmad',
   verona: 'verona',
-  goninjaV: 'verona',
   deforest: 'deforest',
+  goninjaW: 'goninja_waunakee',
+  goninjaV: 'goninja_verona',
 };
 
-/** The distinct merchant accounts (4), deduped from the routes above. */
+/** The distinct merchant accounts (6), deduped from the routes above. */
 export const MERCHANT_ACCOUNTS: string[] = [...new Set(Object.values(MERCHANT_ROUTES))].sort();
 
 export function merchantAccountFor(locationId: string): { locationId: string; merchantLocationId: string; shared: boolean } {
@@ -400,7 +401,31 @@ export function merchantAccountFor(locationId: string): { locationId: string; me
   if (!merchantLocationId) {
     throw new Error('No merchant route for ' + locationId);
   }
-  return { locationId, merchantLocationId, shared: merchantLocationId !== locationId };
+  const shared = Object.entries(MERCHANT_ROUTES).some(
+    ([school, account]) => school !== locationId && account === merchantLocationId,
+  );
+  return { locationId, merchantLocationId, shared };
+}
+
+/** Go Ninja after-school drafts weekly. Cards run Tuesday, bank accounts Wednesday. */
+const AFTERSCHOOL_PLAN = /after[\s-]?school/i;
+
+export function isGoNinjaAfterschool(locationId: string, plan: string): boolean {
+  return (locationId === 'goninjaW' || locationId === 'goninjaV') && AFTERSCHOOL_PLAN.test(plan || '');
+}
+
+/** 0 is Sunday. Go Ninja after-school cards are Tuesday (2), bank is Wednesday (3). */
+export function afterschoolWeekday(method: 'card' | 'bank' | null | undefined): number {
+  return method === 'bank' ? 3 : 2;
+}
+
+/** Move `iso` forward to the next `weekday`, or leave it when it already lands there. */
+export function snapToWeekday(iso: string, weekday: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const delta = (weekday - dt.getUTCDay() + 7) % 7;
+  dt.setUTCDate(dt.getUTCDate() + delta);
+  return dt.toISOString().slice(0, 10);
 }
 
 export type FamilyMember = {

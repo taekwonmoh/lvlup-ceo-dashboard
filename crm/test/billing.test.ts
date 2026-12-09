@@ -49,20 +49,21 @@ test('a 4-week plan can draft twice in one calendar month', () => {
   assert.equal(monthsWithTwoDrafts(monthly).length, 0);
 });
 
-test('schools draft onto the four Authorize.net accounts; Go Ninja shares its sibling', () => {
+test('schools draft onto six Authorize.net accounts; each Go Ninja school has its own', () => {
   assert.equal(merchantAccountFor('waunakee').merchantLocationId, 'waunakee');
   assert.equal(merchantAccountFor('eastmad').merchantLocationId, 'eastmad');
   assert.equal(merchantAccountFor('verona').merchantLocationId, 'verona');
   assert.equal(merchantAccountFor('deforest').merchantLocationId, 'deforest');
-  // Go Ninja Waunakee → Waunakee account; Go Ninja Verona → Verona account.
-  assert.equal(merchantAccountFor('goninjaW').merchantLocationId, 'waunakee');
-  assert.equal(merchantAccountFor('goninjaV').merchantLocationId, 'verona');
+  assert.equal(merchantAccountFor('goninjaW').merchantLocationId, 'goninja_waunakee');
+  assert.equal(merchantAccountFor('goninjaV').merchantLocationId, 'goninja_verona');
   assert.equal(merchantAccountFor('waunakee').shared, false);
   assert.equal(merchantAccountFor('verona').shared, false);
   assert.equal(merchantAccountFor('deforest').shared, false);
-  assert.equal(merchantAccountFor('goninjaW').shared, true);
-  assert.equal(merchantAccountFor('goninjaV').shared, true);
-  assert.deepEqual(MERCHANT_ACCOUNTS, ['deforest', 'eastmad', 'verona', 'waunakee']);
+  assert.equal(merchantAccountFor('goninjaW').shared, false);
+  assert.equal(merchantAccountFor('goninjaV').shared, false);
+  assert.deepEqual(MERCHANT_ACCOUNTS, [
+    'deforest', 'eastmad', 'goninja_verona', 'goninja_waunakee', 'verona', 'waunakee',
+  ]);
 });
 
 test('the third paying family member is discounted, and a hold drops them out', () => {

@@ -3,7 +3,7 @@ import { matchCimProfiles, locationIdFromName, type CimProfile, type LeadRow, ty
 import { completionsFromFirebase, type FirebaseTaskExport, type TaskDef } from './tasks.ts';
 import { punchesFromFirebase, shiftsFromFirebase, timeOffFromFirebase, type ScheduleExport } from './schedule.ts';
 import type { PromoCode } from './pricing.ts';
-import { cadenceForPlan } from './billing.ts';
+import { cadenceForPlan, parseBillingFrequency } from './billing.ts';
 
 export async function importMembers(pool: pg.Pool, members: MemberRow[], profiles: CimProfile[], leads: LeadRow[]) {
   const active = members.filter(m => m.status === 'active');
@@ -51,7 +51,9 @@ export async function importMembers(pool: pg.Pool, members: MemberRow[], profile
          on conflict (system, entity_type, value) do nothing`,
         [memberUuid, m.memberId]);
       const grandfathered = /grandfather/i.test(m.plan);
-      const interval = cadenceForPlan({ name: m.plan, grandfathered });
+      const interval = m.billingFrequency
+        ? parseBillingFrequency(m.billingFrequency)
+        : cadenceForPlan({ name: m.plan, grandfathered });
       let plan = await client.query(
         `select id from plans where location_id = $1 and name = $2 and amount_cents = $3 and interval = $4 limit 1`,
         [m.locationId, m.plan, m.amountCents, interval]);
@@ -68,9 +70,9 @@ export async function importMembers(pool: pg.Pool, members: MemberRow[], profile
       let membershipId = existingMs.rows[0]?.id;
       if (!membershipId) {
         const ms = await client.query(
-          `insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on, gymdesk_member_id)
-           values ($1, $2, $3, 'active', 'gymdesk', $4, $4, $5) returning id`,
-          [familyId, m.locationId, plan.rows[0].id, m.joined || '2026-01-01', m.memberId]);
+          `insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on, gymdesk_member_id, billing_cadence)
+           values ($1, $2, $3, 'active', 'gymdesk', $4, $4, $5, $6) returning id`,
+          [familyId, m.locationId, plan.rows[0].id, m.joined || '2026-01-01', m.memberId, interval]);
         membershipId = ms.rows[0].id;
       }
       await client.query(
