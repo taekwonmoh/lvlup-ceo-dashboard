@@ -18,7 +18,8 @@ import { locationIdFromName, matchCimProfiles, type CimProfile } from './gymdesk
 import type { GuardianRow, EmergencyContactRow, BillingScheduleRow, AccountBalanceRow, CheckinRow, RankHistoryRow, ExportRejection } from './gymdesk-export.ts';
 import { findCardPayload } from './charge-gate.ts';
 import { planCimLinks, type CimLinkState, type CimUnlinkedReason, type CimProfileRejection } from './payment-link.ts';
-import { resolveRank, programByCode } from './ranks.ts';
+import { resolveRank, programByCode, rankById, type RankDef } from './ranks.ts';
+import type { RankLabelMap } from './gymdesk-rank-map.ts';
 
 export type Db = {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }>;
@@ -2023,6 +2024,11 @@ export async function importAccountBalances(client: Db, input: {
   balances: AccountBalanceRow[];
   /** Parser rejections (from parseBalancesCsv) to surface in the summary. */
   parserRejected?: ExportRejection[];
+  /**
+   * Record the owed amount when the member row is not in the CRM yet.
+   * member_id stays null. The default skips that row.
+   */
+  keepUnmatched?: boolean;
 }): Promise<AccountBalancesSummary> {
   await client.query(`select crm_private.set_actor('import', '', '')`);
 
@@ -2071,12 +2077,13 @@ export async function importAccountBalances(client: Db, input: {
       continue;
     }
 
-    // Attribute the balance to the imported member/family. A row without a
-    // member id (household-only), or whose member was not imported, is skipped —
-    // the CRM has no account to hang the opening position on. The GymDesk figures
-    // stay on the per-row outcome so mig-validate can still see what was dropped.
+    // Attribute the balance to the imported member/family. A row whose member
+    // was not imported is skipped unless keepUnmatched is set, in which case the
+    // owed amount is still recorded with a null member id. The figures stay on
+    // the per-row outcome so mig-validate can see what was dropped.
     const member = await resolveMember(memberId);
-    if (!member) {
+    const keepWithoutMember = !member && input.keepUnmatched === true && !!b.locationId;
+    if (!member && !keepWithoutMember) {
       skipped += 1;
       outcomes.push({
         memberId,
@@ -2095,7 +2102,7 @@ export async function importAccountBalances(client: Db, input: {
       continue;
     }
 
-    const locationId = member.locationId;
+    const locationId = member?.locationId || b.locationId;
     // Preserve the GymDesk balance verbatim (signed) and split it into its two
     // non-negative halves so a debit (owes) and a credit are unambiguous.
     const balanceCents = b.balanceCents;
@@ -2120,8 +2127,8 @@ export async function importAccountBalances(client: Db, input: {
     const next = {
       gymdesk_member_id: memberId || null,
       gymdesk_household_id: householdId || null,
-      member_id: member.id,
-      family_id: member.familyId,
+      member_id: member?.id ?? null,
+      family_id: member?.familyId ?? null,
       balance_cents: balanceCents,
       owed_cents: owedCents,
       account_credit_cents: accountCreditCents,
@@ -2181,8 +2188,8 @@ export async function importAccountBalances(client: Db, input: {
       accountCreditCents,
       prepaidCreditCents,
       creditableCents,
-      memberDbId: member.id,
-      familyId: member.familyId,
+      memberDbId: member?.id ?? null,
+      familyId: member?.familyId ?? null,
     });
   }
 
@@ -2516,12 +2523,42 @@ export type RankHistoryResolved = {
  * higher rank-ladder position and then the later row in the export, so out-of-order
  * export rows still yield the correct current rank. Input order is preserved.
  */
-export function planRankHistory(rows: RankHistoryRow[]): RankHistoryResolved[] {
+export function resolveImportedRank(programRaw: string, rankRaw: string, labelMap?: RankLabelMap): {
+  program: string;
+  rank: RankDef | null;
+} {
+  const mapped = labelMap?.lookup(programRaw, rankRaw) || null;
+  if (mapped) {
+    const fromMap = rankById(mapped.canonicalId);
+    if (fromMap) return { program: mapped.program || fromMap.program, rank: fromMap };
+  }
+  const program = rankProgramCode(mapped?.program || programRaw);
+  const match = rankRaw ? resolveRank(program, rankRaw) : null;
+  return { program, rank: match?.rank || null };
+}
+
+export function unmappedRankLabels(rows: RankHistoryRow[], labelMap?: RankLabelMap): { school: string; program: string; label: string; count: number }[] {
+  const counts = new Map<string, { school: string; program: string; label: string; count: number }>();
+  for (const row of rows) {
+    const label = String(row.rank || '').trim();
+    if (!label) continue;
+    const resolved = resolveImportedRank(row.program, label, labelMap);
+    if (resolved.rank) continue;
+    const school = row.locationId || 'unknown';
+    const key = `${school}\0${resolved.program}\0${label.toLowerCase()}`;
+    const held = counts.get(key);
+    if (held) held.count += 1;
+    else counts.set(key, { school, program: resolved.program, label, count: 1 });
+  }
+  return [...counts.values()].sort((a, b) => `${a.school}\0${a.label}`.localeCompare(`${b.school}\0${b.label}`));
+}
+
+export function planRankHistory(rows: RankHistoryRow[], labelMap?: RankLabelMap): RankHistoryResolved[] {
   const resolved: RankHistoryResolved[] = rows.map((row, index) => {
     const memberId = String(row.memberId || '').trim();
-    const program = rankProgramCode(row.program);
-    const match = row.rank ? resolveRank(program, row.rank) : null;
-    const rank = match?.rank || null;
+    const found = resolveImportedRank(row.program, row.rank, labelMap);
+    const program = found.program;
+    const rank = found.rank;
     return {
       memberId,
       rawRank: row.rank,
@@ -2727,6 +2764,8 @@ export async function importAttendanceAndRankHistory(client: Db, input: {
   checkinRejected?: ExportRejection[];
   /** Parser rejections (from parseRankHistoryCsv) to surface in the summary. */
   rankRejected?: ExportRejection[];
+  /** Approved GymDesk belt labels. Unmapped labels stay on the row with resolved false. */
+  rankLabelMap?: RankLabelMap;
 }): Promise<AttendanceRankHistorySummary> {
   await client.query(`select crm_private.set_actor('import', '', '')`);
 
@@ -2924,7 +2963,7 @@ export async function importAttendanceAndRankHistory(client: Db, input: {
   let ranksUnresolved = 0;
   let membersWithRankHistory = 0;
 
-  const planned = planRankHistory(input.rankHistory);
+  const planned = planRankHistory(input.rankHistory, input.rankLabelMap);
   const ranksByMember = new Map<string, RankHistoryResolved[]>();
   for (const r of planned) {
     if (!r.memberId) continue;

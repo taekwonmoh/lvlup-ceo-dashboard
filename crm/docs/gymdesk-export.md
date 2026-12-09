@@ -110,31 +110,68 @@ import, not here), `status`, `discount_bps`, `location`. **No card numbers.**
 
 ### 5. Account balances & prepaid credits (`gymdesk-balances.csv`)
 
-Required: at least one of `member_id` / `household_id`.
-Optional: `balance` (positive = owed, negative or `( )` = account credit; a
-missing balance is treated as `0`), `prepaid_credits` (stored prepaid /
-session-pack credit, normalized to a non-negative amount), `as_of`, `location`.
+Full-export folder names: `balances.csv`, `balances-*.csv`, `open-balances.csv`,
+or `account-balances.csv`. One file per school folder.
+
+Required: at least one of `member_id` / `household_id` (`Member ID` is accepted).
+Optional: `balance` (also `open balance`, `amount owed`, `balance due`,
+`amount due`; positive = owed, negative or `( )` = account credit; a missing
+balance is treated as `0`), `prepaid_credits` (stored prepaid / session-pack
+credit, normalized to a non-negative amount), `as_of` (`As Of`), `location`.
+A `--tier full` load records the owed amount even when that person is not a
+live member. `--tier parked` counts the rows and does not load them.
 
 ### 6. Attendance / check-ins (`gymdesk-checkins.csv`)
 
-Required: `member_id` and a readable `date`.
-Optional: `class`, `program`, `instructor`, `location`. A minimal members-only
-export (just `member_id` + `date`, like `fixtures/gymdesk-attendance.csv`) is
-accepted; the richer columns are kept when present.
+Full-export folder names: `attendance.csv`, `attendance-YYYY-MM.csv`, or
+`checkins-YYYY-MM.csv`. `attendance-summary.csv` is a rollup and is not loaded.
+
+Required: `member_id` (`Member ID`) and a readable `date` (`Date`, or
+`Checked In` as `M/D/YYYY h:mma`).
+Optional: `class` / `session`, `program`, `instructor`, `location` / `school`,
+`type`. A minimal members-only export (just `member_id` + `date`, like
+`fixtures/gymdesk-attendance.csv`) is accepted; the richer columns are kept
+when present. Ask GymDesk for one row per check-in, not a count.
 
 ### 7. Belt / rank history (`gymdesk-rank-history.csv`)
 
-Required: `member_id` and a `rank`/`belt` label (kept raw — canonical rank
-resolution happens in the history import via `ranks.ts`).
-Optional: `awarded_on`, `program`, `type` (defaults to `promotion`),
-`instructor`. One row per award; order within a member is preserved.
+Full-export folder names: `rank-history.csv`, `rank-history-*.csv`,
+`ranks-history.csv`, or `belt-history.csv`. This is one row per award, not the
+current belt on the member roster and not `rank-promotions-*.csv` (that file
+is member ids grouped by program and is not history).
+
+Required: `member_id` (`Member ID`) and a `rank` / `belt` label.
+Optional: `awarded_on` (`Date`, `Awarded On`, `Promotion Date`), `program`,
+`type` (defaults to `promotion`), `instructor`, `location`. One row per award;
+order within a member is preserved.
+
+Labels that are not already a canonical rank are matched through
+`gymdesk_rank_label_map`. Pass the approved map with `--rank-map`
+(`raw_label,program,canonical_rank_id`). The file stays outside git. A label
+that still does not match is stored with `resolved` false and listed in the
+manifest `rankUnmapped` array (label and count, no member id). The live list
+of non-canonical labels is not committed.
 
 ### 8. Payments (`gymdesk-payments.csv`)
 
-Required: `member_id`, a readable `date`, and `amount`.
-Optional: `status`, `kind`, `method` (the words "Payment Card" or "Bank Account",
-never a card or account number), `reference`, `location`. A card-like value is
-rejected. Rows for former members are kept.
+Full-export file: `payments-all.csv`. It must include declined and refunded
+rows, not only paid rows. Filtered files (`payments-refunded.csv`,
+`payments-scheduled.csv`, and the pending, overdue, and canceled files) are
+loaded only when `payments-all.csv` is absent, so a refund is not dropped and
+is not counted twice.
+
+The GymDesk payments export columns are `Scheduled`, `Charge Date`
+(`MM/DD/YYYY`), `Member ID`, `Name`, `Description`, `Invoice #`, `Status`,
+`Type`, `Amount`, `Tax`, `Processing Fee`, `Total`, `Refunded`, `Billed to`,
+`Transaction ID`, `Payment Class`, `Sign-up Channel`. `Name` links through
+`Member ID` and is not stored again. `Transaction ID` is the idempotency key
+per school: a second row with the same id updates the first, and a refunded
+row wins over a paid row with that id. Declines and refunds are kept. A
+card-like value is rejected. Rows for former members are kept.
+
+A flat file may instead use `member_id`, `date`, and `amount`, plus optional
+`status`, `kind`, `method` (the words "Payment Card" or "Bank Account", never
+a card or account number), `reference`, and `location`.
 
 ### 9. Bookings (`gymdesk-bookings.csv`)
 

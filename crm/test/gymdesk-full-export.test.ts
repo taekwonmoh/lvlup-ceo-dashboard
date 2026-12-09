@@ -69,6 +69,14 @@ async function writeExport(dir: string) {
     'Checked In,Member ID,Name,Session,Type',
     '2/2/2026 9:05am,9000001,Test Student,Tigers,Member',
   ].join('\n') + '\n');
+  await writeFile(join(dir, 'balances.csv'), [
+    'Member ID,Open Balance,As Of',
+    '9000001,12.50,1/15/2027',
+  ].join('\n') + '\n');
+  await writeFile(join(dir, 'rank-history.csv'), [
+    'Member ID,Rank,Awarded On,Program',
+    '9000001,Sample Unmapped Belt,3/2/2024,Songahm',
+  ].join('\n') + '\n');
 }
 
 test('a visitor stays a visitor and a frozen member is a hold', () => {
@@ -136,16 +144,28 @@ test('full-export dry-run counts visitors, holds, and the override without a dat
     assert.match(result.text, /former: 1/);
     assert.match(result.text, /overrideRows: 1/);
     assert.match(result.text, /zeroAmountLines: 1/);
+    assert.match(result.text, /summary waunakee payments read=3 import=2 skip=1/);
+    assert.match(result.text, /person_not_in_export=1/);
+    assert.match(result.text, /summary waunakee balances read=1 import=1 skip=0/);
+    assert.match(result.text, /summary waunakee attendance read=1 import=1 skip=0/);
+    assert.match(result.text, /rankUnmapped: 1/);
     assert.match(result.text, /heldNoLinkedProfile: /);
     assert.equal(result.text.includes('test.student@example.test'), false);
     assert.equal(result.text.includes('Test Student'), false);
     assert.equal(result.text.includes('9000001'), false);
     assert.equal(pools, 0);
-    const saved = JSON.parse(await readFile(manifest, 'utf8')) as { sha256: string; school: string; counts: { visitors: number } };
+    const saved = JSON.parse(await readFile(manifest, 'utf8')) as {
+      sha256: string;
+      school: string;
+      counts: { visitors: number };
+      rankUnmapped: { label: string }[];
+    };
     assert.equal(saved.school, 'waunakee');
     assert.equal(saved.sha256.length, 64);
     assert.equal(saved.counts.visitors, 1);
+    assert.equal(saved.rankUnmapped.some(row => row.label === 'Sample Unmapped Belt'), true);
     assert.equal(JSON.stringify(saved).includes('test.student@example.test'), false);
+    assert.equal(JSON.stringify(saved).includes('9000001'), false);
     const rejected = await readFile(reject, 'utf8');
     assert.match(rejected, /person_not_in_export/);
     assert.match(rejected, /override_applies/);

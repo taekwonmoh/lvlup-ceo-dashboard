@@ -17,6 +17,7 @@ import {
   type ExportFile,
 } from './gymdesk-export-adapter.ts';
 import {
+  parseBalancesCsv,
   parseBookingsCsv,
   parseCheckinsCsv,
   parseEmergencyContactsCsv,
@@ -25,17 +26,29 @@ import {
   parsePaymentHistoryCsv,
   parseProShopCsv,
   parseRankHistoryCsv,
+  type RankHistoryRow,
 } from './gymdesk-export.ts';
 import { scrubDelimited, type PhoneInvalid } from './gymdesk-scrub.ts';
 import {
+  importAccountBalances,
   importAttendanceAndRankHistory,
   importBillingSchedules,
   importStaging,
   importVisitors,
   parseStagingImport,
   redactRunSummary,
+  unmappedRankLabels,
   type StagingMember,
 } from './import-job.ts';
+import { summaryLines, type SummaryRow } from './gymdesk-load-summary.ts';
+import {
+  emptyRankLabelMap,
+  parseRankLabelMap,
+  safeRankLabel,
+  saveRankLabelMap,
+  saveRankUnmapped,
+  type RankLabelMap,
+} from './gymdesk-rank-map.ts';
 import { importGymdeskArchive, planGymdeskArchive, type ArchiveDirectoryPerson, type ArchiveMember } from './mig-capture.ts';
 import { importPaymentCrosswalk, parsePaymentCrosswalk } from './payment-link.ts';
 import { insideGitWorkTree, privateInputRefusal } from './private-path.ts';
@@ -70,6 +83,8 @@ export type FullExportOptions = {
   importDate?: string;
   /** Nov 29 recurring plans, when the full-export folder does not include recurring.csv. */
   recurringPath?: string;
+  /** Approved belt labels. The file stays outside git. */
+  rankMapPath?: string;
 };
 
 type Skip = { entity: string; sourceFile: string; row: number; reason: string; gymdeskId: string };
@@ -220,14 +235,37 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
     if (refusal) return { code: 1, text: `${refusal}\n` };
   }
 
+  let rankLabelMap: RankLabelMap = emptyRankLabelMap();
+  if (options.rankMapPath) {
+    const refusal = privateInputRefusal(options.rankMapPath, true);
+    if (refusal) return { code: 1, text: `${refusal}\n` };
+    let raw = '';
+    try {
+      raw = await readFile(options.rankMapPath, 'utf8');
+    } catch {
+      return { code: 1, text: 'rank map could not be read\n' };
+    }
+    hashed.push({ name: 'rank-map', text: raw });
+    const parsedMap = parseRankLabelMap(raw);
+    if (parsedMap.failures.length) return { code: 1, text: `rank map row ${parsedMap.failures[0].row} ${parsedMap.failures[0].reason}\n` };
+    rankLabelMap = parsedMap.map;
+  }
+
   const roster = parseStagingImport(adapted.rosterCsv);
   const recurring = parseStagingImport(adapted.recurringCsv);
-  const payments = options.tier === 'full' ? parsePaymentHistoryCsv(adapted.paymentsCsv) : { rows: [], rejected: [] };
+  const paymentsParsed = parsePaymentHistoryCsv(adapted.paymentsCsv);
+  const payments = options.tier === 'full' ? paymentsParsed : { rows: [], rejected: [] };
+  const balancesParsed = parseBalancesCsv(adapted.balancesCsv);
+  const balances = options.tier === 'full' ? balancesParsed : { rows: [], rejected: [] };
   const bookings = parseBookingsCsv(adapted.bookingsCsv);
   const checkins = parseCheckinsCsv(adapted.checkinsCsv);
   const leads = parseLeadsCsv(adapted.leadsCsv);
   const notes = parseMemberNotesCsv(adapted.notesCsv);
-  const ranks = parseRankHistoryCsv(adapted.ranksCsv);
+  const ranks = mergeRankRows(parseRankHistoryCsv(adapted.ranksCsv), parseRankHistoryCsv(adapted.rankHistoryCsv));
+  stampSchool(paymentsParsed.rows, school);
+  stampSchool(balancesParsed.rows, school);
+  stampSchool(checkins.rows, school);
+  stampSchool(ranks.rows, school);
   const emergency = parseEmergencyContactsCsv(adapted.emergencyCsv);
   const proshop = parseProShopCsv(adapted.proshopCsv);
   const rosterMap = rosterById(roster.members);
@@ -432,6 +470,12 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
     noTargetRows: adapted.noTargetRows,
     emptyFiles: adapted.emptyFiles,
     emergencyContacts: emergency.rows.length,
+    balances: options.tier === 'full' ? balances.rows.length : 0,
+    balancesParsed: balancesParsed.rows.length,
+    paymentsParsed: paymentsParsed.rows.length,
+    ranks: ranks.rows.length,
+    rankUnmapped: 0,
+    rankMapRows: rankLabelMap.rows.length,
     siblingFamilies: siblingFamilyCount(overlay.applied, rosterMap),
     frozenOpen: staged.filter(member => member.frozenOpen).length,
     skipped: skips.length,
@@ -440,6 +484,33 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
   for (const status of ['rate_differs', 'same_as_gymdesk', 'override_applies', 'no_2027_rate_in_files', 'ambiguous_multi_line_rate_rows', 'rate_row_without_active_live_line', 'rate_row_blank_id']) {
     counts[`rate_${status}`] = overlay.rateDiff.filter(row => row.status === status).length;
   }
+
+  const unmapped = unmappedRankLabels(ranks.rows, rankLabelMap).map(row => ({
+    school: row.school === 'unknown' ? school : row.school,
+    program: row.program,
+    label: safeRankLabel(row.label),
+    count: row.count,
+  })).filter(row => row.label);
+  counts.rankUnmapped = unmapped.reduce((sum, row) => sum + row.count, 0);
+  const schoolSummary = fullSchoolSummary({
+    school,
+    parked: options.tier !== 'full',
+    paymentsRead: paymentsParsed.rows.length + paymentsParsed.rejected.length,
+    paymentsImport: archive.payments.length,
+    paymentReasons: reasonBag(archive.skipped.filter(row => row.entity === 'payments').map(row => row.reason), paymentsParsed.rejected.map(row => row.reason)),
+    balancesRead: balancesParsed.rows.length + balancesParsed.rejected.length,
+    balancesImport: options.tier === 'full' ? balances.rows.length : 0,
+    balanceReasons: reasonBag([], balancesParsed.rejected.map(row => row.reason)),
+    attendanceRead: checkins.rows.length + checkins.rejected.length,
+    attendanceImport: counts.checkins,
+    attendanceReasons: reasonBag(archive.skipped.filter(row => row.entity === 'checkins').map(row => row.reason), checkins.rejected.map(row => row.reason)),
+    ranksRead: ranks.rows.length + ranks.rejected.length,
+    ranksImport: ranks.rows.filter(row => rosterMap.has(row.memberId)).length,
+    rankReasons: reasonBag(
+      ranks.rows.filter(row => !rosterMap.has(row.memberId)).map(() => 'member_not_in_export'),
+      ranks.rejected.map(row => row.reason),
+    ),
+  });
 
   const digest = sha256(hashed);
   let expectFailure = '';
@@ -466,6 +537,8 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
     targetHostExpected: ALLOWED_DIRECT_HOST,
     sha256: digest,
     counts,
+    schoolSummary,
+    rankUnmapped: unmapped,
     acceptance: acceptanceFailed ? 'fail' : 'pass',
   };
   const manifestText = JSON.stringify(manifest, null, 2) + '\n';
@@ -480,7 +553,7 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
     await writeFile(options.rejectPath, body, { encoding: 'utf8', mode: 0o600 });
     await chmod(options.rejectPath, 0o600);
   }
-  if (acceptanceFailed) return { code: 1, text: report(manifest, counts) };
+  if (acceptanceFailed) return { code: 1, text: report(manifest, counts, summaryLines(schoolSummary)) };
 
   if (options.commit) {
     const refusal = targetRefusal(options.databaseUrl, options.expectHost);
@@ -523,8 +596,19 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
           });
         }
         const liveCheckins = checkins.rows.filter(row => people.some(person => person.kind === 'member' && !person.former && person.id === row.memberId));
+        if (options.tier === 'full' && balances.rows.length) {
+          await importAccountBalances(client, {
+            balances: balances.rows.map(row => ({ ...row, locationId: row.locationId || school })),
+            parserRejected: balances.rejected,
+            keepUnmatched: true,
+          });
+        }
         if (liveCheckins.length || ranks.rows.length) {
-          await importAttendanceAndRankHistory(client, { checkins: liveCheckins, rankHistory: ranks.rows });
+          await importAttendanceAndRankHistory(client, {
+            checkins: liveCheckins,
+            rankHistory: ranks.rows,
+            rankLabelMap,
+          });
         }
         await importGymdeskArchive(client, {
           members: archiveMembers,
@@ -538,6 +622,8 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
           people,
         });
         if (crosswalkText) await importPaymentCrosswalk(client, crosswalkText);
+        if (rankLabelMap.rows.length) await saveRankLabelMap(client, rankLabelMap.rows);
+        if (unmapped.length) await saveRankUnmapped(client, unmapped);
         for (const override of overrides) {
           await client.query(
             `insert into imported_billing_overrides
@@ -586,10 +672,10 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
     }
   }
 
-  return { code: 0, text: report({ ...manifest, dryRun: !options.commit }, counts) };
+  return { code: 0, text: report({ ...manifest, dryRun: !options.commit }, counts, summaryLines(schoolSummary)) };
 }
 
-function report(manifest: { dryRun: boolean; tier: string; sha256: string; school: string; acceptance: string }, counts: Record<string, number>): string {
+function report(manifest: { dryRun: boolean; tier: string; sha256: string; school: string; acceptance: string }, counts: Record<string, number>, extra: string[] = []): string {
   const lines = [
     `dryRun: ${manifest.dryRun}`,
     `tier: ${manifest.tier}`,
@@ -598,8 +684,79 @@ function report(manifest: { dryRun: boolean; tier: string; sha256: string; schoo
     `sha256: ${manifest.sha256}`,
     `acceptance: ${manifest.acceptance}`,
     ...Object.keys(counts).sort().map(key => `${key}: ${counts[key]}`),
+    ...extra,
   ];
   return lines.join('\n') + '\n';
+}
+
+function stampSchool<T extends { locationId?: string }>(rows: T[], school: string) {
+  for (const row of rows) if (!row.locationId) row.locationId = school;
+}
+
+function mergeRankRows(
+  fromMembers: { rows: RankHistoryRow[]; rejected: { row: number; reason: string; message: string }[] },
+  fromFile: { rows: RankHistoryRow[]; rejected: { row: number; reason: string; message: string }[] },
+): { rows: RankHistoryRow[]; rejected: { row: number; reason: string; message: string }[] } {
+  const seen = new Set<string>();
+  const rows: RankHistoryRow[] = [];
+  for (const row of [...fromMembers.rows, ...fromFile.rows]) {
+    const key = `${row.memberId}|${row.rank}|${row.awardedOn || ''}|${row.program}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rows.push(row);
+  }
+  return { rows, rejected: [...fromMembers.rejected, ...fromFile.rejected] };
+}
+
+function reasonBag(skips: string[], rejected: string[]): Record<string, number> {
+  const reasons: Record<string, number> = {};
+  for (const reason of [...skips, ...rejected]) {
+    if (!reason) continue;
+    reasons[reason] = (reasons[reason] || 0) + 1;
+  }
+  return reasons;
+}
+
+function fullSchoolSummary(input: {
+  school: string;
+  parked: boolean;
+  paymentsRead: number;
+  paymentsImport: number;
+  paymentReasons: Record<string, number>;
+  balancesRead: number;
+  balancesImport: number;
+  balanceReasons: Record<string, number>;
+  attendanceRead: number;
+  attendanceImport: number;
+  attendanceReasons: Record<string, number>;
+  ranksRead: number;
+  ranksImport: number;
+  rankReasons: Record<string, number>;
+}): SummaryRow[] {
+  const paymentReasons = { ...input.paymentReasons };
+  const balanceReasons = { ...input.balanceReasons };
+  let paymentsImport = input.paymentsImport;
+  let balancesImport = input.balancesImport;
+  if (input.parked) {
+    paymentsImport = 0;
+    balancesImport = 0;
+    if (input.paymentsRead) paymentReasons.parked_tier = input.paymentsRead;
+    if (input.balancesRead) balanceReasons.parked_tier = input.balancesRead;
+  }
+  const row = (entity: SummaryRow['entity'], read: number, imported: number, reasons: Record<string, number>): SummaryRow => ({
+    school: input.school,
+    entity,
+    read,
+    import: imported,
+    skip: Math.max(0, read - imported),
+    reasons,
+  });
+  return [
+    row('payments', input.paymentsRead, paymentsImport, paymentReasons),
+    row('balances', input.balancesRead, balancesImport, balanceReasons),
+    row('attendance', input.attendanceRead, Math.min(input.attendanceRead, input.attendanceImport), input.attendanceReasons),
+    row('ranks', input.ranksRead, Math.min(input.ranksRead, input.ranksImport), input.rankReasons),
+  ];
 }
 
 function rosterPreview(csv: string): Map<string, { firstName: string; lastName: string }> {

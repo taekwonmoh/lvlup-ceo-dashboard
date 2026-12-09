@@ -14,6 +14,7 @@ import {
   importHouseholdsAndContacts,
   importStaging,
   parseStagingImport,
+  unmappedRankLabels,
   type StagingHold,
   type StagingWaiver,
 } from './import-job.ts';
@@ -35,6 +36,16 @@ import {
 import { importGymdeskArchive, planGymdeskArchive, type ArchiveMember } from './mig-capture.ts';
 import { scrubDelimited, scrubJson } from './gymdesk-scrub.ts';
 import { executeFullExport } from './gymdesk-full-export.ts';
+import { blankSummary, bump, summaryLines, type SummaryRow } from './gymdesk-load-summary.ts';
+import {
+  emptyRankLabelMap,
+  parseRankLabelMap,
+  safeRankLabel,
+  saveRankLabelMap,
+  saveRankUnmapped,
+  type RankLabelMap,
+} from './gymdesk-rank-map.ts';
+import { privateInputRefusal } from './private-path.ts';
 import { loadConfirmRefusal, targetRefusal } from './test-copy-guard.ts';
 
 export type LoadTier = 'parked' | 'full';
@@ -56,6 +67,7 @@ export type GymdeskLoadOptions = {
   expectCountsPath?: string;
   loadConfirm?: string;
   recurringPath?: string;
+  rankMapPath?: string;
 };
 
 type Db = {
@@ -206,6 +218,7 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
       expectCountsPath: options.expectCountsPath,
       loadConfirm: options.loadConfirm,
       recurringPath: options.recurringPath,
+      rankMapPath: options.rankMapPath,
     });
   }
   let read: { files: FileText[]; cardLike: number; scrubbedCells: number };
@@ -259,6 +272,30 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
   const optOuts = parseOptOutsCsv(pick(byName, NAMES.optOuts));
   const holds = readList<StagingHold>(pick(byName, NAMES.holds), 'holds');
   const signed = readList<StagingWaiver>(pick(byName, NAMES.signedWaivers), 'waivers');
+  let rankLabelMap: RankLabelMap = emptyRankLabelMap();
+  let rankMapText = '';
+  if (options.rankMapPath) {
+    const refusal = privateInputRefusal(options.rankMapPath, true);
+    if (refusal) return { code: 1, text: `${refusal}\n` };
+    try {
+      rankMapText = await readFile(options.rankMapPath, 'utf8');
+    } catch {
+      return { code: 1, text: 'rank map could not be read\n' };
+    }
+    const parsedMap = parseRankLabelMap(rankMapText);
+    if (parsedMap.failures.length) return { code: 1, text: `rank map row ${parsedMap.failures[0].row} ${parsedMap.failures[0].reason}\n` };
+    rankLabelMap = parsedMap.map;
+  }
+  const schoolOf = (memberId: string, locationId?: string) => {
+    if (locationId) return locationId;
+    return parsed.members.find(member => member.memberId === memberId)?.locationId || 'unknown';
+  };
+  const rankRows = ranks.rows.map(row => ({ ...row, locationId: schoolOf(row.memberId, row.locationId) }));
+  const unmapped = unmappedRankLabels(rankRows, rankLabelMap).map(row => ({
+    ...row,
+    label: safeRankLabel(row.label),
+  })).filter(row => row.label);
+
   const archivePlan = planGymdeskArchive({
     members: archiveMembers(parsed.members),
     payments: payments.rows,
@@ -270,6 +307,24 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
     optOuts: optOuts.rows,
     checkins: checkins.rows,
     ranks: ranks.rows,
+  });
+  const schoolSummary = flatSchoolSummary({
+    schools: schoolSet(parsed.members.map(member => member.locationId), [
+      ...paymentsParsed.rows.map(row => row.locationId),
+      ...balancesParsed.rows.map(row => row.locationId),
+      ...checkins.rows.map(row => row.locationId),
+      ...rankRows.map(row => row.locationId || ''),
+    ]),
+    parked: !includePayments,
+    payments: paymentsParsed.rows,
+    paymentRejected: paymentsParsed.rejected.length,
+    paymentSkips: archivePlan.skipped.filter(row => row.entity === 'payments'),
+    paymentImport: archivePlan.payments,
+    balances: balancesParsed.rows,
+    balanceRejected: balancesParsed.rejected.length,
+    checkins: checkins.rows.map(row => ({ ...row, locationId: schoolOf(row.memberId, row.locationId) })),
+    ranks: rankRows,
+    memberIds: new Set(parsed.members.map(member => member.memberId)),
   });
 
   const counts: Record<string, number> = {
@@ -302,12 +357,14 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
     signedWaivers: signed.length,
     formerMembers: archivePlan.formerMembers.length,
     archiveSkipped: archivePlan.skipped.length,
+    rankUnmapped: unmapped.reduce((sum, row) => sum + row.count, 0),
+    rankMapRows: rankLabelMap.rows.length,
   };
 
   if (options.commit) {
     const refusal = targetRefusal(options.databaseUrl, options.expectHost);
     if (refusal) return { code: 1, text: `refused: ${refusal}\n` };
-    const confirm = loadConfirmRefusal(sha256(read.files), options.loadConfirm || '');
+    const confirm = loadConfirmRefusal(sha256(hashedFiles(read.files, rankMapText)), options.loadConfirm || '');
     if (confirm) return { code: 1, text: `refused: ${confirm}\n` };
     const pool = new pg.Pool({ connectionString: options.databaseUrl, max: 2 });
     try {
@@ -326,16 +383,23 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
           ? await importBillingSchedules(client, { schedules: schedules.rows, parserRejected: schedules.rejected })
           : null;
         const balance = balances.rows.length
-          ? await importAccountBalances(client, { balances: balances.rows, parserRejected: balances.rejected })
+          ? await importAccountBalances(client, {
+            balances: balances.rows,
+            parserRejected: balances.rejected,
+            keepUnmatched: true,
+          })
           : null;
         const history = (checkins.rows.length || ranks.rows.length)
           ? await importAttendanceAndRankHistory(client, {
             checkins: checkins.rows,
-            rankHistory: ranks.rows,
+            rankHistory: rankRows,
             checkinRejected: checkins.rejected,
             rankRejected: ranks.rejected,
+            rankLabelMap,
           })
           : null;
+        if (rankLabelMap.rows.length) await saveRankLabelMap(client, rankLabelMap.rows);
+        if (unmapped.length) await saveRankUnmapped(client, unmapped);
         const archive = await importGymdeskArchive(client, {
           members: archiveMembers(parsed.members),
           payments: payments.rows,
@@ -361,8 +425,10 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
   const manifest = {
     dryRun: !options.commit,
     tier: options.tier,
-    sha256: sha256(read.files),
+    sha256: sha256(hashedFiles(read.files, rankMapText)),
     counts,
+    schoolSummary,
+    rankUnmapped: unmapped,
   };
   try {
     await writeFile(options.manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
@@ -378,7 +444,84 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
     `tier: ${manifest.tier}`,
     `sha256: ${manifest.sha256}`,
     ...Object.keys(counts).sort().map(key => `${key}: ${counts[key]}`),
+    ...summaryLines(schoolSummary),
     `blankMemberIdRows: ${blankRows.join(',')}`,
   ];
   return { code: 0, text: lines.join('\n') + '\n' };
+}
+
+function hashedFiles(files: FileText[], rankMapText: string): FileText[] {
+  if (!rankMapText) return files;
+  return [...files, { name: 'rank-map', text: rankMapText }];
+}
+
+function schoolSet(memberSchools: string[], extra: string[]): string[] {
+  const schools = new Set<string>();
+  for (const school of [...memberSchools, ...extra]) if (school) schools.add(school);
+  if (!schools.size) schools.add('unknown');
+  return [...schools];
+}
+
+function flatSchoolSummary(input: {
+  schools: string[];
+  parked: boolean;
+  payments: { locationId: string }[];
+  paymentRejected: number;
+  paymentSkips: { reason: string; school?: string }[];
+  paymentImport: { locationId: string }[];
+  balances: { locationId: string }[];
+  balanceRejected: number;
+  checkins: { memberId: string; locationId: string }[];
+  ranks: { memberId: string; locationId?: string }[];
+  memberIds: Set<string>;
+}): SummaryRow[] {
+  const rows: SummaryRow[] = [];
+  for (const school of input.schools) {
+    const pay = blankSummary(school, 'payments');
+    const payRows = input.payments.filter(row => (row.locationId || 'unknown') === school).length;
+    const payRejected = school === input.schools[0] ? input.paymentRejected : 0;
+    pay.read = payRows + payRejected;
+    if (input.parked) {
+      if (pay.read) bump(pay.reasons, 'parked_tier', pay.read);
+    } else {
+      pay.import = input.paymentImport.filter(row => row.locationId === school).length;
+      for (const skip of input.paymentSkips) {
+        if ((skip.school || 'unknown') === school) bump(pay.reasons, skip.reason);
+      }
+    }
+    pay.skip = Math.max(0, pay.read - pay.import);
+    rows.push(pay);
+
+    const bal = blankSummary(school, 'balances');
+    const balRows = input.balances.filter(row => (row.locationId || 'unknown') === school).length;
+    const balRejected = school === input.schools[0] ? input.balanceRejected : 0;
+    bal.read = balRows + balRejected;
+    if (input.parked) {
+      if (bal.read) bump(bal.reasons, 'parked_tier', bal.read);
+    } else {
+      bal.import = balRows;
+      if (balRejected) bump(bal.reasons, 'rejected', balRejected);
+    }
+    bal.skip = Math.max(0, bal.read - bal.import);
+    rows.push(bal);
+
+    const attendance = blankSummary(school, 'attendance');
+    const seen = input.checkins.filter(row => (row.locationId || 'unknown') === school);
+    attendance.read = seen.length;
+    attendance.import = seen.filter(row => input.memberIds.has(row.memberId)).length;
+    const missing = seen.length - attendance.import;
+    if (missing) bump(attendance.reasons, 'member_not_in_export', missing);
+    attendance.skip = missing;
+    rows.push(attendance);
+
+    const rank = blankSummary(school, 'ranks');
+    const rankSeen = input.ranks.filter(row => (row.locationId || 'unknown') === school);
+    rank.read = rankSeen.length;
+    rank.import = rankSeen.filter(row => input.memberIds.has(row.memberId)).length;
+    const rankMissing = rankSeen.length - rank.import;
+    if (rankMissing) bump(rank.reasons, 'member_not_in_export', rankMissing);
+    rank.skip = rankMissing;
+    rows.push(rank);
+  }
+  return rows;
 }

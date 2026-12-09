@@ -93,7 +93,21 @@ parent school folder. Pass it with `--recurring`. The path has to be outside
 the git work tree. A phone column is checked as a phone: 10 digits, or 11
 digits starting with 1, are kept as digits. Any other phone is blanked and
 recorded as `phone_invalid` with the number omitted. A card-like value in any
-other column still stops the load.
+other column still stops the load. `ATA Member Number` is blanked before the
+rows are parsed.
+
+Dry-run is the default. `--dry-run` is the same thing and cannot be combined
+with `--commit`. The report ends with one line per school for payments,
+balances, attendance, and ranks: rows read, rows that would be imported, and
+rows skipped with reasons. It does not print names or member ids. `--tier parked`
+counts payment and balance rows and does not import them. `--tier full` imports
+them, including declines, refunds, and an open balance for a person who is not
+a live member.
+
+`--rank-map` is a mode-600 CSV outside the git work tree:
+`raw_label,program,canonical_rank_id`. Labels that still do not match are
+counted on `rankUnmapped` and listed in the manifest. The list of live GymDesk
+belt labels stays out of git.
 
 ```bash
 node --experimental-strip-types scripts/gymdesk-load.ts \

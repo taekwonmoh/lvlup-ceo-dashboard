@@ -27,13 +27,13 @@ function unknownArg(argv: string[]): boolean {
   const known = new Set([
     '--dir', '--manifest', '--tier', '--expect-host', '--commit', '--school', '--layout',
     '--overrides', '--rates-final', '--rates-live', '--crosswalk', '--reject-file', '--expect-counts',
-    '--recurring',
+    '--recurring', '--rank-map', '--dry-run',
   ]);
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (!token.startsWith('--')) continue;
     if (!known.has(token)) return true;
-    if (token !== '--commit') i += 1;
+    if (token !== '--commit' && token !== '--dry-run') i += 1;
   }
   return false;
 }
@@ -52,6 +52,10 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   const manifestPath = arg(argv, '--manifest');
   if (!dir || !manifestPath) {
     console.error('dir and manifest are required');
+    return 1;
+  }
+  if (argv.includes('--commit') && argv.includes('--dry-run')) {
+    console.error('dry-run and commit cannot both be set');
     return 1;
   }
   const commit = argv.includes('--commit');
@@ -77,6 +81,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     expectCountsPath: arg(argv, '--expect-counts'),
     loadConfirm: String(env.LOAD_CONFIRM || ''),
     recurringPath: arg(argv, '--recurring'),
+    rankMapPath: arg(argv, '--rank-map'),
   });
   if (result.code === 0) console.log(result.text.trimEnd());
   else console.error(result.text.trimEnd());
