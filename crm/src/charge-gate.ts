@@ -36,8 +36,8 @@ export type ChargeEnv = {
   BILLING_CHARGE_SINK?: string;
   AUTHORIZENET_API_LOGIN_ID?: string;
   AUTHORIZENET_TRANSACTION_KEY?: string;
-  // Per-merchant-account credentials (four accounts; see MERCHANT_ROUTES in
-  // billing.ts). Suffixed by the uppercased merchant account id.
+  // Per-merchant-account credentials (six accounts; see MERCHANT_ROUTES in
+  // billing.ts). Suffixed by merchantEnvSuffix(account id).
   [key: `AUTHORIZENET_API_LOGIN_ID__${string}`]: string | undefined;
   [key: `AUTHORIZENET_TRANSACTION_KEY__${string}`]: string | undefined;
 };
@@ -45,8 +45,9 @@ export type ChargeEnv = {
 /**
  * The merchant ACCOUNT id a draft belongs to. An explicit `merchantLocationId`
  * on the body wins; otherwise it is derived from the member's school `locationId`
- * via `merchantAccountFor` (so goninjaW→waunakee, goninjaV→verona, each other
- * school→itself). Undefined when neither is present (falls back to global creds).
+ * via `merchantAccountFor` (goninjaW → goninja_waunakee, goninjaV →
+ * goninja_verona, each LVLUP school → itself). Undefined when neither is
+ * present (falls back to global creds).
  */
 function merchantIdFor(body: { merchantLocationId?: string; locationId?: string }): string | undefined {
   if (body.merchantLocationId) return String(body.merchantLocationId);

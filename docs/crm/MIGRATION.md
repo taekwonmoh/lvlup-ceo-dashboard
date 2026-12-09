@@ -49,7 +49,7 @@ Unmatched buckets, written as counts plus ids, never pasted into Slack in bulk:
 - Firebase `bb_` row with no GymDesk id (keep the tracker; link it if the name and school are unique and staff confirm).
 - Member whose email collides with a different family’s self-serve link.
 
-Go Ninja and DeForest wait until their merchant question is answered. They can sit in the crosswalk with `live_billing_enabled` false.
+DeForest uses its own merchant. Both Go Ninja schools use the Go Ninja merchant. They can sit in the crosswalk with `live_billing_enabled` false until that school cuts over.
 
 ## Parallel run
 
@@ -111,7 +111,7 @@ The dry run must show:
 - the first CRM draft follows the schedule rule above, so December is not drafted again
 - rows with no payment method on file, a manual payment (cash, check, ACH manual), or a blank GymDesk member id are blocked and listed, with a count and the source row, and are not drafted. A Bank Account row with `card_on_file` no or blank is in that held list unless a stored bank profile exists for the member and merchant
 - a billable row with no payment-method column, a blank payment method, or a payment method other than a known card, bank, or manual value is rejected and is not drafted as a card
-- DeForest matches its own merchant. Go Ninja Waunakee matches the Waunakee merchant and Go Ninja Verona matches the Verona merchant (Mike, 2026-12-08)
+- DeForest matches the DeForest merchant. Both Go Ninja schools match the Go Ninja merchant. They are not rolled into Waunakee.
 
 Unknown frequencies fail the row. They are not saved as every 4 weeks. Live charging stays off for that dry run.
 
@@ -131,7 +131,7 @@ Rollback, before any live approval exists: set `live_billing_enabled` false and 
 
 ## Later schools
 
-East Madison, then Verona, then DeForest, then the two Go Ninja schools, unless the unmatched report says a different order is safer. Each school has its own `live_billing_enabled` flag. Go Ninja Waunakee charges the Waunakee merchant and Go Ninja Verona charges the Verona merchant. A bug at Verona does not pause Waunakee.
+East Madison, then Verona, then DeForest, then the two Go Ninja schools, unless the unmatched report says a different order is safer. Each school has its own `live_billing_enabled` flag. Both Go Ninja schools charge the Go Ninja merchant. A bug at Verona does not pause Waunakee.
 
 The members website stops sending that school’s trial bookings to `app.gymdesk.com` only after staff have run a week of trials in the CRM. Until then the proxy in `functions/api/gym-book.js` stays. Prepaid product URLs stay until prepaid terms are invoices in the CRM; a parent who already paid in the GymDesk shop is a `prepaid_term` membership with `paid_through_on` set, not a person we draft.
 

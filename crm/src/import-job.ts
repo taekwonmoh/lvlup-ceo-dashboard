@@ -4,10 +4,13 @@
  */
 import {
   CUTOVER_ON,
+  afterschoolWeekday,
   cadenceForPlan,
   importedNextBillOn,
+  isGoNinjaAfterschool,
   merchantAccountFor,
   parseBillingFrequency,
+  snapToWeekday,
   type RecurringCadence,
   BillingFrequencyError,
 } from './billing.ts';
@@ -693,6 +696,104 @@ export function scheduleImportedMember(
   });
 }
 
+export type ScheduleFrequencyApply = {
+  members: StagingMember[];
+  rejected: StagingRejection[];
+  blankMemberIds: number;
+  blankMemberIdRows: { row: number; message: string }[];
+  frequenciesApplied: number;
+  secondPlans: number;
+};
+
+/**
+ * Copy GymDesk billing frequency from the recurring schedule onto each membership.
+ * A second plan for the same member becomes its own membership. Unknown frequencies
+ * are rejected. They are not stored as every 4 weeks. A blank member id is counted.
+ */
+export function applyGymdeskSchedules(input: {
+  members: StagingMember[];
+  schedules: BillingScheduleRow[];
+  scheduleRejected?: { row: number; reason: string; message: string }[];
+}): ScheduleFrequencyApply {
+  const members = input.members.map(member => ({ ...member }));
+  const rejected: StagingRejection[] = [];
+  const blankMemberIdRows: { row: number; message: string }[] = [];
+  let frequenciesApplied = 0;
+  let secondPlans = 0;
+  for (const missed of input.scheduleRejected || []) {
+    if (missed.reason !== 'missing_id') continue;
+    blankMemberIdRows.push({ row: missed.row, message: missed.message });
+  }
+  input.schedules.forEach((schedule, index) => {
+    const rowNumber = index + 2;
+    const memberId = String(schedule.memberId || '').trim();
+    if (!memberId) {
+      blankMemberIdRows.push({
+        row: rowNumber,
+        message: `Row ${rowNumber} has a blank GymDesk member id and was not imported.`,
+      });
+      return;
+    }
+    let cadence: RecurringCadence;
+    try {
+      cadence = parseBillingFrequency(schedule.frequency);
+    } catch (err) {
+      const message = err instanceof BillingFrequencyError
+        ? `Row ${rowNumber}: ${err.message}`
+        : `Row ${rowNumber}: billing frequency could not be read.`;
+      rejected.push({
+        row: rowNumber,
+        memberId,
+        reason: 'unknown_frequency',
+        message,
+        location: schedule.locationName || schedule.locationId,
+        plan: schedule.planName || '',
+        email: '',
+      });
+      return;
+    }
+    const planName = schedule.planName || 'Standard';
+    const located = members.filter(member =>
+      member.memberId === memberId && (!schedule.locationId || member.locationId === schedule.locationId));
+    const samePlan = located.find(member => member.plan.toLowerCase() === planName.toLowerCase());
+    if (samePlan) {
+      if (!samePlan.billingCadence) {
+        samePlan.billingCadence = cadence;
+        frequenciesApplied += 1;
+      }
+      if (schedule.amountCents === 0) samePlan.zeroAmount = true;
+      if (!samePlan.nextBillOn && schedule.nextBillOn) samePlan.nextBillOn = schedule.nextBillOn;
+      return;
+    }
+    const sibling = located[0] || members.find(member => member.memberId === memberId);
+    if (!sibling) return;
+    const copy: StagingMember = {
+      ...sibling,
+      locationId: schedule.locationId || sibling.locationId,
+      plan: planName,
+      amountCents: schedule.amountCents,
+      billingCadence: cadence,
+      nextBillOn: schedule.nextBillOn,
+      lastPaidOn: null,
+      discountBps: schedule.discountBps == null ? 0 : schedule.discountBps,
+      discountBlank: schedule.discountBps == null,
+      zeroAmount: schedule.amountCents === 0,
+      prepaid: false,
+    };
+    members.push(copy);
+    secondPlans += 1;
+    frequenciesApplied += 1;
+  });
+  return {
+    members,
+    rejected,
+    blankMemberIds: blankMemberIdRows.length,
+    blankMemberIdRows,
+    frequenciesApplied,
+    secondPlans,
+  };
+}
+
 export function collapseFamilies(members: StagingMember[]) {
   const byEmail = new Map<string, { familyIds: Set<string>; memberIds: string[] }>();
   for (const member of members) {
@@ -901,7 +1002,7 @@ export async function importStaging(client: Db, input: {
       );
     }
     const interval = member.billingCadence
-      || cadenceForPlan({ name: member.plan, grandfathered: /grandfather/i.test(member.plan) });
+      || cadenceForPlan({ name: member.plan, interval: null, grandfathered: /grandfather/i.test(member.plan) });
     let plan = await client.query(
       `select id from plans
        where location_id = $1 and name = $2 and amount_cents = $3 and interval = $4::plan_interval
@@ -919,15 +1020,23 @@ export async function importStaging(client: Db, input: {
     const status = member.status === 'hold' ? 'hold' : 'active';
     // Membership start only. The draft date is scheduleImportedMember, which does not read joined.
     const startedOn = member.joined || '2026-01-01';
-    const nextBill = scheduleImportedMember(member, input.cutoverOn || CUTOVER_ON);
+    let nextBill = scheduleImportedMember(member, input.cutoverOn || CUTOVER_ON);
+    if (nextBill && isGoNinjaAfterschool(member.locationId, member.plan)) {
+      nextBill = snapToWeekday(nextBill, afterschoolWeekday(member.autopayMethod));
+    }
     if (member.billingCadence && !nextBill) {
       throw new Error(
         `Membership ${member.memberId} has a billing frequency but no scheduled last-paid date and no next payment date. The join date is not used as the billing anchor.`,
       );
     }
     const existingMs = await client.query(
-      `select id from memberships where location_id = $1 and gymdesk_member_id = $2 and plan_id = $3`,
-      [member.locationId, member.memberId, plan.rows[0].id],
+      `select ms.id
+         from memberships ms
+         join plans p on p.id = ms.plan_id
+        where ms.location_id = $1 and ms.gymdesk_member_id = $2 and lower(p.name) = lower($3)
+        order by ms.started_on desc
+        limit 1`,
+      [member.locationId, member.memberId, member.plan],
     );
     let membershipId = existingMs.rows[0]?.id as string | undefined;
     if (!membershipId) {
@@ -959,12 +1068,13 @@ export async function importStaging(client: Db, input: {
     } else {
       await client.query(
         `update memberships
-         set billing_cadence = $2, next_bill_on = $3, last_paid_on = $4, manual_payment = $5,
-             discount_bps = $6, paid_through_on = $7, anchor_on = $8,
-             autopay_method = $9, payment_method_on_file = $10
+         set plan_id = $2, billing_cadence = $3, next_bill_on = $4, last_paid_on = $5, manual_payment = $6,
+             discount_bps = $7, paid_through_on = $8, anchor_on = $9,
+             autopay_method = $10, payment_method_on_file = $11
          where id = $1`,
         [
           membershipId,
+          plan.rows[0].id,
           member.billingCadence,
           nextBill,
           member.lastPaidOn,
