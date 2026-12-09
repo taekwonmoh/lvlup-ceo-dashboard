@@ -187,10 +187,10 @@ test('the shadow fixture keeps frequencies, both plans, cutover dates, and block
 
 test('reconcile stays per merchant account and does not require a member id', () => {
   assert.equal(merchantAccountFor('deforest').merchantLocationId, 'deforest');
-  assert.equal(merchantAccountFor('goninjaW').merchantLocationId, 'goninja');
-  assert.equal(merchantAccountFor('goninjaV').merchantLocationId, 'goninja');
-  assert.equal(merchantAccountFor('goninjaW').shared, true);
-  assert.equal(merchantAccountFor('goninjaV').shared, true);
+  assert.equal(merchantAccountFor('goninjaW').merchantLocationId, 'goninja_waunakee');
+  assert.equal(merchantAccountFor('goninjaV').merchantLocationId, 'goninja_verona');
+  assert.equal(merchantAccountFor('goninjaW').shared, false);
+  assert.equal(merchantAccountFor('goninjaV').shared, false);
   assert.equal(merchantAccountFor('waunakee').shared, false);
   assert.equal(merchantAccountFor('deforest').shared, false);
   const report = reconcileSchools({

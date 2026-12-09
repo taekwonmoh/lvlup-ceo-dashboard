@@ -424,8 +424,8 @@ export async function runScheduledCharges(
       paymentProfileId: picked.paymentProfileId!,
       amountCents: priced.totalCents,
       invoiceNumber: due.invoiceNumber,
-      // Routes the draft through merchantAccountFor. Both Go Ninja schools use
-      // the Go Ninja account. DeForest uses the DeForest account.
+      // Routes the draft through merchantAccountFor. Go Ninja Waunakee uses
+      // goninja_waunakee and Go Ninja Verona uses goninja_verona.
       locationId: due.locationId,
       paymentProfileType: paymentProfileType ?? undefined,
     };

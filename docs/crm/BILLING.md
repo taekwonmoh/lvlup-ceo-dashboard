@@ -40,10 +40,10 @@ The charge uses the merchant account for `merchant_routes.merchant_location_id`,
 | East Madison | East Madison | LVLUP |
 | Verona | Verona | LVLUP |
 | DeForest | DeForest | LVLUP |
-| Go Ninja Waunakee | Go Ninja | Go Ninja |
-| Go Ninja Verona | Go Ninja | Go Ninja |
+| Go Ninja Waunakee | Go Ninja Waunakee (`goninja_waunakee`) | Go Ninja |
+| Go Ninja Verona | Go Ninja Verona (`goninja_verona`) | Go Ninja |
 
-There are five Authorize.net accounts: Waunakee, East Madison, Verona, DeForest, and one Go Ninja account for both Go Ninja schools. DeForest does not draft on the Waunakee account. This matches `MERCHANT_ROUTES` in `crm/src/billing.ts`. A payment profile links by the exact CIM customer profile id inside that merchant account. There is no cross-merchant link. Reconciliation groups by merchant account and keeps two plans for the same member apart. It does not match on member id alone. The CRM does not store or show a card number or a last four.
+There are six Authorize.net accounts: Waunakee, East Madison, Verona, DeForest, Go Ninja Waunakee, and Go Ninja Verona. Each school drafts on its own account. DeForest does not draft on the Waunakee account. This matches `MERCHANT_ROUTES` in `crm/src/billing.ts`. A payment profile links by the exact CIM customer profile id inside that merchant account. There is no cross-merchant link. Reconciliation groups by merchant account and keeps two plans for the same member apart. It does not match on member id alone. The CRM does not store or show a card number or a last four.
 
 Go Ninja after-school billing is weekly. Cards are charged on Tuesday and bank accounts on Wednesday. The next draft is snapped forward onto that weekday, then steps every 7 days.
 
@@ -51,7 +51,7 @@ Go Ninja after-school billing is weekly. Cards are charged on Tuesday and bank a
 
 A read-only check of the live Authorize.net CIM accounts found that about half of GymDesk families have the stored payment profile under a **different** household member's merchant customer id. That id is often the GymDesk member id plus or minus one, and sometimes it is not a member id we can find at all. The import must not treat `gymdesk_member_id` as `merchantCustomerId`.
 
-The link is a CSV, one row per payment profile, applied with `importPaymentCrosswalk` (`POST /v1/imports/payment-crosswalk`, the full-export loader `--crosswalk` file, or the staging import when the loader has `paymentCrosswalkCsv`). The file stays outside the repo. It writes `payment_profiles` for that family with `link_status = confirmed`, using the exact `customer_profile_id` and `payment_profile_id` from the file. The location column is the merchant account from `MERCHANT_ROUTES`: Go Ninja Waunakee and Go Ninja Verona rows belong to the Go Ninja account. DeForest rows belong to the DeForest account. A row whose school is not the membership's merchant is rejected as `cross_merchant` and is not stored. A full-export dry-run with no crosswalk file holds every billable line as `no_linked_profile`.
+The link is a CSV, one row per payment profile, applied with `importPaymentCrosswalk` (`POST /v1/imports/payment-crosswalk`, the full-export loader `--crosswalk` file, or the staging import when the loader has `paymentCrosswalkCsv`). The file stays outside the repo. It writes `payment_profiles` for that family with `link_status = confirmed`, using the exact `customer_profile_id` and `payment_profile_id` from the file. The location column is the merchant account from `MERCHANT_ROUTES`: a Go Ninja Waunakee row belongs to `goninja_waunakee` and a Go Ninja Verona row belongs to `goninja_verona`. DeForest rows belong to the DeForest account. A row whose school is not the membership's merchant is rejected as `cross_merchant` and is not stored. A full-export dry-run with no crosswalk file holds every billable line as `no_linked_profile`.
 
 Headers are matched case-insensitively.
 
@@ -174,12 +174,12 @@ The refund request’s idempotency key is required. A timeout that might have su
 
 ```
 membership.location_id
-    → merchant_accounts.location_id
-        → Worker secret AUTHORIZENET_{LOCATION}_API_LOGIN
-        → Worker secret AUTHORIZENET_{LOCATION}_TRANSACTION_KEY
+    → MERCHANT_ROUTES
+        → Worker secret AUTHORIZENET_API_LOGIN_ID__<SUFFIX>
+        → Worker secret AUTHORIZENET_TRANSACTION_KEY__<SUFFIX>
 ```
 
-There is no “default merchant.” A missing secret fails the attempt with `error` and pages nobody by charging a sibling school. Go Ninja keys are separate even if a LVLUP staff member is signed in.
+`<SUFFIX>` is `merchantEnvSuffix` of the account id: `WAUNAKEE`, `EASTMAD`, `VERONA`, `DEFOREST`, `GONINJA_WAUNAKEE`, `GONINJA_VERONA`. The webhook signature key for that account is `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__<SUFFIX>`. Names only. There is no “default merchant.” A missing secret fails the attempt with `error` and pages nobody by charging a sibling school. Each Go Ninja school has its own keys.
 
 Sandbox and live are different secrets and different profile ids. A sandbox school is not charged while `AUTHORIZENET_MODE=live`. A live school is not charged while the mode is sandbox.
 
@@ -199,7 +199,7 @@ The charge function inserts the `charges` row in `pending` inside a transaction 
 
 ## Webhooks
 
-Authorize.net can POST `net.authorize.payment.authcapture.created`, `net.authorize.payment.refund.created`, and `net.authorize.payment.void.created`. Endpoint: `POST /v1/webhooks/authorize/{location_id}`.
+Authorize.net can POST `net.authorize.payment.authcapture.created`, `net.authorize.payment.refund.created`, and `net.authorize.payment.void.created`. Endpoint: `POST /v1/webhooks/authnet` or `POST /v1/webhooks/authnet/<account>` (`waunakee`, `eastmad`, `verona`, `deforest`, `goninja_waunakee`, `goninja_verona`). The per-account path checks that account's signature key.
 
 1. Read the raw body.
 2. Check `X-ANET-Signature` as HMAC-SHA512 with that location’s signature key. Reject on mismatch. Do not log the body on failure.

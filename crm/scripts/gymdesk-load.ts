@@ -7,6 +7,10 @@
  * members file or the billing-schedules file. That value is stored on the
  * membership. A missing frequency is not rewritten to every 4 weeks by plan name.
  * Blank GymDesk member ids are counted and listed by source row.
+ *
+ * Each of the six schools drafts on its own Authorize.net account
+ * (`MERCHANT_ROUTES`). Go Ninja Waunakee is `goninja_waunakee`. Go Ninja Verona
+ * is `goninja_verona`. The load stores that account id; it does not charge.
  */
 import { pathToFileURL } from 'node:url';
 import { executeGymdeskLoad, type LoadTier } from '../src/gymdesk-load-run.ts';

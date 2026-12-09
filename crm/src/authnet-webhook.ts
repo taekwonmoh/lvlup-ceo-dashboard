@@ -49,11 +49,13 @@ export const WEBHOOK_SIGNATURE_HEADER = 'x-anet-signature';
 /**
  * Env this endpoint reads. The key alone turns the route on.
  *
- * Mike runs FOUR Authorize.net accounts, each with its OWN webhook Signature Key.
- * All four may deliver to the same endpoint, so a per-account key may be set,
- * suffixed by the uppercased merchant account id, e.g.
- * `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__WAUNAKEE`. The unsuffixed global stays the
- * single-account default (and every existing test's key).
+ * Mike runs SIX Authorize.net accounts, each with its OWN webhook Signature Key.
+ * All six may deliver to the same endpoint, so a per-account key may be set,
+ * suffixed by `merchantEnvSuffix(accountId)`, e.g.
+ * `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__WAUNAKEE`,
+ * `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__GONINJA_WAUNAKEE`,
+ * `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__GONINJA_VERONA`. The unsuffixed global
+ * stays the single-account default (and every existing test's key).
  */
 export type WebhookEnv = {
   AUTHORIZENET_WEBHOOK_SIGNATURE_KEY?: string;
@@ -64,7 +66,7 @@ export type WebhookEnv = {
  * The webhook signature keys to verify an inbound delivery against. When the path
  * names a merchant account (`/v1/webhooks/authnet/<account>`), only that account's
  * key plus the global are tried; otherwise every configured per-account key plus
- * the global is tried, so a signature from any of the five accounts is accepted.
+ * the global is tried, so a signature from any of the six accounts is accepted.
  * Empty => the route is off (404), exactly as before when no key was set.
  */
 export function webhookSignatureKeys(env: WebhookEnv, accountId?: string): string[] {
@@ -393,7 +395,7 @@ export async function handleAuthnetWebhook(input: {
 }): Promise<WebhookResponse | null> {
   if (!isAuthnetWebhookPath(input.method, input.parts)) return null;
 
-  // Optional `/v1/webhooks/authnet/<account>` names which of the four merchant
+  // Optional `/v1/webhooks/authnet/<account>` names which of the six merchant
   // accounts delivered this. Absent → verify against every configured key.
   const account = input.parts.length === 4 && input.parts[3] ? input.parts[3] : undefined;
   const keys = webhookSignatureKeys(input.env, account);

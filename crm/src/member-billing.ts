@@ -327,7 +327,7 @@ async function payBalanceImpl(
         paymentProfileId: profile.paymentProfileId,
         paymentProfileType: profile.methodType ?? undefined,
         // The stored CIM profile already lives under its merchant account; charge
-        // it there so a member self-pay lands on the right one of the five accounts.
+        // it there so a member self-pay lands on the right one of the six accounts.
         merchantLocationId: profile.locationId || undefined,
         amountCents: cents,
         invoiceNumber: 'member-self-pay',

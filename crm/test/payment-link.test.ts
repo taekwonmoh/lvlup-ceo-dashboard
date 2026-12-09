@@ -245,7 +245,7 @@ test('a cross-merchant link is rejected and the January draft is held', async ()
   assert.equal(preview.charged, false);
 });
 
-test('crosswalk rows keep their method; Go Ninja Waunakee routes onto the Go Ninja account', async () => {
+test('crosswalk rows keep their method; Go Ninja Waunakee routes onto its own account', async () => {
   const { calls, client } = clientFor({
     '90006051': 'deforest',
     '90006052': 'goninjaW',
@@ -257,13 +257,13 @@ test('crosswalk rows keep their method; Go Ninja Waunakee routes onto the Go Nin
   ].join('\n');
   const result = await importPaymentCrosswalk(client, csv);
   assert.equal(result.rejected.length, 0, result.rejected.map(row => row.message).join(' '));
-  // A Go Ninja Waunakee card belongs to the Go Ninja merchant, not Waunakee.
+  // A Go Ninja Waunakee card belongs to the Go Ninja Waunakee merchant, not Waunakee.
   assert.deepEqual(result.linked.map(row => [row.locationId, row.methodType]), [
     ['deforest', 'bank'],
-    ['goninja', 'card'],
+    ['goninja_waunakee', 'card'],
   ]);
   const inserts = profileInserts(calls);
-  assert.deepEqual(inserts.map(call => call.params[0]), ['deforest', 'goninja']);
+  assert.deepEqual(inserts.map(call => call.params[0]), ['deforest', 'goninja_waunakee']);
   assert.equal(inserts.some(call => call.params[0] === 'waunakee'), false);
   const parsed = parsePaymentCrosswalk(csv);
   const profiles = parsed.rows.map(row => ({
@@ -289,9 +289,9 @@ test('crosswalk rows keep their method; Go Ninja Waunakee routes onto the Go Nin
     profiles,
   });
   assert.equal(cardOnBankSchool.linked, false);
-  // The Go Ninja Waunakee card is found on the Go Ninja merchant, not Waunakee.
+  // The Go Ninja Waunakee card is found on the Go Ninja Waunakee merchant, not Waunakee.
   const card = resolveLinkedChargeProfile({
-    merchantLocationId: 'goninja',
+    merchantLocationId: 'goninja_waunakee',
     autopayMethod: 'card',
     profiles,
   });

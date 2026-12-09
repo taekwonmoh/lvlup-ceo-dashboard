@@ -372,13 +372,14 @@ export function monthsWithTwoDrafts(dates: string[]): string[] {
 /**
  * Where a school's tuition is drafted — which Authorize.net merchant account.
  *
- * Five accounts. DeForest is not the Waunakee account. Both Go Ninja schools
- * draft on one Go Ninja account, not on LVLUP Waunakee or LVLUP Verona:
- *   - `waunakee`  ← LVLUP Waunakee
- *   - `eastmad`   ← LVLUP East Madison
- *   - `verona`    ← LVLUP Verona
- *   - `deforest`  ← LVLUP DeForest
- *   - `goninja`   ← Go Ninja Waunakee and Go Ninja Verona
+ * Six accounts. Each school drafts on its own. DeForest is not the Waunakee
+ * account, and the two Go Ninja schools do not share an account:
+ *   - `waunakee`          ← LVLUP Waunakee
+ *   - `eastmad`           ← LVLUP East Madison
+ *   - `verona`            ← LVLUP Verona
+ *   - `deforest`          ← LVLUP DeForest
+ *   - `goninja_waunakee`  ← Go Ninja Waunakee
+ *   - `goninja_verona`    ← Go Ninja Verona
  *
  * The brand on the member record does not change. Reconciliation groups by
  * this merchant account and keeps two plans for the same member apart.
@@ -388,11 +389,11 @@ export const MERCHANT_ROUTES: Record<string, string> = {
   eastmad: 'eastmad',
   verona: 'verona',
   deforest: 'deforest',
-  goninjaW: 'goninja',
-  goninjaV: 'goninja',
+  goninjaW: 'goninja_waunakee',
+  goninjaV: 'goninja_verona',
 };
 
-/** The distinct merchant accounts (5), deduped from the routes above. */
+/** The distinct merchant accounts (6), deduped from the routes above. */
 export const MERCHANT_ACCOUNTS: string[] = [...new Set(Object.values(MERCHANT_ROUTES))].sort();
 
 export function merchantAccountFor(locationId: string): { locationId: string; merchantLocationId: string; shared: boolean } {
@@ -400,7 +401,10 @@ export function merchantAccountFor(locationId: string): { locationId: string; me
   if (!merchantLocationId) {
     throw new Error('No merchant route for ' + locationId);
   }
-  return { locationId, merchantLocationId, shared: merchantLocationId !== locationId };
+  const shared = Object.entries(MERCHANT_ROUTES).some(
+    ([school, account]) => school !== locationId && account === merchantLocationId,
+  );
+  return { locationId, merchantLocationId, shared };
 }
 
 /** Go Ninja after-school drafts weekly. Cards run Tuesday, bank accounts Wednesday. */

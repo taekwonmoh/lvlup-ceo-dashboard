@@ -267,7 +267,7 @@ export type ReconcileRow = {
 /**
  * Merchant account plus member id plus plan. Two plans for one member stay apart.
  * A row with no GymDesk id falls back to email, last name, plan, and amount.
- * DeForest stays on the DeForest account. Both Go Ninja schools use the Go Ninja account.
+ * DeForest stays on the DeForest account. Each Go Ninja school uses its own account.
  */
 export function reconcileMatchKey(row: ReconcileRow): { school: string; key: string; idMissing: boolean } {
   let school = row.locationId;
@@ -300,7 +300,7 @@ export type ReconcileSchool = {
 
 /**
  * Match CRM drafts to a GymDesk payment export one Authorize.net merchant at a time.
- * Waunakee, Verona, East Madison, DeForest, and Go Ninja are separate accounts.
+ * Waunakee, Verona, East Madison, DeForest, Go Ninja Waunakee, and Go Ninja Verona are separate accounts.
  * A member id alone is not the match: the plan stays in the key.
  */
 export function reconcileSchools(input: { crm: ReconcileRow[]; gymdesk: ReconcileRow[] }): {
