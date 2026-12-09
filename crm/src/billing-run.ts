@@ -4,8 +4,12 @@
  */
 import {
   CUTOVER_ON,
+  afterschoolWeekday,
   draftDates,
   importedNextBillOn,
+  isGoNinjaAfterschool,
+  merchantAccountFor,
+  snapToWeekday,
   type Cadence,
 } from './billing.ts';
 import { netTuitionCents } from './shadow-billing.ts';
@@ -31,6 +35,8 @@ export type GateMembership = {
   discountBps?: number | null;
   cadence: Cadence;
   nextBillOn: string | null;
+  /** Scheduled date of the last successful tuition draft. Stale nextBillOn is recomputed from this. */
+  lastPaidOn?: string | null;
   manualPayment: boolean;
   /** Card on file. A bank payer can be false here and still clear the gate. */
   hasCard: boolean;
@@ -198,16 +204,31 @@ export function previewBillingRun(input: {
   );
   const drafts: BillingDraft[] = [];
   for (const row of ready) {
-    if (!row.nextBillOn || row.cadence === 'prepaid_term') continue;
+    if (row.cadence === 'prepaid_term') continue;
     if (row.status && SKIP_STATUS.has(row.status)) continue;
+    const windowFrom = input.from < cutover ? cutover : input.from;
+    let anchor = row.nextBillOn;
+    const stale = !anchor || anchor < cutover;
+    if (row.lastPaidOn || stale) {
+      anchor = importedNextBillOn({
+        cadence: row.cadence,
+        lastPaidOn: row.lastPaidOn,
+        nextPaymentOn: anchor,
+        cutover,
+      });
+    }
+    if (!anchor) continue;
+    if (isGoNinjaAfterschool(row.locationId, row.plan)) {
+      anchor = snapToWeekday(anchor, afterschoolWeekday(row.autopayMethod));
+    }
     const dates = draftDates({
-      anchor: row.nextBillOn,
+      anchor,
       cadence: row.cadence,
-      from: input.from < cutover ? cutover : input.from,
+      from: windowFrom,
       through: input.through,
-    }).filter(day => day >= cutover && day >= row.nextBillOn!);
-    if (!(row.amountCents > 0)) continue;
+    }).filter(day => day >= cutover && day >= anchor!);
     const amountCents = netTuitionCents(row.amountCents, row.discountBps || 0);
+    if (!(amountCents > 0)) continue;
     for (const on of dates) {
       drafts.push({
         id: row.id,
@@ -243,9 +264,18 @@ export type ReconcileRow = {
   on?: string | null;
 };
 
-/** School plus member id plus plan, or a fallback when the GymDesk id is missing. */
+/**
+ * Merchant account plus member id plus plan. Two plans for one member stay apart.
+ * A row with no GymDesk id falls back to email, last name, plan, and amount.
+ * DeForest stays on the DeForest account. Both Go Ninja schools use the Go Ninja account.
+ */
 export function reconcileMatchKey(row: ReconcileRow): { school: string; key: string; idMissing: boolean } {
-  const school = row.locationId;
+  let school = row.locationId;
+  try {
+    school = merchantAccountFor(row.locationId).merchantLocationId;
+  } catch {
+    school = row.locationId;
+  }
   const plan = String(row.plan || '').trim().toLowerCase();
   const id = String(row.memberId || '').trim();
   if (/^\d{4,12}$/.test(id)) {
@@ -269,8 +299,9 @@ export type ReconcileSchool = {
 };
 
 /**
- * Match CRM drafts to a GymDesk payment export one school at a time.
- * DeForest and Go Ninja are not folded into Waunakee.
+ * Match CRM drafts to a GymDesk payment export one Authorize.net merchant at a time.
+ * Waunakee, Verona, East Madison, DeForest, and Go Ninja are separate accounts.
+ * A member id alone is not the match: the plan stays in the key.
  */
 export function reconcileSchools(input: { crm: ReconcileRow[]; gymdesk: ReconcileRow[] }): {
   submitted: false;

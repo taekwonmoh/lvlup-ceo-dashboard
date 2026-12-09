@@ -2,6 +2,11 @@
  * Load a GymDesk export into a test-copy database.
  * Dry-run unless --commit. Connection string: CRM_TEST_DATABASE_URL only.
  * Prints counts. Does not print the connection string or row contents.
+ *
+ * Billing frequency comes from `billing_frequency` (also `frequency`) on the
+ * members file or the billing-schedules file. That value is stored on the
+ * membership. A missing frequency is not rewritten to every 4 weeks by plan name.
+ * Blank GymDesk member ids are counted and listed by source row.
  */
 import { pathToFileURL } from 'node:url';
 import { executeGymdeskLoad, type LoadTier } from '../src/gymdesk-load-run.ts';

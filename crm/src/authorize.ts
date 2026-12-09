@@ -320,7 +320,7 @@ export type SubmitChargeInput = {
    * The merchant ACCOUNT id (from `merchantAccountFor(locationId)`). When set, the
    * api login id AND transaction key are resolved from that account's per-account
    * env vars, falling back to the globals. This is how a charge lands on the right
-   * one of the four Authorize.net accounts.
+   * one of the five Authorize.net accounts.
    */
   merchantLocationId?: string;
 };

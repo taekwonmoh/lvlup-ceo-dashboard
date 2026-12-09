@@ -185,11 +185,10 @@ test('the shadow fixture keeps frequencies, both plans, cutover dates, and block
   assert.equal(scheduleImportedMember(north!), '2027-01-03');
 });
 
-test('reconcile stays per school location (Go Ninja shares its sibling merchant) and does not require a member id', () => {
+test('reconcile stays per merchant account and does not require a member id', () => {
   assert.equal(merchantAccountFor('deforest').merchantLocationId, 'deforest');
-  // Four accounts: each Go Ninja school shares its LVLUP sibling's merchant account.
-  assert.equal(merchantAccountFor('goninjaW').merchantLocationId, 'waunakee');
-  assert.equal(merchantAccountFor('goninjaV').merchantLocationId, 'verona');
+  assert.equal(merchantAccountFor('goninjaW').merchantLocationId, 'goninja');
+  assert.equal(merchantAccountFor('goninjaV').merchantLocationId, 'goninja');
   assert.equal(merchantAccountFor('goninjaW').shared, true);
   assert.equal(merchantAccountFor('goninjaV').shared, true);
   assert.equal(merchantAccountFor('waunakee').shared, false);

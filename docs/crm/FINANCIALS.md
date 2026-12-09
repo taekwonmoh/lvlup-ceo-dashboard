@@ -52,7 +52,7 @@ Monthly equivalent: weekly × 52/12, every 2 weeks × 26/12, every 4 weeks × 13
 
 November’s chart point matches the ledger. Earlier months, Stats history, Last month, and the year-to-date total outside November are **stored snapshots**. They are not recomputed from named charges. A custom range sums named charges only.
 
-Merchant accounts, for the batch view: four Authorize.net accounts (Mike, 2026-12-08). Waunakee, East Madison, Verona, and DeForest each have one. Go Ninja Waunakee rolls into the Waunakee account and Go Ninja Verona rolls into the Verona account. Collected is still attributed to the school. A payment profile links by the CIM customer profile id inside that merchant. The preview does not show a card number or a last four.
+Merchant accounts, for the batch view: five Authorize.net accounts. Waunakee, East Madison, Verona, and DeForest each have one. Both Go Ninja schools roll into the Go Ninja account. Collected is still attributed to the school. A payment profile links by the CIM customer profile id inside that merchant. The preview does not show a card number or a last four.
 
 ## API
 

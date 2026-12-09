@@ -24,27 +24,27 @@ export const SCHOOL_META: Record<FinSchool, {
   name: string;
   brand: 'lvlup' | 'goninja';
   goalCents: number;
-  merchant: FinSchool;
+  /** Authorize.net account id. Go Ninja schools share `goninja`, which is not itself a school. */
+  merchant: string;
 }> = {
   // `merchant` is which Authorize.net account a school's revenue reconciles to.
-  // There are FOUR accounts — Go Ninja Waunakee shares the Waunakee account and Go
-  // Ninja Verona shares the Verona account. KEEP IN SYNC with MERCHANT_ROUTES in
-  // billing.ts (the canonical routing).
+  // Five accounts. Both Go Ninja schools share the Go Ninja account. DeForest
+  // has its own. KEEP IN SYNC with MERCHANT_ROUTES in billing.ts.
   waunakee: { name: 'Waunakee', brand: 'lvlup', goalCents: 120000, merchant: 'waunakee' },
   eastmad: { name: 'East Madison', brand: 'lvlup', goalCents: 80000, merchant: 'eastmad' },
   verona: { name: 'Verona', brand: 'lvlup', goalCents: 70000, merchant: 'verona' },
   deforest: { name: 'DeForest', brand: 'lvlup', goalCents: 60000, merchant: 'deforest' },
-  goninjaW: { name: 'Go Ninja Waunakee', brand: 'goninja', goalCents: 36000, merchant: 'waunakee' },
-  goninjaV: { name: 'Go Ninja Verona', brand: 'goninja', goalCents: 20000, merchant: 'verona' },
+  goninjaW: { name: 'Go Ninja Waunakee', brand: 'goninja', goalCents: 36000, merchant: 'goninja' },
+  goninjaV: { name: 'Go Ninja Verona', brand: 'goninja', goalCents: 20000, merchant: 'goninja' },
 };
 
-// The four Authorize.net merchant accounts and the schools that reconcile to each.
-// KEEP IN SYNC with MERCHANT_ROUTES in billing.ts.
+// Five Authorize.net merchant accounts. KEEP IN SYNC with MERCHANT_ROUTES in billing.ts.
 export const MERCHANT_META: Record<string, { name: string; schools: FinSchool[] }> = {
-  waunakee: { name: 'Waunakee account', schools: ['waunakee', 'goninjaW'] },
+  waunakee: { name: 'Waunakee account', schools: ['waunakee'] },
   eastmad: { name: 'East Madison account', schools: ['eastmad'] },
-  verona: { name: 'Verona account', schools: ['verona', 'goninjaV'] },
+  verona: { name: 'Verona account', schools: ['verona'] },
   deforest: { name: 'DeForest account', schools: ['deforest'] },
+  goninja: { name: 'Go Ninja account', schools: ['goninjaW', 'goninjaV'] },
 };
 
 const MOVEMENT_GOALS: Record<FinSchool, { neu: number; upgrade: number; renewal: number; hold: number; cancel: number }> = {
