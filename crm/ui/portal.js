@@ -560,7 +560,7 @@
   function toast(item) {
     if (!item) return '';
     var role = item.tone === 'bad' ? 'alert' : 'status';
-    return '<div class="toast ' + esc(item.tone || 'ok') + '" role="' + role + '"><span>' + esc(item.text) + '</span><button type="button" data-act="toast-off">OK</button></div>';
+    return '<div class="toast toast-float ' + esc(item.tone || 'ok') + '" role="' + role + '"><span>' + esc(item.text) + '</span><button type="button" data-act="toast-off">OK</button></div>';
   }
 
   root.CrmUi = {

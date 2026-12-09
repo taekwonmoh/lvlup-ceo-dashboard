@@ -838,7 +838,8 @@
     var clocked = punch && !punch.outAt && String(punch.initials || '').toUpperCase() === person.initials;
     var from = start;
     if (clocked && chicagoDate(punch.inAt) === store.today) {
-      if (nowMin >= end) return { minutes: 20, note: 'This shift is over. Pick a block if you are still here.' };
+      // An open punch means the shift is still going, even after the scheduled end.
+      if (nowMin >= end) return { minutes: 20, note: 'You are still clocked in. Pick a block for the time you have.' };
       from = Math.max(start, nowMin);
     }
     var teach = assignedClassMinutes(person, store.today, from, end);
@@ -1035,6 +1036,15 @@
       if (task.school && task.school !== school) return false;
       return lib.scheduledOn(task, store.today);
     });
+    // Cycle copies of the same task (one per week) stay on the sheet until the
+    // cycle ends. The owner queue shows each title once, keeping the latest week.
+    var byTitle = {};
+    rows.forEach(function (task) {
+      var key = String(task.title || task.id).trim().toLowerCase();
+      var prev = byTitle[key];
+      if (!prev || (Number(task.cycleWeek) || 0) >= (Number(prev.cycleWeek) || 0)) byTitle[key] = task;
+    });
+    rows = Object.keys(byTitle).map(function (key) { return byTitle[key]; });
     var list = rows.length ? rows.map(function (task) {
       var kind = task.ownerKind === 'data' ? 'Data entry' : task.ownerKind === 'ordering' ? 'Ordering' : task.ownerKind === 'campaign' ? 'Campaign' : task.ownerKind === 'billing' ? 'Billing' : task.ownerKind === 'executive' ? 'Executive' : 'Report';
       return '<div class="card"><strong>' + esc(task.title) + '</strong><div class="meta">' + esc(kind + ' · ' + task.list + ' · ' + task.minutes + ' min · handled by executives or automation') + '</div></div>';
@@ -2914,10 +2924,15 @@
       var on = ui.eventFilter === row[0];
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="event-filter" data-filter="' + row[0] + '"' + (on ? ' aria-pressed="true"' : '') + '>' + esc(row[1]) + '</button>';
     }).join('');
-    var rows = listedEvents();
     var today = store.today;
-    var upcoming = rows.filter(function (r) { return (r.endDate || r.date) >= today; });
-    var past = rows.filter(function (r) { return (r.endDate || r.date) < today; });
+    function byEventWhen(a, b) {
+      return String(a.date || '').localeCompare(String(b.date || ''))
+        || String(a.time || '').localeCompare(String(b.time || ''))
+        || String(a.title || '').localeCompare(String(b.title || ''));
+    }
+    var rows = listedEvents().slice().sort(byEventWhen);
+    var upcoming = rows.filter(function (r) { return (r.endDate || r.date) >= today; }).sort(byEventWhen);
+    var past = rows.filter(function (r) { return (r.endDate || r.date) < today; }).sort(byEventWhen);
     var editor = ui.eventFocus ? '' : eventEditor();
     var where = (store.schoolScope || 'all') === 'all' ? 'All Schools' : uiLib.school(store.schoolScope).name;
     var evScope = store.schoolScope || 'all';
@@ -3116,7 +3131,7 @@
       html += '</div>';
     }
     html += '</div>';
-    return html;
+    return '<div class="timegrid-scroll">' + html + '</div>';
   }
 
   function weekStack() {
@@ -3368,8 +3383,8 @@
   function qboShell(entities, periods, dates, body) {
     return '<section class="qbo-card" id="qbo-export" data-qbo="export">' +
       '<div class="qbo-top"><div class="qbo-logos">' + uiLib.logo('mark') + uiLib.logo('go') + '</div>' +
-      '<div class="qbo-copy"><p class="qbo-kicker">QuickBooks</p><h2>QuickBooks Export for Richelle</h2>' +
-      '<p class="lede">One file per LLC. Account names match her chart. Nothing is sent to QuickBooks.</p></div></div>' +
+      '<div class="qbo-copy"><p class="qbo-kicker">QuickBooks</p><h2>QuickBooks Export</h2>' +
+      '<p class="lede">One file per LLC. Account names match the chart of accounts. Nothing is sent to QuickBooks.</p></div></div>' +
       entities + periods + dates + body + '</section>';
   }
 
@@ -6286,6 +6301,8 @@
     }
     if (act === 'sign-open') { ui.signOpen = true; render(); return; }
     if (act === 'event-jump') {
+      ui.tab = 'events';
+      ui.partyScreen = '';
       openEventEditor(el.getAttribute('data-id'), true);
       ui.eventFocus = ui.eventEditor && ui.eventEditor !== 'new' ? ui.eventEditor : '';
       ui.rosterAdd = '';

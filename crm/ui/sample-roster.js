@@ -508,13 +508,7 @@
       });
     }
     rows.sort(function (a, b) {
-      function weight(member) {
-        if (has(member, 'tkd') && has(member, 'fitboxing')) return 0;
-        if (has(member, 'movement') && has(member, 'afterschool')) return 0;
-        if (has(member, 'afterschool-waitlist')) return 1;
-        return 2;
-      }
-      return weight(a) - weight(b) || a.last.localeCompare(b.last) || a.first.localeCompare(b.first) || a.id.localeCompare(b.id);
+      return a.last.localeCompare(b.last) || a.first.localeCompare(b.first) || a.id.localeCompare(b.id);
     });
     var pageSize = pageSizeOf(opts.pageSize == null ? PAGE_SIZE : opts.pageSize);
     var showAll = pageSize === 'all';
@@ -678,9 +672,11 @@
   }
 
   function badges(member) {
-    var html = '';
-    if (has(member, 'tkd') && has(member, 'fitboxing')) html += '<span class="badge both">both</span>';
-    if (has(member, 'movement') && has(member, 'afterschool')) html += '<span class="badge both">both</span>';
+    var html = isLvlup(member.school)
+      ? '<span class="badge lvlup">LVLUP</span>'
+      : '<span class="badge goninja">Go Ninja</span>';
+    if (has(member, 'tkd') && has(member, 'fitboxing')) html += '<span class="badge both">TKD + Fitboxing</span>';
+    if (has(member, 'movement') && has(member, 'afterschool')) html += '<span class="badge both">Movement + After School</span>';
     if (has(member, 'afterschool-waitlist')) html += '<span class="badge">waitlist</span>';
     if (member.status === 'frozen') html += '<span class="badge">Frozen</span>';
     if (member.status === 'past') html += '<span class="badge">Past</span>';
@@ -924,14 +920,14 @@
       programChips += '<div class="count-filters" role="group" aria-label="LVLUP programs">' +
         chip('program', 'tkd', 'Active TKD', counts.tkd, program === 'tkd') +
         chip('program', 'fitboxing', 'Active Fitboxing', counts.fitboxing, program === 'fitboxing') +
-        chip('program', 'both', 'Both', counts.both, program === 'both') +
+        chip('program', 'both', 'TKD + Fitboxing', counts.both, program === 'both') +
         '</div>';
     }
     if (brands.goninja) {
       programChips += '<div class="count-filters" role="group" aria-label="Go Ninja programs">' +
         chip('program', 'movement', 'Movement Academy', counts.movement, program === 'movement') +
         chip('program', 'afterschool', 'After School', counts.afterschool, program === 'afterschool') +
-        chip('program', 'both-ninja', 'Both', counts.bothNinja, program === 'both-ninja') +
+        chip('program', 'both-ninja', 'Movement + After School', counts.bothNinja, program === 'both-ninja') +
         '</div>';
     }
     var allChip = '<div class="count-filters" role="group" aria-label="All active members">' +
@@ -945,7 +941,7 @@
 
     // Collapse the school/program filter chips behind a Filters button, with a one-line
     // summary of the current selection. The chips live in a panel that opens on click.
-    var PROGRAM_LABELS = { all: 'All members', tkd: 'Active TKD', fitboxing: 'Active Fitboxing', both: 'Both', movement: 'Movement Academy', afterschool: 'After School', 'both-ninja': 'Both', frozen: 'Frozen' };
+    var PROGRAM_LABELS = { all: 'All members', tkd: 'Active TKD', fitboxing: 'Active Fitboxing', both: 'TKD + Fitboxing', movement: 'Movement Academy', afterschool: 'After School', 'both-ninja': 'Movement + After School', frozen: 'Frozen' };
     var schoolName = school === 'all' ? 'All schools' : school === 'lvlup' ? 'All LVLUP schools' : (schools[school] && schools[school].name) || school;
     var programName = PROGRAM_LABELS[program] || 'All members';
     var familiesOn = ui.rosterLens === 'families';
@@ -1152,7 +1148,7 @@
     if (brands.lvlup) {
       programs += '<button type="button" class="kpi" data-act="snapshot-open" data-view="members" data-program="tkd" data-school="' + esc(scope || 'all') + '"><span>Active TKD</span><strong>' + counts.tkd + '</strong></button>' +
         '<button type="button" class="kpi" data-act="snapshot-open" data-view="members" data-program="fitboxing" data-school="' + esc(scope || 'all') + '"><span>Active Fitboxing</span><strong>' + counts.fitboxing + '</strong></button>' +
-        '<button type="button" class="kpi" data-act="snapshot-open" data-view="members" data-program="both" data-school="' + esc(scope || 'all') + '"><span>Both</span><strong>' + counts.both + '</strong></button>';
+        '<button type="button" class="kpi" data-act="snapshot-open" data-view="members" data-program="both" data-school="' + esc(scope || 'all') + '"><span>TKD + Fitboxing</span><strong>' + counts.both + '</strong></button>';
     }
     if (brands.goninja) {
       programs += '<button type="button" class="kpi" data-act="snapshot-open" data-view="members" data-program="movement" data-school="' + esc(scope || 'all') + '"><span>Movement Academy</span><strong>' + counts.movement + '</strong></button>' +

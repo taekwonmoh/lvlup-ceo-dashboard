@@ -173,6 +173,24 @@ test('deep links and the back button keep the member tab in sync', () => {
   assert.doesNotMatch(shop.app.innerHTML, /<h2>More<\/h2>/);
 });
 
+test('member messages do not offer staff quick replies', () => {
+  const page = boot('#messages');
+  assert.match(page.app.innerHTML, /<h1>Messages<\/h1>/);
+  assert.equal(page.app.innerHTML.includes('data-act="template"'), false);
+  assert.equal(page.app.innerHTML.includes('Class reminder'), false);
+  assert.equal(page.app.innerHTML.includes('Pickup ready'), false);
+  assert.equal(page.app.innerHTML.includes('Trial thanks'), false);
+});
+
+test('member events stay in date order', () => {
+  const page = boot('#events');
+  const html = page.app.innerHTML;
+  const titles = [...html.matchAll(/<h3>([^<]+)<\/h3>/g)].map((match) => match[1]);
+  const camp = titles.indexOf('Summer Camp');
+  const night = titles.findIndex((title) => title.includes('Parents'));
+  assert.ok(night >= 0 && camp > night, titles.join(' | '));
+});
+
 test('member home shows upcoming event banners and a tap opens Register', () => {
   const stale = {
     personId: 'riley',

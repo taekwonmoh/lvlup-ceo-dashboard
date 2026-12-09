@@ -267,6 +267,7 @@
           dob: '2018-06-15', locationId: 'goninjaW', brand: 'GO NINJA', program: 'Movement Academy',
           programCode: 'ninja_8wk', rank: 'White', beltSize: 'YS', uniformSize: 'YS', startDate: '2025-01-08',
           tags: ['Active'], guardianId: 'jordan', emailOptIn: false,
+          staffNotes: 'Cross-brand mat note. Internal only.',
         }),
         member({
           id: 'parker', householdId: 'hh_sample', kind: 'child', firstName: 'Parker', lastName: 'Sample',
@@ -1058,9 +1059,25 @@
     return { charged: false, preview: true, listCents: listCents, discountCents: discountCents, dueCents: dueCents, children: children, note: note };
   }
 
-  function publicHousehold(book, householdId, today) {
+  function hideStaffNotes(node) {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      var i;
+      for (i = node.length - 1; i >= 0; i--) {
+        if (node[i] && node[i].field === 'staffNotes') node.splice(i, 1);
+        else hideStaffNotes(node[i]);
+      }
+      return;
+    }
+    delete node.staffNotes;
+    delete node.staffNotesInternal;
+    Object.keys(node).forEach(function (key) { hideStaffNotes(node[key]); });
+  }
+
+  function publicHousehold(book, householdId, today, audience) {
     var household = findHousehold(book, householdId);
     if (!household) return null;
+    var who = audience || 'staff';
     var people = book.members.filter(function (row) { return row.householdId === household.id && !row.unlinkedAt; });
     return {
       id: household.id,
@@ -1070,7 +1087,7 @@
       address: clone(household.address),
       billingId: household.billingId || '',
       prefilled: prefill(book, household),
-      members: people.map(function (row) { return publicMember(row, 'staff', today); }),
+      members: people.map(function (row) { return publicMember(row, who, today); }),
       contacts: publicContacts(book, household.id),
       quote: quoteHousehold(book, household.id),
     };
@@ -1118,28 +1135,32 @@
     var book = bookOf(body);
     var today = body.today || '2026-12-01';
     body.today = today;
+    function forActor(result) {
+      if (result && audienceFor(body.actor) !== 'staff') hideStaffNotes(result);
+      return result;
+    }
     if (action === 'flags') return done(Object.assign({ flags: FLAGS }, stamp()));
     if (action === 'view') {
       var row = findMember(book, body.memberId);
       if (!row) return fail(404, 'not_found', 'Not found.');
       if (!familyAllowed(body.actor, row.householdId || '')) return fail(404, 'not_found', 'Not found.');
-      var audience = body.audience || audienceFor(body.actor);
-      return done({
+      var audience = audienceFor(body.actor);
+      return forActor(done({
         member: publicMember(row, audience, today),
         contacts: row.householdId ? publicContacts(book, row.householdId) : [],
-        household: row.householdId ? publicHousehold(book, row.householdId, today) : null,
+        household: row.householdId ? publicHousehold(book, row.householdId, today, audience) : null,
         history: historyRows(book, row.id, audience),
-      });
+      }));
     }
     if (action === 'history') {
       var subject = findMember(book, body.memberId);
       if (!subject) return fail(404, 'not_found', 'Not found.');
       if (!familyAllowed(body.actor, subject.householdId || '')) return fail(404, 'not_found', 'Not found.');
-      return done({ history: historyRows(book, subject.id, audienceFor(body.actor)), member: publicMember(subject, audienceFor(body.actor), today) });
+      return forActor(done({ history: historyRows(book, subject.id, audienceFor(body.actor)), member: publicMember(subject, audienceFor(body.actor), today) }));
     }
     if (action === 'quote') {
       if (!findHousehold(book, body.householdId)) return fail(404, 'not_found', 'Not found.');
-      return done({ quote: quoteHousehold(book, body.householdId), household: publicHousehold(book, body.householdId, today) });
+      return forActor(done({ quote: quoteHousehold(book, body.householdId), household: publicHousehold(book, body.householdId, today, audienceFor(body.actor)) }));
     }
     var result;
     if (action === 'edit') result = editMember(book, body);
@@ -1156,14 +1177,7 @@
       return done({ matches: peopleMatch(book, body.person || {}, body.memberId), message: MATCH_MESSAGE });
     } else if (action === 'adopt') result = adopt(book, body);
     else return fail(404, 'unknown_action', 'That profile action is not available.');
-    if (result && result.ok && result.book) {
-      var echo = audienceFor(body.actor);
-      if (echo !== 'staff') {
-        result.book.members.forEach(function (item) { delete item.staffNotes; });
-        result.book.audit = result.book.audit.filter(function (item) { return item.field !== 'staffNotes'; });
-      }
-    }
-    return result;
+    return forActor(result);
   }
 
   var api = {

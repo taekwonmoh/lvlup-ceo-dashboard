@@ -113,6 +113,13 @@ test('program filters include both-program members on each side and page the lis
   assert.match(wide, /data-act="program" data-id="tkd" data-count="659"/);
   assert.match(wide, /data-act="program" data-id="movement" data-count="200"/);
   assert.match(wide, /data-act="program" data-id="afterschool" data-count="30"/);
+  assert.match(wide, /data-act="program" data-id="both" data-count="21"[^>]*>[\s\S]*TKD \+ Fitboxing/);
+  assert.match(wide, /data-act="program" data-id="both-ninja" data-count="21"[^>]*>[\s\S]*Movement \+ After School/);
+  assert.equal((wide.match(/>Both</g) || []).length, 0);
+  const firstPage = api.filterMembers({ school: 'all', program: 'all', page: 1 });
+  const dual = firstPage.rows.filter((member: any) =>
+    (has(member, 'tkd') && has(member, 'fitboxing')) || (has(member, 'movement') && has(member, 'afterschool')));
+  assert.ok(dual.length < firstPage.rows.length);
   assert.equal((wide.match(/data-act="open"/g) || []).length, 40);
   assert.equal((wide.match(/class="roster-pick"/g) || []).length, 40);
   assert.match(wide, /Lines per page/);
