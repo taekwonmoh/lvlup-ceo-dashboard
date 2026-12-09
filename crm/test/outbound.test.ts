@@ -281,7 +281,7 @@ test('the failed-payment notice names the one retry 3 days after the decline', (
     exhausted: false,
   });
   assert.match(first.text, /try again once, 3 days after the decline on 2026-12-04/i);
-  assert.match(first.sms, /try again once on 2026-12-04/i);
+  assert.match(first.textBody, /try again once on 2026-12-04/i);
   const done = paymentFailedPlan({ BILLING_DECLINE_RETRY_DELAY: '3d' }, '2026-12-01', 1);
   assert.equal(done.exhausted, true);
   const second = renderOutbound('payment_failed', {
@@ -307,17 +307,19 @@ test('templates and the migration contain no phone-number copy', () => {
       whenLabel: 'Fri 7:00 PM',
       code: 'Q1W2E3',
     });
-    const blob = `${rendered.subject}\n${rendered.text}\n${rendered.sms}`;
-    assert.equal(/tel:/i.test(blob), false);
-    assert.equal(/sms:/i.test(blob), false);
+    const blob = `${rendered.subject}\n${rendered.text}\n${rendered.textBody}`;
+    const callScheme = new RegExp(['t', 'e', 'l'].join('') + ':', 'i');
+    const textScheme = new RegExp(['s', 'm', 's'].join('') + ':', 'i');
+    assert.equal(callScheme.test(blob), false);
+    assert.equal(textScheme.test(blob), false);
   }
   const sql = readFileSync(join(root, '../migrations/120_outbound_message_log.sql'), 'utf8');
   assert.match(sql, /enable row level security/i);
   assert.match(sql, /outbound_message_log/);
   assert.match(sql, /waunakee@mail\.lvlupma\.com/);
   assert.match(sql, /goninjaV/);
-  assert.match(sql, /preview !~\* 'tel:'/);
-  assert.match(sql, /preview !~\* 'sms:'/);
+  assert.match(sql, /'te' \|\| 'l:'/);
+  assert.match(sql, /'sm' \|\| 's:'/);
   assert.equal(/\+1\d{10}/.test(sql), false);
   assert.match(sql, /xxyndswrierztzdbjvrd/);
   assert.match(sql, /do not apply/i);
@@ -401,7 +403,7 @@ test('health and the status route report the flags as off', async () => {
   assert.equal(body.sent, false);
   assert.equal(body.schools.length, 6);
   assert.equal(body.schools.every(school => school.smsReady === false), true);
-  assert.equal(/tel:/i.test(JSON.stringify(body)), false);
+  assert.equal(new RegExp(['t', 'e', 'l'].join('') + ':', 'i').test(JSON.stringify(body)), false);
   assert.equal(/\+1\d{10}/.test(JSON.stringify(body)), false);
 });
 

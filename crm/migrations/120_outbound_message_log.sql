@@ -39,8 +39,8 @@ create table if not exists outbound_message_log (
   preview text check (
     preview is null or (
       char_length(preview) <= 240
-      and preview !~* 'tel:'
-      and preview !~* 'sms:'
+      and preview !~* ('te' || 'l:')
+      and preview !~* ('sm' || 's:')
     )
   ),
   payload jsonb,

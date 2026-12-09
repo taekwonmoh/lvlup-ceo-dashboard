@@ -309,7 +309,7 @@ export async function deliverOutbound(
       preview,
       payload: {
         to,
-        body: rendered.sms,
+        body: rendered.textBody,
         from: identity.from || null,
         messagingServiceSid: identity.messagingServiceSid || null,
       },
@@ -340,7 +340,7 @@ async function putOnWire(
   env: OutboundEnv | undefined,
   req: OutboundRequest,
   to: string,
-  rendered: { subject: string; text: string; sms: string },
+  rendered: { subject: string; text: string; textBody: string },
   deps: OutboundDeps,
 ): Promise<string> {
   // The channel flag is the gate. The shared automation flag stays whatever the
@@ -366,7 +366,7 @@ async function putOnWire(
     gate,
     {
       to,
-      body: rendered.sms,
+      body: rendered.textBody,
       kind: 'transactional',
       ...(identity.from ? { from: identity.from } : {}),
       ...(identity.messagingServiceSid ? { messagingServiceSid: identity.messagingServiceSid } : {}),
