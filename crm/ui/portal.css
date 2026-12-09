@@ -596,6 +596,17 @@ body[data-app="staff"] .sheet, body[data-app="staff"] .drawer { position: fixed;
   margin: 10px 0; padding: 12px 14px; border-radius: 16px; font-weight: 700;
   box-shadow: var(--shadow);
 }
+.toast-float {
+  position: fixed;
+  z-index: 90;
+  top: calc(52px + env(safe-area-inset-top));
+  left: max(12px, env(safe-area-inset-left));
+  right: max(12px, env(safe-area-inset-right));
+  width: auto;
+  max-width: 480px;
+  margin: 0 auto;
+  box-sizing: border-box;
+}
 .toast.ok { background: var(--green-bg); color: var(--green); }
 .toast.bad { background: var(--bad-soft); color: var(--bad); }
 .toast button, .ghost, .textbtn { background: transparent; border: 0; font-weight: 800; min-height: 40px; color: inherit; }
@@ -687,7 +698,8 @@ button[data-act="payroll"] { white-space: normal; line-height: 1.25; text-align:
 .day-chips { display: flex; gap: 3px; }
 .day-chips i { width: 6px; height: 6px; border-radius: 99px; background: var(--blue); display: block; }
 .month-cal button.on .day-chips i { background: #fff; }
-.timegrid { display: grid; grid-template-columns: 56px repeat(7, minmax(108px, 1fr)); gap: 0; overflow-x: auto; border: 1px solid var(--line); border-radius: 16px; background: #fff; }
+.timegrid-scroll { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.timegrid { display: grid; grid-template-columns: 56px repeat(7, minmax(108px, 1fr)); gap: 0; min-width: 860px; border: 1px solid var(--line); border-radius: 16px; background: #fff; }
 .tg-head { position: sticky; top: 0; background: #f8fafc; border-bottom: 1px solid var(--line); padding: 8px 6px; font-size: 12px; font-weight: 800; text-align: center; }
 button.tg-head { border: 0; border-left: 1px solid var(--line); cursor: pointer; }
 .tg-times { position: relative; border-right: 1px solid var(--line); }
@@ -766,7 +778,8 @@ th, td { text-align: left; padding: 10px 6px; border-bottom: 1px solid var(--lin
   overflow: hidden;
 }
 .qbo-top { display: flex; gap: 12px; align-items: center; min-width: 0; }
-.qbo-logos { display: flex; align-items: center; gap: 8px; flex: none; background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 8px 10px; }
+.qbo-logos { display: flex; align-items: center; gap: 8px; flex: none; background: transparent; border: 0; padding: 0; }
+.brand-logo, .brand-mark, .go-mark, .pulse-logo, .event-banner-logo, .party-logo { background: transparent; }
 .qbo-logos .brand-mark { height: 32px; }
 .qbo-logos .go-mark { height: 26px; }
 .qbo-copy { min-width: 0; }
@@ -2838,10 +2851,35 @@ button.kpi { width: 100%; font: inherit; color: inherit; text-align: left; curso
   .vital-trends { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 900px) {
-  body[data-app="staff"] .timegrid { display: none; }
+  body[data-app="staff"] .timegrid-scroll { display: none; }
   body[data-app="staff"] .week-stack { display: block; }
-  body[data-app="staff"] .week-day .signup-row { width: 100%; }
-  body[data-app="staff"] .signup-name strong { white-space: normal; }
+  body[data-app="staff"] .week-day { margin: 0 0 18px; }
+  body[data-app="staff"] .week-day h3 {
+    position: sticky;
+    top: 48px;
+    z-index: 2;
+    margin: 0;
+    padding: 8px 0;
+    background: var(--paper, #f6f7fb);
+  }
+  body[data-app="staff"] .week-day .signup-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: "time count" "name name" "bar bar";
+    width: 100%;
+    white-space: normal;
+    align-items: start;
+    gap: 4px 10px;
+    padding: 12px;
+  }
+  body[data-app="staff"] .week-day .signup-time { grid-area: time; }
+  body[data-app="staff"] .week-day .signup-count { grid-area: count; text-align: right; }
+  body[data-app="staff"] .week-day .signup-name { grid-area: name; min-width: 0; }
+  body[data-app="staff"] .week-day .signup-name strong,
+  body[data-app="staff"] .week-day .signup-name .meta,
+  body[data-app="staff"] .signup-name strong { white-space: normal; overflow-wrap: anywhere; }
+  body[data-app="staff"] .week-day .signup-row .bar { grid-area: bar; grid-column: 1 / -1; }
+  .ev-manage-list { grid-template-columns: 1fr; }
 }
 
 .waiver-matrix { display: grid; gap: 14px; }

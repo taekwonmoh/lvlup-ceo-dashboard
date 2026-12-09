@@ -831,7 +831,15 @@
       metricTiles = '<div class="kpi" data-metric="attrition"><span>Attrition</span><strong>' + esc(growth.formatPct(gp.rollup.attritionPct)) + '</strong></div>' +
         '<div class="kpi" data-metric="cac"><span>Blended CAC</span><strong>' + esc(growth.formatMoney(gp.rollup.blendedCacCents)) + '</strong></div>';
     }
-    var tiles = tile(String(sum(function (school) { return school.activeMembers; })), 'Active members') +
+    // Active headcount uses the same Nov 30 snapshot as the Active students trend
+    // (trendAnchorBook). The studio catalog's active field is a different sample
+    // and must not appear beside that trend.
+    var anchors = trendAnchorBook().anchors;
+    function membersOf(school) {
+      var anchored = anchors[school.locationId];
+      return anchored == null ? school.activeMembers : anchored;
+    }
+    var tiles = tile(String(sum(membersOf)), 'Active members') +
       tile(String(sum(function (school) { return school.trialsThisWeek; })), 'Trials this week') +
       tile(String(sum(function (school) { return school.attendanceToday; })), 'Attendance today') +
       tile(moneyText(collected), 'Collected') +
@@ -847,7 +855,7 @@
           if (found && found.current) tuition = found.current.scheduledCents;
         }
         return '<tr><td data-label="School"><button type="button" data-act="school-pick" data-id="' + esc(school.locationId) + '">' + esc(school.short || school.name) + '</button></td>' +
-          '<td data-label="Members">' + school.activeMembers + '</td>' +
+          '<td data-label="Members">' + membersOf(school) + '</td>' +
           '<td data-label="Collected">' + esc(moneyText(school.mtdCollectedCents)) + '</td>' +
           '<td data-label="Tuition">' + esc(moneyText(tuition)) + '</td>' +
           '<td data-label="Goal">' + esc(moneyText(MONTH_GOALS[school.locationId] || 0)) + '</td></tr>';

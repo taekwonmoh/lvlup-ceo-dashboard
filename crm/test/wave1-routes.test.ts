@@ -246,6 +246,24 @@ test('notes, contacts, photos, statuses, tags, and manual leads', async () => {
   assert.deepEqual(sources.rows.map(row => row.source), ['automation', 'task']);
   assert.equal(beforeRows.rows[0].n, 0);
 
+  const sibling = await pool.query(
+    `insert into members (family_id, location_id, first_name, last_name, status)
+     values ($1, 'goninjaW', 'Avery', 'Sample', 'active') returning id`,
+    [home.familyId],
+  );
+  await pool.query(
+    `insert into member_notes (member_id, body) values ($1, 'Cross-brand staff note. Internal only.')`,
+    [sibling.rows[0].id],
+  );
+  const parentTok = token('guardian', { familyIds: [home.familyId], locationIds: [], platformRole: 'family' });
+  const denied = await api('GET', '/v1/members/' + home.memberId + '/notes', parentTok);
+  assert.equal(denied.status, 403);
+  assert.equal(JSON.stringify(denied.json).includes('Pinned note'), false);
+  assert.equal(JSON.stringify(denied.json).includes('Cross-brand'), false);
+  const deniedCross = await api('GET', '/v1/members/' + sibling.rows[0].id + '/notes', parentTok);
+  assert.equal(deniedCross.status, 403);
+  assert.equal(JSON.stringify(deniedCross.json).includes('Cross-brand'), false);
+
   const client = await pool.connect();
   try {
     await client.query('begin');
@@ -253,11 +271,23 @@ test('notes, contacts, photos, statuses, tags, and manual leads', async () => {
     await client.query('set role crm_app');
     const hidden = await client.query(`select count(*)::int as n from member_notes where member_id = $1`, [home.memberId]);
     assert.equal(hidden.rows[0].n, 0);
+    await client.query('reset role');
     await client.query(`select crm_private.set_actor('family', '', $1)`, [home.familyId]);
-    const visible = await client.query(`select count(*)::int as n from member_notes where member_id = $1`, [home.memberId]);
-    assert.ok(visible.rows[0].n >= 3);
+    await client.query('set role crm_app');
+    const own = await client.query(`select count(*)::int as n from member_notes where member_id = $1`, [home.memberId]);
+    assert.equal(own.rows[0].n, 0);
+    const cross = await client.query(`select body from member_notes where member_id = $1`, [sibling.rows[0].id]);
+    assert.equal(cross.rows.length, 0);
+    await client.query('reset role');
+    await client.query(`select crm_private.set_actor('school_lead', 'waunakee', '')`);
+    await client.query('set role crm_app');
+    const leadOwn = await client.query(`select count(*)::int as n from member_notes where member_id = $1`, [home.memberId]);
+    assert.ok(leadOwn.rows[0].n >= 3);
+    const leadCross = await client.query(`select count(*)::int as n from member_notes where member_id = $1`, [sibling.rows[0].id]);
+    assert.equal(leadCross.rows[0].n, 0);
   } finally {
     await client.query('rollback');
+    await client.query('reset role');
     client.release();
   }
 });

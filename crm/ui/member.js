@@ -1450,7 +1450,11 @@
     var lede = brand === 'lvlup'
       ? 'Summer Camps and Parents\' Night Out at Go Ninja Waunakee and Go Ninja Verona are listed here too.'
       : 'One tap signs up ' + who.first + '.';
-    var rows = portalEvents(who);
+    var rows = portalEvents(who).slice().sort(function (a, b) {
+      return String(a.date || '').localeCompare(String(b.date || ''))
+        || String(a.time || '').localeCompare(String(b.time || ''))
+        || String(a.title || '').localeCompare(String(b.title || ''));
+    });
     if (ui.focusEvent) {
       rows = rows.slice().sort(function (a, b) {
         if (a.id === ui.focusEvent) return -1;
@@ -1971,9 +1975,6 @@ function hostPanel() {
         return '<div class="card"><strong>' + esc(who) + '</strong><p>' + esc(row.body) + '</p><div class="meta">' + esc(read) + '</div></div>';
       }).join('') +
       '<label>Reply<textarea id="msg-draft">' + esc(ui.draft) + '</textarea></label>' +
-      '<div class="chips">' + data.templates.map(function (row) {
-        return '<button type="button" class="chip" data-act="template" data-id="' + esc(row.id) + '">' + esc(row.name) + '</button>';
-      }).join('') + '</div>' +
       '<button type="button" class="big primary" data-act="send-message">Send</button>';
   }
 
@@ -2290,12 +2291,6 @@ function hostPanel() {
       store.practiced[key] = !store.practiced[key];
       save();
       toast('ok', store.practiced[key] ? 'Marked practiced today.' : 'Cleared.');
-      return;
-    }
-    if (act === 'template') {
-      var template = data.templates.filter(function (row) { return row.id === el.getAttribute('data-id'); })[0];
-      ui.draft = template ? template.body : ui.draft;
-      render();
       return;
     }
     if (act === 'send-message') {

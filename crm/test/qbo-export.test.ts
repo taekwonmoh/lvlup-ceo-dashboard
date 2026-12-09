@@ -393,7 +393,8 @@ test('the migration seeds the same 12 accounts and the preview bundle matches', 
   assert.equal(fromUi.entities.length, 3);
   const staff = readFileSync(join(root, '../ui/staff.js'), 'utf8');
   const html = readFileSync(join(root, '../preview/staff.html'), 'utf8');
-  assert.match(staff, /QuickBooks Export for Richelle/);
+  assert.match(staff, /QuickBooks Export/);
+  assert.equal(staff.includes('QuickBooks Export for Richelle'), false);
   assert.match(staff, /\/v1\/financials\/quickbooks-export/);
   assert.match(staff, /Download QuickBooks CSV/);
   assert.match(staff, /Download QBO Journal Entry CSV/);
