@@ -73,11 +73,11 @@ Safety vars in that file stay sandbox / off: `AUTHORIZENET_MODE=sandbox`, `BILLI
    - `WAIVER_BINDING_ENABLED` unset or `0` until the waiver cutover in [WAIVERS.md](WAIVERS.md). Turning it on stores a real signature. It does not block check-in
    - `WATCHLIST_WEBHOOK_SECRET` only when a later build is allowed to call the watch-list hook. This build reads the name and never sends it
    - `CRM_ALLOW_LOCAL_TOKENS=0` outside local dev
-   - Per merchant, sandbox only: `AUTHORIZENET_WAUNAKEE_API_LOGIN`, `AUTHORIZENET_WAUNAKEE_TRANSACTION_KEY`, `AUTHORIZENET_WAUNAKEE_SIGNATURE_KEY`, and the same pattern for `EASTMAD` and `VERONA`
+   - Per merchant, sandbox only, names only: `AUTHORIZENET_API_LOGIN_ID__WAUNAKEE`, `AUTHORIZENET_TRANSACTION_KEY__WAUNAKEE`, `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__WAUNAKEE`, and the same three names for `EASTMAD`, `VERONA`, `DEFOREST`, `GONINJA_WAUNAKEE`, and `GONINJA_VERONA`
 5. DNS for `api.lvlupma.com` is a later change. Do not add it in this phase.
 6. Firebase stays the login provider (`lvlup-members-app`). The Worker verifies ID tokens. It does not write Firebase.
 7. GymDesk exports and CIM profile checks stay outside git. The import job in tests reads `crm/fixtures/platform/` only.
-8. QuickBooks OAuth for three companies is a separate approval. See [QUICKBOOKS.md](QUICKBOOKS.md). Authorize.net is four merchant accounts (Mike, 2026-12-08). Go Ninja Waunakee charges on Waunakee's account and Go Ninja Verona charges on Verona's. Payment profiles link by the CIM customer profile id inside that merchant, with no cross-merchant link. The QuickBooks company for Moh's Martial Arts still groups Waunakee, DeForest, and Go Ninja Waunakee.
+8. QuickBooks OAuth for three companies is a separate approval. See [QUICKBOOKS.md](QUICKBOOKS.md). Authorize.net is six merchant accounts (Mike, 2026-12-09). Each school drafts on its own account: Waunakee, East Madison, Verona, DeForest, Go Ninja Waunakee (`goninja_waunakee`), and Go Ninja Verona (`goninja_verona`). Payment profiles link by the CIM customer profile id inside that merchant, with no cross-merchant link. The QuickBooks company for Moh's Martial Arts still groups Waunakee, DeForest, and Go Ninja Waunakee.
 9. School geofence coordinates are not in git. Mike enters latitude, longitude, and a radius (100–150 m is the example) per school before any phone build uses check-in.
 10. Career milestones that say `needs_signoff` stay blank until Mike sets them. See [RANK-JOURNEY.md](RANK-JOURNEY.md).
 

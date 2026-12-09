@@ -94,7 +94,7 @@ The website’s Pages Functions (`/api/gym-book`, `/api/roster-import`, `/api/ho
 
 Canonical location ids stay `waunakee`, `eastmad`, `verona`, `deforest`, `goninjaW`, `goninjaV`. Never `eastmadison` in stored data. The website’s booking ids (`east-madison`) map at the edge, the way they do now.
 
-The unit of billing is a **membership** at one **location**, owned by a **family**, covering one or more **members** (students). Guardians are the people who can sign in. A family with children at two schools has two memberships, and one student can hold two active memberships at the same school. The charge uses that school's merchant account from `MERCHANT_ROUTES`: five accounts. Both Go Ninja schools use the Go Ninja account. DeForest uses the DeForest account.
+The unit of billing is a **membership** at one **location**, owned by a **family**, covering one or more **members** (students). Guardians are the people who can sign in. A family with children at two schools has two memberships, and one student can hold two active memberships at the same school. The charge uses that school's merchant account from `MERCHANT_ROUTES`: six accounts. Go Ninja Waunakee uses `goninja_waunakee` and Go Ninja Verona uses `goninja_verona`. DeForest uses the DeForest account.
 
 Payment profiles store `customer_profile_id`, `payment_profile_id`, brand, and expiration. They do not store a PAN, a CVV, a last-4, or a raw Accept.js token past the request that creates the profile.
 

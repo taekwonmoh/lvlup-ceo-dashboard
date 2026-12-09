@@ -273,15 +273,15 @@
   }
 
   // Which Authorize.net merchant account a school's drafts land on. Mirrors
-  // MERCHANT_ROUTES in crm/src/billing.ts — KEEP IN SYNC. Five accounts:
-  // both Go Ninja schools share the Go Ninja account. DeForest is its own.
+  // MERCHANT_ROUTES in crm/src/billing.ts — KEEP IN SYNC. Six accounts:
+  // each Go Ninja school drafts on its own. DeForest is its own.
   var MERCHANT_ROUTES = {
     waunakee: 'waunakee',
     eastmad: 'eastmad',
     verona: 'verona',
     deforest: 'deforest',
-    goninjaW: 'goninja',
-    goninjaV: 'goninja'
+    goninjaW: 'goninja_waunakee',
+    goninjaV: 'goninja_verona'
   };
   function merchantAccountFor(locationId) {
     var id = String(locationId || '');
@@ -291,9 +291,10 @@
   // Public Accept.js config: a sandbox PUBLIC client key + api login id (NOT the
   // transaction key). These values are safe to expose. Two shapes are supported:
   //   window.CRM_ACCEPT = { clientKey, apiLoginId }                 (single account)
-  //   window.CRM_ACCEPT = { default: {clientKey, apiLoginId},       (five accounts)
+  //   window.CRM_ACCEPT = { default: {clientKey, apiLoginId},       (six accounts)
   //                         byAccount: { waunakee:{...}, eastmad:{...},
-  //                                      verona:{...}, deforest:{...}, goninja:{...} } }
+  //                                      verona:{...}, deforest:{...},
+  //                                      goninja_waunakee:{...}, goninja_verona:{...} } }
   // A card MUST be tokenized with the keys of the SAME account it will be vaulted
   // into, so pass the member's merchant account id (from merchantAccountFor). Left
   // unset, the Change card box falls back to the fixture token so preview works.

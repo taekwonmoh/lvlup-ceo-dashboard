@@ -279,8 +279,13 @@ test('manual pay and a missing profile are flagged and never charged', async () 
 
 test('reconciliation is per merchant and keeps two plans apart', () => {
   assert.equal(merchantAccountFor('deforest').merchantLocationId, 'deforest');
-  assert.equal(merchantAccountFor('goninjaW').merchantLocationId, 'goninja');
+  assert.equal(merchantAccountFor('goninjaW').merchantLocationId, 'goninja_waunakee');
+  assert.equal(merchantAccountFor('goninjaV').merchantLocationId, 'goninja_verona');
   assert.notEqual(merchantAccountFor('goninjaW').merchantLocationId, 'waunakee');
+  assert.notEqual(
+    merchantAccountFor('goninjaW').merchantLocationId,
+    merchantAccountFor('goninjaV').merchantLocationId,
+  );
   const report = reconcileSchools({
     crm: [
       { memberId: '90007041', locationId: 'goninjaW', plan: 'Academy', amountCents: 8900 },
@@ -288,17 +293,21 @@ test('reconciliation is per merchant and keeps two plans apart', () => {
       { memberId: '90007042', locationId: 'deforest', plan: 'Standard', amountCents: 19900 },
     ],
     gymdesk: [
+      { memberId: '90007041', locationId: 'goninjaW', plan: 'Academy', amountCents: 8900 },
       { memberId: '90007041', locationId: 'goninjaV', plan: 'Academy', amountCents: 8900 },
       { memberId: '90007041', locationId: 'waunakee', plan: 'Academy', amountCents: 8900 },
       { memberId: '90007042', locationId: 'waunakee', plan: 'Standard', amountCents: 19900 },
       { memberId: '90007042', locationId: 'deforest', plan: 'Standard', amountCents: 19900 },
     ],
   });
-  const goninja = report.schools.find(row => row.locationId === 'goninja');
+  const north = report.schools.find(row => row.locationId === 'goninja_waunakee');
+  const south = report.schools.find(row => row.locationId === 'goninja_verona');
   const forest = report.schools.find(row => row.locationId === 'deforest');
   const waunakee = report.schools.find(row => row.locationId === 'waunakee');
-  assert.equal(goninja?.matched.length, 1);
-  assert.equal(goninja?.crmOnly.length, 1);
+  assert.equal(north?.matched.length, 1);
+  assert.equal(north?.crmOnly.length, 1);
+  assert.equal(south?.matched.length, 0);
+  assert.equal(south?.gymdeskOnly.length, 1);
   assert.equal(forest?.matched.length, 1);
   assert.equal(forest?.gymdeskOnly.length, 0);
   assert.equal(waunakee?.matched.length, 0);
@@ -308,7 +317,7 @@ test('reconciliation is per merchant and keeps two plans apart', () => {
 test('a shadow day matches two plans for one member instead of keeping the last id', () => {
   const report = compareShadowDay({
     on: '2027-01-05',
-    merchantLocationId: 'goninja',
+    merchantLocationId: 'goninja_waunakee',
     members: [
       {
         memberId: '90007051',
@@ -339,7 +348,7 @@ test('a shadow day matches two plans for one member instead of keeping the last 
     ],
     payments: [
       { memberId: '90007051', on: '2027-01-05', amountCents: 8900, status: 'approved', locationId: 'goninjaW' },
-      { memberId: '90007051', on: '2027-01-05', amountCents: 3000, status: 'approved', locationId: 'goninjaV' },
+      { memberId: '90007051', on: '2027-01-05', amountCents: 3000, status: 'approved', locationId: 'goninjaW' },
     ],
   });
   assert.equal(report.matched.length, 2);

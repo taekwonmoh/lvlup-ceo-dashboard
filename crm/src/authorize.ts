@@ -263,10 +263,12 @@ export type SubmitChargeEnv = AuthNetEnv & {
   AUTHORIZENET_API_LOGIN_ID?: string;
   AUTHORIZENET_TRANSACTION_KEY?: string;
   /**
-   * Per-merchant-account credentials. Mike runs FOUR Authorize.net accounts
+   * Per-merchant-account credentials. Mike runs SIX Authorize.net accounts
    * (see MERCHANT_ROUTES in billing.ts). A charge is routed to its account by
-   * suffixing the base var with the uppercased merchant account id, e.g.
-   * `AUTHORIZENET_API_LOGIN_ID__WAUNAKEE`, `AUTHORIZENET_TRANSACTION_KEY__VERONA`.
+   * suffixing the base var with `merchantEnvSuffix(accountId)`, e.g.
+   * `AUTHORIZENET_API_LOGIN_ID__WAUNAKEE`,
+   * `AUTHORIZENET_TRANSACTION_KEY__GONINJA_WAUNAKEE`,
+   * `AUTHORIZENET_API_LOGIN_ID__GONINJA_VERONA`.
    * When no per-account var is set, the unsuffixed global is used (single-account
    * behaviour, which every existing test relies on).
    */
@@ -276,11 +278,11 @@ export type SubmitChargeEnv = AuthNetEnv & {
 
 /**
  * Normalize a merchant account id into the env-var suffix it uses: uppercased,
- * non-alphanumerics stripped (so `goninjaW` could never arrive here — routing in
- * billing.ts maps it to `waunakee` first — but a defensive strip keeps the key legal).
+ * underscores kept, other punctuation removed. `goninja_waunakee` becomes
+ * `GONINJA_WAUNAKEE`, so the slot is `AUTHORIZENET_API_LOGIN_ID__GONINJA_WAUNAKEE`.
  */
 export function merchantEnvSuffix(merchantLocationId: string): string {
-  return String(merchantLocationId || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return String(merchantLocationId || '').toUpperCase().replace(/[^A-Z0-9_]/g, '');
 }
 
 /**
@@ -320,7 +322,7 @@ export type SubmitChargeInput = {
    * The merchant ACCOUNT id (from `merchantAccountFor(locationId)`). When set, the
    * api login id AND transaction key are resolved from that account's per-account
    * env vars, falling back to the globals. This is how a charge lands on the right
-   * one of the five Authorize.net accounts.
+   * one of the six Authorize.net accounts.
    */
   merchantLocationId?: string;
 };

@@ -94,10 +94,13 @@ test('the open month reconciles collected, expected, past due, and projected', (
   const deforestAccount = summary.merchants.find(row => row.id === 'deforest');
   assert.deepEqual(deforestAccount?.schools, ['DeForest']);
   assert.equal(deforestAccount?.collectedCents, 24400);
-  const goninjaAccount = summary.merchants.find(row => row.id === 'goninja');
-  assert.deepEqual(goninjaAccount?.schools, ['Go Ninja Waunakee', 'Go Ninja Verona']);
-  assert.equal(summary.merchants.some(row => row.id === 'goninjaW' || row.id === 'goninjaV'), false);
-  assert.ok(summary.merchants.every(row => ['waunakee', 'eastmad', 'verona', 'deforest', 'goninja'].includes(row.id)));
+  const goninjaWaunakee = summary.merchants.find(row => row.id === 'goninja_waunakee');
+  const goninjaVerona = summary.merchants.find(row => row.id === 'goninja_verona');
+  assert.deepEqual(goninjaWaunakee?.schools, ['Go Ninja Waunakee']);
+  assert.deepEqual(goninjaVerona?.schools, ['Go Ninja Verona']);
+  assert.equal(summary.merchants.some(row => row.id === 'goninja' || row.id === 'goninjaW' || row.id === 'goninjaV'), false);
+  assert.equal(summary.merchants.length, 6);
+  assert.ok(summary.merchants.every(row => ['waunakee', 'eastmad', 'verona', 'deforest', 'goninja_waunakee', 'goninja_verona'].includes(row.id)));
 
   const november = summary.series.mrrTrend.find(row => row.key === '2026-11');
   assert.equal(november?.collectedCents, 279130);
@@ -188,4 +191,10 @@ test('the preview keeps Financials behind finance access and the CRM query flag'
   assert.equal(fromBundle.tiles.mrr.cents, fromModule.tiles.mrr.cents);
   assert.equal(fromBundle.tiles.netBilling.netCents, fromModule.tiles.netBilling.netCents);
   assert.equal(fromBundle.tiles.stillExpected.cents, fromModule.tiles.stillExpected.cents);
+  const bundleMerchants = (fromBundle as { merchants?: { id: string }[] }).merchants || [];
+  const moduleMerchants = (fromModule as { merchants?: { id: string }[] }).merchants || [];
+  assert.equal(
+    JSON.stringify([...bundleMerchants.map(row => row.id)].sort()),
+    JSON.stringify([...moduleMerchants.map(row => row.id)].sort()),
+  );
 });
