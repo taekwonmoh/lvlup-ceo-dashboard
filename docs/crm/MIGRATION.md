@@ -21,8 +21,10 @@ Per school, files kept outside git:
 |---|---|
 | Members | id, status, joined, plan name, price, interval, scheduled last-paid date, next payment date, paid-through, rank, home location |
 | Families / guardians | member id, guardian name, email, phone, which person is the payer |
-| Payment history | member id, date, amount, success or decline. No card data. Sets `paid_through_on`. |
-| Check-ins | member id, date, class. Replaces the count-only import. |
+| Payment history | `payments-all.csv`. Columns: Scheduled, Charge Date (MM/DD/YYYY), Member ID, Name, Description, Invoice #, Status, Type, Amount, Tax, Processing Fee, Total, Refunded, Billed to, Transaction ID, Payment Class, Sign-up Channel. Include declines and refunds. No card data. Idempotent on Transaction ID per school. |
+| Open balances | `balances.csv` (or `open-balances.csv`). Member ID, Open Balance or Amount Owed (positive = owed), Prepaid Credits, As Of. One row per member who owes or holds credit. |
+| Check-ins | `attendance.csv` or `checkins-YYYY-MM.csv`. Member ID, Date or Checked In, Class, Program, Instructor. One row per visit, not a count. |
+| Rank history | `rank-history.csv`. Member ID, Rank, Awarded On or Date, Program, Type, Instructor. One row per award, not only the current belt. `rank-promotions-*.csv` is ids only and is not this file. |
 | Schedules | the sessions the widget parses today, so we stop scraping HTML |
 | Leads not yet enrolled | so the trial board is not empty on day one |
 | Prepaid balances | who already bought a 2027 year in the GymDesk shop |

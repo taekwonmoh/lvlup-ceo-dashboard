@@ -115,7 +115,7 @@ export type PlannedRank = {
   instructor: string;
 };
 
-export type ArchiveSkip = { entity: string; ref: string; reason: string };
+export type ArchiveSkip = { entity: string; ref: string; reason: string; school?: string };
 
 export type ArchivePlan = {
   formerMembers: PlannedFormerMember[];
@@ -186,8 +186,19 @@ function homeOf(roster: Map<string, RosterPerson>, memberId: string, rowLocation
   return roster.get(memberId)?.locationId || '';
 }
 
-function skip(plan: ArchivePlan, entity: string, ref: string, reason: string) {
-  plan.skipped.push({ entity, ref, reason });
+function skip(plan: ArchivePlan, entity: string, ref: string, reason: string, school = '') {
+  plan.skipped.push({ entity, ref, reason, school: school || undefined });
+}
+
+function paymentWins(held: PlannedPayment, next: PlannedPayment): boolean {
+  const rank = (row: PlannedPayment) => {
+    if (row.status === 'refunded' || (row.refundedCents || 0) > 0) return 3;
+    if (row.status === 'void') return 2;
+    if (row.status === 'declined') return 1;
+    return 0;
+  };
+  if (rank(next) !== rank(held)) return rank(next) > rank(held);
+  return (next.refundedCents || 0) > (held.refundedCents || 0);
 }
 
 /**
@@ -236,41 +247,50 @@ export function planGymdeskArchive(input: ArchiveInput): ArchivePlan {
   }
 
   const people = directoryIndex(input.people);
+  const paymentByRef = new Map<string, PlannedPayment>();
   for (const row of input.payments || []) {
-    if (!take(row.ref)) {
-      if (people) skip(plan, 'payments', row.ref, 'dedup_duplicate_invoice');
-      continue;
-    }
+    let planned: PlannedPayment | null = null;
+    let skipReason = '';
     if (people) {
-      if (!String(row.memberId || '').trim()) {
-        skip(plan, 'payments', row.ref, 'blank_person_id');
-        continue;
+      if (!String(row.memberId || '').trim()) skipReason = 'blank_person_id';
+      else {
+        const hit = people.get(`${row.locationId}|${row.memberId}`);
+        if (!hit) skipReason = 'person_not_in_export';
+        else {
+          planned = {
+            ...row,
+            locationId: hit.locationId,
+            personKind: hit.kind,
+            gymdeskLeadId: hit.kind === 'lead' ? row.memberId : '',
+          };
+        }
       }
-      const hit = people.get(`${row.locationId}|${row.memberId}`);
-      if (!hit) {
-        skip(plan, 'payments', row.ref, 'person_not_in_export');
-        continue;
+    } else {
+      const person = roster.get(row.memberId);
+      if (!person) skipReason = 'member_not_in_export';
+      else {
+        const locationId = homeOf(roster, row.memberId, row.locationId);
+        if (!locationId) skipReason = 'unknown_location';
+        else planned = { ...row, locationId };
       }
-      plan.payments.push({
-        ...row,
-        locationId: hit.locationId,
-        personKind: hit.kind,
-        gymdeskLeadId: hit.kind === 'lead' ? row.memberId : '',
-      });
+    }
+    if (!planned) {
+      skip(plan, 'payments', row.ref, skipReason, row.locationId);
       continue;
     }
-    const person = roster.get(row.memberId);
-    if (!person) {
-      skip(plan, 'payments', row.ref, 'member_not_in_export');
+    const held = paymentByRef.get(row.ref);
+    if (held) {
+      if (paymentWins(held, planned)) paymentByRef.set(row.ref, planned);
+      skip(plan, 'payments', row.ref, 'dedup_duplicate_invoice', planned.locationId);
       continue;
     }
-    const locationId = homeOf(roster, row.memberId, row.locationId);
-    if (!locationId) {
-      skip(plan, 'payments', row.ref, 'unknown_location');
+    if (!take(row.ref)) {
+      if (people) skip(plan, 'payments', row.ref, 'dedup_duplicate_invoice', planned.locationId);
       continue;
     }
-    plan.payments.push({ ...row, locationId });
+    paymentByRef.set(row.ref, planned);
   }
+  plan.payments = [...paymentByRef.values()];
 
   for (const row of input.bookings || []) {
     if (!take(row.ref)) {
@@ -601,7 +621,9 @@ export async function importGymdeskArchive(client: Db, input: ArchiveInput): Pro
   }
 
   for (const row of plan.payments) {
-    const memberId = await memberUuid(client, cache, row.memberId);
+    const memberId = await memberUuid(client, cache, row.personKind === 'lead' ? '' : row.memberId);
+    const blank = (value: string | null | undefined) => value || '';
+    const cents = (value: number | null | undefined) => value == null ? '' : String(value);
     const fields = {
       location_id: row.locationId,
       gymdesk_member_id: row.memberId,
@@ -611,20 +633,50 @@ export async function importGymdeskArchive(client: Db, input: ArchiveInput): Pro
       status: row.status,
       kind: row.kind,
       method_label: row.methodLabel,
+      scheduled_on: blank(row.scheduledOn),
+      invoice_ref: blank(row.invoiceRef),
+      tax_cents: cents(row.taxCents),
+      fee_cents: cents(row.feeCents),
+      total_cents: cents(row.totalCents),
+      refunded_cents: cents(row.refundedCents),
+      payment_class: blank(row.paymentClass),
+      gateway_txn_ref: blank(row.gatewayTxnRef),
+      signup_channel: blank(row.signupChannel),
+      description: blank(row.description),
+      billed_to: blank(row.billedTo),
+      person_kind: blank(row.personKind),
+      gymdesk_lead_id: blank(row.gymdeskLeadId),
     };
     const outcome = await saveByRef(client, {
-      select: `select location_id, gymdesk_member_id, member_id, paid_on, amount_cents, status, kind, method_label
+      select: `select location_id, gymdesk_member_id, member_id, paid_on, amount_cents, status, kind, method_label,
+                      scheduled_on, invoice_ref, tax_cents, fee_cents, total_cents, refunded_cents, payment_class,
+                      gateway_txn_ref, signup_channel, description, billed_to, person_kind, gymdesk_lead_id
                  from imported_payments where gymdesk_ref = $1`,
       selectParams: [row.ref],
       insert: `insert into imported_payments
-                 (location_id, gymdesk_member_id, member_id, gymdesk_ref, paid_on, amount_cents, status, kind, method_label)
-               values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-      insertParams: [row.locationId, row.memberId, memberId, row.ref, row.paidOn, row.amountCents, row.status, row.kind, row.methodLabel],
+                 (location_id, gymdesk_member_id, member_id, gymdesk_ref, paid_on, amount_cents, status, kind, method_label,
+                  scheduled_on, invoice_ref, tax_cents, fee_cents, total_cents, refunded_cents, payment_class,
+                  gateway_txn_ref, signup_channel, description, billed_to, person_kind, gymdesk_lead_id)
+               values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
+      insertParams: [
+        row.locationId, row.memberId, memberId, row.ref, row.paidOn, row.amountCents, row.status, row.kind, row.methodLabel,
+        row.scheduledOn || null, row.invoiceRef || null, row.taxCents ?? null, row.feeCents ?? null, row.totalCents ?? null,
+        row.refundedCents ?? null, row.paymentClass || null, row.gatewayTxnRef || null, row.signupChannel || null,
+        row.description || null, row.billedTo || null, row.personKind || null, row.gymdeskLeadId || null,
+      ],
       update: `update imported_payments
                   set location_id = $2, gymdesk_member_id = $3, member_id = $4, paid_on = $5,
-                      amount_cents = $6, status = $7, kind = $8, method_label = $9, imported_at = now()
+                      amount_cents = $6, status = $7, kind = $8, method_label = $9,
+                      scheduled_on = $10, invoice_ref = $11, tax_cents = $12, fee_cents = $13, total_cents = $14,
+                      refunded_cents = $15, payment_class = $16, gateway_txn_ref = $17, signup_channel = $18,
+                      description = $19, billed_to = $20, person_kind = $21, gymdesk_lead_id = $22, imported_at = now()
                 where gymdesk_ref = $1`,
-      updateParams: [row.ref, row.locationId, row.memberId, memberId, row.paidOn, row.amountCents, row.status, row.kind, row.methodLabel],
+      updateParams: [
+        row.ref, row.locationId, row.memberId, memberId, row.paidOn, row.amountCents, row.status, row.kind, row.methodLabel,
+        row.scheduledOn || null, row.invoiceRef || null, row.taxCents ?? null, row.feeCents ?? null, row.totalCents ?? null,
+        row.refundedCents ?? null, row.paymentClass || null, row.gatewayTxnRef || null, row.signupChannel || null,
+        row.description || null, row.billedTo || null, row.personKind || null, row.gymdeskLeadId || null,
+      ],
       same: prev => same(prev, fields, Object.keys(fields)),
     });
     tally(summary, outcome);
