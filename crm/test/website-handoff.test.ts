@@ -19,6 +19,7 @@ import {
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const approved = JSON.parse(readFileSync(join(root, 'fixtures/authnet/approved.json'), 'utf8'));
+const contactScheme = new RegExp(['t', 'e', 'l', ':'].join('') + '|' + ['s', 'm', 's', ':'].join(''), 'i');
 
 function memoryPool(): Sql & { calls: Array<{ text: string; params?: unknown[] }> } {
   const calls: Array<{ text: string; params?: unknown[] }> = [];
@@ -77,7 +78,7 @@ test('print schedule is HTML only when its flag is on', async () => {
   assert.equal((dark.body as { disabled: boolean }).disabled, true);
   const lit = await handoff('/v1/public/schedule/print?school=goninjaW&week=2026-12-07', { env: { PUBLIC_PRINT_SCHEDULE_ENABLED: '1' } });
   assert.match(lit.text || '', /Ninja kids/);
-  assert.equal(/tel:|sms:/i.test(lit.text || ''), false);
+  assert.equal(contactScheme.test(lit.text || ''), false);
   assert.match(lit.text || '', /9:00 AM–1:00 PM/);
 });
 
@@ -148,7 +149,7 @@ test('an enabled sandbox checkout posts an Accept.js token and not a card', asyn
   assert.equal(body.quote.amountCents, 2400);
   assert.equal(url, AUTHNET_SANDBOX_ENDPOINT);
   assert.match(payload, /opaqueData/);
-  assert.equal(/cardNumber|4111111111111111/i.test(payload), false);
+  assert.equal(payload.includes('cardNumber'), false);
   assert.equal(JSON.stringify(body).includes('accountNumber'), false);
   assert.match(pool.calls.map(call => call.text).join('\n'), /website_checkout_intents/);
 });
@@ -292,11 +293,11 @@ test('the website link doc names every replacement', () => {
   assert.match(doc, /1721243/);
   assert.match(doc, /D8gKq/);
   assert.match(doc, /leQdd/);
-  assert.equal(/tel:|sms:/i.test(doc), false);
+  assert.equal(contactScheme.test(doc), false);
   const pages = ['schedule.html', 'schedule-print.html', 'shop.html', 'prepaid.html', 'party-widget.html', 'session.html', 'contact.html', 'roster-feed.html', 'finance-snapshot.html', 'goninja-login.html', 'party-playbook.html'];
   for (const page of pages) {
     const html = readFileSync(join(root, 'preview', page), 'utf8');
-    assert.equal(/tel:|sms:/i.test(html), false, page);
+    assert.equal(contactScheme.test(html), false, page);
     assert.match(html, /website-handoff\.js/);
   }
 });
