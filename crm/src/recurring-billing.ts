@@ -43,7 +43,7 @@ import {
   type HouseholdChargeContext,
   type PayMethod,
 } from './billing-rules.ts';
-import type { FamilyMember } from './billing.ts';
+import { merchantAccountKey, type FamilyMember } from './billing.ts';
 import {
   claimChargePeriod,
   finishChargePeriod,
@@ -337,7 +337,13 @@ export async function runScheduledCharges(
     }
 
     if (gates) {
-      const gate = gates.get(due.locationId);
+      let accountId = due.locationId;
+      try {
+        accountId = merchantAccountKey(due.locationId);
+      } catch {
+        accountId = due.locationId;
+      }
+      const gate = gates.get(accountId);
       if (!schoolChargeAllowed(gate, gatewayMode)) {
         items.push({
           ...row,

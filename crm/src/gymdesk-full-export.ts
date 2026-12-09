@@ -35,6 +35,7 @@ import {
   importBillingSchedules,
   importStaging,
   importVisitors,
+  supersedeImportedMemberships,
   parseStagingImport,
   redactRunSummary,
   unmappedRankLabels,
@@ -50,7 +51,7 @@ import {
   type RankLabelMap,
 } from './gymdesk-rank-map.ts';
 import { importGymdeskArchive, planGymdeskArchive, type ArchiveDirectoryPerson, type ArchiveMember } from './mig-capture.ts';
-import { importPaymentCrosswalk, parsePaymentCrosswalk } from './payment-link.ts';
+import { expandLinkedMemberIds, householdsAtSchool, importPaymentCrosswalk, parsePaymentCrosswalk } from './payment-link.ts';
 import { insideGitWorkTree, privateInputRefusal } from './private-path.ts';
 import { applyRateOverlay, parseRateCsv, readRateFile, rateDiffCsv, type LiveLine } from './rate-overlay.ts';
 import { ALLOWED_DIRECT_HOST, loadConfirmRefusal, markerRefusal, targetRefusal } from './test-copy-guard.ts';
@@ -225,7 +226,8 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
     }
     hashed.push({ name: 'crosswalk', text: crosswalkText });
     try {
-      crosswalkLinked = parsePaymentCrosswalk(crosswalkText).rows.length;
+      crosswalkLinked = parsePaymentCrosswalk(crosswalkText).rows
+        .filter(row => row.merchantLocationId === merchant).length;
     } catch {
       return { code: 1, text: 'crosswalk file could not be parsed\n' };
     }
@@ -423,7 +425,10 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
     skips.push({ entity: 'files', sourceFile: '', row: 0, reason: 'no_target_in_scope', gymdeskId: '' });
   }
 
-  const crosswalkIds = crosswalkIdsForMerchant(crosswalkText, merchant);
+  const crosswalkIds = expandLinkedMemberIds(
+    crosswalkIdsForMerchant(crosswalkText, merchant),
+    householdsAtSchool(roster.members, school),
+  );
   let held = 0;
   let eligible = 0;
   for (const line of overlay.applied) {
@@ -565,13 +570,15 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
       const marker = await pool.query(`select kind from crm_private.environment_marker`);
       const markerError = markerRefusal(marker.rows.map(row => String(row.kind || '')));
       if (markerError) return { code: 1, text: `refused: ${markerError}\n` };
+      // Routed account id (goninja_waunakee / goninja_verona), the merchant_accounts key.
       const account = await pool.query(`select 1 from merchant_accounts where location_id = $1`, [merchant]);
       if (!account.rowCount) return { code: 1, text: 'refused: merchant account missing\n' };
       const client = await pool.connect();
       try {
         await client.query('begin');
         const liveMembers = staged.filter(member => member.status === 'active' || member.status === 'hold');
-        await importStaging(client, { members: liveMembers, profiles: [], holds: [], waivers: [], rejected: roster.rejected });
+        const stagedLoad = await importStaging(client, { members: liveMembers, profiles: [], holds: [], waivers: [], rejected: roster.rejected });
+        await supersedeImportedMemberships(client, stagedLoad.keptByLocation);
         await importVisitors(client, roster.visitors.map(visitor => ({ ...visitor, locationId: school })));
         if (options.tier === 'full') {
           await importBillingSchedules(client, {
@@ -621,7 +628,12 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
           ranks: ranks.rows,
           people,
         });
-        if (crosswalkText) await importPaymentCrosswalk(client, crosswalkText);
+        if (crosswalkText) {
+          await importPaymentCrosswalk(client, crosswalkText, {
+            merchantLocationId: merchant,
+            households: householdsAtSchool(roster.members, school),
+          });
+        }
         if (rankLabelMap.rows.length) await saveRankLabelMap(client, rankLabelMap.rows);
         if (unmapped.length) await saveRankUnmapped(client, unmapped);
         for (const override of overrides) {
@@ -659,20 +671,51 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
           [JSON.stringify(redactRunSummary(counts))],
         );
         await client.query('commit');
-      } catch {
-        await client.query('rollback');
-        return { code: 1, text: 'load failed\n' };
+      } catch (err) {
+        try {
+          await client.query('rollback');
+        } catch {
+          // Report the commit error. A failed rollback does not replace it.
+        }
+        return { code: 1, text: loadFailureText(err) };
       } finally {
         client.release();
       }
-    } catch {
-      return { code: 1, text: 'load failed\n' };
+    } catch (err) {
+      return { code: 1, text: loadFailureText(err) };
     } finally {
       await pool.end();
     }
   }
 
   return { code: 0, text: report({ ...manifest, dryRun: !options.commit }, counts, summaryLines(schoolSummary)) };
+}
+
+function sqlIdent(value: unknown): string {
+  const text = String(value || '');
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(text) ? text : '';
+}
+
+/**
+ * The commit error the operator can act on: message, SQLSTATE, table, and
+ * constraint. Connection strings, addresses, phone numbers, and long digit
+ * runs are removed. Row detail and the stack are not included.
+ */
+export function loadFailureText(err: unknown): string {
+  const record = err && typeof err === 'object' ? err as Record<string, unknown> : {};
+  const raw = err instanceof Error ? err.message : '';
+  let message = String(raw || '')
+    .replace(/postgres(?:ql)?:\/\/\S+/gi, '[redacted]')
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted]')
+    .replace(/(?:\+\d{1,3}[\s.-]?)?(?:\(\d{3}\)[\s.-]?|\d{3}[\s.-])\d{3}[\s.-]\d{4}/g, '[redacted]')
+    .replace(/\d{7,}/g, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!message || message === '[redacted]') message = 'database error';
+  const code = typeof record.code === 'string' && /^[0-9A-Z]{5}$/.test(record.code) ? record.code : '';
+  const where = [code, sqlIdent(record.table), sqlIdent(record.constraint)].filter(Boolean).join(' ');
+  const line = where ? `load failed: ${message} (${where})` : `load failed: ${message}`;
+  return `${line.slice(0, 500)}\n`;
 }
 
 function report(manifest: { dryRun: boolean; tier: string; sha256: string; school: string; acceptance: string }, counts: Record<string, number>, extra: string[] = []): string {

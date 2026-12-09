@@ -17,6 +17,7 @@ import {
 import { locationIdFromName, matchCimProfiles, type CimProfile } from './gymdesk.ts';
 import type { GuardianRow, EmergencyContactRow, BillingScheduleRow, AccountBalanceRow, CheckinRow, RankHistoryRow, ExportRejection } from './gymdesk-export.ts';
 import { findCardPayload } from './charge-gate.ts';
+import { asDay } from './dates.ts';
 import { planCimLinks, type CimLinkState, type CimUnlinkedReason, type CimProfileRejection } from './payment-link.ts';
 import { resolveRank, programByCode, rankById, type RankDef } from './ranks.ts';
 import type { RankLabelMap } from './gymdesk-rank-map.ts';
@@ -880,6 +881,7 @@ export async function importStaging(client: Db, input: {
   );
   await client.query(`select crm_private.set_actor('import', '', '')`);
   const familyByEmail = new Map<string, string>();
+  const keptByLocation: Record<string, string[]> = {};
   for (const member of located) {
     const emailKey = member.email.trim().toLowerCase()
       ? member.email.trim().toLowerCase()
@@ -1091,6 +1093,11 @@ export async function importStaging(client: Db, input: {
       `insert into membership_members (membership_id, member_id) values ($1, $2) on conflict do nothing`,
       [membershipId, memberUuid],
     );
+    if (member.locationId && membershipId) {
+      const kept = keptByLocation[member.locationId] || [];
+      kept.push(membershipId);
+      keptByLocation[member.locationId] = kept;
+    }
     if (member.subscriptionId || member.anchorDay || member.explicitAnchorOn) {
       await client.query(
         `update memberships
@@ -1174,7 +1181,33 @@ export async function importStaging(client: Db, input: {
     `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-staging', 'ok', $1::jsonb, now())`,
     [JSON.stringify(redactRunSummary(summary))],
   );
-  return summary;
+  return { ...summary, keptByLocation };
+}
+
+/**
+ * A second load of one school leaves the previous GymDesk memberships in place.
+ * Rows this load did not write, at that school, stop being active. The row
+ * stays. Nothing is deleted. Other schools and non-GymDesk memberships stay.
+ */
+export async function supersedeImportedMemberships(
+  client: Db,
+  keptByLocation: Record<string, string[]>,
+): Promise<number> {
+  let count = 0;
+  for (const [locationId, ids] of Object.entries(keptByLocation)) {
+    if (!locationId || !ids.length) continue;
+    const result = await client.query(
+      `update memberships
+          set status = 'superseded', next_bill_on = null
+        where location_id = $1
+          and biller = 'gymdesk'
+          and status in ('trial', 'active', 'hold', 'pending_cancel', 'past_due')
+          and not (id = any($2::uuid[]))`,
+      [locationId, ids],
+    );
+    count += result.rowCount || 0;
+  }
+  return count;
 }
 
 export async function importVisitors(client: Db, visitors: StagingVisitor[]) {
@@ -1565,10 +1598,14 @@ type ResolvedMembership = {
   paidThroughOn: string | null;
 };
 
-function isoOrNull(value: unknown): string | null {
-  if (value == null) return null;
-  const s = String(value).trim();
-  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : s ? s.slice(0, 10) : null;
+/**
+ * Calendar day for a value the driver handed back. node-pg returns `date`
+ * columns as Date objects; `String(date).slice(0, 10)` is a weekday name,
+ * which Postgres then rejects. Date values use the same local calendar day
+ * as `asDay` in dates.ts.
+ */
+export function isoOrNull(value: unknown): string | null {
+  return asDay(value);
 }
 
 function toIntOrNull(value: unknown): number | null {
@@ -1705,11 +1742,15 @@ export async function importBillingSchedules(client: Db, input: {
     const merchantLocationId = merchantAccountFor(membership.locationId).merchantLocationId;
     const discountBps = s.discountBps == null ? 0 : s.discountBps;
 
-    // Preserve the exact GymDesk next-bill date; derive the cutover-safe first
-    // CRM draft from it with the same stepper the member load uses. Never step
-    // past the first date on/after cutover.
+    // Preserve the exact GymDesk next-bill date. The first CRM draft is an
+    // override effective date when the load already chose one (including
+    // "ignore GymDesk next draft"). Otherwise it is stepped from the GymDesk
+    // date onto the cutover, and not past the first date on or after it.
     const gymdeskNextBillOn = s.nextBillOn;
-    const crmNextBillOn = importedNextBillOn({
+    const chosen = s.rateEffectiveOn && /^\d{4}-\d{2}-\d{2}$/.test(s.rateEffectiveOn) && s.rateEffectiveOn >= cutover
+      ? s.rateEffectiveOn
+      : null;
+    const crmNextBillOn = chosen || importedNextBillOn({
       cadence,
       nextPaymentOn: gymdeskNextBillOn,
       cutover,

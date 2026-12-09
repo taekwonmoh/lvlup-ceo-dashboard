@@ -396,6 +396,18 @@ export const MERCHANT_ROUTES: Record<string, string> = {
 /** The distinct merchant accounts (6), deduped from the routes above. */
 export const MERCHANT_ACCOUNTS: string[] = [...new Set(Object.values(MERCHANT_ROUTES))].sort();
 
+/**
+ * `merchant_accounts.location_id` for a school or for an account id that is
+ * already routed. Go Ninja Waunakee is `goninja_waunakee`. Go Ninja Verona is
+ * `goninja_verona`. A LVLUP school id is its own account id.
+ */
+export function merchantAccountKey(locationOrAccount: string): string {
+  const routed = MERCHANT_ROUTES[locationOrAccount];
+  if (routed) return routed;
+  if (MERCHANT_ACCOUNTS.includes(locationOrAccount)) return locationOrAccount;
+  throw new Error('No merchant route for ' + locationOrAccount);
+}
+
 export function merchantAccountFor(locationId: string): { locationId: string; merchantLocationId: string; shared: boolean } {
   const merchantLocationId = MERCHANT_ROUTES[locationId];
   if (!merchantLocationId) {

@@ -5,7 +5,7 @@
  */
 import { CrmError } from './errors.ts';
 import { findCardPayload } from './card-guard.ts';
-import { merchantAccountFor } from './billing.ts';
+import { merchantAccountKey } from './billing.ts';
 import {
   authorizeMode,
   buildChargeProfileRequest,
@@ -45,13 +45,13 @@ export type ChargeEnv = {
 /**
  * The merchant ACCOUNT id a draft belongs to. An explicit `merchantLocationId`
  * on the body wins; otherwise it is derived from the member's school `locationId`
- * via `merchantAccountFor` (goninjaW → goninja_waunakee, goninjaV →
+ * via `merchantAccountKey` (goninjaW → goninja_waunakee, goninjaV →
  * goninja_verona, each LVLUP school → itself). Undefined when neither is
  * present (falls back to global creds).
  */
 function merchantIdFor(body: { merchantLocationId?: string; locationId?: string }): string | undefined {
-  if (body.merchantLocationId) return String(body.merchantLocationId);
-  if (body.locationId) return merchantAccountFor(String(body.locationId)).merchantLocationId;
+  if (body.merchantLocationId) return merchantAccountKey(String(body.merchantLocationId));
+  if (body.locationId) return merchantAccountKey(String(body.locationId));
   return undefined;
 }
 
