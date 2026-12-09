@@ -7,6 +7,7 @@ import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import pg from 'pg';
 import {
+  applyGymdeskSchedules,
   importAccountBalances,
   importAttendanceAndRankHistory,
   importBillingSchedules,
@@ -227,10 +228,22 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
     return { code: 1, text: 'members export could not be parsed\n' };
   }
 
+  const schedulesParsedEarly = parseBillingSchedulesCsv(pick(byName, NAMES.schedules));
+  const scheduled = applyGymdeskSchedules({
+    members: parsed.members,
+    schedules: schedulesParsedEarly.rows,
+    scheduleRejected: schedulesParsedEarly.rejected,
+  });
+  parsed = {
+    ...parsed,
+    members: scheduled.members,
+    rejected: [...parsed.rejected, ...scheduled.rejected],
+  };
+
   const includePayments = options.tier === 'full';
   const guardians = parseGuardiansCsv(pick(byName, NAMES.guardians));
   const emergency = parseEmergencyContactsCsv(pick(byName, NAMES.emergency));
-  const schedulesParsed = parseBillingSchedulesCsv(pick(byName, NAMES.schedules));
+  const schedulesParsed = schedulesParsedEarly;
   const balancesParsed = parseBalancesCsv(pick(byName, NAMES.balances));
   const paymentsParsed = parsePaymentHistoryCsv(pick(byName, NAMES.payments));
   const schedules = includePayments ? schedulesParsed : { rows: [], rejected: [] };
@@ -265,6 +278,10 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
     cardLike: 0,
     members: parsed.members.length,
     membersRejected: parsed.rejected.length,
+    frequenciesApplied: scheduled.frequenciesApplied,
+    secondPlans: scheduled.secondPlans,
+    blankMemberIds: parsed.rejected.filter(row => row.reason === 'blank_member_id').length + scheduled.blankMemberIds,
+    unknownFrequencies: parsed.rejected.filter(row => row.reason === 'unknown_frequency').length,
     guardians: guardians.rows.length,
     emergencyContacts: emergency.rows.length,
     billingSchedules: schedules.rows.length,
@@ -352,11 +369,16 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
   } catch {
     return { code: 1, text: 'manifest could not be written\n' };
   }
+  const blankRows = [
+    ...parsed.rejected.filter(row => row.reason === 'blank_member_id').map(row => row.row),
+    ...scheduled.blankMemberIdRows.map(row => row.row),
+  ];
   const lines = [
     `dryRun: ${manifest.dryRun}`,
     `tier: ${manifest.tier}`,
     `sha256: ${manifest.sha256}`,
     ...Object.keys(counts).sort().map(key => `${key}: ${counts[key]}`),
+    `blankMemberIdRows: ${blankRows.join(',')}`,
   ];
   return { code: 0, text: lines.join('\n') + '\n' };
 }

@@ -1,9 +1,10 @@
 /**
- * Multi-merchant-account routing for Authorize.net. Mike runs FOUR accounts:
- *   waunakee  ← LVLUP Waunakee + Go Ninja Waunakee (goninjaW)
+ * Multi-merchant-account routing for Authorize.net. Five accounts:
+ *   waunakee  ← LVLUP Waunakee
  *   eastmad   ← LVLUP East Madison
- *   verona    ← LVLUP Verona + Go Ninja Verona (goninjaV)
+ *   verona    ← LVLUP Verona
  *   deforest  ← LVLUP DeForest
+ *   goninja   ← Go Ninja Waunakee and Go Ninja Verona
  *
  * DB-free: fixtures + a mocked fetch, no real network and no live credentials.
  * Proves a charge is authenticated with — and a card is vaulted into, and a
@@ -71,13 +72,15 @@ const MULTI_ENV: SubmitChargeEnv = {
   AUTHORIZENET_TRANSACTION_KEY__VERONA: 'key-verona',
   AUTHORIZENET_API_LOGIN_ID__DEFOREST: 'login-deforest',
   AUTHORIZENET_TRANSACTION_KEY__DEFOREST: 'key-deforest',
+  AUTHORIZENET_API_LOGIN_ID__GONINJA: 'login-goninja',
+  AUTHORIZENET_TRANSACTION_KEY__GONINJA: 'key-goninja',
 };
 
 // --- routing map ------------------------------------------------------------
 
-test('merchantAccountFor: Go Ninja schools share their LVLUP sibling account', () => {
-  assert.deepEqual(merchantAccountFor('goninjaW'), { locationId: 'goninjaW', merchantLocationId: 'waunakee', shared: true });
-  assert.deepEqual(merchantAccountFor('goninjaV'), { locationId: 'goninjaV', merchantLocationId: 'verona', shared: true });
+test('merchantAccountFor: both Go Ninja schools share the Go Ninja account', () => {
+  assert.deepEqual(merchantAccountFor('goninjaW'), { locationId: 'goninjaW', merchantLocationId: 'goninja', shared: true });
+  assert.deepEqual(merchantAccountFor('goninjaV'), { locationId: 'goninjaV', merchantLocationId: 'goninja', shared: true });
 });
 
 test('merchantAccountFor: the four LVLUP schools route to their own account', () => {
@@ -86,8 +89,8 @@ test('merchantAccountFor: the four LVLUP schools route to their own account', ()
   }
 });
 
-test('there are exactly four distinct merchant accounts', () => {
-  assert.deepEqual(MERCHANT_ACCOUNTS, ['deforest', 'eastmad', 'verona', 'waunakee']);
+test('there are exactly five distinct merchant accounts', () => {
+  assert.deepEqual(MERCHANT_ACCOUNTS, ['deforest', 'eastmad', 'goninja', 'verona', 'waunakee']);
   // Every one of the six locations routes to one of those four.
   for (const loc of Object.keys(MERCHANT_ROUTES)) {
     assert.ok(MERCHANT_ACCOUNTS.includes(MERCHANT_ROUTES[loc]));
@@ -125,18 +128,18 @@ test('submitCharge authenticates with the account named by merchantLocationId', 
   assert.equal(auth.transactionKey, 'key-verona');
 });
 
-test('attemptCharge routes by the member school: goninjaV → verona, goninjaW → waunakee', async () => {
+test('attemptCharge routes by the member school: both Go Ninja schools use the Go Ninja account', async () => {
   const env = MULTI_ENV as unknown as ChargeEnv;
 
   const gnv = mockFetch(APPROVED);
   await attemptCharge(env, { ...CHARGE, locationId: 'goninjaV' }, { fetch: gnv.fetchImpl });
-  assert.equal(sentAuth(gnv.calls[0].init).name, 'login-verona');
-  assert.equal(sentAuth(gnv.calls[0].init).transactionKey, 'key-verona');
+  assert.equal(sentAuth(gnv.calls[0].init).name, 'login-goninja');
+  assert.equal(sentAuth(gnv.calls[0].init).transactionKey, 'key-goninja');
 
   const gnw = mockFetch(APPROVED);
   await attemptCharge(env, { ...CHARGE, locationId: 'goninjaW' }, { fetch: gnw.fetchImpl });
-  assert.equal(sentAuth(gnw.calls[0].init).name, 'login-waunakee');
-  assert.equal(sentAuth(gnw.calls[0].init).transactionKey, 'key-waunakee');
+  assert.equal(sentAuth(gnw.calls[0].init).name, 'login-goninja');
+  assert.equal(sentAuth(gnw.calls[0].init).transactionKey, 'key-goninja');
 
   const em = mockFetch(APPROVED);
   await attemptCharge(env, { ...CHARGE, locationId: 'eastmad' }, { fetch: em.fetchImpl });

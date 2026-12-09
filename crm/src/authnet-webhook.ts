@@ -64,7 +64,7 @@ export type WebhookEnv = {
  * The webhook signature keys to verify an inbound delivery against. When the path
  * names a merchant account (`/v1/webhooks/authnet/<account>`), only that account's
  * key plus the global are tried; otherwise every configured per-account key plus
- * the global is tried, so a signature from any of the four accounts is accepted.
+ * the global is tried, so a signature from any of the five accounts is accepted.
  * Empty => the route is off (404), exactly as before when no key was set.
  */
 export function webhookSignatureKeys(env: WebhookEnv, accountId?: string): string[] {

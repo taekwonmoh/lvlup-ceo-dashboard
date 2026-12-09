@@ -2,8 +2,8 @@
  * Cutover payment-profile link.
  * GymDesk member id is not an Authorize.net merchant customer id.
  * A family is linked only by an explicit crosswalk of CIM ids, on the
- * merchant account from MERCHANT_ROUTES. Go Ninja Waunakee uses the Waunakee
- * account and Go Ninja Verona uses the Verona account. This module does not call the network,
+ * merchant account from MERCHANT_ROUTES. Both Go Ninja schools use the Go Ninja
+ * account. DeForest uses the DeForest account. This module does not call the network,
  * does not store a card number, a last-4, or a bank number, and does not
  * submit a charge.
  */

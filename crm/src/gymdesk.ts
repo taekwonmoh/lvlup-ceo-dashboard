@@ -11,6 +11,8 @@ export type MemberRow = {
   locationName: string;
   plan: string;
   amountCents: number;
+  /** GymDesk billing frequency when the export has that column. Null when the column is absent. */
+  billingFrequency: string | null;
 };
 
 export type CimProfile = {
@@ -114,17 +116,34 @@ function parseCsv(text: string) {
   return parseTable(text);
 }
 
-export function parseMembersCsv(text: string): MemberRow[] {
+const MEMBER_FREQUENCY_HEADERS = ['billing_frequency', 'frequency', 'billing frequency'];
+
+export type MemberCsvBlank = { row: number; message: string };
+
+export type MemberCsvParse = { rows: MemberRow[]; blankMemberIds: MemberCsvBlank[] };
+
+/** Members export plus the blank-id rows that used to be dropped with no report. */
+export function parseMembersExport(text: string): MemberCsvParse {
   const rows = parseCsv(text);
-  if (!rows.length) return [];
+  if (!rows.length) return { rows: [], blankMemberIds: [] };
   const hdr = rows[0].map(h => h.trim().toLowerCase());
   const col = (n: string) => hdr.indexOf(n);
+  const frequencyHeader = MEMBER_FREQUENCY_HEADERS.find(name => hdr.includes(name)) || '';
   const out: MemberRow[] = [];
-  for (const row of rows.slice(1)) {
+  const blankMemberIds: MemberCsvBlank[] = [];
+  rows.slice(1).forEach((row, index) => {
+    const rowNumber = index + 2;
     const memberId = (row[col('member_id')] || '').trim();
     const first = (row[col('first_name')] || '').trim();
     const last = (row[col('last_name')] || '').trim();
-    if (!memberId || !first) continue;
+    if (!memberId) {
+      blankMemberIds.push({
+        row: rowNumber,
+        message: `Row ${rowNumber} has a blank GymDesk member id and was not imported.`,
+      });
+      return;
+    }
+    if (!first) return;
     if (!/^\d{4,12}$/.test(memberId)) throw new Error('member_id must be the numeric GymDesk id');
     const amount = Number(row[col('amount')] || 0);
     const joinedRaw = (row[col('joined')] || '').trim();
@@ -132,6 +151,7 @@ export function parseMembersCsv(text: string): MemberRow[] {
     const m = joinedRaw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
     if (m) joined = `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;
     else if (/^\d{4}-\d{2}-\d{2}$/.test(joinedRaw)) joined = joinedRaw;
+    const frequency = frequencyHeader ? (row[col(frequencyHeader)] || '').trim() : '';
     out.push({
       memberId,
       firstName: first,
@@ -143,9 +163,14 @@ export function parseMembersCsv(text: string): MemberRow[] {
       locationName: (row[col('location')] || '').trim(),
       plan: (row[col('plan')] || 'Standard').trim(),
       amountCents: Math.round(amount * 100),
+      billingFrequency: frequencyHeader ? frequency : null,
     });
-  }
-  return out;
+  });
+  return { rows: out, blankMemberIds };
+}
+
+export function parseMembersCsv(text: string): MemberRow[] {
+  return parseMembersExport(text).rows;
 }
 
 export function parseAttendanceCsv(text: string) {

@@ -93,6 +93,8 @@ export type DueCharge = {
   hasBankProfile?: boolean;
   paymentMethodOnFile?: boolean;
   noPaymentMethod?: boolean;
+  /** Cash, check, or ACH manual. Never charged. Staff see the flag. */
+  manualPayment?: boolean;
   /** Paying household at this school. When set, the family discount is applied. */
   family?: FamilyMember[];
   /** Go Ninja program line. When set, the household discount is applied. */
@@ -108,6 +110,8 @@ export type ChargeRunOutcome =
   | 'charged'
   | 'failed'
   | 'payment_method_missing'
+  | 'manual_payment'
+  | 'skipped_zero'
   | 'skipped_already_charged'
   | 'skipped_school_paused'
   | 'dry_run'
@@ -146,6 +150,8 @@ export type ChargeRunResult = {
   chargedCents: number;
   failedCount: number;
   paymentMethodMissingCount: number;
+  /** Cash, check, or ACH manual. Staff see the flag. The gateway is not called. */
+  manualCount: number;
   skippedCount: number;
   /** Schools the per-school gate held back. They were not charged. */
   schoolPausedCount: number;
@@ -260,9 +266,31 @@ export async function runScheduledCharges(
       continue;
     }
 
-    // No usable stored profile → never touch the gateway.
+    if (due.manualPayment) {
+      items.push({
+        ...base,
+        outcome: 'manual_payment',
+        paymentProfileType: null,
+        reason: 'manual_payment',
+        needsStaff: true,
+      });
+      continue;
+    }
+
+    if (!(due.amountCents > 0)) {
+      items.push({ ...base, outcome: 'skipped_zero', paymentProfileType: null, reason: 'zero_amount' });
+      continue;
+    }
+
+    // No usable stored profile → never touch the gateway. Staff see the flag.
     if (methodMissing(due)) {
-      items.push({ ...base, outcome: 'payment_method_missing', paymentProfileType: null, reason: 'no_stored_profile' });
+      items.push({
+        ...base,
+        outcome: 'payment_method_missing',
+        paymentProfileType: null,
+        reason: 'no_stored_profile',
+        needsStaff: true,
+      });
       continue;
     }
 
@@ -297,7 +325,7 @@ export async function runScheduledCharges(
       feeCents: priced.feeCents,
     };
     if (priced.totalCents <= 0) {
-      items.push({ ...row, outcome: 'failed', paymentProfileType, gatewayCode: 'bad_amount', reason: 'The priced charge is not a positive amount.' });
+      items.push({ ...row, outcome: 'skipped_zero', paymentProfileType: null, reason: 'zero_amount' });
       continue;
     }
 
@@ -396,8 +424,8 @@ export async function runScheduledCharges(
       paymentProfileId: picked.paymentProfileId!,
       amountCents: priced.totalCents,
       invoiceNumber: due.invoiceNumber,
-      // Routes the draft to the member's own merchant account (goninjaW→waunakee,
-      // goninjaV→verona, each other school→itself) via merchantAccountFor.
+      // Routes the draft through merchantAccountFor. Both Go Ninja schools use
+      // the Go Ninja account. DeForest uses the DeForest account.
       locationId: due.locationId,
       paymentProfileType: paymentProfileType ?? undefined,
     };
@@ -559,7 +587,8 @@ export async function runScheduledCharges(
     chargedCents: chargedItems.reduce((sum, i) => sum + i.amountCents, 0),
     failedCount: items.filter(i => i.outcome === 'failed').length,
     paymentMethodMissingCount: items.filter(i => i.outcome === 'payment_method_missing').length,
-    skippedCount: items.filter(i => i.outcome === 'skipped_already_charged').length,
+    manualCount: items.filter(i => i.outcome === 'manual_payment').length,
+    skippedCount: items.filter(i => i.outcome === 'skipped_already_charged' || i.outcome === 'skipped_zero').length,
     schoolPausedCount: items.filter(i => i.outcome === 'skipped_school_paused').length,
     dryRunCount: items.filter(i => i.outcome === 'dry_run').length,
   };
