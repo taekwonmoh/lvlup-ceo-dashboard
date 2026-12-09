@@ -1,0 +1,429 @@
+/**
+ * Due-billing selection. Synthetic ids only. No names, phones, or contact
+ * addresses. No gateway.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DEFAULT_PROCESSING_FEE } from '../src/billing-rules.ts';
+import {
+  billingScope,
+  buildDueDrafts,
+  draftWeekday,
+  dueChargeBlock,
+  runDueBilling,
+  scheduledRetryDate,
+  type DueMembership,
+  type LinkedSavedProfile,
+} from '../src/due-billing.ts';
+import { cardIsExpired, pickSavedPayment, type Queryable } from '../src/payment-link.ts';
+import { ALLOWED_DIRECT_HOST } from '../src/test-copy-guard.ts';
+
+const root = dirname(fileURLToPath(import.meta.url));
+const FAM_A = '00000000-0000-4000-8000-0000000000a1';
+const FAM_B = '00000000-0000-4000-8000-0000000000b2';
+const MS_1 = '00000000-0000-4000-8000-000000000101';
+const MS_2 = '00000000-0000-4000-8000-000000000102';
+const MS_3 = '00000000-0000-4000-8000-000000000103';
+const MS_4 = '00000000-0000-4000-8000-000000000104';
+
+function membership(over: Partial<DueMembership> = {}): DueMembership {
+  return {
+    membershipId: MS_1,
+    familyId: FAM_A,
+    memberRef: '90008101',
+    locationId: 'waunakee',
+    status: 'active',
+    startedOn: '2026-01-01',
+    nextBillOn: '2027-01-01',
+    billingCadence: 'monthly',
+    planInterval: 'monthly',
+    planName: 'Standard',
+    program: 'taekwondo',
+    amountCents: 10000,
+    discountBps: 0,
+    manualPayment: false,
+    autopayMethod: 'card',
+    overrideAmountCents: null,
+    overridePlan: null,
+    overrideCadence: null,
+    overrideFirstChargeOn: null,
+    ignoreGymdeskNext: false,
+    ledgerStatus: null,
+    automaticRetries: 0,
+    ledgerPeriodOn: null,
+    ledgerRetryOn: null,
+    ...over,
+  };
+}
+
+function saved(over: Partial<LinkedSavedProfile> = {}): LinkedSavedProfile {
+  return {
+    ownerFamilyId: FAM_A,
+    merchantLocationId: 'waunakee',
+    customerProfileId: '91000021',
+    paymentProfileId: '81000012',
+    methodType: 'card',
+    expMonth: 12,
+    expYear: 2028,
+    linkStatus: 'confirmed',
+    linkFamilyId: FAM_A,
+    linkSchoolId: 'waunakee',
+    linkMerchantId: 'waunakee',
+    ...over,
+  };
+}
+
+const fee = DEFAULT_PROCESSING_FEE;
+
+function draftsFor(memberships: DueMembership[], profiles: LinkedSavedProfile[], extra: Partial<Parameters<typeof buildDueDrafts>[0]> = {}) {
+  return buildDueDrafts({
+    billingOn: '2027-01-01',
+    merchantLocationId: 'waunakee',
+    memberships,
+    profiles,
+    weekdays: { card: null, bank: null },
+    familyRules: null,
+    householdRules: [],
+    fee,
+    ...extra,
+  });
+}
+
+test('merchant scope stays on that account', () => {
+  assert.deepEqual(billingScope('waunakee'), { merchantLocationId: 'waunakee', schools: ['waunakee'] });
+  assert.deepEqual(billingScope('eastmad'), { merchantLocationId: 'eastmad', schools: ['eastmad'] });
+  assert.deepEqual(billingScope('verona'), { merchantLocationId: 'verona', schools: ['verona'] });
+  assert.deepEqual(billingScope('deforest'), { merchantLocationId: 'deforest', schools: ['deforest'] });
+  assert.deepEqual(billingScope('goninjaW'), { merchantLocationId: 'goninja_waunakee', schools: ['goninjaW'] });
+  assert.deepEqual(billingScope('goninja_verona'), { merchantLocationId: 'goninja_verona', schools: ['goninjaV'] });
+  assert.throws(() => billingScope('goninja'), /No merchant route/);
+});
+
+test('weekday config defaults to one day and can split card and bank', () => {
+  assert.equal(draftWeekday({ card: null, bank: null }, 'card'), null);
+  assert.equal(draftWeekday({ card: null, bank: null }, 'bank'), null);
+  assert.equal(draftWeekday({ card: 2, bank: null }, 'card'), 2);
+  assert.equal(draftWeekday({ card: 2, bank: null }, 'bank'), 2);
+  assert.equal(draftWeekday({ card: 2, bank: 3 }, 'card'), 2);
+  assert.equal(draftWeekday({ card: 2, bank: 3 }, 'bank'), 3);
+});
+
+test('a decline gets one retry three days later unless the date is already stored', () => {
+  assert.equal(scheduledRetryDate({ retryOn: null, declinedOn: '2026-12-29', automaticRetries: 0 }), '2027-01-01');
+  assert.equal(scheduledRetryDate({ retryOn: '2027-01-04', declinedOn: '2026-12-29', automaticRetries: 0 }), '2027-01-04');
+  assert.equal(scheduledRetryDate({ retryOn: '2027-01-04', declinedOn: '2026-12-29', automaticRetries: 1 }), null);
+});
+
+test('the highest live payment profile id is used and an expired card is not', () => {
+  assert.equal(cardIsExpired(11, 2026, '2027-01-01'), true);
+  assert.equal(cardIsExpired(1, 2027, '2027-01-01'), false);
+  const picked = pickSavedPayment([
+    { locationId: 'waunakee', paymentProfileId: '81000030', methodType: 'card' as const, expMonth: 11, expYear: 2026 },
+    { locationId: 'waunakee', paymentProfileId: '81000012', methodType: 'card' as const, expMonth: 1, expYear: 2027 },
+    { locationId: 'verona', paymentProfileId: '81000099', methodType: 'card' as const, expMonth: 12, expYear: 2028 },
+  ], { merchantLocationId: 'waunakee', autopayMethod: 'card', on: '2027-01-01' });
+  assert.equal(picked && picked.paymentProfileId, '81000012');
+  const bank = pickSavedPayment([
+    { locationId: 'waunakee', paymentProfileId: '81000040', methodType: 'bank' as const, expMonth: 1, expYear: 2020 },
+  ], { merchantLocationId: 'waunakee', autopayMethod: 'bank', on: '2027-01-01' });
+  assert.equal(bank && bank.paymentProfileId, '81000040');
+});
+
+test('a shared profile bills the sibling family and not another merchant', () => {
+  const lines = draftsFor(
+    [
+      membership(),
+      membership({
+        membershipId: MS_2,
+        familyId: FAM_B,
+        memberRef: '90008102',
+      }),
+    ],
+    [
+      saved(),
+      saved({ linkFamilyId: FAM_B, linkSchoolId: 'waunakee', linkMerchantId: 'waunakee' }),
+    ],
+  );
+  assert.equal(lines.filter(line => line.disposition === 'draft').length, 2);
+  assert.ok(lines.every(line => line.paymentProfileId === '81000012'));
+  assert.ok(lines.every(line => line.merchantLocationId === 'waunakee'));
+  assert.equal(lines[0].feeCents, 290);
+  assert.equal(lines[0].totalCents, 10290);
+
+  const crossed = draftsFor(
+    [membership()],
+    [saved({ merchantLocationId: 'verona', linkMerchantId: 'verona', ownerFamilyId: FAM_A })],
+  );
+  assert.equal(crossed[0].disposition, 'held');
+  assert.equal(crossed[0].reason, 'no_saved_payment');
+});
+
+test('zero, manual, missing payment, and a duplicate line are not drafted', () => {
+  const lines = draftsFor(
+    [
+      membership({ membershipId: MS_1, amountCents: 0, memberRef: '90008111' }),
+      membership({ membershipId: MS_2, manualPayment: true, memberRef: '90008112' }),
+      membership({ membershipId: MS_3, familyId: FAM_B, memberRef: '90008113' }),
+      membership({ membershipId: MS_1, memberRef: '90008114', amountCents: 5000 }),
+      membership({ membershipId: MS_4, memberRef: '90008114', amountCents: 5000, planName: 'Standard' }),
+    ],
+    [saved(), saved({ linkFamilyId: FAM_A })],
+  );
+  const byId = new Map(lines.map(line => [line.membershipId + line.memberRef, line]));
+  assert.equal(byId.get(MS_1 + '90008111')?.reason, 'zero_amount');
+  assert.equal(byId.get(MS_2 + '90008112')?.reason, 'manual_pay');
+  assert.equal(byId.get(MS_3 + '90008113')?.reason, 'no_saved_payment');
+  const dupes = lines.filter(line => line.memberRef === '90008114');
+  assert.equal(dupes.filter(line => line.disposition === 'draft').length, 1);
+  assert.equal(dupes.filter(line => line.reason === 'duplicate_line').length, 1);
+  assert.equal(lines.some(line => line.disposition === 'draft' && line.totalCents === 0), false);
+});
+
+test('the third paying membership takes the family rule, then the card fee', () => {
+  const lines = draftsFor(
+    [
+      membership({ membershipId: MS_1, startedOn: '2026-01-01', nextBillOn: '2027-02-01', memberRef: '90008121' }),
+      membership({ membershipId: MS_2, startedOn: '2026-02-01', nextBillOn: '2027-02-01', memberRef: '90008122' }),
+      membership({ membershipId: MS_3, startedOn: '2026-03-01', nextBillOn: '2027-01-01', memberRef: '90008123' }),
+    ],
+    [saved()],
+    { familyRules: new Map([['waunakee', { percentOff: 30, startsAtMember: 3 }]]) },
+  );
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].membershipId, MS_3);
+  assert.equal(lines[0].discountCents, 3000);
+  assert.equal(lines[0].tuitionCents, 7000);
+  assert.equal(lines[0].feeCents, 203);
+  assert.equal(lines[0].totalCents, 7203);
+});
+
+test('a Go Ninja household rule discounts the second child on that merchant', () => {
+  const lines = buildDueDrafts({
+    billingOn: '2027-01-05',
+    merchantLocationId: 'goninja_waunakee',
+    weekdays: { card: 2, bank: 3 },
+    familyRules: null,
+    householdRules: [{
+      locationId: 'goninjaW',
+      program: 'afterschool',
+      secondKind: 'percent',
+      secondPercent: 10,
+      secondAmountCents: 0,
+      thirdKind: 'percent',
+      thirdPercent: 20,
+      thirdAmountCents: 0,
+    }],
+    fee,
+    profiles: [saved({
+      merchantLocationId: 'goninja_waunakee',
+      linkSchoolId: 'goninjaW',
+      linkMerchantId: 'goninja_waunakee',
+    })],
+    memberships: [
+      membership({
+        membershipId: MS_1,
+        locationId: 'goninjaW',
+        planName: 'After School',
+        program: 'goninja',
+        billingCadence: 'weekly',
+        startedOn: '2026-01-01',
+        nextBillOn: '2027-02-01',
+        memberRef: '90008131',
+      }),
+      membership({
+        membershipId: MS_2,
+        locationId: 'goninjaW',
+        planName: 'After School',
+        program: 'goninja',
+        billingCadence: 'weekly',
+        startedOn: '2026-02-01',
+        nextBillOn: '2027-01-01',
+        memberRef: '90008132',
+      }),
+    ],
+  });
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].merchantLocationId, 'goninja_waunakee');
+  assert.equal(lines[0].discountCents, 1000);
+  assert.equal(lines[0].tuitionCents, 9000);
+  assert.equal(lines[0].billingOn, '2027-01-05');
+});
+
+test('after-school without a weekday row keeps both payment types on the membership date', () => {
+  const card = draftsFor([
+    membership({
+      locationId: 'goninjaW',
+      planName: 'After School',
+      billingCadence: 'weekly',
+      autopayMethod: 'card',
+    }),
+  ], [saved({ merchantLocationId: 'goninja_waunakee', linkSchoolId: 'goninjaW', linkMerchantId: 'goninja_waunakee' })], {
+    merchantLocationId: 'goninja_waunakee',
+    weekdays: { card: null, bank: null },
+  });
+  assert.equal(card[0].disposition, 'draft');
+  const bank = draftsFor([
+    membership({
+      locationId: 'goninjaV',
+      planName: 'After-school',
+      billingCadence: 'weekly',
+      autopayMethod: 'bank',
+    }),
+  ], [saved({
+    merchantLocationId: 'goninja_verona',
+    methodType: 'bank',
+    linkSchoolId: 'goninjaV',
+    linkMerchantId: 'goninja_verona',
+  })], {
+    merchantLocationId: 'goninja_verona',
+    weekdays: { card: null, bank: null },
+  });
+  assert.equal(bank[0].disposition, 'draft');
+  assert.equal(bank[0].method, 'bank');
+  assert.equal(bank[0].feeCents, 80);
+});
+
+test('an override replaces the amount and the draft date, and a superseded row is ignored', () => {
+  const lines = draftsFor([
+    membership({
+      nextBillOn: '2027-01-01',
+      ignoreGymdeskNext: true,
+      overrideFirstChargeOn: '2027-01-15',
+      overrideAmountCents: 4000,
+      overridePlan: 'Leadership',
+    }),
+    membership({ membershipId: MS_2, status: 'superseded', memberRef: '90008141' }),
+  ], [saved()], { billingOn: '2027-01-15' });
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].planName, 'Leadership');
+  assert.equal(lines[0].listCents, 4000);
+  assert.equal(lines[0].disposition, 'draft');
+});
+
+test('a failed charge is due again on the retry date', () => {
+  const lines = draftsFor([
+    membership({ nextBillOn: '2027-02-01', ledgerStatus: 'failed', ledgerPeriodOn: '2026-12-29', automaticRetries: 0 }),
+  ], [saved()]);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].retry, true);
+  assert.equal(lines[0].disposition, 'draft');
+  const done = draftsFor([
+    membership({ nextBillOn: '2027-02-01', ledgerStatus: 'failed', ledgerPeriodOn: '2026-12-29', automaticRetries: 1 }),
+  ], [saved()]);
+  assert.equal(done.length, 0);
+});
+
+test('charging stays behind the flag and the test host, and this job does not submit', () => {
+  assert.equal(dueChargeBlock({ dryRun: true, env: { BILLING_CHARGES_ENABLED: '1' } }), null);
+  assert.equal(dueChargeBlock({ dryRun: false }), 'billing_flag');
+  assert.equal(dueChargeBlock({
+    dryRun: false,
+    env: { BILLING_CHARGES_ENABLED: '1', databaseUrl: 'postgres://crm:crm@localhost/crm', expectHost: 'localhost' },
+  }), 'test_host');
+  const host = ALLOWED_DIRECT_HOST;
+  assert.equal(dueChargeBlock({
+    dryRun: false,
+    env: {
+      BILLING_CHARGES_ENABLED: '1',
+      databaseUrl: `postgres://crm:crm@${host}/crm`,
+      expectHost: host,
+    },
+  }), 'not_submitted');
+});
+
+test('the due job writes a run report and does not call a gateway', async () => {
+  const seen: string[] = [];
+  const db: Queryable = {
+    async query(sql: string) {
+      seen.push(sql);
+      const q = sql.toLowerCase();
+      if (q.includes('from memberships')) {
+        return {
+          rows: [{
+            membership_id: MS_1,
+            family_id: FAM_A,
+            member_ref: '90008101',
+            location_id: 'waunakee',
+            status: 'active',
+            started_on: '2026-01-01',
+            next_bill_on: '2027-01-01',
+            billing_cadence: 'monthly',
+            manual_payment: false,
+            autopay_method: 'card',
+            discount_bps: 0,
+            plan_name: 'Standard',
+            program: 'taekwondo',
+            amount_cents: 10000,
+            plan_interval: 'monthly',
+            override_amount_cents: null,
+            override_plan: null,
+            override_cadence: null,
+            override_first_charge_on: null,
+            ignore_gymdesk_next_draft: false,
+            ledger_status: null,
+            automatic_retries: 0,
+            ledger_period_on: null,
+            ledger_retry_on: null,
+          }],
+          rowCount: 1,
+        };
+      }
+      if (q.includes('from merchant_accounts')) {
+        return { rows: [{ pass_through: true, card_fee_bps: 290, card_fee_fixed_cents: 0, ach_fee_bps: 80, ach_fee_cents: 0 }], rowCount: 1 };
+      }
+      if (q.includes('from merchant_draft_weekdays')) return { rows: [], rowCount: 0 };
+      if (q.includes('from family_discount_rules')) return { rows: [], rowCount: 0 };
+      if (q.includes('from household_discount_rules')) return { rows: [], rowCount: 0 };
+      if (q.includes('from payment_profiles')) {
+        return {
+          rows: [{
+            owner_family_id: FAM_A,
+            merchant_location_id: 'waunakee',
+            customer_profile_id: '91000021',
+            payment_profile_id: '81000012',
+            method_type: 'card',
+            exp_month: 12,
+            exp_year: 2028,
+            link_status: 'confirmed',
+            link_family_id: FAM_B,
+            link_school_id: 'waunakee',
+            link_merchant_id: 'waunakee',
+          }],
+          rowCount: 1,
+        };
+      }
+      if (q.includes('insert into due_billing_runs')) {
+        return { rows: [{ id: '00000000-0000-4000-8000-0000000000aa' }], rowCount: 1 };
+      }
+      if (q.includes('insert into due_billing_lines')) return { rows: [], rowCount: 1 };
+      throw new Error('unexpected sql');
+    },
+  };
+  const report = await runDueBilling(db, { merchantOrSchool: 'waunakee', billingOn: '2027-01-01' });
+  assert.equal(report.dryRun, true);
+  assert.equal(report.submitted, false);
+  assert.equal(report.charged, false);
+  assert.equal(report.gatewayCalls, 0);
+  assert.equal(report.chargeBlock, null);
+  assert.equal(report.draftCount, 1);
+  assert.equal(seen.some(sql => /insert into due_billing_runs/i.test(sql)), true);
+  assert.equal(seen.some(sql => /insert into due_billing_lines/i.test(sql)), true);
+  assert.equal(seen.some(sql => /insert into charges/i.test(sql)), false);
+  const source = await readFile(join(root, '../src/due-billing.ts'), 'utf8');
+  assert.equal(source.includes('attemptCharge'), false);
+  assert.equal(source.includes('authorize.net'), false);
+});
+
+test('migration 127 enables rls and does not add a client policy', async () => {
+  const sql = await readFile(join(root, '../migrations/127_shared_payment_profiles.sql'), 'utf8');
+  assert.match(sql, /payment_profile_links enable row level security/i);
+  assert.match(sql, /merchant_draft_weekdays enable row level security/i);
+  assert.match(sql, /due_billing_runs enable row level security/i);
+  assert.match(sql, /due_billing_lines enable row level security/i);
+  assert.equal(/create policy/i.test(sql), false);
+  assert.match(sql, /payment profile link crosses merchants/);
+  assert.match(sql, /gateway_calls = 0/);
+});

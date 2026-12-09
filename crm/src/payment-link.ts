@@ -316,8 +316,10 @@ export type CrosswalkLoadScope = {
 /**
  * Writes payment_profiles from exact CIM ids. The row's school must be the
  * membership's merchant account. A profile is not copied onto another school.
- * A sibling at the same school and merchant receives the same profile on that
- * sibling's family. Another merchant's rows are not written when a scope is set.
+ * A sibling at the same school and merchant receives a payment_profile_links
+ * row for that sibling's family. The saved profile stays on the first family.
+ * A different school or merchant is not linked. Another merchant's rows are
+ * not written when a scope is set.
  */
 export async function importPaymentCrosswalk(
   client: Queryable,
@@ -332,7 +334,7 @@ export async function importPaymentCrosswalk(
   for (const group of scope.households || []) {
     for (const id of group) siblingOf.set(id, group.filter(other => other !== id));
   }
-  async function writeProfile(familyId: string, row: PaymentCrosswalkRow) {
+  async function writeProfile(familyId: string, schoolId: string, row: PaymentCrosswalkRow) {
     await client.query(
       `insert into payment_profiles
          (location_id, family_id, customer_profile_id, payment_profile_id, method_type, exp_month, exp_year, is_default, environment, link_status)
@@ -342,9 +344,18 @@ export async function importPaymentCrosswalk(
          method_type = excluded.method_type,
          exp_month = coalesce(excluded.exp_month, payment_profiles.exp_month),
          exp_year = coalesce(excluded.exp_year, payment_profiles.exp_year),
-         link_status = 'confirmed',
-         family_id = excluded.family_id`,
+         link_status = 'confirmed'`,
       [row.merchantLocationId, familyId, row.customerProfileId, row.paymentProfileId, row.methodType, row.expMonth, row.expYear],
+    );
+    await client.query(
+      `insert into payment_profile_links (profile_id, family_id, location_id, merchant_location_id)
+       select pp.id, $1, $2, $3
+         from payment_profiles pp
+        where pp.location_id = $3
+          and pp.customer_profile_id = $4
+          and pp.payment_profile_id = $5
+       on conflict (profile_id, family_id, location_id) do nothing`,
+      [familyId, schoolId, row.merchantLocationId, row.customerProfileId, row.paymentProfileId],
     );
   }
   for (const row of parsed.rows) {
@@ -382,7 +393,7 @@ export async function importPaymentCrosswalk(
     }
     const familyId = String(home.family_id);
     const schoolId = String(home.location_id);
-    await writeProfile(familyId, row);
+    await writeProfile(familyId, schoolId, row);
     await client.query(
       `update crm_private.identity_crosswalk
        set customer_profile_id = $3, payment_profile_id = $4
@@ -405,7 +416,7 @@ export async function importPaymentCrosswalk(
         if (siblingMerchant !== row.merchantLocationId) continue;
         const siblingFamily = String(found.family_id);
         if (!siblingFamily || siblingFamily === familyId) continue;
-        await writeProfile(siblingFamily, row);
+        await writeProfile(siblingFamily, schoolId, row);
         await client.query(
           `update crm_private.identity_crosswalk
            set customer_profile_id = $3, payment_profile_id = $4
@@ -625,6 +636,70 @@ export function resolveLinkedChargeProfile(input: {
     paymentProfileId: picked.paymentProfileId,
     methodType: picked.methodType ?? null,
   };
+}
+
+/** A card is usable through the end of its expiration month. A missing date is not treated as expired. */
+export function cardIsExpired(expMonth: number | null | undefined, expYear: number | null | undefined, on: string): boolean {
+  if (expMonth == null || expYear == null) return false;
+  const month = Number(expMonth);
+  const year = Number(expYear);
+  if (!Number.isInteger(month) || !Number.isInteger(year) || month < 1 || month > 12) return true;
+  const billYear = Number(on.slice(0, 4));
+  const billMonth = Number(on.slice(5, 7));
+  if (!billYear || !billMonth) return false;
+  if (year < billYear) return true;
+  if (year === billYear && month < billMonth) return true;
+  return false;
+}
+
+function profileIdRank(id: string): bigint {
+  return /^\d{1,12}$/.test(id) ? BigInt(id) : -1n;
+}
+
+/**
+ * The saved payment a draft may use. Highest gateway payment profile id wins.
+ * An expired card is skipped. A profile on another merchant is skipped.
+ * Bank rows are not dropped for a missing expiration.
+ */
+export function pickSavedPayment<T extends {
+  paymentProfileId?: string | null;
+  methodType?: CimMethodType | null;
+  expMonth?: number | null;
+  expYear?: number | null;
+  locationId: string;
+}>(profiles: T[], input: {
+  merchantLocationId: string;
+  autopayMethod: CimMethodType | null;
+  on: string;
+}): T | null {
+  const here = profiles.filter(row => row.locationId === input.merchantLocationId && !!row.paymentProfileId);
+  const live = here.filter(row => row.methodType === 'bank' || !cardIsExpired(row.expMonth, row.expYear, input.on));
+  const ranked = [...live].sort((a, b) => {
+    const left = profileIdRank(String(b.paymentProfileId));
+    const right = profileIdRank(String(a.paymentProfileId));
+    if (left === right) return 0;
+    return left > right ? 1 : -1;
+  });
+  return selectCimProfile(ranked, input.autopayMethod);
+}
+
+/**
+ * SQL fragment. `pp` is payment_profiles and `ms` is memberships.
+ * The profile serves the membership when it is on that school's merchant and
+ * either owns the family or has a same-school link.
+ */
+export function profileServesMembershipSql(profileAlias = 'pp', membershipAlias = 'ms'): string {
+  return `${profileAlias}.location_id = (select mr.merchant_location_id from merchant_routes mr where mr.location_id = ${membershipAlias}.location_id)
+    and (
+      ${profileAlias}.family_id = ${membershipAlias}.family_id
+      or exists (
+        select 1 from payment_profile_links ppl
+        where ppl.profile_id = ${profileAlias}.id
+          and ppl.family_id = ${membershipAlias}.family_id
+          and ppl.location_id = ${membershipAlias}.location_id
+          and ppl.merchant_location_id = ${profileAlias}.location_id
+      )
+    )`;
 }
 
 // ---------------------------------------------------------------------------

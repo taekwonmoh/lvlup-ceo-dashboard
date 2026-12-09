@@ -233,6 +233,12 @@ export async function cardsOnFile(pool: SqlPool, input: MemberBillingActor): Pro
     `select brand, method_type, exp_month, exp_year, is_default, link_status
        from payment_profiles
       where family_id = any($1::uuid[])
+         or exists (
+           select 1 from payment_profile_links ppl
+            where ppl.profile_id = payment_profiles.id
+              and ppl.family_id = any($1::uuid[])
+              and ppl.merchant_location_id = payment_profiles.location_id
+         )
       order by is_default desc, created_at desc`,
     [familyIds],
   );
@@ -255,8 +261,16 @@ async function resolveChargeProfile(pool: SqlPool, familyIds: string[]): Promise
   const res = await pool.query(
     `select location_id, customer_profile_id, payment_profile_id, method_type
        from payment_profiles
-      where family_id = any($1::uuid[])
-        and link_status = 'confirmed'
+      where link_status = 'confirmed'
+        and (
+          family_id = any($1::uuid[])
+          or exists (
+            select 1 from payment_profile_links ppl
+             where ppl.profile_id = payment_profiles.id
+               and ppl.family_id = any($1::uuid[])
+               and ppl.merchant_location_id = payment_profiles.location_id
+          )
+        )
       order by is_default desc, created_at desc
       limit 1`,
     [familyIds],
