@@ -1,0 +1,14 @@
+:root { color-scheme: light dark; }
+body { margin: 0; font-family: system-ui, sans-serif; background: #f4f6fb; color: #1a2233; }
+main { max-width: 40rem; margin: 0 auto; padding: 2rem 1rem 3rem; }
+h1 { font-size: 1.6rem; margin: 0 0 .4rem; }
+p, li { line-height: 1.45; }
+.wh-flag, .wh-school { color: #5b6577; }
+.wh-price { font-size: 1.8rem; font-weight: 700; margin: .2rem 0; }
+form { display: grid; gap: .7rem; margin-top: 1rem; }
+label { display: grid; gap: .25rem; font-weight: 600; }
+input, textarea { font: inherit; padding: .6rem .7rem; border: 1px solid #d5dbe8; border-radius: 8px; }
+button { font: inherit; font-weight: 650; padding: .7rem 1rem; border: 0; border-radius: 10px; background: #d4402b; color: #fff; }
+button[disabled] { background: #c2cbe0; }
+ul { padding-left: 1.1rem; }
+@media print { .wh-flag, button, form { display: none; } body { background: #fff; } }
