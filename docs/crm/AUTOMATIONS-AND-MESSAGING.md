@@ -2,6 +2,8 @@
 
 Dry-run only. This build plans journeys and stores family messages. It does not send email, SMS, push, or webhooks. `GET /v1/health` reports `automationDelivery`, `pushDelivery`, and `webhookDelivery` as `0` even if those environment variables are set to `1`.
 
+Receipts, the failed-payment notice, class and trial confirmations, and staff sign-in codes are a separate path in [OUTBOUND.md](OUTBOUND.md). Their flags (`EMAIL_DELIVERY_ENABLED`, `SMS_DELIVERY_ENABLED`) also default to `0`. Turning them on does not turn this catalog on.
+
 Nothing here is deployed. Do not apply `crm/supabase/migrations/20261126000007_automations_messaging.sql` to Supabase project `xxyndswrierztzdbjvrd` or `belfzlyvgjheudxhviyt`. Local tests apply the same SQL as `crm/migrations/007_automations_messaging.sql`.
 
 The staff dashboard `index.html` is unchanged.

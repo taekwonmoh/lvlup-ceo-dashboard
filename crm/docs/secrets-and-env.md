@@ -42,7 +42,11 @@ absence as "0/off").
 | `BILLING_CHARGE_SINK` | `mock` routes built requests to a test sink (*not in `vars`*) | `charge-gate.ts` | Leave **unset** in prod (test-only). |
 | `QBO_ENABLED` | QuickBooks export surface | `qbo*.ts`, `app.ts` | **MUST stay `0`** until the QBO phase. |
 | `QBO_SYNC_ENABLED` | QuickBooks write/sync | `qbo*.ts`, `app.ts` | **MUST stay `0`** until the QBO phase. |
-| `AUTOMATION_DELIVERY_ENABLED` | Sends automation messages | `automations.ts`, `automation-run.ts`, `app.ts` | **MUST stay `0`** until the comms phase. |
+| `AUTOMATION_DELIVERY_ENABLED` | Sends automation messages | `automations.ts`, `automation-run.ts`, `app.ts` | **MUST stay `0`**. This is the journey catalog, not receipts. | 
+| `EMAIL_DELIVERY_ENABLED` | Transactional email (Resend) | `outbound.ts`, `app.ts` | **MUST stay `0`** until 31 Dec 2026. See [OUTBOUND.md](../../docs/crm/OUTBOUND.md). |
+| `SMS_DELIVERY_ENABLED` | Transactional SMS (Twilio) | `outbound.ts`, `app.ts` | **MUST stay `0`** until 31 Dec 2026. |
+| `OUTBOUND_MODE` | `test` (allowlist only) or `live` | `outbound.ts` | **Stay `test`** until 31 Dec 2026. `CRM_PARKED=1` still allowlists even if this is `live`. |
+| `QUIET_HOURS_START` / `QUIET_HOURS_END` | Member SMS quiet hours, America/Chicago | `outbound.ts` | Default `21:00` / `08:00`. |
 | `PUSH_DELIVERY_ENABLED` | Sends push notifications | `automation-run.ts`, `app.ts` | **MUST stay `0`** until the comms phase. |
 | `WEBHOOK_DELIVERY_ENABLED` | Sends outbound webhooks (watchlist) | `automations.ts`, `app.ts` | **MUST stay `0`** until the comms phase. |
 | `RESEND_FROM` | Shared default verified **from-address** for email (*not in `vars`*) | `email-send.ts` (`fromAddressFor`) | Non-secret verified identity. Set once a Resend domain is verified. Inert while `AUTOMATION_DELIVERY_ENABLED=0`. See [`email-resend.md`](email-resend.md). |
@@ -89,7 +93,7 @@ printed). These are the only values the Worker reads that must stay secret.
 | `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY` | HMAC-SHA512 verify of inbound `X-ANET-Signature` | `authnet-webhook.ts` | **Absent ⇒ the webhook route returns 404** (disabled). Never echoed. |
 | `CRM_TOKEN_SECRET` | HMAC for session tokens, signed photo-access tokens, and email one-click unsubscribe tokens | `auth.ts`, `sandbox-auth.ts`, `photo-sign.ts`, `profiles.ts`, `unsubscribe.ts` | Falls back to the literal `dev-only-secret` if unset — **must be a real random value in prod** or sessions / photo links / unsubscribe links are forgeable. |
 | `WATCHLIST_WEBHOOK_SECRET` | Signs the outbound watchlist automation webhook | `automations.ts`, `automation-catalog.ts` | Delivery is also gated by `WEBHOOK_DELIVERY_ENABLED=0`, so this is inert until the comms phase. |
-| `RESEND_API_KEY` | Bearer key for the Resend email API | `email-resend.ts` | Sent only in the `Authorization` header of the actual POST; never previewed, returned, or logged (the key name ends in `_KEY`, so `secretValues` also redacts any accidental echo). Delivery is also gated by `AUTOMATION_DELIVERY_ENABLED=0`, so it is inert until the comms phase. See [`email-resend.md`](email-resend.md). |
+| `RESEND_API_KEY` | Bearer key for the Resend email API | `email-resend.ts`, `outbound-routes.ts` | Sent only in the `Authorization` header of the actual POST; never previewed, returned, or logged (the key name ends in `_KEY`, so `secretValues` also redacts any accidental echo). Transactional email is also gated by `EMAIL_DELIVERY_ENABLED=0`. Due 14 Dec 2026. See [OUTBOUND.md](../../docs/crm/OUTBOUND.md). |
 | `TWILIO_AUTH_TOKEN` | Twilio Auth Token — Basic-auth password for the Messages API **and** the HMAC-SHA1 key verifying inbound `X-Twilio-Signature` | `sms-twilio.ts`, `sms-inbound.ts` | Sent only as the Basic-auth password of the actual POST; never previewed, returned, or logged (the name contains `TOKEN`, so `secretValues` redacts any accidental echo). Outbound delivery is gated by `AUTOMATION_DELIVERY_ENABLED=0`; the **inbound** STOP/START webhook (`POST /v1/webhooks/twilio-inbound`) is **disabled (404) whenever this is absent** and is NOT gated by the delivery flag — it receives consent regardless, so set it before publishing the number. The paired **Account SID** is a non-secret identifier (bucket a). See [`sms-twilio.md`](sms-twilio.md). |
 
 Six merchant accounts each have their own API login, transaction key, and webhook signature key. The name is the base above plus `__` and the suffix from `merchantEnvSuffix` in `authorize.ts`: `WAUNAKEE`, `EASTMAD`, `VERONA`, `DEFOREST`, `GONINJA_WAUNAKEE`, `GONINJA_VERONA`. A Go Ninja Waunakee slot is `AUTHORIZENET_API_LOGIN_ID__GONINJA_WAUNAKEE`, `AUTHORIZENET_TRANSACTION_KEY__GONINJA_WAUNAKEE`, and `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__GONINJA_WAUNAKEE`. Go Ninja Verona uses `__GONINJA_VERONA`. The per-account webhook path is `POST /v1/webhooks/authnet/<account>` with `<account>` equal to `goninja_waunakee` or `goninja_verona` (or one of the four LVLUP account ids). Values stay out of git. The unsuffixed name is only the fallback when that account's name is unset.
@@ -265,11 +269,11 @@ must never be committed.
    wrangler secret put RESEND_API_KEY --config worker/wrangler.jsonc
    ```
 3. To rotate, create a new key, push it the same way, then delete the old key in
-   Resend. Delivery is gated by `AUTOMATION_DELIVERY_ENABLED` anyway, so a key swap
-   is inert until that flag is `1`. The verified **from-addresses**
-   (`RESEND_FROM*`) are non-secret config, not keys — set them once the domain is
-   verified (see [`email-resend.md`](email-resend.md)); they can live in
-   `wrangler.jsonc` `vars` or be pushed as plain vars.
+   Resend. Transactional email is gated by `EMAIL_DELIVERY_ENABLED` (default `0`),
+   so a key swap is inert until that flag is `1` on 31 Dec 2026. The verified
+   **from-addresses** (`RESEND_FROM` and `RESEND_FROM_<SCHOOL>`) are non-secret
+   config, not keys — set them once the domain is verified (see
+   [`email-resend.md`](email-resend.md) and [OUTBOUND.md](../../docs/crm/OUTBOUND.md)).
 
 ### 8. Twilio Auth Token (`TWILIO_AUTH_TOKEN`)
 1. In the Twilio Console → Account → **API keys & tokens**, create a secondary Auth
