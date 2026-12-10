@@ -115,6 +115,7 @@
     "CONCIERGE_ENABLED": "0",
     "CRM_ALLOW_LOCAL_TOKENS": "0",
     "CRM_PARKED": "0",
+    "CRM_IMPORT_ENABLED": "0",
     "FIREBASE_PROJECT_ID": "lvlup-members-app"
   }
 }

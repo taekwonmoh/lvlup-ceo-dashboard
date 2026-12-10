@@ -435,6 +435,10 @@ export type CrmRuntimeEnv = {
   CRM_ALLOW_LOCAL_TOKENS?: string;
   /** "1" limits this Worker to the allowlist. Any other value, including unset, is not parked. */
   CRM_PARKED?: string;
+  /** "1" opens the one-time GymDesk import. Unset or any other value is 404. */
+  CRM_IMPORT_ENABLED?: string;
+  /** Bearer secret for /admin/import/*. Never a wrangler var. Absent keeps the route at 404. */
+  CRM_IMPORT_TOKEN?: string;
   /** Comma-separated emails (and phone numbers, for outbound SMS) allowed while parked. */
   CRM_PARKED_ALLOWLIST?: string;
   CRM_TOKEN_SECRET?: string;
