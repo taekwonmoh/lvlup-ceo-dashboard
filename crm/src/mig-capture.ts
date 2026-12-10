@@ -564,6 +564,62 @@ function same(prev: Record<string, unknown>, next: Record<string, unknown>, keys
 }
 
 /**
+ * One note per member and body. A row saved under an older ref (the load date
+ * or the CSV row number) is updated in place. A second copy of the same body
+ * in one file keeps its own ref.
+ */
+async function saveMemberNote(client: Db, row: PlannedNote, memberId: string | null): Promise<RowOutcome> {
+  const fields = {
+    location_id: row.locationId,
+    gymdesk_member_id: row.memberId,
+    member_id: memberId ?? '',
+    noted_on: row.notedOn,
+    body: row.body,
+    author_label: row.author,
+  };
+  const byRef = await client.query(
+    `select gymdesk_ref, location_id, gymdesk_member_id, member_id, noted_on, body, author_label
+       from imported_member_notes where gymdesk_ref = $1`,
+    [row.ref],
+  );
+  let prev = byRef.rows[0];
+  let foundRef = prev ? String(prev.gymdesk_ref || row.ref) : '';
+  if (!prev) {
+    const byBody = await client.query(
+      `select gymdesk_ref, location_id, gymdesk_member_id, member_id, noted_on, body, author_label
+         from imported_member_notes
+        where location_id = $1
+          and gymdesk_member_id = $2
+          and body = $3
+          and gymdesk_ref !~ '^note:[^:]+:[0-9a-f]{16}(:[0-9]+)?$'
+        order by imported_at, id
+        limit 1`,
+      [row.locationId, row.memberId, row.body],
+    );
+    prev = byBody.rows[0];
+    foundRef = prev ? String(prev.gymdesk_ref || '') : '';
+  }
+  if (!prev) {
+    await client.query(
+      `insert into imported_member_notes
+         (location_id, gymdesk_member_id, member_id, gymdesk_ref, noted_on, body, author_label)
+       values ($1, $2, $3, $4, $5, $6, $7)`,
+      [row.locationId, row.memberId, memberId, row.ref, row.notedOn, row.body, row.author],
+    );
+    return 'inserted';
+  }
+  if (same(prev, fields, Object.keys(fields)) && foundRef === row.ref) return 'unchanged';
+  await client.query(
+    `update imported_member_notes
+        set gymdesk_ref = $2, location_id = $3, gymdesk_member_id = $4, member_id = $5,
+            noted_on = $6, body = $7, author_label = $8, imported_at = now()
+      where gymdesk_ref = $1`,
+    [foundRef, row.ref, row.locationId, row.memberId, memberId, row.notedOn, row.body, row.author],
+  );
+  return 'updated';
+}
+
+/**
  * Write the archive plan. Opens no network connection. The only live table it
  * touches is message_suppressions, and only to upsert an opt-out.
  */
@@ -742,29 +798,7 @@ export async function importGymdeskArchive(client: Db, input: ArchiveInput): Pro
 
   for (const row of plan.notes) {
     const memberId = await memberUuid(client, cache, row.memberId);
-    const fields = {
-      location_id: row.locationId,
-      gymdesk_member_id: row.memberId,
-      member_id: memberId ?? '',
-      noted_on: row.notedOn,
-      body: row.body,
-      author_label: row.author,
-    };
-    const outcome = await saveByRef(client, {
-      select: `select location_id, gymdesk_member_id, member_id, noted_on, body, author_label
-                 from imported_member_notes where gymdesk_ref = $1`,
-      selectParams: [row.ref],
-      insert: `insert into imported_member_notes
-                 (location_id, gymdesk_member_id, member_id, gymdesk_ref, noted_on, body, author_label)
-               values ($1, $2, $3, $4, $5, $6, $7)`,
-      insertParams: [row.locationId, row.memberId, memberId, row.ref, row.notedOn, row.body, row.author],
-      update: `update imported_member_notes
-                  set location_id = $2, gymdesk_member_id = $3, member_id = $4, noted_on = $5,
-                      body = $6, author_label = $7, imported_at = now()
-                where gymdesk_ref = $1`,
-      updateParams: [row.ref, row.locationId, row.memberId, memberId, row.notedOn, row.body, row.author],
-      same: prev => same(prev, fields, Object.keys(fields)),
-    });
+    const outcome = await saveMemberNote(client, row, memberId);
     tally(summary, outcome);
   }
 

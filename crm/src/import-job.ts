@@ -318,6 +318,77 @@ export function isManualPayment(raw: string): boolean {
   return classifyPaymentMethod(raw) === 'manual';
 }
 
+/** Card, bank, or manual from a GymDesk payment-method label. Blank is not a guess. */
+export function payMethodFromExport(raw: string): { known: boolean; manual: boolean; autopay: AutopayMethod | null } {
+  const kind = classifyPaymentMethod(raw);
+  if (kind === 'manual') return { known: true, manual: true, autopay: null };
+  if (kind === 'card') return { known: true, manual: false, autopay: 'card' };
+  if (kind === 'bank') return { known: true, manual: false, autopay: 'bank' };
+  return { known: false, manual: false, autopay: null };
+}
+
+/**
+ * Memberships the billing export left without an autopay method, and that are
+ * not manual, take the newest confirmed saved profile at that school's merchant.
+ * An expired card is not used. A profile on another merchant is not used.
+ */
+export async function fillAutopayFromSavedProfiles(client: Db, locationId: string): Promise<void> {
+  if (!locationId) return;
+  await client.query(
+    `update memberships ms
+        set autopay_method = (
+          select pp.method_type
+            from payment_profiles pp
+            left join payment_profile_links ppl
+              on ppl.profile_id = pp.id
+             and ppl.family_id = ms.family_id
+             and ppl.location_id = ms.location_id
+             and ppl.merchant_location_id = pp.location_id
+           where pp.link_status = 'confirmed'
+             and pp.method_type in ('card', 'bank')
+             and pp.payment_profile_id ~ '^[0-9]{1,12}$'
+             and pp.location_id = (
+               select mr.merchant_location_id from merchant_routes mr where mr.location_id = ms.location_id
+             )
+             and (pp.family_id = ms.family_id or ppl.id is not null)
+             and (
+               pp.method_type = 'bank'
+               or pp.exp_year is null
+               or pp.exp_month is null
+               or ms.next_bill_on is null
+               or pp.exp_year > extract(year from ms.next_bill_on)
+               or (
+                 pp.exp_year = extract(year from ms.next_bill_on)
+                 and pp.exp_month >= extract(month from ms.next_bill_on)
+               )
+             )
+           order by pp.payment_profile_id::numeric desc
+           limit 1
+        )
+      where ms.location_id = $1
+        and ms.status = 'active'
+        and ms.manual_payment = false
+        and ms.autopay_method is null
+        and exists (
+          select 1
+            from payment_profiles pp
+            left join payment_profile_links ppl
+              on ppl.profile_id = pp.id
+             and ppl.family_id = ms.family_id
+             and ppl.location_id = ms.location_id
+             and ppl.merchant_location_id = pp.location_id
+           where pp.link_status = 'confirmed'
+             and pp.method_type in ('card', 'bank')
+             and pp.payment_profile_id ~ '^[0-9]{1,12}$'
+             and pp.location_id = (
+               select mr.merchant_location_id from merchant_routes mr where mr.location_id = ms.location_id
+             )
+             and (pp.family_id = ms.family_id or ppl.id is not null)
+        )`,
+    [locationId],
+  );
+}
+
 function readPaymentMethod(row: string[], header: string[]): { present: boolean; value: string } {
   let present = false;
   for (const name of PAYMENT_METHOD_COLUMNS) {
@@ -1617,8 +1688,10 @@ function toIntOrNull(value: unknown): number | null {
 /**
  * Load the authoritative recurring billing schedules for the members
  * importStaging kept. Call it after importStaging, in the same transaction.
- * Writes only `imported_billing_schedules` rows through the caller; opens no
- * network connection and never writes `memberships` or any charge path.
+ * Amount, cadence, and the next draft date on the membership are left as the
+ * member load stored them. manual_payment and autopay_method are copied from
+ * the billing export. A blank method can be filled from a linked saved profile.
+ * Opens no network connection and never charges.
  */
 export async function importBillingSchedules(client: Db, input: {
   schedules: BillingScheduleRow[];
@@ -1633,6 +1706,7 @@ export async function importBillingSchedules(client: Db, input: {
 
   const outcomes: BillingScheduleLoadOutcome[] = [];
   const rejected: BillingScheduleRejection[] = [];
+  const paySchools = new Set<string>();
   let inserted = 0;
   let updated = 0;
   let unchanged = 0;
@@ -1741,6 +1815,20 @@ export async function importBillingSchedules(client: Db, input: {
     // a possibly blank location on the schedule export row.
     const merchantLocationId = merchantAccountFor(membership.locationId).merchantLocationId;
     const discountBps = s.discountBps == null ? 0 : s.discountBps;
+    const pay = payMethodFromExport(s.paymentMethodType);
+    if (pay.known) {
+      paySchools.add(membership.locationId);
+      await client.query(
+        `update memberships
+            set manual_payment = $2,
+                autopay_method = $3
+          where id = $1
+            and (manual_payment is distinct from $2 or autopay_method is distinct from $3)`,
+        [membership.id, pay.manual, pay.autopay],
+      );
+    } else {
+      paySchools.add(membership.locationId);
+    }
 
     // Preserve the exact GymDesk next-bill date. The first CRM draft is an
     // override effective date when the load already chose one (including
@@ -1897,6 +1985,8 @@ export async function importBillingSchedules(client: Db, input: {
       membershipId: membership.id,
     });
   }
+
+  for (const school of paySchools) await fillAutopayFromSavedProfiles(client, school);
 
   const summary: BillingSchedulesSummary = {
     inserted,
