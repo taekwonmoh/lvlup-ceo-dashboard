@@ -166,6 +166,7 @@ test('an override effective Jan 1 drafts Jan 1 even when GymDesk next is Februar
       locationName: 'Waunakee',
       anchorDay: 1,
       rateEffectiveOn: ignoredLine.rateEffectiveOn,
+      ignoreGymdeskNext: true,
     }],
     matchLine: true,
   });
@@ -188,6 +189,7 @@ test('an override effective Jan 1 drafts Jan 1 even when GymDesk next is Februar
       locationName: 'Waunakee',
       anchorDay: 1,
       rateEffectiveOn: '2027-01-01',
+      ignoreGymdeskNext: true,
     }],
     matchLine: true,
   });

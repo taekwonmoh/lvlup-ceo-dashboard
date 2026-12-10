@@ -290,3 +290,21 @@ review. The endpoint **only reads** — it never migrates, charges, or flips a
 gate (`crm/src/mig-validate.ts`: `computeSourceTotals` and
 `buildReconciliationReport` are pure; only `readMigratedTotals` touches the DB,
 through plain SELECTs).
+
+## 7. Loader next bill, schedule gaps, and `--refresh`
+
+`crm/scripts/gymdesk-load.ts` is dry-run unless `--commit`. The first CRM draft still steps from `last_paid_on` onto or after 2027-01-01. It does not move earlier than GymDesk's `next_payment_date` when that date is already on or after the cutover. Yearly and every-6-month prepaid lines keep a 2028 next payment. A 2027 rate file's first charge does not replace that later date. An override with ignore-GymDesk-next may still name its own date.
+
+A recurring row with a blank frequency, a blank member name, or an unknown frequency is rejected with the row number and the GymDesk member id. If that person is still an active roster membership, the reject file also lists `no_billing_schedule`. The row is not stored as every 4 weeks and the skip is not silent. `prepaid` maps to yearly. `twice a year` and `semi annually` map to every 6 months.
+
+`--refresh` upserts GymDesk history by school and source id and then reconciles, inside the load transaction:
+
+| Table | Missing from the new export |
+|---|---|
+| `imported_payments` | deleted, this school, `gymdesk_ref` only |
+| `imported_bookings` | deleted, this school, `gymdesk_ref` only |
+| `imported_checkins` and `imported_former_checkins` | deleted, this school, `gymdesk_ref` only |
+| `imported_leads` | `status` set to `inactive` |
+| `imported_pro_shop_sales` | deleted, this school, `gymdesk_ref` only |
+
+A dry run with `CRM_TEST_DATABASE_URL` prints inserted, updated, and removed counts and rolls back. Without that URL the dry run says the database was not read. Commit applies the same counts. Live `charges`, `attendance`, `bookings`, and `leads` are not deleted. A row that did not come from GymDesk is not deleted. The command does not charge and it does not deploy.

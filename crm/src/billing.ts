@@ -5,8 +5,9 @@
  * is every 4 weeks when no interval is stored.
  * Imported GymDesk memberships do not use that name rule. Each one keeps the
  * frequency on the membership (`billing_cadence`), parsed from the export.
- * The first draft comes from the scheduled last-paid date, or from GymDesk's
- * next payment date when that scheduled date is missing. The join date is not
+ * The first draft comes from the scheduled last-paid date, then stepped to the
+ * cutover. That step never moves earlier than GymDesk's next payment date when
+ * the next payment date is already on or after the cutover. The join date is not
  * a billing anchor for an import.
  * No charge is sent from this file.
  *
@@ -77,7 +78,26 @@ const FREQUENCY_LABELS: Record<string, RecurringCadence> = {
   annually: 'yearly',
   'every year': 'yearly',
   'every 12 months': 'yearly',
+  'every 12 month': 'yearly',
   '12 months': 'yearly',
+  '12 month': 'yearly',
+  '1 year': 'yearly',
+  'one year': 'yearly',
+  'per year': 'yearly',
+  'once a year': 'yearly',
+  'once per year': 'yearly',
+  prepaid: 'yearly',
+  'prepaid annual': 'yearly',
+  'annual prepaid': 'yearly',
+  'prepaid yearly': 'yearly',
+  'yearly prepaid': 'yearly',
+  'semi annually': 'every_6_months',
+  semiannually: 'every_6_months',
+  'every six month': 'every_6_months',
+  biannual: 'every_6_months',
+  'bi annual': 'every_6_months',
+  'twice a year': 'every_6_months',
+  'twice yearly': 'every_6_months',
   'monthly on the 1st': 'monthly',
   'monthly on the 1': 'monthly',
 };
@@ -288,11 +308,13 @@ export function nextBillOnAfterCutover(input: {
 
 /**
  * First draft for an imported GymDesk membership.
- * Precedence is the scheduled last tuition draft (`lastPaidOn`), then GymDesk's
- * next payment date (`nextPaymentOn`). `lastPaidOn` steps one interval forward,
- * then forward again until the date is on or after cutover. A next payment date
- * on or after cutover is used as the draft date. An earlier next payment date
- * is stepped by the cadence until it is on or after cutover. Neither the join
+ * `lastPaidOn` steps one interval forward, then forward again until the date
+ * is on or after cutover. That step is not allowed to land earlier than
+ * GymDesk's `nextPaymentOn` when that date is already on or after cutover.
+ * A yearly or every-6-month line whose GymDesk next payment is 2028-01-01
+ * stays on 2028-01-01. A next payment date before cutover is stepped forward
+ * by the cadence. A later step (the last paid date is already the GymDesk
+ * next payment, so the following interval is later) is kept. Neither the join
  * date nor a hardcoded date is an anchor. Returns null when both dates are missing.
  */
 export function importedNextBillOn(input: {
@@ -307,13 +329,15 @@ export function importedNextBillOn(input: {
   const lastPaid = isoDay(input.lastPaidOn);
   const nextPayment = isoDay(input.nextPaymentOn);
   if (!lastPaid && !nextPayment) return null;
-  return nextBillOnAfterCutover({
+  const stepped = nextBillOnAfterCutover({
     cadence: input.cadence,
     anchor: lastPaid || nextPayment,
     lastPaidOn: lastPaid || null,
     cutover,
     anchorDay: input.anchorDay,
   });
+  if (nextPayment && nextPayment >= cutover && (!stepped || stepped < nextPayment)) return nextPayment;
+  return stepped;
 }
 
 /** Draft dates in [from, through], inclusive. A 4-week plan can land twice in one calendar month. */

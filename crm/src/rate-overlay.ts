@@ -226,6 +226,11 @@ export function applyRateOverlay(input: {
       });
       if (derived && picked.first < derived) firstChargeConflict = true;
       nextBill = picked.first;
+      // A 2027 rate file's first charge must not draft before GymDesk's next payment.
+      if (line.nextPaymentOn && line.nextPaymentOn >= CUTOVER_ON && nextBill < line.nextPaymentOn) {
+        nextBill = line.nextPaymentOn;
+        firstChargeConflict = true;
+      }
     } else {
       if (picked.cents != null && !picked.first) firstChargeConflict = true;
       if (picked.first && picked.first < CUTOVER_ON) firstChargeConflict = true;

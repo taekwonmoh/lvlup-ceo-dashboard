@@ -623,7 +623,7 @@ async function saveMemberNote(client: Db, row: PlannedNote, memberId: string | n
  * Write the archive plan. Opens no network connection. The only live table it
  * touches is message_suppressions, and only to upsert an opt-out.
  */
-export async function importGymdeskArchive(client: Db, input: ArchiveInput): Promise<ArchiveSummary> {
+export async function importGymdeskArchive(client: Db, input: ArchiveInput, options?: { refresh?: boolean }): Promise<ArchiveSummary> {
   const plan = planGymdeskArchive(input);
   await client.query(`select crm_private.set_actor('import', '', '')`);
   const cache = new Map<string, string | null>();
@@ -933,7 +933,8 @@ export async function importGymdeskArchive(client: Db, input: ArchiveInput): Pro
          (location_id, gymdesk_member_id, member_id, gymdesk_ref, checkin_on, class_name, program, instructor,
           checkin_time, rank_level, person_kind, gymdesk_lead_id)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-       on conflict (gymdesk_ref) do nothing`,
+       on conflict (gymdesk_ref) do nothing
+       returning gymdesk_ref`,
       [
         row.locationId,
         row.personKind === 'lead' ? null : row.memberId,
@@ -949,7 +950,32 @@ export async function importGymdeskArchive(client: Db, input: ArchiveInput): Pro
         row.personKind === 'lead' ? row.memberId : null,
       ],
     );
-    tally(summary, saved.rowCount ? 'inserted' : 'unchanged');
+    if (!saved.rowCount && options?.refresh) {
+      await client.query(
+        `update imported_checkins
+            set location_id = $2, gymdesk_member_id = $3, member_id = $4, checkin_on = $5,
+                class_name = $6, program = $7, instructor = $8, checkin_time = $9,
+                rank_level = $10, person_kind = $11, gymdesk_lead_id = $12, imported_at = now()
+          where gymdesk_ref = $1`,
+        [
+          row.ref,
+          row.locationId,
+          row.personKind === 'lead' ? null : row.memberId,
+          linked,
+          row.checkinOn,
+          row.className || null,
+          row.program || null,
+          row.instructor || null,
+          row.checkinTime || null,
+          row.rankLevel || null,
+          row.personKind || 'member',
+          row.personKind === 'lead' ? row.memberId : null,
+        ],
+      );
+      tally(summary, 'updated');
+    } else {
+      tally(summary, saved.rowCount ? 'inserted' : 'unchanged');
+    }
   }
 
   for (const row of plan.formerRanks) {

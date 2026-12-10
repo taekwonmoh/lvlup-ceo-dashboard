@@ -100,9 +100,13 @@ A file with a frequency or membership column and no payment-method column reject
 The first CRM draft is on or after January 1, 2027:
 
 - when `last_paid_on` is present, the next draft is one interval after that scheduled date, then stepped forward by the frequency until it lands on or after January 1
+- that stepped date is not earlier than GymDesk's next payment date when the next payment date is already on or after January 1. A yearly or every-6-month line with next payment 2028-01-01 stays on 2028-01-01. A 2027 rate file's first charge does not pull it forward. An override that ignores GymDesk's next draft may still use its own date
 - when `last_paid_on` is absent, the GymDesk next payment date is the draft date when it is already on or after January 1, and is stepped forward by the frequency until then when it is earlier
-- a membership that has a frequency and neither date is rejected, with the row number and the reason
+- a membership that has a frequency and neither date is rejected, with the row number, the member id, and the reason
+- a blank frequency, a blank member name on the recurring file, or a schedule whose member is not on the roster is rejected the same way. The active roster member is also listed as `no_billing_schedule` so the row is not a silent skip
 - the join date is not the billing anchor, and a missing date is not filled with a hardcoded day
+
+`crm/scripts/gymdesk-load.ts --refresh` reloads GymDesk history for the schools in the export. The stable key is the school plus the GymDesk source id (`gymdesk_ref`, or `gymdesk_lead_id` for leads). A payment whose status changed from scheduled to paid or refunded is updated. Payments, bookings, check-ins, and pro shop sales that the new export no longer has are removed from the imported tables for that school only. A missing lead is marked `inactive`. The dry run reads the test database, prints inserted, updated, and removed counts, and rolls back. Commit applies that plan in the same transaction as the load. Rows that did not come from GymDesk are not deleted. Live `charges`, `attendance`, `bookings`, and `leads` are not touched. The flag does not charge and it does not deploy.
 
 The dry run must show:
 
