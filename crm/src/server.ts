@@ -133,6 +133,8 @@ export function createApp(pool: pg.Pool): App {
       contentType: String(req.headers['content-type'] || ''),
       anetSignature: String(req.headers['x-anet-signature'] || ''),
       twilioSignature: String(req.headers['x-twilio-signature'] || ''),
+      clientIp: String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || ''),
+      rosterFeedToken: String(req.headers['x-roster-feed-token'] || ''),
       pool,
       env: process.env,
       tokenSecret: process.env.CRM_TOKEN_SECRET || 'dev-only-secret',

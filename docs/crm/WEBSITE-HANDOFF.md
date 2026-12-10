@@ -1,0 +1,107 @@
+# Website handoff for the remaining GymDesk links
+
+lvlupma-website pull request 96 and goninja-website pull request 5 switch trials, enrollment, camps, and party booking when their site flag is `crm`. The items below stay on GymDesk in those pull requests. This CRM now has a public (or staff) endpoint and a preview page for each one.
+
+Every flag below is `0` in `crm/worker/wrangler.jsonc` and in the production example. Leave them off. A follow-up pull request on the website repos does the wiring. Do not point production at these routes until the matching flag is turned on for a sandbox check. Nothing here writes GymDesk, Firebase, or Supabase project `xxyndswrierztzdbjvrd`. Shop and prepaid checkout can reach only the Authorize.net sandbox (`https://apitest.authorize.net`), and only when `PUBLIC_SHOP_ENABLED=1`.
+
+Preview pages live at `https://staff.lvlupma.com/crm/preview/`. lvlupma.com proxies public reads and posts through `/api/crm-public`. goninja.net proxies through `/api/crm`. The finance snapshot is a staff route on the CRM itself.
+
+## How a follow-up should switch a link
+
+1. Keep the website default on GymDesk (`LVLUP_BACKEND` unset, Go Ninja `PROVIDER` stays `gymdesk`).
+2. When that site flag is `crm`, replace the GymDesk URL with the page in this table.
+3. Turn on the CRM flag only for the sandbox worker, after a test post that does not use a live card.
+
+| Item | Flag | Website change |
+|---|---|---|
+| Public class schedule | `PUBLIC_SCHEDULE_ENABLED` | Replace `https://lvlupwaunakee.gymdesk.com/schedule`, `https://lvlupeastmadison.gymdesk.com/schedule`, `https://lvlupverona.gymdesk.com/schedule`, and `https://lvlupdeforest.gymdesk.com/schedule` (including the welcome-packet schedule URL) with `https://staff.lvlupma.com/crm/preview/schedule.html?school=waunakee` (schools `eastmad`, `verona`, `deforest`). API: `GET /api/crm-public/v1/public/schedule?school={school}` |
+| Shop | `PUBLIC_SHOP_ENABLED` | Replace `https://{school}.gymdesk.com/shop` and `https://{school}.gymdesk.com/product/{slug}/{id}` with `https://staff.lvlupma.com/crm/preview/shop.html?school={school}&product={slug}`. API: `GET /api/crm-public/v1/public/shop?school={school}` and `POST /api/crm-public/v1/public/shop/checkout` |
+| Prepaid passes | `PUBLIC_SHOP_ENABLED` | Replace each product URL in the table below with `https://staff.lvlupma.com/crm/preview/prepaid.html?school={school}&product={productId}`. API: GET /api/crm-public/v1/public/prepaid?school={school} and POST /api/crm-public/v1/public/prepaid/checkout |
+| Members-page party widgets | `PUBLIC_PARTY_WIDGET_ENABLED` | On `members.html`, replace gym `D8gKq` with `https://staff.lvlupma.com/crm/preview/party-widget.html?gym=D8gKq` and gym `leQdd` with `https://staff.lvlupma.com/crm/preview/party-widget.html?gym=leQdd`. API: GET /api/crm-public/v1/public/party-widgets?gym=D8gKq and the same path with `gym=leQdd`. |
+| Session event links (`s=`) | `PUBLIC_SESSION_LINKS_ENABLED` | Replace each `/book?…&s=` URL below with `https://lvlupma.com/events/{slug}?school={school}`. Resolve first with `GET /api/crm-public/v1/public/sessions/{sessionId}` |
+| Member contact form | `PUBLIC_CONTACT_ENABLED` | Replace `https://app.gymdesk.com/contact/form` in `members-curriculum.js` with `https://staff.lvlupma.com/crm/preview/contact.html?school={school}`. API: `POST /api/crm-public/v1/public/contact` |
+| Roster import and Zapier | `ROSTER_FEED_ENABLED` | Point `/api/roster-import`, the roster upsert, `roster-sync-worker`, `sync-roster.py`, and the instructor Zapier zap at `POST /api/crm/v1/integrations/roster-feed` with header `x-roster-feed-token`. The token is a Worker secret (`ROSTER_FEED_TOKEN`), not a browser value. Status page: `https://staff.lvlupma.com/crm/preview/roster-feed.html` |
+| Finance snapshot | `FINANCE_SNAPSHOT_ENABLED` | The dashboard GymDesk page and Annual Tracker should read `GET /v1/finance/snapshot?month=YYYY-MM` with a finance staff token instead of `finance/gymdesk` and `finance/plannerBaseline`. Preview: `https://staff.lvlupma.com/crm/preview/finance-snapshot.html`. lvlupma.com does not render this node. |
+| Go Ninja member login | `GONINJA_MEMBER_LOGIN_ENABLED` | Add a Member Login link (the site has none today; sign-in is inside the GymDesk widget) to `https://staff.lvlupma.com/crm/preview/goninja-login.html?school=goninjaW` or `goninjaV`. API: `POST /api/crm/v1/public/goninja/login/otp` and `POST /api/crm/v1/public/goninja/login/session` |
+| Go Ninja printed schedules | `PUBLIC_PRINT_SCHEDULE_ENABLED` | Replace `https://goninjawaunakee.gymdesk.com/schedule` and `https://goninjaverona.gymdesk.com/schedule` when a page prints the class list. Page: `https://staff.lvlupma.com/crm/preview/schedule-print.html?school=goninjaW` (or `goninjaV`). API: `GET /api/crm/v1/public/schedule/print?school={school}` |
+| Party playbook roster line | `PARTY_PLAYBOOK_ROSTER_ENABLED` | In `party.html`, change “Pull up Party Roster on Gymdesk.” to “Open the party roster.” linking to `https://staff.lvlupma.com/crm/preview/party-playbook.html?school=goninjaW` (or `goninjaV`). API: `GET /api/crm/v1/public/party-playbook/roster?school={school}` |
+
+Schools are `waunakee`, `eastmad`, `verona`, `deforest`, `goninjaW`, `goninjaV`. East Madison stays `eastmad`. The East Madison line on these pages is `Madison, WI 53718`.
+
+Hours on the schedule pages: Mon–Thu 2:00–8:30 PM at every school, Fri 3:00–7:30 PM at Waunakee only, Sat 9:00 AM–1:00 PM at every school except DeForest, closed Sunday.
+
+## Prepaid product URLs to retire
+
+2027 tuition on this catalog includes all belt tests. There is no separate belt-test fee. Checkout ignores a price sent by the browser and uses the catalog amount.
+
+| Product | GymDesk URL today | CRM page |
+|---|---|---|
+| 148936 Waunakee Standard | `https://lvlupwaunakee.gymdesk.com/product/holiday-prepaid-12-months-standard-membership/148936` | `prepaid.html?school=waunakee&product=148936` |
+| 148937 Waunakee Athlete Development | `https://lvlupwaunakee.gymdesk.com/product/holiday-prepaid-12-months-athlete-development-program-adp/148937` | `prepaid.html?school=waunakee&product=148937` |
+| 148939 Waunakee Legacy | `https://lvlupwaunakee.gymdesk.com/product/holiday-prepaid-12-months-legacy/148939` | `prepaid.html?school=waunakee&product=148939` |
+| 148940 Waunakee Tiger Leaders | `https://lvlupwaunakee.gymdesk.com/product/holiday-prepaid-12-months-tiger-leaders/148940` | `prepaid.html?school=waunakee&product=148940` |
+| 148941 Waunakee Mini-Tigers | `https://lvlupwaunakee.gymdesk.com/product/holiday-prepaid-12-months-mini-tigers/148941` | `prepaid.html?school=waunakee&product=148941` |
+| 149477 Waunakee Standard, 18% | `https://lvlupwaunakee.gymdesk.com/product/x/149477` | `prepaid.html?school=waunakee&product=149477` |
+| 149478 Waunakee Athlete Development, 18% | `https://lvlupwaunakee.gymdesk.com/product/x/149478` | `prepaid.html?school=waunakee&product=149478` |
+| 149479 Waunakee Legacy, 18% | `https://lvlupwaunakee.gymdesk.com/product/x/149479` | `prepaid.html?school=waunakee&product=149479` |
+| 148942 Verona Standard | `https://lvlupverona.gymdesk.com/product/holiday-prepaid-12-months-standard-membership/148942` | `prepaid.html?school=verona&product=148942` |
+| 148943 Verona Athlete Development | `https://lvlupverona.gymdesk.com/product/holiday-prepaid-12-months-athlete-development-program-adp/148943` | `prepaid.html?school=verona&product=148943` |
+| 148944 Verona Tiger Leaders | `https://lvlupverona.gymdesk.com/product/holiday-prepaid-12-months-tiger-leaders/148944` | `prepaid.html?school=verona&product=148944` |
+| 148945 Verona Mini-Tigers | `https://lvlupverona.gymdesk.com/product/holiday-prepaid-12-months-mini-tigers/148945` | `prepaid.html?school=verona&product=148945` |
+| 149474 Verona Standard, 18% | `https://lvlupverona.gymdesk.com/product/x/149474` | `prepaid.html?school=verona&product=149474` |
+| 149476 Verona Athlete Development, 18% | `https://lvlupverona.gymdesk.com/product/x/149476` | `prepaid.html?school=verona&product=149476` |
+| 148946 East Madison Standard | `https://lvlupeastmadison.gymdesk.com/product/holiday-prepaid-12-months-standard-membership/148946` | `prepaid.html?school=eastmad&product=148946` |
+| 148947 East Madison Athlete Development | `https://lvlupeastmadison.gymdesk.com/product/holiday-prepaid-12-months-athlete-development-program-adp/148947` | `prepaid.html?school=eastmad&product=148947` |
+| 148948 East Madison Mini-Tigers | `https://lvlupeastmadison.gymdesk.com/product/holiday-prepaid-12-months-mini-tigers/148948` | `prepaid.html?school=eastmad&product=148948` |
+| 148949 DeForest Standard | `https://lvlupdeforest.gymdesk.com/product/holiday-prepaid-12-months-standard-membership/148949` | `prepaid.html?school=deforest&product=148949` |
+| 148950 DeForest Athlete Development | `https://lvlupdeforest.gymdesk.com/product/holiday-prepaid-12-months-athlete-development-program-adp/148950` | `prepaid.html?school=deforest&product=148950` |
+
+Sold-out and hidden passes stay in the catalog and refuse checkout. The browser cannot set the price.
+
+Checkout body (shop or prepaid): `{ school, slug or productId, email, opaqueData: { dataDescriptor: "COMMON.ACCEPT.INAPP.PAYMENT", dataValue } }`. No card number. While the flag is off the response is `{ disabled: true, charged: false, persisted: false }`.
+
+## Session ids in members-events.js
+
+| Session | Today | CRM path |
+|---|---|---|
+| 1721243 | `https://lvlupwaunakee.gymdesk.com/book?date=2026-11-14&s=1721243&schedule=35063` | `/events/lvlup-invitational-november-2026?school=waunakee` |
+| 1721601 | `https://lvlupwaunakee.gymdesk.com/book?date=2026-11-14&s=1721601&schedule=35063` | `/events/lvlup-invitational-bundle-2026?school=waunakee` |
+| 1721319 | `https://lvlupeastmadison.gymdesk.com/book?date=2026-11-14&s=1721319&schedule=27821` | `/events/lvlup-invitational-november-2026?school=eastmad` |
+| 1721593 | `https://lvlupeastmadison.gymdesk.com/book?date=2026-11-14&s=1721593&schedule=27821` | `/events/lvlup-invitational-bundle-2026?school=eastmad` |
+| 1721292 | `https://lvlupverona.gymdesk.com/book?date=2026-11-14&s=1721292&schedule=27822` | `/events/lvlup-invitational-november-2026?school=verona` |
+| 1721585 | `https://lvlupverona.gymdesk.com/book?date=2026-11-14&s=1721585&schedule=27822` | `/events/lvlup-invitational-bundle-2026?school=verona` |
+
+## Party widgets
+
+| Gym | School | Price | Page |
+|---|---|---|---|
+| D8gKq | Go Ninja Waunakee | $299 | `party-widget.html?gym=D8gKq` |
+| leQdd | Go Ninja Verona | $279 | `party-widget.html?gym=leQdd` |
+
+## Roster feed
+
+`POST /v1/integrations/roster-feed` accepts `{ school, rows: [{ firstName, lastName, joined, status }] }` or a `csv` string with columns `First Name`, `Last Name`, `Joined`, `Status`. A phone column or a card column is rejected. The response is a count and a batch id, not the names. While `ROSTER_FEED_ENABLED` is off, a valid token still writes nothing.
+
+## Finance snapshot
+
+`GET /v1/finance/snapshot?month=YYYY-MM` requires a finance staff token. While the flag is off every amount is null. The table `website_finance_snapshot` starts empty. It is not a copy of `finance/gymdesk`.
+
+## API lines
+
+```
+GET /api/crm-public/v1/public/schedule?school={school}
+GET /api/crm-public/v1/public/shop?school={school}
+GET /api/crm-public/v1/public/prepaid?school={school} and POST /api/crm-public/v1/public/prepaid/checkout
+GET /api/crm-public/v1/public/party-widgets?gym=D8gKq
+GET /api/crm-public/v1/public/sessions/{sessionId}
+POST /api/crm-public/v1/public/contact
+POST /api/crm/v1/integrations/roster-feed with header x-roster-feed-token
+GET /v1/finance/snapshot?month=YYYY-MM
+POST /api/crm/v1/public/goninja/login/otp and POST /api/crm/v1/public/goninja/login/session
+GET /api/crm/v1/public/schedule/print?school={school}
+GET /api/crm/v1/public/party-playbook/roster?school={school}
+```
+
+## What stays off
+
+Contact, roster, checkout, login, printed classes, the party-roster line, and the public class grid all return `disabled: true` until their own flag is `1`. Go Ninja login accepts only an `@example.test` sandbox mailbox and does not send mail. A connection string that names a denied live project is refused before a write.

@@ -2,6 +2,8 @@
 
 These are the guest calls. They do not require a Firebase token. They do not accept a phone field. The production host is not wired. Local base URL is `http://127.0.0.1:8787`.
 
+The GymDesk links that pull requests 96 and 5 still leave in place (public schedule, shop, prepaid, party widgets, `s=` event links, the member contact form, the roster feed, the finance snapshot, and the Go Ninja login, print schedule, and party-roster line) are in [WEBSITE-HANDOFF.md](WEBSITE-HANDOFF.md). Those flags default off.
+
 ## LVLUP trial (`lvlupma.com`)
 
 1. `GET /v1/public/trials?locationId=waunakee&age=6`  

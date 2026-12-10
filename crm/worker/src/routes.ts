@@ -105,6 +105,7 @@ import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booki
 import { handlePartyRsvp, handlePartyBooking, isPartyBookingPath, isStaffPartyListPath, listStaffPartyBookings } from '../../src/parties.ts';
 import { handlePublicJoin, isPublicJoinPath } from '../../src/join-pages.ts';
 import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath, handlePublicEnrollOtp, isPublicEnrollOtpPath } from '../../src/public-enroll.ts';
+import { handleFinanceSnapshot, handleWebsiteHandoff, isFinanceSnapshotPath, isWebsiteHandoffPath } from '../../src/website-handoff.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
 import { handleAuthnetWebhook, isAuthnetWebhookPath } from '../../src/authnet-webhook.ts';
@@ -156,6 +157,29 @@ export type CrmRuntimeEnv = {
    *  writes nothing; on creates a member + membership from the person's own attended trial
    *  and sandbox-vaults the card. Never charges; the live gateway is always refused. */
   PUBLIC_ENROLL_ENABLED?: string;
+  /** Public class grid for lvlupma.com/schedule. Off returns hours only. */
+  PUBLIC_SCHEDULE_ENABLED?: string;
+  /** Printable Go Ninja class list. Off returns the unpublished payload. */
+  PUBLIC_PRINT_SCHEDULE_ENABLED?: string;
+  /** Shop and prepaid catalog checkout. Off quotes and does not call Authorize.net.
+   *  On submits only to the sandbox host. */
+  PUBLIC_SHOP_ENABLED?: string;
+  /** Members-page birthday widgets (gyms D8gKq and leQdd). */
+  PUBLIC_PARTY_WIDGET_ENABLED?: string;
+  /** Crosswalk from a GymDesk s= session id to an /events/{slug} path. */
+  PUBLIC_SESSION_LINKS_ENABLED?: string;
+  /** Member contact form. Off echoes and writes nothing. */
+  PUBLIC_CONTACT_ENABLED?: string;
+  /** Zapier and roster-import feed. Off accepts a valid token and writes nothing. */
+  ROSTER_FEED_ENABLED?: string;
+  /** Finance staff snapshot that can replace finance/gymdesk. Off returns null amounts. */
+  FINANCE_SNAPSHOT_ENABLED?: string;
+  /** Go Ninja member login. Off does not issue a sandbox code or a session. */
+  GONINJA_MEMBER_LOGIN_ENABLED?: string;
+  /** Party playbook roster line. Off returns an empty line. */
+  PARTY_PLAYBOOK_ROSTER_ENABLED?: string;
+  /** Shared secret for the roster feed. A secret, never set in wrangler.jsonc. */
+  ROSTER_FEED_TOKEN?: string;
   /** Public-endpoint hardening (public-guard): Cloudflare Turnstile secret (a SECRET, not set
    *  in wrangler) — when present, the public join/enroll POSTs require a valid CAPTCHA token.
    *  The rate-limit + OTP knobs have safe defaults. */
@@ -501,6 +525,8 @@ export async function dispatchCrm(input: {
   fbSignature?: string;
   /** Client IP (cf-connecting-ip) for rate-limiting the public endpoints. */
   clientIp?: string;
+  /** Shared secret header for POST /v1/integrations/roster-feed. */
+  rosterFeedToken?: string;
   pool: pg.Pool;
   env: CrmRuntimeEnv;
   tokenSecret: string;
@@ -810,6 +836,23 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
       });
     }
+    // Remaining GymDesk website links (schedule, shop, prepaid, party widgets,
+    // s= sessions, contact, roster feed, Go Ninja login, print schedule, playbook).
+    // Each flag defaults off. Shop checkout cannot leave the Authorize.net sandbox.
+    if (isWebsiteHandoffPath(method, parts)) {
+      return await handleWebsiteHandoff({
+        method,
+        parts,
+        search: url.searchParams,
+        body: await readJson(),
+        env,
+        pool: pool as unknown as SqlPool,
+        clientIp: input.clientIp,
+        tokenSecret: input.tokenSecret,
+        allowLocalTokens: input.allowLocalTokens,
+        rosterToken: input.rosterFeedToken,
+      });
+    }
     // Public per-school "join" landing pages: a cold website prospect submits interest and
     // it becomes a CRM lead (source 'join_page'). No auth. Gated OFF by JOIN_PAGES_ENABLED
     // (default '0') — while off it validates + echoes and writes no lead. Never charges.
@@ -858,6 +901,16 @@ export async function dispatchCrm(input: {
       return handleSandboxSession(await readJson(), env, input.tokenSecret, input.allowLocalTokens);
     }
     const actor = await actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens, input.verifyFirebase);
+    if (isFinanceSnapshotPath(method, parts)) {
+      return handleFinanceSnapshot({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        env,
+        pool: pool as unknown as SqlPool,
+      });
+    }
     if (isOutboundPath(method, parts)) {
       return await handleOutbound({
         method,

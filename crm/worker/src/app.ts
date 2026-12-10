@@ -65,7 +65,7 @@ function corsHeaders(request: Request): Record<string, string> {
   return {
     'access-control-allow-origin': origin,
     'access-control-allow-methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
-    'access-control-allow-headers': 'authorization, content-type',
+    'access-control-allow-headers': 'authorization, content-type, x-roster-feed-token',
     'access-control-max-age': '600',
     vary: 'Origin',
   };
@@ -263,6 +263,7 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       fbSignature: request.headers.get('x-hub-signature-256') || '',
       // Client IP (Cloudflare sets cf-connecting-ip) for rate-limiting the public endpoints.
       clientIp: request.headers.get('cf-connecting-ip') || request.headers.get('x-forwarded-for') || '',
+      rosterFeedToken: request.headers.get('x-roster-feed-token') || '',
       pool,
       env: handlerEnv(env),
       tokenSecret: env.CRM_TOKEN_SECRET || '',
