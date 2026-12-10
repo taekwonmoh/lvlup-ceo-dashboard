@@ -37,7 +37,18 @@ jobs:
           cache: npm
           cache-dependency-path: crm/package-lock.json
       - name: Postgres client
-        run: sudo apt-get update && sudo apt-get install -y postgresql-client zbar-tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          # ubuntu-latest is 26.04. zbar-tools is in universe, which that image
+          # does not enable, so the QR scan test cannot find zbarimg.
+          if ! apt-cache show zbar-tools >/dev/null 2>&1; then
+            if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+              sudo sed -i 's/^Components: .*/Components: main universe restricted multiverse/' /etc/apt/sources.list.d/ubuntu.sources
+            fi
+            sudo apt-get update
+          fi
+          sudo apt-get install -y zbar-tools
       - name: Block new sensitive values
         env:
           SCAN_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
