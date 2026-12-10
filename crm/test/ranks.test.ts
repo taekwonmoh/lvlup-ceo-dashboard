@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { activeCycle } from '../src/cycles.ts';
-import { curriculumForRank, lessonsFor, vimeoPlayerUrl } from '../src/curriculum.ts';
+import { BLACK_BELT_RANK_INDEX, CATALOG_SOURCE, CONTENT_ITEMS, CURRICULUM_LESSONS } from '../src/curriculum-catalog.ts';
+import { curriculumForRank, lessonsFor, presentLesson, vimeoPlayerUrl } from '../src/curriculum.ts';
 import { homeSummary, previewPaymentRetry } from '../src/home.ts';
 import {
   ADP_ALIASES, ALIASES, COLOR_BELT_STRIPES, DEGREE_REQUIREMENTS, RANKS,
@@ -128,9 +129,11 @@ test('program and rank pick one curriculum level and the active cycle', () => {
   assert.equal(mini?.cycle.theme, 'Honesty');
   assert.equal(mini?.sections[0].sample, true);
   assert.equal(tiger?.sections[0].sample, false);
-  assert.ok(tiger?.sections[0].lessons.some(lesson => lesson.category === 'form'));
+  assert.ok(lessonsFor('tigers', 4, 'Respect').some(lesson => lesson.category === 'form'));
+  assert.ok(tiger?.sections[0].lessons.some(lesson => lesson.category === 'sparring'));
+  assert.ok(tiger?.sections[0].lessons.some(lesson => lesson.category === 'board_break'));
   assert.ok(color?.sections[0].lessons.some(lesson => lesson.category === 'weapon'));
-  assert.ok(color?.sections[0].lessons.some(lesson => lesson.category === 'one_step'));
+  assert.ok(lessonsFor('beginners', 5, 'Self-Esteem').some(lesson => lesson.category === 'one_step'));
   assert.ok(color?.sections[0].lessons.some(lesson => lesson.category === 'sparring'));
   assert.ok(color?.sections[0].lessons.some(lesson => lesson.category === 'board_break'));
   assert.equal(redBlack?.sessionsRequired, 36);
@@ -159,13 +162,86 @@ test('program and rank pick one curriculum level and the active cycle', () => {
 
   const url = vimeoPlayerUrl('12345', 'abc');
   assert.match(url, /texttrack=false/);
+  assert.match(url, /[?&]h=abc/);
   assert.match(url, /player\.vimeo\.com\/video\/12345/);
   for (const level of ['mini_tigers', 'tigers', 'beginners', 'intermediate', 'advanced', 'black_belt'] as const) {
     for (const lesson of lessonsFor(level, 6, 'Honesty')) {
-      const player = lesson.vimeoId ? vimeoPlayerUrl(lesson.vimeoId) : null;
-      if (player) assert.match(player, /texttrack=false/);
+      const presented = presentLesson(lesson);
+      if (presented.playerUrl) assert.match(presented.playerUrl, /texttrack=false/);
+      for (const clip of presented.clips) {
+        assert.match(clip.playerUrl, /texttrack=false/);
+        if (clip.vimeoHash) assert.match(clip.playerUrl, new RegExp(`[?&]h=${clip.vimeoHash}`));
+      }
     }
   }
+  assert.equal(lessonsFor('tigers', 1, 'Discipline').every(lesson => lesson.vimeoId == null), true);
+  assert.match(lessonsFor('beginners', 1, 'Discipline')[0]?.note || '', /Coming soon/);
+});
+
+test('the members-site catalog is seeded as Vimeo links', async () => {
+  const sql = await readFile(join(root, 'migrations/132_curriculum_video_catalog.sql'), 'utf8');
+  const member = await readFile(join(root, 'ui/member.js'), 'utf8');
+  const css = await readFile(join(root, 'ui/member.css'), 'utf8');
+  assert.equal(CATALOG_SOURCE.sha, '4b4186f6302db1cb27a7c7c5438199c8b6b68ebd');
+  assert.match(sql, new RegExp(CATALOG_SOURCE.sha));
+  assert.match(sql, /DO NOT APPLY/);
+  assert.match(sql, /xxyndswrierztzdbjvrd/);
+  assert.match(sql, /enable row level security/i);
+  assert.equal(/DYK_FACTS|didYouKnowCard|dykIndex/.test(member), false);
+  assert.equal(/\.card\.dyk|\.dyk-/.test(css), false);
+  assert.match(member, /\/v1\/members\/' \+ encodeURIComponent\(who\.id\) \+ '\/resources/);
+  assert.match(member, /rules\.vimeoUrl/);
+
+  const cycleVideos = CURRICULUM_LESSONS.reduce((sum, row) => sum + row.clips.length, 0);
+  const contentVideos = CONTENT_ITEMS.filter(item => item.vimeoId).length;
+  const comingSoon = CONTENT_ITEMS.filter(item => !item.vimeoId).length;
+  const ids = new Set<string>();
+  for (const row of CURRICULUM_LESSONS) for (const clip of row.clips) ids.add(clip.vimeoId);
+  for (const item of CONTENT_ITEMS) if (item.vimeoId) ids.add(item.vimeoId);
+  const low = CURRICULUM_LESSONS.filter(row => row.titleConfidence === 'low').length;
+  assert.equal(cycleVideos, 66);
+  assert.equal(contentVideos, 309);
+  assert.equal(comingSoon, 16);
+  assert.equal(ids.size, 341);
+  assert.equal(low, 24);
+  assert.equal(BLACK_BELT_RANK_INDEX, 16);
+  assert.match(sql, /count cycle_videos=66/);
+  assert.match(sql, /count content_videos=309/);
+  assert.match(sql, /count coming_soon=16/);
+  assert.match(sql, /count unique_vimeo_ids=341/);
+  assert.match(sql, /count low_confidence=24/);
+  assert.equal((sql.match(/insert into curriculum_lesson_clips/g) || []).length, cycleVideos);
+  assert.equal((sql.match(/insert into content_items/g) || []).length, CONTENT_ITEMS.length);
+
+  const byCycle = { 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, bonus: 0 };
+  for (const row of CURRICULUM_LESSONS) {
+    if (row.cycleNo === 1) continue;
+    if (row.cycleNo === 2 && row.slot > 3) byCycle.bonus += row.clips.length;
+    else byCycle[row.cycleNo as 2 | 3 | 4 | 5 | 6] += row.clips.length;
+  }
+  assert.deepEqual(byCycle, { 2: 12, 3: 12, 4: 12, 5: 10, 6: 14, bonus: 6 });
+  assert.equal(CONTENT_ITEMS.filter(item => item.page.startsWith('bb-weapons/')).every(item => item.minRankIndex === BLACK_BELT_RANK_INDEX), true);
+  assert.equal(CONTENT_ITEMS.filter(item => item.sourceKey.includes('#bb-weapons:')).every(item => item.minRankIndex === BLACK_BELT_RANK_INDEX), true);
+
+  for (const row of CURRICULUM_LESSONS) {
+    for (const clip of row.clips) {
+      const player = vimeoPlayerUrl(clip.vimeoId, clip.vimeoHash);
+      assert.match(player, /texttrack=false/);
+      if (clip.vimeoHash) assert.match(player, new RegExp(`[?&]h=${clip.vimeoHash}`));
+      else assert.equal(player.includes('&h='), false);
+    }
+  }
+  for (const item of CONTENT_ITEMS) {
+    if (!item.vimeoId) continue;
+    const player = vimeoPlayerUrl(item.vimeoId, item.vimeoHash);
+    assert.match(player, /texttrack=false/);
+    if (item.vimeoHash) assert.match(player, new RegExp(`[?&]h=${item.vimeoHash}`));
+  }
+  const tigerBreak = lessonsFor('tigers', 6, 'Honesty').find(lesson => lesson.category === 'board_break');
+  assert.equal(tigerBreak?.vimeoId, null);
+  assert.match(tigerBreak?.note || '', /Palm Heel/);
+  assert.equal(lessonsFor('mini_tigers', 6, 'Honesty').every(lesson => lesson.vimeoId == null), true);
+  assert.equal(lessonsFor('go_ninja', 6, 'Honesty').every(lesson => lesson.vimeoId == null), true);
 });
 
 test('home summary rolls up LVLUP, Go Ninja, and all schools', () => {

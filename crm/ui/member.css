@@ -517,16 +517,6 @@ body[data-app="member"] .bill-pill.ok { color: var(--green); background: var(--g
 body[data-app="member"] .bill-pill.wait { color: var(--warn-ink); background: var(--warn-bg); border-color: var(--warn-line); }
 body[data-app="member"] .bill-pill.bad { color: var(--bad); background: var(--bad-soft); }
 
-/* "Did you know?" daily card (member home) */
-.card.dyk { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 22%, var(--line)); }
-.dyk-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
-.dyk-kicker { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; color: var(--accent); }
-.dyk-kicker svg, .dyk-kicker .ico-wrap { width: 15px; height: 15px; }
-.dyk-skill { margin-left: auto; font-size: 11.5px; color: var(--muted); }
-.dyk-skill strong { color: var(--fg); }
-.dyk-body { margin: 0; font-size: 14px; line-height: 1.5; color: var(--fg); }
-@media (max-width: 420px) { .dyk-skill { margin-left: 0; width: 100%; } }
-
 /* Family "Who's coming?" multi-member select (classes + events). Preview only. */
 body[data-app="member"] .who-box {
   margin-top: 10px;

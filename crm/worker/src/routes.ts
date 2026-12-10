@@ -7,7 +7,7 @@ import { verifyToken, assertStaff, assertFinance, canSeeFamily, canSeeLocation, 
 import { CrmError } from '../../src/errors.ts';
 import type { CimProfile, LeadRow, MemberRow } from '../../src/gymdesk.ts';
 import { buildChargeProfileRequest, buildGetCustomerProfileRequest, getCustomerProfile, type SandboxProfile } from '../../src/authorize.ts';
-import { curriculumForRank, vimeoPlayerUrl } from '../../src/curriculum.ts';
+import { curriculumForRank, presentLesson } from '../../src/curriculum.ts';
 import { activeCycle } from '../../src/cycles.ts';
 import { financialReport, financialsSummary, scopeAllowed, schoolsInScope } from '../../src/financials.ts';
 import { handleGrowthHttp } from '../../src/growth-routes.ts';
@@ -2240,10 +2240,7 @@ export async function dispatchCrm(input: {
           ...found,
           sections: found.sections.map(section => ({
             ...section,
-            lessons: section.lessons.map(lesson => ({
-              ...lesson,
-              playerUrl: lesson.vimeoId ? vimeoPlayerUrl(lesson.vimeoId) : null,
-            })),
+            lessons: section.lessons.map(lesson => presentLesson(lesson)),
           })),
         },
       };

@@ -13,6 +13,7 @@
  * is charged:false. (Resolving the member's rank server-side is a later hardening; for
  * now the member app supplies its system + rank index from the shared belt catalog.)
  */
+import { vimeoPlayerUrl } from './curriculum.ts';
 import { CrmError } from './errors.ts';
 import { rethrowDb, assertUuid, type Sql } from './query.ts';
 import { assertStaff, type Actor } from './auth.ts';
@@ -28,7 +29,8 @@ const SYSTEMS = new Set(['taekwondo', 'tigers', 'mini_tigers', 'shared']);
 const KINDS = new Set(['video', 'document', 'link']);
 
 export type ContentItem = {
-  id: string; title: string; kind: string; url: string | null; vimeoId: string | null;
+  id: string; title: string; kind: string;   url: string | null; vimeoId: string | null;
+  vimeoHash?: string | null;
   system: string; minRankIndex: number; active: boolean; sortOrder: number;
 };
 
@@ -52,6 +54,7 @@ function row(r: Record<string, unknown>): ContentItem {
   return {
     id: String(r.id), title: String(r.title), kind: String(r.kind),
     url: r.url == null ? null : String(r.url), vimeoId: r.vimeo_id == null ? null : String(r.vimeo_id),
+    vimeoHash: r.vimeo_hash == null ? null : String(r.vimeo_hash),
     system: String(r.system), minRankIndex: Number(r.min_rank_index) || 0,
     active: r.active !== false, sortOrder: Number(r.sort_order) || 0,
   };
@@ -73,23 +76,27 @@ export async function handleContent(input: {
     let items: ContentItem[] = [];
     try {
       items = (await pool.query(
-        `select id, title, kind, url, vimeo_id, system, min_rank_index, active, sort_order
+        `select id, title, kind, url, vimeo_id, vimeo_hash, system, min_rank_index, active, sort_order
            from content_items ${isStaff ? '' : 'where active'} order by sort_order, title`,
       )).rows.map(row);
     } catch (err) { rethrowDb(err); }
 
+    const playable = (item: ContentItem) => ({
+      ...item,
+      playerUrl: item.vimeoId ? vimeoPlayerUrl(item.vimeoId, item.vimeoHash) : null,
+    });
     if (isStaff) {
       // Staff see everything, with each item's lock state relative to an optional rank.
       const system = clean(input.search?.get('system'), 20) || 'shared';
       const rankIndex = Number(input.search?.get('rankIndex')) || 0;
       const visible = new Set(visibleContent(items.filter(i => i.active), system, rankIndex).map(i => i.id));
-      return { status: 200, body: { items: items.map(i => ({ ...i, lockedForRank: i.active ? !visible.has(i.id) : null })), enabled, charged: false as const } };
+      return { status: 200, body: { items: items.map(i => ({ ...playable(i), lockedForRank: i.active ? !visible.has(i.id) : null })), enabled, charged: false as const } };
     }
 
     // Members see only what their rank unlocks.
     const system = clean(input.search?.get('system'), 20) || 'shared';
     const rankIndex = Number(input.search?.get('rankIndex')) || 0;
-    return { status: 200, body: { items: visibleContent(items, system, rankIndex), charged: false as const } };
+    return { status: 200, body: { items: visibleContent(items, system, rankIndex).map(playable), charged: false as const } };
   }
 
   // POST — create / update (staff, gated)
@@ -104,6 +111,7 @@ export async function handleContent(input: {
     const minRankIndex = Math.max(0, Math.min(1000, Math.round(Number(input.body.minRankIndex) || 0)));
     const url = clean(input.body.url, 500) || null;
     const vimeoId = clean(input.body.vimeoId, 64) || null;
+    const vimeoHash = input.body.vimeoHash == null || input.body.vimeoHash === '' ? null : clean(input.body.vimeoHash, 64);
     const sortOrder = Math.round(Number(input.body.sortOrder) || 0);
     const idRaw = input.body.id ? assertUuid(String(input.body.id)) : null;
 
@@ -113,15 +121,15 @@ export async function handleContent(input: {
     try {
       if (idRaw) {
         saved = row((await pool.query(
-          `update content_items set title=$2, kind=$3, url=$4, vimeo_id=$5, system=$6, min_rank_index=$7, sort_order=$8, active = coalesce($9, active)
-             where id=$1 returning id, title, kind, url, vimeo_id, system, min_rank_index, active, sort_order`,
-          [idRaw, title, kind, url, vimeoId, system, minRankIndex, sortOrder, input.body.active == null ? null : input.body.active === true],
+          `update content_items set title=$2, kind=$3, url=$4, vimeo_id=$5, system=$6, min_rank_index=$7, sort_order=$8, active = coalesce($9, active), vimeo_hash = coalesce($10, vimeo_hash)
+             where id=$1 returning id, title, kind, url, vimeo_id, vimeo_hash, system, min_rank_index, active, sort_order`,
+          [idRaw, title, kind, url, vimeoId, system, minRankIndex, sortOrder, input.body.active == null ? null : input.body.active === true, vimeoHash],
         )).rows[0]);
       } else {
         saved = row((await pool.query(
-          `insert into content_items (title, kind, url, vimeo_id, system, min_rank_index, sort_order, created_by)
-           values ($1,$2,$3,$4,$5,$6,$7,$8) returning id, title, kind, url, vimeo_id, system, min_rank_index, active, sort_order`,
-          [title, kind, url, vimeoId, system, minRankIndex, sortOrder, input.actor.email || null],
+          `insert into content_items (title, kind, url, vimeo_id, system, min_rank_index, sort_order, created_by, vimeo_hash)
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id, title, kind, url, vimeo_id, vimeo_hash, system, min_rank_index, active, sort_order`,
+          [title, kind, url, vimeoId, system, minRankIndex, sortOrder, input.actor.email || null, vimeoHash],
         )).rows[0]);
       }
     } catch (err) { rethrowDb(err); }

@@ -25,7 +25,8 @@ import { isAtRisk } from './at-risk.ts';
 import { insideGeofence, sessionInCheckinWindow } from './geofence.ts';
 import { assertQboOffline, companyForSchool, instructorBill } from './qbo.ts';
 import { payoutReport, type PayRule, type TaughtLesson } from './payouts.ts';
-import { curriculumForRank, vimeoPlayerUrl } from './curriculum.ts';
+import { activeCycle } from './cycles.ts';
+import { curriculumForRank, presentLesson } from './curriculum.ts';
 import { handleComms } from './comms-routes.ts';
 import { advanceReferral, attributeReferral, creditBalance, handleRolloverRoutes } from './rollover-routes.ts';
 import { referralCodeFrom } from './referral-bonus.ts';
@@ -272,13 +273,21 @@ export async function handlePlatform(input: {
        where e.member_id = $1 order by e.awarded_on desc limit 1`,
       [parts[2]],
     );
-    if (!rank.rowCount) return { status: 200, body: { lessons: [], pushSent: false } };
-    const found = curriculumForRank({ program: rank.rows[0].program, rank: rank.rows[0].name, asOf: chicagoToday(now) });
-    const lessons = (found?.sections || []).flatMap(section => section.lessons.map(lesson => ({
-      title: lesson.title,
-      playerUrl: lesson.vimeoId ? vimeoPlayerUrl(lesson.vimeoId) : null,
-    })));
-    return { status: 200, body: { lessons, pushSent: false } };
+    const today = chicagoToday(now);
+    if (!rank.rowCount) {
+      const cycle = activeCycle(today);
+      return { status: 200, body: { lessons: [], cycle: { cycleNo: cycle.cycleNo, theme: cycle.theme }, pushSent: false } };
+    }
+    const found = curriculumForRank({ program: rank.rows[0].program, rank: rank.rows[0].name, asOf: today });
+    const lessons = (found?.sections || []).flatMap(section => section.lessons.map(lesson => presentLesson(lesson)));
+    return {
+      status: 200,
+      body: {
+        lessons,
+        cycle: found ? { cycleNo: found.cycle.cycleNo, theme: found.cycle.theme } : null,
+        pushSent: false,
+      },
+    };
   }
 
   if (method === 'POST' && parts[1] === 'devices') {

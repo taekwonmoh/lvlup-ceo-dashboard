@@ -1,9 +1,10 @@
 /** Cycle curriculum. A program and a rank pick one level. The active cycle picks the lessons.
- *  Mini Tigers and Go Ninja are starter cards: the members site does not publish those videos yet.
- *  Other levels name the real lesson slots. Vimeo ids stay empty until the members catalog is imported.
- *  Any player URL this module builds sets texttrack=false.
+ *  Tigers, Beginners, Intermediate, and Advanced read crm/src/curriculum-catalog.ts,
+ *  generated from the members site. Mini Tigers and Go Ninja still have no videos.
+ *  Any player URL this module builds sets texttrack=false, and h= when the clip has a hash.
  */
 
+import { CURRICULUM_LESSONS, type CatalogLesson } from './curriculum-catalog.ts';
 import { activeCycle, type ActiveCycle } from './cycles.ts';
 import {
   degreeRequirementFor,
@@ -23,6 +24,13 @@ export type CurriculumVideo = {
 
 export type LessonCategory = 'kick' | 'one_step' | 'form' | 'weapon' | 'sparring' | 'board_break' | 'stripe';
 
+export type LessonClip = {
+  clipNo: number;
+  vimeoId: string;
+  vimeoHash: string | null;
+  label: string | null;
+};
+
 export type Lesson = {
   level: CurriculumLevel;
   cycleNo: number;
@@ -31,8 +39,11 @@ export type Lesson = {
   title: string;
   meta: string;
   vimeoId: string | null;
+  vimeoHash: string | null;
+  titleConfidence: 'low' | 'high' | null;
   sample: boolean;
   note: string | null;
+  clips: LessonClip[];
 };
 
 export type CurriculumSection = {
@@ -91,8 +102,41 @@ function lesson(
     title,
     meta,
     vimeoId: null,
+    vimeoHash: null,
+    titleConfidence: null,
     sample,
     note: note || (sample ? SAMPLE_NOTE : SLOT_NOTE),
+    clips: [],
+  };
+}
+
+function catalogLesson(row: CatalogLesson): Lesson {
+  return {
+    level: row.level,
+    cycleNo: row.cycleNo,
+    slot: row.slot,
+    category: row.category,
+    title: row.title,
+    meta: row.meta,
+    vimeoId: row.vimeoId,
+    vimeoHash: row.vimeoHash,
+    titleConfidence: row.titleConfidence,
+    sample: false,
+    note: row.note,
+    clips: row.clips.map(clip => ({ ...clip })),
+  };
+}
+
+/** A lesson plus the player URL for every clip. texttrack=false is always set. */
+export function presentLesson(lesson: Lesson) {
+  const clips = (lesson.clips || []).map(clip => ({
+    ...clip,
+    playerUrl: vimeoPlayerUrl(clip.vimeoId, clip.vimeoHash),
+  }));
+  return {
+    ...lesson,
+    clips,
+    playerUrl: lesson.vimeoId ? vimeoPlayerUrl(lesson.vimeoId, lesson.vimeoHash) : null,
   };
 }
 
@@ -108,7 +152,14 @@ function themed(level: CurriculumLevel, cycleNo: number, theme: string, rows: Ar
   ));
 }
 
+const CATALOG_LEVELS = new Set<CurriculumLevel>(['tigers', 'beginners', 'intermediate', 'advanced']);
+
 export function lessonsFor(level: CurriculumLevel, cycleNo: number, theme: string): Lesson[] {
+  if (CATALOG_LEVELS.has(level)) {
+    return CURRICULUM_LESSONS
+      .filter(row => row.level === level && row.cycleNo === cycleNo)
+      .map(catalogLesson);
+  }
   if (level === 'mini_tigers') {
     return themed(level, cycleNo, theme, [
       ['kick', 'Animal walks and first kicks', 'Mini Tigers · kicks'],

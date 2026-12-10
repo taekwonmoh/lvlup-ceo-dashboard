@@ -70,7 +70,9 @@ ATA Songahm for LVLUP color belts, stored as data so a wrong stripe rule is a ro
 
 `stripe_system_steps`: color belts use White (4 credits), Blue (8), Red (12), then optional Gold, Silver, and Green Set-to-Test. Red / Black keeps the four stripes Blue, Black, Silver, and Gold. `degree_requirements` holds the coded black-belt tracker through 4th degree. 5th through 9th stay on the ladder with no coded requirements.
 
-`curriculum_cycles`: six 8-week cycles. Cycle 5 starts 2026-08-24 (Self-Esteem) and cycle 6 starts 2026-10-19 (Honesty). The belt test is the Saturday of week 8. `curriculum_lessons` is the slot list for that level and cycle. Mini Tigers and Go Ninja slots are marked sample. A Vimeo player URL, when an id exists, always includes `texttrack=false`.
+`curriculum_cycles`: six 8-week cycles. Cycle 5 starts 2026-08-24 (Self-Esteem) and cycle 6 starts 2026-10-19 (Honesty). Cycle 1 (Discipline) starts again on 2026-12-14. The belt test is the Saturday of week 8. `curriculum_lessons` is the slot list for that level and cycle. `vimeo_hash` is the unlisted `h=` value. `title_confidence` is `low` when cycles 2 and 3 have no per-cycle title on the members site and the card default is kept. `curriculum_lesson_clips` holds every clip on a card (`clip_no` 1 is the primary). Mini Tigers and Go Ninja slots stay samples. A Vimeo player URL always includes `texttrack=false`, and `h=` when a hash is stored.
+
+The ids come from `taekwonmoh/lvlupma-website` at `4b4186f6302db1cb27a7c7c5438199c8b6b68ebd`, parsed by `crm/scripts/build-curriculum-catalog.mjs` into `crm/src/curriculum-catalog.ts` and `crm/migrations/132_curriculum_video_catalog.sql`. That seed is 66 cycle videos (12, 12, 12, 10, and 14 for cycles 2–6, plus 6 cycle-2 bonus clips) and 309 all-cycle videos in `content_items` (`kind = 'video'`, system `taekwondo`). Sixteen Coming Soon slots are placeholders with a null Vimeo id. Black belt weapon rows use `min_rank_index` 16 (1st Degree). Black belt forms use 15 (Red / Black). 341 Vimeo ids are unique. Cycle 1, Mini Tigers, and Go Ninja have no videos on that site.
 
 `rank_stripe_defs`: the original Red/Black rows (`blue`, `black`, `silver`, `gold`) stay. New stripes live on the stripe system so every color belt shares one rule.
 
@@ -159,4 +161,4 @@ Dashboard fields staff already edit (`completedBy`, `cancelDate`, `retentionNote
 - Card numbers, CVV, full magnetic stripe, Accept.js opaque tokens.
 - A copy of the GymDesk revenue snapshot. Historical months stay in `finance/gymdesk`.
 - Staff PINs and the time clock.
-- Curriculum video files. `curriculum_lessons` stores the slot (level, cycle, category, title). A Vimeo id is optional and the player URL always sets `texttrack=false`. Mini Tigers and Go Ninja slots are samples until the members site defines those videos.
+- Curriculum video files. `curriculum_lessons` and `content_items` store a Vimeo id and, when the clip is unlisted, `vimeo_hash`. The player URL always sets `texttrack=false`. Mini Tigers, Go Ninja, and Discipline cycle 1 still have no videos. Coming Soon slots are rows with a null id.
