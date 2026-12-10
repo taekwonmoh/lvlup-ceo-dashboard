@@ -4,12 +4,9 @@
  */
 import {
   CUTOVER_ON,
-  afterschoolWeekday,
   draftDates,
   importedNextBillOn,
-  isGoNinjaAfterschool,
   merchantAccountFor,
-  snapToWeekday,
   type Cadence,
 } from './billing.ts';
 import { netTuitionCents } from './shadow-billing.ts';
@@ -218,9 +215,6 @@ export function previewBillingRun(input: {
       });
     }
     if (!anchor) continue;
-    if (isGoNinjaAfterschool(row.locationId, row.plan)) {
-      anchor = snapToWeekday(anchor, afterschoolWeekday(row.autopayMethod));
-    }
     const dates = draftDates({
       anchor,
       cadence: row.cadence,

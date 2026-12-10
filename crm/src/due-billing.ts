@@ -11,11 +11,12 @@
  * An expired card is not used. A profile on another merchant is not used.
  */
 import {
+  configuredDraftWeekday,
   isGoNinjaAfterschool,
   MERCHANT_ACCOUNTS,
   MERCHANT_ROUTES,
-  merchantAccountFor,
   snapToWeekday,
+  type DraftWeekdayConfig,
 } from './billing.ts';
 import {
   DEFAULT_DECLINE_RETRY_DELAY,
@@ -26,12 +27,12 @@ import {
 } from './billing-rules.ts';
 import { processingFeeCents } from './billing-wave2.ts';
 import { netTuitionCents } from './shadow-billing.ts';
-import { pickSavedPayment, type Queryable } from './payment-link.ts';
+import { pickPaymentWithFallback, type Queryable } from './payment-link.ts';
 import { targetRefusal } from './test-copy-guard.ts';
 
 export type PayMethod = 'card' | 'bank';
 
-export type WeekdayConfig = { card: number | null; bank: number | null };
+export type WeekdayConfig = DraftWeekdayConfig;
 
 export type BillingScope = { merchantLocationId: string; schools: string[] };
 
@@ -52,24 +53,14 @@ export function billingScope(merchantOrSchool: string): BillingScope {
   throw new Error('No merchant route for ' + merchantOrSchool);
 }
 
-function weekdayOrNull(value: number | null | undefined): number | null {
-  if (value == null) return null;
-  if (!Number.isInteger(value) || value < 0 || value > 6) return null;
-  return value;
-}
-
 /**
- * Weekday a Go Ninja after-school draft uses.
- * No rows: null, and both payment types stay on the membership date.
- * One row: both types use that weekday.
- * Two rows: card and bank can differ (Tuesday and Wednesday).
+ * Weekday a Go Ninja after-school draft uses, from merchant_draft_weekdays only.
+ * No rows: null, and the membership date stays put.
+ * One row: card and bank both use that weekday.
+ * Two rows: each payment type uses its own weekday.
  */
 export function draftWeekday(config: WeekdayConfig, method: PayMethod): number | null {
-  const card = weekdayOrNull(config.card);
-  const bank = weekdayOrNull(config.bank);
-  if (card == null && bank == null) return null;
-  if (card != null && bank != null) return method === 'bank' ? bank : card;
-  return card ?? bank;
+  return configuredDraftWeekday(config, method);
 }
 
 /** One automatic retry, 3 days after the decline, unless a retry date is already stored. */
@@ -160,6 +151,8 @@ export type DueLine = {
   feeCents: number;
   totalCents: number;
   method: PayMethod | null;
+  /** Membership autopay method when the draft used the other saved profile. */
+  fallbackFrom: PayMethod | null;
   paymentProfileId: string | null;
   customerProfileId: string | null;
   disposition: 'draft' | 'held' | 'skipped';
@@ -348,7 +341,15 @@ export function buildDueDrafts(input: DueBuildInput): DueLine[] {
   const active = input.memberships.filter(row => row.status === 'active');
   for (const row of active) {
     const profiles = profilesForMembership(row, input.profiles, input.merchantLocationId);
-    const method = methodFor(row, profiles);
+    const explicit = row.autopayMethod === 'card' || row.autopayMethod === 'bank' ? row.autopayMethod : null;
+    const choice = pickPaymentWithFallback(profiles, {
+      merchantLocationId: input.merchantLocationId,
+      autopayMethod: explicit,
+      on: input.billingOn,
+    });
+    const method = choice.profile
+      ? (choice.method || explicit || methodFor(row, profiles))
+      : (explicit || methodFor(row, profiles));
     const goninja = row.locationId === 'goninjaW' || row.locationId === 'goninjaV';
     const place = goninja ? householdPlace(row, active) : (places.get(row.membershipId) ?? 0);
     const priced = priceMembership(row, place, input);
@@ -362,11 +363,7 @@ export function buildDueDrafts(input: DueBuildInput): DueLine[] {
     const regular = regularDraftOn(row, method, priced.cadence, priced.planName, input);
     const retry = retryOn === input.billingOn;
     if (!regular && !retry) continue;
-    const picked = pickSavedPayment(profiles, {
-      merchantLocationId: input.merchantLocationId,
-      autopayMethod: method,
-      on: input.billingOn,
-    });
+    const picked = choice.profile;
     let disposition: DueLine['disposition'] = 'draft';
     let reason: DueLine['reason'] = null;
     const feeCents = priced.tuitionCents > 0 ? feeFor(priced.tuitionCents, method, input.fee) : 0;
@@ -394,6 +391,7 @@ export function buildDueDrafts(input: DueBuildInput): DueLine[] {
       feeCents: disposition === 'draft' ? feeCents : (reason === 'zero_amount' ? 0 : feeCents),
       totalCents: disposition === 'draft' ? priced.tuitionCents + feeCents : (reason === 'zero_amount' ? 0 : priced.tuitionCents + feeCents),
       method: reason === 'zero_amount' ? null : method,
+      fallbackFrom: disposition === 'draft' ? choice.fallbackFrom : null,
       paymentProfileId: disposition === 'draft' && picked ? picked.paymentProfileId : null,
       customerProfileId: disposition === 'draft' && picked ? picked.customerProfileId : null,
       disposition,
@@ -737,8 +735,8 @@ async function persistRun(client: Queryable, report: DueBillingReport): Promise<
       `insert into due_billing_lines
          (run_id, membership_id, family_id, member_ref, location_id, merchant_location_id,
           plan_name, billing_on, list_cents, discount_cents, tuition_cents, fee_cents, total_cents,
-          method_type, payment_profile_ref, disposition, reason, retry)
-       values ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8::date, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+          method_type, payment_profile_ref, disposition, reason, retry, fallback_from)
+       values ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8::date, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
       [
         runId,
         line.membershipId,
@@ -758,6 +756,7 @@ async function persistRun(client: Queryable, report: DueBillingReport): Promise<
         line.disposition,
         line.reason,
         line.retry,
+        line.fallbackFrom,
       ],
     );
   }

@@ -145,33 +145,10 @@ test('stale next bill dates do not catch up, and a zero draft is skipped', () =>
   assert.equal(preview.drafts.some(row => row.amountCents === 0), false);
 });
 
-test('Go Ninja after-school cards land on Tuesday and bank accounts on Wednesday', () => {
+test('Go Ninja after-school preview keeps the membership date for cards and banks', () => {
   assert.equal(isGoNinjaAfterschool('goninjaW', 'After School'), true);
   assert.equal(isGoNinjaAfterschool('waunakee', 'After School'), false);
   assert.equal(snapToWeekday('2027-01-01', 2), '2027-01-05');
-  assert.equal(snapToWeekday('2027-01-01', 3), '2027-01-06');
-  const card = previewBillingRun({
-    from: '2027-01-01',
-    through: '2027-01-31',
-    memberships: [{
-      id: 'as-card',
-      memberId: '90007021',
-      locationId: 'goninjaW',
-      plan: 'After School',
-      amountCents: 8900,
-      cadence: 'weekly',
-      nextBillOn: '2026-12-30',
-      lastPaidOn: '2026-12-30',
-      manualPayment: false,
-      hasCard: true,
-      autopayMethod: 'card',
-      paymentMethodOnFile: true,
-      imported: true,
-      status: 'active',
-    }],
-  });
-  assert.ok(card.drafts.length > 0);
-  assert.ok(card.drafts.every(row => new Date(row.on + 'T00:00:00Z').getUTCDay() === 2));
   const bank = previewBillingRun({
     from: '2027-01-01',
     through: '2027-01-31',
@@ -182,8 +159,7 @@ test('Go Ninja after-school cards land on Tuesday and bank accounts on Wednesday
       plan: 'After-school',
       amountCents: 8900,
       cadence: 'weekly',
-      nextBillOn: '2026-12-30',
-      lastPaidOn: '2026-12-30',
+      nextBillOn: '2027-01-05',
       manualPayment: false,
       hasCard: false,
       hasBankProfile: true,
@@ -193,7 +169,29 @@ test('Go Ninja after-school cards land on Tuesday and bank accounts on Wednesday
       status: 'active',
     }],
   });
-  assert.ok(bank.drafts.every(row => new Date(row.on + 'T00:00:00Z').getUTCDay() === 3));
+  assert.ok(bank.drafts.length > 0);
+  assert.ok(bank.drafts.every(row => new Date(row.on + 'T00:00:00Z').getUTCDay() === 2));
+  assert.equal(bank.drafts.some(row => row.on === '2027-01-06'), false);
+  const card = previewBillingRun({
+    from: '2027-01-01',
+    through: '2027-01-31',
+    memberships: [{
+      id: 'as-card',
+      memberId: '90007021',
+      locationId: 'goninjaW',
+      plan: 'After School',
+      amountCents: 8900,
+      cadence: 'weekly',
+      nextBillOn: '2027-01-05',
+      manualPayment: false,
+      hasCard: true,
+      autopayMethod: 'card',
+      paymentMethodOnFile: true,
+      imported: true,
+      status: 'active',
+    }],
+  });
+  assert.deepEqual(card.drafts.map(row => row.on), bank.drafts.map(row => row.on));
 });
 
 test('Go Ninja household discounts price the second and third child', async () => {

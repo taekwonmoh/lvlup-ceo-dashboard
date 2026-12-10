@@ -124,7 +124,8 @@ async function seed() {
   );
   await pool.query(
     `insert into merchant_draft_weekdays (merchant_location_id, method_type, weekday)
-     values ('goninja_waunakee', 'card', 2), ('goninja_waunakee', 'bank', 3)`,
+     values ('goninja_waunakee', 'card', 2), ('goninja_waunakee', 'bank', 2),
+            ('goninja_verona', 'card', 2), ('goninja_verona', 'bank', 2)`,
   );
 }
 

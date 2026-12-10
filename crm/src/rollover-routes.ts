@@ -12,7 +12,7 @@ import { netTuitionCents } from './shadow-billing.ts';
 import { billingDecision } from './holds.ts';
 import { CUTOVER_ON, membershipCadence, merchantAccountFor, periodEndOn } from './billing.ts';
 import { paymentMethodMissing } from './billing-run.ts';
-import { pickSavedPayment, profileServesMembershipSql } from './payment-link.ts';
+import { pickPaymentWithFallback, profileServesMembershipSql } from './payment-link.ts';
 import {
   applyTuitionCredits,
   firstRolloverOn,
@@ -675,6 +675,7 @@ export async function buildMembershipDraft(client: Db, input: {
   const imported = ms.billing_cadence != null || (ms.gymdesk_member_id != null && String(ms.gymdesk_member_id).trim() !== '');
   const gymdeskId = ms.gymdesk_member_id == null ? '' : String(ms.gymdesk_member_id).trim();
   const gateReasons: string[] = [];
+  let savedMethod = false;
   if (imported && !gymdeskId) gateReasons.push('blank_member_id');
   if (ms.manual_payment === true) gateReasons.push('manual_payment');
   if (imported && input.on >= CUTOVER_ON) {
@@ -706,17 +707,19 @@ export async function buildMembershipDraft(client: Db, input: {
       expYear: row.exp_year == null ? null : Number(row.exp_year),
       linkStatus: 'confirmed' as const,
     }));
-    const picked = pickSavedPayment(profiles, {
+    const choice = pickPaymentWithFallback(profiles, {
       merchantLocationId,
       autopayMethod,
       on: input.on,
     });
-    if (!picked) {
+    if (!choice.profile) {
       const onMerchant = profiles.some(profile => profile.locationId === merchantLocationId);
       gateReasons.push(onMerchant || profiles.length === 0 ? 'no_linked_profile' : 'cross_merchant');
+    } else {
+      savedMethod = true;
     }
   }
-  if (imported && paymentMethodMissing({
+  if (imported && !savedMethod && paymentMethodMissing({
     hasCard: ms.has_card === true,
     hasBankProfile: ms.has_bank === true,
     autopayMethod: ms.autopay_method === 'card' || ms.autopay_method === 'bank' ? ms.autopay_method : null,

@@ -684,6 +684,43 @@ export function pickSavedPayment<T extends {
 }
 
 /**
+ * Preferred saved method, or the other method when that one is missing.
+ * A bank membership with no usable bank profile uses a non-expired card.
+ * A card membership with no usable card uses a bank profile.
+ * fallbackFrom is the membership method when the other profile is used.
+ * Null profile means neither method is usable.
+ */
+export function pickPaymentWithFallback<T extends {
+  paymentProfileId?: string | null;
+  methodType?: CimMethodType | null;
+  expMonth?: number | null;
+  expYear?: number | null;
+  locationId: string;
+}>(profiles: T[], input: {
+  merchantLocationId: string;
+  autopayMethod: CimMethodType | null;
+  on: string;
+}): { profile: T | null; method: CimMethodType | null; fallbackFrom: CimMethodType | null } {
+  const preferred = input.autopayMethod;
+  const primary = pickSavedPayment(profiles, input);
+  if (primary) {
+    const method = primary.methodType === 'bank' || primary.methodType === 'card'
+      ? primary.methodType
+      : preferred;
+    return { profile: primary, method, fallbackFrom: null };
+  }
+  if (preferred !== 'card' && preferred !== 'bank') {
+    return { profile: null, method: null, fallbackFrom: null };
+  }
+  const other: CimMethodType = preferred === 'bank' ? 'card' : 'bank';
+  const fallback = pickSavedPayment(profiles, { ...input, autopayMethod: other });
+  if (!fallback) return { profile: null, method: preferred, fallbackFrom: null };
+  const method = fallback.methodType === 'bank' || fallback.methodType === 'card' ? fallback.methodType : other;
+  if (method !== other) return { profile: null, method: preferred, fallbackFrom: null };
+  return { profile: fallback, method, fallbackFrom: preferred };
+}
+
+/**
  * SQL fragment. `pp` is payment_profiles and `ms` is memberships.
  * The profile serves the membership when it is on that school's merchant and
  * either owns the family or has a same-school link.

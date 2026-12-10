@@ -45,7 +45,9 @@ The charge uses the merchant account for `merchant_routes.merchant_location_id`,
 
 There are six Authorize.net accounts: Waunakee, East Madison, Verona, DeForest, Go Ninja Waunakee, and Go Ninja Verona. Each school drafts on its own account. DeForest does not draft on the Waunakee account. This matches `MERCHANT_ROUTES` in `crm/src/billing.ts`. A payment profile links by the exact CIM customer profile id inside that merchant account. There is no cross-merchant link. Reconciliation groups by merchant account and keeps two plans for the same member apart. It does not match on member id alone. The CRM does not store or show a card number or a last four.
 
-Go Ninja after-school billing is weekly. Cards are charged on Tuesday and bank accounts on Wednesday. The next draft is snapped forward onto that weekday, then steps every 7 days.
+Go Ninja after-school billing is weekly. The draft weekday for cards and for bank accounts comes only from `merchant_draft_weekdays` for that merchant. Go Ninja Waunakee and Go Ninja Verona both draft cards and bank accounts on Tuesday. When a merchant has no row for a payment type, the membership date is kept.
+
+If the membership says bank and that family has no usable bank profile at the merchant, the draft uses a non-expired saved card instead. A card membership with no usable card uses a saved bank profile. The profile can be the family's own row or a same-school `payment_profile_links` row. The fee is the one for the method actually used: 2.90% card, 0.80% bank. The due line records that method and `fallback_from`, the membership method that was missing. The line is held as no saved payment only when neither a card nor a bank profile is usable. For Go Ninja after-school, the weekday is the `merchant_draft_weekdays` row for the method actually used.
 
 ## Payment profile crosswalk
 
