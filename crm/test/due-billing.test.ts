@@ -417,6 +417,98 @@ test('the due job writes a run report and does not call a gateway', async () => 
   assert.equal(source.includes('authorize.net'), false);
 });
 
+test('a missing bank profile falls back to a card, and a missing card falls back to a bank', () => {
+  const cardOnly = draftsFor(
+    [membership({ autopayMethod: 'bank', memberRef: '90008501' })],
+    [saved({ methodType: 'card', paymentProfileId: '81000051', linkFamilyId: FAM_B, ownerFamilyId: FAM_B, linkSchoolId: 'waunakee' })],
+  );
+  assert.equal(cardOnly.length, 1);
+  assert.equal(cardOnly[0].reason, 'no_saved_payment');
+
+  const linkedCard = draftsFor(
+    [membership({ autopayMethod: 'bank', memberRef: '90008502' })],
+    [saved({
+      methodType: 'card',
+      paymentProfileId: '81000052',
+      expMonth: 12,
+      expYear: 2028,
+      ownerFamilyId: FAM_B,
+      linkFamilyId: FAM_A,
+      linkSchoolId: 'waunakee',
+      linkMerchantId: 'waunakee',
+    })],
+  );
+  assert.equal(linkedCard[0].disposition, 'draft');
+  assert.equal(linkedCard[0].method, 'card');
+  assert.equal(linkedCard[0].fallbackFrom, 'bank');
+  assert.equal(linkedCard[0].paymentProfileId, '81000052');
+  assert.equal(linkedCard[0].feeCents, 290);
+
+  const bankFallback = draftsFor(
+    [membership({ autopayMethod: 'card', memberRef: '90008503' })],
+    [saved({ methodType: 'bank', paymentProfileId: '81000053', expMonth: null, expYear: null })],
+  );
+  assert.equal(bankFallback[0].disposition, 'draft');
+  assert.equal(bankFallback[0].method, 'bank');
+  assert.equal(bankFallback[0].fallbackFrom, 'card');
+  assert.equal(bankFallback[0].feeCents, 80);
+
+  const expired = draftsFor(
+    [membership({ autopayMethod: 'bank', memberRef: '90008504' })],
+    [saved({ methodType: 'card', paymentProfileId: '81000054', expMonth: 11, expYear: 2026 })],
+  );
+  assert.equal(expired[0].disposition, 'held');
+  assert.equal(expired[0].reason, 'no_saved_payment');
+  assert.equal(expired[0].fallbackFrom, null);
+});
+
+test('a Go Ninja fallback uses the weekday of the method that is actually drafted', () => {
+  const row = membership({
+    locationId: 'goninjaW',
+    planName: 'After School',
+    billingCadence: 'weekly',
+    autopayMethod: 'bank',
+    nextBillOn: '2027-01-05',
+    memberRef: '90008511',
+    amountCents: 8900,
+  });
+  const card = saved({
+    merchantLocationId: 'goninja_waunakee',
+    methodType: 'card',
+    paymentProfileId: '81000061',
+    expMonth: 6,
+    expYear: 2028,
+    linkSchoolId: 'goninjaW',
+    linkMerchantId: 'goninja_waunakee',
+  });
+  const weekdays = { card: 2, bank: 3 };
+  const tuesday = buildDueDrafts({
+    billingOn: '2027-01-05',
+    merchantLocationId: 'goninja_waunakee',
+    memberships: [row],
+    profiles: [card],
+    weekdays,
+    familyRules: null,
+    householdRules: [],
+    fee,
+  });
+  assert.equal(tuesday.length, 1);
+  assert.equal(tuesday[0].disposition, 'draft');
+  assert.equal(tuesday[0].method, 'card');
+  assert.equal(tuesday[0].fallbackFrom, 'bank');
+  const wednesday = buildDueDrafts({
+    billingOn: '2027-01-06',
+    merchantLocationId: 'goninja_waunakee',
+    memberships: [row],
+    profiles: [card],
+    weekdays,
+    familyRules: null,
+    householdRules: [],
+    fee,
+  });
+  assert.equal(wednesday.length, 0);
+});
+
 test('migration 127 enables rls and does not add a client policy', async () => {
   const sql = await readFile(join(root, '../migrations/127_shared_payment_profiles.sql'), 'utf8');
   assert.match(sql, /payment_profile_links enable row level security/i);

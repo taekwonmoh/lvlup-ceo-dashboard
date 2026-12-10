@@ -27,7 +27,7 @@ import {
 } from './billing-rules.ts';
 import { processingFeeCents } from './billing-wave2.ts';
 import { netTuitionCents } from './shadow-billing.ts';
-import { pickSavedPayment, type Queryable } from './payment-link.ts';
+import { pickPaymentWithFallback, type Queryable } from './payment-link.ts';
 import { targetRefusal } from './test-copy-guard.ts';
 
 export type PayMethod = 'card' | 'bank';
@@ -151,6 +151,8 @@ export type DueLine = {
   feeCents: number;
   totalCents: number;
   method: PayMethod | null;
+  /** Membership autopay method when the draft used the other saved profile. */
+  fallbackFrom: PayMethod | null;
   paymentProfileId: string | null;
   customerProfileId: string | null;
   disposition: 'draft' | 'held' | 'skipped';
@@ -339,7 +341,15 @@ export function buildDueDrafts(input: DueBuildInput): DueLine[] {
   const active = input.memberships.filter(row => row.status === 'active');
   for (const row of active) {
     const profiles = profilesForMembership(row, input.profiles, input.merchantLocationId);
-    const method = methodFor(row, profiles);
+    const explicit = row.autopayMethod === 'card' || row.autopayMethod === 'bank' ? row.autopayMethod : null;
+    const choice = pickPaymentWithFallback(profiles, {
+      merchantLocationId: input.merchantLocationId,
+      autopayMethod: explicit,
+      on: input.billingOn,
+    });
+    const method = choice.profile
+      ? (choice.method || explicit || methodFor(row, profiles))
+      : (explicit || methodFor(row, profiles));
     const goninja = row.locationId === 'goninjaW' || row.locationId === 'goninjaV';
     const place = goninja ? householdPlace(row, active) : (places.get(row.membershipId) ?? 0);
     const priced = priceMembership(row, place, input);
@@ -353,11 +363,7 @@ export function buildDueDrafts(input: DueBuildInput): DueLine[] {
     const regular = regularDraftOn(row, method, priced.cadence, priced.planName, input);
     const retry = retryOn === input.billingOn;
     if (!regular && !retry) continue;
-    const picked = pickSavedPayment(profiles, {
-      merchantLocationId: input.merchantLocationId,
-      autopayMethod: method,
-      on: input.billingOn,
-    });
+    const picked = choice.profile;
     let disposition: DueLine['disposition'] = 'draft';
     let reason: DueLine['reason'] = null;
     const feeCents = priced.tuitionCents > 0 ? feeFor(priced.tuitionCents, method, input.fee) : 0;
@@ -385,6 +391,7 @@ export function buildDueDrafts(input: DueBuildInput): DueLine[] {
       feeCents: disposition === 'draft' ? feeCents : (reason === 'zero_amount' ? 0 : feeCents),
       totalCents: disposition === 'draft' ? priced.tuitionCents + feeCents : (reason === 'zero_amount' ? 0 : priced.tuitionCents + feeCents),
       method: reason === 'zero_amount' ? null : method,
+      fallbackFrom: disposition === 'draft' ? choice.fallbackFrom : null,
       paymentProfileId: disposition === 'draft' && picked ? picked.paymentProfileId : null,
       customerProfileId: disposition === 'draft' && picked ? picked.customerProfileId : null,
       disposition,
@@ -728,8 +735,8 @@ async function persistRun(client: Queryable, report: DueBillingReport): Promise<
       `insert into due_billing_lines
          (run_id, membership_id, family_id, member_ref, location_id, merchant_location_id,
           plan_name, billing_on, list_cents, discount_cents, tuition_cents, fee_cents, total_cents,
-          method_type, payment_profile_ref, disposition, reason, retry)
-       values ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8::date, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+          method_type, payment_profile_ref, disposition, reason, retry, fallback_from)
+       values ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8::date, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
       [
         runId,
         line.membershipId,
@@ -749,6 +756,7 @@ async function persistRun(client: Queryable, report: DueBillingReport): Promise<
         line.disposition,
         line.reason,
         line.retry,
+        line.fallbackFrom,
       ],
     );
   }

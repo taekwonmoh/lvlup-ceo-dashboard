@@ -47,6 +47,8 @@ There are six Authorize.net accounts: Waunakee, East Madison, Verona, DeForest, 
 
 Go Ninja after-school billing is weekly. The draft weekday for cards and for bank accounts comes only from `merchant_draft_weekdays` for that merchant. Go Ninja Waunakee and Go Ninja Verona both draft cards and bank accounts on Tuesday. When a merchant has no row for a payment type, the membership date is kept.
 
+If the membership says bank and that family has no usable bank profile at the merchant, the draft uses a non-expired saved card instead. A card membership with no usable card uses a saved bank profile. The profile can be the family's own row or a same-school `payment_profile_links` row. The fee is the one for the method actually used: 2.90% card, 0.80% bank. The due line records that method and `fallback_from`, the membership method that was missing. The line is held as no saved payment only when neither a card nor a bank profile is usable. For Go Ninja after-school, the weekday is the `merchant_draft_weekdays` row for the method actually used.
+
 ## Payment profile crosswalk
 
 A read-only check of the live Authorize.net CIM accounts found that about half of GymDesk families have the stored payment profile under a **different** household member's merchant customer id. That id is often the GymDesk member id plus or minus one, and sometimes it is not a member id we can find at all. The import must not treat `gymdesk_member_id` as `merchantCustomerId`.
