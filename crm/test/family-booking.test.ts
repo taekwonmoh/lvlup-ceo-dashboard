@@ -73,6 +73,20 @@ function makeMock(): Mock {
   const query = async (text: string, params: unknown[] = []) => {
     const q = text.replace(/\s+/g, ' ').trim().toLowerCase();
     if (q === 'begin' || q === 'commit' || q === 'rollback') return empty;
+    if (q.includes('registration-eligibility')) {
+      return {
+        rows: [{
+          member_id: String(params[0]),
+          family_id: 'fam',
+          location_id: 'waunakee',
+          member_status: 'trial',
+          memberships: [],
+          profiles: [],
+          obligations: [],
+        }],
+        rowCount: 1,
+      };
+    }
 
     // Guard: no live-charge / gateway SQL may ever run from this flow.
     if (/\bauthorize\b|submitcharge|gateway|charged\s*=\s*true|\bbilling\b|opaquedata|transactionkey|\brefund\b/.test(q)) {

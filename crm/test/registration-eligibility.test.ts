@@ -1,0 +1,199 @@
+/**
+ * Registration gate, pure cases. Synthetic facts only. No database and no gateway.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  addCalendarDays,
+  canOverrideRegistrationBlock,
+  cleanOverrideReason,
+  evaluateRegistrationEligibility,
+  obligationPastDue,
+  registrationBlockMessage,
+  type Obligation,
+} from '../src/registration-eligibility.ts';
+
+const AS_OF = '2026-12-10';
+
+function obligation(partial: Partial<Obligation>): Obligation {
+  return {
+    key: 'row',
+    dueOn: '2026-12-01',
+    amountCents: 6400,
+    declinedOn: '2026-12-01',
+    retryOn: null,
+    needsStaff: false,
+    automaticRetries: 0,
+    paid: false,
+    ...partial,
+  };
+}
+
+const active = {
+  status: 'active',
+  manualPayment: false,
+  locationId: 'waunakee',
+  linked: true,
+};
+
+const card = {
+  merchantLocationId: 'waunakee',
+  methodType: 'card',
+  expMonth: 12,
+  expYear: 2030,
+  linkStatus: 'confirmed',
+  owned: true,
+  linkSchoolId: null,
+  linkMerchantId: null,
+};
+
+test('a decline still inside the 3-day retry is not past due', () => {
+  const due = addCalendarDays(AS_OF, -2);
+  assert.equal(obligationPastDue(obligation({ dueOn: due, declinedOn: due, amountCents: 1000 }), AS_OF), false);
+  const open = evaluateRegistrationEligibility({
+    memberStatus: 'active',
+    locationId: 'waunakee',
+    memberships: [active],
+    profiles: [card],
+    obligations: [obligation({ dueOn: due, declinedOn: due })],
+    asOf: AS_OF,
+  });
+  assert.equal(open.allowed, true);
+  assert.deepEqual(open.reasons, []);
+});
+
+test('past due after the retry window, with the amount and no card number in the message', () => {
+  const due = '2026-11-01';
+  const result = evaluateRegistrationEligibility({
+    memberStatus: 'active',
+    locationId: 'waunakee',
+    memberships: [active],
+    profiles: [card],
+    obligations: [obligation({ dueOn: due, declinedOn: due, amountCents: 6400, retryOn: '2026-11-04' })],
+    asOf: AS_OF,
+  });
+  assert.equal(result.allowed, false);
+  assert.deepEqual(result.reasons, ['past_due']);
+  assert.equal(result.amountDue, 6400);
+  const message = registrationBlockMessage(result.reasons);
+  assert.equal(message.code, 'past_due');
+  assert.equal(message.message, 'Your account has a past-due balance');
+  assert.equal(message.message.includes('6400'), false);
+  assert.equal(message.message.includes('$'), false);
+});
+
+test('a needs-staff decline is past due even without a retry date', () => {
+  assert.equal(obligationPastDue(obligation({ needsStaff: true, declinedOn: AS_OF, dueOn: '2026-12-01' }), AS_OF), true);
+});
+
+test('no saved method blocks, and an expired card does not count', () => {
+  const none = evaluateRegistrationEligibility({
+    memberStatus: 'active',
+    locationId: 'waunakee',
+    memberships: [active],
+    profiles: [],
+    obligations: [],
+    asOf: AS_OF,
+  });
+  assert.deepEqual(none.reasons, ['no_payment_method']);
+  assert.equal(registrationBlockMessage(none.reasons).message, 'Please update your payment method');
+
+  const expired = evaluateRegistrationEligibility({
+    memberStatus: 'active',
+    locationId: 'waunakee',
+    memberships: [active],
+    profiles: [{ ...card, expMonth: 1, expYear: 2020 }],
+    obligations: [],
+    asOf: AS_OF,
+  });
+  assert.deepEqual(expired.reasons, ['no_payment_method']);
+  assert.equal(expired.amountDue, 0);
+});
+
+test('a sibling-linked card at the same merchant counts, and a bank profile does not expire', () => {
+  const linked = evaluateRegistrationEligibility({
+    memberStatus: 'active',
+    locationId: 'waunakee',
+    memberships: [active],
+    profiles: [{
+      ...card,
+      owned: false,
+      linkSchoolId: 'waunakee',
+      linkMerchantId: 'waunakee',
+      expMonth: 1,
+      expYear: 2020,
+      methodType: 'bank',
+    }],
+    obligations: [],
+    asOf: AS_OF,
+  });
+  assert.equal(linked.allowed, true);
+
+  const otherMerchant = evaluateRegistrationEligibility({
+    memberStatus: 'active',
+    locationId: 'waunakee',
+    memberships: [active],
+    profiles: [{ ...card, merchantLocationId: 'verona', owned: false, linkSchoolId: 'verona', linkMerchantId: 'verona' }],
+    obligations: [],
+    asOf: AS_OF,
+  });
+  assert.deepEqual(otherMerchant.reasons, ['no_payment_method']);
+});
+
+test('manual pay skips the card rule and is still blocked when past due', () => {
+  const manual = evaluateRegistrationEligibility({
+    memberStatus: 'active',
+    locationId: 'waunakee',
+    memberships: [{ ...active, manualPayment: true }],
+    profiles: [],
+    obligations: [],
+    asOf: AS_OF,
+  });
+  assert.equal(manual.allowed, true);
+  assert.equal(manual.manualPayment, true);
+
+  const late = evaluateRegistrationEligibility({
+    memberStatus: 'active',
+    locationId: 'waunakee',
+    memberships: [{ ...active, manualPayment: true }],
+    profiles: [],
+    obligations: [obligation({ dueOn: '2026-11-01', declinedOn: '2026-11-01', retryOn: '2026-11-04' })],
+    asOf: AS_OF,
+  });
+  assert.deepEqual(late.reasons, ['past_due']);
+});
+
+test('a visitor and a free trial are not blocked', () => {
+  const visitor = evaluateRegistrationEligibility({
+    memberStatus: 'active',
+    locationId: 'waunakee',
+    memberships: [],
+    profiles: [],
+    obligations: [obligation({ dueOn: '2026-01-01' })],
+    asOf: AS_OF,
+  });
+  assert.equal(visitor.allowed, true);
+  assert.equal(visitor.exempt, 'visitor');
+
+  const trial = evaluateRegistrationEligibility({
+    memberStatus: 'trial',
+    locationId: 'waunakee',
+    memberships: [{ ...active, status: 'trial' }],
+    profiles: [],
+    obligations: [obligation({ dueOn: '2026-01-01' })],
+    asOf: AS_OF,
+  });
+  assert.equal(trial.allowed, true);
+  assert.equal(trial.exempt, 'trial');
+});
+
+test('only owner, school lead, and ops can override, and the reason is required text', () => {
+  assert.equal(canOverrideRegistrationBlock({ role: 'admin' }), true);
+  assert.equal(canOverrideRegistrationBlock({ role: 'staff', platformRole: 'school_lead' }), true);
+  assert.equal(canOverrideRegistrationBlock({ role: 'staff', platformRole: 'ops' }), true);
+  assert.equal(canOverrideRegistrationBlock({ role: 'staff', platformRole: 'front_desk' }), false);
+  assert.equal(canOverrideRegistrationBlock({ role: 'staff', platformRole: 'coach' }), false);
+  assert.equal(canOverrideRegistrationBlock({ role: 'guardian', platformRole: 'family' }), false);
+  assert.equal(cleanOverrideReason('Desk ok'), null);
+  assert.equal(cleanOverrideReason('Parent called the school and asked to train today'), 'Parent called the school and asked to train today');
+});

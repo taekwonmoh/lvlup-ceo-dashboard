@@ -132,6 +132,20 @@ function fakePool(opts: { registrations?: Record<string, unknown>[]; priorStatus
     async query(sql: string, params: unknown[] = []): Promise<QueryResult> {
       calls.push({ sql, params });
       const s = sql.replace(/\s+/g, ' ').trim().toLowerCase();
+      if (s.includes('registration-eligibility')) {
+        return {
+          rows: [{
+            member_id: String(params[0]),
+            family_id: '44444444-4444-4444-8444-444444444444',
+            location_id: 'waunakee',
+            member_status: 'trial',
+            memberships: [],
+            profiles: [],
+            obligations: [],
+          }],
+          rowCount: 1,
+        };
+      }
       if (s.startsWith('select id, slug, name') && s.includes('from events where id')) {
         return { rows: [{
           id: EVENT_UUID, slug: 'winter-camp', name: 'Winter Camp', brand: 'lvlup', location_id: 'waunakee',

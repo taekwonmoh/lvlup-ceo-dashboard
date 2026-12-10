@@ -111,6 +111,15 @@
     return true;
   }
 
+  function registrationBadge(ctx, id) {
+    var row = (ctx.people || []).filter(function (item) { return item.id === id; })[0];
+    var blocks = (row && row.registrationBlocks) || [];
+    var html = '';
+    if (blocks.indexOf('past_due') >= 0) html += '<span class="badge bad">Past due</span>';
+    if (blocks.indexOf('no_payment_method') >= 0) html += '<span class="badge bad">No card</span>';
+    return html;
+  }
+
   function personName(ctx, id) {
     var row = (ctx.people || []).filter(function (item) { return item.id === id; })[0];
     if (!row) return 'Sample student';
@@ -180,7 +189,7 @@
       var action = row.status === 'waitlist'
         ? '<button type="button" class="big" data-act="floor-promote" data-id="' + esc(row.classId) + '" data-person="' + esc(row.personId) + '">Move into class</button>'
         : '';
-      return '<div class="card"><strong>' + esc(personName(ctx, row.personId)) + '</strong>' + alertBadges(ctx, row.personId) + '<div class="meta">' + esc(title) + '</div><div>' + esc(seat) + '</div>' + action + '</div>';
+      return '<div class="card"><strong>' + esc(personName(ctx, row.personId)) + '</strong>' + registrationBadge(ctx, row.personId) + alertBadges(ctx, row.personId) + '<div class="meta">' + esc(title) + '</div><div>' + esc(seat) + '</div>' + action + '</div>';
     }).join('') : '<p class="quiet">No sample bookings for this school today.</p>';
     return '<h1>Class roster</h1><p class="lede">Booked seats and the waitlist for the sample week. Promoting a waitlist name only changes this preview.</p>' + banner() + list;
   }

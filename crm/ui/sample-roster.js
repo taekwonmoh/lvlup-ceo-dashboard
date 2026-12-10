@@ -152,6 +152,11 @@
       tag: spec.status === 'frozen' ? 'Frozen' : spec.status === 'past' ? 'Past' : 'Active',
       soldBy: 'Alex Sample',
       card: 'ok',
+      registrationBlocks: spec.status === 'active' && bucket.seq[school] % 23 === 1
+        ? ['past_due']
+        : spec.status === 'active' && bucket.seq[school] % 23 === 2
+          ? ['no_payment_method']
+          : [],
       note: 'Sample name for the Nov 30, 2026 count preview.',
       fictional: true,
       nmaSession: spec.nmaSession || '',
@@ -671,6 +676,14 @@
     return '<p class="sample-banner" role="note">' + esc(built().config.banner) + '</p>';
   }
 
+  function paymentBadges(member) {
+    var blocks = (member && member.registrationBlocks) || [];
+    var html = '';
+    if (blocks.indexOf('past_due') >= 0) html += '<span class="badge bad">Past due</span>';
+    if (blocks.indexOf('no_payment_method') >= 0) html += '<span class="badge bad">No card</span>';
+    return html;
+  }
+
   function badges(member) {
     var html = isLvlup(member.school)
       ? '<span class="badge lvlup">LVLUP</span>'
@@ -680,6 +693,7 @@
     if (has(member, 'afterschool-waitlist')) html += '<span class="badge">waitlist</span>';
     if (member.status === 'frozen') html += '<span class="badge">Frozen</span>';
     if (member.status === 'past') html += '<span class="badge">Past</span>';
+    html += paymentBadges(member);
     if (root.CrmWaivers) html += root.CrmWaivers.rosterBadge(member);
     return html;
   }
@@ -1382,6 +1396,7 @@
     sessionBucket: sessionBucket,
     homeHtml: homeHtml,
     membersHtml: membersHtml,
+    paymentBadges: paymentBadges,
     campHtml: campHtml,
     nmaHtml: nmaHtml,
     handle: handle,

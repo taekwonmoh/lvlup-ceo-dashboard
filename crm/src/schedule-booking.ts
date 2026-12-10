@@ -5,6 +5,7 @@
  */
 import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { enforceRegistration } from './registration-eligibility.ts';
 import { assertStaff, canSeeLocation } from './auth.ts';
 import { billingAnchor, membershipCadence, stepCadence, type Cadence } from './billing.ts';
 import { SCHEDULE_VIEWS, scheduleRange, type ScheduleView } from './class-calendar.ts';
@@ -267,6 +268,14 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
         if (!await familyHasLocationAccess(client, memberId, school)) {
           throw new CrmError(403, 'no_location_access', 'That membership is not valid at this school.');
         }
+        await enforceRegistration(client, {
+          actor: staff,
+          memberId,
+          locationId: school,
+          targetKind: 'class',
+          targetId: sessionId,
+          overrideReason: body.overrideReason ?? body.override_reason,
+        });
         const status = await seatStatus(client, sessionId, Number(session.rows[0].capacity), Number(session.rows[0].waitlist_capacity));
         if (status === 'booked') await consumeSessionCredit(client, memberId, on);
         const row = await client.query(

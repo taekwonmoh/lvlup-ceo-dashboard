@@ -74,6 +74,21 @@ function makeMock(): Mock {
     const q = sql.toLowerCase();
 
     if (q === 'begin' || q === 'commit' || q === 'rollback') return empty;
+    // Existing seats in this mock are sample members with no billable membership.
+    if (q.includes('registration-eligibility')) {
+      return {
+        rows: [{
+          member_id: String(params[0]),
+          family_id: 'fam',
+          location_id: 'waunakee',
+          member_status: 'trial',
+          memberships: [],
+          profiles: [],
+          obligations: [],
+        }],
+        rowCount: 1,
+      };
+    }
 
     // Cancel: the booking select with its joins and row lock.
     if (q.includes('from bookings b') && q.includes('for update of b')) {
@@ -250,7 +265,7 @@ test('a booking into an open session confirms (and never charges)', async () => 
   // The atomic guard: the session row is locked before seats are counted, and
   // nothing charges.
   assert.ok(mock.seenSql.some(s => /from class_sessions where id = \$1\s+for update/i.test(s)), 'the session row must be locked for update');
-  assert.ok(!mock.seenSql.some(s => /charge|authorize|payment|insert into charges/i.test(s)));
+  assert.ok(!mock.seenSql.some(s => !/registration-eligibility/i.test(s) && /charge|authorize|payment|insert into charges/i.test(s)));
 });
 
 // --- waiver enforcement gate ----------------------------------------------

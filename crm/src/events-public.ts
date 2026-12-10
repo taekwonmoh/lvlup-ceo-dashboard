@@ -30,6 +30,7 @@ import { priceLabel, publicEventUrl, chicagoToday, eventBookingEnabled } from '.
 import { loadDiscounts, applyDiscounts, type Cart, type DiscountContext } from './discounts.ts';
 import { readCustomFields, type CustomField } from './event-custom-fields.ts';
 import { findCardPayload } from './card-guard.ts';
+import { enforceRegistration } from './registration-eligibility.ts';
 
 export type PublicBookingEnv = { EVENT_PUBLIC_BOOKING_ENABLED?: string };
 
@@ -482,6 +483,18 @@ export async function handleEventsPublic(input: {
       throw new CrmError(400, 'card_not_accepted', 'Card numbers are not accepted here. Payment is a preview and never charges.');
     }
     const preview = await previewPublicBooking(pool, event, body, { memberId, on });
+    if (preview.buyer === 'member' && preview.memberId) {
+      const home = await pool.query(`select location_id from members where id = $1`, [preview.memberId]);
+      const school = event.locationId || String(home.rows[0]?.location_id || '');
+      await enforceRegistration(pool, {
+        actor: null,
+        memberId: preview.memberId,
+        locationId: school,
+        targetKind: 'event',
+        targetId: event.id,
+        asOf: on,
+      });
+    }
     if (!eventBookingEnabled(env)) {
       return { status: 200, body: { booking: preview, persisted: false, charges: false } };
     }

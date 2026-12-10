@@ -33,6 +33,7 @@
  */
 import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
 import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { familyHasLocationAccess } from './schedule-booking.ts';
@@ -253,6 +254,11 @@ async function previewClassSeats(
       outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: `${name}'s membership is not valid at this school.`, charged: false });
       continue;
     }
+    const gate = await getRegistrationEligibility(db, member.id, { locationId: school });
+    if (!gate.allowed) {
+      outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: registrationBlockMessage(gate.reasons).message, charged: false });
+      continue;
+    }
     const decision = seatDecision({ bookedCount, capacity, waitlistCount, waitlistCapacity });
     if (decision === 'booked') {
       bookedCount += 1;
@@ -284,6 +290,9 @@ function classOutcomeFromError(member: FamilyMember, err: unknown): ClassMemberO
     if (err.code === 'full') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: 'That class is full.', charged: false };
     if (err.code === 'no_location_access') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: `${name}'s membership is not valid at this school.`, charged: false };
     if (err.code === 'session_closed') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: 'That class is not open for booking.', charged: false };
+    if (err.code === 'past_due' || err.code === 'no_payment_method' || err.code === 'override_reason_required') {
+      return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: err.message, charged: false };
+    }
     return { memberId: member.id, memberName: name, result: 'failed', bookingId: null, message: err.message, charged: false };
   }
   throw err; // a non-CrmError (e.g. a real DB fault) is not a per-member outcome.
@@ -517,6 +526,13 @@ export async function registerFamilyForEvent(
   }
   const priceCents = basePriceCents(event, 'member', tierId);
   const label = priceLabel(priceCents);
+  const school = event.locationId || '';
+  for (const member of members) {
+    const gate = await getRegistrationEligibility(pool, member.id, { locationId: school || undefined });
+    if (!gate.allowed) {
+      throw new CrmError(409, registrationBlockMessage(gate.reasons).code, registrationBlockMessage(gate.reasons).message);
+    }
+  }
 
   // Capacity → waitlist, walked in order: the first `remaining` members register,
   // the rest are waitlisted. A null capacity (open event) registers everyone.

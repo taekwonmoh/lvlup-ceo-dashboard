@@ -40,6 +40,7 @@ import { CrmError } from './errors.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { familyHasLocationAccess, promoteEarliestWaitlist } from './schedule-booking.ts';
 import { waiverGate, type WaiverEnforcementEnv } from './waiver-enforcement.ts';
+import { enforceRegistration } from './registration-eligibility.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 export type BookingEnv = { BOOKING_ENABLED?: string } & WaiverEnforcementEnv;
@@ -167,6 +168,15 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
       if (gate.enforced && !gate.allow) {
         throw new CrmError(409, 'waiver_required', gate.reason || 'A required waiver is not signed for this member.');
       }
+
+      await enforceRegistration(client, {
+        actor,
+        memberId,
+        locationId: school,
+        targetKind: 'class',
+        targetId: sessionId,
+        overrideReason: body.overrideReason ?? body.override_reason,
+      });
 
       // Double-book guard, inside the locked transaction: a member already holding
       // an active (booked or waitlist) seat for this session is refused.

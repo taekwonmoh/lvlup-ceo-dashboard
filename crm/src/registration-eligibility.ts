@@ -1,0 +1,510 @@
+/**
+ * Registration gate. A paying member whose family is past due, or who has no
+ * usable saved payment method at that school's merchant, cannot be booked into
+ * a class or an event. Visitors, leads, and free trials are not blocked.
+ * A membership marked manual_payment skips the card rule and is still blocked
+ * when past due.
+ *
+ * Past due means an unpaid draft or invoice whose due date is before today and
+ * whose one retry (3 days after the decline, or the ledger retry date) has
+ * passed with no successful payment.
+ *
+ * This module does not charge, does not call a gateway, and does not log
+ * amounts or member contact details.
+ */
+import type { Actor } from './auth.ts';
+import { merchantAccountKey } from './billing.ts';
+import { chicagoToday } from './dates.ts';
+import { CrmError } from './errors.ts';
+import { cardIsExpired } from './payment-link.ts';
+import type { Sql } from './query.ts';
+import { platformRoleOf } from './scope.ts';
+import { lineFindings } from './sensitive-scan.ts';
+
+export const REGISTRATION_RETRY_DAYS = 3;
+
+export type RegistrationReason = 'past_due' | 'no_payment_method';
+
+export type RegistrationEligibility = {
+  allowed: boolean;
+  reasons: RegistrationReason[];
+  amountDue: number;
+  exempt: 'missing' | 'visitor' | 'trial' | null;
+  locationId: string | null;
+  manualPayment: boolean;
+};
+
+export type Obligation = {
+  key: string;
+  dueOn: string | null;
+  amountCents: number;
+  declinedOn: string | null;
+  retryOn: string | null;
+  needsStaff: boolean;
+  automaticRetries: number;
+  paid: boolean;
+};
+
+type MembershipFact = {
+  status: string;
+  manualPayment: boolean;
+  locationId: string;
+  linked: boolean;
+};
+
+type ProfileFact = {
+  merchantLocationId: string;
+  methodType: string | null;
+  expMonth: number | null;
+  expYear: number | null;
+  linkStatus: string | null;
+  owned: boolean;
+  linkSchoolId: string | null;
+  linkMerchantId: string | null;
+};
+
+const BILLABLE = new Set(['active', 'hold', 'pending_cancel', 'past_due', 'trial']);
+
+const FACTS_SQL = `
+/* registration-eligibility */
+select
+  m.id::text as member_id,
+  m.family_id::text as family_id,
+  m.location_id,
+  m.status::text as member_status,
+  coalesce((
+    select json_agg(json_build_object(
+      'status', ms.status::text,
+      'manualPayment', coalesce(ms.manual_payment, false),
+      'locationId', ms.location_id,
+      'linked', exists (
+        select 1 from membership_members mm
+        where mm.membership_id = ms.id and mm.member_id = m.id
+      )
+    ))
+    from memberships ms
+    where ms.family_id = m.family_id
+  ), '[]'::json) as memberships,
+  coalesce((
+    select json_agg(json_build_object(
+      'merchantLocationId', pp.location_id,
+      'methodType', pp.method_type,
+      'expMonth', pp.exp_month,
+      'expYear', pp.exp_year,
+      'linkStatus', pp.link_status,
+      'owned', pp.family_id = m.family_id,
+      'linkSchoolId', ppl.location_id,
+      'linkMerchantId', ppl.merchant_location_id
+    ))
+    from payment_profiles pp
+    left join payment_profile_links ppl
+      on ppl.profile_id = pp.id
+     and ppl.family_id = m.family_id
+     and ppl.merchant_location_id = pp.location_id
+    where pp.link_status = 'confirmed'
+      and (pp.family_id = m.family_id or ppl.id is not null)
+  ), '[]'::json) as profiles,
+  coalesce((
+    select json_agg(item) from (
+      select json_build_object(
+        'key', 'ledger:' || l.membership_id::text || ':' || to_char(l.period_on, 'YYYY-MM-DD'),
+        'dueOn', to_char(l.period_on, 'YYYY-MM-DD'),
+        'amountCents', l.amount_cents,
+        'declinedOn', to_char(l.period_on, 'YYYY-MM-DD'),
+        'retryOn', to_char(l.retry_on, 'YYYY-MM-DD'),
+        'needsStaff', l.needs_staff,
+        'automaticRetries', l.automatic_retries,
+        'paid', false
+      ) as item
+      from billing_charge_ledger l
+      join memberships ms on ms.id = l.membership_id
+      where ms.family_id = m.family_id
+        and l.status = 'failed'
+      union all
+      select json_build_object(
+        'key', 'invoice:' || i.id::text,
+        'dueOn', to_char(i.period_start, 'YYYY-MM-DD'),
+        'amountCents', i.total_cents,
+        'declinedOn', to_char((
+          select min(c.created_at)::date from charges c
+          where c.invoice_id = i.id and c.status = 'declined'
+        ), 'YYYY-MM-DD'),
+        'retryOn', (
+          select to_char(min(d.next_retry_on), 'YYYY-MM-DD')
+          from billing_dunning d
+          where d.resolved_at is null
+            and i.membership_id is not null
+            and d.membership_id = i.membership_id::text
+            and d.invoice_number = i.id::text
+        ),
+        'needsStaff', false,
+        'automaticRetries', 0,
+        'paid', exists (
+          select 1 from charges c where c.invoice_id = i.id and c.status = 'approved'
+        )
+      )
+      from invoices i
+      where i.family_id = m.family_id
+        and i.shadow = false
+        and i.status in ('draft', 'open')
+        and i.period_start is not null
+        and i.total_cents > 0
+      union all
+      select json_build_object(
+        'key', 'schedule:' || s.id::text,
+        'dueOn', to_char(coalesce(s.gymdesk_next_bill_on, s.crm_next_bill_on), 'YYYY-MM-DD'),
+        'amountCents', s.amount_cents,
+        'declinedOn', to_char(coalesce(s.gymdesk_next_bill_on, s.crm_next_bill_on), 'YYYY-MM-DD'),
+        'retryOn', null,
+        'needsStaff', false,
+        'automaticRetries', 0,
+        'paid', (
+          s.paid_through_on is not null
+          and s.paid_through_on >= coalesce(s.gymdesk_next_bill_on, s.crm_next_bill_on)
+        ) or exists (
+          select 1 from imported_payments ip
+          where lower(ip.status) in ('paid', 'settled', 'approved', 'captured', 'success', 'succeeded', 'charged')
+            and ip.paid_on >= coalesce(s.gymdesk_next_bill_on, s.crm_next_bill_on)
+            and (
+              (s.membership_id is not null and ip.member_id in (
+                select mm.member_id from membership_members mm where mm.membership_id = s.membership_id
+              ))
+              or (ip.gymdesk_member_id = s.gymdesk_member_id and ip.location_id = s.location_id)
+            )
+        )
+      )
+      from imported_billing_schedules s
+      where s.schedule_status = 'active'
+        and coalesce(s.gymdesk_next_bill_on, s.crm_next_bill_on) is not null
+        and (
+          s.membership_id in (select id from memberships where family_id = m.family_id)
+          or (
+            s.gymdesk_member_id is not null
+            and exists (
+              select 1 from memberships ms
+              where ms.family_id = m.family_id
+                and ms.gymdesk_member_id = s.gymdesk_member_id
+                and ms.location_id = s.location_id
+            )
+          )
+        )
+      union all
+      select json_build_object(
+        'key', 'due:' || dl.membership_id::text || ':' || to_char(dl.billing_on, 'YYYY-MM-DD'),
+        'dueOn', to_char(dl.billing_on, 'YYYY-MM-DD'),
+        'amountCents', dl.total_cents,
+        'declinedOn', case when dl.retry then null else to_char(dl.billing_on, 'YYYY-MM-DD') end,
+        'retryOn', case when dl.retry then to_char(dl.billing_on, 'YYYY-MM-DD') else null end,
+        'needsStaff', false,
+        'automaticRetries', case when dl.retry then 1 else 0 end,
+        'paid', exists (
+          select 1 from billing_charge_ledger l
+          where l.membership_id = dl.membership_id
+            and l.period_on = dl.billing_on
+            and l.status = 'charged'
+        )
+      )
+      from due_billing_lines dl
+      where dl.family_id = m.family_id
+        and dl.disposition = 'draft'
+        and dl.total_cents > 0
+        and dl.membership_id is not null
+      union all
+      select json_build_object(
+        'key', 'payment:' || p.id::text,
+        'dueOn', to_char(coalesce(p.scheduled_on, p.paid_on), 'YYYY-MM-DD'),
+        'amountCents', greatest(p.amount_cents, 0),
+        'declinedOn', to_char(coalesce(p.scheduled_on, p.paid_on), 'YYYY-MM-DD'),
+        'retryOn', null,
+        'needsStaff', false,
+        'automaticRetries', 0,
+        'paid', exists (
+          select 1 from imported_payments ok
+          where lower(ok.status) in ('paid', 'settled', 'approved', 'captured', 'success', 'succeeded', 'charged')
+            and ok.paid_on >= coalesce(p.scheduled_on, p.paid_on)
+            and ok.amount_cents >= p.amount_cents
+            and ok.id <> p.id
+            and (
+              (p.member_id is not null and ok.member_id = p.member_id)
+              or (p.gymdesk_member_id is not null and ok.gymdesk_member_id = p.gymdesk_member_id and ok.location_id = p.location_id)
+            )
+        )
+      )
+      from imported_payments p
+      where lower(p.status) in ('declined', 'failed', 'unpaid', 'past_due', 'pastdue')
+        and (
+          p.member_id in (select id from members where family_id = m.family_id)
+          or (
+            p.gymdesk_member_id is not null
+            and exists (
+              select 1 from memberships ms
+              where ms.family_id = m.family_id
+                and ms.gymdesk_member_id = p.gymdesk_member_id
+                and ms.location_id = p.location_id
+            )
+          )
+        )
+      union all
+      select json_build_object(
+        'key', 'balance:' || b.id::text,
+        'dueOn', to_char(coalesce(b.as_of, date '2000-01-01'), 'YYYY-MM-DD'),
+        'amountCents', b.owed_cents,
+        'declinedOn', to_char(coalesce(b.as_of, date '2000-01-01'), 'YYYY-MM-DD'),
+        'retryOn', null,
+        'needsStaff', false,
+        'automaticRetries', 0,
+        'paid', false
+      )
+      from imported_account_balances b
+      where b.family_id = m.family_id
+        and b.owed_cents > 0
+    ) obligations
+  ), '[]'::json) as obligations
+from members m
+where m.id = $1::uuid
+`;
+
+export function addCalendarDays(iso: string, days: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!match) return iso;
+  const dt = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + days));
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/** The one retry has passed and the obligation is still unpaid. */
+export function obligationPastDue(ob: Obligation, asOf: string): boolean {
+  if (ob.paid) return false;
+  if (!ob.dueOn || ob.dueOn >= asOf) return false;
+  if (ob.needsStaff) return true;
+  if (ob.retryOn) return ob.retryOn < asOf;
+  if (ob.automaticRetries >= 1) return true;
+  const anchor = ob.declinedOn || ob.dueOn;
+  return addCalendarDays(anchor, REGISTRATION_RETRY_DAYS) < asOf;
+}
+
+export function registrationBlockMessage(reasons: RegistrationReason[]): { code: RegistrationReason; message: string } {
+  const past = reasons.includes('past_due');
+  const card = reasons.includes('no_payment_method');
+  if (past && card) {
+    return {
+      code: 'past_due',
+      message: 'Your account has a past-due balance. Please update your payment method.',
+    };
+  }
+  if (past) return { code: 'past_due', message: 'Your account has a past-due balance' };
+  return { code: 'no_payment_method', message: 'Please update your payment method' };
+}
+
+/** Owner, school lead, and ops can book a blocked member. Front desk and coach cannot. */
+export function canOverrideRegistrationBlock(actor: { role: string; platformRole?: string | null } | null): boolean {
+  if (!actor) return false;
+  if (actor.role !== 'admin' && actor.role !== 'staff') return false;
+  const role = platformRoleOf(actor);
+  return role === 'owner' || role === 'school_lead' || role === 'ops';
+}
+
+export function cleanOverrideReason(value: unknown): string | null {
+  const text = String(value ?? '').trim().replace(/\s+/g, ' ');
+  if (text.length < 8 || text.length > 500) return null;
+  if (lineFindings(text).length) return null;
+  return text;
+}
+
+function asList<T>(value: unknown): T[] {
+  if (Array.isArray(value)) return value as T[];
+  if (typeof value === 'string' && value) {
+    try {
+      const parsed = JSON.parse(value);
+      return Array.isArray(parsed) ? parsed as T[] : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function num(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round(n) : 0;
+}
+
+function text(value: unknown): string | null {
+  if (value == null) return null;
+  const s = String(value);
+  return s && s !== 'null' ? s : null;
+}
+
+function parseObligation(raw: Record<string, unknown>): Obligation {
+  return {
+    key: String(raw.key || ''),
+    dueOn: text(raw.dueOn),
+    amountCents: Math.max(0, num(raw.amountCents)),
+    declinedOn: text(raw.declinedOn),
+    retryOn: text(raw.retryOn),
+    needsStaff: raw.needsStaff === true,
+    automaticRetries: Math.max(0, num(raw.automaticRetries)),
+    paid: raw.paid === true,
+  };
+}
+
+function relevantMemberships(rows: MembershipFact[], locationId: string): MembershipFact[] {
+  const billable = rows.filter(row => BILLABLE.has(row.status));
+  const linked = billable.filter(row => row.linked);
+  if (linked.length) return linked;
+  const atSchool = billable.filter(row => row.locationId === locationId);
+  return atSchool.length ? atSchool : billable;
+}
+
+function exemptKind(memberStatus: string, memberships: MembershipFact[]): 'visitor' | 'trial' | null {
+  if (memberStatus === 'trial') return 'trial';
+  const billable = memberships.filter(row => BILLABLE.has(row.status));
+  if (!billable.length) return 'visitor';
+  if (billable.every(row => row.status === 'trial')) return 'trial';
+  return null;
+}
+
+function profileUsable(profile: ProfileFact, merchant: string, school: string, asOf: string): boolean {
+  if (profile.linkStatus !== 'confirmed') return false;
+  if (profile.merchantLocationId !== merchant) return false;
+  const linkedHere = profile.linkSchoolId === school && profile.linkMerchantId === merchant;
+  if (!profile.owned && !linkedHere) return false;
+  if (profile.methodType === 'bank') return true;
+  return !cardIsExpired(profile.expMonth, profile.expYear, asOf);
+}
+
+export function evaluateRegistrationEligibility(input: {
+  memberStatus: string;
+  locationId: string;
+  memberships: MembershipFact[];
+  profiles: ProfileFact[];
+  obligations: Obligation[];
+  asOf: string;
+}): RegistrationEligibility {
+  const school = input.locationId;
+  const exempt = exemptKind(input.memberStatus, input.memberships);
+  if (exempt) {
+    return { allowed: true, reasons: [], amountDue: 0, exempt, locationId: school || null, manualPayment: false };
+  }
+  const seen = new Set<string>();
+  let amountDue = 0;
+  for (const ob of input.obligations) {
+    if (!obligationPastDue(ob, input.asOf)) continue;
+    if (ob.key && seen.has(ob.key)) continue;
+    if (ob.key) seen.add(ob.key);
+    amountDue += ob.amountCents;
+  }
+  const reasons: RegistrationReason[] = [];
+  if (amountDue > 0 || input.obligations.some(ob => obligationPastDue(ob, input.asOf))) {
+    reasons.push('past_due');
+  }
+  const relevant = relevantMemberships(input.memberships, school);
+  const manualPayment = relevant.length > 0 && relevant.every(row => row.manualPayment || row.status === 'trial');
+  let merchant = '';
+  try {
+    if (school) merchant = merchantAccountKey(school);
+  } catch {
+    merchant = '';
+  }
+  const hasMethod = input.profiles.some(profile => profileUsable(profile, merchant, school, input.asOf));
+  if (!manualPayment && !hasMethod) reasons.push('no_payment_method');
+  return {
+    allowed: reasons.length === 0,
+    reasons,
+    amountDue,
+    exempt: null,
+    locationId: school || null,
+    manualPayment,
+  };
+}
+
+export async function getRegistrationEligibility(
+  db: Sql,
+  memberId: string,
+  opts: { locationId?: string | null; asOf?: string } = {},
+): Promise<RegistrationEligibility> {
+  const found = await db.query(FACTS_SQL, [memberId]);
+  const row = found.rows[0] as Record<string, unknown> | undefined;
+  if (!row) {
+    return { allowed: true, reasons: [], amountDue: 0, exempt: 'missing', locationId: null, manualPayment: false };
+  }
+  const home = String(row.location_id || '');
+  const school = String(opts.locationId || home || '');
+  const memberships = asList<MembershipFact>(row.memberships).map(item => ({
+    status: String(item.status || ''),
+    manualPayment: item.manualPayment === true,
+    locationId: String(item.locationId || ''),
+    linked: item.linked === true,
+  }));
+  const profiles = asList<ProfileFact>(row.profiles).map(item => ({
+    merchantLocationId: String(item.merchantLocationId || ''),
+    methodType: item.methodType == null ? null : String(item.methodType),
+    expMonth: item.expMonth == null ? null : num(item.expMonth),
+    expYear: item.expYear == null ? null : num(item.expYear),
+    linkStatus: item.linkStatus == null ? null : String(item.linkStatus),
+    owned: item.owned === true,
+    linkSchoolId: item.linkSchoolId == null ? null : String(item.linkSchoolId),
+    linkMerchantId: item.linkMerchantId == null ? null : String(item.linkMerchantId),
+  }));
+  const obligations = asList<Record<string, unknown>>(row.obligations).map(parseObligation);
+  return evaluateRegistrationEligibility({
+    memberStatus: String(row.member_status || ''),
+    locationId: school,
+    memberships,
+    profiles,
+    obligations,
+    asOf: opts.asOf || chicagoToday(),
+  });
+}
+
+export async function enforceRegistration(
+  db: Sql,
+  input: {
+    actor: Actor | null;
+    memberId: string;
+    locationId: string;
+    targetKind: 'class' | 'event';
+    targetId: string;
+    overrideReason?: unknown;
+    asOf?: string;
+  },
+): Promise<RegistrationEligibility> {
+  const eligibility = await getRegistrationEligibility(db, input.memberId, {
+    locationId: input.locationId,
+    asOf: input.asOf,
+  });
+  if (eligibility.exempt === 'missing') throw new CrmError(404, 'not_found', 'Not found.');
+  if (eligibility.allowed) return eligibility;
+  const block = registrationBlockMessage(eligibility.reasons);
+  const staff = input.actor != null && (input.actor.role === 'admin' || input.actor.role === 'staff');
+  if (staff && canOverrideRegistrationBlock(input.actor)) {
+    const reason = cleanOverrideReason(input.overrideReason);
+    if (!reason) {
+      throw new CrmError(409, 'override_reason_required', 'Add a reason to book this member.');
+    }
+    const family = await db.query(`select family_id from members where id = $1`, [input.memberId]);
+    const familyId = family.rows[0]?.family_id ? String(family.rows[0].family_id) : null;
+    await db.query(
+      `insert into registration_block_overrides (
+         member_id, family_id, location_id, target_kind, target_id,
+         reasons, amount_cents, staff_reason, actor_role, actor_email
+       ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [
+        input.memberId,
+        familyId,
+        input.locationId,
+        input.targetKind,
+        input.targetId,
+        eligibility.reasons,
+        eligibility.amountDue,
+        reason,
+        platformRoleOf(input.actor!),
+        String(input.actor!.email || '').slice(0, 200),
+      ],
+    );
+    return eligibility;
+  }
+  throw new CrmError(409, block.code, block.message);
+}
