@@ -361,8 +361,21 @@ export async function patchMembership(db: Sql, actor: Actor | null, id: string, 
   if (body.payment_profile_id != null || body.paymentProfileId != null) {
     const profileId = String(body.paymentProfileId || body.payment_profile_id);
     const profile = await db.query(
-      `select id from payment_profiles where id = $1 and family_id = $2`,
-      [assertUuid(profileId), membership.familyId],
+      `select pp.id
+         from payment_profiles pp
+        where pp.id = $1
+          and (
+            pp.family_id = $2
+            or exists (
+              select 1 from payment_profile_links ppl
+               where ppl.profile_id = pp.id
+                 and ppl.family_id = $2
+                 and ppl.location_id = $3
+                 and ppl.merchant_location_id = pp.location_id
+                 and pp.location_id = (select merchant_location_id from merchant_routes where location_id = $3)
+            )
+          )`,
+      [assertUuid(profileId), membership.familyId, membership.locationId],
     );
     if (!profile.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
     params.push(profileId);

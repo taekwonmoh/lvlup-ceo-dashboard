@@ -12,7 +12,7 @@ import { netTuitionCents } from './shadow-billing.ts';
 import { billingDecision } from './holds.ts';
 import { CUTOVER_ON, membershipCadence, merchantAccountFor, periodEndOn } from './billing.ts';
 import { paymentMethodMissing } from './billing-run.ts';
-import { resolveLinkedChargeProfile } from './payment-link.ts';
+import { pickSavedPayment, profileServesMembershipSql } from './payment-link.ts';
 import {
   applyTuitionCredits,
   firstRolloverOn,
@@ -628,19 +628,17 @@ export async function buildMembershipDraft(client: Db, input: {
             p.grandfathered, p.name as plan_name, p.program::text as program,
             exists (
               select 1 from payment_profiles pp
-              where pp.family_id = ms.family_id
-                and pp.location_id = ms.location_id
-                and pp.payment_profile_id is not null
+              where pp.payment_profile_id is not null
                 and (pp.link_status is null or pp.link_status = 'confirmed')
                 and (pp.method_type is null or pp.method_type = 'card')
+                and ${profileServesMembershipSql('pp', 'ms')}
             ) as has_card,
             exists (
               select 1 from payment_profiles pp
-              where pp.family_id = ms.family_id
-                and pp.location_id = ms.location_id
-                and pp.payment_profile_id is not null
+              where pp.payment_profile_id is not null
                 and (pp.link_status is null or pp.link_status = 'confirmed')
                 and pp.method_type = 'bank'
+                and ${profileServesMembershipSql('pp', 'ms')}
             ) as has_bank,
             h.status as hold_status, to_char(h.start_on, 'YYYY-MM-DD') as hold_start,
             to_char(h.end_on, 'YYYY-MM-DD') as hold_end
@@ -682,23 +680,41 @@ export async function buildMembershipDraft(client: Db, input: {
   if (imported && input.on >= CUTOVER_ON) {
     const merchantLocationId = merchantAccountFor(String(ms.location_id)).merchantLocationId;
     const linked = await client.query(
-      `select location_id, customer_profile_id, payment_profile_id, method_type, link_status
-       from payment_profiles
-       where family_id = $1 and link_status = 'confirmed'`,
-      [ms.family_id],
+      `select pp.location_id, pp.customer_profile_id, pp.payment_profile_id, pp.method_type, pp.link_status,
+              pp.exp_month, pp.exp_year
+       from payment_profiles pp
+       where pp.link_status = 'confirmed'
+         and (
+           pp.family_id = $1
+           or exists (
+             select 1 from payment_profile_links ppl
+             where ppl.profile_id = pp.id
+               and ppl.family_id = $1
+               and ppl.location_id = $2
+               and ppl.merchant_location_id = pp.location_id
+           )
+         )`,
+      [ms.family_id, ms.location_id],
     );
-    const chargeProfile = resolveLinkedChargeProfile({
+    const autopayMethod = ms.autopay_method === 'card' || ms.autopay_method === 'bank' ? ms.autopay_method : null;
+    const profiles = linked.rows.map(row => ({
+      locationId: String(row.location_id),
+      customerProfileId: String(row.customer_profile_id),
+      paymentProfileId: String(row.payment_profile_id),
+      methodType: row.method_type === 'card' || row.method_type === 'bank' ? row.method_type as 'card' | 'bank' : null,
+      expMonth: row.exp_month == null ? null : Number(row.exp_month),
+      expYear: row.exp_year == null ? null : Number(row.exp_year),
+      linkStatus: 'confirmed' as const,
+    }));
+    const picked = pickSavedPayment(profiles, {
       merchantLocationId,
-      autopayMethod: ms.autopay_method === 'card' || ms.autopay_method === 'bank' ? ms.autopay_method : null,
-      profiles: linked.rows.map(row => ({
-        locationId: String(row.location_id),
-        customerProfileId: String(row.customer_profile_id),
-        paymentProfileId: String(row.payment_profile_id),
-        methodType: row.method_type === 'card' || row.method_type === 'bank' ? row.method_type : null,
-        linkStatus: 'confirmed',
-      })),
+      autopayMethod,
+      on: input.on,
     });
-    if (!chargeProfile.linked) gateReasons.push(chargeProfile.reason);
+    if (!picked) {
+      const onMerchant = profiles.some(profile => profile.locationId === merchantLocationId);
+      gateReasons.push(onMerchant || profiles.length === 0 ? 'no_linked_profile' : 'cross_merchant');
+    }
   }
   if (imported && paymentMethodMissing({
     hasCard: ms.has_card === true,

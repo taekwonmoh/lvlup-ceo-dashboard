@@ -209,6 +209,10 @@ test('a sibling at the same school shares the payment profile, and another schoo
 
   const families: string[] = [];
   const merchants: string[] = [];
+  const linkFamilies: string[] = [];
+  const linkSchools: string[] = [];
+  const linkMerchants: string[] = [];
+  let profileSql = '';
   const db: Queryable = {
     async query(sql: string, params: unknown[] = []) {
       const q = sql.toLowerCase();
@@ -231,8 +235,15 @@ test('a sibling at the same school shares the payment profile, and another schoo
         return { rows: [], rowCount: 0 };
       }
       if (q.includes('insert into payment_profiles')) {
+        profileSql = sql;
         merchants.push(String(params[0]));
         families.push(String(params[1]));
+        return { rows: [], rowCount: 1 };
+      }
+      if (q.includes('insert into payment_profile_links')) {
+        linkFamilies.push(String(params[0]));
+        linkSchools.push(String(params[1]));
+        linkMerchants.push(String(params[2]));
         return { rows: [], rowCount: 1 };
       }
       return { rows: [], rowCount: 0 };
@@ -250,6 +261,11 @@ test('a sibling at the same school shares the payment profile, and another schoo
   assert.equal(result.linked.length, 1);
   assert.deepEqual(families.sort(), ['fam-a', 'fam-b']);
   assert.deepEqual(merchants, ['waunakee', 'waunakee']);
+  assert.equal(/family_id\s*=\s*excluded\.family_id/i.test(profileSql), false);
+  assert.deepEqual(linkFamilies.sort(), ['fam-a', 'fam-b']);
+  assert.deepEqual(linkSchools, ['waunakee', 'waunakee']);
+  assert.deepEqual(linkMerchants, ['waunakee', 'waunakee']);
+  assert.equal(linkFamilies.includes('fam-c'), false);
   assert.equal(result.rejected.some(row => row.gymdeskMemberId === OTHER), false);
 });
 
