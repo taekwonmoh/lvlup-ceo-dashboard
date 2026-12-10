@@ -2297,7 +2297,7 @@
     return '<div class="drawer" role="dialog" aria-modal="true" aria-label="' + esc(who.first + ' ' + who.last) + '"><div class="panel">' +
       '<div class="sheet-pin"><div class="pin-note">Pinned note · ' + esc(who.note) + '</div>' +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
-      '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1><p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p></div></div>' +
+      '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p></div></div>' +
       (window.CrmSampleRoster && window.CrmSampleRoster.profileFamilyHtml ? window.CrmSampleRoster.profileFamilyHtml(who, ui) : '') +
       (window.CrmProfile ? window.CrmProfile.drawerActions(who) : '') +
       journeyHtml(who) +
@@ -2316,7 +2316,7 @@
       memberLifecyclePanel(who) +
       scheduledCancelPanel(who) +
       incidentsPanel(who) +
-      (next ? '<button type="button" class="big primary" data-act="book-next" data-id="' + esc(next.id) + '">Book into ' + esc(next.title) + '</button>' : '<p class="quiet">No open class this week for this program.</p>') +
+      (next ? bookNextHtml(who, next) : '<p class="quiet">No open class this week for this program.</p>') +
       '</div></div>';
   }
 
@@ -3182,18 +3182,18 @@
       return row.classId === cls.id && row.status === 'booked';
     }).map(function (row) {
       var who = uiLib.person(row.personId);
-      return who.first + ' ' + who.last;
+      return { label: who.first + ' ' + who.last, badge: registrationBadgeHtml(who) };
     });
     var generated = [];
     var seed = 0;
     var i;
     for (i = 0; i < String(cls.id).length; i++) seed = (seed + String(cls.id).charCodeAt(i) * (i + 1)) % 997;
-    for (i = 0; i < (Number(cls.booked) || 0); i++) generated.push(rules.samplePersonName(seed + i));
+    for (i = 0; i < (Number(cls.booked) || 0); i++) generated.push({ label: rules.samplePersonName(seed + i), badge: '' });
     var wait = (store.bookings || []).filter(function (row) {
       return row.classId === cls.id && row.status === 'waitlist';
     }).map(function (row) {
       var who = uiLib.person(row.personId);
-      return who.first + ' ' + who.last;
+      return { label: who.first + ' ' + who.last, badge: registrationBadgeHtml(who) };
     });
     return { enrolled: generated.concat(named), waitlist: wait, counts: counts };
   }
@@ -3203,11 +3203,11 @@
     var cls = classById(ui.classOpen);
     if (!cls) return '';
     var roster = rosterNames(cls);
-    var names = roster.enrolled.map(function (name) {
-      return '<li>' + esc(name) + '</li>';
+    var names = roster.enrolled.map(function (row) {
+      return '<li>' + esc(row.label) + row.badge + '</li>';
     }).join('');
-    var wait = roster.waitlist.length ? '<h3>Waitlist</h3><ul class="roster-list">' + roster.waitlist.map(function (name) {
-      return '<li>' + esc(name) + '</li>';
+    var wait = roster.waitlist.length ? '<h3>Waitlist</h3><ul class="roster-list">' + roster.waitlist.map(function (row) {
+      return '<li>' + esc(row.label) + row.badge + '</li>';
     }).join('') + '</ul>' : '';
     return '<div class="sheet roster-sheet"><button type="button" class="sheet-back" data-act="class-close" aria-label="Close"></button><div class="panel" role="dialog" aria-label="' + esc(cls.title) + ' roster"><h2>' + esc(cls.title) + '</h2>' +
       '<p class="lede">' + esc(rules.prettyDate(cls.date) + ' · ' + rules.prettyTime(cls.time) + ' · ' + uiLib.school(cls.locationId).name) + '</p>' +
@@ -3218,6 +3218,27 @@
       '<button type="button" class="big" data-act="class-close">Close</button></div></div>';
   }
 
+  function registrationBadgeHtml(person) {
+    var blocks = (person && person.registrationBlocks) || [];
+    var html = '';
+    if (blocks.indexOf('past_due') >= 0) html += '<span class="badge bad">Past due</span>';
+    if (blocks.indexOf('no_payment_method') >= 0) html += '<span class="badge bad">No card</span>';
+    return html;
+  }
+
+  function bookNextHtml(who, next) {
+    var blocks = (who && who.registrationBlocks) || [];
+    if (!blocks.length) {
+      return '<button type="button" class="big primary" data-act="book-next" data-id="' + esc(next.id) + '">Book into ' + esc(next.title) + '</button>';
+    }
+    var note = blocks.indexOf('past_due') >= 0
+      ? 'Your account has a past-due balance.'
+      : 'Please update your payment method.';
+    return '<p class="meta">' + esc(note) + ' A school lead, ops, or admin can book with a reason.</p>' +
+      '<label>Reason<textarea id="book-override-reason"></textarea></label>' +
+      '<button type="button" class="big primary" data-act="book-next" data-id="' + esc(next.id) + '">Book anyway</button>';
+  }
+
   function bookingList() {
     var ids = classesHere(ui.day).map(function (cls) { return cls.id; });
     var rows = store.bookings.filter(function (row) { return ids.indexOf(row.classId) >= 0 && row.status !== 'cancelled'; });
@@ -3226,7 +3247,7 @@
       var who = uiLib.person(row.personId);
       var cls = classesHere(ui.day).filter(function (item) { return item.id === row.classId; })[0];
       var where = cls ? uiLib.school(cls.locationId).name + ' · ' + cls.title + ' · ' + rules.prettyTime(cls.time) : 'Class';
-      return '<div class="card"><strong>' + esc(who.first + ' ' + who.last) + '</strong><div class="meta">' + esc(where + ' · ' + (row.status === 'waitlist' ? 'Waitlist' : 'Booked from the member app')) + '</div></div>';
+      return '<div class="card"><strong>' + esc(who.first + ' ' + who.last) + '</strong>' + registrationBadgeHtml(who) + '<div class="meta">' + esc(where + ' · ' + (row.status === 'waitlist' ? 'Waitlist' : 'Booked from the member app')) + '</div></div>';
     }).join('');
   }
 
@@ -6781,20 +6802,27 @@
     }
     if (act === 'book-next') {
       var who = findPerson(ui.drawer);
+      var blocks = (who.registrationBlocks) || [];
+      var reasonBox = document.getElementById('book-override-reason');
+      var reason = reasonBox ? (reasonBox.value || '').trim() : '';
+      if (blocks.length && reason.length < 8) {
+        toast('bad', 'Add a reason to book this member.');
+        return;
+      }
       store.bookings.push({ classId: el.getAttribute('data-id'), personId: who.id, status: 'booked' });
       save();
       if (uiLib.dataMode() === 'live' && uiLib.token()) {
         uiLib.api('/v1/sessions/' + encodeURIComponent(el.getAttribute('data-id')) + '/bookings', {
           method: 'POST',
-          body: { memberId: who.id },
+          body: { memberId: who.id, overrideReason: reason },
         }).then(function (res) {
           if (res.offline) toast('bad', 'Booked on this device. The sandbox API is offline.');
-          else if (!res.ok) toast('ok', 'Booked on this device. The sandbox did not take this class. Nothing was charged.');
+          else if (!res.ok) toast('bad', (res.body && res.body.error && res.body.error.message) || 'That booking was not accepted.');
           else toast('ok', 'Booked on the sandbox. Nothing was charged.');
         });
         return;
       }
-      toast('ok', 'Booked. ' + who.first + ' is in that class.');
+      toast('ok', blocks.length ? 'Booked with a staff reason. Nothing was charged.' : 'Booked. ' + who.first + ' is in that class.');
       return;
     }
     if (act === 'view') { ui.view = el.getAttribute('data-view'); render(); return; }

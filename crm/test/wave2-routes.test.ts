@@ -53,6 +53,8 @@ async function api(method: string, path: string, tok?: string, body?: unknown) {
   return { status: res.status, json, text, type: res.headers.get('content-type') || '' };
 }
 
+let profileSeq = 910200000;
+
 async function seedMember(name: string, location = 'waunakee') {
   const family = await pool.query(`insert into families (display_name) values ($1) returning id`, [name + ' home']);
   const member = await pool.query(
@@ -73,6 +75,14 @@ async function seedMember(name: string, location = 'waunakee') {
   await pool.query(
     `insert into membership_members (membership_id, member_id) values ($1, $2)`,
     [membership.rows[0].id, member.rows[0].id],
+  );
+  profileSeq += 1;
+  await pool.query(
+    `insert into payment_profiles (
+       location_id, family_id, customer_profile_id, payment_profile_id,
+       method_type, exp_month, exp_year, is_default, environment, link_status
+     ) values ($1, $2, $3, $4, 'card', 12, 2030, true, 'sandbox', 'confirmed')`,
+    [location, family.rows[0].id, String(profileSeq), String(profileSeq + 100000)],
   );
   return {
     familyId: family.rows[0].id as string,
@@ -306,6 +316,14 @@ test('billing preview, sold-by, credits, fees, and categories stay dry-run', asy
   assert.equal(second.status, 409);
   assert.equal(second.json.error.code, 'session_credits');
 
+  profileSeq += 1;
+  await pool.query(
+    `insert into payment_profiles (
+       location_id, family_id, customer_profile_id, payment_profile_id,
+       method_type, exp_month, exp_year, is_default, environment, link_status
+     ) values ('verona', $1, $2, $3, 'card', 12, 2030, false, 'sandbox', 'confirmed')`,
+    [home.familyId, String(profileSeq), String(profileSeq + 100000)],
+  );
   const away = await sessionAt('verona', '2026-12-04T20:00:00Z', 4);
   const blocked = await api('POST', '/v1/bookings', admin, { sessionId: away, memberIds: [home.memberId] });
   assert.equal(blocked.status, 403);

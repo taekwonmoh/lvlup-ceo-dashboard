@@ -27,6 +27,7 @@
  */
 import { CrmError } from './errors.ts';
 import { assertStaff, type Actor } from './auth.ts';
+import { enforceRegistration } from './registration-eligibility.ts';
 import { assertUuid } from './query.ts';
 import type { SqlPool } from './query.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -72,6 +73,8 @@ export type RegisterInput = {
   waitlist?: unknown;
   /** Required when the event is company-wide (no location of its own). */
   locationId?: unknown;
+  /** Required when a school lead books a member the payment gate blocked. */
+  overrideReason?: unknown;
 };
 
 export type CleanGuest = { name: string; email: string | null; age: number | null };
@@ -321,10 +324,21 @@ async function persistRegistration(
   event: PublicEvent,
   draft: RegistrationDraft,
   resolvedLocationId: string,
+  actor: Actor,
+  overrideReason: unknown,
 ): Promise<{ id: string }> {
   let registrationId: string;
   if (draft.attendee.kind === 'member') {
-    const { familyId } = await memberFamilyId(pool, draft.attendee.memberId);
+    const { familyId, locationId } = await memberFamilyId(pool, draft.attendee.memberId);
+    const school = event.locationId || resolvedLocationId || locationId;
+    await enforceRegistration(pool, {
+      actor,
+      memberId: draft.attendee.memberId,
+      locationId: school,
+      targetKind: 'event',
+      targetId: event.id,
+      overrideReason,
+    });
     await assertNotAlreadyRegistered(pool, event.id, draft.attendee.memberId);
     const inserted = await pool.query(
       `insert into event_registrations (event_id, member_id, family_id, status)
@@ -407,7 +421,14 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
     if (draft.attendee.kind === 'member' && !resolvedLocationId) {
       resolvedLocationId = (await memberFamilyId(pool, draft.attendee.memberId)).locationId;
     }
-    const { id } = await persistRegistration(pool, event, draft, resolvedLocationId);
+    const { id } = await persistRegistration(
+      pool,
+      event,
+      draft,
+      resolvedLocationId,
+      actor,
+      (input.body as RegisterInput).overrideReason,
+    );
     return {
       status: 201,
       body: {

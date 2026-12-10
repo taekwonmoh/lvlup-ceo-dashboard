@@ -38,6 +38,8 @@ import {
   noteFirstCheckin,
   promoteEarliestWaitlist,
 } from './schedule-booking.ts';
+import { canOverrideRegistrationBlock, enforceRegistration, getRegistrationEligibility } from './registration-eligibility.ts';
+import { assertUuid } from './query.ts';
 
 export type Db = {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount: number | null }>;
@@ -218,6 +220,27 @@ export async function handlePlatform(input: {
     return { status: 200, body: { members } };
   }
 
+  if (method === 'GET' && parts[1] === 'members' && parts[3] === 'eligibility') {
+    if (role === 'family') throw new CrmError(403, 'forbidden', 'Staff only.');
+    const memberId = assertUuid(parts[2]);
+    const member = await pool.query(`select id, location_id from members where id = $1`, [memberId]);
+    if (!member.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+    const home = String(member.rows[0].location_id || '');
+    if (role !== 'owner' && !actor.locationIds.includes(home)) throw new CrmError(404, 'not_found', 'Not found.');
+    const school = search.get('locationId') || home;
+    if (role !== 'owner' && !actor.locationIds.includes(school)) throw new CrmError(404, 'not_found', 'Not found.');
+    const eligibility = await getRegistrationEligibility(pool, memberId, { locationId: school, asOf: chicagoToday(now) });
+    return {
+      status: 200,
+      body: {
+        allowed: eligibility.allowed,
+        reasons: eligibility.reasons,
+        amountDue: eligibility.amountDue,
+        canOverride: canOverrideRegistrationBlock(actor),
+      },
+    };
+  }
+
   if (method === 'GET' && parts[1] === 'members' && parts[3] === 'journey') {
     const member = await pool.query(`select id, family_id, location_id from members where id = $1`, [parts[2]]);
     if (!member.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
@@ -305,6 +328,15 @@ export async function handlePlatform(input: {
       if (!member.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
       if (role === 'family' && !actor.familyIds.includes(member.rows[0].family_id)) throw new CrmError(404, 'not_found', 'Not found.');
       if ((role as string) === 'member' && actor.memberId !== memberId) throw new CrmError(404, 'not_found', 'Not found.');
+      await enforceRegistration(pool, {
+        actor,
+        memberId,
+        locationId: String(session.rows[0].location_id),
+        targetKind: 'class',
+        targetId: parts[2],
+        overrideReason: body.overrideReason ?? body.override_reason,
+        asOf: chicagoToday(now),
+      });
       const booked = await pool.query(
         `select count(*)::int as n from bookings where session_id = $1 and status = 'booked'`,
         [parts[2]],

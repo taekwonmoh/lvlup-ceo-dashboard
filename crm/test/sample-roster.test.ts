@@ -447,3 +447,14 @@ test('families are a members filter, not a separate destination', () => {
   assert.equal(studio.includes("['families'"), false);
   assert.equal(/peopleView === 'families'|data-view="families"/.test(staff), false);
 });
+
+test('roster and booking badges name past due and no card', () => {
+  const members = api.members();
+  const past = members.find((member: { registrationBlocks?: string[] }) => (member.registrationBlocks || []).includes('past_due'));
+  const card = members.find((member: { registrationBlocks?: string[] }) => (member.registrationBlocks || []).includes('no_payment_method'));
+  assert.ok(past);
+  assert.ok(card);
+  assert.match(api.paymentBadges(past), /Past due/);
+  assert.match(api.paymentBadges(card), /No card/);
+  assert.equal(api.paymentBadges(past).includes('No card'), false);
+});

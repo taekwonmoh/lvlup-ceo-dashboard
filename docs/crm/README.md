@@ -12,6 +12,7 @@ Mike Moh wants to replace GymDesk with a CRM and member platform that the staff 
 | [ARCHITECTURE.md](ARCHITECTURE.md) | The target platform: stack, auth, API, mobile, security, and the phased roadmap. |
 | [DATA-MODEL.md](DATA-MODEL.md) | Schools, families, members, ranks, attendance, billing objects. |
 | [BILLING.md](BILLING.md) | The billing engine: schedules, proration, holds, retries, receipts, refunds, webhooks. |
+| [REGISTRATION-ELIGIBILITY.md](REGISTRATION-ELIGIBILITY.md) | Past-due and no-card blocks on class and event registration, and the staff override. |
 | [MIGRATION.md](MIGRATION.md) | How to leave GymDesk without double-billing. |
 | [schema/001_init.sql](schema/001_init.sql) | Draft Postgres schema. Not applied anywhere. |
 | [api/openapi.yaml](api/openapi.yaml) | Draft HTTP contract for the dashboard, the website, and the apps. |
