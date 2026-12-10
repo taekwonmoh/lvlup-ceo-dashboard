@@ -10,6 +10,7 @@ import { sendSms } from '../src/sms-send.ts';
 import { deliverOutbound, outboundIdempotencyKey, type OutboundEnv } from '../src/outbound.ts';
 import { memoryOutboundLog } from '../src/outbound-log.ts';
 import { sendMemberNotice } from '../src/member-notices.ts';
+import { emailFromForSchool, emailReplyToForSchool } from '../src/school-senders.ts';
 import { renderOutbound } from '../src/outbound-templates.ts';
 import {
   actorViewingAsFamily,
@@ -235,6 +236,62 @@ test('each wired notice is a dry run while its flag is off and sends when the fl
   const rendered = renderOutbound('class_reminder', { schoolName: 'LVLUP East Madison', memberName: 'Ada', className: 'Kids', whenLabel: 'Tue 4pm' });
   assert.match(rendered.text, /Member: Ada/);
   assert.match(rendered.text, /Kids/);
+});
+
+test('wired senders use the school From and reply-to for that location', async () => {
+  const s = senders();
+  const schools: Array<[string, string]> = [
+    ['waunakee', 'WAUNAKEE'],
+    ['eastmad', 'EASTMAD'],
+    ['verona', 'VERONA'],
+    ['deforest', 'DEFOREST'],
+    ['goninjaW', 'GONINJAW'],
+    ['goninjaV', 'GONINJAV'],
+  ];
+  const env: Record<string, string> = {
+    OUTBOUND_MODE: 'live',
+    EMAIL_DELIVERY_ENABLED: '1',
+    AUTOMATION_DELIVERY_ENABLED: '1',
+  };
+  for (const [id, key] of schools) {
+    env[`RESEND_FROM_${key}`] = `${key} <${id}@example.test>`;
+  }
+  env.RESEND_REPLY_TO_VERONA = 'desk-verona@example.test';
+  const cases: Array<[string, string, boolean]> = [
+    ['automation', 'waunakee', true],
+    ['receipt', 'eastmad', false],
+    ['payment_failed', 'verona', false],
+    ['dunning_notice', 'deforest', false],
+    ['booking_confirmation', 'goninjaW', false],
+    ['class_reminder', 'goninjaV', true],
+    ['trial_confirmation', 'verona', false],
+    ['camp_confirmation', 'goninjaW', false],
+    ['party_confirmation', 'goninjaV', false],
+    ['broadcast', 'eastmad', true],
+  ];
+  for (const [template, locationId, requiresAutomation] of cases) {
+    const notice = await sendMemberNotice(env, {
+      template: template as 'receipt',
+      channel: 'email',
+      locationId,
+      to: OTHER,
+      entityId: `${template}-${locationId}`,
+      occurrence: 'school',
+      requiresAutomation,
+      fields: { memberName: 'Ada', className: 'Kids', detail: 'Hello' },
+    }, { emailSender: s.emailSender });
+    assert.equal(notice.status, 'sent', template);
+  }
+  assert.equal(s.emails.length, cases.length);
+  for (let i = 0; i < cases.length; i++) {
+    const locationId = cases[i][1];
+    assert.equal(s.emails[i].from, emailFromForSchool(env, locationId), cases[i][0]);
+    assert.equal(s.emails[i].replyTo, emailReplyToForSchool(env, locationId), cases[i][0]);
+  }
+  const verona = s.emails.find(msg => msg.from.includes('VERONA'));
+  assert.equal(verona?.replyTo, 'desk-verona@example.test');
+  const east = s.emails.find(msg => msg.from.includes('EASTMAD'));
+  assert.equal(east?.replyTo, east?.from);
 });
 
 test('view-as-family applies only for an allowlisted admin while parked', () => {

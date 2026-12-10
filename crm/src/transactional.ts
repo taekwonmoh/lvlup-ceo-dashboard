@@ -456,7 +456,7 @@ async function send(
     const delivered = await deliverOutbound(queueEnv, {
       kind: outboundKindFor(spec.kind),
       channel,
-      locationId: spec.locationId || 'waunakee',
+      locationId: spec.locationId || '',
       to,
       idempotencyKey: outboundIdempotencyKey(outboundKindFor(spec.kind), spec.idempotencyKey, `${channel}:${recipientKey(to)}`),
       hardSuppressed: spec.recipient.hardSuppressed === true,
@@ -477,7 +477,7 @@ async function send(
     if (!delivered.sent) {
       if (delivered.status === 'suppressed') return outcome(spec.kind, 'suppressed', null, 'hard_suppressed');
       if (delivered.status === 'duplicate') return outcome(spec.kind, 'duplicate');
-      if (delivered.status === 'dropped' || delivered.status === 'disabled' || delivered.status === 'deferred') {
+      if (delivered.status === 'dropped' || delivered.status === 'disabled' || delivered.status === 'deferred' || delivered.status === 'skipped') {
         return outcome(spec.kind, delivered.status === 'disabled' ? 'disabled' : 'skipped', channel, delivered.reason);
       }
       const reason = delivered.reason || 'send_error';

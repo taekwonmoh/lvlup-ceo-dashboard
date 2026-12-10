@@ -66,7 +66,9 @@ The log stores kind, channel, school, status, a short reason, and a preview. A s
 | Go Ninja Waunakee | `Go Ninja Waunakee <waunakee@mail.goninjama.com>` |
 | Go Ninja Verona | `Go Ninja Verona <verona@mail.goninjama.com>` |
 
-`RESEND_FROM_WAUNAKEE`, `RESEND_FROM_EASTMAD`, `RESEND_FROM_VERONA`, `RESEND_FROM_DEFOREST`, `RESEND_FROM_GONINJAW`, and `RESEND_FROM_GONINJAV` replace a placeholder. They are not secrets. The domain in the address must be verified in Resend or the send fails.
+`RESEND_FROM_WAUNAKEE`, `RESEND_FROM_EASTMAD`, `RESEND_FROM_VERONA`, `RESEND_FROM_DEFOREST`, `RESEND_FROM_GONINJAW`, and `RESEND_FROM_GONINJAV` replace a placeholder. They are not secrets. The domain in the address must be verified in Resend or the send fails. Journeys, receipts, dunning, reminders, confirmations, and broadcasts all use the From for the member or family's school.
+
+`RESEND_REPLY_TO_<SCHOOL>` (the same six suffixes) is where replies land. When it is unset, replies use that school's From address.
 
 SMS uses, in order, `TWILIO_MESSAGING_SERVICE_SID_<SCHOOL>`, `TWILIO_FROM_<SCHOOL>`, the brand service (`TWILIO_MESSAGING_SERVICE_SID_LVLUP` or `_GONINJA`), then `TWILIO_MESSAGING_SERVICE_SID`. A Messaging Service SID is the 10DLC path. Numbers stay in Twilio. They are not written into this repo or into public website copy.
 
@@ -86,7 +88,8 @@ Non-secret config. Set before either delivery flag is turned on.
 | `TWILIO_ACCOUNT_SID` | `AC...`. Not a secret. |
 | `TWILIO_MESSAGING_SERVICE_SID` and the per-school or per-brand SIDs above | Approved 10DLC routing |
 | `TWILIO_FROM_*` | Only if a school sends from a number instead of a Messaging Service |
-| `RESEND_FROM_*` | Verified From, if it differs from the placeholder |
+| `RESEND_FROM_*` | Verified From, if it differs from the placeholder. Per-school names are `RESEND_FROM_WAUNAKEE`, `EASTMAD`, `VERONA`, `DEFOREST`, `GONINJAW`, and `GONINJAV`. |
+| `RESEND_REPLY_TO_<SCHOOL>` | Inbox for replies at that school. Unset uses the From address. |
 | `CRM_PARKED_ALLOWLIST` | Mike's email and the test SMS recipient, for the test Worker |
 | `TWILIO_INBOUND_WEBHOOK_URL` | Exact URL Twilio signs |
 | `CRM_PUBLIC_BASE_URL`, `UNSUBSCRIBE_MAILTO` | Marketing one-click unsubscribe. These templates are transactional and do not use it. |

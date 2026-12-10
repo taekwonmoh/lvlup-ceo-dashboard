@@ -305,7 +305,7 @@ test('a waiver request is idempotent on its key', async () => {
   const s = senders();
   const store = memStore();
   const deps: TransactionalDeps = { env: ON, emailSender: s.emailSender, smsSender: s.smsSender, store };
-  const waiver = { brand: 'lvlup' as const, waiverLink: 'https://w.example.test/t', idempotencyKey: 'party-77' };
+  const waiver = { brand: 'lvlup' as const, locationId: 'waunakee', waiverLink: 'https://w.example.test/t', idempotencyKey: 'party-77' };
   const first = await sendWaiverRequest(deps, { recipient: PAYER, waiver });
   const second = await sendWaiverRequest(deps, { recipient: PAYER, waiver });
   assert.equal(first.status, 'sent');

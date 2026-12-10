@@ -14,7 +14,7 @@ import { CrmError } from './errors.ts';
 import { sendEmail, isValidEmail, isValidFromAddress, type EmailSender } from './email-send.ts';
 import { sendSms, isValidE164, type SmsSender } from './sms-send.ts';
 import { deliveryRestricted, planDelivery, type DeliveryGuardEnv } from './parked-access.ts';
-import { emailFromForSchool, schoolSender, smsIdentityForSchool } from './school-senders.ts';
+import { emailFromForSchool, emailReplyToForSchool, schoolSender, smsIdentityForSchool } from './school-senders.ts';
 import {
   previewForLog,
   renderOutbound,
@@ -385,12 +385,14 @@ async function putOnWire(
   if (req.channel === 'email') {
     if (!deps.emailSender) throw new CrmError(500, 'email_sender_unavailable', 'No email sender is configured.');
     const from = emailFromForSchool(env, req.locationId);
+    const replyTo = emailReplyToForSchool(env, req.locationId);
     if (!isValidFromAddress(from)) throw new CrmError(400, 'bad_sender', 'A valid from address is required.');
     const sent = await sendEmail(
       gate,
       {
         to,
         from,
+        ...(replyTo ? { replyTo } : {}),
         subject: rendered.subject,
         text: rendered.text,
         kind: req.marketing ? 'marketing' : 'transactional',

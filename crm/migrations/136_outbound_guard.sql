@@ -8,7 +8,7 @@
 -- original_masked stores a masked address such as j***@g***.com or ***-1234
 -- when OUTBOUND_MODE is redirect. It is not a full address and not a number.
 --
--- Additive. Numbered 135. Do not apply this file to a live database other than
+-- Additive. Numbered 136. Do not apply this file to a live database other than
 -- the CRM database this Worker uses. Does not enable charging or delivery.
 
 alter table outbound_message_log add column if not exists original_masked text;

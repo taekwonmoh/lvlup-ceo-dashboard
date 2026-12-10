@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { deliverOutbound, flushDeferred, inQuietHours, quietUntil, type OutboundEnv } from '../src/outbound.ts';
 import { memoryOutboundLog } from '../src/outbound-log.ts';
 import { paymentFailedPlan, renderOutbound } from '../src/outbound-templates.ts';
-import { SCHOOL_SENDERS, emailFromForSchool, smsIdentityForSchool } from '../src/school-senders.ts';
+import { SCHOOL_SENDERS, emailFromForSchool, emailReplyToForSchool, smsIdentityForSchool } from '../src/school-senders.ts';
 import { handleOutbound } from '../src/outbound-routes.ts';
 import { healthBody } from '../worker/src/app.ts';
 import type { Actor } from '../src/auth.ts';
@@ -344,6 +344,44 @@ test('each school has its own from identity and an env override', () => {
   assert.equal(sms.from, '');
   const fallback = smsIdentityForSchool({ TWILIO_MESSAGING_SERVICE_SID_GONINJA: 'MG_goninja_test' }, 'goninjaW');
   assert.equal(fallback.messagingServiceSid, 'MG_goninja_test');
+});
+
+test('each school From is RESEND_FROM_<SCHOOL> and reply-to falls back to that From', () => {
+  const schools: Array<[string, string]> = [
+    ['waunakee', 'WAUNAKEE'],
+    ['eastmad', 'EASTMAD'],
+    ['verona', 'VERONA'],
+    ['deforest', 'DEFOREST'],
+    ['goninjaW', 'GONINJAW'],
+    ['goninjaV', 'GONINJAV'],
+  ];
+  for (const [id, key] of schools) {
+    const from = `${key} <${id}@example.test>`;
+    const reply = `replies-${id}@example.test`;
+    const env = {
+      [`RESEND_FROM_${key}`]: from,
+      [`RESEND_REPLY_TO_${key}`]: reply,
+      RESEND_FROM_LVLUP: 'Brand <brand@example.test>',
+      RESEND_FROM_GONINJA: 'Brand <ninja@example.test>',
+    };
+    assert.equal(emailFromForSchool(env, id), from, id);
+    assert.equal(emailReplyToForSchool(env, id), reply, id);
+    assert.equal(emailReplyToForSchool({ [`RESEND_FROM_${key}`]: from }, id), from, id);
+  }
+});
+
+test('SMS stays on the shared brand sender when a school has no number of its own', () => {
+  const env = {
+    TWILIO_FROM_LVLUP: '+15555550100',
+    TWILIO_MESSAGING_SERVICE_SID: 'MG_shared_test',
+  };
+  const waunakee = smsIdentityForSchool(env, 'waunakee');
+  const verona = smsIdentityForSchool(env, 'verona');
+  const eastmad = smsIdentityForSchool(env, 'eastmad');
+  assert.deepEqual(waunakee, verona);
+  assert.deepEqual(verona, eastmad);
+  assert.equal(waunakee.from, '+15555550100');
+  assert.equal(waunakee.messagingServiceSid, 'MG_shared_test');
 });
 
 test('a per-school messaging service is what the SMS sender receives', async () => {

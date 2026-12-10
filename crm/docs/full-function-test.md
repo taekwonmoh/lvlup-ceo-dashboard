@@ -17,6 +17,8 @@ Every new variable defaults so that nothing is delivered:
 | `OUTBOUND_ALLOWED_RECIPIENTS` | empty | Empty denies every recipient while restricted |
 | `OUTBOUND_REDIRECT_EMAIL` | empty | No redirect inbox. Redirect mode drops email |
 | `OUTBOUND_REDIRECT_PHONE` | empty | No redirect number. Redirect mode drops SMS |
+| `RESEND_FROM_<SCHOOL>` | unset | School From. Suffixes: `WAUNAKEE`, `EASTMAD`, `VERONA`, `DEFOREST`, `GONINJAW`, `GONINJAV` |
+| `RESEND_REPLY_TO_<SCHOOL>` | unset | School reply inbox. Unset uses that school's From |
 | `CRM_PARKED` | `1` on the test copy | Staff sign-in stays on `CRM_PARKED_ALLOWLIST` |
 
 `CRM_PARKED_ALLOWLIST` is only the admin login list. It does not allow a message to be delivered. Delivery uses `OUTBOUND_ALLOWED_RECIPIENTS`.
