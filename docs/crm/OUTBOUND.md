@@ -36,9 +36,11 @@ Providers: Resend (`crm/src/email-resend.ts`) and Twilio (`crm/src/sms-twilio.ts
 
 ## Allowlist while parked or in test
 
-`OUTBOUND_MODE` other than `live`, and `CRM_PARKED=1` even if mode is `live`, deliver only to `CRM_PARKED_ALLOWLIST`. Every other recipient is stored as `dropped` / `allowlist` and is not sent. The list is comma-separated emails and SMS recipients, lowercase. Put Mike's address there. Do not commit it.
+`OUTBOUND_MODE` other than `live`, and `CRM_PARKED=1` even if mode is `live`, deliver only to `OUTBOUND_ALLOWED_RECIPIENTS`. That list is not `CRM_PARKED_ALLOWLIST` (the admin login list). Emails are compared case-insensitively. Phones are normalized to E.164. An empty list denies every recipient. Every other recipient is stored as `dropped` / `allowlist` and is not sent. Do not commit the list.
 
-A second send with the same idempotency key does not go out again.
+`OUTBOUND_MODE=redirect` rewrites every recipient to `OUTBOUND_REDIRECT_EMAIL` or `OUTBOUND_REDIRECT_PHONE`. The target must be on `OUTBOUND_ALLOWED_RECIPIENTS`. A missing target is `dropped` / `redirect_missing`. The subject and body are prefixed with `[TEST for <masked original>]`, and the log stores that mask. Any other non-live mode prefixes `[TEST]`.
+
+A `dropped` or `failed` row does not consume the idempotency key. `sent`, `suppressed`, and `deferred` do. The key is template, entity, and occurrence, so a later class, attempt, or broadcast is a new send. The runbook is [crm/docs/full-function-test.md](../../crm/docs/full-function-test.md).
 
 ## Opt-out, STOP, and HELP
 

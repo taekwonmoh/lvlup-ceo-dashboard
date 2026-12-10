@@ -28,7 +28,7 @@
  */
 import { CrmError } from './errors.ts';
 import { marketingSuppressed } from './automations.ts';
-import { parkedDeliveryAllowed } from './parked-access.ts';
+import { applyTestPrefix, deliveryAllowed, planDelivery, type DeliveryGuardEnv } from './parked-access.ts';
 
 /** The transport contract. A provider adapter implements exactly this. */
 export type SmsMessage = {
@@ -83,7 +83,7 @@ export type SendSmsEnv = {
   AUTOMATION_DELIVERY_ENABLED?: string;
   CRM_PARKED?: string;
   CRM_PARKED_ALLOWLIST?: string;
-};
+} & DeliveryGuardEnv;
 
 export type SendSmsDeps = {
   /** The concrete provider. In prod this is `twilioSender({ ... })`. */
@@ -102,6 +102,9 @@ export type SendSmsResult = {
   sent: true;
   kind: SmsKind;
   providerMessageId: string;
+  /** Set when the message was rewritten to the redirect number. Masked, safe to log. */
+  originalMasked: string | null;
+  deliveredTo: string;
 };
 
 /**
@@ -166,8 +169,16 @@ export async function sendSms(
   if (!req || !isValidE164(req.to)) {
     throw new CrmError(400, 'bad_recipient', 'A valid E.164 recipient phone number is required.');
   }
-  if (!parkedDeliveryAllowed(env, req.to)) {
-    throw new CrmError(403, 'parked_recipient', 'This test copy only messages addresses on the allowlist.');
+  const plan = planDelivery(env, 'sms', req.to);
+  if (plan.action === 'drop') {
+    const code = plan.reason === 'redirect_missing' ? 'redirect_missing' : 'parked_recipient';
+    const message = plan.reason === 'redirect_missing'
+      ? 'Redirect mode has no allowed number for this message.'
+      : 'This copy only messages numbers on the outbound allowlist.';
+    throw new CrmError(403, code, message);
+  }
+  if (!deliveryAllowed(env, plan.to) || !isValidE164(plan.to)) {
+    throw new CrmError(403, 'parked_recipient', 'This copy only messages numbers on the outbound allowlist.');
   }
   if (!String(req.body || '').trim()) {
     throw new CrmError(400, 'sms_body_required', 'An SMS needs a non-empty body.');
@@ -189,6 +200,7 @@ export async function sendSms(
   // The unified hard-suppression store is the authority on an inbound STOP. It is
   // consulted HERE so a STOP is honored on every path — even when a caller passed
   // hardSuppressed:false. A true result blocks every kind, transactional included.
+  // Lookup uses the original number, not a redirect number.
   if (deps && deps.checkSuppressed && (await deps.checkSuppressed(req.to.trim()))) {
     throw new CrmError(403, 'recipient_suppressed', 'This recipient is suppressed and cannot be texted.');
   }
@@ -201,13 +213,13 @@ export async function sendSms(
   //    passed only when the caller set it; otherwise the adapter's configured
   //    messaging service / from-number is used.
   const message: SmsMessage = {
-    to: req.to.trim(),
-    body: req.body,
+    to: plan.to,
+    body: applyTestPrefix(req.body, plan.prefix),
     ...(req.from != null && String(req.from).trim() ? { from: String(req.from).trim() } : {}),
     ...(req.messagingServiceSid != null && String(req.messagingServiceSid).trim()
       ? { messagingServiceSid: String(req.messagingServiceSid).trim() }
       : {}),
   };
   const { providerMessageId } = await deps.sender(message);
-  return { sent: true, kind: req.kind, providerMessageId };
+  return { sent: true, kind: req.kind, providerMessageId, originalMasked: plan.originalMasked, deliveredTo: plan.to };
 }

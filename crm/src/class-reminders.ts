@@ -12,6 +12,9 @@
 import { CrmError } from './errors.ts';
 import { rethrowDb, type Sql } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { noticeDeps, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
+import { isValidEmail } from './email-send.ts';
+import { toE164 } from './automation-run.ts';
 
 export function isClassReminderScanPath(method: string, parts: string[]): boolean {
   return method === 'GET' && parts[0] === 'v1' && parts[1] === 'automations' && parts[2] === 'class-reminders' && parts.length === 3;
@@ -44,6 +47,7 @@ export async function handleClassReminderScan(input: {
   actor: Actor | null;
   search: URLSearchParams;
   pool: Sql;
+  env?: NoticeEnv;
 }): Promise<{ status: number; body: unknown }> {
   if (!input.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(input.actor);
@@ -90,6 +94,7 @@ export async function handleClassReminderScan(input: {
   }
   const classes = Array.from(bySession.values());
   const events = classReminderEvents(classes);
+  const deliveredCount = await queueClassReminders(pool, input.env, events);
 
   return {
     status: 200,
@@ -97,9 +102,68 @@ export async function handleClassReminderScan(input: {
       windowHours: hoursAhead,
       total: events.length,
       classes: classes.map(c => ({ sessionId: c.sessionId, locationId: c.locationId, startsAt: c.startsAt, title: c.title, reminders: c.attendees.length })),
-      // Explicit: a preview of who WOULD be reminded. Nothing is enrolled, sent, or charged.
-      delivered: false as const,
+      delivered: deliveredCount > 0,
       charged: false as const,
     },
   };
+}
+
+async function queueClassReminders(pool: Sql, env: NoticeEnv | undefined, events: ReminderEvent[]): Promise<number> {
+  const mail = env?.EMAIL_DELIVERY_ENABLED === '1';
+  const sms = env?.SMS_DELIVERY_ENABLED === '1';
+  if ((!mail && !sms) || env?.AUTOMATION_DELIVERY_ENABLED !== '1' || !events.length) return 0;
+  const deps = noticeDeps(env);
+  let sent = 0;
+  for (const event of events) {
+    try {
+      const contact = await pool.query(
+        `select m.first_name, g.email, g.phone
+           from members m
+           left join guardian_families gf on gf.family_id = m.family_id
+           left join guardians g on g.id = gf.guardian_id
+          where m.id = $1
+          limit 1`,
+        [event.memberId],
+      );
+      const row = contact.rows[0] as { first_name?: string; email?: string; phone?: string } | undefined;
+      const fields = {
+        memberName: event.firstName || row?.first_name || '',
+        className: 'Class',
+        whenLabel: event.startsAt,
+      };
+      const occurrence = `${event.sessionId}:${event.startsAt}`;
+      if (mail && row?.email && isValidEmail(row.email)) {
+        const notice = await sendMemberNotice(env, {
+          template: 'class_reminder',
+          channel: 'email',
+          locationId: event.locationId,
+          to: row.email,
+          entityId: event.memberId,
+          occurrence,
+          memberId: event.memberId,
+          requiresAutomation: true,
+          fields,
+        }, deps);
+        if (notice.sent) sent += 1;
+      }
+      const phone = toE164(row?.phone);
+      if (sms && phone) {
+        const notice = await sendMemberNotice(env, {
+          template: 'class_reminder',
+          channel: 'sms',
+          locationId: event.locationId,
+          to: phone,
+          entityId: event.memberId,
+          occurrence,
+          memberId: event.memberId,
+          requiresAutomation: true,
+          fields,
+        }, deps);
+        if (notice.sent) sent += 1;
+      }
+    } catch {
+      /* A contact lookup must not fail the preview. */
+    }
+  }
+  return sent;
 }

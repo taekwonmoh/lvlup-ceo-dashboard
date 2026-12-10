@@ -21,6 +21,7 @@ import {
   type TransactionalDeps,
   type TransactionalOutcome,
 } from './transactional.ts';
+import { noticeDeps, sendMemberNotice } from './member-notices.ts';
 
 export type PartyBrand = 'lvlup' | 'goninja';
 export type FullPolicy = 'waitlist' | 'contact_host';
@@ -1810,7 +1811,7 @@ export type CompletePartyBookingResult =
       paymentIntent: { status: 'full_intent'; amountCents: number; charged: false; settled: false };
       receipt: PartyReceiptPayload;
       calendar: string;
-      delivery: { enabled: boolean; sent: false; note: string };
+      delivery: { enabled: boolean; sent: boolean; note: string };
     };
 
 /**
@@ -1846,6 +1847,29 @@ export async function completePartyBooking(
 
   const on = /^\d{4}-\d{2}-\d{2}$/.test(String(opts.on || '')) ? String(opts.on) : chicagoToday();
   const deliveryEnabled = env?.AUTOMATION_DELIVERY_ENABLED === '1';
+  let confirmationSent = false;
+  const mailOn = (env as { EMAIL_DELIVERY_ENABLED?: string } | null | undefined)?.EMAIL_DELIVERY_ENABLED === '1';
+  if (mailOn && loaded.booking.host_email && loaded.booking.location_id) {
+    try {
+      const notice = await sendMemberNotice(env as never, {
+        template: 'party_confirmation',
+        channel: 'email',
+        locationId: String(loaded.booking.location_id),
+        to: loaded.booking.host_email,
+        entityId: String(loaded.booking.booking_key),
+        occurrence: on,
+        fields: {
+          guardianName: String(loaded.booking.host_name || ''),
+          memberName: String(loaded.booking.child_name || loaded.booking.host_name || ''),
+          className: String(loaded.booking.package_name || 'Party'),
+          whenLabel: on,
+        },
+      }, noticeDeps(env as never));
+      confirmationSent = notice.sent;
+    } catch {
+      confirmationSent = false;
+    }
+  }
   return {
     disabled: false,
     status: 'booked',
@@ -1858,8 +1882,10 @@ export async function completePartyBooking(
     calendar: partyBookingCalendar(loaded),
     delivery: {
       enabled: deliveryEnabled,
-      sent: false,
-      note: deliveryEnabled
+      sent: confirmationSent,
+      note: confirmationSent
+        ? 'Party confirmation was handed to the outbound queue.'
+        : deliveryEnabled
         ? 'Delivery is enabled; call deliverPartyBookingReceipt to send. Completion itself never sends.'
         : 'Delivery is gated off (AUTOMATION_DELIVERY_ENABLED). The receipt is built but not sent.',
     },

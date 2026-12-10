@@ -120,7 +120,12 @@ const STEP_DEFS = [
 ];
 const STEP_IDS = [{ id: 'step-e1', step_key: 'e1' }];
 const SETTINGS_ROW = { location_id: 'waunakee', review_url: '', programs: {}, toggles: {}, brand: 'lvlup', name: 'Waunakee' };
-const ON_ENV = { AUTOMATION_DELIVERY_ENABLED: '1', RESEND_FROM_LVLUP: 'LVLUP <hi@lvlup.test>' };
+const ON_ENV = {
+  AUTOMATION_DELIVERY_ENABLED: '1',
+  EMAIL_DELIVERY_ENABLED: '1',
+  OUTBOUND_MODE: 'live',
+  RESEND_FROM_LVLUP: 'LVLUP <hi@lvlup.test>',
+};
 
 type Inserted = { table: 'enrollment' | 'step_run'; status?: string; stepId?: string; rendered?: Record<string, unknown> };
 
@@ -234,7 +239,15 @@ function txSenders() {
   return { emailSender, smsSender, emails, sms };
 }
 
-const TX_ON = { AUTOMATION_DELIVERY_ENABLED: '1', RESEND_FROM_LVLUP: 'LVLUP <noreply@mail.lvlupma.com>' };
+const TX_ON = {
+  AUTOMATION_DELIVERY_ENABLED: '1',
+  EMAIL_DELIVERY_ENABLED: '1',
+  SMS_DELIVERY_ENABLED: '1',
+  OUTBOUND_MODE: 'live',
+  QUIET_HOURS_START: '00:00',
+  QUIET_HOURS_END: '00:00',
+  RESEND_FROM_LVLUP: 'LVLUP <noreply@mail.lvlupma.com>',
+};
 const RECEIPT = {
   brand: 'lvlup' as const, locationId: 'waunakee', locationName: 'Waunakee', amountCents: 6000,
   on: '2026-12-02', invoiceNumber: 'inv-1', transactionId: 'txn_1', last4: 'XXXX4242',

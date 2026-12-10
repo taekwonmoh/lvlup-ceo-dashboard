@@ -17,8 +17,8 @@ import { isValidEmail } from './email-send.ts';
 import { dbOutboundLog } from './outbound-log.ts';
 import type { Queryable } from './message-suppressions.ts';
 import { isSuppressed } from './message-suppressions.ts';
+import { planDelivery } from './parked-access.ts';
 import {
-  allowlisted,
   deliverOutbound,
   emailChannelEnabled,
   flushDeferred,
@@ -65,7 +65,7 @@ function statusBody(env: OutboundEnv) {
   return {
     emailDelivery: emailChannelEnabled(env) ? '1' : '0',
     smsDelivery: smsChannelEnabled(env) ? '1' : '0',
-    outboundMode: env.OUTBOUND_MODE === 'live' ? 'live' : 'test',
+    outboundMode: env.OUTBOUND_MODE === 'live' ? 'live' : env.OUTBOUND_MODE === 'redirect' ? 'redirect' : 'test',
     parked: env.CRM_PARKED === '1',
     restricted: outboundRestricted(env),
     quietHours: {
@@ -145,10 +145,17 @@ export async function handleOutbound(input: {
   if (kind === 'staff_2fa' && channel === 'email' && to.toLowerCase() !== String(who.email || '').toLowerCase()) {
     throw new CrmError(403, 'forbidden', 'A sign-in code is sent only to the signed-in staff address.');
   }
-  // SMS codes stay on the allowlist until a staff mobile lives on the login.
-  // Email codes are the go-live path and follow the signed-in address.
-  if (kind === 'staff_2fa' && channel === 'sms' && !allowlisted(env, to)) {
-    throw new CrmError(403, 'forbidden', 'A texted sign-in code stays on the allowlist.');
+  // SMS codes stay on the outbound allowlist until a staff mobile lives on the login.
+  // Redirect mode may send the code to the redirect number instead.
+  if (kind === 'staff_2fa' && channel === 'sms') {
+    const plan = planDelivery(
+      { ...env, OUTBOUND_MODE: env.OUTBOUND_MODE === 'redirect' ? 'redirect' : 'test', CRM_PARKED: '1' },
+      'sms',
+      to,
+    );
+    if (plan.action === 'drop') {
+      throw new CrmError(403, 'forbidden', 'A texted sign-in code stays on the outbound allowlist.');
+    }
   }
   const memberRaw = input.body.memberId == null || input.body.memberId === '' ? null : str(input.body.memberId, 80);
   if (memberRaw && !isUuid(memberRaw)) throw new CrmError(400, 'bad_member', 'memberId must be a uuid.');

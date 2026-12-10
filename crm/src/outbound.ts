@@ -2,14 +2,18 @@
  * Go-live outbound path for email (Resend) and SMS (Twilio).
  *
  * Flags default off. While the copy is parked or OUTBOUND_MODE is not `live`,
- * only the parked allowlist is delivered. Everyone else is dropped and logged.
+ * only OUTBOUND_ALLOWED_RECIPIENTS is delivered. That list is not the admin
+ * login list. An empty list denies every recipient. OUTBOUND_MODE=redirect
+ * rewrites every recipient to the redirect inbox or number, which must also be
+ * on that list. Everyone else is dropped and logged.
  * Member SMS during quiet hours (21:00–08:00 America/Chicago) is deferred.
  * Staff sign-in codes skip opt-out and quiet hours. Nothing here charges a card.
  */
+import { createHash } from 'node:crypto';
 import { CrmError } from './errors.ts';
 import { sendEmail, isValidEmail, isValidFromAddress, type EmailSender } from './email-send.ts';
 import { sendSms, isValidE164, type SmsSender } from './sms-send.ts';
-import { parkedAllowlist, isParked, type ParkedEnv } from './parked-access.ts';
+import { deliveryRestricted, planDelivery, type DeliveryGuardEnv } from './parked-access.ts';
 import { emailFromForSchool, schoolSender, smsIdentityForSchool } from './school-senders.ts';
 import {
   previewForLog,
@@ -21,11 +25,9 @@ import type { LogEntry, OutboundLog } from './outbound-log.ts';
 
 const CHICAGO = 'America/Chicago';
 
-export type OutboundEnv = ParkedEnv & {
+export type OutboundEnv = DeliveryGuardEnv & {
   EMAIL_DELIVERY_ENABLED?: string;
   SMS_DELIVERY_ENABLED?: string;
-  /** `live` delivers beyond the allowlist. Anything else, including unset, is test. */
-  OUTBOUND_MODE?: string;
   QUIET_HOURS_START?: string;
   QUIET_HOURS_END?: string;
   BILLING_DECLINE_RETRY_DELAY?: string;
@@ -43,6 +45,11 @@ export type OutboundRequest = {
   optedOut?: boolean;
   hardSuppressed?: boolean;
   fields: TemplateFields;
+  /** When set, this copy is sent instead of the built-in template. The guard still applies. */
+  renderedOverride?: { subject: string; text: string; textBody: string };
+  /** Marketing mail also requires a live opt-in. Transactional does not. */
+  marketing?: boolean;
+  marketingOptIn?: boolean;
   now?: Date;
 };
 
@@ -73,14 +80,24 @@ export function smsChannelEnabled(env: OutboundEnv | undefined): boolean {
 
 /** Parked, or any mode other than an explicit live cutover. */
 export function outboundRestricted(env: OutboundEnv | undefined): boolean {
-  if (isParked(env)) return true;
-  return env?.OUTBOUND_MODE !== 'live';
+  return deliveryRestricted(env);
 }
 
-export function allowlisted(env: OutboundEnv | undefined, address: string): boolean {
-  const target = String(address || '').trim().toLowerCase();
-  if (!target) return false;
-  return parkedAllowlist(env?.CRM_PARKED_ALLOWLIST).has(target);
+/**
+ * Idempotency key for one send: template, entity, and occurrence.
+ * A dropped or failed attempt does not consume the key, so a test drop does not
+ * block a later send of that same occurrence. A sent, suppressed, or deferred
+ * row does. A new occurrence (the next class, the next dunning attempt, a new
+ * broadcast) is a different key. Keep it under 160 characters.
+ */
+export function outboundIdempotencyKey(template: string, entityId: string, occurrence: string): string {
+  const parts = [template, entityId, occurrence].map(part => String(part || '').replace(/:/g, '-').trim() || 'none');
+  return parts.join(':').slice(0, 160);
+}
+
+/** Short stable token for a recipient so an idempotency key does not store the address. */
+export function recipientKey(address: string): string {
+  return createHash('sha256').update(String(address || '').trim().toLowerCase()).digest('hex').slice(0, 12);
 }
 
 function parseClock(value: string | undefined, fallback: number): number {
@@ -227,6 +244,7 @@ function baseEntry(req: OutboundRequest, status: LogEntry['status'], reason: str
     notBefore: extra.notBefore ?? null,
     preview: extra.preview ?? null,
     payload: extra.payload ?? null,
+    originalMasked: extra.originalMasked ?? null,
   };
 }
 
@@ -264,10 +282,12 @@ export async function deliverOutbound(
     return result(req, 'disabled', 'delivery_off');
   }
 
-  if (outboundRestricted(env) && !allowlisted(env, to)) {
-    const ok = await writeLog(deps.log, baseEntry(req, 'dropped', 'allowlist'));
+  const plan = planDelivery(env, req.channel, to);
+  if (plan.action === 'drop') {
+    const reason = plan.reason === 'redirect_missing' ? 'redirect_missing' : 'allowlist';
+    const ok = await writeLog(deps.log, baseEntry(req, 'dropped', reason, { originalMasked: plan.originalMasked }));
     if (!ok) return result(req, 'failed', 'log_unavailable');
-    return result(req, 'dropped', 'allowlist');
+    return result(req, 'dropped', reason);
   }
 
   if (req.kind !== 'staff_2fa') {
@@ -292,7 +312,13 @@ export async function deliverOutbound(
   const fields: TemplateFields = { ...req.fields, schoolName: req.fields.schoolName || school.name };
   let rendered;
   try {
-    rendered = renderOutbound(req.kind, fields);
+    rendered = req.renderedOverride && String(req.renderedOverride.text || req.renderedOverride.textBody || '').trim()
+      ? {
+          subject: String(req.renderedOverride.subject || ''),
+          text: String(req.renderedOverride.text || req.renderedOverride.textBody || ''),
+          textBody: String(req.renderedOverride.textBody || req.renderedOverride.text || ''),
+        }
+      : renderOutbound(req.kind, fields);
   } catch (err) {
     const reason = err instanceof CrmError ? err.code : 'bad_template';
     await writeLog(deps.log, baseEntry(req, 'failed', reason));
@@ -307,11 +333,13 @@ export async function deliverOutbound(
     const ok = await writeLog(deps.log, baseEntry(req, 'deferred', 'quiet_hours', {
       notBefore,
       preview,
+      originalMasked: plan.originalMasked,
       payload: {
         to,
         body: rendered.textBody,
         from: identity.from || null,
         messagingServiceSid: identity.messagingServiceSid || null,
+        originalMasked: plan.originalMasked,
       },
     }));
     if (!ok) return result(req, 'failed', 'log_unavailable');
@@ -320,15 +348,20 @@ export async function deliverOutbound(
 
   try {
     const providerMessageId = await putOnWire(env, req, to, rendered, deps);
-    const ok = await writeLog(deps.log, baseEntry(req, 'sent', null, { providerMessageId, preview }));
+    const ok = await writeLog(deps.log, baseEntry(req, 'sent', null, {
+      providerMessageId,
+      preview,
+      originalMasked: plan.originalMasked,
+    }));
     if (!ok) return result(req, 'sent', 'log_unavailable', providerMessageId);
     return result(req, 'sent', null, providerMessageId);
   } catch (err) {
     const reason = err instanceof CrmError ? err.code : 'send_error';
-    if (reason === 'recipient_suppressed' || reason === 'parked_recipient') {
-      const status = reason === 'parked_recipient' ? 'dropped' : 'suppressed';
-      const logged = reason === 'parked_recipient' ? 'allowlist' : 'opt_out';
-      await writeLog(deps.log, baseEntry(req, status, logged, { preview }));
+    if (reason === 'recipient_suppressed' || reason === 'marketing_opt_out' || reason === 'parked_recipient' || reason === 'redirect_missing') {
+      const dropped = reason === 'parked_recipient' || reason === 'redirect_missing';
+      const status = dropped ? 'dropped' : 'suppressed';
+      const logged = reason === 'redirect_missing' ? 'redirect_missing' : dropped ? 'allowlist' : 'opt_out';
+      await writeLog(deps.log, baseEntry(req, status, logged, { preview, originalMasked: plan.originalMasked }));
       return result(req, status, logged);
     }
     await writeLog(deps.log, baseEntry(req, 'failed', reason, { preview }));
@@ -355,8 +388,16 @@ async function putOnWire(
     if (!isValidFromAddress(from)) throw new CrmError(400, 'bad_sender', 'A valid from address is required.');
     const sent = await sendEmail(
       gate,
-      { to, from, subject: rendered.subject, text: rendered.text, kind: 'transactional' },
-      { sender: deps.emailSender },
+      {
+        to,
+        from,
+        subject: rendered.subject,
+        text: rendered.text,
+        kind: req.marketing ? 'marketing' : 'transactional',
+        marketingOptIn: req.marketingOptIn === true,
+        hardSuppressed: req.hardSuppressed === true,
+      },
+      { sender: deps.emailSender, ...(deps.checkSuppressed ? { checkSuppressed: (address: string) => deps.checkSuppressed!('email', address) } : {}) },
     );
     return sent.providerMessageId;
   }
@@ -367,11 +408,13 @@ async function putOnWire(
     {
       to,
       body: rendered.textBody,
-      kind: 'transactional',
+      kind: req.marketing ? 'marketing' : 'transactional',
+      marketingOptIn: req.marketingOptIn === true,
+      hardSuppressed: req.hardSuppressed === true,
       ...(identity.from ? { from: identity.from } : {}),
       ...(identity.messagingServiceSid ? { messagingServiceSid: identity.messagingServiceSid } : {}),
     },
-    { sender: deps.smsSender },
+    { sender: deps.smsSender, ...(deps.checkSuppressed ? { checkSuppressed: (address: string) => deps.checkSuppressed!('sms', address) } : {}) },
   );
   return sent.providerMessageId;
 }
@@ -404,7 +447,8 @@ export async function flushDeferred(
       continue;
     }
     const to = String(row.payload.to || '');
-    if (outboundRestricted(env) && !allowlisted(env, to)) {
+    const plan = planDelivery(env, 'sms', to);
+    if (plan.action === 'drop') {
       try { await deps.log.markDropped(row.id); } catch { /* count it anyway */ }
       counts.dropped += 1;
       continue;

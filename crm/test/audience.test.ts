@@ -592,11 +592,10 @@ test('sendBroadcast: refuses when delivery is off and calls NO sender/fetch', as
     (e: unknown) => e instanceof CrmError && e.code === 'email_delivery_disabled',
   );
   assert.equal(senderCalls, 0);
-  // Even past the gate, there is no live send path in this build.
-  await assert.rejects(
-    sendBroadcast(mock.pool, financeAdmin(), { locationId: 'waunakee', subject: 's' }, { AUTOMATION_DELIVERY_ENABLED: '1' }, { sender }),
-    (e: unknown) => e instanceof CrmError && e.code === 'broadcast_send_not_implemented',
-  );
+  // Automation on, channel flag off: dry run, no provider call.
+  const dry = await sendBroadcast(mock.pool, financeAdmin(), { locationId: 'waunakee', subject: 's' }, { AUTOMATION_DELIVERY_ENABLED: '1' }, { sender });
+  assert.equal((dry.body as { dryRun: boolean; sent: boolean }).dryRun, true);
+  assert.equal((dry.body as { sent: boolean }).sent, false);
   assert.equal(senderCalls, 0);
 });
 

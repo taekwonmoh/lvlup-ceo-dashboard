@@ -22,10 +22,17 @@ export type LogEntry = {
   preview: string | null;
   /** Present only while a quiet-hours SMS is waiting. Service role only. */
   payload: Record<string, unknown> | null;
+  /**
+   * Masked original recipient when OUTBOUND_MODE is redirect (j***@g***.com or ***-1234).
+   * A dropped or failed row does not block a later send of the same key. sent,
+   * suppressed, and deferred do. See outboundIdempotencyKey.
+   */
+  originalMasked?: string | null;
   createdAt?: string;
 };
 
-const BLOCKING = new Set(['sent', 'dropped', 'suppressed', 'deferred']);
+/** sent, suppressed, and deferred consume the key. dropped and failed do not. */
+const BLOCKING = new Set(['sent', 'suppressed', 'deferred']);
 
 export type OutboundLog = {
   findBlocking(kind: string, channel: string, idempotencyKey: string): Promise<LogEntry | null>;
@@ -97,6 +104,7 @@ function view(row: Record<string, unknown>): LogEntry {
     notBefore: row.not_before == null ? null : new Date(String(row.not_before)).toISOString(),
     preview: row.preview == null ? null : String(row.preview),
     payload: row.payload && typeof row.payload === 'object' ? row.payload as Record<string, unknown> : null,
+    originalMasked: row.original_masked == null ? null : String(row.original_masked),
     createdAt: row.created_at == null ? undefined : String(row.created_at),
   };
 }
@@ -107,10 +115,10 @@ export function dbOutboundLog(db: Queryable): OutboundLog {
     async findBlocking(kind, channel, idempotencyKey) {
       const res = await db.query(
         `select id, kind, channel, location_id, status, reason, provider_message_id,
-                idempotency_key, member_id, not_before, preview, payload, created_at
+                idempotency_key, member_id, not_before, preview, payload, original_masked, created_at
            from outbound_message_log
           where kind = $1 and channel = $2 and idempotency_key = $3
-            and status in ('sent', 'dropped', 'suppressed', 'deferred')
+            and status in ('sent', 'suppressed', 'deferred')
           order by created_at desc
           limit 1`,
         [kind, channel, idempotencyKey],
@@ -121,8 +129,8 @@ export function dbOutboundLog(db: Queryable): OutboundLog {
       await db.query(
         `insert into outbound_message_log
            (kind, channel, location_id, status, reason, provider_message_id,
-            idempotency_key, member_id, not_before, preview, payload)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)`,
+            idempotency_key, member_id, not_before, preview, payload, original_masked)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12)`,
         [
           entry.kind,
           entry.channel,
@@ -135,13 +143,14 @@ export function dbOutboundLog(db: Queryable): OutboundLog {
           entry.notBefore,
           entry.preview,
           entry.payload ? JSON.stringify(entry.payload) : null,
+          entry.originalMasked || null,
         ],
       );
     },
     async due(nowIso) {
       const res = await db.query(
         `select id, kind, channel, location_id, status, reason, provider_message_id,
-                idempotency_key, member_id, not_before, preview, payload, created_at
+                idempotency_key, member_id, not_before, preview, payload, original_masked, created_at
            from outbound_message_log
           where status = 'deferred' and not_before <= $1::timestamptz
           order by not_before

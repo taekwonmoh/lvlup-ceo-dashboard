@@ -34,6 +34,11 @@ import type { DunningRecord } from '../src/dunning-run.ts';
 
 const ON = {
   AUTOMATION_DELIVERY_ENABLED: '1',
+  EMAIL_DELIVERY_ENABLED: '1',
+  SMS_DELIVERY_ENABLED: '1',
+  OUTBOUND_MODE: 'live',
+  QUIET_HOURS_START: '00:00',
+  QUIET_HOURS_END: '00:00',
   RESEND_FROM_LVLUP: 'LVLUP <noreply@mail.lvlupma.com>',
   RESEND_FROM_GONINJA: 'Go Ninja <noreply@mail.goninja.com>',
   TWILIO_FROM_LVLUP: '+16085550000',

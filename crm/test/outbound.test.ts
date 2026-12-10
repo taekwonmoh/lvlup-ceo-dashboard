@@ -48,6 +48,7 @@ function env(extra: OutboundEnv = {}): OutboundEnv {
     SMS_DELIVERY_ENABLED: '0',
     OUTBOUND_MODE: 'test',
     CRM_PARKED_ALLOWLIST: `${MIKE},${MIKE_SMS}`,
+    OUTBOUND_ALLOWED_RECIPIENTS: `${MIKE},${MIKE_SMS}`,
     BILLING_DECLINE_RETRY_DELAY: '3d',
     ...extra,
   };
