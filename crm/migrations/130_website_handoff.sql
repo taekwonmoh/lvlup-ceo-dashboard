@@ -1,7 +1,12 @@
 -- Website handoff tables for the GymDesk links the public sites still use.
+-- Numbered 130. The next migration must be 131_*.
+-- 129 is crm/migrations/129_due_line_method_fallback.sql. The test copy already
+-- recorded that filename, so this file keeps a new name and the runner applies it.
 -- Apply only on the CRM test copy. Do not apply this file to Supabase project
 -- xxyndswrierztzdbjvrd or any other live database. Do not deploy it.
 -- These tables do not store a card number. Checkout rows stay sandbox.
+-- Every statement is idempotent (create table if not exists, enable row level
+-- security, revoke). A second run does not change an existing table.
 
 create table if not exists website_contact_messages (
   id uuid primary key default gen_random_uuid(),

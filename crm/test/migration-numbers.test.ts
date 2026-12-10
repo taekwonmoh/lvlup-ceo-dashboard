@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { migrationsDir } from '../src/migrate.ts';
+import { diffMigrations, migrationsDir } from '../src/migrate.ts';
 import {
   GRANDFATHERED_DUPLICATE_FILES,
   newDuplicateMigrationFiles,
@@ -32,6 +32,17 @@ test('a new file that reuses a migration number is rejected', () => {
     ['901_one.sql', '901_two.sql'],
   );
   assert.deepEqual(newDuplicateMigrationFiles([...names, '900_unique_number.sql']), []);
+});
+
+test('the website handoff migration is 130 so a recorded 129 still applies it', () => {
+  const names = sqlNames(migrationsDir);
+  assert.equal(names.includes('130_website_handoff.sql'), true);
+  assert.equal(names.includes('129_website_handoff.sql'), false);
+  assert.deepEqual(names.filter(name => name.startsWith('129_')), ['129_due_line_method_fallback.sql']);
+  const recorded = names.filter(name => name !== '130_website_handoff.sql');
+  const diff = diffMigrations(names, recorded);
+  assert.deepEqual(diff.pending, ['130_website_handoff.sql']);
+  assert.deepEqual(diff.unknownApplied, []);
 });
 
 test('the grandfathered duplicate groups are exactly those four numbers', () => {
