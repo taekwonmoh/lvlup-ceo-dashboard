@@ -119,7 +119,7 @@ Student keys in the wild:
 | `linkLog` | Self-serve link events. |
 | `authConfig/strict` | When true, the home bar says sign-in is required. |
 
-Curriculum videos, cycle themes (Honesty, Self-Esteem, and the rest), and the belt-journey UI are **in the website**, not in GymDesk. GymDesk rank is only a string (`gymdeskRank`) next to our own belt data. The red/black tracker uses four stripes (`blue`, `black`, `silver`, `gold`) and emails via `/api/bb-stripe-alert` and `/api/bb-approved-alert`.
+Cycle themes (Honesty, Self-Esteem, and the rest) and the belt-journey UI still live on the members site. The curriculum videos from that site, pinned at `taekwonmoh/lvlupma-website` `4b4186f6302db1cb27a7c7c5438199c8b6b68ebd`, are copied in as Vimeo ids (`crm/migrations/132_curriculum_video_catalog.sql` and `crm/src/curriculum-catalog.ts`): 66 cycle clips and 309 all-cycle videos, plus 16 Coming Soon placeholders. Player URLs keep `texttrack=false`. Cycle 1, Mini Tigers, and Go Ninja are still empty. GymDesk rank is only a string (`gymdeskRank`) next to our own belt data. The red/black tracker uses four stripes (`blue`, `black`, `silver`, `gold`) and emails via `/api/bb-stripe-alert` and `/api/bb-approved-alert`.
 
 Events the members app shows are shared with the dashboard in intent (`ceo/events`). The dashboard’s event REST client still targets `va-dashboard-bf7ca`. That split should be confirmed before events move into the CRM.
 
