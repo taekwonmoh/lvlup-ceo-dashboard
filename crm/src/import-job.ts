@@ -97,7 +97,7 @@ export type StagingMember = {
 export type StagingRejection = {
   row: number;
   memberId: string;
-  reason: 'blank_member_id' | 'unknown_frequency' | 'bad_discount' | 'missing_bill_date' | 'missing_payment_method' | 'unknown_payment_method';
+  reason: 'blank_member_id' | 'unknown_frequency' | 'missing_frequency' | 'missing_name' | 'member_not_on_roster' | 'bad_discount' | 'missing_bill_date' | 'missing_payment_method' | 'unknown_payment_method';
   message: string;
   location: string;
   plan: string;
@@ -514,7 +514,21 @@ export function parseStagingImport(text: string): { members: StagingMember[]; re
       });
       return;
     }
-    if (!firstName) return;
+    if (!firstName) {
+      const billableFile = frequencyHeader || header.includes('member_name') || header.includes('member name');
+      if (billableFile) {
+        rejected.push({
+          row: rowNumber,
+          memberId,
+          reason: 'missing_name',
+          message: `Row ${rowNumber} has GymDesk member id ${memberId} and no member name. The recurring line was not imported and no billing schedule was written.`,
+          location: locationName,
+          plan,
+          email,
+        });
+      }
+      return;
+    }
     if (!/^\d{4,12}$/.test(memberId)) throw new Error('member_id must be the numeric GymDesk id');
     const typeRaw = cell(row, header, 'type').toLowerCase();
     if (typeRaw === 'visitor') {
@@ -575,6 +589,18 @@ export function parseStagingImport(text: string): { members: StagingMember[]; re
       return;
     }
     let billingCadence: RecurringCadence | null = null;
+    if (frequency.present && !frequency.value.trim()) {
+      rejected.push({
+        row: rowNumber,
+        memberId,
+        reason: 'missing_frequency',
+        message: `Row ${rowNumber} for member ${memberId} has a blank billing frequency. No billing schedule was written, and the row was not stored as every 4 weeks.`,
+        location: locationName,
+        plan,
+        email,
+      });
+      return;
+    }
     if (frequency.present) {
       try {
         billingCadence = parseBillingFrequency(frequency.value);
@@ -838,7 +864,18 @@ export function applyGymdeskSchedules(input: {
       return;
     }
     const sibling = located[0] || members.find(member => member.memberId === memberId);
-    if (!sibling) return;
+    if (!sibling) {
+      rejected.push({
+        row: rowNumber,
+        memberId,
+        reason: 'member_not_on_roster',
+        message: `Row ${rowNumber} is a billing schedule for member ${memberId} who is not on the member roster. No billing schedule was written.`,
+        location: schedule.locationName || schedule.locationId,
+        plan: planName,
+        email: '',
+      });
+      return;
+    }
     const copy: StagingMember = {
       ...sibling,
       locationId: schedule.locationId || sibling.locationId,
@@ -1397,6 +1434,20 @@ export type HouseholdContactsSummary = {
   contactOutcomes: EmergencyContactLoadOutcome[];
 };
 
+/** Check-in ref stored on imported_checkins. Same formula the attendance load writes. */
+export function importedCheckinRef(row: {
+  memberId: string;
+  locationId: string;
+  date: string;
+  className?: string;
+  program?: string;
+  checkinTime?: string;
+}): string {
+  const classSlug = slug(row.className || row.program || 'class');
+  if (row.checkinTime) return `ci:${row.locationId}:${row.memberId}:${row.date}:${row.checkinTime}:${classSlug}`;
+  return `ci:${row.memberId}:${row.date}:${classSlug}`;
+}
+
 /** Lowercase, collapse every non-alphanumeric run to a single dash, trim dashes. */
 function slug(value: string): string {
   return String(value || '')
@@ -1631,8 +1682,9 @@ export async function importHouseholdsAndContacts(client: Db, input: {
 //   - The first CRM draft (crm_next_bill_on) is derived with the SAME cutover-safe
 //     stepper the member load uses (billing.ts importedNextBillOn): a date already
 //     on/after cutover is kept exactly; an earlier date is stepped one cadence at
-//     a time to the first date on/after cutover, so no cycle is skipped and no
-//     period is double-billed. It is never recomputed by any other path.
+//     a time to the first date on/after cutover. A stepped date is never earlier
+//     than GymDesk's next payment when that date is already on or after cutover.
+//     An override that ignores GymDesk's next draft may still use its own date.
 //
 // Reconciliation: where the authoritative schedule disagrees with the value the
 // member load already stored on the membership (amount, cadence, or next-bill),
@@ -1779,10 +1831,13 @@ export async function importBillingSchedules(client: Db, input: {
          limit 1`,
         [id, locationId],
       );
-    if (input.matchLine && found.rows.length !== 1) {
+    if (input.matchLine && found.rows.length === 0) {
       membershipCache.set(key, null);
       return null;
     }
+    // More than one membership with the same plan still gets a schedule, on the
+    // latest start date. Skipping every row left active recurring memberships
+    // with no billing schedule.
     const row = found.rows[0];
     const resolved: ResolvedMembership | null = row
       ? {
@@ -1870,12 +1925,17 @@ export async function importBillingSchedules(client: Db, input: {
     const chosen = s.rateEffectiveOn && /^\d{4}-\d{2}-\d{2}$/.test(s.rateEffectiveOn) && s.rateEffectiveOn >= cutover
       ? s.rateEffectiveOn
       : null;
-    const crmNextBillOn = chosen || importedNextBillOn({
+    let crmNextBillOn = chosen || importedNextBillOn({
       cadence,
       nextPaymentOn: gymdeskNextBillOn,
       cutover,
       anchorDay: s.anchorDay,
     });
+    // A rate file's first charge may not pull the draft earlier than GymDesk.
+    // An override that ignores GymDesk's next draft is the exception.
+    if (!s.ignoreGymdeskNext && gymdeskNextBillOn && gymdeskNextBillOn >= cutover && crmNextBillOn && crmNextBillOn < gymdeskNextBillOn) {
+      crmNextBillOn = gymdeskNextBillOn;
+    }
 
     // Reconcile against what the member load already stored on the membership.
     // The membership is authoritative-for-comparison only; we never overwrite it.
@@ -2929,6 +2989,8 @@ export async function importAttendanceAndRankHistory(client: Db, input: {
   rankRejected?: ExportRejection[];
   /** Approved GymDesk belt labels. Unmapped labels stay on the row with resolved false. */
   rankLabelMap?: RankLabelMap;
+  /** Update a check-in whose GymDesk ref already exists, instead of skipping it. */
+  refresh?: boolean;
 }): Promise<AttendanceRankHistorySummary> {
   await client.query(`select crm_private.set_actor('import', '', '')`);
 
@@ -3010,10 +3072,14 @@ export async function importAttendanceAndRankHistory(client: Db, input: {
       // The check-in's own school (where they trained) is authoritative; fall back
       // to the member's home school so the row always has a valid location.
       const locationId = c.locationId || member.locationId;
-      const classSlug = slug(c.className || c.program || 'class');
-      const ref = c.checkinTime
-        ? `ci:${locationId}:${memberId}:${c.date}:${c.checkinTime}:${classSlug}`
-        : `ci:${memberId}:${c.date}:${classSlug}`;
+      const ref = importedCheckinRef({
+        memberId,
+        locationId,
+        date: c.date,
+        className: c.className,
+        program: c.program,
+        checkinTime: c.checkinTime,
+      });
       const next = {
         location_id: locationId,
         member_id: member.id,
@@ -3027,17 +3093,30 @@ export async function importAttendanceAndRankHistory(client: Db, input: {
       const prev = existingByRef.get(ref);
       let outcome: CheckinOutcome;
       if (!prev) {
-        await client.query(
+        const insertedCheckin = await client.query(
           `insert into imported_checkins
              (location_id, gymdesk_member_id, member_id, family_id, gymdesk_ref,
               checkin_on, class_name, program, instructor)
            values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-           on conflict (gymdesk_ref) do nothing`,
+           on conflict (gymdesk_ref) do nothing
+           returning gymdesk_ref`,
           [
             next.location_id, memberId, next.member_id, next.family_id, ref,
             next.checkin_on, next.class_name, next.program, next.instructor,
           ],
         );
+        if (!insertedCheckin.rowCount && input.refresh) {
+          await client.query(
+            `update imported_checkins set
+               location_id = $2, gymdesk_member_id = $3, member_id = $4, family_id = $5,
+               checkin_on = $6, class_name = $7, program = $8, instructor = $9, imported_at = now()
+             where gymdesk_ref = $1`,
+            [
+              ref, next.location_id, memberId, next.member_id, next.family_id,
+              next.checkin_on, next.class_name, next.program, next.instructor,
+            ],
+          );
+        }
         outcome = 'inserted';
         checkinsInserted += 1;
       } else if (!checkinRowMatches(prev, next)) {

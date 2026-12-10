@@ -235,7 +235,7 @@ test('reconcile stays per merchant account and does not require a member id', ()
   assert.match(gates.blankMemberIdRows[0].message, /blank/);
 });
 
-test('next payment date anchors every cadence, and last_paid_on wins', () => {
+test('next payment date anchors every cadence, and last_paid_on does not draft earlier', () => {
   const before = [
     { cadence: 'weekly' as const, next: '2026-12-18', expect: '2027-01-01' },
     { cadence: 'every_2_weeks' as const, next: '2026-12-11', expect: '2027-01-08' },
@@ -264,12 +264,17 @@ test('next payment date anchors every cadence, and last_paid_on wins', () => {
     cadence: 'monthly',
     lastPaidOn: '2026-12-10',
     nextPaymentOn: '2027-01-20',
-  }), '2027-01-10');
+  }), '2027-01-20');
   assert.equal(importedNextBillOn({
     cadence: 'every_6_months',
     lastPaidOn: '2026-01-01',
     nextPaymentOn: '2027-03-01',
-  }), '2027-01-01');
+  }), '2027-03-01');
+  assert.equal(importedNextBillOn({
+    cadence: 'yearly',
+    lastPaidOn: '2026-01-01',
+    nextPaymentOn: '2028-01-01',
+  }), '2028-01-01');
   assert.equal(importedNextBillOn({
     cadence: 'weekly',
     lastPaidOn: '2027-01-05',
@@ -313,7 +318,7 @@ test('next payment date anchors every cadence, and last_paid_on wins', () => {
   assert.equal(parsed.members.find(row => row.memberId === '90002007')?.nextBillOn, '2027-03-01');
   assert.equal(scheduled['90002007'], '2027-03-01');
   assert.equal(parsed.members.find(row => row.memberId === '90002008')?.lastPaidOn, '2026-12-10');
-  assert.equal(scheduled['90002008'], '2027-01-10');
+  assert.equal(scheduled['90002008'], '2027-01-20');
 
   const billOn = parseStagingImport([
     'member_id,first_name,last_name,email,location,plan,amount,frequency,next_bill_on,payment_method',

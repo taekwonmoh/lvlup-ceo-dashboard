@@ -285,6 +285,8 @@ export type BillingScheduleRow = {
   rate2027Cents?: number | null;
   rateSource?: string;
   rateEffectiveOn?: string | null;
+  /** An explicit override may draft before GymDesk's next payment. */
+  ignoreGymdeskNext?: boolean;
 };
 
 export function parseBillingSchedulesCsv(text: string): ParseResult<BillingScheduleRow> {

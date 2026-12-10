@@ -14,6 +14,7 @@ import {
   importHouseholdsAndContacts,
   importStaging,
   supersedeImportedMemberships,
+  importedCheckinRef,
   parseStagingImport,
   unmappedRankLabels,
   type StagingHold,
@@ -48,6 +49,16 @@ import {
 } from './gymdesk-rank-map.ts';
 import { privateInputRefusal } from './private-path.ts';
 import { loadConfirmRefusal, targetRefusal } from './test-copy-guard.ts';
+import {
+  applyHistoryRemovals,
+  checkinFingerprint,
+  planSchoolRefresh,
+  readHistorySnapshot,
+  refreshCountLines,
+  refreshCounts,
+  type HistoryIncoming,
+  type HistoryRefreshPlan,
+} from './gymdesk-refresh.ts';
 
 export type LoadTier = 'parked' | 'full';
 
@@ -69,6 +80,8 @@ export type GymdeskLoadOptions = {
   loadConfirm?: string;
   recurringPath?: string;
   rankMapPath?: string;
+  /** Upsert GymDesk history and drop rows this export no longer has, per school. */
+  refresh?: boolean;
 };
 
 type Db = {
@@ -220,6 +233,7 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
       loadConfirm: options.loadConfirm,
       recurringPath: options.recurringPath,
       rankMapPath: options.rankMapPath,
+      refresh: options.refresh,
     });
   }
   let read: { files: FileText[]; cardLike: number; scrubbedCells: number };
@@ -362,6 +376,41 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
     rankMapRows: rankLabelMap.rows.length,
   };
 
+  const refreshLines: string[] = [];
+  const historyIncoming = flatHistoryIncoming(
+    archivePlan,
+    checkins.rows.map(row => ({ ...row, locationId: schoolOf(row.memberId, row.locationId) })),
+    schoolSet(parsed.members.map(member => member.locationId), []),
+  );
+  if (options.refresh && !options.commit) {
+    if (!options.databaseUrl) {
+      refreshLines.push('refresh: database not read');
+    } else {
+      const refusal = targetRefusal(options.databaseUrl, options.expectHost);
+      if (refusal) return { code: 1, text: `refused: ${refusal}\n` };
+      const pool = new pg.Pool({ connectionString: options.databaseUrl, max: 1 });
+      try {
+        const client = await pool.connect();
+        try {
+          await client.query('begin');
+          await client.query('set transaction read only');
+          for (const item of historyIncoming) {
+            const plan = planSchoolRefresh(await readHistorySnapshot(client, item.school), item.incoming);
+            Object.assign(counts, prefixedRefresh(item.school, plan));
+            refreshLines.push(`refresh.school: ${item.school}`, ...refreshCountLines(plan));
+          }
+          await client.query('rollback');
+        } finally {
+          client.release();
+        }
+      } catch {
+        return { code: 1, text: 'refresh read failed\n' };
+      } finally {
+        await pool.end();
+      }
+    }
+  }
+
   if (options.commit) {
     const refusal = targetRefusal(options.databaseUrl, options.expectHost);
     if (refusal) return { code: 1, text: `refused: ${refusal}\n` };
@@ -370,6 +419,13 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
     const pool = new pg.Pool({ connectionString: options.databaseUrl, max: 2 });
     try {
       const loaded = await withTx(pool, async client => {
+        const refreshPlans: { school: string; plan: HistoryRefreshPlan }[] = [];
+        if (options.refresh) {
+          for (const item of historyIncoming) {
+            const plan = planSchoolRefresh(await readHistorySnapshot(client, item.school), item.incoming);
+            refreshPlans.push({ school: item.school, plan });
+          }
+        }
         const staging = await importStaging(client, {
           members: parsed.members,
           profiles: [],
@@ -398,6 +454,7 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
             checkinRejected: checkins.rejected,
             rankRejected: ranks.rejected,
             rankLabelMap,
+            refresh: options.refresh,
           })
           : null;
         if (rankLabelMap.rows.length) await saveRankLabelMap(client, rankLabelMap.rows);
@@ -413,10 +470,19 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
           optOuts: optOuts.rows,
           checkins: checkins.rows,
           ranks: ranks.rows,
-        });
-        return { staging, household, schedule, balance, history, archive };
+        }, { refresh: options.refresh });
+        for (const item of refreshPlans) {
+          await applyHistoryRemovals(client, item.school, item.plan);
+          Object.assign(counts, prefixedRefresh(item.school, item.plan));
+          refreshLines.push(`refresh.school: ${item.school}`, ...refreshCountLines(item.plan));
+        }
+        const scheduleSkips = schedule?.outcomes.filter(row => row.outcome === 'skipped') || [];
+        return { staging, household, schedule, balance, history, archive, scheduleSkips: scheduleSkips.length };
       });
       Object.assign(counts, numericCounts(loaded, 'loaded'));
+      for (const row of loaded.schedule?.outcomes.filter(item => item.outcome === 'skipped') || []) {
+        refreshLines.push(`scheduleSkip ${row.memberId} ${row.reason || 'skipped'}`);
+      }
     } catch {
       return { code: 1, text: 'load failed\n' };
     } finally {
@@ -447,9 +513,55 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
     `sha256: ${manifest.sha256}`,
     ...Object.keys(counts).sort().map(key => `${key}: ${counts[key]}`),
     ...summaryLines(schoolSummary),
+    ...refreshLines,
     `blankMemberIdRows: ${blankRows.join(',')}`,
   ];
   return { code: 0, text: lines.join('\n') + '\n' };
+}
+
+function prefixedRefresh(school: string, plan: HistoryRefreshPlan): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [key, value] of Object.entries(refreshCounts(plan))) out[`${school}.${key}`] = value;
+  return out;
+}
+
+function blankIncoming(): HistoryIncoming {
+  return { payments: [], bookings: [], checkins: [], formerCheckins: [], leads: [], proShop: [] };
+}
+
+function flatHistoryIncoming(
+  plan: {
+    payments: { locationId: string; ref: string; status: string }[];
+    bookings: { locationId: string; ref: string; status: string }[];
+    leads: { locationId: string; leadId: string; status: string }[];
+    proShop: { locationId: string; ref: string; status: string }[];
+    formerCheckins: { locationId: string; ref: string; checkinOn: string; className: string }[];
+    otherCheckins?: { locationId: string; ref: string; checkinOn: string; className: string }[];
+  },
+  checkins: { memberId: string; locationId: string; date: string; className: string; program: string; checkinTime?: string }[],
+  schools: string[],
+): { school: string; incoming: HistoryIncoming }[] {
+  return schools.filter(Boolean).map(school => {
+    const incoming = blankIncoming();
+    for (const row of plan.payments) if (row.locationId === school) incoming.payments.push({ key: row.ref, status: row.status });
+    for (const row of plan.bookings) if (row.locationId === school) incoming.bookings.push({ key: row.ref, status: row.status });
+    for (const row of plan.leads) if (row.locationId === school) incoming.leads.push({ key: row.leadId, status: row.status });
+    for (const row of plan.proShop) if (row.locationId === school) incoming.proShop.push({ key: row.ref, status: row.status });
+    for (const row of plan.formerCheckins) {
+      if (row.locationId === school) incoming.formerCheckins.push({ key: row.ref, status: checkinFingerprint(row.checkinOn, row.className) });
+    }
+    for (const row of plan.otherCheckins || []) {
+      if (row.locationId === school) incoming.checkins.push({ key: row.ref, status: checkinFingerprint(row.checkinOn, row.className) });
+    }
+    for (const row of checkins) {
+      if ((row.locationId || '') !== school) continue;
+      incoming.checkins.push({
+        key: importedCheckinRef(row),
+        status: checkinFingerprint(row.date, row.className),
+      });
+    }
+    return { school, incoming };
+  });
 }
 
 function hashedFiles(files: FileText[], rankMapText: string): FileText[] {

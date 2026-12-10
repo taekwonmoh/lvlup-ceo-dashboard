@@ -34,6 +34,7 @@ import {
   importAccountBalances,
   importAttendanceAndRankHistory,
   importBillingSchedules,
+  importedCheckinRef,
   importStaging,
   importVisitors,
   supersedeImportedMemberships,
@@ -52,17 +53,27 @@ import {
   type RankLabelMap,
 } from './gymdesk-rank-map.ts';
 import { importGymdeskArchive, planGymdeskArchive, type ArchiveDirectoryPerson, type ArchiveMember } from './mig-capture.ts';
+import {
+  applyHistoryRemovals,
+  checkinFingerprint,
+  planSchoolRefresh,
+  readHistorySnapshot,
+  refreshCountLines,
+  refreshCounts,
+  type HistoryIncoming,
+} from './gymdesk-refresh.ts';
 import { expandLinkedMemberIds, householdsAtSchool, importPaymentCrosswalk, parsePaymentCrosswalk } from './payment-link.ts';
 import { insideGitWorkTree, privateInputRefusal } from './private-path.ts';
 import { applyRateOverlay, parseRateCsv, readRateFile, rateDiffCsv, type LiveLine } from './rate-overlay.ts';
 import { ALLOWED_DIRECT_HOST, loadConfirmRefusal, markerRefusal, targetRefusal } from './test-copy-guard.ts';
 
-export const GYMDESK_LOAD_VERSION = '2026-12-08';
+export const GYMDESK_LOAD_VERSION = '2026-12-10';
 
 const SKIP_REASONS = new Set([
   'blank_person_id', 'person_not_in_export', 'status_not_history', 'dedup_same_class_same_day',
   'dedup_duplicate_invoice', 'rank_promotions_ids_only', 'no_target_in_scope', 'stopped_line',
-  'member_not_live', 'blank_member_id', 'unknown_frequency', 'missing_bill_date',
+  'member_not_live', 'blank_member_id', 'unknown_frequency', 'missing_frequency', 'missing_name',
+  'missing_bill_date', 'no_billing_schedule',
   'missing_payment_method', 'unknown_payment_method', 'bad_discount', 'zero_amount_line',
   'override_ambiguous', 'card_like', 'unsafe_text', 'phone_invalid',
 ]);
@@ -87,6 +98,8 @@ export type FullExportOptions = {
   recurringPath?: string;
   /** Approved belt labels. The file stays outside git. */
   rankMapPath?: string;
+  /** Upsert GymDesk history and reconcile rows the new export no longer has. */
+  refresh?: boolean;
 };
 
 type Skip = { entity: string; sourceFile: string; row: number; reason: string; gymdeskId: string };
@@ -290,7 +303,7 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
       blankMemberIds += 1;
       skips.push({ entity: 'billing', sourceFile: 'recurring.csv', row: rejected.row, reason: 'blank_member_id', gymdeskId: '' });
     } else if (SKIP_REASONS.has(rejected.reason)) {
-      skips.push({ entity: 'billing', sourceFile: 'recurring.csv', row: rejected.row, reason: rejected.reason, gymdeskId: '' });
+      skips.push({ entity: 'billing', sourceFile: 'recurring.csv', row: rejected.row, reason: rejected.reason, gymdeskId: rejected.memberId || '' });
     }
   }
   for (const member of recurring.members) {
@@ -380,6 +393,23 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
       noRecurring += 1;
       if (adapted.labeledMembershipIds.includes(member.memberId)) noRecurringLabeled += 1;
     }
+  }
+  const rejectedRecurring = new Map(recurring.rejected.filter(row => row.memberId).map(row => [row.memberId, row]));
+  const linedIds = new Set(overlay.applied.map(line => line.memberId));
+  for (const member of staged) {
+    if (member.status !== 'active' && member.status !== 'hold') continue;
+    if (member.billingCadence && linedIds.has(member.memberId)) continue;
+    const rejected = rejectedRecurring.get(member.memberId);
+    const hadRecurring = recurring.members.some(row => row.memberId === member.memberId);
+    if (!rejected && !hadRecurring) continue;
+    if (linedIds.has(member.memberId)) continue;
+    skips.push({
+      entity: 'billing',
+      sourceFile: 'recurring.csv',
+      row: rejected?.row || 0,
+      reason: 'no_billing_schedule',
+      gymdeskId: member.memberId,
+    });
   }
 
   const people: ArchiveDirectoryPerson[] = [
@@ -486,6 +516,7 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
     ranks: ranks.rows.length,
     rankUnmapped: 0,
     rankMapRows: rankLabelMap.rows.length,
+    scheduleGaps: skips.filter(row => row.reason === 'no_billing_schedule').length,
     siblingFamilies: siblingFamilyCount(overlay.applied, rosterMap),
     frozenOpen: staged.filter(member => member.frozenOpen).length,
     skipped: skips.length,
@@ -565,6 +596,35 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
   }
   if (acceptanceFailed) return { code: 1, text: report(manifest, counts, summaryLines(schoolSummary)) };
 
+  const loadNotes: string[] = [];
+  const historyIncoming = fullHistoryIncoming(school, archive, checkins.rows, people);
+  if (options.refresh && !options.commit) {
+    if (!options.databaseUrl) {
+      loadNotes.push('refresh: database not read');
+    } else {
+      const refusal = targetRefusal(options.databaseUrl, options.expectHost);
+      if (refusal) return { code: 1, text: `refused: ${refusal}\n` };
+      const pool = new pg.Pool({ connectionString: options.databaseUrl, max: 1 });
+      try {
+        const client = await pool.connect();
+        try {
+          await client.query('begin');
+          await client.query('set transaction read only');
+          const plan = planSchoolRefresh(await readHistorySnapshot(client, school), historyIncoming);
+          Object.assign(counts, refreshCounts(plan));
+          loadNotes.push(...refreshCountLines(plan));
+          await client.query('rollback');
+        } finally {
+          client.release();
+        }
+      } catch {
+        return { code: 1, text: 'refresh read failed\n' };
+      } finally {
+        await pool.end();
+      }
+    }
+  }
+
   if (options.commit) {
     const refusal = targetRefusal(options.databaseUrl, options.expectHost);
     if (refusal) return { code: 1, text: `refused: ${refusal}\n` };
@@ -581,12 +641,15 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
       const client = await pool.connect();
       try {
         await client.query('begin');
+        const refreshPlan = options.refresh
+          ? planSchoolRefresh(await readHistorySnapshot(client, school), historyIncoming)
+          : null;
         const liveMembers = staged.filter(member => member.status === 'active' || member.status === 'hold');
         const stagedLoad = await importStaging(client, { members: liveMembers, profiles: [], holds: [], waivers: [], rejected: roster.rejected });
         await supersedeImportedMemberships(client, stagedLoad.keptByLocation);
         await importVisitors(client, roster.visitors.map(visitor => ({ ...visitor, locationId: school })));
         if (options.tier === 'full') {
-          await importBillingSchedules(client, {
+          const scheduleLoad = await importBillingSchedules(client, {
             schedules: overlay.applied.map(line => ({
               memberId: line.memberId,
               planName: line.override?.plan || line.plan,
@@ -603,9 +666,15 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
               rate2027Cents: line.rate2027Cents,
               rateSource: line.rateSource,
               rateEffectiveOn: line.rateEffectiveOn,
+              ignoreGymdeskNext: line.ignoreGymdeskNext,
             })),
             matchLine: true,
           });
+          for (const row of scheduleLoad.outcomes) {
+            if (row.outcome !== 'skipped') continue;
+            loadNotes.push(`scheduleSkip ${row.memberId} ${row.reason || 'skipped'}`);
+          }
+          counts.scheduleSkipped = scheduleLoad.skipped;
         }
         const liveCheckins = checkins.rows.filter(row => people.some(person => person.kind === 'member' && !person.former && person.id === row.memberId));
         if (options.tier === 'full' && balances.rows.length) {
@@ -620,6 +689,7 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
             checkins: liveCheckins,
             rankHistory: ranks.rows,
             rankLabelMap,
+            refresh: options.refresh,
           });
         }
         await importGymdeskArchive(client, {
@@ -632,7 +702,12 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
           checkins: checkins.rows,
           ranks: ranks.rows,
           people,
-        });
+        }, { refresh: options.refresh });
+        if (refreshPlan) {
+          await applyHistoryRemovals(client, school, refreshPlan);
+          Object.assign(counts, refreshCounts(refreshPlan));
+          loadNotes.push(...refreshCountLines(refreshPlan));
+        }
         if (crosswalkText) {
           await importPaymentCrosswalk(client, crosswalkText, {
             merchantLocationId: merchant,
@@ -694,7 +769,50 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
     }
   }
 
-  return { code: 0, text: report({ ...manifest, dryRun: !options.commit }, counts, summaryLines(schoolSummary)) };
+  return { code: 0, text: report({ ...manifest, dryRun: !options.commit }, counts, [...summaryLines(schoolSummary), ...loadNotes]) };
+}
+
+function fullHistoryIncoming(
+  school: string,
+  archive: {
+    payments: { locationId: string; ref: string; status: string }[];
+    bookings: { locationId: string; ref: string; status: string }[];
+    leads: { locationId: string; leadId: string; status: string }[];
+    proShop: { locationId: string; ref: string; status: string }[];
+    formerCheckins: { locationId: string; ref: string; checkinOn: string; className: string }[];
+    otherCheckins?: { locationId: string; ref: string; checkinOn: string; className: string }[];
+  },
+  rows: { memberId: string; locationId: string; date: string; className: string; program: string; checkinTime?: string }[],
+  people: { id: string; kind: string; former?: boolean }[],
+): HistoryIncoming {
+  const liveIds = new Set(people.filter(person => person.kind === 'member' && !person.former).map(person => person.id));
+  const incoming: HistoryIncoming = {
+    payments: [],
+    bookings: [],
+    checkins: [],
+    formerCheckins: [],
+    leads: [],
+    proShop: [],
+  };
+  for (const row of archive.payments) if (row.locationId === school) incoming.payments.push({ key: row.ref, status: row.status });
+  for (const row of archive.bookings) if (row.locationId === school) incoming.bookings.push({ key: row.ref, status: row.status });
+  for (const row of archive.leads) if (row.locationId === school) incoming.leads.push({ key: row.leadId, status: row.status });
+  for (const row of archive.proShop) if (row.locationId === school) incoming.proShop.push({ key: row.ref, status: row.status });
+  for (const row of archive.formerCheckins) {
+    if (row.locationId === school) incoming.formerCheckins.push({ key: row.ref, status: checkinFingerprint(row.checkinOn, row.className) });
+  }
+  for (const row of archive.otherCheckins || []) {
+    if (row.locationId === school) incoming.checkins.push({ key: row.ref, status: checkinFingerprint(row.checkinOn, row.className) });
+  }
+  for (const row of rows) {
+    if (!liveIds.has(row.memberId)) continue;
+    const locationId = row.locationId || school;
+    incoming.checkins.push({
+      key: importedCheckinRef({ ...row, locationId }),
+      status: checkinFingerprint(row.date, row.className),
+    });
+  }
+  return incoming;
 }
 
 function sqlIdent(value: unknown): string {
