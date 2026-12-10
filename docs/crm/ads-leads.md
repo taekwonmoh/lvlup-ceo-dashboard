@@ -58,6 +58,16 @@ Per-school ids (pixel / dataset id, Meta page id, Google customer id, lead / tri
 | GET / PUT | `/v1/ads/settings` | GET is staff. PUT is admin and gated. |
 | POST | `/v1/ads/conversions/flush` | Admin. Sends due queue rows when the platform flag is `1`. Otherwise the row stays pending and nothing is called. |
 
+## Parked production Worker
+
+Production runs with `CRM_PARKED=1`. These three paths still answer while parked, and only these three:
+
+- `GET` and `POST /v1/webhooks/facebook`
+- `POST /v1/webhooks/google-ads`
+- `POST /v1/integrations/ads/intake`
+
+They keep their own gates. With no `FB_APP_SECRET`, the Facebook webhook is 404. With no `GOOGLE_ADS_WEBHOOK_KEY`, the Google webhook is 404. Intake without the header or a staff session is 401. With a valid token and `ADS_INTAKE_ENABLED` off, intake returns `{ disabled: true }` and writes nothing. A wrong key or signature is still 401. Staff ads routes (`/v1/ads/report`, settings, flush) and every other path stay on the parked allowlist.
+
 Dedupe is email or phone (last 10 digits) inside one school. The same Meta leadgen id or Google lead id is stored once in `ad_intake_log`. The raw JSON is in `ad_lead_payloads`, which staff routes do not return. Click ids (`gclid`, `gbraid`, `wbraid`, `fbclid`, `fbc`, `fbp`) and `utm_*` are on `lead_ad_attribution` and copied onto `leads.utm`.
 
 Website trial booking (`POST /v1/public/trials`) and website enroll (`POST /v1/public/enroll`) store those same fields from the JSON body (`utm`, top-level click ids, `_fbp`, `_fbc`). The public join page does too. No new outbound call is added on that path.

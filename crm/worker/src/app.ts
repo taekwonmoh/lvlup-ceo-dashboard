@@ -8,8 +8,7 @@ import { sanitizeJson, secretValues } from './redact.ts';
 import { dispatchCrm, unconfiguredPool, type CrmLoaders, type CrmRuntimeEnv, type FirebaseVerifier } from './routes.ts';
 import { lookupParentByEmail } from '../../src/parent-identity.ts';
 import { createFirebaseVerifier, createGoogleCertProvider, type CertProvider } from './firebase-certs.ts';
-import { isParked, parkedActorAllowed, parkedAllowlist } from '../../src/parked-access.ts';
-import { handleProdImport, importGate, isProdImportPath, type ImportPool } from '../../src/prod-import.ts';
+import { isParked, parkedActorAllowed, parkedAllowlist, parkedRequestOpen } from '../../src/parked-access.ts';
 import type { Actor } from '../../src/auth.ts';
 
 export type CrmWorkerEnv = CrmRuntimeEnv & {
@@ -33,37 +32,6 @@ export type WorkerDeps = {
 };
 
 const MAX_BODY = 1_000_000;
-
-/** Stop reading once the cap is passed, including when Content-Length is absent. */
-async function readLimitedText(request: Request, max: number): Promise<{ ok: true; text: string } | { ok: false }> {
-  const declared = Number(request.headers.get('content-length') || '0');
-  if (Number.isFinite(declared) && declared > max) return { ok: false };
-  if (!request.body) return { ok: true, text: '' };
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const step = await reader.read();
-      if (step.done) break;
-      total += step.value.byteLength;
-      if (total > max) {
-        try { await reader.cancel(); } catch { /* the caller only needs the 413 */ }
-        return { ok: false };
-      }
-      chunks.push(step.value);
-    }
-  } finally {
-    try { reader.releaseLock(); } catch { /* already released */ }
-  }
-  const buf = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    buf.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { ok: true, text: new TextDecoder().decode(buf) };
-}
 
 // One signing-cert cache per isolate: Google's public certs are fetched on first
 // use and reused (honoring Cache-Control) across requests the isolate serves.
@@ -276,31 +244,10 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       }
       return cached;
     };
-    // The one-time import is bearer-gated and must answer while CRM_PARKED=1.
-    // Disabled (flag unset/off, or no token) is 404, before the parked allowlist.
-    if (isProdImportPath(url.pathname)) {
-      const importEnv = handlerEnv(env);
-      const gate = importGate(importEnv, request.headers.get('authorization') || '');
-      if (!gate.ok) return withCors(json(gate.status, gate.body, secrets), request);
-      let bodyText = '';
-      if (request.method === 'POST') {
-        const limited = await readLimitedText(request, MAX_BODY);
-        if (!limited.ok) {
-          return withCors(json(413, { error: { code: 'body_too_large', message: 'Request body is too large.' } }, secrets), request);
-        }
-        bodyText = limited.text;
-      }
-      const imported = await handleProdImport({
-        method: request.method,
-        pathname: url.pathname,
-        authorization: request.headers.get('authorization') || '',
-        bodyText,
-        env: importEnv,
-        pool: pool as unknown as ImportPool,
-      });
-      return withCors(json(imported.status, imported.body, secrets), request);
-    }
-    if (isParked(env)) {
+    // Ads intake stays reachable while parked. Those three paths keep their own
+    // secret or flag checks and answer 404 or {disabled:true} when they are off.
+    // Every other path still requires an allowlisted staff user.
+    if (isParked(env) && !parkedRequestOpen(request.method, url.pathname)) {
       const denied = await parkedStaffDenied(request, env, pool, deps, secrets);
       if (denied) return withCors(denied, request);
     }

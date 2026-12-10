@@ -57,11 +57,21 @@ function verifier(map: Record<string, Actor | 'bad'>) {
 async function call(
   path: string,
   workerEnv: CrmWorkerEnv,
-  init: { method?: string; token?: string; verify?: ReturnType<typeof verifier>; pool?: pg.Pool | null } = {},
+  init: {
+    method?: string;
+    token?: string;
+    verify?: ReturnType<typeof verifier>;
+    pool?: pg.Pool | null;
+    body?: string;
+    headers?: Record<string, string>;
+  } = {},
 ) {
+  const headers: Record<string, string> = { ...(init.headers || {}) };
+  if (init.token) headers.authorization = 'Bearer ' + init.token;
   const res = await handleWorkerRequest(new Request('https://crm.test' + path, {
     method: init.method || 'GET',
-    headers: init.token ? { authorization: 'Bearer ' + init.token } : {},
+    headers,
+    body: init.body,
   }), workerEnv, undefined, {
     pool: init.pool === undefined ? pool() : init.pool,
     verifyFirebase: init.verify,
@@ -86,7 +96,7 @@ test('parked health and OPTIONS stay open, and health reports parked', async () 
   assert.equal(open.json.parked, undefined);
 });
 
-test('an empty allowlist serves health only', async () => {
+test('an empty allowlist still parks staff routes', async () => {
   const closed = env({ CRM_PARKED_ALLOWLIST: ' , ' });
   const members = await call('/v1/members', closed, { token: 'staff', verify: verifier({ staff: actor('staff', 'ada@example.test') }) });
   assert.equal(members.status, 403);
@@ -124,6 +134,66 @@ test('parked requests require an allowlisted admin or staff Firebase user', asyn
     pool: pool(),
   });
   assert.equal(local.status, 403);
+});
+
+test('parked ads intake stays open and keeps its own auth', async () => {
+  const closed = env({ CRM_PARKED_ALLOWLIST: '' });
+  const members = await call('/v1/members', closed);
+  assert.equal(members.status, 403);
+  assert.equal(members.json.error.code, 'parked');
+  const report = await call('/v1/ads/report', closed);
+  assert.equal(report.status, 403);
+  assert.equal(report.json.error.code, 'parked');
+  const staffFacebook = await call('/v1/leads/facebook', closed, { method: 'POST', body: '{}' });
+  assert.equal(staffFacebook.status, 403);
+  assert.equal(staffFacebook.json.error.code, 'parked');
+  const googleGet = await call('/v1/webhooks/google-ads', closed);
+  assert.equal(googleGet.status, 403);
+
+  const facebook = await call('/v1/webhooks/facebook', closed);
+  assert.equal(facebook.status, 404);
+  assert.equal(facebook.json.error.code, 'not_found');
+  const facebookPost = await call('/v1/webhooks/facebook', closed, { method: 'POST', body: '{}' });
+  assert.equal(facebookPost.status, 404);
+
+  const signed = await call('/v1/webhooks/facebook', env({ FB_APP_SECRET: 'app-secret-test' }), {
+    method: 'POST',
+    body: '{}',
+    headers: { 'x-hub-signature-256': 'sha256=00' },
+  });
+  assert.equal(signed.status, 401);
+  assert.equal(signed.json.error.code, 'bad_signature');
+
+  const google = await call('/v1/webhooks/google-ads', closed, { method: 'POST', body: '{}' });
+  assert.equal(google.status, 404);
+  assert.equal(google.json.error.code, 'not_found');
+  const googleKey = await call('/v1/webhooks/google-ads', env({ GOOGLE_ADS_WEBHOOK_KEY: 'webhook-key-test' }), {
+    method: 'POST',
+    body: JSON.stringify({ google_key: 'nope' }),
+  });
+  assert.equal(googleKey.status, 401);
+  assert.equal(googleKey.json.error.code, 'bad_key');
+
+  const intake = await call('/v1/integrations/ads/intake', closed, {
+    method: 'POST',
+    body: JSON.stringify({ school: 'waunakee', guardianName: 'Sample' }),
+  });
+  assert.equal(intake.status, 401);
+  assert.equal(intake.json.error.code, 'unauthorized');
+  const disabled = await call('/v1/integrations/ads/intake', env({ ADS_INTAKE_TOKEN: 'intake-token-test', ADS_INTAKE_ENABLED: '0' }), {
+    method: 'POST',
+    body: JSON.stringify({ school: 'waunakee', guardianName: 'Sample' }),
+    headers: { 'x-ads-intake-token': 'intake-token-test' },
+  });
+  assert.equal(disabled.status, 200);
+  assert.equal(disabled.json.disabled, true);
+  assert.equal(disabled.json.persisted, false);
+  const wrongToken = await call('/v1/integrations/ads/intake', env({ ADS_INTAKE_TOKEN: 'intake-token-test' }), {
+    method: 'POST',
+    body: JSON.stringify({ school: 'waunakee', guardianName: 'Sample' }),
+    headers: { 'x-ads-intake-token': 'other-token' },
+  });
+  assert.equal(wrongToken.status, 401);
 });
 
 test('parked email and SMS stay on the allowlist when delivery is on', async () => {

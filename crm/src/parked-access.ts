@@ -23,9 +23,20 @@ export function parkedAllowlist(raw: string | undefined): Set<string> {
   return out;
 }
 
+/**
+ * Paths that answer while CRM_PARKED=1 without an allowlisted staff user.
+ * Health and CORS preflight stay open. The three ads intake paths stay open
+ * so Meta and Google can deliver leads; each one still checks its own secret
+ * or flag and returns 404 or {disabled:true} when that gate is off.
+ */
 export function parkedRequestOpen(method: string, pathname: string): boolean {
-  if (method.toUpperCase() === 'OPTIONS') return true;
-  return method.toUpperCase() === 'GET' && pathname === '/v1/health';
+  const verb = method.toUpperCase();
+  if (verb === 'OPTIONS') return true;
+  if (verb === 'GET' && pathname === '/v1/health') return true;
+  if ((verb === 'GET' || verb === 'POST') && pathname === '/v1/webhooks/facebook') return true;
+  if (verb === 'POST' && pathname === '/v1/webhooks/google-ads') return true;
+  if (verb === 'POST' && pathname === '/v1/integrations/ads/intake') return true;
+  return false;
 }
 
 /** Admin or staff whose email is on the list. Guardian, member, and everyone else are refused. */
