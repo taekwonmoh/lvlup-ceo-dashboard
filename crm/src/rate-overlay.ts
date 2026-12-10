@@ -22,6 +22,8 @@ export type LiveLine = {
   subscriptionId: string;
   stopped: boolean;
   manual: boolean;
+  /** card or bank from the billing export. Null when the line is manual or the export did not say. */
+  autopayMethod?: 'card' | 'bank' | null;
   locationId: string;
 };
 

@@ -12,7 +12,8 @@
  *
  * The safety property under test: the first CRM draft is derived from the exact
  * GymDesk next-bill date by stepping the cadence grid to cutover, never past it,
- * and the loader never writes `memberships`.
+ * and the loader does not rewrite a membership amount, cadence, or next draft.
+ * It does copy manual pay and card/bank onto the membership.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -35,9 +36,9 @@ const fixture = (name: string) => readFileSync(join(root, 'fixtures', name), 'ut
 // In-memory Postgres mock. It keeps just enough state to make importStaging and
 // importBillingSchedules behave: plans (for the membership's effective amount),
 // memberships by GymDesk id (what the member load stored), and the
-// imported_billing_schedules rows by (location, member). A membership write that
-// happens during the schedule phase would be a bug, so every write to
-// memberships is counted and the schedule test asserts the count never moves.
+// imported_billing_schedules rows by (location, member). A schedule load must
+// not rewrite amount, cadence, or the next draft. Those membership writes are
+// counted. A manual-pay or autopay update is counted separately.
 // ---------------------------------------------------------------------------
 
 type Membership = {
@@ -154,6 +155,8 @@ function makeDb(): { db: Db; state: MockState } {
         });
         return { rows: [{ id }], rowCount: 1 };
       }
+      if (q.includes('update memberships') && q.includes('manual_payment')) return empty;
+      if (q.includes('update memberships') && q.includes('autopay_method') && !q.includes('next_bill_on')) return empty;
       if (q.includes('update memberships')) { state.membershipWrites += 1; return empty; }
       if (q.includes('insert into import_runs')) {
         const source = (sql.match(/values\s*\(\s*'([^']+)'/i) || [])[1] || '';

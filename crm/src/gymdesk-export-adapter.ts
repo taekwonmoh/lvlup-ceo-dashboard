@@ -339,16 +339,20 @@ function withColumn(text: string, name: string, value: string): string {
   return writeCsv([...header, name], rows);
 }
 
-function noteRows(members: { header: string[]; rows: string[][] }, importDate: string): string[][] {
+function noteRows(members: { header: string[]; rows: string[][] }, _importDate: string): string[][] {
   const id = members.header.findIndex(name => name === 'member id' || name === 'member_id');
   const notes = members.header.indexOf('notes');
   const location = members.header.indexOf('location');
+  const joined = members.header.findIndex(name => name === 'joined' || name === 'start date' || name === 'created');
   if (id < 0 || notes < 0) return [];
   const out: string[][] = [];
   for (const row of members.rows) {
     const body = (row[notes] || '').trim();
     if (!body) continue;
-    out.push([row[id] || '', importDate, body, 'GymDesk import', location < 0 ? '' : row[location] || '']);
+    // The members export has no note date. A join date is stable across loads.
+    // The run date is not used, so a second dry run does not look like a new note.
+    const notedOn = joined < 0 ? '2026-01-01' : (row[joined] || '').trim() || '2026-01-01';
+    out.push([row[id] || '', notedOn, body, 'GymDesk import', location < 0 ? '' : row[location] || '']);
   }
   return out;
 }

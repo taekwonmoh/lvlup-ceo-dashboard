@@ -16,6 +16,7 @@
  * them. Each parser returns well-formed rows plus a tolerant list of rejected
  * rows, so malformed input is flagged, not silently dropped.
  */
+import { createHash } from 'node:crypto';
 import { parseTable, locationIdFromName } from './gymdesk.ts';
 import { findCardPayload } from './card-guard.ts';
 
@@ -866,6 +867,7 @@ export function parseMemberNotesCsv(text: string): ParseResult<MemberNoteExportR
   const { header, body } = table;
   const rows: MemberNoteExportRow[] = [];
   const rejected: ExportRejection[] = [];
+  const copies = new Map<string, number>();
   body.forEach((row, index) => {
     const rowNumber = index + 2;
     if (rowHasCard(row)) {
@@ -893,17 +895,28 @@ export function parseMemberNotesCsv(text: string): ParseResult<MemberNoteExportR
     }
     const locationName = pick(row, header, ['location', 'school']);
     const author = pick(row, header, ['author', 'staff', 'created_by']) || 'Staff Sample';
+    const body = bodyText.slice(0, 4000);
+    const copyKey = `${memberId}\n${body.trim().replace(/\s+/g, ' ')}`;
+    const copy = (copies.get(copyKey) || 0) + 1;
+    copies.set(copyKey, copy);
     rows.push({
       memberId,
       notedOn,
-      body: bodyText.slice(0, 4000),
+      body,
       author,
       locationId: locationIdFromName(locationName),
       locationName,
-      ref: `note:${memberId}:${notedOn}:${slugPart(bodyText).slice(0, 40)}:${rowNumber}`,
+      ref: noteStableRef(memberId, body, copy),
     });
   });
   return { rows, rejected };
+}
+
+/** Stable note id. The load date and the CSV row number are not part of it. */
+export function noteStableRef(memberId: string, body: string, copy = 1): string {
+  const normalized = body.trim().replace(/\s+/g, ' ');
+  const digest = createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+  return copy > 1 ? `note:${memberId}:${digest}:${copy}` : `note:${memberId}:${digest}`;
 }
 
 // --- pro shop --------------------------------------------------------------

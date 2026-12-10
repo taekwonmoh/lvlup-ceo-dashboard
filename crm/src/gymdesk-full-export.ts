@@ -30,6 +30,7 @@ import {
 } from './gymdesk-export.ts';
 import { scrubDelimited, type PhoneInvalid } from './gymdesk-scrub.ts';
 import {
+  fillAutopayFromSavedProfiles,
   importAccountBalances,
   importAttendanceAndRankHistory,
   importBillingSchedules,
@@ -321,6 +322,7 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
       subscriptionId: member.subscriptionId || '',
       stopped: false,
       manual: member.manualPayment,
+      autopayMethod: member.manualPayment ? null : member.autopayMethod,
       locationId: school,
     });
   }
@@ -362,6 +364,9 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
       rateEffectiveOn: line.rateEffectiveOn,
       discountBps: 0,
       discountBlank: true,
+      manualPayment: line.manual,
+      autopayMethod: line.manual ? null : (line.autopayMethod ?? base.autopayMethod ?? null),
+      paymentMethodOnFile: line.manual ? false : Boolean(line.autopayMethod || base.paymentMethodOnFile),
       zeroAmount: line.amountCents === 0 || line.rate2027Cents === 0,
       status: base.status === 'former' ? 'former' : base.status,
     });
@@ -588,7 +593,7 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
               amountCents: line.amountCents,
               frequency: line.cadence,
               nextBillOn: line.gymdeskNextOn,
-              paymentMethodType: line.manual ? 'manual' : '',
+              paymentMethodType: line.manual ? 'manual' : (line.autopayMethod || ''),
               status: 'active',
               discountBps: 0,
               locationId: school,
@@ -634,6 +639,7 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
             households: householdsAtSchool(roster.members, school),
           });
         }
+        await fillAutopayFromSavedProfiles(client, school);
         if (rankLabelMap.rows.length) await saveRankLabelMap(client, rankLabelMap.rows);
         if (unmapped.length) await saveRankUnmapped(client, unmapped);
         for (const override of overrides) {
