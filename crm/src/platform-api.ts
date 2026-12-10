@@ -6,6 +6,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Actor } from './auth.ts';
 import { canApproveHolds, platformRoleOf } from './scope.ts';
 import { CrmError } from './errors.ts';
+import { adsConversionsEnabled, captureWebsiteAttribution, hasAdClick, queueAdStage, saveWebsiteAttribution } from './ads-leads.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { attemptCharge, attemptCreateProfile, findCardPayload, type ChargeEnv } from './charge-gate.ts';
 import { fetchCustomerProfile, maskStoredProfile, profileReadConfigured } from './authorize.ts';
@@ -48,7 +49,7 @@ export type Db = {
 
 export type PoolLike = Db & { connect: () => Promise<Db> };
 
-export type PlatformEnv = ChargeEnv & { QBO_ENABLED?: string };
+export type PlatformEnv = ChargeEnv & { QBO_ENABLED?: string; ADS_CONVERSIONS_ENABLED?: string };
 
 const PUBLIC = new Set(['packages', 'slots', 'bookings', 'trials']);
 
@@ -1137,6 +1138,7 @@ async function publicRoutes(input: {
   search: URLSearchParams;
   body: unknown;
   pool: PoolLike;
+  env?: PlatformEnv;
 }): Promise<{ status: number; body: unknown }> {
   const { method, parts, search, pool } = input;
   const body = (input.body || {}) as Record<string, any>;
@@ -1252,6 +1254,7 @@ async function publicRoutes(input: {
         signedByGuardianName: body.waiver.signerName || body.guardianName || '',
       });
     }
+    const attribution = captureWebsiteAttribution(body);
     const saved = await withTx(pool, async client => {
       const lead = await client.query(
         `insert into leads
@@ -1265,13 +1268,20 @@ async function publicRoutes(input: {
           body.childName,
           String(body.childAge),
           body.source || 'website',
-          JSON.stringify(body.utm || {}),
+          JSON.stringify(attribution),
           child.firstName || null,
           child.lastName || null,
           guardian.firstName || null,
           guardian.lastName || null,
         ],
       );
+      if (hasAdClick(attribution)) {
+        await saveWebsiteAttribution(client, {
+          leadId: String(lead.rows[0].id),
+          locationId: String(row.location_id),
+          attr: attribution,
+        });
+      }
       const booking = await client.query(
         `insert into bookings (session_id, kind, lead_id, status) values ($1, 'trial', $2, 'booked') returning id`,
         [row.id, lead.rows[0].id],
@@ -1315,6 +1325,14 @@ async function publicRoutes(input: {
       }
       return { leadId: lead.rows[0].id, bookingId: booking.rows[0].id, referral };
     });
+    if (adsConversionsEnabled(input.env)) {
+      try {
+        await queueAdStage(pool, { leadId: saved.leadId, locationId: String(row.location_id), stage: 'lead', actionSource: 'website', email: String(body.email || '').toLowerCase() });
+        await queueAdStage(pool, { leadId: saved.leadId, locationId: String(row.location_id), stage: 'trial', actionSource: 'website', email: String(body.email || '').toLowerCase() });
+      } catch (err) {
+        if (err instanceof CrmError) throw err;
+      }
+    }
     return { status: 201, body: { leadId: saved.leadId, bookingId: saved.bookingId, referral: saved.referral, accountRequired: false } };
   }
   if (method === 'POST' && parts[2] === 'enroll') {
@@ -1326,6 +1344,7 @@ async function publicRoutes(input: {
     const childName = String(body.childName || '').trim();
     if (!guardianName || !childName) throw new CrmError(400, 'bad_lead', 'Guardian and child names are required.');
     if (!email.includes('@') || email.includes(' ')) throw new CrmError(400, 'bad_email', 'An email is required.');
+    const attribution = captureWebsiteAttribution(body);
     const saved = await withTx(pool, async client => {
       const lead = await client.query(
         `insert into leads
@@ -1338,9 +1357,12 @@ async function publicRoutes(input: {
           childName,
           body.childAge == null ? null : String(body.childAge),
           body.source || 'website',
-          JSON.stringify(body.utm || {}),
+          JSON.stringify(attribution),
         ],
       );
+      if (hasAdClick(attribution)) {
+        await saveWebsiteAttribution(client, { leadId: String(lead.rows[0].id), locationId, attr: attribution });
+      }
       const referralCode = referralCodeFrom(body, search);
       let referral = null;
       if (referralCode) {

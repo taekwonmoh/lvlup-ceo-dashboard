@@ -166,6 +166,8 @@ export type AutomationInput = {
   leadId?: string | null;
   memberId?: string | null;
   familyId?: string | null;
+  /** Matches automation trigger_rules.source (meta_ad, google_ad, …). */
+  source?: string | null;
   marketingOptIn?: boolean;
   context?: MergeContext;
 };
@@ -513,7 +515,7 @@ export async function fireAutomation(
 }> {
   const settings = await loadSettings(db, input.locationId);
   const workflows = await loadWorkflows(db);
-  const event = { trigger: input.trigger, locationId: input.locationId };
+  const event = { trigger: input.trigger, locationId: input.locationId, source: input.source ?? null };
   const matched = matchingWorkflows(workflows, event, settings) as StoredWorkflow[];
   const marketingOptIn = input.marketingOptIn === true;
   const preference = { marketing: marketingOptIn };

@@ -16,6 +16,7 @@
  * Nothing here charges or sends. Response is charged:false.
  */
 import { CrmError } from './errors.ts';
+import { captureWebsiteAttribution } from './ads-leads.ts';
 import { rethrowDb, type Sql } from './query.ts';
 import { isLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -65,17 +66,6 @@ export function normalizeJoinLead(payload: Record<string, unknown>): JoinLead {
   };
 }
 
-function cleanUtm(raw: unknown): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      const key = clean(k, 40);
-      if (/^utm_[a-z]+$/.test(key)) out[key] = clean(v, 120);
-    }
-  }
-  return out;
-}
-
 export async function handlePublicJoin(input: {
   body: Record<string, unknown>;
   pool: Sql;
@@ -100,7 +90,7 @@ export async function handlePublicJoin(input: {
 
   let leadId = '';
   try {
-    const utm = { source: 'join_page', interest: lead.interest, ...cleanUtm(input.body.utm) };
+    const utm = { interest: lead.interest, ...captureWebsiteAttribution(input.body), source: 'join_page' };
     leadId = String((await input.pool.query(
       `insert into leads (location_id, guardian_name, phone, email, child_name, child_age, source, status, pipeline_status, utm)
        values ($1,$2,$3,$4,$5,$6,'join_page','new','new',$7::jsonb) returning id`,

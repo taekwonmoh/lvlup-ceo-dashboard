@@ -36,13 +36,14 @@ import { isLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { adsConversionsEnabled, queueAdStage, type AdsEnv } from './ads-leads.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 // ===========================================================================
 // Flag — WRITES gated OFF by default. READS need no flag.
 // ===========================================================================
 
-export type MembersPipelineEnv = { MEMBERS_PIPELINE_WRITE_ENABLED?: string };
+export type MembersPipelineEnv = { MEMBERS_PIPELINE_WRITE_ENABLED?: string } & AdsEnv;
 
 /** The write flag is on only for the exact string '1'. Any other value stays off. */
 export function membersPipelineWriteEnabled(env: MembersPipelineEnv | undefined): boolean {
@@ -143,6 +144,8 @@ function dateText(value: string | Date | null): string | null {
 function sourceBadge(source: string | null): string {
   const raw = String(source || '').trim().toLowerCase();
   if (!raw) return 'lvlupma.com';
+  if (raw === 'meta_ad' || raw === 'meta' || raw === 'facebook') return 'Meta';
+  if (raw === 'google_ad' || raw === 'google' || raw === 'google_ads') return 'Google';
   if (raw === 'lvlupma.com' || raw === 'website' || raw.startsWith('form:') || raw.startsWith('web')) {
     return 'lvlupma.com';
   }
@@ -219,7 +222,7 @@ const MEMBER_STATUS_OF: Record<string, string> = { active: 'active', hold: 'hold
 export async function listPipeline(
   pool: SqlPool,
   actor: Actor | null,
-  opts: { status?: string; location?: string; q?: string; eventId?: string; eventMode?: string },
+  opts: { status?: string; location?: string; q?: string; eventId?: string; eventMode?: string; source?: string },
 ): Promise<DispatchResult> {
   const staff = requireStaff(actor);
   // A query string may ride in as an object on the search params; guard it too.
@@ -305,6 +308,20 @@ export async function listPipeline(
       params.push(eventId);
       eventClause = `\n         and ${eventClauseFor('leads.id', 'lead_id', '$' + params.length)}`;
     }
+    const sourceKey = String(opts.source || '').trim().toLowerCase();
+    let sourceClause = '';
+    if (sourceKey) {
+      const groups: Record<string, string[]> = {
+        meta: ['meta_ad', 'facebook', 'meta'],
+        google: ['google_ad', 'google', 'google_ads'],
+        website: ['lvlupma.com', 'website', 'website_form'],
+      };
+      const group = groups[sourceKey];
+      if (!group) throw new CrmError(400, 'bad_source', 'Unknown lead source filter.');
+      params.push(group);
+      const websiteLike = sourceKey === 'website' ? ` or source like 'form:%' or source like 'web%'` : '';
+      sourceClause = `\n         and (source = any ($${params.length}::text[])${websiteLike})`;
+    }
     const r = await pool.query(
       `select id, location_id, pipeline_status, guardian_name, first_name, last_name,
               child_name, child_age, email, source, trial_on, created_at
@@ -313,7 +330,7 @@ export async function listPipeline(
          and pipeline_status = any ($2::text[])
          and ($3::text is null
               or guardian_name ilike $3 or first_name ilike $3 or last_name ilike $3
-              or child_name ilike $3 or email ilike $3)${eventClause}
+              or child_name ilike $3 or email ilike $3)${sourceClause}${eventClause}
        order by coalesce(trial_on, created_at::date) desc nulls last, created_at desc
        limit 500`,
       params,
@@ -417,6 +434,19 @@ export async function bookTrial(
       `update leads set pipeline_status = 'trial_booked', trial_on = $2::date where id = $1`,
       [row.id, trialOn],
     );
+    if (adsConversionsEnabled(env)) {
+      try {
+        await queueAdStage(pool, {
+          leadId: String(row.id),
+          locationId: String(row.location_id),
+          stage: 'trial',
+          actionSource: 'system_generated',
+          email: row.email,
+        });
+      } catch (err) {
+        if (err instanceof CrmError) throw err;
+      }
+    }
   }
   return { status: 200, body: { leadId: String(row.id), pipelineStatus: 'trial_booked', trialOn, idempotent, charged: false } };
 }
@@ -529,6 +559,19 @@ export async function convertTrial(
     memberId = (await withTx(pool, async (client: Sql) => insertConvertedMember(client, row))).memberId;
   } catch (err) {
     rethrowDb(err);
+  }
+  if (adsConversionsEnabled(env)) {
+    try {
+      await queueAdStage(pool, {
+        leadId: String(row.id),
+        locationId: String(row.location_id),
+        stage: 'enrolled',
+        actionSource: 'system_generated',
+        email: row.email,
+      });
+    } catch (err) {
+      if (err instanceof CrmError) throw err;
+    }
   }
 
   return {
@@ -718,6 +761,7 @@ export async function handleMembersPipeline(ctx: {
       q: ctx.search.get('q') || undefined,
       eventId: ctx.search.get('eventId') || undefined,
       eventMode: ctx.search.get('eventMode') || undefined,
+      source: ctx.search.get('source') || undefined,
     });
   }
   const handler = ACTIONS[ctx.parts[3]];

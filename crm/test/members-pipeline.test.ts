@@ -107,6 +107,13 @@ function makeMock(seed: { leads?: Row[]; members?: Row[]; registrations?: Row[] 
         rows = rows.filter(r => [r.guardian_name, r.first_name, r.last_name, r.child_name, r.email]
           .some(v => String(v || '').toLowerCase().includes(n)));
       }
+      if (q.includes('source = any')) {
+        const lists = params.filter(p => Array.isArray(p) && (p as unknown[]).every(item => typeof item === 'string')) as string[][];
+        const list = lists[lists.length - 1];
+        if (list) {
+          rows = rows.filter(r => list.includes(String(r.source)) || (q.includes("like 'form:%'") && String(r.source || '').startsWith('form:')));
+        }
+      }
       rows = applyEventFilter(rows, q, params, 'lead_id');
       return { rows: rows.map(r => ({ ...r })), rowCount: rows.length };
     }
@@ -266,6 +273,16 @@ test('listPipeline: leads bucket + counts, with the lvlupma.com source badge', a
     assert.equal(row.sourceBadge, 'lvlupma.com');
   }
   assert.equal(chargeOrBillingMarkers(mock.seenSql), false);
+});
+
+test('listPipeline: source filter keeps Meta leads and the Meta badge', async () => {
+  const seed = fullSeed();
+  seed.leads.push({ id: '00000000-0000-4000-9000-0000000000c1', location_id: 'waunakee', pipeline_status: 'new', guardian_name: 'Jordan Cole', first_name: 'Avery', last_name: 'Cole', child_name: 'Avery Cole', child_age: '8', email: 'jordan.cole@example.test', source: 'meta_ad', trial_on: null, created_at: '2026-12-02T10:00:00Z', converted_member_id: null });
+  const mock = makeMock(seed);
+  const body = (await listPipeline(mock.pool, admin(), { status: 'leads', source: 'meta' })).body as any;
+  assert.equal(body.rows.length, 1);
+  assert.equal(body.rows[0].sourceBadge, 'Meta');
+  assert.equal(body.counts.leads, 3);
 });
 
 test('listPipeline: trials bucket lists booked/attended leads with the trial date', async () => {

@@ -153,6 +153,8 @@
     pipelineEvents: null,
     pipelineEventId: '',
     pipelineEventMode: 'registered',
+    pipelineSource: '',
+    adsLive: null,
     // Social posting queue (GET/POST /v1/social/submissions).
     socialLive: null,
     socialTab: 'upload',
@@ -306,7 +308,7 @@
     return true;
   }
 
-  if (location.hash === '#camp' || location.hash === '#academy' || location.hash === '#members' || location.hash === '#cancels') {
+  if (location.hash === '#camp' || location.hash === '#academy' || location.hash === '#members' || location.hash === '#cancels' || location.hash === '#pipeline' || location.hash === '#ads') {
     ui.tab = 'people';
     ui.peopleView = location.hash.slice(1);
   }
@@ -1208,7 +1210,7 @@
     // The time-clock punch lives on My Shift; the per-school / per-program counts
     // duplicate the Vital Stats dashboard and the Members tab — both dropped from the
     // home. Keep the genuine front-desk operational items (what needs a person today).
-    return sign + hqSummarySection() + partyTeaser() + shiftShortcuts() +
+    return sign + hqSummarySection() + hqLaunchRow() + partyTeaser() + shiftShortcuts() +
       '<div class="kpis"><div class="kpi"><span>Classes Today</span><strong>' + (classesHere(store.today).length) + '</strong></div>' +
       '<div class="kpi"><span>Checked In</span><strong>' + checked + '</strong></div>' +
       '<div class="kpi"><span>Pro Shop Pickups Ready</span><strong>' + readyCount + '</strong></div>' +
@@ -1413,6 +1415,7 @@
     var view = ui.peopleView || 'members';
     var studio = window.CrmStudio;
     if (view === 'pipeline') return pipelineView();
+    if (view === 'ads') return adsReportView();
     if (view === 'social') return socialView();
     if (view === 'audience') return audienceView();
     if (view === 'reviews') return reviewsView();
@@ -4874,6 +4877,7 @@
     var leads = (pipe.counts && pipe.counts.leads) || 0;
     return '<div class="hq-launch">' +
       '<button type="button" class="hq-card" data-act="people-view" data-view="pipeline">' + uiLib.icon('users') + '<span><strong>Members pipeline</strong><span class="meta">' + leads + ' new leads</span></span></button>' +
+      '<button type="button" class="hq-card" data-act="people-view" data-view="ads">' + uiLib.icon('chart') + '<span><strong>Ads</strong><span class="meta">Leads by campaign</span></span></button>' +
       '<button type="button" class="hq-card" data-act="hq-goto" data-target="proshop">' + uiLib.icon('bag') + '<span><strong>Pro shop</strong><span class="meta">Fulfillment &amp; stock</span></span></button>' +
       '<button type="button" class="hq-card" data-act="people-view" data-view="social">' + uiLib.icon('star') + '<span><strong>Social queue</strong><span class="meta">' + pending + ' awaiting approval</span></span></button>' +
       '<button type="button" class="hq-card" data-act="people-view" data-view="audience">' + uiLib.icon('message') + '<span><strong>Email audience</strong><span class="meta">Build a segment</span></span></button>' +
@@ -4910,6 +4914,8 @@
       { kind: 'lead', id: 'lead-1', locationId: 'waunakee', pipelineStatus: 'new', name: 'Jordan Pierce', guardianName: 'Dana Pierce', childAge: '7', email: 'dana@example.test', source: 'lvlupma.com', sourceBadge: 'lvlupma.com', trialOn: null, createdAt: store.today },
       { kind: 'lead', id: 'lead-2', locationId: 'verona', pipelineStatus: 'new', name: 'Mia Calderon', guardianName: 'Rosa Calderon', childAge: '9', email: 'rosa@example.test', source: 'lvlupma.com', sourceBadge: 'lvlupma.com', trialOn: null, createdAt: store.today },
       { kind: 'lead', id: 'lead-3', locationId: 'eastmad', pipelineStatus: 'new', name: 'Theo Nguyen', guardianName: 'Lan Nguyen', childAge: '6', email: 'lan@example.test', source: 'walk-in', sourceBadge: 'walk-in', trialOn: null, createdAt: store.today },
+      { kind: 'lead', id: 'lead-meta', locationId: 'waunakee', pipelineStatus: 'new', name: 'Avery Cole', guardianName: 'Jordan Cole', childAge: '8', email: 'jordan.cole@example.test', source: 'meta_ad', sourceBadge: 'Meta', trialOn: null, createdAt: store.today },
+      { kind: 'lead', id: 'lead-google', locationId: 'verona', pipelineStatus: 'new', name: 'Riley Cho', guardianName: 'Sam Cho', childAge: '7', email: 'sam.cho@example.test', source: 'google_ad', sourceBadge: 'Google', trialOn: null, createdAt: store.today },
     ];
     var trials = [
       { kind: 'lead', id: 'trial-1', locationId: 'waunakee', pipelineStatus: 'trial_booked', name: 'Ella Brooks', guardianName: 'Sam Brooks', childAge: '8', email: 'sam@example.test', source: 'lvlupma.com', sourceBadge: 'lvlupma.com', trialOn: rules.addDays(store.today, 2), createdAt: store.today },
@@ -4926,7 +4932,7 @@
       { kind: 'member', id: 'mem-4', familyId: 'fam-4', locationId: 'deforest', status: 'cancelled', name: 'Quinn Walsh', programLabel: 'Songahm TKD', rankLabel: 'White belt', planName: 'Monthly', holdReason: null, holdResumeOn: null, cancelReason: 'moved away', canceledOn: store.today, statusChangedAt: store.today },
     ];
     var all = { leads: leads, trials: trials, active: active, hold: hold, canceled: canceled };
-    var rows = (all[bucket] || []).filter(function (row) { return inView(row.locationId); });
+    var rows = (all[bucket] || []).filter(function (row) { return inView(row.locationId) && sourceMatches(row); });
     return {
       status: bucket,
       counts: {
@@ -4958,7 +4964,8 @@
       ? '&eventId=' + encodeURIComponent(ui.pipelineEventId) +
         '&eventMode=' + encodeURIComponent(ui.pipelineEventMode || 'registered')
       : '';
-    uiLib.api('/v1/members/pipeline?status=' + encodeURIComponent(bucket) + q + ev).then(function (res) {
+    var src = ui.pipelineSource ? '&source=' + encodeURIComponent(ui.pipelineSource) : '';
+    uiLib.api('/v1/members/pipeline?status=' + encodeURIComponent(bucket) + q + ev + src).then(function (res) {
       if (res.ok && res.body && res.body.rows) { ui.pipelineLive = res.body; render(); }
       else ui.pipelineLive = null;
     });
@@ -5020,8 +5027,86 @@
       '<h1>Members pipeline</h1><p class="lede">Lead to member, by stage. Leads carry the origin badge. Transitions preview the gated flow — nothing charges.</p>' +
       flow +
       '<div class="chips pipe-buckets" role="tablist" aria-label="Pipeline stage">' + chips + '</div>' +
+      pipeSourceFilter() +
       pipeEventFilter() +
       '<div class="stack pipe-list">' + body + '</div>';
+  }
+
+  function sourceMatches(row) {
+    var filter = ui.pipelineSource || '';
+    if (!filter) return true;
+    var source = String(row.source || '');
+    if (filter === 'meta') return source === 'meta_ad' || source === 'facebook' || source === 'meta';
+    if (filter === 'google') return source === 'google_ad' || source === 'google' || source === 'google_ads';
+    if (filter === 'website') return source === 'lvlupma.com' || source === 'website' || source.indexOf('form:') === 0 || source.indexOf('web') === 0;
+    return source === filter;
+  }
+
+  function pipeSourceFilter() {
+    var options = [['', 'All sources'], ['meta', 'Meta'], ['google', 'Google'], ['website', 'Website']];
+    var chips = options.map(function (opt) {
+      var on = (ui.pipelineSource || '') === opt[0];
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pipe-source" data-source="' + esc(opt[0]) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(opt[1]) + '</button>';
+    }).join('');
+    return '<div class="chips" role="group" aria-label="Lead source">' + chips +
+      '<button type="button" class="chip" data-act="people-view" data-view="ads">Ads report</button></div>';
+  }
+
+  function adsSample() {
+    return {
+      sample: true,
+      rows: [
+        { locationId: 'waunakee', source: 'meta_ad', campaign: 'summer-trial', leads: 4, trials: 2, showed: 1, enrolled: 1 },
+        { locationId: 'verona', source: 'google_ad', campaign: 'verona-search', leads: 3, trials: 1, showed: 1, enrolled: 0 },
+        { locationId: 'eastmad', source: 'meta_ad', campaign: 'east-trial', leads: 2, trials: 1, showed: 0, enrolled: 0 },
+        { locationId: 'deforest', source: 'google_ad', campaign: 'deforest-search', leads: 1, trials: 0, showed: 0, enrolled: 0 },
+        { locationId: 'goninjaW', source: 'meta_ad', campaign: 'ninja-waunakee', leads: 2, trials: 1, showed: 1, enrolled: 0 },
+        { locationId: 'goninjaV', source: 'google_ad', campaign: 'ninja-verona', leads: 1, trials: 1, showed: 0, enrolled: 0 },
+      ],
+    };
+  }
+
+  function pullAds() {
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.adsLive = null; return; }
+    var scope = store.schoolScope || 'all';
+    var q = scope === 'all' ? '' : '?locationId=' + encodeURIComponent(scope);
+    uiLib.api('/v1/ads/report' + q).then(function (res) {
+      if (res.ok && res.body && res.body.rows) { ui.adsLive = res.body; render(); }
+    });
+  }
+
+  function adsReportView() {
+    var live = uiLib.dataMode() === 'live' && uiLib.token() && ui.adsLive && ui.adsLive.rows;
+    var data0 = live ? ui.adsLive : adsSample();
+    var rows = (data0.rows || []).filter(function (row) { return inView(row.locationId); });
+    var body = rows.length
+      ? '<table class="funnel-table"><thead><tr><th>School</th><th>Source</th><th>Campaign</th><th>Leads</th><th>Trials booked</th><th>Showed</th><th>Enrolled</th></tr></thead><tbody>' +
+        rows.map(function (row) {
+          var badge = row.source === 'google_ad' ? 'Google' : row.source === 'meta_ad' ? 'Meta' : (row.source || '');
+          return '<tr><td>' + esc(uiLib.school(row.locationId).name) + '</td><td><span class="badge origin">' + esc(badge) + '</span></td><td>' +
+            esc(row.campaign || '(none)') + '</td><td>' + Number(row.leads || 0) + '</td><td>' + Number(row.trials || 0) + '</td><td>' +
+            Number(row.showed || 0) + '</td><td>' + Number(row.enrolled || 0) + '</td></tr>';
+        }).join('') + '</tbody></table>'
+      : '<p class="quiet">No ad leads in this scope.</p>';
+    var settings = isAdminStaff()
+      ? '<section class="card"><h2>Ad settings</h2><p class="meta">Pixel and Google Ads ids only. Tokens stay in Worker secrets. Saving is off until ADS_SETTINGS_WRITE_ENABLED is 1.</p>' +
+        '<label>School<select id="ads-school">' +
+          ['waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV'].map(function (id) {
+            return '<option value="' + esc(id) + '">' + esc(uiLib.school(id).name) + '</option>';
+          }).join('') +
+        '</select></label>' +
+        '<label>Meta pixel id<input id="ads-pixel" inputmode="numeric" autocomplete="off"></label>' +
+        '<label>Meta page id<input id="ads-page" inputmode="numeric" autocomplete="off"></label>' +
+        '<label>Google customer id<input id="ads-customer" inputmode="numeric" autocomplete="off"></label>' +
+        '<label>Google lead action<input id="ads-lead-action" inputmode="numeric" autocomplete="off"></label>' +
+        '<label>Google trial action<input id="ads-trial-action" inputmode="numeric" autocomplete="off"></label>' +
+        '<label>Google enroll action<input id="ads-enroll-action" inputmode="numeric" autocomplete="off"></label>' +
+        '<label>Enrollment value, cents<input id="ads-value" inputmode="numeric" autocomplete="off"></label>' +
+        '<button type="button" class="big" data-act="ads-settings-save">Save settings</button></section>'
+      : '';
+    return hqBackNav('ads') +
+      '<h1>Ads</h1><p class="lede">Leads, trials booked, showed, and enrolled, by source and campaign. Sample figures until the live report loads.</p>' +
+      '<div class="funnel-table-wrap">' + body + '</div>' + settings;
   }
 
   // Event-registration segment control: pick an event, then show only students who
@@ -5465,7 +5550,7 @@
   }
 
   function hqBackNav(active) {
-    var items = [['members', 'Members'], ['pipeline', 'Pipeline'], ['social', 'Social'], ['audience', 'Messages'], ['reviews', 'Reviews']];
+    var items = [['members', 'Members'], ['pipeline', 'Pipeline'], ['ads', 'Ads'], ['social', 'Social'], ['audience', 'Messages'], ['reviews', 'Reviews']];
     if (isAdminStaff()) items.push(['settings', 'Settings']);
     return '<div class="chips hq-subnav" aria-label="HQ surfaces">' + items.map(function (it) {
       var on = it[0] === active;
@@ -6381,11 +6466,12 @@
     // HQ surfaces — intercept navigation to our views so we can refresh live data.
     if (act === 'people-view') {
       var pv = el.getAttribute('data-view') || 'members';
-      if (pv === 'pipeline' || pv === 'social' || pv === 'audience' || pv === 'reviews' || (pv === 'settings' && isAdminStaff())) {
+      if (pv === 'pipeline' || pv === 'ads' || pv === 'social' || pv === 'audience' || pv === 'reviews' || (pv === 'settings' && isAdminStaff())) {
         ui.tab = 'people';
         ui.peopleView = pv;
         ui.hqDetail = '';
         if (pv === 'pipeline') pullPipeline();
+        else if (pv === 'ads') pullAds();
         else if (pv === 'social') pullSocial();
         else if (pv === 'settings') {
           pullAdmin();
@@ -6492,6 +6578,38 @@
       ui.pipelineLive = null;
       pullPipeline();
       render();
+      return;
+    }
+    if (act === 'pipe-source') {
+      ui.pipelineSource = el.getAttribute('data-source') || '';
+      ui.pipelineLive = null;
+      pullPipeline();
+      render();
+      return;
+    }
+    if (act === 'ads-settings-save') {
+      if (uiLib.dataMode() !== 'live' || !uiLib.token()) {
+        toast('ok', 'Sample only. Settings are not saved.');
+        return;
+      }
+      var val = function (id) { return ((document.getElementById(id) || {}).value || '').trim(); };
+      uiLib.api('/v1/ads/settings', {
+        method: 'PUT',
+        body: {
+          locationId: val('ads-school') || 'waunakee',
+          metaPixelId: val('ads-pixel'),
+          metaPageId: val('ads-page'),
+          googleCustomerId: val('ads-customer'),
+          googleLeadActionId: val('ads-lead-action'),
+          googleTrialActionId: val('ads-trial-action'),
+          googleEnrollActionId: val('ads-enroll-action'),
+          enrollValueCents: val('ads-value'),
+        },
+      }).then(function (res) {
+        if (res.ok && res.body && res.body.persisted) toast('ok', 'Ad settings saved.');
+        else if (res.ok && res.body && res.body.disabled) toast('ok', 'Settings editing is gated off. Nothing was saved.');
+        else toast('err', 'Settings were not saved.');
+      });
       return;
     }
     if (act === 'pipe-transition') {
@@ -7786,6 +7904,7 @@
     pullHq();
     if (ui.tab === 'inbox' && ui.inboxView === 'history') pullHistory();
     if (ui.peopleView === 'pipeline') pullPipeline();
+    if (ui.peopleView === 'ads') pullAds();
     if (ui.peopleView === 'social') pullSocial();
   }
 
@@ -8122,7 +8241,7 @@
       render();
       return;
     }
-    if (hash === '#camp' || hash === '#academy' || hash === '#members') {
+    if (hash === '#camp' || hash === '#academy' || hash === '#members' || hash === '#pipeline' || hash === '#ads') {
       ui.profileScreen = '';
       ui.tab = 'people';
       ui.peopleView = hash.slice(1);
