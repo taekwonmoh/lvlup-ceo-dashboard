@@ -303,3 +303,18 @@ test('balances map to the canonical location of the resolved member', async () =
   assert.equal(result.outcomes[0].locationId, 'eastmad');
   assert.ok(state.balancesByKey.has('eastmad|10000005'));
 });
+
+test('keepUnmatched records an owed amount when the member row is absent', async () => {
+  const { db, state } = makeDb();
+  const parsed = parseBalancesCsv([
+    'Member ID,Open Balance,As Of,Location',
+    '9000009,15.00,1/2/2027,Verona',
+  ].join('\n'));
+  assert.equal(parsed.rows[0].balanceCents, 1500);
+  const result = await importAccountBalances(db, { balances: parsed.rows, keepUnmatched: true });
+  assert.equal(result.inserted, 1);
+  assert.equal(result.skipped, 0);
+  assert.equal(result.outcomes[0].memberDbId, null);
+  assert.equal(result.outcomes[0].owedCents, 1500);
+  assert.equal(state.balancesByKey.get('verona|9000009')?.member_id, null);
+});

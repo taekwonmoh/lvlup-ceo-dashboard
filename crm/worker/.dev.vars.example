@@ -32,15 +32,16 @@ CRM_ALLOW_LOCAL_TOKENS=1 # local dev ONLY — keep 0 in prod
 # from the Authorize.net sandbox merchant account — never live keys.
 # In prod these are `wrangler secret put`, not .dev.vars.
 #
-# MULTI-ACCOUNT: there are FOUR Authorize.net accounts (see MERCHANT_ROUTES in
-# crm/src/billing.ts): waunakee (LVLUP Waunakee + Go Ninja Waunakee), eastmad,
-# verona (LVLUP Verona + Go Ninja Verona), deforest. A charge/refund/vault is
-# routed to its account from the member's school. To test more than one account,
-# set a per-account var suffixed with the UPPERCASED account id; the unsuffixed
-# var below is the fallback for any account with no suffixed var.
+# MULTI-ACCOUNT: there are SIX Authorize.net accounts (see MERCHANT_ROUTES in
+# crm/src/billing.ts). Each school drafts on its own:
+#   waunakee, eastmad, verona, deforest, goninja_waunakee, goninja_verona.
+# A charge/refund/vault is routed to its account from the member's school.
+# The suffix is merchantEnvSuffix: uppercased, underscores kept. The unsuffixed
+# var below is the fallback for any account with no suffixed var. Names only.
+# Leave the values blank in git.
 AUTHORIZENET_API_LOGIN_ID= # fallback sandbox API Login ID (blank = fixtures only)
 AUTHORIZENET_TRANSACTION_KEY= # fallback sandbox Transaction Key (blank = fixtures only)
-# Per-account overrides (uncomment + fill to route a specific account's charges):
+# Per-account overrides (uncomment + fill locally to route a specific account):
 # AUTHORIZENET_API_LOGIN_ID__WAUNAKEE=
 # AUTHORIZENET_TRANSACTION_KEY__WAUNAKEE=
 # AUTHORIZENET_API_LOGIN_ID__EASTMAD=
@@ -49,19 +50,27 @@ AUTHORIZENET_TRANSACTION_KEY= # fallback sandbox Transaction Key (blank = fixtur
 # AUTHORIZENET_TRANSACTION_KEY__VERONA=
 # AUTHORIZENET_API_LOGIN_ID__DEFOREST=
 # AUTHORIZENET_TRANSACTION_KEY__DEFOREST=
+# AUTHORIZENET_API_LOGIN_ID__GONINJA_WAUNAKEE=
+# AUTHORIZENET_TRANSACTION_KEY__GONINJA_WAUNAKEE=
+# AUTHORIZENET_API_LOGIN_ID__GONINJA_VERONA=
+# AUTHORIZENET_TRANSACTION_KEY__GONINJA_VERONA=
 
 # ---- Authorize.net inbound webhook signature key (optional locally) ----
 # HMAC-SHA512 key for verifying X-ANET-Signature on inbound webhooks.
 # Blank/unset => the webhook route reports 404 (disabled), which is the default.
-# Each of the four accounts has its OWN Signature Key. Either register one shared
+# Each of the six accounts has its OWN Signature Key. Either register one shared
 # endpoint (POST /v1/webhooks/authnet) and set every account's key below (a
 # delivery from any account verifies), or register a per-account endpoint
-# (POST /v1/webhooks/authnet/<account>) and the matching __<ACCOUNT> key is used.
+# (POST /v1/webhooks/authnet/<account>) and the matching __<SUFFIX> key is used.
+# Account ids in the path: waunakee, eastmad, verona, deforest,
+# goninja_waunakee, goninja_verona.
 AUTHORIZENET_WEBHOOK_SIGNATURE_KEY= # fallback webhook Signature Key (blank = route off)
 # AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__WAUNAKEE=
 # AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__EASTMAD=
 # AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__VERONA=
 # AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__DEFOREST=
+# AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__GONINJA_WAUNAKEE=
+# AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__GONINJA_VERONA=
 
 # ---- Outbound watchlist webhook signing secret (optional locally) ----
 # Signs the outbound watchlist automation webhook. Delivery is gated off by
@@ -79,7 +88,14 @@ RESEND_API_KEY= # Resend API key re_... (blank = email stays dry-run/off)
 # default. These may instead live in wrangler.jsonc vars in prod.
 # RESEND_FROM= # shared default, e.g. "LVLUP <noreply@mail.lvlupma.com>"
 # RESEND_FROM_LVLUP= # LVLUP brand sender, e.g. "LVLUP Martial Arts <noreply@mail.lvlupma.com>"
-# RESEND_FROM_GONINJA= # Go Ninja brand sender, e.g. "Go Ninja <noreply@mail.goninja...>"
+# RESEND_FROM_GONINJA= # Go Ninja brand sender, e.g. "Go Ninja <noreply@mail.goninjama.com>"
+# Per-school From (non-secret). Unset uses the placeholder in school-senders.ts.
+# RESEND_FROM_WAUNAKEE=
+# RESEND_FROM_EASTMAD=
+# RESEND_FROM_VERONA=
+# RESEND_FROM_DEFOREST=
+# RESEND_FROM_GONINJAW=
+# RESEND_FROM_GONINJAV=
 
 # ---- Twilio SMS provider (optional locally) ----
 # The Twilio Auth Token. SECRET — in prod this is `wrangler secret put TWILIO_AUTH_TOKEN`,
@@ -92,9 +108,24 @@ TWILIO_ACCOUNT_SID= # Twilio Account SID AC... (blank = SMS stays dry-run/off)
 # Sending identity: PREFER the Messaging Service SID (MG...) for 10DLC routing; the
 # per-brand from-numbers (E.164) are the fallback. All non-secret. These may instead
 # live in wrangler.jsonc vars in prod.
-# TWILIO_MESSAGING_SERVICE_SID= # preferred, e.g. "MG0123..."
-# TWILIO_FROM_LVLUP= # LVLUP brand sender number, e.g. "+16085550001"
-# TWILIO_FROM_GONINJA= # Go Ninja brand sender number, e.g. "+16085550002"
+# TWILIO_MESSAGING_SERVICE_SID= # preferred shared MG SID, not a phone number
+# Per-school Messaging Service SID (preferred) or From. Numbers stay in Twilio, not in git.
+# TWILIO_MESSAGING_SERVICE_SID_WAUNAKEE=
+# TWILIO_MESSAGING_SERVICE_SID_EASTMAD=
+# TWILIO_MESSAGING_SERVICE_SID_VERONA=
+# TWILIO_MESSAGING_SERVICE_SID_DEFOREST=
+# TWILIO_MESSAGING_SERVICE_SID_GONINJAW=
+# TWILIO_MESSAGING_SERVICE_SID_GONINJAV=
+# TWILIO_MESSAGING_SERVICE_SID_LVLUP=
+# TWILIO_MESSAGING_SERVICE_SID_GONINJA=
+# TWILIO_FROM_WAUNAKEE=
+# TWILIO_FROM_EASTMAD=
+# TWILIO_FROM_VERONA=
+# TWILIO_FROM_DEFOREST=
+# TWILIO_FROM_GONINJAW=
+# TWILIO_FROM_GONINJAV=
+# TWILIO_FROM_LVLUP=
+# TWILIO_FROM_GONINJA=
 # Inbound STOP/START webhook. The route POST /v1/webhooks/twilio-inbound is
 # DISABLED (404) unless TWILIO_AUTH_TOKEN (above) is set — it reuses it as the
 # X-Twilio-Signature HMAC-SHA1 key. Unlike outbound SMS, the inbound route is NOT
@@ -128,5 +159,10 @@ TWILIO_ACCOUNT_SID= # Twilio Account SID AC... (blank = SMS stays dry-run/off)
 # QBO_ENABLED=0
 # QBO_SYNC_ENABLED=0
 # AUTOMATION_DELIVERY_ENABLED=0
+# EMAIL_DELIVERY_ENABLED=0
+# SMS_DELIVERY_ENABLED=0
+# OUTBOUND_MODE=test
+# QUIET_HOURS_START=21:00
+# QUIET_HOURS_END=08:00
 # PUSH_DELIVERY_ENABLED=0
 # WEBHOOK_DELIVERY_ENABLED=0

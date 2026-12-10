@@ -17,6 +17,7 @@
  */
 import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
+import { merchantAccountKey } from './billing.ts';
 import { findCardPayload } from './card-guard.ts';
 import { CrmError } from './errors.ts';
 import type { Queryable } from './payment-link.ts';
@@ -218,7 +219,7 @@ export async function listSchoolChargeGates(pool: SqlPool, actor: Actor | null) 
   const gates = await loadSchoolChargeGates(pool);
   const schools = LOCATION_IDS
     .filter(id => canSeeLocation(actor, id))
-    .map(id => gateView(id, gates.get(id)));
+    .map(id => gateView(id, gates.get(merchantAccountKey(id))));
   return { status: 200, body: { schools, liveMode: 'refused' as const } };
 }
 
@@ -254,12 +255,13 @@ export async function setSchoolBillingPaused(
   if (typeof body.paused !== 'boolean') {
     throw new CrmError(400, 'bad_paused', 'paused must be true or false.');
   }
+  const accountId = merchantAccountKey(locationId);
   const saved = await pool.query(
     `insert into merchant_accounts (location_id, label, environment, live_billing_enabled, billing_paused)
      values ($1, $2, 'sandbox', false, $3)
      on conflict (location_id) do update set billing_paused = excluded.billing_paused
      returning location_id, billing_paused, live_billing_enabled, environment`,
-    [locationId, locationId, body.paused],
+    [accountId, locationId, body.paused],
   );
   const row = saved.rows[0] || {};
   const gate = gateFromRow({

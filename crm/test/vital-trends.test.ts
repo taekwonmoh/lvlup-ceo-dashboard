@@ -158,6 +158,8 @@ test('vital stats renders a 6 month default, a 12 month range, and sample labels
   assert.match(html, /data-metric="conversion"/);
   assert.match(html, /<svg /);
   assert.match(html, /Attendance today/);
+  assert.match(html, />920</);
+  assert.equal((html.match(/>494</g) || []).length, 0);
   assert.match(html, /Collected/);
   assert.match(html, /vital-today/);
   assert.equal(html.includes('chart.js'), false);

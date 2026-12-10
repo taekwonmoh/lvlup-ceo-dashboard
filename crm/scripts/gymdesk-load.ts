@@ -2,6 +2,15 @@
  * Load a GymDesk export into a test-copy database.
  * Dry-run unless --commit. Connection string: CRM_TEST_DATABASE_URL only.
  * Prints counts. Does not print the connection string or row contents.
+ *
+ * Billing frequency comes from `billing_frequency` (also `frequency`) on the
+ * members file or the billing-schedules file. That value is stored on the
+ * membership. A missing frequency is not rewritten to every 4 weeks by plan name.
+ * Blank GymDesk member ids are counted and listed by source row.
+ *
+ * Each of the six schools drafts on its own Authorize.net account
+ * (`MERCHANT_ROUTES`). Go Ninja Waunakee is `goninja_waunakee`. Go Ninja Verona
+ * is `goninja_verona`. The load stores that account id; it does not charge.
  */
 import { pathToFileURL } from 'node:url';
 import { executeGymdeskLoad, type LoadTier } from '../src/gymdesk-load-run.ts';
@@ -18,13 +27,13 @@ function unknownArg(argv: string[]): boolean {
   const known = new Set([
     '--dir', '--manifest', '--tier', '--expect-host', '--commit', '--school', '--layout',
     '--overrides', '--rates-final', '--rates-live', '--crosswalk', '--reject-file', '--expect-counts',
-    '--recurring',
+    '--recurring', '--rank-map', '--dry-run',
   ]);
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (!token.startsWith('--')) continue;
     if (!known.has(token)) return true;
-    if (token !== '--commit') i += 1;
+    if (token !== '--commit' && token !== '--dry-run') i += 1;
   }
   return false;
 }
@@ -43,6 +52,10 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   const manifestPath = arg(argv, '--manifest');
   if (!dir || !manifestPath) {
     console.error('dir and manifest are required');
+    return 1;
+  }
+  if (argv.includes('--commit') && argv.includes('--dry-run')) {
+    console.error('dry-run and commit cannot both be set');
     return 1;
   }
   const commit = argv.includes('--commit');
@@ -68,6 +81,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     expectCountsPath: arg(argv, '--expect-counts'),
     loadConfirm: String(env.LOAD_CONFIRM || ''),
     recurringPath: arg(argv, '--recurring'),
+    rankMapPath: arg(argv, '--rank-map'),
   });
   if (result.code === 0) console.log(result.text.trimEnd());
   else console.error(result.text.trimEnd());

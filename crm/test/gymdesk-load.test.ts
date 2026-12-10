@@ -23,6 +23,11 @@ test('the cli rejects an unknown flag without reading a database', async () => {
   assert.equal(code, 1);
 });
 
+test('dry-run is the default and cannot be combined with commit', async () => {
+  const both = await main(['--dry-run', '--commit', '--tier', 'parked', '--dir', '/tmp', '--manifest', '/tmp/m.json']);
+  assert.equal(both, 1);
+});
+
 test('ATA Member Number normalizes to ata_member_number and is scrubbed', () => {
   assert.equal(normHeader('ATA Member Number'), 'ata_member_number');
   const header = ['member_id', 'first_name', 'ATA Member Number'].join(',');
@@ -85,6 +90,10 @@ test('dry run writes counts and a hash and does not require a database', async (
   assert.match(result.text, /members: 1/);
   assert.match(result.text, /payments: 0/);
   assert.match(result.text, /paymentsParsed: 1/);
+  assert.match(result.text, /summary waunakee payments read=1 import=0 skip=1 \(parked_tier=1\)/);
+  assert.match(result.text, /summary waunakee balances read=0 import=0 skip=0/);
+  assert.match(result.text, /summary waunakee attendance read=0 import=0 skip=0/);
+  assert.match(result.text, /summary waunakee ranks read=0 import=0 skip=0/);
   assert.equal(result.text.includes('example.test'), false);
   assert.equal(result.text.includes('Avery'), false);
   assert.equal(result.text.includes('12345678'), false);

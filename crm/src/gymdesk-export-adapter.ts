@@ -51,6 +51,8 @@ export type AdaptedExport = {
   emergencyCsv: string;
   proshopCsv: string;
   guardiansCsv: string;
+  balancesCsv: string;
+  rankHistoryCsv: string;
   ataNonBlank: number;
   rankPromotionIds: number;
   rankPromotionPrograms: number;
@@ -192,10 +194,13 @@ function classify(name: string): string {
   if (file === 'payments-all.csv') return 'payments';
   if (/^payments-(scheduled|pending|overdue|refunded|canceled)/.test(file)) return 'subset';
   if (file.startsWith('bookings-')) return 'bookings';
-  if (file.startsWith('checkins-')) return 'checkins';
+  if (file.startsWith('attendance-summary')) return 'no-target';
+  if (file === 'attendance.csv' || file.startsWith('attendance-') || file.startsWith('checkins-')) return 'checkins';
+  if (file === 'balances.csv' || file.startsWith('balances-') || file === 'account-balances.csv' || file === 'open-balances.csv') return 'balances';
   if (file === 'recurring.csv') return 'recurring';
   if (file.startsWith('proshop-sales-') || file === 'sales-all.csv') return 'proshop';
   if (file.startsWith('rank-promotions')) return 'ranks-ids';
+  if (file === 'rank-history.csv' || file.startsWith('rank-history-') || file === 'ranks-history.csv' || file.startsWith('belt-history')) return 'rank-history';
   if (file.startsWith('proshop-products')) return 'catalog';
   if (
     file.startsWith('revenue-accounting')
@@ -220,6 +225,7 @@ export function adaptFullExport(files: ExportFile[], schoolInput: string, import
   let noTargetRows = 0;
   let emptyFiles = 0;
   const proshopParts: string[] = [];
+  const sawPaymentsAll = files.some(file => ((file.name.split('/').pop() || file.name).toLowerCase()) === 'payments-all.csv');
 
   for (const file of files) {
     const name = file.name.split('/').pop() || file.name;
@@ -231,7 +237,13 @@ export function adaptFullExport(files: ExportFile[], schoolInput: string, import
       continue;
     }
     if (kind === 'subset') {
-      ignoredSubsetRows += rows;
+      if (sawPaymentsAll) {
+        ignoredSubsetRows += rows;
+        continue;
+      }
+      const list = grouped.get('payments') || [];
+      list.push(file.text);
+      grouped.set('payments', list);
       continue;
     }
     if (kind === 'no-target' || kind === 'catalog' || kind === 'other') {
@@ -285,6 +297,8 @@ export function adaptFullExport(files: ExportFile[], schoolInput: string, import
   const checkins = mergeTables(grouped.get('checkins') || [], extra);
   const leads = mergeTables(grouped.get('leads') || [], extra);
   const recurring = mergeTables(grouped.get('recurring') || [], extra);
+  const balances = mergeTables(grouped.get('balances') || [], extra);
+  const rankHistory = mergeTables(grouped.get('rank-history') || [], extra);
 
   const proshop = mergeTables(proshopParts, extra);
 
@@ -303,6 +317,8 @@ export function adaptFullExport(files: ExportFile[], schoolInput: string, import
     emergencyCsv: writeCsv(['member_id', 'name', 'phone', 'relationship'], emergency),
     proshopCsv: writeCsv(proshop.header, proshop.rows),
     guardiansCsv: writeCsv(['member_id', 'guardian_name', 'phone', 'email', 'location'], guardians),
+    balancesCsv: balances.rows.length ? writeCsv(balances.header, balances.rows) : '',
+    rankHistoryCsv: rankHistory.rows.length ? writeCsv(rankHistory.header, rankHistory.rows) : '',
     ataNonBlank,
     rankPromotionIds,
     rankPromotionPrograms,
@@ -323,16 +339,20 @@ function withColumn(text: string, name: string, value: string): string {
   return writeCsv([...header, name], rows);
 }
 
-function noteRows(members: { header: string[]; rows: string[][] }, importDate: string): string[][] {
+function noteRows(members: { header: string[]; rows: string[][] }, _importDate: string): string[][] {
   const id = members.header.findIndex(name => name === 'member id' || name === 'member_id');
   const notes = members.header.indexOf('notes');
   const location = members.header.indexOf('location');
+  const joined = members.header.findIndex(name => name === 'joined' || name === 'start date' || name === 'created');
   if (id < 0 || notes < 0) return [];
   const out: string[][] = [];
   for (const row of members.rows) {
     const body = (row[notes] || '').trim();
     if (!body) continue;
-    out.push([row[id] || '', importDate, body, 'GymDesk import', location < 0 ? '' : row[location] || '']);
+    // The members export has no note date. A join date is stable across loads.
+    // The run date is not used, so a second dry run does not look like a new note.
+    const notedOn = joined < 0 ? '2026-01-01' : (row[joined] || '').trim() || '2026-01-01';
+    out.push([row[id] || '', notedOn, body, 'GymDesk import', location < 0 ? '' : row[location] || '']);
   }
   return out;
 }

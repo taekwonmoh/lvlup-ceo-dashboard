@@ -17,7 +17,7 @@ import { parseGuardiansCsv, parseEmergencyContactsCsv, parseBillingSchedulesCsv,
 import { importGymdeskArchive } from './mig-capture.ts';
 import { runMigrationValidation } from './mig-validate.ts';
 import { buildSafeToCancelReport, parseArchiveManifest, readSafeToCancelInputs } from './safe-to-cancel.ts';
-import { importPaymentCrosswalk, normalizeCimProfiles, storeVaultedProfile } from './payment-link.ts';
+import { importPaymentCrosswalk, normalizeCimProfiles, profileServesMembershipSql, storeVaultedProfile } from './payment-link.ts';
 import type { CimProfile } from './gymdesk.ts';
 import { pathAhead } from './journey.ts';
 import { dunningSchedule } from './dunning.ts';
@@ -610,33 +610,32 @@ export async function handlePlatform(input: {
               h.status as hold_status, h.start_on, h.end_on,
               exists (
                 select 1 from payment_profiles pp
-                where pp.family_id = ms.family_id
-                  and pp.location_id = ms.location_id
-                  and pp.payment_profile_id is not null
+                where pp.payment_profile_id is not null
                   and (pp.link_status is null or pp.link_status = 'confirmed')
                   and (pp.method_type is null or pp.method_type = 'card')
+                  and ${profileServesMembershipSql('pp', 'ms')}
               ) as has_card,
               exists (
                 select 1 from payment_profiles pp
-                where pp.family_id = ms.family_id
-                  and pp.location_id = ms.location_id
-                  and pp.payment_profile_id is not null
+                where pp.payment_profile_id is not null
                   and (pp.link_status is null or pp.link_status = 'confirmed')
                   and pp.method_type = 'bank'
+                  and ${profileServesMembershipSql('pp', 'ms')}
               ) as has_bank,
               exists (
                 select 1 from payment_profiles pp
-                where pp.family_id = ms.family_id
-                  and pp.location_id = ms.location_id
-                  and pp.payment_profile_id is not null
+                where pp.payment_profile_id is not null
                   and pp.link_status = 'confirmed'
+                  and ${profileServesMembershipSql('pp', 'ms')}
               ) as confirmed_link,
               exists (
                 select 1 from payment_profiles pp
                 where pp.family_id = ms.family_id
                   and pp.payment_profile_id is not null
                   and pp.link_status = 'confirmed'
-                  and pp.location_id <> ms.location_id
+                  and pp.location_id is distinct from (
+                    select mr.merchant_location_id from merchant_routes mr where mr.location_id = ms.location_id
+                  )
               ) as confirmed_other_merchant
        from memberships ms
        join plans p on p.id = ms.plan_id

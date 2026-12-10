@@ -1,5 +1,5 @@
 /**
- * QuickBooks Online export for Richelle.
+ * QuickBooks Online export.
  * Sample ledger only. Builds a CSV and a balanced journal. Does not call Intuit.
  * QBO_SYNC_ENABLED stays 0. Nothing here is submitted or charged.
  */

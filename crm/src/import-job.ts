@@ -4,18 +4,23 @@
  */
 import {
   CUTOVER_ON,
+  afterschoolWeekday,
   cadenceForPlan,
   importedNextBillOn,
+  isGoNinjaAfterschool,
   merchantAccountFor,
   parseBillingFrequency,
+  snapToWeekday,
   type RecurringCadence,
   BillingFrequencyError,
 } from './billing.ts';
 import { locationIdFromName, matchCimProfiles, type CimProfile } from './gymdesk.ts';
 import type { GuardianRow, EmergencyContactRow, BillingScheduleRow, AccountBalanceRow, CheckinRow, RankHistoryRow, ExportRejection } from './gymdesk-export.ts';
 import { findCardPayload } from './charge-gate.ts';
+import { asDay } from './dates.ts';
 import { planCimLinks, type CimLinkState, type CimUnlinkedReason, type CimProfileRejection } from './payment-link.ts';
-import { resolveRank, programByCode } from './ranks.ts';
+import { resolveRank, programByCode, rankById, type RankDef } from './ranks.ts';
+import type { RankLabelMap } from './gymdesk-rank-map.ts';
 
 export type Db = {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }>;
@@ -311,6 +316,77 @@ export function classifyPaymentMethod(raw: string): PaymentMethodKind {
 
 export function isManualPayment(raw: string): boolean {
   return classifyPaymentMethod(raw) === 'manual';
+}
+
+/** Card, bank, or manual from a GymDesk payment-method label. Blank is not a guess. */
+export function payMethodFromExport(raw: string): { known: boolean; manual: boolean; autopay: AutopayMethod | null } {
+  const kind = classifyPaymentMethod(raw);
+  if (kind === 'manual') return { known: true, manual: true, autopay: null };
+  if (kind === 'card') return { known: true, manual: false, autopay: 'card' };
+  if (kind === 'bank') return { known: true, manual: false, autopay: 'bank' };
+  return { known: false, manual: false, autopay: null };
+}
+
+/**
+ * Memberships the billing export left without an autopay method, and that are
+ * not manual, take the newest confirmed saved profile at that school's merchant.
+ * An expired card is not used. A profile on another merchant is not used.
+ */
+export async function fillAutopayFromSavedProfiles(client: Db, locationId: string): Promise<void> {
+  if (!locationId) return;
+  await client.query(
+    `update memberships ms
+        set autopay_method = (
+          select pp.method_type
+            from payment_profiles pp
+            left join payment_profile_links ppl
+              on ppl.profile_id = pp.id
+             and ppl.family_id = ms.family_id
+             and ppl.location_id = ms.location_id
+             and ppl.merchant_location_id = pp.location_id
+           where pp.link_status = 'confirmed'
+             and pp.method_type in ('card', 'bank')
+             and pp.payment_profile_id ~ '^[0-9]{1,12}$'
+             and pp.location_id = (
+               select mr.merchant_location_id from merchant_routes mr where mr.location_id = ms.location_id
+             )
+             and (pp.family_id = ms.family_id or ppl.id is not null)
+             and (
+               pp.method_type = 'bank'
+               or pp.exp_year is null
+               or pp.exp_month is null
+               or ms.next_bill_on is null
+               or pp.exp_year > extract(year from ms.next_bill_on)
+               or (
+                 pp.exp_year = extract(year from ms.next_bill_on)
+                 and pp.exp_month >= extract(month from ms.next_bill_on)
+               )
+             )
+           order by pp.payment_profile_id::numeric desc
+           limit 1
+        )
+      where ms.location_id = $1
+        and ms.status = 'active'
+        and ms.manual_payment = false
+        and ms.autopay_method is null
+        and exists (
+          select 1
+            from payment_profiles pp
+            left join payment_profile_links ppl
+              on ppl.profile_id = pp.id
+             and ppl.family_id = ms.family_id
+             and ppl.location_id = ms.location_id
+             and ppl.merchant_location_id = pp.location_id
+           where pp.link_status = 'confirmed'
+             and pp.method_type in ('card', 'bank')
+             and pp.payment_profile_id ~ '^[0-9]{1,12}$'
+             and pp.location_id = (
+               select mr.merchant_location_id from merchant_routes mr where mr.location_id = ms.location_id
+             )
+             and (pp.family_id = ms.family_id or ppl.id is not null)
+        )`,
+    [locationId],
+  );
 }
 
 function readPaymentMethod(row: string[], header: string[]): { present: boolean; value: string } {
@@ -692,6 +768,104 @@ export function scheduleImportedMember(
   });
 }
 
+export type ScheduleFrequencyApply = {
+  members: StagingMember[];
+  rejected: StagingRejection[];
+  blankMemberIds: number;
+  blankMemberIdRows: { row: number; message: string }[];
+  frequenciesApplied: number;
+  secondPlans: number;
+};
+
+/**
+ * Copy GymDesk billing frequency from the recurring schedule onto each membership.
+ * A second plan for the same member becomes its own membership. Unknown frequencies
+ * are rejected. They are not stored as every 4 weeks. A blank member id is counted.
+ */
+export function applyGymdeskSchedules(input: {
+  members: StagingMember[];
+  schedules: BillingScheduleRow[];
+  scheduleRejected?: { row: number; reason: string; message: string }[];
+}): ScheduleFrequencyApply {
+  const members = input.members.map(member => ({ ...member }));
+  const rejected: StagingRejection[] = [];
+  const blankMemberIdRows: { row: number; message: string }[] = [];
+  let frequenciesApplied = 0;
+  let secondPlans = 0;
+  for (const missed of input.scheduleRejected || []) {
+    if (missed.reason !== 'missing_id') continue;
+    blankMemberIdRows.push({ row: missed.row, message: missed.message });
+  }
+  input.schedules.forEach((schedule, index) => {
+    const rowNumber = index + 2;
+    const memberId = String(schedule.memberId || '').trim();
+    if (!memberId) {
+      blankMemberIdRows.push({
+        row: rowNumber,
+        message: `Row ${rowNumber} has a blank GymDesk member id and was not imported.`,
+      });
+      return;
+    }
+    let cadence: RecurringCadence;
+    try {
+      cadence = parseBillingFrequency(schedule.frequency);
+    } catch (err) {
+      const message = err instanceof BillingFrequencyError
+        ? `Row ${rowNumber}: ${err.message}`
+        : `Row ${rowNumber}: billing frequency could not be read.`;
+      rejected.push({
+        row: rowNumber,
+        memberId,
+        reason: 'unknown_frequency',
+        message,
+        location: schedule.locationName || schedule.locationId,
+        plan: schedule.planName || '',
+        email: '',
+      });
+      return;
+    }
+    const planName = schedule.planName || 'Standard';
+    const located = members.filter(member =>
+      member.memberId === memberId && (!schedule.locationId || member.locationId === schedule.locationId));
+    const samePlan = located.find(member => member.plan.toLowerCase() === planName.toLowerCase());
+    if (samePlan) {
+      if (!samePlan.billingCadence) {
+        samePlan.billingCadence = cadence;
+        frequenciesApplied += 1;
+      }
+      if (schedule.amountCents === 0) samePlan.zeroAmount = true;
+      if (!samePlan.nextBillOn && schedule.nextBillOn) samePlan.nextBillOn = schedule.nextBillOn;
+      return;
+    }
+    const sibling = located[0] || members.find(member => member.memberId === memberId);
+    if (!sibling) return;
+    const copy: StagingMember = {
+      ...sibling,
+      locationId: schedule.locationId || sibling.locationId,
+      plan: planName,
+      amountCents: schedule.amountCents,
+      billingCadence: cadence,
+      nextBillOn: schedule.nextBillOn,
+      lastPaidOn: null,
+      discountBps: schedule.discountBps == null ? 0 : schedule.discountBps,
+      discountBlank: schedule.discountBps == null,
+      zeroAmount: schedule.amountCents === 0,
+      prepaid: false,
+    };
+    members.push(copy);
+    secondPlans += 1;
+    frequenciesApplied += 1;
+  });
+  return {
+    members,
+    rejected,
+    blankMemberIds: blankMemberIdRows.length,
+    blankMemberIdRows,
+    frequenciesApplied,
+    secondPlans,
+  };
+}
+
 export function collapseFamilies(members: StagingMember[]) {
   const byEmail = new Map<string, { familyIds: Set<string>; memberIds: string[] }>();
   for (const member of members) {
@@ -778,6 +952,7 @@ export async function importStaging(client: Db, input: {
   );
   await client.query(`select crm_private.set_actor('import', '', '')`);
   const familyByEmail = new Map<string, string>();
+  const keptByLocation: Record<string, string[]> = {};
   for (const member of located) {
     const emailKey = member.email.trim().toLowerCase()
       ? member.email.trim().toLowerCase()
@@ -900,7 +1075,7 @@ export async function importStaging(client: Db, input: {
       );
     }
     const interval = member.billingCadence
-      || cadenceForPlan({ name: member.plan, grandfathered: /grandfather/i.test(member.plan) });
+      || cadenceForPlan({ name: member.plan, interval: null, grandfathered: /grandfather/i.test(member.plan) });
     let plan = await client.query(
       `select id from plans
        where location_id = $1 and name = $2 and amount_cents = $3 and interval = $4::plan_interval
@@ -918,15 +1093,23 @@ export async function importStaging(client: Db, input: {
     const status = member.status === 'hold' ? 'hold' : 'active';
     // Membership start only. The draft date is scheduleImportedMember, which does not read joined.
     const startedOn = member.joined || '2026-01-01';
-    const nextBill = scheduleImportedMember(member, input.cutoverOn || CUTOVER_ON);
+    let nextBill = scheduleImportedMember(member, input.cutoverOn || CUTOVER_ON);
+    if (nextBill && isGoNinjaAfterschool(member.locationId, member.plan)) {
+      nextBill = snapToWeekday(nextBill, afterschoolWeekday(member.autopayMethod));
+    }
     if (member.billingCadence && !nextBill) {
       throw new Error(
         `Membership ${member.memberId} has a billing frequency but no scheduled last-paid date and no next payment date. The join date is not used as the billing anchor.`,
       );
     }
     const existingMs = await client.query(
-      `select id from memberships where location_id = $1 and gymdesk_member_id = $2 and plan_id = $3`,
-      [member.locationId, member.memberId, plan.rows[0].id],
+      `select ms.id
+         from memberships ms
+         join plans p on p.id = ms.plan_id
+        where ms.location_id = $1 and ms.gymdesk_member_id = $2 and lower(p.name) = lower($3)
+        order by ms.started_on desc
+        limit 1`,
+      [member.locationId, member.memberId, member.plan],
     );
     let membershipId = existingMs.rows[0]?.id as string | undefined;
     if (!membershipId) {
@@ -958,12 +1141,13 @@ export async function importStaging(client: Db, input: {
     } else {
       await client.query(
         `update memberships
-         set billing_cadence = $2, next_bill_on = $3, last_paid_on = $4, manual_payment = $5,
-             discount_bps = $6, paid_through_on = $7, anchor_on = $8,
-             autopay_method = $9, payment_method_on_file = $10
+         set plan_id = $2, billing_cadence = $3, next_bill_on = $4, last_paid_on = $5, manual_payment = $6,
+             discount_bps = $7, paid_through_on = $8, anchor_on = $9,
+             autopay_method = $10, payment_method_on_file = $11
          where id = $1`,
         [
           membershipId,
+          plan.rows[0].id,
           member.billingCadence,
           nextBill,
           member.lastPaidOn,
@@ -980,6 +1164,11 @@ export async function importStaging(client: Db, input: {
       `insert into membership_members (membership_id, member_id) values ($1, $2) on conflict do nothing`,
       [membershipId, memberUuid],
     );
+    if (member.locationId && membershipId) {
+      const kept = keptByLocation[member.locationId] || [];
+      kept.push(membershipId);
+      keptByLocation[member.locationId] = kept;
+    }
     if (member.subscriptionId || member.anchorDay || member.explicitAnchorOn) {
       await client.query(
         `update memberships
@@ -1063,7 +1252,33 @@ export async function importStaging(client: Db, input: {
     `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-staging', 'ok', $1::jsonb, now())`,
     [JSON.stringify(redactRunSummary(summary))],
   );
-  return summary;
+  return { ...summary, keptByLocation };
+}
+
+/**
+ * A second load of one school leaves the previous GymDesk memberships in place.
+ * Rows this load did not write, at that school, stop being active. The row
+ * stays. Nothing is deleted. Other schools and non-GymDesk memberships stay.
+ */
+export async function supersedeImportedMemberships(
+  client: Db,
+  keptByLocation: Record<string, string[]>,
+): Promise<number> {
+  let count = 0;
+  for (const [locationId, ids] of Object.entries(keptByLocation)) {
+    if (!locationId || !ids.length) continue;
+    const result = await client.query(
+      `update memberships
+          set status = 'superseded', next_bill_on = null
+        where location_id = $1
+          and biller = 'gymdesk'
+          and status in ('trial', 'active', 'hold', 'pending_cancel', 'past_due')
+          and not (id = any($2::uuid[]))`,
+      [locationId, ids],
+    );
+    count += result.rowCount || 0;
+  }
+  return count;
 }
 
 export async function importVisitors(client: Db, visitors: StagingVisitor[]) {
@@ -1454,10 +1669,14 @@ type ResolvedMembership = {
   paidThroughOn: string | null;
 };
 
-function isoOrNull(value: unknown): string | null {
-  if (value == null) return null;
-  const s = String(value).trim();
-  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : s ? s.slice(0, 10) : null;
+/**
+ * Calendar day for a value the driver handed back. node-pg returns `date`
+ * columns as Date objects; `String(date).slice(0, 10)` is a weekday name,
+ * which Postgres then rejects. Date values use the same local calendar day
+ * as `asDay` in dates.ts.
+ */
+export function isoOrNull(value: unknown): string | null {
+  return asDay(value);
 }
 
 function toIntOrNull(value: unknown): number | null {
@@ -1469,8 +1688,10 @@ function toIntOrNull(value: unknown): number | null {
 /**
  * Load the authoritative recurring billing schedules for the members
  * importStaging kept. Call it after importStaging, in the same transaction.
- * Writes only `imported_billing_schedules` rows through the caller; opens no
- * network connection and never writes `memberships` or any charge path.
+ * Amount, cadence, and the next draft date on the membership are left as the
+ * member load stored them. manual_payment and autopay_method are copied from
+ * the billing export. A blank method can be filled from a linked saved profile.
+ * Opens no network connection and never charges.
  */
 export async function importBillingSchedules(client: Db, input: {
   schedules: BillingScheduleRow[];
@@ -1485,6 +1706,7 @@ export async function importBillingSchedules(client: Db, input: {
 
   const outcomes: BillingScheduleLoadOutcome[] = [];
   const rejected: BillingScheduleRejection[] = [];
+  const paySchools = new Set<string>();
   let inserted = 0;
   let updated = 0;
   let unchanged = 0;
@@ -1593,12 +1815,30 @@ export async function importBillingSchedules(client: Db, input: {
     // a possibly blank location on the schedule export row.
     const merchantLocationId = merchantAccountFor(membership.locationId).merchantLocationId;
     const discountBps = s.discountBps == null ? 0 : s.discountBps;
+    const pay = payMethodFromExport(s.paymentMethodType);
+    if (pay.known) {
+      paySchools.add(membership.locationId);
+      await client.query(
+        `update memberships
+            set manual_payment = $2,
+                autopay_method = $3
+          where id = $1
+            and (manual_payment is distinct from $2 or autopay_method is distinct from $3)`,
+        [membership.id, pay.manual, pay.autopay],
+      );
+    } else {
+      paySchools.add(membership.locationId);
+    }
 
-    // Preserve the exact GymDesk next-bill date; derive the cutover-safe first
-    // CRM draft from it with the same stepper the member load uses. Never step
-    // past the first date on/after cutover.
+    // Preserve the exact GymDesk next-bill date. The first CRM draft is an
+    // override effective date when the load already chose one (including
+    // "ignore GymDesk next draft"). Otherwise it is stepped from the GymDesk
+    // date onto the cutover, and not past the first date on or after it.
     const gymdeskNextBillOn = s.nextBillOn;
-    const crmNextBillOn = importedNextBillOn({
+    const chosen = s.rateEffectiveOn && /^\d{4}-\d{2}-\d{2}$/.test(s.rateEffectiveOn) && s.rateEffectiveOn >= cutover
+      ? s.rateEffectiveOn
+      : null;
+    const crmNextBillOn = chosen || importedNextBillOn({
       cadence,
       nextPaymentOn: gymdeskNextBillOn,
       cutover,
@@ -1745,6 +1985,8 @@ export async function importBillingSchedules(client: Db, input: {
       membershipId: membership.id,
     });
   }
+
+  for (const school of paySchools) await fillAutopayFromSavedProfiles(client, school);
 
   const summary: BillingSchedulesSummary = {
     inserted,
@@ -1913,6 +2155,11 @@ export async function importAccountBalances(client: Db, input: {
   balances: AccountBalanceRow[];
   /** Parser rejections (from parseBalancesCsv) to surface in the summary. */
   parserRejected?: ExportRejection[];
+  /**
+   * Record the owed amount when the member row is not in the CRM yet.
+   * member_id stays null. The default skips that row.
+   */
+  keepUnmatched?: boolean;
 }): Promise<AccountBalancesSummary> {
   await client.query(`select crm_private.set_actor('import', '', '')`);
 
@@ -1961,12 +2208,13 @@ export async function importAccountBalances(client: Db, input: {
       continue;
     }
 
-    // Attribute the balance to the imported member/family. A row without a
-    // member id (household-only), or whose member was not imported, is skipped —
-    // the CRM has no account to hang the opening position on. The GymDesk figures
-    // stay on the per-row outcome so mig-validate can still see what was dropped.
+    // Attribute the balance to the imported member/family. A row whose member
+    // was not imported is skipped unless keepUnmatched is set, in which case the
+    // owed amount is still recorded with a null member id. The figures stay on
+    // the per-row outcome so mig-validate can see what was dropped.
     const member = await resolveMember(memberId);
-    if (!member) {
+    const keepWithoutMember = !member && input.keepUnmatched === true && !!b.locationId;
+    if (!member && !keepWithoutMember) {
       skipped += 1;
       outcomes.push({
         memberId,
@@ -1985,7 +2233,7 @@ export async function importAccountBalances(client: Db, input: {
       continue;
     }
 
-    const locationId = member.locationId;
+    const locationId = member?.locationId || b.locationId;
     // Preserve the GymDesk balance verbatim (signed) and split it into its two
     // non-negative halves so a debit (owes) and a credit are unambiguous.
     const balanceCents = b.balanceCents;
@@ -2010,8 +2258,8 @@ export async function importAccountBalances(client: Db, input: {
     const next = {
       gymdesk_member_id: memberId || null,
       gymdesk_household_id: householdId || null,
-      member_id: member.id,
-      family_id: member.familyId,
+      member_id: member?.id ?? null,
+      family_id: member?.familyId ?? null,
       balance_cents: balanceCents,
       owed_cents: owedCents,
       account_credit_cents: accountCreditCents,
@@ -2071,8 +2319,8 @@ export async function importAccountBalances(client: Db, input: {
       accountCreditCents,
       prepaidCreditCents,
       creditableCents,
-      memberDbId: member.id,
-      familyId: member.familyId,
+      memberDbId: member?.id ?? null,
+      familyId: member?.familyId ?? null,
     });
   }
 
@@ -2406,12 +2654,42 @@ export type RankHistoryResolved = {
  * higher rank-ladder position and then the later row in the export, so out-of-order
  * export rows still yield the correct current rank. Input order is preserved.
  */
-export function planRankHistory(rows: RankHistoryRow[]): RankHistoryResolved[] {
+export function resolveImportedRank(programRaw: string, rankRaw: string, labelMap?: RankLabelMap): {
+  program: string;
+  rank: RankDef | null;
+} {
+  const mapped = labelMap?.lookup(programRaw, rankRaw) || null;
+  if (mapped) {
+    const fromMap = rankById(mapped.canonicalId);
+    if (fromMap) return { program: mapped.program || fromMap.program, rank: fromMap };
+  }
+  const program = rankProgramCode(mapped?.program || programRaw);
+  const match = rankRaw ? resolveRank(program, rankRaw) : null;
+  return { program, rank: match?.rank || null };
+}
+
+export function unmappedRankLabels(rows: RankHistoryRow[], labelMap?: RankLabelMap): { school: string; program: string; label: string; count: number }[] {
+  const counts = new Map<string, { school: string; program: string; label: string; count: number }>();
+  for (const row of rows) {
+    const label = String(row.rank || '').trim();
+    if (!label) continue;
+    const resolved = resolveImportedRank(row.program, label, labelMap);
+    if (resolved.rank) continue;
+    const school = row.locationId || 'unknown';
+    const key = `${school}\0${resolved.program}\0${label.toLowerCase()}`;
+    const held = counts.get(key);
+    if (held) held.count += 1;
+    else counts.set(key, { school, program: resolved.program, label, count: 1 });
+  }
+  return [...counts.values()].sort((a, b) => `${a.school}\0${a.label}`.localeCompare(`${b.school}\0${b.label}`));
+}
+
+export function planRankHistory(rows: RankHistoryRow[], labelMap?: RankLabelMap): RankHistoryResolved[] {
   const resolved: RankHistoryResolved[] = rows.map((row, index) => {
     const memberId = String(row.memberId || '').trim();
-    const program = rankProgramCode(row.program);
-    const match = row.rank ? resolveRank(program, row.rank) : null;
-    const rank = match?.rank || null;
+    const found = resolveImportedRank(row.program, row.rank, labelMap);
+    const program = found.program;
+    const rank = found.rank;
     return {
       memberId,
       rawRank: row.rank,
@@ -2617,6 +2895,8 @@ export async function importAttendanceAndRankHistory(client: Db, input: {
   checkinRejected?: ExportRejection[];
   /** Parser rejections (from parseRankHistoryCsv) to surface in the summary. */
   rankRejected?: ExportRejection[];
+  /** Approved GymDesk belt labels. Unmapped labels stay on the row with resolved false. */
+  rankLabelMap?: RankLabelMap;
 }): Promise<AttendanceRankHistorySummary> {
   await client.query(`select crm_private.set_actor('import', '', '')`);
 
@@ -2814,7 +3094,7 @@ export async function importAttendanceAndRankHistory(client: Db, input: {
   let ranksUnresolved = 0;
   let membersWithRankHistory = 0;
 
-  const planned = planRankHistory(input.rankHistory);
+  const planned = planRankHistory(input.rankHistory, input.rankLabelMap);
   const ranksByMember = new Map<string, RankHistoryResolved[]>();
   for (const r of planned) {
     if (!r.memberId) continue;

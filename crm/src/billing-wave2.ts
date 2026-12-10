@@ -5,7 +5,7 @@
 import type { Actor } from './auth.ts';
 import { assertFinance, assertStaff, canSeeLocation } from './auth.ts';
 import {
-  addMonths, billingAnchor, draftDates, guardedPriceChange, membershipCadence, type Cadence,
+  addMonths, billingAnchor, draftDates, guardedPriceChange, membershipCadence, merchantAccountKey, type Cadence,
 } from './billing.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -361,8 +361,21 @@ export async function patchMembership(db: Sql, actor: Actor | null, id: string, 
   if (body.payment_profile_id != null || body.paymentProfileId != null) {
     const profileId = String(body.paymentProfileId || body.payment_profile_id);
     const profile = await db.query(
-      `select id from payment_profiles where id = $1 and family_id = $2`,
-      [assertUuid(profileId), membership.familyId],
+      `select pp.id
+         from payment_profiles pp
+        where pp.id = $1
+          and (
+            pp.family_id = $2
+            or exists (
+              select 1 from payment_profile_links ppl
+               where ppl.profile_id = pp.id
+                 and ppl.family_id = $2
+                 and ppl.location_id = $3
+                 and ppl.merchant_location_id = pp.location_id
+                 and pp.location_id = (select merchant_location_id from merchant_routes where location_id = $3)
+            )
+          )`,
+      [assertUuid(profileId), membership.familyId, membership.locationId],
     );
     if (!profile.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
     params.push(profileId);
@@ -594,10 +607,16 @@ export async function replaceLocationAccess(db: Sql, actor: Actor | null, member
 
 export async function feeForLocation(db: Sql, locationId: string, amountCents: number, method: 'card' | 'ach'): Promise<number> {
   if (!locationId) return 0;
+  let accountId = '';
+  try {
+    accountId = merchantAccountKey(locationId);
+  } catch {
+    return 0;
+  }
   const row = await db.query(
     `select card_fee_bps, card_fee_fixed_cents, ach_fee_bps, ach_fee_cents, pass_through
      from merchant_accounts where location_id = $1`,
-    [locationId],
+    [accountId],
   );
   if (!row.rowCount) return 0;
   const found = row.rows[0];

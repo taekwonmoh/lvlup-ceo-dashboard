@@ -536,7 +536,7 @@
       ? '<div class="event-scroll" tabindex="0" aria-label="Upcoming events">' + cards + '</div>'
       : '<p class="quiet">No upcoming events for this school.</p>';
     return '<section class="event-strip" aria-label="Upcoming events"><div class="event-strip-head"><h2>Upcoming events</h2>' +
-      '<button type="button" class="textbtn" data-act="tab" data-tab="schedule">Schedule</button></div>' + body + '</section>';
+      '<button type="button" class="textbtn" data-act="tab" data-tab="events">All events</button></div>' + body + '</section>';
   }
 
   function memberEventBannersHtml(events, today, esc, schoolName) {

@@ -33,6 +33,7 @@ import { handleClassSchedule, isClassSchedulePath } from '../../src/class-schedu
 import { handleWaivers, isPublicWaiverPath, isWaiverPath } from '../../src/waiver-routes.ts';
 import { handleProShop, handleShop, isProShopPath, isPublicProShopPath, isPublicShopPath, isShopPath } from '../../src/pro-shop.ts';
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
+import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
 import { handleDesk } from '../../src/desk.ts';
 import { handleProductivity } from '../../src/productivity.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
@@ -367,9 +368,18 @@ export type CrmRuntimeEnv = {
    *  disabled (404). Secret: redacted (name ends in SECRET), never echoed. */
   GROK_ATA_SIGNING_SECRET?: string;
   WATCHLIST_WEBHOOK_SECRET?: string;
+  /** Transactional email (receipts, notices, confirmations, staff codes). Default off. */
+  EMAIL_DELIVERY_ENABLED?: string;
+  /** Transactional SMS. Default off. Separate from the journey automation flag. */
+  SMS_DELIVERY_ENABLED?: string;
+  /** `live` delivers past the allowlist. Unset or `test` drops everyone else. */
+  OUTBOUND_MODE?: string;
+  /** Quiet-hours window for member SMS, America/Chicago. Defaults 21:00 and 08:00. */
+  QUIET_HOURS_START?: string;
+  QUIET_HOURS_END?: string;
   /** Resend email provider. The API key is a secret (`wrangler secret put`); the
    *  from-addresses are non-secret verified-identity config. Email delivery is
-   *  still gated off by AUTOMATION_DELIVERY_ENABLED until a domain is verified. */
+   *  still gated off by EMAIL_DELIVERY_ENABLED until a domain is verified. */
   RESEND_API_KEY?: string;
   RESEND_FROM?: string;
   RESEND_FROM_LVLUP?: string;
@@ -899,6 +909,16 @@ export async function dispatchCrm(input: {
         actor,
         env,
         pool: pool as unknown as SqlPool,
+      });
+    }
+    if (isOutboundPath(method, parts)) {
+      return await handleOutbound({
+        method,
+        parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        env,
+        pool: pool as unknown as Queryable,
       });
     }
     // Waiver coverage / compliance report (leg-waiver). The go-live proof layer over

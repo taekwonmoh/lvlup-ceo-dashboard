@@ -66,7 +66,7 @@ export async function listNotes(db: Sql, actor: Actor | null, memberId: string) 
   const rows = await db.query(
     `select id, body, pinned, pinned_at, created_at, author_staff_id
      from member_notes
-     where member_id = $1 and deleted_at is null
+     where member_id = $1 and deleted_at is null and visibility = 'staff'
      order by pinned desc, pinned_at desc nulls last, created_at desc`,
     [memberId],
   );

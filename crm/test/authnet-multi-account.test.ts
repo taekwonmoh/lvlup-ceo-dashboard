@@ -1,9 +1,11 @@
 /**
- * Multi-merchant-account routing for Authorize.net. Mike runs FOUR accounts:
- *   waunakee  ← LVLUP Waunakee + Go Ninja Waunakee (goninjaW)
- *   eastmad   ← LVLUP East Madison
- *   verona    ← LVLUP Verona + Go Ninja Verona (goninjaV)
- *   deforest  ← LVLUP DeForest
+ * Multi-merchant-account routing for Authorize.net. Six accounts:
+ *   waunakee          ← LVLUP Waunakee
+ *   eastmad           ← LVLUP East Madison
+ *   verona            ← LVLUP Verona
+ *   deforest          ← LVLUP DeForest
+ *   goninja_waunakee  ← Go Ninja Waunakee
+ *   goninja_verona    ← Go Ninja Verona
  *
  * DB-free: fixtures + a mocked fetch, no real network and no live credentials.
  * Proves a charge is authenticated with — and a card is vaulted into, and a
@@ -71,13 +73,18 @@ const MULTI_ENV: SubmitChargeEnv = {
   AUTHORIZENET_TRANSACTION_KEY__VERONA: 'key-verona',
   AUTHORIZENET_API_LOGIN_ID__DEFOREST: 'login-deforest',
   AUTHORIZENET_TRANSACTION_KEY__DEFOREST: 'key-deforest',
+  AUTHORIZENET_API_LOGIN_ID__GONINJA_WAUNAKEE: 'login-goninja-waunakee',
+  AUTHORIZENET_TRANSACTION_KEY__GONINJA_WAUNAKEE: 'key-goninja-waunakee',
+  AUTHORIZENET_API_LOGIN_ID__GONINJA_VERONA: 'login-goninja-verona',
+  AUTHORIZENET_TRANSACTION_KEY__GONINJA_VERONA: 'key-goninja-verona',
 };
 
 // --- routing map ------------------------------------------------------------
 
-test('merchantAccountFor: Go Ninja schools share their LVLUP sibling account', () => {
-  assert.deepEqual(merchantAccountFor('goninjaW'), { locationId: 'goninjaW', merchantLocationId: 'waunakee', shared: true });
-  assert.deepEqual(merchantAccountFor('goninjaV'), { locationId: 'goninjaV', merchantLocationId: 'verona', shared: true });
+test('merchantAccountFor: each Go Ninja school drafts on its own account', () => {
+  assert.deepEqual(merchantAccountFor('goninjaW'), { locationId: 'goninjaW', merchantLocationId: 'goninja_waunakee', shared: false });
+  assert.deepEqual(merchantAccountFor('goninjaV'), { locationId: 'goninjaV', merchantLocationId: 'goninja_verona', shared: false });
+  assert.notEqual(merchantAccountFor('goninjaW').merchantLocationId, merchantAccountFor('goninjaV').merchantLocationId);
 });
 
 test('merchantAccountFor: the four LVLUP schools route to their own account', () => {
@@ -86,19 +93,25 @@ test('merchantAccountFor: the four LVLUP schools route to their own account', ()
   }
 });
 
-test('there are exactly four distinct merchant accounts', () => {
-  assert.deepEqual(MERCHANT_ACCOUNTS, ['deforest', 'eastmad', 'verona', 'waunakee']);
-  // Every one of the six locations routes to one of those four.
+test('there are exactly six distinct merchant accounts', () => {
+  assert.deepEqual(MERCHANT_ACCOUNTS, [
+    'deforest', 'eastmad', 'goninja_verona', 'goninja_waunakee', 'verona', 'waunakee',
+  ]);
   for (const loc of Object.keys(MERCHANT_ROUTES)) {
     assert.ok(MERCHANT_ACCOUNTS.includes(MERCHANT_ROUTES[loc]));
   }
+  assert.deepEqual(MERCHANT_ACCOUNTS.map(merchantEnvSuffix), [
+    'DEFOREST', 'EASTMAD', 'GONINJA_VERONA', 'GONINJA_WAUNAKEE', 'VERONA', 'WAUNAKEE',
+  ]);
 });
 
 // --- credential resolution --------------------------------------------------
 
-test('merchantEnvSuffix uppercases and strips non-alphanumerics', () => {
+test('merchantEnvSuffix uppercases and keeps underscores', () => {
   assert.equal(merchantEnvSuffix('waunakee'), 'WAUNAKEE');
   assert.equal(merchantEnvSuffix('eastmad'), 'EASTMAD');
+  assert.equal(merchantEnvSuffix('goninja_waunakee'), 'GONINJA_WAUNAKEE');
+  assert.equal(merchantEnvSuffix('goninja_verona'), 'GONINJA_VERONA');
 });
 
 test('merchantCredentials: the per-account var wins over the global', () => {
@@ -125,18 +138,18 @@ test('submitCharge authenticates with the account named by merchantLocationId', 
   assert.equal(auth.transactionKey, 'key-verona');
 });
 
-test('attemptCharge routes by the member school: goninjaV → verona, goninjaW → waunakee', async () => {
+test('attemptCharge routes each Go Ninja school to its own account', async () => {
   const env = MULTI_ENV as unknown as ChargeEnv;
 
   const gnv = mockFetch(APPROVED);
   await attemptCharge(env, { ...CHARGE, locationId: 'goninjaV' }, { fetch: gnv.fetchImpl });
-  assert.equal(sentAuth(gnv.calls[0].init).name, 'login-verona');
-  assert.equal(sentAuth(gnv.calls[0].init).transactionKey, 'key-verona');
+  assert.equal(sentAuth(gnv.calls[0].init).name, 'login-goninja-verona');
+  assert.equal(sentAuth(gnv.calls[0].init).transactionKey, 'key-goninja-verona');
 
   const gnw = mockFetch(APPROVED);
   await attemptCharge(env, { ...CHARGE, locationId: 'goninjaW' }, { fetch: gnw.fetchImpl });
-  assert.equal(sentAuth(gnw.calls[0].init).name, 'login-waunakee');
-  assert.equal(sentAuth(gnw.calls[0].init).transactionKey, 'key-waunakee');
+  assert.equal(sentAuth(gnw.calls[0].init).name, 'login-goninja-waunakee');
+  assert.equal(sentAuth(gnw.calls[0].init).transactionKey, 'key-goninja-waunakee');
 
   const em = mockFetch(APPROVED);
   await attemptCharge(env, { ...CHARGE, locationId: 'eastmad' }, { fetch: em.fetchImpl });
@@ -202,7 +215,21 @@ test('a delivery signed by any one account verifies against the resolved key set
 test('isAuthnetWebhookPath accepts the shared path and a per-account path', () => {
   assert.ok(isAuthnetWebhookPath('POST', ['v1', 'webhooks', 'authnet']));
   assert.ok(isAuthnetWebhookPath('POST', ['v1', 'webhooks', 'authnet', 'waunakee']));
+  assert.ok(isAuthnetWebhookPath('POST', ['v1', 'webhooks', 'authnet', 'goninja_waunakee']));
+  assert.ok(isAuthnetWebhookPath('POST', ['v1', 'webhooks', 'authnet', 'goninja_verona']));
   assert.ok(!isAuthnetWebhookPath('POST', ['v1', 'webhooks']));
   assert.ok(!isAuthnetWebhookPath('POST', ['v1', 'webhooks', 'authnet', 'waunakee', 'extra']));
   assert.ok(!isAuthnetWebhookPath('GET', ['v1', 'webhooks', 'authnet']));
+});
+
+test('a Go Ninja webhook path uses only that school signature key', () => {
+  const env: WebhookEnv = {
+    AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__GONINJA_WAUNAKEE: 'sig-gnw',
+    AUTHORIZENET_WEBHOOK_SIGNATURE_KEY__GONINJA_VERONA: 'sig-gnv',
+  };
+  assert.deepEqual(webhookSignatureKeys(env, 'goninja_waunakee'), ['sig-gnw']);
+  assert.deepEqual(webhookSignatureKeys(env, 'goninja_verona'), ['sig-gnv']);
+  const gnw = sign(WBODY, 'sig-gnw');
+  assert.ok(webhookSignatureKeys(env, 'goninja_waunakee').some((k) => verifyWebhookSignature(WBODY, gnw, k)));
+  assert.ok(!webhookSignatureKeys(env, 'goninja_verona').some((k) => verifyWebhookSignature(WBODY, gnw, k)));
 });

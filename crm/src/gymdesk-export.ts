@@ -16,6 +16,7 @@
  * them. Each parser returns well-formed rows plus a tolerant list of rejected
  * rows, so malformed input is flagged, not silently dropped.
  */
+import { createHash } from 'node:crypto';
 import { parseTable, locationIdFromName } from './gymdesk.ts';
 import { findCardPayload } from './card-guard.ts';
 
@@ -366,7 +367,10 @@ export function parseBalancesCsv(text: string): ParseResult<AccountBalanceRow> {
       rejected.push({ row: rowNumber, reason: 'missing_id', message: `Row ${rowNumber}: balance row has no member or household id.` });
       return;
     }
-    const balanceRaw = pick(row, header, ['balance', 'account_balance', 'balance_due', 'amount_due', 'balance due']);
+    const balanceRaw = pick(row, header, [
+      'balance', 'account_balance', 'balance_due', 'amount_due', 'balance due',
+      'open balance', 'open_balance', 'amount owed', 'amount_owed', 'owed',
+    ]);
     const balanceCents = balanceRaw ? parseMoneyCents(balanceRaw) : 0;
     if (balanceCents === null) {
       rejected.push({ row: rowNumber, reason: 'bad_amount', message: `Row ${rowNumber}: balance "${balanceRaw}" is not a number.` });
@@ -384,7 +388,7 @@ export function parseBalancesCsv(text: string): ParseResult<AccountBalanceRow> {
       householdId,
       balanceCents,
       prepaidCreditsCents: Math.abs(creditParsed),
-      asOf: parseExportDate(pick(row, header, ['as_of', 'as_of_date', 'date', 'as of'])),
+      asOf: parseExportDate(pick(row, header, ['as_of', 'as_of_date', 'date', 'as of', 'as of date'])),
       locationId: locationIdFromName(locationName),
       locationName,
     });
@@ -467,6 +471,8 @@ export type RankHistoryRow = {
   program: string;
   type: string;
   instructor: string;
+  locationId?: string;
+  locationName?: string;
 };
 
 export function parseRankHistoryCsv(text: string): ParseResult<RankHistoryRow> {
@@ -487,7 +493,8 @@ export function parseRankHistoryCsv(text: string): ParseResult<RankHistoryRow> {
       rejected.push({ row: rowNumber, reason: 'missing_rank', message: `Row ${rowNumber}: rank event has no belt/rank.` });
       return;
     }
-    const awardedRaw = pick(row, header, ['awarded_on', 'date', 'promoted_on', 'award_date', 'awarded on']);
+    const awardedRaw = pick(row, header, ['awarded_on', 'date', 'promoted_on', 'award_date', 'awarded on', 'promotion date', 'promoted']);
+    const locationName = pick(row, header, ['location', 'school']);
     rows.push({
       memberId,
       rank,
@@ -495,6 +502,8 @@ export function parseRankHistoryCsv(text: string): ParseResult<RankHistoryRow> {
       program: pick(row, header, ['program', 'curriculum']),
       type: (pick(row, header, ['type', 'event_type', 'event type']) || 'promotion').toLowerCase(),
       instructor: pick(row, header, ['instructor', 'examiner', 'coach']),
+      locationId: locationIdFromName(locationName),
+      locationName,
     });
   });
   return { rows, rejected };
@@ -525,9 +534,45 @@ export type PaymentHistoryRow = {
   refundedCents?: number | null;
   gatewayTxnRef?: string;
   signupChannel?: string;
-  /** Paid rows feed last_paid_on. Scheduled, pending, and overdue do not. */
+  description?: string;
+  billedTo?: string;
+  paymentClass?: string;
+  /** Paid rows feed last_paid_on. Scheduled, pending, and overdue do not. Declines and refunds stay. */
   countsAsHistory?: boolean;
 };
+
+const PAYMENT_STATUS: Record<string, string> = {
+  paid: 'paid',
+  approved: 'approved',
+  success: 'paid',
+  succeeded: 'paid',
+  declined: 'declined',
+  decline: 'declined',
+  failed: 'declined',
+  failure: 'declined',
+  refunded: 'refunded',
+  refund: 'refunded',
+  'partial refund': 'refunded',
+  'partially refunded': 'refunded',
+  void: 'void',
+  voided: 'void',
+  scheduled: 'scheduled',
+  pending: 'pending',
+  overdue: 'overdue',
+  canceled: 'canceled',
+  cancelled: 'canceled',
+};
+
+function paymentStatus(raw: string): string {
+  const value = raw.trim().toLowerCase();
+  if (!value) return 'approved';
+  return PAYMENT_STATUS[value] || value;
+}
+
+function clipText(value: string, max: number): string {
+  const text = String(value || '').trim();
+  return text.length > max ? text.slice(0, max) : text;
+}
 
 export function parsePaymentHistoryCsv(text: string): ParseResult<PaymentHistoryRow> {
   const table = readTable(text);
@@ -569,8 +614,7 @@ export function parsePaymentHistoryCsv(text: string): ParseResult<PaymentHistory
     }
     const locationName = pick(row, header, ['location', 'school']);
     const locationId = locationIdFromName(locationName);
-    const statusRaw = (pick(row, header, ['status', 'result']) || (fullExport ? '' : 'approved')).trim().toLowerCase();
-    const status = statusRaw === 'paid' ? 'paid' : statusRaw || 'approved';
+    const status = paymentStatus(pick(row, header, ['status', 'result']) || (fullExport ? '' : 'approved'));
     const paymentClass = pick(row, header, ['payment class', 'payment_class']);
     const kind = fullExport
       ? (paymentClass || 'other').toLowerCase()
@@ -579,16 +623,18 @@ export function parsePaymentHistoryCsv(text: string): ParseResult<PaymentHistory
       ? pick(row, header, ['type', 'payment method', 'method'])
       : pick(row, header, ['method', 'payment_method', 'payment_method_type', 'tender']);
     const invoiceRef = pick(row, header, ['invoice #', 'invoice', 'invoice_number']);
-    const gatewayTxnRef = pick(row, header, ['transaction id', 'transaction_id']);
+    const gatewayTxnRef = pick(row, header, ['transaction id', 'transaction_id', 'transaction']);
     const reference = gatewayTxnRef || pick(row, header, ['reference', 'ref', 'receipt']);
-    const history = !fullExport || !['scheduled', 'pending', 'overdue'].includes(status);
-    const taxCents = parseMoneyCents(pick(row, header, ['tax'])) ;
+    const history = !['scheduled', 'pending', 'overdue'].includes(status);
+    const taxCents = parseMoneyCents(pick(row, header, ['tax']));
     const feeCents = parseMoneyCents(pick(row, header, ['processing fee', 'processing_fee']));
     const totalCents = parseMoneyCents(pick(row, header, ['total']));
     const refundedCents = parseMoneyCents(pick(row, header, ['refunded']));
-    const ref = fullExport
-      ? `pay:${locationId || 'school'}:${slugPart(invoiceRef || 'noinv')}:${scheduledOn || paidOn}:${amountCents}:${slugPart(gatewayTxnRef || '')}`
-      : `pay:${memberId}:${paidOn}:${amountCents}:${slugPart(kind)}:${slugPart(reference || String(rowNumber))}`;
+    const ref = gatewayTxnRef
+      ? `pay:txn:${locationId || 'school'}:${slugPart(gatewayTxnRef)}`
+      : fullExport
+        ? `pay:${locationId || 'school'}:${slugPart(invoiceRef || 'noinv')}:${scheduledOn || paidOn}:${amountCents}:${slugPart(gatewayTxnRef || '')}`
+        : `pay:${memberId}:${paidOn}:${amountCents}:${slugPart(kind)}:${slugPart(reference || String(rowNumber))}`;
     rows.push({
       memberId,
       paidOn,
@@ -608,6 +654,9 @@ export function parsePaymentHistoryCsv(text: string): ParseResult<PaymentHistory
       refundedCents,
       gatewayTxnRef: gatewayTxnRef || undefined,
       signupChannel: pick(row, header, ['sign-up channel', 'signup channel', 'sign_up_channel']) || undefined,
+      description: clipText(pick(row, header, ['description', 'memo']), 1000) || undefined,
+      billedTo: clipText(pick(row, header, ['billed to', 'billed_to']), 200) || undefined,
+      paymentClass: clipText(paymentClass, 80) || undefined,
       countsAsHistory: history,
     });
   });
@@ -818,6 +867,7 @@ export function parseMemberNotesCsv(text: string): ParseResult<MemberNoteExportR
   const { header, body } = table;
   const rows: MemberNoteExportRow[] = [];
   const rejected: ExportRejection[] = [];
+  const copies = new Map<string, number>();
   body.forEach((row, index) => {
     const rowNumber = index + 2;
     if (rowHasCard(row)) {
@@ -845,17 +895,28 @@ export function parseMemberNotesCsv(text: string): ParseResult<MemberNoteExportR
     }
     const locationName = pick(row, header, ['location', 'school']);
     const author = pick(row, header, ['author', 'staff', 'created_by']) || 'Staff Sample';
+    const body = bodyText.slice(0, 4000);
+    const copyKey = `${memberId}\n${body.trim().replace(/\s+/g, ' ')}`;
+    const copy = (copies.get(copyKey) || 0) + 1;
+    copies.set(copyKey, copy);
     rows.push({
       memberId,
       notedOn,
-      body: bodyText.slice(0, 4000),
+      body,
       author,
       locationId: locationIdFromName(locationName),
       locationName,
-      ref: `note:${memberId}:${notedOn}:${slugPart(bodyText).slice(0, 40)}:${rowNumber}`,
+      ref: noteStableRef(memberId, body, copy),
     });
   });
   return { rows, rejected };
+}
+
+/** Stable note id. The load date and the CSV row number are not part of it. */
+export function noteStableRef(memberId: string, body: string, copy = 1): string {
+  const normalized = body.trim().replace(/\s+/g, ' ');
+  const digest = createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+  return copy > 1 ? `note:${memberId}:${digest}:${copy}` : `note:${memberId}:${digest}`;
 }
 
 // --- pro shop --------------------------------------------------------------

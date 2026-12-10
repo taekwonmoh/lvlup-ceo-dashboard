@@ -273,15 +273,15 @@
   }
 
   // Which Authorize.net merchant account a school's drafts land on. Mirrors
-  // MERCHANT_ROUTES in crm/src/billing.ts — KEEP IN SYNC. Mike runs four accounts:
-  // Go Ninja Waunakee shares the Waunakee account; Go Ninja Verona shares Verona.
+  // MERCHANT_ROUTES in crm/src/billing.ts — KEEP IN SYNC. Six accounts:
+  // each Go Ninja school drafts on its own. DeForest is its own.
   var MERCHANT_ROUTES = {
     waunakee: 'waunakee',
-    goninjaW: 'waunakee',
     eastmad: 'eastmad',
     verona: 'verona',
-    goninjaV: 'verona',
-    deforest: 'deforest'
+    deforest: 'deforest',
+    goninjaW: 'goninja_waunakee',
+    goninjaV: 'goninja_verona'
   };
   function merchantAccountFor(locationId) {
     var id = String(locationId || '');
@@ -291,9 +291,10 @@
   // Public Accept.js config: a sandbox PUBLIC client key + api login id (NOT the
   // transaction key). These values are safe to expose. Two shapes are supported:
   //   window.CRM_ACCEPT = { clientKey, apiLoginId }                 (single account)
-  //   window.CRM_ACCEPT = { default: {clientKey, apiLoginId},       (four accounts)
+  //   window.CRM_ACCEPT = { default: {clientKey, apiLoginId},       (six accounts)
   //                         byAccount: { waunakee:{...}, eastmad:{...},
-  //                                      verona:{...}, deforest:{...} } }
+  //                                      verona:{...}, deforest:{...},
+  //                                      goninja_waunakee:{...}, goninja_verona:{...} } }
   // A card MUST be tokenized with the keys of the SAME account it will be vaulted
   // into, so pass the member's merchant account id (from merchantAccountFor). Left
   // unset, the Change card box falls back to the fixture token so preview works.
@@ -560,7 +561,7 @@
   function toast(item) {
     if (!item) return '';
     var role = item.tone === 'bad' ? 'alert' : 'status';
-    return '<div class="toast ' + esc(item.tone || 'ok') + '" role="' + role + '"><span>' + esc(item.text) + '</span><button type="button" data-act="toast-off">OK</button></div>';
+    return '<div class="toast toast-float ' + esc(item.tone || 'ok') + '" role="' + role + '"><span>' + esc(item.text) + '</span><button type="button" data-act="toast-off">OK</button></div>';
   }
 
   root.CrmUi = {

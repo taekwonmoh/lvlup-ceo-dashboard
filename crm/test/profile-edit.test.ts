@@ -220,6 +220,11 @@ test('adding a family reports a possible match and can open the existing person'
 test('a parent edits medical notes and cannot see staff notes', () => {
   const hidden = PE.apply('view', { ...when, actor: parent, memberId: 'riley', audience: 'parent' });
   assert.equal(hidden.member?.staffNotes, undefined);
+  const spoof = PE.apply('view', { ...when, actor: parent, memberId: 'avery', audience: 'staff' });
+  assert.equal(spoof.member?.staffNotes, undefined);
+  assert.equal(JSON.stringify(spoof).includes('Cross-brand'), false);
+  const staffAvery = PE.apply('view', { ...when, actor: instructor, memberId: 'avery' });
+  assert.match(staffAvery.member?.staffNotes || '', /Cross-brand/);
   assert.equal(hidden.history?.some((row) => row.changedByParent), true);
   assert.equal(hidden.history?.some((row) => row.field === 'staffNotes'), false);
   const saved = PE.apply('edit', { ...when, actor: parent, memberId: 'riley', patch: { medicalNotes: 'Parent sample note.' } });
@@ -282,6 +287,13 @@ test('the profile API never touches Postgres and stays disabled', async () => {
   assert.equal(self.status, 200);
   assert.equal(self.json.audit[0].changedByParent, true);
   assert.equal(self.json.member.staffNotes, undefined);
+  assert.equal(self.text.includes('Cross-brand'), false);
+  assert.equal(self.text.includes('Prefers the left side'), false);
+
+  const avery = await call('/v1/profile/history?memberId=avery', { token: token('guardian', { platformRole: 'family' }) });
+  assert.equal(avery.status, 200);
+  assert.equal(avery.json.member.staffNotes, undefined);
+  assert.equal(avery.text.includes('Cross-brand'), false);
 });
 
 test('preview screens show edit, household, add family, and parent self-edit', () => {
@@ -310,6 +322,9 @@ test('preview screens show edit, household, add family, and parent self-edit', (
   assert.match(parent, /changed by parent/);
   assert.equal(parent.includes('Staff notes'), false);
   assert.equal(parent.includes('Prefers the left side'), false);
+  const parentAvery = UI.parentScreen({ id: 'avery' }, {});
+  assert.equal(parentAvery.includes('Cross-brand'), false);
+  assert.equal(parentAvery.includes('Staff notes'), false);
   const view = UI.screen({ profileId: 'riley', profileRole: 'lead' });
   assert.match(view, /aria-label="Family"/);
   assert.match(view, /Sample family/);

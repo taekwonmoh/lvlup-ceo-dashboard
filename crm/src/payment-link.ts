@@ -2,8 +2,8 @@
  * Cutover payment-profile link.
  * GymDesk member id is not an Authorize.net merchant customer id.
  * A family is linked only by an explicit crosswalk of CIM ids, on the
- * merchant account from MERCHANT_ROUTES. Go Ninja Waunakee uses the Waunakee
- * account and Go Ninja Verona uses the Verona account. This module does not call the network,
+ * merchant account from MERCHANT_ROUTES. Both Go Ninja schools use the Go Ninja
+ * account. DeForest uses the DeForest account. This module does not call the network,
  * does not store a card number, a last-4, or a bank number, and does not
  * submit a charge.
  */
@@ -241,16 +241,125 @@ export type CrosswalkImportResult = {
   charged: false;
 };
 
+export type HouseholdMemberRef = {
+  memberId: string;
+  locationId: string;
+  email?: string;
+  firebaseFamilyId?: string | null;
+  guardianFirst?: string;
+  guardianLast?: string;
+};
+
+/**
+ * Households at one school. Members who share a payer email, a family id, or
+ * a guardian at that school are one household. A member at another school is
+ * not included, even when the family id matches.
+ */
+export function householdsAtSchool(members: HouseholdMemberRef[], school: string): string[][] {
+  const mine = members.filter(member => member.locationId === school && member.memberId);
+  const parent = new Map<string, string>();
+  const find = (id: string): string => {
+    let cursor = id;
+    while (parent.get(cursor) && parent.get(cursor) !== cursor) cursor = parent.get(cursor)!;
+    parent.set(id, cursor);
+    return cursor;
+  };
+  const unite = (a: string, b: string) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent.set(ra, rb);
+  };
+  for (const member of mine) parent.set(member.memberId, member.memberId);
+  const claimed = new Map<string, string>();
+  const claim = (key: string, memberId: string) => {
+    const prev = claimed.get(key);
+    if (prev) unite(prev, memberId);
+    else claimed.set(key, memberId);
+  };
+  for (const member of mine) {
+    const email = (member.email || '').trim().toLowerCase();
+    if (email) claim(`email:${email}`, member.memberId);
+    const family = (member.firebaseFamilyId || '').trim();
+    if (family) claim(`family:${family}`, member.memberId);
+    const first = (member.guardianFirst || '').trim().toLowerCase();
+    const last = (member.guardianLast || '').trim().toLowerCase();
+    if (first && last) claim(`guardian:${first}|${last}`, member.memberId);
+  }
+  const groups = new Map<string, string[]>();
+  for (const member of mine) {
+    const root = find(member.memberId);
+    const list = groups.get(root) || [];
+    list.push(member.memberId);
+    groups.set(root, list);
+  }
+  return [...groups.values()].filter(ids => ids.length > 1);
+}
+
+/** A household is linked when any sibling at that school is on the crosswalk. */
+export function expandLinkedMemberIds(direct: Iterable<string>, households: string[][]): Set<string> {
+  const linked = new Set(direct);
+  for (const group of households) {
+    if (group.some(id => linked.has(id))) {
+      for (const id of group) linked.add(id);
+    }
+  }
+  return linked;
+}
+
+export type CrosswalkLoadScope = {
+  /** Only rows for this merchant account are written. Other schools are skipped. */
+  merchantLocationId?: string;
+  /** Sibling GymDesk ids at the school being loaded. Not used across schools. */
+  households?: string[][];
+};
+
 /**
  * Writes payment_profiles from exact CIM ids. The row's school must be the
  * membership's merchant account. A profile is not copied onto another school.
+ * A sibling at the same school and merchant receives a payment_profile_links
+ * row for that sibling's family. The saved profile stays on the first family.
+ * A different school or merchant is not linked. Another merchant's rows are
+ * not written when a scope is set.
  */
-export async function importPaymentCrosswalk(client: Queryable, csv: string): Promise<CrosswalkImportResult> {
+export async function importPaymentCrosswalk(
+  client: Queryable,
+  csv: string,
+  scope: CrosswalkLoadScope = {},
+): Promise<CrosswalkImportResult> {
   const parsed = parsePaymentCrosswalk(csv);
   await client.query(`select crm_private.set_actor('import', '', '')`);
   const linked: CrosswalkImportResult['linked'] = [];
   const rejected = [...parsed.rejected];
+  const siblingOf = new Map<string, string[]>();
+  for (const group of scope.households || []) {
+    for (const id of group) siblingOf.set(id, group.filter(other => other !== id));
+  }
+  async function writeProfile(familyId: string, schoolId: string, row: PaymentCrosswalkRow) {
+    await client.query(
+      `insert into payment_profiles
+         (location_id, family_id, customer_profile_id, payment_profile_id, method_type, exp_month, exp_year, is_default, environment, link_status)
+       values ($1, $2, $3, $4, $5, $6, $7, true, 'sandbox', 'confirmed')
+       on conflict (location_id, customer_profile_id, payment_profile_id)
+       do update set
+         method_type = excluded.method_type,
+         exp_month = coalesce(excluded.exp_month, payment_profiles.exp_month),
+         exp_year = coalesce(excluded.exp_year, payment_profiles.exp_year),
+         link_status = 'confirmed'`,
+      [row.merchantLocationId, familyId, row.customerProfileId, row.paymentProfileId, row.methodType, row.expMonth, row.expYear],
+    );
+    await client.query(
+      `insert into payment_profile_links (profile_id, family_id, location_id, merchant_location_id)
+       select pp.id, $1, $2, $3
+         from payment_profiles pp
+        where pp.location_id = $3
+          and pp.customer_profile_id = $4
+          and pp.payment_profile_id = $5
+       on conflict (profile_id, family_id, location_id) do nothing`,
+      [familyId, schoolId, row.merchantLocationId, row.customerProfileId, row.paymentProfileId],
+    );
+  }
   for (const row of parsed.rows) {
+    if (scope.merchantLocationId && row.merchantLocationId !== scope.merchantLocationId) continue;
     const memberships = await client.query(
       `select family_id, location_id
        from memberships
@@ -283,25 +392,39 @@ export async function importPaymentCrosswalk(client: Queryable, csv: string): Pr
       continue;
     }
     const familyId = String(home.family_id);
-    await client.query(
-      `insert into payment_profiles
-         (location_id, family_id, customer_profile_id, payment_profile_id, method_type, exp_month, exp_year, is_default, environment, link_status)
-       values ($1, $2, $3, $4, $5, $6, $7, true, 'sandbox', 'confirmed')
-       on conflict (location_id, customer_profile_id, payment_profile_id)
-       do update set
-         method_type = excluded.method_type,
-         exp_month = coalesce(excluded.exp_month, payment_profiles.exp_month),
-         exp_year = coalesce(excluded.exp_year, payment_profiles.exp_year),
-         link_status = 'confirmed',
-         family_id = excluded.family_id`,
-      [row.merchantLocationId, familyId, row.customerProfileId, row.paymentProfileId, row.methodType, row.expMonth, row.expYear],
-    );
+    const schoolId = String(home.location_id);
+    await writeProfile(familyId, schoolId, row);
     await client.query(
       `update crm_private.identity_crosswalk
        set customer_profile_id = $3, payment_profile_id = $4
        where gymdesk_member_id = $1 and merchant_location_id = $2`,
       [row.gymdeskMemberId, row.merchantLocationId, row.customerProfileId, row.paymentProfileId],
     );
+    for (const siblingId of siblingOf.get(row.gymdeskMemberId) || []) {
+      const siblings = await client.query(
+        `select family_id, location_id from memberships where gymdesk_member_id = $1 and location_id = $2`,
+        [siblingId, schoolId],
+      );
+      for (const found of siblings.rows) {
+        if (String(found.location_id) !== schoolId) continue;
+        let siblingMerchant = '';
+        try {
+          siblingMerchant = merchantAccountFor(String(found.location_id)).merchantLocationId;
+        } catch {
+          continue;
+        }
+        if (siblingMerchant !== row.merchantLocationId) continue;
+        const siblingFamily = String(found.family_id);
+        if (!siblingFamily || siblingFamily === familyId) continue;
+        await writeProfile(siblingFamily, schoolId, row);
+        await client.query(
+          `update crm_private.identity_crosswalk
+           set customer_profile_id = $3, payment_profile_id = $4
+           where gymdesk_member_id = $1 and merchant_location_id = $2`,
+          [siblingId, row.merchantLocationId, row.customerProfileId, row.paymentProfileId],
+        );
+      }
+    }
     linked.push({
       row: row.row,
       gymdeskMemberId: row.gymdeskMemberId,
@@ -513,6 +636,70 @@ export function resolveLinkedChargeProfile(input: {
     paymentProfileId: picked.paymentProfileId,
     methodType: picked.methodType ?? null,
   };
+}
+
+/** A card is usable through the end of its expiration month. A missing date is not treated as expired. */
+export function cardIsExpired(expMonth: number | null | undefined, expYear: number | null | undefined, on: string): boolean {
+  if (expMonth == null || expYear == null) return false;
+  const month = Number(expMonth);
+  const year = Number(expYear);
+  if (!Number.isInteger(month) || !Number.isInteger(year) || month < 1 || month > 12) return true;
+  const billYear = Number(on.slice(0, 4));
+  const billMonth = Number(on.slice(5, 7));
+  if (!billYear || !billMonth) return false;
+  if (year < billYear) return true;
+  if (year === billYear && month < billMonth) return true;
+  return false;
+}
+
+function profileIdRank(id: string): bigint {
+  return /^\d{1,12}$/.test(id) ? BigInt(id) : -1n;
+}
+
+/**
+ * The saved payment a draft may use. Highest gateway payment profile id wins.
+ * An expired card is skipped. A profile on another merchant is skipped.
+ * Bank rows are not dropped for a missing expiration.
+ */
+export function pickSavedPayment<T extends {
+  paymentProfileId?: string | null;
+  methodType?: CimMethodType | null;
+  expMonth?: number | null;
+  expYear?: number | null;
+  locationId: string;
+}>(profiles: T[], input: {
+  merchantLocationId: string;
+  autopayMethod: CimMethodType | null;
+  on: string;
+}): T | null {
+  const here = profiles.filter(row => row.locationId === input.merchantLocationId && !!row.paymentProfileId);
+  const live = here.filter(row => row.methodType === 'bank' || !cardIsExpired(row.expMonth, row.expYear, input.on));
+  const ranked = [...live].sort((a, b) => {
+    const left = profileIdRank(String(b.paymentProfileId));
+    const right = profileIdRank(String(a.paymentProfileId));
+    if (left === right) return 0;
+    return left > right ? 1 : -1;
+  });
+  return selectCimProfile(ranked, input.autopayMethod);
+}
+
+/**
+ * SQL fragment. `pp` is payment_profiles and `ms` is memberships.
+ * The profile serves the membership when it is on that school's merchant and
+ * either owns the family or has a same-school link.
+ */
+export function profileServesMembershipSql(profileAlias = 'pp', membershipAlias = 'ms'): string {
+  return `${profileAlias}.location_id = (select mr.merchant_location_id from merchant_routes mr where mr.location_id = ${membershipAlias}.location_id)
+    and (
+      ${profileAlias}.family_id = ${membershipAlias}.family_id
+      or exists (
+        select 1 from payment_profile_links ppl
+        where ppl.profile_id = ${profileAlias}.id
+          and ppl.family_id = ${membershipAlias}.family_id
+          and ppl.location_id = ${membershipAlias}.location_id
+          and ppl.merchant_location_id = ${profileAlias}.location_id
+      )
+    )`;
 }
 
 // ---------------------------------------------------------------------------
