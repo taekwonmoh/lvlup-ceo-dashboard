@@ -151,9 +151,6 @@
     "CONCIERGE_ENABLED": "0",
     "CRM_ALLOW_LOCAL_TOKENS": "0",
     "CRM_PARKED": "1",
-    // One-time GymDesk load. Stays off. CRM_IMPORT_TOKEN is a secret, not a var.
-    // Workers Free is 64 vars+secrets. See docs/crm/prod-import.md before deploy.
-    "CRM_IMPORT_ENABLED": "0",
     "FIREBASE_PROJECT_ID": "lvlup-members-app"
   }
 }

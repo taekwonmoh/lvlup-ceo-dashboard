@@ -235,6 +235,24 @@ function priceMembership(row: DueMembership, place: number, input: DueBuildInput
   return { listCents, discountCents: 0, tuitionCents: listCents, planName, cadence };
 }
 
+/** List price before the sibling discount. An override replaces the plan amount. */
+function basePriceCents(row: DueMembership): number {
+  return row.overrideAmountCents != null ? row.overrideAmountCents : row.amountCents;
+}
+
+/**
+ * Who pays full price when several siblings are ranked together.
+ * Highest base price first. Equal prices keep the earliest start date.
+ * A remaining tie uses membership id so the order does not follow input order.
+ */
+function compareSiblingRank(a: DueMembership, b: DueMembership): number {
+  const price = basePriceCents(b) - basePriceCents(a);
+  if (price !== 0) return price;
+  const started = a.startedOn.localeCompare(b.startedOn);
+  if (started !== 0) return started;
+  return a.membershipId.localeCompare(b.membershipId);
+}
+
 function householdPlace(row: DueMembership, rows: DueMembership[]): number {
   const program = programFor(row);
   const peers = rows.filter(other =>
@@ -243,7 +261,7 @@ function householdPlace(row: DueMembership, rows: DueMembership[]): number {
     && other.locationId === row.locationId
     && programFor(other) === program
   );
-  peers.sort((a, b) => a.startedOn.localeCompare(b.startedOn) || a.membershipId.localeCompare(b.membershipId));
+  peers.sort(compareSiblingRank);
   const index = peers.findIndex(other => other.membershipId === row.membershipId);
   return index < 0 ? 0 : index;
 }
@@ -259,7 +277,7 @@ function placesOf(rows: DueMembership[]): Map<string, number> {
   }
   const places = new Map<string, number>();
   for (const list of groups.values()) {
-    list.sort((a, b) => a.startedOn.localeCompare(b.startedOn) || a.membershipId.localeCompare(b.membershipId));
+    list.sort(compareSiblingRank);
     list.forEach((row, index) => places.set(row.membershipId, index));
   }
   return places;

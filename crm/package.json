@@ -9,8 +9,7 @@
     "migrate:status": "node --experimental-strip-types src/migrate-cli.ts status",
     "start": "node --experimental-strip-types src/server.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "worker:dry-run": "wrangler deploy --dry-run --config worker/wrangler.jsonc --outdir /tmp/lvlup-crm-api-dry-run",
-    "import:push": "node --experimental-strip-types scripts/push-import.mjs"
+    "worker:dry-run": "wrangler deploy --dry-run --config worker/wrangler.jsonc --outdir /tmp/lvlup-crm-api-dry-run"
   },
   "dependencies": {
     "pg": "^8.16.3"

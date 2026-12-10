@@ -200,6 +200,124 @@ test('the third paying membership takes the family rule, then the card fee', () 
   assert.equal(lines[0].totalCents, 7203);
 });
 
+test('same-day siblings: highest base price pays full, then earliest start, then membership id', () => {
+  const rules = new Map([['waunakee', { percentOff: 30, startsAtMember: 3 }]]);
+  const byPrice = draftsFor(
+    [
+      membership({ membershipId: MS_1, startedOn: '2026-01-01', amountCents: 5000, memberRef: '90008201' }),
+      membership({ membershipId: MS_2, startedOn: '2026-06-01', amountCents: 15000, memberRef: '90008202' }),
+      membership({ membershipId: MS_3, startedOn: '2026-03-01', amountCents: 10000, memberRef: '90008203' }),
+    ],
+    [saved()],
+    { familyRules: rules },
+  );
+  const priceOf = new Map(byPrice.map(line => [line.membershipId, line]));
+  assert.equal(priceOf.get(MS_2)?.discountCents, 0);
+  assert.equal(priceOf.get(MS_3)?.discountCents, 0);
+  assert.equal(priceOf.get(MS_1)?.discountCents, 1500);
+  assert.equal(priceOf.get(MS_1)?.tuitionCents, 3500);
+
+  const overridden = draftsFor(
+    [
+      membership({ membershipId: MS_1, startedOn: '2026-01-01', amountCents: 20000, overrideAmountCents: 4000, memberRef: '90008211' }),
+      membership({ membershipId: MS_2, startedOn: '2026-02-01', amountCents: 9000, memberRef: '90008212' }),
+      membership({ membershipId: MS_3, startedOn: '2026-03-01', amountCents: 8000, memberRef: '90008213' }),
+    ],
+    [saved()],
+    { familyRules: rules },
+  );
+  const overOf = new Map(overridden.map(line => [line.membershipId, line]));
+  assert.equal(overOf.get(MS_2)?.discountCents, 0);
+  assert.equal(overOf.get(MS_1)?.discountCents, 1200);
+
+  const tiedPrice = draftsFor(
+    [
+      membership({ membershipId: MS_3, startedOn: '2026-01-01', amountCents: 10000, memberRef: '90008221' }),
+      membership({ membershipId: MS_1, startedOn: '2026-01-01', amountCents: 10000, memberRef: '90008222' }),
+      membership({ membershipId: MS_2, startedOn: '2026-03-01', amountCents: 10000, memberRef: '90008223' }),
+    ],
+    [saved()],
+    { familyRules: rules },
+  );
+  const tieOf = new Map(tiedPrice.map(line => [line.membershipId, line]));
+  assert.equal(tieOf.get(MS_1)?.discountCents, 0);
+  assert.equal(tieOf.get(MS_3)?.discountCents, 0);
+  assert.equal(tieOf.get(MS_2)?.discountCents, 3000);
+
+  const sameMoment = draftsFor(
+    [
+      membership({ membershipId: MS_3, startedOn: '2026-01-01', amountCents: 10000, memberRef: '90008231' }),
+      membership({ membershipId: MS_2, startedOn: '2026-01-01', amountCents: 10000, memberRef: '90008232' }),
+      membership({ membershipId: MS_1, startedOn: '2026-01-01', amountCents: 10000, memberRef: '90008233' }),
+    ],
+    [saved()],
+    { familyRules: rules },
+  );
+  const momentOf = new Map(sameMoment.map(line => [line.membershipId, line]));
+  assert.equal(momentOf.get(MS_1)?.discountCents, 0);
+  assert.equal(momentOf.get(MS_2)?.discountCents, 0);
+  assert.equal(momentOf.get(MS_3)?.discountCents, 3000);
+});
+
+test('same-day Go Ninja siblings use the same price, start, and id order', () => {
+  const householdRules = [{
+    locationId: 'goninjaW',
+    program: 'afterschool',
+    secondKind: 'percent' as const,
+    secondPercent: 10,
+    secondAmountCents: 0,
+    thirdKind: 'percent' as const,
+    thirdPercent: 20,
+    thirdAmountCents: 0,
+  }];
+  const profiles = [saved({
+    merchantLocationId: 'goninja_waunakee',
+    linkSchoolId: 'goninjaW',
+    linkMerchantId: 'goninja_waunakee',
+  })];
+  const base = {
+    locationId: 'goninjaW',
+    planName: 'After School',
+    program: 'goninja',
+    billingCadence: 'monthly',
+    nextBillOn: '2027-01-01',
+  };
+  const byPrice = buildDueDrafts({
+    billingOn: '2027-01-01',
+    merchantLocationId: 'goninja_waunakee',
+    weekdays: { card: null, bank: null },
+    familyRules: null,
+    householdRules,
+    fee,
+    profiles,
+    memberships: [
+      membership({ ...base, membershipId: MS_1, startedOn: '2026-01-01', amountCents: 8000, memberRef: '90008301' }),
+      membership({ ...base, membershipId: MS_2, startedOn: '2026-08-01', amountCents: 12000, memberRef: '90008302' }),
+    ],
+  });
+  const priceOf = new Map(byPrice.map(line => [line.membershipId, line]));
+  assert.equal(priceOf.get(MS_2)?.discountCents, 0);
+  assert.equal(priceOf.get(MS_1)?.discountCents, 800);
+  assert.equal(priceOf.get(MS_1)?.tuitionCents, 7200);
+
+  const tied = buildDueDrafts({
+    billingOn: '2027-01-01',
+    merchantLocationId: 'goninja_waunakee',
+    weekdays: { card: null, bank: null },
+    familyRules: null,
+    householdRules,
+    fee,
+    profiles,
+    memberships: [
+      membership({ ...base, membershipId: MS_2, startedOn: '2026-01-01', amountCents: 10000, memberRef: '90008311' }),
+      membership({ ...base, membershipId: MS_1, startedOn: '2026-01-01', amountCents: 10000, memberRef: '90008312' }),
+    ],
+  });
+  const tieOf = new Map(tied.map(line => [line.membershipId, line]));
+  assert.equal(tieOf.get(MS_1)?.discountCents, 0);
+  assert.equal(tieOf.get(MS_2)?.discountCents, 1000);
+});
+
 test('a Go Ninja household rule discounts the second child on that merchant', () => {
   const lines = buildDueDrafts({
     billingOn: '2027-01-05',
