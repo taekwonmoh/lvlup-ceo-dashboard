@@ -81,6 +81,7 @@ import { handleFunnel, isFunnelPath } from '../../src/conversion-funnel.ts';
 import { handleCalendarScan, isCalendarScanPath } from '../../src/automation-calendar-scan.ts';
 import { handleClassReminderScan, isClassReminderScanPath } from '../../src/class-reminders.ts';
 import { handleFacebookLead, isFacebookLeadsPath } from '../../src/facebook-leads.ts';
+import { handleAdsIntake, handleAdsStaff, handleGoogleAdsWebhook, isAdsIntakePath, isAdsStaffPath, isGoogleAdsWebhookPath } from '../../src/ads-leads.ts';
 import { handleGymdeskImport, isGymdeskImportPath } from '../../src/gymdesk-import.ts';
 import { handleGymdeskClassImport, isGymdeskClassImportPath } from '../../src/gymdesk-class-import.ts';
 import { handleGymdeskHistoryImport, isGymdeskHistoryImportPath } from '../../src/gymdesk-history-import.ts';
@@ -343,6 +344,34 @@ export type CrmRuntimeEnv = {
   FB_APP_SECRET?: string;
   /** Facebook webhook subscription verify token (the GET handshake). A secret. */
   FB_WEBHOOK_VERIFY_TOKEN?: string;
+  /** Ads lead writes. Off writes nothing. Graph, Slack, and conversion uploads stay off
+   *  on their own flags even when this is on. */
+  ADS_INTAKE_ENABLED?: string;
+  META_GRAPH_FETCH_ENABLED?: string;
+  ADS_SLACK_ENABLED?: string;
+  ADS_CONVERSIONS_ENABLED?: string;
+  META_CAPI_ENABLED?: string;
+  GOOGLE_ADS_UPLOAD_ENABLED?: string;
+  ADS_SETTINGS_WRITE_ENABLED?: string;
+  ADS_AUTOMATION_ENROLL_ENABLED?: string;
+  /** Page token for Graph leadgen reads. A secret. */
+  META_PAGE_ACCESS_TOKEN?: string;
+  /** JSON map of page id to page token, when one token does not cover every page. A secret. */
+  META_PAGE_TOKENS?: string;
+  /** Meta Conversions API token. A secret. */
+  META_CAPI_ACCESS_TOKEN?: string;
+  /** Google Ads lead-form webhook key (`google_key`). A secret. */
+  GOOGLE_ADS_WEBHOOK_KEY?: string;
+  /** Google Ads API bearer token for offline conversions. A secret. */
+  GOOGLE_ADS_ACCESS_TOKEN?: string;
+  /** Google Ads developer token. A secret. */
+  GOOGLE_ADS_DEVELOPER_TOKEN?: string;
+  /** Optional MCC login customer id. Not a secret. Unset in wrangler.jsonc. */
+  GOOGLE_ADS_LOGIN_CUSTOMER_ID?: string;
+  /** Shared secret for POST /v1/integrations/ads/intake (Zapier or a website form). */
+  ADS_INTAKE_TOKEN?: string;
+  /** Slack incoming webhook for a new ad lead. A secret. */
+  SLACK_ADS_WEBHOOK_SECRET?: string;
   GYMDESK_IMPORT_ENABLED?: string;
   CONTENT_LIBRARY_ENABLED?: string;
   BELT_TESTING_ENABLED?: string;
@@ -527,6 +556,8 @@ export async function dispatchCrm(input: {
   clientIp?: string;
   /** Shared secret header for POST /v1/integrations/roster-feed. */
   rosterFeedToken?: string;
+  /** Shared secret header for POST /v1/integrations/ads/intake. */
+  adsIntakeToken?: string;
   pool: pg.Pool;
   env: CrmRuntimeEnv;
   tokenSecret: string;
@@ -621,6 +652,32 @@ export async function dispatchCrm(input: {
         env,
       });
       if (fb) return fb;
+    }
+    // Google Ads lead-form webhook. google_key is checked against GOOGLE_ADS_WEBHOOK_KEY.
+    // Missing key → 404. Intake writes stay off until ADS_INTAKE_ENABLED=1. No Graph call.
+    if (isGoogleAdsWebhookPath(method, parts)) {
+      const google = await handleGoogleAdsWebhook({
+        method,
+        parts,
+        body: await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+      if (google) return google;
+    }
+    // Zapier / website JSON intake. The shared secret is enough; a staff session is
+    // accepted later if the header is absent. Flag off validates and writes nothing.
+    if (isAdsIntakePath(method, parts) && input.adsIntakeToken) {
+      const intake = await handleAdsIntake({
+        method,
+        parts,
+        body: await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+        actor: null,
+        token: input.adsIntakeToken,
+      });
+      if (intake) return intake;
     }
     // Inbound Twilio SMS webhook (STOP/START/HELP): public to the user-auth layer
     // but X-Twilio-Signature-gated, disabled (404) without TWILIO_AUTH_TOKEN. The
@@ -1461,6 +1518,30 @@ export async function dispatchCrm(input: {
     // and returns { disabled: true }, persisting nothing. Nothing here charges or calls FB.
     if (isFacebookLeadsPath(method, parts)) {
       return await handleFacebookLead({ actor, body: await readJson(), pool: pool as unknown as SqlPool, env });
+    }
+    if (isAdsIntakePath(method, parts)) {
+      const intake = await handleAdsIntake({
+        method,
+        parts,
+        body: await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+        actor,
+        token: input.adsIntakeToken,
+      });
+      if (intake) return intake;
+    }
+    if (isAdsStaffPath(method, parts)) {
+      const ads = await handleAdsStaff({
+        method,
+        parts,
+        search: url.searchParams,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+        actor,
+      });
+      if (ads) return ads;
     }
     // Pre-class reminder scan: a READ-ONLY preview of which booked members would get a
     // reminder before an upcoming class (the class_reminder automation feed). Staff/admin,

@@ -20,8 +20,9 @@ import { CrmError } from './errors.ts';
 import { rethrowDb, type Sql } from './query.ts';
 import { isLocationId } from './automations.ts';
 import { mapFacebookLead, facebookLeadsEnabled, type FacebookLeadsEnv } from './facebook-leads.ts';
+import { adsIntakeEnabled, ingestMetaEntry, type AdsEnv, type FetchLike } from './ads-leads.ts';
 
-export type FacebookWebhookEnv = FacebookLeadsEnv & { FB_APP_SECRET?: string; FB_WEBHOOK_VERIFY_TOKEN?: string };
+export type FacebookWebhookEnv = FacebookLeadsEnv & AdsEnv & { FB_APP_SECRET?: string; FB_WEBHOOK_VERIFY_TOKEN?: string };
 
 export const FB_SIGNATURE_HEADER = 'x-hub-signature-256';
 
@@ -81,6 +82,7 @@ export async function handleFacebookWebhook(input: {
   signature: string | null | undefined;
   pool: Sql;
   env: FacebookWebhookEnv;
+  fetchImpl?: FetchLike;
 }): Promise<{ status: number; body: unknown; text?: string; contentType?: string } | null> {
   if (!isFacebookWebhookPath(input.method, input.parts)) return null;
 
@@ -104,11 +106,30 @@ export async function handleFacebookWebhook(input: {
   }
   const entries = parseLeadgenNotification(input.rawBody);
   let created = 0;
-  const enabled = facebookLeadsEnabled(input.env);
+  const intakeOn = adsIntakeEnabled(input.env);
+  const enabled = facebookLeadsEnabled(input.env) || intakeOn;
 
   for (const entry of entries) {
-    // Only an INLINE field_data payload with a resolvable school can become a lead without
-    // a Graph API fetch; that fetch + page→school mapping is the go-live step.
+    // The ads intake path verifies the signature above, then fetches the leadgen id
+    // from Graph only when META_GRAPH_FETCH_ENABLED is 1. With that flag off it
+    // stores an awaiting_fetch log and does not call the network.
+    if (intakeOn) {
+      try {
+        const saved = await ingestMetaEntry({
+          pool: input.pool,
+          env: input.env,
+          entry,
+          raw: entry,
+          fetchImpl: input.fetchImpl,
+        });
+        if (saved.created) created += 1;
+      } catch (err) {
+        if (err instanceof CrmError) continue;
+        rethrowDb(err);
+      }
+      continue;
+    }
+    // Legacy inline path, still gated by FB_LEADS_ENABLED. No Graph call.
     if (!entry.fieldData || !entry.location || !isLocationId(entry.location)) continue;
     if (!enabled) continue; // gated: ACK but create nothing
     try {
