@@ -204,7 +204,7 @@ test('a Go Ninja household rule discounts the second child on that merchant', ()
   const lines = buildDueDrafts({
     billingOn: '2027-01-05',
     merchantLocationId: 'goninja_waunakee',
-    weekdays: { card: 2, bank: 3 },
+    weekdays: { card: 2, bank: 2 },
     familyRules: null,
     householdRules: [{
       locationId: 'goninjaW',

@@ -45,7 +45,7 @@ The charge uses the merchant account for `merchant_routes.merchant_location_id`,
 
 There are six Authorize.net accounts: Waunakee, East Madison, Verona, DeForest, Go Ninja Waunakee, and Go Ninja Verona. Each school drafts on its own account. DeForest does not draft on the Waunakee account. This matches `MERCHANT_ROUTES` in `crm/src/billing.ts`. A payment profile links by the exact CIM customer profile id inside that merchant account. There is no cross-merchant link. Reconciliation groups by merchant account and keeps two plans for the same member apart. It does not match on member id alone. The CRM does not store or show a card number or a last four.
 
-Go Ninja after-school billing is weekly. Cards are charged on Tuesday and bank accounts on Wednesday. The next draft is snapped forward onto that weekday, then steps every 7 days.
+Go Ninja after-school billing is weekly. The draft weekday for cards and for bank accounts comes only from `merchant_draft_weekdays` for that merchant. Go Ninja Waunakee and Go Ninja Verona both draft cards and bank accounts on Tuesday. When a merchant has no row for a payment type, the membership date is kept.
 
 ## Payment profile crosswalk
 

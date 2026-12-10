@@ -4,13 +4,13 @@
  */
 import {
   CUTOVER_ON,
-  afterschoolWeekday,
+  applyDraftWeekday,
   cadenceForPlan,
   importedNextBillOn,
   isGoNinjaAfterschool,
   merchantAccountFor,
   parseBillingFrequency,
-  snapToWeekday,
+  type DraftWeekdayConfig,
   type RecurringCadence,
   BillingFrequencyError,
 } from './billing.ts';
@@ -951,6 +951,31 @@ export async function importStaging(client: Db, input: {
     input.profiles,
   );
   await client.query(`select crm_private.set_actor('import', '', '')`);
+  const weekdayCache = new Map<string, DraftWeekdayConfig>();
+  async function weekdaysFor(locationId: string): Promise<DraftWeekdayConfig> {
+    const empty = { card: null, bank: null };
+    let merchant = '';
+    try {
+      merchant = merchantAccountFor(locationId).merchantLocationId;
+    } catch {
+      return empty;
+    }
+    const cached = weekdayCache.get(merchant);
+    if (cached) return cached;
+    const found = await client.query(
+      `select method_type, weekday from merchant_draft_weekdays where merchant_location_id = $1`,
+      [merchant],
+    );
+    const config: DraftWeekdayConfig = { card: null, bank: null };
+    for (const row of found.rows) {
+      const day = Number(row.weekday);
+      if (!Number.isInteger(day) || day < 0 || day > 6) continue;
+      if (row.method_type === 'card') config.card = day;
+      if (row.method_type === 'bank') config.bank = day;
+    }
+    weekdayCache.set(merchant, config);
+    return config;
+  }
   const familyByEmail = new Map<string, string>();
   const keptByLocation: Record<string, string[]> = {};
   for (const member of located) {
@@ -1095,7 +1120,14 @@ export async function importStaging(client: Db, input: {
     const startedOn = member.joined || '2026-01-01';
     let nextBill = scheduleImportedMember(member, input.cutoverOn || CUTOVER_ON);
     if (nextBill && isGoNinjaAfterschool(member.locationId, member.plan)) {
-      nextBill = snapToWeekday(nextBill, afterschoolWeekday(member.autopayMethod));
+      const weekdays = await weekdaysFor(member.locationId);
+      nextBill = applyDraftWeekday({
+        nextBill,
+        locationId: member.locationId,
+        plan: member.plan,
+        method: member.autopayMethod,
+        weekdays,
+      });
     }
     if (member.billingCadence && !nextBill) {
       throw new Error(

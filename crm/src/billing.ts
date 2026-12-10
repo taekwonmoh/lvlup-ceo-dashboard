@@ -419,16 +419,48 @@ export function merchantAccountFor(locationId: string): { locationId: string; me
   return { locationId, merchantLocationId, shared };
 }
 
-/** Go Ninja after-school drafts weekly. Cards run Tuesday, bank accounts Wednesday. */
+/** Go Ninja after-school drafts weekly. The weekday comes from merchant_draft_weekdays. */
 const AFTERSCHOOL_PLAN = /after[\s-]?school/i;
 
 export function isGoNinjaAfterschool(locationId: string, plan: string): boolean {
   return (locationId === 'goninjaW' || locationId === 'goninjaV') && AFTERSCHOOL_PLAN.test(plan || '');
 }
 
-/** 0 is Sunday. Go Ninja after-school cards are Tuesday (2), bank is Wednesday (3). */
-export function afterschoolWeekday(method: 'card' | 'bank' | null | undefined): number {
-  return method === 'bank' ? 3 : 2;
+export type DraftWeekdayConfig = { card: number | null; bank: number | null };
+
+function weekdayOrNull(value: number | null | undefined): number | null {
+  if (value == null) return null;
+  if (!Number.isInteger(value) || value < 0 || value > 6) return null;
+  return value;
+}
+
+/**
+ * Weekday from merchant_draft_weekdays. 0 is Sunday.
+ * No rows: null, and the membership date stays put.
+ * One row: card and bank both use that weekday.
+ * Two rows: each payment type uses its own weekday.
+ */
+export function configuredDraftWeekday(config: DraftWeekdayConfig, method: 'card' | 'bank'): number | null {
+  const card = weekdayOrNull(config.card);
+  const bank = weekdayOrNull(config.bank);
+  if (card == null && bank == null) return null;
+  if (card != null && bank != null) return method === 'bank' ? bank : card;
+  return card ?? bank;
+}
+
+/** Snap a Go Ninja after-school date only when the merchant table names a weekday. */
+export function applyDraftWeekday(input: {
+  nextBill: string;
+  locationId: string;
+  plan: string;
+  method: 'card' | 'bank' | null;
+  weekdays: DraftWeekdayConfig;
+}): string {
+  if (!isGoNinjaAfterschool(input.locationId, input.plan)) return input.nextBill;
+  if (input.method !== 'card' && input.method !== 'bank') return input.nextBill;
+  const weekday = configuredDraftWeekday(input.weekdays, input.method);
+  if (weekday == null) return input.nextBill;
+  return snapToWeekday(input.nextBill, weekday);
 }
 
 /** Move `iso` forward to the next `weekday`, or leave it when it already lands there. */

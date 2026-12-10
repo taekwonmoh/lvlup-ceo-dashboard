@@ -11,11 +11,12 @@
  * An expired card is not used. A profile on another merchant is not used.
  */
 import {
+  configuredDraftWeekday,
   isGoNinjaAfterschool,
   MERCHANT_ACCOUNTS,
   MERCHANT_ROUTES,
-  merchantAccountFor,
   snapToWeekday,
+  type DraftWeekdayConfig,
 } from './billing.ts';
 import {
   DEFAULT_DECLINE_RETRY_DELAY,
@@ -31,7 +32,7 @@ import { targetRefusal } from './test-copy-guard.ts';
 
 export type PayMethod = 'card' | 'bank';
 
-export type WeekdayConfig = { card: number | null; bank: number | null };
+export type WeekdayConfig = DraftWeekdayConfig;
 
 export type BillingScope = { merchantLocationId: string; schools: string[] };
 
@@ -52,24 +53,14 @@ export function billingScope(merchantOrSchool: string): BillingScope {
   throw new Error('No merchant route for ' + merchantOrSchool);
 }
 
-function weekdayOrNull(value: number | null | undefined): number | null {
-  if (value == null) return null;
-  if (!Number.isInteger(value) || value < 0 || value > 6) return null;
-  return value;
-}
-
 /**
- * Weekday a Go Ninja after-school draft uses.
- * No rows: null, and both payment types stay on the membership date.
- * One row: both types use that weekday.
- * Two rows: card and bank can differ (Tuesday and Wednesday).
+ * Weekday a Go Ninja after-school draft uses, from merchant_draft_weekdays only.
+ * No rows: null, and the membership date stays put.
+ * One row: card and bank both use that weekday.
+ * Two rows: each payment type uses its own weekday.
  */
 export function draftWeekday(config: WeekdayConfig, method: PayMethod): number | null {
-  const card = weekdayOrNull(config.card);
-  const bank = weekdayOrNull(config.bank);
-  if (card == null && bank == null) return null;
-  if (card != null && bank != null) return method === 'bank' ? bank : card;
-  return card ?? bank;
+  return configuredDraftWeekday(config, method);
 }
 
 /** One automatic retry, 3 days after the decline, unless a retry date is already stored. */
