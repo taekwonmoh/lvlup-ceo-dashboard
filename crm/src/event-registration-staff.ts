@@ -11,11 +11,13 @@
  *   - The ROSTER READ (GET) is always available — it is read-only and lists only the
  *     event's own registrations (member name or guest name + status), never card,
  *     payment, or cross-event data.
- *   - The WRITES (register / cancel) are GATED by EVENT_REGISTRATION_ENABLED (default
- *     '0'). While OFF they VALIDATE and PRICE the request, return the normalized draft
- *     (with the POS charge line a paid spot WOULD create), and persist NOTHING
- *     (`persisted:false`). While ON they INSERT/UPDATE event_registrations (migrations
- *     001/006) and keep events.registered in step (`persisted:true`).
+ *   - The WRITES (register / cancel / move) are GATED by EVENT_REGISTRATION_ENABLED
+ *     (default '0'). While OFF they VALIDATE and PRICE the request, return the
+ *     normalized draft (with the POS charge line a paid spot WOULD create), and
+ *     persist NOTHING (`persisted:false`). While ON they INSERT/UPDATE
+ *     event_registrations (migrations 001/006/137) and keep events.registered in
+ *     step (`persisted:true`). A move updates event_id on the same row. It does
+ *     not insert a registration, an invoice, a charge, or a refund.
  *   - A walk-in guest is recorded as a lightweight LEAD (the event_registrations table
  *     already ties a registration to a member OR a lead — no new table, no new column).
  *     A member registration carries the member's family_id to satisfy the existing
@@ -28,8 +30,7 @@
 import { CrmError } from './errors.ts';
 import { assertStaff, type Actor } from './auth.ts';
 import { enforceRegistration } from './registration-eligibility.ts';
-import { assertUuid } from './query.ts';
-import type { SqlPool } from './query.ts';
+import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { findCardPayload } from './card-guard.ts';
 import {
   loadEventById,
@@ -39,10 +40,16 @@ import {
   type PublicEvent,
   type Buyer,
 } from './events-public.ts';
+import { chicagoToday, schoolLabel } from './event-links.ts';
+import { deliverOutbound, outboundIdempotencyKey, type OutboundEnv } from './outbound.ts';
+import { dbOutboundLog } from './outbound-log.ts';
+import { resendSender } from './email-resend.ts';
+import { schoolSender } from './school-senders.ts';
 
-export type EventRegistrationEnv = {
-  /** Gates the register / cancel WRITES. Default off. While off the writes draft only. */
+export type EventRegistrationEnv = OutboundEnv & {
+  /** Gates the register / cancel / move WRITES. Default off. While off the writes draft only. */
   EVENT_REGISTRATION_ENABLED?: string;
+  RESEND_API_KEY?: string;
 };
 
 export function eventRegistrationEnabled(env: EventRegistrationEnv | undefined): boolean {
@@ -362,6 +369,449 @@ async function persistRegistration(
 }
 
 // ---------------------------------------------------------------------------
+// Move a registration to another event. Same row, same payment, no charge.
+// ---------------------------------------------------------------------------
+
+export type MoveNotice = {
+  sent: boolean;
+  status: 'sent' | 'dropped' | 'deferred' | 'suppressed' | 'disabled' | 'failed' | 'duplicate' | 'skipped';
+  reason: string | null;
+};
+
+type MoveEventRow = {
+  id: string;
+  name: string;
+  location_id: string | null;
+  starts_on: unknown;
+  ends_on: unknown;
+  capacity: unknown;
+  registered: unknown;
+  member_price_cents: unknown;
+  non_member_price_cents: unknown;
+  cancelled_at: unknown;
+};
+
+type MoveRegRow = {
+  id: string;
+  event_id: string;
+  member_id: string | null;
+  lead_id: string | null;
+  family_id: string | null;
+  status: string;
+  invoice_id: string | null;
+  checkout_id: string | null;
+};
+
+export type MovePlan = {
+  registrationId: string;
+  fromEventId: string;
+  toEventId: string;
+  fromEventName: string;
+  toEventName: string;
+  status: 'registered' | 'waitlisted';
+  priceDeltaCents: number;
+  priceNote: string | null;
+  capacityOverride: boolean;
+  memberId: string | null;
+  leadId: string | null;
+  familyId: string | null;
+  invoiceId: string | null;
+  checkoutId: string | null;
+  toLocationId: string | null;
+  fromLocationId: string | null;
+  startsOn: string | null;
+  charged: false;
+};
+
+function whole(value: unknown, fallback = 0): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round(n) : fallback;
+}
+
+function wholeOrNull(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round(n) : null;
+}
+
+function dayText(value: unknown): string | null {
+  if (value == null || value === '') return null;
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString().slice(0, 10);
+  const text = String(value).slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : null;
+}
+
+function moneyLabel(cents: number): string {
+  const n = Math.round(cents);
+  const sign = n < 0 ? '-' : '';
+  const abs = Math.abs(n);
+  const dollars = Math.floor(abs / 100).toLocaleString('en-US');
+  const coins = String(abs % 100).padStart(2, '0');
+  return `${sign}$${dollars}.${coins}`;
+}
+
+function flagOn(value: unknown): boolean {
+  return value === true || value === 1 || value === '1' || value === 'true';
+}
+
+function mapMoveEvent(row: Record<string, unknown>): MoveEventRow {
+  return {
+    id: String(row.id),
+    name: String(row.name || 'Event'),
+    location_id: row.location_id == null ? null : String(row.location_id),
+    starts_on: row.starts_on,
+    ends_on: row.ends_on,
+    capacity: row.capacity,
+    registered: row.registered,
+    member_price_cents: row.member_price_cents,
+    non_member_price_cents: row.non_member_price_cents,
+    cancelled_at: row.cancelled_at,
+  };
+}
+
+function eventIsFull(row: MoveEventRow): boolean {
+  const cap = wholeOrNull(row.capacity);
+  if (cap == null) return false;
+  return whole(row.registered) >= cap;
+}
+
+function listPrice(row: MoveEventRow, buyer: 'member' | 'guest'): number {
+  return buyer === 'member' ? whole(row.member_price_cents) : whole(row.non_member_price_cents);
+}
+
+function upcoming(row: MoveEventRow, today: string): boolean {
+  const end = dayText(row.ends_on) || dayText(row.starts_on);
+  return !!end && end >= today;
+}
+
+function moveNote(fromName: string, toName: string, delta: number, capacityOverride: boolean): string | null {
+  const parts: string[] = [];
+  if (delta !== 0) {
+    const abs = moneyLabel(Math.abs(delta));
+    const direction = delta > 0 ? `${abs} higher` : `${abs} lower`;
+    parts.push(`List price is ${direction} on ${toName} than on ${fromName}. Nothing was charged or refunded. Staff handle the difference.`);
+  }
+  if (capacityOverride) parts.push('Staff confirmed this move onto a full event.');
+  if (!parts.length) return null;
+  return parts.join(' ').slice(0, 500);
+}
+
+const MOVE_EVENT_SQL =
+  `select id, name, location_id, starts_on, ends_on, capacity, registered,
+          member_price_cents, non_member_price_cents, cancelled_at
+     from events
+    where id = $1`;
+
+async function loadMovePair(
+  db: Sql,
+  regId: string,
+  targetEventId: string,
+  lock: boolean,
+  today: string,
+): Promise<{ reg: MoveRegRow; source: MoveEventRow; target: MoveEventRow }> {
+  const lockSql = lock ? ' for update' : '';
+  const found = await db.query(
+    `select id, event_id, member_id, lead_id, family_id, status, invoice_id, checkout_id
+       from event_registrations
+      where id = $1
+      limit 1${lockSql}`,
+    [regId],
+  );
+  const raw = found.rows[0] as Record<string, unknown> | undefined;
+  if (!raw) throw new CrmError(404, 'not_found', 'That registration was not found.');
+  const reg: MoveRegRow = {
+    id: String(raw.id),
+    event_id: String(raw.event_id),
+    member_id: raw.member_id == null ? null : String(raw.member_id),
+    lead_id: raw.lead_id == null ? null : String(raw.lead_id),
+    family_id: raw.family_id == null ? null : String(raw.family_id),
+    status: String(raw.status || 'registered'),
+    invoice_id: raw.invoice_id == null ? null : String(raw.invoice_id),
+    checkout_id: raw.checkout_id == null ? null : String(raw.checkout_id),
+  };
+  if (reg.status === 'cancelled') throw new CrmError(409, 'cancelled', 'That registration is already cancelled.');
+  if (reg.status !== 'registered' && reg.status !== 'waitlisted') {
+    throw new CrmError(409, 'bad_status', 'That registration cannot be moved.');
+  }
+  if (reg.event_id === targetEventId) {
+    throw new CrmError(400, 'same_event', 'Pick a different event. This registration is already on that one.');
+  }
+
+  const byId = new Map<string, MoveEventRow>();
+  for (const id of [reg.event_id, targetEventId].sort()) {
+    const events = await db.query(MOVE_EVENT_SQL + lockSql, [id]);
+    const row = events.rows[0];
+    if (row) byId.set(String(row.id), mapMoveEvent(row));
+  }
+  const source = byId.get(reg.event_id);
+  const target = byId.get(targetEventId);
+  if (!source) throw new CrmError(404, 'event_not_found', 'The current event was not found.');
+  if (!target) throw new CrmError(404, 'event_not_found', 'That event was not found.');
+  if (target.cancelled_at != null && String(target.cancelled_at) !== '') {
+    throw new CrmError(409, 'event_cancelled', 'That event is canceled.');
+  }
+  if (!upcoming(target, today)) {
+    throw new CrmError(409, 'event_not_upcoming', 'Pick an upcoming event.');
+  }
+  if (reg.member_id || reg.lead_id) {
+    const dup = await db.query(
+      `select 1 from event_registrations
+        where event_id = $1
+          and id <> $2
+          and status <> 'cancelled'
+          and (
+            ($3::uuid is not null and member_id = $3)
+            or ($4::uuid is not null and lead_id = $4)
+          )
+        limit 1`,
+      [targetEventId, reg.id, reg.member_id, reg.lead_id],
+    );
+    if (dup.rows.length) {
+      throw new CrmError(409, 'already_registered', 'That student is already registered for the other event.');
+    }
+  }
+  return { reg, source, target };
+}
+
+function decideMove(
+  loaded: { reg: MoveRegRow; source: MoveEventRow; target: MoveEventRow },
+  override: boolean,
+): MovePlan {
+  const buyer: 'member' | 'guest' = loaded.reg.member_id ? 'member' : 'guest';
+  const delta = listPrice(loaded.target, buyer) - listPrice(loaded.source, buyer);
+  const full = eventIsFull(loaded.target);
+  let status: 'registered' | 'waitlisted' = loaded.reg.status === 'waitlisted' ? 'waitlisted' : 'registered';
+  let capacityOverride = false;
+  if (status === 'registered' && full) {
+    if (!override) {
+      throw new CrmError(409, 'event_full', 'That event is full. Confirm to move this registration anyway.');
+    }
+    capacityOverride = true;
+  } else if (status === 'waitlisted' && !full) {
+    status = 'registered';
+  }
+  return {
+    registrationId: loaded.reg.id,
+    fromEventId: loaded.source.id,
+    toEventId: loaded.target.id,
+    fromEventName: loaded.source.name,
+    toEventName: loaded.target.name,
+    status,
+    priceDeltaCents: delta,
+    priceNote: moveNote(loaded.source.name, loaded.target.name, delta, capacityOverride),
+    capacityOverride,
+    memberId: loaded.reg.member_id,
+    leadId: loaded.reg.lead_id,
+    familyId: loaded.reg.family_id,
+    invoiceId: loaded.reg.invoice_id,
+    checkoutId: loaded.reg.checkout_id,
+    toLocationId: loaded.target.location_id,
+    fromLocationId: loaded.source.location_id,
+    startsOn: dayText(loaded.target.starts_on),
+    charged: false,
+  };
+}
+
+async function writeMove(db: Sql, loaded: { reg: MoveRegRow; source: MoveEventRow; target: MoveEventRow }, plan: MovePlan, actor: Actor): Promise<void> {
+  const updated = await db.query(
+    `update event_registrations
+        set event_id = $1,
+            status = $2,
+            price_delta_cents = $3,
+            price_note = $4
+      where id = $5
+        and status <> 'cancelled'`,
+    [plan.toEventId, plan.status, plan.priceDeltaCents === 0 ? null : plan.priceDeltaCents, plan.priceNote, plan.registrationId],
+  );
+  if ((updated.rowCount ?? 0) === 0) throw new CrmError(409, 'conflict', 'That registration changed before the move was saved.');
+  if (loaded.reg.status === 'registered') {
+    await db.query(
+      'update events set registered = greatest(coalesce(registered, 0) - 1, 0) where id = $1',
+      [plan.fromEventId],
+    );
+  }
+  if (plan.status === 'registered') {
+    await db.query(
+      'update events set registered = coalesce(registered, 0) + 1 where id = $1',
+      [plan.toEventId],
+    );
+  }
+  const locationId = plan.toLocationId || plan.fromLocationId;
+  await db.query(
+    `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
+     values ($1, 'registration_moved', 'event_registration', $2, $3, $4::jsonb)`,
+    [
+      actor.email || null,
+      plan.registrationId,
+      locationId,
+      JSON.stringify({
+        fromEventId: plan.fromEventId,
+        toEventId: plan.toEventId,
+        fromEventName: plan.fromEventName,
+        toEventName: plan.toEventName,
+        priceDeltaCents: plan.priceDeltaCents,
+        capacityOverride: plan.capacityOverride,
+      }),
+    ],
+  );
+}
+
+const NOTICE_OFF: MoveNotice = { sent: false, status: 'disabled', reason: 'automation_off' };
+
+async function recipientEmail(db: Sql, plan: MovePlan): Promise<string | null> {
+  if (plan.familyId) {
+    const found = await db.query(
+      `select g.email
+         from guardians g
+         join guardian_families gf on gf.guardian_id = g.id
+        where gf.family_id = $1
+          and g.email is not null
+          and g.email <> ''
+        order by case gf.role when 'payer' then 0 else 1 end
+        limit 1`,
+      [plan.familyId],
+    );
+    const email = found.rows[0]?.email;
+    return email ? String(email).trim() : null;
+  }
+  if (plan.leadId) {
+    const found = await db.query(
+      `select email from leads where id = $1 and email is not null and email <> '' limit 1`,
+      [plan.leadId],
+    );
+    const email = found.rows[0]?.email;
+    return email ? String(email).trim() : null;
+  }
+  return null;
+}
+
+async function queueMoveNotice(pool: SqlPool, env: EventRegistrationEnv | undefined, plan: MovePlan): Promise<MoveNotice> {
+  if (env?.AUTOMATION_DELIVERY_ENABLED !== '1') return NOTICE_OFF;
+  try {
+    const to = await recipientEmail(pool, plan);
+    if (!to) return { sent: false, status: 'skipped', reason: 'no_recipient' };
+    const locationId = [plan.toLocationId, plan.fromLocationId].find(id => id && schoolSender(id)) || '';
+    if (!locationId) return { sent: false, status: 'skipped', reason: 'bad_location' };
+    const key = String(env.RESEND_API_KEY || '').trim();
+    const delivered = await deliverOutbound(env, {
+      kind: 'registration_moved',
+      channel: 'email',
+      locationId,
+      to,
+      idempotencyKey: outboundIdempotencyKey('registration_moved', plan.registrationId, `${plan.fromEventId}-${plan.toEventId}`),
+      memberId: plan.memberId,
+      fields: {
+        schoolName: schoolLabel(locationId),
+        className: plan.toEventName,
+        whenLabel: plan.startsOn || '',
+      },
+    }, {
+      ...(key ? { emailSender: resendSender({ apiKey: key }) } : {}),
+      log: dbOutboundLog(pool),
+    });
+    return { sent: delivered.sent, status: delivered.status, reason: delivered.reason };
+  } catch {
+    return { sent: false, status: 'failed', reason: 'notice_failed' };
+  }
+}
+
+function moveBody(plan: MovePlan, persisted: boolean, notice: MoveNotice) {
+  return {
+    enabled: persisted,
+    disabled: !persisted,
+    persisted,
+    charged: false as const,
+    registrationId: plan.registrationId,
+    fromEventId: plan.fromEventId,
+    toEventId: plan.toEventId,
+    fromEventName: plan.fromEventName,
+    toEventName: plan.toEventName,
+    status: plan.status,
+    priceDeltaCents: plan.priceDeltaCents,
+    priceNote: plan.priceNote,
+    capacityOverride: plan.capacityOverride,
+    invoiceId: plan.invoiceId,
+    checkoutId: plan.checkoutId,
+    notice,
+  };
+}
+
+async function transferRegistration(
+  pool: SqlPool,
+  env: EventRegistrationEnv | undefined,
+  actor: Actor,
+  regId: string,
+  targetEventId: string,
+  override: boolean,
+): Promise<{ status: number; body: unknown }> {
+  const today = chicagoToday();
+  const enabled = eventRegistrationEnabled(env);
+  if (!enabled) {
+    const loaded = await loadMovePair(pool, regId, targetEventId, false, today);
+    const plan = decideMove(loaded, override);
+    return { status: 200, body: moveBody(plan, false, NOTICE_OFF) };
+  }
+  const plan = await withTx(pool, async client => {
+    const loaded = await loadMovePair(client, regId, targetEventId, true, today);
+    const decided = decideMove(loaded, override);
+    await writeMove(client, loaded, decided, actor);
+    return decided;
+  });
+  const notice = await queueMoveNotice(pool, env, plan);
+  return { status: 200, body: moveBody(plan, true, notice) };
+}
+
+async function listTransferTargets(pool: SqlPool, regId: string): Promise<{ status: number; body: unknown }> {
+  const today = chicagoToday();
+  const found = await pool.query(
+    `select er.event_id, e.location_id
+       from event_registrations er
+       join events e on e.id = er.event_id
+      where er.id = $1
+      limit 1`,
+    [regId],
+  );
+  const current = found.rows[0] as { event_id?: string; location_id?: string | null } | undefined;
+  if (!current?.event_id) throw new CrmError(404, 'not_found', 'That registration was not found.');
+  const school = current.location_id == null ? null : String(current.location_id);
+  const listed = await pool.query(
+    `select id, name, location_id, starts_on, ends_on, capacity, registered,
+            member_price_cents, non_member_price_cents
+       from events
+      where id <> $1
+        and cancelled_at is null
+        and coalesce(ends_on, starts_on) >= $2::date
+      order by (location_id is not distinct from $3) desc, starts_on nulls last, name`,
+    [String(current.event_id), today, school],
+  );
+  const targets = (listed.rows as Record<string, unknown>[]).map(row => {
+    const capacity = wholeOrNull(row.capacity);
+    const registered = whole(row.registered);
+    const spots = capacity == null ? null : Math.max(0, capacity - registered);
+    const locationId = row.location_id == null ? null : String(row.location_id);
+    return {
+      id: String(row.id),
+      name: String(row.name || 'Event'),
+      startsOn: dayText(row.starts_on),
+      endsOn: dayText(row.ends_on),
+      locationId,
+      locationName: locationId ? schoolLabel(locationId) : 'All schools',
+      capacity,
+      registered,
+      spotsLeft: spots,
+      full: spots === 0,
+      memberPriceCents: whole(row.member_price_cents),
+      nonMemberPriceCents: whole(row.non_member_price_cents),
+      sameSchool: school != null && locationId === school,
+    };
+  });
+  return {
+    status: 200,
+    body: { registrationId: regId, eventId: String(current.event_id), targets, charged: false },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Dispatcher.
 // ---------------------------------------------------------------------------
 
@@ -369,12 +819,15 @@ async function persistRegistration(
  * GET  /v1/events/:id/roster
  * POST /v1/events/:id/register
  * POST /v1/events/:id/registrations/:regId/cancel
+ * GET  /v1/events/registrations/:id/targets
+ * POST /v1/events/registrations/:id/move
  */
 export function isEventRegistrationPath(parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'events') return false;
   if (parts[2] === 'admin') return false; // events-admin owns /v1/events/admin
   if (parts.length === 4 && (parts[3] === 'roster' || parts[3] === 'register')) return true;
   if (parts.length === 6 && parts[3] === 'registrations' && parts[5] === 'cancel') return true;
+  if (parts.length === 5 && parts[2] === 'registrations' && (parts[4] === 'move' || parts[4] === 'targets')) return true;
   return false;
 }
 
@@ -392,8 +845,22 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
 
-  const eventId = assertUuid(String(parts[2] || ''));
   const enabled = eventRegistrationEnabled(env);
+
+  if (parts[2] === 'registrations' && parts.length === 5) {
+    const regId = assertUuid(String(parts[3] || ''));
+    if (method === 'GET' && parts[4] === 'targets') return await listTransferTargets(pool, regId);
+    if (method === 'POST' && parts[4] === 'move') {
+      if (findCardPayload(input.body)) {
+        throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted here.');
+      }
+      const targetEventId = assertUuid(String(input.body.targetEventId || ''));
+      return await transferRegistration(pool, env, actor, regId, targetEventId, flagOn(input.body.override));
+    }
+    throw new CrmError(405, 'method_not_allowed', 'Use GET or POST.');
+  }
+
+  const eventId = assertUuid(String(parts[2] || ''));
 
   const event = await loadEventById(pool, eventId);
   if (!event) throw new CrmError(404, 'event_not_found', 'Event not found.');

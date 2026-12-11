@@ -10,6 +10,9 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   isEventRegistrationPath,
   buildRegistrationDraft,
@@ -62,6 +65,8 @@ test('path matcher claims roster/register/cancel but never events-admin or the l
   assert.equal(isEventRegistrationPath(['v1', 'events', EVENT_UUID, 'roster']), true);
   assert.equal(isEventRegistrationPath(['v1', 'events', EVENT_UUID, 'register']), true);
   assert.equal(isEventRegistrationPath(['v1', 'events', EVENT_UUID, 'registrations', REG_UUID, 'cancel']), true);
+  assert.equal(isEventRegistrationPath(['v1', 'events', 'registrations', REG_UUID, 'move']), true);
+  assert.equal(isEventRegistrationPath(['v1', 'events', 'registrations', REG_UUID, 'targets']), true);
   assert.equal(isEventRegistrationPath(['v1', 'events', 'admin']), false);
   assert.equal(isEventRegistrationPath(['v1', 'events', 'admin', EVENT_UUID]), false);
   assert.equal(isEventRegistrationPath(['v1', 'events']), false);
@@ -269,4 +274,243 @@ test('the enabled helper only trips on the exact "1"', () => {
   assert.equal(eventRegistrationEnabled({ EVENT_REGISTRATION_ENABLED: '0' }), false);
   assert.equal(eventRegistrationEnabled({}), false);
   assert.equal(eventRegistrationEnabled(undefined), false);
+});
+
+// ---------------------------------------------------------------------------
+// Move / transfer. Same registration id, no charge, no refund.
+// ---------------------------------------------------------------------------
+
+const TARGET_UUID = '55555555-5555-4555-8555-555555555555';
+const INVOICE_UUID = '66666666-6666-4666-8666-666666666666';
+
+type MoveState = {
+  eventId?: string;
+  status?: string;
+  memberId?: string | null;
+  leadId?: string | null;
+  duplicate?: boolean;
+  targetCapacity?: number | null;
+  targetRegistered?: number;
+  targetMemberPrice?: number;
+  targetCancelled?: boolean;
+  targetStarts?: string;
+  email?: string | null;
+};
+
+function movePool(state: MoveState = {}) {
+  const calls: Array<{ sql: string; params: unknown[] }> = [];
+  const sourceId = EVENT_UUID;
+  const reg = {
+    id: REG_UUID,
+    event_id: state.eventId || sourceId,
+    member_id: state.memberId === undefined ? MEMBER_UUID : state.memberId,
+    lead_id: state.leadId || null,
+    family_id: '44444444-4444-4444-8444-444444444444',
+    status: state.status || 'registered',
+    invoice_id: INVOICE_UUID,
+    checkout_id: '77777777-7777-4777-8777-777777777777',
+  };
+  const source = {
+    id: sourceId, name: 'Winter Camp', location_id: 'waunakee',
+    starts_on: '2027-06-01', ends_on: '2027-06-03', capacity: 20, registered: 5,
+    member_price_cents: 6000, non_member_price_cents: 9000, cancelled_at: null,
+  };
+  const target = {
+    id: TARGET_UUID, name: 'Spring Clinic', location_id: 'verona',
+    starts_on: state.targetStarts || '2027-06-10', ends_on: state.targetStarts || '2027-06-10',
+    capacity: state.targetCapacity === undefined ? 20 : state.targetCapacity,
+    registered: state.targetRegistered === undefined ? 2 : state.targetRegistered,
+    member_price_cents: state.targetMemberPrice === undefined ? 8000 : state.targetMemberPrice,
+    non_member_price_cents: 9000,
+    cancelled_at: state.targetCancelled ? '2026-12-01' : null,
+  };
+  async function query(sql: string, params: unknown[] = []) {
+    calls.push({ sql, params });
+    const s = sql.replace(/\s+/g, ' ').trim().toLowerCase();
+    if (s === 'begin' || s === 'commit' || s === 'rollback') return { rows: [], rowCount: 0 };
+    if (s.startsWith('select id, event_id')) return { rows: [reg], rowCount: 1 };
+    if (s.includes('from events') && s.includes('where id = $1')) {
+      const row = [source, target].find(item => item.id === params[0]);
+      return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
+    }
+    if (s.startsWith('select 1 from event_registrations')) {
+      return { rows: state.duplicate ? [{ '?column?': 1 }] : [], rowCount: state.duplicate ? 1 : 0 };
+    }
+    if (s.startsWith('update event_registrations')) {
+      reg.event_id = String(params[0]);
+      reg.status = String(params[1]);
+      return { rows: [], rowCount: 1 };
+    }
+    if (s.includes('greatest(coalesce(registered')) return { rows: [], rowCount: 1 };
+    if (s.includes('coalesce(registered, 0) + 1')) return { rows: [], rowCount: 1 };
+    if (s.startsWith('insert into audit_log')) return { rows: [], rowCount: 1 };
+    if (s.includes('from guardians')) return { rows: state.email ? [{ email: state.email }] : [], rowCount: state.email ? 1 : 0 };
+    if (s.includes('from outbound_message_log')) return { rows: [], rowCount: 0 };
+    if (s.startsWith('insert into outbound_message_log')) return { rows: [], rowCount: 1 };
+    return { rows: [], rowCount: 0 };
+  }
+  const client = { query, release() {} };
+  const pool = {
+    query,
+    async connect() { return client; },
+  };
+  return { pool: pool as unknown as Parameters<typeof handleEventRegistration>[0]['pool'], calls };
+}
+
+function moveCall(
+  pool: ReturnType<typeof movePool>['pool'],
+  body: Record<string, unknown>,
+  who: Actor | null = actor('staff'),
+  env: Record<string, string> = { EVENT_REGISTRATION_ENABLED: '1' },
+) {
+  return handleEventRegistration({
+    method: 'POST',
+    parts: ['v1', 'events', 'registrations', REG_UUID, 'move'],
+    actor: who,
+    body,
+    pool,
+    env,
+  });
+}
+
+test('a move keeps the registration id, carries the invoice, and does not charge', async () => {
+  const { pool, calls } = movePool();
+  const res = await moveCall(pool, { targetEventId: TARGET_UUID });
+  assert.equal(res.status, 200);
+  const body = res.body as any;
+  assert.equal(body.persisted, true);
+  assert.equal(body.charged, false);
+  assert.equal(body.registrationId, REG_UUID);
+  assert.equal(body.fromEventId, EVENT_UUID);
+  assert.equal(body.toEventId, TARGET_UUID);
+  assert.equal(body.priceDeltaCents, 2000);
+  assert.match(body.priceNote, /higher/);
+  assert.match(body.priceNote, /Nothing was charged or refunded/);
+  assert.equal(body.invoiceId, INVOICE_UUID);
+  assert.equal(body.notice.sent, false);
+  assert.equal(body.notice.status, 'disabled');
+  const update = calls.find(c => /update event_registrations/i.test(c.sql));
+  assert.ok(update);
+  assert.equal(/invoice/i.test(update.sql), false);
+  assert.equal(update.params[0], TARGET_UUID);
+  assert.equal(calls.some(c => /insert into audit_log/i.test(c.sql) && /registration_moved/.test(c.sql)), true);
+  assert.equal(calls.some(c => /insert into (charges|invoices|refunds)/i.test(c.sql)), false);
+  assert.equal(calls.some(c => /outbound_message_log/i.test(c.sql)), false);
+});
+
+test('a full event blocks the move until staff confirm an override', async () => {
+  const blocked = movePool({ targetCapacity: 2, targetRegistered: 2, targetMemberPrice: 6000 });
+  await assert.rejects(
+    moveCall(blocked.pool, { targetEventId: TARGET_UUID }),
+    (e: unknown) => e instanceof CrmError && e.code === 'event_full',
+  );
+  assert.equal(blocked.calls.some(c => /update event_registrations/i.test(c.sql)), false);
+
+  const allowed = movePool({ targetCapacity: 2, targetRegistered: 2, targetMemberPrice: 6000 });
+  const res = await moveCall(allowed.pool, { targetEventId: TARGET_UUID, override: true });
+  const body = res.body as any;
+  assert.equal(body.persisted, true);
+  assert.equal(body.charged, false);
+  assert.equal(body.capacityOverride, true);
+  assert.equal(body.status, 'registered');
+  assert.match(body.priceNote, /full event/);
+});
+
+test('a student already registered for the target event cannot be moved there', async () => {
+  const { pool, calls } = movePool({ duplicate: true });
+  await assert.rejects(
+    moveCall(pool, { targetEventId: TARGET_UUID }),
+    (e: unknown) => e instanceof CrmError && e.code === 'already_registered',
+  );
+  assert.equal(calls.some(c => /update event_registrations/i.test(c.sql)), false);
+});
+
+test('moving a registration onto the same event is refused', async () => {
+  const { pool, calls } = movePool();
+  await assert.rejects(
+    moveCall(pool, { targetEventId: EVENT_UUID }),
+    (e: unknown) => e instanceof CrmError && e.code === 'same_event',
+  );
+  assert.equal(calls.some(c => /update event_registrations/i.test(c.sql)), false);
+});
+
+test('a move requires a staff actor', async () => {
+  const { pool } = movePool();
+  await assert.rejects(
+    moveCall(pool, { targetEventId: TARGET_UUID }, null),
+    (e: unknown) => e instanceof CrmError && e.status === 401,
+  );
+  await assert.rejects(
+    moveCall(pool, { targetEventId: TARGET_UUID }, actor('member')),
+    (e: unknown) => e instanceof CrmError && e.code === 'forbidden' && (e as CrmError).status === 403,
+  );
+  await assert.rejects(
+    moveCall(pool, { targetEventId: TARGET_UUID }, actor('guardian')),
+    (e: unknown) => e instanceof CrmError && e.status === 403,
+  );
+});
+
+test('a move notice goes through the outbound guard and is not sent by default', async () => {
+  const { pool, calls } = movePool({ email: 'family@example.test' });
+  const res = await moveCall(pool, { targetEventId: TARGET_UUID }, actor('admin'), {
+    EVENT_REGISTRATION_ENABLED: '1',
+    AUTOMATION_DELIVERY_ENABLED: '1',
+    EMAIL_DELIVERY_ENABLED: '1',
+  });
+  const body = res.body as any;
+  assert.equal(body.persisted, true);
+  assert.equal(body.charged, false);
+  assert.equal(body.notice.sent, false);
+  assert.equal(body.notice.status, 'dropped');
+  assert.equal(calls.some(c => /insert into outbound_message_log/i.test(c.sql)), true);
+  assert.equal(calls.some(c => /api\.resend\.com|authorize\.net/i.test(c.sql)), false);
+});
+
+test('transfer targets list upcoming events with capacity and the home school first', async () => {
+  const pool = {
+    async query(sql: string) {
+      const s = sql.replace(/\s+/g, ' ').trim().toLowerCase();
+      if (s.includes('from event_registrations er')) {
+        return { rows: [{ event_id: EVENT_UUID, location_id: 'waunakee' }], rowCount: 1 };
+      }
+      if (s.includes('cancelled_at is null')) {
+        return {
+          rows: [
+            { id: TARGET_UUID, name: 'Open mat', location_id: 'waunakee', starts_on: '2027-06-20', ends_on: '2027-06-20', capacity: 8, registered: 8, member_price_cents: 0, non_member_price_cents: 0 },
+            { id: INVOICE_UUID, name: 'Clinic', location_id: 'verona', starts_on: '2027-06-01', ends_on: '2027-06-01', capacity: 10, registered: 1, member_price_cents: 4000, non_member_price_cents: 5000 },
+          ],
+          rowCount: 2,
+        };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+    async connect() { return this; },
+  };
+  const res = await handleEventRegistration({
+    method: 'GET',
+    parts: ['v1', 'events', 'registrations', REG_UUID, 'targets'],
+    actor: actor('staff'),
+    body: {},
+    pool: pool as unknown as Parameters<typeof handleEventRegistration>[0]['pool'],
+    env: {},
+  });
+  const body = res.body as any;
+  assert.equal(body.charged, false);
+  assert.equal(body.targets[0].name, 'Open mat');
+  assert.equal(body.targets[0].sameSchool, true);
+  assert.equal(body.targets[0].full, true);
+  assert.equal(body.targets[0].locationName, 'Waunakee');
+  assert.equal(body.targets[1].full, false);
+  assert.equal(body.targets[1].spotsLeft, 9);
+  assert.equal(body.targets[1].locationName, 'Verona');
+});
+
+test('the staff roster shows Move beside Cancel and titles the dialog Transfer Registration', () => {
+  const js = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../ui/staff.js'), 'utf8');
+  assert.match(js, /data-act="roster-move"/);
+  assert.match(js, />Move</);
+  assert.match(js, /data-act="roster-cancel"[^>]*>Cancel</);
+  assert.match(js, /Transfer Registration/);
+  assert.match(js, /\/v1\/events\/registrations\//);
+  assert.equal(/tel:|sms:/.test(js), false);
 });

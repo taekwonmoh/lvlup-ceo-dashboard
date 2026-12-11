@@ -2260,6 +2260,21 @@ ul.roster-list { list-style: none; padding-left: 0; }
 .roster-item.is-cancelled { opacity: 0.55; }
 .roster-item.is-cancelled .roster-who strong { text-decoration: line-through; }
 .roster-x { color: var(--danger, #dc2626); font-weight: 700; }
+.roster-move-btn { font-weight: 800; }
+.roster-move {
+  margin: 8px 0 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--line, #e2e8f0);
+  background: var(--chip, #f4f7fb);
+}
+.roster-move h3 { margin: 0; }
+.roster-move label { display: flex; flex-direction: column; gap: 4px; font-weight: 700; }
+.roster-move select { width: 100%; padding: 10px; border: 1px solid var(--line, #e2e8f0); border-radius: 10px; background: var(--surface, #fff); color: var(--fg); font: inherit; }
+.roster-move-warn { color: #9a3412; font-weight: 700; }
+.roster-flag { display: block; font-weight: 600; margin-top: 2px; }
+.roster-move-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .roster-price { margin: 8px 0 10px; }
 .roster-add { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .roster-add label { display: flex; flex-direction: column; gap: 4px; font-weight: 700; }

@@ -384,10 +384,11 @@ export type CrmRuntimeEnv = {
    *  nothing on this path ever registers a member or charges a card. */
   EVENTS_WRITE_ENABLED?: string;
   /** Staff event roster writes (event-registration-staff). Off ('0', default) keeps
-   *  register/cancel a PREVIEW: validate + price the request (incl. the POS charge line
-   *  a paid spot would create) and persist NOTHING. On ('1') it INSERTs/UPDATEs
-   *  event_registrations and keeps events.registered in step. The roster READ stays
-   *  available either way. Nothing here charges a card. */
+   *  register/cancel/move a PREVIEW: validate + price the request (incl. the POS charge
+   *  line a paid spot would create) and persist NOTHING. On ('1') it INSERTs/UPDATEs
+   *  event_registrations and keeps events.registered in step. A move updates event_id
+   *  on the same row and does not charge or refund. The roster READ stays available
+   *  either way. Nothing here charges a card. */
   EVENT_REGISTRATION_ENABLED?: string;
   /** Rank-advancement and tournament credit writes. Off ('0', default) returns
    *  the preview and inserts nothing. On ('1') inserts one rank_event_applications
@@ -1146,10 +1147,12 @@ export async function dispatchCrm(input: {
         env,
       });
     }
-    // Staff event roster: add members / quick-add walk-in guests, cancel a spot, read
-    // the roster. Wired BEFORE the general /v1/events handler so /v1/events/:id/roster
-    // and /v1/events/:id/register are not swallowed. Writes gated by
-    // EVENT_REGISTRATION_ENABLED; the roster read is always available. Never charges.
+    // Staff event roster: add members / quick-add walk-in guests, cancel a spot,
+    // move a registration to another event, and read the roster. Wired BEFORE the
+    // general /v1/events handler so these paths are not swallowed. Writes are gated
+    // by EVENT_REGISTRATION_ENABLED; the roster read and the transfer-target list
+    // stay available either way. A move keeps the same registration and payment.
+    // Never charges.
     if (isEventRegistrationPath(parts)) {
       return await handleEventRegistration({
         method,

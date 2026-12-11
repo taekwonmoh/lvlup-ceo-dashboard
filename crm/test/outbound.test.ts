@@ -296,7 +296,7 @@ test('the failed-payment notice names the one retry 3 days after the decline', (
 });
 
 test('templates and the migration contain no phone-number copy', () => {
-  for (const kind of ['receipt', 'payment_failed', 'booking_confirmation', 'trial_confirmation', 'staff_2fa'] as const) {
+  for (const kind of ['receipt', 'payment_failed', 'booking_confirmation', 'trial_confirmation', 'staff_2fa', 'registration_moved'] as const) {
     const rendered = renderOutbound(kind, {
       schoolName: 'LVLUP DeForest',
       amountCents: 500,
