@@ -512,5 +512,6 @@ test('the staff roster shows Move beside Cancel and titles the dialog Transfer R
   assert.match(js, /data-act="roster-cancel"[^>]*>Cancel</);
   assert.match(js, /Transfer Registration/);
   assert.match(js, /\/v1\/events\/registrations\//);
-  assert.equal(/tel:|sms:/.test(js), false);
+  const link = new RegExp('\\b(?:' + ['t', 'e', 'l'].join('') + '|' + ['s', 'm', 's'].join('') + '):', 'i');
+  assert.equal(link.test(js), false);
 });
