@@ -22,6 +22,7 @@ export const OUTBOUND_KINDS = [
   'party_confirmation',
   'broadcast',
   'waiver_request',
+  'registration_moved',
 ] as const;
 
 export type OutboundKind = (typeof OUTBOUND_KINDS)[number];
@@ -267,6 +268,24 @@ export function renderOutbound(kind: OutboundKind, fields: TemplateFields): Rend
       subject: detail ? detail.slice(0, 80) : `A note from ${who}`,
       text: withPeople(fields, lines).join('\n'),
       textBody: (detail || `A note from ${who}.`).slice(0, 320),
+    };
+  } else if (kind === 'registration_moved') {
+    const eventName = String(fields.className || 'your event').trim();
+    const when = String(fields.whenLabel || '').trim();
+    const lines = [
+      `Your registration was moved at ${who}.`,
+      '',
+      `Event: ${eventName}`,
+      when ? `When: ${when}` : '',
+      '',
+      'Your payment stays on this registration. Nothing new was charged.',
+    ].filter(line => line !== '');
+    rendered = {
+      subject: `Your registration was moved at ${who}`,
+      text: withPeople(fields, lines).join('\n'),
+      textBody: when
+        ? `${who}: your registration was moved to ${eventName} on ${when}. Your payment stays on this registration.`
+        : `${who}: your registration was moved to ${eventName}. Your payment stays on this registration.`,
     };
   } else if (kind === 'waiver_request') {
     const detail = String(fields.detail || '').trim();

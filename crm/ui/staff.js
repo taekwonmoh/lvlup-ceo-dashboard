@@ -138,6 +138,10 @@
     familyLinks: {},
     // Event roster add form: '' | 'member' | 'guest' (the Manage & roster sheet).
     rosterAdd: '',
+    rosterMoveEvent: '',
+    rosterMoveRid: '',
+    rosterMoveTarget: '',
+    rosterMoveTargets: null,
     campSchool: 'all',
     sessionId: '',
     // HQ Home summary (GET /v1/hq/summary), sample fallback when demo/offline.
@@ -2658,6 +2662,107 @@
     return store.eventRoster[row.id];
   }
 
+  function rosterActiveCount(row) {
+    var list = store.eventRoster && store.eventRoster[row.id];
+    if (list) return list.filter(function (a) { return a.status === 'registered'; }).length;
+    return Math.max(0, Number(row.registered) || 0);
+  }
+
+  function moveTargetFromRow(row) {
+    var cap = Math.max(0, Number(row.capacity) || 0);
+    var active = rosterActiveCount(row);
+    var full = cap > 0 && active >= cap;
+    return {
+      id: row.id,
+      title: row.title || row.name || 'Event',
+      date: row.date || row.startsOn || '',
+      endDate: row.endDate || row.endsOn || row.date || row.startsOn || '',
+      locationId: row.locationId || '',
+      locationName: row.locationName || eventLocLabel(row.locationId),
+      capacity: cap || null,
+      registered: active,
+      full: row.full === true || full,
+      spotsLeft: row.spotsLeft != null ? row.spotsLeft : (cap ? Math.max(0, cap - active) : null),
+      memberPriceCents: Number(row.memberPriceCents) || 0,
+      nonMemberPriceCents: Number(row.nonMemberPriceCents) || 0,
+    };
+  }
+
+  function transferTargets(current) {
+    var today = store.today || '';
+    var school = current.locationId || '';
+    var source = ui.rosterMoveTargets;
+    var rows = source ? source.map(moveTargetFromRow) : catalogEvents().filter(function (row) {
+      if (!row || row.id === current.id) return false;
+      if (row.cancelled || row.canceled || row.cancelledAt) return false;
+      var end = row.endDate || row.date;
+      return !!end && end >= today;
+    }).map(moveTargetFromRow);
+    rows = rows.filter(function (row) { return row.id && row.id !== current.id; });
+    rows.sort(function (a, b) {
+      var as = school && a.locationId === school ? 0 : 1;
+      var bs = school && b.locationId === school ? 0 : 1;
+      if (as !== bs) return as - bs;
+      return String(a.date || '').localeCompare(String(b.date || ''))
+        || String(a.title || '').localeCompare(String(b.title || ''));
+    });
+    return rows;
+  }
+
+  function moveTargetLabel(target, school) {
+    var when = rules.prettyDate(target.date);
+    var place = target.locationName || eventLocLabel(target.locationId);
+    var room = target.full
+      ? 'Full'
+      : (target.spotsLeft == null ? 'No cap' : (target.spotsLeft === 1 ? '1 spot left' : target.spotsLeft + ' spots left'));
+    var home = school && target.locationId === school ? ' · same school' : '';
+    return target.title + ' · ' + when + ' · ' + place + ' · ' + room + home;
+  }
+
+  function listPriceFor(target, kind) {
+    return kind === 'guest' ? (Number(target.nonMemberPriceCents) || 0) : (Number(target.memberPriceCents) || 0);
+  }
+
+  function priceDeltaText(delta) {
+    if (!delta) return 'The list price stays the same. Nothing is charged or refunded.';
+    var abs = uiLib.money(Math.abs(delta));
+    if (delta > 0) return 'The new event lists ' + abs + ' more. Nothing is charged. The difference is saved on the registration for staff to collect.';
+    return 'The new event lists ' + abs + ' less. Nothing is refunded. The difference is saved on the registration for staff to handle.';
+  }
+
+  function transferDialog(row) {
+    if (ui.rosterMoveEvent !== row.id || !ui.rosterMoveRid) return '';
+    var list = rosterAttendeesFor(row);
+    var attendee = list.filter(function (a) { return a.rid === ui.rosterMoveRid && a.status !== 'cancelled'; })[0];
+    if (!attendee) return '';
+    var targets = transferTargets(row);
+    var selected = ui.rosterMoveTarget && targets.some(function (t) { return t.id === ui.rosterMoveTarget; })
+      ? ui.rosterMoveTarget
+      : (targets[0] ? targets[0].id : '');
+    var target = targets.filter(function (t) { return t.id === selected; })[0];
+    var options = targets.map(function (t) {
+      return '<option value="' + esc(t.id) + '"' + (t.id === selected ? ' selected' : '') + '>' + esc(moveTargetLabel(t, row.locationId || '')) + '</option>';
+    }).join('');
+    var sourcePrice = listPriceFor(row, attendee.kind);
+    var delta = target ? listPriceFor(target, attendee.kind) - sourcePrice : 0;
+    var price = target ? '<p class="meta">' + esc(priceDeltaText(delta)) + '</p>' : '';
+    var warn = target && target.full
+      ? '<p class="roster-move-warn" role="alert">This event is full. Transfer anyway only if staff should seat them over capacity. Nothing is charged or refunded.</p>'
+      : '';
+    var confirmLabel = target && target.full ? 'Move anyway' : 'Transfer';
+    var empty = targets.length ? '' : '<p class="quiet">No other upcoming events to transfer to.</p>';
+    return '<div class="card roster-move" role="dialog" aria-labelledby="roster-move-title" data-roster-move="1">' +
+      '<h3 id="roster-move-title">Transfer Registration</h3>' +
+      '<p>Move <strong>' + esc(attendee.name) + '</strong> from <strong>' + esc(row.title) + '</strong>. The same registration and payment stay attached.</p>' +
+      empty +
+      (targets.length
+        ? '<label>Transfer to<select id="roster-move-target">' + options + '</select></label>' + price + warn
+        : '') +
+      '<div class="roster-move-actions">' +
+      '<button type="button" class="big primary" data-act="roster-move-confirm" data-event="' + esc(row.id) + '" data-rid="' + esc(attendee.rid) + '"' + (target ? '' : ' disabled') + '>' + confirmLabel + '</button>' +
+      '<button type="button" class="big" data-act="roster-move-close">Cancel</button></div></div>';
+  }
+
   function eventRoster(row) {
     var list = rosterAttendeesFor(row);
     var active = list.filter(function (a) { return a.status === 'registered'; });
@@ -2678,12 +2783,16 @@
         : a.status === 'cancelled' ? '<span class="badge">Removed</span>'
         : '<span class="badge portal">Registered</span>';
       var kindTag = a.kind === 'guest' ? '<span class="meta"> · Guest</span>' : '';
+      var flag = a.priceNote ? '<span class="meta roster-flag">' + esc(a.priceNote) + '</span>' : '';
+      var move = a.status !== 'cancelled'
+        ? '<button type="button" class="textbtn roster-move-btn" data-act="roster-move" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Move</button>'
+        : '';
       var remove = a.status !== 'cancelled'
-        ? '<button type="button" class="textbtn roster-x" data-act="roster-cancel" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Remove</button>'
+        ? '<button type="button" class="textbtn roster-x" data-act="roster-cancel" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Cancel</button>'
         : '';
       return '<li class="roster-item' + (a.status === 'cancelled' ? ' is-cancelled' : '') + '">' +
-        '<span class="roster-who"><strong>' + esc(a.name) + '</strong>' + kindTag + '</span>' +
-        '<span class="roster-end">' + pill + remove + '</span></li>';
+        '<span class="roster-who"><strong>' + esc(a.name) + '</strong>' + kindTag + flag + '</span>' +
+        '<span class="roster-end">' + pill + move + remove + '</span></li>';
     }
     var items = active.concat(waits).concat(cancelled).map(itemHtml).join('');
 
@@ -2716,6 +2825,7 @@
     }
 
     return summary +
+      transferDialog(row) +
       (items ? '<ul class="roster-list">' + items + '</ul>' : '<p class="quiet">No one on the roster yet.</p>') +
       form;
   }
@@ -2769,6 +2879,104 @@
       return;
     }
     toast('ok', note);
+  }
+
+  function openMove(eventId, rid) {
+    ui.rosterMoveEvent = eventId;
+    ui.rosterMoveRid = rid;
+    ui.rosterMoveTargets = null;
+    var row = catalogEvents().filter(function (item) { return item.id === eventId; })[0];
+    var targets = row ? transferTargets(row) : [];
+    ui.rosterMoveTarget = targets[0] ? targets[0].id : '';
+    render();
+    if (!isLiveUuid(rid)) return;
+    uiLib.api('/v1/events/registrations/' + encodeURIComponent(rid) + '/targets').then(function (res) {
+      if (ui.rosterMoveRid !== rid || !res.ok || !res.body || !res.body.targets) return;
+      ui.rosterMoveTargets = res.body.targets;
+      if (!res.body.targets.some(function (t) { return t.id === ui.rosterMoveTarget; })) {
+        ui.rosterMoveTarget = res.body.targets[0] ? res.body.targets[0].id : '';
+      }
+      render();
+    });
+  }
+
+  function closeMove() {
+    ui.rosterMoveEvent = '';
+    ui.rosterMoveRid = '';
+    ui.rosterMoveTarget = '';
+    ui.rosterMoveTargets = null;
+  }
+
+  function applyLocalMove(sourceId, rid, target, note, nextStatus) {
+    store.eventRoster = store.eventRoster || {};
+    var sourceRow = catalogEvents().filter(function (item) { return item.id === sourceId; })[0];
+    if (!sourceRow) return false;
+    var source = rosterAttendeesFor(sourceRow);
+    var idx = -1;
+    source.forEach(function (a, i) { if (a.rid === rid) idx = i; });
+    if (idx < 0) return false;
+    var attendee = source.splice(idx, 1)[0];
+    attendee.status = nextStatus;
+    attendee.priceNote = note || '';
+    var targetRow = catalogEvents().filter(function (item) { return item.id === target.id; })[0];
+    var dest = targetRow ? rosterAttendeesFor(targetRow) : (store.eventRoster[target.id] || (store.eventRoster[target.id] = []));
+    dest.push(attendee);
+    save();
+    return true;
+  }
+
+  function confirmMove(eventId, rid) {
+    var row = catalogEvents().filter(function (item) { return item.id === eventId; })[0];
+    if (!row) { closeMove(); render(); return; }
+    var list = rosterAttendeesFor(row);
+    var attendee = list.filter(function (a) { return a.rid === rid && a.status !== 'cancelled'; })[0];
+    if (!attendee) { closeMove(); render(); return; }
+    var sel = document.getElementById('roster-move-target');
+    var targetId = (sel && sel.value) || ui.rosterMoveTarget;
+    var target = transferTargets(row).filter(function (t) { return t.id === targetId; })[0];
+    if (!target) { toast('bad', 'Pick an event.'); return; }
+    if (target.id === eventId) { toast('bad', 'Pick a different event.'); return; }
+    var targetList = (store.eventRoster && store.eventRoster[target.id]) || [];
+    var duplicate = targetList.some(function (a) {
+      if (a.status === 'cancelled') return false;
+      if (attendee.memberId && a.memberId) return a.memberId === attendee.memberId;
+      if (attendee.kind === 'guest' && a.kind === 'guest') return a.name === attendee.name;
+      return false;
+    });
+    if (duplicate) { toast('bad', attendee.name + ' is already registered for that event.'); return; }
+    var delta = listPriceFor(target, attendee.kind) - listPriceFor(row, attendee.kind);
+    var note = '';
+    if (delta) {
+      var abs = uiLib.money(Math.abs(delta));
+      note = 'List price is ' + abs + (delta > 0 ? ' higher' : ' lower') + ' on ' + target.title + ' than on ' + row.title + '. Nothing was charged or refunded. Staff handle the difference.';
+    }
+    if (target.full) note = (note ? note + ' ' : '') + 'Staff confirmed this move onto a full event.';
+    var nextStatus = attendee.status === 'waitlisted' && !target.full ? 'registered' : attendee.status;
+    var movedNote = 'Moved to ' + target.title + '. ' + priceDeltaText(delta);
+    function finish(saved) {
+      applyLocalMove(eventId, rid, target, note, nextStatus);
+      closeMove();
+      toast('ok', saved ? 'Moved in the CRM. Nothing was charged or refunded.' : movedNote);
+      render();
+    }
+    if (isLiveUuid(eventId) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(rid))) {
+      uiLib.api('/v1/events/registrations/' + encodeURIComponent(rid) + '/move', {
+        method: 'POST',
+        body: { targetEventId: target.id, override: target.full === true },
+      }).then(function (res) {
+        if (!res.ok) {
+          var message = res.body && res.body.error && res.body.error.message;
+          toast('bad', message || 'That transfer was not saved. Nothing was charged or refunded.');
+          render();
+          return;
+        }
+        if (res.body && res.body.priceNote) note = res.body.priceNote;
+        if (res.body && res.body.status) nextStatus = res.body.status;
+        finish(!!(res.body && res.body.persisted));
+      });
+      return;
+    }
+    finish(false);
   }
 
   function cancelAttendee(eventId, rid) {
@@ -6419,12 +6627,16 @@
       ui.eventFocus = '';
       ui.eventEditor = '';
       ui.rosterAdd = '';
+      closeMove();
       render();
       return;
     }
     if (act === 'roster-mode') { ui.rosterAdd = el.getAttribute('data-mode') || ''; render(); return; }
     if (act === 'roster-register') { ui.holdScroll = true; registerAttendee(el.getAttribute('data-event'), el.getAttribute('data-kind')); return; }
     if (act === 'roster-cancel') { ui.holdScroll = true; cancelAttendee(el.getAttribute('data-event'), el.getAttribute('data-rid')); return; }
+    if (act === 'roster-move') { ui.holdScroll = true; openMove(el.getAttribute('data-event'), el.getAttribute('data-rid')); return; }
+    if (act === 'roster-move-close') { ui.holdScroll = true; closeMove(); render(); return; }
+    if (act === 'roster-move-confirm') { ui.holdScroll = true; confirmMove(el.getAttribute('data-event'), el.getAttribute('data-rid')); return; }
     if (act === 'copy-event-link') {
       var link = el.getAttribute('data-url') || '';
       var copied = function () { toast('ok', 'Link copied.'); };
@@ -8063,6 +8275,7 @@
   });
   document.getElementById('app').addEventListener('change', function (event) {
     if (window.CrmPulse && window.CrmPulse.onChange(event, pulseCtx())) return;
+    if (event.target.id === 'roster-move-target') { ui.rosterMoveTarget = event.target.value; ui.holdScroll = true; render(); return; }
     if (event.target.id === 'sch-program' && window.CrmScheduler && window.CrmScheduler.applyProgramDefault) {
       window.CrmScheduler.applyProgramDefault(schedCtx()); ui.holdScroll = true; render(); return;
     }
