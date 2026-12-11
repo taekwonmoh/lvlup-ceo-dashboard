@@ -19,6 +19,9 @@ Every new variable defaults so that nothing is delivered:
 | `OUTBOUND_REDIRECT_PHONE` | empty | No redirect number. Redirect mode drops SMS |
 | `RESEND_FROM_<SCHOOL>` | unset | School From. Suffixes: `WAUNAKEE`, `EASTMAD`, `VERONA`, `DEFOREST`, `GONINJAW`, `GONINJAV` |
 | `RESEND_REPLY_TO_<SCHOOL>` | unset | School reply inbox. Unset uses that school's From |
+| `TWILIO_MESSAGING_SERVICE_LVLUP` | empty | Messaging Service for Waunakee, East Madison, Verona, and DeForest |
+| `TWILIO_MESSAGING_SERVICE_GONINJA` | empty | Messaging Service for Go Ninja Waunakee and Go Ninja Verona |
+| `TWILIO_MESSAGING_SERVICE_SID` | empty | Shared fallback when that school's brand service is unset. If this is empty too, SMS is not sent |
 | `CRM_PARKED` | `1` on the test copy | Staff sign-in stays on `CRM_PARKED_ALLOWLIST` |
 
 `CRM_PARKED_ALLOWLIST` is only the admin login list. It does not allow a message to be delivered. Delivery uses `OUTBOUND_ALLOWED_RECIPIENTS`.
@@ -34,7 +37,9 @@ A message is restricted when `CRM_PARKED=1` or `OUTBOUND_MODE` is not `live`. Bo
 - An empty `OUTBOUND_ALLOWED_RECIPIENTS` denies every recipient.
 - `OUTBOUND_MODE=live` on an unparked Worker is the only mode that can reach a real family. Do not set that on the test copy.
 
-`OUTBOUND_MODE=redirect` rewrites every recipient to `OUTBOUND_REDIRECT_EMAIL` or `OUTBOUND_REDIRECT_PHONE`. That target must also be on `OUTBOUND_ALLOWED_RECIPIENTS`. If the target is missing or not on the list, the message is dropped. The subject and body are prefixed with `[TEST for <masked original>]`, for example `j***@g***.com` or `***-1234`. The outbound log stores that masked original. It does not store the full address.
+`OUTBOUND_MODE=redirect` rewrites every recipient to `OUTBOUND_REDIRECT_EMAIL` or `OUTBOUND_REDIRECT_PHONE`. That target must also be on `OUTBOUND_ALLOWED_RECIPIENTS`. If the target is missing or not on the list, the message is dropped. The subject and body are prefixed with `[TEST for <masked original>]`, for example `j***@g***.com` or `***-1234`. The outbound log stores that masked original. It does not store the full address. Redirect SMS still uses the Messaging Service of the original school, not a service chosen from the redirect number.
+
+SMS is posted to the Twilio Messages API with `MessagingServiceSid`. The school on the message picks the brand the same way `RESEND_FROM_<SCHOOL>` picks an email From: Waunakee, East Madison, Verona, and DeForest use `TWILIO_MESSAGING_SERVICE_LVLUP`. Go Ninja Waunakee and Go Ninja Verona use `TWILIO_MESSAGING_SERVICE_GONINJA`. If that brand var is empty, `TWILIO_MESSAGING_SERVICE_SID` is used. If neither is set, the provider is not called and the log reason is `sms_sender_unset`. `SMS_DELIVERY_ENABLED`, `AUTOMATION_DELIVERY_ENABLED` (journey steps and broadcasts), `OUTBOUND_ALLOWED_RECIPIENTS` (empty denies every recipient), and `OUTBOUND_MODE` still apply before any send.
 
 Any other non-live mode prefixes the subject and body with `[TEST]` and still requires the original recipient to be on `OUTBOUND_ALLOWED_RECIPIENTS`.
 

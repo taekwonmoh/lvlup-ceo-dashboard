@@ -100,6 +100,7 @@ test('redirect rewrites the recipient, prefixes the body, and logs the masked or
     OUTBOUND_ALLOWED_RECIPIENTS: `${INBOX}, ${PHONE}`,
     OUTBOUND_REDIRECT_EMAIL: INBOX,
     OUTBOUND_REDIRECT_PHONE: PHONE,
+    TWILIO_MESSAGING_SERVICE_LVLUP: 'MG_lvlup_test',
     QUIET_HOURS_START: '00:00',
     QUIET_HOURS_END: '00:00',
   };

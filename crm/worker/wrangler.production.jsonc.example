@@ -75,6 +75,13 @@
     "OUTBOUND_ALLOWED_RECIPIENTS": "",
     "OUTBOUND_REDIRECT_EMAIL": "",
     "OUTBOUND_REDIRECT_PHONE": "",
+    // Brand Twilio Messaging Services. Empty until set on the Worker.
+    // LVLUP schools: WAUNAKEE, EASTMAD, VERONA, DEFOREST.
+    // Go Ninja schools: GONINJAW, GONINJAV.
+    // A brand left empty uses TWILIO_MESSAGING_SERVICE_SID. If that is empty too, SMS is not sent.
+    "TWILIO_MESSAGING_SERVICE_LVLUP": "",
+    "TWILIO_MESSAGING_SERVICE_GONINJA": "",
+    "TWILIO_MESSAGING_SERVICE_SID": "",
     "QUIET_HOURS_START": "21:00",
     "QUIET_HOURS_END": "08:00",
     "PUSH_DELIVERY_ENABLED": "0",

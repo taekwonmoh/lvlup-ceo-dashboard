@@ -426,6 +426,11 @@ export type CrmRuntimeEnv = {
    *  TOKEN.) */
   TWILIO_ACCOUNT_SID?: string;
   TWILIO_AUTH_TOKEN?: string;
+  /** LVLUP Messaging Service for waunakee, eastmad, verona, and deforest. Empty sends nothing for that brand unless the shared SID is set. */
+  TWILIO_MESSAGING_SERVICE_LVLUP?: string;
+  /** Go Ninja Messaging Service for goninjaW and goninjaV. Empty uses the shared SID, then fails closed. */
+  TWILIO_MESSAGING_SERVICE_GONINJA?: string;
+  /** Shared Messaging Service. Fallback when a brand var is unset. */
   TWILIO_MESSAGING_SERVICE_SID?: string;
   TWILIO_FROM_LVLUP?: string;
   TWILIO_FROM_GONINJA?: string;

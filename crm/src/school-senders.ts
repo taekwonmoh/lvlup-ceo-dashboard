@@ -3,8 +3,9 @@
  *
  * Email defaults are placeholder mailboxes on a sending subdomain. They are not
  * secrets. A verified address in RESEND_FROM_<SCHOOL> replaces the placeholder.
- * SMS numbers are never stored here: a school uses its Messaging Service SID or
- * From number from the environment, then the brand, then the shared value.
+ * SMS numbers are never stored here. A school sends through its brand Messaging
+ * Service (LVLUP or Go Ninja), then the shared service. An empty SID means the
+ * send must not go out.
  */
 import { isLocationId } from './automations.ts';
 
@@ -74,20 +75,25 @@ export type SmsIdentity = {
 };
 
 /**
- * SMS identity for a school. A per-school Messaging Service SID wins, then a
- * per-school From, then the brand, then the shared service. Empty strings mean
- * "not configured" — this module never invents a number.
+ * SMS identity for a school. The brand is chosen the same way email picks
+ * RESEND_FROM_<SCHOOL>: Waunakee, East Madison, Verona, and DeForest are LVLUP
+ * (`TWILIO_MESSAGING_SERVICE_LVLUP`); Go Ninja Waunakee and Go Ninja Verona are
+ * Go Ninja (`TWILIO_MESSAGING_SERVICE_GONINJA`). A per-school
+ * `TWILIO_MESSAGING_SERVICE_SID_<SCHOOL>` still wins, matching a school From
+ * override. The shared `TWILIO_MESSAGING_SERVICE_SID` is the fallback when the
+ * brand var is unset. Empty strings mean "not configured" — this module never
+ * invents a number, and outbound SMS does not send a From in place of a service.
  */
 export function smsIdentityForSchool(env: object | undefined, locationId: string): SmsIdentity {
   const school = schoolSender(locationId);
   if (!school) return { messagingServiceSid: '', from: '' };
-  const brandSid = school.brand === 'goninja'
-    ? 'TWILIO_MESSAGING_SERVICE_SID_GONINJA'
-    : 'TWILIO_MESSAGING_SERVICE_SID_LVLUP';
-  const brandFrom = school.brand === 'goninja' ? 'TWILIO_FROM_GONINJA' : 'TWILIO_FROM_LVLUP';
+  const brandService = school.brand === 'goninja'
+    ? readEnv(env, 'TWILIO_MESSAGING_SERVICE_GONINJA') || readEnv(env, 'TWILIO_MESSAGING_SERVICE_SID_GONINJA')
+    : readEnv(env, 'TWILIO_MESSAGING_SERVICE_LVLUP') || readEnv(env, 'TWILIO_MESSAGING_SERVICE_SID_LVLUP');
   const messagingServiceSid = readEnv(env, `TWILIO_MESSAGING_SERVICE_SID_${school.envKey}`)
-    || readEnv(env, brandSid)
+    || brandService
     || readEnv(env, 'TWILIO_MESSAGING_SERVICE_SID');
+  const brandFrom = school.brand === 'goninja' ? 'TWILIO_FROM_GONINJA' : 'TWILIO_FROM_LVLUP';
   const from = readEnv(env, `TWILIO_FROM_${school.envKey}`) || readEnv(env, brandFrom);
   return { messagingServiceSid, from };
 }

@@ -43,6 +43,8 @@ const ON = {
   RESEND_FROM_GONINJA: 'Go Ninja <noreply@mail.goninja.com>',
   TWILIO_FROM_LVLUP: '+16085550000',
   TWILIO_FROM_GONINJA: '+16085559999',
+  TWILIO_MESSAGING_SERVICE_LVLUP: 'MG_lvlup_test',
+  TWILIO_MESSAGING_SERVICE_GONINJA: 'MG_goninja_test',
 };
 const OFF = { AUTOMATION_DELIVERY_ENABLED: '0', RESEND_FROM_LVLUP: 'LVLUP <noreply@mail.lvlupma.com>' };
 

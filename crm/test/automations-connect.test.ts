@@ -155,6 +155,7 @@ const ON_ENV = {
   QUIET_HOURS_END: '00:00',
   RESEND_FROM_LVLUP: 'LVLUP <hi@lvlup.test>',
   TWILIO_FROM_LVLUP: '+16085550100',
+  TWILIO_MESSAGING_SERVICE_LVLUP: 'MG_lvlup_test',
 };
 
 const INPUT = {
@@ -220,10 +221,11 @@ test('gate ON: email + sms steps are delivered through the choke points', async 
   assert.equal(email.calls[0].subject, 'Hi Parker');
   assert.equal(email.calls[0].text, 'Welcome to Waunakee');
 
-  // Sms sent with merged body + brand from-number.
+  // Sms sent with the LVLUP Messaging Service, not the from-number.
   assert.equal(sms.calls.length, 1);
   assert.equal(sms.calls[0].to, '+16085551234');
-  assert.equal(sms.calls[0].from, '+16085550100');
+  assert.equal(sms.calls[0].messagingServiceSid, 'MG_lvlup_test');
+  assert.equal(sms.calls[0].from, undefined);
   assert.equal(sms.calls[0].body, 'See you at Waunakee');
 
   const runs = stepRuns(a.inserts);

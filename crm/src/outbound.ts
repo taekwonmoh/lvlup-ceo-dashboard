@@ -32,6 +32,12 @@ export type OutboundEnv = DeliveryGuardEnv & {
   QUIET_HOURS_END?: string;
   BILLING_DECLINE_RETRY_DELAY?: string;
   AUTOMATION_DELIVERY_ENABLED?: string;
+  /** LVLUP Messaging Service. Schools: waunakee, eastmad, verona, deforest. */
+  TWILIO_MESSAGING_SERVICE_LVLUP?: string;
+  /** Go Ninja Messaging Service. Schools: goninjaW, goninjaV. */
+  TWILIO_MESSAGING_SERVICE_GONINJA?: string;
+  /** Shared Messaging Service used when the brand var is unset. */
+  TWILIO_MESSAGING_SERVICE_SID?: string;
 };
 
 export type OutboundRequest = {
@@ -326,10 +332,15 @@ export async function deliverOutbound(
   }
   const preview = previewForLog(req.kind, rendered, req.channel);
   const now = req.now || new Date();
+  const smsSid = req.channel === 'sms' ? smsIdentityForSchool(env, req.locationId).messagingServiceSid : '';
+  if (req.channel === 'sms' && !smsSid) {
+    const ok = await writeLog(deps.log, baseEntry(req, 'failed', 'sms_sender_unset', { preview, originalMasked: plan.originalMasked }));
+    if (!ok) return result(req, 'failed', 'log_unavailable');
+    return result(req, 'failed', 'sms_sender_unset');
+  }
 
   if (req.channel === 'sms' && req.kind !== 'staff_2fa' && inQuietHours(now, env)) {
     const notBefore = quietUntil(now, env).toISOString();
-    const identity = smsIdentityForSchool(env, req.locationId);
     const ok = await writeLog(deps.log, baseEntry(req, 'deferred', 'quiet_hours', {
       notBefore,
       preview,
@@ -337,8 +348,7 @@ export async function deliverOutbound(
       payload: {
         to,
         body: rendered.textBody,
-        from: identity.from || null,
-        messagingServiceSid: identity.messagingServiceSid || null,
+        messagingServiceSid: smsSid,
         originalMasked: plan.originalMasked,
       },
     }));
@@ -404,7 +414,10 @@ async function putOnWire(
     return sent.providerMessageId;
   }
   if (!deps.smsSender) throw new CrmError(500, 'sms_sender_unavailable', 'No SMS sender is configured.');
-  const identity = smsIdentityForSchool(env, req.locationId);
+  const messagingServiceSid = smsIdentityForSchool(env, req.locationId).messagingServiceSid;
+  if (!messagingServiceSid) {
+    throw new CrmError(500, 'sms_sender_unset', 'No Twilio Messaging Service is set for this school.');
+  }
   const sent = await sendSms(
     gate,
     {
@@ -413,8 +426,7 @@ async function putOnWire(
       kind: req.marketing ? 'marketing' : 'transactional',
       marketingOptIn: req.marketingOptIn === true,
       hardSuppressed: req.hardSuppressed === true,
-      ...(identity.from ? { from: identity.from } : {}),
-      ...(identity.messagingServiceSid ? { messagingServiceSid: identity.messagingServiceSid } : {}),
+      messagingServiceSid,
     },
     { sender: deps.smsSender, ...(deps.checkSuppressed ? { checkSuppressed: (address: string) => deps.checkSuppressed!('sms', address) } : {}) },
   );
@@ -455,8 +467,14 @@ export async function flushDeferred(
       counts.dropped += 1;
       continue;
     }
+    const messagingServiceSid = String(row.payload.messagingServiceSid || '').trim();
     if (!deps.smsSender || !isValidE164(to)) {
       try { await deps.log.markFailed(row.id, 'bad_recipient'); } catch { /* count it anyway */ }
+      counts.failed += 1;
+      continue;
+    }
+    if (!messagingServiceSid) {
+      try { await deps.log.markFailed(row.id, 'sms_sender_unset'); } catch { /* count it anyway */ }
       counts.failed += 1;
       continue;
     }
@@ -467,8 +485,7 @@ export async function flushDeferred(
           to,
           body: String(row.payload.body || ''),
           kind: 'transactional',
-          ...(row.payload.from ? { from: String(row.payload.from) } : {}),
-          ...(row.payload.messagingServiceSid ? { messagingServiceSid: String(row.payload.messagingServiceSid) } : {}),
+          messagingServiceSid,
         },
         { sender: deps.smsSender },
       );
