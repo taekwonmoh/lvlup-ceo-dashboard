@@ -40,7 +40,17 @@ import {
 } from './templates.ts';
 import type { SqlPool } from './query.ts';
 
-export type Wave2Env = { AUTOMATION_DELIVERY_ENABLED?: string; QBO_ENABLED?: string };
+export type Wave2Env = {
+  AUTOMATION_DELIVERY_ENABLED?: string;
+  QBO_ENABLED?: string;
+  EMAIL_DELIVERY_ENABLED?: string;
+  SMS_DELIVERY_ENABLED?: string;
+  OUTBOUND_MODE?: string;
+  OUTBOUND_ALLOWED_RECIPIENTS?: string;
+  OUTBOUND_REDIRECT_EMAIL?: string;
+  OUTBOUND_REDIRECT_PHONE?: string;
+  CRM_PARKED?: string;
+};
 
 const MEMBER_FILTERS = ['startedFrom', 'startedTo', 'cardExpired', 'soldBy', 'status', 'customStatus'];
 
@@ -83,7 +93,7 @@ export async function handleWave2(input: {
   const { method, parts, search, actor, body, pool, env } = input;
   if (parts[1] === 'attendance' && method === 'POST') return recordAttendance(pool, actor, body);
   if (parts[1] === 'bookings' && method === 'GET') return listBookings(pool, actor, search);
-  if (parts[1] === 'bookings' && method === 'POST') return createStaffBookings(pool, actor, body);
+  if (parts[1] === 'bookings' && method === 'POST') return createStaffBookings(pool, actor, body, env);
   if (parts[1] === 'sessions' && method === 'POST' && parts[3] === 'duplicate') {
     return duplicateSession(pool, actor, parts[2], body);
   }

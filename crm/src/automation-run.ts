@@ -4,8 +4,10 @@
  * `fireAutomation` plans matching workflows, writes the enrollment and its
  * `automation_step_runs`, and — ONLY when live delivery is both gated on
  * (`AUTOMATION_DELIVERY_ENABLED === '1'`) and given concrete senders — puts the
- * email/SMS steps on the wire through the shared `sendEmail` / `sendSms` choke
- * points (`email-send.ts` / `sms-send.ts`). It never talks to a provider directly.
+ * email/SMS steps on the wire through the outbound queue (`deliverOutbound`),
+ * which calls the shared `sendEmail` / `sendSms` choke points. It never talks
+ * to a provider directly. The channel flags EMAIL_DELIVERY_ENABLED and
+ * SMS_DELIVERY_ENABLED must also be on; otherwise the step stays a dry run.
  *
  * `fireDryRun` is the historical entry point. It delegates to `fireAutomation`
  * with NO delivery deps, so its output is byte-for-byte the old dry-run: every
@@ -33,7 +35,6 @@ import { suppressionCheckFor } from './message-suppressions.ts';
 import { recordAutomationTag } from './tag-effects.ts';
 import { reportAutomationSendFailure, type AlertLog } from './monitoring.ts';
 import {
-  sendEmail,
   emailDeliveryEnabled,
   fromAddressFor,
   isValidEmail,
@@ -42,13 +43,13 @@ import {
   type FromAddressEnv,
 } from './email-send.ts';
 import {
-  sendSms,
   isValidE164,
-  smsFromFor,
   type SmsSender,
   type SendSmsEnv,
   type SmsFromEnv,
 } from './sms-send.ts';
+import { sendMemberNotice, type NoticeResult } from './member-notices.ts';
+import { recipientKey } from './outbound.ts';
 import {
   matchingWorkflows,
   planEnrollment,
@@ -144,7 +145,12 @@ export async function familyMarketingOptIn(db: Sql, familyId: string | null): Pr
  * non-secret from identities. Secrets (API key / auth token) never appear here —
  * they live captured inside the injected senders.
  */
-export type AutomationDeliveryEnv = SendEmailEnv & SendSmsEnv & FromAddressEnv & SmsFromEnv;
+export type AutomationDeliveryEnv = SendEmailEnv & SendSmsEnv & FromAddressEnv & SmsFromEnv & {
+  EMAIL_DELIVERY_ENABLED?: string;
+  SMS_DELIVERY_ENABLED?: string;
+  QUIET_HOURS_START?: string;
+  QUIET_HOURS_END?: string;
+};
 
 /**
  * What `fireAutomation` needs to actually deliver. All optional: with none of it,
@@ -324,6 +330,46 @@ async function stepAlreadyDelivered(db: Sql, enrollmentId: string, stepId: strin
   return (row.rowCount || 0) > 0;
 }
 
+function occurrenceOf(input: AutomationInput): string {
+  const ctx = input.context || {};
+  const raw = ctx.occurrence || ctx.sessionId || ctx.session_id || ctx.startsAt || ctx.starts_at || ctx.invoiceNumber || ctx.on;
+  return raw ? String(raw) : input.trigger;
+}
+
+function entityOf(input: AutomationInput, enrollmentId: string): string {
+  return String(input.memberId || input.leadId || input.familyId || enrollmentId);
+}
+
+function noticeFields(ctx: DeliveryContext) {
+  const context = ctx.input.context || {};
+  return {
+    schoolName: ctx.settings.locationName,
+    memberName: String(context.full_name || context.first_name || context.name || ''),
+    guardianName: String(context.guardian_name || context.parent_first_name || ''),
+    planName: String(context.plan_name || ''),
+    className: String(context.class_name || ''),
+  };
+}
+
+function stepFromNotice(notice: NoticeResult, base: Record<string, unknown>, extra: Record<string, unknown> = {}): StepOutcome {
+  if (notice.status === 'dry_run' || notice.status === 'disabled') {
+    return { row: { status: 'dry_run', rendered: { ...base, delivered: false, reason: notice.reason, ...extra } }, sent: false };
+  }
+  if (notice.sent) {
+    return {
+      row: { status: 'sent', rendered: { ...base, delivered: true, destination: null, providerMessageId: notice.providerMessageId, reason: null, ...extra } },
+      sent: true,
+    };
+  }
+  if (notice.status === 'suppressed') {
+    return { row: { status: 'skipped', rendered: { ...base, delivered: false, destination: null, reason: 'recipient_suppressed', ...extra } }, sent: false };
+  }
+  if (notice.status === 'duplicate') {
+    return { row: { status: 'skipped', rendered: { ...base, delivered: false, reason: 'duplicate', ...extra } }, sent: false };
+  }
+  return { row: { status: notice.status === 'failed' ? 'failed' : 'skipped', rendered: { ...base, delivered: false, destination: null, reason: notice.reason, ...extra } }, sent: false };
+}
+
 type DeliveryContext = {
   workflow: StoredWorkflow;
   settings: LocationAutomationSettings;
@@ -363,7 +409,7 @@ async function deliverMessageStep(
   const kind: 'marketing' | 'transactional' = ctx.workflow.marketing ? 'marketing' : 'transactional';
 
   if (channel === 'email') {
-    return deliverEmailStep(db, step, ctx, base, kind);
+    return deliverEmailStep(db, enrollmentId, step, ctx, base, kind);
   }
 
   // SMS stays single-recipient — one number per contact, no fan-out.
@@ -374,35 +420,31 @@ async function deliverMessageStep(
       sent: false,
     };
   }
-  try {
-    const from = smsFromFor(ctx.deps.env, ctx.settings.brand);
-    const body = String(step.rendered.body || '');
-    const result = await sendSms(
-      ctx.deps.env,
-      { to: recipient, ...(from ? { from } : {}), body, kind, marketingOptIn: ctx.marketingOptIn, hardSuppressed: false },
-      { sender: ctx.deps.smsSender as SmsSender, checkSuppressed: suppressionCheckFor(db, 'sms') },
-    );
-    return {
-      row: { status: 'sent', rendered: { ...base, delivered: true, destination: null, providerMessageId: result.providerMessageId, reason: null } },
-      sent: true,
-    };
-  } catch (err) {
-    const reason = err instanceof CrmError ? err.code : 'send_error';
-    if (reason === 'recipient_suppressed') {
-      return {
-        row: { status: 'skipped', rendered: { ...base, delivered: false, destination: null, reason } },
-        sent: false,
-      };
-    }
+  const body = String(step.rendered.body || '');
+  const notice = await sendMemberNotice(ctx.deps.env, {
+    template: 'automation',
+    channel: 'sms',
+    locationId: ctx.input.locationId,
+    to: recipient,
+    entityId: `${ctx.workflow.code}:${step.stepKey}:${entityOf(ctx.input, enrollmentId)}`,
+    occurrence: occurrenceOf(ctx.input),
+    memberId: ctx.input.memberId || null,
+    marketing: kind === 'marketing',
+    marketingOptIn: ctx.marketingOptIn,
+    requiresAutomation: true,
+    fields: { ...noticeFields(ctx), detail: body },
+    renderedOverride: { subject: body.slice(0, 80), text: body, textBody: body },
+  }, {
+    smsSender: ctx.deps.smsSender,
+    checkSuppressed: (ch, address) => suppressionCheckFor(db, ch)(address),
+  });
+  if (notice.status === 'failed') {
     reportAutomationSendFailure(
-      { event: 'automation_send_failed', channel, workflowCode: ctx.workflow.code, stepKey: step.stepKey, locationId: ctx.settings.locationId, reason },
+      { event: 'automation_send_failed', channel, workflowCode: ctx.workflow.code, stepKey: step.stepKey, locationId: ctx.settings.locationId, reason: notice.reason || 'send_error' },
       { log: ctx.deps.log },
     );
-    return {
-      row: { status: 'failed', rendered: { ...base, delivered: false, destination: null, reason } },
-      sent: false,
-    };
   }
+  return stepFromNotice(notice, base);
 }
 
 /**
@@ -417,6 +459,7 @@ async function deliverMessageStep(
  */
 async function deliverEmailStep(
   db: Sql,
+  enrollmentId: string,
   step: PlannedStep,
   ctx: DeliveryContext,
   base: Record<string, unknown>,
@@ -441,29 +484,38 @@ async function deliverEmailStep(
 
   const providerMessageIds: string[] = [];
   let suppressedCount = 0;
+  let dryCount = 0;
   let failReason: string | null = null;
   for (const to of recipients) {
-    try {
-      const result = await sendEmail(
-        ctx.deps.env,
-        { to, from, subject, text: body, kind, marketingOptIn: ctx.marketingOptIn, hardSuppressed: false },
-        { sender: ctx.deps.emailSender as EmailSender, checkSuppressed: suppressionCheckFor(db, 'email') },
-      );
-      providerMessageIds.push(result.providerMessageId);
-    } catch (err) {
-      const reason = err instanceof CrmError ? err.code : 'send_error';
-      // A per-address hard suppression (STOP / unsubscribe) is expected policy, not
-      // an outage: drop THIS address and keep going, no alert — exactly like a
-      // no-contact skip.
-      if (reason === 'recipient_suppressed') { suppressedCount++; continue; }
-      // Any other failure is non-fatal but alertable. Raise one event per failed
-      // address (a safe reason CODE only) and keep trying the rest.
-      failReason = reason;
-      reportAutomationSendFailure(
-        { event: 'automation_send_failed', channel: 'email', workflowCode: ctx.workflow.code, stepKey: step.stepKey, locationId: ctx.settings.locationId, reason },
-        { log: ctx.deps.log },
-      );
+    const notice = await sendMemberNotice(ctx.deps.env, {
+      template: 'automation',
+      channel: 'email',
+      locationId: ctx.input.locationId,
+      to,
+      entityId: `${ctx.workflow.code}:${step.stepKey}:${entityOf(ctx.input, enrollmentId)}:${recipientKey(to)}`,
+      occurrence: occurrenceOf(ctx.input),
+      memberId: ctx.input.memberId || null,
+      marketing: kind === 'marketing',
+      marketingOptIn: ctx.marketingOptIn,
+      requiresAutomation: true,
+      fields: { ...noticeFields(ctx), detail: subject || body },
+      renderedOverride: { subject, text: body, textBody: body },
+    }, {
+      emailSender: ctx.deps.emailSender,
+      checkSuppressed: (ch, address) => suppressionCheckFor(db, ch)(address),
+    });
+    if (notice.sent && notice.providerMessageId) {
+      providerMessageIds.push(notice.providerMessageId);
+      continue;
     }
+    if (notice.status === 'suppressed') { suppressedCount++; continue; }
+    if (notice.status === 'dry_run' || notice.status === 'disabled') { dryCount++; continue; }
+    if (notice.status === 'dropped' || notice.status === 'skipped' || notice.status === 'duplicate') continue;
+    failReason = notice.reason || 'send_error';
+    reportAutomationSendFailure(
+      { event: 'automation_send_failed', channel: 'email', workflowCode: ctx.workflow.code, stepKey: step.stepKey, locationId: ctx.settings.locationId, reason: failReason },
+      { log: ctx.deps.log },
+    );
   }
 
   if (providerMessageIds.length) {
@@ -485,6 +537,9 @@ async function deliverEmailStep(
   }
   // Nothing landed. A real send failure is a `failed` row; otherwise every address
   // was suppressed (or there were none) → a quiet `skipped`, no alert.
+  if (dryCount && !failReason) {
+    return { row: { status: 'dry_run', rendered: { ...base, delivered: false, reason: 'delivery_off' } }, sent: false };
+  }
   if (failReason) {
     return {
       row: { status: 'failed', rendered: { ...base, delivered: false, reason: failReason } },

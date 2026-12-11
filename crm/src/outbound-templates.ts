@@ -15,6 +15,13 @@ export const OUTBOUND_KINDS = [
   'booking_confirmation',
   'trial_confirmation',
   'staff_2fa',
+  'automation',
+  'class_reminder',
+  'dunning_notice',
+  'camp_confirmation',
+  'party_confirmation',
+  'broadcast',
+  'waiver_request',
 ] as const;
 
 export type OutboundKind = (typeof OUTBOUND_KINDS)[number];
@@ -32,8 +39,13 @@ export type TemplateFields = {
   exhausted?: boolean;
   className?: string;
   whenLabel?: string;
+  memberName?: string;
+  guardianName?: string;
+  planName?: string;
   /** Staff sign-in code. Rendered into the provider body only, never the log. */
   code?: string;
+  /** Extra sentence for a broadcast or an automation step that has no built-in copy. */
+  detail?: string;
 };
 
 export type RenderedTemplate = {
@@ -60,6 +72,25 @@ function money(cents: number): string {
 function school(fields: TemplateFields): string {
   const name = String(fields.schoolName || '').trim();
   return name || 'your school';
+}
+
+/** Lines for the real member, guardian, and plan. Omitted when the field is blank. */
+function peopleLines(fields: TemplateFields): string[] {
+  const lines: string[] = [];
+  const member = String(fields.memberName || '').trim();
+  const guardian = String(fields.guardianName || '').trim();
+  const plan = String(fields.planName || '').trim();
+  if (member) lines.push(`Member: ${member}`);
+  if (guardian) lines.push(`Guardian: ${guardian}`);
+  if (plan) lines.push(`Plan: ${plan}`);
+  return lines;
+}
+
+function withPeople(fields: TemplateFields, lines: string[]): string[] {
+  const who = peopleLines(fields);
+  if (!who.length) return lines;
+  const [first, ...rest] = lines;
+  return [first, '', ...who, ...rest];
 }
 
 function assertClean(rendered: RenderedTemplate) {
@@ -107,10 +138,12 @@ export function renderOutbound(kind: OutboundKind, fields: TemplateFields): Rend
       '',
       'This is a receipt for your records.',
     ];
+    const named = peopleLines(fields);
+    const smsWho = named.length ? `${named.join('. ')}. ` : '';
     rendered = {
       subject: `Your payment receipt from ${who}`,
-      text: lines.join('\n'),
-      textBody: `${who}: we received your payment of ${amount} on ${on}. Thank you.`,
+      text: withPeople(fields, lines).join('\n'),
+      textBody: `${who}: we received your payment of ${amount} on ${on}. ${smsWho}Thank you.`.replace(/\s+/g, ' ').trim(),
     };
   } else if (kind === 'payment_failed') {
     const amount = fields.amountCents == null ? '' : ` of ${money(fields.amountCents)}`;
@@ -125,7 +158,7 @@ export function renderOutbound(kind: OutboundKind, fields: TemplateFields): Rend
       ];
       rendered = {
         subject: `A ${who} payment still needs attention`,
-        text: lines.join('\n'),
+        text: withPeople(fields, lines).join('\n'),
         textBody: `${who}: the automatic retry of a payment${amount} did not go through. Please update your payment method. Invoice ${invoice}.`,
       };
     } else {
@@ -141,7 +174,7 @@ export function renderOutbound(kind: OutboundKind, fields: TemplateFields): Rend
       ];
       rendered = {
         subject: `A ${who} payment did not go through`,
-        text: lines.join('\n'),
+        text: withPeople(fields, lines).join('\n'),
         textBody: `${who}: a payment${amount} did not go through. We'll try again once${when}. Invoice ${invoice}.`,
       };
     }
@@ -158,7 +191,7 @@ export function renderOutbound(kind: OutboundKind, fields: TemplateFields): Rend
     ].filter((line, i, all) => line !== '' || (i > 0 && all[i - 1] !== ''));
     rendered = {
       subject: `You're booked at ${who}`,
-      text: lines.join('\n'),
+      text: withPeople(fields, lines).join('\n'),
       textBody: when
         ? `${who}: you're booked for ${cls} on ${when}.`
         : `${who}: you're booked for ${cls}.`,
@@ -176,10 +209,72 @@ export function renderOutbound(kind: OutboundKind, fields: TemplateFields): Rend
     ].filter(line => line !== '');
     rendered = {
       subject: `Your trial at ${who} is confirmed`,
-      text: lines.join('\n'),
+      text: withPeople(fields, lines).join('\n'),
       textBody: when
         ? `${who}: your trial for ${cls} is confirmed for ${when}.`
         : `${who}: your trial for ${cls} is confirmed.`,
+    };
+  } else if (kind === 'class_reminder') {
+    const cls = String(fields.className || 'class').trim();
+    const when = String(fields.whenLabel || '').trim();
+    const lines = [
+      `Reminder from ${who}.`,
+      '',
+      `Class: ${cls}`,
+      when ? `When: ${when}` : '',
+    ].filter(line => line !== '');
+    rendered = {
+      subject: `Class reminder from ${who}`,
+      text: withPeople(fields, lines).join('\n'),
+      textBody: when ? `${who}: ${cls} is coming up on ${when}.` : `${who}: ${cls} is coming up.`,
+    };
+  } else if (kind === 'dunning_notice') {
+    const amount = fields.amountCents == null ? '' : ` of ${money(fields.amountCents)}`;
+    const lines = [
+      `Your ${who} membership payment${amount} is still unpaid.`,
+      '',
+      'Please update your payment method so classes stay open.',
+      '',
+      `Invoice: ${fields.invoiceNumber || ''}`,
+    ];
+    rendered = {
+      subject: `Your ${who} membership payment needs attention`,
+      text: withPeople(fields, lines).join('\n'),
+      textBody: `${who}: a membership payment${amount} is still unpaid. Please update your payment method.`,
+    };
+  } else if (kind === 'camp_confirmation') {
+    const cls = String(fields.className || 'camp').trim();
+    const when = String(fields.whenLabel || '').trim();
+    const lines = [`You're confirmed for ${cls} at ${who}.`, when ? `When: ${when}` : ''].filter(Boolean);
+    rendered = {
+      subject: `Camp confirmation from ${who}`,
+      text: withPeople(fields, lines).join('\n'),
+      textBody: when ? `${who}: ${cls} is confirmed for ${when}.` : `${who}: ${cls} is confirmed.`,
+    };
+  } else if (kind === 'party_confirmation') {
+    const cls = String(fields.className || 'your party').trim();
+    const when = String(fields.whenLabel || '').trim();
+    const lines = [`Your party at ${who} is booked.`, `Party: ${cls}`, when ? `When: ${when}` : ''].filter(Boolean);
+    rendered = {
+      subject: `Party confirmation from ${who}`,
+      text: withPeople(fields, lines).join('\n'),
+      textBody: when ? `${who}: ${cls} is booked for ${when}.` : `${who}: ${cls} is booked.`,
+    };
+  } else if (kind === 'broadcast' || kind === 'automation') {
+    const detail = String(fields.detail || '').trim();
+    const lines = [detail || `A note from ${who}.`];
+    rendered = {
+      subject: detail ? detail.slice(0, 80) : `A note from ${who}`,
+      text: withPeople(fields, lines).join('\n'),
+      textBody: (detail || `A note from ${who}.`).slice(0, 320),
+    };
+  } else if (kind === 'waiver_request') {
+    const detail = String(fields.detail || '').trim();
+    const lines = [`Please sign the waiver for ${who}.`, detail].filter(Boolean);
+    rendered = {
+      subject: `Please sign your ${who} waiver`,
+      text: withPeople(fields, lines).join('\n'),
+      textBody: `Please sign the waiver for ${who}.`,
     };
   } else {
     const code = String(fields.code || '').trim();

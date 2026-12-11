@@ -34,6 +34,11 @@ import type { DunningRecord } from '../src/dunning-run.ts';
 
 const ON = {
   AUTOMATION_DELIVERY_ENABLED: '1',
+  EMAIL_DELIVERY_ENABLED: '1',
+  SMS_DELIVERY_ENABLED: '1',
+  OUTBOUND_MODE: 'live',
+  QUIET_HOURS_START: '00:00',
+  QUIET_HOURS_END: '00:00',
   RESEND_FROM_LVLUP: 'LVLUP <noreply@mail.lvlupma.com>',
   RESEND_FROM_GONINJA: 'Go Ninja <noreply@mail.goninja.com>',
   TWILIO_FROM_LVLUP: '+16085550000',
@@ -300,7 +305,7 @@ test('a waiver request is idempotent on its key', async () => {
   const s = senders();
   const store = memStore();
   const deps: TransactionalDeps = { env: ON, emailSender: s.emailSender, smsSender: s.smsSender, store };
-  const waiver = { brand: 'lvlup' as const, waiverLink: 'https://w.example.test/t', idempotencyKey: 'party-77' };
+  const waiver = { brand: 'lvlup' as const, locationId: 'waunakee', waiverLink: 'https://w.example.test/t', idempotencyKey: 'party-77' };
   const first = await sendWaiverRequest(deps, { recipient: PAYER, waiver });
   const second = await sendWaiverRequest(deps, { recipient: PAYER, waiver });
   assert.equal(first.status, 'sent');

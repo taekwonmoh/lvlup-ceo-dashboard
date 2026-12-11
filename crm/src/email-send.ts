@@ -25,7 +25,7 @@
  */
 import { CrmError } from './errors.ts';
 import { marketingSuppressed } from './automations.ts';
-import { parkedDeliveryAllowed } from './parked-access.ts';
+import { applyTestPrefix, deliveryAllowed, planDelivery, type DeliveryGuardEnv } from './parked-access.ts';
 import { unsubscribeHeaders, type UnsubscribeHeaderEnv } from './unsubscribe.ts';
 
 /** The transport contract. A provider adapter implements exactly this. */
@@ -76,7 +76,7 @@ export type SendEmailEnv = {
   AUTOMATION_DELIVERY_ENABLED?: string;
   CRM_PARKED?: string;
   CRM_PARKED_ALLOWLIST?: string;
-} & UnsubscribeHeaderEnv;
+} & DeliveryGuardEnv & UnsubscribeHeaderEnv;
 
 export type SendEmailDeps = {
   /** The concrete provider. In prod this is `resendSender({ apiKey })`. */
@@ -96,6 +96,9 @@ export type SendEmailResult = {
   sent: true;
   kind: EmailKind;
   providerMessageId: string;
+  /** Set when the message was rewritten to the redirect inbox. Masked, safe to log. */
+  originalMasked: string | null;
+  deliveredTo: string;
 };
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -165,8 +168,16 @@ export async function sendEmail(
   if (!req || !isValidEmail(req.to)) {
     throw new CrmError(400, 'bad_recipient', 'A valid recipient email address is required.');
   }
-  if (!parkedDeliveryAllowed(env, req.to)) {
-    throw new CrmError(403, 'parked_recipient', 'This test copy only messages addresses on the allowlist.');
+  const plan = planDelivery(env, 'email', req.to);
+  if (plan.action === 'drop') {
+    const code = plan.reason === 'redirect_missing' ? 'redirect_missing' : 'parked_recipient';
+    const message = plan.reason === 'redirect_missing'
+      ? 'Redirect mode has no allowed inbox for this message.'
+      : 'This copy only messages addresses on the outbound allowlist.';
+    throw new CrmError(403, code, message);
+  }
+  if (!deliveryAllowed(env, plan.to)) {
+    throw new CrmError(403, 'parked_recipient', 'This copy only messages addresses on the outbound allowlist.');
   }
   if (!isValidFromAddress(req.from)) {
     throw new CrmError(400, 'bad_sender', 'A valid from address is required.');
@@ -195,6 +206,7 @@ export async function sendEmail(
   // is consulted HERE so a suppression is honored on every path — even when a
   // caller passed hardSuppressed:false (it simply had not resolved it). A true
   // result blocks every kind, transactional included, like the static flag above.
+  // The lookup uses the original address, not a redirect inbox.
   if (deps && deps.checkSuppressed && (await deps.checkSuppressed(req.to.trim()))) {
     throw new CrmError(403, 'recipient_suppressed', 'This recipient is suppressed and cannot be emailed.');
   }
@@ -210,14 +222,14 @@ export async function sendEmail(
     ? unsubscribeHeaders(env as UnsubscribeHeaderEnv | undefined, req.to.trim())
     : {};
   const message: EmailMessage = {
-    to: req.to.trim(),
+    to: plan.to,
     from: req.from.trim(),
-    subject: req.subject,
-    ...(req.html != null ? { html: req.html } : {}),
-    ...(req.text != null ? { text: req.text } : {}),
+    subject: applyTestPrefix(req.subject, plan.prefix),
+    ...(req.html != null ? { html: applyTestPrefix(req.html, plan.prefix) } : {}),
+    ...(req.text != null ? { text: applyTestPrefix(req.text, plan.prefix) } : {}),
     ...(req.replyTo != null ? { replyTo: req.replyTo } : {}),
     ...(Object.keys(unsubHeaders).length ? { headers: unsubHeaders } : {}),
   };
   const { providerMessageId } = await deps.sender(message);
-  return { sent: true, kind: req.kind, providerMessageId };
+  return { sent: true, kind: req.kind, providerMessageId, originalMasked: plan.originalMasked, deliveredTo: plan.to };
 }

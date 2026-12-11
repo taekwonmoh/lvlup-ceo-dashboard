@@ -4,6 +4,7 @@
  */
 import type pg from 'pg';
 import { verifyToken, assertStaff, assertFinance, canSeeFamily, canSeeLocation, type Actor } from '../../src/auth.ts';
+import { actorViewingAsFamily, viewAsFamilyDecision } from '../../src/parked-access.ts';
 import { CrmError } from '../../src/errors.ts';
 import type { CimProfile, LeadRow, MemberRow } from '../../src/gymdesk.ts';
 import { buildChargeProfileRequest, buildGetCustomerProfileRequest, getCustomerProfile, type SandboxProfile } from '../../src/authorize.ts';
@@ -401,8 +402,12 @@ export type CrmRuntimeEnv = {
   EMAIL_DELIVERY_ENABLED?: string;
   /** Transactional SMS. Default off. Separate from the journey automation flag. */
   SMS_DELIVERY_ENABLED?: string;
-  /** `live` delivers past the allowlist. Unset or `test` drops everyone else. */
+  /** `live` delivers past the allowlist. `redirect` rewrites every recipient. Unset or `test` is restricted. */
   OUTBOUND_MODE?: string;
+  /** Comma-separated emails and phones that may receive mail while restricted. Empty denies all. Not the admin login list. */
+  OUTBOUND_ALLOWED_RECIPIENTS?: string;
+  OUTBOUND_REDIRECT_EMAIL?: string;
+  OUTBOUND_REDIRECT_PHONE?: string;
   /** Quiet-hours window for member SMS, America/Chicago. Defaults 21:00 and 08:00. */
   QUIET_HOURS_START?: string;
   QUIET_HOURS_END?: string;
@@ -558,6 +563,8 @@ export async function dispatchCrm(input: {
   rosterFeedToken?: string;
   /** Shared secret header for POST /v1/integrations/ads/intake. */
   adsIntakeToken?: string;
+  /** Parked only. An allowlisted admin may load member routes as this family. */
+  viewAsFamily?: string;
   pool: pg.Pool;
   env: CrmRuntimeEnv;
   tokenSecret: string;
@@ -957,7 +964,23 @@ export async function dispatchCrm(input: {
     if (method === 'POST' && url.pathname === '/v1/auth/session') {
       return handleSandboxSession(await readJson(), env, input.tokenSecret, input.allowLocalTokens);
     }
-    const actor = await actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens, input.verifyFirebase);
+    let actor = await actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens, input.verifyFirebase);
+    const viewAs = viewAsFamilyDecision(env, actor, input.viewAsFamily || url.searchParams.get('viewAsFamily'));
+    if ('error' in viewAs) {
+      return { status: 400, body: { error: { code: 'bad_family', message: 'Family id must be a uuid.' } } };
+    }
+    if (viewAs.apply) {
+      try {
+        await pool.query(
+          `insert into audit_log (actor_email, action, entity_type, entity_id)
+           values ($1, 'view_as_family', 'family', $2)`,
+          [actor.email, viewAs.familyId],
+        );
+      } catch {
+        return { status: 503, body: { error: { code: 'view_as_audit_failed', message: 'View-as could not be recorded.' } } };
+      }
+      actor = actorViewingAsFamily(actor, viewAs.familyId);
+    }
     if (isFinanceSnapshotPath(method, parts)) {
       return handleFinanceSnapshot({
         method,
@@ -1548,7 +1571,7 @@ export async function dispatchCrm(input: {
     // school-scoped. Enrolls nothing, delivers nothing — delivery stays gated on the
     // engine's run path (AUTOMATION_DELIVERY_ENABLED).
     if (isClassReminderScanPath(method, parts)) {
-      return await handleClassReminderScan({ actor, search: url.searchParams, pool: pool as unknown as SqlPool });
+      return await handleClassReminderScan({ actor, search: url.searchParams, pool: pool as unknown as SqlPool, env });
     }
     // Conversion funnel: a READ-ONLY lead → trial → member report. Staff/admin, school-
     // scoped. Nothing to gate — it writes nothing and reads only data staff already see.

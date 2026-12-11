@@ -64,7 +64,7 @@ const TRANSACTIONAL: SmsSendRequest = {
   body: 'Your payment was received. Thank you!',
 };
 
-const ON = { AUTOMATION_DELIVERY_ENABLED: '1' };
+const ON = { AUTOMATION_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'live' };
 
 // ---------------------------------------------------------------------------
 // sendSms — the gate

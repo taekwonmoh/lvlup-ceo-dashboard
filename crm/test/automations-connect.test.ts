@@ -146,7 +146,16 @@ function recordingSms() {
   return { sender, calls };
 }
 
-const ON_ENV = { AUTOMATION_DELIVERY_ENABLED: '1', RESEND_FROM_LVLUP: 'LVLUP <hi@lvlup.test>', TWILIO_FROM_LVLUP: '+16085550100' };
+const ON_ENV = {
+  AUTOMATION_DELIVERY_ENABLED: '1',
+  EMAIL_DELIVERY_ENABLED: '1',
+  SMS_DELIVERY_ENABLED: '1',
+  OUTBOUND_MODE: 'live',
+  QUIET_HOURS_START: '00:00',
+  QUIET_HOURS_END: '00:00',
+  RESEND_FROM_LVLUP: 'LVLUP <hi@lvlup.test>',
+  TWILIO_FROM_LVLUP: '+16085550100',
+};
 
 const INPUT = {
   trigger: 'membership_start',

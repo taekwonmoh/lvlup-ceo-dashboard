@@ -50,6 +50,7 @@ import {
   type TransactionalDeps,
   type TransactionalOutcome,
 } from './transactional.ts';
+import { noticeDeps, sendMemberNotice } from './member-notices.ts';
 
 /** The env the gated completion reads. The gate is off (`!== '1'`) by default. */
 export type CampRegistrationEnv = {
@@ -165,7 +166,7 @@ export type CompleteResult =
       paymentIntent: { status: 'preview_authorized'; amountCents: number; charged: false; settled: false };
       receipt: ReceiptPayload;
       calendar: string;
-      delivery: { enabled: boolean; sent: false; note: string };
+      delivery: { enabled: boolean; sent: boolean; note: string };
     };
 
 // ---------------------------------------------------------------------------
@@ -695,6 +696,29 @@ export async function completeRegistration(
 
   const on = /^\d{4}-\d{2}-\d{2}$/.test(String(opts.on || '')) ? String(opts.on) : new Date().toISOString().slice(0, 10);
   const deliveryEnabled = env?.AUTOMATION_DELIVERY_ENABLED === '1';
+  let confirmationSent = false;
+  const mailOn = (env as { EMAIL_DELIVERY_ENABLED?: string } | null | undefined)?.EMAIL_DELIVERY_ENABLED === '1';
+  if (mailOn && loaded.reg.contact_email && loaded.reg.location_id) {
+    try {
+      const notice = await sendMemberNotice(env as never, {
+        template: 'camp_confirmation',
+        channel: 'email',
+        locationId: String(loaded.reg.location_id),
+        to: loaded.reg.contact_email,
+        entityId: String(loaded.reg.reg_key),
+        occurrence: on,
+        fields: {
+          guardianName: String(loaded.reg.contact_name || ''),
+          memberName: String(loaded.reg.contact_name || ''),
+          className: 'Camp',
+          whenLabel: on,
+        },
+      }, noticeDeps(env as never));
+      confirmationSent = notice.sent;
+    } catch {
+      confirmationSent = false;
+    }
+  }
   return {
     disabled: false,
     status: 'confirmed',
@@ -707,10 +731,12 @@ export async function completeRegistration(
     calendar: registrationCalendar(loaded),
     delivery: {
       enabled: deliveryEnabled,
-      sent: false,
-      note: deliveryEnabled
-        ? 'Delivery is enabled; call deliverRegistrationReceipt to send. Completion itself never sends.'
-        : 'Delivery is gated off (AUTOMATION_DELIVERY_ENABLED). The receipt is built but not sent.',
+      sent: confirmationSent,
+      note: confirmationSent
+        ? 'Camp confirmation was handed to the outbound queue.'
+        : deliveryEnabled
+          ? 'Delivery is enabled; call deliverRegistrationReceipt to send. Completion itself never sends.'
+          : 'Delivery is gated off (AUTOMATION_DELIVERY_ENABLED). The receipt is built but not sent.',
     },
   };
 }

@@ -8,6 +8,7 @@
   var ENV_KEY = 'lvlupCrmEnvironment';
   var EMAIL_KEY = 'lvlupCrmAuthEmail';
   var OTP_KEY = 'lvlupCrmOtpPreview';
+  var VIEW_AS_KEY = 'lvlupCrmViewAsFamily';
   var LIVE_API = 'https://lvlup-crm-api.mike-moh.workers.dev';
 
   // Sample data is the default. Live uses the sandbox origin unless ?api= or
@@ -337,6 +338,16 @@
     try { return sessionStorage.getItem(OTP_KEY) || ''; } catch (err) { return ''; }
   }
 
+  function viewAsFamilyId() {
+    var fromQuery = '';
+    try { fromQuery = new URLSearchParams(location.search).get('viewAsFamily') || ''; } catch (err) { fromQuery = ''; }
+    if (fromQuery) {
+      try { sessionStorage.setItem(VIEW_AS_KEY, fromQuery); } catch (err) { /* ignore */ }
+      return fromQuery;
+    }
+    try { return sessionStorage.getItem(VIEW_AS_KEY) || ''; } catch (err) { return ''; }
+  }
+
   function api(path, options) {
     options = options || {};
     if (dataMode() !== 'live') return Promise.resolve({ ok: false, status: 0, body: null, offline: false, demo: true });
@@ -344,6 +355,10 @@
     if (options.body != null) headers['content-type'] = 'application/json';
     var bearer = chooseBearer(firebaseIdToken(), token());
     if (bearer) headers.authorization = 'Bearer ' + bearer;
+    var family = viewAsFamilyId();
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(family)) {
+      headers['x-crm-view-as-family'] = family;
+    }
     return fetch(liveApiBase() + path, {
       method: options.method || 'GET',
       headers: headers,
@@ -541,6 +556,15 @@
     return '<p class="test-copy-banner" role="status">TEST COPY</p>';
   }
 
+  function viewAsFamilyControl() {
+    var current = '';
+    try { current = viewAsFamilyId(); } catch (err) { current = ''; }
+    return '<form class="view-as-family" data-act="view-as-family" action="member.html">' +
+      '<label>View as family <input name="viewAsFamily" value="' + esc(current) + '" placeholder="Family id" autocomplete="off"></label>' +
+      '<button type="submit">Open as family</button>' +
+      '</form>';
+  }
+
   function header(mode) {
     var memberOn = mode === 'member' ? ' on' : '';
     var staffOn = mode === 'staff' ? ' on' : '';
@@ -555,13 +579,34 @@
       '<a class="' + memberOn.trim() + '" href="member.html" title="Member app">Member</a>' +
       '<a class="' + staffOn.trim() + '" href="staff.html" title="Staff desk">Staff</a>' +
       '</div></div>' +
-      '<p class="preview-sites" role="note">This sample studio lives on staff.lvlupma.com only. It is not shared with lvlupma.com/members/crm-preview. Those are separate sites. For a staff-to-parent test, open the member app at staff.lvlupma.com/crm/preview/member.html. On this host, the member app and the staff desk share one sample studio in this browser.</p>';
+      '<p class="preview-sites" role="note">This sample studio lives on staff.lvlupma.com only. It is not shared with lvlupma.com/members/crm-preview. Those are separate sites. For a staff-to-parent test, open the member app at staff.lvlupma.com/crm/preview/member.html. On this host, the member app and the staff desk share one sample studio in this browser.</p>' +
+      (mode === 'member' ? viewAsFamilyControl() : '');
   }
 
   function toast(item) {
     if (!item) return '';
     var role = item.tone === 'bad' ? 'alert' : 'status';
     return '<div class="toast toast-float ' + esc(item.tone || 'ok') + '" role="' + role + '"><span>' + esc(item.text) + '</span><button type="button" data-act="toast-off">OK</button></div>';
+  }
+
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('submit', function (ev) {
+      var form = ev.target;
+      if (!form || !form.getAttribute || form.getAttribute('data-act') !== 'view-as-family') return;
+      ev.preventDefault();
+      var input = form.querySelector('input[name="viewAsFamily"]');
+      var id = input ? String(input.value || '').trim() : '';
+      try {
+        if (id) sessionStorage.setItem(VIEW_AS_KEY, id);
+        else sessionStorage.removeItem(VIEW_AS_KEY);
+      } catch (err) { /* ignore */ }
+      try {
+        var url = new URL(location.href);
+        if (id) url.searchParams.set('viewAsFamily', id);
+        else url.searchParams.delete('viewAsFamily');
+        location.href = url.toString();
+      } catch (err) { /* ignore */ }
+    }, true);
   }
 
   root.CrmUi = {

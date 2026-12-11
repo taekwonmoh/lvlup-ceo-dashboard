@@ -13,7 +13,9 @@ import { asDay, chicagoToday } from './dates.ts';
 import { attendanceCountsFor, programsCredited, sessionSeatCapacity } from './eligibility.ts';
 import { isLocationId } from './automations.ts';
 import { parseHomeSchool, SCHOOL_LIST } from './school-scope.ts';
-import { fireDryRun } from './automation-run.ts';
+import { fireDryRun, toE164 } from './automation-run.ts';
+import { noticeDeps, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
+import { isValidEmail } from './email-send.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 export { attendanceCountsFor, programsCredited, sessionSeatCapacity, scheduleRange, SCHEDULE_VIEWS };
@@ -244,14 +246,14 @@ async function seatStatus(db: Sql, sessionId: string, capacity: number, waitlist
   return 'waitlist';
 }
 
-export async function createStaffBookings(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>) {
+export async function createStaffBookings(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>, env?: NoticeEnv) {
   const staff = requireStaff(actor);
   const sessionId = assertUuid(String(body.sessionId || body.session_id || ''));
   const memberIds = Array.isArray(body.memberIds) ? body.memberIds.map(id => assertUuid(String(id))) : [];
   const leadIds = Array.isArray(body.leadIds) ? body.leadIds.map(id => assertUuid(String(id))) : [];
   if (!memberIds.length && !leadIds.length) throw new CrmError(400, 'bad_booking', 'Send memberIds or leadIds.');
   try {
-    return await withTx(pool, async client => {
+    const created = await withTx(pool, async client => {
       const session = await client.query(
         `select id, location_id, capacity, waitlist_capacity, status, starts_at from class_sessions where id = $1`,
         [sessionId],
@@ -296,11 +298,94 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
         await client.query(`update leads set pipeline_status = 'trial_booked' where id = $1`, [leadId]);
         saved.push({ id: row.rows[0].id, status: row.rows[0].status, memberId: null, leadId: row.rows[0].lead_id });
       }
-      return { status: 201, body: { bookings: saved, sent: false } };
+      return { status: 201 as const, body: { bookings: saved, sent: false as boolean, sessionId, school, startsAt: String(session.rows[0].starts_at || ''), title: '' } };
     });
+    const mail = env?.EMAIL_DELIVERY_ENABLED === '1';
+    const text = env?.SMS_DELIVERY_ENABLED === '1';
+    if ((mail || text) && created.body.bookings.length) {
+      try {
+        const sent = await confirmNewBookings(pool, env, created.body);
+        created.body.sent = sent > 0;
+      } catch { /* the booking is already saved */ }
+    }
+    return { status: created.status, body: { bookings: created.body.bookings, sent: created.body.sent } };
   } catch (err) {
     rethrowDb(err);
   }
+}
+
+async function confirmNewBookings(
+  pool: SqlPool,
+  env: NoticeEnv | undefined,
+  created: { bookings: Array<{ id: string; status: string; memberId: string | null; leadId: string | null }>; school: string; startsAt: string; title: string },
+): Promise<number> {
+  const deps = noticeDeps(env);
+  let sent = 0;
+  for (const booking of created.bookings) {
+    if (booking.status !== 'booked') continue;
+    const trial = !booking.memberId && !!booking.leadId;
+    let email = '';
+    let phone = '';
+    let memberName = '';
+    let guardianName = '';
+    if (booking.memberId) {
+      const contact = await pool.query(
+        `select m.first_name, g.email, g.phone
+           from members m
+           left join guardian_families gf on gf.family_id = m.family_id
+           left join guardians g on g.id = gf.guardian_id
+          where m.id = $1
+          limit 1`,
+        [booking.memberId],
+      );
+      const row = contact.rows[0] as { first_name?: string; email?: string; phone?: string } | undefined;
+      email = String(row?.email || '');
+      phone = toE164(row?.phone) || '';
+      memberName = String(row?.first_name || '');
+      guardianName = memberName;
+    } else if (booking.leadId) {
+      const contact = await pool.query(`select email, phone, guardian_name, child_name from leads where id = $1`, [booking.leadId]);
+      const row = contact.rows[0] as { email?: string; phone?: string; guardian_name?: string; child_name?: string } | undefined;
+      email = String(row?.email || '');
+      phone = toE164(row?.phone) || '';
+      memberName = String(row?.child_name || '');
+      guardianName = String(row?.guardian_name || '');
+    }
+    const fields = {
+      memberName,
+      guardianName,
+      className: created.title || (trial ? 'Trial' : 'Class'),
+      whenLabel: created.startsAt,
+    };
+    const template = trial ? 'trial_confirmation' as const : 'booking_confirmation' as const;
+    if (env?.EMAIL_DELIVERY_ENABLED === '1' && isValidEmail(email)) {
+      const notice = await sendMemberNotice(env, {
+        template,
+        channel: 'email',
+        locationId: created.school,
+        to: email,
+        entityId: booking.id,
+        occurrence: created.startsAt || booking.id,
+        memberId: booking.memberId,
+        fields,
+      }, deps);
+      if (notice.sent) sent += 1;
+    }
+    if (env?.SMS_DELIVERY_ENABLED === '1' && phone) {
+      const notice = await sendMemberNotice(env, {
+        template,
+        channel: 'sms',
+        locationId: created.school,
+        to: phone,
+        entityId: booking.id,
+        occurrence: created.startsAt || booking.id,
+        memberId: booking.memberId,
+        fields,
+      }, deps);
+      if (notice.sent) sent += 1;
+    }
+  }
+  return sent;
 }
 
 export async function listBookings(db: Sql, actor: Actor | null, search: URLSearchParams) {

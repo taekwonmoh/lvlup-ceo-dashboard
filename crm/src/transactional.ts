@@ -35,7 +35,6 @@
  */
 import { CrmError } from './errors.ts';
 import {
-  sendEmail,
   emailDeliveryEnabled,
   fromAddressFor,
   isValidEmail,
@@ -44,12 +43,13 @@ import {
   type FromAddressEnv,
 } from './email-send.ts';
 import {
-  sendSms,
   smsFromFor,
   type SmsSender,
   type SendSmsEnv,
   type SmsFromEnv,
 } from './sms-send.ts';
+import { deliverOutbound, outboundIdempotencyKey, recipientKey } from './outbound.ts';
+import type { OutboundKind } from './outbound-templates.ts';
 import { resolveRecipient, resolveEmailRecipients, resolveFamilyId, toE164, type AutomationInput } from './automation-run.ts';
 import { reportTransactionalSendFailure, type AlertLog } from './monitoring.ts';
 import type { ChargeRunItem, ChargeRunResult } from './recurring-billing.ts';
@@ -61,7 +61,12 @@ import type { Queryable } from './payment-link.ts';
 export type Brand = 'lvlup' | 'goninja';
 
 /** The env the delivery path reads: the shared gate plus the non-secret identities. */
-export type TransactionalEnv = SendEmailEnv & SendSmsEnv & FromAddressEnv & SmsFromEnv;
+export type TransactionalEnv = SendEmailEnv & SendSmsEnv & FromAddressEnv & SmsFromEnv & {
+  EMAIL_DELIVERY_ENABLED?: string;
+  SMS_DELIVERY_ENABLED?: string;
+  QUIET_HOURS_START?: string;
+  QUIET_HOURS_END?: string;
+};
 
 /**
  * A resolved recipient. `email`/`phone` are the channels we may use (either may be
@@ -311,8 +316,12 @@ function outcome(
  * It never throws.
  */
 async function deliver(deps: TransactionalDeps, spec: DeliverSpec): Promise<TransactionalOutcome> {
-  // 1) Gate — off means nothing happens, no network, no ledger write.
-  if (!emailDeliveryEnabled(deps.env)) {
+  // 1) Gate — a channel flag off means that channel does not send. When neither
+  //    channel flag is on, nothing happens and the ledger is not written.
+  //    AUTOMATION_DELIVERY_ENABLED is the journey flag; receipts follow the
+  //    channel flags. Keep the historical automation flag as an alternate on
+  //    switch only when a channel flag was not set at all, so an explicit 0 wins.
+  if (!transactionalChannelOn(deps.env, 'email') && !transactionalChannelOn(deps.env, 'sms')) {
     return outcome(spec.kind, 'disabled');
   }
 
@@ -337,6 +346,7 @@ async function deliver(deps: TransactionalDeps, spec: DeliverSpec): Promise<Tran
       // de-duplicated. Falls back to the single `email` when no list was resolved.
       const tos = emailFanout(spec.recipient);
       if (!tos.length) continue;
+      if (!transactionalChannelOn(deps.env, 'email')) { skipReason = 'delivery_off'; continue; }
       if (typeof deps.emailSender !== 'function') { skipReason = 'no_sender'; continue; }
       const from = fromAddressFor(deps.env, spec.brand);
       if (!from) { skipReason = 'no_from_address'; continue; }
@@ -346,6 +356,7 @@ async function deliver(deps: TransactionalDeps, spec: DeliverSpec): Promise<Tran
       if (!content) continue;
       const to = toE164(spec.recipient.phone);
       if (!to) continue;
+      if (!transactionalChannelOn(deps.env, 'sms')) { skipReason = 'delivery_off'; continue; }
       if (typeof deps.smsSender !== 'function') { skipReason = 'no_sender'; continue; }
       return await send(deps, spec, 'sms', to, '', content.body, smsFromFor(deps.env, spec.brand));
     }
@@ -408,7 +419,24 @@ async function sendEmailFanout(
   return outcome(spec.kind, 'skipped', null, 'no_contact');
 }
 
-/** Put one message on the wire through the shared choke point, catch any throw. */
+/**
+ * Channel flags are the go-live switch. When a flag is unset, the historical
+ * AUTOMATION_DELIVERY_ENABLED value is used so an older caller that only set
+ * that flag still reaches the queue. An explicit 0 stays off.
+ */
+function transactionalChannelOn(env: TransactionalEnv | undefined, channel: 'email' | 'sms'): boolean {
+  const flag = channel === 'email' ? env?.EMAIL_DELIVERY_ENABLED : env?.SMS_DELIVERY_ENABLED;
+  if (flag === '1') return true;
+  if (flag === '0') return false;
+  return emailDeliveryEnabled(env);
+}
+
+function outboundKindFor(kind: TransactionalKind): OutboundKind {
+  if (kind === 'waiver_request') return 'waiver_request';
+  return kind;
+}
+
+/** Put one message on the wire through the outbound queue, catch any throw. */
 async function send(
   deps: TransactionalDeps,
   spec: DeliverSpec,
@@ -418,26 +446,62 @@ async function send(
   body: string,
   from: string,
 ): Promise<TransactionalOutcome> {
+  void from;
   try {
-    let providerMessageId: string;
-    const checkSuppressed = deps.checkSuppressed
-      ? (address: string) => deps.checkSuppressed!(channel, address)
-      : undefined;
-    if (channel === 'email') {
-      const result = await sendEmail(
-        deps.env,
-        { to, from, subject, text: body, kind: 'transactional', hardSuppressed: spec.recipient.hardSuppressed === true },
-        { sender: deps.emailSender as EmailSender, ...(checkSuppressed ? { checkSuppressed } : {}) },
+    const queueEnv = {
+      ...(deps.env || {}),
+      EMAIL_DELIVERY_ENABLED: transactionalChannelOn(deps.env, 'email') ? '1' as const : '0' as const,
+      SMS_DELIVERY_ENABLED: transactionalChannelOn(deps.env, 'sms') ? '1' as const : '0' as const,
+    };
+    const delivered = await deliverOutbound(queueEnv, {
+      kind: outboundKindFor(spec.kind),
+      channel,
+      locationId: spec.locationId || '',
+      to,
+      idempotencyKey: outboundIdempotencyKey(outboundKindFor(spec.kind), spec.idempotencyKey, `${channel}:${recipientKey(to)}`),
+      hardSuppressed: spec.recipient.hardSuppressed === true,
+      fields: {
+        schoolName: spec.locationId || undefined,
+        memberName: undefined,
+      },
+      renderedOverride: {
+        subject: subject || 'Notice',
+        text: body,
+        textBody: body,
+      },
+    }, {
+      emailSender: deps.emailSender,
+      smsSender: deps.smsSender,
+      ...(deps.checkSuppressed ? { checkSuppressed: deps.checkSuppressed } : {}),
+    });
+    if (!delivered.sent) {
+      if (delivered.status === 'suppressed') return outcome(spec.kind, 'suppressed', null, 'hard_suppressed');
+      if (delivered.status === 'duplicate') return outcome(spec.kind, 'duplicate');
+      if (delivered.status === 'dropped' || delivered.status === 'disabled' || delivered.status === 'deferred' || delivered.status === 'skipped') {
+        return outcome(spec.kind, delivered.status === 'disabled' ? 'disabled' : 'skipped', channel, delivered.reason);
+      }
+      const reason = delivered.reason || 'send_error';
+      reportTransactionalSendFailure(
+        { event: 'transactional_send_failed', kind: spec.kind, channel, locationId: spec.locationId, invoiceNumber: spec.invoiceNumber, reason },
+        { log: deps.log },
       );
-      providerMessageId = result.providerMessageId;
-    } else {
-      const result = await sendSms(
-        deps.env,
-        { to, ...(from ? { from } : {}), body, kind: 'transactional', hardSuppressed: spec.recipient.hardSuppressed === true },
-        { sender: deps.smsSender as SmsSender, ...(checkSuppressed ? { checkSuppressed } : {}) },
-      );
-      providerMessageId = result.providerMessageId;
+      if (deps.store) {
+        try {
+          await deps.store.record({
+            kind: spec.kind,
+            idempotencyKey: spec.idempotencyKey,
+            channel,
+            status: 'failed',
+            locationId: spec.locationId,
+            invoiceNumber: spec.invoiceNumber,
+            providerMessageId: null,
+            reason,
+          });
+        } catch { /* ledger write is best-effort */ }
+      }
+      return outcome(spec.kind, 'failed', channel, reason, null);
     }
+    const providerMessageId = delivered.providerMessageId || '';
     if (deps.store) {
       await deps.store.record({
         kind: spec.kind,

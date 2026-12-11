@@ -3777,5 +3777,18 @@ body[data-app="staff"] .gd-mail-btn {
   transition: transform 0.15s ease;
 }
 .aud-segment[open] > summary::before { transform: rotate(45deg); }
+
+.view-as-family {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 16px 0;
+  font-size: 13px;
+}
+.view-as-family input {
+  margin-left: 6px;
+  min-width: 16rem;
+}
 .aud-segment-body { padding-top: 10px; }
 .aud-matched { align-items: center; margin: 8px 0; }

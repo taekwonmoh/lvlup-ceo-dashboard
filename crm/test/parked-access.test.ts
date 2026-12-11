@@ -196,6 +196,43 @@ test('parked ads intake stays open and keeps its own auth', async () => {
   assert.equal(wrongToken.status, 401);
 });
 
+test('parked view-as-family loads member routes as that family and is audited', async () => {
+  const family = '11111111-1111-4111-8111-111111111111';
+  const verify = verifier({ admin: actor('admin', 'ada@example.test'), staff: actor('staff', 'blair@example.test') });
+  const db = pool();
+  const asFamily = await call('/v1/me', env(), {
+    token: 'admin',
+    verify,
+    pool: db,
+    headers: { 'x-crm-view-as-family': family },
+  });
+  assert.equal(asFamily.status, 200);
+  assert.equal(asFamily.json.role, 'guardian');
+  assert.deepEqual(asFamily.json.familyIds, [family]);
+  assert.ok(db.queries >= 1);
+
+  const byQuery = await call('/v1/me?viewAsFamily=' + family, env(), { token: 'staff', verify, pool: pool() });
+  assert.equal(byQuery.status, 200);
+  assert.equal(byQuery.json.role, 'guardian');
+
+  const open = await call('/v1/me', env({ CRM_PARKED: '0' }), {
+    token: 'admin',
+    verify,
+    pool: pool(),
+    headers: { 'x-crm-view-as-family': family },
+  });
+  assert.equal(open.json.role, 'admin');
+
+  const bad = await call('/v1/me', env(), {
+    token: 'admin',
+    verify,
+    pool: pool(),
+    headers: { 'x-crm-view-as-family': 'not-a-family' },
+  });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.json.error.code, 'bad_family');
+});
+
 test('parked email and SMS stay on the allowlist when delivery is on', async () => {
   let sent = 0;
   const sender = async () => {
@@ -206,6 +243,8 @@ test('parked email and SMS stay on the allowlist when delivery is on', async () 
     AUTOMATION_DELIVERY_ENABLED: '1',
     CRM_PARKED: '1',
     CRM_PARKED_ALLOWLIST: ALLOW,
+    OUTBOUND_ALLOWED_RECIPIENTS: ALLOW,
+    OUTBOUND_MODE: 'test',
   };
   const email = {
     to: 'ada@example.test',
@@ -237,7 +276,7 @@ test('parked email and SMS stay on the allowlist when delivery is on', async () 
     (err: unknown) => err instanceof CrmError && err.code === 'parked_recipient',
   );
   const open = await sendEmail(
-    { AUTOMATION_DELIVERY_ENABLED: '1' },
+    { AUTOMATION_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'live', CRM_PARKED: '0' },
     { ...email, to: 'cam@example.test' },
     { sender },
   );

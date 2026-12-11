@@ -39,7 +39,11 @@ function readEnv(env: object | undefined, key: string): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-/** Display From for a school. Env wins, then the documented placeholder. */
+/**
+ * Display From for a school. RESEND_FROM_<SCHOOL> wins (WAUNAKEE, EASTMAD,
+ * VERONA, DEFOREST, GONINJAW, GONINJAV), then the brand, then the shared
+ * address, then this school's own placeholder mailbox.
+ */
 export function emailFromForSchool(env: object | undefined, locationId: string): string {
   const school = schoolSender(locationId);
   if (!school) return '';
@@ -50,6 +54,18 @@ export function emailFromForSchool(env: object | undefined, locationId: string):
   const shared = readEnv(env, 'RESEND_FROM');
   if (shared) return shared;
   return `${school.name} <${school.fromEmail}>`;
+}
+
+/**
+ * Where replies to that school should land. RESEND_REPLY_TO_<SCHOOL> wins.
+ * When it is unset, replies use the same address the message was sent from.
+ */
+export function emailReplyToForSchool(env: object | undefined, locationId: string): string {
+  const school = schoolSender(locationId);
+  if (!school) return '';
+  const override = readEnv(env, `RESEND_REPLY_TO_${school.envKey}`);
+  if (override) return override;
+  return emailFromForSchool(env, locationId);
 }
 
 export type SmsIdentity = {

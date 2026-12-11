@@ -37,7 +37,9 @@ import {
   type DunningRecord,
 } from './dunning-run.ts';
 import { reportDunning } from './monitoring.ts';
-import { fireDryRun } from './automation-run.ts';
+import { fireDryRun, toE164 } from './automation-run.ts';
+import { noticeDeps, sendMemberNotice } from './member-notices.ts';
+import { isValidEmail } from './email-send.ts';
 import type { ChargeRunItem } from './recurring-billing.ts';
 import type { Queryable } from './payment-link.ts';
 import { MERCHANT_ACCOUNTS } from './billing.ts';
@@ -340,6 +342,7 @@ export async function reconcileWebhookEvent(
   client: Queryable,
   event: ParsedWebhookEvent,
   onDate: string,
+  env?: WebhookEnv,
 ): Promise<ReconcileResult> {
   const charge = event.transId ? await findChargeByTransId(client, event.transId) : null;
   const decision = decideReconcile(event, charge, onDate);
@@ -359,11 +362,73 @@ export async function reconcileWebhookEvent(
     try {
       await fireDryRun(client, { trigger: 'payment_failed', locationId: decision.item.locationId, memberId: decision.item.memberId });
     } catch { /* observability only; reconciliation stands */ }
+    try {
+      await queueDunningNotices(client, env, decision.item, changed);
+    } catch { /* a notice must not undo a recorded decline */ }
   }
   // Observability only: raise the alertable `dunning_exhausted` event if this
   // webhook reopen drove any ladder to its terminal attempt. Silent otherwise.
   reportDunning(advanced, { runOn: onDate, source: 'webhook' });
   return { effect: 'reopen', reopened: changed };
+}
+
+async function queueDunningNotices(
+  client: Queryable,
+  env: WebhookEnv | undefined,
+  item: ChargeRunItem,
+  records: DunningRecord[],
+): Promise<void> {
+  const flags = env as { EMAIL_DELIVERY_ENABLED?: string; SMS_DELIVERY_ENABLED?: string } | undefined;
+  if (!flags || !item.memberId) return;
+  if (flags.EMAIL_DELIVERY_ENABLED !== '1' && flags.SMS_DELIVERY_ENABLED !== '1') return;
+  const contact = await client.query(
+    `select m.first_name, g.email, g.phone
+       from members m
+       left join guardian_families gf on gf.family_id = m.family_id
+       left join guardians g on g.id = gf.guardian_id
+      where m.id = $1
+      limit 1`,
+    [item.memberId],
+  );
+  const row = contact.rows[0] as { first_name?: string; email?: string; phone?: string } | undefined;
+  const email = String(row?.email || '');
+  const phone = toE164(row?.phone) || '';
+  const deps = noticeDeps(env as never);
+  for (const rec of records) {
+    if (rec.status === 'resolved') continue;
+    const template = rec.attempt > 1 ? 'dunning_notice' as const : 'payment_failed' as const;
+    const fields = {
+      memberName: String(row?.first_name || ''),
+      invoiceNumber: rec.invoiceNumber,
+      amountCents: item.amountCents,
+      on: rec.lastAttemptOn,
+      exhausted: rec.status === 'exhausted',
+    };
+    if (flags.EMAIL_DELIVERY_ENABLED === '1' && isValidEmail(email)) {
+      await sendMemberNotice(env as never, {
+        template,
+        channel: 'email',
+        locationId: rec.locationId,
+        to: email,
+        entityId: `${rec.membershipId}:${rec.invoiceNumber}`,
+        occurrence: String(rec.attempt),
+        memberId: item.memberId,
+        fields,
+      }, deps);
+    }
+    if (flags.SMS_DELIVERY_ENABLED === '1' && phone) {
+      await sendMemberNotice(env as never, {
+        template,
+        channel: 'sms',
+        locationId: rec.locationId,
+        to: phone,
+        entityId: `${rec.membershipId}:${rec.invoiceNumber}`,
+        occurrence: String(rec.attempt),
+        memberId: item.memberId,
+        fields,
+      }, deps);
+    }
+  }
 }
 
 /** True when the request targets the inbound Authorize.net webhook route. */
@@ -419,7 +484,7 @@ export async function handleAuthnetWebhook(input: {
   }
 
   const onDate = chicagoToday(input.now || new Date());
-  const result = await reconcileWebhookEvent(input.pool, event, onDate);
+  const result = await reconcileWebhookEvent(input.pool, event, onDate, input.env);
   await markProcessed(input.pool, event.notificationId);
 
   return {

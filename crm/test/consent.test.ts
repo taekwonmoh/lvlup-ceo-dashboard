@@ -317,7 +317,7 @@ test('isUnsubscribePath matches GET/POST on /v1/unsubscribe only', () => {
 
 // --- senders honor the store on every path ----------------------------------
 
-const ENV = { AUTOMATION_DELIVERY_ENABLED: '1' };
+const ENV = { AUTOMATION_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'live' };
 
 function recordingEmail() {
   const calls: EmailMessage[] = [];

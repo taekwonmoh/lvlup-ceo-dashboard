@@ -38,6 +38,7 @@ import { findCardPayload } from './card-guard.ts';
 import { resolveEmailRecipients } from './automation-run.ts';
 import { suppressionCheckFor } from './message-suppressions.ts';
 import { isValidEmail, isValidFromAddress, type EmailSender } from './email-send.ts';
+import { sendMemberNotice } from './member-notices.ts';
 
 export type DispatchResult = { status: number; body: unknown };
 
@@ -793,33 +794,58 @@ export async function getBroadcast(pool: Sql, actor: Actor, id: string): Promise
 // Send — a DELIBERATELY guarded stub. This build never puts email on the wire.
 // ---------------------------------------------------------------------------
 
-export type SendBroadcastEnv = { AUTOMATION_DELIVERY_ENABLED?: string };
+export type SendBroadcastEnv = {
+  AUTOMATION_DELIVERY_ENABLED?: string;
+  EMAIL_DELIVERY_ENABLED?: string;
+  SMS_DELIVERY_ENABLED?: string;
+  OUTBOUND_MODE?: string;
+  OUTBOUND_ALLOWED_RECIPIENTS?: string;
+  OUTBOUND_REDIRECT_EMAIL?: string;
+  OUTBOUND_REDIRECT_PHONE?: string;
+  CRM_PARKED?: string;
+};
 export type SendBroadcastDeps = { sender?: EmailSender };
 
 /**
- * The real-send entry point — mirrored on the delivery adapters' gating and kept a
- * STUB in this build. It refuses with `email_delivery_disabled` whenever the single
- * `AUTOMATION_DELIVERY_ENABLED` gate is not `'1'` (the only state this build ships),
- * and it NEVER calls `deps.sender` — no Resend request, no `fetch`, nothing on the
- * wire. Even past the gate it throws `broadcast_send_not_implemented`: the live send
- * loop is intentionally not built here and is a future, owner-gated step. The guard
- * is first so a mis-wired caller can never send.
+ * Staff broadcast. AUTOMATION_DELIVERY_ENABLED must be on or this refuses.
+ * EMAIL_DELIVERY_ENABLED must also be on or the call stays a dry run and does
+ * not touch a provider. Each recipient goes through the outbound queue.
  */
 export async function sendBroadcast(
-  _pool: SqlPool,
+  pool: SqlPool,
   actor: Actor,
-  _input: PreviewInput,
+  input: PreviewInput,
   env: SendBroadcastEnv | undefined,
-  _deps: SendBroadcastDeps = {},
+  deps: SendBroadcastDeps = {},
 ): Promise<DispatchResult> {
   assertFinance(actor);
   if (env?.AUTOMATION_DELIVERY_ENABLED !== '1') {
     throw new CrmError(403, 'email_delivery_disabled', 'Email delivery is off. AUTOMATION_DELIVERY_ENABLED=1 is required to send.');
   }
-  // Even with delivery enabled, this build has no live broadcast send path. The
-  // recipient resolution + gated preview are what ship; the actual per-location send
-  // loop is a future, owner-gated step and is intentionally not implemented here.
-  throw new CrmError(501, 'broadcast_send_not_implemented', 'Live broadcast send is not available in this build.');
+  if (env.EMAIL_DELIVERY_ENABLED !== '1') {
+    return { status: 200, body: { sent: false, dryRun: true, delivered: 0 } };
+  }
+  const resolved = await resolveRecipients(pool, actor, input);
+  const subject = assertSubject(input.subject);
+  const occurrence = input.broadcastId || input.asOf || 'broadcast';
+  let delivered = 0;
+  for (let i = 0; i < resolved.willSend.length; i++) {
+    const line = resolved.willSend[i];
+    const notice = await sendMemberNotice(env, {
+      template: 'broadcast',
+      channel: 'email',
+      locationId: input.locationId,
+      to: line.email,
+      entityId: line.memberId || `row-${i}`,
+      occurrence,
+      memberId: line.memberId,
+      requiresAutomation: true,
+      fields: { detail: subject },
+      renderedOverride: { subject, text: subject, textBody: subject },
+    }, { emailSender: deps.sender });
+    if (notice.sent) delivered += 1;
+  }
+  return { status: 200, body: { sent: delivered > 0, dryRun: false, delivered } };
 }
 
 // ---------------------------------------------------------------------------

@@ -114,6 +114,15 @@ export type MergeContext = {
   guardian_name?: string;
   location_name?: string;
   review_url?: string;
+  occurrence?: string;
+  sessionId?: string;
+  session_id?: string;
+  startsAt?: string;
+  starts_at?: string;
+  invoiceNumber?: string;
+  on?: string;
+  plan_name?: string;
+  class_name?: string;
 };
 
 export type PlannedStep = {

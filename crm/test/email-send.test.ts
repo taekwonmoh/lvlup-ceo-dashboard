@@ -93,7 +93,7 @@ test('emailDeliveryEnabled is strict about the flag value', () => {
 // sendEmail — recipient / shape validation
 // ---------------------------------------------------------------------------
 
-const ON = { AUTOMATION_DELIVERY_ENABLED: '1' };
+const ON = { AUTOMATION_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'live' };
 
 test('an empty or invalid recipient is refused, sender untouched', async () => {
   const { sender, calls } = recordingSender();
