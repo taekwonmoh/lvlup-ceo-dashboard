@@ -27,7 +27,7 @@ is **Mike's**.
 | Provider-agnostic choke point `sendSms` | [`crm/src/sms-send.ts`](../src/sms-send.ts) | The **single** place any SMS goes out. Enforces the delivery gate, E.164 recipient validity, and consent (marketing vs transactional). No network when the gate is off. |
 | `SmsSender` interface | `crm/src/sms-send.ts` | `(msg) => Promise<{ providerMessageId }>`. Any provider slots in behind this. |
 | Twilio adapter `sendViaTwilio` / `twilioSender` | [`crm/src/sms-twilio.ts`](../src/sms-twilio.ts) | POSTs form-encoded to `https://api.twilio.com/2010-04-01/Accounts/<AccountSid>/Messages.json` with HTTP Basic auth; **prefers `MessagingServiceSid`** over `From`; parses `sid` → `providerMessageId`; maps a non-2xx/Twilio error body to a `CrmError` with **no Auth Token or recipient number**. |
-| `smsFromFor(env, brand)` | `crm/src/sms-send.ts` | Resolves the per-brand from-number (`TWILIO_FROM_LVLUP` / `TWILIO_FROM_GONINJA`). Used only when no Messaging Service is configured. |
+| `smsIdentityForSchool(env, locationId)` | `crm/src/school-senders.ts` | Picks `TWILIO_MESSAGING_SERVICE_LVLUP` or `TWILIO_MESSAGING_SERVICE_GONINJA` from the school, then `TWILIO_MESSAGING_SERVICE_SID`. Outbound posts that value as `MessagingServiceSid`. |
 
 **Not in this item:** wiring the Day 7 / 14 / 30 sequences or transactional texts
 (receipts, failed-payment, waiver) to call `sendSms` — that is `com-connect` /
@@ -47,9 +47,11 @@ automation engine), which **MUST stay `0`** until the steps below are done. See
 |---|---|---|---|
 | `TWILIO_AUTH_TOKEN` | **(b) secret** | `wrangler secret put` | Basic-auth password for the Messages API. Never in git or `vars`. Redacted everywhere (name contains `TOKEN`). |
 | `TWILIO_ACCOUNT_SID` | (a) config | `wrangler.jsonc` vars or `.dev.vars` | `AC…`. The Basic-auth username and URL path segment. **Not a secret** — an identifier, like a username. |
-| `TWILIO_MESSAGING_SERVICE_SID` | (a) config | same | `MG…`. **Preferred** sending identity for 10DLC A2P. When set, Twilio picks the number from the pool and this wins over a from-number. |
-| `TWILIO_FROM_LVLUP` | (a) config | same | LVLUP-brand from-number (E.164). Fallback when no Messaging Service is used. |
-| `TWILIO_FROM_GONINJA` | (a) config | same | Go Ninja-brand from-number (E.164). Fallback when no Messaging Service is used. |
+| `TWILIO_MESSAGING_SERVICE_LVLUP` | (a) config | `wrangler.jsonc` vars, empty | `MG…`. Messaging Service for Waunakee, East Madison, Verona, and DeForest. Sent as `MessagingServiceSid`. |
+| `TWILIO_MESSAGING_SERVICE_GONINJA` | (a) config | same | `MG…`. Messaging Service for Go Ninja Waunakee and Go Ninja Verona. |
+| `TWILIO_MESSAGING_SERVICE_SID` | (a) config | same, empty | `MG…`. Shared fallback when the brand var for that school is unset. If this is empty too, outbound SMS is not sent. |
+| `TWILIO_FROM_LVLUP` | (a) config | same | Not the outbound sender. Outbound SMS uses a Messaging Service. |
+| `TWILIO_FROM_GONINJA` | (a) config | same | Not the outbound sender. |
 | `AUTOMATION_DELIVERY_ENABLED` | (a) config | `wrangler.jsonc` vars | The send gate (shared with email). **Stays `0`** until a linked identity + a passing test send. |
 
 The **Account SID**, **Messaging Service SID**, and **from-numbers** are identifiers /
@@ -60,19 +62,13 @@ secret.**
 
 Pick one of two routings:
 
-- **Messaging Service SID (recommended, required-in-practice for 10DLC A2P).** Set
-  `TWILIO_MESSAGING_SERVICE_SID`. Twilio routes through the registered A2P campaign and
-  picks the sending number from the service's pool. The adapter sends
-  `MessagingServiceSid` and **omits `From`**. One service can carry both brands' numbers,
-  or you run one service per brand and wire the right SID per brand (a `com-connect`
-  concern — this item just needs the SID(s)).
-- **Per-brand from-number.** Leave the Messaging Service SID unset and set
-  `TWILIO_FROM_LVLUP` / `TWILIO_FROM_GONINJA` (resolved by `smsFromFor(env, brand)`).
-  The adapter sends `From`. Each number must still be attached to the approved 10DLC
-  campaign in Twilio, or carriers will filter the traffic.
+Outbound SMS always sends `MessagingServiceSid` and does not send `From`.
 
-The code prefers the Messaging Service whenever `messagingServiceSid` is set; the
-from-number is the fallback.
+- **Per brand (what to set).** `TWILIO_MESSAGING_SERVICE_LVLUP` for Waunakee, East Madison, Verona, and DeForest. `TWILIO_MESSAGING_SERVICE_GONINJA` for Go Ninja Waunakee and Go Ninja Verona. The school on the message picks the brand the same way `RESEND_FROM_<SCHOOL>` picks an email From.
+- **Shared fallback.** If that brand var is empty, `TWILIO_MESSAGING_SERVICE_SID` is used for the same `MessagingServiceSid` field.
+- **Neither set.** The provider is not called. The outbound log reason is `sms_sender_unset`.
+
+Redirect mode still uses the Messaging Service of the original school. The redirect number only changes who receives the text.
 
 ---
 
@@ -104,11 +100,10 @@ Set the non-secret identifiers in `wrangler.jsonc` `vars` (or push as plain vars
 ```jsonc
 // worker/wrangler.jsonc → "vars"
 "TWILIO_ACCOUNT_SID": "AC................................",
-// PREFERRED: route through the approved 10DLC Messaging Service
-"TWILIO_MESSAGING_SERVICE_SID": "MG................................"
-// OR, instead, per-brand from-numbers (each attached to the approved campaign):
-// "TWILIO_FROM_LVLUP": "+1608XXXXXXX",
-// "TWILIO_FROM_GONINJA": "+1608XXXXXXX"
+"TWILIO_MESSAGING_SERVICE_LVLUP": "MG................................",
+"TWILIO_MESSAGING_SERVICE_GONINJA": "MG................................",
+// Shared fallback when a brand var above is empty. Leave empty to fail closed.
+"TWILIO_MESSAGING_SERVICE_SID": ""
 ```
 
 ### 5. Test send BEFORE flipping the gate  *(Mike)*

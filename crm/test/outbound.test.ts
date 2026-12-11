@@ -219,7 +219,7 @@ test('member SMS during quiet hours is deferred and flushed after 08:00 Chicago'
 
   const s = senders();
   const log = memoryOutboundLog();
-  const on = env({ SMS_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'live' });
+  const on = env({ SMS_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'live', TWILIO_MESSAGING_SERVICE_SID: 'MG_shared_test' });
   const deferred = await deliverOutbound(on, {
     kind: 'booking_confirmation',
     channel: 'sms',
@@ -256,7 +256,7 @@ test('member SMS during quiet hours is deferred and flushed after 08:00 Chicago'
 
 test('a staff code is not held for quiet hours', async () => {
   const s = senders();
-  const sent = await deliverOutbound(env({ SMS_DELIVERY_ENABLED: '1' }), {
+  const sent = await deliverOutbound(env({ SMS_DELIVERY_ENABLED: '1', TWILIO_MESSAGING_SERVICE_SID: 'MG_shared_test' }), {
     kind: 'staff_2fa',
     channel: 'sms',
     locationId: 'eastmad',
@@ -485,6 +485,9 @@ test('wrangler keeps every delivery flag off', () => {
     assert.match(text, /"SMS_DELIVERY_ENABLED": "0"/);
     assert.match(text, /"AUTOMATION_DELIVERY_ENABLED": "0"/);
     assert.match(text, /"OUTBOUND_MODE": "test"/);
+    assert.match(text, /"TWILIO_MESSAGING_SERVICE_LVLUP": ""/);
+    assert.match(text, /"TWILIO_MESSAGING_SERVICE_GONINJA": ""/);
+    assert.match(text, /"TWILIO_MESSAGING_SERVICE_SID": ""/);
     assert.equal(/\+1\d{10}/.test(text), false);
   }
 });

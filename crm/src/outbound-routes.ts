@@ -85,7 +85,7 @@ function statusBody(env: OutboundEnv) {
         name: school.name,
         brand: school.brand,
         emailFrom: emailFromForSchool(env, school.id),
-        smsReady: Boolean(sms.messagingServiceSid || sms.from),
+        smsReady: Boolean(sms.messagingServiceSid),
       };
     }),
     sent: false,

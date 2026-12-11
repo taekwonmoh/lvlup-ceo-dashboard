@@ -70,7 +70,7 @@ The log stores kind, channel, school, status, a short reason, and a preview. A s
 
 `RESEND_REPLY_TO_<SCHOOL>` (the same six suffixes) is where replies land. When it is unset, replies use that school's From address.
 
-SMS uses, in order, `TWILIO_MESSAGING_SERVICE_SID_<SCHOOL>`, `TWILIO_FROM_<SCHOOL>`, the brand service (`TWILIO_MESSAGING_SERVICE_SID_LVLUP` or `_GONINJA`), then `TWILIO_MESSAGING_SERVICE_SID`. A Messaging Service SID is the 10DLC path. Numbers stay in Twilio. They are not written into this repo or into public website copy.
+SMS is sent with `MessagingServiceSid`, not a From number. The school picks the brand the same way `RESEND_FROM_<SCHOOL>` picks an email From. Waunakee, East Madison, Verona, and DeForest use `TWILIO_MESSAGING_SERVICE_LVLUP`. Go Ninja Waunakee and Go Ninja Verona use `TWILIO_MESSAGING_SERVICE_GONINJA`. A per-school `TWILIO_MESSAGING_SERVICE_SID_<SCHOOL>` still wins when it is set. If the brand var is empty, `TWILIO_MESSAGING_SERVICE_SID` is the shared fallback. If that is empty too, the provider is not called and the log reason is `sms_sender_unset`. Redirect mode still uses the Messaging Service of the original school. Numbers stay in Twilio. They are not written into this repo or into public website copy.
 
 ## Secrets and env (Mike, by 14 Dec)
 
@@ -86,8 +86,9 @@ Non-secret config. Set before either delivery flag is turned on.
 | Var | Purpose |
 |---|---|
 | `TWILIO_ACCOUNT_SID` | `AC...`. Not a secret. |
-| `TWILIO_MESSAGING_SERVICE_SID` and the per-school or per-brand SIDs above | Approved 10DLC routing |
-| `TWILIO_FROM_*` | Only if a school sends from a number instead of a Messaging Service |
+| `TWILIO_MESSAGING_SERVICE_LVLUP` | Messaging Service for Waunakee, East Madison, Verona, and DeForest. Empty in wrangler until set |
+| `TWILIO_MESSAGING_SERVICE_GONINJA` | Messaging Service for Go Ninja Waunakee and Go Ninja Verona. Empty in wrangler until set |
+| `TWILIO_MESSAGING_SERVICE_SID` | Shared fallback when the brand var for that school is unset. Empty means that school does not send |
 | `RESEND_FROM_*` | Verified From, if it differs from the placeholder. Per-school names are `RESEND_FROM_WAUNAKEE`, `EASTMAD`, `VERONA`, `DEFOREST`, `GONINJAW`, and `GONINJAV`. |
 | `RESEND_REPLY_TO_<SCHOOL>` | Inbox for replies at that school. Unset uses the From address. |
 | `CRM_PARKED_ALLOWLIST` | Mike's email and the test SMS recipient, for the test Worker |
