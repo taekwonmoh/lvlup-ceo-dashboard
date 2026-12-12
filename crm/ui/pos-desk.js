@@ -1,0 +1,1298 @@
+/* Staff POS register and Pro Shop inventory.
+   Sample catalog only until Live mode loads /v1/shop/inventory.
+   POS_CHARGES_ENABLED off: this page prices a cart and can adjust stock.
+   It does not charge a card. Authorize.net is not called from here. */
+(function (root) {
+  var SCHOOLS = [
+    ['waunakee', 'Waunakee'],
+    ['eastmad', 'East Madison'],
+    ['verona', 'Verona'],
+    ['deforest', 'DeForest'],
+    ['goninjaW', 'Go Ninja Waunakee'],
+    ['goninjaV', 'Go Ninja Verona'],
+  ];
+  var REASONS = [
+    ['received', 'Received'],
+    ['sold', 'Sold'],
+    ['damaged', 'Damaged'],
+    ['transfer', 'Transfer'],
+    ['adjust', 'Adjust'],
+  ];
+  var SAMPLE_PROMO = { code: 'TEAM10', kind: 'percent', percent: 10, amountCents: null };
+
+  var SEED = [
+    {
+      id: 'pos-tee', sku: 'lvlup-tee', name: 'LVLUP Team Tee', brand: 'lvlup', category: 'Apparel',
+      description: 'Soft cotton team tee for demos and events.', priceCents: 2200, costCents: 900,
+      lowStockAt: 4,
+      variants: [
+        { label: 'YM / Navy', size: 'YM', color: '#1e3a8a' },
+        { label: 'AS / White', size: 'AS', color: '#f8fafc' },
+      ],
+      stockQty: 18,
+      locations: [
+        { locationId: 'waunakee', qty: 6 }, { locationId: 'eastmad', qty: 4 },
+        { locationId: 'verona', qty: 3 }, { locationId: 'deforest', qty: 2 },
+        { locationId: 'goninjaW', qty: 2 }, { locationId: 'goninjaV', qty: 1 },
+      ],
+    },
+    {
+      id: 'pos-belt', sku: 'rank-belt', name: 'Rank belt', brand: 'lvlup', category: 'Uniforms',
+      description: 'A replacement belt for the student rank.', priceCents: 1500, costCents: 400,
+      lowStockAt: 2,
+      variants: [
+        { label: 'Yellow', size: '', color: '#eab308', rank: 'Yellow' },
+        { label: 'Green', size: '', color: '#16a34a', rank: 'Green' },
+      ],
+      stockQty: 14,
+      locations: [
+        { locationId: 'waunakee', qty: 4 }, { locationId: 'eastmad', qty: 3 },
+        { locationId: 'verona', qty: 3 }, { locationId: 'deforest', qty: 2 },
+        { locationId: 'goninjaW', qty: 1 }, { locationId: 'goninjaV', qty: 1 },
+      ],
+    },
+    {
+      id: 'pos-spar', sku: 'sparring-kit', name: 'Sparring Gear Kit', brand: 'shared', category: 'Training & Sparring',
+      description: 'Headgear, hand and foot gear sold as one kit.', priceCents: 8900, costCents: null,
+      lowStockAt: 2,
+      variants: [
+        { label: 'Youth', size: 'Youth' },
+        { label: 'Adult', size: 'Adult' },
+      ],
+      stockQty: 7,
+      locations: [
+        { locationId: 'waunakee', qty: 1 }, { locationId: 'eastmad', qty: 2 },
+        { locationId: 'verona', qty: 0 }, { locationId: 'deforest', qty: 2 },
+        { locationId: 'goninjaW', qty: 1 }, { locationId: 'goninjaV', qty: 1 },
+      ],
+    },
+    {
+      id: 'pos-gift', sku: 'giftcard-25', name: 'Gift Card · $25', brand: 'shared', category: 'Gift Cards',
+      description: 'A shop gift card. Not stock-tracked.', priceCents: 2500, costCents: null,
+      lowStockAt: 0, variants: [], stockQty: null, locations: [],
+    },
+  ];
+
+  var DESK_STATUSES = [
+    ['needs_ordering', 'Needs ordering'],
+    ['ordered', 'Ordered'],
+    ['received', 'Received'],
+    ['ready_for_pickup', 'Ready for pickup'],
+    ['picked_up', 'Picked up'],
+    ['canceled', 'Canceled'],
+  ];
+  var MISC_CATS = [
+    ['', 'No category'],
+    ['event', 'Event'],
+    ['private_lesson', 'Private lesson'],
+    ['replacement_card', 'Replacement card'],
+    ['other', 'Other'],
+  ];
+  var SEED_DESK = [
+    { id: 'desk-tee', buyerName: 'Riley Sample', itemName: 'LVLUP Team Tee', variant: 'YM / Navy', locationId: 'waunakee', soldOn: '2026-12-11', status: 'needs_ordering', note: 'Sold with none of this size on the shelf.', kind: 'sold_short', qty: 1, itemId: 'pos-tee', actor: 'Front desk', statusAt: '2026-12-11' },
+    { id: 'desk-belt', buyerName: 'Guest', itemName: 'Rank belt', variant: 'Yellow', locationId: 'verona', soldOn: '2026-12-10', status: 'ordered', note: 'Size on order.', kind: 'size', qty: 1, itemId: 'pos-belt', actor: 'Front desk', statusAt: '2026-12-10' },
+    { id: 'desk-spar', buyerName: 'Avery Sample', itemName: 'Sparring Gear Kit', variant: 'Youth', locationId: 'eastmad', soldOn: '2026-12-09', status: 'received', note: 'Special order arrived.', kind: 'special', qty: 1, itemId: 'pos-spar', actor: 'Front desk', statusAt: '2026-12-09' },
+    { id: 'desk-uni', buyerName: 'Riley Sample', itemName: 'Student uniform', variant: 'YS', locationId: 'deforest', soldOn: '2026-12-08', status: 'ready_for_pickup', note: 'Waiting at the desk.', kind: 'uniform', qty: 1, itemId: '', actor: 'Front desk', statusAt: '2026-12-08' },
+    { id: 'desk-camp', buyerName: 'Guest', itemName: 'Camp shirt', variant: 'AS', locationId: 'goninjaW', soldOn: '2026-12-01', status: 'picked_up', note: '', kind: 'event', qty: 1, itemId: '', actor: 'Front desk', statusAt: '2026-12-02' },
+    { id: 'desk-bo', buyerName: 'Avery Sample', itemName: 'Bo staff', variant: '5 foot', locationId: 'goninjaV', soldOn: '2026-12-02', status: 'canceled', note: 'Family changed the order.', kind: 'special', qty: 1, itemId: '', actor: 'Front desk', statusAt: '2026-12-03' },
+  ];
+
+  var view = 'register';
+  var productQuery = '';
+  var memberQuery = '';
+  var invQuery = '';
+  var invFilter = 'all';
+  var cart = [];
+  var buyer = { kind: 'guest', id: '' };
+  var promoCode = '';
+  var payMethod = 'cash';
+  var saleSchool = '';
+  var receipt = null;
+  var items = cloneItems(SEED);
+  var liveItems = null;
+  var liveKey = '';
+  var itemForm = null;
+  var adjustForm = null;
+  var picks = {};
+  var promos = [SAMPLE_PROMO];
+  var saleNote = '';
+  var deskLines = cloneItems(SEED_DESK);
+  var deskFilter = 'open';
+  var deskSchool = 'all';
+  var deskSelected = {};
+  var miscOpen = false;
+
+  function cloneItems(rows) {
+    return JSON.parse(JSON.stringify(rows));
+  }
+
+  function sampleItems() {
+    return cloneItems(SEED);
+  }
+
+  function reset() {
+    view = 'register';
+    productQuery = '';
+    memberQuery = '';
+    invQuery = '';
+    invFilter = 'all';
+    cart = [];
+    buyer = { kind: 'guest', id: '' };
+    promoCode = '';
+    payMethod = 'cash';
+    saleSchool = '';
+    receipt = null;
+    items = sampleItems();
+    liveItems = null;
+    liveKey = '';
+    itemForm = null;
+    adjustForm = null;
+    picks = {};
+    promos = [SAMPLE_PROMO];
+    saleNote = '';
+    deskLines = cloneItems(SEED_DESK);
+    deskFilter = 'open';
+    deskSchool = 'all';
+    deskSelected = {};
+    miscOpen = false;
+  }
+
+  function books() {
+    return liveItems || items;
+  }
+
+  function schoolName(id) {
+    var row = SCHOOLS.filter(function (s) { return s[0] === id; })[0];
+    return row ? row[1] : id;
+  }
+
+  function variantLabel(variant) {
+    if (!variant) return '';
+    if (typeof variant === 'string') return variant;
+    return variant.label || [variant.size, variant.color, variant.rank].filter(Boolean).join(' / ');
+  }
+
+  function variantSummary(item) {
+    return (item.variants || []).map(variantLabel).filter(Boolean).join(', ');
+  }
+
+  function locQty(item, locationId) {
+    var row = (item.locations || []).filter(function (l) { return l.locationId === locationId; })[0];
+    return row ? row.qty : null;
+  }
+
+  function unassigned(item) {
+    if (item.stockQty == null) return null;
+    var sum = (item.locations || []).reduce(function (n, row) { return n + row.qty; }, 0);
+    return item.stockQty - sum;
+  }
+
+  function locationStatus(qty, lowAt) {
+    if (qty == null) return null;
+    var low = lowAt == null ? 5 : lowAt;
+    if (qty <= 0) return 'out';
+    if (qty <= low) return 'low';
+    return 'in';
+  }
+
+  function itemNeedsAttention(item) {
+    if (item.stockQty == null && !(item.locations || []).length) return false;
+    if (locationStatus(item.stockQty, item.lowStockAt) === 'low' || locationStatus(item.stockQty, item.lowStockAt) === 'out') return true;
+    return (item.locations || []).some(function (row) {
+      var status = locationStatus(row.qty, item.lowStockAt);
+      return status === 'low' || status === 'out';
+    });
+  }
+
+  function findPromo(code) {
+    var key = String(code || '').trim().toUpperCase();
+    if (!key) return null;
+    return promos.filter(function (row) { return String(row.code).toUpperCase() === key; })[0] || null;
+  }
+
+  function quoteCart(lines, promo) {
+    var subtotal = (lines || []).reduce(function (sum, line) {
+      return sum + (Number(line.priceCents) || 0) * (Number(line.qty) || 1);
+    }, 0);
+    var discount = 0;
+    if (promo && subtotal > 0) {
+      if (promo.kind === 'percent') {
+        var pct = Math.max(0, Math.min(100, Number(promo.percent) || 0));
+        discount = Math.min(subtotal, Math.floor((subtotal * pct) / 100));
+      } else if (promo.kind === 'fixed') {
+        discount = Math.min(subtotal, Math.max(0, Math.round(Number(promo.amountCents) || 0)));
+      }
+    }
+    return { subtotalCents: subtotal, discountCents: discount, totalCents: subtotal - discount, charged: false };
+  }
+
+  function onHand(item, locationId) {
+    if (!item || (item.stockQty == null && !(item.locations || []).length)) return null;
+    var row = (item.locations || []).filter(function (l) { return l.locationId === locationId; })[0];
+    if (row) return row.qty;
+    if (!(item.locations || []).length) return item.stockQty;
+    var pool = unassigned(item);
+    return pool > 0 ? pool : 0;
+  }
+
+  /** Sell only what the school has. The rest is a fulfillment line. Untracked items are not queued. */
+  function planSale(source, locationId, lines) {
+    var next = cloneItems(source);
+    var short = [];
+    var i;
+    for (i = 0; i < (lines || []).length; i += 1) {
+      var line = lines[i];
+      var item = next.filter(function (row) { return row.id === line.itemId; })[0];
+      if (!item) return { ok: false, items: source, short: [], error: 'Unknown item.' };
+      var have = onHand(item, locationId);
+      var qty = line.qty || 1;
+      if (have == null) continue;
+      var take = Math.min(Math.max(0, have), qty);
+      if (take > 0) {
+        var applied = applyStockMove(item, { reason: 'sold', locationId: locationId, qty: take });
+        if (!applied.ok) return { ok: false, items: source, short: [], error: applied.error || 'Not enough on hand.' };
+        if (!applied.skipped) {
+          item.stockQty = applied.stockQty;
+          item.locations = applied.locations;
+        }
+      }
+      if (qty > take) {
+        short.push({
+          itemId: item.id,
+          name: item.name,
+          variant: line.variant || '',
+          qty: qty - take,
+          kind: item.category === 'Uniforms' ? 'uniform' : 'sold_short',
+        });
+      }
+    }
+    return { ok: true, items: next, short: short, error: '' };
+  }
+
+  function deskStatusLabel(status) {
+    var row = DESK_STATUSES.filter(function (pair) { return pair[0] === status; })[0];
+    return row ? row[1] : status;
+  }
+
+  function deskOpen(status) {
+    return status !== 'picked_up' && status !== 'canceled';
+  }
+
+  function deskCounts(lines) {
+    var counts = { open: 0 };
+    DESK_STATUSES.forEach(function (pair) { counts[pair[0]] = 0; });
+    (lines || []).forEach(function (line) {
+      counts[line.status] = (counts[line.status] || 0) + 1;
+      if (deskOpen(line.status)) counts.open += 1;
+    });
+    return counts;
+  }
+
+  function applyDeskStatuses(lines, ids, status, actor, at) {
+    var want = {};
+    (ids || []).forEach(function (id) { want[id] = true; });
+    var received = [];
+    var next = (lines || []).map(function (line) {
+      if (!want[line.id] || !deskOpen(line.status) || line.status === status) return line;
+      if (status === 'received' && line.itemId) {
+        received.push({ itemId: line.itemId, locationId: line.locationId, qty: line.qty || 1 });
+      }
+      return {
+        id: line.id, buyerName: line.buyerName, itemName: line.itemName, variant: line.variant,
+        locationId: line.locationId, soldOn: line.soldOn, status: status, note: line.note, kind: line.kind,
+        qty: line.qty, itemId: line.itemId, actor: actor, statusAt: at,
+      };
+    });
+    return { lines: next, received: received };
+  }
+
+  function miscRevenue(cat, locationId) {
+    var gn = String(locationId || '').indexOf('goninja') === 0;
+    if (cat === 'event') return gn ? 'gn_events' : 'events';
+    if (cat === 'private_lesson') return 'private_lessons';
+    return gn ? 'gn_retail' : 'retail';
+  }
+
+  function buyerLabel(ctx) {
+    if (buyer.kind !== 'member') return 'Guest';
+    var row = people(ctx).filter(function (p) { return p.id === buyer.id; })[0];
+    return row ? (row.first + ' ' + row.last) : 'Guest';
+  }
+
+  /**
+   * Same rules as crm/src/pos-stock.ts applyStockMove, for the sample register.
+   * Returns { ok, error, stockQty, locations, skipped }. Never charges.
+   */
+  function applyStockMove(item, spec) {
+    var reason = spec.reason;
+    var locationId = spec.locationId;
+    var locations = (item.locations || []).map(function (row) { return { locationId: row.locationId, qty: row.qty }; });
+    var stockQty = item.stockQty;
+    var untracked = stockQty == null && locations.length === 0;
+    if (untracked && (reason === 'sold' || reason === 'damaged' || reason === 'transfer')) {
+      return { ok: true, skipped: true, stockQty: null, locations: [], error: '' };
+    }
+    function readQty(id) {
+      var row = locations.filter(function (l) { return l.locationId === id; })[0];
+      return row ? row.qty : 0;
+    }
+    function writeQty(id, qty) {
+      if (qty < 0) return false;
+      locations = locations.filter(function (l) { return l.locationId !== id; });
+      locations.push({ locationId: id, qty: qty });
+      return true;
+    }
+    function positive() {
+      var qty = Number(spec.qty);
+      if (!isFinite(qty) || Math.floor(qty) !== qty || qty <= 0 || qty > 9999) return null;
+      return qty;
+    }
+    if (reason === 'transfer') {
+      var toId = spec.toLocationId;
+      var moveQty = positive();
+      if (!toId || toId === locationId) return { ok: false, error: 'Pick a different school.', skipped: false };
+      if (!moveQty) return { ok: false, error: 'Quantity must be a whole number from 1 to 9999.', skipped: false };
+      if (!locations.length) return { ok: false, error: 'Split this item onto schools before transferring.', skipped: false };
+      if (readQty(locationId) < moveQty) return { ok: false, error: 'That school does not have enough on hand.', skipped: false };
+      writeQty(locationId, readQty(locationId) - moveQty);
+      writeQty(toId, readQty(toId) + moveQty);
+      return { ok: true, skipped: false, stockQty: stockQty, locations: locations, error: '' };
+    }
+    if (reason === 'adjust') {
+      var delta = Number(spec.delta);
+      if (!isFinite(delta) || Math.floor(delta) !== delta || delta === 0 || Math.abs(delta) > 9999) {
+        return { ok: false, error: 'Enter a stock change other than zero.', skipped: false };
+      }
+      if (stockQty == null) stockQty = locations.reduce(function (n, row) { return n + row.qty; }, 0);
+      if (!locations.length) {
+        if (stockQty + delta < 0) return { ok: false, error: 'That would take stock below zero.', skipped: false };
+        return { ok: true, skipped: false, stockQty: stockQty + delta, locations: [], error: '' };
+      }
+      if (readQty(locationId) + delta < 0) return { ok: false, error: 'That school does not have enough on hand.', skipped: false };
+      writeQty(locationId, readQty(locationId) + delta);
+      return { ok: true, skipped: false, stockQty: stockQty + delta, locations: locations, error: '' };
+    }
+    var qty = positive();
+    if (!qty) return { ok: false, error: 'Quantity must be a whole number from 1 to 9999.', skipped: false };
+    if (stockQty == null) stockQty = locations.reduce(function (n, row) { return n + row.qty; }, 0);
+    if (reason === 'received') {
+      writeQty(locationId, readQty(locationId) + qty);
+      return { ok: true, skipped: false, stockQty: stockQty + qty, locations: locations, error: '' };
+    }
+    if (reason !== 'sold' && reason !== 'damaged') return { ok: false, error: 'Unknown stock reason.', skipped: false };
+    if (!locations.length) {
+      if (stockQty < qty) return { ok: false, error: 'Not enough on hand.', skipped: false };
+      return { ok: true, skipped: false, stockQty: stockQty - qty, locations: [], error: '' };
+    }
+    var have = readQty(locationId);
+    var pool = stockQty - locations.reduce(function (n, row) { return n + row.qty; }, 0);
+    if (have >= qty) {
+      writeQty(locationId, have - qty);
+      return { ok: true, skipped: false, stockQty: stockQty - qty, locations: locations, error: '' };
+    }
+    if (have === 0 && pool >= qty) {
+      return { ok: true, skipped: false, stockQty: stockQty - qty, locations: locations, error: '' };
+    }
+    return { ok: false, error: 'That school does not have enough on hand.', skipped: false };
+  }
+
+  function applySaleToStock(source, locationId, lines) {
+    var next = cloneItems(source);
+    var i;
+    for (i = 0; i < (lines || []).length; i += 1) {
+      var line = lines[i];
+      var item = next.filter(function (row) { return row.id === line.itemId; })[0];
+      if (!item) return { ok: false, items: source, error: 'Unknown item.' };
+      var applied = applyStockMove(item, { reason: 'sold', locationId: locationId, qty: line.qty || 1 });
+      if (!applied.ok) return { ok: false, items: source, error: applied.error || 'Not enough on hand.' };
+      if (!applied.skipped) {
+        item.stockQty = applied.stockQty;
+        item.locations = applied.locations;
+      }
+    }
+    return { ok: true, items: next, error: '' };
+  }
+
+  function commitBooks(next) {
+    if (liveItems) liveItems = next;
+    else items = next;
+  }
+
+  function sellingSchool(ctx) {
+    if (saleSchool) return saleSchool;
+    var scope = ctx && ctx.schoolId ? ctx.schoolId() : 'waunakee';
+    if (!scope || scope === 'all') return 'waunakee';
+    return scope;
+  }
+
+  function cartLines() {
+    return cart.map(function (line) {
+      var item = books().filter(function (row) { return row.id === line.itemId; })[0];
+      return {
+        itemId: line.itemId,
+        name: item ? item.name : 'Item',
+        sku: item ? item.sku : '',
+        variant: line.variant || '',
+        qty: line.qty,
+        priceCents: item ? item.priceCents : 0,
+        category: item ? item.category : 'Apparel',
+      };
+    }).filter(function (line) { return line.priceCents >= 0; });
+  }
+
+  function currentQuote() {
+    var lines = cartLines();
+    return quoteCart(lines.map(function (line) { return { priceCents: line.priceCents, qty: line.qty }; }), findPromo(promoCode));
+  }
+
+  function people(ctx) {
+    var rows = ctx && ctx.people ? ctx.people() : [];
+    return (rows || []).filter(function (row) { return row && row.first; });
+  }
+
+  function banner() {
+    return '<div class="note pos-banner" role="note">Dry run. POS charging is off, so this register never charges a card. Authorize.net stays in sandbox. A completed sale still updates the selected school&rsquo;s stock.</div>';
+  }
+
+  function tabs(esc) {
+    function tab(id, label) {
+      var on = view === id;
+      return '<button type="button" role="tab" class="' + (on ? 'on' : '') + '" data-act="pos-tab" data-tab="' + id + '" aria-selected="' + (on ? 'true' : 'false') + '">' + esc(label) + '</button>';
+    }
+    return '<div class="segment cols-3" role="tablist" aria-label="POS">' + tab('register', 'Register') + tab('fulfillment', 'Fulfillment') + tab('inventory', 'Inventory') + '</div>';
+  }
+
+  function stockBadge(status, esc) {
+    if (status === 'out') return '<span class="badge out">Out</span>';
+    if (status === 'low') return '<span class="badge low">Low</span>';
+    if (status === 'in') return '<span class="badge in">In</span>';
+    return '<span class="meta">' + esc('—') + '</span>';
+  }
+
+  function registerPage(ctx) {
+    var esc = ctx.esc;
+    var money = ctx.money;
+    var schoolId = sellingSchool(ctx);
+    var q = productQuery.trim().toLowerCase();
+    var gridItems = books().filter(function (item) {
+      if (!q) return true;
+      var blob = (item.name + ' ' + item.sku + ' ' + item.category + ' ' + variantSummary(item)).toLowerCase();
+      return blob.indexOf(q) >= 0;
+    });
+    var grid = gridItems.length ? gridItems.map(function (item) {
+      var picked = picks[item.id] || variantLabel((item.variants || [])[0]) || '';
+      var options = (item.variants || []).map(function (variant) {
+        var label = variantLabel(variant);
+        return '<option value="' + esc(label) + '"' + (label === picked ? ' selected' : '') + '>' + esc(label) + '</option>';
+      }).join('');
+      var here = locQty(item, schoolId);
+      var hereText = item.stockQty == null && !(item.locations || []).length
+        ? 'Not tracked'
+        : (here == null ? 'Not split' : (here + ' at this school'));
+      var variantField = options
+        ? '<label>Variant<select data-act="pos-variant" data-id="' + esc(item.id) + '">' + options + '</select></label>'
+        : '';
+      return '<article class="card pos-product"><strong>' + esc(item.name) + '</strong>' +
+        '<div class="meta">' + esc(item.sku) + ' · ' + esc(item.category) + ' · ' + esc(money(item.priceCents)) + '</div>' +
+        '<div class="meta">' + esc(hereText) + '</div>' + variantField +
+        '<button type="button" class="big" data-act="pos-add" data-id="' + esc(item.id) + '">Add</button></article>';
+    }).join('') : '<p class="quiet">No items match that search.</p>';
+
+    var lines = cartLines();
+    var quote = currentQuote();
+    var lineHtml = lines.length ? lines.map(function (line, index) {
+      return '<div class="pos-line"><div><strong>' + esc(line.name) + '</strong><div class="meta">' +
+        esc(line.variant || line.sku) + ' · ×' + line.qty + '</div></div>' +
+        '<div>' + esc(money(line.priceCents * line.qty)) + '</div>' +
+        '<button type="button" class="textbtn" data-act="pos-remove" data-index="' + index + '">Remove</button></div>';
+    }).join('') : '<p class="quiet">Cart is empty.</p>';
+    var discountLine = quote.discountCents
+      ? '<div class="split"><span>Promo</span><strong>−' + esc(money(quote.discountCents)) + '</strong></div>'
+      : '';
+
+    var query = memberQuery.trim().toLowerCase();
+    var matches = people(ctx).filter(function (row) {
+      if (!query) return false;
+      return ((row.first || '') + ' ' + (row.last || '')).toLowerCase().indexOf(query) >= 0;
+    }).slice(0, 6);
+    var matchHtml = matches.map(function (row) {
+      return '<button type="button" class="chip" data-act="pos-member" data-id="' + esc(row.id) + '">' +
+        esc(row.first + ' ' + row.last) + '</button>';
+    }).join('');
+    var who = buyer.kind === 'guest'
+      ? 'Guest'
+      : (function () {
+        var row = people(ctx).filter(function (p) { return p.id === buyer.id; })[0];
+        return row ? (row.first + ' ' + row.last) : 'Member';
+      })();
+
+    var schoolChips = SCHOOLS.map(function (row) {
+      var on = row[0] === schoolId;
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pos-school" data-id="' + esc(row[0]) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(row[1]) + '</button>';
+    }).join('');
+    function pay(id, label) {
+      var on = payMethod === id;
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pos-pay" data-id="' + id + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(label) + '</button>';
+    }
+
+    var receiptHtml = receipt ? renderReceipt(ctx, receipt) : '';
+
+    return '<section class="pos-register" aria-label="Register">' +
+      '<div class="pos-layout"><div><label>Search products<input id="pos-q" value="' + esc(productQuery) + '" placeholder="Name, SKU, or rank" autocomplete="off"></label>' +
+      '<div class="pos-grid">' + grid + '</div></div>' +
+      '<div class="card pos-cart"><h2>Cart</h2>' +
+      '<p class="meta">Selling at</p><div class="chips">' + schoolChips + '</div>' +
+      lineHtml +
+      '<label>Promo code<input id="pos-promo" value="' + esc(promoCode) + '" placeholder="TEAM10" autocomplete="off"></label>' +
+      discountLine +
+      '<div class="pos-total"><span>Total</span><strong>' + esc(money(quote.totalCents)) + '</strong></div>' +
+      '<label>Member or guest<input id="pos-member-q" value="' + esc(memberQuery) + '" placeholder="Sample name" autocomplete="off"></label>' +
+      '<div class="chips">' + matchHtml +
+      '<button type="button" class="chip' + (buyer.kind === 'guest' ? ' on' : '') + '" data-act="pos-guest">Guest</button></div>' +
+      '<p class="meta">Sale for ' + esc(who) + '</p>' +
+      '<div class="chips" role="group" aria-label="Payment">' + pay('cash', 'Cash') + pay('card', 'Card on file') + pay('preview', 'Preview') + '</div>' +
+      '<button type="button" class="big primary" data-act="pos-checkout"' + (lines.length ? '' : ' disabled') + '>Complete sale</button>' +
+      '<button type="button" class="big" data-act="pos-misc">' + (miscOpen ? 'Hide misc charge' : 'Misc charge') + '</button>' +
+      miscForm(ctx) +
+      (saleNote ? '<p class="meta">' + esc(saleNote) + '</p>' : '') +
+      '<p class="meta">Cash and Preview do not call the processor. Card on file uses the gated POS charge, which returns without charging while the flag is off.</p>' +
+      '</div></div>' + receiptHtml + '</section>';
+  }
+
+  function renderReceipt(ctx, row) {
+    var esc = ctx.esc;
+    var money = ctx.money;
+    var lines = (row.lines || []).map(function (line) {
+      return '<li>' + esc(line.name + (line.variant ? ' · ' + line.variant : '') + ' × ' + line.qty) + ' · ' + esc(money(line.priceCents * line.qty)) + '</li>';
+    }).join('');
+    return '<article class="card pos-receipt" aria-label="Receipt"><h2>Receipt ' + esc(row.id) + '</h2>' +
+      '<p>' + esc(row.buyer) + ' · ' + esc(schoolName(row.locationId)) + ' · ' + esc(row.methodLabel) + '</p>' +
+      '<ul class="shop-lines">' + lines + '</ul>' +
+      (row.discountCents ? '<p>Promo ' + esc(row.promo || '') + ' −' + esc(money(row.discountCents)) + '</p>' : '') +
+      '<p><strong>' + esc(money(row.totalCents)) + '</strong></p>' +
+      '<p class="meta">' + esc(row.note) + '</p></article>';
+  }
+
+  function inventoryPage(ctx) {
+    var esc = ctx.esc;
+    var money = ctx.money;
+    var q = invQuery.trim().toLowerCase();
+    var rows = books().filter(function (item) {
+      if (invFilter === 'low' || invFilter === 'attention') {
+        if (!itemNeedsAttention(item)) return false;
+      }
+      if (invFilter === 'out') {
+        var out = (item.locations || []).some(function (row) { return row.qty <= 0; }) || item.stockQty === 0;
+        if (!out) return false;
+      }
+      if (!q) return true;
+      var blob = (item.name + ' ' + item.sku + ' ' + (item.category || '') + ' ' + variantSummary(item)).toLowerCase();
+      return blob.indexOf(q) >= 0;
+    });
+    var filters = [['all', 'All'], ['low', 'Low'], ['out', 'Out']].map(function (pair) {
+      var on = invFilter === pair[0];
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pos-inv-filter" data-id="' + pair[0] + '">' + esc(pair[1]) + '</button>';
+    }).join('');
+    var head = '<div class="pos-inv-row pos-inv-head"><span>Item</span>' + SCHOOLS.map(function (s) {
+      return '<span>' + esc(s[1]) + '</span>';
+    }).join('') + '<span></span></div>';
+    var body = rows.length ? rows.map(function (item) {
+      var cost = item.costCents == null ? 'Cost n/a' : ('Cost ' + money(item.costCents));
+      var cells = SCHOOLS.map(function (s) {
+        var qty = locQty(item, s[0]);
+        var status = locationStatus(qty, item.lowStockAt);
+        var text = qty == null ? '—' : String(qty);
+        return '<span class="pos-qty">' + esc(text) + stockBadge(status, esc) + '</span>';
+      }).join('');
+      var pool = unassigned(item);
+      var extra = pool ? '<div class="meta">Not split: ' + pool + '</div>' : '';
+      return '<div class="pos-inv-row"><span><strong>' + esc(item.name) + '</strong><div class="meta">' +
+        esc(item.sku) + ' · ' + esc(item.category) + ' · ' + esc(money(item.priceCents)) + ' · ' + esc(cost) +
+        (variantSummary(item) ? ' · ' + esc(variantSummary(item)) : '') + '</div>' + extra + '</span>' +
+        cells +
+        '<span class="pos-inv-actions"><button type="button" class="textbtn" data-act="pos-edit" data-id="' + esc(item.id) + '">Edit</button>' +
+        '<button type="button" class="textbtn" data-act="pos-adjust" data-id="' + esc(item.id) + '">Adjust stock</button></span></div>';
+    }).join('') : '<p class="quiet">No items in this filter.</p>';
+    return '<section class="pos-inventory" aria-label="Inventory">' +
+      '<div class="split"><label>Search inventory<input id="pos-inv-q" value="' + esc(invQuery) + '" placeholder="Name, SKU, size, or rank" autocomplete="off"></label>' +
+      '<button type="button" class="big primary" data-act="pos-new">Add item</button></div>' +
+      '<div class="chips">' + filters + '</div>' +
+      '<p class="meta">Every Pro Shop item, with a count at each school. Low and out use the item&rsquo;s low-stock line.</p>' +
+      itemFormHtml(ctx) + adjustFormHtml(ctx) +
+      '<div class="pos-inv">' + head + body + '</div></section>';
+  }
+
+  function itemFormHtml(ctx) {
+    if (!itemForm) return '';
+    var esc = ctx.esc;
+    var f = itemForm;
+    function brand(v, label) {
+      return '<option value="' + v + '"' + (f.brand === v ? ' selected' : '') + '>' + esc(label) + '</option>';
+    }
+    var categories = ['Uniforms', 'Apparel', 'Weapons', 'Training & Sparring', 'Gear Bags', 'Accessories & Gifts', 'Gift Cards'];
+    return '<form class="card inv-form"><h3>' + (f.id ? 'Edit item' : 'New item') + '</h3>' +
+      '<label>Name<input id="pos-item-name" value="' + esc(f.name || '') + '" autocomplete="off"></label>' +
+      (f.id ? '' : '<label>SKU<input id="pos-item-sku" value="' + esc(f.sku || '') + '" placeholder="lvlup-tee" autocomplete="off"></label>') +
+      '<div class="inv-grid"><label>Brand<select id="pos-item-brand">' + brand('lvlup', 'LVLUP') + brand('goninja', 'Go Ninja') + brand('shared', 'Shared') + '</select></label>' +
+      '<label>Category<select id="pos-item-category">' + categories.map(function (c) {
+        return '<option' + (f.category === c ? ' selected' : '') + '>' + esc(c) + '</option>';
+      }).join('') + '</select></label></div>' +
+      '<div class="inv-grid"><label>Price, dollars<input id="pos-item-price" inputmode="decimal" value="' + esc(f.priceDollars || '') + '" placeholder="22.00"></label>' +
+      '<label>Cost, dollars<input id="pos-item-cost" inputmode="decimal" value="' + esc(f.costDollars || '') + '" placeholder="Blank if unknown"></label>' +
+      '<label>Low at<input id="pos-item-low" inputmode="numeric" value="' + esc(f.lowStockAt == null ? '5' : f.lowStockAt) + '"></label></div>' +
+      '<div class="inv-grid"><label>Size<input id="pos-item-size" value="' + esc(f.size || '') + '" placeholder="YM" autocomplete="off"></label>' +
+      '<label>Color<input id="pos-item-color" value="' + esc(f.color || '') + '" placeholder="#1e3a8a" autocomplete="off"></label>' +
+      '<label>Belt rank<input id="pos-item-rank" value="' + esc(f.rank || '') + '" placeholder="Yellow" autocomplete="off"></label></div>' +
+      '<div class="event-actions"><button type="button" class="big primary" data-act="pos-item-save">' + (f.id ? 'Save item' : 'Add item') + '</button>' +
+      '<button type="button" class="big" data-act="pos-item-cancel">Cancel</button></div>' +
+      '<p class="meta">Preview saves stay on this device. Live mode posts /v1/shop/inventory. Nothing is charged.</p></form>';
+  }
+
+  function adjustFormHtml(ctx) {
+    if (!adjustForm) return '';
+    var esc = ctx.esc;
+    var item = books().filter(function (row) { return row.id === adjustForm.itemId; })[0];
+    if (!item) return '';
+    var schools = SCHOOLS.map(function (row) {
+      return '<option value="' + esc(row[0]) + '">' + esc(row[1]) + '</option>';
+    }).join('');
+    var reasons = REASONS.map(function (row) {
+      return '<option value="' + row[0] + '">' + esc(row[1]) + '</option>';
+    }).join('');
+    return '<form class="card inv-form"><h3>Adjust ' + esc(item.name) + '</h3>' +
+      '<div class="inv-grid"><label>School<select id="pos-adj-school">' + schools + '</select></label>' +
+      '<label>Reason<select id="pos-adj-reason">' + reasons + '</select></label>' +
+      '<label>Quantity<input id="pos-adj-qty" inputmode="numeric" value="1"></label></div>' +
+      '<label>Transfer to<select id="pos-adj-to"><option value="">Same school</option>' + schools + '</select></label>' +
+      '<label>Note<input id="pos-adj-note" placeholder="Received shipment" autocomplete="off"></label>' +
+      '<div class="event-actions"><button type="button" class="big primary" data-act="pos-adj-save">Save stock change</button>' +
+      '<button type="button" class="big" data-act="pos-adj-cancel">Cancel</button></div>' +
+      '<p class="meta">Received, sold, damaged, and adjust change the count. Transfer moves pieces between schools and keeps the company total. Nothing is charged.</p></form>';
+  }
+
+  function queueShort(ctx, locationId, short) {
+    if (!short || !short.length) return;
+    var who = buyerLabel(ctx);
+    short.forEach(function (line) {
+      deskLines.unshift({
+        id: 'desk-' + line.itemId + '-' + deskLines.length,
+        buyerName: who,
+        itemName: line.name,
+        variant: line.variant || '',
+        locationId: locationId,
+        soldOn: '2026-12-12',
+        status: 'needs_ordering',
+        note: 'Sold with none left at this school.',
+        kind: line.kind || 'sold_short',
+        qty: line.qty,
+        itemId: line.itemId,
+        actor: 'Front desk',
+        statusAt: '2026-12-12',
+      });
+    });
+  }
+
+  function receiveStock(adds) {
+    if (!adds || !adds.length) return;
+    var next = cloneItems(books());
+    adds.forEach(function (add) {
+      var item = next.filter(function (row) { return row.id === add.itemId; })[0];
+      if (!item) return;
+      var applied = applyStockMove(item, { reason: 'received', locationId: add.locationId, qty: add.qty });
+      if (applied.ok && !applied.skipped) {
+        item.stockQty = applied.stockQty;
+        item.locations = applied.locations;
+      }
+    });
+    commitBooks(next);
+  }
+
+  function setDeskStatus(ids, status) {
+    var updated = applyDeskStatuses(deskLines, ids, status, 'Front desk', '2026-12-12');
+    deskLines = updated.lines;
+    receiveStock(updated.received);
+    deskSelected = {};
+    return updated;
+  }
+
+  function miscForm(ctx) {
+    if (!miscOpen) return '';
+    var esc = ctx.esc;
+    var schools = SCHOOLS.map(function (row) {
+      var on = row[0] === sellingSchool(ctx);
+      return '<option value="' + esc(row[0]) + '"' + (on ? ' selected' : '') + '>' + esc(row[1]) + '</option>';
+    }).join('');
+    var cats = MISC_CATS.map(function (row) {
+      return '<option value="' + esc(row[0]) + '">' + esc(row[1]) + '</option>';
+    }).join('');
+    return '<form class="card inv-form" aria-label="Misc charge"><h3>Misc charge</h3>' +
+      '<label>Description<input id="pos-misc-desc" placeholder="Replacement card" autocomplete="off"></label>' +
+      '<div class="inv-grid"><label>Amount, dollars<input id="pos-misc-amt" inputmode="decimal" placeholder="15.00"></label>' +
+      '<label>School<select id="pos-misc-school">' + schools + '</select></label>' +
+      '<label>Category<select id="pos-misc-cat">' + cats + '</select></label></div>' +
+      '<label>Note<input id="pos-misc-note" placeholder="Optional" autocomplete="off"></label>' +
+      '<p class="meta">Sale for ' + esc(buyerLabel(ctx)) + '. Uses the same payment choice as the cart. Nothing is charged while POS charging is off.</p>' +
+      '<button type="button" class="big primary" data-act="pos-misc-save">Save misc charge</button></form>';
+  }
+
+  function fulfillmentPage(ctx) {
+    var esc = ctx.esc;
+    var schoolRows = deskLines.filter(function (line) {
+      return deskSchool === 'all' || line.locationId === deskSchool;
+    });
+    var counts = deskCounts(schoolRows);
+    var visible = schoolRows.filter(function (line) {
+      if (deskFilter === 'open') return deskOpen(line.status);
+      if (deskFilter === 'all') return true;
+      return line.status === deskFilter;
+    });
+    var countPills = DESK_STATUSES.map(function (pair) {
+      return '<div class="kpi"><span>' + esc(pair[1]) + '</span><strong>' + (counts[pair[0]] || 0) + '</strong></div>';
+    }).join('');
+    var schoolChips = '<button type="button" class="chip' + (deskSchool === 'all' ? ' on' : '') + '" data-act="pos-desk-school" data-id="all">All schools</button>' +
+      SCHOOLS.map(function (row) {
+        var on = deskSchool === row[0];
+        return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pos-desk-school" data-id="' + esc(row[0]) + '">' + esc(row[1]) + '</button>';
+      }).join('');
+    var statusChips = '<button type="button" class="chip' + (deskFilter === 'open' ? ' on' : '') + '" data-act="pos-desk-filter" data-id="open">Open</button>' +
+      '<button type="button" class="chip' + (deskFilter === 'all' ? ' on' : '') + '" data-act="pos-desk-filter" data-id="all">All</button>' +
+      DESK_STATUSES.map(function (pair) {
+        var on = deskFilter === pair[0];
+        return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pos-desk-filter" data-id="' + pair[0] + '">' + esc(pair[1]) + '</button>';
+      }).join('');
+    var bulk = '<div class="split"><label>Mark selected<select id="pos-desk-bulk">' + DESK_STATUSES.map(function (pair) {
+      return '<option value="' + pair[0] + '">' + esc(pair[1]) + '</option>';
+    }).join('') + '</select></label><button type="button" class="big" data-act="pos-desk-bulk">Apply to selected</button></div>';
+    var rows = visible.length ? visible.map(function (line) {
+      var checked = deskSelected[line.id] ? ' checked' : '';
+      var options = DESK_STATUSES.map(function (pair) {
+        return '<option value="' + pair[0] + '"' + (line.status === pair[0] ? ' selected' : '') + '>' + esc(pair[1]) + '</option>';
+      }).join('');
+      return '<div class="pos-desk-row"><label><input type="checkbox" data-act="pos-desk-check" data-id="' + esc(line.id) + '"' + checked + '></label>' +
+        '<span><strong>' + esc(line.buyerName) + '</strong><div class="meta">' + esc(line.itemName) + (line.variant ? ' · ' + esc(line.variant) : '') + ' × ' + line.qty + '</div></span>' +
+        '<span>' + esc(schoolName(line.locationId)) + '</span>' +
+        '<span>' + esc(line.soldOn) + '</span>' +
+        '<span><select data-act="pos-desk-one" data-id="' + esc(line.id) + '"' + (deskOpen(line.status) ? '' : ' disabled') + '>' + options + '</select>' +
+        '<div class="meta">' + esc(line.actor || 'Front desk') + ' · ' + esc(line.statusAt) + '</div></span>' +
+        '<span class="meta">' + esc(line.note || '') + '</span></div>';
+    }).join('') : '<p class="quiet">No lines in this filter.</p>';
+    return '<section class="pos-fulfillment" aria-label="Fulfillment">' +
+      '<p class="lede">Lines still to order, receive, or hand over. A name only — no contact details.</p>' +
+      '<div class="kpis shop-counts">' + countPills + '</div>' +
+      '<div class="chips">' + schoolChips + '</div>' +
+      '<div class="chips">' + statusChips + '</div>' +
+      bulk +
+      '<div class="pos-desk"><div class="pos-desk-row pos-desk-head"><span></span><span>Member or guest</span><span>School</span><span>Sold</span><span>Status</span><span>Note</span></div>' +
+      rows + '</div></section>';
+  }
+
+  function page(ctx) {
+    var esc = ctx.esc;
+    pull(ctx);
+    return '<div class="pos-page" data-pos="' + esc(view) + '"><h1>POS</h1>' +
+      '<p class="lede">Register, fulfillment, and inventory for every school.</p>' +
+      banner() + tabs(esc) +
+      (view === 'inventory' ? inventoryPage(ctx) : view === 'fulfillment' ? fulfillmentPage(ctx) : registerPage(ctx)) +
+      '</div>';
+  }
+
+  function pull(ctx) {
+    var key = ctx && ctx.live ? 'live' : 'demo';
+    if (liveKey === key) return;
+    liveKey = key;
+    if (key !== 'live' || !ctx.api) {
+      liveItems = null;
+      promos = [SAMPLE_PROMO];
+      return;
+    }
+    ctx.api('/v1/shop/inventory').then(function (res) {
+      if (res && res.ok && res.body && Array.isArray(res.body.items)) {
+        liveItems = res.body.items.map(normalizeLive);
+        if (ctx.render) ctx.render();
+      }
+    });
+    ctx.api('/v1/shop/promos').then(function (res) {
+      var rows = res && res.ok && res.body && Array.isArray(res.body.promos) ? res.body.promos : [];
+      var active = rows.filter(function (row) { return row && row.active !== false && row.code; }).map(function (row) {
+        return { code: row.code, kind: row.kind, percent: row.percent, amountCents: row.amountCents };
+      });
+      promos = active.length ? active.concat([SAMPLE_PROMO]) : [SAMPLE_PROMO];
+    });
+  }
+
+  function normalizeLive(row) {
+    return {
+      id: row.id,
+      sku: row.sku,
+      name: row.name,
+      brand: row.brand,
+      category: row.category,
+      description: row.description || row.name,
+      priceCents: row.priceCents,
+      costCents: row.costCents == null ? null : row.costCents,
+      lowStockAt: row.lowStockAt == null ? 5 : row.lowStockAt,
+      variants: row.variants || [],
+      stockQty: row.stockQty == null ? null : row.stockQty,
+      locations: Array.isArray(row.locations) ? row.locations : [],
+    };
+  }
+
+  function readValue(id) {
+    var node = typeof document !== 'undefined' ? document.getElementById(id) : null;
+    return node ? node.value : '';
+  }
+
+  function dollarsToCents(text) {
+    var cleaned = String(text == null ? '' : text).trim();
+    if (!cleaned) return null;
+    if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) return null;
+    var parts = cleaned.split('.');
+    return Number(parts[0]) * 100 + Number((parts[1] || '').padEnd(2, '0').slice(0, 2));
+  }
+
+  function toast(ctx, tone, text) {
+    if (ctx && ctx.toast) ctx.toast(tone, text);
+    else if (ctx && ctx.render) ctx.render();
+  }
+
+  function isUuid(value) {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value || ''));
+  }
+
+  function finishSale(ctx, lines, quote, locationId, charged, stockNote) {
+    var who = buyer.kind === 'guest' ? 'Guest' : (function () {
+      var row = people(ctx).filter(function (p) { return p.id === buyer.id; })[0];
+      return row ? (row.first + ' ' + row.last) : 'Member';
+    })();
+    var methodLabel = payMethod === 'card' ? 'Card on file' : (payMethod === 'preview' ? 'Preview' : 'Cash');
+    receipt = {
+      id: 'POS-SAMPLE-' + String(Date.now()).slice(-4),
+      buyer: who,
+      locationId: locationId,
+      methodLabel: methodLabel,
+      lines: lines,
+      discountCents: quote.discountCents,
+      promo: findPromo(promoCode) ? String(promoCode).trim().toUpperCase() : '',
+      totalCents: quote.totalCents,
+      charged: false,
+      note: stockNote || (charged
+        ? 'The sandbox reported a charge. Stock was updated for this school.'
+        : 'Nothing was charged. Stock for this school was updated on this register.'),
+    };
+    cart = [];
+    saleNote = receipt.note;
+    toast(ctx, 'ok', charged ? 'Sale recorded in the sandbox.' : 'Sale recorded. Nothing was charged.');
+  }
+
+  function checkout(ctx) {
+    var lines = cartLines();
+    if (!lines.length) {
+      toast(ctx, 'bad', 'Add an item first.');
+      return;
+    }
+    var locationId = sellingSchool(ctx);
+    var quote = currentQuote();
+    var stockLines = lines.map(function (line) { return { itemId: line.itemId, qty: line.qty, variant: line.variant }; });
+    var applied = planSale(books(), locationId, stockLines);
+    if (!applied.ok) {
+      saleNote = applied.error || 'Not enough on hand.';
+      toast(ctx, 'bad', saleNote);
+      return;
+    }
+    var shortNote = applied.short.length ? ' Short sizes are on Fulfillment as Needs ordering.' : '';
+    var live = ctx && ctx.live && ctx.api;
+    var member = buyer.kind === 'member' ? people(ctx).filter(function (p) { return p.id === buyer.id; })[0] : null;
+    function afterCharge(charged) {
+      if (!live) {
+        commitBooks(applied.items);
+        queueShort(ctx, locationId, applied.short);
+        finishSale(ctx, lines, quote, locationId, false, 'Preview sale. Nothing was charged.' + shortNote);
+        return;
+      }
+      var pending = lines.length;
+      var failed = '';
+      function doneOne() {
+        pending -= 1;
+        if (pending > 0) return;
+        if (failed) {
+          saleNote = failed;
+          toast(ctx, 'bad', failed);
+          return;
+        }
+        commitBooks(applied.items);
+        queueShort(ctx, locationId, applied.short);
+        finishSale(ctx, lines, quote, locationId, charged, (charged
+          ? 'Sandbox charge recorded. School stock was updated. This page did not add a gateway call of its own.'
+          : 'Nothing was charged. School stock was updated.') + shortNote);
+      }
+      lines.forEach(function (line) {
+        var item = books().filter(function (row) { return row.id === line.itemId; })[0];
+        if (!item || !isUuid(item.id) || (item.stockQty == null && !(item.locations || []).length)) {
+          doneOne();
+          return;
+        }
+        var shortRow = (applied.short || []).filter(function (row) { return row.itemId === line.itemId; })[0];
+        var take = line.qty - (shortRow ? shortRow.qty : 0);
+        if (take < 1) { doneOne(); return; }
+        ctx.api('/v1/shop/inventory/adjust', { method: 'POST', body: {
+          itemId: item.id,
+          locationId: locationId,
+          reason: 'sold',
+          qty: take,
+          variant: line.variant || '',
+          note: 'POS register',
+        } }).then(function (res) {
+          if (!res || res.demo) { doneOne(); return; }
+          if (res.offline) { failed = 'The sandbox API is offline. Nothing was charged and stock was not changed.'; doneOne(); return; }
+          if (!res.ok) {
+            var message = res.body && res.body.error && res.body.error.message;
+            failed = message || 'Stock was not changed. Nothing was charged.';
+          }
+          doneOne();
+        });
+      });
+    }
+    if (live && payMethod === 'card' && member && isUuid(member.id)) {
+      ctx.api('/v1/pos/charge', { method: 'POST', body: {
+        memberId: member.id,
+        locationId: locationId,
+        paymentMethodId: 'pm_on_file',
+        lineItems: lines.map(function (line) {
+          var cents = line.priceCents;
+          if (quote.discountCents && quote.subtotalCents) {
+            cents = Math.max(1, Math.round(line.priceCents * (quote.totalCents / quote.subtotalCents)));
+          }
+          return {
+            kind: 'item',
+            category: String(locationId).indexOf('goninja') === 0 ? 'gn_retail' : 'retail',
+            description: line.name,
+            amountCents: cents,
+            qty: line.qty,
+            refId: line.sku,
+          };
+        }),
+      } }).then(function (res) {
+        if (!res || res.demo) { afterCharge(false); return; }
+        if (res.offline || !res.ok) {
+          var message = res && res.body && res.body.error && res.body.error.message;
+          saleNote = message || 'The charge was not accepted. Nothing was charged and stock was not changed.';
+          toast(ctx, 'bad', saleNote);
+          return;
+        }
+        afterCharge(!!(res.body && res.body.charged));
+      });
+      return;
+    }
+    afterCharge(false);
+  }
+
+  function saveItem(ctx) {
+    var name = readValue('pos-item-name').trim();
+    var sku = itemForm && itemForm.id ? itemForm.sku : readValue('pos-item-sku').trim().toLowerCase();
+    var brand = readValue('pos-item-brand') || 'lvlup';
+    var category = readValue('pos-item-category') || 'Apparel';
+    var priceCents = dollarsToCents(readValue('pos-item-price'));
+    var costRaw = readValue('pos-item-cost').trim();
+    var costCents = costRaw ? dollarsToCents(costRaw) : null;
+    var lowStockAt = Math.max(0, parseInt(readValue('pos-item-low'), 10) || 0);
+    var size = readValue('pos-item-size').trim();
+    var color = readValue('pos-item-color').trim();
+    var rank = readValue('pos-item-rank').trim();
+    if (!name) { toast(ctx, 'bad', 'A name is required.'); return; }
+    if (!(itemForm && itemForm.id) && !/^[a-z0-9-]{3,40}$/.test(sku)) {
+      toast(ctx, 'bad', 'SKU must be 3–40 lowercase letters, numbers, or hyphens.');
+      return;
+    }
+    if (priceCents == null) { toast(ctx, 'bad', 'Enter a price in dollars.'); return; }
+    if (costRaw && costCents == null) { toast(ctx, 'bad', 'Enter a cost in dollars, or leave it blank.'); return; }
+    var variant = null;
+    if (size || color || rank) {
+      var label = [size, rank].filter(Boolean).join(' ') || 'One size';
+      variant = { label: label };
+      if (size) variant.size = size;
+      if (color) variant.color = color;
+      if (rank) variant.rank = rank;
+    }
+    var payload = {
+      name: name, brand: brand, category: category, priceCents: priceCents, lowStockAt: lowStockAt,
+      description: name, fulfillmentModes: ['studio_pickup'],
+      variants: variant ? [variant] : [],
+    };
+    if (costRaw) payload.costCents = costCents;
+    function localSave(id) {
+      var next = cloneItems(books());
+      var existing = id ? next.filter(function (row) { return row.id === id; })[0] : null;
+      if (existing) {
+        existing.name = name;
+        existing.brand = brand;
+        existing.category = category;
+        existing.priceCents = priceCents;
+        existing.costCents = costRaw ? costCents : existing.costCents;
+        existing.lowStockAt = lowStockAt;
+        if (variant) existing.variants = [variant].concat(existing.variants || []).filter(function (row, index, list) {
+          return list.findIndex(function (other) { return variantLabel(other) === variantLabel(row); }) === index;
+        });
+      } else {
+        next.unshift({
+          id: id || ('pos-' + Date.now()), sku: sku, name: name, brand: brand, category: category,
+          description: name, priceCents: priceCents, costCents: costRaw ? costCents : null,
+          lowStockAt: lowStockAt, variants: variant ? [variant] : [], stockQty: 0, locations: [],
+        });
+      }
+      commitBooks(next);
+      itemForm = null;
+      toast(ctx, 'ok', 'Saved on this register. Nothing was charged.');
+    }
+    if (!(ctx && ctx.live && ctx.api) || (itemForm && itemForm.id && !isUuid(itemForm.id))) {
+      localSave(itemForm && itemForm.id);
+      return;
+    }
+    if (itemForm && itemForm.id) payload.id = itemForm.id;
+    else payload.sku = sku;
+    ctx.api('/v1/shop/inventory', { method: 'POST', body: payload }).then(function (res) {
+      if (res && (res.ok || res.status === 201) && res.body && res.body.item) {
+        var saved = normalizeLive(res.body.item);
+        var next = cloneItems(books()).filter(function (row) { return row.id !== saved.id; });
+        next.unshift(saved);
+        commitBooks(next);
+        itemForm = null;
+        toast(ctx, 'ok', 'Saved to the catalog. Nothing was charged.');
+      } else if (res && res.demo) {
+        localSave(itemForm && itemForm.id);
+      } else {
+        var message = res && res.body && res.body.error && res.body.error.message;
+        toast(ctx, 'bad', message || 'The sandbox did not accept that item. Nothing was charged.');
+      }
+    });
+  }
+
+  function saveAdjust(ctx) {
+    if (!adjustForm) return;
+    var locationId = readValue('pos-adj-school') || 'waunakee';
+    var reason = readValue('pos-adj-reason') || 'received';
+    var qty = parseInt(readValue('pos-adj-qty'), 10);
+    var toLocationId = readValue('pos-adj-to');
+    var note = readValue('pos-adj-note').trim();
+    if (!qty || qty < 1) { toast(ctx, 'bad', 'Enter a quantity.'); return; }
+    var spec = { reason: reason, locationId: locationId, qty: qty };
+    if (reason === 'adjust') spec.delta = qty;
+    if (reason === 'transfer') spec.toLocationId = toLocationId;
+    var item = books().filter(function (row) { return row.id === adjustForm.itemId; })[0];
+    if (!item) return;
+    var applied = applyStockMove(item, spec);
+    if (!applied.ok) { toast(ctx, 'bad', applied.error); return; }
+    function localApply() {
+      var next = cloneItems(books());
+      next.forEach(function (row) {
+        if (row.id !== item.id || applied.skipped) return;
+        row.stockQty = applied.stockQty;
+        row.locations = applied.locations;
+      });
+      commitBooks(next);
+      adjustForm = null;
+      toast(ctx, 'ok', applied.skipped ? 'That item is not stock-tracked.' : 'Stock updated. Nothing was charged.');
+    }
+    if (!(ctx && ctx.live && ctx.api) || !isUuid(item.id)) {
+      localApply();
+      return;
+    }
+    var body = {
+      itemId: item.id, locationId: locationId, reason: reason, qty: qty, note: note,
+    };
+    if (reason === 'adjust') body.delta = qty;
+    if (reason === 'transfer') body.toLocationId = toLocationId;
+    ctx.api('/v1/shop/inventory/adjust', { method: 'POST', body: body }).then(function (res) {
+      if (res && res.ok && res.body && res.body.persisted) {
+        var next = cloneItems(books());
+        next.forEach(function (row) {
+          if (row.id !== item.id) return;
+          row.stockQty = res.body.stockQty;
+          row.locations = res.body.locations || row.locations;
+        });
+        commitBooks(next);
+        adjustForm = null;
+        toast(ctx, 'ok', 'Stock updated. Nothing was charged.');
+      } else if (res && res.demo) {
+        localApply();
+      } else {
+        var message = res && res.body && res.body.error && res.body.error.message;
+        toast(ctx, 'bad', message || 'Stock was not changed. Nothing was charged.');
+      }
+    });
+  }
+
+  function onInput(event) {
+    var id = event && event.target ? event.target.id : '';
+    if (id === 'pos-q') { productQuery = event.target.value; return true; }
+    if (id === 'pos-member-q') { memberQuery = event.target.value; return true; }
+    if (id === 'pos-inv-q') { invQuery = event.target.value; return true; }
+    if (id === 'pos-promo') { promoCode = event.target.value; return true; }
+    if (event.target && event.target.getAttribute && event.target.getAttribute('data-act') === 'pos-desk-one') {
+      setDeskStatus([event.target.getAttribute('data-id')], event.target.value);
+      return true;
+    }
+    if (id === 'pos-variant' || (event.target && event.target.getAttribute && event.target.getAttribute('data-act') === 'pos-variant')) {
+      picks[event.target.getAttribute('data-id')] = event.target.value;
+      return false;
+    }
+    return false;
+  }
+
+  function handle(act, el, ctx) {
+    if (!act || act.indexOf('pos-') !== 0) return false;
+    if (act === 'pos-tab') {
+      var nextTab = el.getAttribute('data-tab');
+      view = nextTab === 'inventory' || nextTab === 'fulfillment' ? nextTab : 'register';
+      itemForm = null;
+      adjustForm = null;
+      if (ctx && ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'pos-school') { saleSchool = el.getAttribute('data-id') || ''; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-pay') { payMethod = el.getAttribute('data-id') || 'cash'; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-guest') { buyer = { kind: 'guest', id: '' }; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-member') { buyer = { kind: 'member', id: el.getAttribute('data-id') || '' }; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-add') {
+      var id = el.getAttribute('data-id');
+      var item = books().filter(function (row) { return row.id === id; })[0];
+      if (!item) return true;
+      var variant = picks[id] || variantLabel((item.variants || [])[0]) || '';
+      var existing = cart.filter(function (line) { return line.itemId === id && line.variant === variant; })[0];
+      if (existing) existing.qty += 1;
+      else cart.push({ itemId: id, variant: variant, qty: 1 });
+      if (ctx && ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'pos-remove') {
+      cart.splice(Number(el.getAttribute('data-index')), 1);
+      if (ctx && ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'pos-checkout') { checkout(ctx); return true; }
+    if (act === 'pos-misc') { miscOpen = !miscOpen; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-misc-save') { saveMisc(ctx); return true; }
+    if (act === 'pos-desk-school') { deskSchool = el.getAttribute('data-id') || 'all'; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-desk-filter') { deskFilter = el.getAttribute('data-id') || 'open'; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-desk-check') {
+      var cid = el.getAttribute('data-id');
+      deskSelected[cid] = !deskSelected[cid];
+      if (ctx && ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'pos-desk-bulk') {
+      var ids = Object.keys(deskSelected).filter(function (id) { return deskSelected[id]; });
+      if (!ids.length) { toast(ctx, 'bad', 'Select a line first.'); return true; }
+      var status = readValue('pos-desk-bulk') || 'ordered';
+      setDeskStatus(ids, status);
+      toast(ctx, 'ok', 'Status saved. Nothing was charged.');
+      return true;
+    }
+    if (act === 'pos-inv-filter') { invFilter = el.getAttribute('data-id') || 'all'; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-new') {
+      itemForm = { brand: 'lvlup', category: 'Apparel', lowStockAt: 5, priceDollars: '', costDollars: '' };
+      adjustForm = null;
+      view = 'inventory';
+      if (ctx && ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'pos-edit') {
+      var edit = books().filter(function (row) { return row.id === el.getAttribute('data-id'); })[0];
+      if (!edit) return true;
+      var first = (edit.variants || [])[0] || {};
+      itemForm = {
+        id: edit.id, sku: edit.sku, name: edit.name, brand: edit.brand, category: edit.category,
+        priceDollars: (edit.priceCents / 100).toFixed(2),
+        costDollars: edit.costCents == null ? '' : (edit.costCents / 100).toFixed(2),
+        lowStockAt: edit.lowStockAt, size: first.size || '', color: first.color || '', rank: first.rank || '',
+      };
+      view = 'inventory';
+      if (ctx && ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'pos-item-cancel') { itemForm = null; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-item-save') { saveItem(ctx); return true; }
+    if (act === 'pos-adjust') { adjustForm = { itemId: el.getAttribute('data-id') }; itemForm = null; view = 'inventory'; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-adj-cancel') { adjustForm = null; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-adj-save') { saveAdjust(ctx); return true; }
+    if (act === 'pos-variant') { picks[el.getAttribute('data-id')] = el.value || el.getAttribute('data-variant') || ''; return true; }
+    return false;
+  }
+
+  function ownsHash(hash) {
+    return hash === '#pos' || hash === '#register' || hash === '#inventory' || hash === '#fulfillment';
+  }
+
+  function openHash(hash) {
+    if (hash === '#inventory') view = 'inventory';
+    else if (hash === '#fulfillment') view = 'fulfillment';
+    else view = 'register';
+    return true;
+  }
+
+  function openTab(next) {
+    if (next === 'inventory' || next === 'fulfillment') view = next;
+    else view = 'register';
+  }
+
+  function saveMisc(ctx) {
+    var desc = readValue('pos-misc-desc').trim();
+    var cents = dollarsToCents(readValue('pos-misc-amt'));
+    var locationId = readValue('pos-misc-school') || sellingSchool(ctx);
+    var cat = readValue('pos-misc-cat');
+    var note = readValue('pos-misc-note').trim();
+    if (!desc) { toast(ctx, 'bad', 'Add a description.'); return; }
+    if (cents == null || cents <= 0) { toast(ctx, 'bad', 'Enter an amount.'); return; }
+    var quote = quoteCart([{ priceCents: cents, qty: 1 }], null);
+    var lines = [{ name: desc, variant: cat ? (MISC_CATS.filter(function (row) { return row[0] === cat; })[0] || ['', ''])[1] : '', qty: 1, priceCents: cents }];
+    var live = ctx && ctx.live && ctx.api;
+    var member = buyer.kind === 'member' ? people(ctx).filter(function (p) { return p.id === buyer.id; })[0] : null;
+    function done(charged) {
+      miscOpen = false;
+      finishSale(ctx, lines, quote, locationId, charged, (note ? note + ' ' : '') + (charged ? 'Sandbox charge recorded.' : 'Misc charge preview. Nothing was charged.'));
+    }
+    if (live && payMethod === 'card' && member && isUuid(member.id)) {
+      ctx.api('/v1/pos/charge', { method: 'POST', body: {
+        memberId: member.id,
+        locationId: locationId,
+        paymentMethodId: 'pm_on_file',
+        lineItems: [{
+          kind: 'misc',
+          category: miscRevenue(cat, locationId),
+          description: desc,
+          amountCents: cents,
+          qty: 1,
+        }],
+      } }).then(function (res) {
+        if (!res || res.demo) { done(false); return; }
+        if (res.offline || !res.ok) {
+          var message = res && res.body && res.body.error && res.body.error.message;
+          toast(ctx, 'bad', message || 'The charge was not accepted. Nothing was charged.');
+          return;
+        }
+        done(!!(res.body && res.body.charged));
+      });
+      return;
+    }
+    done(false);
+  }
+
+  root.CrmPosDesk = {
+    page: page,
+    handle: handle,
+    ownsHash: ownsHash,
+    openHash: openHash,
+    openTab: openTab,
+    pull: pull,
+    onInput: onInput,
+    reset: reset,
+    quoteCart: quoteCart,
+    applySaleToStock: applySaleToStock,
+    planSale: planSale,
+    applyDeskStatuses: applyDeskStatuses,
+    deskCounts: deskCounts,
+    miscRevenue: miscRevenue,
+    applyStockMove: applyStockMove,
+    sampleItems: sampleItems,
+    locationStatus: locationStatus,
+  };
+})(typeof globalThis !== 'undefined' ? globalThis : this);

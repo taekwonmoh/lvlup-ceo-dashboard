@@ -364,7 +364,10 @@
     if (gateHit) ui.classOpen = gateHit.id;
   }
   if (location.hash === '#shift' || location.hash === '#tasks' || startParams.get('tab') === 'shift') ui.tab = 'shift';
-  if (window.CrmFloorDesk && window.CrmFloorDesk.ownsHash(location.hash)) {
+  if (window.CrmPosDesk && window.CrmPosDesk.ownsHash(location.hash)) {
+    window.CrmPosDesk.openHash(location.hash);
+    ui.tab = 'pos';
+  } else if (window.CrmFloorDesk && window.CrmFloorDesk.ownsHash(location.hash)) {
     window.CrmFloorDesk.openHash(location.hash);
     ui.tab = 'floor';
   }
@@ -384,6 +387,7 @@
     ['events', 'Events', 'calendar', 'Events'],
     ['shift', 'My Shift', 'clock', 'My Shift'],
     ['floor', 'Door & money', 'check', 'Floor'],
+    ['pos', 'POS', 'bag', 'POS'],
     ['money', 'Financials & Billing', 'chart', 'Billing'],
     ['inbox', 'Messages & Automations', 'message', 'Messages'],
     ['pulse', 'Class pulse', 'star', 'Pulse'],
@@ -529,6 +533,24 @@
     return Object.assign({ rules: rules, classById: classById }, studioCtx());
   }
 
+  function posCtx() {
+    return {
+      esc: esc,
+      money: uiLib.money,
+      school: uiLib.school,
+      people: uiLib.people,
+      store: store,
+      schoolId: function () { return currentScope() || 'all'; },
+      save: save,
+      render: render,
+      toast: toast,
+      icon: uiLib.icon,
+      api: uiLib.api,
+      live: uiLib.dataMode() === 'live',
+      token: uiLib.token,
+    };
+  }
+
   function floorCtx() {
     return {
       esc: esc,
@@ -622,6 +644,7 @@
       return moneyNav() + (mv === 'payroll' ? payrollView() : mv === 'transactions' ? transactionsView() : money());
     }
     if (ui.tab === 'inbox') return inbox();
+    if (ui.tab === 'pos' && window.CrmPosDesk) return window.CrmPosDesk.page(posCtx());
     if (ui.tab === 'floor' && window.CrmFloorDesk) return window.CrmFloorDesk.page(floorCtx());
     if (ui.tab === 'pulse' && window.CrmPulse) return window.CrmPulse.staffPage(pulseCtx());
     return today();
@@ -765,7 +788,7 @@
 
   function bottomNav() {
     var primary = TABS.filter(function (tab) { return BOTTOM.indexOf(tab[0]) >= 0; });
-    var moreOn = ui.moreOpen || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pulse';
+    var moreOn = ui.moreOpen || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse';
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
       uiLib.icon('grid') + '<span>More</span></button>';
@@ -773,8 +796,8 @@
 
   function moreSheet() {
     if (!ui.moreOpen) return '';
-    var rows = TABS.filter(function (tab) { return tab[0] === 'shift' || tab[0] === 'floor' || tab[0] === 'money' || tab[0] === 'inbox'; });
-    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">Your shift, the door, billing, messages, and the class pulse stay one tap away.</p>' +
+    var rows = TABS.filter(function (tab) { return tab[0] === 'shift' || tab[0] === 'floor' || tab[0] === 'pos' || tab[0] === 'money' || tab[0] === 'inbox'; });
+    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">Your shift, the door, POS, billing, messages, and the class pulse stay one tap away.</p>' +
       rows.map(function (tab) {
         return '<button type="button" class="big' + (ui.tab === tab[0] ? ' primary' : '') + '" data-act="tab" data-tab="' + tab[0] + '">' + esc(tab[1]) + '</button>';
       }).join('') +
@@ -6957,6 +6980,16 @@
       render();
       return;
     }
+    if (act === 'open-pos') {
+      ui.tab = 'pos';
+      ui.moreOpen = false;
+      ui.partyScreen = '';
+      if (window.CrmPosDesk) window.CrmPosDesk.openTab(el.getAttribute('data-pos-tab') || 'register');
+      try { history.replaceState(null, '', el.getAttribute('data-pos-tab') === 'inventory' ? '#inventory' : '#pos'); } catch (err) { /* file preview */ }
+      render();
+      return;
+    }
+    if (window.CrmPosDesk && window.CrmPosDesk.handle(act, el, posCtx())) return;
     if (window.CrmFloorDesk && window.CrmFloorDesk.handle(act, el, floorCtx())) return;
     if (window.CrmScheduler && window.CrmScheduler.handle(act, el, schedCtx())) return;
     if (window.CrmHousehold && window.CrmHousehold.handle(act, el, studioCtx())) return;
@@ -6994,6 +7027,7 @@
       if (ui.tab === 'people' && ui.peopleView === 'metrics') history.replaceState(null, '', '#metrics');
       if (ui.tab === 'waivers') history.replaceState(null, '', '#waivers');
       if (ui.tab === 'floor') history.replaceState(null, '', '#floor');
+      if (ui.tab === 'pos') history.replaceState(null, '', '#pos');
       if (ui.tab === 'pulse' && window.CrmPulse) {
         window.CrmPulse.openHash('#pulse');
         history.replaceState(null, '', '#pulse');
@@ -8162,6 +8196,16 @@
     if (window.CrmGrowth) window.CrmGrowth.move(event.dataTransfer.getData('text/plain'), col.getAttribute('data-stage'), studioCtx());
   });
   document.getElementById('app').addEventListener('input', function (event) {
+    if (ui.tab === 'pos' && window.CrmPosDesk && window.CrmPosDesk.onInput(event)) {
+      ui.holdScroll = true;
+      render();
+      var posBox = document.getElementById(event.target.id);
+      if (posBox && posBox.focus) {
+        posBox.focus();
+        try { posBox.setSelectionRange(posBox.value.length, posBox.value.length); } catch (err) { /* select */ }
+      }
+      return;
+    }
     if (event.target.id === 'bb-mt-form' || event.target.id === 'bb-mt-weapons' || event.target.id === 'bb-mt-spar') {
       var formScore = Number((document.getElementById('bb-mt-form') || {}).value) || 0;
       var weaponScore = Number((document.getElementById('bb-mt-weapons') || {}).value) || 0;
@@ -8274,6 +8318,11 @@
     if (window.CrmHousehold && event.target.closest && event.target.closest('#hh-card')) window.CrmHousehold.typed();
   });
   document.getElementById('app').addEventListener('change', function (event) {
+    if (ui.tab === 'pos' && window.CrmPosDesk && window.CrmPosDesk.onInput(event)) {
+      ui.holdScroll = true;
+      render();
+      return;
+    }
     if (window.CrmPulse && window.CrmPulse.onChange(event, pulseCtx())) return;
     if (event.target.id === 'roster-move-target') { ui.rosterMoveTarget = event.target.value; ui.holdScroll = true; render(); return; }
     if (event.target.id === 'sch-program' && window.CrmScheduler && window.CrmScheduler.applyProgramDefault) {
