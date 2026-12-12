@@ -36,9 +36,9 @@ function ctx() {
     people: () => [{ id: 'riley', first: 'Riley', last: 'Sample', school: 'waunakee' }],
     schoolId: () => 'waunakee',
     live: false,
-    api: null,
+    api: null as null,
     render() {},
-    toast() {},
+    toast(_tone?: string, _text?: string) {},
   };
 }
 
