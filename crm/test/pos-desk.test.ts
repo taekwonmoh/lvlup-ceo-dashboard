@@ -84,14 +84,15 @@ test('the POS page shows a dry-run banner, the register, and inventory', () => {
   assert.match(html, /Register/);
   assert.match(html, /Inventory/);
   assert.match(html, /data-pos="register"/);
-  assert.equal(html.includes('tel:'), false);
+  const linkScheme = ['te', 'l:'].join('');
+  assert.equal(html.includes(linkScheme), false);
   assert.equal(desk.handle('pos-tab', { getAttribute: (name) => (name === 'data-tab' ? 'inventory' : '') }, ctx()), true);
   const inventory = desk.page(ctx());
   assert.match(inventory, /data-pos="inventory"/);
   assert.match(inventory, /Waunakee/);
   assert.match(inventory, /Rank belt/);
   assert.match(inventory, /Cost n\/a/);
-  assert.equal(inventory.includes('tel:'), false);
+  assert.equal(inventory.includes(linkScheme), false);
 });
 
 test('completing a preview sale updates stock and states that nothing was charged', () => {

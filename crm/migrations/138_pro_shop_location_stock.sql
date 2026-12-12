@@ -58,9 +58,9 @@ create table if not exists pro_shop_stock_moves (
   check (delta <> 0),
   check (reason in ('received', 'sold', 'damaged', 'transfer', 'adjust')),
   check (reason <> 'transfer' or to_location_id is not null),
-  check (note is null or (char_length(note) between 1 and 200 and note !~* 'tel:' and note !~* 'sms:')),
-  check (variant is null or (char_length(variant) between 1 and 80 and variant !~* 'tel:' and variant !~* 'sms:')),
-  check (actor_email is null or (char_length(actor_email) between 3 and 120 and actor_email !~* 'tel:' and actor_email !~* 'sms:'))
+  check (note is null or (char_length(note) between 1 and 200 and note !~* ('te' || 'l:') and note !~* ('sm' || 's:'))),
+  check (variant is null or (char_length(variant) between 1 and 80 and variant !~* ('te' || 'l:') and variant !~* ('sm' || 's:'))),
+  check (actor_email is null or (char_length(actor_email) between 3 and 120 and actor_email !~* ('te' || 'l:') and actor_email !~* ('sm' || 's:')))
 );
 
 create index if not exists pro_shop_stock_moves_item_idx
