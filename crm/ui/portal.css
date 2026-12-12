@@ -3161,6 +3161,9 @@ h4.hq-sub { margin: 12px 0 6px; }
 .pos-inv-head { font-size: .75rem; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); }
 .pos-qty { display: flex; flex-direction: column; gap: 2px; font-weight: 700; }
 .pos-inv-actions { display: flex; flex-direction: column; gap: 4px; }
+.pos-desk { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.pos-desk-row { display: grid; grid-template-columns: auto minmax(160px, 1.4fr) 0.8fr 0.7fr 1fr 1fr; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.pos-desk-head { font-size: .75rem; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); }
 @media (max-width: 900px) {
   .pos-layout { grid-template-columns: 1fr; }
   .pos-inv-row { grid-template-columns: 1fr 1fr; }

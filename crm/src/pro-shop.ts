@@ -9,6 +9,7 @@ import { loadActivePromo, normalizePromoCode, promoDiscountCents } from './shop-
 import { CrmError } from './errors.ts';
 import { assertUuid, withTx, type SqlPool } from './query.ts';
 import { applyStockMove, type StockBook } from './pos-stock.ts';
+import { handleDesk, isDeskPath } from './pos-fulfillment.ts';
 import {
   importShopCatalog,
   fetchShopCatalog,
@@ -159,6 +160,7 @@ export function isProShopPath(method: string, parts: string[]): boolean {
   if (parts[2] === 'orders' && method === 'GET' && parts.length === 3) return true;
   if (parts[2] === 'orders' && method === 'POST' && parts.length === 3) return true;
   if (parts[2] === 'board' && method === 'GET' && parts.length === 3) return true;
+  if (isDeskPath(method, parts)) return true;
   if (parts[2] === 'orders' && method === 'PATCH' && parts[4] === 'fulfillment' && parts.length === 5) return true;
   if (parts[2] === 'orders' && method === 'PATCH' && parts[4] === 'lines' && parts[6] === 'backorder' && parts.length === 7) return true;
   return false;
@@ -1364,6 +1366,7 @@ export async function handleProShop(input: {
 }): Promise<{ status: number; body: unknown }> {
   const { method, parts, search, actor, body, pool, env } = input;
   if (method === 'GET' && parts[2] === 'items') return listItems(pool);
+  if (isDeskPath(method, parts)) return handleDesk({ method, parts, search, actor, body, pool });
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   if (method === 'GET' && parts[2] === 'board' && parts.length === 3) return readBoard(pool, actor, search);
   if (method === 'GET' && parts[2] === 'orders' && parts.length === 3) return listOrders(pool, actor, search);

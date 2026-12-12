@@ -26,6 +26,10 @@ const desk = (globalThis as typeof globalThis & {
     sampleItems: () => Array<{ id: string; stockQty: number | null; locations: Array<{ locationId: string; qty: number }> }>;
     ownsHash: (hash: string) => boolean;
     openHash: (hash: string) => boolean;
+    planSale: (items: Array<Record<string, unknown>>, locationId: string, lines: Array<{ itemId: string; qty: number; variant?: string }>) => { ok: boolean; items: Array<Record<string, unknown>>; short: Array<{ qty: number }>; error: string };
+    applyDeskStatuses: (lines: Array<{ id: string; status: string; itemId: string; locationId: string; qty: number }>, ids: string[], status: string, actor: string, at: string) => { lines: Array<{ id: string; status: string }>; received: Array<{ itemId: string; qty: number }> };
+    deskCounts: (lines: Array<{ status: string }>) => Record<string, number>;
+    miscRevenue: (cat: string, locationId: string) => string;
   };
 }).CrmPosDesk;
 
@@ -113,9 +117,59 @@ test('the staff nav has a top-level POS item and the old spots link to it', () =
   assert.match(staffJs, /act === 'open-pos'/);
   assert.match(staffHtml, /pos-desk\.js/);
   assert.match(floorJs, /Open POS inventory/);
+  assert.match(floorJs, /Open POS fulfillment/);
   assert.match(profileJs, /Open the POS register/);
   assert.equal(desk.ownsHash('#inventory'), true);
+  assert.equal(desk.ownsHash('#fulfillment'), true);
   assert.equal(desk.ownsHash('#pos'), true);
   assert.equal(desk.ownsHash('#proshop'), false);
   assert.equal(desk.openHash('#inventory'), true);
+});
+
+test('a short sale keeps the pieces on hand and queues the rest to order', () => {
+  const before = desk.sampleItems();
+  const planned = desk.planSale(before, 'waunakee', [{ itemId: 'pos-tee', qty: 8, variant: 'YM / Navy' }]);
+  assert.equal(planned.ok, true);
+  assert.equal(planned.short.length, 1);
+  assert.equal(planned.short[0].qty, 2);
+  const tee = planned.items.find(row => row.id === 'pos-tee') as { stockQty: number; locations: Array<{ locationId: string; qty: number }> };
+  assert.equal(tee.locations.find(row => row.locationId === 'waunakee')?.qty, 0);
+  assert.equal(tee.stockQty, 12);
+});
+
+test('received adds stock once, and picked up closes the line', () => {
+  const lines = [
+    { id: 'desk-tee', status: 'needs_ordering', itemId: 'pos-tee', locationId: 'waunakee', qty: 2 },
+    { id: 'desk-uni', status: 'ready_for_pickup', itemId: '', locationId: 'deforest', qty: 1 },
+  ];
+  const received = desk.applyDeskStatuses(lines, ['desk-tee'], 'received', 'Front desk', '2026-12-12');
+  assert.equal(received.lines.find(row => row.id === 'desk-tee')?.status, 'received');
+  assert.equal(received.received.length, 1);
+  assert.equal(received.received[0].qty, 2);
+  const again = desk.applyDeskStatuses(received.lines as typeof lines, ['desk-tee'], 'received', 'Front desk', '2026-12-12');
+  assert.equal(again.received.length, 0);
+  const closed = desk.applyDeskStatuses(lines, ['desk-uni'], 'picked_up', 'Front desk', '2026-12-12');
+  assert.equal(closed.lines.find(row => row.id === 'desk-uni')?.status, 'picked_up');
+  assert.equal(desk.deskCounts(closed.lines).picked_up, 1);
+  assert.equal(desk.deskCounts(closed.lines).open, 1);
+});
+
+test('the fulfillment tab lists open lines and a misc charge stays a dry run', () => {
+  desk.reset();
+  assert.equal(desk.handle('pos-tab', { getAttribute: (name) => (name === 'data-tab' ? 'fulfillment' : '') }, ctx()), true);
+  const html = desk.page(ctx());
+  assert.match(html, /data-pos="fulfillment"/);
+  assert.match(html, /Needs ordering/);
+  assert.match(html, /Riley Sample/);
+  assert.match(html, /Ready for pickup/);
+  assert.equal(html.includes(['te', 'l:'].join('')), false);
+  desk.reset();
+  assert.equal(desk.handle('pos-misc', { getAttribute: () => '' }, ctx()), true);
+  const misc = desk.page(ctx());
+  assert.match(misc, /Misc charge/);
+  assert.match(misc, /Replacement card/);
+  assert.match(misc, /never charges a card/);
+  assert.equal(desk.miscRevenue('event', 'goninjaW'), 'gn_events');
+  assert.equal(desk.miscRevenue('private_lesson', 'waunakee'), 'private_lessons');
+  assert.equal(desk.miscRevenue('replacement_card', 'verona'), 'retail');
 });

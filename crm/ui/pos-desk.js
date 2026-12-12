@@ -73,6 +73,30 @@
     },
   ];
 
+  var DESK_STATUSES = [
+    ['needs_ordering', 'Needs ordering'],
+    ['ordered', 'Ordered'],
+    ['received', 'Received'],
+    ['ready_for_pickup', 'Ready for pickup'],
+    ['picked_up', 'Picked up'],
+    ['canceled', 'Canceled'],
+  ];
+  var MISC_CATS = [
+    ['', 'No category'],
+    ['event', 'Event'],
+    ['private_lesson', 'Private lesson'],
+    ['replacement_card', 'Replacement card'],
+    ['other', 'Other'],
+  ];
+  var SEED_DESK = [
+    { id: 'desk-tee', buyerName: 'Riley Sample', itemName: 'LVLUP Team Tee', variant: 'YM / Navy', locationId: 'waunakee', soldOn: '2026-12-11', status: 'needs_ordering', note: 'Sold with none of this size on the shelf.', kind: 'sold_short', qty: 1, itemId: 'pos-tee', actor: 'Front desk', statusAt: '2026-12-11' },
+    { id: 'desk-belt', buyerName: 'Guest', itemName: 'Rank belt', variant: 'Yellow', locationId: 'verona', soldOn: '2026-12-10', status: 'ordered', note: 'Size on order.', kind: 'size', qty: 1, itemId: 'pos-belt', actor: 'Front desk', statusAt: '2026-12-10' },
+    { id: 'desk-spar', buyerName: 'Avery Sample', itemName: 'Sparring Gear Kit', variant: 'Youth', locationId: 'eastmad', soldOn: '2026-12-09', status: 'received', note: 'Special order arrived.', kind: 'special', qty: 1, itemId: 'pos-spar', actor: 'Front desk', statusAt: '2026-12-09' },
+    { id: 'desk-uni', buyerName: 'Riley Sample', itemName: 'Student uniform', variant: 'YS', locationId: 'deforest', soldOn: '2026-12-08', status: 'ready_for_pickup', note: 'Waiting at the desk.', kind: 'uniform', qty: 1, itemId: '', actor: 'Front desk', statusAt: '2026-12-08' },
+    { id: 'desk-camp', buyerName: 'Guest', itemName: 'Camp shirt', variant: 'AS', locationId: 'goninjaW', soldOn: '2026-12-01', status: 'picked_up', note: '', kind: 'event', qty: 1, itemId: '', actor: 'Front desk', statusAt: '2026-12-02' },
+    { id: 'desk-bo', buyerName: 'Avery Sample', itemName: 'Bo staff', variant: '5 foot', locationId: 'goninjaV', soldOn: '2026-12-02', status: 'canceled', note: 'Family changed the order.', kind: 'special', qty: 1, itemId: '', actor: 'Front desk', statusAt: '2026-12-03' },
+  ];
+
   var view = 'register';
   var productQuery = '';
   var memberQuery = '';
@@ -92,6 +116,11 @@
   var picks = {};
   var promos = [SAMPLE_PROMO];
   var saleNote = '';
+  var deskLines = cloneItems(SEED_DESK);
+  var deskFilter = 'open';
+  var deskSchool = 'all';
+  var deskSelected = {};
+  var miscOpen = false;
 
   function cloneItems(rows) {
     return JSON.parse(JSON.stringify(rows));
@@ -121,6 +150,11 @@
     picks = {};
     promos = [SAMPLE_PROMO];
     saleNote = '';
+    deskLines = cloneItems(SEED_DESK);
+    deskFilter = 'open';
+    deskSchool = 'all';
+    deskSelected = {};
+    miscOpen = false;
   }
 
   function books() {
@@ -190,6 +224,99 @@
       }
     }
     return { subtotalCents: subtotal, discountCents: discount, totalCents: subtotal - discount, charged: false };
+  }
+
+  function onHand(item, locationId) {
+    if (!item || (item.stockQty == null && !(item.locations || []).length)) return null;
+    var row = (item.locations || []).filter(function (l) { return l.locationId === locationId; })[0];
+    if (row) return row.qty;
+    if (!(item.locations || []).length) return item.stockQty;
+    var pool = unassigned(item);
+    return pool > 0 ? pool : 0;
+  }
+
+  /** Sell only what the school has. The rest is a fulfillment line. Untracked items are not queued. */
+  function planSale(source, locationId, lines) {
+    var next = cloneItems(source);
+    var short = [];
+    var i;
+    for (i = 0; i < (lines || []).length; i += 1) {
+      var line = lines[i];
+      var item = next.filter(function (row) { return row.id === line.itemId; })[0];
+      if (!item) return { ok: false, items: source, short: [], error: 'Unknown item.' };
+      var have = onHand(item, locationId);
+      var qty = line.qty || 1;
+      if (have == null) continue;
+      var take = Math.min(Math.max(0, have), qty);
+      if (take > 0) {
+        var applied = applyStockMove(item, { reason: 'sold', locationId: locationId, qty: take });
+        if (!applied.ok) return { ok: false, items: source, short: [], error: applied.error || 'Not enough on hand.' };
+        if (!applied.skipped) {
+          item.stockQty = applied.stockQty;
+          item.locations = applied.locations;
+        }
+      }
+      if (qty > take) {
+        short.push({
+          itemId: item.id,
+          name: item.name,
+          variant: line.variant || '',
+          qty: qty - take,
+          kind: item.category === 'Uniforms' ? 'uniform' : 'sold_short',
+        });
+      }
+    }
+    return { ok: true, items: next, short: short, error: '' };
+  }
+
+  function deskStatusLabel(status) {
+    var row = DESK_STATUSES.filter(function (pair) { return pair[0] === status; })[0];
+    return row ? row[1] : status;
+  }
+
+  function deskOpen(status) {
+    return status !== 'picked_up' && status !== 'canceled';
+  }
+
+  function deskCounts(lines) {
+    var counts = { open: 0 };
+    DESK_STATUSES.forEach(function (pair) { counts[pair[0]] = 0; });
+    (lines || []).forEach(function (line) {
+      counts[line.status] = (counts[line.status] || 0) + 1;
+      if (deskOpen(line.status)) counts.open += 1;
+    });
+    return counts;
+  }
+
+  function applyDeskStatuses(lines, ids, status, actor, at) {
+    var want = {};
+    (ids || []).forEach(function (id) { want[id] = true; });
+    var received = [];
+    var next = (lines || []).map(function (line) {
+      if (!want[line.id] || !deskOpen(line.status) || line.status === status) return line;
+      if (status === 'received' && line.itemId) {
+        received.push({ itemId: line.itemId, locationId: line.locationId, qty: line.qty || 1 });
+      }
+      return {
+        id: line.id, buyerName: line.buyerName, itemName: line.itemName, variant: line.variant,
+        locationId: line.locationId, soldOn: line.soldOn, status: status, note: line.note, kind: line.kind,
+        qty: line.qty, itemId: line.itemId, actor: actor, statusAt: at,
+      };
+    });
+    return { lines: next, received: received };
+  }
+
+  function miscRevenue(cat, locationId) {
+    var gn = String(locationId || '').indexOf('goninja') === 0;
+    if (cat === 'event') return gn ? 'gn_events' : 'events';
+    if (cat === 'private_lesson') return 'private_lessons';
+    return gn ? 'gn_retail' : 'retail';
+  }
+
+  function buyerLabel(ctx) {
+    if (buyer.kind !== 'member') return 'Guest';
+    var row = people(ctx).filter(function (p) { return p.id === buyer.id; })[0];
+    return row ? (row.first + ' ' + row.last) : 'Guest';
   }
 
   /**
@@ -332,7 +459,7 @@
       var on = view === id;
       return '<button type="button" role="tab" class="' + (on ? 'on' : '') + '" data-act="pos-tab" data-tab="' + id + '" aria-selected="' + (on ? 'true' : 'false') + '">' + esc(label) + '</button>';
     }
-    return '<div class="segment cols-2" role="tablist" aria-label="POS">' + tab('register', 'Register') + tab('inventory', 'Inventory') + '</div>';
+    return '<div class="segment cols-3" role="tablist" aria-label="POS">' + tab('register', 'Register') + tab('fulfillment', 'Fulfillment') + tab('inventory', 'Inventory') + '</div>';
   }
 
   function stockBadge(status, esc) {
@@ -425,6 +552,8 @@
       '<p class="meta">Sale for ' + esc(who) + '</p>' +
       '<div class="chips" role="group" aria-label="Payment">' + pay('cash', 'Cash') + pay('card', 'Card on file') + pay('preview', 'Preview') + '</div>' +
       '<button type="button" class="big primary" data-act="pos-checkout"' + (lines.length ? '' : ' disabled') + '>Complete sale</button>' +
+      '<button type="button" class="big" data-act="pos-misc">' + (miscOpen ? 'Hide misc charge' : 'Misc charge') + '</button>' +
+      miscForm(ctx) +
       (saleNote ? '<p class="meta">' + esc(saleNote) + '</p>' : '') +
       '<p class="meta">Cash and Preview do not call the processor. Card on file uses the gated POS charge, which returns without charging while the flag is off.</p>' +
       '</div></div>' + receiptHtml + '</section>';
@@ -541,13 +670,129 @@
       '<p class="meta">Received, sold, damaged, and adjust change the count. Transfer moves pieces between schools and keeps the company total. Nothing is charged.</p></form>';
   }
 
+  function queueShort(ctx, locationId, short) {
+    if (!short || !short.length) return;
+    var who = buyerLabel(ctx);
+    short.forEach(function (line) {
+      deskLines.unshift({
+        id: 'desk-' + line.itemId + '-' + deskLines.length,
+        buyerName: who,
+        itemName: line.name,
+        variant: line.variant || '',
+        locationId: locationId,
+        soldOn: '2026-12-12',
+        status: 'needs_ordering',
+        note: 'Sold with none left at this school.',
+        kind: line.kind || 'sold_short',
+        qty: line.qty,
+        itemId: line.itemId,
+        actor: 'Front desk',
+        statusAt: '2026-12-12',
+      });
+    });
+  }
+
+  function receiveStock(adds) {
+    if (!adds || !adds.length) return;
+    var next = cloneItems(books());
+    adds.forEach(function (add) {
+      var item = next.filter(function (row) { return row.id === add.itemId; })[0];
+      if (!item) return;
+      var applied = applyStockMove(item, { reason: 'received', locationId: add.locationId, qty: add.qty });
+      if (applied.ok && !applied.skipped) {
+        item.stockQty = applied.stockQty;
+        item.locations = applied.locations;
+      }
+    });
+    commitBooks(next);
+  }
+
+  function setDeskStatus(ids, status) {
+    var updated = applyDeskStatuses(deskLines, ids, status, 'Front desk', '2026-12-12');
+    deskLines = updated.lines;
+    receiveStock(updated.received);
+    deskSelected = {};
+    return updated;
+  }
+
+  function miscForm(ctx) {
+    if (!miscOpen) return '';
+    var esc = ctx.esc;
+    var schools = SCHOOLS.map(function (row) {
+      var on = row[0] === sellingSchool(ctx);
+      return '<option value="' + esc(row[0]) + '"' + (on ? ' selected' : '') + '>' + esc(row[1]) + '</option>';
+    }).join('');
+    var cats = MISC_CATS.map(function (row) {
+      return '<option value="' + esc(row[0]) + '">' + esc(row[1]) + '</option>';
+    }).join('');
+    return '<form class="card inv-form" aria-label="Misc charge"><h3>Misc charge</h3>' +
+      '<label>Description<input id="pos-misc-desc" placeholder="Replacement card" autocomplete="off"></label>' +
+      '<div class="inv-grid"><label>Amount, dollars<input id="pos-misc-amt" inputmode="decimal" placeholder="15.00"></label>' +
+      '<label>School<select id="pos-misc-school">' + schools + '</select></label>' +
+      '<label>Category<select id="pos-misc-cat">' + cats + '</select></label></div>' +
+      '<label>Note<input id="pos-misc-note" placeholder="Optional" autocomplete="off"></label>' +
+      '<p class="meta">Sale for ' + esc(buyerLabel(ctx)) + '. Uses the same payment choice as the cart. Nothing is charged while POS charging is off.</p>' +
+      '<button type="button" class="big primary" data-act="pos-misc-save">Save misc charge</button></form>';
+  }
+
+  function fulfillmentPage(ctx) {
+    var esc = ctx.esc;
+    var schoolRows = deskLines.filter(function (line) {
+      return deskSchool === 'all' || line.locationId === deskSchool;
+    });
+    var counts = deskCounts(schoolRows);
+    var visible = schoolRows.filter(function (line) {
+      if (deskFilter === 'open') return deskOpen(line.status);
+      if (deskFilter === 'all') return true;
+      return line.status === deskFilter;
+    });
+    var countPills = DESK_STATUSES.map(function (pair) {
+      return '<div class="kpi"><span>' + esc(pair[1]) + '</span><strong>' + (counts[pair[0]] || 0) + '</strong></div>';
+    }).join('');
+    var schoolChips = '<button type="button" class="chip' + (deskSchool === 'all' ? ' on' : '') + '" data-act="pos-desk-school" data-id="all">All schools</button>' +
+      SCHOOLS.map(function (row) {
+        var on = deskSchool === row[0];
+        return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pos-desk-school" data-id="' + esc(row[0]) + '">' + esc(row[1]) + '</button>';
+      }).join('');
+    var statusChips = '<button type="button" class="chip' + (deskFilter === 'open' ? ' on' : '') + '" data-act="pos-desk-filter" data-id="open">Open</button>' +
+      '<button type="button" class="chip' + (deskFilter === 'all' ? ' on' : '') + '" data-act="pos-desk-filter" data-id="all">All</button>' +
+      DESK_STATUSES.map(function (pair) {
+        var on = deskFilter === pair[0];
+        return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pos-desk-filter" data-id="' + pair[0] + '">' + esc(pair[1]) + '</button>';
+      }).join('');
+    var bulk = '<div class="split"><label>Mark selected<select id="pos-desk-bulk">' + DESK_STATUSES.map(function (pair) {
+      return '<option value="' + pair[0] + '">' + esc(pair[1]) + '</option>';
+    }).join('') + '</select></label><button type="button" class="big" data-act="pos-desk-bulk">Apply to selected</button></div>';
+    var rows = visible.length ? visible.map(function (line) {
+      var checked = deskSelected[line.id] ? ' checked' : '';
+      var options = DESK_STATUSES.map(function (pair) {
+        return '<option value="' + pair[0] + '"' + (line.status === pair[0] ? ' selected' : '') + '>' + esc(pair[1]) + '</option>';
+      }).join('');
+      return '<div class="pos-desk-row"><label><input type="checkbox" data-act="pos-desk-check" data-id="' + esc(line.id) + '"' + checked + '></label>' +
+        '<span><strong>' + esc(line.buyerName) + '</strong><div class="meta">' + esc(line.itemName) + (line.variant ? ' · ' + esc(line.variant) : '') + ' × ' + line.qty + '</div></span>' +
+        '<span>' + esc(schoolName(line.locationId)) + '</span>' +
+        '<span>' + esc(line.soldOn) + '</span>' +
+        '<span><select data-act="pos-desk-one" data-id="' + esc(line.id) + '"' + (deskOpen(line.status) ? '' : ' disabled') + '>' + options + '</select>' +
+        '<div class="meta">' + esc(line.actor || 'Front desk') + ' · ' + esc(line.statusAt) + '</div></span>' +
+        '<span class="meta">' + esc(line.note || '') + '</span></div>';
+    }).join('') : '<p class="quiet">No lines in this filter.</p>';
+    return '<section class="pos-fulfillment" aria-label="Fulfillment">' +
+      '<p class="lede">Lines still to order, receive, or hand over. A name only — no contact details.</p>' +
+      '<div class="kpis shop-counts">' + countPills + '</div>' +
+      '<div class="chips">' + schoolChips + '</div>' +
+      '<div class="chips">' + statusChips + '</div>' +
+      bulk +
+      '<div class="pos-desk"><div class="pos-desk-row pos-desk-head"><span></span><span>Member or guest</span><span>School</span><span>Sold</span><span>Status</span><span>Note</span></div>' +
+      rows + '</div></section>';
+  }
+
   function page(ctx) {
     var esc = ctx.esc;
     pull(ctx);
     return '<div class="pos-page" data-pos="' + esc(view) + '"><h1>POS</h1>' +
-      '<p class="lede">Pro shop register and inventory for every school.</p>' +
+      '<p class="lede">Register, fulfillment, and inventory for every school.</p>' +
       banner() + tabs(esc) +
-      (view === 'inventory' ? inventoryPage(ctx) : registerPage(ctx)) +
+      (view === 'inventory' ? inventoryPage(ctx) : view === 'fulfillment' ? fulfillmentPage(ctx) : registerPage(ctx)) +
       '</div>';
   }
 
@@ -647,19 +892,21 @@
     }
     var locationId = sellingSchool(ctx);
     var quote = currentQuote();
-    var stockLines = lines.map(function (line) { return { itemId: line.itemId, qty: line.qty }; });
-    var applied = applySaleToStock(books(), locationId, stockLines);
+    var stockLines = lines.map(function (line) { return { itemId: line.itemId, qty: line.qty, variant: line.variant }; });
+    var applied = planSale(books(), locationId, stockLines);
     if (!applied.ok) {
       saleNote = applied.error || 'Not enough on hand.';
       toast(ctx, 'bad', saleNote);
       return;
     }
+    var shortNote = applied.short.length ? ' Short sizes are on Fulfillment as Needs ordering.' : '';
     var live = ctx && ctx.live && ctx.api;
     var member = buyer.kind === 'member' ? people(ctx).filter(function (p) { return p.id === buyer.id; })[0] : null;
     function afterCharge(charged) {
       if (!live) {
         commitBooks(applied.items);
-        finishSale(ctx, lines, quote, locationId, false, 'Preview sale. Nothing was charged.');
+        queueShort(ctx, locationId, applied.short);
+        finishSale(ctx, lines, quote, locationId, false, 'Preview sale. Nothing was charged.' + shortNote);
         return;
       }
       var pending = lines.length;
@@ -673,9 +920,10 @@
           return;
         }
         commitBooks(applied.items);
-        finishSale(ctx, lines, quote, locationId, charged, charged
+        queueShort(ctx, locationId, applied.short);
+        finishSale(ctx, lines, quote, locationId, charged, (charged
           ? 'Sandbox charge recorded. School stock was updated. This page did not add a gateway call of its own.'
-          : 'Nothing was charged. School stock was updated.');
+          : 'Nothing was charged. School stock was updated.') + shortNote);
       }
       lines.forEach(function (line) {
         var item = books().filter(function (row) { return row.id === line.itemId; })[0];
@@ -683,11 +931,14 @@
           doneOne();
           return;
         }
+        var shortRow = (applied.short || []).filter(function (row) { return row.itemId === line.itemId; })[0];
+        var take = line.qty - (shortRow ? shortRow.qty : 0);
+        if (take < 1) { doneOne(); return; }
         ctx.api('/v1/shop/inventory/adjust', { method: 'POST', body: {
           itemId: item.id,
           locationId: locationId,
           reason: 'sold',
-          qty: line.qty,
+          qty: take,
           variant: line.variant || '',
           note: 'POS register',
         } }).then(function (res) {
@@ -876,6 +1127,10 @@
     if (id === 'pos-member-q') { memberQuery = event.target.value; return true; }
     if (id === 'pos-inv-q') { invQuery = event.target.value; return true; }
     if (id === 'pos-promo') { promoCode = event.target.value; return true; }
+    if (event.target && event.target.getAttribute && event.target.getAttribute('data-act') === 'pos-desk-one') {
+      setDeskStatus([event.target.getAttribute('data-id')], event.target.value);
+      return true;
+    }
     if (id === 'pos-variant' || (event.target && event.target.getAttribute && event.target.getAttribute('data-act') === 'pos-variant')) {
       picks[event.target.getAttribute('data-id')] = event.target.value;
       return false;
@@ -886,7 +1141,8 @@
   function handle(act, el, ctx) {
     if (!act || act.indexOf('pos-') !== 0) return false;
     if (act === 'pos-tab') {
-      view = el.getAttribute('data-tab') === 'inventory' ? 'inventory' : 'register';
+      var nextTab = el.getAttribute('data-tab');
+      view = nextTab === 'inventory' || nextTab === 'fulfillment' ? nextTab : 'register';
       itemForm = null;
       adjustForm = null;
       if (ctx && ctx.render) ctx.render();
@@ -913,6 +1169,24 @@
       return true;
     }
     if (act === 'pos-checkout') { checkout(ctx); return true; }
+    if (act === 'pos-misc') { miscOpen = !miscOpen; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-misc-save') { saveMisc(ctx); return true; }
+    if (act === 'pos-desk-school') { deskSchool = el.getAttribute('data-id') || 'all'; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-desk-filter') { deskFilter = el.getAttribute('data-id') || 'open'; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-desk-check') {
+      var cid = el.getAttribute('data-id');
+      deskSelected[cid] = !deskSelected[cid];
+      if (ctx && ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'pos-desk-bulk') {
+      var ids = Object.keys(deskSelected).filter(function (id) { return deskSelected[id]; });
+      if (!ids.length) { toast(ctx, 'bad', 'Select a line first.'); return true; }
+      var status = readValue('pos-desk-bulk') || 'ordered';
+      setDeskStatus(ids, status);
+      toast(ctx, 'ok', 'Status saved. Nothing was charged.');
+      return true;
+    }
     if (act === 'pos-inv-filter') { invFilter = el.getAttribute('data-id') || 'all'; if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-new') {
       itemForm = { brand: 'lvlup', category: 'Apparel', lowStockAt: 5, priceDollars: '', costDollars: '' };
@@ -945,16 +1219,61 @@
   }
 
   function ownsHash(hash) {
-    return hash === '#pos' || hash === '#register' || hash === '#inventory';
+    return hash === '#pos' || hash === '#register' || hash === '#inventory' || hash === '#fulfillment';
   }
 
   function openHash(hash) {
-    view = hash === '#inventory' ? 'inventory' : 'register';
+    if (hash === '#inventory') view = 'inventory';
+    else if (hash === '#fulfillment') view = 'fulfillment';
+    else view = 'register';
     return true;
   }
 
   function openTab(next) {
-    view = next === 'inventory' ? 'inventory' : 'register';
+    if (next === 'inventory' || next === 'fulfillment') view = next;
+    else view = 'register';
+  }
+
+  function saveMisc(ctx) {
+    var desc = readValue('pos-misc-desc').trim();
+    var cents = dollarsToCents(readValue('pos-misc-amt'));
+    var locationId = readValue('pos-misc-school') || sellingSchool(ctx);
+    var cat = readValue('pos-misc-cat');
+    var note = readValue('pos-misc-note').trim();
+    if (!desc) { toast(ctx, 'bad', 'Add a description.'); return; }
+    if (cents == null || cents <= 0) { toast(ctx, 'bad', 'Enter an amount.'); return; }
+    var quote = quoteCart([{ priceCents: cents, qty: 1 }], null);
+    var lines = [{ name: desc, variant: cat ? (MISC_CATS.filter(function (row) { return row[0] === cat; })[0] || ['', ''])[1] : '', qty: 1, priceCents: cents }];
+    var live = ctx && ctx.live && ctx.api;
+    var member = buyer.kind === 'member' ? people(ctx).filter(function (p) { return p.id === buyer.id; })[0] : null;
+    function done(charged) {
+      miscOpen = false;
+      finishSale(ctx, lines, quote, locationId, charged, (note ? note + ' ' : '') + (charged ? 'Sandbox charge recorded.' : 'Misc charge preview. Nothing was charged.'));
+    }
+    if (live && payMethod === 'card' && member && isUuid(member.id)) {
+      ctx.api('/v1/pos/charge', { method: 'POST', body: {
+        memberId: member.id,
+        locationId: locationId,
+        paymentMethodId: 'pm_on_file',
+        lineItems: [{
+          kind: 'misc',
+          category: miscRevenue(cat, locationId),
+          description: desc,
+          amountCents: cents,
+          qty: 1,
+        }],
+      } }).then(function (res) {
+        if (!res || res.demo) { done(false); return; }
+        if (res.offline || !res.ok) {
+          var message = res && res.body && res.body.error && res.body.error.message;
+          toast(ctx, 'bad', message || 'The charge was not accepted. Nothing was charged.');
+          return;
+        }
+        done(!!(res.body && res.body.charged));
+      });
+      return;
+    }
+    done(false);
   }
 
   root.CrmPosDesk = {
@@ -968,6 +1287,10 @@
     reset: reset,
     quoteCart: quoteCart,
     applySaleToStock: applySaleToStock,
+    planSale: planSale,
+    applyDeskStatuses: applyDeskStatuses,
+    deskCounts: deskCounts,
+    miscRevenue: miscRevenue,
     applyStockMove: applyStockMove,
     sampleItems: sampleItems,
     locationStatus: locationStatus,

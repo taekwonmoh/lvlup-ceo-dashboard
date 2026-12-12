@@ -95,7 +95,7 @@
     if (value === '#refunds' || value === '#credits') return 'refunds';
     if (value === '#dunning' || value === '#failed-payments') return 'dunning';
     if (value === '#cutover' || value === '#reconcile') return 'cutover';
-    if (value === '#proshop' || value === '#pro-shop' || value === '#fulfillment') return 'proshop';
+    if (value === '#proshop' || value === '#pro-shop') return 'proshop';
     if (value === '#floor' || value === '#door' || value === '#checkin') return 'door';
     return '';
   }
@@ -382,9 +382,11 @@
     var tabs = '<div class="segment cols-2" role="tablist" aria-label="Pro shop">' +
       '<button type="button" role="tab" class="' + (shopTab === 'board' ? 'on' : '') + '" data-act="shop-tab" data-tab="board" aria-selected="' + (shopTab === 'board' ? 'true' : 'false') + '">Fulfillment</button>' +
       '<button type="button" role="tab" class="' + (shopTab === 'inventory' ? 'on' : '') + '" data-act="shop-tab" data-tab="inventory" aria-selected="' + (shopTab === 'inventory' ? 'true' : 'false') + '">Inventory</button></div>';
-    return '<h1>Pro shop</h1><p class="lede">Studio-pickup fulfillment and inventory. Preview only — nothing is charged.</p>' +
+    var fulfillmentLink = '<div class="card"><h2>Fulfillment is on POS</h2><p>Open lines, special orders, sizes, and pickup status live on the POS page.</p>' +
+      '<button type="button" class="big primary" data-act="open-pos" data-pos-tab="fulfillment">Open POS fulfillment</button></div>';
+    return '<h1>Pro shop</h1><p class="lede">Fulfillment and inventory are on the POS page. Preview only — nothing is charged.</p>' +
       banner() + tabs +
-      (shopTab === 'inventory' ? proshopInventory(ctx) : proshopBoard(ctx));
+      (shopTab === 'inventory' ? proshopInventory(ctx) : fulfillmentLink);
   }
 
   function stockStatusFor(qty, lowAt) {
