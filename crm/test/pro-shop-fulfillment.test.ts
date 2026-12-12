@@ -621,6 +621,12 @@ function makeItemStore(seed: Partial<ItemRow>[] = []) {
       row.active = params[11] !== false;
       return { rows: [row], rowCount: 1 };
     }
+    if (q.includes('from pro_shop_location_stock')) {
+      return { rows: [], rowCount: 0 };
+    }
+    if (q.includes('cost_cents') && q.includes('from pro_shop_items')) {
+      return { rows: items.map(row => ({ id: row.id, cost_cents: null })), rowCount: items.length };
+    }
     if (q.includes('insert into pro_shop_items')) {
       const row: ItemRow = {
         id: uuid(++seq + 500),

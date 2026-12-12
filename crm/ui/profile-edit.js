@@ -240,6 +240,7 @@
       '<div class="pos-total"><span>Total</span><strong>' + money(total) + '</strong></div>' +
       '<div class="card">' + methodSel + '</div>' +
       '<p class="internal-flag">Preview only. Point-of-sale charging is gated off — nothing is sent or charged.</p>' +
+      '<p class="meta"><button type="button" class="textbtn" data-act="open-pos" data-pos-tab="register">Open the POS register</button> for the product grid, guest sales, and Pro Shop inventory.</p>' +
       '<div class="profile-actions"><button type="button" class="big primary"' + (total > 0 ? '' : ' disabled') + ' data-act="profile-charge-submit" data-id="' + esc(row.id) + '">Charge ' + money(total) + '</button>' +
       '<button type="button" class="big" data-act="profile-charge-cancel">Cancel</button></div>' +
       banner() + '</section>';

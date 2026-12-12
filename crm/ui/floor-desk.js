@@ -95,7 +95,7 @@
     if (value === '#refunds' || value === '#credits') return 'refunds';
     if (value === '#dunning' || value === '#failed-payments') return 'dunning';
     if (value === '#cutover' || value === '#reconcile') return 'cutover';
-    if (value === '#proshop' || value === '#pro-shop' || value === '#fulfillment' || value === '#inventory') return 'proshop';
+    if (value === '#proshop' || value === '#pro-shop' || value === '#fulfillment') return 'proshop';
     if (value === '#floor' || value === '#door' || value === '#checkin') return 'door';
     return '';
   }
@@ -373,29 +373,8 @@
 
   function proshopInventory(ctx) {
     var esc = ctx.esc;
-    var data0 = invData(ctx);
-    var counts = data0.counts || {};
-    var filters = [['all', 'All'], ['low', 'Low'], ['out', 'Out'], ['attention', 'Needs attention']].map(function (f) {
-      var on = shopInvFilter === f[0];
-      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="shop-inv-filter" data-id="' + f[0] + '">' + esc(f[1]) + '</button>';
-    }).join('');
-    var items = (data0.items || []).filter(function (it) {
-      if (shopInvFilter === 'low') return it.stockStatus === 'low';
-      if (shopInvFilter === 'out') return it.stockStatus === 'out';
-      if (shopInvFilter === 'attention') return it.stockStatus === 'low' || it.stockStatus === 'out';
-      return true;
-    });
-    var rows = items.length ? items.map(function (it) {
-      var qty = it.stockQty == null ? 'Untracked' : (it.stockQty + ' in stock');
-      return '<button type="button" class="rowbtn inv-row' + (it.stockStatus === 'out' ? ' out' : it.stockStatus === 'low' ? ' low' : '') + '" data-act="shop-inv-edit" data-id="' + esc(it.id) + '">' +
-        '<span><strong>' + esc(it.name) + '</strong><span class="meta">' + esc((it.category || '') + ' · ' + ctx.money(it.priceCents) + ' · ' + qty) + '</span></span>' + stockBadge(it.stockStatus) + '</button>';
-    }).join('') : '<p class="quiet">No items in this filter.</p>';
-    return '<div class="kpis shop-counts"><div class="kpi"><span>Items</span><strong>' + (counts.total || 0) + '</strong></div>' +
-      '<div class="kpi"><span>Low</span><strong>' + (counts.low || 0) + '</strong></div>' +
-      '<div class="kpi"><span>Out</span><strong>' + (counts.out || 0) + '</strong></div></div>' +
-      '<div class="split"><div class="chips">' + filters + '</div><button type="button" class="big primary" data-act="shop-inv-new">Add item</button></div>' +
-      invForm(ctx) +
-      '<div class="stack">' + rows + '</div>';
+    return '<div class="card"><h2>Inventory is on POS</h2><p>Every Pro Shop item, the per-school counts, and stock adjustments live on the POS page.</p>' +
+      '<button type="button" class="big primary" data-act="open-pos" data-pos-tab="inventory">Open POS inventory</button></div>';
   }
 
   function proshopPage(ctx) {

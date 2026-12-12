@@ -7,7 +7,8 @@ import { canSeeLocation } from './auth.ts';
 import { findCardPayload } from './charge-gate.ts';
 import { loadActivePromo, normalizePromoCode, promoDiscountCents } from './shop-promos.ts';
 import { CrmError } from './errors.ts';
-import { assertUuid, type SqlPool } from './query.ts';
+import { assertUuid, withTx, type SqlPool } from './query.ts';
+import { applyStockMove, type StockBook } from './pos-stock.ts';
 import {
   importShopCatalog,
   fetchShopCatalog,
@@ -173,12 +174,14 @@ export function isPublicShopPath(method: string, parts: string[]): boolean {
  *   GET  /v1/shop/catalog           (public member storefront read)
  *   GET  /v1/shop/inventory         (staff)
  *   POST /v1/shop/inventory         (staff add/edit)
+ *   POST /v1/shop/inventory/adjust  (staff stock move: received, sold, damaged, transfer, adjust)
  *   POST /v1/platform/shop/import   (staff — GymDesk catalog import)
  */
 export function isShopPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1') return false;
   if (parts[1] === 'shop' && parts[2] === 'catalog' && method === 'GET' && parts.length === 3) return true;
   if (parts[1] === 'shop' && parts[2] === 'inventory' && (method === 'GET' || method === 'POST') && parts.length === 3) return true;
+  if (parts[1] === 'shop' && parts[2] === 'inventory' && parts[3] === 'adjust' && method === 'POST' && parts.length === 4) return true;
   if (parts[1] === 'platform' && parts[2] === 'shop' && parts[3] === 'import' && method === 'POST' && parts.length === 4) return true;
   return false;
 }
@@ -900,7 +903,49 @@ function presentInventoryItem(row: Record<string, unknown>) {
     stockQty: (row.stock_qty as number | null) ?? null,
     lowStockAt: row.low_stock_at ?? 5,
     gymdeskProductId: (row.gymdesk_product_id as string | null) ?? null,
+    costCents: row.cost_cents == null || row.cost_cents === '' ? null : Number(row.cost_cents),
+    locations: [] as Array<{ locationId: string; qty: number }>,
   };
+}
+
+function missingSchema(err: unknown, token: string): boolean {
+  const pg = err as { code?: string; message?: string };
+  const message = pg.message || '';
+  if (pg.code !== '42P01' && pg.code !== '42703') return false;
+  return message.includes(token);
+}
+
+/** School rows. Empty when migration 138 is not applied yet. */
+async function readLocationStock(pool: SqlPool): Promise<Map<string, Array<{ locationId: string; qty: number }>>> {
+  const map = new Map<string, Array<{ locationId: string; qty: number }>>();
+  try {
+    const rows = await pool.query(`select item_id, location_id, qty from pro_shop_location_stock`);
+    for (const row of rows.rows) {
+      const id = String(row.item_id);
+      const list = map.get(id) || [];
+      list.push({ locationId: String(row.location_id), qty: Number(row.qty) });
+      map.set(id, list);
+    }
+  } catch (err) {
+    if (missingSchema(err, 'pro_shop_location_stock')) return map;
+    throw err;
+  }
+  return map;
+}
+
+/** Optional unit cost. Empty when the cost column is not applied yet. */
+async function readItemCosts(pool: SqlPool): Promise<Map<string, number | null>> {
+  const map = new Map<string, number | null>();
+  try {
+    const rows = await pool.query(`select id, cost_cents from pro_shop_items`);
+    for (const row of rows.rows) {
+      map.set(String(row.id), row.cost_cents == null ? null : Number(row.cost_cents));
+    }
+  } catch (err) {
+    if (missingSchema(err, 'cost_cents')) return map;
+    throw err;
+  }
+  return map;
 }
 
 /** Which storefront bucket an item lands in; off-list categories fall to the catch-all. */
@@ -948,6 +993,14 @@ async function listInventory(pool: SqlPool, actor: Actor, search: URLSearchParam
     `select ${CATALOG_COLS} from pro_shop_items order by active desc, sort_order, name`,
   );
   const items = rows.rows.map(presentInventoryItem);
+  const locationStock = await readLocationStock(pool);
+  const costs = await readItemCosts(pool);
+  for (const item of items) {
+    const id = String(item.id);
+    const found = locationStock.get(id);
+    if (found) item.locations = found;
+    if (costs.has(id)) item.costCents = costs.get(id) ?? null;
+  }
   const counts = {
     total: items.length,
     tracked: items.filter(i => i.stockStatus !== null).length,
@@ -979,6 +1032,13 @@ function cleanStock(raw: unknown): number | null {
   return n;
 }
 
+function cleanCost(raw: unknown): number | null {
+  if (raw == null || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) throw new CrmError(400, 'bad_cost', 'Cost (in cents) must be a whole number, or blank.');
+  return n;
+}
+
 function cleanModes(raw: unknown): string[] {
   const modes = Array.isArray(raw) ? raw.map(m => String(m)) : ['studio_pickup'];
   const unique = [...new Set(modes)];
@@ -988,8 +1048,17 @@ function cleanModes(raw: unknown): string[] {
   return unique;
 }
 
-// A variant is either a size string, or a { label, color } object for a color swatch.
-type Variant = string | { label: string; color?: string };
+// A variant is a size string, or { label, color?, size?, rank? } for a swatch / belt.
+type Variant = string | { label: string; color?: string; size?: string; rank?: string };
+
+function cleanShortLabel(raw: unknown, field: string): string | undefined {
+  const text = String(raw ?? '').trim();
+  if (!text) return undefined;
+  if (text.length > 40 || /(tel|sms):/i.test(text)) {
+    throw new CrmError(400, 'bad_variants', `A ${field} is too long or has a bad link.`);
+  }
+  return text;
+}
 
 function cleanVariants(raw: unknown): Variant[] {
   if (raw == null) return [];
@@ -1003,7 +1072,13 @@ function cleanVariants(raw: unknown): Variant[] {
       if (label.length > 40 || /(tel|sms):/i.test(label)) throw new CrmError(400, 'bad_variants', 'A variant is too long or has a bad link.');
       const colorRaw = String((v as Record<string, unknown>).color ?? '').trim();
       const color = /^#[0-9a-fA-F]{3,8}$/.test(colorRaw) ? colorRaw : undefined;
-      out.push(color ? { label, color } : { label });
+      const size = cleanShortLabel((v as Record<string, unknown>).size, 'size');
+      const rank = cleanShortLabel((v as Record<string, unknown>).rank, 'rank');
+      const shaped: { label: string; color?: string; size?: string; rank?: string } = { label };
+      if (color) shaped.color = color;
+      if (size) shaped.size = size;
+      if (rank) shaped.rank = rank;
+      out.push(shaped);
       continue;
     }
     const s = String(v).trim();
@@ -1047,34 +1122,66 @@ async function upsertInventoryItem(pool: SqlPool, actor: Actor, body: Record<str
   const photoUrl = cleanPhotoUrl(body.photoUrl);
   const stockQty = cleanStock(body.stockQty);
   const lowStockAt = body.lowStockAt == null || body.lowStockAt === '' ? 5 : cleanStock(body.lowStockAt);
+  const hasCost = Object.prototype.hasOwnProperty.call(body, 'costCents');
+  const costCents = hasCost ? cleanCost(body.costCents) : null;
 
   const idRaw = body.id == null || body.id === '' ? null : String(body.id);
   if (idRaw) {
     assertUuid(idRaw);
-    const updated = await pool.query(
-      `update pro_shop_items set
-         name = $2, brand = $3, category = $4, description = $5, price_cents = $6,
-         fulfillment_modes = $7::text[], variants = $8::jsonb, photo_url = $9,
-         stock_qty = $10, low_stock_at = $11, active = $12
-       where id = $1
-       returning ${CATALOG_COLS}`,
-      [idRaw, name, brand, category, description, priceRaw, modes, JSON.stringify(variants), photoUrl, stockQty, lowStockAt, body.active === false ? false : true],
-    );
+    const params: unknown[] = [idRaw, name, brand, category, description, priceRaw, modes, JSON.stringify(variants), photoUrl, stockQty, lowStockAt, body.active === false ? false : true];
+    if (hasCost) params.push(costCents);
+    let updated;
+    try {
+      updated = await pool.query(
+        `update pro_shop_items set
+           name = $2, brand = $3, category = $4, description = $5, price_cents = $6,
+           fulfillment_modes = $7::text[], variants = $8::jsonb, photo_url = $9,
+           stock_qty = $10, low_stock_at = $11, active = $12${hasCost ? ', cost_cents = $13' : ''}
+         where id = $1
+         returning ${CATALOG_COLS}`,
+        params,
+      );
+    } catch (err) {
+      if (hasCost && missingSchema(err, 'cost_cents')) {
+        throw new CrmError(503, 'migration_required', 'Saving a cost needs migration 138. Nothing was changed and nothing was charged.');
+      }
+      throw err;
+    }
     if (!updated.rows[0]) throw new CrmError(404, 'not_found', 'Not found.');
-    return { status: 200, body: { item: presentInventoryItem(updated.rows[0]), charges: false, preview: true } };
+    const item = presentInventoryItem(updated.rows[0]);
+    if (hasCost) item.costCents = costCents;
+    return { status: 200, body: { item, charges: false, preview: true } };
   }
 
   const sku = String(body.sku || '').trim().toLowerCase();
   if (!/^[a-z0-9-]{3,40}$/.test(sku)) throw new CrmError(400, 'bad_sku', 'SKU must be 3–40 chars of a–z, 0–9, and dashes.');
-  const inserted = await pool.query(
-    `insert into pro_shop_items
-       (sku, name, brand, category, description, price_cents, fulfillment_modes, variants, photo_url, stock_qty, low_stock_at, active, sort_order)
-     values ($1,$2,$3,$4,$5,$6,$7::text[],$8::jsonb,$9,$10,$11,true,
-             coalesce((select max(sort_order) + 1 from pro_shop_items), 0))
-     returning ${CATALOG_COLS}`,
-    [sku, name, brand, category, description, priceRaw, modes, JSON.stringify(variants), photoUrl, stockQty, lowStockAt],
-  );
-  return { status: 201, body: { item: presentInventoryItem(inserted.rows[0]), charges: false, preview: true } };
+  const insertParams: unknown[] = [sku, name, brand, category, description, priceRaw, modes, JSON.stringify(variants), photoUrl, stockQty, lowStockAt];
+  if (hasCost) insertParams.push(costCents);
+  let inserted;
+  try {
+    inserted = await pool.query(
+      hasCost
+        ? `insert into pro_shop_items
+             (sku, name, brand, category, description, price_cents, fulfillment_modes, variants, photo_url, stock_qty, low_stock_at, cost_cents, active, sort_order)
+           values ($1,$2,$3,$4,$5,$6,$7::text[],$8::jsonb,$9,$10,$11,$12,true,
+                   coalesce((select max(sort_order) + 1 from pro_shop_items), 0))
+           returning ${CATALOG_COLS}`
+        : `insert into pro_shop_items
+             (sku, name, brand, category, description, price_cents, fulfillment_modes, variants, photo_url, stock_qty, low_stock_at, active, sort_order)
+           values ($1,$2,$3,$4,$5,$6,$7::text[],$8::jsonb,$9,$10,$11,true,
+                   coalesce((select max(sort_order) + 1 from pro_shop_items), 0))
+           returning ${CATALOG_COLS}`,
+      insertParams,
+    );
+  } catch (err) {
+    if (hasCost && missingSchema(err, 'cost_cents')) {
+      throw new CrmError(503, 'migration_required', 'Saving a cost needs migration 138. Nothing was changed and nothing was charged.');
+    }
+    throw err;
+  }
+  const created = presentInventoryItem(inserted.rows[0]);
+  if (hasCost) created.costCents = costCents;
+  return { status: 201, body: { item: created, charges: false, preview: true } };
 }
 
 /**
@@ -1119,6 +1226,109 @@ async function runShopImport(pool: SqlPool, actor: Actor, body: Record<string, u
   throw new CrmError(400, 'no_input', 'Send category HTML to import, or fetchLive for a gated dev run.');
 }
 
+function cleanMoveNote(raw: unknown): string | null {
+  if (raw == null || String(raw).trim() === '') return null;
+  const note = String(raw).trim();
+  if (note.length > 200 || /(tel|sms):/i.test(note)) {
+    throw new CrmError(400, 'bad_note', 'The note is too long or has a bad link.');
+  }
+  return note;
+}
+
+function cleanMoveVariant(raw: unknown): string | null {
+  if (raw == null || String(raw).trim() === '') return null;
+  const variant = String(raw).trim();
+  if (variant.length > 80 || /(tel|sms):/i.test(variant)) {
+    throw new CrmError(400, 'bad_variant', 'That variant is too long or has a bad link.');
+  }
+  return variant;
+}
+
+/**
+ * Staff stock move. Writes the school split and a ledger row. Never charges.
+ * A missing migration 138 table returns migration_required and writes nothing.
+ */
+async function adjustInventory(pool: SqlPool, actor: Actor, body: Record<string, unknown>) {
+  rejectUnsafe(body);
+  if (actor.role !== 'admin' && actor.role !== 'staff') throw new CrmError(403, 'forbidden', 'Staff only.');
+  const itemId = String(body.itemId || '');
+  assertUuid(itemId);
+  const note = cleanMoveNote(body.note);
+  const variant = cleanMoveVariant(body.variant);
+  const spec = {
+    reason: String(body.reason || ''),
+    locationId: String(body.locationId || ''),
+    toLocationId: body.toLocationId == null || body.toLocationId === '' ? undefined : String(body.toLocationId),
+    qty: body.qty == null || body.qty === '' ? undefined : Number(body.qty),
+    delta: body.delta == null || body.delta === '' ? undefined : Number(body.delta),
+  };
+
+  try {
+    return await withTx(pool, async (client) => {
+      const item = (await client.query(
+        `select id, stock_qty from pro_shop_items where id = $1`,
+        [itemId],
+      )).rows[0];
+      if (!item) throw new CrmError(404, 'not_found', 'Not found.');
+      let locRows: Array<Record<string, unknown>>;
+      try {
+        locRows = (await client.query(
+          `select location_id, qty from pro_shop_location_stock where item_id = $1`,
+          [itemId],
+        )).rows;
+      } catch (err) {
+        if (missingSchema(err, 'pro_shop_location_stock')) {
+          throw new CrmError(503, 'migration_required', 'Per-school stock needs migration 138. Nothing was changed and nothing was charged.');
+        }
+        throw err;
+      }
+      const book: StockBook = {
+        stockQty: item.stock_qty == null ? null : Number(item.stock_qty),
+        locations: locRows.map(row => ({ locationId: String(row.location_id), qty: Number(row.qty) })),
+      };
+      const applied = applyStockMove(book, spec);
+      if (applied.skipped) {
+        return {
+          status: 200,
+          body: { skipped: true as const, charged: false as const, persisted: false as const, reason: 'untracked' },
+        };
+      }
+      await client.query(`update pro_shop_items set stock_qty = $2 where id = $1`, [itemId, applied.stockQty]);
+      for (const loc of applied.locations) {
+        await client.query(
+          `insert into pro_shop_location_stock (item_id, location_id, qty) values ($1, $2, $3)
+           on conflict (item_id, location_id) do update set qty = excluded.qty`,
+          [itemId, loc.locationId, loc.qty],
+        );
+      }
+      for (const move of applied.ledger) {
+        await client.query(
+          `insert into pro_shop_stock_moves
+             (item_id, location_id, to_location_id, delta, reason, note, variant, actor_email)
+           values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [itemId, move.locationId, move.toLocationId, move.delta, move.reason, note, variant, actor.email || null],
+        );
+      }
+      return {
+        status: 200,
+        body: {
+          charged: false as const,
+          persisted: true as const,
+          stockQty: applied.stockQty,
+          locations: applied.locations,
+          moves: applied.ledger,
+        },
+      };
+    });
+  } catch (err) {
+    if (err instanceof CrmError) throw err;
+    if (missingSchema(err, 'pro_shop_location_stock') || missingSchema(err, 'pro_shop_stock_moves')) {
+      throw new CrmError(503, 'migration_required', 'Per-school stock needs migration 138. Nothing was changed and nothing was charged.');
+    }
+    throw err;
+  }
+}
+
 export async function handleShop(input: {
   method: string;
   parts: string[];
@@ -1134,6 +1344,7 @@ export async function handleShop(input: {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   if (parts[1] === 'shop' && parts[2] === 'inventory') {
     if (method === 'GET') return listInventory(pool, actor, search);
+    if (method === 'POST' && parts[3] === 'adjust') return adjustInventory(pool, actor, body);
     if (method === 'POST') return upsertInventoryItem(pool, actor, body, env);
   }
   if (parts[1] === 'platform' && parts[2] === 'shop' && parts[3] === 'import' && method === 'POST') {

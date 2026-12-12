@@ -1188,8 +1188,9 @@ export async function dispatchCrm(input: {
         env,
       });
     }
-    // Staff storefront: inventory add/edit + the GymDesk catalog importer. Catalog
-    // writes only — orders stay preview-only and nothing here charges.
+    // Staff storefront: inventory add/edit, per-school stock moves, and the GymDesk
+    // catalog importer. Catalog writes only — orders stay preview-only and nothing
+    // here charges. POST /v1/shop/inventory/adjust never calls Authorize.net.
     if (isShopPath(method, parts)) {
       return await handleShop({
         method,
