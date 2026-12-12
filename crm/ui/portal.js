@@ -579,7 +579,9 @@
       '<a class="' + memberOn.trim() + '" href="member.html" title="Member app">Member</a>' +
       '<a class="' + staffOn.trim() + '" href="staff.html" title="Staff desk">Staff</a>' +
       '</div></div>' +
-      '<p class="preview-sites" role="note">This sample studio lives on staff.lvlupma.com only. It is not shared with lvlupma.com/members/crm-preview. Those are separate sites. For a staff-to-parent test, open the member app at staff.lvlupma.com/crm/preview/member.html. On this host, the member app and the staff desk share one sample studio in this browser.</p>' +
+      (mode === 'staff'
+        ? '<p class="preview-sites staff-preview-note" role="note">Practice studio. Changes stay in this browser. Nothing is charged or sent.</p>'
+        : '<p class="preview-sites" role="note">This sample studio lives on staff.lvlupma.com only. It is not shared with lvlupma.com/members/crm-preview. Those are separate sites. For a staff-to-parent test, open the member app at staff.lvlupma.com/crm/preview/member.html. On this host, the member app and the staff desk share one sample studio in this browser.</p>') +
       (mode === 'member' ? viewAsFamilyControl() : '');
   }
 

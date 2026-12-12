@@ -83,8 +83,8 @@ test('an empty school cannot sell, and a gift card sale does not invent stock', 
 test('the POS page shows a dry-run banner, the register, and inventory', () => {
   desk.reset();
   const html = desk.page(ctx());
-  assert.match(html, /Dry run/);
-  assert.match(html, /never charges a card/);
+  assert.match(html, /Practice register/);
+  assert.match(html, /does not charge a card/);
   assert.match(html, /Register/);
   assert.match(html, /Inventory/);
   assert.match(html, /data-pos="register"/);
@@ -113,12 +113,12 @@ test('completing a preview sale updates stock and states that nothing was charge
 });
 
 test('the staff nav has a top-level POS item and the old spots link to it', () => {
-  assert.match(staffJs, /\['pos', 'POS', 'bag', 'POS'\]/);
+  assert.match(staffJs, /\['pos', 'Pro Shop', 'bag', 'Shop'/);
   assert.match(staffJs, /act === 'open-pos'/);
   assert.match(staffHtml, /pos-desk\.js/);
-  assert.match(floorJs, /Open POS inventory/);
-  assert.match(floorJs, /Open POS fulfillment/);
-  assert.match(profileJs, /Open the POS register/);
+  assert.match(floorJs, /Open Pro Shop inventory/);
+  assert.match(floorJs, /Open Pro Shop orders/);
+  assert.match(profileJs, /Open the Pro Shop register/);
   assert.equal(desk.ownsHash('#inventory'), true);
   assert.equal(desk.ownsHash('#fulfillment'), true);
   assert.equal(desk.ownsHash('#pos'), true);
@@ -166,9 +166,9 @@ test('the fulfillment tab lists open lines and a misc charge stays a dry run', (
   desk.reset();
   assert.equal(desk.handle('pos-misc', { getAttribute: () => '' }, ctx()), true);
   const misc = desk.page(ctx());
-  assert.match(misc, /Misc charge/);
+  assert.match(misc, /Other charge/);
   assert.match(misc, /Replacement card/);
-  assert.match(misc, /never charges a card/);
+  assert.match(misc, /does not charge a card/);
   assert.equal(desk.miscRevenue('event', 'goninjaW'), 'gn_events');
   assert.equal(desk.miscRevenue('private_lesson', 'waunakee'), 'private_lessons');
   assert.equal(desk.miscRevenue('replacement_card', 'verona'), 'retail');
