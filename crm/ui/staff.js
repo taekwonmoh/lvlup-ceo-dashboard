@@ -447,8 +447,8 @@
     var current = currentScope();
     if (!options.length) return '<div class="school-bar"><p>No school is assigned to this login.</p></div>';
     var gear = isAdminStaff()
-      ? '<button type="button" class="school-gear" data-act="people-view" data-view="settings" aria-label="Admin settings" title="Admin settings">' +
-        '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg></button>'
+      ? '<button type="button" class="school-gear" data-act="people-view" data-view="settings" aria-label="Settings" title="Settings">' +
+        '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg><span>Settings</span></button>'
       : '';
     return '<div class="school-bar"><label for="school-scope">School<select id="school-scope">' + options.map(function (row) {
       return '<option value="' + esc(row.id) + '"' + (row.id === current ? ' selected' : '') + '>' + esc(row.name) + '</option>';
@@ -840,7 +840,7 @@
   }
 
   function cmdPages() {
-    return [
+    var rows = [
       { kind: 'page', tab: 'today', title: 'Today', hint: 'Check in and today’s classes', hash: '#today' },
       { kind: 'page', tab: 'people', title: 'Members', hint: 'Students and families', hash: '#members' },
       { kind: 'page', tab: 'schedule', title: 'Schedule', hint: 'This week’s classes', hash: '#schedule' },
@@ -854,12 +854,16 @@
       { kind: 'page', tab: 'money', title: 'Billing', hint: 'Payments and balances', hash: '#billing' },
       { kind: 'page', tab: 'pulse', title: 'Class feedback', hint: 'How class went', hash: '#pulse' },
     ];
+    if (isAdminStaff()) {
+      rows.push({ kind: 'page', tab: 'people', title: 'Settings', hint: 'Staff access, schools, and each school’s settings', hash: '#settings', settings: true });
+    }
+    return rows;
   }
 
   function cmdResults() {
     var q = (ui.cmdQuery || '').trim().toLowerCase();
     var pages = cmdPages().filter(function (row) {
-      if (!q) return row.hash === '#today' || row.hash === '#members' || row.hash === '#pos' || row.hash === '#shift' || row.hash === '#failed-payments';
+      if (!q) return row.hash === '#today' || row.hash === '#members' || row.hash === '#pos' || row.hash === '#shift' || row.hash === '#failed-payments' || row.hash === '#settings';
       return (row.title + ' ' + row.hint).toLowerCase().indexOf(q) >= 0;
     });
     var people = [];
@@ -891,7 +895,7 @@
     if (!ui.cmdOpen) return '';
     var rows = cmdResults();
     var list = rows.length ? rows.map(function (row, index) {
-      return '<button type="button" class="cmd-hit' + (index === ui.cmdActive ? ' on' : '') + '" data-act="cmd-go" data-kind="' + esc(row.kind) + '" data-id="' + esc(row.id || '') + '" data-tab="' + esc(row.tab || '') + '" data-hash="' + esc(row.hash || '') + '" data-pos="' + esc(row.pos || '') + '" data-floor="' + esc(row.floor || '') + '" role="option" aria-selected="' + (index === ui.cmdActive ? 'true' : 'false') + '"><strong>' + esc(row.title) + '</strong><span class="meta">' + esc(row.hint) + '</span></button>';
+      return '<button type="button" class="cmd-hit' + (index === ui.cmdActive ? ' on' : '') + '" data-act="cmd-go" data-kind="' + esc(row.kind) + '" data-id="' + esc(row.id || '') + '" data-tab="' + esc(row.tab || '') + '" data-hash="' + esc(row.hash || '') + '" data-pos="' + esc(row.pos || '') + '" data-floor="' + esc(row.floor || '') + '" data-settings="' + (row.settings ? '1' : '') + '" role="option" aria-selected="' + (index === ui.cmdActive ? 'true' : 'false') + '"><strong>' + esc(row.title) + '</strong><span class="meta">' + esc(row.hint) + '</span></button>';
     }).join('') : '<p class="empty-state"><strong>Nothing matches.</strong> Try a first name, or a page like Schedule or Pro Shop.</p>';
     return '<div class="cmd-layer"><button type="button" class="cmd-back" data-act="cmd-close" aria-label="Close search"></button><div class="cmd-panel" role="dialog" aria-modal="true" aria-label="Search"><label for="cmd-q">Find a student or a page</label><input id="cmd-q" value="' + esc(ui.cmdQuery || '') + '" placeholder="Riley, Schedule, Pro Shop" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list"><div class="cmd-list" role="listbox">' + list + '</div><p class="meta">Enter opens the highlighted row. Esc closes.</p></div></div>';
   }
@@ -903,6 +907,18 @@
     ui.drawer = '';
     ui.profileScreen = '';
     ui.waiverScreen = '';
+    if (item.settings) {
+      if (!isAdminStaff()) {
+        toast('ok', 'Settings are for administrators.');
+        return;
+      }
+      ui.tab = 'people';
+      ui.peopleView = 'settings';
+      pullAdmin();
+      try { history.replaceState(null, '', '#settings'); } catch (err) { /* file preview */ }
+      render();
+      return;
+    }
     ui.tab = item.tab || 'today';
     if (ui.tab === 'people') ui.peopleView = 'members';
     if (item.pos && window.CrmPosDesk) window.CrmPosDesk.openTab(item.pos);
@@ -1271,14 +1287,14 @@
         '<button type="button" data-act="open-enroll">🥋 Enroll or upgrade someone</button>' +
         '<button type="button" data-act="open-giftcards">🎁 Issue a gift card</button>' +
         '</div>' : '') + '</div>';
-    // Greeting, then check-in, then the Vital Stats dashboard (event banners sit
-    // between the Today tiles and the tuition check). Classes and pickups stay
-    // in the collapsible block. Enroll and gift cards stay behind "＋ New".
+    // Greeting and the Vital Stats dashboard lead (event banners sit between the
+    // Today tiles and the tuition check). Check-in follows that revenue block.
+    // Classes and pickups stay in the collapsible block. Enroll and gift cards stay behind "＋ New".
     var opsInner = body + attention + ask;
     var ops = view === 'desk'
       ? '<details class="home-ops"' + (ui.homeOpsOpen === false ? '' : ' open') + '><summary><span>Front desk &amp; what needs you</span></summary><div class="home-ops-body">' + opsInner + '</div></details>'
       : opsInner;
-    return homeGreeting() + (view === 'desk' ? checkinCard() : '') + enrollCta + pulse + todaySwitch(view) + ops;
+    return homeGreeting() + enrollCta + pulse + (view === 'desk' ? checkinCard() : '') + todaySwitch(view) + ops;
   }
 
   function checkinCard() {
@@ -7156,6 +7172,7 @@
         hash: el.getAttribute('data-hash') || '',
         pos: el.getAttribute('data-pos') || '',
         floor: el.getAttribute('data-floor') || '',
+        settings: el.getAttribute('data-settings') === '1',
       });
       return;
     }

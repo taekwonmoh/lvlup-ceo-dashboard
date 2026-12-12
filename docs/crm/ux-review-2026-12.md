@@ -1,5 +1,7 @@
 # Staff CRM usability review
 
+Follow-up the same day: the owner asked for revenue to stay at the front of Today. Check-in moved back under the Vital Stats block and kept its name search and Enter behavior. Settings is a labeled button on the school bar for administrators, and it shows up in search.
+
 Reviewed December 12, 2026, in the sandbox preview (`crm/preview/staff.html`) with sample data only. Walked the desk as a front-desk person and an instructor would: find a student and check them in, open a profile, look at the schedule, sell an item and make another charge, mark an order, clock in, open a failed payment, start an event, and send a message.
 
 Staff are not technical. The flip off GymDesk is planned for December 31, 2026. This pass keeps the existing look. It does not change feature-flag defaults, charging, Authorize.net, outbound messaging, auth, or parked mode.
@@ -18,7 +20,7 @@ Impact is what it costs a person at the counter on a busy night. “Fixed” mea
 
 | # | Impact | Finding | Status |
 |---|---|---|---|
-| 1 | High | Check-in was below the owner dashboard. A name search and a tap should be the first thing on Today. | Fixed. Check-in is under the greeting. Enter checks in the one matching student. A miss says to try the first name, instead of a red “No one matches.” |
+| 1 | High | Check-in was below the owner dashboard, then briefly moved above it. The owner wants revenue on the front. | Fixed as requested. Vital Stats stays first. Check-in sits under that block. Enter still checks in the one matching student. Header search still finds a student. |
 | 2 | High | Nav names and one long list. “POS”, “Door & money”, “Financials & Billing”, “Messages & Automations”, and “Class pulse” do not say what to tap. | Fixed. The rail is Desk, People, and Shop & billing. Names are Today, Schedule, My Shift, Class feedback, Members, Events, Messages, Pro Shop, Door desk, and Billing. |
 | 3 | High | No way to jump to a student or a page from anywhere. | Fixed. “Find a student or a page” stays in the school bar. `/` or Ctrl/Cmd+K opens it. A name offers Check in and Open. A page name opens that page. |
 | 4 | High | Practice banners used developer language and sounded like something was broken: Dry run, Authorize.net, sandbox, flag names on a membership and a review link, “Cutover”, “dunning”, a refund “hook”. | Fixed on the screens a desk person hits. The register says it does not charge a card. Failed payments say “Try the card again”. The old cutover chip is “Getting ready”. |
