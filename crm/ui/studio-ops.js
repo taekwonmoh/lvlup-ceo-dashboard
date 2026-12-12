@@ -839,10 +839,14 @@
       var anchored = anchors[school.locationId];
       return anchored == null ? school.activeMembers : anchored;
     }
-    var tiles = tile(String(sum(membersOf)), 'Active members') +
+    var crm = ctx.ui && ctx.ui.crmVitals && ctx.ui.crmVitals.enabled ? ctx.ui.crmVitals : null;
+    var revenueLabel = crm ? 'Revenue' : 'Collected';
+    var revenueValue = crm && crm.revenueCents != null ? crm.revenueCents : collected;
+    var memberValue = crm ? crm.headcount : sum(membersOf);
+    var tiles = tile(crm && crm.revenueCents == null ? '—' : moneyText(revenueValue), revenueLabel) +
+      tile(String(memberValue), 'Active members') +
       tile(String(sum(function (school) { return school.trialsThisWeek; })), 'Trials this week') +
       tile(String(sum(function (school) { return school.attendanceToday; })), 'Attendance today') +
-      tile(moneyText(collected), 'Collected') +
       tile(moneyText(projected), 'Projected') +
       tile(goal ? moneyText(goal) : '—', 'Month goal') +
       metricTiles;
@@ -863,7 +867,10 @@
       breakdown = '<h3>By school</h3><div class="school-break-wrap"><table class="school-break"><thead><tr><th>School</th><th>Members</th><th>Collected</th><th>Tuition</th><th>Goal</th></tr></thead><tbody>' + body + '</tbody></table></div>';
     }
     var empty = schools.length ? '' : '<p class="quiet">No school is assigned to this login.</p>';
-    return '<section class="pulse vital" aria-label="Vital Stats"><div class="pulse-head"><h2>Vital Stats</h2><p class="meta">' + esc(title) + '. Sandbox totals. Belt testing is included with tuition. Nothing was sent or charged.</p></div>' +
+    var sourceNote = crm
+      ? 'Revenue and active members are from CRM invoices and memberships, not a GymDesk snapshot.'
+      : 'Sandbox totals. Belt testing is included with tuition.';
+    return '<section class="pulse vital" aria-label="Vital Stats"><div class="pulse-head"><h2>Vital Stats</h2><p class="meta">' + esc(title) + '. ' + esc(sourceNote) + ' Nothing was sent or charged.</p></div>' +
       empty + '<div class="vital-feature">' + vitalTrendsHtml(ctx, schools) + '<p class="vital-today-kicker">Today</p><div class="kpis vital-kpis vital-today">' + tiles + '</div><p class="meta">Projected is collected plus 96% of tuition still ahead this month.</p></div>' + (ctx.afterToday || '') + tuitionCard(ctx, report, picked.scope) + locationCompareCard(ctx) + breakdown + '</section>';
   }
 

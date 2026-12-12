@@ -7,6 +7,7 @@ import { createCrmPool, probePool, resolveDatabase, type DbStatus } from './db.t
 import { sanitizeJson, secretValues } from './redact.ts';
 import { dispatchCrm, unconfiguredPool, type CrmLoaders, type CrmRuntimeEnv, type FirebaseVerifier } from './routes.ts';
 import { lookupParentByEmail } from '../../src/parent-identity.ts';
+import { actorFromStaffRow, staffAccessLookupEnabled, type StoredAccessRow } from '../../src/staff-access.ts';
 import { createFirebaseVerifier, createGoogleCertProvider, type CertProvider } from './firebase-certs.ts';
 import { isParked, parkedActorAllowed, parkedAllowlist, parkedRequestOpen } from '../../src/parked-access.ts';
 import type { Actor } from '../../src/auth.ts';
@@ -52,7 +53,25 @@ function firebaseVerifier(env: CrmWorkerEnv, pool: pg.Pool, certs?: CertProvider
     // CRM_PARKED value leaves the argument unset, so a verified email cannot
     // become an admin here.
     parkedAllowlist: isParked(env) ? parkedAllowlist(env.CRM_PARKED_ALLOWLIST) : undefined,
+    lookupStaff: staffAccessLookupEnabled(env) ? (email) => lookupStaffAccess(pool, email) : undefined,
   });
+}
+
+const STAFF_ACCESS_SQL =
+  `select s.email, s.firebase_role, s.dash_role, s.can_finance, s.active, s.access_preset,
+          s.access_revenue, s.access_billing, s.access_payroll, s.access_reports,
+          s.access_pos, s.access_events, s.access_messaging, s.access_settings,
+          coalesce(array_agg(g.location_id) filter (where g.location_id is not null), '{}') as schools
+     from staff_users s
+     left join staff_location_grants g on g.staff_id = s.id
+    where lower(s.email) = lower($1)
+    group by s.id`;
+
+async function lookupStaffAccess(pool: pg.Pool, email: string): Promise<Actor | null> {
+  const found = await pool.query(STAFF_ACCESS_SQL, [email]);
+  const row = found.rows[0] as (StoredAccessRow & { email: string; active?: boolean; schools?: string[] }) | undefined;
+  if (!row) return null;
+  return actorFromStaffRow(row, 0);
 }
 
 function previewOrigin(origin: string) {

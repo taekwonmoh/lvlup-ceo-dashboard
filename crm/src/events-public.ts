@@ -503,3 +503,39 @@ export async function handleEventsPublic(input: {
   }
   throw new CrmError(405, 'method_not_allowed', 'Use GET or POST.');
 }
+
+export type PublicListEnv = { EVENTS_PUBLIC_LIST_ENABLED?: string };
+
+export function publicEventListEnabled(env: PublicListEnv | undefined): boolean {
+  return env?.EVENTS_PUBLIC_LIST_ENABLED === '1';
+}
+
+/**
+ * GET /v1/public/events — the list the members site should read.
+ * While the flag is off this returns no rows, so the old Firebase calendar
+ * stays the one parents see. The CRM events table is the writer once the
+ * dashboard stops calling the old project. See docs/crm/events-read-path.md.
+ */
+export async function listMemberSiteEvents(pool: SqlPool, env: PublicListEnv | undefined): Promise<{ status: number; body: unknown }> {
+  if (!publicEventListEnabled(env)) {
+    return { status: 200, body: { enabled: false, source: 'crm', events: [], charges: false } };
+  }
+  const r = await pool.query(
+    `select id, slug, name, brand, location_id, event_type, starts_on, ends_on, published
+       from events
+      where published = true
+      order by starts_on nulls last, name`,
+  );
+  const events = r.rows.map(row => ({
+    id: String(row.id),
+    slug: row.slug ? String(row.slug) : null,
+    name: String(row.name ?? ''),
+    brand: rowBrand(row.brand),
+    locationId: row.location_id ? String(row.location_id) : null,
+    eventType: String(row.event_type ?? ''),
+    startsOn: row.starts_on ? String(row.starts_on).slice(0, 10) : null,
+    endsOn: row.ends_on ? String(row.ends_on).slice(0, 10) : null,
+    publicUrl: row.slug ? publicEventUrl(rowBrand(row.brand), String(row.slug)) : null,
+  }));
+  return { status: 200, body: { enabled: true, source: 'crm', events, charges: false } };
+}

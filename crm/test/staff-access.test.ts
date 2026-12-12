@@ -1,0 +1,210 @@
+/**
+ * Per-person access switches. Presets prefill; each switch stays editable.
+ * Enforcement runs only when the actor carries an access object (the lookup
+ * flag is on and a staff row exists). CRM_PARKED allowlist behavior is covered
+ * in parked-allowlist-auth.test.ts.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { assertFinance, type Actor } from '../src/auth.ts';
+import { CrmError } from '../src/errors.ts';
+import {
+  actorFromStaffRow,
+  assertRouteAccess,
+  assertSwitch,
+  capabilityForRoute,
+  classicDashboardOpen,
+  claimsFromAccess,
+  presetAccess,
+  staffAccessLookupEnabled,
+  CLASSIC_DASHBOARD_UNTIL_MS,
+} from '../src/staff-access.ts';
+
+const exp = Math.floor(Date.now() / 1000) + 3600;
+
+function actor(over: Partial<Actor> = {}): Actor {
+  return {
+    role: 'staff',
+    email: 'desk@example.com',
+    locationIds: ['verona'],
+    familyIds: [],
+    memberId: null,
+    canFinance: false,
+    exp,
+    ...over,
+  };
+}
+
+test('front desk preset is the full desk and not the owner books', () => {
+  const access = presetAccess('front_desk');
+  assert.equal(access.billing, true);
+  assert.equal(access.pos, true);
+  assert.equal(access.events, true);
+  assert.equal(access.messaging, true);
+  assert.equal(access.revenue, false);
+  assert.equal(access.payroll, false);
+  assert.equal(access.reports, false);
+  assert.equal(access.settings, false);
+});
+
+test('presets prefill and a later switch edit is kept', () => {
+  const access = presetAccess('front_desk');
+  access.revenue = true;
+  access.pos = false;
+  assert.equal(access.revenue, true);
+  assert.equal(access.pos, false);
+  assert.equal(access.billing, true);
+  assert.deepEqual(presetAccess('owner'), {
+    revenue: true, billing: true, payroll: true, reports: true,
+    pos: true, events: true, messaging: true, settings: true,
+  });
+  const manager = presetAccess('manager');
+  assert.equal(manager.settings, false);
+  assert.equal(manager.revenue, true);
+  assert.deepEqual(presetAccess('instructor'), {
+    revenue: false, billing: false, payroll: false, reports: false,
+    pos: false, events: false, messaging: false, settings: false,
+  });
+});
+
+test('a staff row becomes an actor whose switches limit schools and money', () => {
+  const wide = actorFromStaffRow({
+    email: 'Owner@example.com',
+    active: true,
+    firebase_role: 'admin',
+    dash_role: 'admin',
+    can_finance: true,
+    access_preset: 'owner',
+    access_revenue: true,
+    access_billing: true,
+    access_payroll: true,
+    access_reports: true,
+    access_pos: true,
+    access_events: true,
+    access_messaging: true,
+    access_settings: true,
+    schools: [],
+  }, exp);
+  assert.equal(wide.role, 'admin');
+  assert.equal(wide.email, 'owner@example.com');
+  assert.equal(wide.canFinance, true);
+  assert.deepEqual(wide.locationIds, []);
+
+  const desk = actorFromStaffRow({
+    email: 'desk@example.com',
+    active: true,
+    firebase_role: 'staff',
+    dash_role: 'frontdesk',
+    access_preset: 'front_desk',
+    access_revenue: false,
+    access_billing: true,
+    access_payroll: false,
+    access_reports: false,
+    access_pos: true,
+    access_events: true,
+    access_messaging: true,
+    access_settings: false,
+    schools: ['verona'],
+  }, exp);
+  assert.equal(desk.role, 'staff');
+  assert.equal(desk.platformRole, 'front_desk');
+  assert.equal(desk.canFinance, false);
+  assert.deepEqual(desk.locationIds, ['verona']);
+  assert.equal(desk.access?.pos, true);
+  assert.equal(desk.access?.revenue, false);
+
+  const scopedOwner = actorFromStaffRow({
+    email: 'lead@example.com',
+    active: true,
+    firebase_role: 'admin',
+    access_preset: 'owner',
+    access_revenue: true,
+    access_billing: true,
+    access_payroll: true,
+    access_reports: true,
+    access_pos: true,
+    access_events: true,
+    access_messaging: true,
+    access_settings: true,
+    schools: ['waunakee'],
+  }, exp);
+  assert.equal(scopedOwner.role, 'staff');
+  assert.deepEqual(scopedOwner.locationIds, ['waunakee']);
+
+  const inactive = actorFromStaffRow({
+    email: 'old@example.com',
+    active: false,
+    access_preset: 'owner',
+    access_settings: true,
+    schools: [],
+  }, exp);
+  assert.equal(inactive.role, 'member');
+  assert.equal(inactive.access, undefined);
+});
+
+test('switches are enforced only when the actor carries them', () => {
+  const legacy = actor({ role: 'admin', canFinance: true });
+  assert.doesNotThrow(() => assertSwitch(legacy, 'payroll'));
+  assert.doesNotThrow(() => assertFinance(legacy));
+  assert.equal(capabilityForRoute('POST', ['v1', 'account-adjustments']), 'billing');
+  assert.equal(capabilityForRoute('GET', ['v1', 'reports', 'attendance']), 'reports');
+  assert.equal(capabilityForRoute('GET', ['v1', 'me']), null);
+  assert.doesNotThrow(() => assertRouteAccess('GET', ['v1', 'me'], legacy));
+
+  const desk = actor({
+    access: presetAccess('front_desk'),
+  });
+  assert.throws(() => assertSwitch(desk, 'revenue'), (err: unknown) => err instanceof CrmError && err.status === 403);
+  assert.throws(() => assertFinance(desk), (err: unknown) => err instanceof CrmError && err.status === 403);
+  assert.throws(() => assertSwitch(desk, 'payroll'), (err: unknown) => err instanceof CrmError && err.status === 403);
+  assert.doesNotThrow(() => assertSwitch(desk, 'pos'));
+  assert.doesNotThrow(() => assertSwitch(desk, 'events'));
+  assert.doesNotThrow(() => assertRouteAccess('GET', ['v1', 'events', 'admin'], desk));
+  assert.doesNotThrow(() => assertRouteAccess('PATCH', ['v1', 'events', 'admin', 'evt'], desk));
+  const noEvents = actor({ access: { ...presetAccess('front_desk'), events: false } });
+  assert.throws(
+    () => assertRouteAccess('PATCH', ['v1', 'events', 'admin', 'evt'], noEvents),
+    (err: unknown) => err instanceof CrmError && err.status === 403,
+  );
+});
+
+test('an edited switch overrides the preset on the route gate', () => {
+  const access = presetAccess('instructor');
+  access.events = true;
+  const coach = actor({ access, platformRole: 'coach' });
+  assert.throws(() => assertSwitch(coach, 'pos'), (err: unknown) => err instanceof CrmError);
+  assert.doesNotThrow(() => assertSwitch(coach, 'events'));
+});
+
+test('lookup flag is on only for the exact string 1', () => {
+  assert.equal(staffAccessLookupEnabled(undefined), false);
+  assert.equal(staffAccessLookupEnabled({ STAFF_ACCESS_LOOKUP_ENABLED: '0' }), false);
+  assert.equal(staffAccessLookupEnabled({ STAFF_ACCESS_LOOKUP_ENABLED: 'true' }), false);
+  assert.equal(staffAccessLookupEnabled({ STAFF_ACCESS_LOOKUP_ENABLED: '1' }), true);
+});
+
+test('classic dashboard stays through January 2027', () => {
+  assert.equal(classicDashboardOpen(Date.parse('2026-12-12T12:00:00Z')), true);
+  assert.equal(classicDashboardOpen(Date.parse('2027-01-31T23:00:00Z')), true);
+  assert.equal(classicDashboardOpen(CLASSIC_DASHBOARD_UNTIL_MS), false);
+  assert.equal(classicDashboardOpen(Date.parse('2027-02-01T12:00:00Z')), false);
+});
+
+test('claimsFromAccess does not put a role the browser picked into the claim helper', () => {
+  const claim = claimsFromAccess({
+    access: presetAccess('front_desk'),
+    schools: ['verona'],
+    preset: 'front_desk',
+  });
+  assert.equal(claim.role, 'staff');
+  assert.equal(claim.finance, false);
+  assert.deepEqual(claim.schools, ['verona']);
+  const owner = claimsFromAccess({
+    access: presetAccess('owner'),
+    schools: [],
+    preset: 'owner',
+  });
+  assert.equal(owner.role, 'admin');
+  assert.equal(owner.finance, true);
+  assert.equal(owner.schools, undefined);
+});

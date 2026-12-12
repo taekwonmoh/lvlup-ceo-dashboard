@@ -7,6 +7,18 @@ export { platformRoleOf, canApproveHolds, isStaffRole, seesAllSchools } from './
 
 export type Role = 'admin' | 'staff' | 'guardian' | 'member';
 
+/** Per-person switches. Absent means the login still uses role and canFinance. */
+export type StaffAccessMap = {
+  revenue: boolean;
+  billing: boolean;
+  payroll: boolean;
+  reports: boolean;
+  pos: boolean;
+  events: boolean;
+  messaging: boolean;
+  settings: boolean;
+};
+
 export type Actor = {
   role: Role;
   email: string;
@@ -15,6 +27,8 @@ export type Actor = {
   memberId: string | null;
   canFinance: boolean;
   platformRole?: PlatformRole;
+  /** Set only after a staff-access lookup. Missing keeps the older gates. */
+  access?: StaffAccessMap;
   exp: number;
 };
 
@@ -64,12 +78,22 @@ export function assertStaff(actor: Actor) {
 
 export function assertFinance(actor: Actor) {
   assertStaff(actor);
+  if (actor.access) {
+    if (actor.access.revenue !== true) {
+      throw new CrmError(403, 'forbidden', 'Revenue access required.');
+    }
+    return;
+  }
   if (actor.role !== 'admin' && !actor.canFinance) {
     throw new CrmError(403, 'forbidden', 'Finance access required.');
   }
 }
 
 export function canSeeLocation(actor: Actor, locationId: string) {
+  if (actor.access) {
+    if (actor.role === 'admin' && actor.locationIds.length === 0) return true;
+    return actor.locationIds.includes(locationId);
+  }
   if (actor.role === 'admin') return true;
   if (actor.role === 'staff') return actor.locationIds.includes(locationId);
   return false;

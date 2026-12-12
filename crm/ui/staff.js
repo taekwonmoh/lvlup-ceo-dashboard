@@ -317,6 +317,7 @@
     ui.peopleView = location.hash.slice(1);
   }
   openSettingsHash(location.hash);
+  if (location.hash === '#signin') { ui.signOpen = true; ui.tab = 'today'; }
   if (location.hash === '#waivers') ui.tab = 'waivers';
 
   var startParams = new URLSearchParams(location.search);
@@ -431,17 +432,23 @@
     return scope === 'all' || scope === locationId;
   }
 
+  function classicDashLink() {
+    if (Date.now() >= Date.parse('2027-02-01T06:00:00.000Z')) return '';
+    return '<a class="classic-dash" href="/?classic=1#home">Classic dashboard</a>';
+  }
+
   function schoolBar() {
     var options = schoolOptions();
     var current = currentScope();
     if (!options.length) return '<div class="school-bar"><p>No school is assigned to this login.</p></div>';
+    var classic = classicDashLink();
     var gear = isAdminStaff()
-      ? '<button type="button" class="school-gear" data-act="people-view" data-view="settings" aria-label="Admin settings" title="Admin settings">' +
-        '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg></button>'
+      ? '<button type="button" class="school-gear" data-act="people-view" data-view="settings" aria-label="Settings" title="Settings">' +
+        '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg><span>Settings</span></button>'
       : '';
     return '<div class="school-bar"><label for="school-scope">School<select id="school-scope">' + options.map(function (row) {
       return '<option value="' + esc(row.id) + '"' + (row.id === current ? ' selected' : '') + '>' + esc(row.name) + '</option>';
-    }).join('') + '</select></label>' + gear + '</div>';
+    }).join('') + '</select></label>' + classic + gear + '</div>';
   }
 
   function applyScope(id, fromServer) {
@@ -1171,7 +1178,9 @@
     var ops = view === 'desk'
       ? '<details class="home-ops"' + (ui.homeOpsOpen === false ? '' : ' open') + '><summary><span>Front desk &amp; what needs you</span></summary><div class="home-ops-body">' + opsInner + '</div></details>'
       : opsInner;
-    return homeGreeting() + enrollCta + pulse + todaySwitch(view) + ops;
+    var signTop = '';
+    if (ui.signOpen && window.CrmGoogleSignIn) signTop = window.CrmGoogleSignIn.cardHtml(esc);
+    return signTop + homeGreeting() + enrollCta + pulse + todaySwitch(view) + ops;
   }
 
   function partyTeaser() {
@@ -1231,9 +1240,15 @@
       return order.fulfillmentMethod === 'studio_pickup' && order.fulfillmentStatus === 'ready_for_pickup' && inView(order.pickupLocationId);
     }).length;
     var alerts = uiLib.people().filter(function (row) { return inView(row.school) && row.card === 'expired'; }).length;
-    var sign = uiLib.dataMode() === 'live'
-      ? uiLib.liveNote(ui.liveNote) + (ui.signOpen || uiLib.token() ? uiLib.signCard('staff') : '<button type="button" class="big" data-act="sign-open">Sign in to the sandbox</button>')
-      : '';
+    var sign = '';
+    if (uiLib.dataMode() === 'live') sign += uiLib.liveNote(ui.liveNote);
+    if (ui.signOpen) {
+      if (uiLib.dataMode() === 'live') sign += uiLib.signCard('staff');
+    } else if (uiLib.dataMode() === 'live' && !uiLib.token() && !uiLib.firebaseIdToken()) {
+      sign += '<button type="button" class="big" data-act="sign-open">Sign in</button>';
+    } else if (uiLib.dataMode() === 'live') {
+      sign += uiLib.signCard('staff');
+    }
     // The time-clock punch lives on My Shift; the per-school / per-program counts
     // duplicate the Vital Stats dashboard and the Members tab — both dropped from the
     // home. Keep the genuine front-desk operational items (what needs a person today).
@@ -4663,6 +4678,14 @@
     return hqSample();
   }
 
+  function pullCrmVitals() {
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.crmVitals = null; return; }
+    uiLib.api('/v1/desk/vitals').then(function (res) {
+      if (res.ok && res.body && res.body.enabled) { ui.crmVitals = res.body; render(); }
+      else ui.crmVitals = null;
+    });
+  }
+
   function pullHq() {
     if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.hqLive = null; return; }
     var scope = store.schoolScope || 'all';
@@ -5798,11 +5821,11 @@
     return {
       sample: true,
       staff: [
-        { staffId: 'adm-1', email: 'owner@lvlup.example', name: 'Morgan Sample', firebaseRole: 'admin', dashRole: 'admin', canFinance: true, active: true, homeSchool: null, schools: [] },
-        { staffId: 'adm-2', email: 'lead.waunakee@lvlup.example', name: 'Bryan Sample', firebaseRole: 'staff', dashRole: 'lead', canFinance: false, active: true, homeSchool: 'waunakee', schools: ['waunakee'] },
-        { staffId: 'adm-3', email: 'ops.hq@lvlup.example', name: 'Riley Sample', firebaseRole: 'staff', dashRole: 'ops', canFinance: true, active: true, homeSchool: null, schools: ['waunakee', 'eastmad', 'verona', 'deforest'] },
-        { staffId: 'adm-4', email: 'desk.verona@lvlup.example', name: 'Cat Sample', firebaseRole: 'staff', dashRole: 'frontdesk', canFinance: false, active: true, homeSchool: 'verona', schools: ['verona'] },
-        { staffId: 'adm-5', email: 'former.desk@lvlup.example', name: 'Jamie Sample', firebaseRole: 'staff', dashRole: 'frontdesk', canFinance: false, active: false, homeSchool: 'deforest', schools: ['deforest'] },
+        { staffId: 'adm-1', email: 'owner@lvlup.example', name: 'Morgan Sample', firebaseRole: 'admin', dashRole: 'admin', preset: 'owner', canFinance: true, active: true, homeSchool: null, schools: [], access: { revenue: true, billing: true, payroll: true, reports: true, pos: true, events: true, messaging: true, settings: true } },
+        { staffId: 'adm-2', email: 'manager.waunakee@lvlup.example', name: 'Avery Sample', firebaseRole: 'staff', dashRole: 'lead', preset: 'manager', canFinance: true, active: true, homeSchool: 'waunakee', schools: ['waunakee'], access: { revenue: true, billing: true, payroll: true, reports: true, pos: true, events: true, messaging: true, settings: false } },
+        { staffId: 'adm-3', email: 'instructor.east@lvlup.example', name: 'Quinn Sample', firebaseRole: 'staff', dashRole: 'ops', preset: 'instructor', canFinance: false, active: true, homeSchool: 'eastmad', schools: ['eastmad'], access: { revenue: false, billing: false, payroll: false, reports: false, pos: false, events: false, messaging: false, settings: false } },
+        { staffId: 'adm-4', email: 'desk.verona@lvlup.example', name: 'Riley Sample', firebaseRole: 'staff', dashRole: 'frontdesk', preset: 'front_desk', canFinance: false, active: true, homeSchool: 'verona', schools: ['verona'], access: { revenue: false, billing: true, payroll: false, reports: false, pos: true, events: true, messaging: true, settings: false } },
+        { staffId: 'adm-5', email: 'former.desk@lvlup.example', name: 'Jamie Sample', firebaseRole: 'staff', dashRole: 'frontdesk', preset: 'front_desk', canFinance: false, active: false, homeSchool: 'deforest', schools: ['deforest'], access: { revenue: false, billing: true, payroll: false, reports: false, pos: true, events: true, messaging: true, settings: false } },
       ],
       locations: (data.schools || []).map(function (s) {
         return { locationId: s.id, name: s.name, brand: s.partyBrand || (String(s.id).indexOf('goninja') === 0 ? 'goninja' : 'lvlup'), active: true };
@@ -5880,33 +5903,164 @@
     return '<p class="note admin-gated" role="note">Editing is off in this preview (<code>ADMIN_SETTINGS_WRITE_ENABLED=0</code>). Reads are live for admins; add / edit / deactivate are shown but disabled until the owner turns writes on. Nothing here charges.</p>';
   }
 
-  function adminStaffCard(row) {
-    var pill = DASH_ROLE_LABEL[row.dashRole] || row.dashRole;
-    var brand = row.firebaseRole === 'admin' ? '<span class="badge">Admin login</span>' : '';
-    var fin = row.canFinance ? '<span class="badge">Finance</span>' : '';
-    var schools = (row.schools && row.schools.length)
-      ? row.schools.map(function (id) { return '<span class="chip">' + esc(adminSchoolName(id)) + '</span>'; }).join('')
-      : '<span class="meta">All schools</span>';
-    var home = row.homeSchool ? adminSchoolName(row.homeSchool) : 'No single home';
-    return '<article class="card admin-staff' + (row.active ? '' : ' is-off') + '">' +
-      '<div class="split"><div><strong>' + esc(row.name || row.email) + '</strong>' +
-      '<span class="meta">' + esc(row.email) + '</span></div>' +
-      '<span class="role-pill">' + esc(pill) + '</span></div>' +
-      '<div class="admin-badges">' + brand + fin + (row.active ? '' : '<span class="badge off">Inactive</span>') + '</div>' +
-      '<div class="admin-field"><span class="admin-label">Home school</span><span>' + esc(home) + '</span></div>' +
-      '<div class="admin-field"><span class="admin-label">School scope</span><span class="chips scope-chips">' + schools + '</span></div>' +
-      '<div class="pipe-actions"><button type="button" class="big" disabled title="Enable writes to edit">Edit role &amp; scope</button>' +
-      '<button type="button" class="big" disabled title="Enable writes to deactivate">' + (row.active ? 'Deactivate' : 'Reactivate') + '</button></div>' +
-      '</article>';
+  var ACCESS_PRESETS = {
+    owner: { label: 'Owner', access: { revenue: true, billing: true, payroll: true, reports: true, pos: true, events: true, messaging: true, settings: true } },
+    manager: { label: 'Manager', access: { revenue: true, billing: true, payroll: true, reports: true, pos: true, events: true, messaging: true, settings: false } },
+    instructor: { label: 'Instructor', access: { revenue: false, billing: false, payroll: false, reports: false, pos: false, events: false, messaging: false, settings: false } },
+    front_desk: { label: 'Front desk', access: { revenue: false, billing: true, payroll: false, reports: false, pos: true, events: true, messaging: true, settings: false } },
+  };
+  var ACCESS_FIELDS = [
+    ['revenue', 'Revenue and financials', 'Today’s revenue and the finance pages.'],
+    ['billing', 'Billing and refunds', 'Charges, credits, and refunds.'],
+    ['payroll', 'Payroll and time clock admin', 'Timesheets, rates, and the payroll export.'],
+    ['reports', 'Reports', 'School reports beyond the front desk.'],
+    ['pos', 'Pro shop and POS', 'The register and shop stock.'],
+    ['events', 'Events editing', 'Create and edit events. Viewing stays open.'],
+    ['messaging', 'Messaging and automations', 'Send messages and edit automations.'],
+    ['settings', 'Settings and admin', 'This screen and school settings.'],
+  ];
+  var ACCESS_SCHOOLS = ['waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV'];
+
+  function copyAccess(access) {
+    var out = {};
+    ACCESS_FIELDS.forEach(function (field) { out[field[0]] = !!(access && access[field[0]]); });
+    return out;
   }
 
-  function adminStaffTab(d) {
-    var rows = (d.staff || []).map(adminStaffCard).join('') || '<p class="quiet">No staff logins.</p>';
-    return '<section class="admin-section">' +
-      '<div class="split"><h2>Staff access &amp; roles</h2>' +
-      '<button type="button" class="big primary" disabled title="Enable writes to add a login">＋ Add staff</button></div>' +
-      '<p class="lede">Who can sign in, their dashboard tier, home school, and school scope. Mirrors the dashboard’s Team Access on the CRM’s own staff model.</p>' +
-      '<div class="stack admin-staff-list">' + rows + '</div></section>';
+  function staffDirectory() {
+    var source = adminData();
+    var key = source.sample ? 'sample' : 'live';
+    if (!ui.staffLocal || ui.staffLocalSource !== key) {
+      ui.staffLocal = (source.staff || []).map(function (row) {
+        var copy = JSON.parse(JSON.stringify(row));
+        if (!copy.access) copy.access = copyAccess((ACCESS_PRESETS[copy.preset] || ACCESS_PRESETS.front_desk).access);
+        if (!copy.preset) copy.preset = 'front_desk';
+        return copy;
+      });
+      ui.staffLocalSource = key;
+      if (!ui.staffFocus) ui.staffFocus = (ui.staffLocal[0] && ui.staffLocal[0].staffId) || 'new';
+    }
+    return ui.staffLocal;
+  }
+
+  function staffDraft() {
+    if (ui.staffDraft && ui.staffDraftId === ui.staffFocus) return ui.staffDraft;
+    if (ui.staffFocus === 'new') {
+      ui.staffDraft = { staffId: '', email: '', name: '', preset: 'front_desk', access: copyAccess(ACCESS_PRESETS.front_desk.access), schools: [], homeSchool: '', active: true };
+    } else {
+      var found = staffDirectory().filter(function (row) { return row.staffId === ui.staffFocus; })[0];
+      ui.staffDraft = found ? JSON.parse(JSON.stringify(found)) : { staffId: '', email: '', name: '', preset: 'front_desk', access: copyAccess(ACCESS_PRESETS.front_desk.access), schools: [], homeSchool: '', active: true };
+      if (!ui.staffDraft.access) ui.staffDraft.access = copyAccess(ACCESS_PRESETS.front_desk.access);
+    }
+    ui.staffDraftId = ui.staffFocus;
+    return ui.staffDraft;
+  }
+
+  function saveStaffAccess(toggleActive) {
+    var draft = staffDraft();
+    var nameEl = document.getElementById('staff-name');
+    var emailEl = document.getElementById('staff-email');
+    if (nameEl) draft.name = nameEl.value.trim();
+    if (emailEl) draft.email = emailEl.value.trim().toLowerCase();
+    if (toggleActive) draft.active = draft.active === false;
+    if (!draft.email || draft.email.indexOf('@') < 1 || draft.email.indexOf('.') < 0) {
+      toast('bad', 'Enter a valid email.');
+      return;
+    }
+    draft.canFinance = !!(draft.access && draft.access.revenue);
+    var isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(draft.staffId || '');
+    if (uiLib.dataMode() === 'live' && uiLib.token()) {
+      var body = {
+        email: draft.email, name: draft.name, preset: draft.preset, access: draft.access,
+        schools: draft.schools || [], homeSchool: draft.homeSchool || null,
+        canFinance: draft.canFinance, active: draft.active !== false,
+      };
+      uiLib.api(isUuid ? '/v1/admin/staff/' + draft.staffId : '/v1/admin/staff', {
+        method: isUuid ? 'PATCH' : 'POST', body: body,
+      }).then(function (res) {
+        if (res.status === 503) toast('ok', 'Staff access editing is off until the owner turns writes on. Nothing was saved.');
+        else if (res.ok && res.body && res.body.staff) {
+          toast('ok', 'Staff access saved. They may need to sign in again. Nothing was charged.');
+          ui.staffLocalSource = '';
+          pullAdmin();
+        } else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not save staff access.');
+        render();
+      });
+      return;
+    }
+    var list = staffDirectory();
+    var next = JSON.parse(JSON.stringify(draft));
+    if (!next.staffId) {
+      next.staffId = 'sample-' + String(Date.now());
+      list.unshift(next);
+    } else {
+      var idx = -1;
+      list.forEach(function (row, i) { if (row.staffId === next.staffId) idx = i; });
+      if (idx >= 0) list[idx] = next;
+      else list.unshift(next);
+    }
+    ui.staffFocus = next.staffId;
+    ui.staffDraftId = '';
+    toast('ok', 'Saved in this preview. Database writes stay off until the owner turns them on. Nothing was charged.');
+    render();
+  }
+
+  function adminStaffEditor(draft) {
+    var preset = ACCESS_PRESETS[draft.preset] ? draft.preset : 'front_desk';
+    var presetOpts = Object.keys(ACCESS_PRESETS).map(function (id) {
+      return '<option value="' + id + '"' + (id === preset ? ' selected' : '') + '>' + esc(ACCESS_PRESETS[id].label) + '</option>';
+    }).join('');
+    var switches = ACCESS_FIELDS.map(function (field) {
+      var on = !!(draft.access && draft.access[field[0]]);
+      return '<label class="access-switch"><input type="checkbox" data-act="staff-toggle" data-key="' + field[0] + '"' + (on ? ' checked' : '') + '>' +
+        '<span><strong>' + esc(field[1]) + '</strong><small>' + esc(field[2]) + '</small></span></label>';
+    }).join('');
+    var schools = ACCESS_SCHOOLS.map(function (id) {
+      var on = draft.schools && draft.schools.indexOf(id) >= 0;
+      return '<label class="chip"><input type="checkbox" data-act="staff-school" data-id="' + esc(id) + '"' + (on ? ' checked' : '') + '> ' + esc(adminSchoolName(id)) + '</label>';
+    }).join('');
+    var homeOpts = '<option value="">No single home</option>' + ACCESS_SCHOOLS.map(function (id) {
+      return '<option value="' + esc(id) + '"' + (draft.homeSchool === id ? ' selected' : '') + '>' + esc(adminSchoolName(id)) + '</option>';
+    }).join('');
+    return '<form class="card admin-staff-editor" id="staff-access-editor">' +
+      '<h3>' + (draft.staffId ? 'Edit access' : 'Add a person') + '</h3>' +
+      '<div class="admin-tax-grid">' +
+      '<label>Name<input id="staff-name" data-act="staff-field" data-key="name" value="' + esc(draft.name || '') + '" autocomplete="off"></label>' +
+      '<label>Email<input id="staff-email" data-act="staff-field" data-key="email" type="email" value="' + esc(draft.email || '') + '" autocomplete="off" placeholder="name@example.com"></label>' +
+      '</div>' +
+      '<label>Preset<select id="staff-preset" data-act="staff-preset">' + presetOpts + '</select></label>' +
+      '<p class="meta">A preset fills the switches. Each switch stays editable for this person. Front desk starts as the full desk.</p>' +
+      '<div class="access-grid">' + switches + '</div>' +
+      '<div class="admin-field"><span class="admin-label">Schools they can see</span><div class="school-picks">' + schools + '</div></div>' +
+      '<p class="meta">An owner with no school checked can see every school. Any checked school limits them to those schools.</p>' +
+      '<label>Home school<select id="staff-home" data-act="staff-home">' + homeOpts + '</select></label>' +
+      '<div class="pipe-actions"><button type="button" class="big primary" data-act="staff-save">Save access</button>' +
+      (draft.staffId ? '<button type="button" class="big" data-act="staff-active">' + (draft.active === false ? 'Reactivate' : 'Deactivate') + '</button>' : '') +
+      '</div></form>';
+  }
+
+  function adminStaffCard(row) {
+    var label = (ACCESS_PRESETS[row.preset] && ACCESS_PRESETS[row.preset].label) || DASH_ROLE_LABEL[row.dashRole] || row.preset || 'Staff';
+    var on = ui.staffFocus === row.staffId;
+    var schools = (row.schools && row.schools.length)
+      ? row.schools.map(function (id) { return esc(adminSchoolName(id)); }).join(', ')
+      : (row.preset === 'owner' ? 'All schools' : 'No school yet');
+    return '<button type="button" class="card admin-staff' + (row.active ? '' : ' is-off') + (on ? ' on' : '') + '" data-act="staff-pick" data-id="' + esc(row.staffId) + '">' +
+      '<div class="split"><strong>' + esc(row.name || row.email) + '</strong><span class="role-pill">' + esc(label) + '</span></div>' +
+      '<span class="meta">' + esc(row.email) + '</span>' +
+      '<span class="meta">' + schools + (row.active ? '' : ' · Inactive') + '</span></button>';
+  }
+
+  function adminStaffTab() {
+    var rows = staffDirectory();
+    if (!ui.staffFocus) ui.staffFocus = (rows[0] && rows[0].staffId) || 'new';
+    var list = rows.map(adminStaffCard).join('') || '<p class="quiet">No staff logins.</p>';
+    return '<section class="admin-section" id="staff-access">' +
+      '<div class="split"><h2>Staff access</h2>' +
+      '<button type="button" class="big primary" data-act="staff-add">＋ Add staff</button></div>' +
+      '<p class="lede">The only place to add or edit a staff login. Switches are per person. Presets only fill them in. Nothing here charges.</p>' +
+      adminStaffEditor(staffDraft()) +
+      '<div class="stack admin-staff-list">' + list + '</div></section>';
   }
 
   function adminLocationsTab(d) {
@@ -6637,6 +6791,41 @@
       return;
     }
     if (act === 'sign-open') { ui.signOpen = true; render(); return; }
+    if (act === 'google-sign-in') {
+      if (!window.CrmGoogleSignIn) return;
+      window.CrmGoogleSignIn.start(function (kind, message) {
+        if (kind === 'token') {
+          uiLib.setFirebaseIdToken(message);
+          uiLib.setApi(uiLib.liveApi(), '');
+          uiLib.api('/v1/me').then(function (res) {
+            if (res.ok && res.body && res.body.email) toast('ok', 'Signed in. Access follows this person’s switches. Nothing was charged.');
+            else toast('bad', 'Google signed in, but the desk did not accept that account.');
+            render();
+          });
+          return;
+        }
+        toast(kind === 'bad' ? 'bad' : 'ok', message);
+      });
+      return;
+    }
+    if (act === 'staff-pick') {
+      ui.staffFocus = el.getAttribute('data-id') || '';
+      ui.staffDraftId = '';
+      ui.holdScroll = true;
+      render();
+      return;
+    }
+    if (act === 'staff-add') {
+      ui.staffFocus = 'new';
+      ui.staffDraftId = '';
+      ui.holdScroll = true;
+      render();
+      return;
+    }
+    if (act === 'staff-save' || act === 'staff-active') {
+      saveStaffAccess(act === 'staff-active');
+      return;
+    }
     if (act === 'event-jump') {
       ui.tab = 'events';
       ui.partyScreen = '';
@@ -8148,6 +8337,7 @@
     pullAccount();
     pullTuition();
     pullHq();
+    pullCrmVitals();
     if (ui.tab === 'inbox' && ui.inboxView === 'history') pullHistory();
     if (ui.peopleView === 'pipeline') pullPipeline();
     if (ui.peopleView === 'ads') pullAds();
@@ -8318,6 +8508,42 @@
     if (window.CrmHousehold && event.target.closest && event.target.closest('#hh-card')) window.CrmHousehold.typed();
   });
   document.getElementById('app').addEventListener('change', function (event) {
+    var staffAct = event.target.getAttribute && event.target.getAttribute('data-act');
+    if (staffAct === 'staff-field') {
+      staffDraft()[event.target.getAttribute('data-key')] = event.target.value;
+      return;
+    }
+    if (staffAct === 'staff-preset') {
+      var presetDraft = staffDraft();
+      presetDraft.preset = event.target.value;
+      presetDraft.access = copyAccess((ACCESS_PRESETS[presetDraft.preset] || ACCESS_PRESETS.front_desk).access);
+      ui.holdScroll = true;
+      render();
+      return;
+    }
+    if (staffAct === 'staff-toggle') {
+      var toggleDraft = staffDraft();
+      toggleDraft.access = toggleDraft.access || {};
+      toggleDraft.access[event.target.getAttribute('data-key')] = event.target.checked;
+      ui.holdScroll = true;
+      render();
+      return;
+    }
+    if (staffAct === 'staff-school') {
+      var schoolDraft = staffDraft();
+      var schoolId = event.target.getAttribute('data-id');
+      var picked = (schoolDraft.schools || []).slice();
+      if (event.target.checked) { if (picked.indexOf(schoolId) < 0) picked.push(schoolId); }
+      else picked = picked.filter(function (id) { return id !== schoolId; });
+      schoolDraft.schools = picked;
+      ui.holdScroll = true;
+      render();
+      return;
+    }
+    if (staffAct === 'staff-home') {
+      staffDraft().homeSchool = event.target.value;
+      return;
+    }
     if (ui.tab === 'pos' && window.CrmPosDesk && window.CrmPosDesk.onInput(event)) {
       ui.holdScroll = true;
       render();

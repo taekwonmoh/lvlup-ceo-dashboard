@@ -4,6 +4,7 @@
  */
 import type pg from 'pg';
 import { verifyToken, assertStaff, assertFinance, canSeeFamily, canSeeLocation, type Actor } from '../../src/auth.ts';
+import { assertRouteAccess } from '../../src/staff-access.ts';
 import { actorViewingAsFamily, viewAsFamilyDecision } from '../../src/parked-access.ts';
 import { CrmError } from '../../src/errors.ts';
 import type { CimProfile, LeadRow, MemberRow } from '../../src/gymdesk.ts';
@@ -100,7 +101,8 @@ import { handleEventsImport, isEventsImportPath } from '../../src/events-import.
 import { handleEventsAdmin, isEventsAdminPath } from '../../src/events-admin.ts';
 import { handleEventRegistration, isEventRegistrationPath } from '../../src/event-registration-staff.ts';
 import { handleRankEvents, isRankEventPath } from '../../src/rank-events.ts';
-import { handleEventsPublic } from '../../src/events-public.ts';
+import { handleEventsPublic, listMemberSiteEvents } from '../../src/events-public.ts';
+import { deskVitals, isDeskVitalsPath } from '../../src/desk-vitals.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
 import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-registration.ts';
 import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booking.ts';
@@ -271,6 +273,14 @@ export type CrmRuntimeEnv = {
    *  are admin-only regardless of the flag. Nothing here charges a card or calls a
    *  gateway — a record operation only. */
   ADMIN_SETTINGS_WRITE_ENABLED?: string;
+  /** Look up staff_users switches after a Firebase token verifies. Off ('0')
+   *  keeps the signed crm claim as the authority. On ('1') a staff_users row
+   *  replaces that claim. Parked allowlist admins still win first. */
+  STAFF_ACCESS_LOOKUP_ENABLED?: string;
+  /** Today revenue and headcount from CRM invoices and memberships. Off keeps the sample chart. */
+  CRM_VITALS_ENABLED?: string;
+  /** Published-event list for the members site. Off returns an empty list and does not replace the old calendar. */
+  EVENTS_PUBLIC_LIST_ENABLED?: string;
   /** Membership lifecycle: date-ranged FREEZE / PAUSE (auto-resume) + program /
    *  location / plan TRANSFER (membership-lifecycle). Off ('0', default) ships the
    *  write path dark: freeze / resume / transfer return disabled and persist
@@ -827,6 +837,9 @@ export async function dispatchCrm(input: {
       });
     }
     if (parts[0] === 'v1' && parts[1] === 'public' && parts[2] === 'events') {
+      if (method === 'GET' && parts.length === 3) {
+        return await listMemberSiteEvents(pool as unknown as SqlPool, env);
+      }
       const publicBody = await readJson();
       // Optional member actor: a signed-in member books with member pricing; an
       // anonymous visitor (no/invalid token) books as a guest. The public page
@@ -971,6 +984,7 @@ export async function dispatchCrm(input: {
       return handleSandboxSession(await readJson(), env, input.tokenSecret, input.allowLocalTokens);
     }
     let actor = await actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens, input.verifyFirebase);
+    assertRouteAccess(method, parts, actor);
     const viewAs = viewAsFamilyDecision(env, actor, input.viewAsFamily || url.searchParams.get('viewAsFamily'));
     if ('error' in viewAs) {
       return { status: 400, body: { error: { code: 'bad_family', message: 'Family id must be a uuid.' } } };
@@ -1926,6 +1940,10 @@ export async function dispatchCrm(input: {
     // days of events with fill % = registered ÷ capacity. Staff + location scoped;
     // admins see every school. READ-ONLY: it only SELECTs, needs NO feature flag,
     // and never charges a card, calls a gateway, writes a table, or enables anything.
+    if (isDeskVitalsPath(method, parts)) {
+      assertStaff(actor);
+      return await deskVitals(pool as unknown as SqlPool, actor, env, url.searchParams.get('asOf') || undefined);
+    }
     if (isHqSummaryPath(method, parts)) {
       assertStaff(actor);
       return await handleHqSummary({

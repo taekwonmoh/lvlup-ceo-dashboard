@@ -624,6 +624,7 @@
     apiBase: apiBase,
     token: token,
     firebaseIdToken: firebaseIdToken,
+    setFirebaseIdToken: setFirebaseIdToken,
     chooseBearer: chooseBearer,
     isFirebaseIdToken: isFirebaseIdToken,
     setApi: setApi,

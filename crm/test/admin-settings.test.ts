@@ -79,6 +79,11 @@ function makeMock(seed: { staff?: Row[]; grants?: Row[]; locations?: Row[]; plan
       id: row.id, email: row.email, name: row.name ?? null, firebase_role: row.firebase_role,
       dash_role: row.dash_role, can_finance: row.can_finance, active: row.active,
       home_location_id: row.home_location_id ?? null, schools,
+      access_preset: row.access_preset ?? null,
+      access_revenue: row.access_revenue, access_billing: row.access_billing,
+      access_payroll: row.access_payroll, access_reports: row.access_reports,
+      access_pos: row.access_pos, access_events: row.access_events,
+      access_messaging: row.access_messaging, access_settings: row.access_settings,
     };
   }
 
@@ -100,10 +105,14 @@ function makeMock(seed: { staff?: Row[]; grants?: Row[]; locations?: Row[]; plan
         return { rows, rowCount: rows.length };
       }
       if (q.includes('insert into staff_users')) {
-        const [email, name, frole, drole, fin, active, home] = params as any[];
+        const [email, name, frole, drole, fin, active, home, preset, rev, bill, pay, rep, pos, ev, msg, settings] = params as any[];
         if (staff.some(s => s.email === email)) { const e: any = new Error('dup'); e.code = '23505'; throw e; }
         const id = uuid();
-        staff.push({ id, email, name, firebase_role: frole, dash_role: drole, can_finance: fin, active, home_location_id: home });
+        staff.push({
+          id, email, name, firebase_role: frole, dash_role: drole, can_finance: fin, active, home_location_id: home,
+          access_preset: preset ?? null, access_revenue: rev, access_billing: bill, access_payroll: pay,
+          access_reports: rep, access_pos: pos, access_events: ev, access_messaging: msg, access_settings: settings,
+        });
         return { rows: [{ id }], rowCount: 1 };
       }
       if (q.includes('update staff_users')) {
@@ -112,9 +121,13 @@ function makeMock(seed: { staff?: Row[]; grants?: Row[]; locations?: Row[]; plan
           if (row) row.active = false;
           return { rows: [], rowCount: row ? 1 : 0 };
         }
-        const [id, name, frole, drole, fin, active, home] = params as any[];
+        const [id, name, frole, drole, fin, active, home, preset, rev, bill, pay, rep, pos, ev, msg, settings] = params as any[];
         const row = staff.find(s => s.id === id);
-        if (row) Object.assign(row, { name, firebase_role: frole, dash_role: drole, can_finance: fin, active, home_location_id: home });
+        if (row) Object.assign(row, {
+          name, firebase_role: frole, dash_role: drole, can_finance: fin, active, home_location_id: home,
+          access_preset: preset ?? null, access_revenue: rev, access_billing: bill, access_payroll: pay,
+          access_reports: rep, access_pos: pos, access_events: ev, access_messaging: msg, access_settings: settings,
+        });
         return { rows: [], rowCount: row ? 1 : 0 };
       }
       if (q.includes('delete from staff_location_grants')) {
@@ -317,6 +330,52 @@ test('deactivateStaff flips active off and keeps the record (reversible)', async
   assert.equal((res.body as any).deactivated, true);
   assert.equal(mock.staff.length, 1); // kept, not deleted
   assert.equal(mock.staff[0].active, false);
+});
+
+test('createStaff front desk is the default and a switch can override the preset', async () => {
+  const mock = makeMock({ staff: [] });
+  const res = await createStaff(mock.pool, ADMIN, {
+    email: 'desk@example.com',
+    name: 'Avery Sample',
+    preset: 'front_desk',
+    schools: ['verona'],
+    access: { revenue: true, pos: false },
+  }, ON);
+  assert.equal(res.status, 201);
+  const staff = (res.body as any).staff;
+  assert.equal(staff.preset, 'front_desk');
+  assert.equal(staff.firebaseRole, 'staff');
+  assert.equal(staff.access.revenue, true);
+  assert.equal(staff.access.pos, false);
+  assert.equal(staff.access.billing, true);
+  assert.equal(staff.access.events, true);
+  assert.equal(staff.access.messaging, true);
+  assert.equal(staff.access.settings, false);
+  assert.equal(staff.canFinance, true);
+  assert.deepEqual(staff.schools, ['verona']);
+});
+
+test('settings switch opens the staff list; a staff login without it is refused', async () => {
+  const mock = makeMock({ staff: [] });
+  const allowed: Actor = {
+    ...STAFF,
+    access: {
+      revenue: false, billing: true, payroll: false, reports: false,
+      pos: true, events: true, messaging: true, settings: true,
+    },
+  };
+  const res = await listStaff(mock.pool, allowed);
+  assert.equal(res.status, 200);
+  assert.equal((res.body as any).writeEnabled, false);
+  assert.ok((res.body as any).presets.some((row: { code: string }) => row.code === 'front_desk'));
+  const blocked: Actor = {
+    ...STAFF,
+    access: {
+      revenue: false, billing: true, payroll: false, reports: false,
+      pos: true, events: true, messaging: true, settings: false,
+    },
+  };
+  await assert.rejects(() => listStaff(mock.pool, blocked), (err: any) => err instanceof CrmError && err.status === 403);
 });
 
 test('listStaff returns the dash-role menu and is read-only', async () => {
