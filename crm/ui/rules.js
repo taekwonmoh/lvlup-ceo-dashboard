@@ -265,6 +265,28 @@
     other: 'Other',
   };
 
+  // Create/edit dropdown. Other is last. Seminar stays a stored kind, not a new chip.
+  var STAFF_EVENT_TYPES = [
+    'Summer Camp',
+    "Parents' Night Out",
+    'Belt test',
+    'Clinic',
+    'Tournament',
+    'Party',
+    'Other',
+  ];
+
+  var EVENT_ART = {
+    summer_camp: 'art-camp',
+    pno: 'art-pno',
+    belt_test: 'art-test',
+    clinic: 'art-clinic',
+    tournament: 'art-tournament',
+    party: 'art-party',
+    seminar: 'art-seminar',
+    other: 'art-other',
+  };
+
   function isGoNinjaLocation(locationId) {
     return locationId === 'goninjaW' || locationId === 'goninjaV';
   }
@@ -278,7 +300,16 @@
     if (text === 'tournament') return 'tournament';
     if (text === 'party') return 'party';
     if (text === 'seminar') return 'seminar';
+    if (text === 'other') return 'other';
     return 'other';
+  }
+
+  function eventTypeLabel(value) {
+    return EVENT_LABELS[normalizeEventType(value)] || 'Other';
+  }
+
+  function eventArtClass(value) {
+    return EVENT_ART[normalizeEventType(value)] || 'art-other';
   }
 
   function defaultShowInLvlupMemberPortal(locationId, eventType) {
@@ -478,6 +509,8 @@
   function eventBannerSrc(row) {
     var photo = safeEventPhoto(row && (row.photo || row.banner));
     if (photo) return photo;
+    // Other has no type artwork. The slate art-other block is the neutral default.
+    if (normalizeEventType(row && row.eventType) === 'other') return '';
     return safeEventPhoto(eventBannerPath(row && row.eventType));
   }
 
@@ -493,7 +526,7 @@
     var badge = place ? '<span class="event-banner-loc">' + escape(place) + '</span>' : '';
     var picture = src
       ? '<img class="event-banner-img" alt="" src="' + escape(src) + '">'
-      : '<span class="event-banner-art art-other"></span>';
+      : '<span class="event-banner-art ' + eventArtClass(row && row.eventType) + '"></span>';
     return '<span class="event-banner-media">' + picture +
       '<img class="event-banner-logo" alt="" src="' + escape(eventLogoSrc(row)) + '">' +
       badge + '</span>';
@@ -679,6 +712,9 @@
     isCrossBrandLvlupOffer: isCrossBrandLvlupOffer,
     isGoNinjaLocation: isGoNinjaLocation,
     normalizeEventType: normalizeEventType,
+    eventTypeLabel: eventTypeLabel,
+    eventArtClass: eventArtClass,
+    staffEventTypes: function () { return STAFF_EVENT_TYPES.slice(); },
     filterStudioEvents: filterStudioEvents,
     sortStaffEvents: sortStaffEvents,
     slugifyEvent: slugifyEvent,

@@ -128,7 +128,197 @@
   }
 
   // ─────────────────────────── Front-desk modal ───────────────────────────
+  var MEMBER_SEARCH_MS = 250;
   var deskState = null;
+  var memberTimer = null;
+  var memberSearchSeq = 0;
+  var memberListCache = null;
+
+  function knownSchool(id) {
+    return SCHOOLS.some(function (s) { return s.id === id; });
+  }
+  function schoolName(id) {
+    var row = SCHOOLS.filter(function (s) { return s.id === id; })[0];
+    return row ? row.name : '';
+  }
+  function textRank(value) {
+    if (!value) return '';
+    if (typeof value === 'string') return value;
+    if (typeof value === 'object' && value.name) return String(value.name);
+    return '';
+  }
+  function normalizeHit(row) {
+    if (!row || typeof row !== 'object' || !row.id) return null;
+    var name = String(row.name || [row.firstName, row.lastName].filter(Boolean).join(' ')).trim();
+    if (!name) return null;
+    var last = row.lastName ? String(row.lastName) : '';
+    return {
+      id: String(row.id),
+      familyId: row.familyId ? String(row.familyId) : '',
+      familyName: row.familyName ? String(row.familyName) : last,
+      locationId: String(row.locationId || row.school || ''),
+      name: name,
+      membership: row.membership ? String(row.membership) : (row.planName ? String(row.planName) : (row.plan ? String(row.plan) : '')),
+      rank: textRank(row.rank) || (row.belt && row.belt !== 'Guardian' ? String(row.belt) : ''),
+    };
+  }
+  function previewMembers() {
+    var preview = root.CRM_PREVIEW || {};
+    var rows = [].concat(preview.family || [], preview.rosterExtra || []);
+    var out = [];
+    rows.forEach(function (row) {
+      if (!row || row.role === 'parent' || !row.id) return;
+      var hit = normalizeHit({
+        id: row.id,
+        familyId: row.familyId || '',
+        familyName: row.familyName || row.last || '',
+        locationId: row.school || row.locationId || '',
+        name: [row.first, row.last].filter(Boolean).join(' ').trim(),
+        membership: row.plan || row.program || '',
+        rank: row.belt || '',
+      });
+      if (hit) out.push(hit);
+    });
+    return out;
+  }
+  function matchMembers(rows, query, limit) {
+    var q = String(query || '').trim().toLowerCase();
+    var cap = Math.min(10, Math.max(1, Number(limit) || 10));
+    if (q.length < 2) return [];
+    var out = [];
+    (rows || []).forEach(function (row) {
+      if (out.length >= cap || !row) return;
+      var hay = ((row.name || '') + ' ' + (row.familyName || '')).toLowerCase();
+      if (hay.indexOf(q) >= 0) out.push(row);
+    });
+    return out;
+  }
+  function memberMeta(hit) {
+    return [schoolName(hit.locationId), hit.membership, hit.rank].filter(Boolean).join(' · ');
+  }
+  function applyMemberPick(state, hit) {
+    var next = Object.assign({}, state);
+    next.memberId = String(hit.id || '');
+    next.familyId = hit.familyId ? String(hit.familyId) : '';
+    next.memberLabel = hit.name || '';
+    next.memberFamily = hit.familyName || '';
+    next.memberMeta = memberMeta(hit);
+    if (next.memberFamily) next.family = next.memberFamily;
+    if (hit.locationId && knownSchool(hit.locationId)) {
+      next.school = hit.locationId;
+      next.plan = (membershipsFor(next.school, 'upgrade')[0] || {}).id || '';
+      next.discount = 'none';
+    }
+    next.memberQuery = '';
+    next.memberHits = [];
+    next.memberError = '';
+    next.handoff = '';
+    return next;
+  }
+  function upgradeNeedsMember(sel) {
+    return !!(sel && sel.path === 'upgrade' && !sel.memberId);
+  }
+  function liveDesk() {
+    var ui = root.CrmUi;
+    return !!(ui && ui.dataMode && ui.dataMode() === 'live' && ui.api);
+  }
+  function loadMemberList() {
+    if (memberListCache) return memberListCache;
+    memberListCache = root.CrmUi.api('/v1/members').then(function (res) {
+      if (!res || !res.ok || !res.body || !res.body.members) return [];
+      return res.body.members.map(normalizeHit).filter(Boolean);
+    });
+    return memberListCache;
+  }
+  function searchMembers(query) {
+    var q = String(query || '').trim();
+    if (q.length < 2) return Promise.resolve({ members: [], error: '' });
+    if (!liveDesk()) return Promise.resolve({ members: matchMembers(previewMembers(), q, 10), error: '' });
+    return root.CrmUi.api('/v1/members/search?q=' + encodeURIComponent(q) + '&limit=10').then(function (res) {
+      if (res && res.ok && res.body && Array.isArray(res.body.members)) {
+        return { members: res.body.members.map(normalizeHit).filter(Boolean).slice(0, 10), error: '' };
+      }
+      if (res && res.status === 404) {
+        return loadMemberList().then(function (rows) {
+          return { members: matchMembers(rows, q, 10), error: '' };
+        });
+      }
+      if (res && (res.status === 401 || res.status === 403)) {
+        return { members: [], error: 'Sign in to search members.' };
+      }
+      return { members: [], error: 'Could not search members.' };
+    });
+  }
+  function paintMemberHits() {
+    var box = document.querySelector('#enroll-desk-root [data-en="hits"]');
+    if (!box || !deskState) return;
+    var q = String(deskState.memberQuery || '').trim();
+    if (q.length < 2) {
+      box.hidden = true;
+      box.innerHTML = '';
+      return;
+    }
+    box.hidden = false;
+    if (deskState.memberError) {
+      box.innerHTML = '<p class="en-hit-empty">' + esc(deskState.memberError) + '</p>';
+      return;
+    }
+    var hits = deskState.memberHits || [];
+    if (!hits.length) {
+      box.innerHTML = '<p class="en-hit-empty">' + (deskState.memberBusy ? 'Searching…' : 'No matching members.') + '</p>';
+      return;
+    }
+    box.innerHTML = hits.map(function (hit, i) {
+      return '<button type="button" class="en-hit" data-en="member-pick" data-i="' + i + '"><strong>' + esc(hit.name) + '</strong><span>' + esc(memberMeta(hit)) + '</span></button>';
+    }).join('');
+    box.querySelectorAll('[data-en="member-pick"]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var hit = (deskState.memberHits || [])[Number(btn.getAttribute('data-i'))];
+        if (!hit) return;
+        deskState = applyMemberPick(deskState, hit);
+        renderDesk();
+      });
+    });
+  }
+  function queueMemberSearch(query) {
+    if (memberTimer) clearTimeout(memberTimer);
+    memberSearchSeq += 1;
+    var seq = memberSearchSeq;
+    var q = String(query || '');
+    deskState.memberQuery = q;
+    if (q.trim().length < 2) {
+      deskState.memberHits = [];
+      deskState.memberError = '';
+      deskState.memberBusy = false;
+      paintMemberHits();
+      return;
+    }
+    deskState.memberBusy = true;
+    deskState.memberError = '';
+    paintMemberHits();
+    memberTimer = setTimeout(function () {
+      searchMembers(q).then(function (result) {
+        if (seq !== memberSearchSeq || !deskState) return;
+        deskState.memberHits = result.members || [];
+        deskState.memberError = result.error || '';
+        deskState.memberBusy = false;
+        paintMemberHits();
+      });
+    }, MEMBER_SEARCH_MS);
+  }
+  function clearSelectedMember() {
+    if (!deskState) return;
+    if (deskState.family === deskState.memberFamily) deskState.family = '';
+    deskState.memberId = '';
+    deskState.familyId = '';
+    deskState.memberLabel = '';
+    deskState.memberMeta = '';
+    deskState.memberFamily = '';
+    deskState.memberHits = [];
+    deskState.memberError = '';
+    deskState.handoff = '';
+  }
+
   function openDesk(opts) {
     opts = opts || {};
     var school = opts.school && opts.school !== 'all' ? opts.school : 'waunakee';
@@ -141,6 +331,15 @@
       start: today(),
       family: '',
       handoff: '',
+      memberId: '',
+      familyId: '',
+      memberLabel: '',
+      memberMeta: '',
+      memberFamily: '',
+      memberQuery: '',
+      memberHits: [],
+      memberError: '',
+      memberBusy: false,
     };
     var host = document.getElementById('enroll-desk-root');
     if (!host) { host = document.createElement('div'); host.id = 'enroll-desk-root'; document.body.appendChild(host); }
@@ -148,6 +347,8 @@
     document.addEventListener('keydown', escClose);
   }
   function closeDesk() {
+    if (memberTimer) clearTimeout(memberTimer);
+    memberTimer = null;
     var host = document.getElementById('enroll-desk-root');
     if (host) host.remove();
     document.removeEventListener('keydown', escClose);
@@ -165,6 +366,7 @@
       PATHS.map(function (p) {
         return '<button type="button" class="en-chip' + (s.path === p.id ? ' on' : '') + '" data-en="path" data-v="' + p.id + '">' + esc(p.label) + '</button>';
       }).join('') + '</div>';
+    if (s.path === 'upgrade') h += memberField(s);
     // School
     h += '<label class="en-field"><span>School</span><select data-en="school">' +
       SCHOOLS.map(function (o) { return '<option value="' + o.id + '"' + (o.id === s.school ? ' selected' : '') + '>' + esc(o.name) + '</option>'; }).join('') +
@@ -193,6 +395,7 @@
     h += '<label class="en-field"><span>Family name <em>(optional)</em></span><input type="text" data-en="family" value="' + esc(s.family) + '" placeholder="So their phone opens pre-filled"></label>';
     // Review
     h += '<div class="en-review"><div class="en-review-row"><span>' + esc(school.name) + ' · ' + esc((PATHS.filter(function (p) { return p.id === s.path; })[0] || {}).label) + '</span></div>';
+    if (s.path === 'upgrade' && s.memberLabel) h += '<div class="en-review-row"><span>Member</span><strong>' + esc(s.memberLabel) + '</strong></div>';
     if (q.trial) {
       h += '<div class="en-review-row"><span>Free trial class</span><strong>' + esc(prettyDate(s.start)) + '</strong></div>';
       h += '<div class="en-review-row big"><span>Due today</span><strong>' + money(0) + '</strong></div>';
@@ -206,8 +409,10 @@
     h += '</div>';
     // Actions / hand-off
     if (!s.handoff) {
-      h += '<div class="en-actions"><button type="button" class="en-btn ghost" data-en="finish-desk">Finish at the desk</button>' +
-        '<button type="button" class="en-btn primary" data-en="handoff">Send to their phone →</button></div>';
+      var needMember = upgradeNeedsMember(s);
+      if (needMember) h += '<p class="en-need">Pick the member this upgrade is for.</p>';
+      h += '<div class="en-actions"><button type="button" class="en-btn ghost" data-en="finish-desk"' + (needMember ? ' disabled' : '') + '>Finish at the desk</button>' +
+        '<button type="button" class="en-btn primary" data-en="handoff"' + (needMember ? ' disabled' : '') + '>Send to their phone →</button></div>';
     } else if (s.handoff === 'desk') {
       h += '<div class="en-done"><div class="en-done-mark">✓</div><div><strong>Ready to finish at the desk.</strong><div class="en-note">Collect their details and card on the desk tablet. Sandbox — nothing was charged.</div></div></div>' +
         '<div class="en-actions"><button type="button" class="en-btn ghost" data-en="back">← Back</button></div>';
@@ -222,9 +427,25 @@
     return h;
   }
 
+  function memberField(s) {
+    if (s.memberId) {
+      return '<div class="en-field"><span>Member</span><div class="en-chip-member"><div><strong>' + esc(s.memberLabel || 'Member') + '</strong>' +
+        (s.memberMeta ? '<span class="en-chip-meta">' + esc(s.memberMeta) + '</span>' : '') +
+        '</div><button type="button" class="en-chip-x" data-en="member-clear" aria-label="Clear member">×</button></div></div>';
+    }
+    return '<label class="en-field en-member"><span>Member</span>' +
+      '<input type="search" data-en="member-q" value="' + esc(s.memberQuery || '') + '" placeholder="Search by name" autocomplete="off" enterkeyhint="search">' +
+      '<div class="en-hits" data-en="hits" hidden></div></label>';
+  }
+
   function deskSelection() {
     var s = deskState;
-    return { path: s.path, school: s.school, plan: s.plan, discount: s.discount, promo: s.promo, start: s.start, family: s.family };
+    var out = { path: s.path, school: s.school, plan: s.plan, discount: s.discount, promo: s.promo, start: s.start, family: s.family };
+    if (s.path === 'upgrade') {
+      out.memberId = s.memberId || '';
+      out.familyId = s.familyId || '';
+    }
+    return out;
   }
 
   function renderDesk() {
@@ -239,18 +460,28 @@
     host.querySelectorAll('[data-en]').forEach(function (el) {
       var act = el.getAttribute('data-en');
       if (act === 'close') el.addEventListener('click', closeDesk);
-      else if (act === 'path') el.addEventListener('click', function () { deskState.path = el.getAttribute('data-v'); deskState.plan = (membershipsFor(deskState.school, deskState.path)[0] || {}).id || ''; deskState.handoff = ''; renderDesk(); });
+      else if (act === 'path') el.addEventListener('click', function () {
+        var next = el.getAttribute('data-v');
+        if (next !== 'upgrade') clearSelectedMember();
+        deskState.path = next;
+        deskState.plan = (membershipsFor(deskState.school, deskState.path)[0] || {}).id || '';
+        deskState.handoff = '';
+        renderDesk();
+      });
+      else if (act === 'member-q') el.addEventListener('input', function () { queueMemberSearch(el.value); });
+      else if (act === 'member-clear') el.addEventListener('click', function () { clearSelectedMember(); renderDesk(); });
       else if (act === 'school') el.addEventListener('change', function () { deskState.school = el.value; deskState.plan = (membershipsFor(deskState.school, deskState.path)[0] || {}).id || ''; deskState.discount = 'none'; deskState.handoff = ''; renderDesk(); });
       else if (act === 'plan') el.addEventListener('change', function () { deskState.plan = el.value; deskState.handoff = ''; renderDesk(); });
       else if (act === 'discount') el.addEventListener('change', function () { deskState.discount = el.value; deskState.handoff = ''; renderDesk(); });
       else if (act === 'promo') el.addEventListener('input', function () { deskState.promo = el.value; });
       else if (act === 'start') el.addEventListener('change', function () { deskState.start = el.value; renderDesk(); });
       else if (act === 'family') el.addEventListener('input', function () { deskState.family = el.value; });
-      else if (act === 'finish-desk') el.addEventListener('click', function () { deskState.handoff = 'desk'; renderDesk(); });
-      else if (act === 'handoff') el.addEventListener('click', function () { deskState.handoff = 'phone'; renderDesk(); });
+      else if (act === 'finish-desk') el.addEventListener('click', function () { if (upgradeNeedsMember(deskState)) return; deskState.handoff = 'desk'; renderDesk(); });
+      else if (act === 'handoff') el.addEventListener('click', function () { if (upgradeNeedsMember(deskState)) return; deskState.handoff = 'phone'; renderDesk(); });
       else if (act === 'back') el.addEventListener('click', function () { deskState.handoff = ''; renderDesk(); });
       else if (act === 'qrimg') el.addEventListener('error', function () { var box = el.parentNode; if (box) box.innerHTML = '<div class="en-qr-fallback">Scan needs internet. Use the link below instead.</div>'; });
     });
+    if (deskState && deskState.path === 'upgrade' && !deskState.memberId) paintMemberHits();
   }
 
   // ─────────────────────────── Family phone page ───────────────────────────
@@ -509,6 +740,8 @@
     SCHOOLS: SCHOOLS, MEMBERSHIPS: MEMBERSHIPS, DISCOUNTS: DISCOUNTS, PATHS: PATHS,
     quote: quote, enrollUrl: enrollUrl, membershipsFor: membershipsFor, discountsFor: discountsFor,
     siblingOffCents: siblingOffCents, familyQuote: familyQuote,
+    matchMembers: matchMembers, previewMembers: previewMembers, applyMemberPick: applyMemberPick,
+    upgradeNeedsMember: upgradeNeedsMember, normalizeHit: normalizeHit,
     openDesk: openDesk, closeDesk: closeDesk, mountPhone: mountPhone, mountFamily: mountFamily,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

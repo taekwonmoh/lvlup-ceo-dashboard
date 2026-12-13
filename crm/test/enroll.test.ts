@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 await import('../ui/enroll.js');
 
@@ -37,4 +40,78 @@ test('a free trial is always $0', () => {
   const trial = E.quote({ path: 'trial', school: 'goninjaW', plan: 'ma57', discount: 'lvmember', start: '2027-01-11' });
   assert.equal(trial.trial, true);
   assert.equal(trial.dueCents, 0);
+});
+
+const desk = E as typeof E & {
+  matchMembers: (rows: Array<{ id: string; name: string; familyName?: string }>, query: string, limit?: number) => Array<{ id: string }>;
+  previewMembers: () => Array<{ id: string; name: string; role?: string }>;
+  applyMemberPick: (state: Record<string, unknown>, hit: Record<string, unknown>) => Record<string, string>;
+  upgradeNeedsMember: (sel: { path?: string; memberId?: string }) => boolean;
+  normalizeHit: (row: Record<string, unknown>) => { id: string; name: string; rank: string } | null;
+};
+
+test('upgrade search matches a name, caps at 10, and ignores a one-letter query', () => {
+  const rows = Array.from({ length: 12 }, (_, i) => ({
+    id: 'm' + i,
+    name: i === 0 ? 'Riley Sample' : 'Nia Sample ' + i,
+    familyName: 'Sample',
+  }));
+  assert.equal(desk.matchMembers(rows, 'r', 10).length, 0);
+  const hits = desk.matchMembers(rows, 'sample', 10);
+  assert.equal(hits.length, 10);
+  assert.equal(hits[0].id, 'm0');
+  assert.equal(desk.matchMembers(rows, 'Riley', 10).length, 1);
+});
+
+test('picking a member fills school, family name, and the member id', () => {
+  const next = desk.applyMemberPick(
+    { path: 'upgrade', school: 'verona', plan: 'standard', family: '', discount: 'fam30', handoff: 'phone' },
+    { id: 'mem-1', familyId: 'fam-1', familyName: 'Sample', locationId: 'waunakee', name: 'Riley Sample', membership: 'Core', rank: 'Yellow' },
+  );
+  assert.equal(next.memberId, 'mem-1');
+  assert.equal(next.familyId, 'fam-1');
+  assert.equal(next.school, 'waunakee');
+  assert.equal(next.family, 'Sample');
+  assert.equal(next.plan, 'adp');
+  assert.equal(next.discount, 'none');
+  assert.equal(next.handoff, '');
+  assert.match(next.memberMeta, /Waunakee/);
+  assert.match(next.memberMeta, /Core/);
+  assert.match(next.memberMeta, /Yellow/);
+  assert.equal(desk.upgradeNeedsMember({ path: 'upgrade' }), true);
+  assert.equal(desk.upgradeNeedsMember({ path: 'upgrade', memberId: 'mem-1' }), false);
+  assert.equal(desk.upgradeNeedsMember({ path: 'new' }), false);
+});
+
+test('sample search skips parents and does not keep contact fields', () => {
+  (globalThis as { CRM_PREVIEW?: unknown }).CRM_PREVIEW = {
+    family: [
+      { id: 'riley', first: 'Riley', last: 'Sample', role: 'student', school: 'waunakee', plan: 'Core', belt: 'Yellow' },
+      { id: 'jordan', first: 'Jordan', last: 'Sample', role: 'parent', school: 'waunakee', plan: 'Family account', belt: 'Guardian' },
+    ],
+    rosterExtra: [],
+  };
+  const rows = desk.previewMembers();
+  assert.deepEqual(rows.map((row) => row.id), ['riley']);
+  const hit = desk.normalizeHit({ id: 'ada', firstName: 'Ada', lastName: 'Sample', planName: 'Core', phone: '555-0100', email: 'ada@example.test' });
+  assert.equal(hit && hit.name, 'Ada Sample');
+  assert.equal(hit && 'phone' in hit, false);
+  assert.equal(hit && 'email' in hit, false);
+});
+
+test('enroll fields force dark text and the date input cannot overflow', () => {
+  const root = dirname(fileURLToPath(import.meta.url));
+  const css = readFileSync(join(root, '../ui/enroll.css'), 'utf8');
+  const portal = readFileSync(join(root, '../ui/portal.css'), 'utf8');
+  const js = readFileSync(join(root, '../ui/enroll.js'), 'utf8');
+  assert.match(css, /-webkit-text-fill-color:\s*#10131c/);
+  assert.match(css, /min-width:\s*0/);
+  assert.match(css, /-webkit-appearance:\s*none/);
+  assert.match(css, /input\[type="date"\]/);
+  assert.match(portal, /-webkit-text-fill-color:\s*var\(--fg\)/);
+  assert.match(portal, /-webkit-appearance:\s*none/);
+  assert.match(js, /\/v1\/members\/search\?q=/);
+  assert.match(js, /MEMBER_SEARCH_MS = 250/);
+  assert.equal(js.includes('tel:'), false);
+  assert.equal(js.includes('sms:'), false);
 });

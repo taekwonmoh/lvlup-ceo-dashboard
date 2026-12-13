@@ -45,7 +45,7 @@
 
   var TYPE_LABELS = {
     summer_camp: 'Summer Camp', camp: 'Camp', pno: "Parents' Night Out", belt_test: 'Belt test',
-    clinic: 'Clinic', tournament: 'Tournament', party: 'Party', seminar: 'Seminar', other: 'Event',
+    clinic: 'Clinic', tournament: 'Tournament', party: 'Party', seminar: 'Seminar', other: 'Other',
   };
 
   function place(id) {

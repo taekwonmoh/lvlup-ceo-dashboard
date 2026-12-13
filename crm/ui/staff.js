@@ -2626,7 +2626,7 @@
 
   function eventEditor() {
     if (!ui.eventEditor) return '';
-    var types = ['Summer Camp', "Parents' Night Out", 'Belt test', 'Clinic', 'Tournament', 'Party'];
+    var types = rules.staffEventTypes();
     var editing = ui.eventEditor !== 'new';
     var preview = rules.decorateEvent({
       id: 'preview',
@@ -5249,7 +5249,7 @@
       var cap = ev.capacity ? (ev.registered + ' / ' + ev.capacity) : (ev.registered + ' registered');
       var fillBar = pct == null ? '<span class="meta">No cap set</span>'
         : '<div class="bar"><span style="width:' + Math.min(100, pct) + '%"></span></div><span class="meta">' + pct + '% full · ' + esc(cap) + '</span>';
-      return '<div class="card ev-row"><div class="split"><strong>' + esc(ev.name) + '</strong><span class="badge">' + esc(ev.eventType) + '</span></div>' +
+      return '<div class="card ev-row"><div class="split"><strong>' + esc(ev.name) + '</strong><span class="badge">' + esc(rules.eventTypeLabel(ev.eventType)) + '</span></div>' +
         '<span class="meta">' + esc((ev.startsOn ? rules.prettyDate(ev.startsOn) + ' · ' : '') + uiLib.school(ev.locationId).name) + '</span>' + fillBar + '</div>';
     }).join('') : '<p class="quiet">No upcoming events in this scope.</p>';
 
