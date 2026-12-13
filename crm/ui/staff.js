@@ -19,6 +19,10 @@
     tab: openedProfile ? 'people' : ((location.hash === '#metrics' || location.hash === '#growth' || location.hash === '#referrals' || location.hash === '#photos') ? 'people' : (location.hash === '#billing' || location.hash === '#household' || location.hash === '#money') ? 'money' : 'today'),
     toast: null,
     query: '',
+    checkinQuery: '',
+    cmdOpen: false,
+    cmdQuery: '',
+    cmdActive: 0,
     filter: 'all',
     drawer: '',
     editPay: false,
@@ -364,6 +368,8 @@
     if (gateHit) ui.classOpen = gateHit.id;
   }
   if (location.hash === '#shift' || location.hash === '#tasks' || startParams.get('tab') === 'shift') ui.tab = 'shift';
+  if (location.hash === '#inbox' || location.hash === '#messages') ui.tab = 'inbox';
+  if (location.hash === '#billing' || location.hash === '#money') ui.tab = 'money';
   if (window.CrmPosDesk && window.CrmPosDesk.ownsHash(location.hash)) {
     window.CrmPosDesk.openHash(location.hash);
     ui.tab = 'pos';
@@ -381,18 +387,23 @@
   if (ui.eventEditor || ui.eventFilter === 'portal' || startParams.get('pane') === 'events') ui.tab = 'events';
 
   var TABS = [
-    ['today', 'Today', 'home', 'Today'],
-    ['people', 'Members & Leads', 'users', 'Members'],
-    ['schedule', 'Schedule', 'calendar', 'Schedule'],
-    ['events', 'Events', 'calendar', 'Events'],
-    ['shift', 'My Shift', 'clock', 'My Shift'],
-    ['floor', 'Door & money', 'check', 'Floor'],
-    ['pos', 'POS', 'bag', 'POS'],
-    ['money', 'Financials & Billing', 'chart', 'Billing'],
-    ['inbox', 'Messages & Automations', 'message', 'Messages'],
-    ['pulse', 'Class pulse', 'star', 'Pulse'],
+    ['today', 'Today', 'home', 'Today', 'desk'],
+    ['schedule', 'Schedule', 'calendar', 'Schedule', 'desk'],
+    ['shift', 'My Shift', 'clock', 'Shift', 'desk'],
+    ['pulse', 'Class feedback', 'star', 'Feedback', 'desk'],
+    ['people', 'Members', 'users', 'Members', 'people'],
+    ['events', 'Events', 'calendar', 'Events', 'people'],
+    ['inbox', 'Messages', 'message', 'Messages', 'people'],
+    ['pos', 'Pro Shop', 'bag', 'Shop', 'shop'],
+    ['floor', 'Door desk', 'check', 'Door', 'shop'],
+    ['money', 'Billing', 'chart', 'Billing', 'shop'],
   ];
   var BOTTOM = ['today', 'people', 'schedule', 'events'];
+  var RAIL_GROUPS = [
+    ['desk', 'Desk'],
+    ['people', 'People'],
+    ['shop', 'Shop & billing'],
+  ];
 
   function save() { uiLib.save(store); }
   function toast(tone, text) { ui.toast = { tone: tone, text: text }; render(); }
@@ -436,12 +447,22 @@
     var current = currentScope();
     if (!options.length) return '<div class="school-bar"><p>No school is assigned to this login.</p></div>';
     var gear = isAdminStaff()
-      ? '<button type="button" class="school-gear" data-act="people-view" data-view="settings" aria-label="Admin settings" title="Admin settings">' +
-        '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg></button>'
+      ? '<button type="button" class="school-gear" data-act="people-view" data-view="settings" aria-label="Settings" title="Settings">' +
+        '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg><span>Settings</span></button>'
       : '';
     return '<div class="school-bar"><label for="school-scope">School<select id="school-scope">' + options.map(function (row) {
       return '<option value="' + esc(row.id) + '"' + (row.id === current ? ' selected' : '') + '>' + esc(row.name) + '</option>';
-    }).join('') + '</select></label>' + gear + '</div>';
+    }).join('') + '</select></label>' +
+      '<button type="button" class="cmd-launch" data-act="cmd-open" aria-keyshortcuts="/ Control+K Meta+K"><span>Find a student or a page</span><kbd>/</kbd></button>' +
+      gear + '</div>';
+  }
+
+  function railNav() {
+    return RAIL_GROUPS.map(function (group) {
+      var tabs = TABS.filter(function (tab) { return tab[4] === group[0]; });
+      return '<p class="rail-label">' + esc(group[1]) + '</p>' +
+        tabs.map(function (tab) { return tabButton(tab, 'full'); }).join('');
+    }).join('');
   }
 
   function applyScope(id, fromServer) {
@@ -479,7 +500,7 @@
       uiLib.header('staff') +
       schoolBar() +
       '<div class="desk"><nav class="rail" aria-label="Front desk"><div class="rail-logo"><span class="rail-wordmark" role="img" aria-label="LVLUP Martial Arts"></span>' + go + '</div>' +
-      TABS.map(function (tab) { return tabButton(tab, 'full'); }).join('') +
+      railNav() +
       '</nav><main class="desk-main">' +
       uiLib.toast(ui.toast) +
       screen() +
@@ -487,6 +508,7 @@
       '<nav class="bottom staff-tabs" aria-label="Front desk">' +
       bottomNav() +
       '</nav>' + moreSheet() + connectSheet() + drawer() + classRosterSheet() + eventDetailSheet() + qboDrawer() +
+      cmdPalette() +
       (window.CrmStudio ? window.CrmStudio.bubbleHtml(studioCtx()) : '');
     document.querySelectorAll('.roster-select-page').forEach(function (box) {
       box.indeterminate = box.getAttribute('data-mixed') === '1';
@@ -499,6 +521,13 @@
     if (keepY != null) window.scrollTo(0, keepY);
     ui.holdScroll = false;
     if (window.CrmStudio) window.CrmStudio.placeQuick();
+    if (ui.cmdOpen) {
+      var cmdBox = document.getElementById('cmd-q');
+      if (cmdBox) {
+        cmdBox.focus();
+        try { cmdBox.setSelectionRange(cmdBox.value.length, cmdBox.value.length); } catch (err) { /* older browsers */ }
+      }
+    }
     if (window.__shiftTick) clearInterval(window.__shiftTick);
     if (ui.tab === 'shift' || (ui.tab === 'today' && ui.todayView === 'tasks')) {
       window.__shiftTick = setInterval(function () {
@@ -787,7 +816,9 @@
   }
 
   function bottomNav() {
-    var primary = TABS.filter(function (tab) { return BOTTOM.indexOf(tab[0]) >= 0; });
+    var primary = BOTTOM.map(function (id) {
+      return TABS.filter(function (tab) { return tab[0] === id; })[0];
+    }).filter(Boolean);
     var moreOn = ui.moreOpen || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse';
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
@@ -796,13 +827,105 @@
 
   function moreSheet() {
     if (!ui.moreOpen) return '';
-    var rows = TABS.filter(function (tab) { return tab[0] === 'shift' || tab[0] === 'floor' || tab[0] === 'pos' || tab[0] === 'money' || tab[0] === 'inbox'; });
-    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">Your shift, the door, POS, billing, messages, and the class pulse stay one tap away.</p>' +
-      rows.map(function (tab) {
+    var body = RAIL_GROUPS.map(function (group) {
+      var tabs = TABS.filter(function (tab) { return tab[4] === group[0] && BOTTOM.indexOf(tab[0]) < 0; });
+      if (!tabs.length) return '';
+      return '<p class="rail-label">' + esc(group[1]) + '</p>' + tabs.map(function (tab) {
         return '<button type="button" class="big' + (ui.tab === tab[0] ? ' primary' : '') + '" data-act="tab" data-tab="' + tab[0] + '">' + esc(tab[1]) + '</button>';
-      }).join('') +
-      '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">Waiver rules</button>' +
-      '<button type="button" class="big' + (ui.tab === 'pulse' ? ' primary' : '') + '" data-act="tab" data-tab="pulse">Class pulse</button></div></div>';
+      }).join('');
+    }).join('');
+    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">Clock in, sell something, check a failed card, or send a message.</p>' +
+      body +
+      '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">Waiver rules</button></div></div>';
+  }
+
+  function cmdPages() {
+    var rows = [
+      { kind: 'page', tab: 'today', title: 'Today', hint: 'Check in and today’s classes', hash: '#today' },
+      { kind: 'page', tab: 'people', title: 'Members', hint: 'Students and families', hash: '#members' },
+      { kind: 'page', tab: 'schedule', title: 'Schedule', hint: 'This week’s classes', hash: '#schedule' },
+      { kind: 'page', tab: 'events', title: 'Events', hint: 'Create a camp, a test, or a party', hash: '#events' },
+      { kind: 'page', tab: 'shift', title: 'My Shift', hint: 'Clock in and today’s tasks', hash: '#shift' },
+      { kind: 'page', tab: 'pos', title: 'Pro Shop', hint: 'Sell an item or another charge', hash: '#pos', pos: 'register' },
+      { kind: 'page', tab: 'pos', title: 'Pro Shop orders', hint: 'Mark a pickup or something to order', hash: '#fulfillment', pos: 'fulfillment' },
+      { kind: 'page', tab: 'floor', title: 'Door desk', hint: 'Who is at the door', hash: '#floor' },
+      { kind: 'page', tab: 'floor', title: 'Failed payments', hint: 'Cards that did not go through', hash: '#failed-payments', floor: '#failed-payments' },
+      { kind: 'page', tab: 'inbox', title: 'Messages', hint: 'Reply to a family', hash: '#messages' },
+      { kind: 'page', tab: 'money', title: 'Billing', hint: 'Payments and balances', hash: '#billing' },
+      { kind: 'page', tab: 'pulse', title: 'Class feedback', hint: 'How class went', hash: '#pulse' },
+    ];
+    if (isAdminStaff()) {
+      rows.push({ kind: 'page', tab: 'people', title: 'Settings', hint: 'Staff access, schools, and each school’s settings', hash: '#settings', settings: true });
+    }
+    return rows;
+  }
+
+  function cmdResults() {
+    var q = (ui.cmdQuery || '').trim().toLowerCase();
+    var pages = cmdPages().filter(function (row) {
+      if (!q) return row.hash === '#today' || row.hash === '#members' || row.hash === '#pos' || row.hash === '#shift' || row.hash === '#failed-payments' || row.hash === '#settings';
+      return (row.title + ' ' + row.hint).toLowerCase().indexOf(q) >= 0;
+    });
+    var people = [];
+    if (q) {
+      people = roster().filter(function (row) {
+        if (!row || row.role === 'parent') return false;
+        return ((row.first || '') + ' ' + (row.last || '')).toLowerCase().indexOf(q) >= 0;
+      }).slice(0, 6).map(function (row) {
+        var place = uiLib.school(row.school);
+        return {
+          kind: 'member',
+          id: row.id,
+          title: row.first + ' ' + row.last,
+          hint: (row.belt || 'Student') + (place && place.name ? ' · ' + place.name : ''),
+        };
+      });
+    }
+    var checkins = [];
+    if (people.length) {
+      checkins = [{ kind: 'checkin', id: people[0].id, title: 'Check in ' + people[0].title, hint: 'Mark them here now' }];
+    }
+    var all = checkins.concat(people, pages);
+    if (ui.cmdActive >= all.length) ui.cmdActive = 0;
+    if (ui.cmdActive < 0) ui.cmdActive = 0;
+    return all;
+  }
+
+  function cmdPalette() {
+    if (!ui.cmdOpen) return '';
+    var rows = cmdResults();
+    var list = rows.length ? rows.map(function (row, index) {
+      return '<button type="button" class="cmd-hit' + (index === ui.cmdActive ? ' on' : '') + '" data-act="cmd-go" data-kind="' + esc(row.kind) + '" data-id="' + esc(row.id || '') + '" data-tab="' + esc(row.tab || '') + '" data-hash="' + esc(row.hash || '') + '" data-pos="' + esc(row.pos || '') + '" data-floor="' + esc(row.floor || '') + '" data-settings="' + (row.settings ? '1' : '') + '" role="option" aria-selected="' + (index === ui.cmdActive ? 'true' : 'false') + '"><strong>' + esc(row.title) + '</strong><span class="meta">' + esc(row.hint) + '</span></button>';
+    }).join('') : '<p class="empty-state"><strong>Nothing matches.</strong> Try a first name, or a page like Schedule or Pro Shop.</p>';
+    return '<div class="cmd-layer"><button type="button" class="cmd-back" data-act="cmd-close" aria-label="Close search"></button><div class="cmd-panel" role="dialog" aria-modal="true" aria-label="Search"><label for="cmd-q">Find a student or a page</label><input id="cmd-q" value="' + esc(ui.cmdQuery || '') + '" placeholder="Riley, Schedule, Pro Shop" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list"><div class="cmd-list" role="listbox">' + list + '</div><p class="meta">Enter opens the highlighted row. Esc closes.</p></div></div>';
+  }
+
+  function goPage(item) {
+    ui.cmdOpen = false;
+    ui.moreOpen = false;
+    ui.partyScreen = '';
+    ui.drawer = '';
+    ui.profileScreen = '';
+    ui.waiverScreen = '';
+    if (item.settings) {
+      if (!isAdminStaff()) {
+        toast('ok', 'Settings are for administrators.');
+        return;
+      }
+      ui.tab = 'people';
+      ui.peopleView = 'settings';
+      pullAdmin();
+      try { history.replaceState(null, '', '#settings'); } catch (err) { /* file preview */ }
+      render();
+      return;
+    }
+    ui.tab = item.tab || 'today';
+    if (ui.tab === 'people') ui.peopleView = 'members';
+    if (item.pos && window.CrmPosDesk) window.CrmPosDesk.openTab(item.pos);
+    if (item.floor && window.CrmFloorDesk) window.CrmFloorDesk.openHash(item.floor);
+    if (ui.tab === 'pulse' && window.CrmPulse) window.CrmPulse.openHash('#pulse');
+    try { if (item.hash) history.replaceState(null, '', item.hash); } catch (err) { /* file preview */ }
+    render();
   }
 
   function shiftShortcuts() {
@@ -1122,7 +1245,7 @@
     if (state && !state.minutesTouched) state.minutes = suggestion.minutes;
     var clock = '<div class="card clock-card" id="my-shift-clock"><div class="meta">' + (clocked ? (punch.onBreak ? 'On break' : 'On the clock') : 'Not clocked in') + ' · ' + esc(where) + '</div>' +
       '<div class="timer" id="shift-elapsed">' + esc(elapsed) + '</div>' +
-      '<label>Initials<input id="desk-initials" maxlength="4" autocomplete="off" value="' + esc(deskState().initials || '') + '" placeholder="AM"></label>' +
+      '<label>Your initials<input id="desk-initials" maxlength="4" autocomplete="off" value="' + esc(deskState().initials || '') + '" placeholder="AM"></label>' +
       '<button type="button" class="big primary clock-btn" data-act="clock">' + (clocked ? 'Clock Out' : 'Clock In') + '</button>' +
       '<button type="button" class="big" data-act="break"' + (clocked ? '' : ' disabled') + '>' + (punch && punch.onBreak ? 'End break' : 'Start break') + '</button></div>';
     return '<h1>My Shift</h1><p class="lede">' + esc((person ? person.name + ' · ' : '') + 'Sample clock, checklist, and time plan. Nothing is written to the live dashboard.') + '</p>' +
@@ -1164,14 +1287,20 @@
         '<button type="button" data-act="open-enroll">🥋 Enroll or upgrade someone</button>' +
         '<button type="button" data-act="open-giftcards">🎁 Issue a gift card</button>' +
         '</div>' : '') + '</div>';
-    // Greeting at the top, then the Vital Stats dashboard (with the event banners
-    // between the Today tiles and the tuition check). The operational blocks sit
-    // below in a collapsible section. Routine (enroll, gift cards) behind "＋ New".
+    // Greeting and the Vital Stats dashboard lead (event banners sit between the
+    // Today tiles and the tuition check). Check-in follows that revenue block.
+    // Classes and pickups stay in the collapsible block. Enroll and gift cards stay behind "＋ New".
     var opsInner = body + attention + ask;
     var ops = view === 'desk'
       ? '<details class="home-ops"' + (ui.homeOpsOpen === false ? '' : ' open') + '><summary><span>Front desk &amp; what needs you</span></summary><div class="home-ops-body">' + opsInner + '</div></details>'
       : opsInner;
-    return homeGreeting() + enrollCta + pulse + todaySwitch(view) + ops;
+    return homeGreeting() + enrollCta + pulse + (view === 'desk' ? checkinCard() : '') + todaySwitch(view) + ops;
+  }
+
+  function checkinCard() {
+    return '<section class="checkin-card card" aria-label="Check in"><div class="checkin-head"><h2>Check someone in</h2><p class="meta">Type a name, then tap the student. Press Enter when one name matches.</p></div>' +
+      '<label for="checkin-q">Student name<input id="checkin-q" placeholder="First name" value="' + esc(ui.checkinQuery || '') + '" autocomplete="off" enterkeyhint="search"></label>' +
+      '<div class="stack checkin-list">' + checkinRows() + '</div></section>';
   }
 
   function partyTeaser() {
@@ -1242,9 +1371,7 @@
       '<div class="kpi"><span>Checked In</span><strong>' + checked + '</strong></div>' +
       '<div class="kpi"><span>Pro Shop Pickups Ready</span><strong>' + readyCount + '</strong></div>' +
       '<div class="kpi"><span>Billing Alerts</span><strong>' + alerts + '</strong></div></div>' +
-      '<h2>' + heading + '</h2>' + (rows.length ? frontClassList(rows, locked) : '<div class="card"><p>No classes at this school today. Check the schedule for the week.</p></div>') +
-      '<h2>Quick check-in</h2><label>Name<input id="checkin-q" placeholder="Riley" value="' + esc(ui.query) + '"></label>' +
-      '<div class="stack">' + checkinRows() + '</div>' +
+      '<h2>' + heading + '</h2>' + (rows.length ? frontClassList(rows, locked) : '<div class="card empty-state"><strong>No classes at this school today.</strong><p>Open Schedule for the rest of the week.</p></div>') +
       '<h2>Pro Shop pickup queue</h2>' + queue('studio_pickup') +
       '<h2>Shipping</h2>' + queue('ship_to_home');
   }
@@ -1262,7 +1389,7 @@
       html += '<div class="card' + (isLocked ? ' kiosk-lock' : '') + '"><h3>' + esc(cls.title) + '</h3><div>' + esc(rules.prettyDate(cls.date) + ' · ' + rules.prettyTime(cls.time) + ' · ' + cls.program + (cls.instructor ? ' · ' + cls.instructor : '')) + '</div>' +
         (isLocked
           ? '<div class="note">Kiosk locked on ' + esc(cls.title) + ' · ' + esc(rules.prettyTime(cls.time)) + '.</div><button type="button" class="big" data-act="kiosk-off">Unlock kiosk</button>'
-          : '<button type="button" class="big primary" data-act="kiosk" data-id="' + esc(cls.id) + '">' + uiLib.icon('lock') + ' Lock kiosk on this class</button>') +
+          : '<button type="button" class="big" data-act="kiosk" data-id="' + esc(cls.id) + '">' + uiLib.icon('lock') + ' Lock kiosk on this class</button>') +
         '</div>';
     });
     return html;
@@ -1319,15 +1446,22 @@
     return applyRankView(base || preview || extra || uiLib.person(id));
   }
 
-  function checkinRows() {
-    var q = ui.query.trim().toLowerCase();
-    var rows = roster().filter(function (row) {
-      if (row.role === 'parent') return false;
+  function checkinMatches() {
+    var q = (ui.checkinQuery || '').trim().toLowerCase();
+    return roster().filter(function (row) {
+      if (!row || row.role === 'parent') return false;
       if (!inView(row.school)) return false;
       if (!q) return true;
-      return (row.first + ' ' + row.last).toLowerCase().indexOf(q) >= 0;
-    }).slice(0, 6);
-    if (!rows.length) return '<div class="toast bad" role="alert">No one matches that.</div>';
+      return ((row.first || '') + ' ' + (row.last || '')).toLowerCase().indexOf(q) >= 0;
+    });
+  }
+
+  function checkinRows() {
+    var q = (ui.checkinQuery || '').trim();
+    var rows = checkinMatches().slice(0, q ? 6 : 5);
+    if (!rows.length) {
+      return '<p class="empty-state"><strong>No student with that name.</strong> Try the first name only, or search Members.</p>';
+    }
     return rows.map(function (row) {
       var dot = row.card === 'expired' ? '<span class="dot hot"></span> ' : '';
       var pill = row.card === 'expired' ? '<span class="badge bad">Card expired</span>' : '<span class="badge ok">Ready</span>';
@@ -1350,7 +1484,7 @@
       if (method === 'studio_pickup') return inView(order.pickupLocationId);
       return inView(uiLib.person(order.personId).school);
     });
-    if (!rows.length) return '<p class="quiet">Nothing waiting.</p>';
+    if (!rows.length) return '<p class="empty-state"><strong>Nothing waiting.</strong> Sales that need a pickup or a shipment show up here.</p>';
     return rows.map(function (order) {
       var next = rules.nextFulfillmentStatus(order.fulfillmentMethod, order.fulfillmentStatus);
       var who = uiLib.person(order.personId);
@@ -1482,7 +1616,7 @@
         var meta = esc(row.belt + ' · ' + row.tag + ' · ' + uiLib.school(row.school).name);
         if (studio) return studio.line(studioCtx(), row, 'open', meta);
         return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(row.id) + '"><span class="avatar belt-gold">' + faceHtml(row) + '</span><span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + meta + '</span></span></button>';
-      }).join('') : '<p class="quiet">No one in this view.</p>') + '</div>';
+      }).join('') : '<p class="empty-state"><strong>No one in this view.</strong> Clear the search or switch the filter.</p>') + '</div>';
   }
 
   function chip(id, label) {
@@ -1608,14 +1742,14 @@
   function lifecycleAction(kind, who, body) {
     var membershipId = who && who.membershipId;
     if (uiLib.dataMode() !== 'live' || !uiLib.token() || !membershipId) {
-      toast('ok', (LIFE_PREVIEW[kind] || 'Updated (preview).') + ' Membership freeze / transfer is gated off — nothing was charged.');
+      toast('ok', (LIFE_PREVIEW[kind] || 'Updated.') + ' This practice screen did not change the membership, and nothing was charged.');
       ui.lifeForm = '';
       ui.holdScroll = true;
       render();
       return;
     }
     uiLib.api('/v1/memberships/' + encodeURIComponent(membershipId) + '/' + kind, { method: 'POST', body: body || {} }).then(function (res) {
-      if (res.status === 503) toast('ok', 'Membership freeze / transfer is gated off (membership_lifecycle_disabled). Nothing was charged.');
+      if (res.status === 503) toast('ok', 'Membership freeze and transfer are turned off. Nothing was changed, and nothing was charged.');
       else if (res.ok) toast('ok', (LIFE_DONE[kind] || 'Updated.') + ' Nothing was charged.');
       else if (res.status === 400 || res.status === 409) toast('bad', (res.body && res.body.error && res.body.error.message) || 'That change was not accepted. Nothing was charged.');
       else toast('bad', 'The sandbox did not accept that change. Nothing was charged.');
@@ -1752,7 +1886,7 @@
       '<button type="button" class="big" data-act="life-submit" data-kind="resume">Resume / cancel freeze</button>' +
       '</div>' +
       freezeForm + transferForm +
-      '<p class="meta">Freeze and transfer are gated off (<code>MEMBERSHIP_LIFECYCLE_ENABLED=0</code>) — preview only, nothing is charged.</p>' +
+      '<p class="meta">Freeze and transfer stay on this practice screen. The membership is not changed, and nothing is charged.</p>' +
       '</div>';
   }
 
@@ -3181,7 +3315,7 @@
     return '<div class="events-page">' + head + uiLib.liveNote(ui.liveNote) +
       '<div class="event-tools"><div class="chips" aria-label="Event filter">' + chips + '</div></div>' +
       editor +
-      section('Upcoming', upcoming, 'No upcoming events in this filter.') +
+      section('Upcoming', upcoming, 'No upcoming events. Create one for a camp, a test, or a party.') +
       (past.length ? '<details class="ev-past"><summary>Past events <span class="ev-sec-n">' + past.length + '</span></summary>' +
         '<div class="ev-manage-list">' + past.map(eventManageRow).join('') + '</div></details>' : '') +
       '<details class="ev-calendar-wrap"><summary>Calendar view' + (isGoNinjaScope ? '' : ' &amp; testing cycles') + '</summary>' +
@@ -3218,7 +3352,9 @@
     var formOpen = ui.schedOpen === 'new' || ui.schedOpen === 'edit' || ui.schedOpen === 'exceptions';
     var head = '<div class="sched-head"><div class="sched-title"><h1>Schedule</h1>' +
       '<p class="lede">' + esc(scheduleWhere) + '. Tap a class for the sample roster. Camps, tests, and parties live in Events.</p></div></div>';
-    var classPane = '<p class="note sched-note">👀 This is the live class list families book from in their app — changes here are what they see.</p>' +
+    var classPane = '<p class="note sched-note">' + (uiLib.dataMode() === 'live'
+      ? 'This is the class list families book from. A change here is what they see.'
+      : 'Practice schedule. A change stays on this device and is not what families see yet.') + '</p>' +
       (window.CrmRankEvents ? window.CrmRankEvents.privateLessonHtml(esc, store.privateLessonClasses, { live: uiLib.dataMode() === 'live' }) : '') +
       (formOpen ? manager : '') +
       dayStrip() +
@@ -3742,7 +3878,7 @@
       qboCard() +
       cardCampaignPanel() +
       '</div></details>';
-    return '<h1>Financials &amp; Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote +
+    return '<h1>Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote +
       '<p class="lede">Sample month unless a finance sign-in loaded the sandbox summary. Nothing is charged.</p>' +
       '<div class="note">' + esc(data.tuitionNote) + '</div>' +
       '<div class="fin-section-head"><h2>This month</h2><button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
@@ -3754,7 +3890,7 @@
 
   function moneyNav() {
     var items = [['billing', 'Billing'], ['transactions', 'Transactions'], ['payroll', 'Payroll']];
-    return '<div class="chips hq-subnav" aria-label="Financials">' + items.map(function (it) {
+    return '<div class="chips hq-subnav" aria-label="Billing">' + items.map(function (it) {
       var on = (ui.moneyView || 'billing') === it[0];
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="money-view" data-view="' + it[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(it[1]) + '</button>';
     }).join('') + '</div>';
@@ -4356,7 +4492,7 @@
     });
     if (changed) save();
     var school = schoolId();
-    return '<h1>Messages</h1>' + subTabs + '<p class="lede">Family inbox for the sample studio. Toggles do not send email.</p>' +
+    return '<h1>Messages</h1>' + subTabs + '<p class="lede">Reply to a family. In this practice studio, Send reply stays on this device. It does not email or text anyone.</p>' +
       store.messages.map(function (row) {
         var label = row.author === 'studio' ? 'Studio' : 'Family';
         var read = row.author === 'studio' ? (row.readByFamily ? 'Read by the family' : 'Not read yet') : 'Read';
@@ -5691,7 +5827,7 @@
     return '<section class="card"><h2>Google review links</h2>' +
       '<p class="meta">One public Google review URL per school. Each ask uses the member’s own school link.</p>' +
       '<div class="review-link-list">' + rows + '</div>' +
-      '<div class="note">Saving a link is gated off (<code>REVIEW_REQUESTS_ENABLED=0</code>) — preview only.</div></section>';
+      '<div class="note">Saving a link stays in this practice studio. It is not published.</div></section>';
   }
 
   function reviewMilestonesView() {
@@ -6614,6 +6750,36 @@
     }
   }
 
+  function checkInPerson(id, force) {
+    var who = findPerson(id);
+    if (!who || !who.id) return;
+    ui.cmdOpen = false;
+    ui.tab = 'today';
+    ui.todayView = 'desk';
+    if (who.card === 'expired') {
+      toast('bad', 'Card expired. Ask them to update the card before you check them in.');
+      return;
+    }
+    if (window.CrmWaivers && !force) {
+      var waiverPack = window.CrmWaivers.requiredWaivers(window.CrmWaivers.contextForPerson(who));
+      if (waiverPack.prompt) { ui.waiverHold = who.id; render(); return; }
+    }
+    ui.waiverHold = '';
+    ui.checkinQuery = '';
+    store.checkins.unshift({ personId: who.id, ok: true });
+    save();
+    if (uiLib.dataMode() !== 'live') { toast('ok', 'Checked in. ' + who.first + ' is here.'); return; }
+    if (!uiLib.token()) { toast('ok', 'Checked in on this device. Sign in to record it on the sandbox.'); return; }
+    uiLib.api('/v1/check-ins/family', {
+      method: 'POST',
+      body: { source: 'manual', familyId: who.familyId || '', locationId: who.school || schoolId() },
+    }).then(function (res) {
+      if (res.offline) toast('bad', 'Checked in on this device. The sandbox API is offline.');
+      else if (!res.ok) toast('ok', 'Checked in on this device. The sandbox did not take this family. Nothing was charged.');
+      else toast('ok', 'Checked in on the sandbox. Nothing was charged.');
+    });
+  }
+
   function onClick(event) {
     var waiverEl = event.target.closest('[data-act]');
     if (waiverEl && window.CrmWaivers && window.CrmWaivers.handle(waiverEl.getAttribute('data-act'), waiverEl, staffWaiverCtx())) return;
@@ -6968,7 +7134,7 @@
     if (act === 'review-channel') { ui.reviewChannel = el.getAttribute('data-channel') || 'email'; ui.reviewPreview = null; render(); return; }
     if (act === 'review-resolve') { resolveReviewPreview(); return; }
     if (act === 'review-link-save') {
-      toast('ok', 'Review link saved in this preview. REVIEW_REQUESTS_ENABLED is off — nothing was written.');
+      toast('ok', 'Review link saved in this practice studio. It was not published.');
       return;
     }
     if (act === 'milestone-toggle') {
@@ -6980,12 +7146,44 @@
       render();
       return;
     }
+    if (act === 'cmd-open') {
+      ui.cmdOpen = true;
+      ui.cmdQuery = '';
+      ui.cmdActive = 0;
+      render();
+      return;
+    }
+    if (act === 'cmd-close') { ui.cmdOpen = false; render(); return; }
+    if (act === 'cmd-go') {
+      var cmdKind = el.getAttribute('data-kind') || 'page';
+      if (cmdKind === 'checkin') { checkInPerson(el.getAttribute('data-id'), false); return; }
+      if (cmdKind === 'member') {
+        ui.cmdOpen = false;
+        ui.tab = 'people';
+        ui.peopleView = 'members';
+        ui.profileScreen = '';
+        ui.drawer = el.getAttribute('data-id') || '';
+        try { history.replaceState(null, '', '#members'); } catch (err) { /* file preview */ }
+        render();
+        return;
+      }
+      goPage({
+        tab: el.getAttribute('data-tab') || 'today',
+        hash: el.getAttribute('data-hash') || '',
+        pos: el.getAttribute('data-pos') || '',
+        floor: el.getAttribute('data-floor') || '',
+        settings: el.getAttribute('data-settings') === '1',
+      });
+      return;
+    }
     if (act === 'open-pos') {
       ui.tab = 'pos';
       ui.moreOpen = false;
       ui.partyScreen = '';
-      if (window.CrmPosDesk) window.CrmPosDesk.openTab(el.getAttribute('data-pos-tab') || 'register');
-      try { history.replaceState(null, '', el.getAttribute('data-pos-tab') === 'inventory' ? '#inventory' : '#pos'); } catch (err) { /* file preview */ }
+      var posTab = el.getAttribute('data-pos-tab') || 'register';
+      if (window.CrmPosDesk) window.CrmPosDesk.openTab(posTab);
+      var posHash = posTab === 'inventory' ? '#inventory' : (posTab === 'fulfillment' ? '#fulfillment' : '#pos');
+      try { history.replaceState(null, '', posHash); } catch (err) { /* file preview */ }
       render();
       return;
     }
@@ -7020,18 +7218,21 @@
       ui.tab = el.getAttribute('data-tab');
       ui.waiverScreen = '';
       ui.moreOpen = false;
+      ui.cmdOpen = false;
       ui.drawer = '';
       ui.profileScreen = '';
       ui.quickId = '';
       ui.toast = null;
-      if (ui.tab === 'people' && ui.peopleView === 'metrics') history.replaceState(null, '', '#metrics');
-      if (ui.tab === 'waivers') history.replaceState(null, '', '#waivers');
-      if (ui.tab === 'floor') history.replaceState(null, '', '#floor');
-      if (ui.tab === 'pos') history.replaceState(null, '', '#pos');
-      if (ui.tab === 'pulse' && window.CrmPulse) {
-        window.CrmPulse.openHash('#pulse');
-        history.replaceState(null, '', '#pulse');
+      var tabHash = {
+        today: '#today', people: '#members', schedule: '#schedule', events: '#events',
+        shift: '#shift', floor: '#floor', pos: '#pos', money: '#billing', inbox: '#messages',
+        waivers: '#waivers', pulse: '#pulse',
+      };
+      if (ui.tab === 'people' && ui.peopleView === 'metrics') tabHash.people = '#metrics';
+      if (tabHash[ui.tab]) {
+        try { history.replaceState(null, '', tabHash[ui.tab]); } catch (err) { /* file preview */ }
       }
+      if (ui.tab === 'pulse' && window.CrmPulse) window.CrmPulse.openHash('#pulse');
       if (ui.tab === 'schedule') {
         var next = upcomingHere()[0];
         if (next) ui.day = next.date;
@@ -7095,25 +7296,7 @@
     }
     if (act === 'kiosk-off') { store.kiosk = null; save(); toast('ok', 'Kiosk unlocked.'); return; }
     if (act === 'checkin') {
-      var who = findPerson(el.getAttribute('data-id'));
-      if (who.card === 'expired') { toast('bad', 'Card expired. Ask them to update the card before you check them in.'); return; }
-      if (window.CrmWaivers && el.getAttribute('data-force') !== '1') {
-        var waiverPack = window.CrmWaivers.requiredWaivers(window.CrmWaivers.contextForPerson(who));
-        if (waiverPack.prompt) { ui.waiverHold = who.id; render(); return; }
-      }
-      ui.waiverHold = '';
-      store.checkins.unshift({ personId: who.id, ok: true });
-      save();
-      if (uiLib.dataMode() !== 'live') { toast('ok', 'Checked in. ' + who.first + ' is here.'); return; }
-      if (!uiLib.token()) { toast('ok', 'Checked in on this device. Sign in to record it on the sandbox.'); return; }
-      uiLib.api('/v1/check-ins/family', {
-        method: 'POST',
-        body: { source: 'manual', familyId: who.familyId || '', locationId: who.school || schoolId() },
-      }).then(function (res) {
-        if (res.offline) toast('bad', 'Checked in on this device. The sandbox API is offline.');
-        else if (!res.ok) toast('ok', 'Checked in on this device. The sandbox did not take this family. Nothing was charged.');
-        else toast('ok', 'Checked in on the sandbox. Nothing was charged.');
-      });
+      checkInPerson(el.getAttribute('data-id'), el.getAttribute('data-force') === '1');
       return;
     }
     if (act === 'fulfill') { advance(el.getAttribute('data-id')); return; }
@@ -8262,7 +8445,16 @@
       }
       return;
     }
-    if (event.target.id === 'people-q' || event.target.id === 'checkin-q' || event.target.id === 'family-find' || event.target.id === 'profile-family-q') {
+    if (event.target.id === 'checkin-q' || event.target.id === 'cmd-q') {
+      if (event.target.id === 'checkin-q') ui.checkinQuery = event.target.value;
+      else { ui.cmdQuery = event.target.value; ui.cmdActive = 0; }
+      ui.holdScroll = true;
+      render();
+      var typed = document.getElementById(event.target.id);
+      if (typed) { typed.focus(); typed.setSelectionRange(typed.value.length, typed.value.length); }
+      return;
+    }
+    if (event.target.id === 'people-q' || event.target.id === 'family-find' || event.target.id === 'profile-family-q') {
       if (event.target.id === 'family-find' || event.target.id === 'profile-family-q') {
         ui.familyQuery = event.target.value;
         ui.holdScroll = true;
@@ -8484,6 +8676,70 @@
       render();
     }
   });
+  document.addEventListener('keydown', function (event) {
+    var key = event.key;
+    var meta = event.metaKey || event.ctrlKey;
+    var tag = event.target && event.target.tagName;
+    var typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (event.target && event.target.isContentEditable);
+    if (meta && (key === 'k' || key === 'K')) {
+      event.preventDefault();
+      ui.cmdOpen = !ui.cmdOpen;
+      if (ui.cmdOpen) { ui.cmdQuery = ''; ui.cmdActive = 0; }
+      render();
+      return;
+    }
+    if (!ui.cmdOpen && !typing && key === '/') {
+      event.preventDefault();
+      ui.cmdOpen = true;
+      ui.cmdQuery = '';
+      ui.cmdActive = 0;
+      render();
+      return;
+    }
+    if (key === 'Enter' && event.target && event.target.id === 'checkin-q') {
+      event.preventDefault();
+      var q = (ui.checkinQuery || '').trim().toLowerCase();
+      if (!q) return;
+      var matches = checkinMatches();
+      if (!matches.length) return;
+      var top = matches[0];
+      var full = ((top.first || '') + ' ' + (top.last || '')).toLowerCase();
+      if (matches.length === 1 || full === q || String(top.first || '').toLowerCase() === q) checkInPerson(top.id, false);
+      else toast('ok', 'A few students match. Tap the one you mean.');
+      return;
+    }
+    if (!ui.cmdOpen) return;
+    if (key === 'Escape') { event.preventDefault(); ui.cmdOpen = false; render(); return; }
+    var results = cmdResults();
+    if (key === 'ArrowDown') {
+      event.preventDefault();
+      ui.cmdActive = Math.min(results.length - 1, ui.cmdActive + 1);
+      ui.holdScroll = true;
+      render();
+      return;
+    }
+    if (key === 'ArrowUp') {
+      event.preventDefault();
+      ui.cmdActive = Math.max(0, ui.cmdActive - 1);
+      ui.holdScroll = true;
+      render();
+      return;
+    }
+    if (key === 'Enter' && results.length) {
+      event.preventDefault();
+      var picked = results[ui.cmdActive] || results[0];
+      if (picked.kind === 'checkin') checkInPerson(picked.id, false);
+      else if (picked.kind === 'member') {
+        ui.cmdOpen = false;
+        ui.tab = 'people';
+        ui.peopleView = 'members';
+        ui.profileScreen = '';
+        ui.drawer = picked.id;
+        try { history.replaceState(null, '', '#members'); } catch (err) { /* file preview */ }
+        render();
+      } else goPage(picked);
+    }
+  });
   window.addEventListener('hashchange', function () {
     var hash = location.hash;
     var opened = profileBoot();
@@ -8517,6 +8773,23 @@
       render();
       return;
     }
+    if (hash === '#schedule') { ui.tab = 'schedule'; ui.moreOpen = false; render(); return; }
+    if (hash === '#events') { ui.tab = 'events'; ui.moreOpen = false; render(); return; }
+    if (hash === '#inbox' || hash === '#messages') { ui.tab = 'inbox'; ui.moreOpen = false; render(); return; }
+    if (hash === '#billing' || hash === '#money') { ui.tab = 'money'; ui.moreOpen = false; render(); return; }
+    if (hash === '#today') {
+      ui.tab = 'today';
+      ui.todayView = 'desk';
+      render();
+      return;
+    }
+    if (window.CrmPosDesk && window.CrmPosDesk.ownsHash(hash)) {
+      window.CrmPosDesk.openHash(hash);
+      ui.tab = 'pos';
+      ui.moreOpen = false;
+      render();
+      return;
+    }
     if (hash === '#waivers') {
       ui.tab = 'waivers';
       ui.waiverScreen = '';
@@ -8538,9 +8811,9 @@
       render();
       return;
     }
-    if (hash === '#lobby' || hash === '#today') {
+    if (hash === '#lobby') {
       ui.tab = 'today';
-      ui.todayView = hash === '#lobby' ? 'lobby' : 'desk';
+      ui.todayView = 'lobby';
       render();
     }
   });

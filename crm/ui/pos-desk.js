@@ -451,7 +451,7 @@
   }
 
   function banner() {
-    return '<div class="note pos-banner" role="note">Dry run. POS charging is off, so this register never charges a card. Authorize.net stays in sandbox. A completed sale still updates the selected school&rsquo;s stock.</div>';
+    return '<div class="note pos-banner" role="note">Practice register. Completing a sale does not charge a card. Stock at this school still updates.</div>';
   }
 
   function tabs(esc) {
@@ -459,7 +459,7 @@
       var on = view === id;
       return '<button type="button" role="tab" class="' + (on ? 'on' : '') + '" data-act="pos-tab" data-tab="' + id + '" aria-selected="' + (on ? 'true' : 'false') + '">' + esc(label) + '</button>';
     }
-    return '<div class="segment cols-3" role="tablist" aria-label="POS">' + tab('register', 'Register') + tab('fulfillment', 'Fulfillment') + tab('inventory', 'Inventory') + '</div>';
+    return '<div class="segment cols-3" role="tablist" aria-label="Pro Shop">' + tab('register', 'Register') + tab('fulfillment', 'Orders') + tab('inventory', 'Inventory') + '</div>';
   }
 
   function stockBadge(status, esc) {
@@ -490,13 +490,13 @@
         ? 'Not tracked'
         : (here == null ? 'Not split' : (here + ' at this school'));
       var variantField = options
-        ? '<label>Variant<select data-act="pos-variant" data-id="' + esc(item.id) + '">' + options + '</select></label>'
+        ? '<label>Size<select data-act="pos-variant" data-id="' + esc(item.id) + '">' + options + '</select></label>'
         : '';
       return '<article class="card pos-product"><strong>' + esc(item.name) + '</strong>' +
-        '<div class="meta">' + esc(item.sku) + ' · ' + esc(item.category) + ' · ' + esc(money(item.priceCents)) + '</div>' +
+        '<div class="meta">' + esc(item.category) + ' · ' + esc(money(item.priceCents)) + '</div>' +
         '<div class="meta">' + esc(hereText) + '</div>' + variantField +
-        '<button type="button" class="big" data-act="pos-add" data-id="' + esc(item.id) + '">Add</button></article>';
-    }).join('') : '<p class="quiet">No items match that search.</p>';
+        '<button type="button" class="big primary" data-act="pos-add" data-id="' + esc(item.id) + '">Add</button></article>';
+    }).join('') : '<p class="empty-state"><strong>No item matches that.</strong> Try a shorter name, or use Other charge.</p>';
 
     var lines = cartLines();
     var quote = currentQuote();
@@ -505,7 +505,7 @@
         esc(line.variant || line.sku) + ' · ×' + line.qty + '</div></div>' +
         '<div>' + esc(money(line.priceCents * line.qty)) + '</div>' +
         '<button type="button" class="textbtn" data-act="pos-remove" data-index="' + index + '">Remove</button></div>';
-    }).join('') : '<p class="quiet">Cart is empty.</p>';
+    }).join('') : '<p class="empty-state"><strong>Cart is empty.</strong> Tap Add on an item.</p>';
     var discountLine = quote.discountCents
       ? '<div class="split"><span>Promo</span><strong>−' + esc(money(quote.discountCents)) + '</strong></div>'
       : '';
@@ -538,7 +538,7 @@
     var receiptHtml = receipt ? renderReceipt(ctx, receipt) : '';
 
     return '<section class="pos-register" aria-label="Register">' +
-      '<div class="pos-layout"><div><label>Search products<input id="pos-q" value="' + esc(productQuery) + '" placeholder="Name, SKU, or rank" autocomplete="off"></label>' +
+      '<div class="pos-layout"><div><label>Search products<input id="pos-q" value="' + esc(productQuery) + '" placeholder="Tee, belt, or size" autocomplete="off"></label>' +
       '<div class="pos-grid">' + grid + '</div></div>' +
       '<div class="card pos-cart"><h2>Cart</h2>' +
       '<p class="meta">Selling at</p><div class="chips">' + schoolChips + '</div>' +
@@ -550,12 +550,12 @@
       '<div class="chips">' + matchHtml +
       '<button type="button" class="chip' + (buyer.kind === 'guest' ? ' on' : '') + '" data-act="pos-guest">Guest</button></div>' +
       '<p class="meta">Sale for ' + esc(who) + '</p>' +
-      '<div class="chips" role="group" aria-label="Payment">' + pay('cash', 'Cash') + pay('card', 'Card on file') + pay('preview', 'Preview') + '</div>' +
+      '<div class="chips" role="group" aria-label="Payment">' + pay('cash', 'Cash') + pay('card', 'Card on file') + pay('preview', 'No charge') + '</div>' +
       '<button type="button" class="big primary" data-act="pos-checkout"' + (lines.length ? '' : ' disabled') + '>Complete sale</button>' +
-      '<button type="button" class="big" data-act="pos-misc">' + (miscOpen ? 'Hide misc charge' : 'Misc charge') + '</button>' +
+      '<button type="button" class="big" data-act="pos-misc">' + (miscOpen ? 'Hide other charge' : 'Other charge') + '</button>' +
       miscForm(ctx) +
       (saleNote ? '<p class="meta">' + esc(saleNote) + '</p>' : '') +
-      '<p class="meta">Cash and Preview do not call the processor. Card on file uses the gated POS charge, which returns without charging while the flag is off.</p>' +
+      '<p class="meta">Cash and No charge do not charge a card. Card on file is off in this practice register.</p>' +
       '</div></div>' + receiptHtml + '</section>';
   }
 
@@ -725,14 +725,14 @@
     var cats = MISC_CATS.map(function (row) {
       return '<option value="' + esc(row[0]) + '">' + esc(row[1]) + '</option>';
     }).join('');
-    return '<form class="card inv-form" aria-label="Misc charge"><h3>Misc charge</h3>' +
+    return '<form class="card inv-form" aria-label="Other charge"><h3>Other charge</h3>' +
       '<label>Description<input id="pos-misc-desc" placeholder="Replacement card" autocomplete="off"></label>' +
       '<div class="inv-grid"><label>Amount, dollars<input id="pos-misc-amt" inputmode="decimal" placeholder="15.00"></label>' +
       '<label>School<select id="pos-misc-school">' + schools + '</select></label>' +
       '<label>Category<select id="pos-misc-cat">' + cats + '</select></label></div>' +
       '<label>Note<input id="pos-misc-note" placeholder="Optional" autocomplete="off"></label>' +
-      '<p class="meta">Sale for ' + esc(buyerLabel(ctx)) + '. Uses the same payment choice as the cart. Nothing is charged while POS charging is off.</p>' +
-      '<button type="button" class="big primary" data-act="pos-misc-save">Save misc charge</button></form>';
+      '<p class="meta">Sale for ' + esc(buyerLabel(ctx)) + '. Uses the same payment choice as the cart. This does not charge a card.</p>' +
+      '<button type="button" class="big primary" data-act="pos-misc-save">Save charge</button></form>';
   }
 
   function fulfillmentPage(ctx) {
@@ -775,9 +775,9 @@
         '<span><select data-act="pos-desk-one" data-id="' + esc(line.id) + '"' + (deskOpen(line.status) ? '' : ' disabled') + '>' + options + '</select>' +
         '<div class="meta">' + esc(line.actor || 'Front desk') + ' · ' + esc(line.statusAt) + '</div></span>' +
         '<span class="meta">' + esc(line.note || '') + '</span></div>';
-    }).join('') : '<p class="quiet">No lines in this filter.</p>';
-    return '<section class="pos-fulfillment" aria-label="Fulfillment">' +
-      '<p class="lede">Lines still to order, receive, or hand over. A name only — no contact details.</p>' +
+    }).join('') : '<p class="empty-state"><strong>Nothing to order or hand over.</strong> Try another school or status.</p>';
+    return '<section class="pos-fulfillment" aria-label="Orders">' +
+      '<p class="lede">Items still to order, receive, or hand to a family. A name only.</p>' +
       '<div class="kpis shop-counts">' + countPills + '</div>' +
       '<div class="chips">' + schoolChips + '</div>' +
       '<div class="chips">' + statusChips + '</div>' +
@@ -789,8 +789,8 @@
   function page(ctx) {
     var esc = ctx.esc;
     pull(ctx);
-    return '<div class="pos-page" data-pos="' + esc(view) + '"><h1>POS</h1>' +
-      '<p class="lede">Register, fulfillment, and inventory for every school.</p>' +
+    return '<div class="pos-page" data-pos="' + esc(view) + '"><h1>Pro Shop</h1>' +
+      '<p class="lede">Sell an item, charge something else, or mark a pickup.</p>' +
       banner() + tabs(esc) +
       (view === 'inventory' ? inventoryPage(ctx) : view === 'fulfillment' ? fulfillmentPage(ctx) : registerPage(ctx)) +
       '</div>';
@@ -864,7 +864,7 @@
       var row = people(ctx).filter(function (p) { return p.id === buyer.id; })[0];
       return row ? (row.first + ' ' + row.last) : 'Member';
     })();
-    var methodLabel = payMethod === 'card' ? 'Card on file' : (payMethod === 'preview' ? 'Preview' : 'Cash');
+    var methodLabel = payMethod === 'card' ? 'Card on file' : (payMethod === 'preview' ? 'No charge' : 'Cash');
     receipt = {
       id: 'POS-SAMPLE-' + String(Date.now()).slice(-4),
       buyer: who,
@@ -899,7 +899,7 @@
       toast(ctx, 'bad', saleNote);
       return;
     }
-    var shortNote = applied.short.length ? ' Short sizes are on Fulfillment as Needs ordering.' : '';
+    var shortNote = applied.short.length ? ' Short sizes are on Orders, under Needs ordering.' : '';
     var live = ctx && ctx.live && ctx.api;
     var member = buyer.kind === 'member' ? people(ctx).filter(function (p) { return p.id === buyer.id; })[0] : null;
     function afterCharge(charged) {
@@ -1248,7 +1248,7 @@
     var member = buyer.kind === 'member' ? people(ctx).filter(function (p) { return p.id === buyer.id; })[0] : null;
     function done(charged) {
       miscOpen = false;
-      finishSale(ctx, lines, quote, locationId, charged, (note ? note + ' ' : '') + (charged ? 'Sandbox charge recorded.' : 'Misc charge preview. Nothing was charged.'));
+      finishSale(ctx, lines, quote, locationId, charged, (note ? note + ' ' : '') + (charged ? 'Charge recorded.' : 'Nothing was charged.'));
     }
     if (live && payMethod === 'card' && member && isUuid(member.id)) {
       ctx.api('/v1/pos/charge', { method: 'POST', body: {
