@@ -7,7 +7,7 @@
     ['proshop', 'Pro shop'],
     ['refunds', 'Refunds'],
     ['dunning', 'Failed payments'],
-    ['cutover', 'Cutover'],
+    ['cutover', 'Getting ready'],
   ];
 
   var view = 'door';
@@ -36,6 +36,7 @@
     'sample-avery': 'avery',
     'sample-quinn': 'quinn',
   };
+  var names = { riley: 'riley', casey: 'casey', avery: 'avery', quinn: 'quinn' };
 
   var payments = [
     { id: 'pay-riley', personId: 'riley', school: 'waunakee', label: 'Core tuition', originalCents: 20900, transId: '9001001', invoice: 'SAMPLE-INV-1', refundedCents: 0 },
@@ -45,8 +46,8 @@
   var posted = [];
 
   var dunning = [
-    { id: 'dun-quinn', personId: 'quinn', invoice: 'SAMPLE-INV-2', attempt: 2, status: 'open', next: 'In 3 days', membership: 'Active', note: 'Sample card on file expired. Nothing was charged from this screen.' },
-    { id: 'dun-blake', personId: 'blake', invoice: 'SAMPLE-INV-3', attempt: 4, status: 'exhausted', next: 'None', membership: 'Past due', note: 'Sample ladder finished. The live retry run is not started here.' },
+    { id: 'dun-quinn', personId: 'quinn', invoice: 'SAMPLE-INV-2', attempt: 2, status: 'open', next: 'In 3 days', membership: 'Active', note: 'Card on file is expired. Nothing was charged from this screen.' },
+    { id: 'dun-blake', personId: 'blake', invoice: 'SAMPLE-INV-3', attempt: 4, status: 'exhausted', next: 'None', membership: 'Past due', note: 'No more tries on this practice list. A card was not charged.' },
   ];
 
   function dollarsToCents(text) {
@@ -127,7 +128,7 @@
   }
 
   function banner() {
-    return '<div class="note" role="note">Sample studio. These names are not members. Live door check-in, booking, and charging stay off.</div>';
+    return '<div class="note" role="note">Practice list. These are sample names. This screen does not check in a real member or charge a card.</div>';
   }
 
   function switcher(esc) {
@@ -143,11 +144,10 @@
     var list = rows.length ? rows.map(function (row) {
       return '<div class="card"><strong>' + esc(personName(ctx, row.personId)) + '</strong>' + alertBadges(ctx, row.personId) + '<div class="meta">' + esc(ctx.school(row.school).name) + ' · ' + esc(row.at) + ' · ' + esc(row.source) + '</div><div>' + esc(row.status) + '</div></div>';
     }).join('') : '<p class="quiet">No sample arrivals at this school yet.</p>';
-    return '<h1>Door check-in</h1><p class="lede">Mark a sample student here. The live recorder stays off, so this list is only the sample studio.</p>' +
+    return '<h1>Door check-in</h1><p class="lede">Look up a student and check them in. A full class leaves them on the waitlist.</p>' +
       banner() +
-      '<div class="card"><h2>Front desk script</h2><ol class="meta"><li>Find the student on the sample list.</li><li>Mark them here with a sample code.</li><li>A full class leaves them on the waitlist.</li><li>Money questions use Refunds and Failed payments. Nothing is charged.</li></ol></div>' +
-      '<div class="card"><label>Sample code<input id="floor-door-code" autocomplete="off" value="' + esc(doorCode) + '" placeholder="sample-riley"></label>' +
-      '<button type="button" class="big primary" data-act="floor-checkin">Mark here</button>' +
+      '<div class="card"><label>Student name<input id="floor-door-code" autocomplete="off" value="' + esc(doorCode) + '" placeholder="Riley"></label>' +
+      '<button type="button" class="big primary" data-act="floor-checkin">Check in</button>' +
       (doorMessage ? '<p class="meta">' + esc(doorMessage) + '</p>' : '') +
       '</div>' + list;
   }
@@ -205,42 +205,42 @@
       var kind = row.partial ? 'Partial refund' : 'Full refund';
       return '<div class="card"><strong>' + esc(kind) + ' · ' + esc(money(row.amountCents)) + '</strong><div class="meta">' + esc(personName(ctx, row.personId)) + ' · ' + esc(row.invoice) + ' · gateway not requested</div></div>';
     }).join('') : '<p class="quiet">No sample refund saved in this tab yet.</p>';
-    return '<h1>Refunds and credits</h1><p class="lede">Enter the amount to refund. A smaller amount is a partial refund. The request is saved on this sample only, with the gateway left off.</p>' +
+    return '<h1>Refunds and credits</h1><p class="lede">Enter the amount to refund. A smaller amount is a partial refund. The card is not refunded from this screen.</p>' +
       banner() +
       '<div class="card"><label>Sample payment<select id="floor-refund-payment">' + options + '</select></label>' +
       '<label>Amount<input id="floor-refund-amount" inputmode="decimal" autocomplete="off" value="' + esc(refundAmount) + '" placeholder="50.00"></label>' +
       '<label>Reason<input id="floor-refund-reason" autocomplete="off" value="' + esc(refundReason) + '"></label>' +
-      '<button type="button" class="big primary" data-act="floor-refund-save">Save sample refund</button>' +
+      '<button type="button" class="big primary" data-act="floor-refund-save">Save refund</button>' +
       (refundMessage ? '<p class="meta">' + esc(refundMessage) + '</p>' : '') +
-      '<p class="meta">Hook: buildRefundRequest posts kind refund, amountCents, and the original transaction id to /v1/account-adjustments. gateway is false.</p></div>' +
+      '<p class="meta">This saves the refund on this screen. The card is not refunded.</p></div>' +
       history;
   }
 
   function dunningPage(ctx) {
     var esc = ctx.esc;
     var list = dunning.map(function (row) {
+      var statusLabel = row.status === 'exhausted' ? 'No more tries' : (row.status === 'open' ? 'Needs a try' : row.status);
       var retry = row.status === 'open'
-        ? '<button type="button" class="big" data-act="floor-dunning-retry" data-id="' + esc(row.id) + '">Record sample retry</button>'
+        ? '<button type="button" class="big primary" data-act="floor-dunning-retry" data-id="' + esc(row.id) + '">Try the card again</button>'
         : '';
-      return '<div class="card"><strong>' + esc(personName(ctx, row.personId)) + '</strong><div class="meta">' + esc(row.invoice) + ' · attempt ' + esc(row.attempt) + ' · ' + esc(row.status) + '</div><div class="meta">Next retry: ' + esc(row.next) + ' · ' + esc(row.membership) + '</div><p>' + esc(row.note) + '</p>' + retry + '</div>';
+      return '<div class="card"><strong>' + esc(personName(ctx, row.personId)) + '</strong><div class="meta">Try ' + esc(row.attempt) + ' · ' + esc(statusLabel) + '</div><div class="meta">Next try: ' + esc(row.next) + ' · ' + esc(row.membership) + '</div><p>' + esc(row.note) + '</p>' + retry + '</div>';
     }).join('');
-    return '<h1>Failed payments</h1><p class="lede">The sample dunning queue. Open rows can take another sample retry. The live ladder is not run, and nothing is charged.</p>' + banner() + list;
+    return '<h1>Failed payments</h1><p class="lede">Cards that did not go through. Try again, or ask the family to update the card. Nothing is charged from this screen.</p>' + banner() + list;
   }
 
   function cutoverPage(ctx) {
     var esc = ctx.esc;
     var cards = [
-      ['mig-validate', 'PASS', 'Sample counts match this studio. This is not a live import.'],
-      ['par-reconcile', 'go', 'Sample recommendation. No amount was compared to a live draft.'],
-      ['par-qbo', 'tie_out', 'Sample tie-out. QuickBooks was not called.'],
-      ['Waiver coverage', '4 of 4', 'Every sample student on this desk has a sample waiver.'],
+      ['Student counts', 'Looks good', 'The practice counts match this studio. This is not a live import.'],
+      ['Billing check', 'Ready to review', 'A practice recommendation. No live amount was compared.'],
+      ['Bookkeeping check', 'Ready to review', 'A practice tie-out. QuickBooks was not called.'],
+      ['Waivers', '4 of 4', 'Every sample student on this desk has a sample waiver.'],
     ];
-    return '<h1>Cutover console</h1><p class="lede">Finance-only sample of the validation and reconciliation reports. Front desk can read it. Nothing here is a live total.</p>' +
+    return '<h1>Getting ready to switch</h1><p class="lede">A practice checklist for the move off the old system. Nothing here is a live total.</p>' +
       banner() +
       cards.map(function (row) {
         return '<div class="card"><strong>' + esc(row[0]) + '</strong><div>' + esc(row[1]) + '</div><p class="meta">' + esc(row[2]) + '</p></div>';
-      }).join('') +
-      '<p class="meta">Reports: mig-validate, par-reconcile, par-qbo, and waiver coverage. This console does not load them from a database.</p>';
+      }).join('');
   }
 
   /* ---- Pro shop: fulfillment board + inventory (preview/sample) ---- */
@@ -373,8 +373,8 @@
 
   function proshopInventory(ctx) {
     var esc = ctx.esc;
-    return '<div class="card"><h2>Inventory is on POS</h2><p>Every Pro Shop item, the per-school counts, and stock adjustments live on the POS page.</p>' +
-      '<button type="button" class="big primary" data-act="open-pos" data-pos-tab="inventory">Open POS inventory</button></div>';
+    return '<div class="card"><h2>Inventory is in the Pro Shop</h2><p>Every item, the count at each school, and stock changes live on the Pro Shop page.</p>' +
+      '<button type="button" class="big primary" data-act="open-pos" data-pos-tab="inventory">Open Pro Shop inventory</button></div>';
   }
 
   function proshopPage(ctx) {
@@ -382,9 +382,9 @@
     var tabs = '<div class="segment cols-2" role="tablist" aria-label="Pro shop">' +
       '<button type="button" role="tab" class="' + (shopTab === 'board' ? 'on' : '') + '" data-act="shop-tab" data-tab="board" aria-selected="' + (shopTab === 'board' ? 'true' : 'false') + '">Fulfillment</button>' +
       '<button type="button" role="tab" class="' + (shopTab === 'inventory' ? 'on' : '') + '" data-act="shop-tab" data-tab="inventory" aria-selected="' + (shopTab === 'inventory' ? 'true' : 'false') + '">Inventory</button></div>';
-    var fulfillmentLink = '<div class="card"><h2>Fulfillment is on POS</h2><p>Open lines, special orders, sizes, and pickup status live on the POS page.</p>' +
-      '<button type="button" class="big primary" data-act="open-pos" data-pos-tab="fulfillment">Open POS fulfillment</button></div>';
-    return '<h1>Pro shop</h1><p class="lede">Fulfillment and inventory are on the POS page. Preview only — nothing is charged.</p>' +
+    var fulfillmentLink = '<div class="card"><h2>Orders are in the Pro Shop</h2><p>Items to order, sizes, and pickups live on the Pro Shop page.</p>' +
+      '<button type="button" class="big primary" data-act="open-pos" data-pos-tab="fulfillment">Open Pro Shop orders</button></div>';
+    return '<h1>Pro shop</h1><p class="lede">Orders and inventory are on the Pro Shop page. Nothing is charged from here.</p>' +
       banner() + tabs +
       (shopTab === 'inventory' ? proshopInventory(ctx) : fulfillmentLink);
   }
@@ -507,13 +507,14 @@
     if (act === 'floor-checkin') {
       doorCode = readValue('floor-door-code').trim().toLowerCase();
       var personId = codes[doorCode];
+      if (!personId) personId = names[doorCode];
       if (!personId) {
-        doorMessage = 'That sample code is not on this desk. Try sample-riley.';
+        doorMessage = 'No student matches that. Try a first name, like Riley.';
       } else if (arrivals.some(function (row) { return row.personId === personId; })) {
-        doorMessage = personName(ctx, personId) + ' is already marked here.';
+        doorMessage = personName(ctx, personId) + ' is already checked in.';
       } else {
-        arrivals.unshift({ id: 'arr-' + personId, personId: personId, school: (ctx.schoolId && ctx.schoolId()) || 'waunakee', at: 'Just now', source: 'Sample code', status: 'Here' });
-        doorMessage = personName(ctx, personId) + ' is marked here. The live check-in flag stays off.';
+        arrivals.unshift({ id: 'arr-' + personId, personId: personId, school: (ctx.schoolId && ctx.schoolId()) || 'waunakee', at: 'Just now', source: 'Front desk', status: 'Here' });
+        doorMessage = personName(ctx, personId) + ' is checked in on this practice list.';
       }
       if (ctx.render) ctx.render();
       return true;
@@ -547,7 +548,7 @@
         amountCents: built.body.amountCents,
         partial: built.partial,
       });
-      refundMessage = (built.partial ? 'Partial refund' : 'Full refund') + ' saved on the sample. The gateway was not asked.';
+      refundMessage = (built.partial ? 'Partial refund' : 'Full refund') + ' saved on this screen. The card was not refunded.';
       if (ctx.toast) ctx.toast('ok', refundMessage);
       else if (ctx.render) ctx.render();
       return true;
@@ -561,13 +562,13 @@
           row.status = 'exhausted';
           row.next = 'None';
           row.membership = 'Past due';
-          row.note = 'Sample ladder finished. Nothing was charged.';
+          row.note = 'No more tries on this practice list. A card was not charged.';
         } else {
           row.next = 'In 4 days';
-          row.note = 'Sample retry recorded. The live ladder did not run.';
+          row.note = 'Another try is recorded here. A card was not charged.';
         }
       });
-      if (ctx.toast) ctx.toast('ok', 'Sample retry recorded. Nothing was charged.');
+      if (ctx.toast) ctx.toast('ok', 'Try again recorded. Nothing was charged.');
       else if (ctx.render) ctx.render();
       return true;
     }

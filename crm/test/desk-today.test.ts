@@ -152,14 +152,13 @@ test('needs attention is a short prioritized list with dismiss and snooze', () =
   assert.equal(growth.attentionItems(store, '2026-12-08').some(row => row.key === 'lead:indigo'), true);
 });
 
-test('the staff today screen greets at the top, then the Vital Stats dashboard, ops collapsible below', () => {
+test('the staff today screen greets at the top, then the Vital Stats dashboard, then check-in, ops collapsible below', () => {
   const staff = readFileSync(join(root, '../ui/staff.js'), 'utf8');
   const today = staff.slice(staff.indexOf('function today('), staff.indexOf('function frontDesk('));
-  // Greeting leads; then the Vital Stats dashboard (with the event banners passed
-  // into the pulse via afterToday, so they sit between the Today tiles and the
-  // tuition check); then the collapsible operational block. The banners are no
-  // longer in the ops block.
-  assert.match(today, /homeGreeting\(\) \+ enrollCta \+ pulse \+ todaySwitch\(view\) \+ ops/);
+  // Greeting leads, then the Vital Stats dashboard (event banners passed into
+  // the pulse via afterToday, between the Today tiles and the tuition check).
+  // Check-in follows that block. The operational list stays collapsible.
+  assert.match(today, /homeGreeting\(\) \+ enrollCta \+ pulse \+ \(view === 'desk' \? checkinCard\(\) : ''\) \+ todaySwitch\(view\) \+ ops/);
   assert.match(today, /afterToday: strip/);
   assert.match(today, /var opsInner = body \+ attention \+ ask;/);
   assert.match(today, /class="home-ops"/);

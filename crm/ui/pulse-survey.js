@@ -491,7 +491,7 @@
     var state = touch(ctx);
     var view = viewState.view || 'send';
     var page = view === 'routine' ? routineHtml(ctx, state) : view === 'responses' ? responsesHtml(ctx, state) : sendHtml(ctx, state);
-    return '<section class="class-pulse" id="class-pulse"><h1>Class pulse</h1>' +
+    return '<section class="class-pulse" id="class-pulse"><h1>Class feedback</h1>' +
       '<p class="lede">A five-second check after one class. How was class, who taught, and an optional note. It stays with the studio.</p>' +
       banner('It is not a public review.') + viewSwitch(view) + page + '</section>';
   }
