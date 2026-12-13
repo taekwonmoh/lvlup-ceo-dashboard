@@ -52,6 +52,9 @@ import { isCheckinPath, recordCheckin } from '../../src/door-checkin.ts';
 import { bookClassSeat, cancelClassSeat, isBookingPath } from '../../src/booking-capacity.ts';
 import { isRefundPath, isVoidPath, postAccountAdjustment, postVoid } from '../../src/refunds.ts';
 import { handleOneOffCharge, isOneOffChargePath } from '../../src/billing-collect.ts';
+import { followUpDepsFromEnv } from '../../src/payment-followup.ts';
+import { handleFailedPayments, isFailedPaymentsPath, sqlFailedPaymentStore } from '../../src/failed-payments.ts';
+import { handleStaffRefund, isStaffRefundPath } from '../../src/staff-refund.ts';
 import { sqlClaimStore } from '../../src/gateway-claim.ts';
 import type { Queryable } from '../../src/payment-link.ts';
 import { handleSchoolGates, isSchoolGatePath } from '../../src/charge-ledger.ts';
@@ -148,6 +151,17 @@ export type CrmRuntimeEnv = {
   BILLING_CHARGES_ENABLED?: string;
   /** One automatic retry this many days after a decline, then staff follow-up. Default 3d. */
   BILLING_DECLINE_RETRY_DELAY?: string;
+  /** Configurable retries when PAYMENT_DUNNING_ENABLED is 1. Default 3,7. */
+  BILLING_RETRY_DAYS?: string;
+  /** Which declines email the family. Default first,final. */
+  BILLING_NOTICE_ON?: string;
+  PAYMENT_RECEIPTS_ENABLED?: string;
+  PAYMENT_DECLINE_NOTICES_ENABLED?: string;
+  PAYMENT_DECLINE_SMS_ENABLED?: string;
+  PAYMENT_DUNNING_ENABLED?: string;
+  STAFF_REFUNDS_ENABLED?: string;
+  RECEIPT_LOGO_URL_LVLUP?: string;
+  RECEIPT_LOGO_URL_GONINJA?: string;
   BILLING_CHARGE_SINK?: string;
   QBO_ENABLED?: string;
   QBO_SYNC_ENABLED?: string;
@@ -1299,6 +1313,24 @@ export async function dispatchCrm(input: {
     // The gateway refund runs only when BILLING_CHARGES_ENABLED is on. The host is
     // sandbox unless AUTHORIZENET_MODE=live and AUTHORIZENET_LIVE=1. With the flag
     // off the ledger is recorded and the gateway is not called.
+    if (isFailedPaymentsPath(method, parts)) {
+      return await handleFailedPayments({
+        method,
+        parts,
+        actor,
+        store: sqlFailedPaymentStore(pool as unknown as Queryable),
+      });
+    }
+    if (isStaffRefundPath(method, parts)) {
+      const sqlPool = pool as unknown as SqlPool;
+      return await handleStaffRefund({
+        actor,
+        body: await readJson(),
+        env,
+        pool: sqlPool,
+        followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
+      });
+    }
     if (isRefundPath(method, parts)) {
       return await postAccountAdjustment(pool as unknown as SqlPool, actor, await readJson(), env);
     }
@@ -1311,6 +1343,7 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
         store: sqlClaimStore(pool as unknown as Queryable),
+        followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
     // Per-school billing pause. Finance-only. Sets billing_paused and nothing
@@ -1665,6 +1698,7 @@ export async function dispatchCrm(input: {
         body: method === 'GET' ? {} : await readJson(),
         env,
         store: sqlClaimStore(pool as unknown as Queryable),
+        followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
     // Installment plans: split a total into scheduled future payments. Preview + list are

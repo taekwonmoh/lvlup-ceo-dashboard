@@ -11,6 +11,7 @@
     if (hash === '#member-household') return 'household';
     if (hash === '#member-add') return 'add';
     if (hash === '#member-history') return 'history';
+    if (hash === '#member-view' || hash === '#member-refund') return 'view';
     return '';
   }
 
@@ -375,7 +376,10 @@
   }
   if (location.hash === '#shift' || location.hash === '#tasks' || startParams.get('tab') === 'shift') ui.tab = 'shift';
   if (location.hash === '#inbox' || location.hash === '#messages') ui.tab = 'inbox';
-  if (location.hash === '#billing' || location.hash === '#money') ui.tab = 'money';
+  if (location.hash === '#billing' || location.hash === '#money' || location.hash === '#transactions' || location.hash === '#transactions-refund') {
+    ui.tab = 'money';
+    if (location.hash === '#transactions' || location.hash === '#transactions-refund') ui.moneyView = 'transactions';
+  }
   if (window.CrmPosDesk && window.CrmPosDesk.ownsHash(location.hash)) {
     window.CrmPosDesk.openHash(location.hash);
     ui.tab = 'pos';
@@ -4072,11 +4076,26 @@
           '<span data-label="School">' + esc((school && school.name) || r.locationId) + '</span>' +
           '<span data-label="Method" class="tx-method">' + esc(r.method || 'card') + '</span>' +
           '<span class="tabular tx-amt' + (isRefund ? ' tx-neg' : '') + '" data-label="Amount">' + esc(uiLib.money(net)) + '</span>' +
+          '<span data-label="Refund">' + (window.CrmRefundDesk && (r.grossCents || 0) > 0
+            ? window.CrmRefundDesk.button({
+              id: r.id,
+              label: r.memo || 'Payment',
+              originalCents: r.grossCents,
+              refundedCents: r.refundCents || 0,
+              transId: '800' + String(r.id || '').replace(/\D/g, '').slice(0, 8) || '1001',
+              invoice: r.id,
+              locationId: r.locationId,
+              memberId: '',
+              cardBrand: 'Visa',
+              last4: '4242',
+            }, esc)
+            : '') + '</span>' +
           '</div>';
       }).join('') + '</div>'
       : '<p class="quiet">No transactions match these filters.</p>';
     return '<h1>Transactions</h1>' + uiLib.liveNote(ui.liveNote) +
       '<p class="lede">Every charge, refund, and credit. Filter by date, category, method, or the school in the header. Sample rows — nothing here charges or posts.</p>' +
+      (window.CrmRefundDesk ? window.CrmRefundDesk.dialog({ esc: esc, money: uiLib.money }) : '') +
       filterBar + summary + list;
   }
 
@@ -7464,6 +7483,7 @@
     }
     if (window.CrmPosDesk && window.CrmPosDesk.handle(act, el, posCtx())) return;
     if (window.CrmFloorDesk && window.CrmFloorDesk.handle(act, el, floorCtx())) return;
+    if (window.CrmRefundDesk && window.CrmRefundDesk.handle(act, el, { esc: esc, money: uiLib.money, toast: toast, render: render, api: uiLib.api, live: uiLib.dataMode() === 'live' })) return;
     if (window.CrmScheduler && window.CrmScheduler.handle(act, el, schedCtx())) return;
     if (window.CrmHousehold && window.CrmHousehold.handle(act, el, studioCtx())) return;
     if (window.CrmGrowth && window.CrmGrowth.handle(act, el, studioCtx())) return;
@@ -9099,7 +9119,13 @@
     if (hash === '#schedule') { ui.tab = 'schedule'; ui.moreOpen = false; render(); return; }
     if (hash === '#events') { ui.tab = 'events'; ui.moreOpen = false; render(); return; }
     if (hash === '#inbox' || hash === '#messages') { ui.tab = 'inbox'; ui.moreOpen = false; render(); return; }
-    if (hash === '#billing' || hash === '#money') { ui.tab = 'money'; ui.moreOpen = false; render(); return; }
+    if (hash === '#billing' || hash === '#money' || hash === '#transactions' || hash === '#transactions-refund') {
+      ui.tab = 'money';
+      ui.moneyView = hash === '#transactions' || hash === '#transactions-refund' ? 'transactions' : (ui.moneyView || 'billing');
+      ui.moreOpen = false;
+      render();
+      return;
+    }
     if (hash === '#today') {
       ui.tab = 'today';
       ui.todayView = 'desk';
@@ -9122,6 +9148,7 @@
     }
     if (window.CrmFloorDesk && window.CrmFloorDesk.ownsHash(hash)) {
       window.CrmFloorDesk.openHash(hash);
+      if (window.CrmFloorDesk.pullFailed && (hash === '#failed-payments' || hash === '#dunning')) window.CrmFloorDesk.pullFailed(floorCtx());
       ui.tab = 'floor';
       ui.moreOpen = false;
       render();

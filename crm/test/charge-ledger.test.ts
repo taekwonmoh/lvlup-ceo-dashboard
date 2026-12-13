@@ -50,6 +50,7 @@ type LedgerRow = {
   automatic_retries: number;
   needs_staff: boolean;
   retry_on: string | null;
+  first_failed_on: string | null;
 };
 
 function makeDb() {
@@ -100,6 +101,7 @@ function makeDb() {
         automatic_retries: 0,
         needs_staff: false,
         retry_on: null,
+        first_failed_on: null,
       };
       ledger.push(row);
       return { rows: [{ id: row.id }], rowCount: 1 };
@@ -114,6 +116,7 @@ function makeDb() {
             automatic_retries: row.automatic_retries,
             needs_staff: row.needs_staff,
             retry_on: row.retry_on,
+            first_failed_on: row.first_failed_on,
           }],
           rowCount: 1,
         }
@@ -129,7 +132,7 @@ function makeDb() {
       row.gateway_trans_id = null;
       row.gateway_code = null;
       row.failure_reason = null;
-      row.automatic_retries = 1;
+      row.automatic_retries = typeof params[4] === 'number' ? params[4] : 1;
       return { rows: [{ id: row.id }], rowCount: 1 };
     }
     if (q.startsWith('update billing_charge_ledger') && q.includes("and status = 'pending'")) {
@@ -145,6 +148,7 @@ function makeDb() {
       if (retries != null) row.automatic_retries = retries;
       if (needsStaff != null) row.needs_staff = needsStaff;
       row.retry_on = retryOn;
+      if (params[11] && !row.first_failed_on) row.first_failed_on = String(params[11]);
       return { rows: [], rowCount: 1 };
     }
     throw new Error('unexpected sql: ' + sql);
@@ -474,12 +478,50 @@ test('the pause switch sets billing_paused and refuses a live-enable payload', a
   );
 });
 
+test('dunning flag uses the configured day-3 and day-7 retries, then stops', async () => {
+  const db = makeDb();
+  db.allow('waunakee');
+  let attempts = 0;
+  const attemptCharge = (async () => {
+    attempts += 1;
+    throw new CrmError(402, 'declined', 'declined', { gatewayCode: '2' });
+  }) as any;
+  const env = {
+    ...SANDBOX,
+    PAYMENT_DUNNING_ENABLED: '1',
+    BILLING_RETRY_DAYS: '3,7',
+    BILLING_NOTICE_ON: 'first,final',
+  };
+  const dueRow = due({ id: M1, invoiceNumber: 'm1-2027-01', on: '2027-01-15' });
+  const first = await runScheduledCharges(env, { due: [dueRow], runOn: '2027-01-15' }, { db: db.db, attemptCharge });
+  assert.equal(first.items[0].outcome, 'awaiting_retry');
+  assert.equal(first.items[0].retryOn, '2027-01-18');
+  assert.equal(attempts, 1);
+  const second = await runScheduledCharges(env, { due: [dueRow], runOn: '2027-01-18' }, { db: db.db, attemptCharge });
+  assert.equal(second.items[0].outcome, 'awaiting_retry');
+  assert.equal(second.items[0].retryOn, '2027-01-22');
+  assert.equal(attempts, 2);
+  const third = await runScheduledCharges(env, { due: [dueRow], runOn: '2027-01-22' }, { db: db.db, attemptCharge });
+  assert.equal(third.items[0].outcome, 'failed');
+  assert.equal(third.items[0].needsStaff, true);
+  assert.equal(attempts, 3);
+  const stopped = await runScheduledCharges(env, { due: [dueRow], runOn: '2027-01-23' }, { db: db.db, attemptCharge });
+  assert.equal(stopped.items[0].reason, 'retry_exhausted');
+  assert.equal(attempts, 3);
+});
+
 test('billing flags stay off and the hyperdrive binding is unchanged', () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), '..');
   const wrangler = readFileSync(join(root, 'worker', 'wrangler.jsonc'), 'utf8');
   assert.match(wrangler, /"BILLING_CHARGES_ENABLED": "0"/);
   assert.match(wrangler, /"AUTHORIZENET_MODE": "sandbox"/);
   assert.match(wrangler, /"BILLING_DECLINE_RETRY_DELAY": "3d"/);
+  assert.match(wrangler, /"BILLING_RETRY_DAYS": "3,7"/);
+  assert.match(wrangler, /"PAYMENT_RECEIPTS_ENABLED": "0"/);
+  assert.match(wrangler, /"PAYMENT_DECLINE_NOTICES_ENABLED": "0"/);
+  assert.match(wrangler, /"PAYMENT_DECLINE_SMS_ENABLED": "0"/);
+  assert.match(wrangler, /"PAYMENT_DUNNING_ENABLED": "0"/);
+  assert.match(wrangler, /"STAFF_REFUNDS_ENABLED": "0"/);
   assert.match(wrangler, /"id": "d711e181a6bb4f869ca9ac79f69382f7"/);
   assert.equal(wrangler.includes('"AUTHORIZENET_LIVE"'), false);
   const ledger = readFileSync(join(root, 'migrations', '054_billing_charge_ledger.sql'), 'utf8');

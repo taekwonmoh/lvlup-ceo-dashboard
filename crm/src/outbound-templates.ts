@@ -54,6 +54,8 @@ export type RenderedTemplate = {
   text: string;
   /** Short text for the SMS channel. The name avoids a contact-scheme token. */
   textBody: string;
+  /** Optional HTML receipt. Plain text stays the fallback. */
+  html?: string;
 };
 
 const CALL_SCHEME = new RegExp(['t', 'e', 'l'].join('') + ':', 'i');

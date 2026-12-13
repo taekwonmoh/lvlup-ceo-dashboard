@@ -193,6 +193,14 @@ export type ReceiptInfo = {
   transactionId: string | null;
   /** Already-masked last 4 of the instrument, or null. Never a full card number. */
   last4?: string | null;
+  /** Card brand, display only (Visa, Mastercard). Never a full number. */
+  cardBrand?: string | null;
+  /** What the charge was for: tuition, a party, a pro shop sale. */
+  purpose?: string | null;
+  /** Transparent-background logo URL for the school brand. */
+  logoUrl?: string | null;
+  /** A refund or void receipt, not a charge receipt. */
+  refund?: boolean;
 };
 
 /** The data a failed-payment notice renders from. */
@@ -223,7 +231,7 @@ export type WaiverRequestInfo = {
 };
 
 type RenderedMessage = {
-  email: { subject: string; text: string } | null;
+  email: { subject: string; text: string; html?: string } | null;
   sms: { body: string } | null;
 };
 
@@ -231,19 +239,52 @@ function renderReceipt(info: ReceiptInfo): RenderedMessage {
   const who = info.locationName || brandName(info.brand);
   const amount = formatMoney(info.amountCents);
   const last4 = safeLast4(info.last4);
+  const brand = String(info.cardBrand || '').replace(/[^A-Za-z ]/g, '').trim().slice(0, 20);
+  const purpose = String(info.purpose || '').replace(/[\r\n]/g, ' ').trim().slice(0, 120);
+  const refund = info.refund === true;
   const lines = [
-    `Thanks for your payment to ${who}.`,
+    refund ? `Refund from ${who}.` : `Thanks for your payment to ${who}.`,
     '',
     `Amount: ${amount}`,
     `Date: ${info.on}`,
-    `Invoice: ${info.invoiceNumber}`,
+    `School: ${who}`,
   ];
-  if (last4) lines.push(`Card: ending ${last4}`);
-  lines.push('', 'This is a receipt for your records. No reply is needed.');
+  if (purpose) lines.push(`For: ${purpose}`);
+  lines.push(`Invoice: ${info.invoiceNumber}`);
+  if (last4) lines.push(`Card: ${brand ? brand + ' ' : ''}ending ${last4}`);
+  lines.push('', refund ? 'This confirms the refund. No reply is needed.' : 'This is a receipt for your records. No reply is needed.');
+  const subject = refund
+    ? `Your ${brandName(info.brand)} refund receipt`
+    : `Your ${brandName(info.brand)} payment receipt`;
+  const text = lines.join('\n');
+  const logo = info.logoUrl && /^https:\/\//.test(info.logoUrl) ? info.logoUrl : '';
+  const html = receiptHtml({
+    title: subject,
+    logo,
+    alt: brandName(info.brand),
+    lines,
+  });
   return {
-    email: { subject: `Your ${brandName(info.brand)} payment receipt`, text: lines.join('\n') },
-    sms: { body: `${brandName(info.brand)}: we received your payment of ${amount} on ${info.on}. Thank you!` },
+    email: { subject, text, html },
+    sms: {
+      body: refund
+        ? `${brandName(info.brand)}: a refund of ${amount} was issued on ${info.on}.`
+        : `${brandName(info.brand)}: we received your payment of ${amount} on ${info.on}. Thank you!`,
+    },
   };
+}
+
+/** HTML receipt. The logo is a transparent-background PNG. No phone number and no contact-scheme link. */
+function receiptHtml(input: { title: string; logo: string; alt: string; lines: string[] }): string {
+  const esc = (value: string) => value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  const img = input.logo
+    ? `<img src="${esc(input.logo)}" alt="${esc(input.alt)}" width="128" height="128" style="background:transparent;border:0;display:block">`
+    : '';
+  const body = input.lines.map(line => line === '' ? '<br>' : `<p style="margin:0 0 8px">${esc(line)}</p>`).join('');
+  return `<div style="font-family:sans-serif;color:#1a1a1a;background:transparent">${img}${body}</div>`;
 }
 
 function renderFailedPayment(info: FailedPaymentInfo): RenderedMessage {
@@ -468,6 +509,7 @@ async function send(
         subject: subject || 'Notice',
         text: body,
         textBody: body,
+        html: spec.rendered.email?.html,
       },
     }, {
       emailSender: deps.emailSender,
@@ -565,7 +607,14 @@ async function send(
  */
 export async function sendReceipt(
   deps: TransactionalDeps,
-  args: { payer: Recipient; charge: ReceiptInfo },
+  args: {
+    payer: Recipient;
+    charge: ReceiptInfo;
+    /** Defaults to email, then SMS when there is no email. */
+    channels?: Array<'email' | 'sms'>;
+    /** Overrides the transaction-id key. Refund receipts pass their own key. */
+    idempotencyKey?: string;
+  },
 ): Promise<TransactionalOutcome> {
   const { payer, charge } = args;
   return deliver(deps, {
@@ -573,10 +622,10 @@ export async function sendReceipt(
     brand: charge.brand,
     locationId: charge.locationId,
     invoiceNumber: charge.invoiceNumber,
-    idempotencyKey: String(charge.transactionId || charge.invoiceNumber),
+    idempotencyKey: args.idempotencyKey || String(charge.transactionId || charge.invoiceNumber),
     recipient: payer,
     rendered: renderReceipt(charge),
-    channels: ['email', 'sms'],
+    channels: args.channels || ['email', 'sms'],
   });
 }
 
@@ -587,7 +636,12 @@ export async function sendReceipt(
  */
 export async function sendPaymentFailed(
   deps: TransactionalDeps,
-  args: { payer: Recipient; payment: FailedPaymentInfo },
+  args: {
+    payer: Recipient;
+    payment: FailedPaymentInfo;
+    channels?: Array<'email' | 'sms'>;
+    idempotencyKey?: string;
+  },
 ): Promise<TransactionalOutcome> {
   const { payer, payment } = args;
   const attempt = payment.attempt != null ? Number(payment.attempt) : 1;
@@ -596,10 +650,10 @@ export async function sendPaymentFailed(
     brand: payment.brand,
     locationId: payment.locationId,
     invoiceNumber: payment.invoiceNumber,
-    idempotencyKey: `${payment.invoiceNumber}:${attempt}`,
+    idempotencyKey: args.idempotencyKey || `${payment.invoiceNumber}:${attempt}`,
     recipient: payer,
     rendered: renderFailedPayment(payment),
-    channels: ['email', 'sms'],
+    channels: args.channels || ['email', 'sms'],
   });
 }
 

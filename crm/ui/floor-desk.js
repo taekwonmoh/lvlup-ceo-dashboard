@@ -46,9 +46,18 @@
   var posted = [];
 
   var dunning = [
-    { id: 'dun-quinn', personId: 'quinn', invoice: 'SAMPLE-INV-2', attempt: 2, status: 'open', next: 'In 3 days', membership: 'Active', note: 'Card on file is expired. Nothing was charged from this screen.' },
-    { id: 'dun-blake', personId: 'blake', invoice: 'SAMPLE-INV-3', attempt: 4, status: 'exhausted', next: 'None', membership: 'Past due', note: 'No more tries on this practice list. A card was not charged.' },
+    { id: 'dun-quinn', personId: 'quinn', memberName: '', locationId: 'deforest', invoiceNumber: 'SAMPLE-INV-2', attempt: 1, status: 'open', nextRetryOn: '2026-12-16', membershipStatus: 'active', reason: 'Card expired', amountCents: 19900, lastNoticeAt: '2026-12-13T15:00:00Z' },
+    { id: 'dun-blake', personId: 'blake', memberName: '', locationId: 'waunakee', invoiceNumber: 'SAMPLE-INV-3', attempt: 3, status: 'open', nextRetryOn: null, membershipStatus: 'past due', reason: 'Declined', amountCents: 18900, lastNoticeAt: '2026-12-20T15:00:00Z' },
   ];
+  var liveFailed = null;
+
+  function pullFailed(ctx) {
+    if (!ctx.live || !ctx.token || !ctx.token() || !ctx.api) { liveFailed = null; return; }
+    ctx.api('/v1/billing/failed-payments').then(function (res) {
+      if (res.ok && res.body && res.body.payments) { liveFailed = res.body; if (ctx.render) ctx.render(); }
+      else liveFailed = null;
+    });
+  }
 
   function dollarsToCents(text) {
     var cleaned = String(text == null ? '' : text).trim();
@@ -216,16 +225,43 @@
       history;
   }
 
+  function failedSource() {
+    return liveFailed && liveFailed.payments ? liveFailed.payments : dunning;
+  }
+
+  function failedName(ctx, row) {
+    if (row.memberName) return row.memberName;
+    if (row.personId) return personName(ctx, row.personId);
+    return 'Member';
+  }
+
   function dunningPage(ctx) {
     var esc = ctx.esc;
-    var list = dunning.map(function (row) {
-      var statusLabel = row.status === 'exhausted' ? 'No more tries' : (row.status === 'open' ? 'Needs a try' : row.status);
-      var retry = row.status === 'open'
-        ? '<button type="button" class="big primary" data-act="floor-dunning-retry" data-id="' + esc(row.id) + '">Try the card again</button>'
-        : '';
-      return '<div class="card"><strong>' + esc(personName(ctx, row.personId)) + '</strong><div class="meta">Try ' + esc(row.attempt) + ' · ' + esc(statusLabel) + '</div><div class="meta">Next try: ' + esc(row.next) + ' · ' + esc(row.membership) + '</div><p>' + esc(row.note) + '</p>' + retry + '</div>';
-    }).join('');
-    return '<h1>Failed payments</h1><p class="lede">Cards that did not go through. Try again, or ask the family to update the card. Nothing is charged from this screen.</p>' + banner() + list;
+    var money = ctx.money;
+    var rows = failedSource();
+    var live = !!(liveFailed && liveFailed.payments);
+    var list = rows.length ? rows.map(function (row) {
+      var next = row.nextRetryOn || 'None';
+      var notice = row.lastNoticeAt ? String(row.lastNoticeAt).slice(0, 10) : 'Not sent';
+      var amount = row.amountCents == null ? '' : money(row.amountCents);
+      var openProfile = row.memberId
+        ? '<button type="button" class="big" data-act="profile-open" data-id="' + esc(row.memberId) + '">Open profile</button>'
+        : (row.personId ? '<button type="button" class="big" data-act="profile-open" data-id="' + esc(row.personId) + '">Open profile</button>' : '');
+      var actions = row.status === 'open'
+        ? '<div class="profile-actions"><button type="button" class="big primary" data-act="floor-dunning-retry" data-id="' + esc(row.id) + '">Retry now</button>' +
+          '<button type="button" class="big" data-act="floor-dunning-resolve" data-id="' + esc(row.id) + '">Mark resolved</button>' +
+          openProfile + '</div>'
+        : openProfile;
+      return '<div class="card"><strong>' + esc(failedName(ctx, row)) + '</strong>' +
+        '<div class="meta">' + esc(amount) + (row.reason ? ' · ' + esc(row.reason) : '') + '</div>' +
+        '<div class="meta">Attempt ' + esc(row.attempt) + ' · Next retry ' + esc(next) + '</div>' +
+        '<div class="meta">Last notice ' + esc(notice) + ' · ' + esc(row.membershipStatus || '') + '</div>' +
+        actions + '</div>';
+    }).join('') : '<p class="quiet">No failed payments.</p>';
+    var note = live
+      ? '<div class="note" role="note">These are open failed payments. Retry now does not charge a card from this screen.</div>'
+      : banner();
+    return '<h1>Failed payments</h1><p class="lede">Cards that did not go through. Retry, mark resolved, or open the profile. Nothing is charged from this screen.</p>' + note + list;
   }
 
   function cutoverPage(ctx) {
@@ -454,6 +490,7 @@
     if (act === 'floor-view') {
       view = el.getAttribute('data-view') || 'door';
       if (view === 'proshop') pullShop(ctx);
+      if (view === 'dunning') pullFailed(ctx);
       if (ctx.render) ctx.render();
       return true;
     }
@@ -553,22 +590,26 @@
       else if (ctx.render) ctx.render();
       return true;
     }
-    if (act === 'floor-dunning-retry') {
+    if (act === 'floor-dunning-retry' || act === 'floor-dunning-resolve') {
       var id = el.getAttribute('data-id');
+      var resolving = act === 'floor-dunning-resolve';
+      if (ctx.live && ctx.api && /^[0-9a-f-]{36}$/i.test(String(id || ''))) {
+        ctx.api('/v1/billing/failed-payments/' + encodeURIComponent(id) + (resolving ? '/resolve' : '/retry'), { method: 'POST', body: {} }).then(function (res) {
+          if (res.ok) {
+            if (ctx.toast) ctx.toast('ok', resolving ? 'Marked resolved. Nothing was charged.' : 'Retry is set for today. Nothing was charged.');
+            pullFailed(ctx);
+          } else if (ctx.toast) ctx.toast('bad', 'That update was not saved. Nothing was charged.');
+        });
+        return true;
+      }
       dunning.forEach(function (row) {
         if (row.id !== id || row.status !== 'open') return;
+        if (resolving) { row.status = 'resolved'; row.nextRetryOn = null; return; }
         row.attempt += 1;
-        if (row.attempt >= 4) {
-          row.status = 'exhausted';
-          row.next = 'None';
-          row.membership = 'Past due';
-          row.note = 'No more tries on this practice list. A card was not charged.';
-        } else {
-          row.next = 'In 4 days';
-          row.note = 'Another try is recorded here. A card was not charged.';
-        }
+        row.nextRetryOn = 'today';
+        row.reason = 'Retry recorded here. A card was not charged.';
       });
-      if (ctx.toast) ctx.toast('ok', 'Try again recorded. Nothing was charged.');
+      if (ctx.toast) ctx.toast('ok', resolving ? 'Marked resolved on this practice list. Nothing was charged.' : 'Retry recorded. Nothing was charged.');
       else if (ctx.render) ctx.render();
       return true;
     }
@@ -577,6 +618,7 @@
 
   root.CrmFloorDesk = {
     page: page,
+    pullFailed: pullFailed,
     handle: handle,
     ownsHash: ownsHash,
     openHash: openHash,

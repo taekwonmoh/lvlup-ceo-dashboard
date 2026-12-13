@@ -15,8 +15,12 @@ import { attemptCharge, type ChargeEnv } from './charge-gate.ts';
 import { CrmError } from './errors.ts';
 import { findCardPayload } from './card-guard.ts';
 import {
-  declineFollowUp,
-  parseRetryDelay,
+  declinePlan,
+  legacyDelayFromEnv,
+  paymentDunningEnabled,
+  retryScheduleFromEnv,
+} from './dunning-config.ts';
+import {
   priceCharge,
   type FeeConfig,
   type HouseholdChargeContext,
@@ -26,8 +30,14 @@ import {
 import type { FamilyMember } from './billing.ts';
 import { claimKeyOk, decideClaim, type ClaimStore } from './gateway-claim.ts';
 import type { SubmitChargeDeps } from './authorize.ts';
+import { followUpCollectResult, type FollowUpDeps } from './payment-followup.ts';
 
-export type CollectEnv = ChargeEnv & { BILLING_DECLINE_RETRY_DELAY?: string };
+export type CollectEnv = ChargeEnv & {
+  BILLING_DECLINE_RETRY_DELAY?: string;
+  PAYMENT_DUNNING_ENABLED?: string;
+  BILLING_RETRY_DAYS?: string;
+  BILLING_NOTICE_ON?: string;
+};
 
 export type CollectInput = {
   idempotencyKey?: string;
@@ -117,6 +127,8 @@ export async function chargeStoredProfile(
     throw new CrmError(500, 'idempotency_store_required', 'A charge claim store is required before calling the gateway.');
   }
   const runOn = input.runOn || '1970-01-01';
+  const dunningOn = paymentDunningEnabled(env);
+  const retrySchedule = retryScheduleFromEnv(env);
   const decision = await decideClaim(deps.store, {
     key,
     kind: 'charge',
@@ -124,6 +136,7 @@ export async function chargeStoredProfile(
     amountCents: priced.totalCents,
     invoiceNumber: input.invoiceNumber,
     asOf: input.runOn || null,
+    maxAutomaticRetries: dunningOn ? retrySchedule.days.length : 1,
   });
   if (decision.action === 'replay') {
     return {
@@ -173,10 +186,29 @@ export async function chargeStoredProfile(
     failure = err;
   }
 
-  const delay = parseRetryDelay(env.BILLING_DECLINE_RETRY_DELAY);
   const decline = isDecline(failure);
-  if (decline && !claimedAsRetry) {
-    const follow = declineFollowUp({ automaticRetries: 0, delay, declinedOn: runOn });
+  const retriesDone = claimedAsRetry ? decision.record.automaticRetries : 0;
+  const plan = declinePlan({
+    dunningEnabled: dunningOn,
+    retriesDone,
+    declinedOn: runOn,
+    firstFailedOn: decision.record.firstFailedOn,
+    legacyDelay: legacyDelayFromEnv(env),
+    schedule: retrySchedule,
+  });
+  if (decline && plan.action === 'flag_staff') {
+    await deps.store.update(key, {
+      status: 'declined',
+      needsStaff: true,
+      staffReason: plan.reason,
+      automaticRetries: retriesDone,
+      firstFailedOn: plan.anchor,
+      transactionId: null,
+    });
+    return { ...preview, submitted: true, needsStaff: true, staffReason: plan.reason, outcome: 'failed' };
+  }
+  if (decline && plan.action !== 'flag_staff') {
+    const follow = plan;
     if (follow.action === 'retry_now') {
       try {
         const second = await charge(env, body, { fetch: deps.fetch });
@@ -204,10 +236,11 @@ export async function chargeStoredProfile(
     if (follow.action === 'retry_later') {
       await deps.store.update(key, {
         status: 'declined',
-        automaticRetries: 0,
+        automaticRetries: retriesDone,
         needsStaff: false,
         staffReason: null,
         retryOn: follow.retryOn,
+        firstFailedOn: follow.anchor,
         transactionId: null,
       });
       return { ...preview, submitted: true, outcome: 'awaiting_retry', retryOn: follow.retryOn };
@@ -216,6 +249,7 @@ export async function chargeStoredProfile(
       status: 'declined',
       needsStaff: true,
       staffReason: follow.reason,
+      firstFailedOn: follow.anchor,
       transactionId: null,
     });
     return { ...preview, submitted: true, needsStaff: true, staffReason: follow.reason, outcome: 'failed' };
@@ -243,6 +277,7 @@ export async function handleOneOffCharge(input: {
   env: CollectEnv;
   store?: ClaimStore;
   fetch?: typeof fetch;
+  followUp?: FollowUpDeps;
 }): Promise<{ status: number; body: unknown }> {
   if (!input.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertSwitch(input.actor, 'billing');
@@ -269,6 +304,20 @@ export async function handleOneOffCharge(input: {
     runOn: body.runOn == null ? undefined : String(body.runOn),
     merchantLocationId: body.merchantLocationId == null ? undefined : String(body.merchantLocationId),
   }, { store: input.store, fetch: input.fetch });
+  if (input.followUp) {
+    await followUpCollectResult(input.followUp, result, {
+      source: 'one_off',
+      locationId,
+      on: body.runOn == null ? new Date().toISOString().slice(0, 10) : String(body.runOn).slice(0, 10),
+      invoiceNumber: String(body.invoiceNumber || 'oneoff'),
+      purpose: body.purpose == null ? 'Payment' : String(body.purpose).slice(0, 120),
+      email: body.email == null ? null : String(body.email),
+      memberId: body.memberId == null ? null : String(body.memberId),
+      cardBrand: body.cardBrand == null ? null : String(body.cardBrand),
+      last4: body.last4 == null ? null : String(body.last4),
+      hardSuppressed: body.hardSuppressed === true,
+    });
+  }
   return {
     status: input.env.BILLING_CHARGES_ENABLED === '1' && result.outcome === 'failed' ? 402 : 200,
     body: {

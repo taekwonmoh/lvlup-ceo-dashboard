@@ -28,6 +28,8 @@ export type ClaimRecord = {
   needsStaff: boolean;
   staffReason: string | null;
   retryOn: string | null;
+  /** First decline date. Later retries stay anchored to it. */
+  firstFailedOn?: string | null;
 };
 
 export type ClaimStore = {
@@ -91,6 +93,8 @@ export async function decideClaim(
     invoiceNumber: string;
     refTransId?: string | null;
     asOf?: string | null;
+    /** Default 1. The dunning schedule passes how many retries are allowed. */
+    maxAutomaticRetries?: number;
   },
 ): Promise<ClaimDecision> {
   const existing = await store.get(input.key);
@@ -120,7 +124,8 @@ export async function decideClaim(
     return { action: 'replay', record: existing };
   }
   if (existing.status === 'pending') return { action: 'in_flight', record: existing };
-  if (existing.needsStaff || existing.automaticRetries >= 1) {
+  const cap = input.maxAutomaticRetries && input.maxAutomaticRetries > 0 ? input.maxAutomaticRetries : 1;
+  if (existing.needsStaff || existing.automaticRetries >= cap) {
     return { action: 'stop', record: existing, reason: existing.staffReason || 'retry_exhausted' };
   }
   if (existing.status === 'declined' && existing.retryOn) {
@@ -128,19 +133,20 @@ export async function decideClaim(
     if (!asOf || asOf < existing.retryOn) {
       return { action: 'stop', record: existing, reason: 'retry_not_due' };
     }
+    const nextRetries = existing.automaticRetries + 1;
     const next: ClaimRecord = {
       ...existing,
       status: 'pending',
       amountCents: input.amountCents,
       attemptCount: existing.attemptCount + 1,
-      automaticRetries: 1,
+      automaticRetries: nextRetries,
       transactionId: null,
     };
     await store.update(existing.key, {
       status: 'pending',
       amountCents: input.amountCents,
       attemptCount: next.attemptCount,
-      automaticRetries: 1,
+      automaticRetries: nextRetries,
       transactionId: null,
     });
     return { action: 'submit', record: next };
@@ -169,6 +175,7 @@ function fromSql(row: Record<string, unknown>): ClaimRecord {
     needsStaff: row.needs_staff === true,
     staffReason: row.staff_reason == null ? null : String(row.staff_reason),
     retryOn: day(row.retry_on),
+    firstFailedOn: day(row.first_failed_on),
   };
 }
 
@@ -179,7 +186,7 @@ export function sqlClaimStore(client: Queryable): ClaimStore {
       const res = await client.query(
         `select idempotency_key, kind, location_id, amount_cents, invoice_number, status,
                 gateway_trans_id, ref_trans_id, attempt_count, automatic_retries,
-                needs_staff, staff_reason, retry_on
+                needs_staff, staff_reason, retry_on, first_failed_on
          from billing_gateway_claims where idempotency_key = $1`,
         [key],
       );
@@ -202,7 +209,7 @@ export function sqlClaimStore(client: Queryable): ClaimStore {
       const res = await client.query(
         `select idempotency_key, kind, location_id, amount_cents, invoice_number, status,
                 gateway_trans_id, ref_trans_id, attempt_count, automatic_retries,
-                needs_staff, staff_reason, retry_on
+                needs_staff, staff_reason, retry_on, first_failed_on
          from billing_gateway_claims where idempotency_key = $1`,
         [key],
       );
@@ -218,6 +225,7 @@ export function sqlClaimStore(client: Queryable): ClaimStore {
                needs_staff = $7,
                staff_reason = $8,
                retry_on = $9,
+               first_failed_on = $10,
                updated_at = now()
          where idempotency_key = $1`,
         [
@@ -230,6 +238,7 @@ export function sqlClaimStore(client: Queryable): ClaimStore {
           next.needsStaff,
           next.staffReason,
           next.retryOn,
+          next.firstFailedOn ?? null,
         ],
       );
     },

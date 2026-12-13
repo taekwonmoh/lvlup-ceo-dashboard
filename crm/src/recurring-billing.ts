@@ -36,8 +36,12 @@ import { attemptCharge, type ChargeEnv } from './charge-gate.ts';
 import { paymentMethodMissing } from './billing-run.ts';
 import { resolveChargeGateway, selectCimProfile, type CimMethodType } from './authorize.ts';
 import {
-  declineFollowUp,
-  parseRetryDelay,
+  declinePlan,
+  legacyDelayFromEnv,
+  paymentDunningEnabled,
+  retryScheduleFromEnv,
+} from './dunning-config.ts';
+import {
   priceCharge,
   type FeeConfig,
   type HouseholdChargeContext,
@@ -56,6 +60,7 @@ import { CrmError } from './errors.ts';
 import { reportChargeRun, type AlertLog } from './monitoring.ts';
 import type { Queryable } from './payment-link.ts';
 import { isUuid } from './query.ts';
+import { applyChargeRunFollowUp, type FollowUpDeps } from './payment-followup.ts';
 
 /** A stored CIM profile row for the member's family + school. No card data. */
 export type DueChargeProfile = {
@@ -176,6 +181,8 @@ export type RunChargesDeps = {
    * `db_probe_failed`). A clean run emits nothing. Injected in tests to capture.
    */
   log?: AlertLog;
+  /** Receipts and decline notices. Omitted, the run still follows up when a flag is on. */
+  followUp?: FollowUpDeps;
 };
 
 /**
@@ -218,13 +225,22 @@ function isDecline(err: unknown): boolean {
 }
 
 export async function runScheduledCharges(
-  env: ChargeEnv & { BILLING_DECLINE_RETRY_DELAY?: string },
+  env: ChargeEnv & {
+    BILLING_DECLINE_RETRY_DELAY?: string;
+    PAYMENT_DUNNING_ENABLED?: string;
+    BILLING_RETRY_DAYS?: string;
+    BILLING_NOTICE_ON?: string;
+    PAYMENT_RECEIPTS_ENABLED?: string;
+    PAYMENT_DECLINE_NOTICES_ENABLED?: string;
+  },
   input: { due: DueCharge[]; alreadyChargedInvoices?: Iterable<string>; runOn?: string },
   deps: RunChargesDeps = {},
 ): Promise<ChargeRunResult> {
   const charge = deps.attemptCharge || attemptCharge;
   const enabled = env.BILLING_CHARGES_ENABLED === '1';
-  const retryDelay = parseRetryDelay(env.BILLING_DECLINE_RETRY_DELAY);
+  const dunningOn = paymentDunningEnabled(env);
+  const retrySchedule = retryScheduleFromEnv(env);
+  const legacyDelay = legacyDelayFromEnv(env);
   const charged = new Set<string>();
   for (const key of input.alreadyChargedInvoices || []) charged.add(key);
   const items: ChargeRunItem[] = [];
@@ -370,6 +386,8 @@ export async function runScheduledCharges(
 
     const runOn = input.runOn || due.on;
     let claimedAsRetry = false;
+    let claimRetries = 0;
+    let claimAnchor: string | null = null;
     if (deps.db) {
       if (!isUuid(due.id)) {
         items.push({
@@ -390,6 +408,7 @@ export async function runScheduledCharges(
           invoiceNumber: due.invoiceNumber,
           amountCents: priced.totalCents,
           asOf: runOn,
+          maxAutomaticRetries: dunningOn ? retrySchedule.days.length : 1,
         });
       } catch (err) {
         if (err instanceof CrmError && (err.code === 'bad_amount' || err.code === 'bad_period' || err.code === 'bad_membership')) {
@@ -423,6 +442,8 @@ export async function runScheduledCharges(
         continue;
       }
       claimedAsRetry = claim.reason === 'retried';
+      claimRetries = claim.automaticRetries ?? (claimedAsRetry ? 1 : 0);
+      claimAnchor = claim.firstFailedOn ?? null;
     }
 
     const chargeBody = {
@@ -444,6 +465,7 @@ export async function runScheduledCharges(
       automaticRetries?: number | null;
       needsStaff?: boolean | null;
       retryOn?: string | null;
+      firstFailedOn?: string | null;
     }) => {
       if (!deps.db) return;
       try {
@@ -489,20 +511,37 @@ export async function runScheduledCharges(
     const reason = failure instanceof Error ? failure.message : String(failure);
     const decline = isDecline(failure);
 
-    if (!decline || claimedAsRetry) {
+    const retriesDone = claimedAsRetry ? claimRetries : 0;
+    const plan = declinePlan({
+      dunningEnabled: dunningOn,
+      retriesDone,
+      declinedOn: runOn,
+      firstFailedOn: claimAnchor,
+      legacyDelay,
+      schedule: retrySchedule,
+    });
+    if (!decline || plan.action === 'flag_staff') {
       await note({
         status: 'failed',
         gatewayCode,
-        failureReason: reason,
-        automaticRetries: claimedAsRetry ? 1 : 0,
+        failureReason: decline ? (plan.reason || reason) : reason,
+        automaticRetries: retriesDone,
         needsStaff: true,
         retryOn: null,
+        firstFailedOn: plan.anchor,
       });
-      items.push({ ...row, outcome: 'failed', paymentProfileType, gatewayCode, reason, needsStaff: true });
+      items.push({
+        ...row,
+        outcome: 'failed',
+        paymentProfileType,
+        gatewayCode,
+        reason: decline ? (plan.reason || reason) : reason,
+        needsStaff: true,
+      });
       continue;
     }
 
-    const follow = declineFollowUp({ automaticRetries: 0, delay: retryDelay, declinedOn: runOn });
+    const follow = plan;
     if (follow.action === 'retry_now') {
       try {
         const second = await charge(env, chargeBody, { fetch: deps.fetch });
@@ -549,9 +588,10 @@ export async function runScheduledCharges(
         status: 'failed',
         gatewayCode,
         failureReason: reason,
-        automaticRetries: 0,
+        automaticRetries: retriesDone,
         needsStaff: false,
         retryOn: follow.retryOn,
+        firstFailedOn: follow.anchor,
       });
       items.push({
         ...row,
@@ -564,23 +604,6 @@ export async function runScheduledCharges(
       });
       continue;
     }
-
-    await note({
-      status: 'failed',
-      gatewayCode,
-      failureReason: follow.reason,
-      automaticRetries: 0,
-      needsStaff: true,
-      retryOn: null,
-    });
-    items.push({
-      ...row,
-      outcome: 'failed',
-      paymentProfileType,
-      gatewayCode,
-      reason: follow.reason,
-      needsStaff: true,
-    });
   }
 
   const chargedItems = items.filter(i => i.outcome === 'charged');
@@ -603,6 +626,12 @@ export async function runScheduledCharges(
   // run finished with hard failures. A clean run stays silent. Leak-safe by
   // construction (see `monitoring.ts`).
   reportChargeRun(result, { log: deps.log });
+
+  try {
+    await applyChargeRunFollowUp(deps.followUp || { env }, result);
+  } catch {
+    // A receipt or a notice must not change the charge result.
+  }
 
   return result;
 }
