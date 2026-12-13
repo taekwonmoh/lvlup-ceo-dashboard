@@ -6961,11 +6961,10 @@
       if (!window.CrmGoogleSignIn) return;
       window.CrmGoogleSignIn.start(function (kind, message) {
         if (kind === 'token') {
-          uiLib.setFirebaseIdToken(message);
-          uiLib.setApi(uiLib.liveApi(), '');
-          uiLib.api('/v1/me').then(function (res) {
-            if (res.ok && res.body && res.body.email) toast('ok', 'Signed in. Access follows this person’s switches. Nothing was charged.');
-            else toast('bad', 'Google signed in, but the desk did not accept that account.');
+          uiLib.setDataMode('live');
+          uiLib.applyFirebaseIdToken(message, function (tone, text) {
+            toast(tone, text);
+            if (tone === 'ok') pullLive();
             render();
           });
           return;
