@@ -85,7 +85,17 @@
 .en-btn.primary { background: #2c4bff; color: #fff; }
 .en-btn.ghost { background: #eef1f8; color: #3a4154; }
 .en-btn:disabled { background: #e5e7eb; color: #3a4154; -webkit-text-fill-color: #3a4154; cursor: not-allowed; }
-.en-handoff { display: flex; gap: 14px; align-items: center; background: #f7f9ff; border: 1px solid #e4ebfb; border-radius: 13px; padding: 14px; margin-bottom: 14px; }
+.en-handoff { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; background: #f7f9ff; border: 1px solid #e4ebfb; border-radius: 13px; padding: 14px; margin-bottom: 14px; }
+.en-handoff-text { flex: 1; min-width: 180px; }
+.en-text { margin-top: 10px; }
+.en-text .en-actions { margin-top: 8px; }
+.en-text-note { margin: 8px 0 0; font-size: 12.5px; font-weight: 700; color: #166534; }
+.en-text-note.bad { color: #9a3412; }
+.en-suggest { margin: -4px 0 12px; }
+.en-suggest button {
+  border: 0; background: transparent; color: #1d4ed8; -webkit-text-fill-color: #1d4ed8;
+  font: inherit; font-size: 12.5px; font-weight: 700; cursor: pointer; padding: 0; text-align: left;
+}
 .en-qr { flex: none; width: 128px; height: 128px; background: #fff; border-radius: 10px; padding: 6px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
 .en-qr .qr, .en-qr svg, .en-qr-img { width: 100%; height: 100%; display: block; }
 .en-qr-fallback { font-size: 11px; color: #9a3412; text-align: center; padding: 10px 4px; line-height: 1.4; }

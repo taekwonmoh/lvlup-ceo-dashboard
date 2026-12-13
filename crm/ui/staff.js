@@ -316,6 +316,11 @@
     return true;
   }
 
+  if (location.hash === '#leads' || location.hash === '#trials') {
+    ui.tab = 'people';
+    ui.peopleView = 'pipeline';
+    ui.pipelineBucket = location.hash === '#trials' ? 'trials' : 'leads';
+  }
   if (location.hash === '#camp' || location.hash === '#academy' || location.hash === '#members' || location.hash === '#cancels' || location.hash === '#pipeline' || location.hash === '#ads') {
     ui.tab = 'people';
     ui.peopleView = location.hash.slice(1);
@@ -468,7 +473,11 @@
     return RAIL_GROUPS.map(function (group) {
       var tabs = TABS.filter(function (tab) { return tab[4] === group[0]; });
       return '<p class="rail-label">' + esc(group[1]) + '</p>' +
-        tabs.map(function (tab) { return tabButton(tab, 'full'); }).join('');
+        tabs.map(function (tab) {
+          var btn = tabButton(tab, 'full');
+          if (tab[0] === 'people') btn += leadsRailButton();
+          return btn;
+        }).join('');
     }).join('');
   }
 
@@ -482,6 +491,8 @@
     if (next !== 'all') store.staffSchool = next;
     ui.listScope = next;
     ui.growthScope = next;
+    ui.pipelineLive = null;
+    ui.pipelineCountAsked = false;
     save();
     if (!fromServer && uiLib.dataMode() === 'live' && uiLib.token()) {
       uiLib.api('/v1/me/prefs', { method: 'PATCH', body: { home_school: next } });
@@ -493,8 +504,10 @@
   function tabButton(tab, kind) {
     var on = ui.tab === tab[0];
     var label = kind === 'short' ? tab[3] : tab[1];
+    if (tab[0] === 'people') askPipelineCount();
+    var badge = tab[0] === 'people' ? countBadge(pipelineCounts().leads) : '';
     return '<button type="button" class="' + (kind === 'short' ? 'navbtn' : 'railbtn') + (on ? ' on' : '') + '" data-act="tab" data-tab="' + tab[0] + '"' + (on ? ' aria-current="page"' : '') + '>' +
-      uiLib.icon(tab[2]) + '<span>' + esc(label) + '</span></button>';
+      uiLib.icon(tab[2]) + '<span>' + esc(label) + '</span>' + badge + '</button>';
   }
 
   function render() {
@@ -841,7 +854,10 @@
         return '<button type="button" class="big' + (ui.tab === tab[0] ? ' primary' : '') + '" data-act="tab" data-tab="' + tab[0] + '">' + esc(tab[1]) + '</button>';
       }).join('');
     }).join('');
+    var leadsOn = ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads';
     return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">Clock in, sell something, check a failed card, or send a message.</p>' +
+      '<p class="rail-label">Members</p>' +
+      '<button type="button" class="big' + (leadsOn ? ' primary' : '') + '" data-act="member-stage" data-stage="leads">Leads' + countBadge(pipelineCounts().leads) + '</button>' +
       body +
       '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">Waiver rules</button></div></div>';
   }
@@ -850,6 +866,8 @@
     var rows = [
       { kind: 'page', tab: 'today', title: 'Today', hint: 'Check in and today’s classes', hash: '#today' },
       { kind: 'page', tab: 'people', title: 'Members', hint: 'Students and families', hash: '#members' },
+      { kind: 'page', tab: 'people', title: 'Leads', hint: 'New leads in the pipeline', hash: '#leads' },
+      { kind: 'page', tab: 'people', title: 'Trials', hint: 'Booked and attended trials', hash: '#trials' },
       { kind: 'page', tab: 'schedule', title: 'Schedule', hint: 'This week’s classes', hash: '#schedule' },
       { kind: 'page', tab: 'events', title: 'Events', hint: 'Create a camp, a test, or a party', hash: '#events' },
       { kind: 'page', tab: 'shift', title: 'My Shift', hint: 'Clock in and today’s tasks', hash: '#shift' },
@@ -924,6 +942,10 @@
       pullAdmin();
       try { history.replaceState(null, '', '#settings'); } catch (err) { /* file preview */ }
       render();
+      return;
+    }
+    if (item.hash === '#leads' || item.hash === '#trials') {
+      openMemberStage(item.hash === '#trials' ? 'trials' : 'leads');
       return;
     }
     ui.tab = item.tab || 'today';
@@ -1587,10 +1609,65 @@
     toast('ok', note);
   }
 
+  function pipelineCounts() {
+    if (uiLib.dataMode() === 'live' && ui.pipelineLive && ui.pipelineLive.counts) return ui.pipelineLive.counts;
+    var sample = pipeSampleRows('leads');
+    return (sample && sample.counts) || {};
+  }
+  function countBadge(n) {
+    var num = Number(n) || 0;
+    if (num <= 0) return '';
+    var label = num > 99 ? '99+' : String(num);
+    return '<span class="nav-badge">' + label + '</span>';
+  }
+  function leadsRailButton() {
+    var on = ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads';
+    return '<button type="button" class="railbtn rail-sub' + (on ? ' on' : '') + '" data-act="member-stage" data-stage="leads"' + (on ? ' aria-current="page"' : '') + '><span>Leads</span>' + countBadge(pipelineCounts().leads) + '</button>';
+  }
+  function askPipelineCount() {
+    if (uiLib.dataMode() !== 'live' || !uiLib.token() || ui.pipelineLive || ui.pipelineCountAsked) return;
+    ui.pipelineCountAsked = true;
+    pullPipeline();
+  }
+  function memberStageSwitch() {
+    askPipelineCount();
+    var counts = pipelineCounts();
+    var stage = 'members';
+    if (ui.peopleView === 'pipeline' && ui.pipelineBucket === 'trials') stage = 'trials';
+    else if (ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads') stage = 'leads';
+    function btn(id, label, n) {
+      var on = stage === id;
+      return '<button type="button" role="tab" class="' + (on ? 'on' : '') + '" data-act="member-stage" data-stage="' + id + '" aria-selected="' + (on ? 'true' : 'false') + '"><span>' + esc(label) + '</span>' + (id === 'members' ? '' : countBadge(n)) + '</button>';
+    }
+    return '<div class="segment cols-3 member-stage" role="tablist" aria-label="Members">' +
+      btn('members', 'Members') + btn('leads', 'Leads', counts.leads) + btn('trials', 'Trials', counts.trials) + '</div>';
+  }
+  function openMemberStage(stage) {
+    ui.cmdOpen = false;
+    ui.moreOpen = false;
+    ui.tab = 'people';
+    ui.profileScreen = '';
+    ui.drawer = '';
+    ui.hqDetail = '';
+    ui.partyScreen = '';
+    if (stage === 'leads' || stage === 'trials') {
+      ui.peopleView = 'pipeline';
+      ui.pipelineBucket = stage;
+      ui.pipelineLive = null;
+      ui.pipelineCountAsked = true;
+      pullPipeline();
+      try { history.replaceState(null, '', stage === 'trials' ? '#trials' : '#leads'); } catch (err) { /* file preview */ }
+    } else {
+      ui.peopleView = 'members';
+      try { history.replaceState(null, '', '#members'); } catch (err) { /* file preview */ }
+    }
+    render();
+  }
+
   function people() {
     var view = ui.peopleView || 'members';
     var studio = window.CrmStudio;
-    if (view === 'pipeline') return pipelineView();
+    if (view === 'pipeline') return memberStageSwitch() + pipelineView();
     if (view === 'ads') return adsReportView();
     if (view === 'social') return socialView();
     if (view === 'audience') return audienceView();
@@ -1615,7 +1692,7 @@
     if (view === 'members' && window.CrmSampleRoster) {
       // All members first, then rank-progress for color belts, then the black-belt
       // section (grouped by degree, split by school).
-      return head + (window.CrmProfile ? window.CrmProfile.rosterBar() : '') + window.CrmSampleRoster.membersHtml(ui) +
+      return head + memberStageSwitch() + (window.CrmProfile ? window.CrmProfile.rosterBar() : '') + window.CrmSampleRoster.membersHtml(ui) +
         colorBeltProgress() + blackBeltList();
     }
     var rows = filtered();
@@ -1623,7 +1700,7 @@
     var lede = view === 'leads'
       ? 'Trials and new families. Tap the bubble for a draft. Nothing is sent.'
       : 'Search, then tap a name. The bubble drafts a note without leaving the list.';
-    return head + '<h1>' + title + '</h1><p class="lede">' + lede + '</p>' +
+    return head + memberStageSwitch() + '<h1>' + title + '</h1><p class="lede">' + lede + '</p>' +
       '<label>Search<input id="people-q" placeholder="Search the sample studio" value="' + esc(ui.query) + '"></label>' +
       '<div class="chips">' +
       chip('all', 'All') + chip('active', 'Active') + chip('expired', 'Expired Card') + chip('trial', 'Tag · Trial') + chip('alex', 'Sold by Alex') +
@@ -7059,7 +7136,11 @@
         ui.tab = 'people';
         ui.peopleView = pv;
         ui.hqDetail = '';
-        if (pv === 'pipeline') pullPipeline();
+        if (pv === 'pipeline') {
+          var pipeHash = ui.pipelineBucket === 'trials' ? '#trials' : ((ui.pipelineBucket || 'leads') === 'leads' ? '#leads' : '#pipeline');
+          try { history.replaceState(null, '', pipeHash); } catch (err) { /* file preview */ }
+          pullPipeline();
+        }
         else if (pv === 'ads') pullAds();
         else if (pv === 'social') pullSocial();
         else if (pv === 'settings') {
@@ -7162,9 +7243,15 @@
       return;
     }
     if (act === 'hq-detail-close') { ui.hqDetail = ''; render(); return; }
+    if (act === 'member-stage') {
+      openMemberStage(el.getAttribute('data-stage') || 'members');
+      return;
+    }
     if (act === 'pipe-bucket') {
       ui.pipelineBucket = el.getAttribute('data-bucket') || 'leads';
       ui.pipelineLive = null;
+      var bucketHash = ui.pipelineBucket === 'trials' ? '#trials' : (ui.pipelineBucket === 'leads' ? '#leads' : '#pipeline');
+      try { history.replaceState(null, '', bucketHash); } catch (err) { /* file preview */ }
       pullPipeline();
       render();
       return;
@@ -7416,6 +7503,7 @@
         shift: '#shift', floor: '#floor', pos: '#pos', money: '#billing', inbox: '#messages',
         waivers: '#waivers', pulse: '#pulse',
       };
+      if (ui.tab === 'people' && ui.peopleView === 'pipeline') ui.peopleView = 'members';
       if (ui.tab === 'people' && ui.peopleView === 'metrics') tabHash.people = '#metrics';
       if (tabHash[ui.tab]) {
         try { history.replaceState(null, '', tabHash[ui.tab]); } catch (err) { /* file preview */ }
@@ -8981,6 +9069,16 @@
       return;
     }
     if (openSettingsHash(hash)) {
+      render();
+      return;
+    }
+    if (hash === '#leads' || hash === '#trials') {
+      ui.profileScreen = '';
+      ui.tab = 'people';
+      ui.peopleView = 'pipeline';
+      ui.pipelineBucket = hash === '#trials' ? 'trials' : 'leads';
+      ui.drawer = '';
+      ui.moreOpen = false;
       render();
       return;
     }

@@ -25,6 +25,14 @@ import {
   listMembers, listShifts, listTasks, loadCatalog, loadRedemptions, recordRedemptions, savePromo,
 } from '../../src/store.ts';
 import { searchMembersForDesk } from '../../src/member-search.ts';
+import { searchLeadsForDesk } from '../../src/lead-search.ts';
+import {
+  enrollFromLead,
+  issueEnrollLink,
+  publicEnrollComplete,
+  publicEnrollPrefill,
+  textEnrollLink,
+} from '../../src/enroll-desk.ts';
 import type { FirebaseTaskExport } from '../../src/tasks.ts';
 import type { ScheduleExport } from '../../src/schedule.ts';
 import { handlePlatform, isAuthedPlatformPath, isPublicPlatformPath } from '../../src/platform-api.ts';
@@ -961,6 +969,15 @@ export async function dispatchCrm(input: {
     }
     if (isPublicEnrollPath(method, parts)) {
       return await handlePublicEnroll({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
+    }
+    // Family handoff page. The token is signed at the desk and carries no phone
+    // or email. The page asks for those fields here, then complete reuses the
+    // pipeline convert (still gated by MEMBERS_PIPELINE_WRITE_ENABLED).
+    if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'public' && parts[2] === 'enroll' && parts[3] === 'prefill' && parts.length === 4) {
+      return await publicEnrollPrefill(pool, url.searchParams.get('t'), input.tokenSecret);
+    }
+    if (method === 'POST' && parts[0] === 'v1' && parts[1] === 'public' && parts[2] === 'enroll' && parts[3] === 'complete' && parts.length === 4) {
+      return await publicEnrollComplete(pool as unknown as SqlPool, await readJson(), env, input.tokenSecret);
     }
     // Public hold/cancel intake. No auth. Off (HOLD_CANCEL_CRM_ENABLED '0') returns
     // disabled and writes nothing, so lvlupma.com/hold-cancel keeps writing Firebase.
@@ -2180,6 +2197,23 @@ export async function dispatchCrm(input: {
         q: url.searchParams.get('q'),
         limit: url.searchParams.get('limit'),
       });
+    }
+
+    if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'leads' && parts[2] === 'search' && parts.length === 3) {
+      return await searchLeadsForDesk(pool, actor, {
+        q: url.searchParams.get('q'),
+        limit: url.searchParams.get('limit'),
+      });
+    }
+
+    if (method === 'POST' && parts[0] === 'v1' && parts[1] === 'enroll' && parts[2] === 'link' && parts.length === 3) {
+      return await issueEnrollLink(pool, actor, await readJson(), input.tokenSecret);
+    }
+    if (method === 'POST' && parts[0] === 'v1' && parts[1] === 'enroll' && parts[2] === 'from-lead' && parts.length === 3) {
+      return await enrollFromLead(pool as unknown as SqlPool, actor, await readJson(), env);
+    }
+    if (method === 'POST' && parts[0] === 'v1' && parts[1] === 'enroll' && parts[2] === 'text-link' && parts.length === 3) {
+      return await textEnrollLink(pool, actor, await readJson(), env);
     }
 
     if (method === 'GET' && url.pathname === '/v1/members') {
