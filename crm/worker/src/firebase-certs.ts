@@ -14,9 +14,9 @@
  */
 import { CrmError } from '../../src/errors.ts';
 import { firebaseTokenKid, verifyFirebaseIdToken, type FirebaseClaims } from '../../src/firebase-auth.ts';
+import type { Actor } from '../../src/auth.ts';
 import { firebaseActor, parkedAllowlistAdmin } from '../../src/firebase-identity.ts';
 import { applyParentMatch, type ParentMatch } from '../../src/parent-identity.ts';
-import type { Actor } from '../../src/auth.ts';
 
 export const GOOGLE_SECURETOKEN_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
@@ -173,6 +173,12 @@ export function createFirebaseVerifier(input: {
    * even with no `crm` claim. Omit it and that grant never runs.
    */
   parkedAllowlist?: ReadonlySet<string>;
+  /**
+   * Set only when `STAFF_ACCESS_LOOKUP_ENABLED` is exactly `"1"`.
+   * A staff_users row replaces the claim. Parked allowlist admins return
+   * before this runs. Omit it and the signed claim stays the authority.
+   */
+  lookupStaff?: (email: string) => Promise<Actor | null>;
 }): FirebaseVerifier {
   const { projectId, certProvider } = input;
   const nowSec = () => Math.floor((input.now ? input.now() : Date.now()) / 1000);
@@ -185,7 +191,14 @@ export function createFirebaseVerifier(input: {
       const admin = parkedAllowlistAdmin(verified, input.parkedAllowlist);
       if (admin) return admin;
     }
-    const actor = firebaseActor(verified);
+    let actor = firebaseActor(verified);
+    if (input.lookupStaff) {
+      const fromRow = await input.lookupStaff(actor.email);
+      if (fromRow && (fromRow.role === 'admin' || fromRow.role === 'staff')) {
+        return { ...fromRow, exp: verified.exp };
+      }
+      if (fromRow && fromRow.role === 'member') actor = { ...fromRow, exp: verified.exp };
+    }
     if (actor.role === 'admin' || actor.role === 'staff' || !input.lookupParent) return actor;
     const match = await input.lookupParent(actor.email);
     return applyParentMatch(actor, match);

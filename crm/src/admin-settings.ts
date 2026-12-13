@@ -35,6 +35,21 @@
  * at 120 minutes. Delivery and charges stay off.
  */
 import { assertStaff, type Actor } from './auth.ts';
+import {
+  ACCESS_KEYS,
+  ACCESS_LABELS,
+  PRESET_IDS,
+  PRESET_LABELS,
+  accessFromStored,
+  accessFromUnknown,
+  dashRoleForPreset,
+  firebaseRoleForPreset,
+  inferPreset,
+  isAccessPreset,
+  presetAccess,
+  type AccessPreset,
+  type StaffAccessMap,
+} from './staff-access.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -178,10 +193,14 @@ function cleanHomeSchool(value: unknown, schools: string[]): string | null {
 // Access helpers.
 // ===========================================================================
 
-/** The settings console is admin-only — reads included. */
+/** The settings console is admin-only — reads included. A saved settings switch counts. */
 function requireAdmin(actor: Actor | null): Actor {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
+  if (actor.access) {
+    if (actor.access.settings !== true) throw new CrmError(403, 'forbidden', 'Settings access required.');
+    return actor;
+  }
   if (actor.role !== 'admin') throw new CrmError(403, 'forbidden', 'Only an admin can manage settings.');
   return actor;
 }
@@ -200,10 +219,20 @@ type StaffRow = {
   active: boolean;
   home_location_id: string | null;
   schools?: string[] | null;
+  access_preset?: string | null;
+  access_revenue?: boolean | null;
+  access_billing?: boolean | null;
+  access_payroll?: boolean | null;
+  access_reports?: boolean | null;
+  access_pos?: boolean | null;
+  access_events?: boolean | null;
+  access_messaging?: boolean | null;
+  access_settings?: boolean | null;
 };
 
 function staffView(row: StaffRow) {
   const schools = Array.isArray(row.schools) ? row.schools.filter(Boolean).map(String) : [];
+  const stored = accessFromStored(row);
   return {
     staffId: String(row.id),
     email: String(row.email),
@@ -211,24 +240,38 @@ function staffView(row: StaffRow) {
     firebaseRole: String(row.firebase_role),
     dashRole: String(row.dash_role),
     dashRoleLabel: DASH_ROLE_LABEL[String(row.dash_role)] || String(row.dash_role),
-    canFinance: row.can_finance === true,
+    canFinance: row.can_finance === true || stored.access.revenue === true,
     active: row.active !== false,
     homeSchool: row.home_location_id ? String(row.home_location_id) : null,
     schools,
+    preset: stored.preset,
+    presetLabel: stored.preset ? PRESET_LABELS[stored.preset] : null,
+    access: stored.access,
   };
+}
+
+function presetMenu() {
+  return PRESET_IDS.map(code => ({ code, label: PRESET_LABELS[code] }));
+}
+
+function accessMenu() {
+  return ACCESS_KEYS.map(code => ({ code, label: ACCESS_LABELS[code].label, note: ACCESS_LABELS[code].note }));
 }
 
 /** The columns + grant aggregate every staff read returns. */
 const STAFF_SELECT =
   `select s.id, s.email, s.name, s.firebase_role, s.dash_role, s.can_finance, s.active,
-          s.home_location_id,
+          s.home_location_id, s.access_preset,
+          s.access_revenue, s.access_billing, s.access_payroll, s.access_reports,
+          s.access_pos, s.access_events, s.access_messaging, s.access_settings,
           coalesce(array_agg(g.location_id) filter (where g.location_id is not null), '{}') as schools
    from staff_users s
    left join staff_location_grants g on g.staff_id = s.id`;
 
-/** GET /v1/admin/staff — admin-only list of staff logins + their scope. */
-export async function listStaff(pool: SqlPool, actor: Actor | null): Promise<DispatchResult> {
+/** GET /v1/admin/staff — admin-only list of staff logins + their switches. */
+export async function listStaff(pool: SqlPool, actor: Actor | null, env?: AdminSettingsEnv): Promise<DispatchResult> {
   requireAdmin(actor);
+  const writeEnabled = adminSettingsWriteEnabled(env);
   const r = await pool.query(
     `${STAFF_SELECT}
      group by s.id
@@ -239,8 +282,11 @@ export async function listStaff(pool: SqlPool, actor: Actor | null): Promise<Dis
     body: {
       staff: (r.rows as StaffRow[]).map(staffView),
       dashRoles: Array.from(DASH_ROLES).map(code => ({ code, label: DASH_ROLE_LABEL[code] })),
-      readOnly: true,
-      writeEnabled: false,
+      presets: presetMenu(),
+      accessKeys: accessMenu(),
+      schools: LOCATION_IDS.slice(),
+      readOnly: !writeEnabled,
+      writeEnabled,
       live: false,
     },
   };
@@ -279,7 +325,44 @@ export type CreateStaffInput = {
   homeSchool?: unknown;
   schools?: unknown;
   active?: unknown;
+  preset?: unknown;
+  access?: unknown;
 };
+
+function cleanPreset(value: unknown): AccessPreset | null {
+  if (value == null || value === '') return null;
+  const s = String(value).trim().toLowerCase();
+  if (!isAccessPreset(s)) throw new CrmError(400, 'bad_preset', 'preset must be owner, manager, instructor, or front_desk.');
+  return s;
+}
+
+function resolveNewAccess(input: CreateStaffInput): { preset: AccessPreset; access: StaffAccessMap; firebaseRole: string; dashRole: string } {
+  const explicitPreset = cleanPreset(input.preset);
+  const preset = explicitPreset || inferPreset(input.role, input.dashRole === undefined ? null : input.dashRole);
+  let access = presetAccess(preset);
+  if (input.access !== undefined) access = accessFromUnknown(input.access, access);
+  if (input.canFinance !== undefined) access.revenue = input.canFinance === true;
+  const firebaseRole = input.role === undefined
+    ? firebaseRoleForPreset(preset)
+    : cleanFirebaseRole(input.role, firebaseRoleForPreset(preset));
+  const dashRole = input.dashRole === undefined
+    ? dashRoleForPreset(preset)
+    : cleanDashRole(input.dashRole, dashRoleForPreset(preset));
+  return { preset, access, firebaseRole, dashRole };
+}
+
+const ACCESS_COLUMNS = [
+  'access_preset', 'access_revenue', 'access_billing', 'access_payroll', 'access_reports',
+  'access_pos', 'access_events', 'access_messaging', 'access_settings',
+] as const;
+
+function accessParams(preset: AccessPreset, access: StaffAccessMap): unknown[] {
+  return [
+    preset,
+    access.revenue, access.billing, access.payroll, access.reports,
+    access.pos, access.events, access.messaging, access.settings,
+  ];
+}
 
 /** POST /v1/admin/staff — admin-only + gated. Adds a staff login. */
 export async function createStaff(
@@ -293,22 +376,20 @@ export async function createStaff(
 
   const email = cleanEmail(input.email);
   const name = cleanName(input.name, false);
-  // A brand-new login is 'staff' unless explicitly made an admin — the dashboard tier
-  // is dash_role, never firebase_role.
-  const firebaseRole = cleanFirebaseRole(input.role, 'staff');
-  const dashRole = cleanDashRole(input.dashRole, 'frontdesk');
-  const canFinance = input.canFinance === true;
-  const schools = cleanSchools(input.schools);
+  const resolved = resolveNewAccess(input);
+  const canFinance = resolved.access.revenue === true;
+  const schools = input.schools === undefined && resolved.preset === 'owner' ? [] : cleanSchools(input.schools);
   const homeSchool = cleanHomeSchool(input.homeSchool, schools);
   const active = input.active === undefined ? true : input.active !== false;
 
   try {
     return await withTx(pool, async (client) => {
       const r = await client.query(
-        `insert into staff_users (email, name, firebase_role, dash_role, can_finance, active, home_location_id)
-         values ($1, $2, $3, $4::staff_tier, $5, $6, $7)
+        `insert into staff_users (email, name, firebase_role, dash_role, can_finance, active, home_location_id,
+            ${ACCESS_COLUMNS.join(', ')})
+         values ($1, $2, $3, $4::staff_tier, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
          returning id`,
-        [email, name, firebaseRole, dashRole, canFinance, active, homeSchool],
+        [email, name, resolved.firebaseRole, resolved.dashRole, canFinance, active, homeSchool, ...accessParams(resolved.preset, resolved.access)],
       );
       const staffId = String((r.rows[0] as { id: string }).id);
       await writeGrants(client, staffId, schools);
@@ -328,6 +409,8 @@ export type UpdateStaffInput = {
   homeSchool?: unknown;
   schools?: unknown;
   active?: unknown;
+  preset?: unknown;
+  access?: unknown;
 };
 
 /** PATCH /v1/admin/staff/:id — admin-only + gated. Edits role / scope / schools. */
@@ -346,13 +429,20 @@ export async function updateStaff(
       const existing = await loadStaff(client, staffId);
 
       const name = input.name === undefined ? (existing.name ?? null) : cleanName(input.name, false);
+      const stored = accessFromStored(existing);
+      const preset = input.preset === undefined
+        ? (stored.preset || inferPreset(existing.firebase_role, existing.dash_role))
+        : (cleanPreset(input.preset) || stored.preset || 'front_desk');
+      let access = input.preset === undefined ? stored.access : presetAccess(preset);
+      if (input.access !== undefined) access = accessFromUnknown(input.access, access);
+      if (input.canFinance !== undefined) access.revenue = input.canFinance === true;
       const firebaseRole = input.role === undefined
-        ? String(existing.firebase_role)
+        ? (input.preset === undefined ? String(existing.firebase_role) : firebaseRoleForPreset(preset))
         : cleanFirebaseRole(input.role, existing.firebase_role);
       const dashRole = input.dashRole === undefined
-        ? String(existing.dash_role)
+        ? (input.preset === undefined ? String(existing.dash_role) : dashRoleForPreset(preset))
         : cleanDashRole(input.dashRole, existing.dash_role);
-      const canFinance = input.canFinance === undefined ? existing.can_finance === true : input.canFinance === true;
+      const canFinance = access.revenue === true;
       const active = input.active === undefined ? existing.active !== false : input.active !== false;
 
       const schools = input.schools === undefined
@@ -365,9 +455,12 @@ export async function updateStaff(
       await client.query(
         `update staff_users
            set name = $2, firebase_role = $3, dash_role = $4::staff_tier,
-               can_finance = $5, active = $6, home_location_id = $7
+               can_finance = $5, active = $6, home_location_id = $7,
+               access_preset = $8,
+               access_revenue = $9, access_billing = $10, access_payroll = $11, access_reports = $12,
+               access_pos = $13, access_events = $14, access_messaging = $15, access_settings = $16
          where id = $1`,
-        [existing.id, name, firebaseRole, dashRole, canFinance, active, homeSchool],
+        [existing.id, name, firebaseRole, dashRole, canFinance, active, homeSchool, ...accessParams(preset, access)],
       );
       if (input.schools !== undefined) await writeGrants(client, String(existing.id), schools);
 
@@ -938,7 +1031,7 @@ export async function handleAdminSettings(ctx: {
   const body = ctx.body || {};
 
   if (kind === 'staff') {
-    if (ctx.method === 'GET') return listStaff(ctx.pool, ctx.actor);
+    if (ctx.method === 'GET') return listStaff(ctx.pool, ctx.actor, ctx.env);
     if (ctx.method === 'POST') return createStaff(ctx.pool, ctx.actor, body as CreateStaffInput, ctx.env);
     if (ctx.method === 'PATCH') return updateStaff(ctx.pool, ctx.actor, String(id), body as UpdateStaffInput, ctx.env);
     if (ctx.method === 'DELETE') return deactivateStaff(ctx.pool, ctx.actor, String(id), ctx.env);

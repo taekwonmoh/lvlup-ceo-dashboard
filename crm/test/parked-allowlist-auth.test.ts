@@ -206,6 +206,64 @@ test('a parked invalid Firebase token is refused', async () => {
   assert.equal(garbage.json.error.code, 'parked');
 });
 
+test('a parked allowlisted token stays admin when staff lookup is on', async () => {
+  const { publicKey, privateKey } = pair();
+  const certs = certsFor(publicKey);
+  const token = idToken(privateKey, {});
+  const db = pool();
+  const me = await call('/v1/me', env({ STAFF_ACCESS_LOOKUP_ENABLED: '1' }), { token, certs, db });
+  assert.equal(me.status, 200);
+  assert.equal(me.json.role, 'admin');
+  assert.equal(me.json.canFinance, true);
+  assert.equal(me.db.queries, 0);
+});
+
+test('staff lookup replaces a missing claim only when the flag is on', async () => {
+  const { publicKey, privateKey } = pair();
+  const certs = certsFor(publicKey);
+  const token = idToken(privateKey, {});
+  const row = {
+    email: OWNER,
+    active: true,
+    firebase_role: 'staff',
+    dash_role: 'frontdesk',
+    can_finance: false,
+    access_preset: 'front_desk',
+    access_revenue: false,
+    access_billing: true,
+    access_payroll: false,
+    access_reports: false,
+    access_pos: true,
+    access_events: true,
+    access_messaging: true,
+    access_settings: false,
+    schools: ['verona'],
+  };
+  const db = pool();
+  (db as { query: (sql: string) => Promise<unknown> }).query = async (sql: string) => {
+    db.queries += 1;
+    if (String(sql).includes('from staff_users')) return { rows: [row], rowCount: 1 };
+    return { rows: [], rowCount: 0 };
+  };
+  const on = await call('/v1/me', env({ CRM_PARKED: '0', STAFF_ACCESS_LOOKUP_ENABLED: '1' }), { token, certs, db });
+  assert.equal(on.status, 200);
+  assert.equal(on.json.role, 'staff');
+  assert.equal(on.json.canFinance, false);
+  assert.equal(on.json.access.pos, true);
+  assert.equal(on.json.access.revenue, false);
+  assert.deepEqual(on.json.locationIds, ['verona']);
+
+  const offDb = pool();
+  (offDb as { query: (sql: string) => Promise<unknown> }).query = async () => {
+    offDb.queries += 1;
+    return { rows: [row], rowCount: 1 };
+  };
+  const off = await call('/v1/me', env({ CRM_PARKED: '0', STAFF_ACCESS_LOOKUP_ENABLED: '0' }), { token, certs, db: offDb });
+  assert.equal(off.status, 200);
+  assert.equal(off.json.role, 'member');
+  assert.equal(off.json.access, undefined);
+});
+
 test('the allowlist does not grant admin when the copy is not parked', async () => {
   const { publicKey, privateKey } = pair();
   const certs = certsFor(publicKey);

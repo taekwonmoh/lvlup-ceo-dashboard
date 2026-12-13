@@ -35,7 +35,8 @@
  * money/accounting action, so it sits behind the same finance gate as the GymDesk
  * revenue view, a tier above the plain-staff ops routes.
  */
-import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
+import { canSeeLocation, type Actor } from './auth.ts';
+import { assertSwitch } from './staff-access.ts';
 import { isLocationId } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -250,7 +251,7 @@ export async function postAccountAdjustment(
 ) {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   // Finance-scoped: posting money/accounting entries sits behind the finance gate.
-  assertFinance(actor);
+  assertSwitch(actor, 'billing');
 
   const locationId = body.locationId == null ? '' : String(body.locationId).trim();
   if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
@@ -403,7 +404,7 @@ export async function postVoid(
   deps: PostAdjustmentDeps = {},
 ) {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
-  assertFinance(actor);
+  assertSwitch(actor, 'billing');
   if (findCardPayload(body)) {
     throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. A void references the prior transaction.');
   }

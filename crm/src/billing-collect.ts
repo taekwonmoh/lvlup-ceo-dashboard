@@ -8,7 +8,8 @@
  * Flags default off: with charging disabled this returns a priced preview and
  * does not touch the network.
  */
-import { assertFinance, type Actor } from './auth.ts';
+import type { Actor } from './auth.ts';
+import { assertSwitch } from './staff-access.ts';
 import { isLocationId } from './automations.ts';
 import { attemptCharge, type ChargeEnv } from './charge-gate.ts';
 import { CrmError } from './errors.ts';
@@ -244,7 +245,7 @@ export async function handleOneOffCharge(input: {
   fetch?: typeof fetch;
 }): Promise<{ status: number; body: unknown }> {
   if (!input.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
-  assertFinance(input.actor);
+  assertSwitch(input.actor, 'billing');
   const body = input.body;
   const locationId = String(body.locationId || '').trim();
   if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');

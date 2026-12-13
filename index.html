@@ -1,6 +1,21 @@
  <!DOCTYPE html>        
 <html lang="en">  
 <head>
+<script>
+/* Front door. Default off. Set true only when staff.lvlupma.com should open the CRM.
+   #clock stays the unsigned kiosk. ?classic=1 keeps this dashboard. */
+window.STAFF_CRM_FRONT_DOOR = false;
+(function () {
+  if (window.STAFF_CRM_FRONT_DOOR !== true) return;
+  try {
+    var hash = location.hash || '';
+    var search = location.search || '';
+    if (hash === '#clock' || hash.indexOf('#clock') === 0) return;
+    if (/(?:[?&])classic=1(?:&|$)/.test(search) || hash === '#classic') return;
+    location.replace('/crm/preview/staff.html');
+  } catch (err) {}
+})();
+</script>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta name="robots" content="noindex">
@@ -2149,17 +2164,27 @@ function dashSignOut(){ auth.signOut(); }
 // Events database — shared with the members portal & iCal calendar worker
 // Using REST API directly (SDK WebSocket connection unreliable for secondary databases)
 const EVENTS_DB_URL = 'https://va-dashboard-bf7ca-default-rtdb.firebaseio.com/ceo';
+/* Default off. When true, this page stops writing events. The members site
+   reads GET /v1/public/events on the CRM. See docs/crm/events-read-path.md. */
+const EVENTS_CRM_WRITER = false;
+function eventsWrittenInCrm() { return EVENTS_CRM_WRITER === true; }
 function evtRestGet(path) {
   if (dashLocalFixtureMode()) return Promise.resolve(null);
   return fetch(EVENTS_DB_URL + '/' + path + '.json').then(r => r.json());
 }
 function evtRestSet(path, data) {
+  if (eventsWrittenInCrm() && String(path || '').indexOf('events') === 0) {
+    return Promise.reject(new Error('Events are edited in the CRM.'));
+  }
   if (dashLocalFixtureMode()) return Promise.resolve(null);
   return fetch(EVENTS_DB_URL + '/' + path + '.json', {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
   }).then(r => r.json());
 }
 function evtRestDelete(path) {
+  if (eventsWrittenInCrm() && String(path || '').indexOf('events') === 0) {
+    return Promise.reject(new Error('Events are edited in the CRM.'));
+  }
   if (dashLocalFixtureMode()) return Promise.resolve(null);
   return fetch(EVENTS_DB_URL + '/' + path + '.json', { method: 'DELETE' });
 }
@@ -10887,6 +10912,10 @@ function compressImage(file, maxDim, quality) {
 }
 
 async function addEvent() {
+  if (eventsWrittenInCrm()) {
+    alert('Events are edited in the CRM. This dashboard no longer saves them.');
+    return;
+  }
   const name = document.getElementById('evtName').value.trim();
   const date = document.getElementById('evtDate').value;
   const loc = document.getElementById('evtLoc').value;

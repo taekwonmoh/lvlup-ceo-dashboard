@@ -605,5 +605,11 @@ export async function handleHqSummary(ctx: {
     locationScope: locationScope.length ? locationScope : null,
     birthdayWindowDays,
   });
+  if (ctx.actor?.access && ctx.actor.access.revenue !== true) {
+    return {
+      status: 200,
+      body: { ...body, revenue: {}, revenueHidden: true },
+    };
+  }
   return { status: 200, body };
 }

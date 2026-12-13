@@ -29,7 +29,8 @@
  * from it. Overtime: straight time only — gross is hours × the rate effective on
  * each worked day, with no FLSA weekly-overtime multiplier (noted on every run).
  */
-import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
+import { canSeeLocation, type Actor } from './auth.ts';
+import { assertSwitch } from './staff-access.ts';
 import { isLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
 import { FIN_SCHOOLS, toCsv } from './financials.ts';
@@ -69,7 +70,7 @@ const MAX_RATE_CENTS = 1_000_000;
 
 function requireFinance(actor: Actor | null): Actor {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
-  assertFinance(actor);
+  assertSwitch(actor, 'payroll');
   return actor;
 }
 

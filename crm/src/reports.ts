@@ -26,7 +26,8 @@
  * rows those helpers reduce. CSVs reuse financials' toCsv. No new tables: it
  * reads shipped `invoices`, `checkins`, and `memberships` only.
  */
-import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
+import { canSeeLocation, type Actor } from './auth.ts';
+import { assertSwitch } from './staff-access.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { toCsv } from './financials.ts';
@@ -216,7 +217,7 @@ export function arAgingCsv(report: ArAgingReport): string {
  * date when there is no period, relative to asOf.
  */
 export async function arAging(pool: SqlPool, input: { actor: Actor; asOf?: string; brand?: unknown; locationId?: unknown }): Promise<ArAgingReport> {
-  assertFinance(input.actor);
+  assertSwitch(input.actor, 'reports');
   const scope = resolveReportScope(input.actor, input);
   const asOf = (input.asOf && String(input.asOf).trim()) || chicagoToday();
   assertIsoDate(asOf);
@@ -363,7 +364,7 @@ export function attendanceCsv(report: AttendanceReport): string {
 
 /** READ-ONLY attendance analytics from live door check-ins over [from, to]. */
 export async function attendanceAnalytics(pool: SqlPool, input: { actor: Actor; from: string; to: string; brand?: unknown; locationId?: unknown }): Promise<AttendanceReport> {
-  assertFinance(input.actor);
+  assertSwitch(input.actor, 'reports');
   const scope = resolveReportScope(input.actor, input);
   const from = String(input.from || '').trim();
   const to = String(input.to || '').trim();
@@ -487,7 +488,7 @@ export function retentionCsv(report: RetentionReportResult): string {
  * 14 days of the window) against their earlier baseline over the same window.
  */
 export async function retentionReport(pool: SqlPool, input: { actor: Actor; from?: string; to?: string; brand?: unknown; locationId?: unknown }): Promise<RetentionReportResult> {
-  assertFinance(input.actor);
+  assertSwitch(input.actor, 'reports');
   const scope = resolveReportScope(input.actor, input);
   const to = (input.to && String(input.to).trim()) || chicagoToday();
   const from = (input.from && String(input.from).trim()) || addIso(to, -56);
