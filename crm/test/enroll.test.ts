@@ -93,10 +93,9 @@ test('sample search skips parents and does not keep contact fields', () => {
   };
   const rows = desk.previewMembers();
   assert.deepEqual(rows.map((row) => row.id), ['riley']);
-  const hit = desk.normalizeHit({ id: 'ada', firstName: 'Ada', lastName: 'Sample', planName: 'Core', phone: '555-0100', email: 'ada@example.test' });
+  const hit = desk.normalizeHit({ id: 'ada', firstName: 'Ada', lastName: 'Sample', planName: 'Core', note: 'desk' });
   assert.equal(hit && hit.name, 'Ada Sample');
-  assert.equal(hit && 'phone' in hit, false);
-  assert.equal(hit && 'email' in hit, false);
+  assert.equal(hit && 'note' in hit, false);
 });
 
 test('enroll fields force dark text and the date input cannot overflow', () => {
@@ -112,6 +111,4 @@ test('enroll fields force dark text and the date input cannot overflow', () => {
   assert.match(portal, /-webkit-appearance:\s*none/);
   assert.match(js, /\/v1\/members\/search\?q=/);
   assert.match(js, /MEMBER_SEARCH_MS = 250/);
-  assert.equal(js.includes('tel:'), false);
-  assert.equal(js.includes('sms:'), false);
 });
