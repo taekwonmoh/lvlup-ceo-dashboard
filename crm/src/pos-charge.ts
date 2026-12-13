@@ -19,6 +19,7 @@ import { assertStaff, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
 import { isLocationId } from './automations.ts';
 import { chargeStoredProfile, type CollectEnv } from './billing-collect.ts';
+import { followUpCollectResult, type FollowUpDeps } from './payment-followup.ts';
 import type { ClaimStore } from './gateway-claim.ts';
 import type { FeeConfig, PayMethod } from './billing-rules.ts';
 
@@ -194,6 +195,7 @@ export async function handlePosCharge(input: {
   env: PosChargeEnv & CollectEnv;
   store?: ClaimStore;
   fetch?: typeof fetch;
+  followUp?: FollowUpDeps;
 }): Promise<{ status: number; body: unknown }> {
   const { method, parts, actor, body, env } = input;
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
@@ -246,6 +248,19 @@ export async function handlePosCharge(input: {
     fee,
     runOn: body.runOn == null ? undefined : String(body.runOn),
   }, { store: input.store, fetch: input.fetch });
+  if (input.followUp) {
+    const purpose = draft.lines.map(line => line.description).filter(Boolean).join(', ').slice(0, 120) || 'Sale';
+    await followUpCollectResult(input.followUp, result, {
+      source: draft.lines.some(line => line.kind === 'event') ? 'event' : 'pos',
+      locationId: draft.locationId,
+      on: body.runOn == null ? new Date().toISOString().slice(0, 10) : String(body.runOn).slice(0, 10),
+      invoiceNumber: String(body.invoiceNumber || 'pos'),
+      purpose,
+      email: body.email == null ? null : String(body.email),
+      memberId: draft.memberId,
+      hardSuppressed: body.hardSuppressed === true,
+    });
+  }
   return {
     status: result.outcome === 'failed' ? 402 : 200,
     body: {

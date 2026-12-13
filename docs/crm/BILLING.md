@@ -134,7 +134,9 @@ The public form still writes Firebase while `HOLD_CANCEL_CRM_ENABLED` is `0`. Th
 
 ## Failures, retries, dunning
 
-The charge run allows **one** automatic retry after a decline, then flags the account for staff (`needs_staff`). It does not try a third time.
+The charge run allows **one** automatic retry after a decline, then flags the account for staff (`needs_staff`). It does not try a third time. That stays the behavior while `PAYMENT_DUNNING_ENABLED` is off (the default).
+
+When `PAYMENT_DUNNING_ENABLED=1`, the run uses `BILLING_RETRY_DAYS` (default `3,7` in the Worker config) and `BILLING_NOTICE_ON` (default `first,final`). A decline on the 15th retries on the 18th and again on the 22nd. The family email goes out on the first decline and the final decline. A staff task is opened for that school. The Failed payments screen reads `billing_dunning`.
 
 Mike set that retry at 3 days (`BILLING_DECLINE_RETRY_DELAY=3d` in the worker config). A decline on the 15th is tried again on the 18th. If that second attempt declines, the account is flagged and the run stops. An empty or invalid delay still flags immediately and does not retry. The table below is the old unsigned suggestion. `dunning.ts` still describes it. The charge run does not use it.
 

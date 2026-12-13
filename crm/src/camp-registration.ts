@@ -636,6 +636,9 @@ export async function deliverRegistrationReceipt(
   loaded: LoadedRegistration,
   on: string,
 ): Promise<TransactionalOutcome> {
+  if ((deps.env as { PAYMENT_RECEIPTS_ENABLED?: string } | undefined)?.PAYMENT_RECEIPTS_ENABLED !== '1') {
+    return { kind: 'receipt', status: 'disabled', channel: null, reason: 'flag_off', providerMessageId: null };
+  }
   const payload = registrationReceipt(loaded, on);
   const payer: Recipient = { email: loaded.reg.contact_email, emails: [loaded.reg.contact_email] };
   const charge: ReceiptInfo = {
@@ -646,8 +649,9 @@ export async function deliverRegistrationReceipt(
     on,
     invoiceNumber: payload.invoiceNumber,
     transactionId: null, // a PREVIEW intent has no gateway transaction id
+    purpose: 'Camp',
   };
-  return sendReceipt(deps, { payer, charge });
+  return sendReceipt(deps, { payer, charge, channels: ['email'] });
 }
 
 // ---------------------------------------------------------------------------

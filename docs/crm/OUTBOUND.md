@@ -25,6 +25,11 @@ Providers: Resend (`crm/src/email-resend.ts`) and Twilio (`crm/src/sms-twilio.ts
 | Var | Default | Go-live |
 |---|---|---|
 | `EMAIL_DELIVERY_ENABLED` | `0` | `1` on 31 Dec, after a test send to the allowlist |
+| `PAYMENT_RECEIPTS_ENABLED` | `0` | Receipt email after a charge, a refund, a party, or a camp. Also needs `EMAIL_DELIVERY_ENABLED`. Marketing opt-out does not block it. A hard suppression (STOP / do-not-contact) does. |
+| `PAYMENT_DECLINE_NOTICES_ENABLED` | `0` | Decline email on the first failure and the final failure (`BILLING_NOTICE_ON`). Link is `/pay/card?t=` when a token exists, otherwise `/members`. |
+| `PAYMENT_DECLINE_SMS_ENABLED` | `0` | The same decline notice by text. Also needs `SMS_DELIVERY_ENABLED`. |
+| `PAYMENT_DUNNING_ENABLED` | `0` | Retry schedule `BILLING_RETRY_DAYS` (default `3,7`) and a staff task. Off keeps the single `BILLING_DECLINE_RETRY_DELAY` retry. |
+| `STAFF_REFUNDS_ENABLED` | `0` | Owner/manager refund and void from the profile and the billing list. |
 | `SMS_DELIVERY_ENABLED` | `0` | `1` on 31 Dec, after a test send to the allowlist |
 | `OUTBOUND_MODE` | `test` | `live` on 31 Dec, on the production Worker only |
 | `AUTOMATION_DELIVERY_ENABLED` | `0` | Leave `0`. This is the journey catalog, not these templates. |

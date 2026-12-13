@@ -52,7 +52,7 @@ export type OutboundRequest = {
   hardSuppressed?: boolean;
   fields: TemplateFields;
   /** When set, this copy is sent instead of the built-in template. The guard still applies. */
-  renderedOverride?: { subject: string; text: string; textBody: string };
+  renderedOverride?: { subject: string; text: string; textBody: string; html?: string };
   /** Marketing mail also requires a live opt-in. Transactional does not. */
   marketing?: boolean;
   marketingOptIn?: boolean;
@@ -323,6 +323,7 @@ export async function deliverOutbound(
           subject: String(req.renderedOverride.subject || ''),
           text: String(req.renderedOverride.text || req.renderedOverride.textBody || ''),
           textBody: String(req.renderedOverride.textBody || req.renderedOverride.text || ''),
+          html: req.renderedOverride.html,
         }
       : renderOutbound(req.kind, fields);
   } catch (err) {
@@ -383,7 +384,7 @@ async function putOnWire(
   env: OutboundEnv | undefined,
   req: OutboundRequest,
   to: string,
-  rendered: { subject: string; text: string; textBody: string },
+  rendered: { subject: string; text: string; textBody: string; html?: string },
   deps: OutboundDeps,
 ): Promise<string> {
   // The channel flag is the gate. The shared automation flag stays whatever the
@@ -405,6 +406,7 @@ async function putOnWire(
         ...(replyTo ? { replyTo } : {}),
         subject: rendered.subject,
         text: rendered.text,
+        ...(rendered.html ? { html: rendered.html } : {}),
         kind: req.marketing ? 'marketing' : 'transactional',
         marketingOptIn: req.marketingOptIn === true,
         hardSuppressed: req.hardSuppressed === true,

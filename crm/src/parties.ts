@@ -1783,6 +1783,9 @@ export async function deliverPartyBookingReceipt(
   loaded: LoadedPartyBooking,
   on: string,
 ): Promise<TransactionalOutcome> {
+  if ((deps.env as { PAYMENT_RECEIPTS_ENABLED?: string } | undefined)?.PAYMENT_RECEIPTS_ENABLED !== '1') {
+    return { kind: 'receipt', status: 'disabled', channel: null, reason: 'flag_off', providerMessageId: null };
+  }
   const payload = partyBookingReceipt(loaded, on);
   const payer: Recipient = { email: loaded.booking.host_email, emails: [loaded.booking.host_email] };
   const charge: ReceiptInfo = {
@@ -1793,8 +1796,10 @@ export async function deliverPartyBookingReceipt(
     on,
     invoiceNumber: payload.invoiceNumber,
     transactionId: null, // a PREVIEW intent has no gateway transaction id
+    purpose: 'Birthday party',
+    logoUrl: undefined,
   };
-  return sendReceipt(deps, { payer, charge });
+  return sendReceipt(deps, { payer, charge, channels: ['email'] });
 }
 
 // --- Gated preview completion ----------------------------------------------

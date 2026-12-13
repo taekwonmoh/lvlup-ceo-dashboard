@@ -33,6 +33,10 @@ export type SchoolGate = {
 export type ChargeClaim = {
   claimed: boolean;
   reason: 'inserted' | 'already_charged' | 'in_flight' | 'retried' | 'retry_exhausted' | 'retry_not_due' | 'retry_unscheduled';
+  /** Set when a failed period is reclaimed. How many automatic retries this claim is. */
+  automaticRetries?: number;
+  /** Date of the first decline, when the row has one. */
+  firstFailedOn?: string | null;
 };
 
 const GATE_SELECT =
@@ -100,6 +104,11 @@ export async function claimChargePeriod(
     amountCents: number;
     /** Run date. A scheduled retry is claimed only when this is on or after retry_on. */
     asOf?: string;
+    /**
+     * How many automatic retries may be claimed. Default 1 keeps the single
+     * retry. The dunning flag passes the length of BILLING_RETRY_DAYS.
+     */
+    maxAutomaticRetries?: number;
   },
 ): Promise<ChargeClaim> {
   if (!isUuid(input.membershipId)) {
@@ -119,34 +128,37 @@ export async function claimChargePeriod(
      returning id`,
     [input.membershipId, input.locationId, input.periodOn, input.invoiceNumber, input.amountCents],
   );
-  if (inserted.rowCount) return { claimed: true, reason: 'inserted' };
+  if (inserted.rowCount) return { claimed: true, reason: 'inserted', automaticRetries: 0, firstFailedOn: null };
 
   const existing = await client.query(
-    `select status, automatic_retries, needs_staff, retry_on from billing_charge_ledger
+    `select status, automatic_retries, needs_staff, retry_on, first_failed_on from billing_charge_ledger
      where membership_id = $1 and period_on = $2::date
      for update`,
     [input.membershipId, input.periodOn],
   );
   const prior = existing.rows[0] || {};
   const status = String(prior.status || '');
+  const cap = input.maxAutomaticRetries && input.maxAutomaticRetries > 0 ? input.maxAutomaticRetries : 1;
   if (status === 'failed') {
     const retries = Number(prior.automatic_retries ?? 0);
     const needsStaff = prior.needs_staff === true;
     const retryOn = asDay(prior.retry_on);
-    if (needsStaff || retries >= 1) return { claimed: false, reason: 'retry_exhausted' };
-    if (!retryOn || !input.asOf) return { claimed: false, reason: 'retry_unscheduled' };
-    if (input.asOf < retryOn) return { claimed: false, reason: 'retry_not_due' };
+    const firstFailedOn = asDay(prior.first_failed_on);
+    if (needsStaff || retries >= cap) return { claimed: false, reason: 'retry_exhausted', automaticRetries: retries, firstFailedOn };
+    if (!retryOn || !input.asOf) return { claimed: false, reason: 'retry_unscheduled', automaticRetries: retries, firstFailedOn };
+    if (input.asOf < retryOn) return { claimed: false, reason: 'retry_not_due', automaticRetries: retries, firstFailedOn };
+    const nextRetries = retries + 1;
     const retry = await client.query(
       `update billing_charge_ledger
          set status = 'pending', invoice_number = $3, amount_cents = $4, updated_at = now(),
              gateway_trans_id = null, gateway_code = null, failure_reason = null,
-             automatic_retries = 1
+             automatic_retries = $5
        where membership_id = $1 and period_on = $2::date and status = 'failed'
        returning id`,
-      [input.membershipId, input.periodOn, input.invoiceNumber, input.amountCents],
+      [input.membershipId, input.periodOn, input.invoiceNumber, input.amountCents, nextRetries],
     );
-    if (retry.rowCount) return { claimed: true, reason: 'retried' };
-    return { claimed: false, reason: 'in_flight' };
+    if (retry.rowCount) return { claimed: true, reason: 'retried', automaticRetries: nextRetries, firstFailedOn };
+    return { claimed: false, reason: 'in_flight', automaticRetries: retries, firstFailedOn };
   }
   if (status === 'charged') return { claimed: false, reason: 'already_charged' };
   return { claimed: false, reason: 'in_flight' };
@@ -166,6 +178,8 @@ export async function finishChargePeriod(
     retryOn?: string | null;
     discountCents?: number | null;
     feeCents?: number | null;
+    /** Kept once set. The first decline is the anchor for later retries. */
+    firstFailedOn?: string | null;
   },
 ): Promise<void> {
   await client.query(
@@ -176,6 +190,7 @@ export async function finishChargePeriod(
            retry_on = $9,
            discount_cents = coalesce($10, discount_cents),
            fee_cents = coalesce($11, fee_cents),
+           first_failed_on = coalesce(first_failed_on, $12::date),
            updated_at = now()
      where membership_id = $1 and period_on = $2::date and status = 'pending'`,
     [
@@ -190,6 +205,7 @@ export async function finishChargePeriod(
       outcome.retryOn ?? null,
       outcome.discountCents ?? null,
       outcome.feeCents ?? null,
+      outcome.firstFailedOn ?? null,
     ],
   );
 }

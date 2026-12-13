@@ -403,7 +403,9 @@
   function viewHtml(ui, row) {
     var history = run('history', { ui: ui }, { memberId: row.id });
     var contacts = row.householdId ? activeContacts(row.householdId) : [];
-    return '<section id="profile-editor" class="profile-editor" aria-label="Member profile"><div class="profile-head"><img class="profile-photo" alt="" src="' + esc(row.photo || PE.samplePhoto(row.firstName)) + '"><div><h1>' + esc(row.firstName + ' ' + row.lastName) + '</h1><p class="lede">' + esc((row.program || 'Member') + ' · ' + row.rank) + '</p></div></div>' +
+    var refundDesk = typeof window !== 'undefined' ? window.CrmRefundDesk : null;
+    var refundDialog = refundDesk ? refundDesk.dialog({ esc: esc, money: money }) : '';
+    return refundDialog + '<section id="profile-editor" class="profile-editor" aria-label="Member profile"><div class="profile-head"><img class="profile-photo" alt="" src="' + esc(row.photo || PE.samplePhoto(row.firstName)) + '"><div><h1>' + esc(row.firstName + ' ' + row.lastName) + '</h1><p class="lede">' + esc((row.program || 'Member') + ' · ' + row.rank) + '</p></div></div>' +
       '<div class="profile-actions"><button type="button" class="big primary" data-act="profile-edit" data-id="' + esc(row.id) + '">' + pencil() + ' Edit</button><button type="button" class="big" data-act="profile-charge" data-id="' + esc(row.id) + '">' + cashIcon() + ' Create charge</button><button type="button" class="big" data-act="profile-household" data-id="' + esc(row.id) + '">Household</button><button type="button" class="big" data-act="profile-history" data-id="' + esc(row.id) + '">History</button></div>' +
       '<div class="card"><div class="meta">Age</div><strong>' + esc(ageText(row.dob, '2026-12-01')) + '</strong><p>' + esc(row.email || 'No email yet') + '</p><p>' + esc(row.addressLine1 + ', ' + row.addressCity) + '</p><p class="meta">' + esc(row.brand === 'GO NINJA' ? 'Go Ninja' : 'LVLUP') + ' · ' + esc(row.locationId) + '</p></div>' +
       '<h2>Emergency contacts</h2>' + (contacts.length ? contacts.map(function (item) {
@@ -411,6 +413,7 @@
       }).join('') : '<p class="quiet">None yet.</p>') +
       '<h2>Medical notes</h2><div class="card">' + esc(row.medicalNotes || 'None') + '</div>' +
       '<h2>Staff notes</h2><p class="internal-flag">Internal. Never shown to members or parents.</p><div class="card">' + esc(row.staffNotes || 'None') + '</div>' +
+      (refundDesk ? refundDesk.profilePayments(row, { esc: esc, money: money }) : '') +
       '<h2>History</h2>' + historyHtml((history.history || []).slice(0, 3)) +
       familySection(ui, row) +
       '<button type="button" class="textbtn" data-act="profile-back">Back to members</button>' + banner() + '</section>';
