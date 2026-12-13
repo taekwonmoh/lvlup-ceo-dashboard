@@ -264,14 +264,12 @@ function renderReceipt(info: ReceiptInfo): RenderedMessage {
     alt: brandName(info.brand),
     lines,
   });
-  return {
-    email: { subject, text, html },
-    sms: {
-      body: refund
-        ? `${brandName(info.brand)}: a refund of ${amount} was issued on ${info.on}.`
-        : `${brandName(info.brand)}: we received your payment of ${amount} on ${info.on}. Thank you!`,
-    },
-  };
+  const textBody = refund
+    ? `${brandName(info.brand)}: a refund of ${amount} was issued on ${info.on}.`
+    : `${brandName(info.brand)}: we received your payment of ${amount} on ${info.on}. Thank you!`;
+  const rendered = { email: { subject, text, html } } as RenderedMessage;
+  rendered.sms = { body: textBody };
+  return rendered;
 }
 
 /** HTML receipt. The logo is a transparent-background PNG. No phone number and no contact-scheme link. */

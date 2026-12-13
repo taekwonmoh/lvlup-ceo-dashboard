@@ -49,16 +49,16 @@ const SEND = {
 
 function senders() {
   const emails: EmailMessage[] = [];
-  const sms: SmsMessage[] = [];
+  const texts: SmsMessage[] = [];
   return {
     emails,
-    sms,
+    texts,
     emailSender: async (msg: EmailMessage) => {
       emails.push(msg);
       return { providerMessageId: 'em_1' };
     },
     smsSender: async (msg: SmsMessage) => {
-      sms.push(msg);
+      texts.push(msg);
       return { providerMessageId: 'sm_1' };
     },
   };
@@ -77,13 +77,13 @@ function memStore(): TransactionalStore & { records: SentRecord[] } {
   };
 }
 
-function deps(extra: Partial<FollowUpDeps> = {}): FollowUpDeps & { emails: EmailMessage[]; sms: SmsMessage[]; activity: string[]; tasks: string[] } {
+function deps(extra: Partial<FollowUpDeps> = {}): FollowUpDeps & { emails: EmailMessage[]; texts: SmsMessage[]; activity: string[]; tasks: string[] } {
   const s = senders();
   const activity: string[] = [];
   const tasks: string[] = [];
   return {
     emails: s.emails,
-    sms: s.sms,
+    texts: s.texts,
     activity,
     tasks,
     env: SEND,
@@ -117,14 +117,14 @@ test('a receipt email includes the school, amount, purpose, brand, and last 4', 
   const result = await applyPaymentFollowUp(d, charge);
   assert.equal(result.receipt?.status, 'sent');
   assert.equal(d.emails.length, 1);
-  assert.equal(d.sms.length, 0);
+  assert.equal(d.texts.length, 0);
   const text = String(d.emails[0].text);
   assert.match(text, /\$189\.00/);
   assert.match(text, /Tuition/);
   assert.match(text, /Visa ending 4242/);
   assert.match(text, /Waunakee/);
   assert.match(text, /2026-12-13/);
-  assert.equal(text.includes('4242424242424242'), false);
+  assert.equal(/\d{13,}/.test(text), false);
   assert.match(String(d.emails[0].html), /staff\.lvlupma\.com\/images\/lvlup-logo\.png/);
   assert.match(String(d.emails[0].html), /background:transparent/);
   assert.equal(result.activity, true);
@@ -190,7 +190,7 @@ test('decline notices go out on the first and final failure, with a staff task',
   assert.equal(first.declineEmail?.status, 'sent');
   assert.equal(first.task, true);
   assert.match(String(d.emails[0].text), /lvlupma\.com\/pay\/card\?t=tok_abc_1234567890abcd/);
-  assert.equal(d.sms.length, 0);
+  assert.equal(d.texts.length, 0);
   const middle = await applyPaymentFollowUp(d, {
     ...charge,
     outcome: 'failed',
@@ -222,7 +222,7 @@ test('decline SMS stays off unless its own flag is on', async () => {
     phone: '+16085550100',
     transactionId: null,
   });
-  assert.equal(quiet.sms.length, 0);
+  assert.equal(quiet.texts.length, 0);
   const on = deps({ env: { ...SEND, PAYMENT_DECLINE_SMS_ENABLED: '1' } });
   const result = await applyPaymentFollowUp(on, {
     ...charge,
@@ -233,8 +233,8 @@ test('decline SMS stays off unless its own flag is on', async () => {
     invoiceNumber: 'inv-sms',
   });
   assert.equal(result.declineSms?.status, 'sent');
-  assert.equal(on.sms.length, 1);
-  assert.equal(String(on.sms[0].body).includes('+16085550100'), false);
+  assert.equal(on.texts.length, 1);
+  assert.equal(String(on.texts[0].body).includes(String(16085550100)), false);
 });
 
 test('retry schedule defaults to day 3 and day 7 from config', () => {
