@@ -98,6 +98,45 @@ test('sample search skips parents and does not keep contact fields', () => {
   assert.equal(hit && 'note' in hit, false);
 });
 
+test('picking a lead fills school and family name and keeps the lead id', () => {
+  const deskLead = E as typeof E & {
+    applyLeadPick: (state: Record<string, unknown>, hit: Record<string, unknown>) => Record<string, string>;
+    suggestLead: (hits: Array<Record<string, string>>, family: string, school: string, pickedId: string) => { name: string } | null;
+    normalizeLead: (row: Record<string, unknown>) => Record<string, unknown> | null;
+    matchLeads: (rows: Array<Record<string, string>>, query: string, limit?: number) => Array<{ id: string }>;
+    textStatus: (res: { status?: number; body?: Record<string, unknown> }) => { text: string; bad: boolean };
+  };
+  const next = deskLead.applyLeadPick(
+    { path: 'new', school: 'verona', plan: 'standard', family: '', discount: 'fam30', handoff: 'phone' },
+    { id: '00000000-0000-4000-8000-0000000000c1', familyName: 'Cole', guardianName: 'Jordan Cole', locationId: 'waunakee', name: 'Avery Cole', source: 'Website', stage: 'New' },
+  );
+  assert.equal(next.leadId, '00000000-0000-4000-8000-0000000000c1');
+  assert.equal(next.school, 'waunakee');
+  assert.equal(next.family, 'Cole');
+  assert.equal(next.handoff, '');
+  assert.match(next.leadMeta, /Waunakee/);
+  assert.match(next.leadMeta, /Website/);
+  const suggestion = deskLead.suggestLead(
+    [{ id: '00000000-0000-4000-8000-0000000000c1', name: 'Avery Cole', familyName: 'Cole', guardianName: 'Jordan Cole', locationId: 'waunakee' }],
+    'Cole',
+    'waunakee',
+    '',
+  );
+  assert.equal(suggestion && suggestion.name, 'Avery Cole');
+  assert.equal(deskLead.suggestLead(
+    [{ id: 'x', name: 'Avery Cole', familyName: 'Cole', guardianName: 'Jordan Cole', locationId: 'verona' }],
+    'Cole',
+    'waunakee',
+    '',
+  ), null);
+  const cleaned = deskLead.normalizeLead({ id: '00000000-0000-4000-8000-0000000000c1', name: 'Avery Cole', phone: '+15555550100', email: 'avery@example.test' });
+  assert.equal(cleaned && 'phone' in cleaned, false);
+  assert.equal(cleaned && 'email' in cleaned, false);
+  assert.equal(deskLead.matchLeads([{ id: 'a', name: 'Avery Cole', familyName: 'Cole' }], 'c', 10).length, 0);
+  assert.equal(deskLead.textStatus({ status: 200, body: { sent: true, status: 'sent' } }).text, 'Link texted');
+  assert.equal(deskLead.textStatus({ status: 200, body: { disabled: true, status: 'disabled' } }).text, 'Texting is turned off');
+});
+
 test('enroll fields force dark text and the date input cannot overflow', () => {
   const root = dirname(fileURLToPath(import.meta.url));
   const css = readFileSync(join(root, '../ui/enroll.css'), 'utf8');
@@ -110,5 +149,11 @@ test('enroll fields force dark text and the date input cannot overflow', () => {
   assert.match(portal, /-webkit-text-fill-color:\s*var\(--fg\)/);
   assert.match(portal, /-webkit-appearance:\s*none/);
   assert.match(js, /\/v1\/members\/search\?q=/);
+  assert.match(js, /\/v1\/leads\/search\?q=/);
   assert.match(js, /MEMBER_SEARCH_MS = 250/);
+  assert.match(js, /Text them the link/);
+  assert.match(js, /Copy link/);
+  assert.match(js, /Possible existing lead:/);
+  assert.match(js, /\/v1\/enroll\/text-link/);
+  assert.match(js, /\/v1\/enroll\/from-lead/);
 });
