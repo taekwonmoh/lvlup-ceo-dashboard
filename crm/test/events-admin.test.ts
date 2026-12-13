@@ -76,6 +76,13 @@ test('normalizeAdminEvent maps the dashboard form onto the events columns', () =
   assert.equal(e.capacity, 24);
 });
 
+test('Other is a real event type and lands in the base check-constraint set', () => {
+  const e = normalizeAdminEvent(baseForm({ name: 'Open gym night', eventType: 'Other', locationId: 'waunakee' }));
+  assert.equal(e.portalKind, 'other');
+  assert.equal(e.eventType, 'other');
+  assert.equal(e.brand, 'lvlup');
+});
+
 test('event_type always lands in the base check-constraint set', () => {
   const base = ['camp', 'tournament', 'clinic', 'seminar', 'party', 'belt_test', 'other'];
   for (const type of ['Belt test', "Parents' Night Out", 'anything weird', 'Tournament', 'Clinic']) {

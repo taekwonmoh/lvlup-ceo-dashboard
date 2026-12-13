@@ -483,12 +483,46 @@ h3 { margin: 0 0 4px; font-size: 20px; font-weight: 800; }
 
 label { display: grid; gap: 6px; font-weight: 700; font-size: 13px; }
 input, select, textarea {
-  width: 100%; min-height: 48px; border-radius: 14px;
+  width: 100%; max-width: 100%; min-width: 0; min-height: 48px; border-radius: 14px;
   border: 1px solid var(--line-2); background: var(--surface); padding: 10px 12px;
+  box-sizing: border-box;
+  color: var(--fg);
+  -webkit-text-fill-color: var(--fg);
+  opacity: 1;
 }
 textarea { min-height: 96px; resize: vertical; }
+input[type="date"],
+input[type="time"],
+input[type="datetime-local"],
+input[type="month"],
+input[type="week"] {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+}
+input[type="date"]::-webkit-date-and-time-value,
+input[type="time"]::-webkit-date-and-time-value {
+  text-align: left;
+  min-width: 0;
+}
+input[type="date"]::-webkit-datetime-edit,
+input[type="time"]::-webkit-datetime-edit {
+  min-width: 0;
+  padding: 0;
+}
+input:disabled, select:disabled, textarea:disabled,
+input[readonly], textarea[readonly] {
+  color: var(--fg);
+  -webkit-text-fill-color: var(--fg);
+  opacity: 1;
+}
 input:focus, select:focus, textarea:focus { outline: 3px solid color-mix(in srgb, var(--accent) 34%, transparent); border-color: var(--accent); }
-::placeholder { color: var(--faint); }
+::placeholder { color: var(--muted); opacity: 1; }
+input::placeholder, textarea::placeholder {
+  color: var(--muted);
+  -webkit-text-fill-color: var(--muted);
+  opacity: 1;
+}
 
 .bottom {
   position: absolute; left: 10px; right: 10px; bottom: 10px;
@@ -2056,6 +2090,7 @@ label.portal-toggle small { color: var(--muted); font-weight: 600; line-height: 
 .event-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .event-actions .big { width: auto; flex: 1 1 140px; margin-top: 0; }
 .event-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.event-grid > * { min-width: 0; }
 body[data-app="staff"] .event-tools .big,
 body[data-app="staff"] .event-actions .big { width: auto; margin-top: 0; }
 label.portal-toggle .badge { justify-self: start; }

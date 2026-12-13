@@ -22,10 +22,52 @@
 .en-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
 .en-chip { flex: 1 1 auto; min-width: 100px; border: 1px solid #e3e6ef; background: #fff; color: #44485a; border-radius: 11px; padding: 10px 8px; font-size: 13px; font-weight: 700; cursor: pointer; }
 .en-chip.on { background: #10131c; color: #fff; border-color: #10131c; }
-.en-field { display: block; margin-bottom: 12px; }
+.en-field { display: block; margin-bottom: 12px; min-width: 0; max-width: 100%; }
 .en-field > span { display: block; font-size: 12.5px; font-weight: 700; color: #44485a; margin-bottom: 5px; }
 .en-field > span em { font-weight: 500; color: #9aa3b5; font-style: normal; }
-.en-field select, .en-field input { width: 100%; box-sizing: border-box; border: 1px solid #dfe3ee; border-radius: 10px; padding: 11px 12px; font-size: 15px; font-family: inherit; background: #fff; }
+.en-field select, .en-field input, .en-field textarea {
+  width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;
+  border: 1px solid #dfe3ee; border-radius: 10px; padding: 11px 12px;
+  font-size: 15px; font-family: inherit; background: #fff;
+  color: #10131c; -webkit-text-fill-color: #10131c; opacity: 1;
+}
+.en-field input[type="date"], .en-field input[type="time"], .en-field input[type="datetime-local"] {
+  -webkit-appearance: none; appearance: none; display: block;
+}
+.en-field input[type="date"]::-webkit-date-and-time-value,
+.en-field input[type="time"]::-webkit-date-and-time-value { text-align: left; min-width: 0; }
+.en-field input[type="date"]::-webkit-datetime-edit,
+.en-field input[type="time"]::-webkit-datetime-edit { min-width: 0; padding: 0; }
+.en-field select:disabled, .en-field input:disabled, .en-field input[readonly] {
+  color: #10131c; -webkit-text-fill-color: #10131c; opacity: 1;
+}
+.en-field input::placeholder, .en-field textarea::placeholder {
+  color: #5a6675; -webkit-text-fill-color: #5a6675; opacity: 1;
+}
+.en-hits {
+  margin-top: 6px;
+  background: #fff; border: 1px solid #dfe3ee; border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(16, 19, 28, .12); max-height: 240px; overflow: auto;
+}
+.en-hit, .en-hit-empty {
+  display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid #eef0f6;
+  background: #fff; color: #10131c; -webkit-text-fill-color: #10131c;
+  padding: 10px 12px; font: inherit; cursor: pointer;
+}
+.en-hit-empty { cursor: default; color: #5a6675; -webkit-text-fill-color: #5a6675; font-size: 13px; }
+.en-hit strong { display: block; font-size: 14px; font-weight: 800; }
+.en-hit span { display: block; margin-top: 2px; font-size: 12px; color: #5a6675; -webkit-text-fill-color: #5a6675; }
+.en-chip-member {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  background: #f7f9ff; border: 1px solid #e4ebfb; border-radius: 10px; padding: 8px 8px 8px 12px;
+}
+.en-chip-member strong { display: block; color: #10131c; font-size: 14px; }
+.en-chip-meta { display: block; margin-top: 2px; font-size: 12px; color: #5a6675; }
+.en-chip-x {
+  flex: none; border: 0; background: #eef1f8; color: #10131c; -webkit-text-fill-color: #10131c;
+  width: 32px; height: 32px; border-radius: 8px; font-size: 18px; line-height: 1; cursor: pointer;
+}
+.en-need { font-size: 12.5px; font-weight: 700; color: #9a3412; margin: 0 0 10px; }
 .en-note { display: block; font-size: 11.5px; color: #b45309; margin-top: 5px; }
 /* Same sample/placeholder marker as the member + staff apps (portal.css). */
 .sample-tag {
@@ -42,6 +84,7 @@
 .en-btn { flex: 1; border: none; border-radius: 12px; padding: 13px 14px; font-size: 14px; font-weight: 800; cursor: pointer; font-family: inherit; }
 .en-btn.primary { background: #2c4bff; color: #fff; }
 .en-btn.ghost { background: #eef1f8; color: #3a4154; }
+.en-btn:disabled { background: #e5e7eb; color: #3a4154; -webkit-text-fill-color: #3a4154; cursor: not-allowed; }
 .en-handoff { display: flex; gap: 14px; align-items: center; background: #f7f9ff; border: 1px solid #e4ebfb; border-radius: 13px; padding: 14px; margin-bottom: 14px; }
 .en-qr { flex: none; width: 128px; height: 128px; background: #fff; border-radius: 10px; padding: 6px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
 .en-qr .qr, .en-qr svg, .en-qr-img { width: 100%; height: 100%; display: block; }
@@ -72,7 +115,18 @@
 .enp-price small { font-size: 14px; font-weight: 600; opacity: .7; }
 .enp-field { display: block; margin-bottom: 11px; }
 .enp-field > span { display: block; font-size: 12.5px; font-weight: 700; color: #44485a; margin-bottom: 5px; }
-.enp-field input { width: 100%; box-sizing: border-box; border: 1px solid #dfe3ee; border-radius: 11px; padding: 12px 13px; font-size: 16px; font-family: inherit; }
+.enp-field input, .enp-field select {
+  width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;
+  border: 1px solid #dfe3ee; border-radius: 11px; padding: 12px 13px; font-size: 16px; font-family: inherit;
+  color: #10131c; -webkit-text-fill-color: #10131c; opacity: 1; background: #fff;
+}
+.enp-field input[type="date"], .enp-field input[type="time"] {
+  -webkit-appearance: none; appearance: none; display: block;
+}
+.enp-field input::placeholder { color: #5a6675; -webkit-text-fill-color: #5a6675; opacity: 1; }
+.enp-field input:disabled, .enp-field select:disabled {
+  color: #10131c; -webkit-text-fill-color: #10131c; opacity: 1;
+}
 .enp-two { display: flex; gap: 10px; }
 .enp-two .enp-field { flex: 1; }
 .enp-check-row { display: flex; align-items: flex-start; gap: 9px; font-size: 13.5px; color: #3a4154; line-height: 1.4; margin-top: 4px; }

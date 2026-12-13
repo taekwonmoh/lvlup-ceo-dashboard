@@ -24,6 +24,7 @@ import {
   getFamily, getMember, importMembers, importSchedule, importTasks, latestImport,
   listMembers, listShifts, listTasks, loadCatalog, loadRedemptions, recordRedemptions, savePromo,
 } from '../../src/store.ts';
+import { searchMembersForDesk } from '../../src/member-search.ts';
 import type { FirebaseTaskExport } from '../../src/tasks.ts';
 import type { ScheduleExport } from '../../src/schedule.ts';
 import { handlePlatform, isAuthedPlatformPath, isPublicPlatformPath } from '../../src/platform-api.ts';
@@ -2172,6 +2173,13 @@ export async function dispatchCrm(input: {
     if (method === 'GET' && url.pathname === '/v1/imports/status') {
       assertStaff(actor);
       return { status: 200, body: { import: await latestImport(pool) } };
+    }
+
+    if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'members' && parts[2] === 'search' && parts.length === 3) {
+      return await searchMembersForDesk(pool, actor, {
+        q: url.searchParams.get('q'),
+        limit: url.searchParams.get('limit'),
+      });
     }
 
     if (method === 'GET' && url.pathname === '/v1/members') {

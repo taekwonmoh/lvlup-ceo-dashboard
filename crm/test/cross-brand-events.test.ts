@@ -216,6 +216,44 @@ test('GET /v1/events filters cross-brand offerings and writes stay off the datab
   );
 });
 
+test('Other is offered last, labels as Other, and uses the neutral banner', () => {
+  const ui = (globalThis as unknown as {
+    CrmRules: {
+      staffEventTypes: () => string[];
+      decorateEvent: (raw: Record<string, unknown>) => {
+        id: string; type: string; eventType: string; showInLvlupMemberPortal: boolean; locationId: string;
+      };
+      eventTypeLabel: (value: string) => string;
+      eventArtClass: (value: string) => string;
+      eventBannerSrc: (row: { eventType?: string; photo?: string }) => string;
+      eventBannerMedia: (row: unknown, esc: (v: string) => string, school: (id: string) => string) => string;
+      isCrossBrandLvlupOffer: (row: { locationId: string; showInLvlupMemberPortal: boolean }) => boolean;
+      memberPortalEvents: (today: string, brand: string, extras: unknown[]) => Array<{ id: string }>;
+      memberEventBannersHtml: (events: unknown[], today: string, esc: (v: string) => string, school: (id: string) => string) => string;
+    };
+  }).CrmRules;
+  assert.deepEqual(ui.staffEventTypes(), [
+    'Summer Camp', "Parents' Night Out", 'Belt test', 'Clinic', 'Tournament', 'Party', 'Other',
+  ]);
+  const raw = {
+    id: 'open-gym', title: 'Open gym night', type: 'Other', date: '2026-12-20', time: '12:00',
+    locationId: 'goninjaW', blurb: 'A sample other event.', capacity: 12, registered: 0,
+  };
+  const row = ui.decorateEvent(raw);
+  assert.equal(row.type, 'Other');
+  assert.equal(row.eventType, 'other');
+  assert.equal(row.showInLvlupMemberPortal, false);
+  assert.equal(ui.isCrossBrandLvlupOffer(row), false);
+  assert.equal(ui.eventTypeLabel('other'), 'Other');
+  assert.equal(ui.eventTypeLabel('Other'), 'Other');
+  assert.equal(ui.eventArtClass('Other'), 'art-other');
+  assert.equal(ui.eventBannerSrc({ eventType: 'other' }), '');
+  assert.match(ui.eventBannerMedia(row, (value) => value, () => 'Go Ninja Waunakee'), /art-other/);
+  assert.match(ui.memberEventBannersHtml([row], '2026-12-01', (value) => value, () => 'Go Ninja Waunakee'), />Other</);
+  const portal = ui.memberPortalEvents('2026-12-01', 'lvlup', [raw]);
+  assert.equal(portal.some((item) => item.id === 'open-gym'), false);
+});
+
 test('the migration keeps RLS and defaults Go Ninja camps and PNOs on', () => {
   const sql = readFileSync(join(root, '../migrations/017_cross_brand_event_visibility.sql'), 'utf8');
   assert.equal(readFileSync(join(root, '../supabase/migrations/017_cross_brand_event_visibility.sql'), 'utf8'), sql);
@@ -238,6 +276,9 @@ test('the migration keeps RLS and defaults Go Ninja camps and PNOs on', () => {
   assert.match(staff, /Shown to LVLUP members/);
   assert.match(staff, /Go Ninja Waunakee and Go Ninja Verona/);
   assert.match(preview, /staff\.js/);
+  assert.match(staff, /staffEventTypes\(\)/);
+  assert.match(staff, /eventTypeLabel\(/);
+  assert.match(readFileSync(join(root, '../ui/event-page.js'), 'utf8'), /other: 'Other'/);
   // Events are their own top-level tab, separate from the class schedule.
   assert.equal(staff.includes("['today'") && staff.includes("['schedule', 'Schedule'"), true);
   assert.equal(staff.includes("['events', 'Events'"), true);
