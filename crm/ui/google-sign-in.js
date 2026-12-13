@@ -1,8 +1,9 @@
 /* Google sign-in for the staff desk.
    Same Firebase project as the HQ dashboard (lvlup-members-app).
-   The popup stays off until CRM_GOOGLE_SIGNIN_ENABLED is true, or until a
-   localhost preview adds ?googleSignIn=1. Google’s own 2-step is the only
-   extra check. This app does not email a login code. */
+   The popup is on only for the CRM preview page when ?testApi= is the TEST
+   Worker origin, or on localhost with ?googleSignIn=1. The live staff site
+   stays off. Google’s own 2-step is the only extra check. This app does not
+   email a login code and never shows the ID token. */
 (function (root) {
   var CONFIG = {
     apiKey: 'AIzaSyAExV-Gva6QuVocM8Hq70VU7Le10piB8p4',
@@ -13,16 +14,38 @@
     messagingSenderId: '440131514498',
     appId: '1:440131514498:web:46165370923bc74994849b',
   };
+  var TEST_WORKER_ORIGIN = 'https://lvlup-crm-test.mike-moh.workers.dev';
+
+  function pageLocation() {
+    try { return root.location || null; } catch (err) { return null; }
+  }
+
+  function previewStaffPage() {
+    var loc = pageLocation();
+    var path = loc ? String(loc.pathname || '') : '';
+    return path === '/crm/preview/staff.html' || path.slice(-'/crm/preview/staff.html'.length) === '/crm/preview/staff.html';
+  }
+
+  function testWorkerParam() {
+    var loc = pageLocation();
+    var search = loc ? String(loc.search || '') : '';
+    var raw = '';
+    try { raw = new URLSearchParams(search).get('testApi') || ''; } catch (err) { return false; }
+    if (!raw) return false;
+    try { return new URL(raw).origin === TEST_WORKER_ORIGIN; } catch (err) { return false; }
+  }
+
+  function localhostQuery() {
+    var loc = pageLocation();
+    if (!loc) return false;
+    var host = String(loc.hostname || '');
+    var local = host === 'localhost' || host === '127.0.0.1';
+    return local && /(?:[?&])googleSignIn=1(?:&|$)/.test(String(loc.search || ''));
+  }
 
   function enabled() {
-    if (root.CRM_GOOGLE_SIGNIN_ENABLED === true) return true;
-    try {
-      var host = location.hostname;
-      var local = host === 'localhost' || host === '127.0.0.1';
-      return local && /(?:[?&])googleSignIn=1(?:&|$)/.test(location.search || '');
-    } catch (err) {
-      return false;
-    }
+    if (localhostQuery()) return true;
+    return previewStaffPage() && testWorkerParam();
   }
 
   function loadSdk() {

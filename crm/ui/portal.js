@@ -410,35 +410,37 @@
     try { if (email) sessionStorage.setItem(EMAIL_KEY, email); } catch (err) { /* ignore */ }
   }
 
+  function applyFirebaseIdToken(raw, done) {
+    var value = String(raw || '').trim();
+    if (!isFirebaseIdToken(value)) {
+      done('bad', 'That is not a Firebase ID token. Demo mode still works, and you can paste the token from the email-link sign-in.');
+      return;
+    }
+    setFirebaseIdToken(value);
+    setApi(liveApiBase(), '');
+    api('/v1/me').then(function (res) {
+      if (res.demo) { done('ok', 'Firebase ID token saved. Demo mode is on, so this page is still the sample studio.'); return; }
+      if (res.offline) { done('bad', 'Token saved, but the API is offline. Demo mode still works.'); return; }
+      if (!res.ok) {
+        done('bad', 'That Firebase ID token was not accepted. The sample studio stays on screen.');
+        return;
+      }
+      if (res.body && res.body.email) rememberEmail(res.body.email);
+      var families = res.body && res.body.familyIds && res.body.familyIds.length;
+      done('ok', families ? 'Signed in. Family access comes from the verified email. Nothing was charged.' : 'Signed in with the Firebase ID token. Nothing was charged.');
+    });
+  }
+
   function handleAuthAct(act, done) {
     if (act === 'sign-out') {
-      setApi(dataMode() === 'live' ? LIVE_API : '', '');
+      setApi(dataMode() === 'live' ? liveApiBase() : '', '');
       setFirebaseIdToken('');
       try { sessionStorage.removeItem(EMAIL_KEY); sessionStorage.removeItem(OTP_KEY); } catch (err) { /* ignore */ }
       done('ok', 'Signed out. Demo mode still works. Nothing was charged.');
       return true;
     }
     if (act === 'auth-firebase' || act === 'auth-firebase-user') {
-      var applyFirebase = function (raw) {
-        var value = String(raw || '').trim();
-        if (!isFirebaseIdToken(value)) {
-          done('bad', 'That is not a Firebase ID token. Demo mode still works, and you can paste the token from the email-link sign-in.');
-          return;
-        }
-        setFirebaseIdToken(value);
-        setApi(LIVE_API, '');
-        api('/v1/me').then(function (res) {
-          if (res.demo) { done('ok', 'Firebase ID token saved. Demo mode is on, so this page is still the sample studio.'); return; }
-          if (res.offline) { done('bad', 'Token saved, but the API is offline. Demo mode still works.'); return; }
-          if (!res.ok) {
-            done('bad', 'That Firebase ID token was not accepted. The sample studio stays on screen.');
-            return;
-          }
-          if (res.body && res.body.email) rememberEmail(res.body.email);
-          var families = res.body && res.body.familyIds && res.body.familyIds.length;
-          done('ok', families ? 'Signed in. Family access comes from the verified email. Nothing was charged.' : 'Signed in with the Firebase ID token. Nothing was charged.');
-        });
-      };
+      var applyFirebase = applyFirebaseIdToken;
       if (act === 'auth-firebase-user') {
         var current = null;
         try {
@@ -627,6 +629,7 @@
     token: token,
     firebaseIdToken: firebaseIdToken,
     setFirebaseIdToken: setFirebaseIdToken,
+    applyFirebaseIdToken: applyFirebaseIdToken,
     chooseBearer: chooseBearer,
     isFirebaseIdToken: isFirebaseIdToken,
     setApi: setApi,
