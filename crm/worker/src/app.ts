@@ -265,7 +265,7 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       if (cached == null) {
         cached = await request.text();
         const refreshPost = request.method === 'POST'
-          && (url.pathname === '/v1/rank-refresh' || url.pathname === '/v1/midterm-refresh');
+          && (url.pathname === '/v1/rank-refresh' || url.pathname === '/v1/midterm-refresh' || url.pathname === '/v1/legacy-refresh');
         if (cached.length > (refreshPost ? REFRESH_BODY : MAX_BODY)) {
           const err = new Error('Request body is too large.') as Error & { code?: string };
           err.code = 'body_too_large';

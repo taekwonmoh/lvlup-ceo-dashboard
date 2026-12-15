@@ -39,6 +39,7 @@ import { handlePlatform, isAuthedPlatformPath, isPublicPlatformPath } from '../.
 import type { StagingHold, StagingWaiver } from '../../src/import-job.ts';
 import { handleRankRefresh, handleBlackBeltCard, isRankRefreshPath, isBlackBeltPath } from '../../src/rank-refresh.ts';
 import { handleMidtermRefresh, isMidtermRefreshPath } from '../../src/midterm-refresh.ts';
+import { handleLegacyRefresh, handleLegacyRoster, isLegacyRefreshPath, isLegacyRosterPath } from '../../src/legacy-refresh.ts';
 import { handleWave1, isPublicWave1Path, isStaffWave1Path } from '../../src/wave1-routes.ts';
 import { handleWave2, isStaffWave2Path, quoteProcessingFee } from '../../src/wave2-routes.ts';
 import { handleClassScheduler, isClassSchedulerPath } from '../../src/class-scheduler-routes.ts';
@@ -1625,6 +1626,21 @@ export async function dispatchCrm(input: {
       return await handleBlackBeltCard({
         actor,
         memberId: parts[2],
+        pool: pool as unknown as SqlPool,
+      });
+    }
+    if (isLegacyRefreshPath(method, parts)) {
+      return await handleLegacyRefresh({
+        actor,
+        body: await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    if (isLegacyRosterPath(method, parts)) {
+      return await handleLegacyRoster({
+        actor,
+        school: url.searchParams.get('school') || 'all',
         pool: pool as unknown as SqlPool,
       });
     }

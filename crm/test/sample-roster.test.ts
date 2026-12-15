@@ -458,3 +458,40 @@ test('roster and booking badges name past due and no card', () => {
   assert.match(api.paymentBadges(card), /No card/);
   assert.equal(api.paymentBadges(past).includes('No card'), false);
 });
+
+test('Legacy filter combines with school and status and does not change the snapshot counts', () => {
+  assert.equal(api.filterMembers({ school: 'all', program: 'all' }).matches, 920);
+  const all = api.filterMembers({ school: 'all', program: 'all', legacyOnly: true, pageSize: 'all' });
+  assert.equal(all.matches, 11);
+  assert.equal(all.rows.every((member: { status: string }) => member.status === 'active'), true);
+  const waunakee = api.filterMembers({ school: 'waunakee', program: 'all', legacyOnly: true, pageSize: 'all' });
+  assert.equal(waunakee.matches, 10);
+  assert.equal(waunakee.rows.every((member: { school: string }) => member.school === 'waunakee'), true);
+  const frozen = api.filterMembers({ school: 'waunakee', program: 'frozen', legacyOnly: true, pageSize: 'all' });
+  assert.equal(frozen.matches, 1);
+  assert.equal(frozen.rows[0].status, 'frozen');
+  assert.equal(api.filterMembers({ school: 'verona', program: 'all', legacyOnly: true, pageSize: 'all' }).matches, 1);
+  assert.equal(api.filterMembers({ school: 'goninjaW', program: 'all', legacyOnly: true, pageSize: 'all' }).matches, 0);
+  const html = api.membersHtml({ legacyOnly: true, rosterSchool: 'waunakee', program: 'all', rosterPageSize: 'all' });
+  assert.match(html, /data-act="legacy-only"/);
+  assert.match(html, /Legacy/);
+  assert.equal((html.match(/data-act="open"/g) || []).length, 10);
+});
+
+test('the Legacy roster groups levels from 9 to 1 and collars from the portal', () => {
+  const html = api.legacyRosterHtml({ legacySchool: 'all' });
+  const levelAt = html.indexOf('data-legacy-level="9"');
+  const levelOne = html.indexOf('data-legacy-level="1"');
+  const black = html.indexOf('data-legacy-collar="black"');
+  const brb = html.indexOf('data-legacy-collar="brb"');
+  const rb = html.indexOf('data-legacy-collar="rb"');
+  const red = html.indexOf('data-legacy-collar="red"');
+  assert.ok(levelAt > 0 && levelAt < levelOne);
+  assert.ok(black > 0 && black < brb && brb < rb && rb < red);
+  assert.match(html, /data-legacy-level="none"/);
+  assert.match(html, /data-legacy-collar="none"/);
+  assert.match(html, /data-act="open"/);
+  const verona = api.legacyRosterHtml({ legacySchool: 'verona' });
+  assert.equal((verona.match(/data-act="open"/g) || []).length, 2);
+  assert.match(verona, /Level 4 · Partner Coach/);
+});

@@ -16,7 +16,7 @@ import { findCardPayload } from './card-guard.ts';
 import { parseGymdeskRankLine } from './gymdesk-rank-line.ts';
 import { parseTable } from './gymdesk.ts';
 import { saveRankLabelMap, type RankMapRow } from './gymdesk-rank-map.ts';
-import { ALIASES, programByCode, resolveRank, type RankDef } from './ranks.ts';
+import { ALIASES, aliasKey, programByCode, rankById, resolveRank, type RankDef } from './ranks.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { canSeeLocation, type Actor } from './auth.ts';
 
@@ -60,12 +60,38 @@ export function aliasSeedRows(): RankMapRow[] {
   return ALIASES.map(row => ({ program: row.program, rawLabel: row.alias, canonicalId: row.canonicalId }));
 }
 
+/** Portal job titles from legacy.html. Short titles that are already another catalog name are omitted. */
+const LEGACY_PORTAL_RANKS: Record<string, string> = Object.fromEntries([
+  ['Connector', 'legacy.l1'],
+  ['Greeter', 'legacy.l2'],
+  ['Line Leader', 'legacy.l3'],
+  ['Level 3 - Line Leader', 'legacy.l3'],
+  ['Partner Coach', 'legacy.l4'],
+  ['Level 4 - Partner Coach', 'legacy.l4'],
+  ['Level 5 - Warm-Up Leader', 'legacy.l5'],
+  ['Level 6 - Drill Leader', 'legacy.l6'],
+  ['New Student Buddy', 'legacy.l7'],
+  ['Level 7 - New Student Buddy', 'legacy.l7'],
+  ['Level 8 - Station Coach', 'legacy.l8'],
+  ['Class Teacher', 'legacy.l9'],
+  ['Level 9 - Class Teacher', 'legacy.l9'],
+].map(([label, id]) => [aliasKey(label), id]));
+
+function legacyPortalRank(belt: string): RankDef | null {
+  const id = LEGACY_PORTAL_RANKS[aliasKey(belt)];
+  return id ? rankById(id) : null;
+}
+
 /** Resolve a belt inside one program. ADP falls through to the Songahm ladder. */
 export function resolveGymdeskBelt(programCode: string, belt: string): RankDef | null {
   if (!programCode || programCode === 'tiger_leaders') return null;
   const hit = (code: string, label: string) => resolveRank(code, label)?.rank || null;
   const direct = hit(programCode, belt);
   if (direct) return direct;
+  if (programCode === 'legacy') {
+    const portal = legacyPortalRank(belt);
+    if (portal) return portal;
+  }
   const stripped = belt.replace(/\s+belt$/i, '').trim();
   if (stripped && stripped.toLowerCase() !== belt.toLowerCase()) {
     const again = hit(programCode, stripped);

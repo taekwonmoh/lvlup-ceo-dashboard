@@ -1,4 +1,4 @@
-# Rank refresh and black belt midterms
+# Rank refresh, black belt midterms, and Legacy progress
 
 Dry-run by default. Nothing here runs on deploy, and nothing writes to GymDesk or Firebase.
 
@@ -12,7 +12,7 @@ Worker `lvlup-crm-test`. Database `fzsnmkcayqhwsvicwppb`. Do not point this at `
 
 `RANK_REFRESH_ENABLED` is not in `wrangler.jsonc` (Worker plain-text var budget). Unset means off, and both POST routes answer 404. For the rehearsal, set `RANK_REFRESH_ENABLED` to `1` on `lvlup-crm-test` only. A later deploy that does not pass that variable turns the routes off again.
 
-Apply migration `crm/migrations/142_rank_refresh_midterms.sql` to the TEST database before the rehearsal. Do not apply it to production until that write is approved on its own.
+Apply migrations `crm/migrations/142_rank_refresh_midterms.sql` and `crm/migrations/143_legacy_progress.sql` to the TEST database before the rehearsal. Do not apply them to production until each write is approved on its own.
 
 Staff dry-run (writes nothing):
 
@@ -75,3 +75,25 @@ CRM_TEST_DATABASE_URL='postgresql://...@db.fzsnmkcayqhwsvicwppb.supabase.co:5432
 ```
 
 `--firebase-url https://lvlup-members-app-default-rtdb.firebaseio.com` reads with GET. Put the database secret in `FIREBASE_DATABASE_SECRET`, not in the command. `--commit` upserts progress by `source_key`, inserts a midterm by `entry_hash`, clears `superseded_at` if that hash returns, and sets `superseded_at` when a hash leaves the snapshot. A second night with the same snapshot inserts nothing new. Staff read `GET /v1/members/<uuid>/black-belt` (points and the last midterm). That read is not behind the refresh flag.
+
+## Legacy levels and collars
+
+The live tracker is the Legacy portal (`legacy.html` on the members site), not the GymDesk rank cell. It stores each trainee at `legacy/students/{key}`: `level` (1–9), older `collarLevel` (0–3), and `levelDates`. The portal has no school field. It runs at Waunakee, so a node with no school matches there. GymDesk `LVLUP Legacy` lines still resolve through the rank parser (`Level 1 - Connector`, `Line Leader`, `Greeter`, and the other portal job titles that do not collide with a different catalog name).
+
+Collars, lowest to highest, are Red, Red/Black, Black/Red/Black, and Black. Black is earned by finishing level 9. Levels 7–9 wear Black/Red/Black until then.
+
+```
+POST /v1/legacy-refresh
+{ "projectRef": "fzsnmkcayqhwsvicwppb", "commit": false, "students": { } }
+```
+
+```
+CRM_TEST_DATABASE_URL='postgresql://...@db.fzsnmkcayqhwsvicwppb.supabase.co:5432/postgres' \
+  node --experimental-strip-types scripts/legacy-refresh.ts \
+  --project-ref fzsnmkcayqhwsvicwppb \
+  --snapshot /path/to/legacy-students.json
+```
+
+`--firebase-url https://lvlup-members-app-default-rtdb.firebaseio.com` reads GET `/legacy/students.json`. `--commit` upserts `legacy_progress` by `source_key`. A second night updates the same row. Unmatched and ambiguous nodes go to `legacy_link_review` and are not linked. Staff read `GET /v1/legacy/roster?school=waunakee`.
+
+In the staff app, Members has a Legacy chip that stacks with the school and program/status chips. More → Legacy roster (`#legacy`) lists the practice roster from Level 9 down to Level 1, then the same students by collar from Black down to Red. A student with no level or collar is Unassigned. Names open the member profile. The practice data is synthetic.
