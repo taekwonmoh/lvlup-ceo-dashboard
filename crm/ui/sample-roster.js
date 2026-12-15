@@ -475,6 +475,71 @@
     return false;
   }
 
+  // Portal collar order, highest first. Same four collars as legacy.html.
+  var LEGACY_COLLARS_HIGH = [
+    { key: 'black', name: 'Black Collar' },
+    { key: 'brb', name: 'Black/Red/Black Collar' },
+    { key: 'rb', name: 'Red/Black Collar' },
+    { key: 'red', name: 'Red Collar' },
+  ];
+  var LEGACY_JOBS = {
+    1: 'Connector', 2: 'Greeter', 3: 'Line Leader', 4: 'Partner Coach', 5: 'Warm-Up Leader',
+    6: 'Drill Leader', 7: 'New Student Buddy', 8: 'Station Coach', 9: 'Class Teacher',
+  };
+
+  function collarForPractice(level, finishedNinth) {
+    if (finishedNinth) return 'black';
+    if (level >= 7) return 'brb';
+    if (level >= 4) return 'rb';
+    if (level >= 1) return 'red';
+    return '';
+  }
+
+  function legacyPractice() {
+    function pick(school, status) {
+      return built().members.filter(function (member) {
+        return member.school === school && member.status === status;
+      }).slice().sort(function (a, b) { return a.id.localeCompare(b.id); });
+    }
+    var rows = [];
+    var waunakee = pick('waunakee', 'active');
+    var n;
+    for (n = 1; n <= 9; n++) {
+      var member = waunakee[n - 1];
+      rows.push({
+        memberId: member.id,
+        level: n,
+        collarKey: collarForPractice(n, n === 9),
+        school: member.school,
+        status: member.status,
+        first: member.first,
+        last: member.last,
+      });
+    }
+    var open = waunakee[9];
+    rows.push({
+      memberId: open.id, level: null, collarKey: '', school: open.school, status: open.status,
+      first: open.first, last: open.last,
+    });
+    var verona = pick('verona', 'active')[0];
+    rows.push({
+      memberId: verona.id, level: 4, collarKey: 'rb', school: verona.school, status: verona.status,
+      first: verona.first, last: verona.last,
+    });
+    var frozen = pick('waunakee', 'frozen')[0];
+    rows.push({
+      memberId: frozen.id, level: 2, collarKey: 'red', school: frozen.school, status: frozen.status,
+      first: frozen.first, last: frozen.last,
+    });
+    return rows;
+  }
+
+  function legacyById() {
+    var map = {};
+    legacyPractice().forEach(function (row) { map[row.memberId] = row; });
+    return map;
+  }
+
   function programCounts(members) {
     var active = members.filter(function (member) { return member.status === 'active'; });
     return {
@@ -507,6 +572,10 @@
     var rows = opts.sessionId
       ? data.members.filter(function (member) { return member.nmaSession === opts.sessionId; })
       : scoped.filter(function (member) { return programOk(member, opts.program || 'all'); });
+    if (opts.legacyOnly) {
+      var legacyIds = legacyById();
+      rows = rows.filter(function (member) { return !!legacyIds[member.id]; });
+    }
     if (query) {
       rows = rows.filter(function (member) {
         return (member.first + ' ' + member.last + ' ' + member.programLabel).toLowerCase().indexOf(query) >= 0;
@@ -918,6 +987,7 @@
       sessionId: ui.sessionId || '',
       page: ui.rosterPage || 1,
       pageSize: ui.rosterPageSize || PAGE_SIZE,
+      legacyOnly: !!ui.legacyOnly,
     });
     var picked = selectedMap(ui);
     var brands = brandsFor(school);
@@ -967,10 +1037,11 @@
       page: ui.rosterPage || 1,
       pageSize: ui.rosterPageSize || PAGE_SIZE,
     }) : null;
-    var activeCount = (school !== 'all' ? 1 : 0) + (program !== 'all' ? 1 : 0);
+    var legacyOn = !!ui.legacyOnly;
+    var activeCount = (school !== 'all' ? 1 : 0) + (program !== 'all' ? 1 : 0) + (legacyOn ? 1 : 0);
     var summary = familiesOn
       ? schoolName + ' · Families (' + famResult.matches + ')'
-      : schoolName + ' · ' + programName + ' (' + result.matches + ')';
+      : schoolName + ' · ' + programName + (legacyOn ? ' · Legacy' : '') + ' (' + result.matches + ')';
     var funnel = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon></svg>';
     var familiesBtn = '<button type="button" class="chip roster-families' + (familiesOn ? ' on' : '') + '" data-act="roster-lens" data-id="families" aria-pressed="' + (familiesOn ? 'true' : 'false') + '">Families</button>';
     var filterBar = '<div class="roster-filterbar">' +
@@ -980,6 +1051,7 @@
         '<span class="rf-summary">' + esc(summary) + '</span>' +
         '<span class="rf-chev" aria-hidden="true">▾</span>' +
       '</button>' +
+      '<button type="button" class="chip roster-legacy' + (legacyOn ? ' on' : '') + '" data-act="legacy-only" aria-pressed="' + (legacyOn ? 'true' : 'false') + '">Legacy</button>' +
       familiesBtn +
       (activeCount ? '<button type="button" class="rf-clear" data-act="filters-clear">Clear</button>' : '') +
     '</div>';
@@ -1203,6 +1275,14 @@
     if (act === 'filters-clear') {
       ui.rosterSchool = 'all';
       ui.program = 'all';
+      ui.legacyOnly = false;
+      ui.sessionId = '';
+      ui.rosterPage = 1;
+      return true;
+    }
+    if (act === 'legacy-only') {
+      ui.legacyOnly = !ui.legacyOnly;
+      ui.rosterLens = '';
       ui.sessionId = '';
       ui.rosterPage = 1;
       return true;
@@ -1247,6 +1327,7 @@
         sessionId: ui.sessionId || '',
         page: ui.rosterPage || 1,
         pageSize: ui.rosterPageSize || PAGE_SIZE,
+        legacyOnly: !!ui.legacyOnly,
       }).rows;
       var pagePicks = selectedMap(ui);
       pageRows.forEach(function (member) {
@@ -1257,6 +1338,10 @@
     }
     if (act === 'roster-clear') {
       ui.rosterSelected = {};
+      return true;
+    }
+    if (act === 'legacy-school') {
+      ui.legacySchool = el.getAttribute('data-id') || 'all';
       return true;
     }
     if (act === 'camp-school') {
@@ -1370,6 +1455,50 @@
     return false;
   }
 
+  function legacyStudentButton(row) {
+    var place = schoolName(built().config, row.school);
+    var status = row.status === 'frozen' ? ' · Frozen' : '';
+    return '<button type="button" class="rowbtn" data-act="open" data-id="' + esc(row.memberId) + '">' +
+      '<span><strong>' + esc(row.first + ' ' + row.last) + '</strong>' +
+      '<span class="meta">' + esc(place + status) + '</span></span></button>';
+  }
+
+  function legacyGroup(title, rows, marker) {
+    var body = rows.length
+      ? '<div class="stack">' + rows.map(legacyStudentButton).join('') + '</div>'
+      : '<p class="quiet">No one in this group.</p>';
+    return '<section class="card" ' + marker + '><h2>' + esc(title) + ' <span class="meta">' + rows.length + '</span></h2>' + body + '</section>';
+  }
+
+  function legacyRosterHtml(ui) {
+    ui = ui || {};
+    var school = ui.legacySchool || 'all';
+    var schools = built().config.schools;
+    var chips = '<button type="button" class="chip' + (school === 'all' ? ' on' : '') + '" data-act="legacy-school" data-id="all">All schools</button>';
+    Object.keys(schools).forEach(function (id) {
+      chips += '<button type="button" class="chip' + (school === id ? ' on' : '') + '" data-act="legacy-school" data-id="' + esc(id) + '">' + esc(schools[id].name) + '</button>';
+    });
+    var rows = legacyPractice().filter(function (row) {
+      return school === 'all' || row.school === school;
+    });
+    var byLevel = '';
+    var n;
+    for (n = 9; n >= 1; n--) {
+      var at = rows.filter(function (row) { return row.level === n; });
+      byLevel += legacyGroup('Level ' + n + ' · ' + LEGACY_JOBS[n], at, 'data-legacy-level="' + n + '"');
+    }
+    byLevel += legacyGroup('Unassigned', rows.filter(function (row) { return row.level == null; }), 'data-legacy-level="none"');
+    var byCollar = LEGACY_COLLARS_HIGH.map(function (collar) {
+      return legacyGroup(collar.name, rows.filter(function (row) { return row.collarKey === collar.key; }), 'data-legacy-collar="' + collar.key + '"');
+    }).join('') + legacyGroup('Unassigned', rows.filter(function (row) { return !row.collarKey; }), 'data-legacy-collar="none"');
+    return banner() + '<section id="legacy-roster" aria-label="Legacy roster"><h1>Legacy roster</h1>' +
+      '<p class="lede">Practice roster. Levels run from 9 down to 1. Collars follow the portal, highest first: Black, Black/Red/Black, Red/Black, Red. A student with no level or collar is Unassigned.</p>' +
+      '<div class="count-filters" role="group" aria-label="School">' + chips + '</div>' +
+      '<h2>By level</h2>' + byLevel +
+      '<h2>By collar</h2>' + byCollar +
+      '</section>';
+  }
+
   var api = {
     PAGE_SIZE: PAGE_SIZE,
     LINE_OPTIONS: LINE_OPTIONS,
@@ -1396,6 +1525,8 @@
     sessionBucket: sessionBucket,
     homeHtml: homeHtml,
     membersHtml: membersHtml,
+    legacyPractice: legacyPractice,
+    legacyRosterHtml: legacyRosterHtml,
     paymentBadges: paymentBadges,
     campHtml: campHtml,
     nmaHtml: nmaHtml,

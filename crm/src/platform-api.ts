@@ -27,6 +27,7 @@ import { insideGeofence, sessionInCheckinWindow } from './geofence.ts';
 import { assertQboOffline, companyForSchool, instructorBill } from './qbo.ts';
 import { payoutReport, type PayRule, type TaughtLesson } from './payouts.ts';
 import { activeCycle } from './cycles.ts';
+import { currentRankOrder } from './current-rank.ts';
 import { curriculumForRank, presentLesson } from './curriculum.ts';
 import { handleComms } from './comms-routes.ts';
 import { advanceReferral, attributeReferral, creditBalance, handleRolloverRoutes } from './rollover-routes.ts';
@@ -204,7 +205,7 @@ export async function handlePlatform(input: {
        left join lateral (
          select rk.name, rk.canonical_id
          from member_rank_events e join ranks rk on rk.id = e.rank_id
-         where e.member_id = m.id order by e.awarded_on desc limit 1
+         where e.member_id = m.id order by ${currentRankOrder('e', 'rk')} limit 1
        ) r on true
        where m.location_id = $1 order by m.last_name, m.first_name`,
       [locationId],
@@ -253,7 +254,7 @@ export async function handlePlatform(input: {
     }
     const rank = await pool.query(
       `select rk.canonical_id from member_rank_events e join ranks rk on rk.id = e.rank_id
-       where e.member_id = $1 order by e.awarded_on desc limit 1`,
+       where e.member_id = $1 order by ${currentRankOrder('e', 'rk')} limit 1`,
       [parts[2]],
     );
     const ahead = pathAhead(rank.rows[0]?.canonical_id || null);
@@ -271,7 +272,7 @@ export async function handlePlatform(input: {
     const rank = await pool.query(
       `select rk.name, p.code as program from member_rank_events e
        join ranks rk on rk.id = e.rank_id join rank_programs p on p.code = rk.program_code
-       where e.member_id = $1 order by e.awarded_on desc limit 1`,
+       where e.member_id = $1 order by ${currentRankOrder('e', 'rk')} limit 1`,
       [parts[2]],
     );
     const today = chicagoToday(now);

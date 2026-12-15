@@ -8,6 +8,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import type { Sql } from './query.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
+import { currentRankOrder } from './current-rank.ts';
 
 const SEARCH_LIMIT = 10;
 
@@ -102,7 +103,7 @@ export async function searchMembersForDesk(
            from member_rank_events e
            join ranks r on r.id = e.rank_id
           where e.member_id = m.id
-          order by e.awarded_on desc
+          order by ${currentRankOrder('e', 'r')}
           limit 1
        ) rk on true
       where m.location_id = any(${locParam}::text[])

@@ -322,7 +322,7 @@
     ui.peopleView = 'pipeline';
     ui.pipelineBucket = location.hash === '#trials' ? 'trials' : 'leads';
   }
-  if (location.hash === '#camp' || location.hash === '#academy' || location.hash === '#members' || location.hash === '#cancels' || location.hash === '#pipeline' || location.hash === '#ads') {
+  if (location.hash === '#camp' || location.hash === '#academy' || location.hash === '#members' || location.hash === '#legacy' || location.hash === '#cancels' || location.hash === '#pipeline' || location.hash === '#ads') {
     ui.tab = 'people';
     ui.peopleView = location.hash.slice(1);
   }
@@ -862,6 +862,7 @@
     return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">Clock in, sell something, check a failed card, or send a message.</p>' +
       '<p class="rail-label">Members</p>' +
       '<button type="button" class="big' + (leadsOn ? ' primary' : '') + '" data-act="member-stage" data-stage="leads">Leads' + countBadge(pipelineCounts().leads) + '</button>' +
+      '<button type="button" class="big' + (ui.tab === 'people' && ui.peopleView === 'legacy' ? ' primary' : '') + '" data-act="people-view" data-view="legacy">Legacy roster</button>' +
       body +
       '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">Waiver rules</button></div></div>';
   }
@@ -870,6 +871,7 @@
     var rows = [
       { kind: 'page', tab: 'today', title: 'Today', hint: 'Check in and today’s classes', hash: '#today' },
       { kind: 'page', tab: 'people', title: 'Members', hint: 'Students and families', hash: '#members' },
+      { kind: 'page', tab: 'people', title: 'Legacy roster', hint: 'Levels and collars', hash: '#legacy' },
       { kind: 'page', tab: 'people', title: 'Leads', hint: 'New leads in the pipeline', hash: '#leads' },
       { kind: 'page', tab: 'people', title: 'Trials', hint: 'Booked and attended trials', hash: '#trials' },
       { kind: 'page', tab: 'schedule', title: 'Schedule', hint: 'This week’s classes', hash: '#schedule' },
@@ -953,7 +955,7 @@
       return;
     }
     ui.tab = item.tab || 'today';
-    if (ui.tab === 'people') ui.peopleView = 'members';
+    if (ui.tab === 'people') ui.peopleView = item.hash === '#legacy' ? 'legacy' : 'members';
     if (item.pos && window.CrmPosDesk) window.CrmPosDesk.openTab(item.pos);
     if (item.floor && window.CrmFloorDesk) window.CrmFloorDesk.openHash(item.floor);
     if (ui.tab === 'pulse' && window.CrmPulse) window.CrmPulse.openHash('#pulse');
@@ -1693,6 +1695,7 @@
     if (view === 'camp' && window.CrmSampleRoster) return head + window.CrmSampleRoster.campHtml(ui);
     if (view === 'academy' && window.CrmSampleRoster) return head + window.CrmSampleRoster.nmaHtml(ui, store.today);
     if (view === 'members' && ui.profileScreen && window.CrmProfile) return head + window.CrmProfile.screen(ui);
+    if (view === 'legacy' && window.CrmSampleRoster) return head + window.CrmSampleRoster.legacyRosterHtml(ui);
     if (view === 'members' && window.CrmSampleRoster) {
       // All members first, then rank-progress for color belts, then the black-belt
       // section (grouped by degree, split by school).
@@ -7151,7 +7154,7 @@
     // HQ surfaces — intercept navigation to our views so we can refresh live data.
     if (act === 'people-view') {
       var pv = el.getAttribute('data-view') || 'members';
-      if (pv === 'pipeline' || pv === 'ads' || pv === 'social' || pv === 'audience' || pv === 'reviews' || (pv === 'settings' && isAdminStaff())) {
+      if (pv === 'legacy' || pv === 'pipeline' || pv === 'ads' || pv === 'social' || pv === 'audience' || pv === 'reviews' || (pv === 'settings' && isAdminStaff())) {
         ui.tab = 'people';
         ui.peopleView = pv;
         ui.hqDetail = '';
@@ -7162,6 +7165,9 @@
         }
         else if (pv === 'ads') pullAds();
         else if (pv === 'social') pullSocial();
+        else if (pv === 'legacy') {
+          try { history.replaceState(null, '', '#legacy'); } catch (err) { /* file preview */ }
+        }
         else if (pv === 'settings') {
           pullAdmin();
           try { history.replaceState(null, '', '#settings'); } catch (err) { /* file preview */ }
@@ -9102,7 +9108,7 @@
       render();
       return;
     }
-    if (hash === '#camp' || hash === '#academy' || hash === '#members' || hash === '#pipeline' || hash === '#ads') {
+    if (hash === '#camp' || hash === '#academy' || hash === '#members' || hash === '#legacy' || hash === '#pipeline' || hash === '#ads') {
       ui.profileScreen = '';
       ui.tab = 'people';
       ui.peopleView = hash.slice(1);
