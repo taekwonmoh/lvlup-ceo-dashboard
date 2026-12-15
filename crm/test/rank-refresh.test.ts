@@ -252,7 +252,9 @@ test('migration 142 adds the refresh source and the midterm tables', () => {
   assert.match(sql, /black_belt_link_review/);
   assert.equal(/\bdelete\s+from\b/i.test(sql), false);
   const wrangler = readFileSync(join(root, '../worker/wrangler.jsonc'), 'utf8');
-  assert.equal(wrangler.includes('RANK_REFRESH_ENABLED'), false);
+  const example = readFileSync(join(root, '../worker/wrangler.production.jsonc.example'), 'utf8');
+  assert.match(wrangler, /"RANK_REFRESH_ENABLED": "0"/);
+  assert.match(example, /"RANK_REFRESH_ENABLED": "0"/);
 });
 
 test('the staff route stays off until the flag is exactly 1', async () => {

@@ -10,7 +10,7 @@ Current rank is the latest `awarded_on`. The same day uses the higher `ranks.sor
 
 Worker `lvlup-crm-test`. Database `fzsnmkcayqhwsvicwppb`. Do not point this at `ywyvprxxtbosdfsydhrg` or `xxyndswrierztzdbjvrd`.
 
-`RANK_REFRESH_ENABLED` is not in `wrangler.jsonc` (Worker plain-text var budget). Unset means off, and both POST routes answer 404. For the rehearsal, set `RANK_REFRESH_ENABLED` to `1` on `lvlup-crm-test` only. A later deploy that does not pass that variable turns the routes off again.
+`RANK_REFRESH_ENABLED` ships as `"0"` in both Worker configs, so the refresh routes answer 404. For the rehearsal, set that one variable to `1` on `lvlup-crm-test` only. Do not commit the `1`.
 
 Apply migrations `crm/migrations/142_rank_refresh_midterms.sql` and `crm/migrations/143_legacy_progress.sql` to the TEST database before the rehearsal. Do not apply them to production until each write is approved on its own.
 

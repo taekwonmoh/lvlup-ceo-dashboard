@@ -1603,8 +1603,8 @@ export async function dispatchCrm(input: {
     if (isGymdeskImportPath(method, parts)) {
       return await handleGymdeskImport({ actor, body: await readJson(), pool: pool as unknown as SqlPool, env });
     }
-    // Rank refresh and midterm snapshot. Off unless RANK_REFRESH_ENABLED is "1"
-    // (that var is not in wrangler, so a deploy stays off). Dry-run writes nothing.
+    // Rank refresh and midterm snapshot. Off unless RANK_REFRESH_ENABLED is "1".
+    // wrangler ships that flag as "0". Dry-run writes nothing.
     // Apply inserts rank events and updates rank labels only. Staff only.
     if (isRankRefreshPath(method, parts)) {
       return await handleRankRefresh({
