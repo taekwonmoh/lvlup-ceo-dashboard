@@ -39,6 +39,7 @@ import { resolveEmailRecipients } from './automation-run.ts';
 import { suppressionCheckFor } from './message-suppressions.ts';
 import { isValidEmail, isValidFromAddress, type EmailSender } from './email-send.ts';
 import { sendMemberNotice } from './member-notices.ts';
+import { currentRankOrder } from './current-rank.ts';
 
 export type DispatchResult = { status: number; body: unknown };
 
@@ -350,7 +351,7 @@ export function buildAudienceQuery(filter: AudienceFilter, asOf: string): BuiltQ
            from member_rank_events e
            join ranks rk2 on rk2.id = e.rank_id
           where e.member_id = m.id
-          order by e.awarded_on desc
+          order by ${currentRankOrder('e', 'rk2')}
           limit 1
        ) rk on true
       where ${where.join('\n        and ')}
@@ -1026,7 +1027,7 @@ export async function searchStudents(
            from member_rank_events e
            join ranks rk2 on rk2.id = e.rank_id
           where e.member_id = m.id
-          order by e.awarded_on desc
+          order by ${currentRankOrder('e', 'rk2')}
           limit 1
        ) rk on true
       where ${where.join('\n        and ')}
@@ -1624,7 +1625,7 @@ export async function audienceOptions(
              from member_rank_events e
              join ranks rk2 on rk2.id = e.rank_id
             where e.member_id = m.id
-            order by e.awarded_on desc
+            order by ${currentRankOrder('e', 'rk2')}
             limit 1
          ) rk on true
         where m.location_id = $1 and m.status = 'active'

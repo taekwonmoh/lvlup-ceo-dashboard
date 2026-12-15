@@ -37,6 +37,8 @@ import type { FirebaseTaskExport } from '../../src/tasks.ts';
 import type { ScheduleExport } from '../../src/schedule.ts';
 import { handlePlatform, isAuthedPlatformPath, isPublicPlatformPath } from '../../src/platform-api.ts';
 import type { StagingHold, StagingWaiver } from '../../src/import-job.ts';
+import { handleRankRefresh, handleBlackBeltCard, isRankRefreshPath, isBlackBeltPath } from '../../src/rank-refresh.ts';
+import { handleMidtermRefresh, isMidtermRefreshPath } from '../../src/midterm-refresh.ts';
 import { handleWave1, isPublicWave1Path, isStaffWave1Path } from '../../src/wave1-routes.ts';
 import { handleWave2, isStaffWave2Path, quoteProcessingFee } from '../../src/wave2-routes.ts';
 import { handleClassScheduler, isClassSchedulerPath } from '../../src/class-scheduler-routes.ts';
@@ -427,6 +429,10 @@ export type CrmRuntimeEnv = {
    *  the preview and inserts nothing. On ('1') inserts one rank_event_applications
    *  row per uuid member. Sample ids are never written. Nothing here charges. */
   RANK_EVENT_APPLY_ENABLED?: string;
+  /** Rank and midterm refresh. Off unless this is exactly "1". Not set in wrangler. */
+  RANK_REFRESH_ENABLED?: string;
+  /** Derived from the database URL by the worker adapter. Not a wrangler var. */
+  CRM_PROJECT_REF?: string;
   /** HMAC signing secret for the emitted Grok/ATA job and the inbound status
    *  callback. Absent → emit is unconfigured (503) and the callback route is
    *  disabled (404). Secret: redacted (name ends in SECRET), never echoed. */
@@ -1595,6 +1601,32 @@ export async function dispatchCrm(input: {
     // here charges, sends, or touches billing — it migrates roster records only.
     if (isGymdeskImportPath(method, parts)) {
       return await handleGymdeskImport({ actor, body: await readJson(), pool: pool as unknown as SqlPool, env });
+    }
+    // Rank refresh and midterm snapshot. Off unless RANK_REFRESH_ENABLED is "1"
+    // (that var is not in wrangler, so a deploy stays off). Dry-run writes nothing.
+    // Apply inserts rank events and updates rank labels only. Staff only.
+    if (isRankRefreshPath(method, parts)) {
+      return await handleRankRefresh({
+        actor,
+        body: await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    if (isMidtermRefreshPath(method, parts)) {
+      return await handleMidtermRefresh({
+        actor,
+        body: await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    if (isBlackBeltPath(method, parts)) {
+      return await handleBlackBeltCard({
+        actor,
+        memberId: parts[2],
+        pool: pool as unknown as SqlPool,
+      });
     }
     // GymDesk class-schedule importer: bring the weekly schedule over as class_templates so
     // members can book. Admin only, idempotent via external_ids. dryRun previews; a real

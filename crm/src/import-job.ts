@@ -2698,10 +2698,18 @@ const RANK_PROGRAM_ALIASES: Record<string, string> = {
   tigers: 'tiger',
   ninja: 'goninja',
   'go ninja': 'goninja',
+  'go ninja movement academy': 'goninja',
+  'movement academy': 'goninja',
   goninja: 'goninja',
   legacy: 'legacy',
+  'lvlup legacy': 'legacy',
   mpk: 'mpk',
+  'mpk ranks': 'mpk',
   adp: 'adp',
+  'athlete development program': 'adp',
+  'lvlup ranks': 'songahm',
+  'ata instructor certification': 'ata_instructor',
+  'tiger leadership team': 'tiger_leaders',
 };
 
 /**

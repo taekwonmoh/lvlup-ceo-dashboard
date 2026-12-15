@@ -24,6 +24,7 @@ Mike Moh wants to replace GymDesk with a CRM and member platform that the staff 
 | [platform-runbook.md](platform-runbook.md) | Local run, the provisioning steps Mike must approve, and the cutover checklist. |
 | [ROADMAP.md](ROADMAP.md) | What is in Phase 1 (this code) and what waits for Phase 2. |
 | [RANK-JOURNEY.md](RANK-JOURNEY.md) | Belt ladder from the catalog, and career rows that still need sign-off. |
+| [rank-refresh.md](rank-refresh.md) | GymDesk rank apply and black belt midterms. Dry-run by default. Flag stays off. |
 | [WEBSITE-EMBEDS.md](WEBSITE-EMBEDS.md) | Guest trial and Go Ninja party contracts. |
 | [WEBSITE-HANDOFF.md](WEBSITE-HANDOFF.md) | Public pages for the GymDesk links the website switch still leaves behind. Flags stay off. |
 | [GEOFENCE-CHECKIN.md](GEOFENCE-CHECKIN.md) | Opt-in geofence check-in and one-scan family check-in. |

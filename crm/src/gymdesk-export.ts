@@ -19,6 +19,7 @@
 import { createHash } from 'node:crypto';
 import { parseTable, locationIdFromName } from './gymdesk.ts';
 import { findCardPayload } from './card-guard.ts';
+import { parseGymdeskRankLine } from './gymdesk-rank-line.ts';
 
 /** A row the export parser could not accept, with a 1-based source row number. */
 export type ExportRejection = {
@@ -1151,28 +1152,33 @@ function rowHasUnsafe(row: string[]): boolean {
   return row.some(value => /tel:/i.test(value) || /sms:/i.test(value));
 }
 
-const RANK_LINE = /^(.+?)\s+-\s+(.+?)\s+\([^)]*\)\s+\[(\d{1,2}\/\d{1,2}\/\d{4})\]\s*$/;
-
-/** One dated rank line from a member's Ranks cell. Undated lines are rejected. */
+/**
+ * One dated rank line from a member's Ranks cell.
+ * The belt is the text before the program suffix ("Green - Decided" stays
+ * intact). The program is the known suffix ("Taekwondo", "Movement Academy").
+ * An ages clause is optional. Undated lines are rejected.
+ */
 export function parseRanksCell(memberId: string, raw: string, rowNumber = 0): ParseResult<RankHistoryRow> {
   const rows: RankHistoryRow[] = [];
   const rejected: ExportRejection[] = [];
   const lines = String(raw || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   lines.forEach((line, index) => {
-    const match = line.match(RANK_LINE);
-    if (!match) {
+    const parsed = parseGymdeskRankLine(line);
+    if (!parsed.ok) {
       rejected.push({
         row: rowNumber || index + 1,
         reason: 'missing_rank',
-        message: 'Rank line has no bracket date.',
+        message: parsed.reason === 'missing_date'
+          ? 'Rank line has no bracket date.'
+          : 'Rank line has no known program.',
       });
       return;
     }
     rows.push({
       memberId,
-      program: match[1].trim(),
-      rank: match[2].trim(),
-      awardedOn: parseExportDate(match[3]),
+      program: parsed.programLabel,
+      rank: parsed.belt,
+      awardedOn: parsed.awardedOn,
       type: 'promotion',
       instructor: '',
     });

@@ -4,6 +4,7 @@
  */
 import type pg from 'pg';
 import { createCrmPool, probePool, resolveDatabase, type DbStatus } from './db.ts';
+import { projectRefFromDatabaseUrl } from '../../src/rank-refresh.ts';
 import { sanitizeJson, secretValues } from './redact.ts';
 import { dispatchCrm, unconfiguredPool, type CrmLoaders, type CrmRuntimeEnv, type FirebaseVerifier } from './routes.ts';
 import { lookupParentByEmail } from '../../src/parent-identity.ts';
@@ -33,6 +34,7 @@ export type WorkerDeps = {
 };
 
 const MAX_BODY = 1_000_000;
+const REFRESH_BODY = 4_000_000;
 
 // One signing-cert cache per isolate: Google's public certs are fetched on first
 // use and reused (honoring Cache-Control) across requests the isolate serves.
@@ -107,10 +109,12 @@ function handlerEnv(env: CrmWorkerEnv): CrmRuntimeEnv {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
     if (typeof value !== 'string') continue;
-    if (key === 'DATABASE_URL') continue;
+    if (key === 'DATABASE_URL' || key === 'CRM_PROJECT_REF') continue;
     if (/postgres(?:ql)?:\/\//i.test(value)) continue;
     out[key] = value;
   }
+  const ref = projectRefFromDatabaseUrl(resolveDatabase(env).connectionString || '');
+  if (ref) out.CRM_PROJECT_REF = ref;
   return out;
 }
 
@@ -260,7 +264,9 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       if (photoUpload) return '';
       if (cached == null) {
         cached = await request.text();
-        if (cached.length > MAX_BODY) {
+        const refreshPost = request.method === 'POST'
+          && (url.pathname === '/v1/rank-refresh' || url.pathname === '/v1/midterm-refresh');
+        if (cached.length > (refreshPost ? REFRESH_BODY : MAX_BODY)) {
           const err = new Error('Request body is too large.') as Error & { code?: string };
           err.code = 'body_too_large';
           throw err;
