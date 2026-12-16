@@ -197,13 +197,47 @@ export type MovementRosterRow = {
   name: string;
   termStart: string;
   termEnd: string;
+  age?: string;
+  dob?: string;
+  /** Cents from a plan price column. Null when the export has no price. */
+  priceCents?: number | null;
 };
 
-/** Preview catalog sample rates. A dollar amount in the plan name wins over these. */
-const MOVEMENT_PLAN_PRICES: { pattern: RegExp; cents: number }[] = [
-  { pattern: /ages?\s*5\s*[-–to]+\s*7\b/i, cents: 13900 },
-  { pattern: /ages?\s*8\s*[-–to]+\s*12\b/i, cents: 15900 },
-];
+export type MovementPriceOptions = {
+  locationId?: string;
+  termStart?: string;
+};
+
+/** Fold case, punctuation, and term dates so "Ages: 8–12 (11/1/2026 - 1/31/2027)" matches. */
+export function normalizePlanName(plan: string): string {
+  return String(plan || '')
+    .toLowerCase()
+    .replace(/\d{1,2}\/\d{1,2}\/\d{2,4}/g, ' ')
+    .replace(/\d{4}-\d{2}-\d{2}/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function ageBandOf(lo: number, hi: number): { lo: number; hi: number } | null {
+  if (lo < 2 || hi < lo || hi > 17 || hi - lo > 12) return null;
+  return { lo, hi };
+}
+
+function planAgeBand(plan: string): { lo: number; hi: number } | null {
+  const text = normalizePlanName(plan);
+  const labeled = text.match(/\bages?\s+(\d{1,2})\s+(?:to\s+|through\s+)?(\d{1,2})(?:\s*(?:yrs?|years))?\b/);
+  if (labeled) {
+    const band = ageBandOf(Number(labeled[1]), Number(labeled[2]));
+    if (band) return band;
+  }
+  const pairs = text.matchAll(/\b(\d{1,2})\s+(?:to\s+|through\s+)?(\d{1,2})(?:\s*(?:yrs?|years))?\b/g);
+  for (const match of pairs) {
+    const band = ageBandOf(Number(match[1]), Number(match[2]));
+    if (band) return band;
+  }
+  return null;
+}
 
 export function movementStatusIncluded(status: string): boolean {
   const value = status.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
@@ -226,21 +260,56 @@ export function kidsPlan(plan: string): boolean {
   return /\bkids?\b|\bchildren\b|\byouth\b|\bjunior\b/.test(text) && !/\badult/.test(text);
 }
 
-/** A kids plan plus the word "adult" on the member name. This export has no age column. */
-export function adultOnKidsPlan(plan: string, name: string): boolean {
-  if (!kidsPlan(plan)) return false;
-  return /\badults?\b/i.test(name);
+function statedAge(hints?: { age?: string; dob?: string; asOf?: string }): number | null {
+  if (!hints) return null;
+  const labeled = String(hints.age || '').match(/\d{1,3}/);
+  if (labeled) {
+    const years = Number(labeled[0]);
+    if (years >= 0 && years <= 120) return years;
+  }
+  const dob = hints.dob || '';
+  const on = hints.asOf || '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dob) || !/^\d{4}-\d{2}-\d{2}$/.test(on)) return null;
+  let years = Number(on.slice(0, 4)) - Number(dob.slice(0, 4));
+  if (on.slice(5) < dob.slice(5)) years -= 1;
+  return years;
 }
 
-export function movementPlanPrice(plan: string): number | null {
+/**
+ * A kids plan plus an adult signal: the word "adult" on the name, an age of 18
+ * or more, or a date of birth that is 18 as of `asOf`. A kids plan with none of
+ * those is not flagged. This export often has no age column.
+ */
+export function adultOnKidsPlan(plan: string, name: string, hints?: { age?: string; dob?: string; asOf?: string }): boolean {
+  if (!kidsPlan(plan)) return false;
+  if (/\badults?\b/i.test(name)) return true;
+  const years = statedAge(hints);
+  return years != null && years >= 18;
+}
+
+/**
+ * Catalog cents for a Movement Academy plan name.
+ * A dollar amount in the name wins. Otherwise the age band is read after
+ * case, punctuation, and term dates are folded.
+ * Waunakee (and any school that is not Verona): $139, or $159 when the band
+ * starts at 8. Verona: $119, or $139 when the band starts at 8. A winter plan
+ * with no age band uses the school's younger rate. Anything else stays unpriced.
+ */
+export function movementPlanPrice(plan: string, locationOrOpts?: string | MovementPriceOptions): number | null {
+  const opts: MovementPriceOptions = typeof locationOrOpts === 'string' ? { locationId: locationOrOpts } : (locationOrOpts || {});
   const dollars = plan.match(/\$\s*(\d{1,5}(?:\.\d{1,2})?)/);
   if (dollars) {
     const cents = parseMoneyCents(dollars[1]);
     if (cents != null && cents >= 0) return cents;
   }
-  for (const row of MOVEMENT_PLAN_PRICES) {
-    if (row.pattern.test(plan)) return row.cents;
+  const band = planAgeBand(plan);
+  const verona = opts.locationId === 'goninjaV';
+  if (band) {
+    if (band.hi <= 7) return verona ? 11900 : 13900;
+    if (band.lo >= 8) return verona ? 13900 : 15900;
+    return null;
   }
+  if (/\bwinter\b/.test(normalizePlanName(plan))) return verona ? 11900 : 13900;
   return null;
 }
 
@@ -266,7 +335,7 @@ export function movementRosterEnrollments(input: {
     startedOn: string; endsOn: string; amountCents: number; label: string; signature: string;
     paymentRef: string | null;
   }[];
-  skipped: { reason: string }[];
+  skipped: { reason: string; plan?: string }[];
 } {
   const members = new Map(input.members.map(row => [row.personId, row]));
   const plans = new Map<string, { key: string; locationId: string; name: string; amountCents: number; signature: string }>();
@@ -275,36 +344,37 @@ export function movementRosterEnrollments(input: {
     startedOn: string; endsOn: string; amountCents: number; label: string; signature: string;
     paymentRef: string | null;
   }[] = [];
-  const skipped: { reason: string }[] = [];
+  const skipped: { reason: string; plan?: string }[] = [];
   for (const row of input.rows) {
+    const label = row.plan.trim().replace(/\s+/g, ' ');
     if (!movementStatusIncluded(row.status)) {
       skipped.push({ reason: 'ma_status_excluded' });
       continue;
     }
-    if (adultOnKidsPlan(row.plan, row.name)) {
-      skipped.push({ reason: 'adult_on_kids_plan' });
-      continue;
-    }
     const start = row.termStart || input.defaultStart;
     const end = row.termEnd || input.defaultEnd;
+    if (adultOnKidsPlan(row.plan, row.name, { age: row.age, dob: row.dob, asOf: start || row.termStart })) {
+      skipped.push({ reason: 'adult_on_kids_plan', plan: label });
+      continue;
+    }
     if (!start || !end) {
-      skipped.push({ reason: 'missing_term' });
+      skipped.push({ reason: 'missing_term', plan: label });
       continue;
     }
     const member = members.get(row.personId);
     if (!member) {
-      skipped.push({ reason: 'person_not_found' });
+      skipped.push({ reason: 'person_not_found', plan: label });
       continue;
     }
     if (!member.familyId) {
-      skipped.push({ reason: 'member_without_family' });
+      skipped.push({ reason: 'member_without_family', plan: label });
       continue;
     }
-    const label = row.plan.trim().replace(/\s+/g, ' ');
     const payment = matchMovementPayment(row.personId, label, start, end, input.payments || []);
-    const amount = payment ? payment.amountCents : movementPlanPrice(label);
+    const mapped = movementPlanPrice(label, { locationId: row.locationId, termStart: start });
+    const amount = row.priceCents != null ? row.priceCents : payment ? payment.amountCents : mapped;
     if (amount == null) {
-      skipped.push({ reason: 'unpriced_plan' });
+      skipped.push({ reason: 'unpriced_plan', plan: label });
       continue;
     }
     const planKey = createHash('sha256').update(['maplan', row.locationId, label, String(amount)].join('\n')).digest('hex');

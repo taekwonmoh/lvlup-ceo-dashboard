@@ -9,8 +9,9 @@
  *
  * Connection string: CRM_TEST_DATABASE_URL, else DATABASE_URL. The host must
  * contain --project-ref. Production refs are refused unless --allow-production
- * is also set. Prints counts and session kinds. Does not print names, contact
- * fields, or source ids.
+ * is also set. Prints counts, session kinds, membersCreated, unpriced plan
+ * names, and session ids for rows whose session is not in the schedule.
+ * Does not print names, contact fields, or member ids.
  */
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';

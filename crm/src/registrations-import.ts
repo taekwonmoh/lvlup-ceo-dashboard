@@ -26,6 +26,7 @@ import {
 } from './gymdesk-export.ts';
 import { assertRefreshProject, projectRefFromDatabaseUrl } from './rank-refresh.ts';
 import {
+  adultOnKidsPlan,
   assignPartyHost,
   campPassWeekRefs,
   movementEnrollments,
@@ -338,10 +339,35 @@ function col(row: string[], header: string[], names: string[]): string {
   return '';
 }
 
+/** Phone, id, and zip columns are not card numbers. Notes and other free text stay scanned. */
+const CARD_SKIP_HEADERS = new Set([
+  'phone',
+  'mobile',
+  'mobile phone',
+  'cell',
+  'cell phone',
+  'home phone',
+  'work phone',
+  'id',
+  'member id',
+  'zip',
+  'zip code',
+  'zipcode',
+]);
+
+function headerKey(name: string): string {
+  return name.trim().toLowerCase().replace(/^\uFEFF/, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+}
+
 function assertNoCard(text: string, label: string): void {
-  for (const row of parseTable(text)) {
-    for (const cell of row) {
-      if (findCardPayload(cell)) {
+  const rows = parseTable(text);
+  if (!rows.length) return;
+  const skip = rows[0].map(cell => CARD_SKIP_HEADERS.has(headerKey(cell)));
+  for (let r = 0; r < rows.length; r += 1) {
+    const row = rows[r];
+    for (let c = 0; c < row.length; c += 1) {
+      if (r > 0 && skip[c]) continue;
+      if (findCardPayload(row[c])) {
         throw new CrmError(400, 'card_not_allowed', `${label} looks like a card number. The import stopped.`);
       }
     }
@@ -369,6 +395,7 @@ export type ScheduleRow = {
   cancelled: boolean;
   program: string;
   capacityDefaulted: boolean;
+  packageName?: string;
 };
 
 export function parseScheduleCsv(text: string, locationId: string): ScheduleRow[] {
@@ -420,6 +447,7 @@ export function parseScheduleCsv(text: string, locationId: string): ScheduleRow[
       cancelled: flag(col(raw, table.header, ['cancelled', 'canceled'])),
       program: programOf(col(raw, table.header, ['program']), locationId, name),
       capacityDefaulted,
+      packageName: col(raw, table.header, ['package', 'package_name', 'package name']),
     });
   }
   return out;
@@ -436,6 +464,7 @@ export type BookingIn = {
   mismatch: boolean;
   source?: string;
   bookerType?: string;
+  sessionId?: string;
 };
 
 export function readBookingsCsv(text: string, folderSchool: string): { rows: BookingIn[]; rejected: number } {
@@ -455,6 +484,7 @@ export function readBookingsCsv(text: string, folderSchool: string): { rows: Boo
       mismatch: Boolean(row.locationId && row.locationId !== folderSchool),
       source: row.source || '',
       bookerType: row.bookerType || '',
+      sessionId: row.sessionId || '',
     });
   }
   return { rows, rejected: parsed.rejected.length };
@@ -475,6 +505,10 @@ export type RosterPerson = {
   email: string;
   status?: string;
   seenAt?: string;
+  type?: string;
+  phone?: string;
+  dob?: string;
+  age?: string;
 };
 
 export function parseRosterCsv(text: string, locationId: string, role: RosterPerson['role']): RosterPerson[] {
@@ -502,6 +536,9 @@ export function parseRosterCsv(text: string, locationId: string, role: RosterPer
     if (role === 'member' && /visitor|website/.test(kind)) resolved = 'visitor';
     else if (role === 'member' && /\blead\b/.test(kind)) resolved = 'lead';
     const seenAt = parseExportDate(col(raw, table.header, ['created', 'created_on', 'created on', 'date', 'added', 'added_on', 'updated', 'joined', 'last activity', 'last_activity'])) || '';
+    const phone = col(raw, table.header, ['phone', 'mobile', 'home phone', 'work phone', 'cell']);
+    const dob = parseExportDate(col(raw, table.header, ['dob', 'date of birth', 'date_of_birth', 'birth_date', 'birthdate'])) || '';
+    const age = col(raw, table.header, ['age', 'child_age', 'child age']);
     out.push({
       personId,
       locationId,
@@ -512,6 +549,10 @@ export function parseRosterCsv(text: string, locationId: string, role: RosterPer
       email: col(raw, table.header, ['email']).toLowerCase(),
       status,
       seenAt,
+      type,
+      phone,
+      dob,
+      age,
     });
   }
   return out;
@@ -620,6 +661,7 @@ export function parseMovementRosterCsv(text: string, locationId: string): Moveme
     if (!personId || !plan) continue;
     const term = col(raw, table.header, ['term', 'term_dates', 'dates']);
     const window = parseTermWindow(term);
+    const price = parseMoneyCents(col(raw, table.header, ['price', 'plan_price', 'plan price', 'amount', 'cost', 'fee', 'tuition']));
     out.push({
       personId,
       locationId,
@@ -628,6 +670,9 @@ export function parseMovementRosterCsv(text: string, locationId: string): Moveme
       name: col(raw, table.header, ['name', 'member', 'member_name', 'member name']),
       termStart: window?.start || '',
       termEnd: window?.end || '',
+      age: col(raw, table.header, ['age', 'child_age', 'child age']),
+      dob: parseExportDate(col(raw, table.header, ['dob', 'date of birth', 'date_of_birth', 'birth_date', 'birthdate'])) || '',
+      priceCents: price,
     });
   }
   return out;
@@ -679,7 +724,55 @@ export type PlaceholderEvent = {
   gymdeskSessionRef: string | null;
 };
 
-export type PartyPackageRef = { id: string; locationId: string; priceCents: number };
+export type PartyPackageRef = { id: string; locationId: string; priceCents: number; name?: string };
+
+/** List price used when a paid amount matches no active package. Verona $279, Waunakee $299. */
+export const PARTY_LIST_CENTS: Record<string, number> = {
+  goninjaV: 27900,
+  goninjaW: 29900,
+};
+
+const PARTY_UPSELL = /plus|ultimate|premium|deluxe/i;
+
+export function defaultPartyPackage(packages: PartyPackageRef[], locationId: string): PartyPackageRef | null {
+  const rows = packages.filter(pkg => pkg.locationId === locationId);
+  if (!rows.length) return null;
+  const list = PARTY_LIST_CENTS[locationId];
+  const atList = list == null ? [] : rows.filter(pkg => pkg.priceCents === list);
+  const pool = atList.length ? atList : rows;
+  const base = pool.filter(pkg => !PARTY_UPSELL.test(pkg.name || ''));
+  const ranked = (base.length ? base : pool).slice().sort((a, b) =>
+    a.priceCents - b.priceCents || (a.name || '').localeCompare(b.name || '')
+  );
+  return ranked[0] || null;
+}
+
+export type PackageMatch = {
+  packageId: string | null;
+  note: '' | 'package_defaulted' | 'package_ambiguous' | 'package_unmatched';
+};
+
+/** School plus exact price. A package name narrows the set when the export has one. */
+export function matchPartyPackage(
+  packages: PartyPackageRef[],
+  locationId: string,
+  amountCents: number,
+  packageName = '',
+): PackageMatch {
+  const school = packages.filter(pkg => pkg.locationId === locationId);
+  if (!school.length) return { packageId: null, note: 'package_unmatched' };
+  const named = packageName.trim()
+    ? school.filter(pkg => normName(pkg.name || '') === normName(packageName))
+    : [];
+  const pool = named.length ? named : school;
+  const priced = pool.filter(pkg => pkg.priceCents === amountCents);
+  if (priced.length === 1) return { packageId: priced[0].id, note: '' };
+  if (priced.length > 1) return { packageId: null, note: 'package_ambiguous' };
+  if (named.length === 1) return { packageId: named[0].id, note: 'package_defaulted' };
+  const fallback = defaultPartyPackage(school, locationId);
+  if (!fallback) return { packageId: null, note: 'package_unmatched' };
+  return { packageId: fallback.id, note: 'package_defaulted' };
+}
 
 export type ImportContext = {
   members: KnownMember[];
@@ -1060,6 +1153,8 @@ export type BookingWrite = {
   sessionRef: string;
   kind: 'member' | 'trial';
   memberId: string | null;
+  /** GymDesk person id when this seat belongs to a member created in this batch. */
+  memberKey?: string;
   leadId: string | null;
   status: string;
   bookedAt: string;
@@ -1072,6 +1167,7 @@ export type RegistrationWrite = {
   locationId: string;
   sessionRef: string;
   memberId: string | null;
+  memberKey?: string;
   leadId: string | null;
   familyId: string | null;
   status: string;
@@ -1123,7 +1219,7 @@ export type RegistrationPlan = {
   upcomingRows: number;
   skippedPast: number;
   loaded: number;
-  rowExceptions: { reason: string; ref: string }[];
+  rowExceptions: { reason: string; ref: string; sessionId?: string }[];
   notes: { reason: string; session: string; date: string; registered?: number; capacity?: number }[];
   templates: TemplateWrite[];
   sessions: SessionWrite[];
@@ -1148,6 +1244,7 @@ export type RegistrationPlan = {
   partyRsvps: PartyRsvpWrite[];
   maPlans: MaPlanWrite[];
   maMemberships: MaMembershipWrite[];
+  members: MemberWrite[];
 };
 
 export type PartySlotWrite = {
@@ -1164,6 +1261,7 @@ export type PartyBookingWrite = {
   packageId: string;
   locationId: string;
   memberId: string | null;
+  memberKey?: string;
   leadKey: string | null;
   hostName: string;
   hostEmail: string;
@@ -1199,12 +1297,30 @@ export type MaMembershipWrite = {
   key: string;
   planKey: string;
   memberId: string;
+  /** GymDesk person id. Used when memberId is not in the CRM yet. */
+  memberKey: string;
   familyId: string;
   locationId: string;
   startedOn: string;
   endsOn: string;
   label: string;
   signature: string;
+};
+
+export type MemberWrite = {
+  personId: string;
+  locationId: string;
+  firstName: string;
+  lastName: string;
+  birthDate: string | null;
+  age: string | null;
+  email: string | null;
+  phone: string | null;
+  guardianFirst: string;
+  guardianLast: string;
+  guardianEmail: string | null;
+  familyName: string;
+  source: 'gymdesk_website_signup';
 };
 
 function sessionSig(row: Omit<SessionWrite, 'key' | 'templateKey' | 'locationId' | 'sessionRef' | 'signature'>): string {
@@ -1303,6 +1419,63 @@ function signupRole(booking: BookingIn): 'visitor' | 'lead' | '' {
     return 'lead';
   }
   return '';
+}
+
+export function isWebsiteSignup(person: { status?: string; type?: string }): boolean {
+  const text = `${person.status || ''} ${person.type || ''}`.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  return text.includes('website signup');
+}
+
+function splitPersonName(value: string): { first: string; last: string } {
+  const parts = String(value || '').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return { first: '', last: '' };
+  return { first: parts[0].slice(0, 80), last: parts.slice(1).join(' ').slice(0, 80) };
+}
+
+function contactEmail(value: string): string | null {
+  const email = String(value || '').trim().toLowerCase();
+  if (email.length < 3 || email.length > 200) return null;
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return null;
+  if (/tel:|sms:/i.test(email)) return null;
+  return email;
+}
+
+function contactPhone(value: string): string | null {
+  const phone = String(value || '').trim().slice(0, 40);
+  if (!phone || /tel:|sms:/i.test(phone)) return null;
+  return phone;
+}
+
+function contactAge(value: string): string | null {
+  const match = String(value || '').match(/\d{1,3}/);
+  if (!match) return null;
+  const years = Number(match[0]);
+  if (years < 0 || years > 120) return null;
+  return String(years);
+}
+
+function memberFromRoster(person: RosterPerson): MemberWrite {
+  const child = splitPersonName(person.childName || person.guardianName);
+  const guardian = splitPersonName(person.guardianName);
+  const first = child.first || 'Student';
+  const last = child.last || guardian.last || 'Member';
+  const email = contactEmail(person.email);
+  const birth = person.dob && /^\d{4}-\d{2}-\d{2}$/.test(person.dob) && person.dob >= '1900-01-01' ? person.dob : null;
+  return {
+    personId: person.personId,
+    locationId: person.locationId,
+    firstName: first,
+    lastName: last,
+    birthDate: birth,
+    age: birth ? null : contactAge(person.age || ''),
+    email,
+    phone: contactPhone(person.phone || ''),
+    guardianFirst: guardian.first,
+    guardianLast: guardian.last || last,
+    guardianEmail: email,
+    familyName: (person.guardianName || person.childName || `${first} ${last}`).slice(0, 120),
+    source: 'gymdesk_website_signup',
+  };
 }
 
 export function planRegistrations(input: {
@@ -1516,7 +1689,8 @@ export function planRegistrations(input: {
       const ref = registrationRef(school.locationId, booking.personId, booking.session, booking.date, booking.time);
       const classified = classifySessionName(booking.session, input.overrides.get(normName(booking.session)));
       const fail = (reason: string) => {
-        rowExceptions.push({ reason, ref });
+        const sessionId = reason === 'session_not_in_schedule' ? (booking.sessionId || '') : '';
+        rowExceptions.push(sessionId ? { reason, ref, sessionId } : { reason, ref });
         planRows.push({ ref, locationId: school.locationId, session: booking.session, date: booking.date, time: booking.time, kind: classified.kind, loaded: false, paymentStatus: null, amountPaidCents: null, reason });
       };
       if (booking.mismatch) {
@@ -1560,6 +1734,7 @@ export function planRegistrations(input: {
         fail('person_not_found');
         continue;
       }
+      const signupMember = Boolean(rosterPerson && rosterPerson.role !== 'member' && !member && isWebsiteSignup(rosterPerson));
       loadedBookings.push({
         ref,
         locationId: school.locationId,
@@ -1573,9 +1748,34 @@ export function planRegistrations(input: {
         schedule,
         member,
         leadId: existingLead?.crmId || null,
-        createLead: !member && !existingLead,
+        createLead: !member && !existingLead && !signupMember,
       });
     }
+  }
+
+  const memberWrites = new Map<string, MemberWrite>();
+  const rememberSignup = (locationId: string, personId: string, maStatus = '') => {
+    if (members.has(personId) || memberWrites.has(`${locationId}:${personId}`)) return;
+    const person = roster.get(`${locationId}:${personId}`);
+    if (!person || person.role === 'member') return;
+    const maSignup = maStatus.toLowerCase().replace(/[_-]+/g, ' ').includes('website signup');
+    if (!isWebsiteSignup(person) && !maSignup) return;
+    memberWrites.set(`${locationId}:${personId}`, memberFromRoster(person));
+  };
+  for (const row of loadedBookings) rememberSignup(row.locationId, row.personId);
+  for (const school of input.schools) {
+    for (const holder of school.campHolders || []) rememberSignup(school.locationId, holder.personId);
+  }
+  const academyRows = [
+    ...(input.movementAcademy?.roster || []),
+    ...input.schools.flatMap(school => school.movementRoster || []),
+  ];
+  for (const row of academyRows) {
+    const person = roster.get(`${row.locationId}:${row.personId}`);
+    const name = row.name || person?.childName || person?.guardianName || '';
+    const asOf = row.termStart || input.movementAcademy?.termStart || '';
+    if (adultOnKidsPlan(row.plan, name, { age: row.age || person?.age, dob: row.dob || person?.dob, asOf })) continue;
+    rememberSignup(row.locationId, row.personId, row.status);
   }
 
   const seenRefs = new Set<string>();
@@ -1763,13 +1963,15 @@ export function planRegistrations(input: {
     if (row.schedule.cancelled) notes.push({ reason: 'cancelled_session', session: row.session, date: row.date });
     if (row.schedule.classified.kind === 'class') {
       const recurKey = `${row.locationId}|${row.personId}|${normName(row.session)}`;
+      const signup = memberWrites.get(`${row.locationId}:${row.personId}`);
       const booking: BookingWrite = {
         ref: row.ref,
         locationId: row.locationId,
         sessionRef: row.schedule.sessionRef,
-        kind: row.member ? 'member' : 'trial',
+        kind: row.member || signup ? 'member' : 'trial',
         memberId: row.member?.crmId || null,
-        leadId: row.member ? null : (row.leadId || `lead:${row.locationId}:${row.personId}`),
+        memberKey: signup ? row.personId : '',
+        leadId: row.member || signup ? null : (row.leadId || `lead:${row.locationId}:${row.personId}`),
         status: row.status,
         bookedAt: row.bookedAt,
         recurrenceGroup: recurrenceKeys.has(recurKey) ? sha(['recur', row.locationId, row.personId, normName(row.session)]) : null,
@@ -1796,12 +1998,14 @@ export function planRegistrations(input: {
       list.push({ ref: row.ref, bookedAt: row.bookedAt });
       waitlists.set(row.schedule.sessionRef, list);
     }
+    const signup = memberWrites.get(`${row.locationId}:${row.personId}`);
     const registration: RegistrationWrite = {
       ref: row.ref,
       locationId: row.locationId,
       sessionRef: row.schedule.sessionRef,
       memberId: row.member?.crmId || null,
-      leadId: row.member ? null : (row.leadId || `lead:${row.locationId}:${row.personId}`),
+      memberKey: signup ? row.personId : '',
+      leadId: row.member || signup ? null : (row.leadId || `lead:${row.locationId}:${row.personId}`),
       familyId: row.member?.familyId || null,
       status,
       bookedAt: row.bookedAt,
@@ -1928,7 +2132,8 @@ export function planRegistrations(input: {
       const member = members.get(holder.personId) || null;
       const person = roster.get(`${school.locationId}:${holder.personId}`);
       const existingLead = leads.get(`${school.locationId}:${holder.personId}`);
-      if (!member && !existingLead && (!person || person.role === 'member')) {
+      const holderSignup = memberWrites.get(`${school.locationId}:${holder.personId}`);
+      if (!member && !holderSignup && !existingLead && (!person || person.role === 'member')) {
         notes.push({ reason: 'person_not_found', session: 'Camp pass', date: holder.week });
         continue;
       }
@@ -1946,7 +2151,8 @@ export function planRegistrations(input: {
           locationId: school.locationId,
           sessionRef: week.sessionRef,
           memberId: member?.crmId || null,
-          leadId: member ? null : (existingLead?.crmId || `lead:${school.locationId}:${holder.personId}`),
+          memberKey: holderSignup ? holder.personId : '',
+          leadId: member || holderSignup ? null : (existingLead?.crmId || `lead:${school.locationId}:${holder.personId}`),
           familyId: member?.familyId || null,
           status: 'registered',
           bookedAt: `${week.startsOn} ${week.startTime}`,
@@ -1964,7 +2170,7 @@ export function planRegistrations(input: {
         registrations.push(added);
         derivedRegistrations += 1;
         notes.push({ reason: 'camp_pass_week', session: week.name, date: week.startsOn });
-        if (!member && person && person.role !== 'member') {
+        if (!member && !holderSignup && person && person.role !== 'member') {
           const key = `reglead:${school.locationId}:${holder.personId}`;
           if (!leadWrites.has(key) && !existingLead) {
             leadWrites.set(key, {
@@ -2016,13 +2222,15 @@ export function planRegistrations(input: {
     const hostBooked = group.find(row => row.personId === host.personId);
     const amount = host.payment ? host.payment.amountCents : (slotRow.schedule.nonMemberPriceCents || slotRow.schedule.priceCents);
     const hostPayStatus: 'paid' | 'unpaid' = host.payment ? 'paid' : 'unpaid';
-    const matches = (input.context.packages || []).filter(pkg => pkg.locationId === locationId && pkg.priceCents === amount);
-    if (matches.length !== 1) {
-      notes.push({ reason: matches.length === 0 ? 'package_unmatched' : 'package_ambiguous', session: slotRow.session, date });
+    const matched = matchPartyPackage(input.context.packages || [], locationId, amount, slotRow.schedule.packageName || '');
+    if (!matched.packageId) {
+      notes.push({ reason: matched.note || 'package_unmatched', session: slotRow.session, date });
       continue;
     }
+    if (matched.note) notes.push({ reason: matched.note, session: slotRow.session, date });
     const person = roster.get(`${locationId}:${host.personId}`);
     const hostMember = members.get(host.personId) || hostBooked?.member || null;
+    const hostSignup = memberWrites.get(`${locationId}:${host.personId}`);
     const key = partySlotRef(locationId, date, time);
     partySlots.push({
       key, locationId, date, time, end: slotRow.schedule.end,
@@ -2031,10 +2239,11 @@ export function planRegistrations(input: {
     const guests = group.filter(row => row.personId !== host.personId);
     partyBookings.push({
       key,
-      packageId: matches[0].id,
+      packageId: matched.packageId,
       locationId,
       memberId: hostMember?.crmId || null,
-      leadKey: hostMember ? null : `reglead:${locationId}:${host.personId}`,
+      memberKey: hostSignup ? host.personId : '',
+      leadKey: hostMember || hostSignup ? null : `reglead:${locationId}:${host.personId}`,
       hostName: person?.guardianName || 'Host',
       hostEmail: person?.email || '',
       childName: person?.childName || person?.guardianName || 'Student',
@@ -2043,7 +2252,7 @@ export function planRegistrations(input: {
       totalCents: amount,
       importedPaymentId: host.payment?.importedPaymentId || null,
       paymentStatus: hostPayStatus,
-      signature: JSON.stringify([matches[0].id, amount, host.payment?.importedPaymentId || null, Math.max(1, guests.length), hostPayStatus]),
+      signature: JSON.stringify([matched.packageId, amount, host.payment?.importedPaymentId || null, Math.max(1, guests.length), hostPayStatus]),
     });
     for (const guest of guests) {
       const guestPerson = roster.get(`${locationId}:${guest.personId}`);
@@ -2065,20 +2274,35 @@ export function planRegistrations(input: {
       });
     }
   }
+  const academyMembers = [
+    ...input.context.members.map(row => ({ personId: row.personId, familyId: row.familyId })),
+    ...[...memberWrites.values()]
+      .filter(row => !input.context.members.some(member => member.personId === row.personId))
+      .map(row => ({ personId: row.personId, familyId: `signup:${row.personId}` })),
+  ];
   const feeAcademy = input.movementAcademy?.termStart && input.movementAcademy.termEnd
     ? movementEnrollments({
       rows: input.movementAcademy.rows,
       termStart: input.movementAcademy.termStart,
       termEnd: input.movementAcademy.termEnd,
-      members: input.context.members.map(row => ({ personId: row.personId, familyId: row.familyId })),
+      members: academyMembers,
     })
-    : { plans: [], memberships: [], skipped: [] as { reason: string }[] };
-  const rosterAcademy = input.movementAcademy?.roster?.length
+    : { plans: [], memberships: [], skipped: [] as { reason: string; plan?: string }[] };
+  const rosterRows = (input.movementAcademy?.roster || []).map(row => {
+    const person = roster.get(`${row.locationId}:${row.personId}`);
+    return {
+      ...row,
+      age: row.age || person?.age || '',
+      dob: row.dob || person?.dob || '',
+      name: row.name || person?.childName || person?.guardianName || '',
+    };
+  });
+  const rosterAcademy = rosterRows.length
     ? movementRosterEnrollments({
-      rows: input.movementAcademy.roster,
-      defaultStart: input.movementAcademy.termStart,
-      defaultEnd: input.movementAcademy.termEnd,
-      members: input.context.members.map(row => ({ personId: row.personId, familyId: row.familyId })),
+      rows: rosterRows,
+      defaultStart: input.movementAcademy?.termStart || '',
+      defaultEnd: input.movementAcademy?.termEnd || '',
+      members: academyMembers,
       payments: input.schools.flatMap(school => school.payments.map(pay => ({
         personId: pay.memberId,
         paidOn: pay.paidOn,
@@ -2088,27 +2312,41 @@ export function planRegistrations(input: {
         ref: pay.ref,
       }))),
     })
-    : { plans: [], memberships: [], skipped: [] as { reason: string; paymentRef?: string }[] };
+    : { plans: [], memberships: [], skipped: [] as { reason: string; plan?: string }[] };
   const academy = {
     plans: [...feeAcademy.plans, ...rosterAcademy.plans.filter(plan => !feeAcademy.plans.some(existing => existing.key === plan.key))],
     memberships: [...feeAcademy.memberships, ...rosterAcademy.memberships],
     skipped: [...feeAcademy.skipped, ...rosterAcademy.skipped],
   };
-  for (const skip of academy.skipped) notes.push({ reason: skip.reason, session: 'Movement Academy', date: '' });
+  for (const skip of academy.skipped) {
+    const planName = 'plan' in skip && typeof skip.plan === 'string' ? skip.plan : '';
+    notes.push({
+      reason: skip.reason,
+      session: skip.reason === 'unpriced_plan' && planName ? planName : 'Movement Academy',
+      date: '',
+    });
+  }
   for (const row of rosterAcademy.memberships) {
     if (row.paymentRef) notes.push({ reason: 'ma_payment_matched', session: 'Movement Academy', date: row.startedOn });
   }
-  const maMemberships: MaMembershipWrite[] = academy.memberships.map(row => ({
-    key: row.key,
-    planKey: row.planKey,
-    memberId: input.context.members.find(member => member.personId === row.personId)?.crmId || '',
-    familyId: row.familyId,
-    locationId: row.locationId,
-    startedOn: row.startedOn,
-    endsOn: row.endsOn,
-    label: row.label,
-    signature: row.signature,
-  })).filter(row => row.memberId);
+  const maMemberships: MaMembershipWrite[] = academy.memberships.flatMap(row => {
+    const known = input.context.members.find(member => member.personId === row.personId);
+    const created = [...memberWrites.values()].some(member => member.personId === row.personId);
+    if (!known && !created) return [];
+    const familyId = known?.familyId && /^[0-9a-f-]{36}$/i.test(known.familyId) ? known.familyId : '';
+    return [{
+      key: row.key,
+      planKey: row.planKey,
+      memberId: known?.crmId || '',
+      memberKey: row.personId,
+      familyId,
+      locationId: row.locationId,
+      startedOn: row.startedOn,
+      endsOn: row.endsOn,
+      label: row.label,
+      signature: row.signature,
+    }];
+  });
 
   return {
     batch: input.batch,
@@ -2143,6 +2381,7 @@ export function planRegistrations(input: {
     partyRsvps,
     maPlans: academy.plans,
     maMemberships,
+    members: [...memberWrites.values()],
   };
 }
 
@@ -2286,6 +2525,68 @@ function leadLink(leadId: string | null): { direct: string | null; key: string |
 export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): Statement[] {
   const out: Statement[] = [];
   const batch = plan.batch;
+  for (const row of plan.members) {
+    const firebaseKey = `gymdesk_${row.personId}`;
+    const contactRef = `signup-contact:${row.locationId}:${row.personId}`;
+    out.push({
+      sql: `with existing as (
+          select m.id from members m
+          left join external_ids e on e.entity_id = m.id and e.system = 'gymdesk' and e.entity_type = 'member'
+          where m.firebase_student_key = $1 or e.value = $2
+          limit 1
+        ),
+        fam as (
+          insert into families (display_name)
+          select $3 where not exists (select 1 from existing)
+          returning id
+        ),
+        mem as (
+          insert into members (
+            family_id, location_id, first_name, last_name, birth_date, email, prospect_age,
+            status, firebase_student_key, brand, source, import_batch
+          )
+          select fam.id, $4, $5, $6, $7::date, $8, $9, 'active', $1, $10, 'gymdesk_website_signup', $11
+          from fam
+          returning id, family_id
+        ),
+        linked as (
+          insert into external_ids (entity_type, entity_id, system, value)
+          select 'member', mem.id, 'gymdesk', $2 from mem
+          returning entity_id
+        ),
+        contact as (
+          insert into member_contacts (
+            family_id, member_id, kind, first_name, last_name, phone, email, relationship, sort_order, gymdesk_ref
+          )
+          select mem.family_id, mem.id, 'other', $12, $13, $14, $15, 'guardian', 0, $16
+          from mem
+          where $12 <> '' and $13 <> ''
+            and not exists (select 1 from member_contacts existing where existing.gymdesk_ref = $16)
+          returning id
+        )
+        select id from mem
+        union all select entity_id from linked
+        union all select id from contact`,
+      params: [
+        firebaseKey,
+        row.personId,
+        row.familyName,
+        row.locationId,
+        row.firstName,
+        row.lastName,
+        row.birthDate,
+        row.email,
+        row.age,
+        row.locationId === 'goninjaW' || row.locationId === 'goninjaV' ? 'goninja' : 'lvlup',
+        batch,
+        row.guardianFirst,
+        row.guardianLast,
+        row.phone,
+        row.guardianEmail,
+        contactRef,
+      ],
+    });
+  }
   for (const row of [...diff.templates.insert, ...diff.templates.update]) {
     if (diff.templates.insert.includes(row)) {
       out.push({
@@ -2413,7 +2714,8 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
       sql: `insert into bookings (
         session_id, kind, member_id, lead_id, status, source, gymdesk_ref, booked_at, recurrence_group, import_batch
       )
-      select s.id, $3::booking_kind, $4::uuid,
+      select s.id, $3::booking_kind,
+        coalesce($4::uuid, (select entity_id from external_ids where system = 'gymdesk' and entity_type = 'member' and value = nullif($12, ''))),
         coalesce($5::uuid, (select entity_id from external_ids where system = 'gymdesk' and entity_type = 'lead' and value = $6)),
         $7, 'gymdesk_import', $8, ($9::timestamp at time zone 'America/Chicago'), $10, $11
       from class_sessions s
@@ -2421,7 +2723,7 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
       on conflict (gymdesk_ref) where gymdesk_ref is not null
       do update set status = excluded.status, booked_at = excluded.booked_at,
         recurrence_group = excluded.recurrence_group, import_batch = excluded.import_batch`,
-      params: [row.locationId, row.sessionRef, row.kind, row.memberId, lead.direct, lead.key, row.status, row.ref, row.bookedAt, row.recurrenceGroup, batch],
+      params: [row.locationId, row.sessionRef, row.kind, row.memberId, lead.direct, lead.key, row.status, row.ref, row.bookedAt, row.recurrenceGroup, batch, row.memberKey || ''],
     });
   }
   for (const row of [...diff.registrations.insert, ...diff.registrations.update]) {
@@ -2433,9 +2735,10 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
       )
       select e.id,
         (select o.id from event_offers o where o.event_id = e.id order by o.id limit 1),
-        $3::uuid,
+        coalesce($3::uuid, (select entity_id from external_ids where system = 'gymdesk' and entity_type = 'member' and value = nullif($16, ''))),
         coalesce($4::uuid, (select entity_id from external_ids where system = 'gymdesk' and entity_type = 'lead' and value = $5)),
-        $6::uuid, $7, 'gymdesk_import', $8, ($9::timestamp at time zone 'America/Chicago'),
+        coalesce($6::uuid, (select m.family_id from members m join external_ids em on em.entity_id = m.id and em.system = 'gymdesk' and em.entity_type = 'member' and em.value = nullif($16, ''))),
+        $7, 'gymdesk_import', $8, ($9::timestamp at time zone 'America/Chicago'),
         $10, $11, $12::date, $13::uuid, $14, $15
       from events e
       where e.location_id = $1 and e.gymdesk_session_ref = $2
@@ -2443,7 +2746,7 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
       do update set status = excluded.status, offer_id = excluded.offer_id, amount_paid_cents = excluded.amount_paid_cents,
         payment_status = excluded.payment_status, paid_on = excluded.paid_on, imported_payment_id = excluded.imported_payment_id,
         waitlist_position = excluded.waitlist_position, import_batch = excluded.import_batch, registered_at = excluded.registered_at`,
-      params: [row.locationId, row.sessionRef, row.memberId, lead.direct, lead.key, row.familyId, row.status, row.ref, row.bookedAt, row.amountPaidCents, row.paymentStatus, row.paidOn, row.importedPaymentId, row.waitlistPosition, batch],
+      params: [row.locationId, row.sessionRef, row.memberId, lead.direct, lead.key, row.familyId, row.status, row.ref, row.bookedAt, row.amountPaidCents, row.paymentStatus, row.paidOn, row.importedPaymentId, row.waitlistPosition, batch, row.memberKey || ''],
     });
   }
   for (const row of diff.testingEvents.insert) {
@@ -2494,14 +2797,15 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
         )
         select s.id, $2::uuid, $1,
           case when $3 = '' then null else (select entity_id from external_ids where system = 'gymdesk' and entity_type = 'lead' and value = $3) end,
-          $4::uuid, $5, $6, $7, $8, $9, 'booked', $14, false, $10, $11, $11,
+          coalesce($4::uuid, (select entity_id from external_ids where system = 'gymdesk' and entity_type = 'member' and value = nullif($15, ''))),
+          $5, $6, $7, $8, $9, 'booked', $14, false, $10, $11, $11,
           'gymdesk_import', $10, $12, $13::uuid, 'goninja'
         from party_slots s
         where s.location_id = $1 and s.gymdesk_ref = $10
         on conflict (gymdesk_ref) where gymdesk_ref is not null
         do update set total_cents = excluded.total_cents, subtotal_cents = excluded.subtotal_cents,
           payment_status = excluded.payment_status, charged = false, guest_count = excluded.guest_count, import_batch = excluded.import_batch`,
-      params: [row.locationId, row.packageId, row.leadKey || '', row.memberId, row.hostName, row.hostEmail, row.childName, row.childAge, row.guestCount, row.key, row.totalCents, batch, row.importedPaymentId, row.paymentStatus],
+      params: [row.locationId, row.packageId, row.leadKey || '', row.memberId, row.hostName, row.hostEmail, row.childName, row.childAge, row.guestCount, row.key, row.totalCents, batch, row.importedPaymentId, row.paymentStatus, row.memberKey || ''],
     });
   }
   for (const row of diff.partyRsvps.insert) {
@@ -2534,19 +2838,27 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
           family_id, location_id, plan_id, status, biller, started_on, anchor_on, ends_on, next_bill_on,
           prepaid, paid_through_on, rollover_enabled, manual_payment, gymdesk_ref, import_batch, class_label
         )
-        select $1::uuid, $2, e.entity_id, 'active', 'gymdesk', $3::date, $3::date, $4::date, null,
+        select coalesce(nullif($1, '')::uuid, m.family_id), $2, e.entity_id, 'active', 'gymdesk', $3::date, $3::date, $4::date, null,
           true, $4::date, false, true, $5, $6, $7
         from external_ids e
+        join members m on m.id = coalesce(
+          nullif($9, '')::uuid,
+          (select em.entity_id from external_ids em where em.system = 'gymdesk' and em.entity_type = 'member' and em.value = nullif($10, ''))
+        )
         where e.system = 'gymdesk' and e.entity_type = 'plan' and e.value = $8
         on conflict (gymdesk_ref) where gymdesk_ref is not null
         do update set ends_on = excluded.ends_on, class_label = excluded.class_label, import_batch = excluded.import_batch`,
-      params: [row.familyId, row.locationId, row.startedOn, row.endsOn, row.key, batch, row.label, row.planKey],
+      params: [row.familyId, row.locationId, row.startedOn, row.endsOn, row.key, batch, row.label, row.planKey, row.memberId, row.memberKey || ''],
     });
     out.push({
       sql: `insert into membership_members (membership_id, member_id)
-        select id, $2::uuid from memberships where gymdesk_ref = $1
+        select id, coalesce(
+          nullif($2, '')::uuid,
+          (select entity_id from external_ids where system = 'gymdesk' and entity_type = 'member' and value = nullif($3, ''))
+        )
+        from memberships where gymdesk_ref = $1
         on conflict do nothing`,
-      params: [row.key, row.memberId],
+      params: [row.key, row.memberId, row.memberKey || ''],
     });
   }
   return out;
@@ -2836,6 +3148,14 @@ export async function loadContext(pool: Sql, schools: SchoolExport[]): Promise<I
       [locations],
     )
     : { rows: [] };
+  const packageRows = locations.length
+    ? await pool.query(
+      `select id::text as id, location_id, name, price_cents
+       from party_packages
+       where location_id = any($1::text[]) and active = true`,
+      [locations],
+    )
+    : { rows: [] };
   return {
     members,
     leads,
@@ -2843,6 +3163,12 @@ export async function loadContext(pool: Sql, schools: SchoolExport[]): Promise<I
       id: text(row.id),
       gymdeskRef: text(row.gymdesk_ref),
       amountCents: row.amount_cents == null ? null : num(row.amount_cents),
+    })),
+    packages: packageRows.rows.map(row => ({
+      id: text(row.id),
+      locationId: text(row.location_id),
+      name: text(row.name),
+      priceCents: num(row.price_cents),
     })),
   };
 }
@@ -2894,6 +3220,9 @@ export type PublicReport = {
   messages: 0;
   partyBookings: number;
   maMemberships: number;
+  membersCreated: number;
+  unpricedPlans: string[];
+  sessionExceptions: { reason: string; sessionId: string }[];
 };
 
 export function publicReport(plan: RegistrationPlan, write: { inserted: number; updated: number; unchanged: number } | null): PublicReport {
@@ -2939,6 +3268,11 @@ export function publicReport(plan: RegistrationPlan, write: { inserted: number; 
     messages: 0,
     partyBookings: plan.partyBookings.length,
     maMemberships: plan.maMemberships.length,
+    membersCreated: plan.members.length,
+    unpricedPlans: [...new Set(plan.notes.filter(note => note.reason === 'unpriced_plan').map(note => note.session))].sort(),
+    sessionExceptions: plan.rowExceptions
+      .filter(row => row.reason === 'session_not_in_schedule')
+      .map(row => ({ reason: row.reason, sessionId: row.sessionId || '' })),
   };
 }
 
