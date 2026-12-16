@@ -1436,13 +1436,13 @@ function contactEmail(value: string): string | null {
   const email = String(value || '').trim().toLowerCase();
   if (email.length < 3 || email.length > 200) return null;
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return null;
-  if (/tel:|sms:/i.test(email)) return null;
+  if (UNSAFE_LINK.test(email)) return null;
   return email;
 }
 
 function contactPhone(value: string): string | null {
   const phone = String(value || '').trim().slice(0, 40);
-  if (!phone || /tel:|sms:/i.test(phone)) return null;
+  if (!phone || UNSAFE_LINK.test(phone)) return null;
   return phone;
 }
 
