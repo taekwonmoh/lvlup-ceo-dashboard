@@ -58,7 +58,14 @@ It does not remove rows, and it does not write `member_belt_status`.
 
 ## Midterms
 
-Migration 142 adds `black_belt_progress`, `black_belt_midterms`, and `black_belt_link_review`. The reader GETs `students.json` on `lvlup-members-app-default-rtdb.firebaseio.com` and does not write Firebase. A node links by GymDesk id (`members.firebase_student_key = gymdesk_<id>`), otherwise by one exact name and school. Unmatched, ambiguous, missing school, missing name, and an unknown belt rank go to the review list and are not linked.
+Migration 142 adds `black_belt_progress`, `black_belt_midterms`, and `black_belt_link_review`. The reader GETs `students.json` on `lvlup-members-app-default-rtdb.firebaseio.com` and does not write Firebase. A node links by GymDesk id (`members.firebase_student_key = gymdesk_<id>`), otherwise by one exact name and school.
+
+A tracker node with no school is Waunakee. `crm/src/midterm-match-config.ts` is the checked-in list the script and `POST /v1/midterm-refresh` both use. It stores names and canonical school ids only.
+
+- School by name: Heather Lee Nilles and Mario Sanchez match at Verona. That school replaces a blank school and a school already on the node. The roster name uses the tracker split: the last word is the surname (`Heather Lee` + `Nilles`).
+- First-name aliases, same last name: tracker Emily Smith matches member Em Smith, and tracker Andy Roszkowski matches member Andrew Roszkowski. The alias does not run backwards. Two members at that school, one under each spelling, stay ambiguous.
+
+`bb.archived` marks a former student. Those nodes are not linked. They are not inserted into `black_belt_link_review`: migration 142's reason check is `unmatched`, `ambiguous`, `no_school`, `no_name`, and `unknown_rank`, and a former student is not a link to resolve. The dry-run report counts them as `skipped_archived` and does not list them as unmatched. `--commit` clears an open review row for that source key, so a node that used to be unmatched does not stay open. An unrecognized school string, a missing name, an ambiguous name, an unknown belt rank, and a name that still matches nobody stay on the review list and are not linked.
 
 ```
 POST /v1/midterm-refresh
@@ -75,6 +82,41 @@ CRM_TEST_DATABASE_URL='postgresql://...@db.fzsnmkcayqhwsvicwppb.supabase.co:5432
 ```
 
 `--firebase-url https://lvlup-members-app-default-rtdb.firebaseio.com` reads with GET. Put the database secret in `FIREBASE_DATABASE_SECRET`, not in the command. `--commit` upserts progress by `source_key`, inserts a midterm by `entry_hash`, clears `superseded_at` if that hash returns, and sets `superseded_at` when a hash leaves the snapshot. A second night with the same snapshot inserts nothing new. Staff read `GET /v1/members/<uuid>/black-belt` (points and the last midterm). That read is not behind the refresh flag.
+
+A fixture dry-run (no database, no Firebase) reports the new reason beside the existing review reasons. Five nodes linked: a blank school at Waunakee, Heather Lee Nilles and Mario Sanchez at Verona, Emily Smith to Em Smith, and Andy Roszkowski to Andrew Roszkowski. Two archived nodes, including one with a GymDesk id, are `skipped_archived` and are absent from `review`.
+
+```json
+{
+  "dryRun": true,
+  "written": false,
+  "nodes": 10,
+  "linked": 5,
+  "review": [
+    { "sourceKey": "bb_ambiguous", "reason": "ambiguous", "locationId": "waunakee", "candidateCount": 2 },
+    { "sourceKey": "bb_bad_school", "reason": "no_school", "locationId": "", "candidateCount": 0 },
+    { "sourceKey": "bb_unmatched", "reason": "unmatched", "locationId": "waunakee", "candidateCount": 0 }
+  ],
+  "reviewCount": 3,
+  "unmatchedActive": 1,
+  "skippedArchived": 2,
+  "skipped": [
+    { "sourceKey": "bb_archived_id", "reason": "skipped_archived", "locationId": "waunakee" },
+    { "sourceKey": "bb_former", "reason": "skipped_archived", "locationId": "waunakee" }
+  ],
+  "reasons": {
+    "unmatched": 1,
+    "ambiguous": 1,
+    "no_school": 1,
+    "no_name": 0,
+    "unknown_rank": 0,
+    "skipped_archived": 2
+  },
+  "inserts": 1,
+  "restores": 0,
+  "supersede": 0,
+  "invalidEntries": 0
+}
+```
 
 ## Legacy levels and collars
 

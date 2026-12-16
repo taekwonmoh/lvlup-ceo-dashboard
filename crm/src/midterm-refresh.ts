@@ -2,9 +2,13 @@
  * Black belt midterms from the staff dashboard Firebase tracker.
  *
  * Read-only GET of students/{key}/bb. Match a node by GymDesk id, then by a
- * unique name and school. Anything else stays on the review list and is not
- * linked. Re-running inserts new entry hashes, restores a hash that came back,
- * and stamps superseded_at on a hash that left the snapshot. Rows are not removed.
+ * unique name and school. A node with no school is Waunakee. Name overrides
+ * and first-name aliases live in midterm-match-config.ts. An archived tracker
+ * node (bb.archived, a former student) is counted as skipped_archived. It is
+ * not linked and it is not inserted into black_belt_link_review. Anything else
+ * stays on the review list and is not linked. Re-running inserts new entry
+ * hashes, restores a hash that came back, and stamps superseded_at on a hash
+ * that left the snapshot. Rows are not removed.
  *
  * Dry-run unless commit is requested. The same project-ref guard as the rank
  * refresh applies. No Worker var is added; the route stays off until
@@ -15,6 +19,7 @@ import { CrmError } from './errors.ts';
 import { findCardPayload } from './card-guard.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 import { assertRefreshProject, rankRefreshEnabled, type RankRefreshEnv } from './rank-refresh.ts';
+import { MIDTERM_MATCH_CONFIG, type MidtermMatchConfig } from './midterm-match-config.ts';
 import type { Actor } from './auth.ts';
 
 export const FIREBASE_STUDENTS_HOST = 'lvlup-members-app-default-rtdb.firebaseio.com';
@@ -61,6 +66,8 @@ export type MidtermNode = {
   firstName: string;
   lastName: string;
   locationId: string;
+  /** True when the tracker node had no school field. An unrecognized school is false. */
+  schoolMissing: boolean;
   bbRank: string;
   canonicalRankId: string | null;
   rankStartOn: string | null;
@@ -87,11 +94,20 @@ export type CrmMidtermPerson = {
 
 export type ReviewReason = 'unmatched' | 'ambiguous' | 'no_school' | 'no_name' | 'unknown_rank';
 
+/** Report-only. Not a black_belt_link_review reason. */
+export type SkippedReason = 'skipped_archived';
+
 export type MidtermReview = {
   sourceKey: string;
   reason: ReviewReason;
   locationId: string;
   candidateCount: number;
+};
+
+export type MidtermSkip = {
+  sourceKey: string;
+  reason: SkippedReason;
+  locationId: string;
 };
 
 export type StoredMidterm = {
@@ -104,6 +120,7 @@ export type MidtermPlan = {
   nodes: number;
   linked: number;
   review: MidtermReview[];
+  skipped: MidtermSkip[];
   inserts: { memberId: string; sourceKey: string; entry: MidtermEntry }[];
   restores: { memberId: string; entryHash: string }[];
   supersede: { memberId: string; entryHash: string }[];
@@ -124,9 +141,38 @@ function text(value: unknown, max: number): string {
   return String(value == null ? '' : value).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max);
 }
 
+function normName(value: string): string {
+  return value.toLowerCase().replace(/[^a-z]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 function nameKey(first: string, last: string): string {
-  const norm = (value: string) => value.toLowerCase().replace(/[^a-z]+/g, ' ').replace(/\s+/g, ' ').trim();
-  return `${norm(first)}\0${norm(last)}`;
+  return `${normName(first)}\0${normName(last)}`;
+}
+
+function effectiveSchool(node: MidtermNode, config: MidtermMatchConfig): string {
+  const full = normName(`${node.firstName} ${node.lastName}`);
+  if (full) {
+    for (const row of config.schoolOverrides) {
+      if (normName(row.name) !== full) continue;
+      const school = schoolOf(row.school);
+      if (school) return school;
+    }
+  }
+  if (node.locationId) return node.locationId;
+  if (node.schoolMissing) return schoolOf(config.defaultSchool) || 'waunakee';
+  return '';
+}
+
+function candidateNameKeys(first: string, last: string, config: MidtermMatchConfig): string[] {
+  const keys = [nameKey(first, last)];
+  const firstNorm = normName(first);
+  const lastNorm = normName(last);
+  for (const alias of config.firstNameAliases) {
+    if (normName(alias.tracker) === firstNorm && normName(alias.last) === lastNorm) {
+      keys.push(nameKey(alias.member, last));
+    }
+  }
+  return [...new Set(keys)];
 }
 
 function schoolOf(value: unknown): string {
@@ -258,6 +304,8 @@ export function parseStudentsPayload(payload: unknown): MidtermNode[] {
       12,
     );
     const rank = bbRankOf(bb.rank);
+    const rawSchool = student.school ?? student.location ?? student.loc ?? bb.school;
+    const schoolMissing = rawSchool == null || text(rawSchool, 80) === '';
     const entries: MidtermEntry[] = [];
     let invalidEntries = 0;
     for (const item of listOf(bb.midterms)) {
@@ -274,7 +322,8 @@ export function parseStudentsPayload(payload: unknown): MidtermNode[] {
       gymdeskId: /^\d{1,12}$/.test(gymdeskId) ? gymdeskId : '',
       firstName,
       lastName,
-      locationId: schoolOf(student.school ?? student.location ?? student.loc ?? bb.school),
+      locationId: schoolMissing ? '' : schoolOf(rawSchool),
+      schoolMissing,
       bbRank: rank.bbRank,
       canonicalRankId: rank.canonicalRankId,
       rankStartOn: dateOf(bb.rankStartDate ?? bb.rank_start_date ?? bb.startDate),
@@ -294,9 +343,33 @@ export function parseStudentsPayload(payload: unknown): MidtermNode[] {
   return nodes;
 }
 
-export function matchBlackBelts(nodes: MidtermNode[], people: CrmMidtermPerson[]): {
+function peopleNamed(
+  first: string,
+  last: string,
+  locationId: string,
+  byName: Map<string, CrmMidtermPerson[]>,
+  config: MidtermMatchConfig,
+): CrmMidtermPerson[] {
+  const seen = new Set<string>();
+  const hits: CrmMidtermPerson[] = [];
+  for (const key of candidateNameKeys(first, last, config)) {
+    for (const person of byName.get(`${key}\0${locationId}`) || []) {
+      if (seen.has(person.id)) continue;
+      seen.add(person.id);
+      hits.push(person);
+    }
+  }
+  return hits;
+}
+
+export function matchBlackBelts(
+  nodes: MidtermNode[],
+  people: CrmMidtermPerson[],
+  config: MidtermMatchConfig = MIDTERM_MATCH_CONFIG,
+): {
   links: { node: MidtermNode; memberId: string }[];
   review: MidtermReview[];
+  skipped: MidtermSkip[];
 } {
   const byGymdesk = new Map<string, CrmMidtermPerson[]>();
   const byName = new Map<string, CrmMidtermPerson[]>();
@@ -316,32 +389,38 @@ export function matchBlackBelts(nodes: MidtermNode[], people: CrmMidtermPerson[]
 
   const preliminary: { node: MidtermNode; memberId: string }[] = [];
   const review: MidtermReview[] = [];
+  const skipped: MidtermSkip[] = [];
   for (const node of nodes) {
+    const locationId = effectiveSchool(node, config);
+    if (node.archived) {
+      skipped.push({ sourceKey: node.sourceKey, reason: 'skipped_archived', locationId });
+      continue;
+    }
     if (node.gymdeskId) {
       const hits = byGymdesk.get(node.gymdeskId) || [];
       if (hits.length === 1) preliminary.push({ node, memberId: hits[0].id });
       else review.push({
         sourceKey: node.sourceKey,
         reason: hits.length > 1 ? 'ambiguous' : 'unmatched',
-        locationId: node.locationId,
+        locationId,
         candidateCount: hits.length,
       });
       continue;
     }
     if (!node.firstName || !node.lastName) {
-      review.push({ sourceKey: node.sourceKey, reason: 'no_name', locationId: node.locationId, candidateCount: 0 });
+      review.push({ sourceKey: node.sourceKey, reason: 'no_name', locationId, candidateCount: 0 });
       continue;
     }
-    if (!node.locationId) {
+    if (!locationId) {
       review.push({ sourceKey: node.sourceKey, reason: 'no_school', locationId: '', candidateCount: 0 });
       continue;
     }
-    const hits = byName.get(`${nameKey(node.firstName, node.lastName)}\0${node.locationId}`) || [];
+    const hits = peopleNamed(node.firstName, node.lastName, locationId, byName, config);
     if (hits.length === 1) preliminary.push({ node, memberId: hits[0].id });
     else review.push({
       sourceKey: node.sourceKey,
       reason: hits.length > 1 ? 'ambiguous' : 'unmatched',
-      locationId: node.locationId,
+      locationId,
       candidateCount: hits.length,
     });
   }
@@ -362,30 +441,33 @@ export function matchBlackBelts(nodes: MidtermNode[], people: CrmMidtermPerson[]
       review.push({
         sourceKey: link.node.sourceKey,
         reason: 'ambiguous',
-        locationId: link.node.locationId,
+        locationId: effectiveSchool(link.node, config),
         candidateCount: group.length,
       });
     }
   }
   review.sort((a, b) => a.sourceKey.localeCompare(b.sourceKey));
+  skipped.sort((a, b) => a.sourceKey.localeCompare(b.sourceKey));
   links.sort((a, b) => a.node.sourceKey.localeCompare(b.node.sourceKey));
-  return { links, review };
+  return { links, review, skipped };
 }
 
 export function planMidterms(
   nodes: MidtermNode[],
   people: CrmMidtermPerson[],
   existing: StoredMidterm[],
+  config: MidtermMatchConfig = MIDTERM_MATCH_CONFIG,
 ): MidtermPlan {
-  const matched = matchBlackBelts(nodes, people);
+  const matched = matchBlackBelts(nodes, people, config);
   const review = matched.review.slice();
+  const skipped = matched.skipped.slice();
   const links: { node: MidtermNode; memberId: string }[] = [];
   for (const link of matched.links) {
     if (!link.node.canonicalRankId || !BB_RANKS.has(link.node.bbRank)) {
       review.push({
         sourceKey: link.node.sourceKey,
         reason: 'unknown_rank',
-        locationId: link.node.locationId,
+        locationId: effectiveSchool(link.node, config),
         candidateCount: 1,
       });
       continue;
@@ -424,6 +506,7 @@ export function planMidterms(
     nodes: nodes.length,
     linked: links.length,
     review,
+    skipped,
     inserts,
     restores,
     supersede,
@@ -525,13 +608,16 @@ export async function applyMidterms(pool: SqlPool, plan: MidtermPlan): Promise<{
       );
       wrote.review += 1;
     }
-    const linkedKeys = plan.progress.map(row => row.sourceKey);
-    if (linkedKeys.length) {
+    const clearKeys = [...new Set([
+      ...plan.progress.map(row => row.sourceKey),
+      ...plan.skipped.map(row => row.sourceKey),
+    ])];
+    if (clearKeys.length) {
       await client.query(
         `update black_belt_link_review
             set cleared_at = now(), updated_at = now()
           where source_key = any($1::text[]) and cleared_at is null`,
-        [linkedKeys],
+        [clearKeys],
       );
     }
   });
@@ -539,6 +625,15 @@ export async function applyMidterms(pool: SqlPool, plan: MidtermPlan): Promise<{
 }
 
 export function midtermReport(plan: MidtermPlan, wrote: boolean) {
+  const reasonCount = (reason: ReviewReason) => plan.review.filter(row => row.reason === reason).length;
+  const reasons = {
+    unmatched: reasonCount('unmatched'),
+    ambiguous: reasonCount('ambiguous'),
+    no_school: reasonCount('no_school'),
+    no_name: reasonCount('no_name'),
+    unknown_rank: reasonCount('unknown_rank'),
+    skipped_archived: plan.skipped.length,
+  };
   return {
     dryRun: !wrote,
     written: wrote,
@@ -551,7 +646,14 @@ export function midtermReport(plan: MidtermPlan, wrote: boolean) {
       candidateCount: row.candidateCount,
     })),
     reviewCount: plan.review.length,
-    unmatchedActive: plan.review.filter(row => row.reason === 'unmatched').length,
+    unmatchedActive: reasons.unmatched,
+    skippedArchived: reasons.skipped_archived,
+    skipped: plan.skipped.map(row => ({
+      sourceKey: row.sourceKey,
+      reason: row.reason,
+      locationId: row.locationId,
+    })),
+    reasons,
     inserts: plan.inserts.length,
     restores: plan.restores.length,
     supersede: plan.supersede.length,
@@ -654,7 +756,7 @@ export async function handleMidtermRefresh(input: {
     const code = (err as { code?: string }).code;
     if (code !== '42P01') throw err;
   }
-  const plan = planMidterms(nodes, people, existing);
+  const plan = planMidterms(nodes, people, existing, MIDTERM_MATCH_CONFIG);
   if (input.body.commit !== true) {
     return { status: 200, body: midtermReport(plan, false) };
   }
