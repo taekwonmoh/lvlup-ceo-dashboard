@@ -11,6 +11,7 @@
  * An expired card is not used. A profile on another merchant is not used.
  */
 import {
+  afterschoolWeeklyRate,
   configuredDraftWeekday,
   isGoNinjaAfterschool,
   MERCHANT_ACCOUNTS,
@@ -119,6 +120,9 @@ export type DueMembership = {
   automaticRetries: number;
   ledgerPeriodOn: string | null;
   ledgerRetryOn: string | null;
+  /** True when this same child has an active or held LVLUP taekwondo membership. */
+  lvlupMartialArts?: boolean;
+  rateRule?: string | null;
 };
 
 export type LinkedSavedProfile = {
@@ -158,6 +162,8 @@ export type DueLine = {
   disposition: 'draft' | 'held' | 'skipped';
   reason: DueLineReason | null;
   retry: boolean;
+  rateCode: 'lvlup_member' | 'standard' | null;
+  rateNote: string | null;
 };
 
 export type DueBuildInput = {
@@ -204,40 +210,60 @@ function householdOff(listCents: number, place: number, rule: HouseholdDiscountR
   return Math.min(listCents, Math.round(listCents * Math.max(0, percent) / 100));
 }
 
+function pricedList(row: DueMembership): { listCents: number; rateCode: 'lvlup_member' | 'standard' | null; rateNote: string | null } {
+  const planName = (row.overridePlan || row.planName || '').trim();
+  const rate = afterschoolWeeklyRate({
+    locationId: row.locationId,
+    planName,
+    amountCents: row.amountCents,
+    overrideAmountCents: row.overrideAmountCents,
+    rateRule: row.rateRule || null,
+    lvlupMartialArts: row.lvlupMartialArts === true,
+  });
+  if (rate.rateCode) return rate;
+  const listCents = row.overrideAmountCents != null ? row.overrideAmountCents : row.amountCents;
+  return { listCents, rateCode: null, rateNote: null };
+}
+
 function priceMembership(row: DueMembership, place: number, input: DueBuildInput): {
   listCents: number;
   discountCents: number;
   tuitionCents: number;
   planName: string;
   cadence: string;
+  rateCode: 'lvlup_member' | 'standard' | null;
+  rateNote: string | null;
 } {
-  const listCents = row.overrideAmountCents != null ? row.overrideAmountCents : row.amountCents;
+  const chosen = pricedList(row);
+  const listCents = chosen.listCents;
   const planName = (row.overridePlan || row.planName || '').trim();
   const cadence = row.overrideCadence || row.billingCadence || row.planInterval || '';
+  const rateCode = chosen.rateCode;
+  const rateNote = chosen.rateNote;
   const goninja = row.locationId === 'goninjaW' || row.locationId === 'goninjaV';
   if (row.overrideAmountCents == null && row.discountBps > 0) {
     const tuitionCents = netTuitionCents(listCents, row.discountBps);
-    return { listCents, discountCents: Math.max(0, listCents - tuitionCents), tuitionCents, planName, cadence };
+    return { listCents, discountCents: Math.max(0, listCents - tuitionCents), tuitionCents, planName, cadence, rateCode, rateNote };
   }
   if (goninja) {
     const rule = householdRuleFor(input.householdRules, row);
     if (rule) {
       const discountCents = householdOff(listCents, place, rule);
-      return { listCents, discountCents, tuitionCents: listCents - discountCents, planName, cadence };
+      return { listCents, discountCents, tuitionCents: listCents - discountCents, planName, cadence, rateCode, rateNote };
     }
   } else {
     const rule = familyRuleFor(input.familyRules, row.locationId);
     if (rule && place + 1 >= rule.startsAtMember) {
       const discountCents = Math.min(listCents, Math.round(listCents * rule.percentOff / 100));
-      return { listCents, discountCents, tuitionCents: listCents - discountCents, planName, cadence };
+      return { listCents, discountCents, tuitionCents: listCents - discountCents, planName, cadence, rateCode, rateNote };
     }
   }
-  return { listCents, discountCents: 0, tuitionCents: listCents, planName, cadence };
+  return { listCents, discountCents: 0, tuitionCents: listCents, planName, cadence, rateCode, rateNote };
 }
 
-/** List price before the sibling discount. An override replaces the plan amount. */
+/** List price before the sibling discount. The after-school rate is chosen first. */
 function basePriceCents(row: DueMembership): number {
-  return row.overrideAmountCents != null ? row.overrideAmountCents : row.amountCents;
+  return pricedList(row).listCents;
 }
 
 /**
@@ -415,6 +441,8 @@ export function buildDueDrafts(input: DueBuildInput): DueLine[] {
       disposition,
       reason,
       retry: retry && !regular,
+      rateCode: priced.rateCode,
+      rateNote: priced.rateNote,
     });
   }
   const drafts = pending.filter(line => line.disposition === 'draft')
@@ -521,6 +549,8 @@ function mapMembership(row: Record<string, unknown>): DueMembership {
     automaticRetries: int(row.automatic_retries),
     ledgerPeriodOn: day(row.ledger_period_on),
     ledgerRetryOn: day(row.ledger_retry_on),
+    lvlupMartialArts: row.lvlup_martial_arts === true,
+    rateRule: row.rate_rule == null ? null : String(row.rate_rule),
   };
 }
 
@@ -560,6 +590,19 @@ async function loadMemberships(client: Queryable, schools: string[]): Promise<Du
             p.program::text as program,
             p.amount_cents,
             p.interval::text as plan_interval,
+            p.rate_rule,
+            exists (
+              select 1
+                from membership_members self_link
+                join membership_members other_link on other_link.member_id = self_link.member_id
+                join memberships other_ms on other_ms.id = other_link.membership_id
+                join plans other_plan on other_plan.id = other_ms.plan_id
+               where self_link.membership_id = ms.id
+                 and other_ms.id <> ms.id
+                 and other_ms.status::text in ('active', 'hold')
+                 and other_ms.location_id in ('waunakee', 'eastmad', 'verona', 'deforest')
+                 and other_plan.program::text = 'taekwondo'
+            ) as lvlup_martial_arts,
             ov.amount_cents as override_amount_cents,
             nullif(ov.plan_name, '') as override_plan,
             ov.billing_cadence as override_cadence,
@@ -753,8 +796,8 @@ async function persistRun(client: Queryable, report: DueBillingReport): Promise<
       `insert into due_billing_lines
          (run_id, membership_id, family_id, member_ref, location_id, merchant_location_id,
           plan_name, billing_on, list_cents, discount_cents, tuition_cents, fee_cents, total_cents,
-          method_type, payment_profile_ref, disposition, reason, retry, fallback_from)
-       values ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8::date, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
+          method_type, payment_profile_ref, disposition, reason, retry, fallback_from, rate_code, rate_note)
+       values ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8::date, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
       [
         runId,
         line.membershipId,
@@ -775,6 +818,8 @@ async function persistRun(client: Queryable, report: DueBillingReport): Promise<
         line.reason,
         line.retry,
         line.fallbackFrom,
+        line.rateCode,
+        line.rateNote,
       ],
     );
   }

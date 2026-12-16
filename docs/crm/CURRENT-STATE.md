@@ -166,3 +166,7 @@ Row Level Security is **off** on `public.users`, `public.drills`, `public.tourna
 3. Staff can see membership counts, collected tuition, and the hold queue.
 4. A draft hits the same school’s merchant account, against the existing CIM profile, for the period GymDesk has not already collected.
 5. ATA registration, Square pledges, and Stripe merch keep their current pipes until someone deliberately moves them.
+
+## Class and event registrations at cutover
+
+Upcoming GymDesk bookings are not in the CRM yet. `imported_bookings` is a history archive and is not a seat on `class_sessions`. The Dec 24 carry-over is [registrations-cutover.md](registrations-cutover.md): migration `144_registrations_import.sql` and `crm/scripts/registrations-import.ts`. It is dry-run by default, it does not add a Worker setting, and it does not create charges, invoices, ledger lines, checkouts, or messages. Past bookings stay in the archive. Do not apply the migration to `ywyvprxxtbosdfsydhrg` or `xxyndswrierztzdbjvrd` without an explicit approval.

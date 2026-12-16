@@ -1,0 +1,7 @@
+person_id,family_key,first_name,last_name
+person-member,fam-m,Casey,Sample
+person-sib-a,fam-s,Riley,Sample
+person-sib-b,fam-s,Jordan,Sample
+person-refund,fam-r,Avery,Sample
+person-pass,fam-p,Quinn,Sample
+person-nofamily,fam-n,Rowan,Sample

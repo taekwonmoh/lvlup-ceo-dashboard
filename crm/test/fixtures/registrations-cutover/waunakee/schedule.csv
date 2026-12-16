@@ -1,0 +1,13 @@
+session_id,schedule_id,name,instructor,date,start_time,end_time,capacity,waitlist_capacity,fee_mode,price,member_price,non_member_price,cancelled,program
+s-spar-1,sch-spar,Sparring Hour,Coach A,2026-12-28,16:30,17:30,10,2,members_free,0,0,0,no,taekwondo
+s-spar-2,sch-spar,Sparring Hour,Coach A,2027-01-04,16:30,17:30,10,2,members_free,0,0,0,no,taekwondo
+s-spar-3,sch-spar,Sparring Hour,Coach A,2027-01-11,16:30,17:30,10,2,members_free,0,0,0,no,taekwondo
+s-spar-4,sch-spar,Sparring Hour,Coach A,2027-01-18,16:30,17:30,10,2,members_free,0,0,0,no,taekwondo
+s-cup,sch-cup,Winter Cup Tournament,Coach A,2026-12-28,18:00,20:00,2,0,charge_everyone,40,40,50,no,taekwondo
+s-belt,sch-belt,Belt Testing,Coach A,2026-12-28,17:00,18:00,20,0,charge_everyone,45,45,45,no,taekwondo
+s-camp,sch-camp,No School Camp,Coach A,2026-12-29,09:00,15:00,10,0,charge_everyone,30,30,30,no,taekwondo
+s-party,sch-party,Birthday Party,Coach A,2026-12-30,15:00,17:00,8,0,free,0,0,0,no,taekwondo
+s-clinic,sch-clinic,Forms Clinic,Coach A,2027-01-06,18:00,19:00,12,4,free,0,0,0,no,taekwondo
+s-rsvp,sch-rsvp,Family RSVP,Coach A,2027-01-08,18:00,20:00,12,0,free,0,0,0,no,taekwondo
+s-mystery,sch-mystery,Mystery Meetup,Coach A,2027-01-09,12:00,13:00,,0,free,0,0,0,no,taekwondo
+s-holiday,,Holiday Class,Coach A,2026-12-28,10:00,11:00,10,0,free,0,0,0,yes,taekwondo

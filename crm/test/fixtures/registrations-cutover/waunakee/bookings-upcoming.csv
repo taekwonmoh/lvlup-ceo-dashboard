@@ -1,0 +1,24 @@
+School,Session,Date,Time,Instructor,Member ID,Lead ID,Booked On,Checked In,Source,Status,Type
+Waunakee,Sparring Hour,12/28/2026,4:30 PM,Coach A,person-member,,12/10/2026 9:00am,No,Manager,Booked,Member
+Waunakee,Sparring Hour,1/4/2027,4:30 PM,Coach A,person-member,,12/10/2026 9:00am,No,Manager,Booked,Member
+Waunakee,Sparring Hour,1/11/2027,4:30 PM,Coach A,person-member,,12/10/2026 9:00am,No,Manager,Booked,Member
+Waunakee,Sparring Hour,1/18/2027,4:30 PM,Coach A,person-member,,12/10/2026 9:00am,No,Manager,Booked,Member
+Waunakee,Sparring Hour,12/28/2026,4:30 PM,Coach A,person-member,,12/10/2026 9:00am,No,Manager,Booked,Member
+Waunakee,Sparring Hour,12/7/2026,4:30 PM,Coach A,person-member,,12/1/2026 9:00am,No,Manager,Booked,Member
+Waunakee,Winter Cup Tournament,12/28/2026,6:00 PM,Coach A,person-member,,12/11/2026 9:00am,No,Manager,Booked,Member
+Waunakee,Winter Cup Tournament,12/28/2026,6:00 PM,Coach A,person-sib-a,,12/11/2026 9:05am,No,Manager,Booked,Member
+Waunakee,Winter Cup Tournament,12/28/2026,6:00 PM,Coach A,person-sib-b,,12/11/2026 9:06am,No,Manager,Booked,Member
+Waunakee,Sparring Hour,12/28/2026,4:30 PM,Coach A,,person-lead,12/12/2026 9:00am,No,Website,Booked,Lead
+Waunakee,Belt Testing,12/28/2026,5:00 PM,Coach A,,person-lead,12/12/2026 9:00am,No,Website,Booked,Lead
+Waunakee,Birthday Party,12/30/2026,3:00 PM,Coach A,,person-visitor,12/12/2026 9:00am,No,Website,Booked,Lead
+Waunakee,Family RSVP,1/8/2027,6:00 PM,Coach A,,person-visitor,12/12/2026 9:00am,No,Website,Booked,Lead
+Waunakee,No School Camp,12/29/2026,9:00 AM,Coach A,person-member,,12/13/2026 9:00am,No,Manager,Booked,Member
+Waunakee,Ghost Class,12/28/2026,7:00 PM,Coach A,person-member,,12/13/2026 9:00am,No,Manager,Booked,Member
+Waunakee,Mystery Meetup,1/9/2027,12:00 PM,Coach A,person-member,,12/13/2026 9:00am,No,Manager,Booked,Member
+Waunakee,No School Camp,12/29/2026,9:00 AM,Coach A,person-missing,,12/13/2026 9:00am,No,Manager,Booked,Member
+Waunakee,Belt Testing,12/28/2026,5:00 PM,Coach A,person-nofamily,,12/13/2026 9:00am,No,Manager,Booked,Member
+Waunakee,Belt Testing,12/28/2026,5:00 PM,Coach A,person-refund,,12/14/2026 9:00am,No,Manager,Booked,Member
+Waunakee,Belt Testing,12/28/2026,5:00 PM,Coach A,person-pass,,12/14/2026 9:00am,No,Manager,Booked,Member
+Waunakee,Forms Clinic,1/6/2027,6:00 PM,Coach A,person-member,,12/15/2026 9:00am,No,Manager,Waitlist,Member
+Waunakee,Holiday Class,12/28/2026,10:00 AM,Coach A,person-member,,12/15/2026 9:00am,No,Manager,Booked,Member
+Verona,Sparring Hour,12/28/2026,4:30 PM,Coach A,person-member,,12/10/2026 9:00am,No,Manager,Booked,Member
