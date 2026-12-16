@@ -7,10 +7,14 @@
  * --firebase-url must be the members Realtime Database. The read is GET only.
  * The auth token is FIREBASE_DATABASE_SECRET in the environment, never an argument.
  * Prints counts. Does not print the connection string or member names.
+ * A blank school, a name-to-school override, and a first-name alias come from
+ * crm/src/midterm-match-config.ts. Archived tracker nodes are counted as
+ * skipped_archived and are not written to the review table.
  */
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
+import { MIDTERM_MATCH_CONFIG } from '../src/midterm-match-config.ts';
 import {
   applyMidterms,
   fetchStudentsPayload,
@@ -60,7 +64,7 @@ async function main(): Promise<number> {
       const code = (err as { code?: string }).code;
       if (code !== '42P01') throw err;
     }
-    const plan = planMidterms(nodes, people, existing);
+    const plan = planMidterms(nodes, people, existing, MIDTERM_MATCH_CONFIG);
     console.log(JSON.stringify(midtermReport(plan, false)));
     if (!commit) return 0;
     const wrote = await applyMidterms(pool, plan);
