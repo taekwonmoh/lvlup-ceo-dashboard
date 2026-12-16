@@ -1,0 +1,443 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chmod, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CrmError } from '../src/errors.ts';
+import type { PaymentHistoryRow } from '../src/gymdesk-export.ts';
+import type { SqlPool } from '../src/query.ts';
+import {
+  MONEY_TABLES,
+  applyRegistrationsImport,
+  assertImportProject,
+  assertStatementsSafe,
+  assignSessionPayments,
+  classifySessionName,
+  commitDiff,
+  diffAgainstExisting,
+  emptySnapshot,
+  formatReport,
+  loadSnapshot,
+  parseBookingPaymentDescription,
+  parseImportArgs,
+  parseScheduleCsv,
+  planRegistrations,
+  privatePlan,
+  publicReport,
+  readExportDir,
+  runImport,
+  statementsFor,
+  type ImportContext,
+  type RegistrationPlan,
+  type SchoolExport,
+} from '../src/registrations-import.ts';
+
+const root = dirname(fileURLToPath(import.meta.url));
+const fixture = join(root, 'fixtures/registrations-cutover');
+const MEMBER = '00000000-0000-4000-8000-0000000000a1';
+const SIB_A = '00000000-0000-4000-8000-0000000000a2';
+const SIB_B = '00000000-0000-4000-8000-0000000000a3';
+const REFUND = '00000000-0000-4000-8000-0000000000a4';
+const PASS = '00000000-0000-4000-8000-0000000000a5';
+const NOFAM = '00000000-0000-4000-8000-0000000000a6';
+const FAM_M = '00000000-0000-4000-8000-0000000000c1';
+const FAM_S = '00000000-0000-4000-8000-0000000000c2';
+const FAM_R = '00000000-0000-4000-8000-0000000000c3';
+const FAM_P = '00000000-0000-4000-8000-0000000000c4';
+const PAY_CUP = '00000000-0000-4000-8000-0000000000b1';
+const PAY_SIBS = '00000000-0000-4000-8000-0000000000b2';
+const PAY_REFUND = '00000000-0000-4000-8000-0000000000b3';
+const PAY_NONE = '00000000-0000-4000-8000-0000000000b4';
+
+const SECRET = [
+  'person-member', 'person-sib-a', 'person-sib-b', 'person-lead', 'person-visitor',
+  'person-missing', 'person-nofamily', 'person-refund', 'person-pass',
+  'Casey Sample', 'Riley Sample', 'Kid Sample',
+  'casey.sample@example.test', 'riley.sample@example.test',
+  MEMBER, SIB_A, FAM_M, PAY_CUP,
+];
+
+function paymentId(row: PaymentHistoryRow): string {
+  if (row.amountCents === 4000) return PAY_CUP;
+  if (row.amountCents === 8001) return PAY_SIBS;
+  if (row.amountCents === 4500) return PAY_REFUND;
+  return PAY_NONE;
+}
+
+async function fixturePlan(): Promise<{ plan: RegistrationPlan; context: ImportContext }> {
+  const bundle = await readExportDir(fixture, '');
+  const school = bundle.schools[0];
+  const context: ImportContext = {
+    members: [
+      { personId: 'person-member', crmId: MEMBER, familyId: FAM_M, locationId: 'waunakee' },
+      { personId: 'person-sib-a', crmId: SIB_A, familyId: FAM_S, locationId: 'waunakee' },
+      { personId: 'person-sib-b', crmId: SIB_B, familyId: FAM_S, locationId: 'waunakee' },
+      { personId: 'person-refund', crmId: REFUND, familyId: FAM_R, locationId: 'waunakee' },
+      { personId: 'person-pass', crmId: PASS, familyId: FAM_P, locationId: 'waunakee' },
+      { personId: 'person-nofamily', crmId: NOFAM, familyId: null, locationId: 'waunakee' },
+    ],
+    leads: [],
+    payments: school.payments.map(row => ({ id: paymentId(row), gymdeskRef: row.ref, amountCents: row.amountCents })),
+  };
+  const plan = planRegistrations({
+    batch: 'regs_2026-12-22',
+    schools: bundle.schools,
+    overrides: bundle.overrides,
+    testPasses: bundle.testPasses,
+    context,
+  });
+  return { plan, context };
+}
+
+test('session names follow the cutover rules and an override wins', () => {
+  assert.equal(classifySessionName('Birthday Party').kind, 'party');
+  assert.equal(classifySessionName('No School Camp').eventType, 'camp');
+  assert.equal(classifySessionName('Summer Camp Week').eventType, 'summer_camp');
+  assert.equal(classifySessionName('Belt Testing').kind, 'belt_test');
+  assert.equal(classifySessionName('Winter Cup Tournament').eventType, 'tournament');
+  assert.equal(classifySessionName('Forms Clinic').eventType, 'clinic');
+  assert.equal(classifySessionName('Parents Night Out').eventType, 'parents_night_out');
+  assert.equal(classifySessionName('Sparring Hour').kind, 'class');
+  assert.equal(classifySessionName('Family RSVP', 'party').eventType, 'party');
+  assert.equal(classifySessionName('Mystery Meetup', 'unknown').kind, 'unknown');
+});
+
+test('a booking payment description keeps the session, the date, and the time', () => {
+  const parsed = parseBookingPaymentDescription('Booking: Winter Cup Tournament - 12/28/2026 6:00pm');
+  assert.equal(parsed?.name, 'Winter Cup Tournament');
+  assert.equal(parsed?.date, '2026-12-28');
+  assert.equal(parsed?.time, '18:00');
+  assert.equal(parseBookingPaymentDescription('Tuition draft'), null);
+});
+
+test('the fixture plan preserves paid, free, refunded, and unmatched rows', async () => {
+  const { plan } = await fixturePlan();
+  assert.equal(plan.loaded + plan.rowExceptions.length, plan.upcomingRows);
+  assert.equal(plan.skippedPast, 1);
+  assert.equal(plan.bookings.length, 6);
+  assert.equal(plan.registrations.length, 10);
+  assert.equal(plan.leads.length, 2);
+  assert.deepEqual(plan.leads.map(row => row.source).sort(), ['gymdesk_lead', 'gymdesk_visitor']);
+  assert.equal(plan.leads.some(row => row.key.includes('person-member')), false);
+  assert.equal(plan.recurrenceGroups, 1);
+  assert.equal(plan.bookings.filter(row => row.recurrenceGroup).length, 4);
+  assert.equal(plan.templates.length, 2);
+  assert.equal(plan.sessions.length, 5);
+  assert.equal(plan.sessions.filter(row => row.status === 'cancelled').length, 1);
+  assert.equal(plan.events.length, 6);
+  assert.equal(plan.offers.length, 6);
+  assert.equal(plan.events.find(row => row.name === 'Family RSVP')?.eventType, 'party');
+  assert.equal(plan.events.find(row => row.name === 'Forms Clinic')?.waitlistCount, 1);
+  assert.equal(plan.events.find(row => row.name === 'Winter Cup Tournament')?.registered, 3);
+  assert.equal(plan.notes.some(row => row.reason === 'over_capacity' && row.registered === 3 && row.capacity === 2), true);
+  assert.equal(plan.testingEvents.length, 1);
+  assert.equal(plan.testingRegs.length, 2);
+  assert.equal(plan.testingRegs.some(row => row.memberId === NOFAM), false);
+  assert.equal(plan.testingRegs.find(row => row.memberId === PASS)?.paid, true);
+  assert.equal(plan.testingRegs.find(row => row.memberId === REFUND)?.status, 'withdrawn');
+  assert.equal(plan.paymentWithoutBooking, 1);
+  assert.equal(plan.unevenSplits, 1);
+
+  const cup = plan.registrations.filter(row => row.sessionRef === 's-cup');
+  assert.equal(cup.length, 3);
+  const memberCup = cup.find(row => row.memberId === MEMBER);
+  assert.equal(memberCup?.amountPaidCents, 4000);
+  assert.equal(memberCup?.importedPaymentId, PAY_CUP);
+  assert.equal(memberCup?.paymentStatus, 'paid');
+  const sibs = cup.filter(row => row.memberId === SIB_A || row.memberId === SIB_B).sort((a, b) => a.ref.localeCompare(b.ref));
+  assert.deepEqual(sibs.map(row => row.amountPaidCents), [4001, 4000]);
+  assert.equal(sibs.reduce((sum, row) => sum + (row.amountPaidCents || 0), 0), 8001);
+  assert.equal(sibs[0].importedPaymentId, PAY_SIBS);
+  assert.equal(sibs[1].importedPaymentId, PAY_SIBS);
+
+  const refund = plan.registrations.find(row => row.memberId === REFUND);
+  assert.equal(refund?.status, 'cancelled');
+  assert.equal(refund?.paymentStatus, 'refunded');
+  assert.equal(refund?.amountPaidCents, 4500);
+  assert.equal(refund?.importedPaymentId, PAY_REFUND);
+  const pass = plan.registrations.find(row => row.memberId === PASS);
+  assert.equal(pass?.paymentStatus, 'paid');
+  assert.equal(pass?.amountPaidCents, 4500);
+  assert.equal(pass?.importedPaymentId, null);
+  const camp = plan.registrations.find(row => row.sessionRef === 's-camp');
+  assert.equal(camp?.paymentStatus, 'unknown');
+  assert.equal(camp?.amountPaidCents, null);
+  assert.equal(plan.registrations.filter(row => row.paymentStatus === 'free').length, 3);
+  const clinic = plan.registrations.find(row => row.sessionRef === 's-clinic');
+  assert.equal(clinic?.status, 'waitlisted');
+  assert.equal(clinic?.waitlistPosition, 1);
+
+  const reasons = plan.rowExceptions.map(row => row.reason).sort();
+  assert.deepEqual(reasons, [
+    'duplicate',
+    'member_without_family',
+    'person_not_found',
+    'school_mismatch',
+    'session_not_in_schedule',
+    'unknown_session_kind',
+  ]);
+  assert.equal(plan.sessionKindTable.some(row => row.name === 'Mystery Meetup' && row.kind === 'unknown'), true);
+  assert.equal(plan.sessionKindTable.some(row => row.kind === 'class'), false);
+});
+
+test('a sibling payment splits, and an uneven or ambiguous payment is not guessed away', () => {
+  const parent = assignSessionPayments(
+    [
+      { ref: 'b', personId: 'child-b', familyKey: 'crm:fam', expectsPayment: true },
+      { ref: 'a', personId: 'child-a', familyKey: 'crm:fam', expectsPayment: true },
+    ],
+    [{
+      ref: 'pay', personId: 'parent', familyKey: 'crm:fam', amountCents: 5000, status: 'paid',
+      paidOn: '2026-12-20', importedPaymentId: PAY_CUP, amountDiffers: false,
+    }],
+  );
+  const split = [...parent.byRef.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  assert.deepEqual(split.map(row => row[1].amountPaidCents), [2500, 2500]);
+  assert.equal(parent.unused, 0);
+
+  const ambiguous = assignSessionPayments(
+    [{ ref: 'one', personId: 'child-a', familyKey: 'solo:child-a', expectsPayment: true }],
+    [
+      { ref: 'p1', personId: 'child-a', familyKey: 'solo:child-a', amountCents: 1000, status: 'paid', paidOn: '2026-12-20', importedPaymentId: null, amountDiffers: false },
+      { ref: 'p2', personId: 'child-a', familyKey: 'solo:child-a', amountCents: 2000, status: 'paid', paidOn: '2026-12-20', importedPaymentId: null, amountDiffers: false },
+    ],
+  );
+  assert.equal(ambiguous.byRef.get('one')?.paymentStatus, 'unknown');
+  assert.equal(ambiguous.byRef.get('one')?.amountPaidCents, null);
+  assert.equal(ambiguous.ambiguous, 2);
+  assert.equal(ambiguous.unused, 0);
+});
+
+test('a priced booking with no archive row keeps the amount and leaves the link empty', () => {
+  const school: SchoolExport = {
+    locationId: 'waunakee',
+    schedule: [{
+      sessionRef: 's-one', scheduleId: '', name: 'Forms Clinic', instructor: '', date: '2026-12-28',
+      start: '18:00', end: '19:00', capacity: 10, waitlistCapacity: 0, feeMode: 'charge_everyone',
+      priceCents: 1500, memberPriceCents: 1500, nonMemberPriceCents: 1500, cancelled: false,
+      program: 'taekwondo', capacityDefaulted: false,
+    }],
+    bookings: [{
+      personId: 'person-member', session: 'Forms Clinic', date: '2026-12-28', time: '18:00',
+      status: 'booked', bookedAt: '', csvSchool: 'waunakee', mismatch: false,
+    }],
+    bookingRejected: 0,
+    payments: [{
+      memberId: 'person-member', paidOn: '2026-12-20', amountCents: 1500, status: 'paid', kind: 'booking',
+      methodLabel: '', reference: '', locationId: 'waunakee', locationName: 'Waunakee', ref: 'pay-missing',
+      description: 'Booking: Forms Clinic - 12/28/2026 6:00pm',
+    }],
+    roster: [],
+  };
+  const plan = planRegistrations({
+    batch: 'regs_test',
+    schools: [school],
+    overrides: new Map(),
+    testPasses: [],
+    context: {
+      members: [{ personId: 'person-member', crmId: MEMBER, familyId: FAM_M, locationId: 'waunakee' }],
+      leads: [],
+      payments: [],
+    },
+  });
+  assert.equal(plan.registrations[0].paymentStatus, 'paid');
+  assert.equal(plan.registrations[0].amountPaidCents, 1500);
+  assert.equal(plan.registrations[0].importedPaymentId, null);
+  assert.equal(plan.notes.some(row => row.reason === 'payment_not_in_archive'), true);
+});
+
+test('a second commit changes zero rows and writes no money or message rows', async () => {
+  const { plan } = await fixturePlan();
+  const first = diffAgainstExisting(plan, emptySnapshot());
+  const snap = commitDiff(emptySnapshot(), first);
+  const second = diffAgainstExisting(plan, snap);
+  assert.equal(second.counts.inserted, 0);
+  assert.equal(second.counts.updated, 0);
+  const again = commitDiff(snap, second);
+  assert.equal(again.bookings.size, snap.bookings.size);
+  assert.equal(again.registrations.size, snap.registrations.size);
+  assert.equal(again.leads.size, snap.leads.size);
+  assert.equal(again.events.size, snap.events.size);
+  for (const table of MONEY_TABLES) assert.equal(again.money[table].length, 0);
+
+  const statements = statementsFor(plan, first);
+  assertStatementsSafe(statements);
+  const sql = statements.map(row => row.sql).join('\n');
+  for (const table of MONEY_TABLES) assert.equal(new RegExp(`\\b${table}\\b`, 'i').test(sql), false);
+  assert.equal(sql.includes('casey.sample@example.test'), false);
+  assert.equal(statementsFor(plan, second).length, 0);
+
+  const seen: string[] = [];
+  const pool = {
+    async connect() { return pool; },
+    release() {},
+    async query(text: string) {
+      seen.push(text);
+      if (/^(begin|commit|rollback)/i.test(text.trim())) return { rows: [], rowCount: 0 };
+      for (const table of MONEY_TABLES) {
+        if (new RegExp(`\\b${table}\\b`, 'i').test(text)) {
+          again.money[table].push({ leaked: true });
+        }
+      }
+      return { rows: [{ id: '00000000-0000-4000-8000-00000000d001' }], rowCount: 1 };
+    },
+  };
+  const wrote = await applyRegistrationsImport(pool as unknown as SqlPool, plan, emptySnapshot());
+  assert.ok(wrote.inserted > 0);
+  const afterFirst = seen.length;
+  const secondWrite = await applyRegistrationsImport(pool as unknown as SqlPool, plan, snap);
+  assert.equal(secondWrite.inserted, 0);
+  assert.equal(secondWrite.updated, 0);
+  assert.equal(seen.length, afterFirst);
+  for (const table of MONEY_TABLES) assert.equal(again.money[table].length, 0);
+});
+
+test('a snapshot read back from the written shape is unchanged on the next commit', async () => {
+  const { plan } = await fixturePlan();
+  const pool = {
+    async query(sql: string) {
+      if (sql.includes('join class_templates')) {
+        return { rows: plan.templates.map(row => ({
+          key: row.key, id: `id:${row.key}`, location_id: row.locationId, program: row.program, title: row.title,
+          weekday: row.weekday, start_local: row.startLocal, duration_min: row.durationMin, capacity: row.capacity,
+          instructor: row.instructor, waitlist_capacity: row.waitlistCapacity, fee_mode: row.feeMode,
+          price_cents: row.priceCents, starts_on: row.startsOn, ends_on: row.endsOn, active: row.active,
+        })), rowCount: plan.templates.length };
+      }
+      if (sql.includes('from class_sessions')) {
+        return { rows: plan.sessions.map(row => ({
+          location_id: row.locationId, gymdesk_session_ref: row.sessionRef, id: `id:${row.key}`, title: row.title,
+          occurrence_on: row.occurrenceOn, start_local: row.startLocal, end_local: row.endLocal, capacity: row.capacity,
+          waitlist_capacity: row.waitlistCapacity, status: row.status, program: row.program, fee_mode: row.feeMode,
+          price_cents: row.priceCents,
+        })), rowCount: plan.sessions.length };
+      }
+      if (sql.includes('from event_offers')) {
+        return { rows: plan.offers.map(row => ({
+          location_id: row.locationId, gymdesk_session_ref: row.sessionRef, id: `id:${row.key}`, title: row.title,
+          starts_on: row.startsOn, start_time: row.startTime, end_time: row.endTime, price_cents: row.priceCents,
+          capacity: row.capacity, waitlist_capacity: row.waitlistCapacity,
+        })), rowCount: plan.offers.length };
+      }
+      if (sql.includes('from events')) {
+        return { rows: plan.events.map(row => ({
+          id: `id:${row.key}`, location_id: row.locationId, gymdesk_session_ref: row.sessionRef, name: row.name,
+          event_type: row.eventType, starts_on: row.startsOn, start_time: row.startTime, end_time: row.endTime,
+          capacity: row.capacity, price_cents: row.priceCents, member_price_cents: row.memberPriceCents,
+          non_member_price_cents: row.nonMemberPriceCents, brand: row.brand, registered: row.registered,
+          waitlist_count: row.waitlistCount, rank_advancement: row.rankAdvancement, tournament: row.tournament,
+          show_in_lvlup_member_portal: row.showInLvlup, visible_to_brands: row.brands,
+          cancelled_at: row.cancelled ? '2026-12-28T16:00:00Z' : null,
+        })), rowCount: plan.events.length };
+      }
+      if (sql.includes("entity_type = 'lead'")) {
+        return { rows: plan.leads.map(row => ({ key: row.key, id: `id:${row.key}` })), rowCount: plan.leads.length };
+      }
+      if (sql.includes('from bookings')) {
+        return { rows: plan.bookings.map(row => ({
+          key: row.ref, id: `id:${row.ref}`, status: row.status, kind: row.kind,
+          recurrence_group: row.recurrenceGroup || '', booked_at: row.bookedAt, session_ref: row.sessionRef,
+        })), rowCount: plan.bookings.length };
+      }
+      if (sql.includes('from event_registrations')) {
+        return { rows: plan.registrations.map(row => ({
+          key: row.ref, id: `id:${row.ref}`, status: row.status, payment_status: row.paymentStatus,
+          amount_paid_cents: row.amountPaidCents, paid_on: row.paidOn, imported_payment_id: row.importedPaymentId || '',
+          waitlist_position: row.waitlistPosition, session_ref: row.sessionRef,
+        })), rowCount: plan.registrations.length };
+      }
+      if (sql.includes('join testing_events')) {
+        return { rows: plan.testingEvents.map(row => ({
+          key: row.key, id: `id:${row.key}`, held_on: row.heldOn, name: row.name, price_cents: row.priceCents,
+        })), rowCount: plan.testingEvents.length };
+      }
+      if (sql.includes('from testing_registrations')) {
+        return { rows: plan.testingRegs.map(row => ({
+          testing_key: row.testingKey, member_id: row.memberId, id: `id:${row.key}`, status: row.status, paid: row.paid,
+        })), rowCount: plan.testingRegs.length };
+      }
+      throw new Error(sql.slice(0, 120));
+    },
+  };
+  const snap = await loadSnapshot(pool, plan);
+  const diff = diffAgainstExisting(plan, snap);
+  assert.equal(diff.counts.inserted, 0, JSON.stringify(diff.counts));
+  assert.equal(diff.counts.updated, 0);
+});
+
+test('dry run writes nothing, and the report and private plan omit names and ids', async () => {
+  const { plan, context } = await fixturePlan();
+  let queries = 0;
+  const pool = {
+    async query() { queries += 1; throw new Error('dry run queried'); },
+    async connect() { queries += 1; throw new Error('dry run connected'); },
+  };
+  const dir = await mkdtemp(join(tmpdir(), 'regs-'));
+  const planOut = join(dir, 'plan.json');
+  const result = await runImport({
+    argv: ['--project-ref', 'fzsnmkcayqhwsvicwppb', '--dir', fixture, '--batch', 'regs_2026-12-22', '--plan-out', planOut],
+    context,
+    pool: pool as unknown as SqlPool,
+  });
+  assert.equal(queries, 0);
+  assert.equal(result.report?.dryRun, true);
+  assert.equal(result.report?.written, false);
+  assert.equal(result.report?.moneyWrites, 0);
+  assert.equal(result.report?.messages, 0);
+  assert.equal(result.report?.parityOk, true);
+  const printed = formatReport(result.report!);
+  const stored = await readFile(planOut, 'utf8');
+  const mode = (await stat(planOut)).mode & 0o777;
+  assert.equal(mode, 0o600);
+  for (const secret of SECRET) {
+    assert.equal(printed.includes(secret), false, secret);
+    assert.equal(stored.includes(secret), false, secret);
+  }
+  assert.equal(printed.includes('Winter Cup Tournament'), true);
+  assert.equal(JSON.parse(stored).rows.length > 0, true);
+  assert.deepEqual(publicReport(plan, null).paidCents, result.report?.paidCents);
+  await chmod(planOut, 0o600);
+});
+
+test('production is refused without the flag, and a card-like file stops the import', async () => {
+  assert.throws(
+    () => assertImportProject('ywyvprxxtbosdfsydhrg', 'ywyvprxxtbosdfsydhrg', false),
+    (err: unknown) => err instanceof CrmError && err.code === 'production_refused',
+  );
+  assert.throws(
+    () => assertImportProject('xxyndswrierztzdbjvrd', 'xxyndswrierztzdbjvrd', false),
+    (err: unknown) => err instanceof CrmError && err.code === 'production_refused',
+  );
+  assert.doesNotThrow(() => assertImportProject('fzsnmkcayqhwsvicwppb', 'fzsnmkcayqhwsvicwppb', false));
+  let queries = 0;
+  await assert.rejects(() => runImport({
+    argv: ['--project-ref', 'ywyvprxxtbosdfsydhrg', '--dir', fixture, '--batch', 'regs_2026-12-22', '--commit'],
+    env: { DATABASE_URL: 'postgresql://postgres:secret@db.ywyvprxxtbosdfsydhrg.supabase.co:5432/postgres' },
+    pool: { async query() { queries += 1; return { rows: [], rowCount: 0 }; }, async connect() { queries += 1; return this; } } as unknown as SqlPool,
+  }), (err: unknown) => {
+    assert.equal(err instanceof Error && err.message.includes('secret'), false);
+    return err instanceof CrmError && err.code === 'production_refused';
+  });
+  assert.equal(queries, 0);
+  const card = ['4111', '1111', '1111', '1111'].join('');
+  assert.throws(
+    () => parseScheduleCsv(`session_id,name,date,start_time\ns-1,Class,2026-12-28,16:30\n${card},Class,2026-12-28,16:30\n`, 'waunakee'),
+    (err: unknown) => err instanceof CrmError && err.code === 'card_not_allowed',
+  );
+  const missing = parseImportArgs(['--dir', fixture]);
+  assert.equal('error' in missing && missing.error.includes('--project-ref'), true);
+});
+
+test('migration 144 is additive and names the columns the importer writes', async () => {
+  const sql = await readFile(join(root, '../migrations/144_registrations_import.sql'), 'utf8');
+  assert.match(sql, /ywyvprxxtbosdfsydhrg/);
+  assert.match(sql, /xxyndswrierztzdbjvrd/);
+  for (const column of ['source', 'gymdesk_ref', 'registered_at', 'amount_paid_cents', 'payment_status', 'paid_on', 'imported_payment_id', 'waitlist_position', 'import_batch', 'booked_at', 'recurrence_group', 'gymdesk_session_ref']) {
+    assert.match(sql, new RegExp(`\\b${column}\\b`));
+  }
+  assert.match(sql, /on delete set null/i);
+  assert.equal(/\bdelete\s+from\b/i.test(sql), false);
+  assert.equal(/\bdrop\s+table\b/i.test(sql), false);
+  assert.equal(privatePlan((await fixturePlan()).plan) != null, true);
+});

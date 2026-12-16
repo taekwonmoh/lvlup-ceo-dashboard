@@ -150,6 +150,10 @@ The members website stops sending that school’s trial bookings to `app.gymdesk
 
 Those stay on Firebase for this phase. The mapping and the order to move them are in [STAFF-OPS.md](STAFF-OPS.md). Do not turn off `ceo/tasks` or `ceo/timeclock` writes when the CRM import runs.
 
+## Class and event registrations (Dec 24, 2026)
+
+Upcoming class seats and event registrations are a separate load from the history archive. `crm/scripts/registrations-import.ts` writes `class_sessions`, `events`, `bookings`, `event_registrations`, leads for visitors who are not members, and belt-test roster rows. It does not write `charges`, `invoices`, `invoice_lines`, `ledger_entries`, `event_checkouts`, or `outbound_message_log`. Paid spots store the amount already collected and a link to `imported_payments`. The steps, the CSV shapes, and the verification queries are in [registrations-cutover.md](registrations-cutover.md). `gymdesk-load.ts --refresh` still does not touch those live tables.
+
 ## Done
 
 GymDesk is retired when every school has `biller = lvlup`, the widget proxy is unused, the CSV buttons are gone, and one full interval has been collected with a reconciliation diff of zero unexpected double charges.
