@@ -2,7 +2,7 @@
 -- tips, staff roster fields, append-only activity, message templates, and
 -- reschedule/cancel requests.
 --
--- Numbered 146. Additive. Do not apply this file to a live database.
+-- Numbered 147. Additive. Do not apply this file to a live database.
 -- charged stays false. Message templates are inserted with enabled = false.
 -- No card is charged and no message is sent by this file.
 

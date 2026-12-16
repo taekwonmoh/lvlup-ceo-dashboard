@@ -88,7 +88,7 @@ test('slots are 105 minutes at the Go Ninja start times, with school prices and 
   assert.equal(wau.feeCents, 897);
   assert.equal(wau.totalCents, 29900 + 897);
   const sql = readFileSync(join(root, '../migrations/079_party_booking_addons.sql'), 'utf8');
-  const fix = readFileSync(join(root, '../migrations/146_goninja_party_flow.sql'), 'utf8');
+  const fix = readFileSync(join(root, '../migrations/147_goninja_party_flow.sql'), 'utf8');
   assert.match(sql, /\('goninjaV', 'Ninja Party', 105, 27900\)/);
   assert.match(sql, /10:45:00-05/);
   assert.match(fix, /price_cents = 27900/);
