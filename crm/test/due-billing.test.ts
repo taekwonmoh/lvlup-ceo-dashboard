@@ -259,6 +259,57 @@ test('same-day siblings: highest base price pays full, then earliest start, then
   assert.equal(momentOf.get(MS_3)?.discountCents, 3000);
 });
 
+test('after-school weekly rate follows this child\'s LVLUP membership, not a sibling', () => {
+  const base = {
+    locationId: 'goninjaW',
+    planName: 'After School',
+    program: 'goninja',
+    billingCadence: 'weekly',
+    nextBillOn: '2027-01-05',
+    amountCents: 12900,
+    autopayMethod: 'card' as const,
+  };
+  const profiles = [saved({
+    merchantLocationId: 'goninja_waunakee',
+    linkSchoolId: 'goninjaW',
+    linkMerchantId: 'goninja_waunakee',
+  })];
+  const input = {
+    billingOn: '2027-01-05',
+    merchantLocationId: 'goninja_waunakee',
+    weekdays: { card: null, bank: null },
+    familyRules: null,
+    householdRules: [],
+    fee,
+    profiles,
+  };
+  const memberRate = buildDueDrafts({
+    ...input,
+    memberships: [membership({ ...base, lvlupMartialArts: true, memberRef: '90009001' })],
+  });
+  assert.equal(memberRate[0].listCents, 11900);
+  assert.equal(memberRate[0].tuitionCents, 11900);
+  assert.equal(memberRate[0].rateCode, 'lvlup_member');
+  assert.match(memberRate[0].rateNote || '', /this child/);
+  const standard = buildDueDrafts({
+    ...input,
+    memberships: [membership({ ...base, lvlupMartialArts: false, memberRef: '90009002' })],
+  });
+  assert.equal(standard[0].listCents, 12900);
+  assert.equal(standard[0].rateCode, 'standard');
+  const legacy = buildDueDrafts({
+    ...input,
+    memberships: [membership({ ...base, amountCents: 9900, lvlupMartialArts: false, memberRef: '90009003' })],
+  });
+  assert.equal(legacy[0].listCents, 9900);
+  assert.equal(legacy[0].rateCode, null);
+  const held = buildDueDrafts({
+    ...input,
+    memberships: [membership({ ...base, amountCents: 11900, lvlupMartialArts: true, memberRef: '90009004' })],
+  });
+  assert.equal(held[0].listCents, 11900);
+});
+
 test('same-day Go Ninja siblings use the same price, start, and id order', () => {
   const householdRules = [{
     locationId: 'goninjaW',

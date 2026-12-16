@@ -276,6 +276,21 @@ async function loadRoster(pool: SqlPool, event: PublicEvent, enabled: boolean): 
     status: (['registered', 'waitlisted', 'cancelled'].includes(String(row.status)) ? row.status : 'registered') as RosterAttendee['status'],
     memberId: row.member_id ? String(row.member_id) : null,
   }));
+  const camp = await pool.query(
+    `select i.id::text as id, i.child_name
+       from camp_registration_items i
+       join camp_registrations r on r.id = i.registration_id
+      where i.event_id = $1 and r.status = 'confirmed'`,
+    [event.id],
+  );
+  const seen = new Set(attendees.map(row => row.name.trim().toLowerCase()));
+  for (const row of camp.rows as { id: string; child_name: string }[]) {
+    const name = String(row.child_name || '').trim();
+    const key = name.toLowerCase();
+    if (!name || seen.has(key)) continue;
+    seen.add(key);
+    attendees.push({ id: String(row.id), kind: 'guest', name, status: 'registered', memberId: null });
+  }
   return {
     eventId: event.id,
     eventName: event.name,

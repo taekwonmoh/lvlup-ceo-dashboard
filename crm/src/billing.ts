@@ -446,8 +446,44 @@ export function merchantAccountFor(locationId: string): { locationId: string; me
 /** Go Ninja after-school drafts weekly. The weekday comes from merchant_draft_weekdays. */
 const AFTERSCHOOL_PLAN = /after[\s-]?school/i;
 
+export const AFTERSCHOOL_STANDARD_CENTS = 12900;
+export const AFTERSCHOOL_LVLUP_CENTS = 11900;
+export const LVLUP_MARTIAL_ARTS_SCHOOLS = new Set(['waunakee', 'eastmad', 'verona', 'deforest']);
+
 export function isGoNinjaAfterschool(locationId: string, plan: string): boolean {
   return (locationId === 'goninjaW' || locationId === 'goninjaV') && AFTERSCHOOL_PLAN.test(plan || '');
+}
+
+/**
+ * Weekly after-school list price. The child themself must hold the LVLUP
+ * taekwondo membership. A sibling's membership does not qualify.
+ * Active and hold (frozen) count. Other stored amounts are left alone.
+ */
+export function afterschoolWeeklyRate(input: {
+  locationId: string;
+  planName: string;
+  amountCents: number;
+  overrideAmountCents: number | null;
+  rateRule: string | null;
+  lvlupMartialArts: boolean;
+}): { listCents: number; rateCode: 'lvlup_member' | 'standard' | null; rateNote: string | null } {
+  const official = input.amountCents === AFTERSCHOOL_STANDARD_CENTS || input.amountCents === AFTERSCHOOL_LVLUP_CENTS;
+  const marked = input.rateRule === 'afterschool_lvlup_member';
+  if (input.overrideAmountCents != null || !isGoNinjaAfterschool(input.locationId, input.planName) || (!official && !marked)) {
+    return { listCents: input.overrideAmountCents != null ? input.overrideAmountCents : input.amountCents, rateCode: null, rateNote: null };
+  }
+  if (input.lvlupMartialArts) {
+    return {
+      listCents: AFTERSCHOOL_LVLUP_CENTS,
+      rateCode: 'lvlup_member',
+      rateNote: '119 dollars a week because this child has an active or held LVLUP taekwondo membership.',
+    };
+  }
+  return {
+    listCents: AFTERSCHOOL_STANDARD_CENTS,
+    rateCode: 'standard',
+    rateNote: '129 dollars a week because this child has no active or held LVLUP taekwondo membership.',
+  };
 }
 
 export type DraftWeekdayConfig = { card: number | null; bank: number | null };

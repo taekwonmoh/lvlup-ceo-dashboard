@@ -14,7 +14,7 @@ All dates are America/Chicago calendar dates.
 
 | `plans.interval` / `memberships.billing_cadence` | Next draft |
 |---|---|
-| `weekly` | `anchor_on` plus 7 days. A prepaid year is 52 drafts. |
+| `weekly` | `anchor_on` plus 7 days. A prepaid year is 52 drafts. Go Ninja after-school uses 11900 cents when this child has an active or held LVLUP taekwondo membership, otherwise 12900 cents. See [registrations-cutover.md](registrations-cutover.md). |
 | `every_2_weeks` | `anchor_on` plus 14 days. A prepaid year is 26 drafts. |
 | `every_4_weeks` | `anchor_on` plus 28 days. A prepaid year is 13 drafts. A calendar month can contain two drafts. |
 | `monthly` | Same day next month, clamped to a short month. A prepaid year is 12 drafts. |

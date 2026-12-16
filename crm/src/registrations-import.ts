@@ -24,6 +24,7 @@ import {
   type PaymentHistoryRow,
 } from './gymdesk-export.ts';
 import { assertRefreshProject, projectRefFromDatabaseUrl } from './rank-refresh.ts';
+import { assignPartyHost, campPassWeekRefs, movementEnrollments, partySlotRef, type MovementFee } from './goninja-cutover.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 
 export const IMPORT_SOURCE = 'gymdesk_import';
@@ -86,7 +87,21 @@ export function emptyMoney(): MoneyTables {
 }
 
 export function normName(value: string): string {
-  return String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return String(value || '')
+    .replace(/[\u2018\u2019\u201B\u2032`]/g, "'")
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+const SCHOOL_FOLDERS: Record<string, string> = {
+  'goninja-waunakee': 'goninjaW',
+  'goninja-verona': 'goninjaV',
+};
+
+export function canonicalSchoolFolder(name: string): string {
+  if (isLocationId(name)) return name;
+  return SCHOOL_FOLDERS[name.trim().toLowerCase()] || '';
 }
 
 export function sha(parts: string[]): string {
@@ -126,10 +141,18 @@ export function parseBookingPaymentDescription(description: string): { name: str
 }
 
 export function classifySessionName(name: string, override?: string): ClassifiedSession {
-  const forced = override ? OVERRIDE_KIND[override.trim().toLowerCase()] : undefined;
-  if (forced) return forced;
+  if (override) {
+    const key = override.trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (OVERRIDE_KIND[key]) return OVERRIDE_KIND[key];
+  }
   const text = normName(name);
-  if (text.includes('birthday') || text.includes('party')) return { kind: 'party', eventType: 'party' };
+  if (text.includes('night out') || text.includes('pno') || text.includes("parents night") || text.includes("parent's night")) {
+    return { kind: 'event', eventType: 'parents_night_out' };
+  }
+  if (text.includes('drop and shop') || text.includes('drop-and-shop') || (text.includes('holiday') && text.includes('party'))) {
+    return { kind: 'event', eventType: 'other' };
+  }
+  if (text.includes('birthday') || text.includes('available for booking')) return { kind: 'party', eventType: 'party' };
   if (text.includes('summer camp')) return { kind: 'camp', eventType: 'summer_camp' };
   if (text.includes('camp') || text.includes('no school')) return { kind: 'camp', eventType: 'camp' };
   if (text.includes('belt test') || text.includes('testing') || text.includes('midterm')) {
@@ -402,10 +425,23 @@ export type KnownMember = { personId: string; crmId: string; familyId: string | 
 export type KnownLead = { personId: string; crmId: string; locationId: string };
 export type KnownPayment = { id: string; gymdeskRef: string; amountCents: number | null };
 
+export type PlaceholderEvent = {
+  id: string;
+  locationId: string;
+  eventType: string;
+  startsOn: string;
+  published: boolean;
+  gymdeskSessionRef: string | null;
+};
+
+export type PartyPackageRef = { id: string; locationId: string; priceCents: number };
+
 export type ImportContext = {
   members: KnownMember[];
   leads: KnownLead[];
   payments: KnownPayment[];
+  placeholders?: PlaceholderEvent[];
+  packages?: PartyPackageRef[];
 };
 
 export type SchoolExport = {
@@ -448,20 +484,44 @@ async function readSchoolDir(dir: string, locationId: string): Promise<SchoolExp
   };
 }
 
+export function parseMovementAcademyCsv(text: string, locationId: string): MovementFee[] {
+  if (!text.trim()) return [];
+  assertNoCard(text, 'Movement Academy file');
+  const table = headerTable(text);
+  if (!table) return [];
+  const out: MovementFee[] = [];
+  for (const raw of table.body) {
+    const personId = col(raw, table.header, ['person_id', 'person id', 'member_id', 'member id']);
+    const paidOn = parseExportDate(col(raw, table.header, ['paid_on', 'paid on', 'date']));
+    const amount = parseMoneyCents(col(raw, table.header, ['amount', 'amount_cents']));
+    const description = col(raw, table.header, ['description', 'class', 'label']);
+    const school = canonicalSchoolFolder(col(raw, table.header, ['school', 'location'])) || locationId;
+    if (personId && paidOn && amount != null && description) {
+      out.push({ personId, locationId: school, paidOn, amountCents: amount, description });
+    }
+  }
+  return out;
+}
+
 export async function readExportDir(dir: string, school: string): Promise<{
   schools: SchoolExport[];
   overrides: Map<string, string>;
   testPasses: TestPass[];
+  movementAcademy: MovementFee[];
 }> {
   if (school && !isLocationId(school)) throw new CrmError(400, 'bad_location', 'Unknown school.');
   const overrides = parseOverridesCsv(await readMaybe(path.join(dir, 'overrides.csv')));
   const testPasses = parseTestPassCsv(await readMaybe(path.join(dir, 'test-pass.csv')));
+  const movementAcademy = parseMovementAcademyCsv(await readMaybe(path.join(dir, 'movement-academy.csv')), '');
   const schools: SchoolExport[] = [];
   const entries = await readdir(dir, { withFileTypes: true });
   for (const entry of entries) {
-    if (!entry.isDirectory() || !isLocationId(entry.name)) continue;
-    if (school && entry.name !== school) continue;
-    schools.push(await readSchoolDir(path.join(dir, entry.name), entry.name));
+    if (!entry.isDirectory()) continue;
+    const locationId = canonicalSchoolFolder(entry.name);
+    if (!locationId) continue;
+    if (school && locationId !== school) continue;
+    schools.push(await readSchoolDir(path.join(dir, entry.name), locationId));
+    movementAcademy.push(...parseMovementAcademyCsv(await readMaybe(path.join(dir, entry.name, 'movement-academy.csv')), locationId));
   }
   if (!schools.length && school) {
     const schedule = path.join(dir, 'schedule.csv');
@@ -472,7 +532,7 @@ export async function readExportDir(dir: string, school: string): Promise<{
       /* no flat folder */
     }
   }
-  return { schools, overrides, testPasses };
+  return { schools, overrides, testPasses, movementAcademy };
 }
 
 type PayFact = {
@@ -630,6 +690,7 @@ export type EventWrite = {
   showInLvlup: boolean;
   brands: string[];
   cancelled: boolean;
+  adoptedId: string | null;
   signature: string;
 };
 
@@ -744,6 +805,67 @@ export type RegistrationPlan = {
   ambiguousPayments: number;
   recurrenceGroups: number;
   capacityDefaulted: number;
+  partySlots: PartySlotWrite[];
+  partyBookings: PartyBookingWrite[];
+  partyRsvps: PartyRsvpWrite[];
+  maPlans: MaPlanWrite[];
+  maMemberships: MaMembershipWrite[];
+};
+
+export type PartySlotWrite = {
+  key: string;
+  locationId: string;
+  date: string;
+  time: string;
+  end: string;
+  signature: string;
+};
+
+export type PartyBookingWrite = {
+  key: string;
+  packageId: string;
+  locationId: string;
+  memberId: string | null;
+  leadKey: string | null;
+  hostName: string;
+  hostEmail: string;
+  childName: string;
+  childAge: string;
+  guestCount: number;
+  totalCents: number;
+  importedPaymentId: string | null;
+  signature: string;
+};
+
+export type PartyRsvpWrite = {
+  key: string;
+  bookingKey: string;
+  childFirst: string;
+  childLast: string;
+  childAge: string;
+  parentName: string;
+  parentEmail: string;
+  signature: string;
+};
+
+export type MaPlanWrite = {
+  key: string;
+  locationId: string;
+  name: string;
+  amountCents: number;
+  signature: string;
+};
+
+export type MaMembershipWrite = {
+  key: string;
+  planKey: string;
+  memberId: string;
+  familyId: string;
+  locationId: string;
+  startedOn: string;
+  endsOn: string;
+  label: string;
+  signature: string;
 };
 
 function sessionSig(row: Omit<SessionWrite, 'key' | 'templateKey' | 'locationId' | 'sessionRef' | 'signature'>): string {
@@ -754,7 +876,7 @@ function templateSig(row: Omit<TemplateWrite, 'key' | 'signature'>): string {
   return JSON.stringify([row.locationId, row.program, row.title, row.weekday, row.startLocal, row.durationMin, row.capacity, row.instructor, row.waitlistCapacity, row.feeMode, row.priceCents, row.startsOn, row.endsOn, row.active]);
 }
 
-function eventSig(row: Omit<EventWrite, 'key' | 'locationId' | 'sessionRef' | 'signature'>): string {
+function eventSig(row: Omit<EventWrite, 'key' | 'locationId' | 'sessionRef' | 'signature' | 'adoptedId'>): string {
   return JSON.stringify([
     row.name,
     row.eventType,
@@ -816,6 +938,8 @@ export function planRegistrations(input: {
   overrides: Map<string, string>;
   testPasses: TestPass[];
   context: ImportContext;
+  campPass?: 'single' | 'per-week';
+  movementAcademy?: { termStart: string; termEnd: string; rows: MovementFee[] };
 }): RegistrationPlan {
   if (!BATCH_RE.test(input.batch)) throw new CrmError(400, 'bad_batch', 'Batch label is not a short token.');
   const asOf = input.asOf || CUTOVER_AS_OF;
@@ -883,6 +1007,7 @@ export function planRegistrations(input: {
           showInLvlup: portal.show,
           brands: portal.brands,
           cancelled: row.cancelled,
+          adoptedId: null,
           signature: '',
         };
         events.push(event);
@@ -1100,6 +1225,7 @@ export function planRegistrations(input: {
   for (const [key, count] of classCounts) if (count >= RECURRENCE_MIN) recurrenceKeys.add(key);
 
   const paymentsBySession = new Map<string, PayFact[]>();
+  const paymentsBySlot = new Map<string, PayFact[]>();
   let paymentUnparsed = 0;
   let paymentWithoutBooking = 0;
   for (const school of input.schools) {
@@ -1125,6 +1251,10 @@ export function planRegistrations(input: {
       const list = paymentsBySession.get(key) || [];
       list.push(fact);
       paymentsBySession.set(key, list);
+      const slot = [school.locationId, described.date, described.time].join('|');
+      const slotList = paymentsBySlot.get(slot) || [];
+      slotList.push(fact);
+      paymentsBySlot.set(slot, slotList);
     }
   }
 
@@ -1140,8 +1270,38 @@ export function planRegistrations(input: {
   let unevenSplits = 0;
   let ambiguousPayments = 0;
   const consumedSessions = new Set<string>();
+  const usedPartyPayments = new Set<string>();
+  const partyHosts = new Map<string, { personId: string; payment: { ref: string; personId: string; amountCents: number; status: 'paid' | 'refunded'; paidOn: string; importedPaymentId: string | null }; guestRefs: string[] }>();
+  const partyNotes: RegistrationPlan['notes'] = [];
   for (const [key, group] of bySession) {
     consumedSessions.add(key);
+    if (group[0].schedule.classified.kind === 'party') {
+      const slot = [group[0].locationId, group[0].date, group[0].time].join('|');
+      const party = assignPartyHost({
+        bookings: group.map(row => ({ ref: row.ref, personId: row.personId })),
+        payments: paymentsBySlot.get(slot) || [],
+        expectsPayment: expectsPayment(group[0].schedule),
+      });
+      for (const ref of party.usedPaymentRefs) usedPartyPayments.add(ref);
+      for (const note of party.notes) partyNotes.push({ reason: note, session: group[0].session, date: group[0].date });
+      for (const [ref, value] of party.byRef) {
+        assigned.set(ref, {
+          paymentStatus: value.paymentStatus === 'paid' ? 'paid' : value.paymentStatus === 'unknown' ? 'unknown' : 'free',
+          amountPaidCents: value.amountPaidCents,
+          paidOn: value.paidOn,
+          importedPaymentId: value.importedPaymentId,
+          notes: value.notes,
+        });
+      }
+      if (party.hostPersonId && party.payment) {
+        partyHosts.set(slot, {
+          personId: party.hostPersonId,
+          payment: party.payment,
+          guestRefs: group.filter(row => row.personId !== party.hostPersonId).map(row => row.ref),
+        });
+      }
+      continue;
+    }
     const result = assignSessionPayments(group.map(row => ({
       ref: row.ref,
       personId: row.personId,
@@ -1154,14 +1314,16 @@ export function planRegistrations(input: {
     for (const [ref, value] of result.byRef) assigned.set(ref, value);
   }
   for (const [key, list] of paymentsBySession) {
-    if (!consumedSessions.has(key)) paymentWithoutBooking += list.length;
+    if (consumedSessions.has(key)) continue;
+    const fresh = list.filter(row => !usedPartyPayments.has(row.ref));
+    paymentWithoutBooking += fresh.length;
   }
 
   const passes = new Map(input.testPasses.map(row => [[normName(row.session), row.date, parseClock(row.time) || row.time, row.personId].join('|'), row]));
   const bookings: BookingWrite[] = [];
   const registrations: RegistrationWrite[] = [];
   const testingRegs: TestingRegWrite[] = [];
-  const notes: RegistrationPlan['notes'] = [];
+  const notes: RegistrationPlan['notes'] = [...partyNotes];
   const waitlists = new Map<string, { ref: string; bookedAt: string }[]>();
 
   for (const row of uniqueLoaded) {
@@ -1267,7 +1429,74 @@ export function planRegistrations(input: {
     ]);
   }
 
+  if (input.campPass === 'per-week') {
+    const weeks = events.filter(row => row.eventType === 'camp' || row.eventType === 'summer_camp').map(row => ({
+      locationId: row.locationId,
+      sessionRef: row.sessionRef,
+      name: row.name,
+      date: row.startsOn,
+      time: row.startTime,
+    }));
+    const extra = campPassWeekRefs({
+      mode: 'per-week',
+      holderRefs: registrations.filter(row => /camp pass/i.test(events.find(event => event.sessionRef === row.sessionRef)?.name || '')).map(row => ({
+        ref: row.ref,
+        personId: row.memberId || row.leadId || row.ref,
+        locationId: row.locationId,
+        sessionName: events.find(event => event.sessionRef === row.sessionRef)?.name || '',
+        paymentStatus: row.paymentStatus,
+        importedPaymentId: row.importedPaymentId,
+        paidOn: row.paidOn,
+        memberId: row.memberId,
+        leadId: row.leadId,
+        familyId: row.familyId,
+        bookedAt: row.bookedAt,
+      })),
+      weeks,
+      refFor: registrationRef,
+    });
+    for (const row of extra) {
+      if (registrations.some(existing => existing.ref === row.ref)) continue;
+      const added: RegistrationWrite = {
+        ref: row.ref,
+        locationId: row.locationId,
+        sessionRef: row.sessionRef,
+        memberId: row.memberId,
+        leadId: row.leadId,
+        familyId: row.familyId,
+        status: 'registered',
+        bookedAt: row.bookedAt,
+        amountPaidCents: 0,
+        paymentStatus: 'paid',
+        paidOn: row.paidOn,
+        importedPaymentId: row.importedPaymentId,
+        waitlistPosition: null,
+        signature: '',
+      };
+      added.signature = JSON.stringify([
+        added.status, added.paymentStatus, added.amountPaidCents, added.paidOn,
+        added.importedPaymentId, added.waitlistPosition, added.sessionRef,
+      ]);
+      registrations.push(added);
+      notes.push({ reason: 'camp_pass_week', session: row.sessionRef, date: '' });
+    }
+  }
+
   for (const event of events) {
+    const month = event.startsOn.slice(0, 7);
+    const matches = (input.context.placeholders || []).filter(row =>
+      row.published === false
+      && !row.gymdeskSessionRef
+      && row.locationId === event.locationId
+      && row.eventType === event.eventType
+      && row.startsOn.slice(0, 7) === month
+    );
+    if (matches.length === 1) {
+      event.adoptedId = matches[0].id;
+      notes.push({ reason: 'adopted_placeholder', session: event.name, date: event.startsOn });
+    } else if (matches.length > 1) {
+      notes.push({ reason: 'duplicate_risk', session: event.name, date: event.startsOn });
+    }
     event.registered = registrations.filter(row => row.sessionRef === event.sessionRef && row.locationId === event.locationId && row.status === 'registered').length;
     event.waitlistCount = registrations.filter(row => row.sessionRef === event.sessionRef && row.locationId === event.locationId && row.status === 'waitlisted').length;
     if (event.registered > (event.capacity || 0)) {
@@ -1276,6 +1505,82 @@ export function planRegistrations(input: {
     event.signature = eventSig(event);
   }
   for (const offer of offers) offer.signature = offerSig(offer);
+
+  const partySlots: PartySlotWrite[] = [];
+  const partyBookings: PartyBookingWrite[] = [];
+  const partyRsvps: PartyRsvpWrite[] = [];
+  for (const [slot, host] of partyHosts) {
+    const [locationId, date, time] = slot.split('|');
+    const group = uniqueLoaded.filter(row => row.locationId === locationId && row.date === date && row.time === time && row.schedule.classified.kind === 'party');
+    const hostRow = group.find(row => row.personId === host.personId);
+    if (!hostRow) continue;
+    const matches = (input.context.packages || []).filter(pkg => pkg.locationId === locationId && pkg.priceCents === host.payment.amountCents);
+    if (matches.length !== 1) {
+      notes.push({ reason: matches.length === 0 ? 'package_unmatched' : 'package_ambiguous', session: hostRow.session, date });
+      continue;
+    }
+    const person = roster.get(`${locationId}:${host.personId}`);
+    const key = partySlotRef(locationId, date, time);
+    partySlots.push({
+      key, locationId, date, time, end: hostRow.schedule.end,
+      signature: JSON.stringify([locationId, date, time, hostRow.schedule.end]),
+    });
+    const guests = group.filter(row => row.personId !== host.personId);
+    partyBookings.push({
+      key,
+      packageId: matches[0].id,
+      locationId,
+      memberId: hostRow.member?.crmId || null,
+      leadKey: hostRow.member ? null : `reglead:${locationId}:${host.personId}`,
+      hostName: person?.guardianName || 'Host',
+      hostEmail: person?.email || '',
+      childName: person?.childName || person?.guardianName || 'Student',
+      childAge: '',
+      guestCount: Math.max(1, guests.length),
+      totalCents: host.payment.amountCents,
+      importedPaymentId: host.payment.importedPaymentId,
+      signature: JSON.stringify([matches[0].id, host.payment.amountCents, host.payment.importedPaymentId, Math.max(1, guests.length)]),
+    });
+    for (const guest of guests) {
+      const guestPerson = roster.get(`${locationId}:${guest.personId}`);
+      const label = (guestPerson?.childName || guestPerson?.guardianName || '').trim();
+      if (!label) {
+        notes.push({ reason: 'party_guest_incomplete', session: hostRow.session, date });
+        continue;
+      }
+      const parts = label.split(/\s+/);
+      partyRsvps.push({
+        key: guest.ref,
+        bookingKey: key,
+        childFirst: parts[0] || 'Guest',
+        childLast: parts.slice(1).join(' ') || 'Guest',
+        childAge: '',
+        parentName: guestPerson?.guardianName || label,
+        parentEmail: guestPerson?.email || '',
+        signature: guest.ref,
+      });
+    }
+  }
+  const academy = input.movementAcademy?.termStart && input.movementAcademy.termEnd
+    ? movementEnrollments({
+      rows: input.movementAcademy.rows,
+      termStart: input.movementAcademy.termStart,
+      termEnd: input.movementAcademy.termEnd,
+      members: input.context.members.map(row => ({ personId: row.personId, familyId: row.familyId })),
+    })
+    : { plans: [], memberships: [], skipped: [] as { reason: string }[] };
+  for (const skip of academy.skipped) notes.push({ reason: skip.reason, session: 'Movement Academy', date: '' });
+  const maMemberships: MaMembershipWrite[] = academy.memberships.map(row => ({
+    key: row.key,
+    planKey: row.planKey,
+    memberId: input.context.members.find(member => member.personId === row.personId)?.crmId || '',
+    familyId: row.familyId,
+    locationId: row.locationId,
+    startedOn: row.startedOn,
+    endsOn: row.endsOn,
+    label: row.label,
+    signature: row.signature,
+  })).filter(row => row.memberId);
 
   return {
     batch: input.batch,
@@ -1304,6 +1609,11 @@ export function planRegistrations(input: {
     ambiguousPayments,
     recurrenceGroups: recurrenceKeys.size,
     capacityDefaulted,
+    partySlots,
+    partyBookings,
+    partyRsvps,
+    maPlans: academy.plans,
+    maMemberships,
   };
 }
 
@@ -1317,6 +1627,11 @@ export type ExistingSnapshot = {
   registrations: Map<string, { id: string; signature: string }>;
   testingEvents: Map<string, { id: string; signature: string }>;
   testingRegs: Map<string, { id: string; signature: string }>;
+  partySlots: Map<string, { id: string; signature: string }>;
+  partyBookings: Map<string, { id: string; signature: string }>;
+  partyRsvps: Map<string, { id: string; signature: string }>;
+  maPlans: Map<string, { id: string; signature: string }>;
+  maMemberships: Map<string, { id: string; signature: string }>;
   money: MoneyTables;
 };
 
@@ -1331,6 +1646,11 @@ export function emptySnapshot(): ExistingSnapshot {
     registrations: new Map(),
     testingEvents: new Map(),
     testingRegs: new Map(),
+    partySlots: new Map(),
+    partyBookings: new Map(),
+    partyRsvps: new Map(),
+    maPlans: new Map(),
+    maMemberships: new Map(),
     money: emptyMoney(),
   };
 }
@@ -1360,6 +1680,11 @@ export type RegistrationDiff = {
   registrations: Diff<RegistrationWrite>;
   testingEvents: Diff<TestingEventWrite>;
   testingRegs: Diff<TestingRegWrite>;
+  partySlots: Diff<PartySlotWrite>;
+  partyBookings: Diff<PartyBookingWrite>;
+  partyRsvps: Diff<PartyRsvpWrite>;
+  maPlans: Diff<MaPlanWrite>;
+  maMemberships: Diff<MaMembershipWrite>;
   counts: { inserted: number; updated: number; unchanged: number };
 };
 
@@ -1375,6 +1700,11 @@ export function diffAgainstExisting(plan: RegistrationPlan, existing: ExistingSn
     registrations: diffRows(plan.registrations, existing.registrations, row => row.ref),
     testingEvents: diffRows(plan.testingEvents, existing.testingEvents, row => row.key),
     testingRegs: diffRows(plan.testingRegs, existing.testingRegs, row => row.key),
+    partySlots: diffRows(plan.partySlots, existing.partySlots, row => row.key),
+    partyBookings: diffRows(plan.partyBookings, existing.partyBookings, row => row.key),
+    partyRsvps: diffRows(plan.partyRsvps, existing.partyRsvps, row => row.key),
+    maPlans: diffRows(plan.maPlans, existing.maPlans, row => row.key),
+    maMemberships: diffRows(plan.maMemberships, existing.maMemberships, row => row.key),
   };
   const inserted = Object.values(parts).reduce((sum, part) => sum + part.insert.length, 0);
   const updated = Object.values(parts).reduce((sum, part) => sum + part.update.length, 0);
@@ -1403,6 +1733,11 @@ export function commitDiff(snapshot: ExistingSnapshot, diff: RegistrationDiff): 
   next.registrations = copy(snapshot.registrations, diff.registrations, row => row.ref);
   next.testingEvents = copy(snapshot.testingEvents, diff.testingEvents, row => row.key);
   next.testingRegs = copy(snapshot.testingRegs, diff.testingRegs, row => row.key);
+  next.partySlots = copy(snapshot.partySlots, diff.partySlots, row => row.key);
+  next.partyBookings = copy(snapshot.partyBookings, diff.partyBookings, row => row.key);
+  next.partyRsvps = copy(snapshot.partyRsvps, diff.partyRsvps, row => row.key);
+  next.maPlans = copy(snapshot.maPlans, diff.maPlans, row => row.key);
+  next.maMemberships = copy(snapshot.maMemberships, diff.maMemberships, row => row.key);
   return next;
 }
 
@@ -1471,6 +1806,17 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
     });
   }
   for (const row of [...diff.events.insert, ...diff.events.update]) {
+    if (row.adoptedId) {
+      out.push({
+        sql: `update events set name = $2, event_type = $3, starts_on = $4::date, ends_on = $4::date,
+          start_time = $5, end_time = $6, capacity = $7, price_cents = $8, member_price_cents = $9,
+          non_member_price_cents = $10, brand = $11, registered = $12, waitlist_count = $13,
+          rank_advancement = $14, tournament = $15, gymdesk_session_ref = $16, import_batch = $17
+          where id = $1::uuid and published = false and gymdesk_session_ref is null`,
+        params: [row.adoptedId, row.name, row.eventType, row.startsOn, row.startTime, row.endTime, row.capacity, row.priceCents, row.memberPriceCents, row.nonMemberPriceCents, row.brand, row.registered, row.waitlistCount, row.rankAdvancement, row.tournament, row.sessionRef, batch],
+      });
+      continue;
+    }
     out.push({
       sql: `insert into events (
         location_id, name, event_type, starts_on, ends_on, start_time, end_time, capacity,
@@ -1599,6 +1945,79 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
         where e.system = 'gymdesk' and e.entity_type = 'testing_event' and e.value = $1
         on conflict (testing_event_id, member_id) do update set status = excluded.status, paid = excluded.paid`,
       params: [row.testingKey, row.memberId, row.status, row.paid],
+    });
+  }
+  for (const row of [...diff.partySlots.insert, ...diff.partySlots.update]) {
+    out.push({
+      sql: `insert into party_slots (location_id, starts_at, ends_at, status, gymdesk_ref, import_batch)
+        values ($1, (($2::date + $3::time) at time zone 'America/Chicago'), (($2::date + $4::time) at time zone 'America/Chicago'), 'closed', $5, $6)
+        on conflict (location_id, gymdesk_ref) where gymdesk_ref is not null
+        do update set status = 'closed', import_batch = excluded.import_batch`,
+      params: [row.locationId, row.date, row.time, row.end, row.key, batch],
+    });
+  }
+  for (const row of [...diff.partyBookings.insert, ...diff.partyBookings.update]) {
+    out.push({
+      sql: `insert into party_bookings (
+          slot_id, package_id, location_id, lead_id, member_id, host_name, host_email, child_name, child_age,
+          guest_count, status, payment_status, charged, access_key_hash, total_cents, subtotal_cents,
+          source, gymdesk_ref, import_batch, imported_payment_id, brand
+        )
+        select s.id, $2::uuid, $1,
+          case when $3 = '' then null else (select entity_id from external_ids where system = 'gymdesk' and entity_type = 'lead' and value = $3) end,
+          $4::uuid, $5, $6, $7, $8, $9, 'booked', 'paid', false, $10, $11, $11,
+          'gymdesk_import', $10, $12, $13::uuid, 'goninja'
+        from party_slots s
+        where s.location_id = $1 and s.gymdesk_ref = $10
+        on conflict (gymdesk_ref) where gymdesk_ref is not null
+        do update set total_cents = excluded.total_cents, subtotal_cents = excluded.subtotal_cents,
+          payment_status = 'paid', charged = false, guest_count = excluded.guest_count, import_batch = excluded.import_batch`,
+      params: [row.locationId, row.packageId, row.leadKey || '', row.memberId, row.hostName, row.hostEmail, row.childName, row.childAge, row.guestCount, row.key, row.totalCents, batch, row.importedPaymentId],
+    });
+  }
+  for (const row of diff.partyRsvps.insert) {
+    out.push({
+      sql: `insert into party_rsvps (
+          booking_id, child_first, child_last, child_age, parent_name, parent_email, allergy_note, status,
+          waiver_document_code, waiver_signer_name, waiver_accepted, guest_token_hash, source, gymdesk_ref, import_batch
+        )
+        select b.id, $2, $3, $4, $5, $6, '', 'rsvp', '', '', false, $1, 'gymdesk_import', $1, $7
+        from party_bookings b where b.gymdesk_ref = $8
+        on conflict (gymdesk_ref) where gymdesk_ref is not null do nothing`,
+      params: [row.key, row.childFirst, row.childLast, row.childAge, row.parentName, row.parentEmail, batch, row.bookingKey],
+    });
+  }
+  for (const row of diff.maPlans.insert) {
+    out.push({
+      sql: `with created as (
+          insert into plans (location_id, name, program, amount_cents, interval, pricing_type, active)
+          values ($1, $2, 'goninja', $3, 'prepaid_term', 'one_time', true)
+          returning id
+        )
+        insert into external_ids (entity_type, entity_id, system, value)
+        select 'plan', id, 'gymdesk', $4 from created`,
+      params: [row.locationId, row.name, row.amountCents, row.key],
+    });
+  }
+  for (const row of [...diff.maMemberships.insert, ...diff.maMemberships.update]) {
+    out.push({
+      sql: `insert into memberships (
+          family_id, location_id, plan_id, status, biller, started_on, anchor_on, ends_on, next_bill_on,
+          prepaid, paid_through_on, rollover_enabled, manual_payment, gymdesk_ref, import_batch, class_label
+        )
+        select $1::uuid, $2, e.entity_id, 'active', 'gymdesk', $3::date, $3::date, $4::date, null,
+          true, $4::date, false, true, $5, $6, $7
+        from external_ids e
+        where e.system = 'gymdesk' and e.entity_type = 'plan' and e.value = $8
+        on conflict (gymdesk_ref) where gymdesk_ref is not null
+        do update set ends_on = excluded.ends_on, class_label = excluded.class_label, import_batch = excluded.import_batch`,
+      params: [row.familyId, row.locationId, row.startedOn, row.endsOn, row.key, batch, row.label, row.planKey],
+    });
+    out.push({
+      sql: `insert into membership_members (membership_id, member_id)
+        select id, $2::uuid from memberships where gymdesk_ref = $1
+        on conflict do nothing`,
+      params: [row.key, row.memberId],
     });
   }
   return out;
@@ -1941,6 +2360,8 @@ export type PublicReport = {
   unchanged: number;
   moneyWrites: 0;
   messages: 0;
+  partyBookings: number;
+  maMemberships: number;
 };
 
 export function publicReport(plan: RegistrationPlan, write: { inserted: number; updated: number; unchanged: number } | null): PublicReport {
@@ -1984,6 +2405,8 @@ export function publicReport(plan: RegistrationPlan, write: { inserted: number; 
     unchanged: write?.unchanged ?? 0,
     moneyWrites: 0,
     messages: 0,
+    partyBookings: plan.partyBookings.length,
+    maMemberships: plan.maMemberships.length,
   };
 }
 
@@ -2024,6 +2447,9 @@ export type ImportArgs = {
   planOut: string;
   commit: boolean;
   allowProduction: boolean;
+  campPass: 'single' | 'per-week';
+  maStart: string;
+  maEnd: string;
 };
 
 export function parseImportArgs(argv: string[]): ImportArgs | { error: string } {
@@ -2047,6 +2473,9 @@ export function parseImportArgs(argv: string[]): ImportArgs | { error: string } 
     planOut: read('--plan-out'),
     commit: argv.includes('--commit'),
     allowProduction: argv.includes('--allow-production'),
+    campPass: read('--camp-pass') === 'per-week' ? 'per-week' : 'single',
+    maStart: read('--ma-term-start'),
+    maEnd: read('--ma-term-end'),
   };
 }
 
@@ -2066,6 +2495,9 @@ export async function runImport(options: {
     assertImportProject(connected, parsed.projectRef, parsed.allowProduction);
   }
   const bundle = await readExportDir(parsed.dir, parsed.school);
+  if (bundle.movementAcademy.length && (!parsed.maStart || !parsed.maEnd)) {
+    throw new CrmError(400, 'ma_term_required', 'Movement Academy needs --ma-term-start and --ma-term-end.');
+  }
   const context = options.context || (options.pool ? await loadContext(options.pool, bundle.schools) : null);
   if (!context) throw new CrmError(400, 'no_database', 'Set CRM_TEST_DATABASE_URL or DATABASE_URL.');
   const plan = planRegistrations({
@@ -2075,6 +2507,10 @@ export async function runImport(options: {
     overrides: bundle.overrides,
     testPasses: bundle.testPasses,
     context,
+    campPass: parsed.campPass,
+    movementAcademy: parsed.maStart && parsed.maEnd
+      ? { termStart: parsed.maStart, termEnd: parsed.maEnd, rows: bundle.movementAcademy }
+      : undefined,
   });
   if (parsed.planOut) {
     const body = JSON.stringify(privatePlan(plan));

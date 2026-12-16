@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { CrmError } from '../src/errors.ts';
 import type { PaymentHistoryRow } from '../src/gymdesk-export.ts';
 import type { SqlPool } from '../src/query.ts';
+import { assignPartyHost, movementEnrollments, parseMovementAcademyFee } from '../src/goninja-cutover.ts';
 import {
   MONEY_TABLES,
   applyRegistrationsImport,
@@ -92,6 +93,12 @@ async function fixturePlan(): Promise<{ plan: RegistrationPlan; context: ImportC
 
 test('session names follow the cutover rules and an override wins', () => {
   assert.equal(classifySessionName('Birthday Party').kind, 'party');
+  assert.equal(classifySessionName('Birthday Party Available for Booking').kind, 'party');
+  assert.equal(classifySessionName('Sample Host Party').kind, 'class');
+  assert.equal(classifySessionName('GoNinja Parent\u2019s Night Out: PJ Movie Party!').eventType, 'parents_night_out');
+  assert.equal(classifySessionName('Drop and Shop: Holiday Party!').kind, 'event');
+  assert.equal(classifySessionName('Drop and Shop: Holiday Party!').eventType, 'other');
+  assert.equal(classifySessionName('Holiday Camp').eventType, 'camp');
   assert.equal(classifySessionName('No School Camp').eventType, 'camp');
   assert.equal(classifySessionName('Summer Camp Week').eventType, 'summer_camp');
   assert.equal(classifySessionName('Belt Testing').kind, 'belt_test');
@@ -440,4 +447,143 @@ test('migration 144 is additive and names the columns the importer writes', asyn
   assert.equal(/\bdelete\s+from\b/i.test(sql), false);
   assert.equal(/\bdrop\s+table\b/i.test(sql), false);
   assert.equal(privatePlan((await fixturePlan()).plan) != null, true);
+});
+
+test('a renamed party matches the host payment by date and time and does not charge', () => {
+  const host = assignPartyHost({
+    expectsPayment: true,
+    bookings: [
+      { ref: 'host', personId: 'person-host' },
+      { ref: 'guest', personId: 'person-guest' },
+    ],
+    payments: [{
+      ref: 'pay-slot', personId: 'person-host', amountCents: 27900, status: 'paid',
+      paidOn: '2026-12-01', importedPaymentId: PAY_CUP,
+    }],
+  });
+  assert.equal(host.hostPersonId, 'person-host');
+  assert.equal(host.byRef.get('host')?.amountPaidCents, 27900);
+  assert.equal(host.byRef.get('guest')?.paymentStatus, 'free');
+  const school: SchoolExport = {
+    locationId: 'goninjaW',
+    schedule: [{
+      sessionRef: 's-party', scheduleId: '', name: 'Sample Host Party', instructor: '', date: '2026-12-28',
+      start: '15:00', end: '17:00', capacity: 12, waitlistCapacity: 0, feeMode: 'charge_everyone',
+      priceCents: 27900, memberPriceCents: 27900, nonMemberPriceCents: 27900, cancelled: false,
+      program: 'goninja', capacityDefaulted: false,
+    }],
+    bookings: [
+      { personId: 'person-host', session: 'Sample Host Party', date: '2026-12-28', time: '15:00', status: 'booked', bookedAt: '', csvSchool: '', mismatch: false },
+      { personId: 'person-guest', session: 'Sample Host Party', date: '2026-12-28', time: '15:00', status: 'booked', bookedAt: '', csvSchool: '', mismatch: false },
+    ],
+    bookingRejected: 0,
+    payments: [{
+      memberId: 'person-host', paidOn: '2026-12-01', amountCents: 27900, status: 'paid', kind: 'booking',
+      methodLabel: '', reference: '', locationId: 'goninjaW', locationName: '', ref: 'pay-slot',
+      description: 'Booking: Birthday Party Available for Booking - 12/28/2026 3:00pm',
+    }],
+    roster: [
+      { personId: 'person-host', locationId: 'goninjaW', familyKey: 'fam', role: 'visitor', guardianName: 'Host Sample', childName: 'Kid Sample', email: 'host@example.test' },
+      { personId: 'person-guest', locationId: 'goninjaW', familyKey: 'famg', role: 'visitor', guardianName: 'Guest Sample', childName: 'Pal Sample', email: '' },
+    ],
+  };
+  const plan = planRegistrations({
+    batch: 'regs_test',
+    schools: [school],
+    overrides: new Map([['sample host party', 'party']]),
+    testPasses: [],
+    context: {
+      members: [],
+      leads: [],
+      payments: [{ id: PAY_CUP, gymdeskRef: 'pay-slot', amountCents: 27900 }],
+      packages: [{ id: '00000000-0000-4000-8000-0000000000d1', locationId: 'goninjaW', priceCents: 27900 }],
+    },
+  });
+  assert.equal(plan.registrations.find(row => row.amountPaidCents === 27900)?.paymentStatus, 'paid');
+  assert.equal(plan.partyBookings.length, 1);
+  assert.equal(plan.partyBookings[0].totalCents, 27900);
+  assert.equal(plan.partyRsvps.length, 1);
+  const diff = diffAgainstExisting(plan, emptySnapshot());
+  const statements = statementsFor(plan, diff);
+  const sql = statements.map(row => row.sql).join('\n');
+  const params = JSON.stringify(statements.map(row => row.params));
+  assert.match(sql, /payment_status = 'paid'/);
+  assert.match(sql, /charged = false/);
+  assert.equal(/\binsert into charges\b/i.test(sql), false);
+  assert.equal(/\bbilling_schedules\b/i.test(sql), false);
+  assert.equal(params.includes('host@example.test'), true);
+  assert.equal(formatReport(publicReport(plan, null)).includes('host@example.test'), false);
+});
+
+test('a camp placeholder is reused and a Movement Academy term has no billing schedule', () => {
+  assert.equal(parseMovementAcademyFee('Movement Academy (ages 6-7) Tuesday 5:00pm Fees')?.label.includes('Tuesday'), true);
+  const enrolled = movementEnrollments({
+    termStart: '2026-11-01',
+    termEnd: '2027-01-31',
+    rows: [{
+      personId: 'person-member', locationId: 'goninjaW', paidOn: '2026-12-02', amountCents: 12900,
+      description: 'Movement Academy (ages 6-7) Tuesday 5:00pm Fees',
+    }],
+    members: [{ personId: 'person-member', familyId: FAM_M }],
+  });
+  assert.equal(enrolled.memberships.length, 1);
+  assert.equal(enrolled.memberships[0].endsOn, '2027-01-31');
+  assert.equal(enrolled.plans[0].amountCents, 12900);
+  const school: SchoolExport = {
+    locationId: 'goninjaW',
+    schedule: [{
+      sessionRef: 's-week', scheduleId: '', name: 'Summer Camp Week', instructor: '', date: '2027-06-14',
+      start: '09:00', end: '15:00', capacity: 20, waitlistCapacity: 0, feeMode: 'charge_everyone',
+      priceCents: 0, memberPriceCents: 0, nonMemberPriceCents: 0, cancelled: false,
+      program: 'goninja', capacityDefaulted: false,
+    }],
+    bookings: [],
+    bookingRejected: 0,
+    payments: [],
+    roster: [],
+  };
+  const plan = planRegistrations({
+    batch: 'regs_test',
+    schools: [school],
+    overrides: new Map(),
+    testPasses: [],
+    context: {
+      members: [{ personId: 'person-member', crmId: MEMBER, familyId: FAM_M, locationId: 'goninjaW' }],
+      leads: [],
+      payments: [],
+      placeholders: [{
+        id: '00000000-0000-4000-8000-0000000000e1',
+        locationId: 'goninjaW',
+        eventType: 'summer_camp',
+        startsOn: '2027-06-01',
+        published: false,
+        gymdeskSessionRef: null,
+      }],
+    },
+    movementAcademy: {
+      termStart: '2026-11-01',
+      termEnd: '2027-01-31',
+      rows: enrolled.memberships.length ? [{
+        personId: 'person-member', locationId: 'goninjaW', paidOn: '2026-12-02', amountCents: 12900,
+        description: 'Movement Academy (ages 6-7) Tuesday 5:00pm Fees',
+      }] : [],
+    },
+  });
+  assert.equal(plan.events[0].adoptedId, '00000000-0000-4000-8000-0000000000e1');
+  assert.equal(plan.notes.some(row => row.reason === 'adopted_placeholder'), true);
+  assert.equal(plan.maMemberships.length, 1);
+  assert.equal(plan.maMemberships[0].memberId, MEMBER);
+  const sql = statementsFor(plan, diffAgainstExisting(plan, emptySnapshot())).map(row => row.sql).join('\n');
+  assert.match(sql, /published = false and gymdesk_session_ref is null/);
+  assert.match(sql, /pricing_type, active/);
+  assert.equal(/\binsert into billing_schedules\b/i.test(sql), false);
+  assert.equal(/\binsert into charges\b/i.test(sql), false);
+  assert.equal(/\binsert into invoices\b/i.test(sql), false);
+  assert.equal(/\binsert into outbound_message_log\b/i.test(sql), false);
+  const billing = readFile(join(root, '../src/due-billing.ts'), 'utf8');
+  return billing.then(text => {
+    assert.match(text, /other_link\.member_id = self_link\.member_id/);
+    assert.match(text, /other_ms\.status::text in \('active', 'hold'\)/);
+    assert.equal(/other_ms\.family_id = ms\.family_id/.test(text), false);
+  });
 });
