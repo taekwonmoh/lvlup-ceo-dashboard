@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CrmError } from '../src/errors.ts';
 import type { PaymentHistoryRow } from '../src/gymdesk-export.ts';
 import type { SqlPool } from '../src/query.ts';
-import { assignPartyHost, movementEnrollments, parseMovementAcademyFee } from '../src/goninja-cutover.ts';
+import { assignPartyHost, adultOnKidsPlan, movementEnrollments, movementPlanPrice, movementStatusIncluded, parseMovementAcademyFee, parseTermWindow } from '../src/goninja-cutover.ts';
 import {
   MONEY_TABLES,
   applyRegistrationsImport,
@@ -22,6 +22,7 @@ import {
   loadSnapshot,
   parseBookingPaymentDescription,
   parseImportArgs,
+  parsePricingSettings,
   parseScheduleCsv,
   planRegistrations,
   privatePlan,
@@ -36,6 +37,7 @@ import {
 
 const root = dirname(fileURLToPath(import.meta.url));
 const fixture = join(root, 'fixtures/registrations-cutover');
+const realShape = join(root, 'fixtures/registrations-real-shape');
 const MEMBER = '00000000-0000-4000-8000-0000000000a1';
 const SIB_A = '00000000-0000-4000-8000-0000000000a2';
 const SIB_B = '00000000-0000-4000-8000-0000000000a3';
@@ -507,8 +509,9 @@ test('a renamed party matches the host payment by date and time and does not cha
   const statements = statementsFor(plan, diff);
   const sql = statements.map(row => row.sql).join('\n');
   const params = JSON.stringify(statements.map(row => row.params));
-  assert.match(sql, /payment_status = 'paid'/);
+  assert.equal(params.includes('"paid"') || params.includes('paid'), true);
   assert.match(sql, /charged = false/);
+  assert.match(sql, /payment_status = excluded.payment_status/);
   assert.equal(/\binsert into charges\b/i.test(sql), false);
   assert.equal(/\bbilling_schedules\b/i.test(sql), false);
   assert.equal(params.includes('host@example.test'), true);
@@ -586,4 +589,168 @@ test('a camp placeholder is reused and a Movement Academy term has no billing sc
     assert.match(text, /other_ms\.status::text in \('active', 'hold'\)/);
     assert.equal(/other_ms\.family_id = ms\.family_id/.test(text), false);
   });
+});
+
+test('pricing tabs, real export names, and a zero-row dry run', async () => {
+  const schoolA = '[{"id":1,"event_id":9,"create_lead":0,"allow_free_for_others":1,"tab_id":2}]';
+  const schoolB = '[{"book_limit":10,"book_cost":"0","book_cost_apply":"members","waitlist":1,"visibility":"members","tab_name":"Members","extra":true},{"book_limit":10,"book_cost":"25.00","book_cost_apply":"all","waitlist":0,"visibility":"public","tab_name":"Non-members"}]';
+  assert.equal(parsePricingSettings(schoolA).priced, false);
+  const priced = parsePricingSettings(schoolB);
+  assert.equal(priced.memberPriceCents, 0);
+  assert.equal(priced.nonMemberPriceCents, 2500);
+  assert.equal(priced.feeMode, 'members_free');
+  assert.equal(parsePricingSettings('not json').priced, false);
+  assert.equal(parseTermWindow('11/1/2026 - 1/31/2027')?.start, '2026-11-01');
+  assert.equal(parseTermWindow('Fall 2026'), null);
+  assert.equal(movementStatusIncluded('Website Signup'), true);
+  assert.equal(movementStatusIncluded('Canceled'), false);
+  assert.equal(movementPlanPrice('Movement Academy (ages 5-7)'), 13900);
+  assert.equal(movementPlanPrice('Movement Academy (ages 8-12)'), 15900);
+  assert.equal(movementPlanPrice('Movement Academy $150'), 15000);
+  assert.equal(adultOnKidsPlan('Movement Academy (ages 5-7)', 'Adult Sample'), true);
+  assert.equal(adultOnKidsPlan('Movement Academy (ages 5-7)', 'Kid Sample'), false);
+
+  const bundle = await readExportDir(realShape, '');
+  const school = bundle.schools[0];
+  assert.equal(school.locationId, 'goninjaW');
+  const movement = school.schedule.find(row => row.sessionRef === 'nm-1');
+  assert.equal(movement?.end, '17:15');
+  assert.equal(movement?.scheduleId, 'sch-move');
+  assert.equal(movement?.feeMode, 'members_free');
+  assert.equal(movement?.program, 'goninja');
+  assert.equal(movement?.waitlistCapacity, 0);
+  assert.equal(movement?.cancelled, false);
+  const party = school.schedule.find(row => row.sessionRef === 'pty-1');
+  assert.equal(party?.memberPriceCents, 0);
+  assert.equal(party?.nonMemberPriceCents, 2500);
+  assert.equal(party?.scheduleId, '');
+  assert.equal(party?.end, '15:00');
+  const activeLead = school.roster.find(row => row.personId === 'person-lead-active');
+  assert.equal(activeLead?.status, 'Active');
+  assert.equal(activeLead?.guardianName.includes('Jordan'), true);
+  assert.equal(school.roster.find(row => row.personId === 'person-both')?.role, 'visitor');
+
+  const plan = planRegistrations({
+    batch: 'regs_real_shape',
+    schools: bundle.schools,
+    overrides: bundle.overrides,
+    testPasses: bundle.testPasses,
+    context: {
+      members: ['person-ma-kid', 'person-ma-adult', 'person-ma-web', 'person-ma-cancel', 'person-ma-mystery', 'person-camper'].map(personId => ({
+        personId, crmId: MEMBER, familyId: FAM_M, locationId: 'goninjaW',
+      })),
+      leads: [],
+      payments: school.payments.map(row => ({ id: PAY_CUP, gymdeskRef: row.ref, amountCents: row.amountCents })),
+      packages: [{ id: '00000000-0000-4000-8000-0000000000d1', locationId: 'goninjaW', priceCents: 2500 }],
+    },
+    movementAcademy: {
+      termStart: '2026-11-01',
+      termEnd: '2027-01-31',
+      rows: bundle.movementAcademy,
+      roster: bundle.movementRoster,
+    },
+  });
+  assert.equal(plan.paymentWithoutBooking, 2);
+  assert.equal(plan.leads.find(row => row.key.includes('person-visitor'))?.source, 'gymdesk_visitor');
+  assert.equal(plan.leads.find(row => row.key.includes('person-lead-active'))?.source, 'gymdesk_lead');
+  assert.equal(plan.leads.find(row => row.key.includes('person-lead-active'))?.guardianName.includes('Jordan'), true);
+  assert.equal(plan.leads.find(row => row.key.includes('person-web'))?.guardianName, 'Website signup');
+  assert.equal(plan.leads.filter(row => row.key.includes('person-lead-active')).length, 1);
+  assert.equal(plan.rowExceptions.some(row => row.reason === 'person_not_found'), false);
+  assert.equal(plan.partyBookings.length, 1);
+  assert.equal(plan.partyBookings[0].paymentStatus, 'paid');
+  assert.equal(plan.partyBookings[0].totalCents, 2500);
+  assert.equal(plan.partyBookings[0].importedPaymentId, PAY_CUP);
+  const campRegs = plan.registrations.filter(row => row.sessionRef === 'camp-1' || row.sessionRef === 'camp-2');
+  assert.equal(campRegs.length, 1);
+  assert.equal(campRegs[0].sessionRef, 'camp-1');
+  assert.equal(campRegs[0].amountPaidCents, 0);
+  assert.equal(campRegs[0].paymentStatus, 'paid');
+  assert.equal(plan.maMemberships.length, 2);
+  assert.equal(plan.maMemberships.find(row => row.label.includes('5-7'))?.startedOn, '2026-11-01');
+  assert.equal(plan.maMemberships.find(row => row.label.includes('5-7'))?.endsOn, '2027-01-31');
+  assert.equal(plan.notes.filter(row => row.reason === 'adult_on_kids_plan').length, 1);
+  assert.equal(plan.notes.filter(row => row.reason === 'ma_status_excluded').length, 1);
+  assert.equal(plan.notes.filter(row => row.reason === 'unpriced_plan').length, 1);
+  assert.equal(plan.notes.some(row => row.reason === 'ma_payment_matched'), true);
+  const sql = statementsFor(plan, diffAgainstExisting(plan, emptySnapshot())).map(row => row.sql).join('\n');
+  assert.match(sql, /charged = false/);
+  assert.equal(/\binsert into charges\b/i.test(sql), false);
+  assert.equal(/\binsert into billing_schedules\b/i.test(sql), false);
+
+  const dir = await mkdtemp(join(tmpdir(), 'regs-real-'));
+  const planOut = join(dir, 'plan.json');
+  const result = await runImport({
+    argv: ['--project-ref', 'fzsnmkcayqhwsvicwppb', '--dir', realShape, '--batch', 'regs_real_shape', '--plan-out', planOut, '--ma-term-start', '2026-11-01', '--ma-term-end', '2027-01-31'],
+    context: {
+      members: ['person-ma-kid', 'person-ma-adult', 'person-ma-web', 'person-ma-cancel', 'person-ma-mystery', 'person-camper'].map(personId => ({
+        personId, crmId: MEMBER, familyId: FAM_M, locationId: 'goninjaW',
+      })),
+      leads: [],
+      payments: school.payments.map(row => ({ id: PAY_CUP, gymdeskRef: row.ref, amountCents: row.amountCents })),
+      packages: [{ id: '00000000-0000-4000-8000-0000000000d1', locationId: 'goninjaW', priceCents: 2500 }],
+    },
+  });
+  assert.equal(result.code, 0);
+  assert.equal(result.report?.parityOk, true);
+  const printed = formatReport(result.report!);
+  const stored = await readFile(planOut, 'utf8');
+  for (const secret of ['Kid Sample', 'kid.sample@example.test', '(608) 555-0101', 'Adult Sample', 'person-ma-kid']) {
+    assert.equal(printed.includes(secret), false, secret);
+    assert.equal(stored.includes(secret), false, secret);
+  }
+  assert.equal(printed.includes('Party (Wed 1:00)'), true);
+  assert.equal(stored.includes('Party (Wed 1:00)'), true);
+  assert.equal(printed.includes('Kid Sample Birthday'), false);
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('school folders follow a symlink, a dated subfolder, or files sitting in --school', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'regs-layout-'));
+  const linked = join(dir, 'linked');
+  const real = join(dir, 'real-school');
+  await cp(join(realShape, 'goninjaW'), real, { recursive: true });
+  await mkdir(linked);
+  await symlink(real, join(linked, 'goninjaW'), 'dir');
+  const viaLink = await readExportDir(linked, 'goninjaW');
+  assert.equal(viaLink.schools[0].schedule.length > 0, true);
+
+  const dated = join(dir, 'dated');
+  await mkdir(join(dated, '2026-12-16'), { recursive: true });
+  await cp(real, join(dated, '2026-12-16', 'goninjaW'), { recursive: true });
+  const viaDate = await readExportDir(dated, '');
+  assert.equal(viaDate.schools[0].locationId, 'goninjaW');
+  assert.equal(viaDate.schools[0].schedule.some(row => row.sessionRef === 'nm-1'), true);
+
+  const nested = join(dir, 'nested', 'waunakee', '2026-12-22');
+  await mkdir(nested, { recursive: true });
+  await cp(real, nested, { recursive: true });
+  const viaNested = await readExportDir(join(dir, 'nested'), 'waunakee');
+  assert.equal(viaNested.schools.length, 1);
+
+  const flat = join(dir, 'flat');
+  await cp(real, flat, { recursive: true });
+  const viaFlat = await readExportDir(flat, 'goninjaW');
+  assert.equal(viaFlat.schools[0].schedule.length > 0, true);
+
+  await assert.rejects(() => readExportDir(join(dir, 'missing'), 'waunakee'), (err: unknown) => {
+    return err instanceof CrmError && err.code === 'missing_export' && err.message.includes('schedule-sessions.csv') && err.message.includes('bookings-upcoming.csv');
+  });
+  const emptySchool = join(dir, 'empty-root', 'waunakee');
+  await mkdir(emptySchool, { recursive: true });
+  await assert.rejects(() => readExportDir(join(dir, 'empty-root'), 'waunakee'), (err: unknown) => {
+    return err instanceof CrmError && err.code === 'missing_export';
+  });
+
+  const blank = join(dir, 'blank');
+  await mkdir(blank);
+  await writeFile(join(blank, 'schedule.csv'), 'session_id,name,date,start_time\n');
+  await writeFile(join(blank, 'bookings-upcoming.csv'), 'School,Session,Date,Time,Instructor,Member ID,Lead ID,Booked On,Checked In,Source,Status,Type\n');
+  const emptyRun = await runImport({
+    argv: ['--project-ref', 'fzsnmkcayqhwsvicwppb', '--dir', blank, '--school', 'waunakee', '--batch', 'regs_empty'],
+    context: { members: [], leads: [], payments: [] },
+  });
+  assert.equal(emptyRun.code, 1);
+  assert.equal(emptyRun.report?.parityOk, false);
+  await rm(dir, { recursive: true, force: true });
 });

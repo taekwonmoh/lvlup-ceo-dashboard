@@ -1,0 +1,5 @@
+id,title,date,start,duration_min,capacity,cost,cost_apply,pricing_settings,parent_id
+nm-1,Ninja Movement,2026-12-28,16:30,45,12,0,members,"[{""id"":1,""event_id"":9,""create_lead"":0,""allow_free_for_others"":1,""tab_id"":2}]",sch-move
+pty-1,Kid Sample Birthday,2026-12-30,13:00,120,10,99,everyone,"[{""book_limit"":10,""book_cost"":""0"",""book_cost_apply"":""members"",""waitlist"":1,""visibility"":""members"",""tab_name"":""Members""},{""book_limit"":10,""book_cost"":""25.00"",""book_cost_apply"":""all"",""waitlist"":0,""visibility"":""public"",""tab_name"":""Non-members"",""extra"":true}]",0
+camp-1,Summer Camp Week,2027-06-14,09:00,360,16,0,free,,
+camp-2,Summer Camp Week,2027-06-21,09:00,360,16,0,free,,

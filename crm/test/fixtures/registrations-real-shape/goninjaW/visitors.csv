@@ -1,0 +1,5 @@
+Member ID,First Name,Last Name,Email,Phone,Status,Type,Joined,Guardian First Name
+person-visitor,Kid,Sample,kid.sample@example.test,(608) 555-0101,Active,Visitor,1/2/2026,Casey
+person-host,Host,Sample,host.sample@example.test,(608) 555-0103,Website Signup,Visitor,2/2/2026,Casey
+person-guest,Pal,Sample,pal.sample@example.test,(608) 555-0104,Active,Visitor,2/2/2026,Casey
+person-both,Both,Sample,both.sample@example.test,(608) 555-0105,Active,Visitor,3/2/2026,Casey

@@ -1,0 +1,6 @@
+School,Session,Date,Time,Instructor,Member ID,Lead ID,Booked On,Checked In,Source,Status,Type
+Go Ninja Waunakee,Ninja Movement,12/28/2026,4:30 PM,Coach A,person-visitor,,12/1/2026 9:00am,No,Website,Booked,Visitor
+Go Ninja Waunakee,Ninja Movement,12/28/2026,4:30 PM,Coach A,,person-lead-active,12/1/2026 9:00am,No,Website,Booked,Lead
+Go Ninja Waunakee,Ninja Movement,12/28/2026,4:30 PM,Coach A,person-web,,12/2/2026 9:00am,No,Website,Booked,
+Go Ninja Waunakee,Kid Sample Birthday,12/30/2026,1:00 PM,Coach A,person-host,,12/3/2026 9:00am,No,Website,Booked,Visitor
+Go Ninja Waunakee,Kid Sample Birthday,12/30/2026,1:00 PM,Coach A,person-guest,,12/3/2026 9:00am,No,Website,Booked,Visitor
