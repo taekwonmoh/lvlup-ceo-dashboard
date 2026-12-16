@@ -11,6 +11,7 @@
  */
 import { createHash } from 'node:crypto';
 import { readdir, readFile, stat } from 'node:fs/promises';
+import type { Dirent } from 'node:fs';
 import path from 'node:path';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -24,7 +25,16 @@ import {
   type PaymentHistoryRow,
 } from './gymdesk-export.ts';
 import { assertRefreshProject, projectRefFromDatabaseUrl } from './rank-refresh.ts';
-import { assignPartyHost, campPassWeekRefs, movementEnrollments, partySlotRef, type MovementFee } from './goninja-cutover.ts';
+import {
+  assignPartyHost,
+  campPassWeekRefs,
+  movementEnrollments,
+  movementRosterEnrollments,
+  parseTermWindow,
+  partySlotRef,
+  type MovementFee,
+  type MovementRosterRow,
+} from './goninja-cutover.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 
 export const IMPORT_SOURCE = 'gymdesk_import';
@@ -172,19 +182,109 @@ export function classifySessionName(name: string, override?: string): Classified
 
 function feeModeOf(raw: string): 'free' | 'charge_everyone' | 'members_free' {
   const value = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
-  if (['charge_everyone', 'paid', 'charge', 'everyone'].includes(value)) return 'charge_everyone';
-  if (['members_free', 'member', 'members', 'included', 'membership'].includes(value)) return 'members_free';
+  if (['charge_everyone', 'paid', 'charge', 'everyone', 'all', 'both', 'attendees', 'charge_all'].includes(value)) return 'charge_everyone';
+  if (['members_free', 'member', 'members', 'included', 'membership', 'non_members', 'nonmembers', 'nonmember', 'visitors', 'guests'].includes(value)) return 'members_free';
   return 'free';
 }
 
-function programOf(raw: string, locationId: string): string {
+function programOf(raw: string, locationId: string, title = ''): string {
   const value = raw.trim().toLowerCase();
   if (value === 'taekwondo' || value === 'songahm') return 'taekwondo';
   if (value === 'mini_tigers' || value === 'mini tigers') return 'mini_tigers';
   if (value === 'tigers') return 'tigers';
   if (value === 'leadership') return 'leadership';
-  if (value === 'goninja' || value === 'go ninja') return 'goninja';
+  if (value === 'goninja' || value === 'go ninja' || value === 'movement' || value === 'movement academy') return 'goninja';
+  const text = title.toLowerCase();
+  if (!value) {
+    if (text.includes('mini tiger')) return 'mini_tigers';
+    if (/\btigers?\b/.test(text)) return 'tigers';
+    if (text.includes('leadership') || /\badp\b/.test(text)) return 'leadership';
+    if (text.includes('ninja') || text.includes('movement')) return 'goninja';
+  }
   return locationId === 'goninjaW' || locationId === 'goninjaV' ? 'goninja' : 'taekwondo';
+}
+
+const WEEKDAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/** Party sessions are often named after the child. Reports use the slot instead. */
+export function maskPartySessionName(date: string, time: string): string {
+  const weekday = WEEKDAY_LABELS[weekdayOf(date)] || 'Day';
+  const [hourRaw, minuteRaw] = String(time || '').split(':');
+  const hour24 = Number(hourRaw);
+  const minute = String(minuteRaw || '00').replace(/\D/g, '').padStart(2, '0').slice(0, 2);
+  const hour12 = Number.isInteger(hour24) ? (hour24 % 12 || 12) : 12;
+  return `Party (${weekday} ${hour12}:${minute})`;
+}
+
+export type PricingRead = {
+  priced: boolean;
+  memberPriceCents: number | null;
+  nonMemberPriceCents: number | null;
+  feeMode: 'free' | 'charge_everyone' | 'members_free' | null;
+};
+
+function tabAudience(name: string): 'member' | 'non_member' | '' {
+  const text = name.trim().toLowerCase();
+  if (!text) return '';
+  if (/non[-\s]?member|visitor|guest|public|drop[-\s]?in/.test(text)) return 'non_member';
+  if (/member/.test(text)) return 'member';
+  return '';
+}
+
+function moneyOf(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.max(0, Math.round(value * 100));
+  return parseMoneyCents(String(value ?? ''));
+}
+
+/**
+ * GymDesk `pricing_settings` is a JSON array of pricing tabs.
+ * School A tabs carry id/event_id/create_lead/allow_free_for_others/tab_id and no cost.
+ * School B tabs carry book_cost/book_cost_apply/tab_name. Unknown keys are ignored.
+ * A value that is not JSON leaves pricing to the session cost columns.
+ */
+export function parsePricingSettings(raw: string): PricingRead {
+  const empty: PricingRead = { priced: false, memberPriceCents: null, nonMemberPriceCents: null, feeMode: null };
+  const text = String(raw || '').trim();
+  if (!text) return empty;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return empty;
+  }
+  const tabs = Array.isArray(parsed) ? parsed : parsed && typeof parsed === 'object' ? [parsed] : [];
+  let priced = false;
+  let member: number | null = null;
+  let nonMember: number | null = null;
+  let fallback: number | null = null;
+  let apply = '';
+  for (const tab of tabs) {
+    if (!tab || typeof tab !== 'object' || Array.isArray(tab)) continue;
+    const row = tab as Record<string, unknown>;
+    if (!('book_cost' in row) && !('cost' in row)) continue;
+    priced = true;
+    const cost = moneyOf(row.book_cost ?? row.cost);
+    if (cost == null) continue;
+    const audience = tabAudience(String(row.tab_name ?? row.tab ?? row.name ?? ''));
+    if (audience === 'member') member = cost;
+    else if (audience === 'non_member') nonMember = cost;
+    else if (fallback == null) fallback = cost;
+    if (!apply && row.book_cost_apply != null && String(row.book_cost_apply).trim()) apply = String(row.book_cost_apply);
+  }
+  if (!priced) return empty;
+  const unlabeled = member == null && nonMember == null;
+  if (unlabeled && fallback != null) {
+    member = fallback;
+    nonMember = fallback;
+  }
+  let feeMode: PricingRead['feeMode'] = null;
+  if (member != null && nonMember != null) {
+    if (member === 0 && nonMember === 0) feeMode = 'free';
+    else if (member === 0 && nonMember > 0) feeMode = 'members_free';
+    else feeMode = 'charge_everyone';
+  } else if (unlabeled && fallback === 0) feeMode = 'free';
+  else if (unlabeled && apply) feeMode = feeModeOf(apply);
+  return { priced: true, memberPriceCents: member, nonMemberPriceCents: nonMember, feeMode };
 }
 
 function weekdayOf(iso: string): number {
@@ -283,19 +383,29 @@ export function parseScheduleCsv(text: string, locationId: string): ScheduleRow[
     const date = parseExportDate(col(raw, table.header, ['date', 'session_date', 'session date']));
     const start = parseClock(col(raw, table.header, ['start_time', 'start', 'time']));
     if (!SESSION_REF_RE.test(sessionRef) || !name || !date || !start) continue;
+    const durationRaw = Number(col(raw, table.header, ['duration_min', 'duration']));
     const endRaw = parseClock(col(raw, table.header, ['end_time', 'end']));
-    const end = endRaw && endRaw !== start ? endRaw : addMinutes(start, 60);
+    const duration = Number.isFinite(durationRaw) && durationRaw > 0 ? Math.min(durationRaw, 24 * 60) : 60;
+    const end = endRaw && endRaw !== start ? endRaw : addMinutes(start, duration);
     const capacityRaw = Number(col(raw, table.header, ['capacity']));
     const capacityDefaulted = !Number.isInteger(capacityRaw) || capacityRaw < 1;
     const capacity = capacityDefaulted ? 20 : Math.min(capacityRaw, 500);
-    const waitRaw = Number(col(raw, table.header, ['waitlist_capacity', 'waitlist capacity', 'waitlist']));
+    const waitRaw = Number(col(raw, table.header, ['waitlist_capacity', 'waitlist capacity']));
     const waitlistCapacity = Number.isInteger(waitRaw) && waitRaw >= 0 ? Math.min(waitRaw, 500) : 0;
-    const price = parseMoneyCents(col(raw, table.header, ['price', 'price_cents'])) ?? 0;
-    const memberPrice = parseMoneyCents(col(raw, table.header, ['member_price', 'member price']));
-    const nonMember = parseMoneyCents(col(raw, table.header, ['non_member_price', 'non member price', 'non-member price']));
+    const columnPrice = parseMoneyCents(col(raw, table.header, ['price', 'price_cents', 'cost'])) ?? 0;
+    const tabs = parsePricingSettings(col(raw, table.header, ['pricing_settings', 'pricing settings']));
+    const memberColumn = parseMoneyCents(col(raw, table.header, ['member_price', 'member price']));
+    const nonMemberColumn = parseMoneyCents(col(raw, table.header, ['non_member_price', 'non member price', 'non-member price']));
+    const price = Math.max(0, columnPrice);
+    const memberPrice = tabs.memberPriceCents != null ? tabs.memberPriceCents : memberColumn == null ? price : Math.max(0, memberColumn);
+    const nonMember = tabs.nonMemberPriceCents != null ? tabs.nonMemberPriceCents : nonMemberColumn == null ? price : Math.max(0, nonMemberColumn);
+    const feeRaw = col(raw, table.header, ['fee_mode', 'fee mode', 'cost_apply', 'cost apply']);
+    const feeMode = tabs.priced && tabs.feeMode && !col(raw, table.header, ['fee_mode', 'fee mode']) ? tabs.feeMode : feeModeOf(feeRaw);
+    const parent = col(raw, table.header, ['parent_id', 'parent id']);
+    const scheduleId = col(raw, table.header, ['schedule_id', 'schedule id']) || (parent && parent !== '0' ? parent : '');
     out.push({
       sessionRef,
-      scheduleId: col(raw, table.header, ['schedule_id', 'schedule id']),
+      scheduleId,
       name: name.replace(/\s+/g, ' '),
       instructor: col(raw, table.header, ['instructor']).slice(0, 80),
       date,
@@ -303,12 +413,12 @@ export function parseScheduleCsv(text: string, locationId: string): ScheduleRow[
       end,
       capacity,
       waitlistCapacity,
-      feeMode: feeModeOf(col(raw, table.header, ['fee_mode', 'fee mode'])),
-      priceCents: Math.max(0, price),
-      memberPriceCents: memberPrice == null ? Math.max(0, price) : Math.max(0, memberPrice),
-      nonMemberPriceCents: nonMember == null ? Math.max(0, price) : Math.max(0, nonMember),
+      feeMode,
+      priceCents: price,
+      memberPriceCents: memberPrice,
+      nonMemberPriceCents: nonMember,
       cancelled: flag(col(raw, table.header, ['cancelled', 'canceled'])),
-      program: programOf(col(raw, table.header, ['program']), locationId),
+      program: programOf(col(raw, table.header, ['program']), locationId, name),
       capacityDefaulted,
     });
   }
@@ -324,6 +434,8 @@ export type BookingIn = {
   bookedAt: string;
   csvSchool: string;
   mismatch: boolean;
+  source?: string;
+  bookerType?: string;
 };
 
 export function readBookingsCsv(text: string, folderSchool: string): { rows: BookingIn[]; rejected: number } {
@@ -341,6 +453,8 @@ export function readBookingsCsv(text: string, folderSchool: string): { rows: Boo
       bookedAt: row.bookedAt || '',
       csvSchool: row.locationId || '',
       mismatch: Boolean(row.locationId && row.locationId !== folderSchool),
+      source: row.source || '',
+      bookerType: row.bookerType || '',
     });
   }
   return { rows, rejected: parsed.rejected.length };
@@ -359,6 +473,8 @@ export type RosterPerson = {
   guardianName: string;
   childName: string;
   email: string;
+  status?: string;
+  seenAt?: string;
 };
 
 export function parseRosterCsv(text: string, locationId: string, role: RosterPerson['role']): RosterPerson[] {
@@ -373,16 +489,145 @@ export function parseRosterCsv(text: string, locationId: string, role: RosterPer
     if (!personId) continue;
     const first = col(raw, table.header, ['first_name', 'first name']);
     const last = col(raw, table.header, ['last_name', 'last name']);
-    const guardian = col(raw, table.header, ['guardian_name', 'guardian', 'name']) || [first, last].filter(Boolean).join(' ');
-    const child = col(raw, table.header, ['child_name', 'child', 'child name']);
+    const guardianFirst = col(raw, table.header, ['guardian first name', 'guardian_first_name', 'guardian_first']);
+    const guardianLast = col(raw, table.header, ['guardian last name', 'guardian_last_name', 'guardian_last']);
+    const namedGuardian = [guardianFirst, guardianLast].filter(Boolean).join(' ');
+    const namedChild = [first, last].filter(Boolean).join(' ');
+    const guardian = col(raw, table.header, ['guardian_name', 'guardian']) || namedGuardian || col(raw, table.header, ['name']) || namedChild;
+    const child = col(raw, table.header, ['child_name', 'child', 'child name']) || ((role === 'visitor' || role === 'lead' || namedGuardian) ? namedChild : '');
+    const type = col(raw, table.header, ['type', 'member_type']);
+    const status = col(raw, table.header, ['status']);
+    const kind = `${type} ${status}`.toLowerCase();
+    let resolved = role;
+    if (role === 'member' && /visitor|website/.test(kind)) resolved = 'visitor';
+    else if (role === 'member' && /\blead\b/.test(kind)) resolved = 'lead';
+    const seenAt = parseExportDate(col(raw, table.header, ['created', 'created_on', 'created on', 'date', 'added', 'added_on', 'updated', 'joined', 'last activity', 'last_activity'])) || '';
     out.push({
       personId,
       locationId,
       familyKey: col(raw, table.header, ['family_key', 'family', 'household', 'household_id']),
-      role,
+      role: resolved,
       guardianName: guardian || child || 'Guest',
       childName: child,
       email: col(raw, table.header, ['email']).toLowerCase(),
+      status,
+      seenAt,
+    });
+  }
+  return out;
+}
+
+function leadRank(person: RosterPerson): number {
+  const status = (person.status || '').trim().toLowerCase().replace(/[_-]+/g, ' ');
+  if (status === 'website signup' || /^(active|new|open|booked|trial|invited|conversation|contacted)$/.test(status)) return 2;
+  if (/^(converted|closed|lost|cold|canceled|cancelled|archived|inactive|dead)$/.test(status)) return 0;
+  return 1;
+}
+
+/** Visitors win over leads. Among lead rows, an active status wins, then the later date. */
+export function preferRosterPerson(current: RosterPerson, next: RosterPerson): RosterPerson {
+  if (current.role === 'visitor' && next.role !== 'visitor') return current;
+  if (next.role === 'visitor' && current.role !== 'visitor') return next;
+  const currentRank = leadRank(current);
+  const nextRank = leadRank(next);
+  if (currentRank !== nextRank) return nextRank > currentRank ? next : current;
+  const currentAt = current.seenAt || '';
+  const nextAt = next.seenAt || '';
+  if (currentAt !== nextAt) return nextAt > currentAt ? next : current;
+  return next;
+}
+
+export function mergeRoster(members: RosterPerson[], visitors: RosterPerson[], leads: RosterPerson[]): RosterPerson[] {
+  const dedupedLeads = new Map<string, RosterPerson>();
+  for (const person of leads) {
+    const existing = dedupedLeads.get(person.personId);
+    dedupedLeads.set(person.personId, existing ? preferRosterPerson(existing, person) : person);
+  }
+  const byId = new Map<string, RosterPerson>();
+  for (const person of members) byId.set(person.personId, person);
+  for (const person of dedupedLeads.values()) {
+    const existing = byId.get(person.personId);
+    if (!existing || existing.role !== 'visitor') byId.set(person.personId, person);
+  }
+  for (const person of visitors) byId.set(person.personId, person);
+  return [...byId.values()];
+}
+
+export type PartyHostRow = {
+  personId: string;
+  sessionRef: string;
+  session: string;
+  date: string;
+  time: string;
+};
+
+export function parsePartyHostsCsv(text: string): PartyHostRow[] {
+  if (!text.trim()) return [];
+  assertNoCard(text, 'Party host file');
+  const table = headerTable(text);
+  if (!table) return [];
+  const out: PartyHostRow[] = [];
+  for (const raw of table.body) {
+    const personId = col(raw, table.header, ['member_id', 'member id', 'person_id', 'person id', 'host_id', 'host id', 'host_member_id']);
+    const date = parseExportDate(col(raw, table.header, ['date', 'session_date', 'session date']));
+    const time = parseClock(col(raw, table.header, ['start', 'start_time', 'time']));
+    if (!personId || !date || !time) continue;
+    out.push({
+      personId,
+      sessionRef: col(raw, table.header, ['session_id', 'session id']),
+      session: col(raw, table.header, ['session', 'name', 'title', 'party']).replace(/\s+/g, ' '),
+      date,
+      time,
+    });
+  }
+  return out;
+}
+
+export type CampPassHolder = {
+  personId: string;
+  week: string;
+  session: string;
+};
+
+export function parseCampPassHoldersCsv(text: string): CampPassHolder[] {
+  if (!text.trim()) return [];
+  assertNoCard(text, 'Camp pass file');
+  const table = headerTable(text);
+  if (!table) return [];
+  const out: CampPassHolder[] = [];
+  for (const raw of table.body) {
+    const personId = col(raw, table.header, ['member_id', 'member id', 'person_id', 'person id', 'holder_id', 'holder id']);
+    if (!personId) continue;
+    out.push({
+      personId,
+      week: col(raw, table.header, ['week', 'date', 'week_of', 'week of', 'start', 'session_date']),
+      session: col(raw, table.header, ['session', 'camp', 'name', 'title']),
+    });
+  }
+  return out;
+}
+
+export function parseMovementRosterCsv(text: string, locationId: string): MovementRosterRow[] {
+  if (!text.trim()) return [];
+  assertNoCard(text, 'Movement Academy file');
+  const table = headerTable(text);
+  if (!table) return [];
+  const out: MovementRosterRow[] = [];
+  for (const raw of table.body) {
+    const personId = col(raw, table.header, ['member_id', 'member id', 'person_id', 'person id']);
+    const plan = col(raw, table.header, ['plan', 'class', 'label', 'description']);
+    const status = col(raw, table.header, ['status']);
+    if (!personId || !plan) continue;
+    const term = col(raw, table.header, ['term', 'term_dates', 'dates']);
+    const window = parseTermWindow(term);
+    out.push({
+      personId,
+      locationId,
+      plan: plan.replace(/\s+/g, ' '),
+      status,
+      name: col(raw, table.header, ['name', 'member', 'member_name', 'member name']),
+      termStart: window?.start || '',
+      termEnd: window?.end || '',
     });
   }
   return out;
@@ -451,7 +696,14 @@ export type SchoolExport = {
   bookingRejected: number;
   payments: PaymentHistoryRow[];
   roster: RosterPerson[];
+  partyHosts?: PartyHostRow[];
+  campHolders?: CampPassHolder[];
+  movementRoster?: MovementRosterRow[];
 };
+
+const SCHEDULE_FILES = ['schedule.csv', 'schedule-sessions.csv'];
+const REQUIRED_EXPORT = 'Expected schedule.csv or schedule-sessions.csv, and bookings-upcoming.csv.';
+const DATE_DIR = /^(\d{4}-\d{2}-\d{2})(?:$|[_-])/;
 
 async function readMaybe(file: string): Promise<string> {
   try {
@@ -462,18 +714,87 @@ async function readMaybe(file: string): Promise<string> {
   return readFile(file, 'utf8');
 }
 
+async function readFirstNonEmpty(dir: string, names: string[]): Promise<string> {
+  let headerOnly = '';
+  for (const name of names) {
+    const text = await readMaybe(path.join(dir, name));
+    if (!text.trim()) continue;
+    const lines = text.split(/\r?\n/).filter(line => line.trim());
+    if (lines.length > 1) return text;
+    if (!headerOnly) headerOnly = text;
+  }
+  return headerOnly;
+}
+
+async function dirEntryIsDirectory(parent: string, entry: Dirent): Promise<boolean> {
+  if (entry.isDirectory()) return true;
+  if (!entry.isSymbolicLink()) return false;
+  try {
+    const info = await stat(path.join(parent, entry.name));
+    return info.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+async function childDirs(dir: string): Promise<string[]> {
+  let entries: Dirent[];
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const names: string[] = [];
+  for (const entry of entries) {
+    if (await dirEntryIsDirectory(dir, entry)) names.push(entry.name);
+  }
+  return names;
+}
+
+async function hasScheduleFile(dir: string): Promise<boolean> {
+  for (const name of SCHEDULE_FILES) {
+    try {
+      const info = await stat(path.join(dir, name));
+      if (info.isFile() && info.size > 0) return true;
+    } catch {
+      /* missing */
+    }
+  }
+  return false;
+}
+
+async function folderWithSchedule(dir: string): Promise<string> {
+  if (await hasScheduleFile(dir)) return dir;
+  const dated = (await childDirs(dir)).filter(name => DATE_DIR.test(name)).sort();
+  for (let index = dated.length - 1; index >= 0; index -= 1) {
+    const child = path.join(dir, dated[index]);
+    if (await hasScheduleFile(child)) return child;
+  }
+  return dir;
+}
+
+function considerSchool(chosen: Map<string, string>, locationId: string, folder: string): void {
+  const existing = chosen.get(locationId);
+  if (!existing) {
+    chosen.set(locationId, folder);
+    return;
+  }
+  const stamp = (value: string) => value.match(/\d{4}-\d{2}-\d{2}/g)?.sort().at(-1) || '';
+  if (stamp(folder) > stamp(existing)) chosen.set(locationId, folder);
+}
+
 async function readSchoolDir(dir: string, locationId: string): Promise<SchoolExport> {
-  const scheduleText = await readMaybe(path.join(dir, 'schedule.csv'));
+  const scheduleText = await readFirstNonEmpty(dir, SCHEDULE_FILES);
   const bookingsText = await readMaybe(path.join(dir, 'bookings-upcoming.csv'));
   if (!scheduleText.trim() || !bookingsText.trim()) {
-    throw new CrmError(400, 'missing_export', 'Each school folder needs schedule.csv and bookings-upcoming.csv.');
+    throw new CrmError(400, 'missing_export', `Missing export for ${locationId}. ${REQUIRED_EXPORT}`);
   }
   const bookings = readBookingsCsv(bookingsText, locationId);
-  const roster = [
-    ...parseRosterCsv(await readMaybe(path.join(dir, 'members.csv')), locationId, 'member'),
-    ...parseRosterCsv(await readMaybe(path.join(dir, 'visitors.csv')), locationId, 'visitor'),
-    ...parseRosterCsv(await readMaybe(path.join(dir, 'leads.csv')), locationId, 'lead'),
-  ];
+  const roster = mergeRoster(
+    parseRosterCsv(await readMaybe(path.join(dir, 'members.csv')), locationId, 'member'),
+    parseRosterCsv(await readMaybe(path.join(dir, 'visitors.csv')), locationId, 'visitor'),
+    parseRosterCsv(await readMaybe(path.join(dir, 'leads.csv')), locationId, 'lead'),
+  );
   return {
     locationId,
     schedule: parseScheduleCsv(scheduleText, locationId),
@@ -481,6 +802,9 @@ async function readSchoolDir(dir: string, locationId: string): Promise<SchoolExp
     bookingRejected: bookings.rejected,
     payments: readPaymentsCsv(await readMaybe(path.join(dir, 'payments-all.csv')), locationId),
     roster,
+    partyHosts: parsePartyHostsCsv(await readMaybe(path.join(dir, 'party-hosts.csv'))),
+    campHolders: parseCampPassHoldersCsv(await readMaybe(path.join(dir, 'camp-pass-holders-weeks.csv'))),
+    movementRoster: parseMovementRosterCsv(await readMaybe(path.join(dir, 'movement-academy-all-statuses.csv')), locationId),
   };
 }
 
@@ -508,31 +832,44 @@ export async function readExportDir(dir: string, school: string): Promise<{
   overrides: Map<string, string>;
   testPasses: TestPass[];
   movementAcademy: MovementFee[];
+  movementRoster: MovementRosterRow[];
 }> {
   if (school && !isLocationId(school)) throw new CrmError(400, 'bad_location', 'Unknown school.');
   const overrides = parseOverridesCsv(await readMaybe(path.join(dir, 'overrides.csv')));
   const testPasses = parseTestPassCsv(await readMaybe(path.join(dir, 'test-pass.csv')));
   const movementAcademy = parseMovementAcademyCsv(await readMaybe(path.join(dir, 'movement-academy.csv')), '');
-  const schools: SchoolExport[] = [];
-  const entries = await readdir(dir, { withFileTypes: true });
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const locationId = canonicalSchoolFolder(entry.name);
-    if (!locationId) continue;
-    if (school && locationId !== school) continue;
-    schools.push(await readSchoolDir(path.join(dir, entry.name), locationId));
-    movementAcademy.push(...parseMovementAcademyCsv(await readMaybe(path.join(dir, entry.name, 'movement-academy.csv')), locationId));
-  }
-  if (!schools.length && school) {
-    const schedule = path.join(dir, 'schedule.csv');
-    try {
-      await stat(schedule);
-      schools.push(await readSchoolDir(dir, school));
-    } catch {
-      /* no flat folder */
+  const movementRoster = parseMovementRosterCsv(await readMaybe(path.join(dir, 'movement-academy-all-statuses.csv')), '');
+  const chosen = new Map<string, string>();
+  for (const name of await childDirs(dir)) {
+    const locationId = canonicalSchoolFolder(name);
+    if (locationId) {
+      if (school && locationId !== school) continue;
+      considerSchool(chosen, locationId, await folderWithSchedule(path.join(dir, name)));
+      continue;
+    }
+    if (!DATE_DIR.test(name)) continue;
+    const dated = path.join(dir, name);
+    for (const child of await childDirs(dated)) {
+      const id = canonicalSchoolFolder(child);
+      if (!id || (school && id !== school)) continue;
+      considerSchool(chosen, id, await folderWithSchedule(path.join(dated, child)));
     }
   }
-  return { schools, overrides, testPasses, movementAcademy };
+  if (school && !chosen.has(school)) {
+    const flat = await folderWithSchedule(dir);
+    if (await hasScheduleFile(flat)) chosen.set(school, flat);
+  }
+  if (school && !chosen.has(school)) {
+    throw new CrmError(400, 'missing_export', `No schedule file for ${school}. ${REQUIRED_EXPORT}`);
+  }
+  const schools: SchoolExport[] = [];
+  for (const [locationId, folder] of [...chosen.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const loaded = await readSchoolDir(folder, locationId);
+    schools.push(loaded);
+    movementAcademy.push(...parseMovementAcademyCsv(await readMaybe(path.join(folder, 'movement-academy.csv')), locationId));
+    movementRoster.push(...(loaded.movementRoster || []));
+  }
+  return { schools, overrides, testPasses, movementAcademy, movementRoster };
 }
 
 type PayFact = {
@@ -805,6 +1142,7 @@ export type RegistrationPlan = {
   ambiguousPayments: number;
   recurrenceGroups: number;
   capacityDefaulted: number;
+  scheduleRows: number;
   partySlots: PartySlotWrite[];
   partyBookings: PartyBookingWrite[];
   partyRsvps: PartyRsvpWrite[];
@@ -834,6 +1172,7 @@ export type PartyBookingWrite = {
   guestCount: number;
   totalCents: number;
   importedPaymentId: string | null;
+  paymentStatus: 'paid' | 'unpaid';
   signature: string;
 };
 
@@ -927,8 +1266,43 @@ function bookedStamp(raw: string, date: string, time: string): string {
   return `${date} ${time}`;
 }
 
+function campWeeksForHolder(holder: CampPassHolder, weeks: EventWrite[]): EventWrite[] {
+  const dated = parseExportDate(holder.week);
+  if (dated) {
+    let found = weeks.filter(week => week.startsOn === dated);
+    if (holder.session) {
+      const named = found.filter(week => normName(week.name) === normName(holder.session));
+      if (named.length) found = named;
+    }
+    return found;
+  }
+  if (holder.session) {
+    const named = weeks.filter(week => normName(week.name) === normName(holder.session));
+    if (named.length) return named;
+  }
+  const index = holder.week.match(/(\d+)/);
+  if (index && /week/i.test(holder.week)) {
+    const sorted = [...weeks].sort((a, b) => a.startsOn.localeCompare(b.startsOn) || a.startTime.localeCompare(b.startTime));
+    const week = sorted[Number(index[1]) - 1];
+    return week ? [week] : [];
+  }
+  if (!holder.week && !holder.session) return weeks;
+  return [];
+}
+
 function expectsPayment(row: ScheduleRow): boolean {
-  return row.priceCents > 0 || row.memberPriceCents > 0;
+  return row.priceCents > 0 || row.memberPriceCents > 0 || row.nonMemberPriceCents > 0;
+}
+
+function signupRole(booking: BookingIn): 'visitor' | 'lead' | '' {
+  const type = (booking.bookerType || '').toLowerCase();
+  const source = (booking.source || '').toLowerCase();
+  if (type.includes('visitor')) return 'visitor';
+  if (type.includes('lead') || type.includes('website') || type.includes('signup') || type.includes('sign-up')) return 'lead';
+  if ((source.includes('website') || source.includes('signup') || source.includes('sign-up') || source.includes('sign up')) && !type.includes('member')) {
+    return 'lead';
+  }
+  return '';
 }
 
 export function planRegistrations(input: {
@@ -939,7 +1313,7 @@ export function planRegistrations(input: {
   testPasses: TestPass[];
   context: ImportContext;
   campPass?: 'single' | 'per-week';
-  movementAcademy?: { termStart: string; termEnd: string; rows: MovementFee[] };
+  movementAcademy?: { termStart: string; termEnd: string; rows: MovementFee[]; roster?: MovementRosterRow[] };
 }): RegistrationPlan {
   if (!BATCH_RE.test(input.batch)) throw new CrmError(400, 'bad_batch', 'Batch label is not a short token.');
   const asOf = input.asOf || CUTOVER_AS_OF;
@@ -971,7 +1345,11 @@ export function planRegistrations(input: {
       if (seenSessionRef.has(refKey)) continue;
       seenSessionRef.add(refKey);
       const stamped = { ...row, classified };
-      if (classified.kind !== 'class') {
+      if (classified.kind === 'party') {
+        const label = maskPartySessionName(row.date, row.start);
+        const current = kindNames.get(label) || { name: label, kind: 'party', eventType: 'party', rows: 0 };
+        kindNames.set(label, current);
+      } else if (classified.kind !== 'class') {
         const current = kindNames.get(normName(row.name)) || { name: row.name, kind: classified.kind, eventType: classified.eventType, rows: 0 };
         current.kind = classified.kind;
         current.eventType = classified.eventType;
@@ -1159,8 +1537,21 @@ export function planRegistrations(input: {
         fail('member_without_family');
         continue;
       }
-      const rosterPerson = roster.get(`${school.locationId}:${booking.personId}`);
+      const hinted = signupRole(booking);
+      let rosterPerson = roster.get(`${school.locationId}:${booking.personId}`);
       const existingLead = leads.get(`${school.locationId}:${booking.personId}`);
+      if (!member && !existingLead && hinted && !rosterPerson) {
+        rosterPerson = {
+          personId: booking.personId,
+          locationId: school.locationId,
+          familyKey: '',
+          role: hinted,
+          guardianName: 'Website signup',
+          childName: '',
+          email: '',
+        };
+        roster.set(`${school.locationId}:${booking.personId}`, rosterPerson);
+      }
       if (!member && !existingLead && rosterPerson?.role === 'member') {
         fail('person_not_found');
         continue;
@@ -1235,6 +1626,7 @@ export function planRegistrations(input: {
         if ((payment.description || '').trim().toLowerCase().startsWith('booking:')) paymentUnparsed += 1;
         continue;
       }
+      if (described.date < asOf) continue;
       if (payment.status !== 'paid' && payment.status !== 'refunded') continue;
       const known = paymentsByRef.get(payment.ref);
       const fact: PayFact = {
@@ -1271,12 +1663,42 @@ export function planRegistrations(input: {
   let ambiguousPayments = 0;
   const consumedSessions = new Set<string>();
   const usedPartyPayments = new Set<string>();
-  const partyHosts = new Map<string, { personId: string; payment: { ref: string; personId: string; amountCents: number; status: 'paid' | 'refunded'; paidOn: string; importedPaymentId: string | null }; guestRefs: string[] }>();
+  const partyHosts = new Map<string, { personId: string; payment: { ref: string; personId: string; amountCents: number; status: 'paid' | 'refunded'; paidOn: string; importedPaymentId: string | null } | null; guestRefs: string[] }>();
   const partyNotes: RegistrationPlan['notes'] = [];
   for (const [key, group] of bySession) {
     consumedSessions.add(key);
     if (group[0].schedule.classified.kind === 'party') {
       const slot = [group[0].locationId, group[0].date, group[0].time].join('|');
+      const schoolHosts = input.schools.find(school => school.locationId === group[0].locationId)?.partyHosts || [];
+      const listed = schoolHosts.filter(host => {
+        if (host.sessionRef && host.sessionRef === group[0].schedule.sessionRef) return true;
+        if (host.date === group[0].date && host.time === group[0].time) return true;
+        return Boolean(host.session) && normName(host.session) === normName(group[0].session);
+      });
+      if (listed.length) {
+        if (listed.length > 1) partyNotes.push({ reason: 'party_host_ambiguous', session: group[0].session, date: group[0].date });
+        const host = listed[0];
+        const slotPays = (paymentsBySlot.get(slot) || []).filter(pay => pay.status === 'paid' && pay.personId === host.personId);
+        const payment = slotPays[0] || null;
+        if (payment) usedPartyPayments.add(payment.ref);
+        const sessionPays = paymentsBySession.get(key) || [];
+        paymentWithoutBooking += sessionPays.filter(pay => !payment || pay.ref !== payment.ref).length;
+        for (const row of group) {
+          if (row.personId === host.personId && payment) {
+            assigned.set(row.ref, assignmentFrom(payment, payment.amountCents));
+          } else if (row.personId === host.personId) {
+            assigned.set(row.ref, blankAssignment(expectsPayment(row.schedule)));
+          } else {
+            assigned.set(row.ref, { paymentStatus: 'free', amountPaidCents: 0, paidOn: null, importedPaymentId: null, notes: [] });
+          }
+        }
+        partyHosts.set(slot, {
+          personId: host.personId,
+          payment,
+          guestRefs: group.filter(row => row.personId !== host.personId).map(row => row.ref),
+        });
+        continue;
+      }
       const party = assignPartyHost({
         bookings: group.map(row => ({ ref: row.ref, personId: row.personId })),
         payments: paymentsBySlot.get(slot) || [],
@@ -1322,14 +1744,20 @@ export function planRegistrations(input: {
   const passes = new Map(input.testPasses.map(row => [[normName(row.session), row.date, parseClock(row.time) || row.time, row.personId].join('|'), row]));
   const bookings: BookingWrite[] = [];
   const registrations: RegistrationWrite[] = [];
+  let derivedRegistrations = 0;
   const testingRegs: TestingRegWrite[] = [];
   const notes: RegistrationPlan['notes'] = [...partyNotes];
   const waitlists = new Map<string, { ref: string; bookedAt: string }[]>();
 
   for (const row of uniqueLoaded) {
-    const kindName = kindNames.get(normName(row.session));
+    const kindKey = row.schedule.classified.kind === 'party'
+      ? maskPartySessionName(row.date, row.time)
+      : normName(row.session);
+    const kindName = kindNames.get(kindKey);
     if (kindName) kindName.rows += 1;
-    else if (row.schedule.classified.kind !== 'class') {
+    else if (row.schedule.classified.kind === 'party') {
+      kindNames.set(kindKey, { name: kindKey, kind: 'party', eventType: 'party', rows: 1 });
+    } else if (row.schedule.classified.kind !== 'class') {
       kindNames.set(normName(row.session), { name: row.session, kind: row.schedule.classified.kind, eventType: row.schedule.classified.eventType, rows: 1 });
     }
     if (row.schedule.cancelled) notes.push({ reason: 'cancelled_session', session: row.session, date: row.date });
@@ -1478,7 +1906,78 @@ export function planRegistrations(input: {
         added.importedPaymentId, added.waitlistPosition, added.sessionRef,
       ]);
       registrations.push(added);
+      derivedRegistrations += 1;
       notes.push({ reason: 'camp_pass_week', session: row.sessionRef, date: '' });
+    }
+  }
+
+  for (const school of input.schools) {
+    const holders = school.campHolders || [];
+    if (!holders.length) continue;
+    const weeks = events.filter(event =>
+      event.locationId === school.locationId
+      && (event.eventType === 'camp' || event.eventType === 'summer_camp')
+      && !/pass/i.test(event.name)
+    );
+    for (const holder of holders) {
+      const targets = campWeeksForHolder(holder, weeks);
+      if (!targets.length) {
+        notes.push({ reason: 'camp_pass_week_unmatched', session: 'Camp pass', date: holder.week });
+        continue;
+      }
+      const member = members.get(holder.personId) || null;
+      const person = roster.get(`${school.locationId}:${holder.personId}`);
+      const existingLead = leads.get(`${school.locationId}:${holder.personId}`);
+      if (!member && !existingLead && (!person || person.role === 'member')) {
+        notes.push({ reason: 'person_not_found', session: 'Camp pass', date: holder.week });
+        continue;
+      }
+      if (member && !member.familyId) {
+        notes.push({ reason: 'member_without_family', session: 'Camp pass', date: holder.week });
+        continue;
+      }
+      const passPay = school.payments.find(pay => pay.status === 'paid' && pay.memberId === holder.personId && /camp pass/i.test(pay.description || ''));
+      const knownPay = passPay ? paymentsByRef.get(passPay.ref) : undefined;
+      for (const week of targets) {
+        const ref = registrationRef(school.locationId, holder.personId, week.name, week.startsOn, week.startTime);
+        if (registrations.some(existing => existing.ref === ref)) continue;
+        const added: RegistrationWrite = {
+          ref,
+          locationId: school.locationId,
+          sessionRef: week.sessionRef,
+          memberId: member?.crmId || null,
+          leadId: member ? null : (existingLead?.crmId || `lead:${school.locationId}:${holder.personId}`),
+          familyId: member?.familyId || null,
+          status: 'registered',
+          bookedAt: `${week.startsOn} ${week.startTime}`,
+          amountPaidCents: 0,
+          paymentStatus: 'paid',
+          paidOn: passPay?.paidOn || null,
+          importedPaymentId: knownPay?.id || null,
+          waitlistPosition: null,
+          signature: '',
+        };
+        added.signature = JSON.stringify([
+          added.status, added.paymentStatus, added.amountPaidCents, added.paidOn,
+          added.importedPaymentId, added.waitlistPosition, added.sessionRef,
+        ]);
+        registrations.push(added);
+        derivedRegistrations += 1;
+        notes.push({ reason: 'camp_pass_week', session: week.name, date: week.startsOn });
+        if (!member && person && person.role !== 'member') {
+          const key = `reglead:${school.locationId}:${holder.personId}`;
+          if (!leadWrites.has(key) && !existingLead) {
+            leadWrites.set(key, {
+              key,
+              locationId: school.locationId,
+              guardianName: person.guardianName,
+              email: person.email || null,
+              childName: person.childName,
+              source: person.role === 'visitor' ? 'gymdesk_visitor' : 'gymdesk_lead',
+            });
+          }
+        }
+      }
     }
   }
 
@@ -1512,40 +2011,45 @@ export function planRegistrations(input: {
   for (const [slot, host] of partyHosts) {
     const [locationId, date, time] = slot.split('|');
     const group = uniqueLoaded.filter(row => row.locationId === locationId && row.date === date && row.time === time && row.schedule.classified.kind === 'party');
-    const hostRow = group.find(row => row.personId === host.personId);
-    if (!hostRow) continue;
-    const matches = (input.context.packages || []).filter(pkg => pkg.locationId === locationId && pkg.priceCents === host.payment.amountCents);
+    const slotRow = group[0];
+    if (!slotRow) continue;
+    const hostBooked = group.find(row => row.personId === host.personId);
+    const amount = host.payment ? host.payment.amountCents : (slotRow.schedule.nonMemberPriceCents || slotRow.schedule.priceCents);
+    const hostPayStatus: 'paid' | 'unpaid' = host.payment ? 'paid' : 'unpaid';
+    const matches = (input.context.packages || []).filter(pkg => pkg.locationId === locationId && pkg.priceCents === amount);
     if (matches.length !== 1) {
-      notes.push({ reason: matches.length === 0 ? 'package_unmatched' : 'package_ambiguous', session: hostRow.session, date });
+      notes.push({ reason: matches.length === 0 ? 'package_unmatched' : 'package_ambiguous', session: slotRow.session, date });
       continue;
     }
     const person = roster.get(`${locationId}:${host.personId}`);
+    const hostMember = members.get(host.personId) || hostBooked?.member || null;
     const key = partySlotRef(locationId, date, time);
     partySlots.push({
-      key, locationId, date, time, end: hostRow.schedule.end,
-      signature: JSON.stringify([locationId, date, time, hostRow.schedule.end]),
+      key, locationId, date, time, end: slotRow.schedule.end,
+      signature: JSON.stringify([locationId, date, time, slotRow.schedule.end]),
     });
     const guests = group.filter(row => row.personId !== host.personId);
     partyBookings.push({
       key,
       packageId: matches[0].id,
       locationId,
-      memberId: hostRow.member?.crmId || null,
-      leadKey: hostRow.member ? null : `reglead:${locationId}:${host.personId}`,
+      memberId: hostMember?.crmId || null,
+      leadKey: hostMember ? null : `reglead:${locationId}:${host.personId}`,
       hostName: person?.guardianName || 'Host',
       hostEmail: person?.email || '',
       childName: person?.childName || person?.guardianName || 'Student',
       childAge: '',
       guestCount: Math.max(1, guests.length),
-      totalCents: host.payment.amountCents,
-      importedPaymentId: host.payment.importedPaymentId,
-      signature: JSON.stringify([matches[0].id, host.payment.amountCents, host.payment.importedPaymentId, Math.max(1, guests.length)]),
+      totalCents: amount,
+      importedPaymentId: host.payment?.importedPaymentId || null,
+      paymentStatus: hostPayStatus,
+      signature: JSON.stringify([matches[0].id, amount, host.payment?.importedPaymentId || null, Math.max(1, guests.length), hostPayStatus]),
     });
     for (const guest of guests) {
       const guestPerson = roster.get(`${locationId}:${guest.personId}`);
       const label = (guestPerson?.childName || guestPerson?.guardianName || '').trim();
       if (!label) {
-        notes.push({ reason: 'party_guest_incomplete', session: hostRow.session, date });
+        notes.push({ reason: 'party_guest_incomplete', session: slotRow.session, date });
         continue;
       }
       const parts = label.split(/\s+/);
@@ -1561,7 +2065,7 @@ export function planRegistrations(input: {
       });
     }
   }
-  const academy = input.movementAcademy?.termStart && input.movementAcademy.termEnd
+  const feeAcademy = input.movementAcademy?.termStart && input.movementAcademy.termEnd
     ? movementEnrollments({
       rows: input.movementAcademy.rows,
       termStart: input.movementAcademy.termStart,
@@ -1569,7 +2073,31 @@ export function planRegistrations(input: {
       members: input.context.members.map(row => ({ personId: row.personId, familyId: row.familyId })),
     })
     : { plans: [], memberships: [], skipped: [] as { reason: string }[] };
+  const rosterAcademy = input.movementAcademy?.roster?.length
+    ? movementRosterEnrollments({
+      rows: input.movementAcademy.roster,
+      defaultStart: input.movementAcademy.termStart,
+      defaultEnd: input.movementAcademy.termEnd,
+      members: input.context.members.map(row => ({ personId: row.personId, familyId: row.familyId })),
+      payments: input.schools.flatMap(school => school.payments.map(pay => ({
+        personId: pay.memberId,
+        paidOn: pay.paidOn,
+        amountCents: pay.amountCents,
+        description: pay.description || '',
+        status: pay.status,
+        ref: pay.ref,
+      }))),
+    })
+    : { plans: [], memberships: [], skipped: [] as { reason: string; paymentRef?: string }[] };
+  const academy = {
+    plans: [...feeAcademy.plans, ...rosterAcademy.plans.filter(plan => !feeAcademy.plans.some(existing => existing.key === plan.key))],
+    memberships: [...feeAcademy.memberships, ...rosterAcademy.memberships],
+    skipped: [...feeAcademy.skipped, ...rosterAcademy.skipped],
+  };
   for (const skip of academy.skipped) notes.push({ reason: skip.reason, session: 'Movement Academy', date: '' });
+  for (const row of rosterAcademy.memberships) {
+    if (row.paymentRef) notes.push({ reason: 'ma_payment_matched', session: 'Movement Academy', date: row.startedOn });
+  }
   const maMemberships: MaMembershipWrite[] = academy.memberships.map(row => ({
     key: row.key,
     planKey: row.planKey,
@@ -1589,7 +2117,7 @@ export function planRegistrations(input: {
     exportRows,
     upcomingRows,
     skippedPast,
-    loaded: bookings.length + registrations.length,
+    loaded: bookings.length + registrations.length - derivedRegistrations,
     rowExceptions,
     notes,
     templates,
@@ -1609,6 +2137,7 @@ export function planRegistrations(input: {
     ambiguousPayments,
     recurrenceGroups: recurrenceKeys.size,
     capacityDefaulted,
+    scheduleRows: input.schools.reduce((sum, school) => sum + school.schedule.length, 0),
     partySlots,
     partyBookings,
     partyRsvps,
@@ -1965,14 +2494,14 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
         )
         select s.id, $2::uuid, $1,
           case when $3 = '' then null else (select entity_id from external_ids where system = 'gymdesk' and entity_type = 'lead' and value = $3) end,
-          $4::uuid, $5, $6, $7, $8, $9, 'booked', 'paid', false, $10, $11, $11,
+          $4::uuid, $5, $6, $7, $8, $9, 'booked', $14, false, $10, $11, $11,
           'gymdesk_import', $10, $12, $13::uuid, 'goninja'
         from party_slots s
         where s.location_id = $1 and s.gymdesk_ref = $10
         on conflict (gymdesk_ref) where gymdesk_ref is not null
         do update set total_cents = excluded.total_cents, subtotal_cents = excluded.subtotal_cents,
-          payment_status = 'paid', charged = false, guest_count = excluded.guest_count, import_batch = excluded.import_batch`,
-      params: [row.locationId, row.packageId, row.leadKey || '', row.memberId, row.hostName, row.hostEmail, row.childName, row.childAge, row.guestCount, row.key, row.totalCents, batch, row.importedPaymentId],
+          payment_status = excluded.payment_status, charged = false, guest_count = excluded.guest_count, import_batch = excluded.import_batch`,
+      params: [row.locationId, row.packageId, row.leadKey || '', row.memberId, row.hostName, row.hostEmail, row.childName, row.childAge, row.guestCount, row.key, row.totalCents, batch, row.importedPaymentId, row.paymentStatus],
     });
   }
   for (const row of diff.partyRsvps.insert) {
@@ -2256,6 +2785,9 @@ export async function loadContext(pool: Sql, schools: SchoolExport[]): Promise<I
   for (const school of schools) {
     for (const booking of school.bookings) if (booking.personId) personIds.add(booking.personId);
     for (const payment of school.payments) if (payment.memberId) personIds.add(payment.memberId);
+    for (const host of school.partyHosts || []) if (host.personId) personIds.add(host.personId);
+    for (const holder of school.campHolders || []) if (holder.personId) personIds.add(holder.personId);
+    for (const row of school.movementRoster || []) if (row.personId) personIds.add(row.personId);
   }
   const ids = [...personIds];
   const firebaseKeys = ids.map(id => `gymdesk_${id}`);
@@ -2376,7 +2908,7 @@ export function publicReport(plan: RegistrationPlan, write: { inserted: number; 
     upcomingRows: plan.upcomingRows,
     skippedPast: plan.skippedPast,
     loaded: plan.loaded,
-    parityOk: plan.loaded + plan.rowExceptions.length === plan.upcomingRows,
+    parityOk: (plan.scheduleRows > 0 || plan.exportRows > 0) && plan.loaded + plan.rowExceptions.length === plan.upcomingRows,
     rowExceptions: tally(plan.rowExceptions),
     notes: tally(plan.notes),
     templates: plan.templates.length,
@@ -2399,7 +2931,7 @@ export function publicReport(plan: RegistrationPlan, write: { inserted: number; 
     ambiguousPayments: plan.ambiguousPayments,
     recurrenceGroups: plan.recurrenceGroups,
     capacityDefaulted: plan.capacityDefaulted,
-    sessionKindTable: plan.sessionKindTable,
+    sessionKindTable: redactPartyPlan(plan).sessionKindTable,
     inserted: write?.inserted ?? 0,
     updated: write?.updated ?? 0,
     unchanged: write?.unchanged ?? 0,
@@ -2410,15 +2942,36 @@ export function publicReport(plan: RegistrationPlan, write: { inserted: number; 
   };
 }
 
+function redactPartyPlan(plan: RegistrationPlan): Pick<RegistrationPlan, 'sessionKindTable' | 'notes' | 'rows'> {
+  const partyEvent = (session: string, date: string) => plan.events.find(event =>
+    event.eventType === 'party' && event.name === session && (!date || event.startsOn === date)
+  );
+  return {
+    sessionKindTable: plan.sessionKindTable.map(row => (
+      row.kind === 'party' && !row.name.startsWith('Party (')
+        ? { ...row, name: 'Party' }
+        : row
+    )),
+    notes: plan.notes.map(note => {
+      const event = partyEvent(note.session, note.date);
+      return event ? { ...note, session: maskPartySessionName(event.startsOn, event.startTime) } : note;
+    }),
+    rows: plan.rows.map(row => (
+      row.kind === 'party' ? { ...row, session: maskPartySessionName(row.date, row.time) } : row
+    )),
+  };
+}
+
 export function privatePlan(plan: RegistrationPlan): unknown {
+  const redacted = redactPartyPlan(plan);
   return {
     batch: plan.batch,
     asOf: plan.asOf,
     schools: plan.schools,
-    sessionKindTable: plan.sessionKindTable,
+    sessionKindTable: redacted.sessionKindTable,
     exceptions: plan.rowExceptions,
-    notes: plan.notes,
-    rows: plan.rows,
+    notes: redacted.notes,
+    rows: redacted.rows,
   };
 }
 
@@ -2495,7 +3048,8 @@ export async function runImport(options: {
     assertImportProject(connected, parsed.projectRef, parsed.allowProduction);
   }
   const bundle = await readExportDir(parsed.dir, parsed.school);
-  if (bundle.movementAcademy.length && (!parsed.maStart || !parsed.maEnd)) {
+  const rosterNeedsTerm = bundle.movementRoster.some(row => !row.termStart || !row.termEnd);
+  if ((bundle.movementAcademy.length || rosterNeedsTerm) && (!parsed.maStart || !parsed.maEnd)) {
     throw new CrmError(400, 'ma_term_required', 'Movement Academy needs --ma-term-start and --ma-term-end.');
   }
   const context = options.context || (options.pool ? await loadContext(options.pool, bundle.schools) : null);
@@ -2508,8 +3062,8 @@ export async function runImport(options: {
     testPasses: bundle.testPasses,
     context,
     campPass: parsed.campPass,
-    movementAcademy: parsed.maStart && parsed.maEnd
-      ? { termStart: parsed.maStart, termEnd: parsed.maEnd, rows: bundle.movementAcademy }
+    movementAcademy: bundle.movementAcademy.length || bundle.movementRoster.length
+      ? { termStart: parsed.maStart, termEnd: parsed.maEnd, rows: bundle.movementAcademy, roster: bundle.movementRoster }
       : undefined,
   });
   if (parsed.planOut) {
@@ -2521,7 +3075,11 @@ export async function runImport(options: {
       await chmod(parsed.planOut, 0o600);
     }
   }
-  if (!parsed.commit) return { code: 0, report: publicReport(plan, null) };
+  if (!parsed.commit) {
+    const report = publicReport(plan, null);
+    const empty = plan.scheduleRows === 0 && plan.exportRows === 0;
+    return { code: empty ? 1 : 0, report };
+  }
   if (!options.pool) throw new CrmError(400, 'no_database', 'Set CRM_TEST_DATABASE_URL or DATABASE_URL.');
   const counts = await applyRegistrationsImport(options.pool, plan);
   return { code: 0, report: publicReport(plan, counts) };

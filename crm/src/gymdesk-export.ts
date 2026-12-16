@@ -684,6 +684,8 @@ export type BookingExportRow = {
   bookedAt?: string;
   checkedIn?: boolean | null;
   source?: string;
+  /** Bookings `Type` column: Member, Lead, Visitor, or a website signup. */
+  bookerType?: string;
 };
 
 export function parseBookingsCsv(text: string): ParseResult<BookingExportRow> {
@@ -743,6 +745,7 @@ export function parseBookingsCsv(text: string): ParseResult<BookingExportRow> {
       bookedAt: bookedAtRaw || undefined,
       checkedIn,
       source: pick(row, header, ['source']) || undefined,
+      bookerType: pick(row, header, ['type', 'booker_type']) || undefined,
     });
   });
   return { rows, rejected };

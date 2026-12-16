@@ -1,0 +1,4 @@
+ID,First Name,Last Name,Phone,Email,Status,Created,Guardian First Name
+person-lead-active,Riley,Sample,(608) 555-0102,riley.sample@example.test,Active,2024-01-02,Jordan
+person-lead-active,Riley,Sample,(608) 555-0102,riley.sample@example.test,Closed,2026-12-01,Old
+person-both,Both,Sample,(608) 555-0105,both.sample@example.test,Active,2026-12-01,LeadGuardian

@@ -13,7 +13,7 @@ This does not add a Worker setting. The Worker stays at its current variable lim
 - No eligibility or capacity rejection. A full event is still loaded and listed.
 - No deletes. A re-run updates the same `gymdesk_ref` and does not insert a second row.
 - No past bookings. Rows before the as-of date (default `2026-12-24`) stay in `imported_bookings`.
-- No `party_bookings` rows. Guest RSVPs become event registrations. Host, package, and deposit are not in the bookings export, so staff finish those from the party list.
+- Guest RSVPs become event registrations. A `party_bookings` row is written only when the host is known and exactly one package matches the amount. `charged` stays false. The host token is not created.
 - No ATA EZSignup comparison.
 
 `crm/supabase/migrations` is a stale copy. This change does not add a file there. Apply `crm/migrations/144_registrations_import.sql` only, with `npm run migrate`, and only on the database that was approved.
@@ -82,19 +82,40 @@ A payment counts when its description is `Booking: <session> - <date time>`, the
 4. A refunded match is stored as `payment_status = refunded` and the registration status is `cancelled`.
 5. A priced session with no match is `payment_status = unknown`. The amount is not guessed.
 6. A zero-price session with no match is `free`.
-7. A paid or refunded booking payment with no booking is `paymentWithoutBooking`.
+7. A paid or refunded booking payment with no booking is `paymentWithoutBooking` only when the session date in the description is on or after the as-of cutoff. Older booking payments in the all-dates billing export are not counted.
 8. A test-pass CSV can mark a belt test paid when no payment matched. The link stays empty.
 9. The amount comes from the payments CSV. `imported_payment_id` is set when `imported_payments.gymdesk_ref` matches the same payment. A missing archive row still keeps the amount and is noted as `payment_not_in_archive`.
 
 ## CSV shapes
 
-One folder per school. Optional `overrides.csv` and `test-pass.csv` sit next to the school folders. Headers are matched without case sensitivity. Dates may be `M/D/YYYY` or `YYYY-MM-DD`. Times may be `HH:MM` or `h:mm AM/PM`.
+One folder per school. A school folder may be a symlink. Files may sit in that folder, or in its newest `YYYY-MM-DD` subfolder. A dated folder of school folders is read the same way. `--school` also reads files placed directly in `--dir`. Optional `overrides.csv` and `test-pass.csv` sit next to the school folders. Headers are matched without case sensitivity. Dates may be `M/D/YYYY` or `YYYY-MM-DD`. Times may be `HH:MM` or `h:mm AM/PM`.
 
-`schedule.csv` (the session list, including events):
+`--school` with no `schedule.csv` and no `schedule-sessions.csv`, or a school folder missing `bookings-upcoming.csv`, exits non-zero with `missing_export` and names those files. A file that parses to zero schedule rows and zero booking rows does not report `parityOk: true`.
+
+`schedule.csv` or `schedule-sessions.csv` (the session list, including events). Either name is accepted. `schedule.csv` is used when it has rows.
+
+Documented columns:
 
 `session_id`, `schedule_id`, `name`, `instructor`, `date`, `start_time`, `end_time`, `capacity`, `waitlist_capacity`, `fee_mode`, `price`, `member_price`, `non_member_price`, `cancelled`, `program`
 
-`fee_mode` accepts `free`, `members_free` (also `included` or `membership`), and `charge_everyone` (also `paid`). A blank capacity becomes 20 and is counted.
+GymDesk session export columns, used when the documented name is absent:
+
+| Export column | Maps to |
+|---|---|
+| `id` | `session_id` |
+| `title` | `name` |
+| `start` | `start_time` |
+| `cost` | `price` |
+| `cost_apply` | `fee_mode` |
+| `parent_id` | `schedule_id` (a `0` is ignored) |
+| `duration_min` plus `start` | `end_time`, when `end_time` is absent |
+| `pricing_settings` | member and non-member prices |
+
+`pricing_settings` is a JSON array of pricing tabs. Two shapes are read. A tab with `book_cost` / `book_cost_apply` / `tab_name` sets that audience's price (`Members` versus `Non-members`, visitors, or guests). A tab with no cost key (`id`, `event_id`, `create_lead`, `allow_free_for_others`, `tab_id`) is ignored for price, and the row uses `cost` / `cost_apply`. Unknown keys are ignored. A value that is not JSON is ignored the same way. `book_cost` is dollars. When both audiences have a price, member `0` and a positive non-member price is `members_free`, both zero is `free`, and both positive is `charge_everyone`. A single unlabeled price uses `book_cost_apply` when that word is one of the fee modes below.
+
+`fee_mode` and `cost_apply` accept `free`, `members_free` (also `included`, `membership`, `members`, `non_members`), and `charge_everyone` (also `paid`, `everyone`, `all`). A blank capacity becomes 20 and is counted. A missing `waitlist_capacity` is 0. A missing `cancelled` is false. A missing `program` is taken from the title (ninja or movement, tigers, mini tigers, leadership), otherwise taekwondo, or goninja at a Go Ninja school.
+
+`tab.waitlist` is not used as waitlist capacity. The sample rates for Movement Academy ages 5–7 ($139) and ages 8–12 ($159) are the preview catalog, not a confirmed GymDesk price.
 
 `bookings-upcoming.csv` uses the existing bookings reader. These twelve columns match that reader, and the folder is the school:
 
@@ -102,7 +123,17 @@ One folder per school. Optional `overrides.csv` and `test-pass.csv` sit next to 
 
 `payments-all.csv` uses the existing payments reader. Description, status, amount, charge date, member id, invoice number, and location are the columns the match uses. Do not include a card or account number. A cell that is only digits of card length stops the import.
 
-`members.csv`, `visitors.csv`, and `leads.csv`: `person_id`, `family_key`, `guardian_name` or first and last name, `child_name`, `email`.
+`members.csv`, `visitors.csv`, and `leads.csv` still accept `person_id`, `family_key`, `guardian_name` or first and last name, `child_name`, `email`.
+
+`visitors.csv` also accepts the member-export columns: `Member ID`, `First Name`, `Last Name`, `Email`, `Phone`, `Status`, `Type`, `Joined`, `Guardian First Name`. Phone is not written into the report or the plan file.
+
+`leads.csv` begins `ID`, `First Name`, `Last Name`, `Phone`, `Email`, `Status`, and may include `Created` and guardian first and last name. Status `all` includes converted and closed rows. A booker matches a visitor before a lead. Duplicate lead ids keep the active status (`active`, `new`, `booked`, `trial`, `website signup`) over a closed or converted row, and then the later `Created` date. A website or signup booking that is not already a member becomes a lead instead of `person_not_found`.
+
+`party-hosts.csv` is the host for each party session (the person who paid): `session_id` or `date` and `start`, plus `member_id`. When the file is present it chooses the host instead of the one-payment slot match. `charged` stays false. `payment_status` is `paid` when that host has a paid payment for the slot, and `unpaid` when they do not. A package is still required, matched on the payment amount.
+
+`camp-pass-holders-weeks.csv` is one holder per camp week: `member_id`, `week` (a date or `Week N`), and optional `session`. Each row becomes a zero-amount registration on that camp week, `payment_status` `paid`, with no charge. It follows the same rule as `--camp-pass per-week`.
+
+`movement-academy-all-statuses.csv` columns: `plan`, `term`, `member_id`, `name`, `status`. Included statuses are `active` and `website signup`. Each included row is a one-time `prepaid_term` membership. Term dates come from `term` when it contains two dates, otherwise from `--ma-term-start` and `--ma-term-end`. Price comes from a matching `payments-all.csv` row when one falls inside the term, otherwise from a dollar amount in the plan name, otherwise from the preview map (ages 5–7 $139, ages 8–12 $159). Any other plan name is `unpriced_plan` and is not imported. An adult named on a kids plan (the word adult, or an age range under 18) is `adult_on_kids_plan` and is not imported. There is no age column on this export, so an adult whose name does not say adult is not detected. `movement-academy.csv` (the paid-fee file) is unchanged.
 
 `test-pass.csv`: `person_id`, `session`, `date`, `time`, `amount`.
 
@@ -123,7 +154,7 @@ CRM_TEST_DATABASE_URL='postgresql://...@db.fzsnmkcayqhwsvicwppb.supabase.co:5432
 
 Add `--school waunakee` to read one school. Add `--as-of 2026-12-24` to change the upcoming cutoff. Add `--commit` to write. Production also needs `--allow-production`.
 
-The stdout report is counts, exception totals, and the non-class session-kind table. It does not print names, contact fields, or source ids. `--plan-out` is mode 600 and holds the per-row plan as hashes, session names, dates, payment status, and amounts. It does not hold names or contact fields.
+The stdout report is counts, exception totals, and the non-class session-kind table. It does not print names, contact fields, or source ids. A party session is shown as `Party (Sat 1:00)` (weekday and start), in the stdout table and in the plan file. `--plan-out` is mode 600 and holds the per-row plan as hashes, session names, dates, payment status, and amounts. It does not hold names or contact fields.
 
 A second commit with the same files changes zero rows.
 
@@ -210,10 +241,10 @@ Row parity is checked from the dry-run report: `loaded + rowExceptions = upcomin
 
 ## Sample dry run
 
-`crm/test/fixtures/registrations-cutover` is synthetic. The report below is that fixture with batch `regs_2026-12-22`. Sixteen upcoming rows load. Six are exceptions (no session, unknown kind, person not in the CRM, member with no family, school mismatch, duplicate). One dated row is before the cutoff. Four registrations are paid (16,501 cents, including an 8,001 cent sibling payment split 4,001 and 4,000). Three are free, one is refunded, two priced rows have no payment. One payment has no booking. No money rows and no messages are written.
+`crm/test/fixtures/registrations-cutover` is synthetic. The report below is that fixture with batch `regs_2026-12-22`. Sixteen upcoming rows load. Six are exceptions (no session, unknown kind, person not in the CRM, member with no family, school mismatch, duplicate). One dated row is before the cutoff. Four registrations are paid (16,501 cents, including an 8,001 cent sibling payment split 4,001 and 4,000). Three are free, one is refunded, two priced rows have no payment. One payment has no booking. A second booking payment, for a session before the cutoff, is not counted. No money rows and no messages are written.
 
 ```json
-{"dryRun":true,"written":false,"batch":"regs_2026-12-22","asOf":"2026-12-24","schools":["waunakee"],"exportRows":23,"upcomingRows":22,"skippedPast":1,"loaded":16,"parityOk":true,"rowExceptions":{"session_not_in_schedule":1,"unknown_session_kind":1,"person_not_found":1,"member_without_family":1,"school_mismatch":1,"duplicate":1},"notes":{"uneven_split":2,"payment_unmatched":2,"cancelled_session":1,"over_capacity":1},"templates":2,"sessions":5,"events":6,"offers":6,"leads":2,"bookings":6,"registrations":10,"paid":4,"free":3,"refunded":1,"unknown":2,"paidCents":16501,"testingEvents":1,"testingRegistrations":2,"paymentWithoutBooking":1,"paymentUnparsed":0,"unevenSplits":1,"ambiguousPayments":0,"recurrenceGroups":1,"capacityDefaulted":1,"sessionKindTable":[{"name":"Belt Testing","kind":"belt_test","eventType":"belt_test","rows":3},{"name":"Birthday Party","kind":"party","eventType":"party","rows":1},{"name":"Family RSVP","kind":"party","eventType":"party","rows":1},{"name":"Forms Clinic","kind":"event","eventType":"clinic","rows":1},{"name":"Mystery Meetup","kind":"unknown","eventType":"","rows":0},{"name":"No School Camp","kind":"camp","eventType":"camp","rows":1},{"name":"Winter Cup Tournament","kind":"event","eventType":"tournament","rows":3}],"inserted":0,"updated":0,"unchanged":0,"moneyWrites":0,"messages":0,"partyBookings":0,"maMemberships":0}
+{"dryRun":true,"written":false,"batch":"regs_2026-12-22","asOf":"2026-12-24","schools":["waunakee"],"exportRows":23,"upcomingRows":22,"skippedPast":1,"loaded":16,"parityOk":true,"rowExceptions":{"session_not_in_schedule":1,"unknown_session_kind":1,"person_not_found":1,"member_without_family":1,"school_mismatch":1,"duplicate":1},"notes":{"uneven_split":2,"payment_unmatched":2,"cancelled_session":1,"over_capacity":1},"templates":2,"sessions":5,"events":6,"offers":6,"leads":2,"bookings":6,"registrations":10,"paid":4,"free":3,"refunded":1,"unknown":2,"paidCents":16501,"testingEvents":1,"testingRegistrations":2,"paymentWithoutBooking":1,"paymentUnparsed":0,"unevenSplits":1,"ambiguousPayments":0,"recurrenceGroups":1,"capacityDefaulted":1,"sessionKindTable":[{"name":"Belt Testing","kind":"belt_test","eventType":"belt_test","rows":3},{"name":"Forms Clinic","kind":"event","eventType":"clinic","rows":1},{"name":"Mystery Meetup","kind":"unknown","eventType":"","rows":0},{"name":"No School Camp","kind":"camp","eventType":"camp","rows":1},{"name":"Party (Fri 6:00)","kind":"party","eventType":"party","rows":1},{"name":"Party (Wed 3:00)","kind":"party","eventType":"party","rows":1},{"name":"Winter Cup Tournament","kind":"event","eventType":"tournament","rows":3}],"inserted":0,"updated":0,"unchanged":0,"moneyWrites":0,"messages":0,"partyBookings":0,"maMemberships":0}
 ```
 
 ## Go Ninja
@@ -222,11 +253,11 @@ Folder names `goninja-waunakee` and `goninja-verona` map to `goninjaW` and `goni
 
 Name matching folds curly apostrophes to straight ones. Night out and PNO are parents-night events even when the name also says party. Drop and Shop, and a holiday party, are events of type `other`. A birthday party is a name that contains birthday or "available for booking", or an override. A renamed host party such as "Sample Host Party" needs the override file. `party_slots` only allow `open` and `closed`, so an imported party slot is `closed`. `party_bookings.status` stays `booked`. `payment_status` `paid` means the host already paid. `charged` stays false. The host token is not created.
 
-A party payment matches on school, date, and time, not the session name, and only when that slot has exactly one paid payment and the payer is on the booking list. Guests are free RSVPs. A missing package price is `package_unmatched` and no party booking is guessed.
+`party-hosts.csv` names the host when it is present, ahead of the payment-slot guess. Otherwise a party payment matches on school, date, and time, not the session name, and only when that slot has exactly one paid payment and the payer is on the booking list. Guests are free RSVPs. A missing package price is `package_unmatched` and no party booking is guessed. `payment_status` is `paid` only when the host's payment matched.
 
 `--camp-pass` defaults to `single`. `per-week` adds a zero-amount registration on each camp week and points at the pass payment. An unpublished placeholder with the same school, event type, and month is updated in place. It is not cancelled and it is not deleted. Two placeholders in that month are reported as `duplicate_risk` and a new event is still inserted.
 
-Movement Academy rows come from `movement-academy.csv`. `--ma-term-start` and `--ma-term-end` are required when that file is present. Each class label and price becomes a one-time `prepaid_term` plan. Each student in the window gets a new membership with `ends_on` set, `next_bill_on` null, and no `billing_schedules` row. `gymdesk_member_id` stays null so a $0 placeholder membership is not overwritten. There is no pickup-school column. After-school kids are enrolled full time.
+Movement Academy fee rows come from `movement-academy.csv`. `--ma-term-start` and `--ma-term-end` are required when that file is present, and when `movement-academy-all-statuses.csv` has a row whose `term` does not contain two dates. Each class label and price becomes a one-time `prepaid_term` plan. Each student in the window gets a new membership with `ends_on` set, `next_bill_on` null, and no `billing_schedules` row. `gymdesk_member_id` stays null so a $0 placeholder membership is not overwritten. There is no pickup-school column. After-school kids are enrolled full time. The all-statuses file is described with the other CSV shapes.
 
 The staff event roster also lists confirmed `camp_registration_items` for that event. A child already on `event_registrations` under the same name is not listed twice.
 

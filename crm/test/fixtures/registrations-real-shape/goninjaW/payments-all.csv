@@ -1,0 +1,7 @@
+Scheduled,Charge Date,Member ID,Name,Description,Invoice #,Status,Type,Amount,Tax,Processing Fee,Total,Refunded,Billed to,Transaction ID,Payment Class,Sign-up Channel
+11/15/2026,11/15/2026,person-ma-kid,Kid Sample,Movement Academy (ages 5-7) Tuesday Fees,inv-ma,Paid,Payment Card,150.00,0,0,150.00,0,Kid Sample,txn-ma,Other,Website
+12/1/2026,12/1/2026,person-host,Host Sample,Booking: Kid Sample Birthday - 12/30/2026 1:00pm,inv-host,Paid,Payment Card,25.00,0,0,25.00,0,Host Sample,txn-host,Booking,Website
+12/1/2026,12/1/2026,person-other,Other Sample,Booking: Kid Sample Birthday - 12/30/2026 1:00pm,inv-other,Paid,Payment Card,25.00,0,0,25.00,0,Other Sample,txn-other,Booking,Website
+1/15/2024,1/15/2024,person-member,Old Sample,Booking: Old Class - 1/20/2024 6:00pm,inv-old,Paid,Payment Card,10.00,0,0,10.00,0,Old Sample,txn-old,Booking,Front Desk
+12/20/2026,12/20/2026,person-member,Future Sample,Booking: Unbooked Clinic - 12/28/2026 8:00pm,inv-future,Paid,Payment Card,10.00,0,0,10.00,0,Future Sample,txn-future,Booking,Front Desk
+6/1/2026,6/1/2026,person-camper,Camper Sample,Camp pass holder,inv-pass,Paid,Payment Card,0.00,0,0,0.00,0,Camper Sample,txn-pass,Other,Front Desk
