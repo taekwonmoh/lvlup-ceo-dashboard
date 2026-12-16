@@ -79,8 +79,11 @@
 
   function partyCopy(party) {
     var place = party.brand === 'goninja' ? 'Go Ninja' : 'LVLUP';
+    var goninjaTitle = party.childFirst
+      ? party.childFirst + "'s Birthday Party"
+      : (party.childLast || 'Family') + ' Family Birthday Party';
     return {
-      title: 'RSVP for ' + party.childFirst + ' ' + party.childLast + ' Birthday Party',
+      title: party.brand === 'goninja' ? goninjaTitle : 'RSVP for ' + party.childFirst + ' ' + party.childLast + ' Birthday Party',
       headline: "Celebrate " + party.childFirst + "'s Birthday at " + place + '!',
       ask: party.brand === 'goninja'
         ? 'Please send an RSVP for each child taking part.'
@@ -411,11 +414,20 @@
       return '<li data-guest="' + esc(row.id) + '"><strong>' + esc(row.childLabel) + '</strong><span>' + esc(bits.join(' · ')) + '</span></li>';
     }).join('');
     var qr = opts.qr ? '<div class="party-qr">' + opts.qr + '</div>' : '';
+    var tipBlock = '';
+    if (opts.showTip) {
+      tipBlock = '<section data-party-tip="open"><h2>Add a tip</h2>' +
+        '<p>Tipping is appreciated but never expected. You can tip your party host in cash on the day, or come back to this page after the party to add a gratuity.</p>' +
+        '<div class="chips"><button type="button" class="chip">10%</button><button type="button" class="chip">15%</button><button type="button" class="chip">20%</button></div>' +
+        '<label>Custom amount<input name="tipAmount" inputmode="decimal" value=""></label>' +
+        '<p class="quiet">Sandbox only. The tip is separate from the party price.</p></section>';
+    }
     return '<section class="party-host" data-host-view="' + esc(view.slug) + '">' + mark +
       '<p class="kicker">Host list' + (view.readOnly ? ' · Read only' : '') + '</p>' +
       '<h2>' + esc(view.childName) + '</h2>' +
       '<p class="when">' + esc(view.when) + '</p><p class="where">' + esc(view.schoolName) + '</p>' +
       (view.readOnly ? '<p class="note">The party has started. This list is read only.</p>' : '') +
+      tipBlock +
       '<div class="party-stats"><span><strong>' + view.totals.rsvped + '</strong> RSVP\'d</span><span><strong>' + view.totals.capacity + '</strong> spots</span><span><strong>' + view.totals.waiversMissing + '</strong> waivers missing</span></div>' +
       (view.totals.waitlist ? '<p class="meta">' + view.totals.waitlist + ' on the waitlist</p>' : '') +
       '<ul class="party-guests">' + guests + '</ul>' +
@@ -464,8 +476,16 @@
         '<button type="button" class="big" data-act="party-edit">Change RSVP</button>' +
         '<button type="button" class="big" data-act="party-cancel">Cancel RSVP</button>';
     }
+    var rules = party.brand === 'goninja'
+      ? '<p class="note">Every child using the course counts toward the guest cap. A toddler sibling who stays with a parent does not. Watching adults do not RSVP and do not sign.</p>'
+      : '';
+    var consent = party.locationId === 'goninjaW'
+      ? '<p class="quiet">I agree to receive texts from Go Ninja Waunakee about this party. Reply STOP to opt out.</p>'
+      : (party.locationId === 'goninjaV'
+        ? '<p class="quiet">I agree to receive texts from Go Ninja Verona about this party. Reply STOP to opt out.</p>'
+        : '');
     return banner + '<div class="event-body" data-party-page="' + esc(party.slug) + '"><p class="kicker">Birthday party</p><h1>' + esc(copy.headline) + '</h1>' +
-      '<p class="meta">' + esc(copy.title) + '</p>' +
+      '<p class="meta">' + esc(copy.title) + '</p>' + rules + consent +
       '<p class="when">' + esc(prettyWhen(party.date, party.time)) + '</p>' +
       '<p class="where">' + esc(SCHOOLS[party.locationId] || '') + '</p>' +
       '<p class="price">Included</p>' +

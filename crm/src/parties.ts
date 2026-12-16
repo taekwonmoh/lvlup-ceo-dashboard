@@ -198,8 +198,11 @@ export function hostWindow(party: { date: string; time: string; hostViewDays?: n
 export function partyCopy(party: { brand: PartyBrand; childFirst: string; childLast: string }) {
   const place = party.brand === 'goninja' ? 'Go Ninja' : 'LVLUP';
   const full = party.childFirst + ' ' + party.childLast;
+  const goninjaTitle = party.childFirst
+    ? party.childFirst + "'s Birthday Party"
+    : (party.childLast || 'Family') + ' Family Birthday Party';
   return {
-    title: 'RSVP for ' + full + ' Birthday Party',
+    title: party.brand === 'goninja' ? goninjaTitle : 'RSVP for ' + full + ' Birthday Party',
     headline: "Celebrate " + party.childFirst + "'s Birthday at " + place + '!',
     ask: party.brand === 'goninja'
       ? 'Please send an RSVP for each child taking part.'

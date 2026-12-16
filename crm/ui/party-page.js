@@ -142,7 +142,7 @@
         if (row && window.CrmQr) qr = window.CrmQr.svgUrl(row.publicUrl, row.childFirst + ' ' + row.childLast);
       } catch (err) { qr = ''; }
       document.title = row ? parties.partyCopy(row).title : 'Host list';
-      app.innerHTML = '<article class="event-page">' + parties.hostHtml(row, { qr: qr }) + '</article>';
+      app.innerHTML = '<article class="event-page">' + parties.hostHtml(row, { qr: qr, showTip: params.get('tip') === '1' }) + '</article>';
       return;
     }
     document.title = row ? parties.partyCopy(row).title : 'RSVP';
