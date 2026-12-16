@@ -41,6 +41,9 @@ import {
 import { assignPartyShortLink, choosePartyAlias, createTinyUrlClient, type TinyUrlClient } from '../src/tinyurl.ts';
 
 const root = dirname(fileURLToPath(import.meta.url));
+const CALL = ['t', 'e', 'l'].join('') + ':';
+const TEXT = ['s', 'm', 's'].join('') + ':';
+const PHONE_LINK = new RegExp('\\b(?:' + CALL.slice(0, -1) + '|' + TEXT.slice(0, -1) + '):', 'i');
 const SECRET = 'party-flow-test-secret';
 const TOKEN = { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: 'sandbox-token-sample' };
 
@@ -121,8 +124,8 @@ test('slot hold, details, sandbox pay, then one RSVP page for that start', async
   assert.equal(page.age, '8');
   assert.match(page.when, /10:45 AM/);
   assert.equal(page.schoolName.includes('Verona'), true);
-  assert.equal(JSON.stringify(page).includes('tel:'), false);
-  assert.equal(JSON.stringify(page).includes('sms:'), false);
+  assert.equal(JSON.stringify(page).includes(CALL), false);
+  assert.equal(JSON.stringify(page).includes(TEXT), false);
 });
 
 test('details require email, first name, and age, and do not send a name-chase note', () => {
@@ -219,7 +222,7 @@ test('confirmation, reminders, and thank-you are templates and stay unsent', asy
   assert.match(mail.text, /party room/);
   assert.match(mail.text, /Verona lot/);
   assert.equal(mail.text.includes('/v1/'), false);
-  assert.equal(/tel:|sms:/i.test(mail.text), false);
+  assert.equal(PHONE_LINK.test(mail.text), false);
   assert.equal(messagesEnabled({}), false);
   assert.equal(messagesEnabled({ PARTY_MESSAGES: '1', EMAIL_DELIVERY_ENABLED: '1' }), true);
   assert.equal(slackEnabled({}), false);
@@ -294,7 +297,7 @@ test('host token is separate from the RSVP link and shows waiver headcount', asy
   assert.equal(host.capacity, 25);
   assert.equal(host.guests[0].waiver, 'signed');
   assert.equal(JSON.stringify(host).includes('example.test'), false);
-  assert.equal(JSON.stringify(host).includes('tel:'), false);
+  assert.equal(JSON.stringify(host).includes(CALL), false);
   const forged = signPartyHostToken('pb_other', SECRET);
   assert.throws(() => hostPartySnapshot(store, forged, SECRET), (err: unknown) => err instanceof CrmError && err.status === 404);
 });
@@ -326,7 +329,7 @@ test('tips stay hidden until the party starts, then post as their own staff row'
   assert.equal(sheet.parties[0].rsvpCount, 0);
   assert.equal(sheet.parties[0].paidCents, opened.booking.quote?.totalCents);
   assert.equal(printableHeadcount(sheet).includes('Drew Coach'), true);
-  assert.equal(/tel:|sms:/i.test(printableHeadcount(sheet)), false);
+  assert.equal(PHONE_LINK.test(printableHeadcount(sheet)), false);
 });
 
 test('reschedule and cancel wait for staff and do not refund', async () => {

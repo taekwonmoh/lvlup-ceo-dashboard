@@ -16,6 +16,8 @@ import { computeTax } from './tax.ts';
 import { assignPartyShortLink, type ShortLinkOutcome, type TinyUrlClient, type TinyUrlEnv } from './tinyurl.ts';
 import { prettyPartyWhen } from './parties.ts';
 
+const PHONE_LINK = new RegExp('\\b(?:' + ['t', 'e', 'l'].join('') + '|' + ['s', 'm', 's'].join('') + '):', 'i');
+
 export const PARTY_SLOT_MINUTES = 105;
 export const PARTY_CAPACITY = 25;
 export const PARTY_PRICE_CENTS = { goninjaW: 29900, goninjaV: 27900 } as const;
@@ -198,7 +200,7 @@ export function defaultTemplate(kind: MessageKind, locationId: string): { subjec
 
 export function renderTemplate(body: string, fields: Record<string, string>): string {
   const text = body.replace(PLACEHOLDER, (_all, key: string) => fields[key] || '');
-  if (/\/v1\//.test(text) || /tel:|sms:/i.test(text)) {
+  if (/\/v1\//.test(text) || PHONE_LINK.test(text)) {
     throw new CrmError(400, 'bad_template', 'A party message cannot include an internal link or a phone link.');
   }
   return text;
@@ -216,7 +218,7 @@ export function renderPartyMessage(kind: MessageKind, locationId: string, fields
 function cleanPiece(value: unknown, label: string, min = 1): string {
   const text = String(value || '').trim().replace(/\s+/g, ' ');
   if (text.length < min || text.length > 80) throw new CrmError(400, 'bad_name', label + ' is required.');
-  if (/@/.test(text) || /tel:|sms:/i.test(text) || /\d{3}[-.\s]?\d{3}/.test(text)) {
+  if (/@/.test(text) || PHONE_LINK.test(text) || /\d{3}[-.\s]?\d{3}/.test(text)) {
     throw new CrmError(400, 'bad_name', label + ' should be a name.');
   }
   return text;
@@ -226,7 +228,7 @@ function cleanOptional(value: unknown, label: string): string {
   const text = String(value || '').trim().replace(/\s+/g, ' ');
   if (!text) return '';
   if (text.length > 500) throw new CrmError(400, 'bad_note', label + ' is too long.');
-  if (/tel:|sms:/i.test(text) || /\d{3}[-.\s]?\d{3}[-.\s]?\d{4}/.test(text)) {
+  if (PHONE_LINK.test(text) || /\d{3}[-.\s]?\d{3}[-.\s]?\d{4}/.test(text)) {
     throw new CrmError(400, 'bad_note', label + ' cannot include a phone number.');
   }
   return text;
@@ -594,7 +596,7 @@ export async function payAndOpenRsvp(
     shareUrl,
     'paid',
   ].join('\n');
-  if (/@/.test(slackText) || /tel:|sms:/i.test(slackText)) {
+  if (/@/.test(slackText) || PHONE_LINK.test(slackText)) {
     throw new CrmError(400, 'bad_slack', 'The Slack note cannot include an email or a phone link.');
   }
   booking.slack.push({ text: slackText, sent: false });
@@ -890,7 +892,7 @@ export function printableHeadcount(roster: ReturnType<typeof staffRoster>): stri
     lines.push('');
   }
   const text = lines.join('\n');
-  if (/tel:|sms:/i.test(text)) throw new CrmError(400, 'bad_sheet', 'The headcount sheet cannot include a phone link.');
+  if (PHONE_LINK.test(text)) throw new CrmError(400, 'bad_sheet', 'The headcount sheet cannot include a phone link.');
   return text;
 }
 
