@@ -75,17 +75,21 @@ create unique index if not exists party_bookings_client_key_uidx
 -- --------------------------------------------------------------------------
 -- Seed sample Go Ninja party packages (idempotent on location_id + name).
 -- --------------------------------------------------------------------------
+-- Base party is paid in full (deposit 0). Waunakee $299, Verona $279.
+-- Plus and Ultimate stay higher. Every package is a 105-minute block. Cap 25.
 insert into party_packages (location_id, name, duration_min, price_cents, deposit_cents, active, brand, guest_capacity)
-select l.loc, p.name, p.duration_min, p.price_cents, p.deposit_cents, true, 'goninja', p.guest_capacity
+select p.loc, p.name, p.duration_min, p.price_cents, 0, true, 'goninja', 25
 from (values
-  ('Ninja Party', 90, 29900, 7500, 15),
-  ('Ninja Party Plus', 120, 39900, 10000, 20),
-  ('Ultimate Ninja Party', 120, 49900, 12500, 25)
-) as p(name, duration_min, price_cents, deposit_cents, guest_capacity)
-cross join (values ('goninjaW'), ('goninjaV')) as l(loc)
-where exists (select 1 from locations loc2 where loc2.id = l.loc)
+  ('goninjaW', 'Ninja Party', 105, 29900),
+  ('goninjaV', 'Ninja Party', 105, 27900),
+  ('goninjaW', 'Ninja Party Plus', 105, 39900),
+  ('goninjaV', 'Ninja Party Plus', 105, 39900),
+  ('goninjaW', 'Ultimate Ninja Party', 105, 49900),
+  ('goninjaV', 'Ultimate Ninja Party', 105, 49900)
+) as p(loc, name, duration_min, price_cents)
+where exists (select 1 from locations loc2 where loc2.id = p.loc)
   and not exists (
-    select 1 from party_packages pp where pp.location_id = l.loc and pp.name = p.name
+    select 1 from party_packages pp where pp.location_id = p.loc and pp.name = p.name
   );
 
 -- --------------------------------------------------------------------------
@@ -93,18 +97,20 @@ where exists (select 1 from locations loc2 where loc2.id = l.loc)
 -- (location_id, starts_at). These are preview data; the booking flow lists only
 -- OPEN, FUTURE slots, so stale seeds simply drop off over time.
 -- --------------------------------------------------------------------------
+-- 105-minute blocks. Friday 6:15 PM. Saturday and Sunday 10:45, 1:00, 3:15.
 insert into party_slots (location_id, starts_at, ends_at, status)
 select l.loc,
        (s.day || ' ' || s.start_t)::timestamptz,
        (s.day || ' ' || s.end_t)::timestamptz,
        'open'
 from (values
-  ('2027-05-15', '11:00:00-05', '13:00:00-05'),
-  ('2027-05-15', '14:00:00-05', '16:00:00-05'),
-  ('2027-05-16', '11:00:00-05', '13:00:00-05'),
-  ('2027-05-22', '11:00:00-05', '13:00:00-05'),
-  ('2027-05-22', '14:00:00-05', '16:00:00-05'),
-  ('2027-05-29', '11:00:00-05', '13:00:00-05')
+  ('2027-05-14', '18:15:00-05', '20:00:00-05'),
+  ('2027-05-15', '10:45:00-05', '12:30:00-05'),
+  ('2027-05-15', '13:00:00-05', '14:45:00-05'),
+  ('2027-05-15', '15:15:00-05', '17:00:00-05'),
+  ('2027-05-16', '10:45:00-05', '12:30:00-05'),
+  ('2027-05-16', '13:00:00-05', '14:45:00-05'),
+  ('2027-05-16', '15:15:00-05', '17:00:00-05')
 ) as s(day, start_t, end_t)
 cross join (values ('goninjaW'), ('goninjaV')) as l(loc)
 where exists (select 1 from locations loc2 where loc2.id = l.loc)

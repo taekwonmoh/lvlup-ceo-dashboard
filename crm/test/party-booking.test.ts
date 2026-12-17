@@ -41,10 +41,12 @@ test('it posts a signed host waiver with the booking', () => {
   assert.match(src, /accepted:\s*true/);
 });
 
-test('it is Go Ninja only and never collects or charges a card', () => {
+test('it is Go Ninja only and takes sandbox payment without a card number', () => {
   assert.match(src, /goninjaW/);
   assert.match(src, /goninjaV/);
-  assert.match(src, /No card is collected and nothing is charged/i);
+  assert.match(src, /Authorize\.net sandbox/);
+  assert.match(src, /goninja\.live/);
+  assert.match(src, /Tipping is appreciated but never expected/);
   assert.ok(!/card number|cardNumber|cvv|card_number/i.test(src), 'the page must not collect card data');
 });
 

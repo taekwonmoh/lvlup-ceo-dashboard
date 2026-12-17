@@ -98,7 +98,7 @@ test('a booking opens a free RSVP page on the event slug', () => {
   assert.equal(booked.hostUrl, 'https://goninja.net/party-host/' + booked.hostToken);
   assert.equal(booked.guests.length, 0);
   const copy = partyCopy(booked);
-  assert.equal(copy.title, 'RSVP for Avery Sample Birthday Party');
+  assert.equal(copy.title, "Avery's Birthday Party");
   assert.equal(copy.headline, "Celebrate Avery's Birthday at Go Ninja!");
   assert.match(copy.ask, /each child taking part/);
   assert.match(copy.bring, /Grip socks are sold on-site/);
@@ -364,7 +364,7 @@ test('the preview host list matches the catalog and hides parent contacts', asyn
   const js = ui.sampleParties(NOW).map(row => row.id + ':' + row.slug + ':' + row.guestCapacity + ':' + row.guests.length);
   assert.deepEqual(js, ts);
   const avery = ui.findSlug('averysample', NOW);
-  assert.equal(ui.partyCopy(avery as never).title, 'RSVP for Avery Sample Birthday Party');
+  assert.equal(ui.partyCopy(avery as never).title, "Avery's Birthday Party");
   assert.equal(ui.partyCopy(avery as never).headline, "Celebrate Avery's Birthday at Go Ninja!");
   assert.equal(ui.waiverStep('guest').source, 'requiredWaivers');
   assert.equal(ui.waiverStep('guest').mode, 'sign');
