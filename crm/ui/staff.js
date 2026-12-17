@@ -272,6 +272,8 @@
     btEvents: null,
     btLoaded: false,
     btOpen: null,        // { event, roster } of the opened event
+    btSheet: false,      // touch score sheet (judge / head judge)
+    btSheetModel: null,
     btBusy: false,
     btForm: { name: '', testOn: '', school: 'waunakee' },
     // Reviews (HQ → Reviews). GET/PUT /v1/reviews/links, POST /v1/reviews/campaigns,
@@ -4510,9 +4512,9 @@
   var BT_SAMPLE_EVENT = {
     event: { id: 'sample', name: 'Spring belt test', testOn: '2026-06-20', locationId: 'waunakee', priceCents: 4000, status: 'planned' },
     roster: [
-      { id: 'r1', name: 'Ada Nguyen', nextRank: 'Yellow', score: 95, paid: true, nominated: true, promoted: false, status: 'registered' },
-      { id: 'r2', name: 'Ben Ortiz', nextRank: 'Yellow', score: null, paid: false, nominated: false, promoted: false, status: 'registered' },
-      { id: 'r3', name: 'Cy Park', nextRank: 'Orange', score: 88, paid: true, nominated: true, promoted: true, status: 'registered' },
+      { id: 'r1', name: 'Ada Nguyen', rankName: 'White', nextRank: 'Orange', age: 6, missingDob: false, blackBelt: false, sheet: 'color', status: 'registered', paid: true, promoted: false },
+      { id: 'r2', name: 'Ben Ortiz', rankName: 'White', nextRank: 'Orange', age: 9, missingDob: false, blackBelt: false, sheet: 'color', status: 'registered', paid: false, promoted: false },
+      { id: 'r3', name: 'Noa Kim', rankName: 'Yellow', nextRank: 'Camo - Recommended', age: null, missingDob: true, blackBelt: false, sheet: 'color', status: 'registered', paid: true, promoted: false },
     ],
   };
   function btLive() { return uiLib.dataMode() === 'live' && uiLib.token(); }
@@ -4532,21 +4534,168 @@
     (roster || []).forEach(function (r) { if (r.status !== 'registered') return; var k = (r.nextRank || 'Unassigned'); by[k] = (by[k] || 0) + 1; });
     return Object.keys(by).map(function (k) { return { nextRank: k, count: by[k] }; }).sort(function (a, b) { return b.count - a.count; });
   }
+  function btRosterMeta(r) {
+    var bits = [];
+    if (r.rankName) bits.push(r.rankName);
+    if (r.nextRank) bits.push('Next ' + r.nextRank);
+    if (r.age != null) bits.push('Age ' + r.age);
+    else if (r.missingDob) bits.push('Age not on file');
+    if (r.blackBelt) bits.push(r.passMark ? 'Black belt · pass ' + r.passMark + '/10' : 'Black belt');
+    else if (r.sheet === 'color') bits.push('Color belt');
+    if (r.status && r.status !== 'registered') bits.push(String(r.status).replace('_', ' '));
+    return bits.join(' · ');
+  }
+  function openJudgeSheet() {
+    ui.btSheet = true;
+    var sheetApi = window.CrmJudgeSheet;
+    if (!sheetApi) { render(); return; }
+    if (!btLive()) {
+      ui.btSheetModel = sheetApi.sample({ view: 'judge' });
+      ui.btSheetModel.queue = sheetApi.readQueue().length;
+      render();
+      return;
+    }
+    ui.btSheetModel = null;
+    render();
+    uiLib.api('/v1/testing-events/' + encodeURIComponent(ui.btOpen.event.id) + '/score-sheet').then(function (res) {
+      if (res.ok && res.body && res.body.sheet) {
+        ui.btSheetModel = { view: res.body.sheet.headJudge ? 'judge' : 'judge', filter: '', confirmId: '', queue: sheetApi.readQueue().length, drafts: {}, sheet: res.body.sheet };
+        flushJudgeQueue();
+      }
+      render();
+    });
+  }
+  function judgeMarkBody(row) {
+    return {
+      form: row.sheet === 'rubric' ? row.mine.form : null,
+      weapons: row.sheet === 'rubric' ? row.mine.weapons : null,
+      spar: row.sheet === 'rubric' ? row.mine.spar : null,
+      topForm: !!row.mine.topForm,
+      topWeapons: !!row.mine.topWeapons,
+      topSparring: !!row.mine.topSparring,
+      topAttitude: !!row.mine.topAttitude,
+      note: row.mine.note || '',
+    };
+  }
+  function saveJudgeTap(kind, row, extra) {
+    var sheetApi = window.CrmJudgeSheet;
+    if (!sheetApi || !ui.btOpen) return;
+    if (!btLive()) {
+      if (ui.btSheetModel) ui.btSheetModel.queue = sheetApi.readQueue().length;
+      return;
+    }
+    var eventId = ui.btOpen.event.id;
+    var item = null;
+    if (kind === 'judge' && row) {
+      item = { key: 'judge:' + row.id, method: 'PUT', path: '/v1/testing-events/' + encodeURIComponent(eventId) + '/registrations/' + encodeURIComponent(row.id) + '/judge', body: judgeMarkBody(row) };
+    } else if (kind === 'outcome' && row) {
+      item = { key: 'outcome:' + row.id, method: 'PATCH', path: '/v1/testing-events/' + encodeURIComponent(eventId) + '/registrations/' + encodeURIComponent(row.id), body: { status: row.status } };
+    } else if (kind === 'official' && row && extra) {
+      item = { key: 'official:' + row.id, method: 'POST', path: '/v1/testing-events/' + encodeURIComponent(eventId) + '/registrations/' + encodeURIComponent(row.id) + '/official', body: extra };
+    } else if (kind === 'awards' && extra) {
+      item = { key: 'award:' + extra.award + ':' + (extra.rankGroup || ''), method: 'PUT', path: '/v1/testing-events/' + encodeURIComponent(eventId) + '/awards', body: extra };
+    }
+    if (!item) return;
+    uiLib.api(item.path, { method: item.method, body: item.body }).then(function (res) {
+      if (res.offline) {
+        ui.btSheetModel.queue = sheetApi.enqueue(item);
+        toast('ok', 'Saved on this device. It will sync when the gym Wi-Fi returns.');
+        render();
+        return;
+      }
+      if (res.ok && res.body && res.body.disabled) {
+        toast('ok', 'Score sheet editing is gated off. Nothing was saved.');
+        return;
+      }
+      if (res.ok && res.body && res.body.sheet && ui.btSheetModel) {
+        ui.btSheetModel.sheet = res.body.sheet;
+        ui.btSheetModel.queue = sheetApi.readQueue().length;
+        render();
+        return;
+      }
+      if (!res.ok) toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not save that tap.');
+    });
+  }
+  function flushJudgeQueue() {
+    var sheetApi = window.CrmJudgeSheet;
+    if (!sheetApi || !btLive() || ui.btFlushing) return;
+    var rows = sheetApi.readQueue();
+    if (!rows.length) return;
+    ui.btFlushing = true;
+    var item = rows[0];
+    uiLib.api(item.path, { method: item.method, body: item.body }).then(function (res) {
+      ui.btFlushing = false;
+      if (res.offline) return;
+      if (res.ok && !(res.body && res.body.disabled)) {
+        sheetApi.writeQueue(rows.slice(1));
+        if (ui.btSheetModel) ui.btSheetModel.queue = sheetApi.readQueue().length;
+        flushJudgeQueue();
+      }
+    });
+  }
+  function onJudgeTap(el, act) {
+    var sheetApi = window.CrmJudgeSheet;
+    if (!sheetApi || !ui.btSheetModel) return;
+    var id = el.getAttribute('data-id') || '';
+    var tap = null;
+    if (act === 'js-view') tap = { type: 'view', view: el.getAttribute('data-view') };
+    else if (act === 'js-filter') tap = { type: 'filter', rankGroup: el.getAttribute('data-group') || '' };
+    else if (act === 'js-award') tap = { type: 'award', id: id, award: el.getAttribute('data-award') };
+    else if (act === 'js-score') tap = { type: 'score', id: id, part: el.getAttribute('data-part'), value: Number(el.getAttribute('data-value')) };
+    else if (act === 'js-outcome') tap = { type: 'outcome', id: id, status: el.getAttribute('data-status') };
+    else if (act === 'js-average') tap = { type: 'average', id: id };
+    else if (act === 'js-override') tap = { type: 'override', id: id, part: el.getAttribute('data-part'), value: Number(el.getAttribute('data-value')) };
+    else if (act === 'js-winner') tap = { type: 'winner', id: id, award: el.getAttribute('data-award') };
+    else if (act === 'js-promote') tap = { type: 'confirm', id: id };
+    else if (act === 'js-promote-no') tap = { type: 'confirm-clear' };
+    else if (act === 'js-promote-yes') {
+      ui.btSheetModel = sheetApi.applyTap(ui.btSheetModel, { type: 'promoted', id: id });
+      render();
+      if (btLive()) btPatch(id, { promoted: true });
+      else toast('ok', 'Promotion recorded on this card. The rank advance still runs through the rank engine.');
+      return;
+    }
+    if (!tap) return;
+    ui.btSheetModel = sheetApi.applyTap(ui.btSheetModel, tap);
+    render();
+    var row = (ui.btSheetModel.sheet.roster || []).filter(function (item) { return item.id === id; })[0];
+    if (act === 'js-award' || act === 'js-score' || act === 'js-note') saveJudgeTap('judge', row);
+    else if (act === 'js-outcome') saveJudgeTap('outcome', row);
+    else if (act === 'js-average') saveJudgeTap('official', row, { mode: 'average' });
+    else if (act === 'js-override' && row && row.official && row.official.mode === 'override') {
+      saveJudgeTap('official', row, { mode: 'override', form: row.official.form, weapons: row.official.weapons, spar: row.official.spar });
+    } else if (act === 'js-winner') {
+      var group = ui.btSheetModel.filter || '';
+      var award = el.getAttribute('data-award');
+      var ids = (ui.btSheetModel.sheet.winners || []).filter(function (item) {
+        return item.award === award && (item.rankGroup || '') === group;
+      }).map(function (item) { return item.registrationId; });
+      saveJudgeTap('awards', null, { award: award, rankGroup: group, registrationIds: ids });
+    }
+  }
+  function judgeSheetPage() {
+    var sheetApi = window.CrmJudgeSheet;
+    if (!sheetApi) return '<p class="lede">Score sheet is not in this preview.</p>';
+    if (!ui.btSheetModel) return '<button type="button" class="textbtn" data-act="js-back">‹ Testing event</button><p class="lede">Loading the score sheet…</p>';
+    return sheetApi.render(ui.btSheetModel);
+  }
   function beltTestingView() {
     if (btLive()) loadBtEvents();
+    if (ui.btOpen && ui.btSheet) return judgeSheetPage();
     if (ui.btOpen) {
       var ev = ui.btOpen.event, roster = ui.btOpen.roster || [];
       var order = btBeltOrder(roster);
       var rows = roster.length ? roster.map(function (r) {
         return '<div class="card bt-reg"><div class="split"><strong>' + esc(r.name) + '</strong>' +
           (r.promoted ? '<span class="badge ok">Promoted</span>' : '<button type="button" class="chip" data-act="bt-promote" data-id="' + esc(r.id) + '">Promote</button>') + '</div>' +
+          (btRosterMeta(r) ? '<div class="meta">' + esc(btRosterMeta(r)) + '</div>' : '') +
           '<div class="bt-fields"><label>Next rank<input value="' + esc(r.nextRank || '') + '" data-act="bt-rank" data-id="' + esc(r.id) + '"></label>' +
-          '<label>Score<input inputmode="numeric" value="' + (r.score == null ? '' : esc(String(r.score))) + '" data-act="bt-score" data-id="' + esc(r.id) + '"></label>' +
           '<label class="bt-paid"><input type="checkbox"' + (r.paid ? ' checked' : '') + ' data-act="bt-paid" data-id="' + esc(r.id) + '"> Paid</label></div></div>';
       }).join('') : '<p class="quiet">No students on this roster yet.</p>';
       var orderHtml = order.length ? '<div class="bt-order">' + order.map(function (o) { return '<span class="badge">' + esc(o.nextRank) + ': ' + o.count + '</span>'; }).join('') + '</div>' : '';
       return '<button type="button" class="textbtn" data-act="bt-back">‹ All testing events</button>' +
         '<h1>' + esc(ev.name) + '</h1><p class="lede">' + esc(ev.testOn) + ' · ' + esc(uiLib.school(ev.locationId).name) + (ev.priceCents ? ' · ' + esc(uiLib.money(ev.priceCents)) : '') + '</p>' +
+        '<button type="button" class="big primary" data-act="bt-sheet">Open score sheet</button>' +
         '<h2>Belt order</h2>' + (orderHtml || '<p class="quiet">No ranks assigned yet.</p>') +
         '<h2>Roster</h2>' + rows +
         '<p class="meta">' + (btLive() ? 'Editing is gated off (BELT_TESTING_ENABLED=0). Promotion is recorded here; the rank advance runs through the rank engine.' : 'Sample event. Connect live data to manage a real test.') + '</p>';
@@ -7534,10 +7683,13 @@
     if (act === 'gd-preview-classes') { ui.holdScroll = true; gdClassPreviewRun(); return; }
     if (act === 'gd-preview-history') { ui.holdScroll = true; gdHistoryPreviewRun(); return; }
     if (act === 'ct-add') { ui.holdScroll = true; addContentItem(); return; }
-    if (act === 'bt-open') { openBtEvent(el.getAttribute('data-id')); return; }
-    if (act === 'bt-back') { ui.btOpen = null; render(); return; }
+    if (act === 'bt-open') { ui.btSheet = false; ui.btSheetModel = null; openBtEvent(el.getAttribute('data-id')); return; }
+    if (act === 'bt-back') { ui.btOpen = null; ui.btSheet = false; ui.btSheetModel = null; render(); return; }
+    if (act === 'bt-sheet') { ui.holdScroll = true; openJudgeSheet(); return; }
     if (act === 'bt-create') { ui.holdScroll = true; createBtEvent(); return; }
     if (act === 'bt-promote') { ui.holdScroll = true; btPatch(el.getAttribute('data-id'), { promoted: true }); return; }
+    if (act === 'js-back') { ui.btSheet = false; ui.holdScroll = true; render(); return; }
+    if (act.indexOf('js-') === 0) { ui.holdScroll = true; onJudgeTap(el, act); return; }
     if (act === 'sn-save') { ui.holdScroll = true; saveMiloConfig(); return; }
     if (act === 'sn-test-run') { ui.holdScroll = true; runMiloTest(); return; }
     // --- Reviews (HQ; REVIEW_REQUESTS_ENABLED + delivery off ⇒ preview) ---
@@ -9070,6 +9222,16 @@
     if (event.target.getAttribute && event.target.getAttribute('data-act') === 'ct-field') { ui.contentForm[event.target.getAttribute('data-field')] = event.target.value; ui.holdScroll = true; render(); return; }
     var btAct = event.target.getAttribute && event.target.getAttribute('data-act');
     if (btAct === 'bt-field') { ui.btForm[event.target.getAttribute('data-field')] = event.target.value; ui.holdScroll = true; render(); return; }
+    if (btAct === 'js-note' && ui.btSheetModel && window.CrmJudgeSheet) {
+      var noteId = event.target.getAttribute('data-id');
+      ui.btSheetModel = window.CrmJudgeSheet.applyTap(ui.btSheetModel, { type: 'note', id: noteId, note: event.target.value });
+      clearTimeout(ui.btNoteTimer);
+      ui.btNoteTimer = setTimeout(function () {
+        var noted = (ui.btSheetModel.sheet.roster || []).filter(function (item) { return item.id === noteId; })[0];
+        saveJudgeTap('judge', noted);
+      }, 400);
+      return;
+    }
     if (btAct === 'bt-rank') { btPatch(event.target.getAttribute('data-id'), { nextRank: event.target.value }); return; }
     if (btAct === 'bt-score') { btPatch(event.target.getAttribute('data-id'), { score: event.target.value === '' ? null : Number(event.target.value) }); return; }
     if (btAct === 'bt-paid') { btPatch(event.target.getAttribute('data-id'), { paid: event.target.checked }); return; }
