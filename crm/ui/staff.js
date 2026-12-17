@@ -26,6 +26,8 @@
     cmdActive: 0,
     filter: 'all',
     drawer: '',
+    profileNotes: {},
+    noteEditId: '',
     editPay: false,
     view: 'day',
     day: store.today,
@@ -2544,10 +2546,110 @@
     toast('ok', 'Follow-up saved in this preview. Nothing was sent.');
   }
 
+  function noteStamp(row) {
+    if (!row) return '';
+    if (row.source === 'gymdesk_import') return row.originalNotedOn || '';
+    var raw = row.createdAt || '';
+    return raw ? String(raw).slice(0, 10) : '';
+  }
+
+  function noteAuthor(row) {
+    if (row.authorName) return row.authorName;
+    if (row.authorLabel) return row.authorLabel;
+    return row.source === 'gymdesk_import' ? 'GymDesk import' : 'Staff';
+  }
+
+  function orderedNotes(list) {
+    return (list || []).slice().sort(function (a, b) {
+      var ap = a.pinned ? 1 : 0;
+      var bp = b.pinned ? 1 : 0;
+      if (ap !== bp) return bp - ap;
+      return String(b.createdAt || b.pinnedAt || '').localeCompare(String(a.createdAt || a.pinnedAt || ''));
+    });
+  }
+
+  var NOTE_PLACEHOLDERS = {
+    'No note yet.': true,
+    'No pinned note.': true,
+    'No pinned note on the sandbox yet.': true,
+  };
+
+  function notesFor(who) {
+    if (!ui.profileNotes) ui.profileNotes = {};
+    if (Object.prototype.hasOwnProperty.call(ui.profileNotes, who.id)) return ui.profileNotes[who.id];
+    if (who.live) return null;
+    var text = who.note || '';
+    if (!text || NOTE_PLACEHOLDERS[text]) {
+      ui.profileNotes[who.id] = [];
+      return ui.profileNotes[who.id];
+    }
+    ui.profileNotes[who.id] = [{
+      id: 'preview-' + who.id,
+      body: text,
+      pinned: true,
+      source: 'staff',
+      authorLabel: 'Staff',
+      authorName: '',
+      originalNotedOn: null,
+      createdAt: '',
+    }];
+    return ui.profileNotes[who.id];
+  }
+
+  function syncNoteBanner(who) {
+    var list = notesFor(who) || [];
+    var pinned = orderedNotes(list).filter(function (row) { return row.pinned; })[0];
+    who.note = pinned ? pinned.body : 'No pinned note.';
+  }
+
+  function applyMemberNotes(who, notes) {
+    if (!ui.profileNotes) ui.profileNotes = {};
+    ui.profileNotes[who.id] = notes || [];
+    syncNoteBanner(who);
+    if (ui.drawer === who.id) render();
+  }
+
+  function loadMemberNotes(who) {
+    if (!who || !who.live || !uiLib.token()) return;
+    uiLib.api('/v1/members/' + encodeURIComponent(who.id) + '/notes').then(function (res) {
+      if (!res.ok || !res.body || ui.drawer !== who.id) return;
+      applyMemberNotes(who, res.body.notes || []);
+    });
+  }
+
+  function pinnedNoteCount(list, exceptId) {
+    return (list || []).filter(function (row) { return row.pinned && row.id !== exceptId; }).length;
+  }
+
+  function notesSection(who) {
+    var list = notesFor(who);
+    var rows = orderedNotes(list || []);
+    var cards = rows.map(function (row) {
+      var editing = ui.noteEditId === row.id;
+      var badge = row.source === 'gymdesk_import' ? '<span class="badge">Imported from GymDesk</span> ' : '';
+      var when = noteStamp(row);
+      var meta = noteAuthor(row) + (when ? ' · ' + when : '');
+      var body = editing
+        ? '<label>Edit note<textarea id="note-edit-body" rows="4">' + esc(row.body) + '</textarea></label>' +
+          '<div class="note-actions"><button type="button" class="big primary" data-act="note-save" data-id="' + esc(row.id) + '">Save note</button>' +
+          '<button type="button" class="big" data-act="note-edit-cancel">Cancel</button></div>'
+        : '<p class="note-body">' + esc(row.body) + '</p>' +
+          '<div class="note-actions">' +
+          '<button type="button" class="textbtn" data-act="note-edit" data-id="' + esc(row.id) + '">Edit</button>' +
+          '<button type="button" class="textbtn" data-act="note-pin" data-id="' + esc(row.id) + '">' + (row.pinned ? 'Unpin' : 'Pin') + '</button>' +
+          '<button type="button" class="textbtn" data-act="note-delete" data-id="' + esc(row.id) + '">Delete</button></div>';
+      return '<div class="card member-note" data-note="' + esc(row.id) + '">' + badge + '<div class="meta">' + esc(meta) + '</div>' + body + '</div>';
+    }).join('');
+    var empty = rows.length ? '' : '<p class="quiet">' + (who.live && !list ? 'Loading notes.' : 'No notes yet.') + '</p>';
+    return '<h2>Notes</h2><div class="member-notes" data-member="' + esc(who.id) + '">' + cards + empty +
+      '<label>Add a note<textarea id="note-add-body" rows="3" placeholder="Write a note for this profile"></textarea></label>' +
+      '<button type="button" class="big primary" data-act="note-add">Add note</button></div>';
+  }
+
   function drawer() {
     if (!ui.drawer) return '';
     var who = findPerson(ui.drawer);
-    if (!who.note) who.note = who.live ? 'No pinned note on the sandbox yet.' : 'No note yet.';
+    if (!who.note && !notesFor(who)) who.note = who.live ? 'No pinned note on the sandbox yet.' : 'No note yet.';
     who.stripes = who.stripes || 0;
     who.stripesNeed = who.stripesNeed || 1;
     var contacts = store.contacts.filter(function (row) { return row.personId === who.id; });
@@ -2557,10 +2659,19 @@
       : '<div class="split"><div><div class="meta">Upcoming draft</div><strong>' + esc(uiLib.money(cents)) + '</strong></div><button type="button" class="ghost" data-act="pay-edit">Edit</button></div>' +
         (store.paymentPreview[who.id] != null ? '<button type="button" class="textbtn" data-act="pay-undo">Undo</button>' : '');
     var next = nextClassFor(who);
+    var banner = (function () {
+      var list = notesFor(who);
+      if (list) {
+        var pinned = orderedNotes(list).filter(function (row) { return row.pinned; })[0];
+        return pinned ? pinned.body : 'No pinned note.';
+      }
+      return who.note;
+    })();
     return '<div class="drawer" role="dialog" aria-modal="true" aria-label="' + esc(who.first + ' ' + who.last) + '"><div class="panel">' +
-      '<div class="sheet-pin"><div class="pin-note">Pinned note · ' + esc(who.note) + '</div>' +
+      '<div class="sheet-pin"><div class="pin-note">Pinned note · ' + esc(banner) + '</div>' +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
       '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p></div></div>' +
+      notesSection(who) +
       (window.CrmSampleRoster && window.CrmSampleRoster.profileFamilyHtml ? window.CrmSampleRoster.profileFamilyHtml(who, ui) : '') +
       (window.CrmProfile ? window.CrmProfile.drawerActions(who) : '') +
       journeyHtml(who) +
@@ -7630,6 +7741,102 @@
     if (act === 'pay-edit') { ui.editPay = true; render(); return; }
     if (act === 'pay-save') { savePay(); return; }
     if (act === 'pay-undo') { delete store.paymentPreview[ui.drawer]; ui.editPay = false; save(); toast('ok', 'Draft restored. Nothing was charged.'); return; }
+    if (act === 'note-edit-cancel') { ui.noteEditId = ''; ui.holdScroll = true; render(); return; }
+    if (act === 'note-edit') { ui.noteEditId = el.getAttribute('data-id') || ''; ui.holdScroll = true; render(); return; }
+    if (act === 'note-add' || act === 'note-save' || act === 'note-pin' || act === 'note-delete') {
+      var noteWho = findPerson(ui.drawer);
+      if (!noteWho || !noteWho.id) return;
+      var noteId = el.getAttribute('data-id') || '';
+      var noteList = notesFor(noteWho) || [];
+      var noteRow = noteList.filter(function (row) { return row.id === noteId; })[0];
+      var liveNotes = noteWho.live && uiLib.token();
+      if (act === 'note-add' || act === 'note-save') {
+        var noteBox = document.getElementById(act === 'note-add' ? 'note-add-body' : 'note-edit-body');
+        var noteText = noteBox ? (noteBox.value || '').trim() : '';
+        if (!noteText) { toast('bad', 'Write a note first.'); return; }
+        if (liveNotes) {
+          var payload = act === 'note-add' ? { body: noteText } : { id: noteId, body: noteText };
+          var method = act === 'note-add' ? 'POST' : 'PATCH';
+          uiLib.api('/v1/members/' + encodeURIComponent(noteWho.id) + '/notes', { method: method, body: payload }).then(function (res) {
+            if (res.offline) { toast('bad', 'The sandbox API is offline. Nothing was saved.'); return; }
+            if (!res.ok) {
+              toast('bad', (res.body && res.body.error && res.body.error.message) || 'That note could not be saved.');
+              return;
+            }
+            ui.noteEditId = '';
+            toast('ok', act === 'note-add' ? 'Note added.' : 'Note saved.');
+            loadMemberNotes(noteWho);
+          });
+          return;
+        }
+        if (!ui.profileNotes[noteWho.id]) ui.profileNotes[noteWho.id] = [];
+        if (act === 'note-add') {
+          ui.profileNotes[noteWho.id].unshift({
+            id: 'local-' + Date.now(),
+            body: noteText,
+            pinned: false,
+            source: 'staff',
+            authorLabel: 'Staff',
+            authorName: '',
+            originalNotedOn: null,
+            createdAt: new Date().toISOString(),
+          });
+        } else if (noteRow) noteRow.body = noteText;
+        ui.noteEditId = '';
+        syncNoteBanner(noteWho);
+        toast('ok', act === 'note-add' ? 'Note added in this preview.' : 'Note saved in this preview.');
+        ui.holdScroll = true;
+        render();
+        return;
+      }
+      if (!noteRow && !liveNotes) return;
+      if (act === 'note-pin') {
+        var nextPin = !(noteRow && noteRow.pinned);
+        if (nextPin && pinnedNoteCount(noteList, noteId) >= 3) {
+          toast('bad', 'A profile can have at most 3 pinned notes.');
+          return;
+        }
+        if (liveNotes) {
+          uiLib.api('/v1/members/' + encodeURIComponent(noteWho.id) + '/notes', { method: 'PATCH', body: { id: noteId, pinned: nextPin } }).then(function (res) {
+            if (res.offline) { toast('bad', 'The sandbox API is offline. Nothing was saved.'); return; }
+            if (!res.ok) {
+              toast('bad', (res.body && res.body.error && res.body.error.message) || 'That note could not be pinned.');
+              return;
+            }
+            toast('ok', nextPin ? 'Note pinned.' : 'Note unpinned.');
+            loadMemberNotes(noteWho);
+          });
+          return;
+        }
+        noteRow.pinned = nextPin;
+        noteRow.pinnedAt = nextPin ? new Date().toISOString() : null;
+        syncNoteBanner(noteWho);
+        toast('ok', nextPin ? 'Note pinned in this preview.' : 'Note unpinned in this preview.');
+        ui.holdScroll = true;
+        render();
+        return;
+      }
+      if (liveNotes) {
+        uiLib.api('/v1/members/' + encodeURIComponent(noteWho.id) + '/notes', { method: 'PATCH', body: { id: noteId, deleted: true } }).then(function (res) {
+          if (res.offline) { toast('bad', 'The sandbox API is offline. Nothing was saved.'); return; }
+          if (!res.ok) {
+            toast('bad', (res.body && res.body.error && res.body.error.message) || 'That note could not be removed.');
+            return;
+          }
+          if (ui.noteEditId === noteId) ui.noteEditId = '';
+          toast('ok', 'Note removed.');
+          loadMemberNotes(noteWho);
+        });
+        return;
+      }
+      ui.profileNotes[noteWho.id] = noteList.filter(function (row) { return row.id !== noteId; });
+      if (ui.noteEditId === noteId) ui.noteEditId = '';
+      syncNoteBanner(noteWho);
+      toast('ok', 'Note removed in this preview.');
+      ui.holdScroll = true;
+      render();
+      return;
+    }
     if (act === 'open') {
       ui.drawer = el.getAttribute('data-id');
       ui.quickId = '';
@@ -7637,16 +7844,10 @@
       ui.lifeForm = '';
       ui.incidentForm = false;
       ui.incidentOpen = '';
+      ui.noteEditId = '';
       var opened = findPerson(ui.drawer);
       render();
-      if (opened.live && uiLib.token()) {
-        uiLib.api('/v1/members/' + encodeURIComponent(opened.id) + '/notes').then(function (res) {
-          if (!res.ok || !res.body || !res.body.notes || !res.body.notes.length) return;
-          var pinned = res.body.notes.filter(function (row) { return row.pinned; })[0] || res.body.notes[0];
-          opened.note = pinned.body;
-          if (ui.drawer === opened.id) render();
-        });
-      }
+      loadMemberNotes(opened);
       return;
     }
     if (act === 'book-next') {

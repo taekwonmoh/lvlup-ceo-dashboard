@@ -42,6 +42,35 @@ function noteText(value: unknown): string {
   return body;
 }
 
+function presentNote(row: Record<string, unknown>) {
+  return {
+    id: row.id,
+    body: row.body,
+    pinned: row.pinned === true,
+    pinnedAt: row.pinned_at,
+    createdAt: row.created_at,
+    authorStaffId: row.author_staff_id,
+    source: row.source || 'staff',
+    originalNotedOn: row.original_noted_on ?? null,
+    authorLabel: row.author_label ?? null,
+    authorName: row.author_name ?? null,
+  };
+}
+
+async function noteView(db: Sql, noteId: string) {
+  const row = await db.query(
+    `select n.id, n.body, n.pinned, n.pinned_at, n.created_at, n.author_staff_id,
+            n.source, n.original_noted_on::text as original_noted_on, n.author_label,
+            s.name as author_name
+       from member_notes n
+       left join staff_users s on s.id = n.author_staff_id
+      where n.id = $1`,
+    [noteId],
+  );
+  if (!row.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+  return presentNote(row.rows[0]);
+}
+
 async function memberRow(db: Sql, id: string) {
   const row = await db.query(
     `select id, family_id, location_id, status, custom_status_id, photo_storage_path
@@ -64,23 +93,19 @@ export async function listNotes(db: Sql, actor: Actor | null, memberId: string) 
   const member = await memberRow(db, assertUuid(memberId));
   canSeeMember(staff, { location_id: String(member.location_id), family_id: String(member.family_id) });
   const rows = await db.query(
-    `select id, body, pinned, pinned_at, created_at, author_staff_id
-     from member_notes
-     where member_id = $1 and deleted_at is null and visibility = 'staff'
-     order by pinned desc, pinned_at desc nulls last, created_at desc`,
+    `select n.id, n.body, n.pinned, n.pinned_at, n.created_at, n.author_staff_id,
+            n.source, n.original_noted_on::text as original_noted_on, n.author_label,
+            s.name as author_name
+       from member_notes n
+       left join staff_users s on s.id = n.author_staff_id
+      where n.member_id = $1 and n.deleted_at is null and n.visibility = 'staff'
+      order by n.pinned desc, n.pinned_at desc nulls last, n.created_at desc`,
     [memberId],
   );
   return {
     status: 200,
     body: {
-      notes: rows.rows.map(row => ({
-        id: row.id,
-        body: row.body,
-        pinned: row.pinned === true,
-        pinnedAt: row.pinned_at,
-        createdAt: row.created_at,
-        authorStaffId: row.author_staff_id,
-      })),
+      notes: rows.rows.map(row => presentNote(row)),
     },
   };
 }
@@ -108,10 +133,10 @@ export async function createNote(db: Sql, actor: Actor | null, memberId: string,
     const saved = await db.query(
       `insert into member_notes (member_id, body, author_staff_id, pinned, pinned_at)
        values ($1, $2, $3, $4, case when $4 then now() else null end)
-       returning id, pinned, pinned_at, created_at`,
+       returning id`,
       [memberId, text, author, pinned],
     );
-    return { status: 201, body: { id: saved.rows[0].id, pinned: saved.rows[0].pinned, pinnedAt: saved.rows[0].pinned_at } };
+    return { status: 201, body: await noteView(db, String(saved.rows[0].id)) };
   } catch (err) {
     rethrowDb(err);
   }
@@ -133,7 +158,8 @@ export async function patchNote(db: Sql, actor: Actor | null, memberId: string, 
       `update member_notes set deleted_at = now(), pinned = false, pinned_at = null where id = $1`,
       [noteId],
     );
-    return { status: 200, body: { id: noteId, deleted: true } };
+    const removed = await noteView(db, noteId);
+    return { status: 200, body: { ...removed, deleted: true } };
   }
   const nextBody = body.body == null ? null : noteText(body.body);
   const pinned = body.pinned == null ? null : body.pinned === true;
@@ -141,7 +167,7 @@ export async function patchNote(db: Sql, actor: Actor | null, memberId: string, 
     throw new CrmError(409, 'pinned_note_cap', 'A profile can have at most 3 pinned notes.');
   }
   try {
-    const saved = await db.query(
+    await db.query(
       `update member_notes
        set body = coalesce($2, body),
            pinned = coalesce($3, pinned),
@@ -150,11 +176,10 @@ export async function patchNote(db: Sql, actor: Actor | null, memberId: string, 
              when $3 then coalesce(pinned_at, now())
              else null
            end
-       where id = $1
-       returning id, body, pinned, pinned_at`,
+       where id = $1`,
       [noteId, nextBody, pinned],
     );
-    return { status: 200, body: { id: saved.rows[0].id, body: saved.rows[0].body, pinned: saved.rows[0].pinned } };
+    return { status: 200, body: await noteView(db, noteId) };
   } catch (err) {
     rethrowDb(err);
   }
@@ -181,14 +206,14 @@ export async function pinNote(db: Sql, actor: Actor | null, noteId: string, body
     throw new CrmError(409, 'pinned_note_cap', 'A profile can have at most 3 pinned notes.');
   }
   try {
-    const saved = await db.query(
+    await db.query(
       `update member_notes
        set pinned = $2, pinned_at = case when $2 then coalesce(pinned_at, now()) else null end
-       where id = $1
-       returning id, pinned, pinned_at`,
+       where id = $1`,
       [noteId, pinned],
     );
-    return { status: 200, body: { id: saved.rows[0].id, pinned: saved.rows[0].pinned, pinnedAt: saved.rows[0].pinned_at } };
+    const saved = await noteView(db, noteId);
+    return { status: 200, body: { id: saved.id, pinned: saved.pinned, pinnedAt: saved.pinnedAt, source: saved.source, originalNotedOn: saved.originalNotedOn, authorLabel: saved.authorLabel, authorName: saved.authorName } };
   } catch (err) {
     rethrowDb(err);
   }
