@@ -8,7 +8,8 @@
  * not linked and it is not inserted into black_belt_link_review. Anything else
  * stays on the review list and is not linked. Re-running inserts new entry
  * hashes, restores a hash that came back, and stamps superseded_at on a hash
- * that left the snapshot. Rows are not removed.
+ * that left the snapshot. Rows are not removed. A row with source crm was
+ * written by belt testing and is never superseded or restored by this pull.
  *
  * Dry-run unless commit is requested. The same project-ref guard as the rank
  * refresh applies. No Worker var is added; the route stays off until
@@ -114,6 +115,8 @@ export type StoredMidterm = {
   sourceKey: string;
   entryHash: string;
   superseded: boolean;
+  /** crm rows are belt-testing scores. Missing means firebase. */
+  source?: 'firebase' | 'crm' | string;
 };
 
 export type MidtermPlan = {
@@ -477,6 +480,7 @@ export function planMidterms(
   review.sort((a, b) => a.sourceKey.localeCompare(b.sourceKey));
   const existingByKey = new Map<string, StoredMidterm[]>();
   for (const row of existing) {
+    if (row.source === 'crm') continue;
     const list = existingByKey.get(row.sourceKey) || [];
     list.push(row);
     existingByKey.set(row.sourceKey, list);
@@ -580,7 +584,7 @@ export async function applyMidterms(pool: SqlPool, plan: MidtermPlan): Promise<{
       const result = await client.query(
         `update black_belt_midterms
             set superseded_at = null, synced_at = now()
-          where entry_hash = $1 and superseded_at is not null`,
+          where entry_hash = $1 and superseded_at is not null and source = 'firebase'`,
         [row.entryHash],
       );
       wrote.restored += result.rowCount || 0;
@@ -589,7 +593,7 @@ export async function applyMidterms(pool: SqlPool, plan: MidtermPlan): Promise<{
       const result = await client.query(
         `update black_belt_midterms
             set superseded_at = now(), synced_at = now()
-          where entry_hash = $1 and superseded_at is null`,
+          where entry_hash = $1 and superseded_at is null and source = 'firebase'`,
         [row.entryHash],
       );
       wrote.superseded += result.rowCount || 0;
@@ -719,13 +723,14 @@ export async function loadMidtermPeople(pool: Sql): Promise<CrmMidtermPerson[]> 
 
 export async function loadStoredMidterms(pool: Sql): Promise<StoredMidterm[]> {
   const rows = await pool.query(
-    `select source_key, entry_hash, superseded_at is not null as superseded
+    `select source_key, entry_hash, superseded_at is not null as superseded, source
        from black_belt_midterms`,
   );
   return rows.rows.map(row => ({
     sourceKey: String(row.source_key),
     entryHash: String(row.entry_hash),
     superseded: row.superseded === true,
+    source: row.source === 'crm' ? 'crm' as const : 'firebase' as const,
   }));
 }
 

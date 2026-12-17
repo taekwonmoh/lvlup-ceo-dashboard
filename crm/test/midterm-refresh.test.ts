@@ -124,6 +124,18 @@ test('a second pull inserts only a new hash and supersedes a hash that left', ()
   assert.equal(second.inserts.length, 1);
   assert.equal(second.supersede.length, 1);
   assert.equal(second.supersede[0].entryHash, 'a'.repeat(64));
+  const withCrm = planMidterms(nodes, people, [
+    { sourceKey: 'stu_ada', entryHash: kept.entry.entryHash, superseded: false },
+    { sourceKey: 'stu_ada', entryHash: 'b'.repeat(64), superseded: false, source: 'crm' },
+    { sourceKey: 'crm-testing:00000000-0000-4000-8000-0000000000aa', entryHash: 'c'.repeat(64), superseded: false, source: 'crm' },
+    { sourceKey: 'stu_ada', entryHash: 'a'.repeat(64), superseded: false },
+  ]);
+  assert.deepEqual(withCrm.supersede.map(row => row.entryHash), ['a'.repeat(64)]);
+  const crmLeft = planMidterms(nodes, people, [
+    { sourceKey: 'stu_ada', entryHash: kept.entry.entryHash, superseded: true, source: 'crm' },
+  ]);
+  assert.equal(crmLeft.restores.length, 0);
+  assert.equal(crmLeft.supersede.length, 0);
   const restored = planMidterms(nodes, people, [
     { sourceKey: 'stu_ada', entryHash: kept.entry.entryHash, superseded: true },
   ]);
@@ -283,6 +295,7 @@ test('archived tracker nodes are skipped_archived and stay out of the review tab
   assert.equal(reviewInserts.length, 1);
   assert.equal(reviewInserts[0].params[1], 'no_school');
   assert.equal(calls.some(call => call.params.includes('skipped_archived')), false);
+  assert.equal(calls.some(call => /superseded_at = now\(\)/i.test(call.sql) && !/source = 'firebase'/i.test(call.sql)), false);
   const cleared = calls.find(call => /update black_belt_link_review/i.test(call.sql));
   assert.ok(cleared);
   const clearedKeys = cleared?.params[0] as string[];

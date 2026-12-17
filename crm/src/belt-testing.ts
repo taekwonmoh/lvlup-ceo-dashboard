@@ -8,12 +8,16 @@
  *   POST   /v1/testing-events/:id/registrations       — add a student; GATED
  *   PATCH  /v1/testing-events/:id/registrations/:rid  — score / paid / nominate / promote; GATED
  *   GET    /v1/testing-events/:id/belt-order          — belt-order counts by next rank
+ *   GET    /v1/testing-events/:id/score-sheet        — rank-then-age roster + judge taps
+ *   PUT    /v1/testing-events/:id/registrations/:rid/judge — one judge's taps; GATED
+ *   POST   /v1/testing-events/:id/registrations/:rid/official — head judge final; GATED
+ *   PUT    /v1/testing-events/:id/awards             — head judge award winners; GATED
  *
  * Staff/admin, school-scoped. Writes gated by BELT_TESTING_ENABLED (default '0') — off ⇒
  * { disabled }, nothing persists. Reads work ungated. NOTHING here charges: price_cents is
  * a planning figure, paid is a manual checkbox, and promotion is recorded only (the actual
- * rank advance still goes through the rank-event engine). A student is promoted at most
- * once per event. Response is charged:false.
+ * rank advance still goes through the rank-event engine). A passed outcome does not promote.
+ * A student is promoted at most once per event. Response is charged:false.
  */
 import { CrmError } from './errors.ts';
 import { rethrowDb, assertUuid, type Sql } from './query.ts';
@@ -21,6 +25,27 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { platformRoleOf } from './scope.ts';
 import { testingRegistrationGate } from './eligibility.ts';
+import {
+  ageYears,
+  assertHeadJudge,
+  averageRubric,
+  buildScoreSheet,
+  cleanJudgeNote,
+  dayOf,
+  isAwardKey,
+  isHeadJudge,
+  judgeKeyOf,
+  loadJudgeBundle,
+  normalizeTestingStatus,
+  orderRoster,
+  placeRank,
+  replaceAwardWinners,
+  rosterInputFromRow,
+  scorePart,
+  upsertJudgeMark,
+  upsertOfficialMidterm,
+  type AwardKey,
+} from './testing-sheet.ts';
 
 /**
  * Count a member's classes since their last promotion (member_rank_events), across
@@ -63,7 +88,11 @@ export function isTestingEventsPath(method: string, parts: string[]): boolean {
   if (parts.length === 3) return method === 'GET';
   if (parts.length === 4 && parts[3] === 'registrations') return method === 'POST';
   if (parts.length === 4 && parts[3] === 'belt-order') return method === 'GET';
+  if (parts.length === 4 && parts[3] === 'score-sheet') return method === 'GET';
+  if (parts.length === 4 && parts[3] === 'awards') return method === 'PUT';
   if (parts.length === 5 && parts[3] === 'registrations') return method === 'PATCH';
+  if (parts.length === 6 && parts[3] === 'registrations' && parts[5] === 'judge') return method === 'PUT';
+  if (parts.length === 6 && parts[3] === 'registrations' && parts[5] === 'official') return method === 'POST';
   return false;
 }
 
@@ -108,18 +137,24 @@ function publicEvent(e: EventRow) {
 
 async function loadRoster(pool: Sql, eventId: string): Promise<Array<Record<string, unknown>>> {
   try {
-    return (await pool.query(
+    const rows = (await pool.query(
       `select r.id, r.member_id, r.next_rank, r.score, r.paid, r.nominated, r.promoted, r.status,
               r.classes_at_registration, r.under_min_override,
-              m.first_name, m.last_name
+              m.first_name, m.last_name, m.birth_date::text as birth_date, m.rank_label, m.program_label
          from testing_registrations r join members m on m.id = r.member_id
-        where r.testing_event_id = $1 order by m.last_name, m.first_name`,
+        where r.testing_event_id = $1`,
       [eventId],
-    )).rows;
+    )).rows as Array<Record<string, unknown>>;
+    const order = new Map(orderRoster(rows.map(rosterInputFromRow)).map((row, index) => [row.id, index]));
+    rows.sort((a, b) => (order.get(String(a.id)) ?? 0) - (order.get(String(b.id)) ?? 0));
+    return rows;
   } catch (err) { rethrowDb(err); return []; }
 }
 
-function publicReg(r: Record<string, unknown>) {
+function publicReg(r: Record<string, unknown>, asOf = '') {
+  const input = rosterInputFromRow(r);
+  const placed = placeRank(input);
+  const age = ageYears(input.birthDate, asOf);
   return {
     id: String(r.id), memberId: String(r.member_id),
     name: `${r.first_name || ''} ${r.last_name || ''}`.trim(),
@@ -129,7 +164,32 @@ function publicReg(r: Record<string, unknown>) {
     status: String(r.status),
     classesAtRegistration: r.classes_at_registration == null ? null : Number(r.classes_at_registration),
     underMinOverride: r.under_min_override === true,
+    rankName: placed.rankName,
+    rankGroup: placed.rankGroup,
+    age,
+    missingDob: age == null,
+    blackBelt: placed.blackBelt,
+    sheet: placed.sheet,
+    passMark: placed.passMark,
   };
+}
+
+async function scoreSheetFor(pool: Sql, actor: Actor, ev: EventRow, enabled: boolean) {
+  const asOf = dayOf(ev.held_on) || String(ev.held_on || '').slice(0, 10);
+  const roster = (await loadRoster(pool, ev.id)).map(rosterInputFromRow);
+  const bundle = await loadJudgeBundle(pool, ev.id);
+  const event = publicEvent(ev);
+  return buildScoreSheet({
+    event: { ...event, testOn: asOf || String(event.testOn || '') },
+    roster,
+    asOf,
+    marks: bundle.marks,
+    official: bundle.official,
+    winners: bundle.winners,
+    judgeKey: judgeKeyOf(actor.email),
+    headJudge: isHeadJudge(actor),
+    enabled,
+  });
 }
 
 export async function handleTestingEvents(input: {
@@ -174,14 +234,16 @@ export async function handleTestingEvents(input: {
   // GET /v1/testing-events/:id — event + roster
   if (method === 'GET' && parts.length === 3) {
     const ev = await requireEventInScope(pool, actor, assertUuid(parts[2]));
-    const roster = (await loadRoster(pool, ev.id)).map(publicReg);
+    const asOf = dayOf(ev.held_on) || '';
+    const roster = (await loadRoster(pool, ev.id)).map(row => publicReg(row, asOf));
     return { status: 200, body: { event: publicEvent(ev), roster, enabled, charged: false as const } };
   }
 
   // GET /v1/testing-events/:id/belt-order
   if (method === 'GET' && parts.length === 4 && parts[3] === 'belt-order') {
     const ev = await requireEventInScope(pool, actor, assertUuid(parts[2]));
-    const roster = (await loadRoster(pool, ev.id)).map(publicReg);
+    const asOf = dayOf(ev.held_on) || '';
+    const roster = (await loadRoster(pool, ev.id)).map(row => publicReg(row, asOf));
     return { status: 200, body: { beltOrder: beltOrderReport(roster.map(r => ({ nextRank: r.nextRank, status: r.status }))), total: roster.filter(r => r.status === 'registered').length, charged: false as const } };
   }
 
@@ -222,7 +284,8 @@ export async function handleTestingEvents(input: {
     } catch (err) { rethrowDb(err); }
     // Fill in the name for the response.
     const full = reg ? (await loadRoster(pool, ev.id)).find(r => String(r.id) === String(reg!.id)) : null;
-    return { status: 201, body: { registration: full ? publicReg(full) : null, classesAttended: gate.classesAttended, classesRequired: gate.classesRequired, overridden: gate.overridden, enabled: true as const, persisted: true as const, charged: false as const } };
+    const asOf = dayOf(ev.held_on) || '';
+    return { status: 201, body: { registration: full ? publicReg(full, asOf) : null, classesAttended: gate.classesAttended, classesRequired: gate.classesRequired, overridden: gate.overridden, enabled: true as const, persisted: true as const, charged: false as const } };
   }
 
   // PATCH /v1/testing-events/:id/registrations/:rid — score / paid / nominate / promote
@@ -243,7 +306,11 @@ export async function handleTestingEvents(input: {
     }
     if (input.body.paid !== undefined) add('paid', input.body.paid === true);
     if (input.body.nominated !== undefined) add('nominated', input.body.nominated === true);
-    if (input.body.status !== undefined) add('status', input.body.status === 'withdrawn' ? 'withdrawn' : 'registered');
+    if (input.body.status !== undefined) {
+      const status = normalizeTestingStatus(input.body.status);
+      if (!status) throw new CrmError(400, 'bad_status', 'Outcome is registered, passed, not passed, no show, or withdrawn.');
+      add('status', status);
+    }
     if (input.body.promoted === true) {
       // Anti-double-promotion: only flip to promoted once.
       if (existing.promoted === true) throw new CrmError(409, 'already_promoted', 'This student was already promoted at this event.');
@@ -256,7 +323,112 @@ export async function handleTestingEvents(input: {
     let updated: Record<string, unknown> | null = null;
     try { await pool.query(`update testing_registrations set ${sets.join(', ')} where id = $1`, params); } catch (err) { rethrowDb(err); }
     updated = (await loadRoster(pool, ev.id)).find(r => String(r.id) === rid) || null;
-    return { status: 200, body: { registration: updated ? publicReg(updated) : null, enabled: true as const, persisted: true as const, charged: false as const } };
+    const asOf = dayOf(ev.held_on) || '';
+    return { status: 200, body: { registration: updated ? publicReg(updated, asOf) : null, enabled: true as const, persisted: true as const, charged: false as const } };
+  }
+
+  if (method === 'GET' && parts.length === 4 && parts[3] === 'score-sheet') {
+    const ev = await requireEventInScope(pool, actor, assertUuid(parts[2]));
+    const sheet = await scoreSheetFor(pool, actor, ev, enabled);
+    return { status: 200, body: { sheet, enabled, charged: false as const } };
+  }
+
+  if (method === 'PUT' && parts.length === 6 && parts[3] === 'registrations' && parts[5] === 'judge') {
+    const ev = await requireEventInScope(pool, actor, assertUuid(parts[2]));
+    const rid = assertUuid(parts[4]);
+    const roster = (await loadRoster(pool, ev.id)).map(rosterInputFromRow);
+    const student = roster.find(row => row.id === rid);
+    if (!student) throw new CrmError(404, 'not_found', 'No such registration.');
+    const placed = placeRank(student);
+    const form = scorePart(input.body.form, 4, 'Form');
+    const weapons = scorePart(input.body.weapons, 2, 'Weapons');
+    const spar = scorePart(input.body.spar, 4, 'Sparring');
+    const note = cleanJudgeNote(input.body.note);
+    if (placed.sheet === 'color' && (form != null || weapons != null || spar != null)) {
+      throw new CrmError(400, 'color_belt', 'Color belts take recognition picks, not numeric scores.');
+    }
+    if (!enabled) return { status: 200, body: disabled };
+    await upsertJudgeMark(pool, {
+      eventId: ev.id,
+      registrationId: rid,
+      judgeKey: judgeKeyOf(actor.email),
+      sheet: placed.sheet,
+      form, weapons, spar, note,
+      topForm: input.body.topForm === true,
+      topWeapons: input.body.topWeapons === true,
+      topSparring: input.body.topSparring === true,
+      topAttitude: input.body.topAttitude === true,
+    });
+    const sheet = await scoreSheetFor(pool, actor, ev, enabled);
+    return { status: 200, body: { sheet, enabled: true as const, persisted: true as const, charged: false as const } };
+  }
+
+  if (method === 'POST' && parts.length === 6 && parts[3] === 'registrations' && parts[5] === 'official') {
+    assertHeadJudge(actor);
+    const ev = await requireEventInScope(pool, actor, assertUuid(parts[2]));
+    const rid = assertUuid(parts[4]);
+    const roster = (await loadRoster(pool, ev.id)).map(rosterInputFromRow);
+    const student = roster.find(row => row.id === rid);
+    if (!student) throw new CrmError(404, 'not_found', 'No such registration.');
+    const placed = placeRank(student);
+    if (placed.sheet !== 'rubric') throw new CrmError(400, 'color_belt', 'Color belts do not take a numeric official score.');
+    const mode = input.body.mode === 'override' ? 'override' : input.body.mode === 'average' ? 'average' : '';
+    if (!mode) throw new CrmError(400, 'bad_mode', 'Choose average or an override.');
+    const bundle = await loadJudgeBundle(pool, ev.id);
+    let score = null as { form: number; weapons: number; spar: number; total: number } | null;
+    if (mode === 'average') {
+      score = averageRubric(bundle.marks.filter(mark => mark.registrationId === rid));
+      if (!score) throw new CrmError(400, 'incomplete_average', 'Use average needs a form, weapons, and sparring score from the judges.');
+    } else {
+      const form = scorePart(input.body.form, 4, 'Form');
+      const weapons = scorePart(input.body.weapons, 2, 'Weapons');
+      const spar = scorePart(input.body.spar, 4, 'Sparring');
+      if (form == null || weapons == null || spar == null) throw new CrmError(400, 'incomplete_score', 'An override needs form, weapons, and sparring.');
+      score = { form, weapons, spar, total: form + weapons + spar };
+    }
+    if (!enabled) return { status: 200, body: disabled };
+    const note = input.body.note == null || input.body.note === '' ? null : cleanJudgeNote(input.body.note);
+    const saved = await upsertOfficialMidterm(pool, {
+      eventId: ev.id,
+      registrationId: rid,
+      memberId: student.memberId,
+      midtermOn: dayOf(ev.held_on) || String(ev.held_on).slice(0, 10),
+      score,
+      mode,
+      judgeKey: judgeKeyOf(actor.email),
+      note,
+    });
+    const sheet = await scoreSheetFor(pool, actor, ev, enabled);
+    return { status: 200, body: { sheet, midtermId: saved.midtermId, entryHash: saved.entryHash, enabled: true as const, persisted: true as const, charged: false as const } };
+  }
+
+  if (method === 'PUT' && parts.length === 4 && parts[3] === 'awards') {
+    assertHeadJudge(actor);
+    const ev = await requireEventInScope(pool, actor, assertUuid(parts[2]));
+    if (!isAwardKey(input.body.award)) throw new CrmError(400, 'bad_award', 'Pick one of the four Top awards.');
+    const award = input.body.award as AwardKey;
+    const rankGroup = String(input.body.rankGroup == null ? '' : input.body.rankGroup).trim().slice(0, 80);
+    if (/[^\w.:-]/.test(rankGroup)) throw new CrmError(400, 'bad_group', 'That rank group was rejected.');
+    if (!Array.isArray(input.body.registrationIds)) throw new CrmError(400, 'bad_winners', 'Send the winner registration ids.');
+    const ids = [...new Set(input.body.registrationIds.map(id => assertUuid(String(id))))];
+    const roster = (await loadRoster(pool, ev.id)).map(rosterInputFromRow);
+    for (const id of ids) {
+      const student = roster.find(row => row.id === id);
+      if (!student) throw new CrmError(404, 'not_found', 'No such registration.');
+      if (rankGroup && placeRank(student).rankGroup !== rankGroup) {
+        throw new CrmError(400, 'wrong_group', 'That student is not in this rank group.');
+      }
+    }
+    if (!enabled) return { status: 200, body: disabled };
+    await replaceAwardWinners(pool, {
+      eventId: ev.id,
+      award,
+      rankGroup,
+      registrationIds: ids,
+      judgeKey: judgeKeyOf(actor.email),
+    });
+    const sheet = await scoreSheetFor(pool, actor, ev, enabled);
+    return { status: 200, body: { sheet, enabled: true as const, persisted: true as const, charged: false as const } };
   }
 
   throw new CrmError(404, 'not_found', 'Unknown testing-events route.');

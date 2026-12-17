@@ -1,0 +1,103 @@
+/* Belt-testing score sheet. Touch first: iPad and phone. */
+.js-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 4px 2px 28px;
+}
+.js-top { display: flex; flex-direction: column; gap: 8px; }
+.js-switch { display: flex; gap: 8px; }
+.js-switch .chip { min-height: 48px; padding: 0 16px; font-size: 1rem; }
+.js-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.js-filters .chip { flex: none; min-height: 44px; }
+.js-summary {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.js-summary h2 { margin: 0; font-size: 1.05rem; }
+.js-award-line { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.js-award-line span { color: var(--muted); }
+.js-award-line strong { text-align: right; }
+.js-card { display: flex; flex-direction: column; gap: 10px; padding: 14px; }
+.js-who { display: flex; gap: 10px; align-items: flex-start; }
+.js-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--line-2);
+  flex: none;
+  margin-top: 4px;
+}
+.js-who-main { flex: 1; min-width: 0; }
+.js-who-main strong { display: block; font-size: 1.15rem; }
+.js-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.js-block { display: flex; flex-direction: column; gap: 6px; }
+.js-block .js-label { font-size: .78rem; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+.js-pad { display: flex; flex-wrap: wrap; gap: 8px; }
+.js-pad button, .js-awards button, .js-outcomes button {
+  min-width: 48px;
+  min-height: 48px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  font-weight: 700;
+  font-size: 1.05rem;
+}
+.js-pad button.on, .js-awards button.on, .js-outcomes button.on, .js-vote.on {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: transparent;
+}
+.js-awards, .js-outcomes { display: flex; flex-wrap: wrap; gap: 8px; }
+.js-awards button, .js-outcomes button { flex: 1 1 140px; }
+.js-total-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.js-total { font-size: 2rem; font-weight: 800; line-height: 1; }
+.js-note {
+  width: 100%;
+  min-height: 48px;
+  border-radius: 12px;
+  border: 1px solid var(--line-2);
+  background: var(--surface-2);
+  color: var(--fg);
+  font: inherit;
+  padding: 12px;
+}
+.js-judge { padding: 8px 0; border-top: 1px solid var(--line); }
+.js-vote {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  min-height: 48px;
+  margin-top: 6px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+}
+.js-sync { align-self: flex-start; }
+.js-group-h { margin: 8px 0 0; font-size: 1rem; }
+@media (min-width: 800px) {
+  .js-sheet { max-width: 920px; gap: 16px; }
+  .js-pad button { min-width: 64px; min-height: 64px; font-size: 1.3rem; }
+  .js-card { padding: 18px; }
+  .js-who-main strong { font-size: 1.35rem; }
+  .js-total { font-size: 2.4rem; }
+}

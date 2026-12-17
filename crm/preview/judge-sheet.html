@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Score sheet preview</title>
+<link rel="stylesheet" href="../ui/portal.css">
+<link rel="stylesheet" href="../ui/judge-sheet.css">
+<style>
+  body { margin: 0; background: var(--bg); color: var(--fg); }
+  #sheet { padding: 16px 16px 32px; }
+</style>
+</head>
+<body>
+<div id="sheet"></div>
+<script src="../ui/judge-sheet.js"></script>
+<script>
+  var view = 'judge';
+  var group = '';
+  try {
+    var params = new URLSearchParams(location.search);
+    view = params.get('view') || 'judge';
+    group = params.get('group') || '';
+  } catch (err) { view = 'judge'; }
+  var model = window.CrmJudgeSheet.sample({ view: view });
+  if (group) model = window.CrmJudgeSheet.applyTap(model, { type: 'filter', rankGroup: group });
+  document.getElementById('sheet').innerHTML = window.CrmJudgeSheet.render(model);
+</script>
+</body>
+</html>
