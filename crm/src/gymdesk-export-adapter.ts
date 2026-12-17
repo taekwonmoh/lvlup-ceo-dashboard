@@ -189,8 +189,10 @@ function contactRows(memberId: string, raw: string): string[][] {
 
 function classify(name: string): string {
   const file = name.toLowerCase();
-  if (/^members-/.test(file)) return 'members';
-  if (file.startsWith('leads-')) return 'leads';
+  // Go Ninja's newer folders use visitors.csv and leads.csv, not the
+  // members-*.csv / leads-*.csv names the older LVLUP exports use.
+  if (/^members-/.test(file) || file === 'members.csv' || file === 'visitors.csv' || file.startsWith('visitors-')) return 'members';
+  if (file.startsWith('leads-') || file === 'leads.csv') return 'leads';
   if (file === 'payments-all.csv') return 'payments';
   if (/^payments-(scheduled|pending|overdue|refunded|canceled)/.test(file)) return 'subset';
   if (file.startsWith('bookings-')) return 'bookings';
@@ -343,16 +345,15 @@ function noteRows(members: { header: string[]; rows: string[][] }, _importDate: 
   const id = members.header.findIndex(name => name === 'member id' || name === 'member_id');
   const notes = members.header.indexOf('notes');
   const location = members.header.indexOf('location');
-  const joined = members.header.findIndex(name => name === 'joined' || name === 'start date' || name === 'created');
   if (id < 0 || notes < 0) return [];
   const out: string[][] = [];
   for (const row of members.rows) {
-    const body = (row[notes] || '').trim();
-    if (!body) continue;
-    // The members export has no note date. A join date is stable across loads.
-    // The run date is not used, so a second dry run does not look like a new note.
-    const notedOn = joined < 0 ? '2026-01-01' : (row[joined] || '').trim() || '2026-01-01';
-    out.push([row[id] || '', notedOn, body, 'GymDesk import', location < 0 ? '' : row[location] || '']);
+    // One cell is one note. Internal blank lines stay. The profile export has
+    // no note date, and the member's join date is not used as one.
+    const body = row[notes] || '';
+    if (!body.trim()) continue;
+    const stored = body.length > 4000 ? body.slice(0, 4000) : body;
+    out.push([row[id] || '', '', stored, 'GymDesk import', location < 0 ? '' : row[location] || '']);
   }
   return out;
 }

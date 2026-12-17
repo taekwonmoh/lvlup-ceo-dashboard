@@ -127,6 +127,43 @@ test('notes, contacts, photos, statuses, tags, and manual leads', async () => {
   const notes = await api('GET', '/v1/members/' + home.memberId + '/notes', admin);
   assert.equal(notes.json.notes.length, 4);
   assert.equal(notes.json.notes.filter((row: { pinned: boolean }) => row.pinned).length, 3);
+  assert.equal(notes.json.notes[0].pinned, true);
+  assert.equal(notes.json.notes[0].source, 'staff');
+  assert.equal(notes.json.notes[0].originalNotedOn, null);
+  assert.equal(notes.json.notes[0].authorLabel, null);
+  assert.ok('authorName' in notes.json.notes[0]);
+  await pool.query(
+    `insert into staff_users (email, name, firebase_role, dash_role)
+     values ('admin@example.test', 'Ada Admin', 'admin', 'admin')
+     on conflict (email) do update set name = excluded.name`,
+  );
+  const named = await api('POST', '/v1/members/' + home.memberId + '/notes', admin, { body: 'Named staff note' });
+  assert.equal(named.status, 201, JSON.stringify(named.json));
+  assert.equal(named.json.source, 'staff');
+  assert.equal(named.json.authorName, 'Ada Admin');
+  assert.equal(named.json.originalNotedOn, null);
+  await pool.query(
+    `insert into member_notes (member_id, body, source, source_ref, author_label)
+     values ($1, $2, 'gymdesk_import', 'gymdesk:90008471', 'GymDesk import')`,
+    [home.memberId, 'Line one\n\nLine three'],
+  );
+  const importedNotes = await api('GET', '/v1/members/' + home.memberId + '/notes', admin);
+  const imported = importedNotes.json.notes.find((row: { source: string }) => row.source === 'gymdesk_import');
+  assert.ok(imported);
+  assert.equal(imported.authorLabel, 'GymDesk import');
+  assert.equal(imported.originalNotedOn, null);
+  assert.equal(imported.authorName, null);
+  assert.equal(imported.body, 'Line one\n\nLine three');
+  assert.equal(importedNotes.json.notes[0].pinned, true);
+  const editedImport = await api('PATCH', '/v1/members/' + home.memberId + '/notes', admin, {
+    id: imported.id,
+    body: 'Line one\n\nUpdated',
+  });
+  assert.equal(editedImport.status, 200, JSON.stringify(editedImport.json));
+  assert.equal(editedImport.json.source, 'gymdesk_import');
+  assert.equal(editedImport.json.authorLabel, 'GymDesk import');
+  assert.equal(editedImport.json.originalNotedOn, null);
+  assert.equal(editedImport.json.body, 'Line one\n\nUpdated');
   const removed = await api('PATCH', '/v1/members/' + home.memberId + '/notes', admin, { id: loose.json.id, deleted: true });
   assert.equal(removed.json.deleted, true);
   const afterDelete = await pool.query(`select deleted_at from member_notes where id = $1`, [loose.json.id]);

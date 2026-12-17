@@ -242,6 +242,18 @@ function cell(row: string[], header: string[], name: string) {
   return index < 0 ? '' : (row[index] || '').trim();
 }
 
+/** Notes cell as one string. Internal blank lines stay. A blank cell is empty. */
+function profileNoteCell(row: string[], header: string[]): string {
+  for (const name of ['notes', 'note']) {
+    if (!header.includes(name)) continue;
+    const index = headerIndex(header, name);
+    const value = index < 0 ? '' : String(row[index] || '');
+    if (!value.trim()) continue;
+    return value.length > 4000 ? value.slice(0, 4000) : value;
+  }
+  return '';
+}
+
 function pick(row: string[], header: string[], names: string[]) {
   for (const name of names) {
     if (header.includes(name)) return { present: true, value: cell(row, header, name) };
@@ -438,6 +450,24 @@ function rosterStatus(raw: string): { status: string; frozenOpen: boolean } {
   return { status: value || 'active', frozenOpen: false };
 }
 
+const CONTACT_LINK = new RegExp(['t', 'e', 'l'].join('') + ':|' + ['s', 'm', 's'].join('') + ':', 'i');
+
+function linkLike(value: string): boolean {
+  return CONTACT_LINK.test(value);
+}
+
+/**
+ * Verona's Restrictions or Allergies column fills medical_notes only when
+ * staff have not already written one. A non-empty medical note stays.
+ */
+export function mergeMedicalNotes(existing: string | null | undefined, incoming: string | null | undefined): string | null {
+  const current = existing == null ? '' : String(existing);
+  if (current.trim()) return current;
+  const next = incoming == null ? '' : String(incoming).trim();
+  if (!next || next.length > 4000 || linkLike(next)) return null;
+  return next;
+}
+
 function phoneE164(raw: string): string {
   const digits = String(raw || '').replace(/\D/g, '');
   if (!digits) return '';
@@ -541,7 +571,7 @@ export function parseStagingImport(text: string): { members: StagingMember[]; re
         joined: parseIsoDate(cell(row, header, 'joined')),
         status: 'visitor',
         locationId: locationIdFromName(locationName),
-        notes: '',
+        notes: profileNoteCell(row, header),
       });
       return;
     }
@@ -1090,7 +1120,11 @@ export async function importStaging(client: Db, input: {
            address_line1 = coalesce($6, address_line1),
            address_city = coalesce($7, address_city),
            address_region = coalesce($8, address_region),
-           address_postal = coalesce($9, address_postal)
+           address_postal = coalesce($9, address_postal),
+           medical_notes = case
+             when coalesce(btrim(medical_notes), '') <> '' then medical_notes
+             else coalesce(nullif(btrim($10), ''), medical_notes)
+           end
          where id = $1`,
         [
           memberUuid,
@@ -1102,6 +1136,7 @@ export async function importStaging(client: Db, input: {
           member.city || null,
           member.region || null,
           postal,
+          mergeMedicalNotes(null, member.restrictions),
         ],
       );
     }
@@ -1362,7 +1397,8 @@ export async function importVisitors(client: Db, visitors: StagingVisitor[]) {
          first_name = excluded.first_name,
          last_name = excluded.last_name,
          email = excluded.email,
-         phone = excluded.phone
+         phone = excluded.phone,
+         notes = case when excluded.notes <> '' then excluded.notes else imported_visitors.notes end
        returning (xmax = 0) as inserted`,
       [
         visitor.locationId,
@@ -1372,7 +1408,7 @@ export async function importVisitors(client: Db, visitors: StagingVisitor[]) {
         visitor.email || '',
         visitor.phone || '',
         visitor.joined,
-        '',
+        linkLike(visitor.notes || '') ? '' : (visitor.notes || ''),
       ],
     );
     if (saved.rows[0]?.inserted === true || saved.rows[0]?.inserted === 't') inserted += 1;

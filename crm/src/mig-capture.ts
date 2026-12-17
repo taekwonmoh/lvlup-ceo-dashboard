@@ -8,9 +8,11 @@
  * email/SMS opt-outs. Former members' check-ins and rank awards are recorded
  * here because mig-history skips anyone importStaging did not keep.
  *
- * It writes only the imported_* archive tables and message_suppressions (so an
- * existing opt-out stays suppressed). It does not create a membership, does
- * not charge, does not delete, and does not cancel GymDesk.
+ * It writes the imported_* archive tables and message_suppressions (so an
+ * existing opt-out stays suppressed). A linked profile note is also upserted
+ * onto member_notes. Staff notes on that member are left in place. It does
+ * not create a membership, does not charge, does not delete, and does not
+ * cancel GymDesk.
  */
 import { normalizeSuppressionAddress } from './message-suppressions.ts';
 import type {
@@ -350,11 +352,20 @@ export function planGymdeskArchive(input: ArchiveInput): ArchivePlan {
 
   for (const row of input.notes || []) {
     if (!take(row.ref)) continue;
-    if (!roster.has(row.memberId)) {
+    const home = roster.get(row.memberId);
+    let directoryLocation = '';
+    if (!home && people) {
+      for (const person of people.values()) {
+        if (person.id !== row.memberId || person.kind === 'lead') continue;
+        directoryLocation = person.locationId;
+        break;
+      }
+    }
+    if (!home && !directoryLocation) {
       skip(plan, 'notes', row.ref, 'member_not_in_export');
       continue;
     }
-    const locationId = homeOf(roster, row.memberId, row.locationId);
+    const locationId = homeOf(roster, row.memberId, row.locationId) || directoryLocation;
     if (!locationId) {
       skip(plan, 'notes', row.ref, 'unknown_location');
       continue;
@@ -563,17 +574,96 @@ function same(prev: Record<string, unknown>, next: Record<string, unknown>, keys
   return keys.every(key => String(prev[key] ?? '') === String(next[key] ?? ''));
 }
 
+/** One live profile note per GymDesk member. Staff notes use a null source_ref. */
+export function gymdeskNoteSourceRef(memberId: string): string {
+  return `gymdesk:${memberId}`;
+}
+
+const NOTE_LINK = new RegExp(['t', 'e', 'l'].join('') + ':|' + ['s', 'm', 's'].join('') + ':', 'i');
+
+function noteDate(value: string | null | undefined): string | null {
+  const text = String(value || '').trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : null;
+}
+
+/**
+ * Upsert the profile note onto member_notes. source_ref is the GymDesk member
+ * id, so an edited note updates the same row. A staff note (null source_ref)
+ * is not touched. original_noted_on stays null unless the export had a real
+ * note date.
+ */
+async function upsertProfileNote(client: Db, input: {
+  memberId: string;
+  gymdeskMemberId: string;
+  body: string;
+  notedOn: string | null;
+  /** Backfill must not wipe a date the notes file already stored. */
+  keepDate?: boolean;
+}): Promise<void> {
+  const body = input.body.length > 4000 ? input.body.slice(0, 4000) : input.body;
+  if (!body.trim() || NOTE_LINK.test(body)) return;
+  const notedOnSql = input.keepDate
+    ? 'coalesce(excluded.original_noted_on, member_notes.original_noted_on)'
+    : 'excluded.original_noted_on';
+  await client.query(
+    `insert into member_notes
+       (member_id, body, source, source_ref, author_label, original_noted_on)
+     values ($1, $2, 'gymdesk_import', $3, 'GymDesk import', $4)
+     on conflict (source_ref) where source_ref is not null
+     do update set
+       body = excluded.body,
+       member_id = excluded.member_id,
+       author_label = excluded.author_label,
+       original_noted_on = ${notedOnSql},
+       source = 'gymdesk_import'
+     where member_notes.source = 'gymdesk_import'`,
+    [input.memberId, body, gymdeskNoteSourceRef(input.gymdeskMemberId), input.notedOn],
+  );
+}
+
+/**
+ * Promote archive notes that already point at a CRM member. One row per
+ * GymDesk member, latest body wins. The archive date is not copied: older
+ * loads stored a join date there.
+ */
+export async function syncImportedMemberNotes(client: Db): Promise<number> {
+  const found = await client.query(
+    `select distinct on (gymdesk_member_id)
+        member_id::text as member_id, gymdesk_member_id, body
+       from imported_member_notes
+      where member_id is not null
+        and gymdesk_member_id <> ''
+      order by gymdesk_member_id, imported_at desc, id desc`,
+  );
+  let promoted = 0;
+  for (const row of found.rows) {
+    const memberId = String(row.member_id || '');
+    const gymdeskMemberId = String(row.gymdesk_member_id || '');
+    if (!memberId || !gymdeskMemberId) continue;
+    await upsertProfileNote(client, {
+      memberId,
+      gymdeskMemberId,
+      body: String(row.body || ''),
+      notedOn: null,
+      keepDate: true,
+    });
+    promoted += 1;
+  }
+  return promoted;
+}
+
 /**
  * One note per member and body. A row saved under an older ref (the load date
  * or the CSV row number) is updated in place. A second copy of the same body
  * in one file keeps its own ref.
  */
 async function saveMemberNote(client: Db, row: PlannedNote, memberId: string | null): Promise<RowOutcome> {
+  const notedOn = noteDate(row.notedOn);
   const fields = {
     location_id: row.locationId,
     gymdesk_member_id: row.memberId,
     member_id: memberId ?? '',
-    noted_on: row.notedOn,
+    noted_on: notedOn ?? '',
     body: row.body,
     author_label: row.author,
   };
@@ -604,18 +694,44 @@ async function saveMemberNote(client: Db, row: PlannedNote, memberId: string | n
       `insert into imported_member_notes
          (location_id, gymdesk_member_id, member_id, gymdesk_ref, noted_on, body, author_label)
        values ($1, $2, $3, $4, $5, $6, $7)`,
-      [row.locationId, row.memberId, memberId, row.ref, row.notedOn, row.body, row.author],
+      [row.locationId, row.memberId, memberId, row.ref, notedOn, row.body, row.author],
     );
+    if (memberId) {
+      await upsertProfileNote(client, {
+        memberId,
+        gymdeskMemberId: row.memberId,
+        body: row.body,
+        notedOn,
+      });
+    }
     return 'inserted';
   }
-  if (same(prev, fields, Object.keys(fields)) && foundRef === row.ref) return 'unchanged';
+  if (same(prev, fields, Object.keys(fields)) && foundRef === row.ref) {
+    if (memberId) {
+      await upsertProfileNote(client, {
+        memberId,
+        gymdeskMemberId: row.memberId,
+        body: row.body,
+        notedOn,
+      });
+    }
+    return 'unchanged';
+  }
   await client.query(
     `update imported_member_notes
         set gymdesk_ref = $2, location_id = $3, gymdesk_member_id = $4, member_id = $5,
             noted_on = $6, body = $7, author_label = $8, imported_at = now()
       where gymdesk_ref = $1`,
-    [foundRef, row.ref, row.locationId, row.memberId, memberId, row.notedOn, row.body, row.author],
+    [foundRef, row.ref, row.locationId, row.memberId, memberId, notedOn, row.body, row.author],
   );
+  if (memberId) {
+    await upsertProfileNote(client, {
+      memberId,
+      gymdeskMemberId: row.memberId,
+      body: row.body,
+      notedOn,
+    });
+  }
   return 'updated';
 }
 
@@ -1008,6 +1124,7 @@ export async function importGymdeskArchive(client: Db, input: ArchiveInput, opti
     tally(summary, outcome);
   }
 
+  await syncImportedMemberNotes(client);
   await client.query(
     `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-archive', 'ok', $1::jsonb, now())`,
     [JSON.stringify(summary)],

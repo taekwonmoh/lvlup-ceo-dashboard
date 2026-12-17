@@ -857,6 +857,18 @@ export function parseLeadsCsv(text: string): ParseResult<LeadExportRow> {
 
 // --- member notes ----------------------------------------------------------
 
+/** Profile note text. Blank lines inside the cell stay. A blank cell is empty. */
+function noteBodyCell(row: string[], header: Header): string {
+  for (const name of ['body', 'note', 'notes', 'text']) {
+    if (!header.includes(name)) continue;
+    const index = header.indexOf(name);
+    const value = index < 0 ? '' : String(row[index] || '');
+    if (!value.trim()) continue;
+    return value.length > 4000 ? value.slice(0, 4000) : value;
+  }
+  return '';
+}
+
 export type MemberNoteExportRow = {
   memberId: string;
   notedOn: string;
@@ -889,19 +901,22 @@ export function parseMemberNotesCsv(text: string): ParseResult<MemberNoteExportR
       rejected.push({ row: rowNumber, reason: 'missing_id', message: `Row ${rowNumber}: note has no member id.` });
       return;
     }
-    const bodyText = pick(row, header, ['body', 'note', 'notes', 'text']);
-    if (!bodyText) {
+    const bodyText = noteBodyCell(row, header);
+    if (!bodyText.trim()) {
       rejected.push({ row: rowNumber, reason: 'missing_name', message: `Row ${rowNumber}: note body is blank.` });
       return;
     }
-    const notedOn = parseExportDate(pick(row, header, ['date', 'noted_on', 'created_on']));
-    if (!notedOn) {
-      rejected.push({ row: rowNumber, reason: 'bad_date', message: `Row ${rowNumber}: note date is missing or unreadable.` });
+    // A blank date is a profile Notes cell. An unreadable date is still rejected.
+    // A join date is never filled in here.
+    const rawDate = pick(row, header, ['date', 'noted_on', 'created_on']);
+    const notedOn = rawDate ? (parseExportDate(rawDate) || '') : '';
+    if (rawDate && !notedOn) {
+      rejected.push({ row: rowNumber, reason: 'bad_date', message: `Row ${rowNumber}: note date is unreadable.` });
       return;
     }
     const locationName = pick(row, header, ['location', 'school']);
     const author = pick(row, header, ['author', 'staff', 'created_by']) || 'Staff Sample';
-    const body = bodyText.slice(0, 4000);
+    const body = bodyText;
     const copyKey = `${memberId}\n${body.trim().replace(/\s+/g, ' ')}`;
     const copy = (copies.get(copyKey) || 0) + 1;
     copies.set(copyKey, copy);
