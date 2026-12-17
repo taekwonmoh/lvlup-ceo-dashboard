@@ -12,6 +12,10 @@
  * is also set. Prints counts, session kinds, membersCreated, unpriced plan
  * names, and session ids for rows whose session is not in the schedule.
  * Does not print names, contact fields, or member ids.
+ *
+ * A school folder's member roster is members.csv plus any split GymDesk
+ * member export (members-active.csv, members-website-signups.csv,
+ * members-canceled.csv, members-frozen.csv, or another members-*.csv).
  */
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
