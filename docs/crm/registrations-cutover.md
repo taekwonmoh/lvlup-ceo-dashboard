@@ -129,6 +129,8 @@ An optional `Session ID` (also `session_id` or `class_id`) is kept on a `session
 
 `members.csv`, `visitors.csv`, and `leads.csv` still accept `person_id`, `family_key`, `guardian_name` or first and last name, `child_name`, `email`.
 
+The same school folder also reads split GymDesk member exports: `members-active.csv`, `members-website-signups.csv`, `members-canceled.csv`, `members-frozen.csv`, and any other `members-*.csv`. `members.csv` is still read when it is present. One row is kept per member id. An active member, or a `members.csv` row with no status, beats a frozen, website-signup, or canceled copy. When that standing matches, the row with more name, email, family, date-of-birth, and age fields wins, and a tie keeps `members.csv`. Empty fields on the winning row are filled from the other copy. A card-like cell in any of those files stops the import. `visitors.csv` still replaces a member row with the same id.
+
 `visitors.csv` also accepts the member-export columns: `Member ID`, `First Name`, `Last Name`, `Email`, `Phone`, `Status`, `Type`, `Joined`, `Guardian First Name`. Phone is not written into the report or the plan file.
 
 `leads.csv` begins `ID`, `First Name`, `Last Name`, `Phone`, `Email`, `Status`, and may include `Created` and guardian first and last name. Status `all` includes converted and closed rows. A booker matches a visitor before a lead. Duplicate lead ids keep the active status (`active`, `new`, `booked`, `trial`, `website signup`) over a closed or converted row, and then the later `Created` date. A website or signup booking that is not already a member becomes a lead instead of `person_not_found`.

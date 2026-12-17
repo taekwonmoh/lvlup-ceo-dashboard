@@ -1037,3 +1037,175 @@ test('migration 146 only adds the website-signup member tags', async () => {
   assert.equal(/\bdelete\s+from\b/i.test(sql), false);
   assert.equal(/\bdrop\s+table\b/i.test(sql), false);
 });
+
+const MEMBER_SCHEDULE = 'session_id,name,date,start_time\ns-1,Sparring Hour,2026-12-28,16:30\n';
+const MEMBER_BOOKING_HEADER = 'School,Session,Date,Time,Instructor,Member ID,Lead ID,Booked On,Checked In,Source,Status,Type\n';
+
+async function writeMemberSchool(rootDir: string, locationId: string, files: Record<string, string>): Promise<void> {
+  const dir = join(rootDir, locationId);
+  await mkdir(dir, { recursive: true });
+  const all: Record<string, string> = {
+    'schedule.csv': MEMBER_SCHEDULE,
+    'bookings-upcoming.csv': MEMBER_BOOKING_HEADER,
+    ...files,
+  };
+  for (const [name, text] of Object.entries(all)) {
+    await writeFile(join(dir, name), text.endsWith('\n') ? text : `${text}\n`);
+  }
+}
+
+test('split member exports load without members.csv', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'regs-split-members-'));
+  try {
+    await writeMemberSchool(dir, 'verona', {
+      'members-active.csv': [
+        'Member ID,First Name,Last Name,Email,Status,Type',
+        'person-active,Casey,Sample,casey.sample@example.test,Active,Member',
+        'person-dup,Pat,Sample,,Active,Member',
+      ].join('\n'),
+      'members-website-signups.csv': [
+        'Member ID,First Name,Last Name,Email,Status,Type,Guardian First Name,Guardian Last Name,DOB,Age',
+        'person-web,Quinn,Sample,quinn.sample@example.test,Website Signup,Member,Riley,Sample,2018-04-02,7',
+        'person-dup,Pat,Sample,pat.sample@example.test,Website Signup,Member,Jordan,Sample,2016-03-01,9',
+      ].join('\n'),
+      'members-frozen.csv': [
+        'Member ID,First Name,Last Name,Status,Type',
+        'person-frozen,Avery,Sample,Frozen,Member',
+      ].join('\n'),
+      'members-canceled-former.csv': [
+        'Member ID,First Name,Last Name,Status,Type',
+        'person-former,Rowan,Sample,Canceled,Member',
+      ].join('\n'),
+      'memberships.csv': 'Member ID,First Name\nperson-ignore,Nope\n',
+      'bookings-upcoming.csv': [
+        MEMBER_BOOKING_HEADER.trimEnd(),
+        ',Sparring Hour,12/28/2026,4:30 PM,,person-web,,12/20/2026,No,Member,Booked,Member',
+      ].join('\n'),
+    });
+    const bundle = await readExportDir(dir, 'verona');
+    const roster = bundle.schools[0].roster;
+    assert.deepEqual(roster.map(row => row.personId).sort(), [
+      'person-active', 'person-dup', 'person-former', 'person-frozen', 'person-web',
+    ]);
+    assert.equal(roster.find(row => row.personId === 'person-active')?.role, 'member');
+    assert.equal(roster.find(row => row.personId === 'person-active')?.email, 'casey.sample@example.test');
+    const dup = roster.find(row => row.personId === 'person-dup');
+    assert.equal(dup?.role, 'member');
+    assert.equal(dup?.status, 'Active');
+    assert.equal(dup?.email, 'pat.sample@example.test');
+    assert.equal(dup?.guardianName.includes('Jordan'), false);
+    const web = roster.find(row => row.personId === 'person-web');
+    assert.equal(web?.role, 'visitor');
+    assert.equal(web?.status, 'Website Signup');
+    assert.equal(web?.dob, '2018-04-02');
+    assert.equal(web?.guardianName.includes('Riley'), true);
+    const plan = planRegistrations({
+      batch: 'regs_split_members',
+      schools: bundle.schools,
+      overrides: bundle.overrides,
+      testPasses: bundle.testPasses,
+      context: { members: [], leads: [], payments: [] },
+    });
+    assert.equal(plan.rowExceptions.some(row => row.reason === 'person_not_found'), false);
+    assert.equal(plan.members.length, 1);
+    assert.equal(plan.members[0].personId, 'person-web');
+    assert.equal(plan.members[0].firstName, 'Quinn');
+    assert.equal(plan.members[0].birthDate, '2018-04-02');
+    assert.equal(plan.members[0].source, 'gymdesk_website_signup');
+    assert.equal(publicReport(plan, null).membersCreated, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a member id in members.csv and a split file keeps the richest active row', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'regs-both-members-'));
+  try {
+    await writeMemberSchool(dir, 'waunakee', {
+      'members.csv': [
+        'person_id,family_key,first_name,last_name,email,status',
+        'person-thin,fam-thin,Casey,Sample,casey.sample@example.test,Active',
+        'person-full,fam-full,Sam,Sample,,Active',
+        'person-closed,,Rowan,Sample,,Active',
+        'person-web,fam-web,Quinn,Sample,,Website Signup',
+      ].join('\n'),
+      'members-active.csv': [
+        'Member ID,First Name,Last Name,Email,Status,Type,Guardian First Name,Guardian Last Name,DOB',
+        'person-thin,Casey,Sample,,Active,Member,,,',
+        'person-full,Sam,Sample,sam.sample@example.test,Active,Member,Alex,Sample,2017-05-01',
+      ].join('\n'),
+      'members-website-signups.csv': [
+        'Member ID,First Name,Last Name,Email,Status,Type,Guardian First Name,Guardian Last Name,DOB,Age',
+        'person-web,Quinn,Sample,quinn.sample@example.test,Website Signup,Member,Riley,Sample,2018-04-02,7',
+        'person-thin,Casey,Sample,thin.web@example.test,Website Signup,Member,Jordan,Sample,2016-01-01,9',
+      ].join('\n'),
+      'members-canceled.csv': [
+        'Member ID,First Name,Last Name,Email,Status,Type,Guardian First Name',
+        'person-closed,Rowan,Sample,rowan.sample@example.test,Canceled,Member,Jordan',
+      ].join('\n'),
+      'bookings-upcoming.csv': [
+        MEMBER_BOOKING_HEADER.trimEnd(),
+        ',Sparring Hour,12/28/2026,4:30 PM,,person-web,,12/20/2026,No,Member,Booked,Member',
+      ].join('\n'),
+    });
+    const bundle = await readExportDir(dir, 'waunakee');
+    const roster = bundle.schools[0].roster;
+    assert.equal(new Set(roster.map(row => row.personId)).size, roster.length);
+    assert.deepEqual(roster.map(row => row.personId).sort(), ['person-closed', 'person-full', 'person-thin', 'person-web']);
+    const thin = roster.find(row => row.personId === 'person-thin');
+    assert.equal(thin?.role, 'member');
+    assert.equal(thin?.status, 'Active');
+    assert.equal(thin?.email, 'casey.sample@example.test');
+    assert.equal(thin?.familyKey, 'fam-thin');
+    assert.equal(thin?.dob, '2016-01-01');
+    const full = roster.find(row => row.personId === 'person-full');
+    assert.equal(full?.role, 'member');
+    assert.equal(full?.status, 'Active');
+    assert.equal(full?.email, 'sam.sample@example.test');
+    assert.equal(full?.familyKey, 'fam-full');
+    assert.equal(full?.guardianName.includes('Alex'), true);
+    assert.equal(full?.dob, '2017-05-01');
+    const closed = roster.find(row => row.personId === 'person-closed');
+    assert.equal(closed?.role, 'member');
+    assert.equal(closed?.status, 'Active');
+    assert.equal(closed?.email, 'rowan.sample@example.test');
+    assert.equal(closed?.guardianName.includes('Jordan'), false);
+    const web = roster.find(row => row.personId === 'person-web');
+    assert.equal(web?.role, 'visitor');
+    assert.equal(web?.status, 'Website Signup');
+    assert.equal(web?.email, 'quinn.sample@example.test');
+    assert.equal(web?.familyKey, 'fam-web');
+    assert.equal(web?.dob, '2018-04-02');
+    const plan = planRegistrations({
+      batch: 'regs_both_members',
+      schools: bundle.schools,
+      overrides: bundle.overrides,
+      testPasses: bundle.testPasses,
+      context: { members: [], leads: [], payments: [] },
+    });
+    assert.equal(plan.rowExceptions.some(row => row.reason === 'person_not_found'), false);
+    assert.equal(publicReport(plan, null).membersCreated, 1);
+    assert.equal(plan.members[0].birthDate, '2018-04-02');
+    assert.equal(plan.members[0].guardianFirst, 'Riley');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a card-like cell in a split member file stops the import', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'regs-member-card-'));
+  try {
+    const card = ['4111', '1111', '1111', '1111'].join('');
+    await writeMemberSchool(dir, 'verona', {
+      'members.csv': 'person_id,first_name,last_name,status\nperson-active,Casey,Sample,Active\n',
+      'members-active.csv': 'Member ID,First Name,Last Name,Status,Type\nperson-live,Casey,Sample,Active,Member\n',
+      'members-frozen.csv': `Member ID,First Name,Notes\nperson-frozen,Casey,${card}\n`,
+    });
+    await assert.rejects(
+      () => readExportDir(dir, 'verona'),
+      (err: unknown) => err instanceof CrmError && err.code === 'card_not_allowed',
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

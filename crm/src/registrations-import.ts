@@ -578,6 +578,103 @@ export function preferRosterPerson(current: RosterPerson, next: RosterPerson): R
   return next;
 }
 
+const MEMBER_FILE_ORDER = [
+  'members.csv',
+  'members-active.csv',
+  'members-website-signups.csv',
+  'members-frozen.csv',
+  'members-canceled.csv',
+];
+
+function isMemberRosterName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower === 'members.csv' || /^members-.+\.csv$/.test(lower);
+}
+
+function memberFileOrder(name: string): number {
+  const index = MEMBER_FILE_ORDER.indexOf(name.toLowerCase());
+  return index < 0 ? MEMBER_FILE_ORDER.length : index;
+}
+
+function rosterStatus(person: RosterPerson): string {
+  return (person.status || '').trim().toLowerCase().replace(/[_-]+/g, ' ');
+}
+
+/**
+ * Active members, and a combined members.csv row with no status, outrank
+ * frozen, website-signup, and canceled copies of the same GymDesk id.
+ */
+function memberStanding(person: RosterPerson): number {
+  const status = rosterStatus(person);
+  if (/^(canceled|cancelled|former|inactive|archived|closed|converted|lost|cold|dead|expired)$/.test(status)) return 0;
+  if (person.role === 'member' && (/^(active|new|open|current)$/.test(status) || !status)) return 4;
+  if (person.role === 'member' && /^(frozen|freeze|on hold|hold|paused)$/.test(status)) return 3;
+  if (status === 'website signup' || /\bwebsite\b/.test(status) || person.role === 'visitor') return 2;
+  if (person.role === 'member') return 2;
+  return 1;
+}
+
+function named(value: string | undefined): string {
+  const text = (value || '').trim();
+  return text === 'Guest' ? '' : text;
+}
+
+/** Filled identity fields. A fallback guardian of Guest does not count. */
+function rosterRichness(person: RosterPerson): number {
+  let score = 0;
+  if (person.familyKey) score += 1;
+  if (named(person.guardianName)) score += 1;
+  if (person.childName) score += 1;
+  if (person.email) score += 1;
+  if (person.status) score += 1;
+  if (person.seenAt) score += 1;
+  if (person.phone) score += 1;
+  if (person.dob) score += 1;
+  if (person.age) score += 1;
+  if (person.type) score += 1;
+  return score;
+}
+
+function preferText(primary: string | undefined, fallback: string | undefined): string {
+  const first = named(primary);
+  if (first) return first;
+  return named(fallback);
+}
+
+/** Keep the winning row's role and status. Fill only the fields it left blank. */
+function mergeMemberFields(winner: RosterPerson, other: RosterPerson): RosterPerson {
+  return {
+    ...winner,
+    familyKey: preferText(winner.familyKey, other.familyKey),
+    guardianName: preferText(winner.guardianName, other.guardianName) || 'Guest',
+    childName: preferText(winner.childName, other.childName),
+    email: preferText(winner.email, other.email),
+    status: preferText(winner.status, other.status),
+    seenAt: preferText(winner.seenAt, other.seenAt),
+    type: preferText(winner.type, other.type),
+    phone: preferText(winner.phone, other.phone),
+    dob: preferText(winner.dob, other.dob),
+    age: preferText(winner.age, other.age),
+  };
+}
+
+function preferMemberRow(current: RosterPerson, next: RosterPerson): RosterPerson {
+  const currentStanding = memberStanding(current);
+  const nextStanding = memberStanding(next);
+  const nextWins = nextStanding > currentStanding
+    || (nextStanding === currentStanding && rosterRichness(next) > rosterRichness(current));
+  return nextWins ? mergeMemberFields(next, current) : mergeMemberFields(current, next);
+}
+
+function dedupeMemberRoster(people: RosterPerson[]): RosterPerson[] {
+  const byId = new Map<string, RosterPerson>();
+  for (const person of people) {
+    const existing = byId.get(person.personId);
+    byId.set(person.personId, existing ? preferMemberRow(existing, person) : person);
+  }
+  return [...byId.values()];
+}
+
 export function mergeRoster(members: RosterPerson[], visitors: RosterPerson[], leads: RosterPerson[]): RosterPerson[] {
   const dedupedLeads = new Map<string, RosterPerson>();
   for (const person of leads) {
@@ -876,6 +973,39 @@ function considerSchool(chosen: Map<string, string>, locationId: string, folder:
   if (stamp(folder) > stamp(existing)) chosen.set(locationId, folder);
 }
 
+async function memberRosterFiles(dir: string): Promise<string[]> {
+  let entries: Dirent[];
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const names: string[] = [];
+  for (const entry of entries) {
+    if (!isMemberRosterName(entry.name)) continue;
+    let file = entry.isFile();
+    if (!file && entry.isSymbolicLink()) {
+      try {
+        file = (await stat(path.join(dir, entry.name))).isFile();
+      } catch {
+        file = false;
+      }
+    }
+    if (file) names.push(entry.name);
+  }
+  names.sort((a, b) => memberFileOrder(a) - memberFileOrder(b) || a.localeCompare(b));
+  return names;
+}
+
+/** members.csv plus GymDesk's split member exports. Each file is card-scanned on its own. */
+async function readMemberRoster(dir: string, locationId: string): Promise<RosterPerson[]> {
+  const people: RosterPerson[] = [];
+  for (const name of await memberRosterFiles(dir)) {
+    people.push(...parseRosterCsv(await readMaybe(path.join(dir, name)), locationId, 'member'));
+  }
+  return dedupeMemberRoster(people);
+}
+
 async function readSchoolDir(dir: string, locationId: string): Promise<SchoolExport> {
   const scheduleText = await readFirstNonEmpty(dir, SCHEDULE_FILES);
   const bookingsText = await readMaybe(path.join(dir, 'bookings-upcoming.csv'));
@@ -884,7 +1014,7 @@ async function readSchoolDir(dir: string, locationId: string): Promise<SchoolExp
   }
   const bookings = readBookingsCsv(bookingsText, locationId);
   const roster = mergeRoster(
-    parseRosterCsv(await readMaybe(path.join(dir, 'members.csv')), locationId, 'member'),
+    await readMemberRoster(dir, locationId),
     parseRosterCsv(await readMaybe(path.join(dir, 'visitors.csv')), locationId, 'visitor'),
     parseRosterCsv(await readMaybe(path.join(dir, 'leads.csv')), locationId, 'lead'),
   );
