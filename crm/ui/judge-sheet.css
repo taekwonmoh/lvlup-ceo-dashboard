@@ -401,29 +401,47 @@
   .js-row.is-color .js-note-row,
   .js-row.is-color .js-confirm { grid-column: 1 / -1; }
   .js-row.is-rubric {
-    grid-template-columns: minmax(200px, .9fr) minmax(280px, 1.3fr);
-    gap: 4px 8px;
+    grid-template-columns: minmax(0, 1.1fr) minmax(200px, .9fr);
+    gap: 2px 8px;
+    align-items: center;
   }
   .js-row.is-rubric .js-main { grid-column: 1; grid-row: 1; }
-  .js-row.is-rubric .js-scoreline { grid-column: 2; grid-row: 1; }
-  .js-row.is-rubric .js-awards { grid-column: 1 / -1; grid-row: 2; }
-  .js-row.is-rubric.is-head .js-judges { grid-column: 1; grid-row: 2; align-self: center; }
-  .js-row.is-rubric.is-head .js-awards { grid-column: 2; grid-row: 2; }
+  .js-row.is-rubric .js-awards { grid-column: 2; grid-row: 1; }
+  .js-row.is-rubric .js-scoreline {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    overflow: visible;
+  }
+  .js-row.is-rubric .js-rubric { overflow: visible; flex: none; }
+  .js-row.is-rubric .js-pad button,
+  .js-row.is-rubric .js-total,
+  .js-row.is-rubric .js-part { flex-shrink: 0; }
+  .js-row.is-rubric .js-note-row { grid-column: 1 / -1; grid-row: 3; }
+  .js-row.is-rubric .js-confirm { grid-column: 1 / -1; grid-row: 4; }
+  .js-row.is-rubric.is-head .js-judges { grid-column: 1 / -1; grid-row: 3; align-self: center; }
+  .js-row.is-rubric.is-head .js-note-row { grid-row: 4; }
+  .js-row.is-rubric.is-head .js-confirm { grid-row: 5; }
+  .js-row.is-rubric.is-head .js-awards { grid-column: 2; grid-row: 1; }
+  .js-row.is-rubric.is-head .js-scoreline { grid-column: 1 / -1; grid-row: 2; }
   .js-row.is-head.is-color { grid-template-columns: minmax(160px, .8fr) minmax(240px, 1fr); min-height: 40px; }
   .js-row.is-head .js-awards button { font-size: 13px; letter-spacing: 0; }
   .js-awards button { height: 34px; min-height: 34px; font-size: 13px; }
   .js-pad button { width: 30px; min-width: 30px; height: 34px; min-height: 34px; }
 }
 
-@media (min-width: 1040px) {
+@media (min-width: 1024px) {
   .js-row.is-rubric {
-    grid-template-columns: minmax(190px, .7fr) minmax(300px, 1.2fr) minmax(220px, .8fr);
+    grid-template-columns: auto minmax(0, 1fr);
   }
-  .js-row.is-rubric .js-awards { grid-column: 3; grid-row: 1; }
-  .js-row.is-rubric .js-note-row,
-  .js-row.is-rubric .js-confirm { grid-column: 1 / -1; grid-row: 2; }
-  .js-row.is-rubric.is-head .js-judges { grid-column: 1; grid-row: 2; }
-  .js-row.is-rubric.is-head .js-awards { grid-column: 2 / 4; grid-row: 2; }
+  .js-row.is-rubric .js-main { grid-column: 1 / -1; grid-row: 1; }
+  .js-row.is-rubric .js-scoreline { grid-column: 1; grid-row: 2; justify-self: start; }
+  .js-row.is-rubric .js-awards { grid-column: 2; grid-row: 2; justify-self: end; }
+  .js-row.is-rubric .js-note-row { grid-column: 1 / -1; grid-row: 3; }
+  .js-row.is-rubric .js-confirm { grid-column: 1 / -1; grid-row: 4; }
+  .js-row.is-rubric.is-head .js-judges { grid-column: 1 / -1; grid-row: 3; }
+  .js-row.is-rubric.is-head .js-awards { grid-column: 2; grid-row: 2; }
+  .js-row.is-rubric.is-head .js-note-row { grid-row: 4; }
+  .js-row.is-rubric.is-head .js-confirm { grid-row: 5; }
 }
 
 /* Staff desk rules enlarge h1/h2 and full-width buttons. Keep the clipboard tight. */
