@@ -3,10 +3,11 @@
  * (program catalog order, then that program's sortOrder), then youngest
  * to oldest. Missing birth dates sort last.
  *
- * Color belts take recognition picks and an outcome. Black belts and
- * red/black candidates take the 0–10 rubric as well. A head judge's
- * official score upserts one black_belt_midterms row (source crm) keyed
- * by the registration, so a later tap updates that row.
+ * Color belts, including Red/Black and any candidate rank below 1st
+ * Degree, take recognition picks and an outcome. Only 1st Degree Black
+ * Belt and above take the 0–10 rubric. A head judge's official score
+ * upserts one black_belt_midterms row (source crm) keyed by the
+ * registration, so a later tap updates that row.
  *
  * Writes stay behind BELT_TESTING_ENABLED. Nothing here promotes a student
  * or charges a card.
@@ -144,17 +145,21 @@ function programIndexOf(code: string | null): number {
   return index == null ? 998 : index;
 }
 
-function usesRubric(rank: RankDef | null, rankLabel: string | null): boolean {
-  if (rank) {
-    if (rank.curriculumLevel === 'black_belt') return true;
-    if (rank.stripeSystem === 'red_black' || rank.stripeSystem === 'degree') return true;
-    return false;
-  }
+/** 1st Degree and above. Red/Black and other candidate ranks stay on the color sheet. */
+function isDegreeRank(rank: RankDef): boolean {
+  return rank.stripeSystem === 'degree' || (rank.degreeBars != null && rank.degreeBars >= 1);
+}
+
+function labelUsesRubric(rankLabel: string | null): boolean {
   const label = aliasKey(rankLabel || '');
   if (!label) return false;
-  if (label.includes('red/black') || label === 'red black') return true;
-  if (label.includes('black belt')) return true;
-  return false;
+  if (label.includes('red/black') || label.includes('red black') || label.includes('recommended') || label === 'deputy' || /\s-\sr$/.test(label)) return false;
+  return /\b(?:1st|2nd|3rd|[4-9]th)\s+(?:degree|dan)\b/.test(label) || /\bblack\s*\(\s*[1-9]\s*\)/.test(label);
+}
+
+function usesRubric(rank: RankDef | null, rankLabel: string | null): boolean {
+  if (rank) return isDegreeRank(rank);
+  return labelUsesRubric(rankLabel);
 }
 
 function passMarkFor(rank: RankDef | null, rubric: boolean): 7 | 8 | null {
@@ -163,7 +168,6 @@ function passMarkFor(rank: RankDef | null, rubric: boolean): 7 | 8 | null {
     const requirement = degreeRequirementFor(rank.canonicalId);
     if (requirement?.passScore.startsWith('7')) return 7;
     if (requirement?.passScore.startsWith('8')) return 8;
-    if (rank.canonicalId === 'songahm.red_black' || rank.stripeSystem === 'red_black') return 7;
   }
   return 8;
 }

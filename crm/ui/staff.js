@@ -4559,7 +4559,7 @@
     render();
     uiLib.api('/v1/testing-events/' + encodeURIComponent(ui.btOpen.event.id) + '/score-sheet').then(function (res) {
       if (res.ok && res.body && res.body.sheet) {
-        ui.btSheetModel = { view: res.body.sheet.headJudge ? 'judge' : 'judge', filter: '', confirmId: '', queue: sheetApi.readQueue().length, drafts: {}, sheet: res.body.sheet };
+        ui.btSheetModel = { view: 'judge', filter: '', confirmId: '', expandedId: '', queue: sheetApi.readQueue().length, drafts: {}, sheet: res.body.sheet };
         flushJudgeQueue();
       }
       render();
@@ -4646,6 +4646,7 @@
     else if (act === 'js-average') tap = { type: 'average', id: id };
     else if (act === 'js-override') tap = { type: 'override', id: id, part: el.getAttribute('data-part'), value: Number(el.getAttribute('data-value')) };
     else if (act === 'js-winner') tap = { type: 'winner', id: id, award: el.getAttribute('data-award') };
+    else if (act === 'js-expand') tap = { type: 'expand', id: id };
     else if (act === 'js-promote') tap = { type: 'confirm', id: id };
     else if (act === 'js-promote-no') tap = { type: 'confirm-clear' };
     else if (act === 'js-promote-yes') {

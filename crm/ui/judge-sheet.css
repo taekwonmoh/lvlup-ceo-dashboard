@@ -1,103 +1,434 @@
-/* Belt-testing score sheet. Touch first: iPad and phone. */
+/* Belt-testing score sheet. Clipboard density: many students per screen. */
 .js-sheet {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  max-width: 720px;
+  gap: 0;
+  width: 100%;
+  max-width: 1100px;
   margin: 0 auto;
-  padding: 4px 2px 28px;
+  padding: 0 0 18px;
+  color: var(--fg);
 }
-.js-top { display: flex; flex-direction: column; gap: 8px; }
-.js-switch { display: flex; gap: 8px; }
-.js-switch .chip { min-height: 48px; padding: 0 16px; font-size: 1rem; }
-.js-filters { display: flex; flex-wrap: wrap; gap: 8px; }
-.js-filters .chip { flex: none; min-height: 44px; }
-.js-summary {
+.js-sheet button { font: inherit; color: inherit; cursor: pointer; }
+.js-top {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 0 2px;
+}
+.js-back {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1;
+}
+.js-heading { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.js-sheet h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.js-when { flex: none; color: var(--muted); font-size: 12px; font-weight: 700; }
+.js-switch { display: flex; gap: 4px; flex: none; }
+.js-chip {
+  flex: none;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+}
+.js-chip.on { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.js-sync {
+  grid-column: 1 / -1;
+  justify-self: start;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--warn-ink);
+  background: var(--warn-bg);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+.js-filters {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  overflow-x: auto;
+  white-space: nowrap;
   position: sticky;
   top: 0;
-  z-index: 3;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  background: var(--surface);
-  box-shadow: var(--shadow);
+  z-index: 5;
+  padding: 2px 0;
+  background: var(--bg);
+  scrollbar-width: none;
 }
-.js-summary h2 { margin: 0; font-size: 1.05rem; }
-.js-award-line { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
-.js-award-line span { color: var(--muted); }
-.js-award-line strong { text-align: right; }
-.js-card { display: flex; flex-direction: column; gap: 10px; padding: 14px; }
-.js-who { display: flex; gap: 10px; align-items: flex-start; }
-.js-dot {
-  width: 18px;
-  height: 18px;
+.js-filters::-webkit-scrollbar { display: none; height: 0; }
+.js-group {
+  position: sticky;
+  top: 32px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 1px 4px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  line-height: 1.2;
+  color: var(--muted);
+}
+.js-group i {
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   border: 1px solid var(--line-2);
   flex: none;
-  margin-top: 4px;
 }
-.js-who-main { flex: 1; min-width: 0; }
-.js-who-main strong { display: block; font-size: 1.15rem; }
-.js-pills { display: flex; flex-wrap: wrap; gap: 6px; }
-.js-block { display: flex; flex-direction: column; gap: 6px; }
-.js-block .js-label { font-size: .78rem; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
-.js-pad { display: flex; flex-wrap: wrap; gap: 8px; }
-.js-pad button, .js-awards button, .js-outcomes button {
-  min-width: 48px;
-  min-height: 48px;
-  padding: 0 12px;
-  border-radius: 12px;
+.js-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  align-items: center;
+  padding: 1px 4px 2px 6px;
+  border-bottom: 1px solid var(--line);
+  border-left: 3px solid var(--belt, var(--line-2));
+  background: var(--surface);
+}
+.js-main {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 32px;
+}
+.js-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid var(--line-2);
+  flex: none;
+}
+.js-id { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; line-height: 1.1; }
+.js-id strong {
+  font-size: 13.5px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.js-meta, .js-id .js-meta {
+  display: block;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.js-outcomes {
+  display: inline-flex;
+  flex: none;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.js-outcomes button {
+  height: 32px;
+  min-height: 32px;
+  min-width: 28px;
+  padding: 0 5px;
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+}
+.js-outcomes button:last-child { border-right: 0; }
+.js-outcomes button.on.js-reg { background: var(--accent); color: var(--accent-ink); }
+.js-outcomes button.on.js-pass { background: var(--green); color: #fff; }
+.js-outcomes button.on.js-fail { background: var(--bad); color: #fff; }
+.js-outcomes button.on.js-ns { background: var(--surface-2); color: var(--muted); }
+.js-ico, .js-promote, .js-promoted {
+  flex: none;
+  height: 32px;
+  min-height: 32px;
+  border-radius: 8px;
   border: 1px solid var(--line-2);
   background: var(--surface);
-  color: var(--fg);
-  font: inherit;
-  font-weight: 700;
-  font-size: 1.05rem;
 }
-.js-pad button.on, .js-awards button.on, .js-outcomes button.on, .js-vote.on {
+.js-ico {
+  width: 32px;
+  min-width: 32px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.js-ico svg { width: 14px; height: 14px; display: block; }
+.js-ico.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.js-promote, .js-promoted {
+  padding: 0 7px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 32px;
+  white-space: nowrap;
+}
+.js-promoted { color: var(--green); background: var(--green-bg); border-color: transparent; }
+.js-awards {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-width: 0;
+}
+.js-awards button {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 4px;
+  border-radius: 8px;
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.js-awards button.on, .js-win.on {
   background: var(--accent);
   color: var(--accent-ink);
   border-color: transparent;
 }
-.js-awards, .js-outcomes { display: flex; flex-wrap: wrap; gap: 8px; }
-.js-awards button, .js-outcomes button { flex: 1 1 140px; }
-.js-total-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.js-total { font-size: 2rem; font-weight: 800; line-height: 1; }
+.js-awards em {
+  font-style: normal;
+  margin-left: 4px;
+  font-size: 11px;
+  opacity: .85;
+}
+.js-scoreline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.js-rubric {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.js-rubric::-webkit-scrollbar { display: none; height: 0; }
+.js-part { display: inline-flex; align-items: center; gap: 3px; flex: none; }
+.js-part b { font-size: 10px; color: var(--muted); width: 9px; text-align: center; }
+.js-pad { display: inline-flex; gap: 1px; }
+.js-pad button {
+  width: 20px;
+  min-width: 20px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+}
+.js-pad button.on { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.js-total {
+  flex: none;
+  min-width: 42px;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-2);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+.js-total.ok { background: var(--green-bg); color: var(--green); }
+.js-total.bad { background: var(--bad-soft); color: var(--bad); }
+.js-avg {
+  flex: none;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.js-judges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+.js-note-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  grid-column: 1 / -1;
+}
+.js-mini { flex: none; font-size: 10px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
 .js-note {
+  flex: 1;
   width: 100%;
-  min-height: 48px;
-  border-radius: 12px;
+  height: 32px;
+  min-height: 32px;
+  border-radius: 8px;
   border: 1px solid var(--line-2);
   background: var(--surface-2);
   color: var(--fg);
   font: inherit;
-  padding: 12px;
+  font-size: 13px;
+  padding: 0 8px;
 }
-.js-judge { padding: 8px 0; border-top: 1px solid var(--line); }
-.js-vote {
+.js-confirm {
+  grid-column: 1 / -1;
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  width: 100%;
-  min-height: 48px;
-  margin-top: 6px;
-  padding: 8px 12px;
-  border-radius: 12px;
-  border: 1px solid var(--line-2);
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+}
+.js-confirm p { margin: 0; font-size: 12px; font-weight: 700; }
+.js-confirm-actions { display: flex; gap: 4px; flex: none; }
+.js-confirm button {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--warn-line);
   background: var(--surface);
-  color: var(--fg);
-  font: inherit;
-  text-align: left;
+  font-size: 12px;
+  font-weight: 800;
 }
-.js-sync { align-self: flex-start; }
-.js-group-h { margin: 8px 0 0; font-size: 1rem; }
-@media (min-width: 800px) {
-  .js-sheet { max-width: 920px; gap: 16px; }
-  .js-pad button { min-width: 64px; min-height: 64px; font-size: 1.3rem; }
-  .js-card { padding: 18px; }
-  .js-who-main strong { font-size: 1.35rem; }
-  .js-total { font-size: 2.4rem; }
+.js-confirm .js-yes { background: var(--green); color: #fff; border-color: transparent; }
+.js-row.is-head.is-color {
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 4px;
+  padding-top: 1px;
+  padding-bottom: 1px;
 }
+.js-row.is-head .js-awards button { font-size: 11px; padding: 0 2px; letter-spacing: -0.03em; }
+.js-row.is-head.is-color .js-awards { grid-column: 2; grid-row: 1; }
+.js-summary {
+  position: sticky;
+  top: 32px;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0 0 2px;
+  padding: 4px 6px 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.js-summary h2 {
+  margin: 0;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.js-award-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1px 10px; }
+.js-award-line { display: flex; gap: 6px; align-items: baseline; min-width: 0; font-size: 12px; }
+.js-award-line span { color: var(--muted); flex: none; font-weight: 700; }
+.js-award-line strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 800;
+}
+.js-sheet.is-head .js-group { top: 88px; }
+
+@media (min-width: 760px) {
+  .js-sheet h1 { font-size: 16px; }
+  .js-row.is-color {
+    grid-template-columns: minmax(240px, 1.15fr) minmax(220px, .9fr);
+    gap: 8px;
+    padding-top: 2px;
+    padding-bottom: 2px;
+  }
+  .js-row.is-color .js-awards { grid-column: 2; grid-row: 1; }
+  .js-row.is-color .js-note-row,
+  .js-row.is-color .js-confirm { grid-column: 1 / -1; }
+  .js-row.is-rubric {
+    grid-template-columns: minmax(200px, .9fr) minmax(280px, 1.3fr);
+    gap: 4px 8px;
+  }
+  .js-row.is-rubric .js-main { grid-column: 1; grid-row: 1; }
+  .js-row.is-rubric .js-scoreline { grid-column: 2; grid-row: 1; }
+  .js-row.is-rubric .js-awards { grid-column: 1 / -1; grid-row: 2; }
+  .js-row.is-rubric.is-head .js-judges { grid-column: 1; grid-row: 2; align-self: center; }
+  .js-row.is-rubric.is-head .js-awards { grid-column: 2; grid-row: 2; }
+  .js-row.is-head.is-color { grid-template-columns: minmax(160px, .8fr) minmax(240px, 1fr); min-height: 40px; }
+  .js-row.is-head .js-awards button { font-size: 13px; letter-spacing: 0; }
+  .js-awards button { height: 34px; min-height: 34px; font-size: 13px; }
+  .js-pad button { width: 30px; min-width: 30px; height: 34px; min-height: 34px; }
+}
+
+@media (min-width: 1040px) {
+  .js-row.is-rubric {
+    grid-template-columns: minmax(190px, .7fr) minmax(300px, 1.2fr) minmax(220px, .8fr);
+  }
+  .js-row.is-rubric .js-awards { grid-column: 3; grid-row: 1; }
+  .js-row.is-rubric .js-note-row,
+  .js-row.is-rubric .js-confirm { grid-column: 1 / -1; grid-row: 2; }
+  .js-row.is-rubric.is-head .js-judges { grid-column: 1; grid-row: 2; }
+  .js-row.is-rubric.is-head .js-awards { grid-column: 2 / 4; grid-row: 2; }
+}
+
+/* Staff desk rules enlarge h1/h2 and full-width buttons. Keep the clipboard tight. */
+body[data-app="staff"] .js-sheet h1 { font-size: 15px; margin: 0; line-height: 1.1; }
+body[data-app="staff"] .js-sheet h2.js-group { margin: 0; font-size: 11px; line-height: 1.2; }
+body[data-app="staff"] .js-sheet .js-summary h2 { margin: 0; font-size: 10px; }
+body[data-app="staff"] .js-sheet button { width: auto; }
+body[data-app="staff"] .js-sheet .js-note { width: 100%; }
