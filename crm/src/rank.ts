@@ -39,6 +39,7 @@
  * matches the other read routes; this is documented and intentional.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
+import { blackBeltCanonical, memberBlackBeltView, syncBlackBeltClock } from './black-belt-progression.ts';
 import { findCardPayload } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -469,20 +470,20 @@ export async function getMemberRank(pool: SqlPool, actor: Actor, memberId: strin
     [id],
   );
 
-  return {
-    status: 200,
-    body: {
-      memberId: id,
-      system,
-      verified: rankView(verified),
-      selfReported: rankView(selfReported),
-      nextRank: rankView(next),
-      projectedTestDate: projected ? projected.date : null,
-      projectedTestWeeksOut: projected ? projected.weeksOut : null,
-      stripesEarned: stripes,
-      pendingRequests: (pend.rows as RequestRow[]).map(requestView),
-    },
+  const body: Record<string, unknown> = {
+    memberId: id,
+    system,
+    verified: rankView(verified),
+    selfReported: rankView(selfReported),
+    nextRank: rankView(next),
+    projectedTestDate: projected ? projected.date : null,
+    projectedTestWeeksOut: projected ? projected.weeksOut : null,
+    stripesEarned: stripes,
+    pendingRequests: (pend.rows as RequestRow[]).map(requestView),
   };
+  const bbId = blackBeltCanonical(system, verified?.key || status.verified_rank_key);
+  if (bbId) body.blackBelt = await memberBlackBeltView(pool, id, bbId);
+  return { status: 200, body };
 }
 
 // ===========================================================================
@@ -667,6 +668,10 @@ export async function confirmRankChange(
   }
 
   const system = normalizeSystem(req.belt_system);
+  if (decision === 'confirm' && system === 'taekwondo') {
+    const canonical = blackBeltCanonical(system, req.to_rank_key);
+    if (canonical) await syncBlackBeltClock(pool, req.member_id, canonical, chicagoToday());
+  }
   return {
     status: 200,
     body: {

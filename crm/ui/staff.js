@@ -61,7 +61,11 @@
     eventRankAdvancement: false,
     eventTournament: false,
     eventAttendance: {},
-    bbSort: 'name',
+    bbSort: 'points-desc',
+    bbFilter: 'all',
+    bbLive: null,
+    bbLiveAt: 0,
+    bbCards: {},
     eventSpots: 'precise',
     eventTiers: [],
     eventCalMonth: '',
@@ -1755,13 +1759,82 @@
     return store.blackBeltProgress[id];
   }
 
+  function blackBeltProgressFor(person) {
+    var bag = blackBeltState(person.id);
+    var classes = Number(bag.classes) || 0;
+    if (person.classesSinceReset != null) classes = Number(person.classesSinceReset) || 0;
+    else if (!classes) classes = Number(person.classes) || 0;
+    var plan = String(person.plan || '');
+    return {
+      midterms: bag.midterms,
+      tournaments: bag.tournaments,
+      stripes: bag.stripes,
+      stripeCount: person.stripes,
+      registered: bag.registered,
+      team: bag.team,
+      classes: classes,
+      plan: plan,
+      planId: person.planId,
+      legacy: bag.legacy === true || String(person.planId || '').toLowerCase() === 'legacy' || plan.toLowerCase() === 'legacy',
+      tourB: bag.tourB,
+      tourC: bag.tourC,
+      tourAA: bag.tourAA,
+      tournament: bag.tournament,
+    };
+  }
+
+  function blackBeltGate(person) {
+    var canon = window.CrmRankEvents.canonicalForPerson(person);
+    return window.CrmRankEvents.blackBeltEligibility({
+      canonicalId: canon,
+      asOf: store.today,
+      rankStartedOn: person.lastPromotionOn || person.rankStartedOn || '',
+      progress: blackBeltProgressFor(person),
+    });
+  }
+
   function blackBeltList() {
     if (!window.CrmRankEvents) return '';
+    var sort = ui.bbSort || 'points-desc';
+    var filter = ui.bbFilter || 'all';
+    if (uiLib.dataMode() === 'live' && uiLib.token()) {
+      if (!ui.bbLiveAt) {
+        ui.bbLiveAt = Date.now();
+        uiLib.api('/v1/black-belts').then(function (res) {
+          ui.bbLive = (res && res.ok && res.body && Array.isArray(res.body.students)) ? res.body.students : [];
+          render();
+        });
+      }
+      if (!ui.bbLive) {
+        return '<section class="card" id="black-belt-list"><h2>Black belt progress</h2><p class="meta">Loading black belt progress.</p></section>';
+      }
+      if (ui.bbLive) {
+        var liveRows = ui.bbLive.map(function (row) {
+          var gate = row.progression || {};
+          var time = gate.timeInRank || {};
+          return {
+            id: row.memberId,
+            first: row.firstName,
+            last: row.lastName,
+            rank: row.canonicalRankId || '',
+            school: (uiLib.school(row.locationId) || {}).name || row.locationId,
+            points: gate.points,
+            pointsTarget: gate.pointsTarget,
+            status: gate.status,
+            badge: gate.badge,
+            timeLabel: time.label,
+            earliest: time.earliest,
+          };
+        });
+        return window.CrmRankEvents.blackBeltListHtml({ esc: esc, rows: liveRows, sort: sort, filter: filter });
+      }
+    }
     var rows = uiLib.people().filter(function (person) {
       return person && person.role !== 'parent' && window.CrmRankEvents.countsTournamentCredit(window.CrmRankEvents.canonicalForPerson(person));
     }).map(function (person) {
       var canon = window.CrmRankEvents.canonicalForPerson(person);
-      var progress = blackBeltState(person.id);
+      var gate = blackBeltGate(person);
+      var time = gate.timeInRank || {};
       return {
         id: person.id,
         first: person.first,
@@ -1769,10 +1842,15 @@
         rank: canon,
         rankLabel: window.CrmRankEvents.rankLabel(canon),
         school: (uiLib.school(person.school) || {}).name || person.school,
-        points: window.CrmRankEvents.midtermPoints(progress.midterms),
+        points: gate.points,
+        pointsTarget: gate.pointsTarget,
+        status: gate.status,
+        badge: gate.badge,
+        timeLabel: time.label,
+        earliest: time.earliest,
       };
     });
-    return window.CrmRankEvents.blackBeltListHtml({ esc: esc, rows: rows });
+    return window.CrmRankEvents.blackBeltListHtml({ esc: esc, rows: rows, sort: sort, filter: filter });
   }
 
   // Rank-progress for COLOR belts (Mini Tiger, Tiger, Songahm color belts — not
@@ -1814,8 +1892,32 @@
       '<p class="meta">Class credits toward the next belt and time in rank, grouped by school. Included with tuition. Sample credits. Preview only.</p>' + blocks + '</section>';
   }
 
+  function loadBlackBeltCard(who) {
+    if (!who || uiLib.dataMode() !== 'live' || !uiLib.token()) return;
+    if (!/^[0-9a-f-]{36}$/i.test(String(who.id || ''))) return;
+    uiLib.api('/v1/members/' + encodeURIComponent(who.id) + '/black-belt').then(function (res) {
+      if (!res || !res.ok || !res.body) return;
+      ui.bbCards = ui.bbCards || {};
+      ui.bbCards[who.id] = res.body.blackBelt;
+      if (ui.drawer === who.id) {
+        ui.holdScroll = true;
+        render();
+      }
+    });
+  }
+
   function blackBeltPanel(who) {
     if (!who || !window.CrmRankEvents) return '';
+    var live = ui.bbCards && ui.bbCards[who.id];
+    if (live && live.progression) {
+      return window.CrmRankEvents.blackBeltReadOnlyHtml({
+        esc: esc,
+        personId: who.id,
+        canonicalId: live.canonicalRankId || '',
+        progression: live.progression,
+        progress: { tournaments: [] },
+      });
+    }
     var canon = window.CrmRankEvents.canonicalForPerson(who);
     if (!window.CrmRankEvents.countsTournamentCredit(canon)) return '';
     return window.CrmRankEvents.blackBeltPanelHtml({
@@ -1824,7 +1926,7 @@
       canonicalId: canon,
       asOf: store.today,
       rankStartedOn: who.lastPromotionOn || who.rankStartedOn || '',
-      progress: blackBeltState(who.id),
+      progress: blackBeltProgressFor(who),
     });
   }
 
@@ -8000,6 +8102,7 @@
       var opened = findPerson(ui.drawer);
       render();
       loadMemberNotes(opened);
+      loadBlackBeltCard(opened);
       return;
     }
     if (act === 'book-next') {
@@ -8038,8 +8141,9 @@
     if (act === 'event-cal-prev') { shiftEventMonth(-1); render(); return; }
     if (act === 'event-cal-next') { shiftEventMonth(1); render(); return; }
     if (act === 'event-save' || act === 'add-event') { saveEvent(); return; }
-    if (act === 'bb-sort') {
-      ui.bbSort = el.getAttribute('data-sort') || 'name';
+    if (act === 'bb-sort' || act === 'bb-filter') {
+      if (act === 'bb-sort') ui.bbSort = el.getAttribute('data-sort') || 'points-desc';
+      else ui.bbFilter = el.getAttribute('data-filter') || 'all';
       ui.tab = 'people';
       ui.peopleView = 'members';
       render();

@@ -10,6 +10,7 @@
  */
 import '../ui/rank-events.js';
 import { assertStaff, type Actor } from './auth.ts';
+import { syncBlackBeltClock } from './black-belt-progression.ts';
 import { CrmError } from './errors.ts';
 import type { SqlPool } from './query.ts';
 
@@ -132,6 +133,7 @@ export async function handleRankEvents(input: {
          on conflict (event_id, member_id, kind) do nothing`,
         [eventId, memberId, row.fromCanonicalId, row.toCanonicalId, row.progressSince],
       );
+      await syncBlackBeltClock(input.pool, memberId, String(row.toCanonicalId || ''), String(row.progressSince || ''));
     }
     for (const row of applied.tournaments) {
       const memberId = String(row.memberId || '');

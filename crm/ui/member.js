@@ -719,7 +719,50 @@
       : '';
     return '<div class="card belt-card ' + brandClass(who) + '"><h3>Belt progress</h3>' +
       '<div class="belt-hero">' + belts.beltIcon(state.verified) + '<div><strong>' + esc(state.verified.name) + '</strong><small>Current belt on file</small></div></div>' +
-      stripes + nextLine + pendingNote(state, who) + editBtn + '</div>';
+      stripes + nextLine + pendingNote(state, who) + editBtn + '</div>' + memberBlackBelt(who);
+  }
+
+  function memberBlackBelt(who) {
+    if (!who || who.role === 'parent') return '';
+    var live = ui.rankLive && ui.rankLive[who.id] && ui.rankLive[who.id].blackBelt;
+    var progression = live && live.progression;
+    if (!progression && window.CrmRankEvents && window.CrmRankEvents.countsTournamentCredit) {
+      var canon = window.CrmRankEvents.canonicalForPerson(who);
+      if (!window.CrmRankEvents.countsTournamentCredit(canon)) return '';
+      var bag = (store.blackBeltProgress && store.blackBeltProgress[who.id]) || window.CrmRankEvents.sampleBlackBeltProgress(who.id);
+      progression = window.CrmRankEvents.blackBeltEligibility({
+        canonicalId: canon,
+        asOf: store.today,
+        rankStartedOn: who.lastPromotionOn || who.rankStartedOn || '',
+        progress: bag,
+      });
+      if (!progression.tracked) return '';
+      if (window.CrmRankEvents.blackBeltReadOnlyHtml) {
+        return window.CrmRankEvents.blackBeltReadOnlyHtml({
+          esc: esc,
+          canonicalId: canon,
+          asOf: store.today,
+          rankStartedOn: who.lastPromotionOn || '',
+          progress: bag,
+          progression: progression,
+        });
+      }
+    }
+    if (!progression || !progression.tracked && progression.status !== 'set_with_instructor') return '';
+    if (progression.status === 'set_with_instructor') {
+      return '<section class="card" id="bb-eligibility"><h2>Black belt eligibility</h2><p><strong>Set with instructor</strong></p></section>';
+    }
+    var time = progression.timeInRank || {};
+    var target = progression.pointsTarget ? ' / ' + progression.pointsTarget : '';
+    var badge = progression.badge ? ' <span class="bb-badge">' + esc(progression.badge) + '</span>' : '';
+    var items = (progression.items || []).map(function (item) {
+      if (item.kind === 'note') return '<li class="meta">' + esc(item.label) + '</li>';
+      return '<li>' + (item.met ? '✓' : '○') + ' ' + esc(item.label) + (item.detail ? ' <span class="meta">' + esc(item.detail) + '</span>' : '') + '</li>';
+    }).join('');
+    return '<section class="card" id="bb-eligibility"><h2>Black belt eligibility</h2>' +
+      '<p>' + esc(time.label || '') + (time.earliest ? ' <span class="meta">Earliest ' + esc(time.earliest) + '</span>' : '') + '</p>' +
+      '<p><strong>' + esc(progression.points) + target + ' pts</strong>' + badge + '</p>' +
+      '<ul class="cycle-list">' + items + '</ul></section>';
   }
 
   // The "Update My Rank" sheet: pick a rank within ±2 of the verified rank.

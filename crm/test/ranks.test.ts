@@ -149,7 +149,11 @@ test('program and rank pick one curriculum level and the active cycle', () => {
   assert.equal(redBlack?.stripeSteps.length, 4);
   assert.equal(degreeRequirementFor('songahm.red_black')?.passScore, '7/10');
   assert.equal(degreeRequirementFor('songahm.bb1')?.minYears, 1);
-  assert.equal(degreeRequirementFor('songahm.bb3')?.teamGate, 'Athlete Development or Legacy');
+  assert.equal(degreeRequirementFor('songahm.bb2')?.midtermPoints, 75);
+  assert.equal(degreeRequirementFor('songahm.bb2')?.grandfatherMidtermPoints, 70);
+  assert.equal(degreeRequirementFor('songahm.bb3')?.midtermPoints, 115);
+  assert.equal(degreeRequirementFor('songahm.bb3')?.grandfatherMidtermPoints, 100);
+  assert.equal(degreeRequirementFor('songahm.bb3')?.teamGate, 'Legacy');
   assert.equal(degreeRequirementFor('songahm.bb4')?.notes, '5th Degree requirements are set with your instructor — keep training and earning midterm points');
   assert.equal(DEGREE_REQUIREMENTS.length, 5);
   assert.equal(degreeRequirementFor('songahm.bb5'), null);

@@ -56,6 +56,8 @@ export type DegreeRequirement = {
   minClasses: number | null;
   minYears: number | null;
   midtermPoints: number | null;
+  /** Pre-2027 target for a student who already held this rank and already had points in it. */
+  grandfatherMidtermPoints: number | null;
   stripes: string[];
   tournaments: string[];
   mustRegister: boolean;
@@ -470,13 +472,14 @@ export const DEGREE_REQUIREMENTS: DegreeRequirement[] = [
     minClasses: 32,
     minYears: null,
     midtermPoints: null,
+    grandfatherMidtermPoints: null,
     stripes: [
       'Blue Stripe — Weapons Form',
       'Black Stripe — Board Breaks',
       'Silver Stripe — Forms Mastery',
       'Gold Stripe — Sparring Proficiency',
     ],
-    tournaments: ['Compete in a LVLUP in-school tournament'],
+    tournaments: ['1 ATA-sanctioned tournament, including in-school, within 6 months of the test'],
     mustRegister: true,
     teamGate: null,
     notes: null,
@@ -488,9 +491,10 @@ export const DEGREE_REQUIREMENTS: DegreeRequirement[] = [
     minClasses: null,
     minYears: 1,
     midtermPoints: 36,
+    grandfatherMidtermPoints: 36,
     stripes: [],
     tournaments: [
-      'Class B+ tournament — Champion division',
+      'Class B+ ATA tournament — Champion division',
       'Class C (in-school) tournament — Champion division',
     ],
     mustRegister: false,
@@ -503,11 +507,12 @@ export const DEGREE_REQUIREMENTS: DegreeRequirement[] = [
     passScore: '8/10',
     minClasses: null,
     minYears: 2,
-    midtermPoints: 70,
+    midtermPoints: 75,
+    grandfatherMidtermPoints: 70,
     stripes: [],
     tournaments: [
-      'Class B+ ATA tournament — Champion division',
-      'Class C tournaments — Champion division',
+      '1 Class B+ ATA tournament — Champion division',
+      '2 Class C (in-school) tournaments — Champion division',
     ],
     mustRegister: false,
     teamGate: null,
@@ -519,14 +524,15 @@ export const DEGREE_REQUIREMENTS: DegreeRequirement[] = [
     passScore: '8/10',
     minClasses: null,
     minYears: 3,
-    midtermPoints: 100,
+    midtermPoints: 115,
+    grandfatherMidtermPoints: 100,
     stripes: [],
     tournaments: [
-      'Class AA (Nationals) or World Championships — Champion division',
-      'Class C+ tournaments — Champion division',
+      '1 Class AA (Nationals) or Worlds — Champion division',
+      '2 Class C+ tournaments — Champion division',
     ],
     mustRegister: false,
-    teamGate: 'Athlete Development or Legacy',
+    teamGate: 'Legacy',
     notes: 'All tournaments must be entered in the Champion (competitive) division — recreational does not count toward rank.',
   },
   {
@@ -536,6 +542,7 @@ export const DEGREE_REQUIREMENTS: DegreeRequirement[] = [
     minClasses: null,
     minYears: null,
     midtermPoints: null,
+    grandfatherMidtermPoints: null,
     stripes: [],
     tournaments: [],
     mustRegister: false,
