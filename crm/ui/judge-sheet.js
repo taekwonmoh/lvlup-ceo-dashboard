@@ -1,21 +1,26 @@
 /**
  * Touch score sheet for belt testing. Classic script (staff preview) and a
  * plain object on globalThis so tests can load it. No network of its own.
+ *
+ * Color belts, including Red/Black, are one compact clipboard row: recognition
+ * chips, outcome, note, and a separate promotion confirm. 1st Degree and above
+ * add the 0–10 rubric on that same row. Nothing here promotes on its own.
  */
 (function (root) {
   var QUEUE_KEY = 'lvlupJudgeSheetQueueV1';
   var AWARDS = [
-    { key: 'form', field: 'topForm', label: 'Top Traditional Form' },
-    { key: 'weapons', field: 'topWeapons', label: 'Top Weapons' },
-    { key: 'sparring', field: 'topSparring', label: 'Top Sparring' },
-    { key: 'attitude', field: 'topAttitude', label: 'Top Black Belt Attitude' },
+    { key: 'form', field: 'topForm', label: 'Top Traditional Form', short: 'Form' },
+    { key: 'weapons', field: 'topWeapons', label: 'Top Weapons', short: 'Weapons' },
+    { key: 'sparring', field: 'topSparring', label: 'Top Sparring', short: 'Spar' },
+    { key: 'attitude', field: 'topAttitude', label: 'Top Black Belt Attitude', short: 'Attitude' },
   ];
   var OUTCOMES = [
-    { status: 'registered', label: 'Registered' },
-    { status: 'passed', label: 'Passed' },
-    { status: 'not_passed', label: 'Not passed' },
-    { status: 'no_show', label: 'No show' },
+    { status: 'registered', label: 'Registered', short: 'Reg', cls: 'js-reg' },
+    { status: 'passed', label: 'Passed', short: 'Pass', cls: 'js-pass' },
+    { status: 'not_passed', label: 'Not passed', short: 'Fail', cls: 'js-fail' },
+    { status: 'no_show', label: 'No show', short: 'NS', cls: 'js-ns' },
   ];
+  var NOTE_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 2.4h6.4L13 5.8v7.8H3.2z" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M9.4 2.6v3.2H12.6M5 8.2h6M5 10.6h4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 
   function esc(value) {
     return String(value == null ? '' : value)
@@ -106,9 +111,14 @@
       };
     }
     var ada = color('r-ada', 'Ada Nguyen', 6, 'White', 'songahm.white', '#f1f5f9', 'Orange', 'registered', { topForm: true });
+    var tess = color('r-tess', 'Tess Ward', 7, 'White', 'songahm.white', '#f1f5f9', 'Orange', 'registered', {});
     var ben = color('r-ben', 'Ben Ortiz', 9, 'White', 'songahm.white', '#f1f5f9', 'Orange', 'registered', {});
     var cy = color('r-cy', 'Cy Park', 8, 'Yellow', 'songahm.yellow', '#facc15', 'Camo - Recommended', 'passed', { topWeapons: true });
+    var hana = color('r-hana', 'Hana Ito', 10, 'Yellow', 'songahm.yellow', '#facc15', 'Camo - Recommended', 'registered', {});
     var noa = color('r-noa', 'Noa Kim', null, 'Yellow', 'songahm.yellow', '#facc15', 'Camo - Recommended', 'registered', {});
+    var remy = color('r-remy', 'Remy Cole', 13, 'Red / Black', 'songahm.red_black', '#dc2626', '1st Degree Black Belt', 'registered', { topSparring: true, topAttitude: true, note: 'Strong kick' });
+    var quinn = color('r-quinn', 'Quinn Adler', 14, 'Red / Black', 'songahm.red_black', '#dc2626', '1st Degree Black Belt', 'no_show', {});
+    var ivo = color('r-ivo', 'Ivo Marin', 15, 'Red / Black', 'songahm.red_black', '#dc2626', '1st Degree Black Belt', 'registered', {});
     function rubric(id, name, age, rankName, rankGroup, belt, next, pass, mineScore, judges, average, official) {
       var live = totalOf(mineScore.form, mineScore.weapons, mineScore.spar);
       return {
@@ -120,16 +130,6 @@
         judges: judges, average: average, official: official,
       };
     }
-    var remy = rubric(
-      'r-remy', 'Remy Cole', 13, 'Red / Black', 'songahm.red_black', '#dc2626', '1st Degree Black Belt', 7,
-      { form: 4, weapons: 2, spar: 2, topSparring: true, topAttitude: true },
-      [
-        { label: 'You', form: 4, weapons: 2, spar: 2, total: 8, complete: true, topForm: false, topWeapons: false, topSparring: true, topAttitude: true, note: '' },
-        { label: 'Judge 2', form: 2, weapons: 2, spar: 4, total: 8, complete: true, topForm: true, topWeapons: false, topSparring: false, topAttitude: false, note: 'Strong kick' },
-      ],
-      { form: 3, weapons: 2, spar: 3, total: 8 },
-      { form: 3, weapons: 2, spar: 3, total: 8, mode: 'average', passed: true },
-    );
     var sloane = rubric(
       'r-sloane', 'Sloane Peck', 16, '1st Degree Black Belt', 'songahm.bb1', '#141414', '2nd Degree Black Belt', 8,
       { form: 4, weapons: 2, spar: 3, topAttitude: true },
@@ -140,16 +140,27 @@
       { form: 4, weapons: 2, spar: 3, total: 9 },
       null,
     );
+    var ellis = rubric(
+      'r-ellis', 'Ellis Ward', 18, '2nd Degree Black Belt', 'songahm.bb2', '#141414', '3rd Degree Black Belt', 8,
+      { form: 2, weapons: 1, spar: 3 },
+      [
+        { label: 'You', form: 2, weapons: 1, spar: 3, total: 6, complete: true, topForm: false, topWeapons: false, topSparring: false, topAttitude: false, note: '' },
+        { label: 'Judge 2', form: 2, weapons: 1, spar: 3, total: 6, complete: true, topForm: false, topWeapons: true, topSparring: false, topAttitude: false, note: '' },
+      ],
+      { form: 2, weapons: 1, spar: 3, total: 6 },
+      null,
+    );
     return {
       event: { id: 'sample', name: 'Spring belt test', testOn: '2026-06-20', locationId: 'waunakee', priceCents: 0, status: 'planned' },
       headJudge: true,
       enabled: true,
-      roster: [ada, ben, cy, noa, remy, sloane],
+      roster: [ada, tess, ben, cy, hana, noa, remy, quinn, ivo, sloane, ellis],
       rankGroups: [
         { key: 'songahm.white', label: 'White' },
         { key: 'songahm.yellow', label: 'Yellow' },
         { key: 'songahm.red_black', label: 'Red / Black' },
         { key: 'songahm.bb1', label: '1st Degree Black Belt' },
+        { key: 'songahm.bb2', label: '2nd Degree Black Belt' },
       ],
       winners: [
         { award: 'form', rankGroup: '', registrationId: 'r-remy', name: 'Remy Cole' },
@@ -183,13 +194,16 @@
           sparring: [{ registrationId: 'r-sloane', name: 'Sloane Peck', votes: 2 }],
           attitude: [{ registrationId: 'r-sloane', name: 'Sloane Peck', votes: 1 }],
         },
+        'songahm.bb2': {
+          form: [], weapons: [{ registrationId: 'r-ellis', name: 'Ellis Ward', votes: 1 }], sparring: [], attitude: [],
+        },
       },
     };
   }
 
   function sample(options) {
     var view = options && options.view === 'head' ? 'head' : 'judge';
-    return { view: view, filter: '', confirmId: '', queue: 0, drafts: {}, sheet: sampleSheet() };
+    return { view: view, filter: '', confirmId: '', expandedId: '', queue: 0, drafts: {}, sheet: sampleSheet() };
   }
 
   function applyTap(model, tap) {
@@ -201,6 +215,10 @@
     }
     if (tap.type === 'filter') {
       next.filter = tap.rankGroup || '';
+      return next;
+    }
+    if (tap.type === 'expand') {
+      next.expandedId = next.expandedId === tap.id ? '' : (tap.id || '');
       return next;
     }
     if (tap.type === 'confirm') { next.confirmId = tap.id || ''; return next; }
@@ -269,10 +287,10 @@
     return next;
   }
 
-  function pad(id, part, max, selected) {
+  function pad(id, part, max, selected, act) {
     var html = '';
     for (var n = 0; n <= max; n++) {
-      html += '<button type="button" class="' + (selected === n ? 'on' : '') + '" data-act="js-score" data-id="' + esc(id) + '" data-part="' + part + '" data-value="' + n + '">' + n + '</button>';
+      html += '<button type="button" class="' + (selected === n ? 'on' : '') + '" data-act="' + act + '" data-id="' + esc(id) + '" data-part="' + part + '" data-value="' + n + '">' + n + '</button>';
     }
     return '<div class="js-pad" role="group">' + html + '</div>';
   }
@@ -280,51 +298,100 @@
   function awardButtons(row) {
     return '<div class="js-awards">' + AWARDS.map(function (award) {
       var on = row.mine[award.field] ? ' on' : '';
-      return '<button type="button" class="' + on + '" aria-pressed="' + (row.mine[award.field] ? 'true' : 'false') + '" data-act="js-award" data-id="' + esc(row.id) + '" data-award="' + award.key + '">' + esc(award.label) + '</button>';
+      return '<button type="button" class="' + on + '" aria-pressed="' + (row.mine[award.field] ? 'true' : 'false') + '" aria-label="' + esc(award.label) + '" title="' + esc(award.label) + '" data-act="js-award" data-id="' + esc(row.id) + '" data-award="' + award.key + '">' + esc(award.short) + '</button>';
     }).join('') + '</div>';
   }
 
   function outcomeButtons(row) {
-    return '<div class="js-outcomes">' + OUTCOMES.map(function (item) {
+    return '<div class="js-outcomes" role="group" aria-label="Testing outcome">' + OUTCOMES.map(function (item) {
       var on = row.status === item.status;
-      return '<button type="button" class="' + (on ? 'on' : '') + '" aria-pressed="' + (on ? 'true' : 'false') + '" data-act="js-outcome" data-id="' + esc(row.id) + '" data-status="' + item.status + '">' + esc(item.label) + '</button>';
+      return '<button type="button" class="js-out ' + item.cls + (on ? ' on' : '') + '" aria-pressed="' + (on ? 'true' : 'false') + '" aria-label="' + esc(item.label) + '" title="' + esc(item.label) + '" data-act="js-outcome" data-id="' + esc(row.id) + '" data-status="' + item.status + '">' + esc(item.short) + '</button>';
     }).join('') + '</div>';
-  }
-
-  function statusLabel(status) {
-    var found = OUTCOMES.filter(function (item) { return item.status === status; })[0];
-    return found ? found.label : 'Registered';
   }
 
   function passHtml(row, total, complete) {
     if (row.passMark == null) return '';
-    if (!complete) return '<span class="badge">Pass mark ' + row.passMark + '/10</span>';
-    if (total >= row.passMark) return '<span class="badge ok">Passing ' + total + '/' + row.passMark + '</span>';
-    return '<span class="badge bad">Below ' + row.passMark + '/10</span>';
+    var text = total + '/10';
+    if (!complete) return '<span class="js-total" title="Pass mark ' + row.passMark + '/10">' + text + '</span>';
+    if (total >= row.passMark) return '<span class="js-total ok" title="Passing ' + total + '/' + row.passMark + '">' + text + '</span>';
+    return '<span class="js-total bad" title="Below ' + row.passMark + '/10">' + text + '</span>';
   }
 
-  function studentCard(model, row) {
+  function shortDate(value) {
+    var match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!match) return String(value || '');
+    var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return months[Number(match[2]) - 1] + ' ' + Number(match[3]);
+  }
+
+  function identity(row) {
     var age = row.missingDob || row.age == null ? 'Age not on file' : 'Age ' + row.age;
-    var kind = row.blackBelt ? (row.passMark === 7 ? 'Black belt candidate' : 'Black belt') : 'Color belt';
-    var next = row.nextRank ? 'Next ' + row.nextRank : 'Next rank not set';
-    var html = '<article class="card js-card"><div class="js-who"><span class="js-dot" style="background:' + esc(row.beltColor || '#ddd') + '"></span><div class="js-who-main"><strong>' + esc(row.name) + '</strong><div class="meta">' + esc(row.rankName) + ' · ' + esc(next) + ' · ' + esc(age) + '</div></div></div>';
-    html += '<div class="js-pills"><span class="badge">' + esc(kind) + '</span><span class="badge">' + esc(statusLabel(row.status)) + '</span>' + (row.promoted ? '<span class="badge ok">Promoted</span>' : '') + '</div>';
-    if (row.sheet === 'rubric') {
-      html += '<div class="js-block"><div class="js-label">Form 0–4</div>' + pad(row.id, 'form', 4, row.mine.form) + '</div>';
-      html += '<div class="js-block"><div class="js-label">Weapons 0–2</div>' + pad(row.id, 'weapons', 2, row.mine.weapons) + '</div>';
-      html += '<div class="js-block"><div class="js-label">Sparring 0–4</div>' + pad(row.id, 'spar', 4, row.mine.spar) + '</div>';
-      html += '<div class="js-total-row"><div><div class="js-label">Total</div><div class="js-total">' + row.mine.total + '<span class="meta"> / 10</span></div></div>' + passHtml(row, row.mine.total, row.mine.complete) + '</div>';
+    var meta = age;
+    if (row.nextRank) meta += ' · → ' + row.nextRank;
+    if (row.sheet === 'rubric' && row.passMark != null) meta += ' · pass ' + row.passMark + '/10';
+    return '<span class="js-dot" style="background:' + esc(row.beltColor || '#ddd') + '"></span><div class="js-id"><strong>' + esc(row.name) + '</strong><span class="js-meta">' + esc(meta) + '</span></div>';
+  }
+
+  function tools(model, row) {
+    var noted = !!(row.mine && row.mine.note && String(row.mine.note).trim());
+    var open = model.expandedId === row.id;
+    var noteBtn = '<button type="button" class="js-ico' + (noted ? ' on' : '') + '" aria-expanded="' + (open ? 'true' : 'false') + '" aria-label="' + (noted ? 'Note saved' : 'Note') + '" data-act="js-expand" data-id="' + esc(row.id) + '">' + NOTE_SVG + '</button>';
+    var promote = row.promoted
+      ? '<span class="js-promoted">Promoted</span>'
+      : '<button type="button" class="js-promote" data-act="js-promote" data-id="' + esc(row.id) + '">Promote</button>';
+    return noteBtn + promote;
+  }
+
+  function extras(model, row) {
+    var html = '';
+    if (model.expandedId === row.id) {
+      html += '<label class="js-note-row"><span class="js-mini">Note</span><input class="js-note" maxlength="280" data-act="js-note" data-id="' + esc(row.id) + '" value="' + esc(row.mine.note || '') + '" placeholder="Optional note"></label>';
     }
-    html += '<div class="js-block"><div class="js-label">Recognition</div>' + awardButtons(row) + '</div>';
-    html += '<div class="js-block"><div class="js-label">Testing outcome</div>' + outcomeButtons(row) + '</div>';
-    html += '<label class="js-block"><div class="js-label">Note</div><input class="js-note" maxlength="280" data-act="js-note" data-id="' + esc(row.id) + '" value="' + esc(row.mine.note || '') + '" placeholder="Optional note"></label>';
     if (model.confirmId === row.id) {
-      html += '<div class="js-block"><p>Record this promotion? Marking Passed does not promote.</p><div class="js-pad"><button type="button" class="on" data-act="js-promote-yes" data-id="' + esc(row.id) + '">Confirm promotion</button><button type="button" data-act="js-promote-no" data-id="' + esc(row.id) + '">Cancel</button></div></div>';
-    } else if (!row.promoted) {
-      html += '<button type="button" class="big" data-act="js-promote" data-id="' + esc(row.id) + '">Record promotion</button>';
+      html += '<div class="js-confirm"><p>Record this promotion? Marking Passed does not promote.</p><div class="js-confirm-actions"><button type="button" class="js-yes" data-act="js-promote-yes" data-id="' + esc(row.id) + '">Confirm promotion</button><button type="button" data-act="js-promote-no" data-id="' + esc(row.id) + '">Cancel</button></div></div>';
     }
+    return html;
+  }
+
+  function rubricStrip(id, form, weapons, spar, act) {
+    return '<div class="js-rubric">' +
+      '<div class="js-part"><b title="Form 0–4">F</b>' + pad(id, 'form', 4, form, act) + '</div>' +
+      '<div class="js-part"><b title="Weapons 0–2">W</b>' + pad(id, 'weapons', 2, weapons, act) + '</div>' +
+      '<div class="js-part"><b title="Sparring 0–4">S</b>' + pad(id, 'spar', 4, spar, act) + '</div>' +
+      '</div>';
+  }
+
+  function studentRow(model, row) {
+    var kind = row.sheet === 'rubric' ? 'is-rubric' : 'is-color';
+    var html = '<article class="js-row ' + kind + '" style="--belt:' + esc(row.beltColor || '#cbd5e1') + '"><div class="js-main">' + identity(row) + outcomeButtons(row) + tools(model, row) + '</div>';
+    if (row.sheet === 'rubric') {
+      html += '<div class="js-scoreline">' + rubricStrip(row.id, row.mine.form, row.mine.weapons, row.mine.spar, 'js-score') + passHtml(row, row.mine.total, row.mine.complete) + '</div>';
+    }
+    html += awardButtons(row);
+    html += extras(model, row);
     html += '</article>';
     return html;
+  }
+
+  function votesFor(model, row) {
+    var group = model.filter || '';
+    var bag = (model.sheet.tallies && (model.sheet.tallies[group] || (group ? null : model.sheet.tallies['']))) || {};
+    var out = {};
+    AWARDS.forEach(function (award) {
+      var list = bag[award.key] || [];
+      var found = list.filter(function (item) { return item.registrationId === row.id; })[0];
+      out[award.key] = found ? found.votes : 0;
+    });
+    return out;
+  }
+
+  function winnerButtons(model, row) {
+    var votes = votesFor(model, row);
+    return '<div class="js-awards">' + AWARDS.map(function (award) {
+      var on = winnersFor(model, award.key).some(function (item) { return item.registrationId === row.id; });
+      var count = votes[award.key] || 0;
+      return '<button type="button" class="js-win' + (on ? ' on' : '') + '" aria-pressed="' + (on ? 'true' : 'false') + '" aria-label="' + esc(award.label) + '" title="' + esc(award.label) + '" data-act="js-winner" data-id="' + esc(row.id) + '" data-award="' + award.key + '">' + esc(award.short) + (count ? '<em>' + count + '</em>' : '') + '</button>';
+    }).join('') + '</div>';
   }
 
   function summaryBar(model) {
@@ -332,89 +399,68 @@
     var title = group ? 'Final awards · ' + ((model.sheet.rankGroups || []).filter(function (item) { return item.key === group; })[0] || {}).label : 'Final awards · full session';
     var lines = AWARDS.map(function (award) {
       var names = winnersFor(model, award.key).map(function (row) { return row.name; });
-      return '<div class="js-award-line"><span>' + esc(award.label) + '</span><strong>' + esc(names.length ? names.join(', ') : '—') + '</strong></div>';
+      return '<div class="js-award-line"><span title="' + esc(award.label) + '">' + esc(award.short) + '</span><strong>' + esc(names.length ? names.join(', ') : '—') + '</strong></div>';
     }).join('');
-    return '<section class="js-summary"><h2>' + esc(title || 'Final awards') + '</h2>' + lines + '</section>';
+    return '<section class="js-summary"><h2>' + esc(title || 'Final awards') + '</h2><div class="js-award-grid">' + lines + '</div></section>';
   }
 
   function filters(model) {
     var current = model.filter || '';
-    var chips = '<button type="button" class="chip' + (current ? '' : ' on') + '" data-act="js-filter" data-group="">Full session</button>';
+    var chips = '<button type="button" class="js-chip' + (current ? '' : ' on') + '" data-act="js-filter" data-group="">All</button>';
     (model.sheet.rankGroups || []).forEach(function (group) {
-      chips += '<button type="button" class="chip' + (current === group.key ? ' on' : '') + '" data-act="js-filter" data-group="' + esc(group.key) + '">' + esc(group.label) + '</button>';
+      chips += '<button type="button" class="js-chip' + (current === group.key ? ' on' : '') + '" data-act="js-filter" data-group="' + esc(group.key) + '">' + esc(String(group.label || '').replace(/ Black Belt$/, '')) + '</button>';
     });
     return '<div class="js-filters">' + chips + '</div>';
   }
 
-  function headCard(model, row) {
-    if (row.sheet !== 'rubric') return '';
+  function groupHead(row) {
+    return '<h2 class="js-group"><i style="background:' + esc(row.beltColor || '#cbd5e1') + '"></i>' + esc(row.rankGroupLabel) + '</h2>';
+  }
+
+  function headRow(model, row) {
+    if (row.sheet !== 'rubric') {
+      return '<article class="js-row is-color is-head" style="--belt:' + esc(row.beltColor || '#cbd5e1') + '"><div class="js-main">' + identity(row) + '</div>' + winnerButtons(model, row) + '</article>';
+    }
     var draft = (model.drafts && model.drafts[row.id]) || {};
     var official = row.official;
     var formSel = draft.form != null ? draft.form : (official ? official.form : null);
     var weaponSel = draft.weapons != null ? draft.weapons : (official ? official.weapons : null);
     var sparSel = draft.spar != null ? draft.spar : (official ? official.spar : null);
     var judges = (row.judges || []).map(function (judge) {
-      return '<div class="js-judge"><strong>' + esc(judge.label) + '</strong><div class="meta">Form ' + (judge.form == null ? '—' : judge.form) + ' · Weapons ' + (judge.weapons == null ? '—' : judge.weapons) + ' · Sparring ' + (judge.spar == null ? '—' : judge.spar) + ' · Total ' + judge.total + '/10</div>' + (judge.note ? '<div class="meta">' + esc(judge.note) + '</div>' : '') + '</div>';
+      var score = (judge.form == null ? '—' : judge.form) + '·' + (judge.weapons == null ? '—' : judge.weapons) + '·' + (judge.spar == null ? '—' : judge.spar);
+      return '<span>' + esc(judge.label) + ' ' + score + (judge.note ? ' · ' + esc(judge.note) : '') + '</span>';
     }).join('');
     var average = row.average
-      ? '<button type="button" class="big primary" data-act="js-average" data-id="' + esc(row.id) + '">Use average ' + row.average.total + '/10</button>'
-      : '<p class="meta">Average waits until form, weapons, and sparring each have a score.</p>';
-    var officialLine = official
-      ? '<p><span class="badge ' + (official.passed ? 'ok' : 'bad') + '">Official ' + official.total + '/10 · ' + (official.mode === 'average' ? 'average' : 'override') + '</span></p>'
-      : '<p class="meta">No official score yet.</p>';
-    function overridePad(part, max, selected) {
-      var html = '';
-      for (var n = 0; n <= max; n++) {
-        html += '<button type="button" class="' + (selected === n ? 'on' : '') + '" data-act="js-override" data-id="' + esc(row.id) + '" data-part="' + part + '" data-value="' + n + '">' + n + '</button>';
-      }
-      return '<div class="js-pad">' + html + '</div>';
-    }
-    return '<article class="card js-card"><div class="js-who"><span class="js-dot" style="background:' + esc(row.beltColor || '#ddd') + '"></span><div class="js-who-main"><strong>' + esc(row.name) + '</strong><div class="meta">' + esc(row.rankName) + ' · pass ' + row.passMark + '/10</div></div></div>' +
-      judges + officialLine + average +
-      '<div class="js-block"><div class="js-label">Override form</div>' + overridePad('form', 4, formSel) + '</div>' +
-      '<div class="js-block"><div class="js-label">Override weapons</div>' + overridePad('weapons', 2, weaponSel) + '</div>' +
-      '<div class="js-block"><div class="js-label">Override sparring</div>' + overridePad('spar', 4, sparSel) + '</div></article>';
-  }
-
-  function tallyBlock(model) {
-    var group = model.filter || '';
-    var bag = (model.sheet.tallies && (model.sheet.tallies[group] || model.sheet.tallies[''])) || null;
-    if (!bag) return '';
-    return AWARDS.map(function (award) {
-      var rows = bag[award.key] || [];
-      var chosen = {};
-      winnersFor(model, award.key).forEach(function (row) { chosen[row.registrationId] = true; });
-      var list = rows.length ? rows.map(function (row) {
-        return '<button type="button" class="js-vote' + (chosen[row.registrationId] ? ' on' : '') + '" data-act="js-winner" data-id="' + esc(row.registrationId) + '" data-award="' + award.key + '"><span>' + esc(row.name) + '</span><strong>' + row.votes + '</strong></button>';
-      }).join('') : '<p class="quiet">No picks yet.</p>';
-      return '<div class="js-block"><div class="js-label">' + esc(award.label) + '</div>' + list + '</div>';
-    }).join('');
+      ? '<button type="button" class="js-avg" data-act="js-average" data-id="' + esc(row.id) + '">Use avg ' + row.average.total + '/10</button>'
+      : '<span class="js-meta">Avg waits</span>';
+    var officialHtml = official
+      ? '<span class="js-total ' + (official.passed ? 'ok' : 'bad') + '" title="Official ' + official.total + '/10 · ' + (official.mode === 'average' ? 'average' : 'override') + '">' + official.total + '/10</span>'
+      : '';
+    return '<article class="js-row is-rubric is-head" style="--belt:' + esc(row.beltColor || '#cbd5e1') + '"><div class="js-main">' + identity(row) + average + officialHtml + '</div>' +
+      (judges ? '<div class="js-judges">' + judges + '</div>' : '') +
+      '<div class="js-scoreline">' + rubricStrip(row.id, formSel, weaponSel, sparSel, 'js-override') + '</div>' +
+      winnerButtons(model, row) + '</article>';
   }
 
   function render(model) {
     var sheet = model.sheet;
     var view = model.view === 'head' && sheet.headJudge ? 'head' : 'judge';
-    var sync = model.queue > 0 ? '<span class="badge js-sync">Saved on this device · ' + model.queue + ' waiting</span>' : '';
-    var html = '<div class="js-sheet"><div class="js-top"><button type="button" class="textbtn" data-act="js-back">‹ Testing event</button><h1>' + esc(sheet.event.name) + '</h1><p class="lede">' + esc(sheet.event.testOn) + ' · tap to score. Promotion stays a separate confirm.</p>' + sync + '</div>';
+    var sync = model.queue > 0 ? '<span class="js-sync">Saved on this device · ' + model.queue + ' waiting</span>' : '';
+    var html = '<div class="js-sheet' + (view === 'head' ? ' is-head' : '') + '"><header class="js-top"><button type="button" class="js-back" data-act="js-back" aria-label="Testing event">‹</button><div class="js-heading"><h1>' + esc(sheet.event.name) + '</h1><span class="js-when">' + esc(shortDate(sheet.event.testOn)) + '</span></div>';
     if (sheet.headJudge) {
-      html += '<div class="js-switch"><button type="button" class="chip' + (view === 'judge' ? ' on' : '') + '" data-act="js-view" data-view="judge">My card</button><button type="button" class="chip' + (view === 'head' ? ' on' : '') + '" data-act="js-view" data-view="head">Head judge</button></div>';
+      html += '<div class="js-switch"><button type="button" class="js-chip' + (view === 'judge' ? ' on' : '') + '" data-act="js-view" data-view="judge">My card</button><button type="button" class="js-chip' + (view === 'head' ? ' on' : '') + '" data-act="js-view" data-view="head">Head judge</button></div>';
     }
+    html += sync + '</header>';
     html += filters(model);
-    if (view === 'head') {
-      html += summaryBar(model);
-      html += '<h2>Award votes</h2><p class="meta">Tap a name to set the winner. Tap another name to mark a tie. The bar above is what you read at the end.</p>' + tallyBlock(model);
-      var rubricCards = visibleRoster(model).map(function (row) { return headCard(model, row); }).join('');
-      html += '<h2>Official scores</h2>' + (rubricCards || '<p class="quiet">No black belts in this group.</p>');
-    } else {
-      var last = '';
-      visibleRoster(model).forEach(function (row) {
-        if (row.rankGroup !== last) {
-          html += '<h2 class="js-group-h">' + esc(row.rankGroupLabel) + '</h2>';
-          last = row.rankGroup;
-        }
-        html += studentCard(model, row);
-      });
-    }
+    if (view === 'head') html += summaryBar(model);
+    var last = '';
+    visibleRoster(model).forEach(function (row) {
+      if (row.rankGroup !== last) {
+        html += groupHead(row);
+        last = row.rankGroup;
+      }
+      html += view === 'head' ? headRow(model, row) : studentRow(model, row);
+    });
     html += '</div>';
     return html;
   }

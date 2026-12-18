@@ -69,7 +69,7 @@ test('roster follows the CRM ladder, then youngest to oldest, missing birth date
   assert.ok(compareRoster(rows[1], rows[2]) > 0);
 });
 
-test('color belts stay on recognition picks and black belts carry the pass mark', () => {
+test('color belts stay on recognition picks and only 1st degree and above carry the pass mark', () => {
   const yellow = placeRank({ programLabel: 'Taekwondo', rankLabel: 'Yellow' });
   assert.equal(yellow.sheet, 'color');
   assert.equal(yellow.blackBelt, false);
@@ -79,14 +79,37 @@ test('color belts stay on recognition picks and black belts carry the pass mark'
   assert.equal(toward.sheet, 'color');
   assert.equal(toward.canonicalId, 'songahm.red_decided');
   const candidate = placeRank({ programLabel: 'Taekwondo', rankLabel: 'Black Belt Recommended' });
-  assert.equal(candidate.sheet, 'rubric');
-  assert.equal(candidate.passMark, 7);
+  assert.equal(candidate.sheet, 'color');
+  assert.equal(candidate.blackBelt, false);
+  assert.equal(candidate.passMark, null);
   assert.equal(candidate.canonicalId, 'songahm.red_black');
+  const redBlack = placeRank({ canonicalId: 'songahm.red_black' });
+  assert.equal(redBlack.sheet, 'color');
+  assert.equal(redBlack.passMark, null);
+  const recommended = placeRank({ programCode: 'adp', rankLabel: '1st Degree Black Belt - R' });
+  assert.equal(recommended.canonicalId, 'songahm.red_black');
+  assert.equal(recommended.sheet, 'color');
+  assert.equal(recommended.passMark, null);
+  const decided = placeRank({ programCode: 'adp', rankLabel: '1st Degree Black Belt - D' });
+  assert.equal(decided.canonicalId, 'songahm.bb1');
+  assert.equal(decided.sheet, 'rubric');
+  assert.equal(decided.passMark, 8);
+  const looseRed = placeRank({ rankLabel: 'Red/Black' });
+  assert.equal(looseRed.sheet, 'color');
+  assert.equal(looseRed.passMark, null);
   const first = placeRank({ programLabel: 'Taekwondo', rankLabel: '1st Degree Black Belt' });
   assert.equal(first.sheet, 'rubric');
+  assert.equal(first.blackBelt, true);
   assert.equal(first.passMark, 8);
   const second = placeRank({ canonicalId: 'songahm.bb2' });
+  assert.equal(second.sheet, 'rubric');
   assert.equal(second.passMark, 8);
+  const third = placeRank({ canonicalId: 'songahm.bb3' });
+  assert.equal(third.sheet, 'rubric');
+  assert.equal(third.passMark, 8);
+  const looseDegree = placeRank({ rankLabel: '4th Degree Black Belt' });
+  assert.equal(looseDegree.sheet, 'rubric');
+  assert.equal(looseDegree.passMark, 8);
   assert.equal(isHeadJudge({ role: 'admin' }), true);
   assert.equal(isHeadJudge({ role: 'staff', platformRole: 'owner' }), true);
   assert.equal(isHeadJudge({ role: 'staff', platformRole: 'school_lead' }), true);
@@ -288,8 +311,14 @@ test('the score sheet route is recognized and the roster comes back rank then ag
   assert.equal(sheet.roster.find((row: { name: string }) => row.name === 'Noa Kim').missingDob, true);
   assert.equal(sheet.roster.find((row: { name: string }) => row.name === 'Ada Nguyen').sheet, 'color');
   assert.equal(sheet.roster.find((row: { name: string }) => row.name === 'Rae Cho').sheet, 'color');
-  assert.equal(sheet.roster.find((row: { name: string }) => row.name === 'Remy Cole').passMark, 7);
-  assert.equal(sheet.roster.find((row: { name: string }) => row.name === 'Sloane Peck').passMark, 8);
+  const remyRow = sheet.roster.find((row: { name: string }) => row.name === 'Remy Cole');
+  assert.equal(remyRow.sheet, 'color');
+  assert.equal(remyRow.blackBelt, false);
+  assert.equal(remyRow.passMark, null);
+  const sloaneRow = sheet.roster.find((row: { name: string }) => row.name === 'Sloane Peck');
+  assert.equal(sloaneRow.sheet, 'rubric');
+  assert.equal(sloaneRow.blackBelt, true);
+  assert.equal(sloaneRow.passMark, 8);
   assert.equal(sheet.headJudge, true);
   assert.equal((res.body as any).charged, false);
 });
@@ -315,28 +344,47 @@ test('judges score independently, color belts reject numbers, and outcomes do no
   assert.equal((ada.body as any).sheet.roster.find((row: { id: string }) => row.id === ids[ADA]).mine.topForm, true);
   assert.equal((ada.body as any).sheet.tallies, null);
 
-  await handleTestingEvents({
+  await assert.rejects(
+    () => handleTestingEvents({
+      method: 'PUT', parts: ['v1', 'testing-events', eventId, 'registrations', ids[REMY], 'judge'],
+      actor: coach, body: { form: 4, weapons: 2, spar: 2, topSparring: true }, pool, env: ON,
+    }),
+    (err: unknown) => err instanceof CrmError && err.code === 'color_belt',
+  );
+  const remyPick = await handleTestingEvents({
     method: 'PUT', parts: ['v1', 'testing-events', eventId, 'registrations', ids[REMY], 'judge'],
+    actor: coach, body: { topSparring: true, topAttitude: true, note: 'Strong kick' }, pool, env: ON,
+  });
+  const remyMine = (remyPick.body as any).sheet.roster.find((row: { id: string }) => row.id === ids[REMY]);
+  assert.equal(remyMine.sheet, 'color');
+  assert.equal(remyMine.passMark, null);
+  assert.equal(remyMine.mine.form, null);
+  assert.equal(remyMine.mine.topSparring, true);
+
+  await handleTestingEvents({
+    method: 'PUT', parts: ['v1', 'testing-events', eventId, 'registrations', ids[SLOANE], 'judge'],
     actor: coach, body: { form: 4, weapons: 2, spar: 2, topSparring: true }, pool, env: ON,
   });
   await handleTestingEvents({
-    method: 'PUT', parts: ['v1', 'testing-events', eventId, 'registrations', ids[REMY], 'judge'],
+    method: 'PUT', parts: ['v1', 'testing-events', eventId, 'registrations', ids[SLOANE], 'judge'],
     actor: lead, body: { form: 2, weapons: 2, spar: 4, topForm: true }, pool, env: ON,
   });
-  assert.equal(pool.marks.length, 3);
+  assert.equal(pool.marks.length, 4);
   const coachAgain = await handleTestingEvents({
-    method: 'PUT', parts: ['v1', 'testing-events', eventId, 'registrations', ids[REMY], 'judge'],
+    method: 'PUT', parts: ['v1', 'testing-events', eventId, 'registrations', ids[SLOANE], 'judge'],
     actor: coach, body: { form: 4, weapons: 2, spar: 3, topSparring: true }, pool, env: ON,
   });
-  assert.equal(pool.marks.filter((row: { testing_registration_id: string }) => row.testing_registration_id === ids[REMY]).length, 2);
+  assert.equal(pool.marks.filter((row: { testing_registration_id: string }) => row.testing_registration_id === ids[SLOANE]).length, 2);
   const headSheet = (await handleTestingEvents({
     method: 'GET', parts: ['v1', 'testing-events', eventId, 'score-sheet'], actor: lead, body: {}, pool, env: ON,
   })).body as any;
-  const remy = headSheet.sheet.roster.find((row: { id: string }) => row.id === ids[REMY]);
-  assert.deepEqual(remy.average, { form: 3, weapons: 2, spar: 4, total: 9 });
-  assert.equal(remy.judges.length, 2);
-  assert.equal(headSheet.sheet.tallies[''].sparring.find((row: { registrationId: string }) => row.registrationId === ids[REMY]).votes, 1);
-  assert.equal(coachAgain.body && (coachAgain.body as any).sheet.roster.find((row: { id: string }) => row.id === ids[REMY]).judges, null);
+  const sloane = headSheet.sheet.roster.find((row: { id: string }) => row.id === ids[SLOANE]);
+  assert.deepEqual(sloane.average, { form: 3, weapons: 2, spar: 4, total: 9 });
+  assert.equal(sloane.judges.length, 2);
+  assert.equal(sloane.passMark, 8);
+  assert.equal(headSheet.sheet.roster.find((row: { id: string }) => row.id === ids[REMY]).sheet, 'color');
+  assert.equal(headSheet.sheet.tallies[''].sparring.find((row: { registrationId: string }) => row.registrationId === ids[SLOANE]).votes, 1);
+  assert.equal(coachAgain.body && (coachAgain.body as any).sheet.roster.find((row: { id: string }) => row.id === ids[SLOANE]).judges, null);
 
   const passed = await handleTestingEvents({
     method: 'PATCH', parts: ['v1', 'testing-events', eventId, 'registrations', ids[ADA]],
@@ -376,11 +424,11 @@ test('head judge average and override upsert one CRM midterm, and a refresh will
   const lead = actor('staff', 'school_lead');
   const desk = actor('staff', 'front_desk');
   await handleTestingEvents({
-    method: 'PUT', parts: ['v1', 'testing-events', eventId, 'registrations', ids[REMY], 'judge'],
+    method: 'PUT', parts: ['v1', 'testing-events', eventId, 'registrations', ids[SLOANE], 'judge'],
     actor: coach, body: { form: 4, weapons: 2, spar: 2 }, pool, env: ON,
   });
   await handleTestingEvents({
-    method: 'PUT', parts: ['v1', 'testing-events', eventId, 'registrations', ids[REMY], 'judge'],
+    method: 'PUT', parts: ['v1', 'testing-events', eventId, 'registrations', ids[SLOANE], 'judge'],
     actor: lead, body: { form: 2, weapons: 2, spar: 4 }, pool, env: ON,
   });
   await assert.rejects(
@@ -397,27 +445,34 @@ test('head judge average and override upsert one CRM midterm, and a refresh will
     }),
     (err: unknown) => err instanceof CrmError && err.code === 'color_belt',
   );
+  await assert.rejects(
+    () => handleTestingEvents({
+      method: 'POST', parts: ['v1', 'testing-events', eventId, 'registrations', ids[REMY], 'official'],
+      actor: lead, body: { mode: 'average' }, pool, env: ON,
+    }),
+    (err: unknown) => err instanceof CrmError && err.code === 'color_belt',
+  );
   const averaged = await handleTestingEvents({
-    method: 'POST', parts: ['v1', 'testing-events', eventId, 'registrations', ids[REMY], 'official'],
+    method: 'POST', parts: ['v1', 'testing-events', eventId, 'registrations', ids[SLOANE], 'official'],
     actor: lead, body: { mode: 'average' }, pool, env: ON,
   });
   assert.equal(pool.midterms.length, 1);
   assert.equal(pool.midterms[0].source, 'crm');
   assert.equal(pool.midterms[0].total, 8);
-  assert.equal(pool.midterms[0].testing_registration_id, ids[REMY]);
+  assert.equal(pool.midterms[0].testing_registration_id, ids[SLOANE]);
   assert.equal(pool.midterms[0].superseded_at, null);
   assert.equal((averaged.body as any).entryHash, pool.midterms[0].entry_hash);
-  const official = (averaged.body as any).sheet.roster.find((row: { id: string }) => row.id === ids[REMY]).official;
+  const official = (averaged.body as any).sheet.roster.find((row: { id: string }) => row.id === ids[SLOANE]).official;
   assert.equal(official.mode, 'average');
   assert.equal(official.passed, true);
   const overridden = await handleTestingEvents({
-    method: 'POST', parts: ['v1', 'testing-events', eventId, 'registrations', ids[REMY], 'official'],
+    method: 'POST', parts: ['v1', 'testing-events', eventId, 'registrations', ids[SLOANE], 'official'],
     actor: actor('admin'), body: { mode: 'override', form: 4, weapons: 2, spar: 4 }, pool, env: ON,
   });
   assert.equal(pool.midterms.length, 1);
   assert.equal(pool.midterms[0].total, 10);
   assert.equal(pool.midterms[0].id, (overridden.body as any).midtermId);
-  assert.equal((overridden.body as any).sheet.roster.find((row: { id: string }) => row.id === ids[REMY]).official.mode, 'override');
+  assert.equal((overridden.body as any).sheet.roster.find((row: { id: string }) => row.id === ids[SLOANE]).official.mode, 'override');
   const gated = await handleTestingEvents({
     method: 'POST', parts: ['v1', 'testing-events', eventId, 'registrations', ids[SLOANE], 'official'],
     actor: lead, body: { mode: 'override', form: 4, weapons: 2, spar: 2 }, pool, env: { BELT_TESTING_ENABLED: '0' },
@@ -527,25 +582,50 @@ test('the touch sheet renders fake students and keeps a tap when the queue repla
   assert.ok(judgeHtml.indexOf('Remy Cole') < judgeHtml.indexOf('Sloane Peck'));
   assert.match(judgeHtml, /Age not on file/);
   assert.match(judgeHtml, /Top Traditional Form/);
-  assert.match(judgeHtml, /Passing 8\/7/);
+  assert.match(judgeHtml, /Top Black Belt Attitude/);
+  assert.match(judgeHtml, /title="Passing 9\/8"/);
+  assert.match(judgeHtml, />9\/10</);
   const ada = judgeHtml.split('Ben Ortiz')[0];
   assert.equal(ada.includes('Form 0'), false);
+  const remyCard = judgeHtml.split('Remy Cole')[1].split('Quinn Adler')[0];
+  assert.equal(remyCard.includes('data-part='), false);
+  assert.match(remyCard, /data-act="js-award"/);
+  const sloaneCard = judgeHtml.split('Sloane Peck')[1].split('Ellis Ward')[0];
+  assert.match(sloaneCard, /data-act="js-score" data-id="r-sloane" data-part="form"/);
+  assert.match(sloaneCard, /data-part="weapons"/);
+  assert.match(sloaneCard, /data-part="spar"/);
+  assert.equal(judgeHtml.includes('class="js-note"'), false);
+  const opened = api.applyTap(judge, { type: 'expand', id: 'r-remy' });
+  assert.match(api.render(opened), /class="js-note"/);
+  assert.match(api.render(opened), /Strong kick/);
+  const closed = api.applyTap(opened, { type: 'expand', id: 'r-remy' });
+  assert.equal(api.render(closed).includes('class="js-note"'), false);
   const picked = api.applyTap(judge, { type: 'award', id: 'r-ben', award: 'weapons' });
   assert.equal(picked.sheet.roster.find((row: { id: string }) => row.id === 'r-ben').mine.topWeapons, true);
   const scored = api.applyTap(picked, { type: 'score', id: 'r-ada', part: 'form', value: 4 });
   assert.equal(scored.sheet.roster.find((row: { id: string }) => row.id === 'r-ada').mine.form, null);
-  const remy = api.applyTap(scored, { type: 'score', id: 'r-remy', part: 'form', value: 1 });
-  assert.equal(remy.sheet.roster.find((row: { id: string }) => row.id === 'r-remy').mine.form, 1);
-  const passed = api.applyTap(remy, { type: 'outcome', id: 'r-ada', status: 'passed' });
+  const redBlack = api.applyTap(scored, { type: 'score', id: 'r-remy', part: 'form', value: 1 });
+  assert.equal(redBlack.sheet.roster.find((row: { id: string }) => row.id === 'r-remy').mine.form, null);
+  const degree = api.applyTap(redBlack, { type: 'score', id: 'r-sloane', part: 'form', value: 1 });
+  assert.equal(degree.sheet.roster.find((row: { id: string }) => row.id === 'r-sloane').mine.form, 1);
+  const passed = api.applyTap(degree, { type: 'outcome', id: 'r-ada', status: 'passed' });
   const adaRow = passed.sheet.roster.find((row: { id: string }) => row.id === 'r-ada');
   assert.equal(adaRow.status, 'passed');
   assert.equal(adaRow.promoted, false);
+  const asking = api.applyTap(passed, { type: 'confirm', id: 'r-ada' });
+  assert.equal(asking.confirmId, 'r-ada');
+  assert.equal(asking.sheet.roster.find((row: { id: string }) => row.id === 'r-ada').promoted, false);
+  assert.match(api.render(asking), /Confirm promotion/);
+  assert.match(api.render(asking), /Marking Passed does not promote/);
   const headHtml = api.render(api.sample({ view: 'head' }));
-  assert.match(headHtml, /pass 7\/10/);
+  assert.equal(headHtml.includes('pass 7/10'), false);
   assert.match(headHtml, /pass 8\/10/);
   assert.match(headHtml, /Final awards/);
   assert.match(headHtml, /Remy Cole, Sloane Peck/);
-  assert.match(headHtml, /Use average 8\/10/);
+  assert.match(headHtml, /Use avg 9\/10/);
+  assert.equal(headHtml.includes('data-act="js-override" data-id="r-remy"'), false);
+  assert.match(headHtml, /data-act="js-override" data-id="r-sloane"/);
+  assert.match(headHtml, /data-act="js-winner"/);
   api.enqueue({ key: 'judge:r-remy', body: { form: 1 } });
   api.enqueue({ key: 'judge:r-remy', body: { form: 4 } });
   const queued = api.readQueue();
