@@ -44,7 +44,15 @@ type Engine = typeof globalThis & {
     cycleCardHtml: (esc: (value: string) => string) => string;
     privateLessonClasses: (setting: unknown) => { ok: boolean; value: number; placeholder: boolean };
     requirementFor: (id: string) => { tournaments: string[]; notes: string | null } | null;
-    blackBeltEligibility: (input: Record<string, unknown>) => { eligible: boolean; points: number; pointsTarget: number; missing: string[] };
+    blackBeltEligibility: (input: Record<string, unknown>) => {
+      eligible: boolean;
+      points: number;
+      priorPoints?: number;
+      pointsTarget: number | null;
+      missing: string[];
+      status?: string;
+      grandfathered?: boolean;
+    };
     midtermScore: (row: Record<string, unknown>) => number;
     midtermPoints: (rows: Array<Record<string, unknown>>) => number;
     sampleBlackBeltProgress: (id: string) => { midterms: Array<Record<string, unknown>> };
@@ -328,7 +336,8 @@ test('a black belt who attended a rank-advancement event stays put until the mem
     progress: { midterms: [{ date: '2025-10-18', total: 8, note: 'Older total-only row' }], tournaments: [] },
   });
   assert.equal(blocked.eligible, false);
-  assert.equal(blocked.points, 8);
+  assert.equal(blocked.points, 0);
+  assert.equal(blocked.priorPoints, 8);
   assert.equal(blocked.pointsTarget, 36);
   assert.ok(blocked.missing.some(line => line.includes('36 midterm')));
   const event = api.applyEvent({

@@ -11,6 +11,7 @@
  * off and is not a Worker var.
  */
 import { createHash } from 'node:crypto';
+import { staffBlackBeltCard } from './black-belt-progression.ts';
 import { CrmError } from './errors.ts';
 import { findCardPayload } from './card-guard.ts';
 import { parseGymdeskRankLine } from './gymdesk-rank-line.ts';
@@ -590,33 +591,8 @@ export async function handleBlackBeltCard(input: {
     throw new CrmError(404, 'not_found', 'Not found.');
   }
   try {
-    const row = await input.pool.query(
-      `select p.bb_rank, p.canonical_rank_id, p.archived,
-              coalesce(sum(m.total) filter (where m.superseded_at is null), 0)::int as points,
-              max(m.midterm_on) filter (where m.superseded_at is null) as last_on,
-              count(m.id) filter (where m.superseded_at is null)::int as midterms
-         from black_belt_progress p
-         left join black_belt_midterms m on m.member_id = p.member_id
-        where p.member_id = $1
-        group by p.bb_rank, p.canonical_rank_id, p.archived`,
-      [id],
-    );
-    if (!row.rowCount) return { status: 200, body: { memberId: id, blackBelt: null } };
-    const found = row.rows[0];
-    return {
-      status: 200,
-      body: {
-        memberId: id,
-        blackBelt: {
-          rank: String(found.bb_rank),
-          canonicalRankId: found.canonical_rank_id == null ? null : String(found.canonical_rank_id),
-          archived: found.archived === true,
-          points: Number(found.points) || 0,
-          lastMidterm: found.last_on == null ? null : String(found.last_on).slice(0, 10),
-          midterms: Number(found.midterms) || 0,
-        },
-      },
-    };
+    const blackBelt = await staffBlackBeltCard(input.pool, id);
+    return { status: 200, body: { memberId: id, blackBelt } };
   } catch (err) {
     const code = (err as { code?: string }).code;
     if (code === '42P01' || code === '42703') {
