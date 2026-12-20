@@ -123,6 +123,7 @@ import { handlePublicEvents } from '../../src/event-links.ts';
 import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-registration.ts';
 import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booking.ts';
 import { handlePartyRsvp, handlePartyBooking, isPartyBookingPath, isStaffPartyListPath, listStaffPartyBookings } from '../../src/parties.ts';
+import { handlePartyFlowHttp } from '../../src/party-flow-http.ts';
 import { handlePublicJoin, isPublicJoinPath } from '../../src/join-pages.ts';
 import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath, handlePublicEnrollOtp, isPublicEnrollOtpPath } from '../../src/public-enroll.ts';
 import { handleFinanceSnapshot, handleWebsiteHandoff, isFinanceSnapshotPath, isWebsiteHandoffPath } from '../../src/website-handoff.ts';
@@ -490,6 +491,12 @@ export type CrmRuntimeEnv = {
   /** Comma-separated emails (and phone numbers, for outbound SMS) allowed while parked. */
   CRM_PARKED_ALLOWLIST?: string;
   CRM_TOKEN_SECRET?: string;
+  /**
+   * TinyURL API v2 token for goninja.live party links. Not provisioned and not
+   * listed in wrangler.jsonc. This is the only new secret the party flow needs.
+   * Absent: short links fall back to the public party page and no API call is made.
+   */
+  TINYURL_API_TOKEN?: string;
   FIREBASE_PROJECT_ID?: string;
   /** Optional build marker surfaced on `/v1/health` (never a secret). */
   CRM_BUILD_VERSION?: string;
@@ -941,6 +948,15 @@ export async function dispatchCrm(input: {
     // reading ONLY their own booking. The COMPLETE step is gated by PARTY_BOOKING_ENABLED
     // and, even on, records only a payment INTENT (charged stays false by a DB CHECK).
     if (isPartyBookingPath(parts)) {
+      const flow = await handlePartyFlowHttp({
+        method,
+        parts,
+        body: await readJson(),
+        search: url.searchParams,
+        env,
+        pool: pool as unknown as SqlPool,
+      });
+      if (flow) return flow;
       return await handlePartyBooking({
         method,
         parts,
@@ -2164,6 +2180,19 @@ export async function dispatchCrm(input: {
     // actor's Go Ninja schools. Never charges. Wired before /v1/parties/rsvp.
     if (isStaffPartyListPath(method, parts)) {
       return await listStaffPartyBookings(pool as unknown as SqlPool, actor, url.searchParams.get('locationId') || '');
+    }
+    if (method === 'GET' && parts[1] === 'parties' && parts[2] === 'roster') {
+      const roster = await handlePartyFlowHttp({
+        method,
+        parts,
+        body: {},
+        search: url.searchParams,
+        env,
+        pool: pool as unknown as SqlPool,
+        actor,
+      });
+      if (!roster) throw new CrmError(404, 'not_found', 'Roster not found.');
+      return roster;
     }
     if (parts[0] === 'v1' && parts[1] === 'parties' && parts[2] === 'rsvp') {
       return handlePartyRsvp({

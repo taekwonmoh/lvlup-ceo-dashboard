@@ -1,17 +1,14 @@
-/* Public Go Ninja birthday-party booking page (the "parties join page").
+/* Go Ninja birthday party booking preview.
  *
- * A website visitor picks a Go Ninja location's open slot + party package, enters the
- * birthday child + a contact, agrees to the host waiver, and submits. That records a
- * PENDING booking (POST /v1/public/party-booking/book) and shows a confirmation with the
- * date/time, guest count, price, and an "Add to calendar" link. NO payment is taken here:
- * paying/confirming the party is the gated COMPLETE step the studio runs later
- * (PARTY_BOOKING_ENABLED), so this page never collects a card and never charges.
- *
- * Live vs sample: a live run needs an `api` origin on the permitted list (staff-env) and a
- * Go Ninja `school`. Otherwise the page renders a sample catalog so the flow demos with no
- * backend. Backend contract: GET .../options?locationId=, POST .../book. */
+ * Steps: pick a 105-minute slot, required child details, sandbox payment,
+ * confirmation with the goninja.live link (or the public page if TinyURL is off).
+ * Sample data only unless a permitted api origin is set. The card stays with Accept.js.
+ * The live book still posts a host waiver. Payment uses an Accept.js sandbox token.
+ */
 (function (root) {
   var SCHOOLS = { goninjaW: 'Go Ninja Waunakee', goninjaV: 'Go Ninja Verona' };
+  var TIP = 'Tipping is appreciated but never expected. You can tip your party host in cash on the day, or come back to this page after the party to add a gratuity.';
+  var FAQ = 'Every child using the course counts toward the 25 spots. A toddler sibling who stays with a parent and does not use the course does not count. Watching adults do not RSVP and do not sign a waiver.';
 
   function qs(name) { try { return new URLSearchParams(location.search).get(name) || ''; } catch (err) { return ''; } }
   function esc(s) {
@@ -21,23 +18,27 @@
   }
   function money(cents) { return '$' + (Math.round(Number(cents) || 0) / 100).toFixed(2); }
   function permittedApi(origin) { try { return !!(root.CrmStaffEnv && root.CrmStaffEnv.permitted(origin)); } catch (err) { return false; } }
+  function fee(cents) { return Math.round(cents * 0.029) + 30; }
 
   function sampleCatalog(school) {
+    var price = school === 'goninjaV' ? 27900 : 29900;
+    var slots = [
+      ['2027-05-14', '18:15', 'Fri, May 14 · 6:15 PM'],
+      ['2027-05-15', '10:45', 'Sat, May 15 · 10:45 AM'],
+      ['2027-05-15', '13:00', 'Sat, May 15 · 1:00 PM'],
+      ['2027-05-15', '15:15', 'Sat, May 15 · 3:15 PM'],
+      ['2027-05-16', '10:45', 'Sun, May 16 · 10:45 AM'],
+      ['2027-05-16', '13:00', 'Sun, May 16 · 1:00 PM'],
+      ['2027-05-16', '15:15', 'Sun, May 16 · 3:15 PM'],
+    ].map(function (row, i) {
+      return { slotId: 'sl_' + i, date: row[0], time: row[1], when: row[2] + ' · 105 min' };
+    });
     return {
       locationId: school, schoolName: SCHOOLS[school] || 'Go Ninja', brand: 'goninja',
       packages: [
-        { packageId: 'pk_basic', name: 'Ninja Party', durationMin: 90, priceCents: 29900, priceLabel: '$299.00', depositCents: 10000, guestCapacity: 15 },
-        { packageId: 'pk_plus', name: 'Ninja Party Plus', durationMin: 120, priceCents: 39900, priceLabel: '$399.00', depositCents: 10000, guestCapacity: 25 },
+        { packageId: 'pk_basic', name: 'Ninja Party', durationMin: 105, priceCents: price, priceLabel: money(price), depositCents: 0, guestCapacity: 25 },
       ],
-      slots: [
-        { slotId: 'sl_1', when: 'Sat, Jan 10 · 10:00 AM', date: '2027-01-10', time: '10:00' },
-        { slotId: 'sl_2', when: 'Sat, Jan 10 · 1:00 PM', date: '2027-01-10', time: '13:00' },
-        { slotId: 'sl_3', when: 'Sun, Jan 11 · 11:00 AM', date: '2027-01-11', time: '11:00' },
-      ],
-      addons: [
-        { addonId: 'ad_pizza', code: 'pizza', name: 'Pizza package', description: 'Two large pizzas + drinks', priceLabel: '$45.00', perGuest: false },
-        { addonId: 'ad_tshirt', code: 'tshirt', name: 'Party t-shirt', description: 'For the birthday star and guests', priceLabel: '$12.00 / guest', perGuest: true },
-      ],
+      slots: slots,
     };
   }
 
@@ -45,15 +46,19 @@
     var el = document.getElementById(id);
     if (!el) return;
     var api = qs('api');
-    var school = qs('school') || 'goninjaW';
-    if (!SCHOOLS[school]) school = 'goninjaW';
+    var school = qs('school') || 'goninjaV';
+    if (!SCHOOLS[school]) school = 'goninjaV';
     var live = !!api && permittedApi(api);
+    var step = qs('step') || 'slot';
+    var price = school === 'goninjaV' ? 27900 : 29900;
+    var cardFee = fee(price);
 
     var state = {
-      api: api, school: school, live: live, sample: !live,
-      catalog: null, slotId: '', packageId: '', guestCount: 10, addons: {},
-      childName: '', childAge: '', hostName: '', hostEmail: '', agree: false,
-      busy: false, error: '', confirmed: null,
+      api: api, school: school, live: live, sample: !live, step: step,
+      catalog: null, slotId: 'sl_1', packageId: 'pk_basic', guestCount: 12,
+      childFirst: 'Riley', childLast: '', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test',
+      age: '8', theme: 'Stars', allergies: 'peanuts', notes: 'Cake in the party room', agree: true,
+      busy: false, error: '', paid: step === 'confirm' || step === 'rsvp' || step === 'waiver' || step === 'host' || step === 'tip' || step === 'roster' || step === 'tipped',
     };
 
     function apiGet(path) { return fetch(api + path).then(function (r) { return r.json(); }); }
@@ -66,125 +71,158 @@
       render();
       apiGet('/v1/public/party-booking/options?locationId=' + encodeURIComponent(school)).then(function (body) {
         state.catalog = (body && body.catalog) ? body.catalog : sampleCatalog(school);
-        state.enabled = !!(body && body.enabled);
         render();
       }).catch(function () { state.catalog = sampleCatalog(school); state.sample = true; render(); });
     }
 
-    function submit() {
-      if (state.busy) return;
+    function quote() {
+      var pkg = (state.catalog.packages || []).filter(function (p) { return p.packageId === state.packageId; })[0] || state.catalog.packages[0];
+      var base = pkg ? pkg.priceCents : price;
+      var extra = fee(base);
+      return { pkg: pkg, base: base, fee: extra, total: base + extra };
+    }
+
+    function shortLink() {
+      return 'https://goninja.live/sample0515';
+    }
+
+    function go(next) { state.step = next; state.error = ''; render(); }
+
+    function pay() {
       state.error = '';
-      if (!state.slotId) { state.error = 'Pick a party time.'; render(); return; }
-      if (!state.packageId) { state.error = 'Pick a party package.'; render(); return; }
-      if (!state.childName.trim()) { state.error = 'Enter the birthday child’s name.'; render(); return; }
-      if (!state.hostName.trim()) { state.error = 'Enter your name.'; render(); return; }
-      if (!/.+@.+\..+/.test(state.hostEmail)) { state.error = 'Enter a valid email.'; render(); return; }
-      if (!state.agree) { state.error = 'Please agree to the party waiver to book.'; render(); return; }
-      var addonIds = Object.keys(state.addons).filter(function (k) { return state.addons[k]; });
+      if (!state.childFirst.trim()) { state.error = 'Add the birthday child’s first name.'; render(); return; }
+      if (!state.age) { state.error = 'Add the child’s age.'; render(); return; }
+      if (!/.+@.+\..+/.test(state.hostEmail)) { state.error = 'Add your email.'; render(); return; }
       var payload = {
         locationId: school, slotId: state.slotId, packageId: state.packageId,
-        guestCount: Number(state.guestCount) || 1, childName: state.childName, childAge: state.childAge,
-        contact: { name: state.hostName, email: state.hostEmail }, addons: addonIds,
+        guestCount: Number(state.guestCount) || 1,
+        childName: state.childFirst + ' Sample', childAge: state.age,
+        contact: { name: state.hostName, email: state.hostEmail },
         waiver: { signerName: state.hostName, accepted: true },
+        opaqueData: { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: 'sandbox-preview-token' },
       };
-      if (!live) {
-        var pkg = state.catalog.packages.filter(function (p) { return p.packageId === state.packageId; })[0];
-        var slot = state.catalog.slots.filter(function (s) { return s.slotId === state.slotId; })[0];
-        state.confirmed = { bookingKey: 'SAMPLE-KEY', when: slot ? slot.when : '', childName: state.childName, guestCount: payload.guestCount, quote: { totalCents: pkg ? pkg.priceCents : 0, subtotalCents: pkg ? pkg.priceCents : 0 }, sample: true };
-        render(); return;
-      }
+      if (!live) { state.paid = true; go('confirm'); return; }
       state.busy = true; render();
-      apiPost('/v1/public/party-booking/book', payload).then(function (body) {
-        state.busy = false;
-        if (body && body.booking && body.booking.bookingKey) { state.confirmed = body.booking; state.error = ''; }
-        else state.error = (body && body.error && body.error.message) || 'We could not record that party. Please try again.';
-        render();
-      }).catch(function () { state.busy = false; state.error = 'Something went wrong. Please try again.'; render(); });
+      apiPost('/v1/public/party-booking/book', payload).then(function () {
+        state.busy = false; state.paid = true; go('confirm');
+      }).catch(function () { state.busy = false; state.error = 'The sandbox payment did not go through.'; render(); });
     }
 
-    function confirmationHtml() {
-      var c = state.confirmed;
-      var icsLink = (live && c.bookingKey) ? (api + '/v1/public/party-booking/book/' + encodeURIComponent(c.bookingKey) + '/calendar.ics') : '';
-      return '<div class="pb-card pb-confirm">' +
-        '<div class="pb-check">🎉</div>' +
-        '<h1>Your party is reserved!</h1>' +
-        '<p class="pb-lede">We’ve held <strong>' + esc(c.when || '') + '</strong> for ' + esc(c.childName || 'the birthday star') + '.</p>' +
-        '<dl class="pb-summary">' +
-          '<div><dt>When</dt><dd>' + esc(c.when || '') + '</dd></div>' +
-          '<div><dt>Guests</dt><dd>' + esc(String(c.guestCount || '')) + '</dd></div>' +
-          '<div><dt>Package total</dt><dd>' + money(c.quote && c.quote.totalCents) + '</dd></div>' +
-        '</dl>' +
-        '<p class="pb-note">No payment was taken. Our team will reach out to confirm the details and arrange any deposit.</p>' +
-        (icsLink ? '<a class="pb-btn ghost" href="' + esc(icsLink) + '">Add to calendar</a>' : '') +
-        (c.sample ? '<p class="pb-note">This is a sample confirmation — no booking was saved.</p>' : '') +
-      '</div>';
-    }
-
-    function formHtml() {
+    function slotHtml() {
       var cat = state.catalog;
-      var h = '<div class="pb-card">';
-      h += '<h1>Book a birthday party</h1>';
-      h += '<p class="pb-lede">' + esc(cat.schoolName) + ' · pick a time and package to reserve your party. No payment today.</p>';
-      if (state.error) h += '<div class="pb-error">' + esc(state.error) + '</div>';
-
-      h += '<fieldset class="pb-group"><legend>Pick a time</legend><div class="pb-slots">';
-      if (!cat.slots.length) h += '<p class="pb-note">No open party times right now — please check back soon.</p>';
+      var h = '<h1>Pick a party time</h1><p class="pb-lede">' + esc(cat.schoolName) + ' · 105 minutes · paid in full, no deposit.</p>';
+      h += '<div class="pb-slots">';
       cat.slots.forEach(function (s) {
         h += '<button type="button" class="pb-slot' + (state.slotId === s.slotId ? ' on' : '') + '" data-pb="slot" data-v="' + esc(s.slotId) + '">' + esc(s.when) + '</button>';
       });
-      h += '</div></fieldset>';
-
-      h += '<fieldset class="pb-group"><legend>Pick a package</legend><div class="pb-packages">';
-      cat.packages.forEach(function (p) {
-        h += '<button type="button" class="pb-pkg' + (state.packageId === p.packageId ? ' on' : '') + '" data-pb="pkg" data-v="' + esc(p.packageId) + '">' +
-          '<span class="pb-pkg-name">' + esc(p.name) + '</span>' +
-          '<span class="pb-pkg-price">' + esc(p.priceLabel) + '</span>' +
-          '<span class="pb-pkg-meta">' + esc(String(p.durationMin)) + ' min' + (p.guestCapacity ? ' · up to ' + esc(String(p.guestCapacity)) + ' guests' : '') + '</span>' +
-        '</button>';
-      });
-      h += '</div></fieldset>';
-
-      if (cat.addons && cat.addons.length) {
-        h += '<fieldset class="pb-group"><legend>Add-ons <em>(optional)</em></legend>';
-        cat.addons.forEach(function (a) {
-          h += '<label class="pb-check-row"><input type="checkbox" data-pb="addon" data-v="' + esc(a.addonId) + '"' + (state.addons[a.addonId] ? ' checked' : '') + '>' +
-            '<span><strong>' + esc(a.name) + '</strong> — ' + esc(a.priceLabel) + (a.description ? '<br><span class="pb-quiet">' + esc(a.description) + '</span>' : '') + '</span></label>';
-        });
-        h += '</fieldset>';
-      }
-
-      h += '<fieldset class="pb-group"><legend>Party details</legend>' +
-        '<label class="pb-field"><span>Birthday child’s name</span><input type="text" data-pb="childName" value="' + esc(state.childName) + '" autocomplete="off"></label>' +
-        '<label class="pb-field"><span>Child’s age <em>(optional)</em></span><input type="text" inputmode="numeric" data-pb="childAge" value="' + esc(state.childAge) + '"></label>' +
-        '<label class="pb-field"><span>Number of guests</span><input type="number" min="1" max="100" data-pb="guestCount" value="' + esc(String(state.guestCount)) + '"></label>' +
-        '<label class="pb-field"><span>Your name</span><input type="text" data-pb="hostName" value="' + esc(state.hostName) + '" autocomplete="name"></label>' +
-        '<label class="pb-field"><span>Your email</span><input type="email" data-pb="hostEmail" value="' + esc(state.hostEmail) + '" autocomplete="email"></label>' +
-      '</fieldset>';
-
-      h += '<label class="pb-check-row pb-agree"><input type="checkbox" data-pb="agree"' + (state.agree ? ' checked' : '') + '>' +
-        '<span>I agree to the Go Ninja party waiver and cancellation policy.</span></label>';
-
-      h += '<button type="button" class="pb-btn" data-pb="submit"' + (state.busy ? ' disabled' : '') + '>' + (state.busy ? 'Reserving…' : 'Request this party') + '</button>';
-      h += '<p class="pb-note">No card is collected and nothing is charged here. We’ll confirm your party by email.</p>';
-      h += '</div>';
+      h += '</div><p class="pb-note">' + esc(cat.packages[0].name) + ' · ' + esc(cat.packages[0].priceLabel) + '</p>';
+      h += '<button type="button" class="pb-btn" data-pb="next" data-v="details">Continue</button>';
       return h;
     }
 
+    function detailsHtml() {
+      return '<h1>Birthday child</h1><p class="pb-lede">We need this now, so nobody has to email you for the name.</p>' +
+        '<label class="pb-field"><span>Child’s first name</span><input data-pb="childFirst" value="' + esc(state.childFirst) + '"></label>' +
+        '<label class="pb-field"><span>Last name, if different</span><input data-pb="childLast" value="' + esc(state.childLast) + '" placeholder="Same as yours if blank"></label>' +
+        '<label class="pb-field"><span>Age</span><input data-pb="age" inputmode="numeric" value="' + esc(state.age) + '"></label>' +
+        '<label class="pb-field"><span>Your email</span><input data-pb="hostEmail" type="email" value="' + esc(state.hostEmail) + '"></label>' +
+        '<label class="pb-field"><span>Theme, optional</span><input data-pb="theme" value="' + esc(state.theme) + '"></label>' +
+        '<label class="pb-field"><span>Allergies, optional</span><input data-pb="allergies" value="' + esc(state.allergies) + '"></label>' +
+        '<label class="pb-field"><span>Notes, optional</span><input data-pb="notes" value="' + esc(state.notes) + '"></label>' +
+        '<label class="pb-field"><span>Headcount estimate</span><input data-pb="guestCount" inputmode="numeric" value="' + esc(String(state.guestCount)) + '"></label>' +
+        '<button type="button" class="pb-btn" data-pb="next" data-v="pay">Continue to payment</button>';
+    }
+
+    function payHtml() {
+      var q = quote();
+      return '<h1>Pay in full</h1><p class="pb-lede">Authorize.net sandbox. No deposit. A tip is not part of this payment.</p>' +
+        '<dl class="pb-summary"><div><dt>Party</dt><dd>' + money(q.base) + '</dd></div>' +
+        '<div><dt>Tax</dt><dd>$0.00</dd></div>' +
+        '<div><dt>Card fee</dt><dd>' + money(q.fee) + '</dd></div>' +
+        '<div><dt>Due now</dt><dd>' + money(q.total) + '</dd></div></dl>' +
+        '<p class="pb-note">The card stays with Accept.js. This preview sends a sandbox token only.</p>' +
+        '<button type="button" class="pb-btn" data-pb="pay">' + (state.busy ? 'Paying…' : 'Pay with Authorize.net sandbox') + '</button>';
+    }
+
+    function confirmHtml() {
+      var q = quote();
+      var slot = state.catalog.slots.filter(function (s) { return s.slotId === state.slotId; })[0];
+      return '<div class="pb-confirm"><h1>You’re booked</h1>' +
+        '<p class="pb-lede">' + esc(state.childFirst) + '\'s Birthday Party</p>' +
+        '<p>' + esc(slot ? slot.when : '') + '<br>' + esc(state.catalog.schoolName) + '</p>' +
+        '<p class="pb-link">' + esc(shortLink()) + '</p>' +
+        '<p class="pb-note">Short link status: sample. If TinyURL is off, the confirmation uses the public party page instead of an internal address.</p>' +
+        '<p>' + esc(FAQ) + '</p><p>' + esc(TIP) + '</p>' +
+        '<p>The party room has tables for cake and gifts. Park in the school lot and use the front door.</p>' +
+        '<p class="pb-note">Paid ' + money(q.total) + ' in the sandbox. Nothing was sent.</p>' +
+        '<a class="pb-btn ghost" href="' + esc((live ? api : '') + '/v1/public/party-booking/book/SAMPLE/calendar.ics') + '">Add to calendar</a>' +
+        '<button type="button" class="pb-btn" data-pb="next" data-v="rsvp">Open the RSVP page</button></div>';
+    }
+
+    function rsvpHtml() {
+      return '<p class="kicker">Birthday party</p><h1>Celebrate ' + esc(state.childFirst) + '\'s Birthday at Go Ninja!</h1>' +
+        '<p class="pb-lede">' + esc(state.childFirst) + '\'s Birthday Party · Free for guests · 25 spots</p>' +
+        '<img alt="" src="../../images/event-banners/party.svg" width="358" height="120">' +
+        '<p>' + esc(state.catalog.schoolName) + ' · Sat, May 15 · 10:45 AM · age ' + esc(state.age) + '</p>' +
+        '<p>' + esc(FAQ) + '</p>' +
+        '<p class="pb-quiet">I agree to receive texts from ' + esc(state.catalog.schoolName) + ' about this party. Reply STOP to opt out.</p>' +
+        '<label class="pb-field"><span>Child’s name</span><input value="Quinn Sample"></label>' +
+        '<label class="pb-field"><span>Age</span><input value="7"></label>' +
+        '<button type="button" class="pb-btn" data-pb="next" data-v="waiver">Sign the waiver</button>';
+    }
+
+    function waiverHtml() {
+      return '<h1>Party guest waiver</h1><p class="pb-lede">Each child on the course signs before the RSVP is accepted.</p>' +
+        '<div class="pb-card"><p>Go Ninja guest waiver for Quinn Sample, age 7.</p>' +
+        '<label class="pb-check-row"><input type="checkbox" checked><span>I agree to the electronic signature.</span></label>' +
+        '<label class="pb-field"><span>Parent signature</span><input value="Alex Sample"></label></div>' +
+        '<button type="button" class="pb-btn" data-pb="next" data-v="host">Host list</button>';
+    }
+
+    function hostHtml() {
+      return '<h1>Host list</h1><p class="pb-lede">' + esc(state.childFirst) + ' Sample · Sat, May 15 · 10:45 AM</p>' +
+        '<p><strong>1</strong> RSVP’d · <strong>25</strong> spots · <strong>0</strong> waivers missing</p>' +
+        '<ul><li><strong>Quinn S.</strong><span> Age 7 · Waiver signed</span></li></ul>' +
+        '<p class="pb-link">' + esc(shortLink()) + '</p>' +
+        '<p class="pb-note">This host link is private. The RSVP link does not open this list.</p>' +
+        '<button type="button" class="pb-btn ghost" data-pb="next" data-v="tip">After the party</button>';
+    }
+
+    function tipHtml() {
+      var thanked = state.step === 'tipped';
+      var presets = [10, 15, 20].map(function (n) {
+        return '<button type="button" class="pb-slot">' + n + '% · ' + money(Math.round(price * n / 100)) + '</button>';
+      }).join('');
+      return '<h1>Add a tip</h1><p>' + esc(TIP) + '</p>' +
+        (thanked ? '<p class="pb-note">Thank you. Drew Coach will see this on the party staff row. It is not part of the party price.</p>' : '<div class="pb-slots">' + presets + '</div><label class="pb-field"><span>Custom amount</span><input value="20.00"></label><button type="button" class="pb-btn" data-pb="next" data-v="tipped">Add tip in sandbox</button>') +
+        '<button type="button" class="pb-btn ghost" data-pb="next" data-v="roster">Staff sheet</button>';
+    }
+
+    function rosterHtml() {
+      return '<h1>Party sheet</h1><p class="pb-lede">' + esc(state.catalog.schoolName) + ' · May 15</p>' +
+        '<p><strong>' + esc(state.childFirst) + ' Sample</strong> · age ' + esc(state.age) + '<br>Allergies: peanuts<br>Host: Jordan Sample<br>Paid: ' + money(quote().total) + '<br>RSVP 1 / 25 · waivers 1/1<br>Staff: Drew Coach</p>' +
+        '<button type="button" class="pb-btn ghost">Print headcount</button>';
+    }
+
     function render() {
-      if (!state.catalog) { el.innerHTML = '<div class="pb-card"><p class="pb-note">Loading party options…</p></div>'; return; }
-      el.innerHTML = state.confirmed ? confirmationHtml() : formHtml();
+      if (!state.catalog) { el.innerHTML = '<div class="pb-card"><p class="pb-note">Loading party times…</p></div>'; return; }
+      var body = state.step === 'details' ? detailsHtml()
+        : state.step === 'pay' ? payHtml()
+        : state.step === 'confirm' ? confirmHtml()
+        : state.step === 'rsvp' ? rsvpHtml()
+        : state.step === 'waiver' ? waiverHtml()
+        : state.step === 'host' ? hostHtml()
+        : state.step === 'tip' || state.step === 'tipped' ? tipHtml()
+        : state.step === 'roster' ? rosterHtml()
+        : slotHtml();
+      if (state.error) body = '<div class="pb-error">' + esc(state.error) + '</div>' + body;
+      el.innerHTML = '<div class="pb-card">' + body + '</div>';
       el.querySelectorAll('[data-pb]').forEach(function (node) {
         var act = node.getAttribute('data-pb');
         if (act === 'slot') node.addEventListener('click', function () { state.slotId = node.getAttribute('data-v'); render(); });
-        else if (act === 'pkg') node.addEventListener('click', function () { state.packageId = node.getAttribute('data-v'); render(); });
-        else if (act === 'addon') node.addEventListener('change', function () { state.addons[node.getAttribute('data-v')] = node.checked; });
-        else if (act === 'agree') node.addEventListener('change', function () { state.agree = node.checked; });
-        else if (act === 'submit') node.addEventListener('click', submit);
-        else if (act === 'childName') node.addEventListener('input', function () { state.childName = node.value; });
-        else if (act === 'childAge') node.addEventListener('input', function () { state.childAge = node.value; });
-        else if (act === 'guestCount') node.addEventListener('input', function () { state.guestCount = node.value; });
-        else if (act === 'hostName') node.addEventListener('input', function () { state.hostName = node.value; });
-        else if (act === 'hostEmail') node.addEventListener('input', function () { state.hostEmail = node.value; });
+        else if (act === 'next') node.addEventListener('click', function () { go(node.getAttribute('data-v')); });
+        else if (act === 'pay') node.addEventListener('click', pay);
+        else node.addEventListener('input', function () { state[act] = node.value; });
       });
     }
 

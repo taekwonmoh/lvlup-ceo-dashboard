@@ -781,21 +781,25 @@
   // live worker answers, and whenever it can't be reached (the usual preview path).
   function samplePartyCatalog(loc) {
     var school = LOCS.filter(function (row) { return row.id === loc; })[0];
-    var slotDays = ['2027-05-15', '2027-05-16', '2027-05-22', '2027-05-29', '2027-06-05'];
-    var times = ['11:00', '14:00'];
-    var slots = [];
-    slotDays.forEach(function (day) {
-      times.forEach(function (time, i) {
-        slots.push({
-          slotId: loc + '-slot-' + day + '-' + i,
-          locationId: loc,
-          date: day,
-          time: time,
-          when: partyWhen(day, time),
-          startsAt: day + 'T' + time + ':00-05',
-          endsAt: day + 'T' + (time === '11:00' ? '13:00' : '16:00') + ':00-05',
-        });
-      });
+    var clock = [
+      ['2027-05-14', '18:15'],
+      ['2027-05-15', '10:45'],
+      ['2027-05-15', '13:00'],
+      ['2027-05-15', '15:15'],
+      ['2027-05-16', '10:45'],
+      ['2027-05-16', '13:00'],
+      ['2027-05-16', '15:15'],
+    ];
+    var slots = clock.map(function (row, i) {
+      return {
+        slotId: loc + '-slot-' + row[0] + '-' + i,
+        locationId: loc,
+        date: row[0],
+        time: row[1],
+        when: partyWhen(row[0], row[1]) + ' · 105 min',
+        startsAt: row[0] + 'T' + row[1] + ':00-05',
+        endsAt: row[0] + 'T' + row[1] + ':00-05',
+      };
     });
     return {
       locationId: loc,
@@ -803,7 +807,7 @@
       brand: 'goninja',
       slots: slots,
       packages: [
-        { packageId: loc + '-pkg-ninja', name: 'Ninja Party', durationMin: 90, priceCents: 29900, priceLabel: money(29900), depositCents: 7500, guestCapacity: 15 },
+        { packageId: loc + '-pkg-ninja', name: 'Ninja Party', durationMin: 105, priceCents: loc === 'goninjaV' ? 27900 : 29900, priceLabel: money(loc === 'goninjaV' ? 27900 : 29900), depositCents: 0, guestCapacity: 25 },
         { packageId: loc + '-pkg-plus', name: 'Ninja Party Plus', durationMin: 120, priceCents: 39900, priceLabel: money(39900), depositCents: 10000, guestCapacity: 20 },
         { packageId: loc + '-pkg-ult', name: 'Ultimate Ninja Party', durationMin: 120, priceCents: 49900, priceLabel: money(49900), depositCents: 12500, guestCapacity: 25 },
       ],
@@ -1010,10 +1014,10 @@
 
   function partyCheckoutStep() {
     return '<div class="section"><h2>Checkout</h2>' +
-      '<p class="meta">This is a preview — <strong>nothing is charged</strong> and no card is collected. Completing records a preview reservation only.</p>' +
+      '<p class="meta">Pay in full with the Authorize.net sandbox. No deposit. A tip is not collected on this step.</p>' +
       partyCartLines(true) +
-      '<div class="preview-pay"><strong>Payment</strong>' +
-      '<p class="meta">Card payment is disabled in this preview. You\'ll settle the balance with the studio when the party is confirmed.</p></div>' +
+      '<div class="preview-pay"><strong>Sandbox payment</strong>' +
+      '<p class="meta">Accept.js keeps the card. This preview sends a sandbox token only.</p></div>' +
       (state.party.error ? '<p class="error">' + esc(state.party.error) + '</p>' : '') + '</div>';
   }
 
@@ -1087,7 +1091,9 @@
       '<p class="fine">Invoice ' + esc(done.invoiceNumber) + ' · ' + esc(done.host) + '</p>' +
       lines +
       '<div class="total"><span>Total</span><strong>' + esc(money(done.totalCents)) + '</strong></div>' +
-      '<p class="fine">This is a preview receipt summary. No charge was made.</p></div>' +
+      '<p>https://goninja.live/sample0515</p>' +
+      '<p class="fine">Tipping is appreciated but never expected. You can tip your party host in cash on the day, or come back to this page after the party to add a gratuity.</p>' +
+      '<p class="fine">Sandbox receipt. Nothing was sent.</p></div>' +
       '<button type="button" class="btn ghost" data-act="party-start-over">Book another party</button></div>';
   }
 

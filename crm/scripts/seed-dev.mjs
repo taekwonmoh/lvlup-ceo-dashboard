@@ -84,8 +84,8 @@ console.log('matched active/hold:', result.matched ?? '(see summary)');
 // an existing DB does not duplicate. Nothing here is a booking or a charge.
 async function seedPartyCatalog() {
   const PACKAGES = [
-    { name: 'Ninja Warrior Party', durationMin: 90, priceCents: 29900, depositCents: 5000, guestCapacity: 15 },
-    { name: 'Ninja Deluxe Party', durationMin: 120, priceCents: 39900, depositCents: 7500, guestCapacity: 25 },
+    { name: 'Ninja Party', durationMin: 105, priceCents: null, depositCents: 0, guestCapacity: 25 },
+    { name: 'Ninja Deluxe Party', durationMin: 105, priceCents: 39900, depositCents: 0, guestCapacity: 25 },
   ];
   // Upcoming Saturdays + Sundays, two time blocks each, for ~4 weeks.
   function weekendSlots(fromDays, weeks) {
@@ -95,11 +95,10 @@ async function seedPartyCatalog() {
     for (let d = fromDays; d < fromDays + weeks * 7; d += 1) {
       const day = new Date(base.getTime() + d * 86400000);
       const dow = day.getUTCDay(); // 0 Sun .. 6 Sat
-      if (dow !== 0 && dow !== 6) continue;
+      if (dow !== 0 && dow !== 5 && dow !== 6) continue;
       const iso = day.toISOString().slice(0, 10);
-      for (const start of ['11:00', '14:00']) {
-        out.push({ iso, start });
-      }
+      const starts = dow === 5 ? ['18:15'] : ['10:45', '13:00', '15:15'];
+      for (const start of starts) out.push({ iso, start });
     }
     return out;
   }
@@ -111,7 +110,7 @@ async function seedPartyCatalog() {
       await pool.query(
         `insert into party_packages (location_id, name, duration_min, price_cents, deposit_cents, active, brand, guest_capacity)
          values ($1,$2,$3,$4,$5,true,'goninja',$6)`,
-        [loc, p.name, p.durationMin, p.priceCents, p.depositCents, p.guestCapacity],
+        [loc, p.name, p.durationMin, p.priceCents == null ? (loc === 'goninjaV' ? 27900 : 29900) : p.priceCents, p.depositCents, p.guestCapacity],
       );
     }
     for (const s of slots) {

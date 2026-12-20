@@ -1795,9 +1795,10 @@
           ui.partyStep = 1;
           ui.party = { locationId: '', date: '', time: '', packageId: '', slotId: '', guestCount: 0, addons: [], clientKey: '', waiverOk: false };
           ui.partyCatalogLive = null;
-          toast('ok', completed
+          var tipLine = ' Tipping is appreciated but never expected. You can tip your party host in cash on the day, or come back to this page after the party to add a gratuity.';
+          toast('ok', (completed
             ? 'Party booked (preview). Nothing was charged.'
-            : 'Party held. The school will confirm and arrange payment. Nothing was charged.');
+            : 'Party held. The school will confirm and arrange payment. Nothing was charged.') + tipLine);
           render();
         });
     });
