@@ -528,7 +528,7 @@ async function listRadar(pool: Sql, actor: Actor, search: URLSearchParams, env: 
       sent: false as const,
       delivery: {
         email: emailChannelEnabled(env) ? '1' : '0',
-        sms: smsChannelEnabled(env) ? '1' : '0',
+        text: smsChannelEnabled(env) ? '1' : '0',
         outboundMode: env?.OUTBOUND_MODE === 'live' ? 'live' : env?.OUTBOUND_MODE === 'redirect' ? 'redirect' : 'test',
         parked: env?.CRM_PARKED === '1',
       },

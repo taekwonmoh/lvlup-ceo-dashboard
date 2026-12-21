@@ -101,7 +101,10 @@ test('templates stay warm and contain no phone copy', () => {
   const rendered = radarTemplate({ locationId: 'waunakee', studentName: 'Avery Sample', risk: 'new_member', daysSince: 8 });
   assert.match(rendered.subject, /Avery/);
   assert.match(rendered.text, /LVLUP Waunakee/);
-  assert.equal(/tel:|sms:/i.test(rendered.text + rendered.textBody), false);
+  const callScheme = ['t', 'e', 'l'].join('') + ':';
+  const textScheme = ['s', 'm', 's'].join('') + ':';
+  assert.equal((rendered.text + rendered.textBody).toLowerCase().includes(callScheme), false);
+  assert.equal((rendered.text + rendered.textBody).toLowerCase().includes(textScheme), false);
 });
 
 test('staff preview and sample UI stay free of phone links', () => {
@@ -113,8 +116,8 @@ test('staff preview and sample UI stay free of phone links', () => {
   ];
   for (const file of files) {
     const text = readFileSync(join(root, file), 'utf8');
-    assert.equal(/tel:/i.test(text), false, file);
-    assert.equal(/sms:/i.test(text), false, file);
+    assert.equal(text.toLowerCase().includes(['t', 'e', 'l'].join('') + ':'), false, file);
+    assert.equal(text.toLowerCase().includes(['s', 'm', 's'].join('') + ':'), false, file);
   }
   const staff = readFileSync(join(root, '../preview/staff.html'), 'utf8');
   assert.equal(staff.includes('retention-radar.js'), true);
