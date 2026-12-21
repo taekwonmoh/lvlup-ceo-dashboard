@@ -105,6 +105,7 @@ import { handleGymdeskImport, isGymdeskImportPath } from '../../src/gymdesk-impo
 import { handleGymdeskClassImport, isGymdeskClassImportPath } from '../../src/gymdesk-class-import.ts';
 import { handleGymdeskHistoryImport, isGymdeskHistoryImportPath } from '../../src/gymdesk-history-import.ts';
 import { handleRosterAlerts, isRosterAlertsPath } from '../../src/roster-alerts.ts';
+import { handleRetentionRadar, isRetentionRadarPath } from '../../src/retention-radar.ts';
 import { handleContent, isContentPath } from '../../src/content-library.ts';
 import { handleTestingEvents, isTestingEventsPath } from '../../src/belt-testing.ts';
 import { handleConciergeConfig, handleConciergeHandle, isConciergeConfigPath, isConciergeHandlePath } from '../../src/concierge.ts';
@@ -1640,6 +1641,20 @@ export async function dispatchCrm(input: {
     // Nothing to gate — it writes nothing and reads only data staff already see.
     if (isRosterAlertsPath(method, parts)) {
       return await handleRosterAlerts({ actor, search: url.searchParams, pool: pool as unknown as SqlPool });
+    }
+    // Retention Radar: quiet students, new-member drop-off, hold returns.
+    // Reads existing check-ins, holds, and notes. Message sends reuse the
+    // outbound flags and stay off unless those flags are on. No new Worker var.
+    if (isRetentionRadarPath(method, parts)) {
+      return await handleRetentionRadar({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
     }
     // GymDesk roster migration importer: bring a GymDesk export (families + members) into
     // the CRM, idempotently via external_ids. Admin only. dryRun previews (ungated, writes

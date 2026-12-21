@@ -1,0 +1,373 @@
+/* Retention Radar. Compact multi-school queue for quiet students.
+   Sample mode uses fictional names only. Live reads /v1/retention-radar.
+   Message send stays behind the existing delivery flags. Nothing is charged. */
+(function (root) {
+  var SCHOOLS = [
+    { id: 'all', name: 'All Schools' },
+    { id: 'waunakee', name: 'LVLUP Waunakee' },
+    { id: 'eastmad', name: 'LVLUP East Madison' },
+    { id: 'verona', name: 'LVLUP Verona' },
+    { id: 'deforest', name: 'LVLUP DeForest' },
+    { id: 'goninjaW', name: 'Go Ninja Waunakee' },
+    { id: 'goninjaV', name: 'Go Ninja Verona' },
+  ];
+  var BUCKETS = [
+    { id: 'all', name: 'All At-Risk' },
+    { id: 'urgent', name: '14+ Days Absent' },
+    { id: 'warning', name: '10–13 Days' },
+    { id: 'new_member', name: 'New Member Drop-Off' },
+    { id: 'snoozed', name: 'Snoozed' },
+  ];
+
+  var state = {
+    school: 'all',
+    bucket: 'all',
+    live: null,
+    sheet: null,
+    note: '',
+    reason: '',
+    sample: sampleRows(),
+  };
+
+  function sampleRows() {
+    return [
+      row('s-new-w', 'Avery Sample', 'waunakee', 'Taekwondo', 'White Belt', 8, '2026-12-13', 'new_member', null, null, false),
+      row('s-new-g', 'Quinn Sample', 'goninjaW', 'Movement Academy', 'Recruit', 9, '2026-12-12', 'new_member', '2026-12-18', 'logged', false),
+      row('s-hold-v', 'Riley Sample', 'verona', 'Taekwondo', 'Green Belt', 3, '2026-12-10', 'hold_return', null, null, false),
+      row('s-urg-e', 'Jordan Sample', 'eastmad', 'Taekwondo', 'Blue Belt', 16, '2026-12-05', 'urgent', '2026-12-16', 'disabled', false),
+      row('s-urg-d', 'Casey Sample', 'deforest', 'Taekwondo', 'Camo Belt', 21, '2026-11-30', 'urgent', null, null, false),
+      row('s-warn-w', 'Morgan Sample', 'waunakee', 'Mini Tigers', 'White Belt', 11, '2026-12-10', 'warning', null, null, false),
+      row('s-warn-gv', 'Parker Sample', 'goninjaV', 'Movement Academy', 'Rookie', 12, '2026-12-09', 'warning', '2026-12-19', 'copied', false),
+      row('s-snz-w', 'Harper Sample', 'waunakee', 'Taekwondo', 'Orange Belt', 18, '2026-12-03', 'urgent', '2026-12-17', 'logged', true, '2026-12-28', 'Family vacation'),
+    ];
+  }
+
+  function row(id, name, school, program, rank, days, last, risk, outreachOn, outreachStatus, snoozed, until, reason) {
+    return {
+      memberId: id,
+      name: name,
+      locationId: school,
+      schoolLabel: schoolName(school),
+      program: program,
+      rank: rank,
+      daysSince: days,
+      lastCheckinOn: last,
+      risk: risk,
+      riskLabel: risk === 'new_member' ? 'New member drop-off' : risk === 'hold_return' ? 'Hold return' : risk === 'urgent' ? '14+ days absent' : '10–13 days',
+      lastOutreachOn: outreachOn,
+      lastOutreachStatus: outreachStatus,
+      snoozed: !!snoozed,
+      snoozedUntil: until || null,
+      snoozeReason: reason || '',
+      template: templateFor(name, school, risk, days),
+    };
+  }
+
+  function schoolName(id) {
+    var hit = SCHOOLS.filter(function (s) { return s.id === id; })[0];
+    return hit ? hit.name : id;
+  }
+
+  function templateFor(name, school, risk, days) {
+    var first = String(name || 'there').split(/\s+/)[0];
+    var place = schoolName(school);
+    if (risk === 'new_member') {
+      return {
+        subject: 'We missed ' + first + ' at ' + place,
+        text: 'Hi ' + first + ' family,\n\nWe missed seeing ' + first + ' at ' + place + ' this week and wanted to check in.\nThe first few weeks are when class starts to feel familiar, and we would love to help them settle in.\n\nIf something came up, reply and let us know. We are happy to save a spot in the next class that fits.\n\nSee you on the mats,\n' + place,
+        textBody: place + ': we missed ' + first + ' this week and wanted to check in.',
+      };
+    }
+    if (risk === 'hold_return') {
+      return {
+        subject: first + ' is welcome back at ' + place,
+        text: 'Hi ' + first + ' family,\n\n' + first + '\'s hold at ' + place + ' is wrapping up, and we wanted to make coming back easy.\nReply with a class that works and we will look for them on the mat.\n\nSee you soon,\n' + place,
+        textBody: place + ': ' + first + '\'s hold is wrapping up.',
+      };
+    }
+    return {
+      subject: 'Checking in on ' + first + ' from ' + place,
+      text: 'Hi ' + first + ' family,\n\nWe have not seen ' + first + ' at ' + place + ' in ' + days + ' days and wanted to check in.\nIf they are out sick, traveling, or need a different class time, reply and we will help.\n\nWe miss them on the mat.\n\n' + place,
+      textBody: place + ': we have not seen ' + first + ' in ' + days + ' days and wanted to check in.',
+    };
+  }
+
+  function esc(ctx, value) {
+    if (ctx && typeof ctx.esc === 'function') return ctx.esc(value);
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function rowsFor(ctx) {
+    if (ctx && ctx.live && state.live && state.live.rows) return state.live.rows.map(function (item) {
+      return Object.assign({ snoozed: state.bucket === 'snoozed' }, item);
+    });
+    return state.sample;
+  }
+
+  function visible(ctx) {
+    return rowsFor(ctx).filter(function (item) {
+      if (state.school !== 'all' && item.locationId !== state.school) return false;
+      if (ctx && ctx.live) return true;
+      if (state.bucket === 'snoozed') return item.snoozed;
+      if (item.snoozed) return false;
+      if (state.bucket === 'all') return true;
+      if (state.bucket === 'urgent') return item.risk === 'urgent' || (item.risk === 'new_member' && item.daysSince >= 14);
+      if (state.bucket === 'warning') return item.risk === 'warning';
+      if (state.bucket === 'new_member') return item.risk === 'new_member';
+      return true;
+    });
+  }
+
+  function summary(ctx) {
+    var totals = { all: 0, urgent: 0, warning: 0, newMember: 0, holdReturn: 0, snoozed: 0 };
+    var bySchool = SCHOOLS.filter(function (s) { return s.id !== 'all'; }).map(function (s) {
+      return { locationId: s.id, label: s.name, all: 0, urgent: 0, warning: 0, newMember: 0, holdReturn: 0, snoozed: 0 };
+    });
+    if (ctx && ctx.live && state.live && state.live.summary) return state.live.summary;
+    rowsFor(ctx).forEach(function (item) {
+      var school = bySchool.filter(function (s) { return s.locationId === item.locationId; })[0];
+      var bump = function (target) {
+        if (item.snoozed) { target.snoozed += 1; return; }
+        target.all += 1;
+        if (item.risk === 'urgent') target.urgent += 1;
+        if (item.risk === 'warning') target.warning += 1;
+        if (item.risk === 'new_member') target.newMember += 1;
+        if (item.risk === 'hold_return') target.holdReturn += 1;
+      };
+      bump(totals);
+      if (school) bump(school);
+    });
+    totals.bySchool = bySchool;
+    return totals;
+  }
+
+  function pretty(day) {
+    if (!day) return 'No check-in yet';
+    return day;
+  }
+
+  function outreachLine(item) {
+    if (!item.lastOutreachOn) return 'No outreach yet';
+    return 'Last outreach ' + item.lastOutreachOn + (item.lastOutreachStatus ? ' · ' + item.lastOutreachStatus : '');
+  }
+
+  function page(ctx) {
+    ctx = ctx || {};
+    var sum = summary(ctx);
+    var list = visible(ctx);
+    var html = '<section class="rr-page" id="retention-radar">';
+    html += '<div class="rr-head"><h1>Retention Radar</h1><p class="meta">Quiet students, new-member drop-off, and hold returns across every school. Sample names only in preview.</p></div>';
+    html += '<p class="rr-banner">' + (ctx.live ? 'Live queue. A check-in message uses the existing delivery flags and stays unsent while those flags are off.' : 'Sample mode. Nothing is sent, and no live member is shown.') + '</p>';
+    html += '<div class="rr-summary">';
+    html += stat(sum.all, 'All at-risk');
+    html += stat(sum.newMember, 'New drop-off');
+    html += stat(sum.urgent, '14+ days');
+    html += stat(sum.warning, '10–13 days');
+    html += stat(sum.snoozed, 'Snoozed');
+    html += '</div>';
+    html += '<div class="rr-schools">';
+    (sum.bySchool || []).forEach(function (school) {
+      html += '<button type="button" class="rr-school" data-act="rr-school" data-id="' + esc(ctx, school.locationId) + '"><b>' + school.all + '</b><span>' +
+        esc(ctx, school.label.replace('LVLUP ', '').replace('Go Ninja ', 'GN ')) + '</span><small>' + school.newMember + ' new · ' + school.urgent + ' urgent</small></button>';
+    });
+    html += '</div>';
+    html += '<div class="rr-filters">';
+    SCHOOLS.forEach(function (school) {
+      html += '<button type="button" class="rr-chip' + (state.school === school.id ? ' on' : '') + '" data-act="rr-school" data-id="' + school.id + '">' + esc(ctx, school.name) + '</button>';
+    });
+    html += '</div><div class="rr-buckets">';
+    BUCKETS.forEach(function (bucket) {
+      html += '<button type="button" class="rr-chip' + (state.bucket === bucket.id ? ' on' : '') + '" data-act="rr-bucket" data-id="' + bucket.id + '">' + esc(ctx, bucket.name) + '</button>';
+    });
+    html += '</div><div class="rr-list">';
+    if (!list.length) html += '<p class="rr-empty">No students in this filter.</p>';
+    list.forEach(function (item) {
+      html += '<article class="rr-row" data-id="' + esc(ctx, item.memberId) + '">';
+      html += '<div class="rr-row-top"><div><div class="rr-name">' + esc(ctx, item.name) + '</div><div class="rr-meta">' +
+        esc(ctx, item.program || 'Program') + (item.rank ? ' · ' + esc(ctx, item.rank) : '') + '</div></div>';
+      html += '<div class="rr-badges"><span class="rr-badge">' + esc(ctx, item.schoolLabel) + '</span><span class="rr-badge ' + esc(ctx, item.risk) + '">' + esc(ctx, item.riskLabel) + '</span></div></div>';
+      html += '<div class="rr-meta">' + item.daysSince + ' days since last check-in · ' + esc(ctx, pretty(item.lastCheckinOn)) + '</div>';
+      html += '<div class="rr-meta">' + esc(ctx, outreachLine(item)) + (item.snoozedUntil ? ' · Snoozed until ' + esc(ctx, item.snoozedUntil) : '') + '</div>';
+      html += '<div class="rr-acts">';
+      html += '<button type="button" class="primary" data-act="rr-send" data-id="' + esc(ctx, item.memberId) + '">Send Check-In Message</button>';
+      html += '<button type="button" data-act="rr-copy" data-id="' + esc(ctx, item.memberId) + '">Copy Message</button>';
+      html += '<button type="button" data-act="rr-note" data-id="' + esc(ctx, item.memberId) + '">Log Note</button>';
+      html += '<button type="button" data-act="rr-snooze" data-id="' + esc(ctx, item.memberId) + '" data-days="7">Snooze 7</button>';
+      html += '<button type="button" data-act="rr-snooze" data-id="' + esc(ctx, item.memberId) + '" data-days="14">Snooze 14</button>';
+      html += '<button type="button" data-act="rr-dismiss" data-id="' + esc(ctx, item.memberId) + '">Dismiss / Resolved</button>';
+      html += '</div>';
+      if (state.sheet && state.sheet.id === item.memberId) html += sheetHtml(ctx, item);
+      html += '</article>';
+    });
+    html += '</div></section>';
+    return html;
+  }
+
+  function stat(n, label) {
+    return '<div class="rr-stat"><b>' + Number(n || 0) + '</b><span>' + label + '</span></div>';
+  }
+
+  function sheetHtml(ctx, item) {
+    if (state.sheet.kind === 'note') {
+      return '<div class="rr-sheet"><label>Note every instructor can see<textarea data-rr-note rows="3">' + esc(ctx, state.note) + '</textarea></label>' +
+        '<button type="button" class="primary" data-act="rr-note-save" data-id="' + esc(ctx, item.memberId) + '">Save note</button></div>';
+    }
+    if (state.sheet.kind === 'snooze') {
+      return '<div class="rr-sheet"><label>Optional reason<input data-rr-reason value="' + esc(ctx, state.reason) + '" placeholder="Family vacation or out sick"></label>' +
+        '<button type="button" class="primary" data-act="rr-snooze-save" data-id="' + esc(ctx, item.memberId) + '" data-days="' + state.sheet.days + '">Snooze ' + state.sheet.days + ' days</button></div>';
+    }
+    if (state.sheet.kind === 'send') {
+      return '<div class="rr-sheet"><p class="rr-meta">' + esc(ctx, item.template.subject) + '</p><p>' + esc(ctx, item.template.text).replace(/\n/g, '<br>') + '</p>' +
+        '<button type="button" class="primary" data-act="rr-send-go" data-id="' + esc(ctx, item.memberId) + '">Send with delivery flags</button>' +
+        '<button type="button" data-act="rr-copy" data-id="' + esc(ctx, item.memberId) + '">Copy Message</button></div>';
+    }
+    return '';
+  }
+
+  function findSample(id) {
+    return state.sample.filter(function (item) { return item.memberId === id; })[0];
+  }
+
+  function findLive(id) {
+    var rows = (state.live && state.live.rows) || [];
+    return rows.filter(function (item) { return item.memberId === id; })[0];
+  }
+
+  function current(ctx, id) {
+    return (ctx && ctx.live ? findLive(id) : findSample(id)) || findSample(id);
+  }
+
+  function copyText(text) {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text);
+    }
+    return Promise.resolve();
+  }
+
+  function pull(ctx) {
+    if (!ctx || !ctx.live || typeof ctx.api !== 'function') return Promise.resolve();
+    var q = '/v1/retention-radar?bucket=' + encodeURIComponent(state.bucket);
+    if (state.school !== 'all') q += '&school=' + encodeURIComponent(state.school);
+    return ctx.api(q).then(function (res) {
+      if (res && res.ok && res.body) state.live = res.body;
+      if (ctx.render) ctx.render();
+    });
+  }
+
+  function handle(act, el, ctx) {
+    ctx = ctx || {};
+    if (!act || act.indexOf('rr-') !== 0) return false;
+    var id = el.getAttribute('data-id') || '';
+    if (act === 'rr-school') {
+      state.school = id || 'all';
+      if (ctx.live) pull(ctx); else if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'rr-bucket') {
+      state.bucket = id || 'all';
+      if (ctx.live) pull(ctx); else if (ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'rr-note') { state.sheet = { kind: 'note', id: id }; state.note = ''; if (ctx.render) ctx.render(); return true; }
+    if (act === 'rr-snooze') { state.sheet = { kind: 'snooze', id: id, days: Number(el.getAttribute('data-days') || 7) }; state.reason = ''; if (ctx.render) ctx.render(); return true; }
+    if (act === 'rr-send') { state.sheet = { kind: 'send', id: id }; if (ctx.render) ctx.render(); return true; }
+    if (act === 'rr-copy') {
+      var item = current(ctx, id);
+      var text = item && item.template ? item.template.text : '';
+      copyText(text).then(function () {
+        if (ctx.live && ctx.api) ctx.api('/v1/retention-radar/members/' + id + '/copy', { method: 'POST', body: {} }).then(function () { pull(ctx); });
+        else if (item) { item.lastOutreachOn = 'today'; item.lastOutreachStatus = 'copied'; }
+        if (ctx.toast) ctx.toast('ok', 'Message copied. Nothing was sent.');
+        if (ctx.render) ctx.render();
+      });
+      return true;
+    }
+    if (act === 'rr-note-save') {
+      var noteEl = typeof document !== 'undefined' ? document.querySelector('[data-rr-note]') : null;
+      var body = noteEl ? noteEl.value : state.note;
+      if (ctx.live && ctx.api) {
+        ctx.api('/v1/retention-radar/members/' + id + '/note', { method: 'POST', body: { body: body } }).then(function (res) {
+          if (ctx.toast) ctx.toast(res && res.ok ? 'ok' : 'bad', res && res.ok ? 'Note saved for every instructor.' : 'The note was not saved.');
+          state.sheet = null;
+          pull(ctx);
+        });
+      } else {
+        var sample = findSample(id);
+        if (sample) { sample.lastOutreachOn = 'today'; sample.lastOutreachStatus = 'logged'; }
+        state.sheet = null;
+        if (ctx.toast) ctx.toast('ok', 'Sample note logged on this device.');
+        if (ctx.render) ctx.render();
+      }
+      return true;
+    }
+    if (act === 'rr-snooze-save') {
+      var reasonEl = typeof document !== 'undefined' ? document.querySelector('[data-rr-reason]') : null;
+      var reason = reasonEl ? reasonEl.value : state.reason;
+      var days = Number(el.getAttribute('data-days') || 7);
+      if (ctx.live && ctx.api) {
+        ctx.api('/v1/retention-radar/members/' + id + '/snooze', { method: 'POST', body: { days: days, reason: reason } }).then(function () {
+          state.sheet = null;
+          pull(ctx);
+        });
+      } else {
+        var snoozeRow = findSample(id);
+        if (snoozeRow) { snoozeRow.snoozed = true; snoozeRow.snoozedUntil = days === 14 ? 'in 14 days' : 'in 7 days'; snoozeRow.snoozeReason = reason; }
+        state.sheet = null;
+        if (ctx.toast) ctx.toast('ok', 'Snoozed on this device.');
+        if (ctx.render) ctx.render();
+      }
+      return true;
+    }
+    if (act === 'rr-dismiss') {
+      if (ctx.live && ctx.api) {
+        ctx.api('/v1/retention-radar/members/' + id + '/dismiss', { method: 'POST', body: { reason: 'Resolved' } }).then(function () { pull(ctx); });
+      } else {
+        state.sample = state.sample.filter(function (item) { return item.memberId !== id; });
+        if (ctx.toast) ctx.toast('ok', 'Removed from the sample queue.');
+        if (ctx.render) ctx.render();
+      }
+      return true;
+    }
+    if (act === 'rr-send-go') {
+      if (ctx.live && ctx.api) {
+        ctx.api('/v1/retention-radar/members/' + id + '/message', { method: 'POST', body: { channel: 'email' } }).then(function (res) {
+          var sent = res && res.body && res.body.sent;
+          if (ctx.toast) ctx.toast(sent ? 'ok' : 'ok', sent ? 'Check-in message sent.' : 'Delivery is off. Copy the message to follow up.');
+          state.sheet = null;
+          pull(ctx);
+        });
+      } else {
+        var sendRow = findSample(id);
+        if (sendRow) { sendRow.lastOutreachOn = 'today'; sendRow.lastOutreachStatus = 'disabled'; }
+        state.sheet = null;
+        if (ctx.toast) ctx.toast('ok', 'Delivery is off. Copy the message to follow up.');
+        if (ctx.render) ctx.render();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function ownsHash(hash) {
+    return hash === '#radar' || hash === '#retention';
+  }
+
+  function reset() {
+    state.school = 'all';
+    state.bucket = 'all';
+    state.live = null;
+    state.sheet = null;
+    state.sample = sampleRows();
+  }
+
+  root.CrmRetentionRadar = {
+    page: page,
+    handle: handle,
+    pull: pull,
+    ownsHash: ownsHash,
+    reset: reset,
+    sampleRows: sampleRows,
+    state: state,
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

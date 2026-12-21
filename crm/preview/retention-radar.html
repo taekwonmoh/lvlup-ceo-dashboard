@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Retention Radar · Sample preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../ui/portal.css">
+<link rel="stylesheet" href="../ui/retention-radar.css">
+<style>
+  body { margin: 0; font-family: "Barlow Semi Condensed", sans-serif; background: var(--bg, #eef1f6); color: var(--fg, #101620); }
+  main { max-width: 720px; margin: 0 auto; padding: 16px 14px 40px; }
+  .preview-top { display: flex; justify-content: space-between; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .preview-top a { color: var(--accent, #1b5fd1); }
+</style>
+</head>
+<body>
+<main>
+  <div class="preview-top">
+    <strong>Sample preview</strong>
+    <a href="staff.html#radar">Open in staff desk</a>
+  </div>
+  <div id="app"></div>
+</main>
+<script src="../ui/retention-radar.js"></script>
+<script>
+  var radar = window.CrmRetentionRadar;
+  function toast(tone, text) {
+    var el = document.getElementById('rr-toast');
+    if (!el) {
+      el = document.createElement('p');
+      el.id = 'rr-toast';
+      el.className = 'rr-banner rr-toast';
+      document.querySelector('main').appendChild(el);
+    }
+    el.textContent = text;
+  }
+  function render() {
+    document.getElementById('app').innerHTML = radar.page({ live: false, esc: function (v) {
+      return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }});
+  }
+  document.addEventListener('click', function (event) {
+    var el = event.target.closest('[data-act]');
+    if (!el) return;
+    radar.handle(el.getAttribute('data-act'), el, { live: false, render: render, toast: toast });
+  });
+  render();
+</script>
+</body>
+</html>
