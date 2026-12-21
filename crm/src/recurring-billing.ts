@@ -61,6 +61,8 @@ import { reportChargeRun, type AlertLog } from './monitoring.ts';
 import type { Queryable } from './payment-link.ts';
 import { isUuid } from './query.ts';
 import { applyChargeRunFollowUp, type FollowUpDeps } from './payment-followup.ts';
+import { openRescuesFromChargeRun, type CardRescueEnv } from './card-rescue.ts';
+import type { Sql } from './query.ts';
 
 /** A stored CIM profile row for the member's family + school. No card data. */
 export type DueChargeProfile = {
@@ -631,6 +633,14 @@ export async function runScheduledCharges(
     await applyChargeRunFollowUp(deps.followUp || { env }, result);
   } catch {
     // A receipt or a notice must not change the charge result.
+  }
+
+  if (deps.db) {
+    try {
+      await openRescuesFromChargeRun(deps.db as unknown as Sql, env as CardRescueEnv, result.items);
+    } catch {
+      // A rescue case must not change the charge result.
+    }
   }
 
   return result;

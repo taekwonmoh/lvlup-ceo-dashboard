@@ -516,6 +516,11 @@
   function tabButton(tab, kind) {
     var on = ui.tab === tab[0];
     var label = kind === 'short' ? tab[3] : tab[1];
+    if (tab[0] === 'floor') {
+      var floorHash = String(location.hash || '');
+      if (floorHash === '#card-rescue' || floorHash === '#rescue') label = kind === 'short' ? 'Rescue' : 'Card rescue';
+      else if (floorHash === '#failed-payments' || floorHash === '#dunning') label = kind === 'short' ? 'Failed' : 'Failed payments';
+    }
     if (tab[0] === 'people') askPipelineCount();
     var badge = tab[0] === 'people' ? countBadge(pipelineCounts().leads) : '';
     return '<button type="button" class="' + (kind === 'short' ? 'navbtn' : 'railbtn') + (on ? ' on' : '') + '" data-act="tab" data-tab="' + tab[0] + '"' + (on ? ' aria-current="page"' : '') + '>' +
@@ -889,6 +894,7 @@
       { kind: 'page', tab: 'pos', title: 'Pro Shop orders', hint: 'Mark a pickup or something to order', hash: '#fulfillment', pos: 'fulfillment' },
       { kind: 'page', tab: 'floor', title: 'Door desk', hint: 'Who is at the door', hash: '#floor' },
       { kind: 'page', tab: 'floor', title: 'Failed payments', hint: 'Cards that did not go through', hash: '#failed-payments', floor: '#failed-payments' },
+      { kind: 'page', tab: 'floor', title: 'Card rescue', hint: 'Declined drafts and update links', hash: '#card-rescue', floor: '#card-rescue' },
       { kind: 'page', tab: 'inbox', title: 'Messages', hint: 'Reply to a family', hash: '#messages' },
       { kind: 'page', tab: 'money', title: 'Billing', hint: 'Payments and balances', hash: '#billing' },
       { kind: 'page', tab: 'pulse', title: 'Class feedback', hint: 'How class went', hash: '#pulse' },
@@ -902,7 +908,7 @@
   function cmdResults() {
     var q = (ui.cmdQuery || '').trim().toLowerCase();
     var pages = cmdPages().filter(function (row) {
-      if (!q) return row.hash === '#today' || row.hash === '#members' || row.hash === '#pos' || row.hash === '#shift' || row.hash === '#failed-payments' || row.hash === '#settings';
+      if (!q) return row.hash === '#today' || row.hash === '#members' || row.hash === '#pos' || row.hash === '#shift' || row.hash === '#failed-payments' || row.hash === '#card-rescue' || row.hash === '#settings';
       return (row.title + ' ' + row.hint).toLowerCase().indexOf(q) >= 0;
     });
     var people = [];
@@ -9623,6 +9629,7 @@
     if (window.CrmFloorDesk && window.CrmFloorDesk.ownsHash(hash)) {
       window.CrmFloorDesk.openHash(hash);
       if (window.CrmFloorDesk.pullFailed && (hash === '#failed-payments' || hash === '#dunning')) window.CrmFloorDesk.pullFailed(floorCtx());
+      if (window.CrmFloorDesk.pullRescue && (hash === '#card-rescue' || hash === '#rescue')) window.CrmFloorDesk.pullRescue(floorCtx());
       ui.tab = 'floor';
       ui.moreOpen = false;
       render();

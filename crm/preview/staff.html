@@ -31,6 +31,10 @@
 .mc-check input, .mc-allsessions input { width: auto; }
 .mc-allsessions { display: flex; align-items: center; gap: 6px; flex: none; }
 @media (max-width: 720px) { .mc-panels { grid-template-columns: 1fr; } }
+/* Declined card rescue queue — compact rows for phone and iPad. */
+.rescue-row { padding: 10px 12px; }
+.rescue-row .profile-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.rescue-row .profile-actions .big { width: auto; min-height: 40px; padding: .45rem .7rem; }
 /* Student map (People → Map) */
 .geo-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 .geo-chip { display: inline-flex; align-items: center; gap: 7px; opacity: .55; }

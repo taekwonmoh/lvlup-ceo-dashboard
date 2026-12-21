@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Declined card rescue · Staff preview</title>
+<link rel="stylesheet" href="../ui/portal.css">
+<style>
+  body { margin: 0; background: #f4f6fb; font-family: system-ui, sans-serif; }
+  .crs-wrap { max-width: 42rem; margin: 0 auto; padding: 1rem max(12px, env(safe-area-inset-left, 0px)) 2rem; }
+  .crs-filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+  .crs-row { background: #fff; border: 1px solid #e3e8f2; border-radius: 12px; padding: 10px 12px; margin: 0 0 8px; }
+  .crs-row strong { display: block; }
+  .crs-meta { color: #5b6577; font-size: .85rem; margin-top: 2px; }
+  .crs-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .crs-actions button, .crs-filters button { font: inherit; padding: .45rem .7rem; border-radius: 8px; border: 1px solid #c9d3e6; background: #fff; }
+  .crs-actions button.primary { background: #2b59ff; color: #fff; border-color: #2b59ff; }
+  .crs-filters button.on { background: #2b59ff; color: #fff; border-color: #2b59ff; }
+  .badge { display: inline-block; font-size: .75rem; padding: 1px 6px; border-radius: 999px; background: #eef2fb; }
+  .crs-toast { margin: 0 0 10px; padding: 8px 10px; border-radius: 8px; background: #e8f0ff; }
+  .crs-note { display: block; width: 100%; margin-top: 8px; padding: .5rem; box-sizing: border-box; }
+</style>
+</head>
+<body>
+<div class="crs-wrap" id="app"></div>
+<script>
+(function () {
+  var schools = [
+    ['all', 'All Schools'],
+    ['waunakee', 'Waunakee'],
+    ['verona', 'Verona'],
+    ['eastmad', 'East Madison'],
+    ['deforest', 'DeForest'],
+    ['goninjaW', 'Go Ninja Waunakee'],
+    ['goninjaV', 'Go Ninja Verona']
+  ];
+  var rows = [
+    { id: 'r1', name: 'Riley Sample', school: 'waunakee', schoolName: 'Waunakee', amount: '$189.00', on: '2026-12-15', reason: 'Card expired', retry: '3-day retry scheduled · 2026-12-18', link: 'Sent · opened', updated: false },
+    { id: 'r2', name: 'Quinn Sample', school: 'deforest', schoolName: 'DeForest', amount: '$199.00', on: '2026-12-12', reason: 'Declined', retry: 'Needs follow-up', link: 'Not sent', updated: false },
+    { id: 'r3', name: 'Avery Sample', school: 'goninjaW', schoolName: 'Go Ninja Waunakee', amount: '$129.00', on: '2026-12-16', reason: 'Insufficient funds', retry: 'Retried', link: 'Sent', updated: false },
+    { id: 'r4', name: 'Casey Sample', school: 'eastmad', schoolName: 'East Madison', amount: '$179.00', on: '2026-12-17', reason: 'Declined', retry: '3-day retry scheduled · 2026-12-20', link: 'Not sent', updated: false },
+    { id: 'r5', name: 'Morgan Sample', school: 'verona', schoolName: 'Verona', amount: '$209.00', on: '2026-12-14', reason: 'Card expired', retry: 'Card updated · retry queued', link: 'Opened', updated: true },
+    { id: 'r6', name: 'Jamie Sample', school: 'goninjaV', schoolName: 'Go Ninja Verona', amount: '$119.00', on: '2026-12-18', reason: 'Declined', retry: '3-day retry scheduled · 2026-12-21', link: 'Not sent', updated: false }
+  ];
+  var school = 'all';
+  var toast = '';
+  var noteId = '';
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); }
+  function render() {
+    var list = rows.filter(function (r) { return school === 'all' || r.school === school; })
+      .slice().sort(function (a, b) { return a.on.localeCompare(b.on); });
+    var chips = schools.map(function (s) {
+      return '<button type="button" class="' + (school === s[0] ? 'on' : '') + '" data-school="' + s[0] + '">' + esc(s[1]) + '</button>';
+    }).join('');
+    var body = list.map(function (r) {
+      return '<div class="crs-row"><strong>' + esc(r.name) + ' <span class="badge">' + esc(r.schoolName) + '</span></strong>' +
+        '<div class="crs-meta">' + esc(r.amount) + ' · ' + esc(r.on) + ' · ' + esc(r.reason) + '</div>' +
+        '<div class="crs-meta">' + esc(r.retry) + ' · Link ' + esc(r.link) + '</div>' +
+        '<div class="crs-actions">' +
+        '<button type="button" data-act="copy" data-id="' + r.id + '">Copy Update Link</button>' +
+        '<button type="button" data-act="send" data-id="' + r.id + '">Send Rescue Link</button>' +
+        '<button type="button" data-act="note" data-id="' + r.id + '">Log Follow-Up Note</button>' +
+        '<button type="button" data-act="resolve" data-id="' + r.id + '">Mark Resolved</button>' +
+        '<button type="button" data-act="paid" data-id="' + r.id + '">Mark Paid</button>' +
+        (r.updated ? '<button type="button" class="primary" data-act="retry" data-id="' + r.id + '">Retry Draft</button>' : '') +
+        '</div>' +
+        (noteId === r.id ? '<input class="crs-note" id="crs-note" maxlength="1000" placeholder="Follow-up note"><button type="button" data-act="save-note" data-id="' + r.id + '">Save note</button>' : '') +
+        '</div>';
+    }).join('') || '<p>No declined drafts at this school.</p>';
+    document.getElementById('app').innerHTML =
+      '<h1>Declined card rescue</h1>' +
+      '<p>Sample queue for phone and iPad. Names are fixtures. Nothing is charged or sent.</p>' +
+      (toast ? '<p class="crs-toast" role="status">' + esc(toast) + '</p>' : '') +
+      '<div class="crs-filters">' + chips + '</div>' + body;
+  }
+  document.getElementById('app').addEventListener('click', function (ev) {
+    var chip = ev.target.closest('[data-school]');
+    if (chip) { school = chip.getAttribute('data-school'); toast = ''; render(); return; }
+    var btn = ev.target.closest('[data-act]');
+    if (!btn) return;
+    var act = btn.getAttribute('data-act');
+    var id = btn.getAttribute('data-id');
+    if (act === 'copy') {
+      var sampleUrl = location.origin + location.pathname.replace(/card-rescue-staff\.html.*/, 'card-rescue.html?sample=1');
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(sampleUrl);
+      toast = 'Sample update link copied. Nothing was charged.';
+    }
+    else if (act === 'send') toast = 'Sample send stays off. Nothing was sent.';
+    else if (act === 'note') { noteId = id; toast = ''; }
+    else if (act === 'save-note') { noteId = ''; toast = 'Sample note saved on this screen.'; }
+    else if (act === 'resolve' || act === 'paid') {
+      rows = rows.filter(function (r) { return r.id !== id; });
+      toast = 'Removed from the sample queue. Nothing was charged.';
+    } else if (act === 'retry') toast = 'Sample retry recorded. Nothing was charged.';
+    render();
+  });
+  render();
+})();
+</script>
+</body>
+</html>
