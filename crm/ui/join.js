@@ -42,6 +42,7 @@
     var live = !!api && permittedApi(api);
     var info = SCHOOLS[school] || SCHOOLS.waunakee;
     var isNinja = info.brand === 'GO NINJA';
+    try { document.body.setAttribute('data-brand', isNinja ? 'goninja' : 'lvlup'); } catch (err) { /* preview only */ }
 
     var state = { name: '', email: '', phone: '', childName: '', childAge: '', interest: '', busy: false, error: '', done: false };
 

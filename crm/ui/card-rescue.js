@@ -120,6 +120,7 @@
     } else {
       var school = data.schoolName || (SCHOOLS[data.school] && SCHOOLS[data.school].name) || '';
       var brand = data.brand || (SCHOOLS[data.school] && SCHOOLS[data.school].brand) || 'lvlup';
+      try { document.body.setAttribute('data-brand', brand === 'goninja' ? 'goninja' : 'lvlup'); } catch (err) { /* visual only */ }
       var logo = data.logoUrl && String(data.logoUrl).indexOf('https://') === 0 ? data.logoUrl : logoFor(brand);
       var last4 = data.last4 ? 'Card ending ' + esc(data.last4) : 'Card on file';
       inner = '<img class="cr-logo" src="' + esc(logo) + '" alt="' + (brand === 'goninja' ? 'Go Ninja' : 'LVLUP') + '">' +
