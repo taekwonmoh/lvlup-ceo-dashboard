@@ -1,0 +1,551 @@
+/* iPad staff desk and shared portal shell.
+   Phone stays below 768px. Desktop stays at 1181px and up.
+   Portrait 768–1023 uses a navigation rail. Landscape 1024–1180 uses a
+   compact sidebar that can collapse back to the rail. */
+
+@media (min-width: 768px) and (max-width: 1180px) {
+  html:has(body[data-app="staff"]),
+  html:has(body[data-app="member"]) {
+    overflow-x: clip;
+  }
+
+  /* ----- Staff desk chrome ----- */
+  body[data-app="staff"] .utility {
+    flex-wrap: nowrap;
+    min-height: calc(52px + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left));
+    gap: 10px;
+  }
+  body[data-app="staff"] .staff-preview-note {
+    padding: 6px max(16px, env(safe-area-inset-right)) 6px max(16px, env(safe-area-inset-left));
+  }
+  body[data-app="staff"] .school-bar {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 10px;
+    min-height: 56px;
+    padding: 8px max(16px, env(safe-area-inset-right)) 8px max(16px, env(safe-area-inset-left));
+    overflow: hidden;
+  }
+  body[data-app="staff"] .school-bar label {
+    flex: 0 1 220px;
+    width: auto;
+    min-width: 148px;
+    max-width: 240px;
+  }
+  body[data-app="staff"] .school-bar select {
+    min-width: 0;
+  }
+  body[data-app="staff"] .cmd-launch {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 44px;
+    border-radius: 999px;
+    background: #f5f5f7;
+  }
+  body[data-app="staff"] .cmd-launch span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  body[data-app="staff"] .classic-dash,
+  body[data-app="staff"] .school-gear {
+    flex: none;
+    min-height: 44px;
+    min-width: 44px;
+  }
+  body[data-app="staff"] .school-gear span {
+    display: none;
+  }
+
+  body[data-app="staff"] .desk {
+    flex-direction: row;
+    align-items: stretch;
+    min-height: calc(100dvh - 120px);
+  }
+  body[data-app="staff"] .staff-tabs {
+    display: none;
+  }
+  body[data-app="staff"] .rail {
+    display: flex;
+    position: sticky;
+    top: 0;
+    align-self: stretch;
+    flex-direction: column;
+    gap: 4px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    border-right: 1px solid var(--line);
+    border-bottom: 0;
+    background: rgba(255, 255, 255, 0.86);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    padding: max(10px, env(safe-area-inset-top)) 8px calc(16px + env(safe-area-inset-bottom));
+    z-index: 24;
+  }
+  body[data-app="staff"] .rail-logo {
+    justify-content: center;
+    padding: 4px 4px 8px;
+  }
+  body[data-app="staff"] .rail-wordmark {
+    width: 52px;
+    height: 28px;
+  }
+  body[data-app="staff"] .rail-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 44px;
+    min-width: 44px;
+    margin: 0 0 6px;
+    padding: 8px;
+    border: 0;
+    border-radius: 12px;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  body[data-app="staff"] .rail-toggle .ico {
+    width: 22px;
+    height: 22px;
+  }
+  body[data-app="staff"] .railbtn {
+    width: 100%;
+    min-height: 44px;
+    min-width: 44px;
+    border-radius: 12px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  body[data-app="staff"] .railbtn.on {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  body[data-app="staff"] .railbtn .ico {
+    width: 22px;
+    height: 22px;
+    flex: none;
+  }
+  body[data-app="staff"] .rail-label {
+    display: none;
+  }
+  body[data-app="staff"] .desk-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 16px max(18px, env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) 18px;
+    overflow-x: clip;
+  }
+  body[data-app="staff"] .toast-float {
+    bottom: calc(24px + env(safe-area-inset-bottom));
+  }
+
+  /* Portrait rail: icon + short label, ~88px. Expand slides labels out. */
+  @media (max-width: 1023px) {
+    body[data-app="staff"] .rail {
+      width: 88px;
+      min-width: 88px;
+    }
+    body[data-app="staff"] .railbtn,
+    body[data-app="staff"] .rail-toggle {
+      flex-direction: column;
+      justify-content: center;
+      gap: 3px;
+      padding: 8px 4px;
+      text-align: center;
+    }
+    body[data-app="staff"] .railbtn span,
+    body[data-app="staff"] .rail-toggle span {
+      display: block;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 10px;
+      line-height: 1.15;
+      letter-spacing: 0;
+    }
+    body[data-app="staff"] .rail-sub {
+      width: calc(100% - 8px);
+      margin: 0 4px 6px;
+      justify-content: center;
+      font-size: 10px;
+    }
+    body[data-app="staff"] .rail.is-expanded {
+      position: sticky;
+      width: 248px;
+      min-width: 248px;
+      box-shadow: var(--shadow-lg);
+    }
+    body[data-app="staff"] .rail.is-expanded .rail-logo {
+      justify-content: flex-start;
+    }
+    body[data-app="staff"] .rail.is-expanded .rail-wordmark {
+      width: 120px;
+      height: 40px;
+    }
+    body[data-app="staff"] .rail.is-expanded .railbtn,
+    body[data-app="staff"] .rail.is-expanded .rail-toggle {
+      flex-direction: row;
+      justify-content: flex-start;
+      text-align: left;
+      padding: 8px 10px;
+      gap: 10px;
+    }
+    body[data-app="staff"] .rail.is-expanded .railbtn span,
+    body[data-app="staff"] .rail.is-expanded .rail-toggle span {
+      font-size: 15px;
+    }
+    body[data-app="staff"] .rail.is-expanded .rail-label {
+      display: block;
+    }
+    body[data-app="staff"] .rail.is-expanded .rail-sub {
+      width: calc(100% - 28px);
+      margin: 2px 8px 8px 20px;
+      justify-content: space-between;
+      font-size: 14px;
+    }
+  }
+
+  /* Landscape sidebar ~208px, collapsible to the rail. */
+  @media (min-width: 1024px) {
+    body[data-app="staff"] .rail {
+      width: 208px;
+      min-width: 208px;
+    }
+    body[data-app="staff"] .rail-logo {
+      justify-content: flex-start;
+    }
+    body[data-app="staff"] .rail-wordmark {
+      width: 120px;
+      height: 40px;
+    }
+    body[data-app="staff"] .railbtn,
+    body[data-app="staff"] .rail-toggle {
+      flex-direction: row;
+      justify-content: flex-start;
+      gap: 10px;
+      padding: 8px 10px;
+      font-size: 15px;
+    }
+    body[data-app="staff"] .rail-label {
+      display: block;
+    }
+    body[data-app="staff"] .rail.is-collapsed {
+      width: 88px;
+      min-width: 88px;
+    }
+    body[data-app="staff"] .rail.is-collapsed .rail-logo {
+      justify-content: center;
+    }
+    body[data-app="staff"] .rail.is-collapsed .rail-wordmark {
+      width: 52px;
+      height: 28px;
+    }
+    body[data-app="staff"] .rail.is-collapsed .rail-label,
+    body[data-app="staff"] .rail.is-collapsed .rail-sub span:first-child {
+      display: none;
+    }
+    body[data-app="staff"] .rail.is-collapsed .railbtn,
+    body[data-app="staff"] .rail.is-collapsed .rail-toggle {
+      flex-direction: column;
+      justify-content: center;
+      gap: 3px;
+      padding: 8px 4px;
+      text-align: center;
+    }
+    body[data-app="staff"] .rail.is-collapsed .railbtn span,
+    body[data-app="staff"] .rail.is-collapsed .rail-toggle span {
+      display: block;
+      font-size: 10px;
+      line-height: 1.15;
+    }
+  }
+
+  /* Today / Vital Stats */
+  body[data-app="staff"] .kpis,
+  body[data-app="staff"] .vital-today,
+  body[data-app="staff"] .hq-tiles {
+    gap: 12px;
+  }
+  body[data-app="staff"] .kpi,
+  body[data-app="staff"] .hq-tile {
+    min-height: 88px;
+    padding: 14px 16px;
+  }
+  body[data-app="staff"] .vital-trends {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  body[data-app="staff"] .pulse-grid,
+  body[data-app="staff"] .qr-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  @media (max-width: 1023px) {
+    body[data-app="staff"] .kpis,
+    body[data-app="staff"] .vital-today,
+    body[data-app="staff"] .hq-tiles {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (min-width: 1024px) {
+    body[data-app="staff"] .kpis,
+    body[data-app="staff"] .vital-today {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    body[data-app="staff"] .hq-tiles {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    body[data-app="staff"] .vital-trends {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    body[data-app="staff"] .pulse-grid,
+    body[data-app="staff"] .qr-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+
+  /* Master-detail split */
+  body[data-app="staff"] .ipad-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    align-items: start;
+    min-width: 0;
+  }
+  body[data-app="staff"] .ipad-split-master,
+  body[data-app="staff"] .ipad-split-detail {
+    min-width: 0;
+  }
+  body[data-app="staff"] .ipad-empty {
+    padding: 28px 20px;
+    border: 1px dashed var(--line-2);
+    border-radius: 16px;
+    background: #fff;
+    color: var(--muted);
+  }
+  body[data-app="staff"] .ipad-empty strong {
+    display: block;
+    color: var(--fg);
+    margin-bottom: 6px;
+  }
+  @media (min-width: 1024px) {
+    body[data-app="staff"] .ipad-split {
+      grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+      gap: 16px;
+      min-height: calc(100dvh - 180px);
+    }
+    body[data-app="staff"] .ipad-split-master {
+      max-height: calc(100dvh - 180px);
+      overflow: auto;
+      padding-right: 4px;
+    }
+    body[data-app="staff"] .ipad-split-detail {
+      max-height: calc(100dvh - 180px);
+      overflow: auto;
+      background: #fff;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 16px 16px 20px;
+      box-shadow: var(--shadow);
+    }
+    body[data-app="staff"] .ipad-split-detail .sheet-close {
+      width: auto;
+      min-width: 44px;
+      min-height: 44px;
+      justify-self: end;
+    }
+    body[data-app="staff"] .sched-split .signup-row {
+      min-height: 64px;
+    }
+    body[data-app="staff"] .roster-list {
+      display: grid;
+      gap: 8px;
+      padding: 0;
+      list-style: none;
+    }
+    body[data-app="staff"] .roster-list li {
+      min-height: 44px;
+      display: flex;
+      align-items: center;
+      padding: 8px 10px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #f7f8fa;
+    }
+  }
+
+  /* Portrait schedule: spacious stacked cards */
+  @media (max-width: 1023px) {
+    body[data-app="staff"] .sched-list {
+      display: grid;
+      gap: 10px;
+    }
+    body[data-app="staff"] .signup-row {
+      min-height: 72px;
+      padding: 14px 16px;
+      border-radius: 16px;
+    }
+  }
+
+  /* Week grid stays stacked through iPad so it does not scroll sideways. */
+  body[data-app="staff"] .timegrid-scroll {
+    display: none;
+  }
+  body[data-app="staff"] .week-stack {
+    display: block;
+  }
+
+  /* Slide-over sheets from the right */
+  body[data-app="staff"] .sheet,
+  body[data-app="staff"] .drawer {
+    align-items: stretch;
+    justify-content: flex-end;
+    background: rgba(15, 23, 42, 0.28);
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  body[data-app="staff"] .sheet .panel,
+  body[data-app="staff"] .drawer .panel {
+    width: min(480px, calc(100% - 72px));
+    max-width: 500px;
+    height: 100%;
+    max-height: none;
+    border-radius: 16px 0 0 16px;
+    padding: calc(16px + env(safe-area-inset-top)) 16px calc(20px + env(safe-area-inset-bottom));
+    animation: ipad-sheet-in 220ms ease;
+  }
+  body[data-app="staff"] .sheet-close {
+    width: auto;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 12px;
+    justify-self: end;
+  }
+  body[data-app="staff"] .sheet-pin {
+    margin: -16px -16px 12px;
+  }
+
+  /* Member portal: native iPad canvas, not a phone frame */
+  body[data-app="member"] {
+    background: var(--bg);
+  }
+  body[data-app="member"] .stage {
+    padding: 0;
+    align-items: stretch;
+    min-height: calc(100dvh - 52px);
+  }
+  body[data-app="member"] .device {
+    width: 100%;
+    max-width: none;
+    height: auto;
+    min-height: calc(100dvh - 52px);
+    border-radius: 0;
+    box-shadow: none;
+    overflow: visible;
+  }
+  body[data-app="member"] .layout {
+    flex-direction: row;
+    min-height: 0;
+  }
+  body[data-app="member"] .sidebar {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: none;
+    width: 88px;
+    padding: 12px 8px calc(16px + env(safe-area-inset-bottom));
+    border-right: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.86);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    overflow: auto;
+  }
+  body[data-app="member"] .sidebar button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    width: 100%;
+    min-height: 52px;
+    min-width: 44px;
+    padding: 8px 4px;
+    border: 0;
+    border-radius: 12px;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 10px;
+    font-weight: 600;
+  }
+  body[data-app="member"] .sidebar button.on {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  body[data-app="member"] .side-group {
+    display: none;
+  }
+  body[data-app="member"] .member-tabs {
+    display: none;
+  }
+  body[data-app="member"] .main {
+    overflow: visible;
+    padding: 12px max(20px, env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) 20px;
+  }
+  body[data-app="member"] .sheet {
+    position: fixed;
+    align-items: stretch;
+    justify-content: flex-end;
+    background: rgba(15, 23, 42, 0.28);
+  }
+  body[data-app="member"] .sheet .panel {
+    width: min(480px, calc(100% - 72px));
+    max-width: 500px;
+    height: 100%;
+    max-height: none;
+    border-radius: 16px 0 0 16px;
+    padding-bottom: calc(24px + env(safe-area-inset-bottom));
+  }
+  @media (min-width: 1024px) {
+    body[data-app="member"] .sidebar {
+      width: 208px;
+    }
+    body[data-app="member"] .sidebar button {
+      flex-direction: row;
+      justify-content: flex-start;
+      gap: 10px;
+      padding: 8px 12px;
+      font-size: 15px;
+    }
+    body[data-app="member"] .side-group {
+      display: block;
+      margin: 12px 10px 2px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--faint);
+    }
+  }
+}
+
+@media (min-width: 1181px) {
+  body[data-app="staff"] .rail-toggle {
+    display: none;
+  }
+}
+
+@keyframes ipad-sheet-in {
+  from { transform: translateX(24px); opacity: 0.6; }
+  to { transform: translateX(0); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  body[data-app="staff"] .sheet .panel,
+  body[data-app="staff"] .drawer .panel {
+    animation: none;
+  }
+}

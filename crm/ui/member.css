@@ -62,7 +62,7 @@ body[data-app="member"] .sheet .panel {
   padding-bottom: calc(112px + env(safe-area-inset-bottom));
 }
 
-@media (max-width: 979px) {
+@media (max-width: 767px) {
   body[data-app="member"] {
     background: var(--paper);
   }
@@ -96,7 +96,7 @@ body[data-app="member"] .sheet .panel {
   }
 }
 
-@media (min-width: 980px) {
+@media (min-width: 1181px) {
   body[data-app="member"] .member-tabs {
     position: absolute;
     left: 10px;
