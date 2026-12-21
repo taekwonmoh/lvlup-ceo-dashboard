@@ -136,6 +136,7 @@
 
   function render() {
     var row = overlay(party());
+    try { document.body.setAttribute('data-brand', row && row.brand === 'goninja' ? 'goninja' : 'lvlup'); } catch (err) { /* visual only */ }
     if (mode === 'party-host') {
       var qr = '';
       try {

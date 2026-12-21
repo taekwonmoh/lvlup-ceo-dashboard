@@ -44,6 +44,7 @@
     if (!el) return;
     var api = qs('api');
     var school = resolveSchool();
+    try { document.body.setAttribute('data-brand', /goninja/.test(school) ? 'goninja' : 'lvlup'); } catch (err) { /* preview only */ }
     var live = !!api && permittedApi(api);
     var state = { school: school, catalog: null, planId: '', term: 'monthly', name: '', email: '', childName: '', childAge: '', busy: false, error: '', result: null };
 

@@ -1,16 +1,18 @@
-body[data-app="event"] {
+body[data-app="event"],
+body[data-app="party"],
+body[data-app="party-host"] {
   margin: 0;
-  background: #e7edf5;
-  color: #122033;
-  font-family: "DM Sans", sans-serif;
+  background: #f5f5f7;
+  color: #1d1d1f;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
 }
 body[data-app="event"] #app { min-height: 100vh; }
 .event-page {
   width: min(430px, 100%);
   margin: 0 auto;
   min-height: 100vh;
-  background: #f7f8fb;
-  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.06);
+  background: #f7f8fa;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.08);
 }
 .event-page .event-banner-media { display: block; height: 180px; position: relative; background: #0b1220; }
 .event-page .event-banner-img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -25,11 +27,12 @@ body[data-app="event"] #app { min-height: 100vh; }
   border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 700;
 }
 .event-body { padding: 18px 18px 32px; }
-.event-body h1 { font-family: Outfit, sans-serif; font-size: 30px; line-height: 1.1; margin: 4px 0 8px; }
-.kicker { margin: 0; letter-spacing: 0.08em; text-transform: uppercase; font-size: 12px; font-weight: 700; color: #1d4ed8; }
+.event-body h1 { font-family: inherit; font-size: 30px; line-height: 1.1; margin: 4px 0 8px; letter-spacing: -0.025em; font-weight: 650; }
+.kicker { margin: 0; letter-spacing: 0.06em; text-transform: uppercase; font-size: 12px; font-weight: 650; color: #0058f8; }
+body[data-brand="goninja"] .kicker { color: #d80000; }
 .when, .where, .spots, .blurb, .quiet, .meta { margin: 4px 0; }
 .where, .spots { font-weight: 700; }
-.price { font-family: Outfit, sans-serif; font-size: 28px; margin: 12px 0; }
+.price { font-family: inherit; font-size: 28px; margin: 12px 0; font-variant-numeric: tabular-nums; letter-spacing: -0.025em; }
 .blurb { line-height: 1.45; }
 .quiet, .meta { color: #64748b; font-size: 14px; }
 .note { background: #fff7ed; color: #9a3412; border-radius: 12px; padding: 10px 12px; }
@@ -46,9 +49,11 @@ body[data-app="event"] #app { min-height: 100vh; }
   width: 100%; min-height: 52px; border: 0; border-radius: 14px; font: inherit; font-weight: 800;
   background: #e8eef7; margin-top: 8px;
 }
-.event-body .big.primary { background: #1d4ed8; color: #fff; }
+.event-body .big.primary { background: #0058f8; color: #fff; }
+body[data-brand="goninja"] .event-body .big.primary { background: #d80000; }
 .event-body .big:disabled { opacity: 0.5; }
-.event-body .text { border: 0; background: transparent; color: #1d4ed8; font: inherit; font-weight: 800; padding: 0; }
+.event-body .text { border: 0; background: transparent; color: #0058f8; font: inherit; font-weight: 650; padding: 0; }
+body[data-brand="goninja"] .event-body .text { color: #d80000; }
 
 /* Member/guest switch + tier picker on the public event page */
 .buyer-switch { margin-top: 8px; }

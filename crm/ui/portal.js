@@ -546,6 +546,7 @@
   function logo(kind) {
     if (kind === 'white') return '<img class="brand-logo" src="../../images/lvlup-logo-white.png" alt="LVLUP Martial Arts">';
     if (kind === 'go') return '<img class="go-mark" src="../../images/goninja-logo.png" alt="Go Ninja">';
+    if (kind === 'mark') return '<img class="brand-logo" src="../../images/lvlup-logo.png" alt="LVLUP Martial Arts">';
     return '<img class="brand-mark" src="../../images/lvlup-logo.png" alt="LVLUP Martial Arts">';
   }
 
@@ -572,7 +573,7 @@
     var staffOn = mode === 'staff' ? ' on' : '';
     var live = dataMode() === 'live';
     return testCopyBanner() + '<div class="utility">' +
-      '<div class="brand-row">' + logo('white') + '</div>' +
+      '<div class="brand-row">' + logo('mark') + '</div>' +
       '<div class="mode data-mode" role="group" aria-label="Data">' +
       '<button type="button" class="' + (live ? '' : 'on') + '" data-act="data-mode" data-mode="demo" aria-pressed="' + (live ? 'false' : 'true') + '">Demo</button>' +
       '<button type="button" class="' + (live ? 'on' : '') + '" data-act="data-mode" data-mode="live" aria-pressed="' + (live ? 'true' : 'false') + '">Live</button>' +

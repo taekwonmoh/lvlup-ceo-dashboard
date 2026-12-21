@@ -1,0 +1,337 @@
+/* LVLUP & Go Ninja CRM — shared Apple/Google-caliber tokens.
+   Loaded first on staff, member, and public preview pages.
+   Visual only. Does not change DOM ids, routes, or API contracts. */
+
+:root {
+  --bg: #f5f5f7;
+  --bg-alt: #f7f8fa;
+  --surface: #ffffff;
+  --surface-2: #f7f8fa;
+  --fg: #1d1d1f;
+  --muted: #6e6e73;
+  --faint: #86868b;
+  --quiet: #6e6e73;
+  --line: rgba(15, 23, 42, 0.08);
+  --line-2: rgba(15, 23, 42, 0.12);
+  --silver: var(--line);
+  --silver-2: var(--line-2);
+  --accent: #0058f8;
+  --accent-ink: #ffffff;
+  --accent-soft: #eef3ff;
+  --accent-2: #3d7cff;
+  --brand-lvlup: #0058f8;
+  --brand-goninja: #d80000;
+  --green: #1f8a4c;
+  --green-bg: #e8f6ee;
+  --teal: #0f7f93;
+  --teal-bg: #e7f4f6;
+  --bad: #c41e3a;
+  --bad-soft: #fdecee;
+  --warn: #b45309;
+  --warn-bg: #fff8eb;
+  --warn-line: #f3e0b5;
+  --warn-ink: #92400e;
+  --err: #c41e3a;
+  --ok: #1f8a4c;
+  --card: #ffffff;
+  --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(15, 23, 42, 0.06);
+  --shadow-lg: 0 12px 40px rgba(15, 23, 42, 0.10);
+  --nav-bg: rgba(255, 255, 255, 0.86);
+  --nav-border: rgba(15, 23, 42, 0.08);
+  --sel: var(--accent);
+  --sel-ink: var(--accent-ink);
+  --obsidian: #1d1d1f;
+  --obsidian-2: #2c2c2e;
+  --ink: var(--fg);
+  --paper: var(--bg);
+  --blue: var(--accent);
+  --blue-deep: var(--accent);
+  --blue-bright: var(--accent-2);
+  --ice: var(--accent-soft);
+  --emerald: var(--green);
+  --emerald-soft: var(--green-bg);
+  --radius: 16px;
+  --radius-sm: 12px;
+  --tap: 48px;
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+  --body: var(--sans);
+  color-scheme: light;
+  font-family: var(--sans);
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+html, body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+body {
+  font-family: var(--sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  letter-spacing: -0.011em;
+  line-height: 1.45;
+}
+
+h1, h2, h3, .price, .diff, .kpi strong, .tabular, .cr-amount, .pb-pkg-price, .jn-plan-price {
+  font-family: var(--sans);
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+}
+
+.price, .diff, .kpi strong, .tabular, time, .cr-amount, .rr-stat b, .pb-summary dd, .jn-summary dd {
+  font-variant-numeric: tabular-nums;
+}
+
+img.brand-logo,
+img.brand-mark,
+img.go-mark,
+img.pulse-logo,
+img.event-banner-logo,
+img.party-logo,
+img.cr-logo,
+img.pb-logo,
+img.jn-logo {
+  background: transparent;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+/* Public checkout-style pages (card rescue, join, party booking). */
+.cr-wrap, .pb-wrap, .jn-wrap, .crs-wrap, .cu-wrap {
+  max-width: 28rem;
+  margin: 0 auto;
+  padding: 2rem max(16px, env(safe-area-inset-left, 0px)) 3rem max(16px, env(safe-area-inset-right, 0px));
+  box-sizing: border-box;
+}
+
+.crs-wrap { max-width: 42rem; }
+
+.cr-logo, .pb-logo, .jn-logo {
+  display: block;
+  height: 40px;
+  width: auto;
+  margin: 0 0 1.1rem;
+  background: transparent;
+}
+
+.cr-card, .pb-card, .jn-card, .cu-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 1.25rem 1.2rem 1.35rem;
+  box-shadow: var(--shadow);
+}
+
+.cr-wrap h1, .pb-wrap h1, .jn-wrap h1, .crs-wrap h1, .cu-wrap h1 {
+  font-size: 1.65rem;
+  line-height: 1.15;
+  font-weight: 650;
+  margin: 0 0 0.4rem;
+}
+
+.cr-lede, .pb-lede, .jn-lede, .cu-lede { margin: 0 0 1rem; font-weight: 500; }
+.cr-quiet, .pb-quiet, .jn-note, .cr-note, .pb-note, .cu-quiet, .cu-note, .crs-meta {
+  color: var(--muted);
+}
+.cr-note, .pb-note, .jn-note, .cu-note { font-size: 0.85rem; margin: 0.85rem 0 0; }
+.cr-amount { font-size: 2rem; font-weight: 650; margin: 0 0 0.25rem; }
+
+.cr-card label, .pb-field span, .jn-field span {
+  display: block;
+  margin-top: 0.85rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+  font-weight: 550;
+}
+
+.cr-card input, .pb-field input, .jn-field input, .cu-card input, .crs-note {
+  display: block;
+  width: 100%;
+  margin-top: 0.35rem;
+  min-height: 48px;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+  font: inherit;
+  font-size: 16px;
+  background: #fff;
+  color: var(--fg);
+  box-sizing: border-box;
+}
+
+.cr-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+
+.cr-btn, .pb-btn, .jn-btn, .cu-btn {
+  display: block;
+  width: 100%;
+  margin-top: 1.1rem;
+  min-height: 50px;
+  padding: 0.9rem 1rem;
+  border: 0;
+  border-radius: 14px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  font-weight: 620;
+  cursor: pointer;
+}
+
+.cr-btn[disabled], .pb-btn[disabled], .jn-btn[disabled], .cu-btn[disabled] {
+  background: #d2d2d7;
+  cursor: not-allowed;
+}
+
+.pb-btn.ghost {
+  background: #fff;
+  color: var(--accent);
+  border: 1px solid var(--line-2);
+  text-align: center;
+  text-decoration: none;
+}
+
+.pb-error, .jn-error {
+  background: var(--bad-soft);
+  color: var(--bad);
+  border-radius: 12px;
+  padding: 0.7rem 0.85rem;
+  margin: 0 0 1rem;
+  font-size: 0.9rem;
+}
+
+.pb-group { border: 0; padding: 0; margin: 0 0 1.4rem; }
+.pb-group legend { font-weight: 620; padding: 0; margin: 0 0 0.6rem; }
+.pb-group legend em { color: var(--muted); font-style: normal; font-weight: 400; }
+.pb-slots { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.pb-slot, .jn-term {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+  background: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+.pb-slot.on, .jn-term.on, .pb-pkg.on, .jn-plan.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 620;
+}
+.pb-packages, .jn-plans { display: grid; gap: 0.6rem; }
+.pb-pkg, .jn-plan {
+  display: grid;
+  gap: 0.15rem;
+  text-align: left;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+  font: inherit;
+  cursor: pointer;
+  min-height: 44px;
+}
+.jn-plan { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+.pb-pkg-name, .jn-plan-name { font-weight: 620; }
+.pb-pkg-price, .jn-plan-price { font-weight: 650; color: var(--accent); }
+.pb-pkg-meta { color: var(--muted); font-size: 0.85rem; }
+.jn-plan-price small { color: var(--muted); font-weight: 500; }
+.jn-save { display: block; font-size: 0.72rem; color: var(--ok); font-weight: 620; }
+.pb-check-row, .jn-terms { display: flex; gap: 0.6rem; align-items: flex-start; padding: 0.5rem 0; line-height: 1.35; }
+.jn-terms { margin: 0 0 1rem; }
+.pb-check-row input { margin-top: 0.2rem; }
+.pb-agree { border-top: 1px solid var(--line); margin-top: 0.5rem; padding-top: 1rem; }
+.pb-field, .jn-field { display: grid; gap: 0.25rem; margin: 0 0 0.8rem; }
+.pb-field em, .jn-field em { color: var(--muted); font-style: normal; font-weight: 400; }
+.pb-confirm, .jn-done, .cu-done { text-align: center; }
+.pb-check { font-size: 2.4rem; }
+.jn-check {
+  width: 3rem; height: 3rem; line-height: 3rem; margin: 0 auto 1rem;
+  border-radius: 50%; background: var(--ok); color: #fff; font-size: 1.5rem;
+}
+.pb-summary, .jn-summary { display: grid; gap: 0.5rem; text-align: left; margin: 1.25rem 0; }
+.pb-summary div, .jn-summary div {
+  display: flex; justify-content: space-between; gap: 12px;
+  border-bottom: 1px solid var(--line); padding-bottom: 0.45rem;
+}
+.pb-summary dt, .jn-summary dt { color: var(--muted); margin: 0; }
+.pb-summary dd, .jn-summary dd { margin: 0; font-weight: 620; }
+
+.jn-brand {
+  display: inline-block;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  font-size: 0.72rem;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 0.28rem 0.55rem;
+  border-radius: 999px;
+  margin-bottom: 0.75rem;
+}
+.jn-brand.ninja, body[data-brand="goninja"] {
+  --accent: var(--brand-goninja);
+  --accent-soft: #fdecec;
+  --accent-2: #ef4444;
+}
+.jn-brand.ninja { color: var(--brand-goninja); background: #fdecec; }
+
+/* Compact staff rescue preview */
+.crs-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.crs-row {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 14px 14px 12px;
+  margin: 0 0 10px;
+  box-shadow: var(--shadow);
+}
+.crs-row strong { display: block; font-size: 1.02rem; letter-spacing: -0.02em; }
+.crs-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.crs-actions button, .crs-filters button {
+  font: inherit;
+  min-height: 44px;
+  padding: 0.5rem 0.8rem;
+  border-radius: 12px;
+  border: 1px solid var(--line-2);
+  background: #fff;
+}
+.crs-actions button.primary, .crs-filters button.on {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+.crs-wrap .badge {
+  display: inline-block;
+  font-size: 0.75rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-weight: 600;
+}
+.crs-toast {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+}
+.crs-note { margin-top: 8px; }
+
+body[data-brand="goninja"] .pb-btn,
+body[data-brand="goninja"] .cr-btn { background: var(--brand-goninja); }
+
+@media (max-width: 430px) {
+  .cr-wrap, .pb-wrap, .jn-wrap, .crs-wrap, .cu-wrap {
+    padding-left: max(14px, env(safe-area-inset-left, 0px));
+    padding-right: max(14px, env(safe-area-inset-right, 0px));
+  }
+  .cr-row { grid-template-columns: 1fr 1fr; }
+}
