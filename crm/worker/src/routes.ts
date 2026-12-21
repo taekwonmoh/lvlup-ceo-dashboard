@@ -94,6 +94,7 @@ import { handleHouseholdDiscounts, isHouseholdDiscountsPath } from '../../src/ho
 import { handleGymdeskSettings, isGymdeskSettingsPath } from '../../src/gymdesk-settings-store.ts';
 import { handleGiftcards, isGiftcardsPath } from '../../src/giftcards-store.ts';
 import { handleCardUpdateLinks, handlePublicCardUpdate, isCardUpdateLinksPath, isPublicCardUpdatePath } from '../../src/card-update-links.ts';
+import { handleCardRescue, handlePublicCardRescue, isCardRescuePath, isPublicCardRescuePath } from '../../src/card-rescue.ts';
 import { handleGeoStudents, isGeoStudentsPath } from '../../src/geo-students.ts';
 import { handleFunnel, isFunnelPath } from '../../src/conversion-funnel.ts';
 import { handleCalendarScan, isCalendarScanPath } from '../../src/automation-calendar-scan.ts';
@@ -837,6 +838,18 @@ export async function dispatchCrm(input: {
         env,
       });
     }
+    // Declined-card rescue: public HMAC link. GET shows school, amount, date,
+    // and last4 only. COMPLETE takes an Accept.js token, never a card number.
+    // Vaulting stays behind BILLING_CHARGES_ENABLED and AUTHORIZENET_MODE.
+    if (isPublicCardRescuePath(method, parts)) {
+      return await handlePublicCardRescue({
+        method,
+        parts,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
     if (isPublicWave1Path(method, parts)) {
       return await handleWave1({
         method,
@@ -1343,6 +1356,21 @@ export async function dispatchCrm(input: {
         parts,
         actor,
         store: sqlFailedPaymentStore(pool as unknown as Queryable),
+      });
+    }
+    // Declined Card Rescue staff queue. Reads the rescue cases (and open
+    // billing_dunning rows). Send stays behind the existing delivery flags.
+    // Retry never charges from this screen.
+    if (isCardRescuePath(method, parts)) {
+      return await handleCardRescue({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+        followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
     if (isStaffRefundPath(method, parts)) {
