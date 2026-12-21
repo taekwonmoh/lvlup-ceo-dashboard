@@ -1137,6 +1137,13 @@ async function loadFamilyTimeline(pool: PoolLike, familyId: string) {
      join automation_enrollments e on e.id = r.enrollment_id
      join automation_workflows w on w.id = e.workflow_id
      where e.family_id = $1
+     union all
+     select 'hold', f.start_on, left(coalesce(f.reason, 'Hold'), 140), mm.member_id::text
+     from membership_freezes f
+     join membership_members mm on mm.membership_id = f.membership_id
+     join members m on m.id = mm.member_id
+     where m.family_id = $1
+       and f.status in ('active', 'ended')
      order by 2, 1`,
     [familyId],
   );

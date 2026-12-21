@@ -27,6 +27,7 @@ import {
   type FeeConfig,
 } from './billing-rules.ts';
 import { processingFeeCents } from './billing-wave2.ts';
+import { monthlyHoldFeeDue } from './hold-proration.ts';
 import { netTuitionCents } from './shadow-billing.ts';
 import { pickPaymentWithFallback, type Queryable } from './payment-link.ts';
 import { targetRefusal } from './test-copy-guard.ts';
@@ -141,6 +142,23 @@ export type LinkedSavedProfile = {
 
 export type DueLineReason = 'zero_amount' | 'manual_pay' | 'no_saved_payment' | 'duplicate_line';
 
+export type DueLineKind = 'tuition' | 'hold_fee' | 'proration';
+
+/** Active or scheduled hold the due job must honor. Ended rows carry a resume charge. */
+export type DueHold = {
+  membershipId: string;
+  startOn: string;
+  endOn: string | null;
+  status: string;
+  holdFeeCents: number;
+  billingMode: 'keep_day_prorate' | 'shift';
+  resumeProrationCents: number;
+  prorationCreditCents: number;
+  nextBillAfter: string | null;
+  /** First day back. A proration line drafts on this date and not again on the next full bill. */
+  resumeChargeOn: string | null;
+};
+
 export type DueLine = {
   membershipId: string;
   familyId: string;
@@ -164,6 +182,7 @@ export type DueLine = {
   retry: boolean;
   rateCode: 'lvlup_member' | 'standard' | null;
   rateNote: string | null;
+  kind: DueLineKind;
 };
 
 export type DueBuildInput = {
@@ -175,6 +194,8 @@ export type DueBuildInput = {
   familyRules: FamilyDiscountRule | null | Map<string, FamilyDiscountRule>;
   householdRules: HouseholdDiscountRule[];
   fee: FeeConfig;
+  /** Active holds plus any resume proration still waiting to draft. Omitted means no holds. */
+  holds?: DueHold[];
 };
 
 const HOUSEHOLD_PROGRAMS = new Set(['ninja_8wk', 'summer_camp', 'afterschool', 'pno']);
@@ -279,10 +300,34 @@ function compareSiblingRank(a: DueMembership, b: DueMembership): number {
   return a.membershipId.localeCompare(b.membershipId);
 }
 
-function householdPlace(row: DueMembership, rows: DueMembership[]): number {
+function activeHold(holds: DueHold[] | undefined, membershipId: string, day: string): DueHold | null {
+  if (!holds) return null;
+  return holds.find(hold => (
+    hold.membershipId === membershipId
+    && (hold.status === 'active' || hold.status === 'approved')
+    && hold.startOn <= day
+    && (hold.endOn == null || hold.endOn >= day)
+  )) || null;
+}
+
+function resumeHold(holds: DueHold[] | undefined, membershipId: string, day: string): DueHold | null {
+  if (!holds) return null;
+  return holds.find(hold => (
+    hold.membershipId === membershipId
+    && hold.resumeChargeOn === day
+    && ((hold.resumeProrationCents || 0) !== 0 || (hold.prorationCreditCents || 0) !== 0)
+  )) || null;
+}
+
+/** Frozen siblings drop out of the family rank. GymDesk auto-adjusts the remaining prices. */
+function countsForFamily(row: DueMembership, holds: DueHold[] | undefined, billingOn: string): boolean {
+  return row.status === 'active' && !activeHold(holds, row.membershipId, billingOn);
+}
+
+function householdPlace(row: DueMembership, rows: DueMembership[], holds: DueHold[] | undefined, billingOn: string): number {
   const program = programFor(row);
   const peers = rows.filter(other =>
-    other.status === 'active'
+    countsForFamily(other, holds, billingOn)
     && other.familyId === row.familyId
     && other.locationId === row.locationId
     && programFor(other) === program
@@ -292,10 +337,10 @@ function householdPlace(row: DueMembership, rows: DueMembership[]): number {
   return index < 0 ? 0 : index;
 }
 
-function placesOf(rows: DueMembership[]): Map<string, number> {
+function placesOf(rows: DueMembership[], holds: DueHold[] | undefined, billingOn: string): Map<string, number> {
   const groups = new Map<string, DueMembership[]>();
   for (const row of rows) {
-    if (row.status !== 'active') continue;
+    if (!countsForFamily(row, holds, billingOn)) continue;
     const key = `${row.familyId}|${row.locationId}`;
     const list = groups.get(key) || [];
     list.push(row);
@@ -378,9 +423,10 @@ function feeFor(tuitionCents: number, method: PayMethod, fee: FeeConfig): number
   });
 }
 
-/** Pure draft builder. No database and no gateway. */
+/** Pure draft builder. No database and no gateway. Holds skip tuition and can add a fee or proration line. */
 export function buildDueDrafts(input: DueBuildInput): DueLine[] {
-  const places = placesOf(input.memberships);
+  const holds = input.holds || [];
+  const places = placesOf(input.memberships, holds, input.billingOn);
   const pending: DueLine[] = [];
   const active = input.memberships.filter(row => row.status === 'active');
   for (const row of active) {
@@ -395,8 +441,54 @@ export function buildDueDrafts(input: DueBuildInput): DueLine[] {
       ? (choice.method || explicit || methodFor(row, profiles))
       : (explicit || methodFor(row, profiles));
     const goninja = row.locationId === 'goninjaW' || row.locationId === 'goninjaV';
-    const place = goninja ? householdPlace(row, active) : (places.get(row.membershipId) ?? 0);
+    const place = goninja ? householdPlace(row, active, holds, input.billingOn) : (places.get(row.membershipId) ?? 0);
     const priced = priceMembership(row, place, input);
+    const frozen = activeHold(holds, row.membershipId, input.billingOn);
+    if (frozen) {
+      if (frozen.holdFeeCents > 0 && monthlyHoldFeeDue({
+        billingOn: input.billingOn,
+        startOn: frozen.startOn,
+        endOn: frozen.endOn,
+        anchorOn: row.nextBillOn || frozen.startOn,
+      })) {
+        const feeCents = feeFor(frozen.holdFeeCents, method, input.fee);
+        let disposition: DueLine['disposition'] = 'draft';
+        let reason: DueLine['reason'] = null;
+        if (row.manualPayment) {
+          disposition = 'held';
+          reason = 'manual_pay';
+        } else if (!choice.profile) {
+          disposition = 'held';
+          reason = 'no_saved_payment';
+        }
+        pending.push({
+          membershipId: row.membershipId,
+          familyId: row.familyId,
+          memberRef: row.memberRef.trim(),
+          locationId: row.locationId,
+          merchantLocationId: input.merchantLocationId,
+          planName: 'Hold fee',
+          billingOn: input.billingOn,
+          listCents: frozen.holdFeeCents,
+          discountCents: 0,
+          tuitionCents: frozen.holdFeeCents,
+          feeCents: disposition === 'draft' ? feeCents : feeCents,
+          totalCents: disposition === 'draft' ? frozen.holdFeeCents + feeCents : frozen.holdFeeCents + feeCents,
+          method,
+          fallbackFrom: disposition === 'draft' ? choice.fallbackFrom : null,
+          paymentProfileId: disposition === 'draft' && choice.profile ? choice.profile.paymentProfileId : null,
+          customerProfileId: disposition === 'draft' && choice.profile ? choice.profile.customerProfileId : null,
+          disposition,
+          reason,
+          retry: false,
+          rateCode: null,
+          rateNote: null,
+          kind: 'hold_fee',
+        });
+      }
+      continue;
+    }
+    const comingBack = resumeHold(holds, row.membershipId, input.billingOn);
     const retryOn = row.ledgerStatus === 'failed'
       ? scheduledRetryDate({
         retryOn: row.ledgerRetryOn,
@@ -406,7 +498,51 @@ export function buildDueDrafts(input: DueBuildInput): DueLine[] {
       : null;
     const regular = regularDraftOn(row, method, priced.cadence, priced.planName, input);
     const retry = retryOn === input.billingOn;
-    if (!regular && !retry) continue;
+    const netProration = comingBack
+      ? (comingBack.resumeProrationCents || 0) - (comingBack.prorationCreditCents || 0)
+      : 0;
+    const suppressTuition = !!(comingBack
+      && comingBack.resumeProrationCents > 0
+      && comingBack.nextBillAfter
+      && comingBack.nextBillAfter !== input.billingOn);
+    if (comingBack && netProration !== 0) {
+      const amount = netProration;
+      const feeCents = amount > 0 ? feeFor(amount, method, input.fee) : 0;
+      let disposition: DueLine['disposition'] = 'draft';
+      let reason: DueLine['reason'] = null;
+      if (row.manualPayment) {
+        disposition = 'held';
+        reason = 'manual_pay';
+      } else if (!choice.profile && amount > 0) {
+        disposition = 'held';
+        reason = 'no_saved_payment';
+      }
+      pending.push({
+        membershipId: row.membershipId,
+        familyId: row.familyId,
+        memberRef: row.memberRef.trim(),
+        locationId: row.locationId,
+        merchantLocationId: input.merchantLocationId,
+        planName: amount < 0 ? 'Proration credit' : 'Proration',
+        billingOn: input.billingOn,
+        listCents: Math.max(0, amount),
+        discountCents: 0,
+        tuitionCents: amount,
+        feeCents: disposition === 'draft' ? feeCents : 0,
+        totalCents: disposition === 'draft' ? amount + feeCents : amount,
+        method: amount === 0 ? null : method,
+        fallbackFrom: disposition === 'draft' ? choice.fallbackFrom : null,
+        paymentProfileId: disposition === 'draft' && choice.profile ? choice.profile.paymentProfileId : null,
+        customerProfileId: disposition === 'draft' && choice.profile ? choice.profile.customerProfileId : null,
+        disposition,
+        reason,
+        retry: false,
+        rateCode: priced.rateCode,
+        rateNote: priced.rateNote,
+        kind: 'proration',
+      });
+    }
+    if (suppressTuition || (!regular && !retry)) continue;
     const picked = choice.profile;
     let disposition: DueLine['disposition'] = 'draft';
     let reason: DueLine['reason'] = null;
@@ -443,6 +579,7 @@ export function buildDueDrafts(input: DueBuildInput): DueLine[] {
       retry: retry && !regular,
       rateCode: priced.rateCode,
       rateNote: priced.rateNote,
+      kind: 'tuition',
     });
   }
   const drafts = pending.filter(line => line.disposition === 'draft')
@@ -725,6 +862,63 @@ async function loadFamilyRules(client: Queryable, schools: string[]): Promise<Ma
   return rules;
 }
 
+function mapHold(row: Record<string, unknown>): DueHold {
+  const mode = row.billing_mode === 'shift' ? 'shift' : 'keep_day_prorate';
+  return {
+    membershipId: String(row.membership_id),
+    startOn: day(row.start_on) || '',
+    endOn: day(row.end_on),
+    status: String(row.status || ''),
+    holdFeeCents: int(row.hold_fee_cents),
+    billingMode: mode,
+    resumeProrationCents: int(row.resume_proration_cents),
+    prorationCreditCents: int(row.proration_credit_cents),
+    nextBillAfter: day(row.next_bill_after),
+    resumeChargeOn: day(row.resume_charge_on),
+  };
+}
+
+async function loadHoldWindows(client: Queryable, schools: string[]): Promise<DueHold[]> {
+  const freezes = await client.query(
+    `select f.membership_id::text as membership_id,
+            to_char(f.start_on, 'YYYY-MM-DD') as start_on,
+            to_char(f.end_on, 'YYYY-MM-DD') as end_on,
+            f.status,
+            f.hold_fee_cents,
+            f.billing_mode,
+            f.resume_proration_cents,
+            f.proration_credit_cents,
+            to_char(f.next_bill_after, 'YYYY-MM-DD') as next_bill_after,
+            case when f.end_on is null then null else to_char(f.end_on + 1, 'YYYY-MM-DD') end as resume_charge_on
+       from membership_freezes f
+       join memberships ms on ms.id = f.membership_id
+      where f.status in ('active', 'ended')
+        and ms.location_id = any($1::text[])`,
+    [schools],
+  );
+  const legacy = await client.query(
+    `select h.membership_id::text as membership_id,
+            to_char(h.start_on, 'YYYY-MM-DD') as start_on,
+            to_char(h.end_on, 'YYYY-MM-DD') as end_on,
+            h.status,
+            0 as hold_fee_cents,
+            'keep_day_prorate' as billing_mode,
+            0 as resume_proration_cents,
+            0 as proration_credit_cents,
+            null as next_bill_after,
+            case when h.end_on is null then null else to_char(h.end_on + 1, 'YYYY-MM-DD') end as resume_charge_on
+       from holds h
+       join memberships ms on ms.id = h.membership_id
+      where h.status in ('active', 'approved')
+        and ms.location_id = any($1::text[])
+        and not exists (
+          select 1 from membership_freezes f where f.hold_id = h.id
+        )`,
+    [schools],
+  );
+  return [...freezes.rows.map(mapHold), ...legacy.rows.map(mapHold)];
+}
+
 async function loadHouseholdRules(client: Queryable, schools: string[]): Promise<HouseholdDiscountRule[]> {
   const result = await client.query(
     `select location_id, program, second_kind, second_percent, second_amount_cents,
@@ -796,8 +990,8 @@ async function persistRun(client: Queryable, report: DueBillingReport): Promise<
       `insert into due_billing_lines
          (run_id, membership_id, family_id, member_ref, location_id, merchant_location_id,
           plan_name, billing_on, list_cents, discount_cents, tuition_cents, fee_cents, total_cents,
-          method_type, payment_profile_ref, disposition, reason, retry, fallback_from, rate_code, rate_note)
-       values ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8::date, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
+          method_type, payment_profile_ref, disposition, reason, retry, fallback_from, rate_code, rate_note, line_kind)
+       values ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8::date, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
       [
         runId,
         line.membershipId,
@@ -820,6 +1014,7 @@ async function persistRun(client: Queryable, report: DueBillingReport): Promise<
         line.fallbackFrom,
         line.rateCode,
         line.rateNote,
+        line.kind || 'tuition',
       ],
     );
   }
@@ -840,12 +1035,13 @@ export async function runDueBilling(client: Queryable, input: {
   }
   const scope = billingScope(input.merchantOrSchool);
   const dryRun = input.dryRun !== false;
-  const [memberships, fee, weekdays, familyRules, householdRules] = await Promise.all([
+  const [memberships, fee, weekdays, familyRules, householdRules, holds] = await Promise.all([
     loadMemberships(client, scope.schools),
     loadFee(client, scope.merchantLocationId),
     loadWeekdays(client, scope.merchantLocationId),
     loadFamilyRules(client, scope.schools),
     loadHouseholdRules(client, scope.schools),
+    loadHoldWindows(client, scope.schools),
   ]);
   const familyIds = [...new Set(memberships.map(row => row.familyId))];
   const profiles = await loadProfiles(client, scope.merchantLocationId, familyIds);
@@ -858,6 +1054,7 @@ export async function runDueBilling(client: Queryable, input: {
     familyRules,
     householdRules,
     fee,
+    holds,
   });
   const report = reportOf({
     billingOn: input.billingOn,

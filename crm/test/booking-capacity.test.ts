@@ -162,6 +162,7 @@ function makeMock(): Mock {
       bookings.push(row);
       return { rows: [{ id: row.id, status: row.status }], rowCount: 1 };
     }
+    if (q.includes('hold-window')) return { rows: [{ n: 0, checkin_override: false }], rowCount: 1 };
     throw new Error('unexpected SQL: ' + sql);
   };
 

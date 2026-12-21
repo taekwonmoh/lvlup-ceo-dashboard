@@ -26,6 +26,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
 import { waiverGate, type WaiverEnforcementEnv } from './waiver-enforcement.ts';
 import { assertUuid, type SqlPool } from './query.ts';
 
@@ -118,6 +119,11 @@ export async function recordCheckin(pool: SqlPool, actor: Actor | null, body: Re
   // train here; a lapsed/held membership is turned away at the door.
   if (!await hasActiveMembershipAt(pool, member.id, locationId)) {
     throw new CrmError(409, 'inactive_membership', 'That membership is not active at this school.');
+  }
+  const checkinOnEarly = chicagoToday();
+  const frozen = await membershipFrozenOn(pool, member.id, checkinOnEarly);
+  if (holdBlocksVisit(frozen, staffOverrideRequested(body))) {
+    throw new CrmError(409, 'membership_frozen', 'That membership is on hold and cannot check in.');
   }
 
   // Waiver enforcement gate. Inert and query-free while WAIVER_ENFORCEMENT_ENABLED

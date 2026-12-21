@@ -60,6 +60,7 @@ function makeMock(): Mock {
     seenSql.push(sql);
     const q = sql.toLowerCase();
 
+    if (q.includes('hold-window')) return { rows: [{ n: 0, checkin_override: false }], rowCount: 1 };
     if (q.includes('from members where id =')) {
       const m = membersById.get(String(params[0]));
       return m ? { rows: [{ id: m.id, family_id: m.familyId, location_id: m.locationId }], rowCount: 1 } : empty;

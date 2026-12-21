@@ -35,6 +35,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
+import { syncPipelineHold } from './membership-lifecycle.ts';
 import { CrmError } from './errors.ts';
 import { adsConversionsEnabled, queueAdStage, type AdsEnv } from './ads-leads.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
@@ -616,6 +617,14 @@ export async function placeHold(
        where id = $1`,
       [row.id, reason, resumeOn],
     );
+    await syncPipelineHold(pool, {
+      memberId: String(row.id),
+      actorEmail: staff.email,
+      action: 'hold',
+      reason,
+      resumeOn,
+      today: chicagoToday(),
+    });
   }
   return {
     status: 200,
@@ -649,6 +658,12 @@ export async function resumeHold(
      where id = $1`,
     [row.id],
   );
+  await syncPipelineHold(pool, {
+    memberId: String(row.id),
+    actorEmail: staff.email,
+    action: 'resume',
+    today: chicagoToday(),
+  });
   return { status: 200, body: { memberId: String(row.id), status: 'active', idempotent: false, charged: false } };
 }
 

@@ -604,10 +604,11 @@
     var cardDue = (data.family || []).some(function (m) { return m.card === 'expired'; })
       ? '<button type="button" class="card attn" data-act="tab" data-tab="billing"><strong>⚠ Card on file expired</strong><span class="meta">Update it so the next tuition draft goes through.</span></button>'
       : '';
+    var holdCard = (window.CrmUi && window.CrmUi.membershipHoldHtml) ? window.CrmUi.membershipHoldHtml(who.membershipHold) : '';
     var attention = cardDue + waiverHome;
     var attnBlock = attention ? '<h2 class="attn-head">Needs your attention</h2>' + attention : '';
     var pulseHome = (window.CrmPulse && who.role !== 'parent') ? window.CrmPulse.homeCard(memberPulseCtx(who)) : '';
-    return '<h1>Hi, ' + esc(who.first) + '</h1>' + gate + '<p class="lede">Here is what to do next.</p>' + attnBlock + pulseHome +
+    return '<h1>Hi, ' + esc(who.first) + '</h1>' + gate + '<p class="lede">Here is what to do next.</p>' + holdCard + attnBlock + pulseHome +
       banners + nextHtml + (who.role !== 'parent' ? beltStrip(who) : '') + readyHtml + refer +
       '<div class="tiles">' +
       tile('classes', 'Book a Class', 'See this week') +
