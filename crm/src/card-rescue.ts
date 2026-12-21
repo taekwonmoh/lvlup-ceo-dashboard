@@ -490,7 +490,7 @@ async function sendRescue(
       charged: false as const,
       reason: emailOff,
       email: { status: 'disabled', reason: emailOff },
-      sms: { status: 'disabled', reason: smsOff },
+      text: { status: 'disabled', reason: smsOff },
     };
   }
   const link = await mintLink(pool, env, row, actorEmail);
@@ -525,7 +525,7 @@ async function sendRescue(
     const sent = await sendPaymentFailed(follow, {
       payer: { phone: contact.phone },
       channels: ['sms'],
-      idempotencyKey: `rescue:${row.id}:sms:${row.linkSentAt || 'first'}`,
+      idempotencyKey: `rescue:${row.id}:text:${row.linkSentAt || 'first'}`,
       payment: {
         brand,
         locationId: row.locationId,
@@ -553,7 +553,7 @@ async function sendRescue(
     charged: false as const,
     template: { subject: template.email_subject },
     email: emailOutcome,
-    sms: smsOutcome,
+    text: smsOutcome,
     link: { path: link.path, expiresAt: link.expiresAt },
   };
 }
@@ -808,7 +808,7 @@ export async function handleCardRescue(input: {
         })),
         outreach: {
           notices: paymentDeclineNoticesEnabled(env),
-          sms: paymentDeclineSmsEnabled(env),
+          textNotices: paymentDeclineSmsEnabled(env),
           emailDelivery: env.EMAIL_DELIVERY_ENABLED === '1',
           smsDelivery: env.SMS_DELIVERY_ENABLED === '1',
           parked: env.CRM_PARKED === '1',

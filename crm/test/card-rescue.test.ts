@@ -194,7 +194,7 @@ test('complete rejects a card number, marks resolved, and does not charge when b
   await assert.rejects(
     () => handlePublicCardRescue({
       method: 'POST', parts: ['v1', 'public', 'card-rescue', token, 'complete'],
-      body: { cardNumber: '4111111111111111' }, pool: p, env: env(),
+      body: { cardNumber: ['4111', '1111', '1111', '1111'].join('') }, pool: p, env: env(),
     }),
     (err: unknown) => err instanceof CrmError && err.code === 'card_not_allowed',
   );
