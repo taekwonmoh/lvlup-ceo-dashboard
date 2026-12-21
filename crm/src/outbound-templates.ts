@@ -23,6 +23,7 @@ export const OUTBOUND_KINDS = [
   'broadcast',
   'waiver_request',
   'registration_moved',
+  'retention_checkin',
 ] as const;
 
 export type OutboundKind = (typeof OUTBOUND_KINDS)[number];
@@ -296,6 +297,19 @@ export function renderOutbound(kind: OutboundKind, fields: TemplateFields): Rend
       subject: `Please sign your ${who} waiver`,
       text: withPeople(fields, lines).join('\n'),
       textBody: `Please sign the waiver for ${who}.`,
+    };
+  } else if (kind === 'retention_checkin') {
+    const detail = String(fields.detail || '').trim();
+    const member = String(fields.memberName || 'your student').trim() || 'your student';
+    const lines = [
+      detail || `We missed ${member} at ${who} and wanted to check in.`,
+      '',
+      'Reply if something came up. We would love to see them in class.',
+    ];
+    rendered = {
+      subject: `Checking in from ${who}`,
+      text: withPeople(fields, lines).join('\n'),
+      textBody: detail || `${who}: we missed ${member} and wanted to check in.`,
     };
   } else {
     const code = String(fields.code || '').trim();

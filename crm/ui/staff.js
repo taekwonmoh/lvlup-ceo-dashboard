@@ -384,6 +384,7 @@
   }
   if (location.hash === '#shift' || location.hash === '#tasks' || startParams.get('tab') === 'shift') ui.tab = 'shift';
   if (location.hash === '#inbox' || location.hash === '#messages') ui.tab = 'inbox';
+  if (location.hash === '#radar' || location.hash === '#retention') ui.tab = 'radar';
   if (location.hash === '#billing' || location.hash === '#money' || location.hash === '#transactions' || location.hash === '#transactions-refund') {
     ui.tab = 'money';
     if (location.hash === '#transactions' || location.hash === '#transactions-refund') ui.moneyView = 'transactions';
@@ -406,6 +407,7 @@
 
   var TABS = [
     ['today', 'Today', 'home', 'Today', 'desk'],
+    ['radar', 'Retention Radar', 'star', 'Radar', 'desk'],
     ['schedule', 'Schedule', 'calendar', 'Schedule', 'desk'],
     ['shift', 'My Shift', 'clock', 'Shift', 'desk'],
     ['pulse', 'Class feedback', 'star', 'Feedback', 'desk'],
@@ -658,6 +660,17 @@
     };
   }
 
+  function radarCtx() {
+    var live = uiLib.dataMode() === 'live' && !!uiLib.token();
+    return {
+      esc: esc,
+      live: live,
+      api: uiLib.api,
+      render: render,
+      toast: toast,
+    };
+  }
+
   function staffWaiverCtx() {
     return {
       mode: 'staff',
@@ -708,6 +721,7 @@
     if (ui.tab === 'pos' && window.CrmPosDesk) return window.CrmPosDesk.page(posCtx());
     if (ui.tab === 'floor' && window.CrmFloorDesk) return window.CrmFloorDesk.page(floorCtx());
     if (ui.tab === 'pulse' && window.CrmPulse) return window.CrmPulse.staffPage(pulseCtx());
+    if (ui.tab === 'radar' && window.CrmRetentionRadar) return window.CrmRetentionRadar.page(radarCtx());
     return today();
   }
 
@@ -851,7 +865,7 @@
     var primary = BOTTOM.map(function (id) {
       return TABS.filter(function (tab) { return tab[0] === id; })[0];
     }).filter(Boolean);
-    var moreOn = ui.moreOpen || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse';
+    var moreOn = ui.moreOpen || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar';
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
       uiLib.icon('grid') + '<span>More</span></button>';
@@ -878,6 +892,7 @@
   function cmdPages() {
     var rows = [
       { kind: 'page', tab: 'today', title: 'Today', hint: 'Check in and today’s classes', hash: '#today' },
+      { kind: 'page', tab: 'radar', title: 'Retention Radar', hint: 'Quiet students and new-member drop-off', hash: '#radar' },
       { kind: 'page', tab: 'people', title: 'Members', hint: 'Students and families', hash: '#members' },
       { kind: 'page', tab: 'people', title: 'Legacy roster', hint: 'Levels and collars', hash: '#legacy' },
       { kind: 'page', tab: 'people', title: 'Leads', hint: 'New leads in the pipeline', hash: '#leads' },
@@ -7403,6 +7418,7 @@
     if (!el) return;
     var act = el.getAttribute('data-act');
     if (window.CrmPulse && window.CrmPulse.handle(act, el, pulseCtx())) return;
+    if (window.CrmRetentionRadar && window.CrmRetentionRadar.handle(act, el, radarCtx())) return;
     if (act === 'new-menu') { ui.newMenuOpen = !ui.newMenuOpen; render(); return; }
     if (act === 'open-enroll') { ui.newMenuOpen = false; if (window.CrmEnroll) window.CrmEnroll.openDesk({ school: schoolId() }); render(); return; }
     if (act === 'open-giftcards') { ui.newMenuOpen = false; if (window.CrmGiftCards) { if (window.CrmGiftCards.configure) window.CrmGiftCards.configure({ api: uiLib.api, live: uiLib.dataMode() === 'live' && !!uiLib.token() }); window.CrmGiftCards.openDesk(); } render(); return; }
@@ -7891,7 +7907,7 @@
       ui.quickId = '';
       ui.toast = null;
       var tabHash = {
-        today: '#today', people: '#members', schedule: '#schedule', events: '#events',
+        today: '#today', radar: '#radar', people: '#members', schedule: '#schedule', events: '#events',
         shift: '#shift', floor: '#floor', pos: '#pos', money: '#billing', inbox: '#messages',
         waivers: '#waivers', pulse: '#pulse',
       };
@@ -7901,6 +7917,7 @@
         try { history.replaceState(null, '', tabHash[ui.tab]); } catch (err) { /* file preview */ }
       }
       if (ui.tab === 'pulse' && window.CrmPulse) window.CrmPulse.openHash('#pulse');
+      if (ui.tab === 'radar' && window.CrmRetentionRadar) window.CrmRetentionRadar.pull(radarCtx());
       if (ui.tab === 'schedule') {
         var next = upcomingHere()[0];
         if (next) ui.day = next.date;
@@ -9093,6 +9110,7 @@
     pullHq();
     pullCrmVitals();
     if (ui.tab === 'inbox' && ui.inboxView === 'history') pullHistory();
+    if (ui.tab === 'radar' && window.CrmRetentionRadar) window.CrmRetentionRadar.pull(radarCtx());
     if (ui.peopleView === 'pipeline') pullPipeline();
     if (ui.peopleView === 'ads') pullAds();
     if (ui.peopleView === 'social') pullSocial();

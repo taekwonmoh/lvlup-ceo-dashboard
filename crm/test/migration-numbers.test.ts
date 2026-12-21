@@ -45,6 +45,12 @@ test('the website handoff migration is 130 so a recorded 129 still applies it', 
   assert.deepEqual(diff.unknownApplied, []);
 });
 
+test('retention radar is migration 152 and 151 stays reserved', () => {
+  const names = sqlNames(migrationsDir);
+  assert.equal(names.includes('152_retention_radar.sql'), true);
+  assert.equal(names.some(name => name.startsWith('151_')), false);
+});
+
 test('the grandfathered duplicate groups are exactly those four numbers', () => {
   assert.deepEqual(Object.keys(GRANDFATHERED_DUPLICATE_FILES).sort(), ['016', '017', '025', '026']);
 });

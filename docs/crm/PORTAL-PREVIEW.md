@@ -14,6 +14,7 @@ Then open:
 
 - Member app: `http://127.0.0.1:8765/crm/preview/member.html`
 - Staff desk: `http://127.0.0.1:8765/crm/preview/staff.html`
+- Retention Radar: `http://127.0.0.1:8765/crm/preview/retention-radar.html`
 - Go Ninja web: `http://127.0.0.1:8765/crm/preview/goninja.html`
 - Chooser: `http://127.0.0.1:8765/crm/preview/index.html`
 
