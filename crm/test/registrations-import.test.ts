@@ -352,6 +352,7 @@ test('a snapshot read back from the written shape is unchanged on the next commi
         return { rows: plan.bookings.map(row => ({
           key: row.ref, id: `id:${row.ref}`, status: row.status, kind: row.kind,
           recurrence_group: row.recurrenceGroup || '', booked_at: row.bookedAt, session_ref: row.sessionRef,
+          occurrence_on: row.occurrenceOn, start_local: row.startLocal,
         })), rowCount: plan.bookings.length };
       }
       if (sql.includes('from event_registrations')) {
@@ -359,6 +360,7 @@ test('a snapshot read back from the written shape is unchanged on the next commi
           key: row.ref, id: `id:${row.ref}`, status: row.status, payment_status: row.paymentStatus,
           amount_paid_cents: row.amountPaidCents, paid_on: row.paidOn, imported_payment_id: row.importedPaymentId || '',
           waitlist_position: row.waitlistPosition, session_ref: row.sessionRef,
+          starts_on: row.startsOn, start_time: row.startTime,
         })), rowCount: plan.registrations.length };
       }
       if (sql.includes('join testing_events')) {
@@ -1028,6 +1030,147 @@ test('a missing party session keeps the session id on the exception', () => {
   const stored = JSON.stringify(privatePlan(plan));
   assert.equal(stored.includes('sess-party-9'), true);
   assert.equal(stored.includes('person-host'), false);
+});
+
+test('recurring open party slots keep every date and match bookings to that occurrence', () => {
+  const open = (date: string) => ({
+    sessionRef: 'party-open', scheduleId: '', name: 'Birthday Party Available for Booking', instructor: '',
+    date, start: '13:00', end: '15:00', capacity: 12, waitlistCapacity: 0, feeMode: 'charge_everyone' as const,
+    priceCents: 29900, memberPriceCents: 29900, nonMemberPriceCents: 29900, cancelled: false,
+    program: 'goninja', capacityDefaulted: false,
+  });
+  const klass = (date: string) => ({
+    sessionRef: 'class-recur', scheduleId: '', name: 'Ninja Movement', instructor: '',
+    date, start: '16:30', end: '17:15', capacity: 12, waitlistCapacity: 0, feeMode: 'members_free' as const,
+    priceCents: 0, memberPriceCents: 0, nonMemberPriceCents: 0, cancelled: false,
+    program: 'goninja', capacityDefaulted: false,
+  });
+  const school: SchoolExport = {
+    locationId: 'goninjaW',
+    schedule: [
+      open('2026-12-26'), open('2026-12-27'), open('2026-12-28'),
+      klass('2026-12-26'), klass('2026-12-27'), klass('2026-12-28'), klass('2026-12-29'),
+    ],
+    bookings: [
+      {
+        personId: 'person-host', session: 'Birthday Party Available for Booking', date: '2026-12-27', time: '13:00',
+        status: 'booked', bookedAt: '', csvSchool: '', mismatch: false, sessionId: 'party-open',
+      },
+      {
+        personId: 'person-member', session: 'Renamed Saturday Party', date: '2026-12-28', time: '13:00',
+        status: 'booked', bookedAt: '', csvSchool: '', mismatch: false, sessionId: 'party-open',
+      },
+      {
+        personId: 'person-member', session: 'Ninja Movement', date: '2026-12-28', time: '16:30',
+        status: 'booked', bookedAt: '', csvSchool: '', mismatch: false, sessionId: 'class-recur',
+      },
+      {
+        personId: 'person-host', session: 'Ninja Movement', date: '2026-12-30', time: '16:30',
+        status: 'booked', bookedAt: '', csvSchool: '', mismatch: false, sessionId: 'class-recur',
+      },
+    ],
+    bookingRejected: 0,
+    payments: [],
+    roster: [],
+  };
+  const plan = planRegistrations({
+    batch: 'regs_recur',
+    schools: [school],
+    overrides: new Map(),
+    testPasses: [],
+    context: {
+      members: [
+        { personId: 'person-host', crmId: MEMBER, familyId: FAM_M, locationId: 'goninjaW' },
+        { personId: 'person-member', crmId: SIB_A, familyId: FAM_S, locationId: 'goninjaW' },
+      ],
+      leads: [],
+      payments: [],
+      packages: [{ id: '00000000-0000-4000-8000-0000000000d1', locationId: 'goninjaW', priceCents: 29900 }],
+    },
+  });
+  assert.equal(plan.events.length, 3);
+  assert.deepEqual(plan.events.map(row => row.startsOn).sort(), ['2026-12-26', '2026-12-27', '2026-12-28']);
+  assert.equal(new Set(plan.events.map(row => row.key)).size, 3);
+  assert.equal(plan.offers.length, 3);
+  assert.equal(plan.sessions.length, 4);
+  assert.equal(plan.templates.length, 1);
+  assert.equal(plan.registrations.length, 2);
+  assert.deepEqual(plan.registrations.map(row => row.startsOn).sort(), ['2026-12-27', '2026-12-28']);
+  assert.equal(plan.registrations.every(row => row.sessionRef === 'party-open'), true);
+  assert.equal(plan.bookings.length, 1);
+  assert.equal(plan.bookings[0].occurrenceOn, '2026-12-28');
+  assert.equal(plan.bookings[0].sessionRef, 'class-recur');
+  assert.equal(plan.rowExceptions.some(row => row.reason === 'session_not_in_schedule'), true);
+  assert.equal(plan.events.find(row => row.startsOn === '2026-12-27')?.registered, 1);
+  assert.equal(plan.events.find(row => row.startsOn === '2026-12-28')?.registered, 1);
+  assert.equal(plan.events.find(row => row.startsOn === '2026-12-26')?.registered, 0);
+
+  const first = diffAgainstExisting(plan, emptySnapshot());
+  const snap = commitDiff(emptySnapshot(), first);
+  const second = diffAgainstExisting(plan, snap);
+  assert.equal(second.counts.inserted, 0);
+  assert.equal(second.counts.updated, 0);
+  assert.equal(statementsFor(plan, second).length, 0);
+  const sql = statementsFor(plan, first).map(row => row.sql).join('\n');
+  assert.match(sql, /on conflict \(location_id, gymdesk_session_ref, starts_on, start_time\)/);
+  assert.match(sql, /on conflict \(location_id, gymdesk_session_ref, occurrence_on, starts_at\)/);
+  assert.match(sql, /e\.starts_on = \$17::date and e\.start_time = \$18/);
+  assert.match(sql, /s\.occurrence_on = \$13::date/);
+  assert.equal(/\binsert into charges\b/i.test(sql), false);
+  assert.equal(/\binsert into outbound_message_log\b/i.test(sql), false);
+});
+
+test('a recurring session id does not fall back to another date', () => {
+  const plan = planRegistrations({
+    batch: 'regs_recur_miss',
+    schools: [{
+      locationId: 'goninjaW',
+      schedule: [
+        {
+          sessionRef: 'party-open', scheduleId: '', name: 'Birthday Party Available for Booking', instructor: '',
+          date: '2026-12-26', start: '13:00', end: '15:00', capacity: 12, waitlistCapacity: 0,
+          feeMode: 'charge_everyone', priceCents: 0, memberPriceCents: 0, nonMemberPriceCents: 0,
+          cancelled: false, program: 'goninja', capacityDefaulted: false,
+        },
+        {
+          sessionRef: 'party-open', scheduleId: '', name: 'Birthday Party Available for Booking', instructor: '',
+          date: '2026-12-27', start: '13:00', end: '15:00', capacity: 12, waitlistCapacity: 0,
+          feeMode: 'charge_everyone', priceCents: 0, memberPriceCents: 0, nonMemberPriceCents: 0,
+          cancelled: false, program: 'goninja', capacityDefaulted: false,
+        },
+      ],
+      bookings: [{
+        personId: 'person-host', session: 'Missing Party Name', date: '2026-12-29', time: '13:00',
+        status: 'booked', bookedAt: '', csvSchool: '', mismatch: false, sessionId: 'party-open',
+      }],
+      bookingRejected: 0,
+      payments: [],
+      roster: [],
+    }],
+    overrides: new Map(),
+    testPasses: [],
+    context: {
+      members: [{ personId: 'person-host', crmId: MEMBER, familyId: FAM_M, locationId: 'goninjaW' }],
+      leads: [],
+      payments: [],
+    },
+  });
+  assert.equal(plan.events.length, 2);
+  assert.equal(plan.registrations.length, 0);
+  assert.equal(plan.rowExceptions[0]?.reason, 'session_not_in_schedule');
+  assert.equal(plan.rowExceptions[0]?.sessionId, 'party-open');
+});
+
+test('migration 153 keys imported sessions by occurrence', async () => {
+  const sql = await readFile(join(root, '../migrations/153_registrations_occurrence_unique.sql'), 'utf8');
+  assert.match(sql, /ywyvprxxtbosdfsydhrg/);
+  assert.match(sql, /xxyndswrierztzdbjvrd/);
+  assert.match(sql, /drop index if exists events_gymdesk_session_ref_uidx/);
+  assert.match(sql, /drop index if exists class_sessions_gymdesk_session_ref_uidx/);
+  assert.match(sql, /location_id, gymdesk_session_ref, starts_on, start_time/);
+  assert.match(sql, /location_id, gymdesk_session_ref, occurrence_on, starts_at/);
+  assert.equal(/\bdelete\s+from\b/i.test(sql), false);
+  assert.equal(/\bdrop\s+table\b/i.test(sql), false);
 });
 
 test('migration 146 only adds the website-signup member tags', async () => {

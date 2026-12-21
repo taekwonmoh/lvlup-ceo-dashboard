@@ -51,6 +51,11 @@ test('retention radar is migration 152 and card rescue is 151', () => {
   assert.equal(names.includes('151_declined_card_rescue.sql'), true);
 });
 
+test('registrations occurrence uniqueness is migration 153', () => {
+  const names = sqlNames(migrationsDir);
+  assert.equal(names.includes('153_registrations_occurrence_unique.sql'), true);
+});
+
 test('the grandfathered duplicate groups are exactly those four numbers', () => {
   assert.deepEqual(Object.keys(GRANDFATHERED_DUPLICATE_FILES).sort(), ['016', '017', '025', '026']);
 });

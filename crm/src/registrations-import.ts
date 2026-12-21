@@ -123,6 +123,11 @@ export function registrationRef(locationId: string, personId: string, session: s
   return sha(['reg', locationId, personId, normName(session), date, time]);
 }
 
+/** One GymDesk session occurrence. Recurring open slots reuse session_id across dates. */
+export function occurrenceKey(locationId: string, sessionRef: string, date: string, start: string): string {
+  return `${locationId}|${sessionRef}|${date}|${start}`;
+}
+
 export function parseClock(raw: string): string | null {
   const v = String(raw || '').trim().toLowerCase().replace(/\s+/g, '');
   const match = v.match(/^(\d{1,2}):(\d{2})(?::\d{2})?([ap]m)?$/);
@@ -1281,6 +1286,8 @@ export type BookingWrite = {
   ref: string;
   locationId: string;
   sessionRef: string;
+  occurrenceOn: string;
+  startLocal: string;
   kind: 'member' | 'trial';
   memberId: string | null;
   /** GymDesk person id when this seat belongs to a member created in this batch. */
@@ -1296,6 +1303,8 @@ export type RegistrationWrite = {
   ref: string;
   locationId: string;
   sessionRef: string;
+  startsOn: string;
+  startTime: string;
   memberId: string | null;
   memberKey?: string;
   leadId: string | null;
@@ -1313,6 +1322,7 @@ export type RegistrationWrite = {
 export type TestingEventWrite = {
   key: string;
   locationId: string;
+  sessionRef: string;
   heldOn: string;
   name: string;
   priceCents: number;
@@ -1502,6 +1512,30 @@ function registrationStatus(booking: string): string {
   return 'cancelled';
 }
 
+type LocatedSchedule = ScheduleRow & { locationId: string; classified: ClassifiedSession };
+
+function matchScheduleOccurrence(input: {
+  locationId: string;
+  booking: BookingIn;
+  scheduleByKey: Map<string, LocatedSchedule>;
+  scheduleByOccurrence: Map<string, LocatedSchedule>;
+  scheduleByIdDate: Map<string, LocatedSchedule[]>;
+  scheduleById: Map<string, LocatedSchedule[]>;
+}): LocatedSchedule | undefined {
+  const { locationId, booking } = input;
+  const byName = input.scheduleByKey.get([locationId, normName(booking.session), booking.date, booking.time].join('|'));
+  const sessionId = booking.sessionId || '';
+  if (!sessionId) return byName;
+  const exact = input.scheduleByOccurrence.get(occurrenceKey(locationId, sessionId, booking.date, booking.time));
+  if (exact) return exact;
+  const sameDay = input.scheduleByIdDate.get(`${locationId}|${sessionId}|${booking.date}`) || [];
+  if (sameDay.length === 1) return sameDay[0];
+  const sameId = input.scheduleById.get(`${locationId}|${sessionId}`) || [];
+  if (sameId.length === 1) return sameId[0];
+  if (byName) return byName;
+  return undefined;
+}
+
 function bookedStamp(raw: string, date: string, time: string): string {
   const direct = parseClock(raw);
   const dated = parseExportDate(raw);
@@ -1510,6 +1544,15 @@ function bookedStamp(raw: string, date: string, time: string): string {
   const clock = matched ? parseClock(matched[1]) : null;
   if (dated && clock) return `${dated} ${clock}`;
   return `${date} ${time}`;
+}
+
+function eventForRegistration(events: EventWrite[], row: RegistrationWrite): EventWrite | undefined {
+  return events.find(event =>
+    event.locationId === row.locationId
+    && event.sessionRef === row.sessionRef
+    && event.startsOn === row.startsOn
+    && event.startTime === row.startTime
+  );
 }
 
 function campWeeksForHolder(holder: CampPassHolder, weeks: EventWrite[]): EventWrite[] {
@@ -1635,7 +1678,11 @@ export function planRegistrations(input: {
   const offers: OfferWrite[] = [];
   const testingEvents: TestingEventWrite[] = [];
   const scheduleByKey = new Map<string, ScheduleRow & { locationId: string; classified: ClassifiedSession }>();
-  const seenSessionRef = new Set<string>();
+  const scheduleByOccurrence = new Map<string, ScheduleRow & { locationId: string; classified: ClassifiedSession }>();
+  const scheduleByIdDate = new Map<string, (ScheduleRow & { locationId: string; classified: ClassifiedSession })[]>();
+  const scheduleById = new Map<string, (ScheduleRow & { locationId: string; classified: ClassifiedSession })[]>();
+  const seenOccurrence = new Set<string>();
+  const sessionRefDates = new Map<string, Set<string>>();
   let capacityDefaulted = 0;
   const kindNames = new Map<string, { name: string; kind: string; eventType: string; rows: number }>();
 
@@ -1644,10 +1691,14 @@ export function planRegistrations(input: {
     for (const row of school.schedule) {
       const classified = classifySessionName(row.name, input.overrides.get(normName(row.name)));
       if (row.capacityDefaulted) capacityDefaulted += 1;
-      const refKey = `${school.locationId}|${row.sessionRef}`;
-      if (seenSessionRef.has(refKey)) continue;
-      seenSessionRef.add(refKey);
+      const refKey = occurrenceKey(school.locationId, row.sessionRef, row.date, row.start);
+      if (seenOccurrence.has(refKey)) continue;
+      seenOccurrence.add(refKey);
       const stamped = { ...row, classified };
+      const idKey = `${school.locationId}|${row.sessionRef}`;
+      const dates = sessionRefDates.get(idKey) || new Set<string>();
+      dates.add(row.date);
+      sessionRefDates.set(idKey, dates);
       if (classified.kind === 'party') {
         const label = maskPartySessionName(row.date, row.start);
         const current = kindNames.get(label) || { name: label, kind: 'party', eventType: 'party', rows: 0 };
@@ -1659,7 +1710,16 @@ export function planRegistrations(input: {
         kindNames.set(normName(row.name), current);
       }
       if (classified.kind === 'unknown') continue;
-      scheduleByKey.set([school.locationId, normName(row.name), row.date, row.start].join('|'), { ...stamped, locationId: school.locationId });
+      const located = { ...stamped, locationId: school.locationId };
+      scheduleByKey.set([school.locationId, normName(row.name), row.date, row.start].join('|'), located);
+      scheduleByOccurrence.set(refKey, located);
+      const idDateKey = `${school.locationId}|${row.sessionRef}|${row.date}`;
+      const sameDay = scheduleByIdDate.get(idDateKey) || [];
+      sameDay.push(located);
+      scheduleByIdDate.set(idDateKey, sameDay);
+      const sameId = scheduleById.get(idKey) || [];
+      sameId.push(located);
+      scheduleById.set(idKey, sameId);
       if (classified.kind === 'class') {
         const groupKey = `${school.locationId}|${row.scheduleId || `once:${row.sessionRef}`}|${row.start}`;
         const list = groups.get(groupKey) || [];
@@ -1709,6 +1769,7 @@ export function planRegistrations(input: {
           testingEvents.push({
             key: `regtest:${school.locationId}:${row.sessionRef}`,
             locationId: school.locationId,
+            sessionRef: row.sessionRef,
             heldOn: row.date,
             name: row.name,
             priceCents: row.priceCents,
@@ -1743,7 +1804,7 @@ export function planRegistrations(input: {
       templates.push(template);
       for (const row of rows) {
         const session: SessionWrite = {
-          key: `${school.locationId}|${row.sessionRef}`,
+          key: occurrenceKey(school.locationId, row.sessionRef, row.date, row.start),
           templateKey: key,
           locationId: school.locationId,
           sessionRef: row.sessionRef,
@@ -1763,6 +1824,17 @@ export function planRegistrations(input: {
         sessions.push(session);
       }
     }
+  }
+
+  for (const testing of testingEvents) {
+    const shared = (sessionRefDates.get(`${testing.locationId}|${testing.sessionRef}`)?.size || 0) > 1;
+    if (!shared) continue;
+    const start = events.find(event =>
+      event.locationId === testing.locationId
+      && event.sessionRef === testing.sessionRef
+      && event.startsOn === testing.heldOn
+    )?.startTime || '';
+    testing.key = `regtest:${testing.locationId}:${testing.sessionRef}:${testing.heldOn}:${start}`;
   }
 
   const leadWrites = new Map<string, LeadWrite>();
@@ -1831,7 +1903,14 @@ export function planRegistrations(input: {
         fail('unknown_session_kind');
         continue;
       }
-      const schedule = scheduleByKey.get([school.locationId, normName(booking.session), booking.date, booking.time].join('|'));
+      const schedule = matchScheduleOccurrence({
+        locationId: school.locationId,
+        booking,
+        scheduleByKey,
+        scheduleByOccurrence,
+        scheduleByIdDate,
+        scheduleById,
+      });
       if (!schedule || schedule.classified.kind === 'unknown') {
         fail(schedule ? 'unknown_session_kind' : 'session_not_in_schedule');
         continue;
@@ -2001,7 +2080,9 @@ export function planRegistrations(input: {
       const slot = [group[0].locationId, group[0].date, group[0].time].join('|');
       const schoolHosts = input.schools.find(school => school.locationId === group[0].locationId)?.partyHosts || [];
       const listed = schoolHosts.filter(host => {
-        if (host.sessionRef && host.sessionRef === group[0].schedule.sessionRef) return true;
+        if (host.sessionRef && host.sessionRef === group[0].schedule.sessionRef) {
+          return host.date === group[0].date && host.time === group[0].time;
+        }
         if (host.date === group[0].date && host.time === group[0].time) return true;
         return Boolean(host.session) && normName(host.session) === normName(group[0].session);
       });
@@ -2098,6 +2179,8 @@ export function planRegistrations(input: {
         ref: row.ref,
         locationId: row.locationId,
         sessionRef: row.schedule.sessionRef,
+        occurrenceOn: row.date,
+        startLocal: row.time,
         kind: row.member || signup ? 'member' : 'trial',
         memberId: row.member?.crmId || null,
         memberKey: signup ? row.personId : '',
@@ -2107,7 +2190,7 @@ export function planRegistrations(input: {
         recurrenceGroup: recurrenceKeys.has(recurKey) ? sha(['recur', row.locationId, row.personId, normName(row.session)]) : null,
         signature: '',
       };
-      booking.signature = JSON.stringify([booking.status, booking.kind, booking.recurrenceGroup || '', booking.bookedAt, booking.sessionRef]);
+      booking.signature = JSON.stringify([booking.status, booking.kind, booking.recurrenceGroup || '', booking.bookedAt, booking.sessionRef, booking.occurrenceOn, booking.startLocal]);
       bookings.push(booking);
       planRows.push({ ref: row.ref, locationId: row.locationId, session: row.session, date: row.date, time: row.time, kind: 'class', loaded: true, paymentStatus: null, amountPaidCents: null, reason: '' });
       continue;
@@ -2124,15 +2207,18 @@ export function planRegistrations(input: {
     }
     const status = payment.paymentStatus === 'refunded' ? 'cancelled' : registrationStatus(row.status);
     if (status === 'waitlisted') {
-      const list = waitlists.get(row.schedule.sessionRef) || [];
+      const waitKey = occurrenceKey(row.locationId, row.schedule.sessionRef, row.date, row.time);
+      const list = waitlists.get(waitKey) || [];
       list.push({ ref: row.ref, bookedAt: row.bookedAt });
-      waitlists.set(row.schedule.sessionRef, list);
+      waitlists.set(waitKey, list);
     }
     const signup = memberWrites.get(`${row.locationId}:${row.personId}`);
     const registration: RegistrationWrite = {
       ref: row.ref,
       locationId: row.locationId,
       sessionRef: row.schedule.sessionRef,
+      startsOn: row.date,
+      startTime: row.time,
       memberId: row.member?.crmId || null,
       memberKey: signup ? row.personId : '',
       leadId: row.member || signup ? null : (row.leadId || `lead:${row.locationId}:${row.personId}`),
@@ -2160,7 +2246,10 @@ export function planRegistrations(input: {
       reason: '',
     });
     if (row.schedule.classified.kind === 'belt_test' && row.member) {
-      const testingKey = `regtest:${row.locationId}:${row.schedule.sessionRef}`;
+      const shared = (sessionRefDates.get(`${row.locationId}|${row.schedule.sessionRef}`)?.size || 0) > 1;
+      const testingKey = shared
+        ? `regtest:${row.locationId}:${row.schedule.sessionRef}:${row.date}:${row.time}`
+        : `regtest:${row.locationId}:${row.schedule.sessionRef}`;
       testingRegs.push({
         key: `${testingKey}|${row.member.crmId}`,
         testingKey,
@@ -2188,6 +2277,8 @@ export function planRegistrations(input: {
       registration.importedPaymentId,
       registration.waitlistPosition,
       registration.sessionRef,
+      registration.startsOn,
+      registration.startTime,
     ]);
   }
 
@@ -2201,11 +2292,11 @@ export function planRegistrations(input: {
     }));
     const extra = campPassWeekRefs({
       mode: 'per-week',
-      holderRefs: registrations.filter(row => /camp pass/i.test(events.find(event => event.sessionRef === row.sessionRef)?.name || '')).map(row => ({
+      holderRefs: registrations.filter(row => /camp pass/i.test(eventForRegistration(events, row)?.name || '')).map(row => ({
         ref: row.ref,
         personId: row.memberId || row.leadId || row.ref,
         locationId: row.locationId,
-        sessionName: events.find(event => event.sessionRef === row.sessionRef)?.name || '',
+        sessionName: eventForRegistration(events, row)?.name || '',
         paymentStatus: row.paymentStatus,
         importedPaymentId: row.importedPaymentId,
         paidOn: row.paidOn,
@@ -2219,10 +2310,17 @@ export function planRegistrations(input: {
     });
     for (const row of extra) {
       if (registrations.some(existing => existing.ref === row.ref)) continue;
+      const week = events.find(event =>
+        event.locationId === row.locationId
+        && event.sessionRef === row.sessionRef
+        && registrationRef(event.locationId, row.personId, event.name, event.startsOn, event.startTime) === row.ref
+      );
       const added: RegistrationWrite = {
         ref: row.ref,
         locationId: row.locationId,
         sessionRef: row.sessionRef,
+        startsOn: week?.startsOn || '',
+        startTime: week?.startTime || '',
         memberId: row.memberId,
         leadId: row.leadId,
         familyId: row.familyId,
@@ -2237,7 +2335,7 @@ export function planRegistrations(input: {
       };
       added.signature = JSON.stringify([
         added.status, added.paymentStatus, added.amountPaidCents, added.paidOn,
-        added.importedPaymentId, added.waitlistPosition, added.sessionRef,
+        added.importedPaymentId, added.waitlistPosition, added.sessionRef, added.startsOn, added.startTime,
       ]);
       registrations.push(added);
       derivedRegistrations += 1;
@@ -2280,6 +2378,8 @@ export function planRegistrations(input: {
           ref,
           locationId: school.locationId,
           sessionRef: week.sessionRef,
+          startsOn: week.startsOn,
+          startTime: week.startTime,
           memberId: member?.crmId || null,
           memberKey: holderSignup ? holder.personId : '',
           leadId: member || holderSignup ? null : (existingLead?.crmId || `lead:${school.locationId}:${holder.personId}`),
@@ -2295,7 +2395,7 @@ export function planRegistrations(input: {
         };
         added.signature = JSON.stringify([
           added.status, added.paymentStatus, added.amountPaidCents, added.paidOn,
-          added.importedPaymentId, added.waitlistPosition, added.sessionRef,
+          added.importedPaymentId, added.waitlistPosition, added.sessionRef, added.startsOn, added.startTime,
         ]);
         registrations.push(added);
         derivedRegistrations += 1;
@@ -2332,8 +2432,8 @@ export function planRegistrations(input: {
     } else if (matches.length > 1) {
       notes.push({ reason: 'duplicate_risk', session: event.name, date: event.startsOn });
     }
-    event.registered = registrations.filter(row => row.sessionRef === event.sessionRef && row.locationId === event.locationId && row.status === 'registered').length;
-    event.waitlistCount = registrations.filter(row => row.sessionRef === event.sessionRef && row.locationId === event.locationId && row.status === 'waitlisted').length;
+    event.registered = registrations.filter(row => row.sessionRef === event.sessionRef && row.locationId === event.locationId && row.startsOn === event.startsOn && row.startTime === event.startTime && row.status === 'registered').length;
+    event.waitlistCount = registrations.filter(row => row.sessionRef === event.sessionRef && row.locationId === event.locationId && row.startsOn === event.startsOn && row.startTime === event.startTime && row.status === 'waitlisted').length;
     if (event.registered > (event.capacity || 0)) {
       notes.push({ reason: 'over_capacity', session: event.name, date: event.startsOn, registered: event.registered, capacity: event.capacity });
     }
@@ -2757,7 +2857,7 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
         $7, $8, $9, $10, $4::date, $11, $12, 'class', true, $13, $14
       from external_ids e
       where e.system = 'gymdesk' and e.entity_type = 'class' and e.value = $1
-      on conflict (location_id, gymdesk_session_ref) where gymdesk_session_ref is not null
+      on conflict (location_id, gymdesk_session_ref, occurrence_on, starts_at) where gymdesk_session_ref is not null
       do update set title = excluded.title, starts_at = excluded.starts_at, ends_at = excluded.ends_at,
         capacity = excluded.capacity, status = excluded.status, program = excluded.program,
         waitlist_capacity = excluded.waitlist_capacity, occurrence_on = excluded.occurrence_on,
@@ -2790,7 +2890,7 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
         case when $18::boolean then (($4::date + $5::time) at time zone 'America/Chicago') else null end,
         $19, $20
       )
-      on conflict (location_id, gymdesk_session_ref) where gymdesk_session_ref is not null
+      on conflict (location_id, gymdesk_session_ref, starts_on, start_time) where gymdesk_session_ref is not null
       do update set name = excluded.name, event_type = excluded.event_type, starts_on = excluded.starts_on,
         ends_on = excluded.ends_on, start_time = excluded.start_time, end_time = excluded.end_time,
         capacity = excluded.capacity, price_cents = excluded.price_cents, member_price_cents = excluded.member_price_cents,
@@ -2810,6 +2910,7 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
           $7, $8, $9
         from events e
         where e.location_id = $1 and e.gymdesk_session_ref = $2
+          and e.starts_on = $4::date and e.start_time = $5
           and not exists (select 1 from event_offers existing where existing.event_id = e.id)`,
       params: [row.locationId, row.sessionRef, row.title, row.startsOn, row.startTime, row.endTime, row.priceCents, row.capacity, row.waitlistCapacity],
     });
@@ -2822,6 +2923,7 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
         price_cents = $7, capacity = $8, waitlist_capacity = $9
       from events e
       where o.event_id = e.id and e.location_id = $1 and e.gymdesk_session_ref = $2
+        and e.starts_on = $4::date and e.start_time = $5
         and o.id = (select pick.id from event_offers pick where pick.event_id = e.id order by pick.id limit 1)`,
       params: [row.locationId, row.sessionRef, row.title, row.startsOn, row.startTime, row.endTime, row.priceCents, row.capacity, row.waitlistCapacity],
     });
@@ -2850,10 +2952,12 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
         $7, 'gymdesk_import', $8, ($9::timestamp at time zone 'America/Chicago'), $10, $11
       from class_sessions s
       where s.location_id = $1 and s.gymdesk_session_ref = $2
+        and s.occurrence_on = $13::date
+        and to_char(s.starts_at at time zone 'America/Chicago', 'HH24:MI') = $14
       on conflict (gymdesk_ref) where gymdesk_ref is not null
-      do update set status = excluded.status, booked_at = excluded.booked_at,
+      do update set session_id = excluded.session_id, status = excluded.status, booked_at = excluded.booked_at,
         recurrence_group = excluded.recurrence_group, import_batch = excluded.import_batch`,
-      params: [row.locationId, row.sessionRef, row.kind, row.memberId, lead.direct, lead.key, row.status, row.ref, row.bookedAt, row.recurrenceGroup, batch, row.memberKey || ''],
+      params: [row.locationId, row.sessionRef, row.kind, row.memberId, lead.direct, lead.key, row.status, row.ref, row.bookedAt, row.recurrenceGroup, batch, row.memberKey || '', row.occurrenceOn, row.startLocal],
     });
   }
   for (const row of [...diff.registrations.insert, ...diff.registrations.update]) {
@@ -2872,11 +2976,12 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
         $10, $11, $12::date, $13::uuid, $14, $15
       from events e
       where e.location_id = $1 and e.gymdesk_session_ref = $2
+        and e.starts_on = $17::date and e.start_time = $18
       on conflict (gymdesk_ref) where gymdesk_ref is not null
-      do update set status = excluded.status, offer_id = excluded.offer_id, amount_paid_cents = excluded.amount_paid_cents,
+      do update set event_id = excluded.event_id, status = excluded.status, offer_id = excluded.offer_id, amount_paid_cents = excluded.amount_paid_cents,
         payment_status = excluded.payment_status, paid_on = excluded.paid_on, imported_payment_id = excluded.imported_payment_id,
         waitlist_position = excluded.waitlist_position, import_batch = excluded.import_batch, registered_at = excluded.registered_at`,
-      params: [row.locationId, row.sessionRef, row.memberId, lead.direct, lead.key, row.familyId, row.status, row.ref, row.bookedAt, row.amountPaidCents, row.paymentStatus, row.paidOn, row.importedPaymentId, row.waitlistPosition, batch, row.memberKey || ''],
+      params: [row.locationId, row.sessionRef, row.memberId, lead.direct, lead.key, row.familyId, row.status, row.ref, row.bookedAt, row.amountPaidCents, row.paymentStatus, row.paidOn, row.importedPaymentId, row.waitlistPosition, batch, row.memberKey || '', row.startsOn, row.startTime],
     });
   }
   for (const row of diff.testingEvents.insert) {
@@ -3076,7 +3181,7 @@ export async function loadSnapshot(pool: Sql, plan: RegistrationPlan): Promise<E
         feeMode: text(row.fee_mode),
         priceCents: num(row.price_cents),
       };
-      snap.sessions.set(`${text(row.location_id)}|${text(row.gymdesk_session_ref)}`, { id: text(row.id), signature: sessionSig(shaped) });
+      snap.sessions.set(occurrenceKey(text(row.location_id), text(row.gymdesk_session_ref), text(row.occurrence_on), clockText(row.start_local)), { id: text(row.id), signature: sessionSig(shaped) });
     }
   }
   const eventRefs = plan.events.map(row => row.sessionRef);
@@ -3112,7 +3217,7 @@ export async function loadSnapshot(pool: Sql, plan: RegistrationPlan): Promise<E
         brands: Array.isArray(row.visible_to_brands) ? row.visible_to_brands.map(String) : [],
         cancelled: row.cancelled_at != null,
       };
-      snap.events.set(`${text(row.location_id)}|${text(row.gymdesk_session_ref)}`, { id: text(row.id), signature: eventSig(shaped) });
+      snap.events.set(occurrenceKey(text(row.location_id), text(row.gymdesk_session_ref), text(row.starts_on), clockText(row.start_time)), { id: text(row.id), signature: eventSig(shaped) });
     }
     const offerRows = await pool.query(
       `select e.location_id, e.gymdesk_session_ref, o.id::text as id, o.title,
@@ -3126,7 +3231,7 @@ export async function loadSnapshot(pool: Sql, plan: RegistrationPlan): Promise<E
       [eventRefs],
     );
     for (const row of offerRows.rows) {
-      const key = `${text(row.location_id)}|${text(row.gymdesk_session_ref)}`;
+      const key = occurrenceKey(text(row.location_id), text(row.gymdesk_session_ref), text(row.starts_on), clockText(row.start_time));
       if (snap.offers.has(key)) continue;
       const shaped = {
         title: text(row.title),
@@ -3155,7 +3260,9 @@ export async function loadSnapshot(pool: Sql, plan: RegistrationPlan): Promise<E
       `select b.gymdesk_ref as key, b.id::text as id, b.status, b.kind::text as kind,
         coalesce(b.recurrence_group, '') as recurrence_group,
         to_char(b.booked_at at time zone 'America/Chicago', 'YYYY-MM-DD HH24:MI') as booked_at,
-        s.gymdesk_session_ref as session_ref
+        s.gymdesk_session_ref as session_ref,
+        to_char(s.occurrence_on, 'YYYY-MM-DD') as occurrence_on,
+        to_char(s.starts_at at time zone 'America/Chicago', 'HH24:MI') as start_local
       from bookings b join class_sessions s on s.id = b.session_id
       where b.gymdesk_ref = any($1::text[])`,
       [bookingRefs],
@@ -3163,7 +3270,7 @@ export async function loadSnapshot(pool: Sql, plan: RegistrationPlan): Promise<E
     for (const row of found.rows) {
       snap.bookings.set(text(row.key), {
         id: text(row.id),
-        signature: JSON.stringify([text(row.status), text(row.kind), text(row.recurrence_group), text(row.booked_at), text(row.session_ref)]),
+        signature: JSON.stringify([text(row.status), text(row.kind), text(row.recurrence_group), text(row.booked_at), text(row.session_ref), text(row.occurrence_on), clockText(row.start_local)]),
       });
     }
   }
@@ -3173,7 +3280,9 @@ export async function loadSnapshot(pool: Sql, plan: RegistrationPlan): Promise<E
       `select r.gymdesk_ref as key, r.id::text as id, r.status, coalesce(r.payment_status, '') as payment_status,
         r.amount_paid_cents, to_char(r.paid_on, 'YYYY-MM-DD') as paid_on,
         coalesce(r.imported_payment_id::text, '') as imported_payment_id, r.waitlist_position,
-        e.gymdesk_session_ref as session_ref
+        e.gymdesk_session_ref as session_ref,
+        to_char(e.starts_on, 'YYYY-MM-DD') as starts_on,
+        coalesce(e.start_time, '') as start_time
       from event_registrations r join events e on e.id = r.event_id
       where r.gymdesk_ref = any($1::text[])`,
       [registrationRefs],
@@ -3189,6 +3298,8 @@ export async function loadSnapshot(pool: Sql, plan: RegistrationPlan): Promise<E
           text(row.imported_payment_id) || null,
           row.waitlist_position == null ? null : num(row.waitlist_position),
           text(row.session_ref),
+          text(row.starts_on),
+          clockText(row.start_time),
         ]),
       });
     }
