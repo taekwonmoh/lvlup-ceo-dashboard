@@ -28,6 +28,7 @@ import {
   staffRoster,
   submitGuestRsvp,
   type FlowBooking,
+  type FlowChange,
   type FlowSlot,
   type PartyFlowEnv,
   type PartyStore,
@@ -96,7 +97,7 @@ export async function loadPartyStore(db: Queryable, locationId = ''): Promise<Pa
       where ($1 = '' or location_id = $1)`,
     [locationId]);
   const bookings = await q(db,
-    `select booking_key, flow_json from party_bookings
+    `select id, booking_key, flow_json from party_bookings
       where flow_json is not null and ($1 = '' or location_id = $1)`,
     [locationId]);
   const store = createMemoryStore((slots.rows || []).map(row => ({
@@ -108,14 +109,43 @@ export async function loadPartyStore(db: Queryable, locationId = ''): Promise<Pa
     status: (row.status === 'held' || row.status === 'closed' || row.status === 'inactive' ? row.status : 'open') as FlowSlot['status'],
     heldAt: toIsoTimestamp(row.held_at),
   })));
+  const flowIdByBookingKey = new Map<string, string>();
+  const flowIdByDbId = new Map<string, string>();
   for (const row of bookings.rows || []) {
     const booking = row.flow_json as FlowBooking;
     if (booking && booking.bookingKey) {
       const heldAt = toIsoTimestamp(booking.heldAt);
       if (heldAt) booking.heldAt = heldAt;
       store.bookings.push(booking);
+      flowIdByBookingKey.set(String(booking.bookingKey), booking.id);
+      if (row.id) flowIdByDbId.set(String(row.id), booking.id);
     }
     if (booking?.shortAlias) store.aliases.add(booking.shortAlias);
+  }
+  const changes = await q(db,
+    `select c.id, c.booking_id, c.kind, c.to_slot_id, c.status, c.refund_mode, c.automatic_refund, c.created_at,
+            b.booking_key
+       from party_change_requests c
+       join party_bookings b on b.id = c.booking_id
+      where ($1 = '' or b.location_id = $1)`,
+    [locationId]);
+  for (const row of changes.rows || []) {
+    const bookingId = flowIdByDbId.get(String(row.booking_id))
+      || flowIdByBookingKey.get(String(row.booking_key || ''));
+    if (!bookingId) continue;
+    const kind = row.kind === 'cancel' ? 'cancel' : 'reschedule';
+    const status = row.status === 'approved' || row.status === 'denied' ? row.status : 'pending';
+    const change: FlowChange = {
+      id: String(row.id),
+      bookingId,
+      kind,
+      toSlotId: row.to_slot_id ? String(row.to_slot_id) : '',
+      status,
+      automaticRefund: false,
+      refundMode: 'staff_approval',
+      createdAt: toIsoTimestamp(row.created_at),
+    };
+    store.changes.push(change);
   }
   expireAbandonedHolds(store);
   return store;
@@ -148,6 +178,36 @@ async function persist(db: Queryable, store: PartyStore, booking: FlowBooking) {
       booking.hostPhone || '', toIsoTimestamp(booking.heldAt) || null, booking.refundStatus || '', booking.refundTxnId || null,
       booking.state === 'canceled' ? 'canceled' : 'booked',
     ]);
+  await persistChanges(db, store);
+}
+
+async function persistChanges(db: Queryable, store: PartyStore) {
+  for (const change of store.changes) {
+    const booking = store.bookings.find(row => row.id === change.bookingId);
+    if (!booking) continue;
+    const found = await q(db, `select id from party_bookings where booking_key = $1`, [booking.bookingKey]);
+    const bookingUuid = found.rows[0]?.id;
+    if (!bookingUuid) continue;
+    await q(db,
+      `insert into party_change_requests
+         (id, booking_id, kind, to_slot_id, status, refund_mode, automatic_refund, created_at)
+       values ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6, false, coalesce($7::timestamptz, now()))
+       on conflict (id) do update set
+         kind = excluded.kind,
+         to_slot_id = excluded.to_slot_id,
+         status = excluded.status,
+         refund_mode = excluded.refund_mode,
+         automatic_refund = false`,
+      [
+        change.id,
+        String(bookingUuid),
+        change.kind,
+        change.toSlotId || null,
+        change.status,
+        change.refundMode || 'staff_approval',
+        toIsoTimestamp(change.createdAt) || null,
+      ]);
+  }
 }
 
 function persistedFlowState(state: FlowBooking['state']): string {
@@ -240,6 +300,7 @@ export async function handlePartyFlowHttp(input: {
       const change = await decidePartyChange(store, env, parts[3], parts[4] === 'approve' ? 'approved' : 'denied');
       const booking = store.bookings.find(row => row.id === change.bookingId);
       if (booking) await persist(pool, store, booking);
+      else await persistChanges(pool, store);
       await persistExpired(pool, store);
       return { status: 200, body: { change, charged: false, sent: false } };
     }
@@ -318,6 +379,7 @@ export async function handlePartyFlowHttp(input: {
     const change = requestPartyChange(store, parts[4], secret, body);
     const booking = store.bookings.find(row => row.id === change.bookingId);
     if (booking) await persist(pool, store, booking);
+    else await persistChanges(pool, store);
     return { status: 200, body: { change, charged: false, sent: false } };
   }
   return null;

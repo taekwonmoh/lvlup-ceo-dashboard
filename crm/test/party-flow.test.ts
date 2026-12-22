@@ -15,6 +15,7 @@ import {
   createMemoryStore,
   duePartyMessages,
   editChildName,
+  birthdayChildLabel,
   goninjaPartyTitle,
   holdPartySlot,
   messagesEnabled,
@@ -241,9 +242,28 @@ test('confirmation, reminders, and thank-you are templates and stay unsent', asy
   assert.equal(opened.booking.slack[0].sent, false);
   assert.equal(opened.booking.slack[0].text.includes('@'), false);
   assert.match(opened.booking.slack[0].text, /New paid party/);
+  assert.match(opened.booking.slack[0].text, /\$279/);
+  assert.match(opened.booking.slack[0].text, /\$287\.39 with card fee/);
+  assert.match(opened.booking.slack[0].text, /Riley's Birthday Party/);
+  assert.equal(opened.booking.slack[0].text.includes('$279.00'), false);
   assert.equal(duePartyMessages('2027-05-16', '10:45', [], new Date('2027-05-09T16:00:00.000Z')).includes('reminder_7d'), true);
   assert.equal(duePartyMessages('2027-05-16', '10:45', [], new Date('2027-05-15T16:00:00.000Z')).includes('reminder_1d'), true);
   assert.equal(duePartyMessages('2027-05-16', '10:45', [], new Date('2027-05-16T16:00:00.000Z')).includes('thank_you'), true);
+});
+
+test('Slack closeout names both twins and the base package price', async () => {
+  assert.equal(birthdayChildLabel('Riley', 'Quinn'), 'Riley and Quinn');
+  assert.equal(goninjaPartyTitle(birthdayChildLabel('Riley', 'Quinn'), 'Sample'), "Riley and Quinn's Birthday Party");
+  const store = createMemoryStore(slots());
+  const held = holdPartySlot(store, { slotId: 'sl-wau', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test', hostPhone: ['555', '010', '0100'].join('') });
+  savePartyDetails(store, held.bookingKey, { ...details(), twinFirst: 'Quinn', twinAge: '8' });
+  const opened = await paid(store, held.bookingKey);
+  const slack = opened.booking.slack[0].text;
+  assert.match(slack, /Riley and Quinn's Birthday Party/);
+  assert.match(slack, /\$299/);
+  assert.match(slack, /\$307\.97 with card fee/);
+  assert.equal(slack.includes("Riley's Birthday Party"), false);
+  assert.equal(opened.booking.messages[0].text.includes("Riley and Quinn's Birthday Party"), true);
 });
 
 test('RSVP requires a waiver per child, toddlers do not count, and guests stay leads', async () => {

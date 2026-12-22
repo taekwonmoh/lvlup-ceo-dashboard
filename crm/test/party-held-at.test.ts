@@ -116,14 +116,24 @@ function memoryPartyDb() {
         rowCount: slots.length,
       };
     }
-    if (/select booking_key, flow_json from party_bookings/.test(text)) {
+    if (/select id, booking_key, flow_json from party_bookings/.test(text)) {
       const locationId = String(params[0] || '');
       return {
         rows: bookings
           .filter(row => row.flow_json && (!locationId || row.location_id === locationId))
-          .map(row => ({ booking_key: row.booking_key, flow_json: row.flow_json })),
+          .map(row => ({ id: 'bk-1', booking_key: row.booking_key, flow_json: row.flow_json })),
         rowCount: bookings.length,
       };
+    }
+    if (/from party_change_requests/.test(text)) {
+      return { rows: [], rowCount: 0 };
+    }
+    if (/select id from party_bookings where booking_key/.test(text)) {
+      const booking = bookings.find(row => row.booking_key === String(params[0]));
+      return { rows: booking ? [{ id: 'bk-1' }] : [], rowCount: booking ? 1 : 0 };
+    }
+    if (/insert into party_change_requests/.test(text)) {
+      return { rows: [], rowCount: 1 };
     }
     if (/update party_slots set status = \$2, held_at = \$3/.test(text)) {
       const slot = slots.find(row => row.id === String(params[0]));
