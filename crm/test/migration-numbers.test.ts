@@ -62,6 +62,12 @@ test('booking settings GymDesk parity is migration 155', () => {
   assert.equal(names.includes('154_membership_holds_proration.sql'), true);
 });
 
+test('Go Ninja party hardening is migration 156', () => {
+  const names = sqlNames(migrationsDir);
+  assert.equal(names.includes('156_goninja_party_hardening.sql'), true);
+  assert.equal(names.includes('155_goninja_party_hardening.sql'), false);
+});
+
 test('the grandfathered duplicate groups are exactly those four numbers', () => {
   assert.deepEqual(Object.keys(GRANDFATHERED_DUPLICATE_FILES).sort(), ['016', '017', '025', '026']);
 });

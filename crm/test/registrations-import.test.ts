@@ -195,6 +195,30 @@ test('the fixture plan preserves paid, free, refunded, and unmatched rows', asyn
   assert.equal(plan.sessionKindTable.some(row => row.kind === 'class'), false);
 });
 
+test('event and offer SQL casts start time through text before time', async () => {
+  const { plan } = await fixturePlan();
+  const first = diffAgainstExisting(plan, emptySnapshot());
+  const inserted = statementsFor(plan, first);
+  const eventInsert = inserted.find(row => /\binsert into events\b/.test(row.sql));
+  const offerInsert = inserted.find(row => /\binsert into event_offers\b/.test(row.sql));
+  assert.ok(eventInsert);
+  assert.ok(offerInsert);
+  assert.match(eventInsert.sql, /\$5::text::time/);
+  assert.equal(/\$5::time\b/.test(eventInsert.sql), false);
+  assert.match(eventInsert.sql, /start_time, end_time/);
+  assert.match(offerInsert.sql, /\$5::text::time/);
+  assert.equal(/\$5::time\b/.test(offerInsert.sql), false);
+  assert.match(offerInsert.sql, /e\.start_time = \$5/);
+
+  const snap = commitDiff(emptySnapshot(), first);
+  for (const [key, row] of snap.offers) snap.offers.set(key, { id: row.id, signature: 'stale' });
+  const offerUpdate = statementsFor(plan, diffAgainstExisting(plan, snap)).find(row => /\bupdate event_offers\b/.test(row.sql));
+  assert.ok(offerUpdate);
+  assert.match(offerUpdate.sql, /\$5::text::time/);
+  assert.equal(/\$5::time\b/.test(offerUpdate.sql), false);
+  assert.match(offerUpdate.sql, /e\.start_time = \$5/);
+});
+
 test('a sibling payment splits, and an uneven or ambiguous payment is not guessed away', () => {
   const parent = assignSessionPayments(
     [

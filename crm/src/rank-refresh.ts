@@ -41,7 +41,7 @@ export function projectRefFromDatabaseUrl(url: string): string | null {
   const text = String(url || '');
   const host = text.match(/db\.([a-z0-9]{20})\.supabase\.co/i);
   if (host) return host[1].toLowerCase();
-  const user = text.match(/postgres\.([a-z0-9]{20})(?::|@)/i);
+  const user = text.match(/(?:postgres|crm_owner)\.([a-z0-9]{20})(?::|@)/i);
   if (user) return user[1].toLowerCase();
   return null;
 }

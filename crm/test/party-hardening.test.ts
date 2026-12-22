@@ -60,7 +60,7 @@ test('standard weekend starts stay 105 minutes and do not include the overlappin
   const starts = standardPartyStarts();
   assert.equal(starts.some(row => row.time === '11:00' || row.time === '14:00'), false);
   assert.equal(starts.every(row => row.end !== row.time), true);
-  const sql = readFileSync(join(root, '../migrations/155_goninja_party_hardening.sql'), 'utf8');
+  const sql = readFileSync(join(root, '../migrations/156_goninja_party_hardening.sql'), 'utf8');
   assert.match(sql, /'11:00', '14:00'/);
   assert.match(sql, /interval '105 minutes'|duration_min = 105/);
   assert.match(sql, /Ninja Party Plus/);

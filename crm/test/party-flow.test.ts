@@ -97,7 +97,7 @@ test('slots are 105 minutes at the Go Ninja start times, with school prices and 
   assert.match(fix, /price_cents = 27900/);
   assert.match(fix, /party_tips/);
   assert.match(fix, /enabled boolean not null default false/);
-  const hard = readFileSync(join(root, '../migrations/155_goninja_party_hardening.sql'), 'utf8');
+  const hard = readFileSync(join(root, '../migrations/156_goninja_party_hardening.sql'), 'utf8');
   assert.match(hard, /Ninja Party Plus/);
   assert.match(hard, /inactive/);
   assert.match(hard, /11:00/);
