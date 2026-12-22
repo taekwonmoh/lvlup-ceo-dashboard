@@ -348,14 +348,14 @@ test('class gate ON: a member already on the class comes back "already", the res
   assert.equal(mock.bookings.length, 2);
 });
 
-test('class: a member whose membership does not reach the school is unavailable', async () => {
+test('class: a member whose home school is not the class school is refused with 403', async () => {
   const mock = makeMock();
-  seedFamily(mock); // every child is granted waunakee only
+  seedFamily(mock); // every child is at waunakee
   mock.addSession({ id: SESSION, location_id: 'eastmad', capacity: 10, waitlist_capacity: 5, status: 'scheduled' });
-  const res = await bookFamilyForClass(mock.pool, OFF, { actor: guardian(), sessionId: SESSION, memberIds: [RILEY, AVERY] });
-  // No child reaches eastmad, so both are unavailable in this preview.
-  assert.equal(res.results.every(r => r.result === 'unavailable'), true);
-  assert.equal(res.booked, 0);
+  await assert.rejects(
+    () => bookFamilyForClass(mock.pool, OFF, { actor: guardian(), sessionId: SESSION, memberIds: [RILEY, AVERY] }),
+    (e: unknown) => e instanceof CrmError && e.status === 403 && e.code === 'wrong_school',
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -368,6 +368,7 @@ function seedEvent(mock: Mock, over: Record<string, any> = {}) {
     event_type: 'pno', starts_on: '2026-12-18', ends_on: null, start_time: '18:00', end_time: '21:00',
     description: 'Sample night.', capacity: 10, registered: 2,
     member_price_cents: 2500, non_member_price_cents: 3500, published: true, spots_display: 'precise',
+    show_in_lvlup_member_portal: true, all_schools: false,
     ...over,
   });
 }

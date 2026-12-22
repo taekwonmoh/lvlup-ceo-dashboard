@@ -125,11 +125,21 @@ test('import, shadow billing, journey, booking, geofence, party, and trial conve
     `select id from members where family_id = $1 and first_name = 'Blake'`,
     [sibling.rows[0].family_id],
   );
+  const classmate = await pool.query(
+    `insert into members (family_id, location_id, first_name, last_name, birth_date, status)
+     values ($1, 'waunakee', 'Drew', 'Sample', '2016-03-03', 'active') returning id`,
+    [sibling.rows[0].family_id],
+  );
   await pool.query(`update families set geofence_checkin_opt_in = true where id = $1`, [sibling.rows[0].family_id]);
   await pool.query(`update members set geofence_checkin_opt_in = true where family_id = $1`, [sibling.rows[0].family_id]);
   const guardian = token('guardian', { familyIds: [sibling.rows[0].family_id], platformRole: 'family' });
-  const booked = await api('POST', '/v1/sessions/' + session.rows[0].id + '/bookings', guardian, {
+  const mixed = await api('POST', '/v1/sessions/' + session.rows[0].id + '/bookings', guardian, {
     memberIds: [sibling.rows[0].id, other.rows[0].id],
+  });
+  assert.equal(mixed.status, 403, JSON.stringify(mixed.json));
+  assert.equal(mixed.json.error.code, 'wrong_school');
+  const booked = await api('POST', '/v1/sessions/' + session.rows[0].id + '/bookings', guardian, {
+    memberIds: [sibling.rows[0].id, classmate.rows[0].id],
   });
   assert.equal(booked.status, 201, JSON.stringify(booked.json));
   assert.equal(booked.json.bookings.filter((b: { status: string }) => b.status === 'booked').length, 1);

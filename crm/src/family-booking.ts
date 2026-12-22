@@ -40,6 +40,13 @@ import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { familyHasLocationAccess } from './schedule-booking.ts';
 import {
+  assertFamilyHomeSchoolClass,
+  assertMemberCanRegisterEvent,
+  eventIsAllSchools,
+  memberAtHomeSchool,
+  memberCanSeeEvent,
+} from './home-school.ts';
+import {
   bookClassSeat,
   bookingEnabled,
   seatDecision,
@@ -269,6 +276,9 @@ async function previewClassSeats(
       outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: 'That class is not open for booking.', charged: false });
       continue;
     }
+    if (!memberAtHomeSchool(member.locationId, school)) {
+      throw new CrmError(403, 'wrong_school', 'This class is at another school. Members can only book classes at their own school.');
+    }
     const reaches = await familyHasLocationAccess(db, member.id, school);
     if (!reaches) {
       outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: `${name}'s membership is not valid at this school.`, charged: false });
@@ -315,6 +325,7 @@ function classOutcomeFromError(member: FamilyMember, err: unknown): ClassMemberO
     if (err.code === 'already_booked') return { memberId: member.id, memberName: name, result: 'already', bookingId: null, message: `${name} is already on this class.`, charged: false };
     if (err.code === 'full') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: 'That class is full.', charged: false };
     if (err.code === 'no_location_access') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: `${name}'s membership is not valid at this school.`, charged: false };
+    if (err.code === 'wrong_school') throw err;
     if (err.code === 'membership_frozen') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: `${name} is on hold and cannot book.`, charged: false };
     if (err.code === 'session_closed') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: 'That class is not open for booking.', charged: false };
     if (err.code === 'past_due' || err.code === 'no_payment_method' || err.code === 'override_reason_required') {
@@ -344,6 +355,9 @@ export async function bookFamilyForClass(
   const sessionId = assertUuid(String(input.sessionId == null ? '' : input.sessionId));
   const members = await resolveFamilySelection(pool, actor, input.memberIds);
   const session = await loadSession(pool, sessionId);
+  for (const member of members) {
+    assertFamilyHomeSchoolClass(actor, member.locationId, session.location_id);
+  }
   const bookingSettings = await loadSchoolBookingSettings(pool, String(session.location_id));
   if (session.starts_at) {
     assertBookingWindow(bookingSettings, sessionWindowFromRow(session as unknown as Record<string, unknown>), new Date(), actor);
@@ -452,6 +466,8 @@ type EventRow = {
   non_member_price_cents: number | null;
   published: boolean | null;
   spots_display: string | null;
+  all_schools?: boolean | null;
+  show_in_lvlup_member_portal?: boolean | null;
 };
 
 type TierRow = {
@@ -484,7 +500,8 @@ export async function loadPublicEventById(db: Sql, eventId: string): Promise<Pub
   const found = await db.query(
     `select id, slug, name, brand, location_id, event_type, starts_on, ends_on,
             start_time, end_time, description, capacity, registered,
-            member_price_cents, non_member_price_cents, published, spots_display, custom_fields
+            member_price_cents, non_member_price_cents, published, spots_display, custom_fields,
+            all_schools, show_in_lvlup_member_portal
      from events where id = $1 limit 1`,
     [id],
   );
@@ -546,6 +563,14 @@ export async function registerFamilyForEvent(
   const members = await resolveFamilySelection(pool, actor, input.memberIds);
   const event = await loadPublicEventById(pool, String(input.eventId == null ? '' : input.eventId));
   if (!event) throw new CrmError(404, 'not_found', 'Event not found.');
+  const visibility = await pool.query(
+    `select location_id, all_schools, show_in_lvlup_member_portal, brand from events where id = $1 limit 1`,
+    [event.id],
+  );
+  const vis = (visibility.rows[0] || {}) as Record<string, unknown>;
+  for (const member of members) {
+    assertMemberCanRegisterEvent(member, vis);
+  }
 
   // Validate any SmartPages custom-field answers against the event's schema. The cleaned
   // answers are echoed back in the preview result; nothing is persisted.
@@ -767,7 +792,8 @@ export async function listFamilySchedule(
   now = new Date(),
 ): Promise<Record<string, unknown>> {
   const family = requireFamilyActor(actor);
-  const members = await loadHouseholdMembers(pool, family);
+  const household = await loadHouseholdMembers(pool, family);
+  const members = scopeHouseholdMembers(household, search.get('memberId'));
   const schools = [...new Set(members.map(m => m.locationId).filter(Boolean))];
   const today = chicagoToday(now);
   const from = search.get('from') || today;
@@ -787,19 +813,23 @@ export async function listFamilySchedule(
   return {
     from,
     to,
-    sessions: rows.rows.map(row => ({
-      id: String(row.id),
-      locationId: String(row.location_id),
-      title: String(row.title || ''),
-      startsAt: iso(row.starts_at),
-      endsAt: iso(row.ends_at),
-      capacity: Number(row.capacity || 0),
-      waitlistCapacity: Number(row.waitlist_capacity || 0),
-      bookedCount: Number(row.booked_count || 0),
-      waitlistCount: Number(row.waitlist_count || 0),
-      status: String(row.status || ''),
-      program: row.program == null ? null : String(row.program),
-    })),
+    sessions: rows.rows.map(row => {
+      const locationId = String(row.location_id);
+      return {
+        id: String(row.id),
+        locationId,
+        title: String(row.title || ''),
+        startsAt: iso(row.starts_at),
+        endsAt: iso(row.ends_at),
+        capacity: Number(row.capacity || 0),
+        waitlistCapacity: Number(row.waitlist_capacity || 0),
+        bookedCount: Number(row.booked_count || 0),
+        waitlistCount: Number(row.waitlist_count || 0),
+        status: String(row.status || ''),
+        program: row.program == null ? null : String(row.program),
+        eligibleMemberIds: members.filter(m => m.locationId === locationId).map(m => m.id),
+      };
+    }),
     charges: false as const,
   };
 }
@@ -807,24 +837,30 @@ export async function listFamilySchedule(
 export async function listFamilyEvents(
   pool: SqlPool,
   actor: Actor | null,
+  search: URLSearchParams = new URLSearchParams(),
 ): Promise<Record<string, unknown>> {
-  requireFamilyActor(actor);
+  const family = requireFamilyActor(actor);
+  const household = await loadHouseholdMembers(pool, family);
+  const members = scopeHouseholdMembers(household, search.get('memberId'));
   const rows = await pool.query(
     `select id, slug, name, brand, location_id, event_type, starts_on, ends_on,
             start_time, end_time, description, capacity, registered,
-            member_price_cents, non_member_price_cents, published
+            member_price_cents, non_member_price_cents, published,
+            all_schools, show_in_lvlup_member_portal
        from events
       where published = true
       order by starts_on nulls last, name`,
   );
+  const visible = rows.rows.filter(row => members.some(member => memberCanSeeEvent(member, row)));
   return {
-    events: rows.rows.map(row => ({
+    events: visible.map(row => ({
       id: String(row.id),
       slug: row.slug == null ? null : String(row.slug),
       title: String(row.name || ''),
       name: String(row.name || ''),
       brand: row.brand === 'goninja' ? 'goninja' : 'lvlup',
       locationId: row.location_id == null ? null : String(row.location_id),
+      allSchools: eventIsAllSchools(row),
       eventType: String(row.event_type || 'other'),
       date: dayOf(row.starts_on),
       endDate: dayOf(row.ends_on),
@@ -838,6 +874,15 @@ export async function listFamilyEvents(
     })),
     charges: false as const,
   };
+}
+
+/** Optional ?memberId= must belong to the signed-in household. */
+function scopeHouseholdMembers(household: FamilyMember[], memberId: string | null): FamilyMember[] {
+  if (!memberId) return household;
+  const id = assertUuid(memberId);
+  const member = household.find(row => row.id === id);
+  if (!member) throw new CrmError(404, 'not_found', 'Not found.');
+  return [member];
 }
 
 // ---------------------------------------------------------------------------
@@ -875,7 +920,7 @@ export async function handleFamilyBooking(input: {
       return { status: 200, body: await listFamilySchedule(pool, actor, search) };
     }
     if (method === 'GET' && parts[2] === 'events') {
-      return { status: 200, body: await listFamilyEvents(pool, actor) };
+      return { status: 200, body: await listFamilyEvents(pool, actor, search) };
     }
     if (parts[2] === 'class-bookings') {
       const result = await bookFamilyForClass(pool, env, {

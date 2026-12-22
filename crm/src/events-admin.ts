@@ -87,6 +87,8 @@ export type AdminEventInput = {
   rankAdvancement?: unknown;
   rank_advancement?: unknown;
   tournament?: unknown;
+  allSchools?: unknown;
+  all_schools?: unknown;
 };
 
 /** Public availability DISPLAY mode. Cosmetic only — real capacity still enforces. */
@@ -134,6 +136,10 @@ export type AdminEvent = {
   tiers: AdminTier[];
   /** SmartPages registration form field schema (display/validation only). */
   customFields: CustomField[];
+  /** True when members at every school of this brand can see and register. */
+  allSchools: boolean;
+  /** False when the writer omitted allSchools / all_schools (PATCH keeps the stored value). */
+  allSchoolsSpecified: boolean;
 };
 
 function str(value: unknown): string {
@@ -187,6 +193,15 @@ function boolFlag(value: unknown, code: string, label: string): boolean {
   if (value == null || value === '') return false;
   if (typeof value === 'boolean') return value;
   throw new CrmError(400, code, label + ' must be on or off.');
+}
+
+/** Undefined when the field is omitted so PATCH can keep the stored value. */
+export function readAllSchoolsFlag(input: { allSchools?: unknown; all_schools?: unknown }): boolean | undefined {
+  const value = input.allSchools !== undefined ? input.allSchools : input.all_schools;
+  if (value === undefined) return undefined;
+  if (value == null || value === '') return false;
+  if (typeof value === 'boolean') return value;
+  throw new CrmError(400, 'bad_all_schools', 'Who can see and register must be this location only or all LVLUP schools.');
 }
 
 function nonNegInt(value: unknown): number | null {
@@ -251,6 +266,10 @@ export function normalizeAdminEvent(input: AdminEventInput): AdminEvent {
     throw new CrmError(400, 'bad_spots_display', 'Pick an availability display option.');
   }
   const spotsDisplay = (spotsRaw || 'precise') as SpotsDisplay;
+  const allSchoolsFlag = readAllSchoolsFlag(input);
+  // A company-wide host (null location) is all-schools when reading. New writes
+  // still store the explicit flag; omitted means this location only.
+  const allSchools = allSchoolsFlag === true || locationId == null;
 
   return {
     name,
@@ -277,6 +296,8 @@ export function normalizeAdminEvent(input: AdminEventInput): AdminEvent {
     slug: slugifyEvent(name, startsOn),
     tiers: normalizeTiers(input.tiers),
     customFields: normalizeCustomFields(input.customFields),
+    allSchools,
+    allSchoolsSpecified: allSchoolsFlag !== undefined,
   };
 }
 
@@ -311,6 +332,7 @@ export function adminEventView(event: AdminEvent, id: string | null, persisted: 
     tournament: event.tournament,
     tiers: event.tiers,
     customFields: event.customFields,
+    allSchools: event.allSchools || event.locationId == null,
     // Never published by the staff writer: public booking stays behind its own
     // gate. Hidden-from-students controls member-site visibility separately.
     published: false,
@@ -324,7 +346,7 @@ const INSERT_COLUMNS = [
   'start_time', 'end_time', 'description', 'brand', 'capacity', 'price_cents',
   'member_price_cents', 'non_member_price_cents', 'photo_url',
   'featured', 'hidden_from_students', 'spots_display', 'rank_advancement', 'tournament',
-  'custom_fields', 'slug',
+  'custom_fields', 'all_schools', 'slug',
 ] as const;
 
 function writeParams(event: AdminEvent, slug: string): unknown[] {
@@ -333,8 +355,22 @@ function writeParams(event: AdminEvent, slug: string): unknown[] {
     event.startTime, event.endTime, event.description, event.brand, event.capacity, event.priceCents,
     event.memberPriceCents, event.nonMemberPriceCents, event.photoUrl,
     event.featured, event.hiddenFromStudents, event.spotsDisplay, event.rankAdvancement, event.tournament,
-    JSON.stringify(event.customFields), slug,
+    JSON.stringify(event.customFields), event.allSchools, slug,
   ];
+}
+
+async function storedAllSchools(pool: SqlPool, id: string): Promise<boolean> {
+  const found = await pool.query(
+    'select all_schools, location_id from events where id = $1',
+    [id],
+  );
+  if (!found.rowCount) return false;
+  return found.rows[0].all_schools === true || found.rows[0].location_id == null;
+}
+
+function adminEventListRow(row: Record<string, unknown>) {
+  const allSchools = row.all_schools === true || row.location_id == null;
+  return { ...row, all_schools: row.all_schools === true, allSchools };
 }
 
 /**
@@ -415,11 +451,11 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
         `select id, location_id, name, event_type, purpose, starts_on, ends_on,
                 start_time, end_time, description, brand, capacity, price_cents,
                 member_price_cents, non_member_price_cents, photo_url,
-                featured, hidden_from_students, spots_display, rank_advancement, tournament, slug, published, registered, custom_fields
+                featured, hidden_from_students, spots_display, rank_advancement, tournament, slug, published, registered, custom_fields, all_schools
          from events order by starts_on nulls last, name`,
         [],
       );
-      return { status: 200, body: { events: rows.rows, persisted: true, charges: false } };
+      return { status: 200, body: { events: rows.rows.map(adminEventListRow), persisted: true, charges: false } };
     }
     const sample = sortStaffEvents(sampleStudioEvents()).map(row => ({
       id: row.id,
@@ -436,6 +472,7 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
       rankAdvancement: false,
       tournament: false,
       published: row.published,
+      allSchools: !row.locationId,
     }));
     return { status: 200, body: { events: sample, persisted: false, charges: false } };
   }
@@ -456,6 +493,9 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
   if (method === 'PATCH' && parts.length === 4) {
     const id = assertUuid(str(parts[3]));
     const event = normalizeAdminEvent(input.body as AdminEventInput);
+    if (!event.allSchoolsSpecified) {
+      event.allSchools = enabled ? await storedAllSchools(pool, id) : event.allSchools;
+    }
     if (!enabled) {
       return { status: 200, body: { event: adminEventView(event, id, false), persisted: false, charges: false } };
     }

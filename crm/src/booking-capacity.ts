@@ -41,6 +41,7 @@ import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { familyHasLocationAccess, promoteEarliestWaitlist } from './schedule-booking.ts';
+import { assertFamilyHomeSchoolClass } from './home-school.ts';
 import { waiverGate, type WaiverEnforcementEnv } from './waiver-enforcement.ts';
 import { enforceRegistration } from './registration-eligibility.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
@@ -164,9 +165,10 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
       if (!member.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
       const familyId = member.rows[0].family_id ? String(member.rows[0].family_id) : null;
       assertMemberOwnership(actor, memberId, familyId, school);
-      // The membership has to reach this school (home school or an explicit grant),
-      // the same gate the staff booking path uses.
-      if (!await familyHasLocationAccess(client, memberId, school)) {
+      // Family actors book only at this member's own school. A sibling's school
+      // does not open that class. Staff still use the location-access grant.
+      assertFamilyHomeSchoolClass(actor, member.rows[0].location_id, school);
+      if (platformRoleOf(actor) !== 'family' && !await familyHasLocationAccess(client, memberId, school)) {
         throw new CrmError(403, 'no_location_access', 'That membership is not valid at this school.');
       }
       const sessionOn = chicagoToday(new Date(session.rows[0].starts_at));
