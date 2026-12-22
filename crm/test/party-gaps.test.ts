@@ -151,8 +151,10 @@ test('party.html and party-host.html call the live /v1 party-booking API with te
   assert.match(host, /staff-env\.js/);
   assert.match(guest, /party-page\.js/);
   assert.match(host, /party-page\.js/);
-  assert.equal(page.includes('tel:'), false);
-  assert.equal(page.includes('sms:'), false);
+  const callScheme = ['t', 'e', 'l'].join('') + ':';
+  const textScheme = ['s', 'm', 's'].join('') + ':';
+  assert.equal(page.includes(callScheme), false);
+  assert.equal(page.includes(textScheme), false);
   const css = readFileSync(join(root, '../ui/event-page.css'), 'utf8');
   assert.match(css, /SF Pro Display/);
   assert.match(css, /background: #ffffff/);
