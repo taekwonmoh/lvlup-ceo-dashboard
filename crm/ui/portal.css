@@ -3894,6 +3894,43 @@ body[data-app="staff"] .gd-mail-btn {
   resize: vertical;
 }
 .msg-compose [data-act="msg-send"] { margin-top: 12px; }
+.compose-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 4px;
+}
+.compose-tags .chip,
+.compose-insert-link {
+  min-height: 44px;
+  min-width: 44px;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.2;
+  font-family: var(--sans);
+}
+.compose-preview {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+.compose-preview strong { display: block; margin-bottom: 4px; }
+.compose-warn {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border: 1px solid var(--warn-line);
+}
+.compose-link-sheet { z-index: 50; }
+.compose-link-sheet .panel { max-height: min(86vh, 720px); overflow: auto; }
+.compose-link-row { min-height: 44px; }
+.compose-link-row .meta { display: block; }
+.family-compose .compose-tags,
+.review-compose .compose-tags { margin-top: 8px; }
 .aud-segment { margin-top: 14px; }
 .aud-segment > summary {
   list-style: none;
