@@ -51,6 +51,11 @@ export const PUBLIC_MERGE_TAGS = [
   'guardian_name',
   'location_name',
   'review_url',
+  'last_name',
+  'family_last_name',
+  'first',
+  'last',
+  'family_last',
 ] as const;
 
 export const LOCATION_IDS = ['waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV'] as const;
@@ -106,6 +111,11 @@ export type LocationAutomationSettings = {
 
 export type MergeContext = {
   first_name?: string;
+  last_name?: string;
+  family_last_name?: string;
+  first?: string;
+  last?: string;
+  family_last?: string;
   parent_first_name?: string;
   name?: string;
   email?: string;
@@ -159,10 +169,19 @@ export function sanitizePublicTemplate(input: string): string {
 
 export function applyMergeTags(template: string, context: MergeContext): string {
   const cleaned = sanitizePublicTemplate(template);
+  const filled: MergeContext = {
+    ...context,
+    first: context.first || context.first_name,
+    last: context.last || context.last_name,
+    family_last: context.family_last || context.family_last_name,
+    first_name: context.first_name || context.first,
+    last_name: context.last_name || context.last,
+    family_last_name: context.family_last_name || context.family_last,
+  };
   return cleaned.replace(/\{([a-z0-9_]+)\}/gi, (_all, tag: string) => {
     const key = tag.toLowerCase();
     if (!(PUBLIC_MERGE_TAGS as readonly string[]).includes(key)) return '';
-    const value = context[key as keyof MergeContext];
+    const value = filled[key as keyof MergeContext];
     return sanitizePublicTemplate(value == null ? '' : String(value));
   });
 }
