@@ -400,6 +400,7 @@
       program: goninja ? 'Go Ninja' : 'Taekwondo',
       belts: 'all',
       locationId: row.locationId,
+      eligibleMemberIds: Array.isArray(row.eligibleMemberIds) ? row.eligibleMemberIds : null,
       capacity: Number(row.capacity) || 0,
       booked: Number(row.bookedCount) || 0,
       waitlist: Number(row.waitlistCount) || 0,
@@ -1394,16 +1395,31 @@
     return name;
   }
 
+  function eventAllSchools(event) {
+    return event && (event.allSchools === true || event.all_schools === true || !event.locationId);
+  }
+
+  function memberCanSeeEvent(who, event) {
+    if (!who || !event) return false;
+    var school = uiLib.school(who.school);
+    var brand = school.brand === 'Go Ninja' ? 'goninja' : 'lvlup';
+    if (event.locationId && event.locationId === who.school) return true;
+    var eventBrand = event.brand === 'goninja' || (event.locationId && String(event.locationId).indexOf('goninja') === 0) ? 'goninja' : 'lvlup';
+    if (eventAllSchools(event) && eventBrand === brand) return true;
+    if (brand === 'lvlup' && event.showInLvlupMemberPortal === true) return true;
+    return false;
+  }
+
   function portalEvents(who) {
     var school = uiLib.school(who.school);
     var brand = school.brand === 'Go Ninja' ? 'goninja' : 'lvlup';
+    var rows;
     if (uiLib.dataMode() === 'live' && ui.liveEvents) {
-      return ui.liveEvents.filter(function (row) {
-        if (brand === 'goninja') return row.brand === 'goninja' || row.brand === 'lvlup';
-        return row.brand === 'lvlup' || row.showInLvlupMemberPortal === true;
-      });
+      rows = ui.liveEvents;
+    } else {
+      rows = rules.memberPortalEvents(store.today, brand, store.extraEvents || []);
     }
-    return rules.memberPortalEvents(store.today, brand, store.extraEvents || []);
+    return rows.filter(function (row) { return memberCanSeeEvent(who, row); });
   }
 
   function eventWhen(event) {
@@ -2892,6 +2908,8 @@ function hostPanel() {
             endDate: row.endDate,
             time: row.time,
             locationId: row.locationId,
+            allSchools: row.allSchools === true || row.all_schools === true || !row.locationId,
+            showInLvlupMemberPortal: row.showInLvlupMemberPortal === true,
             brand: row.brand,
             eventType: row.eventType,
             type: row.eventType,

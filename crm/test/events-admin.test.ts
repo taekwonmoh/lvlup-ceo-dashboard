@@ -106,6 +106,13 @@ test('a LVLUP school derives the lvlup brand', () => {
   assert.equal(normalizeAdminEvent(baseForm({ locationId: 'eastmad' })).locationId, 'eastmad');
 });
 
+test('allSchools defaults to this location only and accepts true or false', () => {
+  assert.equal(normalizeAdminEvent(baseForm()).allSchools, false);
+  assert.equal(normalizeAdminEvent(baseForm({ allSchools: true })).allSchools, true);
+  assert.equal(normalizeAdminEvent(baseForm({ all_schools: false })).allSchools, false);
+  assert.equal(normalizeAdminEvent(baseForm({ locationId: 'all' })).allSchools, true);
+});
+
 test('end date defaults to the start date and may not precede it', () => {
   const same = normalizeAdminEvent(baseForm({ endsOn: '' }));
   assert.equal(same.endsOn, same.startsOn);
@@ -185,6 +192,13 @@ function makePool(seed: EventRow[] = []): { pool: SqlPool; state: MockState } {
 
     if (sql.startsWith('select id, location_id, name, event_type')) {
       return { rows: [...state.events.values()], rowCount: state.events.size };
+    }
+
+    if (sql.startsWith('select all_schools, location_id from events where id')) {
+      const row = state.events.get(String(params[0]));
+      return row
+        ? { rows: [{ all_schools: row.all_schools === true, location_id: row.location_id ?? null }], rowCount: 1 }
+        : { rows: [], rowCount: 0 };
     }
 
     // Slug uniqueness probe (resolveUniqueSlug).

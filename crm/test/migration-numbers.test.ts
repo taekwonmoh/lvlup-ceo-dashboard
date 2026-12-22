@@ -78,6 +78,14 @@ test('Go Ninja party perks and invite link is migration 158', () => {
   assert.equal(names.includes('158_goninja_party_perks_and_invite_link.sql'), true);
 });
 
+test('events all_schools visibility is migration 159', () => {
+  const names = sqlNames(migrationsDir);
+  assert.equal(names.includes('159_events_all_schools.sql'), true);
+  const sql = readFileSync(join(migrationsDir, '159_events_all_schools.sql'), 'utf8');
+  assert.match(sql, /add column if not exists all_schools boolean not null default false/);
+  assert.doesNotMatch(sql, /drop constraint/i);
+});
+
 test('the grandfathered duplicate groups are exactly those four numbers', () => {
   assert.deepEqual(Object.keys(GRANDFATHERED_DUPLICATE_FILES).sort(), ['016', '017', '025', '026']);
 });

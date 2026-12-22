@@ -195,7 +195,7 @@ test('member home shows upcoming event banners and a tap opens Register', () => 
   const stale = {
     personId: 'riley',
     extraEvents: [
-      { id: 'extra-clinic', title: 'Sample Weekend', type: 'Clinic', date: '2027-03-01', time: '10:00', locationId: 'verona', blurb: 'A sample clinic.' },
+      { id: 'extra-clinic', title: 'Sample Weekend', type: 'Clinic', date: '2027-03-01', time: '10:00', locationId: 'waunakee', blurb: 'A sample clinic.' },
     ],
     eventSignups: [],
   };

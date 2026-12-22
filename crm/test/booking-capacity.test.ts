@@ -407,7 +407,7 @@ test('a membership that does not reach the school is refused', async () => {
   mock.grantAccess(MEMBER, ['verona']); // not waunakee (the session's school)
   await assert.rejects(
     bookClassSeat(mock.pool, family(['fam']), { sessionId: SESSION, memberId: MEMBER }, ON),
-    (err: any) => err.status === 403 && err.code === 'no_location_access',
+    (err: any) => err.status === 403 && err.code === 'wrong_school',
   );
 });
 

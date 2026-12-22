@@ -39,6 +39,7 @@
     eventTime: '09:00',
     eventLocation: store.staffSchool || 'waunakee',
     eventPortal: false,
+    eventAllSchools: false,
     eventEditor: '',
     eventFocus: '',
     eventFilter: 'all',
@@ -2990,7 +2991,7 @@
   // from the stored raw onto the decorated row so edit/card/calendar keep them.
   function withEventExtras(decorated, raw) {
     if (!raw) return decorated;
-    ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'spotsDisplay', 'locationAll', 'tiers', 'rankAdvancement', 'tournament', 'attendanceMap', 'rankEventPreview'].forEach(function (key) {
+    ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'spotsDisplay', 'locationAll', 'tiers', 'rankAdvancement', 'tournament', 'attendanceMap', 'rankEventPreview', 'allSchools'].forEach(function (key) {
       if (raw[key] != null) decorated[key] = raw[key];
     });
     return decorated;
@@ -3034,6 +3035,7 @@
       ui.eventTime = row.time;
       ui.eventLocation = row.locationId;
       ui.eventPortal = row.showInLvlupMemberPortal === true;
+      ui.eventAllSchools = row.allSchools === true || row.all_schools === true || !row.locationId;
       ui.eventSlug = row.slug || '';
       ui.eventCapacity = row.capacity || 16;
       ui.eventMemberPrice = ((Number(row.memberPriceCents) || 0) / 100).toFixed(2);
@@ -3064,6 +3066,7 @@
       ui.eventTime = '09:00';
       ui.eventLocation = schoolId();
       ui.eventPortal = rules.defaultShowInLvlupMemberPortal(schoolId(), 'Summer Camp');
+      ui.eventAllSchools = false;
       ui.eventSlug = '';
       ui.eventCapacity = 16;
       ui.eventMemberPrice = '0.00';
@@ -3100,6 +3103,40 @@
 
   function eventOption(value, label, current) {
     return '<option value="' + esc(value) + '"' + (value === current ? ' selected' : '') + '>' + esc(label) + '</option>';
+  }
+
+  function captureEventEditorDraft() {
+    if (!document.querySelector('.event-editor')) return;
+    ui.eventName = (document.getElementById('event-name') || {}).value || ui.eventName;
+    ui.eventType = (document.getElementById('event-type') || {}).value || ui.eventType;
+    ui.eventLocation = (document.getElementById('event-location') || {}).value || ui.eventLocation;
+    ui.eventDate = (document.getElementById('event-date') || {}).value || ui.eventDate;
+    ui.eventTime = (document.getElementById('event-time') || {}).value || ui.eventTime;
+    ui.eventEndDate = (document.getElementById('event-end-date') || {}).value || ui.eventEndDate;
+    ui.eventEndTime = (document.getElementById('event-end-time') || {}).value || '';
+    ui.eventSlug = (document.getElementById('event-slug') || {}).value || '';
+    ui.eventCapacity = (document.getElementById('event-capacity') || {}).value || ui.eventCapacity;
+    ui.eventAudience = (document.getElementById('event-audience') || {}).value || ui.eventAudience;
+    ui.eventMemberPrice = (document.getElementById('event-member-price') || {}).value || ui.eventMemberPrice;
+    ui.eventGuestPrice = (document.getElementById('event-guest-price') || {}).value || ui.eventGuestPrice;
+    ui.eventOpens = (document.getElementById('event-opens') || {}).value || ui.eventOpens;
+    ui.eventCloses = (document.getElementById('event-closes') || {}).value || ui.eventCloses;
+    ui.eventPromo = (document.getElementById('event-promo') || {}).value || '';
+    ui.eventWaiver = !!((document.getElementById('event-waiver') || {}).checked);
+    ui.eventBlurb = (document.getElementById('event-blurb') || {}).value || '';
+    ui.eventPhoto = (document.getElementById('event-photo') || {}).value || '';
+    ui.eventSpots = (document.getElementById('event-spots') || {}).value || ui.eventSpots;
+    ui.eventPortal = !!((document.getElementById('event-portal') || {}).checked);
+    ui.eventHidden = !!((document.getElementById('event-hidden') || {}).checked);
+    ui.eventFeatured = !!((document.getElementById('event-featured') || {}).checked);
+    ui.eventRankAdvancement = !!((document.getElementById('event-rank-advancement') || {}).checked);
+    ui.eventTournament = !!((document.getElementById('event-tournament') || {}).checked);
+    var programs = [];
+    document.querySelectorAll('[data-program]').forEach(function (box) {
+      if (box.checked) programs.push(box.getAttribute('data-program'));
+    });
+    ui.eventPrograms = programs;
+    if (typeof syncTiersFromDom === 'function') syncTiersFromDom();
   }
 
   function eventEditor() {
@@ -3140,7 +3177,11 @@
         eventOption('none', 'Show nothing', ui.eventSpots) +
       '</select></label>' +
       '<p class="meta">Cosmetic only. Booking always stops at the true capacity.</p>';
-    var visibility = '<label class="portal-toggle"><input id="event-portal" type="checkbox"' + (ui.eventPortal ? ' checked' : '') + '>' +
+    var visibility = '<fieldset class="event-who"><legend>Who can see &amp; register</legend>' +
+      '<label class="checkline"><input type="radio" name="event-all-schools" value="location"' + (ui.eventAllSchools ? '' : ' checked') + '>This location only</label>' +
+      '<label class="checkline"><input type="radio" name="event-all-schools" value="all"' + (ui.eventAllSchools ? ' checked' : '') + '>All LVLUP schools</label>' +
+      '<p class="meta">This location only keeps the host school as the venue and limits members to that school. All LVLUP schools keeps the host venue and opens the event to members at Waunakee, Verona, East Madison, and DeForest.</p></fieldset>' +
+      '<label class="portal-toggle"><input id="event-portal" type="checkbox"' + (ui.eventPortal ? ' checked' : '') + '>' +
       '<span><strong>Also show in LVLUP Member Portal</strong>' + livePill +
       '<small>On by default for Summer Camp and Parents\' Night Out at Go Ninja Waunakee and Go Ninja Verona. You can change it for any event.</small></span></label>' +
       '<label class="checkline"><input id="event-hidden" type="checkbox"' + (ui.eventHidden ? ' checked' : '') + '>Hide from students (keep off the member site)</label>' +
@@ -3176,6 +3217,10 @@
       : '';
     var featured = row.featured ? '<span class="badge portal">Featured</span>' : '';
     var hidden = row.hiddenFromStudents ? '<span class="badge">Hidden</span>' : '';
+    var openAll = row.allSchools === true || row.all_schools === true || !row.locationId;
+    var scopeBadge = openAll
+      ? '<span class="badge">All LVLUP schools</span>'
+      : '<span class="badge">' + esc(placeName) + ' only</span>';
     var rankPills = window.CrmRankEvents ? window.CrmRankEvents.eventBadges(row, esc) : '';
     var rankLines = (row.rankEventPreview || []).filter(function (item) {
       return item && ((item.rank && (item.rank.reason === 'advanced' || item.rank.reason === 'not_eligible')) || (item.tournament && item.tournament.reason === 'recorded'));
@@ -3190,7 +3235,7 @@
     }).join('');
     return '<article class="card event-card ' + (row.brand === 'goninja' ? 'goninja' : 'lvlup') + '">' +
       '<span class="ev-swatch" style="--ev:' + eventLocColor(row.locationId) + '" aria-hidden="true"></span>' +
-      '<div class="event-pills"><span class="badge">' + esc(row.type) + '</span>' + pill + featured + hidden + rankPills + '</div>' +
+      '<div class="event-pills"><span class="badge">' + esc(row.type) + '</span>' + scopeBadge + pill + featured + hidden + rankPills + '</div>' +
       '<h3>' + esc(row.title) + '</h3>' +
       '<div>' + esc(when) + '</div>' +
       '<div class="meta">' + esc(placeName) + (place.city ? ' · ' + place.city : '') + '</div>' +
@@ -3765,11 +3810,15 @@
     var pill = rules.isCrossBrandLvlupOffer(row) ? '<span class="badge portal">LVLUP portal</span>' : '';
     var featured = row.featured ? '<span class="badge portal">Featured</span>' : '';
     var hidden = row.hiddenFromStudents ? '<span class="badge">Hidden</span>' : '';
+    var openAll = row.allSchools === true || row.all_schools === true || !row.locationId;
+    var scopeBadge = openAll
+      ? '<span class="badge">All LVLUP schools</span>'
+      : '<span class="badge">' + esc(place) + ' only</span>';
     var rankPills = window.CrmRankEvents ? window.CrmRankEvents.eventBadges(row, esc) : '';
     return '<article class="card ev-manage ' + (row.brand === 'goninja' ? 'goninja' : 'lvlup') + (full ? ' is-full' : '') + '">' +
       '<span class="ev-swatch" style="--ev:' + eventLocColor(row.locationId) + '" aria-hidden="true"></span>' +
       '<div class="ev-manage-top"><div class="ev-manage-head">' +
-      '<div class="event-pills"><span class="badge">' + esc(row.type) + '</span>' + pill + featured + hidden + rankPills + '</div>' +
+      '<div class="event-pills"><span class="badge">' + esc(row.type) + '</span>' + scopeBadge + pill + featured + hidden + rankPills + '</div>' +
       '<h3>' + esc(row.title) + '</h3><div class="meta">' + esc(when) + '</div><div class="meta">' + esc(place) + '</div>' + priceLine + '</div>' +
       '<div class="ev-cap"><div class="ev-cap-num"><strong>' + reg + '</strong><span>/ ' + (cap || '∞') + '</span></div>' +
       '<div class="meta">' + esc(capText) + '</div></div></div>' +
@@ -9021,6 +9070,8 @@
     var endTime = (document.getElementById('event-end-time') || {}).value || '';
     var featured = !!((document.getElementById('event-featured') || {}).checked);
     var hidden = !!((document.getElementById('event-hidden') || {}).checked);
+    var allSchoolsEl = document.querySelector('input[name="event-all-schools"]:checked');
+    var allSchools = !!(allSchoolsEl && allSchoolsEl.value === 'all');
     var rankAdvancement = !!((document.getElementById('event-rank-advancement') || {}).checked);
     var tournament = !!((document.getElementById('event-tournament') || {}).checked);
     var attendance = readAttendance();
@@ -9064,6 +9115,7 @@
     row.hiddenFromStudents = hidden;
     row.spotsDisplay = spots;
     row.locationAll = locValue === 'all';
+    row.allSchools = allSchools || locValue === 'all';
     row.tiers = tiers;
     row.rankAdvancement = rankAdvancement;
     row.tournament = tournament;
@@ -9172,6 +9224,7 @@
           description: row.blurb,
           featured: featured,
           hiddenFromStudents: hidden,
+          allSchools: row.allSchools === true,
           rankAdvancement: rankAdvancement,
           tournament: tournament,
           spotsDisplay: spots,
@@ -10060,6 +10113,12 @@
         var text = label.textContent || '';
         label.textContent = text.replace(/Attended|Registered, not attended/, event.target.checked ? 'Attended' : 'Registered, not attended');
       }
+      return;
+    }
+    if (event.target.name === 'event-all-schools') {
+      captureEventEditorDraft();
+      ui.eventAllSchools = event.target.value === 'all';
+      render();
       return;
     }
     if (event.target.id === 'event-portal') {

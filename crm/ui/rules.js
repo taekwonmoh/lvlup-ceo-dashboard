@@ -100,6 +100,8 @@
   function classFits(person, cls) {
     if (!person || person.role === 'parent') return false;
     if (cls && cls.status === 'cancelled') return false;
+    if (person.school && cls && cls.locationId && person.school !== cls.locationId) return false;
+    if (cls && Array.isArray(cls.eligibleMemberIds) && person.id && cls.eligibleMemberIds.indexOf(person.id) < 0) return false;
     if (root.CrmScheduler && cls && cls.originId) return root.CrmScheduler.memberCanSee(person, cls);
     if (person.program === 'Go Ninja') return cls.program === 'Go Ninja';
     if (cls.program !== 'Taekwondo') return false;
@@ -351,6 +353,7 @@
       blurb: raw.blurb || '',
       showInLvlupMemberPortal: show,
       visibleToBrands: visibleToBrands(raw.locationId, show),
+      allSchools: raw.allSchools === true || raw.all_schools === true || !raw.locationId,
       capacity: raw.capacity || 16,
       registered: raw.registered || 0,
       photo: safeEventPhoto(raw.photo || raw.banner || ''),

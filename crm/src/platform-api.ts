@@ -42,6 +42,7 @@ import {
   promoteEarliestWaitlist,
 } from './schedule-booking.ts';
 import { canOverrideRegistrationBlock, enforceRegistration, getRegistrationEligibility } from './registration-eligibility.ts';
+import { assertFamilyHomeSchoolClass } from './home-school.ts';
 import { assertUuid } from './query.ts';
 import {
   assertBookingWindow,
@@ -342,6 +343,15 @@ export async function handlePlatform(input: {
     assertBookingWindow(bookingSettings, sessionWindowFromRow(session.rows[0]), now, actor);
     const memberIds: string[] = body.memberIds || (body.memberId ? [body.memberId] : []);
     const results = [];
+    // Check every selected member before any seat is written, so a mixed-school
+    // household cannot leave a sibling booked when another child is refused.
+    for (const memberId of memberIds) {
+      const member = await pool.query(`select id, family_id, location_id from members where id = $1`, [memberId]);
+      if (!member.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+      if (role === 'family' && !actor.familyIds.includes(member.rows[0].family_id)) throw new CrmError(404, 'not_found', 'Not found.');
+      if ((role as string) === 'member' && actor.memberId !== memberId) throw new CrmError(404, 'not_found', 'Not found.');
+      assertFamilyHomeSchoolClass(actor, member.rows[0].location_id, session.rows[0].location_id);
+    }
     for (const memberId of memberIds) {
       const member = await pool.query(`select id, family_id, location_id from members where id = $1`, [memberId]);
       if (!member.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
