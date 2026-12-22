@@ -406,7 +406,7 @@
     var refundDesk = typeof window !== 'undefined' ? window.CrmRefundDesk : null;
     var refundDialog = refundDesk ? refundDesk.dialog({ esc: esc, money: money }) : '';
     return refundDialog + '<section id="profile-editor" class="profile-editor" aria-label="Member profile"><div class="profile-head"><img class="profile-photo" alt="" src="' + esc(row.photo || PE.samplePhoto(row.firstName)) + '"><div><h1>' + esc(row.firstName + ' ' + row.lastName) + '</h1><p class="lede">' + esc((row.program || 'Member') + ' · ' + row.rank) + '</p></div></div>' +
-      '<div class="profile-actions"><button type="button" class="big primary" data-act="profile-edit" data-id="' + esc(row.id) + '">' + pencil() + ' Edit</button><button type="button" class="big" data-act="profile-charge" data-id="' + esc(row.id) + '">' + cashIcon() + ' Create charge</button><button type="button" class="big" data-act="profile-household" data-id="' + esc(row.id) + '">Household</button><button type="button" class="big" data-act="profile-history" data-id="' + esc(row.id) + '">History</button></div>' +
+      '<div class="profile-actions"><button type="button" class="big primary" data-act="profile-edit" data-id="' + esc(row.id) + '">' + pencil() + ' Edit</button><button type="button" class="big" data-act="profile-charge" data-id="' + esc(row.id) + '">' + cashIcon() + ' Create charge</button><button type="button" class="big" data-act="profile-household" data-id="' + esc(row.id) + '">Household</button><button type="button" class="big" data-act="profile-history" data-id="' + esc(row.id) + '">History</button><button type="button" class="big" data-act="compose-member" data-id="' + esc(row.id) + '" data-channel="text">Text</button><button type="button" class="big" data-act="compose-member" data-id="' + esc(row.id) + '" data-channel="email">Email</button></div>' +
       '<div class="card"><div class="meta">Age</div><strong>' + esc(ageText(row.dob, '2026-12-01')) + '</strong><p>' + esc(row.email || 'No email yet') + '</p><p>' + esc(row.addressLine1 + ', ' + row.addressCity) + '</p><p class="meta">' + esc(row.brand === 'GO NINJA' ? 'Go Ninja' : 'LVLUP') + ' · ' + esc(row.locationId) + '</p></div>' +
       '<h2>Emergency contacts</h2>' + (contacts.length ? contacts.map(function (item) {
         return '<div class="card"><strong>' + esc(item.name) + '</strong><div class="meta">' + esc(item.relationship) + ' · Phone sample</div></div>';
@@ -703,7 +703,7 @@
 
   function drawerActions(who) {
     if (!who || !who.id) return '';
-    return '<div class="profile-actions"><button type="button" class="big primary" data-act="profile-edit" data-id="' + esc(who.id) + '">' + pencil() + ' Edit</button><button type="button" class="big" data-act="profile-household" data-id="' + esc(who.id) + '">Household</button></div>';
+    return '<div class="profile-actions"><button type="button" class="big primary" data-act="profile-edit" data-id="' + esc(who.id) + '">' + pencil() + ' Edit</button><button type="button" class="big" data-act="profile-household" data-id="' + esc(who.id) + '">Household</button><button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="text">Text</button><button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="email">Email</button></div>';
   }
 
   function remember(ctx, prefix) {

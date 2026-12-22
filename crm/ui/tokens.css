@@ -53,6 +53,9 @@
   --radius: 16px;
   --radius-sm: 12px;
   --tap: 48px;
+  --compose: #0058f8;
+  --compose-ink: #ffffff;
+  --compose-shadow: 0 8px 24px rgba(0, 88, 248, 0.28), 0 2px 6px rgba(15, 23, 42, 0.08);
   --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
   --body: var(--sans);
   color-scheme: light;
