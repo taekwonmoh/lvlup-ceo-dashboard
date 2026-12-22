@@ -524,7 +524,7 @@
       if (item[0] === 'leads') {
         var leadsOn = ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads';
         return '<button type="button" class="railbtn' + (leadsOn ? ' on' : '') + '" data-act="member-stage" data-stage="leads"' + (leadsOn ? ' aria-current="page"' : '') + '>' +
-          uiLib.icon(item[2]) + '<span>Leads</span>' + countBadge(pipelineCounts().leads) + '</button>';
+          '<span class="nav-ico">' + uiLib.icon(item[2]) + countBadge(pipelineCounts().leads) + '</span><span>Leads</span></button>';
       }
       var tab = TABS.filter(function (row) { return row[0] === item[0]; })[0];
       return tab ? tabButton(tab, railIsExpanded() ? 'full' : 'short') : '';

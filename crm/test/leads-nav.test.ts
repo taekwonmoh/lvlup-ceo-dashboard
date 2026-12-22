@@ -29,6 +29,7 @@ test('nav count badges sit on the icon, not the full-width tab cell', () => {
   assert.match(css, /\.nav-ico \.nav-badge \{[^}]*position:\s*absolute/s);
   assert.match(css, /\.railbtn \.nav-ico \{[^}]*margin-right:\s*10px/s);
   assert.doesNotMatch(css, /\.navbtn \.nav-badge \{[^}]*right:\s*6px/);
+  assert.match(js, /data-stage="leads"[\s\S]*?<span class="nav-ico">' \+ uiLib\.icon\(item\[2\]\) \+ countBadge/);
 });
 
 test('#leads opens the pipeline on the leads bucket', () => {
