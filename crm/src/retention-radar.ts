@@ -104,9 +104,21 @@ function asDay(value: unknown): string | null {
   return DAY.test(text) ? text : null;
 }
 
+/** Calendar day of a dismiss or snooze stamp in America/Chicago. Date-only values stay as written. */
+function chicagoDayOf(stamp: string | null): string | null {
+  if (!stamp) return null;
+  const text = String(stamp).trim();
+  if (DAY.test(text)) return text;
+  const normalized = text.includes('T') ? text : text.replace(' ', 'T');
+  const ms = Date.parse(normalized);
+  if (!Number.isFinite(ms)) return asDay(text);
+  return chicagoToday(new Date(ms));
+}
+
 function checkedInAfter(lastCheckinOn: string | null, stamp: string | null): boolean {
-  if (!lastCheckinOn || !stamp) return false;
-  return lastCheckinOn >= stamp.slice(0, 10);
+  const day = chicagoDayOf(stamp);
+  if (!lastCheckinOn || !day) return false;
+  return lastCheckinOn >= day;
 }
 
 export function schoolLabel(locationId: string): string {
@@ -363,8 +375,8 @@ async function scanMembers(pool: Sql, locations: string[], asOf: string): Promis
                  limit 1
               ) as recent_hold_end_on,
               c.snoozed_until::text as snoozed_until,
-              c.snoozed_at::text as snoozed_at,
-              c.dismissed_at::text as dismissed_at,
+              to_char(c.snoozed_at at time zone 'America/Chicago', 'YYYY-MM-DD') as snoozed_at,
+              to_char(c.dismissed_at at time zone 'America/Chicago', 'YYYY-MM-DD') as dismissed_at,
               o.created_at::date::text as last_outreach_on,
               o.status as last_outreach_status
          from members m
