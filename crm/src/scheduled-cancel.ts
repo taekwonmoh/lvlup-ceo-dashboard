@@ -17,6 +17,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { assertLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
 import { addDays } from './holds.ts';
+import { recordApprovedHoldFreeze } from './membership-lifecycle.ts';
 import { CrmError } from './errors.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 
@@ -919,6 +920,15 @@ export async function decideHoldCancelRequest(
       [membership.id, startOn, endOn, reason, holdStatus, request.reason || null],
     );
     const holdId = String(inserted.rows[0].id);
+    await recordApprovedHoldFreeze(client, {
+      membershipId: membership.id,
+      holdId,
+      locationId: membership.location_id,
+      startOn,
+      endOn,
+      reason: request.reason || null,
+      actorEmail: actor.email,
+    });
     await client.query(
       `update hold_cancel_requests
           set status = 'approved', decided_by = $2, decided_at = now(), decision_note = $3,

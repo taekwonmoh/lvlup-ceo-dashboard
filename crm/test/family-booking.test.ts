@@ -160,6 +160,7 @@ function makeMock(): Mock {
       return { rows, rowCount: rows.length };
     }
 
+    if (q.includes('hold-window')) return { rows: [{ n: 0, checkin_override: false }], rowCount: 1 };
     throw new Error('unexpected SQL: ' + text);
   };
 

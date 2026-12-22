@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Hold and proration · Sandbox preview</title>
+<link rel="stylesheet" href="../ui/tokens.css">
+<link rel="stylesheet" href="../ui/hold-sheet.css">
+<style>
+  body { margin: 0; background: #f5f5f7; }
+  main { max-width: 720px; margin: 0 auto; padding: 24px 16px 48px; }
+  @media (max-width: 720px) { main { padding: 12px 12px 32px; } }
+</style>
+</head>
+<body>
+<main id="hold-root"></main>
+<script src="../ui/hold-sheet.js"></script>
+<script>
+  var state = {
+    memberName: 'Avery Sample',
+    today: '2026-04-01',
+    startOn: '2026-04-01',
+    endOn: '2026-04-14',
+    indefinite: false,
+    billingMode: 'keep_day_prorate',
+    feeDollars: '0.00',
+    applyCredit: true,
+    extendMembership: true,
+    removeBookings: true,
+    reason: 'Family trip',
+    amountCents: 20900,
+    cycle: 'monthly',
+    nextBillOn: '2026-05-01',
+    paidThroughOn: '2026-04-30',
+    bookingsInWindow: 2,
+    discountBps: 0,
+    active: null,
+  };
+  function model() {
+    var read = window.CrmHoldSheet.read(document.getElementById('hold-root'));
+    var hasForm = !!document.getElementById('hold-start');
+    var source = hasForm ? {
+      startOn: read.startOn,
+      endOn: read.endOn,
+      indefinite: read.indefinite,
+      billingMode: read.billingMode,
+      holdFeeCents: read.holdFeeCents,
+      applyCredit: read.applyCredit,
+      extendMembership: read.extendMembership,
+      bookingsInWindow: read.removeBookingsInWindow ? state.bookingsInWindow : 0,
+      feeDollars: (read.holdFeeCents / 100).toFixed(2),
+      reason: read.reason,
+    } : state;
+    return {
+      memberName: state.memberName,
+      today: state.today,
+      startOn: source.startOn,
+      endOn: source.indefinite ? '' : source.endOn,
+      indefinite: source.indefinite,
+      billingMode: source.billingMode,
+      feeDollars: source.feeDollars || '0.00',
+      applyCredit: source.applyCredit !== false,
+      extendMembership: source.extendMembership !== false,
+      removeBookings: source.bookingsInWindow !== 0 && source.removeBookings !== false,
+      reason: source.reason || '',
+      bookingsInWindow: source.bookingsInWindow,
+      active: state.active,
+      preview: window.CrmHoldSheet.preview({
+        startOn: source.startOn,
+        endOn: source.indefinite ? '' : source.endOn,
+        indefinite: !!source.indefinite,
+        billingMode: source.billingMode,
+        amountCents: state.amountCents,
+        discountBps: state.discountBps,
+        cycle: state.cycle,
+        nextBillOn: state.nextBillOn,
+        paidThroughOn: state.paidThroughOn,
+        holdFeeCents: source.holdFeeCents || 0,
+        applyCredit: source.applyCredit !== false,
+        extendMembership: source.extendMembership !== false,
+        bookingsInWindow: source.bookingsInWindow == null ? state.bookingsInWindow : source.bookingsInWindow,
+        familyDiscountImpact: { payerStillActive: true, frozenChargeCleared: true },
+      }),
+    };
+  }
+  function render() {
+    document.getElementById('hold-root').innerHTML = window.CrmHoldSheet.sheetHtml(model());
+  }
+  document.getElementById('hold-root').addEventListener('input', function () {
+    var card = document.getElementById('hold-preview');
+    var end = document.getElementById('hold-end');
+    var indefinite = document.getElementById('hold-indefinite');
+    if (end && indefinite) end.disabled = !!indefinite.checked;
+    if (!card) return;
+    card.outerHTML = window.CrmHoldSheet.previewHtml(model().preview);
+  });
+  document.getElementById('hold-root').addEventListener('change', function (event) {
+    if (event.target.id && String(event.target.id).indexOf('hold-') === 0) {
+      document.getElementById('hold-root').dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  });
+  render();
+</script>
+</body>
+</html>

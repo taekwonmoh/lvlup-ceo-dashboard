@@ -2022,12 +2022,19 @@
     var who = findPerson(ui.drawer);
     if (kind === 'resume') { lifecycleAction('resume', who, {}); return; }
     if (kind === 'freeze') {
-      var startOn = (document.getElementById('life-start') || {}).value || '';
-      var endOn = (document.getElementById('life-end') || {}).value || '';
-      var reason = (document.getElementById('life-reason') || {}).value || '';
-      if (!startOn || !endOn) { toast('bad', 'Pick a freeze start and a resume date.'); return; }
-      if (endOn < startOn) { toast('bad', 'The resume date must be on or after the start.'); return; }
-      lifecycleAction('freeze', who, { startOn: startOn, endOn: endOn, reason: reason, autoResume: true });
+      var read = window.CrmHoldSheet ? window.CrmHoldSheet.read(document) : null;
+      var startOn = read ? read.startOn : ((document.getElementById('life-start') || {}).value || '');
+      var endOn = read ? read.endOn : ((document.getElementById('life-end') || {}).value || '');
+      var indefinite = read ? read.indefinite : false;
+      if (!startOn || (!endOn && !indefinite)) { toast('bad', 'Pick a start date, or mark the hold indefinite.'); return; }
+      if (endOn && endOn < startOn) { toast('bad', 'The end date must be on or after the start.'); return; }
+      var body = read ? {
+        startOn: startOn, endOn: indefinite ? null : endOn, indefinite: indefinite, reason: read.reason,
+        billingMode: read.billingMode, holdFeeCents: read.holdFeeCents, applyCredit: read.applyCredit,
+        extendMembership: read.extendMembership, removeBookingsInWindow: read.removeBookingsInWindow, autoResume: !indefinite,
+      } : { startOn: startOn, endOn: endOn, autoResume: true };
+      if (who) who.membershipHold = { status: 'active', startOn: startOn, endOn: indefinite ? null : endOn, indefinite: indefinite, reason: body.reason || '', billingMode: body.billingMode || 'keep_day_prorate' };
+      lifecycleAction('freeze', who, body);
       return;
     }
     if (kind === 'transfer') {
@@ -2115,14 +2122,42 @@
     var progOptions = [['taekwondo', 'Taekwondo'], ['mini_tigers', 'Mini Tigers'], ['tigers', 'Tigers'], ['leadership', 'ADP'], ['goninja', 'Go Ninja']]
       .map(function (p) { return '<option value="' + p[0] + '">' + esc(p[1]) + '</option>'; }).join('');
     var locOptions = (data.schools || []).map(function (s) { return '<option value="' + esc(s.id) + '">' + esc(s.name) + '</option>'; }).join('');
-    var freezeForm = form === 'freeze'
-      ? '<div class="card life-form">' +
-        '<div class="life-row"><label>Freeze start<input id="life-start" type="date" value="' + esc(today) + '"></label>' +
-        '<label>Auto-resume on<input id="life-end" type="date" value="' + esc(resumeDefault) + '"></label></div>' +
-        '<label>Reason<input id="life-reason" type="text" placeholder="e.g. injury, travel, financial"></label>' +
-        '<p class="meta">Billing is suspended for the range and <strong>auto-resumes</strong> on the resume date. Nothing is charged.</p>' +
-        '<div class="pipe-actions"><button type="button" class="big primary" data-act="life-submit" data-kind="freeze">Freeze membership</button>' +
-        '<button type="button" class="ghost" data-act="life-cancel">Cancel</button></div></div>'
+    var holdState = ui.holdDraft || {};
+    var activeHold = (who && who.membershipHold) || (ui.lifeHold && ui.lifeHold[who && who.id]) || null;
+    var freezeForm = form === 'freeze' && window.CrmHoldSheet
+      ? window.CrmHoldSheet.sheetHtml({
+          memberName: who ? (who.first + ' ' + who.last) : 'Member',
+          today: today,
+          startOn: holdState.startOn || today,
+          endOn: holdState.endOn || resumeDefault,
+          indefinite: holdState.indefinite === true,
+          billingMode: holdState.billingMode || 'keep_day_prorate',
+          feeDollars: holdState.feeDollars == null ? '0.00' : holdState.feeDollars,
+          applyCredit: holdState.applyCredit !== false,
+          extendMembership: holdState.extendMembership !== false,
+          removeBookings: holdState.removeBookings !== false,
+          reason: holdState.reason || '',
+          amountCents: who && who.planCents ? who.planCents : 20900,
+          cycle: 'monthly',
+          nextBillOn: resumeDefault,
+          paidThroughOn: today,
+          bookingsInWindow: 1,
+          active: activeHold,
+          preview: window.CrmHoldSheet.preview({
+            startOn: holdState.startOn || today,
+            endOn: holdState.indefinite ? '' : (holdState.endOn || resumeDefault),
+            indefinite: holdState.indefinite === true,
+            billingMode: holdState.billingMode || 'keep_day_prorate',
+            amountCents: who && who.planCents ? who.planCents : 20900,
+            cycle: 'monthly',
+            nextBillOn: resumeDefault,
+            paidThroughOn: today,
+            holdFeeCents: Math.round((Number(holdState.feeDollars) || 0) * 100),
+            applyCredit: holdState.applyCredit !== false,
+            extendMembership: holdState.extendMembership !== false,
+            bookingsInWindow: holdState.removeBookings === false ? 0 : 1,
+          }),
+        })
       : '';
     var transferForm = form === 'transfer'
       ? '<div class="card life-form">' +
@@ -2135,7 +2170,8 @@
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="life-submit" data-kind="transfer">Transfer membership</button>' +
         '<button type="button" class="ghost" data-act="life-cancel">Cancel</button></div></div>'
       : '';
-    return '<h2>Membership</h2>' +
+    var holdBanner = window.CrmUi && window.CrmUi.membershipHoldHtml ? window.CrmUi.membershipHoldHtml(activeHold) : '';
+    return '<h2>Membership</h2>' + holdBanner +
       '<div class="card life-card"><div class="split"><div><strong>' + esc(who.plan || 'Membership') + '</strong>' +
       '<span class="meta">' + esc((who.programLabel || who.program || '') + ' · ' + uiLib.school(who.school).name) + '</span></div>' +
       '<span class="badge">' + esc(who.status || 'active') + '</span></div>' +
@@ -8390,6 +8426,16 @@
     if (act === 'life-open') { ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-cancel') { ui.lifeForm = ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-submit') { lifecycleSubmit(el.getAttribute('data-kind') || ''); return; }
+    if (act === 'hold-save' || act === 'hold-edit') { lifecycleSubmit('freeze'); return; }
+    if (act === 'hold-resume') { lifecycleSubmit('resume'); return; }
+    if (act === 'hold-cancel-scheduled') {
+      var cancelWho = findPerson(ui.drawer);
+      if (cancelWho) cancelWho.membershipHold = null;
+      toast('ok', 'Scheduled hold cancelled in this preview. Nothing was charged.');
+      ui.lifeForm = '';
+      render();
+      return;
+    }
     if (act === 'cancel-decide') { decideCancel(el.getAttribute('data-id'), el.getAttribute('data-decision')); return; }
     if (act === 'pay-edit') { ui.editPay = true; render(); return; }
     if (act === 'pay-save') { savePay(); return; }
@@ -9679,6 +9725,7 @@
       var ab = document.getElementById('aud-query');
       if (ab) { ab.focus(); ab.setSelectionRange(ab.value.length, ab.value.length); }
     }
+    if (event.target.id && String(event.target.id).indexOf('hold-') === 0) { paintHoldPreview(); return; }
     if (event.target.id === 'msg-body') {
       ui.msgBody = event.target.value;
       var countEl = document.getElementById('msg-count');
@@ -9705,7 +9752,38 @@
     if (event.target.id === 'quiz-person') ui.quizPerson = event.target.value;
     if (window.CrmHousehold && event.target.closest && event.target.closest('#hh-card')) window.CrmHousehold.typed();
   });
+  function paintHoldPreview() {
+    if (!window.CrmHoldSheet) return;
+    var holdEnd = document.getElementById('hold-end');
+    var holdInd = document.getElementById('hold-indefinite');
+    if (holdEnd && holdInd) holdEnd.disabled = !!holdInd.checked;
+    var holdRead = window.CrmHoldSheet.read(document);
+    ui.holdDraft = {
+      startOn: holdRead.startOn, endOn: holdRead.endOn, indefinite: holdRead.indefinite,
+      billingMode: holdRead.billingMode, feeDollars: (holdRead.holdFeeCents / 100).toFixed(2),
+      applyCredit: holdRead.applyCredit, extendMembership: holdRead.extendMembership,
+      removeBookings: holdRead.removeBookingsInWindow, reason: holdRead.reason,
+    };
+    var whoHold = findPerson(ui.drawer);
+    var card = document.getElementById('hold-preview');
+    if (!card) return;
+    card.outerHTML = window.CrmHoldSheet.previewHtml(window.CrmHoldSheet.preview({
+      startOn: holdRead.startOn,
+      endOn: holdRead.endOn,
+      indefinite: holdRead.indefinite,
+      billingMode: holdRead.billingMode,
+      amountCents: whoHold && whoHold.planCents ? whoHold.planCents : 20900,
+      cycle: 'monthly',
+      nextBillOn: rules.addDays(store.today, 30),
+      paidThroughOn: store.today,
+      holdFeeCents: holdRead.holdFeeCents,
+      applyCredit: holdRead.applyCredit,
+      extendMembership: holdRead.extendMembership,
+      bookingsInWindow: holdRead.removeBookingsInWindow ? 1 : 0,
+    }));
+  }
   document.getElementById('app').addEventListener('change', function (event) {
+    if (event.target.id && String(event.target.id).indexOf('hold-') === 0) { paintHoldPreview(); return; }
     var staffAct = event.target.getAttribute && event.target.getAttribute('data-act');
     if (staffAct === 'staff-field') {
       staffDraft()[event.target.getAttribute('data-key')] = event.target.value;

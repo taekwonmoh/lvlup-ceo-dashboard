@@ -32,7 +32,9 @@
  * result carries `charged: false`.
  */
 import type { Actor } from './auth.ts';
+import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { holdBlocksVisit, membershipFrozenOn } from './hold-gate.ts';
 import { getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
 import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
@@ -192,11 +194,12 @@ type SessionRow = {
   capacity: number;
   waitlist_capacity: number;
   status: string;
+  starts_at?: string;
 };
 
 async function loadSession(db: Sql, sessionId: string): Promise<SessionRow> {
   const found = await db.query(
-    `select id, location_id, capacity, waitlist_capacity, status from class_sessions where id = $1`,
+    `select id, location_id, capacity, waitlist_capacity, status, starts_at from class_sessions where id = $1`,
     [sessionId],
   );
   if (!found.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
@@ -254,6 +257,12 @@ async function previewClassSeats(
       outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: `${name}'s membership is not valid at this school.`, charged: false });
       continue;
     }
+    const sessionOn = chicagoToday(session.starts_at ? new Date(session.starts_at) : new Date());
+    const frozen = await membershipFrozenOn(db, member.id, sessionOn);
+    if (holdBlocksVisit(frozen, false)) {
+      outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: `${name} is on hold and cannot book.`, charged: false });
+      continue;
+    }
     const gate = await getRegistrationEligibility(db, member.id, { locationId: school });
     if (!gate.allowed) {
       outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: registrationBlockMessage(gate.reasons).message, charged: false });
@@ -289,6 +298,7 @@ function classOutcomeFromError(member: FamilyMember, err: unknown): ClassMemberO
     if (err.code === 'already_booked') return { memberId: member.id, memberName: name, result: 'already', bookingId: null, message: `${name} is already on this class.`, charged: false };
     if (err.code === 'full') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: 'That class is full.', charged: false };
     if (err.code === 'no_location_access') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: `${name}'s membership is not valid at this school.`, charged: false };
+    if (err.code === 'membership_frozen') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: `${name} is on hold and cannot book.`, charged: false };
     if (err.code === 'session_closed') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: 'That class is not open for booking.', charged: false };
     if (err.code === 'past_due' || err.code === 'no_payment_method' || err.code === 'override_reason_required') {
       return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: err.message, charged: false };

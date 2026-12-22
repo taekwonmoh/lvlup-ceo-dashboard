@@ -104,6 +104,9 @@ function makeMock(seed: { memberships?: Row[]; holds?: Row[]; links?: Array<{ me
       holds.push(row);
       return { rows: [{ id: row.id }], rowCount: 1 };
     }
+    if (q.startsWith('insert into membership_freezes')) {
+      return { rows: [{ id: uuid() }], rowCount: 1 };
+    }
     if (q.startsWith('insert into audit_log')) {
       audits.push({ actor_email: params[0], action: params[1], entity_type: params[2], entity_id: params[3], location_id: params[4] });
       return { rows: [], rowCount: 1 };

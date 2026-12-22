@@ -1,0 +1,129 @@
+/* Hold sheet. SF Pro stack, #F5F5F7 canvas, white cards, LVLUP blue. */
+.hold-sheet, .hold-status, .hold-member-card {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+  color: #1d1d1f;
+}
+.hold-sheet {
+  background: #f5f5f7;
+  border-radius: 20px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.hold-sheet h3, .hold-status h3, .hold-member-card h3 {
+  margin: 0;
+  font-size: 1.15rem;
+  letter-spacing: -0.02em;
+}
+.hold-card, .hold-status, .hold-member-card {
+  background: #fff;
+  border-radius: 16px;
+  padding: 16px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(15, 23, 42, 0.06);
+}
+.hold-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: transparent;
+}
+.hold-brand img {
+  height: 28px;
+  width: auto;
+  background: transparent;
+}
+.hold-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.hold-sheet label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #6e6e73;
+}
+.hold-sheet input[type="date"],
+.hold-sheet input[type="text"],
+.hold-sheet input[type="number"],
+.hold-sheet select,
+.hold-sheet textarea {
+  min-height: 44px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 1rem;
+  color: #1d1d1f;
+  background: #fff;
+  width: 100%;
+  box-sizing: border-box;
+}
+.hold-sheet textarea { min-height: 88px; resize: vertical; }
+.hold-sheet label.hold-switch {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: #1d1d1f;
+}
+.hold-switch input { width: 22px; height: 22px; accent-color: #0058f8; }
+.hold-actions, .hold-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.hold-sheet button, .hold-actions button {
+  min-height: 44px;
+  border-radius: 12px;
+  border: 0;
+  padding: 0 16px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.hold-sheet .primary, .hold-actions .primary {
+  background: #0058f8;
+  color: #fff;
+}
+.hold-sheet .ghost, .hold-actions .ghost {
+  background: #fff;
+  color: #1d1d1f;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+}
+.hold-preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.hold-preview-card h4 { margin: 0; font-size: 1rem; }
+.hold-lines { display: flex; flex-direction: column; gap: 6px; margin: 0; }
+.hold-lines div, .hold-kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.hold-lines dt { color: #6e6e73; }
+.hold-lines dd { margin: 0; font-weight: 650; }
+.hold-note { margin: 0; color: #6e6e73; font-size: 0.85rem; }
+.hold-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: #eef3ff;
+  color: #0058f8;
+  font-weight: 700;
+  font-size: 0.78rem;
+}
+@media (max-width: 720px) {
+  .hold-grid { grid-template-columns: 1fr; }
+}

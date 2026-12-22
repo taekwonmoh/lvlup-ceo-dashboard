@@ -184,6 +184,10 @@ function makeMock(seed: Seed = {}) {
       return { rows, rowCount: rows.length };
     }
 
+    if (q.includes('hold-billing') || q.includes('hold-window') || q.startsWith('insert into holds') || q.startsWith('insert into membership_freezes') || q.startsWith('insert into audit_log')) {
+      return { rows: [], rowCount: 0 };
+    }
+
     throw new Error('unexpected sql: ' + sql);
   };
 

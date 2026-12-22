@@ -72,6 +72,7 @@ function makeMock(seed: { leads?: Row[]; members?: Row[]; registrations?: Row[] 
     const q = sql.toLowerCase().trim();
 
     if (q === 'begin' || q === 'commit' || q === 'rollback') return { rows: [], rowCount: 0 };
+    if (q.includes('hold-billing') || q.includes('hold-window')) return { rows: [], rowCount: 0 };
 
     // --- counts ---
     if (q.includes('from leads') && q.includes("filter (where pipeline_status = 'new')")) {

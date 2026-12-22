@@ -616,6 +616,13 @@
     }, true);
   }
 
+  function membershipHoldHtml(hold) {
+    if (!hold) return '';
+    if (root.CrmHoldSheet) return root.CrmHoldSheet.statusHtml(hold, esc);
+    var when = hold.indefinite ? esc(hold.startOn || '') + ' · Indefinite' : esc(hold.startOn || '') + ' through ' + esc(hold.endOn || '');
+    return '<article class="card"><strong>On hold</strong><p class="meta">' + when + (hold.reason ? ' · ' + esc(hold.reason) : '') + '</p></article>';
+  }
+
   root.CrmUi = {
     esc: esc,
     money: money,
@@ -650,5 +657,6 @@
     icon: icon,
     logo: logo,
     toast: toast,
+    membershipHoldHtml: membershipHoldHtml,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
