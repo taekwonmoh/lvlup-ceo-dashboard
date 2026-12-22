@@ -112,8 +112,11 @@
     row.requireCardOnFileEnabled = false;
     row.allowMemberCancel = true;
     row.cancelNoticeHours = 0.2;
+    row.cancelNoticeUnit = 'hours';
+    row.cancelNoticeValue = 0.2;
     row.classTemplateCancelCutoffMin = 120;
     row.limitFutureBooking = false;
+    row.daysInAdvance = 14;
     row.bookingCutoffHours = 0;
     row.allowBookAfterStart = false;
     row.chargeLateCancelFee = false;
@@ -146,7 +149,50 @@
       whoReceives: 'Notify instructor',
       dashboardNewBookings: true,
     };
+    applySchoolBookingParity(id, row);
     return row;
+  }
+
+  function applySchoolBookingParity(id, row) {
+    if (id === 'verona' || id === 'deforest') {
+      row.disableOverdueBookings = true;
+      row.bookingCutoffHours = null;
+      row.allowBookAfterStart = true;
+    }
+    if (id === 'eastmad') {
+      row.disableOverdueBookings = true;
+      row.allowBookAfterStart = true;
+      row.membersSeeWhoBooked = false;
+    }
+    if (id === 'goninjaW' || id === 'goninjaV') {
+      row.applyMembershipAccess = false;
+      row.disableOverdueBookings = false;
+      row.allowMemberCancel = false;
+      row.cancelNoticeHours = 72;
+      row.cancelNoticeUnit = 'days';
+      row.cancelNoticeValue = 3;
+      row.daysInAdvance = null;
+      row.bookingCutoffHours = 0;
+      row.allowBookAfterStart = true;
+      row.requireDocumentSignature = true;
+      row.notifications.confirmationAudience = 'To everyone';
+    }
+    if (id === 'goninjaW') {
+      row.requireCardOnFile = true;
+      row.membersSeeWhoBooked = false;
+      row.showBookingCountPublic = true;
+      row.autoCheckInAtStart = false;
+      row.allowRecurringBookings = true;
+      row.notifications.reminderDayPrior = true;
+    }
+    if (id === 'goninjaV') {
+      row.requireCardOnFile = false;
+      row.membersSeeWhoBooked = true;
+      row.showBookingCountPublic = false;
+      row.autoCheckInAtStart = true;
+      row.allowRecurringBookings = false;
+      row.notifications.reminderDayPrior = false;
+    }
   }
 
   function membershipSettings(id) {
@@ -363,9 +409,19 @@
 
   function cleanHours(value, previous, integer) {
     var n = typeof value === 'number' ? value : Number(String(value == null ? '' : value).trim());
-    if (!Number.isFinite(n) || n < 0 || n > 168) return previous;
+    if (!Number.isFinite(n) || n < 0 || n > 720) return previous;
     if (integer && Math.round(n) !== n) return previous;
     return integer ? n : Math.round(n * 10) / 10;
+  }
+
+  function cleanCutoff(value, previous) {
+    if (value == null || String(value).trim() === '') return null;
+    return cleanHours(value, previous == null ? 0 : previous, true);
+  }
+
+  function cleanDays(value, previous) {
+    if (value == null || String(value).trim() === '') return null;
+    return cleanWhole(value, previous == null ? 0 : previous, 365);
   }
 
   function cleanWhole(value, previous, max) {
@@ -430,9 +486,31 @@
       }
       return result(draft, true, '');
     }
+    if (type === 'choice' && key === 'cancelNoticeUnit') {
+      var chosen = String(action.value) === 'days' ? 'days' : 'hours';
+      var currentHours = Number(next.cancelNoticeHours) || 0;
+      next.cancelNoticeUnit = chosen;
+      next.cancelNoticeValue = chosen === 'days' ? Math.round((currentHours / 24) * 10) / 10 : currentHours;
+      next.cancelNoticeHours = chosen === 'days' ? next.cancelNoticeValue * 24 : next.cancelNoticeValue;
+      return result(next, false, '');
+    }
     if (type === 'number') {
-      if (key === 'cancelNoticeHours') next.cancelNoticeHours = cleanHours(action.value, next.cancelNoticeHours, false);
-      else if (key === 'bookingCutoffHours') next.bookingCutoffHours = cleanHours(action.value, next.bookingCutoffHours, true);
+      if (key === 'cancelNoticeHours' || key === 'cancelNoticeValue') {
+        var unit = next.cancelNoticeUnit === 'days' ? 'days' : 'hours';
+        var noticeVal = cleanHours(action.value, next.cancelNoticeValue == null ? next.cancelNoticeHours : next.cancelNoticeValue, unit === 'days');
+        next.cancelNoticeUnit = unit;
+        next.cancelNoticeValue = noticeVal;
+        next.cancelNoticeHours = unit === 'days' ? noticeVal * 24 : noticeVal;
+      }
+      else if (key === 'cancelNoticeUnit') {
+        var nextUnit = String(action.value) === 'days' ? 'days' : 'hours';
+        var hoursNow = Number(next.cancelNoticeHours) || 0;
+        next.cancelNoticeUnit = nextUnit;
+        next.cancelNoticeValue = nextUnit === 'days' ? Math.round((hoursNow / 24) * 10) / 10 : hoursNow;
+        next.cancelNoticeHours = nextUnit === 'days' ? next.cancelNoticeValue * 24 : next.cancelNoticeValue;
+      }
+      else if (key === 'daysInAdvance') next.daysInAdvance = cleanDays(action.value, next.daysInAdvance);
+      else if (key === 'bookingCutoffHours') next.bookingCutoffHours = cleanCutoff(action.value, next.bookingCutoffHours);
       else if (key === 'noShowAfterMinutes') next.notifications.noShowAfterMinutes = cleanWhole(action.value, next.notifications.noShowAfterMinutes, 240);
       else if (key === 'stopWaitlistAfterMinutes') next.notifications.stopWaitlistAfterMinutes = cleanWhole(action.value, next.notifications.stopWaitlistAfterMinutes, 240);
       else return result(draft, true, '');
@@ -661,21 +739,36 @@
     return '<div class="' + cls + '"><div class="gd-copy"><h3>' + esc(title) + badge + '</h3><p>' + esc(help) + '</p>' + (extra.below || '') + '</div>' + (control || '') + '</div>';
   }
 
-  function measureField(id, key, value, label, unit, panel) {
-    return '<div class="gd-measure"><span class="gd-measure-label">' + esc(label) + '</span><span class="gd-fields"><input id="' + id + '" class="gd-num" data-key="' + esc(key) + '" data-panel="' + esc(panel || 'booking') + '" inputmode="decimal" autocomplete="off" aria-label="' + esc(label) + '" value="' + esc(value) + '"><span class="gd-unit">' + esc(unit) + '</span></span></div>';
+  function measureField(id, key, value, label, unit, panel, locked) {
+    var shown = value == null ? '' : value;
+    var dis = locked ? ' disabled aria-disabled="true"' : '';
+    return '<div class="gd-measure"><span class="gd-measure-label">' + esc(label) + '</span><span class="gd-fields"><input id="' + id + '" class="gd-num" data-key="' + esc(key) + '" data-panel="' + esc(panel || 'booking') + '" inputmode="decimal" autocomplete="off" aria-label="' + esc(label) + '" value="' + esc(shown) + '"' + dis + '><span class="gd-unit">' + esc(unit) + '</span></span></div>';
+  }
+
+  function unitChoice(value, locked) {
+    var hours = value === 'days' ? '' : ' selected';
+    var days = value === 'days' ? ' selected' : '';
+    var dis = locked ? ' disabled aria-disabled="true"' : ' data-act="gd-choice"';
+    return '<select class="gd-choice" data-key="cancelNoticeUnit" aria-label="Notice unit"' + dis + '><option value="hours"' + hours + '>Hours</option><option value="days"' + days + '>Days</option></select>';
   }
 
   function choiceField(value, label) {
     return '<select class="gd-choice" aria-label="' + esc(label) + '" disabled title="This is the Waunakee value. Other choices are not in this preview."><option selected>' + esc(value) + '</option></select>';
   }
 
-  function intro(name) {
-    return '<p class="lede">Sample policy for ' + esc(name) + '. Every school starts from the Waunakee GymDesk values captured Dec 4, 2026. Nothing is saved, sent, or charged.</p>';
+  function intro(name, live) {
+    if (live) return '<p class="lede">Booking settings for ' + esc(name) + '. Saved values are enforced when a member books or cancels. Nothing is charged.</p>';
+    return '<p class="lede">Sample policy for ' + esc(name) + '. Each school starts from its GymDesk values captured Dec 22, 2026. Nothing is saved, sent, or charged.</p>';
   }
 
-  function saveBar() {
-    return '<button type="button" class="big primary gd-save" disabled title="Enable writes to save. Nothing is stored while ADMIN_SETTINGS_WRITE_ENABLED=0.">Save changes</button>' +
-      '<p class="meta gd-save-note">Save stays off while admin settings writes are off. Changes on this page stay in the preview only.</p>';
+  function saveBar(opts) {
+    opts = opts || {};
+    if (opts.writeEnabled) {
+      return '<button type="button" class="big primary gd-save" data-act="gd-save">Save changes</button>' +
+        '<p class="meta gd-save-note">Save writes this school\'s settings. Nothing is charged.</p>';
+    }
+    return '<button type="button" class="big primary gd-save" disabled title="Connect live data to save. Static preview stays read-only.">Save changes</button>' +
+      '<p class="meta gd-save-note">Save stays off in the static preview. Connect live data to edit and save.</p>';
   }
 
   function useDraft(settings, draft) {
@@ -693,48 +786,53 @@
     opts = opts || {};
     var id = known(opts.locationId) ? opts.locationId : 'waunakee';
     var draft = useDraft(bookingSettings(id), opts.draft);
-    var notice = draft.allowMemberCancel ? measureField('gd-notice', 'cancelNoticeHours', draft.cancelNoticeHours, 'Required notice before appointment time', 'Hours', 'booking') : '';
+    var live = opts.writeEnabled === true;
+    var locked = !live;
+    var noticeUnit = draft.cancelNoticeUnit === 'days' ? 'days' : 'hours';
+    var noticeValue = draft.cancelNoticeValue == null ? (noticeUnit === 'days' ? (Number(draft.cancelNoticeHours) || 0) / 24 : draft.cancelNoticeHours) : draft.cancelNoticeValue;
+    var notice = measureField('gd-notice', 'cancelNoticeValue', noticeValue, 'Required notice before appointment time', '', 'booking', locked) + unitChoice(noticeUnit, locked);
     var notes = draft.notifications;
-    var cancelHelp = 'Members can cancel their own bookings when this is on. Waunakee uses ' + draft.cancelNoticeHours + ' hours of notice. Class templates can still keep their own cutoff. The scheduler default is ' + draft.classTemplateCancelCutoffMin + ' minutes, and this page does not change it.';
-    var body = (opts.omitChips ? '' : chips(schoolsOf(opts), id)) + intro(draft.schoolName) +
+    var cancelHelp = 'Members can cancel their own bookings when this is on. This school uses ' + noticeValue + ' ' + noticeUnit + ' of notice. A class template default of ' + draft.classTemplateCancelCutoffMin + ' minutes does not override this notice.';
+    var daysField = measureField('gd-days', 'daysInAdvance', draft.daysInAdvance, 'Days in advance', 'Days', 'booking', locked);
+    var body = (opts.omitChips ? '' : chips(schoolsOf(opts), id)) + intro(draft.schoolName, live) +
       '<h2>Booking settings</h2><div class="card gd-list">' +
-      row('Apply membership access restrictions to bookings', 'On matches Waunakee. A booking follows the same membership access rules as the schedule.', yn(draft.applyMembershipAccess, 'applyMembershipAccess', false)) +
-      row('Require an active membership for roster-only members', 'When on, a member whose access comes only from a directly assigned roster (with no active membership) can no longer self-book.', yn(draft.rosterOnlyNeedsActiveMembership, 'rosterOnlyNeedsActiveMembership', false)) +
-      row('Disable member bookings for overdue payments', 'Off matches Waunakee. A past-due balance does not block a member from booking.', yn(draft.disableOverdueBookings, 'disableOverdueBookings', false)) +
-      row('Require card-on-file for member bookings', 'Shown as YES, matching Waunakee. Stays off while charges are off, and it is not checked at booking.', yn(true, 'requireCardOnFile', true), { locked: true, badge: 'Billing phase' }) +
-      row('Allow members to cancel bookings', cancelHelp, yn(draft.allowMemberCancel, 'allowMemberCancel', false), { below: notice }) +
-      row('Limit future booking period', 'Off matches Waunakee. There is no gym-wide cap on how far ahead a member can book. A class template can still open on its own schedule. This page does not change those templates.', yn(draft.limitFutureBooking, 'limitFutureBooking', false)) +
-      row('Booking cutoff', 'Hours before the session begins. 0 matches Waunakee, so a member can book up until the start. A class template can still set its own close time.', '', { below: measureField('gd-cutoff', 'bookingCutoffHours', draft.bookingCutoffHours, 'Booking cutoff in hours', 'Hours', 'booking') }) +
-      row('Allow bookings after session start time', 'Off matches Waunakee. A member cannot book once the session has started.', yn(draft.allowBookAfterStart, 'allowBookAfterStart', false)) +
+      row('Apply membership access restrictions to bookings', 'A booking follows the same membership access rules as the schedule.', yn(draft.applyMembershipAccess, 'applyMembershipAccess', locked)) +
+      row('Require an active membership for roster-only members', 'When on, a member whose access comes only from a directly assigned roster (with no active membership) can no longer self-book.', yn(draft.rosterOnlyNeedsActiveMembership, 'rosterOnlyNeedsActiveMembership', locked)) +
+      row('Disable member bookings for overdue payments', 'When on, a past-due balance blocks a member from booking.', yn(draft.disableOverdueBookings, 'disableOverdueBookings', locked)) +
+      row('Require card-on-file for member bookings', 'Shown from this school\'s GymDesk setting. Stays off while charges are off, and it is not checked at booking.', yn(!!draft.requireCardOnFile, 'requireCardOnFile', true), { locked: true, badge: 'Billing phase' }) +
+      row('Allow members to cancel bookings', cancelHelp, yn(draft.allowMemberCancel, 'allowMemberCancel', locked), { below: notice }) +
+      row('Limit future booking period', 'When on, a member cannot book a class more than the days-in-advance value away. The stored days stay even while the limit is off.', yn(draft.limitFutureBooking, 'limitFutureBooking', locked), { below: daysField }) +
+      row('Booking cutoff', 'Hours before the session begins. Leave blank for no cutoff. 0 lets a member book up until the start.', '', { below: measureField('gd-cutoff', 'bookingCutoffHours', draft.bookingCutoffHours, 'Booking cutoff in hours', 'Hours', 'booking', locked) }) +
+      row('Allow bookings after session start time', draft.allowBookAfterStart ? 'On. A member can still book after the session has started.' : 'Off. A member cannot book once the session has started.', yn(draft.allowBookAfterStart, 'allowBookAfterStart', locked)) +
       row('Charge a late-cancel fee', 'Shown as NO. Staff cancellations are never charged. A fee stays off while charges are off.', yn(false, 'chargeLateCancelFee', true), { locked: true, badge: 'Billing phase' }) +
       row('Refund bookings fees on cancellation', 'Shown as NO. This preview does not refund or charge a booking fee.', yn(false, 'refundFeesOnCancel', true), { locked: true, badge: 'Billing phase' }) +
-      row('Members can see who already booked', 'On matches Waunakee. Names on a class list stay inside the member account.', yn(draft.membersSeeWhoBooked, 'membersSeeWhoBooked', false)) +
-      row('Show number of bookings on public schedule sessions', 'On matches Waunakee. This preview does not publish a public schedule.', yn(draft.showBookingCountPublic, 'showBookingCountPublic', false)) +
-      row('Show on instructor\'s dashboard', 'Waunakee shows every booking to the instructor.', choiceField(draft.instructorDashboard, 'Show on instructor dashboard')) +
-      row('Automatically check-in bookings when class starts', 'On matches Waunakee. Check-in itself stays off in this preview.', yn(draft.autoCheckInAtStart, 'autoCheckInAtStart', false)) +
-      row('Allow recurring bookings', 'Off matches Waunakee.', yn(draft.allowRecurringBookings, 'allowRecurringBookings', false)) +
-      row('Collect lead details first', 'On matches Waunakee. A new lead is asked for details before the booking is kept.', yn(draft.collectLeadDetailsFirst, 'collectLeadDetailsFirst', false)) +
-      row('Require document signature', 'Off matches Waunakee. A missing signature does not block a booking in this preview.', yn(draft.requireDocumentSignature, 'requireDocumentSignature', false)) +
-      row('Deduct a session on booking no-show', 'Off matches Waunakee. A no-show does not reduce remaining sessions.', yn(draft.deductSessionOnNoShow, 'deductSessionOnNoShow', false)) +
-      row('Change lead status to Booked when they book an appointment', 'On matches Waunakee. The preview does not write a live lead status.', yn(draft.leadStatusBooked, 'leadStatusBooked', false)) +
+      row('Members can see who already booked', 'Names on a class list stay inside the member account.', yn(draft.membersSeeWhoBooked, 'membersSeeWhoBooked', locked)) +
+      row('Show number of bookings on public schedule sessions', 'This preview does not publish a public schedule.', yn(draft.showBookingCountPublic, 'showBookingCountPublic', locked)) +
+      row('Show on instructor\'s dashboard', 'This school shows every booking to the instructor.', choiceField(draft.instructorDashboard, 'Show on instructor dashboard')) +
+      row('Automatically check-in bookings when class starts', 'Check-in itself stays off in this preview.', yn(draft.autoCheckInAtStart, 'autoCheckInAtStart', locked)) +
+      row('Allow recurring bookings', 'When on, a member can book a repeating class.', yn(draft.allowRecurringBookings, 'allowRecurringBookings', locked)) +
+      row('Collect lead details first', 'A new lead is asked for details before the booking is kept.', yn(draft.collectLeadDetailsFirst, 'collectLeadDetailsFirst', locked)) +
+      row('Require document signature', 'A missing signature does not block a booking while waivers stay in preview.', yn(draft.requireDocumentSignature, 'requireDocumentSignature', locked)) +
+      row('Deduct a session on booking no-show', 'A no-show does not reduce remaining sessions.', yn(draft.deductSessionOnNoShow, 'deductSessionOnNoShow', locked)) +
+      row('Change lead status to Booked when they book an appointment', 'The preview does not write a live lead status.', yn(draft.leadStatusBooked, 'leadStatusBooked', locked)) +
       '</div>' +
       '<h2>Booking notifications</h2><div class="card gd-list">' +
       '<div class="gd-row is-plain"><div class="gd-copy"><p>Email and the staff dashboard only. Delivery stays off, so these switches do not send. Text reminders are not on this page.</p></div></div>' +
-      row('Send a booking confirmation Email', 'Waunakee sends the confirmation to members only. Nothing is sent from this preview.', choiceField(notes.confirmationAudience, 'Booking confirmation audience')) +
-      row('Receive copy of cancellation Emails', 'Off matches Waunakee. A cancellation copy is not sent.', yn(notes.cancellationCopy, 'cancellationCopy', false)) +
-      row('Send Email reminder 1 day prior', 'Off matches Waunakee. Nothing is sent.', yn(notes.reminderDayPrior, 'reminderDayPrior', false)) +
-      row('Send Email reminder hours prior', 'Off matches Waunakee. Nothing is sent.', yn(notes.reminderHoursPrior, 'reminderHoursPrior', false)) +
-      row('Send Email to booking no-shows', 'Off matches Waunakee. Nothing is sent.', yn(notes.emailNoShows, 'emailNoShows', false)) +
-      row('Consider bookings as no show after', 'Waunakee waits 10 minutes. This preview does not mark anyone absent.', '', { below: measureField('gd-noshow', 'noShowAfterMinutes', notes.noShowAfterMinutes, 'Minutes after the start', 'Minutes', 'booking') }) +
-      row('Release no-show seat to waitlist', 'Off matches Waunakee. Uses the no-show delay above when a session has a waitlist.', yn(notes.releaseNoShowToWaitlist, 'releaseNoShowToWaitlist', false)) +
+      row('Send a booking confirmation Email', 'Nothing is sent from this page.', choiceField(notes.confirmationAudience, 'Booking confirmation audience')) +
+      row('Receive copy of cancellation Emails', 'A cancellation copy is not sent.', yn(notes.cancellationCopy, 'cancellationCopy', locked)) +
+      row('Send Email reminder 1 day prior', 'Nothing is sent.', yn(notes.reminderDayPrior, 'reminderDayPrior', locked)) +
+      row('Send Email reminder hours prior', 'Nothing is sent.', yn(notes.reminderHoursPrior, 'reminderHoursPrior', locked)) +
+      row('Send Email to booking no-shows', 'Nothing is sent.', yn(notes.emailNoShows, 'emailNoShows', locked)) +
+      row('Consider bookings as no show after', 'This preview does not mark anyone absent.', '', { below: measureField('gd-noshow', 'noShowAfterMinutes', notes.noShowAfterMinutes, 'Minutes after the start', 'Minutes', 'booking', locked) }) +
+      row('Release no-show seat to waitlist', 'Uses the no-show delay above when a session has a waitlist.', yn(notes.releaseNoShowToWaitlist, 'releaseNoShowToWaitlist', locked)) +
       row('Charge a no-show fee', 'Shown as NO. A no-show fee stays off while charges are off.', yn(false, 'chargeNoShowFee', true), { locked: true, badge: 'Billing phase' }) +
-      row('Stop waitlist promotion after', 'Waunakee stops moving people up 15 minutes into the class. This applies only when the no-show seat release is on.', '', { below: measureField('gd-waitlist', 'stopWaitlistAfterMinutes', notes.stopWaitlistAfterMinutes, 'Minutes into the class', 'Minutes', 'booking') }) +
-      row('Send email when recurring bookings fail to create', 'Off matches Waunakee. Nothing is sent.', yn(notes.recurringCreateFailedEmail, 'recurringCreateFailedEmail', false)) +
-      row('Who receives booking email notification', 'Waunakee notifies the instructor. Nothing is sent from this preview.', choiceField(notes.whoReceives, 'Who receives booking email')) +
-      row('Dashboard notifications for new bookings', 'On matches Waunakee. The staff desk can show a new booking. Nothing is sent.', yn(notes.dashboardNewBookings, 'dashboardNewBookings', false)) +
+      row('Stop waitlist promotion after', 'This applies only when the no-show seat release is on.', '', { below: measureField('gd-waitlist', 'stopWaitlistAfterMinutes', notes.stopWaitlistAfterMinutes, 'Minutes into the class', 'Minutes', 'booking', locked) }) +
+      row('Send email when recurring bookings fail to create', 'Nothing is sent.', yn(notes.recurringCreateFailedEmail, 'recurringCreateFailedEmail', locked)) +
+      row('Who receives booking email notification', 'Nothing is sent from this page.', choiceField(notes.whoReceives, 'Who receives booking email')) +
+      row('Dashboard notifications for new bookings', 'The staff desk can show a new booking. Nothing is sent.', yn(notes.dashboardNewBookings, 'dashboardNewBookings', locked)) +
       '</div>' +
       '<p class="gd-later">Booking widget and custom booking forms are not in this phase. Members book classes from the member portal.</p>' +
-      saveBar();
+      saveBar(opts);
     return '<section class="admin-section gd-settings" data-panel="bookings" data-school="' + esc(id) + '">' + body + '</section>';
   }
 

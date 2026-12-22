@@ -110,7 +110,7 @@ function makeMock(): Mock {
     if (q.includes('from class_sessions where id =')) {
       const s = sessions.get(String(params[0]));
       return s
-        ? { rows: [{ id: s.id, location_id: s.location_id, capacity: s.capacity, waitlist_capacity: s.waitlist_capacity, status: s.status, starts_at: '2026-12-10T18:00:00.000Z' }], rowCount: 1 }
+        ? { rows: [{ id: s.id, location_id: s.location_id, capacity: s.capacity, waitlist_capacity: s.waitlist_capacity, status: s.status, starts_at: '2027-06-15T18:00:00.000Z' }], rowCount: 1 }
         : empty;
     }
 
@@ -161,6 +161,7 @@ function makeMock(): Mock {
     }
 
     if (q.includes('hold-window')) return { rows: [{ n: 0, checkin_override: false }], rowCount: 1 };
+    if (q.includes('from gymdesk_settings')) return empty;
     throw new Error('unexpected SQL: ' + text);
   };
 
@@ -218,9 +219,12 @@ function seedFamily(mock: Mock) {
 // Dispatcher + flags.
 // ---------------------------------------------------------------------------
 
-test('isFamilyBookingPath matches the two POST routes only', () => {
+test('isFamilyBookingPath matches the family booking and reservation routes', () => {
   assert.equal(isFamilyBookingPath('POST', ['v1', 'family', 'class-bookings']), true);
   assert.equal(isFamilyBookingPath('POST', ['v1', 'family', 'event-registrations']), true);
+  assert.equal(isFamilyBookingPath('GET', ['v1', 'family', 'reservations']), true);
+  assert.equal(isFamilyBookingPath('GET', ['v1', 'family', 'schedule']), true);
+  assert.equal(isFamilyBookingPath('GET', ['v1', 'family', 'events']), true);
   assert.equal(isFamilyBookingPath('GET', ['v1', 'family', 'class-bookings']), false);
   assert.equal(isFamilyBookingPath('POST', ['v1', 'family']), false);
   assert.equal(isFamilyBookingPath('POST', ['v1', 'family', 'other']), false);
@@ -228,6 +232,7 @@ test('isFamilyBookingPath matches the two POST routes only', () => {
 
 test('eventRegistrationEnabled is true only for "1"', () => {
   assert.equal(eventRegistrationEnabled({ EVENT_PUBLIC_BOOKING_ENABLED: '1' }), true);
+  assert.equal(eventRegistrationEnabled({ EVENT_REGISTRATION_ENABLED: '1' }), true);
   assert.equal(eventRegistrationEnabled({ EVENT_PUBLIC_BOOKING_ENABLED: '0' }), false);
   assert.equal(eventRegistrationEnabled({}), false);
   assert.equal(eventRegistrationEnabled(null), false);

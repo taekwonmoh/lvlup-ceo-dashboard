@@ -7375,7 +7375,7 @@
       schools: adminSchoolList(),
       draft: state[view.draft],
       notices: state.membership && state.membership.notices,
-      writeEnabled: false,
+      writeEnabled: panel === 'bookings' && uiLib.dataMode() === 'live' && !!uiLib.token(),
       omitChips: true,
     };
     return policyAuditLine(id) + lib[view.html](opts);
@@ -9762,6 +9762,17 @@
     if (event.target.id === 'ref-email') ui.referrerEmail = event.target.value;
     if (event.target.id === 'ref-reason') ui.referrerReason = event.target.value;
     if (event.target.id === 'pf-dob' && window.CrmProfile) window.CrmProfile.paintAge(event.target.value, store.today);
+    if (event.target.classList && event.target.classList.contains('gd-choice') && event.target.getAttribute('data-key') === 'cancelNoticeUnit') {
+      var unitLib = window.CrmGymdeskSettings;
+      var unitState = unitLib ? policyState(ui.adminSchool || 'waunakee') : null;
+      if (unitLib && unitState) {
+        var unitApplied = unitLib.applyBooking(unitState.booking, { type: 'choice', key: 'cancelNoticeUnit', value: event.target.value });
+        if (!unitApplied.locked) unitState.booking = unitApplied.draft;
+        ui.holdScroll = true;
+        render();
+      }
+      return;
+    }
     if (event.target.classList && event.target.classList.contains('gd-num')) {
       var numLib = window.CrmGymdeskSettings;
       var numState = numLib ? policyState(ui.adminSchool || 'waunakee') : null;
@@ -9900,6 +9911,17 @@
   }
   document.getElementById('app').addEventListener('change', function (event) {
     if (event.target.id && String(event.target.id).indexOf('hold-') === 0) { paintHoldPreview(); return; }
+    if (event.target.classList && event.target.classList.contains('gd-choice') && event.target.getAttribute('data-key') === 'cancelNoticeUnit') {
+      var unitLib = window.CrmGymdeskSettings;
+      var unitState = unitLib ? policyState(ui.adminSchool || 'waunakee') : null;
+      if (unitLib && unitState) {
+        var unitApplied = unitLib.applyBooking(unitState.booking, { type: 'choice', key: 'cancelNoticeUnit', value: event.target.value });
+        if (!unitApplied.locked) unitState.booking = unitApplied.draft;
+        ui.holdScroll = true;
+        render();
+      }
+      return;
+    }
     var staffAct = event.target.getAttribute && event.target.getAttribute('data-act');
     if (staffAct === 'staff-field') {
       staffDraft()[event.target.getAttribute('data-key')] = event.target.value;

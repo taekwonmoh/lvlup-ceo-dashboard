@@ -113,8 +113,8 @@ test('import, shadow billing, journey, booking, geofence, party, and trial conve
   await pool.query(
     `update locations set latitude = 43.010000, longitude = -89.010000, geofence_radius_m = 120 where id = 'waunakee'`,
   );
-  const starts = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-  const ends = new Date(Date.now() + 55 * 60 * 1000).toISOString();
+  const starts = new Date(Date.now() + 20 * 60 * 1000).toISOString();
+  const ends = new Date(Date.now() + 65 * 60 * 1000).toISOString();
   const session = await pool.query(
     `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, waitlist_capacity, status, program)
      values ('waunakee', 'Fixture class', $1, $2, 1, 2, 'scheduled', 'taekwondo') returning id`,

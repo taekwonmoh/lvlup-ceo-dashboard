@@ -44,6 +44,12 @@ import { familyHasLocationAccess, promoteEarliestWaitlist } from './schedule-boo
 import { waiverGate, type WaiverEnforcementEnv } from './waiver-enforcement.ts';
 import { enforceRegistration } from './registration-eligibility.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import {
+  assertBookingWindow,
+  assertCancelWindow,
+  loadSchoolBookingSettings,
+  sessionWindowFromRow,
+} from './booking-settings.ts';
 
 export type BookingEnv = { BOOKING_ENABLED?: string } & WaiverEnforcementEnv;
 
@@ -141,7 +147,8 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
       // transaction commits, then counts the already-updated seats. Without this
       // lock a plain count-then-insert lets two requests both see the last seat.
       const session = await client.query(
-        `select id, location_id, capacity, waitlist_capacity, status, starts_at
+        `select id, location_id, capacity, waitlist_capacity, status, starts_at,
+                cancel_cutoff_min, book_close_min, book_open_hours
          from class_sessions where id = $1 for update`,
         [sessionId],
       );
@@ -150,6 +157,8 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
       if (session.rows[0].status !== 'scheduled') {
         throw new CrmError(409, 'session_closed', 'That class is not open for booking.');
       }
+      const bookingSettings = await loadSchoolBookingSettings(client, school);
+      assertBookingWindow(bookingSettings, sessionWindowFromRow(session.rows[0]), new Date(), actor);
 
       const member = await client.query(`select id, family_id, location_id from members where id = $1`, [memberId]);
       if (!member.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
@@ -262,7 +271,8 @@ export async function cancelClassSeat(pool: SqlPool, actor: Actor | null, body: 
       // Lock the booking row so the cancel and the waitlist promotion cannot race
       // a second cancel on the same booking.
       const booking = await client.query(
-        `select b.id, b.status, b.session_id, b.member_id, b.kind, m.family_id, s.location_id
+        `select b.id, b.status, b.session_id, b.member_id, b.kind, m.family_id, s.location_id,
+                s.starts_at, s.cancel_cutoff_min
          from bookings b
          join class_sessions s on s.id = b.session_id
          left join members m on m.id = b.member_id
@@ -275,6 +285,10 @@ export async function cancelClassSeat(pool: SqlPool, actor: Actor | null, body: 
 
       const wasActive = found.status === 'booked' || found.status === 'waitlist';
       const wasBooked = found.status === 'booked';
+      if (wasActive) {
+        const bookingSettings = await loadSchoolBookingSettings(client, String(found.location_id));
+        assertCancelWindow(bookingSettings, sessionWindowFromRow(found), new Date(), actor);
+      }
       if (wasActive) {
         await client.query(`update bookings set status = 'cancelled' where id = $1 and status in ('booked', 'waitlist')`, [bookingId]);
       }

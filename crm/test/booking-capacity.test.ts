@@ -100,6 +100,7 @@ function makeMock(): Mock {
         rows: [{
           id: b.id, status: b.status, session_id: b.sessionId, member_id: b.memberId, kind: 'member',
           family_id: member ? member.familyId : null, location_id: session ? session.locationId : null,
+          starts_at: '2027-06-15T18:00:00.000Z', cancel_cutoff_min: 120,
         }],
         rowCount: 1,
       };
@@ -123,7 +124,7 @@ function makeMock(): Mock {
     if (q.includes('from class_sessions where id =') && q.includes('for update')) {
       const s = sessions.get(String(params[0]));
       return s
-        ? { rows: [{ id: s.id, location_id: s.locationId, capacity: s.capacity, waitlist_capacity: s.waitlistCapacity, status: s.status, starts_at: '2026-12-10T18:00:00.000Z' }], rowCount: 1 }
+        ? { rows: [{ id: s.id, location_id: s.locationId, capacity: s.capacity, waitlist_capacity: s.waitlistCapacity, status: s.status, starts_at: '2027-06-15T18:00:00.000Z', cancel_cutoff_min: 120 }], rowCount: 1 }
         : empty;
     }
     if (q.includes('from members where id =')) {
@@ -163,6 +164,7 @@ function makeMock(): Mock {
       return { rows: [{ id: row.id, status: row.status }], rowCount: 1 };
     }
     if (q.includes('hold-window')) return { rows: [{ n: 0, checkin_override: false }], rowCount: 1 };
+    if (q.includes('from gymdesk_settings')) return empty;
     throw new Error('unexpected SQL: ' + sql);
   };
 
