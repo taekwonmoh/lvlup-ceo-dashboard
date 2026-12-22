@@ -6,7 +6,7 @@
  * optional. Nothing here calls Authorize.net production or sends a message
  * by itself.
  */
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { CrmError } from './errors.ts';
 import { findCardPayload } from './card-guard.ts';
 import { publicEventUrl, schoolLabel } from './event-links.ts';
@@ -127,6 +127,14 @@ export function goninjaPartyTitle(childFirst: string, hostLast: string): string 
   if (first) return first + "'s Birthday Party";
   const last = String(hostLast || '').trim() || 'Family';
   return last + ' Family Birthday Party';
+}
+
+/** Birthday child, or both twins, for titles, confirmation copy, and Slack. */
+export function birthdayChildLabel(childFirst: string, twinFirst = ''): string {
+  const first = String(childFirst || '').trim();
+  const twin = String(twinFirst || '').trim();
+  if (first && twin) return first + ' and ' + twin;
+  return first;
 }
 
 export function guestHeadline(childFirst: string, twinFirst = ''): string {
@@ -473,6 +481,7 @@ export type FlowChange = {
   status: 'pending' | 'approved' | 'denied';
   automaticRefund: false;
   refundMode: 'staff_approval';
+  createdAt?: string;
 };
 
 export type PartyStore = {
@@ -752,7 +761,7 @@ export async function chargePartyPayment(
 }
 
 function messageFields(booking: FlowBooking, shareUrl: string): Record<string, string> {
-  const names = booking.twinFirst ? booking.childFirst + ' and ' + booking.twinFirst : booking.childFirst;
+  const names = birthdayChildLabel(booking.childFirst, booking.twinFirst);
   return {
     partyName: goninjaPartyTitle(names, booking.hostLast),
     when: prettyPartyWhen(booking.date, booking.time),
@@ -848,16 +857,23 @@ export async function payAndOpenRsvp(
   const confirmation = { ...renderPartyMessage('confirmation', booking.locationId, messageFields(booking, shareUrl)), to: partyMailRecipient('confirmation', booking) };
   booking.messages.push(confirmation);
   log(booking, 'message_queued', outboundWouldSend(env) ? 'Confirmation handed to outbound.' : 'Confirmation queued. Sent: false.', now);
-  const slackText = [
+  const packageDollars = quote.packageCents / 100;
+  const slackLines = [
     'New paid party',
     schoolLabel(booking.locationId),
     prettyPartyWhen(booking.date, booking.time),
     booking.hostFirst + ' ' + booking.hostLast,
-    '$' + (quote.totalCents / 100).toFixed(2),
-    goninjaPartyTitle(booking.childFirst, booking.hostLast),
+    '$' + (Number.isInteger(packageDollars) ? packageDollars.toFixed(0) : packageDollars.toFixed(2)),
+  ];
+  if (quote.feeCents > 0 || quote.totalCents !== quote.packageCents) {
+    slackLines.push('$' + (quote.totalCents / 100).toFixed(2) + ' with card fee');
+  }
+  slackLines.push(
+    goninjaPartyTitle(birthdayChildLabel(booking.childFirst, booking.twinFirst), booking.hostLast),
     shareUrl,
     'paid',
-  ].join('\n');
+  );
+  const slackText = slackLines.join('\n');
   if (/@/.test(slackText) || PHONE_LINK.test(slackText)) {
     throw new CrmError(400, 'bad_slack', 'The Slack note cannot include an email or a phone link.');
   }
@@ -1055,7 +1071,7 @@ export function hostPartySnapshot(store: PartyStore, token: string, secret: stri
   const counting = countingGuests(booking);
   const started = partyHasStarted(booking.date, booking.time, now);
   return {
-    title: goninjaPartyTitle(booking.twinFirst ? booking.childFirst + ' and ' + booking.twinFirst : booking.childFirst, booking.hostLast),
+    title: goninjaPartyTitle(birthdayChildLabel(booking.childFirst, booking.twinFirst), booking.hostLast),
     slug: booking.slug,
     childFirst: booking.childFirst,
     childLast: booking.childLast,
@@ -1150,13 +1166,14 @@ export function requestPartyChange(store: PartyStore, token: string, secret: str
   }
   const rule = partyRefundRule();
   const change: FlowChange = {
-    id: 'chg_' + randomBytes(4).toString('hex'),
+    id: randomUUID(),
     bookingId,
     kind,
     toSlotId,
     status: 'pending',
     automaticRefund: rule.automaticRefund,
     refundMode: rule.mode,
+    createdAt: now.toISOString(),
   };
   store.changes.push(change);
   log(booking, 'change_requested', kind + ' requested. Staff approval. No automatic refund.', now);
@@ -1273,7 +1290,7 @@ export function staffRoster(store: PartyStore, locationId: string, date: string)
       const counting = guests.filter(guest => guest.countsTowardCap);
       return {
         bookingKey: row.bookingKey,
-        title: goninjaPartyTitle(row.twinFirst ? row.childFirst + ' and ' + row.twinFirst : row.childFirst, row.hostLast),
+        title: goninjaPartyTitle(birthdayChildLabel(row.childFirst, row.twinFirst), row.hostLast),
         time: row.time,
         childName: (row.childFirst + ' ' + row.childLast).trim(),
         childAge: row.childAge,
@@ -1324,7 +1341,7 @@ export function publicRsvpPage(store: PartyStore, slug: string) {
   if (!booking) throw new CrmError(404, 'not_found', 'Party not found.');
   const counting = countingGuests(booking).length;
   return {
-    title: goninjaPartyTitle(booking.twinFirst ? booking.childFirst + ' and ' + booking.twinFirst : booking.childFirst, booking.hostLast),
+    title: goninjaPartyTitle(birthdayChildLabel(booking.childFirst, booking.twinFirst), booking.hostLast),
     headline: guestHeadline(booking.childFirst, booking.twinFirst),
     slug: booking.slug,
     childFirst: booking.childFirst,

@@ -92,6 +92,10 @@ test('the birthday child counts toward the 25-kid cap, including twins', async (
   const page = publicRsvpPage(store, opened.booking.slug);
   assert.equal(page.spotsLeft, 23);
   assert.equal(page.headline, "Celebrate Riley and Quinn's Birthday at Go Ninja!");
+  assert.match(opened.booking.messages[0].text, /Riley and Quinn's Birthday Party/);
+  assert.match(opened.booking.slack[0].text, /Riley and Quinn's Birthday Party/);
+  assert.equal(opened.booking.slack[0].text.includes("Riley's Birthday Party"), false);
+  assert.match(opened.booking.slack[0].text, /\$279/);
   assert.equal(opened.booking.shortAlias.startsWith('sample'), true);
   submitGuestRsvp(store, opened.booking.slug, {
     parentName: 'Alex Sample',
