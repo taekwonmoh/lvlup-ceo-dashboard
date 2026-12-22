@@ -36,7 +36,9 @@
  */
 import { canSeeLocation, type Actor } from './auth.ts';
 import { platformRoleOf } from './scope.ts';
+import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { familyHasLocationAccess, promoteEarliestWaitlist } from './schedule-booking.ts';
 import { waiverGate, type WaiverEnforcementEnv } from './waiver-enforcement.ts';
@@ -157,6 +159,12 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
       // the same gate the staff booking path uses.
       if (!await familyHasLocationAccess(client, memberId, school)) {
         throw new CrmError(403, 'no_location_access', 'That membership is not valid at this school.');
+      }
+      const sessionOn = chicagoToday(new Date(session.rows[0].starts_at));
+      const frozen = await membershipFrozenOn(client, memberId, sessionOn);
+      const staffVisit = platformRoleOf(actor) !== 'family';
+      if (holdBlocksVisit(frozen, staffVisit && staffOverrideRequested(body))) {
+        throw new CrmError(409, 'membership_frozen', 'That membership is on hold and cannot book a class.');
       }
 
       // Waiver enforcement gate — the same gate the door check-in uses, applied at

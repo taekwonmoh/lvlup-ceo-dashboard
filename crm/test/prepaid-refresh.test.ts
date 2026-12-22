@@ -196,6 +196,7 @@ test('runDueBilling on 2027-01-01 does not draft the prepaid or 6-month line', a
       }
       if (q.includes('insert into due_billing_runs')) return { rows: [{ id: '00000000-0000-4000-8000-0000000000aa' }], rowCount: 1 };
       if (q.includes('insert into due_billing_lines')) return { rows: [], rowCount: 1 };
+      if (q.includes('from membership_freezes') || q.includes('from holds h')) return { rows: [], rowCount: 0 };
       throw new Error('unexpected sql');
     },
   };

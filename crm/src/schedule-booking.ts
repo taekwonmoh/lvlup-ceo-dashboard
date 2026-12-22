@@ -5,6 +5,7 @@
  */
 import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
 import { enforceRegistration } from './registration-eligibility.ts';
 import { assertStaff, canSeeLocation } from './auth.ts';
 import { billingAnchor, membershipCadence, stepCadence, type Cadence } from './billing.ts';
@@ -269,6 +270,10 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
         if (!member.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
         if (!await familyHasLocationAccess(client, memberId, school)) {
           throw new CrmError(403, 'no_location_access', 'That membership is not valid at this school.');
+        }
+        const frozen = await membershipFrozenOn(client, memberId, on);
+        if (holdBlocksVisit(frozen, staffOverrideRequested(body))) {
+          throw new CrmError(409, 'membership_frozen', 'That membership is on hold and cannot book a class.');
         }
         await enforceRegistration(client, {
           actor: staff,

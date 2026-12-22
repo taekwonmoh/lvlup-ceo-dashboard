@@ -184,12 +184,20 @@
     // Segmented email recipient picker (POST /v1/audience/resolve) + basket.
     audProgram: 'all',
     audRank: 'all',
+    audSchool: 'all',
     audAgeMin: '',
     audAgeMax: '',
     audQuery: '',
     audPreview: null,
     audBusy: false,
     basket: [],
+    composeOpen: false,
+    composeLinkOpen: false,
+    composeLinkQuery: '',
+    composeLinkSchool: 'all',
+    composeFocusId: '',
+    composeCursor: null,
+    inboxView: location.hash === '#inbox' ? 'family' : ((location.hash === '#messages-history') ? 'history' : ((location.hash === '#messages-system') ? 'system' : ((location.hash === '#compose' || location.hash === '#audience' || location.hash === '#messages') ? 'compose' : 'family'))),
     // Admin / Settings console. Staff, locations, and programs can read live.
     // GymDesk-style policy tabs stay on the sample document.
     adminTab: 'staff',
@@ -386,7 +394,13 @@
     if (gateHit) ui.classOpen = gateHit.id;
   }
   if (location.hash === '#shift' || location.hash === '#tasks' || startParams.get('tab') === 'shift') ui.tab = 'shift';
-  if (location.hash === '#inbox' || location.hash === '#messages') ui.tab = 'inbox';
+  if (location.hash === '#inbox' || location.hash === '#messages' || location.hash === '#compose' || location.hash === '#audience' || location.hash === '#messages-history' || location.hash === '#messages-system') {
+    ui.tab = 'inbox';
+    if (location.hash === '#inbox') ui.inboxView = 'family';
+    else if (location.hash === '#messages-history') ui.inboxView = 'history';
+    else if (location.hash === '#messages-system') ui.inboxView = 'system';
+    else ui.inboxView = 'compose';
+  }
   if (location.hash === '#radar' || location.hash === '#retention') ui.tab = 'radar';
   if (location.hash === '#billing' || location.hash === '#money' || location.hash === '#transactions' || location.hash === '#transactions-refund') {
     ui.tab = 'money';
@@ -483,7 +497,7 @@
       return '<option value="' + esc(row.id) + '"' + (row.id === current ? ' selected' : '') + '>' + esc(row.name) + '</option>';
     }).join('') + '</select></label>' +
       '<button type="button" class="cmd-launch" data-act="cmd-open" aria-keyshortcuts="/ Control+K Meta+K"><span>Find a student or a page</span><kbd>/</kbd></button>' +
-      classic + gear + '</div>';
+      classic + composeHeaderBtn() + gear + '</div>';
   }
 
   function mq(query) {
@@ -604,7 +618,9 @@
       '</main></div>' +
       '<nav class="bottom staff-tabs" aria-label="Front desk">' +
       bottomNav() +
-      '</nav>' + moreSheet() + connectSheet() + drawer() + classRosterSheet() + eventDetailSheet() + qboDrawer() +
+      '</nav>' + composeFab() + moreSheet() + connectSheet() + drawer() + classRosterSheet() + eventDetailSheet() + qboDrawer() +
+      composeSheet() +
+      (window.CrmMessageCompose ? window.CrmMessageCompose.pickerHtml(composeLinkState()) : '') +
       cmdPalette() +
       (window.CrmStudio ? window.CrmStudio.bubbleHtml(studioCtx()) : '');
     document.querySelectorAll('.roster-select-page').forEach(function (box) {
@@ -618,6 +634,20 @@
     if (keepY != null) window.scrollTo(0, keepY);
     ui.holdScroll = false;
     if (window.CrmStudio) window.CrmStudio.placeQuick();
+    if (window.CrmMessageCompose) {
+      window.CrmMessageCompose.trackFocus(['msg-body', 'msg-subject', 'staff-draft', 'review-message']);
+    }
+    if (ui.composeFocusId) {
+      var focused = document.getElementById(ui.composeFocusId);
+      if (focused) {
+        focused.focus();
+        if (ui.composeCursor != null) {
+          try { focused.setSelectionRange(ui.composeCursor, ui.composeCursor); } catch (err) { /* inputs without selection */ }
+        }
+      }
+      ui.composeFocusId = '';
+      ui.composeCursor = null;
+    }
     if (ui.cmdOpen) {
       var cmdBox = document.getElementById('cmd-q');
       if (cmdBox) {
@@ -968,7 +998,7 @@
       { kind: 'page', tab: 'floor', title: 'Door desk', hint: 'Who is at the door', hash: '#floor' },
       { kind: 'page', tab: 'floor', title: 'Failed payments', hint: 'Cards that did not go through', hash: '#failed-payments', floor: '#failed-payments' },
       { kind: 'page', tab: 'floor', title: 'Card rescue', hint: 'Declined drafts and update links', hash: '#card-rescue', floor: '#card-rescue' },
-      { kind: 'page', tab: 'inbox', title: 'Messages', hint: 'Reply to a family', hash: '#messages' },
+      { kind: 'page', tab: 'inbox', title: 'Messages', hint: 'Compose, family inbox, and history', hash: '#messages' },
       { kind: 'page', tab: 'money', title: 'Billing', hint: 'Payments and balances', hash: '#billing' },
       { kind: 'page', tab: 'pulse', title: 'Class feedback', hint: 'How class went', hash: '#pulse' },
     ];
@@ -1786,7 +1816,10 @@
     if (view === 'pipeline') return memberStageSwitch() + pipelineView();
     if (view === 'ads') return adsReportView();
     if (view === 'social') return socialView();
-    if (view === 'audience') return audienceView();
+    if (view === 'audience') {
+      ui.inboxView = 'compose';
+      return inbox();
+    }
     if (view === 'reviews') return reviewsView();
     if (view === 'settings') return adminSettingsView();
     var head = studio ? studio.switcher(studioCtx()) : '';
@@ -2070,12 +2103,19 @@
     var who = findPerson(ui.drawer);
     if (kind === 'resume') { lifecycleAction('resume', who, {}); return; }
     if (kind === 'freeze') {
-      var startOn = (document.getElementById('life-start') || {}).value || '';
-      var endOn = (document.getElementById('life-end') || {}).value || '';
-      var reason = (document.getElementById('life-reason') || {}).value || '';
-      if (!startOn || !endOn) { toast('bad', 'Pick a freeze start and a resume date.'); return; }
-      if (endOn < startOn) { toast('bad', 'The resume date must be on or after the start.'); return; }
-      lifecycleAction('freeze', who, { startOn: startOn, endOn: endOn, reason: reason, autoResume: true });
+      var read = window.CrmHoldSheet ? window.CrmHoldSheet.read(document) : null;
+      var startOn = read ? read.startOn : ((document.getElementById('life-start') || {}).value || '');
+      var endOn = read ? read.endOn : ((document.getElementById('life-end') || {}).value || '');
+      var indefinite = read ? read.indefinite : false;
+      if (!startOn || (!endOn && !indefinite)) { toast('bad', 'Pick a start date, or mark the hold indefinite.'); return; }
+      if (endOn && endOn < startOn) { toast('bad', 'The end date must be on or after the start.'); return; }
+      var body = read ? {
+        startOn: startOn, endOn: indefinite ? null : endOn, indefinite: indefinite, reason: read.reason,
+        billingMode: read.billingMode, holdFeeCents: read.holdFeeCents, applyCredit: read.applyCredit,
+        extendMembership: read.extendMembership, removeBookingsInWindow: read.removeBookingsInWindow, autoResume: !indefinite,
+      } : { startOn: startOn, endOn: endOn, autoResume: true };
+      if (who) who.membershipHold = { status: 'active', startOn: startOn, endOn: indefinite ? null : endOn, indefinite: indefinite, reason: body.reason || '', billingMode: body.billingMode || 'keep_day_prorate' };
+      lifecycleAction('freeze', who, body);
       return;
     }
     if (kind === 'transfer') {
@@ -2163,14 +2203,42 @@
     var progOptions = [['taekwondo', 'Taekwondo'], ['mini_tigers', 'Mini Tigers'], ['tigers', 'Tigers'], ['leadership', 'ADP'], ['goninja', 'Go Ninja']]
       .map(function (p) { return '<option value="' + p[0] + '">' + esc(p[1]) + '</option>'; }).join('');
     var locOptions = (data.schools || []).map(function (s) { return '<option value="' + esc(s.id) + '">' + esc(s.name) + '</option>'; }).join('');
-    var freezeForm = form === 'freeze'
-      ? '<div class="card life-form">' +
-        '<div class="life-row"><label>Freeze start<input id="life-start" type="date" value="' + esc(today) + '"></label>' +
-        '<label>Auto-resume on<input id="life-end" type="date" value="' + esc(resumeDefault) + '"></label></div>' +
-        '<label>Reason<input id="life-reason" type="text" placeholder="e.g. injury, travel, financial"></label>' +
-        '<p class="meta">Billing is suspended for the range and <strong>auto-resumes</strong> on the resume date. Nothing is charged.</p>' +
-        '<div class="pipe-actions"><button type="button" class="big primary" data-act="life-submit" data-kind="freeze">Freeze membership</button>' +
-        '<button type="button" class="ghost" data-act="life-cancel">Cancel</button></div></div>'
+    var holdState = ui.holdDraft || {};
+    var activeHold = (who && who.membershipHold) || (ui.lifeHold && ui.lifeHold[who && who.id]) || null;
+    var freezeForm = form === 'freeze' && window.CrmHoldSheet
+      ? window.CrmHoldSheet.sheetHtml({
+          memberName: who ? (who.first + ' ' + who.last) : 'Member',
+          today: today,
+          startOn: holdState.startOn || today,
+          endOn: holdState.endOn || resumeDefault,
+          indefinite: holdState.indefinite === true,
+          billingMode: holdState.billingMode || 'keep_day_prorate',
+          feeDollars: holdState.feeDollars == null ? '0.00' : holdState.feeDollars,
+          applyCredit: holdState.applyCredit !== false,
+          extendMembership: holdState.extendMembership !== false,
+          removeBookings: holdState.removeBookings !== false,
+          reason: holdState.reason || '',
+          amountCents: who && who.planCents ? who.planCents : 20900,
+          cycle: 'monthly',
+          nextBillOn: resumeDefault,
+          paidThroughOn: today,
+          bookingsInWindow: 1,
+          active: activeHold,
+          preview: window.CrmHoldSheet.preview({
+            startOn: holdState.startOn || today,
+            endOn: holdState.indefinite ? '' : (holdState.endOn || resumeDefault),
+            indefinite: holdState.indefinite === true,
+            billingMode: holdState.billingMode || 'keep_day_prorate',
+            amountCents: who && who.planCents ? who.planCents : 20900,
+            cycle: 'monthly',
+            nextBillOn: resumeDefault,
+            paidThroughOn: today,
+            holdFeeCents: Math.round((Number(holdState.feeDollars) || 0) * 100),
+            applyCredit: holdState.applyCredit !== false,
+            extendMembership: holdState.extendMembership !== false,
+            bookingsInWindow: holdState.removeBookings === false ? 0 : 1,
+          }),
+        })
       : '';
     var transferForm = form === 'transfer'
       ? '<div class="card life-form">' +
@@ -2183,7 +2251,8 @@
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="life-submit" data-kind="transfer">Transfer membership</button>' +
         '<button type="button" class="ghost" data-act="life-cancel">Cancel</button></div></div>'
       : '';
-    return '<h2>Membership</h2>' +
+    var holdBanner = window.CrmUi && window.CrmUi.membershipHoldHtml ? window.CrmUi.membershipHoldHtml(activeHold) : '';
+    return '<h2>Membership</h2>' + holdBanner +
       '<div class="card life-card"><div class="split"><div><strong>' + esc(who.plan || 'Membership') + '</strong>' +
       '<span class="meta">' + esc((who.programLabel || who.program || '') + ' · ' + uiLib.school(who.school).name) + '</span></div>' +
       '<span class="badge">' + esc(who.status || 'active') + '</span></div>' +
@@ -2877,6 +2946,7 @@
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
       '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p></div></div>' +
       notesSection(who) +
+      memberComposeActions(who) +
       (window.CrmSampleRoster && window.CrmSampleRoster.profileFamilyHtml ? window.CrmSampleRoster.profileFamilyHtml(who, ui) : '') +
       (window.CrmProfile ? window.CrmProfile.drawerActions(who) : '') +
       journeyHtml(who) +
@@ -4011,6 +4081,7 @@
       '<button type="button" class="sheet-close" data-act="class-close">' + uiLib.icon('x') + ' Close</button></div>' +
       '<p class="lede">' + esc(rules.prettyDate(cls.date) + ' · ' + rules.prettyTime(cls.time) + ' · ' + uiLib.school(cls.locationId).name) + '</p>' +
       '<p class="meta">' + roster.counts.enrolled + ' of ' + roster.counts.capacity + ' enrolled. Sample names.</p>' +
+      classComposeActions(cls) +
       '<ul class="roster-list">' + names + '</ul>' + wait +
       (window.CrmScheduler ? window.CrmScheduler.rosterExtra(cls, schedCtx()) : '') +
       '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button></div>';
@@ -5077,38 +5148,151 @@
     });
   }
 
+  function composeIcon() {
+    return uiLib.icon('send');
+  }
+
+  function composeHeaderBtn() {
+    return '<button type="button" class="compose-header-btn" data-act="compose-open" aria-keyshortcuts="C">' +
+      composeIcon() + '<span>New Message</span></button>';
+  }
+
+  function composeFab() {
+    if (ui.composeOpen) return '';
+    return '<button type="button" class="compose-fab" data-act="compose-open" aria-label="Compose">' +
+      composeIcon() + '<span>Compose</span></button>';
+  }
+
+  function memberComposeActions(who) {
+    if (!who || !who.id) return '';
+    return '<div class="profile-actions compose-shortcuts">' +
+      '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="text">Text</button>' +
+      '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="email">Email</button></div>';
+  }
+
+  function classComposeActions(cls) {
+    if (!cls || !cls.id) return '';
+    return '<div class="profile-actions compose-shortcuts">' +
+      '<button type="button" class="big" data-act="compose-class" data-id="' + esc(cls.id) + '" data-channel="text">Text</button>' +
+      '<button type="button" class="big" data-act="compose-class" data-id="' + esc(cls.id) + '" data-channel="email">Email</button></div>';
+  }
+
+  function basketAdd(id, name) {
+    if (!id) return;
+    ui.basket = ui.basket || [];
+    var have = false;
+    ui.basket.forEach(function (b) { if (b.memberId === id) have = true; });
+    if (!have) ui.basket.push({ memberId: id, name: name || id });
+  }
+
+  function classRecipientRows(cls) {
+    var seen = {};
+    var rows = [];
+    function add(id, name) {
+      if (!id || seen[id]) return;
+      seen[id] = true;
+      rows.push({ memberId: id, name: name || id });
+    }
+    (store.bookings || []).forEach(function (row) {
+      if (row.classId !== cls.id || row.status === 'cancelled') return;
+      var who = findPerson(row.personId);
+      if (who && who.id) add(who.id, ((who.first || '') + ' ' + (who.last || '')).trim());
+    });
+    var pool = roster().filter(function (row) {
+      return row && row.role !== 'parent' && row.school === cls.locationId;
+    });
+    var seed = 0;
+    var i;
+    for (i = 0; i < String(cls.id).length; i++) seed = (seed + String(cls.id).charCodeAt(i) * (i + 1)) % 997;
+    for (i = 0; i < (Number(cls.booked) || 0); i++) {
+      var label = rules.samplePersonName(seed + i);
+      var hit = pool.filter(function (row) { return ((row.first || '') + ' ' + (row.last || '')) === label; })[0];
+      if (hit) add(hit.id, label);
+      else if (pool[i]) add(pool[i].id, ((pool[i].first || '') + ' ' + (pool[i].last || '')).trim());
+    }
+    return rows;
+  }
+
+  function openQuickCompose(opts) {
+    opts = opts || {};
+    captureMsgDraft();
+    if (opts.channel) ui.audChannel = (opts.channel === 'sms' || opts.channel === 'text') ? 'sms' : 'email';
+    else if (!ui.audChannel) ui.audChannel = 'sms';
+    if (opts.replace) ui.basket = [];
+    (opts.recipients || []).forEach(function (row) { basketAdd(row.memberId || row.id, row.name); });
+    ui.composeOpen = true;
+    ui.moreOpen = false;
+    ui.cmdOpen = false;
+    ui.classOpen = opts.keepClass ? ui.classOpen : '';
+    render();
+  }
+
+  function closeQuickCompose() {
+    captureMsgDraft();
+    ui.composeOpen = false;
+    render();
+  }
+
+  function openMessagesHub(view) {
+    ui.tab = 'inbox';
+    ui.inboxView = view || 'compose';
+    ui.peopleView = 'members';
+    ui.moreOpen = false;
+    ui.drawer = '';
+    ui.profileScreen = '';
+    var hash = ui.inboxView === 'family' ? '#inbox' : (ui.inboxView === 'history' ? '#messages-history' : (ui.inboxView === 'system' ? '#messages-system' : '#messages'));
+    try { history.replaceState(null, '', hash); } catch (err) { /* file preview */ }
+    if (ui.inboxView === 'history') pullHistory();
+    render();
+  }
+
   function inbox() {
-    if (!ui.inboxView) ui.inboxView = 'family';
-    var subTabs = '<div class="chips inbox-subtabs" role="tablist">' +
-      '<button type="button" class="chip' + (ui.inboxView === 'family' ? ' on' : '') + '" role="tab" aria-selected="' + (ui.inboxView === 'family' ? 'true' : 'false') + '" data-act="inbox-view" data-view="family">Family messages</button>' +
-      '<button type="button" class="chip' + (ui.inboxView === 'history' ? ' on' : '') + '" role="tab" aria-selected="' + (ui.inboxView === 'history' ? 'true' : 'false') + '" data-act="inbox-view" data-view="history">History</button>' +
+    if (!ui.inboxView) ui.inboxView = 'compose';
+    var view = ui.inboxView;
+    function tabBtn(id, label) {
+      var on = view === id;
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" role="tab" aria-selected="' + (on ? 'true' : 'false') + '" data-act="inbox-view" data-view="' + id + '">' + label + '</button>';
+    }
+    var subTabs = '<div class="chips inbox-subtabs" role="tablist" aria-label="Messages">' +
+      tabBtn('compose', 'Compose') +
+      tabBtn('family', 'Family inbox') +
+      tabBtn('history', 'History') +
+      tabBtn('system', 'System emails') +
       '</div>';
-    if (ui.inboxView === 'history') {
+    if (view === 'compose') {
+      return '<h1>Messages</h1>' + subTabs + (ui.composeOpen ? '<p class="lede">Quick Compose is open. Close it to keep writing here.</p>' : composeFormHtml('page'));
+    }
+    if (view === 'history') {
       return '<h1>Messages</h1>' + subTabs + historyView();
+    }
+    if (view === 'system') {
+      var school = schoolId();
+      return '<h1>Messages</h1>' + subTabs +
+        '<p class="lede">These switches stay in this preview. Turning one on does not send mail.</p>' +
+        '<h2>System emails · ' + esc(uiLib.school(school).name) + '</h2>' + schoolChips() +
+        data.emailCodes.map(function (row) {
+          var on = emailOn(school, row.code);
+          return '<button type="button" class="rowbtn email-row" data-act="email" data-code="' + esc(row.code) + '"><span>' + esc(row.name) + '</span><span class="meta">' + (on ? 'On' : 'Off') + ' · tap to switch</span></button>';
+        }).join('') +
+        '<button type="button" class="textbtn" data-act="connect">Sandbox connection</button>';
     }
     var changed = false;
     store.messages.forEach(function (row) {
       if (row.author === 'family' && !row.readByStaff) { row.readByStaff = true; changed = true; }
     });
     if (changed) save();
-    var school = schoolId();
     return '<h1>Messages</h1>' + subTabs + '<p class="lede">Reply to a family. In this practice studio, Send reply stays on this device. It does not email or text anyone.</p>' +
       store.messages.map(function (row) {
         var label = row.author === 'studio' ? 'Studio' : 'Family';
         var read = row.author === 'studio' ? (row.readByFamily ? 'Read by the family' : 'Not read yet') : 'Read';
         return '<div class="card"><strong>' + esc(label) + '</strong><p>' + esc(row.body) + '</p><div class="meta">' + esc(read) + '</div></div>';
       }).join('') +
-      '<label>Reply<textarea id="staff-draft">' + esc(ui.draft) + '</textarea></label>' +
+      '<div class="family-compose"><label>Reply<textarea id="staff-draft">' + esc(ui.draft) + '</textarea></label>' +
+      composeToolsHtml('staff-draft', true) +
       '<div class="chips">' + data.templates.map(function (row) {
         return '<button type="button" class="chip" data-act="template" data-id="' + esc(row.id) + '">' + esc(row.name) + '</button>';
       }).join('') + '</div>' +
-      '<button type="button" class="big primary" data-act="reply">Send reply</button>' +
-      '<h2>System emails · ' + esc(uiLib.school(school).name) + '</h2>' + schoolChips() +
-      data.emailCodes.map(function (row) {
-        var on = emailOn(school, row.code);
-        return '<button type="button" class="rowbtn email-row" data-act="email" data-code="' + esc(row.code) + '"><span>' + esc(row.name) + '</span><span class="meta">' + (on ? 'On' : 'Off') + ' · tap to switch</span></button>';
-      }).join('') +
-      '<button type="button" class="textbtn" data-act="connect">Sandbox connection</button>';
+      '<button type="button" class="big primary" data-act="reply">Send reply</button></div>';
   }
 
   /* ---------------------------------------------------------------------- *
@@ -6207,9 +6391,11 @@
 
   function audStudents() {
     return uiLib.people().filter(function (row) {
-      return row.role !== 'parent' && inView(row.school);
+      if (row.role === 'parent' || !inView(row.school)) return false;
+      if (ui.audSchool && ui.audSchool !== 'all' && row.school !== ui.audSchool) return false;
+      return true;
     }).map(function (row) {
-      return { memberId: row.id, name: row.first + ' ' + row.last, locationId: row.school, program: row.program, rank: row.belt };
+      return { memberId: row.id, name: row.first + ' ' + row.last, locationId: row.school, program: row.program, rank: row.belt, age: row.age };
     });
   }
 
@@ -6220,6 +6406,8 @@
     var matched = audStudents().filter(function (s) {
       if (ui.audProgram !== 'all' && String(s.program || '').toLowerCase().indexOf(ui.audProgram) < 0) return false;
       if (ui.audRank !== 'all' && String(s.rank || '').toLowerCase().indexOf(ui.audRank) < 0) return false;
+      if (ageMin != null && !isNaN(ageMin) && Number(s.age) < ageMin) return false;
+      if (ageMax != null && !isNaN(ageMax) && Number(s.age) > ageMax) return false;
       if (q && s.name.toLowerCase().indexOf(q) < 0) return false;
       return true;
     });
@@ -6239,7 +6427,14 @@
     };
   }
 
-  function audienceView() {
+  function composeFilterChips(act, current, list) {
+    return '<div class="chips compose-filters" role="group">' + list.map(function (o) {
+      var on = String(current) === String(o[0]);
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="' + act + '" data-id="' + esc(o[0]) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(o[1]) + '</button>';
+    }).join('') + '</div>';
+  }
+
+  function composeFormHtml(mode) {
     var opts = audOptions();
     var sel = function (id, value, list) {
       return '<select id="' + id + '">' + list.map(function (o) {
@@ -6262,52 +6457,144 @@
     var basketList = ui.basket.length ? ui.basket.map(function (b) {
       return '<span class="basket-chip">' + esc(b.name) + '<button type="button" class="basket-x" data-act="aud-basket" data-id="' + esc(b.memberId) + '" data-name="' + esc(b.name) + '" aria-label="Remove ' + esc(b.name) + '">×</button></span>';
     }).join('') : '<p class="quiet">Empty. Pick students below — the basket persists as you search.</p>';
+    if (!ui.audChannel) ui.audChannel = 'sms';
     var channel = ui.audChannel === 'sms' ? 'sms' : 'email';
     var isText = channel === 'sms';
     var n = ui.basket.length;
     var channelToggle = '<div class="chips aud-channel" role="group" aria-label="Channel">' +
-      '<button type="button" class="chip' + (!isText ? ' on' : '') + '" data-act="aud-channel" data-channel="email">✉ Email</button>' +
-      '<button type="button" class="chip' + (isText ? ' on' : '') + '" data-act="aud-channel" data-channel="sms">💬 Text</button></div>';
+      '<button type="button" class="chip' + (isText ? ' on' : '') + '" data-act="aud-channel" data-channel="sms">Text (SMS)</button>' +
+      '<button type="button" class="chip' + (!isText ? ' on' : '') + '" data-act="aud-channel" data-channel="email">Email</button></div>';
 
-    var emptyRecipients = '<p class="quiet">No recipients yet. Select students in the Members list and choose ' + (isText ? 'Text' : 'Email') + ', or add them by filter below.</p>';
+    var emptyRecipients = '<p class="quiet">No recipients yet. Search for a student, or add a school, program, rank, or age filter.</p>';
     var recipientChips = n ? '<div class="basket-chips">' + basketList + '</div>' : emptyRecipients;
 
     var body = ui.msgBody || '';
+    var templates = '<div class="chips compose-templates">' + data.templates.map(function (row) {
+      return '<button type="button" class="chip" data-act="compose-template" data-id="' + esc(row.id) + '">' + esc(row.name) + '</button>';
+    }).join('') + '</div>';
+    var sample = composeSamplePerson();
+    var mergeLib = window.CrmMessageMerge;
+    var countLine = mergeLib ? mergeLib.smsCountLabel(body, sample) : (body.length + '/480 characters');
     var composer = isText
       ? '<label class="msg-field">Message<textarea id="msg-body" rows="4" maxlength="480" placeholder="Hi {first}, ...">' + esc(body) + '</textarea></label>' +
-        '<p class="meta">' + body.length + '/480 characters · {first} becomes each recipient’s first name.</p>'
+        '<p class="meta" id="msg-count">' + esc(countLine) + '</p>'
       : '<label class="msg-field">Subject<input id="msg-subject" value="' + esc(ui.msgSubject || '') + '" placeholder="Subject line"></label>' +
         '<label class="msg-field">Message<textarea id="msg-body" rows="6" placeholder="Hi {first}, ...">' + esc(body) + '</textarea></label>' +
-        '<p class="meta">{first} becomes each recipient’s first name.</p>';
-    // Always clickable; messageSend() validates recipients + body (+ subject for
-    // email) and toasts what's missing. Avoids a stuck-disabled button while typing.
+        '<p class="meta">Tap a name tag to drop it in. Each recipient gets their own names.</p>';
     var sendBtn = '<button type="button" class="big primary" data-act="msg-send">Preview ' + (isText ? 'text' : 'email') + ' to ' + n + ' recipient' + (n === 1 ? '' : 's') + '</button>';
 
-    // Secondary: add recipients by filter (a segment). Collapsed once there are
-    // recipients, so the count reflects who you picked — not everyone.
-    var c = (ui.audPreview && ui.audPreview.counts) || null;
+    var c = (ui.audPreview && ui.audPreview.counts) || (preview && preview.counts) || null;
     var matchedLine = c
       ? '<div class="split aud-matched"><span class="meta">' + (c.matched || 0) + ' student' + ((c.matched || 0) === 1 ? '' : 's') + ' match this filter</span>' +
         ((c.matched || 0) ? '<button type="button" class="textbtn" data-act="aud-add-matched">Add all ' + (c.matched || 0) + ' to recipients</button>' : '') + '</div>'
       : '';
-    var segment = '<details class="card aud-segment"' + (n ? '' : ' open') + '><summary><span>Add recipients by filter</span></summary><div class="aud-segment-body">' +
-      '<div class="aud-grid"><label>Program' + sel('aud-program', ui.audProgram, opts.programs) + '</label>' +
+    var schoolChips = [['all', 'All schools']].concat(data.schools.map(function (row) { return [row.id, row.name]; }));
+    var ageChips = [['all', 'All ages'], ['4-6', 'Ages 4–6'], ['7-12', 'Ages 7–12'], ['13-99', 'Ages 13+']];
+    var ageCurrent = (!ui.audAgeMin && !ui.audAgeMax) ? 'all' : (ui.audAgeMin + '-' + ui.audAgeMax);
+    var segment = '<details class="card aud-segment"' + (n ? '' : ' open') + '><summary><span>School, program, rank, and age</span></summary><div class="aud-segment-body">' +
+      '<p class="meta">School</p>' + composeFilterChips('aud-school', ui.audSchool || 'all', schoolChips) +
+      '<p class="meta">Program</p>' + composeFilterChips('aud-program', ui.audProgram, opts.programs) +
+      '<p class="meta">Rank</p>' + composeFilterChips('aud-rank', ui.audRank, opts.ranks) +
+      '<p class="meta">Age</p>' + composeFilterChips('aud-age', ageCurrent, ageChips) +
+      '<div class="aud-grid compose-selects"><label>Program' + sel('aud-program', ui.audProgram, opts.programs) + '</label>' +
       '<label>Rank' + sel('aud-rank', ui.audRank, opts.ranks) + '</label></div>' +
       '<div class="aud-grid"><label>Min age<input id="aud-agemin" inputmode="numeric" value="' + esc(ui.audAgeMin) + '" placeholder="5"></label>' +
       '<label>Max age<input id="aud-agemax" inputmode="numeric" value="' + esc(ui.audAgeMax) + '" placeholder="12"></label></div>' +
       '<button type="button" class="big" data-act="aud-resolve">Preview count</button>' + matchedLine +
-      '<label>Search students<input id="aud-query" placeholder="Search students" value="' + esc(ui.audQuery) + '"></label>' +
-      '<div class="stack">' + (pickRows || '<p class="quiet">No match.</p>') + '</div></div></details>';
+      '</div></details>';
 
-    return hqBackNav('audience') +
-      '<h1>Messages</h1><p class="lede">' + (isText ? 'Text' : 'Email') + ' the students you’ve picked. Preview only — this never ' + (isText ? 'texts' : 'sends') + '.</p>' +
+    return '<p class="lede">' + (isText ? 'Text' : 'Email') + ' the students you’ve picked. Preview only — this never ' + (isText ? 'texts' : 'sends') + '.</p>' +
       channelToggle +
-      '<section class="card msg-compose"><div class="split"><h2>Recipients · ' + n + '</h2>' + (n ? '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>' : '') + '</div>' +
+      '<section class="card msg-compose"><div class="split"><h2>Recipients · ' + n + '</h2>' + (n ? '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>' : '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>') + '</div>' +
+      '<label>Search students<input id="aud-query" placeholder="Search students or families" value="' + esc(ui.audQuery) + '"></label>' +
+      '<div class="stack compose-picks">' + (pickRows || '<p class="quiet">No match.</p>') + '</div>' +
       recipientChips +
+      segment +
       composer +
+      composeToolsHtml('msg-body', true) +
+      composePreviewHtml(isText) +
+      templates +
       sendBtn +
-      '<p class="meta">Nothing is sent — delivery is off.</p></section>' +
-      segment;
+      '<p class="meta">Nothing is sent — delivery is off.</p></section>';
+  }
+
+  function composeSamplePerson() {
+    var id = (ui.basket[0] && ui.basket[0].memberId) || '';
+    var row = id ? findPerson(id) : null;
+    if (!row) {
+      row = uiLib.people().filter(function (p) { return p.role !== 'parent'; })[0] || {};
+    }
+    return {
+      id: row.id || id,
+      first: row.first || row.firstName || '',
+      preferred: row.preferred || row.preferredName || '',
+      last: row.last || row.lastName || '',
+      familyLast: row.familyLast == null ? (row.last || row.lastName || '') : row.familyLast,
+      name: ((row.first || '') + ' ' + (row.last || '')).trim() || (ui.basket[0] && ui.basket[0].name) || 'Sample student',
+    };
+  }
+
+  function composePeopleFromBasket() {
+    return (ui.basket || []).map(function (b) {
+      var row = findPerson(b.memberId) || {};
+      return {
+        id: b.memberId,
+        first: row.first || row.firstName || '',
+        preferred: row.preferred || row.preferredName || '',
+        last: row.last || row.lastName || '',
+        familyLast: row.familyLast == null ? (row.last || row.lastName || '') : row.familyLast,
+        name: b.name || ((row.first || '') + ' ' + (row.last || '')).trim() || b.memberId,
+      };
+    });
+  }
+
+  function composeToolsHtml(bodyId, withLinks) {
+    if (!window.CrmMessageCompose) return '';
+    return window.CrmMessageCompose.chipsHtml({ bodyId: bodyId, links: withLinks !== false });
+  }
+
+  function composePreviewHtml(isText) {
+    var mergeLib = window.CrmMessageMerge;
+    if (!mergeLib) return '';
+    var sample = composeSamplePerson();
+    var body = mergeLib.renderStaffMessage(ui.msgBody || '', sample);
+    var subject = isText ? null : mergeLib.renderStaffMessage(ui.msgSubject || '', sample);
+    var missing = mergeLib.missingRecipients((ui.msgSubject || '') + '\n' + (ui.msgBody || ''), composePeopleFromBasket());
+    var warn = mergeLib.missingWarning(missing);
+    var previewBody = body.ok ? body.text : (ui.msgBody || '');
+    var previewSubject = subject && subject.ok ? subject.text : (ui.msgSubject || '');
+    return '<div class="compose-preview" id="msg-preview"><strong>Preview · ' + esc(sample.name || 'sample recipient') + '</strong>' +
+      (isText ? '' : '<p class="meta">Subject: ' + esc(previewSubject || '—') + '</p>') +
+      '<p>' + esc(previewBody || 'Write a message to see how it reads.') + '</p></div>' +
+      (warn ? '<p class="compose-warn" id="msg-missing">' + esc(warn) + '</p>' : '');
+  }
+
+  function composeLinkState() {
+    var mergeLib = window.CrmMessageMerge;
+    var events = mergeLib ? mergeLib.upcomingEventLinks(catalogEvents(), store.today, function (id) {
+      return uiLib.school(id).name;
+    }) : [];
+    return {
+      open: !!ui.composeLinkOpen,
+      query: ui.composeLinkQuery || '',
+      school: ui.composeLinkSchool || 'all',
+      schools: (data.schools || []).map(function (row) { return [row.id, row.name]; }),
+      events: events,
+      plans: mergeLib ? mergeLib.MEMBERSHIP_SIGNUP_LINKS : [],
+    };
+  }
+
+  function composeSheet() {
+    if (!ui.composeOpen) return '';
+    return '<div class="sheet compose-sheet" data-compose="sheet"><button type="button" class="sheet-back" data-act="compose-close" aria-label="Close compose"></button>' +
+      '<div class="panel" role="dialog" aria-modal="true" aria-label="Quick Compose">' +
+      '<div class="split compose-sheet-head"><h2>Quick Compose</h2><button type="button" class="sheet-close" data-act="compose-close">' + uiLib.icon('x') + ' Close</button></div>' +
+      composeFormHtml('sheet') +
+      '</div></div>';
+  }
+
+  function audienceView() {
+    return composeFormHtml('page');
   }
 
   /* ---------------------------------------------------------------------- *
@@ -6419,6 +6706,7 @@
       '<section class="card review-compose"><h2>The ask</h2>' +
       '<div class="review-channels"><span class="meta">Channel</span><div class="chips">' + channelChips + '</div></div>' +
       '<label>Message<textarea id="review-message" rows="3" placeholder="Hi {{first}}, would you leave us a quick Google review? {{link}}">' + esc(ui.reviewMessage) + '</textarea></label>' +
+      composeToolsHtml('review-message', true) +
       '<p class="meta">Leave blank for the default ask. <code>{{link}}</code> becomes the member’s own school review link.</p>' +
       '<button type="button" class="big primary" data-act="review-resolve">Preview recipients</button></section>' +
       previewCard;
@@ -7404,7 +7692,7 @@
     if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.audPreview = audResolveSample(); render(); return; }
     var scope = store.schoolScope || 'all';
     var filter = {
-      location: scope === 'all' ? 'all' : scope,
+      location: (ui.audSchool && ui.audSchool !== 'all') ? ui.audSchool : (scope === 'all' ? 'all' : scope),
       programs: ui.audProgram === 'all' ? [] : [ui.audProgram],
       ranks: ui.audRank === 'all' ? [] : [ui.audRank],
       ageMin: ui.audAgeMin ? Number(ui.audAgeMin) : null,
@@ -7451,7 +7739,41 @@
     if (!body) { toast('bad', 'Write a message first.'); return; }
     if (!isText && !(ui.msgSubject || '').trim()) { toast('bad', 'Add a subject first.'); return; }
     var verb = isText ? 'text' : 'email';
-    toast('ok', 'Preview: would ' + verb + ' ' + n + ' recipient' + (n === 1 ? '' : 's') + '. Delivery is off — nothing was sent.');
+    var mergeLib = window.CrmMessageMerge;
+    var people = composePeopleFromBasket();
+    var template = (isText ? '' : (ui.msgSubject || '') + '\n') + body;
+    var missing = mergeLib ? mergeLib.missingRecipients(template, people) : [];
+    var ready = n - missing.length;
+    if (!ready) {
+      toast('bad', mergeLib ? mergeLib.missingWarning(missing) : 'A recipient is missing a name.');
+      render();
+      return;
+    }
+    var held = missing.length ? (' ' + missing.length + ' held back for a missing name.') : '';
+    var sample = people.filter(function (p) { return !missing.some(function (m) { return m.id === p.id; }); })[0] || composeSamplePerson();
+    var rendered = mergeLib ? mergeLib.renderStaffMessage(body, sample) : { text: body };
+    toast('ok', 'Preview: would ' + verb + ' ' + ready + ' recipient' + (ready === 1 ? '' : 's') + '. Sample: ' + rendered.text + held + ' Delivery is off — nothing was sent.');
+    render();
+  }
+
+  function insertComposeToken(token, fallbackId) {
+    captureMsgDraft();
+    var draft = document.getElementById('staff-draft');
+    if (draft) ui.draft = draft.value;
+    var review = document.getElementById('review-message');
+    if (review) ui.reviewMessage = review.value;
+    var field = window.CrmMessageCompose ? window.CrmMessageCompose.insertInto(fallbackId, token) : null;
+    if (field) {
+      if (field.id === 'msg-body') ui.msgBody = field.value;
+      if (field.id === 'msg-subject') ui.msgSubject = field.value;
+      if (field.id === 'staff-draft') ui.draft = field.value;
+      if (field.id === 'review-message') ui.reviewMessage = field.value;
+      ui.composeFocusId = field.id;
+      try { ui.composeCursor = field.selectionStart; } catch (err) { ui.composeCursor = field.value.length; }
+    } else if (fallbackId === 'msg-body' || !fallbackId) {
+      ui.msgBody = (ui.msgBody || '') + token;
+    }
+    ui.holdScroll = true;
     render();
   }
 
@@ -7473,8 +7795,7 @@
       });
       ui.audChannel = action === 'sms' ? 'sms' : 'email';
       ui.audPreview = null;
-      ui.peopleView = 'audience';
-      try { history.replaceState(null, '', '#'); } catch (err) { /* ignore */ }
+      ui.composeOpen = true;
       toast('ok', n + ' ' + noun + ' added to the recipient basket. Preview only — nothing is sent.');
       render();
       return;
@@ -7659,6 +7980,10 @@
           pullAdmin();
           try { history.replaceState(null, '', '#settings'); } catch (err) { /* file preview */ }
         }
+        else if (pv === 'audience') {
+          openMessagesHub('compose');
+          return;
+        }
         render();
         return;
       }
@@ -7819,6 +8144,91 @@
       return;
     }
     if (act === 'aud-channel') { captureMsgDraft(); ui.audChannel = el.getAttribute('data-channel') === 'sms' ? 'sms' : 'email'; render(); return; }
+    if (act === 'compose-open') { openQuickCompose(); return; }
+    if (act === 'compose-close') { closeQuickCompose(); return; }
+    if (act === 'compose-member') {
+      var memberId = el.getAttribute('data-id');
+      var member = findPerson(memberId);
+      var memberName = member ? (((member.first || member.firstName || '') + ' ' + (member.last || member.lastName || '')).trim() || memberId) : memberId;
+      openQuickCompose({
+        channel: el.getAttribute('data-channel') === 'email' ? 'email' : 'sms',
+        replace: true,
+        recipients: [{ memberId: memberId, name: memberName }],
+      });
+      return;
+    }
+    if (act === 'compose-class') {
+      var classRow = classById(el.getAttribute('data-id'));
+      openQuickCompose({
+        channel: el.getAttribute('data-channel') === 'email' ? 'email' : 'sms',
+        replace: true,
+        recipients: classRow ? classRecipientRows(classRow) : [],
+      });
+      return;
+    }
+    if (act === 'compose-template') {
+      captureMsgDraft();
+      var picked = data.templates.filter(function (row) { return row.id === el.getAttribute('data-id'); })[0];
+      if (picked) ui.msgBody = picked.body;
+      ui.holdScroll = true;
+      render();
+      return;
+    }
+    if (act === 'compose-insert-tag') {
+      insertComposeToken(el.getAttribute('data-token') || '{first}', el.getAttribute('data-body') || 'msg-body');
+      return;
+    }
+    if (act === 'compose-link-open') {
+      captureMsgDraft();
+      ui.composeLinkOpen = true;
+      ui.holdScroll = true;
+      render();
+      return;
+    }
+    if (act === 'compose-link-close') {
+      ui.composeLinkOpen = false;
+      ui.holdScroll = true;
+      render();
+      return;
+    }
+    if (act === 'compose-link-school') {
+      ui.composeLinkSchool = el.getAttribute('data-id') || 'all';
+      ui.holdScroll = true;
+      render();
+      return;
+    }
+    if (act === 'compose-insert-link') {
+      var channel = (ui.audChannel === 'email' || (document.getElementById('msg-subject'))) ? (ui.audChannel === 'sms' ? 'sms' : 'email') : 'sms';
+      if (document.getElementById('review-message') && !document.getElementById('msg-body')) channel = (ui.reviewChannel === 'sms') ? 'sms' : 'email';
+      if (document.getElementById('staff-draft') && !document.getElementById('msg-body')) channel = 'sms';
+      var linkText = window.CrmMessageMerge
+        ? window.CrmMessageMerge.insertLinkText({ name: el.getAttribute('data-name') || 'Sign up', url: el.getAttribute('data-url') || '' }, channel)
+        : (el.getAttribute('data-url') || '');
+      ui.composeLinkOpen = false;
+      insertComposeToken(linkText, 'msg-body');
+      return;
+    }
+    if (act === 'compose-merge') {
+      insertComposeToken('{first}', 'msg-body');
+      return;
+    }
+    if (act === 'aud-school') { captureMsgDraft(); ui.audSchool = el.getAttribute('data-id') || 'all'; ui.audPreview = null; ui.holdScroll = true; render(); return; }
+    if (act === 'aud-program') { captureMsgDraft(); ui.audProgram = el.getAttribute('data-id') || 'all'; ui.audPreview = null; ui.holdScroll = true; render(); return; }
+    if (act === 'aud-rank') { captureMsgDraft(); ui.audRank = el.getAttribute('data-id') || 'all'; ui.audPreview = null; ui.holdScroll = true; render(); return; }
+    if (act === 'aud-age') {
+      captureMsgDraft();
+      var agePick = el.getAttribute('data-id') || 'all';
+      if (agePick === 'all') { ui.audAgeMin = ''; ui.audAgeMax = ''; }
+      else {
+        var ageBits = agePick.split('-');
+        ui.audAgeMin = ageBits[0] || '';
+        ui.audAgeMax = ageBits[1] || '';
+      }
+      ui.audPreview = null;
+      ui.holdScroll = true;
+      render();
+      return;
+    }
     if (act === 'roster-bulk') { rosterBulk(el.getAttribute('data-action')); return; }
     if (act === 'aud-basket') { audBasketToggle(el.getAttribute('data-id'), el.getAttribute('data-name')); return; }
     if (act === 'aud-basket-clear') { ui.basket = []; ui.audPreview = null; ui.reviewPreview = null; ui.msgBody = ''; ui.msgSubject = ''; render(); return; }
@@ -8021,6 +8431,7 @@
       };
       if (ui.tab === 'people' && ui.peopleView === 'pipeline') ui.peopleView = 'members';
       if (ui.tab === 'people' && ui.peopleView === 'metrics') tabHash.people = '#metrics';
+      if (ui.tab === 'inbox') ui.inboxView = 'compose';
       if (tabHash[ui.tab]) {
         try { history.replaceState(null, '', tabHash[ui.tab]); } catch (err) { /* file preview */ }
       }
@@ -8117,6 +8528,16 @@
     if (act === 'life-open') { ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-cancel') { ui.lifeForm = ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-submit') { lifecycleSubmit(el.getAttribute('data-kind') || ''); return; }
+    if (act === 'hold-save' || act === 'hold-edit') { lifecycleSubmit('freeze'); return; }
+    if (act === 'hold-resume') { lifecycleSubmit('resume'); return; }
+    if (act === 'hold-cancel-scheduled') {
+      var cancelWho = findPerson(ui.drawer);
+      if (cancelWho) cancelWho.membershipHold = null;
+      toast('ok', 'Scheduled hold cancelled in this preview. Nothing was charged.');
+      ui.lifeForm = '';
+      render();
+      return;
+    }
     if (act === 'cancel-decide') { decideCancel(el.getAttribute('data-id'), el.getAttribute('data-decision')); return; }
     if (act === 'pay-edit') { ui.editPay = true; render(); return; }
     if (act === 'pay-save') { savePay(); return; }
@@ -8293,6 +8714,15 @@
     if (act === 'reply') {
       var text = (document.getElementById('staff-draft').value || '').trim();
       if (!text) { toast('bad', 'Write a reply first.'); return; }
+      if (window.CrmMessageMerge) {
+        var replyPerson = composeSamplePerson();
+        var renderedReply = window.CrmMessageMerge.renderStaffMessage(text, replyPerson);
+        if (!renderedReply.ok) {
+          toast('bad', window.CrmMessageMerge.missingWarning([{ id: replyPerson.id || 'sample', name: replyPerson.name || 'this family', missing: renderedReply.missing }]));
+          return;
+        }
+        text = renderedReply.text;
+      }
       store.messages.push({ id: 'm' + Date.now(), author: 'studio', body: text, readByFamily: false, readByStaff: true });
       ui.draft = '';
       save();
@@ -8309,8 +8739,11 @@
       return;
     }
     if (act === 'inbox-view') {
-      ui.inboxView = el.getAttribute('data-view') === 'history' ? 'history' : 'family';
+      var nextInbox = el.getAttribute('data-view') || 'family';
+      ui.inboxView = (nextInbox === 'history' || nextInbox === 'system' || nextInbox === 'compose') ? nextInbox : 'family';
       if (ui.inboxView === 'history') pullHistory();
+      var inboxHash = ui.inboxView === 'family' ? '#inbox' : (ui.inboxView === 'history' ? '#messages-history' : (ui.inboxView === 'system' ? '#messages-system' : '#messages'));
+      try { history.replaceState(null, '', inboxHash); } catch (err) { /* file preview */ }
       render();
       return;
     }
@@ -9263,6 +9696,10 @@
     });
   }
 
+  document.getElementById('app').addEventListener('mousedown', function (event) {
+    var btn = event.target && event.target.closest && event.target.closest('[data-act="compose-insert-tag"], [data-act="compose-insert-link"], [data-act="compose-link-open"]');
+    if (btn) event.preventDefault();
+  });
   document.getElementById('app').addEventListener('click', onClick);
   document.getElementById('app').addEventListener('dragstart', function (event) {
     var card = event.target.closest('[data-drag]');
@@ -9404,13 +9841,65 @@
       var ab = document.getElementById('aud-query');
       if (ab) { ab.focus(); ab.setSelectionRange(ab.value.length, ab.value.length); }
     }
-    if (event.target.id === 'msg-body') ui.msgBody = event.target.value;
+    if (event.target.id && String(event.target.id).indexOf('hold-') === 0) { paintHoldPreview(); return; }
+    if (event.target.id === 'msg-body') {
+      ui.msgBody = event.target.value;
+      var countEl = document.getElementById('msg-count');
+      if (countEl && ui.audChannel === 'sms' && window.CrmMessageMerge) {
+        countEl.textContent = window.CrmMessageMerge.smsCountLabel(ui.msgBody, composeSamplePerson());
+      }
+      var previewEl = document.getElementById('msg-preview');
+      if (previewEl && window.CrmMessageMerge) {
+        var sampleNow = composeSamplePerson();
+        var renderedNow = window.CrmMessageMerge.renderStaffMessage(ui.msgBody, sampleNow);
+        var p = previewEl.querySelector('p:last-child');
+        if (p) p.textContent = renderedNow.ok ? renderedNow.text : ui.msgBody;
+      }
+    }
+    if (event.target.id === 'compose-link-query') {
+      ui.composeLinkQuery = event.target.value;
+      ui.holdScroll = true;
+      render();
+      var lq = document.getElementById('compose-link-query');
+      if (lq) { lq.focus(); lq.setSelectionRange(lq.value.length, lq.value.length); }
+    }
     if (event.target.id === 'msg-subject') ui.msgSubject = event.target.value;
     if (event.target.id === 'ask-q' || event.target.id === 'metrics-q') ui.askText = event.target.value;
     if (event.target.id === 'quiz-person') ui.quizPerson = event.target.value;
     if (window.CrmHousehold && event.target.closest && event.target.closest('#hh-card')) window.CrmHousehold.typed();
   });
+  function paintHoldPreview() {
+    if (!window.CrmHoldSheet) return;
+    var holdEnd = document.getElementById('hold-end');
+    var holdInd = document.getElementById('hold-indefinite');
+    if (holdEnd && holdInd) holdEnd.disabled = !!holdInd.checked;
+    var holdRead = window.CrmHoldSheet.read(document);
+    ui.holdDraft = {
+      startOn: holdRead.startOn, endOn: holdRead.endOn, indefinite: holdRead.indefinite,
+      billingMode: holdRead.billingMode, feeDollars: (holdRead.holdFeeCents / 100).toFixed(2),
+      applyCredit: holdRead.applyCredit, extendMembership: holdRead.extendMembership,
+      removeBookings: holdRead.removeBookingsInWindow, reason: holdRead.reason,
+    };
+    var whoHold = findPerson(ui.drawer);
+    var card = document.getElementById('hold-preview');
+    if (!card) return;
+    card.outerHTML = window.CrmHoldSheet.previewHtml(window.CrmHoldSheet.preview({
+      startOn: holdRead.startOn,
+      endOn: holdRead.endOn,
+      indefinite: holdRead.indefinite,
+      billingMode: holdRead.billingMode,
+      amountCents: whoHold && whoHold.planCents ? whoHold.planCents : 20900,
+      cycle: 'monthly',
+      nextBillOn: rules.addDays(store.today, 30),
+      paidThroughOn: store.today,
+      holdFeeCents: holdRead.holdFeeCents,
+      applyCredit: holdRead.applyCredit,
+      extendMembership: holdRead.extendMembership,
+      bookingsInWindow: holdRead.removeBookingsInWindow ? 1 : 0,
+    }));
+  }
   document.getElementById('app').addEventListener('change', function (event) {
+    if (event.target.id && String(event.target.id).indexOf('hold-') === 0) { paintHoldPreview(); return; }
     var staffAct = event.target.getAttribute && event.target.getAttribute('data-act');
     if (staffAct === 'staff-field') {
       staffDraft()[event.target.getAttribute('data-key')] = event.target.value;
@@ -9643,6 +10132,22 @@
       render();
       return;
     }
+    if (!ui.cmdOpen && !ui.composeOpen && !typing && (key === 'c' || key === 'C') && !meta) {
+      event.preventDefault();
+      openQuickCompose();
+      return;
+    }
+    if (ui.composeLinkOpen && key === 'Escape') {
+      event.preventDefault();
+      ui.composeLinkOpen = false;
+      render();
+      return;
+    }
+    if (ui.composeOpen && key === 'Escape') {
+      event.preventDefault();
+      closeQuickCompose();
+      return;
+    }
     if (key === 'Enter' && event.target && event.target.id === 'checkin-q') {
       event.preventDefault();
       var q = (ui.checkinQuery || '').trim().toLowerCase();
@@ -9732,7 +10237,17 @@
     }
     if (hash === '#schedule') { ui.tab = 'schedule'; ui.moreOpen = false; render(); return; }
     if (hash === '#events') { ui.tab = 'events'; ui.moreOpen = false; render(); return; }
-    if (hash === '#inbox' || hash === '#messages') { ui.tab = 'inbox'; ui.moreOpen = false; render(); return; }
+    if (hash === '#inbox' || hash === '#messages' || hash === '#compose' || hash === '#audience' || hash === '#messages-history' || hash === '#messages-system') {
+      ui.tab = 'inbox';
+      ui.moreOpen = false;
+      if (hash === '#inbox') ui.inboxView = 'family';
+      else if (hash === '#messages-history') ui.inboxView = 'history';
+      else if (hash === '#messages-system') ui.inboxView = 'system';
+      else ui.inboxView = 'compose';
+      if (ui.inboxView === 'history') pullHistory();
+      render();
+      return;
+    }
     if (hash === '#billing' || hash === '#money' || hash === '#transactions' || hash === '#transactions-refund') {
       ui.tab = 'money';
       ui.moneyView = hash === '#transactions' || hash === '#transactions-refund' ? 'transactions' : (ui.moneyView || 'billing');

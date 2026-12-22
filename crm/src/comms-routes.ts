@@ -194,12 +194,18 @@ function eventFrom(body: Record<string, any>, locationId: string): TriggerEvent 
 
 function mergeFrom(body: Record<string, any>, member: any, settings: LocationAutomationSettings): MergeContext {
   const given = body.context && typeof body.context === 'object' ? body.context : {};
-  const first = String(given.first_name || member?.first_name || '');
-  const last = String(given.last_name || member?.last_name || '');
+  const first = String(given.first_name || given.first || member?.preferred_name || member?.first_name || '');
+  const last = String(given.last_name || given.last || member?.last_name || '');
+  const familyLast = String(given.family_last_name || given.family_last || member?.guardian_last_name || member?.family_last_name || '');
   const parent = String(given.parent_first_name || member?.parent_first_name || '');
   const guardian = String(given.guardian_name || [member?.parent_first_name, member?.guardian_last_name].filter(Boolean).join(' '));
   return {
     first_name: sanitizePublicTemplate(first),
+    last_name: sanitizePublicTemplate(last),
+    family_last_name: sanitizePublicTemplate(familyLast),
+    first: sanitizePublicTemplate(first),
+    last: sanitizePublicTemplate(last),
+    family_last: sanitizePublicTemplate(familyLast),
     parent_first_name: sanitizePublicTemplate(parent),
     name: sanitizePublicTemplate(String(given.name || first)),
     email: sanitizePublicTemplate(String(given.email || member?.email || '')),

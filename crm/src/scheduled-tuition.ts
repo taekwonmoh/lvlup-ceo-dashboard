@@ -31,7 +31,7 @@ export type TuitionMembership = {
 export type TuitionHold = {
   membershipId: string;
   startOn: string;
-  endOn: string;
+  endOn: string | null;
   status: string;
 };
 
@@ -200,7 +200,7 @@ function held(holds: TuitionHold[], membershipId: string, day: string) {
     hold.membershipId === membershipId
     && HOLD_SKIPS.has(hold.status)
     && hold.startOn <= day
-    && hold.endOn >= day
+    && (hold.endOn == null || hold.endOn >= day)
   ));
 }
 
