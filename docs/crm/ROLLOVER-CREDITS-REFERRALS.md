@@ -70,7 +70,7 @@ Migration `020_referral_bonus_months.sql` (Supabase name `20261128000020_referra
 | Table | Role |
 |---|---|
 | `referral_programs` | Per school, or a brand default when `location_id` is null. `bonus_months` defaults to 1. `yearly_cap` is optional. `confirm_wait_days` defaults to 0. `active` can turn the program off. |
-| `referral_codes` | The existing share code. The member link is `/v1/public/trials?ref=CODE`. |
+| `referral_codes` | The existing share code. The member link is `https://lvlupma.com/book?ref=CODE`. |
 | `referrals` | Same table. New statuses are `trial`, `first_class`, `signed_up`, `confirmed`, `rejected`, and `expired`. `trial_booked` still means trial, and `converted` still means signed up. |
 | `referral_rewards` | One row per bonus month. Status is `pending`, `applied`, or `reversed`. Applied rows store the billing period. |
 

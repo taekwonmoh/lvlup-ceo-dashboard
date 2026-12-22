@@ -104,7 +104,7 @@
     tuitionNote: 'Belt testing is included with tuition.',
     referralCard: {
       code: 'SAMPLE8K',
-      shareUrl: '/v1/public/trials?ref=SAMPLE8K',
+      shareUrl: 'https://lvlupma.com/book?ref=SAMPLE8K',
       earned: 1,
       pending: 1,
       applied: 1,
