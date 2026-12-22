@@ -128,7 +128,7 @@ export type EmailSettings = ReturnType<typeof emailSettings>;
 /** Waunakee GymDesk booking values, as the sample for one school. */
 export function bookingSettings(locationId: string) {
   if (!isGymLocationId(locationId)) throw new CrmError(404, 'not_found', 'Unknown school.');
-  return {
+  const row = {
     ...stamp(locationId),
     applyMembershipAccess: true,
     rosterOnlyNeedsActiveMembership: false,
@@ -137,9 +137,12 @@ export function bookingSettings(locationId: string) {
     requireCardOnFileEnabled: false,
     allowMemberCancel: true,
     cancelNoticeHours: 0.2,
+    cancelNoticeUnit: 'hours' as 'hours' | 'days',
+    cancelNoticeValue: 0.2,
     classTemplateCancelCutoffMin: 120,
     limitFutureBooking: false,
-    bookingCutoffHours: 0,
+    daysInAdvance: 14 as number | null,
+    bookingCutoffHours: 0 as number | null,
     allowBookAfterStart: false,
     chargeLateCancelFee: false,
     chargeLateCancelFeeEnabled: false,
@@ -172,6 +175,50 @@ export function bookingSettings(locationId: string) {
       dashboardNewBookings: true,
     },
   };
+  applySchoolBookingParity(locationId, row);
+  return row;
+}
+
+function applySchoolBookingParity(locationId: string, row: Record<string, any>): void {
+  if (locationId === 'verona' || locationId === 'deforest') {
+    row.disableOverdueBookings = true;
+    row.bookingCutoffHours = null;
+    row.allowBookAfterStart = true;
+  }
+  if (locationId === 'eastmad') {
+    row.disableOverdueBookings = true;
+    row.allowBookAfterStart = true;
+    row.membersSeeWhoBooked = false;
+  }
+  if (locationId === 'goninjaW' || locationId === 'goninjaV') {
+    row.applyMembershipAccess = false;
+    row.disableOverdueBookings = false;
+    row.allowMemberCancel = false;
+    row.cancelNoticeHours = 72;
+    row.cancelNoticeUnit = 'days';
+    row.cancelNoticeValue = 3;
+    row.daysInAdvance = null;
+    row.bookingCutoffHours = 0;
+    row.allowBookAfterStart = true;
+    row.requireDocumentSignature = true;
+    row.notifications.confirmationAudience = 'To everyone';
+  }
+  if (locationId === 'goninjaW') {
+    row.requireCardOnFile = true;
+    row.membersSeeWhoBooked = false;
+    row.showBookingCountPublic = true;
+    row.autoCheckInAtStart = false;
+    row.allowRecurringBookings = true;
+    row.notifications.reminderDayPrior = true;
+  }
+  if (locationId === 'goninjaV') {
+    row.requireCardOnFile = false;
+    row.membersSeeWhoBooked = true;
+    row.showBookingCountPublic = false;
+    row.autoCheckInAtStart = true;
+    row.allowRecurringBookings = false;
+    row.notifications.reminderDayPrior = false;
+  }
 }
 
 /** Waunakee GymDesk membership values, plus a sample expiring list for one school. */
@@ -415,13 +462,27 @@ function assertLocked(body: Record<string, unknown>, key: string, expected: bool
 
 function cleanHours(value: unknown, integer: boolean): number {
   const n = typeof value === 'number' ? value : Number(String(value ?? '').trim());
-  if (!Number.isFinite(n) || n < 0 || n > 168) {
-    throw new CrmError(400, 'bad_field', 'Enter a number of hours from 0 to 168.');
+  if (!Number.isFinite(n) || n < 0 || n > 720) {
+    throw new CrmError(400, 'bad_field', 'Enter a number of hours from 0 to 720.');
   }
   if (integer && Math.round(n) !== n) {
     throw new CrmError(400, 'bad_field', 'Booking cutoff is a whole number of hours.');
   }
   return integer ? n : Math.round(n * 10) / 10;
+}
+
+function cleanCutoffHours(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  return cleanHours(value, true);
+}
+
+function cleanDaysInAdvance(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  const n = typeof value === 'number' ? value : Number(String(value).trim());
+  if (!Number.isFinite(n) || n < 0 || n > 365 || Math.round(n) !== n) {
+    throw new CrmError(400, 'bad_field', 'Days in advance is a whole number from 0 to 365.');
+  }
+  return n;
 }
 
 function cleanMinutes(value: unknown): number {
@@ -482,8 +543,20 @@ export function applyBookingPatch(locationId: string, body: Record<string, unkno
   if (input.requireDocumentSignature !== undefined) next.requireDocumentSignature = input.requireDocumentSignature === true;
   if (input.deductSessionOnNoShow !== undefined) next.deductSessionOnNoShow = input.deductSessionOnNoShow === true;
   if (input.leadStatusBooked !== undefined) next.leadStatusBooked = input.leadStatusBooked === true;
+  if (input.cancelNoticeUnit !== undefined) {
+    const unit = String(input.cancelNoticeUnit);
+    if (unit !== 'hours' && unit !== 'days') throw new CrmError(400, 'bad_field', 'Notice is hours or days.');
+    next.cancelNoticeUnit = unit;
+  }
+  if (input.cancelNoticeValue !== undefined) next.cancelNoticeValue = cleanHours(input.cancelNoticeValue, next.cancelNoticeUnit === 'days');
   if (input.cancelNoticeHours !== undefined) next.cancelNoticeHours = cleanHours(input.cancelNoticeHours, false);
-  if (input.bookingCutoffHours !== undefined) next.bookingCutoffHours = cleanHours(input.bookingCutoffHours, true);
+  if (input.cancelNoticeValue !== undefined || input.cancelNoticeUnit !== undefined) {
+    next.cancelNoticeHours = next.cancelNoticeUnit === 'days' ? next.cancelNoticeValue * 24 : next.cancelNoticeValue;
+  } else if (input.cancelNoticeHours !== undefined) {
+    next.cancelNoticeValue = next.cancelNoticeUnit === 'days' ? next.cancelNoticeHours / 24 : next.cancelNoticeHours;
+  }
+  if (input.daysInAdvance !== undefined) next.daysInAdvance = cleanDaysInAdvance(input.daysInAdvance);
+  if (input.bookingCutoffHours !== undefined) next.bookingCutoffHours = cleanCutoffHours(input.bookingCutoffHours);
   if (input.cancellationCopy !== undefined) next.notifications.cancellationCopy = input.cancellationCopy === true;
   if (input.reminderDayPrior !== undefined) next.notifications.reminderDayPrior = input.reminderDayPrior === true;
   if (input.reminderHoursPrior !== undefined) next.notifications.reminderHoursPrior = input.reminderHoursPrior === true;

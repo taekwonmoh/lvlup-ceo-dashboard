@@ -276,7 +276,7 @@ test('a gated-on patch is echoed and the next read is still the sample', () => {
   const stored = listBookingSettings(ADMIN, 'verona', ON);
   assert.equal((stored.body as any).settings.cancelNoticeHours, 0.2);
   assert.equal((stored.body as any).settings.allowMemberCancel, true);
-  assert.equal((stored.body as any).settings.bookingCutoffHours, 0);
+  assert.equal((stored.body as any).settings.bookingCutoffHours, null);
 });
 
 test('billing-phase rows, template cutoffs, and messaging cannot be turned on', () => {
@@ -382,7 +382,7 @@ test('the bookings and membership pages show the GymDesk rows and leave saves of
   assert.match(bookings, /Dashboard notifications for new bookings/);
   assert.match(bookings, /Email and the staff dashboard only/);
   assert.match(bookings, /not in this phase/);
-  assert.match(bookings, /disabled title="Enable writes to save/);
+  assert.match(bookings, /disabled title="Connect live data to save/);
   assert.equal(bookings.includes('Apply notice period'), false);
   assert.equal(bookings.includes('Label still being confirmed'), false);
   assert.equal(bookings.toLowerCase().includes(linkScheme(['t', 'e', 'l'])), false);

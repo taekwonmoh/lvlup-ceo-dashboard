@@ -43,6 +43,12 @@ import {
 } from './schedule-booking.ts';
 import { canOverrideRegistrationBlock, enforceRegistration, getRegistrationEligibility } from './registration-eligibility.ts';
 import { assertUuid } from './query.ts';
+import {
+  assertBookingWindow,
+  assertCancelWindow,
+  loadSchoolBookingSettings,
+  sessionWindowFromRow,
+} from './booking-settings.ts';
 
 export type Db = {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount: number | null }>;
@@ -332,6 +338,8 @@ export async function handlePlatform(input: {
   if (method === 'POST' && parts[1] === 'sessions' && parts[3] === 'bookings') {
     const session = await pool.query(`select * from class_sessions where id = $1`, [parts[2]]);
     if (!session.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+    const bookingSettings = await loadSchoolBookingSettings(pool, String(session.rows[0].location_id));
+    assertBookingWindow(bookingSettings, sessionWindowFromRow(session.rows[0]), now, actor);
     const memberIds: string[] = body.memberIds || (body.memberId ? [body.memberId] : []);
     const results = [];
     for (const memberId of memberIds) {
@@ -375,12 +383,17 @@ export async function handlePlatform(input: {
 
   if (method === 'POST' && parts[1] === 'bookings' && parts[3] === 'cancel') {
     const booking = await pool.query(
-      `select b.id, b.status, b.session_id, b.member_id, m.family_id
-       from bookings b join members m on m.id = b.member_id where b.id = $1`,
+      `select b.id, b.status, b.session_id, b.member_id, m.family_id, s.location_id, s.starts_at, s.cancel_cutoff_min
+       from bookings b
+       join members m on m.id = b.member_id
+       join class_sessions s on s.id = b.session_id
+       where b.id = $1`,
       [parts[2]],
     );
     if (!booking.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
     if (role === 'family' && !actor.familyIds.includes(booking.rows[0].family_id)) throw new CrmError(404, 'not_found', 'Not found.');
+    const bookingSettings = await loadSchoolBookingSettings(pool, String(booking.rows[0].location_id));
+    assertCancelWindow(bookingSettings, sessionWindowFromRow(booking.rows[0]), now, actor);
     const wasBooked = booking.rows[0].status === 'booked';
     await pool.query(`update bookings set status = 'cancelled' where id = $1`, [parts[2]]);
     let promoted = null;

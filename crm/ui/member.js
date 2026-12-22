@@ -375,7 +375,45 @@
     });
   }
 
+  function chicagoParts(iso) {
+    try {
+      var dt = new Date(iso);
+      var date = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(dt);
+      var time = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Chicago', hour: '2-digit', minute: '2-digit', hour12: false }).format(dt);
+      return { date: date, time: time };
+    } catch (err) {
+      return { date: String(iso || '').slice(0, 10), time: '00:00' };
+    }
+  }
+
+  function mapLiveSession(row) {
+    var start = chicagoParts(row.startsAt);
+    var end = chicagoParts(row.endsAt || row.startsAt);
+    var programCode = String(row.program || '');
+    var goninja = String(row.locationId || '').indexOf('goninja') === 0 || programCode === 'goninja';
+    return {
+      id: row.id,
+      date: start.date,
+      time: start.time,
+      dur: 60,
+      title: row.title,
+      program: goninja ? 'Go Ninja' : 'Taekwondo',
+      belts: 'all',
+      locationId: row.locationId,
+      capacity: Number(row.capacity) || 0,
+      booked: Number(row.bookedCount) || 0,
+      waitlist: Number(row.waitlistCount) || 0,
+      status: row.status,
+      live: true,
+    };
+  }
+
   function weekClasses() {
+    if (uiLib.dataMode() === 'live' && ui.liveSessions) {
+      var monday = rules.mondayOf(ui.day);
+      var sunday = rules.addDays(monday, 6);
+      return ui.liveSessions.filter(function (cls) { return cls.date >= monday && cls.date <= sunday; });
+    }
     return rules.classesForWeek(rules.mondayOf(ui.day)).concat(store.duplicated || []);
   }
 
@@ -1210,7 +1248,20 @@
     var monday = rules.mondayOf(ui.day);
     var days = [0, 1, 2, 3, 4, 5].map(function (offset) { return rules.addDays(monday, offset); });
     var rows = weekClasses().filter(function (cls) { return rules.classFits(who, cls) && cls.date === ui.day; });
-    return '<h1>Classes</h1><p class="lede">' + esc(who.first) + ' · ' + esc(who.program) + ' · ' + esc(who.belt) + ' belt. Only classes this membership can book.</p>' +
+    var reservations = '';
+    if (uiLib.dataMode() === 'live' && ui.liveReservations) {
+      var up = ((ui.liveReservations.upcoming && ui.liveReservations.upcoming.bookings) || []).concat((ui.liveReservations.upcoming && ui.liveReservations.upcoming.events) || []);
+      var pastRows = ((ui.liveReservations.past && ui.liveReservations.past.bookings) || []).concat((ui.liveReservations.past && ui.liveReservations.past.events) || []);
+      reservations = '<h2>My reservations</h2>' +
+        (up.length ? up.map(function (row) {
+          return '<div class="card"><strong>' + esc(row.title) + '</strong><div class="meta">' + esc(row.memberName || '') + ' · ' + esc(row.status) + (row.source === 'gymdesk_import' ? ' · GymDesk import' : '') + '</div></div>';
+        }).join('') : '<p class="quiet">No upcoming reservations.</p>') +
+        '<h2>Past</h2>' +
+        (pastRows.length ? pastRows.slice(0, 8).map(function (row) {
+          return '<div class="card"><strong>' + esc(row.title) + '</strong><div class="meta">' + esc(row.memberName || '') + ' · ' + esc(row.status) + '</div></div>';
+        }).join('') : '<p class="quiet">No past reservations.</p>');
+    }
+    return '<h1>Classes</h1><p class="lede">' + esc(who.first) + ' · ' + esc(who.program) + ' · ' + esc(who.belt) + ' belt. Only classes this membership can book.</p>' + reservations +
       '<div class="chips">' + days.map(function (iso) {
         return '<button type="button" class="chip' + (ui.day === iso ? ' on' : '') + '" data-act="day" data-date="' + iso + '">' + esc(rules.prettyDate(iso)) + '</button>';
       }).join('') + '</div>' +
@@ -1346,6 +1397,12 @@
   function portalEvents(who) {
     var school = uiLib.school(who.school);
     var brand = school.brand === 'Go Ninja' ? 'goninja' : 'lvlup';
+    if (uiLib.dataMode() === 'live' && ui.liveEvents) {
+      return ui.liveEvents.filter(function (row) {
+        if (brand === 'goninja') return row.brand === 'goninja' || row.brand === 'lvlup';
+        return row.brand === 'lvlup' || row.showInLvlupMemberPortal === true;
+      });
+    }
     return rules.memberPortalEvents(store.today, brand, store.extraEvents || []);
   }
 
@@ -2158,25 +2215,55 @@ function hostPanel() {
         if (!offer.ok) { toast('bad', offer.message); return; }
       }
       var status = act === 'wait' ? 'waitlist' : 'booked';
-      store.bookings = store.bookings.filter(function (row) { return !(row.classId === classId && row.personId === who.id); });
-      store.bookings.push({ classId: classId, personId: who.id, status: status });
-      save();
-      if (uiLib.dataMode() === 'live' && uiLib.token() && status === 'booked') {
-        uiLib.api('/v1/sessions/' + encodeURIComponent(classId) + '/bookings', {
+      if (uiLib.dataMode() === 'live' && uiLib.token()) {
+        uiLib.api('/v1/class-bookings', {
           method: 'POST',
-          body: { memberId: who.id },
+          body: { sessionId: classId, memberId: who.id },
         }).then(function (res) {
-          if (res.offline) toast('bad', 'Saved on this device. The sandbox API is offline.');
-          else if (!res.ok) toast('ok', 'Saved on this device. The sandbox did not take this class. Nothing was charged.');
-          else toast('ok', 'Booked on the sandbox. Nothing was charged.');
+          if (res.offline) { toast('bad', 'The live API is offline. Nothing was booked.'); return; }
+          if (res.status === 503 || (res.body && res.body.error && res.body.error.code === 'booking_disabled')) {
+            toast('bad', 'Booking is not enabled. Nothing was saved.');
+            return;
+          }
+          if (!res.ok) {
+            toast('bad', (res.body && res.body.error && res.body.error.message) || 'That class could not be booked.');
+            return;
+          }
+          var bookedStatus = res.body && res.body.result === 'waitlist' ? 'waitlist' : 'booked';
+          store.bookings = store.bookings.filter(function (row) { return !(row.classId === classId && row.personId === who.id); });
+          store.bookings.push({ classId: classId, personId: who.id, status: bookedStatus, bookingId: res.body && res.body.id });
+          save();
+          toast('ok', bookedStatus === 'waitlist' ? who.first + ' is on the waitlist.' : 'Booked. ' + who.first + ' is in.');
+          loadLiveReservations();
         });
         return;
       }
+      store.bookings = store.bookings.filter(function (row) { return !(row.classId === classId && row.personId === who.id); });
+      store.bookings.push({ classId: classId, personId: who.id, status: status });
+      save();
       toast('ok', status === 'waitlist' ? who.first + ' is on the waitlist.' : 'Booked. ' + who.first + ' is in.');
       return;
     }
     if (act === 'cancel-book') {
       var id = el.getAttribute('data-id');
+      var mine = bookingFor(id);
+      if (uiLib.dataMode() === 'live' && uiLib.token()) {
+        if (!mine || !mine.bookingId) { toast('bad', 'That booking is not on the live schedule yet.'); return; }
+        uiLib.api('/v1/class-bookings/' + encodeURIComponent(mine.bookingId) + '/cancel', { method: 'POST', body: {} }).then(function (res) {
+          if (res.offline) { toast('bad', 'The live API is offline. Nothing was canceled.'); return; }
+          if (!res.ok) {
+            toast('bad', (res.body && res.body.error && res.body.error.message) || 'That booking could not be canceled.');
+            return;
+          }
+          store.bookings.forEach(function (row) {
+            if (row.classId === id && row.personId === who.id) row.status = 'cancelled';
+          });
+          save();
+          toast('ok', 'Canceled.');
+          loadLiveReservations();
+        });
+        return;
+      }
       var dropping = weekClasses().filter(function (cls) { return cls.id === id; })[0];
       var late = false;
       if (dropping && window.CrmScheduler) {
@@ -2206,6 +2293,24 @@ function hostPanel() {
     if (act === 'cancel-book-for') {
       var cbId = el.getAttribute('data-id');
       var cbMember = el.getAttribute('data-member');
+      var held = bookingForMember(cbId, cbMember);
+      if (uiLib.dataMode() === 'live' && uiLib.token()) {
+        if (!held || !held.bookingId) { toast('bad', 'That booking is not on the live schedule yet.'); return; }
+        uiLib.api('/v1/class-bookings/' + encodeURIComponent(held.bookingId) + '/cancel', { method: 'POST', body: {} }).then(function (res) {
+          if (res.offline) { toast('bad', 'The live API is offline. Nothing was canceled.'); return; }
+          if (!res.ok) {
+            toast('bad', (res.body && res.body.error && res.body.error.message) || 'That booking could not be canceled.');
+            return;
+          }
+          store.bookings.forEach(function (row) {
+            if (row.classId === cbId && row.personId === cbMember && row.status !== 'cancelled') row.status = 'cancelled';
+          });
+          save();
+          toast('ok', 'Canceled.');
+          loadLiveReservations();
+        });
+        return;
+      }
       store.bookings.forEach(function (row) {
         if (row.classId === cbId && row.personId === cbMember && row.status !== 'cancelled') row.status = 'cancelled';
       });
@@ -2218,6 +2323,41 @@ function hostPanel() {
       var fbClass = weekClasses().filter(function (cls) { return cls.id === fbId; })[0];
       if (!fbClass) return;
       var fbPicks = ui.classPick[fbId] || {};
+      var livePickIds = studentsForClass(fbClass).filter(function (member) {
+        return fbPicks[member.id] && !bookingForMember(fbId, member.id);
+      }).map(function (member) { return member.id; });
+      if (uiLib.dataMode() === 'live' && uiLib.token()) {
+        if (!livePickIds.length) { toast('bad', 'Pick at least one person.'); return; }
+        uiLib.api('/v1/family/class-bookings', { method: 'POST', body: { sessionId: fbId, memberIds: livePickIds } }).then(function (res) {
+          if (res.offline) { toast('bad', 'The live API is offline. Nothing was booked.'); return; }
+          if (!res.ok) {
+            toast('bad', (res.body && res.body.error && res.body.error.message) || 'That booking could not be saved.');
+            return;
+          }
+          var booking = res.body && res.body.booking;
+          if (booking && booking.mode === 'preview') {
+            toast('bad', 'Booking is not enabled. Nothing was saved.');
+            return;
+          }
+          (booking && booking.results || []).forEach(function (row) {
+            if (row.result !== 'booked' && row.result !== 'waitlisted') return;
+            store.bookings = store.bookings.filter(function (heldRow) { return !(heldRow.classId === fbId && heldRow.personId === row.memberId); });
+            store.bookings.push({
+              classId: fbId,
+              personId: row.memberId,
+              status: row.result === 'waitlisted' ? 'waitlist' : 'booked',
+              bookingId: row.bookingId,
+            });
+          });
+          ui.classPick[fbId] = {};
+          save();
+          var failed = (booking && booking.results || []).filter(function (row) { return row.result === 'failed' || row.result === 'unavailable'; });
+          if (failed.length) toast('bad', failed[0].message || 'Some members could not be booked.');
+          else toast('ok', ((booking && booking.booked) || 0) + ' booked' + ((booking && booking.waitlisted) ? ', ' + booking.waitlisted + ' on the waitlist' : '') + '.');
+          loadLiveReservations();
+        });
+        return;
+      }
       var booked = 0;
       var waited = 0;
       var blockedCount = 0;
@@ -2233,18 +2373,9 @@ function hostPanel() {
       });
       ui.classPick[fbId] = {};
       save();
-      if (uiLib.dataMode() === 'live' && uiLib.token() && booked + waited > 0) {
-        var liveIds = store.bookings.filter(function (r) { return r.classId === fbId && r.status === 'booked'; }).map(function (r) { return r.personId; });
-        uiLib.api('/v1/family/class-bookings', { method: 'POST', body: { sessionId: fbId, memberIds: liveIds } }).then(function (res) {
-          if (res.offline) toast('bad', 'Saved on this device. The sandbox API is offline.');
-          else if (!res.ok) toast('ok', 'Saved on this device. The sandbox did not take this booking. Nothing was charged.');
-          else toast('ok', 'Booked on the sandbox. Nothing was charged.');
-        });
-      } else {
-        var msg = booked + waited === 0 ? (blockedCount ? 'No one could be booked.' : 'Pick at least one person.')
-          : (booked + ' booked' + (waited ? ', ' + waited + ' on the waitlist' : '') + '.');
-        toast(booked + waited === 0 ? 'bad' : 'ok', msg);
-      }
+      var msg = booked + waited === 0 ? (blockedCount ? 'No one could be booked.' : 'Pick at least one person.')
+        : (booked + ' booked' + (waited ? ', ' + waited + ' on the waitlist' : '') + '.');
+      toast(booked + waited === 0 ? 'bad' : 'ok', msg);
       render();
       return;
     }
@@ -2277,6 +2408,36 @@ function hostPanel() {
       }
       if (!feEvent) return;
       var fePicks = ui.eventPick[feId] || {};
+      var liveEventIds = studentsForEvent(feEvent).filter(function (member) {
+        return fePicks[member.id] && !eventSignedFor(feId, member.id);
+      }).map(function (member) { return member.id; });
+      if (uiLib.dataMode() === 'live' && uiLib.token()) {
+        if (!liveEventIds.length) { toast('bad', 'Pick at least one person.'); return; }
+        if (Number(feEvent.memberPriceCents) > 0) {
+          toast('bad', 'This event has a fee. Registration stays closed while charges are off.');
+          return;
+        }
+        uiLib.api('/v1/family/event-registrations', { method: 'POST', body: { eventId: feId, memberIds: liveEventIds } }).then(function (res) {
+          if (res.offline) { toast('bad', 'The live API is offline. Nothing was registered.'); return; }
+          if (!res.ok) {
+            toast('bad', (res.body && res.body.error && res.body.error.message) || 'That registration could not be saved.');
+            return;
+          }
+          var registration = res.body && res.body.registration;
+          if (!registration || registration.persisted !== true) {
+            toast('bad', 'Event registration is not enabled. Nothing was saved.');
+            return;
+          }
+          liveEventIds.forEach(function (memberId) {
+            store.eventSignups.push({ eventId: feId, personId: memberId });
+          });
+          ui.eventPick[feId] = {};
+          save();
+          toast('ok', liveEventIds.length === 1 ? '1 person is signed up.' : liveEventIds.length + ' people are signed up.');
+          loadLiveReservations();
+        });
+        return;
+      }
       var signed = 0;
       studentsForEvent(feEvent).forEach(function (member) {
         if (!fePicks[member.id] || eventSignedFor(feId, member.id)) return;
@@ -2304,6 +2465,31 @@ function hostPanel() {
     }
     if (act === 'event-go' || act === 'event-off') {
       var eventId = el.getAttribute('data-id');
+      var liveEvent = portalEvents(who).filter(function (e) { return e.id === eventId; })[0];
+      if (uiLib.dataMode() === 'live' && uiLib.token() && act === 'event-go') {
+        if (liveEvent && Number(liveEvent.memberPriceCents) > 0) {
+          toast('bad', 'This event has a fee. Registration stays closed while charges are off.');
+          return;
+        }
+        uiLib.api('/v1/family/event-registrations', { method: 'POST', body: { eventId: eventId, memberIds: [who.id] } }).then(function (res) {
+          if (res.offline) { toast('bad', 'The live API is offline. Nothing was registered.'); return; }
+          if (!res.ok) {
+            toast('bad', (res.body && res.body.error && res.body.error.message) || 'That registration could not be saved.');
+            return;
+          }
+          var registration = res.body && res.body.registration;
+          if (!registration || registration.persisted !== true) {
+            toast('bad', 'Event registration is not enabled. Nothing was saved.');
+            return;
+          }
+          store.eventSignups = store.eventSignups.filter(function (row) { return !(row.eventId === eventId && row.personId === who.id); });
+          store.eventSignups.push({ eventId: eventId, personId: who.id });
+          save();
+          toast('ok', who.first + ' is signed up.');
+          loadLiveReservations();
+        });
+        return;
+      }
       store.eventSignups = store.eventSignups.filter(function (row) { return !(row.eventId === eventId && row.personId === who.id); });
       if (act === 'event-go') store.eventSignups.push({ eventId: eventId, personId: who.id });
       save();
@@ -2655,6 +2841,70 @@ function hostPanel() {
     toast('ok', page ? 'Party booked. The guest RSVP page is ready.' : 'Party booked. That time is now taken.');
   }
 
+  function applyLiveReservations(body) {
+    if (!body) return;
+    var upcoming = (body.upcoming && body.upcoming.bookings) || [];
+    var past = (body.past && body.past.bookings) || [];
+    store.bookings = upcoming.concat(past).map(function (row) {
+      return {
+        classId: row.sessionId,
+        personId: row.memberId,
+        status: row.status === 'waitlist' ? 'waitlist' : (row.status === 'cancelled' ? 'cancelled' : row.status),
+        bookingId: row.id,
+        source: row.source || null,
+      };
+    });
+    var eventsUp = (body.upcoming && body.upcoming.events) || [];
+    store.eventSignups = eventsUp.filter(function (row) { return row.status !== 'cancelled'; }).map(function (row) {
+      return { eventId: row.eventId, personId: row.memberId, registrationId: row.id, source: row.source || null };
+    });
+    ui.liveReservations = body;
+    save();
+  }
+
+  function loadLiveReservations() {
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) return;
+    uiLib.api('/v1/family/reservations').then(function (res) {
+      if (res.ok && res.body) {
+        applyLiveReservations(res.body);
+        render();
+      }
+    });
+  }
+
+  function loadLiveScheduleAndEvents() {
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) return;
+    var from = rules.addDays(store.today, -7);
+    var to = rules.addDays(store.today, 21);
+    uiLib.api('/v1/family/schedule?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to)).then(function (res) {
+      if (res.ok && res.body && res.body.sessions) {
+        ui.liveSessions = res.body.sessions.map(mapLiveSession);
+        render();
+      }
+    });
+    uiLib.api('/v1/family/events').then(function (res) {
+      if (res.ok && res.body && res.body.events) {
+        ui.liveEvents = res.body.events.map(function (row) {
+          return {
+            id: row.id,
+            title: row.title || row.name,
+            date: row.date,
+            endDate: row.endDate,
+            time: row.time,
+            locationId: row.locationId,
+            brand: row.brand,
+            eventType: row.eventType,
+            type: row.eventType,
+            blurb: row.blurb || '',
+            memberPriceCents: row.memberPriceCents || 0,
+          };
+        });
+        render();
+      }
+    });
+    loadLiveReservations();
+  }
+
   function pullLive() {
     if (uiLib.dataMode() !== 'live') {
       ui.liveNote = '';
@@ -2664,6 +2914,9 @@ function hostPanel() {
       ui.practice = null;
       ui.practiceFor = '';
       ui.practiceLoading = false;
+      ui.liveSessions = null;
+      ui.liveEvents = null;
+      ui.liveReservations = null;
       return;
     }
     ui.liveNote = 'Connecting to the live sandbox…';
@@ -2718,6 +2971,7 @@ function hostPanel() {
       });
     });
     if (!uiLib.token()) return;
+    loadLiveScheduleAndEvents();
     // Real referral invites for this family (masked contacts + reward state).
     uiLib.api('/v1/referrals/invites').then(function (res) {
       if (res.ok && res.body && res.body.invites) { ui.referLive = res.body; render(); }

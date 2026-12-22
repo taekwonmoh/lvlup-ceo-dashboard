@@ -56,6 +56,12 @@ test('registrations occurrence uniqueness is migration 153', () => {
   assert.equal(names.includes('153_registrations_occurrence_unique.sql'), true);
 });
 
+test('booking settings GymDesk parity is migration 155', () => {
+  const names = sqlNames(migrationsDir);
+  assert.equal(names.includes('155_booking_settings_gymdesk_parity.sql'), true);
+  assert.equal(names.includes('154_membership_holds_proration.sql'), true);
+});
+
 test('the grandfathered duplicate groups are exactly those four numbers', () => {
   assert.deepEqual(Object.keys(GRANDFATHERED_DUPLICATE_FILES).sort(), ['016', '017', '025', '026']);
 });

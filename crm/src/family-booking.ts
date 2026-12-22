@@ -55,12 +55,29 @@ import {
 } from './events-public.ts';
 import { priceLabel } from './event-links.ts';
 import { validateEventFormData, readCustomFields } from './event-custom-fields.ts';
+import {
+  assertBookingWindow,
+  loadSchoolBookingSettings,
+  sessionWindowFromRow,
+} from './booking-settings.ts';
 
-export type FamilyBookingEnv = BookingEnv & { EVENT_PUBLIC_BOOKING_ENABLED?: string };
+export type FamilyBookingEnv = BookingEnv & {
+  EVENT_PUBLIC_BOOKING_ENABLED?: string;
+  EVENT_REGISTRATION_ENABLED?: string;
+  BILLING_CHARGES_ENABLED?: string;
+};
 
 /** The live-event flag, read the same way as every other gate: on only for '1'. */
 export function eventRegistrationEnabled(env: FamilyBookingEnv | null | undefined): boolean {
-  return env?.EVENT_PUBLIC_BOOKING_ENABLED === '1';
+  return env?.EVENT_PUBLIC_BOOKING_ENABLED === '1' || env?.EVENT_REGISTRATION_ENABLED === '1';
+}
+
+export function familyEventWriteEnabled(env: FamilyBookingEnv | null | undefined): boolean {
+  return env?.EVENT_REGISTRATION_ENABLED === '1';
+}
+
+export function billingChargesEnabled(env: FamilyBookingEnv | null | undefined): boolean {
+  return env?.BILLING_CHARGES_ENABLED === '1';
 }
 
 // ---------------------------------------------------------------------------
@@ -303,6 +320,9 @@ function classOutcomeFromError(member: FamilyMember, err: unknown): ClassMemberO
     if (err.code === 'past_due' || err.code === 'no_payment_method' || err.code === 'override_reason_required') {
       return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: err.message, charged: false };
     }
+    if (err.code === 'booking_too_far' || err.code === 'booking_cutoff' || err.code === 'booking_closed' || err.code === 'membership_frozen') {
+      return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: err.message, charged: false };
+    }
     return { memberId: member.id, memberName: name, result: 'failed', bookingId: null, message: err.message, charged: false };
   }
   throw err; // a non-CrmError (e.g. a real DB fault) is not a per-member outcome.
@@ -324,6 +344,10 @@ export async function bookFamilyForClass(
   const sessionId = assertUuid(String(input.sessionId == null ? '' : input.sessionId));
   const members = await resolveFamilySelection(pool, actor, input.memberIds);
   const session = await loadSession(pool, sessionId);
+  const bookingSettings = await loadSchoolBookingSettings(pool, String(session.location_id));
+  if (session.starts_at) {
+    assertBookingWindow(bookingSettings, sessionWindowFromRow(session as unknown as Record<string, unknown>), new Date(), actor);
+  }
 
   // Gate OFF — a read-only preview, no writes, no charge.
   if (!bookingEnabled(env ?? undefined)) {
@@ -394,12 +418,12 @@ export type EventMemberOutcome = {
 };
 
 export type FamilyEventResult = {
-  mode: 'preview';
+  mode: 'live' | 'preview';
   enabled: boolean;
   eventId: string;
   name: string;
   tierId: string | null;
-  persisted: false;
+  persisted: boolean;
   charged: false;
   registered: number;
   waitlisted: number;
@@ -573,13 +597,45 @@ export async function registerFamilyForEvent(
 
   const registered = results.filter(r => r.result === 'registered').length;
   const subtotalCents = results.reduce((sum, r) => sum + r.priceCents, 0);
+
+  let persisted = false;
+  if (familyEventWriteEnabled(env) && priceCents > 0 && !billingChargesEnabled(env)) {
+    throw new CrmError(
+      409,
+      'charges_disabled',
+      'This event has a fee. Registration stays closed while charges are off.',
+    );
+  }
+  if (familyEventWriteEnabled(env) && priceCents === 0) {
+    for (const row of results) {
+      const member = members.find(m => m.id === row.memberId);
+      if (!member) continue;
+      const already = await pool.query(
+        `select id from event_registrations
+         where event_id = $1 and member_id = $2 and status <> 'cancelled' limit 1`,
+        [event.id, member.id],
+      );
+      if (already.rowCount) continue;
+      const status = row.result === 'waitlisted' ? 'waitlisted' : 'registered';
+      await pool.query(
+        `insert into event_registrations (event_id, member_id, family_id, status)
+         values ($1, $2, $3, $4)`,
+        [event.id, member.id, member.familyId, status],
+      );
+      if (status === 'registered') {
+        await pool.query(`update events set registered = coalesce(registered, 0) + 1 where id = $1`, [event.id]);
+      }
+    }
+    persisted = true;
+  }
+
   return {
-    mode: 'preview',
+    mode: persisted ? 'live' : 'preview',
     enabled: eventRegistrationEnabled(env),
     eventId: event.id,
     name: event.name,
     tierId,
-    persisted: false,
+    persisted,
     charged: false,
     registered,
     waitlisted: results.length - registered,
@@ -590,27 +646,237 @@ export async function registerFamilyForEvent(
   };
 }
 
+function iso(value: unknown): string | null {
+  if (value == null) return null;
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString();
+  const text = String(value);
+  return text || null;
+}
+
+function dayOf(value: unknown): string | null {
+  const text = iso(value);
+  return text ? text.slice(0, 10) : null;
+}
+
+function isUpcoming(when: string | null, today: string): boolean {
+  if (!when) return true;
+  return when.slice(0, 10) >= today;
+}
+
+export async function listFamilyReservations(
+  pool: SqlPool,
+  actor: Actor | null,
+  now = new Date(),
+): Promise<Record<string, unknown>> {
+  const family = requireFamilyActor(actor);
+  const members = await loadHouseholdMembers(pool, family);
+  const ids = members.map(m => m.id);
+  const today = chicagoToday(now);
+  const empty = {
+    upcoming: { bookings: [] as unknown[], events: [] as unknown[] },
+    past: { bookings: [] as unknown[], events: [] as unknown[] },
+    charges: false as const,
+  };
+  if (!ids.length) return empty;
+
+  const bookingRows = await pool.query(
+    `select b.id, b.session_id, b.member_id, b.status, b.source,
+            s.title, s.starts_at, s.ends_at, s.location_id,
+            m.first_name, m.last_name
+       from bookings b
+       join class_sessions s on s.id = b.session_id
+       join members m on m.id = b.member_id
+      where b.member_id = any($1::uuid[])
+        and b.status in ('booked', 'waitlist', 'cancelled', 'late_cancel', 'no_show')
+      order by s.starts_at, b.id`,
+    [ids],
+  );
+  const eventRows = await pool.query(
+    `select r.id, r.event_id, r.member_id, r.status, r.source,
+            e.name, e.starts_on, e.ends_on, e.start_time, e.end_time, e.location_id,
+            m.first_name, m.last_name
+       from event_registrations r
+       join events e on e.id = r.event_id
+       join members m on m.id = r.member_id
+      where r.member_id = any($1::uuid[])
+        and r.status in ('registered', 'waitlisted', 'cancelled')
+      order by e.starts_on nulls last, r.id`,
+    [ids],
+  );
+
+  const bookings = bookingRows.rows.map(row => {
+    const startsAt = iso(row.starts_at);
+    const status = String(row.status || '');
+    return {
+      kind: 'class' as const,
+      id: String(row.id),
+      sessionId: String(row.session_id),
+      memberId: String(row.member_id),
+      memberName: `${row.first_name || ''} ${row.last_name || ''}`.trim(),
+      title: String(row.title || ''),
+      startsAt,
+      endsAt: iso(row.ends_at),
+      locationId: String(row.location_id || ''),
+      status,
+      waitlisted: status === 'waitlist',
+      confirmed: status === 'booked',
+      source: row.source == null ? null : String(row.source),
+      when: isUpcoming(startsAt, today) ? 'upcoming' : 'past',
+    };
+  });
+  const events = eventRows.rows.map(row => {
+    const startsOn = dayOf(row.starts_on);
+    const status = String(row.status || '');
+    return {
+      kind: 'event' as const,
+      id: String(row.id),
+      eventId: String(row.event_id),
+      memberId: String(row.member_id),
+      memberName: `${row.first_name || ''} ${row.last_name || ''}`.trim(),
+      title: String(row.name || ''),
+      startsOn,
+      endsOn: dayOf(row.ends_on),
+      startTime: row.start_time == null ? null : String(row.start_time),
+      endTime: row.end_time == null ? null : String(row.end_time),
+      locationId: row.location_id == null ? null : String(row.location_id),
+      status,
+      waitlisted: status === 'waitlisted',
+      confirmed: status === 'registered',
+      source: row.source == null ? null : String(row.source),
+      when: isUpcoming(startsOn, today) ? 'upcoming' : 'past',
+    };
+  });
+
+  return {
+    upcoming: {
+      bookings: bookings.filter(row => row.when === 'upcoming' && row.status !== 'cancelled'),
+      events: events.filter(row => row.when === 'upcoming' && row.status !== 'cancelled'),
+    },
+    past: {
+      bookings: bookings.filter(row => row.when === 'past' || row.status === 'cancelled'),
+      events: events.filter(row => row.when === 'past' || row.status === 'cancelled'),
+    },
+    charges: false as const,
+  };
+}
+
+export async function listFamilySchedule(
+  pool: SqlPool,
+  actor: Actor | null,
+  search: URLSearchParams,
+  now = new Date(),
+): Promise<Record<string, unknown>> {
+  const family = requireFamilyActor(actor);
+  const members = await loadHouseholdMembers(pool, family);
+  const schools = [...new Set(members.map(m => m.locationId).filter(Boolean))];
+  const today = chicagoToday(now);
+  const from = search.get('from') || today;
+  const to = search.get('to') || today;
+  if (!schools.length) return { from, to, sessions: [], charges: false };
+  const rows = await pool.query(
+    `select s.id, s.location_id, s.title, s.starts_at, s.ends_at, s.capacity, s.waitlist_capacity, s.status, s.program,
+            (select count(*)::int from bookings b where b.session_id = s.id and b.status = 'booked') as booked_count,
+            (select count(*)::int from bookings b where b.session_id = s.id and b.status = 'waitlist') as waitlist_count
+       from class_sessions s
+      where s.location_id = any($1::text[])
+        and s.status = 'scheduled'
+        and (s.starts_at at time zone 'America/Chicago')::date between $2::date and $3::date
+      order by s.starts_at, s.title`,
+    [schools, from, to],
+  );
+  return {
+    from,
+    to,
+    sessions: rows.rows.map(row => ({
+      id: String(row.id),
+      locationId: String(row.location_id),
+      title: String(row.title || ''),
+      startsAt: iso(row.starts_at),
+      endsAt: iso(row.ends_at),
+      capacity: Number(row.capacity || 0),
+      waitlistCapacity: Number(row.waitlist_capacity || 0),
+      bookedCount: Number(row.booked_count || 0),
+      waitlistCount: Number(row.waitlist_count || 0),
+      status: String(row.status || ''),
+      program: row.program == null ? null : String(row.program),
+    })),
+    charges: false as const,
+  };
+}
+
+export async function listFamilyEvents(
+  pool: SqlPool,
+  actor: Actor | null,
+): Promise<Record<string, unknown>> {
+  requireFamilyActor(actor);
+  const rows = await pool.query(
+    `select id, slug, name, brand, location_id, event_type, starts_on, ends_on,
+            start_time, end_time, description, capacity, registered,
+            member_price_cents, non_member_price_cents, published
+       from events
+      where published = true
+      order by starts_on nulls last, name`,
+  );
+  return {
+    events: rows.rows.map(row => ({
+      id: String(row.id),
+      slug: row.slug == null ? null : String(row.slug),
+      title: String(row.name || ''),
+      name: String(row.name || ''),
+      brand: row.brand === 'goninja' ? 'goninja' : 'lvlup',
+      locationId: row.location_id == null ? null : String(row.location_id),
+      eventType: String(row.event_type || 'other'),
+      date: dayOf(row.starts_on),
+      endDate: dayOf(row.ends_on),
+      time: row.start_time == null ? null : String(row.start_time),
+      endTime: row.end_time == null ? null : String(row.end_time),
+      blurb: row.description == null ? '' : String(row.description),
+      capacity: row.capacity == null ? null : Number(row.capacity),
+      registered: Number(row.registered || 0),
+      memberPriceCents: Number(row.member_price_cents || 0),
+      nonMemberPriceCents: Number(row.non_member_price_cents || 0),
+    })),
+    charges: false as const,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Dispatcher — authenticated family routes. Additive.
+//   GET  /v1/family/reservations
+//   GET  /v1/family/schedule
+//   GET  /v1/family/events
 //   POST /v1/family/class-bookings      { sessionId, memberIds }
 //   POST /v1/family/event-registrations { eventId, memberIds, tier? }
 // ---------------------------------------------------------------------------
 
 export function isFamilyBookingPath(method: string, parts: string[]): boolean {
-  if (method !== 'POST' || parts[0] !== 'v1' || parts[1] !== 'family') return false;
-  return parts.length === 3 && (parts[2] === 'class-bookings' || parts[2] === 'event-registrations');
+  if (parts[0] !== 'v1' || parts[1] !== 'family' || parts.length !== 3) return false;
+  if (method === 'GET') return parts[2] === 'reservations' || parts[2] === 'schedule' || parts[2] === 'events';
+  if (method !== 'POST') return false;
+  return parts[2] === 'class-bookings' || parts[2] === 'event-registrations';
 }
 
 export async function handleFamilyBooking(input: {
   method: string;
   parts: string[];
+  search?: URLSearchParams;
   body: Record<string, unknown>;
   actor: Actor | null;
   pool: SqlPool;
   env: FamilyBookingEnv;
 }): Promise<{ status: number; body: unknown }> {
-  const { parts, body, actor, pool, env } = input;
+  const { method, parts, body, actor, pool, env } = input;
+  const search = input.search || new URLSearchParams();
   try {
+    if (method === 'GET' && parts[2] === 'reservations') {
+      return { status: 200, body: await listFamilyReservations(pool, actor) };
+    }
+    if (method === 'GET' && parts[2] === 'schedule') {
+      return { status: 200, body: await listFamilySchedule(pool, actor, search) };
+    }
+    if (method === 'GET' && parts[2] === 'events') {
+      return { status: 200, body: await listFamilyEvents(pool, actor) };
+    }
     if (parts[2] === 'class-bookings') {
       const result = await bookFamilyForClass(pool, env, {
         actor,
