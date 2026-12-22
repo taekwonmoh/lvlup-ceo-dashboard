@@ -1,16 +1,16 @@
 /* Class pulse. Separate from the HQ home tiles. */
 .class-pulse h1 { margin-bottom: 8px; }
 .class-pulse-banner {
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  color: #1e3a8a;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  color: #111827;
   border-radius: 14px;
   padding: 12px 14px;
   margin: 0 0 14px;
   font-size: 14px;
   line-height: 1.4;
 }
-.class-pulse-banner strong { color: #1e3a8a; }
+.class-pulse-banner strong { color: #111827; }
 .class-pulse-views { margin-bottom: 8px; }
 .class-pulse-date {
   display: flex;
@@ -45,7 +45,7 @@ body[data-app="member"] .class-pulse-date .big {
   color: inherit;
   cursor: pointer;
 }
-.class-pulse-class.on { border-color: #2563eb; box-shadow: inset 0 0 0 1px #2563eb; background: #f8fbff; }
+.class-pulse-class.on { border-color: #0058f8; box-shadow: inset 0 0 0 1px #0058f8; background: #ffffff; }
 .class-pulse-class strong, .class-pulse-saved strong { display: block; }
 .class-pulse-class small, .class-pulse-saved span { display: block; color: var(--muted); font-size: 13px; line-height: 1.35; }
 .class-pulse-check {
