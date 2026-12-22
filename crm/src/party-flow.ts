@@ -30,7 +30,8 @@ export const TIP_LINE = 'Tips are appreciated but never expected. You can tip pa
 export const HEADCOUNT_FAQ = 'Every child using the course counts toward the 25 spots. A toddler sibling who stays with a parent and does not use the course does not count. Adults who are only watching do not RSVP and do not sign a waiver.';
 export const SEATING_LINE = 'The party room has two picnic tables and chairs along one wall for cake and gifts. Guests take turns on the course.';
 export const INCLUDED_LINE = "What's Included: 20 participating ninjas, up to 25 total including the birthday child. Each additional guest over 20 is $5. Private ninja course, a dedicated party host, the party room, setup, and cleanup.";
-export const PERKS_LINE = 'Birthday Ninja Perks: The birthday child gets a free Go Ninja headband and a pair of grip socks.';
+export const PERKS_LINE = "We'll give the birthday ninja a FREE pair of Go Ninja grip socks and a Go Ninja headband. You'll also receive a 20% discount on Go Ninja merchandise on the day of the party — just let us know when you arrive if you'd like to shop!";
+export const INVITATION_LINK = 'https://drive.google.com/file/d/1JPCpdfl21qi1rNHj__8EYjV3h9IHda1M/view?usp=drivesdk';
 export const CANCEL_POLICY_LINE = 'Cancellation policy: Cancel with 21 or more days notice for a full refund. Cancellations under 21 days have a $100 cancellation fee.';
 export const TIP_PERCENTS = [10, 15, 20] as const;
 
@@ -769,7 +770,7 @@ function messageFields(booking: FlowBooking, shareUrl: string): Record<string, s
     guestDropoff: GUEST_DROPOFF_LINE,
     included: INCLUDED_LINE,
     perks: PERKS_LINE,
-    invitationLink: booking.publicUrl || shareUrl,
+    invitationLink: INVITATION_LINK,
     cancelPolicy: CANCEL_POLICY_LINE,
   };
 }

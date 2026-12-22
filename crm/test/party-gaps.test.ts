@@ -14,6 +14,7 @@ import {
   DROPOFF_LINE,
   GUEST_DROPOFF_LINE,
   INCLUDED_LINE,
+  INVITATION_LINK,
   PERKS_LINE,
   SEATING_LINE,
   TIP_LINE,
@@ -90,7 +91,11 @@ test('Go Ninja confirmation and guest RSVP copy include the required sections', 
   assert.match(mail.text, /\$5/);
   assert.match(mail.text, /Birthday Ninja Perks/);
   assert.match(mail.text, /headband/);
+  assert.match(mail.text, /20% discount on Go Ninja merchandise/);
   assert.match(mail.text, /Invitation download/);
+  assert.equal(mail.text.includes(INVITATION_LINK), true);
+  assert.equal(mail.text.includes('Invitation download:\n' + INVITATION_LINK), true);
+  assert.equal(mail.text.includes('Invitation download:\n' + opened.shareUrl), false);
   assert.match(mail.text, /21 or more days/);
   assert.match(mail.text, /\$100 cancellation fee/);
   assert.match(mail.text, /picnic tables and chairs along one wall/);
@@ -119,7 +124,13 @@ test('Go Ninja confirmation and guest RSVP copy include the required sections', 
   assert.equal(DROPOFF_LINE.includes('do not arrive more than 15 minutes early'), true);
   assert.equal(GUEST_DROPOFF_LINE.includes('do not need a parent/guardian to stay for check-in'), true);
   assert.equal(INCLUDED_LINE.includes('$5'), true);
-  assert.equal(PERKS_LINE.includes('Birthday Ninja Perks'), true);
+  assert.equal(PERKS_LINE.includes('20% discount on Go Ninja merchandise'), true);
+  assert.equal(PERKS_LINE.includes('FREE pair of Go Ninja grip socks'), true);
+  assert.equal(INVITATION_LINK, 'https://drive.google.com/file/d/1JPCpdfl21qi1rNHj__8EYjV3h9IHda1M/view?usp=drivesdk');
+  const sql158 = readFileSync(join(root, '../migrations/158_goninja_party_perks_and_invite_link.sql'), 'utf8');
+  assert.match(sql158, /enabled = false/);
+  assert.match(sql158, /20% discount on Go Ninja merchandise/);
+  assert.equal(sql158.includes('Do not apply this file to a live database'), true);
   assert.equal(CANCEL_POLICY_LINE.includes('$100'), true);
   const saved = submitGuestRsvp(store, opened.booking.slug, {
     parentName: 'Alex Sample',
