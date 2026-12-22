@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>Host list</title>
 <!--
-  Private host list. The token is the sample preview token, not a live secret.
+  Private host list. Sample data unless ?api= or ?testApi= points at a permitted CRM origin.
   See docs/crm/PARTIES.md.
 -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -19,6 +19,7 @@
 <body data-app="party-host">
 <div id="app"></div>
 <noscript><p>Turn on JavaScript to open the host list.</p></noscript>
+<script src="../ui/staff-env.js"></script>
 <script src="../ui/qr.js"></script>
 <script src="../ui/parties.js"></script>
 <script src="../ui/party-page.js"></script>

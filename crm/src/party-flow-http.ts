@@ -58,6 +58,8 @@ export async function expireHeldSlots(db: Queryable) {
           select 1 from party_bookings b
            where b.slot_id = s.id
              and b.payment_status = 'paid'
+             and coalesce(b.status, 'booked') not in ('cancelled', 'canceled')
+             and coalesce(b.flow_state, 'booked') <> 'canceled'
         )`);
 }
 
@@ -109,16 +111,22 @@ async function persist(db: Queryable, store: PartyStore, booking: FlowBooking) {
             child_name = $5, child_age = $6, host_email = $7, public_url = $8, short_url = $9,
             short_alias = $10, short_status = $11, sandbox_txn_id = $12, slug = $13,
             assigned_staff_name = $14, details_complete = $15, host_phone = $16, held_at = $17,
-            refund_status = $18, refund_txn_id = $19
+            refund_status = $18, refund_txn_id = $19, status = $20
       where booking_key = $1`,
     [
-      booking.bookingKey, JSON.stringify(booking), booking.state === 'rsvp_open' || booking.state === 'paid' ? booking.state : 'booked',
+      booking.bookingKey, JSON.stringify(booking), persistedFlowState(booking.state),
       booking.paymentStatus === 'refunded' ? 'paid' : booking.paymentStatus,
       (booking.childFirst + ' ' + booking.childLast).trim(), booking.childAge, booking.hostEmail,
       booking.publicUrl || null, booking.shortUrl, booking.shortAlias || null, booking.shortStatus || null,
       booking.sandboxTxnId || null, booking.slug || null, booking.assignedStaffName, Boolean(booking.childFirst),
       booking.hostPhone || '', booking.heldAt || null, booking.refundStatus || '', booking.refundTxnId || null,
+      booking.state === 'canceled' ? 'canceled' : 'booked',
     ]);
+}
+
+function persistedFlowState(state: FlowBooking['state']): string {
+  if (state === 'rsvp_open' || state === 'paid' || state === 'canceled') return state;
+  return 'booked';
 }
 
 async function rosterFromDb(db: Queryable, store: PartyStore, locationId: string, date: string) {

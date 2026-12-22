@@ -224,8 +224,13 @@ test('confirmation, reminders, and thank-you are templates and stay unsent', asy
   assert.match(mail.text, /10:45 AM/);
   assert.match(mail.text, new RegExp(TIP_LINE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   assert.match(mail.text, /25 spots/);
-  assert.match(mail.text, /party room/);
-  assert.match(mail.text, /Verona lot/);
+  assert.match(mail.text, /picnic tables/);
+  assert.match(mail.text, /striped Go Ninja zone/);
+  assert.match(mail.text, /What's Included/);
+  assert.match(mail.text, /Birthday Ninja Perks/);
+  assert.match(mail.text, /do not arrive more than 15 minutes early/);
+  assert.equal(mail.text.includes('come back to this page'), false);
+  assert.match(mail.text, /\nhttps?:\/\/[^\n]+\n/);
   assert.equal(mail.text.includes('/v1/'), false);
   assert.equal(PHONE_LINK.test(mail.text), false);
   assert.equal(messagesEnabled({}), false);

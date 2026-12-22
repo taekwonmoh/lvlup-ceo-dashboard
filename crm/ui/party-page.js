@@ -1,18 +1,119 @@
-/* Public party RSVP page and the private host page. Sample data only. */
-(function () {
+/* Public party RSVP page and the private host page.
+ * Sample data unless a permitted api origin or ?testApi= is set.
+ * A live API error stays an error.
+ */
+(function (root) {
   var parties = window.CrmParties;
   var params = new URLSearchParams(location.search);
   var mode = document.body.getAttribute('data-app');
   var app = document.getElementById('app');
-  var ui = { error: '', done: null, childName: '', childAge: '', parentName: '', email: '', allergyNote: '', signerName: '', waiverAccepted: false, initials: {}, checks: {}, signMethod: 'drawn' };
+  var ui = { error: '', done: null, childName: '', childAge: '', parentName: '', email: '', allergyNote: '', signerName: '', waiverAccepted: false, initials: {}, checks: {}, signMethod: 'drawn', busy: false };
+  var liveRow = null;
+  var liveError = '';
+
+  function qs(name) { try { return params.get(name) || ''; } catch (err) { return ''; } }
+  function permittedApi(origin) { try { return !!(root.CrmStaffEnv && root.CrmStaffEnv.permitted(origin)); } catch (err) { return false; } }
+
+  function resolvedApi() {
+    var queryApi = qs('api');
+    if (queryApi && permittedApi(queryApi)) return queryApi;
+    try {
+      if (root.CrmStaffEnv && typeof root.CrmStaffEnv.resolve === 'function') {
+        var env = root.CrmStaffEnv.resolve({ mode: 'live', queryApi: queryApi });
+        if (env && env.api && permittedApi(env.api) && (qs('testApi') || root.CrmStaffEnv.testApi())) return env.api;
+      }
+    } catch (err) { /* sample */ }
+    var stored = '';
+    try { stored = root.CrmStaffEnv && root.CrmStaffEnv.testApi ? root.CrmStaffEnv.testApi() : ''; } catch (err) { stored = ''; }
+    if (stored && permittedApi(stored) && (qs('testApi') || stored)) {
+      if (qs('testApi') || qs('api')) return stored;
+    }
+    return '';
+  }
+
+  var api = resolvedApi() || qs('api');
+  var live = !!api && permittedApi(api);
+
+  function readBody(r) {
+    return r.json().then(function (body) {
+      if (!r.ok) {
+        var message = (body && body.error && body.error.message) || 'The party API returned an error.';
+        throw new Error(message);
+      }
+      return body;
+    });
+  }
+  function apiGet(path) { return fetch(api + path).then(readBody); }
+  function apiPost(path, body) {
+    return fetch(api + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) }).then(readBody);
+  }
+
+  function liveGuest(page) {
+    return {
+      id: page.slug,
+      slug: page.slug,
+      brand: page.brand || 'goninja',
+      locationId: page.locationId,
+      date: page.date,
+      time: page.time,
+      when: page.when,
+      schoolName: page.schoolName,
+      childFirst: page.childFirst,
+      childLast: page.childLast || '',
+      childAge: page.age,
+      guestCapacity: page.capacity || 25,
+      spotsLeft: page.spotsLeft,
+      publicUrl: page.publicUrl,
+      fullPolicy: 'waitlist',
+      hostViewDays: 7,
+      guests: [],
+      live: true,
+    };
+  }
+
+  function liveHost(host, token) {
+    var guests = (host.guests || []).map(function (row, i) {
+      return {
+        id: 'live-' + i,
+        childFirst: row.childFirst,
+        childLast: row.childLast || '',
+        age: row.age,
+        status: 'rsvp',
+        waiverAccepted: row.waiver === 'signed' || row.waiver === 'not_required',
+        allergyNote: '',
+        rsvpedAt: new Date().toISOString(),
+      };
+    });
+    return {
+      id: token,
+      slug: host.slug || '',
+      brand: host.brand || 'goninja',
+      locationId: host.locationId,
+      date: host.date,
+      time: host.time,
+      when: host.when,
+      schoolName: host.schoolName,
+      childFirst: host.childFirst || '',
+      childLast: host.childLast || '',
+      guestCapacity: host.capacity || 25,
+      spotsLeft: host.spotsLeft,
+      publicUrl: host.shareUrl,
+      hostToken: token,
+      hostViewDays: 7,
+      guests: guests,
+      live: true,
+    };
+  }
 
   function party() {
+    if (live) return liveRow;
     if (mode === 'party-host') return parties.findToken(params.get('token') || '');
     return parties.findSlug((params.get('slug') || 'averysample').toLowerCase());
   }
 
   function overlay(row) {
     if (!row) return row;
+    if (row.live) return row;
     var extras = [];
     try { extras = JSON.parse(sessionStorage.getItem('lvlupPartyRsvpExtras') || '[]'); } catch (err) { extras = []; }
     var mine = extras.filter(function (item) { return item.partyId === row.id && item.status !== 'cancelled'; });
@@ -66,8 +167,8 @@
         signatureImage: drawn ? lib.padImage() : '',
         consent: true,
         signedAt: new Date().toISOString(),
-        ip: 'sample',
-        userAgent: 'sample',
+        ip: live ? 'live' : 'sample',
+        userAgent: live ? 'live' : 'sample',
         children: [{
           participant: { id: 'guest-' + row.id, name: name, age: Number(data.childAge), minor: true },
           templateCode: 'party_guest',
@@ -85,7 +186,7 @@
     }
   }
 
-  function submit(row, data) {
+  function validate(data) {
     var bits = String(data.childName || '').trim().split(/\s+/);
     if (bits.length < 2) return 'Add the child’s first and last name.';
     var age = String(data.childAge || '').trim();
@@ -99,8 +200,16 @@
     var missingCheck = Object.keys(data.checks || {}).some(function (key) { return data.checks[key] !== true; });
     if (missingInitial) return 'Initial each marked section.';
     if (missingCheck) return 'Check each marked section.';
+    return '';
+  }
+
+  function submitSample(row, data) {
+    var problem = validate(data);
+    if (problem) return problem;
+    var drawn = ui.signMethod !== 'typed';
     var signed = signGuest(row, data, drawn);
     if (signed.error) return signed.error;
+    var bits = String(data.childName || '').trim().split(/\s+/);
     var left = parties.spots(row);
     if (left === 0 && row.fullPolicy === 'contact_host') return 'This party is full. Contact the host to ask about a spot.';
     var status = left === 0 ? 'waitlist' : 'rsvp';
@@ -110,7 +219,7 @@
       token: 'local-' + Date.now(),
       childFirst: bits.slice(0, -1).join(' '),
       childLast: bits[bits.length - 1],
-      age: age,
+      age: String(data.childAge || '').trim(),
       parentName: data.parentName.trim(),
       parentEmail: data.email.trim(),
       allergyNote: String(data.allergyNote || '').trim(),
@@ -134,7 +243,71 @@
     return '';
   }
 
+  function submitLive(row, data) {
+    var problem = validate(data);
+    if (problem) {
+      ui.error = problem;
+      render();
+      return;
+    }
+    var drawn = ui.signMethod !== 'typed';
+    var signed = signGuest(row, data, drawn);
+    if (signed.error) {
+      ui.error = signed.error;
+      render();
+      return;
+    }
+    ui.busy = true;
+    ui.error = '';
+    render();
+    apiPost('/v1/public/party-booking/rsvp/' + encodeURIComponent(row.slug), {
+      parentName: data.parentName,
+      email: data.email,
+      childName: data.childName,
+      childAge: data.childAge,
+      allergyNote: data.allergyNote,
+      waiverAccepted: true,
+      signerName: data.signerName || data.parentName,
+    }).then(function (body) {
+      ui.busy = false;
+      var bits = String(data.childName || '').trim().split(/\s+/);
+      ui.done = {
+        status: 'rsvp',
+        childLabel: bits.slice(0, -1).join(' ') + ' ' + bits[bits.length - 1].charAt(0).toUpperCase() + '.',
+        id: body.guestToken,
+        token: body.guestToken,
+        image: signed.record.signatureImage || '',
+        method: signed.record.method,
+      };
+      return loadLive();
+    }).catch(function (err) {
+      ui.busy = false;
+      ui.error = (err && err.message) || 'The RSVP could not be saved.';
+      render();
+    });
+  }
+
+  function loadLive() {
+    if (!live) { render(); return Promise.resolve(); }
+    var path = mode === 'party-host'
+      ? '/v1/public/party-booking/host/' + encodeURIComponent(qs('token'))
+      : '/v1/public/party-booking/rsvp/' + encodeURIComponent((qs('slug') || '').toLowerCase());
+    return apiGet(path).then(function (body) {
+      liveError = '';
+      liveRow = mode === 'party-host' ? liveHost(body.host || {}, qs('token')) : liveGuest(body.party || {});
+      render();
+    }).catch(function (err) {
+      liveRow = null;
+      liveError = (err && err.message) || 'The party could not be loaded.';
+      render();
+    });
+  }
+
   function render() {
+    if (live && !liveRow) {
+      app.innerHTML = '<article class="event-page"><div class="event-body"><h1>' + (liveError ? 'Party not found' : 'Loading') + '</h1><p>' + (liveError || 'Loading the party…') + '</p></div></article>';
+      return;
+    }
     var row = overlay(party());
     try { document.body.setAttribute('data-brand', row && row.brand === 'goninja' ? 'goninja' : 'lvlup'); } catch (err) { /* visual only */ }
     if (mode === 'party-host') {
@@ -154,8 +327,11 @@
       form.addEventListener('submit', function (event) {
         event.preventDefault();
         var current = overlay(party());
-        ui.error = submit(current, readForm(form));
-        render();
+        if (live) submitLive(current, readForm(form));
+        else {
+          ui.error = submitSample(current, readForm(form));
+          render();
+        }
       });
     }
   }
@@ -191,6 +367,18 @@
     }
     if (act === 'party-edit') { ui.done = null; render(); return; }
     if (act === 'party-cancel' && ui.done) {
+      if (live && ui.done.token) {
+        var slug = (party() || {}).slug || qs('slug');
+        apiPost('/v1/public/party-booking/rsvp/' + encodeURIComponent(slug) + '/' + encodeURIComponent(ui.done.token) + '/cancel', {}).then(function () {
+          ui.done = null;
+          ui.error = '';
+          return loadLive();
+        }).catch(function (err) {
+          ui.error = (err && err.message) || 'The RSVP could not be cancelled.';
+          render();
+        });
+        return;
+      }
       saveExtra({ id: ui.done.id, partyId: (party() || {}).id, status: 'cancelled' });
       ui.done = null;
       ui.error = '';
@@ -198,5 +386,6 @@
     }
   });
 
-  render();
-})();
+  if (live) loadLive();
+  else render();
+})(typeof window !== 'undefined' ? window : this);

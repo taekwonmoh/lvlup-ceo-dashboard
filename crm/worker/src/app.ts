@@ -10,7 +10,7 @@ import { dispatchCrm, unconfiguredPool, type CrmLoaders, type CrmRuntimeEnv, typ
 import { lookupParentByEmail } from '../../src/parent-identity.ts';
 import { actorFromStaffRow, staffAccessLookupEnabled, type StoredAccessRow } from '../../src/staff-access.ts';
 import { createFirebaseVerifier, createGoogleCertProvider, type CertProvider } from './firebase-certs.ts';
-import { isParked, parkedActorAllowed, parkedAllowlist, parkedRequestOpen } from '../../src/parked-access.ts';
+import { isParked, parkedActorAllowed, parkedAllowlist, parkedRequestOpen, parkedStaffAllowlist } from '../../src/parked-access.ts';
 import type { Actor } from '../../src/auth.ts';
 
 export type CrmWorkerEnv = CrmRuntimeEnv & {
@@ -54,7 +54,7 @@ function firebaseVerifier(env: CrmWorkerEnv, pool: pg.Pool, certs?: CertProvider
     // The allowlist grant exists only while this copy is parked. Any other
     // CRM_PARKED value leaves the argument unset, so a verified email cannot
     // become an admin here.
-    parkedAllowlist: isParked(env) ? parkedAllowlist(env.CRM_PARKED_ALLOWLIST) : undefined,
+    parkedAllowlist: isParked(env) ? parkedStaffAllowlist(env.CRM_PARKED_ALLOWLIST) : undefined,
     lookupStaff: staffAccessLookupEnabled(env) ? (email) => lookupStaffAccess(pool, email) : undefined,
   });
 }
@@ -192,7 +192,7 @@ async function parkedStaffDenied(
   deps: WorkerDeps,
   secrets: string[],
 ): Promise<Response | null> {
-  const allow = parkedAllowlist(env.CRM_PARKED_ALLOWLIST);
+  const allow = parkedStaffAllowlist(env.CRM_PARKED_ALLOWLIST);
   if (allow.size === 0) return parkedDenied(secrets);
   const header = request.headers.get('authorization') || '';
   const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
@@ -277,7 +277,7 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
     // Ads intake stays reachable while parked. Those three paths keep their own
     // secret or flag checks and answer 404 or {disabled:true} when they are off.
     // Every other path still requires an allowlisted staff user.
-    if (isParked(env) && !parkedRequestOpen(request.method, url.pathname)) {
+    if (isParked(env) && !parkedRequestOpen(request.method, url.pathname, env)) {
       const denied = await parkedStaffDenied(request, env, pool, deps, secrets);
       if (denied) return withCors(denied, request);
     }

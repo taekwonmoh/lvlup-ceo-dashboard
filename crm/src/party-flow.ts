@@ -23,14 +23,18 @@ export const PARTY_CAPACITY = 25;
 export const HOLD_TTL_MS = 15 * 60 * 1000;
 export const PARTY_SLACK_CHANNEL = 'C0C2K6S0GCT';
 export const SOCKS_LINE = 'Grip socks are required on the course. They are $6 on-site, credit card only. Bare feet and shoes are not allowed on the course.';
-export const DROPOFF_LINE = 'Arrive 15 minutes early to check in. Drop-off is at the front desk.';
+export const DROPOFF_LINE = 'Please do not arrive more than 15 minutes early. Check-in is at the front desk 15 minutes before the party.';
+export const GUEST_DROPOFF_LINE = 'Please do not arrive more than 15 minutes early. Guests who RSVP in advance do not need a parent/guardian to stay for check-in.';
 export const PARTY_PRICE_CENTS = { goninjaW: 29900, goninjaV: 27900 } as const;
-export const TIP_LINE = 'Tipping is appreciated but never expected. You can tip your party host in cash on the day, or come back to this page after the party to add a gratuity.';
+export const TIP_LINE = 'Tips are appreciated but never expected. You can tip party staff in cash, or by credit card on the on-site Square terminal.';
 export const HEADCOUNT_FAQ = 'Every child using the course counts toward the 25 spots. A toddler sibling who stays with a parent and does not use the course does not count. Adults who are only watching do not RSVP and do not sign a waiver.';
-export const SEATING_LINE = 'The party room has tables for cake and gifts. Guests take turns on the course.';
+export const SEATING_LINE = 'The party room has two picnic tables and chairs along one wall for cake and gifts. Guests take turns on the course.';
+export const INCLUDED_LINE = "What's Included: 20 participating ninjas, up to 25 total including the birthday child. Each additional guest over 20 is $5. Private ninja course, a dedicated party host, the party room, setup, and cleanup.";
+export const PERKS_LINE = 'Birthday Ninja Perks: The birthday child gets a free Go Ninja headband and a pair of grip socks.';
+export const CANCEL_POLICY_LINE = 'Cancellation policy: Cancel with 21 or more days notice for a full refund. Cancellations under 21 days have a $100 cancellation fee.';
 export const TIP_PERCENTS = [10, 15, 20] as const;
 
-export type FlowState = 'open' | 'booked' | 'paid' | 'rsvp_open';
+export type FlowState = 'open' | 'booked' | 'paid' | 'rsvp_open' | 'canceled';
 export type ShortStatus = ShortLinkOutcome['status'];
 export type MessageKind = 'confirmation' | 'reminder_7d' | 'reminder_1d' | 'thank_you' | 'rsvp_guest';
 
@@ -148,8 +152,13 @@ export function smsConsentCopy(locationId: string): string {
 }
 
 export function parkingLine(locationId: string): string {
-  const school = locationId === 'goninjaV' ? 'Verona' : 'Waunakee';
-  return `Park in the ${school} lot and use the front door.`;
+  if (locationId === 'goninjaV') {
+    return 'Park in the striped Go Ninja zone at the back of the Verona lot. Use those back-of-lot stalls, then come in the front door.';
+  }
+  if (locationId === 'goninjaW') {
+    return 'Park in the striped Go Ninja zone at the back of the Waunakee lot. Use those back-of-lot stalls, then come in the front door.';
+  }
+  throw new CrmError(400, 'not_goninja', 'Pick a Go Ninja school.');
 }
 
 export function tipPresets(priceCents: number): Array<{ percent: 10 | 15 | 20; amountCents: number }> {
@@ -173,7 +182,7 @@ export function partyRefundRule(): RefundRule {
   };
 }
 
-const PLACEHOLDER = /\{\{(partyName|when|shortLink|school|tipLine|headcountFaq|seating|parking|tipLink|hostLink|address|socks|dropoff)\}\}/g;
+const PLACEHOLDER = /\{\{(partyName|when|shortLink|school|tipLine|headcountFaq|seating|parking|tipLink|hostLink|address|socks|dropoff|guestDropoff|included|perks|invitationLink|cancelPolicy)\}\}/g;
 
 export function defaultTemplate(kind: MessageKind, locationId: string): { subject: string; body: string; enabled: false } {
   const school = schoolLabel(locationId) || 'Go Ninja';
@@ -186,8 +195,18 @@ export function defaultTemplate(kind: MessageKind, locationId: string): { subjec
         '{{when}}',
         '{{address}}',
         '',
-        'Share the RSVP page: {{shortLink}}',
+        'Share the RSVP page:',
+        '{{shortLink}}',
         'See who has RSVP\'d: {{hostLink}}',
+        '',
+        'What\'s Included',
+        '{{included}}',
+        '',
+        'Birthday Ninja Perks',
+        '{{perks}}',
+        '',
+        'Invitation download:',
+        '{{invitationLink}}',
         '',
         '{{headcountFaq}}',
         '',
@@ -198,6 +217,9 @@ export function defaultTemplate(kind: MessageKind, locationId: string): { subjec
         '',
         '{{seating}}',
         '{{parking}}',
+        '',
+        'Cancellation policy',
+        '{{cancelPolicy}}',
       ].join('\n'),
     };
   }
@@ -213,13 +235,13 @@ export function defaultTemplate(kind: MessageKind, locationId: string): { subjec
     return {
       enabled: false,
       subject: 'Thank you from ' + school,
-      body: ['Thank you for celebrating with {{school}}.', '', '{{tipLine}}', '', 'Add a gratuity: {{tipLink}}'].join('\n'),
+      body: ['Thank you for celebrating with {{school}}.', '', '{{tipLine}}'].join('\n'),
     };
   }
   return {
     enabled: false,
     subject: 'You are on the list for {{partyName}}',
-    body: 'You are on the list for {{partyName}} at {{school}}.\n{{when}}\n{{address}}\n\n{{socks}}\n{{dropoff}}\n\nThe RSVP page is {{shortLink}}.',
+    body: 'You are on the list for {{partyName}} at {{school}}.\n{{when}}\n{{address}}\n\n{{socks}}\n{{guestDropoff}}\n\n{{shortLink}}',
   };
 }
 
@@ -402,7 +424,7 @@ export type FlowBooking = {
   bookingKey: string;
   slotId: string;
   locationId: string;
-  state: 'booked' | 'paid' | 'rsvp_open';
+  state: 'booked' | 'paid' | 'rsvp_open' | 'canceled';
   hostFirst: string;
   hostLast: string;
   hostEmail: string;
@@ -744,6 +766,11 @@ function messageFields(booking: FlowBooking, shareUrl: string): Record<string, s
     address: schoolAddress(booking.locationId),
     socks: SOCKS_LINE,
     dropoff: DROPOFF_LINE,
+    guestDropoff: GUEST_DROPOFF_LINE,
+    included: INCLUDED_LINE,
+    perks: PERKS_LINE,
+    invitationLink: booking.publicUrl || shareUrl,
+    cancelPolicy: CANCEL_POLICY_LINE,
   };
 }
 
@@ -1028,6 +1055,13 @@ export function hostPartySnapshot(store: PartyStore, token: string, secret: stri
   const started = partyHasStarted(booking.date, booking.time, now);
   return {
     title: goninjaPartyTitle(booking.twinFirst ? booking.childFirst + ' and ' + booking.twinFirst : booking.childFirst, booking.hostLast),
+    slug: booking.slug,
+    childFirst: booking.childFirst,
+    childLast: booking.childLast,
+    locationId: booking.locationId,
+    brand: 'goninja' as const,
+    date: booking.date,
+    time: booking.time,
     when: prettyPartyWhen(booking.date, booking.time),
     schoolName: schoolLabel(booking.locationId),
     shareUrl: booking.shortUrl || booking.publicUrl,
@@ -1045,6 +1079,7 @@ export function hostPartySnapshot(store: PartyStore, token: string, secret: stri
     } : { available: false, line: TIP_LINE },
     guests: booking.guests.filter(row => row.status !== 'cancelled').map(row => ({
       childFirst: row.childFirst,
+      childLast: row.childLast,
       age: row.age,
       role: row.role,
       countsTowardCap: row.countsTowardCap,
@@ -1176,7 +1211,7 @@ export async function decidePartyChange(
     const slot = findSlot(store, booking.slotId);
     slot.status = 'open';
     slot.heldAt = undefined;
-    booking.state = 'booked';
+    booking.state = 'canceled';
     await refundPartyBooking(store, env, booking.bookingKey, now);
     change.status = 'approved';
     log(booking, 'cancel_approved', 'Cancel approved. The time is open again.', now);
@@ -1290,10 +1325,18 @@ export function publicRsvpPage(store: PartyStore, slug: string) {
   return {
     title: goninjaPartyTitle(booking.twinFirst ? booking.childFirst + ' and ' + booking.twinFirst : booking.childFirst, booking.hostLast),
     headline: guestHeadline(booking.childFirst, booking.twinFirst),
+    slug: booking.slug,
     childFirst: booking.childFirst,
+    childLast: booking.childLast,
+    twinFirst: booking.twinFirst,
     age: booking.childAge,
+    locationId: booking.locationId,
+    brand: 'goninja' as const,
+    date: booking.date,
+    time: booking.time,
     when: prettyPartyWhen(booking.date, booking.time),
     schoolName: schoolLabel(booking.locationId),
+    publicUrl: booking.shortUrl || booking.publicUrl,
     priceLabel: 'Free' as const,
     capacity: PARTY_CAPACITY,
     spotsLeft: Math.max(0, PARTY_CAPACITY - counting),
