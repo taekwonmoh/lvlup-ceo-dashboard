@@ -943,15 +943,41 @@ body[data-app="staff"] .staff-tabs {
   z-index: 30;
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }
-body[data-app="staff"] .staff-tabs .navbtn { min-width: 0; padding-left: 2px; padding-right: 2px; position: relative; }
+body[data-app="staff"] .staff-tabs { overflow: visible; }
+body[data-app="staff"] .staff-tabs .navbtn { min-width: 0; padding-left: 2px; padding-right: 2px; position: relative; overflow: visible; }
 body[data-app="staff"] .staff-tabs .navbtn span { font-size: 10px; line-height: 1.1; letter-spacing: 0; }
+body[data-app="staff"] .nav-ico,
+body[data-app="staff"] .staff-tabs .navbtn .nav-ico {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  align-self: center;
+  line-height: 0;
+  font-size: 0;
+}
 body[data-app="staff"] .nav-badge {
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 16px; height: 16px; padding: 0 4px; margin-left: 4px;
   border-radius: 999px; background: #b45309; color: #fff;
   font-size: 10px; font-weight: 800; line-height: 1;
 }
-body[data-app="staff"] .navbtn .nav-badge { position: absolute; top: 2px; right: 6px; margin: 0; }
+body[data-app="staff"] .nav-ico .nav-badge {
+  position: absolute;
+  top: -5px;
+  right: -8px;
+  margin: 0;
+  z-index: 1;
+  box-shadow: 0 0 0 2px var(--nav-bg);
+  pointer-events: none;
+}
+body[data-app="staff"] .railbtn .nav-ico {
+  margin-right: 10px;
+}
+body[data-app="staff"] .railbtn .nav-ico .nav-badge {
+  box-shadow: 0 0 0 2px var(--bg);
+}
 body[data-app="staff"] .member-stage {
   width: 100%; max-width: 100%; overflow: hidden; margin: 0 0 12px;
   grid-template-columns: repeat(3, minmax(0, 1fr));
