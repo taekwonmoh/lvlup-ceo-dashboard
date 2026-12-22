@@ -45,7 +45,7 @@ export function shareLink(code: string) {
   const clean = normalizeReferralCode(code);
   return {
     sharePath: '/v1/public/trials',
-    shareUrl: '/v1/public/trials?ref=' + encodeURIComponent(clean),
+    shareUrl: 'https://lvlupma.com/book?ref=' + encodeURIComponent(clean),
   };
 }
 

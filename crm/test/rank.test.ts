@@ -161,6 +161,18 @@ function makeMock() {
     const q = sql.toLowerCase().trim();
     if (q === 'begin' || q === 'commit' || q === 'rollback') return empty;
 
+    if (q.includes('from member_belt_status') && q.includes('any(')) {
+      const ids = (params[0] as string[]) || [];
+      const rows = ids.map(id => status.get(String(id))).filter(Boolean).map(s => ({ ...s, member_id: s!.member_id }));
+      return { rows, rowCount: rows.length };
+    }
+    if (q.includes('rank_label') && q.includes('from members')) {
+      const ids = Array.isArray(params[0]) ? params[0] as string[] : [String(params[0])];
+      const rows = ids.filter(id => members.has(String(id))).map(id => ({ id, rank_label: null }));
+      return { rows, rowCount: rows.length };
+    }
+    if (q.includes('from member_rank_events')) return empty;
+    if (q.includes('from legacy_progress')) return empty;
     if (q.startsWith('select') && q.includes('from members where id =')) {
       const m = members.get(String(params[0]));
       return m ? { rows: [{ id: params[0], family_id: m.family_id, location_id: m.location_id }], rowCount: 1 } : empty;
@@ -414,6 +426,9 @@ test('getMemberRank: staff in-school may read; a member with no belt gets an emp
   assert.equal((shell.body as any).system, null);
   assert.equal((shell.body as any).verified, null);
   assert.equal((shell.body as any).pendingRequests.length, 0);
+  assert.equal((shell.body as any).rankName, null);
+  assert.equal((shell.body as any).beltRank, null);
+  assert.notEqual((shell.body as any).rankName, 'White');
   // a member cannot read another member
   await assert.rejects(
     () => getMemberRank(db.pool, memberActor(OTHER), MEMBER),

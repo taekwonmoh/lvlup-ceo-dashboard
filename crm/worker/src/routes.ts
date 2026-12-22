@@ -66,6 +66,7 @@ import { memberBillingSummary, payBalance, updateCardOnFile } from '../../src/me
 import { handleJan1Amounts, isJan1AmountPath } from '../../src/jan1-amounts.ts';
 import { handleTaxReceipts, isTaxReceiptPath } from '../../src/tax.ts';
 import { handleRank, isRankPath } from '../../src/rank.ts';
+import { attachPortalRanks } from '../../src/member-portal-rank.ts';
 import { handleShadowRuns, isShadowBillingPath } from '../../src/shadow-billing.ts';
 import { handleParallelReconcile, isParallelReconcilePath } from '../../src/parallel-reconcile.ts';
 import { handleQboParallel, isQboParallelPath } from '../../src/qbo-parallel.ts';
@@ -553,12 +554,13 @@ function memberView(row: Record<string, unknown>, actor: Actor) {
     lastName: row.last_name,
     status: row.status,
     planName: row.plan_name || null,
+    beltRank: row.beltRank ?? null,
+    rankName: row.rankName ?? null,
+    legacyLevel: row.legacyLevel ?? null,
+    collarLevel: row.collarLevel ?? null,
   };
   if (actor.role === 'member') return base;
-  return {
-    ...base,
-    ataMembershipNumber: row.ata_membership_number || null,
-    gymdeskMemberId: row.gymdesk_member_id || null,
+  const billing = {
     biller: row.biller || null,
     membershipStatus: row.membership_status || null,
     membershipId: row.membership_id || null,
@@ -566,6 +568,13 @@ function memberView(row: Record<string, unknown>, actor: Actor) {
     paidThroughOn: row.paid_through_on || null,
     amountCents: actor.role === 'guardian' || actor.role === 'admin' || actor.canFinance ? row.amount_cents || null : null,
     interval: row.interval || null,
+  };
+  if (actor.role === 'guardian') return { ...base, ...billing };
+  return {
+    ...base,
+    ...billing,
+    ataMembershipNumber: row.ata_membership_number || null,
+    gymdeskMemberId: row.gymdesk_member_id || null,
   };
 }
 
@@ -2394,7 +2403,8 @@ export async function dispatchCrm(input: {
             if (full && (!actor.memberId || actor.role !== 'member' || full.id === actor.memberId)) rows.push(full);
           }
         }
-        return { status: 200, body: { members: rows.map(r => memberView(r, actor)) } };
+        const ranked = await attachPortalRanks(pool, rows);
+        return { status: 200, body: { members: ranked.map(r => memberView(r, actor)) } };
       }
       assertStaff(actor);
       if (locationId && !canSeeLocation(actor, locationId)) {
@@ -2402,7 +2412,8 @@ export async function dispatchCrm(input: {
       }
       const rows = await listMembers(pool, locationId || undefined);
       const visible = actor.role === 'admin' ? rows : rows.filter(r => canSeeLocation(actor, r.location_id));
-      return { status: 200, body: { members: visible.map(r => memberView(r, actor)) } };
+      const ranked = await attachPortalRanks(pool, visible);
+      return { status: 200, body: { members: ranked.map(r => memberView(r, actor)) } };
     }
 
     if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'members' && parts[2]) {
@@ -2414,7 +2425,8 @@ export async function dispatchCrm(input: {
       if (actor.role === 'member' && actor.memberId !== row.id) {
         return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
       }
-      return { status: 200, body: memberView(row, actor) };
+      const [ranked] = await attachPortalRanks(pool, [row]);
+      return { status: 200, body: memberView(ranked, actor) };
     }
 
     if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'families' && parts[2]) {

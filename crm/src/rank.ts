@@ -43,6 +43,7 @@ import { blackBeltCanonical, memberBlackBeltView, syncBlackBeltClock } from './b
 import { findCardPayload } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { emptyPortalRank, loadPortalRanks, portalRankFields, type PortalRank } from './member-portal-rank.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 // ===========================================================================
@@ -430,21 +431,69 @@ function requestView(row: RequestRow) {
 // GET /v1/members/:id/rank — verified rank + self-reported + progression + ETA
 // ===========================================================================
 
+async function portalRankFor(pool: Sql, memberId: string): Promise<PortalRank> {
+  const ranks = await loadPortalRanks(pool, [memberId]);
+  return ranks.get(memberId) || emptyPortalRank();
+}
+
+function rankShell(id: string, portal: PortalRank, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    memberId: id,
+    system: extra.system ?? portal.system,
+    verified: extra.verified ?? (portal.catalog ? rankView(portal.catalog) : null),
+    selfReported: extra.selfReported ?? null,
+    nextRank: extra.nextRank ?? null,
+    projectedTestDate: extra.projectedTestDate ?? null,
+    projectedTestWeeksOut: extra.projectedTestWeeksOut ?? null,
+    stripesEarned: extra.stripesEarned ?? 0,
+    pendingRequests: extra.pendingRequests ?? [],
+    ...extra,
+    ...portalRankFields(portal),
+  };
+}
+
 export async function getMemberRank(pool: SqlPool, actor: Actor, memberId: string): Promise<DispatchResult> {
   const id = assertUuid(memberId);
   const member = await loadMember(pool, id);
   if (!member) throw new CrmError(404, 'not_found', 'Not found.');
   assertMemberVisible(actor, member);
 
+  const portal = await portalRankFor(pool, id);
   const status = await loadStatus(pool, id);
   if (!status) {
-    // No belt established yet (import/staff seeds it). A benign, fully-formed shell.
+    // Imported students often have ranks on member_rank_events / rank_label /
+    // legacy_progress and no member_belt_status row. Fall back to that display
+    // rank so the portal does not invent a White belt.
+    if (portal.catalog && portal.system) {
+      const verifiedIdx = portal.catalog.index;
+      const projected = projectedTestDate(portal.system, verifiedIdx, 0);
+      const next = nextRank(portal.system, verifiedIdx);
+      const pend = await pool.query(
+        `select id, member_id, belt_system, from_rank_key, to_rank_key, source, status,
+                delta, actor, note, created_at, decided_at, decided_by
+         from rank_change_requests
+         where member_id = $1 and status = 'pending'
+         order by created_at`,
+        [id],
+      );
+      const body = rankShell(id, portal, {
+        system: portal.system,
+        verified: rankView(portal.catalog),
+        nextRank: rankView(next),
+        projectedTestDate: projected ? projected.date : null,
+        projectedTestWeeksOut: projected ? projected.weeksOut : null,
+        pendingRequests: (pend.rows as RequestRow[]).map(requestView),
+      });
+      const bbId = blackBeltCanonical(portal.system, portal.catalog.key);
+      if (bbId) body.blackBelt = await memberBlackBeltView(pool, id, bbId);
+      return { status: 200, body };
+    }
     return {
       status: 200,
-      body: {
-        memberId: id, system: null, verified: null, selfReported: null,
-        nextRank: null, projectedTestDate: null, stripesEarned: 0, pendingRequests: [],
-      },
+      body: rankShell(id, portal, {
+        system: portal.system,
+        verified: portal.catalog ? rankView(portal.catalog) : null,
+      }),
     };
   }
 
@@ -470,6 +519,7 @@ export async function getMemberRank(pool: SqlPool, actor: Actor, memberId: strin
     [id],
   );
 
+  const display = verified?.name || portal.rankName;
   const body: Record<string, unknown> = {
     memberId: id,
     system,
@@ -480,6 +530,10 @@ export async function getMemberRank(pool: SqlPool, actor: Actor, memberId: strin
     projectedTestWeeksOut: projected ? projected.weeksOut : null,
     stripesEarned: stripes,
     pendingRequests: (pend.rows as RequestRow[]).map(requestView),
+    beltRank: display,
+    rankName: display,
+    legacyLevel: portal.legacyLevel,
+    collarLevel: portal.collarLevel,
   };
   const bbId = blackBeltCanonical(system, verified?.key || status.verified_rank_key);
   if (bbId) body.blackBelt = await memberBlackBeltView(pool, id, bbId);

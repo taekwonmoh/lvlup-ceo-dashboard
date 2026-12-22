@@ -16,7 +16,7 @@ import {
 } from '../src/referral-bonus.ts';
 
 test('a share link keeps the code in ref and bonus months skip tuition only', () => {
-  assert.equal(shareLink('ab12cd34').shareUrl, '/v1/public/trials?ref=AB12CD34');
+  assert.equal(shareLink('ab12cd34').shareUrl, 'https://lvlupma.com/book?ref=AB12CD34');
   assert.equal(referralCodeFrom({ ref: 'ab12cd34' }), 'AB12CD34');
   assert.equal(referralCodeFrom({}, { get: () => 'zx98' }), 'ZX98');
   assert.equal(isSelfReferral({ referrerFamilyId: 'a', referredFamilyId: 'a' }), true);
