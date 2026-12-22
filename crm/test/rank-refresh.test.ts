@@ -225,6 +225,10 @@ test('apply inserts once, updates only the two label columns, and does not remov
 test('the project ref must match, and production is refused unless allowed', () => {
   const testUrl = `postgres://postgres.${RANK_REFRESH_TEST_REF}@db.${RANK_REFRESH_TEST_REF}.supabase.co:5432/postgres`;
   assert.equal(projectRefFromDatabaseUrl(testUrl), RANK_REFRESH_TEST_REF);
+  assert.equal(
+    projectRefFromDatabaseUrl(`postgres://crm_owner.${RANK_REFRESH_TEST_REF}:secret@aws-0-us-east-1.pooler.supabase.com:6543/postgres`),
+    RANK_REFRESH_TEST_REF,
+  );
   assert.doesNotThrow(() => assertRefreshProject(RANK_REFRESH_TEST_REF, RANK_REFRESH_TEST_REF, false));
   assert.throws(() => assertRefreshProject(RANK_REFRESH_TEST_REF, 'someoneelse00000000', false));
   assert.throws(() => assertRefreshProject('ywyvprxxtbosdfsydhrg', 'ywyvprxxtbosdfsydhrg', false));

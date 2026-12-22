@@ -2887,7 +2887,7 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
         $1, $2, $3, $4::date, $4::date, $5, $6, $7,
         $8, $9, $10, $11, false, $12,
         $13, $14, $15, $16, $17::text[],
-        case when $18::boolean then (($4::date + $5::time) at time zone 'America/Chicago') else null end,
+        case when $18::boolean then (($4::date + $5::text::time) at time zone 'America/Chicago') else null end,
         $19, $20
       )
       on conflict (location_id, gymdesk_session_ref, starts_on, start_time) where gymdesk_session_ref is not null
@@ -2905,7 +2905,7 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
     out.push({
       sql: `insert into event_offers (event_id, title, starts_at, ends_at, price_cents, capacity, waitlist_capacity)
         select e.id, $3,
-          (($4::date + $5::time) at time zone 'America/Chicago'),
+          (($4::date + $5::text::time) at time zone 'America/Chicago'),
           (($4::date + $6::time) at time zone 'America/Chicago'),
           $7, $8, $9
         from events e
@@ -2918,7 +2918,7 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
   for (const row of diff.offers.update) {
     out.push({
       sql: `update event_offers o set title = $3,
-        starts_at = (($4::date + $5::time) at time zone 'America/Chicago'),
+        starts_at = (($4::date + $5::text::time) at time zone 'America/Chicago'),
         ends_at = (($4::date + $6::time) at time zone 'America/Chicago'),
         price_cents = $7, capacity = $8, waitlist_capacity = $9
       from events e
