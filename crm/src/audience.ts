@@ -34,6 +34,7 @@ import type { Sql, SqlPool } from './query.ts';
 import { rethrowDb, isUuid, withTx } from './query.ts';
 import { assertFinance, canSeeLocation, platformRoleOf, seesAllSchools, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
+import { renderStaffMessage, type MergePerson } from './message-merge.ts';
 import { findCardPayload } from './card-guard.ts';
 import { resolveEmailRecipients } from './automation-run.ts';
 import { suppressionCheckFor } from './message-suppressions.ts';
@@ -555,6 +556,7 @@ export async function countAudience(
 export type PreviewInput = {
   locationId: string;
   subject: string;
+  body?: string;
   filter?: AudienceFilter;
   includeIds?: string[];
   excludeIds?: string[];
@@ -562,6 +564,38 @@ export type PreviewInput = {
   broadcastId?: string;
   asOf?: string;
 };
+
+async function mergePeopleForMembers(db: Sql, memberIds: string[]): Promise<Map<string, MergePerson>> {
+  const out = new Map<string, MergePerson>();
+  const ids = memberIds.filter(Boolean);
+  if (!ids.length) return out;
+  const rows = (await db.query(
+    `select m.id, m.first_name, m.last_name, m.preferred_name, m.family_id,
+            f.display_name as family_display,
+            (select g.last_name
+               from guardians g
+               join guardian_families gf on gf.guardian_id = g.id
+              where gf.family_id = m.family_id
+              order by case gf.role when 'payer' then 0 else 1 end, g.created_at
+              limit 1) as family_last
+       from members m
+       left join families f on f.id = m.family_id
+      where m.id = any($1::uuid[])`,
+    [ids],
+  )).rows as Array<Record<string, unknown>>;
+  for (const row of rows) {
+    const familyLast = String(row.family_last || row.family_display || '').trim();
+    out.set(String(row.id), {
+      id: String(row.id),
+      first: row.first_name == null ? '' : String(row.first_name),
+      preferred: row.preferred_name == null ? '' : String(row.preferred_name),
+      last: row.last_name == null ? '' : String(row.last_name),
+      familyLast,
+      name: [row.preferred_name || row.first_name, row.last_name].filter(Boolean).join(' '),
+    });
+  }
+  return out;
+}
 
 function assertSubject(raw: unknown): string {
   const subject = String(raw ?? '').trim();
@@ -828,10 +862,17 @@ export async function sendBroadcast(
   }
   const resolved = await resolveRecipients(pool, actor, input);
   const subject = assertSubject(input.subject);
+  const bodyText = String(input.body ?? subject);
   const occurrence = input.broadcastId || input.asOf || 'broadcast';
+  const people = await mergePeopleForMembers(pool, resolved.willSend.map(line => line.memberId || '').filter(Boolean));
   let delivered = 0;
+  let held = 0;
   for (let i = 0; i < resolved.willSend.length; i++) {
     const line = resolved.willSend[i];
+    const person = (line.memberId && people.get(line.memberId)) || { id: line.memberId || '', name: line.email };
+    const renderedSubject = renderStaffMessage(subject, person);
+    const renderedBody = renderStaffMessage(bodyText, person);
+    if (!renderedSubject.ok || !renderedBody.ok) { held += 1; continue; }
     const notice = await sendMemberNotice(env, {
       template: 'broadcast',
       channel: 'email',
@@ -841,12 +882,12 @@ export async function sendBroadcast(
       occurrence,
       memberId: line.memberId,
       requiresAutomation: true,
-      fields: { detail: subject },
-      renderedOverride: { subject, text: subject, textBody: subject },
+      fields: { detail: renderedSubject.text },
+      renderedOverride: { subject: renderedSubject.text, text: renderedBody.text, textBody: renderedBody.text },
     }, { emailSender: deps.sender });
     if (notice.sent) delivered += 1;
   }
-  return { status: 200, body: { sent: delivered > 0, dryRun: false, delivered } };
+  return { status: 200, body: { sent: delivered > 0, dryRun: false, delivered, held } };
 }
 
 // ---------------------------------------------------------------------------
@@ -1482,6 +1523,7 @@ export async function handleAudience(ctx: {
     return previewBroadcast(ctx.pool, ctx.actor, {
       locationId: String(body.locationId ?? body.location ?? ''),
       subject: String(body.subject ?? ''),
+      body: body.body == null ? undefined : String(body.body),
       filter: body.filter ? readFilter(body.filter) : undefined,
       includeIds: cleanList(body.includeIds),
       excludeIds: cleanList(body.excludeIds),
