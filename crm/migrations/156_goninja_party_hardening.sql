@@ -1,7 +1,7 @@
 -- Go Ninja party hardening: overlap-free 105-minute slots, inactive extra
 -- packages, 15-minute hold expiry, host phone, and location-accurate templates.
 --
--- Numbered 155. Latest file on main before this change is 154.
+-- Numbered 156. Latest file on main before this change is 155.
 -- Additive and idempotent. Do not apply this file to a live database.
 -- Unbooked phantom 120-minute weekend slots are marked inactive. A slot that
 -- already has a booking is left alone. Message templates stay enabled = false.
