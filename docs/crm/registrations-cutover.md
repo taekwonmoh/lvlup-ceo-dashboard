@@ -16,7 +16,7 @@ This does not add a Worker setting. The Worker stays at its current variable lim
 - Guest RSVPs become event registrations. A `party_bookings` row is written when the host is known and the school has an active package. The paid price picks the package. When no package has that price, the school's default package is used and the report notes `package_defaulted`. `charged` stays false. The host token is not created.
 - No ATA EZSignup comparison.
 
-`crm/supabase/migrations` is a stale copy. This change does not add a file there. Apply `crm/migrations/144_registrations_import.sql` and `crm/migrations/146_website_signup_members.sql` only, with `npm run migrate`, and only on the database that was approved. 146 adds `members.source` and `members.import_batch` so a Website Signup can be tagged. It does not remove rows.
+`crm/supabase/migrations` is a stale copy. This change does not add a file there. Apply `crm/migrations/144_registrations_import.sql`, `crm/migrations/146_website_signup_members.sql`, and `crm/migrations/153_registrations_occurrence_unique.sql` only, with `npm run migrate`, and only on the database that was approved. 146 adds `members.source` and `members.import_batch` so a Website Signup can be tagged. 153 widens the imported session unique indexes so a recurring GymDesk `session_id` can keep one row per date. Neither removes rows.
 
 ## Schema
 
@@ -62,7 +62,9 @@ Session kind, first match wins. An override file replaces this for one name:
 
 One class template groups rows that share a schedule id and start time. Each date is a `class_sessions` row. A cancelled schedule row is a session with `status = cancelled`. The booking is still loaded.
 
-One event per school, session id, and start. The same name on the same date at two times stays two events, so the registrations do not merge. `events.registered` and `waitlist_count` are set from the loaded rows. Published stays false on insert and is not cleared on a later run.
+GymDesk can reuse one `session_id` on every date of a recurring row. Open "Birthday Party Available for Booking" slots do this. The importer keeps each date. A schedule row is the same occurrence only when school, `session_id`, date, and start all match. A booking matches that occurrence. When the booking carries a session id, the match is session id plus date, and the start time when that day has more than one slot. A session id with no date match is used only when that id appears once in the school schedule. The name, date, and start still match when the session id is absent.
+
+One event per school, session id, date, and start. The same name on the same date at two times stays two events, so the registrations do not merge. `events.registered` and `waitlist_count` are set from the loaded rows for that occurrence. Published stays false on insert and is not cleared on a later run.
 
 A person matches a CRM member by `firebase_student_key = gymdesk_<id>` or by `external_ids` (`system = gymdesk`, `entity_type = member`), then an existing lead, then a visitors or leads export row. A visitors or leads row that is not already a member becomes one lead (`source` `gymdesk_visitor` or `gymdesk_lead`, pipeline `new`), except a GymDesk Website Signup. No marketing preference is written. A members-export row that is not already in the CRM is `person_not_found`.
 
@@ -166,7 +168,7 @@ A second commit with the same files changes zero rows.
 
 Apply order, each only after it is approved:
 
-1. Migration 144 on the TEST database. Confirm the columns exist and no existing row changed.
+1. Migrations 144, 146, and 153 on the TEST database. Confirm the columns exist and no existing row changed. 153 replaces the session-id unique indexes with occurrence unique indexes.
 2. Dry run. Review the session-kind table, the over-capacity notes, and the exception counts. Upcoming rows equal loaded rows plus row exceptions, per school.
 3. Commit schedule and events, then registrations, or one commit of the whole plan. The script writes the plan in one transaction.
 4. Run the verification queries below.

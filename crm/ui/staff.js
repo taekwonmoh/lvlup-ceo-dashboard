@@ -535,7 +535,7 @@
     if (tab[0] === 'people') askPipelineCount();
     var badge = tab[0] === 'people' ? countBadge(pipelineCounts().leads) : '';
     return '<button type="button" class="' + (kind === 'short' ? 'navbtn' : 'railbtn') + (on ? ' on' : '') + '" data-act="tab" data-tab="' + tab[0] + '"' + (on ? ' aria-current="page"' : '') + '>' +
-      uiLib.icon(tab[2]) + '<span>' + esc(label) + '</span>' + badge + '</button>';
+      '<span class="nav-ico">' + uiLib.icon(tab[2]) + badge + '</span><span>' + esc(label) + '</span></button>';
   }
 
   function render() {
