@@ -39,6 +39,28 @@ async function q(db: Queryable, sql: string, params: unknown[] = []) {
   return db.query(sql, params);
 }
 
+/**
+ * node-pg returns timestamptz columns as JS Date. String(date) is a locale
+ * stamp Postgres rejects on write-back. Keep ISO-8601 for held_at and any
+ * other timestamp that later lands in a timestamptz parameter.
+ */
+export function toIsoTimestamp(value: unknown): string | undefined {
+  if (value == null || value === '') return undefined;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? undefined : value.toISOString();
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const fromNumber = new Date(value);
+    return Number.isNaN(fromNumber.getTime()) ? undefined : fromNumber.toISOString();
+  }
+  const text = String(value).trim();
+  if (!text) return undefined;
+  if (/^\d{4}-\d{2}-\d{2}T/.test(text) && Number.isFinite(Date.parse(text))) return text;
+  const parsed = Date.parse(text);
+  if (!Number.isFinite(parsed)) return undefined;
+  return new Date(parsed).toISOString();
+}
+
 function staffOnly(actor?: { role?: string } | null) {
   if (!actor || (actor.role !== 'admin' && actor.role !== 'staff')) {
     throw new CrmError(403, 'forbidden', 'Staff only.');
@@ -84,11 +106,15 @@ export async function loadPartyStore(db: Queryable, locationId = ''): Promise<Pa
     time: String(row.time),
     end: String(row.end_time || ''),
     status: (row.status === 'held' || row.status === 'closed' || row.status === 'inactive' ? row.status : 'open') as FlowSlot['status'],
-    heldAt: row.held_at ? String(row.held_at) : undefined,
+    heldAt: toIsoTimestamp(row.held_at),
   })));
   for (const row of bookings.rows || []) {
     const booking = row.flow_json as FlowBooking;
-    if (booking && booking.bookingKey) store.bookings.push(booking);
+    if (booking && booking.bookingKey) {
+      const heldAt = toIsoTimestamp(booking.heldAt);
+      if (heldAt) booking.heldAt = heldAt;
+      store.bookings.push(booking);
+    }
     if (booking?.shortAlias) store.aliases.add(booking.shortAlias);
   }
   expireAbandonedHolds(store);
@@ -97,14 +123,14 @@ export async function loadPartyStore(db: Queryable, locationId = ''): Promise<Pa
 
 async function persistExpired(db: Queryable, store: PartyStore) {
   for (const slot of store.slots) {
-    await q(db, `update party_slots set status = $2, held_at = $3 where id = $1`, [slot.id, slot.status, slot.heldAt || null]);
+    await q(db, `update party_slots set status = $2, held_at = $3 where id = $1`, [slot.id, slot.status, toIsoTimestamp(slot.heldAt) || null]);
   }
 }
 
 async function persist(db: Queryable, store: PartyStore, booking: FlowBooking) {
   const slot = store.slots.find(row => row.id === booking.slotId);
   if (slot) {
-    await q(db, `update party_slots set status = $2, held_at = $3 where id = $1`, [slot.id, slot.status, slot.heldAt || null]);
+    await q(db, `update party_slots set status = $2, held_at = $3 where id = $1`, [slot.id, slot.status, toIsoTimestamp(slot.heldAt) || null]);
   }
   await q(db,
     `update party_bookings set flow_json = $2::jsonb, flow_state = $3, payment_status = $4,
@@ -119,7 +145,7 @@ async function persist(db: Queryable, store: PartyStore, booking: FlowBooking) {
       (booking.childFirst + ' ' + booking.childLast).trim(), booking.childAge, booking.hostEmail,
       booking.publicUrl || null, booking.shortUrl, booking.shortAlias || null, booking.shortStatus || null,
       booking.sandboxTxnId || null, booking.slug || null, booking.assignedStaffName, Boolean(booking.childFirst),
-      booking.hostPhone || '', booking.heldAt || null, booking.refundStatus || '', booking.refundTxnId || null,
+      booking.hostPhone || '', toIsoTimestamp(booking.heldAt) || null, booking.refundStatus || '', booking.refundTxnId || null,
       booking.state === 'canceled' ? 'canceled' : 'booked',
     ]);
 }

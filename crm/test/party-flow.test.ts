@@ -228,6 +228,8 @@ test('confirmation, reminders, and thank-you are templates and stay unsent', asy
   assert.match(mail.text, /striped Go Ninja zone/);
   assert.match(mail.text, /What's Included/);
   assert.match(mail.text, /Birthday Ninja Perks/);
+  assert.match(mail.text, /20% discount on Go Ninja merchandise/);
+  assert.equal(mail.text.includes('https://drive.google.com/file/d/1JPCpdfl21qi1rNHj__8EYjV3h9IHda1M/view?usp=drivesdk'), true);
   assert.match(mail.text, /do not arrive more than 15 minutes early/);
   assert.equal(mail.text.includes('come back to this page'), false);
   assert.match(mail.text, /\nhttps?:\/\/[^\n]+\n/);
