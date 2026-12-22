@@ -25,6 +25,7 @@ Working previews:
 
 - Guest RSVP: `crm/preview/party.html?slug=averysample`
 - Host list: `crm/preview/party-host.html?token=samplehostavery8c2f19ab6d704e31aa`
+- Live TEST or sandbox: add `?testApi=https://<worker>.workers.dev` (or `?api=` for a permitted origin). Sample data stays the default.
 - Member app (bottom tabs): `crm/preview/member.html?person=avery&host=averysample#parties`
 - Staff list (bottom tabs): `crm/preview/staff.html?parties=list`
 
@@ -100,12 +101,17 @@ Local base URL is `http://127.0.0.1:8787`. Public routes do not require a token.
 | POST | `/v1/public/parties/{slug}/rsvp/{token}` |
 | POST | `/v1/public/parties/{slug}/rsvp/{token}/cancel` |
 | GET | `/v1/public/party-host/{token}` |
+| GET | `/v1/public/party-booking/rsvp/{slug}` |
+| POST | `/v1/public/party-booking/rsvp/{slug}` |
+| GET | `/v1/public/party-booking/host/{token}` |
 | GET | `/v1/parties/rsvp` |
 | GET | `/v1/parties/rsvp/{id}` |
 | GET | `/v1/parties/rsvp/{id}/sheets` |
 | POST | `/v1/parties/rsvp/{id}/leads` |
 
 Staff routes need a staff or admin token. A guardian is `403`. A phone field is `400 phone_not_accepted`. A payment field is `400 payment_not_accepted`.
+
+While `CRM_PARKED=1`, public party paths stay closed unless `CRM_PARKED_ALLOWLIST` contains the opt-in token `public-party`. That token is not a Worker binding. Production stays parked with no public party access unless someone adds that token. Staff `/v1/parties` routes stay on the allowlist either way.
 
 ## Schema
 

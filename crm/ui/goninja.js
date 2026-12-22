@@ -1092,7 +1092,7 @@
       lines +
       '<div class="total"><span>Total</span><strong>' + esc(money(done.totalCents)) + '</strong></div>' +
       '<p>https://goninja.live/sample0515</p>' +
-      '<p class="fine">Tipping is appreciated but never expected. You can tip your party host in cash on the day, or come back to this page after the party to add a gratuity.</p>' +
+      '<p class="fine">Tips are appreciated but never expected. You can tip party staff in cash, or by credit card on the on-site Square terminal.</p>' +
       '<p class="fine">Sandbox receipt. Nothing was sent.</p></div>' +
       '<button type="button" class="btn ghost" data-act="party-start-over">Book another party</button></div>';
   }

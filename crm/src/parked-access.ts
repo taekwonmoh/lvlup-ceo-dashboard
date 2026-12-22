@@ -27,6 +27,9 @@ export function isParked(env: ParkedEnv | null | undefined): boolean {
   return env?.CRM_PARKED === '1';
 }
 
+/** Opt-in token inside CRM_PARKED_ALLOWLIST. Default off. Not a Worker binding. */
+export const PUBLIC_PARTY_PARKED_TOKEN = 'public-party';
+
 /** Comma-separated emails and phone numbers. Blank pieces are dropped. */
 export function parkedAllowlist(raw: string | undefined): Set<string> {
   const out = new Set<string>();
@@ -37,19 +40,46 @@ export function parkedAllowlist(raw: string | undefined): Set<string> {
   return out;
 }
 
+/** Staff login list. Path tokens such as public-party are not emails. */
+export function parkedStaffAllowlist(raw: string | undefined): Set<string> {
+  const out = parkedAllowlist(raw);
+  out.delete(PUBLIC_PARTY_PARKED_TOKEN);
+  for (const value of [...out]) {
+    if (value.startsWith('/') || value.startsWith('path:')) out.delete(value);
+  }
+  return out;
+}
+
+export function publicPartyParkedOpen(env: ParkedEnv | null | undefined): boolean {
+  return isParked(env) && parkedAllowlist(env?.CRM_PARKED_ALLOWLIST).has(PUBLIC_PARTY_PARKED_TOKEN);
+}
+
+/** Public party booking, RSVP, and host paths. Staff /v1/parties routes stay closed. */
+export function publicPartyPath(pathname: string): boolean {
+  return pathname === '/v1/public/party-booking'
+    || pathname.startsWith('/v1/public/party-booking/')
+    || pathname === '/v1/public/parties'
+    || pathname.startsWith('/v1/public/parties/')
+    || pathname === '/v1/public/party-host'
+    || pathname.startsWith('/v1/public/party-host/');
+}
+
 /**
  * Paths that answer while CRM_PARKED=1 without an allowlisted staff user.
  * Health and CORS preflight stay open. The three ads intake paths stay open
  * so Meta and Google can deliver leads; each one still checks its own secret
  * or flag and returns 404 or {disabled:true} when that gate is off.
+ * Public party paths stay closed unless CRM_PARKED_ALLOWLIST contains the
+ * public-party token. That token is opt-in and is not a new Worker binding.
  */
-export function parkedRequestOpen(method: string, pathname: string): boolean {
+export function parkedRequestOpen(method: string, pathname: string, env?: ParkedEnv | null): boolean {
   const verb = method.toUpperCase();
   if (verb === 'OPTIONS') return true;
   if (verb === 'GET' && pathname === '/v1/health') return true;
   if ((verb === 'GET' || verb === 'POST') && pathname === '/v1/webhooks/facebook') return true;
   if (verb === 'POST' && pathname === '/v1/webhooks/google-ads') return true;
   if (verb === 'POST' && pathname === '/v1/integrations/ads/intake') return true;
+  if ((verb === 'GET' || verb === 'POST') && publicPartyParkedOpen(env) && publicPartyPath(pathname)) return true;
   return false;
 }
 
@@ -219,7 +249,7 @@ export function viewAsFamilyDecision(
   raw: string | null | undefined,
 ): ViewAsDecision {
   if (!isParked(env)) return { apply: false };
-  if (!parkedActorAllowed(actor, parkedAllowlist(env?.CRM_PARKED_ALLOWLIST))) return { apply: false };
+  if (!parkedActorAllowed(actor, parkedStaffAllowlist(env?.CRM_PARKED_ALLOWLIST))) return { apply: false };
   const value = String(raw || '').trim();
   if (!value) return { apply: false };
   if (!FAMILY_ID_RE.test(value)) return { apply: false, error: 'bad_family' };

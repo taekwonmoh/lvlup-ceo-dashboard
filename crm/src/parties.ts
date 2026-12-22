@@ -1427,7 +1427,7 @@ type BookingRow = {
   party_ends_at: string | null;
   subtotal_cents: number;
   total_cents: number;
-  status: 'booked' | 'cancelled';
+  status: 'booked' | 'cancelled' | 'canceled';
   payment_status: 'unpaid' | 'deposit_intent' | 'full_intent';
   charged: boolean;
   created_at: string | null;

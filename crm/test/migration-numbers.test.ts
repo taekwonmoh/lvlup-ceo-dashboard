@@ -68,6 +68,11 @@ test('Go Ninja party hardening is migration 156', () => {
   assert.equal(names.includes('155_goninja_party_hardening.sql'), false);
 });
 
+test('Go Ninja party templates and cancel fix is migration 157', () => {
+  const names = sqlNames(migrationsDir);
+  assert.equal(names.includes('157_goninja_party_templates_and_cancel_fix.sql'), true);
+});
+
 test('the grandfathered duplicate groups are exactly those four numbers', () => {
   assert.deepEqual(Object.keys(GRANDFATHERED_DUPLICATE_FILES).sort(), ['016', '017', '025', '026']);
 });

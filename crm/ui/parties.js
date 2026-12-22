@@ -372,8 +372,8 @@
       title: copy.title,
       headline: copy.headline,
       childName: party.childFirst + ' ' + party.childLast,
-      when: prettyWhen(party.date, party.time),
-      schoolName: SCHOOLS[party.locationId] || party.locationId,
+      when: party.when || prettyWhen(party.date, party.time),
+      schoolName: party.schoolName || SCHOOLS[party.locationId] || party.locationId,
       brand: party.brand,
       shareUrl: party.publicUrl,
       qrText: party.publicUrl,
@@ -381,7 +381,7 @@
       totals: {
         rsvped: tally.rsvped,
         capacity: party.guestCapacity,
-        spotsLeft: spots(party),
+        spotsLeft: party.spotsLeft != null ? party.spotsLeft : spots(party),
         waiversMissing: tally.waiversMissing,
         waitlist: tally.waitlist,
       },
@@ -417,7 +417,7 @@
     var tipBlock = '';
     if (opts.showTip) {
       tipBlock = '<section data-party-tip="open"><h2>Add a tip</h2>' +
-        '<p>Tipping is appreciated but never expected. You can tip your party host in cash on the day, or come back to this page after the party to add a gratuity.</p>' +
+        '<p>Tips are appreciated but never expected. You can tip party staff in cash, or by credit card on the on-site Square terminal.</p>' +
         '<div class="chips"><button type="button" class="chip">10%</button><button type="button" class="chip">15%</button><button type="button" class="chip">20%</button></div>' +
         '<label>Custom amount<input name="tipAmount" inputmode="decimal" value=""></label>' +
         '<p class="quiet">Sandbox only. The tip is separate from the party price.</p></section>';
@@ -443,7 +443,7 @@
     ui = ui || {};
     if (!party) return '<div class="event-body"><h1>Party not found</h1><p>Check the link and try again.</p></div>';
     var copy = partyCopy(party);
-    var left = spots(party);
+    var left = party.spotsLeft != null ? party.spotsLeft : spots(party);
     var open = hostWindow(party, ui.now) === 'open';
     var banner = '<span class="event-banner-media"><img class="event-banner-img" alt="" src="../../images/event-banners/party.svg">' +
       '<img class="event-banner-logo" alt="" src="' + logo(party.brand, true) + '">' +
@@ -486,8 +486,8 @@
         : '');
     return banner + '<div class="event-body" data-party-page="' + esc(party.slug) + '"><p class="kicker">Birthday party</p><h1>' + esc(copy.headline) + '</h1>' +
       '<p class="meta">' + esc(copy.title) + '</p>' + rules + consent +
-      '<p class="when">' + esc(prettyWhen(party.date, party.time)) + '</p>' +
-      '<p class="where">' + esc(SCHOOLS[party.locationId] || '') + '</p>' +
+      '<p class="when">' + esc(party.when || prettyWhen(party.date, party.time)) + '</p>' +
+      '<p class="where">' + esc(party.schoolName || SCHOOLS[party.locationId] || '') + '</p>' +
       '<p class="price">Included</p>' +
       '<p class="spots" data-spots="' + left + '">' + (left === 0 ? 'Full' : left + ' spots left') + '</p>' +
       '<p class="blurb">' + esc(copy.ask) + '</p><p>' + esc(copy.bring) + '</p>' +

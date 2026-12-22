@@ -8,7 +8,7 @@
 <!--
   Public birthday RSVP.
   goninja.net and lvlupma.com serve /events/<slug>.
-  This preview uses sample data and does not save an RSVP.
+  Sample data unless ?api= or ?testApi= points at a permitted CRM origin.
   See docs/crm/PARTIES.md.
 -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -21,6 +21,7 @@
 <body data-app="party">
 <div id="app"></div>
 <noscript><p>Turn on JavaScript to RSVP.</p></noscript>
+<script src="../ui/staff-env.js"></script>
 <script src="../ui/waivers.js"></script>
 <script src="../ui/parties.js"></script>
 <script src="../ui/party-page.js"></script>

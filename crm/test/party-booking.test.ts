@@ -50,7 +50,7 @@ test('it is Go Ninja only and takes sandbox payment without a card number', () =
   assert.match(src, /goninjaV/);
   assert.match(src, /Authorize\.net sandbox/);
   assert.match(src, /goninja\.live/);
-  assert.match(src, /Tipping is appreciated but never expected/);
+  assert.match(src, /Square terminal/);
   assert.ok(!/card number|cardNumber|cvv|card_number/i.test(src), 'the page must not collect card data');
 });
 

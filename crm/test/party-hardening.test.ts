@@ -125,6 +125,7 @@ test('staff cancel approval releases the slot and records a dry-run refund', asy
   const change = requestPartyChange(store, opened.booking.hostToken, SECRET, { kind: 'cancel' });
   await decidePartyChange(store, { AUTHORIZENET_MODE: 'sandbox', BILLING_CHARGES_ENABLED: '0' }, change.id, 'approved');
   assert.equal(change.status, 'approved');
+  assert.equal(opened.booking.state, 'canceled');
   assert.equal(store.slots.find(row => row.id === 'sl-sat')?.status, 'open');
   assert.equal(opened.booking.refundStatus, 'dry_run');
   assert.match(opened.booking.activity.map(row => row.kind).join(','), /refund/);
@@ -212,4 +213,6 @@ test('rsvp_guest goes only to the guest parent', async () => {
   assert.match(saved.message.text, /Clarity Street/);
   assert.match(saved.message.text, /\$6/);
   assert.match(saved.message.text, /credit card only/);
+  assert.match(saved.message.text, /Guests who RSVP in advance do not need a parent\/guardian to stay for check-in/);
+  assert.equal(/\nhttps?:\/\/[^\n]+$/.test(saved.message.text.trim()), true);
 });

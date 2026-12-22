@@ -490,7 +490,7 @@ export type CrmRuntimeEnv = {
   CRM_ALLOW_LOCAL_TOKENS?: string;
   /** "1" limits this Worker to the allowlist. Any other value, including unset, is not parked. */
   CRM_PARKED?: string;
-  /** Comma-separated emails (and phone numbers, for outbound SMS) allowed while parked. */
+  /** Comma-separated emails (and phone numbers, for outbound SMS) allowed while parked. The opt-in token public-party opens only public party paths on a parked Worker. */
   CRM_PARKED_ALLOWLIST?: string;
   CRM_TOKEN_SECRET?: string;
   /**

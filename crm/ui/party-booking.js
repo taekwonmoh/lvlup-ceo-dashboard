@@ -7,7 +7,7 @@
  */
 (function (root) {
   var SCHOOLS = { goninjaW: 'Go Ninja Waunakee', goninjaV: 'Go Ninja Verona' };
-  var TIP = 'Tipping is appreciated but never expected. You can tip your party host in cash on the day, or come back to this page after the party to add a gratuity.';
+  var TIP = 'Tips are appreciated but never expected. You can tip party staff in cash, or by credit card on the on-site Square terminal.';
   var FAQ = 'Every child using the course counts toward the 25 spots. A toddler sibling who stays with a parent and does not use the course does not count. Watching adults do not RSVP and do not sign a waiver.';
 
   function qs(name) { try { return new URLSearchParams(location.search).get(name) || ''; } catch (err) { return ''; } }
@@ -212,7 +212,7 @@
         '<p class="pb-link">' + esc(shortLink()) + '</p>' +
         '<p class="pb-note">Hosts can open the live RSVP list from the host link in the confirmation.</p>' +
         '<p>' + esc(FAQ) + '</p><p>' + esc(TIP) + '</p>' +
-        '<p>The party room has tables for cake and gifts. Park in the school lot and use the front door.</p>' +
+        '<p>The party room has two picnic tables and chairs along one wall. Park in the striped Go Ninja zone and use the back-of-lot stalls.</p>' +
         '<p class="pb-note">Paid ' + money(q.total) + ' in the sandbox. Nothing was sent.</p>' +
         '<button type="button" class="pb-btn" data-pb="next" data-v="rsvp">Open the RSVP page</button></div>';
     }

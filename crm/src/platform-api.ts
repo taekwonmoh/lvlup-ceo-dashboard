@@ -1185,7 +1185,7 @@ async function publicRoutes(input: {
       `select s.id, s.starts_at, s.ends_at
        from party_slots s
        where s.location_id = $1 and s.status = 'open'
-         and not exists (select 1 from party_bookings b where b.slot_id = s.id and b.status <> 'cancelled')
+         and not exists (select 1 from party_bookings b where b.slot_id = s.id and b.status not in ('cancelled', 'canceled'))
        order by s.starts_at`,
       [locationId],
     );
@@ -1197,7 +1197,7 @@ async function publicRoutes(input: {
       const saved = await withTx(pool, async client => {
         const slot = await client.query(`select id, location_id from party_slots where id = $1 and status = 'open' for update`, [body.slotId]);
         if (!slot.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
-        const taken = await client.query(`select 1 from party_bookings where slot_id = $1 and status <> 'cancelled'`, [body.slotId]);
+        const taken = await client.query(`select 1 from party_bookings where slot_id = $1 and status not in ('cancelled', 'canceled')`, [body.slotId]);
         if (taken.rowCount) throw new CrmError(409, 'slot_taken', 'That party time is already booked.');
         const lead = await client.query(
           `insert into leads (location_id, guardian_name, email, child_name, child_age, source, status, pipeline_status, utm)
