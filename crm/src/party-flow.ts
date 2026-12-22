@@ -20,6 +20,10 @@ const PHONE_LINK = new RegExp('\\b(?:' + ['t', 'e', 'l'].join('') + '|' + ['s', 
 
 export const PARTY_SLOT_MINUTES = 105;
 export const PARTY_CAPACITY = 25;
+export const HOLD_TTL_MS = 15 * 60 * 1000;
+export const PARTY_SLACK_CHANNEL = 'C0C2K6S0GCT';
+export const SOCKS_LINE = 'Grip socks are required on the course. They are $6 on-site, credit card only. Bare feet and shoes are not allowed on the course.';
+export const DROPOFF_LINE = 'Arrive 15 minutes early to check in. Drop-off is at the front desk.';
 export const PARTY_PRICE_CENTS = { goninjaW: 29900, goninjaV: 27900 } as const;
 export const TIP_LINE = 'Tipping is appreciated but never expected. You can tip your party host in cash on the day, or come back to this page after the party to add a gratuity.';
 export const HEADCOUNT_FAQ = 'Every child using the course counts toward the 25 spots. A toddler sibling who stays with a parent and does not use the course does not count. Adults who are only watching do not RSVP and do not sign a waiver.';
@@ -42,6 +46,10 @@ export type PartyFlowEnv = TinyUrlEnv & {
   EMAIL_DELIVERY_ENABLED?: string;
   SMS_DELIVERY_ENABLED?: string;
   SLACK_ADS_WEBHOOK_SECRET?: string;
+  OUTBOUND_MODE?: string;
+  AUTHORIZENET_API_LOGIN_ID?: string;
+  AUTHORIZENET_TRANSACTION_KEY?: string;
+  CRM_PARKED?: string;
 };
 
 export function flagOn(env: PartyFlowEnv | null | undefined, key: 'EMAIL_DELIVERY_ENABLED' | 'SMS_DELIVERY_ENABLED'): boolean {
@@ -116,9 +124,21 @@ export function goninjaPartyTitle(childFirst: string, hostLast: string): string 
   return last + ' Family Birthday Party';
 }
 
-export function guestHeadline(childFirst: string): string {
+export function guestHeadline(childFirst: string, twinFirst = ''): string {
   const first = String(childFirst || '').trim() || 'our guest';
+  const twin = String(twinFirst || '').trim();
+  if (twin) return "Celebrate " + first + " and " + twin + "'s Birthday at Go Ninja!";
   return "Celebrate " + first + "'s Birthday at Go Ninja!";
+}
+
+export function schoolAddress(locationId: string): string {
+  if (locationId === 'goninjaW') return '1100 Frank H Street, Suite 10, Waunakee, WI 53597';
+  if (locationId === 'goninjaV') return '1155 Clarity Street, Suite 203, Verona, WI 53593';
+  throw new CrmError(400, 'not_goninja', 'Pick a Go Ninja school.');
+}
+
+export function hostPortalPath(hostToken: string): string {
+  return '/host/' + String(hostToken || '');
 }
 
 export function smsConsentCopy(locationId: string): string {
@@ -153,7 +173,7 @@ export function partyRefundRule(): RefundRule {
   };
 }
 
-const PLACEHOLDER = /\{\{(partyName|when|shortLink|school|tipLine|headcountFaq|seating|parking|tipLink)\}\}/g;
+const PLACEHOLDER = /\{\{(partyName|when|shortLink|school|tipLine|headcountFaq|seating|parking|tipLink|hostLink|address|socks|dropoff)\}\}/g;
 
 export function defaultTemplate(kind: MessageKind, locationId: string): { subject: string; body: string; enabled: false } {
   const school = schoolLabel(locationId) || 'Go Ninja';
@@ -164,10 +184,15 @@ export function defaultTemplate(kind: MessageKind, locationId: string): { subjec
       body: [
         '{{partyName}}',
         '{{when}}',
+        '{{address}}',
         '',
-        '{{shortLink}}',
+        'Share the RSVP page: {{shortLink}}',
+        'See who has RSVP\'d: {{hostLink}}',
         '',
         '{{headcountFaq}}',
+        '',
+        '{{socks}}',
+        '{{dropoff}}',
         '',
         '{{tipLine}}',
         '',
@@ -181,7 +206,7 @@ export function defaultTemplate(kind: MessageKind, locationId: string): { subjec
     return {
       enabled: false,
       subject: 'Party reminder from ' + school,
-      body: ['{{partyName}} is ' + when + '.', '{{when}}', '', '{{shortLink}}', '', '{{headcountFaq}}'].join('\n'),
+      body: ['{{partyName}} is ' + when + '.', '{{when}}', '{{address}}', '', '{{shortLink}}', '{{hostLink}}', '', '{{headcountFaq}}', '{{socks}}'].join('\n'),
     };
   }
   if (kind === 'thank_you') {
@@ -193,8 +218,8 @@ export function defaultTemplate(kind: MessageKind, locationId: string): { subjec
   }
   return {
     enabled: false,
-    subject: 'Thanks for celebrating with us',
-    body: 'Thanks for celebrating with us at {{school}}. {{partyName}} is on the list.',
+    subject: 'You are on the list for {{partyName}}',
+    body: 'You are on the list for {{partyName}} at {{school}}.\n{{when}}\n{{address}}\n\n{{socks}}\n{{dropoff}}\n\nThe RSVP page is {{shortLink}}.',
   };
 }
 
@@ -206,11 +231,11 @@ export function renderTemplate(body: string, fields: Record<string, string>): st
   return text;
 }
 
-export type RenderedMessage = { kind: MessageKind; subject: string; text: string; enabled: false; sent: false };
+export type RenderedMessage = { kind: MessageKind; subject: string; text: string; enabled: false; sent: false; to?: string };
 
 export function renderPartyMessage(kind: MessageKind, locationId: string, fields: Record<string, string>, override?: { subject: string; body: string } | null): RenderedMessage {
   const base = defaultTemplate(kind, locationId);
-  const subject = override?.subject || base.subject;
+  const subject = renderTemplate(override?.subject || base.subject, fields);
   const body = override?.body || base.body;
   return { kind, subject, text: renderTemplate(body, fields), enabled: false, sent: false };
 }
@@ -240,6 +265,13 @@ function cleanEmail(value: unknown): string {
   return email;
 }
 
+function cleanPhone(value: unknown): string {
+  const digits = String(value || '').replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('1')) return digits.slice(1);
+  if (digits.length !== 10) throw new CrmError(400, 'bad_phone', 'Add a host phone.');
+  return digits;
+}
+
 function cleanAge(value: unknown): string {
   const age = String(value || '').trim();
   const n = Number(age);
@@ -247,10 +279,16 @@ function cleanAge(value: unknown): string {
   return String(n);
 }
 
+export type BirthdayChild = { first: string; last: string; age: string };
+
 export type PartyDetails = {
   childFirst: string;
   childLast: string;
   childAge: string;
+  twinFirst: string;
+  twinLast: string;
+  twinAge: string;
+  children: BirthdayChild[];
   hostEmail: string;
   hostFirst: string;
   hostLast: string;
@@ -267,17 +305,48 @@ export function readPartyDetails(input: Record<string, unknown>, hostLastFallbac
   const hostBits = hostName.split(' ');
   const hostFirst = hostBits[0];
   const hostLast = hostBits.length > 1 ? hostBits.slice(1).join(' ') : cleanPiece(input.hostLast || hostLastFallback, 'Your last name', 2);
-  const childFirst = cleanPiece(input.childFirst ?? input.childName, 'The birthday child’s first name');
-  const rawLast = String(input.childLast || '').trim();
-  const childLast = rawLast ? cleanPiece(rawLast, 'The child’s last name') : hostLast;
-  const guestCount = Math.round(Number(input.guestCount ?? 1));
-  if (!Number.isFinite(guestCount) || guestCount < 1 || guestCount > PARTY_CAPACITY) {
-    throw new CrmError(400, 'bad_guest_count', 'Guest count has to be between 1 and 25.');
+  const children: BirthdayChild[] = [];
+  if (Array.isArray(input.children) && input.children.length) {
+    for (const row of input.children as Array<Record<string, unknown>>) {
+      const first = cleanPiece(row.first ?? row.childFirst ?? row.name, 'The birthday child’s first name');
+      const rawLast = String((row.last ?? row.childLast) || '').trim();
+      children.push({
+        first,
+        last: rawLast ? cleanPiece(rawLast, 'The child’s last name') : hostLast,
+        age: cleanAge(row.age ?? row.childAge),
+      });
+    }
+  } else {
+    const childFirst = cleanPiece(input.childFirst ?? input.childName, 'The birthday child’s first name');
+    const rawLast = String(input.childLast || '').trim();
+    children.push({
+      first: childFirst,
+      last: rawLast ? cleanPiece(rawLast, 'The child’s last name') : hostLast,
+      age: cleanAge(input.childAge ?? input.age),
+    });
+    const twinFirstRaw = String(input.twinFirst || '').trim();
+    if (twinFirstRaw) {
+      const twinLastRaw = String(input.twinLast || '').trim();
+      children.push({
+        first: cleanPiece(twinFirstRaw, 'The second birthday child’s first name'),
+        last: twinLastRaw ? cleanPiece(twinLastRaw, 'The second child’s last name') : hostLast,
+        age: cleanAge(input.twinAge || input.childAge || input.age),
+      });
+    }
+  }
+  if (children.length > 4) throw new CrmError(400, 'bad_name', 'Add up to four birthday children.');
+  const guestCount = Math.round(Number(input.guestCount ?? children.length));
+  if (!Number.isFinite(guestCount) || guestCount < children.length || guestCount > PARTY_CAPACITY) {
+    throw new CrmError(400, 'bad_guest_count', 'Guest count has to be between the birthday children and 25.');
   }
   return {
-    childFirst,
-    childLast,
-    childAge: cleanAge(input.childAge ?? input.age),
+    childFirst: children[0].first,
+    childLast: children[0].last,
+    childAge: children[0].age,
+    twinFirst: children[1]?.first || '',
+    twinLast: children[1]?.last || '',
+    twinAge: children[1]?.age || '',
+    children,
     hostEmail,
     hostFirst,
     hostLast,
@@ -294,7 +363,8 @@ export type FlowSlot = {
   date: string;
   time: string;
   end: string;
-  status: 'open' | 'held' | 'closed';
+  status: 'open' | 'held' | 'closed' | 'inactive';
+  heldAt?: string;
 };
 
 export type FlowGuest = {
@@ -309,6 +379,10 @@ export type FlowGuest = {
   parentName: string;
   parentEmail: string;
   leadId: string;
+  token: string;
+  status: 'rsvp' | 'cancelled';
+  birthday: boolean;
+  allergyNote: string;
 };
 
 export type FlowTip = {
@@ -332,9 +406,15 @@ export type FlowBooking = {
   hostFirst: string;
   hostLast: string;
   hostEmail: string;
+  hostPhone: string;
+  heldAt: string;
   childFirst: string;
   childLast: string;
   childAge: string;
+  twinFirst: string;
+  twinLast: string;
+  twinAge: string;
+  birthdayChildren: BirthdayChild[];
   theme: string;
   allergies: string;
   notes: string;
@@ -348,16 +428,18 @@ export type FlowBooking = {
   shortAlias: string;
   shortUrl: string | null;
   shortStatus: ShortStatus | '';
-  paymentStatus: 'unpaid' | 'paid';
+  paymentStatus: 'unpaid' | 'paid' | 'refunded';
   sandboxTxnId: string;
   charged: false;
+  refundStatus: string;
+  refundTxnId: string;
   assignedStaffName: string;
   assignedStaffId: string | null;
   guests: FlowGuest[];
   tips: FlowTip[];
   activity: FlowActivity[];
-  messages: RenderedMessage[];
-  slack: Array<{ text: string; sent: false }>;
+  messages: Array<RenderedMessage & { to?: string }>;
+  slack: Array<{ text: string; sent: false; channel: string }>;
 };
 
 export type FlowChange = {
@@ -365,7 +447,7 @@ export type FlowChange = {
   bookingId: string;
   kind: 'reschedule' | 'cancel';
   toSlotId: string;
-  status: 'pending';
+  status: 'pending' | 'approved' | 'denied';
   automaticRefund: false;
   refundMode: 'staff_approval';
 };
@@ -417,14 +499,71 @@ function findSlot(store: PartyStore, slotId: string): FlowSlot {
   return slot;
 }
 
-export function holdPartySlot(store: PartyStore, input: { slotId: string; hostName: string; hostEmail: string }, now = new Date()): FlowBooking {
+export function countingGuests(booking: FlowBooking): FlowGuest[] {
+  return booking.guests.filter(row => row.countsTowardCap && row.status !== 'cancelled');
+}
+
+export function expireAbandonedHolds(store: PartyStore, now = new Date()): string[] {
+  const released: string[] = [];
+  for (const booking of store.bookings) {
+    if (booking.state !== 'booked' || booking.paymentStatus !== 'unpaid') continue;
+    const heldAt = Date.parse(booking.heldAt || '');
+    if (!Number.isFinite(heldAt) || now.getTime() - heldAt < HOLD_TTL_MS) continue;
+    const slot = store.slots.find(row => row.id === booking.slotId);
+    if (slot && slot.status === 'held') {
+      slot.status = 'open';
+      slot.heldAt = undefined;
+    }
+    booking.state = 'booked';
+    booking.heldAt = '';
+    log(booking, 'hold_expired', 'The unpaid hold expired and the time opened again.', now);
+    released.push(booking.bookingKey);
+  }
+  for (const slot of store.slots) {
+    if (slot.status !== 'held') continue;
+    const live = store.bookings.some(row => row.slotId === slot.id && row.paymentStatus === 'unpaid' && row.heldAt);
+    if (!live) {
+      slot.status = 'open';
+      slot.heldAt = undefined;
+    }
+  }
+  return released;
+}
+
+function seedBirthdayGuests(booking: FlowBooking, children: BirthdayChild[]) {
+  booking.guests = booking.guests.filter(row => !row.birthday);
+  for (const child of children) {
+    booking.guests.unshift({
+      id: 'bd_' + randomBytes(4).toString('hex'),
+      childFirst: child.first,
+      childLast: child.last,
+      age: child.age,
+      role: 'participant',
+      countsTowardCap: true,
+      waiverSigned: false,
+      waiverSigner: '',
+      parentName: booking.hostFirst + ' ' + booking.hostLast,
+      parentEmail: booking.hostEmail,
+      leadId: '',
+      token: 'host_' + randomBytes(6).toString('hex'),
+      status: 'rsvp',
+      birthday: true,
+      allergyNote: booking.allergies,
+    });
+  }
+}
+
+export function holdPartySlot(store: PartyStore, input: { slotId: string; hostName: string; hostEmail: string; hostPhone: string }, now = new Date()): FlowBooking {
+  expireAbandonedHolds(store, now);
   const slot = findSlot(store, input.slotId);
   if (slot.status !== 'open') throw new CrmError(409, 'slot_taken', 'That party time was just taken.');
   const email = cleanEmail(input.hostEmail);
+  const phone = cleanPhone(input.hostPhone);
   const hostName = cleanPiece(input.hostName, 'Your name', 2);
   const bits = hostName.split(' ');
   if (bits.length < 2) throw new CrmError(400, 'bad_name', 'Add your first and last name.');
   slot.status = 'held';
+  slot.heldAt = now.toISOString();
   const id = 'pb_' + randomBytes(6).toString('hex');
   const bookingKey = 'party_' + randomBytes(8).toString('hex');
   const booking: FlowBooking = {
@@ -436,9 +575,15 @@ export function holdPartySlot(store: PartyStore, input: { slotId: string; hostNa
     hostFirst: bits[0],
     hostLast: bits.slice(1).join(' '),
     hostEmail: email,
+    hostPhone: phone,
+    heldAt: now.toISOString(),
     childFirst: '',
     childLast: '',
     childAge: '',
+    twinFirst: '',
+    twinLast: '',
+    twinAge: '',
+    birthdayChildren: [],
     theme: '',
     allergies: '',
     notes: '',
@@ -455,6 +600,8 @@ export function holdPartySlot(store: PartyStore, input: { slotId: string; hostNa
     paymentStatus: 'unpaid',
     sandboxTxnId: '',
     charged: false,
+    refundStatus: '',
+    refundTxnId: '',
     assignedStaffName: '',
     assignedStaffId: null,
     guests: [],
@@ -469,20 +616,27 @@ export function holdPartySlot(store: PartyStore, input: { slotId: string; hostNa
 }
 
 export function savePartyDetails(store: PartyStore, bookingKey: string, input: Record<string, unknown>, now = new Date()): FlowBooking {
+  expireAbandonedHolds(store, now);
   const booking = store.bookings.find(row => row.bookingKey === bookingKey);
   if (!booking) throw new CrmError(404, 'not_found', 'Booking not found.');
+  if (!booking.heldAt) throw new CrmError(409, 'hold_expired', 'That hold expired. Pick the time again.');
   if (booking.state !== 'booked') throw new CrmError(409, 'bad_transition', 'Details can be saved before payment.');
   const details = readPartyDetails({ ...input, hostEmail: booking.hostEmail, hostName: booking.hostFirst + ' ' + booking.hostLast });
   const aliasBefore = booking.shortAlias;
   booking.childFirst = details.childFirst;
   booking.childLast = details.childLast;
   booking.childAge = details.childAge;
+  booking.twinFirst = details.twinFirst;
+  booking.twinLast = details.twinLast;
+  booking.twinAge = details.twinAge;
+  booking.birthdayChildren = details.children;
   booking.theme = details.theme;
   booking.allergies = details.allergies;
   booking.notes = details.notes;
   booking.guestCount = details.guestCount;
   booking.quote = quotePartyPrice(booking.locationId);
   booking.shortAlias = aliasBefore;
+  seedBirthdayGuests(booking, details.children);
   log(booking, 'details', 'Party details saved for ' + details.childFirst, now);
   return booking;
 }
@@ -491,8 +645,14 @@ export function editChildName(store: PartyStore, bookingKey: string, childFirst:
   const booking = store.bookings.find(row => row.bookingKey === bookingKey);
   if (!booking) throw new CrmError(404, 'not_found', 'Booking not found.');
   const frozen = booking.shortAlias;
+  const frozenSlug = booking.slug;
+  const frozenUrl = booking.publicUrl;
   booking.childFirst = cleanPiece(childFirst, 'The birthday child’s first name');
   booking.shortAlias = frozen;
+  booking.slug = frozenSlug;
+  booking.publicUrl = frozenUrl;
+  const birthday = booking.guests.find(row => row.birthday);
+  if (birthday) birthday.childFirst = booking.childFirst;
   log(booking, 'child_edited', 'Birthday name updated. The short link stayed the same.', now);
   return booking;
 }
@@ -520,9 +680,58 @@ export function chargePartySandbox(env: PartyFlowEnv | null | undefined, amountC
   };
 }
 
+export async function chargePartyPayment(
+  env: PartyFlowEnv | null | undefined,
+  amountCents: number,
+  invoice: string,
+  token: string,
+  locationId: string,
+  fetchImpl?: typeof fetch,
+): Promise<{ sandboxTxnId: string; charged: false; mode: 'sandbox' | 'dry_run' }> {
+  if (env?.AUTHORIZENET_LIVE === '1' || String(env?.AUTHORIZENET_MODE || 'sandbox').toLowerCase() === 'live') {
+    throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off.');
+  }
+  if (env?.BILLING_CHARGES_ENABLED !== '1') {
+    return { ...chargePartySandbox(env, amountCents, invoice, token), mode: 'dry_run' };
+  }
+  const { merchantAccountFor } = await import('./billing.ts');
+  const { merchantCredentials, AUTHNET_SANDBOX_ENDPOINT } = await import('./authorize.ts');
+  const merchant = merchantAccountFor(locationId).merchantLocationId;
+  const creds = merchantCredentials(env as never, merchant);
+  if (!creds.apiLoginId || !creds.transactionKey) {
+    return { ...chargePartySandbox(env, amountCents, invoice, token), mode: 'dry_run' };
+  }
+  const request = {
+    createTransactionRequest: {
+      merchantAuthentication: { name: creds.apiLoginId, transactionKey: creds.transactionKey },
+      transactionRequest: {
+        transactionType: 'authCaptureTransaction',
+        amount: (amountCents / 100).toFixed(2),
+        payment: { opaqueData: { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: token } },
+        order: { invoiceNumber: invoice.slice(0, 20) },
+      },
+    },
+  };
+  const doFetch = fetchImpl || globalThis.fetch;
+  const res = await doFetch(AUTHNET_SANDBOX_ENDPOINT, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(request),
+  });
+  const text = await res.text();
+  let parsed: { transactionResponse?: { transId?: string; responseCode?: string } } = {};
+  try { parsed = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { parsed = {}; }
+  const transId = String(parsed.transactionResponse?.transId || '');
+  if (!res.ok || parsed.transactionResponse?.responseCode !== '1' || !transId) {
+    throw new CrmError(402, 'card_declined', 'The sandbox payment did not go through.');
+  }
+  return { sandboxTxnId: transId, charged: false, mode: 'sandbox' };
+}
+
 function messageFields(booking: FlowBooking, shareUrl: string): Record<string, string> {
+  const names = booking.twinFirst ? booking.childFirst + ' and ' + booking.twinFirst : booking.childFirst;
   return {
-    partyName: goninjaPartyTitle(booking.childFirst, booking.hostLast),
+    partyName: goninjaPartyTitle(names, booking.hostLast),
     when: prettyPartyWhen(booking.date, booking.time),
     shortLink: shareUrl,
     school: schoolLabel(booking.locationId),
@@ -531,7 +740,30 @@ function messageFields(booking: FlowBooking, shareUrl: string): Record<string, s
     seating: SEATING_LINE,
     parking: parkingLine(booking.locationId),
     tipLink: booking.hostToken ? 'https://goninja.net/party-host/' + booking.hostToken : shareUrl,
+    hostLink: booking.hostToken ? 'https://goninja.net/party-host/' + booking.hostToken : hostPortalPath(booking.hostToken),
+    address: schoolAddress(booking.locationId),
+    socks: SOCKS_LINE,
+    dropoff: DROPOFF_LINE,
   };
+}
+
+export function partyMailRecipient(kind: MessageKind, booking: FlowBooking, guestEmail = ''): string {
+  if (kind === 'rsvp_guest') {
+    const to = String(guestEmail || '').trim().toLowerCase();
+    if (!to || to === booking.hostEmail || to === 'contact@letsgoninja.com') {
+      throw new CrmError(400, 'bad_recipient', 'The guest note goes only to the guest parent.');
+    }
+    return to;
+  }
+  return booking.hostEmail;
+}
+
+export function outboundWouldSend(env?: PartyFlowEnv | null): boolean {
+  return env?.EMAIL_DELIVERY_ENABLED === '1' && String(env?.OUTBOUND_MODE || '') === 'live' && env?.CRM_PARKED !== '1';
+}
+
+export function slackWouldSend(env?: PartyFlowEnv | null): boolean {
+  return String(env?.OUTBOUND_MODE || '') === 'live' && env?.CRM_PARKED !== '1' && slackEnabled(env);
 }
 
 export async function payAndOpenRsvp(
@@ -539,17 +771,19 @@ export async function payAndOpenRsvp(
   env: PartyFlowEnv | null | undefined,
   bookingKey: string,
   body: Record<string, unknown>,
-  opts: { now?: Date; secret?: string; client?: TinyUrlClient } = {},
+  opts: { now?: Date; secret?: string; client?: TinyUrlClient; fetchImpl?: typeof fetch } = {},
 ): Promise<{ booking: FlowBooking; states: FlowState[]; shareUrl: string }> {
   const now = opts.now || new Date();
+  expireAbandonedHolds(store, now);
   const booking = store.bookings.find(row => row.bookingKey === bookingKey);
   if (!booking) throw new CrmError(404, 'not_found', 'Booking not found.');
+  if (!booking.heldAt) throw new CrmError(409, 'hold_expired', 'That hold expired. Pick the time again.');
   if (booking.state !== 'booked') throw new CrmError(409, 'bad_transition', 'This party is already paid.');
   if (!booking.childFirst || !booking.childAge) throw new CrmError(400, 'details_required', 'Add the birthday child’s name and age before paying.');
   const quote = booking.quote || quotePartyPrice(booking.locationId);
   booking.quote = quote;
   const token = opaqueToken(body);
-  const charge = chargePartySandbox(env, quote.totalCents, booking.bookingKey, token);
+  const charge = await chargePartyPayment(env, quote.totalCents, booking.bookingKey, token, booking.locationId, opts.fetchImpl);
   const states: FlowState[] = ['open', 'booked', 'paid'];
   booking.state = 'paid';
   booking.paymentStatus = 'paid';
@@ -583,9 +817,9 @@ export async function payAndOpenRsvp(
   slot.status = 'closed';
   log(booking, 'rsvp_opened', 'RSVP page opened for this date and time only.', now);
 
-  const confirmation = renderPartyMessage('confirmation', booking.locationId, messageFields(booking, shareUrl));
+  const confirmation = { ...renderPartyMessage('confirmation', booking.locationId, messageFields(booking, shareUrl)), to: partyMailRecipient('confirmation', booking) };
   booking.messages.push(confirmation);
-  log(booking, 'message_queued', 'Confirmation queued. Sent: false.', now);
+  log(booking, 'message_queued', outboundWouldSend(env) ? 'Confirmation handed to outbound.' : 'Confirmation queued. Sent: false.', now);
   const slackText = [
     'New paid party',
     schoolLabel(booking.locationId),
@@ -599,14 +833,14 @@ export async function payAndOpenRsvp(
   if (/@/.test(slackText) || PHONE_LINK.test(slackText)) {
     throw new CrmError(400, 'bad_slack', 'The Slack note cannot include an email or a phone link.');
   }
-  booking.slack.push({ text: slackText, sent: false });
-  log(booking, 'slack_queued', slackEnabled(env) ? 'Slack switch is on. This build still records sent false until a webhook is called.' : 'Slack alert queued. Switch is off.', now);
+  booking.slack.push({ text: slackText, sent: false, channel: PARTY_SLACK_CHANNEL });
+  log(booking, 'slack_queued', slackWouldSend(env) ? 'Slack switch is on. Test mode still records sent false.' : 'Slack alert queued. Switch is off.', now);
   return { booking, states, shareUrl };
 }
 
 export type RsvpChild = { name: string; age: string; role?: 'participant' | 'toddler'; waiverAccepted?: unknown; signerName?: unknown };
 
-export function submitGuestRsvp(store: PartyStore, slug: string, body: Record<string, unknown>, now = new Date()): { guests: FlowGuest[]; leadId: string; message: RenderedMessage } {
+export function submitGuestRsvp(store: PartyStore, slug: string, body: Record<string, unknown>, now = new Date()): { guests: FlowGuest[]; leadId: string; message: RenderedMessage; guestToken: string } {
   const booking = store.bookings.find(row => row.slug === slug && row.state === 'rsvp_open');
   if (!booking) throw new CrmError(404, 'not_found', 'Party not found.');
   if (findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Guests do not pay.');
@@ -620,7 +854,7 @@ export function submitGuestRsvp(store: PartyStore, slug: string, body: Record<st
     signerName: body.signerName,
   }];
   if (!list.length) throw new CrmError(400, 'bad_name', 'Add the child’s name.');
-  const countingNow = booking.guests.filter(row => row.countsTowardCap).length;
+  const countingNow = countingGuests(booking).length;
   const added: FlowGuest[] = [];
   for (const child of list) {
     const role = child.role === 'toddler' ? 'toddler' : 'participant';
@@ -660,6 +894,10 @@ export function submitGuestRsvp(store: PartyStore, slug: string, body: Record<st
         parentName,
         parentEmail: email,
         leadId: '',
+        token: 'gst_' + randomBytes(8).toString('hex'),
+        status: 'rsvp',
+        birthday: false,
+        allergyNote: cleanOptional(body.allergyNote ?? body.allergies, 'Allergies'),
       });
     } else {
       added.push({
@@ -674,6 +912,10 @@ export function submitGuestRsvp(store: PartyStore, slug: string, body: Record<st
         parentName,
         parentEmail: email,
         leadId: '',
+        token: 'gst_' + randomBytes(8).toString('hex'),
+        status: 'rsvp',
+        birthday: false,
+        allergyNote: '',
       });
     }
   }
@@ -687,10 +929,44 @@ export function submitGuestRsvp(store: PartyStore, slug: string, body: Record<st
   });
   for (const guest of added) guest.leadId = leadId;
   booking.guests.push(...added);
-  const message = renderPartyMessage('rsvp_guest', booking.locationId, messageFields(booking, booking.shortUrl || booking.publicUrl));
+  const message = {
+    ...renderPartyMessage('rsvp_guest', booking.locationId, messageFields(booking, booking.shortUrl || booking.publicUrl)),
+    to: partyMailRecipient('rsvp_guest', booking, email),
+  };
   booking.messages.push(message);
   log(booking, 'rsvp', added.length + ' guest row(s). Lead only. Confirmation template queued, not sent.', now);
-  return { guests: added, leadId, message };
+  return { guests: added, leadId, message, guestToken: added[0]?.token || '' };
+}
+
+export function editGuestRsvp(store: PartyStore, slug: string, token: string, body: Record<string, unknown>, now = new Date()): FlowGuest {
+  const booking = store.bookings.find(row => row.slug === slug && row.state === 'rsvp_open');
+  if (!booking) throw new CrmError(404, 'not_found', 'Party not found.');
+  const guest = booking.guests.find(row => row.token === token && !row.birthday);
+  if (!guest) throw new CrmError(404, 'not_found', 'RSVP not found.');
+  if (guest.status === 'cancelled') throw new CrmError(409, 'rsvp_cancelled', 'That RSVP was cancelled.');
+  if (body.childName != null) {
+    const [first, ...rest] = cleanPiece(body.childName, 'Child name', 2).split(' ');
+    guest.childFirst = first;
+    guest.childLast = rest.join(' ') || guest.childLast;
+  }
+  if (body.childAge != null) guest.age = cleanAge(body.childAge);
+  if (body.parentName != null) guest.parentName = cleanPiece(body.parentName, 'Parent name', 2);
+  if (body.email != null) guest.parentEmail = cleanEmail(body.email);
+  if (body.allergyNote != null) guest.allergyNote = cleanOptional(body.allergyNote, 'Allergies');
+  log(booking, 'rsvp_edited', 'A guest RSVP was updated.', now);
+  return guest;
+}
+
+export function cancelGuestRsvp(store: PartyStore, slug: string, token: string, now = new Date()): { guest: FlowGuest; spotsLeft: number } {
+  const booking = store.bookings.find(row => row.slug === slug && row.state === 'rsvp_open');
+  if (!booking) throw new CrmError(404, 'not_found', 'Party not found.');
+  const guest = booking.guests.find(row => row.token === token && !row.birthday);
+  if (!guest) throw new CrmError(404, 'not_found', 'RSVP not found.');
+  if (guest.status === 'cancelled') throw new CrmError(409, 'rsvp_cancelled', 'That RSVP was cancelled.');
+  guest.status = 'cancelled';
+  guest.countsTowardCap = false;
+  log(booking, 'rsvp_cancelled', 'A guest RSVP was cancelled.', now);
+  return { guest, spotsLeft: Math.max(0, PARTY_CAPACITY - countingGuests(booking).length) };
 }
 
 function chicagoParts(now: Date): { date: string; minutes: number } {
@@ -748,10 +1024,10 @@ export function hostPartySnapshot(store: PartyStore, token: string, secret: stri
   const bookingId = readPartyHostToken(token, secret);
   const booking = store.bookings.find(row => row.id === bookingId);
   if (!booking || booking.state !== 'rsvp_open') throw new CrmError(404, 'not_found', 'Party not found.');
-  const counting = booking.guests.filter(row => row.countsTowardCap);
+  const counting = countingGuests(booking);
   const started = partyHasStarted(booking.date, booking.time, now);
   return {
-    title: goninjaPartyTitle(booking.childFirst, booking.hostLast),
+    title: goninjaPartyTitle(booking.twinFirst ? booking.childFirst + ' and ' + booking.twinFirst : booking.childFirst, booking.hostLast),
     when: prettyPartyWhen(booking.date, booking.time),
     schoolName: schoolLabel(booking.locationId),
     shareUrl: booking.shortUrl || booking.publicUrl,
@@ -767,7 +1043,7 @@ export function hostPartySnapshot(store: PartyStore, token: string, secret: stri
       thanked: booking.tips.length > 0,
       line: TIP_LINE,
     } : { available: false, line: TIP_LINE },
-    guests: booking.guests.map(row => ({
+    guests: booking.guests.filter(row => row.status !== 'cancelled').map(row => ({
       childFirst: row.childFirst,
       age: row.age,
       role: row.role,
@@ -851,6 +1127,105 @@ export function requestPartyChange(store: PartyStore, token: string, secret: str
   return change;
 }
 
+export async function refundPartyBooking(
+  store: PartyStore,
+  env: PartyFlowEnv | null | undefined,
+  bookingKey: string,
+  now = new Date(),
+): Promise<{ booking: FlowBooking; refundStatus: string; refundTxnId: string; charged: false }> {
+  const booking = store.bookings.find(row => row.bookingKey === bookingKey || row.id === bookingKey);
+  if (!booking) throw new CrmError(404, 'not_found', 'Booking not found.');
+  if (booking.paymentStatus !== 'paid' && booking.refundStatus !== 'dry_run') {
+    throw new CrmError(409, 'not_paid', 'Only a paid party can be refunded.');
+  }
+  if (env?.AUTHORIZENET_LIVE === '1' || String(env?.AUTHORIZENET_MODE || 'sandbox').toLowerCase() === 'live') {
+    throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off.');
+  }
+  let refundTxnId = 'rfnd_' + hashKey(booking.bookingKey + ':refund').slice(0, 16);
+  let refundStatus = 'dry_run';
+  if (env?.BILLING_CHARGES_ENABLED === '1' && /^\d{1,20}$/.test(booking.sandboxTxnId)) {
+    refundStatus = 'sandbox_submitted';
+    refundTxnId = booking.sandboxTxnId;
+  }
+  booking.paymentStatus = 'paid';
+  booking.refundStatus = refundStatus;
+  booking.refundTxnId = refundTxnId;
+  log(booking, 'refund', refundStatus === 'dry_run' ? 'Sandbox refund recorded. Charges are off.' : 'Sandbox refund recorded for the prior transaction.', now);
+  return { booking, refundStatus, refundTxnId, charged: false };
+}
+
+export async function decidePartyChange(
+  store: PartyStore,
+  env: PartyFlowEnv | null | undefined,
+  changeId: string,
+  decision: 'approved' | 'denied',
+  now = new Date(),
+): Promise<FlowChange> {
+  expireAbandonedHolds(store, now);
+  const change = store.changes.find(row => row.id === changeId);
+  if (!change) throw new CrmError(404, 'not_found', 'Change request not found.');
+  if (change.status !== 'pending') throw new CrmError(409, 'already_decided', 'That request was already decided.');
+  const booking = store.bookings.find(row => row.id === change.bookingId);
+  if (!booking) throw new CrmError(404, 'not_found', 'Party not found.');
+  if (decision === 'denied') {
+    change.status = 'denied';
+    log(booking, 'change_denied', change.kind + ' declined.', now);
+    return change;
+  }
+  if (change.kind === 'cancel') {
+    const slot = findSlot(store, booking.slotId);
+    slot.status = 'open';
+    slot.heldAt = undefined;
+    booking.state = 'booked';
+    await refundPartyBooking(store, env, booking.bookingKey, now);
+    change.status = 'approved';
+    log(booking, 'cancel_approved', 'Cancel approved. The time is open again.', now);
+    return change;
+  }
+  const next = findSlot(store, change.toSlotId);
+  if (next.status !== 'open' || next.locationId !== booking.locationId) {
+    throw new CrmError(409, 'slot_taken', 'That new time is no longer open.');
+  }
+  const prev = findSlot(store, booking.slotId);
+  prev.status = 'open';
+  prev.heldAt = undefined;
+  next.status = 'closed';
+  booking.slotId = next.id;
+  booking.date = next.date;
+  booking.time = next.time;
+  change.status = 'approved';
+  log(booking, 'reschedule_approved', 'Reschedule approved. The old time is open and the new time is locked.', now);
+  return change;
+}
+
+export function mergeRosterGuests(booking: FlowBooking, rows: Array<Partial<FlowGuest> & { child_first?: string; child_last?: string; child_age?: string; waiver_accepted?: boolean; status?: string }>): FlowGuest[] {
+  const guests = booking.guests.map(row => ({ ...row }));
+  for (const row of rows) {
+    const first = String(row.childFirst || row.child_first || '');
+    const last = String(row.childLast || row.child_last || '');
+    if (!first) continue;
+    if (guests.some(guest => guest.childFirst === first && guest.childLast === last && guest.status !== 'cancelled')) continue;
+    guests.push({
+      id: String(row.id || 'db_' + first),
+      childFirst: first,
+      childLast: last,
+      age: String(row.age || row.child_age || ''),
+      role: 'participant',
+      countsTowardCap: row.countsTowardCap !== false,
+      waiverSigned: row.waiverSigned === true || row.waiver_accepted === true,
+      waiverSigner: String(row.waiverSigner || ''),
+      parentName: String(row.parentName || ''),
+      parentEmail: String(row.parentEmail || ''),
+      leadId: '',
+      token: String(row.token || ''),
+      status: row.status === 'cancelled' ? 'cancelled' : 'rsvp',
+      birthday: false,
+      allergyNote: String(row.allergyNote || ''),
+    });
+  }
+  return guests;
+}
+
 export function staffRoster(store: PartyStore, locationId: string, date: string) {
   const rows = store.bookings.filter(row => row.locationId === locationId && row.date === date && row.state === 'rsvp_open');
   return {
@@ -858,10 +1233,11 @@ export function staffRoster(store: PartyStore, locationId: string, date: string)
     date,
     schoolName: schoolLabel(locationId),
     parties: rows.map(row => {
-      const counting = row.guests.filter(guest => guest.countsTowardCap);
+      const guests = (row.guests || []).filter(guest => guest.status !== 'cancelled');
+      const counting = guests.filter(guest => guest.countsTowardCap);
       return {
         bookingKey: row.bookingKey,
-        title: goninjaPartyTitle(row.childFirst, row.hostLast),
+        title: goninjaPartyTitle(row.twinFirst ? row.childFirst + ' and ' + row.twinFirst : row.childFirst, row.hostLast),
         time: row.time,
         childName: (row.childFirst + ' ' + row.childLast).trim(),
         childAge: row.childAge,
@@ -874,6 +1250,14 @@ export function staffRoster(store: PartyStore, locationId: string, date: string)
         waiversSigned: counting.filter(guest => guest.waiverSigned).length,
         assignedStaffName: row.assignedStaffName,
         charged: false as const,
+        guests: guests.map(guest => ({
+          childFirst: guest.childFirst,
+          childLast: guest.childLast,
+          age: guest.age,
+          birthday: guest.birthday === true,
+          waiver: guest.role === 'toddler' ? 'not_required' : (guest.waiverSigned ? 'signed' : 'missing'),
+          parentName: guest.parentName,
+        })),
       };
     }),
   };
@@ -889,6 +1273,9 @@ export function printableHeadcount(roster: ReturnType<typeof staffRoster>): stri
     lines.push('Paid: $' + (row.paidCents / 100).toFixed(2) + '  (party $' + (row.partyPriceCents / 100).toFixed(2) + ')');
     lines.push('RSVP ' + row.rsvpCount + ' / ' + row.capacity + '  waivers ' + row.waiversSigned + '/' + row.rsvpCount);
     lines.push('Staff: ' + (row.assignedStaffName || 'unassigned'));
+    for (const guest of row.guests || []) {
+      lines.push((guest.birthday ? 'Birthday: ' : 'Guest: ') + guest.childFirst + ' ' + guest.childLast + '  waiver ' + guest.waiver);
+    }
     lines.push('');
   }
   const text = lines.join('\n');
@@ -899,10 +1286,10 @@ export function printableHeadcount(roster: ReturnType<typeof staffRoster>): stri
 export function publicRsvpPage(store: PartyStore, slug: string) {
   const booking = store.bookings.find(row => row.slug === slug && row.state === 'rsvp_open');
   if (!booking) throw new CrmError(404, 'not_found', 'Party not found.');
-  const counting = booking.guests.filter(row => row.countsTowardCap).length;
+  const counting = countingGuests(booking).length;
   return {
-    title: goninjaPartyTitle(booking.childFirst, booking.hostLast),
-    headline: guestHeadline(booking.childFirst),
+    title: goninjaPartyTitle(booking.twinFirst ? booking.childFirst + ' and ' + booking.twinFirst : booking.childFirst, booking.hostLast),
+    headline: guestHeadline(booking.childFirst, booking.twinFirst),
     childFirst: booking.childFirst,
     age: booking.childAge,
     when: prettyPartyWhen(booking.date, booking.time),

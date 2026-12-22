@@ -1319,10 +1319,18 @@ export async function listPartyBookingCatalog(
      order by price_cents, name`,
     [locationId],
   );
+  await pool.query(
+    `update party_slots
+        set status = 'open', held_at = null
+      where location_id = $1 and status = 'held'
+        and (held_at is null or held_at < now() - interval '15 minutes')`,
+    [locationId],
+  ).catch(() => undefined);
   const slots = await pool.query(
     `select id, location_id, starts_at, ends_at
      from party_slots
      where location_id = $1 and status = 'open' and starts_at >= $2
+       and ends_at - starts_at = interval '105 minutes'
      order by starts_at`,
     [locationId, asOf],
   );

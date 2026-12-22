@@ -962,6 +962,11 @@ export async function dispatchCrm(input: {
     // reading ONLY their own booking. The COMPLETE step is gated by PARTY_BOOKING_ENABLED
     // and, even on, records only a payment INTENT (charged stays false by a DB CHECK).
     if (isPartyBookingPath(parts)) {
+      let flowActor: { role?: string } | null = null;
+      if (parts[3] === 'host' && parts[5] === 'staff') {
+        try { flowActor = await actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens, input.verifyFirebase); }
+        catch { flowActor = null; }
+      }
       const flow = await handlePartyFlowHttp({
         method,
         parts,
@@ -969,6 +974,7 @@ export async function dispatchCrm(input: {
         search: url.searchParams,
         env,
         pool: pool as unknown as SqlPool,
+        actor: flowActor,
       });
       if (flow) return flow;
       return await handlePartyBooking({
@@ -2224,18 +2230,17 @@ export async function dispatchCrm(input: {
     if (isStaffPartyListPath(method, parts)) {
       return await listStaffPartyBookings(pool as unknown as SqlPool, actor, url.searchParams.get('locationId') || '');
     }
-    if (method === 'GET' && parts[1] === 'parties' && parts[2] === 'roster') {
+    if (parts[1] === 'parties' && (parts[2] === 'roster' || parts[2] === 'waivers' || parts[2] === 'bookings' || parts[2] === 'change-requests')) {
       const roster = await handlePartyFlowHttp({
         method,
         parts,
-        body: {},
+        body: method === 'GET' ? {} : await readJson(),
         search: url.searchParams,
         env,
         pool: pool as unknown as SqlPool,
         actor,
       });
-      if (!roster) throw new CrmError(404, 'not_found', 'Roster not found.');
-      return roster;
+      if (roster) return roster;
     }
     if (parts[0] === 'v1' && parts[1] === 'parties' && parts[2] === 'rsvp') {
       return handlePartyRsvp({
