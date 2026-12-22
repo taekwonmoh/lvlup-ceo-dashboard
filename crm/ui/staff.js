@@ -100,6 +100,9 @@
     onePhase: 'daily',
     taskSheet: 'daily',
     moreOpen: false,
+    railExpanded: false,
+    railCollapsed: false,
+    leadPick: '',
     classOpen: '',
     reviewLogs: false,
     logCategory: 'booster',
@@ -497,6 +500,18 @@
       classic + composeHeaderBtn() + gear + '</div>';
   }
 
+  function mq(query) {
+    return !!(window.matchMedia && window.matchMedia(query).matches);
+  }
+  function isIpad() { return mq('(min-width: 768px) and (max-width: 1180px)'); }
+  function isIpadPortrait() { return mq('(min-width: 768px) and (max-width: 1023px)'); }
+  function isIpadLandscape() { return mq('(min-width: 1024px) and (max-width: 1180px)'); }
+  function railIsExpanded() {
+    if (!isIpad()) return true;
+    if (isIpadPortrait()) return !!ui.railExpanded;
+    return !ui.railCollapsed;
+  }
+
   function railNav() {
     return RAIL_GROUPS.map(function (group) {
       var tabs = TABS.filter(function (tab) { return tab[4] === group[0]; });
@@ -507,6 +522,51 @@
           return btn;
         }).join('');
     }).join('');
+  }
+
+  function ipadRailNav() {
+    var primary = [
+      ['today', 'Today', 'home'],
+      ['schedule', 'Schedule', 'calendar'],
+      ['people', 'Members', 'users'],
+      ['leads', 'Leads', 'star'],
+      ['events', 'Events', 'calendar'],
+      ['inbox', 'Messages', 'message'],
+      ['pos', 'Pro Shop', 'bag']
+    ];
+    var html = primary.map(function (item) {
+      if (item[0] === 'leads') {
+        var leadsOn = ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads';
+        return '<button type="button" class="railbtn' + (leadsOn ? ' on' : '') + '" data-act="member-stage" data-stage="leads"' + (leadsOn ? ' aria-current="page"' : '') + '>' +
+          '<span class="nav-ico">' + uiLib.icon(item[2]) + countBadge(pipelineCounts().leads) + '</span><span>Leads</span></button>';
+      }
+      var tab = TABS.filter(function (row) { return row[0] === item[0]; })[0];
+      return tab ? tabButton(tab, railIsExpanded() ? 'full' : 'short') : '';
+    }).join('');
+    if (!railIsExpanded()) return html;
+    var extra = TABS.filter(function (tab) {
+      return ['today', 'schedule', 'people', 'events', 'inbox', 'pos'].indexOf(tab[0]) < 0;
+    }).map(function (tab) { return tabButton(tab, 'full'); }).join('');
+    return html + '<p class="rail-label">More</p>' + extra + leadsRailButton();
+  }
+
+  function railToggle() {
+    if (!isIpad()) return '';
+    var expanded = railIsExpanded();
+    var label = expanded ? 'Collapse' : 'Expand';
+    return '<button type="button" class="rail-toggle" data-act="rail-toggle" aria-expanded="' + (expanded ? 'true' : 'false') + '" aria-label="' + label + ' navigation">' +
+      uiLib.icon(expanded ? 'x' : 'grid') + '<span>' + label + '</span></button>';
+  }
+
+  function staffRail() {
+    var go = String(schoolId()).indexOf('goninja') === 0 ? uiLib.logo('go') : '';
+    var expanded = railIsExpanded();
+    var collapsed = isIpadLandscape() && ui.railCollapsed;
+    return '<nav class="rail' + (expanded && isIpadPortrait() ? ' is-expanded' : '') + (collapsed ? ' is-collapsed' : '') + '" aria-label="Front desk">' +
+      '<div class="rail-logo"><span class="rail-wordmark" role="img" aria-label="LVLUP Martial Arts"></span>' + go + '</div>' +
+      railToggle() +
+      (isIpad() ? ipadRailNav() : railNav()) +
+      '</nav>';
   }
 
   function applyScope(id, fromServer) {
@@ -548,13 +608,11 @@
     if (window.CrmScheduler) window.CrmScheduler.use(window.CrmScheduler.ensureState(store.scheduleState));
     if (window.CrmWaivers) window.CrmWaivers.use(window.CrmWaivers.ensureState(store.waivers));
     var keepY = ui.holdScroll ? window.scrollY : null;
-    var go = String(schoolId()).indexOf('goninja') === 0 ? uiLib.logo('go') : '';
+    document.body.setAttribute('data-layout', isIpadLandscape() ? 'ipad-land' : isIpadPortrait() ? 'ipad-port' : (mq('(max-width: 767px)') ? 'phone' : 'desktop'));
     document.getElementById('app').innerHTML =
       uiLib.header('staff') +
       schoolBar() +
-      '<div class="desk"><nav class="rail" aria-label="Front desk"><div class="rail-logo"><span class="rail-wordmark" role="img" aria-label="LVLUP Martial Arts"></span>' + go + '</div>' +
-      railNav() +
-      '</nav><main class="desk-main">' +
+      '<div class="desk">' + staffRail() + '<main class="desk-main">' +
       uiLib.toast(ui.toast) +
       screen() +
       '</main></div>' +
@@ -1729,7 +1787,30 @@
     render();
   }
 
+  function peopleSplit(html) {
+    if (!isIpadLandscape()) return html;
+    var view = ui.peopleView || 'members';
+    if (view !== 'members' && view !== 'pipeline' && view !== 'leads') return html;
+    var detail = ui.drawer
+      ? drawerInner()
+      : (ui.leadPick ? leadDetailHtml(ui.leadPick) : '<div class="ipad-empty"><strong>Select a person</strong><p>Tap a name to keep the list in place and open the profile here.</p></div>');
+    return '<div class="ipad-split members-split" data-split="members"><div class="ipad-split-master">' + html +
+      '</div><aside class="ipad-split-detail" aria-label="Member profile">' + detail + '</aside></div>';
+  }
+
+  function leadDetailHtml(id) {
+    var data0 = pipelineData(ui.pipelineBucket || 'leads');
+    var row = (data0.rows || []).filter(function (item) { return String(item.id) === String(id); })[0];
+    if (!row) return '<div class="ipad-empty"><strong>Lead</strong><p>That lead is not in this list.</p></div>';
+    return '<div class="who-head"><div><h1>' + esc(row.name) + '</h1><p class="lede">' + esc(uiLib.school(row.locationId).name) + '</p></div></div>' +
+      pipeCard(row);
+  }
+
   function people() {
+    return peopleSplit(peopleBody());
+  }
+
+  function peopleBody() {
     var view = ui.peopleView || 'members';
     var studio = window.CrmStudio;
     if (view === 'pipeline') return memberStageSwitch() + pipelineView();
@@ -2840,7 +2921,7 @@
       '<button type="button" class="big primary" data-act="note-add">Add note</button></div>';
   }
 
-  function drawer() {
+  function drawerInner() {
     if (!ui.drawer) return '';
     var who = findPerson(ui.drawer);
     if (!who.note && !notesFor(who)) who.note = who.live ? 'No pinned note on the sandbox yet.' : 'No note yet.';
@@ -2861,8 +2942,7 @@
       }
       return who.note;
     })();
-    return '<div class="drawer" role="dialog" aria-modal="true" aria-label="' + esc(who.first + ' ' + who.last) + '"><div class="panel">' +
-      '<div class="sheet-pin"><div class="pin-note">Pinned note · ' + esc(banner) + '</div>' +
+    return '<div class="sheet-pin"><div class="pin-note">Pinned note · ' + esc(banner) + '</div>' +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
       '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p></div></div>' +
       notesSection(who) +
@@ -2885,7 +2965,15 @@
       memberLifecyclePanel(who) +
       scheduledCancelPanel(who) +
       incidentsPanel(who) +
-      (next ? bookNextHtml(who, next) : '<p class="quiet">No open class this week for this program.</p>') +
+      (next ? bookNextHtml(who, next) : '<p class="quiet">No open class this week for this program.</p>');
+  }
+
+  function drawer() {
+    if (!ui.drawer) return '';
+    if (isIpadLandscape() && ui.tab === 'people') return '';
+    var who = findPerson(ui.drawer);
+    return '<div class="drawer" role="dialog" aria-modal="true" aria-label="' + esc(who.first + ' ' + who.last) + '"><div class="panel">' +
+      drawerInner() +
       '</div></div>';
   }
 
@@ -3768,7 +3856,10 @@
       ready +
       (shifts ? '<h2>Sandbox shifts</h2>' + shifts : '') +
       '<h2>Bookings and waitlist</h2>' + bookingList();
-    return '<div class="sched-page">' + head + uiLib.liveNote(ui.liveNote) + classPane + '</div>';
+    var page = '<div class="sched-page">' + head + uiLib.liveNote(ui.liveNote) + classPane + '</div>';
+    if (!isIpadLandscape()) return page;
+    return '<div class="ipad-split sched-split" data-split="schedule"><div class="ipad-split-master">' + page +
+      '</div><aside class="ipad-split-detail" aria-label="Class roster">' + classRosterPane() + '</aside></div>';
   }
 
   function dayStrip() {
@@ -3973,10 +4064,12 @@
     return { enrolled: generated.concat(named), waitlist: wait, counts: counts };
   }
 
-  function classRosterSheet() {
-    if (!ui.classOpen) return '';
+  function classRosterPane() {
+    if (!ui.classOpen) {
+      return '<div class="ipad-empty"><strong>Class roster</strong><p>Tap a class to check students in beside the list.</p></div>';
+    }
     var cls = classById(ui.classOpen);
-    if (!cls) return '';
+    if (!cls) return '<div class="ipad-empty"><strong>Class roster</strong><p>That class is not on this day.</p></div>';
     var roster = rosterNames(cls);
     var names = roster.enrolled.map(function (row) {
       return '<li>' + esc(row.label) + row.badge + '</li>';
@@ -3984,14 +4077,23 @@
     var wait = roster.waitlist.length ? '<h3>Waitlist</h3><ul class="roster-list">' + roster.waitlist.map(function (row) {
       return '<li>' + esc(row.label) + row.badge + '</li>';
     }).join('') + '</ul>' : '';
-    return '<div class="sheet roster-sheet"><button type="button" class="sheet-back" data-act="class-close" aria-label="Close"></button><div class="panel" role="dialog" aria-label="' + esc(cls.title) + ' roster"><h2>' + esc(cls.title) + '</h2>' +
+    return '<div class="roster-pane"><div class="split"><h2>' + esc(cls.title) + '</h2>' +
+      '<button type="button" class="sheet-close" data-act="class-close">' + uiLib.icon('x') + ' Close</button></div>' +
       '<p class="lede">' + esc(rules.prettyDate(cls.date) + ' · ' + rules.prettyTime(cls.time) + ' · ' + uiLib.school(cls.locationId).name) + '</p>' +
       '<p class="meta">' + roster.counts.enrolled + ' of ' + roster.counts.capacity + ' enrolled. Sample names.</p>' +
       classComposeActions(cls) +
       '<ul class="roster-list">' + names + '</ul>' + wait +
       (window.CrmScheduler ? window.CrmScheduler.rosterExtra(cls, schedCtx()) : '') +
-      '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button>' +
-      '<button type="button" class="big" data-act="class-close">Close</button></div></div>';
+      '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button></div>';
+  }
+
+  function classRosterSheet() {
+    if (!ui.classOpen) return '';
+    if (isIpadLandscape() && ui.tab === 'schedule') return '';
+    var cls = classById(ui.classOpen);
+    if (!cls) return '';
+    return '<div class="sheet roster-sheet"><button type="button" class="sheet-back" data-act="class-close" aria-label="Close"></button><div class="panel" role="dialog" aria-label="' + esc(cls.title) + ' roster">' +
+      classRosterPane() + '</div></div>';
   }
 
   function registrationBadgeHtml(person) {
@@ -6062,7 +6164,7 @@
       : (row.programLabel || 'Member') + (row.rankLabel ? ' · ' + row.rankLabel : '') +
         (row.holdResumeOn ? ' · resumes ' + rules.prettyDate(row.holdResumeOn) : '') +
         (row.cancelReason ? ' · ' + row.cancelReason : '');
-    return '<article class="card pipe-card"><div class="split"><strong>' + esc(row.name) + '</strong>' + badge + '</div>' +
+    return '<article class="card pipe-card' + (ui.leadPick === row.id ? ' on' : '') + '" data-act="lead-pick" data-id="' + esc(row.id) + '"><div class="split"><strong>' + esc(row.name) + '</strong>' + badge + '</div>' +
       '<span class="meta">' + esc(uiLib.school(row.locationId).name + (sub ? ' · ' + sub : '')) + '</span>' +
       '<div class="pipe-actions">' + pipeActions(row) + '</div></article>';
   }
@@ -8538,6 +8640,8 @@
     }
     if (act === 'open') {
       ui.drawer = el.getAttribute('data-id');
+      ui.leadPick = '';
+      ui.holdScroll = true;
       ui.quickId = '';
       ui.editPay = false;
       ui.lifeForm = '';
@@ -8653,6 +8757,18 @@
     if (act === 'task-sheet') { ui.taskSheet = el.getAttribute('data-sheet') || 'daily'; ui.onePhase = ui.taskSheet; render(); return; }
     if (act === 'task-toggle') { toggleTask(el.getAttribute('data-id')); return; }
     if (act === 'more') { ui.moreOpen = !ui.moreOpen; render(); return; }
+    if (act === 'rail-toggle') {
+      if (isIpadPortrait()) ui.railExpanded = !ui.railExpanded;
+      else if (isIpadLandscape()) ui.railCollapsed = !ui.railCollapsed;
+      render();
+      return;
+    }
+    if (act === 'lead-pick') {
+      ui.leadPick = el.getAttribute('data-id') || '';
+      ui.holdScroll = true;
+      render();
+      return;
+    }
     if (act === 'more-off') { ui.moreOpen = false; render(); return; }
     if (act === 'go-shift') {
       var jumpMin = el.getAttribute('data-min');
@@ -8683,7 +8799,7 @@
       render();
       return;
     }
-    if (act === 'class-open') { ui.classOpen = el.getAttribute('data-id') || ''; render(); return; }
+    if (act === 'class-open') { ui.classOpen = el.getAttribute('data-id') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'class-close') { ui.classOpen = ''; render(); return; }
     if (act === 'log-cat') { ui.logCategory = el.getAttribute('data-id') || 'other'; render(); return; }
     if (act === 'log-min') { ui.logMinutes = Number(el.getAttribute('data-min')) || 15; render(); return; }
@@ -10182,6 +10298,11 @@
     }
   });
   window.addEventListener('storage', function () { store = uiLib.load(); render(); });
+  var layoutTick = 0;
+  window.addEventListener('resize', function () {
+    clearTimeout(layoutTick);
+    layoutTick = setTimeout(function () { render(); }, 120);
+  });
   setInterval(function () {
     var el = document.getElementById('shift-elapsed');
     var punch = store.desk && store.desk.punch;

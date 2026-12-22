@@ -781,6 +781,16 @@ th, td { text-align: left; padding: 10px 6px; border-bottom: 1px solid var(--lin
 .roster-row { display: flex; align-items: center; gap: 10px; }
 
 @media (min-width: 980px) {
+  .qbo-actions { grid-template-columns: 1fr 1fr; }
+  .qbo-actions .qbo-edit { grid-column: 1 / -1; }
+  .qbo-entity-totals { grid-template-columns: repeat(3, 1fr); }
+  .qbo-dates { grid-template-columns: 1fr 1fr; }
+  .drawer.qbo-drawer .panel { width: min(480px, 100%); }
+  .qbo-table { table-layout: fixed; }
+  .qbo-table td, .qbo-table th { overflow-wrap: anywhere; }
+}
+
+@media (min-width: 1181px) {
   body[data-app="member"] { background: #cbd5e1; }
   body[data-app="member"] .stage { padding: 28px 16px 40px; align-items: flex-start; }
   body[data-app="member"] .device {
@@ -793,13 +803,6 @@ th, td { text-align: left; padding: 10px 6px; border-bottom: 1px solid var(--lin
       0 40px 80px rgba(11, 15, 23, 0.28);
   }
   body[data-app="member"] .sheet { position: absolute; }
-  .qbo-actions { grid-template-columns: 1fr 1fr; }
-  .qbo-actions .qbo-edit { grid-column: 1 / -1; }
-  .qbo-entity-totals { grid-template-columns: repeat(3, 1fr); }
-  .qbo-dates { grid-template-columns: 1fr 1fr; }
-  .drawer.qbo-drawer .panel { width: min(480px, 100%); }
-  .qbo-table { table-layout: fixed; }
-  .qbo-table td, .qbo-table th { overflow-wrap: anywhere; }
 }
 
 .qbo-card {
