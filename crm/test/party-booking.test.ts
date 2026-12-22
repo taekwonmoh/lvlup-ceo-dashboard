@@ -30,15 +30,19 @@ test('mount is a no-op when the host element is missing (no throw)', () => {
   assert.doesNotThrow(() => PB!.mount('does-not-exist'));
 });
 
-test('it drives the public party-booking catalog + book endpoints', () => {
+test('it drives the public party-booking catalog + hold, details, and pay endpoints', () => {
   assert.match(src, /\/v1\/public\/party-booking\/options\?locationId=/);
-  assert.match(src, /\/v1\/public\/party-booking\/book/);
-  assert.match(src, /calendar\.ics/);
+  assert.match(src, /\/v1\/public\/party-booking\/hold/);
+  assert.match(src, /\/details/);
+  assert.match(src, /\/pay/);
+  assert.equal(src.includes("/v1/public/party-booking/book',"), false);
 });
 
-test('it posts a signed host waiver with the booking', () => {
-  assert.match(src, /waiver:\s*\{[^}]*signerName/);
-  assert.match(src, /accepted:\s*true/);
+test('it collects host phone and does not fall back to sample data on a live API error', () => {
+  assert.match(src, /hostPhone/);
+  assert.match(src, /testApi/);
+  assert.match(src, /if \(!r\.ok\)/);
+  assert.equal(src.includes('state.catalog = sampleCatalog(school); state.sample = true'), false);
 });
 
 test('it is Go Ninja only and takes sandbox payment without a card number', () => {

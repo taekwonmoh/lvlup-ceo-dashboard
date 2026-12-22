@@ -2,19 +2,27 @@
  * HTTP adapter for the Go Ninja party flow.
  * The booking row keeps a flow_json snapshot so guests, tips, and the activity
  * log survive a reload. Slot status is updated on the slot row itself.
- * Sends stay off. Live Authorize.net is refused by the engine.
+ * Abandoned holds expire after 15 minutes on read and before hold/book checks.
+ * Sends stay off unless outbound is live. Live Authorize.net is refused.
  */
 import { CrmError } from './errors.ts';
 import type { Sql, SqlPool } from './query.ts';
 import {
   addPartyTip,
   assignPartyStaff,
+  cancelGuestRsvp,
   createMemoryStore,
+  decidePartyChange,
+  editChildName,
+  editGuestRsvp,
+  expireAbandonedHolds,
   holdPartySlot,
   hostPartySnapshot,
+  mergeRosterGuests,
   payAndOpenRsvp,
   printableHeadcount,
   publicRsvpPage,
+  refundPartyBooking,
   requestPartyChange,
   savePartyDetails,
   staffRoster,
@@ -31,11 +39,35 @@ async function q(db: Queryable, sql: string, params: unknown[] = []) {
   return db.query(sql, params);
 }
 
+function staffOnly(actor?: { role?: string } | null) {
+  if (!actor || (actor.role !== 'admin' && actor.role !== 'staff')) {
+    throw new CrmError(403, 'forbidden', 'Staff only.');
+  }
+}
+
+export async function expireHeldSlots(db: Queryable) {
+  await q(db,
+    `update party_slots s
+        set status = 'open', held_at = null
+      where s.status = 'held'
+        and (
+          s.held_at is null
+          or s.held_at < now() - interval '15 minutes'
+        )
+        and not exists (
+          select 1 from party_bookings b
+           where b.slot_id = s.id
+             and b.payment_status = 'paid'
+        )`);
+}
+
 export async function loadPartyStore(db: Queryable, locationId = ''): Promise<PartyStore> {
+  await expireHeldSlots(db);
   const slots = await q(db,
     `select id, location_id, to_char(starts_at at time zone 'America/Chicago', 'YYYY-MM-DD') as date,
             to_char(starts_at at time zone 'America/Chicago', 'HH24:MI') as time,
-            to_char(ends_at at time zone 'America/Chicago', 'HH24:MI') as end_time, status
+            to_char(ends_at at time zone 'America/Chicago', 'HH24:MI') as end_time, status,
+            held_at
        from party_slots
       where ($1 = '' or location_id = $1)`,
     [locationId]);
@@ -49,33 +81,76 @@ export async function loadPartyStore(db: Queryable, locationId = ''): Promise<Pa
     date: String(row.date),
     time: String(row.time),
     end: String(row.end_time || ''),
-    status: (row.status === 'held' || row.status === 'closed' ? row.status : 'open') as FlowSlot['status'],
+    status: (row.status === 'held' || row.status === 'closed' || row.status === 'inactive' ? row.status : 'open') as FlowSlot['status'],
+    heldAt: row.held_at ? String(row.held_at) : undefined,
   })));
   for (const row of bookings.rows || []) {
     const booking = row.flow_json as FlowBooking;
     if (booking && booking.bookingKey) store.bookings.push(booking);
     if (booking?.shortAlias) store.aliases.add(booking.shortAlias);
   }
+  expireAbandonedHolds(store);
   return store;
+}
+
+async function persistExpired(db: Queryable, store: PartyStore) {
+  for (const slot of store.slots) {
+    await q(db, `update party_slots set status = $2, held_at = $3 where id = $1`, [slot.id, slot.status, slot.heldAt || null]);
+  }
 }
 
 async function persist(db: Queryable, store: PartyStore, booking: FlowBooking) {
   const slot = store.slots.find(row => row.id === booking.slotId);
   if (slot) {
-    await q(db, `update party_slots set status = $2 where id = $1`, [slot.id, slot.status]);
+    await q(db, `update party_slots set status = $2, held_at = $3 where id = $1`, [slot.id, slot.status, slot.heldAt || null]);
   }
   await q(db,
     `update party_bookings set flow_json = $2::jsonb, flow_state = $3, payment_status = $4,
             child_name = $5, child_age = $6, host_email = $7, public_url = $8, short_url = $9,
             short_alias = $10, short_status = $11, sandbox_txn_id = $12, slug = $13,
-            assigned_staff_name = $14, details_complete = $15
+            assigned_staff_name = $14, details_complete = $15, host_phone = $16, held_at = $17,
+            refund_status = $18, refund_txn_id = $19
       where booking_key = $1`,
     [
-      booking.bookingKey, JSON.stringify(booking), booking.state, booking.paymentStatus,
+      booking.bookingKey, JSON.stringify(booking), booking.state === 'rsvp_open' || booking.state === 'paid' ? booking.state : 'booked',
+      booking.paymentStatus === 'refunded' ? 'paid' : booking.paymentStatus,
       (booking.childFirst + ' ' + booking.childLast).trim(), booking.childAge, booking.hostEmail,
       booking.publicUrl || null, booking.shortUrl, booking.shortAlias || null, booking.shortStatus || null,
       booking.sandboxTxnId || null, booking.slug || null, booking.assignedStaffName, Boolean(booking.childFirst),
+      booking.hostPhone || '', booking.heldAt || null, booking.refundStatus || '', booking.refundTxnId || null,
     ]);
+}
+
+async function rosterFromDb(db: Queryable, store: PartyStore, locationId: string, date: string) {
+  const roster = staffRoster(store, locationId, date);
+  try {
+    const rows = await q(db,
+      `select b.booking_key, r.child_first, r.child_last, r.child_age, r.waiver_accepted, r.status, r.parent_name
+         from party_bookings b
+         join party_rsvps r on r.booking_id = b.id
+        where ($1 = '' or b.location_id = $1)`,
+      [locationId]);
+    for (const party of roster.parties) {
+      const booking = store.bookings.find(row => row.bookingKey === party.bookingKey);
+      if (!booking) continue;
+      const extra = (rows.rows || []).filter(row => String(row.booking_key) === party.bookingKey);
+      booking.guests = mergeRosterGuests(booking, extra as never);
+    }
+    return staffRoster(store, locationId, date);
+  } catch {
+    return roster;
+  }
+}
+
+export function isStaffPartyFlowPath(method: string, parts: string[]): boolean {
+  if (parts[0] !== 'v1' || parts[1] !== 'parties') return false;
+  if (parts[2] === 'roster') return method === 'GET';
+  if (parts[2] === 'bookings' && parts[3] && parts[4] === 'refund' && method === 'POST') return true;
+  if (parts[2] === 'bookings' && parts[3] && parts[4] === 'staff' && method === 'POST') return true;
+  if (parts[2] === 'bookings' && parts[3] && parts[4] === 'child-name' && method === 'POST') return true;
+  if (parts[2] === 'change-requests' && parts[3] && (parts[4] === 'approve' || parts[4] === 'deny') && method === 'POST') return true;
+  if (parts[2] === 'waivers' && method === 'GET') return true;
+  return false;
 }
 
 export async function handlePartyFlowHttp(input: {
@@ -95,58 +170,99 @@ export async function handlePartyFlowHttp(input: {
   const isRsvp = parts[3] === 'rsvp' && parts[4];
   const isHost = parts[3] === 'host' && parts[4];
   const isRoster = method === 'GET' && parts[1] === 'parties' && parts[2] === 'roster';
-  if (!isHold && !isDetails && !isPay && !isRsvp && !isHost && !isRoster) return null;
+  const isStaffFlow = isStaffPartyFlowPath(method, parts);
+  if (!isHold && !isDetails && !isPay && !isRsvp && !isHost && !isRoster && !isStaffFlow) return null;
 
-  if (isRoster) {
-    if (!input.actor || (input.actor.role !== 'admin' && input.actor.role !== 'staff')) {
-      throw new CrmError(403, 'forbidden', 'Staff only.');
-    }
+  if (isRoster || (method === 'GET' && parts[1] === 'parties' && parts[2] === 'waivers')) {
+    staffOnly(input.actor);
     const store = await loadPartyStore(pool, search.get('locationId') || '');
-    const roster = staffRoster(store, search.get('locationId') || '', search.get('date') || '');
-    if (parts[3] === 'sheet') {
-      return { status: 200, body: null, text: printableHeadcount(roster), contentType: 'text/plain; charset=utf-8' };
+    await persistExpired(pool, store);
+    const roster = await rosterFromDb(pool, store, search.get('locationId') || '', search.get('date') || '');
+    if (parts[2] === 'waivers' || parts[3] === 'sheet') {
+      return { status: 200, body: parts[2] === 'waivers' ? roster : null, text: parts[3] === 'sheet' || parts[2] === 'waivers' ? printableHeadcount(roster) : undefined, contentType: 'text/plain; charset=utf-8' };
     }
     return { status: 200, body: roster };
+  }
+
+  if (isStaffFlow) {
+    staffOnly(input.actor);
+    const store = await loadPartyStore(pool, '');
+    if (parts[2] === 'bookings' && parts[4] === 'staff') {
+      const booking = assignPartyStaff(store, parts[3], String(body.staffName || ''), body.staffId ? String(body.staffId) : null);
+      await persist(pool, store, booking);
+      return { status: 200, body: { assignedStaffName: booking.assignedStaffName, charged: false, sent: false } };
+    }
+    if (parts[2] === 'bookings' && parts[4] === 'child-name') {
+      const booking = editChildName(store, parts[3], String(body.childFirst || body.childName || ''));
+      await persist(pool, store, booking);
+      return { status: 200, body: { childFirst: booking.childFirst, slug: booking.slug, shortAlias: booking.shortAlias, charged: false, sent: false } };
+    }
+    if (parts[2] === 'bookings' && parts[4] === 'refund') {
+      const refund = await refundPartyBooking(store, env, parts[3]);
+      await persist(pool, store, refund.booking);
+      return { status: 200, body: { refundStatus: refund.refundStatus, refundTxnId: refund.refundTxnId, charged: false, sent: false } };
+    }
+    if (parts[2] === 'change-requests' && (parts[4] === 'approve' || parts[4] === 'deny')) {
+      const change = await decidePartyChange(store, env, parts[3], parts[4] === 'approve' ? 'approved' : 'denied');
+      const booking = store.bookings.find(row => row.id === change.bookingId);
+      if (booking) await persist(pool, store, booking);
+      await persistExpired(pool, store);
+      return { status: 200, body: { change, charged: false, sent: false } };
+    }
   }
 
   if (isHold) {
     const locationId = String(body.locationId || '');
     const store = await loadPartyStore(pool, locationId);
+    await persistExpired(pool, store);
     const booking = holdPartySlot(store, {
       slotId: String(body.slotId || ''),
       hostName: String(body.hostName || ''),
       hostEmail: String(body.hostEmail || ''),
+      hostPhone: String(body.hostPhone || body.phone || ''),
     });
-    const inserted = await q(pool,
+    await q(pool,
       `insert into party_bookings
-         (slot_id, location_id, host_name, host_email, child_name, child_age, guest_count, status, payment_status, access_key_hash, booking_key, flow_state, flow_json, charged)
-       values ($1, $2, $3, $4, '', '', 1, 'booked', 'unpaid', $5, $6, 'booked', $7::jsonb, false)
+         (slot_id, location_id, host_name, host_email, child_name, child_age, guest_count, status, payment_status, access_key_hash, booking_key, flow_state, flow_json, charged, host_phone, held_at)
+       values ($1, $2, $3, $4, '', '', 1, 'booked', 'unpaid', $5, $6, 'booked', $7::jsonb, false, $8, now())
        returning id`,
-      [booking.slotId, booking.locationId, booking.hostFirst + ' ' + booking.hostLast, booking.hostEmail, booking.bookingKey, booking.bookingKey, JSON.stringify(booking)]);
-    void inserted;
-    await q(pool, `update party_slots set status = 'held' where id = $1 and status = 'open'`, [booking.slotId]);
-    return { status: 201, body: { bookingKey: booking.bookingKey, state: 'booked', charged: false, sent: false } };
+      [booking.slotId, booking.locationId, booking.hostFirst + ' ' + booking.hostLast, booking.hostEmail, booking.bookingKey, booking.bookingKey, JSON.stringify(booking), booking.hostPhone]);
+    await q(pool, `update party_slots set status = 'held', held_at = now() where id = $1 and status = 'open'`, [booking.slotId]);
+    return { status: 201, body: { bookingKey: booking.bookingKey, state: 'booked', holdMinutes: 15, charged: false, sent: false } };
   }
 
   const store = await loadPartyStore(pool, '');
+  await persistExpired(pool, store);
   if (isDetails) {
     const booking = savePartyDetails(store, parts[4], body);
     await persist(pool, store, booking);
-    return { status: 200, body: { bookingKey: booking.bookingKey, state: booking.state, childFirst: booking.childFirst, charged: false, sent: false } };
+    return { status: 200, body: { bookingKey: booking.bookingKey, state: booking.state, childFirst: booking.childFirst, twinFirst: booking.twinFirst, charged: false, sent: false } };
   }
   if (isPay) {
     const result = await payAndOpenRsvp(store, env, parts[4], body, { secret });
     await persist(pool, store, result.booking);
-    return { status: 200, body: { states: result.states, shareUrl: result.shareUrl, shortStatus: result.booking.shortStatus, charged: false, sent: false } };
+    return { status: 200, body: { states: result.states, shareUrl: result.shareUrl, hostLink: result.booking.hostToken ? '/host/' + result.booking.hostToken : '', shortStatus: result.booking.shortStatus, charged: false, sent: false } };
   }
   if (isRsvp && method === 'GET') {
     return { status: 200, body: { party: publicRsvpPage(store, parts[4]), charged: false, sent: false } };
+  }
+  if (isRsvp && method === 'POST' && parts[5] && parts[6] === 'cancel') {
+    const saved = cancelGuestRsvp(store, parts[4], parts[5]);
+    const booking = store.bookings.find(row => row.slug === parts[4]);
+    if (booking) await persist(pool, store, booking);
+    return { status: 200, body: { cancelled: true, spotsLeft: saved.spotsLeft, charged: false, sent: false } };
+  }
+  if (isRsvp && method === 'POST' && parts[5]) {
+    const guest = editGuestRsvp(store, parts[4], parts[5], body);
+    const booking = store.bookings.find(row => row.slug === parts[4]);
+    if (booking) await persist(pool, store, booking);
+    return { status: 200, body: { guestToken: guest.token, childFirst: guest.childFirst, charged: false, sent: false } };
   }
   if (isRsvp && method === 'POST') {
     const saved = submitGuestRsvp(store, parts[4], body);
     const booking = store.bookings.find(row => row.slug === parts[4]);
     if (booking) await persist(pool, store, booking);
-    return { status: 200, body: { leadId: saved.leadId, member: false, message: saved.message, charged: false, sent: false } };
+    return { status: 200, body: { leadId: saved.leadId, guestToken: saved.guestToken, member: false, message: saved.message, charged: false, sent: false } };
   }
   if (isHost && method === 'GET' && parts.length === 5) {
     return { status: 200, body: { host: hostPartySnapshot(store, parts[4], secret), charged: false, sent: false } };
@@ -158,6 +274,7 @@ export async function handlePartyFlowHttp(input: {
     return { status: 200, body: { tip, charged: false, sent: false } };
   }
   if (isHost && method === 'POST' && parts[5] === 'staff') {
+    staffOnly(input.actor);
     const bookingKey = String(body.bookingKey || '');
     const booking = assignPartyStaff(store, bookingKey, String(body.staffName || ''), body.staffId ? String(body.staffId) : null);
     await persist(pool, store, booking);

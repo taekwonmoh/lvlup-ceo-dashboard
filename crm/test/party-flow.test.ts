@@ -97,11 +97,15 @@ test('slots are 105 minutes at the Go Ninja start times, with school prices and 
   assert.match(fix, /price_cents = 27900/);
   assert.match(fix, /party_tips/);
   assert.match(fix, /enabled boolean not null default false/);
+  const hard = readFileSync(join(root, '../migrations/155_goninja_party_hardening.sql'), 'utf8');
+  assert.match(hard, /Ninja Party Plus/);
+  assert.match(hard, /inactive/);
+  assert.match(hard, /11:00/);
 });
 
 test('slot hold, details, sandbox pay, then one RSVP page for that start', async () => {
   const store = createMemoryStore(slots());
-  const held = holdPartySlot(store, { slotId: 'sl-sat', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test' });
+  const held = holdPartySlot(store, { slotId: 'sl-sat', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test', hostPhone: '5550100100' });
   assert.equal(held.state, 'booked');
   assert.equal(store.slots.find(row => row.id === 'sl-sat')?.status, 'held');
   assert.equal(store.slots.find(row => row.id === 'sl-sun')?.status, 'open');
@@ -130,14 +134,14 @@ test('slot hold, details, sandbox pay, then one RSVP page for that start', async
 
 test('details require email, first name, and age, and do not send a name-chase note', () => {
   const store = createMemoryStore(slots());
-  const held = holdPartySlot(store, { slotId: 'sl-fri', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test' });
+  const held = holdPartySlot(store, { slotId: 'sl-fri', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test', hostPhone: '5550100100' });
   assert.throws(() => savePartyDetails(store, held.bookingKey, { childAge: '8' }), (err: unknown) => err instanceof CrmError && err.code === 'bad_name');
   savePartyDetails(store, held.bookingKey, { childFirst: 'Riley', childAge: '8', guestCount: 10 });
   assert.equal(held.childLast, 'Sample');
   assert.equal(held.messages.some(row => /what.s the child/i.test(row.text)), false);
   assert.throws(() => readHostless(), (err: unknown) => err instanceof CrmError);
   function readHostless() {
-    holdPartySlot(store, { slotId: 'sl-sun', hostName: 'Jordan', hostEmail: 'jordan.sample@example.test' });
+    holdPartySlot(store, { slotId: 'sl-sun', hostName: 'Jordan', hostEmail: 'jordan.sample@example.test', hostPhone: '5550100100' });
   }
 });
 
@@ -173,7 +177,7 @@ test('TinyURL falls back with no token, dedupes the alias, and does not follow a
   assert.equal(choosePartyAlias('Sample', '2027-05-15', 'goninjaV', new Set(['sample0515'])), 'sample0515v');
 
   const store = createMemoryStore(slots());
-  const held = holdPartySlot(store, { slotId: 'sl-sat', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test' });
+  const held = holdPartySlot(store, { slotId: 'sl-sat', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test', hostPhone: '5550100100' });
   savePartyDetails(store, held.bookingKey, details());
   const opened = await paid(store, held.bookingKey, client);
   assert.equal(opened.booking.shortStatus, 'fallback');
@@ -193,7 +197,7 @@ test('TinyURL falls back with no token, dedupes the alias, and does not follow a
     },
   };
   const store2 = createMemoryStore(slots());
-  const held2 = holdPartySlot(store2, { slotId: 'sl-wau', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test' });
+  const held2 = holdPartySlot(store2, { slotId: 'sl-wau', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test', hostPhone: '5550100100' });
   savePartyDetails(store2, held2.bookingKey, details());
   const verified = await paid(store2, held2.bookingKey, {
     async create(input) { return { ok: true, tinyUrl: 'https://goninja.live/' + input.alias, alias: input.alias }; },
@@ -206,15 +210,16 @@ test('TinyURL falls back with no token, dedupes the alias, and does not follow a
 
 test('confirmation, reminders, and thank-you are templates and stay unsent', async () => {
   const store = createMemoryStore(slots());
-  const held = holdPartySlot(store, { slotId: 'sl-sat', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test' });
+  const held = holdPartySlot(store, { slotId: 'sl-sat', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test', hostPhone: '5550100100' });
   savePartyDetails(store, held.bookingKey, details());
   const opened = await paid(store, held.bookingKey);
   const mail = opened.booking.messages[0];
   assert.equal(mail.kind, 'confirmation');
   assert.equal(mail.sent, false);
   assert.equal(mail.enabled, false);
-  const lines = mail.text.split('\n');
-  assert.equal(lines.includes(opened.shareUrl), true);
+  assert.equal(mail.text.includes(opened.shareUrl), true);
+  assert.equal(mail.text.includes('/party-host/'), true);
+  assert.match(mail.text, /Frank H Street|Clarity Street/);
   assert.match(mail.text, /Riley's Birthday Party/);
   assert.match(mail.text, /10:45 AM/);
   assert.match(mail.text, new RegExp(TIP_LINE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
@@ -236,7 +241,7 @@ test('confirmation, reminders, and thank-you are templates and stay unsent', asy
 
 test('RSVP requires a waiver per child, toddlers do not count, and guests stay leads', async () => {
   const store = createMemoryStore(slots());
-  const held = holdPartySlot(store, { slotId: 'sl-sat', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test' });
+  const held = holdPartySlot(store, { slotId: 'sl-sat', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test', hostPhone: '5550100100' });
   savePartyDetails(store, held.bookingKey, details());
   const opened = await paid(store, held.bookingKey);
   assert.throws(() => submitGuestRsvp(store, opened.booking.slug, {
@@ -258,7 +263,8 @@ test('RSVP requires a waiver per child, toddlers do not count, and guests stay l
   assert.equal(saved.guests[1].waiverSigned, false);
   assert.equal(saved.message.kind, 'rsvp_guest');
   assert.equal(saved.message.sent, false);
-  assert.equal(saved.message.subject, 'Thanks for celebrating with us');
+  assert.equal(saved.message.subject, "You are on the list for Riley's Birthday Party");
+  assert.equal(saved.message.to, 'alex.sample@example.test');
   const lead = store.leads.find(row => row.id === saved.leadId);
   assert.equal(lead?.source, 'party_guest');
   assert.equal(lead?.member, false);
@@ -268,7 +274,7 @@ test('RSVP requires a waiver per child, toddlers do not count, and guests stay l
     children: [{ name: 'Adult Sample', age: '30', role: 'adult' as 'participant' }],
   }), (err: unknown) => err instanceof CrmError && err.code === 'adults_skip');
   const page = publicRsvpPage(store, opened.booking.slug);
-  assert.equal(page.spotsLeft, 24);
+  assert.equal(page.spotsLeft, 23);
   assert.equal(page.smsConsent.includes('Go Ninja Verona'), true);
   assert.equal(page.smsConsent.includes('LVLUP Martial Arts'), false);
   assert.equal(smsConsentCopy('goninjaW').includes('Go Ninja Waunakee'), true);
@@ -277,7 +283,7 @@ test('RSVP requires a waiver per child, toddlers do not count, and guests stay l
 
 test('host token is separate from the RSVP link and shows waiver headcount', async () => {
   const store = createMemoryStore(slots());
-  const held = holdPartySlot(store, { slotId: 'sl-sat', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test' });
+  const held = holdPartySlot(store, { slotId: 'sl-sat', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test', hostPhone: '5550100100' });
   savePartyDetails(store, held.bookingKey, details());
   const opened = await paid(store, held.bookingKey);
   submitGuestRsvp(store, opened.booking.slug, {
@@ -293,9 +299,9 @@ test('host token is separate from the RSVP link and shows waiver headcount', asy
   assert.throws(() => readPartyHostToken(opened.booking.slug, SECRET), (err: unknown) => err instanceof CrmError && err.status === 401);
   const { hostPartySnapshot } = await import('../src/party-flow.ts');
   const host = hostPartySnapshot(store, opened.booking.hostToken, SECRET, new Date('2027-05-15T14:00:00.000Z'));
-  assert.equal(host.headcount, 1);
+  assert.equal(host.headcount, 2);
   assert.equal(host.capacity, 25);
-  assert.equal(host.guests[0].waiver, 'signed');
+  assert.equal(host.guests.some(row => row.childFirst === 'Quinn' && row.waiver === 'signed'), true);
   assert.equal(JSON.stringify(host).includes('example.test'), false);
   assert.equal(JSON.stringify(host).includes(CALL), false);
   const forged = signPartyHostToken('pb_other', SECRET);
@@ -304,7 +310,7 @@ test('host token is separate from the RSVP link and shows waiver headcount', asy
 
 test('tips stay hidden until the party starts, then post as their own staff row', async () => {
   const store = createMemoryStore(slots());
-  const held = holdPartySlot(store, { slotId: 'sl-sat', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test' });
+  const held = holdPartySlot(store, { slotId: 'sl-sat', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test', hostPhone: '5550100100' });
   savePartyDetails(store, held.bookingKey, details());
   const opened = await paid(store, held.bookingKey);
   assignPartyStaff(store, held.bookingKey, 'Drew Coach', 'staff_drew');
@@ -326,7 +332,7 @@ test('tips stay hidden until the party starts, then post as their own staff row'
   assert.equal(hostPartySnapshot(store, opened.booking.hostToken, SECRET, after).tip.thanked, true);
   const sheet = staffRoster(store, 'goninjaV', '2027-05-15');
   assert.equal(sheet.parties[0].assignedStaffName, 'Drew Coach');
-  assert.equal(sheet.parties[0].rsvpCount, 0);
+  assert.equal(sheet.parties[0].rsvpCount, 1);
   assert.equal(sheet.parties[0].paidCents, opened.booking.quote?.totalCents);
   assert.equal(printableHeadcount(sheet).includes('Drew Coach'), true);
   assert.equal(PHONE_LINK.test(printableHeadcount(sheet)), false);
@@ -334,7 +340,7 @@ test('tips stay hidden until the party starts, then post as their own staff row'
 
 test('reschedule and cancel wait for staff and do not refund', async () => {
   const store = createMemoryStore(slots());
-  const held = holdPartySlot(store, { slotId: 'sl-sat', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test' });
+  const held = holdPartySlot(store, { slotId: 'sl-sat', hostName: 'Jordan Sample', hostEmail: 'jordan.sample@example.test', hostPhone: '5550100100' });
   savePartyDetails(store, held.bookingKey, details());
   const opened = await paid(store, held.bookingKey);
   const rule = partyRefundRule();
