@@ -4,7 +4,8 @@
 .rr-banner {
   padding: 10px 12px;
   border-radius: 12px;
-  background: var(--accent-soft, #eef3ff);
+  background: #ffffff;
+  border: 1px solid var(--line, #e5e7eb);
   font-size: .9rem;
   color: var(--fg, #1d1d1f);
 }

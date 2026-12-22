@@ -313,7 +313,7 @@
       h += '<div class="gcp-card"><div class="gcp-sandbox">We couldn’t find a card with the code <b>' + esc(st.code) + '</b> in this browser. In the real app the code works on any device.</div>' +
         field('code', 'Try another code', 'text', '') + '<button type="button" class="gcp-submit" data-gcp="find">Check balance</button></div>';
     } else {
-      h += '<div class="gcp-card gcp-balance"><div class="gcp-bal-logo">' + brandLogo(card.brand, true) + '</div><div class="gcp-bal-label">Balance</div><div class="gcp-bal">' + money(card.balanceCents) + '</div>' +
+      h += '<div class="gcp-card gcp-balance"><div class="gcp-bal-logo">' + brandLogo(card.brand) + '</div><div class="gcp-bal-label">Balance</div><div class="gcp-bal">' + money(card.balanceCents) + '</div>' +
         '<div class="gcp-bal-sub">' + esc(card.code) + ' · ' + money(card.amountCents) + ' issued' + (card.recipient ? ' · for ' + esc(card.recipient) : '') + '</div></div>';
       if (card.balanceCents > 0) {
         h += '<div class="gcp-card"><h2>Apply it</h2><div class="gcp-sandbox small">Sandbox — nothing is charged.</div>' +
@@ -377,7 +377,7 @@
       var h2 = '<div class="gcb"><div class="gcp-top">' + brandLogo(card.brand) + '<span class="gcp-tag">Gift card</span></div>';
       h2 += '<div class="gcb-done"><div class="enp-check">✓</div><h1>Gift card sent!</h1>' +
         '<p>' + esc(card.from) + ' → ' + esc(card.recipient) + '</p></div>';
-      h2 += '<div class="gcb-ticket"><div class="gcb-ticket-logo">' + brandLogo(card.brand, true) + '</div><div class="gcb-ticket-amt">' + money(card.amountCents) + '</div>' +
+      h2 += '<div class="gcb-ticket"><div class="gcb-ticket-logo">' + brandLogo(card.brand) + '</div><div class="gcb-ticket-amt">' + money(card.amountCents) + '</div>' +
         '<div class="gcb-ticket-code">' + esc(card.code) + '</div>' +
         '<div class="gcb-ticket-row"><span>To</span><strong>' + esc(card.recipient) + '</strong></div>' +
         '<div class="gcb-ticket-row"><span>From</span><strong>' + esc(card.from) + '</strong></div>' +

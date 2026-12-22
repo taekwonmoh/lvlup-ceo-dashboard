@@ -1,5 +1,5 @@
-:root { color-scheme: light dark; }
-body { margin: 0; font-family: system-ui, sans-serif; background: #f4f6fb; color: #1a2233; }
+:root { color-scheme: light; }
+body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif; background: #ffffff; color: #111827; }
 main { max-width: 40rem; margin: 0 auto; padding: 2rem 1rem 3rem; }
 h1 { font-size: 1.6rem; margin: 0 0 .4rem; }
 p, li { line-height: 1.45; }

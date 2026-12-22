@@ -229,7 +229,7 @@
   }
 
   function shell(stage, aside) {
-    return '<header class="top"><img class="logo" src="../../images/goninja-logo-white.png" alt="Go Ninja">' +
+    return '<header class="top"><img class="logo" src="../../images/goninja-logo.png" alt="Go Ninja">' +
       '<div class="locs" role="group" aria-label="Location">' + LOCS.map(function (loc) {
         var on = loc.id === state.loc;
         return '<button type="button" data-act="loc" data-id="' + loc.id + '" aria-pressed="' + on + '">' + esc(loc.name) + '</button>';

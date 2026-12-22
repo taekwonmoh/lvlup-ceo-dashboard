@@ -1,10 +1,10 @@
-/* Hold sheet. SF Pro stack, #F5F5F7 canvas, white cards, LVLUP blue. */
+/* Hold sheet. SF Pro stack, white canvas, white cards, LVLUP blue. */
 .hold-sheet, .hold-status, .hold-member-card {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
   color: #1d1d1f;
 }
 .hold-sheet {
-  background: #f5f5f7;
+  background: #ffffff;
   border-radius: 20px;
   padding: 16px;
   display: flex;

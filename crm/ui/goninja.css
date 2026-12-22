@@ -1,89 +1,34 @@
 /* Go Ninja public web — sample studio preview.
-   Adopts the CRM mock design system (same token set as portal/member),
-   theme-aware (light + dark). Blue --accent is the shared base; a Go Ninja
-   ninja-green --brand flavor carries the brand touches. Visual only. */
+   White canvas, white cards, Go Ninja red for accents and menus. Visual only. */
 
 :root {
-  --bg: #eef1f6;
-  --surface: #fff;
-  --surface-2: #f3f6fb;
-  --fg: #101620;
-  --muted: #5a6675;
-  --line: #dde3ec;
-  --line-2: #c7d0dd;
-  --accent: #1b5fd1;
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #ffffff;
+  --fg: #111827;
+  --muted: #6b7280;
+  --line: #e5e7eb;
+  --line-2: rgba(0, 0, 0, 0.08);
+  --accent: #d80000;
   --accent-ink: #fff;
-  --accent-soft: #e7eefc;
+  --accent-soft: #fdecec;
   --green: #2f8f5b;
   --green-bg: #e4f1ea;
   /* Go Ninja brand flavor */
-  --brand: #0c6b52;
+  --brand: #d80000;
   --brand-ink: #fff;
-  --brand-soft: #e2f3ec;
+  --brand-soft: #fdecec;
   --danger: #9a2a2a;
   --danger-bg: #fdecec;
   --danger-line: #f3c4c4;
-  /* Header stays dark in both themes — the logo asset is white-on-transparent. */
-  --header: #0d1117;
+  --header: #ffffff;
   --radius: 14px;
   --radius-lg: 18px;
-  --shadow: 0 1px 2px rgba(16, 22, 32, 0.05), 0 10px 26px rgba(16, 30, 54, 0.07);
-  --shadow-hover: 0 2px 4px rgba(16, 22, 32, 0.06), 0 18px 40px rgba(16, 30, 54, 0.12);
-  --sans: "Outfit", "Avenir Next", "Segoe UI", sans-serif;
-  --body: "DM Sans", "Segoe UI", sans-serif;
+  --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(15, 23, 42, 0.06);
+  --shadow-hover: 0 2px 4px rgba(15, 23, 42, 0.06), 0 18px 40px rgba(15, 23, 42, 0.10);
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+  --body: var(--sans);
   color-scheme: light;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg: #0b0f15;
-    --surface: #141a22;
-    --surface-2: #10151c;
-    --fg: #eef2f8;
-    --muted: #8c98aa;
-    --line: #242e3a;
-    --line-2: #323d4b;
-    --accent: #4d8bf2;
-    --accent-ink: #071019;
-    --accent-soft: #13233c;
-    --green: #5fae82;
-    --green-bg: #17271d;
-    --brand: #4fc49b;
-    --brand-ink: #07140f;
-    --brand-soft: #123026;
-    --danger: #f3a6a6;
-    --danger-bg: #2a1518;
-    --danger-line: #5a2a2e;
-    --header: #05070b;
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 30px rgba(0, 0, 0, 0.45);
-    --shadow-hover: 0 2px 6px rgba(0, 0, 0, 0.4), 0 20px 44px rgba(0, 0, 0, 0.6);
-    color-scheme: dark;
-  }
-}
-
-:root[data-theme="dark"] {
-  --bg: #0b0f15;
-  --surface: #141a22;
-  --surface-2: #10151c;
-  --fg: #eef2f8;
-  --muted: #8c98aa;
-  --line: #242e3a;
-  --line-2: #323d4b;
-  --accent: #4d8bf2;
-  --accent-ink: #071019;
-  --accent-soft: #13233c;
-  --green: #5fae82;
-  --green-bg: #17271d;
-  --brand: #4fc49b;
-  --brand-ink: #07140f;
-  --brand-soft: #123026;
-  --danger: #f3a6a6;
-  --danger-bg: #2a1518;
-  --danger-line: #5a2a2e;
-  --header: #05070b;
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 30px rgba(0, 0, 0, 0.45);
-  --shadow-hover: 0 2px 6px rgba(0, 0, 0, 0.4), 0 20px 44px rgba(0, 0, 0, 0.6);
-  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
@@ -115,11 +60,11 @@ p { margin: 0; }
   min-height: 56px;
   padding: 10px 14px;
   background: var(--header);
-  color: #fff;
+  color: var(--fg);
   position: sticky;
   top: 0;
   z-index: 5;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid var(--line);
 }
 .logo { height: 30px; width: auto; display: block; }
 .locs {
@@ -127,7 +72,7 @@ p { margin: 0; }
   gap: 4px;
   padding: 3px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.09);
+  background: #f3f4f6;
 }
 .locs button, .flows a, .chip, .btn, .day, .kid {
   border: 0;
@@ -141,12 +86,12 @@ p { margin: 0; }
   letter-spacing: -0.02em;
   transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
-.locs button { color: rgba(255, 255, 255, 0.78); font-size: 14px; }
-.locs button:hover { color: #fff; }
+.locs button { color: var(--muted); font-size: 14px; }
+.locs button:hover { color: var(--fg); }
 .locs button[aria-pressed="true"] {
   background: #fff;
-  color: #10151c;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  color: var(--accent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 .pill {
   margin-left: auto;
@@ -155,11 +100,11 @@ p { margin: 0; }
   font-weight: 700;
   letter-spacing: 0.07em;
   text-transform: uppercase;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--line);
+  background: #ffffff;
   border-radius: 999px;
   padding: 5px 9px;
-  color: rgba(255, 255, 255, 0.92);
+  color: var(--muted);
 }
 .flows {
   display: flex;

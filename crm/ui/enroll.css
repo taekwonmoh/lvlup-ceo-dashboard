@@ -116,11 +116,11 @@
 .enp-school { font-size: 12.5px; color: #8a93a6; font-weight: 600; }
 .enp-card { background: #fff; border: 1px solid #eceff5; border-radius: 15px; padding: 16px; margin-bottom: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.04); }
 .enp-card h2 { margin: 0 0 12px; font-size: 15px; font-weight: 800; }
-.enp-summary { background: #0f1320; color: #fff; border: none; }
-.enp.ninja .enp-summary { background: #1a0b12; }
+.enp-summary { background: #ffffff; color: #111827; border: 1px solid #e5e7eb; }
+.enp.ninja .enp-summary { background: #ffffff; }
 .enp-sum-title { font-size: 16px; font-weight: 800; margin-bottom: 8px; }
-.enp-sum-row { display: flex; justify-content: space-between; font-size: 13px; color: #c7cede; padding: 2px 0; }
-.enp-sum-row.off { color: #86efac; }
+.enp-sum-row { display: flex; justify-content: space-between; font-size: 13px; color: #6b7280; padding: 2px 0; }
+.enp-sum-row.off { color: #1f8a4c; }
 .enp-price { font-size: 30px; font-weight: 800; margin-top: 10px; }
 .enp-price small { font-size: 14px; font-weight: 600; opacity: .7; }
 .enp-field { display: block; margin-bottom: 11px; }
@@ -167,7 +167,7 @@
 .enp-house-row { display: flex; align-items: center; justify-content: space-between; font-size: 14px; font-weight: 600; color: #10131c; padding: 5px 0; }
 .enp-house-tag { font-size: 11px; font-weight: 700; color: #166534; background: #dcfce7; border-radius: 999px; padding: 2px 9px; }
 .enp-house-note { margin: 8px 0 0; font-size: 12px; color: #8a93a6; line-height: 1.4; }
-.enp-kid { border: 1px solid #eceff5; border-radius: 13px; padding: 13px; margin-bottom: 11px; background: #fbfcff; }
+.enp-kid { border: 1px solid #e5e7eb; border-radius: 13px; padding: 13px; margin-bottom: 11px; background: #ffffff; }
 .enp-kid-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; }
 .enp-kid-num { font-size: 12.5px; font-weight: 800; color: #44485a; }
 .enp-kid-x { border: none; background: #f1f3f9; color: #7a8294; border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 700; cursor: pointer; font-family: inherit; }
@@ -175,6 +175,6 @@
 .enp-kid-sib { font-size: 12.5px; font-weight: 700; color: #166534; background: #ecfdf3; border: 1px solid #bbf7d0; border-radius: 9px; padding: 7px 10px; }
 .enp-add { width: 100%; border: 1.5px dashed #c6cde0; background: #fff; color: #2c4bff; border-radius: 11px; padding: 12px; font-size: 13.5px; font-weight: 700; cursor: pointer; font-family: inherit; }
 .enp.ninja .enp-add { color: #e11d48; }
-.enp-add:hover { background: #f5f7ff; }
-.enp-sum-row.sib-total { color: #86efac; border-top: 1px solid rgba(255,255,255,.14); margin-top: 5px; padding-top: 7px; font-weight: 700; }
-.enp-payer { margin-top: 10px; font-size: 12px; color: #c7cede; line-height: 1.4; }
+.enp-add:hover { background: #ffffff; }
+.enp-sum-row.sib-total { color: #1f8a4c; border-top: 1px solid #e5e7eb; margin-top: 5px; padding-top: 7px; font-weight: 700; }
+.enp-payer { margin-top: 10px; font-size: 12px; color: #6b7280; line-height: 1.4; }
