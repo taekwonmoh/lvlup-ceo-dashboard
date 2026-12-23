@@ -3337,6 +3337,7 @@
 
   // Seed a working roster from the sample registered/waitlist counts so the sheet opens
   // populated; staff then add or remove on top. Lives in `store` so demo edits persist.
+  // Live mode never uses this — the real roster comes from GET /v1/events/:id/roster.
   function rosterSeed(row) {
     var seed = 0;
     var id = String(row.id || '');
@@ -3351,8 +3352,94 @@
     return list;
   }
 
+  function rosterUsesLiveApi(row) {
+    return uiLib.dataMode() === 'live' && !!row;
+  }
+
+  function rosterLiveUuid(id) {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id || ''));
+  }
+
+  function rosterKindOf(kind) {
+    return kind === 'member' ? 'member' : 'guest';
+  }
+
+  function mapLiveRosterAttendee(row, eventRow) {
+    var kind = rosterKindOf(row && row.kind);
+    var price = kind === 'guest' ? (Number(eventRow && eventRow.nonMemberPriceCents) || 0) : (Number(eventRow && eventRow.memberPriceCents) || 0);
+    return {
+      rid: String((row && (row.id || row.rid)) || ''),
+      kind: kind,
+      name: String((row && row.name) || 'Guest'),
+      memberId: row && row.memberId ? String(row.memberId) : null,
+      status: row && (row.status === 'waitlisted' || row.status === 'cancelled') ? row.status : 'registered',
+      priceCents: price,
+      rankLabel: row && (row.rank_label || row.rankLabel) ? String(row.rank_label || row.rankLabel) : '',
+      homeLocationId: row && (row.home_location_id || row.homeLocationId) ? String(row.home_location_id || row.homeLocationId) : '',
+      registeredAt: row && (row.registered_at || row.registeredAt) ? String(row.registered_at || row.registeredAt) : '',
+    };
+  }
+
+  function rosterLoadState(eventId) {
+    ui.eventRosterLoad = ui.eventRosterLoad || {};
+    return ui.eventRosterLoad[eventId] || { status: '', error: '' };
+  }
+
+  function setRosterLoadState(eventId, status, error) {
+    ui.eventRosterLoad = ui.eventRosterLoad || {};
+    ui.eventRosterLoad[eventId] = { status: status, error: error || '' };
+  }
+
+  function loadLiveEventRoster(eventId, done) {
+    var row = catalogEvents().filter(function (item) { return item.id === eventId; })[0];
+    if (!row || !rosterUsesLiveApi(row)) {
+      if (done) done();
+      return;
+    }
+    if (!rosterLiveUuid(eventId)) {
+      setRosterLoadState(eventId, 'error', 'This event is not saved to the CRM yet.');
+      if (done) done();
+      else render();
+      return;
+    }
+    if (!uiLib.token()) {
+      setRosterLoadState(eventId, 'error', 'Sign in to load the live roster.');
+      if (done) done();
+      else render();
+      return;
+    }
+    setRosterLoadState(eventId, 'loading', '');
+    uiLib.api('/v1/events/' + encodeURIComponent(eventId) + '/roster').then(function (res) {
+      if (ui.eventFocus && ui.eventFocus !== eventId) return;
+      if (res.offline) {
+        setRosterLoadState(eventId, 'error', 'The sandbox API is offline. The live roster could not be loaded.');
+      } else if (!res.ok) {
+        var message = res.body && res.body.error && res.body.error.message;
+        setRosterLoadState(eventId, 'error', message || 'The roster could not be loaded.');
+      } else {
+        var body = res.body || {};
+        var source = Array.isArray(body.attendees) ? body.attendees : [];
+        store.eventRoster = store.eventRoster || {};
+        store.eventRoster[eventId] = source.map(function (item) { return mapLiveRosterAttendee(item, row); });
+        if (body.registered != null) row.registered = Number(body.registered) || 0;
+        if (body.capacity != null) row.capacity = body.capacity;
+        setRosterLoadState(eventId, 'ready', '');
+        save();
+      }
+      if (done) done();
+      else {
+        ui.holdScroll = true;
+        render();
+      }
+    });
+  }
+
   function rosterAttendeesFor(row) {
     store.eventRoster = store.eventRoster || {};
+    if (rosterUsesLiveApi(row)) {
+      if (!store.eventRoster[row.id]) store.eventRoster[row.id] = [];
+      return store.eventRoster[row.id];
+    }
     if (!store.eventRoster[row.id]) store.eventRoster[row.id] = rosterSeed(row);
     return store.eventRoster[row.id];
   }
@@ -3458,7 +3545,25 @@
       '<button type="button" class="big" data-act="roster-move-close">Cancel</button></div></div>';
   }
 
+  function rosterSignupLabel(value) {
+    var raw = String(value || '');
+    if (!raw) return '';
+    var day = raw.slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(day)) return rules.prettyDate(day);
+    return raw;
+  }
+
   function eventRoster(row) {
+    var live = rosterUsesLiveApi(row);
+    var load = live ? rosterLoadState(row.id) : { status: 'ready', error: '' };
+    if (live && load.status === 'error') {
+      return '<p class="roster-error" role="alert">' + esc(load.error || 'The roster could not be loaded.') + '</p>' +
+        '<button type="button" class="big" data-act="roster-reload" data-event="' + esc(row.id) + '">Try again</button>';
+    }
+    if (live && load.status !== 'ready') {
+      return '<p class="quiet roster-status">Loading roster…</p>';
+    }
+
     var list = rosterAttendeesFor(row);
     var active = list.filter(function (a) { return a.status === 'registered'; });
     var waits = list.filter(function (a) { return a.status === 'waitlisted'; });
@@ -3474,11 +3579,16 @@
       (cap ? ' · ' + (full ? 'Full' : left + ' spots left') : ' · No cap set') + '</p>';
 
     function itemHtml(a) {
-      var pill = a.status === 'waitlisted' ? '<span class="badge">Waitlist</span>'
-        : a.status === 'cancelled' ? '<span class="badge">Removed</span>'
+      var pill = a.status === 'waitlisted' ? '<span class="badge">Waitlisted</span>'
+        : a.status === 'cancelled' ? '<span class="badge">Cancelled</span>'
         : '<span class="badge portal">Registered</span>';
       var kindTag = a.kind === 'guest' ? '<span class="meta"> · Guest</span>' : '';
+      var rank = a.rankLabel ? '<span class="meta roster-rank">' + esc(a.rankLabel) + '</span>' : '';
+      var school = a.homeLocationId ? '<span class="meta roster-school">' + esc(eventLocLabel(a.homeLocationId)) + '</span>' : '';
+      var signed = rosterSignupLabel(a.registeredAt);
+      var when = signed ? '<span class="meta roster-when">Signed up ' + esc(signed) + '</span>' : '';
       var flag = a.priceNote ? '<span class="meta roster-flag">' + esc(a.priceNote) + '</span>' : '';
+      var meta = [rank, school, when].filter(Boolean).join('');
       var move = a.status !== 'cancelled'
         ? '<button type="button" class="textbtn roster-move-btn" data-act="roster-move" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Move</button>'
         : '';
@@ -3486,10 +3596,14 @@
         ? '<button type="button" class="textbtn roster-x" data-act="roster-cancel" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Cancel</button>'
         : '';
       return '<li class="roster-item' + (a.status === 'cancelled' ? ' is-cancelled' : '') + '">' +
-        '<span class="roster-who"><strong>' + esc(a.name) + '</strong>' + kindTag + flag + '</span>' +
+        '<span class="roster-who"><strong>' + esc(a.name) + '</strong>' + kindTag + meta + flag + '</span>' +
         '<span class="roster-end">' + pill + move + remove + '</span></li>';
     }
-    var items = active.concat(waits).concat(cancelled).map(itemHtml).join('');
+    var activeItems = active.concat(waits).map(itemHtml).join('');
+    var cancelledBlock = cancelled.length
+      ? '<details class="roster-cancelled"><summary>Cancelled (' + cancelled.length + ')</summary>' +
+        '<ul class="roster-list">' + cancelled.map(itemHtml).join('') + '</ul></details>'
+      : '';
 
     var bits = [];
     if (memberCents) bits.push('Members ' + uiLib.money(memberCents));
@@ -3521,7 +3635,8 @@
 
     return summary +
       transferDialog(row) +
-      (items ? '<ul class="roster-list">' + items + '</ul>' : '<p class="quiet">No one on the roster yet.</p>') +
+      (activeItems ? '<ul class="roster-list">' + activeItems + '</ul>' : '<p class="quiet">No one on the roster yet.</p>') +
+      cancelledBlock +
       form;
   }
 
@@ -3569,7 +3684,7 @@
         else if (!res.ok) toast('ok', note + ' The sandbox copy was left as it was.');
         else if (res.body && res.body.persisted) { if (res.body.registrationId) attendee.rid = res.body.registrationId; toast('ok', note.replace('Nothing was charged.', 'Saved to the CRM. Nothing was charged.')); }
         else toast('ok', note);
-        render();
+        loadLiveEventRoster(eventId);
       });
       return;
     }
@@ -3668,6 +3783,8 @@
         if (res.body && res.body.priceNote) note = res.body.priceNote;
         if (res.body && res.body.status) nextStatus = res.body.status;
         finish(!!(res.body && res.body.persisted));
+        loadLiveEventRoster(eventId);
+        if (target && target.id) loadLiveEventRoster(target.id);
       });
       return;
     }
@@ -3685,7 +3802,7 @@
     if (isLiveUuid(eventId) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(rid))) {
       uiLib.api('/v1/events/' + encodeURIComponent(eventId) + '/registrations/' + encodeURIComponent(rid) + '/cancel', { method: 'POST', body: {} }).then(function (res) {
         toast('ok', res.ok ? note : note);
-        render();
+        loadLiveEventRoster(eventId);
       });
       return;
     }
@@ -7953,7 +8070,12 @@
       openEventEditor(el.getAttribute('data-id'), true);
       ui.eventFocus = ui.eventEditor && ui.eventEditor !== 'new' ? ui.eventEditor : '';
       ui.rosterAdd = '';
+      if (ui.eventFocus) {
+        var liveRow = catalogEvents().filter(function (item) { return item.id === ui.eventFocus; })[0];
+        if (liveRow && rosterUsesLiveApi(liveRow)) setRosterLoadState(ui.eventFocus, 'loading', '');
+      }
       render();
+      if (ui.eventFocus) loadLiveEventRoster(ui.eventFocus);
       return;
     }
     if (act === 'event-close') {
@@ -7970,6 +8092,7 @@
     if (act === 'roster-move') { ui.holdScroll = true; openMove(el.getAttribute('data-event'), el.getAttribute('data-rid')); return; }
     if (act === 'roster-move-close') { ui.holdScroll = true; closeMove(); render(); return; }
     if (act === 'roster-move-confirm') { ui.holdScroll = true; confirmMove(el.getAttribute('data-event'), el.getAttribute('data-rid')); return; }
+    if (act === 'roster-reload') { ui.holdScroll = true; loadLiveEventRoster(el.getAttribute('data-event')); return; }
     if (act === 'copy-event-link') {
       var link = el.getAttribute('data-url') || '';
       var copied = function () { toast('ok', 'Link copied.'); };

@@ -226,6 +226,7 @@ test('isFamilyBookingPath matches the family booking and reservation routes', ()
   assert.equal(isFamilyBookingPath('GET', ['v1', 'family', 'schedule']), true);
   assert.equal(isFamilyBookingPath('GET', ['v1', 'family', 'schedule', '00000000-0000-4000-9000-000000000021', 'roster']), true);
   assert.equal(isFamilyBookingPath('GET', ['v1', 'family', 'events']), true);
+  assert.equal(isFamilyBookingPath('GET', ['v1', 'family', 'events', '00000000-0000-4000-9000-000000000041', 'roster']), true);
   assert.equal(isFamilyBookingPath('GET', ['v1', 'family', 'class-bookings']), false);
   assert.equal(isFamilyBookingPath('POST', ['v1', 'family']), false);
   assert.equal(isFamilyBookingPath('POST', ['v1', 'family', 'other']), false);

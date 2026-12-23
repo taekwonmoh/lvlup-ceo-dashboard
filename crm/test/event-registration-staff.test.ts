@@ -203,9 +203,34 @@ test('the roster read is available even while the write gate is off', async () =
   assert.equal(b.spotsLeft, 15);
   assert.equal(b.attendees.length, 2);
   assert.equal(b.attendees[0].name, 'Sam Lee');
-  assert.equal(b.attendees[1].kind, 'guest');
+  assert.equal(b.attendees[1].kind, 'lead');
   assert.equal(b.attendees[1].name, 'Pat Walkin');
+  assert.equal(b.attendees[0].rank_label, null);
+  assert.equal(b.attendees[0].home_location_id, null);
+  assert.equal(b.active.length, 2);
+  assert.equal(b.cancelled.length, 0);
   assert.equal(b.charged, false);
+});
+
+test('the roster read adds rank, home school, sign-up time, and splits cancelled rows', async () => {
+  const { pool } = fakePool({ registrations: [
+    { id: REG_UUID, status: 'registered', member_id: MEMBER_UUID, lead_id: null, family_id: '44444444-4444-4444-8444-444444444444', registered_at: '2026-12-01T15:00:00.000Z', m_first: 'Sam', m_last: 'Lee', m_rank: 'Green', m_location: 'waunakee', l_name: null },
+    { id: 'reg-2', status: 'waitlisted', member_id: null, lead_id: 'lead-9', family_id: null, registered_at: '2026-12-02T15:00:00.000Z', m_first: null, m_last: null, m_rank: null, m_location: null, l_name: 'Pat Walkin' },
+    { id: 'reg-3', status: 'cancelled', member_id: null, lead_id: 'lead-8', family_id: null, registered_at: '2026-11-20T15:00:00.000Z', m_first: null, m_last: null, m_rank: null, m_location: null, l_name: 'Website signup' },
+  ] });
+  const res = await handleEventRegistration({ method: 'GET', parts: ['v1', 'events', EVENT_UUID, 'roster'], actor: actor('staff'), body: {}, pool, env: {} });
+  const b = res.body as any;
+  assert.equal(b.attendees[0].rank_label, 'Green');
+  assert.equal(b.attendees[0].home_location_id, 'waunakee');
+  assert.equal(b.attendees[0].registered_at, '2026-12-01T15:00:00.000Z');
+  assert.equal(b.attendees[0].kind, 'member');
+  assert.equal(b.attendees[2].name, 'Guest (name not imported)');
+  assert.equal(b.attendees[2].kind, 'lead');
+  assert.equal(b.attendees[2].rank_label, null);
+  assert.equal(b.attendees[2].home_location_id, null);
+  assert.deepEqual(b.active.map((row: { id: string }) => row.id), [REG_UUID, 'reg-2']);
+  assert.deepEqual(b.cancelled.map((row: { name: string }) => row.name), ['Guest (name not imported)']);
+  assert.equal(b.attendees.length, 3);
 });
 
 test('register drafts-only while the gate is off (persists nothing)', async () => {
@@ -512,6 +537,10 @@ test('the staff roster shows Move beside Cancel and titles the dialog Transfer R
   assert.match(js, /data-act="roster-cancel"[^>]*>Cancel</);
   assert.match(js, /Transfer Registration/);
   assert.match(js, /\/v1\/events\/registrations\//);
+  assert.match(js, /\/v1\/events\/' \+ encodeURIComponent\(eventId\) \+ '\/roster/);
+  assert.match(js, /Live mode never uses this/);
+  assert.match(js, /rosterUsesLiveApi/);
+  assert.match(js, /Cancelled \(/);
   const link = new RegExp('\\b(?:' + ['t', 'e', 'l'].join('') + '|' + ['s', 'm', 's'].join('') + '):', 'i');
   assert.equal(link.test(js), false);
 });
