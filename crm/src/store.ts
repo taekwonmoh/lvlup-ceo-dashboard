@@ -109,36 +109,50 @@ export async function importMembers(pool: pg.Pool, members: MemberRow[], profile
   }
 }
 
+const MEMBER_LIST_SQL = `
+  select distinct on (m.id)
+         m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status,
+         m.ata_membership_number,
+         ms.id as membership_id, ms.gymdesk_member_id, ms.biller, ms.status as membership_status,
+         ms.next_bill_on, ms.paid_through_on, ms.started_on,
+         p.name as plan_name, p.amount_cents, p.interval,
+         exists (
+           select 1 from payment_profiles pp
+            where pp.family_id = m.family_id
+              and pp.exp_month is not null and pp.exp_year is not null
+              and (make_date(pp.exp_year::int, pp.exp_month::int, 1) + interval '1 month' - interval '1 day')::date < current_date
+         ) as card_expired
+    from members m
+    left join membership_members mm on mm.member_id = m.id
+    left join memberships ms on ms.id = mm.membership_id
+    left join plans p on p.id = ms.plan_id
+`;
+
 export async function listMembers(pool: pg.Pool, locationId?: string) {
   const params: string[] = [];
   let where = '';
   if (locationId) { params.push(locationId); where = 'where m.location_id = $1'; }
   const res = await pool.query(
-    `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status,
-            m.ata_membership_number,
-            ms.gymdesk_member_id, ms.biller, ms.status as membership_status,
-            p.name as plan_name
-     from members m
-     left join membership_members mm on mm.member_id = m.id
-     left join memberships ms on ms.id = mm.membership_id
-     left join plans p on p.id = ms.plan_id
-     ${where}
-     order by m.last_name, m.first_name`,
+    `select * from (
+       ${MEMBER_LIST_SQL}
+       ${where}
+       order by m.id,
+                case ms.status when 'active' then 0 when 'past_due' then 1 when 'hold' then 2 else 3 end,
+                ms.started_on desc nulls last
+     ) roster
+     order by last_name, first_name`,
     params);
   return res.rows;
 }
 
 export async function getMember(pool: pg.Pool, id: string) {
   const res = await pool.query(
-    `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status,
-            m.ata_membership_number,
-            ms.id as membership_id, ms.gymdesk_member_id, ms.biller, ms.status as membership_status,
-            ms.next_bill_on, ms.paid_through_on, p.name as plan_name, p.amount_cents, p.interval
-     from members m
-     left join membership_members mm on mm.member_id = m.id
-     left join memberships ms on ms.id = mm.membership_id
-     left join plans p on p.id = ms.plan_id
-     where m.id = $1`,
+    `${MEMBER_LIST_SQL}
+     where m.id = $1
+     order by m.id,
+              case ms.status when 'active' then 0 when 'past_due' then 1 when 'hold' then 2 else 3 end,
+              ms.started_on desc nulls last
+     limit 1`,
     [id]);
   return res.rows[0] || null;
 }

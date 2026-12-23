@@ -86,6 +86,13 @@ test('events all_schools visibility is migration 159', () => {
   assert.doesNotMatch(sql, /drop constraint/i);
 });
 
+test('historical former-member cancel dates are migration 160', () => {
+  const names = sqlNames(migrationsDir);
+  assert.equal(names.includes('160_historical_dates.sql'), true);
+  const sql = readFileSync(join(migrationsDir, '160_historical_dates.sql'), 'utf8');
+  assert.match(sql, /add column if not exists canceled_on date/);
+});
+
 test('the grandfathered duplicate groups are exactly those four numbers', () => {
   assert.deepEqual(Object.keys(GRANDFATHERED_DUPLICATE_FILES).sort(), ['016', '017', '025', '026']);
 });

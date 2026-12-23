@@ -3,7 +3,7 @@
  * Orders are sandbox previews. This module never charges a card.
  */
 import type { Actor } from './auth.ts';
-import { canSeeLocation } from './auth.ts';
+import { assertStaff, canSeeLocation } from './auth.ts';
 import { findCardPayload } from './charge-gate.ts';
 import { loadActivePromo, normalizePromoCode, promoDiscountCents } from './shop-promos.ts';
 import { CrmError } from './errors.ts';
@@ -160,6 +160,7 @@ export function isProShopPath(method: string, parts: string[]): boolean {
   if (parts[2] === 'orders' && method === 'GET' && parts.length === 3) return true;
   if (parts[2] === 'orders' && method === 'POST' && parts.length === 3) return true;
   if (parts[2] === 'board' && method === 'GET' && parts.length === 3) return true;
+  if (parts[2] === 'sales' && method === 'GET' && parts.length === 3) return true;
   if (isDeskPath(method, parts)) return true;
   if (parts[2] === 'orders' && method === 'PATCH' && parts[4] === 'fulfillment' && parts.length === 5) return true;
   if (parts[2] === 'orders' && method === 'PATCH' && parts[4] === 'lines' && parts[6] === 'backorder' && parts.length === 7) return true;
@@ -1355,6 +1356,59 @@ export async function handleShop(input: {
   return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
 }
 
+async function listImportedSales(pool: SqlPool, actor: Actor, search: URLSearchParams) {
+  assertStaff(actor);
+  const locationId = String(search.get('locationId') || '').trim();
+  if (locationId && locationId !== 'all' && !canSeeLocation(actor, locationId)) {
+    throw new CrmError(404, 'not_found', 'Not found.');
+  }
+  const scope = locationId && locationId !== 'all'
+    ? [locationId]
+    : (actor.role === 'admin' && actor.locationIds.length === 0 ? null : actor.locationIds);
+  const limitRaw = Number(search.get('limit') || 50);
+  const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, Math.floor(limitRaw))) : 50;
+  try {
+    const rows = await pool.query(
+      `select sold_on, location_id, sku, item_name, qty, amount_cents, status
+         from imported_pro_shop_sales
+        where ($1::text[] is null or location_id = any ($1::text[]))
+        order by sold_on desc, imported_at desc
+        limit $2`,
+      [scope, limit],
+    );
+    const total = await pool.query(
+      `select count(*)::int as n, coalesce(sum(amount_cents), 0)::bigint as cents
+         from imported_pro_shop_sales
+        where ($1::text[] is null or location_id = any ($1::text[]))`,
+      [scope],
+    );
+    return {
+      status: 200,
+      body: {
+        sales: rows.rows.map(row => ({
+          soldOn: String(row.sold_on).slice(0, 10),
+          locationId: String(row.location_id),
+          sku: String(row.sku || ''),
+          itemName: String(row.item_name || ''),
+          qty: Number(row.qty) || 0,
+          amountCents: Number(row.amount_cents) || 0,
+          status: String(row.status || ''),
+        })),
+        total: Number(total.rows[0]?.n) || 0,
+        totalCents: Number(total.rows[0]?.cents) || 0,
+        charges: false,
+        sample: false,
+      },
+    };
+  } catch (err) {
+    const code = (err as { code?: string }).code;
+    if (code === '42P01' || code === '42703') {
+      return { status: 200, body: { sales: [], total: 0, totalCents: 0, charges: false, sample: false } };
+    }
+    throw err;
+  }
+}
+
 export async function handleProShop(input: {
   method: string;
   parts: string[];
@@ -1369,6 +1423,7 @@ export async function handleProShop(input: {
   if (isDeskPath(method, parts)) return handleDesk({ method, parts, search, actor, body, pool });
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   if (method === 'GET' && parts[2] === 'board' && parts.length === 3) return readBoard(pool, actor, search);
+  if (method === 'GET' && parts[2] === 'sales' && parts.length === 3) return listImportedSales(pool, actor, search);
   if (method === 'GET' && parts[2] === 'orders' && parts.length === 3) return listOrders(pool, actor, search);
   if (method === 'POST' && parts[2] === 'orders' && parts.length === 3) return createOrder(pool, actor, body, env);
   if (method === 'PATCH' && parts[2] === 'orders' && parts[4] === 'lines' && parts[6] === 'backorder') {

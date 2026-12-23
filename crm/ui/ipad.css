@@ -172,8 +172,8 @@
       margin-right: 0;
     }
     body[data-app="staff"] .railbtn .nav-ico .nav-badge {
-      top: -4px;
-      right: -7px;
+      top: -2px;
+      right: -9px;
     }
     body[data-app="staff"] .rail-sub {
       width: calc(100% - 8px);

@@ -43,7 +43,25 @@
     campHtml: function () { return ''; },
     nmaHtml: function () { return ''; },
     legacyRosterHtml: function () { return ''; },
-    profileFamilyHtml: function () { return ''; },
+    profileFamilyHtml: function (who, ui) {
+      function text(value) {
+        return String(value == null ? '' : value)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+      var pack = ui && ui.memberDesk && who && ui.memberDesk[who.id];
+      if (!pack || !pack.family) return '<h2>Family</h2><p class="quiet">Loading family.</p>';
+      var members = (pack.family.members || []).map(function (row) {
+        return '<div class="card"><strong>' + text(row.firstName) + ' ' + text(row.lastName) + '</strong><div class="meta">' + text(row.status) + '</div></div>';
+      }).join('');
+      var guardians = (pack.family.guardians || []).map(function (row) {
+        return '<div class="card"><strong>' + text(row.firstName) + ' ' + text(row.lastName) + '</strong><div class="meta">' + text(row.role || 'guardian') + '</div></div>';
+      }).join('');
+      if (!members && !guardians) return '<h2>Family</h2><p class="quiet">No family links on file.</p>';
+      return '<h2>Family</h2>' + guardians + members;
+    },
     familyRequest: function () { return null; },
     handle: function () { return false; },
     homeHtml: function () { return ''; },

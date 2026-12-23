@@ -409,9 +409,23 @@
     try { return sessionStorage.getItem(VIEW_AS_KEY) || ''; } catch (err) { return ''; }
   }
 
-  function api(path, options) {
+  function firebaseUser() {
+    try {
+      return root.firebase && root.firebase.auth && root.firebase.auth().currentUser;
+    } catch (err) { return null; }
+  }
+
+  function refreshFirebaseIdToken(force) {
+    var user = firebaseUser();
+    if (!user || typeof user.getIdToken !== 'function') return Promise.resolve(firebaseIdToken());
+    return user.getIdToken(!!force).then(function (value) {
+      if (value) setFirebaseIdToken(value);
+      return value || firebaseIdToken();
+    }).catch(function () { return firebaseIdToken(); });
+  }
+
+  function sendApi(path, options, retried) {
     options = options || {};
-    if (dataMode() !== 'live') return Promise.resolve({ ok: false, status: 0, body: null, offline: false, demo: true });
     var headers = { accept: 'application/json' };
     if (options.body != null) headers['content-type'] = 'application/json';
     var bearer = chooseBearer(firebaseIdToken(), token());
@@ -428,11 +442,25 @@
       return res.text().then(function (text) {
         var body = null;
         try { body = text ? JSON.parse(text) : null; } catch (err) { body = null; }
-        return { ok: res.ok, status: res.status, body: body, offline: false, demo: false };
+        var out = { ok: res.ok, status: res.status, body: body, offline: false, demo: false };
+        if (res.status === 401 && !retried && firebaseUser()) {
+          return refreshFirebaseIdToken(true).then(function () { return sendApi(path, options, true); });
+        }
+        return out;
       });
     }).catch(function () {
       return { ok: false, status: 0, body: null, offline: true, demo: false };
     });
+  }
+
+  function api(path, options) {
+    options = options || {};
+    if (dataMode() !== 'live') return Promise.resolve({ ok: false, status: 0, body: null, offline: false, demo: true });
+    return refreshFirebaseIdToken(false).then(function () { return sendApi(path, options, false); });
+  }
+
+  if (liveDesk() && typeof root.setInterval === 'function') {
+    root.setInterval(function () { refreshFirebaseIdToken(false); }, 45 * 60 * 1000);
   }
 
   function signCard(kind) {
@@ -726,6 +754,7 @@
     merchantAccountFor: merchantAccountFor,
     liveApi: function () { return liveApiBase(); },
     api: api,
+    refreshFirebaseIdToken: refreshFirebaseIdToken,
     signCard: signCard,
     liveNote: liveNote,
     handleAuthAct: handleAuthAct,

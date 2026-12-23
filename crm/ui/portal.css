@@ -905,9 +905,13 @@ body[data-app="staff"] .nav-badge {
 }
 body[data-app="staff"] .nav-ico .nav-badge {
   position: absolute;
-  top: -5px;
-  right: -8px;
+  top: -2px;
+  right: -10px;
   margin: 0;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  font-size: 9px;
   z-index: 1;
   box-shadow: 0 0 0 2px var(--nav-bg);
   pointer-events: none;
@@ -1427,6 +1431,8 @@ body[data-app="staff"] textarea { font-size: 16px; }
 
 .segment.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .segment.cols-3 button { white-space: normal; line-height: 1.15; font-size: 14px; }
+.segment.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.segment.cols-4 button { white-space: normal; line-height: 1.15; font-size: 14px; }
 
 .school-bar {
   position: sticky;
@@ -4121,7 +4127,7 @@ body[data-app="staff"] .school-bar {
   display: none;
   position: fixed;
   right: max(16px, env(safe-area-inset-right, 0px));
-  bottom: calc(78px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(96px + env(safe-area-inset-bottom, 0px));
   z-index: 45;
   align-items: center;
   justify-content: center;
@@ -4151,8 +4157,8 @@ body[data-app="staff"] .school-bar {
 .inbox-subtabs { margin: 0 0 12px; }
 body[data-app="staff"] .compose-header-btn,
 body[data-app="staff"] .compose-fab { font-family: var(--sans); }
-@media (min-width: 768px) and (max-width: 960px) {
-  body[data-app="staff"] .compose-fab { bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
+@media (min-width: 768px) and (max-width: 1180px) {
+  body[data-app="staff"] .compose-fab { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
 }
 @media (max-width: 960px) {
   body[data-app="staff"] .compose-fab { display: inline-flex; }

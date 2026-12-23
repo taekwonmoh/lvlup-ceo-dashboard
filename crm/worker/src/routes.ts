@@ -14,6 +14,7 @@ import { buildChargeProfileRequest, buildGetCustomerProfileRequest, getCustomerP
 import { curriculumForRank, presentLesson } from '../../src/curriculum.ts';
 import { activeCycle } from '../../src/cycles.ts';
 import { financialReport, financialsSummary, scopeAllowed, schoolsInScope } from '../../src/financials.ts';
+import { liveFinancialsSummary } from '../../src/financials-live.ts';
 import { handleGrowthHttp } from '../../src/growth-routes.ts';
 import { handleQuickbooksHttp } from '../../src/qbo-export-routes.ts';
 import { handleAccounting, isAccountingPath } from '../../src/accounting-export.ts';
@@ -570,7 +571,8 @@ function memberView(row: Record<string, unknown>, actor: Actor) {
     membershipId: row.membership_id || null,
     nextBillOn: row.next_bill_on || null,
     paidThroughOn: row.paid_through_on || null,
-    amountCents: actor.role === 'guardian' || actor.role === 'admin' || actor.canFinance ? row.amount_cents || null : null,
+    amountCents: actor.role === 'guardian' || actor.role === 'admin' || actor.canFinance || actor.role === 'staff' ? row.amount_cents || null : null,
+    cardExpired: row.card_expired === true,
     interval: row.interval || null,
   };
   if (actor.role === 'guardian') return { ...base, ...billing };
@@ -2711,14 +2713,14 @@ export async function dispatchCrm(input: {
       const query = {
         scope,
         period: (url.searchParams.get('period') || 'month') as 'month' | 'last' | 'ytd' | 'custom',
-        asOf: url.searchParams.get('asOf') || '2026-11-24',
+        asOf: url.searchParams.get('asOf') || chicagoToday(),
         compare: (url.searchParams.get('compare') || 'prev_month') as 'none' | 'prev_month' | 'prev_year',
         from: url.searchParams.get('from') || undefined,
         through: url.searchParams.get('through') || undefined,
       };
       try {
         if (parts[2] === 'reports') return { status: 200, body: financialReport(parts[3], query) };
-        return { status: 200, body: financialsSummary(query) };
+        return { status: 200, body: await liveFinancialsSummary(pool as unknown as SqlPool, actor, query) };
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unknown report.';
         const missing = /Unknown report/.test(message);
