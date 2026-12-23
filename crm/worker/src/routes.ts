@@ -121,6 +121,7 @@ import { handleGrowth } from '../../src/growth-desk.ts';
 import { handleCrossBrandEvents, sampleStudioEvents } from '../../src/cross-brand-events.ts';
 import { handleEventsImport, isEventsImportPath } from '../../src/events-import.ts';
 import { handleEventsAdmin, isEventsAdminPath } from '../../src/events-admin.ts';
+import { handlePrivateLessonsAdmin, isPrivateLessonsAdminPath } from '../../src/private-lessons-admin.ts';
 import { handleEventRegistration, isEventRegistrationPath } from '../../src/event-registration-staff.ts';
 import { handleRankEvents, isRankEventPath } from '../../src/rank-events.ts';
 import { handleEventsPublic, listMemberSiteEvents } from '../../src/events-public.ts';
@@ -1262,6 +1263,15 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+      });
+    }
+    if (isPrivateLessonsAdminPath(parts)) {
+      return await handlePrivateLessonsAdmin({
+        method,
+        parts,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
       });
     }
     // Staff event roster: add members / quick-add walk-in guests, cancel a spot,

@@ -38,12 +38,12 @@ test('live desk index cache-busts every script and stylesheet', () => {
   const assets = [...html.matchAll(/\b(?:href|src)="(\.\/[^"]+)"/g)].map((row) => row[1]);
   assert.ok(assets.length >= 20);
   for (const asset of assets) {
-    assert.match(asset, /\?v=20261223-shop$/, asset);
+    assert.match(asset, /\?v=20261223-private-lessons$/, asset);
   }
-  assert.match(html, /src="\.\/ui\/staff\.js\?v=20261223-shop"/);
-  assert.match(html, /src="\.\/ui\/live-desk-data\.js\?v=20261223-shop"/);
-  assert.match(html, /src="\.\/ui\/studio-ops\.js\?v=20261223-shop"/);
-  assert.match(html, /src="\.\/ui\/pos-desk\.js\?v=20261223-shop"/);
+  assert.match(html, /src="\.\/ui\/staff\.js\?v=20261223-private-lessons"/);
+  assert.match(html, /src="\.\/ui\/live-desk-data\.js\?v=20261223-private-lessons"/);
+  assert.match(html, /src="\.\/ui\/studio-ops\.js\?v=20261223-private-lessons"/);
+  assert.match(html, /src="\.\/ui\/pos-desk\.js\?v=20261223-private-lessons"/);
 });
 
 test('live studio merge never appends sample catalog students', () => {

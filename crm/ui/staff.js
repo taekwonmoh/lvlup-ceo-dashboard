@@ -98,6 +98,19 @@
     eventTiers: [],
     eventCalMonth: '',
     schedPane: 'classes',
+    privateLessonFilter: 'all',
+    privateLessonEditor: '',
+    privateLessonInstructors: null,
+    privateLessonSlots: null,
+    privateLessonName: '',
+    privateLessonTitle: '',
+    privateLessonBio: '',
+    privateLessonPhoto: '',
+    privateLessonLocations: ['waunakee'],
+    privateLessonPrice: '',
+    privateLessonDuration: '30',
+    privateLessonSort: '100',
+    privateLessonActive: true,
     partyScreen: '',
     partyLeads: '',
     portalTouched: false,
@@ -397,6 +410,7 @@
   var startParams = new URLSearchParams(location.search);
   if (startParams.get('tab') === 'schedule' || location.hash === '#schedule') ui.tab = 'schedule';
   if (startParams.get('tab') === 'events' || location.hash === '#events') ui.tab = 'events';
+  if (startParams.get('tab') === 'private-lessons' || location.hash === '#private-lessons') ui.tab = 'private-lessons';
   if (startParams.get('view') === 'week' || startParams.get('view') === 'day' || startParams.get('view') === 'month') ui.view = startParams.get('view');
   if (startParams.get('manager') === '1' && window.CrmScheduler) {
     ui.tab = 'schedule';
@@ -475,6 +489,7 @@
     ['pulse', 'Class feedback', 'star', 'Feedback', 'desk'],
     ['people', 'Members', 'users', 'Members', 'people'],
     ['events', 'Events', 'calendar', 'Events', 'people'],
+    ['private-lessons', 'Private Lessons', 'star', 'Lessons', 'people'],
     ['inbox', 'Messages', 'message', 'Messages', 'people'],
     ['pos', 'Pro Shop', 'bag', 'Shop', 'shop'],
     ['floor', 'Door desk', 'check', 'Door', 'shop'],
@@ -576,6 +591,7 @@
       ['people', 'Members', 'users'],
       ['leads', 'Leads', 'star'],
       ['events', 'Events', 'calendar'],
+      ['private-lessons', 'Private Lessons', 'star'],
       ['inbox', 'Messages', 'message'],
       ['pos', 'Pro Shop', 'bag']
     ];
@@ -590,7 +606,7 @@
     }).join('');
     if (!railIsExpanded()) return html;
     var extra = TABS.filter(function (tab) {
-      return ['today', 'schedule', 'people', 'events', 'inbox', 'pos'].indexOf(tab[0]) < 0;
+      return ['today', 'schedule', 'people', 'events', 'private-lessons', 'inbox', 'pos'].indexOf(tab[0]) < 0;
     }).map(function (tab) { return tabButton(tab, 'full'); }).join('');
     return html + '<p class="rail-label">More</p>' + extra + leadsRailButton();
   }
@@ -867,6 +883,7 @@
     if (ui.tab === 'people') return people();
     if (ui.tab === 'schedule') return schedule();
     if (ui.tab === 'events') return eventsHome();
+    if (ui.tab === 'private-lessons') return privateLessonsHome();
     if (ui.tab === 'shift') return myShift();
     if (ui.tab === 'money') {
       var mv = ui.moneyView || 'billing';
@@ -1030,7 +1047,7 @@
     var primary = BOTTOM.map(function (id) {
       return TABS.filter(function (tab) { return tab[0] === id; })[0];
     }).filter(Boolean);
-    var moreOn = ui.moreOpen || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar';
+    var moreOn = ui.moreOpen || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'private-lessons';
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
       uiLib.icon('grid') + '<span>More</span></button>';
@@ -1064,6 +1081,7 @@
       { kind: 'page', tab: 'people', title: 'Trials', hint: 'Booked and attended trials', hash: '#trials' },
       { kind: 'page', tab: 'schedule', title: 'Schedule', hint: 'This week’s classes', hash: '#schedule' },
       { kind: 'page', tab: 'events', title: 'Events', hint: 'Create a camp, a test, or a party', hash: '#events' },
+      { kind: 'page', tab: 'private-lessons', title: 'Private Lessons', hint: 'Instructors and upcoming lesson slots', hash: '#private-lessons' },
       { kind: 'page', tab: 'shift', title: 'My Shift', hint: 'Clock in and today’s tasks', hash: '#shift' },
       { kind: 'page', tab: 'pos', title: 'Pro Shop', hint: 'Sell an item or another charge', hash: '#pos', pos: 'register' },
       { kind: 'page', tab: 'pos', title: 'Pro Shop orders', hint: 'Mark a pickup or something to order', hash: '#fulfillment', pos: 'fulfillment' },
@@ -1485,7 +1503,7 @@
   }
 
   function eventsStrip() {
-    return rules.eventStripHtml(catalogEvents(), store.today, inView, esc, function (id) {
+    return rules.eventStripHtml(catalogEvents().filter(function (row) { return !isPrivateLessonEvent(row); }), store.today, inView, esc, function (id) {
       var place = uiLib.school(id);
       var name = place.name || id;
       if (place.brand && name.indexOf(place.brand) !== 0) return place.brand + ' ' + name;
@@ -3230,9 +3248,16 @@
     return rules.sortStaffEvents(rules.assignPublicLinks(kept));
   }
 
+  function isPrivateLessonEvent(row) {
+    if (!row) return false;
+    if (row.instructorId || row.instructor_id) return true;
+    return /private\s+lesson/i.test(String(row.title || row.name || ''));
+  }
+
   function listedEvents() {
     var filter = ui.eventFilter === 'portal' ? 'portal' : (ui.eventFilter === 'school' ? 'school' : 'all');
     return rules.filterStudioEvents(catalogEvents(), filter, schoolId()).filter(function (row) {
+      if (isPrivateLessonEvent(row)) return false;
       if (ui.eventFilter === 'goninja') {
         var ninja = String(row.locationId || '').indexOf('goninja') === 0 || row.brand === 'goninja';
         if (!ninja) return false;
@@ -4176,6 +4201,209 @@
       '<div class="event-actions"><button type="button" class="big primary" data-act="event-jump" data-id="' + esc(row.id) + '">Manage &amp; roster</button>' +
       '<button type="button" class="big" data-act="event-edit" data-id="' + esc(row.id) + '">Edit</button>' +
       '<button type="button" class="big" data-act="copy-event-link" data-url="' + esc(row.publicUrl || rules.publicEventUrl(row.brand, row.slug)) + '">Copy link</button></div></article>';
+  }
+
+  function samplePrivateLessonInstructors() {
+    return [
+      { id: 'sample-maya', slug: 'maya-moh', displayName: 'Maya Moh', title: 'Instructor', bio: '', photoUrl: null, locationIds: ['waunakee'], defaultPriceCents: 3000, defaultDurationMin: 30, sortOrder: 10, active: true, upcomingSlotCount: 0 },
+      { id: 'sample-chase', slug: 'chase-moh', displayName: 'Chase Moh', title: 'Instructor', bio: '', photoUrl: null, locationIds: ['waunakee'], defaultPriceCents: 2000, defaultDurationMin: 30, sortOrder: 20, active: true, upcomingSlotCount: 0 },
+      { id: 'sample-cable', slug: 'carsten-cable', displayName: 'Carsten Cable', title: 'Instructor', bio: '', photoUrl: null, locationIds: ['waunakee'], defaultPriceCents: 2500, defaultDurationMin: 30, sortOrder: 30, active: true, upcomingSlotCount: 0 },
+      { id: 'sample-tarik', slug: 'tarik-murrell', displayName: 'Tarik Murrell', title: 'Instructor', bio: '', photoUrl: null, locationIds: ['waunakee'], defaultPriceCents: 10000, defaultDurationMin: 60, sortOrder: 40, active: true, upcomingSlotCount: 0 },
+      { id: 'sample-ash', slug: 'ash-mouille', displayName: 'Ash Mouille', title: 'Instructor', bio: '', photoUrl: null, locationIds: ['waunakee', 'eastmad'], defaultPriceCents: 3500, defaultDurationMin: 30, sortOrder: 50, active: true, upcomingSlotCount: 0 },
+      { id: 'sample-griffin', slug: 'griffin-phelps', displayName: 'Griffin Phelps', title: 'Instructor', bio: '', photoUrl: null, locationIds: ['waunakee'], defaultPriceCents: 3500, defaultDurationMin: 30, sortOrder: 60, active: true, upcomingSlotCount: 0 }
+    ];
+  }
+
+  function privateLessonInstructors() {
+    if (ui.privateLessonInstructors && ui.privateLessonInstructors.length) return ui.privateLessonInstructors;
+    if (liveDesk()) return ui.privateLessonInstructors || [];
+    return samplePrivateLessonInstructors();
+  }
+
+  function privateLessonSlots() {
+    return ui.privateLessonSlots || [];
+  }
+
+  function instructorMonogram(name) {
+    var parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return 'PL';
+    return ((parts[0][0] || '') + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase();
+  }
+
+  function moneyLabel(cents) {
+    if (cents == null || cents === '') return 'Rate not set';
+    var n = Number(cents);
+    if (!isFinite(n)) return 'Rate not set';
+    return '$' + (n / 100).toFixed(n % 100 === 0 ? 0 : 2);
+  }
+
+  function studioNames(ids) {
+    return (ids || []).map(function (id) {
+      var school = uiLib.school(id);
+      return (school && school.name) || id;
+    }).join(', ') || 'No studio yet';
+  }
+
+  function pullPrivateLessons() {
+    if (!liveSignedIn() && liveDesk()) return;
+    if (!liveDesk() && uiLib.dataMode() !== 'live') return;
+    uiLib.api('/v1/private-lessons/instructors').then(function (res) {
+      if (res.ok && res.body && res.body.instructors) {
+        ui.privateLessonInstructors = res.body.instructors;
+        render();
+      }
+    });
+    uiLib.api('/v1/private-lessons/slots').then(function (res) {
+      if (res.ok && res.body && res.body.slots) {
+        ui.privateLessonSlots = res.body.slots;
+        render();
+      }
+    });
+  }
+
+  function openPrivateLessonEditor(id) {
+    ui.privateLessonEditor = id || 'new';
+    var row = id && id !== 'new' ? privateLessonInstructors().filter(function (item) { return item.id === id; })[0] : null;
+    ui.privateLessonName = row ? row.displayName : '';
+    ui.privateLessonTitle = row && row.title ? row.title : '';
+    ui.privateLessonBio = row && row.bio ? row.bio : '';
+    ui.privateLessonPhoto = row && row.photoUrl ? row.photoUrl : '';
+    ui.privateLessonLocations = row && row.locationIds && row.locationIds.length ? row.locationIds.slice() : [schoolId() === 'all' ? 'waunakee' : schoolId()];
+    ui.privateLessonPrice = row && row.defaultPriceCents != null ? String(row.defaultPriceCents / 100) : '';
+    ui.privateLessonDuration = row && row.defaultDurationMin ? String(row.defaultDurationMin) : '30';
+    ui.privateLessonSort = row && row.sortOrder != null ? String(row.sortOrder) : '100';
+    ui.privateLessonActive = !row || row.active !== false;
+  }
+
+  function privateLessonEditor() {
+    if (!ui.privateLessonEditor) return '';
+    var schools = previewSchools();
+    var locChecks = schools.map(function (school) {
+      var on = (ui.privateLessonLocations || []).indexOf(school.id) >= 0;
+      return '<label class="pl-check"><input type="checkbox" data-pl-loc="' + esc(school.id) + '"' + (on ? ' checked' : '') + '> ' + esc(school.name) + '</label>';
+    }).join('');
+    return '<div class="sheet pl-sheet"><button type="button" class="sheet-back" data-act="pl-cancel" aria-label="Close"></button>' +
+      '<div class="panel" role="dialog" aria-label="Instructor">' +
+      '<h2>' + (ui.privateLessonEditor === 'new' ? 'Add instructor' : 'Edit instructor') + '</h2>' +
+      '<label>Name<input id="pl-name" maxlength="80" value="' + esc(ui.privateLessonName) + '"></label>' +
+      '<label>Title<input id="pl-title" maxlength="80" value="' + esc(ui.privateLessonTitle) + '"></label>' +
+      '<label>Bio<textarea id="pl-bio" maxlength="2000" rows="3">' + esc(ui.privateLessonBio) + '</textarea></label>' +
+      '<label>Photo URL<input id="pl-photo" maxlength="500" value="' + esc(ui.privateLessonPhoto) + '" placeholder="https:// or /images/"></label>' +
+      '<p class="pl-locs-label">Studios</p><div class="pl-locs">' + locChecks + '</div>' +
+      '<label>Rate ($)<input id="pl-price" inputmode="decimal" value="' + esc(ui.privateLessonPrice) + '"></label>' +
+      '<label>Duration (minutes)<input id="pl-duration" inputmode="numeric" value="' + esc(ui.privateLessonDuration) + '"></label>' +
+      '<label>Sort order<input id="pl-sort" inputmode="numeric" value="' + esc(ui.privateLessonSort) + '"></label>' +
+      '<label class="pl-check"><input id="pl-active" type="checkbox"' + (ui.privateLessonActive ? ' checked' : '') + '> Active</label>' +
+      '<div class="event-actions"><button type="button" class="big primary" data-act="pl-save">Save instructor</button>' +
+      '<button type="button" class="big" data-act="pl-cancel">Cancel</button></div></div></div>';
+  }
+
+  function readPrivateLessonForm() {
+    ui.privateLessonName = ((document.getElementById('pl-name') || {}).value || '').trim();
+    ui.privateLessonTitle = ((document.getElementById('pl-title') || {}).value || '').trim();
+    ui.privateLessonBio = ((document.getElementById('pl-bio') || {}).value || '').trim();
+    ui.privateLessonPhoto = ((document.getElementById('pl-photo') || {}).value || '').trim();
+    ui.privateLessonPrice = ((document.getElementById('pl-price') || {}).value || '').trim();
+    ui.privateLessonDuration = ((document.getElementById('pl-duration') || {}).value || '').trim();
+    ui.privateLessonSort = ((document.getElementById('pl-sort') || {}).value || '').trim();
+    ui.privateLessonActive = !!((document.getElementById('pl-active') || {}).checked);
+    var boxes = document.querySelectorAll('[data-pl-loc]');
+    var locs = [];
+    for (var i = 0; i < boxes.length; i++) {
+      if (boxes[i].checked) locs.push(boxes[i].getAttribute('data-pl-loc'));
+    }
+    ui.privateLessonLocations = locs;
+  }
+
+  function savePrivateLessonInstructor() {
+    readPrivateLessonForm();
+    if (!ui.privateLessonName) { toast('bad', 'Add an instructor name.'); return; }
+    var price = ui.privateLessonPrice === '' ? null : Math.round(Number(ui.privateLessonPrice) * 100);
+    var body = {
+      displayName: ui.privateLessonName,
+      title: ui.privateLessonTitle || null,
+      bio: ui.privateLessonBio || null,
+      photoUrl: ui.privateLessonPhoto || null,
+      locationIds: ui.privateLessonLocations,
+      defaultPriceCents: price,
+      defaultDurationMin: Number(ui.privateLessonDuration) || 30,
+      sortOrder: Number(ui.privateLessonSort) || 100,
+      active: ui.privateLessonActive
+    };
+    if (!liveDesk() && uiLib.dataMode() !== 'live') {
+      toast('ok', 'Instructor saved on this preview. Nothing was charged.');
+      ui.privateLessonEditor = '';
+      render();
+      return;
+    }
+    var creating = ui.privateLessonEditor === 'new';
+    var path = creating ? '/v1/private-lessons/instructors' : ('/v1/private-lessons/instructors/' + encodeURIComponent(ui.privateLessonEditor));
+    uiLib.api(path, { method: creating ? 'POST' : 'PATCH', body: body }).then(function (res) {
+      if (res.ok) {
+        ui.privateLessonEditor = '';
+        toast('ok', creating ? 'Instructor added.' : 'Instructor saved.');
+        pullPrivateLessons();
+      } else {
+        toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not save that instructor.');
+      }
+    });
+  }
+
+  function privateLessonCard(row) {
+    var photo = row.photoUrl
+      ? '<img class="pl-photo" src="' + esc(row.photoUrl) + '" alt="">'
+      : '<span class="pl-mono" aria-hidden="true">' + esc(instructorMonogram(row.displayName)) + '</span>';
+    var inactive = row.active === false ? '<span class="badge">Inactive</span>' : '';
+    return '<article class="pl-card">' +
+      '<div class="pl-banner">' + photo + '</div>' +
+      '<div class="pl-card-body"><div class="event-pills">' + inactive + '</div>' +
+      '<h3>' + esc(row.displayName) + '</h3>' +
+      (row.title ? '<div class="meta">' + esc(row.title) + '</div>' : '') +
+      '<div class="meta">' + esc(studioNames(row.locationIds)) + '</div>' +
+      '<div class="meta">' + esc(moneyLabel(row.defaultPriceCents)) + ' · ' + esc(String(row.defaultDurationMin || 30)) + ' min</div>' +
+      '<div class="meta">' + esc(String(row.upcomingSlotCount || 0)) + ' upcoming slot' + ((row.upcomingSlotCount || 0) === 1 ? '' : 's') + '</div>' +
+      '<button type="button" class="big" data-act="pl-edit" data-id="' + esc(row.id) + '">Edit</button></div></article>';
+  }
+
+  function privateLessonSlotRow(slot) {
+    var instructor = privateLessonInstructors().filter(function (row) { return row.id === slot.instructorId; })[0];
+    var who = instructor ? instructor.displayName : 'Instructor';
+    var when = (slot.startsOn || '') + (slot.startTime ? ' · ' + slot.startTime : '') + (slot.endTime ? '–' + slot.endTime : '');
+    var host = slot.hostLocationId || slot.locationId || '';
+    var reserved = slot.reserved ? '<span class="badge">Reserved</span>' : '';
+    return '<article class="pl-slot"><div><strong>' + esc(slot.name || 'Private lesson') + '</strong>' +
+      '<div class="meta">' + esc(who) + ' · ' + esc(when) + '</div>' +
+      '<div class="meta">' + esc(studioNames(host ? [host] : [])) + ' · ' + esc(moneyLabel(slot.priceCents)) +
+      ' · ' + esc(String(slot.spotsLeft == null ? 'Open' : slot.spotsLeft + ' left')) + '</div></div>' + reserved + '</article>';
+  }
+
+  function privateLessonsHome() {
+    if (liveDesk() && liveSignedIn() && ui.privateLessonInstructors == null) pullPrivateLessons();
+    var instructors = privateLessonInstructors().slice().sort(function (a, b) {
+      return (a.sortOrder || 100) - (b.sortOrder || 100) || String(a.displayName).localeCompare(String(b.displayName));
+    });
+    var filter = ui.privateLessonFilter || 'all';
+    var chips = [['all', 'All instructors']].concat(instructors.map(function (row) {
+      return [row.id, row.displayName];
+    })).map(function (row) {
+      var on = filter === row[0];
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pl-filter" data-filter="' + esc(row[0]) + '"' + (on ? ' aria-pressed="true"' : '') + '>' + esc(row[1]) + '</button>';
+    }).join('');
+    var slots = privateLessonSlots().filter(function (slot) {
+      if (filter !== 'all' && slot.instructorId !== filter) return false;
+      var host = slot.hostLocationId || slot.locationId;
+      return !host || inView(host);
+    });
+    var where = (store.schoolScope || 'all') === 'all' ? 'All Schools' : uiLib.school(store.schoolScope).name;
+    return '<div class="pl-page"><div class="sched-head"><div class="sched-title"><h1>Private Lessons</h1>' +
+      '<p class="lede">' + esc(where) + '. Instructors and upcoming lesson slots. These stay off the Events list.</p></div>' +
+      '<button type="button" class="big primary sched-add" data-act="pl-new">+ Add instructor</button></div>' +
+      uiLib.liveNote(ui.liveNote) +
+      '<div class="pl-grid">' + (instructors.length ? instructors.map(privateLessonCard).join('') : '<p class="quiet">No instructors yet. Add the first private-lesson instructor.</p>') + '</div>' +
+      '<h2 class="ev-sec">Upcoming slots <span class="ev-sec-n">' + slots.length + '</span></h2>' +
+      '<div class="chips" aria-label="Instructor filter">' + chips + '</div>' +
+      (slots.length ? '<div class="pl-slots">' + slots.map(privateLessonSlotRow).join('') + '</div>' : '<p class="quiet">No upcoming private-lesson slots.</p>') +
+      privateLessonEditor() + '</div>';
   }
 
   function eventsHome() {
@@ -9038,6 +9266,7 @@
       ui.toast = null;
       var tabHash = {
         today: '#today', radar: '#radar', people: '#members', schedule: '#schedule', events: '#events',
+        'private-lessons': '#private-lessons',
         shift: '#shift', floor: '#floor', pos: '#pos', money: '#billing', inbox: '#messages',
         waivers: '#waivers', pulse: '#pulse',
       };
@@ -9049,6 +9278,7 @@
       }
       if (ui.tab === 'pulse' && window.CrmPulse) window.CrmPulse.openHash('#pulse');
       if (ui.tab === 'radar' && window.CrmRetentionRadar) window.CrmRetentionRadar.pull(radarCtx());
+      if (ui.tab === 'private-lessons') pullPrivateLessons();
       if (ui.tab === 'schedule') {
         var next = upcomingHere()[0];
         if (next) ui.day = next.date;
@@ -9293,6 +9523,11 @@
     if (act === 'sched-pane') { ui.schedPane = el.getAttribute('data-pane') === 'events' ? 'events' : 'classes'; render(); return; }
     if (act === 'pick-day') { ui.day = el.getAttribute('data-date'); ui.view = 'day'; ui.schedPane = 'classes'; render(); return; }
     if (act === 'duplicate') { duplicate(el.getAttribute('data-id')); return; }
+    if (act === 'pl-new') { ui.tab = 'private-lessons'; openPrivateLessonEditor('new'); render(); return; }
+    if (act === 'pl-edit') { ui.tab = 'private-lessons'; openPrivateLessonEditor(el.getAttribute('data-id')); render(); return; }
+    if (act === 'pl-cancel') { ui.privateLessonEditor = ''; render(); return; }
+    if (act === 'pl-filter') { ui.privateLessonFilter = el.getAttribute('data-filter') || 'all'; render(); return; }
+    if (act === 'pl-save') { savePrivateLessonInstructor(); return; }
     if (act === 'event-new') { ui.tab = 'events'; ui.eventFocus = ''; openEventEditor('new'); return; }
     if (act === 'event-edit') { ui.tab = 'events'; openEventEditor(el.getAttribute('data-id')); return; }
     if (act === 'event-cancel') { ui.eventEditor = ''; ui.eventFocus = ''; render(); return; }

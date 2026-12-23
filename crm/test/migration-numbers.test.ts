@@ -93,6 +93,24 @@ test('historical former-member cancel dates are migration 160', () => {
   assert.match(sql, /add column if not exists canceled_on date/);
 });
 
+test('private lesson instructors are migration 161', () => {
+  const names = sqlNames(migrationsDir);
+  assert.equal(names.includes('161_private_lessons_instructors.sql'), true);
+  const sql = readFileSync(join(migrationsDir, '161_private_lessons_instructors.sql'), 'utf8');
+  assert.match(sql, /create table if not exists private_lesson_instructors/);
+  assert.match(sql, /staff_user_id uuid null references staff_users/);
+  assert.match(sql, /add column if not exists instructor_id uuid/);
+  assert.match(sql, /events_instructor_id_idx/);
+  assert.match(sql, /maya-moh/);
+  assert.match(sql, /chase-moh/);
+  assert.match(sql, /carsten-cable/);
+  assert.match(sql, /tarik-murrell/);
+  assert.match(sql, /ash-mouille/);
+  assert.match(sql, /griffin-phelps/);
+  assert.match(sql, /on conflict \(slug\) do nothing/);
+  assert.match(sql, /name ilike '%private lesson%'/);
+});
+
 test('the grandfathered duplicate groups are exactly those four numbers', () => {
   assert.deepEqual(Object.keys(GRANDFATHERED_DUPLICATE_FILES).sort(), ['016', '017', '025', '026']);
 });

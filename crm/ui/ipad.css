@@ -322,6 +322,15 @@
     }
   }
 
+  body[data-app="staff"] .pl-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  body[data-app="staff"] .pl-card-body .big,
+  body[data-app="staff"] .pl-page .chip,
+  body[data-app="staff"] .pl-page .sched-add {
+    min-height: 44px;
+  }
+
   /* Master-detail split */
   body[data-app="staff"] .ipad-split {
     display: grid;
