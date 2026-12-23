@@ -973,11 +973,22 @@ export async function getFamilySessionRoster(
   const bookings = await pool.query(
     `select b.member_id, b.status, b.created_at,
             m.first_name, m.last_name,
-            exists (
-              select 1 from attendance a
-               where a.session_id = b.session_id
-                 and a.member_id = b.member_id
-                 and a.status in ('present', 'late')
+            (
+              exists (
+                select 1 from attendance a
+                 where a.session_id = b.session_id
+                   and a.member_id = b.member_id
+                   and a.status in ('present', 'late')
+              )
+              or (
+                b.status in ('booked', 'checked_in')
+                and exists (
+                  select 1 from class_sessions s
+                   where s.id = b.session_id
+                     and s.status = 'scheduled'
+                     and s.starts_at <= now()
+                )
+              )
             ) as checked_in
        from bookings b
        join members m on m.id = b.member_id

@@ -173,7 +173,7 @@ function sheetPool() {
     marks, official, midterms, winners, regs,
     query: async (sql: string, params: unknown[] = []) => {
       if (/from member_rank_events/i.test(sql)) return { rows: [{ d: null }], rowCount: 1 };
-      if (/count\(\*\)::int as n from \(/i.test(sql)) return { rows: [{ n: 20 }], rowCount: 1 };
+      if (/from bookings b/i.test(sql) && /counts_toward_rank/i.test(sql)) return { rows: [{ n: 20 }], rowCount: 1 };
       if (/^\s*insert into testing_events/i.test(sql)) {
         const [name, held_on, location_id, price_cents] = params as any[];
         const row = { id: uid(), name, held_on, location_id, price_cents, status: 'planned' };

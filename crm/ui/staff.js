@@ -74,7 +74,7 @@
     partyScreen: '',
     partyLeads: '',
     portalTouched: false,
-    todayView: location.hash === '#lobby' ? 'lobby' : 'desk',
+    todayView: 'desk',
     peopleView: openedProfile ? 'members' : ((location.hash === '#metrics' || location.hash === '#growth') ? 'metrics' : (location.hash === '#referrals' ? 'referrals' : (location.hash === '#photos' ? 'photos' : 'members'))),
     profileScreen: openedProfile,
     profileId: 'riley',
@@ -349,6 +349,11 @@
   openSettingsHash(location.hash);
   if (location.hash === '#signin') { ui.signOpen = true; ui.tab = 'today'; }
   if (location.hash === '#waivers') ui.tab = 'waivers';
+  if (location.hash === '#lobby') {
+    ui.tab = 'today';
+    ui.todayView = 'desk';
+    history.replaceState(null, '', '#today');
+  }
 
   var startParams = new URLSearchParams(location.search);
   if (startParams.get('tab') === 'schedule' || location.hash === '#schedule') ui.tab = 'schedule';
@@ -940,8 +945,8 @@
       var on = view === id;
       return '<button type="button" role="tab" class="' + (on ? 'on' : '') + '" data-act="today-view" data-view="' + id + '" aria-selected="' + (on ? 'true' : 'false') + '">' + label + '</button>';
     }
-    return '<div class="segment cols-3" role="tablist" aria-label="Today">' + btn('desk', 'Front Desk') +
-      '<button type="button" role="tab" data-act="go-shift">Tasks</button>' + btn('lobby', 'Lobby QR') + '</div>';
+    return '<div class="segment" role="tablist" aria-label="Today">' + btn('desk', 'Front Desk') +
+      '<button type="button" role="tab" data-act="go-shift">Tasks</button></div>';
   }
 
   function sheetWhen(id) {
@@ -1425,7 +1430,7 @@
   }
 
   function today() {
-    var view = ui.todayView === 'tasks' ? 'tasks' : ui.todayView === 'lobby' ? 'lobby' : 'desk';
+    var view = ui.todayView === 'tasks' ? 'tasks' : 'desk';
     // The scrollable event banners sit inside the Vital Stats block, between the
     // Today tiles and the Monthly Tuition Check (passed to pulseHtml as afterToday).
     var strip = view === 'desk' ? eventsStrip() : '';
@@ -1434,7 +1439,7 @@
       : '';
     var attention = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.feedHtml(studioCtx()) : '';
     var ask = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.askHtml(studioCtx()) : '';
-    var body = view === 'lobby' ? window.CrmStudio.lobbyHtml(studioCtx()) : frontDesk();
+    var body = frontDesk();
     var enrollCta = '<div class="quick-wrap"><button type="button" class="enroll-cta" data-act="new-menu" aria-expanded="' + (ui.newMenuOpen ? 'true' : 'false') + '">＋ New</button>' +
       (ui.newMenuOpen ? '<div class="quick-menu">' +
         '<button type="button" data-act="open-enroll">🥋 Enroll or upgrade someone</button>' +
@@ -1506,7 +1511,6 @@
     var todayRows = classesHere(store.today);
     var rows = todayRows.length ? todayRows : upcomingHere().slice(0, 1);
     var heading = todayRows.length ? 'Classes' : 'Next class';
-    var locked = store.kiosk && store.kiosk.locationId === schoolId();
     var allSchools = (store.schoolScope || 'all') === 'all';
     var place = allSchools ? { id: 'all', name: 'All Schools', city: '' } : uiLib.school(schoolId());
     var where = allSchools ? 'All Schools' : (place.id === 'eastmad' ? place.name + ' · ' + place.city : place.name);
@@ -1532,12 +1536,12 @@
       '<div class="kpi"><span>Checked In</span><strong>' + checked + '</strong></div>' +
       '<div class="kpi"><span>Pro Shop Pickups Ready</span><strong>' + readyCount + '</strong></div>' +
       '<div class="kpi"><span>Billing Alerts</span><strong>' + alerts + '</strong></div></div>' +
-      '<h2>' + heading + '</h2>' + (rows.length ? frontClassList(rows, locked) : '<div class="card empty-state"><strong>No classes at this school today.</strong><p>Open Schedule for the rest of the week.</p></div>') +
+      '<h2>' + heading + '</h2>' + (rows.length ? frontClassList(rows) : '<div class="card empty-state"><strong>No classes at this school today.</strong><p>Open Schedule for the rest of the week.</p></div>') +
       '<h2>Pro Shop pickup queue</h2>' + queue('studio_pickup') +
       '<h2>Shipping</h2>' + queue('ship_to_home');
   }
 
-  function frontClassList(rows, locked) {
+  function frontClassList(rows) {
     var allSchools = (store.schoolScope || 'all') === 'all';
     var html = '';
     var lastSchool = '';
@@ -1546,12 +1550,7 @@
         lastSchool = cls.locationId;
         html += '<h3 class="school-sub">' + esc(uiLib.school(cls.locationId).name) + '</h3>';
       }
-      var isLocked = locked && store.kiosk.classId === cls.id;
-      html += '<div class="card' + (isLocked ? ' kiosk-lock' : '') + '"><h3>' + esc(cls.title) + '</h3><div>' + esc(rules.prettyDate(cls.date) + ' · ' + rules.prettyTime(cls.time) + ' · ' + cls.program + (cls.instructor ? ' · ' + cls.instructor : '')) + '</div>' +
-        (isLocked
-          ? '<div class="note">Kiosk locked on ' + esc(cls.title) + ' · ' + esc(rules.prettyTime(cls.time)) + '.</div><button type="button" class="big" data-act="kiosk-off">Unlock kiosk</button>'
-          : '<button type="button" class="big" data-act="kiosk" data-id="' + esc(cls.id) + '">' + uiLib.icon('lock') + ' Lock kiosk on this class</button>') +
-        '</div>';
+      html += '<div class="card"><h3>' + esc(cls.title) + '</h3><div>' + esc(rules.prettyDate(cls.date) + ' · ' + rules.prettyTime(cls.time) + ' · ' + cls.program + (cls.instructor ? ' · ' + cls.instructor : '')) + '</div></div>';
     });
     return html;
   }
@@ -8102,8 +8101,8 @@
     }
     if (act === 'today-view') {
       var nextView = el.getAttribute('data-view');
-      ui.todayView = nextView === 'tasks' ? 'tasks' : nextView === 'lobby' ? 'lobby' : 'desk';
-      history.replaceState(null, '', ui.todayView === 'tasks' ? '#tasks' : ui.todayView === 'lobby' ? '#lobby' : '#today');
+      ui.todayView = nextView === 'tasks' ? 'tasks' : 'desk';
+      history.replaceState(null, '', ui.todayView === 'tasks' ? '#tasks' : '#today');
       render();
       return;
     }
@@ -8662,15 +8661,6 @@
       toast('ok', act === 'attrition-csv' ? 'Attrition CSV downloaded.' : 'CAC CSV downloaded.');
       return;
     }
-    if (act === 'kiosk') {
-      var cls = upcomingHere().filter(function (row) { return row.id === el.getAttribute('data-id'); })[0];
-      if (!cls) return;
-      store.kiosk = { classId: cls.id, title: cls.title, time: cls.time, locationId: cls.locationId };
-      save();
-      toast('ok', 'Kiosk locked on ' + cls.title + ' · ' + rules.prettyTime(cls.time) + '.');
-      return;
-    }
-    if (act === 'kiosk-off') { store.kiosk = null; save(); toast('ok', 'Kiosk unlocked.'); return; }
     if (act === 'checkin') {
       checkInPerson(el.getAttribute('data-id'), el.getAttribute('data-force') === '1');
       return;
@@ -10497,7 +10487,8 @@
     }
     if (hash === '#lobby') {
       ui.tab = 'today';
-      ui.todayView = 'lobby';
+      ui.todayView = 'desk';
+      history.replaceState(null, '', '#today');
       render();
     }
   });

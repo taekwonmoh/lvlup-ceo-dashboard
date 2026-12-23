@@ -83,7 +83,7 @@ test('participation routes are staff-only and return the sample cycles', async (
 
 test('belt testing copy does not show a dollar amount', () => {
   const studio = readFileSync(join(root, '../ui/studio-ops.js'), 'utf8');
-  const testing = studio.slice(studio.indexOf('function testingHtml'), studio.indexOf('function lobbyHtml'));
+  const testing = studio.slice(studio.indexOf('function testingHtml'), studio.indexOf('function quizzesHtml'));
   const report = studio.slice(studio.indexOf('function reportHtml'), studio.indexOf('function testingHtml'));
   assert.equal(testing.includes('$'), false);
   assert.equal(report.includes('$'), false);

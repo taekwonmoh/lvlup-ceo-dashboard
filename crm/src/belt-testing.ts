@@ -24,6 +24,7 @@ import { rethrowDb, assertUuid, type Sql } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { platformRoleOf } from './scope.ts';
+import { countClassCredits } from './class-credit.ts';
 import { testingRegistrationGate } from './eligibility.ts';
 import {
   ageYears,
@@ -48,25 +49,15 @@ import {
 } from './testing-sheet.ts';
 
 /**
- * Count a member's classes since their last promotion (member_rank_events), across
- * both attendance (roster + imported history, status 'present') and door check-ins,
- * de-duplicated by (date, session) so a class recorded in both sources counts once.
- * No promotion on file ⇒ lifetime. This is the input to the testing class gate.
+ * Count a member's classes since their last promotion (member_rank_events).
+ * Historical attendance and check-ins still count. A non-cancelled booking on a
+ * scheduled class that has already started also counts, and a session that has
+ * both a booking and a check-in counts once. No promotion on file ⇒ lifetime.
  */
 async function classesSinceLastPromotion(pool: Sql, memberId: string): Promise<number> {
   const since = (await pool.query(`select max(awarded_on)::text as d from member_rank_events where member_id = $1`, [memberId])).rows[0];
   const sinceDay = since && since.d ? String(since.d) : '1900-01-01';
-  const row = (await pool.query(
-    `select count(*)::int as n from (
-       select distinct attended_on as d, session_id as s
-         from attendance where member_id = $1 and status = 'present' and attended_on >= $2::date
-       union
-       select distinct checkin_on as d, class_session_id as s
-         from checkins where member_id = $1 and checkin_on >= $2::date
-     ) x`,
-    [memberId, sinceDay],
-  )).rows[0];
-  return Number(row?.n) || 0;
+  return countClassCredits(pool, memberId, sinceDay);
 }
 
 /** Admin or a school lead / owner may override the testing class minimum. */

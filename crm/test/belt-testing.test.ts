@@ -39,7 +39,7 @@ function pool() {
     query: async (sql: string, params: unknown[] = []) => {
       // Testing class gate: last promotion + classes-since count.
       if (/from member_rank_events/i.test(sql)) return { rows: [{ d: lastPromotion }], rowCount: 1 };
-      if (/count\(\*\)::int as n from \(/i.test(sql)) return { rows: [{ n: classCount }], rowCount: 1 };
+      if (/from bookings b/i.test(sql) && /counts_toward_rank/i.test(sql)) return { rows: [{ n: classCount }], rowCount: 1 };
       if (/^\s*insert into testing_events/i.test(sql)) { const [name, test_on, location_id, price_cents] = params as any[]; const r = { id: uid(), name, test_on, location_id, price_cents, status: 'planned' }; events.push(r); return { rows: [r], rowCount: 1 }; }
       if (/from testing_events where id/i.test(sql)) { const e = events.find(x => x.id === params[0]); return { rows: e ? [e] : [], rowCount: e ? 1 : 0 }; }
       if (/from testing_events/i.test(sql)) { const scope = params.find(p => Array.isArray(p)) as string[] | undefined; const out = scope ? events.filter(e => scope.includes(e.location_id)) : events; return { rows: out, rowCount: out.length }; }

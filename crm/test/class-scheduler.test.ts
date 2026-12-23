@@ -345,9 +345,10 @@ test('booking window, late cancel, waitlist, and check-in', () => {
   ]);
   assert.equal(promoted.promotedId, 'a');
   assert.equal(promoted.rows.filter(row => row.id === 'a')[0].status, 'booked');
-  assert.equal(engine.checkInDecision({ source: 'kiosk', booked: true, requireBooking: true, already: false }).ok, true);
+  assert.equal(engine.checkInDecision({ source: 'roster', booked: true, requireBooking: true, already: false }).ok, true);
   assert.equal(engine.checkInDecision({ source: 'roster', booked: false, requireBooking: true, already: false }).ok, false);
-  assert.equal(engine.checkInDecision({ source: 'kiosk', booked: true, requireBooking: false, already: true }).reason, 'Already checked in.');
+  assert.equal(engine.checkInDecision({ source: 'kiosk', booked: true, requireBooking: true, already: false }).ok, false);
+  assert.equal(engine.checkInDecision({ source: 'roster', booked: true, requireBooking: false, already: true }).reason, 'Already checked in.');
   assert.throws(() => engine.cleanSeries({
     title: 'Call tel:15555550123',
     locationId: 'waunakee',

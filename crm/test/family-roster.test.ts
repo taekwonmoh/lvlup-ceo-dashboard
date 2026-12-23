@@ -109,7 +109,10 @@ function makeMock() {
             created_at: b.created_at,
             first_name: m.first_name,
             last_name: m.last_name,
-            checked_in: attendance.has(sessionId + ':' + b.member_id),
+            checked_in: attendance.has(sessionId + ':' + b.member_id)
+              || ((b.status === 'booked' || b.status === 'checked_in')
+                && sessions.get(sessionId)
+                && Date.parse(sessions.get(sessionId)!.starts_at) <= Date.now()),
           };
         });
       return { rows, rowCount: rows.length };

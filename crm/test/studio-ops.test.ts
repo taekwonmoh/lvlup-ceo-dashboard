@@ -1,13 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 import { signToken } from '../src/auth.ts';
 import {
-  ownerPulse, quizBoard, retentionQueue, scoreAttempt, testingBoard, qrBoard,
+  ownerPulse, quizBoard, retentionQueue, scoreAttempt, testingBoard,
 } from '../src/studio-ops.ts';
 import { handleWorkerRequest, type CrmWorkerEnv } from '../worker/src/app.ts';
 
@@ -16,16 +15,13 @@ const SECRET = 'studio-test-secret';
 const AS_OF = '2026-11-27';
 
 await import(new URL('../ui/studio-ops.js', import.meta.url).href);
-await import(new URL('../ui/qr.js', import.meta.url).href);
 const ui = (globalThis as unknown as { CrmStudio: {
   ownerPulse: typeof ownerPulse;
   retentionQueue: typeof retentionQueue;
   testingBoard: typeof testingBoard;
-  qrBoard: typeof qrBoard;
   quizBoard: typeof quizBoard;
   scoreAttempt: typeof scoreAttempt;
 } }).CrmStudio;
-const qr = (globalThis as unknown as { CrmQr: { matrix: (text: string) => number[][]; svg: (text: string, label?: string) => string } }).CrmQr;
 
 function token(role: 'admin' | 'staff' | 'guardian') {
   return signToken({
@@ -67,7 +63,6 @@ test('demo studio model matches the worker model', () => {
   assert.deepEqual(ui.ownerPulse(AS_OF, {}), ownerPulse(AS_OF));
   assert.deepEqual(ui.retentionQueue(AS_OF, {}), retentionQueue(AS_OF));
   assert.deepEqual(ui.testingBoard(AS_OF, {}), testingBoard(AS_OF));
-  assert.deepEqual(ui.qrBoard('goninjaW'), qrBoard('goninjaW'));
   assert.deepEqual(ui.quizBoard([], []), quizBoard());
   assert.deepEqual(ui.scoreAttempt('white-korean', [1, 2, 0], []), scoreAttempt('white-korean', [1, 2, 0]));
 });
@@ -118,51 +113,6 @@ test('testing readiness is included with tuition at $0', () => {
   assert.equal(failed.sent, false);
 });
 
-test('lobby QR codes are scannable and do not encode a phone number', () => {
-  const board = qrBoard('eastmad');
-  assert.deepEqual(board.codes.map(code => code.payload), [
-    'LVLUP:TRIAL:EASTMAD:DEMO',
-    'LVLUP:CHECKIN:EASTMAD:DEMO',
-    'LVLUP:CHECKOUT:EASTMAD:DEMO',
-  ]);
-  for (const code of board.codes) {
-    assert.equal(code.charged, false);
-    assert.equal(code.payload.includes('tel:'), false);
-    const modules = qr.matrix(code.payload);
-    assert.equal(modules.length, 25);
-    assert.equal(modules[0][0], 1);
-    assert.equal(modules[0][24], 1);
-    assert.equal(modules[24][0], 1);
-    const svg = qr.svg(code.payload, code.title);
-    assert.equal(svg.includes('<svg'), true);
-    assert.equal(svg.includes('tel:'), false);
-    assert.equal(svg.includes('script'), false);
-    let decoded: string | null = null;
-    try {
-      const quiet = 4;
-      const scale = 6;
-      const size = (modules.length + quiet * 2) * scale;
-      const rows: string[] = [];
-      for (let y = 0; y < size; y++) {
-        let row = '';
-        for (let x = 0; x < size; x++) {
-          const mx = Math.floor(x / scale) - quiet;
-          const my = Math.floor(y / scale) - quiet;
-          const dark = mx >= 0 && my >= 0 && mx < modules.length && my < modules.length && modules[my][mx];
-          row += dark ? '0 0 0 ' : '255 255 255 ';
-        }
-        rows.push(row.trim());
-      }
-      const file = '/tmp/lvlup-qr-' + code.kind + '.ppm';
-      writeFileSync(file, 'P3\n' + size + ' ' + size + '\n255\n' + rows.join('\n') + '\n');
-      decoded = execFileSync('zbarimg', ['--quiet', '--raw', file], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    } catch {
-      decoded = null;
-    }
-    if (decoded != null) assert.equal(decoded, code.payload);
-  }
-});
-
 test('studio routes stay staff-only and never send or charge', async () => {
   const anon = await call('/v1/studio/pulse?asOf=' + AS_OF);
   assert.equal(anon.status, 401);
@@ -179,7 +129,6 @@ test('studio routes stay staff-only and never send or charge', async () => {
 
   const overview = await call('/v1/studio/overview?asOf=' + AS_OF + '&locationId=verona', { token: token('admin') });
   assert.equal(overview.status, 200);
-  assert.equal(overview.json.qr.locationId, 'verona');
   assert.equal(overview.json.testing.feeModel, 'included_2027');
 
   const draft = await call('/v1/studio/outreach', {
@@ -210,16 +159,6 @@ test('studio routes stay staff-only and never send or charge', async () => {
   assert.equal(invite.json.beltTestFeeCents, 0);
   assert.equal(invite.json.sent, false);
   assert.match(invite.json.body, /included with tuition/i);
-
-  const scan = await call('/v1/studio/qr/scan', {
-    method: 'POST',
-    token: token('staff'),
-    body: { payload: 'LVLUP:CHECKOUT:GNW:DEMO' },
-  });
-  assert.equal(scan.status, 201);
-  assert.equal(scan.json.kind, 'checkout');
-  assert.equal(scan.json.charged, false);
-  assert.match(scan.json.message, /Nothing was charged/);
 });
 
 test('studio migration keeps sends, charges, and belt-test fees off', () => {

@@ -177,39 +177,6 @@
     };
   }
 
-  function qrPayload(kind, locationId) {
-    var school = SCHOOLS[locationId];
-    if (!school) return '';
-    var tag = kind === 'trial' ? 'TRIAL' : kind === 'checkin' ? 'CHECKIN' : 'CHECKOUT';
-    return 'LVLUP:' + tag + ':' + school.qr + ':DEMO';
-  }
-
-  function qrBoard(locationId) {
-    var school = SCHOOLS[locationId] || CATALOG.schools[0];
-    var codes = [
-      { kind: 'trial', title: 'Walk-In Trial', detail: 'Lobby sign-up code. It saves a trial interest. It does not send a message.' },
-      { kind: 'checkin', title: 'Fast Class Check-In', detail: 'Class check-in code for the front desk. It does not store a phone number.' },
-      { kind: 'checkout', title: 'Pro Shop and Event Checkout', detail: 'Parent checkout preview. Nothing is charged.' },
-    ];
-    return {
-      locationId: school.id,
-      locationName: school.name,
-      charges: false,
-      sends: false,
-      sent: false,
-      codes: codes.map(function (code) {
-        return {
-          kind: code.kind,
-          title: code.title,
-          detail: code.detail,
-          payload: qrPayload(code.kind, school.id),
-          charged: false,
-          sent: false,
-        };
-      }),
-    };
-  }
-
   function quizBoard(extraQuestions, extraAttempts) {
     extraQuestions = extraQuestions || [];
     extraAttempts = extraAttempts || [];
@@ -308,7 +275,6 @@
       retention: retentionQueue(asOf, studio.retention),
       testing: testingBoard(asOf, flatMarks(ctx.store)),
       quizzes: quizBoard(studio.questions, studio.attempts),
-      qr: qrBoard(ctx.schoolId),
     };
     if (ctx.live && ctx.ui.remoteStudio && ctx.ui.remoteStudio.pulse) {
       local.pulse = ctx.ui.remoteStudio.pulse;
@@ -1157,24 +1123,6 @@
       '<p class="fee-note">Included with tuition</p>' + signupHtml(ctx) + bands;
   }
 
-  function lobbyHtml(ctx) {
-    var esc = ctx.esc;
-    var board = qrBoard(ctx.schoolId);
-    var qr = globalThis.CrmQr;
-    var cards = board.codes.map(function (code) {
-      var picture = qr ? qr.svg(code.payload, code.title + ' for ' + board.locationName) : '';
-      return '<article class="qr-card"><h2>' + esc(code.title) + '</h2><p>' + esc(code.detail) + '</p>' +
-        '<div class="qr-frame">' + picture + '</div>' +
-        '<p class="meta">' + esc(code.payload) + '</p>' +
-        '<button type="button" class="big primary" data-act="qr-scan" data-payload="' + esc(code.payload) + '">Simulate scan</button></article>';
-    }).join('');
-    var result = ctx.ui.qrResult ? '<div class="note">' + esc(ctx.ui.qrResult) + '</div>' : '';
-    return '<section class="lobby"><h2>Lobby QR</h2><p class="lede">' + esc(board.locationName) + '. Codes stay in the building. Checkout does not charge a card.</p>' +
-      '<div class="qr-grid">' + cards + '</div>' +
-      '<h2>Staff lookup</h2><label>Paste a lobby code<input id="qr-code" autocomplete="off" placeholder="LVLUP:CHECKIN:WAUNAKEE:DEMO"></label>' +
-      '<button type="button" class="big" data-act="qr-lookup">Look up code</button>' + result + '</section>';
-  }
-
   function quizzesHtml(ctx) {
     var esc = ctx.esc;
     var board = model(ctx).quizzes;
@@ -1465,29 +1413,6 @@
       });
       return true;
     }
-    if (act === 'qr-scan' || act === 'qr-lookup') {
-      var payload = act === 'qr-scan' ? el.getAttribute('data-payload') : ((document.getElementById('qr-code') || {}).value || '');
-      var text = String(payload || '').trim().toUpperCase();
-      var match = /^LVLUP:(TRIAL|CHECKIN|CHECKOUT):(WAUNAKEE|EASTMAD|VERONA|DEFOREST|GNW|GNV):DEMO$/.exec(text);
-      if (!match) {
-        ctx.toast('bad', 'That code is not a lobby code.');
-        return true;
-      }
-      var kind = match[1] === 'TRIAL' ? 'trial' : match[1] === 'CHECKIN' ? 'checkin' : 'checkout';
-      var place = CATALOG.schools.filter(function (school) { return school.qr === match[2]; })[0];
-      var message = kind === 'trial'
-        ? 'Trial interest saved for ' + place.name + '. No message was sent.'
-        : kind === 'checkin'
-          ? 'Class check-in recorded for ' + place.name + '. No card was used.'
-          : 'Pro Shop and event checkout preview for ' + place.name + '. Nothing was charged.';
-      bag(ctx.store).scans.unshift({ payload: text, kind: kind, charged: false });
-      ctx.ui.qrResult = message;
-      ctx.save();
-      post(ctx, '/v1/studio/qr/scan', { payload: text }).then(function (res) {
-        wrote(ctx, res, message);
-      });
-      return true;
-    }
     if (act === 'quiz-open') {
       ctx.ui.quizId = id;
       ctx.ui.quizAnswers = {};
@@ -1553,7 +1478,6 @@
     ownerPulse: ownerPulse,
     retentionQueue: retentionQueue,
     testingBoard: testingBoard,
-    qrBoard: qrBoard,
     quizBoard: quizBoard,
     scoreAttempt: scoreAttempt,
     testingReadiness: testingReadiness,
@@ -1566,7 +1490,6 @@
     reportHtml: reportHtml,
     signupBoard: signupBoard,
     reportCsv: reportCsv,
-    lobbyHtml: lobbyHtml,
     quizzesHtml: quizzesHtml,
     bubbleHtml: bubbleHtml,
     placeQuick: placeQuick,

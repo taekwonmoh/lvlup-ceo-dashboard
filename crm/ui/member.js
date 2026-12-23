@@ -1259,7 +1259,8 @@
         }).join('') : '<p class="quiet">No upcoming reservations.</p>') +
         '<h2>Past</h2>' +
         (pastRows.length ? pastRows.slice(0, 8).map(function (row) {
-          return '<div class="card"><strong>' + esc(row.title) + '</strong><div class="meta">' + esc(row.memberName || '') + ' · ' + esc(row.status) + '</div></div>';
+          var pastStatus = row.kind === 'class' && (row.status === 'booked' || row.status === 'checked_in') ? 'Attended' : row.status;
+          return '<div class="card"><strong>' + esc(row.title) + '</strong><div class="meta">' + esc(row.memberName || '') + ' · ' + esc(pastStatus) + '</div></div>';
         }).join('') : '<p class="quiet">No past reservations.</p>');
     }
     return '<h1>Classes</h1><p class="lede">' + esc(who.first) + ' · ' + esc(who.program) + ' · ' + esc(who.belt) + ' belt. Only classes this membership can book.</p>' + reservations +
