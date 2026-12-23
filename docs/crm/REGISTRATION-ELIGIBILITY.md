@@ -1,6 +1,6 @@
 # Registration eligibility
 
-A paying member cannot register for a class or an event when the family is past due, or when the family has no usable saved payment method at that school's merchant. The check runs on the server. The members site and a future app call the same endpoints, so they cannot skip it.
+A paying member cannot register for a class or an event when the family is past due. The card-on-file rule applies to class booking only while `BILLING_CHARGES_ENABLED` is `'1'`. Event registration still requires a usable saved payment method. The check runs on the server. The members site and a future app call the same endpoints, so they cannot skip it.
 
 Nothing here charges a card, calls Authorize.net, or writes GymDesk. The audit migration is local until it is applied to a new CRM database. It is not applied to Supabase project `xxyndswrierztzdbjvrd`.
 
@@ -11,7 +11,7 @@ Nothing here charges a card, calls Authorize.net, or writes GymDesk. The audit m
 | Situation | Result |
 |---|---|
 | Unpaid draft or invoice whose due date is before today, and the one retry has passed with no successful payment | `past_due` |
-| No confirmed, non-expired card or bank profile for the family at that school's merchant | `no_payment_method` |
+| No confirmed, non-expired card or bank profile for the family at that school's merchant | `no_payment_method` while `BILLING_CHARGES_ENABLED` is `'1'`. Class booking skips this rule while the flag is `'0'` or unset. |
 | `memberships.manual_payment` is true | The card rule is skipped. Past due still blocks. |
 | Visitor (no billable membership), lead, or free trial (`members.status` or every billable membership is `trial`) | Allowed |
 | Saved card whose expiration month is before today | Does not count as a card on file |

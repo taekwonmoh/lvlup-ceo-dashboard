@@ -41,7 +41,7 @@ import {
   noteFirstCheckin,
   promoteEarliestWaitlist,
 } from './schedule-booking.ts';
-import { canOverrideRegistrationBlock, enforceRegistration, getRegistrationEligibility } from './registration-eligibility.ts';
+import { canOverrideRegistrationBlock, classBookingRequiresPaymentMethod, enforceRegistration, getRegistrationEligibility } from './registration-eligibility.ts';
 import { assertFamilyHomeSchoolClass } from './home-school.ts';
 import { assertUuid } from './query.ts';
 import {
@@ -365,6 +365,7 @@ export async function handlePlatform(input: {
         targetId: parts[2],
         overrideReason: body.overrideReason ?? body.override_reason,
         asOf: chicagoToday(now),
+        requirePaymentMethod: classBookingRequiresPaymentMethod(env),
       });
       const booked = await pool.query(
         `select count(*)::int as n from bookings where session_id = $1 and status = 'booked'`,
