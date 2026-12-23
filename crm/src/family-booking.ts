@@ -97,6 +97,7 @@ export type FamilyMember = {
   firstName: string;
   lastName: string;
   locationId: string;
+  status: string;
 };
 
 type MemberRow = {
@@ -105,6 +106,7 @@ type MemberRow = {
   first_name: string | null;
   last_name: string | null;
   location_id: string | null;
+  status?: string | null;
 };
 
 function toFamilyMember(row: MemberRow): FamilyMember {
@@ -114,7 +116,14 @@ function toFamilyMember(row: MemberRow): FamilyMember {
     firstName: String(row.first_name || ''),
     lastName: String(row.last_name || ''),
     locationId: String(row.location_id || ''),
+    status: String(row.status || 'active'),
   };
+}
+
+/** Trial, active, and hold members still belong to the school. Cancelled/inactive do not. */
+export function memberIsLinked(status: unknown): boolean {
+  const value = String(status || 'active').toLowerCase();
+  return value === 'trial' || value === 'active' || value === 'hold' || value === '';
 }
 
 /** Only a signed-in parent (guardian) or member may use the family flows. */
@@ -135,7 +144,7 @@ export async function loadHouseholdMembers(db: Sql, actor: Actor): Promise<Famil
   if (actor.role === 'member') {
     if (!actor.memberId) return [];
     const row = await db.query(
-      `select id, family_id, first_name, last_name, location_id from members where id = $1`,
+      `select id, family_id, first_name, last_name, location_id, status from members where id = $1`,
       [actor.memberId],
     );
     // A member actor may act only for its own record, and only when that record is
@@ -147,7 +156,7 @@ export async function loadHouseholdMembers(db: Sql, actor: Actor): Promise<Famil
   const families = actor.familyIds.filter(Boolean);
   if (!families.length) return [];
   const rows = await db.query(
-    `select id, family_id, first_name, last_name, location_id
+    `select id, family_id, first_name, last_name, location_id, status
      from members where family_id = any($1::uuid[])
      order by first_name, last_name, id`,
     [families],
@@ -834,6 +843,147 @@ export async function listFamilySchedule(
   };
 }
 
+const ROSTER_HOME_SCHOOL_MESSAGE =
+  'This class is at another school. Families can only see class rosters at their own school.';
+
+export type FamilyRosterStatus = 'booked' | 'checked_in' | 'waitlisted';
+
+export type FamilyRosterAttendee = {
+  displayName: string;
+  status: FamilyRosterStatus;
+  isOwnFamily: boolean;
+};
+
+/** Family sessions see "First L."; a missing last name stays the first name alone. */
+export function familyRosterDisplayName(firstName: unknown, lastName: unknown): string {
+  const first = String(firstName || '').trim();
+  const last = String(lastName || '').trim();
+  if (!first && !last) return 'Member';
+  if (!last) return first;
+  const initial = last.charAt(0).toUpperCase() + '.';
+  return first ? first + ' ' + initial : initial;
+}
+
+export function staffRosterDisplayName(firstName: unknown, lastName: unknown): string {
+  const first = String(firstName || '').trim();
+  const last = String(lastName || '').trim();
+  return [first, last].filter(Boolean).join(' ') || 'Member';
+}
+
+function rosterActor(actor: Actor | null): Actor {
+  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  if (actor.role === 'guardian' || actor.role === 'member' || actor.role === 'admin' || actor.role === 'staff') {
+    return actor;
+  }
+  throw new CrmError(403, 'forbidden', 'Sign in required.');
+}
+
+function isStaffRosterActor(actor: Actor): boolean {
+  return actor.role === 'admin' || actor.role === 'staff';
+}
+
+function publicRosterStatus(raw: unknown, checkedIn: boolean): FamilyRosterStatus | null {
+  const status = String(raw || '');
+  if (status === 'waitlist' || status === 'waitlisted') return 'waitlisted';
+  if (status === 'checked_in' || (status === 'booked' && checkedIn)) return 'checked_in';
+  if (status === 'booked') return 'booked';
+  return null;
+}
+
+/**
+ * Privacy-safe class roster for a signed-in family at the session's home school.
+ * Staff sessions may read any school and see full names. Other families get 403.
+ */
+export async function getFamilySessionRoster(
+  pool: SqlPool,
+  actor: Actor | null,
+  sessionIdRaw: string,
+): Promise<Record<string, unknown>> {
+  const caller = rosterActor(actor);
+  const sessionId = assertUuid(sessionIdRaw);
+  const session = await pool.query(
+    `select id, location_id, title, starts_at, ends_at, capacity
+       from class_sessions where id = $1`,
+    [sessionId],
+  );
+  if (!session.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+  const row = session.rows[0];
+  const locationId = String(row.location_id || '');
+  const staff = isStaffRosterActor(caller);
+
+  let ownIds = new Set<string>();
+  if (!staff) {
+    const household = await loadHouseholdMembers(pool, caller);
+    ownIds = new Set(household.map(member => member.id));
+    const homeSchools = new Set(
+      household.filter(member => memberIsLinked(member.status)).map(member => member.locationId).filter(Boolean),
+    );
+    if (!homeSchools.has(locationId)) {
+      throw new CrmError(403, 'wrong_school', ROSTER_HOME_SCHOOL_MESSAGE);
+    }
+  }
+
+  const bookings = await pool.query(
+    `select b.member_id, b.status, b.created_at,
+            m.first_name, m.last_name,
+            exists (
+              select 1 from attendance a
+               where a.session_id = b.session_id
+                 and a.member_id = b.member_id
+                 and a.status in ('present', 'late')
+            ) as checked_in
+       from bookings b
+       join members m on m.id = b.member_id
+      where b.session_id = $1
+        and b.member_id is not null
+        and b.status in ('booked', 'checked_in', 'waitlist', 'waitlisted')
+      order by b.created_at, b.id`,
+    [sessionId],
+  );
+
+  const seated: Array<FamilyRosterAttendee & { sortName: string }> = [];
+  const waiting: Array<FamilyRosterAttendee & { createdAt: string }> = [];
+  for (const booking of bookings.rows) {
+    const status = publicRosterStatus(booking.status, booking.checked_in === true);
+    if (!status) continue;
+    const displayName = staff
+      ? staffRosterDisplayName(booking.first_name, booking.last_name)
+      : familyRosterDisplayName(booking.first_name, booking.last_name);
+    const attendee: FamilyRosterAttendee = {
+      displayName,
+      status,
+      isOwnFamily: ownIds.has(String(booking.member_id)),
+    };
+    if (status === 'waitlisted') {
+      waiting.push({ ...attendee, createdAt: iso(booking.created_at) || '' });
+    } else {
+      seated.push({ ...attendee, sortName: displayName.toLowerCase() });
+    }
+  }
+  seated.sort((a, b) => a.sortName.localeCompare(b.sortName) || a.displayName.localeCompare(b.displayName));
+  waiting.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+  const attendees: FamilyRosterAttendee[] = [
+    ...seated.map(({ displayName, status, isOwnFamily }) => ({ displayName, status, isOwnFamily })),
+    ...waiting.map(({ displayName, status, isOwnFamily }) => ({ displayName, status, isOwnFamily })),
+  ];
+  const bookedCount = attendees.filter(item => item.status === 'booked' || item.status === 'checked_in').length;
+  const waitlistCount = attendees.filter(item => item.status === 'waitlisted').length;
+  const capacity = Number(row.capacity || 0);
+  return {
+    sessionId: String(row.id),
+    title: String(row.title || ''),
+    startsAt: iso(row.starts_at),
+    endsAt: iso(row.ends_at),
+    locationId,
+    capacity,
+    bookedCount,
+    spotsLeft: Math.max(0, capacity - bookedCount),
+    waitlistCount,
+    attendees,
+  };
+}
+
 export async function listFamilyEvents(
   pool: SqlPool,
   actor: Actor | null,
@@ -889,13 +1039,16 @@ function scopeHouseholdMembers(household: FamilyMember[], memberId: string | nul
 // Dispatcher — authenticated family routes. Additive.
 //   GET  /v1/family/reservations
 //   GET  /v1/family/schedule
+//   GET  /v1/family/schedule/:sessionId/roster
 //   GET  /v1/family/events
 //   POST /v1/family/class-bookings      { sessionId, memberIds }
 //   POST /v1/family/event-registrations { eventId, memberIds, tier? }
 // ---------------------------------------------------------------------------
 
 export function isFamilyBookingPath(method: string, parts: string[]): boolean {
-  if (parts[0] !== 'v1' || parts[1] !== 'family' || parts.length !== 3) return false;
+  if (parts[0] !== 'v1' || parts[1] !== 'family') return false;
+  if (method === 'GET' && parts.length === 5 && parts[2] === 'schedule' && parts[4] === 'roster') return true;
+  if (parts.length !== 3) return false;
   if (method === 'GET') return parts[2] === 'reservations' || parts[2] === 'schedule' || parts[2] === 'events';
   if (method !== 'POST') return false;
   return parts[2] === 'class-bookings' || parts[2] === 'event-registrations';
@@ -915,6 +1068,9 @@ export async function handleFamilyBooking(input: {
   try {
     if (method === 'GET' && parts[2] === 'reservations') {
       return { status: 200, body: await listFamilyReservations(pool, actor) };
+    }
+    if (method === 'GET' && parts[2] === 'schedule' && parts[4] === 'roster') {
+      return { status: 200, body: await getFamilySessionRoster(pool, actor, parts[3] || '') };
     }
     if (method === 'GET' && parts[2] === 'schedule') {
       return { status: 200, body: await listFamilySchedule(pool, actor, search) };
