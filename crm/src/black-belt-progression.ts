@@ -17,6 +17,7 @@
  */
 
 import { canSeeLocation, type Actor } from './auth.ts';
+import { blackBeltClassCountSql } from './class-credit.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import type { Sql } from './query.ts';
@@ -655,20 +656,7 @@ const MIDTERM_JSON = `coalesce((
   where mm.member_id = p.member_id and mm.superseded_at is null
 ), '[]'::json)`;
 
-const CLASS_COUNT = `(
-  select count(*)::int from (
-    select distinct attended_on as d, session_id as s
-      from attendance
-     where member_id = p.member_id
-       and status = 'present'
-       and (p.rank_start_on is null or attended_on >= p.rank_start_on)
-    union
-    select distinct checkin_on as d, class_session_id as s
-      from checkins
-     where member_id = p.member_id
-       and (p.rank_start_on is null or checkin_on >= p.rank_start_on)
-  ) att
-)`;
+const CLASS_COUNT = blackBeltClassCountSql();
 
 function factSql(list: boolean, attendance: boolean): string {
   const classes = attendance ? `${CLASS_COUNT} as classes_since` : 'null::int as classes_since';

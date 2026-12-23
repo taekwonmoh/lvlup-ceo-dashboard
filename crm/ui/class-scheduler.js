@@ -1053,7 +1053,7 @@ function accessOk(person, row) {
   function checkInDecision(input) {
     if (input.already) return { ok: false, reason: 'Already checked in.' };
     if (input.requireBooking && !input.booked) return { ok: false, reason: 'This class needs a booking before check-in.' };
-    if (input.source !== 'kiosk' && input.source !== 'roster') return { ok: false, reason: 'Check in from the kiosk or the roster.' };
+    if (input.source !== 'roster') return { ok: false, reason: 'Check in from the roster.' };
     return { ok: true, reason: null, source: input.source };
   }
 
@@ -1365,7 +1365,6 @@ function accessOk(person, row) {
       '<label>Substitute<select id="sched-sub"><option value="">No change</option><option>Alex Sample</option><option>Sam Preview</option></select></label>' +
       '<button type="button" class="big" data-act="sched-sub" data-id="' + esc(cls.id) + '">Save substitute</button>' +
       '<button type="button" class="big" data-act="sched-checkin" data-source="roster" data-id="' + esc(cls.id) + '">Roster check-in</button>' +
-      '<button type="button" class="big" data-act="sched-checkin" data-source="kiosk" data-id="' + esc(cls.id) + '">Kiosk check-in</button>' +
       '<button type="button" class="big" data-act="sched-edit-one" data-id="' + esc(cls.id) + '">Edit this day</button>' +
       '<button type="button" class="big" data-act="sched-edit-future" data-id="' + esc(cls.id) + '">Edit all future</button>' +
       (cls.status === 'cancelled' ? '' : '<button type="button" class="big" data-act="sched-cancel-ask" data-id="' + esc(cls.id) + '">Cancel this class</button>') +
@@ -1723,14 +1722,14 @@ function accessOk(person, row) {
       return true;
     }
     if (act === 'sched-checkin') {
-      var source = el.getAttribute('data-source') === 'kiosk' ? 'kiosk' : 'roster';
+      var source = 'roster';
       var decision = checkInDecision({ source: source, booked: true, requireBooking: false, already: false });
       if (!decision.ok) {
         ctx.toast('bad', decision.reason);
         return true;
       }
       bag.checkins.push({ classId: el.getAttribute('data-id'), source: source, at: new Date().toISOString() });
-      done('ok', source === 'kiosk' ? 'Checked in from the kiosk.' : 'Checked in from the roster.');
+      done('ok', 'Checked in from the roster.');
       return true;
     }
     if (act === 'sched-override') {

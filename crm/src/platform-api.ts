@@ -1139,6 +1139,22 @@ async function loadFamilyTimeline(pool: PoolLike, familyId: string) {
     `select 'attendance' as kind, a.attended_on as on, a.source as label, a.member_id::text as member_id
      from attendance a join members m on m.id = a.member_id where m.family_id = $1
      union all
+     select 'attendance', (s.starts_at at time zone 'America/Chicago')::date, 'booked', b.member_id::text
+     from bookings b
+     join class_sessions s on s.id = b.session_id
+     join members m on m.id = b.member_id
+     where m.family_id = $1
+       and b.status in ('booked', 'checked_in')
+       and s.status = 'scheduled'
+       and s.starts_at <= now()
+       and coalesce(b.counts_toward_rank, true) = true
+       and not exists (
+         select 1 from attendance a
+          where a.member_id = b.member_id
+            and a.status in ('present', 'late')
+            and (a.session_id = b.session_id or (a.session_id is null and a.attended_on = (s.starts_at at time zone 'America/Chicago')::date))
+       )
+     union all
      select 'rank', e.awarded_on, rk.name, e.member_id::text
      from member_rank_events e
      join members m on m.id = e.member_id join ranks rk on rk.id = e.rank_id where m.family_id = $1
