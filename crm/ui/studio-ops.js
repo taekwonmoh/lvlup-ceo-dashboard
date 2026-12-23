@@ -886,7 +886,12 @@
       '<button type="button" class="iconbtn" data-act="quick" data-id="' + id + '" aria-label="Quick actions for ' + name + '">' + ctx.icon('message') + '</button></div>';
   }
 
+  function deskLive() {
+    return typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true;
+  }
+
   function lookup(id) {
+    if (deskLive()) return null;
     var person = PEOPLE[id];
     if (!person) return null;
     var school = SCHOOLS[person.school];
@@ -915,8 +920,9 @@
 
   function merged(preview) {
     var seen = {};
-    var rows = (preview || []).filter(function (row) { return row.role !== 'parent'; }).map(function (row) {
+    var rows = (preview || []).filter(function (row) { return row && row.role !== 'parent'; }).map(function (row) {
       seen[row.id] = true;
+      if (deskLive()) return row;
       var extra = PEOPLE[row.id];
       if (!extra) return row;
       return Object.assign({}, row, {
@@ -929,6 +935,7 @@
         belt: extra.belt,
       });
     });
+    if (deskLive()) return rows;
     CATALOG.people.forEach(function (person) {
       if (seen[person.id]) return;
       rows.push(lookup(person.id));

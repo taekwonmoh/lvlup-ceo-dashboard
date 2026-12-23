@@ -114,6 +114,15 @@
   var liveSales = liveDeskBoot ? [] : null;
   var liveSalesTotal = 0;
   var liveKey = '';
+  var liveShopState = liveDeskBoot ? 'idle' : '';
+  var liveShopError = '';
+  var SEED_SKUS = {
+    'uniform-dobok': true,
+    'sparring-kit': true,
+    'bo-staff': true,
+    'lvlup-hoodie': true,
+    'goninja-grip-socks': true,
+  };
   var itemForm = null;
   var adjustForm = null;
   var picks = {};
@@ -148,6 +157,8 @@
     items = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : sampleItems();
     liveItems = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : null;
     liveKey = '';
+    liveShopState = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? 'idle' : '';
+    liveShopError = '';
     itemForm = null;
     adjustForm = null;
     picks = {};
@@ -160,9 +171,31 @@
     miscOpen = false;
   }
 
+  function liveDeskNow() {
+    return typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true;
+  }
+
+  function gymdeskCatalog(rows) {
+    var list = Array.isArray(rows) ? rows : [];
+    var imported = list.filter(function (item) { return item && item.gymdeskProductId; });
+    if (imported.length) return imported;
+    return list.filter(function (item) { return item && !SEED_SKUS[item.sku]; });
+  }
+
   function books() {
-    if (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) return liveItems || [];
+    if (liveDeskNow()) return gymdeskCatalog(liveItems || []);
     return liveItems || items;
+  }
+
+  function photoSrc(item) {
+    var url = String((item && (item.photoUrl || item.photo_url)) || '').trim();
+    return /^https?:\/\//i.test(url) ? url : '';
+  }
+
+  function thumbHtml(item, esc) {
+    var src = photoSrc(item);
+    if (src) return '<img class="pos-thumb" alt="" src="' + esc(src) + '">';
+    return '<span class="pos-thumb pos-thumb-fallback" aria-hidden="true"></span>';
   }
 
   function schoolName(id) {
@@ -496,11 +529,13 @@
       var variantField = options
         ? '<label>Size<select data-act="pos-variant" data-id="' + esc(item.id) + '">' + options + '</select></label>'
         : '';
-      return '<article class="card pos-product"><strong>' + esc(item.name) + '</strong>' +
+      return '<article class="card pos-product">' + thumbHtml(item, esc) + '<strong>' + esc(item.name) + '</strong>' +
         '<div class="meta">' + esc(item.category) + ' · ' + esc(money(item.priceCents)) + '</div>' +
         '<div class="meta">' + esc(hereText) + '</div>' + variantField +
         '<button type="button" class="big primary" data-act="pos-add" data-id="' + esc(item.id) + '">Add</button></article>';
-    }).join('') : '<p class="empty-state"><strong>No item matches that.</strong> Try a shorter name, or use Other charge.</p>';
+    }).join('') : (liveDeskNow() && !books().length
+      ? '<p class="empty-state"><strong>' + esc(liveShopState === 'loading' ? 'Loading the GymDesk Pro Shop…' : (liveShopError || 'No GymDesk Pro Shop items in this view.')) + '</strong></p>'
+      : '<p class="empty-state"><strong>No item matches that.</strong> Try a shorter name, or use Other charge.</p>');
 
     var lines = cartLines();
     var quote = currentQuote();
@@ -610,9 +645,9 @@
       }).join('');
       var pool = unassigned(item);
       var extra = pool ? '<div class="meta">Not split: ' + pool + '</div>' : '';
-      return '<div class="pos-inv-row"><span><strong>' + esc(item.name) + '</strong><div class="meta">' +
+      return '<div class="pos-inv-row"><span class="pos-inv-item">' + thumbHtml(item, esc) + '<span><strong>' + esc(item.name) + '</strong><div class="meta">' +
         esc(item.sku) + ' · ' + esc(item.category) + ' · ' + esc(money(item.priceCents)) + ' · ' + esc(cost) +
-        (variantSummary(item) ? ' · ' + esc(variantSummary(item)) : '') + '</div>' + extra + '</span>' +
+        (variantSummary(item) ? ' · ' + esc(variantSummary(item)) : '') + '</div>' + extra + '</span></span>' +
         cells +
         '<span class="pos-inv-actions"><button type="button" class="textbtn" data-act="pos-edit" data-id="' + esc(item.id) + '">Edit</button>' +
         '<button type="button" class="textbtn" data-act="pos-adjust" data-id="' + esc(item.id) + '">Adjust stock</button></span></div>';
@@ -818,16 +853,20 @@
   }
 
   function pull(ctx) {
-    var key = ctx && ctx.live ? 'live' : 'demo';
-    if (liveKey === key) return;
+    var tokenBit = ctx && typeof ctx.token === 'function' ? String(ctx.token() || '') : '';
+    var key = (ctx && ctx.live ? 'live:' : 'demo:') + tokenBit;
+    if (liveKey === key && (!liveDeskNow() || liveShopState === 'ready' || liveShopState === 'loading')) return;
     liveKey = key;
-    if (key !== 'live' || !ctx.api) {
-      liveItems = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : null;
-      liveSales = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : null;
-      promos = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : [SAMPLE_PROMO];
-      if (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) items = [];
+    if ((ctx && ctx.live ? 'live' : 'demo') !== 'live' || !ctx.api) {
+      liveItems = liveDeskNow() ? [] : null;
+      liveSales = liveDeskNow() ? [] : null;
+      promos = liveDeskNow() ? [] : [SAMPLE_PROMO];
+      if (liveDeskNow()) items = [];
+      liveShopState = liveDeskNow() ? 'idle' : '';
       return;
     }
+    liveShopState = 'loading';
+    liveShopError = '';
     var scope = ctx && ctx.schoolId ? ctx.schoolId() : 'all';
     var salesQ = scope && scope !== 'all' ? ('?locationId=' + encodeURIComponent(scope) + '&limit=80') : '?limit=80';
     ctx.api('/v1/pro-shop/sales' + salesQ).then(function (res) {
@@ -838,8 +877,17 @@
     ctx.api('/v1/shop/inventory').then(function (res) {
       if (res && res.ok && res.body && Array.isArray(res.body.items)) {
         liveItems = res.body.items.map(normalizeLive);
+        liveShopState = 'ready';
+        liveShopError = '';
         if (ctx.render) ctx.render();
+        return;
       }
+      liveItems = [];
+      liveShopState = 'error';
+      liveShopError = (res && res.offline)
+        ? 'The live CRM API is offline. The Pro Shop catalog could not be loaded.'
+        : 'The GymDesk Pro Shop catalog could not be loaded.';
+      if (ctx.render) ctx.render();
     });
     ctx.api('/v1/shop/promos').then(function (res) {
       var rows = res && res.ok && res.body && Array.isArray(res.body.promos) ? res.body.promos : [];
@@ -853,6 +901,7 @@
   }
 
   function normalizeLive(row) {
+    row = row || {};
     return {
       id: row.id,
       sku: row.sku,
@@ -866,6 +915,8 @@
       variants: row.variants || [],
       stockQty: row.stockQty == null ? null : row.stockQty,
       locations: Array.isArray(row.locations) ? row.locations : [],
+      photoUrl: row.photoUrl || row.photo_url || '',
+      gymdeskProductId: row.gymdeskProductId || row.gymdesk_product_id || '',
     };
   }
 
