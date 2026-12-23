@@ -307,6 +307,10 @@ export function isClassSchedulePath(method: string, parts: string[]): boolean {
   return parts[0] === 'v1' && parts[1] === 'schedule' && parts[2] === 'templates';
 }
 
+export function isClassSessionListPath(method: string, parts: string[]): boolean {
+  return method === 'GET' && parts[0] === 'v1' && parts[1] === 'schedule' && parts[2] === 'sessions';
+}
+
 /**
  * GET    /v1/schedule/templates           list (optionally ?locationId=)
  * POST   /v1/schedule/templates           create

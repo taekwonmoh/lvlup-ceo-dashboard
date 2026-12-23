@@ -1,6 +1,6 @@
 /* Preview shell: fictional store, plain-English helpers, sandbox API optional. */
 (function (root) {
-  var KEY = 'lvlupCrmPreviewV1';
+  var KEY = (typeof root !== 'undefined' && root.CRM_LIVE_DESK === true) ? 'lvlupCrmLiveDeskV1' : 'lvlupCrmPreviewV1';
   var API_KEY = 'lvlupCrmApiBase';
   var TOKEN_KEY = 'lvlupCrmApiToken';
   var FB_KEY = 'lvlupCrmFirebaseIdToken';
@@ -61,7 +61,19 @@
     return sign + '$' + dollars + '.' + coins;
   }
 
-  function schools() { return root.CRM_PREVIEW.schools; }
+  function schools() {
+    if (root.CRM_PREVIEW && Array.isArray(root.CRM_PREVIEW.schools) && root.CRM_PREVIEW.schools.length) {
+      return root.CRM_PREVIEW.schools;
+    }
+    return [
+      { id: 'waunakee', name: 'Waunakee', brand: 'LVLUP', city: 'Waunakee, WI', partyBrand: 'lvlup' },
+      { id: 'eastmad', name: 'East Madison', brand: 'LVLUP', city: 'Madison, WI', partyBrand: 'lvlup' },
+      { id: 'verona', name: 'Verona', brand: 'LVLUP', city: 'Verona, WI', partyBrand: 'lvlup' },
+      { id: 'deforest', name: 'DeForest', brand: 'LVLUP', city: 'DeForest, WI', partyBrand: 'lvlup' },
+      { id: 'goninjaW', name: 'Go Ninja Waunakee', brand: 'Go Ninja', city: 'Waunakee, WI', partyBrand: 'goninja' },
+      { id: 'goninjaV', name: 'Go Ninja Verona', brand: 'Go Ninja', city: 'Verona, WI', partyBrand: 'goninja' },
+    ];
+  }
 
   function school(id) {
     return schools().filter(function (row) { return row.id === id; })[0] || { id: id, name: id, city: '', brand: '', partyBrand: 'lvlup' };
@@ -74,11 +86,16 @@
   }
 
   function people() {
-    return root.CRM_PREVIEW.family.concat(root.CRM_PREVIEW.rosterExtra);
+    if (liveDesk()) return [];
+    var preview = root.CRM_PREVIEW || { family: [], rosterExtra: [] };
+    return (preview.family || []).concat(preview.rosterExtra || []);
   }
 
   function person(id) {
-    return people().filter(function (row) { return row.id === id; })[0] || root.CRM_PREVIEW.family[0];
+    var found = people().filter(function (row) { return row.id === id; })[0];
+    if (found) return found;
+    if (liveDesk()) return { id: id || '', first: '', last: '', school: '', role: 'student' };
+    return (root.CRM_PREVIEW && root.CRM_PREVIEW.family && root.CRM_PREVIEW.family[0]) || { id: '', first: '', last: '', school: '' };
   }
 
   function hoursAgo(hours) {
@@ -108,7 +125,36 @@
     return rows;
   }
 
+  function liveSeed() {
+    var rules = root.CrmRules;
+    var today = rules.chicagoToday();
+    return {
+      personId: '',
+      staffSchool: 'waunakee',
+      orders: [],
+      bookings: [],
+      scheduleState: { oneOffs: [], closures: [], seriesPatches: [], customSeries: [], checkins: [], liveSeries: [] },
+      bookingDay: today,
+      deskSeed: 0,
+      eventSignups: [],
+      parties: [],
+      practiced: {},
+      messages: [],
+      card: null,
+      upgrade: null,
+      contacts: [],
+      kiosk: null,
+      checkins: [],
+      paymentPreview: {},
+      emailToggles: {},
+      extraEvents: [],
+      duplicated: [],
+      desk: { initials: '', punch: null, history: [], done: {}, extras: [] },
+    };
+  }
+
   function seed() {
+    if (liveDesk()) return liveSeed();
     var rules = root.CrmRules;
     var data = root.CRM_PREVIEW;
     var today = rules.chicagoToday();

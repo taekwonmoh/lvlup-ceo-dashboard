@@ -108,15 +108,16 @@
   var payMethod = 'cash';
   var saleSchool = '';
   var receipt = null;
-  var items = cloneItems(SEED);
-  var liveItems = null;
+  var liveDeskBoot = typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true;
+  var items = liveDeskBoot ? [] : cloneItems(SEED);
+  var liveItems = liveDeskBoot ? [] : null;
   var liveKey = '';
   var itemForm = null;
   var adjustForm = null;
   var picks = {};
-  var promos = [SAMPLE_PROMO];
+  var promos = liveDeskBoot ? [] : [SAMPLE_PROMO];
   var saleNote = '';
-  var deskLines = cloneItems(SEED_DESK);
+  var deskLines = liveDeskBoot ? [] : cloneItems(SEED_DESK);
   var deskFilter = 'open';
   var deskSchool = 'all';
   var deskSelected = {};
@@ -142,15 +143,15 @@
     payMethod = 'cash';
     saleSchool = '';
     receipt = null;
-    items = sampleItems();
-    liveItems = null;
+    items = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : sampleItems();
+    liveItems = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : null;
     liveKey = '';
     itemForm = null;
     adjustForm = null;
     picks = {};
-    promos = [SAMPLE_PROMO];
+    promos = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : [SAMPLE_PROMO];
     saleNote = '';
-    deskLines = cloneItems(SEED_DESK);
+    deskLines = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : cloneItems(SEED_DESK);
     deskFilter = 'open';
     deskSchool = 'all';
     deskSelected = {};
@@ -158,6 +159,7 @@
   }
 
   function books() {
+    if (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) return liveItems || [];
     return liveItems || items;
   }
 
@@ -801,8 +803,9 @@
     if (liveKey === key) return;
     liveKey = key;
     if (key !== 'live' || !ctx.api) {
-      liveItems = null;
-      promos = [SAMPLE_PROMO];
+      liveItems = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : null;
+      promos = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : [SAMPLE_PROMO];
+      if (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) items = [];
       return;
     }
     ctx.api('/v1/shop/inventory').then(function (res) {
@@ -816,7 +819,9 @@
       var active = rows.filter(function (row) { return row && row.active !== false && row.code; }).map(function (row) {
         return { code: row.code, kind: row.kind, percent: row.percent, amountCents: row.amountCents };
       });
-      promos = active.length ? active.concat([SAMPLE_PROMO]) : [SAMPLE_PROMO];
+      promos = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true)
+        ? active
+        : (active.length ? active.concat([SAMPLE_PROMO]) : [SAMPLE_PROMO]);
     });
   }
 

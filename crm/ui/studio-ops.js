@@ -686,19 +686,27 @@
     var ids = (schools || []).map(function (school) { return school.locationId; }).filter(Boolean);
     if (!ids.length) return '';
     var scope = ids.length === 1 ? ids[0] : 'all';
-    var series = vitalSeries(scope, ids);
-    if (!series.months.length) return '';
+    var deskLive = ctx.liveDesk === true || (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true);
+    var liveToday = deskLive && ctx.ui && ctx.ui.crmToday ? ctx.ui.crmToday : null;
+    var series = deskLive
+      ? { sample: false, live: true, label: 'Live trend data', activeAnchored: false, months: (liveToday && liveToday.months) || [] }
+      : vitalSeries(scope, ids);
+    if (!series.months.length) return deskLive ? '<p class="quiet">Live trends load from the CRM.</p>' : '';
     var range = ctx.ui && ctx.ui.vitalRange === 12 ? 12 : 6;
     var rows = series.months.slice(-range);
     var openId = ctx.ui && ctx.ui.vitalOpen || '';
     var place = ids.length === 1 ? ((SCHOOLS[ids[0]] && SCHOOLS[ids[0]].short) || ids[0]) : 'All schools';
-    var activeLine = series.activeAnchored
+    var activeLine = liveToday
       ? (ids.length === 1
-        ? 'November 2026 active students at ' + place + ' match the Nov 30, 2026 count snapshot.'
-        : 'November 2026 active students across all schools match the Nov 30, 2026 count snapshot.')
-      : 'Active students use the sandbox roster.';
+        ? 'Active students and revenue at ' + place + ' come from the live CRM.'
+        : 'Active students and revenue across all schools come from the live CRM.')
+      : (series.activeAnchored
+        ? (ids.length === 1
+          ? 'November 2026 active students at ' + place + ' match the Nov 30, 2026 count snapshot.'
+          : 'November 2026 active students across all schools match the Nov 30, 2026 count snapshot.')
+        : 'Active students use the sandbox roster.');
     var metrics = [
-      { id: 'revenue', title: 'Total revenue', sample: true, kind: 'bar', good: 'up', pick: function (row) { return row.revenueCents; }, text: function (row) { return moneyText(row.revenueCents); }, tip: function (row) { return moneyText(row.revenueCents); } },
+      { id: 'revenue', title: 'Total revenue', sample: !liveToday, kind: 'bar', good: 'up', pick: function (row) { return row.revenueCents; }, text: function (row) { return moneyText(row.revenueCents); }, tip: function (row) { return moneyText(row.revenueCents); } },
       { id: 'students', title: 'Active students', kind: 'line', good: 'up', pick: function (row) { return row.activeStudents; }, text: function (row) { return String(row.activeStudents); }, tip: function (row) { return String(row.activeStudents) + ' students'; } },
       { id: 'attrition', title: 'Attrition rate', kind: 'line-ink', good: 'down', pick: function (row) { return row.attritionPct; }, text: function (row) { return trendRound1(row.attritionPct).toFixed(1) + '%'; }, tip: function (row) { return trendRound1(row.attritionPct).toFixed(1) + '% attrition'; } },
       { id: 'flow', title: 'New enrollments vs cancels', kind: 'paired', good: 'up', pick: function (row) { return row.newEnrollments; }, text: function (row) { return String(row.newEnrollments); }, tip: function (row) { return row.newEnrollments + ' new, ' + row.cancels + ' cancels'; } },
@@ -747,7 +755,7 @@
     return '<div class="vital-tools"><div class="segment vital-range" role="group" aria-label="Trend range">' +
       '<button type="button" class="' + (sixOn ? 'on' : '') + '" data-act="vital-range" data-months="6" aria-pressed="' + (sixOn ? 'true' : 'false') + '">6 mo</button>' +
       '<button type="button" class="' + (sixOn ? '' : 'on') + '" data-act="vital-range" data-months="12" aria-pressed="' + (sixOn ? 'false' : 'true') + '">12 mo</button></div>' +
-      '<p class="vital-sample"><strong>' + esc(series.label) + '.</strong> ' + esc(activeLine) + ' Revenue, attrition, enrollments, cancels, trial conversion, and every month before November are sample and stay the same on every visit. Revenue history is sample. Belt testing is included with tuition.</p></div>' +
+      '<p class="vital-sample"><strong>' + esc(series.label) + '.</strong> ' + esc(activeLine) + (liveToday ? ' Months with no imported rows show 0.' : ' Revenue, attrition, enrollments, cancels, trial conversion, and every month before November are sample and stay the same on every visit. Revenue history is sample. Belt testing is included with tuition.') + '</p></div>' +
       '<div class="vital-trends" data-range="' + range + '">' + cards + '</div>';
   }
 
@@ -764,8 +772,9 @@
     }
     var report = null;
     var remote = ctx.ui.remoteTuition;
+    var deskLive = ctx.liveDesk === true || (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true);
     if (ctx.live && remote && remote.charges === false && remote.locationId === picked.scope) report = remote;
-    else if (picked.lib) {
+    else if (!deskLive && picked.lib) {
       report = picked.lib.demoReport({
         locationId: picked.scope,
         months: 12,
@@ -776,7 +785,7 @@
     var growth = typeof globalThis !== 'undefined' ? globalThis.LvlupGrowth : null;
     var gp = null;
     if (growth) {
-      var cells = ctx.growthCells && ctx.growthCells.length ? ctx.growthCells : growth.demoCells();
+      var cells = ctx.growthCells && ctx.growthCells.length ? ctx.growthCells : (deskLive ? [] : growth.demoCells());
       try { gp = growth.pulseReport(picked.scope, '2026-11', cells); } catch (err) { gp = null; }
     }
     var collected = sum(function (school) { return school.mtdCollectedCents; });
@@ -805,17 +814,20 @@
       var anchored = anchors[school.locationId];
       return anchored == null ? school.activeMembers : anchored;
     }
-    var crm = ctx.ui && ctx.ui.crmVitals && ctx.ui.crmVitals.enabled ? ctx.ui.crmVitals : null;
+    var liveToday = deskLive && ctx.ui && ctx.ui.crmToday ? ctx.ui.crmToday : null;
+    var crm = liveToday || (ctx.ui && ctx.ui.crmVitals && ctx.ui.crmVitals.enabled ? ctx.ui.crmVitals : null);
     var revenueLabel = crm ? 'Revenue' : 'Collected';
-    var revenueValue = crm && crm.revenueCents != null ? crm.revenueCents : collected;
-    var memberValue = crm ? crm.headcount : sum(membersOf);
+    var revenueValue = crm && crm.revenueCents != null ? crm.revenueCents : (deskLive ? 0 : collected);
+    var memberValue = crm ? crm.headcount : (deskLive ? 0 : sum(membersOf));
+    var trialsValue = liveToday ? liveToday.trialsThisWeek : (deskLive ? 0 : sum(function (school) { return school.trialsThisWeek; }));
+    var attendanceValue = liveToday ? liveToday.attendanceToday : (deskLive ? 0 : sum(function (school) { return school.attendanceToday; }));
     var tiles = tile(crm && crm.revenueCents == null ? '—' : moneyText(revenueValue), revenueLabel) +
       tile(String(memberValue), 'Active members') +
-      tile(String(sum(function (school) { return school.trialsThisWeek; })), 'Trials this week') +
-      tile(String(sum(function (school) { return school.attendanceToday; })), 'Attendance today') +
-      tile(moneyText(projected), 'Projected') +
-      tile(goal ? moneyText(goal) : '—', 'Month goal') +
-      metricTiles;
+      tile(String(trialsValue), 'Trials this week') +
+      tile(String(attendanceValue), 'Attendance today') +
+      tile(deskLive ? '—' : moneyText(projected), 'Projected') +
+      tile(deskLive ? '—' : (goal ? moneyText(goal) : '—'), 'Month goal') +
+      (deskLive ? '' : metricTiles);
     var breakdown = '';
     if (picked.scope === 'all' && schools.length > 1) {
       var body = schools.map(function (school) {
@@ -824,20 +836,25 @@
           var found = (report.schools || []).filter(function (row) { return row.locationId === school.locationId; })[0];
           if (found && found.current) tuition = found.current.scheduledCents;
         }
+        var liveSchool = liveToday && liveToday.schools ? liveToday.schools.filter(function (row) { return row.locationId === school.locationId; })[0] : null;
         return '<tr><td data-label="School"><button type="button" data-act="school-pick" data-id="' + esc(school.locationId) + '">' + esc(school.short || school.name) + '</button></td>' +
-          '<td data-label="Members">' + membersOf(school) + '</td>' +
-          '<td data-label="Collected">' + esc(moneyText(school.mtdCollectedCents)) + '</td>' +
-          '<td data-label="Tuition">' + esc(moneyText(tuition)) + '</td>' +
-          '<td data-label="Goal">' + esc(moneyText(MONTH_GOALS[school.locationId] || 0)) + '</td></tr>';
+          '<td data-label="Members">' + (deskLive ? (liveSchool ? liveSchool.members : 0) : membersOf(school)) + '</td>' +
+          '<td data-label="Collected">' + esc(deskLive ? '—' : moneyText(school.mtdCollectedCents)) + '</td>' +
+          '<td data-label="Tuition">' + esc(deskLive ? '—' : moneyText(tuition)) + '</td>' +
+          '<td data-label="Goal">' + esc(deskLive ? '—' : moneyText(MONTH_GOALS[school.locationId] || 0)) + '</td></tr>';
       }).join('');
       breakdown = '<h3>By school</h3><div class="school-break-wrap"><table class="school-break"><thead><tr><th>School</th><th>Members</th><th>Collected</th><th>Tuition</th><th>Goal</th></tr></thead><tbody>' + body + '</tbody></table></div>';
     }
     var empty = schools.length ? '' : '<p class="quiet">No school is assigned to this login.</p>';
-    var sourceNote = crm
-      ? 'Revenue and active members are from CRM invoices and memberships, not a GymDesk snapshot.'
-      : 'Sandbox totals. Belt testing is included with tuition.';
-    return '<section class="pulse vital" aria-label="Vital Stats"><div class="pulse-head"><h2>Vital Stats</h2><p class="meta">' + esc(title) + '. ' + esc(sourceNote) + ' Nothing was sent or charged.</p></div>' +
-      empty + '<div class="vital-feature">' + vitalTrendsHtml(ctx, schools) + '<p class="vital-today-kicker">Today</p><div class="kpis vital-kpis vital-today">' + tiles + '</div><p class="meta">Projected is collected plus 96% of tuition still ahead this month.</p></div>' + (ctx.afterToday || '') + tuitionCard(ctx, report, picked.scope) + locationCompareCard(ctx) + breakdown + '</section>';
+    var sourceNote = deskLive
+      ? 'Revenue, active members, classes, check-ins, and leads are from the live CRM.'
+      : (crm
+        ? 'Revenue and active members are from CRM invoices and memberships, not a GymDesk snapshot.'
+        : 'Sandbox totals. Belt testing is included with tuition.');
+    var chargeNote = deskLive ? '' : ' Nothing was sent or charged.';
+    var projectedNote = deskLive ? '' : '<p class="meta">Projected is collected plus 96% of tuition still ahead this month.</p>';
+    return '<section class="pulse vital" aria-label="Vital Stats"><div class="pulse-head"><h2>Vital Stats</h2><p class="meta">' + esc(title) + '. ' + esc(sourceNote) + chargeNote + '</p></div>' +
+      empty + '<div class="vital-feature">' + vitalTrendsHtml(ctx, schools) + '<p class="vital-today-kicker">Today</p><div class="kpis vital-kpis vital-today">' + tiles + '</div>' + projectedNote + '</div>' + (ctx.afterToday || '') + (deskLive ? '' : tuitionCard(ctx, report, picked.scope) + locationCompareCard(ctx)) + breakdown + '</section>';
   }
 
   function switcher(ctx) {

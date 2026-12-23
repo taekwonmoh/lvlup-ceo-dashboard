@@ -184,6 +184,43 @@ test('vital stats renders a 6 month default, a 12 month range, and sample labels
   assert.equal(ninja.includes('>920<'), false);
 });
 
+test('live desk vital stats use CRM totals and drop sandbox copy', () => {
+  (globalThis as unknown as { window: typeof globalThis; CRM_LIVE_DESK: boolean }).window = globalThis;
+  (globalThis as unknown as { CRM_LIVE_DESK: boolean }).CRM_LIVE_DESK = true;
+  const html = studio.pulseHtml({
+    esc,
+    store: { schoolScope: 'all' },
+    ui: {
+      crmToday: {
+        source: 'crm',
+        revenueCents: 0,
+        headcount: 12,
+        trialsThisWeek: 1,
+        attendanceToday: 2,
+        months: [{ key: '2026-12', label: '12', activeStudents: 12, revenueCents: 0, newEnrollments: 0, cancels: 0, trials: 1, attritionPct: 0, conversionPct: 0 }],
+        schools: [{ locationId: 'waunakee', members: 12 }],
+      },
+    },
+    asOf: '2026-12-23',
+    liveDesk: true,
+  } as {
+    esc: (value: unknown) => string;
+    store: { schoolScope: string };
+    ui: Record<string, unknown>;
+    asOf: string;
+    liveDesk: boolean;
+  });
+  assert.match(html, /from the live CRM/);
+  assert.match(html, /Live trend data/);
+  assert.match(html, />12</);
+  assert.equal(html.includes('Sandbox totals'), false);
+  assert.equal(html.includes('Sample trend data'), false);
+  assert.equal(html.includes('Nothing was sent or charged'), false);
+  assert.equal(html.includes('Belt testing is included with tuition'), false);
+  assert.equal(html.includes('November 2026 active students'), false);
+  delete (globalThis as unknown as { CRM_LIVE_DESK?: boolean }).CRM_LIVE_DESK;
+});
+
 test('the desk pulse route does not serve the monthly series', () => {
   const ui = readFileSync(join(root, '../ui/studio-ops.js'), 'utf8');
   const series = ui.slice(ui.indexOf('function vitalSeries'), ui.indexOf('function trendSvg'));

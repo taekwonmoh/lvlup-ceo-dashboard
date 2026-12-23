@@ -169,6 +169,12 @@
     hqLive: null,
     hqDetail: '',
     actorEmail: '',
+    actorFirstName: '',
+    actorName: '',
+    crmToday: null,
+    liveSessions: null,
+    liveLeads: null,
+    liveSessionRoster: null,
     // Members pipeline board (GET /v1/members/pipeline).
     pipelineBucket: 'leads',
     pipelineLive: null,
@@ -598,6 +604,14 @@
       uiLib.api('/v1/me/prefs', { method: 'PATCH', body: { home_school: next } });
     }
     if (uiLib.dataMode() === 'live') pullTuition();
+    if (liveDesk()) {
+      ui.sessionsLiveLoaded = false;
+      ui.liveSessions = null;
+      ui.crmToday = null;
+      ui.liveLeads = null;
+      ui.liveMembers = null;
+      pullLive();
+    }
     render();
   }
 
@@ -696,6 +710,7 @@
       asOf: store.today,
       schoolId: schoolId(),
       live: uiLib.dataMode() === 'live',
+      liveDesk: liveDesk(),
       preview: deskPeople(),
       api: uiLib.api,
       save: save,
@@ -846,6 +861,11 @@
   }
 
   function classesHere(date) {
+    if (liveDesk()) {
+      return (ui.liveSessions || []).filter(function (cls) {
+        return inView(cls.locationId) && (!date || cls.date === date);
+      });
+    }
     var monday = rules.mondayOf(date || ui.day);
     return rules.classesForWeek(monday).concat(store.duplicated || []).filter(function (cls) {
       return inView(cls.locationId) && (!date || cls.date === date);
@@ -853,6 +873,11 @@
   }
 
   function upcomingHere() {
+    if (liveDesk()) {
+      return (ui.liveSessions || []).filter(function (cls) {
+        return inView(cls.locationId) && cls.date >= store.today;
+      }).sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); });
+    }
     var monday = rules.mondayOf(store.today);
     var rows = rules.classesForWeek(monday).concat(rules.classesForWeek(rules.addDays(monday, 7)), store.duplicated || []);
     return rows.filter(function (cls) {
@@ -1529,7 +1554,9 @@
     var allSchools = (store.schoolScope || 'all') === 'all';
     var place = allSchools ? { id: 'all', name: 'All Schools', city: '' } : uiLib.school(schoolId());
     var where = allSchools ? 'All Schools' : (place.id === 'eastmad' ? place.name + ' · ' + place.city : place.name);
-    var checked = store.checkins.filter(function (row) { return row.ok; }).length;
+    var checked = liveDesk()
+      ? ((ui.crmToday && ui.crmToday.attendanceToday) || 0)
+      : store.checkins.filter(function (row) { return row.ok; }).length;
     var readyCount = store.orders.filter(function (order) {
       return order.fulfillmentMethod === 'studio_pickup' && order.fulfillmentStatus === 'ready_for_pickup' && inView(order.pickupLocationId);
     }).length;
@@ -1755,6 +1782,7 @@
 
   function pipelineCounts() {
     if (uiLib.dataMode() === 'live' && ui.pipelineLive && ui.pipelineLive.counts) return ui.pipelineLive.counts;
+    if (liveDesk()) return { leads: (ui.liveLeads || []).length, trials: 0, active: 0, hold: 0, canceled: 0 };
     var sample = pipeSampleRows('leads');
     return (sample && sample.counts) || {};
   }
@@ -1869,6 +1897,19 @@
       return head + memberStageSwitch() + (window.CrmProfile ? window.CrmProfile.rosterBar() : '') + window.CrmSampleRoster.membersHtml(ui) +
         colorBeltProgress() + blackBeltList();
     }
+    if (liveDesk() && view === 'leads') {
+      if (!ui.liveLeads) pullLiveLeads();
+      var leadRows = (ui.liveLeads || []).filter(function (row) {
+        var q = ui.query.trim().toLowerCase();
+        if (q && ((row.first || '') + ' ' + (row.last || '')).toLowerCase().indexOf(q) < 0) return false;
+        return inView(row.locationId);
+      });
+      return head + memberStageSwitch() + '<h1>Leads</h1><p class="lede">Live leads and imported GymDesk leads for this school.</p>' +
+        '<label>Search<input id="people-q" placeholder="Search leads" value="' + esc(ui.query) + '"></label>' +
+        '<div class="stack">' + (leadRows.length ? leadRows.map(function (row) {
+          return '<div class="card"><strong>' + esc((row.first || '') + ' ' + (row.last || '')) + '</strong><span class="meta">' + esc((row.status || '') + ' · ' + uiLib.school(row.locationId).name + (row.source ? ' · ' + row.source : '')) + '</span></div>';
+        }).join('') : '<p class="empty-state"><strong>No leads in this view.</strong></p>') + '</div>';
+    }
     var rows = filtered();
     var title = view === 'leads' ? 'Leads' : 'Members';
     var lede = view === 'leads'
@@ -1877,7 +1918,7 @@
     return head + memberStageSwitch() + '<h1>' + title + '</h1><p class="lede">' + lede + '</p>' +
       '<label>Search<input id="people-q" placeholder="' + (liveDesk() ? 'Search members' : 'Search the sample studio') + '" value="' + esc(ui.query) + '"></label>' +
       '<div class="chips">' +
-      chip('all', 'All') + chip('active', 'Active') + chip('expired', 'Expired Card') + chip('trial', 'Tag · Trial') + chip('alex', 'Sold by Alex') +
+      chip('all', 'All') + chip('active', 'Active') + chip('expired', 'Expired Card') + chip('trial', 'Tag · Trial') + (liveDesk() ? '' : chip('alex', 'Sold by Alex')) +
       '</div><div class="stack">' + (rows.length ? rows.map(function (row) {
         var meta = esc(row.belt + ' · ' + row.tag + ' · ' + uiLib.school(row.school).name);
         if (studio) return studio.line(studioCtx(), row, 'open', meta);
@@ -3021,7 +3062,9 @@
   }
 
   function catalogEvents() {
-    var source = (ui.liveEvents && ui.liveEvents.length) ? ui.liveEvents : rules.studioEvents(store.today);
+    var source = liveDesk()
+      ? (ui.liveEvents || [])
+      : ((ui.liveEvents && ui.liveEvents.length) ? ui.liveEvents : rules.studioEvents(store.today));
     var edits = store.eventEdits || {};
     var rows = source.map(function (row) {
       var edit = edits[row.id];
@@ -4010,6 +4053,10 @@
     // Live mode: load the real class_templates into the builder once. reloadLive
     // re-renders when the templates arrive; the guard stops it re-fetching every
     // render. In demo mode this is a no-op and the sample schedule shows.
+    if (liveDesk() && uiLib.token() && !ui.sessionsLiveLoaded) {
+      ui.sessionsLiveLoaded = true;
+      pullLiveSessions();
+    }
     if (window.CrmScheduler && uiLib.dataMode() === 'live' && !ui.schedLiveLoaded) {
       ui.schedLiveLoaded = true;
       window.CrmScheduler.reloadLive(schedCtx());
@@ -4033,7 +4080,7 @@
     var ready = window.CrmScheduler ? window.CrmScheduler.readyHtml(deskPeople(), store.today, esc, inView) : '';
     var formOpen = ui.schedOpen === 'new' || ui.schedOpen === 'edit' || ui.schedOpen === 'exceptions';
     var head = '<div class="sched-head"><div class="sched-title"><h1>Schedule</h1>' +
-      '<p class="lede">' + esc(scheduleWhere) + '. Tap a class for the sample roster. Camps, tests, and parties live in Events.</p></div></div>';
+      '<p class="lede">' + esc(scheduleWhere) + (liveDesk() ? '. Tap a class for the roster. Camps, tests, and parties live in Events.' : '. Tap a class for the sample roster. Camps, tests, and parties live in Events.') + '</p></div></div>';
     var classPane = '<p class="note sched-note">' + (uiLib.dataMode() === 'live'
       ? 'This is the class list families book from. A change here is what they see.'
       : 'Practice schedule. A change stays on this device and is not what families see yet.') + '</p>' +
@@ -4043,7 +4090,7 @@
       '<div class="chips sched-views" role="group" aria-label="Calendar view">' + viewChips + '</div>' + viewBody() +
       (formOpen ? '' : manager) +
       ready +
-      (shifts ? '<h2>Sandbox shifts</h2>' + shifts : '') +
+      (shifts ? '<h2>' + (liveDesk() ? 'Shifts' : 'Sandbox shifts') + '</h2>' + shifts : '') +
       '<h2>Bookings and waitlist</h2>' + bookingList();
     var page = '<div class="sched-page">' + head + uiLib.liveNote(ui.liveNote) + classPane + '</div>';
     if (!isIpadLandscape()) return page;
@@ -4066,6 +4113,11 @@
   }
 
   function classesBetween(from, to) {
+    if (liveDesk()) {
+      return (ui.liveSessions || []).filter(function (cls) {
+        return cls.date >= from && cls.date <= to && inView(cls.locationId);
+      });
+    }
     var rows = [];
     var cursor = rules.mondayOf(from);
     var last = rules.mondayOf(to);
@@ -4206,6 +4258,9 @@
   }
 
   function signupCounts(cls) {
+    if (liveDesk()) {
+      return { enrolled: Number(cls.booked) || 0, capacity: Number(cls.capacity) || 0, waitlist: Number(cls.waitlist) || 0 };
+    }
     return rules.classHeadcount(cls, store.bookings || []);
   }
 
@@ -4233,6 +4288,17 @@
 
   function rosterNames(cls) {
     var counts = signupCounts(cls);
+    if (liveDesk()) {
+      var live = ui.liveSessionRoster || [];
+      var enrolledLive = live.filter(function (row) { return row.status !== 'waitlist'; }).map(function (row) {
+        return { label: ((row.firstName || '') + ' ' + (row.lastName || '')).trim() || 'Student', badge: '' };
+      });
+      var waitLive = live.filter(function (row) { return row.status === 'waitlist'; }).map(function (row) {
+        return { label: ((row.firstName || '') + ' ' + (row.lastName || '')).trim() || 'Student', badge: '' };
+      });
+      counts = { enrolled: enrolledLive.length, capacity: cls.capacity || enrolledLive.length, waitlist: waitLive.length };
+      return { enrolled: enrolledLive, waitlist: waitLive, counts: counts };
+    }
     var named = (store.bookings || []).filter(function (row) {
       return row.classId === cls.id && row.status === 'booked';
     }).map(function (row) {
@@ -4269,7 +4335,7 @@
     return '<div class="roster-pane"><div class="split"><h2>' + esc(cls.title) + '</h2>' +
       '<button type="button" class="sheet-close" data-act="class-close">' + uiLib.icon('x') + ' Close</button></div>' +
       '<p class="lede">' + esc(rules.prettyDate(cls.date) + ' · ' + rules.prettyTime(cls.time) + ' · ' + uiLib.school(cls.locationId).name) + '</p>' +
-      '<p class="meta">' + roster.counts.enrolled + ' of ' + roster.counts.capacity + ' enrolled. Sample names.</p>' +
+      '<p class="meta">' + roster.counts.enrolled + ' of ' + roster.counts.capacity + ' enrolled.' + (liveDesk() ? '' : ' Sample names.') + '</p>' +
       classComposeActions(cls) +
       '<ul class="roster-list">' + names + '</ul>' + wait +
       (window.CrmScheduler ? window.CrmScheduler.rosterExtra(cls, schedCtx()) : '') +
@@ -4307,6 +4373,14 @@
   }
 
   function bookingList() {
+    if (liveDesk()) {
+      var liveRows = ui.liveSessionRoster || [];
+      if (!ui.classOpen) return '<p class="quiet">Tap a class to see who is booked.</p>';
+      if (!liveRows.length) return '<p class="quiet">No one booked for this class yet.</p>';
+      return liveRows.map(function (row) {
+        return '<div class="card"><strong>' + esc((row.firstName || '') + ' ' + (row.lastName || '')) + '</strong><div class="meta">' + esc(row.status === 'waitlist' ? 'Waitlist' : 'Booked') + '</div></div>';
+      }).join('');
+    }
     var ids = classesHere(ui.day).map(function (cls) { return cls.id; });
     var rows = store.bookings.filter(function (row) { return ids.indexOf(row.classId) >= 0 && row.status !== 'cancelled'; });
     if (!rows.length) return '<p class="quiet">No one booked from the member app yet.</p>';
@@ -5788,11 +5862,85 @@
   }
 
   function pullCrmVitals() {
-    if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.crmVitals = null; return; }
+    if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.crmVitals = null; ui.crmToday = liveDesk() ? ui.crmToday : null; return; }
+    if (liveDesk()) {
+      pullLiveToday();
+      return;
+    }
     uiLib.api('/v1/desk/vitals').then(function (res) {
       if (res.ok && res.body && res.body.enabled) { ui.crmVitals = res.body; render(); }
       else ui.crmVitals = null;
     });
+  }
+
+  function liveScopeQuery() {
+    var scope = store.schoolScope || 'all';
+    var q = 'asOf=' + encodeURIComponent(store.today);
+    if (scope && scope !== 'all') q += '&locationId=' + encodeURIComponent(scope);
+    return q;
+  }
+
+  function pullLiveToday() {
+    if (!liveDesk() || !uiLib.token()) { ui.crmToday = null; return; }
+    uiLib.api('/v1/desk/today?' + liveScopeQuery()).then(function (res) {
+      if (res.ok && res.body && res.body.source === 'crm') {
+        ui.crmToday = res.body;
+        ui.crmVitals = {
+          enabled: true,
+          revenueCents: res.body.revenueCents,
+          headcount: res.body.headcount,
+        };
+        render();
+      } else {
+        ui.crmToday = {
+          source: 'crm',
+          revenueCents: 0,
+          headcount: 0,
+          classesToday: 0,
+          attendanceToday: 0,
+          trialsThisWeek: 0,
+          leads: 0,
+          months: [],
+          schools: [],
+        };
+        render();
+      }
+    });
+  }
+
+  function pullLiveSessions() {
+    if (!liveDesk() || !uiLib.token()) { ui.liveSessions = []; return; }
+    var from = rules.mondayOf(store.today);
+    var through = rules.addDays(from, 41);
+    uiLib.api('/v1/schedule/sessions?from=' + encodeURIComponent(from) + '&through=' + encodeURIComponent(through) + ((store.schoolScope && store.schoolScope !== 'all') ? '&locationId=' + encodeURIComponent(store.schoolScope) : '')).then(function (res) {
+      ui.liveSessions = (res.ok && res.body && Array.isArray(res.body.sessions)) ? res.body.sessions : [];
+      render();
+    });
+  }
+
+  function pullLiveLeads() {
+    if (!liveDesk() || !uiLib.token()) { ui.liveLeads = []; return; }
+    var scope = store.schoolScope || 'all';
+    var q = scope === 'all' ? '' : ('?locationId=' + encodeURIComponent(scope));
+    uiLib.api('/v1/desk/leads' + q).then(function (res) {
+      ui.liveLeads = (res.ok && res.body && Array.isArray(res.body.leads)) ? res.body.leads : [];
+      render();
+    });
+  }
+
+  function pullLiveDesk() {
+    if (!liveDesk() || !uiLib.token()) return;
+    uiLib.api('/v1/staff/me').then(function (res) {
+      if (!res.ok || !res.body) return;
+      ui.actorEmail = res.body.email || ui.actorEmail;
+      ui.actorName = res.body.name || '';
+      ui.actorFirstName = res.body.firstName || '';
+      ui.allowedSchools = res.body.allSchools ? null : (res.body.locationIds || []);
+      render();
+    });
+    pullLiveToday();
+    pullLiveSessions();
+    pullLiveLeads();
   }
 
   function pullHq() {
@@ -6029,7 +6177,12 @@
   // (shown only to that signed-in user, on their own dashboard); demo falls back
   // to the sample desk staff. Never a hard-coded real person.
   function hqGreetName() {
-    if (uiLib.dataMode() === 'live' && ui.actorEmail) return firstNameFromEmail(ui.actorEmail);
+    if (liveDesk() || uiLib.dataMode() === 'live') {
+      if (ui.actorFirstName) return ui.actorFirstName;
+      if (ui.actorName) return String(ui.actorName).split(' ')[0];
+      if (ui.actorEmail) return firstNameFromEmail(ui.actorEmail);
+      return '';
+    }
     var staff = currentStaff();
     if (staff && staff.name) return String(staff.name).split(' ')[0];
     return '';
@@ -6068,7 +6221,7 @@
     var admin = hqIsAdmin();
     var n = hqSchoolCount();
     var m = (summary.classesToday || []).length;
-    var liveTag = (summary.live === false && !summary.sample) ? ' <span class="badge portal">Live sandbox</span>' : '';
+    var liveTag = (!liveDesk() && summary.live === false && !summary.sample) ? ' <span class="badge portal">Live sandbox</span>' : '';
     var scopeNote = admin
       ? 'Owner view — all ' + n + ' schools rolled up by default.'
       : 'Defaulting to your home school (' + esc(hqHomeName()) + ') — switch the picker to see others.';
@@ -6314,6 +6467,9 @@
 
   function pipelineData(bucket) {
     if (ui.pipelineLive && ui.pipelineLive.status === bucket && uiLib.dataMode() === 'live') return ui.pipelineLive;
+    if (liveDesk()) {
+      return { status: bucket, counts: pipelineCounts(), rows: [], readOnly: true, live: true, sample: false };
+    }
     return pipeSampleRows(bucket);
   }
 
@@ -9000,8 +9156,20 @@
       render();
       return;
     }
-    if (act === 'class-open') { ui.classOpen = el.getAttribute('data-id') || ''; ui.holdScroll = true; render(); return; }
-    if (act === 'class-close') { ui.classOpen = ''; render(); return; }
+    if (act === 'class-open') {
+      ui.classOpen = el.getAttribute('data-id') || '';
+      ui.holdScroll = true;
+      ui.liveSessionRoster = [];
+      if (liveDesk() && ui.classOpen && uiLib.token()) {
+        uiLib.api('/v1/schedule/sessions/' + encodeURIComponent(ui.classOpen) + '/roster').then(function (res) {
+          ui.liveSessionRoster = (res.ok && res.body && Array.isArray(res.body.roster)) ? res.body.roster : [];
+          render();
+        });
+      }
+      render();
+      return;
+    }
+    if (act === 'class-close') { ui.classOpen = ''; ui.liveSessionRoster = null; render(); return; }
     if (act === 'log-cat') { ui.logCategory = el.getAttribute('data-id') || 'other'; render(); return; }
     if (act === 'log-min') { ui.logMinutes = Number(el.getAttribute('data-min')) || 15; render(); return; }
     if (act === 'log-save') { saveWorkLog(); return; }
@@ -9773,7 +9941,7 @@
       planCents: row.amountCents || 0,
       status: row.status || 'active',
       tag: row.status || 'Active',
-      soldBy: 'Sandbox',
+      soldBy: '',
       card: 'ok',
       note: '',
       familyId: row.familyId || '',
@@ -9816,14 +9984,19 @@
       }
     });
     pullGrowth();
+    if (liveDesk()) pullLiveDesk();
     if (!uiLib.token()) return;
-    uiLib.api('/v1/events?filter=all').then(function (res) {
+    uiLib.api(liveDesk() ? '/v1/desk/events' : '/v1/events?filter=all').then(function (res) {
       if (res.ok && res.body && res.body.events && res.body.charges === false) {
         ui.liveEvents = res.body.events;
         render();
+      } else if (liveDesk()) {
+        ui.liveEvents = [];
+        render();
       }
     });
-    uiLib.api('/v1/members?locationId=' + encodeURIComponent(schoolId())).then(function (res) {
+    var memberScope = (store.schoolScope || 'all') === 'all' ? '' : ('?locationId=' + encodeURIComponent(store.schoolScope || schoolId()));
+    uiLib.api('/v1/members' + memberScope).then(function (res) {
       if (res.ok && res.body && res.body.members) {
         ui.liveMembers = res.body.members.map(mapMember);
         render();
@@ -9877,6 +10050,7 @@
     pullTuition();
     pullHq();
     pullCrmVitals();
+    if (liveDesk()) pullLiveDesk();
     if (ui.tab === 'inbox' && ui.inboxView === 'history') pullHistory();
     if (ui.tab === 'radar' && window.CrmRetentionRadar) window.CrmRetentionRadar.pull(radarCtx());
     if (ui.peopleView === 'pipeline') pullPipeline();
@@ -9899,8 +10073,11 @@
     if (uiLib.dataMode() !== 'live' || !uiLib.token()) return;
     uiLib.api('/v1/me').then(function (res) {
       if (!res.ok || !res.body) return;
-      ui.allowedSchools = res.body.role === 'admin' ? null : (res.body.locationIds || []);
+      ui.allowedSchools = (res.body.role === 'admin' && !(res.body.locationIds && res.body.locationIds.length)) ? null : (res.body.locationIds || []);
       ui.actorEmail = res.body.email || '';
+      ui.actorName = res.body.name || '';
+      ui.actorFirstName = res.body.firstName || '';
+      if (liveDesk()) pullLiveDesk();
       uiLib.api('/v1/me/prefs').then(function (prefs) {
         var saved = prefs.ok && prefs.body ? prefs.body.home_school : '';
         if (saved && saved !== (store.schoolScope || 'all')) applyScope(saved, true);
