@@ -111,6 +111,17 @@ test('private lesson instructors are migration 161', () => {
   assert.match(sql, /name ilike '%private lesson%'/);
 });
 
+test('untagged Scrapbook photos are migration 162', () => {
+  const names = sqlNames(migrationsDir);
+  assert.equal(names.includes('162_member_photos_untagged.sql'), true);
+  const sql = readFileSync(join(migrationsDir, '162_member_photos_untagged.sql'), 'utf8');
+  assert.match(sql, /alter table member_photos alter column context_type drop not null/);
+  assert.match(sql, /context_type is null/);
+  assert.match(sql, /context_type in \('event', 'tournament', 'belt_test', 'class'\)/);
+  assert.match(sql, /context_type = 'class' and session_id is not null/);
+  assert.match(sql, /context_type = 'belt_test' and \(testing_event_id is not null or event_id is not null\)/);
+});
+
 test('the grandfathered duplicate groups are exactly those four numbers', () => {
   assert.deepEqual(Object.keys(GRANDFATHERED_DUPLICATE_FILES).sort(), ['016', '017', '025', '026']);
 });

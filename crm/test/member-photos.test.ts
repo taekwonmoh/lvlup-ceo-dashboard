@@ -370,3 +370,127 @@ test('household photos, moderation, and the scrapbook', async () => {
     client.release();
   }
 });
+
+test('untagged Scrapbook photos save, list, and attach to a milestone', async () => {
+  const family = await pool.query(`insert into families (display_name) values ('Untagged household') returning id`);
+  const familyId = family.rows[0].id as string;
+  const child = await pool.query(
+    `insert into members (family_id, location_id, first_name, last_name, birth_date, status)
+     values ($1, 'waunakee', 'Casey', 'Sample', '2017-03-03', 'active') returning id`,
+    [familyId],
+  );
+  const childId = child.rows[0].id as string;
+  const guardian = token('guardian', { familyIds: [familyId], email: 'untagged@example.test' });
+  const session = await pool.query(
+    `insert into class_sessions (location_id, title, starts_at, ends_at, capacity)
+     values ('waunakee', 'Beginners', '2026-12-01T23:00:00Z', '2026-12-02T00:00:00Z', 16) returning id`,
+  );
+  const camp = await pool.query(
+    `insert into events (location_id, name, event_type, starts_on) values ('waunakee', 'Winter Camp', 'camp', '2026-12-20') returning id`,
+  );
+
+  async function uploadMoment() {
+    const bytes = sampleJpeg({ width: 24, height: 24 });
+    const grant = await api('POST', '/v1/me/photos/upload-url', guardian, {
+      memberId: childId, purpose: 'moment', contentType: 'image/jpeg', byteSize: bytes.length,
+    });
+    assert.equal(grant.status, 201, JSON.stringify(grant.json));
+    const put = await api('PUT', grant.json.uploadUrl, guardian, undefined, bytes, 'image/jpeg');
+    assert.equal(put.status, 200, JSON.stringify(put.json));
+    return grant.json.uploadId as string;
+  }
+
+  const omitted = await api('POST', '/v1/me/photos', guardian, {
+    uploadId: await uploadMoment(), memberId: childId, caption: 'No tag',
+  });
+  assert.equal(omitted.status, 201, JSON.stringify(omitted.json));
+  assert.equal(omitted.json.contextType, null);
+  assert.equal(omitted.json.eventId, null);
+  assert.equal(omitted.json.sessionId, null);
+  assert.equal(omitted.json.testingEventId, null);
+
+  const moment = await api('POST', '/v1/me/photos', guardian, {
+    uploadId: await uploadMoment(), memberId: childId, contextType: 'moment', caption: 'Moment tag',
+  });
+  assert.equal(moment.status, 201, JSON.stringify(moment.json));
+  assert.equal(moment.json.contextType, null);
+
+  const empty = await api('POST', '/v1/me/photos', guardian, {
+    uploadId: await uploadMoment(), memberId: childId, contextType: '',
+  });
+  assert.equal(empty.status, 201, JSON.stringify(empty.json));
+  assert.equal(empty.json.contextType, null);
+
+  const explicitNull = await api('POST', '/v1/me/photos', guardian, {
+    uploadId: await uploadMoment(), memberId: childId, contextType: null,
+  });
+  assert.equal(explicitNull.status, 201, JSON.stringify(explicitNull.json));
+  assert.equal(explicitNull.json.contextType, null);
+
+  const tagged = await api('POST', '/v1/me/photos', guardian, {
+    uploadId: await uploadMoment(), memberId: childId, contextType: 'class', sessionId: session.rows[0].id, caption: 'Class',
+  });
+  assert.equal(tagged.status, 201, JSON.stringify(tagged.json));
+  assert.equal(tagged.json.contextType, 'class');
+  assert.equal(tagged.json.sessionId, session.rows[0].id);
+
+  const taggedEvent = await api('POST', '/v1/me/photos', guardian, {
+    uploadId: await uploadMoment(), memberId: childId, contextType: 'event', eventId: camp.rows[0].id,
+  });
+  assert.equal(taggedEvent.status, 201, JSON.stringify(taggedEvent.json));
+  assert.equal(taggedEvent.json.contextType, 'event');
+  assert.equal(taggedEvent.json.eventId, camp.rows[0].id);
+
+  const invalid = await api('POST', '/v1/me/photos', guardian, {
+    uploadId: await uploadMoment(), memberId: childId, contextType: 'party',
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.json.error.code, 'bad_context');
+
+  const missingClass = await api('POST', '/v1/me/photos', guardian, {
+    uploadId: await uploadMoment(), memberId: childId, contextType: 'class',
+  });
+  assert.equal(missingClass.status, 400);
+  assert.equal(missingClass.json.error.code, 'bad_context');
+
+  const missingEvent = await api('POST', '/v1/me/photos', guardian, {
+    uploadId: await uploadMoment(), memberId: childId, contextType: 'event',
+  });
+  assert.equal(missingEvent.status, 400);
+  assert.equal(missingEvent.json.error.code, 'bad_context');
+
+  const listed = await api('GET', '/v1/me/photos?memberId=' + childId, guardian);
+  assert.equal(listed.status, 200, JSON.stringify(listed.json));
+  const listedIds = listed.json.photos.map((row: { id: string }) => row.id);
+  for (const id of [omitted.json.id, moment.json.id, empty.json.id, explicitNull.json.id, tagged.json.id, taggedEvent.json.id]) {
+    assert.equal(listedIds.includes(id), true, id);
+  }
+  const untaggedListed = listed.json.photos.find((row: { id: string }) => row.id === omitted.json.id);
+  assert.equal(untaggedListed.contextType, null);
+  assert.equal(untaggedListed.eventId, null);
+  assert.equal(untaggedListed.sessionId, null);
+
+  const stored = await pool.query(
+    `select context_type, event_id, session_id, testing_event_id from member_photos where id = $1`,
+    [omitted.json.id],
+  );
+  assert.equal(stored.rows[0].context_type, null);
+  assert.equal(stored.rows[0].event_id, null);
+  assert.equal(stored.rows[0].session_id, null);
+  assert.equal(stored.rows[0].testing_event_id, null);
+
+  const custom = await api('POST', '/v1/me/journey', guardian, {
+    memberId: childId, type: 'custom', date: '2026-12-10', title: 'Untagged weekend', locationId: 'waunakee',
+  });
+  assert.equal(custom.status, 201, JSON.stringify(custom.json));
+  const attached = await api('POST', '/v1/me/journey/' + custom.json.id + '/photos', guardian, { photoId: omitted.json.id });
+  assert.equal(attached.status, 200, JSON.stringify(attached.json));
+  assert.equal(attached.json.photos.length, 1);
+  assert.equal(attached.json.photos[0].id, omitted.json.id);
+  assert.equal(attached.json.photos[0].contextType, null);
+
+  const journey = await api('GET', '/v1/me/members/' + childId + '/journey', guardian);
+  assert.equal(journey.status, 200, JSON.stringify(journey.json));
+  const milestone = journey.json.milestones.find((row: { id: string }) => row.id === custom.json.id);
+  assert.equal(milestone.photos.some((row: { id: string; contextType: string | null }) => row.id === omitted.json.id && row.contextType == null), true);
+});
