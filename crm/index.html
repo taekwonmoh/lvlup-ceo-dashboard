@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>LVLUP Staff CRM</title>
+<link rel="stylesheet" href="./ui/tokens.css">
+<link rel="stylesheet" href="./ui/party-page.css">
+<link rel="stylesheet" href="./ui/portal.css">
+<link rel="stylesheet" href="./ui/profile-edit.css">
+<link rel="stylesheet" href="./ui/enroll.css">
+<link rel="stylesheet" href="./ui/giftcards.css">
+<link rel="stylesheet" href="./ui/pulse.css">
+<link rel="stylesheet" href="./ui/judge-sheet.css">
+<link rel="stylesheet" href="./ui/retention-radar.css">
+<link rel="stylesheet" href="./ui/hold-sheet.css">
+<link rel="stylesheet" href="./ui/ipad.css">
+<style>
+/* Membership configuration (GymDesk parity) — the two owner panels. Theme-aware
+   via portal.css tokens; falls back to existing admin classes for the fields. */
+.mc-config .mc-sample-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 12px; }
+.mc-panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.mc-panel { display: flex; flex-direction: column; gap: 14px; }
+.mc-panel h3 { margin: 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.mc-group { display: flex; flex-direction: column; gap: 8px; }
+.mc-group .mc-h { font-size: .82rem; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.mc-field { display: flex; flex-direction: column; gap: 6px; }
+.mc-access-row { justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.mc-access-row:last-child { border-bottom: 0; }
+.mc-check { display: flex; align-items: center; gap: 8px; }
+.mc-check input, .mc-allsessions input { width: auto; }
+.mc-allsessions { display: flex; align-items: center; gap: 6px; flex: none; }
+@media (max-width: 720px) { .mc-panels { grid-template-columns: 1fr; } }
+/* Declined card rescue queue — compact rows for phone and iPad. */
+.rescue-row { padding: 14px 16px; }
+.rescue-row .profile-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.rescue-row .profile-actions .big { width: auto; min-height: 44px; padding: .5rem .8rem; }
+/* Student map (People → Map) */
+.geo-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.geo-chip { display: inline-flex; align-items: center; gap: 7px; opacity: .55; }
+.geo-chip.on { opacity: 1; }
+.geo-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
+.geo-wrap { max-width: 680px; }
+.geo-svg { display: block; border-radius: 12px; }
+.geo-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; }
+.geo-leg { display: inline-flex; align-items: center; gap: 6px; font-size: .85rem; }
+/* Conversion funnel (People → Funnel) */
+.funnel-stats { display: flex; flex-wrap: wrap; gap: 12px; margin: 10px 0; }
+.funnel-stat { flex: 1 1 110px; text-align: center; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+.funnel-stat-num { font-size: 1.6rem; font-weight: 700; }
+.funnel-chart { display: flex; flex-direction: column; gap: 12px; }
+.funnel-row { display: flex; flex-direction: column; gap: 4px; }
+.funnel-bar { height: 14px; border-radius: 7px; background: #f3f4f6; overflow: hidden; }
+.funnel-bar span { display: block; height: 100%; border-radius: 7px; }
+.funnel-bar .f-lead { background: #2b6cff; }
+.funnel-bar .f-trial { background: #0ca678; }
+.funnel-bar .f-member { background: #ae3ec9; }
+.funnel-table-wrap { overflow-x: auto; }
+.funnel-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.funnel-table th, .funnel-table td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+/* Belt-testing events (People → Testing events) */
+.bt-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+.bt-event { text-align: left; cursor: pointer; }
+.bt-fields { display: flex; flex-wrap: wrap; gap: 10px; margin: 6px 0; }
+.bt-fields label { display: flex; flex-direction: column; gap: 4px; font-size: .82rem; flex: 1 1 90px; }
+.bt-paid { flex-direction: row !important; align-items: center; gap: 6px; }
+.bt-order { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.bt-reg { margin-bottom: 8px; }
+/* Sensei (AI concierge) admin */
+.sn-check { display: flex; align-items: center; gap: 8px; }
+.sn-check input { width: auto; }
+.sn-draft { padding: 10px; border-radius: 10px; background: #ffffff; border: 1px solid #e5e7eb; font-weight: 500; }
+.sn-result { margin-top: 10px; }
+/* Attendance-roster alerts (floor desk) */
+.roster-alerts { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.roster-alerts .badge { font-size: .78rem; }
+/* Card-update link (member drawer) */
+.cardlink-url { display: block; word-break: break-all; margin: 6px 0; padding: 8px; border-radius: 8px; background: #ffffff; border: 1px solid #e5e7eb; font-size: .82rem; }
+.cardlink-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.cardlink-row { align-items: center; gap: 8px; }
+.cardlink-fresh { margin-bottom: 10px; }
+/* Flexible payments (member drawer) */
+.pm-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.pm-row { align-items: center; gap: 8px; }
+.pm-acts { display: inline-flex; gap: 8px; flex: none; }
+.plan-build { margin-top: 10px; }
+.plan-fields { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
+.plan-fields label { display: flex; flex-direction: column; gap: 4px; font-size: .82rem; flex: 1 1 90px; }
+.plan-preview { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; padding: 8px; border-radius: 8px; background: #ffffff; border: 1px solid #e5e7eb; }
+.plan-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+</style>
+<style>
+:root { --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif; --body: var(--sans); }
+html, body { background: #ffffff; font-family: var(--sans); }
+.live-desk-title { font-size: 1rem; font-weight: 650; letter-spacing: -0.03em; }
+.live-signin { max-width: 440px; margin: 40px auto; padding: 0 16px 48px; }
+.live-signin .sign-card { background: #ffffff; }
+</style>
+</head>
+<body data-app="staff" data-live-desk="1">
+<div id="app"></div>
+<noscript><p>Turn on JavaScript to use the staff CRM.</p></noscript>
+<script>
+window.CRM_LIVE_DESK = true;
+window.CRM_API_BASE = 'https://lvlup-crm-api-prod.mike-moh.workers.dev';
+</script>
+<script src="./ui/rules.js"></script>
+<script src="./ui/class-scheduler.js"></script>
+<script src="./ui/preview-data.js"></script>
+<script src="./preview/gymdesk-counts-2026-11-30.js"></script>
+<script src="./ui/sample-roster.js"></script>
+<script src="./ui/staff-env.js"></script>
+<script src="./ui/google-sign-in.js"></script>
+<script src="./ui/portal.js"></script>
+<script src="./ui/qbo-export.js"></script>
+<script src="./ui/qr.js"></script>
+<script src="./ui/prices.js"></script>
+<script src="./ui/enroll.js"></script>
+<script src="./ui/giftcards.js"></script>
+<script src="./ui/parties.js"></script>
+<script src="./ui/school-home.js"></script>
+<script src="./ui/studio-ops.js"></script>
+<script src="./ui/growth-desk.js"></script>
+<script src="./ui/growth.js"></script>
+<script src="./ui/growth-view.js"></script>
+<script src="./lib/household-discounts.js"></script>
+<script src="./lib/profile-edit.js"></script>
+<script src="./ui/profile-edit.js"></script>
+<script src="./ui/household-panel.js"></script>
+<script src="./ui/referrals.js"></script>
+<script src="./ui/task-pool-data.js"></script>
+<script src="./ui/productivity.js"></script>
+<script src="./ui/waivers.js"></script>
+<script src="./ui/floor-desk.js"></script>
+<script src="./ui/refund-desk.js"></script>
+<script src="./ui/pos-desk.js"></script>
+<script src="./ui/pulse-survey.js"></script>
+<script src="./ui/gymdesk-settings.js"></script>
+<script src="./ui/rank-events.js"></script>
+<script src="./ui/geo-centroids.js"></script>
+<script src="./ui/geo-map.js"></script>
+<script src="./ui/scheduled-cancel.js"></script>
+<script src="./ui/judge-sheet.js"></script>
+<script src="./ui/retention-radar.js"></script>
+<script src="./ui/hold-sheet.js"></script>
+<script src="./ui/message-merge.js"></script>
+<script src="./ui/message-compose.js"></script>
+<script src="./ui/staff.js"></script>
+</body>
+</html>

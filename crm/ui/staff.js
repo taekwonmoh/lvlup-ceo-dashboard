@@ -5,6 +5,12 @@
   var uiLib = window.CrmUi;
   var esc = uiLib.esc;
   var store = uiLib.load();
+  function liveDesk() {
+    return window.CRM_LIVE_DESK === true;
+  }
+  function liveSignedIn() {
+    return !!(uiLib.token() || uiLib.firebaseIdToken());
+  }
   function profileBoot() {
     var hash = location.hash;
     if (hash === '#member-profile') return 'edit';
@@ -615,6 +621,15 @@
     if (window.CrmWaivers) window.CrmWaivers.use(window.CrmWaivers.ensureState(store.waivers));
     var keepY = ui.holdScroll ? window.scrollY : null;
     document.body.setAttribute('data-layout', isIpadLandscape() ? 'ipad-land' : isIpadPortrait() ? 'ipad-port' : (mq('(max-width: 767px)') ? 'phone' : 'desktop'));
+    if (liveDesk() && !liveSignedIn()) {
+      document.getElementById('app').innerHTML =
+        uiLib.header('staff') +
+        '<main class="live-signin">' +
+        (window.CrmGoogleSignIn ? window.CrmGoogleSignIn.cardHtml(esc) : uiLib.signCard('staff')) +
+        '</main>' +
+        uiLib.toast(ui.toast);
+      return;
+    }
     document.getElementById('app').innerHTML =
       uiLib.header('staff') +
       schoolBar() +
@@ -681,7 +696,7 @@
       asOf: store.today,
       schoolId: schoolId(),
       live: uiLib.dataMode() === 'live',
-      preview: uiLib.people(),
+      preview: deskPeople(),
       api: uiLib.api,
       save: save,
       render: render,
@@ -700,7 +715,7 @@
       esc: esc,
       money: uiLib.money,
       school: uiLib.school,
-      people: uiLib.people,
+      people: deskPeople,
       store: store,
       schoolId: function () { return currentScope() || 'all'; },
       save: save,
@@ -718,7 +733,7 @@
       esc: esc,
       money: uiLib.money,
       school: uiLib.school,
-      people: uiLib.people(),
+      people: deskPeople(),
       store: store,
       schoolId: function () { return currentScope() || 'all'; },
       classesToday: function () { return classesHere(store.today); },
@@ -745,7 +760,7 @@
         });
       },
       bookings: store.bookings || [],
-      people: uiLib.people(),
+      people: deskPeople(),
       save: save,
       refresh: function () { render(); },
       toast: toast,
@@ -1208,7 +1223,7 @@
   }
 
   function logStudents() {
-    return uiLib.people().filter(function (row) { return row.role !== 'parent'; }).slice(0, 12);
+    return deskPeople().filter(function (row) { return row.role !== 'parent'; }).slice(0, 12);
   }
 
   function logForm() {
@@ -1518,7 +1533,7 @@
     var readyCount = store.orders.filter(function (order) {
       return order.fulfillmentMethod === 'studio_pickup' && order.fulfillmentStatus === 'ready_for_pickup' && inView(order.pickupLocationId);
     }).length;
-    var alerts = uiLib.people().filter(function (row) { return inView(row.school) && row.card === 'expired'; }).length;
+    var alerts = deskPeople().filter(function (row) { return inView(row.school) && row.card === 'expired'; }).length;
     var sign = '';
     if (uiLib.dataMode() === 'live') sign += uiLib.liveNote(ui.liveNote);
     if (ui.signOpen) {
@@ -1557,7 +1572,12 @@
 
   function roster() {
     if (ui.liveMembers && ui.liveMembers.length) return ui.liveMembers;
+    if (liveDesk()) return ui.liveMembers || [];
     return uiLib.people();
+  }
+
+  function deskPeople() {
+    return liveDesk() ? roster() : uiLib.people();
   }
 
   function applyRankView(person) {
@@ -1576,7 +1596,7 @@
     // sample id for a different program (Skyler is Songahm in the preview and
     // a Go Ninja trial in the studio catalog). Keep the preview program and
     // school when the result is on the Songahm ladder.
-    var preview = uiLib.people().filter(function (row) { return row.id === person.id; })[0];
+    var preview = deskPeople().filter(function (row) { return row.id === person.id; })[0];
     var canon = (view && view.canonicalId) || (preview && window.CrmRankEvents.canonicalForPerson(preview));
     if (preview && canon && window.CrmRankEvents.countsTournamentCredit(canon) && preview.program && preview.program !== next.program) {
       next.program = preview.program;
@@ -1589,9 +1609,9 @@
   }
 
   function findPerson(id) {
-    var sample = window.CrmSampleRoster && window.CrmSampleRoster.member(id);
+    var sample = liveDesk() ? null : (window.CrmSampleRoster && window.CrmSampleRoster.member(id));
     var live = (ui.liveMembers || []).filter(function (row) { return row.id === id; })[0];
-    var preview = uiLib.people().filter(function (row) { return row.id === id; })[0];
+    var preview = liveDesk() ? null : deskPeople().filter(function (row) { return row.id === id; })[0];
     var extra = window.CrmStudio && window.CrmStudio.lookup(id);
     var base = sample || live;
     if (!base && preview && extra) {
@@ -1603,6 +1623,7 @@
         planCents: preview.planCents,
       });
     }
+    if (liveDesk()) return applyRankView(base || live || extra || null);
     return applyRankView(base || preview || extra || uiLib.person(id));
   }
 
@@ -1835,11 +1856,14 @@
     if (studio && view === 'retention') return head + studio.retentionHtml(studioCtx());
     if (studio && view === 'testing') return head + studio.testingHtml(studioCtx());
     if (studio && view === 'quizzes') return head + studio.quizzesHtml(studioCtx());
+    if (liveDesk() && (view === 'camp' || view === 'academy' || view === 'legacy')) {
+      return head + '<p class="empty-state"><strong>This list loads from the live roster.</strong></p>';
+    }
     if (view === 'camp' && window.CrmSampleRoster) return head + window.CrmSampleRoster.campHtml(ui);
     if (view === 'academy' && window.CrmSampleRoster) return head + window.CrmSampleRoster.nmaHtml(ui, store.today);
     if (view === 'members' && ui.profileScreen && window.CrmProfile) return head + window.CrmProfile.screen(ui);
     if (view === 'legacy' && window.CrmSampleRoster) return head + window.CrmSampleRoster.legacyRosterHtml(ui);
-    if (view === 'members' && window.CrmSampleRoster) {
+    if (view === 'members' && window.CrmSampleRoster && !liveDesk()) {
       // All members first, then rank-progress for color belts, then the black-belt
       // section (grouped by degree, split by school).
       return head + memberStageSwitch() + (window.CrmProfile ? window.CrmProfile.rosterBar() : '') + window.CrmSampleRoster.membersHtml(ui) +
@@ -1851,7 +1875,7 @@
       ? 'Trials and new families. Tap the bubble for a draft. Nothing is sent.'
       : 'Search, then tap a name. The bubble drafts a note without leaving the list.';
     return head + memberStageSwitch() + '<h1>' + title + '</h1><p class="lede">' + lede + '</p>' +
-      '<label>Search<input id="people-q" placeholder="Search the sample studio" value="' + esc(ui.query) + '"></label>' +
+      '<label>Search<input id="people-q" placeholder="' + (liveDesk() ? 'Search members' : 'Search the sample studio') + '" value="' + esc(ui.query) + '"></label>' +
       '<div class="chips">' +
       chip('all', 'All') + chip('active', 'Active') + chip('expired', 'Expired Card') + chip('trial', 'Tag · Trial') + chip('alex', 'Sold by Alex') +
       '</div><div class="stack">' + (rows.length ? rows.map(function (row) {
@@ -1964,7 +1988,7 @@
         return window.CrmRankEvents.blackBeltListHtml({ esc: esc, rows: liveRows, sort: sort, filter: filter });
       }
     }
-    var rows = uiLib.people().filter(function (person) {
+    var rows = deskPeople().filter(function (person) {
       return person && person.role !== 'parent' && window.CrmRankEvents.countsTournamentCredit(window.CrmRankEvents.canonicalForPerson(person));
     }).map(function (person) {
       var canon = window.CrmRankEvents.canonicalForPerson(person);
@@ -1993,7 +2017,7 @@
   // time in rank, grouped by school. Read-only, sample data.
   function colorBeltProgress() {
     if (!window.CrmScheduler || !window.CrmRankEvents) return '';
-    var people = uiLib.people().filter(function (p) {
+    var people = deskPeople().filter(function (p) {
       if (!p || p.role === 'parent') return false;
       var canon = window.CrmRankEvents.canonicalForPerson(p);
       return canon && !window.CrmRankEvents.countsTournamentCredit(canon);
@@ -3190,7 +3214,7 @@
         tournament: ui.eventTournament === true,
         attendance: ui.eventAttendance || {},
         tourneyPicks: ui.eventTour || {},
-        people: uiLib.people(),
+        people: deskPeople(),
         esc: esc,
       }) : '') + eventTierEditor();
     return '<form class="card event-editor" role="dialog" aria-labelledby="event-editor-title" data-event-editor="' + esc(ui.eventEditor) + '">' +
@@ -3224,7 +3248,7 @@
     var rankLines = (row.rankEventPreview || []).filter(function (item) {
       return item && ((item.rank && (item.rank.reason === 'advanced' || item.rank.reason === 'not_eligible')) || (item.tournament && item.tournament.reason === 'recorded'));
     }).map(function (item) {
-      var who = uiLib.people().filter(function (person) { return person.id === item.memberId; })[0];
+      var who = deskPeople().filter(function (person) { return person.id === item.memberId; })[0];
       var name = who ? who.first + ' ' + who.last : item.memberId;
       var bits = [];
       if (item.rank && item.rank.reason === 'not_eligible') bits.push('Rank advancement · not eligible, rank unchanged');
@@ -4006,7 +4030,7 @@
     }).join('');
     var scheduleWhere = (store.schoolScope || 'all') === 'all' ? 'All Schools' : uiLib.school(schoolId()).name;
     var manager = window.CrmScheduler ? window.CrmScheduler.panelHtml(schedCtx()) : '';
-    var ready = window.CrmScheduler ? window.CrmScheduler.readyHtml(uiLib.people(), store.today, esc, inView) : '';
+    var ready = window.CrmScheduler ? window.CrmScheduler.readyHtml(deskPeople(), store.today, esc, inView) : '';
     var formOpen = ui.schedOpen === 'new' || ui.schedOpen === 'edit' || ui.schedOpen === 'exceptions';
     var head = '<div class="sched-head"><div class="sched-title"><h1>Schedule</h1>' +
       '<p class="lede">' + esc(scheduleWhere) + '. Tap a class for the sample roster. Camps, tests, and parties live in Events.</p></div></div>';
@@ -5745,6 +5769,21 @@
 
   function hqData() {
     if (ui.hqLive && uiLib.dataMode() === 'live') return ui.hqLive;
+    if (liveDesk()) {
+      return {
+        asOf: store.today,
+        scope: (store.schoolScope || 'all') === 'all' ? null : [store.schoolScope],
+        brands: [],
+        revenueMonth: { from: String(store.today).slice(0, 8) + '01', through: store.today },
+        revenue: {},
+        classesToday: [],
+        upcomingEvents: [],
+        birthdaysInClass: [],
+        readOnly: true,
+        live: true,
+        sample: false,
+      };
+    }
     return hqSample();
   }
 
@@ -6555,7 +6594,7 @@
   }
 
   function audStudents() {
-    return uiLib.people().filter(function (row) {
+    return deskPeople().filter(function (row) {
       if (row.role === 'parent' || !inView(row.school)) return false;
       if (ui.audSchool && ui.audSchool !== 'all' && row.school !== ui.audSchool) return false;
       return true;
@@ -6687,7 +6726,7 @@
     var id = (ui.basket[0] && ui.basket[0].memberId) || '';
     var row = id ? findPerson(id) : null;
     if (!row) {
-      row = uiLib.people().filter(function (p) { return p.role !== 'parent'; })[0] || {};
+      row = deskPeople().filter(function (p) { return p.role !== 'parent'; })[0] || {};
     }
     return {
       id: row.id || id,
@@ -9235,7 +9274,7 @@
     row.attendanceMap = attendance;
     if (window.CrmRankEvents) {
       var ledger = store.rankLedger || { ranks: [], tournaments: [] };
-      var students = uiLib.people().filter(function (person) {
+      var students = deskPeople().filter(function (person) {
         return person && person.role !== 'parent' && window.CrmRankEvents.canonicalForPerson(person);
       }).map(function (person) {
         var current = window.CrmRankEvents.personView(person, ledger);
@@ -9757,11 +9796,17 @@
       ui.audPreview = null;
       return;
     }
-    ui.liveNote = 'Connecting to the live sandbox…';
+    ui.liveNote = liveDesk() ? 'Connecting to the live CRM…' : 'Connecting to the live sandbox…';
     uiLib.api('/v1/health').then(function (res) {
-      if (res.offline) ui.liveNote = 'The sandbox API is offline. Showing the sample studio. Nothing was charged.';
-      else if (res.ok && res.body && res.body.charges === false) ui.liveNote = 'Live sandbox. Charges are off.';
-      else ui.liveNote = 'The sandbox answered in an unexpected way. This desk will not send a charge.';
+      if (res.offline) ui.liveNote = liveDesk()
+        ? 'The live CRM API is offline. Nothing was charged.'
+        : 'The sandbox API is offline. Showing the sample studio. Nothing was charged.';
+      else if (res.ok && res.body && res.body.charges === false) ui.liveNote = liveDesk()
+        ? 'Live CRM. Charges are off.'
+        : 'Live sandbox. Charges are off.';
+      else ui.liveNote = liveDesk()
+        ? 'The live CRM answered in an unexpected way. This desk will not send a charge.'
+        : 'The sandbox answered in an unexpected way. This desk will not send a charge.';
       render();
     });
     uiLib.api('/v1/pro-shop/items').then(function (res) {
@@ -9784,7 +9829,9 @@
         render();
       } else if (res.status === 401 || res.status === 403) {
         ui.liveMembers = null;
-        ui.liveNote = 'Sign in was not accepted for the roster. The sample studio stays. Nothing was charged.';
+        ui.liveNote = liveDesk()
+          ? 'Sign in was not accepted for the roster. Nothing was charged.'
+          : 'Sign in was not accepted for the roster. The sample studio stays. Nothing was charged.';
         render();
       }
     });
@@ -10506,4 +10553,14 @@
   }, 1000);
   if (uiLib.dataMode() === 'live') pullLive();
   render();
+  if (liveDesk() && window.CrmGoogleSignIn && typeof window.CrmGoogleSignIn.restore === 'function') {
+    window.CrmGoogleSignIn.restore(function (kind, message) {
+      if (kind !== 'token') return;
+      uiLib.setDataMode('live');
+      uiLib.applyFirebaseIdToken(message, function (tone) {
+        if (tone === 'ok') pullLive();
+        render();
+      });
+    });
+  }
 })();

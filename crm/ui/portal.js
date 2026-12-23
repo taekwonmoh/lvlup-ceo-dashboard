@@ -10,9 +10,15 @@
   var OTP_KEY = 'lvlupCrmOtpPreview';
   var VIEW_AS_KEY = 'lvlupCrmViewAsFamily';
   var LIVE_API = 'https://lvlup-crm-api.mike-moh.workers.dev';
+  var PROD_API = 'https://lvlup-crm-api-prod.mike-moh.workers.dev';
 
-  // Sample data is the default. Live uses the sandbox origin unless ?api= or
-  // window.CRM_API_BASE names a host on the allowlist (including localhost).
+  function liveDesk() {
+    return root.CRM_LIVE_DESK === true;
+  }
+
+  // Sample data is the default on preview pages. The live desk stays on the
+  // production origin. Preview live mode uses the sandbox origin unless ?api=
+  // or window.CRM_API_BASE names a host on the allowlist (including localhost).
   // ?testApi= saves an https://*.workers.dev origin in localStorage. While that
   // saved origin is set, the TEST COPY banner and noindex stay on.
   function currentEnvironment() {
@@ -26,13 +32,16 @@
         configuredApi: configured,
       });
     }
+    if (liveDesk()) return { name: 'production', api: PROD_API, sample: false, banner: false };
     if (dataMode() !== 'live') return { name: 'sample', api: '', sample: true, banner: false };
     return { name: 'sandbox', api: LIVE_API, sample: false, banner: true };
   }
 
   function liveApiBase() {
     var env = currentEnvironment();
-    return env.api || (root.CrmStaffEnv ? root.CrmStaffEnv.SANDBOX_ORIGIN : LIVE_API);
+    if (env.api) return env.api;
+    if (liveDesk()) return PROD_API;
+    return root.CrmStaffEnv ? root.CrmStaffEnv.SANDBOX_ORIGIN : LIVE_API;
   }
 
   function esc(value) {
@@ -269,6 +278,7 @@
   }
 
   function dataMode() {
+    if (liveDesk()) return 'live';
     try { return sessionStorage.getItem(MODE_KEY) === 'live' ? 'live' : 'demo'; }
     catch (err) { return 'demo'; }
   }
@@ -315,6 +325,7 @@
   }
 
   function setDataMode(mode) {
+    if (liveDesk()) mode = 'live';
     try {
       if (mode === 'live') {
         sessionStorage.setItem(MODE_KEY, 'live');
@@ -384,6 +395,10 @@
       return '<div class="card sign-card"><h3>Signed in</h3><p>' + esc(email || 'Token saved in this browser tab.') + '</p><p class="meta">' + esc(how) + ' Nothing is charged.</p>' +
         '<button type="button" class="big" data-act="sign-out">Sign out</button></div>';
     }
+    if (liveDesk()) {
+      if (root.CrmGoogleSignIn) return root.CrmGoogleSignIn.cardHtml(esc);
+      return '<div class="card sign-card"><h3>Sign in</h3><p>Use the same Google account as the staff dashboard.</p></div>';
+    }
     var desk = kind === 'staff'
       ? '<p class="meta">Staff sign-in sends a Firebase ID token. Local tokens stay off. Charges stay off.</p>'
       : '<label class="checkline"><input id="auth-desk" type="checkbox"> I work at the front desk</label>';
@@ -403,7 +418,7 @@
 
   function liveNote(text) {
     if (dataMode() !== 'live') return '';
-    return '<div class="note live-note" role="status">' + esc(text || 'Live sandbox. Charges are off.') + '</div>';
+    return '<div class="note live-note" role="status">' + esc(text || (liveDesk() ? 'Live CRM. Charges are off.' : 'Live sandbox. Charges are off.')) + '</div>';
   }
 
   function rememberEmail(email) {
@@ -420,9 +435,14 @@
     setApi(liveApiBase(), '');
     api('/v1/me').then(function (res) {
       if (res.demo) { done('ok', 'Firebase ID token saved. Demo mode is on, so this page is still the sample studio.'); return; }
-      if (res.offline) { done('bad', 'Token saved, but the API is offline. Demo mode still works.'); return; }
+      if (res.offline) {
+        done('bad', liveDesk() ? 'Signed in, but the live CRM API is offline.' : 'Token saved, but the API is offline. Demo mode still works.');
+        return;
+      }
       if (!res.ok) {
-        done('bad', 'That Firebase ID token was not accepted. The sample studio stays on screen.');
+        done('bad', liveDesk()
+          ? 'That Google sign-in was not accepted for the staff CRM.'
+          : 'That Firebase ID token was not accepted. The sample studio stays on screen.');
         return;
       }
       if (res.body && res.body.email) rememberEmail(res.body.email);
@@ -436,7 +456,7 @@
       setApi(dataMode() === 'live' ? liveApiBase() : '', '');
       setFirebaseIdToken('');
       try { sessionStorage.removeItem(EMAIL_KEY); sessionStorage.removeItem(OTP_KEY); } catch (err) { /* ignore */ }
-      done('ok', 'Signed out. Demo mode still works. Nothing was charged.');
+      done('ok', liveDesk() ? 'Signed out. Nothing was charged.' : 'Signed out. Demo mode still works. Nothing was charged.');
       return true;
     }
     if (act === 'auth-firebase' || act === 'auth-firebase-user') {
@@ -574,6 +594,12 @@
     var memberOn = mode === 'member' ? ' on' : '';
     var staffOn = mode === 'staff' ? ' on' : '';
     var live = dataMode() === 'live';
+    if (liveDesk()) {
+      return '<div class="utility">' +
+        '<div class="brand-row">' + logo('mark') + '</div>' +
+        '<strong class="live-desk-title">LVLUP Staff CRM</strong>' +
+        '</div>';
+    }
     return testCopyBanner() + '<div class="utility">' +
       '<div class="brand-row">' + logo('mark') + '</div>' +
       '<div class="mode data-mode" role="group" aria-label="Data">' +
