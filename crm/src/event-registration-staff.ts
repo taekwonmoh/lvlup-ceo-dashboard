@@ -9,8 +9,8 @@
  *   - Staff/admin only (assertStaff). A non-staff actor is refused (403); a null actor
  *     is refused (401) before any auth check.
  *   - The ROSTER READ (GET) is always available — it is read-only and lists only the
- *     event's own registrations (member name or guest name + status), never card,
- *     payment, or cross-event data.
+ *     event's own registrations (member or lead name, rank, home school, status,
+ *     and sign-up time), never card, payment, or cross-event data.
  *   - The WRITES (register / cancel / move) are GATED by EVENT_REGISTRATION_ENABLED
  *     (default '0'). While OFF they VALIDATE and PRICE the request, return the
  *     normalized draft (with the POS charge line a paid spot WOULD create), and
@@ -215,12 +215,17 @@ export function buildRegistrationDraft(event: PublicEvent, input: RegisterInput)
 // Roster read (always available — read-only).
 // ---------------------------------------------------------------------------
 
+export type RosterAttendeeKind = 'member' | 'lead';
+
 export type RosterAttendee = {
   id: string;
-  kind: 'member' | 'guest';
+  kind: RosterAttendeeKind;
   name: string;
   status: 'registered' | 'waitlisted' | 'cancelled';
   memberId: string | null;
+  rank_label: string | null;
+  home_location_id: string | null;
+  registered_at: string | null;
 };
 
 export type RosterView = {
@@ -235,8 +240,18 @@ export type RosterView = {
   memberPriceCents: number;
   nonMemberPriceCents: number;
   attendees: RosterAttendee[];
+  /** Registered and waitlisted rows. Cancelled spots live on `cancelled`. */
+  active: RosterAttendee[];
+  cancelled: RosterAttendee[];
   enabled: boolean;
   charged: false;
+};
+
+export type EventRosterRecord = RosterAttendee & {
+  firstName: string;
+  lastName: string;
+  familyId: string | null;
+  leadName: string;
 };
 
 type RosterRow = {
@@ -244,44 +259,104 @@ type RosterRow = {
   status: string;
   member_id: string | null;
   lead_id: string | null;
+  family_id: string | null;
+  registered_at: unknown;
   m_first: string | null;
   m_last: string | null;
+  m_rank: string | null;
+  m_location: string | null;
   l_name: string | null;
 };
+
+const WEBSITE_SIGNUP_PLACEHOLDER = 'website signup';
+export const STAFF_UNNAMED_GUEST = 'Guest (name not imported)';
+export const FAMILY_UNNAMED_GUEST = 'Guest';
+
+export function isWebsiteSignupPlaceholder(name: unknown): boolean {
+  return String(name ?? '').trim().toLowerCase() === WEBSITE_SIGNUP_PLACEHOLDER;
+}
+
+export function staffLeadDisplayName(name: unknown): string {
+  const text = String(name ?? '').trim();
+  if (!text) return 'Guest';
+  if (isWebsiteSignupPlaceholder(text)) return STAFF_UNNAMED_GUEST;
+  return text;
+}
+
+function rosterStatus(raw: unknown): RosterAttendee['status'] {
+  const status = String(raw || '');
+  if (status === 'waitlisted' || status === 'cancelled' || status === 'registered') return status;
+  return 'registered';
+}
+
+function rosterStamp(value: unknown): string | null {
+  if (value == null || value === '') return null;
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString();
+  const text = String(value).trim();
+  return text || null;
+}
 
 function attendeeName(row: RosterRow): string {
   if (row.member_id) {
     const name = `${row.m_first || ''} ${row.m_last || ''}`.trim();
     return name || 'Member';
   }
-  return (row.l_name || '').trim() || 'Guest';
+  return staffLeadDisplayName(row.l_name);
 }
 
-async function loadRoster(pool: SqlPool, event: PublicEvent, enabled: boolean): Promise<RosterView> {
+function toRosterAttendee(row: EventRosterRecord): RosterAttendee {
+  return {
+    id: row.id,
+    kind: row.kind,
+    name: row.name,
+    status: row.status,
+    memberId: row.memberId,
+    rank_label: row.rank_label,
+    home_location_id: row.home_location_id,
+    registered_at: row.registered_at,
+  };
+}
+
+/** Shared event registration rows for staff and family roster reads. */
+export async function loadEventRosterRecords(pool: SqlPool, eventId: string): Promise<EventRosterRecord[]> {
   const found = await pool.query(
-    `select er.id, er.status, er.member_id, er.lead_id,
+    `select er.id, er.status, er.member_id, er.lead_id, er.family_id, er.registered_at,
             m.first_name as m_first, m.last_name as m_last,
+            m.rank_label as m_rank, m.location_id as m_location,
             l.guardian_name as l_name
      from event_registrations er
      left join members m on m.id = er.member_id
      left join leads l on l.id = er.lead_id
      where er.event_id = $1
      order by (er.status = 'cancelled'), er.status desc, m.last_name nulls last, l.guardian_name nulls last`,
-    [event.id],
+    [eventId],
   );
-  const attendees: RosterAttendee[] = (found.rows as RosterRow[]).map(row => ({
-    id: String(row.id),
-    kind: row.member_id ? 'member' : 'guest',
-    name: attendeeName(row),
-    status: (['registered', 'waitlisted', 'cancelled'].includes(String(row.status)) ? row.status : 'registered') as RosterAttendee['status'],
-    memberId: row.member_id ? String(row.member_id) : null,
-  }));
+  const attendees: EventRosterRecord[] = (found.rows as RosterRow[]).map(row => {
+    const member = Boolean(row.member_id);
+    const firstName = member ? String(row.m_first || '').trim() : '';
+    const lastName = member ? String(row.m_last || '').trim() : '';
+    const leadName = member ? '' : String(row.l_name || '').trim();
+    return {
+      id: String(row.id),
+      kind: member ? 'member' : 'lead',
+      name: attendeeName(row),
+      status: rosterStatus(row.status),
+      memberId: member ? String(row.member_id) : null,
+      rank_label: member && row.m_rank != null && String(row.m_rank).trim() ? String(row.m_rank).trim() : null,
+      home_location_id: member && row.m_location != null && String(row.m_location).trim() ? String(row.m_location).trim() : null,
+      registered_at: rosterStamp(row.registered_at),
+      firstName,
+      lastName,
+      familyId: row.family_id == null || String(row.family_id) === '' ? null : String(row.family_id),
+      leadName,
+    };
+  });
   const camp = await pool.query(
     `select i.id::text as id, i.child_name
        from camp_registration_items i
        join camp_registrations r on r.id = i.registration_id
       where i.event_id = $1 and r.status = 'confirmed'`,
-    [event.id],
+    [eventId],
   );
   const seen = new Set(attendees.map(row => row.name.trim().toLowerCase()));
   for (const row of camp.rows as { id: string; child_name: string }[]) {
@@ -289,8 +364,28 @@ async function loadRoster(pool: SqlPool, event: PublicEvent, enabled: boolean): 
     const key = name.toLowerCase();
     if (!name || seen.has(key)) continue;
     seen.add(key);
-    attendees.push({ id: String(row.id), kind: 'guest', name, status: 'registered', memberId: null });
+    const parts = name.split(/\s+/).filter(Boolean);
+    attendees.push({
+      id: String(row.id),
+      kind: 'lead',
+      name,
+      status: 'registered',
+      memberId: null,
+      rank_label: null,
+      home_location_id: null,
+      registered_at: null,
+      firstName: parts[0] || '',
+      lastName: parts.slice(1).join(' '),
+      familyId: null,
+      leadName: name,
+    });
   }
+  return attendees;
+}
+
+async function loadRoster(pool: SqlPool, event: PublicEvent, enabled: boolean): Promise<RosterView> {
+  const records = await loadEventRosterRecords(pool, event.id);
+  const attendees = records.map(toRosterAttendee);
   return {
     eventId: event.id,
     eventName: event.name,
@@ -303,6 +398,8 @@ async function loadRoster(pool: SqlPool, event: PublicEvent, enabled: boolean): 
     memberPriceCents: event.memberPriceCents,
     nonMemberPriceCents: event.nonMemberPriceCents,
     attendees,
+    active: attendees.filter(row => row.status === 'registered' || row.status === 'waitlisted'),
+    cancelled: attendees.filter(row => row.status === 'cancelled'),
     enabled,
     charged: false,
   };

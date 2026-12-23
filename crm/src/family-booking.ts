@@ -53,6 +53,13 @@ import {
   type BookingEnv,
 } from './booking-capacity.ts';
 import {
+  FAMILY_UNNAMED_GUEST,
+  isWebsiteSignupPlaceholder,
+  loadEventRosterRecords,
+  staffLeadDisplayName,
+  type EventRosterRecord,
+} from './event-registration-staff.ts';
+import {
   basePriceCents,
   spotsLeft,
   isFull,
@@ -883,6 +890,9 @@ export async function listFamilySchedule(
 const ROSTER_HOME_SCHOOL_MESSAGE =
   'This class is at another school. Families can only see class rosters at their own school.';
 
+const EVENT_ROSTER_HOME_SCHOOL_MESSAGE =
+  'This event is only for members at that school.';
+
 export type FamilyRosterStatus = 'booked' | 'checked_in' | 'waitlisted';
 
 export type FamilyRosterAttendee = {
@@ -1021,6 +1031,127 @@ export async function getFamilySessionRoster(
   };
 }
 
+export type FamilyEventRosterStatus = 'registered' | 'waitlisted' | 'cancelled';
+
+export type FamilyEventRosterAttendee = {
+  displayName: string;
+  status: FamilyEventRosterStatus;
+  own_family: boolean;
+  rank_label: string | null;
+};
+
+export type StaffFamilyEventRosterAttendee = FamilyEventRosterAttendee & {
+  kind: 'member' | 'lead';
+  home_location_id: string | null;
+};
+
+function familyLeadDisplayName(record: EventRosterRecord): string {
+  if (isWebsiteSignupPlaceholder(record.leadName) || isWebsiteSignupPlaceholder(record.name)) {
+    return FAMILY_UNNAMED_GUEST;
+  }
+  const first = record.firstName || String(record.leadName || record.name || '').trim().split(/\s+/)[0] || '';
+  const last = record.lastName || String(record.leadName || record.name || '').trim().split(/\s+/).slice(1).join(' ');
+  if (!first && !last) return FAMILY_UNNAMED_GUEST;
+  return familyRosterDisplayName(first, last);
+}
+
+function familyEventVisibleToHousehold(
+  row: Record<string, unknown>,
+  members: FamilyMember[],
+  today: string,
+): boolean {
+  if (!familyPortalEventRow(row, today)) return false;
+  return members.some(member => memberCanSeeEvent(member, row));
+}
+
+/**
+ * Privacy-safe event roster for a signed-in family. Families see published events
+ * their household can already open on GET /v1/family/events, with First L. names
+ * and no ids. Staff and admin may read any event and see full names.
+ */
+export async function getFamilyEventRoster(
+  pool: SqlPool,
+  actor: Actor | null,
+  eventIdRaw: string,
+  now = new Date(),
+): Promise<Record<string, unknown>> {
+  const caller = rosterActor(actor);
+  const eventId = assertUuid(eventIdRaw);
+  const found = await pool.query(
+    `select id, name, brand, location_id, event_type, starts_on, ends_on,
+            capacity, registered, published, all_schools, show_in_lvlup_member_portal,
+            hidden_from_students, cancelled_at
+       from events where id = $1 limit 1`,
+    [eventId],
+  );
+  if (!found.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+  const row = found.rows[0] as Record<string, unknown>;
+  const staff = isStaffRosterActor(caller);
+  const today = chicagoToday(now);
+
+  let ownIds = new Set<string>();
+  let ownFamilies = new Set<string>();
+  if (!staff) {
+    const household = await loadHouseholdMembers(pool, caller);
+    ownIds = new Set(household.map(member => member.id));
+    ownFamilies = new Set(household.map(member => member.familyId).filter((id): id is string => Boolean(id)));
+    if (!familyPortalEventRow(row, today)) {
+      throw new CrmError(404, 'not_found', 'Not found.');
+    }
+    if (!familyEventVisibleToHousehold(row, household, today)) {
+      throw new CrmError(403, 'wrong_school', EVENT_ROSTER_HOME_SCHOOL_MESSAGE);
+    }
+  }
+
+  const records = await loadEventRosterRecords(pool, eventId);
+  const attendees: Array<FamilyEventRosterAttendee | StaffFamilyEventRosterAttendee> = [];
+  for (const record of records) {
+    if (!staff && record.status === 'cancelled') continue;
+    const own = Boolean(
+      (record.memberId && ownIds.has(record.memberId))
+      || (record.familyId && ownFamilies.has(record.familyId)),
+    );
+    if (staff) {
+      attendees.push({
+        displayName: record.kind === 'lead' ? staffLeadDisplayName(record.leadName || record.name) : record.name,
+        status: record.status,
+        own_family: own,
+        rank_label: record.rank_label,
+        kind: record.kind,
+        home_location_id: record.home_location_id,
+      });
+    } else {
+      const displayName = record.kind === 'member'
+        ? familyRosterDisplayName(record.firstName, record.lastName)
+        : familyLeadDisplayName(record);
+      attendees.push({
+        displayName,
+        status: record.status === 'waitlisted' ? 'waitlisted' : 'registered',
+        own_family: own,
+        rank_label: record.rank_label,
+      });
+    }
+  }
+
+  const registered = Number(row.registered || 0);
+  const capacity = row.capacity == null || row.capacity === '' ? null : Number(row.capacity);
+  const locationId = row.location_id == null || row.location_id === '' ? null : String(row.location_id);
+  const spotsLeft = capacity == null || !Number.isFinite(capacity) ? null : Math.max(0, capacity - registered);
+  return {
+    eventId: String(row.id),
+    title: String(row.name || ''),
+    capacity: capacity != null && Number.isFinite(capacity) ? capacity : null,
+    registered,
+    spots_left: spotsLeft,
+    spotsLeft,
+    location_id: locationId,
+    locationId,
+    all_schools: eventIsAllSchools(row),
+    allSchools: eventIsAllSchools(row),
+    attendees,
+  };
+}
+
 export async function listFamilyEvents(
   pool: SqlPool,
   actor: Actor | null,
@@ -1100,6 +1231,7 @@ function scopeHouseholdMembers(household: FamilyMember[], memberId: string | nul
 //   GET  /v1/family/schedule
 //   GET  /v1/family/schedule/:sessionId/roster
 //   GET  /v1/family/events
+//   GET  /v1/family/events/:eventId/roster
 //   POST /v1/family/class-bookings      { sessionId, memberIds }
 //   POST /v1/family/event-registrations { eventId, memberIds, tier? }
 // ---------------------------------------------------------------------------
@@ -1107,6 +1239,7 @@ function scopeHouseholdMembers(household: FamilyMember[], memberId: string | nul
 export function isFamilyBookingPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'family') return false;
   if (method === 'GET' && parts.length === 5 && parts[2] === 'schedule' && parts[4] === 'roster') return true;
+  if (method === 'GET' && parts.length === 5 && parts[2] === 'events' && parts[4] === 'roster') return true;
   if (parts.length !== 3) return false;
   if (method === 'GET') return parts[2] === 'reservations' || parts[2] === 'schedule' || parts[2] === 'events';
   if (method !== 'POST') return false;
@@ -1133,6 +1266,9 @@ export async function handleFamilyBooking(input: {
     }
     if (method === 'GET' && parts[2] === 'schedule') {
       return { status: 200, body: await listFamilySchedule(pool, actor, search) };
+    }
+    if (method === 'GET' && parts[2] === 'events' && parts[4] === 'roster') {
+      return { status: 200, body: await getFamilyEventRoster(pool, actor, parts[3] || '') };
     }
     if (method === 'GET' && parts[2] === 'events') {
       return { status: 200, body: await listFamilyEvents(pool, actor, search) };
