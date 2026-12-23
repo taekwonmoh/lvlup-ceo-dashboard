@@ -50,6 +50,7 @@ export type Wave2Env = {
   OUTBOUND_REDIRECT_EMAIL?: string;
   OUTBOUND_REDIRECT_PHONE?: string;
   CRM_PARKED?: string;
+  BILLING_CHARGES_ENABLED?: string;
 };
 
 const MEMBER_FILTERS = ['startedFrom', 'startedTo', 'cardExpired', 'soldBy', 'status', 'customStatus'];

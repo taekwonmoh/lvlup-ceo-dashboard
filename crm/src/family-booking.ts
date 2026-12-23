@@ -35,7 +35,7 @@ import type { Actor } from './auth.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn } from './hold-gate.ts';
-import { getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
+import { classBookingRequiresPaymentMethod, getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
 import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { familyHasLocationAccess } from './schedule-booking.ts';
@@ -251,6 +251,7 @@ async function previewClassSeats(
   db: Sql,
   session: SessionRow,
   members: FamilyMember[],
+  env?: FamilyBookingEnv | null,
 ): Promise<ClassMemberOutcome[]> {
   const school = String(session.location_id);
   const ids = members.map(m => m.id);
@@ -299,7 +300,10 @@ async function previewClassSeats(
       outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: `${name} is on hold and cannot book.`, charged: false });
       continue;
     }
-    const gate = await getRegistrationEligibility(db, member.id, { locationId: school });
+    const gate = await getRegistrationEligibility(db, member.id, {
+      locationId: school,
+      requirePaymentMethod: classBookingRequiresPaymentMethod(env),
+    });
     if (!gate.allowed) {
       outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: registrationBlockMessage(gate.reasons).message, charged: false });
       continue;
@@ -374,7 +378,7 @@ export async function bookFamilyForClass(
 
   // Gate OFF — a read-only preview, no writes, no charge.
   if (!bookingEnabled(env ?? undefined)) {
-    const results = await previewClassSeats(pool, session, members);
+    const results = await previewClassSeats(pool, session, members, env);
     return summariseClass(session, results, { enabled: false, mode: 'preview', persisted: false });
   }
 

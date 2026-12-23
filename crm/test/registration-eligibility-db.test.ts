@@ -32,6 +32,9 @@ const M_LINK = '00000000-0000-4000-8000-000000001203';
 const M_MANUAL = '00000000-0000-4000-8000-000000001204';
 const M_VISIT = '00000000-0000-4000-8000-000000001205';
 const M_TRIAL = '00000000-0000-4000-8000-000000001206';
+const FAM_NONE = '00000000-0000-4000-8000-000000001008';
+const M_NONE = '00000000-0000-4000-8000-000000001207';
+const MS_NONE = '00000000-0000-4000-8000-000000001306';
 const MS_DUE = '00000000-0000-4000-8000-000000001301';
 const MS_CARD = '00000000-0000-4000-8000-000000001302';
 const MS_LINK = '00000000-0000-4000-8000-000000001303';
@@ -40,6 +43,7 @@ const MS_TRIAL = '00000000-0000-4000-8000-000000001305';
 const PROFILE_OLD = '00000000-0000-4000-8000-000000001401';
 const PROFILE_LINK = '00000000-0000-4000-8000-000000001402';
 const SESSION = '00000000-0000-4000-8000-000000001501';
+const SESSION_OPEN = '00000000-0000-4000-8000-000000001502';
 
 let pool: pg.Pool;
 
@@ -61,8 +65,8 @@ before(async () => {
   pool = new pg.Pool({ connectionString: URL });
   await migrate(pool);
   await pool.query(
-    `insert into families (id) values ($1), ($2), ($3), ($4), ($5), ($6), ($7)`,
-    [FAM_DUE, FAM_CARD, FAM_LINK, FAM_OWNER, FAM_MANUAL, FAM_VISIT, FAM_TRIAL],
+    `insert into families (id) values ($1), ($2), ($3), ($4), ($5), ($6), ($7), ($8)`,
+    [FAM_DUE, FAM_CARD, FAM_LINK, FAM_OWNER, FAM_MANUAL, FAM_VISIT, FAM_TRIAL, FAM_NONE],
   );
   await pool.query(
     `insert into plans (id, location_id, name, program, amount_cents, interval)
@@ -76,6 +80,7 @@ before(async () => {
     [M_MANUAL, FAM_MANUAL, 'active'],
     [M_VISIT, FAM_VISIT, 'active'],
     [M_TRIAL, FAM_TRIAL, 'trial'],
+    [M_NONE, FAM_NONE, 'active'],
   ];
   for (const [id, family, status] of people) {
     await pool.query(
@@ -90,6 +95,7 @@ before(async () => {
     [MS_LINK, FAM_LINK, 'active', false],
     [MS_MANUAL, FAM_MANUAL, 'active', true],
     [MS_TRIAL, FAM_TRIAL, 'trial', false],
+    [MS_NONE, FAM_NONE, 'active', false],
   ];
   for (const [id, family, status, manual] of memberships) {
     await pool.query(
@@ -100,8 +106,8 @@ before(async () => {
   }
   await pool.query(
     `insert into membership_members (membership_id, member_id) values
-       ($1, $2), ($3, $4), ($5, $6), ($7, $8), ($9, $10)`,
-    [MS_DUE, M_DUE, MS_CARD, M_CARD, MS_LINK, M_LINK, MS_MANUAL, M_MANUAL, MS_TRIAL, M_TRIAL],
+       ($1, $2), ($3, $4), ($5, $6), ($7, $8), ($9, $10), ($11, $12)`,
+    [MS_DUE, M_DUE, MS_CARD, M_CARD, MS_LINK, M_LINK, MS_MANUAL, M_MANUAL, MS_TRIAL, M_TRIAL, MS_NONE, M_NONE],
   );
   await pool.query(
     `insert into billing_charge_ledger (
@@ -128,6 +134,11 @@ before(async () => {
     `insert into class_sessions (id, location_id, title, starts_at, ends_at, capacity, waitlist_capacity, status)
      values ($1, 'waunakee', 'Sample class', '2026-12-12T18:00:00Z', '2026-12-12T19:00:00Z', 4, 2, 'scheduled')`,
     [SESSION],
+  );
+  await pool.query(
+    `insert into class_sessions (id, location_id, title, starts_at, ends_at, capacity, waitlist_capacity, status)
+     values ($1, 'waunakee', 'Open sample class', '2027-06-15T18:00:00Z', '2027-06-15T19:00:00Z', 4, 2, 'scheduled')`,
+    [SESSION_OPEN],
   );
 });
 
@@ -197,14 +208,14 @@ test('front desk cannot override, and a school lead override is stored without a
     () => bookClassSeat(pool, actor('admin'), {
       sessionId: SESSION,
       memberId: M_CARD,
-    }, { BOOKING_ENABLED: '1' }),
+    }, { BOOKING_ENABLED: '1', BILLING_CHARGES_ENABLED: '1' }),
     (err: unknown) => (err as { code?: string }).code === 'override_reason_required',
   );
   const booked = await bookClassSeat(pool, actor('staff', 'school_lead'), {
     sessionId: SESSION,
     memberId: M_CARD,
     overrideReason: 'School lead confirmed the family will pay at the desk',
-  }, { BOOKING_ENABLED: '1' });
+  }, { BOOKING_ENABLED: '1', BILLING_CHARGES_ENABLED: '1' });
   assert.equal(booked.status, 201);
   const audit = await pool.query(
     `select reasons, amount_cents, actor_role, staff_reason from registration_block_overrides where member_id = $1`,
@@ -222,4 +233,40 @@ test('front desk cannot override, and a school lead override is stored without a
     `select polname from pg_policy where polrelid = 'registration_block_overrides'::regclass`,
   );
   assert.deepEqual(policies.rows, []);
+});
+
+test('an active member with no card books while charges are off, and is blocked when charges are on', async () => {
+  const none = await getRegistrationEligibility(pool, M_NONE, { locationId: 'waunakee', asOf: '2026-12-10' });
+  assert.deepEqual(none.reasons, ['no_payment_method']);
+
+  const family: Actor = {
+    role: 'guardian',
+    email: 'parent@example.test',
+    locationIds: [],
+    familyIds: [FAM_NONE],
+    memberId: null,
+    canFinance: false,
+    exp: Math.floor(Date.now() / 1000) + 3600,
+  };
+
+  const open = await bookClassSeat(pool, family, {
+    sessionId: SESSION_OPEN,
+    memberId: M_NONE,
+  }, { BOOKING_ENABLED: '1', BILLING_CHARGES_ENABLED: '0' });
+  assert.equal(open.status, 201);
+  assert.equal((open.body as { result?: string }).result, 'booked');
+
+  await pool.query(`update bookings set status = 'cancelled' where member_id = $1`, [M_NONE]);
+
+  await assert.rejects(
+    () => bookClassSeat(pool, family, {
+      sessionId: SESSION_OPEN,
+      memberId: M_NONE,
+    }, { BOOKING_ENABLED: '1', BILLING_CHARGES_ENABLED: '1' }),
+    (err: unknown) => {
+      assert.equal((err as { code?: string }).code, 'no_payment_method');
+      assert.equal((err as { message?: string }).message, 'Please update your payment method');
+      return true;
+    },
+  );
 });

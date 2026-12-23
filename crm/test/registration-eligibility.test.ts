@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {
   addCalendarDays,
   canOverrideRegistrationBlock,
+  classBookingRequiresPaymentMethod,
   cleanOverrideReason,
   evaluateRegistrationEligibility,
   obligationPastDue,
@@ -84,6 +85,38 @@ test('past due after the retry window, with the amount and no card number in the
 
 test('a needs-staff decline is past due even without a retry date', () => {
   assert.equal(obligationPastDue(obligation({ needsStaff: true, declinedOn: AS_OF, dueOn: '2026-12-01' }), AS_OF), true);
+});
+
+test('class booking requires a card only when billing charges are on', () => {
+  assert.equal(classBookingRequiresPaymentMethod({ BILLING_CHARGES_ENABLED: '1' }), true);
+  assert.equal(classBookingRequiresPaymentMethod({ BILLING_CHARGES_ENABLED: '0' }), false);
+  assert.equal(classBookingRequiresPaymentMethod({}), false);
+  assert.equal(classBookingRequiresPaymentMethod(undefined), false);
+});
+
+test('a missing card is skipped when class booking is told not to require one', () => {
+  const skipped = evaluateRegistrationEligibility({
+    memberStatus: 'active',
+    locationId: 'waunakee',
+    memberships: [active],
+    profiles: [],
+    obligations: [],
+    asOf: AS_OF,
+    requirePaymentMethod: false,
+  });
+  assert.equal(skipped.allowed, true);
+  assert.deepEqual(skipped.reasons, []);
+
+  const stillDue = evaluateRegistrationEligibility({
+    memberStatus: 'active',
+    locationId: 'waunakee',
+    memberships: [active],
+    profiles: [],
+    obligations: [obligation({ dueOn: '2026-11-01', declinedOn: '2026-11-01', retryOn: '2026-11-04' })],
+    asOf: AS_OF,
+    requirePaymentMethod: false,
+  });
+  assert.deepEqual(stillDue.reasons, ['past_due']);
 });
 
 test('no saved method blocks, and an expired card does not count', () => {

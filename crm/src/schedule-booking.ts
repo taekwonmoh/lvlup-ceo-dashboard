@@ -6,7 +6,7 @@
 import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
-import { enforceRegistration } from './registration-eligibility.ts';
+import { classBookingRequiresPaymentMethod, enforceRegistration } from './registration-eligibility.ts';
 import { assertStaff, canSeeLocation } from './auth.ts';
 import { billingAnchor, membershipCadence, stepCadence, type Cadence } from './billing.ts';
 import { SCHEDULE_VIEWS, scheduleRange, type ScheduleView } from './class-calendar.ts';
@@ -247,7 +247,7 @@ async function seatStatus(db: Sql, sessionId: string, capacity: number, waitlist
   return 'waitlist';
 }
 
-export async function createStaffBookings(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>, env?: NoticeEnv) {
+export async function createStaffBookings(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>, env?: NoticeEnv & { BILLING_CHARGES_ENABLED?: string }) {
   const staff = requireStaff(actor);
   const sessionId = assertUuid(String(body.sessionId || body.session_id || ''));
   const memberIds = Array.isArray(body.memberIds) ? body.memberIds.map(id => assertUuid(String(id))) : [];
@@ -282,6 +282,7 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
           targetKind: 'class',
           targetId: sessionId,
           overrideReason: body.overrideReason ?? body.override_reason,
+          requirePaymentMethod: classBookingRequiresPaymentMethod(env),
         });
         const status = await seatStatus(client, sessionId, Number(session.rows[0].capacity), Number(session.rows[0].waitlist_capacity));
         if (status === 'booked') await consumeSessionCredit(client, memberId, on);

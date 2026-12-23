@@ -34,6 +34,18 @@ export type RegistrationEligibility = {
   manualPayment: boolean;
 };
 
+export type RegistrationBillingEnv = {
+  BILLING_CHARGES_ENABLED?: string;
+};
+
+/**
+ * Class booking asks for a saved card only after billing charges go live.
+ * `'0'` and an unset flag both skip the card-on-file rule. Past due still blocks.
+ */
+export function classBookingRequiresPaymentMethod(env?: RegistrationBillingEnv | null): boolean {
+  return env?.BILLING_CHARGES_ENABLED === '1';
+}
+
 export type Obligation = {
   key: string;
   dueOn: string | null;
@@ -382,6 +394,8 @@ export function evaluateRegistrationEligibility(input: {
   profiles: ProfileFact[];
   obligations: Obligation[];
   asOf: string;
+  /** When false, a missing card does not block. Default true keeps the live-billing rule. */
+  requirePaymentMethod?: boolean;
 }): RegistrationEligibility {
   const school = input.locationId;
   const exempt = exemptKind(input.memberStatus, input.memberships);
@@ -409,7 +423,7 @@ export function evaluateRegistrationEligibility(input: {
     merchant = '';
   }
   const hasMethod = input.profiles.some(profile => profileUsable(profile, merchant, school, input.asOf));
-  if (!manualPayment && !hasMethod) reasons.push('no_payment_method');
+  if (input.requirePaymentMethod !== false && !manualPayment && !hasMethod) reasons.push('no_payment_method');
   return {
     allowed: reasons.length === 0,
     reasons,
@@ -423,7 +437,7 @@ export function evaluateRegistrationEligibility(input: {
 export async function getRegistrationEligibility(
   db: Sql,
   memberId: string,
-  opts: { locationId?: string | null; asOf?: string } = {},
+  opts: { locationId?: string | null; asOf?: string; requirePaymentMethod?: boolean } = {},
 ): Promise<RegistrationEligibility> {
   const found = await db.query(FACTS_SQL, [memberId]);
   const row = found.rows[0] as Record<string, unknown> | undefined;
@@ -456,6 +470,7 @@ export async function getRegistrationEligibility(
     profiles,
     obligations,
     asOf: opts.asOf || chicagoToday(),
+    requirePaymentMethod: opts.requirePaymentMethod,
   });
 }
 
@@ -469,11 +484,13 @@ export async function enforceRegistration(
     targetId: string;
     overrideReason?: unknown;
     asOf?: string;
+    requirePaymentMethod?: boolean;
   },
 ): Promise<RegistrationEligibility> {
   const eligibility = await getRegistrationEligibility(db, input.memberId, {
     locationId: input.locationId,
     asOf: input.asOf,
+    requirePaymentMethod: input.requirePaymentMethod,
   });
   if (eligibility.exempt === 'missing') throw new CrmError(404, 'not_found', 'Not found.');
   if (eligibility.allowed) return eligibility;
