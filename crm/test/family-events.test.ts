@@ -20,6 +20,8 @@ const PARTY = '00000000-0000-4000-9000-000000000046';
 const PRIVATE = '00000000-0000-4000-9000-000000000047';
 const PAST = '00000000-0000-4000-9000-000000000048';
 const NAMED_PARTY = '00000000-0000-4000-9000-000000000049';
+const FEATURED_GALA = '00000000-0000-4000-9000-00000000004a';
+const EARLY_CLINIC = '00000000-0000-4000-9000-00000000004b';
 
 type Member = { id: string; family_id: string | null; first_name: string; last_name: string; location_id: string };
 type EventRow = Record<string, unknown> & { id: string };
@@ -36,10 +38,33 @@ function guardian(): Actor {
   };
 }
 
+function eventDay(value: unknown): string | null {
+  if (value == null || value === '') return null;
+  return String(value).slice(0, 10);
+}
+
+function sortFamilyEventRows(rows: EventRow[], sql: string): EventRow[] {
+  const featuredFirst = sql.includes('order by coalesce(featured, false) desc');
+  return rows.slice().sort((a, b) => {
+    if (featuredFirst) {
+      const af = a.featured === true ? 1 : 0;
+      const bf = b.featured === true ? 1 : 0;
+      if (af !== bf) return bf - af;
+    }
+    const as = eventDay(a.starts_on);
+    const bs = eventDay(b.starts_on);
+    if (as == null && bs != null) return 1;
+    if (bs == null && as != null) return -1;
+    if (as && bs && as !== bs) return as < bs ? -1 : 1;
+    return String(a.name || '').localeCompare(String(b.name || ''));
+  });
+}
+
 function makeMock() {
   const members = new Map<string, Member>();
   const events = new Map<string, EventRow>();
   const empty = { rows: [] as Record<string, unknown>[], rowCount: 0 };
+  let lastEventsSql = '';
 
   const query = async (text: string, params: unknown[] = []) => {
     const q = text.replace(/\s+/g, ' ').trim().toLowerCase();
@@ -49,7 +74,8 @@ function makeMock() {
       return { rows, rowCount: rows.length };
     }
     if (q.includes('from events')) {
-      const rows = [...events.values()];
+      lastEventsSql = q;
+      const rows = sortFamilyEventRows([...events.values()], q);
       return { rows, rowCount: rows.length };
     }
     throw new Error('unexpected SQL: ' + text);
@@ -59,6 +85,7 @@ function makeMock() {
   const pool = { query, connect: async () => client } as unknown as SqlPool;
   return {
     pool,
+    get lastEventsSql() { return lastEventsSql; },
     addMember(m: Member) { members.set(m.id, m); },
     addEvent(e: EventRow) { events.set(e.id, e); },
   };
@@ -87,6 +114,7 @@ function baseEvent(id: string, extra: Record<string, unknown> = {}): EventRow {
     photo_url: null,
     hidden_from_students: false,
     cancelled_at: null,
+    featured: false,
     ...extra,
   };
 }
@@ -204,4 +232,46 @@ test('family events hide unpublished, hidden, party, private-lesson, and past ro
   assert.equal(isFamilyPortalExcludedEvent({ event_type: 'party', name: 'Open gym' }), true);
   assert.equal(isFamilyPortalExcludedEvent({ event_type: 'other', name: 'Private lesson' }), true);
   assert.equal(isFamilyPortalExcludedEvent({ event_type: 'clinic', name: 'Winter clinic' }), false);
+});
+
+test('family events return featured as a boolean and pin featured rows to the top', async () => {
+  const mock = makeMock();
+  seed(mock);
+  mock.addEvent(baseEvent(EARLY_CLINIC, {
+    slug: 'early-clinic',
+    name: 'Early clinic',
+    starts_on: '2027-01-10',
+    ends_on: '2027-01-10',
+    featured: false,
+  }));
+  mock.addEvent(baseEvent(FEATURED_GALA, {
+    slug: 'lvlup-gala',
+    name: 'LVLUP Gala',
+    starts_on: '2027-03-20',
+    ends_on: '2027-03-20',
+    featured: true,
+  }));
+  mock.addEvent(baseEvent(BANNER_EVENT, {
+    slug: 'later-clinic',
+    name: 'Later clinic',
+    starts_on: '2027-02-14',
+    ends_on: '2027-02-14',
+  }));
+
+  const listed = await listFamilyEvents(
+    mock.pool,
+    guardian(),
+    new URLSearchParams('memberId=' + WAUNAKEE_KID),
+    new Date('2026-12-23T18:00:00Z'),
+  ) as { events: Array<{ id: string; featured: unknown; name: string }> };
+
+  assert.match(mock.lastEventsSql, /\bfeatured\b/);
+  assert.match(mock.lastEventsSql, /order by coalesce\(featured, false\) desc, starts_on nulls last, name/);
+  assert.deepEqual(listed.events.map(row => row.id), [FEATURED_GALA, EARLY_CLINIC, BANNER_EVENT]);
+  assert.equal(listed.events[0].featured, true);
+  assert.equal(typeof listed.events[0].featured, 'boolean');
+  assert.equal(listed.events[1].featured, false);
+  assert.equal(typeof listed.events[1].featured, 'boolean');
+  assert.equal(listed.events[2].featured, false);
+  assert.equal(typeof listed.events[2].featured, 'boolean');
 });
