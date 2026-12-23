@@ -142,6 +142,11 @@
     oneTitle: '',
     liveNote: 'Live sandbox. Charges are off.',
     liveMembers: null,
+    liveMembersState: '',
+    liveMembersError: '',
+    memberSearchHits: [],
+    memberSearchQuery: '',
+    memberSearchSeq: 0,
     liveBilling: null,
     liveShifts: null,
     signOpen: false,
@@ -631,7 +636,6 @@
       ui.liveSessions = null;
       ui.crmToday = null;
       ui.liveLeads = null;
-      ui.liveMembers = null;
       pullLive();
     }
     render();
@@ -1084,17 +1088,25 @@
     });
     var people = [];
     if (q) {
+      ensureLiveMembers();
       people = roster().filter(function (row) {
         if (!row || row.role === 'parent') return false;
-        return ((row.first || '') + ' ' + (row.last || '')).toLowerCase().indexOf(q) >= 0;
+        if (liveDesk() && !inView(memberSchoolId(row))) return false;
+        return memberMatchesQuery(row, q);
       }).slice(0, 6).map(function (row) {
-        var place = uiLib.school(row.school);
+        var names = memberNameParts(row);
+        var place = uiLib.school(memberSchoolId(row));
         return {
           kind: 'member',
           id: row.id,
-          title: row.first + ' ' + row.last,
+          title: names.name || 'Student',
           hint: (row.belt || 'Student') + (place && place.name ? ' · ' + place.name : ''),
         };
+      });
+      mergeMemberSearchHits(q).forEach(function (hit) {
+        if (people.some(function (row) { return row.id === hit.id; })) return;
+        if (people.length >= 6) return;
+        people.push(hit);
       });
     }
     var checkins = [];
@@ -1635,6 +1647,67 @@
     return liveDesk() ? roster() : uiLib.people();
   }
 
+  function memberNameParts(row) {
+    row = row || {};
+    var first = String(row.first || row.firstName || row.first_name || '').trim();
+    var last = String(row.last || row.lastName || row.last_name || '').trim();
+    if (!first && !last) {
+      var full = String(row.name || row.full_name || row.fullName || '').trim();
+      if (full) {
+        var bits = full.split(/\s+/);
+        first = bits.shift() || '';
+        last = bits.join(' ');
+      }
+    }
+    return { first: first, last: last, name: (first + ' ' + last).trim() };
+  }
+
+  function memberSchoolId(row) {
+    row = row || {};
+    return row.school || row.locationId || row.location_id || '';
+  }
+
+  function memberSearchText(row) {
+    var names = memberNameParts(row);
+    var schoolIdValue = memberSchoolId(row);
+    var place = uiLib.school(schoolIdValue);
+    return [
+      names.first,
+      names.last,
+      names.name,
+      row.familyName,
+      row.family_name,
+      row.familyLast,
+      row.guardianName,
+      row.guardian_name,
+      row.parentName,
+      place && place.name,
+      schoolIdValue,
+    ].join(' ').toLowerCase();
+  }
+
+  function memberMatchesQuery(row, query) {
+    var q = String(query || '').trim().toLowerCase();
+    if (!q) return true;
+    return memberSearchText(row).indexOf(q) >= 0;
+  }
+
+  function liveRosterPending() {
+    return liveDesk() && liveSignedIn() && ui.liveMembersState !== 'ready' && ui.liveMembersState !== 'error';
+  }
+
+  function liveRosterStatusHtml() {
+    if (!liveDesk()) return '';
+    if (!liveSignedIn()) return '<p class="empty-state"><strong>Sign in to load the live roster.</strong></p>';
+    if (ui.liveMembersState === 'error') {
+      return '<p class="empty-state" role="alert"><strong>' + esc(ui.liveMembersError || 'The live roster could not be loaded.') + '</strong></p>';
+    }
+    if (liveRosterPending() || ui.liveMembersState === 'loading' || ui.liveMembers == null) {
+      return '<p class="empty-state"><strong>Loading live students…</strong></p>';
+    }
+    return '';
+  }
+
   function applyRankView(person) {
     if (!person || !window.CrmRankEvents) return person;
     var view = window.CrmRankEvents.personView(person, store.rankLedger || { ranks: [], tournaments: [] });
@@ -1667,7 +1740,7 @@
     var sample = liveDesk() ? null : (window.CrmSampleRoster && window.CrmSampleRoster.member(id));
     var live = (ui.liveMembers || []).filter(function (row) { return row.id === id; })[0];
     var preview = liveDesk() ? null : deskPeople().filter(function (row) { return row.id === id; })[0];
-    var extra = window.CrmStudio && window.CrmStudio.lookup(id);
+    var extra = liveDesk() ? null : (window.CrmStudio && window.CrmStudio.lookup(id));
     var base = sample || live;
     if (!base && preview && extra) {
       base = Object.assign({}, preview, extra, {
@@ -1684,11 +1757,12 @@
 
   function checkinMatches() {
     var q = (ui.checkinQuery || '').trim().toLowerCase();
+    if (liveDesk()) ensureLiveMembers();
     return roster().filter(function (row) {
       if (!row || row.role === 'parent') return false;
-      if (!inView(row.school)) return false;
+      if (!inView(memberSchoolId(row))) return false;
       if (!q) return true;
-      return ((row.first || '') + ' ' + (row.last || '')).toLowerCase().indexOf(q) >= 0;
+      return memberMatchesQuery(row, q);
     });
   }
 
@@ -1942,7 +2016,9 @@
           return '<div class="card"><strong>' + esc((row.first || '') + ' ' + (row.last || '')) + '</strong><span class="meta">' + esc((row.status || '') + ' · ' + uiLib.school(row.locationId).name + (row.source ? ' · ' + row.source : '')) + '</span></div>';
         }).join('') : '<p class="empty-state"><strong>No leads in this view.</strong></p>') + '</div>' + leadPager;
     }
-    var rows = filtered();
+    if (liveDesk() && view === 'members') ensureLiveMembers();
+    var rosterStatus = (liveDesk() && view === 'members') ? liveRosterStatusHtml() : '';
+    var rows = rosterStatus ? [] : filtered();
     var title = view === 'leads' ? 'Leads' : 'Members';
     var lede = view === 'leads'
       ? 'Trials and new families. Tap the bubble for a draft. Nothing is sent.'
@@ -1951,12 +2027,12 @@
       '<label>Search<input id="people-q" placeholder="' + (liveDesk() ? 'Search members' : 'Search the sample studio') + '" value="' + esc(ui.query) + '"></label>' +
       '<div class="chips">' +
       chip('all', 'All') + chip('active', 'Active') + chip('hold', 'Hold') + chip('cancelled', 'Canceled') + chip('expired', 'Expired Card') + chip('trial', 'Tag · Trial') + (liveDesk() ? '' : chip('alex', 'Sold by Alex')) +
-      '</div><div class="stack">' + (rows.length ? rows.map(function (row) {
+      '</div><div class="stack">' + (rosterStatus || (rows.length ? rows.map(function (row) {
         var statusBit = (row.status === 'hold' || row.status === 'cancelled' || row.status === 'canceled') ? (' · ' + row.status) : '';
         var meta = esc(row.belt + ' · ' + row.tag + statusBit + ' · ' + uiLib.school(row.school).name);
         if (studio) return studio.line(studioCtx(), row, 'open', meta);
         return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(row.id) + '"><span class="avatar belt-gold">' + faceHtml(row) + '</span><span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + meta + '</span></span></button>';
-      }).join('') : '<p class="empty-state"><strong>No one in this view.</strong> Clear the search or switch the filter.</p>') + '</div>';
+      }).join('') : '<p class="empty-state"><strong>No one in this view.</strong> Clear the search or switch the filter.</p>')) + '</div>';
   }
 
   function chip(id, label) {
@@ -1966,13 +2042,17 @@
   function filtered() {
     var q = ui.query.trim().toLowerCase();
     var source = roster();
-    if (window.CrmStudio) source = window.CrmStudio.scoped(window.CrmStudio.merged(source), ui.listScope || 'all');
+    if (liveDesk()) {
+      source = source.filter(function (row) { return row && row.role !== 'parent' && inView(memberSchoolId(row)); });
+    } else if (window.CrmStudio) {
+      source = window.CrmStudio.scoped(window.CrmStudio.merged(source), ui.listScope || 'all');
+    }
     var leads = ui.peopleView === 'leads';
     return source.filter(function (row) {
       if (row.role === 'parent') return false;
       var isLead = row.status === 'lead' || row.role === 'lead' || row.tag === 'Trial';
       if (leads ? !isLead : isLead) return false;
-      if (q && (row.first + ' ' + row.last + ' ' + (row.tag || '')).toLowerCase().indexOf(q) < 0) return false;
+      if (q && !memberMatchesQuery(row, q) && String(row.tag || '').toLowerCase().indexOf(q) < 0) return false;
       if (ui.filter === 'active') return row.status === 'active' || row.status === 'past_due';
       if (ui.filter === 'hold') return row.status === 'hold';
       if (ui.filter === 'cancelled') return row.status === 'cancelled' || row.status === 'canceled';
@@ -5585,6 +5665,7 @@
     ui.moreOpen = false;
     ui.cmdOpen = false;
     ui.classOpen = opts.keepClass ? ui.classOpen : '';
+    ensureLiveMembers();
     render();
   }
 
@@ -6858,13 +6939,58 @@
   }
 
   function audStudents() {
+    if (liveDesk()) ensureLiveMembers();
     return deskPeople().filter(function (row) {
-      if (row.role === 'parent' || !inView(row.school)) return false;
-      if (ui.audSchool && ui.audSchool !== 'all' && row.school !== ui.audSchool) return false;
+      if (!row || row.role === 'parent' || !inView(memberSchoolId(row))) return false;
+      if (ui.audSchool && ui.audSchool !== 'all' && memberSchoolId(row) !== ui.audSchool) return false;
       return true;
     }).map(function (row) {
-      return { memberId: row.id, name: row.first + ' ' + row.last, locationId: row.school, program: row.program, rank: row.belt, age: row.age };
+      var names = memberNameParts(row);
+      return {
+        memberId: row.id,
+        name: names.name || 'Student',
+        locationId: memberSchoolId(row),
+        program: row.program,
+        rank: row.belt,
+        age: row.age,
+        familyName: row.familyName || row.familyLast || names.last,
+        guardianName: row.guardianName || '',
+        schoolName: (uiLib.school(memberSchoolId(row)) || {}).name || '',
+        row: row,
+      };
     });
+  }
+
+  function audStudentMatches(student, query) {
+    var q = String(query || '').trim().toLowerCase();
+    if (!q) return true;
+    if (student.row && memberMatchesQuery(student.row, q)) return true;
+    return [student.name, student.familyName, student.guardianName, student.schoolName, student.locationId]
+      .join(' ').toLowerCase().indexOf(q) >= 0;
+  }
+
+  function composePickStudents() {
+    var q = (ui.audQuery || '').trim();
+    var local = audStudents().filter(function (s) { return audStudentMatches(s, q); });
+    var seen = {};
+    local.forEach(function (s) { seen[s.memberId] = true; });
+    mergeMemberSearchHits(q).forEach(function (hit) {
+      if (seen[hit.id]) return;
+      if (ui.audSchool && ui.audSchool !== 'all' && hit.locationId !== ui.audSchool) return;
+      if (!inView(hit.locationId)) return;
+      seen[hit.id] = true;
+      local.push({
+        memberId: hit.id,
+        name: hit.title,
+        locationId: hit.locationId,
+        program: hit.program || '',
+        rank: '',
+        familyName: hit.familyName || '',
+        guardianName: '',
+        schoolName: hit.schoolName || '',
+      });
+    });
+    return local.slice(0, 12);
   }
 
   function audResolveSample() {
@@ -6876,7 +7002,7 @@
       if (ui.audRank !== 'all' && String(s.rank || '').toLowerCase().indexOf(ui.audRank) < 0) return false;
       if (ageMin != null && !isNaN(ageMin) && Number(s.age) < ageMin) return false;
       if (ageMax != null && !isNaN(ageMax) && Number(s.age) > ageMax) return false;
-      if (q && s.name.toLowerCase().indexOf(q) < 0) return false;
+      if (q && !audStudentMatches(s, q)) return false;
       return true;
     });
     var basketIds = {};
@@ -6910,10 +7036,8 @@
       }).join('') + '</select>';
     };
     var preview = ui.audPreview || audResolveSample();
-    var students = audStudents().filter(function (s) {
-      var q = (ui.audQuery || '').trim().toLowerCase();
-      return !q || s.name.toLowerCase().indexOf(q) >= 0;
-    }).slice(0, 12);
+    var students = composePickStudents();
+    var rosterStatus = liveDesk() ? liveRosterStatusHtml() : '';
     var inBasket = {};
     ui.basket.forEach(function (b) { inBasket[b.memberId] = true; });
     var pickRows = students.map(function (s) {
@@ -6975,7 +7099,7 @@
       channelToggle +
       '<section class="card msg-compose"><div class="split"><h2>Recipients · ' + n + '</h2>' + (n ? '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>' : '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>') + '</div>' +
       '<label>Search students<input id="aud-query" placeholder="Search students or families" value="' + esc(ui.audQuery) + '"></label>' +
-      '<div class="stack compose-picks">' + (pickRows || '<p class="quiet">No match.</p>') + '</div>' +
+      '<div class="stack compose-picks">' + (rosterStatus || pickRows || '<p class="quiet">No match.</p>') + '</div>' +
       recipientChips +
       segment +
       composer +
@@ -7150,10 +7274,8 @@
         return '<option value="' + esc(o[0]) + '"' + (o[0] === value ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
       }).join('') + '</select>';
     };
-    var students = audStudents().filter(function (s) {
-      var q = (ui.audQuery || '').trim().toLowerCase();
-      return !q || s.name.toLowerCase().indexOf(q) >= 0;
-    }).slice(0, 12);
+    var students = composePickStudents();
+    var rosterStatus = liveDesk() ? liveRosterStatusHtml() : '';
     var inBasket = {};
     ui.basket.forEach(function (b) { inBasket[b.memberId] = true; });
     var pickRows = students.map(function (s) {
@@ -7185,7 +7307,7 @@
       '<section class="aud-basket"><div class="split"><h2>Recipients · ' + ui.basket.length + '</h2>' + (ui.basket.length ? '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>' : '') + '</div>' +
       '<div class="basket-chips">' + basketList + '</div>' +
       '<label>Search members<input id="aud-query" placeholder="' + (liveDesk() ? 'Search members' : 'Search the sample studio') + '" value="' + esc(ui.audQuery) + '"></label>' +
-      '<div class="stack">' + (pickRows || '<p class="quiet">No match.</p>') + '</div></section>' +
+      '<div class="stack">' + (rosterStatus || pickRows || '<p class="quiet">No match.</p>') + '</div></section>' +
       '<section class="card review-compose"><h2>The ask</h2>' +
       '<div class="review-channels"><span class="meta">Channel</span><div class="chips">' + channelChips + '</div></div>' +
       '<label>Message<textarea id="review-message" rows="3" placeholder="Hi {{first}}, would you leave us a quick Google review? {{link}}">' + esc(ui.reviewMessage) + '</textarea></label>' +
@@ -8839,6 +8961,7 @@
       ui.cmdOpen = true;
       ui.cmdQuery = '';
       ui.cmdActive = 0;
+      ensureLiveMembers();
       render();
       return;
     }
@@ -10068,14 +10191,17 @@
   }
 
   function mapMember(row) {
+    row = row || {};
+    var names = memberNameParts(row);
     var status = row.status || 'active';
+    var last = names.last;
     return {
       id: row.id,
-      first: row.firstName || 'Member',
-      last: row.lastName || '',
+      first: names.first || 'Member',
+      last: last,
       role: 'student',
-      program: row.planName || 'Member',
-      programLabel: row.planName || 'Member',
+      program: row.planName || row.plan_name || 'Member',
+      programLabel: row.planName || row.plan_name || 'Member',
       belt: rankLabel(row),
       beltRank: row.beltRank || 'color',
       rankName: row.rankName || '',
@@ -10083,24 +10209,110 @@
       collarLevel: row.collarLevel || '',
       stripes: 0,
       stripesNeed: 1,
-      school: row.locationId || schoolId(),
-      plan: row.planName || 'Membership',
+      school: memberSchoolId(row) || schoolId(),
+      plan: row.planName || row.plan_name || 'Membership',
       planCents: row.amountCents || 0,
       status: status,
       tag: status === 'active' ? 'Active' : status,
       soldBy: '',
       card: row.cardExpired ? 'expired' : 'ok',
       note: '',
-      familyId: row.familyId || '',
+      familyId: row.familyId || row.family_id || '',
+      familyName: row.familyName || row.family_name || last,
+      familyLast: row.familyLast || last,
+      guardianName: row.guardianName || row.guardian_name || '',
       nextBillOn: row.nextBillOn || '',
       live: true,
     };
+  }
+
+  function mergeMemberSearchHits(query) {
+    var q = String(query || '').trim().toLowerCase();
+    if (!q || ui.memberSearchQuery !== q) return [];
+    return (ui.memberSearchHits || []).filter(function (hit) {
+      if (!hit || !hit.id) return false;
+      if (liveDesk() && !inView(hit.locationId)) return false;
+      return true;
+    }).map(function (hit) {
+      var place = uiLib.school(hit.locationId);
+      return {
+        kind: 'member',
+        id: hit.id,
+        title: hit.name || 'Student',
+        hint: (hit.rank || 'Student') + (place && place.name ? ' · ' + place.name : ''),
+        locationId: hit.locationId,
+        familyName: hit.familyName || '',
+        schoolName: place && place.name ? place.name : '',
+        program: hit.membership || '',
+      };
+    });
+  }
+
+  function pullMemberSearch(query) {
+    var q = String(query || '').trim();
+    if (!liveDesk() || !liveSignedIn() || q.length < 2) {
+      ui.memberSearchHits = [];
+      ui.memberSearchQuery = q.toLowerCase();
+      return;
+    }
+    ui.memberSearchSeq += 1;
+    var seq = ui.memberSearchSeq;
+    uiLib.api('/v1/members/search?q=' + encodeURIComponent(q) + '&limit=10').then(function (res) {
+      if (seq !== ui.memberSearchSeq) return;
+      ui.memberSearchQuery = q.toLowerCase();
+      ui.memberSearchHits = (res.ok && res.body && Array.isArray(res.body.members)) ? res.body.members : [];
+      ui.holdScroll = true;
+      var activeId = document.activeElement && document.activeElement.id;
+      render();
+      var again = activeId && document.getElementById(activeId);
+      if (again) {
+        again.focus();
+        try { again.setSelectionRange(again.value.length, again.value.length); } catch (err) { /* inputs without selection */ }
+      }
+    });
+  }
+
+  function pullLiveMembers() {
+    if (uiLib.dataMode() !== 'live' || !liveSignedIn()) return;
+    if (ui.liveMembersState !== 'ready') ui.liveMembersState = 'loading';
+    uiLib.api('/v1/members?scope=staff').then(function (res) {
+      if (res.ok && res.body && Array.isArray(res.body.members)) {
+        ui.liveMembers = res.body.members.map(mapMember);
+        ui.liveMembersState = 'ready';
+        ui.liveMembersError = '';
+        render();
+        return;
+      }
+      ui.liveMembers = [];
+      ui.liveMembersState = 'error';
+      if (res.offline) {
+        ui.liveMembersError = liveDesk()
+          ? 'The live CRM API is offline. The roster could not be loaded.'
+          : 'The API is offline. The live roster could not be loaded.';
+      } else if (res.status === 401 || res.status === 403) {
+        ui.liveMembersError = 'Sign in was not accepted for the roster. Nothing was charged.';
+        ui.liveNote = liveDesk()
+          ? 'Sign in was not accepted for the roster. Nothing was charged.'
+          : 'Sign in was not accepted for the roster. The sample studio stays. Nothing was charged.';
+      } else {
+        ui.liveMembersError = 'The live roster could not be loaded.';
+      }
+      render();
+    });
+  }
+
+  function ensureLiveMembers() {
+    if (!liveDesk() || !liveSignedIn()) return;
+    if (ui.liveMembersState === 'loading' || ui.liveMembersState === 'ready') return;
+    pullLiveMembers();
   }
 
   function pullLive() {
     if (uiLib.dataMode() !== 'live') {
       ui.liveNote = '';
       ui.liveMembers = null;
+      ui.liveMembersState = '';
+      ui.liveMembersError = '';
       ui.liveBilling = null;
       ui.liveShifts = null;
       ui.liveEvents = null;
@@ -10144,21 +10356,7 @@
         render();
       }
     });
-    var memberScope = (store.schoolScope || 'all') === 'all'
-      ? '?scope=staff'
-      : ('?scope=staff&locationId=' + encodeURIComponent(store.schoolScope || schoolId()));
-    uiLib.api('/v1/members' + memberScope).then(function (res) {
-      if (res.ok && res.body && res.body.members) {
-        ui.liveMembers = res.body.members.map(mapMember);
-        render();
-      } else if (res.status === 401 || res.status === 403) {
-        ui.liveMembers = null;
-        ui.liveNote = liveDesk()
-          ? 'Sign in was not accepted for the roster. Nothing was charged.'
-          : 'Sign in was not accepted for the roster. The sample studio stays. Nothing was charged.';
-        render();
-      }
-    });
+    pullLiveMembers();
     uiLib.api('/v1/pro-shop/orders').then(function (res) {
       if (!res.ok || !res.body || !res.body.orders) return;
       res.body.orders.forEach(function (order) {
@@ -10339,6 +10537,10 @@
       if (event.target.id === 'checkin-q') ui.checkinQuery = event.target.value;
       else { ui.cmdQuery = event.target.value; ui.cmdActive = 0; }
       ui.holdScroll = true;
+      if (event.target.id === 'cmd-q') {
+        ensureLiveMembers();
+        pullMemberSearch(ui.cmdQuery);
+      }
       render();
       var typed = document.getElementById(event.target.id);
       if (typed) { typed.focus(); typed.setSelectionRange(typed.value.length, typed.value.length); }
@@ -10357,6 +10559,10 @@
       } else {
         ui.query = event.target.value;
         if (event.target.id === 'people-q') ui.rosterPage = 1;
+        if (event.target.id === 'people-q' && liveDesk()) {
+          ensureLiveMembers();
+          pullMemberSearch(ui.query);
+        }
       }
       render();
       var box = document.getElementById(event.target.id);
@@ -10395,6 +10601,8 @@
     if (event.target.id === 'aud-query') {
       ui.audQuery = event.target.value;
       ui.holdScroll = true;
+      ensureLiveMembers();
+      pullMemberSearch(ui.audQuery);
       render();
       var ab = document.getElementById('aud-query');
       if (ab) { ab.focus(); ab.setSelectionRange(ab.value.length, ab.value.length); }
@@ -10695,7 +10903,7 @@
     if (meta && (key === 'k' || key === 'K')) {
       event.preventDefault();
       ui.cmdOpen = !ui.cmdOpen;
-      if (ui.cmdOpen) { ui.cmdQuery = ''; ui.cmdActive = 0; }
+      if (ui.cmdOpen) { ui.cmdQuery = ''; ui.cmdActive = 0; ensureLiveMembers(); }
       render();
       return;
     }
@@ -10704,6 +10912,7 @@
       ui.cmdOpen = true;
       ui.cmdQuery = '';
       ui.cmdActive = 0;
+      ensureLiveMembers();
       render();
       return;
     }
