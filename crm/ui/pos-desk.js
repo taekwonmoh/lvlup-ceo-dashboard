@@ -177,9 +177,50 @@
 
   function gymdeskCatalog(rows) {
     var list = Array.isArray(rows) ? rows : [];
-    var imported = list.filter(function (item) { return item && item.gymdeskProductId; });
-    if (imported.length) return imported;
-    return list.filter(function (item) { return item && !SEED_SKUS[item.sku]; });
+    return list.filter(function (item) {
+      if (!item) return false;
+      if (SEED_SKUS[item.sku] && !item.gymdeskProductId) return false;
+      return true;
+    });
+  }
+
+  var STANDARD_CATEGORIES = ['Uniforms', 'Apparel', 'Weapons', 'Training & Sparring', 'Gear Bags', 'Accessories & Gifts', 'Gift Cards'];
+  var KEEP_CATEGORY = '__keep__';
+
+  function sanitizeSku(raw, fallbackName) {
+    var source = String(raw == null ? '' : raw).trim() || String(fallbackName || '').trim();
+    var sku = source.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    if (sku.length > 40) sku = sku.slice(0, 40).replace(/-+$/g, '');
+    if (sku.length < 3) sku = ('item-' + sku).replace(/-+$/g, '').slice(0, 40);
+    return sku;
+  }
+
+  function categoryChoices(current) {
+    var seen = {};
+    var out = [];
+    function add(cat) {
+      var name = String(cat || '').trim();
+      if (!name || seen[name]) return;
+      seen[name] = true;
+      out.push(name);
+    }
+    STANDARD_CATEGORIES.forEach(add);
+    books().forEach(function (item) { add(item && item.category); });
+    add(current);
+    return out;
+  }
+
+  function mergedVariants(existing, size, color, rank) {
+    var list = Array.isArray(existing) ? existing.slice() : [];
+    if (!(size || color || rank)) return list;
+    var first = list[0];
+    var label = [size, rank].filter(Boolean).join(' ') || variantLabel(first) || 'One size';
+    var variant = { label: label };
+    if (size) variant.size = size;
+    if (color) variant.color = color;
+    if (rank) variant.rank = rank;
+    if (!list.length) return [variant];
+    return [variant].concat(list.slice(1));
   }
 
   function books() {
@@ -194,7 +235,7 @@
 
   function thumbHtml(item, esc) {
     var src = photoSrc(item);
-    if (src) return '<img class="pos-thumb" alt="" src="' + esc(src) + '">';
+    if (src) return '<img class="pos-thumb" alt="" src="' + esc(src) + '" onerror="this.replaceWith(Object.assign(document.createElement(\'span\'),{className:\'pos-thumb pos-thumb-fallback\'}))">';
     return '<span class="pos-thumb pos-thumb-fallback" aria-hidden="true"></span>';
   }
 
@@ -668,20 +709,31 @@
     function brand(v, label) {
       return '<option value="' + v + '"' + (f.brand === v ? ' selected' : '') + '>' + esc(label) + '</option>';
     }
-    var categories = ['Uniforms', 'Apparel', 'Weapons', 'Training & Sparring', 'Gear Bags', 'Accessories & Gifts', 'Gift Cards'];
+    var categories = categoryChoices(f.category);
+    var photo = String(f.photoUrl || '').trim();
+    var photoOk = /^https?:\/\//i.test(photo);
+    var extraVariants = (f.variants || []).slice(1).map(variantLabel).filter(Boolean);
+    var categoryOptions = (f.id ? '<option value="' + KEEP_CATEGORY + '">Keep current category</option>' : '') +
+      categories.map(function (c) {
+        return '<option value="' + esc(c) + '"' + (f.category === c ? ' selected' : '') + '>' + esc(c) + '</option>';
+      }).join('');
     return '<form class="card inv-form"><h3>' + (f.id ? 'Edit item' : 'New item') + '</h3>' +
       '<label>Name<input id="pos-item-name" value="' + esc(f.name || '') + '" autocomplete="off"></label>' +
-      (f.id ? '' : '<label>SKU<input id="pos-item-sku" value="' + esc(f.sku || '') + '" placeholder="lvlup-tee" autocomplete="off"></label>') +
+      (f.id ? '' : '<label>SKU<input id="pos-item-sku" value="' + esc(f.sku || '') + '" placeholder="Leave blank to make one from the name" autocomplete="off"></label>') +
+      '<label>Description<input id="pos-item-description" value="' + esc(f.description || '') + '" placeholder="Short description" autocomplete="off"></label>' +
       '<div class="inv-grid"><label>Brand<select id="pos-item-brand">' + brand('lvlup', 'LVLUP') + brand('goninja', 'Go Ninja') + brand('shared', 'Shared') + '</select></label>' +
-      '<label>Category<select id="pos-item-category">' + categories.map(function (c) {
-        return '<option' + (f.category === c ? ' selected' : '') + '>' + esc(c) + '</option>';
-      }).join('') + '</select></label></div>' +
+      '<label>Category<select id="pos-item-category">' + categoryOptions + '</select></label></div>' +
+      '<label>Photo URL<input id="pos-item-photo" value="' + esc(photo) + '" placeholder="https://" autocomplete="off"></label>' +
+      '<div class="pos-photo-preview" id="pos-item-photo-preview">' +
+      (photoOk ? '<img class="pos-thumb" alt="" src="' + esc(photo) + '" onerror="this.replaceWith(Object.assign(document.createElement(\'span\'),{className:\'pos-thumb pos-thumb-fallback\'}))">' : '<span class="pos-thumb pos-thumb-fallback" aria-hidden="true"></span>') +
+      '<span class="meta">Optional photo. Leave blank to keep the current picture on edit.</span></div>' +
       '<div class="inv-grid"><label>Price, dollars<input id="pos-item-price" inputmode="decimal" value="' + esc(f.priceDollars || '') + '" placeholder="22.00"></label>' +
       '<label>Cost, dollars<input id="pos-item-cost" inputmode="decimal" value="' + esc(f.costDollars || '') + '" placeholder="Blank if unknown"></label>' +
       '<label>Low at<input id="pos-item-low" inputmode="numeric" value="' + esc(f.lowStockAt == null ? '5' : f.lowStockAt) + '"></label></div>' +
       '<div class="inv-grid"><label>Size<input id="pos-item-size" value="' + esc(f.size || '') + '" placeholder="YM" autocomplete="off"></label>' +
       '<label>Color<input id="pos-item-color" value="' + esc(f.color || '') + '" placeholder="#1e3a8a" autocomplete="off"></label>' +
       '<label>Belt rank<input id="pos-item-rank" value="' + esc(f.rank || '') + '" placeholder="Yellow" autocomplete="off"></label></div>' +
+      (extraVariants.length ? '<p class="meta">Other sizes stay on this item: ' + esc(extraVariants.join(', ')) + '</p>' : '') +
       '<div class="event-actions"><button type="button" class="big primary" data-act="pos-item-save">' + (f.id ? 'Save item' : 'Add item') + '</button>' +
       '<button type="button" class="big" data-act="pos-item-cancel">Cancel</button></div>' +
       '<p class="meta">Preview saves stay on this device. Live mode posts /v1/shop/inventory. Nothing is charged.</p></form>';
@@ -917,6 +969,7 @@
       locations: Array.isArray(row.locations) ? row.locations : [],
       photoUrl: row.photoUrl || row.photo_url || '',
       gymdeskProductId: row.gymdeskProductId || row.gymdesk_product_id || '',
+      fulfillmentModes: Array.isArray(row.fulfillmentModes) ? row.fulfillmentModes : ['studio_pickup'],
     };
   }
 
@@ -1071,9 +1124,14 @@
 
   function saveItem(ctx) {
     var name = readValue('pos-item-name').trim();
-    var sku = itemForm && itemForm.id ? itemForm.sku : readValue('pos-item-sku').trim().toLowerCase();
+    var sku = itemForm && itemForm.id ? itemForm.sku : sanitizeSku(readValue('pos-item-sku'), name);
     var brand = readValue('pos-item-brand') || 'lvlup';
-    var category = readValue('pos-item-category') || 'Apparel';
+    var pickedCategory = readValue('pos-item-category');
+    var category = (!pickedCategory || pickedCategory === KEEP_CATEGORY)
+      ? ((itemForm && itemForm.category) || 'Apparel')
+      : pickedCategory;
+    var description = readValue('pos-item-description').trim() || (itemForm && itemForm.description) || name;
+    var photoUrl = readValue('pos-item-photo').trim();
     var priceCents = dollarsToCents(readValue('pos-item-price'));
     var costRaw = readValue('pos-item-cost').trim();
     var costCents = costRaw ? dollarsToCents(costRaw) : null;
@@ -1086,21 +1144,21 @@
       toast(ctx, 'bad', 'SKU must be 3–40 lowercase letters, numbers, or hyphens.');
       return;
     }
+    if (photoUrl && !/^https?:\/\//i.test(photoUrl)) {
+      toast(ctx, 'bad', 'Photo must be an http(s) URL.');
+      return;
+    }
     if (priceCents == null) { toast(ctx, 'bad', 'Enter a price in dollars.'); return; }
     if (costRaw && costCents == null) { toast(ctx, 'bad', 'Enter a cost in dollars, or leave it blank.'); return; }
-    var variant = null;
-    if (size || color || rank) {
-      var label = [size, rank].filter(Boolean).join(' ') || 'One size';
-      variant = { label: label };
-      if (size) variant.size = size;
-      if (color) variant.color = color;
-      if (rank) variant.rank = rank;
-    }
+    var variants = mergedVariants(itemForm && itemForm.variants, size, color, rank);
     var payload = {
       name: name, brand: brand, category: category, priceCents: priceCents, lowStockAt: lowStockAt,
-      description: name, fulfillmentModes: ['studio_pickup'],
-      variants: variant ? [variant] : [],
+      description: description, fulfillmentModes: (itemForm && itemForm.fulfillmentModes) || ['studio_pickup'],
+      variants: variants,
     };
+    if (photoUrl) payload.photoUrl = photoUrl;
+    else if (!(itemForm && itemForm.id)) payload.photoUrl = null;
+    if (itemForm && itemForm.id && itemForm.stockQty !== undefined) payload.stockQty = itemForm.stockQty;
     if (costRaw) payload.costCents = costCents;
     function localSave(id) {
       var next = cloneItems(books());
@@ -1109,17 +1167,17 @@
         existing.name = name;
         existing.brand = brand;
         existing.category = category;
+        existing.description = description;
         existing.priceCents = priceCents;
         existing.costCents = costRaw ? costCents : existing.costCents;
         existing.lowStockAt = lowStockAt;
-        if (variant) existing.variants = [variant].concat(existing.variants || []).filter(function (row, index, list) {
-          return list.findIndex(function (other) { return variantLabel(other) === variantLabel(row); }) === index;
-        });
+        existing.photoUrl = photoUrl || existing.photoUrl || '';
+        existing.variants = variants.length ? variants : (existing.variants || []);
       } else {
         next.unshift({
           id: id || ('pos-' + Date.now()), sku: sku, name: name, brand: brand, category: category,
-          description: name, priceCents: priceCents, costCents: costRaw ? costCents : null,
-          lowStockAt: lowStockAt, variants: variant ? [variant] : [], stockQty: 0, locations: [],
+          description: description, priceCents: priceCents, costCents: costRaw ? costCents : null,
+          lowStockAt: lowStockAt, variants: variants, stockQty: 0, locations: [], photoUrl: photoUrl || '',
         });
       }
       commitBooks(next);
@@ -1135,9 +1193,9 @@
     ctx.api('/v1/shop/inventory', { method: 'POST', body: payload }).then(function (res) {
       if (res && (res.ok || res.status === 201) && res.body && res.body.item) {
         var saved = normalizeLive(res.body.item);
-        var next = cloneItems(books()).filter(function (row) { return row.id !== saved.id; });
+        var next = (liveItems || []).filter(function (row) { return row.id !== saved.id; }).map(function (row) { return row; });
         next.unshift(saved);
-        commitBooks(next);
+        liveItems = next;
         itemForm = null;
         toast(ctx, 'ok', 'Saved to the catalog. Nothing was charged.');
       } else if (res && res.demo) {
@@ -1210,6 +1268,18 @@
     if (id === 'pos-member-q') { memberQuery = event.target.value; return true; }
     if (id === 'pos-inv-q') { invQuery = event.target.value; return true; }
     if (id === 'pos-promo') { promoCode = event.target.value; return true; }
+    if (id === 'pos-item-photo') {
+      if (itemForm) itemForm.photoUrl = event.target.value;
+      var preview = typeof document !== 'undefined' ? document.getElementById('pos-item-photo-preview') : null;
+      if (preview) {
+        var url = String(event.target.value || '').trim();
+        var safe = url.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        preview.innerHTML = /^https?:\/\//i.test(url)
+          ? '<img class="pos-thumb" alt="" src="' + safe + '" onerror="this.replaceWith(Object.assign(document.createElement(\'span\'),{className:\'pos-thumb pos-thumb-fallback\'}))"><span class="meta">Optional photo. Leave blank to keep the current picture on edit.</span>'
+          : '<span class="pos-thumb pos-thumb-fallback" aria-hidden="true"></span><span class="meta">Optional photo. Leave blank to keep the current picture on edit.</span>';
+      }
+      return false;
+    }
     if (event.target && event.target.getAttribute && event.target.getAttribute('data-act') === 'pos-desk-one') {
       setDeskStatus([event.target.getAttribute('data-id')], event.target.value);
       return true;
@@ -1272,7 +1342,7 @@
     }
     if (act === 'pos-inv-filter') { invFilter = el.getAttribute('data-id') || 'all'; if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-new') {
-      itemForm = { brand: 'lvlup', category: 'Apparel', lowStockAt: 5, priceDollars: '', costDollars: '' };
+      itemForm = { brand: 'lvlup', category: 'Apparel', lowStockAt: 5, priceDollars: '', costDollars: '', description: '', photoUrl: '', variants: [], fulfillmentModes: ['studio_pickup'] };
       adjustForm = null;
       view = 'inventory';
       if (ctx && ctx.render) ctx.render();
@@ -1284,9 +1354,11 @@
       var first = (edit.variants || [])[0] || {};
       itemForm = {
         id: edit.id, sku: edit.sku, name: edit.name, brand: edit.brand, category: edit.category,
+        description: edit.description || '', photoUrl: edit.photoUrl || edit.photo_url || '',
         priceDollars: (edit.priceCents / 100).toFixed(2),
         costDollars: edit.costCents == null ? '' : (edit.costCents / 100).toFixed(2),
         lowStockAt: edit.lowStockAt, size: first.size || '', color: first.color || '', rank: first.rank || '',
+        variants: edit.variants || [], stockQty: edit.stockQty, fulfillmentModes: edit.fulfillmentModes || ['studio_pickup'],
       };
       view = 'inventory';
       if (ctx && ctx.render) ctx.render();
@@ -1377,5 +1449,8 @@
     applyStockMove: applyStockMove,
     sampleItems: sampleItems,
     locationStatus: locationStatus,
+    gymdeskCatalog: gymdeskCatalog,
+    sanitizeSku: sanitizeSku,
+    categoryChoices: categoryChoices,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

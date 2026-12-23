@@ -392,7 +392,7 @@ async function listItems(pool: SqlPool) {
   return {
     status: 200,
     body: {
-      items: rows.rows.map(presentItem),
+      items: rows.rows.filter(row => !isStaffOnlyCatalogItem(row.name, row.category)).map(presentItem),
       shippingCents: PRO_SHOP_SHIPPING_CENTS,
       charges: false,
       preview: true,
@@ -951,33 +951,58 @@ async function readItemCosts(pool: SqlPool): Promise<Map<string, number | null>>
   return map;
 }
 
-/** Which storefront bucket an item lands in; off-list categories fall to the catch-all. */
-function storefrontBucket(category: unknown): MemberCategory {
-  return (STOREFRONT_CATEGORIES as readonly string[]).includes(String(category))
-    ? (category as MemberCategory)
-    : STOREFRONT_FALLBACK;
+/** Staff-only catalog rows: a name or category that starts with `x-` stays off the member shop. */
+export function isStaffOnlyCatalogItem(name: unknown, category: unknown): boolean {
+  return /^x-/i.test(String(name ?? '').trim()) || /^x-/i.test(String(category ?? '').trim());
 }
 
-/** Public member storefront: active items grouped into the 7 categories, in nav order. */
+/** Lowercase slug SKU. Blank input uses the product name. Spaces and caps become a valid SKU. */
+export function sanitizeShopSku(raw: unknown, fallbackName = ''): string {
+  const source = String(raw ?? '').trim() || String(fallbackName || '').trim();
+  let sku = source.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  if (sku.length > 40) sku = sku.slice(0, 40).replace(/-+$/g, '');
+  if (sku.length < 3) sku = ('item-' + sku).replace(/-+$/g, '').slice(0, 40);
+  if (!/^[a-z0-9-]{3,40}$/.test(sku)) {
+    throw new CrmError(400, 'bad_sku', 'SKU must be 3–40 chars of a–z, 0–9, and dashes.');
+  }
+  return sku;
+}
+
+function hasOwn(body: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(body, key);
+}
+
+function cleanCategory(raw: unknown): string {
+  const category = String(raw ?? '').trim();
+  if (!category || category.length > 80 || /(tel|sms):/i.test(category)) {
+    throw new CrmError(400, 'bad_category', 'Pick a category.');
+  }
+  return category;
+}
+
+/** Public member storefront: active items grouped by the stored category, GymDesk names kept. */
 async function readCatalog(pool: SqlPool) {
   const rows = await pool.query(
     `select ${CATALOG_COLS} from pro_shop_items where active = true order by sort_order, name`,
   );
-  const byCat = new Map<MemberCategory, ReturnType<typeof presentCatalogItem>[]>();
+  const byCat = new Map<string, ReturnType<typeof presentCatalogItem>[]>();
   for (const row of rows.rows) {
+    if (isStaffOnlyCatalogItem(row.name, row.category)) continue;
     const item = presentCatalogItem(row);
-    const bucket = storefrontBucket(item.category);
+    const bucket = String(item.category || STOREFRONT_FALLBACK);
     if (!byCat.has(bucket)) byCat.set(bucket, []);
     byCat.get(bucket)!.push(item);
   }
-  const groups = STOREFRONT_CATEGORIES
+  const extras = [...byCat.keys()].filter(cat => !(STOREFRONT_CATEGORIES as readonly string[]).includes(cat));
+  const order = [...STOREFRONT_CATEGORIES, ...extras];
+  const groups = order
     .filter(cat => byCat.has(cat))
     .map(cat => ({ category: cat, items: byCat.get(cat)! }));
   const itemCount = groups.reduce((sum, g) => sum + g.items.length, 0);
   return {
     status: 200,
     body: {
-      categories: [...STOREFRONT_CATEGORIES],
+      categories: [...STOREFRONT_CATEGORIES, ...extras],
       groups,
       itemCount,
       shippingCents: PRO_SHOP_SHIPPING_CENTS,
@@ -1110,28 +1135,44 @@ async function upsertInventoryItem(pool: SqlPool, actor: Actor, body: Record<str
   }
   const brand = String(body.brand || 'shared').trim().toLowerCase();
   if (!['lvlup', 'goninja', 'shared'].includes(brand)) throw new CrmError(400, 'bad_brand', 'Brand must be lvlup, goninja, or shared.');
-  const category = String(body.category || '').trim();
-  if (!(STOREFRONT_CATEGORIES as readonly string[]).includes(category)) {
-    throw new CrmError(400, 'bad_category', 'Pick one of the storefront categories.');
-  }
-  const description = String(body.description || name).trim();
-  if (description.length < 1 || description.length > 400 || /(tel|sms):/i.test(description)) {
-    throw new CrmError(400, 'bad_description', 'Add a short description (1–400 characters).');
-  }
   const priceRaw = Number(body.priceCents);
   if (!Number.isInteger(priceRaw) || priceRaw < 0) throw new CrmError(400, 'bad_price', 'Price (in cents) must be a whole number, 0 or more.');
-  const modes = cleanModes(body.fulfillmentModes);
-  const variants = cleanVariants(body.variants);
-  const photoUrl = cleanPhotoUrl(body.photoUrl);
-  const stockQty = cleanStock(body.stockQty);
-  const lowStockAt = body.lowStockAt == null || body.lowStockAt === '' ? 5 : cleanStock(body.lowStockAt);
   const hasCost = Object.prototype.hasOwnProperty.call(body, 'costCents');
   const costCents = hasCost ? cleanCost(body.costCents) : null;
 
   const idRaw = body.id == null || body.id === '' ? null : String(body.id);
   if (idRaw) {
     assertUuid(idRaw);
-    const params: unknown[] = [idRaw, name, brand, category, description, priceRaw, modes, JSON.stringify(variants), photoUrl, stockQty, lowStockAt, body.active === false ? false : true];
+    const found = await pool.query(`select ${CATALOG_COLS} from pro_shop_items where id = $1`, [idRaw]);
+    if (!found.rows[0]) throw new CrmError(404, 'not_found', 'Not found.');
+    const prior = found.rows[0] as Record<string, unknown>;
+    const category = hasOwn(body, 'category') && String(body.category ?? '').trim()
+      ? cleanCategory(body.category)
+      : String(prior.category || '');
+    if (!category) throw new CrmError(400, 'bad_category', 'Pick a category.');
+    const description = hasOwn(body, 'description')
+      ? String(body.description || name).trim()
+      : String(prior.description || name).trim();
+    if (description.length < 1 || description.length > 400 || /(tel|sms):/i.test(description)) {
+      throw new CrmError(400, 'bad_description', 'Add a short description (1–400 characters).');
+    }
+    const modes = hasOwn(body, 'fulfillmentModes') || hasOwn(body, 'fulfillment_modes')
+      ? cleanModes(body.fulfillmentModes ?? body.fulfillment_modes)
+      : (Array.isArray(prior.fulfillment_modes) ? (prior.fulfillment_modes as string[]) : ['studio_pickup']);
+    const variants = hasOwn(body, 'variants')
+      ? cleanVariants(body.variants)
+      : (Array.isArray(prior.variants) ? cleanVariants(prior.variants) : []);
+    const photoUrl = hasOwn(body, 'photoUrl') || hasOwn(body, 'photo_url')
+      ? cleanPhotoUrl(body.photoUrl ?? body.photo_url)
+      : ((prior.photo_url as string | null) ?? null);
+    const stockQty = hasOwn(body, 'stockQty') || hasOwn(body, 'stock_qty')
+      ? cleanStock(body.stockQty ?? body.stock_qty)
+      : ((prior.stock_qty as number | null) ?? null);
+    const lowStockAt = hasOwn(body, 'lowStockAt')
+      ? (body.lowStockAt == null || body.lowStockAt === '' ? 5 : cleanStock(body.lowStockAt))
+      : (prior.low_stock_at == null ? 5 : Number(prior.low_stock_at));
+    const active = hasOwn(body, 'active') ? body.active !== false : prior.active !== false;
+    const params: unknown[] = [idRaw, name, brand, category, description, priceRaw, modes, JSON.stringify(variants), photoUrl, stockQty, lowStockAt, active];
     if (hasCost) params.push(costCents);
     let updated;
     try {
@@ -1156,8 +1197,17 @@ async function upsertInventoryItem(pool: SqlPool, actor: Actor, body: Record<str
     return { status: 200, body: { item, charges: false, preview: true } };
   }
 
-  const sku = String(body.sku || '').trim().toLowerCase();
-  if (!/^[a-z0-9-]{3,40}$/.test(sku)) throw new CrmError(400, 'bad_sku', 'SKU must be 3–40 chars of a–z, 0–9, and dashes.');
+  const category = cleanCategory(body.category);
+  const description = String(body.description || name).trim();
+  if (description.length < 1 || description.length > 400 || /(tel|sms):/i.test(description)) {
+    throw new CrmError(400, 'bad_description', 'Add a short description (1–400 characters).');
+  }
+  const modes = cleanModes(body.fulfillmentModes);
+  const variants = cleanVariants(body.variants);
+  const photoUrl = cleanPhotoUrl(body.photoUrl ?? body.photo_url);
+  const stockQty = cleanStock(body.stockQty ?? body.stock_qty);
+  const lowStockAt = body.lowStockAt == null || body.lowStockAt === '' ? 5 : cleanStock(body.lowStockAt);
+  const sku = sanitizeShopSku(body.sku, name);
   const insertParams: unknown[] = [sku, name, brand, category, description, priceRaw, modes, JSON.stringify(variants), photoUrl, stockQty, lowStockAt];
   if (hasCost) insertParams.push(costCents);
   let inserted;

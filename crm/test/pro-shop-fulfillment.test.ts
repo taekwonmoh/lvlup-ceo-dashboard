@@ -602,6 +602,10 @@ function makeItemStore(seed: Partial<ItemRow>[] = []) {
     if (q.includes('select') && q.includes('from pro_shop_items') && q.includes('where active = true')) {
       return { rows: items.filter(i => i.active).sort((a, b) => a.sort_order - b.sort_order), rowCount: 0 };
     }
+    if (q.includes('select') && q.includes('from pro_shop_items') && q.includes('where id = $1')) {
+      const row = items.find(i => i.id === String(params[0]));
+      return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
+    }
     if (q.includes('select') && q.includes('from pro_shop_items') && q.includes('order by active desc')) {
       return { rows: [...items].sort((a, b) => Number(b.active) - Number(a.active) || a.sort_order - b.sort_order), rowCount: 0 };
     }
@@ -734,10 +738,13 @@ test('inventory add validates and inserts; a card/phone field is refused before 
   assert.equal((created.body as any).charges, false);
   assert.equal(store.items.length, 1);
 
-  // Bad category / price / brand are refused.
-  await assert.rejects(saveItem(store.pool, staff, { sku: 'x-bad', name: 'X', brand: 'lvlup', category: 'Nope', description: 'd', priceCents: 100, fulfillmentModes: ['studio_pickup'] }), (e: unknown) => e instanceof CrmError && e.code === 'bad_category');
+  // Empty category / bad price are refused. GymDesk category names and spaced SKUs are accepted.
+  await assert.rejects(saveItem(store.pool, staff, { sku: 'x-bad', name: 'X', brand: 'lvlup', category: '', description: 'd', priceCents: 100, fulfillmentModes: ['studio_pickup'] }), (e: unknown) => e instanceof CrmError && e.code === 'bad_category');
   await assert.rejects(saveItem(store.pool, staff, { sku: 'x-bad', name: 'X', brand: 'lvlup', category: 'Apparel', description: 'd', priceCents: -1, fulfillmentModes: ['studio_pickup'] }), (e: unknown) => e instanceof CrmError && e.code === 'bad_price');
-  await assert.rejects(saveItem(store.pool, staff, { sku: 'BAD SKU', name: 'X', brand: 'lvlup', category: 'Apparel', description: 'd', priceCents: 100, fulfillmentModes: ['studio_pickup'] }), (e: unknown) => e instanceof CrmError && e.code === 'bad_sku');
+  const spaced = await saveItem(store.pool, staff, { sku: 'BAD SKU', name: 'Xylo Pad', brand: 'lvlup', category: 'Training Equipment', description: 'd', priceCents: 100, fulfillmentModes: ['studio_pickup'] });
+  assert.equal(spaced.status, 201);
+  assert.equal((spaced.body as any).item.sku, 'bad-sku');
+  assert.equal((spaced.body as any).item.category, 'Training Equipment');
 
   // A card-shaped field (by NAME) and a phone field are refused — no new rows.
   const before = store.items.length;

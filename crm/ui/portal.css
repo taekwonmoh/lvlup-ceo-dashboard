@@ -4213,6 +4213,16 @@ body[data-app="staff"] .pos-inv-item { display: flex; align-items: center; gap: 
 .pos-thumb-fallback {
   background: #f3f4f6 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' fill='none' stroke='%236b7280' stroke-width='1.8'%3E%3Crect x='4' y='7' width='16' height='12' rx='2'/%3E%3Cpath d='M8 7V6a4 4 0 0 1 8 0v1'/%3E%3C/svg%3E") center / 22px no-repeat;
 }
+.pos-photo-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0 4px;
+}
+.pos-photo-preview .pos-thumb {
+  width: 64px;
+  height: 64px;
+}
 @media (max-width: 960px) {
   body[data-app="staff"] .desk-main { padding-bottom: calc(132px + env(safe-area-inset-bottom, 0px)); }
 }
