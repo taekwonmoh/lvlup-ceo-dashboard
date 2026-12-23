@@ -1504,6 +1504,12 @@
   }
 
   function partyTeaser() {
+    if (liveDesk()) {
+      var live = (ui.liveParties || []).filter(function (row) { return inView(row.locationId); });
+      if (!live.length) return '';
+      var firstLive = live[0];
+      return '<button type="button" class="card party-card" data-act="party-list"><strong>Parties</strong><span>' + live.length + ' booked</span><span class="meta">' + esc(firstLive.childName || 'Birthday') + ' · ' + esc(firstLive.when || '') + '</span></button>';
+    }
     var lib = window.CrmParties;
     if (!lib) return '';
     var groups = lib.staffGroups(new Date(), inView);
@@ -3043,6 +3049,13 @@
   }
 
   function nextClassFor(who) {
+    if (liveDesk()) {
+      var liveRows = (ui.liveSessions || []).filter(function (cls) {
+        return cls.locationId === who.school && cls.date >= store.today;
+      });
+      liveRows.sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); });
+      return liveRows[0] || null;
+    }
     var monday = rules.mondayOf(store.today);
     var rows = rules.classesForWeek(monday).concat(store.duplicated || []).filter(function (cls) {
       return rules.classFits(who, cls) && cls.date >= store.today && rules.seatsLeft(cls, store.bookings) > 0;
@@ -5941,6 +5954,11 @@
     pullLiveToday();
     pullLiveSessions();
     pullLiveLeads();
+    uiLib.api('/v1/parties/bookings').then(function (res) {
+      ui.liveParties = (res && res.ok && res.body && Array.isArray(res.body.bookings)) ? res.body.bookings : [];
+      ui.partyLiveLoaded = true;
+      render();
+    });
   }
 
   function pullHq() {
