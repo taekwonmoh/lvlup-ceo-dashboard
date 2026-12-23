@@ -12,6 +12,7 @@
  */
 import { createHash } from 'node:crypto';
 import { staffBlackBeltCard } from './black-belt-progression.ts';
+import { assertBlackBeltVisible, enrichBlackBeltCard } from './black-belt-tracker.ts';
 import { CrmError } from './errors.ts';
 import { findCardPayload } from './card-guard.ts';
 import { parseGymdeskRankLine } from './gymdesk-rank-line.ts';
@@ -19,7 +20,7 @@ import { parseTable } from './gymdesk.ts';
 import { saveRankLabelMap, type RankMapRow } from './gymdesk-rank-map.ts';
 import { ALIASES, aliasKey, programByCode, rankById, resolveRank, type RankDef } from './ranks.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
-import { canSeeLocation, type Actor } from './auth.ts';
+import { type Actor } from './auth.ts';
 
 export const RANK_REFRESH_SOURCE = 'gymdesk_refresh';
 export const RANK_REFRESH_TEST_REF = 'fzsnmkcayqhwsvicwppb';
@@ -572,26 +573,11 @@ export async function handleBlackBeltCard(input: {
   pool: Sql;
 }): Promise<{ status: number; body: unknown }> {
   if (!input.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
-  if (input.actor.role !== 'admin' && input.actor.role !== 'staff') {
-    throw new CrmError(403, 'forbidden', 'Staff only.');
-  }
   const id = assertUuid(input.memberId);
-  let member: { rows: Record<string, unknown>[]; rowCount: number | null };
+  await assertBlackBeltVisible(input.pool, input.actor, id);
   try {
-    member = await input.pool.query(
-      `select id::text as id, location_id from members where id = $1`,
-      [id],
-    );
-  } catch (err) {
-    throw err;
-  }
-  if (!member.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
-  const locationId = String(member.rows[0].location_id || '');
-  if (input.actor.role !== 'admin' && !canSeeLocation(input.actor, locationId)) {
-    throw new CrmError(404, 'not_found', 'Not found.');
-  }
-  try {
-    const blackBelt = await staffBlackBeltCard(input.pool, id);
+    const card = await staffBlackBeltCard(input.pool, id);
+    const blackBelt = await enrichBlackBeltCard(input.pool, id, card);
     return { status: 200, body: { memberId: id, blackBelt } };
   } catch (err) {
     const code = (err as { code?: string }).code;

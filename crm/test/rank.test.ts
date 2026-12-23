@@ -173,6 +173,7 @@ function makeMock() {
     }
     if (q.includes('from member_rank_events')) return empty;
     if (q.includes('from legacy_progress')) return empty;
+    if (q.includes('from black_belt_progress') || q.includes('from black_belt')) return empty;
     if (q.startsWith('select') && q.includes('from members where id =')) {
       const m = members.get(String(params[0]));
       return m ? { rows: [{ id: params[0], family_id: m.family_id, location_id: m.location_id }], rowCount: 1 } : empty;
@@ -429,9 +430,10 @@ test('getMemberRank: staff in-school may read; a member with no belt gets an emp
   assert.equal((shell.body as any).rankName, null);
   assert.equal((shell.body as any).beltRank, null);
   assert.notEqual((shell.body as any).rankName, 'White');
-  // a member cannot read another member
+  // a member cannot read another family's student
+  db.addMember(OTHER, 'fam2', 'waunakee');
   await assert.rejects(
-    () => getMemberRank(db.pool, memberActor(OTHER), MEMBER),
+    () => getMemberRank(db.pool, { ...memberActor(OTHER), familyIds: ['fam2'] }, MEMBER),
     (e: unknown) => e instanceof CrmError && e.status === 404,
   );
 });

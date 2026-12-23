@@ -83,6 +83,16 @@ CRM_TEST_DATABASE_URL='postgresql://...@db.fzsnmkcayqhwsvicwppb.supabase.co:5432
 
 `--firebase-url https://lvlup-members-app-default-rtdb.firebaseio.com` reads with GET. Put the database secret in `FIREBASE_DATABASE_SECRET`, not in the command. `--commit` upserts progress by `source_key`, inserts a midterm by `entry_hash`, clears `superseded_at` if that hash returns, and sets `superseded_at` when a hash leaves the snapshot. A second night with the same snapshot inserts nothing new. Staff read `GET /v1/members/<uuid>/black-belt` (points and the last midterm). That read is not behind the refresh flag.
 
+Migration 163 adds `classes_done`, `approved`, `tag`, and `test_date` on `black_belt_progress`, plus `black_belt_tournaments`. Staff add, edit, and supersede midterms from the live CRM card. A family login can add or supersede a tournament and can update Red / Black stripes, classes, and registered. A family login cannot set approved, rank, tag, test date, or midterms. Degree targets stay 36 / 75 / 115, with 36 / 70 / 100 grandfathering.
+
+```
+node --experimental-strip-types scripts/sync-firebase-black-belt-extras.mjs \
+  --project-ref fzsnmkcayqhwsvicwppb \
+  --snapshot students.json
+```
+
+`--bb-board` reads `https://lvlupma.com/api/bb-board`. The script is dry-run unless `--apply` is passed. The printed report is counts only.
+
 A fixture dry-run (no database, no Firebase) reports the new reason beside the existing review reasons. Five nodes linked: a blank school at Waunakee, Heather Lee Nilles and Mario Sanchez at Verona, Emily Smith to Em Smith, and Andy Roszkowski to Andrew Roszkowski. Two archived nodes, including one with a GymDesk id, are `skipped_archived` and are absent from `review`.
 
 ```json

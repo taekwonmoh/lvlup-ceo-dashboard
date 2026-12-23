@@ -42,6 +42,7 @@ import { handlePlatform, isAuthedPlatformPath, isPublicPlatformPath } from '../.
 import type { StagingHold, StagingWaiver } from '../../src/import-job.ts';
 import { handleRankRefresh, handleBlackBeltCard, isRankRefreshPath, isBlackBeltPath } from '../../src/rank-refresh.ts';
 import { handleBlackBeltList, isBlackBeltListPath } from '../../src/black-belt-progression.ts';
+import { handleBlackBeltWrite, isBlackBeltWritePath } from '../../src/black-belt-tracker.ts';
 import { handleMidtermRefresh, isMidtermRefreshPath } from '../../src/midterm-refresh.ts';
 import { handleLegacyRefresh, handleLegacyRoster, isLegacyRefreshPath, isLegacyRosterPath } from '../../src/legacy-refresh.ts';
 import { handleWave1, isPublicWave1Path, isStaffWave1Path } from '../../src/wave1-routes.ts';
@@ -1731,6 +1732,15 @@ export async function dispatchCrm(input: {
       return await handleBlackBeltCard({
         actor,
         memberId: parts[2],
+        pool: pool as unknown as SqlPool,
+      });
+    }
+    if (isBlackBeltWritePath(method, parts)) {
+      return await handleBlackBeltWrite({
+        method,
+        parts,
+        actor,
+        body: await readJson(),
         pool: pool as unknown as SqlPool,
       });
     }

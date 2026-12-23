@@ -2243,12 +2243,23 @@
     if (!who || !window.CrmRankEvents) return '';
     var live = ui.bbCards && ui.bbCards[who.id];
     if (live && live.progression) {
-      return window.CrmRankEvents.blackBeltReadOnlyHtml({
+      return window.CrmRankEvents.blackBeltPanelHtml({
         esc: esc,
         personId: who.id,
         canonicalId: live.canonicalRankId || '',
         progression: live.progression,
-        progress: { tournaments: [] },
+        progress: { tournaments: live.tournaments || [], stripes: live.stripes || {}, registered: live.registered, classes: live.classesDone },
+        tournaments: live.tournaments || [],
+        tournamentsCount: live.tournamentsCount,
+        midtermScores: live.midtermScores || [],
+        classesDone: live.classesDone,
+        registered: live.registered,
+        approved: live.approved,
+        tag: live.tag,
+        testDate: live.testDate,
+        stripes: live.stripes || {},
+        asOf: store.today,
+        readOnly: false,
       });
     }
     var canon = window.CrmRankEvents.canonicalForPerson(who);
@@ -9546,7 +9557,11 @@
       return;
     }
     if (act === 'bb-midterm-add') { addBlackBeltMidterm(el.getAttribute('data-id')); return; }
+    if (act === 'bb-midterm-edit') { editBlackBeltMidterm(el.getAttribute('data-id'), el.getAttribute('data-midterm')); return; }
+    if (act === 'bb-midterm-remove') { removeBlackBeltMidterm(el.getAttribute('data-id'), el.getAttribute('data-midterm')); return; }
     if (act === 'bb-tour-add') { addBlackBeltTournament(el.getAttribute('data-id')); return; }
+    if (act === 'bb-tour-remove') { removeBlackBeltTournament(el.getAttribute('data-id'), el.getAttribute('data-tour')); return; }
+    if (act === 'bb-checklist-save') { saveBlackBeltChecklist(el.getAttribute('data-id')); return; }
     if (act === 'event-delete') { deleteEvent(el.getAttribute('data-id')); return; }
     if (act === 'event-tier-add') { syncTiersFromDom(); ui.eventTiers = (ui.eventTiers || []).concat([{ name: '', price: '0.00', cap: '', memberOnly: false }]); render(); return; }
     if (act === 'event-tier-remove') { syncTiersFromDom(); ui.eventTiers.splice(Number(el.getAttribute('data-i')) || 0, 1); render(); return; }
@@ -9774,15 +9789,37 @@
     toast('ok', 'Copied. The new class has no bookings.');
   }
 
+  function liveBlackBelt() {
+    return uiLib.dataMode() === 'live' && uiLib.token();
+  }
+
+  function refreshBlackBelt(id) {
+    ui.bbCards = ui.bbCards || {};
+    ui.bbLiveAt = 0;
+    loadBlackBeltCard({ id: id });
+  }
+
   function addBlackBeltMidterm(id) {
     if (!id || !window.CrmRankEvents) return;
     var date = (document.getElementById('bb-mt-date') || {}).value || '';
     var form = Number((document.getElementById('bb-mt-form') || {}).value);
     var weapons = Number((document.getElementById('bb-mt-weapons') || {}).value);
     var spar = Number((document.getElementById('bb-mt-spar') || {}).value);
+    var note = ((document.getElementById('bb-mt-note') || {}).value || '').trim();
     if (!date) { toast('bad', 'Pick a midterm date.'); return; }
     if (form < 0 || form > 4 || weapons < 0 || weapons > 2 || spar < 0 || spar > 4) {
       toast('bad', 'Scores: Form 0–4, Weapons 0–2, Sparring 0–4.');
+      return;
+    }
+    if (liveBlackBelt() && /^[0-9a-f-]{36}$/i.test(String(id))) {
+      uiLib.api('/v1/members/' + encodeURIComponent(id) + '/black-belt/midterms', {
+        method: 'POST',
+        body: { testDate: date, formScore: form, weaponsScore: weapons, sparringScore: spar, notes: note },
+      }).then(function (res) {
+        if (!res || !res.ok) { toast('bad', (res && res.body && res.body.error && res.body.error.message) || 'Could not save that midterm.'); return; }
+        toast('ok', 'Midterm saved. Total ' + (form + weapons + spar) + ' of 10.');
+        refreshBlackBelt(id);
+      });
       return;
     }
     var bag = blackBeltState(id);
@@ -9791,20 +9828,105 @@
     toast('ok', 'Midterm added in this preview. Total ' + (form + weapons + spar) + ' of 10.');
   }
 
+  function editBlackBeltMidterm(id, midtermId) {
+    if (!id || !midtermId || !liveBlackBelt()) return;
+    var date = (document.getElementById('bb-mt-date') || {}).value || '';
+    var form = Number((document.getElementById('bb-mt-form') || {}).value);
+    var weapons = Number((document.getElementById('bb-mt-weapons') || {}).value);
+    var spar = Number((document.getElementById('bb-mt-spar') || {}).value);
+    var note = ((document.getElementById('bb-mt-note') || {}).value || '').trim();
+    if (!date) { toast('bad', 'Pick a midterm date.'); return; }
+    uiLib.api('/v1/members/' + encodeURIComponent(id) + '/black-belt/midterms/' + encodeURIComponent(midtermId), {
+      method: 'PATCH',
+      body: { testDate: date, formScore: form, weaponsScore: weapons, sparringScore: spar, notes: note },
+    }).then(function (res) {
+      if (!res || !res.ok) { toast('bad', (res && res.body && res.body.error && res.body.error.message) || 'Could not update that midterm.'); return; }
+      toast('ok', 'Midterm updated.');
+      refreshBlackBelt(id);
+    });
+  }
+
+  function removeBlackBeltMidterm(id, midtermId) {
+    if (!id || !midtermId || !liveBlackBelt()) return;
+    uiLib.api('/v1/members/' + encodeURIComponent(id) + '/black-belt/midterms/' + encodeURIComponent(midtermId), {
+      method: 'DELETE',
+    }).then(function (res) {
+      if (!res || !res.ok) { toast('bad', 'Could not remove that midterm.'); return; }
+      toast('ok', 'Midterm removed from the active list.');
+      refreshBlackBelt(id);
+    });
+  }
+
   function addBlackBeltTournament(id) {
     if (!id) return;
     var req = (document.getElementById('bb-tour-req') || {}).value || '';
     var division = (document.getElementById('bb-tour-div') || {}).value || '';
     var date = (document.getElementById('bb-tour-date') || {}).value || '';
     var name = ((document.getElementById('bb-tour-name') || {}).value || '').trim();
-    var city = ((document.getElementById('bb-tour-city') || {}).value || '').trim();
-    if (!req || !date || !name || !city) { toast('bad', 'Add the requirement, date, name, and city.'); return; }
+    var inSchool = !!(document.getElementById('bb-tour-school') || {}).checked;
+    var champion = !!(document.getElementById('bb-tour-champ') || {}).checked;
+    if (!date || !name) { toast('bad', 'Add the date and name.'); return; }
+    if (liveBlackBelt() && /^[0-9a-f-]{36}$/i.test(String(id))) {
+      uiLib.api('/v1/members/' + encodeURIComponent(id) + '/black-belt/tournaments', {
+        method: 'POST',
+        body: { eventDate: date, name: name, division: division, isChampion: champion, isInSchool: inSchool, req: req },
+      }).then(function (res) {
+        if (!res || !res.ok) { toast('bad', (res && res.body && res.body.error && res.body.error.message) || 'Could not save that tournament.'); return; }
+        toast('ok', 'Tournament saved.');
+        refreshBlackBelt(id);
+      });
+      return;
+    }
     var bag = blackBeltState(id);
-    var started = (findPerson(id).lastPromotionOn) || '';
-    if (started && date < started) { toast('bad', 'That date is before this rank started.'); return; }
-    bag.tournaments.push({ date: date, name: name, city: city, req: req, division: division });
+    bag.tournaments.push({ date: date, name: name, req: req, division: division });
     save();
     toast('ok', division === 'champion' ? 'Champion tournament added in this preview.' : 'Saved in this preview. Recreational does not count toward rank.');
+  }
+
+  function removeBlackBeltTournament(id, tournamentId) {
+    if (!id || !tournamentId || !liveBlackBelt()) return;
+    uiLib.api('/v1/members/' + encodeURIComponent(id) + '/black-belt/tournaments/' + encodeURIComponent(tournamentId), {
+      method: 'DELETE',
+    }).then(function (res) {
+      if (!res || !res.ok) { toast('bad', 'Could not remove that tournament.'); return; }
+      toast('ok', 'Tournament removed from the active list.');
+      refreshBlackBelt(id);
+    });
+  }
+
+  function saveBlackBeltChecklist(id) {
+    if (!id) return;
+    var stripes = {
+      blue: !!(document.getElementById('bb-stripe-blue') || {}).checked,
+      black: !!(document.getElementById('bb-stripe-black') || {}).checked,
+      silver: !!(document.getElementById('bb-stripe-silver') || {}).checked,
+      gold: !!(document.getElementById('bb-stripe-gold') || {}).checked,
+    };
+    var body = {
+      classesDone: Number((document.getElementById('bb-classes') || {}).value) || 0,
+      stripes: stripes,
+      registered: !!(document.getElementById('bb-registered') || {}).checked,
+      approved: !!(document.getElementById('bb-approved') || {}).checked,
+      tag: ((document.getElementById('bb-tag') || {}).value || '').trim(),
+      testDate: (document.getElementById('bb-test-date') || {}).value || '',
+    };
+    if (liveBlackBelt() && /^[0-9a-f-]{36}$/i.test(String(id))) {
+      uiLib.api('/v1/members/' + encodeURIComponent(id) + '/black-belt', {
+        method: 'PATCH',
+        body: body,
+      }).then(function (res) {
+        if (!res || !res.ok) { toast('bad', (res && res.body && res.body.error && res.body.error.message) || 'Could not save the checklist.'); return; }
+        toast('ok', 'Checklist saved.');
+        refreshBlackBelt(id);
+      });
+      return;
+    }
+    var bag = blackBeltState(id);
+    bag.classes = body.classesDone;
+    bag.stripes = stripes;
+    bag.registered = body.registered;
+    save();
+    toast('ok', 'Checklist saved in this preview.');
   }
 
   function readAttendance() {
