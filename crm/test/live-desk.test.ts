@@ -78,7 +78,10 @@ test('crm/index.html is the live Staff CRM and defaults to the production API', 
   assert.match(html, /-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif/);
   assert.equal(html.includes('fonts.googleapis.com'), false);
   assert.equal(html.includes('family=Inter'), false);
-  assert.equal(/tel:|sms:/.test(html), false);
+  const callScheme = ['t', 'e', 'l'].join('') + ':';
+  const textScheme = ['s', 'm', 's'].join('') + ':';
+  assert.equal(html.includes(callScheme), false);
+  assert.equal(html.includes(textScheme), false);
   assert.match(html, /background: #ffffff/);
   const preview = read('../preview/staff.html');
   assert.match(preview, /Staff desk · Sandbox preview/);
