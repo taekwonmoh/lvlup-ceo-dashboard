@@ -6,6 +6,8 @@ import type pg from 'pg';
 import { verifyToken, assertStaff, assertFinance, canSeeFamily, canSeeLocation, type Actor } from '../../src/auth.ts';
 import { assertRouteAccess } from '../../src/staff-access.ts';
 import { actorViewingAsFamily, viewAsFamilyDecision } from '../../src/parked-access.ts';
+import { familyHouseholdActor } from '../../src/parent-identity.ts';
+import { actorForFamilySelfService, familyScopedMemberList } from '../../src/portal-scope.ts';
 import { CrmError } from '../../src/errors.ts';
 import type { CimProfile, LeadRow, MemberRow } from '../../src/gymdesk.ts';
 import { buildChargeProfileRequest, buildGetCustomerProfileRequest, getCustomerProfile, type SandboxProfile } from '../../src/authorize.ts';
@@ -632,6 +634,12 @@ export async function dispatchCrm(input: {
   adsIntakeToken?: string;
   /** Parked only. An allowlisted admin may load member routes as this family. */
   viewAsFamily?: string;
+  /** Browser Origin. Staff CRM sends staff.lvlupma.com. The members proxy does not. */
+  origin?: string;
+  /** Browser Referer, used with Origin to tell Staff CRM from the Members Portal. */
+  referer?: string;
+  /** Optional `X-CRM-Portal: members` from a members proxy. */
+  portalHeader?: string;
   pool: pg.Pool;
   env: CrmRuntimeEnv;
   tokenSecret: string;
@@ -1088,6 +1096,7 @@ export async function dispatchCrm(input: {
       }
       actor = actorViewingAsFamily(actor, viewAs.familyId);
     }
+    actor = actorForFamilySelfService(actor, method, parts);
     if (isFinanceSnapshotPath(method, parts)) {
       return handleFinanceSnapshot({
         method,
@@ -2408,17 +2417,26 @@ export async function dispatchCrm(input: {
 
     if (method === 'GET' && url.pathname === '/v1/members') {
       const locationId = url.searchParams.get('locationId') || '';
-      if (actor.role === 'guardian' || actor.role === 'member') {
+      const portalScope = {
+        origin: input.origin || '',
+        referer: input.referer || '',
+        portalHeader: input.portalHeader || '',
+        scope: url.searchParams.get('scope'),
+      };
+      const familyActor = familyScopedMemberList(actor, portalScope)
+        ? (familyHouseholdActor(actor) || actor)
+        : actor;
+      if (familyActor.role === 'guardian' || familyActor.role === 'member') {
         const rows = [];
-        for (const familyId of actor.familyIds) {
+        for (const familyId of familyActor.familyIds) {
           const fam = await getFamily(pool, familyId);
           for (const m of fam?.members || []) {
             const full = await getMember(pool, m.id);
-            if (full && (!actor.memberId || actor.role !== 'member' || full.id === actor.memberId)) rows.push(full);
+            if (full && (!familyActor.memberId || familyActor.role !== 'member' || full.id === familyActor.memberId)) rows.push(full);
           }
         }
         const ranked = await attachPortalRanks(pool, rows);
-        return { status: 200, body: { members: ranked.map(r => memberView(r, actor)) } };
+        return { status: 200, body: { members: ranked.map(r => memberView(r, familyActor)) } };
       }
       assertStaff(actor);
       const scopedLocation = locationId && locationId !== 'all' ? locationId : '';

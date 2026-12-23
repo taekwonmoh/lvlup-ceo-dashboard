@@ -32,13 +32,20 @@ function uniqueIds(rows: Array<Record<string, unknown>>, key: string): string[] 
 }
 
 /**
- * Fill a non-staff actor from a directory match. Staff and admin actors are
- * returned unchanged so a claim is never widened or replaced by a family row.
- * A match with no family id leaves the actor empty.
+ * Fill family ids from a directory match. Staff and admin keep their role,
+ * schools, and finance switches so Staff CRM is unchanged. A staff login that
+ * is also a parent still receives `familyIds` for the members portal.
+ * A match with no family id leaves a non-staff actor empty.
  */
 export function applyParentMatch(actor: Actor, match: ParentMatch | null): Actor {
-  if (actor.role === 'admin' || actor.role === 'staff') return actor;
   if (!match || match.familyIds.length === 0) return actor;
+  if (actor.role === 'admin' || actor.role === 'staff') {
+    return {
+      ...actor,
+      familyIds: match.familyIds,
+      memberId: match.memberId,
+    };
+  }
   return {
     ...actor,
     role: match.role,
@@ -47,6 +54,25 @@ export function applyParentMatch(actor: Actor, match: ParentMatch | null): Actor
     familyIds: match.familyIds,
     memberId: match.memberId,
     canFinance: false,
+  };
+}
+
+/**
+ * Household actor for family self-service. A staff or admin login that is also
+ * a parent keeps staff access on Staff CRM, and uses this guardian view on
+ * family routes so bookings, events, billing, and photos stay on their kids.
+ */
+export function familyHouseholdActor(actor: Actor | null | undefined): Actor | null {
+  if (!actor) return null;
+  const familyIds = (actor.familyIds || []).filter(id => typeof id === 'string' && id.trim() !== '');
+  if (!familyIds.length) return null;
+  if (actor.role === 'guardian' || actor.role === 'member') return actor;
+  if (actor.role !== 'admin' && actor.role !== 'staff') return null;
+  return {
+    ...actor,
+    role: 'guardian',
+    platformRole: 'family',
+    familyIds,
   };
 }
 

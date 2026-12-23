@@ -20,7 +20,7 @@ The Worker does not hold a Firebase Admin key and does not mint claims.
 1. It verifies the Google ID token the same way it does today.
 2. While `CRM_PARKED` is exactly `1`, an allowlisted verified email is still an admin **before** any staff lookup. That test-copy behavior is unchanged.
 3. While `STAFF_ACCESS_LOOKUP_ENABLED` is `0` (the default), a signed `crm` claim is still the authority.
-4. When that flag is `1`, a `staff_users` row for the verified email replaces the claim. The row’s switches are on the actor. Routes then refuse the call when the switch is off:
+4. When that flag is `1`, a `staff_users` row for the verified email replaces the claim. The row’s switches are on the actor. The same email is still looked up as a guardian or member, and those `familyIds` stay on the actor so a staff parent can use the Members Portal. Routes then refuse the call when the switch is off:
    - Revenue and financials, including `assertFinance`
    - Billing and refunds
    - Payroll

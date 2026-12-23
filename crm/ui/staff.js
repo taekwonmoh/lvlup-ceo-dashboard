@@ -10013,7 +10013,9 @@
         render();
       }
     });
-    var memberScope = (store.schoolScope || 'all') === 'all' ? '' : ('?locationId=' + encodeURIComponent(store.schoolScope || schoolId()));
+    var memberScope = (store.schoolScope || 'all') === 'all'
+      ? '?scope=staff'
+      : ('?scope=staff&locationId=' + encodeURIComponent(store.schoolScope || schoolId()));
     uiLib.api('/v1/members' + memberScope).then(function (res) {
       if (res.ok && res.body && res.body.members) {
         ui.liveMembers = res.body.members.map(mapMember);

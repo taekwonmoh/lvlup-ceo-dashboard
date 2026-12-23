@@ -72,7 +72,11 @@ function mockPool(seed: {
     }
     if (q.includes('rank_label') && q.includes('from members')) {
       const ids = (params[0] as string[]) || [];
-      const rows = ids.map(id => ({ id, rank_label: ranks[id]?.rank_label ?? null }));
+      const rows = ids.map(id => ({
+        id,
+        rank_label: ranks[id]?.rank_label ?? null,
+        location_id: members[id]?.location_id ?? null,
+      }));
       return { rows, rowCount: rows.length };
     }
     if (q.includes('from member_belt_status') && q.includes('any(')) {

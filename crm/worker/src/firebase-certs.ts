@@ -187,20 +187,24 @@ export function createFirebaseVerifier(input: {
     if (!kid) throw new CrmError(401, 'unauthorized', 'Sign in required.');
     const certs = await certProvider.getCerts(kid);
     const verified: FirebaseClaims = await verifyFirebaseIdToken(token, { projectId, certs, nowSec: nowSec() });
+    const withFamily = async (actor: Actor): Promise<Actor> => {
+      if (!input.lookupParent) return actor;
+      const match = await input.lookupParent(actor.email);
+      return applyParentMatch(actor, match);
+    };
     if (input.parkedAllowlist) {
       const admin = parkedAllowlistAdmin(verified, input.parkedAllowlist);
-      if (admin) return admin;
+      if (admin) return withFamily(admin);
     }
     let actor = firebaseActor(verified);
     if (input.lookupStaff) {
       const fromRow = await input.lookupStaff(actor.email);
       if (fromRow && (fromRow.role === 'admin' || fromRow.role === 'staff')) {
-        return { ...fromRow, exp: verified.exp };
+        actor = { ...fromRow, exp: verified.exp };
+      } else if (fromRow && fromRow.role === 'member') {
+        actor = { ...fromRow, exp: verified.exp };
       }
-      if (fromRow && fromRow.role === 'member') actor = { ...fromRow, exp: verified.exp };
     }
-    if (actor.role === 'admin' || actor.role === 'staff' || !input.lookupParent) return actor;
-    const match = await input.lookupParent(actor.email);
-    return applyParentMatch(actor, match);
+    return withFamily(actor);
   };
 }

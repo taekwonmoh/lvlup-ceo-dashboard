@@ -43,7 +43,7 @@ import { blackBeltCanonical, memberBlackBeltView, syncBlackBeltClock } from './b
 import { findCardPayload } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
-import { emptyPortalRank, loadPortalRanks, portalRankFields, type PortalRank } from './member-portal-rank.ts';
+import { emptyPortalRank, loadPortalRanks, portalRankFields, stripGoNinjaRankForLvlup, type PortalRank } from './member-portal-rank.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 // ===========================================================================
@@ -458,7 +458,7 @@ export async function getMemberRank(pool: SqlPool, actor: Actor, memberId: strin
   if (!member) throw new CrmError(404, 'not_found', 'Not found.');
   assertMemberVisible(actor, member);
 
-  const portal = await portalRankFor(pool, id);
+  const portal = stripGoNinjaRankForLvlup(member.location_id, await portalRankFor(pool, id));
   const status = await loadStatus(pool, id);
   if (!status) {
     // Imported students often have ranks on member_rank_events / rank_label /
