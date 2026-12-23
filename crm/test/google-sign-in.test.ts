@@ -46,6 +46,7 @@ function boot(href: string) {
       liveApi: () => string;
       applyFirebaseIdToken: (raw: string, done: (tone: string, text: string) => void) => void;
       firebaseIdToken: () => string;
+      token: () => string;
     };
   };
 }
@@ -155,5 +156,6 @@ test('a Google ID token is sent to the TEST Worker and is not shown', async () =
   assert.equal(calls[0].url, TEST_WORKER + '/v1/me');
   assert.equal(calls[0].authorization, 'Bearer ' + token);
   assert.equal(page.CrmUi.firebaseIdToken(), token);
+  assert.equal(page.CrmUi.token(), token);
   assert.equal(page.CrmUi.liveApi(), TEST_WORKER);
 });

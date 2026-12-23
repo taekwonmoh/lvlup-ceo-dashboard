@@ -289,7 +289,11 @@
   }
 
   function token() {
-    try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch (err) { return ''; }
+    try {
+      // Google sign-in stores the Firebase ID token separately from a sandbox
+      // session token. Live desk reads must treat either one as signed in.
+      return sessionStorage.getItem(FB_KEY) || sessionStorage.getItem(TOKEN_KEY) || '';
+    } catch (err) { return ''; }
   }
 
   function firebaseIdToken() {

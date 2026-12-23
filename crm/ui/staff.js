@@ -9,7 +9,28 @@
     return window.CRM_LIVE_DESK === true;
   }
   function liveSignedIn() {
-    return !!(uiLib.token() || uiLib.firebaseIdToken());
+    return !!(uiLib.token() || (uiLib.firebaseIdToken && uiLib.firebaseIdToken()));
+  }
+  function previewRows(key) {
+    var rows = data && data[key];
+    return Array.isArray(rows) ? rows : [];
+  }
+  function previewSchools() {
+    var rows = previewRows('schools');
+    if (rows.length) return rows;
+    return (uiLib.schools && uiLib.schools()) || [];
+  }
+  function previewFinancials() {
+    var fin = data && data.financials;
+    if (fin && Array.isArray(fin.categories) && fin.categories.length && Array.isArray(fin.soldBy)) return fin;
+    return {
+      collectedCents: 0,
+      lastMonthCents: 0,
+      scheduledCents: 0,
+      pastDueCents: 0,
+      categories: [{ name: 'Tuition', cents: 0 }],
+      soldBy: [],
+    };
   }
   function profileBoot() {
     var hash = location.hash;
@@ -172,6 +193,7 @@
     actorFirstName: '',
     actorName: '',
     crmToday: null,
+    outboundMode: 'test',
     liveSessions: null,
     liveLeads: null,
     liveSessionRoster: null,
@@ -468,7 +490,7 @@
     var lib = window.LvlupSchoolHome;
     var allowed = ui.allowedSchools;
     if (lib) return lib.schoolsForStaff(allowed);
-    var rows = [{ id: 'all', name: 'All Schools' }].concat(data.schools.map(function (row) {
+    var rows = [{ id: 'all', name: 'All Schools' }].concat(previewSchools().map(function (row) {
       return { id: row.id, name: row.name };
     }));
     if (allowed && allowed.length) {
@@ -855,7 +877,7 @@
   }
 
   function schoolChips() {
-    return '<div class="chips school-strip" aria-label="School">' + data.schools.map(function (row) {
+    return '<div class="chips school-strip" aria-label="School">' + previewSchools().map(function (row) {
       return '<button type="button" class="chip' + (schoolId() === row.id ? ' on' : '') + '" data-act="school" data-id="' + esc(row.id) + '">' + esc(row.name) + '</button>';
     }).join('') + '</div>';
   }
@@ -3240,7 +3262,7 @@
       '<div class="event-grid"><label>Type<select id="event-type">' + types.map(function (type) {
         return eventOption(type, type, ui.eventType);
       }).join('') + '</select></label>' +
-      '<label>Location<select id="event-location">' + eventOption('all', 'All schools', ui.eventLocation) + data.schools.map(function (row) {
+      '<label>Location<select id="event-location">' + eventOption('all', 'All schools', ui.eventLocation) + previewSchools().map(function (row) {
         return eventOption(row.id, row.name, ui.eventLocation);
       }).join('') + '</select></label></div>';
     var when = '<div class="event-grid"><label>Start date<input id="event-date" type="date" value="' + esc(ui.eventDate) + '"></label>' +
@@ -4066,7 +4088,7 @@
     // Live mode: load the real class_templates into the builder once. reloadLive
     // re-renders when the templates arrive; the guard stops it re-fetching every
     // render. In demo mode this is a no-op and the sample schedule shows.
-    if (liveDesk() && uiLib.token() && !ui.sessionsLiveLoaded) {
+    if (liveDesk() && liveSignedIn() && !ui.sessionsLiveLoaded) {
       ui.sessionsLiveLoaded = true;
       pullLiveSessions();
     }
@@ -4144,7 +4166,7 @@
   }
 
   function anyOpen(iso) {
-    return data.schools.some(function (school) {
+    return previewSchools().some(function (school) {
       if (!inView(school.id) || !rules.schoolOpen(school.id, iso)) return false;
       if (window.CrmScheduler && window.CrmScheduler.dayClosed(school.id, iso)) return false;
       return true;
@@ -4210,7 +4232,7 @@
       var rows = classesHere(day).slice().sort(function (a, b) { return a.time.localeCompare(b.time); });
       html += '<div class="tg-day" style="height:' + height + 'px">';
       var windows = [];
-      data.schools.forEach(function (school) {
+      previewSchools().forEach(function (school) {
         if (!inView(school.id)) return;
         var open = rules.schoolOpen(school.id, day);
         if (open) windows.push(open);
@@ -4634,8 +4656,8 @@
   }
 
   function money() {
-    var fin = data.financials;
-    var max = fin.categories[0].cents;
+    var fin = previewFinancials();
+    var max = fin.categories[0].cents || 1;
     var liveMoney = ui.liveBilling && ui.liveBilling.tiles
       ? '<div class="note">Sandbox billing summary. Charges are off. Collected ' + esc(uiLib.money(ui.liveBilling.tiles.collected.cents)) + '.</div>'
       : '';
@@ -4664,7 +4686,7 @@
       '</div></details>';
     return '<h1>Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote +
       '<p class="lede">Sample month unless a finance sign-in loaded the sandbox summary. Nothing is charged.</p>' +
-      '<div class="note">' + esc(data.tuitionNote) + '</div>' +
+      '<div class="note">' + esc((data && data.tuitionNote) || 'Belt testing is included with tuition.') + '</div>' +
       '<div class="fin-section-head"><h2>This month</h2><button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
       tiles +
       '<h2>Income by category</h2>' + categories +
@@ -5546,7 +5568,7 @@
       return '<h1>Messages</h1>' + subTabs +
         '<p class="lede">These switches stay in this preview. Turning one on does not send mail.</p>' +
         '<h2>System emails · ' + esc(uiLib.school(school).name) + '</h2>' + schoolChips() +
-        data.emailCodes.map(function (row) {
+        previewRows('emailCodes').map(function (row) {
           var on = emailOn(school, row.code);
           return '<button type="button" class="rowbtn email-row" data-act="email" data-code="' + esc(row.code) + '"><span>' + esc(row.name) + '</span><span class="meta">' + (on ? 'On' : 'Off') + ' · tap to switch</span></button>';
         }).join('') +
@@ -5565,7 +5587,7 @@
       }).join('') +
       '<div class="family-compose"><label>Reply<textarea id="staff-draft">' + esc(ui.draft) + '</textarea></label>' +
       composeToolsHtml('staff-draft', true) +
-      '<div class="chips">' + data.templates.map(function (row) {
+      '<div class="chips">' + previewRows('templates').map(function (row) {
         return '<button type="button" class="chip" data-act="template" data-id="' + esc(row.id) + '">' + esc(row.name) + '</button>';
       }).join('') + '</div>' +
       '<button type="button" class="big primary" data-act="reply">Send reply</button></div>';
@@ -5875,7 +5897,7 @@
   }
 
   function pullCrmVitals() {
-    if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.crmVitals = null; ui.crmToday = liveDesk() ? ui.crmToday : null; return; }
+    if (uiLib.dataMode() !== 'live' || !liveSignedIn()) { ui.crmVitals = null; ui.crmToday = liveDesk() ? ui.crmToday : null; return; }
     if (liveDesk()) {
       pullLiveToday();
       return;
@@ -5894,9 +5916,9 @@
   }
 
   function pullLiveToday() {
-    if (!liveDesk() || !uiLib.token()) { ui.crmToday = null; return; }
+    if (!liveDesk() || !liveSignedIn()) { ui.crmToday = null; return; }
     uiLib.api('/v1/desk/today?' + liveScopeQuery()).then(function (res) {
-      if (res.ok && res.body && res.body.source === 'crm') {
+      if (res.ok && res.body && (res.body.source === 'crm' || res.body.live === true)) {
         ui.crmToday = res.body;
         ui.crmVitals = {
           enabled: true,
@@ -5922,7 +5944,7 @@
   }
 
   function pullLiveSessions() {
-    if (!liveDesk() || !uiLib.token()) { ui.liveSessions = []; return; }
+    if (!liveDesk() || !liveSignedIn()) { ui.liveSessions = []; return; }
     var from = rules.mondayOf(store.today);
     var through = rules.addDays(from, 41);
     uiLib.api('/v1/schedule/sessions?from=' + encodeURIComponent(from) + '&through=' + encodeURIComponent(through) + ((store.schoolScope && store.schoolScope !== 'all') ? '&locationId=' + encodeURIComponent(store.schoolScope) : '')).then(function (res) {
@@ -5932,7 +5954,7 @@
   }
 
   function pullLiveLeads() {
-    if (!liveDesk() || !uiLib.token()) { ui.liveLeads = []; return; }
+    if (!liveDesk() || !liveSignedIn()) { ui.liveLeads = []; return; }
     var scope = store.schoolScope || 'all';
     var q = scope === 'all' ? '' : ('?locationId=' + encodeURIComponent(scope));
     uiLib.api('/v1/desk/leads' + q).then(function (res) {
@@ -5942,7 +5964,7 @@
   }
 
   function pullLiveDesk() {
-    if (!liveDesk() || !uiLib.token()) return;
+    if (!liveDesk() || !liveSignedIn()) return;
     uiLib.api('/v1/staff/me').then(function (res) {
       if (!res.ok || !res.body) return;
       ui.actorEmail = res.body.email || ui.actorEmail;
@@ -6847,7 +6869,7 @@
     var recipientChips = n ? '<div class="basket-chips">' + basketList + '</div>' : emptyRecipients;
 
     var body = ui.msgBody || '';
-    var templates = '<div class="chips compose-templates">' + data.templates.map(function (row) {
+    var templates = '<div class="chips compose-templates">' + previewRows('templates').map(function (row) {
       return '<button type="button" class="chip" data-act="compose-template" data-id="' + esc(row.id) + '">' + esc(row.name) + '</button>';
     }).join('') + '</div>';
     var sample = composeSamplePerson();
@@ -6866,7 +6888,7 @@
       ? '<div class="split aud-matched"><span class="meta">' + (c.matched || 0) + ' student' + ((c.matched || 0) === 1 ? '' : 's') + ' match this filter</span>' +
         ((c.matched || 0) ? '<button type="button" class="textbtn" data-act="aud-add-matched">Add all ' + (c.matched || 0) + ' to recipients</button>' : '') + '</div>'
       : '';
-    var schoolChips = [['all', 'All schools']].concat(data.schools.map(function (row) { return [row.id, row.name]; }));
+    var schoolChips = [['all', 'All schools']].concat(previewSchools().map(function (row) { return [row.id, row.name]; }));
     var ageChips = [['all', 'All ages'], ['4-6', 'Ages 4–6'], ['7-12', 'Ages 7–12'], ['13-99', 'Ages 13+']];
     var ageCurrent = (!ui.audAgeMin && !ui.audAgeMax) ? 'all' : (ui.audAgeMin + '-' + ui.audAgeMax);
     var segment = '<details class="card aud-segment"' + (n ? '' : ' open') + '><summary><span>School, program, rank, and age</span></summary><div class="aud-segment-body">' +
@@ -6881,7 +6903,7 @@
       '<button type="button" class="big" data-act="aud-resolve">Preview count</button>' + matchedLine +
       '</div></details>';
 
-    return '<p class="lede">' + (isText ? 'Text' : 'Email') + ' the students you’ve picked. Preview only — this never ' + (isText ? 'texts' : 'sends') + '.</p>' +
+    return '<p class="lede">' + composeLede(isText) + '</p>' +
       channelToggle +
       '<section class="card msg-compose"><div class="split"><h2>Recipients · ' + n + '</h2>' + (n ? '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>' : '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>') + '</div>' +
       '<label>Search students<input id="aud-query" placeholder="Search students or families" value="' + esc(ui.audQuery) + '"></label>' +
@@ -6893,7 +6915,22 @@
       composePreviewHtml(isText) +
       templates +
       sendBtn +
-      '<p class="meta">Nothing is sent — delivery is off.</p></section>';
+      '<p class="meta">' + composeDeliveryNote() + '</p></section>';
+  }
+
+  function composeLede(isText) {
+    var verb = isText ? 'Text' : 'Email';
+    if (liveDesk() && (ui.outboundMode || 'test') !== 'live') {
+      return verb + ' the students you’ve picked. Outbound messaging is in test mode. Preview only — this never ' + (isText ? 'texts' : 'emails') + ' anyone.';
+    }
+    return verb + ' the students you’ve picked. Preview only — this never ' + (isText ? 'texts' : 'sends') + '.';
+  }
+
+  function composeDeliveryNote() {
+    if (liveDesk() && (ui.outboundMode || 'test') !== 'live') {
+      return 'Nothing is sent. Outbound messaging is in test mode, so this never emails or texts a family.';
+    }
+    return 'Nothing is sent — delivery is off.';
   }
 
   function composeSamplePerson() {
@@ -8552,7 +8589,7 @@
     }
     if (act === 'compose-template') {
       captureMsgDraft();
-      var picked = data.templates.filter(function (row) { return row.id === el.getAttribute('data-id'); })[0];
+      var picked = previewRows('templates').filter(function (row) { return row.id === el.getAttribute('data-id'); })[0];
       if (picked) ui.msgBody = picked.body;
       ui.holdScroll = true;
       render();
@@ -9081,7 +9118,7 @@
     if (act === 'event-tier-add') { syncTiersFromDom(); ui.eventTiers = (ui.eventTiers || []).concat([{ name: '', price: '0.00', cap: '', memberOnly: false }]); render(); return; }
     if (act === 'event-tier-remove') { syncTiersFromDom(); ui.eventTiers.splice(Number(el.getAttribute('data-i')) || 0, 1); render(); return; }
     if (act === 'template') {
-      var template = data.templates.filter(function (row) { return row.id === el.getAttribute('data-id'); })[0];
+      var template = previewRows('templates').filter(function (row) { return row.id === el.getAttribute('data-id'); })[0];
       ui.draft = template ? template.body : '';
       render();
       return;
@@ -9950,7 +9987,7 @@
       last: row.lastName || '',
       role: 'student',
       program: row.planName || 'Member',
-      belt: 'Member',
+      belt: row.rankName || row.beltRank || 'Member',
       beltRank: 'color',
       stripes: 0,
       stripesNeed: 1,
@@ -9993,17 +10030,18 @@
       else ui.liveNote = liveDesk()
         ? 'The live CRM answered in an unexpected way. This desk will not send a charge.'
         : 'The sandbox answered in an unexpected way. This desk will not send a charge.';
+      if (res.ok && res.body && res.body.outboundMode) ui.outboundMode = res.body.outboundMode;
       render();
     });
     uiLib.api('/v1/pro-shop/items').then(function (res) {
       if (res.ok && res.body && res.body.charges === false && res.body.items) {
-        ui.liveNote = 'Live sandbox catalog. Charges are off.';
+        ui.liveNote = liveDesk() ? 'Live CRM catalog. Charges are off.' : 'Live sandbox catalog. Charges are off.';
         render();
       }
     });
     pullGrowth();
     if (liveDesk()) pullLiveDesk();
-    if (!uiLib.token()) return;
+    if (!liveSignedIn()) return;
     uiLib.api(liveDesk() ? '/v1/desk/events' : '/v1/events?filter=all').then(function (res) {
       if (res.ok && res.body && res.body.events && res.body.charges === false) {
         ui.liveEvents = res.body.events;
@@ -10088,7 +10126,7 @@
   }
 
   function pullAccount() {
-    if (uiLib.dataMode() !== 'live' || !uiLib.token()) return;
+    if (uiLib.dataMode() !== 'live' || !liveSignedIn()) return;
     uiLib.api('/v1/me').then(function (res) {
       if (!res.ok || !res.body) return;
       ui.allowedSchools = (res.body.role === 'admin' && !(res.body.locationIds && res.body.locationIds.length)) ? null : (res.body.locationIds || []);
