@@ -593,6 +593,8 @@ type FactRow = {
   tournament?: boolean | null;
   archived?: boolean | null;
   midterms?: unknown;
+  tournaments?: unknown;
+  classes_done?: number | null;
   legacy?: boolean;
 };
 
@@ -628,15 +630,31 @@ function asMidterms(value: unknown): MidtermScore[] {
   });
 }
 
+function asTournaments(value: unknown): TournamentCredit[] {
+  const rows = Array.isArray(value) ? value : [];
+  return rows.map(row => {
+    const rec = row && typeof row === 'object' ? row as Record<string, unknown> : {};
+    const req = String(rec.req || '');
+    const division = String(rec.division || '');
+    return {
+      date: iso(rec.date),
+      req: req || (rec.isInSchool === true ? 'in_school' : rec.isChampion === true ? 'tourB' : ''),
+      division: division || (rec.isChampion === true ? 'champion' : ''),
+      name: rec.name == null ? null : String(rec.name),
+    };
+  });
+}
+
 function progressFromRow(row: FactRow, legacy: boolean): BlackBeltProgress {
+  const classesDone = row.classes_done == null ? num(row.classes) : num(row.classes_done);
   return {
-    classes: num(row.classes),
+    classes: Math.max(num(row.classes), classesDone),
     classesSince: num(row.classes_since),
     stripes: asObject(row.stripes),
     registered: row.registered === true,
     legacy,
     midterms: asMidterms(row.midterms),
-    tournaments: [],
+    tournaments: asTournaments(row.tournaments),
     tourB: num(row.tour_b),
     tourC: num(row.tour_c),
     tourAA: num(row.tour_aa),
@@ -656,13 +674,34 @@ const MIDTERM_JSON = `coalesce((
   where mm.member_id = p.member_id and mm.superseded_at is null
 ), '[]'::json)`;
 
+const TOURNAMENT_JSON = `coalesce((
+  select json_agg(json_build_object(
+    'date', to_char(tt.event_date, 'YYYY-MM-DD'),
+    'name', tt.name,
+    'division', tt.division,
+    'isChampion', tt.is_champion,
+    'isInSchool', tt.is_in_school,
+    'req', case
+      when tt.is_in_school then 'in_school'
+      when tt.is_champion then 'tourB'
+      else ''
+    end
+  ) order by tt.event_date)
+  from black_belt_tournaments tt
+  where tt.member_id = p.member_id and tt.superseded_at is null
+), '[]'::json)`;
+
 const CLASS_COUNT = blackBeltClassCountSql();
 
-function factSql(list: boolean, attendance: boolean): string {
+function factSql(list: boolean, attendance: boolean, extras: boolean): string {
   const classes = attendance ? `${CLASS_COUNT} as classes_since` : 'null::int as classes_since';
+  const extraCols = extras
+    ? `p.classes_done, ${TOURNAMENT_JSON} as tournaments,`
+    : `null::int as classes_done, '[]'::json as tournaments,`;
   const cols = `p.member_id::text as member_id, p.bb_rank, p.canonical_rank_id,
     to_char(p.rank_start_on, 'YYYY-MM-DD') as rank_start_on,
     p.classes, p.stripes, p.tour_b, p.tour_c, p.tour_aa, p.registered, p.tournament, p.archived,
+    ${extraCols}
     ${MIDTERM_JSON} as midterms, ${classes}`;
   if (!list) {
     return `select ${cols} from black_belt_progress p where p.member_id = $1`;
@@ -677,16 +716,22 @@ function factSql(list: boolean, attendance: boolean): string {
 async function queryFacts(pool: Sql, list: boolean, memberId?: string): Promise<FactRow[]> {
   const params = list ? [] : [memberId];
   try {
-    const found = await pool.query(factSql(list, true), params);
+    const found = await pool.query(factSql(list, true, true), params);
     return found.rows as FactRow[];
   } catch (err) {
     if (!schemaMiss(err)) throw err;
     try {
-      const found = await pool.query(factSql(list, false), params);
+      const found = await pool.query(factSql(list, true, false), params);
       return found.rows as FactRow[];
-    } catch (again) {
-      if (schemaMiss(again)) return [];
-      throw again;
+    } catch (mid) {
+      if (!schemaMiss(mid)) throw mid;
+      try {
+        const found = await pool.query(factSql(list, false, false), params);
+        return found.rows as FactRow[];
+      } catch (again) {
+        if (schemaMiss(again)) return [];
+        throw again;
+      }
     }
   }
 }

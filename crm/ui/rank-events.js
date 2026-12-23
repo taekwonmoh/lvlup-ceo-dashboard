@@ -1131,35 +1131,64 @@
     var choices = input.readOnly ? '' : tourChoices(input.canonicalId).map(function (choice) {
       return '<option value="' + esc(choice.key) + '">' + esc(choice.label) + '</option>';
     }).join('');
-    var logged = ((progress.tournaments) || []).filter(function (row) {
-      return row && row.date && (!gate.rankStartDate || row.date >= gate.rankStartDate);
-    }).map(function (row) {
-      return '<li>' + esc(row.date) + ' · ' + esc(row.name || 'Tournament') + ' · ' + esc(row.req || '') + ' · ' + esc(row.division || 'division not set') + '</li>';
-    }).join('') || '<li class="meta">No tournaments on or after the belt award date.</li>';
+    var liveRows = input.midtermScores || [];
+    var liveHistory = liveRows.map(function (row) {
+      var line = (row.formScore != null)
+        ? ('Form ' + row.formScore + '/4 · Weapons ' + (row.weaponsScore == null ? '—' : row.weaponsScore) + '/2 · Sparring ' + (row.sparringScore == null ? '—' : row.sparringScore) + '/4 · ' + row.totalScore + ' of 10')
+        : ('Total only · ' + row.totalScore + ' of 10');
+      var actions = input.readOnly ? '' : ' <button type="button" class="chip" data-act="bb-midterm-edit" data-id="' + esc(input.personId) + '" data-midterm="' + esc(row.id) + '">Edit</button>' +
+        ' <button type="button" class="chip" data-act="bb-midterm-remove" data-id="' + esc(input.personId) + '" data-midterm="' + esc(row.id) + '">Remove</button>';
+      return '<li><strong>' + esc(row.testDate || 'No date') + '</strong> <span>' + esc(line) + '</span>' +
+        (row.countsTowardCurrentDegree ? '' : ' <span class="meta">Prior degree</span>') +
+        (row.notes ? ' <span class="meta">' + esc(row.notes) + '</span>' : '') + actions + '</li>';
+    }).join('');
+    var loggedRows = (input.tournaments || progress.tournaments || []);
+    var logged = loggedRows.map(function (row) {
+      var date = row.eventDate || row.date || '';
+      var actions = input.readOnly ? '' : ' <button type="button" class="chip" data-act="bb-tour-remove" data-id="' + esc(input.personId) + '" data-tour="' + esc(row.id || '') + '">Remove</button>';
+      return '<li>' + esc(date) + ' · ' + esc(row.name || 'Tournament') + ' · ' + esc(row.division || row.req || 'division not set') +
+        (row.countsTowardCurrentDegree ? ' · counts' : '') + actions + '</li>';
+    }).join('') || '<li class="meta">No tournaments on file.</li>';
     var form = input.readOnly ? '' : '<div class="event-grid"><label>Date<input id="bb-mt-date" type="date" value="' + esc(input.asOf || '') + '"></label>' +
       '<label>Form /4<input id="bb-mt-form" inputmode="numeric" value="0"></label>' +
       '<label>Weapons /2<input id="bb-mt-weapons" inputmode="numeric" value="0"></label>' +
-      '<label>Sparring /4<input id="bb-mt-spar" inputmode="numeric" value="0"></label></div>' +
+      '<label>Sparring /4<input id="bb-mt-spar" inputmode="numeric" value="0"></label>' +
+      '<label>Notes<input id="bb-mt-note" value=""></label></div>' +
       '<p id="bb-mt-live">This midterm totals 0 of 10.</p>' +
       '<button type="button" class="big" data-act="bb-midterm-add" data-id="' + esc(input.personId) + '">Add midterm score</button>';
-    var tourForm = (!input.readOnly && choices) ? '<div class="event-grid"><label>Requirement<select id="bb-tour-req"><option value="">Choose</option>' + choices + '</select></label>' +
+    var tourForm = (!input.readOnly) ? '<div class="event-grid"><label>Requirement<select id="bb-tour-req"><option value="">Choose</option>' + choices + '</select></label>' +
       '<label>Division<select id="bb-tour-div"><option value="champion">Champion (competitive)</option><option value="recreational">Recreational</option></select></label>' +
       '<label>Date<input id="bb-tour-date" type="date" value="' + esc(input.asOf || '') + '"></label>' +
-      '<label>Name<input id="bb-tour-name" value="" placeholder="Sample tournament"></label>' +
-      '<label>City<input id="bb-tour-city" value="" placeholder="Waunakee"></label></div>' +
+      '<label>Name<input id="bb-tour-name" value="" placeholder="Tournament name"></label>' +
+      '<label class="checkline"><input id="bb-tour-school" type="checkbox"> In-school / LVLUP</label>' +
+      '<label class="checkline"><input id="bb-tour-champ" type="checkbox" checked> Champion division</label></div>' +
       '<button type="button" class="big" data-act="bb-tour-add" data-id="' + esc(input.personId) + '">Add tournament</button>' : '';
+    var stripes = input.stripes || progress.stripes || {};
+    var checklist = input.readOnly ? '' : '<section class="card" id="bb-checklist"><h2>Red / Black checklist</h2>' +
+      '<div class="event-grid"><label>Classes done<input id="bb-classes" inputmode="numeric" value="' + esc(input.classesDone == null ? (progress.classes || 0) : input.classesDone) + '"></label>' +
+      '<label>Tag<input id="bb-tag" value="' + esc(input.tag || '') + '"></label>' +
+      '<label>Test date<input id="bb-test-date" type="date" value="' + esc(input.testDate || '') + '"></label></div>' +
+      '<label class="checkline"><input id="bb-stripe-blue" type="checkbox"' + (stripes.blue ? ' checked' : '') + '> Blue stripe</label>' +
+      '<label class="checkline"><input id="bb-stripe-black" type="checkbox"' + (stripes.black ? ' checked' : '') + '> Black stripe</label>' +
+      '<label class="checkline"><input id="bb-stripe-silver" type="checkbox"' + (stripes.silver ? ' checked' : '') + '> Silver stripe</label>' +
+      '<label class="checkline"><input id="bb-stripe-gold" type="checkbox"' + (stripes.gold ? ' checked' : '') + '> Gold stripe</label>' +
+      '<label class="checkline"><input id="bb-registered" type="checkbox"' + (input.registered || progress.registered ? ' checked' : '') + '> Registered</label>' +
+      '<label class="checkline"><input id="bb-approved" type="checkbox"' + (input.approved ? ' checked' : '') + '> Approved</label>' +
+      '<button type="button" class="big" data-act="bb-checklist-save" data-id="' + esc(input.personId) + '">Save checklist</button></section>';
+    var history = liveHistory || current;
     return '<section class="card" id="bb-midterm-profile"><h2>Midterm scores</h2>' +
       '<p class="meta">Scores on or after the belt award date count toward this degree. Earlier scores stay under Prior degree. Every score counts. There is no minimum number of midterms.</p>' +
       '<p>' + pointsHeadline(gate, esc) + (gate.pointsTarget ? ' this degree' : '') + '</p>' +
-      (current ? '<h3>This degree</h3><ul id="bb-midterm-history">' + current + '</ul>' : '<p class="meta">No midterms in this degree yet.</p>') +
-      (prior ? '<h3>Prior degree</h3><ul id="bb-midterm-prior">' + prior + '</ul>' : '') +
+      (history ? '<h3>This degree</h3><ul id="bb-midterm-history">' + history + '</ul>' : '<p class="meta">No midterms in this degree yet.</p>') +
+      (prior && !liveHistory ? '<h3>Prior degree</h3><ul id="bb-midterm-prior">' + prior + '</ul>' : '') +
       form + '</section>' +
+      checklist +
       '<section class="card" id="bb-eligibility"><h2>Black belt eligibility</h2>' +
       '<p><strong>' + esc(rankLabel(input.canonicalId) || '') + '</strong></p>' +
       checklistHtml(gate, esc) +
-      '<h3>Tournament log</h3><ul>' + logged + '</ul>' +
+      '<h3>Tournament log</h3><p class="meta">' + esc(String(input.tournamentsCount == null ? loggedRows.length : input.tournamentsCount)) + ' count toward this degree.</p><ul>' + logged + '</ul>' +
       tourForm +
-      '<p class="meta">Champion division on or after the belt award date counts. Red / Black also counts an ATA tournament, including in-school, inside the 6 months before the test. Preview only.</p></section>';
+      '<p class="meta">Champion division on or after the belt award date counts. Red / Black counts an in-school or LVLUP tournament. A remove hides the row and keeps the record.</p></section>';
   }
 
   function blackBeltReadOnlyHtml(input) {
@@ -1172,7 +1201,16 @@
       progress: input.progress || {},
       progression: input.progression,
       personId: input.personId,
-      readOnly: true,
+      tournaments: input.tournaments,
+      tournamentsCount: input.tournamentsCount,
+      midtermScores: input.midtermScores,
+      classesDone: input.classesDone,
+      registered: input.registered,
+      approved: input.approved,
+      tag: input.tag,
+      testDate: input.testDate,
+      stripes: input.stripes,
+      readOnly: input.readOnly !== false,
     });
   }
 

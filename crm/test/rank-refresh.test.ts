@@ -333,24 +333,30 @@ test('the worker route is 404 while the flag is unset', async () => {
   assert.equal(text.includes(RANK_REFRESH_TEST_REF) && text.includes('postgres'), false);
 });
 
-test('the black belt card is staff-only and empty when there is no row', async () => {
+test('the black belt card is empty when there is no row, and a member cannot read another family', async () => {
   const staff = { role: 'staff' as const, email: 's@example.test', locationIds: ['waunakee'], familyIds: [], memberId: null, canFinance: false, exp: 0 };
   const pool = {
     query: async (text: string) => {
-      if (/from members/i.test(text)) return { rows: [{ id: MEMBER, location_id: 'waunakee' }], rowCount: 1 };
-      if (/black_belt_progress/i.test(text)) return { rows: [], rowCount: 0 };
+      if (/from members/i.test(text)) return { rows: [{ id: MEMBER, family_id: 'fam1', location_id: 'waunakee' }], rowCount: 1 };
+      if (/black_belt/i.test(text)) return { rows: [], rowCount: 0 };
       throw new Error(text);
     },
   } as unknown as Sql;
   const card = await handleBlackBeltCard({ actor: staff, memberId: MEMBER, pool });
   assert.equal(card.status, 200);
   assert.deepEqual((card.body as { blackBelt: null }).blackBelt, null);
+  const own = await handleBlackBeltCard({
+    actor: { ...staff, role: 'member', memberId: MEMBER, familyIds: ['fam1'] },
+    memberId: MEMBER,
+    pool,
+  });
+  assert.equal(own.status, 200);
   await assert.rejects(
     () => handleBlackBeltCard({
-      actor: { ...staff, role: 'member', memberId: MEMBER },
+      actor: { ...staff, role: 'member', memberId: '00000000-0000-4000-8000-0000000000a2', familyIds: ['fam2'] },
       memberId: MEMBER,
       pool,
     }),
-    /Staff only/,
+    (err: unknown) => err instanceof Error && /Not found/.test(err.message),
   );
 });

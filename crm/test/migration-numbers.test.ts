@@ -111,6 +111,25 @@ test('private lesson instructors are migration 161', () => {
   assert.match(sql, /name ilike '%private lesson%'/);
 });
 
+test('black belt tournaments and tracker fields are migration 163', () => {
+  const names = sqlNames(migrationsDir);
+  assert.equal(names.includes('163_black_belt_tournaments_and_fields.sql'), true);
+  const sql = readFileSync(join(migrationsDir, '163_black_belt_tournaments_and_fields.sql'), 'utf8');
+  assert.match(sql, /add column if not exists classes_done integer not null default 0/);
+  assert.match(sql, /add column if not exists registered boolean not null default false/);
+  assert.match(sql, /add column if not exists approved boolean not null default false/);
+  assert.match(sql, /add column if not exists tag text/);
+  assert.match(sql, /add column if not exists test_date date/);
+  assert.match(sql, /create table if not exists black_belt_tournaments/);
+  assert.match(sql, /black_belt_tournaments_member_firebase_uidx/);
+  assert.match(sql, /where firebase_key is not null/);
+  assert.match(sql, /black_belt_tournaments_member_date_idx/);
+  assert.match(sql, /where superseded_at is null/);
+  assert.match(sql, /do not apply/i);
+  assert.equal(sql.includes('delete from'), false);
+  assert.equal(/update degree_requirements/i.test(sql), false);
+});
+
 test('untagged Scrapbook photos are migration 162', () => {
   const names = sqlNames(migrationsDir);
   assert.equal(names.includes('162_member_photos_untagged.sql'), true);

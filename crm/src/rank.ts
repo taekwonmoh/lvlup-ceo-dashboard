@@ -40,6 +40,7 @@
  */
 import { canSeeLocation, type Actor } from './auth.ts';
 import { blackBeltCanonical, memberBlackBeltView, syncBlackBeltClock } from './black-belt-progression.ts';
+import { enrichBlackBeltCard } from './black-belt-tracker.ts';
 import { findCardPayload } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -377,8 +378,9 @@ async function loadStatus(pool: Sql, memberId: string): Promise<BeltStatusRow | 
 /** 404 unless the actor may see this member (member self, scoped staff, or guardian family). */
 function assertMemberVisible(actor: Actor, member: MemberRow) {
   if (actor.role === 'member') {
-    if (actor.memberId !== member.id) throw new CrmError(404, 'not_found', 'Not found.');
-    return;
+    if (actor.memberId === member.id) return;
+    if (member.family_id && actor.familyIds.includes(member.family_id)) return;
+    throw new CrmError(404, 'not_found', 'Not found.');
   }
   if (actor.role === 'guardian') {
     if (!member.family_id || !actor.familyIds.includes(member.family_id)) {
@@ -485,7 +487,7 @@ export async function getMemberRank(pool: SqlPool, actor: Actor, memberId: strin
         pendingRequests: (pend.rows as RequestRow[]).map(requestView),
       });
       const bbId = blackBeltCanonical(portal.system, portal.catalog.key);
-      if (bbId) body.blackBelt = await memberBlackBeltView(pool, id, bbId);
+      if (bbId) body.blackBelt = await enrichBlackBeltCard(pool, id, await memberBlackBeltView(pool, id, bbId), bbId);
       return { status: 200, body };
     }
     return {
@@ -536,7 +538,7 @@ export async function getMemberRank(pool: SqlPool, actor: Actor, memberId: strin
     collarLevel: portal.collarLevel,
   };
   const bbId = blackBeltCanonical(system, verified?.key || status.verified_rank_key);
-  if (bbId) body.blackBelt = await memberBlackBeltView(pool, id, bbId);
+  if (bbId) body.blackBelt = await enrichBlackBeltCard(pool, id, await memberBlackBeltView(pool, id, bbId), bbId);
   return { status: 200, body };
 }
 
