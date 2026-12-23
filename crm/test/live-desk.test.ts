@@ -56,6 +56,9 @@ function bootLive(href = 'https://staff.lvlupma.com/crm/') {
       liveApi: () => string;
       environment: () => { name: string; api: string; sample: boolean; banner: boolean };
       header: (mode: string) => string;
+      token: () => string;
+      firebaseIdToken: () => string;
+      setFirebaseIdToken: (value: string) => void;
     };
     localStorage: { setItem: (key: string, value: string) => void };
   };
@@ -102,7 +105,11 @@ test('live desk source never greets a sample staff name or sandbox vital copy', 
   assert.equal(live.includes('Alex'), false);
   assert.equal(live.includes('Riley'), false);
   assert.match(live, /family: \[\]/);
+  assert.match(live, /templates:/);
+  assert.match(live, /emailCodes:/);
   assert.match(staff, /\/v1\/staff\/me/);
+  assert.match(staff, /liveSignedIn\(\)/);
+  assert.equal(staff.includes('data.templates.map'), false);
   assert.match(staff, /\/v1\/desk\/today/);
   assert.match(staff, /\/v1\/desk\/events/);
   assert.match(staff, /\/v1\/desk\/leads/);
@@ -171,4 +178,12 @@ test('preview staff page still defaults to sample data and keeps Google sign-in 
   page.CrmUi.setDataMode('live');
   assert.equal(page.CrmUi.liveApi(), page.CrmStaffEnv.SANDBOX_ORIGIN);
   assert.equal(page.CrmGoogleSignIn.enabled(), false);
+});
+
+test('a Firebase ID token counts as the live desk bearer', () => {
+  const page = bootLive();
+  assert.equal(page.CrmUi.token(), '');
+  page.CrmUi.setFirebaseIdToken('header.payload.sig');
+  assert.equal(page.CrmUi.firebaseIdToken(), 'header.payload.sig');
+  assert.equal(page.CrmUi.token(), 'header.payload.sig');
 });

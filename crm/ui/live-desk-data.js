@@ -13,6 +13,27 @@
     schools: schools,
     family: [],
     rosterExtra: [],
+    templates: [
+      { id: 'remind', name: 'Class reminder', body: 'See you at class. Please arrive a few minutes early.' },
+      { id: 'ready', name: 'Pickup ready', body: 'Your Pro Shop order is ready at the front desk.' },
+      { id: 'trial', name: 'Trial thanks', body: 'Thanks for coming in. Reply here if you want to book another class.' },
+    ],
+    emailCodes: [
+      { code: 'booking_confirmation', name: 'Booking confirmation' },
+      { code: 'class_reminder', name: 'Class reminder' },
+      { code: 'receipt', name: 'Receipt' },
+      { code: 'failed_payment', name: 'Failed payment' },
+      { code: 'new_member_staff_alert', name: 'New member staff alert' },
+    ],
+    financials: {
+      collectedCents: 0,
+      lastMonthCents: 0,
+      scheduledCents: 0,
+      pastDueCents: 0,
+      categories: [{ name: 'Tuition', cents: 0 }],
+      soldBy: [],
+    },
+    tuitionNote: 'Belt testing is included with tuition.',
   };
   root.CrmSampleRoster = {
     members: function () { return []; },

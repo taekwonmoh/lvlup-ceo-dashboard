@@ -4122,12 +4122,13 @@ body[data-app="staff"] .school-bar {
   position: fixed;
   right: max(16px, env(safe-area-inset-right, 0px));
   bottom: calc(78px + env(safe-area-inset-bottom, 0px));
-  z-index: 40;
+  z-index: 45;
   align-items: center;
   justify-content: center;
   gap: 8px;
   min-height: 48px;
   min-width: 48px;
+  pointer-events: auto;
   padding: 0 16px;
   border: 0;
   border-radius: 999px;
@@ -4150,6 +4151,9 @@ body[data-app="staff"] .school-bar {
 .inbox-subtabs { margin: 0 0 12px; }
 body[data-app="staff"] .compose-header-btn,
 body[data-app="staff"] .compose-fab { font-family: var(--sans); }
+@media (min-width: 768px) and (max-width: 960px) {
+  body[data-app="staff"] .compose-fab { bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
+}
 @media (max-width: 960px) {
   body[data-app="staff"] .compose-fab { display: inline-flex; }
   body[data-app="staff"] .compose-header-btn { display: none; }
