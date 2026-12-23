@@ -73,6 +73,10 @@ test('crm/index.html is the live Staff CRM and defaults to the production API', 
   assert.match(html, /src="\.\/ui\/staff\.js"/);
   assert.match(html, /href="\.\/ui\/portal\.css"/);
   assert.match(html, /src="\.\/ui\/staff-env\.js"/);
+  assert.match(html, /src="\.\/ui\/live-desk-data\.js"/);
+  assert.equal(html.includes('preview-data.js'), false);
+  assert.equal(html.includes('sample-roster.js'), false);
+  assert.equal(html.includes('gymdesk-counts-2026-11-30.js'), false);
   assert.ok(html.indexOf('CRM_LIVE_DESK') < html.indexOf('staff-env.js'));
   assert.ok(html.indexOf('staff-env.js') < html.indexOf('portal.js'));
   assert.match(html, /-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif/);
@@ -87,6 +91,25 @@ test('crm/index.html is the live Staff CRM and defaults to the production API', 
   assert.match(preview, /Staff desk · Sandbox preview/);
   assert.equal(preview.includes('CRM_LIVE_DESK'), false);
   assert.match(preview, /src="\.\.\/ui\/staff\.js"/);
+  assert.match(preview, /preview-data\.js/);
+  assert.match(preview, /sample-roster\.js/);
+});
+
+test('live desk source never greets a sample staff name or sandbox vital copy', () => {
+  const staff = read('../ui/staff.js');
+  const studio = read('../ui/studio-ops.js');
+  const live = read('../ui/live-desk-data.js');
+  assert.equal(live.includes('Alex'), false);
+  assert.equal(live.includes('Riley'), false);
+  assert.match(live, /family: \[\]/);
+  assert.match(staff, /\/v1\/staff\/me/);
+  assert.match(staff, /\/v1\/desk\/today/);
+  assert.match(staff, /\/v1\/desk\/events/);
+  assert.match(staff, /\/v1\/desk\/leads/);
+  assert.match(staff, /\/v1\/schedule\/sessions/);
+  assert.match(staff, /actorFirstName/);
+  assert.match(studio, /Live trend data/);
+  assert.match(studio, /from the live CRM/);
 });
 
 test('live desk stays on the production API even if preview storage names another host', () => {

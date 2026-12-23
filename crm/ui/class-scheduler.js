@@ -614,7 +614,9 @@
     // In live mode the builder shows real templates loaded from the backend
     // (bag.liveSeries). Until that load runs, or in the sandbox, it shows the
     // sample series. customSeries holds unsaved sandbox drafts and is additive.
-    var base = bag.liveSeries ? bag.liveSeries.slice() : sampleSeries();
+    var liveDesk = false;
+    try { liveDesk = root.CRM_LIVE_DESK === true; } catch (err) { liveDesk = false; }
+    var base = bag.liveSeries ? bag.liveSeries.slice() : (liveDesk ? [] : sampleSeries());
     var rows = base.concat(bag.customSeries || []);
     var patches = bag.seriesPatches.slice().sort(function (a, b) {
       return String(a.date).localeCompare(String(b.date));
@@ -634,7 +636,7 @@
   }
 
   function toPreview(occ) {
-    var lead = occ.substitute || (occ.instructors && occ.instructors[0]) || 'Alex Sample';
+    var lead = occ.substitute || (occ.instructors && occ.instructors[0]) || '';
     return {
       id: occ.id,
       originId: occ.originId,

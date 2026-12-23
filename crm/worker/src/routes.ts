@@ -122,6 +122,8 @@ import { handleEventRegistration, isEventRegistrationPath } from '../../src/even
 import { handleRankEvents, isRankEventPath } from '../../src/rank-events.ts';
 import { handleEventsPublic, listMemberSiteEvents } from '../../src/events-public.ts';
 import { deskVitals, isDeskVitalsPath } from '../../src/desk-vitals.ts';
+import { handleDeskLive, isDeskLivePath } from '../../src/desk-live.ts';
+import { isStaffMePath, staffMe } from '../../src/staff-me.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
 import { handleCampRegistration, isCampRegistrationPath } from '../../src/camp-registration.ts';
 import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booking.ts';
@@ -2126,6 +2128,18 @@ export async function dispatchCrm(input: {
       assertStaff(actor);
       return await deskVitals(pool as unknown as SqlPool, actor, env, url.searchParams.get('asOf') || undefined);
     }
+    if (isDeskLivePath(method, parts)) {
+      return await handleDeskLive({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        pool: pool as unknown as SqlPool,
+      });
+    }
+    if (isStaffMePath(method, parts)) {
+      return await staffMe(pool as unknown as SqlPool, actor);
+    }
     if (isHqSummaryPath(method, parts)) {
       assertStaff(actor);
       return await handleHqSummary({
@@ -2407,10 +2421,11 @@ export async function dispatchCrm(input: {
         return { status: 200, body: { members: ranked.map(r => memberView(r, actor)) } };
       }
       assertStaff(actor);
-      if (locationId && !canSeeLocation(actor, locationId)) {
+      const scopedLocation = locationId && locationId !== 'all' ? locationId : '';
+      if (scopedLocation && !canSeeLocation(actor, scopedLocation)) {
         return { status: 200, body: { members: [] } };
       }
-      const rows = await listMembers(pool, locationId || undefined);
+      const rows = await listMembers(pool, scopedLocation || undefined);
       const visible = actor.role === 'admin' ? rows : rows.filter(r => canSeeLocation(actor, r.location_id));
       const ranked = await attachPortalRanks(pool, visible);
       return { status: 200, body: { members: ranked.map(r => memberView(r, actor)) } };
