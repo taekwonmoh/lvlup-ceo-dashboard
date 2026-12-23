@@ -76,6 +76,7 @@ function boot(search = '') {
     };
     CrmStaffEnv: {
       SANDBOX_ORIGIN: string;
+      PROD_ORIGIN: string;
       SAMPLE_TEST_ORIGIN: string;
       TEST_API_KEY: string;
       permitted: (origin: string) => boolean;
@@ -195,10 +196,16 @@ test('?testApi=clear removes a saved workers.dev origin', () => {
 });
 
 test('staff and member previews load the environment switch before the portal', () => {
-  for (const file of ['../preview/staff.html', '../preview/member.html']) {
+  for (const file of ['../preview/staff.html', '../preview/member.html', '../index.html']) {
     const html = readFileSync(join(root, file), 'utf8');
     const env = html.indexOf('staff-env.js');
     const portal = html.indexOf('portal.js');
     assert.ok(env > 0 && portal > env, file);
   }
+});
+
+test('production origin is allowlisted and the live desk resolves to it', () => {
+  const page = boot();
+  assert.equal(page.CrmStaffEnv.permitted('https://lvlup-crm-api-prod.mike-moh.workers.dev'), true);
+  assert.equal(page.CrmStaffEnv.PROD_ORIGIN, 'https://lvlup-crm-api-prod.mike-moh.workers.dev');
 });

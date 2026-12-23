@@ -1,6 +1,7 @@
 /**
- * Google sign-in opens only on the CRM preview when ?testApi= is the TEST
- * Worker, and on localhost with ?googleSignIn=1. The live staff page stays off.
+ * Google sign-in opens on the live Staff CRM at /crm/. The preview page opens
+ * it only when ?testApi= is the TEST Worker, and localhost needs ?googleSignIn=1.
+ * The CEO dashboard stays off.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -93,6 +94,15 @@ test('Google sign-in stays off on the main staff page and index.html', () => {
   assert.equal(html.includes('google-sign-in.js'), false);
   assert.equal(html.includes('CRM_GOOGLE_SIGNIN_ENABLED = true'), false);
   assert.equal(readFileSync(join(root, '../preview/staff.html'), 'utf8').includes('google-sign-in.js'), true);
+});
+
+test('Google sign-in is on for the live Staff CRM', () => {
+  assert.equal(boot('https://staff.lvlupma.com/crm/').CrmGoogleSignIn.enabled(), true);
+  assert.equal(boot('https://staff.lvlupma.com/crm/index.html').CrmGoogleSignIn.enabled(), true);
+  assert.equal(boot('http://127.0.0.1:8765/crm/').CrmGoogleSignIn.enabled(), true);
+  const html = readFileSync(join(root, '../index.html'), 'utf8');
+  assert.equal(html.includes('google-sign-in.js'), true);
+  assert.match(html, /window\.CRM_LIVE_DESK = true/);
 });
 
 test('localhost still needs ?googleSignIn=1', () => {

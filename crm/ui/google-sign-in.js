@@ -1,9 +1,9 @@
 /* Google sign-in for the staff desk.
    Same Firebase project as the HQ dashboard (lvlup-members-app).
-   The popup is on only for the CRM preview page when ?testApi= is the TEST
-   Worker origin, or on localhost with ?googleSignIn=1. The live staff site
-   stays off. Google’s own 2-step is the only extra check. This app does not
-   email a login code and never shows the ID token. */
+   The live desk at /crm/ turns the popup on. The preview page turns it on
+   only when ?testApi= is the TEST Worker origin, or on localhost with
+   ?googleSignIn=1. Google’s own 2-step is the only extra check. This app
+   does not email a login code and never shows the ID token. */
 (function (root) {
   var CONFIG = {
     apiKey: 'AIzaSyAExV-Gva6QuVocM8Hq70VU7Le10piB8p4',
@@ -43,7 +43,17 @@
     return local && /(?:[?&])googleSignIn=1(?:&|$)/.test(String(loc.search || ''));
   }
 
+  function liveDeskPage() {
+    try { if (root.CRM_LIVE_DESK === true) return true; } catch (err) { /* ignore */ }
+    var loc = pageLocation();
+    var path = loc ? String(loc.pathname || '') : '';
+    return path === '/crm' || path === '/crm/' || path === '/crm/index.html'
+      || path.slice(-'/crm/'.length) === '/crm/'
+      || path.slice(-'/crm/index.html'.length) === '/crm/index.html';
+  }
+
   function enabled() {
+    if (liveDeskPage()) return true;
     if (localhostQuery()) return true;
     return previewStaffPage() && testWorkerParam();
   }
@@ -95,9 +105,34 @@
         done('token', token);
       });
     }).catch(function () {
-      done('bad', 'Google sign-in did not finish. The sample desk stays on screen. Nothing was charged.');
+      done('bad', liveDeskPage()
+        ? 'Google sign-in did not finish. Nothing was charged.'
+        : 'Google sign-in did not finish. The sample desk stays on screen. Nothing was charged.');
     });
   }
 
-  root.CrmGoogleSignIn = { enabled: enabled, cardHtml: cardHtml, start: start };
+  function restore(done) {
+    if (!enabled() || typeof done !== 'function') return;
+    loadSdk().then(function () {
+      if (!root.firebase.apps || !root.firebase.apps.length) root.firebase.initializeApp(CONFIG);
+      var auth = root.firebase.auth();
+      var user = auth && auth.currentUser;
+      if (user && user.getIdToken) {
+        return user.getIdToken().then(function (token) { done('token', token); });
+      }
+      if (!auth || typeof auth.onAuthStateChanged !== 'function') return null;
+      return new Promise(function (resolve) {
+        var stop = auth.onAuthStateChanged(function (next) {
+          try { stop(); } catch (err) { /* ignore */ }
+          if (next && next.getIdToken) {
+            next.getIdToken().then(function (token) { done('token', token); resolve(); }, function () { resolve(); });
+            return;
+          }
+          resolve();
+        });
+      });
+    }).catch(function () { /* stay on the sign-in card */ });
+  }
+
+  root.CrmGoogleSignIn = { enabled: enabled, cardHtml: cardHtml, start: start, restore: restore };
 })(typeof window !== 'undefined' ? window : globalThis);

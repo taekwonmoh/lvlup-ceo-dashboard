@@ -1,11 +1,17 @@
-/* Staff preview environment. Sample data is the default.
+/* Staff preview environment. Sample data is the default on the preview pages.
+   The live desk at /crm/ sets CRM_LIVE_DESK and talks only to the production API.
    A live call is allowed only to a host on this list, to localhost, or to an
    https origin ending in .workers.dev that was saved from ?testApi=. */
 (function (root) {
   var SANDBOX_ORIGIN = 'https://lvlup-crm-api.mike-moh.workers.dev';
+  var PROD_ORIGIN = 'https://lvlup-crm-api-prod.mike-moh.workers.dev';
   var SAMPLE_TEST_ORIGIN = 'https://crm-test.example.test';
   var TEST_API_KEY = 'lvlupCrmTestApi';
-  var ALLOWED = [SANDBOX_ORIGIN, SAMPLE_TEST_ORIGIN];
+  var ALLOWED = [SANDBOX_ORIGIN, PROD_ORIGIN, SAMPLE_TEST_ORIGIN];
+
+  function liveDesk() {
+    try { return root.CRM_LIVE_DESK === true; } catch (err) { return false; }
+  }
 
   function originOf(value) {
     try {
@@ -116,6 +122,16 @@
 
   function resolve(input) {
     input = input || {};
+    if (liveDesk()) {
+      return {
+        name: 'production',
+        api: PROD_ORIGIN,
+        sample: false,
+        banner: false,
+        noindex: true,
+        testApi: '',
+      };
+    }
     applyTestApiQuery();
     var testApi = readStoredTestApi();
     if (testApi) ensureNoindex();
@@ -134,22 +150,26 @@
     var chosen = permitted(query) ? query : (permitted(configured) ? configured : (testApi || SANDBOX_ORIGIN));
     var usingTest = !!testApi && chosen === testApi;
     return {
-      name: chosen === SANDBOX_ORIGIN ? 'sandbox' : 'test',
+      name: chosen === SANDBOX_ORIGIN ? 'sandbox' : (chosen === PROD_ORIGIN ? 'production' : 'test'),
       api: chosen,
       sample: false,
-      banner: true,
+      banner: chosen !== PROD_ORIGIN,
       noindex: !!testApi,
       testApi: usingTest ? testApi : '',
     };
   }
 
-  applyTestApiQuery();
-  if (readStoredTestApi()) ensureNoindex();
+  if (!liveDesk()) {
+    applyTestApiQuery();
+    if (readStoredTestApi()) ensureNoindex();
+  }
 
   root.CrmStaffEnv = {
     SANDBOX_ORIGIN: SANDBOX_ORIGIN,
+    PROD_ORIGIN: PROD_ORIGIN,
     SAMPLE_TEST_ORIGIN: SAMPLE_TEST_ORIGIN,
     TEST_API_KEY: TEST_API_KEY,
+    liveDesk: liveDesk,
     permitted: permitted,
     resolve: resolve,
     testApi: readStoredTestApi,
