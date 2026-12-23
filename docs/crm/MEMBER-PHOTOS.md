@@ -78,7 +78,7 @@ Avatar grants use bucket `member-avatars` and storage path `{familyId}/{memberId
 }
 ```
 
-`contextType` is `event`, `tournament`, `belt_test`, or `class`. `event` and `tournament` require `eventId` (a tournament must be `event_type = tournament`). `class` requires `sessionId`. `belt_test` requires `testingEventId` or `eventId`. Caption is optional, at most 280 characters. `201` is the photo object below. New rows are `moderationStatus: "pending"`.
+`contextType` is `event`, `tournament`, `belt_test`, or `class` when the photo is tagged. Omit `contextType`, send `null`, an empty string, or `"moment"` to save an untagged Scrapbook photo. Untagged saves do not need `eventId`, `sessionId`, or `testingEventId`, and the stored `contextType` is `null`. `event` and `tournament` require `eventId` (a tournament must be `event_type = tournament`). `class` requires `sessionId`. `belt_test` requires `testingEventId` or `eventId`. Caption is optional, at most 280 characters. `201` is the photo object below. New rows are `moderationStatus: "pending"`. Migration `crm/migrations/162_member_photos_untagged.sql` allows a null `context_type`. Apply that migration to CRM PROD before deploying the Worker that accepts untagged saves.
 
 `GET /v1/me/photos` lists the caller’s household. `GET /v1/me/photos?memberId=` limits to one member. Hidden and deleted rows are omitted.
 

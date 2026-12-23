@@ -195,7 +195,20 @@ async function acceptUpload(pool: SqlPool, actor: Actor, grantId: string, search
   };
 }
 
-async function contextIds(db: Sql, context: string, body: Record<string, unknown>) {
+const TAGGED_CONTEXTS = ['event', 'tournament', 'belt_test', 'class'] as const;
+type TaggedContext = typeof TAGGED_CONTEXTS[number];
+
+function photoContext(body: Record<string, unknown>): TaggedContext | null {
+  const raw = body.contextType ?? body.context_type;
+  if (raw == null) return null;
+  const context = String(raw).trim();
+  if (!context || context === 'moment') return null;
+  if ((TAGGED_CONTEXTS as readonly string[]).includes(context)) return context as TaggedContext;
+  throw new CrmError(400, 'bad_context', 'A photo is for an event, tournament, belt test, class, or no tag.');
+}
+
+async function contextIds(db: Sql, context: TaggedContext | null, body: Record<string, unknown>) {
+  if (!context) return { eventId: null, sessionId: null, testingEventId: null };
   const eventId = body.eventId || body.event_id ? assertUuid(String(body.eventId || body.event_id)) : null;
   const sessionId = body.sessionId || body.session_id ? assertUuid(String(body.sessionId || body.session_id)) : null;
   const testingEventId = body.testingEventId || body.testing_event_id ? assertUuid(String(body.testingEventId || body.testing_event_id)) : null;
@@ -228,10 +241,7 @@ async function contextIds(db: Sql, context: string, body: Record<string, unknown
 
 async function createPhoto(pool: SqlPool, actor: Actor, body: Record<string, unknown>, secret: string) {
   const uploadId = assertUuid(String(body.uploadId || body.upload_id || ''));
-  const context = String(body.contextType || body.context_type || '');
-  if (!['event', 'tournament', 'belt_test', 'class'].includes(context)) {
-    throw new CrmError(400, 'bad_context', 'A photo is for an event, tournament, belt test, or class.');
-  }
+  const context = photoContext(body);
   const caption = body.caption == null || body.caption === '' ? null : String(body.caption).trim();
   if (caption && caption.length > 280) throw new CrmError(400, 'bad_caption', 'Captions must be 280 characters or less.');
   if (caption) assertNoPhoneText(caption, 'Captions cannot include phone numbers.');
