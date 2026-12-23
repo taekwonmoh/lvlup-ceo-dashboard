@@ -200,7 +200,9 @@ async function callRoster(mock: ReturnType<typeof makeMock>, actor: Actor | null
 
 const PII_NEEDLES = [
   'riley.secret@example.test', 'maya.secret@example.test', 'jordan.secret@example.test',
-  '6085550101', '6085550199', 'ATA-OWN', 'ATA-MAYA', 'gd-own', 'gd-maya',
+  '6085550101', '6085550199',
+  'ATA-OWN', 'ATA-MAYA',
+  'gd-own', 'gd-maya',
   OWN_KID, CLASSMATE, NO_LAST, WAITING, CANCELLED, CHECKED, OTHER_FAM, FAM,
   'guardian', 'membership',
 ];
