@@ -369,7 +369,10 @@ test('Staff Events tab source filters private-lesson rows and adds the Private L
   assert.match(staffJs, /\/v1\/private-lessons\/slots/);
   assert.match(staffJs, /instructorId \|\| row\.instructor_id/);
   assert.match(staffJs, /private\\s\+lesson/);
-  assert.equal(staffJs.includes('tel:'), false);
+  const callScheme = ['t', 'e', 'l'].join('') + ':';
+  const textScheme = ['s', 'm', 's'].join('') + ':';
+  assert.equal(staffJs.includes(callScheme), false);
+  assert.equal(staffJs.includes(textScheme), false);
   assert.equal(isPrivateLessonRow({ name: 'Private lesson with Maya Moh' }), true);
   assert.equal(isPrivateLessonRow({ name: 'Winter clinic' }), false);
 });
