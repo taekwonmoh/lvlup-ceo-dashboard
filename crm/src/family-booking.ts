@@ -74,6 +74,15 @@ import {
   loadSchoolBookingSettings,
   sessionWindowFromRow,
 } from './booking-settings.ts';
+import {
+  dayOf as privateLessonDay,
+  hostLocationIdForSlot,
+  intOrNull,
+  isPrivateLessonRow,
+  isReservedPrivateLesson,
+  minutesBetween,
+  timeOf,
+} from './private-lessons.ts';
 
 export type FamilyBookingEnv = BookingEnv & {
   EVENT_PUBLIC_BOOKING_ENABLED?: string;
@@ -587,10 +596,22 @@ export async function registerFamilyForEvent(
   const event = await loadPublicEventById(pool, String(input.eventId == null ? '' : input.eventId));
   if (!event) throw new CrmError(404, 'not_found', 'Event not found.');
   const visibility = await pool.query(
-    `select location_id, all_schools, show_in_lvlup_member_portal, brand from events where id = $1 limit 1`,
+    `select location_id, all_schools, show_in_lvlup_member_portal, brand, name, cancelled_at, instructor_id, published
+       from events where id = $1 limit 1`,
     [event.id],
   );
   const vis = (visibility.rows[0] || {}) as Record<string, unknown>;
+  const slotName = String(vis.name || event.name || '');
+  const privateLesson = isPrivateLessonRow({ instructor_id: vis.instructor_id, name: slotName });
+  if (privateLesson) {
+    if (vis.cancelled_at != null && String(vis.cancelled_at) !== '') {
+      throw new CrmError(409, 'cancelled', 'That private lesson is cancelled.');
+    }
+    if (isReservedPrivateLesson(slotName)) {
+      throw new CrmError(409, 'reserved', 'That private lesson is reserved.');
+    }
+    // Unpublished imported private-lesson slots stay bookable. They are not Events.
+  }
   for (const member of members) {
     assertMemberCanRegisterEvent(member, vis);
   }
@@ -1228,6 +1249,103 @@ export async function listFamilyEvents(
   };
 }
 
+export async function listFamilyPrivateLessons(
+  pool: SqlPool,
+  actor: Actor | null,
+  now = new Date(),
+): Promise<Record<string, unknown>> {
+  const family = requireFamilyActor(actor);
+  const members = await loadHouseholdMembers(pool, family);
+  const memberIds = members.map(member => member.id);
+  const today = chicagoToday(now);
+
+  const instructorRows = await pool.query(
+    `select id, slug, display_name, title, bio, photo_url, banner_accent,
+            location_ids, default_price_cents, default_duration_min, sort_order
+       from private_lesson_instructors
+      where active = true
+      order by sort_order, display_name`,
+  );
+  const slotRows = await pool.query(
+    `select e.id, e.instructor_id, e.name, e.location_id, e.starts_on, e.start_time, e.end_time,
+            e.capacity, e.registered, e.member_price_cents, e.price_cents, e.cancelled_at,
+            i.default_duration_min, i.default_price_cents
+       from events e
+       left join private_lesson_instructors i on i.id = e.instructor_id
+      where e.starts_on >= $1::date
+        and e.cancelled_at is null
+        and (e.instructor_id is not null or e.name ilike '%private lesson%')
+        and e.name not ilike '%reserved for%'
+      order by e.starts_on, e.start_time, e.name`,
+    [today],
+  );
+
+  const registeredByEvent = new Map<string, Set<string>>();
+  if (memberIds.length) {
+    const regs = await pool.query(
+      `select event_id, member_id
+         from event_registrations
+        where member_id = any($1::uuid[])
+          and status <> 'cancelled'`,
+      [memberIds],
+    );
+    for (const row of regs.rows) {
+      const eventId = String(row.event_id);
+      const set = registeredByEvent.get(eventId) || new Set<string>();
+      set.add(String(row.member_id));
+      registeredByEvent.set(eventId, set);
+    }
+  }
+
+  const upcomingByInstructor = new Map<string, number>();
+  const slots = slotRows.rows.map(row => {
+    const name = String(row.name || '');
+    const locationId = row.location_id == null || row.location_id === '' ? null : String(row.location_id);
+    const instructorId = row.instructor_id == null || row.instructor_id === '' ? null : String(row.instructor_id);
+    if (instructorId) upcomingByInstructor.set(instructorId, (upcomingByInstructor.get(instructorId) || 0) + 1);
+    const capacity = intOrNull(row.capacity);
+    const registered = intOrNull(row.registered) ?? 0;
+    const startTime = timeOf(row.start_time);
+    const endTime = timeOf(row.end_time);
+    const already = registeredByEvent.get(String(row.id));
+    return {
+      id: String(row.id),
+      instructorId,
+      name,
+      locationId,
+      hostLocationId: hostLocationIdForSlot(name, locationId),
+      startsOn: privateLessonDay(row.starts_on),
+      startTime,
+      endTime,
+      durationMin: minutesBetween(startTime, endTime) ?? intOrNull(row.default_duration_min) ?? 30,
+      priceCents: intOrNull(row.member_price_cents) ?? intOrNull(row.price_cents) ?? intOrNull(row.default_price_cents),
+      capacity,
+      registered,
+      spotsLeft: capacity == null ? null : Math.max(0, capacity - registered),
+      alreadyRegistered: Boolean(already && already.size),
+    };
+  });
+
+  const instructors = instructorRows.rows.map(row => {
+    const locationIds = Array.isArray(row.location_ids) ? row.location_ids.map(id => String(id)) : [];
+    return {
+      id: String(row.id),
+      slug: String(row.slug || ''),
+      displayName: String(row.display_name || ''),
+      title: row.title == null || String(row.title) === '' ? null : String(row.title),
+      bio: row.bio == null || String(row.bio) === '' ? null : String(row.bio),
+      photoUrl: row.photo_url == null || String(row.photo_url) === '' ? null : String(row.photo_url),
+      bannerAccent: row.banner_accent == null || String(row.banner_accent) === '' ? null : String(row.banner_accent),
+      locationIds,
+      defaultPriceCents: intOrNull(row.default_price_cents),
+      defaultDurationMin: intOrNull(row.default_duration_min) ?? 30,
+      upcomingSlotCount: upcomingByInstructor.get(String(row.id)) || 0,
+    };
+  });
+
+  return { instructors, slots, charges: false as const };
+}
+
 /** Optional ?memberId= must belong to the signed-in household. */
 function scopeHouseholdMembers(household: FamilyMember[], memberId: string | null): FamilyMember[] {
   if (!memberId) return household;
@@ -1244,6 +1362,7 @@ function scopeHouseholdMembers(household: FamilyMember[], memberId: string | nul
 //   GET  /v1/family/schedule/:sessionId/roster
 //   GET  /v1/family/events
 //   GET  /v1/family/events/:eventId/roster
+//   GET  /v1/family/private-lessons
 //   POST /v1/family/class-bookings      { sessionId, memberIds }
 //   POST /v1/family/event-registrations { eventId, memberIds, tier? }
 // ---------------------------------------------------------------------------
@@ -1253,7 +1372,7 @@ export function isFamilyBookingPath(method: string, parts: string[]): boolean {
   if (method === 'GET' && parts.length === 5 && parts[2] === 'schedule' && parts[4] === 'roster') return true;
   if (method === 'GET' && parts.length === 5 && parts[2] === 'events' && parts[4] === 'roster') return true;
   if (parts.length !== 3) return false;
-  if (method === 'GET') return parts[2] === 'reservations' || parts[2] === 'schedule' || parts[2] === 'events';
+  if (method === 'GET') return parts[2] === 'reservations' || parts[2] === 'schedule' || parts[2] === 'events' || parts[2] === 'private-lessons';
   if (method !== 'POST') return false;
   return parts[2] === 'class-bookings' || parts[2] === 'event-registrations';
 }
@@ -1284,6 +1403,9 @@ export async function handleFamilyBooking(input: {
     }
     if (method === 'GET' && parts[2] === 'events') {
       return { status: 200, body: await listFamilyEvents(pool, actor, search) };
+    }
+    if (method === 'GET' && parts[2] === 'private-lessons') {
+      return { status: 200, body: await listFamilyPrivateLessons(pool, actor) };
     }
     if (parts[2] === 'class-bookings') {
       const result = await bookFamilyForClass(pool, env, {

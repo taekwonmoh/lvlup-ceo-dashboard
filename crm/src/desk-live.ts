@@ -545,17 +545,21 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
   const scope = schoolScope(actor, search.get('locationId'));
-  const rows = await safeQuery(
-    pool,
-    `select id, location_id, name, event_type, starts_on, ends_on, start_time, end_time,
+  const eventSelect = `id, location_id, name, event_type, starts_on, ends_on, start_time, end_time,
             description, brand, capacity, price_cents, member_price_cents, non_member_price_cents,
             photo_url, featured, hidden_from_students, spots_display, rank_advancement, tournament,
-            slug, published, registered, all_schools
-       from events
+            slug, published, registered, all_schools`;
+  const eventWhere = `from events
       where ($1::text[] is null or location_id = any ($1::text[]) or all_schools = true or location_id is null)
-      order by featured desc, starts_on nulls last, name`,
-    [scope],
-  );
+      order by featured desc, starts_on nulls last, name`;
+  let rows: Record<string, unknown>[] = [];
+  try {
+    const found = await pool.query(`select ${eventSelect}, instructor_id ${eventWhere}`, [scope]);
+    rows = found.rows;
+  } catch (err) {
+    if (!missingSchema(err)) throw err;
+    rows = await safeQuery(pool, `select ${eventSelect} ${eventWhere}`, [scope]);
+  }
   const events = rows
     .filter(row => {
       if (!scope) return true;
@@ -588,6 +592,7 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
       slug: row.slug ? String(row.slug) : '',
       published: row.published !== false,
       allSchools: row.all_schools === true || row.location_id == null,
+      instructorId: row.instructor_id == null || row.instructor_id === '' ? null : String(row.instructor_id),
     }));
   return { status: 200, body: { events, persisted: true, charges: false, sample: false } };
 }
