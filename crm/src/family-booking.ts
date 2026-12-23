@@ -60,7 +60,7 @@ import {
   type PublicEvent,
   type PublicTier,
 } from './events-public.ts';
-import { priceLabel } from './event-links.ts';
+import { priceLabel, publicEventUrl } from './event-links.ts';
 import { validateEventFormData, readCustomFields } from './event-custom-fields.ts';
 import {
   assertBookingWindow,
@@ -477,6 +477,9 @@ type EventRow = {
   spots_display: string | null;
   all_schools?: boolean | null;
   show_in_lvlup_member_portal?: boolean | null;
+  photo_url?: string | null;
+  hidden_from_students?: boolean | null;
+  cancelled_at?: string | Date | null;
 };
 
 type TierRow = {
@@ -695,6 +698,36 @@ function dayOf(value: unknown): string | null {
 function isUpcoming(when: string | null, today: string): boolean {
   if (!when) return true;
   return when.slice(0, 10) >= today;
+}
+
+const FAMILY_EVENT_PARTY_TYPES = new Set(['party', 'birthday', 'birthday_party']);
+const FAMILY_EVENT_PRIVATE_TYPES = new Set(['private', 'private_lesson', 'private-lesson', 'semi_private', 'semi-private']);
+
+function familyEventTypeKey(value: unknown): string {
+  return String(value || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+}
+
+/** Birthday parties and private lessons stay off the member Events tab. */
+export function isFamilyPortalExcludedEvent(row: { event_type?: unknown; name?: unknown }): boolean {
+  const type = familyEventTypeKey(row.event_type);
+  if (FAMILY_EVENT_PARTY_TYPES.has(type) || FAMILY_EVENT_PRIVATE_TYPES.has(type)) return true;
+  const name = String(row.name || '').toLowerCase();
+  if (name.includes('private lesson')) return true;
+  if (name.includes('birthday')) return true;
+  return false;
+}
+
+function familyEventStillOpen(row: { starts_on?: unknown; ends_on?: unknown }, today: string): boolean {
+  const lastDay = dayOf(row.ends_on) || dayOf(row.starts_on);
+  return isUpcoming(lastDay, today);
+}
+
+function familyPortalEventRow(row: Record<string, unknown>, today: string): boolean {
+  if (row.published !== true) return false;
+  if (row.hidden_from_students === true) return false;
+  if (row.cancelled_at != null && String(row.cancelled_at) !== '') return false;
+  if (isFamilyPortalExcludedEvent(row)) return false;
+  return familyEventStillOpen(row, today);
 }
 
 export async function listFamilyReservations(
@@ -988,40 +1021,62 @@ export async function listFamilyEvents(
   pool: SqlPool,
   actor: Actor | null,
   search: URLSearchParams = new URLSearchParams(),
+  now = new Date(),
 ): Promise<Record<string, unknown>> {
   const family = requireFamilyActor(actor);
   const household = await loadHouseholdMembers(pool, family);
   const members = scopeHouseholdMembers(household, search.get('memberId'));
+  const today = chicagoToday(now);
   const rows = await pool.query(
     `select id, slug, name, brand, location_id, event_type, starts_on, ends_on,
             start_time, end_time, description, capacity, registered,
             member_price_cents, non_member_price_cents, published,
-            all_schools, show_in_lvlup_member_portal
+            all_schools, show_in_lvlup_member_portal, photo_url,
+            hidden_from_students, cancelled_at
        from events
       where published = true
+        and hidden_from_students is not true
+        and cancelled_at is null
+        and (coalesce(ends_on, starts_on) is null or coalesce(ends_on, starts_on) >= $1::date)
+        and lower(coalesce(event_type, '')) not in ('party', 'birthday', 'birthday_party', 'private', 'private_lesson', 'private-lesson', 'semi_private', 'semi-private')
+        and lower(coalesce(name, '')) not like '%private lesson%'
+        and lower(coalesce(name, '')) not like '%birthday%'
       order by starts_on nulls last, name`,
+    [today],
   );
-  const visible = rows.rows.filter(row => members.some(member => memberCanSeeEvent(member, row)));
+  const visible = rows.rows.filter(row =>
+    familyPortalEventRow(row, today) && members.some(member => memberCanSeeEvent(member, row)),
+  );
   return {
-    events: visible.map(row => ({
-      id: String(row.id),
-      slug: row.slug == null ? null : String(row.slug),
-      title: String(row.name || ''),
-      name: String(row.name || ''),
-      brand: row.brand === 'goninja' ? 'goninja' : 'lvlup',
-      locationId: row.location_id == null ? null : String(row.location_id),
-      allSchools: eventIsAllSchools(row),
-      eventType: String(row.event_type || 'other'),
-      date: dayOf(row.starts_on),
-      endDate: dayOf(row.ends_on),
-      time: row.start_time == null ? null : String(row.start_time),
-      endTime: row.end_time == null ? null : String(row.end_time),
-      blurb: row.description == null ? '' : String(row.description),
-      capacity: row.capacity == null ? null : Number(row.capacity),
-      registered: Number(row.registered || 0),
-      memberPriceCents: Number(row.member_price_cents || 0),
-      nonMemberPriceCents: Number(row.non_member_price_cents || 0),
-    })),
+    events: visible.map(row => {
+      const brand = row.brand === 'goninja' ? 'goninja' as const : 'lvlup' as const;
+      const slug = row.slug == null ? null : String(row.slug);
+      const description = row.description == null ? '' : String(row.description);
+      const endsOn = dayOf(row.ends_on);
+      return {
+        id: String(row.id),
+        slug,
+        title: String(row.name || ''),
+        name: String(row.name || ''),
+        brand,
+        locationId: row.location_id == null ? null : String(row.location_id),
+        allSchools: eventIsAllSchools(row),
+        eventType: String(row.event_type || 'other'),
+        date: dayOf(row.starts_on),
+        endDate: endsOn,
+        endsOn,
+        time: row.start_time == null ? null : String(row.start_time),
+        endTime: row.end_time == null ? null : String(row.end_time),
+        blurb: description,
+        description,
+        photoUrl: row.photo_url == null || String(row.photo_url) === '' ? null : String(row.photo_url),
+        publicUrl: slug ? publicEventUrl(brand, slug) : null,
+        capacity: row.capacity == null ? null : Number(row.capacity),
+        registered: Number(row.registered || 0),
+        memberPriceCents: Number(row.member_price_cents || 0),
+        nonMemberPriceCents: Number(row.non_member_price_cents || 0),
+      };
+    }),
     charges: false as const,
   };
 }
