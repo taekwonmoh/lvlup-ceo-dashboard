@@ -1178,7 +1178,7 @@ export async function listFamilyEvents(
             start_time, end_time, description, capacity, registered,
             member_price_cents, non_member_price_cents, published,
             all_schools, show_in_lvlup_member_portal, photo_url,
-            hidden_from_students, cancelled_at
+            hidden_from_students, cancelled_at, featured
        from events
       where published = true
         and hidden_from_students is not true
@@ -1187,7 +1187,7 @@ export async function listFamilyEvents(
         and lower(coalesce(event_type, '')) not in ('party', 'birthday', 'birthday_party', 'private', 'private_lesson', 'private-lesson', 'semi_private', 'semi-private')
         and lower(coalesce(name, '')) not like '%private lesson%'
         and lower(coalesce(name, '')) not like '%birthday%'
-      order by starts_on nulls last, name`,
+      order by coalesce(featured, false) desc, starts_on nulls last, name`,
     [today],
   );
   const visible = rows.rows.filter(row =>
@@ -1221,6 +1221,7 @@ export async function listFamilyEvents(
         registered: Number(row.registered || 0),
         memberPriceCents: Number(row.member_price_cents || 0),
         nonMemberPriceCents: Number(row.non_member_price_cents || 0),
+        featured: row.featured === true,
       };
     }),
     charges: false as const,
