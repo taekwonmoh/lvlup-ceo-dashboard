@@ -85,14 +85,17 @@ test('an unknown email stays empty', async () => {
   assert.equal(match, null);
 });
 
-test('a staff claim is not replaced by a family row', () => {
+test('a staff claim keeps staff access and still receives family ids', () => {
   const staff = actor('staff');
   staff.role = 'staff';
   staff.locationIds = ['waunakee'];
+  staff.canFinance = true;
   const next = applyParentMatch(staff, { role: 'guardian', familyIds: ['fam-1'], memberId: 'mem-1' });
   assert.equal(next.role, 'staff');
-  assert.deepEqual(next.familyIds, []);
+  assert.deepEqual(next.familyIds, ['fam-1']);
+  assert.equal(next.memberId, 'mem-1');
   assert.deepEqual(next.locationIds, ['waunakee']);
+  assert.equal(next.canFinance, true);
 });
 
 test('a missing database leaves the parent with no family', async () => {

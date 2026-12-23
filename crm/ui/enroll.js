@@ -238,7 +238,7 @@
   }
   function loadMemberList() {
     if (memberListCache) return memberListCache;
-    memberListCache = root.CrmUi.api('/v1/members').then(function (res) {
+    memberListCache = root.CrmUi.api('/v1/members?scope=staff').then(function (res) {
       if (!res || !res.ok || !res.body || !res.body.members) return [];
       return res.body.members.map(normalizeHit).filter(Boolean);
     });

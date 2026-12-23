@@ -45,7 +45,8 @@ actorFrom(authorization, tokenSecret, allowLocalTokens, verifyFirebase)   (worke
                     ├─ certProvider.getCerts(kid)       → Google x509 certs, cached (see §3)
                     ├─ verifyFirebaseIdToken(...)        → RS256 sig + aud/iss/exp/email_verified
                     └─ firebaseActor(claims)             → Actor from signed custom claims (§4)
-                          └─ no staff claim → lookupParentByEmail(verified email)
+                          └─ lookupParentByEmail(verified email) attaches familyIds
+                             Staff and admin keep their role and schools.
 ```
 
 The two modes never overlap. A local HMAC token is `payload.sig` (two parts) and is
@@ -121,11 +122,18 @@ Mapping rules (all validated server-side):
   no `crm` claim. The Worker does not write Firebase. Any other value of
   `CRM_PARKED`, including unset, does not grant this. Everyone else on a
   parked copy is still refused.
-- A verified token with **no** staff claim is then looked up by that email in
-  `guardians` (primary and secondary) and `members`. A guardian row becomes
-  `role: "guardian"` with that household's `familyIds`. One matching member row
-  also sets `memberId`. No matching row stays on the empty actor. Parents do
-  not need a custom claim, and this lookup does not write Firebase.
+- After the staff claim or `staff_users` row is applied, the verified email is
+  looked up in `guardians` (primary and secondary) and `members`. A guardian
+  row with no staff role becomes `role: "guardian"` with that household's
+  `familyIds`. A staff or admin login keeps that role, schools, and switches,
+  and still receives those `familyIds` so the Members Portal can show only
+  their own children. One matching member row also sets `memberId`. No matching
+  row leaves `familyIds` empty. Parents do not need a custom claim, and this
+  lookup does not write Firebase.
+- `GET /v1/members` from Staff CRM (`scope=staff`, or Origin/Referer
+  `staff.lvlupma.com`) returns the staff roster, including All Schools with no
+  `locationId`. The same path from the Members Portal returns only the
+  caller's `familyIds` members when that login is a parent.
 - `platformRole` is honored only if it is a known non-`family` platform role, else it
   is derived (`admin → owner`, `staff → school_lead`).
 - `schools` entries are filtered to the six canonical ids

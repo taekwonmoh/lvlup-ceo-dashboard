@@ -124,7 +124,7 @@ test('a parked allowlisted Firebase token with no crm claim is an admin', async 
   assert.equal(me.json.email, OWNER);
   assert.equal(me.json.canFinance, true);
   assert.equal(me.json.platformRole, 'owner');
-  assert.equal(me.db.queries, 0);
+  assert.deepEqual(me.json.familyIds, []);
   assert.equal(me.headers.get('access-control-allow-origin'), 'https://staff.lvlupma.com');
 
   const ranks = await call('/v1/ranks?program=songahm', env(), { token, certs });
@@ -215,7 +215,7 @@ test('a parked allowlisted token stays admin when staff lookup is on', async () 
   assert.equal(me.status, 200);
   assert.equal(me.json.role, 'admin');
   assert.equal(me.json.canFinance, true);
-  assert.equal(me.db.queries, 0);
+  assert.deepEqual(me.json.familyIds, []);
 });
 
 test('staff lookup replaces a missing claim only when the flag is on', async () => {

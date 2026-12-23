@@ -269,7 +269,7 @@ test('a parent token with no staff claim gets family ids from the directory', as
     certProvider: { getCerts: async () => certs },
     lookupParent: async (email) => {
       lookups += 1;
-      assert.equal(email, 'parent@example.test');
+      if (email !== 'parent@example.test' && email !== 'lead@example.test') return null;
       return { role: 'guardian', familyIds: ['fam_sample', 'fam_other'], memberId: 'mem_sample' };
     },
   });
@@ -300,5 +300,7 @@ test('a parent token with no staff claim gets family ids from the directory', as
   const staffTok = idToken(privateKey, 'k', { email: 'lead@example.test', crm: { role: 'staff', schools: ['waunakee'] } });
   const staff = await call('/v1/me', flags(), { token: staffTok, verifyFirebase });
   assert.equal(staff.json.role, 'staff');
-  assert.equal(lookups, 0, 'a staff claim does not consult the parent directory');
+  assert.deepEqual(staff.json.locationIds, ['waunakee']);
+  assert.deepEqual(staff.json.familyIds, ['fam_sample', 'fam_other']);
+  assert.equal(lookups, 1, 'a staff claim still loads family ids for a parent who is also staff');
 });

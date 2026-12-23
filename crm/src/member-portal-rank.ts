@@ -5,7 +5,7 @@
  */
 import { collarKeyForLevel, collarName } from './legacy-path.ts';
 import { normalizeSystem, rankByKey, type BeltRank, type BeltSystem } from './rank.ts';
-import { rankById, resolveRank, type RankDef } from './ranks.ts';
+import { isGoNinjaLevelName, isLvlupLocation, rankById, resolveRank, type RankDef } from './ranks.ts';
 import type { Sql } from './query.ts';
 
 export type PortalRank = {
@@ -55,7 +55,36 @@ type LegacyRow = {
 type MemberLabelRow = {
   id: string;
   rank_label: string | null;
+  location_id: string | null;
 };
+
+/** LVLUP schools never show Go Ninja level names such as Recruit. */
+export function stripGoNinjaRankForLvlup(locationId: unknown, rank: PortalRank): PortalRank {
+  if (!isLvlupLocation(locationId)) return rank;
+  const goNinja = isGoNinjaLevelName(rank.rankName) || isGoNinjaLevelName(rank.beltRank);
+  if (!goNinja) return rank;
+  return {
+    ...rank,
+    beltRank: null,
+    rankName: null,
+    system: null,
+    rankKey: null,
+    catalog: null,
+  };
+}
+
+export function stripGoNinjaFieldsForLvlup<T extends { beltRank?: string | null; rankName?: string | null }>(
+  locationId: unknown,
+  row: T,
+): T {
+  if (!isLvlupLocation(locationId)) return row;
+  if (!isGoNinjaLevelName(row.rankName) && !isGoNinjaLevelName(row.beltRank)) return row;
+  return {
+    ...row,
+    beltRank: null,
+    rankName: null,
+  };
+}
 
 function schemaMiss(err: unknown): boolean {
   const code = err && typeof err === 'object' ? (err as { code?: string }).code : '';
@@ -229,7 +258,7 @@ export async function loadPortalRanks(pool: Sql, memberIds: string[]): Promise<M
   if (!ids.length) return out;
 
   const [labels, statuses, events, legacyRows] = await Promise.all([
-    queryOrEmpty<MemberLabelRow>(pool, `select id::text as id, rank_label from members where id = any($1::uuid[])`, [ids]),
+    queryOrEmpty<MemberLabelRow>(pool, `select id::text as id, rank_label, location_id from members where id = any($1::uuid[])`, [ids]),
     queryOrEmpty<StatusRow>(
       pool,
       `select member_id::text as member_id, belt_system, verified_rank_key
@@ -246,6 +275,7 @@ export async function loadPortalRanks(pool: Sql, memberIds: string[]): Promise<M
   ]);
 
   const labelById = new Map(labels.map(row => [row.id, text(row.rank_label)]));
+  const locationById = new Map(labels.map(row => [row.id, text(row.location_id)]));
   const statusById = new Map(statuses.map(row => [row.member_id, row]));
   const legacyById = new Map(legacyRows.map(row => [row.member_id, row]));
   const beltEventById = new Map<string, EventRow>();
@@ -298,7 +328,7 @@ export async function loadPortalRanks(pool: Sql, memberIds: string[]): Promise<M
         finishedNinth(legacy?.level_dates, Number.isInteger(level) ? level : null),
       );
     }
-    out.set(id, rank);
+    out.set(id, stripGoNinjaRankForLvlup(locationById.get(id), rank));
   }
   return out;
 }

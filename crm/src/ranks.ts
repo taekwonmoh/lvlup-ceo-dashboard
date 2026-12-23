@@ -345,7 +345,21 @@ function instructorRanks(): RankDef[] {
   }));
 }
 
-const GN_LEVELS = ['Recruit', 'Rookie', 'Ranger', 'Raider', 'Rover', 'Rebel', 'Ronin', 'Completed'];
+export const GO_NINJA_LEVELS = ['Recruit', 'Rookie', 'Ranger', 'Raider', 'Rover', 'Rebel', 'Ronin', 'Completed'] as const;
+
+const GN_LEVELS = GO_NINJA_LEVELS;
+
+const LVLUP_LOCATION_IDS = new Set(['waunakee', 'verona', 'eastmad', 'deforest']);
+
+export function isLvlupLocation(locationId: unknown): boolean {
+  return LVLUP_LOCATION_IDS.has(String(locationId || '').trim());
+}
+
+export function isGoNinjaLevelName(name: unknown): boolean {
+  const raw = String(name || '').trim().toLowerCase();
+  if (!raw) return false;
+  return GO_NINJA_LEVELS.some(level => level.toLowerCase() === raw);
+}
 
 function goNinjaRanks(): RankDef[] {
   return GN_LEVELS.map((name, i) => ({
