@@ -10,11 +10,12 @@ import { CrmError } from './errors.ts';
 import type { SqlPool } from './query.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const PAID_SKIP = `lower(coalesce(status, '')) not in ('failed', 'declined', 'void', 'voided', 'refunded', 'cancelled', 'canceled', 'error')`;
+const PAID_ONLY = `lower(coalesce(status, '')) = 'paid'`;
 
 export function isDeskLivePath(method: string, parts: string[]): boolean {
   if (method !== 'GET' || parts[0] !== 'v1') return false;
   if (parts[1] === 'desk' && parts.length === 3 && (parts[2] === 'today' || parts[2] === 'events' || parts[2] === 'leads')) return true;
+  if (parts[1] === 'desk' && parts[2] === 'members' && parts.length === 4) return true;
   if (parts[1] === 'schedule' && parts[2] === 'sessions' && (parts.length === 3 || (parts.length === 5 && parts[4] === 'roster'))) return true;
   return false;
 }
@@ -58,6 +59,12 @@ function monthKeys(asOf: string, count: number): string[] {
   return keys;
 }
 
+function monthEnd(ym: string): string {
+  const [y, m] = ym.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m, 0));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
 async function safeQuery(pool: SqlPool, sql: string, params: unknown[] = []): Promise<Record<string, unknown>[]> {
   try {
     const res = await pool.query(sql, params);
@@ -78,15 +85,49 @@ function dayOf(value: unknown): string {
   return String(value || '').slice(0, 10);
 }
 
-async function revenueCents(pool: SqlPool, scope: string[] | null, start: string, end: string): Promise<number> {
+function addMaps(into: Map<string, number>, rows: Record<string, unknown>[], key = 'month', value = 'n') {
+  for (const row of rows) {
+    const month = String(row[key] || '');
+    if (!month) continue;
+    into.set(month, (into.get(month) || 0) + num(row[value]));
+  }
+}
+
+/** Reconstruct month-end active counts from today's headcount. */
+export function reconstructActiveMonths(
+  currentActive: number,
+  months: string[],
+  enrolledByMonth: Map<string, number>,
+  canceledByMonth: Map<string, number>,
+): number[] {
+  const active = new Array<number>(months.length).fill(0);
+  if (!months.length) return active;
+  active[months.length - 1] = Math.max(0, currentActive);
+  for (let i = months.length - 2; i >= 0; i--) {
+    const next = months[i + 1];
+    const nextActive = active[i + 1];
+    const enrolled = enrolledByMonth.get(next) || 0;
+    const cancels = canceledByMonth.get(next) || 0;
+    active[i] = Math.max(0, nextActive + cancels - enrolled);
+  }
+  return active;
+}
+
+export function attritionPct(cancels: number, activeStudents: number): number {
+  const base = activeStudents + cancels;
+  return base > 0 ? Math.round((cancels / base) * 1000) / 10 : 0;
+}
+
+async function revenueCents(pool: SqlPool, scope: string[] | null, start: string, end: string, asOf: string): Promise<number> {
   const imported = await safeQuery(
     pool,
     `select coalesce(sum(amount_cents), 0)::bigint as cents
        from imported_payments
       where ($1::text[] is null or location_id = any ($1::text[]))
         and paid_on >= $2::date and paid_on < $3::date
-        and ${PAID_SKIP}`,
-    [scope, start, end],
+        and paid_on <= $4::date
+        and ${PAID_ONLY}`,
+    [scope, start, end, asOf],
   );
   const live = await safeQuery(
     pool,
@@ -97,8 +138,9 @@ async function revenueCents(pool: SqlPool, scope: string[] | null, start: string
         and i.shadow = false
         and ($1::text[] is null or i.location_id = any ($1::text[]))
         and (c.created_at at time zone 'America/Chicago')::date >= $2::date
-        and (c.created_at at time zone 'America/Chicago')::date < $3::date`,
-    [scope, start, end],
+        and (c.created_at at time zone 'America/Chicago')::date < $3::date
+        and (c.created_at at time zone 'America/Chicago')::date <= $4::date`,
+    [scope, start, end, asOf],
   );
   return num(imported[0]?.cents) + num(live[0]?.cents);
 }
@@ -128,7 +170,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   const scope = schoolScope(actor, search.get('locationId'));
   const window = monthWindow(asOf);
   const showRevenue = !actor.access || actor.access.revenue === true;
-  const weekStart = asOf; // trials this week counted from imported + live leads below
+  const weekStart = asOf;
 
   const [
     members,
@@ -139,9 +181,10 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     leadCount,
     importedLeadCount,
     trialsThisWeek,
+    importedTrialsThisWeek,
   ] = await Promise.all([
     headcount(pool, scope),
-    showRevenue ? revenueCents(pool, scope, window.start, window.nextStart) : Promise.resolve(null),
+    showRevenue ? revenueCents(pool, scope, window.start, window.nextStart, asOf) : Promise.resolve(null),
     countWhere(
       pool,
       `select count(*)::int as n from class_sessions
@@ -189,6 +232,15 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
           and coalesce(trial_on, created_at::date) <= $2::date`,
       [scope, weekStart],
     ),
+    countWhere(
+      pool,
+      `select count(*)::int as n from imported_leads
+        where trial_on is not null
+          and ($1::text[] is null or location_id = any ($1::text[]))
+          and trial_on >= ($2::date - 6)
+          and trial_on <= $2::date`,
+      [scope, weekStart],
+    ),
   ]);
 
   const months = monthKeys(asOf, 12);
@@ -201,9 +253,10 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
          from imported_payments
         where ($1::text[] is null or location_id = any ($1::text[]))
           and paid_on >= $2::date and paid_on < $3::date
-          and ${PAID_SKIP}
+          and paid_on <= $4::date
+          and ${PAID_ONLY}
         group by 1`,
-      [scope, trendStart, trendEnd],
+      [scope, trendStart, trendEnd, asOf],
     )
     : [];
   const liveByMonth = showRevenue
@@ -218,31 +271,54 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
           and ($1::text[] is null or i.location_id = any ($1::text[]))
           and (c.created_at at time zone 'America/Chicago')::date >= $2::date
           and (c.created_at at time zone 'America/Chicago')::date < $3::date
+          and (c.created_at at time zone 'America/Chicago')::date <= $4::date
         group by 1`,
-      [scope, trendStart, trendEnd],
+      [scope, trendStart, trendEnd, asOf],
     )
     : [];
   const enrolledByMonth = await safeQuery(
     pool,
-    `select to_char(started_on, 'YYYY-MM') as month, count(*)::int as n
-       from memberships
-      where ($1::text[] is null or location_id = any ($1::text[]))
-        and started_on >= $2::date and started_on < $3::date
+    `select to_char(ms.started_on, 'YYYY-MM') as month, count(distinct mm.member_id)::int as n
+       from memberships ms
+       join membership_members mm on mm.membership_id = ms.id
+      where ($1::text[] is null or ms.location_id = any ($1::text[]))
+        and ms.started_on >= $2::date and ms.started_on < $3::date
+        and ms.started_on <= $4::date
       group by 1`,
-    [scope, trendStart, trendEnd],
+    [scope, trendStart, trendEnd, asOf],
   );
-  const canceledByMonth = await safeQuery(
+  const canceledMembers = await safeQuery(
     pool,
     `select to_char(canceled_on, 'YYYY-MM') as month, count(*)::int as n
        from members
-      where status = 'cancelled'
-        and canceled_on is not null
+      where canceled_on is not null
         and ($1::text[] is null or location_id = any ($1::text[]))
         and canceled_on >= $2::date and canceled_on < $3::date
+        and canceled_on <= $4::date
       group by 1`,
-    [scope, trendStart, trendEnd],
+    [scope, trendStart, trendEnd, asOf],
   );
-  const trialsByMonth = await safeQuery(
+  const canceledFormer = await safeQuery(
+    pool,
+    `select to_char(f.canceled_on, 'YYYY-MM') as month, count(*)::int as n
+       from imported_former_members f
+      where f.canceled_on is not null
+        and ($1::text[] is null or f.location_id = any ($1::text[]))
+        and f.canceled_on >= $2::date and f.canceled_on < $3::date
+        and f.canceled_on <= $4::date
+        and not exists (
+          select 1
+            from members m
+            join membership_members mm on mm.member_id = m.id
+            join memberships ms on ms.id = mm.membership_id
+           where ms.gymdesk_member_id = f.gymdesk_member_id
+             and m.location_id = f.location_id
+             and m.canceled_on is not null
+        )
+      group by 1`,
+    [scope, trendStart, trendEnd, asOf],
+  );
+  const trialsLive = await safeQuery(
     pool,
     `select to_char(coalesce(trial_on, created_at::date), 'YYYY-MM') as month, count(*)::int as n
        from leads
@@ -250,23 +326,67 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
         and ($1::text[] is null or location_id = any ($1::text[]))
         and coalesce(trial_on, created_at::date) >= $2::date
         and coalesce(trial_on, created_at::date) < $3::date
+        and coalesce(trial_on, created_at::date) <= $4::date
       group by 1`,
-    [scope, trendStart, trendEnd],
+    [scope, trendStart, trendEnd, asOf],
+  );
+  const trialsImported = await safeQuery(
+    pool,
+    `select to_char(coalesce(trial_on, joined_on), 'YYYY-MM') as month, count(*)::int as n
+       from imported_leads
+      where coalesce(trial_on, joined_on) is not null
+        and ($1::text[] is null or location_id = any ($1::text[]))
+        and coalesce(trial_on, joined_on) >= $2::date
+        and coalesce(trial_on, joined_on) < $3::date
+        and coalesce(trial_on, joined_on) <= $4::date
+      group by 1`,
+    [scope, trendStart, trendEnd, asOf],
+  );
+  const leadsLiveByMonth = await safeQuery(
+    pool,
+    `select to_char(created_at::date, 'YYYY-MM') as month, count(*)::int as n
+       from leads
+      where ($1::text[] is null or location_id = any ($1::text[]))
+        and created_at::date >= $2::date and created_at::date < $3::date
+        and created_at::date <= $4::date
+      group by 1`,
+    [scope, trendStart, trendEnd, asOf],
+  );
+  const leadsImportedByMonth = await safeQuery(
+    pool,
+    `select to_char(coalesce(joined_on, trial_on), 'YYYY-MM') as month, count(*)::int as n
+       from imported_leads
+      where coalesce(joined_on, trial_on) is not null
+        and ($1::text[] is null or location_id = any ($1::text[]))
+        and coalesce(joined_on, trial_on) >= $2::date
+        and coalesce(joined_on, trial_on) < $3::date
+        and coalesce(joined_on, trial_on) <= $4::date
+      group by 1`,
+    [scope, trendStart, trendEnd, asOf],
   );
 
   const revenueMap = new Map<string, number>();
   for (const row of revenueByMonth) revenueMap.set(String(row.month), num(row.cents));
   for (const row of liveByMonth) revenueMap.set(String(row.month), (revenueMap.get(String(row.month)) || 0) + num(row.cents));
-  const enrolledMap = new Map(enrolledByMonth.map(row => [String(row.month), num(row.n)]));
-  const canceledMap = new Map(canceledByMonth.map(row => [String(row.month), num(row.n)]));
-  const trialsMap = new Map(trialsByMonth.map(row => [String(row.month), num(row.n)]));
+  const enrolledMap = new Map<string, number>();
+  addMaps(enrolledMap, enrolledByMonth);
+  const canceledMap = new Map<string, number>();
+  addMaps(canceledMap, canceledMembers);
+  addMaps(canceledMap, canceledFormer);
+  const trialsMap = new Map<string, number>();
+  addMaps(trialsMap, trialsLive);
+  addMaps(trialsMap, trialsImported);
+  const leadsMap = new Map<string, number>();
+  addMaps(leadsMap, leadsLiveByMonth);
+  addMaps(leadsMap, leadsImportedByMonth);
 
+  const activeSeries = reconstructActiveMonths(members, months, enrolledMap, canceledMap);
   const series = months.map((key, index) => {
     const newEnrollments = enrolledMap.get(key) || 0;
     const cancels = canceledMap.get(key) || 0;
     const trials = trialsMap.get(key) || 0;
-    const activeStudents = index === months.length - 1 ? members : 0;
-    const base = activeStudents + cancels;
+    const leads = leadsMap.get(key) || 0;
+    const activeStudents = activeSeries[index] || 0;
     return {
       key,
       label: key.slice(5),
@@ -275,7 +395,8 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       newEnrollments,
       cancels,
       trials,
-      attritionPct: base > 0 ? Math.round((cancels / base) * 1000) / 10 : 0,
+      leads,
+      attritionPct: attritionPct(cancels, activeStudents),
       conversionPct: trials > 0 ? Math.round((newEnrollments / trials) * 1000) / 10 : 0,
     };
   });
@@ -305,7 +426,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       headcount: members,
       classesToday,
       attendanceToday,
-      trialsThisWeek,
+      trialsThisWeek: trialsThisWeek + importedTrialsThisWeek,
       leads: leadCount + importedLeadCount,
       recentCheckins: recentCheckins.map(row => ({
         date: dayOf(row.checkin_on),
@@ -324,12 +445,18 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   };
 }
 
+function sessionRange(search: URLSearchParams, asOf: string): { from: string; through: string } {
+  const from = DATE_RE.test(search.get('from') || '') ? String(search.get('from')) : asOf;
+  const throughRaw = search.get('through') || search.get('to') || '';
+  const through = DATE_RE.test(throughRaw) ? throughRaw : from;
+  return { from, through };
+}
+
 export async function deskSessions(pool: SqlPool, actor: Actor | null, search: URLSearchParams): Promise<{ status: number; body: unknown }> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
   const asOf = DATE_RE.test(search.get('asOf') || '') ? String(search.get('asOf')) : chicagoToday();
-  const from = DATE_RE.test(search.get('from') || '') ? String(search.get('from')) : asOf;
-  const through = DATE_RE.test(search.get('through') || '') ? String(search.get('through')) : from;
+  const range = sessionRange(search, asOf);
   const scope = schoolScope(actor, search.get('locationId'));
   const rows = await safeQuery(
     pool,
@@ -343,7 +470,7 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
         and (cs.starts_at at time zone 'America/Chicago')::date >= $2::date
         and (cs.starts_at at time zone 'America/Chicago')::date <= $3::date
       order by cs.starts_at, cs.title`,
-    [scope, from, through],
+    [scope, range.from, range.through],
   );
   const sessions = rows.map(row => {
     const starts = row.starts_at instanceof Date ? row.starts_at : new Date(String(row.starts_at));
@@ -373,7 +500,7 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
       program: String(row.location_id).startsWith('goninja') ? 'Go Ninja' : 'Taekwondo',
     };
   });
-  return { status: 200, body: { sessions, from, through, charges: false, sample: false } };
+  return { status: 200, body: { sessions, from: range.from, through: range.through, charges: false, sample: false } };
 }
 
 export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sessionId: string): Promise<{ status: number; body: unknown }> {
@@ -465,29 +592,62 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
   return { status: 200, body: { events, persisted: true, charges: false, sample: false } };
 }
 
+function pageInt(raw: string | null, fallback: number, max: number): number {
+  if (raw == null || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  return Math.min(max, Math.floor(n));
+}
+
 export async function deskLeads(pool: SqlPool, actor: Actor | null, search: URLSearchParams): Promise<{ status: number; body: unknown }> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
   const scope = schoolScope(actor, search.get('locationId'));
+  const q = String(search.get('q') || '').trim().toLowerCase();
+  const limit = Math.max(1, pageInt(search.get('limit'), 50, 200));
+  const offset = pageInt(search.get('offset'), 0, 20000);
+  const like = q ? '%' + q.replace(/[%_]/g, '') + '%' : null;
+
+  const liveCount = await countWhere(
+    pool,
+    `select count(*)::int as n from leads
+      where ($1::text[] is null or location_id = any ($1::text[]))
+        and ($2::text is null or lower(coalesce(child_name, '') || ' ' || coalesce(first_name, '') || ' ' || coalesce(last_name, '')) like $2)`,
+    [scope, like],
+  );
+  const importedCount = await countWhere(
+    pool,
+    `select count(*)::int as n from imported_leads
+      where ($1::text[] is null or location_id = any ($1::text[]))
+        and ($2::text is null or lower(coalesce(child_name, '')) like $2)`,
+    [scope, like],
+  );
+
+  const fetchCount = Math.min(400, limit + offset);
   const live = await safeQuery(
     pool,
-    `select id, location_id, pipeline_status, child_name, first_name, last_name, source, trial_on, created_at
+    `select id, location_id, pipeline_status, child_name, first_name, last_name, source, trial_on, created_at,
+            coalesce(trial_on, created_at::date) as sort_on
        from leads
       where ($1::text[] is null or location_id = any ($1::text[]))
-      order by created_at desc
-      limit 500`,
-    [scope],
+        and ($2::text is null or lower(coalesce(child_name, '') || ' ' || coalesce(first_name, '') || ' ' || coalesce(last_name, '')) like $2)
+      order by coalesce(trial_on, created_at::date) desc nulls last, created_at desc
+      limit $3`,
+    [scope, like, fetchCount],
   );
   const imported = await safeQuery(
     pool,
-    `select gymdesk_lead_id, location_id, child_name, source, status, trial_on
+    `select gymdesk_lead_id, location_id, child_name, source, status, trial_on, joined_on, imported_at,
+            coalesce(joined_on, trial_on, imported_at::date) as sort_on
        from imported_leads
       where ($1::text[] is null or location_id = any ($1::text[]))
-      order by trial_on desc nulls last
-      limit 500`,
-    [scope],
+        and ($2::text is null or lower(coalesce(child_name, '')) like $2)
+      order by coalesce(joined_on, trial_on, imported_at::date) desc nulls last
+      limit $3`,
+    [scope, like, fetchCount],
   );
-  const rows = [
+
+  const merged = [
     ...live.map(row => ({
       id: String(row.id),
       sourceKind: 'lead',
@@ -497,6 +657,8 @@ export async function deskLeads(pool: SqlPool, actor: Actor | null, search: URLS
       last: String(row.last_name || ''),
       source: String(row.source || ''),
       trialOn: row.trial_on ? dayOf(row.trial_on) : null,
+      joinedOn: null as string | null,
+      sortOn: dayOf(row.sort_on),
     })),
     ...imported.map(row => ({
       id: 'imported-' + String(row.location_id) + '-' + String(row.gymdesk_lead_id),
@@ -507,9 +669,158 @@ export async function deskLeads(pool: SqlPool, actor: Actor | null, search: URLS
       last: '',
       source: String(row.source || ''),
       trialOn: row.trial_on ? dayOf(row.trial_on) : null,
+      joinedOn: row.joined_on ? dayOf(row.joined_on) : null,
+      sortOn: dayOf(row.sort_on),
     })),
-  ];
-  return { status: 200, body: { leads: rows, charges: false, sample: false } };
+  ].sort((a, b) => String(b.sortOn || '').localeCompare(String(a.sortOn || '')));
+
+  const page = merged.slice(offset, offset + limit).map(({ sortOn, ...row }) => row);
+  return {
+    status: 200,
+    body: {
+      leads: page,
+      total: liveCount + importedCount,
+      limit,
+      offset,
+      charges: false,
+      sample: false,
+    },
+  };
+}
+
+export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memberId: string): Promise<{ status: number; body: unknown }> {
+  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  assertStaff(actor);
+  const members = await safeQuery(
+    pool,
+    `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status
+       from members m
+      where m.id = $1`,
+    [memberId],
+  );
+  if (!members[0]) throw new CrmError(404, 'not_found', 'Not found.');
+  const locationId = String(members[0].location_id);
+  if (!canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
+  const familyId = String(members[0].family_id || '');
+
+  const membership = await safeQuery(
+    pool,
+    `select ms.id, ms.next_bill_on, ms.status, p.amount_cents, p.name as plan_name
+       from membership_members mm
+       join memberships ms on ms.id = mm.membership_id
+       left join plans p on p.id = ms.plan_id
+      where mm.member_id = $1
+      order by case ms.status when 'active' then 0 when 'past_due' then 1 when 'hold' then 2 else 3 end,
+               ms.started_on desc nulls last
+      limit 1`,
+    [memberId],
+  );
+  const payments = await safeQuery(
+    pool,
+    `select paid_on, amount_cents, status, kind, method_label
+       from imported_payments
+      where member_id = $1
+      order by paid_on desc
+      limit 24`,
+    [memberId],
+  );
+  const checkins = await safeQuery(
+    pool,
+    `select checkin_on, class_name, location_id
+       from imported_checkins
+      where member_id = $1
+      order by checkin_on desc
+      limit 24`,
+    [memberId],
+  );
+  const bookings = await safeQuery(
+    pool,
+    `select b.status, cs.starts_at, cs.title, cs.location_id
+       from bookings b
+       join class_sessions cs on cs.id = b.session_id
+      where b.member_id = $1
+      order by cs.starts_at desc
+      limit 24`,
+    [memberId],
+  );
+  const familyMembers = familyId
+    ? await safeQuery(
+      pool,
+      `select id, first_name, last_name, status, location_id
+         from members
+        where family_id = $1
+        order by first_name, last_name`,
+      [familyId],
+    )
+    : [];
+  const guardians = familyId
+    ? await safeQuery(
+      pool,
+      `select g.first_name, g.last_name, gf.role
+         from guardian_families gf
+         join guardians g on g.id = gf.guardian_id
+        where gf.family_id = $1
+        order by gf.role, g.first_name`,
+      [familyId],
+    )
+    : [];
+
+  const attendance = [
+    ...checkins.map(row => ({
+      date: dayOf(row.checkin_on),
+      className: row.class_name ? String(row.class_name) : 'Class',
+      locationId: String(row.location_id || locationId),
+      source: 'checkin',
+    })),
+    ...bookings.map(row => ({
+      date: dayOf(row.starts_at),
+      className: row.title ? String(row.title) : 'Class',
+      locationId: String(row.location_id || locationId),
+      source: 'booking',
+      status: String(row.status || 'booked'),
+    })),
+  ].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 24);
+
+  return {
+    status: 200,
+    body: {
+      memberId,
+      familyId,
+      locationId,
+      upcoming: membership[0]
+        ? {
+          amountCents: num(membership[0].amount_cents),
+          nextBillOn: membership[0].next_bill_on ? dayOf(membership[0].next_bill_on) : null,
+          planName: membership[0].plan_name ? String(membership[0].plan_name) : '',
+          membershipStatus: String(membership[0].status || ''),
+        }
+        : { amountCents: 0, nextBillOn: null, planName: '', membershipStatus: '' },
+      payments: payments.map(row => ({
+        paidOn: dayOf(row.paid_on),
+        amountCents: num(row.amount_cents),
+        status: String(row.status || ''),
+        kind: String(row.kind || ''),
+        method: String(row.method_label || ''),
+      })),
+      attendance,
+      family: {
+        members: familyMembers.map(row => ({
+          id: String(row.id),
+          firstName: String(row.first_name || ''),
+          lastName: String(row.last_name || ''),
+          status: String(row.status || ''),
+          locationId: String(row.location_id || ''),
+        })),
+        guardians: guardians.map(row => ({
+          firstName: String(row.first_name || ''),
+          lastName: String(row.last_name || ''),
+          role: String(row.role || ''),
+        })),
+      },
+      charges: false,
+      sample: false,
+    },
+  };
 }
 
 export async function handleDeskLive(input: {
@@ -523,9 +834,12 @@ export async function handleDeskLive(input: {
   if (parts[1] === 'desk' && parts[2] === 'today') return deskToday(pool, actor, search);
   if (parts[1] === 'desk' && parts[2] === 'events') return deskEvents(pool, actor, search);
   if (parts[1] === 'desk' && parts[2] === 'leads') return deskLeads(pool, actor, search);
+  if (parts[1] === 'desk' && parts[2] === 'members' && parts[3]) return deskMemberProfile(pool, actor, parts[3]);
   if (parts[1] === 'schedule' && parts[2] === 'sessions' && parts.length === 3) return deskSessions(pool, actor, search);
   if (parts[1] === 'schedule' && parts[2] === 'sessions' && parts[4] === 'roster') {
     return deskSessionRoster(pool, actor, parts[3] || '');
   }
   throw new CrmError(404, 'not_found', 'Not found.');
 }
+
+export { monthEnd };

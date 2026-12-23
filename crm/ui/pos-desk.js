@@ -111,6 +111,8 @@
   var liveDeskBoot = typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true;
   var items = liveDeskBoot ? [] : cloneItems(SEED);
   var liveItems = liveDeskBoot ? [] : null;
+  var liveSales = liveDeskBoot ? [] : null;
+  var liveSalesTotal = 0;
   var liveKey = '';
   var itemForm = null;
   var adjustForm = null;
@@ -461,7 +463,7 @@
       var on = view === id;
       return '<button type="button" role="tab" class="' + (on ? 'on' : '') + '" data-act="pos-tab" data-tab="' + id + '" aria-selected="' + (on ? 'true' : 'false') + '">' + esc(label) + '</button>';
     }
-    return '<div class="segment cols-3" role="tablist" aria-label="Pro Shop">' + tab('register', 'Register') + tab('fulfillment', 'Orders') + tab('inventory', 'Inventory') + '</div>';
+    return '<div class="segment cols-4" role="tablist" aria-label="Pro Shop">' + tab('register', 'Register') + tab('fulfillment', 'Orders') + tab('inventory', 'Inventory') + tab('sales', 'Sales') + '</div>';
   }
 
   function stockBadge(status, esc) {
@@ -788,13 +790,30 @@
       rows + '</div></section>';
   }
 
+  function salesPage(ctx) {
+    var esc = ctx.esc;
+    var money = ctx.money;
+    var scope = ctx && ctx.schoolId ? ctx.schoolId() : 'all';
+    var rows = (liveSales || []).filter(function (row) {
+      return !scope || scope === 'all' || row.locationId === scope;
+    });
+    if (liveSales == null) return '<section class="card"><h2>Sales history</h2><p class="meta">Sales history loads with the live catalog.</p></section>';
+    if (!rows.length) return '<section class="card"><h2>Sales history</h2><p class="meta">No imported Pro Shop sales for this school yet.</p></section>';
+    return '<section class="card" aria-label="Sales history"><h2>Sales history</h2>' +
+      '<p class="meta">' + liveSalesTotal + ' imported sale' + (liveSalesTotal === 1 ? '' : 's') + '.</p>' +
+      rows.map(function (row) {
+        var school = ctx.school ? ctx.school(row.locationId).name : row.locationId;
+        return '<div class="split"><span><strong>' + esc(row.itemName) + '</strong><div class="meta">' + esc((row.soldOn || '') + ' · ' + school + (row.sku ? ' · ' + row.sku : '') + ' · qty ' + row.qty) + '</div></span><strong>' + esc(money(row.amountCents || 0)) + '</strong></div>';
+      }).join('') + '</section>';
+  }
+
   function page(ctx) {
     var esc = ctx.esc;
     pull(ctx);
     return '<div class="pos-page" data-pos="' + esc(view) + '"><h1>Pro Shop</h1>' +
-      '<p class="lede">Sell an item, charge something else, or mark a pickup.</p>' +
+      '<p class="lede">Sell an item, charge something else, mark a pickup, or review sales history.</p>' +
       banner() + tabs(esc) +
-      (view === 'inventory' ? inventoryPage(ctx) : view === 'fulfillment' ? fulfillmentPage(ctx) : registerPage(ctx)) +
+      (view === 'inventory' ? inventoryPage(ctx) : view === 'fulfillment' ? fulfillmentPage(ctx) : view === 'sales' ? salesPage(ctx) : registerPage(ctx)) +
       '</div>';
   }
 
@@ -804,10 +823,18 @@
     liveKey = key;
     if (key !== 'live' || !ctx.api) {
       liveItems = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : null;
+      liveSales = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : null;
       promos = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : [SAMPLE_PROMO];
       if (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) items = [];
       return;
     }
+    var scope = ctx && ctx.schoolId ? ctx.schoolId() : 'all';
+    var salesQ = scope && scope !== 'all' ? ('?locationId=' + encodeURIComponent(scope) + '&limit=80') : '?limit=80';
+    ctx.api('/v1/pro-shop/sales' + salesQ).then(function (res) {
+      liveSales = (res && res.ok && res.body && Array.isArray(res.body.sales)) ? res.body.sales : [];
+      liveSalesTotal = (res && res.ok && res.body && res.body.total != null) ? Number(res.body.total) || 0 : liveSales.length;
+      if (ctx.render) ctx.render();
+    });
     ctx.api('/v1/shop/inventory').then(function (res) {
       if (res && res.ok && res.body && Array.isArray(res.body.items)) {
         liveItems = res.body.items.map(normalizeLive);
@@ -1147,7 +1174,7 @@
     if (!act || act.indexOf('pos-') !== 0) return false;
     if (act === 'pos-tab') {
       var nextTab = el.getAttribute('data-tab');
-      view = nextTab === 'inventory' || nextTab === 'fulfillment' ? nextTab : 'register';
+      view = nextTab === 'inventory' || nextTab === 'fulfillment' || nextTab === 'sales' ? nextTab : 'register';
       itemForm = null;
       adjustForm = null;
       if (ctx && ctx.render) ctx.render();
@@ -1235,7 +1262,7 @@
   }
 
   function openTab(next) {
-    if (next === 'inventory' || next === 'fulfillment') view = next;
+    if (next === 'inventory' || next === 'fulfillment' || next === 'sales') view = next;
     else view = 'register';
   }
 

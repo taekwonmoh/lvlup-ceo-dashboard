@@ -49,6 +49,7 @@ test('live desk catalog keeps Compose templates and empty live roster', () => {
   assert.ok(page.CRM_PREVIEW.emailCodes.length >= 1);
   assert.ok(page.CRM_PREVIEW.financials.categories.length >= 1);
   assert.equal(JSON.stringify(page.CRM_PREVIEW).includes('Sample'), false);
+  assert.match(read('../ui/live-desk-data.js'), /profileFamilyHtml: function \(who, ui\)/);
 });
 
 test('Compose opens on the live desk without reading a missing preview templates list', () => {

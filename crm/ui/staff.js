@@ -51,7 +51,7 @@
     cmdOpen: false,
     cmdQuery: '',
     cmdActive: 0,
-    filter: 'all',
+    filter: liveDesk() ? 'active' : 'all',
     drawer: '',
     profileNotes: {},
     noteEditId: '',
@@ -1810,7 +1810,7 @@
 
   function pipelineCounts() {
     if (uiLib.dataMode() === 'live' && ui.pipelineLive && ui.pipelineLive.counts) return ui.pipelineLive.counts;
-    if (liveDesk()) return { leads: (ui.liveLeads || []).length, trials: 0, active: 0, hold: 0, canceled: 0 };
+    if (liveDesk()) return { leads: ui.liveLeadsTotal || (ui.liveLeads || []).length, trials: 0, active: 0, hold: 0, canceled: 0 };
     var sample = pipeSampleRows('leads');
     return (sample && sample.counts) || {};
   }
@@ -1932,11 +1932,15 @@
         if (q && ((row.first || '') + ' ' + (row.last || '')).toLowerCase().indexOf(q) < 0) return false;
         return inView(row.locationId);
       });
-      return head + memberStageSwitch() + '<h1>Leads</h1><p class="lede">Live leads and imported GymDesk leads for this school.</p>' +
-        '<label>Search<input id="people-q" placeholder="Search leads" value="' + esc(ui.query) + '"></label>' +
+      var leadTotal = ui.liveLeadsTotal || leadRows.length;
+      var leadPager = '<div class="chips"><button type="button" class="chip" data-act="lead-page" data-dir="-1"' + ((ui.leadOffset || 0) <= 0 ? ' disabled' : '') + '>Previous</button>' +
+        '<span class="meta">' + leadTotal + ' lead' + (leadTotal === 1 ? '' : 's') + '</span>' +
+        '<button type="button" class="chip" data-act="lead-page" data-dir="1"' + (((ui.leadOffset || 0) + 50) >= leadTotal ? ' disabled' : '') + '>Next</button></div>';
+      return head + memberStageSwitch() + '<h1>Leads</h1><p class="lede">Live leads and imported GymDesk leads for this school. ' + leadTotal + ' total.</p>' +
+        '<label>Search<input id="people-q" placeholder="Search leads" value="' + esc(ui.query) + '"></label>' + leadPager +
         '<div class="stack">' + (leadRows.length ? leadRows.map(function (row) {
           return '<div class="card"><strong>' + esc((row.first || '') + ' ' + (row.last || '')) + '</strong><span class="meta">' + esc((row.status || '') + ' · ' + uiLib.school(row.locationId).name + (row.source ? ' · ' + row.source : '')) + '</span></div>';
-        }).join('') : '<p class="empty-state"><strong>No leads in this view.</strong></p>') + '</div>';
+        }).join('') : '<p class="empty-state"><strong>No leads in this view.</strong></p>') + '</div>' + leadPager;
     }
     var rows = filtered();
     var title = view === 'leads' ? 'Leads' : 'Members';
@@ -1946,9 +1950,10 @@
     return head + memberStageSwitch() + '<h1>' + title + '</h1><p class="lede">' + lede + '</p>' +
       '<label>Search<input id="people-q" placeholder="' + (liveDesk() ? 'Search members' : 'Search the sample studio') + '" value="' + esc(ui.query) + '"></label>' +
       '<div class="chips">' +
-      chip('all', 'All') + chip('active', 'Active') + chip('expired', 'Expired Card') + chip('trial', 'Tag · Trial') + (liveDesk() ? '' : chip('alex', 'Sold by Alex')) +
+      chip('all', 'All') + chip('active', 'Active') + chip('hold', 'Hold') + chip('cancelled', 'Canceled') + chip('expired', 'Expired Card') + chip('trial', 'Tag · Trial') + (liveDesk() ? '' : chip('alex', 'Sold by Alex')) +
       '</div><div class="stack">' + (rows.length ? rows.map(function (row) {
-        var meta = esc(row.belt + ' · ' + row.tag + ' · ' + uiLib.school(row.school).name);
+        var statusBit = (row.status === 'hold' || row.status === 'cancelled' || row.status === 'canceled') ? (' · ' + row.status) : '';
+        var meta = esc(row.belt + ' · ' + row.tag + statusBit + ' · ' + uiLib.school(row.school).name);
         if (studio) return studio.line(studioCtx(), row, 'open', meta);
         return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(row.id) + '"><span class="avatar belt-gold">' + faceHtml(row) + '</span><span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + meta + '</span></span></button>';
       }).join('') : '<p class="empty-state"><strong>No one in this view.</strong> Clear the search or switch the filter.</p>') + '</div>';
@@ -1968,7 +1973,9 @@
       var isLead = row.status === 'lead' || row.role === 'lead' || row.tag === 'Trial';
       if (leads ? !isLead : isLead) return false;
       if (q && (row.first + ' ' + row.last + ' ' + (row.tag || '')).toLowerCase().indexOf(q) < 0) return false;
-      if (ui.filter === 'active') return row.status === 'active';
+      if (ui.filter === 'active') return row.status === 'active' || row.status === 'past_due';
+      if (ui.filter === 'hold') return row.status === 'hold';
+      if (ui.filter === 'cancelled') return row.status === 'cancelled' || row.status === 'canceled';
       if (ui.filter === 'expired') return row.card === 'expired';
       if (ui.filter === 'trial') return row.tag === 'Trial';
       if (ui.filter === 'alex') return row.soldBy === 'Alex Sample';
@@ -2939,7 +2946,7 @@
   var NOTE_PLACEHOLDERS = {
     'No note yet.': true,
     'No pinned note.': true,
-    'No pinned note on the sandbox yet.': true,
+    'No pinned note yet.': true,
   };
 
   function notesFor(who) {
@@ -3014,14 +3021,39 @@
       '<button type="button" class="big primary" data-act="note-add">Add note</button></div>';
   }
 
+  function loadMemberDesk(who) {
+    if (!who || !who.live || !liveSignedIn()) return;
+    ui.memberDesk = ui.memberDesk || {};
+    uiLib.api('/v1/desk/members/' + encodeURIComponent(who.id)).then(function (res) {
+      if (!res.ok || !res.body || ui.drawer !== who.id) return;
+      ui.memberDesk[who.id] = res.body;
+      if (res.body.upcoming && res.body.upcoming.amountCents) who.planCents = res.body.upcoming.amountCents;
+      render();
+    });
+  }
+
+  function memberHistoryHtml(who) {
+    if (!who || !who.live) return '';
+    var desk = (ui.memberDesk && ui.memberDesk[who.id]) || null;
+    if (!desk) return '<h2>Attendance</h2><p class="quiet">Loading attendance.</p><h2>Payment history</h2><p class="quiet">Loading payments.</p>';
+    var attendance = (desk.attendance || []).slice(0, 12).map(function (row) {
+      return '<div class="card"><strong>' + esc(row.className || 'Class') + '</strong><div class="meta">' + esc((row.date || '') + (row.source === 'booking' ? ' · booked' : ' · checked in')) + '</div></div>';
+    }).join('') || '<p class="quiet">No attendance on file yet.</p>';
+    var payments = (desk.payments || []).slice(0, 12).map(function (row) {
+      return '<div class="split"><span class="meta">' + esc((row.paidOn || '') + ' · ' + (row.status || '') + (row.kind ? ' · ' + row.kind : '')) + '</span><strong>' + esc(uiLib.money(row.amountCents || 0)) + '</strong></div>';
+    }).join('') || '<p class="quiet">No imported payments yet.</p>';
+    return '<h2>Attendance</h2>' + attendance + '<h2>Payment history</h2><div class="card">' + payments + '</div>';
+  }
+
   function drawerInner() {
     if (!ui.drawer) return '';
     var who = findPerson(ui.drawer);
-    if (!who.note && !notesFor(who)) who.note = who.live ? 'No pinned note on the sandbox yet.' : 'No note yet.';
+    if (!who.note && !notesFor(who)) who.note = who.live ? 'No pinned note yet.' : 'No note yet.';
     who.stripes = who.stripes || 0;
     who.stripesNeed = who.stripesNeed || 1;
     var contacts = store.contacts.filter(function (row) { return row.personId === who.id; });
-    var cents = store.paymentPreview[who.id] != null ? store.paymentPreview[who.id] : who.planCents;
+    var desk = (ui.memberDesk && ui.memberDesk[who.id]) || null;
+    var cents = store.paymentPreview[who.id] != null ? store.paymentPreview[who.id] : ((desk && desk.upcoming && desk.upcoming.amountCents) || who.planCents || 0);
     var pay = ui.editPay
       ? '<label>Draft amount, dollars<input id="pay-amt" inputmode="decimal" value="' + esc((cents / 100).toFixed(2)) + '"></label><button type="button" class="big primary" data-act="pay-save">Save preview</button>'
       : '<div class="split"><div><div class="meta">Upcoming draft</div><strong>' + esc(uiLib.money(cents)) + '</strong></div><button type="button" class="ghost" data-act="pay-edit">Edit</button></div>' +
@@ -3048,11 +3080,12 @@
       }).join('') : '<p class="quiet">None saved.</p>') +
       '<h2>Rank</h2>' + (window.CrmRankEvents && who.rankEventView ? window.CrmRankEvents.resultHtml(who.rankEventView, esc) : '') +
       blackBeltPanel(who) +
-      '<p>' + esc(who.belt) + ' belt · ' + esc(who.stripes) + ' of ' + esc(who.stripesNeed) + ' stripes</p><div class="bar"><span style="width:' + Math.round((who.stripes / Math.max(1, who.stripesNeed)) * 100) + '%"></span></div>' +
+      '<p>' + esc(who.belt) + (who.legacyLevel ? ' · ' + esc(who.legacyLevel) : '') + (who.collarLevel ? ' · ' + esc(who.collarLevel) : '') + '</p>' +
       (window.CrmScheduler ? window.CrmScheduler.progressHtml(who, store.today, esc) : '') +
       '<h2>Tags</h2><span class="badge">' + esc(who.tag) + '</span> <span class="badge">' + esc(who.soldBy) + '</span>' +
       (window.CrmWaivers ? window.CrmWaivers.profileCard(who, null, 'staff') : '') +
-      '<h2>Upcoming payment</h2><div class="card">' + pay + '<p class="meta">Preview only. Nothing was charged.</p></div>' +
+      '<h2>Upcoming payment</h2><div class="card">' + pay + '<p class="meta">' + (who.live ? 'Live membership amount. Charges stay off.' : 'Preview only. Nothing was charged.') + '</p></div>' +
+      memberHistoryHtml(who) +
       cardUpdateLinkPanel(who) +
       paymentToolsPanel(who) +
       memberLifecyclePanel(who) +
@@ -3120,7 +3153,22 @@
   function listedEvents() {
     var filter = ui.eventFilter === 'portal' ? 'portal' : (ui.eventFilter === 'school' ? 'school' : 'all');
     return rules.filterStudioEvents(catalogEvents(), filter, schoolId()).filter(function (row) {
+      if (ui.eventFilter === 'goninja') {
+        var ninja = String(row.locationId || '').indexOf('goninja') === 0 || row.brand === 'goninja';
+        if (!ninja) return false;
+      }
+      if (row.allSchools === true || row.all_schools === true || !row.locationId) {
+        if (ui.eventFilter === 'school') {
+          var scope = store.schoolScope || schoolId();
+          var ninjaScope = String(scope).indexOf('goninja') === 0;
+          var ninjaEvent = String(row.locationId || '').indexOf('goninja') === 0 || row.brand === 'goninja';
+          if (scope !== 'all' && ninjaScope !== ninjaEvent) return false;
+        }
+        return true;
+      }
       return inView(row.locationId);
+    }).sort(function (a, b) {
+      return (b.featured ? 1 : 0) - (a.featured ? 1 : 0);
     });
   }
 
@@ -3513,7 +3561,9 @@
     uiLib.api('/v1/events/' + encodeURIComponent(eventId) + '/roster').then(function (res) {
       if (ui.eventFocus && ui.eventFocus !== eventId) return;
       if (res.offline) {
-        setRosterLoadState(eventId, 'error', 'The sandbox API is offline. The live roster could not be loaded.');
+        setRosterLoadState(eventId, 'error', liveDesk()
+          ? 'The live CRM API is offline. The roster could not be loaded.'
+          : 'The API is offline. The live roster could not be loaded.');
       } else if (!res.ok) {
         var message = res.body && res.body.error && res.body.error.message;
         setRosterLoadState(eventId, 'error', message || 'The roster could not be loaded.');
@@ -4027,16 +4077,18 @@
     var priceLine = priceBits.length ? '<div class="meta ev-manage-price">' + esc(priceBits.join(' · ')) + '</div>' : '';
     var pill = rules.isCrossBrandLvlupOffer(row) ? '<span class="badge portal">LVLUP portal</span>' : '';
     var featured = row.featured ? '<span class="badge portal">Featured</span>' : '';
+    var soldOut = full ? '<span class="badge bad">Sold Out</span>' : '';
     var hidden = row.hiddenFromStudents ? '<span class="badge">Hidden</span>' : '';
     var openAll = row.allSchools === true || row.all_schools === true || !row.locationId;
+    var ninja = String(row.locationId || '').indexOf('goninja') === 0 || row.brand === 'goninja';
     var scopeBadge = openAll
-      ? '<span class="badge">All LVLUP schools</span>'
+      ? '<span class="badge">' + (ninja ? 'All Go Ninja schools' : 'All LVLUP schools') + '</span>'
       : '<span class="badge">' + esc(place) + ' only</span>';
     var rankPills = window.CrmRankEvents ? window.CrmRankEvents.eventBadges(row, esc) : '';
     return '<article class="card ev-manage ' + (row.brand === 'goninja' ? 'goninja' : 'lvlup') + (full ? ' is-full' : '') + '">' +
       '<span class="ev-swatch" style="--ev:' + eventLocColor(row.locationId) + '" aria-hidden="true"></span>' +
       '<div class="ev-manage-top"><div class="ev-manage-head">' +
-      '<div class="event-pills"><span class="badge">' + esc(row.type) + '</span>' + scopeBadge + pill + featured + hidden + rankPills + '</div>' +
+      '<div class="event-pills"><span class="badge">' + esc(row.type) + '</span>' + scopeBadge + pill + featured + soldOut + hidden + rankPills + '</div>' +
       '<h3>' + esc(row.title) + '</h3><div class="meta">' + esc(when) + '</div><div class="meta">' + esc(place) + '</div>' + priceLine + '</div>' +
       '<div class="ev-cap"><div class="ev-cap-num"><strong>' + reg + '</strong><span>/ ' + (cap || '∞') + '</span></div>' +
       '<div class="meta">' + esc(capText) + '</div></div></div>' +
@@ -4047,7 +4099,7 @@
   }
 
   function eventsHome() {
-    var filters = [['all', 'All events'], ['school', 'This school'], ['portal', 'Shown to LVLUP members']];
+    var filters = [['all', 'All events'], ['school', 'This school'], ['portal', 'Shown to LVLUP members'], ['goninja', 'Go Ninja']];
     var chips = filters.map(function (row) {
       var on = ui.eventFilter === row[0];
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="event-filter" data-filter="' + row[0] + '"' + (on ? ' aria-pressed="true"' : '') + '>' + esc(row[1]) + '</button>';
@@ -4657,11 +4709,22 @@
 
   function money() {
     var fin = previewFinancials();
+    if (liveDesk() && ui.liveBilling && ui.liveBilling.tiles) {
+      fin = {
+        collectedCents: ui.liveBilling.tiles.collected.cents || 0,
+        lastMonthCents: 0,
+        scheduledCents: (ui.liveBilling.tiles.stillExpected && ui.liveBilling.tiles.stillExpected.cents) || 0,
+        pastDueCents: (ui.liveBilling.tiles.pastDue && ui.liveBilling.tiles.pastDue.cents) || 0,
+        categories: (ui.liveBilling.categories || []).map(function (row) { return { name: row.label || row.id, cents: row.cents || 0 }; }),
+        soldBy: [],
+      };
+      if (!fin.categories.length) fin.categories = [{ name: 'Paid collections', cents: fin.collectedCents }];
+    }
     var max = fin.categories[0].cents || 1;
     var liveMoney = ui.liveBilling && ui.liveBilling.tiles
-      ? '<div class="note">Sandbox billing summary. Charges are off. Collected ' + esc(uiLib.money(ui.liveBilling.tiles.collected.cents)) + '.</div>'
+      ? '<div class="note">' + (liveDesk() ? 'Live paid collections from the CRM. ' : 'Billing summary. ') + 'Charges are off (BILLING_CHARGES_ENABLED=0). Collected ' + esc(uiLib.money(ui.liveBilling.tiles.collected.cents)) + '.</div>'
       : '';
-    var scopeNote = (store.schoolScope || 'all') === 'all' ? '' : '<div class="note">This sample ledger is the whole sandbox. Vital Stats on Today follows ' + esc(uiLib.school(store.schoolScope).name) + '.</div>';
+    var scopeNote = (store.schoolScope || 'all') === 'all' ? '' : '<div class="note">Vital Stats on Today follows ' + esc(uiLib.school(store.schoolScope).name) + '.</div>';
     // Numbers first (This month → Income by category → Sold by → Transactions link),
     // then the configuration panels tucked into a collapsible Settings section so the
     // page reads as a report rather than a stack of mixed cards.
@@ -4685,7 +4748,7 @@
       cardCampaignPanel() +
       '</div></details>';
     return '<h1>Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote +
-      '<p class="lede">Sample month unless a finance sign-in loaded the sandbox summary. Nothing is charged.</p>' +
+      '<p class="lede">' + (liveDesk() ? 'Paid collections from imported payments. Scheduled and pending rows are not counted as collected. Live charging stays parked.' : 'Sign in with finance access to load the live summary. Nothing is charged.') + '</p>' +
       '<div class="note">' + esc((data && data.tuitionNote) || 'Belt testing is included with tuition.') + '</div>' +
       '<div class="fin-section-head"><h2>This month</h2><button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
       tiles +
@@ -5945,9 +6008,9 @@
 
   function pullLiveSessions() {
     if (!liveDesk() || !liveSignedIn()) { ui.liveSessions = []; return; }
-    var from = rules.mondayOf(store.today);
-    var through = rules.addDays(from, 41);
-    uiLib.api('/v1/schedule/sessions?from=' + encodeURIComponent(from) + '&through=' + encodeURIComponent(through) + ((store.schoolScope && store.schoolScope !== 'all') ? '&locationId=' + encodeURIComponent(store.schoolScope) : '')).then(function (res) {
+    var from = rules.addDays(store.today, -45);
+    var through = rules.addDays(store.today, 75);
+    uiLib.api('/v1/schedule/sessions?from=' + encodeURIComponent(from) + '&through=' + encodeURIComponent(through) + '&to=' + encodeURIComponent(through) + ((store.schoolScope && store.schoolScope !== 'all') ? '&locationId=' + encodeURIComponent(store.schoolScope) : '')).then(function (res) {
       ui.liveSessions = (res.ok && res.body && Array.isArray(res.body.sessions)) ? res.body.sessions : [];
       render();
     });
@@ -5956,9 +6019,14 @@
   function pullLiveLeads() {
     if (!liveDesk() || !liveSignedIn()) { ui.liveLeads = []; return; }
     var scope = store.schoolScope || 'all';
-    var q = scope === 'all' ? '' : ('?locationId=' + encodeURIComponent(scope));
-    uiLib.api('/v1/desk/leads' + q).then(function (res) {
+    var params = [];
+    if (scope !== 'all') params.push('locationId=' + encodeURIComponent(scope));
+    if (ui.query) params.push('q=' + encodeURIComponent(ui.query));
+    params.push('limit=50');
+    params.push('offset=' + encodeURIComponent(String(ui.leadOffset || 0)));
+    uiLib.api('/v1/desk/leads?' + params.join('&')).then(function (res) {
       ui.liveLeads = (res.ok && res.body && Array.isArray(res.body.leads)) ? res.body.leads : [];
+      ui.liveLeadsTotal = (res.ok && res.body && res.body.total != null) ? Number(res.body.total) || 0 : ui.liveLeads.length;
       render();
     });
   }
@@ -7116,7 +7184,7 @@
       '<label>Max age<input id="aud-agemax" inputmode="numeric" value="' + esc(ui.audAgeMax) + '" placeholder="12"></label></div></section>' +
       '<section class="aud-basket"><div class="split"><h2>Recipients · ' + ui.basket.length + '</h2>' + (ui.basket.length ? '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>' : '') + '</div>' +
       '<div class="basket-chips">' + basketList + '</div>' +
-      '<label>Search members<input id="aud-query" placeholder="Search the sample studio" value="' + esc(ui.audQuery) + '"></label>' +
+      '<label>Search members<input id="aud-query" placeholder="' + (liveDesk() ? 'Search members' : 'Search the sample studio') + '" value="' + esc(ui.audQuery) + '"></label>' +
       '<div class="stack">' + (pickRows || '<p class="quiet">No match.</p>') + '</div></section>' +
       '<section class="card review-compose"><h2>The ask</h2>' +
       '<div class="review-channels"><span class="meta">Channel</span><div class="chips">' + channelChips + '</div></div>' +
@@ -8936,6 +9004,12 @@
       return;
     }
     if (act === 'filter') { ui.filter = el.getAttribute('data-id'); render(); return; }
+    if (act === 'lead-page') {
+      var dir = Number(el.getAttribute('data-dir') || 0);
+      ui.leadOffset = Math.max(0, (ui.leadOffset || 0) + dir * 50);
+      pullLiveLeads();
+      return;
+    }
     if (act === 'close') { ui.drawer = ''; ui.lifeForm = ''; ui.incidentForm = false; ui.incidentOpen = ''; render(); return; }
     if (act === 'life-open') { ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-cancel') { ui.lifeForm = ''; ui.holdScroll = true; render(); return; }
@@ -9064,6 +9138,7 @@
       render();
       loadMemberNotes(opened);
       loadBlackBeltCard(opened);
+      loadMemberDesk(opened);
       return;
     }
     if (act === 'book-next') {
@@ -9980,26 +10055,44 @@
     });
   }
 
+  function rankLabel(row) {
+    var school = row.locationId || '';
+    var lvlup = school && String(school).indexOf('goninja') !== 0;
+    var belt = row.rankName || '';
+    if (lvlup && /recruit|ninja|white belt ninja|go ninja/i.test(String(belt))) belt = '';
+    var bits = [];
+    if (belt) bits.push(belt);
+    if (row.legacyLevel) bits.push(row.legacyLevel);
+    if (row.collarLevel) bits.push(row.collarLevel);
+    return bits.join(' · ') || 'Member';
+  }
+
   function mapMember(row) {
+    var status = row.status || 'active';
     return {
       id: row.id,
       first: row.firstName || 'Member',
       last: row.lastName || '',
       role: 'student',
       program: row.planName || 'Member',
-      belt: row.rankName || row.beltRank || 'Member',
-      beltRank: 'color',
+      programLabel: row.planName || 'Member',
+      belt: rankLabel(row),
+      beltRank: row.beltRank || 'color',
+      rankName: row.rankName || '',
+      legacyLevel: row.legacyLevel || '',
+      collarLevel: row.collarLevel || '',
       stripes: 0,
       stripesNeed: 1,
       school: row.locationId || schoolId(),
       plan: row.planName || 'Membership',
       planCents: row.amountCents || 0,
-      status: row.status || 'active',
-      tag: row.status || 'Active',
+      status: status,
+      tag: status === 'active' ? 'Active' : status,
       soldBy: '',
-      card: 'ok',
+      card: row.cardExpired ? 'expired' : 'ok',
       note: '',
       familyId: row.familyId || '',
+      nextBillOn: row.nextBillOn || '',
       live: true,
     };
   }
@@ -10249,6 +10342,12 @@
       render();
       var typed = document.getElementById(event.target.id);
       if (typed) { typed.focus(); typed.setSelectionRange(typed.value.length, typed.value.length); }
+      return;
+    }
+    if (event.target.id === 'people-q' && liveDesk() && ui.peopleView === 'leads') {
+      ui.query = event.target.value;
+      ui.leadOffset = 0;
+      pullLiveLeads();
       return;
     }
     if (event.target.id === 'people-q' || event.target.id === 'family-find' || event.target.id === 'profile-family-q') {

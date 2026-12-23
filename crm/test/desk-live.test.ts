@@ -39,7 +39,10 @@ test('live desk paths cover today, events, leads, and sessions', () => {
 test('today totals come from CRM tables and stay zero when history is empty', async () => {
   const { db, seen } = pool((sql) => {
     if (sql.includes('from memberships') && sql.includes('headcount')) return [{ headcount: 12 }];
-    if (sql.includes('from imported_payments') && sql.includes('sum(amount_cents)')) return [{ cents: 4500 }];
+    if (sql.includes('from imported_payments') && sql.includes('sum(amount_cents)')) {
+      if (!sql.includes("= 'paid'")) throw new Error('revenue must count paid rows only');
+      return [{ cents: 4500 }];
+    }
     if (sql.includes('from charges')) return [{ cents: 0 }];
     if (sql.includes('from class_sessions')) return [{ n: 3 }];
     if (sql.includes('from imported_checkins') && sql.includes('count(*)')) return [{ n: 2 }];
@@ -98,11 +101,13 @@ test('sessions, events, and leads read live tables', async () => {
         published: true,
       }];
     }
-    if (sql.includes('from leads')) {
-      return [{ id: '33333333-3333-4333-8333-333333333333', location_id: 'verona', pipeline_status: 'new', child_name: 'Lead', first_name: 'Lead', last_name: '', source: 'website', trial_on: null }];
-    }
+    if (sql.includes('from imported_leads') && sql.includes('count(*)')) return [{ n: 1 }];
+    if (sql.includes('from leads') && sql.includes('count(*)')) return [{ n: 1 }];
     if (sql.includes('from imported_leads')) {
       return [{ gymdesk_lead_id: 'imp-1', location_id: 'verona', child_name: 'Imported', source: 'gymdesk', status: 'new', trial_on: null }];
+    }
+    if (sql.includes('from leads')) {
+      return [{ id: '33333333-3333-4333-8333-333333333333', location_id: 'verona', pipeline_status: 'new', child_name: 'Lead', first_name: 'Lead', last_name: '', source: 'website', trial_on: null }];
     }
     return [];
   });
@@ -113,6 +118,7 @@ test('sessions, events, and leads read live tables', async () => {
   assert.equal((events.body as { events: Array<{ featured: boolean; allSchools: boolean }> }).events[0].featured, true);
   assert.equal((events.body as { events: Array<{ allSchools: boolean }> }).events[0].allSchools, true);
   assert.equal((leads.body as { leads: unknown[] }).leads.length, 2);
+  assert.equal((leads.body as { total: number }).total, 2);
   const routed = await handleDeskLive({
     method: 'GET',
     parts: ['v1', 'desk', 'today'],

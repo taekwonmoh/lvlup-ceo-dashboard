@@ -35,7 +35,7 @@ test('Quick Compose stays on every Staff Desk screen with a 44px target', () => 
   assert.match(css, /\.compose-fab \{[^}]*min-height:\s*48px/s);
   assert.match(css, /@media \(max-width: 960px\)/);
   assert.match(css, /@media \(min-width: 961px\)/);
-  assert.match(css, /bottom:\s*calc\(78px \+ env\(safe-area-inset-bottom/);
+  assert.match(css, /bottom:\s*calc\(96px \+ env\(safe-area-inset-bottom/);
 });
 
 test('Quick Compose opens and closes as a sheet or drawer', () => {

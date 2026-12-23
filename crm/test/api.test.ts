@@ -214,11 +214,12 @@ test('staff import, family scope, quotes, and schedule adapters', async () => {
 
   const books = await api('GET', '/v1/financials/summary?scope=all&period=month&asOf=2026-11-24', admin);
   assert.equal(books.status, 200);
-  assert.equal(books.json.fixture, true);
-  assert.equal(books.json.live, false);
-  assert.equal(books.json.tiles.collected.cents, 279130);
-  assert.equal(books.json.tiles.stillExpected.cents, 70700);
-  assert.equal(books.json.tiles.mrr.cents, 341711);
+  assert.equal(books.json.fixture, false);
+  assert.equal(books.json.live, true);
+  assert.equal(books.json.source, 'imported_payments');
+  assert.equal(books.json.charges, false);
+  assert.equal(typeof books.json.tiles.collected.cents, 'number');
+  assert.equal(books.json.note.includes('BILLING_CHARGES_ENABLED=0'), true);
   const financeStaff = token('staff', { locationIds: ['waunakee'], canFinance: true });
   const ownSchool = await api('GET', '/v1/financials/summary?scope=waunakee', financeStaff);
   assert.equal(ownSchool.status, 200);
