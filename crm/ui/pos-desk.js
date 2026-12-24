@@ -1,7 +1,8 @@
 /* Staff POS register and Pro Shop inventory.
    Sample catalog only until Live mode loads /v1/shop/inventory.
-   POS_CHARGES_ENABLED off: this page prices a cart and can adjust stock.
-   It does not charge a card. Authorize.net is not called from here. */
+   Live, a sale takes the money first and then moves stock. Card on file charges the
+   saved method shown (POST /v1/pos/charge). Cash and checks are recorded as income
+   (POST /v1/pos/manual-payment). Preview does neither. */
 (function (root) {
   var SCHOOLS = [
     ['waunakee', 'Waunakee'],
@@ -133,6 +134,16 @@
   var deskSchool = 'all';
   var deskSelected = {};
   var miscOpen = false;
+  var miscDraft = null;
+  var miscAgreed = '';
+  // One number per sale. The server charges a number once, so a second tap cannot charge twice.
+  var saleKey = '';
+  var saleBusy = false;
+  /** 'charge' or 'cash' after an answer that does not say whether the money moved. */
+  var saleUnsure = '';
+  /** The buyer's saved methods at the school making the sale. */
+  var saved = null;
+  var savedId = '';
 
   function cloneItems(rows) {
     return JSON.parse(JSON.stringify(rows));
@@ -143,6 +154,7 @@
   }
 
   function reset() {
+    shopTax = null;
     view = 'register';
     productQuery = '';
     memberQuery = '';
@@ -154,6 +166,9 @@
     payMethod = 'cash';
     saleSchool = '';
     receipt = null;
+    miscDraft = null;
+    clearSaleState();
+    clearSaved();
     items = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : sampleItems();
     liveItems = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : null;
     liveKey = '';
@@ -499,8 +514,113 @@
   function sellingSchool(ctx) {
     if (saleSchool) return saleSchool;
     var scope = ctx && ctx.schoolId ? ctx.schoolId() : 'waunakee';
-    if (!scope || scope === 'all') return 'waunakee';
+    // Live, the school picks the stock and the bank account the money lands in. Never guess it.
+    if (!scope || scope === 'all') return ctx && ctx.live ? '' : 'waunakee';
     return scope;
+  }
+
+  function clearSaleState() {
+    saleKey = '';
+    saleBusy = false;
+    saleUnsure = '';
+    miscAgreed = '';
+  }
+
+  var shopTax = null;
+
+  function clearSaved() {
+    saved = null;
+    savedId = '';
+  }
+
+  function buyerRow(ctx) {
+    if (buyer.kind !== 'member') return null;
+    return people(ctx).filter(function (row) { return row.id === buyer.id; })[0] || null;
+  }
+
+  function today() {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  }
+
+  function expiredMethod(method) {
+    if (!method || method.methodType === 'bank' || !method.expMonth || !method.expYear) return false;
+    return method.expYear + '-' + String(method.expMonth).padStart(2, '0') < today().slice(0, 7);
+  }
+
+  function chosenMethod() {
+    return ((saved && saved.methods) || []).filter(function (row) { return row.id === savedId; })[0] || null;
+  }
+
+  /** Read the buyer's saved methods once per buyer and school. */
+  function loadSaved(ctx, locationId) {
+    var row = buyerRow(ctx);
+    if (!ctx.live || !ctx.api || payMethod !== 'card' || !row || !isUuid(row.id) || !locationId) return;
+    var key = row.id + '|' + locationId;
+    if (saved && saved.key === key) return;
+    saved = { key: key, state: 'loading', methods: [] };
+    savedId = '';
+    ctx.api('/v1/payment-methods?memberId=' + encodeURIComponent(row.id) + '&locationId=' + encodeURIComponent(locationId)).then(function (res) {
+      if (!saved || saved.key !== key) return;
+      var body = res && res.ok && res.body;
+      if (!body || !Array.isArray(body.methods)) {
+        saved.state = 'error';
+      } else {
+        saved.state = 'ready';
+        saved.methods = body.methods;
+        var marked = body.methods.filter(function (method) { return method.isDefault; });
+        var pick = marked.length === 1 ? marked[0] : (body.methods.length === 1 ? body.methods[0] : null);
+        savedId = pick && !expiredMethod(pick) ? pick.id : '';
+      }
+      if (ctx.render) ctx.render();
+    });
+  }
+
+  /** The school's sales tax on shop items, read once per school. */
+  function loadTax(ctx, locationId) {
+    if (!ctx.live || !ctx.api || !locationId || (shopTax && shopTax.key === locationId)) return;
+    shopTax = { key: locationId, state: 'loading', rateMilli: 0 };
+    ctx.api('/v1/pos/categories?locationId=' + encodeURIComponent(locationId)).then(function (res) {
+      if (!shopTax || shopTax.key !== locationId) return;
+      var rate = res && res.ok && res.body ? Number(res.body.taxRateMilli) : NaN;
+      shopTax.state = rate >= 0 ? 'ready' : 'error';
+      shopTax.rateMilli = rate >= 0 ? rate : 0;
+      if (ctx.render) ctx.render();
+    });
+  }
+
+  function taxReady(locationId) {
+    return !!shopTax && shopTax.key === locationId && shopTax.state === 'ready';
+  }
+
+  /** Same rounding as shopTaxCents in crm/src/tax.ts. */
+  function taxOn(cents) {
+    return shopTax && shopTax.state === 'ready' ? Math.round(cents * shopTax.rateMilli / 100000) : 0;
+  }
+
+  function taxLabel() {
+    return 'Sales tax (' + Number((shopTax.rateMilli / 1000).toFixed(3)) + '%)';
+  }
+
+  function savedPicker(ctx) {
+    var esc = ctx.esc;
+    if (!ctx.live || payMethod !== 'card') return '';
+    var row = buyerRow(ctx);
+    var school = sellingSchool(ctx);
+    if (!row) return '<p class="note">Choose the member whose card you are charging.</p>';
+    if (!school) return '<p class="note">Choose the school making the sale to see saved cards.</p>';
+    if (!saved || saved.state === 'loading') return '<p class="meta" role="status">Loading saved payment methods.</p>';
+    if (saved.state === 'error') return '<p class="note">Saved payment methods did not load. <button type="button" class="textbtn" data-act="pos-saved-retry">Try again</button></p>';
+    if (!saved.methods.length) {
+      return '<p class="note">' + esc(row.first) + ' has no saved payment method at ' + esc(schoolName(school)) + '. Add one on their profile, or choose another way to pay.</p>';
+    }
+    return '<div class="pos-saved" role="radiogroup" aria-label="Charge to">' + saved.methods.map(function (method) {
+      var gone = expiredMethod(method);
+      var on = method.id === savedId;
+      var exp = method.expMonth && method.expYear ? 'Expires ' + String(method.expMonth).padStart(2, '0') + '/' + String(method.expYear).slice(-2) : '';
+      var detail = [gone ? 'Expired' : exp, method.isDefault ? 'Default' : ''].filter(Boolean).join(' · ');
+      return '<button type="button" role="radio" class="pos-saved-row' + (on ? ' on' : '') + '" data-act="pos-saved" data-id="' + esc(method.id) + '" aria-checked="' + (on ? 'true' : 'false') + '"' + (gone ? ' disabled' : '') + '>' +
+        '<strong>' + esc(method.label) + '</strong>' + (detail ? '<span class="meta">' + esc(detail) + '</span>' : '') + '</button>';
+    }).join('') + '</div>' + (savedId ? '' : '<p class="note">Choose which one to charge.</p>');
   }
 
   function cartLines() {
@@ -528,7 +648,8 @@
     return (rows || []).filter(function (row) { return row && row.first; });
   }
 
-  function banner() {
+  function banner(ctx) {
+    if (ctx && ctx.live) return '';
     return '<div class="note pos-banner" role="note">Practice register. Completing a sale does not charge a card. Stock at this school still updates.</div>';
   }
 
@@ -547,10 +668,20 @@
     return '<span class="meta">' + esc('—') + '</span>';
   }
 
+  function checkoutLabel(ctx, cents) {
+    if (saleBusy) return 'Working…';
+    if (!ctx.live || !cents) return 'Complete sale';
+    if (payMethod === 'card') return chosenMethod() ? 'Charge ' + ctx.money(cents) + ' to ' + chosenMethod().label : 'Complete sale';
+    if (payMethod === 'cash' || payMethod === 'check') return 'Record ' + ctx.money(cents) + ' ' + payMethod;
+    return 'Complete sale';
+  }
+
   function registerPage(ctx) {
     var esc = ctx.esc;
     var money = ctx.money;
     var schoolId = sellingSchool(ctx);
+    loadSaved(ctx, schoolId);
+    loadTax(ctx, schoolId);
     var q = productQuery.trim().toLowerCase();
     var gridItems = books().filter(function (item) {
       if (!q) return true;
@@ -564,7 +695,7 @@
         return '<option value="' + esc(label) + '"' + (label === picked ? ' selected' : '') + '>' + esc(label) + '</option>';
       }).join('');
       var here = locQty(item, schoolId);
-      var hereText = item.stockQty == null && !(item.locations || []).length
+      var hereText = !schoolId ? '' : item.stockQty == null && !(item.locations || []).length
         ? 'Not tracked'
         : (here == null ? 'Not split' : (here + ' at this school'));
       var variantField = options
@@ -580,6 +711,7 @@
 
     var lines = cartLines();
     var quote = currentQuote();
+    var tax = ctx.live && payMethod !== 'preview' ? taxOn(quote.totalCents) : 0;
     var lineHtml = lines.length ? lines.map(function (line, index) {
       return '<div class="pos-line"><div><strong>' + esc(line.name) + '</strong><div class="meta">' +
         esc(line.variant || line.sku) + ' · ×' + line.qty + '</div></div>' +
@@ -623,19 +755,24 @@
       '<div class="card pos-cart"><h2>Cart</h2>' +
       '<p class="meta">Selling at</p><div class="chips">' + schoolChips + '</div>' +
       lineHtml +
-      '<label>Promo code<input id="pos-promo" value="' + esc(promoCode) + '" placeholder="TEAM10" autocomplete="off"></label>' +
+      '<label>Promo code<input id="pos-promo" value="' + esc(promoCode) + '" placeholder="' + (ctx.live ? 'Optional' : 'TEAM10') + '" autocomplete="off"></label>' +
       discountLine +
-      '<div class="pos-total"><span>Total</span><strong>' + esc(money(quote.totalCents)) + '</strong></div>' +
-      '<label>Member or guest<input id="pos-member-q" value="' + esc(memberQuery) + '" placeholder="Sample name" autocomplete="off"></label>' +
+      (tax ? '<div class="split"><span>' + esc(taxLabel()) + '</span><strong>' + esc(money(tax)) + '</strong></div>' : '') +
+      '<div class="pos-total"><span>Total</span><strong>' + esc(money(quote.totalCents + tax)) + '</strong></div>' +
+      '<label>Member or guest<input id="pos-member-q" value="' + esc(memberQuery) + '" placeholder="' + (ctx.live ? 'Member name' : 'Sample name') + '" autocomplete="off"></label>' +
       '<div class="chips">' + matchHtml +
       '<button type="button" class="chip' + (buyer.kind === 'guest' ? ' on' : '') + '" data-act="pos-guest">Guest</button></div>' +
       '<p class="meta">Sale for ' + esc(who) + '</p>' +
-      '<div class="chips" role="group" aria-label="Payment">' + pay('cash', 'Cash') + pay('card', 'Card on file') + pay('preview', 'No charge') + '</div>' +
-      '<button type="button" class="big primary" data-act="pos-checkout"' + (lines.length ? '' : ' disabled') + '>Complete sale</button>' +
+      '<div class="chips" role="group" aria-label="Payment">' + pay('cash', 'Cash') + pay('check', 'Check') + pay('card', 'Card on file') + pay('preview', 'No charge') + '</div>' +
+      savedPicker(ctx) +
+      '<button type="button" class="big primary" data-act="pos-checkout"' + (lines.length && !saleBusy ? '' : ' disabled') + '>' + esc(checkoutLabel(ctx, quote.totalCents + tax)) + '</button>' +
       '<button type="button" class="big" data-act="pos-misc">' + (miscOpen ? 'Hide other charge' : 'Other charge') + '</button>' +
       miscForm(ctx) +
-      (saleNote ? '<p class="meta">' + esc(saleNote) + '</p>' : '') +
-      '<p class="meta">Cash and No charge do not charge a card. Card on file is off in this practice register.</p>' +
+      (saleNote ? '<p class="' + (saleUnsure ? 'note' : 'meta') + '" role="status">' + esc(saleNote) + '</p>' : '') +
+      (saleUnsure ? '<button type="button" class="big" data-act="pos-new-sale">Start a new sale</button>' : '') +
+      '<p class="meta">' + (ctx.live
+        ? 'Card on file charges right away. Cash and checks are recorded as income. No charge only updates stock.'
+        : 'Cash and No charge do not charge a card. Card on file is off in this practice register.') + '</p>' +
       '</div></div>' + receiptHtml + '</section>';
   }
 
@@ -649,6 +786,7 @@
       '<p>' + esc(row.buyer) + ' · ' + esc(schoolName(row.locationId)) + ' · ' + esc(row.methodLabel) + '</p>' +
       '<ul class="shop-lines">' + lines + '</ul>' +
       (row.discountCents ? '<p>Promo ' + esc(row.promo || '') + ' −' + esc(money(row.discountCents)) + '</p>' : '') +
+      (row.taxCents ? '<p>Sales tax ' + esc(money(row.taxCents)) + '</p>' : '') +
       '<p><strong>' + esc(money(row.totalCents)) + '</strong></p>' +
       '<p class="meta">' + esc(row.note) + '</p></article>';
   }
@@ -806,24 +944,33 @@
     return updated;
   }
 
+  /** What is in the form right now, so a redraw does not wipe it. */
+  function typedMisc() {
+    if (typeof document === 'undefined' || !document.getElementById('pos-misc-desc')) return {};
+    return { desc: readValue('pos-misc-desc'), amount: readValue('pos-misc-amt'), cat: readValue('pos-misc-cat'), note: readValue('pos-misc-note'), taxable: isChecked('pos-misc-tax') };
+  }
+
   function miscForm(ctx) {
     if (!miscOpen) return '';
     var esc = ctx.esc;
+    var draft = Object.assign({}, miscDraft, typedMisc());
+    var school = draft.locationId || sellingSchool(ctx);
     var schools = SCHOOLS.map(function (row) {
-      var on = row[0] === sellingSchool(ctx);
+      var on = row[0] === school;
       return '<option value="' + esc(row[0]) + '"' + (on ? ' selected' : '') + '>' + esc(row[1]) + '</option>';
     }).join('');
     var cats = MISC_CATS.map(function (row) {
-      return '<option value="' + esc(row[0]) + '">' + esc(row[1]) + '</option>';
+      return '<option value="' + esc(row[0]) + '"' + (row[0] === (draft.cat || '') ? ' selected' : '') + '>' + esc(row[1]) + '</option>';
     }).join('');
     return '<form class="card inv-form" aria-label="Other charge"><h3>Other charge</h3>' +
-      '<label>Description<input id="pos-misc-desc" placeholder="Replacement card" autocomplete="off"></label>' +
-      '<div class="inv-grid"><label>Amount, dollars<input id="pos-misc-amt" inputmode="decimal" placeholder="15.00"></label>' +
-      '<label>School<select id="pos-misc-school">' + schools + '</select></label>' +
+      '<label>Description<input id="pos-misc-desc" value="' + esc(draft.desc || '') + '" placeholder="Replacement card" autocomplete="off"></label>' +
+      '<div class="inv-grid"><label>Amount, dollars<input id="pos-misc-amt" value="' + esc(draft.amount || '') + '" inputmode="decimal" placeholder="15.00"></label>' +
+      (ctx.live ? '' : '<label>School<select id="pos-misc-school">' + schools + '</select></label>') +
       '<label>Category<select id="pos-misc-cat">' + cats + '</select></label></div>' +
-      '<label>Note<input id="pos-misc-note" placeholder="Optional" autocomplete="off"></label>' +
-      '<p class="meta">Sale for ' + esc(buyerLabel(ctx)) + '. Uses the same payment choice as the cart. ' + (ctx && ctx.chargesOn && ctx.posChargesOn ? 'A card on file is charged when the school and gateway allow it.' : 'This does not charge a card.') + '</p>' +
-      '<button type="button" class="big primary" data-act="pos-misc-save">Save charge</button></form>';
+      '<label>Note<input id="pos-misc-note" value="' + esc(draft.note || '') + '" placeholder="Optional" autocomplete="off"></label>' +
+      (ctx.live ? '<label class="check"><input type="checkbox" id="pos-misc-tax"' + (draft.taxable ? ' checked' : '') + '> Add sales tax' + (taxReady(school) ? ' (' + Number((shopTax.rateMilli / 1000).toFixed(3)) + '%)' : '') + '. Use this for merchandise.</label>' : '') +
+      '<p class="meta">Sale for ' + esc(buyerLabel(ctx)) + '. Uses the same payment choice as the cart. ' + (ctx.live ? '' : 'This does not charge a card.') + '</p>' +
+      '<button type="button" class="big primary" data-act="pos-misc-save"' + (saleBusy ? ' disabled' : '') + '>' + esc(saleBusy ? 'Working…' : draft.total && chosenMethod() && payMethod === 'card' ? 'Charge ' + ctx.money(draft.total) + ' to ' + chosenMethod().label : ctx.live && payMethod === 'card' ? 'Review charge' : 'Save charge') + '</button></form>';
   }
 
   function fulfillmentPage(ctx) {
@@ -899,7 +1046,7 @@
     pull(ctx);
     return '<div class="pos-page" data-pos="' + esc(view) + '"><h1>Pro Shop</h1>' +
       '<p class="lede">Sell an item, charge something else, mark a pickup, or review sales history.</p>' +
-      banner() + loadErrorHtml(esc) + tabs(esc) +
+      banner(ctx) + loadErrorHtml(esc) + tabs(esc) +
       (view === 'inventory' ? inventoryPage(ctx) : view === 'fulfillment' ? fulfillmentPage(ctx) : view === 'sales' ? salesPage(ctx) : registerPage(ctx)) +
       '</div>';
   }
@@ -995,6 +1142,11 @@
     return node ? node.value : '';
   }
 
+  function isChecked(id) {
+    var node = typeof document !== 'undefined' ? document.getElementById(id) : null;
+    return !!(node && node.checked);
+  }
+
   function dollarsToCents(text) {
     var cleaned = String(text == null ? '' : text).trim();
     if (!cleaned) return null;
@@ -1012,32 +1164,165 @@
     return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value || ''));
   }
 
-  function finishSale(ctx, lines, quote, locationId, charged, stockNote) {
-    var who = buyer.kind === 'guest' ? 'Guest' : (function () {
-      var row = people(ctx).filter(function (p) { return p.id === buyer.id; })[0];
-      return row ? (row.first + ' ' + row.last) : 'Member';
-    })();
-    var methodLabel = payMethod === 'card' ? 'Card on file' : (payMethod === 'preview' ? 'No charge' : 'Cash');
+  var METHOD_LABELS = { card: 'Card on file', cash: 'Cash', check: 'Check', preview: 'No charge' };
+
+  /** `paid` is what takePayment returned. A preview sale passes null. */
+  function finishSale(ctx, lines, quote, locationId, paid, note) {
     receipt = {
-      id: 'POS-SAMPLE-' + String(Date.now()).slice(-4),
-      buyer: who,
+      id: paid && paid.reference ? paid.reference : (ctx && ctx.live ? 'No charge' : 'POS-SAMPLE-' + String(Date.now()).slice(-4)),
+      buyer: buyerLabel(ctx),
       locationId: locationId,
-      methodLabel: methodLabel,
+      methodLabel: (paid && paid.methodLabel) || METHOD_LABELS[payMethod] || 'Cash',
       lines: lines,
       discountCents: quote.discountCents,
+      taxCents: (paid && paid.taxCents) || 0,
       promo: findPromo(promoCode) ? String(promoCode).trim().toUpperCase() : '',
-      totalCents: quote.totalCents,
-      charged: false,
-      note: stockNote || (charged
-        ? 'The sandbox reported a charge. Stock was updated for this school.'
-        : 'Nothing was charged. Stock for this school was updated on this register.'),
+      totalCents: quote.totalCents + ((paid && paid.taxCents) || 0),
+      charged: !!(paid && paid.charged),
+      note: note,
     };
-    cart = [];
-    saleNote = receipt.note;
-    toast(ctx, 'ok', charged ? 'Sale recorded in the sandbox.' : 'Sale recorded. Nothing was charged.');
+    saleNote = note;
+    clearSaleState();
+    toast(ctx, paid && paid.stockFailed ? 'bad' : 'ok', note);
+  }
+
+  /** What each line costs after a promo. The parts always add up to the total shown. */
+  function paymentLines(lines, quote, category) {
+    var left = quote.totalCents;
+    return lines.map(function (line, index) {
+      var name = line.name + (line.variant ? ' · ' + line.variant : '');
+      if (!quote.discountCents) {
+        return { category: category, description: name, amountCents: line.priceCents, qty: line.qty, refId: line.sku || '' };
+      }
+      var full = line.priceCents * line.qty;
+      var part = index === lines.length - 1 ? left : Math.min(left, Math.round(full * quote.totalCents / quote.subtotalCents));
+      left -= part;
+      return { category: category, description: name + (line.qty > 1 ? ' × ' + line.qty : ''), amountCents: part, qty: 1, refId: line.sku || '' };
+    }).filter(function (line) { return line.amountCents > 0; });
+  }
+
+  function stopSale(ctx, message, unsure) {
+    saleBusy = false;
+    saleUnsure = unsure || '';
+    saleNote = message;
+    toast(ctx, 'bad', message);
+    return null;
+  }
+
+  /**
+   * Take the money for a live sale. Resolves to { charged, methodLabel, taxCents, reference },
+   * or null when nothing was taken or the answer was unclear. Stock moves only after this.
+   */
+  function takePayment(ctx, input) {
+    if (payMethod === 'preview' || input.quote.totalCents === 0) {
+      return Promise.resolve({ charged: false, methodLabel: 'No charge', taxCents: 0, reference: '' });
+    }
+    var member = buyerRow(ctx);
+    if (payMethod === 'card') return chargeSaved(ctx, input, member);
+    return recordCash(ctx, input, member);
+  }
+
+  function errorText(res, fallback) {
+    return (res && res.body && res.body.error && res.body.error.message) || fallback;
+  }
+
+  function chargeSaved(ctx, input, member) {
+    var method = chosenMethod();
+    if (!saleKey) saleKey = 'pos-' + root.crypto.randomUUID();
+    return ctx.api('/v1/pos/charge', { method: 'POST', body: {
+      memberId: member.id,
+      locationId: input.locationId,
+      paymentMethodId: method.id,
+      idempotencyKey: saleKey,
+      expectedTotalCents: input.quote.totalCents + input.taxCents,
+      lineItems: input.lines.map(function (line) { return Object.assign({ kind: input.kind, taxable: input.taxCents > 0 }, line); }),
+    } }).then(function (res) {
+      var body = (res && res.body) || {};
+      if (res && res.ok && body.charged) {
+        return { charged: true, methodLabel: body.methodLabel || method.label, taxCents: input.taxCents, reference: body.invoiceNumber || '' };
+      }
+      // The sale number is kept, so trying again cannot charge a second time.
+      if (!res || res.offline || body.unconfirmed || res.status >= 500) {
+        return stopSale(ctx, errorText(res, 'The connection dropped, so this card may or may not have been charged. Tap the charge button again to check. It will not charge twice.'), 'charge');
+      }
+      saleKey = '';
+      if (res.demo) return stopSale(ctx, 'Sign in to charge a card. Nothing was charged.');
+      if (res.ok) return stopSale(ctx, 'Card charges are turned off. Nothing was charged.');
+      return stopSale(ctx, errorText(res, 'The card was not charged.'));
+    });
+  }
+
+  function recordCash(ctx, input, member) {
+    var retry = saleUnsure === 'cash';
+    var names = input.lines.map(function (line) { return line.description + (line.qty > 1 ? ' × ' + line.qty : ''); }).join(', ');
+    var payload = {
+      method: payMethod,
+      locationId: input.locationId,
+      note: ((input.note ? input.note + ' · ' : '') + names).slice(0, 300),
+      // Sales tax is its own line, so it can be told apart from the sale.
+      lineItems: input.lines.concat(input.taxCents ? [{ category: input.lines[0].category, description: 'Sales tax', amountCents: input.taxCents, qty: 1 }] : []),
+      // The items are in front of staff, so the same price earlier this week is not a duplicate.
+      // After a dropped connection it might be this very sale, so the server checks.
+      confirmDuplicate: !retry,
+    };
+    if (member && isUuid(member.id)) payload.memberId = member.id;
+    return ctx.api('/v1/pos/manual-payment', { method: 'POST', body: payload }).then(function (res) {
+      var body = (res && res.body) || {};
+      if (res && res.ok && body.persisted) {
+        return { charged: false, methodLabel: METHOD_LABELS[payMethod], taxCents: input.taxCents, reference: String(body.paymentRef || '').slice(0, 8).toUpperCase() };
+      }
+      if (res && res.status === 409 && body.error && body.error.code === 'possible_duplicate') {
+        return stopSale(ctx, 'A matching payment is already recorded, so this one was not recorded again. If that was this sale, start a new sale.', 'cash');
+      }
+      if (!res || res.offline || res.status >= 500) {
+        return stopSale(ctx, 'The connection dropped, so this payment may or may not be recorded. Try again. A match will not be recorded twice.', 'cash');
+      }
+      if (res.demo) return stopSale(ctx, 'Sign in to record a payment. Nothing was recorded.');
+      if (res.ok) return stopSale(ctx, 'Recording cash and checks is turned off. Nothing was recorded.');
+      return stopSale(ctx, errorText(res, 'The payment was not recorded.'));
+    });
+  }
+
+  /** Why a live sale cannot start, or an empty string. */
+  function saleProblem(ctx, locationId, totalCents, taxable) {
+    if (!locationId) return 'Choose the school making the sale.';
+    if (taxable && totalCents && payMethod !== 'preview' && !taxReady(locationId)) {
+      if (shopTax && shopTax.state === 'error') { shopTax = null; return 'The sales tax rate did not load. Trying again now. Nothing was charged.'; }
+      return 'The sales tax rate is still loading. Try again in a moment.';
+    }
+    if (payMethod !== 'card' || !totalCents) return '';
+    var member = buyerRow(ctx);
+    if (!member || !isUuid(member.id)) return 'Choose the member whose card you are charging.';
+    if (!saved || saved.state === 'loading') return 'Saved payment methods are still loading. Try again in a moment.';
+    if (!chosenMethod()) return saved.methods.length ? 'Choose which saved payment method to charge.' : 'There is no saved payment method to charge at ' + schoolName(locationId) + '.';
+    return '';
+  }
+
+  /** Take sold pieces off the shelf, one line at a time. Resolves to the names that failed. */
+  function moveSoldStock(ctx, lines, short, locationId) {
+    var failed = [];
+    return lines.reduce(function (chain, line) {
+      return chain.then(function () {
+        var item = books().filter(function (row) { return row.id === line.itemId; })[0];
+        if (!item || !isUuid(item.id) || (item.stockQty == null && !(item.locations || []).length)) return null;
+        var owed = short.filter(function (row) { return row.itemId === line.itemId && row.variant === (line.variant || ''); })[0];
+        var take = line.qty - (owed ? owed.qty : 0);
+        if (take < 1) return null;
+        return ctx.api('/v1/shop/inventory/adjust', { method: 'POST', body: {
+          itemId: item.id, locationId: locationId, reason: 'sold', qty: take, variant: line.variant || '', note: 'POS register',
+        } }).then(function (res) { if (!res || !res.ok) failed.push(line.name); });
+      });
+    }, Promise.resolve()).then(function () { return failed; });
+  }
+
+  function paidNote(ctx, paid, totalCents) {
+    if (paid.charged) return ctx.money(totalCents + paid.taxCents) + ' charged to ' + paid.methodLabel + '.';
+    if (paid.reference) return ctx.money(totalCents + paid.taxCents) + ' ' + paid.methodLabel.toLowerCase() + ' recorded.';
+    return 'Sale completed with no charge.';
   }
 
   function checkout(ctx) {
+    if (saleBusy) return;
     var lines = cartLines();
     if (!lines.length) {
       toast(ctx, 'bad', 'Add an item first.');
@@ -1045,6 +1330,11 @@
     }
     var locationId = sellingSchool(ctx);
     var quote = currentQuote();
+    var live = ctx && ctx.live && ctx.api;
+    if (live) {
+      var problem = saleProblem(ctx, locationId, quote.totalCents, true);
+      if (problem) { stopSale(ctx, problem, saleUnsure); return; }
+    }
     var stockLines = lines.map(function (line) { return { itemId: line.itemId, qty: line.qty, variant: line.variant }; });
     var applied = planSale(books(), locationId, stockLines);
     if (!applied.ok) {
@@ -1053,90 +1343,35 @@
       return;
     }
     var shortNote = applied.short.length ? ' Short sizes are on Orders, under Needs ordering.' : '';
-    var live = ctx && ctx.live && ctx.api;
-    var member = buyer.kind === 'member' ? people(ctx).filter(function (p) { return p.id === buyer.id; })[0] : null;
-    function afterCharge(charged) {
-      if (!live) {
-        commitBooks(applied.items);
-        queueShort(ctx, locationId, applied.short);
-        finishSale(ctx, lines, quote, locationId, false, 'Preview sale. Nothing was charged.' + shortNote);
-        return;
-      }
-      var pending = lines.length;
-      var failed = '';
-      function doneOne() {
-        pending -= 1;
-        if (pending > 0) return;
-        if (failed) {
-          saleNote = failed;
-          toast(ctx, 'bad', failed);
-          return;
-        }
-        commitBooks(applied.items);
-        queueShort(ctx, locationId, applied.short);
-        finishSale(ctx, lines, quote, locationId, charged, (charged
-          ? 'Sandbox charge recorded. School stock was updated. This page did not add a gateway call of its own.'
-          : 'Nothing was charged. School stock was updated.') + shortNote);
-      }
-      lines.forEach(function (line) {
-        var item = books().filter(function (row) { return row.id === line.itemId; })[0];
-        if (!item || !isUuid(item.id) || (item.stockQty == null && !(item.locations || []).length)) {
-          doneOne();
-          return;
-        }
-        var shortRow = (applied.short || []).filter(function (row) { return row.itemId === line.itemId; })[0];
-        var take = line.qty - (shortRow ? shortRow.qty : 0);
-        if (take < 1) { doneOne(); return; }
-        ctx.api('/v1/shop/inventory/adjust', { method: 'POST', body: {
-          itemId: item.id,
-          locationId: locationId,
-          reason: 'sold',
-          qty: take,
-          variant: line.variant || '',
-          note: 'POS register',
-        } }).then(function (res) {
-          if (!res || res.demo) { doneOne(); return; }
-          if (res.offline) { failed = 'The sandbox API is offline. Nothing was charged and stock was not changed.'; doneOne(); return; }
-          if (!res.ok) {
-            var message = res.body && res.body.error && res.body.error.message;
-            failed = message || 'Stock was not changed. Nothing was charged.';
-          }
-          doneOne();
-        });
-      });
-    }
-    if (live && payMethod === 'card' && member && isUuid(member.id)) {
-      ctx.api('/v1/pos/charge', { method: 'POST', body: {
-        memberId: member.id,
-        locationId: locationId,
-        paymentMethodId: 'pm_on_file',
-        lineItems: lines.map(function (line) {
-          var cents = line.priceCents;
-          if (quote.discountCents && quote.subtotalCents) {
-            cents = Math.max(1, Math.round(line.priceCents * (quote.totalCents / quote.subtotalCents)));
-          }
-          return {
-            kind: 'item',
-            category: String(locationId).indexOf('goninja') === 0 ? 'gn_retail' : 'retail',
-            description: line.name,
-            amountCents: cents,
-            qty: line.qty,
-            refId: line.sku,
-          };
-        }),
-      } }).then(function (res) {
-        if (!res || res.demo) { afterCharge(false); return; }
-        if (res.offline || !res.ok) {
-          var message = res && res.body && res.body.error && res.body.error.message;
-          saleNote = message || 'The charge was not accepted. Nothing was charged and stock was not changed.';
-          toast(ctx, 'bad', saleNote);
-          return;
-        }
-        afterCharge(!!(res.body && res.body.charged));
-      });
+    if (!live) {
+      commitBooks(applied.items);
+      queueShort(ctx, locationId, applied.short);
+      cart = [];
+      finishSale(ctx, lines, quote, locationId, null, 'Preview sale. Nothing was charged.' + shortNote);
       return;
     }
-    afterCharge(false);
+    saleBusy = true;
+    saleNote = '';
+    if (ctx.render) ctx.render();
+    takePayment(ctx, {
+      kind: 'item',
+      locationId: locationId,
+      quote: quote,
+      taxCents: taxOn(quote.totalCents),
+      lines: paymentLines(lines, quote, String(locationId).indexOf('goninja') === 0 ? 'gn_retail' : 'retail'),
+    }).then(function (paid) {
+      if (!paid) return null;
+      // The money is settled. Empty the cart now so nothing after this can sell it again.
+      cart = [];
+      return moveSoldStock(ctx, lines, applied.short, locationId).then(function (failed) {
+        if (!failed.length) commitBooks(applied.items);
+        else liveKey = '';
+        queueShort(ctx, locationId, applied.short);
+        paid.stockFailed = failed.length > 0;
+        finishSale(ctx, lines, quote, locationId, paid, paidNote(ctx, paid, quote.totalCents) +
+          (failed.length ? ' Stock did not update for ' + failed.join(', ') + '. Correct the count in Inventory. Do not ring this sale up again.' : '') + shortNote);
+      });
+    });
   }
 
   function saveItem(ctx) {
@@ -1219,7 +1454,7 @@
         localSave(itemForm && itemForm.id);
       } else {
         var message = res && res.body && res.body.error && res.body.error.message;
-        toast(ctx, 'bad', message || 'The sandbox did not accept that item. Nothing was charged.');
+        toast(ctx, 'bad', message || 'The item was not saved.');
       }
     });
   }
@@ -1319,10 +1554,14 @@
       if (ctx && ctx.render) ctx.render();
       return true;
     }
-    if (act === 'pos-school') { saleSchool = el.getAttribute('data-id') || ''; if (ctx && ctx.render) ctx.render(); return true; }
-    if (act === 'pos-pay') { payMethod = el.getAttribute('data-id') || 'cash'; if (ctx && ctx.render) ctx.render(); return true; }
+    if (saleBusy && ['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-add', 'pos-remove', 'pos-saved', 'pos-misc'].indexOf(act) >= 0) return true;
+    if (act === 'pos-new-sale') { cart = []; miscDraft = null; miscOpen = false; saleNote = ''; clearSaleState(); clearSaved(); if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-saved') { savedId = el.getAttribute('data-id') || ''; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-saved-retry') { clearSaved(); if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-school') { saleSchool = el.getAttribute('data-id') || ''; miscDraft = null; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-pay') { payMethod = el.getAttribute('data-id') || 'cash'; clearSaved(); if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-guest') { buyer = { kind: 'guest', id: '' }; if (ctx && ctx.render) ctx.render(); return true; }
-    if (act === 'pos-member') { buyer = { kind: 'member', id: el.getAttribute('data-id') || '' }; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-member') { buyer = { kind: 'member', id: el.getAttribute('data-id') || '' }; clearSaved(); if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-add') {
       var id = el.getAttribute('data-id');
       var item = books().filter(function (row) { return row.id === id; })[0];
@@ -1408,45 +1647,69 @@
   }
 
   function saveMisc(ctx) {
-    var desc = readValue('pos-misc-desc').trim();
-    var cents = dollarsToCents(readValue('pos-misc-amt'));
-    var locationId = readValue('pos-misc-school') || sellingSchool(ctx);
-    var cat = readValue('pos-misc-cat');
-    var note = readValue('pos-misc-note').trim();
-    if (!desc) { toast(ctx, 'bad', 'Add a description.'); return; }
+    if (saleBusy) return;
+    var draft = miscDraft = {
+      total: 0,
+      desc: readValue('pos-misc-desc').trim(),
+      amount: readValue('pos-misc-amt').trim(),
+      locationId: readValue('pos-misc-school') || sellingSchool(ctx),
+      cat: readValue('pos-misc-cat'),
+      note: readValue('pos-misc-note').trim(),
+      taxable: isChecked('pos-misc-tax'),
+    };
+    var cents = dollarsToCents(draft.amount);
+    if (!draft.desc) { toast(ctx, 'bad', 'Add a description.'); return; }
     if (cents == null || cents <= 0) { toast(ctx, 'bad', 'Enter an amount.'); return; }
     var quote = quoteCart([{ priceCents: cents, qty: 1 }], null);
-    var lines = [{ name: desc, variant: cat ? (MISC_CATS.filter(function (row) { return row[0] === cat; })[0] || ['', ''])[1] : '', qty: 1, priceCents: cents }];
-    var live = ctx && ctx.live && ctx.api;
-    var member = buyer.kind === 'member' ? people(ctx).filter(function (p) { return p.id === buyer.id; })[0] : null;
-    function done(charged) {
+    var lines = [{ name: draft.desc, variant: draft.cat ? (MISC_CATS.filter(function (row) { return row[0] === draft.cat; })[0] || ['', ''])[1] : '', qty: 1, priceCents: cents }];
+    function done(paid, note) {
       miscOpen = false;
-      finishSale(ctx, lines, quote, locationId, charged, (note ? note + ' ' : '') + (charged ? 'Charge recorded.' : 'Nothing was charged.'));
+      miscDraft = null;
+      finishSale(ctx, lines, quote, draft.locationId, paid, (draft.note ? draft.note + ' ' : '') + note);
     }
-    if (live && payMethod === 'card' && member && isUuid(member.id)) {
-      ctx.api('/v1/pos/charge', { method: 'POST', body: {
-        memberId: member.id,
-        locationId: locationId,
-        paymentMethodId: 'pm_on_file',
-        lineItems: [{
-          kind: 'misc',
-          category: miscRevenue(cat, locationId),
-          description: desc,
-          amountCents: cents,
-          qty: 1,
-        }],
-      } }).then(function (res) {
-        if (!res || res.demo) { done(false); return; }
-        if (res.offline || !res.ok) {
-          var message = res && res.body && res.body.error && res.body.error.message;
-          toast(ctx, 'bad', message || 'The charge was not accepted. Nothing was charged.');
-          return;
-        }
-        done(!!(res.body && res.body.charged));
-      });
-      return;
+    if (!(ctx && ctx.live && ctx.api)) { done(null, 'Nothing was charged.'); return; }
+    var problem = saleProblem(ctx, draft.locationId, cents, draft.taxable);
+    if (problem) { stopSale(ctx, problem, saleUnsure); return; }
+    var taxCents = draft.taxable && payMethod !== 'preview' ? taxOn(cents) : 0;
+    // Show the full total and the card, then charge on the next tap.
+    if (payMethod === 'card') {
+      var total = cents + taxCents;
+      var agreed = savedId + '|' + total;
+      draft.total = total;
+      if (miscAgreed !== agreed) {
+        miscAgreed = agreed;
+        saleNote = '';
+        if (ctx.render) ctx.render();
+        return;
+      }
     }
-    done(false);
+    saleBusy = true;
+    saleNote = '';
+    if (ctx.render) ctx.render();
+    takePayment(ctx, {
+      kind: 'misc',
+      locationId: draft.locationId,
+      quote: quote,
+      note: draft.note,
+      taxCents: taxCents,
+      lines: paymentLines(lines, quote, miscRevenue(draft.cat, draft.locationId)),
+    }).then(function (paid) {
+      if (paid) done(paid, paidNote(ctx, paid, cents));
+    });
+  }
+
+  /** Open the register on a member, ready to charge their saved card. */
+  function startCharge(memberId, locationId) {
+    view = 'register';
+    buyer = { kind: 'member', id: memberId };
+    memberQuery = '';
+    if (locationId) saleSchool = locationId;
+    payMethod = 'card';
+    miscOpen = true;
+    miscDraft = null;
+    saleNote = '';
+    receipt = null;
+    clearSaved();
   }
 
   root.CrmPosDesk = {
@@ -1455,6 +1718,7 @@
     ownsHash: ownsHash,
     openHash: openHash,
     openTab: openTab,
+    startCharge: startCharge,
     pull: pull,
     clearLoadError: clearLoadError,
     onInput: onInput,

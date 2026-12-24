@@ -601,6 +601,24 @@ export async function resolveLocationTax(pool: Sql, locationId: string, onDate: 
   return settingsView(locationId, settings, rateRow);
 }
 
+/** Wisconsin plus county sales tax, used at the register until a school saves its own rate. */
+export const DEFAULT_SHOP_TAX_MILLI = 5500;
+
+/**
+ * The sales tax the register adds to shop items, in thousandths of a percent (5500 = 5.5%).
+ * A rate saved in settings wins, including a saved 0 or a switched-off Pro Shop category.
+ */
+export async function shopTaxMilli(pool: Sql, locationId: string, onDate: string): Promise<number> {
+  const tax = await resolveLocationTax(pool, locationId, onDate);
+  if (!tax.configured && !tax.active) return DEFAULT_SHOP_TAX_MILLI;
+  return tax.categories.proshop ? tax.rateMilli : 0;
+}
+
+/** Same rounding as the register screen: the taxable total, rounded once to the cent. */
+export function shopTaxCents(taxableCents: number, rateMilli: number): number {
+  return Math.round(taxableCents * rateMilli / 100_000);
+}
+
 function taxRateBody(resolved: ResolvedTax) {
   return {
     locationId: resolved.locationId,

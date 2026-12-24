@@ -9981,7 +9981,11 @@
       });
       return;
     }
-    if (act === 'open-pos') {
+    // Live, a member's charge is rung up in the register, where their real saved methods are.
+    var chargeFor = act === 'profile-charge' && uiLib.dataMode() === 'live' && window.CrmPosDesk
+      ? findPerson(el.getAttribute('data-id') || ui.profileId) : null;
+    if (chargeFor) window.CrmPosDesk.startCharge(chargeFor.id, chargeFor.school);
+    if (act === 'open-pos' || chargeFor) {
       ui.tab = 'pos';
       ui.moreOpen = false;
       ui.partyScreen = '';

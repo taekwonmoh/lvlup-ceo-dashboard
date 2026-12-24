@@ -712,7 +712,7 @@ export function pickSavedPayment<T extends {
  * default beats one shared from another family. The GymDesk import marked every
  * method it loaded, so several marks together are not a choice.
  */
-function chosenDefault<T extends { isDefault?: boolean; shared?: boolean }>(profiles: T[]): T | null {
+export function chosenDefault<T extends { isDefault?: boolean; shared?: boolean }>(profiles: T[]): T | null {
   const marked = profiles.filter(row => row.isDefault);
   const own = marked.filter(row => !row.shared);
   const chosen = own.length ? own : marked;
