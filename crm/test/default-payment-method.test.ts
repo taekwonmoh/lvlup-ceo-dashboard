@@ -86,3 +86,29 @@ test('a sale can only charge a method that family has at that school', async () 
   assert.equal(listed.methods.length, 0);
   assert.equal(listed.fee.cardFeeBps, 290);
 });
+
+test('an imported card with no last four is looked up once and kept', async () => {
+  const NEW = '00000000-0000-4000-8000-0000000000a9', KID = '00000000-0000-4000-8000-0000000000c9';
+  await pool.query(`insert into families (id) values ($1)`, [NEW]);
+  await pool.query(`insert into members (id, family_id, location_id, first_name, last_name, status) values ($1, $2, 'waunakee', 'Bo', 'Birch', 'active')`, [KID, NEW]);
+  for (const id of ['81000021', '81000022']) {
+    await storeVaultedProfile(pool, { merchantLocationId: 'waunakee', familyId: NEW, customerProfileId: '91000009', paymentProfileId: id, methodType: id.endsWith('2') ? 'bank' : 'card' });
+  }
+  let reads = 0;
+  const list = async (fetchProfile: unknown) => ((await handlePaymentMethods({
+    method: 'GET', parts: ['v1', 'payment-methods'], search: new URLSearchParams({ memberId: KID, locationId: 'waunakee' }), actor: admin, body: {}, pool, env: {}, fetchProfile: fetchProfile as never,
+  })).body as { methods: { label: string }[] }).methods.map(row => row.label).sort();
+  assert.deepEqual(await list(async () => { throw new Error('gateway down'); }), ['Bank account', 'Card'], 'a failed lookup still lists the methods');
+  const gateway = async (_env: unknown, input: { customerProfileId: string; merchantLocationId: string }) => {
+    reads++;
+    assert.deepEqual(input, { customerProfileId: '91000009', merchantLocationId: 'waunakee' });
+    return { paymentMethods: [
+      { customerPaymentProfileId: '81000021', type: 'card', brand: 'AmericanExpress', last4: '0005', expMonth: null, expYear: null },
+      { customerPaymentProfileId: '81000022', type: 'bank', brand: 'checking', last4: '6789', expMonth: null, expYear: null },
+      { customerPaymentProfileId: '81009999', type: 'card', brand: 'Visa', last4: '9999', expMonth: null, expYear: null },
+    ] };
+  };
+  assert.deepEqual(await list(gateway), ['American Express ending 0005', 'Checking ending 6789']);
+  assert.deepEqual(await list(gateway), ['American Express ending 0005', 'Checking ending 6789']);
+  assert.equal(reads, 1, 'one lookup for the family, then it is stored');
+});

@@ -247,3 +247,67 @@ export async function vaultMemberPaymentMethod(input: {
     isDefault: input.setAsDefault,
   };
 }
+
+const READ_DETAILS_MS = 4000;
+
+/**
+ * Fill in the brand and last four for saved methods that came from the GymDesk import
+ * without them, so staff can see which card they are about to charge.
+ *
+ * Reads the masked customer record from Authorize.net and stores four digits at most. It
+ * never charges, never changes which method is the default, and never overwrites a detail
+ * already stored. If Authorize.net is slow or refuses, the list simply stays as it was.
+ * Returns true when something was stored.
+ */
+export async function fillMissingCardDetails(input: {
+  pool: Sql;
+  env: VaultEnv;
+  profileIds: string[];
+  fetchProfile?: typeof fetchCustomerProfile;
+  gatewayDeps?: SubmitChargeDeps;
+}): Promise<boolean> {
+  if (!input.profileIds.length) return false;
+  const rows = (await input.pool.query(
+    `select id, location_id, customer_profile_id, payment_profile_id from payment_profiles
+      where id = any($1::uuid[]) and last4 is null
+        and customer_profile_id is not null and payment_profile_id is not null`,
+    [input.profileIds],
+  )).rows as Record<string, unknown>[];
+  const customers = new Map<string, Record<string, unknown>[]>();
+  for (const row of rows) {
+    const key = `${row.location_id}|${row.customer_profile_id}`;
+    customers.set(key, [...(customers.get(key) || []), row]);
+  }
+  const read = input.fetchProfile || fetchCustomerProfile;
+  const stored = await Promise.all([...customers.values()].slice(0, 5).map(async group => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const view = await Promise.race([
+        read(input.env, {
+          customerProfileId: String(group[0].customer_profile_id),
+          merchantLocationId: String(group[0].location_id),
+        }, input.gatewayDeps),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('slow')), READ_DETAILS_MS); }),
+      ]);
+      let any = false;
+      for (const row of group) {
+        const match = view.paymentMethods.find(m => m.customerPaymentProfileId === String(row.payment_profile_id));
+        if (!match || !/^\d{4}$/.test(match.last4 || '')) continue;
+        await input.pool.query(
+          `update payment_profiles
+              set last4 = $2, brand = coalesce(brand, $3),
+                  exp_month = coalesce(exp_month, $4), exp_year = coalesce(exp_year, $5)
+            where id = $1 and last4 is null`,
+          [row.id, match.last4, match.brand, match.expMonth, match.expYear],
+        );
+        any = true;
+      }
+      return any;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }));
+  return stored.includes(true);
+}

@@ -45,8 +45,11 @@ export async function loadMerchantFee(db: Queryable, merchantLocationId: string)
   };
 }
 
-function labelOf(brand: string | null, last4: string | null, method: PayMethod): string {
-  const name = brand || (method === 'bank' ? 'Bank account' : 'Card');
+/** "Visa ending 1111", "American Express ending 0005", "Checking ending 6789". */
+export function savedMethodLabel(brand: string | null, last4: string | null, method: PayMethod): string {
+  const spaced = (brand || '').replace(/^AmericanExpress$/i, 'American Express');
+  const known = spaced && spaced.toLowerCase() !== 'bank';
+  const name = known ? spaced[0].toUpperCase() + spaced.slice(1) : method === 'bank' ? 'Bank account' : 'Card';
   return last4 ? `${name} ending ${last4}` : name;
 }
 
@@ -97,7 +100,7 @@ export async function resolveSavedMethod(db: Queryable, actor: Actor, input: {
   const method: PayMethod = row.method_type === 'bank' ? 'bank' : 'card';
   const brand = row.brand ? String(row.brand) : null;
   const last4 = /^\d{4}$/.test(String(row.last4 ?? '')) ? String(row.last4) : null;
-  const label = labelOf(brand, last4, method);
+  const label = savedMethodLabel(brand, last4, method);
   const month = row.exp_month == null ? null : Number(row.exp_month);
   const year = row.exp_year == null ? null : Number(row.exp_year);
   if (method === 'card' && cardIsExpired(month, year, input.on)) {

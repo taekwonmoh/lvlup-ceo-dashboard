@@ -28,10 +28,10 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
 import { isLocationId } from './automations.ts';
 import { merchantAccountFor } from './billing.ts';
-import { loadMerchantFee } from './pos-method.ts';
+import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { attemptCreateProfile, type ChargeEnv } from './charge-gate.ts';
 import { fetchCustomerProfile, type SubmitChargeDeps } from './authorize.ts';
-import { loadAcceptPublicConfig, vaultMemberPaymentMethod } from './staff-payment-vault.ts';
+import { fillMissingCardDetails, loadAcceptPublicConfig, vaultMemberPaymentMethod } from './staff-payment-vault.ts';
 
 export type FlexiblePaymentsEnv = ChargeEnv & {
   CARD_ON_FILE_ENABLED?: string;
@@ -152,10 +152,8 @@ function cleanLabel(v: unknown, max: number): string | null {
 }
 
 function methodLabel(row: Record<string, any>): string {
-  const brand = String(row.brand || (row.method_type === 'bank' ? 'Bank' : 'Card'));
-  const last4 = row.last4 && /^[0-9]{4}$/.test(String(row.last4)) ? String(row.last4) : '';
-  if (last4) return `${brand} ending ${last4}`;
-  return brand;
+  const last4 = /^[0-9]{4}$/.test(String(row.last4 ?? '')) ? String(row.last4) : null;
+  return savedMethodLabel(row.brand ? String(row.brand) : null, last4, row.method_type === 'bank' ? 'bank' : 'card');
 }
 
 function publicMethod(row: Record<string, any>, memberId: string) {
@@ -245,7 +243,12 @@ export async function handlePaymentMethods(input: {
     const asked = String(input.search?.get('locationId') || '').trim();
     if (asked && !isLocationId(asked)) throw new CrmError(400, 'bad_location', 'Unknown school.');
     if (asked && !canSeeLocation(input.actor, asked)) throw new CrmError(403, 'forbidden', 'That school is outside your schools.');
-    const rows = await listMemberProfiles(pool, member, asked || member.location_id);
+    let rows = await listMemberProfiles(pool, member, asked || member.location_id);
+    // Methods imported from GymDesk arrive without a last four. Look it up once and keep it.
+    const unnamed = rows.filter(row => !row.last4).map(row => String(row.id));
+    if (await fillMissingCardDetails({ pool, env: input.env, profileIds: unnamed, fetchProfile: input.fetchProfile, gatewayDeps: input.gatewayDeps })) {
+      rows = await listMemberProfiles(pool, member, asked || member.location_id);
+    }
     const methods = rows.map(row => publicMethod(row, memberId));
     if (!asked) return { status: 200, body: { methods, enabled, charged: false as const } };
     // The register shows the total with the fee before anyone taps charge.
