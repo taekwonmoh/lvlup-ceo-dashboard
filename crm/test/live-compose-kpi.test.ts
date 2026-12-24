@@ -56,7 +56,7 @@ test('Compose opens on the live desk without reading a missing preview templates
   const staff = read('../ui/staff.js');
   const html = read('../index.html');
   const css = read('../ui/portal.css');
-  assert.match(html, /src="\.\/ui\/live-desk-data\.js\?v=20261224-sales-tax"/);
+  assert.match(html, /src="\.\/ui\/live-desk-data\.js\?v=20261224-proshop-revenue"/);
   assert.equal(html.includes('preview-data.js'), false);
   assert.match(staff, /function previewRows\(/);
   assert.match(staff, /previewRows\('templates'\)/);
@@ -77,7 +77,7 @@ test('signed-in live desk loads Today KPIs from a Firebase token', () => {
   const portal = read('../ui/portal.js');
   assert.match(portal, /sessionStorage\.getItem\(FB_KEY\) \|\| sessionStorage\.getItem\(TOKEN_KEY\)/);
   assert.match(staff, /function liveSignedIn\(/);
-  assert.match(staff, /if \(!liveDesk\(\) \|\| !liveSignedIn\(\)\) \{ ui\.crmToday = null; return; \}/);
+  assert.match(staff, /if \(!liveDesk\(\) \|\| !liveSignedIn\(\)\) \{ ui\.crmToday = null; ui\.crmTodayError = ''; return; \}/);
   assert.match(staff, /\/v1\/desk\/today\?/);
   assert.match(staff, /if \(!liveSignedIn\(\)\) return;/);
   assert.match(staff, /ui\.outboundMode = res\.body\.outboundMode/);

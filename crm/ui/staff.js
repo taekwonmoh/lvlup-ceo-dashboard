@@ -212,6 +212,8 @@
     actorFirstName: '',
     actorName: '',
     crmToday: null,
+    crmTodayError: '',
+    liveEventsError: '',
     outboundMode: 'test',
     liveSessions: null,
     liveLeads: null,
@@ -652,6 +654,8 @@
       ui.sessionsLiveLoaded = false;
       ui.liveSessions = null;
       ui.crmToday = null;
+      ui.crmTodayError = '';
+      ui.liveEventsError = '';
       ui.liveLeads = null;
       pullLive();
     }
@@ -1507,13 +1511,32 @@
       clock + sheetHtml() + productivityHtml(suggestion) + logForm() + doneToday() + reviewBlock() + teamTimeHtml() + ownerQueue() + myShiftsHtml() + payPeriodHtml();
   }
 
+  function deskLoadErrorHtml(message, act) {
+    var retry = act === 'retry-events'
+      ? '<button type="button" class="big" data-act="retry-events">Retry</button>'
+      : '<button type="button" class="big" data-act="retry-today">Retry</button>';
+    return '<div class="note desk-load-error" role="alert"><p>' + esc(message) + '</p>' + retry + '</div>';
+  }
+
   function eventsStrip() {
-    return rules.eventStripHtml(catalogEvents().filter(function (row) { return !isPrivateLessonEvent(row); }), store.today, inView, esc, function (id) {
+    var schoolName = function (id) {
       var place = uiLib.school(id);
       var name = place.name || id;
       if (place.brand && name.indexOf(place.brand) !== 0) return place.brand + ' ' + name;
       return name;
-    });
+    };
+    if (liveDesk() && ui.liveEventsError) {
+      var kept = catalogEvents().filter(function (row) { return !isPrivateLessonEvent(row); });
+      var upcoming = rules.deskUpcomingEvents ? rules.deskUpcomingEvents(kept, store.today, inView) : kept;
+      if (upcoming && upcoming.length) {
+        return rules.eventStripHtml(kept, store.today, inView, esc, schoolName) +
+          deskLoadErrorHtml(ui.liveEventsError, 'retry-events');
+      }
+      return '<section class="event-strip" aria-label="Upcoming events"><div class="event-strip-head"><h2>Upcoming events</h2>' +
+        '<button type="button" class="textbtn" data-act="tab" data-tab="events">All events</button></div>' +
+        deskLoadErrorHtml(ui.liveEventsError, 'retry-events') + '</section>';
+    }
+    return rules.eventStripHtml(catalogEvents().filter(function (row) { return !isPrivateLessonEvent(row); }), store.today, inView, esc, schoolName);
   }
 
   function homeGreeting() {
@@ -1534,6 +1557,9 @@
     var pulse = view === 'desk' && window.CrmStudio
       ? window.CrmStudio.pulseHtml(Object.assign({}, studioCtx(), { afterToday: strip }))
       : '';
+    if (view === 'desk' && liveDesk() && ui.crmTodayError) {
+      pulse = deskLoadErrorHtml(ui.crmTodayError, 'retry-today') + pulse;
+    }
     var attention = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.feedHtml(studioCtx()) : '';
     var ask = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.askHtml(studioCtx()) : '';
     var body = frontDesk();
@@ -6300,10 +6326,11 @@
   }
 
   function pullLiveToday() {
-    if (!liveDesk() || !liveSignedIn()) { ui.crmToday = null; return; }
+    if (!liveDesk() || !liveSignedIn()) { ui.crmToday = null; ui.crmTodayError = ''; return; }
     uiLib.api('/v1/desk/today?' + liveScopeQuery()).then(function (res) {
       if (res.ok && res.body && (res.body.source === 'crm' || res.body.live === true)) {
         ui.crmToday = res.body;
+        ui.crmTodayError = '';
         ui.crmVitals = {
           enabled: true,
           revenueCents: res.body.revenueCents,
@@ -6311,17 +6338,26 @@
         };
         render();
       } else {
-        ui.crmToday = {
-          source: 'crm',
-          revenueCents: 0,
-          headcount: 0,
-          classesToday: 0,
-          attendanceToday: 0,
-          trialsThisWeek: 0,
-          leads: 0,
-          months: [],
-          schools: [],
-        };
+        // Keep the last successful payload. Never invent $0 / 0 tiles.
+        ui.crmTodayError = res.offline
+          ? 'Vital Stats could not be loaded. The live CRM API is offline.'
+          : 'Vital Stats could not be loaded.';
+        render();
+      }
+    });
+  }
+
+  function pullLiveEvents() {
+    if (!liveSignedIn()) return;
+    uiLib.api(liveDesk() ? '/v1/desk/events' : '/v1/events?filter=all').then(function (res) {
+      if (res.ok && res.body && res.body.events && res.body.charges === false) {
+        ui.liveEvents = res.body.events;
+        ui.liveEventsError = '';
+        render();
+      } else if (liveDesk()) {
+        ui.liveEventsError = res.offline
+          ? 'Upcoming events could not be loaded. The live CRM API is offline.'
+          : 'Upcoming events could not be loaded.';
         render();
       }
     });
@@ -8696,6 +8732,8 @@
     var act = el.getAttribute('data-act');
     if (window.CrmPulse && window.CrmPulse.handle(act, el, pulseCtx())) return;
     if (window.CrmRetentionRadar && window.CrmRetentionRadar.handle(act, el, radarCtx())) return;
+    if (act === 'retry-today') { pullLiveToday(); return; }
+    if (act === 'retry-events') { pullLiveEvents(); return; }
     if (act === 'new-menu') { ui.newMenuOpen = !ui.newMenuOpen; render(); return; }
     if (act === 'open-enroll') { ui.newMenuOpen = false; if (window.CrmEnroll) window.CrmEnroll.openDesk({ school: schoolId() }); render(); return; }
     if (act === 'open-giftcards') { ui.newMenuOpen = false; if (window.CrmGiftCards) { if (window.CrmGiftCards.configure) window.CrmGiftCards.configure({ api: uiLib.api, live: uiLib.dataMode() === 'live' && !!uiLib.token() }); window.CrmGiftCards.openDesk(); } render(); return; }
@@ -10679,6 +10717,8 @@
       ui.liveBilling = null;
       ui.liveShifts = null;
       ui.liveEvents = null;
+      ui.liveEventsError = '';
+      ui.crmTodayError = '';
       ui.growthCells = null;
       ui.growthNote = '';
       ui.hqLive = null;
@@ -10715,15 +10755,7 @@
     pullGrowth();
     if (liveDesk()) pullLiveDesk();
     if (!liveSignedIn()) return;
-    uiLib.api(liveDesk() ? '/v1/desk/events' : '/v1/events?filter=all').then(function (res) {
-      if (res.ok && res.body && res.body.events && res.body.charges === false) {
-        ui.liveEvents = res.body.events;
-        render();
-      } else if (liveDesk()) {
-        ui.liveEvents = [];
-        render();
-      }
-    });
+    pullLiveEvents();
     pullLiveMembers();
     uiLib.api('/v1/pro-shop/orders').then(function (res) {
       if (!res.ok || !res.body || !res.body.orders) return;

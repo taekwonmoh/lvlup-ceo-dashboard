@@ -43,6 +43,10 @@ test('today totals come from CRM tables and stay zero when history is empty', as
       if (!sql.includes("= 'paid'")) throw new Error('revenue must count paid rows only');
       return [{ cents: 4500 }];
     }
+    if (sql.includes('from imported_pro_shop_sales') && sql.includes('sum(amount_cents)')) {
+      if (!sql.includes("= 'paid'")) throw new Error('pro shop revenue must count paid rows only');
+      return [{ cents: 0 }];
+    }
     if (sql.includes('from charges')) return [{ cents: 0 }];
     if (sql.includes('from class_sessions')) return [{ n: 3 }];
     if (sql.includes('from imported_checkins') && sql.includes('count(*)')) return [{ n: 2 }];
@@ -68,6 +72,47 @@ test('today totals come from CRM tables and stay zero when history is empty', as
   assert.equal(seen.every(sql => !/\binsert\b|\bupdate\b|\bdelete\b/i.test(sql)), true);
   assert.equal(JSON.stringify(body).includes('Sample'), false);
   assert.equal(JSON.stringify(body).includes('Sandbox'), false);
+});
+
+test('today revenue adds paid pro shop sales and keeps the payments base amount', async () => {
+  const { db, seen } = pool((sql) => {
+    if (sql.includes('from memberships') && sql.includes('headcount')) return [{ headcount: 12 }];
+    if (sql.includes('from imported_payments') && sql.includes('sum(amount_cents)')) {
+      if (!sql.includes("= 'paid'")) throw new Error('payments must be paid');
+      if (!sql.includes("not like '%referral%'")) throw new Error('referral rewards must stay out');
+      if (!sql.includes("not like '%skip%'")) throw new Error('skipped invoices must stay out');
+      if (!sql.includes("'retail'")) throw new Error('shop-kind payments must stay out of imported_payments');
+      if (sql.includes('total_cents')) throw new Error('tile uses amount_cents, not total_cents');
+      if (sql.includes('group by')) return [{ month: '2026-12', cents: 4500 }];
+      return [{ cents: 4500 }];
+    }
+    if (sql.includes('from imported_pro_shop_sales') && sql.includes('sum(amount_cents)')) {
+      if (!sql.includes("= 'paid'")) throw new Error('pro shop must be paid');
+      if (!sql.includes('sold_on')) throw new Error('pro shop uses sold_on');
+      if (sql.includes('total_cents')) throw new Error('pro shop uses amount_cents, not total_cents');
+      if (sql.includes('group by')) return [{ month: '2026-12', cents: 1200 }];
+      return [{ cents: 1200 }];
+    }
+    if (sql.includes('from charges')) {
+      if (sql.includes('group by')) return [{ month: '2026-12', cents: 300 }];
+      return [{ cents: 300 }];
+    }
+    if (sql.includes('from class_sessions')) return [{ n: 0 }];
+    if (sql.includes('from imported_checkins') && sql.includes('count(*)')) return [{ n: 0 }];
+    if (sql.includes('from leads') && sql.includes("pipeline_status = 'new'")) return [{ n: 0 }];
+    if (sql.includes('from imported_leads') && sql.includes('count(*)')) return [{ n: 0 }];
+    if (sql.includes('from leads') && sql.includes('trial_booked')) return [{ n: 0 }];
+    if (sql.includes('group by m.location_id')) return [{ location_id: 'waunakee', members: 12 }];
+    return [];
+  });
+  const res = await deskToday(db, admin, new URLSearchParams('asOf=2026-12-23'));
+  const body = res.body as { revenueCents: number; months: Array<{ key: string; revenueCents: number }> };
+  assert.equal(body.revenueCents, 6000);
+  const december = body.months.find(row => row.key === '2026-12');
+  assert.equal(december?.revenueCents, 6000);
+  assert.equal(seen.some(sql => sql.includes('from imported_pro_shop_sales')), true);
+  assert.equal(seen.some(sql => sql.includes('from pro_shop_orders')), false);
+  assert.equal(seen.some(sql => /status.*=.*'(skipped|unpaid|canceled|refunded)'/.test(sql) && sql.includes('sum(')), false);
 });
 
 test('sessions, events, and leads read live tables', async () => {

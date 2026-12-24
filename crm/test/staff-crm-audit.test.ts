@@ -25,6 +25,9 @@ test('active students reconstruct backwards from the current headcount', () => {
 test('desk today counts paid revenue and historical enrollments from started_on', () => {
   const src = read('../src/desk-live.ts');
   assert.match(src, /lower\(coalesce\(status, ''\)\) = 'paid'/);
+  assert.match(src, /imported_pro_shop_sales/);
+  assert.match(src, /amount_cents/);
+  assert.equal(src.includes('from pro_shop_orders'), false);
   assert.match(src, /ms\.started_on/);
   assert.match(src, /imported_former_members/);
   assert.match(src, /reconstructActiveMonths/);
