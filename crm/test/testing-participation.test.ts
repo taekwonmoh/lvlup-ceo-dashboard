@@ -89,7 +89,7 @@ test('belt testing copy does not show a dollar amount', () => {
   assert.equal(report.includes('$'), false);
   assert.match(testing, /Included with tuition/);
   const growth = readFileSync(join(root, '../ui/growth-desk.js'), 'utf8');
-  const panel = growth.slice(growth.indexOf('function feePanel'), growth.indexOf('function askHtml'));
+  const panel = growth.slice(growth.indexOf('function feePanel'), growth.indexOf('function taxPanel'));
   assert.equal(panel.includes('Belt test $'), false);
   assert.equal(panel.includes('Belt Tests'), false);
   assert.match(panel, /Belt testing is included with tuition/);

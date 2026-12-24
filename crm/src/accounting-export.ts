@@ -49,7 +49,13 @@ import {
 } from './qbo-export.ts';
 import { readCatalog, type MapPool } from './qbo-export-routes.ts';
 import type { SqlPool } from './query.ts';
-import { brandForLocation, locationLabel } from './tax.ts';
+import {
+  brandForLocation,
+  categoryTaxable,
+  locationLabel,
+  resolveLocationTax,
+  type TaxCategoryToggles,
+} from './tax.ts';
 
 export type AccountingBrand = 'lvlup' | 'goninja';
 export type AccountingFormat = 'csv' | 'qbo_journal' | 'preview';
@@ -462,13 +468,248 @@ export async function salesTaxLiability(pool: SqlPool, input: SalesTaxLiabilityI
 }
 
 // ===========================================================================
-// Route — GET /v1/accounting/export, GET /v1/accounting/tax-liability.
+// salesTaxReport — Billing filing summary from recorded payments (read-only).
+// ===========================================================================
+
+export type SalesTaxReportInput = {
+  actor: Actor;
+  from: string;
+  to: string;
+  locationId?: unknown;
+  format?: string;
+};
+
+export type SalesTaxReportRow = {
+  locationId: string;
+  locationLabel: string;
+  grossSalesCents: number;
+  taxableSalesCents: number;
+  exemptSalesCents: number;
+  taxRatePercent: number;
+  taxCollectedCents: number;
+  recordedTaxCents: number;
+  unrecordedTaxCount: number;
+  paymentCount: number;
+  taxSource: 'recorded' | 'none' | 'mixed';
+};
+
+const SALES_TAX_REPORT_CSV_HEADER = [
+  'School',
+  'Gross Sales',
+  'Taxable Sales',
+  'Exempt Sales',
+  'Tax Rate (%)',
+  'Sales Tax Collected',
+  'Tax source',
+];
+
+/** Map a GymDesk payment kind / class onto a receipt category. Unknown stays other. */
+export function paymentTaxCategory(kind: string | null | undefined): string {
+  const key = String(kind || '').trim().toLowerCase();
+  if (!key) return 'other';
+  if (/(member|tuition|dues|enroll|recurring)/.test(key)) return 'tuition';
+  if (/(retail|proshop|pro shop|shop|pos|merch|uniform|gear)/.test(key)) return 'proshop';
+  if (/party/.test(key)) return 'party';
+  if (/(event|clinic|camp|tournament|seminar)/.test(key)) return 'event';
+  return key;
+}
+
+function emptyReportRow(locationId: string, taxRatePercent: number): SalesTaxReportRow {
+  return {
+    locationId,
+    locationLabel: locationLabel(locationId),
+    grossSalesCents: 0,
+    taxableSalesCents: 0,
+    exemptSalesCents: 0,
+    taxRatePercent,
+    taxCollectedCents: 0,
+    recordedTaxCents: 0,
+    unrecordedTaxCount: 0,
+    paymentCount: 0,
+    taxSource: 'none',
+  };
+}
+
+function reportCsv(rows: SalesTaxReportRow[], totals: SalesTaxReportRow): string {
+  const body: Array<Array<string | number>> = rows.map(row => [
+    row.locationLabel,
+    formatDollars(row.grossSalesCents),
+    formatDollars(row.taxableSalesCents),
+    formatDollars(row.exemptSalesCents),
+    row.taxRatePercent.toFixed(3).replace(/\.?0+$/, ''),
+    formatDollars(row.taxCollectedCents),
+    row.taxSource === 'recorded' ? 'Recorded' : row.taxSource === 'mixed' ? 'Mixed' : 'No recorded tax',
+  ]);
+  body.push([
+    'TOTAL',
+    formatDollars(totals.grossSalesCents),
+    formatDollars(totals.taxableSalesCents),
+    formatDollars(totals.exemptSalesCents),
+    '',
+    formatDollars(totals.taxCollectedCents),
+    totals.taxSource === 'recorded' ? 'Recorded' : totals.taxSource === 'mixed' ? 'Mixed' : 'No recorded tax',
+  ]);
+  return finToCsv(SALES_TAX_REPORT_CSV_HEADER, body);
+}
+
+async function readPaidPayments(pool: SqlPool, from: string, to: string, locations: string[]) {
+  try {
+    const res = await pool.query(
+      `select location_id, kind, amount_cents, tax_cents
+         from imported_payments
+        where lower(coalesce(status, '')) = 'paid'
+          and paid_on >= $1::date and paid_on <= $2::date
+          and location_id = any($3::text[])`,
+      [from, to, locations],
+    );
+    return (res.rows || []) as Array<Record<string, unknown>>;
+  } catch (err) {
+    if (!dbMissing(err)) throw err;
+    try {
+      const res = await pool.query(
+        `select location_id, kind, amount_cents, null::integer as tax_cents
+           from imported_payments
+          where lower(coalesce(status, '')) = 'paid'
+            and paid_on >= $1::date and paid_on <= $2::date
+            and location_id = any($3::text[])`,
+        [from, to, locations],
+      );
+      return (res.rows || []) as Array<Record<string, unknown>>;
+    } catch (inner) {
+      if (!dbMissing(inner)) throw inner;
+      return [];
+    }
+  }
+}
+
+/**
+ * Simple Billing sales-tax report. Gross sales come from paid imported payments.
+ * Tax collected is the recorded tax_cents on those rows. A payment with no
+ * recorded tax adds $0.00 collected — the report never estimates a tax amount.
+ * Taxable vs exempt follows a recorded tax amount when present; otherwise the
+ * payment kind and the school's saved category switches.
+ */
+export async function salesTaxReport(pool: SqlPool, input: SalesTaxReportInput): Promise<DispatchResult> {
+  assertFinance(input.actor);
+  assertWindow(input.from, input.to);
+  const scope = resolveScope(input.actor, { locationId: input.locationId });
+  const format = (input.format || 'report').toLowerCase();
+  if (format !== 'report' && format !== 'csv') {
+    throw new CrmError(400, 'bad_format', 'Format must be report or csv.');
+  }
+
+  const payments = await readPaidPayments(pool, input.from, input.to, scope.locations);
+  const rates: Record<string, { ratePercent: number; categories: TaxCategoryToggles | null }> = {};
+  for (const id of scope.locations) {
+    try {
+      const resolved = await resolveLocationTax(pool, id, input.to);
+      rates[id] = {
+        ratePercent: resolved.ratePercent,
+        categories: resolved.configured ? resolved.categories : null,
+      };
+    } catch (err) {
+      if (!dbMissing(err)) throw err;
+      rates[id] = { ratePercent: 0, categories: null };
+    }
+  }
+
+  const byLoc: Record<string, SalesTaxReportRow> = {};
+  for (const id of scope.locations) byLoc[id] = emptyReportRow(id, rates[id]?.ratePercent || 0);
+
+  for (const raw of payments) {
+    const locationId = String(raw.location_id || '');
+    const row = byLoc[locationId];
+    if (!row) continue;
+    const amount = Number(raw.amount_cents) || 0;
+    row.grossSalesCents += amount;
+    row.paymentCount += 1;
+    const recorded = raw.tax_cents != null && raw.tax_cents !== '';
+    if (recorded) {
+      const tax = Number(raw.tax_cents) || 0;
+      row.taxCollectedCents += tax;
+      row.recordedTaxCents += tax;
+      if (tax > 0) row.taxableSalesCents += amount;
+      else row.exemptSalesCents += amount;
+    } else {
+      row.unrecordedTaxCount += 1;
+      const taxable = categoryTaxable(paymentTaxCategory(String(raw.kind || '')), rates[locationId]?.categories);
+      if (taxable) row.taxableSalesCents += amount;
+      else row.exemptSalesCents += amount;
+    }
+  }
+
+  const rows = scope.locations.map(id => {
+    const row = byLoc[id];
+    if (row.paymentCount === 0) row.taxSource = 'none';
+    else if (row.unrecordedTaxCount === 0) row.taxSource = 'recorded';
+    else if (row.unrecordedTaxCount === row.paymentCount) row.taxSource = 'none';
+    else row.taxSource = 'mixed';
+    return row;
+  });
+
+  const totals = rows.reduce<SalesTaxReportRow>((acc, row) => {
+    acc.grossSalesCents += row.grossSalesCents;
+    acc.taxableSalesCents += row.taxableSalesCents;
+    acc.exemptSalesCents += row.exemptSalesCents;
+    acc.taxCollectedCents += row.taxCollectedCents;
+    acc.recordedTaxCents += row.recordedTaxCents;
+    acc.unrecordedTaxCount += row.unrecordedTaxCount;
+    acc.paymentCount += row.paymentCount;
+    return acc;
+  }, emptyReportRow('all', 0));
+  totals.locationLabel = 'All schools';
+  if (totals.paymentCount === 0) totals.taxSource = 'none';
+  else if (totals.unrecordedTaxCount === 0) totals.taxSource = 'recorded';
+  else if (totals.unrecordedTaxCount === totals.paymentCount) totals.taxSource = 'none';
+  else totals.taxSource = 'mixed';
+
+  const csv = reportCsv(rows, totals);
+  const stamp = fileStamp(input.from, input.to);
+  const tag = scope.locationId || 'all';
+  const note = totals.unrecordedTaxCount
+    ? 'Tax collected is the recorded tax on paid payments. Payments with no recorded tax show $0.00 collected. Nothing is estimated.'
+    : 'Tax collected is the recorded tax on paid payments. Nothing is estimated.';
+
+  if (format === 'csv') {
+    return {
+      status: 200,
+      body: { ...ACCOUNTING_OFF, format: 'csv', filename: `sales-tax-report-${tag}-${stamp}.csv` },
+      text: csv,
+      contentType: 'text/csv; charset=utf-8',
+    };
+  }
+
+  return {
+    status: 200,
+    body: {
+      ...ACCOUNTING_OFF,
+      scope: { locationId: scope.locationId, label: scope.label, schools: scope.locations },
+      window: { from: input.from, to: input.to },
+      rows,
+      totals: {
+        grossSalesCents: totals.grossSalesCents,
+        taxableSalesCents: totals.taxableSalesCents,
+        exemptSalesCents: totals.exemptSalesCents,
+        taxCollectedCents: totals.taxCollectedCents,
+        paymentCount: totals.paymentCount,
+        unrecordedTaxCount: totals.unrecordedTaxCount,
+        taxSource: totals.taxSource,
+      },
+      note,
+      csv,
+      filename: `sales-tax-report-${tag}-${stamp}.csv`,
+    },
+  };
+}
+
+// ===========================================================================
+// Route — GET /v1/accounting/export, tax-liability, sales-tax-report.
 // ===========================================================================
 
 export function isAccountingPath(method: string, parts: string[]): boolean {
   if (method !== 'GET') return false;
   if (parts[0] !== 'v1' || parts[1] !== 'accounting' || parts.length !== 3) return false;
-  return parts[2] === 'export' || parts[2] === 'tax-liability';
+  return parts[2] === 'export' || parts[2] === 'tax-liability' || parts[2] === 'sales-tax-report';
 }
 
 /** Env is accepted for symmetry with the sibling routes; QBO stays offline regardless. */
@@ -493,6 +734,15 @@ export async function handleAccounting(ctx: {
       from,
       to,
       brand: search.get('brand') ?? undefined,
+      locationId: search.get('location') ?? search.get('locationId') ?? undefined,
+      format: search.get('format') ?? undefined,
+    });
+  }
+  if (ctx.parts[2] === 'sales-tax-report') {
+    return salesTaxReport(ctx.pool, {
+      actor: ctx.actor,
+      from,
+      to,
       locationId: search.get('location') ?? search.get('locationId') ?? undefined,
       format: search.get('format') ?? undefined,
     });

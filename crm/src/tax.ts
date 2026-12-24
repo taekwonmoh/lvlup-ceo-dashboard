@@ -110,6 +110,111 @@ export function categoryTaxableDefault(category: string | null | undefined): boo
   return TAXABLE_CATEGORY_DEFAULTS[key] ?? false;
 }
 
+/** Billing settings category switches. Matches the Processing fee pass-through rows. */
+export type TaxCategoryToggles = {
+  tuition: boolean;
+  proshop: boolean;
+  events: boolean;
+  parties: boolean;
+};
+
+/** Defaults that match the receipt engine when Billing settings have not been saved. */
+export const DEFAULT_TAX_CATEGORIES: TaxCategoryToggles = {
+  tuition: false,
+  proshop: true,
+  events: false,
+  parties: false,
+};
+
+export type ComputeTaxOptions = {
+  /** Thousandths of a percent. 5.625% = 5625. When omitted, rateBps × 10 is used. */
+  rateMilli?: number;
+  /** When set, category taxability follows these switches instead of the engine defaults. */
+  categories?: TaxCategoryToggles | null;
+};
+
+const TUITION_CATEGORIES = new Set([
+  'membership', 'tuition', 'dues', 'enrollment', 'registration', 'lesson',
+  'private-lesson', 'private_lessons', 'gn_classes', 'gn_after_school',
+]);
+const PROSHOP_CATEGORIES = new Set([
+  'merch', 'merchandise', 'retail', 'proshop', 'pro-shop', 'uniform', 'gi',
+  'gear', 'equipment', 'apparel', 'gn_retail',
+]);
+const EVENT_CATEGORIES = new Set([
+  'event', 'events', 'dropin', 'drop-in', 'opengym', 'open-gym', 'admission',
+  'clinic', 'seminar', 'camp', 'tournament', 'gn_events', 'gn_summer_camp',
+]);
+const PARTY_CATEGORIES = new Set(['party', 'parties', 'lvlup_parties', 'gn_parties']);
+
+/** Map a receipt / ledger category onto a Billing settings tax row. */
+export function taxGroup(category: string | null | undefined): 'tuition' | 'proshop' | 'events' | 'parties' | 'other' {
+  if (!category) return 'other';
+  const key = String(category).trim().toLowerCase();
+  if (TUITION_CATEGORIES.has(key)) return 'tuition';
+  if (PROSHOP_CATEGORIES.has(key)) return 'proshop';
+  if (EVENT_CATEGORIES.has(key)) return 'events';
+  if (PARTY_CATEGORIES.has(key)) return 'parties';
+  return 'other';
+}
+
+/**
+ * Taxability for a category. With no saved Billing settings, the receipt-engine
+ * defaults stay in force. With saved switches, those four rows decide; anything
+ * else (belt testing, unknown) stays exempt.
+ */
+export function categoryTaxable(
+  category: string | null | undefined,
+  categories?: TaxCategoryToggles | null,
+): boolean {
+  if (!categories) return categoryTaxableDefault(category);
+  const group = taxGroup(category);
+  if (group === 'tuition') return categories.tuition === true;
+  if (group === 'proshop') return categories.proshop === true;
+  if (group === 'events') return categories.events === true;
+  if (group === 'parties') return categories.parties === true;
+  return false;
+}
+
+/** Parse a Billing settings percent: 0–20, up to 3 decimal places. Returns rate_milli. */
+export function parseRatePercent(value: unknown, maxPercent = 20): number {
+  const raw = String(value ?? '').trim();
+  if (!/^(?:\d+)(?:\.\d{1,3})?$/.test(raw)) {
+    throw new CrmError(400, 'bad_rate', 'Tax rate must be a percent from 0 to 20, with up to 3 decimal places.');
+  }
+  const pct = Number(raw);
+  if (!Number.isFinite(pct) || pct < 0 || pct > maxPercent) {
+    throw new CrmError(400, 'bad_rate', 'Tax rate must be a percent from 0 to 20, with up to 3 decimal places.');
+  }
+  return Math.round(pct * 1000);
+}
+
+export function normalizeRateMilli(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0 || n > 20000) {
+    throw new CrmError(400, 'bad_rate', 'rate_milli must be an integer from 0 to 20000 (0–20%).');
+  }
+  return n;
+}
+
+export function milliToPercent(rateMilli: number): number {
+  return Math.round(rateMilli) / 1000;
+}
+
+export function milliToBps(rateMilli: number): number {
+  return Math.round(rateMilli / 10);
+}
+
+export function cleanTaxCategories(input: unknown): TaxCategoryToggles {
+  const raw = input && typeof input === 'object' ? input as Record<string, unknown> : {};
+  return {
+    tuition: raw.tuition === true,
+    proshop: raw.proshop !== false,
+    events: raw.events === true,
+    parties: raw.parties === true,
+  };
+}
+
 // ===========================================================================
 // computeTax — the pure tax calculation (integer cents, deterministic rounding).
 // ===========================================================================
@@ -143,15 +248,12 @@ export type ComputedTax = {
 };
 
 /**
- * Per-line tax, rounded independently: round(line_subtotal * rate_bps / 10000),
- * HALF AWAY FROM ZERO. Amounts are non-negative, so JS Math.round (half up) is
- * exactly that. Rounding each line (rather than the taxed subtotal once) is the
- * documented choice — it matches a point-of-sale receipt where every line shows
- * its own tax, and the receipt tax is the sum of those line figures.
+ * Per-line tax, rounded independently: round(line_subtotal * rate_milli / 100000),
+ * HALF AWAY FROM ZERO. Whole basis points stay exact because rate_milli = rate_bps × 10.
  */
-function roundLineTax(lineSubtotalCents: number, rateBps: number): number {
-  if (rateBps <= 0 || lineSubtotalCents <= 0) return 0;
-  return Math.round((lineSubtotalCents * rateBps) / 10000);
+function roundLineTaxMilli(lineSubtotalCents: number, rateMilli: number): number {
+  if (rateMilli <= 0 || lineSubtotalCents <= 0) return 0;
+  return Math.round((lineSubtotalCents * rateMilli) / 100000);
 }
 
 /** Validate and normalize the tax rate (basis points). */
@@ -168,14 +270,18 @@ export function normalizeRateBps(value: unknown): number {
  * taxable are taxed; a 0 rate taxes nothing. Throws CrmError on a malformed line.
  * subtotal/tax/total are integer cents and always reconcile (total = subtotal + tax).
  */
-export function computeTax(lineItems: ReceiptLineInput[], rateBps: number): ComputedTax {
+export function computeTax(lineItems: ReceiptLineInput[], rateBps: number, opts?: ComputeTaxOptions): ComputedTax {
   if (!Array.isArray(lineItems) || lineItems.length === 0) {
     throw new CrmError(400, 'no_line_items', 'A receipt needs at least one line item.');
   }
   if (lineItems.length > 200) {
     throw new CrmError(400, 'too_many_lines', 'A receipt can have at most 200 line items.');
   }
-  const rate = normalizeRateBps(rateBps);
+  const rateMilli = opts?.rateMilli != null
+    ? normalizeRateMilli(opts.rateMilli)
+    : normalizeRateBps(rateBps) * 10;
+  const rate = milliToBps(rateMilli);
+  const categories = opts?.categories ?? null;
 
   const lines: ComputedLine[] = [];
   let subtotalCents = 0;
@@ -203,9 +309,9 @@ export function computeTax(lineItems: ReceiptLineInput[], rateBps: number): Comp
     const category = raw?.category == null || String(raw.category).trim() === ''
       ? null
       : String(raw.category).trim();
-    // Explicit flag wins; otherwise the category default decides. Never guessed.
-    const taxable = typeof raw?.taxable === 'boolean' ? raw.taxable : categoryTaxableDefault(category);
-    const lineTax = taxable ? roundLineTax(lineSubtotalCents, rate) : 0;
+    // Explicit flag wins; otherwise saved Billing settings or the category default.
+    const taxable = typeof raw?.taxable === 'boolean' ? raw.taxable : categoryTaxable(category, categories);
+    const lineTax = taxable ? roundLineTaxMilli(lineSubtotalCents, rateMilli) : 0;
 
     subtotalCents += lineSubtotalCents;
     taxCents += lineTax;
@@ -394,6 +500,67 @@ type TaxRateRow = {
   active: boolean;
 };
 
+type SalesTaxSettingsRow = {
+  location_id: string;
+  rate_milli: number;
+  tuition_on: boolean;
+  proshop_on: boolean;
+  events_on: boolean;
+  parties_on: boolean;
+  jurisdiction: string | null;
+};
+
+export type ResolvedTax = {
+  locationId: string;
+  rateBps: number;
+  rateMilli: number;
+  ratePercent: number;
+  jurisdiction: string | null;
+  effectiveOn: string | null;
+  active: boolean;
+  configured: boolean;
+  categories: TaxCategoryToggles;
+};
+
+function dbMissing(err: unknown): boolean {
+  const code = err && typeof err === 'object' ? String((err as { code?: string }).code || '') : '';
+  return code === '42P01' || code === '42703' || code === 'database_unconfigured' || code === 'ECONNREFUSED' || code === '3D000';
+}
+
+function settingsView(locationId: string, settings: SalesTaxSettingsRow | null, rateRow: TaxRateRow | null): ResolvedTax {
+  if (settings) {
+    const rateMilli = Number(settings.rate_milli) || 0;
+    return {
+      locationId,
+      rateBps: milliToBps(rateMilli),
+      rateMilli,
+      ratePercent: milliToPercent(rateMilli),
+      jurisdiction: settings.jurisdiction ? String(settings.jurisdiction) : (rateRow ? String(rateRow.jurisdiction) : null),
+      effectiveOn: rateRow ? String(rateRow.effective_on) : null,
+      active: rateMilli > 0,
+      configured: true,
+      categories: {
+        tuition: settings.tuition_on === true,
+        proshop: settings.proshop_on !== false,
+        events: settings.events_on === true,
+        parties: settings.parties_on === true,
+      },
+    };
+  }
+  const rateBps = rateRow ? Number(rateRow.rate_bps) || 0 : 0;
+  return {
+    locationId,
+    rateBps,
+    rateMilli: rateBps * 10,
+    ratePercent: rateBps / 100,
+    jurisdiction: rateRow ? String(rateRow.jurisdiction) : null,
+    effectiveOn: rateRow ? String(rateRow.effective_on) : null,
+    active: !!rateRow,
+    configured: false,
+    categories: { ...DEFAULT_TAX_CATEGORIES },
+  };
+}
+
 /** Read the active rate for a location on or before `onDate`. Null ⇒ no rate ⇒ 0 tax. */
 async function readActiveRate(pool: Sql, locationId: string, onDate: string): Promise<TaxRateRow | null> {
   const r = await pool.query(
@@ -407,28 +574,89 @@ async function readActiveRate(pool: Sql, locationId: string, onDate: string): Pr
   return r.rowCount ? (r.rows[0] as TaxRateRow) : null;
 }
 
-/** GET /v1/tax-rates?locationId=… — any staff who can see the school may read it. */
+/** Saved Billing settings for a school. Null when the table is missing or no row exists. */
+export async function readSalesTaxSettings(pool: Sql, locationId: string): Promise<SalesTaxSettingsRow | null> {
+  try {
+    const r = await pool.query(
+      `select location_id, rate_milli, tuition_on, proshop_on, events_on, parties_on, jurisdiction
+       from sales_tax_settings
+       where location_id = $1`,
+      [locationId],
+    );
+    return r.rowCount ? (r.rows[0] as SalesTaxSettingsRow) : null;
+  } catch (err) {
+    if (dbMissing(err)) return null;
+    throw err;
+  }
+}
+
+export async function resolveLocationTax(pool: Sql, locationId: string, onDate: string): Promise<ResolvedTax> {
+  const [settings, rateRow] = await Promise.all([
+    readSalesTaxSettings(pool, locationId),
+    readActiveRate(pool, locationId, onDate).catch(err => {
+      if (dbMissing(err)) return null;
+      throw err;
+    }),
+  ]);
+  return settingsView(locationId, settings, rateRow);
+}
+
+function taxRateBody(resolved: ResolvedTax) {
+  return {
+    locationId: resolved.locationId,
+    rateBps: resolved.rateBps,
+    rateMilli: resolved.rateMilli,
+    ratePercent: resolved.ratePercent,
+    jurisdiction: resolved.jurisdiction,
+    effectiveOn: resolved.effectiveOn,
+    active: resolved.active,
+    configured: resolved.configured,
+    categories: resolved.categories,
+  };
+}
+
+/** GET /v1/tax-rates — one school, or every school the actor can see when locationId is omitted. */
 async function getTaxRate(pool: SqlPool, actor: Actor, search: URLSearchParams): Promise<DispatchResult> {
   assertStaff(actor);
-  const locationId = (search.get('locationId') || '').trim();
-  if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
-  if (!canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
   const onDate = (search.get('onDate') || '').trim() || chicagoToday();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(onDate)) throw new CrmError(400, 'bad_date', 'onDate must be YYYY-MM-DD.');
+  const locationId = (search.get('locationId') || '').trim();
+  if (!locationId) {
+    const rates = [];
+    for (const id of LOCATION_IDS) {
+      if (!canSeeLocation(actor, id)) continue;
+      rates.push(taxRateBody(await resolveLocationTax(pool, id, onDate)));
+    }
+    return {
+      status: 200,
+      body: {
+        rates,
+        defaultCategories: { ...DEFAULT_TAX_CATEGORIES },
+        charged: false,
+      },
+    };
+  }
+  if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+  if (!canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
 
-  const row = await readActiveRate(pool, locationId, onDate);
-  return {
-    status: 200,
-    body: row
-      ? {
-          locationId,
-          rateBps: Number(row.rate_bps),
-          jurisdiction: String(row.jurisdiction),
-          effectiveOn: String(row.effective_on),
-          active: true,
-        }
-      : { locationId, rateBps: 0, jurisdiction: null, effectiveOn: null, active: false },
-  };
+  const resolved = await resolveLocationTax(pool, locationId, onDate);
+  if (!resolved.configured && !resolved.active) {
+    return {
+      status: 200,
+      body: { locationId, rateBps: 0, jurisdiction: null, effectiveOn: null, active: false },
+    };
+  }
+  return { status: 200, body: taxRateBody(resolved) };
+}
+
+function rateMilliFromBody(body: Record<string, unknown>): number {
+  if (body.ratePercent != null || body.rate_percent != null) {
+    return parseRatePercent(body.ratePercent ?? body.rate_percent);
+  }
+  if (body.rateMilli != null || body.rate_milli != null) {
+    return normalizeRateMilli(body.rateMilli ?? body.rate_milli);
+  }
+  return normalizeRateBps(body.rateBps ?? body.rate_bps) * 10;
 }
 
 /** PUT /v1/tax-rates — set (upsert) a location's rate. Finance-scoped. */
@@ -438,14 +666,21 @@ async function setTaxRate(pool: SqlPool, actor: Actor, body: Record<string, unkn
   if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
   if (!canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
 
-  const rateBps = normalizeRateBps(body.rateBps ?? body.rate_bps);
-  const jurisdiction = String(body.jurisdiction ?? '').trim();
+  const billingSave = body.categories != null || body.ratePercent != null || body.rate_percent != null;
+  const rateMilli = rateMilliFromBody(body);
+  if (billingSave && rateMilli > 20000) {
+    throw new CrmError(400, 'bad_rate', 'Tax rate must be a percent from 0 to 20, with up to 3 decimal places.');
+  }
+  const rateBps = milliToBps(rateMilli);
+  const jurisdictionRaw = String(body.jurisdiction ?? '').trim();
+  const jurisdiction = jurisdictionRaw || (billingSave ? 'Sales tax' : '');
   if (!jurisdiction) throw new CrmError(400, 'jurisdiction_required', 'A jurisdiction label is required.');
   if (jurisdiction.length > 200) throw new CrmError(400, 'jurisdiction_too_long', 'jurisdiction is too long.');
 
   const effectiveOn = body.effectiveOn ? String(body.effectiveOn).trim() : chicagoToday();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveOn)) throw new CrmError(400, 'bad_date', 'effectiveOn must be YYYY-MM-DD.');
   const active = body.active === false ? false : true;
+  const categories = billingSave ? cleanTaxCategories(body.categories) : null;
 
   let row: TaxRateRow | null = null;
   try {
@@ -464,14 +699,50 @@ async function setTaxRate(pool: SqlPool, actor: Actor, body: Record<string, unkn
   } catch (err) {
     rethrowDb(err);
   }
+
+  let settingsSaved = false;
+  if (categories) {
+    try {
+      await pool.query(
+        `insert into sales_tax_settings
+           (location_id, rate_milli, tuition_on, proshop_on, events_on, parties_on, jurisdiction, actor_email, updated_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, now())
+         on conflict (location_id)
+           do update set rate_milli = excluded.rate_milli,
+                         tuition_on = excluded.tuition_on,
+                         proshop_on = excluded.proshop_on,
+                         events_on = excluded.events_on,
+                         parties_on = excluded.parties_on,
+                         jurisdiction = excluded.jurisdiction,
+                         actor_email = excluded.actor_email,
+                         updated_at = now()`,
+        [locationId, rateMilli, categories.tuition, categories.proshop, categories.events, categories.parties, jurisdiction, actor.email],
+      );
+      settingsSaved = true;
+    } catch (err) {
+      if (!dbMissing(err)) rethrowDb(err);
+    }
+  }
+
+  const resolved = settingsSaved
+    ? settingsView(locationId, {
+        location_id: locationId,
+        rate_milli: rateMilli,
+        tuition_on: categories!.tuition,
+        proshop_on: categories!.proshop,
+        events_on: categories!.events,
+        parties_on: categories!.parties,
+        jurisdiction,
+      }, row)
+    : settingsView(locationId, null, row);
+
   return {
     status: 200,
     body: {
-      locationId: String(row!.location_id),
-      rateBps: Number(row!.rate_bps),
-      jurisdiction: String(row!.jurisdiction),
-      effectiveOn: String(row!.effective_on),
-      active: Boolean(row!.active),
+      ...taxRateBody(resolved),
+      persisted: true,
+      settingsPersisted: settingsSaved,
+      charged: false,
     },
   };
 }
@@ -555,11 +826,16 @@ async function issueReceipt(pool: SqlPool, actor: Actor, body: Record<string, un
 
   const subject = await resolveSubject(pool, body);
 
-  // Server computes the tax from the location's active rate — never the client.
-  const rateRow = await readActiveRate(pool, locationId, occurredOn);
-  const rateBps = rateRow ? Number(rateRow.rate_bps) : 0;
-  const jurisdiction = rateRow ? String(rateRow.jurisdiction) : null;
-  const computed = computeTax(lineItems as ReceiptLineInput[], rateBps);
+  // Server computes the tax from saved Billing settings when present, otherwise
+  // the location's active tax_rates row. An unconfigured school stays at 0 tax
+  // with the receipt-engine category defaults.
+  const resolved = await resolveLocationTax(pool, locationId, occurredOn);
+  const rateBps = resolved.rateBps;
+  const jurisdiction = resolved.jurisdiction;
+  const computed = computeTax(lineItems as ReceiptLineInput[], rateBps, {
+    rateMilli: resolved.rateMilli,
+    categories: resolved.configured ? resolved.categories : null,
+  });
 
   // Optional payment reference (null for a ledger/cash receipt).
   const paymentRaw = (body.payment && typeof body.payment === 'object' ? body.payment : {}) as Record<string, unknown>;

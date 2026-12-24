@@ -211,6 +211,7 @@ function makeMock() {
   const members = new Map<string, { family_id: string | null }>();
   const families = new Set<string>();
   const rates: Row[] = [];
+  const settings: Row[] = [];
   const receipts: Row[] = [];
   const lineItems: Row[] = [];
   const seenSql: string[] = [];
@@ -221,6 +222,20 @@ function makeMock() {
     const q = sql.toLowerCase().trim();
     if (q === 'begin' || q === 'commit' || q === 'rollback') return empty;
 
+    if (q.startsWith('select') && q.includes('from sales_tax_settings')) {
+      const hit = settings.find(r => r.location_id === String(params[0]));
+      return hit ? { rows: [hit], rowCount: 1 } : empty;
+    }
+    if (q.startsWith('insert into sales_tax_settings')) {
+      const [location_id, rate_milli, tuition_on, proshop_on, events_on, parties_on, jurisdiction, actor_email] = params as any[];
+      let row = settings.find(r => r.location_id === location_id);
+      if (row) Object.assign(row, { rate_milli, tuition_on, proshop_on, events_on, parties_on, jurisdiction, actor_email });
+      else {
+        row = { location_id, rate_milli, tuition_on, proshop_on, events_on, parties_on, jurisdiction, actor_email };
+        settings.push(row);
+      }
+      return { rows: [row], rowCount: 1 };
+    }
     if (q.startsWith('select') && q.includes('from tax_rates')) {
       const [loc, onDate] = params as [string, string];
       const hit = rates
@@ -274,7 +289,7 @@ function makeMock() {
   const client = { query, release: () => {} };
   const pool = { query, connect: async () => client } as unknown as SqlPool;
   return {
-    pool, rates, receipts, lineItems, seenSql,
+    pool, rates, settings, receipts, lineItems, seenSql,
     addMember: (id: string, family_id: string | null) => members.set(id, { family_id }),
     addFamily: (id: string) => families.add(id),
     seedRate: (location_id: string, rate_bps: number, jurisdiction: string, effective_on: string) =>

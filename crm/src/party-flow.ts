@@ -12,7 +12,7 @@ import { findCardPayload } from './card-guard.ts';
 import { publicEventUrl, schoolLabel } from './event-links.ts';
 import { acceptPartyWaiver } from './party-waiver.ts';
 import { processingFeeCents } from './qbo-export.ts';
-import { computeTax } from './tax.ts';
+import { computeTax, type TaxCategoryToggles } from './tax.ts';
 import { assignPartyShortLink, type ShortLinkOutcome, type TinyUrlClient, type TinyUrlEnv } from './tinyurl.ts';
 import { prettyPartyWhen } from './parties.ts';
 
@@ -103,15 +103,22 @@ export type PriceQuote = {
 };
 
 /** Party category stays tax-exempt unless the caller passes a rate and taxable:true. Card fee uses the existing 2.9% + $0.30 helper. */
-export function quotePartyPrice(locationId: string, rateBps = 0, taxable = false): PriceQuote {
+export function quotePartyPrice(
+  locationId: string,
+  rateBps = 0,
+  taxable = false,
+  settings?: { rateMilli?: number; categories?: TaxCategoryToggles | null } | null,
+): PriceQuote {
   const packageCents = partyPriceCents(locationId);
+  const saved = settings && settings.categories ? settings.categories : null;
+  const taxOn = saved ? saved.parties === true : taxable;
   const tax = computeTax([{
     description: 'Birthday party',
     quantity: 1,
     unitAmountCents: packageCents,
     category: 'party',
-    taxable,
-  }], rateBps);
+    taxable: taxOn,
+  }], saved ? 0 : rateBps, saved ? { rateMilli: settings?.rateMilli ?? rateBps * 10, categories: saved } : undefined);
   const feeCents = processingFeeCents(tax.totalCents, 'card');
   return {
     packageCents,
