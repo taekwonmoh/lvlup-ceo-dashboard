@@ -7,6 +7,8 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { contactView, loadFamilyContacts } from './family-contacts.ts';
+import { attachPortalRanks } from './member-portal-rank.ts';
 import type { SqlPool } from './query.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -85,6 +87,15 @@ async function safeQuery(pool: SqlPool, sql: string, params: unknown[] = []): Pr
     if (missingSchema(err)) return [];
     throw err;
   }
+}
+
+function distinct(values: unknown[]): string[] {
+  const out: string[] = [];
+  for (const value of values) {
+    const text = String(value ?? '').trim();
+    if (text && !out.some(seen => seen.toLowerCase() === text.toLowerCase())) out.push(text);
+  }
+  return out;
 }
 
 function num(value: unknown): number {
@@ -751,7 +762,12 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
   assertStaff(actor);
   const members = await safeQuery(
     pool,
-    `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status
+    `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status,
+            m.preferred_name, m.birth_date::text as birth_date, m.gender, m.email, m.rank_label, m.program_label,
+            m.belt_size, m.uniform_size, m.medical_notes, m.restrictions, m.ata_membership_number,
+            m.address_line1, m.address_city, m.address_region, m.address_postal,
+            m.started_on::text as started_on, m.hold_reason, m.hold_resume_on::text as hold_resume_on,
+            m.cancel_reason, m.canceled_on::text as canceled_on
        from members m
       where m.id = $1`,
     [memberId],
@@ -824,17 +840,33 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       [familyId],
     )
     : [];
+  // Payer first, then oldest: the same order staff messages use.
   const guardians = familyId
     ? await safeQuery(
       pool,
-      `select g.first_name, g.last_name, gf.role
+      `select g.first_name, g.last_name, gf.role, g.relationship, g.phone, g.phone_2,
+              g.email, g.secondary_email, g.email_2
          from guardian_families gf
          join guardians g on g.id = gf.guardian_id
         where gf.family_id = $1
-        order by gf.role, g.first_name`,
+        order by case gf.role when 'payer' then 0 else 1 end, g.created_at`,
       [familyId],
     )
     : [];
+  const contacts = familyId ? await loadFamilyContacts(pool, familyId, memberId) : [];
+  const facts = (await safeQuery(
+    pool,
+    `select (select min(ms.started_on)::text from membership_members mm join memberships ms on ms.id = mm.membership_id
+              where mm.member_id = $1) as member_since,
+            (select ms.gymdesk_member_id from membership_members mm join memberships ms on ms.id = mm.membership_id
+              where mm.member_id = $1 and ms.gymdesk_member_id is not null order by ms.started_on desc nulls last limit 1) as gymdesk_member_id,
+            (select max(e.awarded_on)::text from member_rank_events e where e.member_id = $1) as last_promoted_on,
+            (select max(c.checkin_on)::text from imported_checkins c where c.member_id = $1) as last_class_on,
+            (select count(*)::int from imported_checkins c where c.member_id = $1) as total_classes,
+            (select count(*)::int from imported_checkins c where c.member_id = $1 and c.checkin_on > current_date - 30) as classes_last_30`,
+    [memberId],
+  ))[0] || {};
+  const [ranked] = await attachPortalRanks(pool, [{ id: memberId }]);
 
   const attendance = [
     ...checkins.map(row => ({
@@ -882,15 +914,65 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
           status: String(row.status || ''),
           locationId: String(row.location_id || ''),
         })),
-        guardians: guardians.map(row => ({
+        guardians: guardians.map((row, index) => ({
           firstName: String(row.first_name || ''),
           lastName: String(row.last_name || ''),
           role: String(row.role || ''),
+          relationship: String(row.relationship || ''),
+          phones: distinct([row.phone, row.phone_2]),
+          emails: distinct([row.email, row.secondary_email, row.email_2]),
+          gets: index === 0 ? distinct([row.phone, row.email, row.secondary_email]) : [],
         })),
       },
+      profile: profileView(members[0], facts, ranked),
+      contacts: contacts.map(contactView),
       charges: false,
       sample: false,
     },
+  };
+}
+
+function ageOn(birthDate: string, today: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) return null;
+  const years = Number(today.slice(0, 4)) - Number(birthDate.slice(0, 4)) - (today.slice(5) < birthDate.slice(5) ? 1 : 0);
+  return years >= 0 && years < 130 ? years : null;
+}
+
+/** The student details GymDesk showed, plus the ATA number. Staff only. */
+function profileView(
+  row: Record<string, unknown>,
+  facts: Record<string, unknown>,
+  ranked: { rankName?: string | null; legacyLevel?: string | null; collarLevel?: string | null },
+) {
+  const str = (value: unknown) => String(value ?? '').trim();
+  const birthDate = str(row.birth_date);
+  const today = chicagoToday();
+  const cityLine = [str(row.address_city), [str(row.address_region), str(row.address_postal)].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+  return {
+    status: str(row.status),
+    preferredName: str(row.preferred_name),
+    birthDate,
+    age: ageOn(birthDate, today),
+    gender: str(row.gender),
+    rank: [ranked.rankName || str(row.rank_label), ranked.legacyLevel, ranked.collarLevel].filter(Boolean).join(' · '),
+    program: str(row.program_label),
+    lastPromotedOn: str(facts.last_promoted_on),
+    ataMembershipNumber: str(row.ata_membership_number),
+    gymdeskMemberId: str(facts.gymdesk_member_id),
+    beltSize: str(row.belt_size),
+    uniformSize: str(row.uniform_size),
+    email: str(row.email),
+    address: [str(row.address_line1), cityLine].filter(Boolean).join(', '),
+    memberSince: str(row.started_on) || str(facts.member_since),
+    lastClassOn: str(facts.last_class_on),
+    totalClasses: num(facts.total_classes),
+    classesLast30: num(facts.classes_last_30),
+    medicalNotes: str(row.medical_notes),
+    restrictions: str(row.restrictions),
+    holdReason: str(row.hold_reason),
+    holdResumeOn: str(row.hold_resume_on),
+    cancelReason: str(row.cancel_reason),
+    canceledOn: str(row.canceled_on),
   };
 }
 

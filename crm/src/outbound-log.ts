@@ -20,7 +20,7 @@ export type LogEntry = {
   memberId: string | null;
   notBefore: string | null;
   preview: string | null;
-  /** Present only while a quiet-hours SMS is waiting. Service role only. */
+  /** A waiting quiet-hours SMS, or `{ to }` on a staff-written message. Service role only. */
   payload: Record<string, unknown> | null;
   /**
    * Masked original recipient when OUTBOUND_MODE is redirect (j***@g***.com or ***-1234).

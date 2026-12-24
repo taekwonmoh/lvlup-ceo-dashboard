@@ -54,6 +54,7 @@ import { handleProShop, handleShop, isProShopPath, isPublicProShopPath, isPublic
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
 import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
 import { handleStaffMessages, isStaffMessagePath } from '../../src/staff-messages.ts';
+import { handleFamilyContacts, handleStaffContacts, isFamilyContactPath, isStaffContactPath } from '../../src/family-contacts.ts';
 import { handleDesk } from '../../src/desk.ts';
 import { handleProductivity } from '../../src/productivity.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
@@ -1147,6 +1148,18 @@ export async function dispatchCrm(input: {
         actor,
         body: await readJson(),
         env,
+        pool: pool as unknown as SqlPool,
+      });
+    }
+    // Extra phones and emails for a family, such as a parent in another home. Saves
+    // contact details only. It sends nothing and grants no sign-in.
+    if (isStaffContactPath(method, parts) || isFamilyContactPath(method, parts)) {
+      const handle = parts[1] === 'desk' ? handleStaffContacts : handleFamilyContacts;
+      return await handle({
+        method,
+        parts,
+        actor,
+        body: method === 'POST' || method === 'PATCH' ? await readJson() : {},
         pool: pool as unknown as SqlPool,
       });
     }

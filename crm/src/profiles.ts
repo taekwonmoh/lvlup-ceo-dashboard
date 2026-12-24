@@ -308,7 +308,8 @@ export async function replaceContacts(pool: SqlPool, actor: Actor | null, family
         [familyId, label],
       );
     }
-    await client.query(`delete from member_contacts where family_id = $1`, [familyId]);
+    // Contacts added from a profile are managed one at a time, so this keeps them.
+    await client.query(`delete from member_contacts where family_id = $1 and added_by is null`, [familyId]);
     for (const contact of cleaned) {
       if (contact.memberId) assertUuid(String(contact.memberId));
       await client.query(

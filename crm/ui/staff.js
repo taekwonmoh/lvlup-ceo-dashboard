@@ -3582,14 +3582,15 @@
     return '<div class="sheet-pin"><div class="pin-note">Pinned note · ' + esc(banner) + '</div>' +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
       '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p></div></div>' +
-      notesSection(who) +
       memberComposeActions(who) +
+      (window.CrmMemberInfo ? window.CrmMemberInfo.html(esc, who, desk, ui) : '') +
+      notesSection(who) +
       (window.CrmSampleRoster && window.CrmSampleRoster.profileFamilyHtml ? window.CrmSampleRoster.profileFamilyHtml(who, ui) : '') +
       (window.CrmProfile ? window.CrmProfile.drawerActions(who) : '') +
       journeyHtml(who) +
-      '<h2>Emergency and pickup</h2>' + (contacts.length ? contacts.map(function (row) {
+      (desk && desk.profile ? '' : '<h2>Emergency and pickup</h2>' + (contacts.length ? contacts.map(function (row) {
         return '<div class="card"><strong>' + esc(row.name) + '</strong><div class="meta">' + esc(row.kind + ' · ' + row.relationship) + '</div></div>';
-      }).join('') : '<p class="quiet">None saved.</p>') +
+      }).join('') : '<p class="quiet">None saved.</p>')) +
       '<h2>Rank</h2>' + (window.CrmRankEvents && who.rankEventView ? window.CrmRankEvents.resultHtml(who.rankEventView, esc) : '') +
       blackBeltPanel(who) +
       '<p>' + esc(who.belt) + (who.legacyLevel ? ' · ' + esc(who.legacyLevel) : '') + (who.collarLevel ? ' · ' + esc(who.collarLevel) : '') + '</p>' +
@@ -6342,6 +6343,7 @@
     if (opts.channel) ui.audChannel = (opts.channel === 'sms' || opts.channel === 'text') ? 'sms' : 'email';
     else if (!ui.audChannel) ui.audChannel = 'sms';
     if (opts.replace) ui.basket = [];
+    ui.msgOnly = opts.only || null;
     (opts.recipients || []).forEach(function (row) { basketAdd(row.memberId || row.id, row.name); });
     ui.composeOpen = true;
     ui.moreOpen = false;
@@ -6447,7 +6449,10 @@
     render();
     uiLib.api('/v1/messages/threads/' + encodeURIComponent(id)).then(function (res) {
       if (!ui.thread || ui.thread.id !== id) return;
-      if (res.ok && res.body && res.body.thread) ui.thread.messages = res.body.messages || [];
+      if (res.ok && res.body && res.body.thread) {
+        ui.thread.messages = res.body.messages || [];
+        ui.thread.destinations = res.body.destinations || null;
+      }
       else ui.thread.error = 'That conversation could not be loaded.';
       render();
       if (!res.ok) return;
@@ -6497,7 +6502,14 @@
       composeToolsHtml('staff-draft', true) +
       '<button type="button" class="big primary" data-act="reply"' + (!on || ui.replyBusy ? ' disabled' : '') + '>' +
       (ui.replyBusy ? 'Sending…' : (channel === 'sms' ? 'Text this reply' : 'Email this reply')) + '</button>' +
-      '<p class="meta">' + (on ? 'This goes to the family’s contact on file right away.' : (channel === 'sms' ? 'Texting' : 'Email') + ' is not available on the live CRM yet. Nothing can be sent.') + '</p></div>';
+      '<p class="meta">' + (on ? replyDestinationText(channel) : (channel === 'sms' ? 'Texting' : 'Email') + ' is not available on the live CRM yet. Nothing can be sent.') + '</p></div>';
+  }
+
+  function replyDestinationText(channel) {
+    var rows = ui.thread && ui.thread.destinations && ui.thread.destinations[channel];
+    if (!rows) return 'This goes to the family’s contact on file right away.';
+    if (!rows.length) return channel === 'sms' ? 'No mobile number on file for this family.' : 'No email on file for this family.';
+    return 'Goes right away to ' + rows.map(function (row) { return row.name + ', ' + window.CrmMessageSend.show(row.address); }).join('; ') + '.';
   }
 
   function sendLiveReply() {
@@ -6522,7 +6534,7 @@
         return;
       }
       if (ui.thread && ui.thread.id === id) openThread(id);
-      toast('ok', res.body && res.body.status === 'already_sent' ? 'That reply already went out.' : (channel === 'sms' ? 'Reply texted.' : 'Reply emailed.'));
+      toast('ok', res.body && res.body.status === 'already_sent' ? 'That reply already went out.' : (channel === 'sms' ? 'Reply texted' : 'Reply emailed') + (res.body && res.body.to && res.body.to.length ? ' to ' + res.body.to.map(window.CrmMessageSend.show).join(', ') : '') + '.');
     });
   }
 
@@ -6572,7 +6584,7 @@
       '<div class="meta hist-tags">' + dirBadge + ' ' + chanBadge + ' · ' + esc(histWhen(it.at)) + '</div>' +
       '<strong>' + esc(it.subjectOrPreview || '(no subject)') + '</strong>' +
       (it.body ? '<p>' + esc(it.body) + '</p>' : '') +
-      '<div class="meta">' + lead + party + ' · ' + histStatusBadge(it.status) + '</div>' +
+      '<div class="meta">' + lead + party + (it.to && window.CrmMemberInfo ? ' at <strong>' + esc(window.CrmMemberInfo.address(it.to)) + '</strong>' : '') + ' · ' + histStatusBadge(it.status) + '</div>' +
       '</div>';
   }
 
@@ -7912,6 +7924,7 @@
       '<label>Search students<input id="aud-query" placeholder="Search students or families" value="' + esc(ui.audQuery) + '"></label>' +
       '<div class="stack compose-picks">' + (rosterStatus || pickRows || '<p class="quiet">No match.</p>') + '</div>' +
       recipientChips +
+      (onlyDestination() ? '<p class="meta msg-only">Only to <strong>' + esc(ui.msgOnly.name + ', ' + window.CrmMemberInfo.address(ui.msgOnly.address)) + '</strong> <button type="button" class="textbtn" data-act="msg-only-clear">Use everyone on file instead</button></p>' : '') +
       segment +
       composer +
       composeToolsHtml('msg-body', true) +
@@ -9151,8 +9164,15 @@
     return { channel: channel, subject: channel === 'email' ? (ui.msgSubject || '').trim() : '', body: (ui.msgBody || '').trim() };
   }
 
+  /** One phone or email picked on a profile. It lapses when the channel or the list changes. */
+  function onlyDestination() {
+    var only = ui.msgOnly;
+    if (!only || (ui.basket || []).length !== 1 || ui.basket[0].memberId !== only.memberId) return null;
+    return (only.address.indexOf('@') > 0) === (ui.audChannel !== 'sms') ? only : null;
+  }
+
   function reviewKey() {
-    return window.CrmMessageSend.draftKey(msgDraft()) + (ui.basket || []).map(function (b) { return b.memberId; }).join(',');
+    return ((onlyDestination() || {}).address || '') + window.CrmMessageSend.draftKey(msgDraft()) + (ui.basket || []).map(function (b) { return b.memberId; }).join(',');
   }
 
   /** The open review, dropped as soon as the text, channel, or recipients change. */
@@ -9170,7 +9190,7 @@
     ui.msgChecking = true;
     ui.holdScroll = true;
     render();
-    window.CrmMessageSend.review(uiLib.api, draft, ui.msgSendId, ui.basket.map(function (b) { return b.memberId; })).then(function (res) {
+    window.CrmMessageSend.review(uiLib.api, draft, ui.msgSendId, ui.basket.map(function (b) { return b.memberId; }), (onlyDestination() || {}).address).then(function (res) {
       ui.msgChecking = false;
       captureMsgDraft();
       ui.holdScroll = true;
@@ -9721,6 +9741,29 @@
     if (act === 'aud-basket-clear') { ui.basket = []; ui.audPreview = null; ui.reviewPreview = null; ui.msgBody = ''; ui.msgSubject = ''; render(); return; }
     if (act === 'msg-send') { messageSend(); return; }
     if (act === 'msg-send-confirm') { confirmLiveMessage(); return; }
+    if (act === 'msg-to' || act === 'msg-to-list') {
+      var openReview = currentReview();
+      if (!openReview || openReview.busy) return;
+      if (act === 'msg-to-list') { openReview.listOpen = !openReview.listOpen; return; }
+      window.CrmMessageSend.toggle(openReview.plan, el.getAttribute('data-id'), el.getAttribute('data-to'));
+      captureMsgDraft();
+      ui.holdScroll = true;
+      render();
+      return;
+    }
+    if (act === 'msg-only-clear') { captureMsgDraft(); ui.msgOnly = null; ui.holdScroll = true; render(); return; }
+    if (window.CrmMemberInfo && window.CrmMemberInfo.handle(act, el, {
+      ui: ui, api: uiLib.api, render: render, toast: toast,
+      pack: function (id) { return (ui.memberDesk || {})[id]; },
+      message: function (id, to) {
+        var student = findPerson(id);
+        openQuickCompose({
+          channel: to.address.indexOf('@') > 0 ? 'email' : 'sms', replace: true,
+          recipients: [{ memberId: id, name: (student.first + ' ' + student.last).trim() }],
+          only: { memberId: id, address: to.address, name: to.name },
+        });
+      },
+    })) return;
     if (act === 'msg-send-cancel') { captureMsgDraft(); ui.msgReview = null; ui.holdScroll = true; render(); return; }
     if (act === 'thread-open') { openThread(el.getAttribute('data-id')); return; }
     if (act === 'thread-close') { ui.thread = null; ui.draft = ''; pullThreads(); render(); return; }
@@ -11514,6 +11557,7 @@
     if (window.CrmGrowth) window.CrmGrowth.move(event.dataTransfer.getData('text/plain'), col.getAttribute('data-stage'), studioCtx());
   });
   document.getElementById('app').addEventListener('input', function (event) {
+    if (window.CrmMemberInfo && window.CrmMemberInfo.onInput(event.target, ui)) return;
     if (ui.tab === 'pos' && window.CrmPosDesk && window.CrmPosDesk.onInput(event)) {
       ui.holdScroll = true;
       render();

@@ -6,6 +6,7 @@ import { CrmError } from './errors.ts';
 import { platformRoleOf } from './scope.ts';
 import { AUTOMATION_CATALOG } from './automation-catalog.ts';
 import { familyMarketingOptIn } from './automation-run.ts';
+import { threadDestinations } from './staff-messages.ts';
 import { recordAutomationTag } from './tag-effects.ts';
 import {
   assertLocationId,
@@ -444,7 +445,7 @@ function previewOf(value: unknown, max = 140): string {
  *   - INBOUND SMS replies (`inbound_messages`);
  *   - OUTBOUND messages staff wrote (`outbound_message_log`, staff-message keys only.
  *     Other rows there can carry a private link, such as a card-update link).
- * Normalized to { direction, channel, party, subjectOrPreview, body, status, at } and
+ * Normalized to { direction, channel, party, to, subjectOrPreview, body, status, at } and
  * returned newest-first. Filterable by channel and direction; paginated with a `before`
  * timestamp cursor. Staff-only; an owner sees every school, other staff see their own
  * locations (a row with no location is owner-only). Reading only — no send path here.
@@ -478,7 +479,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          null::text as subject,
          null::text as body,
          t.status as status,
-         t.created_at as at
+         t.created_at as at,
+         null::text as destination
        from transactional_messages t
        where ($1 = 'owner' or t.location_id = any($2::text[]))
        union all
@@ -492,7 +494,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          r.rendered->>'subject',
          r.rendered->>'body',
          r.status,
-         r.created_at
+         r.created_at,
+         null
        from automation_step_runs r
        join automation_enrollments e on e.id = r.enrollment_id
        left join members m on m.id = e.member_id
@@ -509,7 +512,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          null,
          i.body,
          'received',
-         i.received_at
+         i.received_at,
+         null
        from inbound_messages i
        where ($1 = 'owner' or i.location_id = any($2::text[]))
        union all
@@ -523,7 +527,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          null,
          o.preview,
          o.status,
-         o.created_at
+         o.created_at,
+         o.payload->>'to'
        from outbound_message_log o
        left join members om on om.id = o.member_id
        where o.idempotency_key like 'staff-message:%'
@@ -548,6 +553,7 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
       direction: row.direction as 'sent' | 'received',
       channel: row.channel as 'email' | 'sms',
       party: row.party || null,
+      to: row.destination || null,
       subjectOrPreview,
       body: row.body == null ? null : previewOf(row.body, 400),
       status: row.status,
@@ -777,7 +783,11 @@ export async function handleComms(input: {
       `select id, thread_id, sender_type, sender_id, body, created_at from messages where thread_id = $1 order by created_at`,
       [thread.id],
     );
-    return { status: 200, body: { thread, messages: messages.rows } };
+    const family = platformRoleOf(actor) === 'family';
+    return {
+      status: 200,
+      body: { thread, messages: messages.rows, ...(family ? {} : { destinations: await threadDestinations(pool, thread) }) },
+    };
   }
 
   if (parts[1] === 'messages' && parts[2] === 'threads' && parts[3] && parts[4] === 'messages' && method === 'POST') {
