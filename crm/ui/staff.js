@@ -6178,7 +6178,7 @@
       return inView(row.locationId) && (!row.date || row.date >= store.today);
     }).sort(function (a, b) {
       return String(a.date + a.time).localeCompare(String(b.date + b.time));
-    }).slice(0, 6).map(function (row) {
+    }).map(function (row) {
       var cap = Number(row.capacity) || 0;
       var reg = Number(row.registered) || 0;
       return {
@@ -6804,7 +6804,7 @@
         '<span class="meta">' + esc((ev.startsOn ? rules.prettyDate(ev.startsOn) + ' · ' : '') + uiLib.school(ev.locationId).name) + '</span>' + fillBar + '</div>';
     }).join('') : '<p class="quiet">No upcoming events in this scope.</p>';
     var eventMore = fillEvents.length > HQ_FILL_LIMIT
-      ? '<p class="ev-more-wrap"><a class="ev-more" href="#events">View all events</a></p>'
+      ? '<p class="ev-fill-more-wrap"><a class="ev-fill-more" href="#events">View all events</a></p>'
       : '';
 
     return '<section class="hq-home" aria-label="Today at a glance">' +

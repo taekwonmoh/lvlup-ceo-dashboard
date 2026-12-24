@@ -3037,9 +3037,9 @@ h4.hq-sub { margin: 12px 0 6px; }
 .hq-card strong { display: block; font-weight: 800; letter-spacing: -0.02em; }
 .hq-card .meta { margin-top: 2px; }
 .ev-list { display: grid; gap: 8px; grid-template-columns: 1fr; margin-bottom: 4px; }
-.ev-more-wrap { margin: 10px 0 8px; }
-.ev-more { color: var(--accent); font-size: 13px; font-weight: 650; text-decoration: none; }
-.ev-more:hover, .ev-more:focus-visible { text-decoration: underline; }
+.ev-fill-more-wrap { margin: 10px 0 8px; }
+.ev-fill-more { color: var(--accent); font-size: 13px; font-weight: 650; text-decoration: none; }
+.ev-fill-more:hover, .ev-fill-more:focus-visible { text-decoration: underline; }
 @media (min-width: 768px) {
   .ev-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
