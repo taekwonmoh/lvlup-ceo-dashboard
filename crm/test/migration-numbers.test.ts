@@ -150,6 +150,7 @@ test('Billing sales tax settings are migration 164', () => {
   assert.match(sql, /rate_milli >= 0 and rate_milli <= 20000/);
   assert.match(sql, /tuition_on boolean not null default false/);
   assert.match(sql, /proshop_on boolean not null default true/);
+  assert.match(sql, /alter table sales_tax_settings enable row level security/);
   assert.match(sql, /do not apply/i);
   assert.equal(sql.includes('delete from'), false);
 });

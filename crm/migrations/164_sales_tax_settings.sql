@@ -33,3 +33,5 @@ create table if not exists sales_tax_settings (
 
 comment on table sales_tax_settings is
   'Per-school sales tax for Billing settings. rate_milli is thousandths of a percent so a county rate such as 5.625% stores exactly. An absent row leaves tax inert: receipts keep tax_rates (or 0) and the receipt-engine category defaults.';
+
+alter table sales_tax_settings enable row level security;
