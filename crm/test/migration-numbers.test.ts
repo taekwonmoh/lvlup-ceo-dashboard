@@ -155,6 +155,18 @@ test('Billing sales tax settings are migration 164', () => {
   assert.equal(sql.includes('delete from'), false);
 });
 
+test('manual payments are migration 165 and recurring billing runs are 166', () => {
+  const names = sqlNames(migrationsDir);
+  assert.equal(names.includes('165_manual_payments.sql'), true);
+  assert.equal(names.includes('166_recurring_billing_runs.sql'), true);
+  const sql = readFileSync(join(migrationsDir, '166_recurring_billing_runs.sql'), 'utf8');
+  assert.match(sql, /create table if not exists recurring_billing_config/);
+  assert.match(sql, /enabled boolean not null default false/);
+  assert.match(sql, /dry_run boolean not null default true/);
+  assert.match(sql, /unique \(schedule_id, bill_date\)/);
+  assert.match(sql, /do not apply/i);
+});
+
 test('the grandfathered duplicate groups are exactly those four numbers', () => {
   assert.deepEqual(Object.keys(GRANDFATHERED_DUPLICATE_FILES).sort(), ['016', '017', '025', '026']);
 });

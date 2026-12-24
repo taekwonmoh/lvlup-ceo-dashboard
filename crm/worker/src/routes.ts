@@ -72,6 +72,7 @@ import { handleTaxReceipts, isTaxReceiptPath } from '../../src/tax.ts';
 import { handleRank, isRankPath } from '../../src/rank.ts';
 import { attachPortalRanks } from '../../src/member-portal-rank.ts';
 import { handleShadowRuns, isShadowBillingPath } from '../../src/shadow-billing.ts';
+import { handleDailyRecurringBilling, isDailyRecurringBillingPath } from '../../src/daily-recurring-billing.ts';
 import { handleParallelReconcile, isParallelReconcilePath } from '../../src/parallel-reconcile.ts';
 import { handleQboParallel, isQboParallelPath } from '../../src/qbo-parallel.ts';
 import { handleWaiverCoverage, isWaiverCoveragePath } from '../../src/waiver-coverage.ts';
@@ -2086,6 +2087,23 @@ export async function dispatchCrm(input: {
     // /plan-catalog prefix, so it never collides with /v1/members or /v1/enroll.
     if (isPlanCatalogPath(method, parts)) {
       return await handlePlanCatalog({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Daily recurring billing runner. Finance-scoped. GET lists runs and items.
+    // POST defaults to a dry-run preview. A live manual run needs dryRun: false,
+    // confirm: true, and recurring_billing_config.enabled. The runner itself
+    // still refuses to charge unless dry_run is false and the existing charge
+    // flags and merchant gates are open. Checked before /v1/admin/billing/:id
+    // so "runs" is not treated as a school id.
+    if (isDailyRecurringBillingPath(method, parts)) {
+      return await handleDailyRecurringBilling({
         method,
         parts,
         search: url.searchParams,
