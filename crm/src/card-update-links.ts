@@ -8,24 +8,47 @@
  *   Staff (authed, school-scoped):
  *   - POST /v1/card-update-links                 → issue a link for a member; GATED
  *   - GET  /v1/card-update-links?memberId=uuid   → list that member's links (read)
+ *   - POST /v1/card-update-links/send            → email / SMS / both; GATED
  *
  *   Member-facing (public, token-verified, no auth — same posture as unsubscribe):
- *   - GET  /v1/public/card-update/:token             → resolve: is this link usable, and
- *                                                       for whom (first name + school only)
- *   - POST /v1/public/card-update/:token/complete    → mark the link used + record the
- *                                                       opaque processor_ref; GATED
+ *   - GET  /v1/public/card-update/:token             → resolve: first name, school, and
+ *                                                       public Accept.js keys
+ *   - POST /v1/public/card-update/:token/complete    → Accept.js opaqueData → CIM vault; GATED
  *
- * While CARD_UPDATE_LINKS_ENABLED is off (the shipped state) every write returns
- * { disabled: true, persisted: false } and no processor is called. Reads work ungated so
- * the staff list and the resolve page render. Nothing here charges, authorizes, or sends.
+ * While CARD_UPDATE_LINKS_ENABLED is off every write returns
+ * { disabled: true, persisted: false }. Reads work ungated so the staff list and
+ * the resolve page render. Nothing here charges.
  */
 import { randomBytes } from 'node:crypto';
 import { CrmError } from './errors.ts';
 import { assertUuid, rethrowDb, type Sql } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
+import { attemptCreateProfile, type ChargeEnv } from './charge-gate.ts';
+import { fetchCustomerProfile, type SubmitChargeDeps } from './authorize.ts';
+import { loadAcceptPublicConfig, vaultMemberPaymentMethod } from './staff-payment-vault.ts';
+import { schoolName } from './payment-followup.ts';
+import { memberCardUpdateUrl } from './payment-followup.ts';
+import { toE164 } from './automation-run.ts';
+import { isValidEmail } from './email-send.ts';
+import { dbOutboundLog } from './outbound-log.ts';
+import { isSuppressed } from './message-suppressions.ts';
+import { resendSender } from './email-resend.ts';
+import { twilioSender } from './sms-twilio.ts';
+import {
+  deliverOutbound,
+  type OutboundDeps,
+  type OutboundEnv,
+} from './outbound.ts';
 
-export type CardUpdateLinksEnv = { CARD_UPDATE_LINKS_ENABLED?: string };
+export type CardUpdateLinksEnv = ChargeEnv & OutboundEnv & {
+  CARD_UPDATE_LINKS_ENABLED?: string;
+  CARD_ON_FILE_ENABLED?: string;
+  CRM_PUBLIC_BASE_URL?: string;
+  RESEND_API_KEY?: string;
+  TWILIO_ACCOUNT_SID?: string;
+  TWILIO_AUTH_TOKEN?: string;
+};
 
 export function cardUpdateLinksEnabled(env: CardUpdateLinksEnv | undefined): boolean {
   return env?.CARD_UPDATE_LINKS_ENABLED === '1';
@@ -47,12 +70,21 @@ function cleanTtlDays(raw: unknown): number {
   return Math.min(n, MAX_TTL_DAYS);
 }
 
-type MemberRow = { id: string; first_name: string | null; last_name: string | null; location_id: string };
+type MemberRow = {
+  id: string;
+  first_name: string | null;
+  last_name: string | null;
+  location_id: string;
+  family_id: string;
+  email: string | null;
+  email_opt_in?: boolean | null;
+  sms_opt_in?: boolean | null;
+};
 
 async function loadMember(pool: Sql, memberId: string): Promise<MemberRow | null> {
   try {
     return ((await pool.query(
-      `select id, first_name, last_name, location_id from members where id = $1`,
+      `select id, first_name, last_name, location_id, family_id, email, email_opt_in, sms_opt_in from members where id = $1`,
       [memberId],
     )).rows[0] as MemberRow) || null;
   } catch (err) {
@@ -93,6 +125,7 @@ export function isCardUpdateLinksPath(method: string, parts: string[]): boolean 
   // campaign-wide status across a school.
   if (parts.length === 3 && parts[2] === 'bulk') return method === 'POST';
   if (parts.length === 3 && parts[2] === 'campaign') return method === 'GET';
+  if (parts.length === 3 && parts[2] === 'send') return method === 'POST';
   return false;
 }
 
@@ -128,6 +161,7 @@ export async function handleCardUpdateLinks(input: {
   body: Record<string, unknown>;
   pool: Sql;
   env: CardUpdateLinksEnv;
+  outbound?: OutboundDeps;
 }): Promise<{ status: number; body: unknown }> {
   if (!input.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(input.actor);
@@ -253,7 +287,151 @@ export async function handleCardUpdateLinks(input: {
     return { status: 200, body: { ...counts, enabled, charged: false as const } };
   }
 
+  // POST /v1/card-update-links/send — email, SMS, or both. Reuses an active pending
+  // link, or issues a fresh one. Delivery flags, opt-outs, quiet hours, and the
+  // outbound log all apply. Nothing charges.
+  if (method === 'POST' && parts.length === 3 && parts[2] === 'send') {
+    if (findCardPayload(input.body as unknown)) throw new CrmError(400, 'card_not_allowed', 'A link carries no card data.');
+    const memberId = assertUuid(String(input.body.memberId || '').trim());
+    const channel = String(input.body.channel || '').trim();
+    if (channel !== 'email' && channel !== 'sms' && channel !== 'both') {
+      throw new CrmError(400, 'bad_channel', 'Channel must be email, sms, or both.');
+    }
+    const member = await loadMember(pool, memberId);
+    if (!member) throw new CrmError(404, 'not_found', 'No such member.');
+    if (!canSeeLocation(input.actor, member.location_id)) throw new CrmError(404, 'not_found', 'Not found.');
+    if (!enabled) {
+      return { status: 200, body: { enabled: false as const, persisted: false as const, disabled: true as const, charged: false as const } };
+    }
+    const link = await activeOrIssueLink(pool, memberId, input.actor.email || null);
+    const sent = await sendCardUpdateLink(pool, input.env, member, link, channel, input.outbound);
+    return {
+      status: 200,
+      body: {
+        link: publicLink(link),
+        email: sent.email,
+        text: sent.sms,
+        enabled: true as const,
+        persisted: true as const,
+        charged: false as const,
+      },
+    };
+  }
+
   throw new CrmError(404, 'not_found', 'Unknown card-update-links route.');
+}
+
+async function activeOrIssueLink(pool: Sql, memberId: string, createdBy: string | null): Promise<LinkRow> {
+  try {
+    const rows = (await pool.query(
+      `select token, member_id, status, created_by, created_at, expires_at, used_at, processor_ref
+         from card_update_links where member_id = $1 order by created_at desc limit 20`,
+      [memberId],
+    )).rows as LinkRow[];
+    const active = rows.find(row => effectiveStatus(row) === 'pending');
+    if (active) return active;
+  } catch (err) {
+    rethrowDb(err);
+  }
+  const expiresAt = new Date(Date.now() + DEFAULT_TTL_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  let token = newToken();
+  for (let i = 0; i < 5 && (await loadLink(pool, token)); i++) token = newToken();
+  const row = (await pool.query(
+    `insert into card_update_links (token, member_id, status, created_by, expires_at)
+     values ($1, $2, 'pending', $3, $4)
+     returning token, member_id, status, created_by, created_at, expires_at, used_at, processor_ref`,
+    [token, memberId, createdBy, expiresAt],
+  )).rows[0] as LinkRow;
+  return row;
+}
+
+async function familyContact(pool: Sql, member: MemberRow): Promise<{ email: string | null; phone: string | null }> {
+  let email = member.email && isValidEmail(member.email) ? member.email.trim() : null;
+  let phone: string | null = null;
+  try {
+    const g = (await pool.query(
+      `select g.email, g.phone
+         from guardian_families gf
+         join guardians g on g.id = gf.guardian_id
+        where gf.family_id = $1
+        order by case when gf.role = 'payer' then 0 else 1 end
+        limit 1`,
+      [member.family_id],
+    )).rows[0] as { email?: string | null; phone?: string | null } | undefined;
+    if (!email && g?.email && isValidEmail(g.email)) email = String(g.email).trim();
+    phone = toE164(g?.phone || '') || null;
+  } catch {
+    // Contact lookup is best-effort; missing email/phone is reported per channel.
+  }
+  return { email, phone };
+}
+
+function outboundDeps(pool: Sql, env: CardUpdateLinksEnv, override?: OutboundDeps): OutboundDeps {
+  if (override) return override;
+  const key = String(env.RESEND_API_KEY || '').trim();
+  const sid = String(env.TWILIO_ACCOUNT_SID || '').trim();
+  const token = String(env.TWILIO_AUTH_TOKEN || '').trim();
+  return {
+    ...(key ? { emailSender: resendSender({ apiKey: key }) } : {}),
+    ...(sid && token ? { smsSender: twilioSender({ accountSid: sid, authToken: token }) } : {}),
+    log: dbOutboundLog(pool),
+    checkSuppressed: (channel, address) => isSuppressed(pool, channel, address),
+  };
+}
+
+async function sendCardUpdateLink(
+  pool: Sql,
+  env: CardUpdateLinksEnv,
+  member: MemberRow,
+  link: LinkRow,
+  channel: 'email' | 'sms' | 'both',
+  override?: OutboundDeps,
+) {
+  const contact = await familyContact(pool, member);
+  const url = memberCardUpdateUrl(env, link.token);
+  const school = schoolName(member.location_id);
+  const first = String(member.first_name || 'there').trim() || 'there';
+  const text = `${school}: update the payment method on file with this secure link: ${url}`;
+  const emailText = `Hi ${first},\n\nUse this secure link to update the payment method on file at ${school}:\n${url}\n\nThe card or bank details are entered with the payment processor. Nothing is charged from this link.`;
+  const deps = outboundDeps(pool, env, override);
+  const wantEmail = channel === 'email' || channel === 'both';
+  const wantSms = channel === 'sms' || channel === 'both';
+  let email = { status: 'skipped', reason: 'not_requested' as string | null };
+  let sms = { status: 'skipped', reason: 'not_requested' as string | null };
+
+  if (wantEmail) {
+    if (!contact.email) email = { status: 'skipped', reason: 'no_contact' };
+    else {
+      const sent = await deliverOutbound(env, {
+        kind: 'broadcast',
+        channel: 'email',
+        locationId: member.location_id,
+        to: contact.email,
+        idempotencyKey: `card-update:${link.token}:email`,
+        memberId: member.id,
+        fields: { schoolName: school, memberName: first },
+        renderedOverride: { subject: `Update your payment method at ${school}`, text: emailText, textBody: text },
+      }, deps);
+      email = { status: sent.status, reason: sent.reason };
+    }
+  }
+  if (wantSms) {
+    if (!contact.phone) sms = { status: 'skipped', reason: 'no_contact' };
+    else {
+      const sent = await deliverOutbound(env, {
+        kind: 'broadcast',
+        channel: 'sms',
+        locationId: member.location_id,
+        to: contact.phone,
+        idempotencyKey: `card-update:${link.token}:sms`,
+        memberId: member.id,
+        fields: { schoolName: school, memberName: first },
+        renderedOverride: { subject: `Update your payment method at ${school}`, text: emailText, textBody: text },
+      }, deps);
+      sms = { status: sent.status, reason: sent.reason };
+    }
+  }
+  return { email, sms };
 }
 
 /**
@@ -293,6 +471,9 @@ export async function handlePublicCardUpdate(input: {
   body: Record<string, unknown>;
   pool: Sql;
   env: CardUpdateLinksEnv;
+  vault?: typeof attemptCreateProfile;
+  fetchProfile?: typeof fetchCustomerProfile;
+  gatewayDeps?: SubmitChargeDeps;
 }): Promise<{ status: number; body: unknown }> {
   const enabled = cardUpdateLinksEnabled(input.env);
   const { method, parts, pool } = input;
@@ -309,6 +490,7 @@ export async function handlePublicCardUpdate(input: {
     if (!usable || !link) return { status: 200, body: { valid: false as const, enabled, charged: false as const } };
     const member = await loadMember(pool, link.member_id);
     if (!member) return { status: 200, body: { valid: false as const, enabled, charged: false as const } };
+    const accept = await loadAcceptPublicConfig(pool, input.env, member.location_id);
     return {
       status: 200,
       body: {
@@ -318,21 +500,41 @@ export async function handlePublicCardUpdate(input: {
         status: effectiveStatus(link),
         expiresAt: link.expires_at,
         enabled, // tells the page whether the processor form is live yet
+        apiLoginId: accept.apiLoginId,
+        clientKey: accept.clientKeyConfigured ? accept.clientKey : '',
+        environment: accept.environment,
+        clientKeyConfigured: accept.clientKeyConfigured,
+        message: accept.message,
         charged: false as const,
       },
     };
   }
 
-  // POST complete — record the opaque processor reference, mark used (write, gated).
+  // POST complete — Accept.js opaqueData, vault the CIM profile, mark used (write, gated).
   if (method === 'POST' && parts.length === 5 && parts[4] === 'complete') {
     if (findCardPayload(input.body as unknown)) throw new CrmError(400, 'card_not_allowed', 'Card details go to the processor, never to this endpoint.');
     if (!usable || !link) throw new CrmError(409, 'link_unusable', 'This link has expired or was already used.');
-    const processorRef = String(input.body.processorRef == null ? '' : input.body.processorRef).trim().slice(0, 128);
-    if (!processorRef) throw new CrmError(400, 'no_ref', 'A processor reference is required to complete.');
 
     if (!enabled) {
       return { status: 200, body: { enabled: false as const, persisted: false as const, disabled: true as const, charged: false as const } };
     }
+
+    const member = await loadMember(pool, link.member_id);
+    if (!member) throw new CrmError(409, 'link_unusable', 'This link has expired or was already used.');
+    const methodType = input.body.methodType === 'bank' || input.body.methodType === 'ach' ? 'bank' : 'card';
+    const saved = await vaultMemberPaymentMethod({
+      pool,
+      env: input.env,
+      member,
+      body: input.body,
+      methodType,
+      setAsDefault: true,
+      description: 'public-card-update',
+      vault: input.vault,
+      fetchProfile: input.fetchProfile,
+      gatewayDeps: input.gatewayDeps,
+    });
+    const processorRef = String(saved.profileId || 'cim').slice(0, 128);
 
     let updated = 0;
     try {
@@ -347,7 +549,21 @@ export async function handlePublicCardUpdate(input: {
       rethrowDb(err);
     }
     if (!updated) throw new CrmError(409, 'link_unusable', 'This link has expired or was already used.');
-    return { status: 200, body: { completed: true as const, enabled: true as const, persisted: true as const, charged: false as const } };
+    return {
+      status: 200,
+      body: {
+        completed: true as const,
+        stored: true as const,
+        method: {
+          brand: saved.brand,
+          last4: saved.last4,
+          methodType: saved.methodType,
+        },
+        enabled: true as const,
+        persisted: true as const,
+        charged: false as const,
+      },
+    };
   }
 
   throw new CrmError(404, 'not_found', 'Unknown card-update route.');

@@ -76,7 +76,7 @@ test('import, shadow billing, journey, booking, geofence, party, and trial conve
   assert.equal(profiles.rows[0].location_id, 'waunakee');
   assert.equal(profiles.rows[0].customer_profile_id, '910000001');
   assert.equal(profiles.rows[0].payment_profile_id, '810000001');
-  assert.equal('last4' in profiles.rows[0], false);
+  assert.equal(profiles.rows[0].last4, null);
   assert.equal(imported.json.familiesCollapsed, 1);
   assert.equal(imported.json.childLinksKept, 6);
   assert.equal(imported.json.waivers, 1);

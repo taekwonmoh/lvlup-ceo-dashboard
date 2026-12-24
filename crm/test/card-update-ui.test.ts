@@ -1,7 +1,7 @@
 /**
  * Card-update link UI wiring (source assertions — the staff + member pages are DOM
- * IIFEs). Proves the staff drawer issues/copies links through the live backend and the
- * member page resolves a token and never collects a card number.
+ * IIFEs). Proves the staff drawer issues/copies/sends links through the live backend
+ * and the member page tokenizes with Accept.js.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,22 +17,26 @@ test('staff.js wires the card-update link control to the backend', () => {
   assert.match(js, /cardUpdateLinkPanel\(who\)/);
   assert.match(js, /\/v1\/card-update-links\?memberId=/);
   assert.match(js, /uiLib\.api\('\/v1\/card-update-links', \{ method: 'POST'/);
-  // Gated-off copy is surfaced and the preview path is used under /preview/.
-  assert.match(js, /CARD_UPDATE_LINKS_ENABLED=0/);
+  assert.match(js, /\/v1\/card-update-links\/send/);
+  assert.match(js, /cardUpdateLinksFlag/);
   assert.match(js, /\/preview\/card-update\.html\?t=/);
-  // The two drawer actions are dispatched.
   assert.match(js, /act === 'cardlink-create'/);
   assert.match(js, /act === 'cardlink-copy'/);
+  assert.match(js, /act === 'cardlink-send'/);
+  assert.match(js, /Send email/);
+  assert.match(js, /Send text/);
+  assert.match(js, /Send both/);
+  assert.equal(/CARD_UPDATE_LINKS_ENABLED=0/.test(js), false);
 });
 
-test('member page resolves a token and collects no card data', () => {
+test('member page resolves a token, tokenizes with Accept.js, and posts opaqueData', () => {
   const js = read('../ui/card-update.js');
   assert.match(js, /\/v1\/public\/card-update\//);
   assert.match(js, /\/complete/);
-  assert.match(js, /processorRef/);
-  // No card-number input on the member page — the processor hosts that.
-  assert.equal(/type=["']?(tel|number)["']?[^>]*card/i.test(js), false);
-  assert.equal(/cardNumber|card_number|cvv|cvc/i.test(js), false);
+  assert.match(js, /opaqueData/);
+  assert.match(js, /Accept\.dispatchData/);
+  assert.equal(/processorRef/.test(js), false);
+  assert.equal(/pending-hosted-form/.test(js), false);
 });
 
 test('member page host loads the module', () => {

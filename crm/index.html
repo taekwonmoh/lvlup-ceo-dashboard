@@ -84,6 +84,16 @@
 .pm-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
 .pm-row { align-items: center; gap: 8px; }
 .pm-acts { display: inline-flex; gap: 8px; flex: none; }
+.cardlink-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.cardlink-actions .big, .pm-sheet .big, .pm-kind .chip { min-height: 44px; }
+.pm-sheet .panel { background: #ffffff; }
+.pm-sheet label { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
+.pm-sheet input, .pm-sheet select { min-height: 44px; font: inherit; }
+.pm-sheet-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pm-kind { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.pm-default { flex-direction: row !important; align-items: center; gap: 8px; }
+.pm-default input { width: auto; min-height: 0; }
+@media (max-width: 720px) { .pm-sheet-row { grid-template-columns: 1fr; } }
 .plan-build { margin-top: 10px; }
 .plan-fields { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
 .plan-fields label { display: flex; flex-direction: column; gap: 4px; font-size: .82rem; flex: 1 1 90px; }

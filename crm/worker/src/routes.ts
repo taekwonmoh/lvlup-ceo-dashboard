@@ -706,6 +706,8 @@ export async function dispatchCrm(input: {
           billingFlag: env.BILLING_CHARGES_ENABLED || '0',
           posChargesFlag: env.POS_CHARGES_ENABLED || '0',
           manualPaymentsFlag: env.MANUAL_PAYMENTS_ENABLED || '0',
+          cardOnFileFlag: env.CARD_ON_FILE_ENABLED === '1' ? '1' : '0',
+          cardUpdateLinksFlag: env.CARD_UPDATE_LINKS_ENABLED === '1' ? '1' : '0',
           automationDelivery: '0',
           pushDelivery: '0',
           webhookDelivery: '0',
@@ -1858,7 +1860,7 @@ export async function dispatchCrm(input: {
         parts,
         search: url.searchParams,
         actor,
-        body: method === 'GET' ? {} : await readJson(),
+        body: method === 'GET' || (method === 'DELETE') ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
         env,
       });

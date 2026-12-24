@@ -719,7 +719,7 @@ export type CreateCimProfileInput = {
 
 export type CreateCimProfileResult = {
   created: true;
-  mode: 'sandbox';
+  mode: 'sandbox' | 'live';
   customerProfileId: string;
   /** Null when the gateway returned a customer id but no payment id (e.g. a bare dup). */
   customerPaymentProfileId: string | null;
@@ -757,13 +757,11 @@ export function createCimProfile(
   deps: SubmitChargeDeps = {},
 ): Promise<CreateCimProfileResult> {
   // Synchronous gate — default off means no network and a sync throw.
+  // Live vaulting uses the same three flags as a live charge. Vaulting never charges.
   if (!env || env.BILLING_CHARGES_ENABLED !== '1') {
     throw new CrmError(403, 'charges_disabled', 'This backbone never stores a card.');
   }
-  authorizeMode(env); // sandbox only; throws for any live mode.
-  if (env.AUTHORIZENET_LIVE === '1') {
-    throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off.');
-  }
+  const gateway = resolveChargeGateway(env);
   if (!input) {
     throw new CrmError(400, 'profile_input_required', 'A profile needs an Accept.js token.');
   }
@@ -780,7 +778,7 @@ export function createCimProfile(
   const apiLoginId = (input.apiLoginId || creds.apiLoginId || '').trim();
   const transactionKey = creds.transactionKey;
   if (!apiLoginId || !transactionKey) {
-    throw new CrmError(500, 'gateway_credentials_missing', 'Sandbox apiLoginId and transactionKey are required to store a card.');
+    throw new CrmError(500, 'gateway_credentials_missing', 'apiLoginId and transactionKey are required to store a card.');
   }
   const existing = input.customerProfileId ? String(input.customerProfileId) : '';
   if (existing && !/^\d{1,20}$/.test(existing)) {
@@ -801,7 +799,7 @@ export function createCimProfile(
   if (!doFetch) {
     throw new CrmError(500, 'fetch_unavailable', 'No fetch implementation is available to store the profile.');
   }
-  return postCreateProfile(doFetch, request, existing);
+  return postCreateProfile(doFetch, request, existing, gateway);
 }
 
 function firstPaymentProfileId(list: AuthNetProfileResponse['customerPaymentProfileIdList']): string {
@@ -815,22 +813,23 @@ async function postCreateProfile(
   doFetch: typeof fetch,
   request: unknown,
   existingCustomerProfileId: string,
+  gateway: GatewayTarget,
 ): Promise<CreateCimProfileResult> {
   let res: Response;
   try {
-    res = await doFetch(AUTHNET_SANDBOX_ENDPOINT, {
+    res = await doFetch(gateway.endpoint, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(request),
     });
   } catch (err) {
-    throw new CrmError(502, 'gateway_unreachable', 'Could not reach the Authorize.net sandbox.', {
+    throw new CrmError(502, 'gateway_unreachable', `Could not reach Authorize.net (${gateway.mode}).`, {
       cause: err instanceof Error ? err.message : String(err),
     });
   }
   const text = await res.text();
   if (!res.ok) {
-    throw new CrmError(502, 'gateway_http_error', `Authorize.net sandbox returned HTTP ${res.status}.`, {
+    throw new CrmError(502, 'gateway_http_error', `Authorize.net ${gateway.mode} returned HTTP ${res.status}.`, {
       httpStatus: res.status,
     });
   }
@@ -838,7 +837,7 @@ async function postCreateProfile(
   try {
     parsed = parseAuthNetJson(text) as AuthNetProfileResponse;
   } catch {
-    throw new CrmError(502, 'gateway_bad_response', 'Authorize.net sandbox returned an unparseable response.');
+    throw new CrmError(502, 'gateway_bad_response', `Authorize.net ${gateway.mode} returned an unparseable response.`);
   }
   const resultCode = parsed.messages?.resultCode || '';
   const messages: { code: string; text: string }[] = (parsed.messages?.message || []).map(m => ({
@@ -853,7 +852,7 @@ async function postCreateProfile(
       : firstPaymentProfileId(parsed.customerPaymentProfileIdList);
     return {
       created: true,
-      mode: 'sandbox',
+      mode: gateway.mode,
       customerProfileId,
       customerPaymentProfileId: paymentId || null,
       duplicate: false,
@@ -877,7 +876,7 @@ async function postCreateProfile(
       : firstPaymentProfileId(parsed.customerPaymentProfileIdList);
     return {
       created: true,
-      mode: 'sandbox',
+      mode: gateway.mode,
       customerProfileId,
       customerPaymentProfileId: paymentId || null,
       duplicate: true,
@@ -964,12 +963,17 @@ export function getCustomerProfile(env: AuthNetEnv, profiles: SandboxProfile[], 
 export type ProfileReadEnv = AuthNetEnv & {
   AUTHORIZENET_API_LOGIN_ID?: string;
   AUTHORIZENET_TRANSACTION_KEY?: string;
+  BILLING_CHARGES_ENABLED?: string;
+  [key: `AUTHORIZENET_API_LOGIN_ID__${string}`]: string | undefined;
+  [key: `AUTHORIZENET_TRANSACTION_KEY__${string}`]: string | undefined;
 };
 
 export type FetchCustomerProfileInput = {
   customerProfileId: string;
   /** Overrides the api login id from env when supplied (e.g. a per-merchant login). */
   apiLoginId?: string;
+  /** Merchant ACCOUNT id so a six-account read uses that account's credentials. */
+  merchantLocationId?: string;
 };
 
 /** A member's stored payment method, masked to what is safe to show. */
@@ -988,7 +992,7 @@ export type MaskedPaymentMethod = {
 };
 
 export type CustomerProfileView = {
-  mode: 'sandbox';
+  mode: 'sandbox' | 'live';
   source: 'gateway';
   customerProfileId: string;
   merchantCustomerId: string | null;
@@ -1096,20 +1100,32 @@ export function fetchCustomerProfile(
   deps: SubmitChargeDeps = {},
 ): Promise<CustomerProfileView> {
   // Synchronous read gate — no env means no network and a sync throw.
+  // A read never charges. Live reads need AUTHORIZENET_MODE=live and AUTHORIZENET_LIVE=1.
   if (!env) {
     throw new CrmError(403, 'profile_read_disabled', 'A profile read needs a sandbox configuration.');
   }
-  authorizeMode(env); // sandbox only; throws for any live mode.
-  if (env.AUTHORIZENET_LIVE === '1') {
-    throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off.');
+  const mode = (env.AUTHORIZENET_MODE || 'sandbox').toLowerCase();
+  let gateway: GatewayTarget;
+  if (mode === 'live') {
+    if (env.AUTHORIZENET_LIVE !== '1') {
+      throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off. AUTHORIZENET_LIVE=1 is required with AUTHORIZENET_MODE=live.');
+    }
+    gateway = { mode: 'live', endpoint: AUTHNET_LIVE_ENDPOINT };
+  } else {
+    authorizeMode(env);
+    if (env.AUTHORIZENET_LIVE === '1') {
+      throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off.');
+    }
+    gateway = { mode: 'sandbox', endpoint: AUTHNET_SANDBOX_ENDPOINT };
   }
   if (!input) {
     throw new CrmError(400, 'profile_input_required', 'A customer profile id is required to read a card on file.');
   }
-  const apiLoginId = (input.apiLoginId || env.AUTHORIZENET_API_LOGIN_ID || '').trim();
-  const transactionKey = (env.AUTHORIZENET_TRANSACTION_KEY || '').trim();
+  const creds = merchantCredentials(env as SubmitChargeEnv, input.merchantLocationId);
+  const apiLoginId = (input.apiLoginId || creds.apiLoginId || env.AUTHORIZENET_API_LOGIN_ID || '').trim();
+  const transactionKey = (creds.transactionKey || env.AUTHORIZENET_TRANSACTION_KEY || '').trim();
   if (!apiLoginId || !transactionKey) {
-    throw new CrmError(500, 'gateway_credentials_missing', 'Sandbox apiLoginId and transactionKey are required to read a profile.');
+    throw new CrmError(500, 'gateway_credentials_missing', 'apiLoginId and transactionKey are required to read a profile.');
   }
   const customerProfileId = String(input.customerProfileId || '');
   if (!/^\d{1,20}$/.test(customerProfileId)) {
@@ -1120,25 +1136,25 @@ export function fetchCustomerProfile(
   if (!doFetch) {
     throw new CrmError(500, 'fetch_unavailable', 'No fetch implementation is available to read the profile.');
   }
-  return postGetProfile(doFetch, request);
+  return postGetProfile(doFetch, request, gateway);
 }
 
-async function postGetProfile(doFetch: typeof fetch, request: unknown): Promise<CustomerProfileView> {
+async function postGetProfile(doFetch: typeof fetch, request: unknown, gateway: GatewayTarget): Promise<CustomerProfileView> {
   let res: Response;
   try {
-    res = await doFetch(AUTHNET_SANDBOX_ENDPOINT, {
+    res = await doFetch(gateway.endpoint, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(request),
     });
   } catch (err) {
-    throw new CrmError(502, 'gateway_unreachable', 'Could not reach the Authorize.net sandbox.', {
+    throw new CrmError(502, 'gateway_unreachable', `Could not reach Authorize.net (${gateway.mode}).`, {
       cause: err instanceof Error ? err.message : String(err),
     });
   }
   const text = await res.text();
   if (!res.ok) {
-    throw new CrmError(502, 'gateway_http_error', `Authorize.net sandbox returned HTTP ${res.status}.`, {
+    throw new CrmError(502, 'gateway_http_error', `Authorize.net ${gateway.mode} returned HTTP ${res.status}.`, {
       httpStatus: res.status,
     });
   }
@@ -1146,7 +1162,7 @@ async function postGetProfile(doFetch: typeof fetch, request: unknown): Promise<
   try {
     parsed = parseAuthNetJson(text) as AuthNetGetProfileResponse;
   } catch {
-    throw new CrmError(502, 'gateway_bad_response', 'Authorize.net sandbox returned an unparseable response.');
+    throw new CrmError(502, 'gateway_bad_response', `Authorize.net ${gateway.mode} returned an unparseable response.`);
   }
   const resultCode = parsed.messages?.resultCode || '';
   if (resultCode !== 'Ok') {
@@ -1165,7 +1181,7 @@ async function postGetProfile(doFetch: typeof fetch, request: unknown): Promise<
       ? [rawProfiles]
       : [];
   return {
-    mode: 'sandbox',
+    mode: gateway.mode,
     source: 'gateway',
     customerProfileId: profile.customerProfileId != null ? String(profile.customerProfileId) : '',
     merchantCustomerId: profile.merchantCustomerId != null ? String(profile.merchantCustomerId) : null,
@@ -1178,6 +1194,7 @@ export type StoredProfileRow = {
   customer_profile_id?: string | null;
   payment_profile_id?: string | null;
   brand?: string | null;
+  last4?: string | null;
   method_type?: string | null;
   exp_month?: number | string | null;
   exp_year?: number | string | null;
@@ -1186,19 +1203,19 @@ export type StoredProfileRow = {
 
 /**
  * Map a stored `payment_profiles` row to the same masked shape as a gateway read,
- * for the graceful no-network fallback. The table keeps no card number (the
- * `last4` column was dropped in migration 024), so `last4` is always null here —
- * brand and expiry still come through from the stored columns.
+ * for the graceful no-network fallback. last4 is four digits when stored; a full
+ * card or bank number is never kept.
  */
 export function maskStoredProfile(row: StoredProfileRow): MaskedPaymentMethod {
   const month = row.exp_month != null && row.exp_month !== '' ? Number(row.exp_month) : null;
   const year = row.exp_year != null && row.exp_year !== '' ? Number(row.exp_year) : null;
   const type: CimMethodType = row.method_type === 'bank' ? 'bank' : 'card';
+  const last4 = row.last4 && /^[0-9]{4}$/.test(String(row.last4)) ? String(row.last4) : null;
   return {
     customerPaymentProfileId: row.payment_profile_id != null ? String(row.payment_profile_id) : '',
     type,
     brand: row.brand ? String(row.brand) : null,
-    last4: null,
+    last4,
     expMonth: month != null && month >= 1 && month <= 12 ? month : null,
     expYear: year != null && year > 0 ? year : null,
     isDefault: row.is_default === true,
