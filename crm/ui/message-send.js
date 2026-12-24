@@ -1,4 +1,4 @@
-/* Live staff email and SMS: review first, then send in small batches.
+/* Live staff email and texts. Review first, then send in small batches.
  * The browser sends member ids. The API looks up contacts, opt-outs, and names. */
 (function (root) {
   var HELD = {
