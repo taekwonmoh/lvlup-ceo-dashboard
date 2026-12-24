@@ -6226,13 +6226,9 @@
       var when = isToday ? 'Today' : rules.prettyDate(b.date);
       var age = (b.turnsAge != null && b.turnsAge > 0) ? ('turns ' + b.turnsAge) : '';
       var meta = [when, age, uiLib.school(b.locationId).name].filter(Boolean).join(' · ');
-      var classes = (b.classes || []).map(function (c) {
-        return esc(c.title) + (c.startLocal ? ' · ' + esc(rules.prettyTime(c.startLocal)) : '');
-      }).join('  ·  ');
       return '<div class="card bday-row"><div class="split"><strong>🎂 ' + esc(b.name) + '</strong>' +
         (isToday ? '<span class="badge ok">In class today</span>' : '') + '</div>' +
-        '<span class="meta">' + esc(meta) + '</span>' +
-        (classes ? '<span class="meta">' + classes + '</span>' : '') + '</div>';
+        '<span class="meta">' + esc(meta) + '</span></div>';
     }).join('');
     return '<div class="bday-wrap"><h3 class="hq-sub">Birthdays in class</h3><div class="bday-list">' + items + '</div></div>';
   }
