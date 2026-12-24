@@ -4002,9 +4002,7 @@ body[data-app="staff"] .rail-label {
   text-transform: uppercase;
   color: var(--faint);
 }
-body[data-app="staff"] .checkin-card { margin: 8px 0 14px; }
-body[data-app="staff"] .checkin-card h2 { margin: 0 0 2px; }
-body[data-app="staff"] .checkin-head { margin-bottom: 8px; }
+body[data-app="staff"] .checkin-waiver-hold { margin: 8px 0 14px; }
 body[data-app="staff"] .empty-state {
   margin: 8px 0;
   padding: 14px 16px;

@@ -152,16 +152,29 @@ test('needs attention is a short prioritized list with dismiss and snooze', () =
   assert.equal(growth.attentionItems(store, '2026-12-08').some(row => row.key === 'lead:indigo'), true);
 });
 
-test('the staff today screen greets at the top, then the Vital Stats dashboard, then check-in, ops collapsible below', () => {
+test('the staff today screen greets at the top, then the Vital Stats dashboard, ops collapsible below', () => {
   const staff = readFileSync(join(root, '../ui/staff.js'), 'utf8');
   const today = staff.slice(staff.indexOf('function today('), staff.indexOf('function frontDesk('));
   // Greeting leads, then the Vital Stats dashboard (event banners passed into
   // the pulse via afterToday, between the Today tiles and the tuition check).
-  // Check-in follows that block. The operational list stays collapsible.
-  assert.match(today, /homeGreeting\(\) \+ enrollCta \+ pulse \+ \(view === 'desk' \? checkinCard\(\) : ''\) \+ todaySwitch\(view\) \+ ops/);
+  // The operational list stays collapsible. The Today name-search check-in
+  // card is gone; search and the door desk still check students in.
+  assert.match(today, /homeGreeting\(\) \+ enrollCta \+ pulse \+ \(view === 'desk' \? checkinWaiverHold\(\) : ''\) \+ todaySwitch\(view\) \+ ops/);
   assert.match(today, /afterToday: strip/);
   assert.match(today, /var opsInner = body \+ attention \+ ask;/);
   assert.match(today, /class="home-ops"/);
+  assert.equal(today.includes('Check someone in'), false);
+  assert.equal(today.includes('checkinCard'), false);
+  assert.equal(today.includes('checkin-q'), false);
+  assert.equal(staff.includes('Check someone in'), false);
+  assert.equal(staff.includes('function checkinCard('), false);
+  assert.equal(staff.includes('function checkinRows('), false);
+  assert.equal(staff.includes('function checkinMatches('), false);
+  assert.equal(staff.includes('checkinQuery'), false);
+  assert.equal(staff.includes('id="checkin-q"'), false);
+  assert.match(staff, /kind: 'checkin'/);
+  assert.match(staff, /function checkInPerson\(/);
+  assert.match(staff, /\/v1\/check-ins\/family/);
   assert.match(staff, /function eventsHome\(/);
   assert.match(staff, /\.map\(eventManageRow\)/);
 });

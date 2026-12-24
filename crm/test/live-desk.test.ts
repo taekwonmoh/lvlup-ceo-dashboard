@@ -73,10 +73,10 @@ test('crm/index.html is the live Staff CRM and defaults to the production API', 
   assert.match(html, /window\.CRM_LIVE_DESK = true/);
   assert.match(html, /window\.CRM_API_BASE = 'https:\/\/lvlup-crm-api-prod\.mike-moh\.workers\.dev'/);
   assert.equal(html.includes(SANDBOX), false);
-  assert.match(html, /src="\.\/ui\/staff\.js\?v=20261223-bb-midterm-tracker"/);
-  assert.match(html, /href="\.\/ui\/portal\.css\?v=20261223-bb-midterm-tracker"/);
-  assert.match(html, /src="\.\/ui\/staff-env\.js\?v=20261223-bb-midterm-tracker"/);
-  assert.match(html, /src="\.\/ui\/live-desk-data\.js\?v=20261223-bb-midterm-tracker"/);
+  assert.match(html, /src="\.\/ui\/staff\.js\?v=20261224-remove-today-checkin"/);
+  assert.match(html, /href="\.\/ui\/portal\.css\?v=20261224-remove-today-checkin"/);
+  assert.match(html, /src="\.\/ui\/staff-env\.js\?v=20261224-remove-today-checkin"/);
+  assert.match(html, /src="\.\/ui\/live-desk-data\.js\?v=20261224-remove-today-checkin"/);
   assert.equal(html.includes('preview-data.js'), false);
   assert.equal(html.includes('sample-roster.js'), false);
   assert.equal(html.includes('gymdesk-counts-2026-11-30.js'), false);

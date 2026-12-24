@@ -47,7 +47,6 @@
     tab: openedProfile ? 'people' : ((location.hash === '#metrics' || location.hash === '#growth' || location.hash === '#referrals' || location.hash === '#photos') ? 'people' : (location.hash === '#billing' || location.hash === '#household' || location.hash === '#money') ? 'money' : 'today'),
     toast: null,
     query: '',
-    checkinQuery: '',
     cmdOpen: false,
     cmdQuery: '',
     cmdActive: 0,
@@ -1538,21 +1537,28 @@
         '<button type="button" data-act="open-giftcards">🎁 Issue a gift card</button>' +
         '</div>' : '') + '</div>';
     // Greeting and the Vital Stats dashboard lead (event banners sit between the
-    // Today tiles and the tuition check). Check-in follows that revenue block.
-    // Classes and pickups stay in the collapsible block. Enroll and gift cards stay behind "＋ New".
+    // Today tiles and the tuition check). Classes and pickups stay in the
+    // collapsible block. Enroll and gift cards stay behind "＋ New".
     var opsInner = body + attention + ask;
     var ops = view === 'desk'
       ? '<details class="home-ops"' + (ui.homeOpsOpen === false ? '' : ' open') + '><summary><span>Front desk &amp; what needs you</span></summary><div class="home-ops-body">' + opsInner + '</div></details>'
       : opsInner;
     var signTop = '';
     if (ui.signOpen && window.CrmGoogleSignIn) signTop = window.CrmGoogleSignIn.cardHtml(esc);
-    return signTop + homeGreeting() + enrollCta + pulse + (view === 'desk' ? checkinCard() : '') + todaySwitch(view) + ops;
+    return signTop + homeGreeting() + enrollCta + pulse + (view === 'desk' ? checkinWaiverHold() : '') + todaySwitch(view) + ops;
   }
 
-  function checkinCard() {
-    return '<section class="checkin-card card" aria-label="Check in"><div class="checkin-head"><h2>Check someone in</h2><p class="meta">Type a name, then tap the student. Press Enter when one name matches.</p></div>' +
-      '<label for="checkin-q">Student name<input id="checkin-q" placeholder="First name" value="' + esc(ui.checkinQuery || '') + '" autocomplete="off" enterkeyhint="search"></label>' +
-      '<div class="stack checkin-list">' + checkinRows() + '</div></section>';
+  // Search check-in still pauses here when a required waiver is missing.
+  function checkinWaiverHold() {
+    if (!ui.waiverHold || !window.CrmWaivers) return '';
+    var row = findPerson(ui.waiverHold);
+    if (!row || !row.id) return '';
+    var pack = window.CrmWaivers.requiredWaivers(window.CrmWaivers.contextForPerson(row));
+    var extra = ' data-person="' + esc(row.id) + '" data-kind="checkin" data-subject="' + esc(row.id) + '"';
+    var names = memberNameParts(row);
+    return '<section class="card checkin-waiver-hold" aria-label="Waiver needed"><p class="meta">Check in ' + esc(names.name || ((row.first || '') + ' ' + (row.last || '')).trim() || 'student') + '</p>' +
+      window.CrmWaivers.promptHtml(pack, extra) +
+      '<button type="button" class="big" data-act="checkin" data-force="1" data-id="' + esc(row.id) + '">Check in anyway</button></section>';
   }
 
   function partyTeaser() {
@@ -1771,38 +1777,6 @@
     }
     if (liveDesk()) return applyRankView(base || live || extra || null);
     return applyRankView(base || preview || extra || uiLib.person(id));
-  }
-
-  function checkinMatches() {
-    var q = (ui.checkinQuery || '').trim().toLowerCase();
-    if (liveDesk()) ensureLiveMembers();
-    return roster().filter(function (row) {
-      if (!row || row.role === 'parent') return false;
-      if (!inView(memberSchoolId(row))) return false;
-      if (!q) return true;
-      return memberMatchesQuery(row, q);
-    });
-  }
-
-  function checkinRows() {
-    var q = (ui.checkinQuery || '').trim();
-    var rows = checkinMatches().slice(0, q ? 6 : 5);
-    if (!rows.length) {
-      return '<p class="empty-state"><strong>No student with that name.</strong> Try the first name only, or search Members.</p>';
-    }
-    return rows.map(function (row) {
-      var dot = row.card === 'expired' ? '<span class="dot hot"></span> ' : '';
-      var pill = row.card === 'expired' ? '<span class="badge bad">Card expired</span>' : '<span class="badge ok">Ready</span>';
-      var waiverBadge = window.CrmWaivers ? window.CrmWaivers.badgeHtml(row) : '';
-      var belt = row.belt === 'Yellow' ? 'belt-yellow' : row.belt === 'White' || row.belt === 'New' ? 'belt-white' : row.belt === 'Green' ? 'belt-green' : 'belt-gold';
-      var button = '<button type="button" class="rowbtn roster-row" data-act="checkin" data-id="' + esc(row.id) + '"><span class="avatar ' + belt + '">' + faceHtml(row) + '</span><span><strong>' + dot + 'Check in ' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + esc(row.belt + ' · ' + row.plan) + '</span></span>' + waiverBadge + pill + '</button>';
-      if (ui.waiverHold === row.id && window.CrmWaivers) {
-        var pack = window.CrmWaivers.requiredWaivers(window.CrmWaivers.contextForPerson(row));
-        var extra = ' data-person="' + esc(row.id) + '" data-kind="checkin" data-subject="' + esc(row.id) + '"';
-        button += window.CrmWaivers.promptHtml(pack, extra) + '<button type="button" class="big" data-act="checkin" data-force="1" data-id="' + esc(row.id) + '">Check in anyway</button>';
-      }
-      return button;
-    }).join('');
   }
 
   function queue(method) {
@@ -8669,7 +8643,6 @@
       if (waiverPack.prompt) { ui.waiverHold = who.id; render(); return; }
     }
     ui.waiverHold = '';
-    ui.checkinQuery = '';
     store.checkins.unshift({ personId: who.id, ok: true });
     save();
     if (uiLib.dataMode() !== 'live') { toast('ok', 'Checked in. ' + who.first + ' is here.'); return; }
@@ -10890,16 +10863,14 @@
       }
       return;
     }
-    if (event.target.id === 'checkin-q' || event.target.id === 'cmd-q') {
-      if (event.target.id === 'checkin-q') ui.checkinQuery = event.target.value;
-      else { ui.cmdQuery = event.target.value; ui.cmdActive = 0; }
+    if (event.target.id === 'cmd-q') {
+      ui.cmdQuery = event.target.value;
+      ui.cmdActive = 0;
       ui.holdScroll = true;
-      if (event.target.id === 'cmd-q') {
-        ensureLiveMembers();
-        pullMemberSearch(ui.cmdQuery);
-      }
+      ensureLiveMembers();
+      pullMemberSearch(ui.cmdQuery);
       render();
-      var typed = document.getElementById(event.target.id);
+      var typed = document.getElementById('cmd-q');
       if (typed) { typed.focus(); typed.setSelectionRange(typed.value.length, typed.value.length); }
       return;
     }
@@ -11287,18 +11258,6 @@
     if (ui.composeOpen && key === 'Escape') {
       event.preventDefault();
       closeQuickCompose();
-      return;
-    }
-    if (key === 'Enter' && event.target && event.target.id === 'checkin-q') {
-      event.preventDefault();
-      var q = (ui.checkinQuery || '').trim().toLowerCase();
-      if (!q) return;
-      var matches = checkinMatches();
-      if (!matches.length) return;
-      var top = matches[0];
-      var full = ((top.first || '') + ' ' + (top.last || '')).toLowerCase();
-      if (matches.length === 1 || full === q || String(top.first || '').toLowerCase() === q) checkInPerson(top.id, false);
-      else toast('ok', 'A few students match. Tap the one you mean.');
       return;
     }
     if (!ui.cmdOpen) return;
