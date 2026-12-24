@@ -74,6 +74,21 @@ test('buildCreateCustomerProfileRequest nests the opaque token and keeps the [se
   assert.equal(JSON.stringify(req).includes('cardNumber'), false);
 });
 
+// Authorize.net rejects a request whose elements are out of the order in AnetApiSchema.xsd.
+test('both save requests list their elements in the order Authorize.net requires', () => {
+  const created = buildCreateCustomerProfileRequest({
+    apiLoginId: 'sandbox-login', opaqueData: OPAQUE, merchantCustomerId: '90006011', description: 'LVLUP', email: 'ada.sample@example.test',
+  }).createCustomerProfileRequest;
+  assert.deepEqual(Object.keys(created), ['merchantAuthentication', 'profile', 'validationMode']);
+  assert.deepEqual(Object.keys(created.profile), ['merchantCustomerId', 'description', 'email', 'paymentProfiles']);
+  assert.deepEqual(Object.keys(created.profile.paymentProfiles as object), ['customerType', 'payment']);
+  const added = buildCreateCustomerPaymentProfileRequest({
+    apiLoginId: 'sandbox-login', customerProfileId: '920000055', opaqueData: OPAQUE,
+  }).createCustomerPaymentProfileRequest;
+  assert.deepEqual(Object.keys(added), ['merchantAuthentication', 'customerProfileId', 'paymentProfile', 'validationMode']);
+  assert.deepEqual(Object.keys(added.paymentProfile), ['customerType', 'payment']);
+});
+
 test('buildCreateCustomerProfileRequest uses a real transaction key only when one is passed', () => {
   const req = buildCreateCustomerProfileRequest({
     apiLoginId: 'sandbox-login',
@@ -92,7 +107,7 @@ test('buildCreateCustomerPaymentProfileRequest targets an existing customer and 
   const r = req.createCustomerPaymentProfileRequest;
   assert.equal(r.customerProfileId, '920000055');
   assert.equal(r.merchantAuthentication.transactionKey, '[secret]');
-  assert.deepEqual(r.payment.opaqueData, {
+  assert.deepEqual(r.paymentProfile.payment.opaqueData, {
     dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT',
     dataValue: OPAQUE.dataValue,
   });

@@ -209,20 +209,20 @@ export function buildCreateCustomerProfileRequest(input: {
   email?: string;
   transactionKey?: string;
 }) {
-  const profile: Record<string, unknown> = {
-    paymentProfiles: {
-      customerType: 'individual',
-      payment: {
-        opaqueData: {
-          dataDescriptor: input.opaqueData.dataDescriptor,
-          dataValue: input.opaqueData.dataValue,
-        },
-      },
-    },
-  };
+  // Authorize.net reads these in order and refuses a request that has them out of order.
+  const profile: Record<string, unknown> = {};
   if (input.merchantCustomerId) profile.merchantCustomerId = input.merchantCustomerId;
   if (input.description) profile.description = input.description;
   if (input.email) profile.email = input.email;
+  profile.paymentProfiles = {
+    customerType: 'individual',
+    payment: {
+      opaqueData: {
+        dataDescriptor: input.opaqueData.dataDescriptor,
+        dataValue: input.opaqueData.dataValue,
+      },
+    },
+  };
   return {
     createCustomerProfileRequest: {
       merchantAuthentication: { name: input.apiLoginId, transactionKey: input.transactionKey ?? '[secret]' },
@@ -247,10 +247,13 @@ export function buildCreateCustomerPaymentProfileRequest(input: {
     createCustomerPaymentProfileRequest: {
       merchantAuthentication: { name: input.apiLoginId, transactionKey: input.transactionKey ?? '[secret]' },
       customerProfileId: input.customerProfileId,
-      payment: {
-        opaqueData: {
-          dataDescriptor: input.opaqueData.dataDescriptor,
-          dataValue: input.opaqueData.dataValue,
+      paymentProfile: {
+        customerType: 'individual',
+        payment: {
+          opaqueData: {
+            dataDescriptor: input.opaqueData.dataDescriptor,
+            dataValue: input.opaqueData.dataValue,
+          },
         },
       },
       validationMode: 'testMode',

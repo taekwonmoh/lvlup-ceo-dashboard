@@ -358,7 +358,8 @@ export async function postAccountAdjustment(
       paymentProfileId: norm.gateway.paymentProfileId ?? undefined,
       amountCents: norm.amountCents,
       refTransId: norm.originalTransId ?? undefined,
-      invoiceNumber: norm.originalInvoiceNumber ?? `refund-${row.id}`,
+      // Authorize.net refuses an invoice number over 20 characters.
+      invoiceNumber: (norm.originalInvoiceNumber ?? `refund-${row.id}`).slice(0, 20),
       paymentProfileType: norm.gateway.paymentProfileType ?? undefined,
     };
     try {
