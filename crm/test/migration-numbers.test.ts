@@ -141,6 +141,20 @@ test('untagged Scrapbook photos are migration 162', () => {
   assert.match(sql, /context_type = 'belt_test' and \(testing_event_id is not null or event_id is not null\)/);
 });
 
+test('Billing sales tax settings are migration 164', () => {
+  const names = sqlNames(migrationsDir);
+  assert.equal(names.includes('164_sales_tax_settings.sql'), true);
+  const sql = readFileSync(join(migrationsDir, '164_sales_tax_settings.sql'), 'utf8');
+  assert.match(sql, /create table if not exists sales_tax_settings/);
+  assert.match(sql, /rate_milli integer not null default 0/);
+  assert.match(sql, /rate_milli >= 0 and rate_milli <= 20000/);
+  assert.match(sql, /tuition_on boolean not null default false/);
+  assert.match(sql, /proshop_on boolean not null default true/);
+  assert.match(sql, /alter table sales_tax_settings enable row level security/);
+  assert.match(sql, /do not apply/i);
+  assert.equal(sql.includes('delete from'), false);
+});
+
 test('the grandfathered duplicate groups are exactly those four numbers', () => {
   assert.deepEqual(Object.keys(GRANDFATHERED_DUPLICATE_FILES).sort(), ['016', '017', '025', '026']);
 });

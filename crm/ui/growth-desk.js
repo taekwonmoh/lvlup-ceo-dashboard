@@ -18,6 +18,8 @@
     { id: 'goninjaV', drafts: 70000, shown: 2, closes: 1 },
   ];
   var DEFAULTS = { cardBps: 290, cardFixedCents: 30, achMode: 'percent', achBps: 80, achFlatCents: 0, tuition: true, events: false, parties: false };
+  var TAX_DEFAULTS = { ratePercent: 0, tuition: false, proshop: true, events: false, parties: false, configured: false };
+  var TAX_SCHOOLS = ['waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV'];
   var STAGES = [
     { id: 'new', title: 'New Lead' },
     { id: 'booked', title: 'Trial Booked' },
@@ -111,6 +113,45 @@
     schedule.parties = schedule.parties === true;
     schedule.achMode = schedule.achMode === 'flat' ? 'flat' : 'percent';
     return schedule;
+  }
+
+  function taxSchoolOf(ctx) {
+    var g = bag(ctx.store);
+    var picked = g.taxSchool;
+    if (TAX_SCHOOLS.indexOf(picked) >= 0) return picked;
+    if (ctx.schoolId && TAX_SCHOOLS.indexOf(ctx.schoolId) >= 0) return ctx.schoolId;
+    return 'waunakee';
+  }
+
+  function taxOf(store, school) {
+    var saved = (bag(store).tax || {})[school];
+    var row = Object.assign({}, TAX_DEFAULTS, saved || {});
+    row.ratePercent = Number(row.ratePercent);
+    if (!isFinite(row.ratePercent)) row.ratePercent = 0;
+    row.tuition = row.tuition === true;
+    row.proshop = row.proshop !== false;
+    row.events = row.events === true;
+    row.parties = row.parties === true;
+    return row;
+  }
+
+  function formatTaxPercent(value) {
+    var n = Number(value);
+    if (!isFinite(n) || n <= 0) return '0';
+    return String(n.toFixed(3)).replace(/\.?0+$/, '');
+  }
+
+  function parseTaxPercent(raw) {
+    var text = String(raw == null ? '' : raw).trim();
+    if (!/^(?:\d+)(?:\.\d{1,3})?$/.test(text)) return { ok: false, message: 'Enter a tax rate from 0% to 20%, with up to 3 decimal places.' };
+    var n = Number(text);
+    if (!isFinite(n) || n < 0 || n > 20) return { ok: false, message: 'Tax rate must be from 0% to 20%.' };
+    return { ok: true, value: n };
+  }
+
+  function taxPreviewCents(amountCents, settings) {
+    if (!settings || !(settings.ratePercent > 0) || !settings.proshop) return 0;
+    return Math.round(amountCents * Math.round(settings.ratePercent * 1000) / 100000);
   }
 
   function exportSchedule(store) {
@@ -246,6 +287,235 @@
       '<article class="card"><h3>Pro Shop · $45.00</h3><p>Card fee <strong>' + esc(dollars(preview.cardShopFeeCents)) + '</strong></p><p>ACH fee <strong>$0.00</strong></p><p class="meta">Party card fee ' + esc(dollars(preview.cardPartyFeeCents)) + ' when that switch is on.</p></article></div>' +
       '<button type="button" class="chip' + (g.passExport !== false ? ' on' : '') + '" data-act="fee-export">' + (g.passExport !== false ? 'QuickBooks preview uses this policy' : 'QuickBooks preview uses the old card fee') + '</button>' +
       '<p class="meta">The fee column on the export below follows this switch. Pro Shop stays $0 either way when the policy is on.</p></section>';
+  }
+
+  function loadTaxSettings(ctx) {
+    if (!ctx.live || !ctx.api || ctx.ui.taxRatesLoaded || ctx.ui.taxRatesLoading) return;
+    ctx.ui.taxRatesLoading = true;
+    ctx.api('/v1/tax-rates').then(function (res) {
+      ctx.ui.taxRatesLoading = false;
+      ctx.ui.taxRatesLoaded = true;
+      if (!res || !res.ok || !res.body || !Array.isArray(res.body.rates)) return;
+      var g = bag(ctx.store);
+      g.tax = g.tax || {};
+      res.body.rates.forEach(function (row) {
+        if (!row || TAX_SCHOOLS.indexOf(row.locationId) < 0) return;
+        var cats = row.categories || {};
+        g.tax[row.locationId] = {
+          ratePercent: typeof row.ratePercent === 'number' ? row.ratePercent : ((Number(row.rateBps) || 0) / 100),
+          tuition: cats.tuition === true,
+          proshop: cats.proshop !== false,
+          events: cats.events === true,
+          parties: cats.parties === true,
+          configured: row.configured === true || row.active === true,
+        };
+      });
+      ctx.save();
+      ctx.render();
+    }).catch(function () {
+      ctx.ui.taxRatesLoading = false;
+      ctx.ui.taxRatesLoaded = true;
+    });
+  }
+
+  function taxPanel(ctx) {
+    var esc = ctx.esc;
+    loadTaxSettings(ctx);
+    var school = taxSchoolOf(ctx);
+    var settings = taxOf(ctx.store, school);
+    var preview = taxPreviewCents(4500, settings);
+    function toggle(key, label, on, note) {
+      return '<div class="fee-row"><div><strong>' + esc(label) + '</strong><span class="meta">' + esc(note) + '</span></div>' +
+        '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="tax-toggle" data-key="' + key + '">' + (on ? 'On' : 'Off') + '</button>' +
+        '</div>';
+    }
+    var chips = TAX_SCHOOLS.map(function (id) {
+      return '<button type="button" class="chip' + (id === school ? ' on' : '') + '" data-act="tax-school" data-id="' + id + '">' + esc(SCHOOLS[id]) + '</button>';
+    }).join('');
+    return '<section class="fee-panel tax-panel"><h2>Sales tax</h2>' +
+      '<p class="lede">Set the sales-tax rate for each school and choose what is taxed. A school with no saved rate charges 0%. Tuition stays off unless you turn it on. Nothing is charged from this screen.</p>' +
+      '<div class="chips tax-schools" aria-label="School">' + chips + '</div>' +
+      '<div class="fee-grid tax-grid"><label>Tax rate (%)<input id="tax-rate-pct" inputmode="decimal" value="' + esc(formatTaxPercent(settings.ratePercent)) + '" placeholder="5.5"></label></div>' +
+      '<button type="button" class="big" data-act="tax-save">Save tax settings</button>' +
+      '<p class="tax-status meta" id="tax-save-status" role="status">' + esc(ctx.ui.taxSaveStatus || '') + '</p>' +
+      '<div class="fee-matrix">' +
+      toggle('tuition', 'Tuition / Memberships', settings.tuition, 'Off unless you turn it on') +
+      toggle('proshop', 'Pro Shop Purchases', settings.proshop, 'On for retail unless you turn it off') +
+      toggle('events', 'Events / Clinics', settings.events, 'Off until you turn it on') +
+      toggle('parties', 'Birthday Parties', settings.parties, 'Off until you turn it on') +
+      '</div>' +
+      '<div class="fee-pair"><article class="card"><h3>Pro Shop · $45.00</h3><p>Sales tax <strong>' + esc(dollars(preview)) + '</strong></p><p class="meta">' + esc(SCHOOLS[school]) + ' · ' + esc(formatTaxPercent(settings.ratePercent)) + '%</p></article>' +
+      '<article class="card"><h3>Tuition · $209.00</h3><p>Sales tax <strong>' + esc(dollars(settings.tuition && settings.ratePercent > 0 ? Math.round(20900 * Math.round(settings.ratePercent * 1000) / 100000) : 0)) + '</strong></p><p class="meta">Tuition stays untaxed while that switch is off.</p></article></div>' +
+      '</section>';
+  }
+
+  function isoDate(d) {
+    return d.toISOString().slice(0, 10);
+  }
+
+  function taxReportWindow(preset, asOf, customFrom, customTo) {
+    var today = asOf || isoDate(new Date());
+    var y = Number(today.slice(0, 4));
+    var m = Number(today.slice(5, 7));
+    function monthStart(year, month) { return year + '-' + String(month).padStart(2, '0') + '-01'; }
+    function monthEnd(year, month) { return isoDate(new Date(Date.UTC(year, month, 0))); }
+    if (preset === 'last-month') {
+      var lm = m === 1 ? 12 : m - 1;
+      var ly = m === 1 ? y - 1 : y;
+      return { from: monthStart(ly, lm), to: monthEnd(ly, lm) };
+    }
+    if (preset === 'this-quarter' || preset === 'last-quarter') {
+      var q = Math.floor((m - 1) / 3);
+      if (preset === 'last-quarter') q -= 1;
+      var qy = y;
+      if (q < 0) { q = 3; qy -= 1; }
+      var startM = q * 3 + 1;
+      return { from: monthStart(qy, startM), to: preset === 'this-quarter' ? today : monthEnd(qy, startM + 2) };
+    }
+    if (preset === 'this-year') return { from: y + '-01-01', to: today };
+    if (preset === 'custom' && customFrom && customTo) return { from: customFrom, to: customTo };
+    return { from: monthStart(y, m), to: today };
+  }
+
+  function emptyTaxReport(school) {
+    var ids = school && school !== 'all' && TAX_SCHOOLS.indexOf(school) >= 0 ? [school] : TAX_SCHOOLS;
+    return {
+      rows: ids.map(function (id) {
+        return { locationId: id, locationLabel: SCHOOLS[id], grossSalesCents: 0, taxableSalesCents: 0, exemptSalesCents: 0, taxRatePercent: 0, taxCollectedCents: 0, taxSource: 'none', paymentCount: 0, unrecordedTaxCount: 0 };
+      }),
+      totals: { grossSalesCents: 0, taxableSalesCents: 0, exemptSalesCents: 0, taxCollectedCents: 0, paymentCount: 0, unrecordedTaxCount: 0, taxSource: 'none' },
+      note: 'Sign in with finance access to load recorded payments. Tax collected stays $0.00 until a payment has a recorded tax amount. Nothing is estimated.',
+    };
+  }
+
+  function loadTaxReport(ctx) {
+    var ui = ctx.ui;
+    var preset = ui.taxReportPreset || 'this-month';
+    var school = ui.taxReportSchool || 'all';
+    var win = taxReportWindow(preset, ctx.asOf, ui.taxReportFrom, ui.taxReportTo);
+    var key = preset + '|' + school + '|' + win.from + '|' + win.to;
+    if (!ctx.live || !ctx.api) {
+      ui.taxReport = emptyTaxReport(school);
+      ui.taxReportKey = key;
+      return;
+    }
+    if (ui.taxReportKey === key && (ui.taxReport || ui.taxReportLoading)) return;
+    ui.taxReportLoading = true;
+    ui.taxReportKey = key;
+    var path = '/v1/accounting/sales-tax-report?from=' + encodeURIComponent(win.from) + '&to=' + encodeURIComponent(win.to);
+    if (school && school !== 'all') path += '&locationId=' + encodeURIComponent(school);
+    ctx.api(path).then(function (res) {
+      ui.taxReportLoading = false;
+      if (res && res.ok && res.body && res.body.rows) ui.taxReport = res.body;
+      else ui.taxReport = emptyTaxReport(school);
+      ctx.render();
+    }).catch(function () {
+      ui.taxReportLoading = false;
+      ui.taxReport = emptyTaxReport(school);
+      ctx.render();
+    });
+  }
+
+  function taxReportCsv(report) {
+    var rows = (report && report.rows) || [];
+    var totals = (report && report.totals) || {};
+    function line(cols) { return cols.map(function (v) { return '"' + String(v).replace(/"/g, '""') + '"'; }).join(','); }
+    var out = [line(['School', 'Gross Sales', 'Taxable Sales', 'Exempt Sales', 'Tax Rate (%)', 'Sales Tax Collected', 'Tax source'])];
+    rows.forEach(function (row) {
+      out.push(line([
+        row.locationLabel || row.locationId,
+        dollars(row.grossSalesCents || 0),
+        dollars(row.taxableSalesCents || 0),
+        dollars(row.exemptSalesCents || 0),
+        formatTaxPercent(row.taxRatePercent || 0),
+        dollars(row.taxCollectedCents || 0),
+        row.taxSource === 'recorded' ? 'Recorded' : row.taxSource === 'mixed' ? 'Mixed' : 'No recorded tax',
+      ]));
+    });
+    out.push(line(['TOTAL', dollars(totals.grossSalesCents || 0), dollars(totals.taxableSalesCents || 0), dollars(totals.exemptSalesCents || 0), '', dollars(totals.taxCollectedCents || 0), totals.taxSource === 'recorded' ? 'Recorded' : totals.taxSource === 'mixed' ? 'Mixed' : 'No recorded tax']));
+    return out.join('\n') + '\n';
+  }
+
+  function taxReportHtml(ctx) {
+    var esc = ctx.esc;
+    loadTaxReport(ctx);
+    var ui = ctx.ui;
+    var preset = ui.taxReportPreset || 'this-month';
+    var school = ui.taxReportSchool || 'all';
+    var win = taxReportWindow(preset, ctx.asOf, ui.taxReportFrom, ui.taxReportTo);
+    var report = ui.taxReport || emptyTaxReport(school);
+    if (school && school !== 'all' && report.rows) {
+      report = Object.assign({}, report, { rows: report.rows.filter(function (row) { return row.locationId === school; }) });
+      var filtered = report.rows[0] || {};
+      report.totals = {
+        grossSalesCents: filtered.grossSalesCents || 0,
+        taxableSalesCents: filtered.taxableSalesCents || 0,
+        exemptSalesCents: filtered.exemptSalesCents || 0,
+        taxCollectedCents: filtered.taxCollectedCents || 0,
+        paymentCount: filtered.paymentCount || 0,
+        unrecordedTaxCount: filtered.unrecordedTaxCount || 0,
+        taxSource: filtered.taxSource || 'none',
+      };
+    }
+    var totals = report.totals || {};
+    ui.taxReportView = report;
+    var presets = [
+      ['this-month', 'This month'], ['last-month', 'Last month'], ['this-quarter', 'This quarter'],
+      ['last-quarter', 'Last quarter'], ['this-year', 'This year'], ['custom', 'Custom range'],
+    ];
+    var schoolOpts = '<option value="all"' + (school === 'all' ? ' selected' : '') + '>All schools</option>' +
+      TAX_SCHOOLS.map(function (id) { return '<option value="' + id + '"' + (school === id ? ' selected' : '') + '>' + esc(SCHOOLS[id]) + '</option>'; }).join('');
+    var cards = [
+      ['Total Sales', totals.grossSalesCents],
+      ['Taxable Sales', totals.taxableSalesCents],
+      ['Exempt / Non-taxable Sales', totals.exemptSalesCents],
+      ['Sales Tax Collected', totals.taxCollectedCents],
+    ].map(function (card) {
+      return '<div class="card"><div class="meta">' + esc(card[0]) + '</div><div class="price">' + esc(dollars(card[1] || 0)) + '</div></div>';
+    }).join('');
+    var body = (report.rows || []).map(function (row) {
+      var source = row.taxSource === 'recorded' ? 'Recorded' : row.taxSource === 'mixed' ? 'Mixed · some payments have no recorded tax' : 'No recorded tax · $0.00 collected';
+      return '<tr><td data-label="School">' + esc(row.locationLabel || row.locationId) + '</td><td class="num" data-label="Gross Sales">' + esc(dollars(row.grossSalesCents || 0)) +
+        '</td><td class="num" data-label="Taxable Sales">' + esc(dollars(row.taxableSalesCents || 0)) + '</td><td class="num" data-label="Exempt Sales">' + esc(dollars(row.exemptSalesCents || 0)) +
+        '</td><td class="num" data-label="Tax Rate (%)">' + esc(formatTaxPercent(row.taxRatePercent || 0)) + '%</td><td class="num" data-label="Sales Tax Collected">' + esc(dollars(row.taxCollectedCents || 0)) +
+        '</td></tr><tr class="tax-source-row"><td colspan="6"><span class="meta">' + esc(source) + '</span></td></tr>';
+    }).join('');
+    var cardsMobile = (report.rows || []).map(function (row) {
+      var source = row.taxSource === 'recorded' ? 'Recorded' : row.taxSource === 'mixed' ? 'Mixed · some payments have no recorded tax' : 'No recorded tax · $0.00 collected';
+      return '<article class="card tax-school-card"><strong>' + esc(row.locationLabel || row.locationId) + '</strong>' +
+        '<p>Gross Sales <span class="tabular">' + esc(dollars(row.grossSalesCents || 0)) + '</span></p>' +
+        '<p>Taxable Sales <span class="tabular">' + esc(dollars(row.taxableSalesCents || 0)) + '</span></p>' +
+        '<p>Exempt Sales <span class="tabular">' + esc(dollars(row.exemptSalesCents || 0)) + '</span></p>' +
+        '<p>Tax Rate <span class="tabular">' + esc(formatTaxPercent(row.taxRatePercent || 0)) + '%</span></p>' +
+        '<p>Sales Tax Collected <span class="tabular">' + esc(dollars(row.taxCollectedCents || 0)) + '</span></p>' +
+        '<p class="meta">' + esc(source) + '</p></article>';
+    }).join('');
+    return '<section class="fee-panel tax-report" id="sales-tax-report"><h2>Sales tax report</h2>' +
+      '<p class="lede">Paid payments in the selected window. Tax collected is the recorded tax on those payments. A payment with no recorded tax shows $0.00 collected.</p>' +
+      '<div class="chips tax-presets" aria-label="Date range">' + presets.map(function (row) {
+        return '<button type="button" class="chip' + (preset === row[0] ? ' on' : '') + '" data-act="tax-report-preset" data-preset="' + row[0] + '">' + esc(row[1]) + '</button>';
+      }).join('') + '</div>' +
+      '<div class="fee-grid tax-report-filters"><label>School<select id="tax-report-school">' + schoolOpts + '</select></label>' +
+      '<label>From<input id="tax-report-from" type="date" value="' + esc(ui.taxReportFrom || win.from) + '"></label>' +
+      '<label>To<input id="tax-report-to" type="date" value="' + esc(ui.taxReportTo || win.to) + '"></label></div>' +
+      '<div class="tax-report-actions"><button type="button" class="big" data-act="tax-report-run">Update report</button>' +
+      '<button type="button" class="big" data-act="tax-report-csv">Export CSV</button></div>' +
+      '<p class="meta">' + esc(win.from) + ' to ' + esc(win.to) + (ui.taxReportLoading ? ' · Loading recorded payments…' : '') + '</p>' +
+      '<div class="tiles money-tiles tax-report-tiles">' + cards + '</div>' +
+      '<div class="tax-report-tablewrap"><table class="tax-report-table"><thead><tr>' +
+      '<th>School</th><th class="num">Gross Sales</th><th class="num">Taxable Sales</th><th class="num">Exempt Sales</th><th class="num">Tax Rate (%)</th><th class="num">Sales Tax Collected</th>' +
+      '</tr></thead><tbody>' + (body || '<tr><td colspan="6">No paid payments in this window.</td></tr>') +
+      '</tbody><tfoot><tr><td>Total</td><td class="num">' + esc(dollars(totals.grossSalesCents || 0)) +
+      '</td><td class="num">' + esc(dollars(totals.taxableSalesCents || 0)) + '</td><td class="num">' + esc(dollars(totals.exemptSalesCents || 0)) +
+      '</td><td></td><td class="num">' + esc(dollars(totals.taxCollectedCents || 0)) + '</td></tr></tfoot></table></div>' +
+      '<div class="tax-school-cards">' + (cardsMobile || '<p class="quiet">No paid payments in this window.</p>') +
+      (cardsMobile ? '<article class="card tax-school-card"><strong>Total</strong>' +
+        '<p>Gross Sales <span class="tabular">' + esc(dollars(totals.grossSalesCents || 0)) + '</span></p>' +
+        '<p>Taxable Sales <span class="tabular">' + esc(dollars(totals.taxableSalesCents || 0)) + '</span></p>' +
+        '<p>Exempt Sales <span class="tabular">' + esc(dollars(totals.exemptSalesCents || 0)) + '</span></p>' +
+        '<p>Sales Tax Collected <span class="tabular">' + esc(dollars(totals.taxCollectedCents || 0)) + '</span></p></article>' : '') +
+      '</div>' +
+      '<p class="meta">' + esc(report.note || '') + '</p></section>';
   }
 
   function askHtml(ctx) {
@@ -486,6 +756,7 @@
       var schedule = scheduleOf(ctx.store);
       schedule[key] = !schedule[key];
       g.schedule = schedule;
+      ctx.ui.billingSettingsOpen = true;
       ctx.save();
       ctx.ui.qboRemote = null;
       ctx.ui.qboLiveKey = '';
@@ -494,11 +765,111 @@
     }
     if (act === 'fee-save') {
       g.schedule = readSchedule(ctx);
+      ctx.ui.billingSettingsOpen = true;
       ctx.save();
       ctx.ui.qboRemote = null;
       ctx.ui.qboLiveKey = '';
       post(ctx, { action: 'fees', schedule: g.schedule }).then(function (res) {
         done(ctx, res, 'Fee settings saved. Pro Shop stays off. Nothing was charged.');
+      });
+      return true;
+    }
+    if (act === 'tax-school') {
+      g.taxSchool = el.getAttribute('data-id') || 'waunakee';
+      ctx.ui.billingSettingsOpen = true;
+      ctx.save();
+      ctx.render();
+      return true;
+    }
+    if (act === 'tax-toggle') {
+      var taxKey = el.getAttribute('data-key');
+      if (taxKey !== 'tuition' && taxKey !== 'proshop' && taxKey !== 'events' && taxKey !== 'parties') return true;
+      var taxSchool = taxSchoolOf(ctx);
+      var taxRow = taxOf(ctx.store, taxSchool);
+      taxRow[taxKey] = !taxRow[taxKey];
+      g.tax = g.tax || {};
+      g.tax[taxSchool] = taxRow;
+      ctx.ui.billingSettingsOpen = true;
+      ctx.save();
+      ctx.render();
+      return true;
+    }
+    if (act === 'tax-report-preset') {
+      ctx.ui.taxReportPreset = el.getAttribute('data-preset') || 'this-month';
+      if (ctx.ui.taxReportPreset !== 'custom') {
+        var nextWin = taxReportWindow(ctx.ui.taxReportPreset, ctx.asOf);
+        ctx.ui.taxReportFrom = nextWin.from;
+        ctx.ui.taxReportTo = nextWin.to;
+      }
+      ctx.ui.taxReportKey = '';
+      ctx.render();
+      return true;
+    }
+    if (act === 'tax-report-run') {
+      ctx.ui.taxReportSchool = (document.getElementById('tax-report-school') || {}).value || 'all';
+      ctx.ui.taxReportFrom = (document.getElementById('tax-report-from') || {}).value || '';
+      ctx.ui.taxReportTo = (document.getElementById('tax-report-to') || {}).value || '';
+      if (ctx.ui.taxReportFrom && ctx.ui.taxReportTo && ctx.ui.taxReportTo < ctx.ui.taxReportFrom) {
+        ctx.toast('bad', 'The end date is before the start date.');
+        return true;
+      }
+      ctx.ui.taxReportPreset = 'custom';
+      ctx.ui.taxReportKey = '';
+      ctx.render();
+      return true;
+    }
+    if (act === 'tax-report-csv') {
+      var report = ctx.ui.taxReportView || ctx.ui.taxReport || emptyTaxReport(ctx.ui.taxReportSchool || 'all');
+      var csv = taxReportCsv(report);
+      var blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      var url = URL.createObjectURL(blob);
+      var link = document.createElement('a');
+      link.href = url;
+      link.download = 'sales-tax-report.csv';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      ctx.toast('ok', 'Sales tax CSV downloaded. Nothing was filed.');
+      return true;
+    }
+    if (act === 'tax-save') {
+      var schoolId = taxSchoolOf(ctx);
+      var parsed = parseTaxPercent((document.getElementById('tax-rate-pct') || {}).value);
+      if (!parsed.ok) {
+        ctx.ui.billingSettingsOpen = true;
+        ctx.ui.taxSaveStatus = parsed.message;
+        ctx.toast('bad', parsed.message);
+        ctx.render();
+        return true;
+      }
+      var next = taxOf(ctx.store, schoolId);
+      next.ratePercent = parsed.value;
+      next.configured = true;
+      g.tax = g.tax || {};
+      g.tax[schoolId] = next;
+      ctx.ui.billingSettingsOpen = true;
+      ctx.ui.taxSaveStatus = 'Tax settings saved. Nothing was charged.';
+      ctx.save();
+      var payload = {
+        locationId: schoolId,
+        ratePercent: parsed.value,
+        jurisdiction: SCHOOLS[schoolId] + ' sales tax',
+        categories: { tuition: next.tuition, proshop: next.proshop, events: next.events, parties: next.parties },
+      };
+      if (!ctx.live || !ctx.api) {
+        ctx.toast('ok', 'Tax settings saved. Nothing was charged.');
+        ctx.render();
+        return true;
+      }
+      ctx.api('/v1/tax-rates', { method: 'PUT', body: payload }).then(function (res) {
+        ctx.ui.holdScroll = true;
+        if (res && res.ok) ctx.toast('ok', 'Tax settings saved. Nothing was charged.');
+        else ctx.toast('ok', 'Saved on this device. The sandbox did not take it. Nothing was charged.');
+        ctx.render();
+      }).catch(function () {
+        ctx.toast('ok', 'Saved on this device. The sandbox did not take it. Nothing was charged.');
+        ctx.render();
       });
       return true;
     }
@@ -618,6 +989,11 @@
 
   return {
     feePanel: feePanel,
+    taxPanel: taxPanel,
+    taxReportHtml: taxReportHtml,
+    taxReportWindow: taxReportWindow,
+    taxOf: taxOf,
+    parseTaxPercent: parseTaxPercent,
     askHtml: askHtml,
     feedHtml: feedHtml,
     page: page,

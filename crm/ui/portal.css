@@ -1769,6 +1769,30 @@ body[data-app="staff"] .action-row .big { width: auto; flex: 1 1 148px; margin-t
 .fee-matrix { display: grid; gap: 8px; margin: 12px 0; }
 .fee-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 12px; }
 .fee-row .meta { display: block; }
+.tax-panel { background: #fff; }
+.tax-schools { flex-wrap: wrap; overflow: visible; margin: 8px 0 4px; }
+.tax-grid { grid-template-columns: minmax(0, 220px); }
+.tax-status { min-height: 1.2em; margin: 8px 0 0; }
+.fee-panel .big, .tax-panel .big, .tax-report .big { min-height: 44px; }
+.fee-row .chip, .tax-schools .chip, .tax-presets .chip { min-height: 44px; }
+.tax-report { background: #fff; }
+.tax-presets { flex-wrap: wrap; overflow: visible; margin: 8px 0; }
+.tax-report-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.tax-report-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.tax-report-actions .big { width: auto; }
+.tax-report-tiles { margin: 12px 0; }
+.tax-report-tablewrap { overflow-x: auto; }
+.tax-report-table { width: 100%; border-collapse: collapse; background: #fff; }
+.tax-report-table th, .tax-report-table td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); }
+.tax-report-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.tax-source-row td { padding-top: 0; border-bottom: 1px solid var(--line); }
+.tax-school-cards { display: none; gap: 10px; }
+.tax-school-card p { display: flex; justify-content: space-between; gap: 12px; margin: 6px 0; }
+.tax-report-filters select, .tax-report-filters input { min-height: 44px; }
+@media (max-width: 767px) {
+  .tax-report-tablewrap { display: none; }
+  .tax-school-cards { display: grid; }
+}
 .ref-board { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 12px; }
 .ref-col { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 10px; }
 .ref-col h2 { margin-top: 0; }
@@ -1777,7 +1801,7 @@ body[data-app="staff"] .action-row .big { width: auto; flex: 1 1 148px; margin-t
 .kanban-card { background: var(--paper); border-radius: 12px; padding: 10px; margin: 8px 0; }
 .kanban-card .big { margin-top: 8px; }
 @media (max-width: 900px) {
-  .feed-grid, .fee-pair, .fee-grid, .kanban { grid-template-columns: 1fr; }
+  .feed-grid, .fee-pair, .fee-grid, .tax-grid, .tax-report-filters, .kanban { grid-template-columns: 1fr; }
 }
 
 .event-strip, .attn { margin: 0 0 14px; min-width: 0; }

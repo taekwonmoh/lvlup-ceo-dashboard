@@ -709,6 +709,8 @@
     if (window.CrmWaivers) window.CrmWaivers.mount(document);
     var homeOps = document.querySelector('.home-ops');
     if (homeOps) homeOps.addEventListener('toggle', function () { ui.homeOpsOpen = homeOps.open; });
+    var billingSettings = document.querySelector('.fin-settings');
+    if (billingSettings) billingSettings.addEventListener('toggle', function () { ui.billingSettingsOpen = billingSettings.open; });
     if (keepY != null) window.scrollTo(0, keepY);
     ui.holdScroll = false;
     if (window.CrmStudio) window.CrmStudio.placeQuick();
@@ -890,7 +892,7 @@
     if (ui.tab === 'shift') return myShift();
     if (ui.tab === 'money') {
       var mv = ui.moneyView || 'billing';
-      return moneyNav() + (mv === 'payroll' ? payrollView() : mv === 'transactions' ? transactionsView() : money());
+      return moneyNav() + (mv === 'payroll' ? payrollView() : mv === 'transactions' ? transactionsView() : mv === 'tax' ? (window.CrmGrowth && window.CrmGrowth.taxReportHtml ? window.CrmGrowth.taxReportHtml(studioCtx()) : money()) : money());
     }
     if (ui.tab === 'inbox') return inbox();
     if (ui.tab === 'pos' && window.CrmPosDesk) return window.CrmPosDesk.page(posCtx());
@@ -5059,13 +5061,15 @@
       fin.soldBy.map(function (row) {
         return '<div class="sold-row" role="row"><span data-label="Name">' + esc(row.name) + '</span><span data-label="Memberships">' + esc(row.memberships) + '</span><span class="tabular" data-label="Amount">' + esc(uiLib.money(row.cents)) + '</span></div>';
       }).join('') + '</div>';
-    var settings = '<details class="fin-settings"><summary><span>Billing settings</span><span class="meta">Fees · household discounts · QuickBooks · card campaign</span></summary>' +
+    var settings = '<details class="fin-settings"' + (ui.billingSettingsOpen ? ' open' : '') + '><summary><span>Billing settings</span><span class="meta">Fees · sales tax · household discounts · QuickBooks · card campaign</span></summary>' +
       '<div class="fin-settings-body">' +
       (window.CrmGrowth ? window.CrmGrowth.feePanel(studioCtx()) : '') +
+      (window.CrmGrowth && window.CrmGrowth.taxPanel ? window.CrmGrowth.taxPanel(studioCtx()) : '') +
       (window.CrmHousehold ? window.CrmHousehold.panel(studioCtx()) : '') +
       qboCard() +
       cardCampaignPanel() +
       '</div></details>';
+    var taxReport = window.CrmGrowth && window.CrmGrowth.taxReportHtml ? window.CrmGrowth.taxReportHtml(studioCtx()) : '';
     return '<h1>Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote +
       '<p class="lede">' + (liveDesk() ? ('Paid collections from imported payments. Scheduled and pending rows are not counted as collected. ' + (ui.chargesOn ? 'Live charging is on.' : 'Live charging stays parked.')) : 'Sign in with finance access to load the live summary. Nothing is charged.') + '</p>' +
       '<div class="note">' + esc((data && data.tuitionNote) || 'Belt testing is included with tuition.') + '</div>' +
@@ -5073,11 +5077,12 @@
       tiles +
       '<h2>Income by category</h2>' + categories +
       '<h2>Sold by</h2>' + soldBy +
-      settings;
+      settings +
+      taxReport;
   }
 
   function moneyNav() {
-    var items = [['billing', 'Billing'], ['transactions', 'Transactions'], ['payroll', 'Payroll']];
+    var items = [['billing', 'Billing'], ['transactions', 'Transactions'], ['tax', 'Sales tax'], ['payroll', 'Payroll']];
     return '<div class="chips hq-subnav" aria-label="Billing">' + items.map(function (it) {
       var on = (ui.moneyView || 'billing') === it[0];
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="money-view" data-view="' + it[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(it[1]) + '</button>';
@@ -9094,7 +9099,7 @@
     // --- Financials → Payroll (record / calc / export only; never pays) ---
     if (act === 'money-view') {
       var mvPick = el.getAttribute('data-view');
-      ui.moneyView = (mvPick === 'payroll' || mvPick === 'transactions') ? mvPick : 'billing';
+      ui.moneyView = (mvPick === 'payroll' || mvPick === 'transactions' || mvPick === 'tax') ? mvPick : 'billing';
       render();
       return;
     }
@@ -11130,6 +11135,13 @@
     }
     if (window.CrmHousehold && event.target.closest && event.target.closest('#hh-card')) {
       window.CrmHousehold.changed(event.target, studioCtx());
+      return;
+    }
+    if (event.target.id === 'tax-report-school') {
+      ui.taxReportSchool = event.target.value || 'all';
+      ui.taxReportKey = '';
+      ui.holdScroll = true;
+      render();
       return;
     }
     if (event.target.getAttribute('data-act') === 'pipe-move' && window.CrmGrowth) {

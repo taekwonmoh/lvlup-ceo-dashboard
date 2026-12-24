@@ -314,6 +314,7 @@ test('tax liability is finance-only (plain staff 403)', async () => {
 test('isAccountingPath matches only the two GET routes', () => {
   assert.equal(isAccountingPath('GET', ['v1', 'accounting', 'export']), true);
   assert.equal(isAccountingPath('GET', ['v1', 'accounting', 'tax-liability']), true);
+  assert.equal(isAccountingPath('GET', ['v1', 'accounting', 'sales-tax-report']), true);
   assert.equal(isAccountingPath('POST', ['v1', 'accounting', 'export']), false);
   assert.equal(isAccountingPath('GET', ['v1', 'accounting']), false);
   assert.equal(isAccountingPath('GET', ['v1', 'accounting', 'other']), false);
