@@ -2,7 +2,7 @@
  * conversation per phone or email. A reply goes only to the address that wrote.
  * Shows live data only. When it cannot load, it says so instead of showing samples. */
 (function (root) {
-  var SEND_MAX = { sms: 480, email: 4000 };
+  function sendMax(channel) { return channel === 'email' ? 4000 : 480; }
   /** Any other status means it did not go out. */
   var STATUS = { failed: 'Failed', deferred: 'Waiting until morning', suppressed: 'Not sent, opted out' };
 
@@ -251,7 +251,7 @@
       return back + head + log + '<p class="compose-warn">' + (sms ? 'This phone opted out of texts by replying STOP. We can text again after they reply START.' : 'This email unsubscribed, so we cannot email it.') + '</p>';
     }
     var on = who.deliveryOn && ctx.canSend(who.channel);
-    return back + head + log + '<div class="family-compose"><label>Reply by ' + (sms ? 'text' : 'email') + '<textarea id="staff-draft" maxlength="' + SEND_MAX[who.channel] + '">' + esc(ctx.ui.draft || '') + '</textarea></label>' +
+    return back + head + log + '<div class="family-compose"><label>Reply by ' + (sms ? 'text' : 'email') + '<textarea id="staff-draft" maxlength="' + sendMax(who.channel) + '">' + esc(ctx.ui.draft || '') + '</textarea></label>' +
       ctx.tools('staff-draft') +
       '<button type="button" class="big primary" data-act="mc-send"' + (!on || st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Sending…' : (sms ? 'Send text' : 'Send email')) + '</button>' +
       '<p class="meta">' + (on ? 'Goes right away to ' + esc(show(who.address)) + ' only.' : (sms ? 'Texting' : 'Email') + ' is turned off on the live CRM. Nothing can be sent.') + '</p></div>';
