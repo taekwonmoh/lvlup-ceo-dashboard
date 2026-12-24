@@ -106,7 +106,7 @@ import { handleCardRescue, handlePublicCardRescue, isCardRescuePath, isPublicCar
 import { handleGeoStudents, isGeoStudentsPath } from '../../src/geo-students.ts';
 import { handleFunnel, isFunnelPath } from '../../src/conversion-funnel.ts';
 import { handleCalendarScan, isCalendarScanPath } from '../../src/automation-calendar-scan.ts';
-import { handleClassReminderScan, isClassReminderScanPath } from '../../src/class-reminders.ts';
+import { handleClassReminderScan, isClassReminderRunPath, isClassReminderScanPath } from '../../src/class-reminders.ts';
 import { handleFacebookLead, isFacebookLeadsPath } from '../../src/facebook-leads.ts';
 import { handleAdsIntake, handleAdsStaff, handleGoogleAdsWebhook, isAdsIntakePath, isAdsStaffPath, isGoogleAdsWebhookPath } from '../../src/ads-leads.ts';
 import { handleGymdeskImport, isGymdeskImportPath } from '../../src/gymdesk-import.ts';
@@ -1874,12 +1874,10 @@ export async function dispatchCrm(input: {
       });
       if (ads) return ads;
     }
-    // Pre-class reminder scan: a READ-ONLY preview of which booked members would get a
-    // reminder before an upcoming class (the class_reminder automation feed). Staff/admin,
-    // school-scoped. Enrolls nothing, delivers nothing — delivery stays gated on the
-    // engine's run path (AUTOMATION_DELIVERY_ENABLED).
-    if (isClassReminderScanPath(method, parts)) {
-      return await handleClassReminderScan({ actor, search: url.searchParams, pool: pool as unknown as SqlPool, env });
+    // Class reminders. GET lists who would be reminded and sends nothing. POST sends,
+    // and only when the scheduled-sending switch in the database is on (off by default).
+    if (isClassReminderScanPath(method, parts) || isClassReminderRunPath(method, parts)) {
+      return await handleClassReminderScan({ method, actor, search: url.searchParams, pool: pool as unknown as SqlPool, env });
     }
     // Conversion funnel: a READ-ONLY lead → trial → member report. Staff/admin, school-
     // scoped. Nothing to gate — it writes nothing and reads only data staff already see.

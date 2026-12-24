@@ -332,6 +332,9 @@ function maskingLog(inner: OutboundLog, masked: string): OutboundLog {
     markSent: (id, providerMessageId) => inner.markSent(id, providerMessageId),
     markFailed: (id, reason) => inner.markFailed(id, reason),
     markDropped: (id) => inner.markDropped(id),
+    markSuppressed: (id) => inner.markSuppressed(id),
+    claim: (id) => inner.claim(id),
+    expire: (beforeIso) => inner.expire(beforeIso),
     async insert(entry) {
       // A deferred row keeps the recipient in its service-role payload so the
       // morning flush can still deliver. The masked column is what a log view shows.

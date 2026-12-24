@@ -38,7 +38,7 @@ import {
 } from './dunning-run.ts';
 import { reportDunning } from './monitoring.ts';
 import { fireDryRun, toE164 } from './automation-run.ts';
-import { noticeDeps, sendMemberNotice } from './member-notices.ts';
+import { memberNoticeContact, noticeDepsFor, sendMemberNotice } from './member-notices.ts';
 import { isValidEmail } from './email-send.ts';
 import type { ChargeRunItem } from './recurring-billing.ts';
 import type { Queryable } from './payment-link.ts';
@@ -381,24 +381,15 @@ async function queueDunningNotices(
   const flags = env as { EMAIL_DELIVERY_ENABLED?: string; SMS_DELIVERY_ENABLED?: string } | undefined;
   if (!flags || !item.memberId) return;
   if (flags.EMAIL_DELIVERY_ENABLED !== '1' && flags.SMS_DELIVERY_ENABLED !== '1') return;
-  const contact = await client.query(
-    `select m.first_name, g.email, g.phone
-       from members m
-       left join guardian_families gf on gf.family_id = m.family_id
-       left join guardians g on g.id = gf.guardian_id
-      where m.id = $1
-      limit 1`,
-    [item.memberId],
-  );
-  const row = contact.rows[0] as { first_name?: string; email?: string; phone?: string } | undefined;
+  const row = await memberNoticeContact(client, item.memberId);
   const email = String(row?.email || '');
   const phone = toE164(row?.phone) || '';
-  const deps = noticeDeps(env as never);
+  const deps = noticeDepsFor(client, env as never);
   for (const rec of records) {
     if (rec.status === 'resolved') continue;
     const template = rec.attempt > 1 ? 'dunning_notice' as const : 'payment_failed' as const;
     const fields = {
-      memberName: String(row?.first_name || ''),
+      memberName: String(row?.memberName || ''),
       invoiceNumber: rec.invoiceNumber,
       amountCents: item.amountCents,
       on: rec.lastAttemptOn,

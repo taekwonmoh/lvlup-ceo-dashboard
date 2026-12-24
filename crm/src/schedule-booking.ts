@@ -10,12 +10,12 @@ import { classBookingRequiresPaymentMethod, enforceRegistration } from './regist
 import { assertStaff, canSeeLocation } from './auth.ts';
 import { billingAnchor, membershipCadence, stepCadence, type Cadence } from './billing.ts';
 import { SCHEDULE_VIEWS, scheduleRange, type ScheduleView } from './class-calendar.ts';
-import { asDay, chicagoToday } from './dates.ts';
+import { asDay, chicagoToday, chicagoWhen } from './dates.ts';
 import { attendanceCountsFor, programsCredited, sessionSeatCapacity } from './eligibility.ts';
 import { isLocationId } from './automations.ts';
 import { parseHomeSchool, SCHOOL_LIST } from './school-scope.ts';
 import { fireDryRun, toE164 } from './automation-run.ts';
-import { noticeDeps, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
+import { memberNoticeContact, noticeDepsFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
 import { isValidEmail } from './email-send.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
@@ -256,7 +256,7 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
   try {
     const created = await withTx(pool, async client => {
       const session = await client.query(
-        `select id, location_id, capacity, waitlist_capacity, status, starts_at from class_sessions where id = $1`,
+        `select id, location_id, capacity, waitlist_capacity, status, starts_at, title from class_sessions where id = $1 for update`,
         [sessionId],
       );
       if (!session.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
@@ -304,7 +304,7 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
         await client.query(`update leads set pipeline_status = 'trial_booked' where id = $1`, [leadId]);
         saved.push({ id: row.rows[0].id, status: row.rows[0].status, memberId: null, leadId: row.rows[0].lead_id });
       }
-      return { status: 201 as const, body: { bookings: saved, sent: false as boolean, sessionId, school, startsAt: String(session.rows[0].starts_at || ''), title: '' } };
+      return { status: 201 as const, body: { bookings: saved, sent: false as boolean, sessionId, school, startsAt: new Date(session.rows[0].starts_at).toISOString(), title: String(session.rows[0].title || '') } };
     });
     const mail = env?.EMAIL_DELIVERY_ENABLED === '1';
     const text = env?.SMS_DELIVERY_ENABLED === '1';
@@ -325,7 +325,7 @@ async function confirmNewBookings(
   env: NoticeEnv | undefined,
   created: { bookings: Array<{ id: string; status: string; memberId: string | null; leadId: string | null }>; school: string; startsAt: string; title: string },
 ): Promise<number> {
-  const deps = noticeDeps(env);
+  const deps = noticeDepsFor(pool, env);
   let sent = 0;
   for (const booking of created.bookings) {
     if (booking.status !== 'booked') continue;
@@ -335,20 +335,11 @@ async function confirmNewBookings(
     let memberName = '';
     let guardianName = '';
     if (booking.memberId) {
-      const contact = await pool.query(
-        `select m.first_name, g.email, g.phone
-           from members m
-           left join guardian_families gf on gf.family_id = m.family_id
-           left join guardians g on g.id = gf.guardian_id
-          where m.id = $1
-          limit 1`,
-        [booking.memberId],
-      );
-      const row = contact.rows[0] as { first_name?: string; email?: string; phone?: string } | undefined;
-      email = String(row?.email || '');
-      phone = toE164(row?.phone) || '';
-      memberName = String(row?.first_name || '');
-      guardianName = memberName;
+      const contact = await memberNoticeContact(pool, booking.memberId);
+      email = contact?.email || '';
+      phone = toE164(contact?.phone) || '';
+      memberName = contact?.memberName || '';
+      guardianName = contact?.guardianName || '';
     } else if (booking.leadId) {
       const contact = await pool.query(`select email, phone, guardian_name, child_name from leads where id = $1`, [booking.leadId]);
       const row = contact.rows[0] as { email?: string; phone?: string; guardian_name?: string; child_name?: string } | undefined;
@@ -361,7 +352,7 @@ async function confirmNewBookings(
       memberName,
       guardianName,
       className: created.title || (trial ? 'Trial' : 'Class'),
-      whenLabel: created.startsAt,
+      whenLabel: chicagoWhen(created.startsAt),
     };
     const template = trial ? 'trial_confirmation' as const : 'booking_confirmation' as const;
     if (env?.EMAIL_DELIVERY_ENABLED === '1' && isValidEmail(email)) {

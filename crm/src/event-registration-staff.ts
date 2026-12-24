@@ -41,8 +41,10 @@ import {
   type Buyer,
 } from './events-public.ts';
 import { chicagoToday, schoolLabel } from './event-links.ts';
+import { dayLabel } from './dates.ts';
 import { deliverOutbound, outboundIdempotencyKey, type OutboundEnv } from './outbound.ts';
 import { dbOutboundLog } from './outbound-log.ts';
+import { isSuppressed } from './message-suppressions.ts';
 import { resendSender } from './email-resend.ts';
 import { schoolSender } from './school-senders.ts';
 
@@ -815,11 +817,12 @@ async function queueMoveNotice(pool: SqlPool, env: EventRegistrationEnv | undefi
       fields: {
         schoolName: schoolLabel(locationId),
         className: plan.toEventName,
-        whenLabel: plan.startsOn || '',
+        whenLabel: dayLabel(plan.startsOn),
       },
     }, {
       ...(key ? { emailSender: resendSender({ apiKey: key }) } : {}),
       log: dbOutboundLog(pool),
+      checkSuppressed: (channel, address) => isSuppressed(pool, channel, address),
     });
     return { sent: delivered.sent, status: delivered.status, reason: delivered.reason };
   } catch {

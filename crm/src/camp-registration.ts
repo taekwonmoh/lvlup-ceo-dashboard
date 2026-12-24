@@ -50,7 +50,8 @@ import {
   type TransactionalDeps,
   type TransactionalOutcome,
 } from './transactional.ts';
-import { noticeDeps, sendMemberNotice } from './member-notices.ts';
+import { dayLabel } from './dates.ts';
+import { noticeDepsFor, sendMemberNotice } from './member-notices.ts';
 
 /** The env the gated completion reads. The gate is off (`!== '1'`) by default. */
 export type CampRegistrationEnv = {
@@ -658,6 +659,16 @@ export async function deliverRegistrationReceipt(
 // Step 4 — complete. GATED. Preview / no-charge: records a payment intent only.
 // ---------------------------------------------------------------------------
 
+/** "Mon, Jun 15 to Fri, Jun 19" for each camp week on the registration. */
+function campDates(loaded: LoadedRegistration): string {
+  const spans = loaded.items.map(item => {
+    const from = dayLabel(item.starts_on);
+    const to = dayLabel(item.ends_on);
+    return to && to !== from ? `${from} to ${to}` : from;
+  });
+  return [...new Set(spans)].filter(Boolean).join('; ');
+}
+
 /**
  * Complete a registration. GATED by `CAMP_REGISTRATION_ENABLED`:
  *   - OFF (default) ⇒ `{disabled:true}`, writes nothing, cannot charge.
@@ -698,7 +709,7 @@ export async function completeRegistration(
     loaded.reg.payment_status = 'preview_authorized';
   }
 
-  const on = /^\d{4}-\d{2}-\d{2}$/.test(String(opts.on || '')) ? String(opts.on) : new Date().toISOString().slice(0, 10);
+  const on = /^\d{4}-\d{2}-\d{2}$/.test(String(opts.on || '')) ? String(opts.on) : chicagoToday();
   const deliveryEnabled = env?.AUTOMATION_DELIVERY_ENABLED === '1';
   let confirmationSent = false;
   const mailOn = (env as { EMAIL_DELIVERY_ENABLED?: string } | null | undefined)?.EMAIL_DELIVERY_ENABLED === '1';
@@ -710,14 +721,14 @@ export async function completeRegistration(
         locationId: String(loaded.reg.location_id),
         to: loaded.reg.contact_email,
         entityId: String(loaded.reg.reg_key),
-        occurrence: on,
+        occurrence: 'confirmed',
         fields: {
           guardianName: String(loaded.reg.contact_name || ''),
-          memberName: String(loaded.reg.contact_name || ''),
-          className: 'Camp',
-          whenLabel: on,
+          memberName: [...new Set(loaded.items.map(item => item.child_name))].filter(Boolean).join(', '),
+          className: [...new Set(loaded.items.map(item => item.week_label))].filter(Boolean).join(', ') || 'camp',
+          whenLabel: campDates(loaded),
         },
-      }, noticeDeps(env as never));
+      }, noticeDepsFor(pool, env as never));
       confirmationSent = notice.sent;
     } catch {
       confirmationSent = false;
