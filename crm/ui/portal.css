@@ -4350,3 +4350,9 @@ body[data-app="staff"] .pos-inv-item { display: flex; align-items: center; gap: 
 .pl-sheet label.pl-check,
 .pl-check { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; min-height: 44px; }
 .pl-check input { width: auto; }
+
+/* Record a cash/check payment (member Payments panel). Tokens only. */
+.mp-card .mp-tender { display: flex; gap: 8px; margin: 2px 0 10px; }
+.mp-card .mp-tender .chip { flex: 1; justify-content: center; }
+.mp-card .mp-note { display: block; margin-top: 8px; }
+.mp-card .mp-note input { width: 100%; }

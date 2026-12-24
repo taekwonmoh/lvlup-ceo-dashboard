@@ -327,6 +327,9 @@
     planTotal: '',       // builder input: dollars
     planCount: 3,
     planCadence: 'monthly',
+    // Record a cash/check payment (money taken in person). Record-only, never charges.
+    mpForm: { method: 'cash', amount: '', category: 'tuition', checkNo: '', note: '' },
+    mpBusy: false,
     planPreview: null,   // last computed schedule (client-side), for display
     // Student map (People → Map). Read-only aggregation of where members live, by postal.
     // Live: GET /v1/geo/students (counts only, no addresses). Preview: synthesized from
@@ -2800,7 +2803,37 @@
       : '';
 
     var cad = [['monthly', 'Monthly'], ['biweekly', 'Every 2 weeks'], ['weekly', 'Weekly']];
-    return '<h2>Payments</h2>' +
+
+    // Record a cash/check payment — money taken in person. Record-only (never
+    // charges a card); posts to /v1/pos/manual-payment and shows up in Financials,
+    // Vital Stats, and this member's history. Gated off (MANUAL_PAYMENTS_ENABLED=0).
+    var mp = ui.mpForm || {};
+    var mpCheck = mp.method === 'check';
+    var catGroups = [
+      ['LVLUP', [['tuition', 'Tuition'], ['events', 'Events'], ['tournaments', 'Tournaments'], ['retail', 'Retail / Pro Shop'], ['private_lessons', 'Private Lessons'], ['lvlup_parties', 'Birthday Parties']]],
+      ['Go Ninja', [['gn_classes', 'Classes'], ['gn_after_school', 'After School'], ['gn_summer_camp', 'Summer Camp'], ['gn_events', 'Events'], ['gn_parties', 'Birthday Parties'], ['gn_retail', 'Retail']]],
+    ];
+    var catOptions = catGroups.map(function (g) {
+      return '<optgroup label="' + esc(g[0]) + '">' + g[1].map(function (c) {
+        return '<option value="' + c[0] + '"' + (mp.category === c[0] ? ' selected' : '') + '>' + esc(c[1]) + '</option>';
+      }).join('') + '</optgroup>';
+    }).join('');
+    var recordCard = '<div class="card mp-card"><div class="meta">Record a cash or check payment</div>' +
+      '<div class="mp-tender">' +
+      '<button type="button" class="chip' + (!mpCheck ? ' on' : '') + '" data-act="mp-method" data-method="cash" aria-pressed="' + (!mpCheck) + '">Cash</button>' +
+      '<button type="button" class="chip' + (mpCheck ? ' on' : '') + '" data-act="mp-method" data-method="check" aria-pressed="' + mpCheck + '">Check</button>' +
+      '</div>' +
+      '<div class="plan-fields">' +
+      '<label>Amount $<input id="mp-amount" inputmode="decimal" value="' + esc(mp.amount || '') + '" data-act="mp-field" data-field="amount"></label>' +
+      '<label>Goes to<select id="mp-category" data-act="mp-field" data-field="category">' + catOptions + '</select></label>' +
+      (mpCheck ? '<label>Check #<input id="mp-checkno" value="' + esc(mp.checkNo || '') + '" data-act="mp-field" data-field="checkNo"></label>' : '') +
+      '</div>' +
+      '<label class="mp-note">Note<input id="mp-note" value="' + esc(mp.note || '') + '" data-act="mp-field" data-field="note" placeholder="Optional — what it was for"></label>' +
+      '<button type="button" class="big primary" data-act="mp-record" data-id="' + esc(who.id) + '"' + (ui.mpBusy ? ' disabled' : '') + '>Record payment</button>' +
+      '<p class="meta">Money taken in person. It is recorded as income (it shows in Financials and Vital Stats) and never charges a card. ' +
+      (payLive(who.id) ? '' : 'Live-data only here. ') + 'Gated off (<code>MANUAL_PAYMENTS_ENABLED=0</code>).</p></div>';
+
+    return '<h2>Payments</h2>' + recordCard +
       '<div class="card"><div class="meta">Cards on file</div>' + cardList +
       '<button type="button" class="big" data-act="pm-add" data-id="' + esc(who.id) + '"' + (ui.payBusy ? ' disabled' : '') + '>Add a card on file</button>' +
       '<p class="meta">A card is stored at the processor; only its token is kept here. Gated off (<code>CARD_ON_FILE_ENABLED=0</code>).</p></div>' +
@@ -2827,6 +2860,41 @@
       if (res.ok && res.body && res.body.disabled) toast('ok', 'Cards on file are gated off (CARD_ON_FILE_ENABLED=0). Nothing was saved.');
       else if (res.ok && res.body && res.body.method) { ui.pmLoaded[who.id] = false; toast('ok', 'Card on file added.'); }
       else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not add a card.');
+      render();
+    });
+  }
+  function recordManualPayment(who) {
+    if (!who || !who.id || ui.mpBusy) return;
+    var mp = ui.mpForm || {};
+    var amountCents = Math.round((parseFloat(mp.amount) || 0) * 100);
+    if (!(amountCents > 0)) { toast('bad', 'Enter an amount greater than zero.'); return; }
+    var method = mp.method === 'check' ? 'check' : 'cash';
+    if (!payLive(who.id)) {
+      toast('ok', 'Recording a cash/check payment is live-data only (preview is read-only here).');
+      return;
+    }
+    ui.mpBusy = true; render();
+    uiLib.api('/v1/pos/manual-payment', {
+      method: 'POST',
+      body: {
+        method: method,
+        memberId: who.id,
+        checkNumber: method === 'check' ? (mp.checkNo || '') : '',
+        note: mp.note || '',
+        lineItems: [{ category: mp.category || 'tuition', amountCents: amountCents, description: mp.note || '' }],
+      },
+    }).then(function (res) {
+      ui.mpBusy = false;
+      var b = res && res.body;
+      if (res.ok && b && b.disabled) {
+        toast('ok', 'Gated off (MANUAL_PAYMENTS_ENABLED=0). Nothing was recorded — this is where a cash or check payment will post.');
+      } else if (res.ok && b && b.persisted) {
+        ui.mpForm = { method: method, amount: '', category: mp.category || 'tuition', checkNo: '', note: '' };
+        loadMemberDesk(who); // refetch the ledger so the new payment shows in history
+        toast('ok', (method === 'check' ? 'Check' : 'Cash') + ' payment of ' + uiLib.money(amountCents) + ' recorded.');
+      } else {
+        toast('bad', (b && b.error && b.error.message) || 'Could not record the payment.');
+      }
       render();
     });
   }
@@ -9206,6 +9274,8 @@
     if (act === 'pm-remove') { ui.holdScroll = true; removeCardOnFile(el.getAttribute('data-id'), ui.drawer); return; }
     if (act === 'pm-default') { ui.holdScroll = true; defaultCardOnFile(el.getAttribute('data-id'), ui.drawer); return; }
     if (act === 'plan-save') { ui.holdScroll = true; savePaymentPlan(findPerson(el.getAttribute('data-id'))); return; }
+    if (act === 'mp-method') { ui.mpForm = ui.mpForm || {}; ui.mpForm.method = el.getAttribute('data-method') === 'check' ? 'check' : 'cash'; ui.holdScroll = true; render(); return; }
+    if (act === 'mp-record') { ui.holdScroll = true; recordManualPayment(findPerson(el.getAttribute('data-id'))); return; }
     if (act === 'cc-issue') { ui.holdScroll = true; issueCardCampaign(); return; }
     if (act === 'gd-sample') { ui.gdImportText = GD_IMPORT_SAMPLE; ui.gdImportPreview = null; ui.gdImportError = ''; ui.holdScroll = true; render(); return; }
     if (act === 'gd-preview') { ui.holdScroll = true; gdImportPreviewRun(); return; }
@@ -10892,6 +10962,7 @@
       return;
     }
     if (event.target.id === 'gd-import') ui.gdImportText = event.target.value;
+    if (event.target.getAttribute && event.target.getAttribute('data-act') === 'mp-field') { ui.mpForm = ui.mpForm || {}; ui.mpForm[event.target.getAttribute('data-field')] = event.target.value; return; }
     if (event.target.getAttribute && event.target.getAttribute('data-act') === 'ct-field') { ui.contentForm[event.target.getAttribute('data-field')] = event.target.value; return; }
     if (event.target.getAttribute && event.target.getAttribute('data-act') === 'bt-field') { ui.btForm[event.target.getAttribute('data-field')] = event.target.value; return; }
     if (event.target.getAttribute && event.target.getAttribute('data-act') === 'sn-field') { ui.senseiForm = ui.senseiForm || {}; ui.senseiForm[event.target.getAttribute('data-field')] = event.target.type === 'checkbox' ? event.target.checked : event.target.value; return; }

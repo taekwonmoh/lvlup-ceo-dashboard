@@ -1,0 +1,210 @@
+/**
+ * Record a cash/check payment — money received in person, recorded in the CRM.
+ * Proves: the path matcher claims only /v1/pos/manual-payment(s); staff guard
+ * (null → 401, member → 403); method must be cash/check; a card payload is refused;
+ * a walk-in needs a school; a past date marks source 'backfill', today marks 'pos',
+ * a future date is refused; multi-line total + by-category breakdown; the
+ * MANUAL_PAYMENTS_ENABLED gate drafts-only while off and inserts one row per line
+ * while on (member → family_id resolved, walk-in → null); and every response is
+ * charged:false. No processor, no card — this never charges.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  isManualPaymentPath,
+  buildManualPaymentDraft,
+  manualPaymentsEnabled,
+  handleManualPayment,
+  persistManualPayment,
+  type ManualPaymentBody,
+} from '../src/manual-payment.ts';
+import { CrmError } from '../src/errors.ts';
+import type { Actor } from '../src/auth.ts';
+import type { SqlPool } from '../src/query.ts';
+
+function actor(role: Actor['role']): Actor {
+  return { role, email: role + '@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: false, exp: 9999999999 };
+}
+
+const MEMBER_UUID = '11111111-1111-4111-8111-111111111111';
+const FAMILY_UUID = '22222222-2222-4222-8222-222222222222';
+const REF_UUID = '33333333-3333-4333-8333-333333333333';
+const TODAY = '2026-12-24';
+
+function body(over: Partial<ManualPaymentBody> = {}): ManualPaymentBody {
+  return {
+    method: 'cash',
+    memberId: MEMBER_UUID,
+    locationId: 'waunakee',
+    lineItems: [{ category: 'tuition', description: 'December', amountCents: 12000 }],
+    ...over,
+  };
+}
+
+/** A fake pool that records inserts and answers the member + uuid lookups. */
+function fakePool(opts: { member?: { locationId: string; familyId: string | null } | null } = {}): {
+  pool: SqlPool;
+  inserts: Array<unknown[]>;
+} {
+  const inserts: Array<unknown[]> = [];
+  const query = async (sql: string, params: unknown[] = []) => {
+    const q = sql.replace(/\s+/g, ' ').trim();
+    if (q.includes('from members')) {
+      if (opts.member === null) return { rows: [], rowCount: 0 };
+      const m = opts.member ?? { locationId: 'waunakee', familyId: FAMILY_UUID };
+      return { rows: [{ location_id: m.locationId, family_id: m.familyId }], rowCount: 1 };
+    }
+    if (q.includes('gen_random_uuid')) return { rows: [{ ref: REF_UUID }], rowCount: 1 };
+    if (q.startsWith('insert into manual_payments')) {
+      inserts.push(params);
+      return { rows: [], rowCount: 1 };
+    }
+    if (q.includes('from manual_payments')) return { rows: [], rowCount: 0 };
+    throw new Error('unexpected query: ' + q.slice(0, 80));
+  };
+  const pool = { query, connect: async () => pool } as unknown as SqlPool;
+  return { pool, inserts };
+}
+
+// --- path matcher -----------------------------------------------------------
+
+test('path matcher claims only the manual-payment routes', () => {
+  assert.equal(isManualPaymentPath('POST', ['v1', 'pos', 'manual-payment']), true);
+  assert.equal(isManualPaymentPath('GET', ['v1', 'pos', 'manual-payments']), true);
+  assert.equal(isManualPaymentPath('POST', ['v1', 'pos', 'charge']), false);
+  assert.equal(isManualPaymentPath('GET', ['v1', 'pos', 'categories']), false);
+  assert.equal(isManualPaymentPath('POST', ['v1', 'pos', 'manual-payment', 'x']), false);
+});
+
+// --- draft validation -------------------------------------------------------
+
+test('prices a single cash line and defaults to today → source pos', () => {
+  const d = buildManualPaymentDraft(body(), TODAY);
+  assert.equal(d.method, 'cash');
+  assert.equal(d.methodLabel, 'Cash');
+  assert.equal(d.totalCents, 12000);
+  assert.equal(d.paidOn, TODAY);
+  assert.equal(d.source, 'pos');
+  assert.equal(d.charged, false);
+  assert.deepEqual(d.byCategory, [{ category: 'tuition', label: 'Tuition', amountCents: 12000 }]);
+});
+
+test('check keeps its number; cash drops any number', () => {
+  const chk = buildManualPaymentDraft(body({ method: 'check', checkNumber: '  1042 ' }), TODAY);
+  assert.equal(chk.method, 'check');
+  assert.equal(chk.methodLabel, 'Check');
+  assert.equal(chk.checkNumber, '1042');
+  const cash = buildManualPaymentDraft(body({ method: 'cash', checkNumber: '1042' }), TODAY);
+  assert.equal(cash.checkNumber, '');
+});
+
+test('a past date is a backfill; a future date is refused', () => {
+  const back = buildManualPaymentDraft(body({ paidOn: '2026-11-01' }), TODAY);
+  assert.equal(back.source, 'backfill');
+  assert.equal(back.paidOn, '2026-11-01');
+  assert.throws(() => buildManualPaymentDraft(body({ paidOn: '2027-01-01' }), TODAY), (e: unknown) => e instanceof CrmError && e.code === 'future_date');
+});
+
+test('a walk-in needs a school; a member does not', () => {
+  const walkin = buildManualPaymentDraft(body({ memberId: '', locationId: 'eastmad' }), TODAY);
+  assert.equal(walkin.memberId, null);
+  assert.equal(walkin.locationId, 'eastmad');
+  assert.throws(() => buildManualPaymentDraft(body({ memberId: '', locationId: '' }), TODAY), (e: unknown) => e instanceof CrmError && e.code === 'location_required');
+});
+
+test('multi-line total and per-category breakdown', () => {
+  const d = buildManualPaymentDraft(body({
+    lineItems: [
+      { category: 'tuition', amountCents: 10000 },
+      { category: 'retail', amountCents: 2500, qty: 2 },
+      { category: 'tuition', amountCents: 500 },
+    ],
+  }), TODAY);
+  assert.equal(d.totalCents, 10000 + 5000 + 500);
+  const tuition = d.byCategory.find(c => c.category === 'tuition');
+  const retail = d.byCategory.find(c => c.category === 'retail');
+  assert.equal(tuition?.amountCents, 10500);
+  assert.equal(retail?.amountCents, 5000);
+});
+
+test('rejects a bad method, a card payload, no lines, a bad category', () => {
+  assert.throws(() => buildManualPaymentDraft(body({ method: 'card' }), TODAY), (e: unknown) => e instanceof CrmError && e.code === 'bad_method');
+  const pan = ['4111', '1111', '1111', '1111'].join(' ');
+  assert.throws(() => buildManualPaymentDraft(body({ note: pan }), TODAY), (e: unknown) => e instanceof CrmError && e.code === 'card_not_allowed');
+  assert.throws(() => buildManualPaymentDraft(body({ lineItems: [] }), TODAY), (e: unknown) => e instanceof CrmError && e.code === 'no_lines');
+  assert.throws(() => buildManualPaymentDraft(body({ lineItems: [{ category: 'nope', amountCents: 100 }] }), TODAY), (e: unknown) => e instanceof CrmError && e.code === 'bad_category');
+});
+
+// --- handler + gate ---------------------------------------------------------
+
+test('null actor → 401, member role → 403', async () => {
+  const { pool } = fakePool();
+  await assert.rejects(
+    handleManualPayment({ method: 'POST', parts: ['v1', 'pos', 'manual-payment'], search: new URLSearchParams(), actor: null, body: body() as Record<string, unknown>, pool, env: {} }),
+    (e: unknown) => e instanceof CrmError && e.status === 401,
+  );
+  await assert.rejects(
+    handleManualPayment({ method: 'POST', parts: ['v1', 'pos', 'manual-payment'], search: new URLSearchParams(), actor: actor('member'), body: body() as Record<string, unknown>, pool, env: {} }),
+    (e: unknown) => e instanceof CrmError && e.status === 403,
+  );
+});
+
+test('gate OFF: a draft, persisted:false, charged:false, no inserts', async () => {
+  assert.equal(manualPaymentsEnabled({}), false);
+  const { pool, inserts } = fakePool();
+  const res = await handleManualPayment({
+    method: 'POST', parts: ['v1', 'pos', 'manual-payment'], search: new URLSearchParams(),
+    actor: actor('staff'), body: body() as Record<string, unknown>, pool, env: { MANUAL_PAYMENTS_ENABLED: '0' },
+  });
+  assert.equal(res.status, 200);
+  const b = res.body as Record<string, unknown>;
+  assert.equal(b.persisted, false);
+  assert.equal(b.charged, false);
+  assert.equal(b.disabled, true);
+  assert.equal(inserts.length, 0);
+});
+
+test('gate ON member: inserts one row per line, resolves family_id, charged:false', async () => {
+  assert.equal(manualPaymentsEnabled({ MANUAL_PAYMENTS_ENABLED: '1' }), true);
+  const { pool, inserts } = fakePool({ member: { locationId: 'waunakee', familyId: FAMILY_UUID } });
+  const res = await handleManualPayment({
+    method: 'POST', parts: ['v1', 'pos', 'manual-payment'], search: new URLSearchParams(),
+    actor: actor('staff'),
+    body: body({ method: 'check', checkNumber: '1042', lineItems: [{ category: 'tuition', amountCents: 10000 }, { category: 'retail', amountCents: 3000 }] }) as Record<string, unknown>,
+    pool, env: { MANUAL_PAYMENTS_ENABLED: '1' },
+  });
+  assert.equal(res.status, 201);
+  const b = res.body as Record<string, unknown>;
+  assert.equal(b.persisted, true);
+  assert.equal(b.charged, false);
+  assert.equal(b.rows, 2);
+  assert.equal(inserts.length, 2);
+  // params: [ref, location, member, family, paidOn, amount, kind, method, label, check, note, source, by]
+  assert.equal(inserts[0][0], REF_UUID);
+  assert.equal(inserts[0][3], FAMILY_UUID);
+  assert.equal(inserts[0][7], 'check');
+  assert.equal(inserts[0][9], '1042');
+});
+
+test('gate ON walk-in: inserts with null member/family', async () => {
+  const { pool, inserts } = fakePool();
+  await handleManualPayment({
+    method: 'POST', parts: ['v1', 'pos', 'manual-payment'], search: new URLSearchParams(),
+    actor: actor('admin'),
+    body: body({ memberId: '', locationId: 'eastmad' }) as Record<string, unknown>,
+    pool, env: { MANUAL_PAYMENTS_ENABLED: '1' },
+  });
+  assert.equal(inserts.length, 1);
+  assert.equal(inserts[0][1], 'eastmad'); // location
+  assert.equal(inserts[0][2], null);      // member
+  assert.equal(inserts[0][3], null);      // family
+});
+
+test('persist refuses a member that is not in the CRM', async () => {
+  const { pool } = fakePool({ member: null });
+  const draft = buildManualPaymentDraft(body(), TODAY);
+  await assert.rejects(
+    persistManualPayment(pool, draft, 'staff@example.test'),
+    (e: unknown) => e instanceof CrmError && e.status === 404,
+  );
+});

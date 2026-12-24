@@ -116,6 +116,7 @@ import { handleTestingEvents, isTestingEventsPath } from '../../src/belt-testing
 import { handleConciergeConfig, handleConciergeHandle, isConciergeConfigPath, isConciergeHandlePath } from '../../src/concierge.ts';
 import { handlePaymentMethods, handleInstallmentPlans, isPaymentMethodsPath, isInstallmentPlansPath } from '../../src/flexible-payments.ts';
 import { handlePosCharge, isPosChargePath } from '../../src/pos-charge.ts';
+import { handleManualPayment, isManualPaymentPath } from '../../src/manual-payment.ts';
 import { handleShopPromos, isShopPromosPath } from '../../src/shop-promos.ts';
 import { promoteFirstCheckinAnchor } from '../../src/first-checkin-anchor.ts';
 import { handleGrowth } from '../../src/growth-desk.ts';
@@ -166,6 +167,10 @@ export type CrmRuntimeEnv = {
   BILLING_CHARGES_ENABLED?: string;
   /** POS cart charge gate. A POS charge also needs BILLING_CHARGES_ENABLED. */
   POS_CHARGES_ENABLED?: string;
+  /** Recording a cash/check payment. Off ('0') returns a priced draft and writes
+   *  nothing. On records a manual_payments row. Record-only: never charges a card,
+   *  never calls a processor, and does NOT need BILLING_CHARGES_ENABLED. */
+  MANUAL_PAYMENTS_ENABLED?: string;
   /** One automatic retry this many days after a decline, then staff follow-up. Default 3d. */
   BILLING_DECLINE_RETRY_DELAY?: string;
   /** Configurable retries when PAYMENT_DUNNING_ENABLED is 1. Default 3,7. */
@@ -1870,6 +1875,21 @@ export async function dispatchCrm(input: {
         env,
         store: sqlClaimStore(pool as unknown as Queryable),
         followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
+      });
+    }
+    // Record a CASH or CHECK payment — money received in person. Record-only: no
+    // processor, no card, never a charge, so it does not need BILLING_CHARGES_ENABLED.
+    // POST /v1/pos/manual-payment is gated OFF by MANUAL_PAYMENTS_ENABLED (default
+    // '0') → it returns a priced draft and writes nothing. GET lists recorded ones.
+    if (isManualPaymentPath(method, parts)) {
+      return await handleManualPayment({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
       });
     }
     // Installment plans: split a total into scheduled future payments. Preview + list are
