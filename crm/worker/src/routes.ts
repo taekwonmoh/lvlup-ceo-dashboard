@@ -1921,9 +1921,8 @@ export async function dispatchCrm(input: {
     }
     // Point-of-sale "Create a charge" (staff, on a member profile): assemble a cart of
     // misc / event / item lines, each tagged with a revenue category, and get the priced
-    // draft back. GET /v1/pos/categories is an ungated read. POST /v1/pos/charge validates
-    // the cart; it NEVER charges a card and returns charged:false (disabled when
-    // POS_CHARGES_ENABLED is off, the shipped state).
+    // draft back. GET /v1/pos/categories is an ungated read. POST /v1/pos/charge charges a
+    // saved method only when POS_CHARGES_ENABLED and BILLING_CHARGES_ENABLED are both on.
     if (isPosChargePath(method, parts)) {
       return await handlePosCharge({
         method,
@@ -1931,6 +1930,7 @@ export async function dispatchCrm(input: {
         actor,
         body: method === 'GET' ? {} : await readJson(),
         env,
+        db: pool as unknown as Queryable,
         store: sqlClaimStore(pool as unknown as Queryable),
         followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });

@@ -20,6 +20,7 @@
  * The existing `runScheduledCharges` in recurring-billing.ts is the membership
  * charge engine. This module is the imported-schedule daily runner.
  */
+import { loadMerchantFee } from './pos-method.ts';
 import { attemptCharge, type ChargeEnv } from './charge-gate.ts';
 import { resolveChargeGateway } from './authorize.ts';
 import {
@@ -295,21 +296,7 @@ async function loadConfig(db: Queryable): Promise<RecurringConfig> {
 
 async function loadFee(db: Queryable, merchantLocationId: string): Promise<FeeConfig> {
   try {
-    const result = await db.query(
-      `select pass_through, card_fee_bps, card_fee_fixed_cents, ach_fee_bps, ach_fee_cents
-         from merchant_accounts
-        where location_id = $1`,
-      [merchantLocationId],
-    );
-    const row = result.rows[0];
-    if (!row) return { ...DEFAULT_PROCESSING_FEE };
-    return {
-      passThrough: row.pass_through !== false,
-      cardFeeBps: row.card_fee_bps == null ? DEFAULT_PROCESSING_FEE.cardFeeBps : int(row.card_fee_bps),
-      cardFeeFixedCents: int(row.card_fee_fixed_cents),
-      achFeeBps: row.ach_fee_bps == null ? DEFAULT_PROCESSING_FEE.achFeeBps : int(row.ach_fee_bps),
-      achFeeCents: int(row.ach_fee_cents),
-    };
+    return await loadMerchantFee(db, merchantLocationId);
   } catch {
     return { ...DEFAULT_PROCESSING_FEE };
   }

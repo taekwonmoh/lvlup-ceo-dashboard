@@ -1,0 +1,211 @@
+/**
+ * Ringing up a live sale. The server half charges a saved method it looked up itself. The
+ * register half takes the money first, then moves stock, and never says "nothing was
+ * charged" when a card may have been. Fake gateway and invented people only.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { handlePosCharge } from '../src/pos-charge.ts';
+import { memoryClaimStore } from '../src/gateway-claim.ts';
+import type { Actor } from '../src/auth.ts';
+
+const MEMBER = '00000000-0000-4000-8000-0000000000c1';
+const VISA = '00000000-0000-4000-8000-0000000000d1';
+const BANK = '00000000-0000-4000-8000-0000000000d2';
+const BOW = '00000000-0000-4000-8000-0000000000e1';
+const staff: Actor = { role: 'staff', email: 'desk@example.test', locationIds: ['waunakee'], familyIds: [], memberId: null, canFinance: false, exp: 9999999999 };
+const ENV = {
+  POS_CHARGES_ENABLED: '1', BILLING_CHARGES_ENABLED: '1', AUTHORIZENET_MODE: 'sandbox',
+  AUTHORIZENET_API_LOGIN_ID: 'sandbox-login', AUTHORIZENET_TRANSACTION_KEY: 'sandbox-transaction-key-123',
+  PAYMENT_DUNNING_ENABLED: '1',
+};
+const visa = { id: VISA, customer_profile_id: '910000020', payment_profile_id: '810000012', method_type: 'card', brand: 'Visa', last4: '1111', exp_month: 8, exp_year: 2099, is_default: true, shared: false };
+const bank = { ...visa, id: BANK, payment_profile_id: '810000013', method_type: 'bank', brand: null, last4: '6789', exp_month: null, exp_year: null, is_default: false };
+
+function database(methods: Record<string, unknown>[]) {
+  return {
+    async query(sql: string) {
+      if (/from members/.test(sql)) return { rows: [{ location_id: 'waunakee', family_id: '00000000-0000-4000-8000-0000000000a1' }], rowCount: 1 };
+      if (/from payment_profiles/.test(sql)) return { rows: methods, rowCount: methods.length };
+      return { rows: [], rowCount: 0 };
+    },
+  };
+}
+const reply = (transactionResponse: object, resultCode = 'Ok') => (async () => new Response(JSON.stringify({ transactionResponse, messages: { resultCode } }))) as unknown as typeof fetch;
+const approved = reply({ responseCode: '1', transId: '60000001' });
+
+function charge(over: Record<string, unknown> = {}, opts: { methods?: Record<string, unknown>[]; fetch?: typeof fetch; store?: ReturnType<typeof memoryClaimStore>; actor?: Actor } = {}) {
+  return handlePosCharge({
+    method: 'POST', parts: ['v1', 'pos', 'charge'], actor: opts.actor || staff, env: ENV,
+    db: database(opts.methods || [visa]), store: opts.store || memoryClaimStore(), fetch: opts.fetch || approved,
+    body: {
+      memberId: MEMBER, locationId: 'waunakee', paymentMethodId: VISA, idempotencyKey: 'pos-sale-0001', expectedTotalCents: 617,
+      lineItems: [{ kind: 'item', category: 'retail', description: 'Hair Bow', amountCents: 600 }], ...over,
+    },
+  }) as Promise<{ status: number; body: any }>;
+}
+
+test('a sale charges the saved card with its fee, and names the card', async () => {
+  const sent: string[] = [];
+  const watch = (async (_url: string, init: RequestInit) => { sent.push(String(init.body)); return (approved as any)(); }) as unknown as typeof fetch;
+  const res = await charge({ customerProfileId: '1', paymentProfileId: '2' }, { fetch: watch });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.charged, true);
+  assert.equal(res.body.methodLabel, 'Visa ending 1111');
+  assert.equal(res.body.priced.totalCents, 617);
+  assert.match(sent[0], /"6\.17"/);
+  assert.match(sent[0], /810000012/, 'the saved ids are used, not the ones in the request');
+  assert.equal((await charge({ paymentMethodId: BANK, expectedTotalCents: 605 }, { methods: [visa, bank] })).body.methodLabel, 'Bank account ending 6789');
+});
+
+test('nothing is charged for a method, total, card, or school that does not check out', async () => {
+  const never = (async () => { throw new Error('the gateway must not be called'); }) as unknown as typeof fetch;
+  const refused = (over: Record<string, unknown>, code: string, opts = {}) => assert.rejects(
+    () => charge(over, { fetch: never, ...opts }), (err: { code?: string }) => { assert.equal(err.code, code); return true; },
+  );
+  await refused({ paymentMethodId: BANK }, 'method_not_found');
+  await refused({ paymentMethodId: 'pm_visa_4242' }, 'method_not_found');
+  await refused({ expectedTotalCents: 600 }, 'total_changed');
+  await refused({ expectedTotalCents: undefined }, 'total_changed');
+  await refused({ idempotencyKey: undefined }, 'idempotency_required');
+  await refused({ locationId: 'verona' }, 'forbidden');
+  await refused({}, 'no_saved_method', { methods: [] });
+  await refused({}, 'card_expired', { methods: [{ ...visa, exp_year: 2020 }] });
+  await refused({ paymentMethodId: 'default' }, 'choose_method', { methods: [visa, { ...bank, is_default: true }] });
+});
+
+test('a decline is final, and an unclear answer is never called a decline or charged again', async () => {
+  const store = memoryClaimStore();
+  const declined = await charge({}, { store, fetch: reply({ responseCode: '2', errors: [{ errorCode: '2', errorText: 'This transaction has been declined.' }] }) });
+  assert.equal(declined.status, 402);
+  assert.match(declined.body.error.message, /Visa ending 1111 was not charged. This transaction has been declined/);
+  assert.equal(store.rows.get('pos-sale-0001')?.retryOn ?? null, null, 'no later retry');
+
+  const lost = memoryClaimStore();
+  let calls = 0;
+  const drop = (async () => { calls += 1; throw new Error('socket closed'); }) as unknown as typeof fetch;
+  for (let i = 0; i < 2; i += 1) {
+    const res = await charge({}, { store: lost, fetch: drop });
+    assert.equal(res.status, 502);
+    assert.equal(res.body.error.code, 'charge_unconfirmed');
+    assert.equal(res.body.charged, false);
+  }
+  assert.equal(calls, 1);
+});
+
+// ---- The register -----------------------------------------------------------------------
+
+type Call = { path: string; body?: any };
+function register(answer: (call: Call) => unknown, school = 'waunakee') {
+  const calls: Call[] = [];
+  const context: Record<string, any> = { CRM_LIVE_DESK: true, console, crypto: globalThis.crypto, Intl, Date, Promise };
+  context.globalThis = context;
+  context.window = context;
+  vm.createContext(context);
+  vm.runInContext(readFileSync(new URL('../ui/pos-desk.js', import.meta.url), 'utf8'), context);
+  const desk = context.CrmPosDesk;
+  const bow = { id: BOW, sku: 'hair-bow', name: 'Hair Bow', brand: 'lvlup', category: 'Accessories', priceCents: 600, stockQty: 5, locations: [{ locationId: 'waunakee', qty: 5 }], variants: [], gymdeskProductId: '77' };
+  const toasts: string[] = [];
+  const ctx = {
+    esc: (value: unknown) => String(value ?? ''), money: (cents: number) => '$' + (cents / 100).toFixed(2),
+    people: () => [{ id: MEMBER, first: 'Riley', last: 'Sample', school: 'waunakee' }],
+    schoolId: () => school, live: true, token: () => 'token', render() {}, toast: (_tone: string, text: string) => { toasts.push(text); },
+    api(path: string, opts?: { body?: unknown }) {
+      const call = { path, body: opts?.body };
+      if (path === '/v1/shop/inventory') return Promise.resolve({ ok: true, body: { items: [bow] } });
+      if (path.startsWith('/v1/payment-methods')) {
+        return Promise.resolve({ ok: true, body: { fee: { passThrough: true, cardFeeBps: 290, cardFeeFixedCents: 0, achFeeBps: 80, achFeeCents: 0 }, methods: [{ id: VISA, label: 'Visa ending 1111', methodType: 'card', expMonth: 8, expYear: 2099, isDefault: true }] } });
+      }
+      if (!/pos\/|adjust/.test(path)) return Promise.resolve({ ok: false, status: 404, body: {} });
+      calls.push(call);
+      return Promise.resolve(answer(call));
+    },
+  };
+  const tap = (act: string, id = '') => desk.handle(act, { getAttribute: (name: string) => (name === 'data-id' ? id : null) }, ctx);
+  const settle = async () => { for (let i = 0; i < 30; i += 1) await Promise.resolve(); return desk.page(ctx) as string; };
+  return { calls, toasts, tap, settle };
+}
+const paid = { ok: true, status: 200, body: { charged: true, methodLabel: 'Visa ending 1111', invoiceNumber: 'posabc', priced: { feeCents: 17 } } };
+
+async function ringUp(desk: ReturnType<typeof register>, pay: string) {
+  await desk.settle();
+  desk.tap('pos-add', BOW);
+  desk.tap('pos-member', MEMBER);
+  desk.tap('pos-pay', pay);
+  await desk.settle();
+  return desk.settle();
+}
+
+test('the register shows which card and the full total, charges it, then moves stock', async () => {
+  const desk = register(() => paid);
+  const before = await ringUp(desk, 'card');
+  assert.match(before, /Visa ending 1111/);
+  assert.match(before, /Expires 08\/99 · Default/);
+  assert.match(before, /Card processing fee \(2\.9%\)/);
+  assert.match(before, /Charge \$6\.17 to Visa ending 1111/);
+  desk.tap('pos-checkout');
+  desk.tap('pos-checkout');
+  const after = await desk.settle();
+  assert.deepEqual(desk.calls.map(call => call.path), ['/v1/pos/charge', '/v1/shop/inventory/adjust'], 'a second tap does nothing');
+  assert.match(desk.calls[0].body.idempotencyKey, /^pos-[0-9a-f-]{36}$/);
+  assert.equal(desk.calls[0].body.paymentMethodId, VISA);
+  assert.equal(desk.calls[0].body.expectedTotalCents, 617);
+  assert.match(after, /\$6\.17 charged to Visa ending 1111/);
+  assert.match(after, /Cart is empty/);
+  assert.doesNotMatch(after, /[Ss]andbox|[Pp]ractice|TEAM10|Nothing was charged/);
+});
+
+test('a charge that went through is never reported as not charged when stock fails', async () => {
+  const desk = register(call => (call.path === '/v1/pos/charge' ? paid : { ok: false, status: 409, body: {} }));
+  await ringUp(desk, 'card');
+  desk.tap('pos-checkout');
+  const html = await desk.settle();
+  assert.match(html, /charged to Visa ending 1111\. Stock did not update for Hair Bow/);
+  assert.match(html, /Cart is empty/);
+});
+
+test('a dropped connection keeps the same sale number, and a decline moves no stock', async () => {
+  let answer: unknown = { offline: true };
+  const desk = register(() => answer);
+  await ringUp(desk, 'card');
+  desk.tap('pos-checkout');
+  const unsure = await desk.settle();
+  assert.match(unsure, /may or may not have been charged/);
+  assert.match(unsure, /Start a new sale/);
+  desk.tap('pos-checkout');
+  await desk.settle();
+  assert.equal(desk.calls[0].body.idempotencyKey, desk.calls[1].body.idempotencyKey);
+
+  answer = { ok: false, status: 402, body: { charged: false, error: { message: 'Visa ending 1111 was not charged.' } } };
+  desk.tap('pos-checkout');
+  assert.match(await desk.settle(), /Hair Bow/);
+  desk.tap('pos-checkout');
+  await desk.settle();
+  assert.notEqual(desk.calls[2].body.idempotencyKey, desk.calls[3].body.idempotencyKey);
+  assert.equal(desk.calls.some(call => /adjust/.test(call.path)), false);
+});
+
+test('a cash sale is recorded as income before stock moves', async () => {
+  const desk = register(call => (/manual/.test(call.path) ? { ok: true, status: 200, body: { persisted: true, paymentRef: 'abcdef12-0000' } } : { ok: true, body: {} }));
+  assert.match(await ringUp(desk, 'cash'), /Record \$6\.00 cash/);
+  desk.tap('pos-checkout');
+  assert.match(await desk.settle(), /\$6\.00 cash recorded/);
+  assert.deepEqual(desk.calls.map(call => call.path), ['/v1/pos/manual-payment', '/v1/shop/inventory/adjust']);
+  const { method, memberId, locationId, note, lineItems } = desk.calls[0].body;
+  assert.deepEqual([method, memberId, locationId, note, lineItems[0].amountCents], ['cash', MEMBER, 'waunakee', 'Hair Bow', 600]);
+});
+
+test('a guest card sale and a sale with no school are stopped', async () => {
+  const desk = register(() => paid);
+  await ringUp(desk, 'card');
+  desk.tap('pos-guest');
+  desk.tap('pos-checkout');
+  assert.match(await desk.settle(), /Choose the member whose card/);
+  const everywhere = register(() => paid, 'all');
+  await ringUp(everywhere, 'cash');
+  everywhere.tap('pos-checkout');
+  assert.match(await everywhere.settle(), /Choose the school making the sale/);
+  assert.equal(desk.calls.length + everywhere.calls.length, 0);
+});

@@ -350,7 +350,18 @@ test('charging stays off until the flag is on, including POS and a one-off previ
   assert.equal((preview.body as { priced: { tuitionCents: number } }).priced.tuitionCents, 7000);
   assert.equal(calls.length, 0);
 
+  const member = '00000000-0000-4000-8000-0000000000c1';
+  const db = {
+    async query(sql: string) {
+      if (/from members/.test(sql)) return { rows: [{ location_id: 'waunakee', family_id: '00000000-0000-4000-8000-0000000000a1' }], rowCount: 1 };
+      if (/from payment_profiles/.test(sql)) {
+        return { rows: [{ id: '00000000-0000-4000-8000-0000000000d1', customer_profile_id: '910000020', payment_profile_id: '810000012', method_type: 'card', is_default: true, shared: false }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
   const pos = await handlePosCharge({
+    db,
     method: 'POST',
     parts: ['v1', 'pos', 'charge'],
     actor,
@@ -358,20 +369,18 @@ test('charging stays off until the flag is on, including POS and a one-off previ
     store,
     fetch: fetchImpl,
     body: {
-      memberId: 'sample-waunakee-0001',
+      memberId: member,
       locationId: 'waunakee',
-      paymentMethodId: 'pm_saved',
-      customerProfileId: '910000020',
-      paymentProfileId: '810000012',
+      paymentMethodId: 'default',
       idempotencyKey: 'pos-key-0001',
-      invoiceNumber: 'pos-1',
-      method: 'card',
+      expectedTotalCents: 2058,
       lineItems: [{ kind: 'misc', category: 'retail', description: 'Socks', amountCents: 2000 }],
     },
   });
   assert.equal((pos.body as { charged: boolean }).charged, true);
   assert.equal(calls.length, 1);
   const again = await handlePosCharge({
+    db,
     method: 'POST',
     parts: ['v1', 'pos', 'charge'],
     actor,
@@ -379,14 +388,11 @@ test('charging stays off until the flag is on, including POS and a one-off previ
     store,
     fetch: fetchImpl,
     body: {
-      memberId: 'sample-waunakee-0001',
+      memberId: member,
       locationId: 'waunakee',
-      paymentMethodId: 'pm_saved',
-      customerProfileId: '910000020',
-      paymentProfileId: '810000012',
+      paymentMethodId: 'default',
       idempotencyKey: 'pos-key-0001',
-      invoiceNumber: 'pos-1',
-      method: 'card',
+      expectedTotalCents: 2058,
       lineItems: [{ kind: 'misc', category: 'retail', description: 'Socks', amountCents: 2000 }],
     },
   });

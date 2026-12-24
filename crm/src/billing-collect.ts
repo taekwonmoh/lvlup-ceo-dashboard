@@ -66,7 +66,18 @@ export type CollectResult = {
   transactionId: string | null;
   outcome: 'preview' | 'charged' | 'replay' | 'in_flight' | 'failed' | 'awaiting_retry';
   retryOn: string | null;
+  /** The processor's words when the charge failed. */
+  failureMessage?: string | null;
+  /** True when no clear answer came back, so the card may have been charged. */
+  unconfirmed?: boolean;
 };
+
+/** No answer, an unreadable answer, or held for review: the money may still move. */
+export function chargeUnconfirmed(err: unknown): boolean {
+  if (!(err instanceof CrmError)) return true;
+  if (err.code === 'gateway_unreachable' || err.code === 'gateway_http_error' || err.code === 'gateway_bad_response') return true;
+  return String(err.details?.responseCode ?? '') === '4';
+}
 
 function isDecline(err: unknown): boolean {
   if (!(err instanceof CrmError)) return false;
@@ -187,6 +198,8 @@ export async function chargeStoredProfile(
   }
 
   const decline = isDecline(failure);
+  const failureMessage = failure instanceof Error ? failure.message : 'Charge was not approved.';
+  const unconfirmed = !decline && chargeUnconfirmed(failure);
   const retriesDone = claimedAsRetry ? decision.record.automaticRetries : 0;
   const plan = declinePlan({
     dunningEnabled: dunningOn,
@@ -205,7 +218,7 @@ export async function chargeStoredProfile(
       firstFailedOn: plan.anchor,
       transactionId: null,
     });
-    return { ...preview, submitted: true, needsStaff: true, staffReason: plan.reason, outcome: 'failed' };
+    return { ...preview, submitted: true, needsStaff: true, staffReason: plan.reason, outcome: 'failed', failureMessage };
   }
   if (decline && plan.action !== 'flag_staff') {
     const follow = plan;
@@ -259,11 +272,11 @@ export async function chargeStoredProfile(
   await deps.store.update(key, {
     status: 'declined',
     needsStaff: true,
-    staffReason: claimedAsRetry ? 'retry_exhausted' : 'charge_error',
+    staffReason: unconfirmed ? 'unconfirmed' : claimedAsRetry ? 'retry_exhausted' : 'charge_error',
     automaticRetries: claimedAsRetry ? 1 : 0,
     transactionId: null,
   });
-  return { ...preview, submitted: true, needsStaff: true, staffReason: reason, outcome: 'failed' };
+  return { ...preview, submitted: true, needsStaff: true, staffReason: reason, outcome: 'failed', failureMessage, unconfirmed };
 }
 
 /** `POST /v1/billing/charges` — one misc / one-off CIM charge. Off until the charge flag is on. */

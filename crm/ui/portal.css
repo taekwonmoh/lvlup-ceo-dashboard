@@ -4434,3 +4434,7 @@ button.mc-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .mc-msg.in { align-self: flex-start; }
 .mc-msg p { margin: 0 0 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mc-assign { display: flex; flex-direction: column; gap: 12px; }
+.pos-saved { display: grid; gap: 8px; margin: 10px 0; }
+.pos-saved-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; align-items: baseline; width: 100%; min-height: 44px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 14px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.pos-saved-row.on { border-color: var(--accent, #0a5cff); box-shadow: inset 0 0 0 1px var(--accent, #0a5cff); }
+.pos-saved-row:disabled { opacity: .55; cursor: not-allowed; }

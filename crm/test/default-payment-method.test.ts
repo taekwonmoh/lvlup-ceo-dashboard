@@ -7,6 +7,7 @@ import pg from 'pg';
 import { migrate } from '../src/migrate.ts';
 import { handlePaymentMethods } from '../src/flexible-payments.ts';
 import { importPaymentCrosswalk, storeVaultedProfile } from '../src/payment-link.ts';
+import { resolveSavedMethod } from '../src/pos-method.ts';
 import type { Actor } from '../src/auth.ts';
 import { bootstrapDatabase } from './bootstrap.ts';
 
@@ -70,4 +71,18 @@ test('a shared card shows as default only until the family has its own', async (
   await save(SIBLING, '81000004');
   assert.deepEqual(await shown(COUSIN), [true, false]);
   assert.deepEqual(await marked(OWNER), ['81000002'], 'the other family keeps its default');
+});
+
+test('a sale can only charge a method that family has at that school', async () => {
+  const family = async (id: string) => String((await pool.query(`select id from payment_profiles where payment_profile_id = $1`, [id])).rows[0].id);
+  const pick = (memberId: string, paymentMethodId: string, locationId = 'waunakee') => resolveSavedMethod(pool, admin, { memberId, locationId, paymentMethodId, on: '2026-12-24' });
+  assert.equal((await pick(MEMBER, 'default')).paymentProfileId, '81000002');
+  assert.equal((await pick(COUSIN, await family('81000002'))).paymentProfileId, '81000002', 'a shared card can be used');
+  await assert.rejects(async () => pick(MEMBER, await family('81000004')), /not saved for this member/);
+  await assert.rejects(() => pick(MEMBER, 'default', 'verona'), /no saved payment method/);
+  const listed = (await handlePaymentMethods({
+    method: 'GET', parts: ['v1', 'payment-methods'], search: new URLSearchParams({ memberId: MEMBER, locationId: 'verona' }), actor: admin, body: {}, pool, env: {},
+  })).body as { methods: unknown[]; fee: { cardFeeBps: number } };
+  assert.equal(listed.methods.length, 0);
+  assert.equal(listed.fee.cardFeeBps, 290);
 });

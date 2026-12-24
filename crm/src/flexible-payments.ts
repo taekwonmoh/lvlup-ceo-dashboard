@@ -7,7 +7,8 @@
  * scheduling/reference only — nothing here charges a card. Every response is charged:false.
  *
  *   Card-on-file (staff, school-scoped):
- *   - GET    /v1/payment-methods?memberId=uuid        → list CIM profiles (read)
+ *   - GET    /v1/payment-methods?memberId=uuid        → list CIM profiles (read). With
+ *            locationId: the methods and fee of the school taking the payment
  *   - GET    /v1/payment-methods/accept-config        → public Accept.js keys (read)
  *   - POST   /v1/payment-methods                      → add (Accept.js opaqueData); GATED
  *   - POST   /v1/payment-methods/:id/default          → set default; GATED
@@ -25,7 +26,9 @@ import { CrmError } from './errors.ts';
 import { assertUuid, rethrowDb, type Sql } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
+import { isLocationId } from './automations.ts';
 import { merchantAccountFor } from './billing.ts';
+import { loadMerchantFee } from './pos-method.ts';
 import { attemptCreateProfile, type ChargeEnv } from './charge-gate.ts';
 import { fetchCustomerProfile, type SubmitChargeDeps } from './authorize.ts';
 import { loadAcceptPublicConfig, vaultMemberPaymentMethod } from './staff-payment-vault.ts';
@@ -171,9 +174,10 @@ function publicMethod(row: Record<string, any>, memberId: string) {
   };
 }
 
-async function listMemberProfiles(pool: Sql, member: MemberRow): Promise<Record<string, any>[]> {
+/** `locationId` is the school taking the payment. Each school has its own merchant account. */
+async function listMemberProfiles(pool: Sql, member: MemberRow, locationId = member.location_id): Promise<Record<string, any>[]> {
   let merchantLocationId = '';
-  try { merchantLocationId = merchantAccountFor(member.location_id).merchantLocationId; }
+  try { merchantLocationId = merchantAccountFor(locationId).merchantLocationId; }
   catch { return []; }
   try {
     return (await pool.query(
@@ -238,8 +242,15 @@ export async function handlePaymentMethods(input: {
   if (method === 'GET' && parts.length === 2) {
     const memberId = assertUuid(String(input.search?.get('memberId') || '').trim());
     const member = await requireMemberInScope(pool, input.actor, memberId);
-    const rows = await listMemberProfiles(pool, member);
-    return { status: 200, body: { methods: rows.map(row => publicMethod(row, memberId)), enabled, charged: false as const } };
+    const asked = String(input.search?.get('locationId') || '').trim();
+    if (asked && !isLocationId(asked)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+    if (asked && !canSeeLocation(input.actor, asked)) throw new CrmError(403, 'forbidden', 'That school is outside your schools.');
+    const rows = await listMemberProfiles(pool, member, asked || member.location_id);
+    const methods = rows.map(row => publicMethod(row, memberId));
+    if (!asked) return { status: 200, body: { methods, enabled, charged: false as const } };
+    // The register shows the total with the fee before anyone taps charge.
+    const fee = await loadMerchantFee(pool, merchantAccountFor(asked).merchantLocationId);
+    return { status: 200, body: { methods, fee, locationId: asked, enabled, charged: false as const } };
   }
 
   // POST add (gated) — Accept.js opaqueData only. Never a raw card or a placeholder ref.

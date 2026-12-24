@@ -11,17 +11,22 @@
  *
  * Default (POS_CHARGES_ENABLED !== '1') it returns a priced draft and does not
  * charge. With only that flag on, the cart is still not charged. A charge runs
- * only when BILLING_CHARGES_ENABLED is also on, against a stored CIM profile,
- * with an idempotency key. Staff/admin only. No card number is accepted.
+ * only when BILLING_CHARGES_ENABLED is also on, with an idempotency key, against a
+ * saved method of that member at the school making the sale. The method, its type, and
+ * the processing fee are read here and never taken from the request. Staff/admin only.
+ * No card number is accepted.
  */
 import { CrmError } from './errors.ts';
 import { assertStaff, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
 import { isLocationId } from './automations.ts';
 import { chargeStoredProfile, type CollectEnv } from './billing-collect.ts';
+import { priceCharge } from './billing-rules.ts';
+import { chicagoToday } from './dates.ts';
+import { loadMerchantFee, resolveSavedMethod } from './pos-method.ts';
+import type { Queryable } from './payment-link.ts';
 import { followUpCollectResult, type FollowUpDeps } from './payment-followup.ts';
-import type { ClaimStore } from './gateway-claim.ts';
-import type { FeeConfig, PayMethod } from './billing-rules.ts';
+import { claimKeyOk, type ClaimStore } from './gateway-claim.ts';
 
 export type PosChargeEnv = {
   /** Gates persistence of a POS charge. Default off. While off, draft-only. */
@@ -193,6 +198,8 @@ export async function handlePosCharge(input: {
   actor: Actor | null;
   body: Record<string, unknown>;
   env: PosChargeEnv & CollectEnv;
+  /** Needed to charge: the saved method and the school's fee are read from here. */
+  db?: Queryable;
   store?: ClaimStore;
   fetch?: typeof fetch;
   followUp?: FollowUpDeps;
@@ -235,44 +242,72 @@ export async function handlePosCharge(input: {
     };
   }
   if (!isLocationId(draft.locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
-  const payMethod: PayMethod = body.method === 'bank' ? 'bank' : 'card';
-  const fee = body.fee && typeof body.fee === 'object' ? body.fee as FeeConfig : null;
-  const result = await chargeStoredProfile(env, {
-    idempotencyKey: body.idempotencyKey == null ? undefined : String(body.idempotencyKey),
-    customerProfileId: body.customerProfileId == null ? undefined : String(body.customerProfileId),
-    paymentProfileId: body.paymentProfileId == null ? undefined : String(body.paymentProfileId),
+  const key = String(body.idempotencyKey ?? '').trim();
+  if (!claimKeyOk(key)) {
+    throw new CrmError(400, 'idempotency_required', 'This sale has no sale number. Refresh the page and try again. Nothing was charged.');
+  }
+  if (!input.db) throw new CrmError(500, 'db_required', 'The saved payment method could not be read. Nothing was charged.');
+  const on = chicagoToday();
+  const saved = await resolveSavedMethod(input.db, actor, {
+    memberId: draft.memberId, locationId: draft.locationId, paymentMethodId: draft.paymentMethodId, on,
+  });
+  const fee = await loadMerchantFee(input.db, saved.merchantLocationId);
+  const quoted = await priceCharge({ listCents: draft.totalCents, method: saved.method, locationId: draft.locationId, fee });
+  // Staff agreed to the total on their screen. Never charge a different one.
+  if (Number(body.expectedTotalCents) !== quoted.totalCents) {
+    throw new CrmError(409, 'total_changed', `The total is now $${(quoted.totalCents / 100).toFixed(2)}. Nothing was charged. Refresh the page and try again.`);
+  }
+  // Unique per sale, so a second sale of the same item is not refused as a duplicate.
+  const invoiceNumber = `pos${key.replace(/[^A-Za-z0-9]/g, '').slice(-17)}`;
+  // The family is at the counter, so a decline is final. Nothing retries it days later.
+  const saleEnv: CollectEnv = { ...env, PAYMENT_DUNNING_ENABLED: '0', BILLING_DECLINE_RETRY_DELAY: '' };
+  const result = await chargeStoredProfile(saleEnv, {
+    idempotencyKey: key,
+    customerProfileId: saved.customerProfileId,
+    paymentProfileId: saved.paymentProfileId,
     listCents: draft.totalCents,
-    invoiceNumber: String(body.invoiceNumber || 'pos'),
+    invoiceNumber,
     locationId: draft.locationId,
-    method: payMethod,
+    merchantLocationId: saved.merchantLocationId,
+    method: saved.method,
     fee,
-    runOn: body.runOn == null ? undefined : String(body.runOn),
+    runOn: on,
   }, { store: input.store, fetch: input.fetch });
-  if (input.followUp) {
-    const purpose = draft.lines.map(line => line.description).filter(Boolean).join(', ').slice(0, 120) || 'Sale';
+  // A replay of an unclear charge is still unclear.
+  const unconfirmed = !result.charged
+    && (result.unconfirmed === true || result.inFlight || result.staffReason === 'unconfirmed');
+  if (input.followUp && !unconfirmed) {
     await followUpCollectResult(input.followUp, result, {
       source: draft.lines.some(line => line.kind === 'event') ? 'event' : 'pos',
       locationId: draft.locationId,
-      on: body.runOn == null ? new Date().toISOString().slice(0, 10) : String(body.runOn).slice(0, 10),
-      invoiceNumber: String(body.invoiceNumber || 'pos'),
-      purpose,
-      email: body.email == null ? null : String(body.email),
+      on,
+      invoiceNumber,
+      purpose: draft.lines.map(line => line.description).filter(Boolean).join(', ').slice(0, 120) || 'Sale',
+      email: null,
       memberId: draft.memberId,
-      hardSuppressed: body.hardSuppressed === true,
+      cardBrand: saved.brand,
+      last4: saved.last4,
     });
   }
+  const error = result.charged ? null : unconfirmed
+    ? { code: 'charge_unconfirmed', message: `Authorize.net did not confirm this charge to ${saved.label}. Look for ${invoiceNumber} in Authorize.net before trying again.` }
+    : { code: 'charge_declined', message: `${saved.label} was not charged. ${result.failureMessage || 'The payment did not go through.'}` };
   return {
-    status: result.outcome === 'failed' ? 402 : 200,
+    status: result.charged ? 200 : unconfirmed ? 502 : 402,
     body: {
+      ...(error ? { error } : {}),
       enabled: true as const,
       persisted: result.submitted || result.duplicate || result.inFlight,
       charged: result.charged,
+      unconfirmed,
       pending: !result.charged,
       duplicate: result.duplicate,
       inFlight: result.inFlight,
       needsStaff: result.needsStaff,
       staffReason: result.staffReason,
       transactionId: result.transactionId,
+      invoiceNumber,
+      methodLabel: saved.label,
       outcome: result.outcome,
       priced: result.priced,
       draft,
