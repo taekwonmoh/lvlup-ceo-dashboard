@@ -793,7 +793,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
     [memberId],
   );
   const payments = [...importedPayments, ...manualPayments]
-    .sort((a, b) => String(b.paid_on).localeCompare(String(a.paid_on)))
+    .sort((a, b) => dayOf(b.paid_on).localeCompare(dayOf(a.paid_on)))
     .slice(0, 24);
   const checkins = await safeQuery(
     pool,

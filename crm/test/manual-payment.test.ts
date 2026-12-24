@@ -22,13 +22,12 @@ import { CrmError } from '../src/errors.ts';
 import type { Actor } from '../src/auth.ts';
 import type { SqlPool } from '../src/query.ts';
 
-function actor(role: Actor['role']): Actor {
-  return { role, email: role + '@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: false, exp: 9999999999 };
+function actor(role: Actor['role'], locationIds: string[] = ['waunakee', 'eastmad']): Actor {
+  return { role, email: role + '@example.test', locationIds, familyIds: [], memberId: null, canFinance: false, exp: 9999999999 };
 }
 
 const MEMBER_UUID = '11111111-1111-4111-8111-111111111111';
 const FAMILY_UUID = '22222222-2222-4222-8222-222222222222';
-const REF_UUID = '33333333-3333-4333-8333-333333333333';
 const TODAY = '2026-12-24';
 
 function body(over: Partial<ManualPaymentBody> = {}): ManualPaymentBody {
@@ -42,11 +41,15 @@ function body(over: Partial<ManualPaymentBody> = {}): ManualPaymentBody {
 }
 
 /** A fake pool that records inserts and answers the member + uuid lookups. */
-function fakePool(opts: { member?: { locationId: string; familyId: string | null } | null } = {}): {
+function fakePool(opts: { member?: { locationId: string; familyId: string | null } | null; failInsertAt?: number } = {}): {
   pool: SqlPool;
   inserts: Array<unknown[]>;
+  log: string[];
+  reads: Array<unknown[]>;
 } {
   const inserts: Array<unknown[]> = [];
+  const log: string[] = [];
+  const reads: Array<unknown[]> = [];
   const query = async (sql: string, params: unknown[] = []) => {
     const q = sql.replace(/\s+/g, ' ').trim();
     if (q.includes('from members')) {
@@ -54,16 +57,17 @@ function fakePool(opts: { member?: { locationId: string; familyId: string | null
       const m = opts.member ?? { locationId: 'waunakee', familyId: FAMILY_UUID };
       return { rows: [{ location_id: m.locationId, family_id: m.familyId }], rowCount: 1 };
     }
-    if (q.includes('gen_random_uuid')) return { rows: [{ ref: REF_UUID }], rowCount: 1 };
+    if (q === 'begin' || q === 'commit' || q === 'rollback') { log.push(q); return { rows: [], rowCount: 0 }; }
     if (q.startsWith('insert into manual_payments')) {
+      if (opts.failInsertAt === inserts.length) throw new Error('insert failed');
       inserts.push(params);
       return { rows: [], rowCount: 1 };
     }
-    if (q.includes('from manual_payments')) return { rows: [], rowCount: 0 };
+    if (q.includes('from manual_payments')) { reads.push(params); return { rows: [], rowCount: 0 }; }
     throw new Error('unexpected query: ' + q.slice(0, 80));
   };
   const pool = { query, connect: async () => pool } as unknown as SqlPool;
-  return { pool, inserts };
+  return { pool, inserts, log, reads };
 }
 
 // --- path matcher -----------------------------------------------------------
@@ -166,7 +170,7 @@ test('gate OFF: a draft, persisted:false, charged:false, no inserts', async () =
 
 test('gate ON member: inserts one row per line, resolves family_id, charged:false', async () => {
   assert.equal(manualPaymentsEnabled({ MANUAL_PAYMENTS_ENABLED: '1' }), true);
-  const { pool, inserts } = fakePool({ member: { locationId: 'waunakee', familyId: FAMILY_UUID } });
+  const { pool, inserts, log } = fakePool({ member: { locationId: 'waunakee', familyId: FAMILY_UUID } });
   const res = await handleManualPayment({
     method: 'POST', parts: ['v1', 'pos', 'manual-payment'], search: new URLSearchParams(),
     actor: actor('staff'),
@@ -180,7 +184,9 @@ test('gate ON member: inserts one row per line, resolves family_id, charged:fals
   assert.equal(b.rows, 2);
   assert.equal(inserts.length, 2);
   // params: [ref, location, member, family, paidOn, amount, kind, method, label, check, note, source, by]
-  assert.equal(inserts[0][0], REF_UUID);
+  assert.equal(inserts[0][0], b.paymentRef);
+  assert.equal(inserts[1][0], b.paymentRef);
+  assert.deepEqual(log, ['begin', 'commit']);
   assert.equal(inserts[0][3], FAMILY_UUID);
   assert.equal(inserts[0][7], 'check');
   assert.equal(inserts[0][9], '1042');
@@ -204,7 +210,44 @@ test('persist refuses a member that is not in the CRM', async () => {
   const { pool } = fakePool({ member: null });
   const draft = buildManualPaymentDraft(body(), TODAY);
   await assert.rejects(
-    persistManualPayment(pool, draft, 'staff@example.test'),
+    persistManualPayment(pool, draft, actor('staff')),
     (e: unknown) => e instanceof CrmError && e.status === 404,
   );
+});
+
+test('staff cannot record against a member or a school outside their schools', async () => {
+  const other = fakePool({ member: { locationId: 'verona', familyId: null } });
+  await assert.rejects(
+    persistManualPayment(other.pool, buildManualPaymentDraft(body(), TODAY), actor('staff', ['waunakee'])),
+    (e: unknown) => e instanceof CrmError && e.status === 404,
+  );
+  const walkin = fakePool();
+  await assert.rejects(
+    persistManualPayment(walkin.pool, buildManualPaymentDraft(body({ memberId: '', locationId: 'verona' }), TODAY), actor('staff', ['waunakee'])),
+    (e: unknown) => e instanceof CrmError && e.status === 403,
+  );
+  assert.equal(other.inserts.length + walkin.inserts.length, 0);
+});
+
+test('a failed line rolls the whole payment back', async () => {
+  const { pool, log } = fakePool({ failInsertAt: 1 });
+  const draft = buildManualPaymentDraft(body({ lineItems: [{ category: 'tuition', amountCents: 100 }, { category: 'retail', amountCents: 200 }] }), TODAY);
+  await assert.rejects(persistManualPayment(pool, draft, actor('staff')), /insert failed/);
+  assert.deepEqual(log, ['begin', 'rollback']);
+});
+
+test('listing is scoped to the schools the actor can see; a school-wide list needs finance', async () => {
+  const list = (who: Actor, qs: string, pool: SqlPool) => handleManualPayment({
+    method: 'GET', parts: ['v1', 'pos', 'manual-payments'], search: new URLSearchParams(qs), actor: who, body: {}, pool, env: {},
+  });
+  const { pool, reads } = fakePool();
+  await assert.rejects(list(actor('staff'), '', pool), (e: unknown) => e instanceof CrmError && e.status === 403);
+  await list(actor('staff', ['waunakee']), 'memberId=' + MEMBER_UUID, pool);
+  assert.deepEqual(reads[0], [MEMBER_UUID, ['waunakee']]);
+  await list({ ...actor('staff', ['waunakee']), canFinance: true }, 'locationId=verona', pool);
+  assert.deepEqual(reads[1], [[]]); // an out-of-scope school matches nothing, not everything
+});
+
+test('a check number is limited to letters, digits, spaces, and dashes', () => {
+  assert.throws(() => buildManualPaymentDraft(body({ method: 'check', checkNumber: 'x:1' }), TODAY), (e: unknown) => e instanceof CrmError && e.code === 'bad_check_number');
 });

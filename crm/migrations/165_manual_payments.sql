@@ -23,16 +23,13 @@ create table if not exists manual_payments (
   status text not null default 'paid',
   kind text not null default '',
   method text not null check (method in ('cash', 'check')),
-  method_label text not null default '',
+  method_label text not null check (method_label in ('Cash', 'Check')),
   check_number text,
   note text,
   source text not null default 'pos',
   recorded_by text not null default '',
   recorded_at timestamptz not null default now(),
-  check (method_label !~* 'tel:' and method_label !~* 'sms:'),
-  check (char_length(method_label) <= 40),
-  check (coalesce(check_number, '') !~* 'tel:' and coalesce(check_number, '') !~* 'sms:'),
-  check (char_length(coalesce(check_number, '')) <= 40),
+  check (check_number is null or check_number ~ '^[A-Za-z0-9 -]{1,40}$'),
   check (char_length(coalesce(note, '')) <= 300)
 );
 
@@ -42,3 +39,5 @@ create index if not exists manual_payments_ref_idx on manual_payments (payment_r
 
 comment on table manual_payments is
   'Cash/check payments recorded in the CRM. Record-only: never charges, no card. method is cash or check; one row per payment line, payment_ref groups a multi-line payment; member_id null = walk-in; source backfill = income entered after the fact.';
+
+alter table manual_payments enable row level security;

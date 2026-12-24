@@ -18,11 +18,11 @@
  * income already received.
  */
 import { CrmError } from './errors.ts';
-import { assertStaff, type Actor } from './auth.ts';
+import { assertFinance, assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
-import { isLocationId } from './automations.ts';
+import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
-import { isUuid, type SqlPool } from './query.ts';
+import { isUuid, withTx, type SqlPool } from './query.ts';
 import { posCategoryOk, posCategoryLabel, type PosCategoryId } from './pos-charge.ts';
 
 export type ManualPaymentEnv = {
@@ -138,7 +138,10 @@ export function buildManualPaymentDraft(body: ManualPaymentBody, today: string =
   if (paidOn > today) throw new CrmError(400, 'future_date', 'paidOn cannot be in the future.');
   const source: 'pos' | 'backfill' = paidOn < today ? 'backfill' : 'pos';
 
-  const checkNumber = method === 'check' ? String(body.checkNumber || '').trim().slice(0, 40) : '';
+  const checkNumber = method === 'check' ? String(body.checkNumber || '').trim() : '';
+  if (checkNumber && !/^[A-Za-z0-9 -]{1,40}$/.test(checkNumber)) {
+    throw new CrmError(400, 'bad_check_number', 'A check number is up to 40 letters, digits, spaces, or dashes.');
+  }
   const note = String(body.note || '').trim().slice(0, 300);
 
   const rawLines = Array.isArray(body.lineItems) ? body.lineItems : [];
@@ -173,11 +176,14 @@ export function buildManualPaymentDraft(body: ManualPaymentBody, today: string =
   };
 }
 
-/** Insert one manual_payments row per line, sharing a payment_ref. Returns the group ref. */
+/**
+ * Insert one manual_payments row per line, sharing a payment_ref, all or nothing.
+ * The actor must be able to see the member's school and the school being credited.
+ */
 export async function persistManualPayment(
   pool: SqlPool,
   draft: ManualPaymentDraft,
-  recordedBy: string,
+  actor: Actor,
 ): Promise<{ paymentRef: string; rows: number }> {
   let locationId = draft.locationId;
   let familyId: string | null = null;
@@ -189,37 +195,41 @@ export async function persistManualPayment(
     );
     if (member.rows.length === 0) throw new CrmError(404, 'member_not_found', 'That member is not in this CRM.');
     const row = member.rows[0] as Record<string, unknown>;
+    if (!canSeeLocation(actor, String(row.location_id || ''))) {
+      throw new CrmError(404, 'member_not_found', 'That member is not in this CRM.');
+    }
     locationId = locationId || String(row.location_id || '');
     familyId = row.family_id ? String(row.family_id) : null;
   }
   if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+  if (!canSeeLocation(actor, locationId)) throw new CrmError(403, 'forbidden', 'That school is outside your schools.');
 
-  const ref = await pool.query(`select gen_random_uuid() as ref`);
-  const paymentRef = String((ref.rows[0] as Record<string, unknown>).ref);
-
-  for (const line of draft.lines) {
-    await pool.query(
-      `insert into manual_payments
-         (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, status, kind,
-          method, method_label, check_number, note, source, recorded_by)
-       values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13)`,
-      [
-        paymentRef,
-        locationId,
-        draft.memberId,
-        familyId,
-        draft.paidOn,
-        line.lineTotalCents,
-        line.category,
-        draft.method,
-        draft.methodLabel,
-        draft.checkNumber || null,
-        draft.note || null,
-        draft.source,
-        recordedBy.slice(0, 120),
-      ],
-    );
-  }
+  const paymentRef = crypto.randomUUID();
+  await withTx(pool, async client => {
+    for (const line of draft.lines) {
+      await client.query(
+        `insert into manual_payments
+           (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, status, kind,
+            method, method_label, check_number, note, source, recorded_by)
+         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13)`,
+        [
+          paymentRef,
+          locationId,
+          draft.memberId,
+          familyId,
+          draft.paidOn,
+          line.lineTotalCents,
+          line.category,
+          draft.method,
+          draft.methodLabel,
+          draft.checkNumber || null,
+          draft.note || null,
+          draft.source,
+          String(actor.email || '').slice(0, 120),
+        ],
+      );
+    }
+  });
   return { paymentRef, rows: draft.lines.length };
 }
 
@@ -250,7 +260,7 @@ export async function loadManualPayments(
     params.push(filter.memberId);
     wheres.push(`member_id = $${params.length}`);
   }
-  if (filter.locationIds && filter.locationIds.length) {
+  if (filter.locationIds) {
     params.push(filter.locationIds);
     wheres.push(`location_id = any ($${params.length}::text[])`);
   }
@@ -326,7 +336,10 @@ export async function handleManualPayment(input: {
     const memberId = String(search.get('memberId') || '').trim();
     if (memberId && !isUuid(memberId)) throw new CrmError(400, 'bad_member', 'memberId must be a uuid.');
     const locParam = String(search.get('locationId') || '').trim();
-    const locationIds = locParam ? locParam.split(',').map(s => s.trim()).filter(isLocationId) : null;
+    // One member's payments match the profile read. A school-wide list is revenue.
+    if (!memberId) assertFinance(actor);
+    const asked = locParam ? locParam.split(',').map(s => s.trim()) : [...LOCATION_IDS];
+    const locationIds = asked.filter(id => isLocationId(id) && canSeeLocation(actor, id));
     const rows = await loadManualPayments(pool, {
       memberId: memberId || undefined,
       locationIds,
@@ -345,8 +358,7 @@ export async function handleManualPayment(input: {
       body: { enabled: false as const, disabled: true as const, persisted: false as const, charged: false as const, draft },
     };
   }
-  const recordedBy = actor.email || '';
-  const result = await persistManualPayment(pool, draft, recordedBy);
+  const result = await persistManualPayment(pool, draft, actor);
   return {
     status: 201,
     body: {
