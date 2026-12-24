@@ -227,6 +227,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   const scope = schoolScope(actor, search.get('locationId'));
   const window = monthWindow(asOf);
   const showRevenue = !actor.access || actor.access.revenue === true;
+  const showBilling = !actor.access || actor.access.billing === true;
   const weekStart = asOf;
 
   const [
@@ -239,6 +240,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     importedLeadCount,
     trialsThisWeek,
     importedTrialsThisWeek,
+    failedPayments,
   ] = await Promise.all([
     headcount(pool, scope),
     showRevenue ? revenueCents(pool, scope, window.start, window.nextStart, asOf) : Promise.resolve(null),
@@ -303,6 +305,18 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
           and trial_on <= $2::date`,
       [scope, weekStart],
     ),
+    // Families with an open failed payment. A family with two students counts once.
+    showBilling
+      ? countWhere(
+        pool,
+        `select count(distinct coalesce(m.family_id::text, d.invoice_number))::int as n
+           from billing_dunning d
+           left join members m on m.id = d.member_id
+          where d.status = 'open'
+            and ($1::text[] is null or d.location_id = any ($1::text[]))`,
+        [scope],
+      )
+      : Promise.resolve(null),
   ]);
 
   const months = monthKeys(asOf, 12);
@@ -504,6 +518,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       attendanceToday,
       trialsThisWeek: trialsThisWeek + importedTrialsThisWeek,
       leads: leadCount + importedLeadCount,
+      failedPayments,
       recentCheckins: recentCheckins.map(row => ({
         memberId: String(row.member_id || ''),
         date: dayOf(row.checkin_on),
@@ -869,7 +884,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
   const guardians = familyId
     ? await safeQuery(
       pool,
-      `select g.first_name, g.last_name, gf.role, g.relationship, g.phone, g.phone_2,
+      `select g.id, g.first_name, g.last_name, gf.role, g.relationship, g.phone, g.phone_2,
               g.email, g.secondary_email, g.email_2
          from guardian_families gf
          join guardians g on g.id = gf.guardian_id
@@ -943,6 +958,11 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
           locationId: String(row.location_id || ''),
         })),
         guardians: guardians.map((row, index) => ({
+          id: String(row.id || ''),
+          phone: String(row.phone || ''),
+          phone2: String(row.phone_2 || ''),
+          email: String(row.email || ''),
+          secondaryEmail: String(row.secondary_email || ''),
           firstName: String(row.first_name || ''),
           lastName: String(row.last_name || ''),
           role: String(row.role || ''),
@@ -991,6 +1011,10 @@ function profileView(
     uniformSize: str(row.uniform_size),
     email: str(row.email),
     address: [str(row.address_line1), cityLine].filter(Boolean).join(', '),
+    addressLine1: str(row.address_line1),
+    addressCity: str(row.address_city),
+    addressRegion: str(row.address_region),
+    addressPostal: str(row.address_postal),
     memberSince: str(row.started_on) || str(facts.member_since),
     lastClassOn: str(facts.last_class_on),
     totalClasses: num(facts.total_classes),

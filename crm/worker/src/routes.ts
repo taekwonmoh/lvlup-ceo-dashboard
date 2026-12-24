@@ -55,6 +55,7 @@ import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.t
 import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
 import { handleStaffMessages, isStaffMessagePath } from '../../src/staff-messages.ts';
 import { handleFamilyContacts, handleStaffContacts, isFamilyContactPath, isStaffContactPath } from '../../src/family-contacts.ts';
+import { handleGuardianEdit, isGuardianEditPath } from '../../src/guardian-edit.ts';
 import { handleDesk } from '../../src/desk.ts';
 import { handleProductivity } from '../../src/productivity.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
@@ -1179,6 +1180,9 @@ export async function dispatchCrm(input: {
         env,
         pool: pool as unknown as SqlPool,
       });
+    }
+    if (isGuardianEditPath(method, parts)) {
+      return await handleGuardianEdit({ parts, actor, body: await readJson(), pool: pool as unknown as SqlPool });
     }
     // Extra phones and emails for a family, such as a parent in another home. Saves
     // contact details only. It sends nothing and grants no sign-in.

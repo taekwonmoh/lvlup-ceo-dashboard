@@ -219,3 +219,75 @@ test('a member in two memberships is one row in the pipeline, and event dates ar
   const events = (await api('GET', '/v1/events/admin', undefined, DESK, { EVENTS_WRITE_ENABLED: '1' })).json.events.filter((row: any) => row.name === 'Camp');
   assert.deepEqual([events[0].starts_on, events[0].ends_on], ['2027-01-04', '2027-01-05']);
 });
+
+const [PARENT, STEP] = [uuid(40), uuid(41)];
+async function parents() {
+  await pool.query(`delete from guardian_families`);
+  await pool.query(`delete from guardians`);
+  await pool.query(
+    `insert into guardians (id, email, first_name, last_name, phone) values
+       ($1, 'pat@example.test', 'Pat', 'Alder', '+16085550101'), ($2, 'sam@example.test', 'Sam', 'Other', '+16085550199')`, [PARENT, STEP],
+  );
+  await pool.query(`insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'payer'), ($3, $4, 'payer')`, [FAMILY, PARENT, OTHER_FAMILY, STEP]);
+}
+
+test('Find works from a parent name or phone number, and never sends the number back', async () => {
+  await parents();
+  const names = async (q: string) => (await api('GET', '/v1/members/search?q=' + encodeURIComponent(q))).json.members;
+  assert.deepEqual((await names('Pat Al')).map((row: any) => row.name), ['Ana Alder', 'Ben Alder']);
+  const byPhone = await names('(608) 555-0101');
+  assert.deepEqual(byPhone.map((row: any) => row.name), ['Ana Alder', 'Ben Alder']);
+  assert.deepEqual([byPhone[0].parent, byPhone[0].status], ['Pat Alder', 'active']);
+  assert.equal(JSON.stringify(byPhone).includes('555'), false);
+  // Three digits would list half the school.
+  assert.deepEqual(await names('608'), []);
+  // The other family's students are at this school and at one this login cannot see.
+  assert.deepEqual((await names('555-0199')).map((row: any) => row.name), ['Hal Alder']);
+});
+
+test('the desk fixes a parent phone; only a lead changes the email they sign in with', async () => {
+  await parents();
+  const path = '/v1/desk/members/' + ANA + '/guardians/' + PARENT;
+  const phone = await api('PATCH', path, { phone: '608.555.0177' });
+  assert.equal(phone.status, 200);
+  assert.deepEqual([phone.json.changedFields, phone.json.guardian.phone], [['phone'], '+16085550177']);
+  assert.equal((await api('PATCH', path, { phone: '12' })).json.error.code, 'bad_phone');
+  // The form sends the whole card back. An email that did not change is not a change.
+  assert.equal((await api('PATCH', path, { phone: '6085550177', email: 'pat@example.test' })).status, 200);
+  assert.equal((await api('PATCH', path, { email: 'new@example.test' })).status, 403);
+  const lead = login('school_lead');
+  assert.equal((await api('PATCH', path, { email: 'SAM@example.test' }, lead)).json.error.code, 'email_in_use');
+  assert.equal((await api('PATCH', path, { email: '' }, lead)).json.error.code, 'bad_email');
+  assert.equal((await api('PATCH', path, { email: 'New@example.test' }, lead)).json.guardian.email, 'new@example.test');
+  assert.equal(await count(`select count(*)::int as n from profile_audit where action = 'guardian.edit' and entity_id = $1`, [PARENT]), 2);
+  // Another family's parent, and another school's login.
+  assert.equal((await api('PATCH', '/v1/desk/members/' + ANA + '/guardians/' + STEP, { phone: '6085550111' })).status, 404);
+  assert.equal((await api('PATCH', path, { phone: '6085550111' }, login('school_lead', ['verona']))).status, 404);
+  assert.equal(await count(`select count(*)::int as n from guardians where phone = '+16085550111'`), 0);
+});
+
+test('Today counts families with a failed payment once, and only for staff who can see billing', async () => {
+  const add = (n: number, member: string, school: string, status = 'open') => pool.query(
+    `insert into billing_dunning (membership_id, member_id, location_id, invoice_number, attempt, first_failed_on, last_attempt_on, status, membership_status)
+     values ($1, $2, $3, $4, 1, $5, $5, $6, 'active')`, ['ms-' + n, member, school, 'T-' + n, today, status],
+  );
+  await add(1, ANA, 'waunakee');
+  await add(2, BEN, 'waunakee');
+  await add(3, HELD, 'waunakee', 'resolved');
+  await add(4, FAR, 'verona');
+  assert.equal((await api('GET', '/v1/desk/today')).json.failedPayments, 1);
+  assert.equal((await api('GET', '/v1/desk/today', undefined, login('owner', []))).json.failedPayments, 2);
+  await pool.query(`delete from billing_dunning`);
+});
+
+test('a profile sends the address in parts, so an edit can change one of them', async () => {
+  await pool.query(`update members set address_line1 = '1 Oak St', address_city = 'Waunakee', address_region = 'WI', address_postal = '53597' where id = $1`, [ANA]);
+  const { profile } = (await api('GET', '/v1/desk/members/' + ANA)).json;
+  assert.deepEqual([profile.addressLine1, profile.addressCity, profile.addressRegion, profile.addressPostal], ['1 Oak St', 'Waunakee', 'WI', '53597']);
+  const edit = await api('POST', '/v1/profile/edit', { memberId: ANA, patch: { addressCity: 'Verona' } }, DESK, { PROFILE_EDIT_ENABLED: '1' });
+  assert.deepEqual([edit.status, edit.json.persisted], [200, true]);
+  const after = (await api('GET', '/v1/desk/members/' + ANA)).json.profile;
+  assert.deepEqual([after.addressLine1, after.addressCity, after.addressPostal], ['1 Oak St', 'Verona', '53597']);
+  const off = await api('POST', '/v1/profile/edit', { memberId: ANA, patch: { addressCity: 'Lodi' } });
+  assert.equal(off.json.persisted, false);
+});
