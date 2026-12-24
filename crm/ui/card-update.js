@@ -38,7 +38,16 @@
       var s = document.createElement('script');
       s.src = src;
       s.charset = 'utf-8';
-      s.onload = function () { resolve(root.Accept); };
+      s.onload = function () {
+        // Accept.js loads a second script. Until that one is in, dispatchData only returns an error.
+        var stub = root.Accept && root.Accept.dispatchData;
+        var tries = 0;
+        (function check() {
+          if (root.Accept && root.Accept.dispatchData !== stub) { resolve(root.Accept); return; }
+          if ((tries += 1) > 100) { reject(new Error('Accept.js did not load')); return; }
+          setTimeout(check, 100);
+        })();
+      };
       s.onerror = function () { reject(new Error('Accept.js did not load')); };
       document.head.appendChild(s);
     });

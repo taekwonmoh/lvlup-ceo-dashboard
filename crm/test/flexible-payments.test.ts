@@ -203,6 +203,56 @@ test('accept-config returns public keys and never a transaction key', async () =
   assert.equal(JSON.stringify(body).toLowerCase().includes('transaction'), false);
 });
 
+test('accept-config asks Authorize.net for the key when none is saved, and explains a miss', async () => {
+  const env = { AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1', AUTHORIZENET_API_LOGIN_ID__WAUNAKEE: 'login-w', AUTHORIZENET_TRANSACTION_KEY__WAUNAKEE: 'secret-w' };
+  const base = pool();
+  const p = { query: async (sql: string, params?: unknown[]) => /from merchant_accounts/i.test(sql)
+    ? { rows: [{ api_login_id: null, client_key: null, environment: 'live' }], rowCount: 1 } : base.query(sql, params) } as unknown as Sql;
+  const sent: { url: string; body: any }[] = [];
+  const ask = async (reply: object | null, use: Record<string, string> = env) => (await handlePaymentMethods({
+    method: 'GET', parts: ['v1', 'payment-methods', 'accept-config'], search: new URLSearchParams({ memberId: MEMBER }),
+    actor: actor('admin'), body: {}, pool: p, env: use,
+    gatewayDeps: { fetch: (async (url: string, init: { body: string }) => {
+      sent.push({ url, body: JSON.parse(init.body) });
+      if (!reply) throw new Error('down');
+      return new Response('\uFEFF' + JSON.stringify(reply));
+    }) as unknown as typeof fetch },
+  })).body as any;
+
+  const good = await ask({ publicClientKey: 'public-w', messages: { resultCode: 'Ok' } });
+  assert.deepEqual([good.clientKey, good.apiLoginId, good.environment, good.clientKeyConfigured], ['public-w', 'login-w', 'live', true]);
+  assert.equal(sent[0].url, 'https://api.authorize.net/xml/v1/request.api');
+  assert.deepEqual(sent[0].body, { getMerchantDetailsRequest: { merchantAuthentication: { name: 'login-w', transactionKey: 'secret-w' } } });
+  assert.equal(JSON.stringify(good).includes('secret-w'), false);
+
+  const none = await ask({ messages: { resultCode: 'Ok' } });
+  assert.equal(none.clientKeyConfigured, false);
+  assert.match(none.message, /Manage Public Client Key/);
+  assert.match((await ask({ messages: { resultCode: 'Error', message: [{ code: 'E00007' }] } })).message, /E00007/);
+  assert.match((await ask(null)).message, /try again/);
+
+  const before = sent.length;
+  assert.match((await ask({}, {})).message, /credentials are not set up/);
+  assert.match((await ask({}, { ...env, AUTHORIZENET_LIVE: '0' })).message, /live_disabled/);
+  assert.equal(sent.length, before);
+});
+
+test('a family already on file at the processor gets the card added to that customer', async () => {
+  const p = pool() as any;
+  const asked: any[] = [];
+  const vault = async (_env: unknown, body: any) => {
+    asked.push(body);
+    return { ...await vaultOk(), duplicate: !body.customerProfileId, customerPaymentProfileId: body.customerProfileId ? '222222' : null };
+  };
+  const res = await handlePaymentMethods({
+    method: 'POST', parts: ['v1', 'payment-methods'], actor: actor('admin'), body: { memberId: MEMBER, opaqueData: OPAQUE },
+    pool: p, env: onEnv, vault: vault as any, fetchProfile: fetchOk as any,
+  });
+  assert.equal((res.body as any).persisted, true);
+  assert.deepEqual(asked.map(row => row.customerProfileId), [undefined, '111111']);
+  assert.ok(asked[0].description.includes(FAMILY), 'another family can never match');
+});
+
 test('list is a read; staff cannot see another school; default and delete are gated', async () => {
   const p = pool() as any;
   await handlePaymentMethods({

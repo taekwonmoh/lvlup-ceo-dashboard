@@ -81,6 +81,13 @@ expose to the browser by design. This is **not** the Transaction Key and must ne
 be confused with it. (`apiLoginId` is also supplied server-side as a secret for the
 charge/CIM paths; see below.)
 
+The staff "Add a payment method" form and the family card-update link do not need
+that setting. When `merchant_accounts.client_key` is empty, the Worker asks
+Authorize.net for the school's public key (`getMerchantDetailsRequest`) with the
+login and transaction key it already has. If an account has no key yet, an
+Authorize.net administrator creates one under Account, Settings, Security Settings,
+General Security Settings, Manage Public Client Key.
+
 ---
 
 ## (b) Secrets — `wrangler secret put` (encrypted, never in git or `vars`)

@@ -6,7 +6,7 @@
 import { CrmError } from './errors.ts';
 import { findCardPayload } from './card-guard.ts';
 import { merchantAccountFor } from './billing.ts';
-import { merchantCredentials, fetchCustomerProfile, type SubmitChargeDeps } from './authorize.ts';
+import { merchantCredentials, fetchCustomerProfile, fetchPublicClientKey, type SubmitChargeDeps } from './authorize.ts';
 import { attemptCreateProfile, type ChargeEnv } from './charge-gate.ts';
 import { storeVaultedProfile, type Queryable } from './payment-link.ts';
 import { rethrowDb, type Sql } from './query.ts';
@@ -46,10 +46,15 @@ export function acceptEnvironment(env: VaultEnv | undefined): 'sandbox' | 'live'
   return (env?.AUTHORIZENET_MODE || 'sandbox').toLowerCase() === 'live' ? 'live' : 'sandbox';
 }
 
+/**
+ * What the browser needs to tokenize a card for this school. A key saved on
+ * merchant_accounts wins. Otherwise Authorize.net is asked for the account's key.
+ */
 export async function loadAcceptPublicConfig(
   pool: Sql,
   env: VaultEnv | undefined,
   school: string,
+  gatewayDeps?: SubmitChargeDeps,
 ): Promise<AcceptPublicConfig> {
   let merchantLocationId = '';
   try {
@@ -74,6 +79,19 @@ export async function loadAcceptPublicConfig(
   if (!apiLoginId) {
     apiLoginId = merchantCredentials(env || {}, merchantLocationId).apiLoginId;
   }
+  let message = 'This school cannot take a card here yet. Its Authorize.net credentials are not set up.';
+  if (!clientKey && merchantCredentials(env || {}, merchantLocationId).transactionKey) {
+    try {
+      const found = await fetchPublicClientKey(env || {}, merchantLocationId, gatewayDeps);
+      // The key, the login, and the browser script all have to belong to one account.
+      ({ clientKey, apiLoginId, mode: environment } = found);
+      message = 'Authorize.net has no public client key for this school yet. An Authorize.net administrator can create one under Account, Settings, Security Settings, General Security Settings, Manage Public Client Key. Then open this again.';
+    } catch (err) {
+      const code = err instanceof CrmError ? String((err.details as { gatewayCode?: string } | undefined)?.gatewayCode || err.code) : 'unknown';
+      console.warn('public client key lookup failed', merchantLocationId, code);
+      message = `Authorize.net did not give us this school’s card form (${code}). Close this and try again.`;
+    }
+  }
   const clientKeyConfigured = clientKey.length > 0 && apiLoginId.length > 0;
   return {
     school,
@@ -82,9 +100,7 @@ export async function loadAcceptPublicConfig(
     clientKey,
     environment,
     clientKeyConfigured,
-    message: clientKeyConfigured
-      ? null
-      : 'This school does not have a public Accept.js Client Key yet. An admin adds it on merchant_accounts.client_key for this merchant account. The Transaction Key stays in Worker secrets and is never shown here.',
+    message: clientKeyConfigured ? null : message,
   };
 }
 
@@ -142,14 +158,22 @@ export async function vaultMemberPaymentMethod(input: {
   }
 
   const vault = input.vault || attemptCreateProfile;
-  const result = await vault(input.env, {
+  const save = (customerProfileId?: string) => vault(input.env, {
     opaqueData: opaque,
-    customerProfileId: existingCustomer || undefined,
+    customerProfileId,
     locationId: input.member.location_id,
     merchantLocationId,
-    description: input.description,
+    // Authorize.net calls two customers with the same description and email duplicates,
+    // so the family id keeps one family from colliding with another.
+    description: `${input.description} ${familyId}`,
     email: input.member.email || undefined,
   }, input.gatewayDeps);
+  let result = await save(existingCustomer || undefined);
+  // This family is still on file there, for example after a card was removed here.
+  // Add the card to that customer.
+  if (!existingCustomer && result.duplicate && result.customerProfileId && !result.customerPaymentProfileId) {
+    result = await save(result.customerProfileId);
+  }
 
   if (!result.customerProfileId || !result.customerPaymentProfileId) {
     throw new CrmError(502, 'no_profile', 'The processor did not return a payment profile.');

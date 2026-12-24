@@ -378,7 +378,7 @@ async function postAuthNet(
   doFetch: typeof fetch,
   target: GatewayTarget,
   request: unknown,
-  kind: 'charge' | 'refund' | 'void',
+  kind: 'charge' | 'refund' | 'void' | 'merchant details',
 ): Promise<AuthNetResponse> {
   const host = target.mode === 'live' ? 'Authorize.net' : 'the Authorize.net sandbox';
   let res: Response;
@@ -1017,6 +1017,47 @@ export function profileReadConfigured(env?: ProfileReadEnv): boolean {
   return !!((env.AUTHORIZENET_API_LOGIN_ID || '').trim() && (env.AUTHORIZENET_TRANSACTION_KEY || '').trim());
 }
 
+/** Where a read may go. It needs no charge flag, but live needs both live settings. */
+function resolveReadGateway(env: ProfileReadEnv): GatewayTarget {
+  if ((env.AUTHORIZENET_MODE || 'sandbox').toLowerCase() === 'live') {
+    if (env.AUTHORIZENET_LIVE !== '1') {
+      throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off. AUTHORIZENET_LIVE=1 is required with AUTHORIZENET_MODE=live.');
+    }
+    return { mode: 'live', endpoint: AUTHNET_LIVE_ENDPOINT };
+  }
+  authorizeMode(env);
+  if (env.AUTHORIZENET_LIVE === '1') {
+    throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off.');
+  }
+  return { mode: 'sandbox', endpoint: AUTHNET_SANDBOX_ENDPOINT };
+}
+
+/**
+ * The public key the browser needs to turn a card into a token (Accept.js). Asked
+ * of Authorize.net with the school's own credentials, so nobody has to copy it by
+ * hand and a key replaced there keeps working here. Read only. `clientKey` is empty
+ * when the account has no key yet. The transaction key never leaves the request.
+ */
+export async function fetchPublicClientKey(
+  env: ProfileReadEnv,
+  merchantLocationId: string,
+  deps: SubmitChargeDeps = {},
+): Promise<{ apiLoginId: string; clientKey: string; mode: 'sandbox' | 'live' }> {
+  const gateway = resolveReadGateway(env);
+  const { apiLoginId, transactionKey } = merchantCredentials(env as SubmitChargeEnv, merchantLocationId);
+  if (!apiLoginId || !transactionKey) {
+    throw new CrmError(500, 'gateway_credentials_missing', 'This school has no Authorize.net credentials.');
+  }
+  const parsed = await postAuthNet(deps.fetch || globalThis.fetch, gateway, {
+    getMerchantDetailsRequest: { merchantAuthentication: { name: apiLoginId, transactionKey } },
+  }, 'merchant details') as AuthNetResponse & { publicClientKey?: string };
+  if (parsed.messages?.resultCode !== 'Ok') {
+    const gatewayCode = String(parsed.messages?.message?.[0]?.code || 'unknown');
+    throw new CrmError(502, 'merchant_details_error', 'Authorize.net refused the request.', { gatewayCode });
+  }
+  return { apiLoginId, clientKey: String(parsed.publicClientKey || '').trim(), mode: gateway.mode };
+}
+
 type AuthNetCreditCard = { cardNumber?: string; expirationDate?: string; cardType?: string };
 type AuthNetBankAccount = { accountType?: string; accountNumber?: string; routingNumber?: string; nameOnAccount?: string };
 type AuthNetPaymentProfile = {
@@ -1104,20 +1145,7 @@ export function fetchCustomerProfile(
   if (!env) {
     throw new CrmError(403, 'profile_read_disabled', 'A profile read needs a sandbox configuration.');
   }
-  const mode = (env.AUTHORIZENET_MODE || 'sandbox').toLowerCase();
-  let gateway: GatewayTarget;
-  if (mode === 'live') {
-    if (env.AUTHORIZENET_LIVE !== '1') {
-      throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off. AUTHORIZENET_LIVE=1 is required with AUTHORIZENET_MODE=live.');
-    }
-    gateway = { mode: 'live', endpoint: AUTHNET_LIVE_ENDPOINT };
-  } else {
-    authorizeMode(env);
-    if (env.AUTHORIZENET_LIVE === '1') {
-      throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off.');
-    }
-    gateway = { mode: 'sandbox', endpoint: AUTHNET_SANDBOX_ENDPOINT };
-  }
+  const gateway = resolveReadGateway(env);
   if (!input) {
     throw new CrmError(400, 'profile_input_required', 'A customer profile id is required to read a card on file.');
   }
