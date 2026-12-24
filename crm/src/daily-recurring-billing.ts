@@ -163,6 +163,8 @@ type SavedProfile = {
   methodType: 'card' | 'bank' | null;
   expMonth: number | null;
   expYear: number | null;
+  isDefault?: boolean;
+  shared?: boolean;
 };
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -428,7 +430,9 @@ async function loadProfiles(
               pp.payment_profile_id,
               pp.method_type,
               pp.exp_month,
-              pp.exp_year
+              pp.exp_year,
+              pp.is_default,
+              pp.family_id <> $2::uuid as shared
          from payment_profiles pp
          left join payment_profile_links ppl
            on ppl.profile_id = pp.id
@@ -452,6 +456,8 @@ async function loadProfiles(
         methodType: row.method_type === 'bank' || row.method_type === 'card' ? row.method_type : null,
         expMonth: row.exp_month == null ? null : int(row.exp_month),
         expYear: row.exp_year == null ? null : int(row.exp_year),
+        isDefault: row.is_default === true,
+        shared: row.shared === true,
       });
     }
   }

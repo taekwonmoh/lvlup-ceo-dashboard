@@ -1,0 +1,73 @@
+/**
+ * One default payment method per family, against a real database. Synthetic ids only. No gateway.
+ */
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import pg from 'pg';
+import { migrate } from '../src/migrate.ts';
+import { handlePaymentMethods } from '../src/flexible-payments.ts';
+import { importPaymentCrosswalk, storeVaultedProfile } from '../src/payment-link.ts';
+import type { Actor } from '../src/auth.ts';
+import { bootstrapDatabase } from './bootstrap.ts';
+
+const NAME = 'crm_default_method';
+const OWNER = '00000000-0000-4000-8000-0000000000a1';
+const SIBLING = '00000000-0000-4000-8000-0000000000b2';
+const MEMBER = '00000000-0000-4000-8000-0000000000c1';
+const COUSIN = '00000000-0000-4000-8000-0000000000c2';
+const PLAN = '00000000-0000-4000-8000-000000000201';
+const admin: Actor = { role: 'admin', email: 'admin@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: false, exp: 9999999999 };
+let pool: pg.Pool;
+
+before(async () => {
+  bootstrapDatabase(NAME);
+  pool = new pg.Pool({ connectionString: `postgres://crm:crm@127.0.0.1:5432/${NAME}` });
+  await migrate(pool);
+  await pool.query(`insert into families (id) values ($1), ($2)`, [OWNER, SIBLING]);
+  await pool.query(
+    `insert into members (id, family_id, location_id, first_name, last_name, status) values
+       ($1, $2, 'waunakee', 'Ana', 'Alder', 'active'), ($3, $4, 'waunakee', 'Abe', 'Alder', 'active')`,
+    [MEMBER, OWNER, COUSIN, SIBLING],
+  );
+  await pool.query(`insert into plans (id, location_id, name, program, amount_cents, interval) values ($1, 'waunakee', 'Standard', 'taekwondo', 10000, 'monthly')`, [PLAN]);
+  await pool.query(
+    `insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on, next_bill_on, gymdesk_member_id)
+     values ($1, 'waunakee', $2, 'active', 'gymdesk', '2026-01-01', '2026-01-01', '2027-01-01', '90001001'),
+            ($3, 'waunakee', $2, 'active', 'gymdesk', '2026-01-01', '2026-01-01', '2027-01-01', '90001002')`,
+    [OWNER, PLAN, SIBLING],
+  );
+});
+after(async () => { await pool?.end(); });
+
+const save = (familyId: string, paymentProfileId: string, isDefault?: boolean) => storeVaultedProfile(pool, {
+  merchantLocationId: 'waunakee', familyId, customerProfileId: '91000001', paymentProfileId, methodType: 'card', isDefault,
+});
+const marked = async (familyId: string) => (await pool.query(
+  `select payment_profile_id from payment_profiles where family_id = $1 and is_default order by 1`, [familyId],
+)).rows.map(row => row.payment_profile_id);
+const shown = async (memberId: string) => ((await handlePaymentMethods({
+  method: 'GET', parts: ['v1', 'payment-methods'], search: new URLSearchParams({ memberId }), actor: admin, body: {}, pool, env: {},
+})).body as { methods: { isDefault: boolean }[] }).methods.map(row => row.isDefault);
+const load = (id: string) => importPaymentCrosswalk(
+  pool, `location,gymdesk_member_id,customer_profile_id,payment_profile_id,method_type\nwaunakee,90001001,91000001,${id},card\n`,
+);
+
+test('saving a default replaces the old one, and a later import leaves it alone', async () => {
+  await save(OWNER, '81000001');
+  await save(OWNER, '81000002');
+  assert.deepEqual(await marked(OWNER), ['81000002']);
+  await save(OWNER, '81000003', false);
+  assert.deepEqual(await marked(OWNER), ['81000002']);
+  assert.equal((await load('81000099')).linked.length, 1);
+  assert.deepEqual(await marked(OWNER), ['81000002']);
+});
+
+test('a shared card shows as default only until the family has its own', async () => {
+  await pool.query(
+    `insert into payment_profile_links (profile_id, family_id, location_id, merchant_location_id)
+     select id, $1, 'waunakee', 'waunakee' from payment_profiles where payment_profile_id = '81000002'`, [SIBLING]);
+  assert.deepEqual(await shown(COUSIN), [true]);
+  await save(SIBLING, '81000004');
+  assert.deepEqual(await shown(COUSIN), [true, false]);
+  assert.deepEqual(await marked(OWNER), ['81000002'], 'the other family keeps its default');
+});

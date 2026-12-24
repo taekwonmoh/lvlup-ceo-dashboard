@@ -135,6 +135,7 @@ export type LinkedSavedProfile = {
   expMonth: number | null;
   expYear: number | null;
   linkStatus: 'confirmed' | 'needs_staff_confirm' | null;
+  isDefault?: boolean;
   linkFamilyId: string | null;
   linkSchoolId: string | null;
   linkMerchantId: string | null;
@@ -362,6 +363,8 @@ type ServedProfile = {
   expMonth: number | null;
   expYear: number | null;
   linkStatus: 'confirmed' | null;
+  isDefault: boolean;
+  shared: boolean;
 };
 
 function profilesForMembership(row: DueMembership, profiles: LinkedSavedProfile[], merchantLocationId: string): ServedProfile[] {
@@ -385,6 +388,8 @@ function profilesForMembership(row: DueMembership, profiles: LinkedSavedProfile[
       expMonth: profile.expMonth,
       expYear: profile.expYear,
       linkStatus: 'confirmed',
+      isDefault: profile.isDefault === true,
+      shared: !owns,
     });
   }
   return out;
@@ -704,6 +709,7 @@ function mapProfile(row: Record<string, unknown>): LinkedSavedProfile {
     expMonth: row.exp_month == null ? null : int(row.exp_month),
     expYear: row.exp_year == null ? null : int(row.exp_year),
     linkStatus,
+    isDefault: row.is_default === true,
     linkFamilyId: row.link_family_id == null ? null : String(row.link_family_id),
     linkSchoolId: row.link_school_id == null ? null : String(row.link_school_id),
     linkMerchantId: row.link_merchant_id == null ? null : String(row.link_merchant_id),
@@ -793,6 +799,7 @@ async function loadProfiles(client: Queryable, merchantLocationId: string, famil
             pp.exp_month,
             pp.exp_year,
             pp.link_status,
+            pp.is_default,
             ppl.family_id::text as link_family_id,
             ppl.location_id as link_school_id,
             ppl.merchant_location_id as link_merchant_id

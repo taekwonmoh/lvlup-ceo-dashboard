@@ -2873,11 +2873,13 @@
     var cards = (payLive(who.id) ? (ui.pmLiveData[who.id] || []) : []).slice();
     var plans = (payLive(who.id) ? (ui.planLiveData[who.id] || []) : []).slice();
 
+    // The GymDesk import marked every method Default. More than one mark means nobody has chosen.
+    var undecided = cards.filter(function (c) { return c.isDefault; }).length > 1;
     var cardList = cards.length
-      ? '<div class="pm-list">' + cards.map(function (c) {
+      ? (undecided ? '<p class="note">More than one method is marked Default. Tap Make default on the one to charge.</p>' : '') + '<div class="pm-list">' + cards.map(function (c) {
         var exp = c.expMonth && c.expYear ? (' · ' + String(c.expMonth).padStart(2, '0') + '/' + String(c.expYear).slice(-2)) : '';
-        return '<div class="split pm-row"><span>' + esc(c.label || c.brand || (c.methodType === 'bank' ? 'Bank account' : 'Card on file')) + exp + (c.isDefault ? ' <span class="badge ok">Default</span>' : '') + '</span>' +
-          '<span class="pm-acts">' + (c.isDefault ? '' : '<button type="button" class="textbtn" data-act="pm-default" data-id="' + esc(c.id) + '">Make default</button> ') +
+        return '<div class="split pm-row"><span>' + esc(c.label || c.brand || (c.methodType === 'bank' ? 'Bank account' : 'Card on file')) + exp + (c.isDefault && !undecided ? ' <span class="badge ok">Default</span>' : '') + '</span>' +
+          '<span class="pm-acts">' + (c.isDefault && !undecided ? '' : '<button type="button" class="textbtn" data-act="pm-default" data-id="' + esc(c.id) + '">Make default</button> ') +
           '<button type="button" class="textbtn" data-act="pm-remove" data-id="' + esc(c.id) + '">Remove</button></span></div>';
       }).join('') + '</div>'
       : '<p class="quiet">No payment methods on file.</p>';

@@ -271,7 +271,7 @@ async function resolveChargeProfile(pool: SqlPool, familyIds: string[]): Promise
                and ppl.merchant_location_id = payment_profiles.location_id
           )
         )
-      order by is_default desc, created_at desc
+      order by is_default desc, (family_id = any($1::uuid[])) desc, created_at desc
       limit 1`,
     [familyIds],
   );

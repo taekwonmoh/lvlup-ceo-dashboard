@@ -338,7 +338,13 @@ export async function importPaymentCrosswalk(
     await client.query(
       `insert into payment_profiles
          (location_id, family_id, customer_profile_id, payment_profile_id, method_type, exp_month, exp_year, is_default, environment, link_status)
-       values ($1, $2, $3, $4, $5, $6, $7, true, 'sandbox', 'confirmed')
+       values ($1, $2, $3, $4, $5, $6, $7,
+               -- A later import never takes over a default the family already has.
+               not exists (select 1 from payment_profiles kept
+                            where kept.family_id = $2 and kept.location_id = $1
+                              and kept.is_default and kept.link_status = 'confirmed'
+                              and kept.created_at < now()),
+               'sandbox', 'confirmed')
        on conflict (location_id, customer_profile_id, payment_profile_id)
        do update set
          method_type = excluded.method_type,
@@ -466,6 +472,13 @@ export async function storeVaultedProfile(client: Queryable, input: VaultedProfi
   }
   const last4 = input.last4 && /^[0-9]{4}$/.test(input.last4) ? input.last4 : null;
   const environment = input.environment === 'live' ? 'live' : 'sandbox';
+  // Billing charges the default, so a family has one per merchant account.
+  if (input.isDefault ?? true) {
+    await client.query(
+      `update payment_profiles set is_default = false where family_id = $1 and location_id = $2`,
+      [input.familyId, input.merchantLocationId],
+    );
+  }
   await client.query(
     `insert into payment_profiles
        (location_id, family_id, customer_profile_id, payment_profile_id, method_type, brand, last4, exp_month, exp_year, is_default, environment, link_status)
@@ -695,7 +708,23 @@ export function pickSavedPayment<T extends {
 }
 
 /**
- * Preferred saved method, or the other method when that one is missing.
+ * The one method marked Default, or null when nobody has chosen one. A family's own
+ * default beats one shared from another family. The GymDesk import marked every
+ * method it loaded, so several marks together are not a choice.
+ */
+function chosenDefault<T extends { isDefault?: boolean; shared?: boolean }>(profiles: T[]): T | null {
+  const marked = profiles.filter(row => row.isDefault);
+  const own = marked.filter(row => !row.shared);
+  const chosen = own.length ? own : marked;
+  return chosen.length === 1 ? chosen[0] : null;
+}
+
+/**
+ * The method marked Default is the one charged, whatever type the membership names.
+ * When that card has expired nothing is picked, so staff can ask for a new one and no
+ * other method is charged in its place.
+ *
+ * With no single default: the preferred saved method, or the other method when that one is missing.
  * A bank membership with no usable bank profile uses a non-expired card.
  * A card membership with no usable card uses a bank profile.
  * fallbackFrom is the membership method when the other profile is used.
@@ -707,12 +736,23 @@ export function pickPaymentWithFallback<T extends {
   expMonth?: number | null;
   expYear?: number | null;
   locationId: string;
+  isDefault?: boolean;
+  /** Saved by another family and shared with this one. */
+  shared?: boolean;
 }>(profiles: T[], input: {
   merchantLocationId: string;
   autopayMethod: CimMethodType | null;
   on: string;
 }): { profile: T | null; method: CimMethodType | null; fallbackFrom: CimMethodType | null } {
   const preferred = input.autopayMethod;
+  const chosen = chosenDefault(profiles.filter(row => row.locationId === input.merchantLocationId && !!row.paymentProfileId));
+  if (chosen) {
+    const method = chosen.methodType || preferred;
+    if (method !== 'bank' && cardIsExpired(chosen.expMonth, chosen.expYear, input.on)) {
+      return { profile: null, method, fallbackFrom: null };
+    }
+    return { profile: chosen, method, fallbackFrom: preferred && method !== preferred ? preferred : null };
+  }
   const primary = pickSavedPayment(profiles, input);
   if (primary) {
     const method = primary.methodType === 'bank' || primary.methodType === 'card'
