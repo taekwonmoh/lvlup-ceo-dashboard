@@ -1011,6 +1011,7 @@ export function isAdminSettingsPath(method: string, parts: string[]): boolean {
     if (parts.length === 4) return method === 'PUT';
     return false;
   }
+  if (kind === 'billing' && (parts[3] === 'runs' || parts[3] === 'run')) return false;
   if (kind === 'bookings' || kind === 'membership' || kind === 'attendance' || kind === 'billing' || kind === 'leads' || kind === 'shop' || kind === 'email') {
     return parts.length === 4 && (method === 'GET' || method === 'PATCH');
   }
