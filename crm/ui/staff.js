@@ -218,6 +218,16 @@
     crmTodayError: '',
     liveEventsError: '',
     outboundMode: 'test',
+    // Live staff messages. Off until /v1/health says the API can send them.
+    liveChannels: [],
+    msgReview: null,
+    msgSendId: '',
+    msgSendKey: '',
+    liveThreads: null,
+    liveThreadsError: '',
+    thread: null,
+    replyChannel: 'sms',
+    replyBusy: false,
     liveSessions: null,
     liveLeads: null,
     liveSessionRoster: null,
@@ -6308,6 +6318,9 @@
       var who = findPerson(row.personId);
       if (who && who.id) add(who.id, ((who.first || '') + ' ' + (who.last || '')).trim());
     });
+    // The sample studio fills a class with sample students. Never guess on the live desk:
+    // these rows become real recipients.
+    if (liveDesk()) return rows;
     var pool = roster().filter(function (row) {
       return row && row.role !== 'parent' && row.school === cls.locationId;
     });
@@ -6354,6 +6367,7 @@
     var hash = ui.inboxView === 'family' ? '#inbox' : (ui.inboxView === 'history' ? '#messages-history' : (ui.inboxView === 'system' ? '#messages-system' : '#messages'));
     try { history.replaceState(null, '', hash); } catch (err) { /* file preview */ }
     if (ui.inboxView === 'history') pullHistory();
+    if (ui.inboxView === 'family') pullThreads();
     render();
   }
 
@@ -6387,6 +6401,7 @@
         }).join('') +
         '<button type="button" class="textbtn" data-act="connect">Sandbox connection</button>';
     }
+    if (liveDesk()) return '<h1>Messages</h1>' + subTabs + liveInboxHtml();
     var changed = false;
     store.messages.forEach(function (row) {
       if (row.author === 'family' && !row.readByStaff) { row.readByStaff = true; changed = true; }
@@ -6404,6 +6419,111 @@
         return '<button type="button" class="chip" data-act="template" data-id="' + esc(row.id) + '">' + esc(row.name) + '</button>';
       }).join('') + '</div>' +
       '<button type="button" class="big primary" data-act="reply">Send reply</button></div>';
+  }
+
+  /** True when the live API can really deliver a staff message on this channel. */
+  function canSendLive(channel) {
+    return liveDesk() && liveSignedIn() && !!window.CrmMessageSend && ui.liveChannels.indexOf(channel) >= 0;
+  }
+
+  /* Family inbox on the live desk: real threads only, never the sample ones. */
+  function pullThreads() {
+    if (!liveDesk() || !liveSignedIn()) return;
+    uiLib.api('/v1/messages/threads').then(function (res) {
+      if (res.ok && res.body && Array.isArray(res.body.threads)) {
+        ui.liveThreads = res.body.threads;
+        ui.liveThreadsError = '';
+      } else {
+        ui.liveThreadsError = res.offline ? 'The live CRM API is offline.' : 'The family inbox could not be loaded.';
+      }
+      ui.holdScroll = true;
+      render();
+    });
+  }
+
+  function openThread(id) {
+    ui.draft = '';
+    ui.thread = { id: id, messages: null, error: '' };
+    render();
+    uiLib.api('/v1/messages/threads/' + encodeURIComponent(id)).then(function (res) {
+      if (!ui.thread || ui.thread.id !== id) return;
+      if (res.ok && res.body && res.body.thread) ui.thread.messages = res.body.messages || [];
+      else ui.thread.error = 'That conversation could not be loaded.';
+      render();
+      if (!res.ok) return;
+      uiLib.api('/v1/messages/threads/' + encodeURIComponent(id) + '/read', { method: 'POST', body: {} }).then(function (done) {
+        (ui.liveThreads || []).forEach(function (row) { if (done.ok && row.id === id) row.staff_unread_count = 0; });
+      });
+    });
+  }
+
+  function liveThreadRow() {
+    var id = ui.thread && ui.thread.id;
+    return (ui.liveThreads || []).filter(function (row) { return row.id === id; })[0] || null;
+  }
+
+  function liveInboxHtml() {
+    if (!liveSignedIn()) return '<p class="lede">Sign in to read family messages.</p>';
+    if (ui.thread) return liveThreadHtml();
+    if (ui.liveThreadsError) return '<div class="card"><p>' + esc(ui.liveThreadsError) + '</p><button type="button" class="big" data-act="threads-retry">Retry</button></div>';
+    if (!ui.liveThreads) return '<p class="quiet">Loading family messages…</p>';
+    var rows = ui.liveThreads.filter(function (row) { return inView(row.location_id); });
+    if (!rows.length) return '<div class="card"><p class="meta">No family messages yet. To write to a family first, use Compose. Replies to texts show in History.</p></div>';
+    return '<p class="lede">Messages families sent from the member app.</p><div class="stack">' + rows.map(function (row) {
+      var unread = Number(row.staff_unread_count) || 0;
+      return '<button type="button" class="rowbtn" data-act="thread-open" data-id="' + esc(row.id) + '"><span><strong>' + esc(row.family_name || 'Family') + '</strong>' +
+        '<span class="meta">' + esc(row.subject + ' · ' + uiLib.school(row.location_id).name) + '</span></span>' +
+        '<span class="meta">' + (unread ? esc(unread + ' new') : esc(histWhen(row.last_message_at || row.created_at))) + '</span></button>';
+    }).join('') + '</div>';
+  }
+
+  function liveThreadHtml() {
+    var row = liveThreadRow() || {};
+    var head = '<button type="button" class="textbtn" data-act="thread-close">‹ All conversations</button><h2>' + esc(row.family_name || 'Family') + '</h2><p class="meta">' + esc(row.subject || '') + '</p>';
+    if (ui.thread.error) return head + '<p class="compose-warn">' + esc(ui.thread.error) + '</p>';
+    if (!ui.thread.messages) return head + '<p class="quiet">Loading…</p>';
+    var list = ui.thread.messages.map(function (msg) {
+      return '<div class="card"><strong>' + (msg.sender_type === 'family' ? 'Family' : 'Studio') + '</strong><p>' + esc(msg.body) + '</p><div class="meta">' + esc(histWhen(msg.created_at)) + '</div></div>';
+    }).join('');
+    if (row.status && row.status !== 'open') return head + list + '<p class="meta">This conversation is archived.</p>';
+    var channel = ui.replyChannel === 'email' ? 'email' : 'sms';
+    var on = canSendLive(channel);
+    function chip(id, label) {
+      return '<button type="button" class="chip' + (channel === id ? ' on' : '') + '" data-act="reply-channel" data-channel="' + id + '" aria-pressed="' + (channel === id) + '">' + label + '</button>';
+    }
+    return head + list +
+      '<div class="family-compose"><div class="chips" role="group" aria-label="Send the reply by">' + chip('sms', 'Text (SMS)') + chip('email', 'Email') + '</div>' +
+      '<label>Reply<textarea id="staff-draft" maxlength="' + (channel === 'sms' ? 480 : 4000) + '">' + esc(ui.draft) + '</textarea></label>' +
+      composeToolsHtml('staff-draft', true) +
+      '<button type="button" class="big primary" data-act="reply"' + (!on || ui.replyBusy ? ' disabled' : '') + '>' +
+      (ui.replyBusy ? 'Sending…' : (channel === 'sms' ? 'Text this reply' : 'Email this reply')) + '</button>' +
+      '<p class="meta">' + (on ? 'This goes to the family’s contact on file right away.' : (channel === 'sms' ? 'Texting' : 'Email') + ' is not available on the live CRM yet. Nothing can be sent.') + '</p></div>';
+  }
+
+  function sendLiveReply() {
+    if (!ui.thread || ui.replyBusy) return;
+    var channel = ui.replyChannel === 'email' ? 'email' : 'sms';
+    var draft = document.getElementById('staff-draft');
+    if (draft) ui.draft = draft.value;
+    var text = (ui.draft || '').trim();
+    if (!text) { toast('bad', 'Write a reply first.'); return; }
+    if (!canSendLive(channel)) { toast('bad', 'That channel is not available on the live CRM yet. Nothing was sent.'); return; }
+    var id = ui.thread.id;
+    var key = JSON.stringify([id, channel, text]);
+    if (ui.thread.sendKey !== key) { ui.thread.sendKey = key; ui.thread.sendId = window.CrmMessageSend.newId(); }
+    ui.replyBusy = true;
+    render();
+    uiLib.api('/v1/messages/threads/' + encodeURIComponent(id) + '/reply', {
+      method: 'POST', body: { channel: channel, body: text, sendId: ui.thread.sendId },
+    }).then(function (res) {
+      ui.replyBusy = false;
+      if (!res.ok) {
+        toast('bad', window.CrmMessageSend.errorText(res) + (res.offline ? ' Press send again. The family will not get it twice.' : ''));
+        return;
+      }
+      if (ui.thread && ui.thread.id === id) openThread(id);
+      toast('ok', res.body && res.body.status === 'already_sent' ? 'That reply already went out.' : (channel === 'sms' ? 'Reply texted.' : 'Reply emailed.'));
+    });
   }
 
   /* ---------------------------------------------------------------------- *
@@ -7677,6 +7797,11 @@
     var ageMin = ui.audAgeMin ? Number(ui.audAgeMin) : null;
     var ageMax = ui.audAgeMax ? Number(ui.audAgeMax) : null;
     var matched = audStudents().filter(function (s) {
+      if (liveDesk()) {
+        // These rows can be sent to for real. Leave out anyone the filter cannot confirm.
+        if (!s.row || s.row.status !== 'active') return false;
+        if ((ageMin != null || ageMax != null) && (s.age == null || s.age === '' || isNaN(Number(s.age)))) return false;
+      }
       if (ui.audProgram !== 'all' && String(s.program || '').toLowerCase().indexOf(ui.audProgram) < 0) return false;
       if (ui.audRank !== 'all' && String(s.rank || '').toLowerCase().indexOf(ui.audRank) < 0) return false;
       if (ageMin != null && !isNaN(ageMin) && Number(s.age) < ageMin) return false;
@@ -7754,6 +7879,12 @@
         '<p class="meta">Tap a name tag to drop it in. Each recipient gets their own names.</p>';
     var sendBtn = '<button type="button" class="big primary" data-act="msg-send">Preview ' + (isText ? 'text' : 'email') + ' to ' + n + ' recipient' + (n === 1 ? '' : 's') + '</button>';
 
+    var reviewing = canSendLive(channel) ? currentReview() : null;
+    if (canSendLive(channel)) {
+      sendBtn = reviewing ? window.CrmMessageSend.reviewHtml(esc, reviewing)
+        : '<button type="button" class="big primary" data-act="msg-send"' + (ui.msgChecking ? ' disabled' : '') + '>' + (ui.msgChecking ? 'Checking recipients…' : 'Review ' + (isText ? 'text' : 'email') + ' to ' + n + ' student' + (n === 1 ? '' : 's')) + '</button>';
+    }
+
     var c = (ui.audPreview && ui.audPreview.counts) || (preview && preview.counts) || null;
     var matchedLine = c
       ? '<div class="split aud-matched"><span class="meta">' + (c.matched || 0) + ' student' + ((c.matched || 0) === 1 ? '' : 's') + ' match this filter</span>' +
@@ -7771,6 +7902,7 @@
       '<label>Rank' + sel('aud-rank', ui.audRank, opts.ranks) + '</label></div>' +
       '<div class="aud-grid"><label>Min age<input id="aud-agemin" inputmode="numeric" value="' + esc(ui.audAgeMin) + '" placeholder="5"></label>' +
       '<label>Max age<input id="aud-agemax" inputmode="numeric" value="' + esc(ui.audAgeMax) + '" placeholder="12"></label></div>' +
+      (liveDesk() && (ui.audAgeMin || ui.audAgeMax) ? '<p class="compose-warn">Ages are not loaded on this screen yet, so an age filter matches nobody. Search for students by name instead.</p>' : '') +
       '<button type="button" class="big" data-act="aud-resolve">Preview count</button>' + matchedLine +
       '</div></details>';
 
@@ -7783,14 +7915,14 @@
       segment +
       composer +
       composeToolsHtml('msg-body', true) +
-      composePreviewHtml(isText) +
-      templates +
+      (reviewing ? '' : composePreviewHtml(isText) + templates) +
       sendBtn +
       '<p class="meta">' + composeDeliveryNote() + '</p></section>';
   }
 
   function composeLede(isText) {
     var verb = isText ? 'Text' : 'Email';
+    if (canSendLive(isText ? 'sms' : 'email')) return verb + ' the students you’ve picked. You see the final list before anything sends.';
     if (liveDesk() && (ui.outboundMode || 'test') !== 'live') {
       return verb + ' the students you’ve picked. Outbound messaging is in test mode. Preview only — this never ' + (isText ? 'texts' : 'emails') + ' anyone.';
     }
@@ -7798,6 +7930,7 @@
   }
 
   function composeDeliveryNote() {
+    if (canSendLive(ui.audChannel === 'email' ? 'email' : 'sms')) return 'Messages are live. They go to each family’s contact on file.';
     if (liveDesk() && (ui.outboundMode || 'test') !== 'live') {
       return 'Nothing is sent. Outbound messaging is in test mode, so this never emails or texts a family.';
     }
@@ -8973,7 +9106,8 @@
   }
 
   function audResolve() {
-    if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.audPreview = audResolveSample(); render(); return; }
+    // The live desk filters its own loaded roster, so the count and Add all use the same list.
+    if (uiLib.dataMode() !== 'live' || liveDesk() || !uiLib.token()) { ui.audPreview = audResolveSample(); render(); return; }
     var scope = store.schoolScope || 'all';
     var filter = {
       location: (ui.audSchool && ui.audSchool !== 'all') ? ui.audSchool : (scope === 'all' ? 'all' : scope),
@@ -9012,8 +9146,65 @@
     if (s) ui.msgSubject = s.value;
   }
 
-  // Preview-send the composed message to the recipient basket. Delivery is OFF, so
-  // this never sends — it confirms what WOULD go out.
+  function msgDraft() {
+    var channel = ui.audChannel === 'sms' ? 'sms' : 'email';
+    return { channel: channel, subject: channel === 'email' ? (ui.msgSubject || '').trim() : '', body: (ui.msgBody || '').trim() };
+  }
+
+  function reviewKey() {
+    return window.CrmMessageSend.draftKey(msgDraft()) + (ui.basket || []).map(function (b) { return b.memberId; }).join(',');
+  }
+
+  /** The open review, dropped as soon as the text, channel, or recipients change. */
+  function currentReview() {
+    if (ui.msgReview && !ui.msgReview.busy && ui.msgReview.key !== reviewKey()) ui.msgReview = null;
+    return ui.msgReview;
+  }
+
+  function reviewLiveMessage() {
+    if (ui.msgChecking || (ui.msgReview && ui.msgReview.busy)) return;
+    var draft = msgDraft();
+    var key = reviewKey();
+    var textKey = window.CrmMessageSend.draftKey(draft);
+    if (ui.msgSendKey !== textKey) { ui.msgSendKey = textKey; ui.msgSendId = window.CrmMessageSend.newId(); }
+    ui.msgChecking = true;
+    ui.holdScroll = true;
+    render();
+    window.CrmMessageSend.review(uiLib.api, draft, ui.msgSendId, ui.basket.map(function (b) { return b.memberId; })).then(function (res) {
+      ui.msgChecking = false;
+      captureMsgDraft();
+      ui.holdScroll = true;
+      if (!res.ok) { toast('bad', res.message); return; }
+      ui.msgReview = { key: key, draft: draft, plan: res.plan, busy: false, done: 0 };
+      render();
+    });
+  }
+
+  function confirmLiveMessage() {
+    captureMsgDraft();
+    var review = currentReview();
+    if (!review) { toast('bad', 'The message or list changed. Review it again before sending.'); return; }
+    if (review.busy) return;
+    review.busy = true;
+    ui.holdScroll = true;
+    render();
+    window.CrmMessageSend.send(uiLib.api, review.draft, ui.msgSendId, review.plan, function (done) {
+      review.done = done;
+      ui.holdScroll = true;
+      render();
+    }).then(function (out) {
+      ui.msgReview = null;
+      var keep = {};
+      out.failedIds.concat(out.leftIds).forEach(function (id) { keep[id] = true; });
+      ui.basket = ui.basket.filter(function (b) { return keep[b.memberId]; });
+      if (!ui.basket.length) { ui.msgBody = ''; ui.msgSubject = ''; ui.msgSendKey = ''; }
+      ui.holdScroll = true;
+      toast(ui.basket.length ? 'bad' : 'ok', window.CrmMessageSend.resultText(out, review.draft.channel));
+    });
+  }
+
+  // Live: check the recipients and open the review step. Nothing sends from here.
+  // Otherwise delivery is OFF, so this only confirms what WOULD go out.
   function messageSend() {
     captureMsgDraft();
     var isText = ui.audChannel === 'sms';
@@ -9022,6 +9213,7 @@
     if (!n) { toast('bad', 'Add at least one recipient first.'); return; }
     if (!body) { toast('bad', 'Write a message first.'); return; }
     if (!isText && !(ui.msgSubject || '').trim()) { toast('bad', 'Add a subject first.'); return; }
+    if (canSendLive(isText ? 'sms' : 'email')) { reviewLiveMessage(); return; }
     var verb = isText ? 'text' : 'email';
     var mergeLib = window.CrmMessageMerge;
     var people = composePeopleFromBasket();
@@ -9080,7 +9272,7 @@
       ui.audChannel = action === 'sms' ? 'sms' : 'email';
       ui.audPreview = null;
       ui.composeOpen = true;
-      toast('ok', n + ' ' + noun + ' added to the recipient basket. Preview only — nothing is sent.');
+      toast('ok', n + ' ' + noun + ' added to the recipient list. Nothing is sent until you press send.');
       render();
       return;
     }
@@ -9452,11 +9644,13 @@
     }
     if (act === 'compose-class') {
       var classRow = classById(el.getAttribute('data-id'));
+      var classPeople = classRow ? classRecipientRows(classRow) : [];
       openQuickCompose({
         channel: el.getAttribute('data-channel') === 'email' ? 'email' : 'sms',
         replace: true,
-        recipients: classRow ? classRecipientRows(classRow) : [],
+        recipients: classPeople,
       });
+      if (liveDesk() && !classPeople.length) toast('bad', 'This class’s sign-up list is not loaded here yet. Pick the students by name.');
       return;
     }
     if (act === 'compose-template') {
@@ -9526,6 +9720,19 @@
     if (act === 'aud-basket') { audBasketToggle(el.getAttribute('data-id'), el.getAttribute('data-name')); return; }
     if (act === 'aud-basket-clear') { ui.basket = []; ui.audPreview = null; ui.reviewPreview = null; ui.msgBody = ''; ui.msgSubject = ''; render(); return; }
     if (act === 'msg-send') { messageSend(); return; }
+    if (act === 'msg-send-confirm') { confirmLiveMessage(); return; }
+    if (act === 'msg-send-cancel') { captureMsgDraft(); ui.msgReview = null; ui.holdScroll = true; render(); return; }
+    if (act === 'thread-open') { openThread(el.getAttribute('data-id')); return; }
+    if (act === 'thread-close') { ui.thread = null; ui.draft = ''; pullThreads(); render(); return; }
+    if (act === 'threads-retry') { ui.liveThreadsError = ''; ui.liveThreads = null; pullThreads(); render(); return; }
+    if (act === 'reply-channel') {
+      var replyBox = document.getElementById('staff-draft');
+      if (replyBox) ui.draft = replyBox.value;
+      ui.replyChannel = el.getAttribute('data-channel') === 'email' ? 'email' : 'sms';
+      ui.holdScroll = true;
+      render();
+      return;
+    }
     if (act === 'aud-add-matched') {
       var matched = (ui.audPreview && ui.audPreview._matched) || [];
       var have = {}; ui.basket.forEach(function (b) { have[b.memberId] = true; });
@@ -10033,6 +10240,7 @@
       return;
     }
     if (act === 'reply') {
+      if (liveDesk()) { sendLiveReply(); return; }
       var text = (document.getElementById('staff-draft').value || '').trim();
       if (!text) { toast('bad', 'Write a reply first.'); return; }
       if (window.CrmMessageMerge) {
@@ -10063,6 +10271,7 @@
       var nextInbox = el.getAttribute('data-view') || 'family';
       ui.inboxView = (nextInbox === 'history' || nextInbox === 'system' || nextInbox === 'compose') ? nextInbox : 'family';
       if (ui.inboxView === 'history') pullHistory();
+      if (ui.inboxView === 'family') pullThreads();
       var inboxHash = ui.inboxView === 'family' ? '#inbox' : (ui.inboxView === 'history' ? '#messages-history' : (ui.inboxView === 'system' ? '#messages-system' : '#messages'));
       try { history.replaceState(null, '', inboxHash); } catch (err) { /* file preview */ }
       render();
@@ -11150,6 +11359,10 @@
       ui.manualPaymentsOn = false;
       ui.cardOnFileOn = false;
       ui.cardUpdateLinksOn = false;
+      ui.liveChannels = [];
+      ui.msgReview = null;
+      ui.liveThreads = null;
+      ui.thread = null;
       ui.liveMembers = null;
       ui.liveMembersSeq += 1;
       ui.liveMembersState = '';
@@ -11185,6 +11398,10 @@
         ? 'The live CRM answered in an unexpected way. This desk will not send a charge.'
         : 'The sandbox answered in an unexpected way. This desk will not send a charge.';
       if (res.ok && res.body && res.body.outboundMode) ui.outboundMode = res.body.outboundMode;
+      if (res.ok && res.body) {
+        var canSend = res.body.staffMessages === '1' && res.body.outboundMode === 'live';
+        ui.liveChannels = [canSend && res.body.smsDelivery === '1' ? 'sms' : '', canSend && res.body.emailDelivery === '1' ? 'email' : ''];
+      }
       render();
     });
     uiLib.api('/v1/pro-shop/items').then(function (res) {
@@ -11241,6 +11458,7 @@
     pullCrmVitals();
     if (liveDesk()) pullLiveDesk();
     if (ui.tab === 'inbox' && ui.inboxView === 'history') pullHistory();
+    if (ui.tab === 'inbox' && ui.inboxView === 'family') pullThreads();
     if (ui.tab === 'radar' && window.CrmRetentionRadar) window.CrmRetentionRadar.pull(radarCtx());
     if (ui.peopleView === 'pipeline') pullPipeline();
     if (ui.peopleView === 'ads') pullAds();
@@ -11417,6 +11635,8 @@
       if (box) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
     }
     if (event.target.id === 'staff-draft') ui.draft = event.target.value;
+    if (event.target.id === 'msg-body') ui.msgBody = event.target.value;
+    if (event.target.id === 'msg-subject') ui.msgSubject = event.target.value;
     if (event.target.id === 'event-name') ui.eventName = event.target.value;
     if (event.target.id === 'desk-initials') deskState().initials = event.target.value;
     if (event.target.id === 'one-title') ui.oneTitle = event.target.value;
@@ -11872,6 +12092,7 @@
       else if (hash === '#messages-system') ui.inboxView = 'system';
       else ui.inboxView = 'compose';
       if (ui.inboxView === 'history') pullHistory();
+      if (ui.inboxView === 'family') pullThreads();
       render();
       return;
     }

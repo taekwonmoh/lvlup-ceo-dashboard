@@ -441,7 +441,9 @@ function previewOf(value: unknown, max = 140): string {
  * Unified, read-only messaging history across the records the CRM already logs:
  *   - OUTBOUND transactional email/SMS (`transactional_messages`);
  *   - OUTBOUND automation email/SMS message steps (`automation_step_runs`);
- *   - INBOUND SMS replies (`inbound_messages`).
+ *   - INBOUND SMS replies (`inbound_messages`);
+ *   - OUTBOUND messages staff wrote (`outbound_message_log`, staff-message keys only.
+ *     Other rows there can carry a private link, such as a card-update link).
  * Normalized to { direction, channel, party, subjectOrPreview, body, status, at } and
  * returned newest-first. Filterable by channel and direction; paginated with a `before`
  * timestamp cursor. Staff-only; an owner sees every school, other staff see their own
@@ -510,6 +512,22 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          i.received_at
        from inbound_messages i
        where ($1 = 'owner' or i.location_id = any($2::text[]))
+       union all
+       select
+         'out:' || o.id::text,
+         'out',
+         'sent',
+         o.channel,
+         nullif(btrim(coalesce(om.first_name, '') || ' ' || coalesce(om.last_name, '')), ''),
+         null,
+         null,
+         o.preview,
+         o.status,
+         o.created_at
+       from outbound_message_log o
+       left join members om on om.id = o.member_id
+       where o.idempotency_key like 'staff-message:%'
+         and ($1 = 'owner' or o.location_id = any($2::text[]))
      ) h
      where ($3 = '' or h.channel = $3)
        and ($4 = '' or h.direction = $4)
@@ -704,11 +722,13 @@ export async function handleComms(input: {
     const locationId = search.get('locationId') || '';
     if (locationId) canSchool(actor, locationId);
     const rows = await pool.query(
-      `select * from message_threads
-       where ($1 = 'owner' or location_id = any($2::text[]))
-         and ($3 = '' or location_id = $3)
-         and ($4 = '' or status = $4)
-       order by coalesce(last_message_at, created_at) desc`,
+      `select t.*, f.display_name as family_name
+         from message_threads t
+         left join families f on f.id = t.family_id
+       where ($1 = 'owner' or t.location_id = any($2::text[]))
+         and ($3 = '' or t.location_id = $3)
+         and ($4 = '' or t.status = $4)
+       order by coalesce(t.last_message_at, t.created_at) desc`,
       [scope, actor.locationIds, locationId, status],
     );
     return { status: 200, body: { threads: rows.rows } };

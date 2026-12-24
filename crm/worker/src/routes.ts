@@ -53,6 +53,7 @@ import { handleWaivers, isPublicWaiverPath, isWaiverPath } from '../../src/waive
 import { handleProShop, handleShop, isProShopPath, isPublicProShopPath, isPublicShopPath, isShopPath } from '../../src/pro-shop.ts';
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
 import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
+import { handleStaffMessages, isStaffMessagePath } from '../../src/staff-messages.ts';
 import { handleDesk } from '../../src/desk.ts';
 import { handleProductivity } from '../../src/productivity.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
@@ -1136,6 +1137,17 @@ export async function dispatchCrm(input: {
         body: method === 'GET' ? {} : await readJson(),
         env,
         pool: pool as unknown as Queryable,
+      });
+    }
+    // Staff-written email and SMS. Checked before the platform messages routes.
+    if (isStaffMessagePath(method, parts)) {
+      return await handleStaffMessages({
+        method,
+        parts,
+        actor,
+        body: await readJson(),
+        env,
+        pool: pool as unknown as SqlPool,
       });
     }
     // Waiver coverage / compliance report (leg-waiver). The go-live proof layer over

@@ -1,0 +1,405 @@
+/**
+ * Staff-written email and SMS from the CRM.
+ *
+ * POST /v1/messages/send
+ *   { channel, subject?, body, memberIds, sendId, confirm? }
+ *   Without confirm:true this is a preview. It reports who would and would not
+ *   get the message and contacts no provider.
+ * POST /v1/messages/threads/:id/reply
+ *   { channel, body, sendId } delivers a reply to the thread's family, then
+ *   stores it on the thread.
+ *
+ * The browser sends member ids, never an address. Contacts are looked up here,
+ * responses never include one, and a member outside the actor's schools is 404.
+ * Each address gets one message per sendId, so a retry or a double click does
+ * not send twice. Every send goes through deliverOutbound, which keeps the
+ * delivery flags, the test-mode allowlist, opt-outs, and the outbound log.
+ *
+ * Texts are refused during quiet hours instead of queued: nothing in the Worker
+ * releases a deferred text on a schedule yet, so a queued one would never arrive.
+ *
+ * No new Worker variable and no migration.
+ */
+import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { toE164 } from './automation-run.ts';
+import { isValidEmail } from './email-send.ts';
+import { CrmError } from './errors.ts';
+import { renderStaffMessage, type MergePerson } from './message-merge.ts';
+import { isSuppressed, normalizeSuppressionAddress } from './message-suppressions.ts';
+import { noticeDeps } from './member-notices.ts';
+import {
+  deliverOutbound,
+  emailChannelEnabled,
+  inQuietHours,
+  outboundIdempotencyKey,
+  outboundRestricted,
+  quietWindow,
+  recipientKey,
+  smsChannelEnabled,
+  type OutboundDeps,
+  type OutboundEnv,
+} from './outbound.ts';
+import { dbOutboundLog } from './outbound-log.ts';
+import { isUuid, type Sql } from './query.ts';
+
+/** Most students one preview accepts. */
+export const PREVIEW_MAX = 2000;
+/** Most students one confirmed call sends to. The desk sends larger lists in batches. */
+export const SEND_BATCH = 20;
+export const SMS_MAX = 480;
+export const EMAIL_MAX = 4000;
+/** Log key prefix, so message history can find these rows and no others. */
+export const STAFF_MESSAGE_KEY = 'staff-message';
+
+const PHONE_TEXT = /\b(?:tel|sms):|(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}/i;
+
+type Channel = 'email' | 'sms';
+type Target = { memberId: string; locationId: string; person: MergePerson; addresses: string[] };
+type HeldReason = 'no_contact' | 'opted_out' | 'missing_name' | 'same_contact';
+type Held = { memberId: string; name: string; reason: HeldReason };
+
+export type RecipientOutcome = {
+  memberId: string;
+  status: 'sent' | 'already_sent' | 'held' | 'failed';
+  reason: string | null;
+};
+
+export function isStaffMessagePath(method: string, parts: string[]): boolean {
+  if (method !== 'POST' || parts[0] !== 'v1' || parts[1] !== 'messages') return false;
+  if (parts.length === 3 && parts[2] === 'send') return true;
+  return parts.length === 5 && parts[2] === 'threads' && parts[4] === 'reply';
+}
+
+function readChannel(value: unknown): Channel {
+  if (value !== 'email' && value !== 'sms') throw new CrmError(400, 'bad_channel', 'Channel must be email or sms.');
+  return value;
+}
+
+function readBody(value: unknown, channel: Channel): string {
+  const text = String(value ?? '').trim();
+  const max = channel === 'sms' ? SMS_MAX : EMAIL_MAX;
+  if (!text) throw new CrmError(400, 'bad_message', 'Write a message first.');
+  if (text.length > max) throw new CrmError(400, 'bad_message', `Keep the message under ${max} characters.`);
+  if (PHONE_TEXT.test(text)) throw new CrmError(400, 'phone_not_accepted', 'Messages cannot include phone numbers.');
+  return text;
+}
+
+function readSubject(value: unknown, channel: Channel): string {
+  if (channel === 'sms') return '';
+  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (!text || text.length > 200) throw new CrmError(400, 'bad_subject', 'Write a subject under 200 characters.');
+  return text;
+}
+
+function readSendId(value: unknown): string {
+  const id = String(value ?? '').trim().toLowerCase();
+  if (!isUuid(id)) throw new CrmError(400, 'bad_send_id', 'sendId must be a uuid.');
+  return id;
+}
+
+function readMemberIds(value: unknown, max: number): string[] {
+  const ids = [...new Set((Array.isArray(value) ? value : []).map(id => String(id ?? '').trim().toLowerCase()))];
+  if (!ids.length) throw new CrmError(400, 'empty_audience', 'Add at least one recipient first.');
+  if (ids.length > max) throw new CrmError(400, 'too_many_recipients', `Send to ${max} students or fewer at a time.`);
+  if (ids.some(id => !isUuid(id))) throw new CrmError(400, 'bad_member', 'Every recipient must be a member id.');
+  return ids;
+}
+
+export function channelLive(env: OutboundEnv, channel: Channel): boolean {
+  return channel === 'email' ? emailChannelEnabled(env) : smsChannelEnabled(env);
+}
+
+function quietNow(env: OutboundEnv, channel: Channel, now: Date): boolean {
+  return channel === 'sms' && inQuietHours(now, env);
+}
+
+function clock(minutes: number): string {
+  const hour = Math.floor(minutes / 60);
+  const minute = minutes % 60;
+  return `${hour % 12 || 12}${minute ? ':' + String(minute).padStart(2, '0') : ''} ${hour < 12 ? 'AM' : 'PM'}`;
+}
+
+function assertCanDeliver(env: OutboundEnv, channel: Channel, now: Date): void {
+  if (!channelLive(env, channel)) {
+    throw new CrmError(409, 'delivery_off', `${channel === 'sms' ? 'Text' : 'Email'} delivery is off. Nothing was sent.`);
+  }
+  if (quietNow(env, channel, now)) {
+    const window = quietWindow(env);
+    throw new CrmError(409, 'quiet_hours', `Texts do not go out from ${clock(window.start)} to ${clock(window.end)}. Nothing was sent.`);
+  }
+}
+
+const CONTACT_COLUMNS = `
+  m.id, m.location_id, m.first_name, m.last_name, m.preferred_name, m.email as member_email,
+  f.display_name as family_display,
+  g.last_name as payer_last, g.email as payer_email, g.secondary_email as payer_secondary, g.phone as payer_phone`;
+
+const CONTACT_JOINS = `
+  left join families f on f.id = m.family_id
+  left join lateral (
+    select gu.last_name, gu.email, gu.secondary_email, gu.phone
+      from guardian_families gf
+      join guardians gu on gu.id = gf.guardian_id
+     where gf.family_id = m.family_id
+     order by case gf.role when 'payer' then 0 else 1 end, gu.created_at
+     limit 1
+  ) g on true`;
+
+function toTarget(row: Record<string, unknown>, channel: Channel): Target {
+  const str = (value: unknown) => String(value ?? '').trim();
+  const addresses: string[] = [];
+  const add = (address: string | null) => {
+    if (address && !addresses.some(seen => seen.toLowerCase() === address.toLowerCase())) addresses.push(address);
+  };
+  if (channel === 'sms') {
+    add(toE164(str(row.payer_phone)));
+  } else {
+    for (const raw of [row.payer_email, row.payer_secondary]) if (isValidEmail(raw)) add(str(raw));
+    if (!addresses.length && isValidEmail(row.member_email)) add(str(row.member_email));
+  }
+  return {
+    memberId: str(row.id),
+    locationId: str(row.location_id),
+    person: {
+      id: str(row.id),
+      first: str(row.first_name),
+      preferred: str(row.preferred_name),
+      last: str(row.last_name),
+      familyLast: str(row.payer_last) || str(row.family_display),
+      name: [str(row.preferred_name) || str(row.first_name), str(row.last_name)].filter(Boolean).join(' ') || 'Student',
+    },
+    addresses,
+  };
+}
+
+async function loadTargets(pool: Sql, actor: Actor, ids: string[], channel: Channel): Promise<Target[]> {
+  const rows = (await pool.query(
+    `select ${CONTACT_COLUMNS} from members m ${CONTACT_JOINS} where m.id = any($1::uuid[])`,
+    [ids],
+  )).rows as Record<string, unknown>[];
+  const byId = new Map(rows.map(row => [String(row.id), row]));
+  return ids.map(id => {
+    const row = byId.get(id);
+    if (!row || !canSeeLocation(actor, String(row.location_id))) throw new CrmError(404, 'not_found', 'Not found.');
+    return toTarget(row, channel);
+  });
+}
+
+async function suppressedSet(pool: Sql, channel: Channel, targets: Target[]): Promise<Set<string>> {
+  const wanted = [...new Set(targets.flatMap(target => target.addresses)
+    .map(address => normalizeSuppressionAddress(channel, address))
+    .filter((address): address is string => Boolean(address)))];
+  if (!wanted.length) return new Set();
+  const rows = (await pool.query(
+    `select address from message_suppressions where channel = $1 and address = any($2::text[])`,
+    [channel, wanted],
+  )).rows as { address: string }[];
+  return new Set(rows.map(row => String(row.address)));
+}
+
+type Sendable = { target: Target; addresses: string[]; subject: string; text: string };
+
+/** Split recipients into who can receive this message and who is held, with the reason. */
+async function planRecipients(
+  pool: Sql,
+  channel: Channel,
+  subject: string,
+  body: string,
+  targets: Target[],
+): Promise<{ ready: Sendable[]; held: Held[] }> {
+  const blocked = await suppressedSet(pool, channel, targets);
+  const seen = new Set<string>();
+  const ready: Sendable[] = [];
+  const held: Held[] = [];
+  for (const target of targets) {
+    const hold = (reason: HeldReason) => held.push({ memberId: target.memberId, name: String(target.person.name), reason });
+    if (!target.addresses.length) { hold('no_contact'); continue; }
+    const allowed = target.addresses.filter(address => !blocked.has(normalizeSuppressionAddress(channel, address) || ''));
+    if (!allowed.length) { hold('opted_out'); continue; }
+    const renderedBody = renderStaffMessage(body, target.person);
+    const renderedSubject = renderStaffMessage(subject, target.person);
+    if (!renderedBody.ok || !renderedSubject.ok) { hold('missing_name'); continue; }
+    const fresh = allowed.filter(address => !seen.has(address.toLowerCase()));
+    if (!fresh.length) { hold('same_contact'); continue; }
+    fresh.forEach(address => seen.add(address.toLowerCase()));
+    ready.push({ target, addresses: fresh, subject: renderedSubject.text, text: renderedBody.text });
+  }
+  return { ready, held };
+}
+
+/** Deliver to every address for one recipient. Sent when at least one address accepted it. */
+async function deliverTo(
+  env: OutboundEnv,
+  deps: OutboundDeps,
+  channel: Channel,
+  sendId: string,
+  item: Sendable,
+  now: Date,
+): Promise<RecipientOutcome> {
+  let already = false;
+  let sent = false;
+  let reason: string | null = null;
+  for (const address of item.addresses) {
+    const result = await deliverOutbound(env, {
+      kind: 'broadcast',
+      channel,
+      locationId: item.target.locationId,
+      to: address,
+      idempotencyKey: outboundIdempotencyKey(STAFF_MESSAGE_KEY, recipientKey(address), sendId),
+      memberId: item.target.memberId,
+      fields: {},
+      renderedOverride: { subject: item.subject, text: item.text, textBody: item.text },
+      now,
+    }, deps);
+    if (result.sent) sent = true;
+    else if (result.status === 'duplicate' && result.reason === 'sent') already = true;
+    else reason = result.reason || result.status;
+  }
+  const memberId = item.target.memberId;
+  if (sent) return { memberId, status: 'sent', reason: null };
+  if (already) return { memberId, status: 'already_sent', reason: null };
+  return { memberId, status: 'failed', reason };
+}
+
+function depsFor(pool: Sql, env: OutboundEnv, override?: OutboundDeps): OutboundDeps {
+  return {
+    ...(override || noticeDeps(env)),
+    log: dbOutboundLog(pool),
+    checkSuppressed: (channel, address) => isSuppressed(pool, channel, address),
+  };
+}
+
+async function audit(pool: Sql, actor: Actor, action: string, entityType: string, entityId: string): Promise<void> {
+  await pool.query(
+    `insert into audit_log (actor_email, action, entity_type, entity_id) values ($1, $2, $3, $4)`,
+    [actor.email, action, entityType, entityId],
+  );
+}
+
+type Input = {
+  method: string;
+  parts: string[];
+  actor: Actor | null;
+  body: Record<string, unknown>;
+  env: OutboundEnv;
+  pool: Sql;
+  /** Tests pass fake senders. Production builds them from the Worker secrets. */
+  deps?: OutboundDeps;
+  now?: Date;
+};
+
+export async function handleStaffMessages(input: Input): Promise<{ status: number; body: unknown }> {
+  if (!input.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  assertStaff(input.actor);
+  const env = input.env || {};
+  const now = input.now || new Date();
+  const channel = readChannel(input.body.channel);
+  const body = readBody(input.body.body, channel);
+  const sendId = readSendId(input.body.sendId);
+  if (input.parts[2] === 'threads') return replyToThread(input, input.actor, env, now, channel, body, sendId);
+
+  const subject = readSubject(input.body.subject, channel);
+  const confirmed = input.body.confirm === true;
+  const ids = readMemberIds(input.body.memberIds, confirmed ? SEND_BATCH : PREVIEW_MAX);
+  if (confirmed) assertCanDeliver(env, channel, now);
+  const targets = await loadTargets(input.pool, input.actor, ids, channel);
+  const { ready, held } = await planRecipients(input.pool, channel, subject, body, targets);
+
+  if (!confirmed) {
+    const first = ready[0];
+    return {
+      status: 200,
+      body: {
+        channel,
+        sendId,
+        readyIds: ready.map(item => item.target.memberId),
+        held,
+        sample: first ? { name: first.target.person.name, subject: first.subject, text: first.text } : null,
+        batchSize: SEND_BATCH,
+        deliveryOn: channelLive(env, channel),
+        testMode: outboundRestricted(env),
+        quietHours: quietNow(env, channel, now),
+        sent: false,
+      },
+    };
+  }
+
+  const deps = depsFor(input.pool, env, input.deps);
+  await audit(input.pool, input.actor, 'staff_message_send', 'staff_message', sendId);
+  const results: RecipientOutcome[] = held.map(row => ({ memberId: row.memberId, status: 'held', reason: row.reason }));
+  for (const item of ready) results.push(await deliverTo(env, deps, channel, sendId, item, now));
+  const count = (status: RecipientOutcome['status']) => results.filter(row => row.status === status).length;
+  return {
+    status: 200,
+    body: {
+      channel,
+      sendId,
+      sentCount: count('sent'),
+      alreadySentCount: count('already_sent'),
+      heldCount: count('held'),
+      failedCount: count('failed'),
+      results,
+      sent: count('sent') > 0,
+    },
+  };
+}
+
+const HELD_MESSAGE: Record<HeldReason, string> = {
+  no_contact: 'This family has no contact on file for that channel.',
+  opted_out: 'This family opted out of that channel.',
+  missing_name: 'A name tag in this reply has no name on file.',
+  same_contact: 'This family has no contact on file for that channel.',
+};
+
+async function replyToThread(
+  input: Input,
+  actor: Actor,
+  env: OutboundEnv,
+  now: Date,
+  channel: Channel,
+  body: string,
+  sendId: string,
+): Promise<{ status: number; body: unknown }> {
+  const threadId = input.parts[3];
+  if (!isUuid(threadId)) throw new CrmError(404, 'not_found', 'Not found.');
+  const pool = input.pool;
+  const thread = (await pool.query(
+    `select id, family_id, member_id, location_id, subject, status from message_threads where id = $1`,
+    [threadId],
+  )).rows[0] as Record<string, unknown> | undefined;
+  if (!thread || !canSeeLocation(actor, String(thread.location_id))) throw new CrmError(404, 'not_found', 'Not found.');
+  if (thread.status !== 'open') throw new CrmError(409, 'thread_closed', 'This thread is archived.');
+  assertCanDeliver(env, channel, now);
+
+  const row = (await pool.query(
+    `select ${CONTACT_COLUMNS} from members m ${CONTACT_JOINS}
+      where m.family_id = $1 and m.location_id = $2 and ($3::uuid is null or m.id = $3::uuid)
+      order by m.created_at limit 1`,
+    [thread.family_id, thread.location_id, thread.member_id ?? null],
+  )).rows[0] as Record<string, unknown> | undefined;
+  if (!row) throw new CrmError(404, 'not_found', 'Not found.');
+
+  const subject = channel === 'email' ? `Re: ${String(thread.subject || 'Your message')}`.slice(0, 200) : '';
+  // The thread subject is stored text, not a template, so only the body is merged.
+  const { ready, held } = await planRecipients(pool, channel, '', body, [toTarget(row, channel)]);
+  if (!ready.length) throw new CrmError(409, held[0].reason, HELD_MESSAGE[held[0].reason]);
+  const item = { ...ready[0], subject };
+
+  await audit(pool, actor, 'staff_message_reply', 'message_thread', threadId);
+  const outcome = await deliverTo(env, depsFor(pool, env, input.deps), channel, sendId, item, now);
+  if (outcome.status === 'failed') {
+    throw new CrmError(502, 'send_failed', 'The reply did not send. Nothing was saved to the thread.');
+  }
+  if (outcome.status === 'sent') {
+    await pool.query(
+      `with saved as (
+         insert into messages (thread_id, sender_type, sender_id, body) values ($1, 'staff', null, $2) returning thread_id
+       )
+       update message_threads
+          set last_message_at = now(), family_unread_count = family_unread_count + 1
+        where id = (select thread_id from saved)`,
+      [threadId, item.text],
+    );
+  }
+  return { status: 200, body: { threadId, channel, status: outcome.status, sent: outcome.status === 'sent' } };
+}
