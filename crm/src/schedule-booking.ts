@@ -6,7 +6,7 @@
 import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
-import { classBookingRequiresPaymentMethod, enforceRegistration } from './registration-eligibility.ts';
+import { cardRequiredToBook, enforceRegistration } from './registration-eligibility.ts';
 import { assertStaff, canSeeLocation } from './auth.ts';
 import { billingAnchor, membershipCadence, stepCadence, type Cadence } from './billing.ts';
 import { SCHEDULE_VIEWS, scheduleRange, type ScheduleView } from './class-calendar.ts';
@@ -282,7 +282,7 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
           targetKind: 'class',
           targetId: sessionId,
           overrideReason: body.overrideReason ?? body.override_reason,
-          requirePaymentMethod: classBookingRequiresPaymentMethod(env),
+          requirePaymentMethod: await cardRequiredToBook(client, school),
         });
         const status = await seatStatus(client, sessionId, Number(session.rows[0].capacity), Number(session.rows[0].waitlist_capacity));
         if (status === 'booked') await consumeSessionCredit(client, memberId, on);

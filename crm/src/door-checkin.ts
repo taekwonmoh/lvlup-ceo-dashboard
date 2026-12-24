@@ -28,7 +28,7 @@ import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
 import { waiverGate, type WaiverEnforcementEnv } from './waiver-enforcement.ts';
-import { assertUuid, type SqlPool } from './query.ts';
+import { assertUuid, withTx, type SqlPool } from './query.ts';
 
 export type DoorCheckinEnv = { CHECKIN_ENABLED?: string };
 
@@ -36,6 +36,10 @@ const SOURCES = new Set(['kiosk', 'qr', 'manual', 'staff']);
 
 export function isCheckinPath(method: string, parts: string[]): boolean {
   return method === 'POST' && parts[0] === 'v1' && parts[1] === 'checkins' && parts.length === 2;
+}
+
+export function isUndoCheckinPath(method: string, parts: string[]): boolean {
+  return method === 'DELETE' && parts[0] === 'v1' && parts[1] === 'checkins' && parts.length === 3;
 }
 
 /** The flag is on only for the exact string '1'. Any other value stays off. */
@@ -194,4 +198,50 @@ export async function recordCheckin(pool: SqlPool, actor: Actor | null, body: Re
       charged: false,
     },
   };
+}
+
+/**
+ * Take back today's check-in, for the wrong brother or a double tap. A check-in from an
+ * earlier day stays: rank progress and the billing start may already have used it.
+ *
+ * The first check-in can start a membership's billing (first-checkin-anchor.ts). That
+ * start is cleared again only when this was the visit that set it and nothing has been
+ * billed on the membership since.
+ */
+export async function undoCheckin(pool: SqlPool, actor: Actor | null, checkinId: string, env: DoorCheckinEnv) {
+  if (!checkinEnabled(env)) {
+    return { status: 503, body: { error: { code: 'checkin_disabled', message: 'Door check-in is not enabled.' } } };
+  }
+  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  assertStaff(actor);
+  const id = assertUuid(checkinId);
+  return withTx(pool, async client => {
+    const found = await client.query(
+      `select member_id, location_id, checkin_on::text as checkin_on from checkins where id = $1 for update`, [id],
+    );
+    const row = found.rows[0];
+    if (!row || !canSeeLocation(actor, String(row.location_id))) throw new CrmError(404, 'not_found', 'That check-in is no longer there.');
+    if (row.checkin_on !== chicagoToday()) throw new CrmError(409, 'not_today', "Only today's check-ins can be undone.");
+    await client.query(`delete from checkins where id = $1`, [id]);
+    await client.query(
+      `update memberships ms
+          set first_checkin_at = null
+         from membership_members mine
+        where mine.membership_id = ms.id and mine.member_id = $1
+          and ms.first_checkin_at = ($2::date::timestamp at time zone 'America/Chicago')
+          and not exists (
+            select 1 from membership_members mm
+             where mm.membership_id = ms.id
+               and (exists (select 1 from member_real_first_checkin v where v.member_id = mm.member_id)
+                 or exists (select 1 from attendance a where a.member_id = mm.member_id and a.status in ('present', 'late')))
+          )
+          and not exists (select 1 from recurring_billing_items i where i.membership_id = ms.id)`,
+      [row.member_id, row.checkin_on],
+    );
+    await client.query(
+      `insert into audit_log (actor_email, action, entity_type, entity_id) values ($1, 'checkin.undo', 'member', $2)`,
+      [actor.email, row.member_id],
+    );
+    return { status: 200, body: { undone: true, id, memberId: String(row.member_id) } };
+  });
 }

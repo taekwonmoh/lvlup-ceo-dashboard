@@ -35,7 +35,7 @@ import type { Actor } from './auth.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn } from './hold-gate.ts';
-import { classBookingRequiresPaymentMethod, getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
+import { cardRequiredToBook, getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
 import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { familyHasLocationAccess } from './schedule-booking.ts';
@@ -318,7 +318,7 @@ async function previewClassSeats(
     }
     const gate = await getRegistrationEligibility(db, member.id, {
       locationId: school,
-      requirePaymentMethod: classBookingRequiresPaymentMethod(env),
+      requirePaymentMethod: await cardRequiredToBook(db, school),
     });
     if (!gate.allowed) {
       outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: registrationBlockMessage(gate.reasons).message, charged: false });

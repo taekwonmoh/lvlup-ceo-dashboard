@@ -39,8 +39,9 @@
   }
 
   function prettyDate(iso) {
-    var parts = String(iso).split('-').map(Number);
+    var parts = String(iso || '').slice(0, 10).split('-').map(Number);
     var dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+    if (isNaN(dt.getTime())) return '';
     return new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(dt);
   }
 

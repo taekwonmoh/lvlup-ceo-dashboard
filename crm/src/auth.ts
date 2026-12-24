@@ -76,6 +76,10 @@ export function assertStaff(actor: Actor) {
   }
 }
 
+export function assertAdmin(actor: Actor) {
+  if (actor.role !== 'admin') throw new CrmError(403, 'forbidden', 'Only an admin can do that.');
+}
+
 export function assertFinance(actor: Actor) {
   assertStaff(actor);
   if (actor.access) {

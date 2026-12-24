@@ -49,7 +49,7 @@ test('today totals come from CRM tables and stay zero when history is empty', as
     }
     if (sql.includes('from charges')) return [{ cents: 0 }];
     if (sql.includes('from class_sessions')) return [{ n: 3 }];
-    if (sql.includes('from imported_checkins') && sql.includes('count(*)')) return [{ n: 2 }];
+    if (sql.includes('from imported_checkins') && sql.includes('count(distinct v.member_id)')) return [{ n: 2 }];
     if (sql.includes('from leads') && sql.includes("pipeline_status = 'new'")) return [{ n: 4 }];
     if (sql.includes('from imported_leads') && sql.includes('count(*)')) return [{ n: 1 }];
     if (sql.includes('from leads') && sql.includes('trial_booked')) return [{ n: 2 }];

@@ -135,6 +135,7 @@ function makeMock() {
     }
     if (q.includes('from event_price_tiers')) return empty;
     if (q.includes('hold-window')) return { rows: [{ n: 0, checkin_override: false }], rowCount: 1 };
+    if (q.includes('from recurring_billing_config')) return { rows: [{ enabled: false, dry_run: true }], rowCount: 1 };
     if (q.includes('from gymdesk_settings')) return empty;
     if (q.includes('from event_registrations')) return empty;
     throw new Error('unexpected SQL: ' + text);

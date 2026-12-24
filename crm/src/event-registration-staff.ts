@@ -29,7 +29,7 @@
  */
 import { CrmError } from './errors.ts';
 import { assertStaff, type Actor } from './auth.ts';
-import { enforceRegistration } from './registration-eligibility.ts';
+import { cardRequiredToBook, enforceRegistration } from './registration-eligibility.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { findCardPayload } from './card-guard.ts';
 import {
@@ -459,6 +459,7 @@ async function persistRegistration(
       targetKind: 'event',
       targetId: event.id,
       overrideReason,
+      requirePaymentMethod: draft.priceCents > 0 && await cardRequiredToBook(pool, school),
     });
     await assertNotAlreadyRegistered(pool, event.id, draft.attendee.memberId);
     const inserted = await pool.query(
