@@ -373,8 +373,8 @@ test('charging stays off until the flag is on, including POS and a one-off previ
       locationId: 'waunakee',
       paymentMethodId: 'default',
       idempotencyKey: 'pos-key-0001',
-      expectedTotalCents: 2058,
-      lineItems: [{ kind: 'misc', category: 'retail', description: 'Socks', amountCents: 2000 }],
+      expectedTotalCents: 2110,
+      lineItems: [{ kind: 'misc', category: 'retail', description: 'Socks', amountCents: 2000, taxable: true }],
     },
   });
   assert.equal((pos.body as { charged: boolean }).charged, true);
@@ -392,8 +392,8 @@ test('charging stays off until the flag is on, including POS and a one-off previ
       locationId: 'waunakee',
       paymentMethodId: 'default',
       idempotencyKey: 'pos-key-0001',
-      expectedTotalCents: 2058,
-      lineItems: [{ kind: 'misc', category: 'retail', description: 'Socks', amountCents: 2000 }],
+      expectedTotalCents: 2110,
+      lineItems: [{ kind: 'misc', category: 'retail', description: 'Socks', amountCents: 2000, taxable: true }],
     },
   });
   assert.equal((again.body as { duplicate: boolean }).duplicate, true);

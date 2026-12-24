@@ -28,7 +28,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
 import { isLocationId } from './automations.ts';
 import { merchantAccountFor } from './billing.ts';
-import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
+import { savedMethodLabel } from './pos-method.ts';
 import { attemptCreateProfile, type ChargeEnv } from './charge-gate.ts';
 import { fetchCustomerProfile, type SubmitChargeDeps } from './authorize.ts';
 import { fillMissingCardDetails, loadAcceptPublicConfig, vaultMemberPaymentMethod } from './staff-payment-vault.ts';
@@ -250,10 +250,7 @@ export async function handlePaymentMethods(input: {
       rows = await listMemberProfiles(pool, member, asked || member.location_id);
     }
     const methods = rows.map(row => publicMethod(row, memberId));
-    if (!asked) return { status: 200, body: { methods, enabled, charged: false as const } };
-    // The register shows the total with the fee before anyone taps charge.
-    const fee = await loadMerchantFee(pool, merchantAccountFor(asked).merchantLocationId);
-    return { status: 200, body: { methods, fee, locationId: asked, enabled, charged: false as const } };
+    return { status: 200, body: { methods, ...(asked ? { locationId: asked } : {}), enabled, charged: false as const } };
   }
 
   // POST add (gated) — Accept.js opaqueData only. Never a raw card or a placeholder ref.

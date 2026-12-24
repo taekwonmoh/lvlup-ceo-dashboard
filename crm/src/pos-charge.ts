@@ -13,18 +13,21 @@
  * charge. With only that flag on, the cart is still not charged. A charge runs
  * only when BILLING_CHARGES_ENABLED is also on, with an idempotency key, against a
  * saved method of that member at the school making the sale. The method, its type, and
- * the processing fee are read here and never taken from the request. Staff/admin only.
+ * the sales tax are read here and never taken from the request. A register sale carries
+ * sales tax on shop items and no card or bank processing fee. Staff/admin only.
  * No card number is accepted.
  */
 import { CrmError } from './errors.ts';
-import { assertStaff, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
 import { isLocationId } from './automations.ts';
 import { chargeStoredProfile, type CollectEnv } from './billing-collect.ts';
-import { priceCharge } from './billing-rules.ts';
+import { DEFAULT_PROCESSING_FEE, priceCharge } from './billing-rules.ts';
 import { chicagoToday } from './dates.ts';
-import { loadMerchantFee, resolveSavedMethod } from './pos-method.ts';
+import { resolveSavedMethod } from './pos-method.ts';
 import type { Queryable } from './payment-link.ts';
+import type { Sql } from './query.ts';
+import { shopTaxCents, shopTaxMilli } from './tax.ts';
 import { followUpCollectResult, type FollowUpDeps } from './payment-followup.ts';
 import { claimKeyOk, type ClaimStore } from './gateway-claim.ts';
 
@@ -84,6 +87,8 @@ export type PosLineItem = {
   qty?: number;
   /** Event id or catalog item id, for event/item lines. */
   refId?: string;
+  /** Sales tax applies to a misc line. Shop items are always taxed and events never are. */
+  taxable?: boolean;
 };
 
 export type NormalizedLine = {
@@ -95,6 +100,7 @@ export type NormalizedLine = {
   qty: number;
   lineTotalCents: number;
   refId: string;
+  taxable: boolean;
 };
 
 export type PosChargeBody = {
@@ -137,6 +143,7 @@ function normalizeLine(raw: PosLineItem, index: number): NormalizedLine {
     qty,
     lineTotalCents: amountCents * qty,
     refId: String(raw.refId || '').slice(0, 64),
+    taxable: kind === 'item' || (kind === 'misc' && raw.taxable === true),
   };
 }
 
@@ -195,10 +202,11 @@ export function isPosChargePath(method: string, parts: string[]): boolean {
 export async function handlePosCharge(input: {
   method: string;
   parts: string[];
+  search?: URLSearchParams;
   actor: Actor | null;
   body: Record<string, unknown>;
   env: PosChargeEnv & CollectEnv;
-  /** Needed to charge: the saved method and the school's fee are read from here. */
+  /** Needed to charge: the saved method and the school's sales tax are read from here. */
   db?: Queryable;
   store?: ClaimStore;
   fetch?: typeof fetch;
@@ -209,7 +217,14 @@ export async function handlePosCharge(input: {
   assertStaff(actor);
 
   if (method === 'GET' && parts[2] === 'categories') {
-    return { status: 200, body: { categories: POS_REVENUE_CATEGORIES } };
+    // With a school, the register also gets the sales tax to show before anyone pays.
+    const locationId = String(input.search?.get('locationId') || '').trim();
+    if (!locationId) return { status: 200, body: { categories: POS_REVENUE_CATEGORIES } };
+    if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+    if (!canSeeLocation(actor, locationId)) throw new CrmError(403, 'forbidden', 'That school is outside your schools.');
+    if (!input.db) throw new CrmError(500, 'db_required', 'The sales tax rate could not be read.');
+    const taxRateMilli = await shopTaxMilli(input.db as unknown as Sql, locationId, chicagoToday());
+    return { status: 200, body: { categories: POS_REVENUE_CATEGORIES, locationId, taxRateMilli } };
   }
 
   // POST /v1/pos/charge — validate + price the cart. Throws CrmError on bad input
@@ -251,8 +266,13 @@ export async function handlePosCharge(input: {
   const saved = await resolveSavedMethod(input.db, actor, {
     memberId: draft.memberId, locationId: draft.locationId, paymentMethodId: draft.paymentMethodId, on,
   });
-  const fee = await loadMerchantFee(input.db, saved.merchantLocationId);
-  const quoted = await priceCharge({ listCents: draft.totalCents, method: saved.method, locationId: draft.locationId, fee });
+  const taxableCents = draft.lines.reduce((sum, line) => sum + (line.taxable ? line.lineTotalCents : 0), 0);
+  const taxRateMilli = taxableCents ? await shopTaxMilli(input.db as unknown as Sql, draft.locationId, on) : 0;
+  const taxCents = shopTaxCents(taxableCents, taxRateMilli);
+  const dueCents = draft.totalCents + taxCents;
+  // The register absorbs the processing cost. Only sales tax is added to the price.
+  const fee = { ...DEFAULT_PROCESSING_FEE, passThrough: false };
+  const quoted = await priceCharge({ listCents: dueCents, method: saved.method, locationId: draft.locationId, fee });
   // Staff agreed to the total on their screen. Never charge a different one.
   if (Number(body.expectedTotalCents) !== quoted.totalCents) {
     throw new CrmError(409, 'total_changed', `The total is now $${(quoted.totalCents / 100).toFixed(2)}. Nothing was charged. Refresh the page and try again.`);
@@ -265,7 +285,7 @@ export async function handlePosCharge(input: {
     idempotencyKey: key,
     customerProfileId: saved.customerProfileId,
     paymentProfileId: saved.paymentProfileId,
-    listCents: draft.totalCents,
+    listCents: dueCents,
     invoiceNumber,
     locationId: draft.locationId,
     merchantLocationId: saved.merchantLocationId,
@@ -310,6 +330,8 @@ export async function handlePosCharge(input: {
       methodLabel: saved.label,
       outcome: result.outcome,
       priced: result.priced,
+      taxCents,
+      taxRateMilli,
       draft,
     },
   };

@@ -82,9 +82,9 @@ test('a sale can only charge a method that family has at that school', async () 
   await assert.rejects(() => pick(MEMBER, 'default', 'verona'), /no saved payment method/);
   const listed = (await handlePaymentMethods({
     method: 'GET', parts: ['v1', 'payment-methods'], search: new URLSearchParams({ memberId: MEMBER, locationId: 'verona' }), actor: admin, body: {}, pool, env: {},
-  })).body as { methods: unknown[]; fee: { cardFeeBps: number } };
+  })).body as { methods: unknown[]; fee?: unknown };
   assert.equal(listed.methods.length, 0);
-  assert.equal(listed.fee.cardFeeBps, 290);
+  assert.equal(listed.fee, undefined, 'a sale carries no processing fee');
 });
 
 test('an imported card with no last four is looked up once and kept', async () => {

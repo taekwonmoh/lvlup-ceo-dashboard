@@ -1927,6 +1927,7 @@ export async function dispatchCrm(input: {
       return await handlePosCharge({
         method,
         parts,
+        search: url.searchParams,
         actor,
         body: method === 'GET' ? {} : await readJson(),
         env,

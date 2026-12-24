@@ -154,6 +154,7 @@
   }
 
   function reset() {
+    shopTax = null;
     view = 'register';
     productQuery = '';
     memberQuery = '';
@@ -525,6 +526,8 @@
     miscAgreed = '';
   }
 
+  var shopTax = null;
+
   function clearSaved() {
     saved = null;
     savedId = '';
@@ -554,17 +557,16 @@
     if (!ctx.live || !ctx.api || payMethod !== 'card' || !row || !isUuid(row.id) || !locationId) return;
     var key = row.id + '|' + locationId;
     if (saved && saved.key === key) return;
-    saved = { key: key, state: 'loading', methods: [], fee: null };
+    saved = { key: key, state: 'loading', methods: [] };
     savedId = '';
     ctx.api('/v1/payment-methods?memberId=' + encodeURIComponent(row.id) + '&locationId=' + encodeURIComponent(locationId)).then(function (res) {
       if (!saved || saved.key !== key) return;
       var body = res && res.ok && res.body;
-      if (!body || !Array.isArray(body.methods) || !body.fee) {
+      if (!body || !Array.isArray(body.methods)) {
         saved.state = 'error';
       } else {
         saved.state = 'ready';
         saved.methods = body.methods;
-        saved.fee = body.fee;
         var marked = body.methods.filter(function (method) { return method.isDefault; });
         var pick = marked.length === 1 ? marked[0] : (body.methods.length === 1 ? body.methods[0] : null);
         savedId = pick && !expiredMethod(pick) ? pick.id : '';
@@ -573,14 +575,30 @@
     });
   }
 
-  /** Same math as processingFeeCents in crm/src/billing-wave2.ts. */
-  function feeCents(amountCents) {
-    var method = chosenMethod();
-    var fee = saved && saved.fee;
-    if (!method || !fee || !fee.passThrough || !(amountCents > 0)) return 0;
-    var bank = method.methodType === 'bank';
-    var bps = Math.min(10000, Math.max(0, bank ? fee.achFeeBps : fee.cardFeeBps));
-    return Math.round(amountCents * bps / 10000) + Math.max(0, Math.round(bank ? fee.achFeeCents : fee.cardFeeFixedCents));
+  /** The school's sales tax on shop items, read once per school. */
+  function loadTax(ctx, locationId) {
+    if (!ctx.live || !ctx.api || !locationId || (shopTax && shopTax.key === locationId)) return;
+    shopTax = { key: locationId, state: 'loading', rateMilli: 0 };
+    ctx.api('/v1/pos/categories?locationId=' + encodeURIComponent(locationId)).then(function (res) {
+      if (!shopTax || shopTax.key !== locationId) return;
+      var rate = res && res.ok && res.body ? Number(res.body.taxRateMilli) : NaN;
+      shopTax.state = rate >= 0 ? 'ready' : 'error';
+      shopTax.rateMilli = rate >= 0 ? rate : 0;
+      if (ctx.render) ctx.render();
+    });
+  }
+
+  function taxReady(locationId) {
+    return !!shopTax && shopTax.key === locationId && shopTax.state === 'ready';
+  }
+
+  /** Same rounding as shopTaxCents in crm/src/tax.ts. */
+  function taxOn(cents) {
+    return shopTax && shopTax.state === 'ready' ? Math.round(cents * shopTax.rateMilli / 100000) : 0;
+  }
+
+  function taxLabel() {
+    return 'Sales tax (' + Number((shopTax.rateMilli / 1000).toFixed(3)) + '%)';
   }
 
   function savedPicker(ctx) {
@@ -650,13 +668,6 @@
     return '<span class="meta">' + esc('—') + '</span>';
   }
 
-  function feeLabel() {
-    var method = chosenMethod();
-    var bank = !!method && method.methodType === 'bank';
-    var bps = bank ? saved.fee.achFeeBps : saved.fee.cardFeeBps;
-    return (bank ? 'Bank' : 'Card') + ' processing fee' + (bps ? ' (' + (bps / 100) + '%)' : '');
-  }
-
   function checkoutLabel(ctx, cents) {
     if (saleBusy) return 'Working…';
     if (!ctx.live || !cents) return 'Complete sale';
@@ -670,6 +681,7 @@
     var money = ctx.money;
     var schoolId = sellingSchool(ctx);
     loadSaved(ctx, schoolId);
+    loadTax(ctx, schoolId);
     var q = productQuery.trim().toLowerCase();
     var gridItems = books().filter(function (item) {
       if (!q) return true;
@@ -699,7 +711,7 @@
 
     var lines = cartLines();
     var quote = currentQuote();
-    var fee = ctx.live && payMethod === 'card' ? feeCents(quote.totalCents) : 0;
+    var tax = ctx.live && payMethod !== 'preview' ? taxOn(quote.totalCents) : 0;
     var lineHtml = lines.length ? lines.map(function (line, index) {
       return '<div class="pos-line"><div><strong>' + esc(line.name) + '</strong><div class="meta">' +
         esc(line.variant || line.sku) + ' · ×' + line.qty + '</div></div>' +
@@ -745,15 +757,15 @@
       lineHtml +
       '<label>Promo code<input id="pos-promo" value="' + esc(promoCode) + '" placeholder="' + (ctx.live ? 'Optional' : 'TEAM10') + '" autocomplete="off"></label>' +
       discountLine +
-      (fee ? '<div class="split"><span>' + esc(feeLabel()) + '</span><strong>' + esc(money(fee)) + '</strong></div>' : '') +
-      '<div class="pos-total"><span>Total</span><strong>' + esc(money(quote.totalCents + fee)) + '</strong></div>' +
+      (tax ? '<div class="split"><span>' + esc(taxLabel()) + '</span><strong>' + esc(money(tax)) + '</strong></div>' : '') +
+      '<div class="pos-total"><span>Total</span><strong>' + esc(money(quote.totalCents + tax)) + '</strong></div>' +
       '<label>Member or guest<input id="pos-member-q" value="' + esc(memberQuery) + '" placeholder="' + (ctx.live ? 'Member name' : 'Sample name') + '" autocomplete="off"></label>' +
       '<div class="chips">' + matchHtml +
       '<button type="button" class="chip' + (buyer.kind === 'guest' ? ' on' : '') + '" data-act="pos-guest">Guest</button></div>' +
       '<p class="meta">Sale for ' + esc(who) + '</p>' +
       '<div class="chips" role="group" aria-label="Payment">' + pay('cash', 'Cash') + pay('check', 'Check') + pay('card', 'Card on file') + pay('preview', 'No charge') + '</div>' +
       savedPicker(ctx) +
-      '<button type="button" class="big primary" data-act="pos-checkout"' + (lines.length && !saleBusy ? '' : ' disabled') + '>' + esc(checkoutLabel(ctx, quote.totalCents + fee)) + '</button>' +
+      '<button type="button" class="big primary" data-act="pos-checkout"' + (lines.length && !saleBusy ? '' : ' disabled') + '>' + esc(checkoutLabel(ctx, quote.totalCents + tax)) + '</button>' +
       '<button type="button" class="big" data-act="pos-misc">' + (miscOpen ? 'Hide other charge' : 'Other charge') + '</button>' +
       miscForm(ctx) +
       (saleNote ? '<p class="' + (saleUnsure ? 'note' : 'meta') + '" role="status">' + esc(saleNote) + '</p>' : '') +
@@ -774,7 +786,7 @@
       '<p>' + esc(row.buyer) + ' · ' + esc(schoolName(row.locationId)) + ' · ' + esc(row.methodLabel) + '</p>' +
       '<ul class="shop-lines">' + lines + '</ul>' +
       (row.discountCents ? '<p>Promo ' + esc(row.promo || '') + ' −' + esc(money(row.discountCents)) + '</p>' : '') +
-      (row.feeCents ? '<p>Processing fee ' + esc(money(row.feeCents)) + '</p>' : '') +
+      (row.taxCents ? '<p>Sales tax ' + esc(money(row.taxCents)) + '</p>' : '') +
       '<p><strong>' + esc(money(row.totalCents)) + '</strong></p>' +
       '<p class="meta">' + esc(row.note) + '</p></article>';
   }
@@ -935,7 +947,7 @@
   /** What is in the form right now, so a redraw does not wipe it. */
   function typedMisc() {
     if (typeof document === 'undefined' || !document.getElementById('pos-misc-desc')) return {};
-    return { desc: readValue('pos-misc-desc'), amount: readValue('pos-misc-amt'), cat: readValue('pos-misc-cat'), note: readValue('pos-misc-note') };
+    return { desc: readValue('pos-misc-desc'), amount: readValue('pos-misc-amt'), cat: readValue('pos-misc-cat'), note: readValue('pos-misc-note'), taxable: isChecked('pos-misc-tax') };
   }
 
   function miscForm(ctx) {
@@ -956,7 +968,8 @@
       (ctx.live ? '' : '<label>School<select id="pos-misc-school">' + schools + '</select></label>') +
       '<label>Category<select id="pos-misc-cat">' + cats + '</select></label></div>' +
       '<label>Note<input id="pos-misc-note" value="' + esc(draft.note || '') + '" placeholder="Optional" autocomplete="off"></label>' +
-      '<p class="meta">Sale for ' + esc(buyerLabel(ctx)) + '. Uses the same payment choice as the cart. ' + (ctx.live ? (draft.total && payMethod === 'card' ? 'Total includes the processing fee.' : 'A saved card also pays the processing fee. You see the total before it is charged.') : 'This does not charge a card.') + '</p>' +
+      (ctx.live ? '<label class="check"><input type="checkbox" id="pos-misc-tax"' + (draft.taxable ? ' checked' : '') + '> Add sales tax' + (taxReady(school) ? ' (' + Number((shopTax.rateMilli / 1000).toFixed(3)) + '%)' : '') + '. Use this for merchandise.</label>' : '') +
+      '<p class="meta">Sale for ' + esc(buyerLabel(ctx)) + '. Uses the same payment choice as the cart. ' + (ctx.live ? '' : 'This does not charge a card.') + '</p>' +
       '<button type="button" class="big primary" data-act="pos-misc-save"' + (saleBusy ? ' disabled' : '') + '>' + esc(saleBusy ? 'Working…' : draft.total && chosenMethod() && payMethod === 'card' ? 'Charge ' + ctx.money(draft.total) + ' to ' + chosenMethod().label : ctx.live && payMethod === 'card' ? 'Review charge' : 'Save charge') + '</button></form>';
   }
 
@@ -1129,6 +1142,11 @@
     return node ? node.value : '';
   }
 
+  function isChecked(id) {
+    var node = typeof document !== 'undefined' ? document.getElementById(id) : null;
+    return !!(node && node.checked);
+  }
+
   function dollarsToCents(text) {
     var cleaned = String(text == null ? '' : text).trim();
     if (!cleaned) return null;
@@ -1157,9 +1175,9 @@
       methodLabel: (paid && paid.methodLabel) || METHOD_LABELS[payMethod] || 'Cash',
       lines: lines,
       discountCents: quote.discountCents,
-      feeCents: (paid && paid.feeCents) || 0,
+      taxCents: (paid && paid.taxCents) || 0,
       promo: findPromo(promoCode) ? String(promoCode).trim().toUpperCase() : '',
-      totalCents: quote.totalCents + ((paid && paid.feeCents) || 0),
+      totalCents: quote.totalCents + ((paid && paid.taxCents) || 0),
       charged: !!(paid && paid.charged),
       note: note,
     };
@@ -1192,12 +1210,12 @@
   }
 
   /**
-   * Take the money for a live sale. Resolves to { charged, methodLabel, feeCents, reference },
+   * Take the money for a live sale. Resolves to { charged, methodLabel, taxCents, reference },
    * or null when nothing was taken or the answer was unclear. Stock moves only after this.
    */
   function takePayment(ctx, input) {
     if (payMethod === 'preview' || input.quote.totalCents === 0) {
-      return Promise.resolve({ charged: false, methodLabel: 'No charge', feeCents: 0, reference: '' });
+      return Promise.resolve({ charged: false, methodLabel: 'No charge', taxCents: 0, reference: '' });
     }
     var member = buyerRow(ctx);
     if (payMethod === 'card') return chargeSaved(ctx, input, member);
@@ -1210,19 +1228,18 @@
 
   function chargeSaved(ctx, input, member) {
     var method = chosenMethod();
-    var fee = feeCents(input.quote.totalCents);
     if (!saleKey) saleKey = 'pos-' + root.crypto.randomUUID();
     return ctx.api('/v1/pos/charge', { method: 'POST', body: {
       memberId: member.id,
       locationId: input.locationId,
       paymentMethodId: method.id,
       idempotencyKey: saleKey,
-      expectedTotalCents: input.quote.totalCents + fee,
-      lineItems: input.lines.map(function (line) { return Object.assign({ kind: input.kind }, line); }),
+      expectedTotalCents: input.quote.totalCents + input.taxCents,
+      lineItems: input.lines.map(function (line) { return Object.assign({ kind: input.kind, taxable: input.taxCents > 0 }, line); }),
     } }).then(function (res) {
       var body = (res && res.body) || {};
       if (res && res.ok && body.charged) {
-        return { charged: true, methodLabel: body.methodLabel || method.label, feeCents: body.priced ? body.priced.feeCents : fee, reference: body.invoiceNumber || '' };
+        return { charged: true, methodLabel: body.methodLabel || method.label, taxCents: input.taxCents, reference: body.invoiceNumber || '' };
       }
       // The sale number is kept, so trying again cannot charge a second time.
       if (!res || res.offline || body.unconfirmed || res.status >= 500) {
@@ -1242,7 +1259,8 @@
       method: payMethod,
       locationId: input.locationId,
       note: ((input.note ? input.note + ' · ' : '') + names).slice(0, 300),
-      lineItems: input.lines,
+      // Sales tax is its own line, so it can be told apart from the sale.
+      lineItems: input.lines.concat(input.taxCents ? [{ category: input.lines[0].category, description: 'Sales tax', amountCents: input.taxCents, qty: 1 }] : []),
       // The items are in front of staff, so the same price earlier this week is not a duplicate.
       // After a dropped connection it might be this very sale, so the server checks.
       confirmDuplicate: !retry,
@@ -1251,7 +1269,7 @@
     return ctx.api('/v1/pos/manual-payment', { method: 'POST', body: payload }).then(function (res) {
       var body = (res && res.body) || {};
       if (res && res.ok && body.persisted) {
-        return { charged: false, methodLabel: METHOD_LABELS[payMethod], feeCents: 0, reference: String(body.paymentRef || '').slice(0, 8).toUpperCase() };
+        return { charged: false, methodLabel: METHOD_LABELS[payMethod], taxCents: input.taxCents, reference: String(body.paymentRef || '').slice(0, 8).toUpperCase() };
       }
       if (res && res.status === 409 && body.error && body.error.code === 'possible_duplicate') {
         return stopSale(ctx, 'A matching payment is already recorded, so this one was not recorded again. If that was this sale, start a new sale.', 'cash');
@@ -1266,8 +1284,12 @@
   }
 
   /** Why a live sale cannot start, or an empty string. */
-  function saleProblem(ctx, locationId, totalCents) {
+  function saleProblem(ctx, locationId, totalCents, taxable) {
     if (!locationId) return 'Choose the school making the sale.';
+    if (taxable && totalCents && payMethod !== 'preview' && !taxReady(locationId)) {
+      if (shopTax && shopTax.state === 'error') { shopTax = null; return 'The sales tax rate did not load. Trying again now. Nothing was charged.'; }
+      return 'The sales tax rate is still loading. Try again in a moment.';
+    }
     if (payMethod !== 'card' || !totalCents) return '';
     var member = buyerRow(ctx);
     if (!member || !isUuid(member.id)) return 'Choose the member whose card you are charging.';
@@ -1294,8 +1316,8 @@
   }
 
   function paidNote(ctx, paid, totalCents) {
-    if (paid.charged) return ctx.money(totalCents + paid.feeCents) + ' charged to ' + paid.methodLabel + '.';
-    if (paid.reference) return ctx.money(totalCents) + ' ' + paid.methodLabel.toLowerCase() + ' recorded.';
+    if (paid.charged) return ctx.money(totalCents + paid.taxCents) + ' charged to ' + paid.methodLabel + '.';
+    if (paid.reference) return ctx.money(totalCents + paid.taxCents) + ' ' + paid.methodLabel.toLowerCase() + ' recorded.';
     return 'Sale completed with no charge.';
   }
 
@@ -1310,7 +1332,7 @@
     var quote = currentQuote();
     var live = ctx && ctx.live && ctx.api;
     if (live) {
-      var problem = saleProblem(ctx, locationId, quote.totalCents);
+      var problem = saleProblem(ctx, locationId, quote.totalCents, true);
       if (problem) { stopSale(ctx, problem, saleUnsure); return; }
     }
     var stockLines = lines.map(function (line) { return { itemId: line.itemId, qty: line.qty, variant: line.variant }; });
@@ -1335,6 +1357,7 @@
       kind: 'item',
       locationId: locationId,
       quote: quote,
+      taxCents: taxOn(quote.totalCents),
       lines: paymentLines(lines, quote, String(locationId).indexOf('goninja') === 0 ? 'gn_retail' : 'retail'),
     }).then(function (paid) {
       if (!paid) return null;
@@ -1632,6 +1655,7 @@
       locationId: readValue('pos-misc-school') || sellingSchool(ctx),
       cat: readValue('pos-misc-cat'),
       note: readValue('pos-misc-note').trim(),
+      taxable: isChecked('pos-misc-tax'),
     };
     var cents = dollarsToCents(draft.amount);
     if (!draft.desc) { toast(ctx, 'bad', 'Add a description.'); return; }
@@ -1644,11 +1668,12 @@
       finishSale(ctx, lines, quote, draft.locationId, paid, (draft.note ? draft.note + ' ' : '') + note);
     }
     if (!(ctx && ctx.live && ctx.api)) { done(null, 'Nothing was charged.'); return; }
-    var problem = saleProblem(ctx, draft.locationId, cents);
+    var problem = saleProblem(ctx, draft.locationId, cents, draft.taxable);
     if (problem) { stopSale(ctx, problem, saleUnsure); return; }
-    // The fee is known only once an amount is typed. Show the full total, then charge on the next tap.
+    var taxCents = draft.taxable && payMethod !== 'preview' ? taxOn(cents) : 0;
+    // Show the full total and the card, then charge on the next tap.
     if (payMethod === 'card') {
-      var total = cents + feeCents(cents);
+      var total = cents + taxCents;
       var agreed = savedId + '|' + total;
       draft.total = total;
       if (miscAgreed !== agreed) {
@@ -1666,6 +1691,7 @@
       locationId: draft.locationId,
       quote: quote,
       note: draft.note,
+      taxCents: taxCents,
       lines: paymentLines(lines, quote, miscRevenue(draft.cat, draft.locationId)),
     }).then(function (paid) {
       if (paid) done(paid, paidNote(ctx, paid, cents));

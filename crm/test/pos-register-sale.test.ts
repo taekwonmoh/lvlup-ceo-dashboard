@@ -24,11 +24,12 @@ const ENV = {
 const visa = { id: VISA, customer_profile_id: '910000020', payment_profile_id: '810000012', method_type: 'card', brand: 'Visa', last4: '1111', exp_month: 8, exp_year: 2099, is_default: true, shared: false };
 const bank = { ...visa, id: BANK, payment_profile_id: '810000013', method_type: 'bank', brand: null, last4: '6789', exp_month: null, exp_year: null, is_default: false };
 
-function database(methods: Record<string, unknown>[]) {
+function database(methods: Record<string, unknown>[], tax: Record<string, unknown>[] = []) {
   return {
     async query(sql: string) {
       if (/from members/.test(sql)) return { rows: [{ location_id: 'waunakee', family_id: '00000000-0000-4000-8000-0000000000a1' }], rowCount: 1 };
       if (/from payment_profiles/.test(sql)) return { rows: methods, rowCount: methods.length };
+      if (/from sales_tax_settings/.test(sql)) return { rows: tax, rowCount: tax.length };
       return { rows: [], rowCount: 0 };
     },
   };
@@ -36,28 +37,39 @@ function database(methods: Record<string, unknown>[]) {
 const reply = (transactionResponse: object, resultCode = 'Ok') => (async () => new Response(JSON.stringify({ transactionResponse, messages: { resultCode } }))) as unknown as typeof fetch;
 const approved = reply({ responseCode: '1', transId: '60000001' });
 
-function charge(over: Record<string, unknown> = {}, opts: { methods?: Record<string, unknown>[]; fetch?: typeof fetch; store?: ReturnType<typeof memoryClaimStore>; actor?: Actor } = {}) {
+function charge(over: Record<string, unknown> = {}, opts: { methods?: Record<string, unknown>[]; tax?: Record<string, unknown>[]; fetch?: typeof fetch; store?: ReturnType<typeof memoryClaimStore>; actor?: Actor } = {}) {
   return handlePosCharge({
     method: 'POST', parts: ['v1', 'pos', 'charge'], actor: opts.actor || staff, env: ENV,
-    db: database(opts.methods || [visa]), store: opts.store || memoryClaimStore(), fetch: opts.fetch || approved,
+    db: database(opts.methods || [visa], opts.tax), store: opts.store || memoryClaimStore(), fetch: opts.fetch || approved,
     body: {
-      memberId: MEMBER, locationId: 'waunakee', paymentMethodId: VISA, idempotencyKey: 'pos-sale-0001', expectedTotalCents: 617,
+      memberId: MEMBER, locationId: 'waunakee', paymentMethodId: VISA, idempotencyKey: 'pos-sale-0001', expectedTotalCents: 633,
       lineItems: [{ kind: 'item', category: 'retail', description: 'Hair Bow', amountCents: 600 }], ...over,
     },
   }) as Promise<{ status: number; body: any }>;
 }
 
-test('a sale charges the saved card with its fee, and names the card', async () => {
+test('a sale charges the saved card with sales tax and no processing fee, and names the card', async () => {
   const sent: string[] = [];
   const watch = (async (_url: string, init: RequestInit) => { sent.push(String(init.body)); return (approved as any)(); }) as unknown as typeof fetch;
   const res = await charge({ customerProfileId: '1', paymentProfileId: '2' }, { fetch: watch });
   assert.equal(res.status, 200);
   assert.equal(res.body.charged, true);
   assert.equal(res.body.methodLabel, 'Visa ending 1111');
-  assert.equal(res.body.priced.totalCents, 617);
-  assert.match(sent[0], /"6\.17"/);
+  assert.equal(res.body.priced.totalCents, 633);
+  assert.equal(res.body.priced.feeCents, 0);
+  assert.equal(res.body.taxCents, 33);
+  assert.match(sent[0], /"6\.33"/);
   assert.match(sent[0], /810000012/, 'the saved ids are used, not the ones in the request');
-  assert.equal((await charge({ paymentMethodId: BANK, expectedTotalCents: 605 }, { methods: [visa, bank] })).body.methodLabel, 'Bank account ending 6789');
+  assert.equal((await charge({ paymentMethodId: BANK, expectedTotalCents: 633 }, { methods: [visa, bank] })).body.methodLabel, 'Bank account ending 6789');
+});
+
+test('sales tax follows the item and the school setting', async () => {
+  const misc = (over: object) => [{ kind: 'misc', category: 'private_lessons', description: 'Lesson', amountCents: 5000, ...over }];
+  assert.equal((await charge({ lineItems: misc({}), expectedTotalCents: 5000 })).body.taxCents, 0, 'a lesson is not taxed');
+  assert.equal((await charge({ lineItems: misc({ taxable: true }), expectedTotalCents: 5275 })).body.taxCents, 275);
+  assert.equal((await charge({ lineItems: misc({ kind: 'event', category: 'events', taxable: true }), expectedTotalCents: 5000 })).body.taxCents, 0);
+  assert.equal((await charge({ expectedTotalCents: 634 }, { tax: [{ rate_milli: 5625, proshop_on: true }] })).body.taxCents, 34, 'a saved rate wins');
+  assert.equal((await charge({ expectedTotalCents: 600 }, { tax: [{ rate_milli: 5500, proshop_on: false }] })).body.taxCents, 0);
 });
 
 test('nothing is charged for a method, total, card, or school that does not check out', async () => {
@@ -116,8 +128,9 @@ function register(answer: (call: Call) => unknown, school = 'waunakee') {
       const call = { path, body: opts?.body };
       if (path === '/v1/shop/inventory') return Promise.resolve({ ok: true, body: { items: [bow] } });
       if (path.startsWith('/v1/payment-methods')) {
-        return Promise.resolve({ ok: true, body: { fee: { passThrough: true, cardFeeBps: 290, cardFeeFixedCents: 0, achFeeBps: 80, achFeeCents: 0 }, methods: [{ id: VISA, label: 'Visa ending 1111', methodType: 'card', expMonth: 8, expYear: 2099, isDefault: true }] } });
+        return Promise.resolve({ ok: true, body: { methods: [{ id: VISA, label: 'Visa ending 1111', methodType: 'card', expMonth: 8, expYear: 2099, isDefault: true }] } });
       }
+      if (path.startsWith('/v1/pos/categories')) return Promise.resolve({ ok: true, body: { categories: [], taxRateMilli: 5500 } });
       if (!/pos\/|adjust/.test(path)) return Promise.resolve({ ok: false, status: 404, body: {} });
       calls.push(call);
       return Promise.resolve(answer(call));
@@ -127,7 +140,7 @@ function register(answer: (call: Call) => unknown, school = 'waunakee') {
   const settle = async () => { for (let i = 0; i < 30; i += 1) await Promise.resolve(); return desk.page(ctx) as string; };
   return { calls, toasts, tap, settle };
 }
-const paid = { ok: true, status: 200, body: { charged: true, methodLabel: 'Visa ending 1111', invoiceNumber: 'posabc', priced: { feeCents: 17 } } };
+const paid = { ok: true, status: 200, body: { charged: true, methodLabel: 'Visa ending 1111', invoiceNumber: 'posabc', priced: { feeCents: 0 } } };
 
 async function ringUp(desk: ReturnType<typeof register>, pay: string) {
   await desk.settle();
@@ -143,16 +156,17 @@ test('the register shows which card and the full total, charges it, then moves s
   const before = await ringUp(desk, 'card');
   assert.match(before, /Visa ending 1111/);
   assert.match(before, /Expires 08\/99 · Default/);
-  assert.match(before, /Card processing fee \(2\.9%\)/);
-  assert.match(before, /Charge \$6\.17 to Visa ending 1111/);
+  assert.match(before, /Sales tax \(5\.5%\).*\$0\.33/);
+  assert.doesNotMatch(before, /processing fee/i);
+  assert.match(before, /Charge \$6\.33 to Visa ending 1111/);
   desk.tap('pos-checkout');
   desk.tap('pos-checkout');
   const after = await desk.settle();
   assert.deepEqual(desk.calls.map(call => call.path), ['/v1/pos/charge', '/v1/shop/inventory/adjust'], 'a second tap does nothing');
   assert.match(desk.calls[0].body.idempotencyKey, /^pos-[0-9a-f-]{36}$/);
   assert.equal(desk.calls[0].body.paymentMethodId, VISA);
-  assert.equal(desk.calls[0].body.expectedTotalCents, 617);
-  assert.match(after, /\$6\.17 charged to Visa ending 1111/);
+  assert.equal(desk.calls[0].body.expectedTotalCents, 633);
+  assert.match(after, /\$6\.33 charged to Visa ending 1111/);
   assert.match(after, /Cart is empty/);
   assert.doesNotMatch(after, /[Ss]andbox|[Pp]ractice|TEAM10|Nothing was charged/);
 });
@@ -189,12 +203,13 @@ test('a dropped connection keeps the same sale number, and a decline moves no st
 
 test('a cash sale is recorded as income before stock moves', async () => {
   const desk = register(call => (/manual/.test(call.path) ? { ok: true, status: 200, body: { persisted: true, paymentRef: 'abcdef12-0000' } } : { ok: true, body: {} }));
-  assert.match(await ringUp(desk, 'cash'), /Record \$6\.00 cash/);
+  assert.match(await ringUp(desk, 'cash'), /Record \$6\.33 cash/);
   desk.tap('pos-checkout');
-  assert.match(await desk.settle(), /\$6\.00 cash recorded/);
+  assert.match(await desk.settle(), /\$6\.33 cash recorded/);
   assert.deepEqual(desk.calls.map(call => call.path), ['/v1/pos/manual-payment', '/v1/shop/inventory/adjust']);
   const { method, memberId, locationId, note, lineItems } = desk.calls[0].body;
-  assert.deepEqual([method, memberId, locationId, note, lineItems[0].amountCents], ['cash', MEMBER, 'waunakee', 'Hair Bow', 600]);
+  assert.deepEqual([method, memberId, locationId, note], ['cash', MEMBER, 'waunakee', 'Hair Bow']);
+  assert.equal(lineItems.map((line: any) => `${line.description} ${line.amountCents}`).join(), 'Hair Bow 600,Sales tax 33');
 });
 
 test('a guest card sale and a sale with no school are stopped', async () => {
