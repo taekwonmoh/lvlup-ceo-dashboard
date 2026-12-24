@@ -69,6 +69,34 @@ export function emailReplyToForSchool(env: object | undefined, locationId: strin
   return emailFromForSchool(env, locationId);
 }
 
+/** The domain Resend receives replies on. Empty until incoming email is set up. */
+export function inboundEmailDomain(env: object | undefined): string {
+  const domain = readEnv(env, 'INBOUND_EMAIL_DOMAIN').toLowerCase();
+  // Both settings are needed to file a reply, so an address is never offered without them.
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain) && readEnv(env, 'RESEND_WEBHOOK_SECRET') ? domain : '';
+}
+
+/** Reply-To for a school: its own inbox, plus the CRM when incoming email is set up. */
+export function emailReplyTargets(env: object | undefined, locationId: string): string[] {
+  const school = schoolSender(locationId);
+  const domain = inboundEmailDomain(env);
+  const inbox = emailReplyToForSchool(env, locationId);
+  return [inbox, school && domain ? `${school.id.toLowerCase()}@${domain}` : ''].filter(Boolean);
+}
+
+export function schoolForInboundEmail(env: object | undefined, address: string): string | null {
+  const [name, domain] = address.toLowerCase().split('@');
+  if (!domain || domain !== inboundEmailDomain(env)) return null;
+  return SCHOOL_SENDERS.find(school => school.id.toLowerCase() === name)?.id || null;
+}
+
+/** The brand whose Messaging Service a text came in on, or null when it is not one of ours. */
+export function brandForMessagingService(env: object | undefined, sid: string): 'lvlup' | 'goninja' | null {
+  if (!sid) return null;
+  const brands = new Set(SCHOOL_SENDERS.filter(school => smsIdentityForSchool(env, school.id).messagingServiceSid === sid).map(school => school.brand));
+  return brands.size === 1 ? [...brands][0] : null;
+}
+
 export type SmsIdentity = {
   messagingServiceSid: string;
   from: string;

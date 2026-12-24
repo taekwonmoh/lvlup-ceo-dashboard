@@ -673,6 +673,7 @@
       uiLib.api('/v1/me/prefs', { method: 'PATCH', body: { home_school: next } });
     }
     if (uiLib.dataMode() === 'live') pullTuition();
+    if (center() && ui.tab === 'inbox') center().reload(centerCtx());
     if (liveDesk()) {
       ui.sessionsLiveLoaded = false;
       ui.liveSessions = null;
@@ -694,7 +695,7 @@
       else if (floorHash === '#failed-payments' || floorHash === '#dunning') label = kind === 'short' ? 'Failed' : 'Failed payments';
     }
     if (tab[0] === 'people') askPipelineCount();
-    var badge = tab[0] === 'people' ? countBadge(pipelineCounts().leads) : '';
+    var badge = tab[0] === 'people' ? countBadge(pipelineCounts().leads) : (tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '');
     return '<button type="button" class="' + (kind === 'short' ? 'navbtn' : 'railbtn') + (on ? ' on' : '') + '" data-act="tab" data-tab="' + tab[0] + '"' + (on ? ' aria-current="page"' : '') + '>' +
       '<span class="nav-ico">' + uiLib.icon(tab[2]) + badge + '</span><span>' + esc(label) + '</span></button>';
   }
@@ -1093,7 +1094,7 @@
     var moreOn = ui.moreOpen || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'private-lessons';
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
-      uiLib.icon('grid') + '<span>More</span></button>';
+      '<span class="nav-ico">' + uiLib.icon('grid') + (center() ? countBadge(center().badge(ui)) : '') + '</span><span>More</span></button>';
   }
 
   function moreSheet() {
@@ -1102,7 +1103,7 @@
       var tabs = TABS.filter(function (tab) { return tab[4] === group[0] && BOTTOM.indexOf(tab[0]) < 0; });
       if (!tabs.length) return '';
       return '<p class="rail-label">' + esc(group[1]) + '</p>' + tabs.map(function (tab) {
-        return '<button type="button" class="big' + (ui.tab === tab[0] ? ' primary' : '') + '" data-act="tab" data-tab="' + tab[0] + '">' + esc(tab[1]) + '</button>';
+        return '<button type="button" class="big' + (ui.tab === tab[0] ? ' primary' : '') + '" data-act="tab" data-tab="' + tab[0] + '">' + esc(tab[1]) + (tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '') + '</button>';
       }).join('');
     }).join('');
     var leadsOn = ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads';
@@ -1131,7 +1132,7 @@
       { kind: 'page', tab: 'floor', title: 'Door desk', hint: 'Who is at the door', hash: '#floor' },
       { kind: 'page', tab: 'floor', title: 'Failed payments', hint: 'Cards that did not go through', hash: '#failed-payments', floor: '#failed-payments' },
       { kind: 'page', tab: 'floor', title: 'Card rescue', hint: 'Declined drafts and update links', hash: '#card-rescue', floor: '#card-rescue' },
-      { kind: 'page', tab: 'inbox', title: 'Messages', hint: 'Compose, family inbox, and history', hash: '#messages' },
+      { kind: 'page', tab: 'inbox', title: 'Messages', hint: 'Every text and email, in and out', hash: '#messages' },
       { kind: 'page', tab: 'money', title: 'Billing', hint: 'Payments and balances', hash: '#billing' },
       { kind: 'page', tab: 'pulse', title: 'Class feedback', hint: 'How class went', hash: '#pulse' },
     ];
@@ -6279,6 +6280,7 @@
   }
 
   function composeFab() {
+    if (ui.tab === 'inbox' && ui.inboxView === 'family' && ui.center && ui.center.open) return ''; // it would cover the reply box
     if (ui.composeOpen) return '';
     return '<button type="button" class="compose-fab" data-act="compose-open" aria-label="Compose">' +
       composeIcon() + '<span>Compose</span></button>';
@@ -6368,8 +6370,7 @@
     ui.profileScreen = '';
     var hash = ui.inboxView === 'family' ? '#inbox' : (ui.inboxView === 'history' ? '#messages-history' : (ui.inboxView === 'system' ? '#messages-system' : '#messages'));
     try { history.replaceState(null, '', hash); } catch (err) { /* file preview */ }
-    if (ui.inboxView === 'history') pullHistory();
-    if (ui.inboxView === 'family') pullThreads();
+    pullInbox();
     render();
   }
 
@@ -6381,16 +6382,16 @@
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" role="tab" aria-selected="' + (on ? 'true' : 'false') + '" data-act="inbox-view" data-view="' + id + '">' + label + '</button>';
     }
     var subTabs = '<div class="chips inbox-subtabs" role="tablist" aria-label="Messages">' +
+      tabBtn('history', 'All messages') +
+      tabBtn('family', 'Conversations' + (center() ? countBadge(center().badge(ui)) : '')) +
       tabBtn('compose', 'Compose') +
-      tabBtn('family', 'Family inbox') +
-      tabBtn('history', 'History') +
       tabBtn('system', 'System emails') +
       '</div>';
     if (view === 'compose') {
       return '<h1>Messages</h1>' + subTabs + (ui.composeOpen ? '<p class="lede">Quick Compose is open. Close it to keep writing here.</p>' : composeFormHtml('page'));
     }
     if (view === 'history') {
-      return '<h1>Messages</h1>' + subTabs + historyView();
+      return '<h1>Messages</h1>' + subTabs + (center() ? center().logHtml(centerCtx()) : historyBlocked() || historyView());
     }
     if (view === 'system') {
       var school = schoolId();
@@ -6403,7 +6404,13 @@
         }).join('') +
         '<button type="button" class="textbtn" data-act="connect">Sandbox connection</button>';
     }
-    if (liveDesk()) return '<h1>Messages</h1>' + subTabs + liveInboxHtml();
+    if (center()) {
+      // Messages from the member app sit in their own list. Most schools have none.
+      var appRows = ui.thread || (ui.liveThreads || []).some(function (row) { return inView(row.location_id); });
+      if (ui.thread) return '<h1>Messages</h1>' + subTabs + liveThreadHtml();
+      return '<h1>Messages</h1>' + subTabs + center().listHtml(centerCtx()) + (appRows && !(ui.center && ui.center.open) ? '<h2>From the member app</h2>' + liveInboxHtml() : '');
+    }
+    if (liveDesk()) return '<h1>Messages</h1>' + subTabs + historyBlocked();
     var changed = false;
     store.messages.forEach(function (row) {
       if (row.author === 'family' && !row.readByStaff) { row.readByStaff = true; changed = true; }
@@ -6421,6 +6428,11 @@
         return '<button type="button" class="chip" data-act="template" data-id="' + esc(row.id) + '">' + esc(row.name) + '</button>';
       }).join('') + '</div>' +
       '<button type="button" class="big primary" data-act="reply">Send reply</button></div>';
+  }
+
+  /** The live desk never falls back to sample messages. */
+  function historyBlocked() {
+    return liveDesk() ? '<p class="lede">Sign in to read messages.</p>' : '';
   }
 
   /** True when the live API can really deliver a staff message on this channel. */
@@ -6473,7 +6485,7 @@
     if (ui.liveThreadsError) return '<div class="card"><p>' + esc(ui.liveThreadsError) + '</p><button type="button" class="big" data-act="threads-retry">Retry</button></div>';
     if (!ui.liveThreads) return '<p class="quiet">Loading family messages…</p>';
     var rows = ui.liveThreads.filter(function (row) { return inView(row.location_id); });
-    if (!rows.length) return '<div class="card"><p class="meta">No family messages yet. To write to a family first, use Compose. Replies to texts show in History.</p></div>';
+    if (!rows.length) return '';
     return '<p class="lede">Messages families sent from the member app.</p><div class="stack">' + rows.map(function (row) {
       var unread = Number(row.staff_unread_count) || 0;
       return '<button type="button" class="rowbtn" data-act="thread-open" data-id="' + esc(row.id) + '"><span><strong>' + esc(row.family_name || 'Family') + '</strong>' +
@@ -6588,13 +6600,11 @@
       '</div>';
   }
 
+  /** The preview studio's log. The live desk uses CrmMessageCenter and never shows this. */
   function historyView() {
     var chCur = ui.histChannel || 'all';
     var dirCur = ui.histDir || 'all';
-    var live = uiLib.dataMode() === 'live' && uiLib.token();
-    var usingLive = live && ui.histLive;
-    var items = usingLive ? ui.histLive : sampleHistory();
-    var filtered = items.filter(function (it) {
+    var filtered = sampleHistory().filter(function (it) {
       return (chCur === 'all' || it.channel === chCur) && (dirCur === 'all' || it.direction === dirCur);
     });
     function chipRow(act, cur, opts) {
@@ -6602,31 +6612,27 @@
         return '<button type="button" class="chip' + (cur === o[0] ? ' on' : '') + '" data-act="' + act + '" data-val="' + o[0] + '" aria-pressed="' + (cur === o[0] ? 'true' : 'false') + '">' + esc(o[1]) + '</button>';
       }).join('') + '</div>';
     }
-    var filters =
-      chipRow('hist-channel', chCur, [['all', 'All channels'], ['email', 'Email'], ['sms', 'SMS']]) +
-      chipRow('hist-dir', dirCur, [['all', 'In & out'], ['sent', 'Sent'], ['received', 'Received']]);
-    var note = usingLive
-      ? 'Live messaging history, newest first. Reading only — nothing sends from here.'
-      : (live
-        ? 'Live sandbox is up; messaging history arrives with the next API deploy. Showing the sample log.'
-        : 'Sample history for the preview studio. No messages are sent. Sign in to the sandbox for the live log.');
-    var list = filtered.length
-      ? filtered.map(histCard).join('')
-      : '<div class="card"><p class="meta">No messages match these filters.</p></div>';
-    return filters + '<p class="lede">' + esc(note) + '</p>' + list;
+    return chipRow('hist-channel', chCur, [['all', 'Texts and emails'], ['email', 'Emails'], ['sms', 'Texts']]) +
+      chipRow('hist-dir', dirCur, [['all', 'In and out'], ['sent', 'Out'], ['received', 'In']]) +
+      '<p class="lede">Sample messages for the preview studio. Nothing is sent.</p>' +
+      (filtered.length ? filtered.map(histCard).join('') : '<div class="card"><p class="meta">No messages match these filters.</p></div>');
   }
 
-  function pullHistory() {
-    if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.histLive = null; return; }
-    var q = ['limit=100'];
-    var ch = ui.histChannel && ui.histChannel !== 'all' ? ui.histChannel : '';
-    var dir = ui.histDir && ui.histDir !== 'all' ? ui.histDir : '';
-    if (ch) q.push('channel=' + encodeURIComponent(ch));
-    if (dir) q.push('direction=' + encodeURIComponent(dir));
-    uiLib.api('/v1/messages/history?' + q.join('&')).then(function (res) {
-      if (res.ok && res.body && Array.isArray(res.body.items)) { ui.histLive = res.body.items; render(); }
-      else ui.histLive = null;
-    });
+  /** The message center, or null in the preview studio. */
+  function center() {
+    return uiLib.dataMode() === 'live' && liveSignedIn() ? window.CrmMessageCenter || null : null;
+  }
+  function centerCtx() {
+    return {
+      ui: ui, esc: esc, api: uiLib.api, render: render, toast: toast, when: histWhen,
+      schools: schoolOptions(), scope: currentScope(), canSend: canSendLive,
+      school: function (id) { return uiLib.school(id).name; },
+      tools: function (id) { return composeToolsHtml(id, true); },
+    };
+  }
+  function pullInbox() {
+    if (center() && ui.tab === 'inbox') center().pull(centerCtx());
+    if (ui.inboxView === 'family') pullThreads();
   }
 
   function emailOn(school, code) {
@@ -9764,6 +9770,7 @@
         });
       },
     })) return;
+    if (center() && center().handle(act, el, centerCtx())) return;
     if (act === 'msg-send-cancel') { captureMsgDraft(); ui.msgReview = null; ui.holdScroll = true; render(); return; }
     if (act === 'thread-open') { openThread(el.getAttribute('data-id')); return; }
     if (act === 'thread-close') { ui.thread = null; ui.draft = ''; pullThreads(); render(); return; }
@@ -9994,7 +10001,10 @@
       };
       if (ui.tab === 'people' && ui.peopleView === 'pipeline') ui.peopleView = 'members';
       if (ui.tab === 'people' && ui.peopleView === 'metrics') tabHash.people = '#metrics';
-      if (ui.tab === 'inbox') ui.inboxView = 'compose';
+      if (ui.tab === 'inbox') {
+        ui.inboxView = center() ? 'history' : 'compose';
+        if (center()) { tabHash.inbox = '#messages-history'; if (ui.center) ui.center.open = null; pullInbox(); }
+      }
       if (tabHash[ui.tab]) {
         try { history.replaceState(null, '', tabHash[ui.tab]); } catch (err) { /* file preview */ }
       }
@@ -10313,15 +10323,14 @@
     if (act === 'inbox-view') {
       var nextInbox = el.getAttribute('data-view') || 'family';
       ui.inboxView = (nextInbox === 'history' || nextInbox === 'system' || nextInbox === 'compose') ? nextInbox : 'family';
-      if (ui.inboxView === 'history') pullHistory();
-      if (ui.inboxView === 'family') pullThreads();
+      pullInbox();
       var inboxHash = ui.inboxView === 'family' ? '#inbox' : (ui.inboxView === 'history' ? '#messages-history' : (ui.inboxView === 'system' ? '#messages-system' : '#messages'));
       try { history.replaceState(null, '', inboxHash); } catch (err) { /* file preview */ }
       render();
       return;
     }
-    if (act === 'hist-channel') { ui.histChannel = el.getAttribute('data-val') || 'all'; pullHistory(); render(); return; }
-    if (act === 'hist-dir') { ui.histDir = el.getAttribute('data-val') || 'all'; pullHistory(); render(); return; }
+    if (act === 'hist-channel') { ui.histChannel = el.getAttribute('data-val') || 'all'; render(); return; }
+    if (act === 'hist-dir') { ui.histDir = el.getAttribute('data-val') || 'all'; render(); return; }
     if (act === 'connect') { ui.connect = true; render(); return; }
     if (act === 'connect-off') { uiLib.setDataMode('demo'); ui.connect = false; ui.liveMembers = null; toast('ok', 'Back on Demo. The sample studio stays on this device.'); return; }
     if (act === 'clock') { clockShift(); return; }
@@ -11406,6 +11415,7 @@
       ui.msgReview = null;
       ui.liveThreads = null;
       ui.thread = null;
+      ui.center = null;
       ui.liveMembers = null;
       ui.liveMembersSeq += 1;
       ui.liveMembersState = '';
@@ -11500,8 +11510,8 @@
     pullHq();
     pullCrmVitals();
     if (liveDesk()) pullLiveDesk();
-    if (ui.tab === 'inbox' && ui.inboxView === 'history') pullHistory();
-    if (ui.tab === 'inbox' && ui.inboxView === 'family') pullThreads();
+    if (center()) center().poll(centerCtx());
+    if (ui.tab === 'inbox') pullInbox();
     if (ui.tab === 'radar' && window.CrmRetentionRadar) window.CrmRetentionRadar.pull(radarCtx());
     if (ui.peopleView === 'pipeline') pullPipeline();
     if (ui.peopleView === 'ads') pullAds();
@@ -11963,7 +11973,7 @@
       render();
       return;
     }
-    if (event.target.id === 'school-scope') {
+    if (event.target.id === 'school-scope' || event.target.id === 'mc-school') {
       applyScope(event.target.value, false);
       return;
     }
@@ -12135,8 +12145,7 @@
       else if (hash === '#messages-history') ui.inboxView = 'history';
       else if (hash === '#messages-system') ui.inboxView = 'system';
       else ui.inboxView = 'compose';
-      if (ui.inboxView === 'history') pullHistory();
-      if (ui.inboxView === 'family') pullThreads();
+      pullInbox();
       render();
       return;
     }
@@ -12202,6 +12211,9 @@
     if (!el || !punch || punch.outAt) return;
     el.textContent = formatElapsed(elapsedMs(punch, Date.now()));
   }, 1000);
+  setInterval(function () {
+    if (center() && !document.hidden) center().poll(centerCtx());
+  }, 45000);
   if (uiLib.dataMode() === 'live') pullLive();
   render();
   if (liveDesk() && window.CrmGoogleSignIn && typeof window.CrmGoogleSignIn.restore === 'function') {

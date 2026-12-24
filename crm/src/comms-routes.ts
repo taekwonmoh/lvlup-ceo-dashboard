@@ -426,7 +426,7 @@ async function queuePush(client: Db, thread: any, message: { id: string; body: s
 }
 
 /** Human label for a transactional message's `kind`, used as its history preview. */
-const TRANSACTIONAL_LABEL: Record<string, string> = {
+const SYSTEM_LABEL: Record<string, string> = {
   receipt: 'Payment receipt',
   payment_failed: 'Payment failed notice',
   waiver_request: 'Waiver request',
@@ -443,8 +443,9 @@ function previewOf(value: unknown, max = 140): string {
  *   - OUTBOUND transactional email/SMS (`transactional_messages`);
  *   - OUTBOUND automation email/SMS message steps (`automation_step_runs`);
  *   - INBOUND SMS replies (`inbound_messages`);
- *   - OUTBOUND messages staff wrote (`outbound_message_log`, staff-message keys only.
- *     Other rows there can carry a private link, such as a card-update link).
+ *   - OUTBOUND messages from the shared sender (`outbound_message_log`). Staff-written
+ *     ones show their text. Others show only what kind they were, because the text can
+ *     carry a private link, such as a card-update link. Sign-in codes are left out.
  * Normalized to { direction, channel, party, to, subjectOrPreview, body, status, at } and
  * returned newest-first. Filterable by channel and direction; paginated with a `before`
  * timestamp cursor. Staff-only; an owner sees every school, other staff see their own
@@ -460,6 +461,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
   if (direction && direction !== 'sent' && direction !== 'received') {
     throw new CrmError(400, 'bad_direction', 'Direction must be sent or received.');
   }
+  const locationId = search.get('locationId') || '';
+  if (locationId) canSchool(actor, assertLocationId(locationId));
   const before = search.get('before') || '';
   if (before && Number.isNaN(Date.parse(before))) {
     throw new CrmError(400, 'bad_before', 'Cursor must be a timestamp.');
@@ -480,7 +483,9 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          null::text as body,
          t.status as status,
          t.created_at as at,
-         null::text as destination
+         null::text as destination,
+         t.location_id as location_id,
+         null::text as sender
        from transactional_messages t
        where ($1 = 'owner' or t.location_id = any($2::text[]))
        union all
@@ -495,6 +500,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          r.rendered->>'body',
          r.status,
          r.created_at,
+         null,
+         e.location_id,
          null
        from automation_step_runs r
        join automation_enrollments e on e.id = r.enrollment_id
@@ -507,13 +514,15 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          'in',
          'received',
          i.channel,
-         i.from_address,
+         coalesce(i.contact_name, i.from_address),
          null,
-         null,
+         i.subject,
          i.body,
          'received',
          i.received_at,
-         null
+         null,
+         i.location_id,
+         i.from_address
        from inbound_messages i
        where ($1 = 'owner' or i.location_id = any($2::text[]))
        union all
@@ -523,30 +532,33 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          'sent',
          o.channel,
          nullif(btrim(coalesce(om.first_name, '') || ' ' || coalesce(om.last_name, '')), ''),
-         null,
-         null,
-         o.preview,
+         case when o.idempotency_key like 'staff-message:%' then null else o.kind end,
+         o.payload->>'subject',
+         case when o.idempotency_key like 'staff-message:%' then coalesce(o.payload->>'text', o.preview) end,
          o.status,
          o.created_at,
-         o.payload->>'to'
+         o.payload->>'to',
+         o.location_id,
+         null
        from outbound_message_log o
        left join members om on om.id = o.member_id
-       where o.idempotency_key like 'staff-message:%'
+       where o.kind <> 'staff_2fa'
          and ($1 = 'owner' or o.location_id = any($2::text[]))
      ) h
      where ($3 = '' or h.channel = $3)
        and ($4 = '' or h.direction = $4)
        and ($5 = '' or h.at < $5::timestamptz)
+       and ($7 = '' or h.location_id = $7)
      order by h.at desc
      limit $6`,
-    [role, actor.locationIds, channel, direction, before, limit + 1],
+    [role, actor.locationIds, channel, direction, before, limit + 1, locationId],
   );
 
   const hasMore = rows.rows.length > limit;
   const page = hasMore ? rows.rows.slice(0, limit) : rows.rows;
   const items = page.map(row => {
-    const subjectOrPreview = row.source === 'tx'
-      ? (TRANSACTIONAL_LABEL[row.label] || 'Message')
+    const subjectOrPreview = row.label
+      ? (SYSTEM_LABEL[row.label] || String(row.label).replace(/_/g, ' ').replace(/^./, first => first.toUpperCase()))
       : (row.subject && String(row.subject).trim() ? String(row.subject).trim() : previewOf(row.body));
     return {
       id: row.id,
@@ -554,8 +566,12 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
       channel: row.channel as 'email' | 'sms',
       party: row.party || null,
       to: row.destination || null,
+      from: row.sender || null,
+      locationId: row.location_id || null,
+      // Opens the conversation with that phone or email.
+      conversationId: row.source === 'in' || (row.source === 'out' && row.destination) ? String(row.id).replace(':', '_') : null,
       subjectOrPreview,
-      body: row.body == null ? null : previewOf(row.body, 400),
+      body: row.body == null ? null : previewOf(row.body, 600),
       status: row.status,
       at: row.at,
     };
@@ -687,9 +703,10 @@ export async function handleComms(input: {
     }
     const scope = staffRole(actor);
     const rows = await pool.query(
-      `select coalesce(sum(staff_unread_count), 0)::int as count
-       from message_threads
-       where status = 'open' and ($1 = 'owner' or location_id = any($2::text[]))`,
+      `select (select coalesce(sum(staff_unread_count), 0) from message_threads
+                where status = 'open' and ($1 = 'owner' or location_id = any($2::text[])))::int
+            + (select count(*) from inbound_messages
+                where read_at is null and ($1 = 'owner' or location_id = any($2::text[])))::int as count`,
       [scope, actor.locationIds],
     );
     return { status: 200, body: { count: rows.rows[0].count, side: 'staff' } };

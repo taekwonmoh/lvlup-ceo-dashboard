@@ -82,6 +82,8 @@ class MockDb implements Queryable {
       if (this.guardians.has(email)) this.marketing.set(email, false);
       return { rows: [], rowCount: this.guardians.has(email) ? 1 : 0 };
     }
+    // Incoming messages are filed too. Matching the sender is covered in conversations.test.ts.
+    if (/^(with hits as|select location_id from inbound_messages|insert into inbound_messages)/i.test(s)) return { rows: [], rowCount: 0 };
     throw new Error('unexpected SQL: ' + s);
   }
 }
@@ -156,6 +158,12 @@ test('classifyInboundKeyword matches STOP/START/HELP families, case/word-lenient
   assert.equal(classifyInboundKeyword('HELP'), 'help');
   assert.equal(classifyInboundKeyword('when is my class?'), 'none');
   assert.equal(classifyInboundKeyword(undefined), 'none');
+  assert.equal(classifyInboundKeyword('Stop.'), 'stop');
+  assert.equal(classifyInboundKeyword('Cancel'), 'stop');
+  // Families write to us now. An ordinary sentence must not opt them out or back in.
+  for (const text of ['Cancel his class today', 'End of year party?', 'Quit asking, he will be there!', 'Yes we will be there', 'Start time?', 'Stop by at 5?', 'Help him find his belt']) {
+    assert.equal(classifyInboundKeyword(text), 'none', text);
+  }
 });
 
 // --- Twilio inbound handler -------------------------------------------------

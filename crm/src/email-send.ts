@@ -35,7 +35,7 @@ export type EmailMessage = {
   subject: string;
   html?: string;
   text?: string;
-  replyTo?: string;
+  replyTo?: string | string[];
   /**
    * Extra RFC headers the adapter must set on the outgoing message. Used for the
    * one-click unsubscribe headers (`List-Unsubscribe` / `List-Unsubscribe-Post`)

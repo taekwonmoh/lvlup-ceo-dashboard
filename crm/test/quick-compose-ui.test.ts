@@ -82,10 +82,10 @@ test('member and class shortcuts prefill Quick Compose', () => {
   assert.match(js, /memberComposeActions\(who\)/);
 });
 
-test('Messages is one hub with Compose, Family inbox, History, and System emails', () => {
+test('Messages is one hub with All messages, Conversations, Compose, and System emails', () => {
   assert.match(js, /tabBtn\('compose', 'Compose'\)/);
-  assert.match(js, /tabBtn\('family', 'Family inbox'\)/);
-  assert.match(js, /tabBtn\('history', 'History'\)/);
+  assert.match(js, /tabBtn\('family', 'Conversations'/);
+  assert.match(js, /tabBtn\('history', 'All messages'\)/);
   assert.match(js, /tabBtn\('system', 'System emails'\)/);
   assert.match(js, /hash === '#inbox' \|\| hash === '#messages'/);
   assert.match(js, /hash === '#compose' \|\| hash === '#audience'/);
