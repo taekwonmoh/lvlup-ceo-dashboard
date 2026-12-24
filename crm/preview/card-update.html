@@ -18,8 +18,12 @@
   .cu-quiet { color: var(--quiet); }
   .cu-note { color: var(--quiet); font-size: .85rem; margin: .75rem 0 0; }
   .cu-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 1.25rem; }
-  .cu-btn { display: block; width: 100%; margin-top: 1rem; padding: .85rem 1rem; border: 0; border-radius: 10px; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  .cu-btn { display: block; width: 100%; margin-top: 1rem; min-height: 44px; padding: .85rem 1rem; border: 0; border-radius: 10px; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
   .cu-btn[disabled] { background: #d1d5db; cursor: not-allowed; }
+  .cu-card label { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; font-size: .9rem; }
+  .cu-card input { min-height: 44px; font: inherit; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; }
+  .cu-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 720px) { .cu-row { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>

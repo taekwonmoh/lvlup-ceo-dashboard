@@ -159,6 +159,8 @@ export function healthBody(env: CrmWorkerEnv, db: DbStatus) {
     paymentDeclineSms: env.PAYMENT_DECLINE_SMS_ENABLED === '1' ? '1' : '0',
     paymentDunning: env.PAYMENT_DUNNING_ENABLED === '1' ? '1' : '0',
     staffRefunds: env.STAFF_REFUNDS_ENABLED === '1' ? '1' : '0',
+    cardOnFileFlag: env.CARD_ON_FILE_ENABLED === '1' ? '1' : '0',
+    cardUpdateLinksFlag: env.CARD_UPDATE_LINKS_ENABLED === '1' ? '1' : '0',
     outboundMode: env.OUTBOUND_MODE === 'live' ? 'live' : env.OUTBOUND_MODE === 'redirect' ? 'redirect' : 'test',
     configuredPushDelivery: env.PUSH_DELIVERY_ENABLED || '0',
     configuredWebhookDelivery: env.WEBHOOK_DELIVERY_ENABLED || '0',

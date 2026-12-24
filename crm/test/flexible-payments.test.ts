@@ -1,10 +1,7 @@
 /**
  * Flexible payments (src/flexible-payments.ts): the pure installment-schedule builder,
- * card-on-file (payment_methods), and installment plans. DB-free via a stateful mock pool.
- * Proves: schedules sum EXACTLY to the total and honor cadence/custom dates; staff guard +
- * school scope; the CARD_ON_FILE_ENABLED / INSTALLMENTS_ENABLED write gates (off ⇒ disabled,
- * nothing written); reads work ungated; a card number in any body is refused; every
- * response is charged:false; and the migration is additive/dev-only and forces charged=false.
+ * card-on-file (CIM payment_profiles via Accept.js opaqueData), and installment plans.
+ * DB-free via a stateful mock pool.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -22,37 +19,84 @@ import {
 const root = dirname(fileURLToPath(import.meta.url));
 const MEMBER = '00000000-0000-4000-8000-0000000000aa';
 const OTHER = '00000000-0000-4000-8000-0000000000bb';
+const FAMILY = '00000000-0000-4000-8000-0000000000f1';
+const FAMILY_OTHER = '00000000-0000-4000-8000-0000000000f2';
+const OPAQUE = { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: 'sandbox-accept-staff-token' };
 
 function actor(role: Actor['role'], locationIds: string[] = []): Actor {
   return { role, email: role + '@example.test', locationIds, familyIds: [], memberId: null, canFinance: false, exp: 9999999999 };
 }
 
 function pool() {
-  const methods: Record<string, any>[] = [];
+  const profiles: Record<string, any>[] = [];
+  const links: Record<string, any>[] = [];
   const plans: Record<string, any>[] = [];
   const payments: Record<string, any>[] = [];
   let seq = 0;
   const uid = () => '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0');
-  const members: Record<string, string> = { [MEMBER]: 'waunakee', [OTHER]: 'verona' };
+  const members: Record<string, Record<string, any>> = {
+    [MEMBER]: { id: MEMBER, location_id: 'waunakee', family_id: FAMILY, email: 'riley@example.test' },
+    [OTHER]: { id: OTHER, location_id: 'verona', family_id: FAMILY_OTHER, email: 'devon@example.test' },
+  };
   return {
-    _methods: methods, _plans: plans, _payments: payments,
+    _profiles: profiles, _links: links, _plans: plans, _payments: payments,
     query: async (sql: string, params: unknown[] = []) => {
       if (/from members where id/i.test(sql)) {
-        const loc = members[params[0] as string];
-        return { rows: loc ? [{ id: params[0], location_id: loc }] : [], rowCount: loc ? 1 : 0 };
+        const row = members[params[0] as string];
+        return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
       }
-      // payment_methods
-      if (/^\s*update payment_methods set is_default = false/i.test(sql)) { methods.forEach(m => { if (m.member_id === params[0]) m.is_default = false; }); return { rows: [], rowCount: 1 }; }
-      if (/^\s*update payment_methods set is_default = true/i.test(sql)) { const m = methods.find(x => x.id === params[0]); if (m) m.is_default = true; return { rows: [], rowCount: m ? 1 : 0 }; }
-      if (/^\s*insert into payment_methods/i.test(sql)) {
-        const [member_id, processor_ref, brand, label, is_default] = params as any[];
-        const row = { id: uid(), member_id, processor_ref, brand, label, is_default, created_at: new Date() };
-        methods.push(row); return { rows: [row], rowCount: 1 };
+      if (/from merchant_accounts where location_id/i.test(sql)) {
+        return { rows: [{ api_login_id: 'login-waunakee', client_key: 'public-client-key', environment: 'sandbox' }], rowCount: 1 };
       }
-      if (/select member_id from payment_methods where id/i.test(sql)) { const m = methods.find(x => x.id === params[0]); return { rows: m ? [{ member_id: m.member_id }] : [], rowCount: m ? 1 : 0 }; }
-      if (/^\s*delete from payment_methods/i.test(sql)) { const i = methods.findIndex(x => x.id === params[0]); if (i >= 0) methods.splice(i, 1); return { rows: [], rowCount: 1 }; }
-      if (/from payment_methods where member_id/i.test(sql)) { const rows = methods.filter(m => m.member_id === params[0]); return { rows, rowCount: rows.length }; }
-      // installment_plans
+      if (/select customer_profile_id from payment_profiles/i.test(sql)) {
+        const row = profiles.find(p => p.family_id === params[0] && p.location_id === params[1]);
+        return { rows: row ? [{ customer_profile_id: row.customer_profile_id }] : [], rowCount: row ? 1 : 0 };
+      }
+      if (/^\s*update payment_profiles set is_default = false/i.test(sql)) {
+        profiles.forEach(p => { if (p.family_id === params[0] && p.location_id === params[1]) p.is_default = false; });
+        return { rows: [], rowCount: 1 };
+      }
+      if (/^\s*update payment_profiles set is_default = true/i.test(sql)) {
+        const p = profiles.find(x => x.id === params[0]); if (p) p.is_default = true;
+        return { rows: [], rowCount: p ? 1 : 0 };
+      }
+      if (/^\s*insert into payment_profiles/i.test(sql)) {
+        const [location_id, family_id, customer_profile_id, payment_profile_id, method_type, brand, last4, exp_month, exp_year, is_default] = params as any[];
+        let row = profiles.find(p => p.location_id === location_id && p.customer_profile_id === customer_profile_id && p.payment_profile_id === payment_profile_id);
+        if (!row) {
+          row = { id: uid(), location_id, family_id, customer_profile_id, payment_profile_id, method_type, brand, last4, exp_month, exp_year, is_default, link_status: 'confirmed', created_at: new Date() };
+          profiles.push(row);
+        } else {
+          Object.assign(row, { method_type, brand, last4, exp_month, exp_year, is_default, family_id, link_status: 'confirmed' });
+        }
+        return { rows: [row], rowCount: 1 };
+      }
+      if (/select id from payment_profiles/i.test(sql)) {
+        const row = profiles.find(p => p.location_id === params[0] && p.customer_profile_id === params[1] && p.payment_profile_id === params[2]);
+        return { rows: row ? [{ id: row.id }] : [], rowCount: row ? 1 : 0 };
+      }
+      if (/^\s*insert into payment_profile_links/i.test(sql)) {
+        links.push({ profile_id: params[0], family_id: params[1], location_id: params[2], merchant_location_id: params[3] });
+        return { rows: [], rowCount: 1 };
+      }
+      if (/from payment_profiles pp/i.test(sql) && /join members m/i.test(sql)) {
+        const p = profiles.find(x => x.id === params[0]);
+        if (!p) return { rows: [], rowCount: 0 };
+        const member = Object.values(members).find(m => m.family_id === p.family_id);
+        return { rows: member ? [{ family_id: p.family_id, location_id: p.location_id, member_id: member.id }] : [], rowCount: member ? 1 : 0 };
+      }
+      if (/from payment_profiles pp/i.test(sql)) {
+        const rows = profiles.filter(p => p.family_id === params[0] && p.location_id === params[1] && p.link_status === 'confirmed');
+        return { rows, rowCount: rows.length };
+      }
+      if (/^\s*delete from payment_profile_links/i.test(sql)) {
+        for (let i = links.length - 1; i >= 0; i--) if (links[i].profile_id === params[0]) links.splice(i, 1);
+        return { rows: [], rowCount: 1 };
+      }
+      if (/^\s*delete from payment_profiles/i.test(sql)) {
+        const i = profiles.findIndex(x => x.id === params[0]); if (i >= 0) profiles.splice(i, 1);
+        return { rows: [], rowCount: 1 };
+      }
       if (/^\s*insert into installment_plans/i.test(sql)) { const row = { id: uid(), member_id: params[0], total_cents: params[1], note: params[2], status: 'scheduled', created_at: new Date() }; plans.push(row); return { rows: [row], rowCount: 1 }; }
       if (/^\s*insert into installment_payments/i.test(sql)) { payments.push({ plan_id: params[0], seq: params[1], due_date: params[2], amount_cents: params[3], status: 'scheduled' }); return { rows: [], rowCount: 1 }; }
       if (/from installment_plans p/i.test(sql)) {
@@ -61,17 +105,34 @@ function pool() {
       }
       return { rows: [], rowCount: 0 };
     },
-  } as unknown as Sql & { _methods: any[]; _plans: any[]; _payments: any[] };
+  } as unknown as Sql & { _profiles: any[]; _links: any[]; _plans: any[]; _payments: any[] };
 }
 
-// ---- pure schedule builder ----
+const vaultOk = async () => ({
+  created: true as const,
+  mode: 'sandbox' as const,
+  customerProfileId: '111111',
+  customerPaymentProfileId: '222222',
+  duplicate: false,
+  messages: [],
+  raw: {},
+});
+
+const fetchOk = async () => ({
+  mode: 'sandbox' as const,
+  source: 'gateway' as const,
+  customerProfileId: '111111',
+  merchantCustomerId: null,
+  paymentMethods: [{ customerPaymentProfileId: '222222', type: 'card' as const, brand: 'Visa', last4: '4242', expMonth: 12, expYear: 2028, isDefault: true }],
+});
+
+const onEnv = { CARD_ON_FILE_ENABLED: '1', BILLING_CHARGES_ENABLED: '1', AUTHORIZENET_MODE: 'sandbox' };
 
 test('schedule splits evenly with the remainder on the first payment; sums exactly', () => {
   const s = buildInstallmentSchedule({ totalCents: 10000, count: 3, cadence: 'monthly', startDate: '2026-01-31' });
   assert.equal(s.length, 3);
   assert.equal(s.reduce((a, r) => a + r.amountCents, 0), 10000);
   assert.deepEqual(s.map(r => r.amountCents), [3334, 3333, 3333]);
-  // monthly clamps Jan 31 → Feb 28 → Mar 28 (anchored to the clamped day).
   assert.deepEqual(s.map(r => r.dueDate), ['2026-01-31', '2026-02-28', '2026-03-31']);
 });
 
@@ -92,36 +153,63 @@ test('count bounds are enforced', () => {
 
 test('path + flag helpers', () => {
   assert.equal(isPaymentMethodsPath('GET', ['v1', 'payment-methods']), true);
+  assert.equal(isPaymentMethodsPath('GET', ['v1', 'payment-methods', 'accept-config']), true);
   assert.equal(isPaymentMethodsPath('POST', ['v1', 'payment-methods', 'x', 'default']), true);
   assert.equal(isInstallmentPlansPath('POST', ['v1', 'installment-plans', 'preview']), true);
   assert.equal(cardOnFileEnabled({ CARD_ON_FILE_ENABLED: '1' }), true);
   assert.equal(installmentsEnabled({ INSTALLMENTS_ENABLED: '0' }), false);
 });
 
-// ---- card-on-file ----
-
-test('add payment method: gated off disabled; on persists; card number refused', async () => {
+test('add payment method: gated off disabled; on vaults opaqueData; card number refused', async () => {
   const p = pool() as any;
-  const off = await handlePaymentMethods({ method: 'POST', parts: ['v1', 'payment-methods'], actor: actor('admin'), body: { memberId: MEMBER, processorRef: 'tok_1' }, pool: p, env: { CARD_ON_FILE_ENABLED: '0' } });
+  const off = await handlePaymentMethods({ method: 'POST', parts: ['v1', 'payment-methods'], actor: actor('admin'), body: { memberId: MEMBER, opaqueData: OPAQUE }, pool: p, env: { CARD_ON_FILE_ENABLED: '0' } });
   assert.equal((off.body as any).disabled, true);
-  assert.equal(p._methods.length, 0);
+  assert.equal(p._profiles.length, 0);
 
-  const on = await handlePaymentMethods({ method: 'POST', parts: ['v1', 'payment-methods'], actor: actor('admin'), body: { memberId: MEMBER, processorRef: 'tok_1', label: 'Visa ending 4242', isDefault: true }, pool: p, env: { CARD_ON_FILE_ENABLED: '1' } });
+  await assert.rejects(
+    () => handlePaymentMethods({ method: 'POST', parts: ['v1', 'payment-methods'], actor: actor('admin'), body: { memberId: MEMBER, processorRef: 'tok_1' }, pool: p, env: onEnv, vault: vaultOk as any, fetchProfile: fetchOk as any }),
+    (e: unknown) => e instanceof CrmError && e.code === 'bad_token',
+  );
+
+  const on = await handlePaymentMethods({
+    method: 'POST', parts: ['v1', 'payment-methods'], actor: actor('admin'),
+    body: { memberId: MEMBER, opaqueData: OPAQUE, setAsDefault: true, methodType: 'card' },
+    pool: p, env: onEnv, vault: vaultOk as any, fetchProfile: fetchOk as any,
+  });
   assert.equal((on.body as any).persisted, true);
   assert.equal((on.body as any).charged, false);
-  assert.equal(p._methods.length, 1);
-  assert.equal(p._methods[0].is_default, true);
+  assert.equal((on.body as any).method.last4, '4242');
+  assert.equal((on.body as any).method.brand, 'Visa');
+  assert.equal(p._profiles.length, 1);
+  assert.equal(p._profiles[0].is_default, true);
+  assert.equal(p._links.length, 1);
 
   const testCard = '4111' + '1111' + '1111' + '1111';
   await assert.rejects(
-    () => handlePaymentMethods({ method: 'POST', parts: ['v1', 'payment-methods'], actor: actor('admin'), body: { memberId: MEMBER, processorRef: testCard }, pool: p, env: { CARD_ON_FILE_ENABLED: '1' } }),
+    () => handlePaymentMethods({ method: 'POST', parts: ['v1', 'payment-methods'], actor: actor('admin'), body: { memberId: MEMBER, cardNumber: testCard }, pool: p, env: onEnv }),
     (e: unknown) => e instanceof CrmError && e.status === 400,
   );
 });
 
-test('list is a read; staff cannot see another school; delete is gated', async () => {
+test('accept-config returns public keys and never a transaction key', async () => {
+  const res = await handlePaymentMethods({
+    method: 'GET', parts: ['v1', 'payment-methods', 'accept-config'],
+    search: new URLSearchParams({ memberId: MEMBER }), actor: actor('admin'), body: {}, pool: pool(), env: {},
+  });
+  const body = res.body as any;
+  assert.equal(body.clientKey, 'public-client-key');
+  assert.equal(body.apiLoginId, 'login-waunakee');
+  assert.equal(body.clientKeyConfigured, true);
+  assert.equal(JSON.stringify(body).toLowerCase().includes('transaction'), false);
+});
+
+test('list is a read; staff cannot see another school; default and delete are gated', async () => {
   const p = pool() as any;
-  await handlePaymentMethods({ method: 'POST', parts: ['v1', 'payment-methods'], actor: actor('admin'), body: { memberId: MEMBER, processorRef: 'tok_1' }, pool: p, env: { CARD_ON_FILE_ENABLED: '1' } });
+  await handlePaymentMethods({
+    method: 'POST', parts: ['v1', 'payment-methods'], actor: actor('admin'),
+    body: { memberId: MEMBER, opaqueData: OPAQUE, setAsDefault: true },
+    pool: p, env: onEnv, vault: vaultOk as any, fetchProfile: fetchOk as any,
+  });
   const list = await handlePaymentMethods({ method: 'GET', parts: ['v1', 'payment-methods'], search: new URLSearchParams({ memberId: MEMBER }), actor: actor('admin'), body: {}, pool: p, env: {} });
   assert.equal((list.body as any).methods.length, 1);
   assert.equal((list.body as any).enabled, false);
@@ -131,13 +219,31 @@ test('list is a read; staff cannot see another school; delete is gated', async (
     (e: unknown) => e instanceof CrmError && e.status === 404,
   );
 
-  const id = p._methods[0].id;
+  const id = p._profiles[0].id;
   const delOff = await handlePaymentMethods({ method: 'DELETE', parts: ['v1', 'payment-methods', id], actor: actor('admin'), body: {}, pool: p, env: { CARD_ON_FILE_ENABLED: '0' } });
   assert.equal((delOff.body as any).disabled, true);
-  assert.equal(p._methods.length, 1);
-});
+  assert.equal(p._profiles.length, 1);
 
-// ---- installment plans ----
+  const secondVault = async () => ({ ...await vaultOk(), customerPaymentProfileId: '333333' });
+  const secondFetch = async () => ({
+    ...await fetchOk(),
+    paymentMethods: [{ customerPaymentProfileId: '333333', type: 'bank' as const, brand: 'checking', last4: '6789', expMonth: null, expYear: null, isDefault: false }],
+  });
+  await handlePaymentMethods({
+    method: 'POST', parts: ['v1', 'payment-methods'], actor: actor('admin'),
+    body: { memberId: MEMBER, opaqueData: OPAQUE, setAsDefault: false, methodType: 'bank' },
+    pool: p, env: onEnv, vault: secondVault as any, fetchProfile: secondFetch as any,
+  });
+  const newer = p._profiles.find((row: any) => row.payment_profile_id === '333333');
+  const switched = await handlePaymentMethods({ method: 'POST', parts: ['v1', 'payment-methods', newer.id, 'default'], actor: actor('admin'), body: {}, pool: p, env: onEnv });
+  assert.equal((switched.body as any).updated, true);
+  assert.equal(p._profiles.find((row: any) => row.id === newer.id).is_default, true);
+  assert.equal(p._profiles.find((row: any) => row.payment_profile_id === '222222').is_default, false);
+
+  const removed = await handlePaymentMethods({ method: 'DELETE', parts: ['v1', 'payment-methods', newer.id], actor: actor('admin'), body: {}, pool: p, env: onEnv });
+  assert.equal((removed.body as any).removed, true);
+  assert.equal(p._profiles.length, 1);
+});
 
 test('preview computes without writing; create gated off returns the schedule but writes nothing', async () => {
   const p = pool() as any;
@@ -173,5 +279,13 @@ test('migration 098 is additive, dev-only, forces charged=false, never deploys',
   assert.match(sql, /do NOT apply to the live DB/i);
   assert.match(sql, /do NOT deploy/i);
   assert.match(sql, /enable row level security/i);
+  assert.equal(/drop table/i.test(sql), false);
+});
+
+test('migration 167 adds public client_key and masked last4 only', () => {
+  const sql = readFileSync(join(root, '../migrations/167_staff_payment_methods.sql'), 'utf8');
+  assert.match(sql, /client_key/i);
+  assert.match(sql, /last4/i);
+  assert.match(sql, /Never a Transaction Key/i);
   assert.equal(/drop table/i.test(sql), false);
 });

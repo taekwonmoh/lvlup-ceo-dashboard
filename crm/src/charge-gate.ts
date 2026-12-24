@@ -388,8 +388,9 @@ export function prepareVoid(env: ChargeEnv, body: VoidBody, sink?: ChargeSink) {
 
 // ---------------------------------------------------------------------------
 // CIM profile create (Accept.js capture → stored CIM customer+payment profile).
-// Same gate as the charge path: default off, sandbox only, live refused, no card
-// number ever accepted. The only thing that crosses the wire is the opaque token.
+// Same gate as the charge path: default off, live only when AUTHORIZENET_LIVE=1,
+// no card number ever accepted. The only thing that crosses the wire is the opaque token.
+// Vaulting never charges.
 // ---------------------------------------------------------------------------
 
 export type CreateProfileBody = {
@@ -428,10 +429,7 @@ function guardCreateProfile(env: ChargeEnv, body: CreateProfileBody): {
   if (env.BILLING_CHARGES_ENABLED !== '1') {
     throw new CrmError(403, 'charges_disabled', 'Charging is off.');
   }
-  authorizeMode(env);
-  if (env.AUTHORIZENET_LIVE === '1') {
-    throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off.');
-  }
+  resolveChargeGateway(env);
   const dataDescriptor = String(body.opaqueData?.dataDescriptor || '');
   const dataValue = String(body.opaqueData?.dataValue || '');
   if (!dataDescriptor || dataValue.length < 8) {

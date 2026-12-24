@@ -294,6 +294,9 @@
     cardLinksLoaded: {}, // one-time load guard, by member id
     cardLinkNew: {},     // freshly issued link (token+path) by member id, for the copy UI
     cardLinkBusy: false,
+    cardLinkSendBusy: false,
+    cardOnFileOn: false,
+    cardUpdateLinksOn: false,
     // Bulk "collect cards" campaign (cutover tool). POST /v1/card-update-links/bulk +
     // GET /v1/card-update-links/campaign. Same gate as a single link (CARD_UPDATE_LINKS_ENABLED).
     cardCampaign: null,      // campaign status counts
@@ -327,6 +330,8 @@
     planLiveData: {},    // installment plans by member id
     plansLoaded: {},
     payBusy: false,
+    pmSheet: null,       // { memberId, kind, setAsDefault, error, accept }
+    pmAccept: {},        // accept-config by member id
     planTotal: '',       // builder input: dollars
     planCount: 3,
     planCadence: 'monthly',
@@ -2711,14 +2716,24 @@
           '</div>';
       }).join('') + '</div>'
       : '<p class="quiet">No card-update links yet.</p>';
+    var sendBusy = ui.cardLinkSendBusy || ui.cardLinkBusy;
+    var gateNote = ui.cardUpdateLinksOn
+      ? 'Card-update links are on. A send uses the school email and text settings, quiet hours, and opt-outs.'
+      : (cardLinkLive(who.id)
+        ? 'Card-update links are off on the live API. Nothing is issued or sent until that flag is on.'
+        : 'This preview makes a sample link on this device only.');
     return '<h2>Card-update link</h2>' +
       '<div class="card">' +
-      '<p class="meta">Send ' + esc(who.first) + ' a secure link to replace the card on file. They enter their card at the processor — it never passes through here.</p>' +
+      '<p class="meta">Send ' + esc(who.first) + ' a secure link to replace the payment method on file. They enter it with the processor — it never passes through here.</p>' +
       freshBlock + list +
-      '<button type="button" class="big primary" data-act="cardlink-create" data-id="' + esc(who.id) + '"' + (ui.cardLinkBusy ? ' disabled' : '') + '>' + (ui.cardLinkBusy ? 'Creating…' : 'Create card-update link') + '</button>' +
-      '<p class="meta">Links are gated off (<code>CARD_UPDATE_LINKS_ENABLED=0</code>). ' + (cardLinkLive(who.id)
-        ? 'Nothing persists server-side until an admin turns it on.'
-        : 'This preview makes a sample link on this device only.') + '</p>' +
+      '<div class="cardlink-actions">' +
+      '<button type="button" class="big" data-act="cardlink-copy-active" data-id="' + esc(who.id) + '"' + (sendBusy ? ' disabled' : '') + '>Copy link</button>' +
+      '<button type="button" class="big" data-act="cardlink-send" data-id="' + esc(who.id) + '" data-channel="email"' + (sendBusy ? ' disabled' : '') + '>Send email</button>' +
+      '<button type="button" class="big" data-act="cardlink-send" data-id="' + esc(who.id) + '" data-channel="sms"' + (sendBusy ? ' disabled' : '') + '>Send text</button>' +
+      '<button type="button" class="big primary" data-act="cardlink-send" data-id="' + esc(who.id) + '" data-channel="both"' + (sendBusy ? ' disabled' : '') + '>' + (ui.cardLinkSendBusy ? 'Sending…' : 'Send both') + '</button>' +
+      '</div>' +
+      '<button type="button" class="textbtn" data-act="cardlink-create" data-id="' + esc(who.id) + '"' + (ui.cardLinkBusy ? ' disabled' : '') + '>' + (ui.cardLinkBusy ? 'Creating…' : 'Create a fresh link') + '</button>' +
+      '<p class="meta">' + gateNote + '</p>' +
       '</div>';
   }
   function createCardLink(who) {
@@ -2732,7 +2747,7 @@
           ui.cardLinksLoaded[who.id] = false; // re-pull the list so it shows the new row
           toast('ok', 'Card-update link created.');
         } else if (res.ok && res.body && res.body.disabled) {
-          toast('ok', 'Card-update links are gated off (CARD_UPDATE_LINKS_ENABLED=0). Nothing was saved.');
+          toast('ok', 'Card-update links are off. Nothing was saved.');
         } else {
           toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not create a link.');
         }
@@ -2756,6 +2771,49 @@
       }
     } catch (err) { /* fall through */ }
     toast('ok', 'Select and copy: ' + url);
+  }
+  function activeCardLink(who) {
+    if (!who) return null;
+    if (ui.cardLinkNew[who.id] && ui.cardLinkNew[who.id].status !== 'used') return ui.cardLinkNew[who.id];
+    var links = ui.cardLinks[who.id] || [];
+    for (var i = 0; i < links.length; i++) if (links[i].status === 'pending') return links[i];
+    return null;
+  }
+  function copyActiveCardLink(who) {
+    var link = activeCardLink(who);
+    if (link) { copyCardLink(cardLinkHref(link)); return; }
+    if (!who || !cardLinkLive(who.id)) { toast('ok', 'Create a link first.'); return; }
+    ui.cardLinkBusy = true; render();
+    uiLib.api('/v1/card-update-links', { method: 'POST', body: { memberId: who.id } }).then(function (res) {
+      ui.cardLinkBusy = false;
+      if (res.ok && res.body && res.body.link) {
+        ui.cardLinkNew[who.id] = res.body.link;
+        ui.cardLinksLoaded[who.id] = false;
+        copyCardLink(cardLinkHref(res.body.link));
+      } else if (res.ok && res.body && res.body.disabled) toast('ok', 'Card-update links are off. Nothing was saved.');
+      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not create a link.');
+      render();
+    });
+  }
+  function sendCardLink(who, channel) {
+    if (!who || !who.id || ui.cardLinkSendBusy) return;
+    if (!cardLinkLive(who.id)) { toast('ok', 'Sending a card-update link is live-data only.'); return; }
+    ui.cardLinkSendBusy = true; render();
+    uiLib.api('/v1/card-update-links/send', { method: 'POST', body: { memberId: who.id, channel: channel } }).then(function (res) {
+      ui.cardLinkSendBusy = false;
+      if (res.ok && res.body && res.body.link) {
+        ui.cardLinkNew[who.id] = res.body.link;
+        ui.cardLinksLoaded[who.id] = false;
+        var email = res.body.email || {};
+        var text = res.body.text || {};
+        var bits = [];
+        if (channel === 'email' || channel === 'both') bits.push(email.status === 'sent' ? 'Email sent' : ('Email ' + (email.reason || email.status || 'not sent')));
+        if (channel === 'sms' || channel === 'both') bits.push(text.status === 'sent' || text.status === 'deferred' ? (text.status === 'deferred' ? 'Text queued until quiet hours end' : 'Text sent') : ('Text ' + (text.reason || text.status || 'not sent')));
+        toast(email.status === 'sent' || text.status === 'sent' || text.status === 'deferred' ? 'ok' : 'bad', bits.join('. ') + '.');
+      } else if (res.ok && res.body && res.body.disabled) toast('ok', 'Card-update links are off. Nothing was sent.');
+      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not send the link.');
+      render();
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -2804,11 +2862,12 @@
 
     var cardList = cards.length
       ? '<div class="pm-list">' + cards.map(function (c) {
-        return '<div class="split pm-row"><span>' + esc(c.label || c.brand || 'Card on file') + (c.isDefault ? ' <span class="badge ok">Default</span>' : '') + '</span>' +
+        var exp = c.expMonth && c.expYear ? (' · ' + String(c.expMonth).padStart(2, '0') + '/' + String(c.expYear).slice(-2)) : '';
+        return '<div class="split pm-row"><span>' + esc(c.label || c.brand || (c.methodType === 'bank' ? 'Bank account' : 'Card on file')) + exp + (c.isDefault ? ' <span class="badge ok">Default</span>' : '') + '</span>' +
           '<span class="pm-acts">' + (c.isDefault ? '' : '<button type="button" class="textbtn" data-act="pm-default" data-id="' + esc(c.id) + '">Make default</button> ') +
           '<button type="button" class="textbtn" data-act="pm-remove" data-id="' + esc(c.id) + '">Remove</button></span></div>';
       }).join('') + '</div>'
-      : '<p class="quiet">No cards on file.</p>';
+      : '<p class="quiet">No payment methods on file.</p>';
 
     // Plan builder preview (client-side math).
     var totalCents = Math.round((parseFloat(ui.planTotal) || 0) * 100);
@@ -2827,10 +2886,14 @@
 
     var cad = [['monthly', 'Monthly'], ['biweekly', 'Every 2 weeks'], ['weekly', 'Weekly']];
 
+    var cardGate = ui.cardOnFileOn
+      ? 'The card or bank account is tokenized in the browser. Only the processor token is saved. Nothing is charged.'
+      : 'Adding a payment method is off on the live API until that flag is on.';
     return '<h2>Payments</h2>' + manualPaymentCard(who) +
-      '<div class="card"><div class="meta">Cards on file</div>' + cardList +
-      '<button type="button" class="big" data-act="pm-add" data-id="' + esc(who.id) + '"' + (ui.payBusy ? ' disabled' : '') + '>Add a card on file</button>' +
-      '<p class="meta">A card is stored at the processor; only its token is kept here. Gated off (<code>CARD_ON_FILE_ENABLED=0</code>).</p></div>' +
+      '<div class="card"><div class="meta">Payment methods on file</div>' + cardList +
+      '<button type="button" class="big primary" data-act="pm-add" data-id="' + esc(who.id) + '"' + (ui.payBusy ? ' disabled' : '') + '>Add a payment method</button>' +
+      '<p class="meta">' + cardGate + '</p></div>' +
+      paymentMethodSheet(who) +
       '<div class="card plan-build"><div class="meta">Payment plan</div>' +
       '<div class="plan-fields">' +
       '<label>Total $<input id="plan-total" inputmode="decimal" value="' + esc(ui.planTotal) + '" data-act="plan-field" data-field="total"></label>' +
@@ -2843,19 +2906,154 @@
       existingPlans +
       '<p class="meta">A plan schedules future amounts only — it never charges. Gated off (<code>INSTALLMENTS_ENABLED=0</code>).</p></div>';
   }
-  function addCardOnFile(who) {
-    if (!who || !who.id || ui.payBusy) return;
-    if (!payLive(who.id)) { toast('ok', 'Add a card on file is live-data only (preview is read-only here).'); return; }
-    ui.payBusy = true; render();
-    // The processor returns an opaque token at its hosted form; gated off, the server
-    // records nothing. We send a placeholder ref to exercise the (gated) endpoint.
-    uiLib.api('/v1/payment-methods', { method: 'POST', body: { memberId: who.id, processorRef: 'pending-hosted-form', label: 'Card on file' } }).then(function (res) {
-      ui.payBusy = false;
-      if (res.ok && res.body && res.body.disabled) toast('ok', 'Cards on file are gated off (CARD_ON_FILE_ENABLED=0). Nothing was saved.');
-      else if (res.ok && res.body && res.body.method) { ui.pmLoaded[who.id] = false; toast('ok', 'Card on file added.'); }
-      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not add a card.');
+  function paymentMethodSheet(who) {
+    if (!who || !ui.pmSheet || ui.pmSheet.memberId !== who.id) return '';
+    var sheet = ui.pmSheet;
+    var kind = sheet.kind === 'bank' ? 'bank' : 'card';
+    var accept = sheet.accept || {};
+    var missingKey = accept.loaded && !accept.clientKeyConfigured;
+    var fields = kind === 'bank'
+      ? '<label>Name on account<input id="pm-bank-name" autocomplete="name"></label>' +
+        '<label>Routing number<input id="pm-bank-routing" inputmode="numeric" autocomplete="off" maxlength="9"></label>' +
+        '<label>Account number<input id="pm-bank-account" inputmode="numeric" autocomplete="off" maxlength="17"></label>' +
+        '<label>Account type<select id="pm-bank-type"><option value="checking">Checking</option><option value="savings">Savings</option></select></label>'
+      : '<label>Card number<input id="pm-card-pan" inputmode="numeric" autocomplete="cc-number" maxlength="19"></label>' +
+        '<div class="pm-sheet-row"><label>Expiry<input id="pm-card-exp" inputmode="numeric" autocomplete="cc-exp" placeholder="MM/YY" maxlength="7"></label>' +
+        '<label>Code<input id="pm-card-cvv" inputmode="numeric" autocomplete="cc-csc" maxlength="4"></label></div>';
+    return '<div class="sheet pm-sheet"><button type="button" class="sheet-back" data-act="pm-sheet-close" aria-label="Close"></button>' +
+      '<div class="panel" role="dialog" aria-modal="true" aria-label="Add a payment method">' +
+      '<h2>Add a payment method</h2>' +
+      '<p class="lede">Add a card or bank account for ' + esc(who.first) + '. Details are tokenized with Authorize.net and never stored here.</p>' +
+      '<div class="pm-kind" role="group" aria-label="Payment method type">' +
+      '<button type="button" class="chip' + (kind === 'card' ? ' on' : '') + '" data-act="pm-kind" data-kind="card">Credit / debit card</button>' +
+      '<button type="button" class="chip' + (kind === 'bank' ? ' on' : '') + '" data-act="pm-kind" data-kind="bank">ACH bank account</button>' +
+      '</div>' +
+      (missingKey
+        ? '<p class="note">' + esc(accept.message || 'This school does not have a public Accept.js Client Key yet. An admin adds it on merchant_accounts.client_key. The Transaction Key stays in Worker secrets.') + '</p>'
+        : fields) +
+      '<label class="pm-default"><input type="checkbox" id="pm-set-default"' + (sheet.setAsDefault !== false ? ' checked' : '') + '> Set as default</label>' +
+      (sheet.error ? '<p class="bad">' + esc(sheet.error) + '</p>' : '') +
+      '<div class="pipe-actions"><button type="button" class="big primary" data-act="pm-sheet-save"' + (ui.payBusy || missingKey ? ' disabled' : '') + '>' + (ui.payBusy ? 'Saving…' : 'Save payment method') + '</button>' +
+      '<button type="button" class="ghost" data-act="pm-sheet-close">Cancel</button></div>' +
+      '</div></div>';
+  }
+  function loadAcceptJs(environment) {
+    return new Promise(function (resolve, reject) {
+      var live = environment === 'live';
+      var src = live ? 'https://js.authorize.net/v1/Accept.js' : 'https://jstest.authorize.net/v1/Accept.js';
+      if (window.Accept && typeof window.Accept.dispatchData === 'function' && window.Accept.__lvlupEnv === environment) { resolve(window.Accept); return; }
+      var existing = document.getElementById('accept-js-staff');
+      if (existing) existing.parentNode.removeChild(existing);
+      var s = document.createElement('script');
+      s.id = 'accept-js-staff';
+      s.src = src;
+      s.charset = 'utf-8';
+      s.onload = function () { if (window.Accept) window.Accept.__lvlupEnv = environment; resolve(window.Accept); };
+      s.onerror = function () { reject(new Error('Accept.js did not load')); };
+      document.head.appendChild(s);
+    });
+  }
+  function openPaymentMethodSheet(who) {
+    if (!who || !who.id) return;
+    if (!payLive(who.id)) { toast('ok', 'Add a payment method is live-data only (preview is read-only here).'); return; }
+    ui.pmSheet = { memberId: who.id, kind: 'card', setAsDefault: true, error: '', accept: { loaded: false } };
+    ui.holdScroll = true;
+    render();
+    uiLib.api('/v1/payment-methods/accept-config?memberId=' + encodeURIComponent(who.id)).then(function (res) {
+      if (!ui.pmSheet || ui.pmSheet.memberId !== who.id) return;
+      ui.pmSheet.accept = {
+        loaded: true,
+        clientKey: res.body && res.body.clientKey,
+        apiLoginId: res.body && res.body.apiLoginId,
+        environment: (res.body && res.body.environment) || 'sandbox',
+        clientKeyConfigured: !!(res.body && res.body.clientKeyConfigured),
+        message: res.body && res.body.message,
+      };
       render();
     });
+  }
+  function clearSensitivePaymentFields() {
+    ['pm-card-pan', 'pm-card-cvv', 'pm-bank-account', 'pm-bank-routing'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.value = '';
+    });
+  }
+  function savePaymentMethodSheet() {
+    var sheet = ui.pmSheet;
+    if (!sheet || ui.payBusy) return;
+    var who = findPerson(sheet.memberId);
+    if (!who) return;
+    var accept = sheet.accept || {};
+    if (!accept.clientKeyConfigured) {
+      sheet.error = accept.message || 'This school needs a public Accept.js Client Key before a payment method can be saved.';
+      render();
+      return;
+    }
+    var setDefaultEl = document.getElementById('pm-set-default');
+    sheet.setAsDefault = !setDefaultEl || setDefaultEl.checked;
+    var kind = sheet.kind === 'bank' ? 'bank' : 'card';
+    var payload;
+    if (kind === 'bank') {
+      var routing = ((document.getElementById('pm-bank-routing') || {}).value || '').replace(/\D/g, '');
+      var account = ((document.getElementById('pm-bank-account') || {}).value || '').replace(/\D/g, '');
+      var nameOnAccount = ((document.getElementById('pm-bank-name') || {}).value || '').trim();
+      var accountType = ((document.getElementById('pm-bank-type') || {}).value || 'checking');
+      if (routing.length !== 9 || account.length < 4 || !nameOnAccount) {
+        sheet.error = 'Enter the routing number, account number, and name on the account.';
+        render();
+        return;
+      }
+      payload = { bankData: { routingNumber: routing, accountNumber: account, nameOnAccount: nameOnAccount, accountType: accountType } };
+    } else {
+      var pan = ((document.getElementById('pm-card-pan') || {}).value || '').replace(/[ -]/g, '');
+      var expRaw = ((document.getElementById('pm-card-exp') || {}).value || '').trim();
+      var cvv = ((document.getElementById('pm-card-cvv') || {}).value || '').trim();
+      var m = expRaw.match(/^(\d{1,2})\s*\/\s*(\d{2,4})$/);
+      if (pan.length < 12 || !m || cvv.length < 3) {
+        sheet.error = 'Enter the card number, expiry, and code.';
+        render();
+        return;
+      }
+      payload = { cardData: { cardNumber: pan, month: m[1].length === 1 ? '0' + m[1] : m[1], year: m[2].length === 2 ? '20' + m[2] : m[2], cardCode: cvv } };
+    }
+    ui.payBusy = true; sheet.error = ''; render();
+    loadAcceptJs(accept.environment).then(function (Accept) {
+      return new Promise(function (resolve, reject) {
+        var secureData = { authData: { clientKey: accept.clientKey, apiLoginID: accept.apiLoginId } };
+        if (payload.cardData) secureData.cardData = payload.cardData;
+        if (payload.bankData) secureData.bankData = payload.bankData;
+        Accept.dispatchData(
+          secureData,
+          function (response) {
+            clearSensitivePaymentFields();
+            if (response && response.messages && response.messages.resultCode === 'Ok' && response.opaqueData) resolve(response.opaqueData);
+            else reject(new Error((response && response.messages && response.messages.message && response.messages.message[0] && response.messages.message[0].text) || 'Could not tokenize that payment method.'));
+          }
+        );
+      });
+    }).then(function (opaqueData) {
+      return uiLib.api('/v1/payment-methods', { method: 'POST', body: { memberId: who.id, opaqueData: opaqueData, methodType: kind, setAsDefault: sheet.setAsDefault } });
+    }).then(function (res) {
+      ui.payBusy = false;
+      if (res.ok && res.body && res.body.disabled) {
+        sheet.error = 'Adding a payment method is off. Nothing was saved.';
+      } else if (res.ok && res.body && res.body.method) {
+        ui.pmSheet = null;
+        ui.pmLoaded[who.id] = false;
+        toast('ok', 'Payment method saved.');
+      } else {
+        sheet.error = (res.body && res.body.error && res.body.error.message) || 'Could not save that payment method.';
+      }
+      render();
+    }).catch(function (err) {
+      clearSensitivePaymentFields();
+      ui.payBusy = false;
+      if (ui.pmSheet) ui.pmSheet.error = (err && err.message) || 'Could not save that payment method.';
+      render();
+    });
+  }
+  function addCardOnFile(who) {
+    openPaymentMethodSheet(who);
   }
   // ---------------------------------------------------------------------------
   // Cash and check payments — money taken in person. Record-only: never charges a
@@ -3019,15 +3217,17 @@
   function removeCardOnFile(id, memberId) {
     if (!payLive(memberId)) return;
     uiLib.api('/v1/payment-methods/' + encodeURIComponent(id), { method: 'DELETE' }).then(function (res) {
-      if (res.ok && res.body && res.body.disabled) toast('ok', 'Gated off — nothing changed.');
-      else { ui.pmLoaded[memberId] = false; render(); }
+      if (res.ok && res.body && res.body.disabled) toast('ok', 'Payment methods are off — nothing changed.');
+      else if (res.ok) { ui.pmLoaded[memberId] = false; toast('ok', 'Payment method removed.'); render(); }
+      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not remove that payment method.');
     });
   }
   function defaultCardOnFile(id, memberId) {
     if (!payLive(memberId)) return;
     uiLib.api('/v1/payment-methods/' + encodeURIComponent(id) + '/default', { method: 'POST', body: {} }).then(function (res) {
-      if (res.ok && res.body && res.body.disabled) toast('ok', 'Gated off — nothing changed.');
-      else { ui.pmLoaded[memberId] = false; render(); }
+      if (res.ok && res.body && res.body.disabled) toast('ok', 'Payment methods are off — nothing changed.');
+      else if (res.ok) { ui.pmLoaded[memberId] = false; toast('ok', 'Default payment method updated.'); render(); }
+      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not update the default.');
     });
   }
   function savePaymentPlan(who) {
@@ -3077,7 +3277,7 @@
       '<div class="split"><label>School' + sel + '</label>' +
       '<button type="button" class="big primary" data-act="cc-issue"' + (ui.cardCampaignBusy ? ' disabled' : '') + '>' + (ui.cardCampaignBusy ? 'Issuing…' : 'Issue links to all members') + '</button></div>' +
       status +
-      '<p class="meta">Gated off (<code>CARD_UPDATE_LINKS_ENABLED=0</code>). While off, nothing is issued or sent.</p></div>';
+      '<p class="meta">' + (ui.cardUpdateLinksOn ? 'Card-update links are on.' : 'Card-update links are off. While off, nothing is issued or sent.') + '</p></div>';
   }
   function issueCardCampaign() {
     if (ui.cardCampaignBusy) return;
@@ -3085,7 +3285,7 @@
     ui.cardCampaignBusy = true; render();
     uiLib.api('/v1/card-update-links/bulk', { method: 'POST', body: { school: ui.cardCampaignSchool } }).then(function (res) {
       ui.cardCampaignBusy = false;
-      if (res.ok && res.body && res.body.disabled) toast('ok', 'Card links are gated off (CARD_UPDATE_LINKS_ENABLED=0). Nothing was issued.');
+      if (res.ok && res.body && res.body.disabled) toast('ok', 'Card-update links are off. Nothing was issued.');
       else if (res.ok && res.body && res.body.issued != null) { ui.cardCampaignLoaded = false; toast('ok', 'Issued ' + res.body.issued + ' card-update link(s).'); }
       else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not issue links.');
       render();
@@ -9397,6 +9597,8 @@
     if (act === 'inc-note') { saveIncidentNote(el.getAttribute('data-id')); return; }
     if (act === 'cardlink-create') { ui.holdScroll = true; createCardLink(findPerson(el.getAttribute('data-id'))); return; }
     if (act === 'cardlink-copy') { copyCardLink(el.getAttribute('data-url')); return; }
+    if (act === 'cardlink-copy-active') { ui.holdScroll = true; copyActiveCardLink(findPerson(el.getAttribute('data-id'))); return; }
+    if (act === 'cardlink-send') { ui.holdScroll = true; sendCardLink(findPerson(el.getAttribute('data-id')), el.getAttribute('data-channel')); return; }
     if (act === 'geo-toggle') {
       var gs = el.getAttribute('data-school');
       ui.geoHidden = ui.geoHidden || {};
@@ -9404,6 +9606,9 @@
       ui.holdScroll = true; render(); return;
     }
     if (act === 'pm-add') { ui.holdScroll = true; addCardOnFile(findPerson(el.getAttribute('data-id'))); return; }
+    if (act === 'pm-kind') { if (ui.pmSheet) { ui.pmSheet.kind = el.getAttribute('data-kind') === 'bank' ? 'bank' : 'card'; ui.pmSheet.error = ''; } ui.holdScroll = true; render(); return; }
+    if (act === 'pm-sheet-close') { ui.pmSheet = null; ui.holdScroll = true; render(); return; }
+    if (act === 'pm-sheet-save') { savePaymentMethodSheet(); return; }
     if (act === 'pm-remove') { ui.holdScroll = true; removeCardOnFile(el.getAttribute('data-id'), ui.drawer); return; }
     if (act === 'pm-default') { ui.holdScroll = true; defaultCardOnFile(el.getAttribute('data-id'), ui.drawer); return; }
     if (act === 'plan-save') { ui.holdScroll = true; savePaymentPlan(findPerson(el.getAttribute('data-id'))); return; }
@@ -10943,6 +11148,8 @@
       ui.chargesOn = false;
       ui.posChargesOn = false;
       ui.manualPaymentsOn = false;
+      ui.cardOnFileOn = false;
+      ui.cardUpdateLinksOn = false;
       ui.liveMembers = null;
       ui.liveMembersSeq += 1;
       ui.liveMembersState = '';
@@ -10969,6 +11176,8 @@
         ui.chargesOn = res.body.charges === true || res.body.billingFlag === '1';
         ui.posChargesOn = res.body.posChargesFlag === '1';
         ui.manualPaymentsOn = res.body.manualPaymentsFlag === '1';
+        ui.cardOnFileOn = res.body.cardOnFileFlag === '1';
+        ui.cardUpdateLinksOn = res.body.cardUpdateLinksFlag === '1';
         ui.liveNote = liveDesk()
           ? (ui.chargesOn ? 'Live CRM. Charges are on.' : 'Live CRM. Charges are off.')
           : (ui.chargesOn ? 'Live sandbox. Charges are on.' : 'Live sandbox. Charges are off.');

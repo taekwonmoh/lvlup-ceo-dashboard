@@ -1,0 +1,236 @@
+/**
+ * Shared Accept.js → CIM vault for staff "add a payment method" and the public
+ * card-update link. The browser tokenizes; this module never accepts a card
+ * number, CVV, or bank account number. Nothing here charges.
+ */
+import { CrmError } from './errors.ts';
+import { findCardPayload } from './card-guard.ts';
+import { merchantAccountFor } from './billing.ts';
+import { merchantCredentials, fetchCustomerProfile, type SubmitChargeDeps } from './authorize.ts';
+import { attemptCreateProfile, type ChargeEnv } from './charge-gate.ts';
+import { storeVaultedProfile, type Queryable } from './payment-link.ts';
+import { rethrowDb, type Sql } from './query.ts';
+
+export type OpaqueData = { dataDescriptor?: string; dataValue?: string };
+
+export type VaultEnv = ChargeEnv & {
+  AUTHORIZENET_LIVE?: string;
+};
+
+export type AcceptPublicConfig = {
+  school: string;
+  merchantLocationId: string;
+  apiLoginId: string;
+  clientKey: string;
+  environment: 'sandbox' | 'live';
+  clientKeyConfigured: boolean;
+  message: string | null;
+};
+
+export function readOpaqueData(body: Record<string, unknown>): { dataDescriptor: string; dataValue: string } {
+  if (findCardPayload(body)) {
+    throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. Use Accept.js.');
+  }
+  const opaque = body.opaqueData && typeof body.opaqueData === 'object'
+    ? body.opaqueData as OpaqueData
+    : { dataDescriptor: String(body.dataDescriptor || ''), dataValue: String(body.dataValue || '') };
+  const dataDescriptor = String(opaque.dataDescriptor || '').trim();
+  const dataValue = String(opaque.dataValue || '').trim();
+  if (!dataDescriptor || dataValue.length < 8) {
+    throw new CrmError(400, 'bad_token', 'An Accept.js token is required.');
+  }
+  return { dataDescriptor, dataValue };
+}
+
+export function acceptEnvironment(env: VaultEnv | undefined): 'sandbox' | 'live' {
+  return (env?.AUTHORIZENET_MODE || 'sandbox').toLowerCase() === 'live' ? 'live' : 'sandbox';
+}
+
+export async function loadAcceptPublicConfig(
+  pool: Sql,
+  env: VaultEnv | undefined,
+  school: string,
+): Promise<AcceptPublicConfig> {
+  let merchantLocationId = '';
+  try {
+    merchantLocationId = merchantAccountFor(school).merchantLocationId;
+  } catch {
+    throw new CrmError(400, 'bad_location', 'No merchant account for that school.');
+  }
+  let apiLoginId = '';
+  let clientKey = '';
+  let environment: 'sandbox' | 'live' = acceptEnvironment(env);
+  try {
+    const row = (await pool.query(
+      `select api_login_id, client_key, environment from merchant_accounts where location_id = $1`,
+      [merchantLocationId],
+    )).rows[0] as { api_login_id?: string | null; client_key?: string | null; environment?: string | null } | undefined;
+    apiLoginId = String(row?.api_login_id || '').trim();
+    clientKey = String(row?.client_key || '').trim();
+    if (row?.environment === 'live' || row?.environment === 'sandbox') environment = row.environment;
+  } catch (err) {
+    rethrowDb(err);
+  }
+  if (!apiLoginId) {
+    apiLoginId = merchantCredentials(env || {}, merchantLocationId).apiLoginId;
+  }
+  const clientKeyConfigured = clientKey.length > 0 && apiLoginId.length > 0;
+  return {
+    school,
+    merchantLocationId,
+    apiLoginId,
+    clientKey,
+    environment,
+    clientKeyConfigured,
+    message: clientKeyConfigured
+      ? null
+      : 'This school does not have a public Accept.js Client Key yet. An admin adds it on merchant_accounts.client_key for this merchant account. The Transaction Key stays in Worker secrets and is never shown here.',
+  };
+}
+
+export type VaultMember = {
+  id: string;
+  family_id: string;
+  location_id: string;
+  email?: string | null;
+};
+
+export async function vaultMemberPaymentMethod(input: {
+  pool: Sql;
+  env: VaultEnv;
+  member: VaultMember;
+  body: Record<string, unknown>;
+  methodType: 'card' | 'bank';
+  setAsDefault: boolean;
+  description: string;
+  vault?: typeof attemptCreateProfile;
+  fetchProfile?: typeof fetchCustomerProfile;
+  gatewayDeps?: SubmitChargeDeps;
+}): Promise<{
+  profileId: string;
+  brand: string | null;
+  last4: string | null;
+  expMonth: number | null;
+  expYear: number | null;
+  methodType: 'card' | 'bank';
+  isDefault: boolean;
+}> {
+  const opaque = readOpaqueData(input.body);
+  if (input.env.BILLING_CHARGES_ENABLED !== '1') {
+    throw new CrmError(403, 'charges_disabled', 'Saving a payment method needs billing vaulting to be on.');
+  }
+  let merchantLocationId: string;
+  try {
+    merchantLocationId = merchantAccountFor(input.member.location_id).merchantLocationId;
+  } catch {
+    throw new CrmError(400, 'bad_location', 'No merchant account for that school.');
+  }
+  const familyId = String(input.member.family_id || '');
+  if (!familyId) throw new CrmError(409, 'no_family', 'This member cannot store a payment method yet.');
+
+  let existingCustomer = '';
+  try {
+    const existing = (await input.pool.query(
+      `select customer_profile_id from payment_profiles
+        where family_id = $1 and location_id = $2
+        order by is_default desc nulls last limit 1`,
+      [familyId, merchantLocationId],
+    )).rows[0] as { customer_profile_id?: string } | undefined;
+    existingCustomer = existing?.customer_profile_id ? String(existing.customer_profile_id) : '';
+  } catch (err) {
+    rethrowDb(err);
+  }
+
+  const vault = input.vault || attemptCreateProfile;
+  const result = await vault(input.env, {
+    opaqueData: opaque,
+    customerProfileId: existingCustomer || undefined,
+    locationId: input.member.location_id,
+    merchantLocationId,
+    description: input.description,
+    email: input.member.email || undefined,
+  }, input.gatewayDeps);
+
+  if (!result.customerProfileId || !result.customerPaymentProfileId) {
+    throw new CrmError(502, 'no_profile', 'The processor did not return a payment profile.');
+  }
+
+  let brand: string | null = input.methodType === 'bank' ? 'bank' : null;
+  let last4: string | null = null;
+  let expMonth: number | null = null;
+  let expYear: number | null = null;
+  let methodType: 'card' | 'bank' = input.methodType;
+  try {
+    const read = input.fetchProfile || fetchCustomerProfile;
+    const view = await read(input.env, {
+      customerProfileId: result.customerProfileId,
+      merchantLocationId,
+    }, input.gatewayDeps);
+    const match = view.paymentMethods.find(m => m.customerPaymentProfileId === result.customerPaymentProfileId)
+      || view.paymentMethods[view.paymentMethods.length - 1];
+    if (match) {
+      brand = match.brand;
+      last4 = match.last4;
+      expMonth = match.expMonth;
+      expYear = match.expYear;
+      methodType = match.type;
+    }
+  } catch {
+    // Masked metadata is optional. The CIM ids are what billing charges.
+  }
+
+  if (input.setAsDefault) {
+    try {
+      await input.pool.query(
+        `update payment_profiles set is_default = false where family_id = $1 and location_id = $2`,
+        [familyId, merchantLocationId],
+      );
+    } catch (err) {
+      rethrowDb(err);
+    }
+  }
+
+  await storeVaultedProfile(input.pool as unknown as Queryable, {
+    merchantLocationId,
+    familyId,
+    customerProfileId: result.customerProfileId,
+    paymentProfileId: result.customerPaymentProfileId,
+    methodType,
+    expMonth,
+    expYear,
+    isDefault: input.setAsDefault,
+    brand,
+    last4,
+    environment: result.mode,
+  });
+
+  let profileId = '';
+  try {
+    const saved = (await input.pool.query(
+      `select id from payment_profiles
+        where location_id = $1 and customer_profile_id = $2 and payment_profile_id = $3`,
+      [merchantLocationId, result.customerProfileId, result.customerPaymentProfileId],
+    )).rows[0] as { id?: string } | undefined;
+    profileId = saved?.id ? String(saved.id) : '';
+    if (profileId) {
+      await input.pool.query(
+        `insert into payment_profile_links (profile_id, family_id, location_id, merchant_location_id)
+         values ($1, $2, $3, $4)
+         on conflict (profile_id, family_id, location_id) do nothing`,
+        [profileId, familyId, input.member.location_id, merchantLocationId],
+      );
+    }
+  } catch (err) {
+    rethrowDb(err);
+  }
+
+  return {
+    profileId,
+    brand,
+    last4,
+    expMonth,
+    expYear,
+    methodType,
+    isDefault: input.setAsDefault,
+  };
+}

@@ -129,6 +129,19 @@ test('live mode is refused even with the flag and credentials on, no fetch', () 
   assert.equal(calls.length, 0);
 });
 
+test('live vaulting posts to the live endpoint when AUTHORIZENET_LIVE=1', async () => {
+  const { AUTHNET_LIVE_ENDPOINT } = await import('../src/authorize.ts');
+  const { fetchImpl, calls } = mockFetch(CREATED);
+  const result = await createCimProfile({
+    ...SANDBOX_ENV,
+    AUTHORIZENET_MODE: 'live',
+    AUTHORIZENET_LIVE: '1',
+  }, CAPTURE, { fetch: fetchImpl });
+  assert.equal(result.mode, 'live');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, AUTHNET_LIVE_ENDPOINT);
+});
+
 test('missing sandbox credentials are refused before any fetch', () => {
   const { fetchImpl, calls } = mockFetch(CREATED);
   assert.throws(
@@ -289,9 +302,8 @@ test('storeVaultedProfile writes the confirmed sandbox row with the right confli
   const insert = calls[0];
   assert.match(insert.sql, /insert into payment_profiles/i);
   assert.match(insert.sql, /on conflict \(location_id, customer_profile_id, payment_profile_id\)/i);
-  assert.match(insert.sql, /'sandbox'/);
   assert.match(insert.sql, /'confirmed'/);
-  // location, family, customer id, payment id, method, exp month, exp year, is_default.
+  // location, family, customer id, payment id, method, brand, last4, exp month, exp year, is_default, environment.
   assert.deepEqual(insert.params, [
     'waunakee',
     '11111111-1111-1111-1111-111111111111',
@@ -300,7 +312,10 @@ test('storeVaultedProfile writes the confirmed sandbox row with the right confli
     'card',
     null,
     null,
+    null,
+    null,
     true,
+    'sandbox',
   ]);
 });
 

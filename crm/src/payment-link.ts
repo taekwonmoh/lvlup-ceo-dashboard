@@ -449,28 +449,36 @@ export type VaultedProfileInput = {
   expMonth?: number | null;
   expYear?: number | null;
   isDefault?: boolean;
+  brand?: string | null;
+  last4?: string | null;
+  environment?: 'sandbox' | 'live';
 };
 
 /**
  * Persist a freshly vaulted CIM customer+payment profile into `payment_profiles`,
  * the same table and conflict key the charge path reads. The ids come from
- * Authorize.net's sandbox `createCustomerProfile`; no card number, last-4, or bank
- * number is ever stored. A row is `environment='sandbox'`, `link_status='confirmed'`.
+ * Authorize.net `createCustomerProfile`. No card number or bank number is stored.
+ * last4 is four digits when the gateway returned a masked number.
  */
 export async function storeVaultedProfile(client: Queryable, input: VaultedProfileInput): Promise<void> {
   if (!/^\d{1,12}$/.test(input.customerProfileId) || !/^\d{1,12}$/.test(input.paymentProfileId)) {
     throw new CrmError(400, 'profile_required', 'A numeric CIM customer and payment profile id are required.');
   }
+  const last4 = input.last4 && /^[0-9]{4}$/.test(input.last4) ? input.last4 : null;
+  const environment = input.environment === 'live' ? 'live' : 'sandbox';
   await client.query(
     `insert into payment_profiles
-       (location_id, family_id, customer_profile_id, payment_profile_id, method_type, exp_month, exp_year, is_default, environment, link_status)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, 'sandbox', 'confirmed')
+       (location_id, family_id, customer_profile_id, payment_profile_id, method_type, brand, last4, exp_month, exp_year, is_default, environment, link_status)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'confirmed')
      on conflict (location_id, customer_profile_id, payment_profile_id)
      do update set
        method_type = coalesce(excluded.method_type, payment_profiles.method_type),
+       brand = coalesce(excluded.brand, payment_profiles.brand),
+       last4 = coalesce(excluded.last4, payment_profiles.last4),
        exp_month = coalesce(excluded.exp_month, payment_profiles.exp_month),
        exp_year = coalesce(excluded.exp_year, payment_profiles.exp_year),
        is_default = excluded.is_default,
+       environment = excluded.environment,
        link_status = 'confirmed',
        family_id = excluded.family_id`,
     [
@@ -479,9 +487,12 @@ export async function storeVaultedProfile(client: Queryable, input: VaultedProfi
       input.customerProfileId,
       input.paymentProfileId,
       input.methodType,
+      input.brand ?? null,
+      last4,
       input.expMonth ?? null,
       input.expYear ?? null,
       input.isDefault ?? true,
+      environment,
     ],
   );
 }
