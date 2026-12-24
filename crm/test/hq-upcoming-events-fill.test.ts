@@ -73,7 +73,8 @@ test('Upcoming events fill grid is 4 columns on desktop and 2 on iPad', () => {
   assert.match(css, /\.ev-list \{ display: grid; gap: 8px; grid-template-columns: 1fr;/);
   assert.match(css, /@media \(min-width: 768px\) \{\s*\.ev-list \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}/);
   assert.match(css, /@media \(min-width: 1181px\) \{\s*\.ev-list \{ grid-template-columns: repeat\(4, minmax\(0, 1fr\)\); \}/);
-  assert.match(css, /\.bday-list \{ display: grid; gap: 8px; grid-template-columns: repeat\(auto-fill, minmax\(260px, 1fr\)\);/);
+  assert.match(css, /\.bday-list \{[\s\S]*grid-template-columns: minmax\(0, 1fr\);/);
+  assert.match(css, /@media \(min-width: 768px\) \{\s*\.bday-list \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}/);
   assert.match(css, /\.ev-fill-more \{ color: var\(--accent\); font-size: 13px;/);
   assert.match(css, /\.ev-more \{ font-size: 10px; font-weight: 700; color: var\(--muted\);/);
 });
