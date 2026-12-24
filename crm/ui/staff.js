@@ -153,6 +153,8 @@
     logEdit: '',
     oneTitle: '',
     liveNote: 'Live sandbox. Charges are off.',
+    chargesOn: false,
+    posChargesOn: false,
     liveMembers: null,
     liveMembersState: '',
     liveMembersError: '',
@@ -781,6 +783,8 @@
       api: uiLib.api,
       live: uiLib.dataMode() === 'live',
       token: uiLib.token,
+      chargesOn: ui.chargesOn === true,
+      posChargesOn: ui.posChargesOn === true,
     };
   }
 
@@ -5015,7 +5019,7 @@
     }
     var max = fin.categories[0].cents || 1;
     var liveMoney = ui.liveBilling && ui.liveBilling.tiles
-      ? '<div class="note">' + (liveDesk() ? 'Live paid collections from the CRM. ' : 'Billing summary. ') + 'Charges are off (BILLING_CHARGES_ENABLED=0). Collected ' + esc(uiLib.money(ui.liveBilling.tiles.collected.cents)) + '.</div>'
+      ? '<div class="note">' + (liveDesk() ? 'Live paid collections from the CRM. ' : 'Billing summary. ') + (ui.chargesOn ? 'Charges are on (BILLING_CHARGES_ENABLED=1). ' : 'Charges are off (BILLING_CHARGES_ENABLED=0). ') + 'Collected ' + esc(uiLib.money(ui.liveBilling.tiles.collected.cents)) + '.</div>'
       : '';
     var scopeNote = (store.schoolScope || 'all') === 'all' ? '' : '<div class="note">Vital Stats on Today follows ' + esc(uiLib.school(store.schoolScope).name) + '.</div>';
     // Numbers first (This month → Income by category → Sold by → Transactions link),
@@ -5041,7 +5045,7 @@
       cardCampaignPanel() +
       '</div></details>';
     return '<h1>Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote +
-      '<p class="lede">' + (liveDesk() ? 'Paid collections from imported payments. Scheduled and pending rows are not counted as collected. Live charging stays parked.' : 'Sign in with finance access to load the live summary. Nothing is charged.') + '</p>' +
+      '<p class="lede">' + (liveDesk() ? ('Paid collections from imported payments. Scheduled and pending rows are not counted as collected. ' + (ui.chargesOn ? 'Live charging is on.' : 'Live charging stays parked.')) : 'Sign in with finance access to load the live summary. Nothing is charged.') + '</p>' +
       '<div class="note">' + esc((data && data.tuitionNote) || 'Belt testing is included with tuition.') + '</div>' +
       '<div class="fin-section-head"><h2>This month</h2><button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
       tiles +
@@ -10640,6 +10644,8 @@
   function pullLive() {
     if (uiLib.dataMode() !== 'live') {
       ui.liveNote = '';
+      ui.chargesOn = false;
+      ui.posChargesOn = false;
       ui.liveMembers = null;
       ui.liveMembersState = '';
       ui.liveMembersError = '';
@@ -10659,18 +10665,23 @@
       if (res.offline) ui.liveNote = liveDesk()
         ? 'The live CRM API is offline. Nothing was charged.'
         : 'The sandbox API is offline. Showing the sample studio. Nothing was charged.';
-      else if (res.ok && res.body && res.body.charges === false) ui.liveNote = liveDesk()
-        ? 'Live CRM. Charges are off.'
-        : 'Live sandbox. Charges are off.';
-      else ui.liveNote = liveDesk()
+      else if (res.ok && res.body) {
+        ui.chargesOn = res.body.charges === true || res.body.billingFlag === '1';
+        ui.posChargesOn = res.body.posChargesFlag === '1';
+        ui.liveNote = liveDesk()
+          ? (ui.chargesOn ? 'Live CRM. Charges are on.' : 'Live CRM. Charges are off.')
+          : (ui.chargesOn ? 'Live sandbox. Charges are on.' : 'Live sandbox. Charges are off.');
+      } else ui.liveNote = liveDesk()
         ? 'The live CRM answered in an unexpected way. This desk will not send a charge.'
         : 'The sandbox answered in an unexpected way. This desk will not send a charge.';
       if (res.ok && res.body && res.body.outboundMode) ui.outboundMode = res.body.outboundMode;
       render();
     });
     uiLib.api('/v1/pro-shop/items').then(function (res) {
-      if (res.ok && res.body && res.body.charges === false && res.body.items) {
-        ui.liveNote = liveDesk() ? 'Live CRM catalog. Charges are off.' : 'Live sandbox catalog. Charges are off.';
+      if (res.ok && res.body && res.body.items) {
+        ui.liveNote = liveDesk()
+          ? (ui.chargesOn ? 'Live CRM catalog. Charges are on.' : 'Live CRM catalog. Charges are off.')
+          : (ui.chargesOn ? 'Live sandbox catalog. Charges are on.' : 'Live sandbox catalog. Charges are off.');
         render();
       }
     });
@@ -10717,7 +10728,7 @@
       else if (res.status === 403) ui.liveBilling = null;
     });
     uiLib.api('/v1/desk/tasks?locationId=' + encodeURIComponent(schoolId())).then(function (res) {
-      if (res.status === 404) ui.liveNote = 'Live sandbox is up. Task sync arrives with the next API deploy. Checks stay on this device. Charges are off.';
+      if (res.status === 404) ui.liveNote = 'Live sandbox is up. Task sync arrives with the next API deploy. Checks stay on this device. ' + (ui.chargesOn ? 'Charges are on.' : 'Charges are off.');
     });
     uiLib.api('/v1/studio/overview?asOf=' + encodeURIComponent(store.today) + '&locationId=' + encodeURIComponent(schoolId())).then(function (res) {
       if (res.ok && res.body && res.body.pulse && res.body.charges === false) {
