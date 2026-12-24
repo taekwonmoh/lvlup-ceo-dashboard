@@ -3,6 +3,7 @@
  * come from CRM PROD tables. Missing history is 0, never a sample figure.
  * Read-only. Nothing here charges, sends, or writes.
  */
+import { ATTENDANCE_VISITS } from './attendance-days.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { chicagoToday } from './dates.ts';
@@ -106,6 +107,12 @@ function num(value: unknown): number {
 function dayOf(value: unknown): string {
   if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString().slice(0, 10);
   return String(value || '').slice(0, 10);
+}
+
+function stamp(value: unknown): string | null {
+  if (!value) return null;
+  const at = value instanceof Date ? value : new Date(String(value));
+  return Number.isNaN(at.getTime()) ? null : at.toISOString();
 }
 
 function addMaps(into: Map<string, number>, rows: Record<string, unknown>[], key = 'month', value = 'n') {
@@ -245,20 +252,25 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     ),
     countWhere(
       pool,
-      `select count(*)::int as n from imported_checkins
-        where checkin_on = $2::date
-          and ($1::text[] is null or location_id = any ($1::text[]))`,
+      `select count(distinct v.member_id)::int as n from ${ATTENDANCE_VISITS} v
+        where v.on_day = $2::date
+          and ($1::text[] is null or v.location_id = any ($1::text[]))`,
       [scope, asOf],
     ),
     safeQuery(
       pool,
-      `select ic.checkin_on, ic.class_name, ic.location_id, m.first_name, m.last_name
-         from imported_checkins ic
-         join members m on m.id = ic.member_id
-        where ($1::text[] is null or ic.location_id = any ($1::text[]))
-        order by ic.checkin_on desc, ic.imported_at desc
+      `select * from (
+         select distinct on (v.member_id, v.on_day)
+                v.member_id, v.on_day as checkin_on, v.class_name, v.location_id, v.at, m.first_name, m.last_name
+           from ${ATTENDANCE_VISITS} v
+           join members m on m.id = v.member_id
+          where v.on_day >= $2::date - 14
+            and ($1::text[] is null or v.location_id = any ($1::text[]))
+          order by v.member_id, v.on_day, v.at desc nulls last
+       ) visits
+        order by checkin_on desc, at desc nulls last, first_name
         limit 12`,
-      [scope],
+      [scope, asOf],
     ),
     countWhere(
       pool,
@@ -493,7 +505,9 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       trialsThisWeek: trialsThisWeek + importedTrialsThisWeek,
       leads: leadCount + importedLeadCount,
       recentCheckins: recentCheckins.map(row => ({
+        memberId: String(row.member_id || ''),
         date: dayOf(row.checkin_on),
+        at: stamp(row.at),
         className: row.class_name ? String(row.class_name) : '',
         locationId: String(row.location_id || ''),
         firstName: String(row.first_name || ''),
@@ -527,7 +541,9 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
     `select cs.id, cs.location_id, cs.title, cs.starts_at, cs.ends_at, cs.capacity, cs.status,
             coalesce(cs.substitute_instructor, ct.instructor) as instructor,
             (select count(*)::int from bookings b
-              where b.session_id = cs.id and coalesce(b.status, 'booked') in ('booked', 'waitlist')) as booked
+              where b.session_id = cs.id and coalesce(b.status, 'booked') = 'booked') as booked,
+            (select count(*)::int from bookings b
+              where b.session_id = cs.id and b.status = 'waitlist') as waitlisted
        from class_sessions cs
        left join class_templates ct on ct.id = cs.template_id
       where ($1::text[] is null or cs.location_id = any ($1::text[]))
@@ -559,6 +575,7 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
       dur,
       capacity: num(row.capacity),
       booked: num(row.booked),
+      waitlisted: num(row.waitlisted),
       status: String(row.status || 'scheduled'),
       instructor: row.instructor ? String(row.instructor) : '',
       program: String(row.location_id).startsWith('goninja') ? 'Go Ninja' : 'Taekwondo',
@@ -576,15 +593,20 @@ export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sess
   if (!canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
   const rows = await safeQuery(
     pool,
-    `select b.id, b.status, b.kind,
+    `select b.id, b.status, b.kind, b.member_id,
+            (select max(c.checked_in_at) from checkins c
+              where c.member_id = b.member_id
+                and (c.class_session_id = b.session_id or c.checkin_on = (cs.starts_at at time zone 'America/Chicago')::date)) as checked_in_at,
+            (select a.status from attendance a where a.member_id = b.member_id and a.session_id = b.session_id limit 1) as attendance,
             coalesce(m.first_name, l.child_name, l.first_name, '') as first_name,
             coalesce(m.last_name, l.last_name, '') as last_name
        from bookings b
+       join class_sessions cs on cs.id = b.session_id
        left join members m on m.id = b.member_id
        left join leads l on l.id = b.lead_id
       where b.session_id = $1
         and coalesce(b.status, 'booked') <> 'cancelled'
-      order by 4, 5`,
+      order by first_name, last_name`,
     [sessionId],
   );
   return {
@@ -597,6 +619,9 @@ export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sess
         id: String(row.id),
         status: String(row.status || 'booked'),
         kind: String(row.kind || 'member'),
+        memberId: row.member_id ? String(row.member_id) : '',
+        checkedInAt: stamp(row.checked_in_at),
+        attendance: row.attendance ? String(row.attendance) : '',
         firstName: String(row.first_name || ''),
         lastName: String(row.last_name || ''),
       })),
@@ -813,10 +838,10 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
     .slice(0, 24);
   const checkins = await safeQuery(
     pool,
-    `select checkin_on, class_name, location_id
-       from imported_checkins
-      where member_id = $1
-      order by checkin_on desc
+    `select distinct on (v.on_day) v.on_day as checkin_on, v.class_name, v.location_id
+       from ${ATTENDANCE_VISITS} v
+      where v.member_id = $1
+      order by v.on_day desc, v.at desc nulls last
       limit 24`,
     [memberId],
   );
@@ -861,10 +886,13 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
             (select ms.gymdesk_member_id from membership_members mm join memberships ms on ms.id = mm.membership_id
               where mm.member_id = $1 and ms.gymdesk_member_id is not null order by ms.started_on desc nulls last limit 1) as gymdesk_member_id,
             (select max(e.awarded_on)::text from member_rank_events e where e.member_id = $1) as last_promoted_on,
-            (select max(c.checkin_on)::text from imported_checkins c where c.member_id = $1) as last_class_on,
-            (select count(*)::int from imported_checkins c where c.member_id = $1) as total_classes,
-            (select count(*)::int from imported_checkins c where c.member_id = $1 and c.checkin_on > current_date - 30) as classes_last_30`,
-    [memberId],
+            visits.last_class_on, visits.total_classes, visits.classes_last_30, visits.since_rank
+       from (select max(v.on_day)::text as last_class_on,
+                    count(distinct v.on_day)::int as total_classes,
+                    count(distinct v.on_day) filter (where v.on_day > $2::date - 30)::int as classes_last_30,
+                    count(distinct v.on_day) filter (where v.on_day > (select max(e.awarded_on) from member_rank_events e where e.member_id = $1))::int as since_rank
+               from ${ATTENDANCE_VISITS} v where v.member_id = $1) visits`,
+    [memberId, chicagoToday()],
   ))[0] || {};
   const [ranked] = await attachPortalRanks(pool, [{ id: memberId }]);
 
@@ -967,6 +995,7 @@ function profileView(
     lastClassOn: str(facts.last_class_on),
     totalClasses: num(facts.total_classes),
     classesLast30: num(facts.classes_last_30),
+    classesSinceRank: str(facts.last_promoted_on) ? num(facts.since_rank) : null,
     medicalNotes: str(row.medical_notes),
     restrictions: str(row.restrictions),
     holdReason: str(row.hold_reason),

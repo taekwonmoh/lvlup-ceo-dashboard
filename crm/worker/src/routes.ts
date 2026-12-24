@@ -3,7 +3,7 @@
  * SQL and validators stay in crm/src. This file only routes.
  */
 import type pg from 'pg';
-import { verifyToken, assertStaff, assertFinance, canSeeFamily, canSeeLocation, type Actor } from '../../src/auth.ts';
+import { verifyToken, assertAdmin, assertStaff, assertFinance, canSeeFamily, canSeeLocation, type Actor } from '../../src/auth.ts';
 import { assertRouteAccess } from '../../src/staff-access.ts';
 import { actorViewingAsFamily, viewAsFamilyDecision } from '../../src/parked-access.ts';
 import { familyHouseholdActor } from '../../src/parent-identity.ts';
@@ -58,7 +58,7 @@ import { handleFamilyContacts, handleStaffContacts, isFamilyContactPath, isStaff
 import { handleDesk } from '../../src/desk.ts';
 import { handleProductivity } from '../../src/productivity.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
-import { isCheckinPath, recordCheckin } from '../../src/door-checkin.ts';
+import { isCheckinPath, isUndoCheckinPath, recordCheckin, undoCheckin } from '../../src/door-checkin.ts';
 import { bookClassSeat, cancelClassSeat, isBookingPath } from '../../src/booking-capacity.ts';
 import { isRefundPath, isVoidPath, postAccountAdjustment, postVoid } from '../../src/refunds.ts';
 import { handleOneOffCharge, isOneOffChargePath } from '../../src/billing-collect.ts';
@@ -1427,6 +1427,9 @@ export async function dispatchCrm(input: {
       }
       return res;
     }
+    if (isUndoCheckinPath(method, parts)) {
+      return await undoCheckin(pool as unknown as SqlPool, actor, parts[2], env);
+    }
     // Live booking & capacity enforcement (ops-booking). Self-service family
     // booking of a class seat, gated off by BOOKING_ENABLED. Enforces capacity
     // atomically (a per-session row lock), rolls a full class to the waitlist,
@@ -2507,7 +2510,7 @@ export async function dispatchCrm(input: {
     }
 
     if (method === 'POST' && url.pathname === '/v1/imports/gymdesk') {
-      assertStaff(actor);
+      assertAdmin(actor);
       const fx = await loaders.loadFixtures();
       const summary = await importMembers(pool, fx.members, fx.profiles, fx.leads);
       return { status: 200, body: summary };
@@ -2639,7 +2642,7 @@ export async function dispatchCrm(input: {
     }
 
     if (method === 'POST' && url.pathname === '/v1/promo-codes') {
-      assertStaff(actor);
+      assertAdmin(actor);
       const body = JSON.parse(await readBody() || '{}') as PromoCode;
       if (!body.code || !body.discountType) throw new CrmError(400, 'bad_code', 'code and discountType are required');
       const id = await savePromo(pool, body);
@@ -2699,7 +2702,7 @@ export async function dispatchCrm(input: {
     }
 
     if (method === 'POST' && url.pathname === '/v1/tasks/import') {
-      assertStaff(actor);
+      assertAdmin(actor);
       const n = await importTasks(pool, await loaders.loadTasks());
       return { status: 200, body: { imported: n } };
     }
@@ -2709,7 +2712,7 @@ export async function dispatchCrm(input: {
     }
 
     if (method === 'POST' && url.pathname === '/v1/staff-schedule/import') {
-      assertStaff(actor);
+      assertAdmin(actor);
       const summary = await importSchedule(pool, await loaders.loadSchedule());
       return { status: 200, body: summary };
     }

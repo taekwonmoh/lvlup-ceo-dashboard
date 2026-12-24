@@ -1,5 +1,5 @@
 /**
- * Class booking card-on-file gate vs BILLING_CHARGES_ENABLED.
+ * Class booking card-on-file gate vs the daily billing switch in the database.
  * DB-free: the mock returns an active member with a billable membership and
  * zero payment_profiles rows.
  */
@@ -28,7 +28,7 @@ function family(): Actor {
   };
 }
 
-function makeMock() {
+function makeMock(billing = false) {
   let seq = 0;
   const uuid = () => '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0');
   const bookings: Booking[] = [];
@@ -96,6 +96,7 @@ function makeMock() {
       return { rows: [{ id: row.id, status: row.status }], rowCount: 1 };
     }
     if (q.includes('hold-window')) return { rows: [{ n: 0, checkin_override: false }], rowCount: 1 };
+    if (q.includes('from recurring_billing_config')) return { rows: [{ enabled: billing, dry_run: !billing }], rowCount: 1 };
     if (q.includes('from gymdesk_settings')) return empty;
     throw new Error('unexpected SQL: ' + sql);
   };
@@ -105,27 +106,27 @@ function makeMock() {
   return { pool, bookings };
 }
 
-test('an active member with no card books a class seat while billing charges are off', async () => {
+test('an active member with no card books a class seat before this CRM bills tuition, even with card charges on', async () => {
   const mock = makeMock();
   const res = await bookClassSeat(
     mock.pool,
     family(),
     { sessionId: SESSION, memberId: MEMBER },
-    { BOOKING_ENABLED: '1', BILLING_CHARGES_ENABLED: '0' },
+    { BOOKING_ENABLED: '1' },
   );
   assert.equal(res.status, 201);
   assert.equal((res.body as { result?: string }).result, 'booked');
   assert.equal(mock.bookings.length, 1);
 });
 
-test('the same member is blocked with the card-on-file error when billing charges are on', async () => {
-  const mock = makeMock();
+test('the same member is blocked with the card-on-file error once this CRM bills tuition', async () => {
+  const mock = makeMock(true);
   await assert.rejects(
     () => bookClassSeat(
       mock.pool,
       family(),
       { sessionId: SESSION, memberId: MEMBER },
-      { BOOKING_ENABLED: '1', BILLING_CHARGES_ENABLED: '1' },
+      { BOOKING_ENABLED: '1' },
     ),
     (err: { status?: number; code?: string; message?: string }) => {
       assert.equal(err.status, 409);
@@ -137,29 +138,17 @@ test('the same member is blocked with the card-on-file error when billing charge
   assert.equal(mock.bookings.length, 0);
 });
 
-test('an unset billing flag also lets an active member with no card book', async () => {
-  const mock = makeMock();
-  const res = await bookClassSeat(
-    mock.pool,
-    family(),
-    { sessionId: SESSION, memberId: MEMBER },
-    { BOOKING_ENABLED: '1' },
-  );
-  assert.equal(res.status, 201);
-  assert.equal((res.body as { result?: string }).result, 'booked');
-});
-
 test('family class booking follows the same card-on-file billing gate', async () => {
   const off = makeMock();
-  const booked = await bookFamilyForClass(off.pool, { BOOKING_ENABLED: '1', BILLING_CHARGES_ENABLED: '0' }, {
+  const booked = await bookFamilyForClass(off.pool, { BOOKING_ENABLED: '1' }, {
     actor: family(),
     sessionId: SESSION,
     memberIds: [MEMBER],
   });
   assert.equal(booked.results[0].result, 'booked');
 
-  const on = makeMock();
-  const blocked = await bookFamilyForClass(on.pool, { BOOKING_ENABLED: '1', BILLING_CHARGES_ENABLED: '1' }, {
+  const on = makeMock(true);
+  const blocked = await bookFamilyForClass(on.pool, { BOOKING_ENABLED: '1' }, {
     actor: family(),
     sessionId: SESSION,
     memberIds: [MEMBER],

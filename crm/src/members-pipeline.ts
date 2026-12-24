@@ -349,16 +349,18 @@ export async function listPipeline(
       `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status,
               m.program_label, m.rank_label, m.hold_reason, m.hold_resume_on,
               m.cancel_reason, m.canceled_on, m.status_changed_at,
-              p.name as plan_name
+              (select p.name from membership_members mm
+                 join memberships ms on ms.id = mm.membership_id
+                 join plans p on p.id = ms.plan_id
+                where mm.member_id = m.id
+                order by case when ms.status in ('active', 'past_due') then 0 else 1 end, ms.started_on desc nulls last
+                limit 1) as plan_name
        from members m
-       left join membership_members mm on mm.member_id = m.id
-       left join memberships ms on ms.id = mm.membership_id
-       left join plans p on p.id = ms.plan_id
        where ($1::text[] is null or m.location_id = any ($1::text[]))
          and m.status = $2
          and ($3::text is null or m.first_name ilike $3 or m.last_name ilike $3)${eventClause}
        order by m.last_name, m.first_name
-       limit 500`,
+       limit 5000`,
       params,
     );
     rows = (r.rows as MemberRow[]).map(memberRowView);

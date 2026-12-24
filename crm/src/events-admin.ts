@@ -16,6 +16,7 @@
  * cross-brand-events; brandForLocation, EventKind from events.ts). Imported rows
  * (events-import.ts) and these staff-created rows share the same table and columns.
  */
+import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { assertStaff, type Actor } from './auth.ts';
 import { assertUuid } from './query.ts';
@@ -370,7 +371,8 @@ async function storedAllSchools(pool: SqlPool, id: string): Promise<boolean> {
 
 function adminEventListRow(row: Record<string, unknown>) {
   const allSchools = row.all_schools === true || row.location_id == null;
-  return { ...row, all_schools: row.all_schools === true, allSchools };
+  // A date column arrives as a Date. The screens compare and print plain days.
+  return { ...row, starts_on: asDay(row.starts_on), ends_on: asDay(row.ends_on), all_schools: row.all_schools === true, allSchools };
 }
 
 /**

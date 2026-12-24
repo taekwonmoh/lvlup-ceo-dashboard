@@ -14,6 +14,7 @@
  */
 import type { Actor } from './auth.ts';
 import { merchantAccountKey } from './billing.ts';
+import { loadSchoolBookingSettings } from './booking-settings.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { cardIsExpired } from './payment-link.ts';
@@ -34,16 +35,16 @@ export type RegistrationEligibility = {
   manualPayment: boolean;
 };
 
-export type RegistrationBillingEnv = {
-  BILLING_CHARGES_ENABLED?: string;
-};
-
 /**
- * Class booking asks for a saved card only after billing charges go live.
- * `'0'` and an unset flag both skip the card-on-file rule. Past due still blocks.
+ * A saved card is needed to book only at a school that asks for one (its booking
+ * settings), and only once this CRM bills tuition itself. Until the owner turns on daily
+ * billing, GymDesk still charges these families, so most have no card here and must not
+ * be turned away. Past due still blocks.
  */
-export function classBookingRequiresPaymentMethod(env?: RegistrationBillingEnv | null): boolean {
-  return env?.BILLING_CHARGES_ENABLED === '1';
+export async function cardRequiredToBook(db: Sql, locationId: string): Promise<boolean> {
+  const config = await db.query(`select enabled, dry_run from recurring_billing_config where id = 1`);
+  if (config.rows[0]?.enabled !== true || config.rows[0]?.dry_run !== false) return false;
+  return (await loadSchoolBookingSettings(db, locationId)).requireCardOnFile;
 }
 
 export type Obligation = {
