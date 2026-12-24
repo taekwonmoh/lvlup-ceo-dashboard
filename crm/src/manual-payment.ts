@@ -1,0 +1,373 @@
+/**
+ * Record a CASH or CHECK payment — money received in person, not a card charge.
+ *
+ * This is a RECORD-ONLY ledger write: no processor, no card number, no gateway
+ * call. It never touches BILLING_CHARGES_ENABLED and `charged` is always false.
+ * A recorded payment lands in `manual_payments` (a sibling of imported_payments,
+ * kept out of the imported_* tables so the GymDesk refresh never deletes it) and
+ * from there flows into the revenue views that already read paid payments
+ * (Financials, Vital Stats, the member ledger).
+ *
+ *   - POST /v1/pos/manual-payment   → validate + (gated) record a cash/check payment
+ *   - GET  /v1/pos/manual-payments  → list recorded manual payments (member or school)
+ *
+ * Default (MANUAL_PAYMENTS_ENABLED !== '1') returns the priced draft and writes
+ * nothing. On, it inserts one row per line (payment_ref groups them). Staff/admin
+ * only. No card number is ever accepted. Supports a member payment, a walk-in
+ * (no member; locationId required), and a backfill (an explicit past paidOn) of
+ * income already received.
+ */
+import { CrmError } from './errors.ts';
+import { assertFinance, assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { findCardPayload } from './card-guard.ts';
+import { isLocationId, LOCATION_IDS } from './automations.ts';
+import { chicagoToday } from './dates.ts';
+import { isUuid, withTx, type SqlPool } from './query.ts';
+import { posCategoryOk, posCategoryLabel, type PosCategoryId } from './pos-charge.ts';
+
+export type ManualPaymentEnv = {
+  /** Gates persistence of a recorded cash/check payment. Default off → draft-only. */
+  MANUAL_PAYMENTS_ENABLED?: string;
+};
+
+export function manualPaymentsEnabled(env: ManualPaymentEnv | undefined): boolean {
+  return env?.MANUAL_PAYMENTS_ENABLED === '1';
+}
+
+export type ManualMethod = 'cash' | 'check';
+const METHOD_LABEL: Record<ManualMethod, string> = { cash: 'Cash', check: 'Check' };
+
+export type ManualLineInput = {
+  category?: string;
+  description?: string;
+  amountCents?: number;
+  qty?: number;
+};
+
+export type ManualPaymentBody = {
+  method?: string;
+  memberId?: string;
+  locationId?: string;
+  paidOn?: string;
+  checkNumber?: string;
+  note?: string;
+  lineItems?: ManualLineInput[];
+};
+
+export type NormalizedManualLine = {
+  category: PosCategoryId;
+  categoryLabel: string;
+  description: string;
+  amountCents: number;
+  qty: number;
+  lineTotalCents: number;
+};
+
+const MAX_LINES = 50;
+const MAX_CENTS = 5_000_00; // a single line over $5,000 is almost surely a typo
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function normalizeLine(raw: ManualLineInput, index: number): NormalizedManualLine {
+  const where = `Line ${index + 1}`;
+  if (!posCategoryOk(raw.category)) {
+    throw new CrmError(400, 'bad_category', `${where}: an unknown revenue category.`);
+  }
+  const amountCents = Number(raw.amountCents);
+  if (!Number.isInteger(amountCents) || amountCents <= 0) {
+    throw new CrmError(400, 'bad_amount', `${where}: amount must be a positive whole number of cents.`);
+  }
+  if (amountCents > MAX_CENTS) {
+    throw new CrmError(400, 'amount_too_large', `${where}: amount over $5,000 — check the figure.`);
+  }
+  const qty = raw.qty == null ? 1 : Number(raw.qty);
+  if (!Number.isInteger(qty) || qty <= 0 || qty > 999) {
+    throw new CrmError(400, 'bad_qty', `${where}: quantity must be a whole number from 1 to 999.`);
+  }
+  const description = String(raw.description || '').slice(0, 200);
+  return {
+    category: raw.category as PosCategoryId,
+    categoryLabel: posCategoryLabel(raw.category as string),
+    description,
+    amountCents,
+    qty,
+    lineTotalCents: amountCents * qty,
+  };
+}
+
+export type ManualPaymentDraft = {
+  method: ManualMethod;
+  methodLabel: string;
+  memberId: string | null;
+  locationId: string;
+  paidOn: string;
+  checkNumber: string;
+  note: string;
+  source: 'pos' | 'backfill';
+  lines: NormalizedManualLine[];
+  totalCents: number;
+  byCategory: Array<{ category: PosCategoryId; label: string; amountCents: number }>;
+  charged: false;
+};
+
+/**
+ * Validate and price a cash/check payment. Pure; no side effects, no DB.
+ * `today` lets the caller pin "now" (defaults to the America/Chicago date).
+ */
+export function buildManualPaymentDraft(body: ManualPaymentBody, today: string = chicagoToday()): ManualPaymentDraft {
+  // A card number must never reach this endpoint — cash/check carries no card.
+  if (findCardPayload(body as Record<string, unknown>)) {
+    throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted here. This records cash or a check.');
+  }
+  const method = String(body.method || '').trim().toLowerCase();
+  if (method !== 'cash' && method !== 'check') {
+    throw new CrmError(400, 'bad_method', 'method must be cash or check.');
+  }
+
+  const memberId = String(body.memberId || '').trim();
+  if (memberId && !isUuid(memberId)) throw new CrmError(400, 'bad_member', 'memberId must be a uuid.');
+  const locationId = String(body.locationId || '').trim();
+  // Walk-in (no member) must name a school so the money lands somewhere.
+  if (!memberId && !locationId) {
+    throw new CrmError(400, 'location_required', 'A walk-in payment needs a school (locationId).');
+  }
+  if (locationId && !isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+
+  const paidOnRaw = String(body.paidOn || '').trim();
+  const paidOn = paidOnRaw || today;
+  if (!DATE_RE.test(paidOn)) throw new CrmError(400, 'bad_date', 'paidOn must be YYYY-MM-DD.');
+  if (paidOn > today) throw new CrmError(400, 'future_date', 'paidOn cannot be in the future.');
+  const source: 'pos' | 'backfill' = paidOn < today ? 'backfill' : 'pos';
+
+  const checkNumber = method === 'check' ? String(body.checkNumber || '').trim() : '';
+  if (checkNumber && !/^[A-Za-z0-9 -]{1,40}$/.test(checkNumber)) {
+    throw new CrmError(400, 'bad_check_number', 'A check number is up to 40 letters, digits, spaces, or dashes.');
+  }
+  const note = String(body.note || '').trim().slice(0, 300);
+
+  const rawLines = Array.isArray(body.lineItems) ? body.lineItems : [];
+  if (rawLines.length === 0) throw new CrmError(400, 'no_lines', 'Add at least one payment line.');
+  if (rawLines.length > MAX_LINES) throw new CrmError(400, 'too_many_lines', `A payment holds at most ${MAX_LINES} lines.`);
+  const lines = rawLines.map((line, index) => normalizeLine(line, index));
+  const totalCents = lines.reduce((sum, line) => sum + line.lineTotalCents, 0);
+
+  const byCategoryMap = new Map<string, number>();
+  for (const line of lines) {
+    byCategoryMap.set(line.category, (byCategoryMap.get(line.category) || 0) + line.lineTotalCents);
+  }
+  const byCategory = [...byCategoryMap.entries()].map(([category, amountCents]) => ({
+    category: category as PosCategoryId,
+    label: posCategoryLabel(category),
+    amountCents,
+  }));
+
+  return {
+    method: method as ManualMethod,
+    methodLabel: METHOD_LABEL[method as ManualMethod],
+    memberId: memberId || null,
+    locationId,
+    paidOn,
+    checkNumber,
+    note,
+    source,
+    lines,
+    totalCents,
+    byCategory,
+    charged: false,
+  };
+}
+
+/**
+ * Insert one manual_payments row per line, sharing a payment_ref, all or nothing.
+ * The actor must be able to see the member's school and the school being credited.
+ */
+export async function persistManualPayment(
+  pool: SqlPool,
+  draft: ManualPaymentDraft,
+  actor: Actor,
+): Promise<{ paymentRef: string; rows: number }> {
+  let locationId = draft.locationId;
+  let familyId: string | null = null;
+
+  if (draft.memberId) {
+    const member = await pool.query(
+      `select location_id, family_id from members where id = $1`,
+      [draft.memberId],
+    );
+    if (member.rows.length === 0) throw new CrmError(404, 'member_not_found', 'That member is not in this CRM.');
+    const row = member.rows[0] as Record<string, unknown>;
+    if (!canSeeLocation(actor, String(row.location_id || ''))) {
+      throw new CrmError(404, 'member_not_found', 'That member is not in this CRM.');
+    }
+    locationId = locationId || String(row.location_id || '');
+    familyId = row.family_id ? String(row.family_id) : null;
+  }
+  if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+  if (!canSeeLocation(actor, locationId)) throw new CrmError(403, 'forbidden', 'That school is outside your schools.');
+
+  const paymentRef = crypto.randomUUID();
+  await withTx(pool, async client => {
+    for (const line of draft.lines) {
+      await client.query(
+        `insert into manual_payments
+           (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, status, kind,
+            method, method_label, check_number, note, source, recorded_by)
+         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13)`,
+        [
+          paymentRef,
+          locationId,
+          draft.memberId,
+          familyId,
+          draft.paidOn,
+          line.lineTotalCents,
+          line.category,
+          draft.method,
+          draft.methodLabel,
+          draft.checkNumber || null,
+          draft.note || null,
+          draft.source,
+          String(actor.email || '').slice(0, 120),
+        ],
+      );
+    }
+  });
+  return { paymentRef, rows: draft.lines.length };
+}
+
+export type ManualPaymentRow = {
+  paymentRef: string;
+  locationId: string;
+  memberId: string | null;
+  paidOn: string;
+  amountCents: number;
+  kind: string;
+  method: string;
+  methodLabel: string;
+  checkNumber: string;
+  note: string;
+  source: string;
+  recordedBy: string;
+  recordedAt: string;
+};
+
+/** List recorded manual payments for a member or a set of schools. */
+export async function loadManualPayments(
+  pool: SqlPool,
+  filter: { memberId?: string; locationIds?: string[] | null; from?: string; through?: string; limit?: number },
+): Promise<ManualPaymentRow[]> {
+  const wheres: string[] = [];
+  const params: unknown[] = [];
+  if (filter.memberId) {
+    params.push(filter.memberId);
+    wheres.push(`member_id = $${params.length}`);
+  }
+  if (filter.locationIds) {
+    params.push(filter.locationIds);
+    wheres.push(`location_id = any ($${params.length}::text[])`);
+  }
+  if (filter.from && DATE_RE.test(filter.from)) {
+    params.push(filter.from);
+    wheres.push(`paid_on >= $${params.length}::date`);
+  }
+  if (filter.through && DATE_RE.test(filter.through)) {
+    params.push(filter.through);
+    wheres.push(`paid_on <= $${params.length}::date`);
+  }
+  const limit = Number.isInteger(filter.limit) && filter.limit! > 0 ? Math.min(filter.limit!, 500) : 100;
+  const where = wheres.length ? `where ${wheres.join(' and ')}` : '';
+  let res;
+  try {
+    res = await pool.query(
+      `select payment_ref, location_id, member_id, to_char(paid_on, 'YYYY-MM-DD') as paid_on,
+              amount_cents, kind, method, method_label, coalesce(check_number, '') as check_number,
+              coalesce(note, '') as note, source, recorded_by,
+              to_char(recorded_at, 'YYYY-MM-DD"T"HH24:MI:SSOF') as recorded_at
+         from manual_payments
+         ${where}
+        order by paid_on desc, recorded_at desc
+        limit ${limit}`,
+      params,
+    );
+  } catch (err) {
+    const pg = err as { code?: string };
+    if (pg.code === '42P01' || pg.code === '42703') return []; // table not migrated yet
+    throw err;
+  }
+  return res.rows.map(r => {
+    const row = r as Record<string, unknown>;
+    return {
+      paymentRef: String(row.payment_ref),
+      locationId: String(row.location_id),
+      memberId: row.member_id ? String(row.member_id) : null,
+      paidOn: String(row.paid_on),
+      amountCents: Number(row.amount_cents) || 0,
+      kind: String(row.kind || ''),
+      method: String(row.method || ''),
+      methodLabel: String(row.method_label || ''),
+      checkNumber: String(row.check_number || ''),
+      note: String(row.note || ''),
+      source: String(row.source || ''),
+      recordedBy: String(row.recorded_by || ''),
+      recordedAt: String(row.recorded_at || ''),
+    };
+  });
+}
+
+export function isManualPaymentPath(method: string, parts: string[]): boolean {
+  if (parts[0] !== 'v1' || parts[1] !== 'pos') return false;
+  if (method === 'POST' && parts[2] === 'manual-payment' && parts.length === 3) return true;
+  if (method === 'GET' && parts[2] === 'manual-payments' && parts.length === 3) return true;
+  return false;
+}
+
+export async function handleManualPayment(input: {
+  method: string;
+  parts: string[];
+  search: URLSearchParams;
+  actor: Actor | null;
+  body: Record<string, unknown>;
+  pool: SqlPool;
+  env: ManualPaymentEnv;
+}): Promise<{ status: number; body: unknown }> {
+  const { method, parts, search, actor, body, pool, env } = input;
+  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  assertStaff(actor);
+
+  if (method === 'GET' && parts[2] === 'manual-payments') {
+    const memberId = String(search.get('memberId') || '').trim();
+    if (memberId && !isUuid(memberId)) throw new CrmError(400, 'bad_member', 'memberId must be a uuid.');
+    const locParam = String(search.get('locationId') || '').trim();
+    // One member's payments match the profile read. A school-wide list is revenue.
+    if (!memberId) assertFinance(actor);
+    const asked = locParam ? locParam.split(',').map(s => s.trim()) : [...LOCATION_IDS];
+    const locationIds = asked.filter(id => isLocationId(id) && canSeeLocation(actor, id));
+    const rows = await loadManualPayments(pool, {
+      memberId: memberId || undefined,
+      locationIds,
+      from: String(search.get('from') || '') || undefined,
+      through: String(search.get('through') || '') || undefined,
+      limit: Number(search.get('limit')) || undefined,
+    });
+    return { status: 200, body: { payments: rows } };
+  }
+
+  // POST /v1/pos/manual-payment — validate + price, then (gated) record.
+  const draft = buildManualPaymentDraft(body as ManualPaymentBody);
+  if (!manualPaymentsEnabled(env)) {
+    return {
+      status: 200,
+      body: { enabled: false as const, disabled: true as const, persisted: false as const, charged: false as const, draft },
+    };
+  }
+  const result = await persistManualPayment(pool, draft, actor);
+  return {
+    status: 201,
+    body: {
+      enabled: true as const,
+      persisted: true as const,
+      charged: false as const,
+      paymentRef: result.paymentRef,
+      rows: result.rows,
+      draft,
+    },
+  };
+}

@@ -168,7 +168,20 @@ async function revenueCents(pool: SqlPool, scope: string[] | null, start: string
         and (c.created_at at time zone 'America/Chicago')::date <= $4::date`,
     [scope, start, end, asOf],
   );
-  return num(imported[0]?.cents) + num(shop[0]?.cents) + num(live[0]?.cents);
+  // Cash/check payments recorded in the CRM. Record-only (never charged); a
+  // sibling of imported_payments kept out of the imported_* tables (see
+  // migration 165). Paid rows only, same pre-tax amount_cents base.
+  const manual = await safeQuery(
+    pool,
+    `select coalesce(sum(amount_cents), 0)::bigint as cents
+       from manual_payments
+      where ($1::text[] is null or location_id = any ($1::text[]))
+        and paid_on >= $2::date and paid_on < $3::date
+        and paid_on <= $4::date
+        and ${PAID_ONLY}`,
+    [scope, start, end, asOf],
+  );
+  return num(imported[0]?.cents) + num(shop[0]?.cents) + num(live[0]?.cents) + num(manual[0]?.cents);
 }
 
 async function headcount(pool: SqlPool, scope: string[] | null): Promise<number> {
@@ -760,7 +773,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       limit 1`,
     [memberId],
   );
-  const payments = await safeQuery(
+  const importedPayments = await safeQuery(
     pool,
     `select paid_on, amount_cents, status, kind, method_label
        from imported_payments
@@ -769,6 +782,19 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       limit 24`,
     [memberId],
   );
+  // Recorded cash/check payments (migration 165) show in the member's history too.
+  const manualPayments = await safeQuery(
+    pool,
+    `select paid_on, amount_cents, status, kind, method_label
+       from manual_payments
+      where member_id = $1
+      order by paid_on desc
+      limit 24`,
+    [memberId],
+  );
+  const payments = [...importedPayments, ...manualPayments]
+    .sort((a, b) => dayOf(b.paid_on).localeCompare(dayOf(a.paid_on)))
+    .slice(0, 24);
   const checkins = await safeQuery(
     pool,
     `select checkin_on, class_name, location_id

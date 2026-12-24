@@ -41,6 +41,13 @@ function num(value: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+/** Sum two keyed cent lists into one, adding where keys match. */
+function mergeCents(a: Array<{ key: string; cents: number }>, b: Array<{ key: string; cents: number }>): Array<{ key: string; cents: number }> {
+  const map = new Map<string, number>();
+  for (const row of [...a, ...b]) map.set(row.key, (map.get(row.key) || 0) + row.cents);
+  return [...map.entries()].map(([key, cents]) => ({ key, cents }));
+}
+
 function monthWindow(asOf: string): { start: string; nextStart: string; prevStart: string } {
   const [y, m] = asOf.split('-').map(Number);
   const start = `${y}-${String(m).padStart(2, '0')}-01`;
@@ -147,13 +154,64 @@ export async function liveFinancialsSummary(
     [period.from, period.through, asOf, locFilter],
   );
 
+  // Cash/check payments recorded in the CRM (migration 165). Record-only, always
+  // 'paid'. A sibling of imported_payments, folded into the same paid totals so
+  // recorded check/cash income shows up in Collected, today, the trend, and the
+  // category breakdown. Missing table (not yet migrated) → safeQuery returns [].
+  const manualCollectedRows = await safeQuery(
+    pool,
+    `select location_id, coalesce(sum(amount_cents), 0)::bigint as cents
+       from manual_payments
+      where ${PAID}
+        and paid_on >= $1::date and paid_on <= $2::date
+        and paid_on <= $3::date
+        and ($4::text[] is null or location_id = any ($4::text[]))
+      group by location_id`,
+    [period.from, period.through, asOf, locFilter],
+  );
+  const manualTodayRows = await safeQuery(
+    pool,
+    `select coalesce(sum(amount_cents), 0)::bigint as cents
+       from manual_payments
+      where ${PAID}
+        and paid_on = $1::date
+        and ($2::text[] is null or location_id = any ($2::text[]))`,
+    [asOf, locFilter],
+  );
+  const manualMonthRows = await safeQuery(
+    pool,
+    `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(amount_cents), 0)::bigint as cents
+       from manual_payments
+      where ${PAID}
+        and paid_on >= ($1::date - interval '11 months')
+        and paid_on <= $1::date
+        and ($2::text[] is null or location_id = any ($2::text[]))
+      group by 1`,
+    [asOf, locFilter],
+  );
+  const manualKindRows = await safeQuery(
+    pool,
+    `select coalesce(nullif(kind, ''), 'other') as kind, coalesce(sum(amount_cents), 0)::bigint as cents
+       from manual_payments
+      where ${PAID}
+        and paid_on >= $1::date and paid_on <= $2::date
+        and paid_on <= $3::date
+        and ($4::text[] is null or location_id = any ($4::text[]))
+      group by 1`,
+    [period.from, period.through, asOf, locFilter],
+  );
+
   const collectedBySchool = new Map(collectedRows.map(row => [String(row.location_id), num(row.cents)]));
+  for (const row of manualCollectedRows) {
+    const id = String(row.location_id);
+    collectedBySchool.set(id, (collectedBySchool.get(id) || 0) + num(row.cents));
+  }
   const failedBySchool = new Map(failedRows.map(row => [String(row.location_id), { cents: num(row.cents), n: num(row.n) }]));
   const collectedCents = ids.reduce((sum, id) => sum + (collectedBySchool.get(id) || 0), 0);
   const pastDueCents = ids.reduce((sum, id) => sum + (failedBySchool.get(id)?.cents || 0), 0);
   const pastDueCount = ids.reduce((sum, id) => sum + (failedBySchool.get(id)?.n || 0), 0);
   const scheduledCents = num(scheduledRows[0]?.cents);
-  const todayCents = num(todayRows[0]?.cents);
+  const todayCents = num(todayRows[0]?.cents) + num(manualTodayRows[0]?.cents);
 
   const schools = ids.map(id => ({
     locationId: id,
@@ -212,12 +270,16 @@ export async function liveFinancialsSummary(
       stay: { months: 0, ltvCents: 0, cohort: 0 },
     },
     schools,
-    categories: kindRows.map(row => ({
-      id: String(row.kind),
-      label: String(row.kind),
-      cents: num(row.cents),
-    })),
-    months: monthRows.map(row => ({ key: String(row.month), collectedCents: num(row.cents) })),
+    categories: mergeCents(
+      kindRows.map(row => ({ key: String(row.kind), cents: num(row.cents) })),
+      manualKindRows.map(row => ({ key: String(row.kind), cents: num(row.cents) })),
+    ).map(row => ({ id: row.key, label: row.key, cents: row.cents }))
+      .sort((a, b) => b.cents - a.cents),
+    months: mergeCents(
+      monthRows.map(row => ({ key: String(row.month), cents: num(row.cents) })),
+      manualMonthRows.map(row => ({ key: String(row.month), cents: num(row.cents) })),
+    ).sort((a, b) => a.key.localeCompare(b.key))
+      .map(row => ({ key: row.key, collectedCents: row.cents })),
     charges: false,
     note: 'Collected totals are paid imported payments only. Live charging stays parked (BILLING_CHARGES_ENABLED=0).',
   };
