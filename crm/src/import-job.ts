@@ -173,6 +173,9 @@ const MANUAL_PAYMENTS = new Set([
   'offline',
 ]);
 
+/** Normalized labels GymDesk drafts by itself (stored card or bank). Never cash or a paper check. */
+export const STORED_METHOD_LABELS: string[] = [...CARD_PAYMENTS, ...BANK_PAYMENTS];
+
 export type PaymentMethodKind = 'card' | 'bank' | 'manual' | 'blank' | 'unknown';
 export type AutopayMethod = 'card' | 'bank';
 

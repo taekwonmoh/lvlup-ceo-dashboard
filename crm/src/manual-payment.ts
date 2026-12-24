@@ -16,6 +16,10 @@
  * only. No card number is ever accepted. Supports a member payment, a walk-in
  * (no member; locationId required), and a backfill (an explicit past paidOn) of
  * income already received.
+ *
+ * Before recording, manual-payment-duplicates.ts looks for the same money in the
+ * GymDesk import or already recorded here. A match answers 409 possible_duplicate
+ * with the matches and writes nothing; sending confirmDuplicate: true records it.
  */
 import { CrmError } from './errors.ts';
 import { assertFinance, assertStaff, canSeeLocation, type Actor } from './auth.ts';
@@ -23,6 +27,7 @@ import { findCardPayload } from './card-guard.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import { isUuid, withTx, type SqlPool } from './query.ts';
+import { findPossibleDuplicates } from './manual-payment-duplicates.ts';
 import { posCategoryOk, posCategoryLabel, type PosCategoryId } from './pos-charge.ts';
 
 export type ManualPaymentEnv = {
@@ -51,6 +56,8 @@ export type ManualPaymentBody = {
   paidOn?: string;
   checkNumber?: string;
   note?: string;
+  /** True once staff have seen the possible duplicates and still want to record. */
+  confirmDuplicate?: boolean;
   lineItems?: ManualLineInput[];
 };
 
@@ -66,6 +73,14 @@ export type NormalizedManualLine = {
 const MAX_LINES = 50;
 const MAX_CENTS = 5_000_00; // a single line over $5,000 is almost surely a typo
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** Older than this is almost surely a mistyped year. */
+const MAX_BACKFILL_YEARS = 5;
+
+function isRealDate(value: string): boolean {
+  if (!DATE_RE.test(value)) return false;
+  const at = new Date(value + 'T00:00:00Z');
+  return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === value;
+}
 
 function normalizeLine(raw: ManualLineInput, index: number): NormalizedManualLine {
   const where = `Line ${index + 1}`;
@@ -134,8 +149,11 @@ export function buildManualPaymentDraft(body: ManualPaymentBody, today: string =
 
   const paidOnRaw = String(body.paidOn || '').trim();
   const paidOn = paidOnRaw || today;
-  if (!DATE_RE.test(paidOn)) throw new CrmError(400, 'bad_date', 'paidOn must be YYYY-MM-DD.');
-  if (paidOn > today) throw new CrmError(400, 'future_date', 'paidOn cannot be in the future.');
+  if (!isRealDate(paidOn)) throw new CrmError(400, 'bad_date', 'Enter a real date (YYYY-MM-DD).');
+  if (paidOn > today) throw new CrmError(400, 'future_date', 'The date received cannot be in the future.');
+  if (paidOn < String(Number(today.slice(0, 4)) - MAX_BACKFILL_YEARS) + today.slice(4)) {
+    throw new CrmError(400, 'date_too_old', `That date is more than ${MAX_BACKFILL_YEARS} years ago. Check the year.`);
+  }
   const source: 'pos' | 'backfill' = paidOn < today ? 'backfill' : 'pos';
 
   const checkNumber = method === 'check' ? String(body.checkNumber || '').trim() : '';
@@ -176,26 +194,22 @@ export function buildManualPaymentDraft(body: ManualPaymentBody, today: string =
   };
 }
 
+export type PaymentTarget = { locationId: string; familyId: string | null };
+
 /**
- * Insert one manual_payments row per line, sharing a payment_ref, all or nothing.
- * The actor must be able to see the member's school and the school being credited.
+ * The school the money is credited to, and the member's household. The actor must
+ * be able to see both the member's school and the school being credited.
  */
-export async function persistManualPayment(
-  pool: SqlPool,
-  draft: ManualPaymentDraft,
-  actor: Actor,
-): Promise<{ paymentRef: string; rows: number }> {
+export async function resolvePaymentTarget(pool: SqlPool, draft: ManualPaymentDraft, actor: Actor): Promise<PaymentTarget> {
   let locationId = draft.locationId;
   let familyId: string | null = null;
-
   if (draft.memberId) {
     const member = await pool.query(
       `select location_id, family_id from members where id = $1`,
       [draft.memberId],
     );
-    if (member.rows.length === 0) throw new CrmError(404, 'member_not_found', 'That member is not in this CRM.');
-    const row = member.rows[0] as Record<string, unknown>;
-    if (!canSeeLocation(actor, String(row.location_id || ''))) {
+    const row = member.rows[0] as Record<string, unknown> | undefined;
+    if (!row || !canSeeLocation(actor, String(row.location_id || ''))) {
       throw new CrmError(404, 'member_not_found', 'That member is not in this CRM.');
     }
     locationId = locationId || String(row.location_id || '');
@@ -203,7 +217,16 @@ export async function persistManualPayment(
   }
   if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
   if (!canSeeLocation(actor, locationId)) throw new CrmError(403, 'forbidden', 'That school is outside your schools.');
+  return { locationId, familyId };
+}
 
+/** Insert one manual_payments row per line, sharing a payment_ref, all or nothing. */
+export async function persistManualPayment(
+  pool: SqlPool,
+  draft: ManualPaymentDraft,
+  target: PaymentTarget,
+  actor: Actor,
+): Promise<{ paymentRef: string; rows: number }> {
   const paymentRef = crypto.randomUUID();
   await withTx(pool, async client => {
     for (const line of draft.lines) {
@@ -214,9 +237,9 @@ export async function persistManualPayment(
          values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13)`,
         [
           paymentRef,
-          locationId,
+          target.locationId,
           draft.memberId,
-          familyId,
+          target.familyId,
           draft.paidOn,
           line.lineTotalCents,
           line.category,
@@ -358,7 +381,24 @@ export async function handleManualPayment(input: {
       body: { enabled: false as const, disabled: true as const, persisted: false as const, charged: false as const, draft },
     };
   }
-  const result = await persistManualPayment(pool, draft, actor);
+  const target = await resolvePaymentTarget(pool, draft, actor);
+  if ((body as ManualPaymentBody).confirmDuplicate !== true) {
+    const duplicates = await findPossibleDuplicates(pool, actor, { ...draft, ...target });
+    if (duplicates.length) {
+      return {
+        status: 409,
+        body: {
+          error: { code: 'possible_duplicate', message: 'This looks like a payment that is already in the CRM. Nothing was recorded.' },
+          enabled: true as const,
+          persisted: false as const,
+          charged: false as const,
+          duplicates,
+          draft,
+        },
+      };
+    }
+  }
+  const result = await persistManualPayment(pool, draft, target, actor);
   return {
     status: 201,
     body: {
