@@ -11,6 +11,18 @@ import type { SqlPool } from './query.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const PAID_ONLY = `lower(coalesce(status, '')) = 'paid'`;
+// Vital Stats Revenue sums amount_cents, the pre-tax / pre-fee base already used
+// for imported_payments. total_cents (amount + tax + processing fee) is stored
+// on both tables and is not used on this tile.
+// Paid imported_payments stay in: memberships, bookings/events, casual/misc.
+// Skipped invoices, referral rewards, unpaid, canceled, refunded, declined,
+// void, pending, scheduled, and overdue rows stay out (status is not paid, or
+// kind names a skip / referral). Shop-kind payment rows stay out here because
+// the same sale is counted from imported_pro_shop_sales.
+const PAYMENT_REVENUE = `${PAID_ONLY}
+        and lower(coalesce(kind, '')) not like '%referral%'
+        and lower(coalesce(kind, '')) not like '%skip%'
+        and lower(coalesce(kind, '')) not in ('retail', 'proshop', 'pro shop', 'pro_shop', 'shop')`;
 
 export function isDeskLivePath(method: string, parts: string[]): boolean {
   if (method !== 'GET' || parts[0] !== 'v1') return false;
@@ -126,9 +138,23 @@ async function revenueCents(pool: SqlPool, scope: string[] | null, start: string
       where ($1::text[] is null or location_id = any ($1::text[]))
         and paid_on >= $2::date and paid_on < $3::date
         and paid_on <= $4::date
+        and ${PAYMENT_REVENUE}`,
+    [scope, start, end, asOf],
+  );
+  // GymDesk pro shop sales are a separate export from payment history.
+  // Native pro_shop_orders stay out: they are preview rows with charged=false.
+  const shop = await safeQuery(
+    pool,
+    `select coalesce(sum(amount_cents), 0)::bigint as cents
+       from imported_pro_shop_sales
+      where ($1::text[] is null or location_id = any ($1::text[]))
+        and sold_on >= $2::date and sold_on < $3::date
+        and sold_on <= $4::date
         and ${PAID_ONLY}`,
     [scope, start, end, asOf],
   );
+  // Live CRM charges stay in. They are native collections, not a mirror of
+  // imported_payments, and shadow invoices are already excluded.
   const live = await safeQuery(
     pool,
     `select coalesce(sum(c.amount_cents), 0)::bigint as cents
@@ -142,7 +168,7 @@ async function revenueCents(pool: SqlPool, scope: string[] | null, start: string
         and (c.created_at at time zone 'America/Chicago')::date <= $4::date`,
     [scope, start, end, asOf],
   );
-  return num(imported[0]?.cents) + num(live[0]?.cents);
+  return num(imported[0]?.cents) + num(shop[0]?.cents) + num(live[0]?.cents);
 }
 
 async function headcount(pool: SqlPool, scope: string[] | null): Promise<number> {
@@ -254,6 +280,19 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
         where ($1::text[] is null or location_id = any ($1::text[]))
           and paid_on >= $2::date and paid_on < $3::date
           and paid_on <= $4::date
+          and ${PAYMENT_REVENUE}
+        group by 1`,
+      [scope, trendStart, trendEnd, asOf],
+    )
+    : [];
+  const shopByMonth = showRevenue
+    ? await safeQuery(
+      pool,
+      `select to_char(sold_on, 'YYYY-MM') as month, coalesce(sum(amount_cents), 0)::bigint as cents
+         from imported_pro_shop_sales
+        where ($1::text[] is null or location_id = any ($1::text[]))
+          and sold_on >= $2::date and sold_on < $3::date
+          and sold_on <= $4::date
           and ${PAID_ONLY}
         group by 1`,
       [scope, trendStart, trendEnd, asOf],
@@ -367,6 +406,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
 
   const revenueMap = new Map<string, number>();
   for (const row of revenueByMonth) revenueMap.set(String(row.month), num(row.cents));
+  for (const row of shopByMonth) revenueMap.set(String(row.month), (revenueMap.get(String(row.month)) || 0) + num(row.cents));
   for (const row of liveByMonth) revenueMap.set(String(row.month), (revenueMap.get(String(row.month)) || 0) + num(row.cents));
   const enrolledMap = new Map<string, number>();
   addMaps(enrolledMap, enrolledByMonth);

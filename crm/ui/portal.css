@@ -2949,6 +2949,17 @@ button.kpi { width: 100%; font: inherit; color: inherit; text-align: left; curso
   text-transform: uppercase;
 }
 .vital-today { margin-top: 6px; }
+.desk-load-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 12px;
+  background: #ffffff;
+}
+.desk-load-error p { margin: 0; font-weight: 650; }
+.desk-load-error .big { width: auto; min-width: 96px; }
 @media (min-width: 901px) {
   .vital-trends { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .vital-tools { grid-template-columns: auto minmax(0, 1fr); align-items: center; }

@@ -816,15 +816,16 @@
     }
     var liveToday = deskLive && ctx.ui && ctx.ui.crmToday ? ctx.ui.crmToday : null;
     var crm = liveToday || (ctx.ui && ctx.ui.crmVitals && ctx.ui.crmVitals.enabled ? ctx.ui.crmVitals : null);
-    var revenueLabel = crm ? 'Revenue' : 'Collected';
-    var revenueValue = crm && crm.revenueCents != null ? crm.revenueCents : (deskLive ? 0 : collected);
-    var memberValue = crm ? crm.headcount : (deskLive ? 0 : sum(membersOf));
-    var trialsValue = liveToday ? liveToday.trialsThisWeek : (deskLive ? 0 : sum(function (school) { return school.trialsThisWeek; }));
-    var attendanceValue = liveToday ? liveToday.attendanceToday : (deskLive ? 0 : sum(function (school) { return school.attendanceToday; }));
-    var tiles = tile(crm && crm.revenueCents == null ? '—' : moneyText(revenueValue), revenueLabel) +
-      tile(String(memberValue), 'Active members') +
-      tile(String(trialsValue), 'Trials this week') +
-      tile(String(attendanceValue), 'Attendance today') +
+    var missingLive = deskLive && !liveToday;
+    var revenueLabel = (crm || deskLive) ? 'Revenue' : 'Collected';
+    var revenueValue = crm && crm.revenueCents != null ? crm.revenueCents : (deskLive ? null : collected);
+    var memberValue = crm ? crm.headcount : (deskLive ? null : sum(membersOf));
+    var trialsValue = liveToday ? liveToday.trialsThisWeek : (deskLive ? null : sum(function (school) { return school.trialsThisWeek; }));
+    var attendanceValue = liveToday ? liveToday.attendanceToday : (deskLive ? null : sum(function (school) { return school.attendanceToday; }));
+    var tiles = tile(missingLive || (crm && crm.revenueCents == null) || revenueValue == null ? '—' : moneyText(revenueValue), revenueLabel) +
+      tile(missingLive || memberValue == null ? '—' : String(memberValue), 'Active members') +
+      tile(missingLive || trialsValue == null ? '—' : String(trialsValue), 'Trials this week') +
+      tile(missingLive || attendanceValue == null ? '—' : String(attendanceValue), 'Attendance today') +
       tile(deskLive ? '—' : moneyText(projected), 'Projected') +
       tile(deskLive ? '—' : (goal ? moneyText(goal) : '—'), 'Month goal') +
       (deskLive ? '' : metricTiles);
@@ -838,7 +839,7 @@
         }
         var liveSchool = liveToday && liveToday.schools ? liveToday.schools.filter(function (row) { return row.locationId === school.locationId; })[0] : null;
         return '<tr><td data-label="School"><button type="button" data-act="school-pick" data-id="' + esc(school.locationId) + '">' + esc(school.short || school.name) + '</button></td>' +
-          '<td data-label="Members">' + (deskLive ? (liveSchool ? liveSchool.members : 0) : membersOf(school)) + '</td>' +
+          '<td data-label="Members">' + (deskLive ? (liveSchool ? liveSchool.members : (liveToday ? 0 : '—')) : membersOf(school)) + '</td>' +
           '<td data-label="Collected">' + esc(deskLive ? '—' : moneyText(school.mtdCollectedCents)) + '</td>' +
           '<td data-label="Tuition">' + esc(deskLive ? '—' : moneyText(tuition)) + '</td>' +
           '<td data-label="Goal">' + esc(deskLive ? '—' : moneyText(MONTH_GOALS[school.locationId] || 0)) + '</td></tr>';
