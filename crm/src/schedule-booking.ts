@@ -120,7 +120,7 @@ export async function noteFirstCheckin(db: Sql, memberId: string, attendedOn: st
   );
 }
 
-export async function consumeSessionCredit(db: Sql, memberId: string, on: string): Promise<{ counted: boolean; remaining: number | null }> {
+export async function consumeSessionCredit(db: Sql, memberId: string, on: string, bookingId?: string): Promise<{ counted: boolean; remaining: number | null }> {
   const plan = await db.query(
     `select ms.id as membership_id, ms.started_on, ms.anchor_on, ms.billing_cadence,
             p.sessions_per_period, p.rollover_cap, p.interval, p.grandfathered, p.name, p.program::text as program
@@ -209,7 +209,23 @@ export async function consumeSessionCredit(db: Sql, memberId: string, on: string
     `update session_credit_ledger set used = used + 1, updated_at = now() where id = $1`,
     [row.id],
   );
+  if (bookingId) await db.query(`update bookings set credit_ledger_id = $2, credit_returned_at = null where id = $1`, [bookingId, row.id]);
   return { counted: true, remaining: remaining - 1 };
+}
+
+/** Gives back the credit each of these bookings used. A booking that used none, or already got it back, is left alone. */
+export async function returnSessionCredits(db: Sql, bookingIds: string[]): Promise<void> {
+  if (!bookingIds.length) return;
+  await db.query(
+    `with freed as (
+       update bookings set credit_returned_at = now()
+        where id = any($1::uuid[]) and credit_ledger_id is not null and credit_returned_at is null
+        returning credit_ledger_id
+     ), counted as (select credit_ledger_id, count(*)::int as n from freed group by 1)
+     update session_credit_ledger l set used = greatest(l.used - c.n, 0), updated_at = now()
+       from counted c where l.id = c.credit_ledger_id`,
+    [bookingIds],
+  );
 }
 
 export async function promoteEarliestWaitlist(db: Sql, sessionId: string): Promise<{ id: string; memberId: string | null; leadId: string | null } | null> {
@@ -271,6 +287,11 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
         if (!await familyHasLocationAccess(client, memberId, school)) {
           throw new CrmError(403, 'no_location_access', 'That membership is not valid at this school.');
         }
+        const held = await client.query(
+          `select 1 from bookings where session_id = $1 and member_id = $2 and status in ('booked', 'waitlist') limit 1`,
+          [sessionId, memberId],
+        );
+        if (held.rowCount) throw new CrmError(409, 'already_booked', 'Already booked in this class.');
         const frozen = await membershipFrozenOn(client, memberId, on);
         if (holdBlocksVisit(frozen, staffOverrideRequested(body))) {
           throw new CrmError(409, 'membership_frozen', 'That membership is on hold and cannot book a class.');
@@ -285,11 +306,11 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
           requirePaymentMethod: await cardRequiredToBook(client, school),
         });
         const status = await seatStatus(client, sessionId, Number(session.rows[0].capacity), Number(session.rows[0].waitlist_capacity));
-        if (status === 'booked') await consumeSessionCredit(client, memberId, on);
         const row = await client.query(
           `insert into bookings (session_id, kind, member_id, status) values ($1, 'member', $2, $3) returning id, status, member_id`,
           [sessionId, memberId, status],
         );
+        if (status === 'booked') await consumeSessionCredit(client, memberId, on, String(row.rows[0].id));
         saved.push({ id: row.rows[0].id, status: row.rows[0].status, memberId: row.rows[0].member_id, leadId: null });
       }
       for (const leadId of leadIds) {

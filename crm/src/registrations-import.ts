@@ -2840,12 +2840,23 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
           instructor = $8, instructors = array[$8]::text[], waitlist_capacity = $9, fee_mode = $10,
           price_cents = $11, starts_on = $12::date, ends_on = $13::date, program = $14::program_code, location_id = $15
         from external_ids e
-        where e.entity_id = t.id and e.system = 'gymdesk' and e.entity_type = 'class' and e.value = $1`,
+        where e.entity_id = t.id and e.system = 'gymdesk' and e.entity_type = 'class' and e.value = $1
+          and t.desk_edited_at is null`,
         params: [row.key, row.title, row.weekday, `${row.startLocal}:00`, row.durationMin, row.capacity, row.active, row.instructor, row.waitlistCapacity, row.feeMode, row.priceCents, row.startsOn, row.endsOn, row.program, row.locationId],
       });
     }
   }
   for (const row of [...diff.sessions.insert, ...diff.sessions.update]) {
+    // A class added here first has no GymDesk key yet. Give it one, so the class is not
+    // added a second time. A class staff changed here is never touched below.
+    out.push({
+      sql: `update class_sessions cs set gymdesk_session_ref = $3
+        from external_ids e
+        where e.system = 'gymdesk' and e.entity_type = 'class' and e.value = $1 and cs.template_id = e.entity_id
+          and cs.location_id = $2 and cs.occurrence_on = $4::date and cs.gymdesk_session_ref is null
+          and (cs.desk_edited_at is not null or cs.starts_at = (($4::date + $5::time) at time zone 'America/Chicago'))`,
+      params: [row.templateKey, row.locationId, row.sessionRef, row.occurrenceOn, row.startLocal],
+    });
     out.push({
       sql: `insert into class_sessions (
         template_id, location_id, title, starts_at, ends_at, capacity, status, program, waitlist_capacity,
@@ -2857,6 +2868,10 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
         $7, $8, $9, $10, $4::date, $11, $12, 'class', true, $13, $14
       from external_ids e
       where e.system = 'gymdesk' and e.entity_type = 'class' and e.value = $1
+        and not exists (
+          select 1 from class_sessions here
+           where here.template_id = e.entity_id and here.occurrence_on = $4::date and here.desk_edited_at is not null
+        )
       on conflict (location_id, gymdesk_session_ref, occurrence_on, starts_at) where gymdesk_session_ref is not null
       do update set title = excluded.title, starts_at = excluded.starts_at, ends_at = excluded.ends_at,
         capacity = excluded.capacity, status = excluded.status, program = excluded.program,
@@ -2949,13 +2964,15 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
       select s.id, $3::booking_kind,
         coalesce($4::uuid, (select entity_id from external_ids where system = 'gymdesk' and entity_type = 'member' and value = nullif($12, ''))),
         coalesce($5::uuid, (select entity_id from external_ids where system = 'gymdesk' and entity_type = 'lead' and value = $6)),
-        $7, 'gymdesk_import', $8, ($9::timestamp at time zone 'America/Chicago'), $10, $11
+        case when s.status = 'cancelled' and s.desk_edited_at is not null and $7 in ('booked', 'waitlist') then 'cancelled' else $7 end,
+        'gymdesk_import', $8, ($9::timestamp at time zone 'America/Chicago'), $10, $11
       from class_sessions s
       where s.location_id = $1 and s.gymdesk_session_ref = $2
         and s.occurrence_on = $13::date
-        and to_char(s.starts_at at time zone 'America/Chicago', 'HH24:MI') = $14
+        and (s.desk_edited_at is not null or to_char(s.starts_at at time zone 'America/Chicago', 'HH24:MI') = $14)
       on conflict (gymdesk_ref) where gymdesk_ref is not null
-      do update set session_id = excluded.session_id, status = excluded.status, booked_at = excluded.booked_at,
+      do update set session_id = excluded.session_id,
+        status = case when bookings.cancelled_with_class is not null then bookings.status else excluded.status end, booked_at = excluded.booked_at,
         recurrence_group = excluded.recurrence_group, import_batch = excluded.import_batch`,
       params: [row.locationId, row.sessionRef, row.kind, row.memberId, lead.direct, lead.key, row.status, row.ref, row.bookedAt, row.recurrenceGroup, batch, row.memberKey || '', row.occurrenceOn, row.startLocal],
     });

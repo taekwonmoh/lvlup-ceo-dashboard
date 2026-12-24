@@ -5,7 +5,7 @@
  */
 import { canSeeLocation, type Actor } from './auth.ts';
 import { seatDecision } from './booking-capacity.ts';
-import { assertBookingWindow, loadSchoolBookingSettings, sessionWindowFromRow } from './booking-settings.ts';
+import { assertBookingWindow, assertCancelWindow, loadSchoolBookingSettings, sessionWindowFromRow } from './booking-settings.ts';
 import { chicagoToday } from './dates.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { CrmError } from './errors.ts';
@@ -13,7 +13,7 @@ import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './h
 import { assertFamilyHomeSchoolClass } from './home-school.ts';
 import { assertUuid, rethrowDb, withTx, type SqlPool } from './query.ts';
 import { cardRequiredToBook, enforceRegistration } from './registration-eligibility.ts';
-import { consumeSessionCredit, familyHasLocationAccess } from './schedule-booking.ts';
+import { consumeSessionCredit, familyHasLocationAccess, promoteEarliestWaitlist, returnSessionCredits } from './schedule-booking.ts';
 import { platformRoleOf } from './scope.ts';
 import { waiverGate, type WaiverEnforcementEnv } from './waiver-enforcement.ts';
 
@@ -95,10 +95,56 @@ export async function bookMembersIntoClass(
           `insert into bookings (session_id, kind, member_id, status) values ($1, 'member', $2, $3) returning id, status`,
           [sessionId, memberId, status],
         );
-        if (status === 'booked') await consumeSessionCredit(client, memberId, on);
+        if (status === 'booked') await consumeSessionCredit(client, memberId, on, String(saved.rows[0].id));
         results.push({ id: String(saved.rows[0].id), status: String(saved.rows[0].status) });
       }
       return { status: 201, body: { bookings: results } };
+    });
+  } catch (err) {
+    rethrowDb(err);
+  }
+}
+
+/**
+ * Cancels one seat. A family can cancel its own child, staff only at their school, and
+ * nobody can cancel a seat the student already used. Before class starts the class credit
+ * goes back and the next person on the waitlist gets the seat.
+ */
+export async function cancelMemberBooking(pool: SqlPool, actor: Actor, bookingId: string, now: Date) {
+  assertUuid(bookingId);
+  const family = platformRoleOf(actor) === 'family';
+  try {
+    return await withTx(pool, async client => {
+      // Class row first, then the booking: the order every other booking path locks in.
+      const session = (await client.query(
+        `select s.* from class_sessions s join bookings b on b.session_id = s.id where b.id = $1 for update of s`,
+        [bookingId],
+      )).rows[0];
+      const booking = (await client.query(
+        `select b.status, b.member_id, m.family_id,
+                (exists (select 1 from attendance a where a.session_id = b.session_id and a.member_id = b.member_id and a.status = 'present')
+                  or exists (select 1 from checkins c where c.class_session_id = b.session_id and c.member_id = b.member_id)) as attended
+           from bookings b left join members m on m.id = b.member_id
+          where b.id = $1 for update of b`,
+        [bookingId],
+      )).rows[0];
+      if (!session || !booking) throw new CrmError(404, 'not_found', 'Not found.');
+      const mine = family
+        ? actor.familyIds.includes(booking.family_id) && (actor.role !== 'member' || actor.memberId === booking.member_id)
+        : canSeeLocation(actor, String(session.location_id));
+      if (!mine) throw new CrmError(404, 'not_found', 'Not found.');
+      if (booking.attended) throw new CrmError(409, 'already_attended', 'This student was checked in to the class, so it cannot be canceled.');
+      if (booking.status !== 'booked' && booking.status !== 'waitlist') {
+        return { status: 200, body: { cancelled: true, promotedBookingId: null } };
+      }
+      assertCancelWindow(await loadSchoolBookingSettings(client, String(session.location_id)), sessionWindowFromRow(session), now, actor);
+      await client.query(`update bookings set status = 'cancelled' where id = $1`, [bookingId]);
+      let promoted = null;
+      if (booking.status === 'booked' && new Date(session.starts_at) > now) {
+        await returnSessionCredits(client, [bookingId]);
+        if (session.status === 'scheduled') promoted = (await promoteEarliestWaitlist(client, String(session.id)))?.id || null;
+      }
+      return { status: 200, body: { cancelled: true, promotedBookingId: promoted } };
     });
   } catch (err) {
     rethrowDb(err);

@@ -41,7 +41,7 @@ import {
   noteFirstCheckin,
   promoteEarliestWaitlist,
 } from './schedule-booking.ts';
-import { bookMembersIntoClass } from './class-booking.ts';
+import { bookMembersIntoClass, cancelMemberBooking } from './class-booking.ts';
 import type { WaiverEnforcementEnv } from './waiver-enforcement.ts';
 import { canOverrideRegistrationBlock, getRegistrationEligibility } from './registration-eligibility.ts';
 import { assertFamilyHomeSchoolClass } from './home-school.ts';
@@ -343,26 +343,7 @@ export async function handlePlatform(input: {
   }
 
   if (method === 'POST' && parts[1] === 'bookings' && parts[3] === 'cancel') {
-    const booking = await pool.query(
-      `select b.id, b.status, b.session_id, b.member_id, m.family_id, s.location_id, s.starts_at, s.cancel_cutoff_min
-       from bookings b
-       join members m on m.id = b.member_id
-       join class_sessions s on s.id = b.session_id
-       where b.id = $1`,
-      [parts[2]],
-    );
-    if (!booking.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
-    if (role === 'family' && !actor.familyIds.includes(booking.rows[0].family_id)) throw new CrmError(404, 'not_found', 'Not found.');
-    const bookingSettings = await loadSchoolBookingSettings(pool, String(booking.rows[0].location_id));
-    assertCancelWindow(bookingSettings, sessionWindowFromRow(booking.rows[0]), now, actor);
-    const wasBooked = booking.rows[0].status === 'booked';
-    await pool.query(`update bookings set status = 'cancelled' where id = $1`, [parts[2]]);
-    let promoted = null;
-    if (wasBooked) {
-      const seat = await promoteEarliestWaitlist(pool, booking.rows[0].session_id);
-      promoted = seat?.id || null;
-    }
-    return { status: 200, body: { cancelled: true, promotedBookingId: promoted } };
+    return cancelMemberBooking(pool, actor, parts[2], now);
   }
 
   if (method === 'POST' && parts[1] === 'check-ins' && parts[2] === 'geofence') {

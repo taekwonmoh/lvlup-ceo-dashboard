@@ -781,6 +781,7 @@ export async function listFamilyReservations(
   const bookingRows = await pool.query(
     `select b.id, b.session_id, b.member_id, b.status, b.source,
             s.title, s.starts_at, s.ends_at, s.location_id,
+            b.cancelled_with_class is not null as class_canceled, s.cancel_reason,
             m.first_name, m.last_name
        from bookings b
        join class_sessions s on s.id = b.session_id
@@ -820,6 +821,8 @@ export async function listFamilyReservations(
       waitlisted: status === 'waitlist',
       confirmed: status === 'booked',
       source: row.source == null ? null : String(row.source),
+      classCanceled: row.class_canceled === true,
+      cancelReason: row.class_canceled === true ? String(row.cancel_reason || '') : '',
       when: isUpcoming(startsAt, today) ? 'upcoming' : 'past',
     };
   });
@@ -872,14 +875,16 @@ export async function listFamilySchedule(
   const today = chicagoToday(now);
   const from = search.get('from') || today;
   const to = search.get('to') || today;
-  if (!schools.length) return { from, to, sessions: [], charges: false };
+  if (!schools.length) return { from, to, sessions: [], canceled: [], charges: false };
   const rows = await pool.query(
     `select s.id, s.location_id, s.title, s.starts_at, s.ends_at, s.capacity, s.waitlist_capacity, s.status, s.program,
+            s.cancel_reason, coalesce(s.substitute_instructor, t.instructor) as instructor,
             (select count(*)::int from bookings b where b.session_id = s.id and b.status = 'booked') as booked_count,
             (select count(*)::int from bookings b where b.session_id = s.id and b.status = 'waitlist') as waitlist_count
        from class_sessions s
+       left join class_templates t on t.id = s.template_id
       where s.location_id = any($1::text[])
-        and s.status = 'scheduled'
+        and (s.status = 'scheduled' or (s.cancelled_at is not null and s.cancel_reason is distinct from 'No longer on the schedule'))
         and (s.starts_at at time zone 'America/Chicago')::date between $2::date and $3::date
       order by s.starts_at, s.title`,
     [schools, from, to],
@@ -887,7 +892,12 @@ export async function listFamilySchedule(
   return {
     from,
     to,
-    sessions: rows.rows.map(row => {
+    // Classes the school canceled, apart from the ones a family can book.
+    canceled: rows.rows.filter(row => row.status === 'cancelled').map(row => ({
+      id: String(row.id), locationId: String(row.location_id), title: String(row.title || ''),
+      startsAt: iso(row.starts_at), endsAt: iso(row.ends_at), reason: String(row.cancel_reason || ''),
+    })),
+    sessions: rows.rows.filter(row => row.status !== 'cancelled').map(row => {
       const locationId = String(row.location_id);
       return {
         id: String(row.id),
@@ -901,6 +911,7 @@ export async function listFamilySchedule(
         waitlistCount: Number(row.waitlist_count || 0),
         status: String(row.status || ''),
         program: row.program == null ? null : String(row.program),
+        instructor: row.instructor == null ? '' : String(row.instructor),
         eligibleMemberIds: members.filter(m => m.locationId === locationId).map(m => m.id),
       };
     }),

@@ -49,6 +49,7 @@ import { handleWave1, isPublicWave1Path, isStaffWave1Path } from '../../src/wave
 import { handleWave2, isStaffWave2Path, quoteProcessingFee } from '../../src/wave2-routes.ts';
 import { handleClassScheduler, isClassSchedulerPath } from '../../src/class-scheduler-routes.ts';
 import { handleClassSchedule, isClassSchedulePath } from '../../src/class-schedule.ts';
+import { handleClassSession, isClassSessionPath } from '../../src/class-sessions.ts';
 import { handleWaivers, isPublicWaiverPath, isWaiverPath } from '../../src/waiver-routes.ts';
 import { handleProShop, handleShop, isProShopPath, isPublicProShopPath, isPublicShopPath, isShopPath } from '../../src/pro-shop.ts';
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
@@ -1284,6 +1285,13 @@ export async function dispatchCrm(input: {
     // check-in paths read. Staff/admin, school-scoped, gated by SCHEDULE_BUILDER_ENABLED:
     // while off, create/update/publish are PREVIEW (validate + report what WOULD be
     // written, persist nothing). Reads (list) are always live. Never charges or sends.
+    if (isClassSessionPath(method, parts)) {
+      return await handleClassSession({
+        method, parts, actor, env, search: url.searchParams,
+        pool: pool as unknown as SqlPool,
+        body: method === 'GET' ? {} : await readJson(),
+      });
+    }
     if (isClassSchedulePath(method, parts)) {
       return await handleClassSchedule({
         method,

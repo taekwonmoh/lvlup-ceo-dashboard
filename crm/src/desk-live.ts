@@ -539,6 +539,7 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
   const rows = await safeQuery(
     pool,
     `select cs.id, cs.location_id, cs.title, cs.starts_at, cs.ends_at, cs.capacity, cs.status,
+            cs.template_id, cs.cancel_reason, cs.substitute_instructor,
             coalesce(cs.substitute_instructor, ct.instructor) as instructor,
             (select count(*)::int from bookings b
               where b.session_id = cs.id and coalesce(b.status, 'booked') = 'booked') as booked,
@@ -578,6 +579,9 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
       waitlisted: num(row.waitlisted),
       status: String(row.status || 'scheduled'),
       instructor: row.instructor ? String(row.instructor) : '',
+      substitute: row.substitute_instructor ? String(row.substitute_instructor) : '',
+      cancelReason: row.cancel_reason ? String(row.cancel_reason) : '',
+      templateId: row.template_id ? String(row.template_id) : '',
       program: String(row.location_id).startsWith('goninja') ? 'Go Ninja' : 'Taekwondo',
     };
   });
