@@ -559,6 +559,24 @@ test('a missing CIM profile is logged as missing_profile and does not abort the 
   assert.equal(result.missingProfileCount, 1);
 });
 
+test('the daily run charges the default card, not the newest one', async () => {
+  const card = (id: string, isDefault: boolean) => ({
+    family_id: FAMILY, location_id: 'waunakee', customer_profile_id: '910000020', payment_profile_id: id,
+    method_type: 'card', exp_month: 12, exp_year: 2028, link_status: 'confirmed', is_default: isDefault,
+  });
+  const db = makeDb({
+    enabled: true, dryRun: false, schedules: [schedule()], memberships: [membership()],
+    profiles: [card('810000012', true), card('810000099', false)],
+  });
+  const seen: unknown[] = [];
+  const charge = (async (_env: unknown, body: { paymentProfileId: string }) => {
+    seen.push(body.paymentProfileId);
+    return { transactionId: '40056789012', paymentProfileType: 'card' };
+  }) as any;
+  await runDailyRecurringBilling(db.pool, LIVE_ENV, { billDate: '2027-01-31', triggeredBy: 'manual', dryRun: false, confirm: true }, { attemptCharge: charge, followUp: { env: {} } });
+  assert.deepEqual(seen, ['810000012']);
+});
+
 test('paused or non-live merchant accounts are skipped', async () => {
   const paused = makeDb({
     schedules: [schedule()],

@@ -203,17 +203,6 @@ export async function vaultMemberPaymentMethod(input: {
     // Masked metadata is optional. The CIM ids are what billing charges.
   }
 
-  if (input.setAsDefault) {
-    try {
-      await input.pool.query(
-        `update payment_profiles set is_default = false where family_id = $1 and location_id = $2`,
-        [familyId, merchantLocationId],
-      );
-    } catch (err) {
-      rethrowDb(err);
-    }
-  }
-
   await storeVaultedProfile(input.pool as unknown as Queryable, {
     merchantLocationId,
     familyId,

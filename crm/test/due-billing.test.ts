@@ -18,7 +18,7 @@ import {
   type DueMembership,
   type LinkedSavedProfile,
 } from '../src/due-billing.ts';
-import { cardIsExpired, pickSavedPayment, type Queryable } from '../src/payment-link.ts';
+import { cardIsExpired, pickPaymentWithFallback, pickSavedPayment, type Queryable } from '../src/payment-link.ts';
 import { ALLOWED_DIRECT_HOST } from '../src/test-copy-guard.ts';
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -130,6 +130,34 @@ test('the highest live payment profile id is used and an expired card is not', (
     { locationId: 'waunakee', paymentProfileId: '81000040', methodType: 'bank' as const, expMonth: 1, expYear: 2020 },
   ], { merchantLocationId: 'waunakee', autopayMethod: 'bank', on: '2027-01-01' });
   assert.equal(bank && bank.paymentProfileId, '81000040');
+});
+
+test('the method marked Default is charged, and never another one in its place', () => {
+  const at = { locationId: 'waunakee' };
+  const oldCard = { ...at, paymentProfileId: '81000010', methodType: 'card' as const, expMonth: 6, expYear: 2028, isDefault: false };
+  const newCard = { ...at, paymentProfileId: '81000050', methodType: 'card' as const, expMonth: 6, expYear: 2029, isDefault: false };
+  const bank = { ...at, paymentProfileId: '81000030', methodType: 'bank' as const, expMonth: null, expYear: null, isDefault: false };
+  const pick = (rows: Parameters<typeof pickPaymentWithFallback>[0], autopayMethod: 'card' | 'bank' | null) => {
+    const got = pickPaymentWithFallback(rows, { merchantLocationId: 'waunakee', autopayMethod, on: '2027-01-01' });
+    return [got.profile?.paymentProfileId ?? null, got.method, got.fallbackFrom];
+  };
+  const on = <T extends object>(row: T) => ({ ...row, isDefault: true });
+
+  assert.deepEqual(pick([on(oldCard), newCard, bank], 'card'), ['81000010', 'card', null], 'an older default beats a newer card');
+  assert.deepEqual(pick([on(newCard), bank], 'bank'), ['81000050', 'card', 'bank'], 'a default card beats a bank membership setting');
+  assert.deepEqual(pick([newCard, on(bank)], 'card'), ['81000030', 'bank', 'card']);
+  assert.deepEqual(pick([on({ ...oldCard, expYear: 2026 }), newCard, bank], 'card'), [null, 'card', null], 'an expired default charges nothing');
+
+  // The import marked everything, or nothing is marked: the earlier rule still decides.
+  assert.deepEqual(pick([on(oldCard), on(newCard), on(bank)], 'card'), ['81000050', 'card', null]);
+  assert.deepEqual(pick([on(oldCard), on(bank)], 'bank'), ['81000030', 'bank', null]);
+  assert.deepEqual(pick([oldCard, newCard], 'card'), ['81000050', 'card', null]);
+
+  // A shared card is used until the family has a default of its own. Another school never counts.
+  const shared = { ...on(newCard), shared: true };
+  assert.deepEqual(pick([shared, oldCard], 'card'), ['81000050', 'card', null]);
+  assert.deepEqual(pick([shared, on(oldCard)], 'card'), ['81000010', 'card', null]);
+  assert.deepEqual(pick([{ ...on(newCard), locationId: 'verona' }, oldCard], 'card'), ['81000010', 'card', null]);
 });
 
 test('a shared profile bills the sibling family and not another merchant', () => {

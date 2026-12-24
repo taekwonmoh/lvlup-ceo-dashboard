@@ -177,7 +177,13 @@ async function listMemberProfiles(pool: Sql, member: MemberRow): Promise<Record<
   catch { return []; }
   try {
     return (await pool.query(
-      `select pp.id, pp.brand, pp.last4, pp.exp_month, pp.exp_year, pp.is_default, pp.method_type, pp.created_at
+      `select pp.id, pp.brand, pp.last4, pp.exp_month, pp.exp_year, pp.method_type, pp.created_at,
+              -- A card shared from another family is this family's default only when it has none of its own.
+              pp.is_default and (pp.family_id = $1 or not exists (
+                select 1 from payment_profiles own
+                 where own.family_id = $1 and own.location_id = $2
+                   and own.link_status = 'confirmed' and own.is_default
+              )) as is_default
          from payment_profiles pp
         where pp.location_id = $2
           and pp.link_status = 'confirmed'
@@ -190,7 +196,7 @@ async function listMemberProfiles(pool: Sql, member: MemberRow): Promise<Record<
                  and ppl.merchant_location_id = pp.location_id
             )
           )
-        order by pp.is_default desc, pp.created_at desc`,
+        order by is_default desc, pp.created_at desc`,
       [member.family_id, merchantLocationId],
     )).rows;
   } catch (err) { rethrowDb(err); return []; }

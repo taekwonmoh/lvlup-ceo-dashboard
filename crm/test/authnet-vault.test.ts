@@ -313,8 +313,10 @@ test('storeVaultedProfile writes the confirmed sandbox row with the right confli
     paymentProfileId: '830000061',
     methodType: 'card',
   });
-  assert.equal(calls.length, 1);
-  const insert = calls[0];
+  // The family's earlier default is cleared first, so only one method is ever the default.
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].sql, /set is_default = false where family_id = \$1 and location_id = \$2/);
+  const insert = calls[1];
   assert.match(insert.sql, /insert into payment_profiles/i);
   assert.match(insert.sql, /on conflict \(location_id, customer_profile_id, payment_profile_id\)/i);
   assert.match(insert.sql, /'confirmed'/);
