@@ -16,7 +16,9 @@ import {
   manualPaymentsEnabled,
   handleManualPayment,
   persistManualPayment,
+  resolvePaymentTarget,
   type ManualPaymentBody,
+  type ManualPaymentDraft,
 } from '../src/manual-payment.ts';
 import { CrmError } from '../src/errors.ts';
 import type { Actor } from '../src/auth.ts';
@@ -40,8 +42,13 @@ function body(over: Partial<ManualPaymentBody> = {}): ManualPaymentBody {
   };
 }
 
+/** What the handler does with the gate on: check the schools, then write. */
+async function record(pool: SqlPool, draft: ManualPaymentDraft, who: Actor) {
+  return persistManualPayment(pool, draft, await resolvePaymentTarget(pool, draft, who), who);
+}
+
 /** A fake pool that records inserts and answers the member + uuid lookups. */
-function fakePool(opts: { member?: { locationId: string; familyId: string | null } | null; failInsertAt?: number } = {}): {
+function fakePool(opts: { member?: { locationId: string; familyId: string | null } | null; failInsertAt?: number; imported?: Record<string, unknown>[] } = {}): {
   pool: SqlPool;
   inserts: Array<unknown[]>;
   log: string[];
@@ -52,6 +59,9 @@ function fakePool(opts: { member?: { locationId: string; familyId: string | null
   const reads: Array<unknown[]> = [];
   const query = async (sql: string, params: unknown[] = []) => {
     const q = sql.replace(/\s+/g, ' ').trim();
+    if (q.includes('from imported_payments')) return { rows: opts.imported ?? [], rowCount: 0 };
+    if (q.includes('from imported_pro_shop_sales')) return { rows: [], rowCount: 0 };
+    if (q.includes('from manual_payments')) { reads.push(params); return { rows: [], rowCount: 0 }; }
     if (q.includes('from members')) {
       if (opts.member === null) return { rows: [], rowCount: 0 };
       const m = opts.member ?? { locationId: 'waunakee', familyId: FAMILY_UUID };
@@ -63,7 +73,6 @@ function fakePool(opts: { member?: { locationId: string; familyId: string | null
       inserts.push(params);
       return { rows: [], rowCount: 1 };
     }
-    if (q.includes('from manual_payments')) { reads.push(params); return { rows: [], rowCount: 0 }; }
     throw new Error('unexpected query: ' + q.slice(0, 80));
   };
   const pool = { query, connect: async () => pool } as unknown as SqlPool;
@@ -210,7 +219,7 @@ test('persist refuses a member that is not in the CRM', async () => {
   const { pool } = fakePool({ member: null });
   const draft = buildManualPaymentDraft(body(), TODAY);
   await assert.rejects(
-    persistManualPayment(pool, draft, actor('staff')),
+    record(pool, draft, actor('staff')),
     (e: unknown) => e instanceof CrmError && e.status === 404,
   );
 });
@@ -218,12 +227,12 @@ test('persist refuses a member that is not in the CRM', async () => {
 test('staff cannot record against a member or a school outside their schools', async () => {
   const other = fakePool({ member: { locationId: 'verona', familyId: null } });
   await assert.rejects(
-    persistManualPayment(other.pool, buildManualPaymentDraft(body(), TODAY), actor('staff', ['waunakee'])),
+    record(other.pool, buildManualPaymentDraft(body(), TODAY), actor('staff', ['waunakee'])),
     (e: unknown) => e instanceof CrmError && e.status === 404,
   );
   const walkin = fakePool();
   await assert.rejects(
-    persistManualPayment(walkin.pool, buildManualPaymentDraft(body({ memberId: '', locationId: 'verona' }), TODAY), actor('staff', ['waunakee'])),
+    record(walkin.pool, buildManualPaymentDraft(body({ memberId: '', locationId: 'verona' }), TODAY), actor('staff', ['waunakee'])),
     (e: unknown) => e instanceof CrmError && e.status === 403,
   );
   assert.equal(other.inserts.length + walkin.inserts.length, 0);
@@ -232,7 +241,7 @@ test('staff cannot record against a member or a school outside their schools', a
 test('a failed line rolls the whole payment back', async () => {
   const { pool, log } = fakePool({ failInsertAt: 1 });
   const draft = buildManualPaymentDraft(body({ lineItems: [{ category: 'tuition', amountCents: 100 }, { category: 'retail', amountCents: 200 }] }), TODAY);
-  await assert.rejects(persistManualPayment(pool, draft, actor('staff')), /insert failed/);
+  await assert.rejects(record(pool, draft, actor('staff')), /insert failed/);
   assert.deepEqual(log, ['begin', 'rollback']);
 });
 
@@ -250,4 +259,41 @@ test('listing is scoped to the schools the actor can see; a school-wide list nee
 
 test('a check number is limited to letters, digits, spaces, and dashes', () => {
   assert.throws(() => buildManualPaymentDraft(body({ method: 'check', checkNumber: 'x:1' }), TODAY), (e: unknown) => e instanceof CrmError && e.code === 'bad_check_number');
+});
+
+test('dates: an impossible day and a mistyped year are refused', () => {
+  const code = (paidOn: string) => {
+    try { buildManualPaymentDraft(body({ paidOn }), TODAY); return 'ok'; } catch (e) { return (e as CrmError).code; }
+  };
+  assert.equal(code('2026-02-30'), 'bad_date');
+  assert.equal(code('2016-12-24'), 'date_too_old');
+  assert.equal(code('2021-12-24'), 'ok');
+  assert.equal(code(TODAY), 'ok');
+});
+
+test('a possible duplicate answers 409 and writes nothing until staff confirm', async () => {
+  const imported = [{ paid_on: '2026-12-20', amount_cents: 12000, method_label: 'Check', detail: 'December', name: 'Riley Sample' }];
+  const send = (pool: SqlPool, over: Partial<ManualPaymentBody>, flag = '1') => handleManualPayment({
+    method: 'POST', parts: ['v1', 'pos', 'manual-payment'], search: new URLSearchParams(),
+    actor: actor('staff'), body: body(over) as Record<string, unknown>, pool, env: { MANUAL_PAYMENTS_ENABLED: flag },
+  });
+  const warned = fakePool({ imported });
+  const res = await send(warned.pool, {});
+  assert.equal(res.status, 409);
+  const b = res.body as { error: { code: string }; persisted: boolean; charged: boolean; duplicates: unknown[] };
+  assert.equal(b.error.code, 'possible_duplicate');
+  assert.equal(b.persisted, false);
+  assert.equal(b.charged, false);
+  assert.deepEqual(b.duplicates, [{ source: 'gymdesk', paidOn: '2026-12-20', amountCents: 12000, name: 'Riley Sample', method: 'Check', detail: 'December' }]);
+  assert.equal(warned.inserts.length, 0);
+
+  // Only a real `true` confirms, so a stray string cannot skip the warning.
+  assert.equal((await send(warned.pool, { confirmDuplicate: 'true' as unknown as boolean })).status, 409);
+  assert.equal((await send(warned.pool, { confirmDuplicate: true })).status, 201);
+  assert.equal(warned.inserts.length, 1);
+
+  // Gate off stays a draft even with a confirmation, and nothing is written.
+  const off = fakePool({ imported });
+  assert.equal((await send(off.pool, { confirmDuplicate: true }, '0')).status, 200);
+  assert.equal(off.inserts.length, 0);
 });
