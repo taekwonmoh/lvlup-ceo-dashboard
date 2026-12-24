@@ -822,7 +822,7 @@
       '<label>School<select id="pos-misc-school">' + schools + '</select></label>' +
       '<label>Category<select id="pos-misc-cat">' + cats + '</select></label></div>' +
       '<label>Note<input id="pos-misc-note" placeholder="Optional" autocomplete="off"></label>' +
-      '<p class="meta">Sale for ' + esc(buyerLabel(ctx)) + '. Uses the same payment choice as the cart. This does not charge a card.</p>' +
+      '<p class="meta">Sale for ' + esc(buyerLabel(ctx)) + '. Uses the same payment choice as the cart. ' + (ctx && ctx.chargesOn && ctx.posChargesOn ? 'A card on file is charged when the school and gateway allow it.' : 'This does not charge a card.') + '</p>' +
       '<button type="button" class="big primary" data-act="pos-misc-save">Save charge</button></form>';
   }
 

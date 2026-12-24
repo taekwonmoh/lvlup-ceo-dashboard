@@ -231,6 +231,12 @@
     var methodSel = '<label>Charge to<select id="pos-method">' + POS_METHODS.map(function (m) {
       return '<option value="' + esc(m.id) + '"' + (m.id === method ? ' selected' : '') + '>' + esc(m.label) + '</option>';
     }).join('') + '</select></label>';
+    var posLive = ui.chargesOn === true && ui.posChargesOn === true;
+    var chargeNote = posLive
+      ? 'This charge is sent to the server. A saved card is charged when the school and gateway allow it.'
+      : (ui.chargesOn === true
+        ? 'Billing charges are on. Point-of-sale charging is still gated off — nothing is sent or charged.'
+        : 'Preview only. Point-of-sale charging is gated off — nothing is sent or charged.');
     return '<section id="profile-editor" class="profile-editor" aria-label="Create a charge">' +
       '<h1>Create a charge</h1><p class="lede">For ' + esc(row.firstName + ' ' + row.lastName) + ' · ' + esc(isNinja(row) ? 'Go Ninja' : 'LVLUP') + '</p>' +
       errorBox(ui) +
@@ -239,7 +245,7 @@
       breakdown +
       '<div class="pos-total"><span>Total</span><strong>' + money(total) + '</strong></div>' +
       '<div class="card">' + methodSel + '</div>' +
-      '<p class="internal-flag">Preview only. Point-of-sale charging is gated off — nothing is sent or charged.</p>' +
+      '<p class="internal-flag">' + chargeNote + '</p>' +
       '<p class="meta"><button type="button" class="textbtn" data-act="open-pos" data-pos-tab="register">Open the Pro Shop register</button> for a sale, another charge, a guest, or inventory.</p>' +
       '<div class="profile-actions"><button type="button" class="big primary"' + (total > 0 ? '' : ' disabled') + ' data-act="profile-charge-submit" data-id="' + esc(row.id) + '">Charge ' + money(total) + '</button>' +
       '<button type="button" class="big" data-act="profile-charge-cancel">Cancel</button></div>' +
@@ -901,9 +907,8 @@
     }
     var method = ctx.ui.posMethod || POS_METHODS[0].id;
     var total = posTotal(ctx.ui);
-    // Live + real (UUID) member: validate the cart through the gated backend, which
-    // returns charged:false (disabled while POS_CHARGES_ENABLED is off). Otherwise a
-    // preview toast. Either way nothing is charged.
+    // Live + real (UUID) member: submit the cart. The server charges only when
+    // POS_CHARGES_ENABLED and BILLING_CHARGES_ENABLED are both on.
     if (ctx.api && ctx.live && UUID_RE.test(String(row.id || ''))) {
       ctx.api('/v1/pos/charge', { method: 'POST', body: {
         memberId: row.id, locationId: row.locationId, paymentMethodId: method,
@@ -911,7 +916,8 @@
       } }).then(function (res) {
         if (res.offline) { toast(ctx, 'bad', 'The sandbox API is offline. Nothing was charged.'); return; }
         if (!res.ok) { toast(ctx, 'bad', (res.body && res.body.error && res.body.error.message) || 'The charge was not accepted.'); return; }
-        toast(ctx, 'ok', 'Charge of ' + money(total) + ' validated. POS charging is gated off — nothing was charged.');
+        if (res.body && res.body.charged) toast(ctx, 'ok', 'Charge of ' + money(total) + ' submitted.');
+        else toast(ctx, 'ok', 'Charge of ' + money(total) + ' validated. POS charging is gated off — nothing was charged.');
         openScreen(ctx, 'view', row.id);
       });
       return;
