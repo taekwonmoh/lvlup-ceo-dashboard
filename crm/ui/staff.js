@@ -3245,6 +3245,28 @@
     return /private\s+lesson/i.test(String(row.title || row.name || ''));
   }
 
+  var HQ_FILL_LIMIT = 8;
+  var HQ_PRIVATE_LESSON_TITLE = /\bprivate\s*lesson/i;
+
+  function hqFillIsPrivateLesson(row) {
+    if (!row) return false;
+    if (isPrivateLessonEvent(row)) return true;
+    var kind = String(row.eventType || row.type || row.category || '').toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (kind === 'private lesson' || kind === 'privatelesson' || kind === 'private' || kind === 'semi private' || kind === 'semi private lesson') return true;
+    return HQ_PRIVATE_LESSON_TITLE.test(String(row.name || row.title || ''));
+  }
+
+  function hqFillEvents(rows) {
+    return (rows || []).filter(function (row) {
+      return !hqFillIsPrivateLesson(row);
+    }).slice().sort(function (a, b) {
+      var startA = String((a && (a.startsOn || a.date)) || '');
+      var startB = String((b && (b.startsOn || b.date)) || '');
+      if (startA !== startB) return startA.localeCompare(startB);
+      return String((a && (a.name || a.title)) || '').localeCompare(String((b && (b.name || b.title)) || ''));
+    });
+  }
+
   function listedEvents() {
     var filter = ui.eventFilter === 'portal' ? 'portal' : (ui.eventFilter === 'school' ? 'school' : 'all');
     return rules.filterStudioEvents(catalogEvents(), filter, schoolId()).filter(function (row) {
@@ -6165,7 +6187,7 @@
       return inView(row.locationId) && (!row.date || row.date >= store.today);
     }).sort(function (a, b) {
       return String(a.date + a.time).localeCompare(String(b.date + b.time));
-    }).slice(0, 6).map(function (row) {
+    }).map(function (row) {
       var cap = Number(row.capacity) || 0;
       var reg = Number(row.registered) || 0;
       return {
@@ -6776,7 +6798,8 @@
     var slots = summary.classesToday || [];
     var teaching = teachingTodayHtml(slots);
 
-    var events = summary.upcomingEvents || [];
+    var fillEvents = hqFillEvents(summary.upcomingEvents || []);
+    var events = fillEvents.slice(0, HQ_FILL_LIMIT);
     var eventRows = events.length ? events.map(function (ev) {
       var pct = ev.fill == null ? null : Math.round(ev.fill * 100);
       var cap = ev.capacity ? (ev.registered + ' / ' + ev.capacity) : (ev.registered + ' registered');
@@ -6785,11 +6808,14 @@
       return '<div class="card ev-row"><div class="split"><strong>' + esc(ev.name) + '</strong><span class="badge">' + esc(rules.eventTypeLabel(ev.eventType)) + '</span></div>' +
         '<span class="meta">' + esc((ev.startsOn ? rules.prettyDate(ev.startsOn) + ' · ' : '') + uiLib.school(ev.locationId).name) + '</span>' + fillBar + '</div>';
     }).join('') : '<p class="quiet">No upcoming events in this scope.</p>';
+    var eventMore = fillEvents.length > HQ_FILL_LIMIT
+      ? '<p class="ev-fill-more-wrap"><a class="ev-fill-more" href="#events">View all events</a></p>'
+      : '';
 
     return '<section class="hq-home" aria-label="Today at a glance">' +
       '<div class="teach-wrap"><h3 class="hq-sub">Teaching today</h3>' + teaching + '</div>' +
       birthdaysInClassHtml(summary) +
-      '<h3 class="hq-sub">Upcoming events · fill</h3><div class="ev-list">' + eventRows + '</div>' +
+      '<h3 class="hq-sub">Upcoming events · fill</h3><div class="ev-list">' + eventRows + '</div>' + eventMore +
       '</section>';
   }
 
