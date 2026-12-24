@@ -720,6 +720,7 @@
         uiLib.toast(ui.toast);
       return;
     }
+    var pmTyped = ui.pmSheet ? readPaymentFields() : null;
     document.getElementById('app').innerHTML =
       uiLib.header('staff') +
       schoolBar() +
@@ -734,6 +735,7 @@
       (window.CrmMessageCompose ? window.CrmMessageCompose.pickerHtml(composeLinkState()) : '') +
       cmdPalette() +
       (window.CrmStudio ? window.CrmStudio.bubbleHtml(studioCtx()) : '');
+    if (pmTyped) restorePaymentFields(pmTyped);
     document.querySelectorAll('.roster-select-page').forEach(function (box) {
       box.indeterminate = box.getAttribute('data-mixed') === '1';
     });
@@ -2940,13 +2942,22 @@
       '<button type="button" class="chip' + (kind === 'bank' ? ' on' : '') + '" data-act="pm-kind" data-kind="bank">ACH bank account</button>' +
       '</div>' +
       (missingKey
-        ? '<p class="note">' + esc(accept.message || 'This school does not have a public Accept.js Client Key yet. An admin adds it on merchant_accounts.client_key. The Transaction Key stays in Worker secrets.') + '</p>'
-        : fields) +
+        ? '<p class="note">' + esc(accept.message || 'The card form could not be loaded. Close this and try again.') + '</p>'
+        : (accept.loaded ? fields : '<p class="quiet" role="status">Loading the secure form.</p>')) +
       '<label class="pm-default"><input type="checkbox" id="pm-set-default"' + (sheet.setAsDefault !== false ? ' checked' : '') + '> Set as default</label>' +
       (sheet.error ? '<p class="bad">' + esc(sheet.error) + '</p>' : '') +
-      '<div class="pipe-actions"><button type="button" class="big primary" data-act="pm-sheet-save"' + (ui.payBusy || missingKey ? ' disabled' : '') + '>' + (ui.payBusy ? 'Saving…' : 'Save payment method') + '</button>' +
+      '<div class="pipe-actions"><button type="button" class="big primary" data-act="pm-sheet-save"' + (ui.payBusy || !accept.clientKeyConfigured ? ' disabled' : '') + '>' + (ui.payBusy ? 'Saving…' : 'Save payment method') + '</button>' +
       '<button type="button" class="ghost" data-act="pm-sheet-close">Cancel</button></div>' +
       '</div></div>';
+  }
+  /** Accept.js loads a second script. Until that one is in, its dispatchData only returns an error. */
+  function whenAcceptReady(stub, resolve, reject) {
+    var tries = 0;
+    (function check() {
+      if (window.Accept && window.Accept.dispatchData !== stub) { resolve(window.Accept); return; }
+      if ((tries += 1) > 100) { reject(new Error('The secure card form did not load. Check the connection and try again.')); return; }
+      setTimeout(check, 100);
+    })();
   }
   function loadAcceptJs(environment) {
     return new Promise(function (resolve, reject) {
@@ -2959,8 +2970,13 @@
       s.id = 'accept-js-staff';
       s.src = src;
       s.charset = 'utf-8';
-      s.onload = function () { if (window.Accept) window.Accept.__lvlupEnv = environment; resolve(window.Accept); };
-      s.onerror = function () { reject(new Error('Accept.js did not load')); };
+      s.onload = function () {
+        whenAcceptReady(window.Accept && window.Accept.dispatchData, function (Accept) {
+          Accept.__lvlupEnv = environment;
+          resolve(Accept);
+        }, reject);
+      };
+      s.onerror = function () { reject(new Error('The secure card form did not load. Check the connection and try again.')); };
       document.head.appendChild(s);
     });
   }
@@ -2983,6 +2999,24 @@
       render();
     });
   }
+  /** Carries what was typed across a redraw, so an error or a refresh does not empty the form. Never saved. */
+  var PM_FIELDS = ['pm-card-pan', 'pm-card-exp', 'pm-card-cvv', 'pm-bank-name', 'pm-bank-routing', 'pm-bank-account', 'pm-bank-type', 'pm-set-default'];
+  function readPaymentFields() {
+    var active = document.activeElement;
+    return { focus: active && PM_FIELDS.indexOf(active.id) >= 0 ? active.id : '', rows: PM_FIELDS.map(function (id) {
+      var el = document.getElementById(id);
+      return el ? [id, el.value, el.checked] : null;
+    }).filter(Boolean) };
+  }
+  function restorePaymentFields(typed) {
+    typed.rows.forEach(function (row) {
+      var el = document.getElementById(row[0]);
+      if (!el) return;
+      if (row[0] === 'pm-set-default') el.checked = row[2]; else el.value = row[1];
+    });
+    var focused = typed.focus && document.getElementById(typed.focus);
+    if (focused) focused.focus();
+  }
   function clearSensitivePaymentFields() {
     ['pm-card-pan', 'pm-card-cvv', 'pm-bank-account', 'pm-bank-routing'].forEach(function (id) {
       var el = document.getElementById(id);
@@ -2996,7 +3030,7 @@
     if (!who) return;
     var accept = sheet.accept || {};
     if (!accept.clientKeyConfigured) {
-      sheet.error = accept.message || 'This school needs a public Accept.js Client Key before a payment method can be saved.';
+      sheet.error = accept.message || 'The card form is still loading.';
       render();
       return;
     }

@@ -212,7 +212,7 @@ export async function handlePaymentMethods(input: {
   if (method === 'GET' && parts.length === 3 && parts[2] === 'accept-config') {
     const memberId = assertUuid(String(input.search?.get('memberId') || '').trim());
     const member = await requireMemberInScope(pool, input.actor, memberId);
-    const config = await loadAcceptPublicConfig(pool, input.env, member.location_id);
+    const config = await loadAcceptPublicConfig(pool, input.env, member.location_id, input.gatewayDeps);
     return {
       status: 200,
       body: {
