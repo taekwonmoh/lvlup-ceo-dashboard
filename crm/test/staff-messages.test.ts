@@ -110,7 +110,7 @@ test('paths match, and the messaging switch covers both', () => {
   assert.equal(capabilityForRoute('POST', reply), 'messaging');
 });
 
-test('a preview sends nothing, names who is held, and never returns a contact', async () => {
+test('a preview sends nothing, names who is held, and shows the number it would use', async () => {
   const r = await call({ channel: 'sms', body: 'Hi {first}', memberIds: [ids.ana, ids.abe, ids.bo, ids.cy, ids.ed] });
   assert.deepEqual(r.body.readyIds, [ids.ana, ids.bo]);
   assert.deepEqual(r.body.held.map((h: any) => [h.name, h.reason]), [
@@ -119,7 +119,10 @@ test('a preview sends nothing, names who is held, and never returns a contact', 
   assert.equal(r.body.sample.text, 'Hi Ana');
   assert.equal(r.body.sent, false);
   assert.equal(r.s.texts.length, 0);
-  assert.doesNotMatch(JSON.stringify(r.body), /@example|5550/);
+  assert.deepEqual(r.body.recipients.map((row: any) => [row.name, row.to]), [
+    ['Ana Alder', [{ address: '+15555550101', name: 'Pat Alder', relation: 'Paying parent', on: true, optedOut: false }]],
+    ['Bo Birch', [{ address: '+15555550102', name: 'Pat Birch', relation: 'Paying parent', on: true, optedOut: false }]],
+  ]);
   assert.equal((await pool.query(`select 1 from outbound_message_log`)).rowCount, 0);
 });
 
@@ -132,6 +135,7 @@ test('a confirmed text goes once per family with its own name; the same sendId n
     ['+15555550101', 'Hi Ana, see you Monday.'], ['+15555550102', 'Hi Bo, see you Monday.'],
   ]);
   assert.deepEqual([r.body.sentCount, r.body.heldCount, r.body.failedCount], [2, 3, 0]);
+  assert.deepEqual(r.body.results.filter((row: any) => row.status === 'sent').map((row: any) => row.to), [['+15555550101'], ['+15555550102']]);
   const again = await call(body, { s });
   assert.equal(s.texts.length, 2);
   assert.deepEqual([again.body.sentCount, again.body.alreadySentCount], [0, 2]);
@@ -238,7 +242,52 @@ test('history lists staff messages by student and leaves other outbound rows out
     method: 'GET', parts: ['v1', 'messages', 'history'], search: new URLSearchParams('limit=200'), actor, body: {}, pool: pool as any, env: {},
   }))!.body as { items: any[] };
   const mine = (await read(who())).items;
-  assert.ok(mine.some(row => row.party === 'Bo Birch' && row.body === 'Hi Bo, see you Monday.' && row.status === 'sent'));
+  assert.ok(mine.some(row => row.party === 'Bo Birch' && row.body === 'Hi Bo, see you Monday.' && row.status === 'sent' && row.to === '+15555550102'));
   assert.doesNotMatch(JSON.stringify(mine), /private link/);
   assert.equal((await read(who('staff', ['verona']))).items.length, 0);
+});
+
+test('a parent in another home gets the message only when ticked on, for the right child', async () => {
+  await family('Fir', { email: 'fir@example.test', phone: '555-555-0106' }, [['fay', 'Fay', 'Fir'], ['gus', 'Gus', 'Fir']]);
+  const add = (memberId: string | null, first: string, phone: string, email: string, on: boolean) => pool.query(
+    `insert into member_contacts (family_id, member_id, kind, first_name, last_name, relationship, phone, email, gets_texts, gets_emails, added_by)
+     values ($1, $2, 'other', $3, 'Fir', 'Dad', $4, $5, $6, $6, 'staff')`, [fam.Fir, memberId, first, phone, email, on]);
+  await add(ids.fay, 'Dana', '+15555550107', 'dana@example.test', true);
+  await add(null, 'Quiet', '+15555550108', 'quiet@example.test', false);
+
+  const plan = (await call({ channel: 'sms', body: 'Hi', memberIds: [ids.fay] })).body.recipients[0].to;
+  assert.deepEqual(plan.map((d: any) => [d.address, d.name, d.on]), [
+    ['+15555550106', 'Pat Fir', true], ['+15555550107', 'Dana Fir', true], ['+15555550108', 'Quiet Fir', false],
+  ]);
+  const both = await call({ channel: 'sms', body: 'Hi', memberIds: [ids.fay], confirm: true });
+  assert.deepEqual(both.s.texts.map(t => t.to), ['+15555550106', '+15555550107']);
+  // Dana is on file for Fay only.
+  const gus = await call({ channel: 'email', subject: 'Hi', body: 'Hi', memberIds: [ids.gus], confirm: true });
+  assert.deepEqual(gus.s.emails.map(m => m.to), ['fir@example.test']);
+});
+
+test('ticked destinations narrow a send and can never add an address that is not on file', async () => {
+  const only = await call({ channel: 'sms', body: 'Hi', memberIds: [ids.fay], to: ['+15555550107', '+15555559999'], confirm: true });
+  assert.deepEqual(only.s.texts.map(t => t.to), ['+15555550107']);
+  // A number that is normally off still works when staff pick it.
+  const picked = await call({ channel: 'sms', body: 'Hi', memberIds: [ids.fay], to: ['+15555550108'], confirm: true });
+  assert.deepEqual(picked.s.texts.map(t => t.to), ['+15555550108']);
+  const stranger = await call({ channel: 'sms', body: 'Hi', memberIds: [ids.fay], to: ['+15555559999'], confirm: true });
+  assert.equal(stranger.s.texts.length, 0);
+  assert.equal(stranger.body.heldCount, 1);
+  await assert.rejects(call({ channel: 'sms', body: 'Hi', memberIds: [ids.fay], to: 'x' }), refuses('bad_to', 400));
+  const optedOut = await call({ channel: 'sms', body: 'Hi', memberIds: [ids.ed], to: ['+15555550105'], confirm: true });
+  assert.equal(optedOut.s.texts.length, 0);
+});
+
+test('staff see where a thread reply goes; the family copy of the thread does not include it', async () => {
+  const id = await thread('Fir', ids.fay);
+  const read = async (actor: Actor) => (await handleComms({
+    method: 'GET', parts: ['v1', 'messages', 'threads', id], search: new URLSearchParams(), actor, body: {}, pool: pool as any, env: {},
+  }))!.body as Record<string, any>;
+  assert.deepEqual((await read(who())).destinations.sms.map((d: any) => d.address), ['+15555550106', '+15555550107']);
+  const parent = { ...who(), role: 'guardian', platformRole: 'family', locationIds: [], familyIds: [fam.Fir] } as Actor;
+  assert.equal('destinations' in await read(parent), false);
+  const sent = await call({ channel: 'sms', body: 'Yes' }, { parts: ['v1', 'messages', 'threads', id, 'reply'] });
+  assert.deepEqual(sent.body.to, ['+15555550106', '+15555550107']);
 });

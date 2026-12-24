@@ -59,6 +59,8 @@
       var guardians = (pack.family.guardians || []).map(function (row) {
         return '<div class="card"><strong>' + text(row.firstName) + ' ' + text(row.lastName) + '</strong><div class="meta">' + text(row.role || 'guardian') + '</div></div>';
       }).join('');
+      // The student info panel already lists parents with their phone and email.
+      if (pack.profile) guardians = '';
       if (!members && !guardians) return '<h2>Family</h2><p class="quiet">No family links on file.</p>';
       return '<h2>Family</h2>' + guardians + members;
     },

@@ -56,6 +56,8 @@ export type OutboundRequest = {
   /** Marketing mail also requires a live opt-in. Transactional does not. */
   marketing?: boolean;
   marketingOptIn?: boolean;
+  /** Keep the destination on the sent row. Staff-written messages show it in History. */
+  recordRecipient?: boolean;
   now?: Date;
 };
 
@@ -363,6 +365,7 @@ export async function deliverOutbound(
       providerMessageId,
       preview,
       originalMasked: plan.originalMasked,
+      payload: req.recordRecipient && !plan.originalMasked ? { to } : null,
     }));
     if (!ok) return result(req, 'sent', 'log_unavailable', providerMessageId);
     return result(req, 'sent', null, providerMessageId);

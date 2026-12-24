@@ -1,5 +1,6 @@
 /* Live staff email and texts. Review first, then send in small batches.
- * The browser sends member ids. The API looks up contacts, opt-outs, and names. */
+ * The browser sends member ids. The API looks up contacts, opt-outs, and names, and
+ * returns every phone or email it would use. Staff can untick any of them. */
 (function (root) {
   var HELD = {
     no_contact: 'No email on file',
@@ -29,15 +30,43 @@
   /** One id per message text, so retrying the same draft cannot reach a family twice. */
   function draftKey(draft) { return JSON.stringify([draft.channel, draft.subject || '', draft.body]); }
 
-  function payload(draft, sendId, memberIds, confirm) {
+  function show(address) { return root.CrmMemberInfo ? root.CrmMemberInfo.address(address) : address; }
+
+  /** Recipients with at least one ticked destination. An older API sends no recipient list. */
+  function chosen(plan) {
+    return (plan.recipients || []).filter(function (row) { return row.to.some(function (d) { return d.on; }); });
+  }
+
+  function readyIds(plan) {
+    return plan.recipients ? chosen(plan).map(function (row) { return row.memberId; }) : plan.readyIds;
+  }
+
+  /** The ticked destinations for one batch. The API sends to these and nothing else. */
+  function ticked(plan, memberIds) {
+    var out = [];
+    chosen(plan).forEach(function (row) {
+      if (memberIds.indexOf(row.memberId) >= 0) row.to.forEach(function (d) { if (d.on) out.push(d.address); });
+    });
+    return out;
+  }
+
+  function toggle(plan, memberId, address) {
+    (plan.recipients || []).forEach(function (row) {
+      if (row.memberId === memberId) row.to.forEach(function (d) { if (d.address === address && !d.optedOut) { d.on = !d.on; d.unticked = !d.on; } });
+    });
+  }
+
+  function payload(draft, sendId, memberIds, confirm, to) {
     var body = { channel: draft.channel, body: draft.body, sendId: sendId, memberIds: memberIds };
     if (draft.channel === 'email') body.subject = draft.subject;
     if (confirm) body.confirm = true;
+    if (to) body.to = to;
     return body;
   }
 
-  function review(api, draft, sendId, memberIds) {
-    return api('/v1/messages/send', { method: 'POST', body: payload(draft, sendId, memberIds, false) }).then(function (res) {
+  /** `only` limits the message to one phone or email that is on file. */
+  function review(api, draft, sendId, memberIds, only) {
+    return api('/v1/messages/send', { method: 'POST', body: payload(draft, sendId, memberIds, false, only ? [only] : null) }).then(function (res) {
       if (res.ok && res.body && Array.isArray(res.body.readyIds)) return { ok: true, plan: res.body };
       return { ok: false, message: errorText(res) + ' Nothing was sent.' };
     });
@@ -45,19 +74,20 @@
 
   /** Send in order. Stops at the first batch the API refuses or does not answer. */
   function send(api, draft, sendId, plan, onProgress) {
-    var ids = plan.readyIds.slice();
+    var ids = readyIds(plan).slice();
     var total = ids.length;
-    var out = { total: total, done: 0, failedIds: [], leftIds: [], message: '' };
+    var out = { total: total, done: 0, failedIds: [], leftIds: [], sentTo: [], message: '' };
     function next() {
       if (!ids.length) return Promise.resolve(out);
       var batch = ids.slice(0, plan.batchSize || 20);
-      return api('/v1/messages/send', { method: 'POST', body: payload(draft, sendId, batch, true) }).then(function (res) {
+      return api('/v1/messages/send', { method: 'POST', body: payload(draft, sendId, batch, true, plan.recipients ? ticked(plan, batch) : null) }).then(function (res) {
         if (!res.ok || !res.body || !Array.isArray(res.body.results)) {
           out.leftIds = ids;
           out.message = errorText(res);
           return out;
         }
         res.body.results.forEach(function (row) {
+          (row.to || []).forEach(function (address) { if (out.sentTo.indexOf(address) < 0) out.sentTo.push(address); });
           if (row.status === 'sent' || row.status === 'already_sent') out.done += 1;
           else out.failedIds.push(row.memberId);
         });
@@ -72,6 +102,8 @@
   function resultText(out, channel) {
     var verb = channel === 'sms' ? 'Texted ' : 'Emailed ';
     var text = verb + plural(out.done, 'family', 'families') + '.';
+    if (out.sentTo.length && out.sentTo.length <= 3) text += ' Went to ' + out.sentTo.map(show).join(', ') + '.';
+    else if (out.sentTo.length) text += ' History lists all ' + out.sentTo.length + (channel === 'sms' ? ' numbers.' : ' addresses.');
     if (out.failedIds.length) text += ' ' + out.failedIds.length + ' did not go through and stay in the list.';
     if (out.leftIds.length) {
       text += ' Stopped with ' + out.leftIds.length + ' left. ' + out.message + ' Review and send again to finish. Nobody gets it twice.';
@@ -91,20 +123,40 @@
     }).join('');
   }
 
+  /** Who gets it, with the exact phone or email. Long lists fold and show ticked ones only. */
+  function recipientsHtml(esc, state) {
+    var plan = state.plan;
+    var rows = plan.recipients || [];
+    if (!rows.length) return '';
+    var long = rows.length > 10;
+    var count = 0;
+    var list = rows.map(function (row) {
+      return '<li><strong>' + esc(row.name) + '</strong>' + row.to.map(function (d) {
+        if (d.on) count += 1;
+        if (long && !d.on && !d.unticked) return '';
+        return '<button type="button" class="msg-to" role="checkbox" aria-checked="' + (d.on ? 'true' : 'false') + '" data-act="msg-to" data-id="' + esc(row.memberId) + '" data-to="' + esc(d.address) + '"' + (state.busy || d.optedOut ? ' disabled' : '') + '>' +
+          '<span class="box" aria-hidden="true"></span><span><span class="msg-to-address">' + esc(show(d.address)) + '</span><span class="meta">' + esc([d.name, d.relation, d.optedOut ? 'opted out' : ''].filter(Boolean).join(' · ')) + '</span></span></button>';
+      }).join('') + '</li>';
+    }).join('');
+    var label = plan.channel === 'sms' ? plural(count, 'phone number', 'phone numbers') : plural(count, 'email address', 'email addresses');
+    if (!long) return '<div class="msg-recipients"><p class="meta">Going to ' + label + '. Untick any you don’t want.</p><ul>' + list + '</ul></div>';
+    return '<details class="msg-recipients"' + (state.listOpen ? ' open' : '') + '><summary data-act="msg-to-list">See all ' + label + '</summary><ul>' + list + '</ul></details>';
+  }
+
   function reviewHtml(esc, state) {
     var plan = state.plan;
-    var n = plan.readyIds.length;
+    var n = readyIds(plan).length;
     var verb = plan.channel === 'sms' ? 'Text' : 'Email';
     var blocked = '';
     if (!plan.deliveryOn) blocked = verb + ' delivery is off on the live CRM.';
     else if (plan.testMode) blocked = 'The live CRM is in test mode, so families cannot be reached.';
     else if (plan.quietHours) blocked = 'It is quiet hours, so texts cannot go out right now. Try again in the morning, or switch to email.';
-    else if (!n) blocked = 'Nobody in this list can get this message.';
+    else if (!n) blocked = plan.recipients && plan.recipients.length ? 'Tick at least one phone or email.' : 'Nobody in this list can get this message.';
     return '<div class="msg-review" role="group" aria-label="Review before sending">' +
       '<h3>' + verb + ' ' + plural(n, 'family', 'families') + '?</h3>' +
       (plan.sample ? '<div class="compose-preview"><strong>As ' + esc(plan.sample.name) + '’s family will see it</strong>' +
         (plan.sample.subject ? '<p class="meta">Subject: ' + esc(plan.sample.subject) + '</p>' : '') + '<p>' + esc(plan.sample.text) + '</p></div>' : '') +
-      heldHtml(esc, plan) +
+      recipientsHtml(esc, state) + heldHtml(esc, plan) +
       (blocked ? '<p class="compose-warn">' + esc(blocked) + '</p>' : '') +
       (blocked ? '' : '<button type="button" class="big primary" data-act="msg-send-confirm"' + (state.busy ? ' disabled' : '') + '>' +
         esc(state.busy ? 'Sending… ' + state.done + ' of ' + n : 'Send now to ' + plural(n, 'family', 'families')) + '</button>') +
@@ -113,6 +165,6 @@
 
   root.CrmMessageSend = {
     newId: newId, draftKey: draftKey, errorText: errorText, review: review, send: send,
-    resultText: resultText, reviewHtml: reviewHtml,
+    resultText: resultText, reviewHtml: reviewHtml, toggle: toggle, show: show,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

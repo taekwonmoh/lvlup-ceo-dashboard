@@ -301,7 +301,7 @@ export async function applyRealProfileEdit(input: {
       }
       if (hasContacts && contacts) {
         // Replace this member's emergency contacts.
-        await tx.query(`delete from member_contacts where member_id = $1`, [memberId]);
+        await tx.query(`delete from member_contacts where member_id = $1 and added_by is null`, [memberId]);
         for (let i = 0; i < contacts.length; i++) {
           const c = contacts[i];
           await tx.query(
