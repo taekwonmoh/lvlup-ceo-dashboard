@@ -154,6 +154,8 @@ export function healthBody(env: CrmWorkerEnv, db: DbStatus) {
     configuredAutomationDelivery: env.AUTOMATION_DELIVERY_ENABLED || '0',
     emailDelivery: env.EMAIL_DELIVERY_ENABLED === '1' ? '1' : '0',
     smsDelivery: env.SMS_DELIVERY_ENABLED === '1' ? '1' : '0',
+    /** This build has the staff compose and reply routes. Not a flag. */
+    staffMessages: '1',
     paymentReceipts: env.PAYMENT_RECEIPTS_ENABLED === '1' ? '1' : '0',
     paymentDeclineNotices: env.PAYMENT_DECLINE_NOTICES_ENABLED === '1' ? '1' : '0',
     paymentDeclineSms: env.PAYMENT_DECLINE_SMS_ENABLED === '1' ? '1' : '0',
