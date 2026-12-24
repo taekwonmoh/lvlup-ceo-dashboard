@@ -152,6 +152,8 @@ import {
   isGrokAtaCallbackPath,
   isGrokAtaStaffPath,
 } from '../../src/grok-ata.ts';
+import { handleConversations, isConversationPath } from '../../src/conversations.ts';
+import { handleEmailInbound, isEmailInboundPath, type SvixHeaders } from '../../src/email-inbound.ts';
 import { handleTwilioInbound, isTwilioInboundPath } from '../../src/sms-inbound.ts';
 import { handleUnsubscribe, isUnsubscribePath } from '../../src/unsubscribe.ts';
 import type { SqlPool } from '../../src/query.ts';
@@ -500,6 +502,9 @@ export type CrmRuntimeEnv = {
    *  without TWILIO_AUTH_TOKEN (reused as the X-Twilio-Signature key). The optional
    *  signing-URL override pins the exact URL Twilio signs behind a proxy. */
   TWILIO_INBOUND_WEBHOOK_URL?: string;
+  /** Incoming email from Resend. The route is disabled (404) until both are set. */
+  RESEND_WEBHOOK_SECRET?: string;
+  INBOUND_EMAIL_DOMAIN?: string;
   /** Email one-click unsubscribe (List-Unsubscribe). Non-secret config: the public
    *  https origin for the one-click URL and the mailto fallback address. The token
    *  is signed with CRM_TOKEN_SECRET. */
@@ -636,6 +641,8 @@ export async function dispatchCrm(input: {
   anetSignature?: string;
   /** Raw `X-Twilio-Signature` header for the inbound Twilio SMS webhook. */
   twilioSignature?: string;
+  /** Signature headers for incoming email from Resend. */
+  svix?: SvixHeaders;
   /** Raw `X-Grok-Signature` header for the inbound Grok social-edit and Grok/ATA status callbacks. */
   grokSignature?: string;
   /** Raw `X-Hub-Signature-256` header for the inbound Facebook Lead Ads webhook. */
@@ -799,6 +806,16 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
       });
       if (inbound) return inbound;
+    }
+    // Incoming email from Resend: public to the user-auth layer but signature-gated,
+    // disabled (404) until its settings exist. Verified over the exact raw body.
+    if (isEmailInboundPath(method, parts)) {
+      return await handleEmailInbound({
+        rawBody: await readBody(),
+        headers: input.svix || {},
+        env,
+        pool: pool as unknown as SqlPool,
+      });
     }
     // Inbound Grok social-edit callback: public to the user-auth layer but
     // HMAC-gated, disabled (404) without SOCIAL_GROK_SIGNING_KEY. Verified over the
@@ -1147,6 +1164,18 @@ export async function dispatchCrm(input: {
         parts,
         actor,
         body: await readJson(),
+        env,
+        pool: pool as unknown as SqlPool,
+      });
+    }
+    // Two-way texts and emails, one conversation per phone or email.
+    if (isConversationPath(method, parts)) {
+      return await handleConversations({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
         env,
         pool: pool as unknown as SqlPool,
       });

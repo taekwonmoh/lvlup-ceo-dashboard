@@ -299,6 +299,11 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       contentType: request.headers.get('content-type') || '',
       anetSignature: request.headers.get('x-anet-signature') || '',
       twilioSignature: request.headers.get('x-twilio-signature') || '',
+      svix: {
+        id: request.headers.get('svix-id') || '',
+        timestamp: request.headers.get('svix-timestamp') || '',
+        signature: request.headers.get('svix-signature') || '',
+      },
       grokSignature: request.headers.get('x-grok-signature') || '',
       fbSignature: request.headers.get('x-hub-signature-256') || '',
       // Client IP (Cloudflare sets cf-connecting-ip) for rate-limiting the public endpoints.

@@ -1,0 +1,119 @@
+/**
+ * Incoming email from Resend: POST /v1/webhooks/resend-inbound.
+ *
+ * Off (404) until both settings exist:
+ *   RESEND_WEBHOOK_SECRET  signing secret from the Resend webhook page
+ *   INBOUND_EMAIL_DOMAIN   a domain whose mail Resend receives, such as a reply
+ *                          subdomain. Never the domain the school inboxes use.
+ * Each school receives at <school id>@INBOUND_EMAIL_DOMAIN, and emails we send carry
+ * that address as a second Reply-To beside the school's own inbox, so a reply
+ * reaches both.
+ *
+ * The webhook carries no message text. After the signature check, the text is
+ * fetched from Resend, which needs a full-access API key. A failed fetch answers
+ * 502 so Resend tries again.
+ */
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { recordInbound } from './inbound-match.ts';
+import type { Queryable } from './message-suppressions.ts';
+import { inboundEmailDomain, schoolForInboundEmail } from './school-senders.ts';
+
+export type EmailInboundEnv = { RESEND_WEBHOOK_SECRET?: string; RESEND_API_KEY?: string; INBOUND_EMAIL_DOMAIN?: string };
+export type SvixHeaders = { id?: string; timestamp?: string; signature?: string };
+const TOLERANCE_SECONDS = 300;
+
+export function isEmailInboundPath(method: string, parts: string[]): boolean {
+  return method === 'POST' && parts.length === 3 && parts[0] === 'v1' && parts[1] === 'webhooks' && parts[2] === 'resend-inbound';
+}
+
+export function verifySvix(rawBody: string, headers: SvixHeaders, secret: string, now = Date.now()): boolean {
+  const { id, timestamp, signature } = headers;
+  if (!id || !timestamp || !signature || !secret) return false;
+  if (!(Math.abs(now / 1000 - Number(timestamp)) <= TOLERANCE_SECONDS)) return false;
+  const key = Buffer.from(secret.replace(/^whsec_/, ''), 'base64');
+  const expected = createHmac('sha256', key).update(`${id}.${timestamp}.${rawBody}`, 'utf8').digest();
+  return signature.split(' ').some(entry => {
+    const [version, value] = entry.split(',');
+    const given = Buffer.from(value || '', 'base64');
+    return version === 'v1' && given.length === expected.length && timingSafeEqual(given, expected);
+  });
+}
+
+export function htmlToText(html: string): string {
+  return html
+    .replace(/<(style|script|head|title)\b[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(br|\/p|\/div|\/li|\/tr|\/h[1-6])\b[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#0?39;|&apos;/gi, "'").replace(/&amp;/gi, '&');
+}
+
+/** What the person wrote, without the earlier emails quoted below it. */
+export function newText(text: string): string {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  const cut = lines.findIndex((line, i) =>
+    /^\s*On\b.{5,}\bwrote:\s*$/.test(line)
+    || (/^\s*On\b.{5,}$/.test(line) && /\bwrote:\s*$/.test(lines[i + 1] || ''))
+    || /^\s*-{2,}\s*Original Message\s*-{2,}/i.test(line)
+    || (/^\s*From:\s/.test(line) && /^\s*(Sent|Date):\s/.test(lines[i + 1] || '')));
+  const tidy = (rows: string[]) => rows.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return tidy((cut < 0 ? lines : lines.slice(0, cut)).filter(line => !/^\s*>/.test(line))) || tidy(lines);
+}
+
+const bareAddress = (value: unknown) => {
+  const text = String(value ?? '').trim();
+  return (text.match(/<([^<>]+)>\s*$/)?.[1] || text).trim().toLowerCase();
+};
+const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
+
+export async function handleEmailInbound(input: {
+  rawBody: string;
+  headers: SvixHeaders;
+  env: EmailInboundEnv;
+  pool: Queryable;
+  fetch?: typeof fetch;
+  now?: number;
+}): Promise<{ status: number; body: unknown }> {
+  const { env } = input;
+  if (!env.RESEND_WEBHOOK_SECRET || !inboundEmailDomain(env)) {
+    return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
+  }
+  if (!verifySvix(input.rawBody, input.headers, env.RESEND_WEBHOOK_SECRET, input.now)) {
+    return { status: 401, body: { error: { code: 'bad_signature', message: 'Invalid webhook signature.' } } };
+  }
+  let event: { type?: string; data?: Record<string, unknown> } | null = null;
+  try { event = JSON.parse(input.rawBody); } catch { /* handled as an ignored event below */ }
+  const data = event?.data || {};
+  const id = String(data.email_id || '');
+  const school = [...list(data.received_for), ...list(data.to), ...list(data.cc), ...list(data.bcc)]
+    .map(address => schoolForInboundEmail(env, bareAddress(address))).find(Boolean) || null;
+  const ignored = { status: 200, body: { received: false } };
+  // Mail for any other address on the domain is not ours to file.
+  if (event?.type !== 'email.received' || !/^[A-Za-z0-9-]{1,80}$/.test(id) || !school) return ignored;
+
+  const retry = { status: 502, body: { error: { code: 'email_fetch_failed', message: 'The email could not be read yet.' } } };
+  let email: Record<string, unknown>;
+  try {
+    const res = await (input.fetch || fetch)(`https://api.resend.com/emails/receiving/${id}`, {
+      headers: { authorization: `Bearer ${(env.RESEND_API_KEY || '').trim()}` },
+    });
+    if (!res.ok) return retry;
+    email = await res.json() as Record<string, unknown>;
+  } catch { return retry; }
+
+  const from = bareAddress(email.from || data.from);
+  if (!from.includes('@')) return ignored;
+  const text = newText(String(email.text || '').trim() || htmlToText(String(email.html || '')));
+  const files = list(email.attachments).length;
+  const note = files ? `[${files} attachment${files === 1 ? '' : 's'}. Open the email in the school inbox to see ${files === 1 ? 'it' : 'them'}.]` : '';
+  await recordInbound(input.pool, {
+    channel: 'email',
+    from,
+    subject: String(email.subject || data.subject || '').trim() || null,
+    // Room for the note, so a long email does not push it out.
+    body: [text.slice(0, 3900), note].filter(Boolean).join('\n\n'),
+    // The Message-ID stays the same when one email arrives twice, by reply and by forward.
+    providerMessageId: String(email.message_id || data.message_id || id).slice(0, 400),
+    schools: [school],
+  });
+  return { status: 200, body: { received: true } };
+}

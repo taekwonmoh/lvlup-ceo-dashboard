@@ -57,7 +57,7 @@ export const STAFF_MESSAGE_KEY = 'staff-message';
 
 const PHONE_TEXT = /\b(?:tel|sms):|(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}/i;
 
-type Channel = 'email' | 'sms';
+export type Channel = 'email' | 'sms';
 /** One phone or email on file. `on` is whether staff messages use it by default. */
 export type Destination = { address: string; name: string; relation: string; on: boolean };
 type Target = { memberId: string; locationId: string; person: MergePerson; options: Destination[] };
@@ -83,7 +83,7 @@ function readChannel(value: unknown): Channel {
   return value;
 }
 
-function readBody(value: unknown, channel: Channel): string {
+export function readBody(value: unknown, channel: Channel): string {
   const text = String(value ?? '').trim();
   const max = channel === 'sms' ? SMS_MAX : EMAIL_MAX;
   if (!text) throw new CrmError(400, 'bad_message', 'Write a message first.');
@@ -99,7 +99,7 @@ function readSubject(value: unknown, channel: Channel): string {
   return text;
 }
 
-function readSendId(value: unknown): string {
+export function readSendId(value: unknown): string {
   const id = String(value ?? '').trim().toLowerCase();
   if (!isUuid(id)) throw new CrmError(400, 'bad_send_id', 'sendId must be a uuid.');
   return id;
@@ -134,7 +134,7 @@ function clock(minutes: number): string {
   return `${hour % 12 || 12}${minute ? ':' + String(minute).padStart(2, '0') : ''} ${hour < 12 ? 'AM' : 'PM'}`;
 }
 
-function assertCanDeliver(env: OutboundEnv, channel: Channel, now: Date): void {
+export function assertCanDeliver(env: OutboundEnv, channel: Channel, now: Date): void {
   if (!channelLive(env, channel)) {
     throw new CrmError(409, 'delivery_off', `${channel === 'sms' ? 'Text' : 'Email'} delivery is off. Nothing was sent.`);
   }
@@ -296,7 +296,7 @@ async function deliverTo(
       memberId: item.target.memberId,
       fields: {},
       renderedOverride: { subject: item.subject, text: item.text, textBody: item.text },
-      recordRecipient: true,
+      recordText: true,
       now,
     }, deps);
     if (result.sent) { sent = true; to.push(address); }
@@ -309,7 +309,7 @@ async function deliverTo(
   return { memberId, status: 'failed', reason, to };
 }
 
-function depsFor(pool: Sql, env: OutboundEnv, override?: OutboundDeps): OutboundDeps {
+export function depsFor(pool: Sql, env: OutboundEnv, override?: OutboundDeps): OutboundDeps {
   return {
     ...(override || noticeDeps(env)),
     log: dbOutboundLog(pool),
@@ -317,7 +317,7 @@ function depsFor(pool: Sql, env: OutboundEnv, override?: OutboundDeps): Outbound
   };
 }
 
-async function audit(pool: Sql, actor: Actor, action: string, entityType: string, entityId: string): Promise<void> {
+export async function audit(pool: Sql, actor: Actor, action: string, entityType: string, entityId: string): Promise<void> {
   await pool.query(
     `insert into audit_log (actor_email, action, entity_type, entity_id) values ($1, $2, $3, $4)`,
     [actor.email, action, entityType, entityId],
@@ -401,7 +401,7 @@ export async function handleStaffMessages(input: Input): Promise<{ status: numbe
   };
 }
 
-const HELD_MESSAGE: Record<HeldReason, string> = {
+export const HELD_MESSAGE: Record<HeldReason, string> = {
   no_contact: 'This family has no contact on file for that channel.',
   opted_out: 'This family opted out of that channel.',
   missing_name: 'A name tag in this reply has no name on file.',

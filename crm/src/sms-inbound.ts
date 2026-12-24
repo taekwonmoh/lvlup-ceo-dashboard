@@ -5,7 +5,8 @@
  * here; a STOP keyword hard-suppresses the sender's number in the unified store
  * (`message-suppressions.ts`), a START keyword lifts it, and HELP is a no-op (the
  * carrier auto-replies for a registered 10DLC campaign). It sends nothing new and
- * holds no card data — it only records consent.
+ * holds no card data. Consent is applied first, then every message is filed for the
+ * message center (`inbound-match.ts`).
  *
  * Posture mirrors the Authorize.net webhook (`authnet-webhook.ts`):
  *   - Disabled unless `TWILIO_AUTH_TOKEN` is set. An unconfigured deploy answers
@@ -23,13 +24,18 @@
  * configured URL and compare constant-time. See `docs/sms-twilio.md`.
  */
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { recordInbound, schoolsOfBrand } from './inbound-match.ts';
 import { suppress, unsuppress, type Queryable } from './message-suppressions.ts';
+import { brandForMessagingService } from './school-senders.ts';
 
 /** Lower-cased header Twilio signs the request with. */
 export const TWILIO_SIGNATURE_HEADER = 'x-twilio-signature';
 
 /** Env this endpoint reads. The auth token alone turns the route on. */
 export type TwilioInboundEnv = {
+  /** Tells which brand's number a text came in on. */
+  TWILIO_MESSAGING_SERVICE_LVLUP?: string;
+  TWILIO_MESSAGING_SERVICE_GONINJA?: string;
   /** Twilio Auth Token. Absent → the route is disabled (404). The signing key. */
   TWILIO_AUTH_TOKEN?: string;
   /**
@@ -51,17 +57,18 @@ const HELP_KEYWORDS = new Set(['HELP', 'INFO']);
 export type InboundKeyword = 'stop' | 'start' | 'help' | 'none';
 
 /**
- * Classify an inbound SMS body into a consent action. Carriers match a keyword
- * case-insensitively; a real STOP message is just the keyword, so we match the
- * trimmed, upper-cased body AND, leniently, its first whitespace-delimited word
- * (people send "STOP please"). Anything else is `none`.
+ * Classify an inbound SMS body into a consent action. Like the carrier, a keyword
+ * counts only when it is the whole message, ignoring case and end punctuation.
+ * Families write to us now, so "Cancel his class today", "Yes, see you then", and
+ * "End of year party?" are ordinary messages. The two words nobody uses by accident,
+ * STOP and UNSUBSCRIBE, still count with a polite word after them ("STOP please").
  */
 export function classifyInboundKeyword(body: unknown): InboundKeyword {
   if (typeof body !== 'string') return 'none';
-  const normalized = body.trim().toUpperCase();
+  const normalized = body.trim().toUpperCase().replace(/[.!]+$/, '').trim();
   if (!normalized) return 'none';
-  const first = normalized.split(/\s+/)[0];
-  const hit = (set: Set<string>) => set.has(normalized) || set.has(first);
+  if (/^(STOP|UNSUBSCRIBE)[\s,]+(PLEASE|NOW|THANKS|THANK YOU|ME|ALL|TEXTING ME|MESSAGING ME|TEXTS|MESSAGES)$/.test(normalized)) return 'stop';
+  const hit = (set: Set<string>) => set.has(normalized);
   if (hit(STOP_KEYWORDS)) return 'stop';
   if (hit(START_KEYWORDS)) return 'start';
   if (hit(HELP_KEYWORDS)) return 'help';
@@ -118,25 +125,6 @@ export function verifyTwilioSignature(
 
 /** Empty TwiML — an explicit "no app-level reply" (carrier handles STOP replies). */
 export const EMPTY_TWIML = '<?xml version="1.0" encoding="UTF-8"?><Response></Response>';
-
-/**
- * Record an inbound SMS in `inbound_messages` (the "received" half of the messaging
- * history). Best-effort and additive: it runs AFTER the signature check and consent
- * handling, is wrapped by the caller so a write failure (including the table not yet
- * existing) never blocks the carrier reply, and holds leak-safe columns only. The body
- * is bounded to the column's length; the keyword is the consent classification so a
- * STOP reply still shows in history as what it was.
- */
-export async function recordInboundSms(
-  pool: Queryable,
-  message: { from: string; body: string; providerMessageId: string | null; keyword: InboundKeyword },
-): Promise<void> {
-  await pool.query(
-    `insert into inbound_messages (channel, from_address, body, provider_message_id, keyword)
-     values ('sms', $1, $2, $3, $4)`,
-    [message.from, String(message.body || '').slice(0, 4000), message.providerMessageId, message.keyword],
-  );
-}
 
 export type InboundResponse = { status: number; body: unknown; text?: string; contentType?: string };
 
@@ -195,17 +183,21 @@ export async function handleTwilioInbound(input: {
     // HELP / none: no consent-state change. The carrier auto-replies to HELP for a
     // registered 10DLC campaign, so we intentionally do not send our own reply.
 
-    // Record the inbound message for the history view. Best-effort: a write failure
-    // (or a missing table on an un-migrated deploy) must never stop the carrier reply.
+    // File it for the message center. Consent is already applied. If this fails, say
+    // so: a 500 shows in Twilio's error log, where a silent 200 would lose the text.
+    const files = Number(params.NumMedia) || 0;
+    const brand = brandForMessagingService(input.env, params.MessagingServiceSid || '');
     try {
-      await recordInboundSms(input.pool, {
+      await recordInbound(input.pool, {
+        channel: 'sms',
         from,
-        body: params.Body || '',
+        body: [params.Body || '', files ? `[${files} photo${files === 1 ? '' : 's'} or file${files === 1 ? '' : 's'}. Open Twilio to see ${files === 1 ? 'it' : 'them'}.]` : ''].filter(Boolean).join('\n\n'),
         providerMessageId: params.MessageSid || params.SmsSid || null,
         keyword: action,
+        schools: brand ? schoolsOfBrand(brand) : [],
       });
     } catch {
-      // Swallow: consent was already applied and the webhook still acks below.
+      return { status: 500, body: { error: { code: 'not_recorded', message: 'The message could not be saved.' } } };
     }
   }
 

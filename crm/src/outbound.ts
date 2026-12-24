@@ -14,7 +14,7 @@ import { CrmError } from './errors.ts';
 import { sendEmail, isValidEmail, isValidFromAddress, type EmailSender } from './email-send.ts';
 import { sendSms, isValidE164, type SmsSender } from './sms-send.ts';
 import { deliveryRestricted, planDelivery, type DeliveryGuardEnv } from './parked-access.ts';
-import { emailFromForSchool, emailReplyToForSchool, schoolSender, smsIdentityForSchool } from './school-senders.ts';
+import { emailFromForSchool, emailReplyTargets, schoolSender, smsIdentityForSchool } from './school-senders.ts';
 import {
   previewForLog,
   renderOutbound,
@@ -56,8 +56,11 @@ export type OutboundRequest = {
   /** Marketing mail also requires a live opt-in. Transactional does not. */
   marketing?: boolean;
   marketingOptIn?: boolean;
-  /** Keep the destination on the sent row. Staff-written messages show it in History. */
-  recordRecipient?: boolean;
+  /**
+   * Keep the full subject and text on the log row, for the message center. Staff-written
+   * messages only: a system message can carry a private link.
+   */
+  recordText?: boolean;
   now?: Date;
 };
 
@@ -334,6 +337,11 @@ export async function deliverOutbound(
     return result(req, 'failed', reason);
   }
   const preview = previewForLog(req.kind, rendered, req.channel);
+  // Where it went, for the message center. Never for a sign-in code or a redirected test.
+  const record = req.kind === 'staff_2fa' || plan.originalMasked ? null : {
+    to,
+    ...(req.recordText ? { text: req.channel === 'sms' ? rendered.textBody : rendered.text, ...(rendered.subject && req.channel === 'email' ? { subject: rendered.subject } : {}) } : {}),
+  };
   const now = req.now || new Date();
   const smsSid = req.channel === 'sms' ? smsIdentityForSchool(env, req.locationId).messagingServiceSid : '';
   if (req.channel === 'sms' && !smsSid) {
@@ -365,7 +373,7 @@ export async function deliverOutbound(
       providerMessageId,
       preview,
       originalMasked: plan.originalMasked,
-      payload: req.recordRecipient && !plan.originalMasked ? { to } : null,
+      payload: record,
     }));
     if (!ok) return result(req, 'sent', 'log_unavailable', providerMessageId);
     return result(req, 'sent', null, providerMessageId);
@@ -378,7 +386,7 @@ export async function deliverOutbound(
       await writeLog(deps.log, baseEntry(req, status, logged, { preview, originalMasked: plan.originalMasked }));
       return result(req, status, logged);
     }
-    await writeLog(deps.log, baseEntry(req, 'failed', reason, { preview }));
+    await writeLog(deps.log, baseEntry(req, 'failed', reason, { preview, payload: record }));
     return result(req, 'failed', reason);
   }
 }
@@ -399,14 +407,14 @@ async function putOnWire(
   if (req.channel === 'email') {
     if (!deps.emailSender) throw new CrmError(500, 'email_sender_unavailable', 'No email sender is configured.');
     const from = emailFromForSchool(env, req.locationId);
-    const replyTo = emailReplyToForSchool(env, req.locationId);
+    const replyTo = emailReplyTargets(env, req.locationId);
     if (!isValidFromAddress(from)) throw new CrmError(400, 'bad_sender', 'A valid from address is required.');
     const sent = await sendEmail(
       gate,
       {
         to,
         from,
-        ...(replyTo ? { replyTo } : {}),
+        ...(replyTo.length ? { replyTo: replyTo.length === 1 ? replyTo[0] : replyTo } : {}),
         subject: rendered.subject,
         text: rendered.text,
         ...(rendered.html ? { html: rendered.html } : {}),

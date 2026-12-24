@@ -1,0 +1,95 @@
+/**
+ * The message center on the live desk, against a stubbed API. Invented people.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { bootDesk, type Reply } from './live-desk-harness.ts';
+
+const ok = (body: unknown): Reply => ({ status: 200, body });
+const IN = 'in_00000000-0000-4000-8000-000000000001';
+const ROWS = [
+  { id: 'in:1', direction: 'received', channel: 'sms', party: 'Dana Alder', from: '+15555550107', locationId: 'waunakee', conversationId: IN, subjectOrPreview: 'Can we come at 5?', body: 'Can we come at 5?', status: 'received', at: '2026-12-24T18:00:00Z' },
+  { id: 'out:2', direction: 'sent', channel: 'email', party: 'Ana Alder', to: 'pat@example.test', locationId: 'verona', conversationId: null, subjectOrPreview: 'Snow day', body: 'No class <b>tonight</b>.', status: 'failed', at: '2026-12-24T17:00:00Z' },
+];
+const WHO = { id: IN, channel: 'sms', address: '+15555550107', name: 'Dana Alder', relation: 'Dad', memberId: 'm1', student: 'Ana Alder', locationId: 'waunakee', optedOut: false, deliveryOn: true };
+
+function api(opts: { who?: object; history?: Reply; reply?: () => Reply } = {}) {
+  const posts: { path: string; body: any }[] = [];
+  const answer = (path: string, body?: any): Reply => {
+    if (path === '/v1/health') return ok({ staffMessages: '1', smsDelivery: '1', emailDelivery: '1', outboundMode: 'live' });
+    if (path === '/v1/staff/me') return ok({ allSchools: true, email: 's@example.test' });
+    if (path === '/v1/messages/unread') return ok({ count: 2 });
+    if (path === '/v1/messages/history') return opts.history || ok({ items: ROWS, nextBefore: null });
+    if (path === '/v1/messages/conversations') return ok({ conversations: [{ ...WHO, ...opts.who, preview: 'Can we come at 5?', lastFrom: 'them', at: ROWS[0].at, unread: 2 }] });
+    if (body && path.startsWith('/v1/messages/conversations/')) {
+      posts.push({ path, body });
+      return path.endsWith('/reply') && opts.reply ? opts.reply() : ok({ status: 'sent', sent: true });
+    }
+    if (path === '/v1/messages/conversations/' + IN) return ok({ conversation: { ...WHO, ...opts.who }, messages: [{ id: IN, direction: 'received', kind: null, subject: null, body: 'Can we come at 5?', status: 'received', at: ROWS[0].at }] });
+    return ok({});
+  };
+  return { answer, posts, replies: () => posts.filter(row => row.path.endsWith('/reply')) };
+}
+
+test('All messages lists both directions with the person, address, school, and status', async () => {
+  const desk = bootDesk('#messages-history', api().answer);
+  await desk.settle();
+  const html = desk.html();
+  for (const text of ['Dana Alder', '(555) 555-0107', 'Waunakee', 'pat@example.test', 'Verona', 'Failed', 'id="mc-school"']) assert.ok(html.includes(text), text);
+  assert.match(html, /mc-way in">In</);
+  assert.match(html, /mc-way out">Out</);
+  assert.ok(!html.includes('<b>tonight</b>'));
+  assert.match(html, /nav-badge">2</);
+});
+
+test('a failed load says so and never shows sample messages', async () => {
+  const desk = bootDesk('#messages-history', api({ history: { status: 500, body: {} } }).answer);
+  await desk.settle();
+  assert.match(desk.html(), /Messages could not be loaded\./);
+  assert.ok(!desk.html().includes('Riley Chen'));
+});
+
+test('opening a message shows the conversation, marks it read, and replies once to that person', async () => {
+  const net = api();
+  const desk = bootDesk('#messages-history', net.answer);
+  await desk.settle();
+  desk.click('mc-open', { 'data-id': IN });
+  await desk.settle();
+  assert.match(desk.html(), /Dad of Ana Alder/);
+  assert.match(desk.html(), /Goes right away to \(555\) 555-0107 only\./);
+  assert.ok(net.posts.some(row => row.path.endsWith('/read')));
+  desk.fields['staff-draft'] = 'Yes, 5 works.';
+  desk.click('mc-send');
+  desk.click('mc-send');
+  await desk.settle();
+  assert.deepEqual(net.replies().map(row => row.body.body), ['Yes, 5 works.']);
+  assert.match(desk.html(), /Text sent to \(555\) 555-0107\./);
+});
+
+test('a lost answer keeps the draft and retries with the same id', async () => {
+  const net = api({ reply: () => ({ status: 502, body: { error: { message: 'The reply did not send.' } } }) });
+  const desk = bootDesk('#inbox', net.answer);
+  await desk.settle();
+  desk.click('mc-open', { 'data-id': IN });
+  await desk.settle();
+  desk.fields['staff-draft'] = 'Hello there';
+  desk.click('mc-send');
+  await desk.settle();
+  assert.match(desk.html(), /The reply did not send\./);
+  assert.match(desk.html(), />Hello there<\/textarea>/);
+  desk.click('mc-send');
+  await desk.settle();
+  const [first, second] = net.replies();
+  assert.equal(first.body.sendId, second.body.sendId);
+});
+
+test('an opted-out phone has no reply box, and an unmatched sender asks for a school', async () => {
+  for (const [who, expected] of [[{ optedOut: true }, /opted out of texts/], [{ locationId: null, name: null, student: null, memberId: null }, /Which school is this for\?/]] as const) {
+    const desk = bootDesk('#inbox', api({ who }).answer);
+    await desk.settle();
+    desk.click('mc-open', { 'data-id': IN });
+    await desk.settle();
+    assert.match(desk.html(), expected);
+    assert.ok(!desk.html().includes('data-act="mc-send"'));
+  }
+});

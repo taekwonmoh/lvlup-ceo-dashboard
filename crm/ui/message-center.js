@@ -1,0 +1,322 @@
+/* Message center on the live CRM: every text and email, in and out, plus one
+ * conversation per phone or email. A reply goes only to the address that wrote.
+ * Shows live data only. When it cannot load, it says so instead of showing samples. */
+(function (root) {
+  function sendMax(channel) { return channel === 'email' ? 4000 : 480; }
+  /** Any other status means it did not go out. */
+  var STATUS = { failed: 'Failed', deferred: 'Waiting until morning', suppressed: 'Not sent, opted out' };
+
+  function state(ui) {
+    if (!ui.center) {
+      ui.center = {
+        unread: 0, channel: '', dir: '', log: null, logError: '', more: null, moreBusy: false,
+        list: null, listError: '', open: null, busy: false, school: '',
+      };
+    }
+    return ui.center;
+  }
+
+  function kindName(channel) { return channel === 'sms' ? 'Text' : 'Email'; }
+  function show(address) { return root.CrmMemberInfo ? root.CrmMemberInfo.address(address) : String(address || ''); }
+  function failText(res, what) {
+    if (res.offline) return 'The CRM did not answer. ' + what + ' could not be loaded.';
+    return what + ' could not be loaded.';
+  }
+
+  /** Redraw without losing the reply being typed. Another half-typed form is left alone. */
+  function draw(ctx, quiet) {
+    var doc = root.document;
+    var active = doc && doc.activeElement;
+    if (active && active.id === 'staff-draft') {
+      ctx.ui.draft = active.value;
+      ctx.ui.composeFocusId = 'staff-draft';
+      ctx.ui.composeCursor = active.selectionStart;
+    } else if (quiet && active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName || '')) return;
+    ctx.ui.holdScroll = true;
+    ctx.render();
+  }
+
+  function scopeParam(ctx) { return ctx.scope && ctx.scope !== 'all' ? ['locationId=' + encodeURIComponent(ctx.scope)] : []; }
+
+  /* ---- loading ---- */
+
+  function pullLog(ctx, older) {
+    var st = state(ctx.ui);
+    var q = ['limit=50'].concat(scopeParam(ctx));
+    if (st.channel) q.push('channel=' + st.channel);
+    if (st.dir) q.push('direction=' + st.dir);
+    if (older) {
+      if (!st.more || st.moreBusy) return;
+      st.moreBusy = true;
+      q.push('before=' + encodeURIComponent(st.more));
+      draw(ctx);
+    }
+    var key = st.logKey = q.join('&');
+    ctx.api('/v1/messages/history?' + key).then(function (res) {
+      if (st.logKey !== key) return; // a newer filter is loading
+      st.moreBusy = false;
+      if (res.ok && res.body && Array.isArray(res.body.items)) {
+        st.log = older ? (st.log || []).concat(res.body.items) : res.body.items;
+        st.more = res.body.nextBefore || null;
+        st.logError = '';
+      } else st.logError = failText(res, 'Messages');
+      draw(ctx);
+    });
+  }
+
+  function pullList(ctx) {
+    var st = state(ctx.ui);
+    var q = scopeParam(ctx).concat(st.channel ? ['channel=' + st.channel] : []);
+    var key = st.listKey = q.join('&');
+    ctx.api('/v1/messages/conversations' + (key ? '?' + key : '')).then(function (res) {
+      if (st.listKey !== key) return;
+      if (res.ok && res.body && Array.isArray(res.body.conversations)) { st.list = res.body.conversations; st.listError = ''; }
+      else st.listError = failText(res, 'Conversations');
+      draw(ctx);
+    });
+  }
+
+  function pull(ctx) {
+    if (ctx.ui.inboxView === 'history') pullLog(ctx);
+    else if (ctx.ui.inboxView === 'family') pullList(ctx);
+  }
+
+  /** Clears rows that belong to another filter, then loads. */
+  function reload(ctx) {
+    var st = state(ctx.ui);
+    st.log = null; st.more = null; st.moreBusy = false; st.list = null; st.logError = ''; st.listError = '';
+    pull(ctx);
+  }
+
+  /** Unread count for the badge. New mail also refreshes what is on screen. */
+  function poll(ctx) {
+    var st = state(ctx.ui);
+    ctx.api('/v1/messages/unread').then(function (res) {
+      if (!res.ok || !res.body) return;
+      var count = Number(res.body.count) || 0;
+      var changed = count !== st.unread;
+      st.unread = count;
+      if (!changed) return;
+      draw(ctx, true);
+      if (ctx.ui.tab !== 'inbox') return;
+      if (st.open && ctx.ui.inboxView === 'family') loadOpen(ctx, st.open.id);
+      // Older pages already on screen stay put. The next visit starts from the top.
+      else if (!(ctx.ui.inboxView === 'history' && (st.log || []).length > 50)) pull(ctx);
+    });
+  }
+
+  function loadOpen(ctx, id) {
+    var st = state(ctx.ui);
+    var path = '/v1/messages/conversations/' + encodeURIComponent(id);
+    ctx.api(path).then(function (res) {
+      if (!st.open || st.open.id !== id) return;
+      if (!(res.ok && res.body && res.body.conversation)) {
+        // Keep what is already on screen when a refresh fails.
+        if (!st.open.messages) st.open.error = failText(res, 'That conversation');
+        draw(ctx);
+        return;
+      }
+      st.open.who = res.body.conversation;
+      st.open.messages = res.body.messages || [];
+      st.open.error = '';
+      draw(ctx);
+      ctx.api(path + '/read', { method: 'POST', body: {} }).then(function (done) { if (done.ok) poll(ctx); });
+    });
+  }
+
+  function open(ctx, id) {
+    var st = state(ctx.ui);
+    ctx.ui.draft = '';
+    ctx.ui.inboxView = 'family';
+    st.open = { id: id, who: null, messages: null, error: '', sendKey: '', sendId: '' };
+    st.school = '';
+    ctx.render();
+    loadOpen(ctx, id);
+  }
+
+  /* ---- screens ---- */
+
+  function badge(ui) { return ui.center ? ui.center.unread : 0; }
+
+  function filters(ctx, withDirection) {
+    var st = state(ctx.ui);
+    function chips(act, label, current, options) {
+      return '<div class="mc-chips" role="group" aria-label="' + label + '">' + options.map(function (o) {
+        var on = current === o[0];
+        return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="' + act + '" data-val="' + o[0] + '" aria-pressed="' + on + '">' + o[1] + '</button>';
+      }).join('') + '</div>';
+    }
+    return '<div class="mc-filters"><label class="mc-school">School<select id="mc-school">' + ctx.schools.map(function (row) {
+      return '<option value="' + ctx.esc(row.id) + '"' + (row.id === ctx.scope ? ' selected' : '') + '>' + ctx.esc(row.name) + '</option>';
+    }).join('') + '</select></label>' +
+      chips('mc-channel', 'Type', st.channel, [['', 'Texts and emails'], ['sms', 'Texts'], ['email', 'Emails']]) +
+      (withDirection ? chips('mc-dir', 'Direction', st.dir, [['', 'In and out'], ['received', 'In'], ['sent', 'Out']]) : '') + '</div>';
+  }
+
+  function errorCard(ctx, text) {
+    return '<div class="card"><p>' + ctx.esc(text) + '</p><button type="button" class="big" data-act="mc-retry">Try again</button></div>';
+  }
+
+  function where(ctx, id) { return id ? ctx.school(id) : 'No school yet'; }
+
+  function logRow(ctx, it) {
+    var esc = ctx.esc;
+    var received = it.direction === 'received';
+    var address = received ? it.from : it.to;
+    var name = it.party && it.party !== address ? it.party : '';
+    var title = name || (address ? show(address) : (received ? 'Unknown sender' : 'Recipient not recorded'));
+    var note = received || it.status === 'sent' || it.status === 'delivered' ? '' : (STATUS[it.status] || 'Not sent');
+    var text = it.body && it.subjectOrPreview && it.body.indexOf(it.subjectOrPreview.slice(0, 60)) !== 0 && it.channel === 'email'
+      ? '<strong>' + esc(it.subjectOrPreview) + '</strong> ' + esc(it.body) : esc(it.body || it.subjectOrPreview || '');
+    var inside = '<span class="mc-row-top"><span class="mc-way ' + (received ? 'in' : 'out') + '">' + (received ? 'In' : 'Out') + '</span><strong>' + esc(title) + '</strong><span class="meta">' + esc(ctx.when(it.at)) + '</span></span>' +
+      '<span class="mc-row-text">' + text + '</span>' +
+      '<span class="meta">' + esc([kindName(it.channel), name && address ? show(address) : '', where(ctx, it.locationId)].filter(Boolean).join(' · ')) +
+      (note ? ' · <span class="mc-bad">' + esc(note) + '</span>' : '') + '</span>';
+    return it.conversationId
+      ? '<button type="button" class="mc-row" data-act="mc-open" data-id="' + esc(it.conversationId) + '">' + inside + '</button>'
+      : '<div class="mc-row">' + inside + '</div>';
+  }
+
+  function logHtml(ctx) {
+    var st = state(ctx.ui);
+    var filtered = st.channel || st.dir || (ctx.scope && ctx.scope !== 'all');
+    var body;
+    if (st.logError && !st.log) body = errorCard(ctx, st.logError);
+    else if (!st.log) body = '<p class="quiet">Loading messages.</p>';
+    else if (!st.log.length) body = '<div class="card"><p class="meta">' + (filtered ? 'No messages match these filters.' : 'No messages yet. Texts and emails show here as they go out and come in.') + '</p></div>';
+    else {
+      body = '<div class="mc-list">' + st.log.map(function (it) { return logRow(ctx, it); }).join('') + '</div>' +
+        (st.logError ? '<p class="compose-warn">' + ctx.esc(st.logError) + '</p>' : '') +
+        (st.more ? '<button type="button" class="big" data-act="mc-older"' + (st.moreBusy ? ' disabled' : '') + '>' + (st.moreBusy ? 'Loading…' : 'Load older messages') + '</button>' : '');
+    }
+    return filters(ctx, true) + body;
+  }
+
+  function listHtml(ctx) {
+    var st = state(ctx.ui);
+    var esc = ctx.esc;
+    if (st.open) return openHtml(ctx);
+    var body;
+    if (st.listError && !st.list) body = errorCard(ctx, st.listError);
+    else if (!st.list) body = '<p class="quiet">Loading conversations.</p>';
+    else if (!st.list.length) {
+      body = '<div class="card"><p class="meta">' + (st.channel || (ctx.scope && ctx.scope !== 'all') ? 'No conversations match these filters.' : 'No one has written yet. When a family texts back, the conversation shows here.') + '</p></div>';
+    } else {
+      body = '<div class="mc-list">' + st.list.map(function (row) {
+        return '<button type="button" class="mc-row' + (row.unread ? ' unread' : '') + '" data-act="mc-open" data-id="' + esc(row.id) + '">' +
+          '<span class="mc-row-top"><strong>' + esc(row.name || show(row.address)) + '</strong>' + (row.unread ? '<span class="nav-badge" aria-label="' + row.unread + ' new">' + row.unread + '</span>' : '') +
+          '<span class="meta">' + esc(ctx.when(row.at)) + '</span></span>' +
+          '<span class="mc-row-text">' + (row.lastFrom === 'us' ? 'You: ' : '') + esc(row.preview) + '</span>' +
+          '<span class="meta">' + esc([kindName(row.channel), about(row), where(ctx, row.locationId)].filter(Boolean).join(' · ')) + '</span></button>';
+      }).join('') + '</div>';
+    }
+    return filters(ctx, false) + body;
+  }
+
+  /** "Mom of Ana Alder", or just the student when the student wrote. */
+  function about(who) {
+    if (!who.student) return who.name ? '' : 'Not on file';
+    return who.relation === 'Student' ? 'Student' : (who.relation || 'Parent') + ' of ' + who.student;
+  }
+
+  function bubble(ctx, msg, channel) {
+    var esc = ctx.esc;
+    var ours = msg.direction === 'sent';
+    var note = ours && msg.status !== 'sent' && msg.status !== 'delivered' ? (STATUS[msg.status] || 'Not sent') : '';
+    var text = msg.body || (msg.kind ? 'Automatic message: ' + String(msg.kind).replace(/_/g, ' ') : '');
+    return '<div class="mc-msg ' + (ours ? 'out' : 'in') + '">' +
+      (channel === 'email' && msg.subject ? '<strong>' + esc(msg.subject) + '</strong>' : '') +
+      '<p>' + esc(text) + '</p><span class="meta">' + (ours ? 'Sent ' : 'Received ') + esc(ctx.when(msg.at)) + (note ? ' · <span class="mc-bad">' + esc(note) + '</span>' : '') + '</span></div>';
+  }
+
+  function openHtml(ctx) {
+    var st = state(ctx.ui);
+    var esc = ctx.esc;
+    var back = '<button type="button" class="textbtn mc-back" data-act="mc-back">‹ All conversations</button>';
+    if (st.open.error) return back + errorCard(ctx, st.open.error);
+    if (!st.open.messages) return back + '<p class="quiet">Loading.</p>';
+    var who = st.open.who;
+    var sms = who.channel === 'sms';
+    var head = '<div class="mc-head"><div><h2>' + esc(who.name || show(who.address)) + '</h2><p class="meta">' +
+      esc([about(who), who.name ? show(who.address) : '', where(ctx, who.locationId)].filter(Boolean).join(' · ')) + '</p></div>' +
+      (who.memberId ? '<button type="button" class="big" data-act="open" data-id="' + esc(who.memberId) + '">Open profile</button>' : '') + '</div>';
+    var log = '<div class="mc-thread" tabindex="0" role="log" aria-label="Messages"><div>' + st.open.messages.map(function (msg) { return bubble(ctx, msg, who.channel); }).join('') + '</div></div>';
+    if (!who.locationId) {
+      return back + head + log + '<div class="card mc-assign"><label>Which school is this for?<select id="mc-assign"><option value="">Choose a school</option>' + ctx.schools.filter(function (row) { return row.id !== 'all'; }).map(function (row) {
+        return '<option value="' + esc(row.id) + '"' + (st.school === row.id ? ' selected' : '') + '>' + esc(row.name) + '</option>';
+      }).join('') + '</select></label><button type="button" class="big primary" data-act="mc-assign-save"' + (st.busy ? ' disabled' : '') + '>Save school</button>' +
+        '<p class="meta">This sender is not on file, so only owners see it. After you choose, that school’s staff can read and reply.</p></div>';
+    }
+    if (who.optedOut) {
+      return back + head + log + '<p class="compose-warn">' + (sms ? 'This phone opted out of texts by replying STOP. We can text again after they reply START.' : 'This email unsubscribed, so we cannot email it.') + '</p>';
+    }
+    var on = who.deliveryOn && ctx.canSend(who.channel);
+    return back + head + log + '<div class="family-compose"><label>Reply by ' + (sms ? 'text' : 'email') + '<textarea id="staff-draft" maxlength="' + sendMax(who.channel) + '">' + esc(ctx.ui.draft || '') + '</textarea></label>' +
+      ctx.tools('staff-draft') +
+      '<button type="button" class="big primary" data-act="mc-send"' + (!on || st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Sending…' : (sms ? 'Send text' : 'Send email')) + '</button>' +
+      '<p class="meta">' + (on ? 'Goes right away to ' + esc(show(who.address)) + ' only.' : (sms ? 'Texting' : 'Email') + ' is turned off on the live CRM. Nothing can be sent.') + '</p></div>';
+  }
+
+  /* ---- clicks ---- */
+
+  function send(ctx) {
+    var st = state(ctx.ui);
+    var current = st.open;
+    if (!current || !current.who || st.busy) return;
+    var box = root.document.getElementById('staff-draft');
+    if (box) ctx.ui.draft = box.value;
+    var text = String(ctx.ui.draft || '').trim();
+    if (!text) { ctx.toast('bad', 'Write a reply first.'); return; }
+    // The same words keep the same id, so pressing send again after a lost answer cannot send twice.
+    if (current.sendKey !== text) { current.sendKey = text; current.sendId = root.CrmMessageSend.newId(); }
+    st.busy = true;
+    ctx.ui.holdScroll = true;
+    ctx.render();
+    ctx.api('/v1/messages/conversations/' + encodeURIComponent(current.id) + '/reply', { method: 'POST', body: { body: text, sendId: current.sendId } }).then(function (res) {
+      st.busy = false;
+      ctx.ui.holdScroll = true;
+      if (!res.ok) {
+        ctx.toast('bad', root.CrmMessageSend.errorText(res) + (res.offline ? ' Press send again. They will not get it twice.' : ''));
+        return;
+      }
+      if (st.open === current) { ctx.ui.draft = ''; current.sendKey = ''; loadOpen(ctx, current.id); }
+      ctx.toast('ok', res.body && res.body.status === 'already_sent' ? 'That reply already went out.' : (current.who.channel === 'sms' ? 'Text' : 'Email') + ' sent to ' + show(current.who.address) + '.');
+    });
+  }
+
+  function assign(ctx) {
+    var st = state(ctx.ui);
+    var box = root.document.getElementById('mc-assign');
+    if (box) st.school = box.value;
+    if (!st.open || st.busy) return;
+    if (!st.school) { ctx.toast('bad', 'Choose a school first.'); return; }
+    var id = st.open.id;
+    st.busy = true;
+    ctx.api('/v1/messages/conversations/' + encodeURIComponent(id) + '/school', { method: 'POST', body: { locationId: st.school } }).then(function (res) {
+      st.busy = false;
+      if (!res.ok) { ctx.toast('bad', root.CrmMessageSend.errorText(res)); return; }
+      ctx.toast('ok', 'Moved to ' + ctx.school(st.school) + '.');
+      if (st.open && st.open.id === id) loadOpen(ctx, id);
+    });
+  }
+
+  /** Returns true when it handled the click. */
+  function handle(act, el, ctx) {
+    if (String(act || '').indexOf('mc-') !== 0) return false;
+    var st = state(ctx.ui);
+    if (act === 'mc-open') open(ctx, el.getAttribute('data-id'));
+    else if (act === 'mc-back') { st.open = null; ctx.ui.draft = ''; ctx.render(); pullList(ctx); }
+    else if (act === 'mc-channel') { st.channel = el.getAttribute('data-val') || ''; reload(ctx); draw(ctx); }
+    else if (act === 'mc-dir') { st.dir = el.getAttribute('data-val') || ''; reload(ctx); draw(ctx); }
+    else if (act === 'mc-older') pullLog(ctx, true);
+    else if (act === 'mc-retry') {
+      if (st.open && ctx.ui.inboxView === 'family') { st.open.error = ''; loadOpen(ctx, st.open.id); draw(ctx); }
+      else { reload(ctx); draw(ctx); }
+    }
+    else if (act === 'mc-send') send(ctx);
+    else if (act === 'mc-assign-save') assign(ctx);
+    return true;
+  }
+
+  root.CrmMessageCenter = { logHtml: logHtml, listHtml: listHtml, handle: handle, pull: pull, reload: reload, poll: poll, badge: badge };
+})(typeof window !== 'undefined' ? window : globalThis);
