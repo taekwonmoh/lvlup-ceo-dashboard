@@ -169,6 +169,8 @@ test('the fulfillment tab lists open lines and a misc charge stays a dry run', (
   assert.match(misc, /Other charge/);
   assert.match(misc, /Replacement card/);
   assert.match(misc, /does not charge a card/);
+  assert.match(staffJs, /billingFlag === '1'/);
+  assert.match(profileJs, /res\.body\.charged/);
   assert.equal(desk.miscRevenue('event', 'goninjaW'), 'gn_events');
   assert.equal(desk.miscRevenue('private_lesson', 'waunakee'), 'private_lessons');
   assert.equal(desk.miscRevenue('replacement_card', 'verona'), 'retail');

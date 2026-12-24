@@ -120,6 +120,7 @@ function handlerEnv(env: CrmWorkerEnv): CrmRuntimeEnv {
 
 export function healthBody(env: CrmWorkerEnv, db: DbStatus) {
   const mode = (env.AUTHORIZENET_MODE || 'sandbox').toLowerCase();
+  const chargesOn = env.BILLING_CHARGES_ENABLED === '1';
   return {
     ok: true,
     // Build marker + serve time: additive, unauthenticated, leak-free. `version`
@@ -127,13 +128,14 @@ export function healthBody(env: CrmWorkerEnv, db: DbStatus) {
     // WHICH build answered; `time` is just `Date.now()` — no DB/network work.
     version: (env.CRM_BUILD_VERSION || '').trim() || 'dev',
     time: new Date().toISOString(),
-    charges: false,
+    charges: chargesOn,
     qbo: false,
     qboSync: false,
     sandbox: mode !== 'live',
-    dryRun: true,
+    dryRun: !chargesOn,
     mode: env.AUTHORIZENET_MODE || 'sandbox',
     billingFlag: env.BILLING_CHARGES_ENABLED || '0',
+    posChargesFlag: env.POS_CHARGES_ENABLED || '0',
     eventBookingFlag: env.EVENT_PUBLIC_BOOKING_ENABLED || '0',
     partyRsvpFlag: env.PARTY_RSVP_ENABLED || '0',
     checkinEnabled: env.CHECKIN_ENABLED || '0',

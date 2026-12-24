@@ -103,6 +103,32 @@ test('Hyperdrive wins over DATABASE_URL and health probes SELECT 1', async () =>
   assertClean(res.text);
 });
 
+test('health reports charges and dryRun from BILLING_CHARGES_ENABLED', async () => {
+  const pool = stubPool(async () => ({ rows: [{ '?column?': 1 }], rowCount: 1 } as any));
+  const off = await call('/v1/health', flags({
+    HYPERDRIVE: { connectionString: HYPER_URL },
+    BILLING_CHARGES_ENABLED: '0',
+  }), { pool });
+  assert.equal(off.json.charges, false);
+  assert.equal(off.json.dryRun, true);
+  assert.equal(off.json.billingFlag, '0');
+  assert.equal(off.json.posChargesFlag, '0');
+
+  const on = await call('/v1/health', flags({
+    HYPERDRIVE: { connectionString: HYPER_URL },
+    BILLING_CHARGES_ENABLED: '1',
+    AUTHORIZENET_MODE: 'live',
+    POS_CHARGES_ENABLED: '0',
+  }), { pool });
+  assert.equal(on.json.charges, true);
+  assert.equal(on.json.dryRun, false);
+  assert.equal(on.json.billingFlag, '1');
+  assert.equal(on.json.mode, 'live');
+  assert.equal(on.json.sandbox, false);
+  assert.equal(on.json.posChargesFlag, '0');
+  assertClean(on.text);
+});
+
 test('health surfaces CRM_BUILD_VERSION when set', async () => {
   const pool = stubPool(async () => ({ rows: [], rowCount: 0 } as any));
   const res = await call('/v1/health', flags({ CRM_BUILD_VERSION: 'abc1234' }), { pool });

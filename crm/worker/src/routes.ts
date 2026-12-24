@@ -164,6 +164,8 @@ export type CrmRuntimeEnv = {
   /** Inbound-webhook Signature Key. Absent → the webhook route is disabled (404). */
   AUTHORIZENET_WEBHOOK_SIGNATURE_KEY?: string;
   BILLING_CHARGES_ENABLED?: string;
+  /** POS cart charge gate. A POS charge also needs BILLING_CHARGES_ENABLED. */
+  POS_CHARGES_ENABLED?: string;
   /** One automatic retry this many days after a decline, then staff follow-up. Default 3d. */
   BILLING_DECLINE_RETRY_DELAY?: string;
   /** Configurable retries when PAYMENT_DUNNING_ENABLED is 1. Default 3,7. */
@@ -685,12 +687,18 @@ export async function dispatchCrm(input: {
 
   try {
     if (method === 'GET' && url.pathname === '/v1/health') {
+      // Node (`src/server.ts`) serves this fallback. The Cloudflare Worker answers
+      // `/v1/health` in `app.ts` before `dispatchCrm`, so production never hits this.
+      const chargesOn = env.BILLING_CHARGES_ENABLED === '1';
       return {
         status: 200,
         body: {
           ok: true,
-          charges: false,
-          mode: 'sandbox',
+          charges: chargesOn,
+          dryRun: !chargesOn,
+          mode: env.AUTHORIZENET_MODE || 'sandbox',
+          billingFlag: env.BILLING_CHARGES_ENABLED || '0',
+          posChargesFlag: env.POS_CHARGES_ENABLED || '0',
           automationDelivery: '0',
           pushDelivery: '0',
           webhookDelivery: '0',
