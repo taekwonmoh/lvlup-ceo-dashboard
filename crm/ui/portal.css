@@ -2374,15 +2374,15 @@ ul.roster-list { list-style: none; padding-left: 0; }
 .roster-add-buttons { margin-top: 10px; }
 @media (max-width: 420px) { .roster-add-grid { grid-template-columns: 1fr; } }
 .shift-day.off { opacity: 0.72; }
-.more-sheet, .roster-sheet, .event-sheet, .compose-sheet { z-index: 40; }
-.more-sheet .sheet-back, .roster-sheet .sheet-back, .event-sheet .sheet-back, .compose-sheet .sheet-back {
+.more-sheet, .roster-sheet, .event-sheet, .compose-sheet, .mp-sheet { z-index: 40; }
+.more-sheet .sheet-back, .roster-sheet .sheet-back, .event-sheet .sheet-back, .compose-sheet .sheet-back, .mp-sheet .sheet-back {
   position: absolute;
   inset: 0;
   border: 0;
   background: transparent;
   min-height: 0;
 }
-.more-sheet .panel, .roster-sheet .panel, .event-sheet .panel, .compose-sheet .panel { position: relative; z-index: 1; }
+.more-sheet .panel, .roster-sheet .panel, .event-sheet .panel, .compose-sheet .panel, .mp-sheet .panel { position: relative; z-index: 1; }
 body[data-app="staff"] .event-sheet .panel {
   margin: 0 10px calc(84px + env(safe-area-inset-bottom));
   border-radius: 22px;
@@ -4356,3 +4356,17 @@ body[data-app="staff"] .pos-inv-item { display: flex; align-items: center; gap: 
 .mp-card .mp-tender .chip { flex: 1; justify-content: center; }
 .mp-card .mp-note { display: block; margin-top: 8px; }
 .mp-card .mp-note input { width: 100%; }
+.mp-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+.mp-fields label { min-width: 0; }
+.mp-fields input, .mp-fields select { width: 100%; min-width: 0; }
+.mp-card > .big { margin-top: 12px; }
+.mp-status { margin: 12px 0 0; padding: 10px 12px; border-radius: 12px; font-weight: 700; }
+.mp-status.ok { background: var(--green-bg); color: var(--green); }
+.mp-status.bad { background: var(--bad-soft); color: var(--bad); }
+.mp-dupes { margin-top: 12px; padding: 12px; border: 2px solid #b45309; border-radius: 14px; background: #fffbeb; color: #451a03; }
+.mp-dupes p { margin: 4px 0 8px; }
+.mp-dupes ul { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 8px; }
+.mp-dupes li span { display: block; font-size: 13px; overflow-wrap: anywhere; }
+.mp-dupe-acts { display: grid; gap: 8px; }
+/* The warning has its own two choices. Editing a field removes it and brings this back. */
+.mp-dupes ~ [data-act="mp-record"] { display: none; }

@@ -704,6 +704,7 @@ export async function dispatchCrm(input: {
           mode: env.AUTHORIZENET_MODE || 'sandbox',
           billingFlag: env.BILLING_CHARGES_ENABLED || '0',
           posChargesFlag: env.POS_CHARGES_ENABLED || '0',
+          manualPaymentsFlag: env.MANUAL_PAYMENTS_ENABLED || '0',
           automationDelivery: '0',
           pushDelivery: '0',
           webhookDelivery: '0',
