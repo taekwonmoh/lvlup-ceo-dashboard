@@ -101,6 +101,8 @@
     privateLessonEditor: '',
     privateLessonInstructors: null,
     privateLessonSlots: null,
+    privateLessonsAsked: false,
+    privateLessonsError: '',
     privateLessonName: '',
     privateLessonTitle: '',
     privateLessonBio: '',
@@ -158,6 +160,7 @@
     liveMembers: null,
     liveMembersState: '',
     liveMembersError: '',
+    liveMembersSeq: 0,
     memberSearchHits: [],
     memberSearchQuery: '',
     memberSearchSeq: 0,
@@ -1168,7 +1171,9 @@
     var list = rows.length ? rows.map(function (row, index) {
       return '<button type="button" class="cmd-hit' + (index === ui.cmdActive ? ' on' : '') + '" data-act="cmd-go" data-kind="' + esc(row.kind) + '" data-id="' + esc(row.id || '') + '" data-tab="' + esc(row.tab || '') + '" data-hash="' + esc(row.hash || '') + '" data-pos="' + esc(row.pos || '') + '" data-floor="' + esc(row.floor || '') + '" data-settings="' + (row.settings ? '1' : '') + '" role="option" aria-selected="' + (index === ui.cmdActive ? 'true' : 'false') + '"><strong>' + esc(row.title) + '</strong><span class="meta">' + esc(row.hint) + '</span></button>';
     }).join('') : '<p class="empty-state"><strong>Nothing matches.</strong> Try a first name, or a page like Schedule or Pro Shop.</p>';
-    return '<div class="cmd-layer"><button type="button" class="cmd-back" data-act="cmd-close" aria-label="Close search"></button><div class="cmd-panel" role="dialog" aria-modal="true" aria-label="Search"><label for="cmd-q">Find a student or a page</label><input id="cmd-q" value="' + esc(ui.cmdQuery || '') + '" placeholder="Riley, Schedule, Pro Shop" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list"><div class="cmd-list" role="listbox">' + list + '</div><p class="meta">Enter opens the highlighted row. Esc closes.</p></div></div>';
+    // A failed roster is not "nothing matches". Say so, and offer the retry.
+    var rosterFailed = (ui.cmdQuery || '').trim() && liveDesk() && ui.liveMembersState === 'error' ? liveRosterStatusHtml() : '';
+    return '<div class="cmd-layer"><button type="button" class="cmd-back" data-act="cmd-close" aria-label="Close search"></button><div class="cmd-panel" role="dialog" aria-modal="true" aria-label="Search"><label for="cmd-q">Find a student or a page</label><input id="cmd-q" value="' + esc(ui.cmdQuery || '') + '" placeholder="Riley, Schedule, Pro Shop" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list">' + rosterFailed + '<div class="cmd-list" role="listbox">' + list + '</div><p class="meta">Enter opens the highlighted row. Esc closes.</p></div></div>';
   }
 
   function goPage(item) {
@@ -1530,6 +1535,10 @@
   function deskLoadErrorHtml(message, act) {
     var retry = act === 'retry-events'
       ? '<button type="button" class="big" data-act="retry-events">Retry</button>'
+      : act === 'retry-members'
+      ? '<button type="button" class="big" data-act="retry-members">Retry</button>'
+      : act === 'retry-private-lessons'
+      ? '<button type="button" class="big" data-act="retry-private-lessons">Retry</button>'
       : '<button type="button" class="big" data-act="retry-today">Retry</button>';
     return '<div class="note desk-load-error" role="alert"><p>' + esc(message) + '</p>' + retry + '</div>';
   }
@@ -1773,7 +1782,7 @@
     if (!liveDesk()) return '';
     if (!liveSignedIn()) return '<p class="empty-state"><strong>Sign in to load the live roster.</strong></p>';
     if (ui.liveMembersState === 'error') {
-      return '<p class="empty-state" role="alert"><strong>' + esc(ui.liveMembersError || 'The live roster could not be loaded.') + '</strong></p>';
+      return deskLoadErrorHtml(ui.liveMembersError || 'The live roster could not be loaded.', 'retry-members');
     }
     if (liveRosterPending() || ui.liveMembersState === 'loading' || ui.liveMembers == null) {
       return '<p class="empty-state"><strong>Loading live students…</strong></p>';
@@ -4464,17 +4473,26 @@
   function pullPrivateLessons() {
     if (!liveSignedIn() && liveDesk()) return;
     if (!liveDesk() && uiLib.dataMode() !== 'live') return;
+    ui.privateLessonsAsked = true;
+    ui.privateLessonsError = '';
+    function failed(res) {
+      if (!liveDesk()) return;
+      ui.privateLessonsError = res.offline
+        ? 'Private lessons could not be loaded. The live CRM API is offline.'
+        : 'Private lessons could not be loaded.';
+      render();
+    }
     uiLib.api('/v1/private-lessons/instructors').then(function (res) {
       if (res.ok && res.body && res.body.instructors) {
         ui.privateLessonInstructors = res.body.instructors;
         render();
-      }
+      } else failed(res);
     });
     uiLib.api('/v1/private-lessons/slots').then(function (res) {
       if (res.ok && res.body && res.body.slots) {
         ui.privateLessonSlots = res.body.slots;
         render();
-      }
+      } else failed(res);
     });
   }
 
@@ -4595,7 +4613,9 @@
   }
 
   function privateLessonsHome() {
-    if (liveDesk() && liveSignedIn() && ui.privateLessonInstructors == null) pullPrivateLessons();
+    // Ask once. A failed load waits for Retry or a new sign-in, never for the next render.
+    if (liveDesk() && liveSignedIn() && !ui.privateLessonsAsked) pullPrivateLessons();
+    var loadError = liveDesk() ? ui.privateLessonsError : '';
     var instructors = privateLessonInstructors().slice().sort(function (a, b) {
       return (a.sortOrder || 100) - (b.sortOrder || 100) || String(a.displayName).localeCompare(String(b.displayName));
     });
@@ -4616,10 +4636,11 @@
       '<p class="lede">' + esc(where) + '. Instructors and upcoming lesson slots. These stay off the Events list.</p></div>' +
       '<button type="button" class="big primary sched-add" data-act="pl-new">+ Add instructor</button></div>' +
       uiLib.liveNote(ui.liveNote) +
-      '<div class="pl-grid">' + (instructors.length ? instructors.map(privateLessonCard).join('') : '<p class="quiet">No instructors yet. Add the first private-lesson instructor.</p>') + '</div>' +
+      (loadError ? deskLoadErrorHtml(loadError, 'retry-private-lessons') : '') +
+      '<div class="pl-grid">' + (instructors.length ? instructors.map(privateLessonCard).join('') : loadError ? '' : '<p class="quiet">No instructors yet. Add the first private-lesson instructor.</p>') + '</div>' +
       '<h2 class="ev-sec">Upcoming slots <span class="ev-sec-n">' + slots.length + '</span></h2>' +
       '<div class="chips" aria-label="Instructor filter">' + chips + '</div>' +
-      (slots.length ? '<div class="pl-slots">' + slots.map(privateLessonSlotRow).join('') + '</div>' : '<p class="quiet">No upcoming private-lesson slots.</p>') +
+      (slots.length ? '<div class="pl-slots">' + slots.map(privateLessonSlotRow).join('') + '</div>' : loadError ? '' : '<p class="quiet">No upcoming private-lesson slots.</p>') +
       privateLessonEditor() + '</div>';
   }
 
@@ -8912,6 +8933,8 @@
     if (window.CrmRetentionRadar && window.CrmRetentionRadar.handle(act, el, radarCtx())) return;
     if (act === 'retry-today') { pullLiveToday(); return; }
     if (act === 'retry-events') { pullLiveEvents(); return; }
+    if (act === 'retry-members') { ui.holdScroll = true; pullLiveMembers(); render(); return; }
+    if (act === 'retry-private-lessons') { ui.holdScroll = true; pullPrivateLessons(); render(); return; }
     if (act === 'new-menu') { ui.newMenuOpen = !ui.newMenuOpen; render(); return; }
     if (act === 'open-enroll') { ui.newMenuOpen = false; if (window.CrmEnroll) window.CrmEnroll.openDesk({ school: schoolId() }); render(); return; }
     if (act === 'open-giftcards') { ui.newMenuOpen = false; if (window.CrmGiftCards) { if (window.CrmGiftCards.configure) window.CrmGiftCards.configure({ api: uiLib.api, live: uiLib.dataMode() === 'live' && !!uiLib.token() }); window.CrmGiftCards.openDesk(); } render(); return; }
@@ -10865,7 +10888,11 @@
   function pullLiveMembers() {
     if (uiLib.dataMode() !== 'live' || !liveSignedIn()) return;
     if (ui.liveMembersState !== 'ready') ui.liveMembersState = 'loading';
+    ui.liveMembersSeq += 1;
+    var seq = ui.liveMembersSeq;
     uiLib.api('/v1/members?scope=staff').then(function (res) {
+      // A refused answer from before a new sign-in must not replace the newer load.
+      if (seq !== ui.liveMembersSeq) return;
       if (res.ok && res.body && Array.isArray(res.body.members)) {
         ui.liveMembers = res.body.members.map(mapMember);
         ui.liveMembersState = 'ready';
@@ -10891,9 +10918,12 @@
     });
   }
 
+  // Runs from render, so it only starts the first load. After an error the state
+  // stays 'error' until Retry or pullLive() (a new sign-in) asks again. Loading
+  // here on an error would refetch on every render, without end.
   function ensureLiveMembers() {
     if (!liveDesk() || !liveSignedIn()) return;
-    if (ui.liveMembersState === 'loading' || ui.liveMembersState === 'ready') return;
+    if (ui.liveMembersState) return;
     pullLiveMembers();
   }
 
@@ -10905,12 +10935,16 @@
   }
 
   function pullLive() {
+    // A new sign-in, school, or data mode may load what was refused before.
+    if (ui.privateLessonsError) { ui.privateLessonsAsked = false; ui.privateLessonsError = ''; }
+    if (window.CrmPosDesk && window.CrmPosDesk.clearLoadError) window.CrmPosDesk.clearLoadError();
     if (uiLib.dataMode() !== 'live') {
       ui.liveNote = '';
       ui.chargesOn = false;
       ui.posChargesOn = false;
       ui.manualPaymentsOn = false;
       ui.liveMembers = null;
+      ui.liveMembersSeq += 1;
       ui.liveMembersState = '';
       ui.liveMembersError = '';
       ui.liveBilling = null;

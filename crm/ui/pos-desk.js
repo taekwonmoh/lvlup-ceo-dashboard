@@ -575,7 +575,7 @@
         '<div class="meta">' + esc(hereText) + '</div>' + variantField +
         '<button type="button" class="big primary" data-act="pos-add" data-id="' + esc(item.id) + '">Add</button></article>';
     }).join('') : (liveDeskNow() && !books().length
-      ? '<p class="empty-state"><strong>' + esc(liveShopState === 'loading' ? 'Loading the GymDesk Pro Shop…' : (liveShopError || 'No GymDesk Pro Shop items in this view.')) + '</strong></p>'
+      ? '<p class="empty-state"><strong>' + esc(liveShopState === 'loading' ? 'Loading the GymDesk Pro Shop…' : liveShopState === 'error' ? 'The Pro Shop catalog is not loaded.' : 'No GymDesk Pro Shop items in this view.') + '</strong></p>'
       : '<p class="empty-state"><strong>No item matches that.</strong> Try a shorter name, or use Other charge.</p>');
 
     var lines = cartLines();
@@ -899,15 +899,32 @@
     pull(ctx);
     return '<div class="pos-page" data-pos="' + esc(view) + '"><h1>Pro Shop</h1>' +
       '<p class="lede">Sell an item, charge something else, mark a pickup, or review sales history.</p>' +
-      banner() + tabs(esc) +
+      banner() + loadErrorHtml(esc) + tabs(esc) +
       (view === 'inventory' ? inventoryPage(ctx) : view === 'fulfillment' ? fulfillmentPage(ctx) : view === 'sales' ? salesPage(ctx) : registerPage(ctx)) +
       '</div>';
   }
 
+  function loadErrorHtml(esc) {
+    if (!liveDeskNow() || liveShopState !== 'error') return '';
+    return '<div class="note desk-load-error" role="alert"><p>' + esc(liveShopError) + '</p>' +
+      '<button type="button" class="big" data-act="pos-retry">Retry</button></div>';
+  }
+
+  // Lets the next page() load again: Retry, or a new sign-in through pullLive().
+  function clearLoadError() {
+    if (liveShopState !== 'error') return;
+    liveKey = '';
+    liveShopState = liveDeskNow() ? 'idle' : '';
+    liveShopError = '';
+  }
+
+  // Runs from render. A refused call can also refresh the sign-in token, which
+  // changes the key, so loading and error both have to stop here on their own.
   function pull(ctx) {
+    if (ctx && ctx.live && ctx.api && (liveShopState === 'loading' || liveShopState === 'error')) return;
     var tokenBit = ctx && typeof ctx.token === 'function' ? String(ctx.token() || '') : '';
     var key = (ctx && ctx.live ? 'live:' : 'demo:') + tokenBit;
-    if (liveKey === key && (!liveDeskNow() || liveShopState === 'ready' || liveShopState === 'loading')) return;
+    if (liveKey === key && (!liveDeskNow() || liveShopState === 'ready')) return;
     liveKey = key;
     if ((ctx && ctx.live ? 'live' : 'demo') !== 'live' || !ctx.api) {
       liveItems = liveDeskNow() ? [] : null;
@@ -1293,6 +1310,7 @@
 
   function handle(act, el, ctx) {
     if (!act || act.indexOf('pos-') !== 0) return false;
+    if (act === 'pos-retry') { clearLoadError(); if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-tab') {
       var nextTab = el.getAttribute('data-tab');
       view = nextTab === 'inventory' || nextTab === 'fulfillment' || nextTab === 'sales' ? nextTab : 'register';
@@ -1438,6 +1456,7 @@
     openHash: openHash,
     openTab: openTab,
     pull: pull,
+    clearLoadError: clearLoadError,
     onInput: onInput,
     reset: reset,
     quoteCart: quoteCart,
