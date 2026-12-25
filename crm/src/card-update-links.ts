@@ -532,6 +532,7 @@ export async function handlePublicCardUpdate(input: {
       methodType,
       setAsDefault: true,
       description: 'public-card-update',
+      byLink: true,
       vault: input.vault,
       fetchProfile: input.fetchProfile,
       gatewayDeps: input.gatewayDeps,

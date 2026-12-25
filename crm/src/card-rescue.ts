@@ -663,7 +663,7 @@ async function saveRescueCard(pool: SqlPool, env: CardRescueEnv, row: RescueCase
   const saved = await vaultMemberPaymentMethod({
     pool, env, body,
     member: { id: String(row.memberId || ''), family_id: familyId, location_id: row.locationId },
-    methodType: 'card', setAsDefault: true, description: 'card-rescue',
+    methodType: 'card', setAsDefault: true, description: 'card-rescue', byLink: true,
     vault: deps.vault, fetchProfile: deps.fetchProfile, gatewayDeps: deps.gatewayDeps,
   });
   await recordAdded(pool, env, { familyId, schoolId: row.locationId, email: 'card link', by: 'family' },

@@ -603,7 +603,7 @@ test('a new card and a school at its daily limit: the bill is taken another morn
   await everyDay(2, 2);
   // Tomorrow's run takes the next one, so nobody is asked about it. One that is more than the whole limit is never taken.
   const now = await attention();
-  assert.deepEqual([...now.items, ...now.waiting].map(row => [row.scheduleId, /more than the school's daily limit/.test(row.reasonText)]), [[large.schedule, true]]);
+  assert.deepEqual([...now.items, ...now.waiting].map(row => [row.scheduleId, /more than the school's daily limit.*raise the limit on this page, under Turn billing on or off\./.test(row.reasonText)]), [[large.schedule, true]]);
   await everyDay(3, 8);
   const taken = w.charges.length;
   assert.ok(taken >= 4 && taken < 9, `one a morning until they are late: ${taken}`);

@@ -159,6 +159,8 @@ export async function vaultMemberPaymentMethod(input: {
   methodType: 'card' | 'bank';
   setAsDefault: boolean;
   description: string;
+  /** A link a family opened. It has no place to change a date. */
+  byLink?: boolean;
   vault?: typeof attemptCreateProfile;
   fetchProfile?: typeof fetchCustomerProfile;
   gatewayDeps?: SubmitChargeDeps;
@@ -214,7 +216,17 @@ export async function vaultMemberPaymentMethod(input: {
   if (result.duplicate && result.customerProfileId && !result.customerPaymentProfileId) {
     const there = await read(input.env, { customerProfileId: result.customerProfileId, merchantLocationId, showExpiry: true }, input.gatewayDeps).catch(() => null);
     const same = (there?.paymentMethods || []).filter(m => m.type === input.methodType);
-    if (same.length !== 1) throw new CrmError(409, 'already_saved', input.methodType === 'bank' ? 'That bank account is already saved.' : 'That card is already saved. If its date has changed, change the date on the saved card.');
+    if (same.length !== 1) {
+      if (input.methodType === 'bank') throw new CrmError(409, 'already_saved', 'That bank account is already saved.');
+      // So the desk is asked the next morning, when their bill still waits for a card. See askAboutExpiredCard.
+      await input.pool.query(
+        `insert into audit_log (action, entity_type, location_id, detail) values ('payment_method_already_saved', 'payment_profile', $1, $2::jsonb)`,
+        [input.member.location_id, JSON.stringify({ familyId })],
+      ).catch((err: unknown) => console.error('a card that was already saved was not logged', err instanceof Error ? err.message : 'error'));
+      throw new CrmError(409, 'already_saved', input.byLink
+        ? 'That card is already saved with its old date. Please contact the front desk to change the date.'
+        : 'That card is already saved. If its date has changed, change the date on the saved card.');
+    }
     result = { ...result, customerPaymentProfileId: same[0].customerPaymentProfileId };
   }
   if (!result.customerProfileId || !result.customerPaymentProfileId) {
@@ -251,6 +263,8 @@ export async function vaultMemberPaymentMethod(input: {
       expMonth = match.expMonth;
       expYear = match.expYear;
       methodType = match.type;
+      // The answer to the date change can be lost after it worked.
+      if (result.duplicate && typed && expMonth === typed.expMonth && expYear === typed.expYear) dateSaved = true;
     }
   } catch {
     // Masked metadata is optional. The CIM ids are what billing charges.

@@ -107,7 +107,7 @@ test('a page that does not send the date: it says the card cannot be charged and
   await mornings(2, 3);
   assert.deepEqual([w.charges.length, sent.length, await tasks()], [0, 1, [{
     title: 'A tuition bill waits, and the saved card is still expired',
-    body: '$100.00 due 2027-01-01. We emailed this family that their card had expired. They saved a card since then, but the CRM still has an old date for it. It was not charged. Please call them. If the new card has the same number, press Edit on the saved card and enter the new date.',
+    body: '$100.00 due 2027-01-01. We emailed this family that their card had expired. They entered a card since then, but the CRM still has an old date for it. It was not charged. Please call them. If the new card has the same number, press Edit on the saved card and enter the new date.',
   }]]);
   await wallet(kid, 'PATCH', [id], NEW_DATE);
   await mornings(4, 6);
@@ -174,6 +174,38 @@ test('Authorize.net does not say which card it has: with one card on file it is 
   assert.equal((await saved(kid)).exp_year, 2031);
   await add(kid, NEW_DATE, '4111-another-number-0077');
   await assert.rejects(() => add(kid, NEW_DATE), (err: any) => code('already_saved')(err) && /That card is already saved\. If its date has changed, change the date on the saved card\./.test(err.message));
+});
+
+for (const name of ['Add on the family page', 'the card update link', 'the card rescue link']) {
+  test(`${name}: Authorize.net has two cards and does not say which one it is. The words fit the page, staff get one task the next morning, and Edit gets the bill charged`, async () => {
+    const kid = await expired();
+    vault.silent = true;
+    vault.put('91' + kid.profile.slice(2), { id: '88999998', number: '4111-another-number-0077', exp: '2026-10' });
+    const words = name.endsWith('link') ? 'That card is already saved with its old date. Please contact the front desk to change the date.' : 'That card is already saved. If its date has changed, change the date on the saved card.';
+    await assert.rejects(() => ways[name](kid), (err: any) => code('already_saved')(err) && err.message === words);
+    assert.deepEqual(await tasks(), []);
+    await mornings(2, 3);
+    const [task, ...more] = await tasks();
+    assert.deepEqual([w.charges.length, sent.length, more, task.title], [0, 1, [], 'A tuition bill waits, and the saved card is still expired']);
+    assert.match(task.body, /They entered a card since then, but the CRM still has an old date for it\./);
+    await wallet(kid, 'PATCH', [(await saved(kid)).id], NEW_DATE);
+    await mornings(4, 5);
+    assert.deepEqual([w.charges.map(row => row.at), await tasks()], [['2027-01-04'], []]);
+  });
+}
+
+test('the answer to the date change is lost after it worked: the page says the new date, and the bill is charged', async () => {
+  const kid = await expired();
+  const real = vault.deps.fetch;
+  vault.deps.fetch = (async (url: string, init: { body: string }) => {
+    const answer = await real(url, init as any);
+    if (init.body.includes('updateCustomerPaymentProfileRequest')) throw new Error('no answer');
+    return answer;
+  }) as unknown as typeof fetch;
+  const answer = await add(kid, NEW_DATE);
+  assert.deepEqual([answer.message, answer.needsDate], ['That card was already saved. Its date is now 05/31.', null]);
+  await mornings(2, 3);
+  assert.deepEqual([w.charges.map(row => row.at), await tasks()], [['2027-01-02'], []]);
 });
 
 test('a date that cannot be right is refused before the token is used, and a new card is saved with its date', async () => {

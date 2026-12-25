@@ -342,12 +342,12 @@ export async function askToChargeNewCard(db: Queryable, bill: TuitionBill, itemI
 
 /**
  * The family was told their card had expired, and still no card works. The desk gets one task for the
- * bill: the morning after somebody added a card and it kept the old date, or once the bill is `late`.
+ * bill: the morning after somebody entered a card and it kept the old date, or once the bill is `late`.
  */
 export async function askAboutExpiredCard(db: Queryable, bill: TuitionBill, late: boolean): Promise<void> {
   const told = (await db.query(
     `select exists (select 1 from audit_log l
-                     where l.entity_type = 'payment_profile' and l.action = 'payment_method_added' and l.at > t.created_at
+                     where l.entity_type = 'payment_profile' and l.action in ('payment_method_added', 'payment_method_already_saved') and l.at > t.created_at
                        and l.detail->>'familyId' = $2 and l.location_id = $3) as tried
        from transactional_messages t where t.kind = 'payment_failed' and t.idempotency_key = $1 and t.status = 'sent'`,
     [expiredKey(bill.invoiceNumber), bill.familyId, bill.locationId])).rows[0];
@@ -355,7 +355,7 @@ export async function askAboutExpiredCard(db: Queryable, bill: TuitionBill, late
   await addPaymentTask(db, {
     key: `card-still-expired:${bill.invoiceNumber}`, locationId: bill.locationId, memberId: bill.memberId, invoiceNumber: bill.invoiceNumber,
     title: 'A tuition bill waits, and the saved card is still expired',
-    body: `${owed(bill)} due ${bill.on}. We emailed this family that their card had expired. ${told.tried ? 'They saved a card since then, but the CRM still has an old date for it.' : 'They have not saved one that works.'} It was not charged. Please call them. If the new card has the same number, press Edit on the saved card and enter the new date.`,
+    body: `${owed(bill)} due ${bill.on}. We emailed this family that their card had expired. ${told.tried ? 'They entered a card since then, but the CRM still has an old date for it.' : 'They have not saved one that works.'} It was not charged. Please call them. If the new card has the same number, press Edit on the saved card and enter the new date.`,
   });
 }
 
