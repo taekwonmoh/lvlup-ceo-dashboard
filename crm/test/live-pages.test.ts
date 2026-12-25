@@ -17,7 +17,7 @@ const MODES: Record<string, (path: string) => Reply> = {
 /** These pages are being reworded on their own branches. Take a page off this list once its branch is in. */
 const REWORDED_ELSEWHERE = ['#settings', '#schedule', '#events', '#pos', '#failed-payments', '#card-rescue', '#billing', '#transactions'];
 /** Words that belong to a test studio, a developer, or a made-up family. */
-const WRONG = /sandbox|preview|practice (list|screen|schedule)|_ENABLED|\bsample\b|gated|\bAPI\b|Firebase|id token|Worker|\b(Riley|Casey|Avery|Quinn|Skyler|Indigo|Harper|Blake)\b|undefined|\bNaN\b|\[object|Invalid Date|T\d\d:\d\d:\d\d/i;
+const WRONG = /sandbox|preview|practice (list|screen|schedule)|_ENABLED|\bsample\b|gated|\bAPI\b|Firebase|cutover|CRM path|id token|Worker|\b(Riley|Casey|Avery|Quinn|Skyler|Indigo|Harper|Blake)\b|undefined|\bNaN\b|\[object|Invalid Date|T\d\d:\d\d:\d\d/i;
 
 /** What a person can read: the text, plus labels, hints, and typed values. */
 export function words(html: string): string {

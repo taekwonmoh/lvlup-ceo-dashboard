@@ -10,10 +10,13 @@
   var STATUS = { hold: 'on hold', cancelled: 'canceled' };
 
   function clock(iso) {
-    var when = new Date(iso);
+    var when = new Date(iso || NaN);
     if (isNaN(when.getTime())) return '';
     return new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit' }).format(when);
   }
+
+  /** GymDesk imports and class list marks say who came, not when. */
+  function inText(at) { return clock(at) ? 'In at ' + clock(at) : 'Came today'; }
 
   function draw(ctx) { ctx.ui.holdScroll = true; ctx.render(); }
 
@@ -71,7 +74,7 @@
       here[who.id] = { at: res.body.checkedInAt };
       card.tone = 'ok';
       card.checkinId = res.body.id || '';
-      card.text = res.body.result === 'recorded' ? 'In at ' + clock(res.body.checkedInAt) : 'Already in at ' + clock(res.body.checkedInAt);
+      card.text = res.body.result === 'recorded' ? inText(res.body.checkedInAt) : 'Already in at ' + clock(res.body.checkedInAt);
       card.action = res.body.result === 'recorded' && card.checkinId ? 'undo' : '';
       draw(ctx);
       ctx.changed(who.id);
@@ -101,7 +104,7 @@
     return ' data-id="' + esc(who.id) + '" data-name="' + esc(who.name) + '" data-school="' + esc(who.school) + '"' + (sessionId ? ' data-session="' + esc(sessionId) + '"' : '');
   }
 
-  /** The result, shown at the top of the page or inside the open profile. */
+  /** The result. Every version names the student. */
   function cardHtml(esc) {
     if (!card) return '';
     var act = card.action === 'undo' ? '<button type="button" class="textbtn" data-act="ci-undo">Undo</button>'
@@ -111,13 +114,10 @@
       '<span class="ci-acts">' + act + '<button type="button" class="textbtn" data-act="ci-close">Close</button></span></div>';
   }
 
-  function memberCardHtml(esc, id) { return card && card.memberId === id ? cardHtml(esc) : ''; }
-
   /** One button that turns into the time once the person is in. inAt is a time the page already knows. */
   function buttonHtml(esc, who, opts) {
     opts = opts || {};
-    var at = opts.inAt || (here[who.id] && here[who.id].at) || '';
-    if (at) return '<span class="ci-in">In at ' + esc(clock(at)) + '</span>';
+    if (opts.inAt || here[who.id]) return '<span class="ci-in">' + esc(inText(opts.inAt || here[who.id].at)) + '</span>';
     return '<button type="button" class="' + (opts.cls || 'chip') + '" data-act="ci-go"' + attrs(esc, who, opts.sessionId) + (busy[who.id] ? ' disabled' : '') + '>' + (busy[who.id] ? 'Checking in…' : 'Check in') + '</button>';
   }
 
@@ -145,14 +145,15 @@
     else if (door.hits) {
       body = door.hits.map(function (hit) {
         var about = [hit.rank, ctx.school(hit.locationId).name, hit.parent ? 'Parent ' + hit.parent : '', hit.status && hit.status !== 'active' ? (STATUS[hit.status] || String(hit.status).replace('_', ' ')) : ''].filter(Boolean).join(' · ');
-        return '<div class="ci-row"><button type="button" class="ci-who" data-act="ci-profile" data-id="' + esc(hit.id) + '"><strong>' + esc(hit.name) + '</strong><span class="meta">' + esc(about) + '</span></button>' +
+        return '<div class="ci-row"><button type="button" class="ci-who" data-act="ci-profile"' + attrs(esc, { id: hit.id, name: hit.name, school: hit.locationId }) + '><strong>' + esc(hit.name) + '</strong><span class="meta">' + esc(about) + '</span></button>' +
           buttonHtml(esc, { id: hit.id, name: hit.name, school: hit.locationId }) + '</div>';
       }).join('') || '<p class="empty-state"><strong>No one matches.</strong> Try the last name, a parent’s name, or a phone number.</p>';
     }
     var arrivals = (ctx.today && ctx.today.recentCheckins) || [];
     var list = arrivals.filter(function (row) { return row.date === ctx.todayOn; }).map(function (row) {
-      return '<div class="ci-row"><button type="button" class="ci-who" data-act="ci-profile" data-id="' + esc(row.memberId) + '"><strong>' + esc((row.firstName + ' ' + row.lastName).trim()) + '</strong><span class="meta">' + esc([row.className, ctx.school(row.locationId).name].filter(Boolean).join(' · ')) + '</span></button>' +
-        '<span class="ci-in">In at ' + esc(clock(row.at)) + '</span></div>';
+      var name = (row.firstName + ' ' + row.lastName).trim();
+      return '<div class="ci-row"><button type="button" class="ci-who" data-act="ci-profile" data-id="' + esc(row.memberId) + '" data-name="' + esc(name) + '"><strong>' + esc(name) + '</strong><span class="meta">' + esc([row.className, ctx.school(row.locationId).name].filter(Boolean).join(' · ')) + '</span></button>' +
+        '<span class="ci-in">' + esc(inText(row.at)) + '</span></div>';
     }).join('');
     return '<h1>Door check-in</h1><p class="lede">Find the student, then tap Check in.</p>' +
       '<div class="card"><label for="ci-q">Student, parent, or phone number</label><input id="ci-q" type="search" autocomplete="off" value="' + esc(door.q) + '">' + body + '</div>' +
@@ -175,12 +176,12 @@
     else if (act === 'ci-undo') undo(ctx);
     else if (act === 'ci-close') { card = null; draw(ctx); }
     else if (act === 'ci-find') find(ctx);
-    else if (act === 'ci-profile') ctx.openMember(who.id);
+    else if (act === 'ci-profile') ctx.openMember(who.id, el);
     return true;
   }
 
   root.CrmCheckIn = {
     start: start, seed: seed, clock: clock, handle: handle, onInput: onInput,
-    cardHtml: cardHtml, memberCardHtml: memberCardHtml, buttonHtml: buttonHtml, doorHtml: doorHtml,
+    cardHtml: cardHtml, buttonHtml: buttonHtml, doorHtml: doorHtml,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -266,12 +266,11 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
                 v.member_id, v.on_day as checkin_on, v.class_name, v.location_id, v.at, m.first_name, m.last_name
            from ${ATTENDANCE_VISITS} v
            join members m on m.id = v.member_id
-          where v.on_day >= $2::date - 14
+          where v.on_day = $2::date
             and ($1::text[] is null or v.location_id = any ($1::text[]))
           order by v.member_id, v.on_day, v.at desc nulls last
        ) visits
-        order by checkin_on desc, at desc nulls last, first_name
-        limit 12`,
+        order by at desc nulls last, first_name`,
       [scope, asOf],
     ),
     countWhere(

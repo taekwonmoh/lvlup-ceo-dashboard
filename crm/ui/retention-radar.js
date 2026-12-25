@@ -126,7 +126,10 @@
     var bySchool = SCHOOLS.filter(function (s) { return s.id !== 'all'; }).map(function (s) {
       return { locationId: s.id, label: s.name, all: 0, urgent: 0, warning: 0, newMember: 0, holdReturn: 0, snoozed: 0 };
     });
-    if (ctx && ctx.live && state.live && state.live.summary) return state.live.summary;
+    if (ctx && ctx.live && state.live && state.live.summary) {
+      var one = (state.live.summary.bySchool || []).filter(function (s) { return s.locationId === state.school; })[0];
+      return state.school === 'all' ? state.live.summary : Object.assign({}, one || totals, { bySchool: state.live.summary.bySchool });
+    }
     rowsFor(ctx).forEach(function (item) {
       var school = bySchool.filter(function (s) { return s.locationId === item.locationId; })[0];
       var bump = function (target) {
@@ -199,7 +202,7 @@
       html += '<div class="rr-meta">' + (item.lastCheckinOn ? 'Last class ' + esc(ctx, pretty(item.lastCheckinOn)) + ' · ' + item.daysSince + ' days ago' : 'No check-ins yet') + '</div>';
       html += '<div class="rr-meta">' + esc(ctx, outreachLine(item)) + (item.snoozedUntil ? ' · Snoozed until ' + esc(ctx, pretty(item.snoozedUntil)) : '') + '</div>';
       html += '<div class="rr-acts">';
-      if (ctx.live) html += '<button type="button" data-act="open-member" data-id="' + esc(ctx, item.memberId) + '">Open profile</button>';
+      if (ctx.live) html += '<button type="button" data-act="open-member" data-id="' + esc(ctx, item.memberId) + '" data-name="' + esc(ctx, item.name) + '" data-school="' + esc(ctx, item.locationId) + '">Open profile</button>';
       html += '<button type="button" class="primary" data-act="rr-send" data-id="' + esc(ctx, item.memberId) + '">Send Check-In Message</button>';
       html += '<button type="button" data-act="rr-copy" data-id="' + esc(ctx, item.memberId) + '">Copy Message</button>';
       html += '<button type="button" data-act="rr-note" data-id="' + esc(ctx, item.memberId) + '">Log Note</button>';
@@ -257,8 +260,8 @@
 
   function pull(ctx) {
     if (!ctx || !ctx.live || typeof ctx.api !== 'function') return Promise.resolve();
+    // Every school, always: Today reads this same answer. The school picked here filters on screen.
     var q = '/v1/retention-radar?bucket=' + encodeURIComponent(state.bucket);
-    if (state.school !== 'all') q += '&school=' + encodeURIComponent(state.school);
     state.asked = q;
     return ctx.api(q).then(function (res) {
       if (state.asked !== q) return;
@@ -282,7 +285,7 @@
     var id = el.getAttribute('data-id') || '';
     if (act === 'rr-school') {
       state.school = id || 'all';
-      if (ctx.live) pull(ctx); else if (ctx.render) ctx.render();
+      if (ctx.render) ctx.render();
       return true;
     }
     if (act === 'rr-bucket') {

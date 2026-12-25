@@ -302,6 +302,7 @@
     // disabled and persists nothing; the member enters their card at the processor.
     cardLinks: {},       // GET results by member id
     cardLinksLoaded: {}, // one-time load guard, by member id
+    cardLinksError: {},
     cardLinkNew: {},     // freshly issued link (token+path) by member id, for the copy UI
     cardLinkBusy: false,
     cardLinkSendBusy: false,
@@ -812,10 +813,11 @@
     };
   }
 
-  /** The result shows once: in the open profile, in the open class, or at the top of the page. */
+  /** The result shows once: pinned in the open profile (it names the student, who may be someone
+   * else found with Find), in the open class, or at the top of the page. */
   function checkInCard(where) {
     if (!liveDesk() || !window.CrmCheckIn) return '';
-    var place = ui.drawer ? 'drawer' : ui.classOpen ? 'class' : 'page';
+    var place = ui.drawer ? 'drawer' : classById(ui.classOpen) ? 'class' : 'page';
     return place === where ? window.CrmCheckIn.cardHtml(esc) : '';
   }
 
@@ -831,12 +833,14 @@
     return new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Chicago', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
   }
 
-  /** The profile opens over the page it was tapped on. A student outside the loaded list still opens. */
-  function openMember(id) {
+  /** The profile opens over the page it was tapped on. A student outside the loaded list still
+   * opens. Their school stays blank until the row or the server says it: a wrong one would send
+   * their check-in or payment to the wrong school. */
+  function openMember(id, row) {
     if (!id) return;
     if (liveDesk() && !findPerson(id)) {
       ui.knownPeople = ui.knownPeople || {};
-      ui.knownPeople[id] = mapMember({ id: id, firstName: 'Student', locationId: schoolId() });
+      ui.knownPeople[id] = Object.assign(mapMember({ id: id, name: (row && row.getAttribute('data-name')) || 'Student' }), { school: (row && row.getAttribute('data-school')) || '' });
     }
     ui.drawer = id;
     ui.leadPick = '';
@@ -2523,16 +2527,20 @@
     if (uuid && uiLib.dataMode() === 'live' && uiLib.token()) {
       ui.cancelProfileLoaded = ui.cancelProfileLoaded || {};
       if (!ui.cancelProfileLoaded[id]) {
-        ui.cancelProfileLoaded[id] = true;
+        ui.cancelProfileLoaded[id] = 'loading';
         uiLib.api('/v1/members/' + encodeURIComponent(id) + '/scheduled-cancel').then(function (res) {
-          if (!res.ok || !res.body || !res.body.cancels) return;
-          var hit = res.body.cancels.filter(function (item) { return item.scheduled && item.cancel; })[0];
-          if (!hit) return;
-          ui.cancelByMembership = ui.cancelByMembership || {};
-          ui.cancelByMembership[id] = hit.cancel;
-          if (ui.drawer === id) render();
+          var got = res.ok && res.body && Array.isArray(res.body.cancels);
+          ui.cancelProfileLoaded[id] = got ? 'ready' : 'error';
+          var hit = got && res.body.cancels.filter(function (item) { return item.scheduled && item.cancel; })[0];
+          if (hit) {
+            ui.cancelByMembership = ui.cancelByMembership || {};
+            ui.cancelByMembership[id] = hit.cancel;
+          }
+          if (ui.drawer === id) { ui.holdScroll = true; render(); }
         });
       }
+      if (ui.cancelProfileLoaded[id] === 'loading') return '<h2>Cancellation</h2><p class="quiet">Loading…</p>';
+      if (ui.cancelProfileLoaded[id] === 'error') return '<h2>Cancellation</h2>' + tryAgainHtml('This did not load, so a cancellation may be scheduled.', 'retry-cancel');
     }
     var row = ui.cancelByMembership && (ui.cancelByMembership[id] || (who.membershipId && ui.cancelByMembership[who.membershipId])) || null;
     return window.CrmScheduledCancel.profileHtml(row, esc);
@@ -2830,7 +2838,9 @@
     if (!cardLinkLive(id) || ui.cardLinksLoaded[id]) return;
     ui.cardLinksLoaded[id] = true;
     uiLib.api('/v1/card-update-links?memberId=' + encodeURIComponent(id)).then(function (res) {
-      if (res.ok && res.body && res.body.links) { ui.cardLinks[id] = res.body.links; render(); }
+      ui.cardLinksError[id] = !(res.ok && res.body && Array.isArray(res.body.links));
+      if (!ui.cardLinksError[id]) ui.cardLinks[id] = res.body.links;
+      if (ui.drawer === id) { ui.holdScroll = true; render(); }
     });
   }
   function cardLinkDate(iso) {
@@ -2859,6 +2869,8 @@
           (l.status === 'pending' ? '<button type="button" class="textbtn" data-act="cardlink-copy" data-url="' + esc(cardLinkHref(l)) + '">Copy</button>' : '<span></span>') +
           '</div>';
       }).join('') + '</div>'
+      : cardLinkLive(who.id) && ui.cardLinksError[who.id] ? tryAgainHtml('Earlier links did not load.', 'retry-cardlinks')
+      : cardLinkLive(who.id) && !ui.cardLinks[who.id] ? '<p class="quiet">Loading links…</p>'
       : '<p class="quiet">No card-update links yet.</p>';
     var sendBusy = ui.cardLinkSendBusy || ui.cardLinkBusy;
     var gateNote = ui.cardUpdateLinksOn
@@ -3716,6 +3728,12 @@
       ui.memberDeskError = res.ok && res.body ? '' : 'This student’s details did not load.' + (res.offline ? ' The CRM did not answer.' : '');
       if (ui.memberDeskError) { ui.holdScroll = true; render(); return; }
       ui.memberDesk[who.id] = res.body;
+      if (res.body.locationId) {
+        var known = (ui.liveMembers || []).filter(function (row) { return row.id === who.id; })[0] || (ui.knownPeople || {})[who.id];
+        if (known) known.school = res.body.locationId;
+        var named = ((res.body.family && res.body.family.members) || []).filter(function (row) { return row.id === who.id; })[0];
+        if (known && named) { known.first = named.firstName; known.last = named.lastName; }
+      }
       if (res.body.upcoming && res.body.upcoming.amountCents) who.planCents = res.body.upcoming.amountCents;
       ui.holdScroll = true;
       render();
@@ -3796,15 +3814,14 @@
     var due = desk && desk.upcoming;
     var rank = [who.belt, who.legacyLevel, who.collarLevel].filter(Boolean).join(' · ');
     return '<div class="sheet-pin">' + (pinned ? '<div class="pin-note">Pinned note · ' + esc(pinned.body) + '</div>' : '<span></span>') +
-      '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
+      '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button>' + checkInCard('drawer') + '</div>' +
       '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(name) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(status)) + '</p></div></div>' +
-      '<div class="profile-bar">' + window.CrmCheckIn.buttonHtml(esc, { id: who.id, name: name, school: who.school }, { cls: 'big primary' }) +
+      '<div class="profile-bar">' + (who.school ? window.CrmCheckIn.buttonHtml(esc, { id: who.id, name: name, school: who.school }, { cls: 'big primary' }) : '') +
       '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="text">Text</button>' +
       '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="email">Email</button>' +
-      '<button type="button" class="big" data-act="profile-charge" data-id="' + esc(who.id) + '">Take payment</button></div>' +
-      window.CrmCheckIn.memberCardHtml(esc, who.id) +
+      (who.school ? '<button type="button" class="big" data-act="profile-charge" data-id="' + esc(who.id) + '">Take payment</button>' : '') + '</div>' +
       (ui.memberDeskError ? tryAgainHtml(ui.memberDeskError, 'retry-profile') : '') +
-      window.CrmClassBook.html(classBookCtx(), who) +
+      (who.school ? window.CrmClassBook.html(classBookCtx(), who) : '') +
       (ui.memberDeskError && !desk ? '' : window.CrmMemberInfo.html(esc, who, desk, ui)) +
       window.CrmMemberEdit.memberHtml(esc, ui, desk) +
       notesSection(who) +
@@ -5400,7 +5417,7 @@
         : cls.date === store.today ? window.CrmCheckIn.buttonHtml(esc, { id: row.memberId, name: name, school: cls.locationId }, { sessionId: cls.id, inAt: row.checkedInAt })
         : (row.checkedInAt || row.attendance === 'present' || row.attendance === 'late') ? '<span class="ci-in">Came</span>' : '';
       var label = '<strong>' + esc(name) + '</strong>';
-      return '<div class="ci-row">' + (row.memberId ? '<button type="button" class="ci-who" data-act="open-member" data-id="' + esc(row.memberId) + '">' + label + '</button>' : '<span class="ci-who">' + label + '</span>') + state + '</div>';
+      return '<div class="ci-row">' + (row.memberId ? '<button type="button" class="ci-who" data-act="open-member" data-id="' + esc(row.memberId) + '" data-name="' + esc(name) + '">' + label + '</button>' : '<span class="ci-who">' + label + '</span>') + state + '</div>';
     }
     var waiting = ui.liveSessionRoster.filter(function (row) { return row.status === 'waitlist'; });
     return ui.liveSessionRoster.filter(function (row) { return row.status !== 'waitlist'; }).map(line).join('') +
@@ -5428,7 +5445,7 @@
       classComposeActions(cls) +
       (liveDesk() ? liveRosterHtml(cls) : '<ul class="roster-list">' + names + '</ul>' + wait) +
       (window.CrmScheduler ? window.CrmScheduler.rosterExtra(cls, schedCtx()) : '') +
-      '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button></div>';
+      (liveDesk() ? '' : '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button>') + '</div>';
   }
 
   function classRosterSheet() {
@@ -6565,14 +6582,18 @@
       seen[id] = true;
       rows.push({ memberId: id, name: name || id });
     }
+    // Live rows become real recipients, so only people the server listed for the open class.
+    if (liveDesk()) {
+      if (ui.classOpen === cls.id) (ui.liveSessionRoster || []).forEach(function (row) {
+        if (row.status !== 'waitlist') add(row.memberId, ((row.firstName || '') + ' ' + (row.lastName || '')).trim());
+      });
+      return rows;
+    }
     (store.bookings || []).forEach(function (row) {
       if (row.classId !== cls.id || row.status === 'cancelled') return;
       var who = findPerson(row.personId);
       if (who && who.id) add(who.id, ((who.first || '') + ' ' + (who.last || '')).trim());
     });
-    // The sample studio fills a class with sample students. Never guess on the live desk:
-    // these rows become real recipients.
-    if (liveDesk()) return rows;
     var pool = roster().filter(function (row) {
       return row && row.role !== 'parent' && row.school === cls.locationId;
     });
@@ -9640,6 +9661,8 @@
     if (act === 'retry-payments') { ui.pmLoaded[el.getAttribute('data-id')] = false; ui.pmError = {}; ui.holdScroll = true; render(); return; }
     if (act === 'retry-incidents') { ui.incidentsLoaded[el.getAttribute('data-id')] = false; ui.incidentsError = {}; ui.holdScroll = true; render(); return; }
     if (act === 'retry-profile') { ui.memberDeskError = ''; ui.notesError = ''; ui.holdScroll = true; loadMemberDesk(findPerson(ui.drawer)); loadMemberNotes(findPerson(ui.drawer)); loadBlackBeltCard(findPerson(ui.drawer)); render(); return; }
+    if (act === 'retry-cancel') { ui.cancelProfileLoaded[ui.drawer] = ''; ui.holdScroll = true; render(); return; }
+    if (act === 'retry-cardlinks') { ui.cardLinksLoaded[ui.drawer] = false; ui.cardLinksError[ui.drawer] = false; ui.holdScroll = true; render(); return; }
     if (act === 'retry-roster') { ui.holdScroll = true; pullSessionRoster(ui.classOpen); render(); return; }
     if (act === 'retry-members') { ui.holdScroll = true; pullLiveMembers(); render(); return; }
     if (act === 'retry-private-lessons') { ui.holdScroll = true; pullPrivateLessons(); render(); return; }
@@ -9962,12 +9985,16 @@
     if (act === 'compose-class') {
       var classRow = classById(el.getAttribute('data-id'));
       var classPeople = classRow ? classRecipientRows(classRow) : [];
+      if (liveDesk() && !classPeople.length) {
+        toast('bad', ui.liveSessionRoster ? 'No members are booked in this class.' : 'The class list has not loaded yet. Try again in a moment.');
+        return;
+      }
       openQuickCompose({
         channel: el.getAttribute('data-channel') === 'email' ? 'email' : 'sms',
         replace: true,
         recipients: classPeople,
       });
-      if (liveDesk() && !classPeople.length) toast('bad', 'This class’s sign-up list is not loaded here yet. Pick the students by name.');
+      if (liveDesk() && ui.liveSessionRoster.some(function (row) { return row.status !== 'waitlist' && !row.memberId; })) toast('ok', 'Trial students are not on this message. Reach them from Trials.');
       return;
     }
     if (act === 'compose-template') {
@@ -10496,7 +10523,7 @@
       render();
       return;
     }
-    if (act === 'open' || act === 'open-member') { openMember(el.getAttribute('data-id')); return; }
+    if (act === 'open' || act === 'open-member') { openMember(el.getAttribute('data-id'), el); return; }
     if (window.CrmClassBook && window.CrmClassBook.handle(act, el, classBookCtx())) return;
     if (window.CrmPipeStep && window.CrmPipeStep.handle(act, el, {
       ui: ui, api: uiLib.api, render: render, toast: toast,

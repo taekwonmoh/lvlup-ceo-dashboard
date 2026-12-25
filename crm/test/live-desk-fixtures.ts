@@ -62,7 +62,7 @@ const FULL: Record<string, unknown> = {
   '/v1/messages/conversations': { conversations: [] },
   '/v1/messages/history': { messages: [] },
   ['/v1/desk/members/' + ANA]: {
-    memberId: ANA, upcoming: { amountCents: 17900, nextBillOn: '2027-01-02', planName: 'Standard' }, profile: PROFILE, contacts: [],
+    memberId: ANA, locationId: 'waunakee', upcoming: { amountCents: 17900, nextBillOn: '2027-01-02', planName: 'Standard' }, profile: PROFILE, contacts: [],
     payments: [{ paidOn: '2026-12-02', amountCents: 17900, status: 'paid', kind: 'tuition' }], attendance: [{ className: 'Color Belts', date: '2026-12-22', source: 'checkin' }],
     family: {
       members: [{ id: ANA, firstName: 'Ana', lastName: 'Alder', status: 'active' }],

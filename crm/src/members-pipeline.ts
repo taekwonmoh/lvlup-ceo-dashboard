@@ -649,24 +649,39 @@ export async function resumeHold(
   const current = String(row.status);
 
   if (current === 'active') {
-    return { status: 200, body: { memberId: String(row.id), status: 'active', idempotent: true, charged: false } };
+    const membershipActive = await hasActiveMembership(pool, String(row.id));
+    return { status: 200, body: { memberId: String(row.id), status: 'active', membershipActive, idempotent: true, charged: false } };
   }
   if (current !== 'hold') {
     throw new CrmError(409, 'bad_transition', `A ${current} member is not on hold.`);
   }
-  await pool.query(
-    `update members
-     set status = 'active', hold_reason = null, hold_resume_on = null, status_changed_at = now()
-     where id = $1`,
-    [row.id],
-  );
-  await syncPipelineHold(pool, {
-    memberId: String(row.id),
-    actorEmail: staff.email,
-    action: 'resume',
-    today: chicagoToday(),
+  const membershipActive = await withTx(pool, async client => {
+    await client.query(
+      `update members
+       set status = 'active', hold_reason = null, hold_resume_on = null, status_changed_at = now()
+       where id = $1`,
+      [row.id],
+    );
+    await syncPipelineHold(client, {
+      memberId: String(row.id),
+      actorEmail: staff.email,
+      action: 'resume',
+      today: chicagoToday(),
+    });
+    return hasActiveMembership(client, String(row.id));
   });
-  return { status: 200, body: { memberId: String(row.id), status: 'active', idempotent: false, charged: false } };
+  return { status: 200, body: { memberId: String(row.id), status: 'active', membershipActive, idempotent: false, charged: false } };
+}
+
+/** So the desk says "Off hold" only when the student can really train again. */
+async function hasActiveMembership(db: Sql, memberId: string): Promise<boolean> {
+  const found = await db.query(
+    `/* hold-billing */
+     select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id
+      where mm.member_id = $1 and ms.status in ('active', 'trial', 'past_due') limit 1`,
+    [memberId],
+  );
+  return Boolean(found.rowCount);
 }
 
 /** POST /v1/members/pipeline/cancel — cancel a member. Status + reason + date only. */

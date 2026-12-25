@@ -981,7 +981,7 @@ export async function patchFreeze(
 }
 
 /** Keep the member pipeline and the hold/cancel approval queue on the same freeze row. */
-export async function syncPipelineHold(pool: SqlPool, input: {
+export async function syncPipelineHold(pool: Sql, input: {
   memberId: string;
   actorEmail: string | null;
   action: 'hold' | 'resume';
@@ -1004,18 +1004,27 @@ export async function syncPipelineHold(pool: SqlPool, input: {
   const membershipId = String(found.rows[0].id);
   const locationId = String(found.rows[0].location_id);
   if (input.action === 'resume') {
+    // A hold brought over from GymDesk is the membership's own status. Left there,
+    // the student is refused at the door and skipped by billing.
+    await pool.query(
+      `/* hold-billing */
+       update memberships ms set status = 'active'
+         from membership_members mm
+        where mm.membership_id = ms.id and mm.member_id = $1 and ms.status = 'hold'`,
+      [input.memberId],
+    );
     await pool.query(
       `/* hold-billing */
        update membership_freezes
           set status = 'ended', updated_at = now(), updated_by = $2
-        where membership_id = $1 and status = 'active'`,
-      [membershipId, input.actorEmail],
+        where membership_id in (select membership_id from membership_members where member_id = $1) and status = 'active'`,
+      [input.memberId, input.actorEmail],
     );
     await pool.query(
       `/* hold-billing */
        update holds set status = 'ended', end_on = least(coalesce(end_on, $2::date), $2::date)
-        where membership_id = $1 and status in ('active', 'approved')`,
-      [membershipId, input.today],
+        where membership_id in (select membership_id from membership_members where member_id = $1) and status in ('active', 'approved')`,
+      [input.memberId, input.today],
     );
     return { freezeId: null };
   }

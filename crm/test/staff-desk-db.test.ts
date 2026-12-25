@@ -291,3 +291,86 @@ test('a profile sends the address in parts, so an edit can change one of them', 
   const off = await api('POST', '/v1/profile/edit', { memberId: ANA, patch: { addressCity: 'Lodi' } });
   assert.equal(off.json.persisted, false);
 });
+
+/** What the GymDesk import leaves for a frozen student: the status alone, with no row in holds. */
+async function importedHold() {
+  await pool.query(`update members set status = 'hold' where id = $1`, [ANA]);
+  await pool.query(`update memberships set status = 'hold' where id = $1`, [uuid(100)]);
+}
+async function endImportedHold() {
+  await pool.query(`update members set status = 'active' where id = $1`, [ANA]);
+  await pool.query(`update memberships set status = 'active' where id = $1`, [uuid(100)]);
+}
+
+test('a hold that came from GymDesk is refused as a hold, and staff can still let them in', async () => {
+  await importedHold();
+  try {
+    const held = await checkIn(ANA);
+    assert.deepEqual([held.status, held.json.error.code], [409, 'membership_frozen']);
+    assert.equal(await count(`select count(*)::int as n from checkins`), 0);
+    assert.equal((await checkIn(ANA, { checkinOverride: true })).status, 201);
+    await pool.query(`update memberships set status = 'cancelled' where id = $1`, [uuid(100)]);
+    assert.equal((await checkIn(ANA, { checkinOverride: true })).json.error.code, 'inactive_membership');
+  } finally { await endImportedHold(); }
+});
+
+test('End hold puts the membership back to active, so the student gets in and is billed again', async () => {
+  const on = { MEMBERS_PIPELINE_WRITE_ENABLED: '1' };
+  await importedHold();
+  try {
+    const ended = await api('POST', '/v1/members/pipeline/resume', { memberId: ANA }, DESK, on);
+    assert.deepEqual([ended.status, ended.json.status, ended.json.membershipActive], [200, 'active', true]);
+    assert.equal(await count(`select count(*)::int as n from memberships where id = $1 and status = 'active'`, [uuid(100)]), 1);
+    assert.equal((await checkIn(ANA)).status, 201);
+
+    await pool.query(`update memberships set status = 'cancelled' where id = $1`, [uuid(100)]);
+    await pool.query(`update members set status = 'hold' where id = $1`, [ANA]);
+    const none = await api('POST', '/v1/members/pipeline/resume', { memberId: ANA }, DESK, on);
+    assert.deepEqual([none.status, none.json.membershipActive], [200, false]);
+  } finally { await endImportedHold(); }
+});
+
+test('a hold on an older membership ends too', async () => {
+  const older = uuid(150);
+  await pool.query(
+    `insert into memberships (id, family_id, plan_id, location_id, status, started_on, anchor_on) values ($1, $2, $3, 'waunakee', 'active', $4::date - 400, $4::date - 400)`,
+    [older, FAMILY, PLAN, today],
+  );
+  await pool.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [older, ANA]);
+  await pool.query(`insert into holds (membership_id, start_on, status, reason) values ($1, $2::date - 5, 'active', 'travel')`, [older, today]);
+  await pool.query(`update members set status = 'hold' where id = $1`, [ANA]);
+  assert.equal((await checkIn(ANA)).json.error.code, 'membership_frozen');
+  assert.equal((await api('POST', '/v1/members/pipeline/resume', { memberId: ANA }, DESK, { MEMBERS_PIPELINE_WRITE_ENABLED: '1' })).status, 200);
+  assert.equal((await checkIn(ANA)).status, 201);
+  await pool.query(`delete from holds where membership_id = $1`, [older]);
+  await pool.query(`delete from membership_members where membership_id = $1`, [older]);
+  await pool.query(`delete from memberships where id = $1`, [older]);
+});
+
+test('the door desk lists everyone who came today, not the first dozen', async () => {
+  const crowd = Array.from({ length: 20 }, (_, i) => uuid(200 + i));
+  for (const id of crowd) {
+    await pool.query(`insert into members (id, family_id, location_id, first_name, last_name, status) values ($1, $2, 'waunakee', 'Kid', 'Crowd', 'active')`, [id, FAMILY]);
+    await pool.query(`insert into checkins (member_id, family_id, location_id, checkin_on, source, dedupe_key) values ($1, $2, 'waunakee', $3, 'staff', $4)`, [id, FAMILY, today, id]);
+  }
+  const board = (await api('GET', '/v1/desk/today')).json;
+  assert.deepEqual([board.attendanceToday, board.recentCheckins.length], [20, 20]);
+  await pool.query(`delete from checkins`);
+  await pool.query(`delete from members where last_name = 'Crowd'`);
+});
+
+test('only a lead changes a student email, and never to one another family signs in with', async () => {
+  await parents();
+  const edit = (email: string, token: string) => api('POST', '/v1/profile/edit', { memberId: ANA, patch: { email } }, token, { PROFILE_EDIT_ENABLED: '1' });
+  const saved = async () => (await pool.query(`select email from members where id = $1`, [ANA])).rows[0].email;
+  assert.equal((await edit('front_desk@example.test', DESK)).status, 403);
+  assert.equal(await saved(), null);
+  const lead = login('school_lead');
+  assert.equal((await edit('SAM@example.test', lead)).json.error.code, 'email_in_use');
+  await pool.query(`update members set email = 'hal@example.test' where id = $1`, [HELD]);
+  assert.equal((await edit('hal@example.test', lead)).json.error.code, 'email_in_use');
+  // A child often uses a parent's address.
+  assert.equal((await edit('pat@example.test', lead)).status, 200);
+  assert.equal(await saved(), 'pat@example.test');
+  await pool.query(`update members set email = null where id = any ($1::uuid[])`, [[ANA, HELD]]);
+});

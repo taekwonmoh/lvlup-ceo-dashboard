@@ -11,7 +11,7 @@ const root = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(join(root, rel), 'utf8');
 
 export type Reply = { status: number; body: unknown };
-type Answer = (path: string, body?: any, method?: string) => Reply | Promise<Reply>;
+type Answer = (path: string, body?: any, method?: string, query?: URLSearchParams) => Reply | Promise<Reply>;
 type Handler = (event: Record<string, unknown>) => void;
 
 export const REFUSED: Reply = { status: 401, body: { error: { message: 'Sign in again.' } } };
@@ -72,7 +72,7 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
       calls.push(path);
       // A broken guard would spin forever. Stop answering so the test fails instead of hanging.
       if (calls.length > LIMIT) return new Promise(() => {});
-      return new Promise((resolve) => setImmediate(resolve)).then(() => answer(path, init?.body ? JSON.parse(init.body) : undefined, init?.method || 'GET')).then((reply) => ({
+      return new Promise((resolve) => setImmediate(resolve)).then(() => answer(path, init?.body ? JSON.parse(init.body) : undefined, init?.method || 'GET', new URL(url).searchParams)).then((reply) => ({
         ok: reply.status >= 200 && reply.status < 300,
         status: reply.status,
         text: () => Promise.resolve(JSON.stringify(reply.body)),
@@ -107,9 +107,9 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
       el.closest = (sel: string) => (sel === '[data-act]' ? el : null);
       for (const fn of handlers.click || []) fn({ target: el, preventDefault() {}, stopPropagation() {} });
     },
-    type(id: string, value: string) {
+    type(id: string, value: string, attrs: Record<string, string> = {}) {
       fields[id] = value;
-      const el = { id, value, getAttribute: (name: string) => (name === 'id' ? id : null), closest: () => null, matches: () => false, classList: { contains: () => false } };
+      const el = { id, value, getAttribute: (name: string) => (name === 'id' ? id : attrs[name] ?? null), closest: () => null, matches: () => false, classList: { contains: () => false } };
       for (const fn of handlers.input || []) fn({ target: el, preventDefault() {}, stopPropagation() {} });
     },
   };

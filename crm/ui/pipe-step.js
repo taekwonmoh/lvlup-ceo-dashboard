@@ -89,7 +89,8 @@
         return;
       }
       if (ui.pipeStep === st) ui.pipeStep = null;
-      ctx.toast('ok', STEPS[st.tx].done);
+      if (st.tx === 'resume' && !(res.body && res.body.membershipActive === true)) ctx.toast('bad', 'The hold ended, but this student has no active membership. Set one up before they train.');
+      else ctx.toast('ok', STEPS[st.tx].done);
       ctx.reload();
     });
     return true;

@@ -77,7 +77,11 @@ export async function resolveCheckinMember(pool: SqlPool, body: Record<string, u
  * by the membership's home location or an explicit cross-location grant. Trial
  * and past_due still get in the door; cancelled/hold/pending_cancel do not.
  */
-export async function hasActiveMembershipAt(pool: SqlPool, memberId: string, locationId: string): Promise<boolean> {
+export function hasActiveMembershipAt(pool: SqlPool, memberId: string, locationId: string): Promise<boolean> {
+  return hasMembershipAt(pool, memberId, locationId, ['active', 'trial', 'past_due']);
+}
+
+async function hasMembershipAt(pool: SqlPool, memberId: string, locationId: string, statuses: string[]): Promise<boolean> {
   const row = await pool.query(
     `select exists (
        select 1
@@ -86,10 +90,10 @@ export async function hasActiveMembershipAt(pool: SqlPool, memberId: string, loc
        left join membership_location_access a
          on a.membership_id = ms.id and a.location_id = $2
        where mm.member_id = $1
-         and ms.status in ('active', 'trial', 'past_due')
+         and ms.status::text = any ($3::text[])
          and (ms.location_id = $2 or a.location_id = $2)
      ) as ok`,
-    [memberId, locationId],
+    [memberId, locationId, statuses],
   );
   return row.rows[0]?.ok === true;
 }
@@ -118,15 +122,16 @@ export async function recordCheckin(pool: SqlPool, actor: Actor | null, body: Re
   const member = await resolveCheckinMember(pool, body);
   if (!member) throw new CrmError(404, 'unknown_member', 'That member is not recognized.');
 
-  // Documented rule: a known member with no active membership reaching this
-  // school is REJECTED (not a silent record). Attendance is for members who can
-  // train here; a lapsed/held membership is turned away at the door.
-  if (!await hasActiveMembershipAt(pool, member.id, locationId)) {
+  // Documented rule: a known member with no membership reaching this school is
+  // REJECTED (not a silent record). A student on hold is turned away unless staff
+  // say to let them in. A hold brought over from GymDesk is only a membership
+  // status, with no row in holds.
+  const heldByStatus = !await hasActiveMembershipAt(pool, member.id, locationId);
+  if (heldByStatus && !await hasMembershipAt(pool, member.id, locationId, ['hold'])) {
     throw new CrmError(409, 'inactive_membership', 'That membership is not active at this school.');
   }
-  const checkinOnEarly = chicagoToday();
-  const frozen = await membershipFrozenOn(pool, member.id, checkinOnEarly);
-  if (holdBlocksVisit(frozen, staffOverrideRequested(body))) {
+  const frozen = await membershipFrozenOn(pool, member.id, chicagoToday());
+  if (holdBlocksVisit({ ...frozen, frozen: frozen.frozen || heldByStatus }, staffOverrideRequested(body))) {
     throw new CrmError(409, 'membership_frozen', 'That membership is on hold and cannot check in.');
   }
 

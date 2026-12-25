@@ -6,7 +6,7 @@
     ['preferredName', 'Goes by', 'text', 'lead'], ['dob', 'Birthday', 'date', 'lead'],
     ['gender', 'Gender', 'gender', 'lead'], ['startDate', 'Member since', 'date', 'lead'],
     ['beltSize', 'Belt size', 'text', 'lead'], ['uniformSize', 'Uniform size', 'text', 'lead'],
-    ['email', 'Student email', 'email'],
+    ['email', 'Student email', 'email', 'lead'],
     ['addressLine1', 'Street address', 'text'], ['addressCity', 'City', 'text'],
     ['addressRegion', 'State', 'text'], ['addressPostal', 'ZIP code', 'text'],
     ['medicalNotes', 'Medical notes', 'area'],
@@ -67,7 +67,7 @@
       '<div class="info-two">' + rows.filter(function (row) { return row[2] !== 'area'; }).map(function (row) { return inputHtml(esc, st, row); }).join('') + '</div>' +
       rows.filter(function (row) { return row[2] === 'area'; }).map(function (row) { return inputHtml(esc, st, row); }).join('') +
       (st.kind === 'parent' ? '<p class="meta">A parent signs in to the member app with this email.</p>' : '') +
-      (limited ? '<p class="meta">A school lead changes names' + (st.kind === 'parent' ? ' and emails.' : ', birthdays, and sizes.') + '</p>' : '') +
+      (limited ? '<p class="meta">A school lead changes names' + (st.kind === 'parent' ? ' and emails.' : ', emails, birthdays, and sizes.') + '</p>' : '') +
       (st.error ? '<p class="info-error" role="alert">' + esc(st.error) + '</p>' : '') +
       '<div class="info-form-acts"><button type="button" class="big primary" data-act="me-save"' + (st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Saving…' : 'Save') + '</button>' +
       '<button type="button" class="big" data-act="me-cancel">Cancel</button></div></div>';

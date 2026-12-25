@@ -4,7 +4,7 @@
   var DAYS = 7;
 
   function state(ui, id) {
-    if (!ui.classBook || ui.classBook.id !== id) ui.classBook = { id: id, session: '', reason: '', ask: '', busy: false, error: '', fix: '', done: '' };
+    if (!ui.classBook || ui.classBook.id !== id) ui.classBook = { id: id, session: '', reason: '', needs: {}, busy: false, error: '', fix: '', done: '' };
     return ui.classBook;
   }
 
@@ -35,33 +35,33 @@
       }).join('') + '</optgroup>';
     }).join('');
     return head + '<div class="card class-book"><label>Class<select id="cb-session" data-cb="session"><option value="">Choose a class</option>' + options + '</select></label>' +
-      (st.ask === 'reason' ? '<label>Reason for booking anyway<textarea id="cb-reason" data-cb="reason" rows="2" maxlength="500">' + esc(st.reason) + '</textarea></label>' : '') +
+      (st.needs.reason ? '<label>Reason for booking anyway<textarea id="cb-reason" data-cb="reason" rows="2" maxlength="500">' + esc(st.reason) + '</textarea></label>' : '') +
       (st.error ? '<p class="info-error" role="alert">' + esc(st.error) + '</p>' : '') +
       (st.done ? '<p class="ci-in" role="status">' + esc(st.done) + '</p>' : '') +
       (st.fix === 'card' ? '<button type="button" class="big" data-act="pm-add" data-id="' + esc(who.id) + '">Add a card</button>' : '') +
-      '<button type="button" class="big primary" data-act="cb-book" data-id="' + esc(who.id) + '"' + (st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Booking…' : st.ask ? 'Book anyway' : 'Book') + '</button></div>';
+      '<button type="button" class="big primary" data-act="cb-book" data-id="' + esc(who.id) + '"' + (st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Booking…' : st.needs.hold || st.needs.reason ? 'Book anyway' : 'Book') + '</button></div>';
   }
 
   function onInput(target, ui) {
     var key = target && target.getAttribute ? target.getAttribute('data-cb') : '';
     var st = ui.classBook;
     if (!key || !st) return false;
-    if (key === 'session' && st.session !== target.value) { st.ask = ''; st.fix = ''; st.error = ''; st.done = ''; st.reason = ''; }
+    if (key === 'session' && st.session !== target.value) { st.needs = {}; st.fix = ''; st.error = ''; st.done = ''; st.reason = ''; }
     st[key] = target.value;
     return true;
   }
 
+  /** The server names one problem at a time, so what was already accepted for this class is kept. */
   function refused(st, res) {
     var error = (res.body && res.body.error) || {};
     st.fix = '';
     if (res.offline) { st.error = 'The CRM did not answer. Check the class list before you try again.'; return; }
     if (error.code === 'override_reason_required') {
-      st.ask = 'reason';
+      st.needs.reason = true;
       st.error = 'This family has a past-due balance or no card on file. Write a reason to book anyway.';
       return;
     }
-    if (error.code === 'membership_frozen') { st.ask = 'hold'; st.error = 'This membership is on hold. Nothing was booked.'; return; }
-    st.ask = '';
+    if (error.code === 'membership_frozen') { st.needs.hold = true; st.error = 'This membership is on hold. Nothing was booked.'; return; }
     if (error.code === 'no_payment_method') st.fix = 'card';
     st.error = (error.message || 'That did not save.') + ' Nothing was booked.';
   }
@@ -78,11 +78,11 @@
     if (st.busy) return true;
     st.done = '';
     if (!st.session) { st.error = 'Choose a class first.'; draw(); return true; }
-    if (st.ask === 'reason' && st.reason.trim().length < 8) { st.error = 'Write a reason, at least a few words.'; draw(); return true; }
+    if (st.needs.reason && st.reason.trim().length < 8) { st.error = 'Write a reason, at least a few words.'; draw(); return true; }
     var row = (ctx.sessions || []).filter(function (item) { return item.id === st.session; })[0];
     var body = { memberId: st.id };
-    if (st.ask === 'reason') body.overrideReason = st.reason.trim();
-    if (st.ask === 'hold') body.checkinOverride = true;
+    if (st.needs.reason) body.overrideReason = st.reason.trim();
+    if (st.needs.hold) body.checkinOverride = true;
     st.busy = true; st.error = '';
     draw();
     ctx.api('/v1/sessions/' + encodeURIComponent(st.session) + '/bookings', { method: 'POST', body: body }).then(function (res) {
@@ -91,7 +91,7 @@
       if (!saved) { refused(st, res); draw(); return; }
       var when = row ? label(ctx, row) + ' on ' + ctx.rules.prettyDate(row.date) : 'that class';
       st.done = saved.status === 'waitlist' ? 'The class is full. On the waitlist for ' + when + '.' : 'Booked: ' + when + '.';
-      st.session = ''; st.reason = ''; st.ask = ''; st.fix = '';
+      st.session = ''; st.reason = ''; st.needs = {}; st.fix = '';
       draw();
       ctx.changed(st.id);
     });
