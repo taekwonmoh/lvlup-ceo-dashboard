@@ -96,6 +96,25 @@ export async function assertNoCardCharge(db: Queryable, saleKey: string): Promis
   throw new CrmError(409, 'charge_unconfirmed', `The card may have been charged for this sale. Look for ${claim.invoice_number} in Authorize.net. If it is not there, start a new sale. No cash or check was recorded.`);
 }
 
+/**
+ * An earlier register charge of the same total, to the same card, for the same member, that
+ * nobody has an answer for yet. After a reload the page starts a new sale number, so the
+ * number alone cannot catch it. Staff who checked send the earlier invoice number back.
+ */
+export async function unclearTwin(db: Queryable, input: { key: string; memberId: string; paymentProfileId: string; amountCents: number }): Promise<string | null> {
+  const row = (await db.query(
+    `select c.invoice_number from billing_gateway_claims c
+      where c.kind = 'charge' and c.idempotency_key <> $1
+        and c.detail->>'memberId' = $2 and c.detail->>'paymentProfileId' = $3 and c.amount_cents = $4
+        and (c.status = 'pending' or c.staff_reason = 'unconfirmed')
+        and c.created_at > now() - interval '2 days'
+        and not exists (select 1 from manual_payments p where p.claim_key = c.idempotency_key and p.entry_type = 'payment')
+      order by c.created_at desc limit 1`,
+    [input.key, input.memberId, input.paymentProfileId, input.amountCents],
+  )).rows[0];
+  return row ? String(row.invoice_number || '') : null;
+}
+
 export async function earlierCharge(input: {
   db: Queryable;
   store: ClaimStore | undefined;

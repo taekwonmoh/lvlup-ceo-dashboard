@@ -150,6 +150,7 @@ function sourceBadge(source: string | null): string {
   if (!raw) return 'lvlupma.com';
   if (raw === 'meta_ad' || raw === 'meta' || raw === 'facebook') return 'Meta';
   if (raw === 'google_ad' || raw === 'google' || raw === 'google_ads') return 'Google';
+  if (raw === 'desk') return 'Front desk';
   if (raw === 'lvlupma.com' || raw === 'website' || raw.startsWith('form:') || raw.startsWith('web')) {
     return 'lvlupma.com';
   }
@@ -196,6 +197,8 @@ type MemberRow = {
   cancel_reason: string | null;
   canceled_on: string | Date | null;
   status_changed_at: string | Date | null;
+  /** Set when every membership they still have is already set to end. */
+  cancels_on?: string | Date | null;
 };
 
 function memberRowView(row: MemberRow) {
@@ -213,6 +216,7 @@ function memberRowView(row: MemberRow) {
     holdResumeOn: dateText(row.hold_resume_on),
     cancelReason: row.cancel_reason ? String(row.cancel_reason) : null,
     canceledOn: dateText(row.canceled_on),
+    cancelsOn: dateText(row.cancels_on ?? null),
     statusChangedAt: row.status_changed_at instanceof Date ? row.status_changed_at.toISOString() : row.status_changed_at,
   };
 }
@@ -357,7 +361,12 @@ export async function listPipeline(
                  join plans p on p.id = ms.plan_id
                 where mm.member_id = m.id
                 order by case when ms.status in ('active', 'past_due') then 0 else 1 end, ms.started_on desc nulls last
-                limit 1) as plan_name
+                limit 1) as plan_name,
+              (select max(sc.effective_on)::text from membership_members mm
+                 join memberships ms on ms.id = mm.membership_id and ms.status::text in ('trial', 'active', 'hold', 'past_due', 'pending_cancel')
+                 left join scheduled_cancellations sc on sc.membership_id = ms.id and sc.status = 'scheduled'
+                where mm.member_id = m.id
+               having bool_and(sc.id is not null)) as cancels_on
        from members m
        where ($1::text[] is null or m.location_id = any ($1::text[]))
          and m.status = $2
@@ -640,7 +649,7 @@ export async function resumeHold(
 
   if (current === 'active') {
     const membershipActive = await hasActiveMembership(pool, String(row.id));
-    return { status: 200, body: { memberId: String(row.id), status: 'active', membershipActive, idempotent: true, charged: false } };
+    return { status: 200, body: { memberId: String(row.id), status: 'active', membershipActive, nextBillOn: await nextBillOn(pool, String(row.id)), idempotent: true, charged: false } };
   }
   if (current !== 'hold') {
     throw new CrmError(409, 'bad_transition', `A ${current} member is not on hold.`);
@@ -661,7 +670,7 @@ export async function resumeHold(
     });
     return hasActiveMembership(client, String(row.id));
   });
-  return { status: 200, body: { memberId: String(row.id), status: 'active', membershipActive, idempotent: false, charged: false } };
+  return { status: 200, body: { memberId: String(row.id), status: 'active', membershipActive, nextBillOn: await nextBillOn(pool, String(row.id)), idempotent: false, charged: false } };
 }
 
 /** So the desk says "Off hold" only when the student can really train again. */
@@ -673,6 +682,18 @@ async function hasActiveMembership(db: Sql, memberId: string): Promise<boolean> 
     [memberId],
   );
   return Boolean(found.rowCount);
+}
+
+/** The next payment date on file, so the desk is told it instead of being sent to look. */
+async function nextBillOn(db: Sql, memberId: string): Promise<string | null> {
+  const row = (await db.query(
+    `/* hold-billing */
+     select min(coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on))::text as next_on
+       from imported_billing_schedules s join membership_members mm on mm.membership_id = s.membership_id
+      where mm.member_id = $1 and s.schedule_status = 'active'`,
+    [memberId],
+  )).rows[0];
+  return row?.next_on ? String(row.next_on) : null;
 }
 
 /** POST /v1/members/pipeline/cancel — cancel a member. Status + reason + date only. */

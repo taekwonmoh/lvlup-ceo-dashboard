@@ -279,3 +279,18 @@ test('a guest card sale and a sale with no school are stopped', async () => {
   assert.match(await everywhere.settle(), /Choose the school making the sale/);
   assert.equal(desk.calls.length + everywhere.calls.length, 0);
 });
+
+test('an earlier charge with no answer is asked about after a reload, and only a second tap charges', async () => {
+  let answer: unknown = { ok: false, status: 409, body: { charged: false, earlierInvoice: 'posfirst', error: { code: 'earlier_charge_unclear', message: 'An earlier charge has no answer yet. Nothing was charged this time.' } } };
+  const desk = register(call => (call.path === '/v1/pos/charge' ? answer : paid));
+  await ringUp(desk, 'card');
+  desk.tap('pos-checkout');
+  const html = await desk.settle();
+  assert.match(html, /An earlier charge has no answer yet/);
+  assert.match(html, /We checked\. Charge \$6\.33 again/);
+  assert.equal(desk.calls[0].body.checkedInvoice, undefined);
+  answer = paid;
+  desk.tap('pos-checkout');
+  assert.match(await desk.settle(), /charged to Visa ending 1111/);
+  assert.equal(desk.calls[1].body.checkedInvoice, 'posfirst');
+});

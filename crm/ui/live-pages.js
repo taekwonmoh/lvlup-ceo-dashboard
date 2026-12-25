@@ -7,6 +7,7 @@
     people: ['members', 'leads', 'pipeline', 'audience', 'ads', 'map', 'funnel', 'belttest', 'settings'],
     floor: ['door', 'dunning', 'rescue'],
     inbox: ['history', 'family', 'compose'],
+    money: ['billing', 'run', 'transactions', 'tax'],
   };
   // Staff clock in on the dashboard kiosk. Payroll reads those hours.
   var CLOCK_URL = '/#clock';
@@ -22,6 +23,7 @@
     if (!ready('tab', ui.tab)) ui.tab = 'today';
     if (ui.peopleView && !ready('people', ui.peopleView)) ui.peopleView = 'members';
     if (ui.inboxView && !ready('inbox', ui.inboxView)) ui.inboxView = 'history';
+    if (ui.moneyView && !ready('money', ui.moneyView)) ui.moneyView = 'billing';
   }
 
   root.CrmLivePages = { live: live, ready: ready, settle: settle, list: function (kind) { return READY[kind].slice(); }, clockUrl: CLOCK_URL };

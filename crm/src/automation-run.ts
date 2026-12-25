@@ -32,6 +32,7 @@
 import { CrmError } from './errors.ts';
 import type { Sql } from './query.ts';
 import { suppressionCheckFor } from './message-suppressions.ts';
+import { REVIEW_URL } from './review-link.ts';
 import { recordAutomationTag } from './tag-effects.ts';
 import { reportAutomationSendFailure, type AlertLog } from './monitoring.ts';
 import {
@@ -106,7 +107,7 @@ async function loadWorkflows(db: Sql): Promise<StoredWorkflow[]> {
 
 async function loadSettings(db: Sql, locationId: string): Promise<LocationAutomationSettings> {
   const row = await db.query(
-    `select s.location_id, s.review_url, s.programs, s.toggles, l.brand::text as brand, l.name
+    `select s.location_id, ${REVIEW_URL}, s.programs, s.toggles, l.brand::text as brand, l.name
      from location_automation_settings s
      join locations l on l.id = s.location_id
      where s.location_id = $1`,

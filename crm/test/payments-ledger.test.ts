@@ -671,7 +671,8 @@ test('an unclear charge is listed for staff after a few minutes, and settling it
 
 test('a charge that never went through is closed without a payment, and one transaction cannot settle two', async () => {
   gateway = 'drop';
-  for (let i = 0; i < 2; i += 1) await call(desk, 'POST', '/v1/pos/charge', sale());
+  const lost = await call(desk, 'POST', '/v1/pos/charge', sale());
+  await call(desk, 'POST', '/v1/pos/charge', sale({ checkedInvoice: lost.body.invoiceNumber }));
   await pool.query(`update billing_gateway_claims set updated_at = now() - interval '10 minutes'`);
   const [first, second] = (await call(lead, 'GET', '/v1/billing/charges-to-check')).body.charges;
   await call(lead, 'POST', '/v1/billing/charges-to-check/' + first.key, { outcome: 'charged', transactionId: '40050000010' });

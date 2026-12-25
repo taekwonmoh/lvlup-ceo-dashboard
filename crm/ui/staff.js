@@ -538,7 +538,32 @@
   ];
 
   function save() { uiLib.save(store); }
-  function toast(tone, text) { ui.toast = { tone: tone, text: text }; render(); }
+  function toast(tone, text) {
+    var mine = ui.toast = { tone: tone, text: text };
+    render();
+    if (tone === 'bad') return;
+    // Good news closes by itself. It leaves the page alone, so nothing typed is lost.
+    setTimeout(function () {
+      if (ui.toast !== mine) return;
+      ui.toast = null;
+      var node = document.querySelector('.toast');
+      if (node && node.remove) node.remove();
+    }, 6000);
+  }
+
+  /** What this login may use, from the switches the server sent. The server checks each one again. */
+  function can(key) { return !liveDesk() || !ui.access || ui.access[key] === true; }
+  function tabAllowed(id) {
+    if (id === 'pos') return can('pos');
+    if (id === 'money') return can('billing') || can('revenue');
+    return true;
+  }
+  function myTabs() { return TABS.filter(function (tab) { return tabAllowed(tab[0]); }); }
+  /** A lead, operations, or an admin publishes events. */
+  function canPublish() { return can('events') && ui.mayPublish !== false; }
+  function noAccessHtml(id) {
+    return '<h1>' + (id === 'pos' ? 'Pro Shop' : 'Billing') + '</h1><div class="note" role="note">Your login cannot use ' + (id === 'pos' ? 'the shop' : 'billing') + '. An owner can turn it on in Settings, Staff access.</div>';
+  }
   function schoolId() { return store.staffSchool || 'waunakee'; }
 
   function schoolOptions() {
@@ -627,7 +652,7 @@
 
   function railNav() {
     return RAIL_GROUPS.map(function (group) {
-      var tabs = TABS.filter(function (tab) { return tab[4] === group[0]; });
+      var tabs = myTabs().filter(function (tab) { return tab[4] === group[0]; });
       return '<p class="rail-label">' + esc(group[1]) + '</p>' +
         tabs.map(function (tab) {
           var btn = tabButton(tab, 'full');
@@ -654,11 +679,11 @@
         return '<button type="button" class="railbtn' + (leadsOn ? ' on' : '') + '" data-act="member-stage" data-stage="leads"' + (leadsOn ? ' aria-current="page"' : '') + '>' +
           '<span class="nav-ico">' + uiLib.icon(item[2]) + countBadge(pipelineCounts().leads) + '</span><span>Leads</span></button>';
       }
-      var tab = TABS.filter(function (row) { return row[0] === item[0]; })[0];
+      var tab = myTabs().filter(function (row) { return row[0] === item[0]; })[0];
       return tab ? tabButton(tab, railIsExpanded() ? 'full' : 'short') : '';
     }).join('');
     if (!railIsExpanded()) return html;
-    var extra = TABS.filter(function (tab) {
+    var extra = myTabs().filter(function (tab) {
       return ['today', 'schedule', 'people', 'events', 'private-lessons', 'inbox', 'pos'].indexOf(tab[0]) < 0;
     }).map(function (tab) { return tabButton(tab, 'full'); }).join('');
     return html + '<p class="rail-label">More</p>' + extra + leadsRailButton() + clockLink('railbtn');
@@ -861,6 +886,7 @@
       ui.knownPeople[id] = Object.assign(mapMember({ id: id, name: (row && row.getAttribute('data-name')) || 'Student' }), { school: (row && row.getAttribute('data-school')) || '' });
     }
     ui.drawer = id;
+    ui.waiverScreen = ''; // The sign page is about one student. Another profile closes it.
     ui.leadPick = '';
     ui.holdScroll = true;
     ui.quickId = '';
@@ -903,7 +929,7 @@
   function schedCtx() {
     var allowed = ui.allowedSchools;
     return Object.assign({
-      rules: rules, classById: classById, sessions: ui.liveSessions, reloadSessions: pullLiveSessions,
+      rules: rules, classById: classById, sessions: ui.liveSessions, reloadSessions: pullLiveSessions, compose: can('messaging') ? openQuickCompose : null,
       schools: previewSchools().map(function (row) { return row.id; }).filter(function (id) { return !allowed || !allowed.length || allowed.indexOf(id) >= 0; }),
     }, studioCtx());
   }
@@ -944,7 +970,7 @@
       api: uiLib.api,
       live: uiLib.dataMode() === 'live',
       token: uiLib.token,
-      checkIn: checkInCtx(),
+      checkIn: checkInCtx(), can: can,
     };
   }
 
@@ -1006,7 +1032,7 @@
       signPlan: staffSignPlan,
       esc: esc,
       api: uiLib.api,
-      schoolId: schoolId(),
+      schoolId: liveDesk() ? currentScope() || 'all' : schoolId(),
       schoolName: function (id) { return uiLib.school(id).name; },
       isAdmin: isAdminStaff(),
     };
@@ -1036,6 +1062,7 @@
   function screen() {
     if (ui.waiverScreen && liveDesk()) return window.CrmWaiversLive.screen(staffWaiverCtx());
     if (ui.waiverScreen && window.CrmWaivers) return staffWaiverScreen();
+    if (!tabAllowed(ui.tab)) return noAccessHtml(ui.tab);
     if (ui.tab === 'waivers' && liveDesk()) return window.CrmWaiversLive.staffPage(staffWaiverCtx());
     if (ui.tab === 'waivers' && window.CrmWaivers) return window.CrmWaivers.staffPage(staffWaiverCtx());
     if (ui.partyScreen && ui.tab === 'today') return partyScreen();
@@ -1045,7 +1072,7 @@
     if (ui.tab === 'private-lessons') return privateLessonsHome();
     if (ui.tab === 'shift') return myShift();
     if (ui.tab === 'money') {
-      var mv = ui.moneyView || 'billing';
+      var mv = moneyViewNow();
       return moneyNav() + (mv === 'run' && window.CrmBillingRun ? window.CrmBillingRun.page(moneyCtx()) : mv === 'payroll' ? payrollView() : mv === 'transactions' ? (uiLib.dataMode() === 'live' && window.CrmTransactions ? window.CrmTransactions.page(moneyCtx()) : transactionsView()) : mv === 'tax' ? (window.CrmGrowth && window.CrmGrowth.taxReportHtml ? window.CrmGrowth.taxReportHtml(studioCtx()) : money()) : money());
     }
     if (ui.tab === 'inbox') return inbox();
@@ -1215,14 +1242,14 @@
   function moreSheet() {
     if (!ui.moreOpen) return '';
     var body = RAIL_GROUPS.map(function (group) {
-      var tabs = TABS.filter(function (tab) { return tab[4] === group[0] && BOTTOM.indexOf(tab[0]) < 0; });
+      var tabs = myTabs().filter(function (tab) { return tab[4] === group[0] && BOTTOM.indexOf(tab[0]) < 0; });
       if (!tabs.length) return '';
       return '<p class="rail-label">' + esc(group[1]) + '</p>' + tabs.map(function (tab) {
         return '<button type="button" class="big' + (ui.tab === tab[0] ? ' primary' : '') + '" data-act="tab" data-tab="' + tab[0] + '">' + esc(tab[1]) + (tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '') + '</button>';
       }).join('');
     }).join('');
     var leadsOn = ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads';
-    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">' + (liveDesk() ? 'Sell something, check a failed card, or send a message.' : 'Clock in, sell something, check a failed card, or send a message.') + '</p>' + clockLink('big') +
+    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">' + (liveDesk() ? (can('pos') && can('billing') && can('messaging') ? 'Sell something, check a failed card, or send a message.' : 'Every other page.') : 'Clock in, sell something, check a failed card, or send a message.') + '</p>' + clockLink('big') +
       '<p class="rail-label">Members</p>' +
       '<button type="button" class="big' + (leadsOn ? ' primary' : '') + '" data-act="member-stage" data-stage="leads">Leads' + countBadge(pipelineCounts().leads) + '</button>' +
       (pageReady('people', 'legacy') ? '<button type="button" class="big' + (ui.tab === 'people' && ui.peopleView === 'legacy' ? ' primary' : '') + '" data-act="people-view" data-view="legacy">Legacy roster</button>' : '') +
@@ -1252,7 +1279,7 @@
       { kind: 'page', tab: 'pulse', title: 'Class feedback', hint: 'How class went', hash: '#pulse' },
     ];
     if (liveDesk()) {
-      rows = rows.filter(function (row) { return pageReady('tab', row.tab) && !(row.hash === '#legacy'); });
+      rows = rows.filter(function (row) { return pageReady('tab', row.tab) && row.hash !== '#legacy' && tabAllowed(row.tab) && (!row.floor || can('billing')); });
       rows.push({ kind: 'clock', title: 'Clock in or out', hint: 'Opens the staff time clock' });
     }
     if (seesMoney()) rows.push({ kind: 'page', tab: 'money', title: 'Billing run', hint: 'Who gets charged next, and what needs a decision', hash: '#billing-run', money: 'run' });
@@ -1853,7 +1880,7 @@
       leads: pipelineCounts().leads,
       scope: store.schoolScope || 'all', school: uiLib.school, time: rules.prettyTime,
       sessions: ui.liveSessions, sessionsError: ui.liveSessionsError, classes: liveClassesToday(),
-      clockUrl: window.CrmLivePages.clockUrl,
+      clockUrl: window.CrmLivePages.clockUrl, canSell: can('pos'),
     }) + birthdaysInClassHtml(hqData()) + partyTeaser();
     var note = ui.liveNote ? uiLib.liveNote(ui.liveNote) : '';
     return note + (ui.canFinance ? pulse + desk : desk + pulse) + uiLib.signCard('staff');
@@ -2177,13 +2204,14 @@
     ui.drawer = '';
     ui.hqDetail = '';
     ui.partyScreen = '';
-    if (stage === 'leads' || stage === 'trials') {
+    ui.waiverScreen = '';
+    if (stage !== 'members') {
       ui.peopleView = 'pipeline';
-      ui.pipelineBucket = stage;
+      ui.pipelineBucket = PIPE_BUCKETS.some(function (b) { return b[0] === stage; }) ? stage : 'leads';
       ui.pipelineLive = null;
       ui.pipelineCountAsked = true;
       pullPipeline();
-      try { history.replaceState(null, '', stage === 'trials' ? '#trials' : '#leads'); } catch (err) { /* file preview */ }
+      try { history.replaceState(null, '', stage === 'trials' ? '#trials' : stage === 'leads' ? '#leads' : '#pipeline'); } catch (err) { /* file preview */ }
     } else {
       ui.peopleView = 'members';
       try { history.replaceState(null, '', '#members'); } catch (err) { /* file preview */ }
@@ -3653,7 +3681,9 @@
     if (!row) return '';
     if (row.source === 'gymdesk_import') return row.originalNotedOn || '';
     var raw = row.createdAt || '';
-    return raw ? String(raw).slice(0, 10) : '';
+    var when = raw && String(raw).length > 10 ? new Date(raw) : null;
+    if (!when || isNaN(when)) return raw ? String(raw).slice(0, 10) : '';
+    return when.toLocaleString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   }
 
   function noteAuthor(row) {
@@ -3854,9 +3884,9 @@
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button>' + checkInCard('drawer') + '</div>' +
       '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(name) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(status)) + '</p>' + (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div></div>' +
       '<div class="profile-bar">' + (who.school ? window.CrmCheckIn.buttonHtml(esc, { id: who.id, name: name, school: who.school }, { cls: 'big primary' }) : '') +
-      '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="text">Text</button>' +
-      '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="email">Email</button>' +
-      (who.school ? '<button type="button" class="big" data-act="profile-charge" data-id="' + esc(who.id) + '">Take payment</button>' : '') + '</div>' +
+      (can('messaging') ? '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="text">Text</button>' +
+      '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="email">Email</button>' : '') +
+      (who.school && can('pos') ? '<button type="button" class="big" data-act="profile-charge" data-id="' + esc(who.id) + '">Take payment</button>' : '') + '</div>' +
       (ui.memberDeskError ? tryAgainHtml(ui.memberDeskError, 'retry-profile') : '') +
       (who.school ? window.CrmClassBook.html(classBookCtx(), who, desk && desk.profile ? desk.profile.age : null) : '') +
       (ui.memberDeskError && !desk ? '' : window.CrmMemberInfo.html(esc, who, desk, ui)) +
@@ -4799,7 +4829,7 @@
       '<h2>' + esc(row.title) + '</h2>' +
       '<p>' + esc(rules.prettyDate(row.date) + (row.endDate && row.endDate !== row.date ? ' – ' + rules.prettyDate(row.endDate) : '') + ' · ' + rules.prettyTime(row.time)) + '</p>' +
       '<p class="meta">' + esc(place.name) + ' · ' + esc(rules.priceLabel(row.nonMemberPriceCents)) + '</p>' +
-      (liveEventsOn() && !row.published ? '<p class="quiet">This is a draft. Publish it to get a link to share.</p>'
+      (liveEventsOn() && !row.published ? '<p class="quiet">' + (canPublish() ? 'This is a draft. Publish it to get a link to share.' : 'This is a draft. A school lead or an admin publishes it.') + '</p>'
         : '<p class="share-link">' + esc(url).replace(/-/g, '-<wbr>') + '</p>' +
       '<button type="button" class="big primary" data-act="copy-event-link" data-url="' + esc(url) + '">Copy link</button>') +
       (qr && !(liveEventsOn() && !row.published) ? '<div class="event-qr">' + qr + '</div>' : '') +
@@ -4919,8 +4949,8 @@
       '<div class="meta">' + esc(capText) + '</div></div></div>' +
       '<div class="ev-cap-bar" aria-hidden="true"><i style="width:' + pct + '%"></i></div>' +
       '<div class="event-actions"><button type="button" class="big primary" data-act="event-jump" data-id="' + esc(row.id) + '">Manage &amp; roster</button>' +
-      (liveEventsOn() ? window.CrmEventsLive.publishButton(row, store.today, esc) : '') +
-      '<button type="button" class="big" data-act="event-edit" data-id="' + esc(row.id) + '">Edit</button>' +
+      (liveEventsOn() && canPublish() ? window.CrmEventsLive.publishButton(row, store.today, esc) : '') +
+      (can('events') ? '<button type="button" class="big" data-act="event-edit" data-id="' + esc(row.id) + '">Edit</button>' : '') +
       (liveEventsOn() && !row.published ? '' : '<button type="button" class="big" data-act="copy-event-link" data-url="' + esc(row.publicUrl || rules.publicEventUrl(row.brand, row.slug)) + '">Copy link</button>') + '</div></article>';
   }
 
@@ -5165,7 +5195,7 @@
     }
     var head = '<div class="sched-head"><div class="sched-title"><h1>Events</h1>' +
       '<p class="lede">' + esc(where) + '. Camps, tournaments, parties, belt tests, and nights out — managed here, separate from the class schedule.' + (liveEventsOn() ? ' Families see an event only after you publish it.' : '') + '</p></div>' +
-      '<button type="button" class="big primary sched-add" data-act="event-new">+ Create event</button></div>';
+      (can('events') ? '<button type="button" class="big primary sched-add" data-act="event-new">+ Create event</button>' : '') + '</div>';
     return '<div class="events-page">' + head + (liveDesk() ? '' : uiLib.liveNote(ui.liveNote)) +
       '<div class="event-tools"><div class="chips" aria-label="Event filter">' + chips + '</div></div>' +
       editor +
@@ -5827,11 +5857,11 @@
       (liveDesk() ? '' : qboCard()) +
       cardCampaignPanel() +
       '</div></details>';
-    var taxReport = window.CrmGrowth && window.CrmGrowth.taxReportHtml ? window.CrmGrowth.taxReportHtml(studioCtx()) : '';
+    var taxReport = window.CrmGrowth && window.CrmGrowth.taxReportHtml && (!liveDesk() || seesMoney()) ? window.CrmGrowth.taxReportHtml(studioCtx()) : '';
     return '<h1>Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote +
       '<p class="lede">' + (liveDesk() ? ('Payments collected, before sales tax and card fees. Scheduled and pending payments are not counted. ' + (ui.chargesOn ? 'Card charges are on.' : 'Card charges are off.')) : 'Sign in with finance access to load the live summary. Nothing is charged.') + '</p>' +
       '<div class="note">' + esc((data && data.tuitionNote) || 'Belt testing is included with tuition.') + '</div>' +
-      '<div class="fin-section-head"><h2>This month</h2><button type="button" class="textbtn" data-act="mp-walkin-open">Record cash or a check</button><button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
+      '<div class="fin-section-head"><h2>This month</h2>' + (can('pos') ? '<button type="button" class="textbtn" data-act="mp-walkin-open">Record cash or a check</button>' : '') + '<button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
       (!liveDesk() ? tiles + '<h2>Income by category</h2>' + categories + '<h2>Sold by</h2>' + soldBy
         : ui.liveBilling ? tiles + '<h2>Income by category</h2>' + categories
         : ui.billingError ? tryAgainHtml(ui.billingError, 'retry-billing') : '<p class="quiet">Loading totals…</p>') +
@@ -5842,11 +5872,26 @@
   /** Finance access. The server decides; this only hides a page that would refuse. */
   function seesMoney() { return liveDesk() && ui.seesMoney === true; }
 
+  /** The Billing pages this login can open. Payroll still runs on made-up hours, so it is not on the live desk. */
+  function moneyViews() {
+    var items = [['billing', 'Billing'], ['run', 'Billing run'], ['transactions', 'Transactions'], ['tax', 'Sales tax'], ['payroll', 'Payroll']];
+    return items.filter(function (it) {
+      if (!pageReady('money', it[0])) return false;
+      if (it[0] === 'run') return seesMoney();
+      if (!liveDesk()) return true;
+      return it[0] === 'tax' ? seesMoney() : can('billing');
+    });
+  }
+  function moneyViewNow() {
+    var items = moneyViews();
+    var mine = items.filter(function (it) { return it[0] === (ui.moneyView || 'billing'); })[0];
+    return mine ? mine[0] : items.length ? items[0][0] : 'billing';
+  }
+
   function moneyNav() {
-    var items = [['billing', 'Billing'], ['transactions', 'Transactions'], ['tax', 'Sales tax'], ['payroll', 'Payroll']];
-    if (seesMoney()) items.splice(1, 0, ['run', 'Billing run']);
+    var items = moneyViews();
     return '<div class="chips hq-subnav" aria-label="Billing">' + items.map(function (it) {
-      var on = (ui.moneyView || 'billing') === it[0];
+      var on = moneyViewNow() === it[0];
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="money-view" data-view="' + it[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(it[1]) + '</button>';
     }).join('') + '</div>';
   }
@@ -6621,11 +6666,20 @@
   }
 
   function composeHeaderBtn() {
+    if (!can('messaging')) return '';
     return '<button type="button" class="compose-header-btn" data-act="compose-open" aria-keyshortcuts="C">' +
       composeIcon() + '<span>New Message</span></button>';
   }
 
+  /** On a phone the button floats, so pages with their own buttons go without it. */
+  function composeFits() {
+    if (ui.drawer || ui.eventFocus || ui.classOpen || ui.moreOpen || ui.waiverScreen || ui.partyScreen || ui.pipeStep) return false;
+    if (ui.tab === 'people') return ui.peopleView !== 'settings';
+    return ['today', 'radar', 'schedule', 'inbox', 'pulse'].indexOf(ui.tab) >= 0;
+  }
+
   function composeFab() {
+    if (!can('messaging') || (liveDesk() && !composeFits())) return '';
     if (ui.tab === 'inbox' && ui.inboxView === 'family' && ui.center && ui.center.open) return ''; // it would cover the reply box
     if (ui.composeOpen) return '';
     return '<button type="button" class="compose-fab" data-act="compose-open" aria-label="Compose">' +
@@ -6633,14 +6687,14 @@
   }
 
   function memberComposeActions(who) {
-    if (!who || !who.id) return '';
+    if (!who || !who.id || !can('messaging')) return '';
     return '<div class="profile-actions compose-shortcuts">' +
       '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="text">Text</button>' +
       '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="email">Email</button></div>';
   }
 
   function classComposeActions(cls) {
-    if (!cls || !cls.id) return '';
+    if (!cls || !cls.id || !can('messaging')) return '';
     return '<div class="profile-actions compose-shortcuts">' +
       '<button type="button" class="big" data-act="compose-class" data-id="' + esc(cls.id) + '" data-channel="text">Text</button>' +
       '<button type="button" class="big" data-act="compose-class" data-id="' + esc(cls.id) + '" data-channel="email">Email</button></div>';
@@ -6690,6 +6744,7 @@
   }
 
   function openQuickCompose(opts) {
+    if (!can('messaging')) { toast('bad', 'Your login cannot send messages.'); return; }
     opts = opts || {};
     captureMsgDraft();
     if (opts.channel) ui.audChannel = (opts.channel === 'sms' || opts.channel === 'text') ? 'sms' : 'email';
@@ -6726,6 +6781,7 @@
 
   function inbox() {
     if (!ui.inboxView) ui.inboxView = 'compose';
+    if (ui.inboxView === 'compose' && !can('messaging')) ui.inboxView = 'history';
     var view = ui.inboxView;
     function tabBtn(id, label) {
       var on = view === id;
@@ -6734,7 +6790,7 @@
     var subTabs = '<div class="chips inbox-subtabs" role="tablist" aria-label="Messages">' +
       tabBtn('history', 'All messages') +
       tabBtn('family', 'Conversations' + (center() ? countBadge(center().badge(ui)) : '')) +
-      tabBtn('compose', 'Compose') +
+      (can('messaging') ? tabBtn('compose', 'Compose') : '') +
       tabBtn('system', 'System emails') +
       '</div>';
     if (view === 'compose') {
@@ -7293,6 +7349,7 @@
       ui.schoolsKnown = true;
       ui.settingsRight = res.body.access ? res.body.access.settings === true : res.body.allSchools === true || res.body.role === 'admin';
       ui.canFinance = res.body.canFinance === true;
+      ui.access = res.body.access || null;
       render();
     });
     pullForSchool();
@@ -7884,6 +7941,7 @@
       if (row.pipelineStatus === 'trial_booked') return btn('convert', 'Convert to member');
       return btn('book-trial', 'Book a trial') + btn('convert', 'Convert');
     }
+    if (row.cancelsOn) return btn('cancel', 'Change last day');
     if (row.status === 'active') return btn('hold', 'Place on hold') + btn('cancel', 'Cancel');
     if (row.status === 'hold') return btn('resume', 'Resume');
     return btn('reactivate', 'Reactivate');
@@ -7895,7 +7953,7 @@
       : '';
     var sub = row.kind === 'lead'
       ? (row.guardianName ? row.guardianName + (row.childAge ? ' · age ' + row.childAge : '') : '') + (row.trialOn ? ' · trial ' + rules.prettyDate(row.trialOn) : '')
-      : (row.programLabel || 'Member') + (row.rankLabel ? ' · ' + row.rankLabel : '') +
+      : (row.cancelsOn ? 'Ends ' + rules.prettyDate(row.cancelsOn) + ' · ' : '') + (row.programLabel || 'Member') + (row.rankLabel ? ' · ' + row.rankLabel : '') +
         (row.holdResumeOn ? ' · resumes ' + rules.prettyDate(row.holdResumeOn) : '') +
         (row.cancelReason ? ' · ' + row.cancelReason : '');
     return '<article class="card pipe-card' + (ui.leadPick === row.id ? ' on' : '') + '" data-act="lead-pick" data-id="' + esc(row.id) + '"><div class="split"><strong>' + esc(row.name) + '</strong>' + badge + '</div>' +
@@ -7922,6 +7980,7 @@
       '<h1>Members pipeline</h1><p class="lede">' + (liveDesk() ? 'Everyone from first call to member, by stage. Nothing on this page charges a card.' : 'Lead to member, by stage. Leads carry the origin badge. Transitions preview the gated flow — nothing charges.') + '</p>' +
       flow +
       '<div class="chips pipe-buckets" role="tablist" aria-label="Pipeline stage">' + chips + '</div>' +
+      (liveDesk() && (bucket === 'leads' || bucket === 'trials') ? '<div class="profile-actions"><button type="button" class="big primary" data-act="add-lead">Add a lead</button></div>' : '') +
       pipeSourceFilter() +
       pipeEventFilter() +
       '<div class="stack pipe-list">' + body + '</div>';
@@ -9719,14 +9778,15 @@
     if (act === 'retry-members') { ui.holdScroll = true; pullLiveMembers(); render(); return; }
     if (act === 'retry-private-lessons') { ui.holdScroll = true; pullPrivateLessons(); render(); return; }
     if (act === 'new-menu') { ui.newMenuOpen = !ui.newMenuOpen; render(); return; }
-    if (act === 'open-enroll' && liveDesk()) {
+    if ((act === 'open-enroll' || act === 'add-lead') && liveDesk()) {
       ui.newMenuOpen = false;
       render();
       window.CrmEnrollLive.open({
         api: uiLib.api, apiBase: uiLib.apiBase, today: store.today, reload: pullLiveMembers,
         schools: schoolOptions().filter(function (row) { return row.id !== 'all'; }),
         openProfile: function (id) { openMember(id); },
-      }, schoolId());
+        leadSaved: function () { if (ui.peopleView === 'pipeline') { ui.pipelineLive = null; pullPipeline(); } pullLiveDesk(); render(); },
+      }, schoolId(), act === 'add-lead' ? 'trial' : '');
       return;
     }
     if (act === 'open-giftcards' && liveDesk()) return;
@@ -9734,6 +9794,7 @@
     if (act === 'open-giftcards') { ui.newMenuOpen = false; if (window.CrmGiftCards) { if (window.CrmGiftCards.configure) window.CrmGiftCards.configure({ api: uiLib.api, live: uiLib.dataMode() === 'live' && !!uiLib.token() }); window.CrmGiftCards.openDesk(); } render(); return; }
     if (act === 'toast-off') { ui.toast = null; render(); return; }
     if (uiLib.handleAuthAct(act, function (tone, text) {
+      if (tone === 'ok') { ui.actorName = ''; ui.actorFirstName = ''; }
       if (tone === 'ok' && (act === 'auth-code' || act === 'auth-token' || act === 'auth-firebase' || act === 'auth-firebase-user' || act === 'sign-out')) pullLive();
       toast(tone, text);
     })) return;
@@ -10159,7 +10220,7 @@
     // --- Financials → Payroll (record / calc / export only; never pays) ---
     if (act === 'money-view') {
       var mvPick = el.getAttribute('data-view');
-      ui.moneyView = (mvPick === 'run' || mvPick === 'payroll' || mvPick === 'transactions' || mvPick === 'tax') ? mvPick : 'billing';
+      ui.moneyView = (mvPick === 'run' || (mvPick === 'payroll' && pageReady('money', 'payroll')) || mvPick === 'transactions' || mvPick === 'tax') ? mvPick : 'billing';
       if (window.CrmBillingRun) window.CrmBillingRun.reload();
       render();
       return;
@@ -10309,6 +10370,8 @@
     if (chargeFor) window.CrmPosDesk.startCharge(chargeFor.id, chargeFor.school);
     if (act === 'open-pos' || chargeFor) {
       ui.tab = 'pos';
+      ui.drawer = ''; // The register is drawn behind an open profile.
+      ui.waiverScreen = '';
       ui.moreOpen = false;
       ui.partyScreen = '';
       var posTab = el.getAttribute('data-pos-tab') || 'register';
@@ -11854,9 +11917,12 @@
       if (!ui.schoolsKnown) ui.allowedSchools = (res.body.role === 'admin' && !(res.body.locationIds && res.body.locationIds.length)) ? null : (res.body.locationIds || []);
       ui.seesMoney = res.body.access ? res.body.access.revenue === true : res.body.role === 'admin' || res.body.canFinance === true;
       ui.actorEmail = res.body.email || '';
-      ui.actorName = res.body.name || '';
-      ui.actorFirstName = res.body.firstName || '';
+      // This answer often has no name. /v1/staff/me does, whichever of the two comes first.
+      ui.actorName = res.body.name || ui.actorName || '';
+      ui.actorFirstName = res.body.firstName || ui.actorFirstName || '';
       // Names, emails, and birthdays are changed by a lead or an admin. The server holds the rule.
+      ui.access = res.body.access || null;
+      ui.mayPublish = !res.body.platformRole || ['owner', 'school_lead', 'ops'].indexOf(res.body.platformRole) >= 0;
       ui.actorLead = res.body.role === 'admin' || res.body.platformRole === 'owner' || res.body.platformRole === 'school_lead';
       uiLib.api('/v1/me/prefs').then(function (prefs) {
         var saved = prefs.ok && prefs.body ? prefs.body.home_school : '';
@@ -12279,6 +12345,7 @@
       return;
     }
     if (event.target.id === 'event-portal') {
+      captureEventEditorDraft();
       ui.portalTouched = true;
       ui.eventPortal = !!event.target.checked;
       ui.eventName = (document.getElementById('event-name') || {}).value || ui.eventName;
@@ -12290,6 +12357,11 @@
       return;
     }
     if (event.target.id === 'event-location' || event.target.id === 'event-type' || event.target.id === 'event-date' || event.target.id === 'event-time') {
+      var oldStart = ui.eventDate;
+      captureEventEditorDraft();
+      // A one-day event stays one day when its date moves.
+      if (event.target.id === 'event-date' && ui.eventEndDate && ui.eventDate && (ui.eventEndDate === oldStart || ui.eventEndDate < ui.eventDate)) ui.eventEndDate = ui.eventDate;
+      if (ui.eventCloses && ui.eventDate && ui.eventCloses < ui.eventDate && ui.eventEditor === 'new') ui.eventCloses = ui.eventDate;
       ui.eventLocation = (document.getElementById('event-location') || {}).value || ui.eventLocation;
       ui.eventType = (document.getElementById('event-type') || {}).value || ui.eventType;
       ui.eventDate = (document.getElementById('event-date') || {}).value || ui.eventDate;

@@ -97,13 +97,15 @@ export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv
     })),
     ...await oldFailures(pool, locationIds),
   ];
+  // Nobody should call these families about a declined card. The dispute has its own note under Payments to look at.
+  const disputed = new Set(items.filter(item => item.reason === 'payment_disputed').map(item => item.id));
   const unclear = items.filter(item => item.status === 'unconfirmed');
   const listed = new Set([...payments, ...unclear].map(row => row.familyId));
   const expired = (await expiredCards(pool, locationIds, today)).filter(row => !listed.has(row.familyId));
   return {
     payments, expired, chargingOn, unclearCount: unclear.length, charged: false,
     /** For the Today tile. A family with two failed payments, or a failed payment and an old card, counts once. */
-    families: new Set([...payments, ...unclear].map(row => row.familyId || row.id)).size + expired.length,
+    families: new Set([...payments.filter(row => !disputed.has(row.id)), ...unclear].map(row => row.familyId || row.id)).size + expired.length,
   };
 }
 

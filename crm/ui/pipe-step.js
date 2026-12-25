@@ -4,12 +4,24 @@
   var HOLD = [['travel', 'Travel'], ['injury', 'Injury'], ['schedule', 'Schedule'], ['financial', 'Cost'], ['other', 'Other']];
   var STEPS = {
     'book-trial': { ask: 'Book a trial', go: 'Book trial', done: 'Trial booked.' },
-    convert: { ask: 'Make this lead a member', go: 'Make a member', done: 'Now a member. Set up their membership and card next.' },
+    convert: { ask: 'Make this lead a member', go: 'Make a member', done: 'Now a member. They have no membership yet. Use Enroll a student to add one.' },
     hold: { ask: 'Put this student on hold', go: 'Put on hold', done: 'On hold.' },
-    resume: { ask: 'End the hold today', go: 'End hold', done: 'Off hold. Check their next payment date.' },
-    cancel: { ask: 'Cancel this student', go: 'Cancel student', done: 'Canceled. Check that no payment is still scheduled.' },
-    reactivate: { ask: 'Bring this student back', go: 'Bring back', done: 'Active again. Check their membership and card.' },
+    resume: { ask: 'End the hold today', go: 'End hold', done: 'Off hold.' },
+    cancel: { ask: 'Cancel this student', go: 'Cancel student', done: 'Canceled. This CRM will not bill them. If GymDesk still does, cancel them there too.' },
+    reactivate: { ask: 'Bring this student back', go: 'Bring back', done: 'Active again.' },
   };
+
+  function longDay(iso) { return new Date(String(iso).slice(0, 10) + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }); }
+
+  /** What the server answered, in words. A date is said only when it sent one. */
+  function doneText(tx, body) {
+    if (tx === 'cancel' && body.scheduled === true) {
+      return 'Set to end ' + longDay(body.canceledOn) + '. ' + (body.status === 'active' ? 'They stay active and are billed until then.' : 'Nothing else changes until then.');
+    }
+    if (tx === 'cancel' && body.sharedMembershipIds && body.sharedMembershipIds.length) return 'Canceled. A brother or sister is still on the same membership, so it goes on at the same price.';
+    if (tx === 'resume' || tx === 'reactivate') return STEPS[tx].done + (body.nextBillOn ? ' Next payment ' + longDay(body.nextBillOn) + '.' : ' No payment is scheduled for them.');
+    return STEPS[tx].done;
+  }
 
   function open(ui, tx, id, today) {
     if (!STEPS[tx] || !id) return;
@@ -90,7 +102,7 @@
       }
       if (ui.pipeStep === st) ui.pipeStep = null;
       if (st.tx === 'resume' && !(res.body && res.body.membershipActive === true)) ctx.toast('bad', 'The hold ended, but this student has no active membership. Set one up before they train.');
-      else ctx.toast('ok', STEPS[st.tx].done);
+      else ctx.toast('ok', doneText(st.tx, res.body || {}));
       ctx.reload();
     });
     return true;

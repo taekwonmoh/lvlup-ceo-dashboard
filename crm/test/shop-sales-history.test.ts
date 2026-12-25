@@ -195,8 +195,8 @@ test('cash is recorded once for a sale number, even when it is sent again', asyn
 
 test('one sale number is never paid by card and by cash', async () => {
   const lines = [{ id: await item('Both Tee', 5), name: 'Both Tee', qty: 1 }];
-  const pay = (idempotencyKey: string) => call(desk, 'POST', '/v1/pos/charge', {
-    memberId: MEMBER, locationId: 'waunakee', paymentMethodId: card, lineItems: priced(lines), idempotencyKey, expectedTotalCents: 2110 });
+  const pay = (idempotencyKey: string, over = {}) => call(desk, 'POST', '/v1/pos/charge', {
+    memberId: MEMBER, locationId: 'waunakee', paymentMethodId: card, lineItems: priced(lines), idempotencyKey, expectedTotalCents: 2110, ...over });
   const cashFirst = newKey('pos');
   await cash(cashFirst, lines, 2110);
   assert.equal((await pay(cashFirst)).body.error.code, 'earlier_sale_recorded');
@@ -211,8 +211,17 @@ test('one sale number is never paid by card and by cash', async () => {
   assert.equal(refused.body.error.code, 'charge_unconfirmed');
   assert.match(refused.body.error.message, /Look for pos\w+ in Authorize\.net/);
   gateway.answer = 'decline';
+  // A reload starts a new sale number. The first charge still has no answer, so nothing is sent until staff looked.
+  const reloaded = newKey('pos');
+  const sentSoFar = gateway.moneySent().length;
+  const asked = await pay(reloaded);
+  assert.equal(asked.status, 409);
+  assert.equal(asked.body.error.code, 'earlier_charge_unclear');
+  assert.match(asked.body.error.message, /owner or a school lead .*Nothing was charged this time/);
+  assert.equal((await pay(reloaded, { checkedInvoice: 'posother' })).status, 409);
+  assert.equal(gateway.moneySent().length, sentSoFar);
   const declined = newKey('pos');
-  assert.equal((await pay(declined)).status, 402);
+  assert.equal((await pay(declined, { checkedInvoice: asked.body.earlierInvoice })).status, 402);
   assert.equal((await cash(declined, lines, 2110)).status, 201, 'a declined card can be paid in cash');
 });
 

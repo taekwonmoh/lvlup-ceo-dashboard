@@ -37,6 +37,7 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   charge_error: 'The charge could not be sent.',
   answered_not_charged: 'Checked in Authorize.net. It did not go through.',
   payment_returned: 'The bank returned this payment. Collect it at the register.',
+  payment_disputed: 'The cardholder disputed this payment. Answer it in Authorize.net before you collect it again.',
   no_saved_method: 'No saved payment method.',
   card_expired: 'The saved card has expired.',
   gymdesk_payment: 'GymDesk already collected this.',

@@ -229,7 +229,7 @@ export type PlanReason =
   | 'retry_later' | 'over_day_cap'
   // decide
   | 'two_schedules' | 'plan_replaced' | 'other_plan_charged' | 'gymdesk_also_paid' | 'unknown_cadence' | 'before_start' | 'older_period' | 'late' | 'unpaid_in_person'
-  | 'partial_payment' | 'payment_month_unclear' | 'paid_ahead' | 'gymdesk_unclear' | 'other_school_payment' | 'declined' | 'charge_error' | 'answered_not_charged' | 'payment_returned'
+  | 'partial_payment' | 'payment_month_unclear' | 'paid_ahead' | 'gymdesk_unclear' | 'other_school_payment' | 'declined' | 'charge_error' | 'answered_not_charged' | 'payment_returned' | 'payment_disputed'
   // no_method, or decide when the bill was tried before
   | 'no_saved_method' | 'card_expired'
   // settle
@@ -853,7 +853,7 @@ export async function planBillingRun(db: Queryable, input: {
       line.newMethod = !!picked.method && !!item.profileId && picked.method.profileId !== item.profileId;
       if (line.reason) continue; // cancelled or on hold: a person closes it
       if (held.has(draft)) decide(held.get(draft)!);
-      else if (item.reason === 'payment_returned') decide('payment_returned');
+      else if (item.reason === 'payment_returned' || item.reason === 'payment_disputed') decide(item.reason);
       else if (item.attempts >= 9) decide('declined');
       else if (item.status === 'skipped') decide((item.reason || 'late') as PlanReason);
       // Out of tries, or a person stopped or answered it. A new card does not change that.

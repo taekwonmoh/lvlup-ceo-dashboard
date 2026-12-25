@@ -84,13 +84,13 @@ test('Other is a real event type and lands in the base check-constraint set', ()
 });
 
 test('event_type always lands in the base check-constraint set', () => {
-  const base = ['camp', 'tournament', 'clinic', 'seminar', 'party', 'belt_test', 'other'];
+  const base = ['camp', 'tournament', 'clinic', 'seminar', 'party', 'belt_test', 'pno', 'other'];
   for (const type of ['Belt test', "Parents' Night Out", 'anything weird', 'Tournament', 'Clinic']) {
     const e = normalizeAdminEvent(baseForm({ eventType: type }));
     assert.ok(base.includes(e.eventType), `${type} -> ${e.eventType}`);
   }
   assert.equal(normalizeAdminEvent(baseForm({ eventType: 'Belt test' })).eventType, 'belt_test');
-  assert.equal(normalizeAdminEvent(baseForm({ eventType: "Parents' Night Out" })).eventType, 'other');
+  assert.equal(normalizeAdminEvent(baseForm({ eventType: "Parents' Night Out" })).eventType, 'pno');
 });
 
 test('location "" / "all" is company-wide (null location, null brand)', () => {

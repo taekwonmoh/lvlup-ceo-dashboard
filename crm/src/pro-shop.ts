@@ -982,6 +982,9 @@ function cleanCategory(raw: unknown): string {
   return category;
 }
 
+/** The five sample items every new database starts with. Real ones carry a GymDesk id. */
+const SAMPLE_SKUS = new Set(['uniform-dobok', 'sparring-kit', 'bo-staff', 'lvlup-hoodie', 'goninja-grip-socks']);
+
 /** Public member storefront: active items grouped by the stored category, GymDesk names kept. */
 async function readCatalog(pool: SqlPool) {
   const rows = await pool.query(
@@ -990,6 +993,7 @@ async function readCatalog(pool: SqlPool) {
   const byCat = new Map<string, ReturnType<typeof presentCatalogItem>[]>();
   for (const row of rows.rows) {
     if (isStaffOnlyCatalogItem(row.name, row.category)) continue;
+    if (SAMPLE_SKUS.has(String(row.sku)) && !row.gymdesk_product_id) continue;
     const item = presentCatalogItem(row);
     const bucket = String(item.category || STOREFRONT_FALLBACK);
     if (!byCat.has(bucket)) byCat.set(bucket, []);

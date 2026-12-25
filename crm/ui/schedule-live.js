@@ -72,7 +72,7 @@
     host = ctx;
     var esc = ctx.esc;
     var tool = function (view, act, label) { return '<button type="button" class="chip' + (at.view === view ? ' on' : '') + '" data-act="' + act + '">' + label + '</button>'; };
-    var tools = '<div class="chips" aria-label="Class tools">' + tool('class', 'sched-new', 'Add a class') + tool('cancel', 'sched-exceptions', 'Cancel classes') + tool('copy', 'sched-copy', 'Copy from school') + '</div>';
+    var tools = '<div class="chips" aria-label="Class tools">' + tool('class', 'sched-new', 'Add a class') + tool('cancel', 'sched-exceptions', 'Cancel classes') + tool('copy', 'sched-copy', 'Copy from school') + '</div>' + backOnHtml(ctx);
     if (at.view === 'class') return tools + formHtml(ctx);
     if (at.view === 'cancel') return tools + cancelHtml(ctx);
     if (at.view === 'copy') return tools + copyHtml(ctx);
@@ -350,8 +350,18 @@
     });
   }
 
+  /** Families who were told a class was off, now that it is back on. Nothing is sent until staff send it. */
+  var backOn = [];
+  var STILL_OFF = 'The families were told it was canceled. Tell them it is back on.';
+  function backOnHtml(ctx) {
+    if (!backOn.length) return '';
+    return '<div class="note" role="note" id="sched-back-on"><p>' + STILL_OFF + '</p>' +
+      (ctx.compose ? button('sched-back-message', 'Message ' + people(backOn.length)) : '') + button('sched-back-done', 'They know', '', 'textbtn') + '</div>';
+  }
+
   function restoredText(body) {
-    return (body.rebooked ? ' ' + people(body.rebooked) + ' booked again.' : '') +
+    if (body.told && body.told.length) backOn = body.told;
+    return (body.told && body.told.length ? ' ' + STILL_OFF : '') + (body.rebooked ? ' ' + people(body.rebooked) + ' booked again.' : '') +
       (body.notRebooked && body.notRebooked.length ? ' No class credits left, so not booked: ' + body.notRebooked.join(', ') + '.' : '');
   }
 
@@ -360,6 +370,8 @@
     host = ctx;
     var id = el.getAttribute('data-id') || '';
     var schoolId = el.getAttribute('data-school') || '';
+    if (act === 'sched-back-done') { backOn = []; ctx.render(); return true; }
+    if (act === 'sched-back-message') { ctx.compose({ channel: 'sms', replace: true, recipients: backOn }); return true; }
     if (act === 'sched-new') { at = fresh(); at.view = 'class'; at.draft = newDraft(ctx); ctx.render(); return true; }
     if (act === 'sched-exceptions') { at = fresh(); at.view = 'cancel'; ctx.render(); return true; }
     if (act === 'sched-copy') { at = fresh(); at.view = 'copy'; ctx.render(); return true; }

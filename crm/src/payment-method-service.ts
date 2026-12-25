@@ -149,14 +149,21 @@ export async function nextDraft(db: Queryable, familyId: string, schoolId: strin
     [familyId, schoolId],
   )).rows;
   if (!schedules.length) return null;
+  // A declined payment is tried again on its own day, often before the next regular one.
+  const retries = (await db.query(
+    `select distinct retry_on::text as retry_on from recurring_billing_items
+      where schedule_id = any($1::uuid[]) and status in ('declined', 'error') and not needs_staff and retry_on is not null order by 1`,
+    [schedules.map(row => row.id)],
+  )).rows.map(row => String(row.retry_on));
+  const days = [...retries, ...schedules.map(row => String(row.due_on))].sort();
   const run = nextRun(new Date()).on;
-  let on = [run, String(schedules[0].due_on)].sort()[1];
+  let on = [run, days[0]].sort()[1];
   // One look per day on which something could be charged. A skipped payment leads to the one after it.
   for (let look = 0; look < 12; look += 1) {
     const { lines } = await planBillingRun(db, { on, locationIds: [schoolId], scheduleIds: schedules.map(row => String(row.id)) });
-    const charged = lines.filter(line => line.kind === 'due' && line.action === 'charge' && !line.blockedBy && line.method);
+    const charged = lines.filter(line => line.action === 'charge' && !line.blockedBy && line.method);
     if (charged.length) return { profileId: charged[0].method!.profileId, nextOn: on, amountCents: charged.reduce((sum, line) => sum + line.totalCents, 0) };
-    const later = [...lines.flatMap(line => [line.until, line.moveTo]), ...schedules.map(row => String(row.due_on))].filter((day): day is string => !!day && day > on).sort()[0];
+    const later = [...lines.flatMap(line => [line.until, line.moveTo]), ...days].filter((day): day is string => !!day && day > on).sort()[0];
     if (!later) return null;
     on = later;
   }
@@ -320,7 +327,11 @@ export async function removeMethod(pool: SqlPool, env: WalletEnv, who: WalletAct
       const strangers = others.filter(o => !(input.ownFamilyIds || []).includes(o.familyId));
       if (strangers.length) return refuse('shared_with_others', 'Another family also uses this payment method. Please call the front desk to remove it.');
       if (others.length) return refuse('used_by_your_family', 'This payment method is also used for your other children. Remove it there first.');
-      if (autopay && !usable.length) return refuse('autopay_needs_method', `Tuition at ${school} is paid from this. Add another payment method first.`);
+      if (autopay && !usable.length) {
+        return refuse('autopay_needs_method', await crmDraftsTuition(tx, env, who.schoolId)
+          ? `Tuition at ${school} is paid from this. Add another payment method first.`
+          : `This is your only saved payment method for ${school}. Add another one first, or call the front desk.`);
+      }
     }
     const mustChoose = autopay && usable.length > 0 && !next;
     if (who.by === 'staff' && !input.confirm) {

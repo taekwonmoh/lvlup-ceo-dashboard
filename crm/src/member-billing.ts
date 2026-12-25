@@ -132,7 +132,9 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
        from billing_charge_ledger l
        join memberships m on m.id = l.membership_id
       where m.family_id = any($1::uuid[]) and l.status not in ('settled', 'waived')
-        and not exists (select 1 from manual_payments p where p.invoice_number = l.invoice_number and p.family_id = m.family_id)
+        -- A second or later try adds one digit to the invoice number (gatewayInvoiceNumber).
+        and not exists (select 1 from manual_payments p
+                         where p.family_id = m.family_id and l.invoice_number in (p.invoice_number, left(p.invoice_number, -1)))
       order by l.period_on desc, l.created_at desc
       limit 300`,
     [familyIds],

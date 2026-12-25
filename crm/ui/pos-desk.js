@@ -161,6 +161,8 @@
   var saleBusy = false;
   /** 'charge' or 'cash' after an answer that does not say whether the money moved. 'charged' when an earlier try already took it. */
   var saleUnsure = '';
+  /** The invoice of an earlier charge with no answer. The next tap says staff checked it. */
+  var saleTwin = '';
   /** The buyer's saved methods at the school making the sale. */
   var saved = null;
   var savedId = '';
@@ -639,6 +641,7 @@
     saleKey = '';
     saleBusy = false;
     saleUnsure = '';
+    saleTwin = '';
     miscAgreed = '';
   }
 
@@ -793,6 +796,7 @@
   function checkoutLabel(ctx, cents) {
     if (saleBusy) return 'Working…';
     if (!ctx.live || !cents) return 'Complete sale';
+    if (payMethod === 'card' && saleTwin && chosenMethod()) return 'We checked. Charge ' + ctx.money(cents) + ' again';
     if (payMethod === 'card') return chosenMethod() ? 'Charge ' + ctx.money(cents) + ' to ' + chosenMethod().label : 'Complete sale';
     if (payMethod === 'cash' || payMethod === 'check') return 'Record ' + ctx.money(cents) + ' ' + payMethod;
     return 'Complete sale';
@@ -910,7 +914,7 @@
       '<button type="button" class="big primary" data-act="pos-checkout"' + (lines.length && !saleBusy ? '' : ' disabled') + '>' + esc(checkoutLabel(ctx, quote.totalCents + tax)) + '</button>' +
       '<button type="button" class="big" data-act="pos-misc">' + (miscOpen ? 'Hide other charge' : 'Other charge') + '</button>' +
       miscForm(ctx) +
-      (saleNote ? '<p class="' + (saleUnsure ? 'note' : 'meta') + '" role="status">' + esc(saleNote) + '</p>' : '') +
+      (saleNote ? '<p class="' + (saleUnsure || saleTwin ? 'note' : 'meta') + '" role="status">' + esc(saleNote) + '</p>' : '') +
       (saleUnsure ? '<button type="button" class="big" data-act="pos-new-sale">Start a new sale</button>' : '') +
       '<p class="meta">' + (ctx.live
         ? 'Card on file charges right away. Cash and checks are recorded as income. No charge only updates stock.'
@@ -1472,6 +1476,7 @@
       liveShopState = 'error';
       liveShopError = (res && res.offline)
         ? 'The CRM did not answer. The Pro Shop catalog could not be loaded.'
+        : res && res.status === 403 ? 'Your login cannot use the shop.'
         : 'The GymDesk Pro Shop catalog could not be loaded.';
       if (ctx.render) ctx.render();
     });
@@ -1609,7 +1614,10 @@
   function chargeSaved(ctx, input, member) {
     var method = input.payer.saved;
     if (!saleKey) saleKey = 'pos-' + root.crypto.randomUUID();
+    var checked = saleTwin;
+    saleTwin = '';
     return ctx.api('/v1/pos/charge', { method: 'POST', body: saleBody(input, {
+      checkedInvoice: checked || undefined,
       memberId: member.id,
       locationId: input.locationId,
       paymentMethodId: method.id,
@@ -1629,6 +1637,12 @@
       if (code === 'earlier_sale_charged' || code === 'earlier_sale_recorded') return earlierSale(ctx, res);
       if (signInProblem(res)) return stopSale(ctx, errorText(res, '') + ' The first try may still have gone through.', saleUnsure);
       saleKey = '';
+      if (code === 'earlier_charge_unclear') {
+        stopSale(ctx, errorText(res, ''));
+        saleTwin = String(body.earlierInvoice || '');
+        if (ctx.render) ctx.render();
+        return null;
+      }
       if (res.demo) return stopSale(ctx, 'Sign in to charge a card. Nothing was charged.');
       if (res.ok) return stopSale(ctx, 'Card charges are turned off. Nothing was charged.');
       return stopSale(ctx, errorText(res, 'The card was not charged.'));

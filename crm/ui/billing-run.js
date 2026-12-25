@@ -346,7 +346,7 @@
     var cell = load(ctx, 'config', 'config');
     if (cell.state !== 'ready') return html + waiting(ctx, cell, 'config');
     var view = cell.body;
-    return html + '<div class="br-page">' + statusHtml(ctx, view) + attentionHtml(ctx, view) + previewHtml(ctx, view) +
+    return html + '<div class="br-page">' + statusHtml(ctx, view) + WEBSITE_CANCELS + attentionHtml(ctx, view) + previewHtml(ctx, view) +
       fold(ctx, 'preflight', 'Records to fix', function () { return preflightHtml(ctx); }) +
       fold(ctx, 'runs', 'Past runs', function () { return runsHtml(ctx); }) +
       fold(ctx, 'settings', view.canAct ? 'Turn billing on or off' : 'Billing settings', function () { return settingsHtml(ctx, view); }) + '</div>';
@@ -364,6 +364,8 @@
     return '<label>' + label + '<input id="br-note" maxlength="300" autocomplete="off" value="' + ctx.esc(typed('br-note', '')) + '"></label>';
   }
 
+  var WEBSITE_CANCELS = '<p class="note">Website cancellation requests are on the classic dashboard. Enter them here or the family is still charged.</p>';
+
   function startHtml(ctx) {
     var esc = ctx.esc;
     var first = ask.first;
@@ -376,7 +378,7 @@
           (row.problemText ? '<p class="note">' + esc(row.problemText) + '</p>' : '') +
           (row.gymdeskOld ? '<p class="note">GymDesk payments up to the start date are not loaded yet. Nobody here is charged until they are.</p>' : '') + '</div>';
       }).join('') +
-      '<p><strong>The first run would charge ' + count(first.chargeCount, 'payment') + ', ' + esc(ctx.money(first.totalCents)) + ' in all.</strong> After that it runs every morning. Turn off automatic payments for these families in GymDesk first, or they pay twice.</p>' +
+      WEBSITE_CANCELS + '<p><strong>The first run would charge ' + count(first.chargeCount, 'payment') + ', ' + esc(ctx.money(first.totalCents)) + ' in all.</strong> After that it runs every morning. Turn off automatic payments for these families in GymDesk first, or they pay twice.</p>' +
       (first.lines.length ? '<div class="br-scroll">' + families(first.lines).map(function (group) { return familyHtml(ctx, group); }).join('') + '</div>' : '') +
       // For the main switch, a school with a problem is left out and the rest can start.
       (problems.length && ask.id ? '' : '<label>Type the total to turn it on<input id="br-total" inputmode="decimal" autocomplete="off" placeholder="' + esc((first.totalCents / 100).toFixed(2)) + '" value="' + esc(typed('br-total', '')) + '"></label>');

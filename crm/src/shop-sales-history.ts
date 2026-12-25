@@ -226,10 +226,12 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
     kind: row.kind as string, on: chicagoToday(new Date(row.created_at)), by: name(row.actor_email), amountCents: row.amount_cents, status: row.status as string,
     items: row.lines.map(line => line.name + (line.variant ? ' · ' + line.variant : '') + (line.qty > 1 ? ' × ' + line.qty : '')).join(', '),
     newItem: row.new_item ? row.new_item.name + (row.new_item.variant ? ' · ' + row.new_item.variant : '') : null, restock: row.restock,
+    // The family never had these, so they came off Orders and nothing went on the shelf.
+    offOrders: row.status === 'done' && row.lines.every(line => (line.notGiven || 0) >= line.qty),
   }));
   const known = new Set(state.returns.map(row => 'refund:' + row.return_key));
   const otherReturns = moneyBack.filter(row => !known.has(String(row.claim_key))).map(row => ({
-    kind: String(row.entry_type), on: asDay(row.paid_on)!, by: name(row.by), amountCents: Number(row.cents), status: 'done', items: '', newItem: null, restock: false,
+    kind: String(row.entry_type), on: asDay(row.paid_on)!, by: name(row.by), amountCents: Number(row.cents), status: 'done', items: '', newItem: null, restock: false, offOrders: false,
   }));
   return {
     status: 200,

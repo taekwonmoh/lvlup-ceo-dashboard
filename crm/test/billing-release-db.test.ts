@@ -192,6 +192,12 @@ test('a dispute opens only the part no longer covered, and a staff refund opens 
   await takeBack(String(paid.paymentRef), 2500, 'chargeback');
   const open = await w.item(second, '2027-01-06');
   assert.deepEqual([open.status, open.total_cents, open.settled_with[0].cents], ['declined', 2500, 7500]);
+  // It is not a declined card, so nobody is told to call the family and nothing tries it again.
+  assert.equal(open.reason, 'payment_disputed');
+  const waiting = (await attention()).items[0];
+  assert.match(waiting.reasonText, /disputed this payment/);
+  assert.equal(waiting.chargeNow, null);
+  assert.equal((await listFailedPayments(w.pool as any, ENV as any, ['waunakee'], new Date('2027-01-06T12:00:00Z'))).families, 0);
   assert.equal((await w.item(first, '2027-01-05')).status, 'settled');
   // Paying the rest closes it, and the first payment is not used twice.
   await w.deskPaid(first.family, '2027-01-07', 2500, { memberId: second.member, membershipId: second.membership });
