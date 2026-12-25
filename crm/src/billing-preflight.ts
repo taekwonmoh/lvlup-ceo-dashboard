@@ -2,8 +2,9 @@
  * What to clean up before a school's daily billing is turned on, and to look at every so
  * often after. Reads only: it finds records that disagree and changes nothing.
  */
-import { PAID_TWICE_SQL } from './billing-gymdesk-check.ts';
-import { OTHER_PLANS_SQL } from './billing-plan.ts';
+import { addDays } from './billing.ts';
+import { PAID_TWICE_NOW, PAID_TWICE_SQL } from './billing-gymdesk-check.ts';
+import { OTHER_PLANS_SQL, planBillingRun } from './billing-plan.ts';
 import { importedPaidSql, importedPriceSql } from './payments-ledger.ts';
 import type { Queryable } from './payment-link.ts';
 
@@ -164,17 +165,18 @@ export const CHECKS: Array<{ id: string; title: string; sql: string }> = [
   },
   {
     id: 'gymdesk_also_paid',
-    title: 'Families GymDesk charged for a month paid here',
+    title: 'Families GymDesk charged for a month paid here, or during a hold',
     sql: `select q.location_id, q.membership_id, q.family_id, q.member_id, q.names,
-                 case when q.total_cents = 0 then 'A credit of ' || ${MONEY('q.credit_cents')} || ' covered ' when q.at_desk then 'Paid ' || ${MONEY('q.total_cents')} || ' at the desk for ' else 'Charged ' || ${MONEY('q.total_cents')} || ' here for ' end || q.due_on || ', and GymDesk took ' || ${MONEY('q.cents')} || ' on ' || q.on_day || '. Stop GymDesk for this family and give ' || case when q.total_cents = 0 then 'the payment or the credit' else 'one payment' end || ' back.' as detail
-            from (${PAID_TWICE_SQL}) q where q.due_on::date between $2::date - 120 and $2::date`,
+                 case when q.hold_start is not null then 'On hold from ' || q.hold_start || coalesce(' to ' || q.hold_end, '') || ', and GymDesk took ' || ${MONEY('q.cents')} || ' on ' || q.on_day || '. Stop GymDesk for this family. Then give that payment back, or use it for the next bill.'
+                      else case when q.total_cents = 0 then 'A credit of ' || ${MONEY('q.credit_cents')} || ' covered ' when q.at_desk then 'Paid ' || ${MONEY('q.total_cents')} || ' at the desk for ' else 'Charged ' || ${MONEY('q.total_cents')} || ' here for ' end || q.due_on || ', and GymDesk took ' || ${MONEY('q.cents')} || ' on ' || q.on_day || '. Stop GymDesk for this family and give ' || case when q.total_cents = 0 then 'the payment or the credit' else 'one payment' end || ' back.' end as detail
+            from (${PAID_TWICE_SQL}) q where ${PAID_TWICE_NOW}`,
   },
   {
     id: 'several_default_cards',
-    title: 'Families with more than one default payment method',
-    sql: `select a.location_id, null::text as membership_id, f.id::text as family_id, a.member_id, a.names, n.n || ' methods are marked as the default.' as detail
-            from (select family_id, location_id as merchant, count(*) as n from payment_profiles
-                   where is_default and link_status = 'confirmed' group by 1, 2 having count(*) > 1) n
+    title: 'Families with more than one payment method and no one default',
+    sql: `select a.location_id, null::text as membership_id, f.id::text as family_id, a.member_id, a.names, case when n.marked > 1 then n.marked || ' methods are marked as the default.' else n.n || ' methods are saved and none is the default.' end || ' Choose one on the profile. Nothing is charged until then.' as detail
+            from (select family_id, location_id as merchant, count(*) as n, count(*) filter (where is_default) as marked from payment_profiles
+                   where link_status = 'confirmed' group by 1, 2 having count(*) > 1 and count(*) filter (where is_default) <> 1) n
             join families f on f.id = n.family_id
             join lateral (select min(m.location_id) as location_id, min(m.id::text) as member_id,
                                  string_agg(btrim(concat_ws(' ', m.first_name, m.last_name)), ', ' order by m.first_name) as names
@@ -198,6 +200,16 @@ export const CHECKS: Array<{ id: string; title: string; sql: string }> = [
              and lower(coalesce(s.payment_method_type, '')) !~ '(manual|cash|check)'
              and not exists (select 1 from payment_profiles pp where pp.link_status = 'confirmed' and pp.location_id = r.merchant_location_id
                               and (pp.family_id = ms.family_id or exists (select 1 from payment_profile_links l where l.profile_id = pp.id and l.family_id = ms.family_id)))`,
+  },
+  {
+    id: 'household_differs',
+    title: 'Students in another household than the one their membership is billed to',
+    // A plan shared with a student who is still in the billed household belongs there.
+    sql: `select ${MEMBERSHIP}, 'The household was changed after the plan was made. Check who pays for it.' as detail
+            from memberships ms
+           where ms.location_id = any($1) and ms.status::text in ${LIVE} and $2::date is not null
+             and exists (select 1 from membership_members mm where mm.membership_id = ms.id)
+             and not exists (select 1 from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = ms.id and m.family_id = ms.family_id)`,
   },
   {
     id: 'family_size_changed',
@@ -231,5 +243,26 @@ export async function billingPreflight(db: Queryable, input: { locationIds: stri
       })),
     });
   }
+  out.push(await monthsPartPaid(db, input));
   return out;
+}
+
+const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+
+/**
+ * Months only the desk takes that have some money on them and are not paid, and the coming month when
+ * a payment is there for it already. Take the rest, or say what the payment was for, before the school
+ * gets a start date: after it, each one waits on the Billing run page.
+ */
+async function monthsPartPaid(db: Queryable, input: { locationIds: string[]; today: string }): Promise<PreflightCheck> {
+  const { lines } = await planBillingRun(db, { on: addDays(input.today, 31), since: input.today, locationIds: input.locationIds });
+  const rows = lines
+    .filter(line => (line.deskOnly || line.dueOn > input.today) && line.action === 'decide' && (line.deskPaidCents > 0 || (line.reason === 'payment_month_unclear' && line.openPayments.length > 0)))
+    .map((line): PreflightRow => ({
+      locationId: line.locationId, memberId: line.memberId, membershipId: line.membershipId, familyId: line.familyId, memberNames: line.memberNames,
+      detail: line.deskPaidCents > 0
+        ? `${dollars(line.deskPaidCents)} of the payment due ${line.dueOn} is paid. ${dollars(line.kind === 'due' ? line.tuitionCents : line.tuitionCents - line.deskPaidCents)} is left.`
+        : `${line.openPayments.map(payment => `${dollars(payment.cents)} from ${payment.on}`).join(' and ')} may be for the payment due ${line.dueOn}. Look at it on the profile.`,
+    }));
+  return { id: 'months_part_paid', title: 'Months paid only in part at the desk', count: rows.length, rows: rows.slice(0, LIMIT) };
 }

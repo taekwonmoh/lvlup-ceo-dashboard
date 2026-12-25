@@ -456,7 +456,9 @@
   function api(path, options) {
     options = options || {};
     if (dataMode() !== 'live') return Promise.resolve({ ok: false, status: 0, body: null, offline: false, demo: true });
-    return refreshFirebaseIdToken(false).then(function () { return sendApi(path, options, false); });
+    var send = function () { return refreshFirebaseIdToken(false).then(function () { return sendApi(path, options, false); }); };
+    // A page left open while a newer one was published does not move money.
+    return root.CrmVersion ? root.CrmVersion.guard(path, options, send) : send();
   }
 
   if (liveDesk() && typeof root.setInterval === 'function') {

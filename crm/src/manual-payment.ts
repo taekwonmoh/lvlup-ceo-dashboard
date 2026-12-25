@@ -4,7 +4,7 @@
  * This is a RECORD-ONLY ledger write: no processor, no card number, no gateway
  * call. It never touches BILLING_CHARGES_ENABLED and `charged` is always false.
  * A recorded payment lands in `manual_payments` (a sibling of imported_payments,
- * kept out of the imported_* tables so the GymDesk refresh never deletes it) and
+ * kept out of the imported_* tables so a GymDesk refresh never touches it) and
  * from there flows into the revenue views that already read paid payments
  * (Financials, Vital Stats, the member ledger).
  *
@@ -33,13 +33,15 @@ import { assertNoCardCharge, cashKey, earlierCash, itemList, lockSaleNumber } fr
 import { claimKeyOk } from './gateway-claim.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
-import { lockDue, resolveDue, type DeskDue } from './desk-due.ts';
+import { lockDue, lockTuition, resolveDue, type DeskDue } from './desk-due.ts';
+import { settleAfterDeskPayment } from './desk-settle.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
-import { isUuid, withTx, type SqlPool } from './query.ts';
+import { saveCountedSql, TUITION_KINDS } from './payments-ledger.ts';
+import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertAgreedTotal, priceSale, type PricedSale } from './sale-pricing.ts';
-import { emailSaleReceipt, type ReceiptStatus } from './sale-receipt.ts';
-import { findPossibleDuplicates } from './manual-payment-duplicates.ts';
+import { emailSaleReceipt, savedReceipt } from './sale-receipt.ts';
+import { findPossibleDuplicates, type PossibleDuplicate } from './manual-payment-duplicates.ts';
 import { posCategoryOk, posCategoryLabel, type PosCategoryId } from './pos-charge.ts';
 
 export type ManualPaymentEnv = {
@@ -74,6 +76,8 @@ export type ManualPaymentBody = {
   note?: string;
   /** True once staff have seen the possible duplicates and still want to record. */
   confirmDuplicate?: boolean;
+  /** The payment form on a profile: this tuition is not for one month, such as a year paid at once. */
+  tuitionPaidOnce?: boolean;
   /** A sale rung up at the register just now. */
   register?: boolean;
   /** The register's number for this sale. The same number is never recorded twice. */
@@ -152,6 +156,7 @@ export type ManualPaymentDraft = {
   checkNumber: string;
   note: string;
   source: 'pos' | 'backfill';
+  tuitionPaidOnce: boolean;
   lines: NormalizedManualLine[];
   totalCents: number;
   byCategory: Array<{ category: PosCategoryId; label: string; amountCents: number }>;
@@ -221,6 +226,7 @@ export function buildManualPaymentDraft(body: ManualPaymentBody, today: string =
     checkNumber,
     note,
     source,
+    tuitionPaidOnce: body.tuitionPaidOnce === true,
     lines,
     totalCents,
     byCategory,
@@ -266,6 +272,8 @@ export async function persistManualPayment(
   sale: PricedSale<NormalizedManualLine>,
   saleKey: string | null = null,
   due: DeskDue | null = null,
+  /** Runs first, inside the same transaction. Throw to record nothing. */
+  first: ((client: Sql) => Promise<void>) | null = null,
 ): Promise<{ paymentRef: string; rows: number } | null> {
   const paymentRef = crypto.randomUUID();
   // A promo can bring a small line down to nothing.
@@ -273,19 +281,22 @@ export async function persistManualPayment(
   if (!lines.length) throw new CrmError(400, 'nothing_due', 'There is nothing to pay on this sale.');
   const claimKey = saleKey ? cashKey(saleKey) : null;
   const saved = await withTx(pool, async client => {
+    if (first) await first(client);
     if (saleKey) {
       await lockSaleNumber(client, saleKey);
       // A card charge may have started since the first look.
       await assertNoCardCharge(client, saleKey);
       if (due) await lockDue(client as unknown as Queryable, due, 'Nothing was recorded.', saleKey);
     }
+    // Saved with the time its turn came, not the time it began to wait, so the order of two payments is right.
+    if (!due && target.familyId && lines.some(line => TUITION_KINDS.includes(line.category))) await lockTuition(client as unknown as Queryable, target.familyId);
     for (const [index, line] of lines.entries()) {
       const row = await client.query(
         `insert into manual_payments
            (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, status, kind,
             method, method_label, check_number, note, source, recorded_by,
-            tax_cents, description, ref_id, qty, line_no, claim_key, membership_id, period_on)
-         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::uuid, $21::date)
+            tax_cents, description, ref_id, qty, line_no, claim_key, membership_id, period_on, tuition_paid_once, recorded_at)
+         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::uuid, $21::date, $22, clock_timestamp())
          on conflict (claim_key, entry_type, line_no) where claim_key is not null do nothing`,
         [
           paymentRef,
@@ -309,9 +320,16 @@ export async function persistManualPayment(
           claimKey,
           due?.membershipId ?? null,
           due?.periodOn ?? null,
+          draft.tuitionPaidOnce,
         ],
       );
       if (claimKey && !row.rowCount) return false;
+    }
+    if (due?.countedSales?.length) {
+      await client.query(
+        `with ${saveCountedSql({ sales: '$1', paymentRef: '$2', membershipId: '$3', periodOn: '$4', kinds: '$5', actor: '$6', locationId: '$7' })} select 1`,
+        [JSON.stringify(due.countedSales), paymentRef, due.membershipId, due.periodOn, TUITION_KINDS, String(actor.email || '').slice(0, 120), target.locationId],
+      );
     }
     return true;
   });
@@ -435,7 +453,7 @@ async function answerEarlierCash(
     status: 200,
     body: {
       enabled: true as const, persisted: true as const, charged: false as const, duplicate: true as const,
-      paymentRef: saved.paymentRef, rows: saved.rows, taxCents: saved.taxCents, totalCents: saved.totalCents, receiptEmail: null, draft,
+      paymentRef: saved.paymentRef, rows: saved.rows, taxCents: saved.taxCents, totalCents: saved.totalCents, receiptEmail: await savedReceipt(pool, saved.paymentRef), draft,
     },
   };
 }
@@ -498,10 +516,19 @@ export async function handleManualPayment(input: {
   }) : null;
   if (register) assertAgreedTotal((body as ManualPaymentBody).expectedTotalCents, sale.totalCents, 'Nothing was recorded.');
   // The sale number already answers whether this sale was recorded.
-  if (!saleKey && (body as ManualPaymentBody).confirmDuplicate !== true) {
-    const duplicates = await findPossibleDuplicates(pool, actor, {
+  let duplicates: PossibleDuplicate[] = [];
+  const lookForTwin = saleKey || (body as ManualPaymentBody).confirmDuplicate === true ? null : async (client: Sql) => {
+    // The same payment sent twice at once takes turns, so the second one sees the first.
+    await client.query('select pg_advisory_xact_lock(hashtext($1))', [`manual:${target.familyId || draft.memberId || target.locationId}`]);
+    duplicates = await findPossibleDuplicates(client, actor, {
       ...draft, ...target, lines: sale.lines, priceCents: sale.priceCents, totalCents: sale.totalCents,
     });
+    if (duplicates.length) throw new CrmError(409, 'possible_duplicate', 'Nothing was recorded.');
+  };
+  let result: Awaited<ReturnType<typeof persistManualPayment>>;
+  try {
+    result = await persistManualPayment(pool, draft, target, actor, sale, saleKey || null, due, lookForTwin);
+  } catch (err) {
     if (duplicates.length) {
       return {
         status: 409,
@@ -515,31 +542,15 @@ export async function handleManualPayment(input: {
         },
       };
     }
+    throw err;
   }
-  const result = await persistManualPayment(pool, draft, target, actor, sale, saleKey || null, due);
   if (!result) {
     const earlier = await answerEarlierCash(pool, saleKey, draft, target, (body as ManualPaymentBody).expectedTotalCents);
     if (earlier) return earlier;
     throw new CrmError(409, 'key_in_use', 'That sale number was used for another sale. Refresh the page and start again.');
   }
-  let receiptEmail: ReceiptStatus | null = null;
-  if (register) {
-    receiptEmail = await emailSaleReceipt(pool, input.followUp, {
-      source: 'pos',
-      locationId: target.locationId,
-      memberId: draft.memberId,
-      familyId: target.familyId,
-      on: draft.paidOn,
-      invoiceNumber: result.paymentRef.slice(0, 8).toUpperCase(),
-      // The whole ref, so two sales never share a receipt.
-      transactionId: result.paymentRef,
-      items: sale.lines.map(line => ({ description: line.description, qty: line.qty, amountCents: line.lineTotalCents })),
-      taxCents: sale.taxCents,
-      feeCents: 0,
-      totalCents: sale.totalCents,
-      paidBy: draft.methodLabel,
-    });
-  }
+  await settleAfterDeskPayment(pool, { familyId: target.familyId, memberId: draft.memberId, kinds: sale.lines.map(line => line.category) });
+  const receiptEmail = await emailSaleReceipt(pool, input.followUp, result.paymentRef);
   return {
     status: 201,
     body: {

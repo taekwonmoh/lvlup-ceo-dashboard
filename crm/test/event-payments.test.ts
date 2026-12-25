@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { reconcileWebhookEvent } from '../src/authnet-webhook.ts';
 import { finishEventOrders, holdEventSeats, settleEventOrder } from '../src/event-orders.ts';
+import { recordBounce } from './receipt-help.ts';
+import { runDailyJobs } from '../src/daily-jobs.ts';
 import { checkReturnsForSchools } from '../src/payment-returns.ts';
 import { withTx } from '../src/query.ts';
 import {
@@ -84,6 +86,69 @@ test('the migration runs twice and every school starts off', async () => {
   assert.equal((await pool.query(`select 1 from event_payment_settings where take_payment_online`)).rowCount, 0);
 });
 
+test('three identical payments for an event at once: one charge and one receipt, for a family and for a guest', async () => {
+  await turnOn('waunakee');
+  const event = await addEvent();
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  gateway.mailMs = 80;
+  for (const press of [
+    (key: string) => pay(parent, event, { methodId: card, expectedTotalCents: 5150, key }),
+    (key: string) => guestPay(event, { expectedTotalCents: 6695, key }),
+  ]) {
+    gateway.sent.length = gateway.emails.length = 0;
+    const key = newKey();
+    const answers = await Promise.all([1, 2, 3].map(() => press(key)));
+    assert.ok(answers.some(res => res.body.status === 'paid'), JSON.stringify(answers.map(res => res.body)));
+    await press(key);
+    assert.deepEqual([gateway.moneySent().length, gateway.emails.length], [1, 1]);
+  }
+});
+
+test('an online receipt that did not go out is sent by the morning job, once, or staff get one task', async () => {
+  await turnOn('waunakee');
+  const event = await addEvent();
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  const family = () => pay(parent, event, { methodId: card, expectedTotalCents: 5150 });
+  const someone = () => guestPay(event, { expectedTotalCents: 6695 });
+  const tasks = async () => (await pool.query(`select body from billing_staff_tasks where title = 'A receipt could not be emailed'`)).rows;
+  // The real job, on one morning and the next.
+  const morning = async () => {
+    await pool.query(`update manual_payments set recorded_at = recorded_at - interval '20 minutes'`);
+    await pool.query(`update billing_gateway_claims set created_at = created_at - interval '20 minutes'`);
+    for (const _ of [1, 2]) { await pool.query('delete from job_runs'); await runDailyJobs(pool as any, ENV as any); }
+  };
+  for (const [press, to] of [[family, 'parent@example.test'], [someone, 'kim@example.test']] as const) {
+    for (const trouble of ['busy', 'down', 'lost'] as const) {
+      gateway.emails.length = gateway.mailKeys.length = 0;
+      gateway.mail = trouble === 'lost' ? ['lost', 'down', 'down'] : [trouble, trouble, trouble];
+      assert.equal((await press()).body.status, 'paid');
+      assert.equal(gateway.emails.length, trouble === 'lost' ? 1 : 0);
+      await morning();
+      assert.deepEqual([gateway.emails.map(mail => mail.to), (await tasks()).length], [[to], 0], `${to} ${trouble}`);
+      assert.equal((await ledger()).at(-1).receipt_status, 'sent');
+      await pool.query('delete from event_registrations');
+    }
+  }
+  // It fails in the morning too, or the address does not work: one task, and no email.
+  gateway.emails.length = 0;
+  gateway.mail = Array(9).fill('busy');
+  assert.equal((await family()).body.status, 'paid');
+  await morning();
+  assert.deepEqual([gateway.emails.length, (await tasks()).length], [0, 1]);
+  await pool.query('delete from event_registrations');
+  await pool.query('delete from billing_staff_tasks');
+  gateway.mail = [];
+  await recordBounce(pool as any, 'parent@example.test');
+  try {
+    assert.equal((await family()).body.status, 'paid');
+    await morning();
+    assert.equal(gateway.emails.length, 0);
+    assert.match((await tasks()).map(row => row.body).join('|'), /^\$51\.50 on [^|]*The email on file does not work\. Ask the family for an email that works\. Then find the payment in Billing, Transactions, press Email receipt, and type the new email\.$/);
+  } finally {
+    await pool.query('delete from message_suppressions');
+  }
+});
+
 test('with the switch off a paid event still says to call, on every path, and nothing is saved', async () => {
   const event = await addEvent();
   const card = await saveCard(FAMILY, 'waunakee', '01');
@@ -142,7 +207,9 @@ test('a parent pays for two students with a saved card: one charge, a receipt, t
   const mine = (await ask(parent, 'GET', '/v1/family/reservations')).body.upcoming.events;
   assert.deepEqual(mine.map((row: any) => [row.title, row.paid.amountCents, row.paid.methodLabel, row.canCancel]), [
     ['Spring Camp', 5150, 'Visa ending 1111', true], ['Spring Camp', 5150, 'Visa ending 1111', true]]);
-  assert.equal(gateway.emails.length, 0, 'no receipt is emailed until the school turns that on');
+  assert.equal(gateway.emails.length, 1, 'one receipt for the sale');
+  assert.match(String([gateway.emails[0].to].flat()[0]), /parent@example\.test/);
+  assert.match(String(gateway.emails[0].text), /Spring Camp, Riley Sample: \$50\.00\nSpring Camp, Morgan Sample: \$50\.00\n\nSubtotal: \$100\.00\nCard fee: \$3\.00\nTotal: \$103\.00/);
   assert.equal((await ask(parent, 'GET', `/v1/family/event-checkout/${key}`)).body.status, 'paid');
   assert.equal((await ask(otherParent, 'GET', `/v1/family/event-checkout/${key}`)).status, 404);
 });
@@ -405,6 +472,7 @@ test('a guest pays on the event link: name, contact, and a card token; the schoo
   const found = await ask(owner, 'GET', `/v1/billing/transactions?q=${encodeURIComponent('Kim Sample')}`);
   assert.match(JSON.stringify(found.body), /Paid online by Kim Sample/);
   assert.doesNotMatch(JSON.stringify((await pool.query(`select detail from billing_gateway_claims`)).rows), /eyJ0b2tlbiI6/, 'the token is not kept');
+  assert.deepEqual(gateway.emails.map(mail => String([mail.to].flat()[0])), ['kim@example.test'], 'a guest gets a receipt at the email they paid with');
 
   assert.equal((await guestPay(event, { expectedTotalCents: 6695, formData: { shirt: 'M' } })).body.error.code, 'already_registered');
   assert.equal((await ask('', 'GET', `/v1/public/events/${event.slug}/orders/${key}`)).body.status, 'paid');
@@ -969,4 +1037,34 @@ test('a school with only the shared card account cannot take event payments', as
   const listed = (await ask(owner, 'GET', '/v1/desk/events', undefined, own)).body;
   assert.deepEqual(listed.payOnlineSchools, ['deforest'], 'so the event editor can say how families pay');
   assert.equal(gateway.moneySent().length, 0);
+});
+
+test('a student on a family hold cannot pay for a belt test on those days, and nothing is charged', async () => {
+  await turnOn('waunakee');
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  const plan = (await pool.query(`insert into plans (location_id, name, program, interval, amount_cents) values ('waunakee', 'Hold test plan', 'taekwondo', 'monthly', 10000) returning id`)).rows[0].id;
+  const membership = (await pool.query(
+    `insert into memberships (family_id, location_id, plan_id, status, started_on, anchor_on) values ($1, 'waunakee', $2, 'active', $3::date - 30, $3::date - 30) returning id`, [FAMILY, plan, TODAY])).rows[0].id;
+  await pool.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [membership, MEMBER]);
+  await pool.query(`insert into holds (membership_id, start_on, end_on, reason, status) values ($1, $2::date, $3::date, 'other', 'approved')`, [membership, inDays(15), inDays(45)]);
+  try {
+    const during = await addEvent({ event_type: 'belt_test', name: 'Belt Test' });
+    for (const res of [await quote(parent, during), await pay(parent, during, { methodId: card, expectedTotalCents: 5150 }), await pay(parent, during, { memberIds: [SIBLING, MEMBER], methodId: card, expectedTotalCents: 10300 })]) {
+      assert.deepEqual([res.status, res.body.error?.code], [409, 'on_hold'], JSON.stringify(res.body));
+      assert.match(res.body.error.message, /Riley Sample is on hold that day and cannot test\. Nothing was booked\./);
+    }
+    // The public link with the student's own login, for a free one.
+    const free = await addEvent({ event_type: 'belt_test', name: 'Free Belt Test', price_cents: 0, member_price_cents: 0, non_member_price_cents: 0 });
+    const student = login({ role: 'member', email: 'riley@example.test', locationIds: [], familyIds: [FAMILY], memberId: MEMBER, platformRole: 'family' });
+    assert.equal((await ask(student, 'POST', `/v1/public/events/${free.slug}/book`, {})).body.error?.code, 'on_hold');
+    assert.deepEqual([gateway.moneySent().length, (await roster(during.id)).length, (await roster(free.id)).length], [0, 0, 0]);
+    // A camp in the hold and a test before it are both fine.
+    for (const event of [await addEvent(), await addEvent({ event_type: 'belt_test', name: 'Early Belt Test', starts_on: inDays(10) })]) {
+      assert.equal((await pay(parent, event, { methodId: card, expectedTotalCents: 5150 })).status, 200);
+    }
+  } finally {
+    await pool.query(`delete from holds where membership_id = $1`, [membership]);
+    await pool.query(`delete from membership_members where membership_id = $1`, [membership]);
+    await pool.query(`delete from memberships where id = $1`, [membership]);
+  }
 });

@@ -5,6 +5,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
+import { ANA, full, ok } from './live-desk-fixtures.ts';
+import { bootDesk } from './live-desk-harness.ts';
 
 const ui = join(dirname(fileURLToPath(import.meta.url)), '../ui');
 const read = (file: string) => readFileSync(join(ui, file), 'utf8');
@@ -105,4 +107,33 @@ test('the button is in the member list and the profile, not on leads or other li
   assert.equal(ops.match(/return line\(ctx, person, 'open', esc\([^\n]*\)\) \+/g)?.length, 2, 'the other lists pass no button');
   const html = readFileSync(join(ui, '../index.html'), 'utf8');
   for (const file of ['wallet.js', 'view-as.js', 'wallet.css']) assert.ok(html.includes(`./ui/${file}?v=`));
+});
+
+test('staff add a card with the old number: the typed date goes with it, and Edit opens with the reason if the date was not saved', async () => {
+  const sent: any[] = [];
+  const old = 'That card was already saved, and it still has its old date, so it cannot be charged. Tap Edit on that card and enter the new date.';
+  let answer: object = { method: { ...card({ id: 'pm1', expMonth: 11, expYear: 2026, expired: true }) }, alreadySaved: true, needsDate: 'pm1', message: old };
+  const desk = bootDesk('#members', (path, body, method = 'GET') => {
+    if (path === '/v1/payment-methods/accept-config') return ok({ clientKeyConfigured: true, clientKey: 'k', apiLoginId: 'l', environment: 'live' });
+    if (path === '/v1/payment-methods' && method === 'POST') { sent.push(body); return ok(answer); }
+    return full(path);
+  });
+  desk.context.Accept = { __lvlupEnv: 'live', dispatchData: (_: unknown, reply: (value: unknown) => void) => reply({ messages: { resultCode: 'Ok' }, opaqueData: { dataDescriptor: 'd', dataValue: 'v' } }) };
+  const click = async (act: string, attrs = {}) => { desk.click(act, attrs); await desk.settle(); };
+  await desk.settle();
+  await click('open', { 'data-id': ANA });
+  const add = async () => {
+    await click('pm-add', { 'data-id': ANA });
+    Object.assign(desk.fields, { 'pm-card-pan': '4'.repeat(16), 'pm-card-exp': '05/31', 'pm-card-cvv': '123' });
+    await click('pm-sheet-save');
+  };
+  await add();
+  assert.deepEqual([sent[0].expMonth, sent[0].expYear, JSON.stringify(sent).includes('4'.repeat(12))], [5, 2031, false]);
+  assert.match(desk.html(), /id="wallet-month"/);
+  assert.ok(desk.html().includes(old));
+  await click('wallet-close');
+  answer = { method: card({ id: 'pm1' }), alreadySaved: true, needsDate: null, message: 'That card was already saved. Its date is now 05/31.' };
+  await add();
+  assert.doesNotMatch(desk.html(), /id="wallet-month"/);
+  assert.match(desk.html(), /That card was already saved\. Its date is now 05\/31\./);
 });

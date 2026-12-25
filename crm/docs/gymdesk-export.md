@@ -301,10 +301,70 @@ A recurring row with a blank frequency, a blank member name, or an unknown frequ
 
 | Table | Missing from the new export |
 |---|---|
-| `imported_payments` | deleted, this school, `gymdesk_ref` only |
+| `imported_payments` | kept. One still waiting to be paid (scheduled, pending, overdue, upcoming) is set to `canceled` |
 | `imported_bookings` | deleted, this school, `gymdesk_ref` only |
 | `imported_checkins` and `imported_former_checkins` | deleted, this school, `gymdesk_ref` only |
 | `imported_leads` | `status` set to `inactive` |
-| `imported_pro_shop_sales` | deleted, this school, `gymdesk_ref` only |
+| `imported_pro_shop_sales` | kept |
 
-A dry run with `CRM_TEST_DATABASE_URL` prints inserted, updated, and removed counts and rolls back. Without that URL the dry run says the database was not read. Commit applies the same counts. Live `charges`, `attendance`, `bookings`, and `leads` are not deleted. A row that did not come from GymDesk is not deleted. The command does not charge and it does not deploy.
+A dry run with `CRM_TEST_DATABASE_URL` prints inserted, updated, and removed counts and rolls back. Without that URL the dry run says the database was not read. Commit applies the same counts. A payment or shop row that comes back under another id (its transaction number is known now, or its row number moved) updates the stored row, and a blank in the export never clears a stored value. Live `charges`, `attendance`, `bookings`, and `leads` are not deleted. A row that did not come from GymDesk is not deleted. The command does not charge and it does not deploy.
+
+`--exported-on YYYY-MM-DD` is the day somebody downloaded the files. It is saved with the load. A school's first billing run charges nobody until the CRM can tell that every GymDesk payment from before the start date is here. It takes one load of this command, or one merged payment history file (section 8), whose own payments go back at least 31 days before the start date. A load without a payment file, or with only the newest days in it, proves nothing. The report says `paymentsFrom` and the first day. The files must also be made on the start date or later, and one of these shows it:
+
+- the load brought a payment GymDesk really took or tried (paid, refunded, declined, or waiting with a transaction number), dated on the start date or later. Rows that are only planned, and canceled rows, never count
+- it was loaded with `--exported-on` on the start date or later. That is refused when the files have no payment in them
+
+Every payment row has to come in too. A row with no amount, no member id, no date, or a person who is not in the files is left out, and it could be a tuition payment. The report then says `paymentsSkipped` and how many, and `--reject-file` lists them. Until that is 0 the load proves nothing, whichever way the day is shown. Look each row up in GymDesk. Fix the file, or enter what is missing, and load again with `--payment-rows-checked` and the number from the report.
+
+A load from before December 25, 2026 did not count the rows it left out, so it does not count, and neither do payments put in some other way. Load the files once more with this command.
+
+A payment that was still scheduled in the files, for a day before the start, shows that the files are older than somebody said. Then nobody is charged there either. So make the export on the start date or later, load it with all payments, and pass the real day. Give the day of the download, never the day of the load.
+
+The load report ends with one line for each student staff should look at, by GymDesk member id:
+
+| Line | Meaning |
+|---|---|
+| `canceledHere` | Canceled in the CRM, still active in GymDesk. The load leaves the student canceled. Stop the plan in GymDesk, or reactivate the student in the CRM and load again. A plan the CRM does not know is also asked about under Billing, Billing run. |
+| `planDropped` | GymDesk no longer lists this plan, so the CRM stopped it too. A family who paid ahead has to be kept: see the price and date marks (`crm_amount_owned`, `crm_date_owned`). |
+| `pickPlan` | GymDesk replaced a plan the CRM bills. Billing run asks which one is right. |
+
+## 8. Complete payment history
+
+`crm/scripts/gymdesk-history.ts` reads GymDesk's own payments and Sales exports so payments can be checked after GymDesk is closed. It only adds or fills in `imported_payments`, `imported_shop_orders`, `imported_shop_order_lines`, and the two `gymdesk_history_*` tables, and marks an `imported_pro_shop_sales` row as replaced when the full order is here. It deletes nothing and changes no schedule, price, bill date, membership, status, opt-out, or note.
+
+Files, one folder outside the repo, all downloaded the same day. A folder anywhere under `/Users/mikemoh` is refused as "inside the code folder", because that whole folder is a git folder. Use one under `/private/tmp`:
+
+| Name | GymDesk page |
+|---|---|
+| `<school>-payments.csv` | Payments, all dates, all statuses, Export |
+| `<school>-sales-direct.csv` and `<school>-sales-online.csv` | Sales, the Direct list and the Online list, Export |
+| `<school>-sales.csv` | in place of those two, when one file has every sale |
+
+GymDesk's own columns for both exports are known and need no options. The Sales export has no order number, staff, time, or price per item, so those stay blank. Any other unknown or missing column stops the run and every one is listed. Say what it is with `--map "sales:Column=field"`, leave it out with `--ignore "sales:Column"`, or say the file has none with `--without "sales:field"`.
+
+One file can have both "Income Category" and "Payment Class". The run stops, because both look like the category. Leave out "Income Category". Never leave out "Payment Class": the CRM reads it to tell tuition from shop and event money.
+
+The files of December 24, 2026 are named `-shop-direct` and `-shop-online`. These lines copy them out of the git folder under the right names, look at them, and write the SQL. Run them in zsh in the `crm` folder, after the Worker with migration 185 is live and after `04-keep_prepaid_and_stopped.sql`:
+
+```
+OUT=/private/tmp/gymdesk-load; umask 077; mkdir -p $OUT/files
+for f in /Users/mikemoh/COWORK/gymdesk-exports-2026-12-24/*.csv; do n=$(basename $f); cp $f $OUT/files/${n/-shop-/-sales-}; done
+node --experimental-strip-types scripts/gymdesk-history.ts --dir $OUT/files --exported-on 2026-12-24 --ignore "payments:Income Category"
+node --experimental-strip-types scripts/gymdesk-history.ts --dir $OUT/files --exported-on 2026-12-24 --ignore "payments:Income Category" --sql-out $OUT/sql
+```
+
+Compare the counts of the first command with GymDesk before the second one. Delete `/private/tmp/gymdesk-load` when everything is loaded: it holds names and payments.
+
+That folder has Waunakee, East Madison, Verona, and DeForest. The two Go Ninja schools have no history files yet. Download theirs before GymDesk is closed; they can be loaded on another day. Do not give Go Ninja Waunakee or Go Ninja Verona a billing start date before their payments are loaded: without them nobody there can be charged, and nobody can see what a family already paid. Until then Transactions says their history has not been loaded yet.
+
+The first command only says what is in the files. The second writes numbered SQL files, each under 700 KB and each one transaction. Run them in order in the SQL editor. A `rows` file only stores what the export says. A `finish` file matches, adds, and attaches, and stops with nothing changed when an earlier file was not run or a later export is already in. Running any of them again changes nothing. No file has to be cut into pieces: paste each one whole. The last file, `check`, only reads. It answers about a thousand rows and the parts to read by eye come last, so set the editor's row limit to no limit and download the answer. Look for any "1 not covered" line and any line of part 2 that does not say yes, then read parts 3 to 5. `--compare` does the same on the test copy and undoes it, and `--commit` keeps it there. Both need `CRM_TEST_DATABASE_URL` and `--expect-host`.
+
+A payment is matched one row to one row on school, transaction, invoice, member number, status, and amount, then on invoice, member number, and day when one side has no transaction number, then on member number, day, and amount when neither side has a number. When something changed, or one side does not name the person, a pair is made only when there is nothing to choose between. Two different member numbers or two different transaction numbers never match. The rules are one list, `PAYMENT_PASSES` in `src/gymdesk-payment-pairs.ts`, used by this loader and by `--refresh`. An invoice number alone never matches.
+
+An order is matched by its order number if the file has one, then by invoice, transaction, and buyer, never by its place in the file. Orders on two invoices are two orders, even on one charge. An order is the same sale as a payment only when the transaction and the invoice agree, or the total when one of them has no invoice. An older shop row that says whose it was is replaced only by that student's or family's order for the same item, on the same day.
+
+A payment that a school refresh wrote after the day the files were downloaded only has its blanks filled, so an older file never takes back a refund.
+
+A payment is attached to a student by GymDesk's member number only. An order is attached by member number, then by a payment with the same transaction number, then by an email only one family has, then by an older shop row of the same day and item whose name agrees. A name alone attaches nothing, and those are listed for staff.
+
+The history is complete through the day before the files were downloaded, and only when the payments and all of the shop sales are loaded with no unreadable row, and the CRM has no paid or refunded row from before the first day in the files (a date filter was left on). Billing, then Transactions shows that date, the first day of each list, and the comparison to owners and managers (`GET /v1/billing/gymdesk-history`).

@@ -4,8 +4,9 @@
  *
  * Authorize.net sends no notice for a return or a dispute, so each school's settled batches
  * are read once a day. What went back is saved in the payments ledger as its own negative
- * entry, once, and a staff note says so. Nothing is charged again and the family is not
- * written to: a person decides what happens next.
+ * entry, once, and a staff note says so. Nothing is charged again: a person decides what
+ * happens next. The family hears about it only when the bank sent back automatic tuition the
+ * CRM took. A dispute, or a payment GymDesk took, is never written about.
  *
  * Off until an owner turns on "Check for returned payments". Each Authorize.net account
  * also needs the Transaction Details API turned on by its administrator.
@@ -13,13 +14,16 @@
 import { fetchBatchTransactions, fetchSettledBatches, fetchTransactionDetails, type ReportEnv, type TransactionDetails } from './authnet-reports.ts';
 import { merchantCredentials, type SubmitChargeDeps } from './authorize.ts';
 import { MERCHANT_ACCOUNTS, MERCHANT_ROUTES } from './billing.ts';
-import { chicagoToday } from './dates.ts';
+import { loadBillingConfig, recurringInvoiceNumber } from './billing-plan.ts';
+import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
-import { finishRefund, loadPaidPayment, saveOutsideMoneyBack, UNCLEAR_REFUND, type PaidPayment, type RefundClaim } from './money-back.ts';
+import { DENIED_REFUND, loadPaidPayment, lockPayment, refundSaved, saveOutsideMoneyBack, takeFoundRefund, UNCLEAR_REFUND, type PaidPayment, type RefundClaim } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
+import { followUpDepsFromEnv, type FollowUpDeps, type FollowUpEnv } from './payment-followup.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { withTx, type SqlPool } from './query.ts';
 import { loadPaymentControls } from './refund-access.ts';
+import { sendDeclineNotice } from './tuition-notices.ts';
 
 const DAY_MS = 86_400_000;
 /** The first check looks back this far. */
@@ -49,7 +53,7 @@ async function gymdeskPayment(db: Queryable, transactionId: string) {
   return row ? { locationId: String(row.location_id), memberId: row.member_id == null ? null : String(row.member_id) } : null;
 }
 
-/** Save one return or dispute and its note together. False when an earlier check did. */
+/** Save one return or dispute and its note together. Not new when an earlier check did. */
 async function saveReturn(pool: SqlPool, account: string, back: Back): Promise<boolean> {
   // A return can be listed twice, as its own transaction and on the payment. Both are one return.
   const id = back.kind === 'return' ? back.originalId || back.id : back.id;
@@ -72,6 +76,8 @@ async function saveReturn(pool: SqlPool, account: string, back: Back): Promise<b
           : saved ? `Only ${dollars(saved)} of it was still counted as paid, so that is what the payment history shows. Part of this payment was already given back, so the school may have paid that part twice.`
             : 'This payment was already given back in the CRM, so the school may have paid it twice. Look it up in Authorize.net.'
       : gymdesk ? 'GymDesk took this payment, so the CRM payment history was not changed.' : 'The CRM does not have this payment. Look it up in Authorize.net.';
+    // Only a returned tuition payment of the daily run emails the family (tellReturned). For any other one, somebody has to.
+    const call = back.kind === 'return' && paid && paid.source !== 'recurring' && saved ? ' The family was not emailed about this, so please call them.' : '';
     return addPaymentTask(client, {
       key: `${back.kind}:${account}:${id}`,
       locationId: paid?.locationId ?? gymdesk?.locationId ?? Object.entries(MERCHANT_ROUTES).find(([, id]) => id === account)![0],
@@ -79,29 +85,61 @@ async function saveReturn(pool: SqlPool, account: string, back: Back): Promise<b
       paymentRef: paid?.paymentRef ?? null,
       invoiceNumber: paid?.invoiceNumber ?? null,
       title,
-      body: `${dollars(amount)}, transaction ${back.originalId || back.id}. ${back.reason ? `Reason given: ${back.reason.replace(/\.+$/, '')}. ` : ''}${where}`,
+      body: `${dollars(amount)}, transaction ${back.originalId || back.id}. ${back.reason ? `Reason given: ${back.reason.replace(/\.+$/, '')}. ` : ''}${where}${call}`,
     });
   });
 }
 
 /**
- * A settled refund the ledger does not have: ours with a lost answer, ours that was approved
- * but not saved, or one made in Authorize.net.
+ * Tell the families whose automatic tuition the bank sent back. Read from the ledger, so a check that
+ * stopped before it told somebody does it the next time. Staff got their own note with the return.
+ */
+async function tellReturned(pool: SqlPool, followUp: FollowUpDeps): Promise<void> {
+  const rows = (await pool.query(
+    `select r.payment_ref::text as ref, r.refund_of::text as paid_ref, min(r.paid_on) as returned_on, abs(sum(r.total_cents))::int as cents, min(p.claim_key) as claim_key, min(p.paid_on) as paid_on
+       from manual_payments r join manual_payments p on p.payment_ref = r.refund_of and p.entry_type = 'payment' and p.line_no = 1
+      where r.entry_type = 'return' and r.source = 'recurring' and r.receipt_status is null and r.recorded_at > now() - interval '14 days'
+      group by r.payment_ref, r.refund_of order by min(r.recorded_at) limit 200`)).rows;
+  if (!rows.length) return;
+  const { declineNotices } = await loadBillingConfig(pool);
+  for (const row of rows) {
+    const paid = await loadPaidPayment(pool as unknown as Queryable, { paymentRef: String(row.paid_ref) });
+    const [kind, scheduleId, billDate] = String(row.claim_key || '').split(':');
+    let status = 'off';
+    if (declineNotices && paid && kind === 'recurring' && billDate) {
+      status = await sendDeclineNotice(pool, followUp, {
+        locationId: paid.locationId, familyId: paid.familyId, memberId: paid.memberId, membershipId: null,
+        invoiceNumber: recurringInvoiceNumber(scheduleId, billDate), amountCents: Number(row.cents), on: asDay(row.paid_on)!,
+        method: { type: paid.method, brand: paid.brand, last4: paid.last4 }, attempt: 1, retryOn: null, returnedOn: asDay(row.returned_on),
+      });
+    }
+    if (status === 'sending') continue;
+    await pool.query(`update manual_payments set receipt_status = $2 where payment_ref = $1 and entry_type = 'return'`,
+      [row.ref, ({ disabled: 'off', skipped: 'not_sent', failed: 'not_sent', unclear: 'not_sent' } as Record<string, string>)[status] || status]);
+  }
+}
+
+/**
+ * A settled refund the ledger does not have: ours with a lost answer, ours that staff said was
+ * not sent, ours that was approved but not saved, or one made in Authorize.net.
  */
 async function saveRefund(pool: SqlPool, details: TransactionDetails, on: string): Promise<boolean> {
   return withTx(pool, async client => {
     const ours = (await client.query(
       `select c.idempotency_key, c.kind, c.invoice_number, c.detail,
-              case when c.gateway_trans_id = $1 then to_char(c.updated_at at time zone 'America/Chicago', 'YYYY-MM-DD') end as approved_on
+              case when c.gateway_trans_id = $1 and not (${DENIED_REFUND}) then to_char(c.updated_at at time zone 'America/Chicago', 'YYYY-MM-DD') end as approved_on
          from billing_gateway_claims c
         where c.kind = 'refund' and c.detail ? 'refundOf'
-          and (c.gateway_trans_id = $1 or (${UNCLEAR_REFUND} and c.invoice_number = $2 and c.amount_cents = $3))`,
+          and (c.gateway_trans_id = $1 or (((${UNCLEAR_REFUND}) or (${DENIED_REFUND})) and c.invoice_number = $2 and c.amount_cents = $3))`,
       [details.transactionId, details.invoiceNumber, details.amountCents])).rows;
     if (ours.length === 1) {
-      return finishRefund(client, ours[0] as unknown as RefundClaim, { transactionId: details.transactionId, on: String(ours[0].approved_on || on) });
+      return takeFoundRefund(client, ours[0] as unknown as RefundClaim, { transactionId: details.transactionId, on: String(ours[0].approved_on || on) });
     }
     const paid = details.refTransId ? await loadPaidPayment(client, { transactionId: details.refTransId }) : null;
     if (!paid) return false;
+    // A notice may have saved it since the check looked.
+    await lockPayment(client, paid.paymentRef);
+    if (await refundSaved(client, details.transactionId)) return false;
     const saved = await saveOutsideMoneyBack(client, paid, {
       claimKey: `outside-refund:${details.transactionId}`, type: 'refund', transactionId: details.transactionId, on,
       amountCents: details.amountCents, reason: 'Refunded in Authorize.net',
@@ -140,7 +178,9 @@ async function checkAccount(pool: SqlPool, env: ReportEnv, account: string, now:
         : details.returnedItems.map(item => ({
           id: item.id, kind: 'return' as const, originalId: txn.transactionId, amountCents: details.amountCents, reason: item.reason, on: item.on || today,
         }));
-      for (const back of found) if (await saveReturn(pool, account, back)) returned += 1;
+      for (const back of found) {
+        if (await saveReturn(pool, account, back)) returned += 1;
+      }
     }
   }
   return { returned, refunds };
@@ -148,7 +188,7 @@ async function checkAccount(pool: SqlPool, env: ReportEnv, account: string, now:
 
 /** The daily job calls this. Does nothing while the switch is off. One school's problem does not stop the others. */
 export async function checkReturnsForSchools(
-  pool: SqlPool, env: ReportEnv, options: { now?: Date; deps?: SubmitChargeDeps } = {},
+  pool: SqlPool, env: ReportEnv & FollowUpEnv, options: { now?: Date; deps?: SubmitChargeDeps; followUp?: FollowUpDeps } = {},
 ): Promise<{ on: boolean; schools: SchoolReturns[] }> {
   if (!(await loadPaymentControls(pool)).checkReturns) return { on: false, schools: [] };
   const now = options.now || new Date();
@@ -175,5 +215,8 @@ export async function checkReturnsForSchools(
     );
     schools.push({ merchantLocationId: account, ...result, problem });
   }
+  // The returns are saved, so nothing here undoes them.
+  await tellReturned(pool, { ...(options.followUp || followUpDepsFromEnv(env, pool)), ...(options.now ? { clock: () => now } : {}) }).catch(err =>
+    console.error(JSON.stringify({ event: 'return_notice_failed', message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' })));
   return { on: true, schools };
 }

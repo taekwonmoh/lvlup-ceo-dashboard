@@ -16,7 +16,6 @@ import { followUpDepsFromEnv } from '../src/payment-followup.ts';
 import { handlePosCharge } from '../src/pos-charge.ts';
 import { migrate } from '../src/migrate.ts';
 import type { SqlPool } from '../src/query.ts';
-import { emailSaleReceipt, handleReceiptSettings } from '../src/sale-receipt.ts';
 import { scheduleCancellation, scheduledCancelForMembership, submitHoldCancelRequest } from '../src/scheduled-cancel.ts';
 import { handleSchoolSettings } from '../src/school-settings.ts';
 import { createApp } from '../src/server.ts';
@@ -167,18 +166,18 @@ test('only a login with the Settings right at that school can open or save Setti
 test('money settings need the money right, and tax and fees need an owner', async () => {
   const lead = await read('waunakee', LEAD);
   assert.equal('payments' in lead.sections, false, 'no money right, no payment settings');
-  assert.equal((await save('waunakee', 'payments', { receipts: false }, LEAD)).status, 403);
+  assert.equal((await save('waunakee', 'payments', { passFee: false }, LEAD)).status, 403);
   const money = await read('waunakee', LEAD_MONEY);
   assert.ok(money.sections.payments.ownerOnly.includes('cardBps'));
-  for (const changes of [{ shopTaxMilli: 0 }, { cardBps: 100 }, { passFee: false }, { receipts: false, bankBps: 1 }]) {
+  for (const changes of [{ shopTaxMilli: 0 }, { cardBps: 100 }, { passFee: false }, { eventPayments: true, bankBps: 1 }]) {
     const res = await save('waunakee', 'payments', changes, LEAD_MONEY);
     assert.equal(res.status, 403);
     assert.equal(res.body.code, 'owner_only');
   }
   assert.deepEqual((await read('waunakee')).sections.payments.values, money.sections.payments.values, 'a refused save changes nothing');
-  assert.equal((await save('waunakee', 'payments', { receipts: true }, LEAD_MONEY)).status, 200);
+  // The old receipt switch is gone. A page from before says so and saves nothing.
+  assert.deepEqual([(await save('waunakee', 'payments', { receipts: false }, OWNER)).status, 'receipts' in money.sections.payments.values], [400, false]);
   await pool.query(`delete from school_settings`);
-  await pool.query(`delete from payment_receipt_settings`);
 });
 
 // ---- How a save works -------------------------------------------------------------------
@@ -412,39 +411,6 @@ test('Go Ninja fees go to the Go Ninja card account', async () => {
   assert.deepEqual(rows.rows.map(row => row.location_id), ['goninja_waunakee']);
 });
 
-test('receipts start off, go out only from a school that turned them on, and Settings and Billing share the switch', async () => {
-  const sent: string[] = [];
-  const env = {
-    PAYMENT_RECEIPTS_ENABLED: '1', EMAIL_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'live',
-    RESEND_FROM_LVLUP: 'LVLUP <hello@example.test>', CRM_PUBLIC_BASE_URL: 'https://example.test',
-  };
-  const deps = { ...followUpDepsFromEnv(env, pool as any), emailSender: (async (mail: { to: string }) => { sent.push(mail.to); return { providerMessageId: 'em_1' }; }) as any };
-  const home = await household('waunakee');
-  await pool.query(
-    `with g as (insert into guardians (email, first_name, last_name) values ('payer@example.test', 'Pat', 'Sample') returning id)
-     insert into guardian_families (family_id, guardian_id, role) select $1, id, 'payer' from g`, [home.family]);
-  let n = 0;
-  const paid = (locationId: string, asked?: { receiptKey: string; email: string | null }) => emailSaleReceipt(pool as any, deps, {
-    source: 'pos', locationId, memberId: null, familyId: home.family, on: '2027-01-01', invoiceNumber: 'inv-receipt-' + (n += 1), transactionId: null,
-    items: [{ description: 'Belt', qty: 1, amountCents: 1000 }], taxCents: 55, feeCents: 0, totalCents: 1055, asked,
-  });
-  assert.equal((await read('verona')).sections.payments.values.receipts, false, 'nothing is emailed until somebody turns it on');
-  assert.equal(await paid('verona'), 'off');
-  assert.equal(await paid('verona', { receiptKey: 'asked-1', email: null }), 'sent', 'a person pressed Email on that sale');
-  await saved('verona', 'payments', { receipts: true });
-  assert.equal(await paid('verona'), 'sent');
-  assert.equal(await paid('waunakee'), 'off');
-
-  // The switch on the Billing page is the same one, and the history shows both changes.
-  const billing = await handleReceiptSettings({ method: 'PUT', actor: OWNER, body: { locationId: 'verona', emailReceipts: false }, db: pool as any, env }) as any;
-  assert.equal(billing.body.schools.find((row: any) => row.locationId === 'verona').emailReceipts, false);
-  assert.equal((await read('verona')).sections.payments.values.receipts, false);
-  assert.equal(await paid('verona'), 'off');
-  assert.equal(sent.length, 2);
-  const history = (await call(OWNER, 'GET', 'verona/history')).body.history.filter((row: any) => row.changes.some((c: any) => c.key === 'receipts'));
-  assert.deepEqual(history.map((row: any) => row.changes[0].to), [false, true]);
-});
-
 // ---- Memberships -----------------------------------------------------------------------
 
 test('cancellation notice is the same number for staff, for families, and on approval', async () => {
@@ -622,4 +588,40 @@ test('the status is what the database says, and no key or account number is sent
   assert.deepEqual(connections, { cards: true, email: true, text: false, meta: false, google: false });
   await pool.query(`update recurring_billing_config set enabled = false, dry_run = true`);
   assert.doesNotMatch(JSON.stringify((await call(OWNER, 'GET', 'waunakee', {}, env)).body), /secret-|public-client-key/);
+});
+
+test('families placing holds is off by default, and needs an email address and numbers that fit', async () => {
+  const shown = async () => (await read('eastmad')).sections.memberships;
+  const { values, familyEmailNow } = await shown();
+  assert.deepEqual([values.familyHolds, values.familyHoldMinMonths, values.familyHoldMaxDays, values.familyHoldNoticeDays, values.familyHoldsPerYear, values.familyEmail, familyEmailNow], [false, 1, 70, 7, 1, null, null]);
+  const save = async (changes: Record<string, unknown>) => {
+    try { return { status: (await saved('eastmad', 'memberships', changes) as any)?.status ?? 200, text: '' }; } catch (err: any) { return { status: err.status || 500, text: String(err.message) }; }
+  };
+  const refused = await save({ familyHolds: true });
+  assert.match(JSON.stringify(refused), /Fill in that email address before you turn this on/);
+  assert.equal((await shown()).values.familyHolds, false);
+  assert.match(JSON.stringify(await save({ familyHoldMinMonths: 3 })), /has to be longer than the shortest one/);
+  await save({ familyHolds: true, familyEmail: 'School@Example.test' });
+  const on = await shown();
+  assert.deepEqual([on.values.familyHolds, on.familyEmailNow], [true, 'school@example.test']);
+  assert.match(JSON.stringify(await save({ familyEmail: null })), /Fill in that email address/);
+  assert.equal((await read('waunakee')).sections.memberships.values.familyHolds, false, 'one school at a time');
+});
+
+test('Go Ninja: families placing holds stays off whatever is saved, and turning it on is refused in plain words', async () => {
+  for (const school of ['goninjaW', 'goninjaV']) {
+    const shown = async () => (await read(school)).sections.memberships;
+    await assert.rejects(() => saved(school, 'memberships', { familyHolds: true, familyEmail: 'school@example.test' }), /go_ninja.*sold by the session[^]*409/);
+    // Saved some other way, for example before this rule.
+    await pool.query(
+      `insert into school_settings (location_id, section, saved, updated_by) values ($1, 'memberships', $2::jsonb, 'x') on conflict (location_id, section) do update set saved = excluded.saved`,
+      [school, JSON.stringify({ cancelNoticeDays: 30, familyHolds: true, familyEmail: 'school@example.test' })]);
+    const now = await shown();
+    assert.deepEqual([now.goNinja, now.values.familyHolds], [true, false]);
+    // The staff rules still save, and the old switch goes off with them.
+    await saved(school, 'memberships', { holdMaxDays: 60 });
+    const row = (await pool.query(`select saved from school_settings where location_id = $1 and section = 'memberships'`, [school])).rows[0].saved;
+    assert.deepEqual([row.holdMaxDays, row.familyHolds], [60, false]);
+  }
+  assert.equal((await read('waunakee')).sections.memberships.goNinja, undefined);
 });

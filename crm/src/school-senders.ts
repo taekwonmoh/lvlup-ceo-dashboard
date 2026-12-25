@@ -34,6 +34,12 @@ export function schoolSender(locationId: string): SchoolSender | null {
   return SCHOOL_SENDERS.find(school => school.id === locationId) || null;
 }
 
+/** The number families call. The same ones as on lvlupma.com. Go Ninja has none on file yet. */
+const SCHOOL_PHONES: Record<string, string> = {
+  waunakee: '(608) 850-7094', eastmad: '(608) 400-0048', verona: '(608) 497-8118', deforest: '(608) 571-1990',
+};
+export const schoolPhone = (locationId: string): string | null => SCHOOL_PHONES[locationId] || null;
+
 function readEnv(env: object | undefined, key: string): string {
   if (!env) return '';
   const value = (env as Record<string, unknown>)[key];
@@ -67,6 +73,22 @@ export function emailReplyToForSchool(env: object | undefined, locationId: strin
   const override = readEnv(env, `RESEND_REPLY_TO_${school.envKey}`);
   if (override) return override;
   return emailFromForSchool(env, locationId);
+}
+
+/**
+ * The address families are told to write to about holds and cancelling: the one staff typed in
+ * Settings, or the school's own reply address when that is set up. Never the address mail is
+ * only sent from, a brand address, or a no-reply: a cancellation sent there could go unread.
+ * Null when the school has none.
+ */
+export function familyContactEmail(env: object | undefined, locationId: string, saved?: Record<string, unknown> | null): string | null {
+  const school = schoolSender(locationId);
+  if (!school) return null;
+  for (const value of [saved?.familyEmail, readEnv(env, `RESEND_REPLY_TO_${school.envKey}`)]) {
+    const address = String(value || '').replace(/^.*<([^<>]+)>\s*$/, '$1').trim().toLowerCase();
+    if (/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(address) && !/^(no|do-?not)-?reply@/.test(address)) return address;
+  }
+  return null;
 }
 
 /** The domain Resend receives replies on. Empty until incoming email is set up. */

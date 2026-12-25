@@ -11,8 +11,9 @@
 import { canSeeLocation, type Actor } from './auth.ts';
 import { LOCATION_IDS } from './automations.ts';
 import { STORED_METHOD_LABELS } from './import-job.ts';
+import { orderItemsSql, orderListedSql, shopRowCountsSql } from './gymdesk-orders.ts';
 import { importedPriceSql } from './payments-ledger.ts';
-import type { SqlPool } from './query.ts';
+import type { Sql } from './query.ts';
 
 /** GymDesk may date a check when it was written, received, or deposited. */
 export const IMPORT_WINDOW_DAYS = 7;
@@ -45,7 +46,7 @@ export type DuplicateQuery = {
   note: string;
 };
 
-async function rowsOrNone(pool: SqlPool, sql: string, params: unknown[]): Promise<Record<string, unknown>[]> {
+async function rowsOrNone(pool: Sql, sql: string, params: unknown[]): Promise<Record<string, unknown>[]> {
   try {
     return (await pool.query(sql, params)).rows;
   } catch (err) {
@@ -73,7 +74,7 @@ function whoClause(alias: string): string {
 
 const NAME = `coalesce(nullif(btrim(concat_ws(' ', m.first_name, m.last_name)), ''), '')`;
 
-export async function findPossibleDuplicates(pool: SqlPool, actor: Actor, q: DuplicateQuery): Promise<PossibleDuplicate[]> {
+export async function findPossibleDuplicates(pool: Sql, actor: Actor, q: DuplicateQuery): Promise<PossibleDuplicate[]> {
   const visible = LOCATION_IDS.filter(id => canSeeLocation(actor, id));
   const who = [q.memberId, q.familyId, q.locationId, visible];
   // GymDesk may hold one row per line or one row for the whole payment.
@@ -95,7 +96,7 @@ export async function findPossibleDuplicates(pool: SqlPool, actor: Actor, q: Dup
     [...who, amounts, q.paidOn, IMPORT_WINDOW_DAYS, STORED_METHOD_LABELS],
   );
 
-  // GymDesk exports pro shop sales separately, with no payment method.
+  // GymDesk exports pro shop sales separately. The older rows have no payment method.
   const isRetail = q.lines.some(line => line.category === 'retail' || line.category === 'gn_retail');
   const shop = isRetail
     ? await rowsOrNone(
@@ -104,12 +105,30 @@ export async function findPossibleDuplicates(pool: SqlPool, actor: Actor, q: Dup
          from imported_pro_shop_sales s
          left join members m on m.id = s.member_id
         where ${whoClause('s')}
-          and lower(coalesce(s.status, '')) = 'paid'
+          and lower(coalesce(s.status, '')) = 'paid' and ${shopRowCountsSql('s')}
           and (s.amount_cents = any ($5::int[]) or s.total_cents = any ($5::int[]))
           and s.sold_on between $6::date - $7::int and $6::date + $7::int
         order by abs(s.sold_on - $6::date), s.sold_on desc
         limit ${MAX_MATCHES}`,
       [...who, amounts, q.paidOn, IMPORT_WINDOW_DAYS],
+    )
+    : [];
+
+  const orders = isRetail
+    ? await rowsOrNone(
+      pool,
+      `select to_char(o.sold_on, 'YYYY-MM-DD') as paid_on, ${importedPriceSql('o')} as amount_cents, o.method_label, ${orderItemsSql('o')} as detail,
+              coalesce(nullif(${NAME}, ''), o.customer_name) as name
+         from imported_shop_orders o
+         left join members m on m.id = o.member_id
+        where (${whoClause('o')} or (o.location_id = any ($4::text[]) and o.family_id = $2::uuid))
+          and lower(o.status) = 'paid' and ${orderListedSql('o')}
+          and (${importedPriceSql('o')} = any ($5::int[]) or o.total_cents = any ($5::int[]))
+          and o.sold_on between $6::date - $7::int and $6::date + $7::int
+          and regexp_replace(lower(btrim(o.method_label)), '[ _-]+', ' ', 'g') <> all ($8::text[])
+        order by abs(o.sold_on - $6::date), o.sold_on desc
+        limit ${MAX_MATCHES}`,
+      [...who, amounts, q.paidOn, IMPORT_WINDOW_DAYS, STORED_METHOD_LABELS],
     )
     : [];
 
@@ -152,6 +171,7 @@ export async function findPossibleDuplicates(pool: SqlPool, actor: Actor, q: Dup
   return [
     ...recorded.map(r => row('crm', r, String(r.method_label || '') + (r.check_number ? ' #' + String(r.check_number) : ''))),
     ...imported.map(r => row('gymdesk', r, String(r.method_label || ''))),
+    ...orders.map(r => row('gymdesk_shop', r, String(r.method_label || ''))),
     ...shop.map(r => row('gymdesk_shop', r, '')),
   ].slice(0, MAX_MATCHES);
 }

@@ -344,7 +344,7 @@ async function scanMembers(pool: Sql, locations: string[], asOf: string): Promis
                 select min(ms.started_on) from membership_members mm
                 join memberships ms on ms.id = mm.membership_id
                 where mm.member_id = m.id
-              ), m.created_at::date)::text as started_on,
+              ), (m.created_at at time zone 'America/Chicago')::date)::text as started_on,
               (
                 select max(v.on_day)::text from (
                   select c.checkin_on as on_day from checkins c where c.member_id = m.id
@@ -380,7 +380,7 @@ async function scanMembers(pool: Sql, locations: string[], asOf: string): Promis
               c.snoozed_until::text as snoozed_until,
               to_char(c.snoozed_at at time zone 'America/Chicago', 'YYYY-MM-DD') as snoozed_at,
               to_char(c.dismissed_at at time zone 'America/Chicago', 'YYYY-MM-DD') as dismissed_at,
-              o.created_at::date::text as last_outreach_on,
+              (o.created_at at time zone 'America/Chicago')::date::text as last_outreach_on,
               o.status as last_outreach_status
          from members m
          left join retention_radar_cases c on c.member_id = m.id

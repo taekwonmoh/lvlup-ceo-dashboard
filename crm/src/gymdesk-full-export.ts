@@ -44,6 +44,8 @@ import {
   unmappedRankLabels,
   type StagingMember,
 } from './import-job.ts';
+import { chicagoToday } from './dates.ts';
+import { FILE_GOES_BACK_DAYS } from './gymdesk-loaded.ts';
 import { summaryLines, type SummaryRow } from './gymdesk-load-summary.ts';
 import {
   emptyRankLabelMap,
@@ -57,10 +59,12 @@ import { importGymdeskArchive, planGymdeskArchive, type ArchiveDirectoryPerson, 
 import {
   applyHistoryRemovals,
   checkinFingerprint,
+  exportedPayment,
   planSchoolRefresh,
   readHistorySnapshot,
   refreshCountLines,
   refreshCounts,
+  type ExportedPayment,
   type HistoryIncoming,
 } from './gymdesk-refresh.ts';
 import { expandLinkedMemberIds, householdsAtSchool, importPaymentCrosswalk, parsePaymentCrosswalk } from './payment-link.ts';
@@ -95,6 +99,10 @@ export type FullExportOptions = {
   expectCountsPath?: string;
   loadConfirm?: string;
   importDate?: string;
+  /** The day somebody downloaded these files. Without it only the day of the load is known, and the files may be older. */
+  exportedOn?: string;
+  /** How many payment rows that could not be loaded somebody looked up in GymDesk. It has to be the number in the report. */
+  paymentRowsChecked?: string;
   /** Nov 29 recurring plans, when the full-export folder does not include recurring.csv. */
   recurringPath?: string;
   /** Approved belt labels. The file stays outside git. */
@@ -194,7 +202,11 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
   if (read.cardLike > 0) return { code: 1, text: `cardLike: ${read.cardLike}\n` };
 
   const hashed: { name: string; text: string }[] = read.files.map(file => ({ name: file.name, text: file.text }));
-  const importDate = options.importDate || new Date().toISOString().slice(0, 10);
+  const importDate = options.importDate || chicagoToday();
+  const exportedOn = options.exportedOn || '';
+  if (exportedOn && (!/^\d{4}-\d{2}-\d{2}$/.test(exportedOn) || Number.isNaN(Date.parse(exportedOn)) || exportedOn > importDate)) {
+    return { code: 1, text: 'exported-on is the day the files were downloaded, like 2027-01-05, and not a later day than today\n' };
+  }
   const adapted = adaptFullExport(read.files, school, importDate);
   if ('error' in adapted) return { code: 1, text: `${adapted.error}\n` };
 
@@ -274,6 +286,12 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
   const recurring = parseStagingImport(adapted.recurringCsv);
   const paymentsParsed = parsePaymentHistoryCsv(adapted.paymentsCsv);
   const payments = options.tier === 'full' ? paymentsParsed : { rows: [], rejected: [] };
+  if (options.tier === 'full' && exportedOn && !payments.rows.length) {
+    return { code: 1, text: 'exported-on says the payments are complete up to that day, and there is no payment in these files. Add the payments file, or leave exported-on out\n' };
+  }
+  // The first day billing can start is checked against this: see gymdesk-loaded.ts.
+  const firstPaymentOn = payments.rows.filter(row => !['scheduled', 'upcoming', 'pending', 'overdue', 'canceled', 'cancelled'].includes(row.status))
+    .reduce((first, row) => (!first || row.paidOn < first ? row.paidOn : first), '');
   const balancesParsed = parseBalancesCsv(adapted.balancesCsv);
   const balances = options.tier === 'full' ? balancesParsed : { rows: [], rejected: [] };
   const bookings = parseBookingsCsv(adapted.bookingsCsv);
@@ -448,7 +466,13 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
   });
   for (const skip of archive.skipped) {
     const reason = SKIP_REASONS.has(skip.reason) ? skip.reason : 'person_not_in_export';
-    skips.push({ entity: skip.entity, sourceFile: '', row: 0, reason, gymdeskId: '' });
+    const gymdeskId = skip.entity === 'payments' ? payments.rows.find(row => row.ref === skip.ref)?.memberId || '' : '';
+    skips.push({ entity: skip.entity, sourceFile: '', row: 0, reason, gymdeskId });
+  }
+  // Rows of the payment file that are not in the CRM after this load. The same payment listed twice is not one.
+  const paymentsSkipped = paymentsParsed.rejected.length + archive.skipped.filter(skip => skip.entity === 'payments' && skip.reason !== 'dedup_duplicate_invoice').length;
+  if (options.paymentRowsChecked && options.paymentRowsChecked !== String(paymentsSkipped)) {
+    return { code: 1, text: `payment-rows-checked is the number of payment rows somebody looked up. This export has ${paymentsSkipped} that cannot be loaded\n` };
   }
   if (adapted.rankPromotionIds) {
     skips.push({
@@ -516,6 +540,7 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
     balances: options.tier === 'full' ? balances.rows.length : 0,
     balancesParsed: balancesParsed.rows.length,
     paymentsParsed: paymentsParsed.rows.length,
+    paymentsSkipped,
     ranks: ranks.rows.length,
     rankUnmapped: 0,
     rankMapRows: rankLabelMap.rows.length,
@@ -593,13 +618,16 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
     return { code: 1, text: 'manifest could not be written\n' };
   }
   if (options.rejectPath) {
-    const body = rejectCsv(school, skips) + rateDiffCsv(overlay.rateDiff);
+    const body = rejectCsv(school, [...skips, ...paymentsParsed.rejected.map(row => ({ entity: 'payments', sourceFile: 'payments', row: row.row, reason: row.reason, gymdeskId: '' }))]) + rateDiffCsv(overlay.rateDiff);
     await writeFile(options.rejectPath, body, { encoding: 'utf8', mode: 0o600 });
     await chmod(options.rejectPath, 0o600);
   }
   if (acceptanceFailed) return { code: 1, text: report(manifest, counts, summaryLines(schoolSummary)) };
 
   const loadNotes: string[] = [];
+  if (options.tier === 'full' && paymentsSkipped && !options.paymentRowsChecked) {
+    loadNotes.push(`paymentsSkipped ${paymentsSkipped}: tuition cannot start here from this load. Look each row up in GymDesk (--reject-file lists them), fix the file or enter what is missing, and load again with --payment-rows-checked ${paymentsSkipped}`);
+  }
   const historyIncoming = fullHistoryIncoming(school, archive, checkins.rows, people);
   if (options.refresh && !options.commit) {
     if (!options.databaseUrl) {
@@ -648,6 +676,7 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
           ? planSchoolRefresh(await readHistorySnapshot(client, school), historyIncoming)
           : null;
         const liveMembers = staged.filter(member => member.status === 'active' || member.status === 'hold');
+        const billedBefore = await activeLines(client, school);
         const stagedLoad = await importStaging(client, { members: liveMembers, profiles: [], holds: [], waivers: [], rejected: roster.rejected });
         const unreadMemberIds = [
           ...(roster.rejected || []).map(row => row.memberId || ''),
@@ -681,11 +710,23 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
             plainPricesOk: options.plainPrices,
           });
           for (const row of scheduleLoad.outcomes) {
-            if (row.outcome !== 'skipped') continue;
+            // Listed below, with the other canceled students.
+            if (row.outcome !== 'skipped' || row.reason === 'canceled_here') continue;
             loadNotes.push(`scheduleSkip ${row.memberId} ${row.reason || 'skipped'}`);
           }
           counts.scheduleSkipped = scheduleLoad.skipped;
+          counts.plansToPick = scheduleLoad.plansToPick.length;
+          // The CRM bills them, and neither plan is charged until somebody answers under Billing, Billing run.
+          for (const id of scheduleLoad.plansToPick) loadNotes.push(`pickPlan ${id}`);
         }
+        // Canceled in the CRM and still active in GymDesk. They stay canceled. Stop them in GymDesk, or reactivate them in the CRM.
+        counts.canceledHere = stagedLoad.canceledHere.length;
+        for (const id of stagedLoad.canceledHere) loadNotes.push(`canceledHere ${id}`);
+        // GymDesk no longer lists these plans, so they are not billed any more.
+        const billedNow = await activeLines(client, school);
+        const dropped = [...new Set([...billedBefore].filter(([line]) => !billedNow.has(line)).map(([, id]) => id))].sort();
+        counts.plansDropped = dropped.length;
+        for (const id of dropped) loadNotes.push(`planDropped ${id}`);
         const liveCheckins = checkins.rows.filter(row => people.some(person => person.kind === 'member' && !person.former && person.id === row.memberId));
         if (options.tier === 'full' && balances.rows.length) {
           await importAccountBalances(client, {
@@ -760,9 +801,11 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
         }
         await client.query(
           `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1::jsonb, now())`,
-          [JSON.stringify(redactRunSummary(options.tier === 'full' ? { ...counts, school, asOf: importDate } : counts))],
+          [JSON.stringify(redactRunSummary(options.tier === 'full' ? { ...counts, school, asOf: importDate, ...(exportedOn ? { exportedOn } : {}), ...(firstPaymentOn ? { firstPaymentOn } : {}), ...(options.paymentRowsChecked ? { paymentRowsChecked: paymentsSkipped } : {}) } : counts))],
         );
         await client.query('commit');
+        if (options.tier === 'full' && !exportedOn) loadNotes.push('exportedOn missing: pass --exported-on near the first billing day, or a school with few payments cannot start');
+        if (options.tier === 'full') loadNotes.push(firstPaymentOn ? `paymentsFrom ${firstPaymentOn}: tuition can start here from ${FILE_GOES_BACK_DAYS} days after that` : 'paymentsFrom none: this load does not show that GymDesk payments are here');
       } catch (err) {
         try {
           await client.query('rollback');
@@ -783,10 +826,18 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
   return { code: 0, text: report({ ...manifest, dryRun: !options.commit }, counts, [...summaryLines(schoolSummary), ...loadNotes]) };
 }
 
+/** The billing lines of this school that would be charged, with the GymDesk member of each. */
+async function activeLines(client: pg.PoolClient, school: string): Promise<Map<string, string>> {
+  const rows = (await client.query(
+    `select id::text as id, gymdesk_member_id from imported_billing_schedules where location_id = $1 and source = 'gymdesk' and schedule_status = 'active'`, [school],
+  )).rows;
+  return new Map(rows.map(row => [String(row.id), String(row.gymdesk_member_id)]));
+}
+
 function fullHistoryIncoming(
   school: string,
   archive: {
-    payments: { locationId: string; ref: string; status: string }[];
+    payments: ExportedPayment[];
     bookings: { locationId: string; ref: string; status: string }[];
     leads: { locationId: string; leadId: string; status: string }[];
     proShop: { locationId: string; ref: string; status: string }[];
@@ -805,7 +856,7 @@ function fullHistoryIncoming(
     leads: [],
     proShop: [],
   };
-  for (const row of archive.payments) if (row.locationId === school) incoming.payments.push({ key: row.ref, status: row.status });
+  for (const row of archive.payments) if (row.locationId === school) incoming.payments.push({ key: row.ref, status: row.status, payment: exportedPayment(row) });
   for (const row of archive.bookings) if (row.locationId === school) incoming.bookings.push({ key: row.ref, status: row.status });
   for (const row of archive.leads) if (row.locationId === school) incoming.leads.push({ key: row.leadId, status: row.status });
   for (const row of archive.proShop) if (row.locationId === school) incoming.proShop.push({ key: row.ref, status: row.status });

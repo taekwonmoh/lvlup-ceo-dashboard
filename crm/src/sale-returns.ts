@@ -19,7 +19,7 @@ import type { ReportEnv } from './authnet-reports.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { CARD_MAY_HAVE_PAID } from './earlier-charge.ts';
-import { loadMoneyTaken, loadPaidPayment, lockPayment, type MoneyLine, type PaidPayment } from './money-back.ts';
+import { loadMoneyTaken, loadPaidPayment, lockPayment, waitingText, type MoneyLine, type PaidPayment } from './money-back.ts';
 import { handlePaymentRefund, type RefundAnswer } from './payment-refund.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
 import { insertDeskLine, RETURN_NOTES } from './pos-fulfillment.ts';
@@ -136,7 +136,7 @@ export function refundedUnits(returns: ReturnRow[], lineNo: number): number {
     .filter(line => line.lineNo === lineNo).reduce((sum, line) => sum + line.qty, 0);
 }
 
-export type SaleState = { paid: PaidPayment; sale: SaleRow | null; held: Held[]; returns: ReturnRow[]; leftCents: number; waitingCents: number };
+export type SaleState = { paid: PaidPayment; sale: SaleRow | null; held: Held[]; returns: ReturnRow[]; leftCents: number; waitingCents: number; waitingNote: string };
 
 export async function loadSaleState(db: Sql, paid: PaidPayment): Promise<SaleState> {
   const saleKey = await saleKeyOf(db, paid.paymentRef);
@@ -145,7 +145,7 @@ export async function loadSaleState(db: Sql, paid: PaidPayment): Promise<SaleSta
   const taken = (await loadMoneyTaken(db, [paid.paymentRef])).get(paid.paymentRef);
   return {
     paid, sale, returns, held: heldAfter(await soldPieces(db, paid, sale), returns),
-    leftCents: Math.max(0, paid.totalCents - (taken?.cents ?? 0)), waitingCents: taken?.waitingCents ?? 0,
+    leftCents: Math.max(0, paid.totalCents - (taken?.cents ?? 0)), waitingCents: taken?.waitingCents ?? 0, waitingNote: waitingText(taken),
   };
 }
 

@@ -1,11 +1,12 @@
 /**
- * Every payment in a date range as one CSV for the accountant: GymDesk payments and the
- * CRM's own ledger, one row per item, with price, sales tax, and card fee in their own
+ * Every payment in a date range as one CSV for the accountant: GymDesk payments and shop
+ * orders, and the CRM's own ledger, one row per item (one per order for a GymDesk order), with price, sales tax, and card fee in their own
  * columns. A payment that is in both is listed once. A credit used on tuition is its own row:
  * no money moved, so its price and total are 0 and the credit is in the last column. Read-only.
  */
 import { asDay } from './dates.ts';
 import { toCsv } from './financials.ts';
+import { orderItemsSql, orderListedSql } from './gymdesk-orders.ts';
 import { importedCentsSql, importedInLedgerSql, importedPaidSql, importedPriceSql } from './payments-ledger.ts';
 import type { SqlPool } from './query.ts';
 import { locationLabel } from './tax.ts';
@@ -40,6 +41,15 @@ export async function paymentsCsv(pool: SqlPool, input: { from: string; to: stri
               coalesce(ip.method_label, ''), '', coalesce(ip.gateway_txn_ref, ''), 'GymDesk', ip.id::text, 2, 0
          from imported_payments ip
         where ${importedPaidSql('ip')} and ip.refunded_cents > 0 and not ${importedInLedgerSql('ip')}
+       union all
+       select o.sold_on, o.location_id, 'payment', 'retail', ${orderItemsSql('o')}, ${importedPriceSql('o')}, o.tax_cents, coalesce(o.fee_cents, 0),
+              o.method_label, o.invoice_ref, o.gateway_txn_ref, 'GymDesk', o.id::text, 1, 0
+         from imported_shop_orders o where ${importedPaidSql('o')} and ${orderListedSql('o')}
+       union all
+       select o.sold_on, o.location_id, 'refund', 'retail', ${orderItemsSql('o')},
+              ${importedCentsSql('o')} - ${importedPriceSql('o')}, ${importedCentsSql('o', 'tax_cents')} - o.tax_cents, coalesce(${importedCentsSql('o', 'fee_cents')} - o.fee_cents, 0),
+              o.method_label, o.invoice_ref, o.gateway_txn_ref, 'GymDesk', o.id::text, 2, 0
+         from imported_shop_orders o where ${importedPaidSql('o')} and o.refunded_cents > 0 and ${orderListedSql('o')}
        union all
        select mp.paid_on, mp.location_id, mp.entry_type, mp.kind, coalesce(mp.description, ''),
               mp.amount_cents, case when mp.needs_details then null else mp.tax_cents end, mp.fee_cents,

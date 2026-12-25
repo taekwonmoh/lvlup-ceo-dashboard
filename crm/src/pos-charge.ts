@@ -28,11 +28,12 @@ import { chargeStoredProfile, type CollectEnv } from './billing-collect.ts';
 import { DEFAULT_PROCESSING_FEE, priceCharge } from './billing-rules.ts';
 import { assertSchoolNotPaused } from './charge-ledger.ts';
 import { chicagoToday } from './dates.ts';
-import { resolveDue } from './desk-due.ts';
+import { resolveDue, tellIfSpotCanceled } from './desk-due.ts';
+import { settleAfterDeskPayment } from './desk-settle.ts';
 import { loadMerchantFee, resolveSavedMethod } from './pos-method.ts';
 import type { Queryable } from './payment-link.ts';
 import { recordGatewayPayment, spreadTaxAndFee, type GatewayPayment } from './payments-ledger.ts';
-import type { Sql } from './query.ts';
+import type { Sql, SqlPool } from './query.ts';
 import { assertAgreedTotal, priceSale } from './sale-pricing.ts';
 import { emailSaleReceipt, type ReceiptStatus } from './sale-receipt.ts';
 import { shopTaxMilli } from './tax.ts';
@@ -340,23 +341,15 @@ export async function handlePosCharge(input: {
     && (result.unconfirmed === true || result.inFlight || result.staffReason === 'unconfirmed');
   const source = draft.lines.some(line => line.kind === 'event') ? 'event' as const : 'pos' as const;
   let receiptEmail: ReceiptStatus | null = null;
+  let paymentRef: string | null = null;
   if (result.charged) {
-    await recordGatewayPayment(input.db, { ...payment, transactionId: result.transactionId });
-    receiptEmail = await emailSaleReceipt(input.db, input.followUp, {
-      source,
-      locationId: draft.locationId,
-      memberId: draft.memberId,
-      familyId: saved.familyId,
-      on,
-      invoiceNumber,
-      transactionId: result.transactionId,
-      items: sale.lines.map(line => ({ description: line.description, qty: line.qty, amountCents: line.lineTotalCents })),
-      taxCents,
-      feeCents,
-      totalCents,
-      cardBrand: saved.brand,
-      last4: saved.last4,
+    const row = await recordGatewayPayment(input.db, { ...payment, transactionId: result.transactionId });
+    await tellIfSpotCanceled(input.db, due, {
+      locationId: draft.locationId, memberId: draft.memberId, paymentRef: row.paymentRef ?? null, invoiceNumber, totalCents, what: draft.lines[0].description || 'an event',
     });
+    await settleAfterDeskPayment(input.db as unknown as SqlPool, { familyId: saved.familyId, memberId: draft.memberId, kinds: sale.lines.map(line => line.category) });
+    receiptEmail = await emailSaleReceipt(input.db, input.followUp, row.paymentRef);
+    paymentRef = row.paymentRef;
   } else if (input.followUp && !unconfirmed) {
     await followUpCollectResult(input.followUp, result, {
       source,
@@ -398,6 +391,7 @@ export async function handlePosCharge(input: {
       feeCents,
       totalCents,
       receiptEmail,
+      paymentRef,
       draft: { ...draft, lines: sale.lines, totalCents: sale.priceCents },
     },
   };

@@ -55,8 +55,8 @@ export async function handleFunnel(input: {
   const params: unknown[] = [];
   if (scope) { params.push(scope); where.push(`location_id = any($${params.length})`); }
   if (schoolFilter) { params.push(schoolFilter); where.push(`location_id = $${params.length}`); }
-  if (from) { params.push(from); where.push(`created_at >= $${params.length}::date`); }
-  if (to) { params.push(to); where.push(`created_at < ($${params.length}::date + 1)`); } // inclusive end day
+  if (from) { params.push(from); where.push(`created_at >= $${params.length}::date::timestamp at time zone 'America/Chicago'`); }
+  if (to) { params.push(to); where.push(`created_at < ($${params.length}::date + 1)::timestamp at time zone 'America/Chicago'`); } // inclusive end day
   const whereSql = where.length ? 'where ' + where.join(' and ') : '';
 
   let rows: Array<{ source: string | null; leads: string | number; trials: string | number; converted: string | number }> = [];

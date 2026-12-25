@@ -14,6 +14,7 @@
  */
 import { nextRun, schoolsCharging } from './billing-next-run.ts';
 import { billsWaiting, tryNextRun } from './billing-waiting.ts';
+import { REASON_TEXT } from './billing-words.ts';
 import { canSeeLocation, type Actor } from './auth.ts';
 import { retryLabel } from './card-rescue.ts';
 import { LOCATION_IDS } from './automations.ts';
@@ -82,15 +83,27 @@ async function expiredCards(pool: SqlPool, locationIds: string[], today: string)
 
 export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv, locationIds: string[], now: Date) {
   const today = chicagoToday(now);
-  const { chargingOn, items, waiting } = await billsWaiting(pool, env, locationIds, today);
+  const { chargingOn, items, waiting, plansToPick, canceledButListed } = await billsWaiting(pool, env, locationIds, today);
+  const toPick = new Set(plansToPick.flatMap(pick => pick.plans.map(plan => plan.scheduleId)));
   const charging = await schoolsCharging(pool, env, now);
   const payments: FailedPayment[] = [
     ...items.filter(item => item.status !== 'unconfirmed').map(item => ({
       id: item.id, kind: 'bill' as const, memberId: item.memberId, familyId: item.familyId, memberName: item.memberNames || 'Member not known', locationId: item.locationId, planName: item.planName,
       dueOn: item.dueOn, amountCents: item.totalCents, reason: item.reasonText, attempt: item.attempt,
-      nextText: retryLabel(item, charging(item.locationId), nextRun(now).on), note: item.note, canRetry: item.canQueue,
+      nextText: retryLabel({ ...item, gymdeskFirst: !!item.gymdeskShows || item.gymdeskPaid.length > 0 }, charging(item.locationId), nextRun(now).on), note: item.note, canRetry: item.canQueue,
     })),
-    ...waiting.filter(isAlert).map(line => ({
+    // One row for each student, from the day of the load, and not one for each plan on the day it is due.
+    ...plansToPick.map(pick => ({
+      id: `pick:${pick.keepsId}`, kind: 'waiting' as const, memberId: pick.memberId, familyId: pick.familyId, memberName: pick.memberNames || 'Member not known', locationId: pick.locationId,
+      planName: pick.plans.map(plan => plan.planName).join(' or '), dueOn: pick.plans.map(plan => plan.nextBillOn).filter(Boolean).sort()[0] ?? null, amountCents: pick.plans.find(plan => !plan.goneSince)?.amountCents ?? null,
+      reason: REASON_TEXT.plan_replaced, attempt: 0, nextText: 'Waiting for a decision', note: null, canRetry: false,
+    })),
+    ...canceledButListed.map(row => ({
+      id: `canceled:${row.scheduleId}`, kind: 'waiting' as const, memberId: row.memberId, familyId: row.familyId, memberName: row.memberNames || 'Member not known', locationId: row.locationId,
+      planName: row.planName, dueOn: null, amountCents: row.amountCents, reason: 'Canceled in the CRM, but still active in GymDesk. Nobody is billed here.', attempt: 0,
+      nextText: 'Waiting for a decision', note: null, canRetry: false,
+    })),
+    ...waiting.filter(line => isAlert(line) && !toPick.has(line.scheduleId)).map(line => ({
       id: `${line.scheduleId}:${line.dueOn}`, kind: 'waiting' as const, memberId: line.memberId, familyId: line.familyId, memberName: line.memberNames || 'Member not known', locationId: line.locationId,
       planName: line.planName, dueOn: line.dueOn, amountCents: line.totalCents, reason: line.reasonText || '', attempt: 0,
       nextText: 'Waiting for a decision', note: null, canRetry: false,
@@ -102,10 +115,18 @@ export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv
   const unclear = items.filter(item => item.status === 'unconfirmed');
   const listed = new Set([...payments, ...unclear].map(row => row.familyId));
   const expired = (await expiredCards(pool, locationIds, today)).filter(row => !listed.has(row.familyId));
+  // Tried, and the bank or the card said no, or the bank took the money back. Anything else on the list was never tried, or says nothing about the family's card.
+  // While GymDesk may have this month, or may still collect it, somebody looks there before anybody calls.
+  const refused = new Set(items.filter(item => !item.gymdeskShows && !item.gymdeskPaid.length).filter(item => (item.status === 'declined' && item.reason !== 'payment_disputed') || (item.status === 'error' && item.firstFailedOn)).map(item => item.id));
+  const declined = new Set(payments.filter(row => row.kind === 'old' || refused.has(row.id)).map(row => row.familyId || row.id));
   return {
     payments, expired, chargingOn, unclearCount: unclear.length, charged: false,
     /** For the Today tile. A family with two failed payments, or a failed payment and an old card, counts once. */
     families: new Set([...payments.filter(row => !disputed.has(row.id)), ...unclear].map(row => row.familyId || row.id)).size + expired.length,
+    /** Of those, the ones to call: a card or bank account was really tried and said no. */
+    declinedFamilies: declined.size,
+    /** And the ones with only expired cards, before the next try. The rest wait for somebody to look. */
+    expiredFamilies: expired.length,
   };
 }
 

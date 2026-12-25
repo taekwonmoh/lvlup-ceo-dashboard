@@ -289,7 +289,7 @@ export function assertSettingsAccess(actor: Actor | null, locationId: string | n
 }
 
 /** Daily billing, under /v1/admin/billing. Anything else there is a school's settings. */
-const DAILY_BILLING = new Set(['preview', 'attention', 'preflight', 'first-run', 'membership-changes', 'config', 'run', 'runs', 'items', 'schedules']);
+const DAILY_BILLING = new Set(['preview', 'attention', 'preflight', 'first-run', 'membership-changes', 'config', 'run', 'runs', 'items', 'schedules', 'card-check']);
 
 /** Which switch a route needs. Null means the route is not switch-gated. */
 export function capabilityForRoute(method: string, parts: string[]): AccessKey | null {

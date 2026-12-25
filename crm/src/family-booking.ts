@@ -36,7 +36,7 @@ import { chicagoToday } from './dates.ts';
 import { deskEventPayments } from './desk-due.ts';
 import type { Queryable } from './payment-link.ts';
 import { CrmError } from './errors.ts';
-import { holdBlocksVisit, membershipFrozenOn } from './hold-gate.ts';
+import { holdBlocksVisit, membershipFrozenOn, refuseEventOnHold } from './hold-gate.ts';
 import { classBookingRules, getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
 import { lockEventForSignup } from './event-seats.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
@@ -316,7 +316,7 @@ async function previewClassSeats(
       continue;
     }
     const sessionOn = chicagoToday(session.starts_at ? new Date(session.starts_at) : new Date());
-    const frozen = await membershipFrozenOn(db, member.id, sessionOn);
+    const frozen = await membershipFrozenOn(db, member.id, sessionOn, school);
     if (holdBlocksVisit(frozen, false)) {
       outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: `${name} is on hold and cannot book.`, charged: false });
       continue;
@@ -602,7 +602,7 @@ export async function registerFamilyForEvent(
   const event = await loadPublicEventById(pool, String(input.eventId == null ? '' : input.eventId));
   if (!event) throw new CrmError(404, 'not_found', 'Event not found.');
   const visibility = await pool.query(
-    `select location_id, all_schools, show_in_lvlup_member_portal, brand, name, cancelled_at, instructor_id, published,
+    `select location_id, all_schools, show_in_lvlup_member_portal, brand, name, cancelled_at, instructor_id, published, starts_on::text as first_day,
             coalesce(member_price_cents, price_cents, (select default_price_cents from private_lesson_instructors where id = events.instructor_id)) as lesson_price_cents
        from events where id = $1 limit 1`,
     [event.id],
@@ -658,6 +658,7 @@ export async function registerFamilyForEvent(
     if (!gate.allowed) {
       throw new CrmError(409, registrationBlockMessage(gate.reasons).code, registrationBlockMessage(gate.reasons).message);
     }
+    await refuseEventOnHold(pool, { id: member.id, name: memberName(member) }, { type: event.eventType, firstDay: vis.first_day, lesson: privateLesson, locationId: event.locationId });
   }
 
   // Asked for the waitlist: a place in line only, never a spot, and nothing is charged.

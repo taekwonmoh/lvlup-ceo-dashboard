@@ -5,6 +5,7 @@
  * bills and offer another try only when the next run would really make one. Nothing here
  * charges a card.
  */
+import { addDays } from './billing.ts';
 import { planFamily } from './billing-family.ts';
 import { paidTwice } from './billing-gymdesk-check.ts';
 import { queueRetry } from './billing-items.ts';
@@ -13,17 +14,19 @@ import {
   gatewayInvoiceNumber, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, planBillingRun, recurringInvoiceNumber,
   type PlanLine,
 } from './billing-plan.ts';
-import { chargeOffer, lineView, REASON_TEXT, reasonText } from './billing-words.ts';
+import { chargeOffer, lineReason, lineView, REASON_TEXT, reasonText } from './billing-words.ts';
 import type { ChargeEnv } from './charge-gate.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import type { Queryable } from './payment-link.ts';
+import { canceledButListed } from './gymdesk-canceled.ts';
+import { plansToPick } from './plan-pick.ts';
 import type { Sql } from './query.ts';
 
 export const ITEM_SQL = `
   select i.id::text as id, i.schedule_id::text as schedule_id, i.membership_id::text as membership_id, i.location_id, i.bill_date::text as bill_date,
          i.amount_cents, i.credit_cents, i.fee_cents, i.total_cents, i.status, i.reason, i.attempt_count, i.first_failed_on::text as first_failed_on,
-         i.retry_on::text as retry_on, i.needs_staff, i.attempted_at, i.method_label, i.payment_profile_id::text as payment_profile_id,
+         i.retry_on::text as retry_on, i.needs_staff, i.attempted_at, i.method_label, (select coalesce(sum((x->>'cents')::int), 0)::int from jsonb_array_elements(i.settled_with) x) as paid_cents, i.payment_profile_id::text as payment_profile_id,
          ms.family_id::text as family_id, s.plan_name,
          (select min(mm.member_id::text) from membership_members mm where mm.membership_id = i.membership_id) as member_id,
          (select string_agg(btrim(concat_ws(' ', m.first_name, m.last_name)), ', ' order by m.first_name, m.id)
@@ -47,6 +50,8 @@ export function itemView(row: Record<string, any>) {
     tuitionCents: Number(row.amount_cents),
     /** Already used on this bill. tuitionCents is what is left. */
     creditCents: Number(row.credit_cents) || 0,
+    /** Kept from payments for this bill. tuitionCents is the rest while it is open. */
+    paidCents: Number(row.paid_cents) || 0,
     feeCents: Number(row.fee_cents),
     totalCents: Number(row.total_cents),
     status: String(row.status),
@@ -65,17 +70,31 @@ export function itemView(row: Record<string, any>) {
   };
 }
 
-/** What changed since the bill was put on the list. */
-function noteFor(line: PlanLine): string | null {
+/**
+ * Why the bill is on the list, and what changed since it was put there. What GymDesk shows can change
+ * every day, so for a bill that waits because of GymDesk the plan's words take the place of the saved
+ * ones. Two texts about one payment could disagree.
+ */
+function wordsFor(item: { reason: string | null; status: string; dueOn: string }, line: PlanLine | undefined, today: string): { reasonText?: string; note: string | null } {
+  if (!line) return { note: item.status !== 'unconfirmed' && item.dueOn < addDays(today, -90) ? 'It is more than 90 days old, so it cannot be charged here. Take the payment at the register.' : null };
+  // It says paid again since. No person is needed, and the old words would be wrong.
+  if (line.action === 'settle' && line.reason === 'gymdesk_payment') return { reasonText: 'GymDesk shows a payment for this bill as paid. The next morning run closes it.', note: null };
+  const now = (item.reason === 'gymdesk_pending' && !!line.reason) || (!!item.reason && line.besides === item.reason) || (!!item.reason && line.reason === item.reason && (item.reason === 'gymdesk_gave_up' || line.gymdeskPaid.length > 0));
   const parts = [
-    line.openPayments.length ? reasonText(line.reason) : '',
-    line.newMethod ? 'The family has a new payment method on file.' : line.method ? '' : REASON_TEXT.no_saved_method,
+    !now && line.openPayments.length ? lineReason(line) : '',
+    line.newMethod ? 'The family has a new payment method on file.' : line.noMethod ? REASON_TEXT[line.noMethod]
+      // It waited for a card and got late. The family was told a new card is all it takes, so this must not look like nothing changed.
+      : line.method && item.status === 'skipped' && (item.reason === 'late' || item.reason === 'older_period') ? 'The family has a saved payment method that works now.' : '',
   ];
-  return parts.filter(Boolean).join(' ') || null;
+  return { ...(now ? { reasonText: lineReason(line) } : {}), note: parts.filter(Boolean).join(' ') || null };
 }
 
+/** What a month costs now that its payment went back, when that is not what was saved with it. */
+const owedNow = (item: { tuitionCents: number }, line: PlanLine | undefined) => (line?.costsAgain && line.tuitionCents !== item.tuitionCents
+  ? { tuitionCents: line.tuitionCents, feeCents: 0, totalCents: line.tuitionCents } : {});
+
 /** What another try clears. Any other reason would send the bill straight back to a person. */
-const QUEUE_CLEARS = new Set<string>(['declined', 'charge_error', 'answered_not_charged', 'late']);
+const QUEUE_CLEARS = new Set<string>(['declined', 'charge_error', 'record_not_found', 'answered_not_charged', 'late']);
 
 /** Why the next run would not try this failed bill again if it were asked to. Null when it would. */
 function whyNotQueued(item: { status: string; attempt: number; reason: string | null }, line: PlanLine | undefined): string | null {
@@ -83,8 +102,11 @@ function whyNotQueued(item: { status: string; attempt: number; reason: string | 
   if (!['declined', 'error'].includes(item.status) || item.attempt >= 9 || !line) return 'Check whether it was already paid or closed.';
   if (line.action === 'charge' || line.reason === 'retry_later') return 'It is already set to be tried again.';
   if (!QUEUE_CLEARS.has(line.reason || '')) return reasonText(line.reason);
-  return line.method ? null : 'This family has no saved payment method that works here.';
+  return line.method ? null : line.noMethod === 'no_default_method' ? REASON_TEXT.no_default_method : 'This family has no saved payment method that works here.';
 }
+
+/** Of the bills only the desk takes, the ones somebody has to answer for. The rest are taken on the profile. */
+const ASKED_AT_DESK = new Set<string>(['payment_month_unclear', 'paid_ahead', 'other_school_payment', 'gymdesk_unclear', 'payment_disputed', 'charge_unanswered']);
 
 /** Every bill waiting for a person at these schools: failed, unclear, and not yet decided. */
 export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds: string[], today: string) {
@@ -96,26 +118,46 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
     [locationIds],
   )).rows.map(itemView);
   const schools = await loadSchoolBilling(pool, today);
-  const started = locationIds.some(id => (schools.get(merchantAccountId(id, null))?.startOn || '9') <= today);
+  // Students who joined here before billing starts are paid for at the desk. A payment that may be for more than one month is asked about.
+  const desk = (await pool.query(
+    `select 1 from imported_billing_schedules where source = 'crm' and schedule_status = 'active' and crm_next_bill_on <= $1::date and location_id = any($2::text[]) limit 1`, [today, locationIds],
+  )).rows.length > 0;
+  const started = desk || locationIds.some(id => (schools.get(merchantAccountId(id, null))?.startOn || '9') <= today);
   // Before any school starts there is nothing to decide, and the Today page asks for this often.
-  const lines = items.length || started ? (await planBillingRun(pool, { on: today, locationIds, config })).lines : [];
+  const lines = items.length || started ? (await planBillingRun(pool, { on: today, locationIds, config, env })).lines : [];
+  // Tomorrow's run takes a bill today's limit left. One that is more than the whole limit is never taken, so a person has to.
+  const overCap = (line: PlanLine) => line.reason === 'over_day_cap' && line.totalCents > (schools.get(line.merchantLocationId)?.dayCapCents ?? Infinity);
   const lineOf = new Map(lines.flatMap(line => (line.itemId ? [[line.itemId, line] as const] : [])));
-  const waiting = lines.filter(line => line.kind === 'due' && !NOT_BILLED_HERE.has(line.blockedBy) && (line.action === 'decide' || line.action === 'no_method' || line.reason === 'pays_in_person'));
+  const waiting = lines.filter(line => line.kind === 'due' && (!NOT_BILLED_HERE.has(line.blockedBy) || (line.deskOnly && ASKED_AT_DESK.has(line.reason || ''))) && (line.action === 'decide' || line.action === 'no_method' || line.reason === 'pays_in_person' || overCap(line)));
   const offer = (line: PlanLine | undefined) => (chargingOn ? chargeOffer(line) : null);
   return {
     chargingOn,
     items: items.map(item => {
       const line = item.status === 'unconfirmed' ? undefined : lineOf.get(item.id);
       return {
-        ...item, note: line ? noteFor(line) : null, openPayments: line?.openPayments ?? [],
+        ...item, ...owedNow(item, line),
+        ...wordsFor(item, line, today), openPayments: line?.openPayments ?? [], noMethod: line?.noMethod ?? null,
+        /** Set when GymDesk may still collect this one, so a person has to say who does. The page sends it back with a charge. */
+        gymdeskShows: line?.gymdeskShows ?? null,
+        /** What GymDesk took that may be for this one. It goes back with a charge too. */
+        gymdeskPaid: line?.gymdeskPaid ?? [],
+        /** Paid at the register since the bill was opened again. totalCents is still without it. */
+        paidSinceCents: line?.deskPaidCents ?? 0,
         /** The total a person says yes to. Null when it cannot be charged now. */
         chargeNow: offer(line),
         /** A failed bill the next run would really try again if somebody asks. */
         canQueue: !whyNotQueued(item, lineOf.get(item.id)),
       };
     }),
-    waiting: waiting.map(line => ({ ...lineView(line), chargeNow: offer(line) })),
-    /** Months both GymDesk and the CRM collected. The student's next bill waits for a person. */
+    waiting: waiting.map(line => ({
+      ...lineView(line), chargeNow: offer(line),
+      ...(overCap(line) ? { reasonText: "This bill is more than the school's daily limit, so the morning run cannot charge it. Charge it here, or raise the limit on this page, under Turn billing on or off." } : {}),
+    })),
+    /** Students whose plan GymDesk replaced, from the day of the load. Neither plan is billed until somebody picks one. */
+    plansToPick: await plansToPick(pool, locationIds),
+    /** Students canceled here whom GymDesk lists on a plan the CRM does not know. Nobody is billed. */
+    canceledButListed: await canceledButListed(pool, locationIds),
+    /** Months both GymDesk and the CRM collected, and payments GymDesk took during a hold. The student's next bill waits for a person. */
     paidTwice: await paidTwice(pool, { locationIds, on: today }),
   };
 }
@@ -129,7 +171,7 @@ export async function tryNextRun(db: Sql, env: ChargeEnv, input: { itemId: strin
   if (!row) throw refuse('Check whether it was already paid or closed.');
   const item = itemView(row);
   // The same plan that run will make, so a cancelled, held, or cardless family is not promised a try.
-  const { lines } = await planFamily(db as unknown as Queryable, { scheduleId: item.scheduleId, on: next });
+  const { lines } = await planFamily(db as unknown as Queryable, { scheduleId: item.scheduleId, on: next, env });
   const why = whyNotQueued(item, lines.find(line => line.itemId === item.id));
   if (why) throw refuse(why);
   if (!(await queueRetry(db, input.itemId, today))) throw refuse('Check whether it was already paid or closed.');

@@ -72,7 +72,7 @@ async function planAhead(db: Queryable, student: Student, today: string, tryCred
 }
 
 /** Nothing is collected for these, so no credit goes on them. */
-const NOT_OWED = new Set(['gymdesk_payment', 'crm_payment', 'already_paid', 'already_handled', 'no_charge', 'skipped_by_staff', 'on_hold', 'cancelled', 'no_membership',
+export const NOT_OWED = new Set(['gymdesk_payment', 'crm_payment', 'already_paid', 'already_handled', 'no_charge', 'skipped_by_staff', 'on_hold', 'cancelled', 'no_membership',
   'paused', 'trial', 'replaced', 'no_active_student', 'change_waiting', 'two_schedules', 'unknown_cadence', 'before_start']);
 
 export type CreditPayment = {
@@ -96,7 +96,7 @@ function paymentOf(line: PlanLine, student: Student): CreditPayment {
   return {
     scheduleId: line.scheduleId, dueOn: line.dueOn, billOn: line.billOn, planName: line.planName, memberNames: line.memberNames, locationId: line.locationId,
     mine: student.schedules.some(row => row.mine && row.id === line.scheduleId),
-    priceCents: line.priceCents, oncePriceCents: line.kind === 'due' && before !== line.priceCents ? before : null,
+    priceCents: line.priceCents, oncePriceCents: line.kind === 'due' && before !== line.priceCents && !line.deskPaidCents ? before : null,
     creditCents: line.creditCents, feeCents: line.feeCents, totalCents: line.totalCents, waiting: line.kind === 'retry',
     chargedHere: !takenElsewhere(line),
   };

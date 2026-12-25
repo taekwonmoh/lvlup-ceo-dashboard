@@ -96,6 +96,9 @@ recorded as `phone_invalid` with the number omitted. A card-like value in any
 other column still stops the load. `ATA Member Number` is blanked before the
 rows are parsed.
 
+`--exported-on YYYY-MM-DD` is the day the files were downloaded. Pass it on every
+load near a school's first billing day. See section 7 of `gymdesk-export.md`.
+
 Dry-run is the default. `--dry-run` is the same thing and cannot be combined
 with `--commit`. The report ends with one line per school for payments,
 balances, attendance, and ranks: rows read, rows that would be imported, and

@@ -33,6 +33,7 @@
 
   var NO_BILL = {
     two_schedules: 'This member has two billing schedules. Neither is charged here until an owner stops one under Billing, Billing run.',
+    plan_replaced: 'GymDesk changed this student’s plan, so there are two here. Neither is charged until an owner picks the right one under Billing, Billing run.',
     unavailable: 'The next payment did not load. Close this profile and open it again.',
   };
 
@@ -74,10 +75,41 @@
       (next.onlyNext ? '<p class="meta">' + esc(onceText(ctx, next.onlyNext, next.nextBillOn)) + '</p>' : '') +
       (next.later ? '<p class="meta">' + esc(laterText(ctx, next)) + '</p>' : '') +
       (next.gymdeskCollects ? gymdeskTakes(ctx, who)
-        : next.paidAtDesk ? '<p class="meta">This payment is already recorded as paid.</p>'
-        : next.deskCollects && !STOPPED[next.membershipStatus] ? '<p class="note">Nobody collects this by itself yet. ' + (next.deskBill && ctx.mayTake ? 'Take it here.' : 'Take it at the desk.') +
-          (due && due.creditCents ? ' The credit is not used on a payment taken at the desk. It waits for the first payment charged here.' : '') + '</p>' +
-          (next.deskBill && ctx.mayTake ? '<div class="profile-actions"><button type="button" class="big primary" data-act="take-bill" data-id="' + esc(who.id) + '">Take this payment</button></div>' : '') : '') + '</div>';
+        : next.paidAtDesk ? '<p class="meta">This payment is already recorded as paid.</p>' + (STOPPED[next.membershipStatus] ? '' : next.deskAhead ? aheadHtml(ctx, who, next.deskAhead) : next.deskOpen ? stuckHtml(ctx, next.deskOpen) : '')
+        : (next.deskCollects || next.deskBill) && !STOPPED[next.membershipStatus] ? deskHtml(ctx, who, next, due) : '') + '</div>';
+  }
+
+  function sumsOf(ctx, rows) { return rows.map(function (row) { return ctx.money(row.cents) + ' on ' + day(row.on); }).join(' and '); }
+  /** A payment that may be for this month. Whoever takes another one has asked about it first. */
+  function lookText(ctx, bill) {
+    return bill && bill.look && bill.look.length ? '<p class="note" role="alert">Look first: ' + ctx.esc(sumsOf(ctx, bill.look)) + ' was already paid and may be for this payment. Take another one only if that was for something else. An owner can say what it was for under Billing, Billing run.</p>' : '';
+  }
+  function takeButton(ctx, who, bill, text) {
+    return ctx.mayTake ? '<div class="profile-actions"><button type="button" class="big' + (bill.look && bill.look.length ? '' : ' primary') + '" data-act="take-bill" data-id="' + ctx.esc(who.id) + '">' + ctx.esc(text) + '</button></div>' : '';
+  }
+
+  /** The oldest payment only the desk can take. */
+  function deskHtml(ctx, who, next, due) {
+    var esc = ctx.esc;
+    var open = next.deskOpen;
+    var older = !!open && open.dueOn !== next.nextBillOn;
+    var may = next.deskBill && ctx.mayTake;
+    return (!older && next.lastPaidOn ? '<p class="meta">The ' + esc(day(next.lastPaidOn)) + ' payment is paid.</p>' : '') +
+      '<p class="note">' + (older ? 'The ' + esc(day(open.dueOn)) + ' payment is still owed' + (next.deskBill ? ': ' + esc(ctx.money(next.deskBill.amountCents)) : '') + '. ' : 'Nobody collects this by itself yet. ') +
+      (open && open.paidCents ? esc(ctx.money(open.paidCents)) + ' of it is paid' + (next.deskBill ? ', and ' + esc(ctx.money(next.deskBill.amountCents)) + ' is left' : '') + '. ' : '') +
+      (open && open.why ? esc(open.why) : may ? 'Take it here.' : 'Take it at the desk.') +
+      (due && due.creditCents ? ' The credit is not used on a payment taken at the desk. It waits for the first payment charged here.' : '') + '</p>' + lookText(ctx, open) +
+      (may ? takeButton(ctx, who, open || {}, open && open.look && open.look.length ? 'It was for something else. Take this payment' : open && open.paidCents ? 'Take the rest' : 'Take this payment') : '');
+  }
+
+  /** This payment is in, and the family wants to pay the one after it now too. */
+  function aheadHtml(ctx, who, bill) {
+    return '<p class="meta">The next one is ' + ctx.esc(ctx.money(bill.amountCents)) + ', due ' + ctx.esc(day(bill.dueOn)) + '.</p>' + lookText(ctx, bill) + takeButton(ctx, who, bill, 'Take the ' + day(bill.dueOn) + ' payment now');
+  }
+
+  /** A later payment was taken here too, and something has to be answered before the desk takes any more. */
+  function stuckHtml(ctx, open) {
+    return '<p class="note">The ' + ctx.esc(day(open.dueOn)) + ' payment cannot be taken here now. ' + ctx.esc(open.why || '') + '</p>';
   }
 
   function gymdesk(next) {
@@ -349,10 +381,15 @@
   /** What the register is opened with for the next payment, or null. */
   function toTake(who, name, desk) {
     var next = desk && desk.upcoming;
-    var bill = next && next.deskBill;
+    var bill = next && (next.deskBill || next.deskAhead);
     if (!bill) return null;
+    var about = next.deskBill ? next.deskOpen || {} : bill;
+    var dueOn = about.dueOn || next.nextBillOn;
+    var id = { scheduleId: next.scheduleId, dueOn: dueOn };
+    // The button said which payment to look at first.
+    if (about.look && about.look.length) id.looked = true;
     return {
-      id: { scheduleId: next.scheduleId, dueOn: next.nextBillOn }, title: 'Tuition payment', desc: (next.planName || 'Tuition') + ', due ' + day(next.nextBillOn), who: name, memberId: who.id,
+      id: id, title: 'Tuition payment', desc: (next.planName || 'Tuition') + ', due ' + day(dueOn) + (about.paidCents ? ', the rest' : ''), who: name, memberId: who.id,
       cents: bill.amountCents, fixed: true, cardFeeCents: bill.cardFeeCents, bankFeeCents: bill.bankFeeCents,
       category: String(bill.locationId).indexOf('goninja') === 0 ? 'gn_classes' : 'tuition', locationId: bill.locationId,
     };

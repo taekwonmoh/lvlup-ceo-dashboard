@@ -31,7 +31,7 @@ export async function loadMembershipSignatures(
   const rows = (await db.query(
     `select s.*, m.location_id
        from (
-         select subject_id, template_code, version_id, version_number, signed_at::date::text as signed_on, null::text as record_id
+         select subject_id, template_code, version_id, version_number, (signed_at at time zone 'America/Chicago')::date::text as signed_on, null::text as record_id
            from waiver_signatures where subject_kind = 'membership'
          union all
          select subject_id, template_code, version_id, version_number, (signed_at at time zone 'America/Chicago')::date::text, id

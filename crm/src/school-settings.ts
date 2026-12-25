@@ -29,16 +29,16 @@ import { type RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { eventPaymentsOn, saveEventPayments } from './event-orders.ts';
+import { isGoNinja } from './go-ninja.ts';
 import { inGroups, TUITION_INTERVALS } from './plan-offers.ts';
 import { loadMerchantFee } from './pos-method.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { reviewLinkInForce, saveReviewLink } from './review-link.ts';
-import { receiptEmailsOn, saveReceiptEmails } from './sale-receipt.ts';
 import { noticePolicyFromEnv, type HoldCancelEnv } from './scheduled-cancel.ts';
 import {
-  recordSettingsChange, savedSettings, settingsDiff, type SavedSection,
+  FAMILY_HOLD_DEFAULTS, recordSettingsChange, savedSettings, settingsDiff, type SavedSection,
 } from './school-settings-read.ts';
-import { emailFromForSchool, emailReplyToForSchool, smsIdentityForSchool } from './school-senders.ts';
+import { emailFromForSchool, emailReplyToForSchool, familyContactEmail, smsIdentityForSchool } from './school-senders.ts';
 import { assertSettingsAccess, isOwnerActor } from './staff-access.ts';
 import { loadAcceptPublicConfig } from './staff-payment-vault.ts';
 import { readSalesTaxSettings, shopTaxMilli } from './tax.ts';
@@ -106,6 +106,12 @@ const reviewLink: Check = value => {
   return url.protocol === 'https:' && url.href.length <= 300 && !/(tel|sms):/i.test(url.href) ? url.href : bad('Use a review link that starts with https and is under 300 letters long.');
 };
 
+const schoolEmail: Check = value => {
+  const cleaned = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (!cleaned) return null;
+  return cleaned.length <= 200 && /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[a-z]{2,}$/.test(cleaned) ? cleaned : bad('That email address does not look right.');
+};
+
 const CHECKS: Record<SettingsSection, Record<string, Check>> = {
   info: {
     name: text('School name', 80),
@@ -128,13 +134,18 @@ const CHECKS: Record<SettingsSection, Record<string, Check>> = {
     cardFixedCents: cents('The fixed part of the card fee', FEE_LIMITS.cardFixedCents),
     bankBps: percent('The bank fee', FEE_LIMITS.bankBps, 100),
     bankFixedCents: cents('The fixed part of the bank fee', FEE_LIMITS.bankFixedCents),
-    receipts: flag('Receipts'),
     eventPayments: flag('Take payment online for events'),
   },
   memberships: {
     cancelNoticeDays: whole('Cancellation notice', 0, 365),
     holdMaxDays: orNone(whole('Longest hold', 1, 365)),
     holdsPerYear: orNone(whole('Holds in a year', 0, 12)),
+    familyHolds: flag('Families can place their own hold'),
+    familyHoldMinMonths: whole('Shortest hold for families', 1, 6),
+    familyHoldMaxDays: whole('Longest hold for families', 31, 365),
+    familyHoldNoticeDays: whole('Days ahead', 1, 60),
+    familyHoldsPerYear: whole('Holds each calendar year', 1, 12),
+    familyEmail: schoolEmail,
   },
   checkin: {
     minutesBefore: whole('Minutes before class', 0, 180),
@@ -162,6 +173,9 @@ function cleanChanges(checks: Record<string, Check>, raw: unknown): Values {
 // ---------------------------------------------------------------------------
 // The values in force now.
 // ---------------------------------------------------------------------------
+
+/** Go Ninja classes are sold by the session, so families there have no hold, whatever is saved. */
+const FAMILIES_OFF = { familyHolds: false };
 
 type InForce = { values: Values; saved: boolean };
 
@@ -199,7 +213,6 @@ async function inForce(db: Sql, env: Env, locationId: string, section: SettingsS
         cardFixedCents: fee.cardFeeFixedCents,
         bankBps: fee.achFeeBps,
         bankFixedCents: fee.achFeeCents,
-        receipts: await receiptEmailsOn(db, locationId),
         eventPayments: await eventPaymentsOn(db, locationId),
       },
       saved: true,
@@ -208,7 +221,7 @@ async function inForce(db: Sql, env: Env, locationId: string, section: SettingsS
   if (section === 'memberships') {
     const saved = await savedSettings(db, locationId, 'memberships');
     return {
-      values: { cancelNoticeDays: noticePolicyFromEnv(env).noticeDays, holdMaxDays: null, holdsPerYear: null, ...saved },
+      values: { cancelNoticeDays: noticePolicyFromEnv(env).noticeDays, holdMaxDays: null, holdsPerYear: null, ...FAMILY_HOLD_DEFAULTS, ...saved, ...(isGoNinja(locationId) ? FAMILIES_OFF : {}) },
       saved: !!saved,
     };
   }
@@ -240,7 +253,7 @@ async function storeSection(db: Sql, locationId: string, section: SavedSection, 
   );
 }
 
-async function store(db: Sql, locationId: string, section: SettingsSection, next: Values, changes: Values, by: string): Promise<void> {
+async function store(db: Sql, env: Env, locationId: string, section: SettingsSection, next: Values, changes: Values, by: string): Promise<void> {
   const changed = (keys: string[]) => keys.some(key => key in changes);
 
   if (section === 'info') {
@@ -267,12 +280,17 @@ async function store(db: Sql, locationId: string, section: SettingsSection, next
       if (!updated.rowCount) throw new CrmError(409, 'no_card_account', 'This school has no card account set up yet, so its fee cannot be saved.');
     }
     if (changed(['shopTaxMilli'])) await saveShopTax(db, locationId, next.shopTaxMilli as number, by);
-    if (changed(['receipts'])) await saveReceiptEmails(db, locationId, next.receipts as boolean, by);
     if (changed(['eventPayments'])) await saveEventPayments(db, locationId, next.eventPayments as boolean, by);
     return;
   }
 
-  if (section === 'memberships') return await storeSection(db, locationId, 'memberships', next, by);
+  if (section === 'memberships') {
+    if ((next.familyHoldMinMonths as number) * 31 > (next.familyHoldMaxDays as number)) bad('The longest hold for families has to be longer than the shortest one.');
+    if (next.familyHolds && !familyContactEmail(env, locationId, next)) {
+      bad('Families have to email the school to cancel or change a hold. Fill in that email address before you turn this on.');
+    }
+    return await storeSection(db, locationId, 'memberships', next, by);
+  }
 
   if (section === 'checkin') {
     await db.query(
@@ -341,13 +359,16 @@ export async function saveSettings(
   if (OWNER_KEYS.some(key => key in changes) && !isOwnerActor(staff)) {
     throw new CrmError(403, 'owner_only', 'Only an owner can change sales tax, fees, or online event payments.');
   }
+  if (name === 'memberships' && isGoNinja(locationId) && changes.familyHolds === true) {
+    throw new CrmError(409, 'go_ninja', 'Go Ninja classes are sold by the session, so families cannot place holds there. This stays off.');
+  }
   if (changes.eventPayments === true) await assertCardsWorkOnline(pool, env, locationId);
   await withTx(pool, async db => {
     await lockSchool(db, locationId);
     const current = await inForce(db, env, locationId, name);
     assertVersion(body.version, versionOf(current));
     const next = { ...current.values, ...changes };
-    await store(db, locationId, name, next, changes, staff.email);
+    await store(db, env, locationId, name, next, changes, staff.email);
     await recordSettingsChange(db, { locationId, section: name, before: current.values, after: next, by: staff.email });
   });
   return { status: 200, body: { section: await sectionView(pool, staff, env, locationId, name) } };
@@ -375,6 +396,10 @@ async function sectionView(db: Sql, actor: Actor, env: Env, locationId: string, 
   if (section === 'checkin') {
     const row = await locationRow(db, locationId);
     view.distanceWorks = row.latitude != null && row.longitude != null;
+  }
+  if (section === 'memberships') {
+    view.familyEmailNow = familyContactEmail(env, locationId, current.values);
+    if (isGoNinja(locationId)) view.goNinja = true;
   }
   if (section === 'messages') {
     view.emailFrom = emailFromForSchool(env, locationId);

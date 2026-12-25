@@ -14,6 +14,7 @@ import {
   sendEmail,
   fromAddressFor,
   isValidEmail,
+  sendProblem,
   emailDeliveryEnabled,
   type EmailMessage,
   type EmailSendRequest,
@@ -229,6 +230,35 @@ test('sendViaResend POSTs the right request and parses the id', async () => {
   assert.equal(sent.reply_to, 'frontdesk@lvlupma.com');
   assert.equal(Object.prototype.hasOwnProperty.call(sent, 'replyTo'), false);
   assert.equal(JSON.stringify(sent).includes(RESEND_KEY), false);
+});
+
+test('a key goes along in its own header, and "sent before with other words" counts as sent', async () => {
+  const msg = { to: 'a@b.com', from: 'c@d.com', subject: 's', text: 't', idempotencyKey: 'receipt:sale-1:email-abc' };
+  const { fetchImpl, calls } = mockFetch('{"id":"re_msg_1"}');
+  await sendViaResend(msg, { apiKey: RESEND_KEY, fetch: fetchImpl });
+  assert.equal((calls[0].init?.headers as Record<string, string>)['idempotency-key'], msg.idempotencyKey);
+  assert.equal(String(calls[0].init?.body).includes('receipt:sale-1'), false);
+  const answered = (name: string) => (async () => new Response(JSON.stringify({ name, statusCode: 409 }), { status: 409 })) as unknown as typeof fetch;
+  assert.deepEqual(await sendViaResend(msg, { apiKey: RESEND_KEY, fetch: answered('invalid_idempotent_request') }), { providerMessageId: 'sent-before' });
+  // The first one is still going out, so nobody knows yet.
+  await assert.rejects(sendViaResend(msg, { apiKey: RESEND_KEY, fetch: answered('concurrent_idempotent_requests') }), (err: any) => err.code === 'email_provider_error');
+});
+
+test('a mail service that never answers is given up on, whether it listens to the signal or not, or stops half way through its answer', async () => {
+  const msg = { to: 'a@b.com', from: 'c@d.com', subject: 's', text: 't', idempotencyKey: 'receipt:sale-1:email-abc' };
+  let stopped = 0;
+  const deaf = (async () => new Promise(() => {})) as unknown as typeof fetch;
+  const listens = ((_url: string, init: RequestInit) => new Promise((_resolve, reject) => init.signal!.addEventListener('abort', () => { stopped += 1; reject(new Error('aborted')); }))) as unknown as typeof fetch;
+  const half = (async () => ({ ok: true, status: 200, text: () => new Promise(() => {}) })) as unknown as typeof fetch;
+  for (const hangs of [deaf, listens, half]) {
+    const began = Date.now();
+    const err: any = await resendSender({ apiKey: RESEND_KEY, fetch: hangs, timeoutMs: 20 })(msg).then(() => null, error => error);
+    assert.equal(err?.code, 'email_provider_unreachable');
+    // It may have gone out, so it is only tried again with the same key.
+    assert.equal(sendProblem(err), 'unclear');
+    assert.ok(Date.now() - began < 5_000);
+  }
+  assert.equal(stopped, 1);
 });
 
 test('sendViaResend omits optional fields that are not set', async () => {

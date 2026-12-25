@@ -29,3 +29,5 @@ body[data-app="staff"] .railbtn.rail-sub { width: calc(100% - 28px); }
   /* The Compose button floats over the page. Leave room so it never covers the last row. */
   #app .page, #app main { padding-bottom: 160px; }
 }
+/* Long words on this button go on a second line on a phone. */
+.big[data-act="take-bill"] { white-space: normal; text-align: center; }

@@ -10,16 +10,21 @@ import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import { upcomingBill } from './billing-price.ts';
 import { CrmError } from './errors.ts';
+import { isMadeUpEmail } from './email-send.ts';
 import { schoolsTakingPayment, type CheckoutEnv } from './event-checkout.ts';
 import { listFailedPayments } from './failed-payments.ts';
 import { contactView, loadFamilyContacts } from './family-contacts.ts';
+import { wantingReceipts } from './tuition-receipts.ts';
+import { familyHoldsNowSql } from './family-hold-now.ts';
 import { canSeeStatements } from './family-scope.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
+import { orderRevenueSql, shopRowCountsSql } from './gymdesk-orders.ts';
 import { importedCentsSql, importedInLedgerSql, importedPaidSql } from './payments-ledger.ts';
 import { maySetPrice, membershipLifecycleEnabled, type MembershipLifecycleEnv } from './membership-lifecycle.ts';
 import type { SqlPool } from './query.ts';
 import type { RefundEnv } from './refund-access.ts';
-import { canEnroll, platformRoleOf } from './scope.ts';
+import { canEnroll, canSeeFamilyHolds, platformRoleOf } from './scope.ts';
+import { BILLED_FIRST } from './store.ts';
 import { listTransactions } from './transactions.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -31,11 +36,18 @@ const PAID_ONLY = `lower(coalesce(status, '')) = 'paid'`;
 // Skipped invoices, referral rewards, unpaid, canceled, fully refunded, declined,
 // void, pending, scheduled, and overdue rows stay out (status is not paid, or
 // kind names a skip / referral). Shop-kind payment rows stay out here because
-// the same sale is counted from imported_pro_shop_sales.
+// the same sale is counted from imported_pro_shop_sales, or from the full order that
+// replaced it.
 const PAYMENT_REVENUE = `${importedPaidSql('imported_payments')}
         and lower(coalesce(kind, '')) not like '%referral%'
         and lower(coalesce(kind, '')) not like '%skip%'
         and lower(coalesce(kind, '')) not in ('retail', 'proshop', 'pro shop', 'pro_shop', 'shop')`;
+
+/** GymDesk shop sales, each one once, at what was paid before tax and the card fee. */
+const SHOP_SALES = `
+  select s.location_id, s.sold_on, s.amount_cents, s.status from imported_pro_shop_sales s where ${shopRowCountsSql('s')}
+  union all
+  select o.location_id, o.sold_on, ${importedCentsSql('o')}, 'paid' from imported_shop_orders o where ${importedPaidSql('o')} and ${orderRevenueSql('o')}`;
 
 export function isDeskLivePath(method: string, parts: string[]): boolean {
   if (method !== 'GET' || parts[0] !== 'v1') return false;
@@ -170,12 +182,13 @@ async function revenueCents(pool: SqlPool, scope: string[] | null, start: string
         and not ${importedInLedgerSql('imported_payments')}`,
     [scope, start, end, asOf],
   );
-  // GymDesk pro shop sales are a separate export from payment history.
+  // GymDesk pro shop sales are a separate export from payment history. A full order
+  // stands for the older rows it replaced.
   // Native pro_shop_orders stay out: they are preview rows with charged=false.
   const shop = await safeQuery(
     pool,
     `select coalesce(sum(amount_cents), 0)::bigint as cents
-       from imported_pro_shop_sales
+       from (${SHOP_SALES}) shop_sales
       where ($1::text[] is null or location_id = any ($1::text[]))
         and sold_on >= $2::date and sold_on < $3::date
         and sold_on <= $4::date
@@ -316,7 +329,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     ),
     // How many families, never how much. Null, drawn as a dash, when this cannot be read. Left out for a login without billing.
     showBilling
-      ? listFailedPayments(pool, {}, scope || [...LOCATION_IDS], new Date()).then(list => list.families, () => null)
+      ? listFailedPayments(pool, {}, scope || [...LOCATION_IDS], new Date()).then(list => ({ families: list.families, declined: list.declinedFamilies, expired: list.expiredFamilies }), () => null)
       : undefined,
   ]);
 
@@ -341,7 +354,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     ? await safeQuery(
       pool,
       `select to_char(sold_on, 'YYYY-MM') as month, coalesce(sum(amount_cents), 0)::bigint as cents
-         from imported_pro_shop_sales
+         from (${SHOP_SALES}) shop_sales
         where ($1::text[] is null or location_id = any ($1::text[]))
           and sold_on >= $2::date and sold_on < $3::date
           and sold_on <= $4::date
@@ -539,7 +552,10 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       attendanceToday,
       trialsThisWeek: trialsThisWeek + importedTrialsThisWeek,
       leads: leadCount + importedLeadCount,
-      failedPayments,
+      failedPayments: failedPayments && failedPayments.families,
+      /** Of those, whose card or bank account was tried and said no, and who has only expired cards. */
+      failedDeclined: failedPayments?.declined,
+      failedExpired: failedPayments?.expired,
       recentCheckins: recentCheckins.map(row => ({
         memberId: String(row.member_id || ''),
         date: dayOf(row.checkin_on),
@@ -861,7 +877,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
        left join plans p on p.id = ms.plan_id
       where mm.member_id = $1
       order by case ms.status when 'active' then 0 when 'past_due' then 1 when 'hold' then 2 else 3 end,
-               ms.started_on desc nulls last
+               ms.started_on desc nulls last, ${BILLED_FIRST}
       limit 1`,
     [memberId],
   );
@@ -929,6 +945,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       [familyId],
     )
     : [];
+  const wanting = await wantingReceipts(pool, guardians.flatMap(row => [row.email, row.secondary_email]));
   const contacts = familyId ? await loadFamilyContacts(pool, familyId, memberId) : [];
   const facts = (await safeQuery(
     pool,
@@ -946,6 +963,14 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
     [memberId, chicagoToday()],
   ))[0] || {};
   const [ranked] = await attachPortalRanks(pool, [{ id: memberId }]);
+  // A hold the family placed leaves the student's status on Active, so the profile says it from the hold.
+  const away = String(members[0].status) !== 'active' ? undefined : (await safeQuery(
+    pool,
+    `/* family-hold-now */
+     select away.back_on from ${familyHoldsNowSql('$2::date')} away where away.member_id = $1`,
+    [memberId, chicagoToday()],
+  ))[0];
+  const person = away ? { ...members[0], status: 'hold', hold_reason: null, hold_resume_on: away.back_on } : members[0];
 
   const attendance = [
     ...checkins.map(row => ({
@@ -970,6 +995,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       familyId,
       locationId,
       canSeeMoney: money,
+      canSeeFamilyHolds: canSeeFamilyHolds(platformRoleOf(actor)),
       upcoming: membership[0]
         ? {
           amountCents: money ? num(membership[0].amount_cents) : null,
@@ -1008,10 +1034,12 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
           relationship: String(row.relationship || ''),
           phones: distinct([row.phone, row.phone_2]),
           emails: distinct([row.email, row.secondary_email, row.email_2]),
+          /** Each email this parent signs in with, and whether it asked for tuition receipts. */
+          tuitionReceipts: distinct([row.email, row.secondary_email]).filter(email => !isMadeUpEmail(email)).map(email => ({ email, on: wanting.has(email.trim().toLowerCase()) })),
           gets: index === 0 ? distinct([row.phone, row.email, row.secondary_email]) : [],
         })),
       },
-      profile: profileView(members[0], facts, ranked),
+      profile: profileView(person, facts, ranked),
       contacts: contacts.map(contactView),
       charges: false,
       sample: false,

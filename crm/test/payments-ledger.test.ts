@@ -15,6 +15,7 @@ import { migrate } from '../src/migrate.ts';
 import { storeVaultedProfile } from '../src/payment-link.ts';
 import { recordGatewayPayment, recurringClaimKey, sweepUnrecordedPayments, type GatewayPayment } from '../src/payments-ledger.ts';
 import { dispatchCrm } from '../worker/src/routes.ts';
+import { gymdeskFile } from './billing-world.ts';
 import { bootstrapDatabase, grantCrmApp } from './bootstrap.ts';
 
 const DB = 'crm_payments_ledger_test';
@@ -127,7 +128,6 @@ beforeEach(async () => {
   await pool.query('delete from manual_payments');
   await pool.query('delete from billing_gateway_claims');
   await pool.query('delete from imported_payments');
-  await pool.query('delete from payment_receipt_settings');
   await pool.query(`update merchant_accounts set billing_paused = false`);
   charges = [];
   emails = [];
@@ -349,11 +349,12 @@ test('a daily tuition charge with a dropped connection is listed for staff, and 
   )).rows[0].id;
   await pool.query(`update recurring_billing_config set enabled = true, dry_run = false`);
   await pool.query(`update merchant_accounts set environment = 'live', tuition_billing_on = true, billing_start_on = $1::date where location_id = 'waunakee'`, [TODAY]);
-  await pool.query(`insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, amount_cents, status, kind)
-    values ('waunakee', 'gd-other', 'ref-loaded', $1::date - 1, 4200, 'paid', 'tuition')`, [TODAY]);
+  await pool.query(`insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, amount_cents, status, kind, imported_at)
+    values ('waunakee', 'gd-other', 'ref-loaded', $1::date, 4200, 'void', 'tuition', $1::date + time '18:00')`, [TODAY]);
+  await gymdeskFile(pool, 'waunakee', `${TODAY} 18:00`);
   const dropped = async () => { throw new TypeError('network down'); };
   const run = (env: Record<string, string> = {}, answer: () => Promise<Response> = dropped) => runDailyRecurringBilling(pool as any, {
-    ...ENV, AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1', PAYMENT_RECEIPTS_ENABLED: '0', EMAIL_DELIVERY_ENABLED: '0', ...env,
+    ...ENV, AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1', AUTHORIZENET_API_LOGIN_ID__WAUNAKEE: 'sandbox-login', AUTHORIZENET_TRANSACTION_KEY__WAUNAKEE: 'sandbox-transaction-key-123', PAYMENT_RECEIPTS_ENABLED: '0', EMAIL_DELIVERY_ENABLED: '0', ...env,
   } as any, { triggeredBy: 'cron' }, { fetch: answer as unknown as typeof fetch, followUp: { env: {} } as any });
   const list = async () => {
     await pool.query(`update recurring_billing_items set updated_at = now() - interval '10 minutes'`);
@@ -380,7 +381,8 @@ test('a daily tuition charge with a dropped connection is listed for staff, and 
     await pool.query('update imported_billing_schedules set crm_next_bill_on = $2::date where id = $1', [schedule, TODAY]);
 
     // No login for the school, so nothing was sent and there is nothing to look up.
-    assert.equal((await run({ AUTHORIZENET_API_LOGIN_ID: '', AUTHORIZENET_TRANSACTION_KEY: '' })).errorCount, 1);
+    const without = await run({ AUTHORIZENET_API_LOGIN_ID__WAUNAKEE: '', AUTHORIZENET_TRANSACTION_KEY__WAUNAKEE: '' });
+    assert.deepEqual([without.chargedCount, without.unconfirmedCount, without.errorCount], [0, 0, 0]);
     assert.deepEqual(await list(), []);
     await pool.query('delete from recurring_billing_items');
     await pool.query('delete from billing_charge_ledger');
@@ -617,14 +619,7 @@ test('staff see the payment on the profile, and the family sees it in their bill
 
 // ---- Receipts --------------------------------------------------------------
 
-test('receipts are off until a school turns them on, then go to the paying parent with the items', async () => {
-  const quiet = await attempt(sale());
-  assert.deepEqual([quiet.body.receiptEmail, emails.length], ['off', 0]);
-  assert.equal((await settled(call(desk, 'PUT', '/v1/billing/receipt-settings', { locationId: 'waunakee', emailReceipts: true }))).status, 403);
-  assert.equal((await settled(call(lead, 'PUT', '/v1/billing/receipt-settings', { locationId: 'verona', emailReceipts: true }))).status, 403);
-  const saved = await call(lead, 'PUT', '/v1/billing/receipt-settings', { locationId: 'waunakee', emailReceipts: true });
-  assert.deepEqual(saved.body.schools, [{ locationId: 'waunakee', emailReceipts: true }]);
-
+test('a register sale always emails the paying parent, with the items', async () => {
   const res = await attempt(sale());
   assert.equal(res.body.receiptEmail, 'sent');
   assert.equal(emails.length, 1);
@@ -641,7 +636,6 @@ test('receipts are off until a school turns them on, then go to the paying paren
 
 test('a one-time charge emails a receipt with the card fee on its own line', async () => {
   await pool.query(`update merchant_accounts set pass_through = true, card_fee_bps = 300, card_fee_fixed_cents = 0 where location_id = 'waunakee'`);
-  await call(owner, 'PUT', '/v1/billing/receipt-settings', { locationId: 'waunakee', emailReceipts: true });
   const res = await call(lead, 'POST', '/v1/billing/charges', oneOffBody({ expectedTotalCents: 10300 }));
   assert.equal(res.body.receiptEmail, 'sent');
   const text = String(emails[0].text);
@@ -649,8 +643,7 @@ test('a one-time charge emails a receipt with the card fee on its own line', asy
   assert.doesNotMatch(text, /Sales tax/);
 });
 
-test('a guest gets no receipt, a failed email never undoes the sale, and the master switch wins', async () => {
-  await call(owner, 'PUT', '/v1/billing/receipt-settings', { locationId: 'waunakee', emailReceipts: true });
+test('a guest gets no receipt and the desk is told, and the master switch wins', async () => {
   const guest = await attempt({ method: 'cash', register: true, locationId: 'waunakee', confirmDuplicate: true, expectedTotalCents: 2110, lineItems: [BOW] }, '/v1/pos/manual-payment');
   assert.equal(guest.body.receiptEmail, 'no_email');
   const off = await call(desk, 'POST', '/v1/pos/charge', sale(), { env: { PAYMENT_RECEIPTS_ENABLED: '0' } });

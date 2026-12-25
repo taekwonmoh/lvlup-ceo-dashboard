@@ -27,6 +27,7 @@ const NAME = 'crm_wallet';
 const ON = {
   CARD_ON_FILE_ENABLED: '1', BILLING_CHARGES_ENABLED: '1', AUTHORIZENET_MODE: 'sandbox',
   AUTHORIZENET_API_LOGIN_ID: 'sandbox-login', AUTHORIZENET_TRANSACTION_KEY: 'sandbox-key',
+  AUTHORIZENET_API_LOGIN_ID__WAUNAKEE: 'sandbox-login', AUTHORIZENET_TRANSACTION_KEY__WAUNAKEE: 'sandbox-key',
 };
 const OPAQUE = { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: 'opaque-token-value-1' };
 const staff: Actor = { role: 'staff', email: 'desk@example.test', locationIds: ['waunakee'], familyIds: [], memberId: null, canFinance: false, exp: 9999999999 };
@@ -72,7 +73,7 @@ const row = async (id: string) => (await pool.query(`select * from payment_profi
 
 /** What a trial run would do with this family's bill. */
 const plannedOn = async (billDate: string, f: Family) =>
-  (await runDailyRecurringBilling(pool as never, {}, { billDate, triggeredBy: 'manual', dryRun: true, locationIds: ['waunakee'] }))
+  (await runDailyRecurringBilling(pool as never, ON, { billDate, triggeredBy: 'manual', dryRun: true, locationIds: ['waunakee'] }))
     .lines.filter(line => line.membershipId === f.membership).map(line => line.status);
 
 /** Fake Authorize.net. Answers by request name; anything unexpected fails the test. */

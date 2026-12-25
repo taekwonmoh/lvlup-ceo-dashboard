@@ -525,7 +525,11 @@ export async function storeVaultedProfile(client: Queryable, input: VaultedProfi
   const environment = input.environment === 'live' ? 'live' : 'sandbox';
   const makeDefault = input.isDefault ?? true;
   // Billing charges the default, so a family has one per merchant account.
-  if (makeDefault) await clearFamilyDefault(client, input.familyId, input.merchantLocationId);
+  if (makeDefault) {
+    // One change at a time per family, as in payment-method-service.ts, so two cards saved at once cannot both be the default.
+    await client.query('select 1 from families where id = $1 for no key update', [input.familyId]);
+    await clearFamilyDefault(client, input.familyId, input.merchantLocationId);
+  }
   const saved = (await client.query(
     `insert into payment_profiles
        (location_id, family_id, customer_profile_id, payment_profile_id, method_type, brand, last4, exp_month, exp_year, is_default, environment, link_status)

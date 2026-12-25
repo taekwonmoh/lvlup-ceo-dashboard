@@ -39,11 +39,20 @@ export const gateway = {
   /** Every request, oldest first: its name, the login used, and the body. */
   sent: [] as Array<{ name: string; login: string; body: Record<string, any> }>,
   /** What the next charge, refund, or void gets back. */
-  answer: 'approve' as 'approve' | 'decline' | 'drop' | 'duplicate',
+  answer: 'approve' as 'approve' | 'decline' | 'drop' | 'duplicate' | 'hold' | 'empty' | 'too-old',
+  /** Where a bank refund is right after it was approved. */
+  bankRefund: 'refundPendingSettlement',
   reports: 'on' as 'on' | 'off' | 'drop',
+  /** Transactions Authorize.net says a list has and does not send. */
+  leftOut: 0,
   transactions: new Map<string, FakeTransaction>(),
   batches: [] as Array<{ batchId: string; login: string; settledAt: string }>,
   emails: [] as Array<Record<string, any>>,
+  /** How long the mail service takes, and the key each email came with. */
+  mailMs: 0,
+  mailKeys: [] as string[],
+  /** What the mail service does with the next emails, one word each. lost: it sends, and its answer never arrives. busy, down: it sends nothing. */
+  mail: [] as Array<'lost' | 'busy' | 'down'>,
   nextTrans: 40056780000,
   moneySent() { return this.sent.filter(call => call.name === 'createTransactionRequest').map(call => call.body.transactionRequest); },
 };
@@ -55,7 +64,16 @@ const failed = (code: string, text: string) => reply({ messages: { resultCode: '
 async function fakeFetch(url: any, init: any): Promise<Response> {
   const request = JSON.parse(String(init?.body || '{}'));
   if (String(url).includes('resend.com')) {
+    if (gateway.mailMs) await new Promise(resolve => setTimeout(resolve, gateway.mailMs));
+    const key = String(init.headers['idempotency-key'] || '');
+    const trouble = gateway.mail.shift();
+    if (trouble === 'busy') return new Response(JSON.stringify({ name: 'rate_limit_exceeded' }), { status: 429 });
+    if (trouble === 'down') return new Response(JSON.stringify({ name: 'internal_server_error' }), { status: 500 });
+    // Like the real one: the same key again gets the first answer and sends nothing.
+    if (key && gateway.mailKeys.includes(key)) return reply({ id: 'email-' + (gateway.mailKeys.indexOf(key) + 1) });
     gateway.emails.push(request);
+    gateway.mailKeys.push(key);
+    if (trouble === 'lost') throw new TypeError('connection reset');
     return reply({ id: 'email-' + gateway.emails.length });
   }
   assert.match(String(url), /apitest\.authorize\.net/);
@@ -72,12 +90,22 @@ async function fakeFetch(url: any, init: any): Promise<Response> {
     if (gateway.answer === 'duplicate') {
       return reply({ messages: ok, transactionResponse: { responseCode: '3', transId: '0', errors: [{ errorCode: '11', errorText: 'A duplicate transaction has been submitted.' }] } });
     }
+    if (gateway.answer === 'empty') return reply({ messages: ok });
+    if (gateway.answer === 'too-old') {
+      return reply({ messages: { resultCode: 'Error', message: [{ code: 'E00027', text: 'The transaction was unsuccessful.' }] },
+        transactionResponse: { responseCode: '3', transId: '0', errors: [{ errorCode: '54', errorText: 'The referenced transaction does not meet the criteria for issuing a credit.' }] } });
+    }
+    if (gateway.answer === 'hold') {
+      const heldId = String(++gateway.nextTrans);
+      gateway.transactions.set(heldId, { status: 'FDSPendingReview', amount: txn.amount, login, refTransId: txn.refTransId, invoice: txn.order?.invoiceNumber });
+      return reply({ messages: ok, transactionResponse: { responseCode: '4', transId: heldId, refTransID: txn.refTransId, messages: [{ code: '193', description: 'The transaction is currently under review.' }] } });
+    }
     const original = gateway.transactions.get(String(txn.refTransId || ''));
     if (txn.transactionType === 'voidTransaction') original!.status = 'voided';
     const transId = txn.transactionType === 'voidTransaction' ? String(txn.refTransId) : String(++gateway.nextTrans);
     if (txn.transactionType !== 'voidTransaction') {
       gateway.transactions.set(transId, {
-        status: txn.transactionType === 'refundTransaction' ? 'refundPendingSettlement' : 'capturedPendingSettlement',
+        status: txn.transactionType === 'refundTransaction' ? (txn.payment?.bankAccount ? gateway.bankRefund : 'refundPendingSettlement') : 'capturedPendingSettlement',
         amount: txn.amount, login, refTransId: txn.refTransId, invoice: txn.order?.invoiceNumber,
       });
     }
@@ -102,12 +130,17 @@ async function fakeFetch(url: any, init: any): Promise<Response> {
       .map(batch => ({ batchId: batch.batchId, settlementTimeUTC: batch.settledAt, settlementState: 'settledSuccessfully' }));
     return reply({ messages: ok, ...(batchList.length ? { batchList } : {}) });
   }
-  assert.equal(name, 'getTransactionListRequest');
-  const all = [...gateway.transactions].filter(([, txn]) => txn.batchId === body.batchId && txn.login === login);
+  // Held for review, everything else that has not settled, or one settled batch.
+  const settled = (txn: FakeTransaction) => !!txn.batchId || /^(settledSuccessfully|refundSettledSuccessfully)$/.test(txn.status);
+  const waits = (txn: FakeTransaction) => /Review$/.test(txn.status) && !/^(approved|failed)/.test(txn.status);
+  if (name === 'getUnsettledTransactionListRequest') assert.ok(body.status === undefined || body.status === 'pendingApproval');
+  else assert.equal(name, 'getTransactionListRequest');
+  const all = [...gateway.transactions].filter(([, txn]) => txn.login === login
+    && (name === 'getTransactionListRequest' ? txn.batchId === body.batchId : !settled(txn) && waits(txn) === (body.status === 'pendingApproval')));
   const page = all.slice((body.paging.offset - 1) * body.paging.limit, body.paging.offset * body.paging.limit);
   return reply({
-    messages: ok, totalNumInResultSet: all.length,
-    transactions: page.map(([transId, txn]) => ({ transId, transactionStatus: txn.status, settleAmount: Number(txn.amount), hasReturnedItems: txn.hasReturnedItems })),
+    messages: ok, totalNumInResultSet: all.length + gateway.leftOut,
+    transactions: page.map(([transId, txn]) => ({ transId, transactionStatus: txn.status, invoiceNumber: txn.invoice, settleAmount: Number(txn.amount), hasReturnedItems: txn.hasReturnedItems })),
   });
 }
 
@@ -155,12 +188,12 @@ export async function closeDesk() {
 }
 
 export async function clearMoney() {
-  for (const table of ['manual_payments', 'billing_gateway_claims', 'imported_payments', 'payment_receipt_settings', 'billing_staff_tasks',
+  for (const table of ['manual_payments', 'billing_gateway_claims', 'imported_payments', 'billing_staff_tasks',
     'billing_webhook_events', 'payment_return_checks', 'account_adjustments', 'audit_log',
     'recurring_billing_items', 'imported_billing_schedules']) await pool.query(`delete from ${table}`);
   await pool.query(`update payment_controls set allow_card_refunds = false, check_returns = false, updated_by = null`);
   await pool.query(`update merchant_accounts set billing_paused = false`);
-  Object.assign(gateway, { sent: [], answer: 'approve', reports: 'on', transactions: new Map(), batches: [], emails: [] });
+  Object.assign(gateway, { sent: [], answer: 'approve', bankRefund: 'refundPendingSettlement', reports: 'on', leftOut: 0, transactions: new Map(), batches: [], emails: [], mailMs: 0, mailKeys: [], mail: [] });
 }
 
 export const allowRefunds = () => pool.query(`update payment_controls set allow_card_refunds = true`);

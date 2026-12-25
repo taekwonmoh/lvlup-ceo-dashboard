@@ -44,14 +44,14 @@ function desk(hash: string, replies: Record<string, unknown>, me: unknown = ADMI
 }
 const B = '/v1/admin/billing/';
 const refused = (code: string, message: string, status = 409): Reply => ({ status, body: { error: { code, message } } });
-const all = (over: Record<string, unknown> = {}) => ({ [B + 'config']: config(), [B + 'preview']: preview(), [B + 'attention']: { chargingOn: false, items: [], waiting: [] }, [B + 'membership-changes']: { changes: [] }, ...over });
+const all = (over: Record<string, unknown> = {}) => ({ [B + 'config']: config(), [B + 'preview']: preview(), [B + 'attention']: { chargingOn: false, items: [], waiting: [] }, [B + 'membership-changes']: { changes: [] }, [B + 'runs']: { runs: [], stopped: [] }, ...over });
 
 test('the page says billing is off, who would be charged by family, and why the rest wait', async () => {
   const page = desk('#billing-run', all());
   await page.settle();
   assert.match(page.html(), /data-view="run" aria-pressed="true">Billing run/);
   assert.match(page.text(), /Automatic billing is off\. Nobody is charged by itself/);
-  assert.match(page.text(), /Website cancellation requests are on the classic dashboard\. Enter them here or the family is still charged\./);
+  assert.match(page.text(), /Cancellations come by email\. Enter each one here or the family is still charged\. Older website requests are on the classic dashboard\./);
   assert.match(page.text(), /Would be charged 2 Total \$206\.00/);
   assert.match(page.html(), /&lt;b&gt;Avery/);
   assert.doesNotMatch(page.html(), /<b>Avery/);
@@ -63,7 +63,7 @@ test('the page says billing is off, who would be charged by family, and why the 
   assert.match(page.text(), /Casey Sample/);
   assert.doesNotMatch(page.html(), /data-kind="run"/);
   assert.match(page.text(), /Nothing is waiting for you/);
-  assert.deepEqual([page.count(B + 'preview'), page.count(B + 'config'), page.count(B + 'preflight'), page.count(B + 'runs')], [1, 1, 0, 0]);
+  assert.deepEqual([page.count(B + 'preview'), page.count(B + 'config'), page.count(B + 'preflight'), page.count(B + 'runs')], [1, 1, 0, 1]);
   assert.doesNotMatch(page.text(), /_ENABLED|sandbox|dry run|dry_run/i);
 });
 
@@ -88,7 +88,7 @@ test('front desk logins do not get the page, and a manager sees it without butto
   await page.settle();
   page.click('br-fold', { 'data-id': 'settings' });
   assert.match(page.text(), /Devon Sample/);
-  assert.match(page.text(), /Only an owner can charge or close these/);
+  assert.match(page.text(), /Only an owner of every school can charge or close these/);
   assert.doesNotMatch(page.html(), /data-act="br-(ask|off|save-main|save-school|go)"/);
 });
 
@@ -268,6 +268,35 @@ test('a bill is charged, closed, and answered with exactly what the person saw',
 const payment = (over: Record<string, unknown> = {}) => ({ id: 'i1', kind: 'bill', memberId: 'm1', familyId: 'f1', memberName: '<i>Harper</i>', locationId: 'waunakee', planName: 'Standard', dueOn: '2027-01-02', amountCents: 10300, reason: 'Declined.', attempt: 3, nextText: 'Not tried again by itself', note: null, canRetry: true, ...over });
 const FAILED = '/v1/billing/failed-payments';
 
+test('a plan GymDesk replaced is one question for the student, and one press bills the right plan', async () => {
+  const plan = (over: Record<string, unknown>) => ({ scheduleId: 'p1', planName: 'Standard', amountCents: 10000, nextBillOn: '2027-02-05', goneSince: '2027-01-10', since: '2026-12-01', ...over });
+  const pick = (over: Record<string, unknown> = {}) => ({ gymdeskMemberId: '1', memberId: 'm7', memberNames: '<b>Avery</b>', familyId: 'f7', locationId: 'waunakee', keepsId: 'p1', simple: true,
+    plans: [plan({}), plan({ scheduleId: 'p2', planName: 'Standard 2027', amountCents: 11000, goneSince: null })], ...over });
+  const waiting = ['p1', 'p2'].map(id => line({ scheduleId: id, action: 'decide', reason: 'plan_replaced', reasonText: 'Old words.' }));
+  const replies = (row: unknown) => all({ [B + 'attention']: { chargingOn: true, items: [], waiting, plansToPick: [row] },
+    ['POST ' + B + 'schedules/p2/decide']: { status: 'picked', planName: 'Standard 2027', nextBillOn: '2027-02-05', charged: false } });
+  const page = desk('#billing-run', replies(pick()));
+  await page.settle();
+  assert.match(page.text(), /Which plan is right\? GymDesk changed this student’s plan\. Nobody is billed for either one until you pick\./);
+  assert.match(page.text(), /Not in GymDesk since [A-Za-z, ]*Jan 10[, 0-9]* · next bill [A-Za-z, ]*Feb 5/);
+  assert.match(page.html(), /&lt;b&gt;Avery/);
+  assert.doesNotMatch(page.text(), /Old words/, 'not asked again for each plan');
+  page.click('br-ask', { 'data-kind': 'use_plan', 'data-pick': '1', 'data-id': 'p2' });
+  assert.match(page.text(), /billed \$110\.00 for Standard 2027\. The next bill is [A-Za-z, ]*Feb 5[, 0-9]*\. Standard is stopped here\..* Nothing is charged now\./);
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.pop(), { path: B + 'schedules/p2/decide', body: { action: 'use_plan' } });
+
+  const closer = desk('#billing-run', replies(pick({ simple: false })));
+  await closer.settle();
+  assert.doesNotMatch(closer.html(), /data-kind="use_plan"/);
+  assert.match(closer.html(), /data-kind="stop_duplicate" data-pick="1" data-id="p1"/);
+  const manager = desk('#billing-run', { ...replies(pick()), [B + 'config']: config({ canAct: false }) }, MANAGER);
+  await manager.settle();
+  assert.match(manager.text(), /until an owner picks/);
+  assert.doesNotMatch(manager.html(), /data-pick="1"/);
+});
+
 test('a student with two plans can be answered once, from the bill', async () => {
   const waiting = line({ scheduleId: 's7', memberNames: 'Harper Sample', planName: 'Standard', action: 'decide', reason: 'second_plan', reasonText: 'This student is billed for two plans.', blockedBy: null,
     chargeNow: null, openPayments: [], otherPlans: [{ scheduleId: 's8', planName: 'Tiger Leaders' }] });
@@ -330,19 +359,31 @@ test('Card rescue shows this login\'s schools, hides Send when nothing can be se
 });
 
 test('the Today tile counts what the server counted, and a dash when it did not answer', async () => {
-  const today = (failedPayments: number | null) => ({ '/v1/desk/today': { source: 'crm', live: true, failedPayments } });
-  const page = desk('#today', today(4));
+  const today = (failedPayments: number | null, over: Record<string, unknown> = {}) => ({ '/v1/desk/today': { source: 'crm', live: true, failedPayments, ...over } });
+  // Never tried, and tried and refused, are not the same thing to say to a family.
+  const page = desk('#today', today(6, { failedDeclined: 2, failedExpired: 1 }));
   await page.settle();
-  assert.match(page.html(), /href="#failed-payments"><span>Failed payments<\/span><strong>4</);
-  assert.match(page.text(), /4 families have a card that did not go through/);
+  assert.match(page.html(), /href="#failed-payments"><span>Tuition to look at<\/span><strong>6</);
+  assert.match(page.text(), /2 families have a payment that did not go through Open the list and call them/);
+  assert.match(page.text(), /1 family has only expired cards Open the list and ask for a new card/);
+  assert.match(page.text(), /3 families have a tuition payment that needs a look Open the list before you call anybody/);
+  const wait = desk('#today', today(4, { failedDeclined: 0, failedExpired: 0 }));
+  await wait.settle();
+  assert.match(wait.text(), /4 families have a tuition payment that needs a look/);
+  assert.doesNotMatch(wait.text(), /did not go through|call them/);
+  // A server that does not say how many were tried.
+  const older = desk('#today', today(4));
+  await older.settle();
+  assert.match(older.text(), /4 families have a tuition payment that needs a look/);
+  assert.doesNotMatch(older.text(), /did not go through/);
   const none = desk('#today', today(null));
   await none.settle();
-  assert.match(none.html(), /<span>Failed payments<\/span><strong>—</);
-  assert.match(none.text(), /Failed payments could not be counted/);
+  assert.match(none.html(), /<span>Tuition to look at<\/span><strong>—</);
+  assert.match(none.text(), /Tuition to look at could not be counted/);
   assert.doesNotMatch(none.text(), /Nothing is waiting/);
   const hidden = desk('#today', { '/v1/desk/today': { source: 'crm', live: true } });
   await hidden.settle();
-  assert.doesNotMatch(hidden.text(), /Failed payments could|Failed payments —/, 'a login without billing access is not shown the count');
+  assert.doesNotMatch(hidden.text(), /Tuition to look at/, 'a login without billing access is not shown the count');
 });
 
 const MEMBER = '00000000-0000-4000-8000-000000000001';
@@ -406,7 +447,7 @@ test('a price already set to change later is shown, and a change asks what happe
 
 test('nobody is offered a price change that would not reach the bill', async () => {
   for (const [over, shows] of [[{ canChangePrice: false }, /\$108\.00/], [{ scheduleId: undefined, noBill: 'none' }, /No automatic payment is set up/],
-    [{ scheduleId: undefined, noBill: 'two_schedules' }, /two billing schedules\. Neither is charged here until an owner stops one/], [{ scheduleId: undefined, noBill: 'unavailable' }, /The next payment did not load/], [{ membershipStatus: 'hold' }, /On hold, so it is not billed/]] as const) {
+    [{ scheduleId: undefined, noBill: 'two_schedules' }, /two billing schedules\. Neither is charged here until an owner stops one/], [{ scheduleId: undefined, noBill: 'plan_replaced' }, /there are two here\. Neither is charged until an owner picks the right one/], [{ scheduleId: undefined, noBill: 'unavailable' }, /The next payment did not load/], [{ membershipStatus: 'hold' }, /On hold, so it is not billed/]] as const) {
     const page = desk('#members', profile(over));
     await page.settle();
     page.click('open', { 'data-id': MEMBER });
@@ -512,6 +553,14 @@ test('only the oldest open bill of a member has buttons, and they answer that bi
   assert.deepEqual(page.sent.pop()?.body, { action: 'waive', dueOn: '2026-11-05', note: 'Paid in GymDesk' });
 });
 
+test('not collecting the rest of a bill says how much that is, and that the part that is paid stays with it', async () => {
+  const again = item({ id: 'i9', scheduleId: 's9', status: 'skipped', reason: 'payment_returned', totalCents: 15000, tuitionCents: 15000, feeCents: 0, creditCents: 0, paidSinceCents: 10000, needsStaff: true });
+  const page = desk('#billing-run', all({ [B + 'attention']: { chargingOn: false, items: [again], waiting: [] } }));
+  await page.settle();
+  page.click('br-ask', { 'data-kind': 'waive', 'data-id': 'i9', 'data-tried': '1', 'data-due': again.dueOn });
+  assert.match(page.text(), /Nobody will be asked for \$50\.00\. The \$100\.00 that is paid already stays with this bill\. The next bill is not changed\./);
+});
+
 test('moving a bill says what happens to the later ones, and repeats the dates the server saved', async () => {
   const waiting = line({ scheduleId: 's5', action: 'decide', reason: 'partial_payment', reasonText: 'Part paid.', chargeNow: null });
   const page = desk('#billing-run', all({ [B + 'attention']: { chargingOn: true, items: [], waiting: [waiting] }, ['POST ' + B + 'schedules/s5/decide']: { status: 'moved', nextBillOn: '2027-01-25', thenOn: '2027-02-25' } }));
@@ -572,4 +621,326 @@ test('a month GymDesk also collected says whether a payment or a credit had cove
   await page.settle();
   assert.match(page.text(), /Paid twice\. \$103\.00 was charged here, and GymDesk took \$100\.00 on .*give one payment back/);
   assert.match(page.text(), /Paid twice\. A credit of \$100\.00 covered this month, and GymDesk took \$100\.00 on .*give the payment or the credit back/);
+  const held = { ...twice, itemId: null, chargedCents: 0, hold: { startOn: '2027-01-28', endOn: '2027-03-01' }, gymdeskOn: '2027-02-01' };
+  const other = desk('#billing-run', all({ [B + 'attention']: { chargingOn: true, items: [], waiting: [], paidTwice: [held] } }));
+  await other.settle();
+  assert.match(other.text(), /on hold from Thu, Jan 28 to Mon, Mar 1 .*Paid during a hold\. GymDesk took \$100\.00 on Mon, Feb 1\. .*give that payment back, or use it for the next bill/);
+  assert.doesNotMatch(other.text(), /Paid twice|A credit of/);
+});
+
+test('a month the bank took part of asks for the rest, and says what is paid', async () => {
+  const row = { itemId: 'i7', scheduleId: 's7', memberId: 'm7', memberNames: 'Ellis Sample', locationId: 'waunakee', planName: 'Standard', dueOn: '2027-01-02', status: 'skipped', reason: 'payment_returned', reasonText: 'The bank returned a payment for this bill.', needsStaff: true, tuitionCents: 7000, creditCents: 0, paidCents: 8000, feeCents: 0, totalCents: 7000, actions: [] };
+  const page = desk('#billing-run', all({ [B + 'attention']: { chargingOn: true, items: [row], waiting: [], paidTwice: [] } }));
+  await page.settle();
+  assert.match(page.text(), /Ellis Sample ?\$70\.00.*\$80\.00 is paid already/);
+});
+
+test('the newest GymDesk payment is shown as only that, and a school with none is named', async () => {
+  const page = desk('#billing-run', all({ [B + 'preview']: preview({ gymdeskPaymentsNone: ['verona'] }) }));
+  await page.settle();
+  assert.match(page.text(), /Newest GymDesk payment in the CRM: Waunakee Sun, Jan 3\. The CRM does not know what GymDesk took after its last load\./);
+  assert.match(page.text(), /No GymDesk payment is in the CRM for Verona\./);
+  assert.doesNotMatch(page.text(), /payments are in the CRM through|loaded through/i);
+  // An answer without the new list, from a page or a Worker that was open during the release.
+  const old = desk('#billing-run', all());
+  await old.settle();
+  assert.match(old.text(), /Newest GymDesk payment in the CRM: Waunakee/);
+  assert.doesNotMatch(old.text(), /No GymDesk payment is in the CRM/);
+});
+
+const STILL = { scheduleId: 's77', memberId: 'm77', familyId: 'f77', memberNames: '<i>Gale</i> Sample', locationId: 'waunakee', planName: 'Standard 2027', amountCents: 11000, nextBillOn: '2027-02-01', canceledOn: '2027-01-02' };
+test('a canceled student GymDesk still lists is asked about, and "Leave canceled" sends one answer', async () => {
+  const page = desk('#billing-run', all({
+    [B + 'attention']: { chargingOn: false, items: [], waiting: [], plansToPick: [], canceledButListed: [STILL] },
+    ['POST ' + B + 'schedules/s77/decide']: { status: 'left_canceled', charged: false },
+  }));
+  await page.settle();
+  assert.match(page.text(), /Did this student leave\? The student is canceled here, but GymDesk still has this plan\. Nobody is billed here\./);
+  assert.match(page.text(), /Standard 2027 · canceled here Sat, Jan 2 · next GymDesk bill Mon, Feb 1/);
+  assert.match(page.html(), /&lt;i&gt;Gale/);
+  assert.doesNotMatch(page.text(), /Nothing is waiting for you/);
+  page.click('br-ask', { 'data-id': 's77', 'data-kind': 'leave_canceled', 'data-pick': '1' });
+  assert.match(page.text(), /This does not stop GymDesk\. Stop Standard 2027 there too, or the family is still charged\./);
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.filter(row => /decide/.test(row.path)).map(row => [row.path, row.body.action]), [[B + 'schedules/s77/decide', 'leave_canceled']]);
+
+  const lead = desk('#billing-run', all({ [B + 'config']: config({ canAct: false, canChangeAll: false }), [B + 'attention']: { chargingOn: false, items: [], waiting: [], canceledButListed: [STILL] } }), MANAGER);
+  await lead.settle();
+  assert.match(lead.text(), /Did this student leave/);
+  assert.doesNotMatch(lead.html(), /data-kind="leave_canceled"/);
+});
+
+test('a bill GymDesk may still collect has two answers, and each says what it is', async () => {
+  const shows = { status: 'pending', cents: 10000, on: '2027-01-02', rows: [{ ref: 'gd-77', status: 'pending', cents: 10000, on: '2027-01-02' }] };
+  const text = 'GymDesk shows a payment of $100.00 for Jan 2 as pending. It may still collect it, or already has.';
+  const row = line({ dueOn: '2027-01-02', action: 'decide', reason: 'gymdesk_pending', reasonText: text, gymdeskShows: shows, blockedBy: null, blockedText: null, openPayments: [{ source: 'gymdesk', ref: 'gd-77', cents: 10000, on: '2027-01-02' }],
+    chargeNow: { totalCents: 10300, tuitionCents: 10000, feeCents: 300, methodLabel: 'Visa ending 1111' } });
+  const old = item({ status: 'skipped', reasonText: 'GymDesk may still collect this, or already has.', note: text, gymdeskShows: shows });
+  const page = desk('#billing-run', all({
+    [B + 'config']: config({ chargingOn: true }), [B + 'attention']: { chargingOn: true, items: [old], waiting: [row] },
+    ['POST ' + B + 'schedules/s1/decide']: (body: any) => ({ status: 200, body: body.action === 'charge_now' ? { status: 'charged', message: 'The payment went through.' } : { status: 'settled' } }),
+    ['POST ' + B + 'items/i1/resolve']: { item: {} },
+  }));
+  await page.settle();
+  assert.match(page.text(), /GymDesk shows a payment of \$100\.00 for Jan 2 as pending/);
+  assert.match(page.text(), /GymDesk collected it Charge it here, \$103\.00/);
+  assert.doesNotMatch(page.text(), /Already paid /);
+  const due = { 'data-id': 's1', 'data-due': '2027-01-02', 'data-tried': '' };
+  page.click('br-ask', { 'data-kind': 'gymdesk_paid', ...due });
+  assert.match(page.text(), /Only say this after you saw in GymDesk that the payment went through/);
+  page.click('br-go');
+  await page.settle();
+  page.click('br-ask', { 'data-kind': 'charge', ...due });
+  assert.match(page.text(), /If GymDesk collects it too, the family pays twice/);
+  page.click('br-go');
+  await page.settle();
+  page.click('br-close');
+  page.click('br-ask', { 'data-kind': 'gymdesk_paid', 'data-id': 'i1', 'data-due': '2027-01-02', 'data-tried': '1' });
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.map(sent => sent.body), [
+    { action: 'paid', dueOn: '2027-01-02', note: 'GymDesk collected it', payment: 'gymdesk:gd-77' },
+    { action: 'charge_now', confirm: true, expectedCents: 10300, gymdeskSeen: [{ ref: 'gd-77', status: 'pending' }], dueOn: '2027-01-02' },
+    { action: 'paid_elsewhere', note: 'GymDesk collected it', payment: 'gymdesk:gd-77' },
+  ]);
+});
+
+test('a bill with a GymDesk payment is not moved, a paid one goes back with the charge, and no next try is promised', async () => {
+  const paid = { gymdeskShows: null, gymdeskPaid: [{ ref: 'gd-9', cents: 14000, on: '2027-01-01' }], canMove: false };
+  const row = line({ action: 'decide', reason: 'partial_payment', reasonText: 'Part paid. GymDesk took $140.00.', blockedBy: null, chargeNow: { totalCents: 6180, tuitionCents: 6000, feeCents: 180, methodLabel: 'Visa ending 1111' }, ...paid });
+  const tried = item({ needsStaff: false, retryOn: '2027-01-05', ...paid });
+  const page = desk('#billing-run', all({ [B + 'config']: config({ chargingOn: true }), [B + 'attention']: { chargingOn: true, items: [tried], waiting: [row] }, ['POST ' + B + 'schedules/s1/decide']: { status: 'charged', message: 'The payment went through.' } }));
+  await page.settle();
+  assert.doesNotMatch(page.text(), /Move to another day|Next try/);
+  assert.match(page.text(), /Waits for an answer about GymDesk\./);
+  page.click('br-ask', { 'data-kind': 'charge', 'data-id': 's1', 'data-due': NEXT, 'data-tried': '' });
+  assert.match(page.text(), /GymDesk took \$140\.00/);
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.map(sent => sent.body.gymdeskSeen), [[{ ref: 'gd-9', status: 'paid' }]]);
+});
+
+test('two open GymDesk payments: the page says which ones it showed, and asks which one went through', async () => {
+  const rows = [{ ref: 'gd-1', status: 'pending', cents: 10000, on: '2027-01-01' }, { ref: 'gd-2', status: 'overdue', cents: 10000, on: '2027-01-02' }];
+  const row = line({ action: 'decide', reason: 'gymdesk_pending', reasonText: 'GymDesk shows payments of ...', gymdeskShows: { ...rows[0], rows }, blockedBy: null,
+    openPayments: [...rows.map(one => ({ source: 'gymdesk', ...one })), { source: 'gymdesk', ref: 'gd-3', cents: 3000, on: '2026-12-28' }], chargeNow: { totalCents: 10300, tuitionCents: 10000, feeCents: 300, methodLabel: 'Visa ending 1111' } });
+  const page = desk('#billing-run', all({ [B + 'config']: config({ chargingOn: true }), [B + 'attention']: { chargingOn: true, items: [], waiting: [row] }, ['POST ' + B + 'schedules/s1/decide']: { status: 'settled' } }));
+  await page.settle();
+  assert.match(page.text(), /GymDesk collected it Charge it here, \$103\.00 Already paid/, 'the paid one beside them can be picked too');
+  const due = { 'data-id': 's1', 'data-due': NEXT, 'data-tried': '' };
+  page.click('br-ask', { 'data-kind': 'gymdesk_paid', ...due });
+  assert.match(page.text(), /Which GymDesk payment was it\? Pick one \$100\.00 on [^$]*pending in GymDesk \$100\.00 on [^$]*overdue in GymDesk/);
+  assert.doesNotMatch(page.html(), /value="none"/);
+  page.click('br-go');
+  await page.settle();
+  assert.match(page.text(), /Pick the payment that went through/);
+  assert.equal(page.sent.length, 0);
+  page.click('br-close');
+  page.click('br-ask', { 'data-kind': 'charge', ...due });
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.map(sent => sent.body.gymdeskSeen), [[{ ref: 'gd-1', status: 'pending' }, { ref: 'gd-2', status: 'overdue' }]]);
+});
+
+test('a month that came back shows one text, offers the charge first, and promises only what is so', async () => {
+  const text = 'This bill was closed as collected by GymDesk. GymDesk now shows a payment of $100.00 for Jan 2 as returned, so the month is open again. Make sure GymDesk will not try again. Then charge it here.';
+  const rows = [{ ref: 'gd-1', status: 'returned', cents: 10000, on: '2027-01-02' }];
+  const back = item({ status: 'skipped', reason: 'gymdesk_gave_up', reasonText: text, note: 'The family has a new payment method on file.', gymdeskShows: { ...rows[0], rows }, openPayments: [{ source: 'gymdesk', ...rows[0] }] });
+  const page = desk('#billing-run', all({ [B + 'config']: config({ chargingOn: true }), [B + 'attention']: { chargingOn: true, items: [back], waiting: [] } }));
+  await page.settle();
+  assert.equal(page.text().split('GymDesk now shows').length, 2, 'said once');
+  assert.match(page.text(), /Charge it here, \$103\.00 GymDesk collected it/);
+  for (const kind of ['charge', 'gymdesk_paid']) {
+    page.click('br-ask', { 'data-kind': kind, 'data-id': 'i1', 'data-due': '2027-01-02', 'data-tried': '1' });
+    assert.ok(page.text().split('GymDesk now shows').length === 3, kind + ' says why, and a new card does not hide it');
+    if (kind === 'gymdesk_paid') {
+      assert.match(page.text(), /changed to a word like declined or returned, the bill comes back to this list with the next morning run, for up to 90 days after it was due\. It is not charged by itself then/);
+      assert.doesNotMatch(page.text(), /nobody is asked for it again/i);
+    }
+    page.click('br-close');
+  }
+});
+
+test('a run that stopped early says so at the top and in the result box, with where the rest are', async () => {
+  const why = 'Many payments in a row were declined at this school, so the run stopped there.';
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+  const over = {
+    [B + 'config']: config({ chargingOn: true, schools: config().schools.slice(0, 1) }), [B + 'preview']: preview({ on: today, totals: { ...preview().totals, readyCount: 2, readyCents: 20600 } }),
+    [B + 'runs']: { runs: [], stopped: [{ locationId: 'waunakee', text: why, notReached: 3, runDate: '2027-01-01', triggeredBy: 'cron' }] },
+  };
+  const result = (body: Record<string, unknown>) => ({ mode: 'live', chargedCount: 0, chargedCents: 0, declinedCount: 0, unconfirmedCount: 0, errorCount: 0, leftoverCount: 0, lines: [], stops: [], ...body });
+  const say = async (body: Record<string, unknown>) => {
+    const page = desk('#billing-run', all({ ...over, ['POST ' + B + 'run']: result(body) }));
+    await page.settle();
+    assert.match(page.text(), /The morning run on Fri, Jan 1[, 0-9]* stopped early at Waunakee\. Many payments in a row were declined at this school, so the run stopped there\. 3 payments were not reached\. They wait for the next run, under Who would be charged\./);
+    page.click('br-ask', { 'data-kind': 'run' });
+    page.click('br-go');
+    await page.settle();
+    return page.text();
+  };
+  const stopped = await say({ declinedCount: 8, leftoverCount: 3, stops: [{ locationId: 'waunakee', text: why, notReached: 3 }] });
+  assert.match(stopped, /The run stopped early\. Many payments in a row .* The declined ones are under Needs attention\. The ones not reached wait for the next run, under Who would be charged\./);
+  assert.doesNotMatch(stopped, /The rest are under Needs attention/);
+  const some = await say({ chargedCount: 1, chargedCents: 10300, declinedCount: 1 });
+  assert.match(some, /The declined ones are under Needs attention/);
+  assert.doesNotMatch(some, /The run stopped early|not reached wait/);
+  const unclear = await say({ chargedCount: 1, unconfirmedCount: 1 });
+  assert.match(unclear, /The ones with no clear answer are under Needs attention\. They may have gone through\. Look them up in Authorize\.net first\./);
+  assert.doesNotMatch(unclear, /did not go through/);
+  assert.match(await say({ declinedCount: 1, unconfirmedCount: 1 }), /The declined ones are under Needs attention\. The ones with no clear answer are/);
+  assert.doesNotMatch(await say({ chargedCount: 2, chargedCents: 20600 }), /ones are under Needs attention|The run stopped early/);
+
+  const lost = desk('#billing-run', all({ [B + 'runs']: { status: 500, body: null } }));
+  await lost.settle();
+  assert.match(lost.text(), /could not be checked whether the last run stopped early/);
+  const none = desk('#billing-run', all());
+  await none.settle();
+  assert.doesNotMatch(none.text(), /stopped early/);
+});
+
+test('a run that was stopped by turning billing off does not say the next run takes the rest', async () => {
+  const why = 'A school was turned off during this run, so the rest of its bills were not charged.';
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+  const off = { locationId: 'waunakee', text: why, turnedOff: true, notReached: 5 };
+  const say = async (stops: unknown[], leftoverCount: number) => {
+    const page = desk('#billing-run', all({
+      [B + 'config']: config({ chargingOn: true, schools: config().schools.slice(0, 1) }), [B + 'preview']: preview({ on: today, totals: { ...preview().totals, readyCount: 2, readyCents: 20600 } }),
+      [B + 'runs']: { runs: [], stopped: [{ ...off, runDate: '2027-01-01', triggeredBy: 'manual' }, { ...off, notReached: 1, runDate: '2027-01-01', triggeredBy: 'manual' }] },
+      ['POST ' + B + 'run']: { mode: 'live', chargedCount: 1, chargedCents: 10300, declinedCount: 0, unconfirmedCount: 0, errorCount: 0, leftoverCount, errorSummary: 'school_turned_off:waunakee', lines: [], stops },
+    }));
+    await page.settle();
+    assert.match(page.text(), /5 payments were not reached\. They are not charged until billing is turned on again\..*1 payment was not reached\. It is not charged until billing is turned on again\./);
+    page.click('br-ask', { 'data-kind': 'run' });
+    page.click('br-go');
+    await page.settle();
+    return page.text();
+  };
+  const all5 = await say([off], 5);
+  assert.match(all5, /\$103\.00 · 5 not reached\. The run stopped early\. A school was turned off [^.]*\. The ones not reached are not charged until billing is turned on again\./);
+  assert.doesNotMatch(all5, /next run, under|left for the next run/);
+  assert.match(await say([off, { locationId: 'verona', text: 'The run ran out of time.', turnedOff: false, notReached: 2 }], 7),
+    /Where billing was turned off, the ones not reached are not charged until billing is turned on again\. The others wait for the next run, under Who would be charged\./);
+});
+
+test('a move or an answer that is refused loads the list again behind the box', async () => {
+  const bill = { ...line(), action: 'decide', reason: 'no_default_method', reasonText: 'More than one saved payment method.', gymdeskPaid: [], canMove: true, chargeNow: null };
+  const shows = { status: 'pending', cents: 10000, on: NEXT, rows: [{ ref: 'g1', status: 'pending', cents: 10000, on: NEXT }] };
+  let waiting: any = bill;
+  let reply: any = refused('gymdesk_pending', 'GymDesk shows a payment of $100.00 for Jan 5 as pending. Say first who collects this month. Nothing was moved.');
+  const page = desk('#billing-run', all({ [B + 'attention']: () => ({ status: 200, body: { chargingOn: true, items: [], waiting: [waiting] } }), ['POST ' + B + 'schedules/s1/decide']: () => reply }));
+  await page.settle();
+  waiting = { ...bill, reason: 'gymdesk_pending', reasonText: 'GymDesk shows a payment of $100.00 for Jan 5 as pending.', gymdeskShows: shows, openPayments: shows.rows.map(row => ({ ...row, source: 'gymdesk' })), canMove: false };
+  page.click('br-ask', { 'data-kind': 'move_to', 'data-id': 's1', 'data-due': NEXT, 'data-tried': '' });
+  page.click('br-go');
+  await page.settle();
+  assert.match(page.text(), /Say first who collects this month\. Nothing was moved\./, 'the box still says why');
+  assert.equal(page.count(B + 'attention'), 2);
+  assert.match(page.html(), /data-kind="gymdesk_paid"/);
+  assert.doesNotMatch(page.html(), /data-act="br-ask"[^>]*data-kind="move_to"/);
+  // One that is only filled in wrong changes nothing on the page.
+  reply = refused('note_required', 'Add a short note about why.', 400);
+  page.click('br-go');
+  await page.settle();
+  assert.equal(page.count(B + 'attention'), 2);
+});
+
+test('checking saved cards goes batch by batch, can stop and go on, and lists who to call', async () => {
+  const answers = [
+    { total: 30, before: 0, checked: 12, found: 11, noExpiry: 0, next: '9112', problems: [{ problem: 'not_found', names: 'Gone Sample', memberId: 'm7', method: 'Card', expires: null, nextBillOn: '2027-01-05' }] },
+    { total: 30, before: 12, checked: 12, found: 12, noExpiry: 1, next: '9124', problems: [{ problem: 'expired', names: '<i>Old</i>', memberId: 'm8', method: 'Visa ending 1111', expires: '12/2026', nextBillOn: '2027-01-15' }] },
+    { total: 30, before: 24, checked: 6, found: 6, noExpiry: 0, next: null, problems: [] },
+  ];
+  let failing = false;
+  let step = 0;
+  const one = config({ schools: config().schools.slice(0, 1) });
+  const page = desk('#billing-run', all({ [B + 'config']: one, ['POST ' + B + 'card-check']: () => {
+    if (failing) return { status: 502, body: { error: { code: 'school_login_refused', message: 'Authorize.net refused this school\'s login.' } } };
+    if (step === 0) page.click('br-cards-stop', { 'data-id': 'waunakee' });
+    return { status: 200, body: answers[step++] };
+  } }));
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'cards' });
+  const redraw = () => { page.click('br-fold', { 'data-id': 'settings' }); };
+  assert.match(page.text(), /Nobody is charged, and nothing changes at Authorize\.net/);
+  page.click('br-cards', { 'data-id': 'waunakee' });
+  await page.settle();
+  redraw();
+  assert.match(page.text(), /12 of 30 saved methods checked\. Stopped\./);
+  assert.match(page.text(), /Authorize\.net has no record of these \(1\).*Gone Sample Card · next bill Tue, Jan 5/);
+  failing = true;
+  page.click('br-cards-more', { 'data-id': 'waunakee' });
+  await page.settle();
+  redraw();
+  assert.match(page.text(), /refused this school's login\./);
+  failing = false;
+  page.click('br-cards-more', { 'data-id': 'waunakee' });
+  await page.settle();
+  redraw();
+  assert.match(page.text(), /30 of 30 saved methods checked\. 2 need a look\./);
+  assert.match(page.html(), /&lt;i&gt;Old/);
+  assert.match(page.text(), /Visa ending 1111 · expires 12\/2026/);
+  assert.deepEqual(page.sent.map(row => row.body.after), [null, '9112', '9112', '9124']);
+
+  const manager = desk('#billing-run', all({ [B + 'config']: config({ canAct: false, canChangeAll: false, schools: one.schools }) }), MANAGER);
+  await manager.settle();
+  assert.doesNotMatch(manager.text(), /Check saved cards/);
+});
+
+const checked = async (answers: any[]) => {
+  let step = 0;
+  const page = desk('#billing-run', all({ [B + 'config']: config({ schools: config().schools.slice(0, 1) }), ['POST ' + B + 'card-check']: () => ({ status: 200, body: answers[step++] }) }));
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'cards' });
+  page.click('br-cards', { 'data-id': 'waunakee' });
+  return page;
+};
+const bad = (problem: string, names: string, nextBillOn: string | null) => ({ problem, names, memberId: 'm', method: 'Card', expires: null, nextBillOn });
+
+test('the check of saved cards draws only its own part of the page, so nothing typed elsewhere is lost', async () => {
+  const page = await checked([
+    { total: 24, before: 0, checked: 12, found: 12, noExpiry: 0, next: '9112', problems: [] },
+    { total: 24, before: 12, checked: 12, found: 11, noExpiry: 0, next: null, problems: [bad('expired', 'Late Sample', '2027-01-20')] },
+  ]);
+  const box = { innerHTML: '' };
+  const doc = page.context.document as any;
+  const find = doc.getElementById;
+  doc.getElementById = (id: string) => (id === 'br-cards' ? box : find(id));
+  const before = page.html();
+  await page.settle();
+  assert.match(before, /<div id="br-cards">/);
+  assert.equal(page.html(), before, 'the page around it is left alone');
+  assert.match(box.innerHTML, /24 of 24 saved methods checked.*Late Sample/);
+});
+
+test('cards to call are in the order of the next bill, whatever batch they came in', async () => {
+  const page = await checked([
+    { total: 24, before: 0, checked: 12, found: 10, noExpiry: 0, next: '9112', problems: [bad('expired', 'B Sample', '2027-01-06'), bad('expired', 'D Sample', '2027-01-26')] },
+    { total: 24, before: 12, checked: 12, found: 9, noExpiry: 0, next: null, problems: [bad('expired', 'A Sample', '2027-01-02'), bad('expired', 'C Sample', '2027-01-10'), bad('expired', 'E Sample', null)] },
+  ]);
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'settings' });
+  assert.deepEqual([...page.html().matchAll(/<strong>([A-E]) Sample/g)].map(row => row[1]), ['A', 'B', 'C', 'D', 'E']);
+});
+
+test('a school where nothing was found is not told to call the families, and no answer is not called an import problem', async () => {
+  const three = (problem: string) => [{ total: 3, before: 0, checked: 3, found: 0, noExpiry: 0, next: null, problems: ['A', 'B', 'C'].map(name => bad(problem, name, '2027-01-02')) }];
+  const none = await checked(three('not_found'));
+  await none.settle();
+  none.click('br-fold', { 'data-id': 'settings' });
+  assert.match(none.text(), /None of them could be found\. That points to the school’s account.*Do not call the families/);
+  assert.doesNotMatch(none.text(), /Ask the family/);
+  const silent = await checked(three('unreadable'));
+  await silent.settle();
+  silent.click('br-fold', { 'data-id': 'settings' });
+  assert.match(silent.text(), /Authorize\.net did not answer\. Try again later\./);
+  assert.doesNotMatch(silent.text(), /That points to|Ask the family/);
+});
+
+test('a family with no clear default is listed with the way to choose one', async () => {
+  const row = line({ action: 'no_method', reason: 'no_default_method', noMethod: 'no_default_method', reasonText: 'This family has more than one saved payment method and no single default.', method: null, chargeNow: null });
+  const page = desk('#billing-run', all({ [B + 'attention']: { chargingOn: true, items: [], waiting: [row] } }));
+  await page.settle();
+  assert.match(page.text(), /no single default\..*Choose the default/);
+  assert.doesNotMatch(page.html(), /data-kind="charge"/);
 });

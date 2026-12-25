@@ -974,16 +974,16 @@ async function loadFamilyTimeline(pool: PoolLike, familyId: string) {
      from ledger_entries l
      where l.family_id = $1 and l.shadow = false
      union all
-     select 'lead', ld.created_at::date, ld.pipeline_status, null
+     select 'lead', (ld.created_at at time zone 'America/Chicago')::date, ld.pipeline_status, null
      from leads ld
      join attributions at on at.lead_id = ld.id where at.family_id = $1
      union all
-     select 'message', msg.created_at::date, left(msg.body, 140), t.member_id::text
+     select 'message', (msg.created_at at time zone 'America/Chicago')::date, left(msg.body, 140), t.member_id::text
      from messages msg
      join message_threads t on t.id = msg.thread_id
      where t.family_id = $1
      union all
-     select 'automation', r.created_at::date, w.code, e.member_id::text
+     select 'automation', (r.created_at at time zone 'America/Chicago')::date, w.code, e.member_id::text
      from automation_step_runs r
      join automation_enrollments e on e.id = r.enrollment_id
      join automation_workflows w on w.id = e.workflow_id

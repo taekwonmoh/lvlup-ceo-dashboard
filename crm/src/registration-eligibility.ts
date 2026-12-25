@@ -19,6 +19,7 @@ import { loadSchoolBookingSettings } from './booking-settings.ts';
 import type { ChargeEnv } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { newestTriedSql } from './gymdesk-loaded.ts';
 import { cardIsExpired } from './payment-link.ts';
 import { importedPriceSql } from './payments-ledger.ts';
 import type { Sql } from './query.ts';
@@ -219,9 +220,9 @@ select
               or (ip.gymdesk_member_id = s.gymdesk_member_id and ip.location_id = s.location_id)
             )
         ) or ${paidHere(`${DUE} - 10`)} or (
-          -- GymDesk still moves this date, and nothing newer has been loaded, so nobody knows.
+          -- GymDesk still moves this date, and no payment it tried later than that is loaded, so nobody knows.
           not s.crm_date_owned
-          and (select max(ip.paid_on) from imported_payments ip where ip.location_id = s.location_id) < ${DUE} + ${REGISTRATION_RETRY_DAYS}
+          and coalesce(${newestTriedSql('s.location_id', `'infinity'::date`)}, '-infinity'::date) < ${DUE} + ${REGISTRATION_RETRY_DAYS}
         )
       )
       from imported_billing_schedules s

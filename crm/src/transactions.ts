@@ -4,9 +4,11 @@
  * GET /v1/billing/transactions
  *   ?from=&to=&locationId=&method=cash|check|card|bank&type=payment|returned&q=&limit=&offset=
  *   &format=csv
+ * q finds a name, an item, an amount, an invoice number, or a transaction number.
  *
  * One row per payment and one per refund, void, return, or dispute. A GymDesk row that is
- * also in the ledger is listed once, as the ledger row. A credit used on a tuition bill is a row
+ * also in the ledger is listed once, as the ledger row. A GymDesk shop order is one row, and
+ * shows for the whole family when a parent bought it. A credit used on a tuition bill is a row
  * of its own with no amount, because no money moved. Billing and the member's page read the same rows. Read-only. Nothing here calls the network.
  */
 import { assertFinance, assertStaff, canSeeLocation, type Actor } from './auth.ts';
@@ -14,10 +16,12 @@ import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { toCsv } from './financials.ts';
-import { loadMoneyTaken } from './money-back.ts';
+import { loadMoneyTaken, waitingText } from './money-back.ts';
+import { receiptEmailsSending, type FollowUpEnv } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
 import { plain } from './payments-export.ts';
-import { importedInLedgerSql, importedPriceSql, importedTotalSql } from './payments-ledger.ts';
+import { orderItemsSql, orderListedSql } from './gymdesk-orders.ts';
+import { importedInLedgerSql, importedPriceSql, importedTotalSql, TUITION_KINDS } from './payments-ledger.ts';
 import { assertUuid } from './query.ts';
 import { canRefund, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 import { platformRoleOf } from './scope.ts';
@@ -58,9 +62,15 @@ export type Transaction = {
   refundedCents: number;
   /** A refund with no clear answer yet. */
   waitingCents: number;
+  /** What to do about the refund that is waiting. */
+  waitingNote: string;
+  /** What giving a whole tuition payment back does to its month. */
+  monthNote: string;
   refundableCents: number;
   /** This login can refund this payment here, now. */
   canRefund: boolean;
+  /** Its receipt can be emailed again. */
+  canEmail: boolean;
 };
 
 export type TransactionFilter = {
@@ -78,6 +88,10 @@ export type TransactionFilter = {
 /** Neither has happened yet, so neither is history. */
 const NOT_YET = `('scheduled', 'pending', 'overdue', 'upcoming', 'canceled', 'cancelled')`;
 
+/** SQL: how GymDesk says it was paid, as one of the four ways the filter has. */
+const methodSql = (label: string) => `case when ${label} ~* 'cash' then 'cash' when ${label} ~* 'che(ck|que)' then 'check'
+              when ${label} ~* 'bank|ach' then 'bank' when ${label} ~* 'card|visa|master|amex|discover' then 'card' else '' end`;
+
 const ROWS = `
   select mp.payment_ref, mp.entry_type as type, 'crm' as source, 'paid' as status, mp.paid_on, max(mp.recorded_at) as at, mp.location_id,
          max(mp.member_id::text) as member_id, '' as billed_to, coalesce(string_agg(mp.description, ', ' order by mp.line_no), '') as description,
@@ -92,16 +106,27 @@ const ROWS = `
    group by mp.payment_ref, mp.entry_type, mp.paid_on, mp.location_id
   union all
   select null, 'payment', 'gymdesk', lower(ip.status), ip.paid_on, ip.imported_at, ip.location_id,
-         ip.member_id::text, coalesce(ip.billed_to, ''), coalesce(ip.description, ''), coalesce(ip.kind, ''),
-         case when ip.method_label ~* 'cash' then 'cash' when ip.method_label ~* 'che(ck|que)' then 'check'
-              when ip.method_label ~* 'bank|ach' then 'bank' when ip.method_label ~* 'card|visa|master|amex|discover' then 'card' else '' end,
+         ip.member_id::text, coalesce(h.person_name, ip.billed_to, ''), coalesce(ip.description, ''), coalesce(ip.kind, ''),
+         ${methodSql('ip.method_label')},
          ip.method_label, ${importedPriceSql('ip')}, ip.tax_cents, coalesce(ip.fee_cents, 0),
          ${importedTotalSql('ip')},
-         coalesce(ip.invoice_ref, ''), coalesce(ip.gateway_txn_ref, ''), '', '', coalesce(ip.refunded_cents, 0), 0
+         coalesce(ip.invoice_ref, ''), coalesce(ip.gateway_txn_ref, ''),
+         case when lower(ip.billed_to) <> lower(h.person_name) then 'Billed to ' || nullif(btrim(ip.billed_to), '') end, '', coalesce(ip.refunded_cents, 0), 0
     from imported_payments ip
+    -- Nobody in the CRM is attached, so the name is the one GymDesk's own file has.
+    left join lateral (select nullif(btrim(max(r.person_name)), '') as person_name from gymdesk_history_rows r where ip.member_id is null and r.payment_id = ip.id) h on true
    where ip.location_id = any($1::text[]) and ip.paid_on between $2::date and $3::date
      and ($4::uuid is null or ip.member_id = $4::uuid)
      and lower(coalesce(ip.status, '')) not in ${NOT_YET} and not ${importedInLedgerSql('ip')}
+  union all
+  select null, 'payment', 'gymdesk', lower(o.status), o.sold_on, coalesce(o.sold_at, o.imported_at), o.location_id, o.member_id::text, o.customer_name, ${orderItemsSql('o')}, 'retail',
+         ${methodSql('o.method_label')}, o.method_label, ${importedPriceSql('o')}, o.tax_cents, coalesce(o.fee_cents, 0), o.total_cents,
+         coalesce(nullif(o.invoice_ref, ''), o.order_number), o.gateway_txn_ref,
+         concat_ws(' · ', nullif(o.channel, ''), 'Code ' || nullif(o.discount_code, ''), case when lower(o.billed_to) <> lower(o.customer_name) then 'Billed to ' || nullif(o.billed_to, '') end), o.sold_by, coalesce(o.refunded_cents, 0), 0
+    from imported_shop_orders o
+   where o.location_id = any($1::text[]) and o.sold_on between $2::date and $3::date
+     and ($4::uuid is null or o.member_id = $4::uuid or (o.member_id is null and o.family_id = (select fm.family_id from members fm where fm.id = $4::uuid)))
+     and lower(o.status) not in ${NOT_YET} and ${orderListedSql('o')}
   union all
   select null, 'credit', 'crm', 'credit', c.used_on, c.at, c.location_id, c.member_id, '', c.description, c.kind, 'credit', 'Credit', 0, 0, 0, 0, '', '', coalesce(c.note, ''), c.actor_email, 0, c.credit_cents
     from (${CREDITS_USED}) c
@@ -115,11 +140,17 @@ const FOUND = `
    where ($5::text is null or t.method = $5)
      and ($6::text is null or ($6 = 'payment' and t.type = 'payment') or ($6 = 'returned' and ${RETURNED}))
      and ($7::text is null or concat_ws(' ', m.first_name, m.last_name, t.billed_to, t.description, t.method_label, t.invoice, t.txn, t.note)
-          ilike '%' || $7 || '%')`;
+          ilike '%' || $7 || '%' or abs(t.total_cents) = $8::int or abs(t.price_cents) = $8::int)`;
+
+/** "$45", "45.50", or "1,040.00" is also looked for as an amount. */
+function amountAsked(q: string | null | undefined): number | null {
+  const text = String(q || '').replace(/^\$\s*/, '').replace(/,(?=\d{3}\b)/g, '');
+  return /^\d{1,7}(\.\d{1,2})?$/.test(text) ? Math.round(Number(text) * 100) : null;
+}
 
 const params = (filter: TransactionFilter) => [
   filter.locations, filter.from || '1990-01-01', filter.to || '2999-12-31', filter.memberId || null, filter.method || null, filter.type || null,
-  filter.q ? filter.q.replace(/[\\%_]/g, '\\$&') : null,
+  filter.q ? filter.q.replace(/[\\%_]/g, '\\$&') : null, amountAsked(filter.q),
 ];
 
 export type TransactionPage = {
@@ -132,7 +163,7 @@ export type TransactionPage = {
 export async function listTransactions(db: Queryable, actor: Actor, env: RefundEnv, filter: TransactionFilter): Promise<TransactionPage> {
   const values = params(filter);
   const rows = (await db.query(
-    `select * from (${FOUND}) f order by paid_on desc, at desc, source, payment_ref, txn limit $8 offset $9`, [...values, filter.limit, filter.offset || 0])).rows;
+    `select * from (${FOUND}) f order by paid_on desc, at desc, source, payment_ref, txn limit $9 offset $10`, [...values, filter.limit, filter.offset || 0])).rows;
   const sums = (await db.query(
     `select count(*)::int as n,
             coalesce(sum(total_cents) filter (where type = 'payment' and status in ('paid', 'approved', 'refunded')), 0)::bigint as paid,
@@ -141,7 +172,11 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
                               when status in ('paid', 'approved') then imported_refund else 0 end), 0)::bigint as returned
        from (${FOUND}) f`, values)).rows[0];
   const taken = await loadMoneyTaken(db, rows.filter(row => row.payment_ref && row.type === 'payment').map(row => String(row.payment_ref)));
+  const daily = new Set((await db.query(
+    `select distinct payment_ref::text as ref from manual_payments where payment_ref = any($1::uuid[]) and entry_type = 'payment' and source = 'recurring'`,
+    [rows.flatMap(row => (row.payment_ref && row.type === 'payment' ? [String(row.payment_ref)] : []))])).rows.map(row => String(row.ref)));
   const mayRefund = canRefund(actor);
+  const emails = receiptEmailsSending({ env: env as FollowUpEnv });
   const cards = mayRefund && await cardRefundsOn(db, env);
   const transactions = rows.map((row): Transaction => {
     const paymentRef = row.payment_ref == null ? null : String(row.payment_ref);
@@ -177,8 +212,13 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
       recordedBy: String(row.recorded_by || ''),
       refundedCents,
       waitingCents,
+      waitingNote: waitingText(back),
+      monthNote: !paymentRef || !String(row.kind || '').split(', ').some(kind => TUITION_KINDS.includes(kind)) ? ''
+        : daily.has(paymentRef) ? 'If you give all of it back, this month stays closed and the CRM does not ask for it again.'
+          : 'If you give all of it back, this month can show as owed again.',
       refundableCents,
-      canRefund: mayRefund && refundableCents > 0 && canSeeLocation(actor, String(row.location_id)) && (byHand || (cards && !!row.txn)),
+      canRefund: mayRefund && refundableCents > 0 && !waitingCents && canSeeLocation(actor, String(row.location_id)) && (byHand || (cards && !!row.txn)),
+      canEmail: emails && !!paymentRef && row.type === 'payment',
     };
   });
   const paidCents = Number(sums.paid) || 0;

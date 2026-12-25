@@ -1,4 +1,4 @@
-/** The two payment panels: charges to check, and register receipts by email. */
+/** The two payment panels: charges to check, and payments to look at. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -28,7 +28,7 @@ function boot(answer: (path: string, options?: any) => any, live = true) {
     root.CrmPaymentChecks.handle(act, { getAttribute: (name: string) => attrs[name] ?? null }, ctx);
     await new Promise(resolve => setImmediate(resolve));
   };
-  const show = async (panel: 'chargesHtml' | 'receiptsHtml' | 'tasksHtml') => {
+  const show = async (panel: 'chargesHtml' | 'tasksHtml') => {
     root.CrmPaymentChecks[panel](ctx);
     await new Promise(resolve => setImmediate(resolve));
     return String(root.CrmPaymentChecks[panel](ctx));
@@ -72,6 +72,18 @@ test('"It went through" needs a transaction ID, and says saved only after the se
   assert.equal(posts[1].path, '/v1/billing/charges-to-check/pos-sale-1');
   assert.deepEqual({ ...posts[1].body }, { outcome: 'charged', transactionId: '40050000009' });
   assert.match(page.toasts[0], /^Saved\./);
+});
+
+test('"It did not" for a refund sends the number when one was typed', async () => {
+  const row = { ...CHARGE, kind: 'refund' };
+  const page = boot((_path, options) => (options?.method === 'POST' ? { ok: false, status: 409, body: { error: { message: 'No.' } } } : { ok: true, body: { charges: [row] } }));
+  await page.show('chargesHtml');
+  await page.press('check-open', { 'data-key': row.key });
+  await page.press('check-not-charged', { 'data-key': row.key });
+  page.field.value = '40050000009';
+  await page.press('check-not-charged', { 'data-key': row.key });
+  assert.deepEqual(page.calls.filter(call => call.method === 'POST').map(call => ({ ...call.body })),
+    [{ outcome: 'not_charged' }, { outcome: 'not_charged', transactionId: '40050000009' }]);
 });
 
 test('a daily billing charge says what it is, and only a login that may settle it can', async () => {
@@ -124,25 +136,6 @@ test('an old approved charge is added or left out, without asking for its transa
   assert.match(page.toasts[1], /^Left out/);
 });
 
-test('a receipt switch changes only after the server saves it, and says when email is off for everyone', async () => {
-  let ok = false;
-  const answer = (_path: string, options?: any) => (options?.method === 'PUT' && !ok
-    ? { ok: false, status: 500, body: null }
-    : { ok: true, body: { emailOn: false, schools: [{ locationId: 'waunakee', emailReceipts: options?.method === 'PUT' }] } });
-  const page = boot(answer);
-  const before = await page.show('receiptsHtml');
-  assert.match(before, /aria-pressed="false"[^>]*>Off</);
-  assert.match(before, /nothing is sent yet/);
-  await page.press('receipt-toggle', { 'data-id': 'waunakee' });
-  assert.match(await page.show('receiptsHtml'), />Off</);
-  assert.match(page.toasts[0], /not saved/);
-  ok = true;
-  await page.press('receipt-toggle', { 'data-id': 'waunakee' });
-  assert.match(await page.show('receiptsHtml'), />On</);
-  const shown = await boot(() => ({ ok: true, body: { emailOn: true, schools: [{ locationId: 'waunakee', emailReceipts: true }] } })).show('receiptsHtml');
-  assert.doesNotMatch(shown, /nothing is sent yet/);
-});
-
 test('an unclear refund says so, and a canceled charge needs no second transaction ID', async () => {
   let row: any = { ...CHARGE, kind: 'refund', transactionId: '400500' };
   const page = boot((_path, options) => (options?.method === 'POST'
@@ -176,4 +169,14 @@ test('a staff note is escaped and leaves the list only after the server closes i
   await page.press('task-done', { 'data-key': 't1' });
   assert.equal(page.calls.at(-1)!.path, '/v1/billing/payment-tasks/t1/done');
   assert.equal(await page.show('tasksHtml'), '');
+});
+
+test('a held refund shows its own number, asks for none, and is read again right after a refund', async () => {
+  const held = { ...CHARGE, key: 'refund:held-1', kind: 'refund', transactionId: '40050000001', heldId: '40050000077' };
+  const page = boot((_path, options) => (options?.method === 'POST' ? { ok: true, status: 200, body: { settled: true, charged: true, recorded: true } } : { ok: true, body: { charges: [held] } }));
+  assert.match(await page.show('chargesHtml'), /Refund transaction ID 40050000077.*holding this refund for review, so no money has gone back yet/);
+  await page.press('check-open', { 'data-key': held.key });
+  assert.doesNotMatch(await page.show('chargesHtml'), /check-charge-id/);
+  await page.press('check-charged', { 'data-key': held.key });
+  assert.equal(page.calls.filter(call => call.method === 'POST').length, 1);
 });

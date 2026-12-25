@@ -79,6 +79,8 @@ before(async () => {
   await pool.query(`update recurring_billing_config set enabled = true, dry_run = false`);
   // A payment GymDesk could not collect the day before, from the import.
   await pool.query(`insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, amount_cents, status, kind) values ('waunakee', 'gd-1', 'ref-1', $1, 4200, 'failed', 'tuition')`, [yesterday]);
+  // The files were downloaded this morning, so everything GymDesk took before today is here.
+  await pool.query(`insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1, now())`, [JSON.stringify({ school: 'waunakee', paymentsSkipped: 0, exportedOn: TODAY, firstPaymentOn: '2024-01-01' })]);
 
   const cardSale = await sell('card', 2);
   const cashSale = await sell('cash', 1);

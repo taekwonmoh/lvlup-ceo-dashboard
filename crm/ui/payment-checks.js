@@ -3,12 +3,10 @@
    payment history is missing, for staff to look up in Authorize.net.
    Payments to look at: returned bank payments, card disputes, and changes made in
    Authorize.net. Each is a note that staff close when it is dealt with.
-   Emailed receipts: which schools email a receipt after a register sale or one-time charge.
-   None of them charges or refunds a card. */
+   Neither one charges or refunds a card. */
 (function (root) {
   var charges = null; // { key, at, state: 'loading' | 'ready' | 'error' | 'hidden', rows }
   var tasks = null; // { key, at, state, rows }
-  var receipts = null; // { key, state, rows, emailOn }
   var openKey = '';
   var busy = false;
   var formNote = '';
@@ -59,8 +57,8 @@
     // Drawing the page again must not lose what was typed for this charge.
     var field = document.getElementById('check-charge-id');
     var typed = field && field.getAttribute('data-key') === row.key ? field.value : '';
-    // A canceled charge keeps the number it had.
-    return (row.kind === 'void' ? '' : '<label>Transaction ID of the ' + (back ? 'refund' : 'charge') + ' in Authorize.net<input id="check-charge-id" data-key="' + esc(row.key) + '" value="' + esc(typed) + '" inputmode="numeric" autocomplete="off"></label>') + note +
+    // A canceled charge keeps the number it had, and the number of a held refund is known.
+    return (row.kind === 'void' || row.heldId ? '' : '<label>Transaction ID of the ' + (back ? 'refund' : 'charge') + ' in Authorize.net<input id="check-charge-id" data-key="' + esc(row.key) + '" value="' + esc(typed) + '" inputmode="numeric" autocomplete="off"></label>') + note +
       '<div class="profile-actions">' + button('check-charged', 'It went through', true) + button('check-not-charged', 'It did not') + cancel;
   }
 
@@ -70,9 +68,12 @@
     var find = row.invoiceNumber ? 'Invoice number ' + row.invoiceNumber : 'Look for this amount and date in Authorize.net.';
     var back = row.kind === 'refund' || row.kind === 'void';
     if (row.transactionId) find = (back ? 'Refund of transaction ID ' : 'Transaction ID ') + row.transactionId + ' · ' + find;
+    if (row.heldId) find = 'Refund transaction ID ' + row.heldId + ' · ' + find;
     var why = row.kind === 'not_saved'
       ? 'This card was charged, but the payment is not in the payment history. Add it only if it was a real payment that was not refunded or voided.'
-      : back ? 'Nobody knows if this money went back. Do not refund it again until someone has looked.'
+      : row.heldId ? 'Authorize.net is holding this refund for review, so no money has gone back yet. After it is approved or declined there, answer it here.'
+      : row.kind === 'void' ? 'Nobody knows if this charge was canceled. Do not refund it again until someone has looked.'
+      : back ? 'Nobody knows if this money went back. Do not refund it again until someone has looked. If Authorize.net is holding it for review, leave it here until it is approved or declined.'
         : row.kind === 'tuition' ? 'This is a tuition charge from the daily billing run. ' + (row.reason || '') : row.reason || '';
     return '<div class="card"><div class="split"><strong>' + esc(row.memberName || 'Member not known') + '</strong><strong>' + esc((back ? 'Refund ' : '') + ctx.money(row.amountCents)) + '</strong></div>' +
       '<div class="meta">' + esc(facts) + '</div><div class="meta">' + esc(find) + '</div>' +
@@ -96,7 +97,7 @@
     var transactionId = field ? field.value.trim() : '';
     var row = charges.rows.filter(function (item) { return item.key === key; })[0] || {};
     var back = row.kind === 'refund' || row.kind === 'void';
-    if (outcome === 'charged' && row.kind !== 'void' && !/^\d{6,20}$/.test(transactionId)) {
+    if (outcome === 'charged' && row.kind !== 'void' && !row.heldId && !/^\d{6,20}$/.test(transactionId)) {
       formNote = 'Enter the transaction ID from Authorize.net. It is all numbers.';
       ctx.render();
       return;
@@ -105,7 +106,7 @@
     formNote = '';
     ctx.render();
     ctx.api('/v1/billing/charges-to-check/' + encodeURIComponent(key), {
-      method: 'POST', body: outcome === 'charged' ? { outcome: outcome, transactionId: transactionId } : { outcome: outcome },
+      method: 'POST', body: outcome === 'charged' || (back && transactionId) ? { outcome: outcome, transactionId: transactionId } : { outcome: outcome },
     }).then(function (res) {
       busy = false;
       if (res && res.ok && res.body && res.body.settled) {
@@ -160,47 +161,6 @@
     });
   }
 
-  function loadReceipts(ctx) {
-    var key = signedInKey(ctx);
-    if (receipts && receipts.key === key) return;
-    receipts = { key: key, state: 'loading', rows: [] };
-    ctx.api('/v1/billing/receipt-settings').then(function (res) {
-      if (receipts.key !== key) return;
-      var ok = res && res.ok && res.body && Array.isArray(res.body.schools);
-      receipts = { key: key, state: ok ? 'ready' : 'hidden', rows: ok ? res.body.schools : [], emailOn: ok && res.body.emailOn === true };
-      ctx.render();
-    });
-  }
-
-  function receiptsHtml(ctx) {
-    var esc = ctx.esc;
-    if (!signedInKey(ctx)) return '';
-    loadReceipts(ctx);
-    if (!receipts.rows.length) return '';
-    return '<section class="fee-panel"><h2>Receipts by email</h2>' +
-      '<p class="lede">When this is on, the paying parent gets an emailed receipt after each payment and refund.</p>' +
-      (receipts.emailOn ? '' : '<p class="note">Receipt emails are off for every school right now, so nothing is sent yet.</p>') + '<div class="fee-matrix">' +
-      receipts.rows.map(function (row) {
-        return '<div class="fee-row"><strong>' + esc(schoolName(row.locationId)) + '</strong>' +
-          '<button type="button" class="chip' + (row.emailReceipts ? ' on' : '') + '" data-act="receipt-toggle" data-id="' + esc(row.locationId) + '" aria-pressed="' + (row.emailReceipts ? 'true' : 'false') + '"' + (busy ? ' disabled' : '') + '>' + (row.emailReceipts ? 'On' : 'Off') + '</button></div>';
-      }).join('') + '</div></section>';
-  }
-
-  function toggleReceipt(ctx, id) {
-    var row = receipts.rows.filter(function (school) { return school.locationId === id; })[0];
-    if (!row) return;
-    busy = true;
-    ctx.render();
-    ctx.api('/v1/billing/receipt-settings', { method: 'PUT', body: { locationId: id, emailReceipts: !row.emailReceipts } }).then(function (res) {
-      busy = false;
-      if (res && res.ok && res.body && Array.isArray(res.body.schools)) {
-        receipts.rows = res.body.schools;
-        ctx.toast('ok', 'Saved.');
-      } else ctx.toast('bad', (res && res.body && res.body.error && res.body.error.message) || 'That was not saved. Try again.');
-      ctx.render();
-    });
-  }
-
   function handle(act, el, ctx) {
     var key = el.getAttribute('data-key') || '';
     if (act === 'check-open') { openKey = key; formNote = ''; ctx.render(); return true; }
@@ -213,9 +173,11 @@
     }
     if (act === 'task-reload') { tasks = null; ctx.render(); return true; }
     if (act === 'task-done') { if (!busy) closeTask(ctx, key); return true; }
-    if (act === 'receipt-toggle') { if (!busy) toggleReceipt(ctx, el.getAttribute('data-id') || ''); return true; }
     return false;
   }
 
-  root.CrmPaymentChecks = { chargesHtml: chargesHtml, tasksHtml: tasksHtml, receiptsHtml: receiptsHtml, handle: handle };
+  /** A refund was just left without an answer, so the list is read again. */
+  function readAgain() { if (charges) charges.at = 0; }
+
+  root.CrmPaymentChecks = { readAgain: readAgain, chargesHtml: chargesHtml, tasksHtml: tasksHtml, handle: handle };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

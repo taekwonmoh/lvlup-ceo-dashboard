@@ -52,10 +52,12 @@ import { loadConfirmRefusal, targetRefusal } from './test-copy-guard.ts';
 import {
   applyHistoryRemovals,
   checkinFingerprint,
+  exportedPayment,
   planSchoolRefresh,
   readHistorySnapshot,
   refreshCountLines,
   refreshCounts,
+  type ExportedPayment,
   type HistoryIncoming,
   type HistoryRefreshPlan,
 } from './gymdesk-refresh.ts';
@@ -84,6 +86,10 @@ export type GymdeskLoadOptions = {
   refresh?: boolean;
   /** Use GymDesk's own prices even where a rate file set one before. */
   plainPrices?: boolean;
+  /** The day somebody downloaded these files. Full export only. */
+  exportedOn?: string;
+  /** See FullExportOptions. */
+  paymentRowsChecked?: string;
 };
 
 type Db = {
@@ -237,8 +243,12 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
       rankMapPath: options.rankMapPath,
       refresh: options.refresh,
       plainPrices: options.plainPrices,
+      exportedOn: options.exportedOn,
+      paymentRowsChecked: options.paymentRowsChecked,
     });
   }
+  if (options.paymentRowsChecked) return { code: 1, text: 'payment-rows-checked is only for a full export folder\n' };
+  if (options.exportedOn) return { code: 1, text: 'exported-on is only for a full export folder\n' };
   let read: { files: FileText[]; cardLike: number; scrubbedCells: number };
   try {
     read = await readExport(options.dir);
@@ -534,7 +544,7 @@ function blankIncoming(): HistoryIncoming {
 
 function flatHistoryIncoming(
   plan: {
-    payments: { locationId: string; ref: string; status: string }[];
+    payments: ExportedPayment[];
     bookings: { locationId: string; ref: string; status: string }[];
     leads: { locationId: string; leadId: string; status: string }[];
     proShop: { locationId: string; ref: string; status: string }[];
@@ -546,7 +556,7 @@ function flatHistoryIncoming(
 ): { school: string; incoming: HistoryIncoming }[] {
   return schools.filter(Boolean).map(school => {
     const incoming = blankIncoming();
-    for (const row of plan.payments) if (row.locationId === school) incoming.payments.push({ key: row.ref, status: row.status });
+    for (const row of plan.payments) if (row.locationId === school) incoming.payments.push({ key: row.ref, status: row.status, payment: exportedPayment(row) });
     for (const row of plan.bookings) if (row.locationId === school) incoming.bookings.push({ key: row.ref, status: row.status });
     for (const row of plan.leads) if (row.locationId === school) incoming.leads.push({ key: row.leadId, status: row.status });
     for (const row of plan.proShop) if (row.locationId === school) incoming.proShop.push({ key: row.ref, status: row.status });

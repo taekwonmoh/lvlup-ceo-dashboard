@@ -262,11 +262,23 @@ test('the Today count has failed, unclear, and undecided families once each, and
   await w.card(declined.family, 'waunakee', '81999992', { expYear: 2026 });
   const list = await listFailedPayments(w.pool as any, {}, ['waunakee'], w.deps().now!);
   assert.deepEqual([list.families, list.expired.map(row => row.familyId)], [4, [old.family]]);
+  // Only one card was really tried and refused. One charge has no answer, one family has no card, and one has only an expired card.
+  assert.deepEqual([list.declinedFamilies, list.expiredFamilies], [1, 1]);
   await w.card(old.family, 'waunakee', '81999993');
   assert.equal(await count(), 3, 'a newer card is on file');
   // The Today page uses the real clock, so only who sees a number is checked here.
   assert.equal(typeof await today(desk), 'number');
   assert.equal(await today(coach), undefined);
+  const body = async (actor: any) => (await deskToday(w.pool as any, actor, new URLSearchParams('locationId='))).body as any;
+  assert.deepEqual([typeof (await body(desk)).failedDeclined, typeof (await body(desk)).failedExpired, (await body(coach)).failedDeclined], ['number', 'number', undefined]);
+});
+
+test('a bill that was never tried is not counted as a payment that did not go through', async () => {
+  const kid = await w.kid();
+  await w.gymdeskPaid(kid, '2027-01-01', 10000, { status: 'pending' });
+  await w.run();
+  const list = await listFailedPayments(w.pool as any, {}, ['waunakee'], w.deps().now!);
+  assert.deepEqual([w.charges.length, list.families, list.declinedFamilies, list.expiredFamilies], [0, 1, 0, 0]);
 });
 
 const price = (kid: Kid, body: Record<string, unknown>, actor: any = lead) => call('POST', `/v1/admin/billing/schedules/${kid.schedule}/price`, { confirm: true, reason: 'Agreed at the desk', ...body }, actor);
@@ -320,6 +332,23 @@ test('moving a bill moves the billing day, and the month after is billed on the 
   assert.deepEqual(await decide(kid, { action: 'move_to', on: '2027-01-25', dueOn: '2027-01-05' }), { status: 'moved', nextBillOn: '2027-01-25', thenOn: '2027-02-25' });
   await w.through('2027-01-02', '2027-03-01');
   assert.deepEqual(w.charges.map(row => row.at), ['2027-01-25', '2027-02-25']);
+});
+
+test('a bill that is closed while somebody moves it is not moved, and neither is the one after it', async () => {
+  const kid = await w.kid({ dueOn: '2027-01-05', anchor: 5 });
+  // The payment has the line, and is a moment away from being saved.
+  const paying = await w.pool.connect();
+  await paying.query('begin');
+  await paying.query(`update imported_billing_schedules set crm_next_bill_on = '2027-02-05', crm_date_owned = true where id = $1`, [kid.schedule]);
+  const move = decide(kid, { action: 'move_to', on: '2027-01-25', dueOn: '2027-01-05' }).then(body => body, err => err);
+  for (let i = 0; i < 100; i += 1) {
+    if (Number((await w.one(`select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).count)) break;
+    await new Promise(done => setTimeout(done, 20));
+  }
+  await paying.query('commit');
+  paying.release();
+  assert.equal((await move).code, 'other_bill');
+  assert.equal((await w.one(`select crm_next_bill_on::text as on from imported_billing_schedules where id = $1`, [kid.schedule])).on, '2027-02-05');
 });
 
 /** Runs something right after the first card is charged. */

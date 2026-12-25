@@ -29,6 +29,11 @@ export function canApproveHolds(role: PlatformRole) {
   return role === 'owner' || role === 'school_lead';
 }
 
+/** The holds families place, with their payment days and GymDesk steps. An instructor sees only who is on hold and until when. */
+export function canSeeFamilyHolds(role: PlatformRole) {
+  return isStaffRole(role) && role !== 'coach';
+}
+
 export function seesAllSchools(role: PlatformRole) {
   return role === 'owner';
 }

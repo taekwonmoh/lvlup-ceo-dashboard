@@ -40,13 +40,18 @@
       { example: true },
       { head: 'Events' },
       { key: 'eventPayments', label: 'Take payment online for events', kind: 'switch', help: 'Families and guests pay when they sign up for an event that costs money. The fee above is added if families pay it. When off, they are told to call the school.' },
-      { head: 'Receipts' },
-      { key: 'receipts', label: 'Email a receipt after each payment and refund', kind: 'switch' },
     ],
     memberships: [
       { key: 'cancelNoticeDays', label: 'Days of notice to cancel a membership', kind: 'whole', help: 'Counted from the written request. Cancellations already set keep their date. Requests still waiting use the new number.' },
       { key: 'holdMaxDays', label: 'Longest hold, in days', kind: 'limit', help: 'Leave blank for no limit. Holds already set stay.' },
       { key: 'holdsPerYear', label: 'Holds allowed in 12 months', kind: 'limit', help: 'Leave blank for no limit.' },
+      { head: 'Holds families place online' },
+      { key: 'familyHolds', label: 'Families can place their own hold', kind: 'switch', help: 'A parent, or an adult member, does it on the members site without waiting for staff. You see each one on the profile and in Pipeline, On Hold. While GymDesk still collects tuition, freeze the student there too.' },
+      { key: 'familyHoldMinMonths', label: 'Shortest hold, in months', kind: 'whole', when: 'familyHolds' },
+      { key: 'familyHoldMaxDays', label: 'Longest hold for families, in days', kind: 'whole', when: 'familyHolds', help: 'One testing cycle is 70 days, which is 10 weeks.' },
+      { key: 'familyHoldNoticeDays', label: 'Days ahead a family has to ask', kind: 'whole', when: 'familyHolds' },
+      { key: 'familyHoldsPerYear', label: 'Holds for each student in a calendar year', kind: 'whole', when: 'familyHolds', help: 'Holds staff place count too.' },
+      { key: 'familyEmail', label: 'Email address families write to', kind: 'text', blank: true, help: 'Shown to families who want to cancel or change a hold. Cancelling is by email only.' },
     ],
     checkin: [
       { key: 'minutesBefore', label: 'Check-in opens this many minutes before class', kind: 'whole' },
@@ -246,6 +251,9 @@
       if (!field) return;
       out[note.key] = 'GymDesk had this ' + (field.kind === 'switch' ? '' : 'at ') + historyValue(field, note.old) + '. The CRM does what is shown here until you save.';
     });
+    if (section.values && 'familyEmail' in section.values && !section.values.familyEmail) {
+      out.familyEmail = section.familyEmailNow ? 'Blank, so families see ' + section.familyEmailNow + '.' : 'Not filled in, so families are told to ask the front desk for it.';
+    }
     return out;
   }
 
@@ -267,7 +275,12 @@
     } else if (page === 'payments') {
       intro = paymentStatus(status);
       if (section.ownerOnly.length) intro += '<p class="set-help">Only an owner can change sales tax, fees, and online event payments.</p>';
-      if (!status.receiptsSending) after = '<p class="set-help">Receipts are not being sent from the CRM yet, whatever this is set to.</p>';
+      after = '<h3>Emails about payments</h3>' + (status.receiptsSending ? '' : '<p class="set-help"><strong>Receipts are not being sent from the CRM yet.</strong></p>') +
+        '<p class="set-help">One-time purchases always email a receipt. That means register sales, single charges, events, parties, and lessons, by card, cash, or check. A refund always emails one too, also for tuition.</p>' +
+        '<p class="set-help">Monthly tuition receipts go only to parents who turn them on. Parents do that on their own profile, or you can do it for them on the student’s page.</p>' +
+        '<p class="set-help">A declined tuition payment always emails the family. There is no setting that turns this off.</p>';
+    } else if (page === 'memberships' && section.goNinja) {
+      after = '<p class="set-help">Go Ninja classes are sold by the session, so families do not place holds here.</p>';
     } else if (page === 'checkin' && !section.distanceWorks) {
       after = '<p class="set-help">Phone check-in by distance is not set up at this school. Kiosk and staff check-in work as usual.</p>';
     } else if (page === 'messages') {
@@ -276,7 +289,10 @@
         '<p class="set-help">These come from the email and text accounts and are not edited here.</p>';
     }
     var opts = { form: page, locked: section.ownerOnly, notes: notesFor(section) };
-    var rows = FIELDS[page].map(function (field) {
+    var fields = FIELDS[page];
+    // Go Ninja keeps the staff rules. Everything from the first heading on is what families do online.
+    if (section.goNinja) fields = fields.slice(0, fields.findIndex(function (field) { return field.head; }));
+    var rows = fields.map(function (field) {
       if (field.example) return '<p class="set-example" id="set-example">' + exampleHtml(section.values, draft) + '</p>';
       if (field.needs && !section[field.needs]) return '';
       return fieldHtml(ctx, field, section.values, draft, opts);
@@ -367,7 +383,7 @@
     return (field.unit === '$' ? '$' : '') + out + (field.unit === '%' ? '%' : '');
   }
 
-  var FACT_NAMES = { name: 'Name', active: 'Login', preset: 'Role', role: 'Sign-in type', dashRole: 'Dashboard role', homeSchool: 'Home school', schools: 'Schools' };
+  var FACT_NAMES = { receipts: 'Email receipts (no longer a setting)', name: 'Name', active: 'Login', preset: 'Role', role: 'Sign-in type', dashRole: 'Dashboard role', homeSchool: 'Home school', schools: 'Schools' };
 
   function historyHtml(ctx, sc) {
     var esc = ctx.esc;
@@ -380,7 +396,7 @@
       return '<li class="set-event"><span><strong>' + esc(pageName(row.section)) + (row.subject ? ' · ' + esc(row.subject) : '') + '</strong>' +
         row.changes.map(function (change) {
           var field = fields.filter(function (f) { return f.key === change.key; })[0];
-          var label = field ? field.label : (row.section === 'staff' && FACT_NAMES[change.key]) || change.key;
+          var label = field ? field.label : ((row.section === 'staff' || change.key === 'receipts') && FACT_NAMES[change.key]) || change.key;
           return '<span class="set-change">' + esc(label) + ': ' + esc(historyValue(field, change.from)) + ' → <b>' + esc(historyValue(field, change.to)) + '</b></span>';
         }).join('') + '<span class="set-help">' + esc(row.by || 'Unknown') + ' · ' + esc(ctx.when(row.at)) + '</span></span></li>';
     }).join('') + '</ul></div>';

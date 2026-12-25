@@ -130,7 +130,7 @@ export async function recordCheckin(pool: SqlPool, actor: Actor | null, body: Re
   if (heldByStatus && !await hasMembershipAt(pool, member.id, locationId, ['hold'])) {
     throw new CrmError(409, 'inactive_membership', 'That membership is not active at this school.');
   }
-  const frozen = await membershipFrozenOn(pool, member.id, chicagoToday());
+  const frozen = await membershipFrozenOn(pool, member.id, chicagoToday(), locationId);
   if (holdBlocksVisit({ ...frozen, frozen: frozen.frozen || heldByStatus }, staffOverrideRequested(body))) {
     throw new CrmError(409, 'membership_frozen', 'That membership is on hold and cannot check in.');
   }

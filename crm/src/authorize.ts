@@ -76,11 +76,14 @@ export function buildGetCustomerProfileRequest(input: {
    * can leak into a response body. Only the live sandbox read passes a real key.
    */
   transactionKey?: string;
+  /** Ask for the real expiry date of each card. Without it Authorize.net answers XXXX. */
+  showExpiry?: boolean;
 }) {
   return {
     getCustomerProfileRequest: {
       merchantAuthentication: { name: input.apiLoginId, transactionKey: input.transactionKey ?? '[secret]' },
       customerProfileId: input.customerProfileId,
+      ...(input.showExpiry ? { unmaskExpirationDate: true } : {}),
     },
   };
 }
@@ -178,6 +181,8 @@ export function buildRefundProfileRequest(input: {
   return {
     createTransactionRequest: {
       merchantAuthentication: { name: input.apiLoginId, transactionKey: input.transactionKey ?? '[secret]' },
+      // A notice about this refund carries it back as merchantReferenceId.
+      refId: input.invoiceNumber,
       transactionRequest: {
         transactionType: 'refundTransaction',
         amount: (input.amountCents / 100).toFixed(2),
@@ -211,10 +216,10 @@ export function buildVoidRequest(input: {
   return {
     createTransactionRequest: {
       merchantAuthentication: { name: input.apiLoginId, transactionKey: input.transactionKey ?? '[secret]' },
+      refId: input.invoiceNumber,
       transactionRequest: {
         transactionType: 'voidTransaction',
         refTransId: String(input.refTransId),
-        order: { invoiceNumber: input.invoiceNumber },
       },
     },
   };
@@ -683,7 +688,8 @@ async function postRefund(doFetch: typeof fetch, target: GatewayTarget, request:
     402,
     declined ? 'refund_declined' : 'refund_error',
     gatewayText,
-    { gatewayCode, gatewayText, responseCode: responseCode || null, resultCode: resultCode || null },
+    // Held for review: the refund exists there, and this is how to find it.
+    { gatewayCode, gatewayText, responseCode: responseCode || null, resultCode: resultCode || null, transactionId: String(txn?.transId ?? '') },
   );
 }
 
@@ -943,9 +949,10 @@ async function postCreateProfile(
     const customerProfileId = existingCustomerProfileId
       || (parsed.customerProfileId != null ? String(parsed.customerProfileId) : '')
       || fromText;
+    // For a customer we named, the number in the text is the payment method's, not the customer's.
     const paymentId = parsed.customerPaymentProfileId != null
       ? String(parsed.customerPaymentProfileId)
-      : firstPaymentProfileId(parsed.customerPaymentProfileIdList);
+      : firstPaymentProfileId(parsed.customerPaymentProfileIdList) || (existingCustomerProfileId && fromText !== existingCustomerProfileId ? fromText : '');
     return {
       created: true,
       mode: gateway.mode,
@@ -1046,6 +1053,7 @@ export type FetchCustomerProfileInput = {
   apiLoginId?: string;
   /** Merchant ACCOUNT id so a six-account read uses that account's credentials. */
   merchantLocationId?: string;
+  showExpiry?: boolean;
 };
 
 /** A member's stored payment method, masked to what is safe to show. */
@@ -1231,7 +1239,7 @@ export function fetchCustomerProfile(
   if (!/^\d{1,20}$/.test(customerProfileId)) {
     throw new CrmError(400, 'profile_required', 'An existing CIM profile id is required.');
   }
-  const request = buildGetCustomerProfileRequest({ apiLoginId, transactionKey, customerProfileId });
+  const request = buildGetCustomerProfileRequest({ apiLoginId, transactionKey, customerProfileId, showExpiry: input.showExpiry });
   const doFetch = deps.fetch || (globalThis.fetch as typeof fetch | undefined);
   if (!doFetch) {
     throw new CrmError(500, 'fetch_unavailable', 'No fetch implementation is available to read the profile.');

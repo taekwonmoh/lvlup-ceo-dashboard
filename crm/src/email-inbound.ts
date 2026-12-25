@@ -12,10 +12,15 @@
  * The webhook carries no message text. After the signature check, the text is
  * fetched from Resend, which needs a full-access API key. A failed fetch answers
  * 502 so Resend tries again.
+ *
+ * The same address also hears from Resend when an email we sent came back because the mailbox
+ * does not exist (event `email.bounced`). Nothing is sent to that address again, and if it was
+ * a declined payment notice or a receipt the desk is told. This part needs only the secret.
  */
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { recordInbound } from './inbound-match.ts';
-import type { Queryable } from './message-suppressions.ts';
+import { suppress, type Queryable } from './message-suppressions.ts';
+import { addPaymentTask } from './payment-tasks.ts';
 import { inboundEmailDomain, schoolForInboundEmail } from './school-senders.ts';
 
 export type EmailInboundEnv = { RESEND_WEBHOOK_SECRET?: string; RESEND_API_KEY?: string; INBOUND_EMAIL_DOMAIN?: string };
@@ -65,6 +70,35 @@ const bareAddress = (value: unknown) => {
 };
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 
+/** Only a permanent bounce. A full mailbox or a slow server can work again tomorrow. */
+async function recordBounce(db: Queryable, data: Record<string, unknown>): Promise<void> {
+  const bounce = (data.bounce || {}) as Record<string, unknown>;
+  if (String(bounce.type || '').toLowerCase() !== 'permanent') return;
+  for (const address of list(data.to)) await suppress(db, 'email', bareAddress(address), 'bounced');
+  const id = String(data.email_id || '');
+  if (!id) return;
+  const notice = (await db.query(
+    `select t.kind, t.invoice_number, t.location_id, a.member_id::text as member_id
+       from transactional_messages t left join member_activity a on a.idempotency_key = t.idempotency_key
+      where t.provider_message_id = $1 and t.kind in ('payment_failed', 'receipt') and t.location_id is not null limit 1`,
+    [id],
+  )).rows[0];
+  if (!notice) return;
+  await addPaymentTask(db, {
+    key: `${notice.kind === 'receipt' ? 'receipt-came-back' : 'family-not-told'}:${notice.invoice_number}`,
+    locationId: String(notice.location_id),
+    memberId: notice.member_id == null ? null : String(notice.member_id),
+    invoiceNumber: String(notice.invoice_number || ''),
+    ...(notice.kind === 'receipt' ? {
+      title: 'A receipt came back',
+      body: 'The address it went to does not work. Save an email that works, then find the payment in Billing, Transactions and press Email receipt.',
+    } : {
+      title: 'A family was not told their tuition payment failed',
+      body: 'The email about it came back, because the address does not work. Please call them, and save an email that works.',
+    }),
+  });
+}
+
 export async function handleEmailInbound(input: {
   rawBody: string;
   headers: SvixHeaders;
@@ -74,15 +108,19 @@ export async function handleEmailInbound(input: {
   now?: number;
 }): Promise<{ status: number; body: unknown }> {
   const { env } = input;
-  if (!env.RESEND_WEBHOOK_SECRET || !inboundEmailDomain(env)) {
-    return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
-  }
+  const off = { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
+  if (!env.RESEND_WEBHOOK_SECRET) return off;
   if (!verifySvix(input.rawBody, input.headers, env.RESEND_WEBHOOK_SECRET, input.now)) {
     return { status: 401, body: { error: { code: 'bad_signature', message: 'Invalid webhook signature.' } } };
   }
   let event: { type?: string; data?: Record<string, unknown> } | null = null;
   try { event = JSON.parse(input.rawBody); } catch { /* handled as an ignored event below */ }
   const data = event?.data || {};
+  if (event?.type === 'email.bounced') {
+    await recordBounce(input.pool, data);
+    return { status: 200, body: { received: true } };
+  }
+  if (!inboundEmailDomain(env)) return off;
   const id = String(data.email_id || '');
   const school = [...list(data.received_for), ...list(data.to), ...list(data.cc), ...list(data.bcc)]
     .map(address => schoolForInboundEmail(env, bareAddress(address))).find(Boolean) || null;

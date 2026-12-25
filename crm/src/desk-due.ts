@@ -6,11 +6,14 @@
  * settled, the roster says who paid, and the same thing cannot be paid for twice.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
-import { billToTake } from './billing-price.ts';
+import type { CountedSale } from './billing-plan.ts';
+import { billToTake, deskKeptCents } from './billing-price.ts';
 import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { lockPayment } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
-import { TUITION_KINDS } from './payments-ledger.ts';
+import { addPaymentTask } from './payment-tasks.ts';
+import { newSales, ordinarySales, TUITION_KINDS } from './payments-ledger.ts';
 import type { PosCategoryId } from './pos-charge.ts';
 import { assertUuid } from './query.ts';
 
@@ -25,6 +28,12 @@ export type DeskDue = {
   periodOn: string | null;
   /** The sign-up, for an event. */
   refId: string | null;
+  /** Already paid for this bill when it was looked at, and not all of it. The rest can be taken once. */
+  seenCents?: number;
+  /** Ordinary sales counted for it, so only the rest is taken now. They are saved as this bill's own with the payment. */
+  countedSales?: CountedSale[];
+  /** The family's ordinary tuition sales when this was looked at. One that is not among them was saved since, and it may be for the same month. */
+  seenSales?: string[];
 };
 
 type Wanted = {
@@ -54,19 +63,34 @@ export async function resolveDue(db: Queryable, actor: Actor, raw: unknown, sale
 async function billDue(db: Queryable, actor: Actor, due: Record<string, unknown>, sale: Wanted): Promise<DeskDue> {
   const scheduleId = assertUuid(String(due.scheduleId ?? ''));
   const dueOn = asDay(due.dueOn);
+  // Before the bill itself, so a sale saved between the two looks is told as new.
+  const seenSales = (await ordinarySales(db, scheduleId)).map(row => row.ref);
   const bill = dueOn ? await billToTake(db, scheduleId, dueOn) : null;
   if (!bill || !canSeeLocation(actor, bill.locationId) || !sale.memberId || !bill.memberIds.includes(sale.memberId) || bill.locationId !== sale.locationId) {
     throw new CrmError(409, 'bill_changed', `This payment is not on this member any more. Open the profile again. ${sale.nothing}`);
   }
   if (bill.state === 'paid') throw new CrmError(409, 'already_paid', `This payment is already recorded as paid. ${sale.nothing}`);
+  const found: DeskDue = {
+    key: `bill:${scheduleId}:${bill.paidOnDay}`, category: goNinja(bill.locationId) ? 'gn_classes' : 'tuition', addsFee: true,
+    membershipId: bill.membershipId, periodOn: bill.paidOnDay, refId: null, ...(bill.seenCents > 0 ? { seenCents: bill.seenCents } : {}),
+    ...(bill.countedSales.length ? { countedSales: bill.countedSales } : {}), seenSales,
+  };
+  // A card with no answer has its own message, which says where to look.
+  if (bill.state !== 'desk') await assertNotPaid(db, found, sale.nothing);
   if (bill.state !== 'desk') throw new CrmError(409, 'not_at_desk', `This payment is not taken at the desk now. Open the profile again. ${sale.nothing}`);
   if (bill.amountCents !== sale.lines[0].amountCents) {
     throw new CrmError(409, 'total_changed', `The payment is now $${(bill.amountCents / 100).toFixed(2)}. Open the profile again. ${sale.nothing}`);
   }
-  return {
-    key: `bill:${scheduleId}:${dueOn}`, category: goNinja(bill.locationId) ? 'gn_classes' : 'tuition', addsFee: true,
-    membershipId: bill.membershipId, periodOn: dueOn, refId: null,
-  };
+  if (bill.look.length && due.looked !== true) {
+    throw new CrmError(409, 'look_first',
+      `A payment of ${bill.look.map(row => `$${(row.cents / 100).toFixed(2)} on ${row.on}`).join(' and ')} may already cover this. Open the profile again and check it first. ${sale.nothing}`);
+  }
+  return found;
+}
+
+/** Tuition for one family is saved one sale at a time, so whichever is second sees the first. Held until the transaction ends. */
+export async function lockTuition(client: Queryable, familyId: string): Promise<void> {
+  await client.query('select pg_advisory_xact_lock(hashtext($1))', [`tuition-sale:${familyId}`]);
 }
 
 async function eventDue(db: Queryable, actor: Actor, id: string, sale: Wanted): Promise<DeskDue> {
@@ -111,14 +135,10 @@ export async function assertNotPaid(db: Queryable, due: DeskDue, nothing: string
       limit 1`,
     [due.key, saleKey || ''],
   )).rows[0];
-  const kept = (await db.query(
-    due.refId
-      ? `select coalesce(sum(amount_cents), 0)::int as cents from manual_payments where ref_id = $1 and status = 'paid'`
-      : `select coalesce(sum(amount_cents), 0)::int as cents from manual_payments
-          where membership_id = $1::uuid and period_on = $2::date and kind = any($3::text[]) and status = 'paid'`,
-    due.refId ? [due.refId] : [due.membershipId, due.periodOn, TUITION_KINDS],
-  )).rows[0];
-  if (Number(kept.cents) > 0) throw new CrmError(409, 'already_paid', `This is already recorded as paid. ${nothing}`);
+  const kept = due.refId
+    ? Number((await db.query(`select coalesce(sum(amount_cents), 0)::int as cents from manual_payments where ref_id = $1 and status = 'paid'`, [due.refId])).rows[0].cents)
+    : await deskKeptCents(db, due.membershipId!, due.periodOn!);
+  if (kept > (due.seenCents || 0)) throw new CrmError(409, 'already_paid', `This is already recorded as paid. ${nothing}`);
   if (open) {
     throw new CrmError(409, 'charge_unanswered',
       `A card may already have been charged for this. Look for ${open.invoice_number} in Authorize.net, then answer it under Billing, Charges to check. ${nothing}`);
@@ -129,6 +149,47 @@ export async function assertNotPaid(db: Queryable, due: DeskDue, nothing: string
 export async function lockDue(client: Queryable, due: DeskDue, nothing: string, saleKey: string): Promise<void> {
   await client.query(`select pg_advisory_xact_lock(hashtext($1))`, [`due:${due.key}`]);
   await assertNotPaid(client, due, nothing, saleKey);
+  if (due.membershipId) {
+    const family = (await client.query('select family_id::text as id from memberships where id = $1', [due.membershipId])).rows[0];
+    if (family) await lockTuition(client, String(family.id));
+    if ((await newSales(client, due)).length) throw new CrmError(409, 'total_changed', `Another tuition payment for this family was saved just now. Open the profile again. ${nothing}`);
+  }
+  await assertStillCounted(client, due.countedSales || [], nothing);
+}
+
+/** One of the sales that were taken off the price was given back or used since. Then the rest is another amount. */
+async function assertStillCounted(client: Queryable, sales: CountedSale[], nothing: string): Promise<void> {
+  if (!sales.length) return;
+  const refs = sales.map(sale => sale.ref).sort();
+  // Its refunds wait their turn, so none is saved between this look and the payment.
+  for (const ref of refs) await lockPayment(client, ref);
+  const rows = (await client.query(
+    `select r.ref, coalesce(sum(p.amount_cents), 0)::int as cents, max(p.period_on)::text as period_on,
+            (select coalesce(sum((x->>'cents')::int), 0)::int from recurring_billing_items i, jsonb_array_elements(i.settled_with) x
+              where i.settled_with @> jsonb_build_array(jsonb_build_object('source', 'ledger', 'ref', r.ref)) and x->>'ref' = r.ref) as used
+       from unnest($1::text[]) as r(ref) join manual_payments p on r.ref::uuid in (p.payment_ref, p.refund_of)
+      where p.status = 'paid' and p.kind = any($2::text[]) group by r.ref`,
+    [refs, TUITION_KINDS],
+  )).rows;
+  const same = sales.every(sale => rows.some(row => row.ref === sale.ref && !row.period_on
+    && (sale.whole ? Number(row.cents) === sale.cents && !Number(row.used) : Number(row.cents) - Number(row.used) >= sale.cents)));
+  if (!same) throw new CrmError(409, 'total_changed', `Another payment for this bill changed. Open the profile again. ${nothing}`);
+}
+
+/** The spot was canceled while the card was being charged. The money is taken, so somebody is told. Never throws. */
+export async function tellIfSpotCanceled(db: Queryable, due: DeskDue | null, paid: { locationId: string; memberId: string | null; paymentRef: string | null; invoiceNumber: string; totalCents: number; what: string }): Promise<void> {
+  if (!due?.refId) return;
+  try {
+    const spot = (await db.query('select status from event_registrations where id = $1', [due.refId])).rows[0];
+    if (spot?.status !== 'cancelled') return;
+    await addPaymentTask(db, {
+      key: `event-paid-cancelled:${due.refId}:${paid.invoiceNumber}`, locationId: paid.locationId, memberId: paid.memberId, paymentRef: paid.paymentRef, invoiceNumber: paid.invoiceNumber,
+      title: 'Paid for an event spot that was canceled',
+      body: `$${(paid.totalCents / 100).toFixed(2)} was taken for ${paid.what} as the spot was being canceled. Nothing was refunded.`,
+    });
+  } catch (err) {
+    console.error(JSON.stringify({ event: 'canceled_spot_task_failed', invoice: paid.invoiceNumber, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
+  }
 }
 
 export type DeskPayment = {

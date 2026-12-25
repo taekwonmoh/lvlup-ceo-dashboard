@@ -7,10 +7,11 @@
  *
  * Nothing here calls the network.
  */
-import { reopenReturnedBill, reopenSettledBills } from './billing-items.ts';
+import { reopenRefundedBills, reopenReturnedBill, reopenSettledBills } from './billing-items.ts';
 import { asDay } from './dates.ts';
 import type { Queryable } from './payment-link.ts';
 import { splitCents, TUITION_KINDS } from './payments-ledger.ts';
+import { addPaymentTask } from './payment-tasks.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 import { returnCredits } from './tuition-credits.ts';
 
@@ -59,6 +60,8 @@ export async function loadPaidPayment(db: Queryable, where: { paymentRef: string
   )).rows;
   if (!rows.length) return null;
   const head = rows[0];
+  // Tuition sold with something else belongs to a bill, and the other line does not.
+  const tied = rows.find(row => row.membership_id != null && row.period_on != null) || head;
   const maybe = (value: unknown) => (value == null ? null : String(value));
   // Cash rows from before the ledger all say line 1, so lines are counted here.
   const lines = rows.map((row, index): MoneyLine => ({
@@ -77,8 +80,8 @@ export async function loadPaidPayment(db: Queryable, where: { paymentRef: string
     merchantLocationId: maybe(head.merchant_location_id),
     memberId: maybe(head.member_id),
     familyId: maybe(head.family_id),
-    membershipId: maybe(head.membership_id),
-    periodOn: asDay(head.period_on),
+    membershipId: maybe(tied.membership_id),
+    periodOn: asDay(tied.period_on),
     method: head.method as PaidPayment['method'],
     methodLabel: String(head.method_label),
     transactionId: maybe(head.gateway_trans_id),
@@ -103,8 +106,24 @@ export type RefundDetail = {
   methodLabel: string;
 };
 
+/**
+ * Why a refund that was sent is not in the ledger. held: Authorize.net has it and a person there
+ * has to approve it. unclear: nobody knows. saving: it went through, and the daily job saves it.
+ */
+export type Waiting = 'held' | 'unclear' | 'saving';
+
 /** Money already returned, or that may already be on its way back. */
-export type MoneyTaken = { cents: number; waitingCents: number; lines: MoneyLine[] };
+export type MoneyTaken = { cents: number; waitingCents: number; waiting?: Waiting; lines: MoneyLine[] };
+
+/** What staff read about a refund that is not finished. Nothing else on that payment can go back until it is. */
+export function waitingText(taken: Pick<MoneyTaken, 'waitingCents' | 'waiting'> | undefined): string {
+  if (!taken?.waitingCents) return '';
+  const amount = `$${(taken.waitingCents / 100).toFixed(2)}`;
+  if (taken.waiting === 'saving') return `A refund of ${amount} went through and is still being saved. Do not refund it again.`;
+  return taken.waiting === 'held'
+    ? `Authorize.net is holding a refund of ${amount} for review. After it is approved or declined there, answer it under Billing, Charges to check.`
+    : `A refund of ${amount} has no clear answer yet. Look it up in Authorize.net, then answer it under Billing, Charges to check.`;
+}
 
 /** A refund that was sent, or may have been. An approved one that is not in the ledger yet counts too. */
 const HELD_CLAIM = `c.kind in ('refund', 'void')
@@ -121,7 +140,7 @@ export async function loadMoneyTaken(db: Queryable, paymentRefs: string[]): Prom
   // Held first, then the ledger. A refund saved between the two reads is then seen twice, and counted once
   // by its request number. The other way round it could be missed.
   const held = await db.query(
-    `select c.idempotency_key, c.amount_cents, c.detail from billing_gateway_claims c where c.detail->>'refundOf' = any($1::text[]) and ${HELD_CLAIM}`,
+    `select c.idempotency_key, c.amount_cents, c.detail, c.status, c.gateway_trans_id from billing_gateway_claims c where c.detail->>'refundOf' = any($1::text[]) and ${HELD_CLAIM}`,
     [paymentRefs],
   );
   const returned = await db.query(
@@ -147,6 +166,8 @@ export async function loadMoneyTaken(db: Queryable, paymentRefs: string[]): Prom
     at.lines.push(...detail.lines);
     at.cents += Number(row.amount_cents);
     at.waitingCents += Number(row.amount_cents);
+    if (row.status === 'approved' || row.status === 'voided') at.waiting ??= 'saving';
+    else at.waiting = row.gateway_trans_id == null ? 'unclear' : 'held';
   }
   // Refunds from the older screen. Whether those reached the card was never certain, so they all count.
   const older = await db.query(
@@ -230,6 +251,9 @@ export async function saveMoneyBack(client: Sql, back: MoneyBack): Promise<boole
     );
   }
   await returnBillCredits(client, back);
+  if ((back.type === 'refund' || back.type === 'void') && paid.source !== 'recurring') {
+    await reopenRefundedBills(client, { paymentRef: paid.paymentRef, kinds: TUITION_KINDS });
+  }
   await client.query(
     `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
      values ($1, $2, 'payment', $3, $4, $5::jsonb)`,
@@ -267,8 +291,11 @@ async function returnBillCredits(client: Sql, back: MoneyBack): Promise<void> {
   }
 }
 
-/** SQL: a refund or void that was sent and has no clear answer. */
+/** SQL: a refund or void that was sent and has no clear answer. A refund held for review has its transaction id already. */
 export const UNCLEAR_REFUND = `c.kind in ('refund', 'void') and c.detail ? 'refundOf' and (c.status = 'pending' or c.staff_reason = 'unconfirmed')`;
+
+/** SQL: a refund staff answered "It did not". Authorize.net can still say later that it has it. */
+export const DENIED_REFUND = `c.kind = 'refund' and c.detail ? 'refundOf' and c.status = 'declined' and c.staff_reason = 'staff_not_charged'`;
 
 export type RefundClaim = { idempotency_key: string; kind: 'refund' | 'void'; invoice_number: string; detail: RefundDetail };
 
@@ -292,6 +319,45 @@ export async function finishRefund(client: Sql, claim: RefundClaim, answer: { tr
     transactionId: answer.transactionId, invoiceNumber: claim.invoice_number,
     reason: claim.detail.reason, actorEmail: claim.detail.actorEmail,
   });
+}
+
+/** This refund is in the ledger already, under any request number. Ask with the payment's lock held. */
+export async function refundSaved(client: Sql, transactionId: string): Promise<boolean> {
+  return !!(await client.query(`select 1 from manual_payments where gateway_trans_id = $1 and entry_type <> 'payment' limit 1`, [transactionId])).rowCount;
+}
+
+/**
+ * Authorize.net has a refund of ours: save it, or keep its number while it is held for review.
+ * When staff had answered "It did not", it is still saved once, and a note tells them.
+ * False means the ledger already had it, or it is held.
+ */
+export async function takeFoundRefund(client: Sql, claim: RefundClaim, answer: { transactionId: string; on: string; held?: boolean }): Promise<boolean> {
+  const { refundOf, memberId } = claim.detail;
+  const { transactionId } = answer;
+  await lockPayment(client, refundOf);
+  const now = (await client.query(
+    `select c.amount_cents, c.location_id, ${DENIED_REFUND} as denied from billing_gateway_claims c where c.idempotency_key = $1`, [claim.idempotency_key])).rows[0];
+  const already = now?.denied === true && await refundSaved(client, transactionId);
+  let saved = false;
+  if (answer.held && !already) {
+    await client.query(
+      `update billing_gateway_claims set status = 'error', gateway_trans_id = $2, needs_staff = true, staff_reason = 'unconfirmed', updated_at = now()
+        where idempotency_key = $1 and status <> 'approved'`, [claim.idempotency_key, transactionId]);
+  } else if (!already) {
+    saved = await finishRefund(client, claim, answer);
+  }
+  if (now?.denied === true) {
+    const paid = await loadPaidPayment(client, { paymentRef: refundOf });
+    const refund = `The $${(Number(now.amount_cents) / 100).toFixed(2)} refund (transaction ${transactionId}) was marked here as not sent, but Authorize.net has it.`;
+    await addPaymentTask(client as unknown as Queryable, {
+      key: `refund-found:${claim.idempotency_key}`, locationId: String(now.location_id), memberId, paymentRef: refundOf, invoiceNumber: paid?.invoiceNumber,
+      title: 'A refund marked as not sent is in Authorize.net',
+      body: answer.held && !already
+        ? `${refund} It has not been sent to the family yet. Do not refund it again. Wait until it is approved or declined there, then answer it under Billing, Charges to check.`
+        : `${refund} The payment history shows it now. If it was refunded a second time, the family got the money twice.${paid?.source === 'pos' ? ' If it was for shop items, check the sale and the stock.' : ''}`,
+    });
+  }
+  return saved;
 }
 
 /** Refunds, voids, and returns on one payment take turns. */
@@ -334,14 +400,40 @@ export async function saveOutsideMoneyBack(client: Sql, paid: PaidPayment, back:
   return saved ? cents : 0;
 }
 
-/** Approved refunds whose ledger rows were not saved. The daily job calls this. It refunds nobody. */
-export async function sweepUnrecordedRefunds(pool: SqlPool): Promise<{ found: number; recorded: number }> {
+/**
+ * Authorize.net says this payment is voided and the ledger still counts it. Our own void with a
+ * lost answer is finished. Any other is saved as made there, with the note its notice would add.
+ */
+export async function saveVoidedPayment(client: Sql, paid: PaidPayment, on: string): Promise<boolean> {
+  await lockPayment(client, paid.paymentRef);
+  const ours = (await client.query(
+    `select c.idempotency_key, c.kind, c.invoice_number, c.detail from billing_gateway_claims c
+      where ${UNCLEAR_REFUND} and c.kind = 'void' and c.detail->>'refundOf' = $1`, [paid.paymentRef])).rows;
+  if (ours.length === 1) return finishRefund(client, ours[0] as unknown as RefundClaim, { transactionId: paid.transactionId, on });
+  const cents = await saveOutsideMoneyBack(client, paid, {
+    claimKey: `outside-void:${paid.transactionId}`, type: 'void', transactionId: paid.transactionId!, on, reason: 'Voided in Authorize.net',
+  });
+  if (!cents) return false;
+  await addPaymentTask(client as unknown as Queryable, {
+    key: `notice:net.authorize.payment.void.created:${paid.transactionId}`, locationId: paid.locationId, memberId: paid.memberId,
+    paymentRef: paid.paymentRef, invoiceNumber: paid.invoiceNumber, title: 'A payment was voided in Authorize.net',
+    body: `$${(paid.totalCents / 100).toFixed(2)} (transaction ${paid.transactionId}) was voided there, so the money was not taken. Check whether it is still owed.`,
+  });
+  return true;
+}
+
+/**
+ * Approved refunds whose ledger rows were not saved. The daily job calls this, and so does the
+ * next refund on the same payment. It refunds nobody.
+ */
+export async function sweepUnrecordedRefunds(pool: SqlPool, paymentRef: string | null = null): Promise<{ found: number; recorded: number }> {
   const missing = (await pool.query(
     `select c.idempotency_key, c.kind, c.invoice_number, c.gateway_trans_id, c.detail,
             to_char(c.updated_at at time zone 'America/Chicago', 'YYYY-MM-DD') as day
        from billing_gateway_claims c
-      where c.status = 'approved' and c.detail ? 'refundOf' and c.updated_at < now() - interval '2 minutes' and ${HELD_CLAIM}
-      order by c.created_at limit 200`,
+      where c.status = 'approved' and c.detail ? 'refundOf' and ${HELD_CLAIM}
+        and case when $1::text is null then c.updated_at < now() - interval '2 minutes' else c.detail->>'refundOf' = $1 end
+      order by c.created_at limit 200`, [paymentRef],
   )).rows;
   let recorded = 0;
   for (const row of missing) {

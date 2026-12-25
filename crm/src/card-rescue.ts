@@ -39,12 +39,14 @@ import {
   paymentDeclineSmsEnabled,
   type FollowUpEnv,
 } from './payment-followup.ts';
+import { schoolPhone } from './school-senders.ts';
 import { sendPaymentFailed, type TransactionalDeps } from './transactional.ts';
 import type { ChargeEnv } from './charge-gate.ts';
 import { cardOnFileEnabled } from './flexible-payments.ts';
 import { ADDS_PER_HOUR, assertFamilyRate } from './member-payment-methods.ts';
 import { cardIsExpired, type Queryable } from './payment-link.ts';
 import { recordAdded } from './payment-method-service.ts';
+import { closeBillTasks } from './payment-tasks.ts';
 import { savedMethodLabel } from './pos-method.ts';
 import { loadAcceptPublicConfig, vaultMemberPaymentMethod } from './staff-payment-vault.ts';
 import { parseRetryDelay } from './billing-rules.ts';
@@ -181,10 +183,12 @@ export function retryStatusOf(input: {
 }
 
 /** What happens next with this payment. Only a bill of the daily run is ever tried again by itself. */
-export function retryLabel(bill: { status: string | null; needsStaff: boolean; retryOn: string | null }, billingOn: boolean, runOn: string): string {
+export function retryLabel(bill: { status: string | null; needsStaff: boolean; retryOn: string | null; gymdeskFirst?: boolean }, billingOn: boolean, runOn: string): string {
   if (!bill.status) return 'Not tried again by itself';
   if (bill.status === 'unconfirmed') return 'No clear answer yet. Look it up in Authorize.net';
   if (bill.needsStaff || !bill.retryOn) return 'Not tried again by itself';
+  // The run leaves it alone until a person says who collects the month.
+  if (bill.gymdeskFirst) return 'Waits for an answer about GymDesk';
   if (!billingOn) return 'Waiting. Automatic billing is off at this school';
   return `Next try ${prettyDay(bill.retryOn > runOn ? bill.retryOn : runOn)}`;
 }
@@ -379,7 +383,7 @@ export async function openRescueFromDecline(
   }
 }
 
-/** The bill behind a case was paid or closed, so the family is not asked again. */
+/** A bill was paid or closed, so the family is not asked again: not by its case, and not by staff who still have a task to call. */
 export async function closeRescueForBill(db: Sql, bill: { itemId: string; locationId: string; invoiceNumber: string }, summary: string): Promise<void> {
   const rows = (await db.query(
     `update declined_card_rescues set status = 'paid', next_retry_on = null, updated_at = now()
@@ -387,6 +391,7 @@ export async function closeRescueForBill(db: Sql, bill: { itemId: string; locati
     [bill.itemId, bill.locationId, bill.invoiceNumber],
   )).rows;
   for (const row of rows) await appendEvent(db, String(row.id), 'paid', summary);
+  await closeBillTasks(db, bill.invoiceNumber);
 }
 
 /** The daily-run bill behind a case, if there is one. */
@@ -562,7 +567,8 @@ async function sendRescue(
         on: row.declinedOn,
         attempt: row.attempt,
         updateCardUrl: link.url,
-        final: row.retryStatus === 'needs_followup',
+        retryOn: row.nextRetryOn,
+        schoolPhone: schoolPhone(row.locationId),
       },
     });
     emailOutcome = { status: sent.status, reason: sent.reason };
@@ -583,7 +589,8 @@ async function sendRescue(
         on: row.declinedOn,
         attempt: row.attempt,
         updateCardUrl: link.url,
-        final: row.retryStatus === 'needs_followup',
+        retryOn: row.nextRetryOn,
+        schoolPhone: schoolPhone(row.locationId),
       },
     });
     smsOutcome = { status: sent.status, reason: sent.reason };
@@ -656,12 +663,12 @@ async function saveRescueCard(pool: SqlPool, env: CardRescueEnv, row: RescueCase
   const saved = await vaultMemberPaymentMethod({
     pool, env, body,
     member: { id: String(row.memberId || ''), family_id: familyId, location_id: row.locationId },
-    methodType: 'card', setAsDefault: true, description: 'card-rescue',
+    methodType: 'card', setAsDefault: true, description: 'card-rescue', byLink: true,
     vault: deps.vault, fetchProfile: deps.fetchProfile, gatewayDeps: deps.gatewayDeps,
   });
   await recordAdded(pool, env, { familyId, schoolId: row.locationId, email: 'card link', by: 'family' },
-    { id: saved.profileId, label: savedMethodLabel(saved.brand, saved.last4, saved.methodType) });
-  // Authorize.net keeps the old date of a card it already had.
+    { id: saved.profileId, label: savedMethodLabel(saved.brand, saved.last4, saved.methodType) }, {}, saved.dateSaved);
+  if (saved.stillExpired) throw new CrmError(409, 'card_expired', `That card was already saved with its old date, and the new date could not be saved. Please try again, or contact the front desk at ${schoolName(row.locationId)}.`);
   if (cardIsExpired(saved.expMonth, saved.expYear, chicagoToday())) {
     throw new CrmError(409, 'card_expired', 'That card has expired. Please use another one.');
   }
@@ -832,6 +839,7 @@ export async function handleCardRescue(input: {
     const charging = await schoolsCharging(pool as unknown as Queryable, env, now);
     const bills = rows.some(row => row.recurring_item_id) ? (await billsWaiting(pool as unknown as Queryable, env, locations, chicagoToday(now))).items : [];
     const canQueue = new Set(bills.filter(bill => bill.canQueue).map(bill => bill.id));
+    const gymdeskFirst = new Set(bills.filter(bill => bill.gymdeskShows || bill.gymdeskPaid.length).map(bill => bill.id));
     return {
       status: 200,
       body: {
@@ -839,7 +847,7 @@ export async function handleCardRescue(input: {
         schools: SCHOOL_LIST.filter(s => canSeeLocation(actor, s.id)).map(s => ({ id: s.id, name: s.name, brand: s.brand })),
         cases: rows.map(raw => {
           const row = rowToCase(raw);
-          const bill = { status: raw.bill_status == null ? null : String(raw.bill_status), needsStaff: raw.bill_needs_staff === true, retryOn: dateOf(raw.bill_retry_on) };
+          const bill = { status: raw.bill_status == null ? null : String(raw.bill_status), needsStaff: raw.bill_needs_staff === true, retryOn: dateOf(raw.bill_retry_on), gymdeskFirst: gymdeskFirst.has(String(raw.recurring_item_id)) };
           return {
             ...row,
             schoolName: schoolName(row.locationId),
@@ -930,6 +938,7 @@ export async function handleCardRescue(input: {
       const { schedule_id: scheduleId } = (await pool.query(`select schedule_id::text as schedule_id from recurring_billing_items where id = $1`, [bill])).rows[0];
       const line = (await planFamily(pool, { scheduleId, on: chicagoToday() })).lines.find(row => row.itemId === bill);
       await closeBill(pool, { itemId: bill, status: 'settled', by: String(actor.email || ''), note: 'Marked paid in Card rescue.', settledWith: paymentsUsed(line) });
+      await closeBillTasks(pool, current.invoiceNumber);
     }
     if (bill && !paid) await stopRetry(pool, bill);
     const status = paid ? 'paid' : 'resolved';

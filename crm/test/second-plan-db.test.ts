@@ -143,3 +143,46 @@ test('a plan stopped here is not started again by a GymDesk load', async () => {
   assert.equal((await loaded('Tiger Leaders')).schedule_status, 'cancelled');
   assert.equal((await loaded('Athlete Development')).schedule_status, 'active');
 });
+
+test('a student with two plans from the same day, one of them stopped: the list and the profile show the one that is billed', async () => {
+  for (const stopped of [0, 1]) {
+    const kid = await w.kid({ planName: 'Standard' });
+    const plan = await w.plan('waunakee', 'Tiger Leaders', 4900);
+    const other = (await w.one(`insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on, next_bill_on, gymdesk_member_id)
+      values ($1, 'waunakee', $2, 'active', 'gymdesk', '2025-01-01', '2025-01-01', '2027-01-01', $3) returning id::text as id`, [kid.family, plan, kid.gymdesk])).id;
+    await w.pool.query('insert into membership_members (membership_id, member_id) values ($1, $2)', [other, kid.member]);
+    await w.pool.query(`insert into imported_billing_schedules (location_id, merchant_location_id, gymdesk_member_id, membership_id, plan_name, amount_cents, billing_cadence, schedule_status, gymdesk_next_bill_on, crm_next_bill_on)
+      values ('waunakee', 'waunakee', $1, $2, 'Tiger Leaders', 4900, 'monthly', 'active', '2027-01-01', '2027-01-01')`, [kid.gymdesk, other]);
+    await w.pool.query(`update imported_billing_schedules set schedule_status = 'cancelled' where membership_id = $1`, [[kid.membership, other][stopped]]);
+    const billed = [other, kid.membership][stopped];
+    const listed = (await w.call(w.login(), 'GET', '/v1/members')).body;
+    const row = (Array.isArray(listed) ? listed : listed.members).find((one: any) => one.id === kid.member);
+    assert.equal(row.membership_id ?? row.membershipId, billed);
+    assert.equal((await w.call(w.login(), 'GET', `/v1/desk/members/${kid.member}`)).body.upcoming.planName, ['Tiger Leaders', 'Standard'][stopped]);
+  }
+});
+
+test('two right plans loaded from GymDesk are asked about once at most, and both are charged each month after', async () => {
+  const addOn = [{ id: '90000011', plan: 'MPK Membership', cents: 19900, next: '2027-01-05' }, { id: '90000011', plan: 'ADP Add On', cents: 5000, next: '2027-01-05' }];
+  const two = [{ id: '90000012', plan: 'Standard', cents: 18900, next: '2027-01-05' }, { id: '90000012', plan: 'Fitboxing', cents: 8900, next: '2027-01-08' }];
+  const file = [...addOn, ...two];
+  await load(file);
+  for (const [i, id] of ['90000011', '90000012'].entries()) {
+    const { family } = await w.one(`select family_id::text as family from memberships where gymdesk_member_id = $1 limit 1`, [id]);
+    await w.card(family, 'waunakee', `8280000${i}`);
+  }
+  await w.at('2027-01-05').run();
+  // An add-on belongs next to another plan, so nobody is asked. The other two wait, together.
+  assert.deepEqual(w.charges.map(charge => charge.cents).sort(), [19900, 5000]);
+  assert.deepEqual(await lines(), [['Standard', 'decide', 'second_plan']]);
+  const { id } = await w.one(`select id::text as id from imported_billing_schedules where plan_name = 'Standard' and gymdesk_member_id = '90000012'`);
+  await decide({ schedule: id } as Kid, { action: 'both_right', note: 'Two programs' });
+  await w.run();
+  // The last GymDesk file, loaded again after the answer, does not ask again.
+  await load(file);
+  await w.through('2027-01-06', '2027-04-30');
+  const days = (cents: number) => w.charges.filter(charge => charge.cents === cents).map(charge => charge.at.slice(5));
+  for (const cents of [19900, 5000, 18900]) assert.deepEqual(days(cents), ['01-05', '02-05', '03-05', '04-05'], String(cents));
+  assert.deepEqual(days(8900), ['01-08', '02-08', '03-08', '04-08']);
+  assert.equal((await w.one('select count(*)::int as n from billing_second_plans_ok')).n, 1);
+});

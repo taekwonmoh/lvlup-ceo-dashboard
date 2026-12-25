@@ -42,10 +42,18 @@ test('a lead sees the totals of their own schools, never asks for every school, 
 });
 
 test('a login without Revenue gets no totals and no Try again', async () => {
-  const page = await open('#billing', undefined, { role: 'staff', allSchools: false, locationIds: ['waunakee'], canFinance: false, access: { revenue: false, billing: true, pos: true } });
+  const page = await open('#billing', path => (path === '/v1/billing/charges-to-check' ? ok({ charges: [] }) : undefined), { role: 'staff', allSchools: false, locationIds: ['waunakee'], canFinance: false, access: { revenue: false, billing: true, pos: true } });
   assert.match(page.text(), /Billing/);
   assert.doesNotMatch(page.text(), /cannot see these totals|Past due|Try again|Loading totals/);
   assert.equal(page.asked.filter(row => row.includes('/v1/financials/summary')).length, 0);
+});
+
+test('Billing shows a refund that needs an answer at the top, and nothing to a login that may not see it', async () => {
+  const charge = { key: 'refund:1', kind: 'refund', amountCents: 100, chargedAt: '2027-01-05T18:00:00Z', locationId: 'waunakee', memberName: 'Pat Alder', methodLabel: 'Visa ending 1111', description: '', invoiceNumber: 'ref1', transactionId: '40050000001', heldId: '40050000002', reason: '', canSettle: true };
+  const page = await open('#billing', path => (path === '/v1/billing/charges-to-check' ? ok({ charges: [charge] }) : undefined));
+  assert.match(page.text(), /Charges to check.*Pat Alder Refund \$1\.00.*holding this refund for review.*I looked it up/);
+  const refused = await open('#billing', path => (path === '/v1/billing/charges-to-check' ? { status: 403, body: {} } : undefined));
+  assert.doesNotMatch(refused.text(), /Charges to check/);
 });
 
 test('a login that cannot write lands on All messages with messages, and there is no System emails tab', async () => {

@@ -234,6 +234,7 @@ test('a profile offers only the payment tools this login can use', async () => {
     const coach = await open(access, 'coach');
     assert.doesNotMatch(coach.html(), /data-act="(mp-record|pm-add|cardlink-|plan-|profile-charge|wallet-)/);
     assert.doesNotMatch(coach.text(), /Payment methods on file|Card-update link|did not load/);
+    assert.equal(coach.paths().some(path => path.startsWith('/v1/family-holds')), false, 'nor for family holds');
     assert.equal(coach.paths().some(path => /payment-methods|installment-plans|card-update-links/.test(path) && !path.endsWith('/due')), false, 'and does not ask for them');
   }
   const shop = await open({ ...OFF, pos: true }, 'front_desk');

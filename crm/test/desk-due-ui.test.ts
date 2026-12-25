@@ -1,6 +1,7 @@
 /** Taking one payment from where it is owed: the Upcoming payment card, and an event's roster. Invented people. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { ANA, EVENT, full, ok } from './live-desk-fixtures.ts';
 import { bootDesk, type Reply } from './live-desk-harness.ts';
 
@@ -85,6 +86,44 @@ test('no Take button without the register right, or when the bill is not the des
   await paid.click('open', { 'data-id': ANA });
   assert.match(paid.text(), /already recorded as paid/);
   assert.doesNotMatch(paid.html(), /take-bill/);
+});
+
+test('an older month still owed, the rest of a month, a month paid ahead, and a payment to look at first', async () => {
+  const show = async (upcoming: Record<string, unknown>) => {
+    const page = await desk('#members', path => (path === '/v1/desk/members/' + ANA ? ok({ ...(full(path).body as object), upcoming: { ...UPCOMING, ...upcoming } }) : undefined));
+    await page.click('open', { 'data-id': ANA });
+    return page;
+  };
+  const take = async (page: Awaited<ReturnType<typeof show>>) => {
+    await page.click('take-bill', { 'data-id': ANA });
+    await page.click('pos-pay', { 'data-id': 'cash' });
+    await page.click('pos-misc-save');
+    return [page.sent[0].body.due, page.sent[0].body.expectedTotalCents];
+  };
+  const open = { dueOn: '2026-12-25', paidCents: 0, look: [], why: null };
+  const plain = await show({ deskOpen: open, lastPaidOn: '2026-11-25' });
+  assert.match(plain.text(), /The Nov 25, 2026 payment is paid\. Nobody collects this by itself yet\. Take it here\./);
+  const older = await show({ deskOpen: { ...open, dueOn: '2026-11-25' } });
+  assert.match(older.text(), /The Nov 25, 2026 payment is still owed: \$150\.00\. Take it here\. Take this payment/);
+  assert.deepEqual(await take(older), [{ scheduleId: 's1', dueOn: '2026-11-25' }, 15000]);
+  const rest = await show({ deskOpen: { ...open, paidCents: 5000 }, deskBill: { ...BILL, amountCents: 10000 } });
+  assert.match(rest.text(), /\$50\.00 of it is paid, and \$100\.00 is left\. Take it here\. Take the rest/);
+  assert.deepEqual(await take(rest), [{ scheduleId: 's1', dueOn: '2026-12-25' }, 10000]);
+  const ahead = await show({ paidAtDesk: true, deskBill: null, deskOpen: null, deskAhead: { ...BILL, dueOn: '2027-01-25', look: [], paidCents: 0 } });
+  assert.match(ahead.text(), /already recorded as paid\. The next one is \$150\.00, due Jan 25, 2027\. Take the Jan 25, 2027 payment now/);
+  assert.deepEqual(await take(ahead), [{ scheduleId: 's1', dueOn: '2027-01-25' }, 15000]);
+  const look = await show({ deskOpen: { ...open, look: [{ on: '2026-11-25', cents: 30000 }] } });
+  assert.match(look.text(), /Look first: \$300\.00 on Nov 25, 2026 was already paid and may be for this payment\..* It was for something else\. Take this payment/);
+  assert.deepEqual(await take(look), [{ scheduleId: 's1', dueOn: '2026-12-25', looked: true }, 15000]);
+  // Long words go on a second line. On one line the button is wider than a phone.
+  assert.match(readFileSync(new URL('../ui/desk-live.css', import.meta.url), 'utf8'), /\.big\[data-act="take-bill"\] \{ white-space: normal;/);
+  const waits = await show({ deskBill: null, deskOpen: { ...open, why: 'The cardholder disputed this payment.' } });
+  assert.match(waits.text(), /Nobody collects this by itself yet\. The cardholder disputed this payment\./);
+  assert.doesNotMatch(waits.html(), /take-bill/);
+  // The oldest open month is behind months that are paid already.
+  const behind = await show({ paidAtDesk: true, deskBill: null, deskAhead: null, deskOpen: { ...open, dueOn: '2027-02-25', why: 'The cardholder disputed this payment.' } });
+  assert.match(behind.text(), /already recorded as paid\. The Feb 25, 2027 payment cannot be taken here now\. The cardholder disputed this payment\./);
+  assert.doesNotMatch(behind.html(), /take-bill/);
 });
 
 test('the roster says who has not paid and takes the payment for that spot', async () => {

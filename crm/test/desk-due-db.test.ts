@@ -6,6 +6,7 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { upcomingBill } from '../src/billing-price.ts';
+import { freezeMembership } from '../src/membership-lifecycle.ts';
 import { assertNotPaid } from '../src/desk-due.ts';
 import {
   allowRefunds, call as rawCall, clearMoney, closeDesk, desk, FAMILY, gateway, login, MEMBER, openDesk, owner, parent, pool, saveCard, TODAY, VERONA_MEMBER,
@@ -68,6 +69,24 @@ test('tuition taken by card at the desk adds the card fee, is filed as tuition, 
   for (const again of [await charge(), await cash()]) assert.deepEqual([again.status, again.body.error.code], [409, 'already_paid']);
   assert.deepEqual([gateway.moneySent().length, (await saved()).length], [1, 1]);
 });
+
+for (const billingMode of [undefined, 'shift']) {
+  test(`cash taken for a bill that a staff hold then moves is not taken again (${billingMode || 'the form as it opens'})`, async () => {
+    assert.equal((await cash()).status, 201);
+    const held = await freezeMembership(pool as any, { MEMBERSHIP_LIFECYCLE_ENABLED: '1' } as any, { actor: ownerActor, membershipId: membership, startOn: inDays(1), endOn: inDays(20), reason: 'travel', billingMode } as any);
+    try {
+      assert.equal(held.status, 201);
+      const now = await next();
+      assert.ok(now.nextBillOn > inDays(20));
+      assert.deepEqual([now.paidAtDesk, now.deskBill], [true, null]);
+      const again = await cash({ due: bill(now.nextBillOn) });
+      assert.deepEqual([again.status, again.body.error.code], [409, 'already_paid']);
+      assert.equal((await saved()).length, 1);
+    } finally {
+      for (const table of ['membership_freezes', 'holds']) await pool.query(`delete from ${table} where membership_id = $1`, [membership]);
+    }
+  });
+}
 
 test('tuition in cash has no fee, and two people taking it at once save it once', async () => {
   const both = await Promise.all([cash(), cash()]);
@@ -164,6 +183,22 @@ test('an event spot taken at the desk shows as paid on the roster, for a member 
   const cancelled = await ask(parent, `/v1/family/event-registrations/${mine}/cancel`, {});
   assert.match(cancelled.body.message, /\$35\.00 was paid and has not been refunded\. The school will be in touch/);
   assert.match((await pool.query('select body from billing_staff_tasks')).rows[0].body, /\$35\.00 was paid with Visa ending 1111\. Nothing was refunded/);
+});
+
+test('a spot canceled while its payment is being taken: staff are told the money was not refunded', async () => {
+  const event = await clinic();
+  const mine = await sign(event);
+  const cancel = () => ask(desk, `/v1/events/${event}/registrations/${mine}/cancel`, {});
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (url: any, init: any) => {
+    const answer = await real(url, init);
+    if (String(init?.body).includes('createTransactionRequest')) assert.equal((await cancel()).body.paid, false);
+    return answer;
+  }) as typeof fetch;
+  try { assert.equal((await charge(spot(mine))).body.charged, true); } finally { globalThis.fetch = real; }
+  const told = (await pool.query('select title, body, payment_ref, member_id from billing_staff_tasks')).rows;
+  assert.deepEqual(told.map(row => [row.title, row.payment_ref, row.member_id]), [['Paid for an event spot that was canceled', (await saved())[0].payment_ref, MEMBER]]);
+  assert.match(told[0].body, /\$35\.00 .*Nothing was refunded/);
 });
 
 test('a spot paid and refunded is unpaid again, and a login without billing is told only that it is not unpaid', async () => {

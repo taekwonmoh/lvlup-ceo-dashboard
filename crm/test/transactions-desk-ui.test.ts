@@ -46,12 +46,13 @@ const openRefund = async (page: ReturnType<typeof desk>, amount = '5', reason = 
   page.fields['tx-refund-reason'] = { value: reason };
   await page.press('tx-refund-review');
 };
+const lists = (page: ReturnType<typeof desk>) => page.calls.filter(call => call.path.startsWith('/v1/billing/transactions?'));
 const posts = (page: ReturnType<typeof desk>) => page.calls.filter(call => call.method === 'POST');
 
 test('the list shows real rows with names escaped, and refund only where the server allows it', async () => {
   const html = await desk(() => null).show('page');
   assert.match(html, /&lt;b>Riley&lt;\/b> · Hair Bow/);
-  assert.match(html, /2026-12-01 · School waunakee · Visa ending 1111 · Paid/);
+  assert.match(html, /Dec 1, 2026 · School waunakee · Visa ending 1111 · Paid/);
   assert.match(html, /Sales tax \$1\.10/);
   assert.match(html, /data-act="tx-refund"/);
   assert.doesNotMatch(html, /spreadsheet|Kept/);
@@ -61,6 +62,30 @@ test('the list shows real rows with names escaped, and refund only where the ser
   assert.match(returned, /-\$21\.10/);
   const failed = await boot('transactions-desk.js', 'CrmTransactions', () => ({ ok: false, status: 500, body: null })).show('page');
   assert.match(failed, /did not load/);
+});
+
+test('a part refund, one that is waiting, and a GymDesk payment each say what they are', async () => {
+  const show = (over: object) => desk(() => null, { ...ROW, ...over }).show('page');
+  assert.match(await show({ status: 'partly_refunded', refundedCents: 100 }), /Partly refunded \(\$1\.00 given back\)/);
+  assert.match(await show({ status: 'refunded', refundedCents: 2110, canRefund: false }), / · Refunded</);
+  assert.match(await show({ waitingCents: 100, waitingNote: 'Authorize.net is holding <it>.', canRefund: false }), /holding &lt;it>\./);
+  assert.match(await show({ source: 'gymdesk', paymentRef: null, canRefund: false }), /Taken in GymDesk, so refund it there/);
+  assert.doesNotMatch(await show({}), /GymDesk, so refund/);
+});
+
+test('a payment found voided ends the refund, and the confirm step says a new charge is canceled', async () => {
+  const page = desk(() => ({ ok: false, status: 409, body: { error: { code: 'already_voided', message: 'Already voided. Nothing was sent.' } } }));
+  await openRefund(page, '21.10');
+  assert.match(await page.show('dialog'), /not settled yet, the charge is canceled instead/);
+  // Part of a payment cannot be canceled, so it does not say so.
+  await page.press('tx-refund-back');
+  page.fields['tx-refund-amount'].value = '5';
+  await page.press('tx-refund-review');
+  assert.doesNotMatch(await page.show('dialog'), /canceled instead/);
+  await page.press('tx-refund-send');
+  const html = await page.show('dialog');
+  assert.match(html, /Already voided\. Nothing was sent\./);
+  assert.doesNotMatch(html, /tx-refund-(send|review|back)/);
 });
 
 test('search sends the filters, and paging moves by fifty', async () => {
@@ -84,7 +109,7 @@ test('a sale made after the list was opened shows on Search, after a minute, and
   let rows: object[] = [ROW];
   const page = boot('transactions-desk.js', 'CrmTransactions', () => listed(rows));
   await page.show('page');
-  assert.equal(page.calls.length, 1);
+  assert.equal(lists(page).length, 1);
   const added = async (name: string) => {
     rows = [{ ...ROW, description: name }, ...rows];
     assert.doesNotMatch(await page.show('page'), new RegExp(name));
@@ -92,7 +117,7 @@ test('a sale made after the list was opened shows on Search, after a minute, and
   await added('First sale');
   await page.press('tx-live-filter');
   assert.match(await page.show('page'), /First sale/);
-  assert.equal(page.calls.length, 2);
+  assert.equal(lists(page).length, 2);
 
   await added('Second sale');
   clock += 61_000;
@@ -102,12 +127,12 @@ test('a sale made after the list was opened shows on Search, after a minute, and
   // The page draws the list and then the dialog. Another page draws only the dialog.
   await page.show('dialog');
   assert.match(await page.show('page'), /Third sale/);
-  assert.equal(page.calls.length, 4);
+  assert.equal(lists(page).length, 4);
 });
 
 test('the old rows stay on screen while the list is read again', async () => {
   const answers: Array<(value: unknown) => void> = [];
-  const page = boot('transactions-desk.js', 'CrmTransactions', () => new Promise(resolve => answers.push(resolve)));
+  const page = boot('transactions-desk.js', 'CrmTransactions', path => path.includes('gymdesk-history') ? { ok: false, status: 403, body: null } : new Promise(resolve => answers.push(resolve)));
   assert.match(await page.show('page'), /Loading payments/);
   answers[0](listed([ROW]));
   await page.show('page');
@@ -339,4 +364,109 @@ test('the sample refund dialog never shows in live mode', () => {
   const ctx = { esc: String, money: String };
   assert.equal(root.CrmRefundDesk.dialog(ctx) + root.CrmRefundDesk.profilePayments({ id: 'x' }, ctx), '');
   assert.equal(root.CrmRefundDesk.handle('refund-open', { getAttribute: () => '' }, ctx), false);
+});
+
+const SCHOOL = { locationId: 'waunakee', completeThrough: '2026-12-19', payments: { from: '2019-01-02', through: '2026-12-19', rows: 10, notLoaded: 0 }, shop: { from: '2020-01-02', through: '2026-12-19', rows: 3, notLoaded: 0, missingList: null } };
+const REPORT = {
+  months: [
+    { locationId: 'waunakee', list: 'payments', month: '2026-11', kind: 'paid', gymdeskCount: 3, gymdeskCents: 9000, gymdeskRefundedCents: 0, crmCount: 3, crmCents: 9000, crmRefundedCents: 0, same: true },
+    { locationId: 'waunakee', list: 'payments', month: '2026-12', kind: 'paid', gymdeskCount: 2, gymdeskCents: 6000, gymdeskRefundedCents: 500, crmCount: 1, crmCents: 3000, crmRefundedCents: 0, same: false },
+  ],
+  differences: [{ problem: 'crm_only', list: 'payments', locationId: 'waunakee', day: '2026-12-02', name: '<img src=x>', invoice: '9<1', transactionId: '400<2', status: 'paid', cents: 3000, crmStatus: 'paid', crmCents: 3000 }],
+  differenceCount: 1,
+  unattached: [{ list: 'shop', locationId: 'waunakee', day: '2026-12-03', name: '<b>Ari</b>', invoice: '78', transactionId: '', status: 'paid', cents: 500 }], unattachedCount: 240,
+  noPayment: [{ memberId: 'm-9', locationId: 'waunakee', name: '<i>Jo</i>', status: 'hold', familyPaid: true }], noPaymentCount: 1,
+};
+const historyDesk = (answer: (path: string) => any) => boot('transactions-desk.js', 'CrmTransactions', path => path.includes('gymdesk-history') ? answer(path) : listed([ROW]));
+
+test('the page says how far the GymDesk history goes, and the check opens on demand with every name escaped', async () => {
+  const page = historyDesk(path => ok({ schools: [SCHOOL], ...(path.includes('detail=1') ? { report: REPORT } : {}) }));
+  const closed = await page.show('page');
+  assert.match(closed, /GymDesk history loaded through Dec 19, 2026 \(payments from Jan 2, 2019, shop sales from Jan 2, 2020\)/);
+  assert.match(closed, /Transaction 400/);
+  // Loaded is not the same as checked: this report has 243 things that do not agree.
+  assert.doesNotMatch(closed, /history complete|things? to check/);
+  assert.equal(page.calls.some(call => call.path.includes('detail=1')), false);
+  await page.press('tx-history');
+  const open = await page.show('page');
+  assert.equal(page.calls.at(-1)!.path, '/v1/billing/gymdesk-history?locationId=waunakee&detail=1');
+  assert.match(open, /<strong>243 things to check<\/strong>/);
+  assert.match(open, /Months that do not match \(1\).*December 2026 · Payments · Paid/);
+  assert.match(open, /In the CRM, not in GymDesk · Dec 2, 2026 · School waunakee/);
+  assert.doesNotMatch(open, /20\d\d-\d\d/);
+  assert.match(open, /GymDesk 2 · \$60\.00 · \$5\.00 given back · CRM 1 · \$30\.00/);
+  assert.match(open, /In the CRM, not in GymDesk/);
+  assert.match(open, /Not attached to a student or family \(240\)/);
+  assert.match(open, /On hold · Someone else in the family has paid/);
+  assert.doesNotMatch(open, /<img|<b>Ari|<i>Jo|9<1|400<2/);
+  await page.press('tx-history');
+  assert.doesNotMatch(await page.show('page'), /Months that do not match/);
+});
+
+test('an unfinished history never says complete, and a login that may not check it sees nothing', async () => {
+  const say = async (over: object) => await historyDesk(() => ok({ schools: [{ ...SCHOOL, completeThrough: null, ...over }] })).show('page');
+  assert.match(await say({ shop: { ...SCHOOL.shop, missingList: 'online' } }), /not complete: the online shop sales are not loaded/);
+  assert.match(await say({ payments: { ...SCHOOL.payments, notLoaded: 2 } }), /not complete: 2 payments could not be read/);
+  assert.match(await say({ payments: { ...SCHOOL.payments, from: '2026-12-01', earlier: 40 } }), /not complete: the file starts on Dec 1, 2026 and the CRM has 40 payments from before that/);
+  assert.match(await say({ payments: null, shop: null }), /has not been loaded yet/);
+  assert.doesNotMatch(await historyDesk(() => ({ ok: false, status: 403, body: null })).show('page'), /GymDesk history/);
+});
+
+test('each thing to check opens its student or finds its payment, and a clean check says so', async () => {
+  const report = { ...REPORT, differences: [...REPORT.differences, { ...REPORT.differences[0], problem: 'gymdesk_only', name: 'Ann Only', invoice: '55' }] };
+  const page = historyDesk(path => ok({ schools: [SCHOOL], ...(path.includes('detail=1') ? { report } : {}) }));
+  await page.show('page');
+  await page.press('tx-history');
+  const open = await page.show('page');
+  assert.match(open, /data-act="open-member" data-id="m-9" data-name="&lt;i>Jo&lt;\/i>">Open student/);
+  // It is not in the CRM, so its number would find nothing. The person may still have others.
+  assert.deepEqual([...open.matchAll(/data-act="tx-history-find" data-q="([^"]*)">([^<]*)/g)].map(found => [found[1], found[2]]),
+    [['9&lt;1', 'Find this payment'], ['Ann Only', 'Find this person’s payments'], ['78', 'Find this payment']]);
+  Object.assign(page.fields, { 'tx-from': { value: '2026-12-05' }, 'tx-q': { value: 'riley' } });
+  await page.press('tx-history-find', { 'data-q': '78' });
+  const after = await page.show('page');
+  assert.equal(lists(page as any).at(-1)!.path, '/v1/billing/transactions?q=78&locationId=waunakee&limit=50&offset=0');
+  assert.deepEqual([page.fields['tx-q'].value, page.fields['tx-from'].value], ['78', '']);
+  assert.doesNotMatch(after, /Months that do not match/);
+  const clean = historyDesk(path => ok({ schools: [SCHOOL], ...(path.includes('detail=1') ? { report: { months: [], differences: [], differenceCount: 0, unattached: [], unattachedCount: 0, noPayment: [], noPaymentCount: 0 } } : {}) }));
+  await clean.show('page');
+  await clean.press('tx-history');
+  assert.match(await clean.show('page'), /<strong>Nothing to check<\/strong>/);
+});
+
+test('a check that does not load says so and can be tried again', async () => {
+  let fail = true;
+  const page = historyDesk(path => path.includes('detail=1') && fail ? { ok: false, status: 0, body: null } : ok({ schools: [SCHOOL], report: REPORT }));
+  await page.show('page');
+  await page.press('tx-history');
+  assert.match(await page.show('page'), /The check did not load/);
+  fail = false;
+  await page.press('tx-history-again');
+  assert.match(await page.show('page'), /Months that do not match/);
+});
+
+test('any payment can be emailed again: to the email on file, or to one staff type', async () => {
+  let answer: any = { ok: false, status: 503, body: null };
+  const page = desk(() => answer, { ...ROW, canEmail: true });
+  assert.match(await page.show('page'), /data-act="tx-receipt"/);
+  // The two buttons sit in one row with space between them, so they do not read as one word.
+  assert.match(await page.show('page'), /<div class="tx-acts"><button [^\n]*data-act="tx-refund"[^\n]*>Refund<\/button><button [^\n]*data-act="tx-receipt"[^\n]*>Email receipt<\/button><\/div>/);
+  assert.doesNotMatch(await desk(() => null).show('page'), /data-act="tx-receipt"/);
+  assert.match(readFileSync(new URL('../ui/portal.css', import.meta.url), 'utf8'), /\.tx-acts \{ display: flex;[^}]*gap: 0 24px/);
+  await page.press('tx-receipt', { 'data-ref': ROW.paymentRef, 'data-about': 'Riley · $21.10' });
+  await page.press('tx-receipt-send');
+  assert.match(await page.show('dialog'), /may or may not have gone out/);
+  answer = ok({ receipt: 'no_email' });
+  await page.press('tx-receipt-send');
+  assert.match(await page.show('dialog'), /There is no email on file\. Enter an address/);
+  page.fields['tx-receipt-to'] = { value: 'kim@example.test' };
+  answer = ok({ receipt: 'sent' });
+  await page.press('tx-receipt-send');
+  assert.match(await page.show('dialog'), /The receipt was emailed to kim@example\.test\./);
+  const sent = posts(page);
+  assert.equal(sent.at(-1)!.path, `/v1/billing/payments/${ROW.paymentRef}/receipt`);
+  assert.deepEqual(sent.map(call => call.body.email), ['', '', 'kim@example.test']);
+  assert.equal(new Set(sent.map(call => call.body.sendKey)).size, 1, 'one press of Email receipt is one receipt, even after a dropped answer');
+  await page.press('tx-receipt-close');
+  assert.equal(await page.show('dialog'), '');
 });

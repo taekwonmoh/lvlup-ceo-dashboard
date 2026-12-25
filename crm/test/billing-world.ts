@@ -13,14 +13,24 @@ import { dispatchCrm } from '../worker/src/routes.ts';
 import { bootstrapDatabase, grantCrmApp } from './bootstrap.ts';
 
 const SECRET = 'local-secret';
+
+
+/** The load that brought every GymDesk payment saved at this moment: a whole file, back to `from`. */
+export const gymdeskFile = (pool: { query: (sql: string, args: unknown[]) => Promise<unknown> }, school: string, loadedAt: string, from = '2024-01-01') => pool.query(
+  `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1, $2::timestamptz)`, [JSON.stringify({ school, paymentsSkipped: 0, firstPaymentOn: from }), loadedAt]);
+
 export const ENV: Record<string, string> = {
   BILLING_CHARGES_ENABLED: '1', AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1',
   AUTHORIZENET_API_LOGIN_ID: 'test-login', AUTHORIZENET_TRANSACTION_KEY: 'test-transaction-key-123',
+  // Every school has its own card login.
+  ...Object.fromEntries(['WAUNAKEE', 'EASTMAD', 'VERONA', 'DEFOREST', 'GONINJA_WAUNAKEE', 'GONINJA_VERONA'].flatMap(account => [
+    [`AUTHORIZENET_API_LOGIN_ID__${account}`, `test-login-${account}`], [`AUTHORIZENET_TRANSACTION_KEY__${account}`, 'test-transaction-key-123'],
+  ])),
   MEMBERS_PIPELINE_WRITE_ENABLED: '1', MEMBERSHIP_LIFECYCLE_ENABLED: '1', HOLD_CANCEL_CRM_ENABLED: '1', PROFILE_EDIT_ENABLED: '1',
 };
 
 export type Charge = { profile: string; cents: number; invoice: string; merchant: string; at: string };
-export type Answer = 'approve' | 'decline' | 'drop' | 'held' | 'login' | 'duplicate';
+export type Answer = 'approve' | 'decline' | 'drop' | 'held' | 'login' | 'duplicate' | 'gone' | 'inactive';
 export type Kid = { family: string; member: string; membership: string; schedule: string; gymdesk: string; profile: string; name: string };
 
 export type KidInput = {
@@ -48,6 +58,8 @@ export async function makeWorld(database: string) {
     if (answer === 'held') throw new CrmError(402, 'charge_error', 'Held for review.', { responseCode: '4' });
     if (answer === 'duplicate') throw new CrmError(402, 'charge_error', 'A duplicate transaction has been submitted.', { responseCode: '3', gatewayCode: '11' });
     if (answer === 'login') throw new CrmError(502, 'charge_error', 'User authentication failed.', { gatewayCode: 'E00007' });
+    if (answer === 'gone') throw new CrmError(402, 'charge_error', 'The record cannot be found.', { gatewayCode: 'E00040', responseCode: null, resultCode: 'Error' });
+    if (answer === 'inactive') throw new CrmError(402, 'charge_error', 'The merchant login ID or password is invalid or the account is inactive.', { gatewayCode: '13', responseCode: '3' });
     if (answer === 'decline') throw new CrmError(402, 'charge_declined', 'This transaction has been declined.', { responseCode: '2', gatewayCode: '2' });
     return { transactionId: String(++trans) };
   };
@@ -68,17 +80,18 @@ export async function makeWorld(database: string) {
       receipts.length = 0;
       answers.clear();
       await pool.query(`truncate families, members, memberships, guardians, plans, imported_billing_schedules, imported_payments, recurring_billing_runs, recurring_billing_items,
-        billing_charge_ledger, manual_payments, declined_card_rescues, job_runs, audit_log, payment_profiles, imported_cim_links cascade`);
+        billing_charge_ledger, manual_payments, import_runs, declined_card_rescues, job_runs, audit_log, payment_profiles, imported_cim_links cascade`);
       await pool.query(`update recurring_billing_config set enabled = true, dry_run = false, max_days_late = 5, retry_days = '3,7', decline_notices = false, finish_memberships = true`);
       await pool.query(`update merchant_accounts set environment = 'live', billing_paused = false, billing_day_cap_cents = null, pass_through = false, card_fee_bps = 300, ach_fee_bps = 0, ach_fee_cents = 50,
         tuition_billing_on = location_id in ('waunakee', 'eastmad'), billing_start_on = null`);
       for (const location of ['waunakee', 'eastmad']) await world.startOn(location, '2027-01-01');
     },
-    /** The school's first billing day, with somebody else's GymDesk payment from the day before, so its payments count as loaded. */
+    /** The school's first billing day, with somebody else's GymDesk payment from that day, so everything before it counts as loaded. */
     async startOn(location: string, day: string) {
       await pool.query('update merchant_accounts set billing_start_on = $2::date where location_id = $1', [location, day]);
-      await pool.query(`insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, amount_cents, status, kind)
-        values ($1, 'gd-other', $2, $3::date - 1, 4200, 'paid', 'tuition')`, [location, `ref-${++made}`, day]);
+      await pool.query(`insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, amount_cents, status, kind, imported_at)
+        values ($1, 'gd-other', $2, $3::date, 4200, 'void', 'tuition', $3::date + time '18:00')`, [location, `ref-${++made}`, day]);
+      await gymdeskFile(pool, location, `${day} 18:00`);
     },
     async plan(location: string, name: string, cents: number, interval = 'monthly') {
       const found = await world.one(`select id::text as id from plans where location_id = $1 and name = $2 and amount_cents = $3 and interval::text = $4`, [location, name, cents, interval]);
@@ -137,8 +150,8 @@ export async function makeWorld(database: string) {
       for (let day = Date.parse(from); day <= Date.parse(to); day += 86400000) await world.at(new Date(day).toISOString().slice(0, 10)).run();
     },
     gymdeskPaid: (kid: Kid, on: string, cents = 10000, over: Record<string, unknown> = {}) => pool.query(
-      `insert into imported_payments (location_id, gymdesk_member_id, member_id, gymdesk_ref, paid_on, amount_cents, status, kind, total_cents, fee_cents, tax_cents, refunded_cents)
-       values ($1, $2, $3, $4, $5::date, $6, $7, 'tuition', $8, $9, $10, $11)`,
+      `insert into imported_payments (location_id, gymdesk_member_id, member_id, gymdesk_ref, paid_on, amount_cents, status, kind, total_cents, fee_cents, tax_cents, refunded_cents, imported_at)
+       values ($1, $2, $3, $4, $5::date, $6, $7, 'tuition', $8, $9, $10, $11, $5::date + time '18:00')`,
       [over.location || 'waunakee', kid.gymdesk, kid.member, `ref-${++made}`, on, cents, over.status || 'paid', over.total ?? null, over.fee ?? null, over.tax ?? null, over.refunded ?? null],
     ),
     deskPaid: (family: string, on: string, cents: number, over: Record<string, unknown> = {}) => recordGatewayPayment(pool as any, {

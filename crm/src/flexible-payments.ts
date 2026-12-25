@@ -43,7 +43,7 @@ import {
   type FamilyMethod, type WalletActor, type WalletDeps, type WalletEnv,
 } from './payment-method-service.ts';
 import { savedMethodLabel } from './pos-method.ts';
-import { fillMissingCardDetails, loadAcceptPublicConfig, vaultMemberPaymentMethod } from './staff-payment-vault.ts';
+import { fillMissingCardDetails, loadAcceptPublicConfig, onFileNote, vaultMemberPaymentMethod } from './staff-payment-vault.ts';
 
 export type FlexiblePaymentsEnv = WalletEnv & {
   CARD_ON_FILE_ENABLED?: string;
@@ -251,7 +251,8 @@ export async function handlePaymentMethods(input: {
 
     if (!enabled) return off;
 
-    const { setAsDefault, message } = defaultForNew(await familyMethods(pool, member.family_id, member.location_id), makeDefault);
+    const before = await familyMethods(pool, member.family_id, member.location_id);
+    const { setAsDefault, message } = defaultForNew(before, makeDefault);
     const saved = await vaultMemberPaymentMethod({
       pool,
       env: input.env,
@@ -265,7 +266,8 @@ export async function handlePaymentMethods(input: {
       gatewayDeps: input.gatewayDeps,
     });
     const label = savedMethodLabel(saved.brand, saved.last4, saved.methodType);
-    await recordAdded(pool, input.env, viewing(member), { id: saved.profileId, label }, deps);
+    await recordAdded(pool, input.env, viewing(member), { id: saved.profileId, label }, deps, saved.dateSaved);
+    const wasDefault = before.some(m => m.id === saved.profileId && m.isDefault);
     return {
       status: 201,
       body: {
@@ -275,7 +277,9 @@ export async function handlePaymentMethods(input: {
           methodType: saved.methodType, isDefault: saved.isDefault,
         },
         alreadySaved: saved.alreadySaved,
-        message,
+        // The page opens Edit on this card, so staff can enter the new date.
+        needsDate: saved.stillExpired ? saved.profileId : null,
+        message: [onFileNote(saved), saved.stillExpired || wasDefault ? null : message].filter(Boolean).join(' ') || null,
         enabled: true as const,
         persisted: true as const,
         charged: false as const,

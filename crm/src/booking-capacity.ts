@@ -172,7 +172,7 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
         throw new CrmError(403, 'no_location_access', 'That membership is not valid at this school.');
       }
       const sessionOn = chicagoToday(new Date(session.rows[0].starts_at));
-      const frozen = await membershipFrozenOn(client, memberId, sessionOn);
+      const frozen = await membershipFrozenOn(client, memberId, sessionOn, school);
       const staffVisit = platformRoleOf(actor) !== 'family';
       if (holdBlocksVisit(frozen, staffVisit && staffOverrideRequested(body))) {
         throw new CrmError(409, 'membership_frozen', 'That membership is on hold and cannot book a class.');

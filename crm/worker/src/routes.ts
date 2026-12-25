@@ -6,6 +6,7 @@ import type pg from 'pg';
 import { verifyToken, assertAdmin, assertStaff, assertFinance, canSeeLocation, type Actor } from '../../src/auth.ts';
 import { assertRouteAccess } from '../../src/staff-access.ts';
 import { dispatchViewAs, startViewAs, viewAsToken } from '../../src/view-as.ts';
+import { handleFamilyHolds, handleStaffFamilyHolds, isFamilyHoldPath, isStaffFamilyHoldPath } from '../../src/family-holds.ts';
 import { handleMemberPaymentMethods, isMemberPaymentMethodsPath } from '../../src/member-payment-methods.ts';
 import { actorViewingAsFamily, viewAsFamilyDecision } from '../../src/parked-access.ts';
 import { familyHouseholdActor } from '../../src/parent-identity.ts';
@@ -60,6 +61,7 @@ import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
 import { handleStaffMessages, isStaffMessagePath } from '../../src/staff-messages.ts';
 import { handleFamilyContacts, handleStaffContacts, isFamilyContactPath, isStaffContactPath } from '../../src/family-contacts.ts';
 import { handleGuardianEdit, isGuardianEditPath } from '../../src/guardian-edit.ts';
+import { handleMyReceipts, handleStaffReceipts, isMyReceiptsPath, isStaffReceiptsPath } from '../../src/tuition-receipts.ts';
 import { handleDesk } from '../../src/desk.ts';
 import { handleProductivity } from '../../src/productivity.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
@@ -68,11 +70,12 @@ import { bookClassSeat, cancelClassSeat, isBookingPath } from '../../src/booking
 import { isAccountAdjustmentPath, isOldRefundPath, postAccountAdjustment, refuseOldRefund } from '../../src/refunds.ts';
 import { handleOneOffCharge, isOneOffChargePath } from '../../src/one-off-charge.ts';
 import { handleChargesToCheck, isChargesToCheckPath } from '../../src/charges-to-check.ts';
-import { handleReceiptSettings, isReceiptSettingsPath } from '../../src/sale-receipt.ts';
+import { handlePaymentReceipt, isPaymentReceiptPath } from '../../src/sale-receipt.ts';
 import { assertStaffFamilyScope, canSeeStatements } from '../../src/family-scope.ts';
 import { followUpDepsFromEnv } from '../../src/payment-followup.ts';
 import { handleFailedPayments, isFailedPaymentsPath } from '../../src/failed-payments.ts';
 import { handlePaymentRefund, isPaymentRefundPath } from '../../src/payment-refund.ts';
+import { handleGymdeskHistory, isGymdeskHistoryPath } from '../../src/gymdesk-history-report.ts';
 import { handleTransactions, isTransactionsPath } from '../../src/transactions.ts';
 import { handlePlanPayments, isPlanPaymentPath } from '../../src/plan-payments.ts';
 import { handlePaymentTasks, isPaymentTasksPath } from '../../src/payment-tasks.ts';
@@ -1227,6 +1230,10 @@ export async function dispatchCrm(input: {
     if (isGuardianEditPath(method, parts)) {
       return await handleGuardianEdit({ parts, actor, body: await readJson(), pool: pool as unknown as SqlPool });
     }
+    // Whether a parent gets an email each time tuition is paid. Off until a parent asks. Sends nothing.
+    if (isStaffReceiptsPath(method, parts)) {
+      return await handleStaffReceipts({ parts, actor, body: await readJson(), pool: pool as unknown as SqlPool });
+    }
     // Extra phones and emails for a family, such as a parent in another home. Saves
     // contact details only. It sends nothing and grants no sign-in.
     if (isStaffContactPath(method, parts) || isFamilyContactPath(method, parts)) {
@@ -1565,6 +1572,9 @@ export async function dispatchCrm(input: {
     if (isTransactionsPath(method, parts)) {
       return await handleTransactions({ actor, search: url.searchParams, db: pool as unknown as Queryable, env });
     }
+    if (isGymdeskHistoryPath(method, parts)) {
+      return await handleGymdeskHistory({ actor, search: url.searchParams, db: pool as unknown as Queryable });
+    }
     if (isPaymentTasksPath(method, parts)) {
       return await handlePaymentTasks({ method, parts, actor, db: pool as unknown as Queryable });
     }
@@ -1588,11 +1598,12 @@ export async function dispatchCrm(input: {
     // Card charges and refunds with no clear answer, for staff to look up. Nothing here charges a card.
     if (isChargesToCheckPath(method, parts)) {
       return await handleChargesToCheck({
-        method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool,
+        method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,
       });
     }
-    if (isReceiptSettingsPath(method, parts)) {
-      return await handleReceiptSettings({ method, actor, body: method === 'GET' ? {} : await readJson(), db: pool as unknown as Queryable, env });
+    // Staff email the receipt of a payment the CRM took, however old.
+    if (isPaymentReceiptPath(method, parts)) {
+      return await handlePaymentReceipt({ paymentRef: parts[3], actor, body: await readJson(), db: pool as unknown as Queryable, followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) });
     }
     // Per-school billing pause. Finance-only. Sets billing_paused and nothing
     // else: it cannot turn on live Authorize.net or the global charge flag.
@@ -2562,6 +2573,19 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+      });
+    }
+    if (isMyReceiptsPath(method, parts)) {
+      return await handleMyReceipts({ method, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });
+    }
+    // A family places its own hold (family-holds). Off at each school until staff turn it on in
+    // Settings. Moves the next payment; never charges. No family route cancels a membership.
+    if (isFamilyHoldPath(method, parts)) {
+      return await handleFamilyHolds({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });
+    }
+    if (isStaffFamilyHoldPath(method, parts)) {
+      return await handleStaffFamilyHolds({
+        method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool,
       });
     }
     if (parts[0] === 'v1' && parts[1] === 'me' && parts[2] === 'billing') {

@@ -17,7 +17,6 @@ export const WRITES: WriteRoute[] = [
   ['manager', 'POST', '/v1/billing/charges', school],
   ['manager', 'POST', `/v1/billing/payments/${ID}/refund`, { amountCents: 100, reason: 'Test', idempotencyKey: 'refund-0000000000000001', confirm: true }],
   ['desk', 'POST', `/v1/billing/charges-to-check/${ID}`, {}],
-  ['manager', 'PUT', '/v1/billing/receipt-settings', { ...school, enabled: false }],
   ['owner', 'PUT', '/v1/billing/controls', {}],
   ['owner', 'POST', '/v1/billing/school-gates', { ...school, paused: false }],
   ['manager', 'POST', '/v1/billing/school-gates', { ...school, paused: true }],

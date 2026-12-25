@@ -39,7 +39,7 @@ test('live desk paths cover today, events, leads, and sessions', () => {
 test('today totals come from CRM tables and stay zero when history is empty', async () => {
   const { db, seen } = pool((sql) => {
     if (sql.includes('from memberships') && sql.includes('headcount')) return [{ headcount: 12 }];
-    if (sql.includes('from imported_payments') && sql.includes('sum(')) {
+    if (sql.includes('from imported_payments') && !sql.includes('from imported_pro_shop_sales') && sql.includes('sum(')) {
       if (!sql.includes("= 'paid'")) throw new Error('revenue must count paid rows only');
       return [{ cents: 4500 }];
     }
@@ -77,7 +77,7 @@ test('today totals come from CRM tables and stay zero when history is empty', as
 test('today revenue adds paid pro shop sales to what GymDesk payments really took', async () => {
   const { db, seen } = pool((sql) => {
     if (sql.includes('from memberships') && sql.includes('headcount')) return [{ headcount: 12 }];
-    if (sql.includes('from imported_payments') && sql.includes('sum(')) {
+    if (sql.includes('from imported_payments') && !sql.includes('from imported_pro_shop_sales') && sql.includes('sum(')) {
       if (!sql.includes("= 'paid'")) throw new Error('payments must be paid');
       if (!sql.includes("not like '%referral%'")) throw new Error('referral rewards must stay out');
       if (!sql.includes("not like '%skip%'")) throw new Error('skipped invoices must stay out');
@@ -90,7 +90,8 @@ test('today revenue adds paid pro shop sales to what GymDesk payments really too
     if (sql.includes('from imported_pro_shop_sales') && sql.includes('sum(amount_cents)')) {
       if (!sql.includes("= 'paid'")) throw new Error('pro shop must be paid');
       if (!sql.includes('sold_on')) throw new Error('pro shop uses sold_on');
-      if (sql.includes('total_cents')) throw new Error('pro shop uses amount_cents, not total_cents');
+      if (!sql.includes('s.amount_cents, s.status from imported_pro_shop_sales s where s.replaced_by_order_id is null')) throw new Error('an older shop row uses amount_cents, and only until a full order replaces it');
+      if (!sql.includes('from imported_shop_orders')) throw new Error('full shop orders must count');
       if (sql.includes('group by')) return [{ month: '2026-12', cents: 1200 }];
       return [{ cents: 1200 }];
     }

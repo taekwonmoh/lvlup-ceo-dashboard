@@ -191,8 +191,8 @@ test('every write on every route is refused before any route runs, and so is eve
   const expected = [
     '/v1/classes', '/v1/events', '/v1/families/:id', '/v1/family/contacts', '/v1/family/events', '/v1/family/events/:id/roster',
     '/v1/family/private-lessons', '/v1/family/reservations', '/v1/family/schedule', '/v1/family/schedule/:id/roster', '/v1/health', '/v1/me',
-    '/v1/me/billing', '/v1/me/members/:id/avatar', '/v1/me/members/:id/journey', '/v1/me/payment-methods', '/v1/me/photo-consent', '/v1/me/photos',
-    '/v1/me/photos/file', '/v1/me/referral', '/v1/members', '/v1/members/:id', '/v1/members/:id/black-belt', '/v1/members/:id/rank', '/v1/members/:id/resources',
+    '/v1/me/billing', '/v1/me/holds', '/v1/me/members/:id/avatar', '/v1/me/members/:id/journey', '/v1/me/payment-methods', '/v1/me/photo-consent', '/v1/me/photos',
+    '/v1/me/photos/file', '/v1/me/receipts', '/v1/me/referral', '/v1/members', '/v1/members/:id', '/v1/members/:id/black-belt', '/v1/members/:id/rank', '/v1/members/:id/resources',
     '/v1/pro-shop/items', '/v1/rank-progress', '/v1/referrals/invites', '/v1/shop/catalog',
   ];
   const extra = allowed.map(shape).filter(path => !expected.includes(path) && !/^\/v1\/(members|families)\/[a-z-]+$/.test(path));
@@ -215,7 +215,7 @@ test('opening every page of the view writes nothing at all', async () => {
   const beforeAll = await snapshot();
   const broken: string[] = [];
   for (const path of [
-    '/v1/me', '/v1/me/billing', '/v1/me/payment-methods', '/v1/me/referral', '/v1/me/photos', '/v1/me/photo-consent',
+    '/v1/me', '/v1/me/billing', '/v1/me/holds', '/v1/me/payment-methods', '/v1/me/receipts', '/v1/me/referral', '/v1/me/photos', '/v1/me/photo-consent',
     `/v1/me/members/${id}/avatar`, `/v1/me/members/${id}/journey`, '/v1/members', `/v1/members/${id}`, `/v1/members/${id}/rank`,
     `/v1/members/${id}/resources`, `/v1/members/${id}/black-belt`, `/v1/families/${f.id}`, '/v1/family/schedule', '/v1/family/reservations',
     '/v1/family/events', '/v1/family/private-lessons', '/v1/family/contacts', '/v1/referrals/invites', '/v1/events', '/v1/pro-shop/items', '/v1/shop/catalog',

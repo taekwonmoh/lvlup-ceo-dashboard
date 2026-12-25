@@ -3,7 +3,8 @@
  *
  * Flags (each default off; anything other than "1" is off):
  *   PAYMENT_RECEIPTS_ENABLED        receipt email after a successful charge or a refund
- *   PAYMENT_DECLINE_NOTICES_ENABLED email on the first decline and the final decline
+ *   PAYMENT_DECLINE_NOTICES_ENABLED email when a payment is declined. Automatic tuition: every try
+ *                                   (tuition-notices.ts). Anything else: the first and the final one
  *   PAYMENT_DECLINE_SMS_ENABLED     the same notices by text, only when this flag is also on
  *   PAYMENT_DUNNING_ENABLED         staff task for the member's school
  *
@@ -13,9 +14,8 @@
  *
  * Opt-out. These are transactional account messages. A marketing opt-out
  * (email opt-in unchecked, SMS marketing opt-in unchecked) does not block a
- * receipt or a decline notice. A hard suppression does: a global do-not-contact
- * flag, or a row in message_suppressions (including SMS STOP). That choice
- * matches the existing transactional choke point in email-send.ts.
+ * receipt or a decline notice. accountEmailDeps() below holds an email back only for
+ * an address that bounced, and a text for an SMS STOP.
  *
  * Idempotent on the gateway transaction id (receipts and refund receipts) or
  * on invoice + attempt (decline notices). A retry of the same charge does not
@@ -30,6 +30,7 @@ import { resendSender } from './email-resend.ts';
 import { twilioSender } from './sms-twilio.ts';
 import type { Queryable } from './payment-link.ts';
 import {
+  dbTransactionalStore,
   sendReceipt,
   sendPaymentFailed,
   type TransactionalDeps,
@@ -37,7 +38,9 @@ import {
   type Recipient,
   type Brand,
   type ReceiptItem,
+  type TuitionWords,
 } from './transactional.ts';
+import { schoolPhone, schoolSender } from './school-senders.ts';
 import { retryScheduleFromEnv, type RetrySchedule } from './dunning-config.ts';
 
 export type FollowUpEnv = {
@@ -122,16 +125,30 @@ export type PaymentEvent = {
   attempt?: number | null;
   /** True on the decline that ends the schedule. */
   final?: boolean;
-  /** 'first' or 'final' from the schedule. Other values do not email. */
-  notice?: 'first' | 'final' | 'none' | null;
+  /** 'first' or 'final' from the schedule, 'always' for automatic tuition. Other values do not email. */
+  notice?: 'first' | 'final' | 'always' | 'none' | null;
+  /** What makes this notice different from every other one. Invoice and attempt when empty. */
+  noticeKey?: string;
+  /** The day the next try is planned, when there is one. */
+  retryOn?: string | null;
+  /** The bank sent a payment made on `on` back on this day. */
+  returnedOn?: string | null;
+  /** Nothing was tried: the saved card has expired. `on` is the day the bill was due. */
+  expired?: boolean;
+  /** The school adds a card fee, and `amountCents` is without it. */
+  beforeCardFee?: boolean;
+  /** Automatic tuition: whose it is, who reads the email, and "the Visa ending in 4242". */
+  tuition?: TuitionWords;
   updateCardToken?: string | null;
   phone?: string | null;
   /** An itemized receipt. Item amounts are before tax and fee. */
   items?: ReceiptItem[];
   taxCents?: number;
   feeCents?: number;
-  /** "Cash" or "Check" when no card was used. */
+  /** "Cash", "Check", or "Visa ending in 4242". */
   paidBy?: string | null;
+  /** What went back on the sale since, on a copy sent later. */
+  givenBackCents?: number;
 };
 
 export type ActivityEntry = {
@@ -166,6 +183,27 @@ export type FollowUpResult = {
   task: boolean;
 };
 
+/** Receipt emails can go out: the Worker's receipt switch and its email switch are both on. */
+export const receiptEmailsSending = (deps: FollowUpDeps | undefined): boolean =>
+  paymentReceiptsEnabled(deps?.env) && deps?.env?.EMAIL_DELIVERY_ENABLED === '1';
+
+/**
+ * For the emails about a family's own payments. Each one is written down, so asking twice sends
+ * once. An unsubscribe is about marketing and does not stop them. An address that bounced
+ * does, and so does a STOP for a text.
+ */
+export function accountEmailDeps(deps: FollowUpDeps, db: Queryable): FollowUpDeps {
+  return {
+    ...deps,
+    store: deps.store || dbTransactionalStore(db),
+    checkSuppressed: async (channel, address) => {
+      const row = (await db.query(`select reason from message_suppressions where channel = $1 and address = $2`,
+        [channel, channel === 'email' ? address.trim().toLowerCase() : address])).rows[0];
+      return !!row && (channel === 'sms' || row.reason === 'bounced');
+    },
+  };
+}
+
 function disabled(kind: 'receipt' | 'payment_failed'): TransactionalOutcome {
   return { kind, status: 'disabled', channel: null, reason: 'flag_off', providerMessageId: null };
 }
@@ -182,6 +220,7 @@ function activitySummary(event: PaymentEvent, kind: ActivityEntry['kind']): stri
   const school = schoolName(event.locationId);
   const amount = money(event.amountCents);
   const what = String(event.purpose || 'Payment').slice(0, 80);
+  if (event.outcome === 'voided') return `Email that a ${amount} charge (${what}) at ${school} was canceled before it settled.`;
   if (kind === 'refund_receipt') return `Refund receipt for ${amount} (${what}) at ${school}.`;
   if (kind === 'payment_failed') return `Payment notice for ${amount} (${what}) at ${school}.`;
   return `Receipt for ${amount} (${what}) at ${school}.`;
@@ -211,6 +250,7 @@ function payerOf(event: PaymentEvent, channel: 'email' | 'sms'): Recipient {
 function shouldEmailDecline(event: PaymentEvent, schedule: RetrySchedule): boolean {
   if (event.notice === 'first') return schedule.noticeFirst;
   if (event.notice === 'final') return schedule.noticeFinal;
+  if (event.notice === 'always') return true;
   if (event.notice === 'none') return false;
   const attempt = event.attempt == null ? 1 : Number(event.attempt);
   if (attempt <= 1) return schedule.noticeFirst;
@@ -233,6 +273,7 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
   const env = deps.env;
   const brand = brandForLocation(event.locationId);
   const locationName = schoolName(event.locationId);
+  const fullName = schoolSender(event.locationId)?.name || locationName;
 
   try {
     if (event.outcome === 'charged' || event.outcome === 'refunded' || event.outcome === 'voided') {
@@ -242,7 +283,7 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
       }
       const refund = event.outcome !== 'charged';
       const key = refund
-        ? `refund:${event.transactionId || event.receiptKey || event.invoiceNumber}:${event.amountCents}`
+        ? `refund:${event.receiptKey || event.transactionId || event.invoiceNumber}:${event.amountCents}`
         : String(event.receiptKey || event.transactionId || event.invoiceNumber);
       out.receipt = await sendReceipt(deps, {
         payer: payerOf(event, 'email'),
@@ -251,7 +292,8 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
         charge: {
           brand,
           locationId: event.locationId,
-          locationName,
+          locationName: fullName,
+          schoolPhone: schoolPhone(event.locationId),
           amountCents: event.amountCents,
           on: event.on,
           invoiceNumber: event.invoiceNumber,
@@ -261,10 +303,13 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
           purpose: event.purpose,
           logoUrl: receiptLogoUrl(brand, env),
           refund,
+          canceled: event.outcome === 'voided',
           items: event.items,
           taxCents: event.taxCents,
           feeCents: event.feeCents,
           paidBy: event.paidBy,
+          givenBackCents: event.givenBackCents,
+          ...(event.tuition ? { tuition: event.tuition, membersUrl: memberCardUpdateUrl(env) } : {}),
         },
       });
       if (out.receipt.status === 'sent' || out.receipt.status === 'duplicate') {
@@ -275,7 +320,7 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
 
     if (event.outcome !== 'failed') return out;
 
-    if (staffDunningTasksEnabled(env) && deps.createStaffTask) {
+    if (staffDunningTasksEnabled(env) && deps.createStaffTask && !event.expired) {
       const who = locationName;
       await deps.createStaffTask({
         locationId: event.locationId,
@@ -293,47 +338,34 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
       out.declineEmail = disabled('payment_failed');
     } else {
       const attempt = event.attempt == null ? 1 : Number(event.attempt);
-      const updateCardUrl = memberCardUpdateUrl(env, event.updateCardToken);
-      out.declineEmail = await sendPaymentFailed(deps, {
-        payer: payerOf(event, 'email'),
-        channels: ['email'],
-        payment: {
-          brand,
-          locationId: event.locationId,
-          locationName,
-          invoiceNumber: event.invoiceNumber,
-          amountCents: event.amountCents,
-          on: event.on,
-          attempt,
-          updateCardUrl,
-          final: event.notice === 'final' || event.final === true,
-        },
-      });
+      const noticeKey = event.noticeKey || `${event.invoiceNumber}:${attempt}`;
+      const payment = {
+        brand,
+        locationId: event.locationId,
+        locationName: fullName,
+        schoolPhone: schoolPhone(event.locationId),
+        invoiceNumber: event.invoiceNumber,
+        amountCents: event.amountCents,
+        on: event.on,
+        attempt,
+        updateCardUrl: memberCardUpdateUrl(env, event.updateCardToken),
+        retryOn: event.retryOn,
+        returnedOn: event.returnedOn,
+        expired: event.expired,
+        beforeCardFee: event.beforeCardFee,
+        tuition: event.tuition,
+      };
+      out.declineEmail = await sendPaymentFailed(deps, { payer: payerOf(event, 'email'), channels: ['email'], idempotencyKey: noticeKey, payment });
       if (out.declineEmail.status === 'sent' || out.declineEmail.status === 'duplicate') {
         out.activity = await logActivity(
           deps,
           event,
           'payment_failed',
-          `${event.invoiceNumber}:${attempt}`,
+          noticeKey,
         );
       }
       if (paymentDeclineSmsEnabled(env) && event.phone) {
-        out.declineSms = await sendPaymentFailed(deps, {
-          payer: payerOf(event, 'sms'),
-          channels: ['sms'],
-          idempotencyKey: `${event.invoiceNumber}:${attempt}:sms`,
-          payment: {
-            brand,
-            locationId: event.locationId,
-            locationName,
-            invoiceNumber: event.invoiceNumber,
-            amountCents: event.amountCents,
-            on: event.on,
-            attempt,
-            updateCardUrl,
-            final: event.notice === 'final' || event.final === true,
-          },
-        });
+        out.declineSms = await sendPaymentFailed(deps, { payer: payerOf(event, 'sms'), channels: ['sms'], idempotencyKey: `${noticeKey}:sms`, payment });
       }
     }
   } catch {
@@ -381,6 +413,7 @@ export async function followUpCollectResult(
       amountCents: event.amountCents ?? result.priced?.totalCents ?? 0,
       transactionId: result.transactionId ?? null,
       notice: !failed ? null : result.needsStaff ? 'final' : 'first',
+      retryOn: result.retryOn,
       final: result.needsStaff === true,
       attempt: result.needsStaff ? 99 : 1,
     });

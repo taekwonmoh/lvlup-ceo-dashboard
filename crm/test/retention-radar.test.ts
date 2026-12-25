@@ -264,6 +264,11 @@ test('queue, notes, snooze, dismiss, gated send, and check-in clear', async () =
   const notes = await pool.query(`select body from member_notes where member_id = $1`, [quiet]);
   assert.match(String(notes.rows[0].body), /Retention outreach/);
 
+  // Written down at 7:30 in the evening, which is already the next day in UTC.
+  await pool.query(`update retention_radar_outreach set created_at = ($2::date + time '19:30') at time zone 'America/Chicago' where member_id = $1`, [quiet, addDays(asOf, -1)]);
+  const evening = (await api('GET', '/v1/retention-radar?asOf=' + asOf, admin)).json.rows.find((row: { memberId: string }) => row.memberId === quiet);
+  assert.equal(evening.lastOutreachOn, addDays(asOf, -1));
+
   const snooze = await api('POST', `/v1/retention-radar/members/${warn}/snooze`, admin, { days: 7, reason: 'Family vacation' });
   assert.equal(snooze.status, 200);
   const afterSnooze = await api('GET', '/v1/retention-radar?asOf=' + asOf + '&bucket=snoozed', admin);

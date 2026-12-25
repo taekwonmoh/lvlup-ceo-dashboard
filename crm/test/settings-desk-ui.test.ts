@@ -16,7 +16,7 @@ const body = () => ({
   sections: {
     info: { values: { name: '1 "Main" <St>' }, saved: true, version: 'i1' },
     booking: structuredClone(booking),
-    payments: { values: { shopTaxMilli: 5500, passFee: true, cardBps: 290, cardFixedCents: 0, bankBps: 80, bankFixedCents: 0, receipts: true }, saved: false, version: 'p1', limits: {}, ownerOnly: [], example: { tuitionCents: 10000, cardFeeCents: 290, bankFeeCents: 80 } },
+    payments: { values: { shopTaxMilli: 5500, passFee: true, cardBps: 290, cardFixedCents: 0, bankBps: 80, bankFixedCents: 0 }, saved: false, version: 'p1', limits: {}, ownerOnly: [], example: { tuitionCents: 10000, cardFeeCents: 290, bankFeeCents: 80 } },
     memberships: { values: { cancelNoticeDays: 30, holdMaxDays: null, holdsPerYear: null }, saved: false, version: 'm1' },
     checkin: { values: { minutesBefore: 30, minutesAfter: 15, distanceM: 150 }, saved: false, version: 'c1', distanceWorks: false },
     messages: { values: { reviewLink: null }, saved: false, version: 'g1', emailFrom: 'hello@example.test', replyTo: null },
@@ -170,7 +170,6 @@ test('money settings are not shown to a login without them, and fees are locked 
   await lead.settle();
   await lead.go('payments');
   assert.match(lead.html(), /id="set-payments-shopTaxMilli"[^>]*disabled/);
-  assert.doesNotMatch(lead.html().match(/id="set-payments-receipts"[^>]*>/)![0], /disabled/);
 });
 
 test('Settings keeps the hold and cancel rules and sends prices to the Memberships page', async () => {
@@ -269,4 +268,46 @@ test('old settings links open the matching page, and history reads in plain word
   await desk.go('history');
   assert.match(desk.html(), /Sales tax on shop sales: 5\.5% → <b>5%<\/b>/);
   assert.match(desk.html(), /Families pay the fee: off → <b>on<\/b>/);
+});
+
+test('holds families place: off, with its numbers hidden, until the switch is on', async () => {
+  const mine = body();
+  mine.sections.memberships.values = { ...mine.sections.memberships.values, familyHolds: false, familyHoldMinMonths: 1, familyHoldMaxDays: 70, familyHoldNoticeDays: 7, familyHoldsPerYear: 1, familyEmail: null };
+  mine.sections.memberships.familyEmailNow = null;
+  const desk = boot('#settings', { load: () => ok(mine) });
+  await desk.settle();
+  await desk.go('memberships');
+  assert.match(desk.html(), /Families can place their own hold/);
+  assert.doesNotMatch(desk.html(), /Longest hold for families/);
+  assert.match(desk.html(), /Not filled in, so families are told to ask the front desk for it/);
+  desk.set('memberships', 'familyHolds', true);
+  assert.match(desk.html(), /Longest hold for families, in days/);
+  desk.set('memberships', 'familyEmail', 'school@example.test');
+  desk.set('memberships', 'familyHoldNoticeDays', '10');
+  await desk.save('memberships');
+  const last = desk.sent.at(-1)!;
+  assert.deepEqual(last.body.changes, { familyHolds: true, familyHoldNoticeDays: 10, familyEmail: 'school@example.test' });
+});
+
+test('payment settings say how receipts work, with no switch to set', async () => {
+  const desk = boot('#settings');
+  await desk.settle();
+  await desk.go('payments');
+  const html = desk.html();
+  assert.match(html, /One-time purchases always email a receipt/);
+  assert.match(html, /Monthly tuition receipts go only to parents who turn them on/);
+  assert.match(html, /A declined tuition payment always emails the family/);
+  assert.doesNotMatch(html, /data-key="receipts"|not being sent from the CRM yet/);
+});
+
+test('Go Ninja: the staff rules are there, and nothing for families to turn on', async () => {
+  const mine = body();
+  mine.sections.memberships = { ...mine.sections.memberships, goNinja: true, values: { ...mine.sections.memberships.values, familyHolds: false, familyEmail: null } } as any;
+  const desk = boot('#settings', { load: () => ok(mine) });
+  await desk.settle();
+  await desk.go('memberships');
+  assert.match(desk.html(), /Days of notice to cancel a membership/);
+  assert.match(desk.html(), /Longest hold, in days/);
+  assert.match(desk.html(), /Go Ninja classes are sold by the session/);
+  assert.doesNotMatch(desk.html(), /set-memberships-family|Families can|Holds families place|testing cycle/);
 });

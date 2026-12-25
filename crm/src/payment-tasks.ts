@@ -16,7 +16,7 @@ import { platformRoleOf } from './scope.ts';
 import { assertSwitch } from './staff-access.ts';
 
 export type PaymentTask = {
-  /** The same key is never added twice, even after it is closed. */
+  /** The same key is never added twice, even after somebody closed it. */
   key: string;
   locationId: string;
   memberId: string | null;
@@ -26,14 +26,48 @@ export type PaymentTask = {
   body: string;
 };
 
-/** False when this task was already added. */
+const BY_ITSELF = 'system:solved';
+
+/** False when this task was already added. One that closed by itself opens again. */
 export async function addPaymentTask(db: Queryable, task: PaymentTask): Promise<boolean> {
   const saved = await db.query(
     `insert into billing_staff_tasks (location_id, member_id, payment_ref, invoice_number, title, body, idempotency_key)
-     values ($1, $2, $3, $4, $5, $6, $7) on conflict (idempotency_key) do nothing`,
+     values ($1, $2, $3, $4, $5, $6, $7)
+     on conflict (idempotency_key) do update set status = 'open', title = excluded.title, body = excluded.body, created_at = now(), done_by = null, done_at = null
+       where billing_staff_tasks.status = 'done' and billing_staff_tasks.done_by = '${BY_ITSELF}'`,
     [task.locationId, task.memberId, task.paymentRef ?? null, task.invoiceNumber ?? '', task.title, task.body, task.key],
   );
   return !!saved.rowCount;
+}
+
+/** What these tasks asked for has happened, so nobody has to do it. `which` is SQL written here, never by a person. */
+export async function closePaymentTasks(db: Pick<Queryable, 'query'>, which: string, values: unknown[] = []): Promise<void> {
+  await db.query(`update billing_staff_tasks t set status = 'done', done_by = '${BY_ITSELF}', done_at = now() where t.status = 'open' and ${which}`, values);
+}
+
+export const closePaymentTask = (db: Pick<Queryable, 'query'>, key: string): Promise<void> => closePaymentTasks(db, 'idempotency_key = $1', [key]);
+
+/** A card was tried for this bill, so "still expired" and "not charged" are not true any more. The decline has its own words. */
+export const closeCardTasks = (db: Pick<Queryable, 'query'>, invoiceNumber: string): Promise<void> =>
+  closePaymentTasks(db, 'idempotency_key = any($1::text[])', [[`new-card-waiting:${invoiceNumber}`, `card-still-expired:${invoiceNumber}`]]);
+
+/** A tuition bill was charged, paid, or closed, so nobody has to ask that family for a card or tell them about it. */
+export const closeBillTasks = (db: Pick<Queryable, 'query'>, invoiceNumber: string): Promise<void> =>
+  closePaymentTasks(db, 'idempotency_key = any($1::text[])', [[`no-saved-card:${invoiceNumber}`, `family-not-told:${invoiceNumber}`, `new-card-waiting:${invoiceNumber}`, `card-still-expired:${invoiceNumber}`]]);
+
+/**
+ * The same for every bill that ended some other way: an answer from Authorize.net, a plan that was
+ * stopped, or a hold or a skipped payment that moved the bill date on. A bill still owed keeps its task.
+ */
+export async function closeDoneBillTasks(db: Pick<Queryable, 'query'>): Promise<void> {
+  // recurringInvoiceNumber in billing-plan.ts: the end of the schedule's id, and the bill's day.
+  const of = (id: string) => `'r' || right(replace(${id}::text, '-', ''), 12)`;
+  const bill = `from recurring_billing_items i where ${of('i.schedule_id')} || to_char(i.bill_date, 'YYMMDD') = t.invoice_number`;
+  await closePaymentTasks(db, `split_part(t.idempotency_key, ':', 1) in ('no-saved-card', 'family-not-told', 'new-card-waiting', 'card-still-expired')
+    and (exists (select 1 ${bill} and (i.status in ('charged', 'settled', 'waived') or (i.status = 'skipped' and not i.needs_staff)))
+      or (not exists (select 1 ${bill})
+          and exists (select 1 from imported_billing_schedules s where ${of('s.id')} = left(t.invoice_number, 13)
+                        and (s.schedule_status = 'cancelled' or to_char(coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on), 'YYMMDD') > right(t.invoice_number, 6)))))`);
 }
 
 export function isPaymentTasksPath(method: string, parts: string[]): boolean {

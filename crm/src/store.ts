@@ -2,6 +2,8 @@ import type pg from 'pg';
 import { matchCimProfiles, locationIdFromName, type CimProfile, type LeadRow, type MemberRow } from './gymdesk.ts';
 import { completionsFromFirebase, type FirebaseTaskExport, type TaskDef } from './tasks.ts';
 import { punchesFromFirebase, shiftsFromFirebase, timeOffFromFirebase, type ScheduleExport } from './schedule.ts';
+import { chicagoToday } from './dates.ts';
+import { familyHoldsNowSql } from './family-hold-now.ts';
 import type { PromoCode } from './pricing.ts';
 import { cadenceForPlan, parseBillingFrequency } from './billing.ts';
 
@@ -109,6 +111,12 @@ export async function importMembers(pool: pg.Pool, members: MemberRow[], profile
   }
 }
 
+/**
+ * SQL: of two plans that started the same day, the one that is billed comes first, and after that the
+ * order is always the same. Without it the list and the profile could each show another one.
+ */
+export const BILLED_FIRST = `not exists (select 1 from imported_billing_schedules bs where bs.membership_id = ms.id and bs.schedule_status = 'active'), ms.id`;
+
 const MEMBER_LIST_SQL = `
   select distinct on (m.id)
          m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status,
@@ -130,19 +138,17 @@ const MEMBER_LIST_SQL = `
 `;
 
 export async function listMembers(pool: pg.Pool, locationId?: string) {
-  const params: string[] = [];
-  let where = '';
-  if (locationId) { params.push(locationId); where = 'where m.location_id = $1'; }
   const res = await pool.query(
-    `select * from (
+    // The same word as on the profile: a hold the family placed counts from its first day to its last.
+    `select roster.*, case when roster.status::text = 'active' and away.member_id is not null then 'hold' else roster.status::text end as status from (
        ${MEMBER_LIST_SQL}
-       ${where}
+       where ($1::text is null or m.location_id = $1)
        order by m.id,
                 case ms.status when 'active' then 0 when 'past_due' then 1 when 'hold' then 2 else 3 end,
-                ms.started_on desc nulls last
-     ) roster
+                ms.started_on desc nulls last, ${BILLED_FIRST}
+     ) roster left join ${familyHoldsNowSql('$2::date')} away on away.member_id = roster.id
      order by last_name, first_name`,
-    params);
+    [locationId || null, chicagoToday()]);
   return res.rows;
 }
 
@@ -152,7 +158,7 @@ export async function getMember(pool: pg.Pool, id: string) {
      where m.id = $1
      order by m.id,
               case ms.status when 'active' then 0 when 'past_due' then 1 when 'hold' then 2 else 3 end,
-              ms.started_on desc nulls last
+              ms.started_on desc nulls last, ${BILLED_FIRST}
      limit 1`,
     [id]);
   return res.rows[0] || null;

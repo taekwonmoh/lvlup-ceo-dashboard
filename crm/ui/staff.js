@@ -1088,7 +1088,9 @@
     if (ui.tab === 'shift') return myShift();
     if (ui.tab === 'money') {
       var mv = moneyViewNow();
-      return moneyNav() + (mv === 'run' && window.CrmBillingRun ? window.CrmBillingRun.page(moneyCtx()) : mv === 'payroll' ? payrollView() : mv === 'transactions' ? (uiLib.dataMode() === 'live' && window.CrmTransactions ? window.CrmTransactions.page(moneyCtx()) : transactionsView()) : mv === 'tax' ? (window.CrmGrowth && window.CrmGrowth.taxReportHtml ? window.CrmGrowth.taxReportHtml(studioCtx()) : money()) : money());
+      // Charges and refunds with no clear answer. Empty on a normal day, and in sample data.
+      var checks = window.CrmPaymentChecks && mv !== 'payroll' ? window.CrmPaymentChecks.chargesHtml(moneyCtx()) : '';
+      return moneyNav() + checks + (mv === 'run' && window.CrmBillingRun ? window.CrmBillingRun.page(moneyCtx()) : mv === 'payroll' ? payrollView() : mv === 'transactions' ? (uiLib.dataMode() === 'live' && window.CrmTransactions ? window.CrmTransactions.page(moneyCtx()) : transactionsView()) : mv === 'tax' ? (window.CrmGrowth && window.CrmGrowth.taxReportHtml ? window.CrmGrowth.taxReportHtml(studioCtx()) : money()) : money());
     }
     if (ui.tab === 'inbox') return inbox();
     if (ui.tab === 'pos' && window.CrmPosDesk) return window.CrmPosDesk.page(posCtx());
@@ -1287,7 +1289,7 @@
       { kind: 'page', tab: 'pos', title: 'Pro Shop', hint: 'Sell an item or another charge', hash: '#pos', pos: 'register' },
       { kind: 'page', tab: 'pos', title: 'Pro Shop orders', hint: 'Mark a pickup or something to order', hash: '#fulfillment', pos: 'fulfillment' },
       { kind: 'page', tab: 'floor', title: 'Door desk', hint: 'Who is at the door', hash: '#floor' },
-      { kind: 'page', tab: 'floor', title: 'Failed payments', hint: 'Cards that did not go through', hash: '#failed-payments', floor: '#failed-payments' },
+      { kind: 'page', tab: 'floor', title: 'Failed payments', hint: 'Declined payments, and tuition that waits for an answer', hash: '#failed-payments', floor: '#failed-payments' },
       { kind: 'page', tab: 'floor', title: 'Card rescue', hint: 'Families whose card was declined', hash: '#card-rescue', floor: '#card-rescue' },
       { kind: 'page', tab: 'inbox', title: 'Messages', hint: 'Every text and email, in and out', hash: '#messages' },
       { kind: 'page', tab: 'money', title: 'Billing', hint: 'Payments and balances', hash: '#billing' },
@@ -3360,7 +3362,9 @@
         );
       });
     }).then(function (opaqueData) {
-      return uiLib.api('/v1/payment-methods', { method: 'POST', body: { memberId: who.id, opaqueData: opaqueData, methodType: kind, setAsDefault: sheet.setAsDefault } });
+      return uiLib.api('/v1/payment-methods', { method: 'POST', body: Object.assign({ memberId: who.id, opaqueData: opaqueData, methodType: kind, setAsDefault: sheet.setAsDefault },
+        // A new card can have the old number, and then only its date changes.
+        payload.cardData ? { expMonth: Number(payload.cardData.month), expYear: Number(payload.cardData.year) } : {}) });
     }).then(function (res) {
       ui.payBusy = false;
       if (res.ok && res.body && res.body.disabled) {
@@ -3368,7 +3372,9 @@
       } else if (res.ok && res.body && res.body.method) {
         ui.pmSheet = null;
         ui.pmLoaded[who.id] = false;
-        toast('ok', 'Payment method saved.' + (res.body.message ? ' ' + res.body.message : ''));
+        if (res.body.needsDate) {
+          ui.walletSheet = { kind: 'edit', memberId: who.id, card: Object.assign({}, res.body.method, { id: res.body.needsDate }), note: res.body.message };
+        } else toast('ok', res.body.alreadySaved && res.body.message ? res.body.message : 'Payment method saved.' + (res.body.message ? ' ' + res.body.message : ''));
       } else {
         sheet.error = (res.body && res.body.error && res.body.error.message) || 'Could not save that payment method.';
       }
@@ -3391,7 +3397,7 @@
   // ---------------------------------------------------------------------------
   var MP_WALKIN = 'walkin';
   function mpForm(key) {
-    if (!ui.mpForms[key]) ui.mpForms[key] = { method: 'cash', amount: '', category: null, checkNo: '', note: '', paidOn: null, shownOn: '', locationId: null, dupes: null, status: null };
+    if (!ui.mpForms[key]) ui.mpForms[key] = { method: 'cash', amount: '', category: null, checkNo: '', note: '', once: '', paidOn: null, shownOn: '', locationId: null, dupes: null, status: null };
     return ui.mpForms[key];
   }
   function mpSchools() {
@@ -3412,6 +3418,8 @@
     if (!who) return '';
     return uiLib.school(memberSchoolId(who)).partyBrand === 'goninja' ? 'gn_classes' : 'tuition';
   }
+  /** One month follows the family's receipt choice. Tuition paid once always gets a receipt, so staff say which it is. */
+  function mpTuition(category) { return ['tuition', 'gn_classes', 'gn_after_school'].indexOf(category) >= 0; }
   function mpAmountCents(raw) {
     var text = String(raw || '').replace(/[$,\s]/g, '');
     return /^(\d+(\.\d{0,2})?|\.\d{1,2})$/.test(text) ? Math.round(parseFloat(text) * 100) : 0;
@@ -3459,6 +3467,9 @@
       '<label>Amount $<input inputmode="decimal" autocomplete="off" value="' + esc(form.amount) + '"' + attrs + 'amount"></label>' +
       '<label>Date received<input type="date" max="' + esc(today) + '" value="' + esc(form.paidOn == null ? today : form.paidOn) + '"' + attrs + 'paidOn"></label>' +
       '<label>Goes to<select' + attrs + 'category">' + catOptions + '</select></label>' +
+      (who && mpTuition(category) ? '<label>This pays for<select' + attrs + 'once"><option value="">Choose one</option>' + [['month', 'One month'], ['once', 'A year, a session, or other tuition paid once']].map(function (row) {
+        return '<option value="' + row[0] + '"' + (form.once === row[0] ? ' selected' : '') + '>' + row[1] + '</option>';
+      }).join('') + '</select></label>' : '') +
       (check ? '<label>Check #<input autocomplete="off" value="' + esc(form.checkNo) + '"' + attrs + 'checkNo"></label>' : '') +
       '</div>' +
       '<label class="mp-note">' + (who ? 'Note' : 'Who paid, and what for') + '<input maxlength="300" value="' + esc(form.note) + '"' + attrs + 'note" placeholder="Optional"></label>' +
@@ -3501,6 +3512,7 @@
     if (!/^\d{4}-\d{2}-\d{2}$/.test(paidOn)) { mpSay(key, 'bad', 'Enter the date you received the money.'); return; }
     if (paidOn > today) { mpSay(key, 'bad', 'The date received cannot be in the future.'); return; }
     if (!category) { mpSay(key, 'bad', 'Choose what the money goes to.'); return; }
+    if (who && mpTuition(category) && !form.once) { mpSay(key, 'bad', 'Choose what this tuition pays for: one month, or paid once.'); return; }
     if (walkin ? !(uiLib.dataMode() === 'live' && liveSignedIn()) : !payLive(key)) {
       mpSay(key, 'ok', 'Preview only. Nothing was recorded.');
       return;
@@ -3514,6 +3526,7 @@
       lineItems: [{ category: category, amountCents: amountCents, description: form.note }],
     };
     if (walkin) payload.locationId = locationId; else payload.memberId = key;
+    if (who && mpTuition(category)) payload.tuitionPaidOnce = form.once === 'once';
     if (confirmed) payload.confirmDuplicate = true;
     ui.mpBusy = true;
     mpRender();
@@ -3526,8 +3539,8 @@
       } else if (res.ok && b && b.persisted) {
         // Keep the method, school, and category for the next one. The date goes back
         // to today so a past date is always a deliberate choice.
-        ui.mpForms[key] = Object.assign(mpForm(key), { amount: '', checkNo: '', note: '', paidOn: null });
-        mpSay(key, 'ok', uiLib.money(amountCents) + ' ' + method + ' recorded for ' + mpDate(paidOn) + '.');
+        ui.mpForms[key] = Object.assign(mpForm(key), { amount: '', checkNo: '', note: '', once: '', paidOn: null });
+        mpSay(key, 'ok', uiLib.money(amountCents) + ' ' + method + ' recorded for ' + mpDate(paidOn) + '.' + (b.receiptEmail === 'sent' ? ' The receipt was emailed.' : b.receiptEmail === 'part_sent' ? ' One parent did not get the receipt email. The CRM tries again tomorrow morning.' : ['no_email', 'bounced', 'not_sent', 'not_asked'].indexOf(b.receiptEmail) >= 0 ? ' No receipt was emailed. To send one, open Billing, Transactions.' : ''));
         if (who) loadMemberDesk(who); // refetch so the payment shows in history
         pullBillingSummary();
       } else if (res.status === 409 && b && b.error && b.error.code === 'possible_duplicate') {
@@ -3850,6 +3863,7 @@
       }
       if (res.body.upcoming && res.body.upcoming.amountCents) who.planCents = res.body.upcoming.amountCents;
       if (window.CrmUpcomingPayment) window.CrmUpcomingPayment.load(moneyCtx(), who.id);
+      if (window.CrmFamilyHolds && !ui.actorCoach && res.body.canSeeFamilyHolds !== false) window.CrmFamilyHolds.load(moneyCtx(), who.id);
       ui.holdScroll = true;
       render();
     });
@@ -3936,7 +3950,7 @@
     var rank = [who.belt, who.legacyLevel, who.collarLevel].filter(Boolean).join(' · ');
     return '<div class="sheet-pin">' + (pinned ? '<div class="pin-note">Pinned note · ' + esc(pinned.body) + '</div>' : '<span></span>') +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button>' + checkInCard('drawer') + '</div>' +
-      '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(name) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(status)) + '</p>' + (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div></div>' +
+      '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(name) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(desk && desk.profile && desk.profile.status === 'hold' ? 'hold' : status)) + '</p>' + (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div></div>' +
       '<div class="profile-bar">' + (who.school ? window.CrmCheckIn.buttonHtml(esc, { id: who.id, name: name, school: who.school }, { cls: 'big primary' }) : '') +
       (can('messaging') ? '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="text">Text</button>' +
       '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="email">Email</button>' : '') +
@@ -3953,7 +3967,8 @@
       (ui.memberDeskError && !desk ? '' : memberHistoryHtml(who)) +
       cardUpdateLinkPanel(who) +
       paymentToolsPanel(who) +
-      '<h2>Membership</h2><div class="card">' + (ui.memberDeskError && !desk ? '<strong>' + esc(who.plan) + '</strong>' : window.CrmPlanChange.html(planChangeCtx(), who, desk)) + '<p class="meta">To put this student on hold, bring them back, or cancel, use Pipeline.</p><button type="button" class="big" data-act="member-stage" data-stage="' + (status === 'hold' ? 'hold' : status === 'cancelled' ? 'canceled' : 'active') + '">Open Pipeline</button></div>' +
+      '<h2>Membership</h2><div class="card">' + (ui.memberDeskError && !desk ? '<strong>' + esc(who.plan) + '</strong>' : window.CrmPlanChange.html(planChangeCtx(), who, desk)) + '<p class="meta">To put this student on hold, bring them back, or cancel, use Pipeline.</p><button type="button" class="big" data-act="member-stage" data-stage="' + (status === 'hold' || (desk && desk.profile && desk.profile.status === 'hold') ? 'hold' : status === 'cancelled' ? 'canceled' : 'active') + '">Open Pipeline</button></div>' +
+      (window.CrmFamilyHolds && !ui.actorCoach ? window.CrmFamilyHolds.profileHtml(moneyCtx(), who.id) : '') +
       scheduledCancelPanel(who) +
       incidentsPanel(who);
   }
@@ -6035,9 +6050,8 @@
       }).join('') + '</div>';
     var settings = '<details class="fin-settings"' + (ui.billingSettingsOpen ? ' open' : '') + '><summary><span>Billing settings</span><span class="meta">' + (settingsDesk() ? 'Refunds' : 'Fees · sales tax · refunds' + (liveDesk() ? '' : ' · household discounts · QuickBooks · card campaign')) + '</span></summary>' +
       '<div class="fin-settings-body">' +
-      (settingsDesk() ? '<p>Sales tax, tuition fees, and receipts are in <a href="#settings-billing">Settings, Payments</a>.</p>' : '') +
+      (settingsDesk() ? '<p>Sales tax, tuition fees, and how receipts work are in <a href="#settings-billing">Settings, Payments</a>.</p>' : '') +
       (window.CrmGrowth && !settingsDesk() ? window.CrmGrowth.feePanel(studioCtx()) + window.CrmGrowth.taxPanel(studioCtx()) : '') +
-      (window.CrmPaymentChecks && !(settingsDesk() && canOpenSettings()) ? window.CrmPaymentChecks.receiptsHtml(floorCtx()) : '') +
       (window.CrmTransactions ? window.CrmTransactions.controlsHtml(moneyCtx()) : '') +
       (window.CrmHousehold ? window.CrmHousehold.panel(studioCtx()) : '') +
       (liveDesk() ? '' : qboCard()) +
@@ -8098,9 +8112,15 @@
     return pipeSampleRows(bucket);
   }
 
+  /** Not asked for an instructor, so it waits until /v1/me has said who signed in. */
+  function pullFamilyHolds() {
+    if (window.CrmFamilyHolds && !ui.actorCoach) window.CrmFamilyHolds.loadList(moneyCtx());
+  }
+
   function pullPipeline() {
     if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.pipelineLive = null; return; }
     pullPipelineEvents();
+    if (ui.accountAnswered) pullFamilyHolds();
     var bucket = ui.pipelineBucket || 'leads';
     var scope = store.schoolScope || 'all';
     var q = scope === 'all' ? '' : '&locationId=' + encodeURIComponent(scope);
@@ -8138,10 +8158,12 @@
       return btn('book-trial', 'Book a trial') + btn('convert', 'Convert');
     }
     if (row.cancelsOn) {
-      return (row.status === 'hold' ? btn('resume', 'Resume') : row.status === 'active' ? btn('hold', 'Place on hold') : '') +
+      return (row.familyHold ? '' : row.status === 'hold' ? btn('resume', 'Resume') : row.status === 'active' ? btn('hold', 'Place on hold') : '') +
         (row.cancelsOn > store.today ? btn('keep', 'Keep the membership') : '') + btn('cancel', 'Change last day');
     }
     if (row.status === 'active') return btn('hold', 'Place on hold') + btn('cancel', 'Cancel');
+    // The family's own hold is changed on that hold, on the student's profile.
+    if (row.familyHold) return btn('cancel', 'Cancel membership');
     if (row.status === 'hold') return btn('resume', 'Resume');
     return btn('reactivate', 'Reactivate');
   }
@@ -8153,7 +8175,7 @@
     var sub = row.kind === 'lead'
       ? (row.guardianName ? row.guardianName + (row.childAge ? ' · age ' + row.childAge : '') : '') + (row.trialOn ? ' · trial ' + rules.prettyDate(row.trialOn) : '')
       : (row.cancelsOn ? 'Ends ' + rules.prettyDate(row.cancelsOn) + ' · ' : '') + (row.programLabel || 'Member') + (row.rankLabel ? ' · ' + row.rankLabel : '') +
-        (row.holdResumeOn ? ' · resumes ' + rules.prettyDate(row.holdResumeOn) : '') +
+        (row.familyHold ? ' · placed online by the family' : '') + (row.holdResumeOn ? ' · resumes ' + rules.prettyDate(row.holdResumeOn) : '') +
         (row.cancelReason ? ' · ' + row.cancelReason : '');
     return '<article class="card pipe-card' + (ui.leadPick === row.id ? ' on' : '') + '" data-act="lead-pick" data-id="' + esc(row.id) + '"><div class="split"><strong>' + esc(row.name) + '</strong>' + badge + '</div>' +
       '<span class="meta">' + esc(uiLib.school(row.locationId).name + (sub ? ' · ' + sub : '')) + '</span>' +
@@ -8173,7 +8195,7 @@
     var rows = (data0.rows || []);
     var waiting = liveDesk() && !(ui.pipelineLive && ui.pipelineLive.status === bucket);
     var body = waiting ? (ui.pipelineError ? tryAgainHtml(ui.pipelineError, 'retry-pipeline') : '<p class="quiet">Loading…</p>')
-      : rows.length ? rows.map(pipeCard).join('') : '<p class="quiet">No one in this stage' + (liveDesk() ? '' : ' for this scope') + '.</p>';
+      : rows.length ? rows.map(pipeCard).join('') : bucket === 'hold' && liveDesk() && !ui.actorCoach && window.CrmFamilyHolds && window.CrmFamilyHolds.listed() ? '<p class="quiet">No one is on hold today.</p>' : '<p class="quiet">No one in this stage' + (liveDesk() ? '' : ' for this scope') + '.</p>';
     var flow = '<p class="pipe-flow meta">Leads → Trials → Active → On Hold / Canceled</p>';
     return hqBackNav('pipeline') +
       '<h1>Members pipeline</h1><p class="lede">' + (liveDesk() ? 'Everyone from first call to member, by stage. Nothing on this page charges a card.' : 'Lead to member, by stage. Leads carry the origin badge. Transitions preview the gated flow — nothing charges.') + '</p>' +
@@ -8182,6 +8204,7 @@
       (liveDesk() && (bucket === 'leads' || bucket === 'trials') && !ui.actorCoach ? '<div class="profile-actions"><button type="button" class="big primary" data-act="add-lead">Add a lead</button></div>' : '') +
       pipeSourceFilter() +
       pipeEventFilter() +
+      (liveDesk() && window.CrmFamilyHolds && !ui.actorCoach ? window.CrmFamilyHolds.listHtml(moneyCtx(), bucket) : '') +
       '<div class="stack pipe-list">' + body + '</div>';
   }
 
@@ -10636,6 +10659,7 @@
     if (window.CrmTransactions && window.CrmTransactions.handle(act, el, moneyCtx())) return;
     if (window.CrmPlanDesk && window.CrmPlanDesk.handle(act, el, moneyCtx())) return;
     if (window.CrmBillingRun && window.CrmBillingRun.handle(act, el, moneyCtx())) return;
+    if (window.CrmFamilyHolds && window.CrmFamilyHolds.handle(act, el, moneyCtx(), ui.drawer)) return;
     if (window.CrmUpcomingPayment && window.CrmUpcomingPayment.handle(act, el, moneyCtx(), (ui.memberDesk || {})[ui.drawer])) return;
     if (window.CrmPlanChange && window.CrmPlanChange.handle(act, el, planChangeCtx(), ui.drawer, (ui.memberDesk || {})[ui.drawer])) return;
     if (window.CrmRefundDesk && window.CrmRefundDesk.handle(act, el, { esc: esc, money: uiLib.money, toast: toast, render: render })) return;
@@ -12211,6 +12235,10 @@
   function pullAccount() {
     if (uiLib.dataMode() !== 'live' || !liveSignedIn()) return;
     uiLib.api('/v1/me').then(function (res) {
+      var first = !ui.accountAnswered;
+      ui.accountAnswered = true;
+      if (res.ok && res.body) ui.actorCoach = res.body.platformRole === 'coach';
+      if (first && ui.peopleView === 'pipeline') pullFamilyHolds();
       if (!res.ok || !res.body) return;
       // On the live desk /v1/staff/me says which schools, whichever of the two answers first.
       if (!ui.schoolsKnown) ui.allowedSchools = (res.body.role === 'admin' && !(res.body.locationIds && res.body.locationIds.length)) ? null : (res.body.locationIds || []);
@@ -12222,7 +12250,6 @@
       // Names, emails, and birthdays are changed by a lead or an admin. The server holds the rule.
       ui.access = res.body.access || null;
       ui.mayPublish = !res.body.platformRole || ['owner', 'school_lead', 'ops'].indexOf(res.body.platformRole) >= 0;
-      ui.actorCoach = res.body.platformRole === 'coach';
       ui.actorLead = res.body.role === 'admin' || res.body.platformRole === 'owner' || res.body.platformRole === 'school_lead';
       uiLib.api('/v1/me/prefs').then(function (prefs) {
         var saved = prefs.ok && prefs.body ? prefs.body.home_school : '';
@@ -12304,7 +12331,10 @@
       // render, which would drop the cursor.
       mpEdit.dupes = null;
       mpEdit.status = null;
-      event.target.closest('.mp-card').querySelectorAll('.mp-dupes, .mp-status').forEach(function (el) { el.remove(); });
+      // Tuition asks one more question.
+      if (event.target.getAttribute('data-field') === 'category') { mpRender(); return; }
+      var mpCard = event.target.closest('.mp-card');
+      if (mpCard) mpCard.querySelectorAll('.mp-dupes, .mp-status').forEach(function (el) { el.remove(); });
       return;
     }
     if (event.target.getAttribute && event.target.getAttribute('data-act') === 'ct-field') { ui.contentForm[event.target.getAttribute('data-field')] = event.target.value; return; }

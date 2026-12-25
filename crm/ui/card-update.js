@@ -112,6 +112,7 @@
           : '<label>Card number<input id="cu-pan" inputmode="numeric" autocomplete="cc-number" maxlength="19"' + (data.enabled && !data.sample ? '' : ' disabled') + '></label>' +
             '<div class="cu-row"><label>Expiry<input id="cu-exp" inputmode="numeric" autocomplete="cc-exp" placeholder="MM/YY" maxlength="7"' + (data.enabled && !data.sample ? '' : ' disabled') + '></label>' +
             '<label>Code<input id="cu-cvv" inputmode="numeric" autocomplete="cc-csc" maxlength="4"' + (data.enabled && !data.sample ? '' : ' disabled') + '></label></div>' +
+            (data.problem ? '<p class="cu-note" role="alert">' + esc(data.problem) + '</p>' : '') +
             '<button type="button" id="cu-go" class="cu-btn"' + (data.enabled && !missing ? '' : ' disabled') + '>Update payment method</button>') +
         (data.enabled
           ? ''
@@ -154,10 +155,12 @@
     }).then(function (opaqueData) {
       return fetch(data.api + '/v1/public/card-update/' + encodeURIComponent(data.token) + '/complete', {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ opaqueData: opaqueData, methodType: 'card' }),
+        // The date goes too: a new card can have the old number, and then only its date changes.
+        body: JSON.stringify({ opaqueData: opaqueData, methodType: 'card', expMonth: Number(month), expYear: Number(year) }),
       }).then(function (r) { return r.json(); });
     }).then(function (body) {
       if (body && body.completed) render(el, { state: 'done' });
+      else if (body && body.error && body.error.message) render(el, Object.assign({}, data, { problem: body.error.message }));
       else render(el, { state: 'error' });
     }).catch(function () { render(el, { state: 'error' }); });
   }

@@ -15,6 +15,7 @@ import type { DeskDue } from './desk-due.ts';
 import { isGoNinjaAfterschool } from './billing.ts';
 import { chicagoToday } from './dates.ts';
 import type { Queryable } from './payment-link.ts';
+import { addPaymentTask } from './payment-tasks.ts';
 import { isUuid } from './query.ts';
 import { creditedDescription } from './tuition-credits.ts';
 
@@ -137,7 +138,7 @@ export function importedPaidSql(alias: string): string {
 }
 
 /** GymDesk's words for a payment that went through. */
-const WENT_THROUGH = `('paid', 'settled', 'approved', 'captured', 'success', 'succeeded', 'charged')`;
+export const WENT_THROUGH = `('paid', 'settled', 'approved', 'captured', 'success', 'succeeded', 'charged')`;
 
 /** SQL: an imported GymDesk payment that may cover a bill: it went through, and GymDesk kept at least part of it. */
 export function importedCoversSql(alias: string): string {
@@ -173,8 +174,78 @@ function cents(value: unknown): number {
   return n;
 }
 
+/** In audit_log: the ordinary sale and how much of it a register payment counted when it took the rest of a month. */
+export const PART_COUNTED = 'payment_part_counted';
+
+/** SQL: the sales a payment counted, as saveCountedSql wrote them down. */
+export const countedSalesSql = (paymentRef: string) =>
+  `(select jsonb_agg(jsonb_build_object('ref', a.detail->>'ref', 'cents', (a.detail->>'cents')::int) order by a.id) from audit_log a
+     where a.entity_type = 'payment' and a.entity_id = ${paymentRef} and a.action = '${PART_COUNTED}')`;
+
+/**
+ * SQL, as two statements for one WITH: ordinary tuition sales that paid part of a bill belong to that
+ * bill from the moment the register takes the rest. How much of each was counted is written down
+ * with the payment that took the rest, so when it goes back later, or went back while a card
+ * had no answer yet, that much is owed again. One that is still whole also gets the month, so a
+ * refund, a return, or a hold finds it like any payment taken for it. `sales` is CountedSale[].
+ */
+export const saveCountedSql = (at: { sales: string; paymentRef: string; membershipId: string; periodOn: string; kinds: string; actor: string; locationId: string; when?: string }) =>
+  `counted as (insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
+     select ${at.actor}, '${PART_COUNTED}', 'payment', ${at.paymentRef}::uuid, ${at.locationId}, jsonb_build_object('ref', x->>'ref', 'cents', (x->>'cents')::int, 'dueOn', ${at.periodOn}::date)
+       from jsonb_array_elements(${at.sales}::jsonb) x where ${at.when || 'true'}),
+   tied as (update manual_payments p set membership_id = ${at.membershipId}::uuid, period_on = ${at.periodOn}::date
+      from jsonb_array_elements(${at.sales}::jsonb) x
+     where ${at.when || 'true'} and x->>'whole' = 'true' and (x->>'ref')::uuid in (p.payment_ref, p.refund_of) and p.period_on is null and p.kind = any(${at.kinds}::text[])
+       and (select sum(k.amount_cents) from manual_payments k where (x->>'ref')::uuid in (k.payment_ref, k.refund_of) and k.status = 'paid' and k.kind = any(${at.kinds}::text[])) = (x->>'cents')::int
+       and not exists (select 1 from recurring_billing_items i where i.settled_with @> jsonb_build_array(jsonb_build_object('source', 'ledger', 'ref', x->>'ref'))))`;
+
 const PAID_SELECT = `select payment_ref from manual_payments
   where entry_type = 'payment' and (claim_key = $1 or ($2::text is not null and gateway_trans_id = $2)) limit 1`;
+
+type OrdinarySale = { ref: string; cents: number; on: string; mine: boolean };
+
+/** Tuition the register took from this family without saying which month it is for. `mine`: for this student, or for the whole family. */
+export async function ordinarySales(db: Queryable, scheduleId: string): Promise<OrdinarySale[]> {
+  const { rows } = await db.query(
+    `select p.payment_ref::text as ref, sum(p.amount_cents)::int as cents, min(p.paid_on)::text as on_day,
+            bool_or(p.member_id is null or exists (select 1 from membership_members mm where mm.membership_id = s.membership_id and mm.member_id = p.member_id)) as mine
+       from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
+       join manual_payments p on p.family_id = ms.family_id or p.member_id in (select mm.member_id from membership_members mm where mm.membership_id = ms.id)
+      where s.id = $1 and p.entry_type = 'payment' and p.status = 'paid' and p.kind = any($2::text[]) and p.period_on is null and p.recorded_at > now() - interval '30 days'
+        and not exists (select 1 from manual_payments r where r.refund_of = p.payment_ref)
+      group by p.payment_ref order by min(p.recorded_at)`,
+    [scheduleId, TUITION_KINDS],
+  );
+  return rows.map(row => ({ ref: String(row.ref), cents: Number(row.cents), on: String(row.on_day), mine: row.mine === true }));
+}
+
+/** Ordinary sales saved since the desk looked at this bill. None for an event, or for a charge from before this was asked. */
+export async function newSales(db: Queryable, due: DeskDue): Promise<OrdinarySale[]> {
+  const seen = due.seenSales;
+  if (!seen || !due.periodOn) return [];
+  return (await ordinarySales(db, due.key.split(':')[1])).filter(row => !seen.includes(row.ref));
+}
+
+const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+const longDay = (day: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
+
+/**
+ * The card is charged and saved for a month, and an ordinary sale that may be for the same month was
+ * saved in the meantime. Both stay, so somebody is told. Never throws.
+ */
+async function tellIfPaidTwice(db: Queryable, due: DeskDue, paid: { locationId: string; memberId: string | null; paymentRef: string; invoiceNumber: string; tuitionCents: number }): Promise<void> {
+  try {
+    const other = (await newSales(db, due)).find(row => (row.mine ? row.cents * 10 >= paid.tuitionCents : row.cents * 2 >= paid.tuitionCents * 3));
+    if (!other) return;
+    await addPaymentTask(db, {
+      key: `month-paid-twice:${paid.paymentRef}`, locationId: paid.locationId, memberId: paid.memberId, paymentRef: paid.paymentRef, invoiceNumber: paid.invoiceNumber,
+      title: 'One month may be paid twice',
+      body: `${dollars(paid.tuitionCents)} was charged for the ${longDay(due.periodOn!)} payment, and a ${dollars(other.cents)} tuition sale was saved at the same time, on ${longDay(other.on)}. Look at both. Nothing was refunded.`,
+    });
+  } catch (err) {
+    console.error(JSON.stringify({ event: 'paid_twice_task_failed', invoice: paid.invoiceNumber, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
+  }
+}
 
 /** Save one approved charge. Safe to call again with the same claimKey. Never throws. */
 export async function recordGatewayPayment(db: Queryable, payment: GatewayPayment): Promise<RecordResult> {
@@ -196,9 +267,10 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
     const member = payment.memberId && isUuid(payment.memberId) ? payment.memberId : null;
     const family = payment.familyId && isUuid(payment.familyId) ? payment.familyId : null;
     const last4 = /^\d{4}$/.test(String(payment.last4 ?? '')) ? payment.last4 : null;
+    const counted = payment.membershipId && payment.periodOn ? payment.due?.countedSales || [] : [];
     // One statement, so either every line is saved or none is.
     const saved = await db.query(
-      `insert into manual_payments
+      `with saved as (insert into manual_payments
          (payment_ref, location_id, member_id, family_id, membership_id, paid_on, period_on, amount_cents, tax_cents,
           fee_cents, status, kind, description, ref_id, qty, line_no, method, method_label, note, source, recorded_by,
           claim_key, gateway_trans_id, invoice_number, merchant_location_id, customer_profile_id, payment_profile_id,
@@ -212,7 +284,8 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
         where not exists (select 1 from manual_payments p
                            where p.entry_type = 'payment' and $14::text is not null and p.gateway_trans_id = $14)
        on conflict do nothing
-       returning payment_ref`,
+       returning payment_ref)${counted.length ? `, ${saveCountedSql({ sales: '$23', paymentRef: '$1', membershipId: '$5', periodOn: '$7', kinds: '$24', actor: '$12', locationId: '$2', when: 'exists (select 1 from saved)' })}` : ''}
+       select payment_ref from saved`,
       [
         crypto.randomUUID(), payment.locationId, member, family,
         payment.membershipId && isUuid(payment.membershipId) ? payment.membershipId : null,
@@ -221,10 +294,18 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
         text(payment.note, 300), payment.source, String(payment.recordedBy || '').slice(0, 120),
         payment.claimKey, transactionId, text(payment.invoiceNumber, 40), text(payment.merchantLocationId, 60),
         text(payment.customerProfileId, 40), text(payment.paymentProfileId, 40), text(payment.brand, 40), last4,
-        payment.needsDetails === true, JSON.stringify(lines),
+        payment.needsDetails === true, JSON.stringify(lines), ...(counted.length ? [JSON.stringify(counted), TUITION_KINDS] : []),
       ],
     );
-    if (saved.rowCount) return { recorded: true, inserted: true, paymentRef: String(saved.rows[0].payment_ref) };
+    if (saved.rowCount) {
+      const paymentRef = String(saved.rows[0].payment_ref);
+      if (payment.due) {
+        await tellIfPaidTwice(db, payment.due, {
+          locationId: payment.locationId, memberId: member, paymentRef, invoiceNumber: String(payment.invoiceNumber || ''), tuitionCents: lines.reduce((sum, line) => sum + line.amount_cents, 0),
+        });
+      }
+      return { recorded: true, inserted: true, paymentRef };
+    }
     const earlier = await db.query(PAID_SELECT, [payment.claimKey, transactionId]);
     return { recorded: !!earlier.rowCount, inserted: false, paymentRef: earlier.rowCount ? String(earlier.rows[0].payment_ref) : null };
   } catch (err) {
