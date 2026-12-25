@@ -200,6 +200,7 @@ function makeMock(seed: Seed = {}) {
       return { rows: [], rowCount: n };
     }
 
+    if (/payment_splits|payer_payment_methods/.test(q)) return { rows: [], rowCount: 0 }; // no split payments here
     throw new Error('unexpected SQL: ' + q.slice(0, 90));
   };
 

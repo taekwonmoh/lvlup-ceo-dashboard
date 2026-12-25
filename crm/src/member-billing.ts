@@ -21,10 +21,15 @@ import {
   type ChargeEnv,
 } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
+import { mayShowSql, purseOf, type Purse } from './payer-scope.ts';
 import { chosenDefault, linkDefaultSql } from './payment-link.ts';
 import type { SqlPool } from './query.ts';
 
-export type MemberBillingActor = { actor: Actor | null };
+export type MemberBillingActor = {
+  actor: Actor | null;
+  /** Whose money this is, when the caller has already looked. */
+  purse?: Purse;
+};
 
 /**
  * Resolve the family scope for a member self-service request. Only a signed-in
@@ -128,6 +133,27 @@ function creditHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
   };
 }
 
+/** The part of a split bill that this payer has not paid. */
+type OpenShare = { id: string; dueOn: string; cents: number; status: string; locationId: string };
+
+/** This person's own unpaid shares. In a family that has gone back to one purse, everybody's. */
+async function openShares(pool: SqlPool, familyIds: string[], purse: Purse): Promise<OpenShare[]> {
+  if (![...purse.scopes.values()].some(scope => scope.split)) return [];
+  return (await pool.query(
+    `select x.id::text as id, i.bill_date::text as due_on, x.amount_cents - x.paid_cents as cents, x.status, i.location_id
+       from recurring_billing_shares x join recurring_billing_items i on i.id = x.item_id join memberships ms on ms.id = i.membership_id
+      where i.status = 'split' and x.status not in ('paid', 'waived') and ms.family_id = any($1::uuid[])
+        and (x.guardian_id = any($3::uuid[]) or ms.family_id = any($2::uuid[])) order by i.bill_date`,
+    [familyIds, purse.shared, purse.mine],
+  )).rows.map(row => ({ id: String(row.id), dueOn: String(row.due_on), cents: num(row.cents), status: String(row.status), locationId: String(row.location_id) }));
+}
+
+const shareHistoryItem = (share: OpenShare): BillingHistoryItem => ({
+  id: share.id, kind: 'charge', date: share.dueOn, amountCents: share.cents,
+  status: share.status === 'declined' ? 'failed' : 'due', label: share.status === 'declined' ? 'Your share of tuition did not go through' : 'Your share of tuition',
+  locationId: share.locationId,
+});
+
 /**
  * The member's billing history: recurring tuition charges (from the write-ahead
  * charge ledger, scoped to their family's memberships) and any refunds / credits
@@ -135,6 +161,7 @@ function creditHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
  */
 export async function billingHistory(pool: SqlPool, input: MemberBillingActor): Promise<{ items: BillingHistoryItem[] }> {
   const familyIds = memberFamilyScope(input.actor);
+  const purse = input.purse ?? await purseOf(pool, input.actor!, familyIds);
   const charges = await pool.query(
     `select l.id::text as id,
             l.location_id,
@@ -145,11 +172,14 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
        from billing_charge_ledger l
        join memberships m on m.id = l.membership_id
       where m.family_id = any($1::uuid[]) and l.status not in ('settled', 'waived')
+        -- A split bill is one of the shares below.
+        and not exists (select 1 from recurring_billing_items i where i.membership_id = l.membership_id and i.bill_date = l.period_on and i.status = 'split')
         and not exists (select 1 from manual_payments p where p.invoice_number = l.invoice_number and p.family_id = m.family_id)
       order by l.period_on desc, l.created_at desc
       limit 300`,
-    [familyIds],
+    [purse.shared],
   );
+  const shares = await openShares(pool, familyIds, purse);
   const payments = await pool.query(
     `select payment_ref::text as id, entry_type, location_id,
             to_char(paid_on, 'YYYY-MM-DD') as paid_on,
@@ -158,11 +188,11 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
             min(method_label) as method_label,
             coalesce(string_agg(description, ', ' order by line_no), '') as description
        from manual_payments
-      where family_id = any($1::uuid[]) and status = 'paid'
+      where ${mayShowSql('manual_payments', '$1', '$2', '$3')} and status = 'paid'
       group by payment_ref, entry_type, location_id, paid_on
       order by paid_on desc
       limit 300`,
-    [familyIds],
+    [familyIds, purse.shared, purse.mine],
   );
   const adjustments = await pool.query(
     `select id::text as id,
@@ -177,7 +207,7 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
         and not (kind in ('refund', 'void') and gateway_status <> 'submitted')
       order by occurred_on desc
       limit 300`,
-    [familyIds],
+    [purse.shared],
   );
   // A bill shows what was collected. The credit on it is its own line, without the staff note.
   const credits = await pool.query(
@@ -187,10 +217,11 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
       where e.family_id = any($1::uuid[]) and e.action in ('applied', 'returned') and e.bill_date is not null
       order by e.created_at desc
       limit 300`,
-    [familyIds],
+    [purse.shared],
   );
   const items = [
     ...charges.rows.map(chargeHistoryItem),
+    ...shares.map(shareHistoryItem),
     ...payments.rows.map(paymentHistoryItem),
     ...adjustments.rows.map(adjustmentHistoryItem),
     ...credits.rows.map(creditHistoryItem),
@@ -199,7 +230,7 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
 }
 
 export type MemberBalance = {
-  /** Sum of failed recurring drafts — tuition that did not go through. */
+  /** Sum of failed recurring drafts — tuition that did not go through. One of two payers: only their own shares. */
   pastDueCents: number;
   pastDueCount: number;
   /** Opening balance owed, carried over at cutover (imported, verbatim). */
@@ -218,29 +249,33 @@ export type MemberBalance = {
  */
 export async function currentBalance(pool: SqlPool, input: MemberBillingActor): Promise<MemberBalance> {
   const familyIds = memberFamilyScope(input.actor);
+  const purse = input.purse ?? await purseOf(pool, input.actor!, familyIds);
   const failed = await pool.query(
     `select coalesce(sum(l.amount_cents), 0)::int as past_due_cents,
             count(*)::int as past_due_count
        from billing_charge_ledger l
        join memberships m on m.id = l.membership_id
       where m.family_id = any($1::uuid[])
-        and l.status = 'failed'`,
-    [familyIds],
+        and l.status = 'failed'
+        and not exists (select 1 from recurring_billing_items i where i.membership_id = l.membership_id and i.bill_date = l.period_on and i.status = 'split')`,
+    [purse.shared],
   );
   const opening = await pool.query(
     `select coalesce(sum(owed_cents), 0)::int as owed_cents,
             coalesce(sum(creditable_cents), 0)::int as creditable_cents
        from imported_account_balances
       where family_id = any($1::uuid[])`,
-    [familyIds],
+    [purse.shared],
   );
   const credits = await pool.query(
     `select coalesce(sum(remaining_cents), 0)::int as cents from tuition_credits
       where family_id = any($1::uuid[]) and voided = false and remaining_cents > 0 and (expires_on is null or expires_on >= $2::date)`,
-    [familyIds, chicagoToday()],
+    [purse.shared, chicagoToday()],
   );
-  const pastDueCents = num(failed.rows[0]?.past_due_cents);
-  const pastDueCount = num(failed.rows[0]?.past_due_count);
+  const today = chicagoToday();
+  const shares = (await openShares(pool, familyIds, purse)).filter(share => share.dueOn < today || share.status === 'declined');
+  const pastDueCents = num(failed.rows[0]?.past_due_cents) + shares.reduce((sum, share) => sum + share.cents, 0);
+  const pastDueCount = num(failed.rows[0]?.past_due_count) + shares.length;
   const openingOwedCents = num(opening.rows[0]?.owed_cents);
   const creditCents = num(opening.rows[0]?.creditable_cents) + num(credits.rows[0]?.cents);
   return {
@@ -269,7 +304,22 @@ type FamilyCard = MaskedCardOnFile & ChargeProfile;
  * same rule every charge uses (chosenDefault), never from the stored mark alone. A removed
  * method is never here.
  */
-async function familyCards(pool: SqlPool, familyIds: string[]): Promise<FamilyCard[]> {
+async function familyCards(pool: SqlPool, input: MemberBillingActor): Promise<FamilyCard[]> {
+  const purse = input.purse ?? await purseOf(pool, input.actor!, memberFamilyScope(input.actor));
+  const familyIds = purse.shared;
+  const own = !purse.separate.length ? [] : (await pool.query(
+    `select pp.location_id, pp.customer_profile_id, pp.payment_profile_id, pp.method_type, pp.brand, pp.exp_month, pp.exp_year, o.is_default, pp.link_status
+       from payer_payment_methods o join payment_profiles pp on pp.id = o.payment_profile_id
+      where o.family_id = any($1::uuid[]) and o.guardian_id = any($2::uuid[]) and pp.link_status = 'confirmed' order by o.is_default desc, pp.created_at desc, pp.id`,
+    [purse.separate.map(scope => scope.familyId), purse.mine],
+  )).rows.map((row): FamilyCard => {
+    const type: 'card' | 'bank' | null = row.method_type === 'card' || row.method_type === 'bank' ? row.method_type : null;
+    return {
+      brand: String(row.brand ?? '').trim() || null, type, methodType: type, expMonth: row.exp_month == null ? null : num(row.exp_month), expYear: row.exp_year == null ? null : num(row.exp_year),
+      isDefault: row.is_default === true, linkStatus: String(row.link_status), locationId: String(row.location_id),
+      customerProfileId: String(row.customer_profile_id || ''), paymentProfileId: String(row.payment_profile_id || ''),
+    };
+  });
   const rows = (await pool.query(
     `select pp.location_id, pp.customer_profile_id, pp.payment_profile_id, pp.method_type, pp.brand, pp.exp_month, pp.exp_year, pp.is_default, pp.link_status,
             pp.family_id <> all($1::uuid[]) as shared, ${linkDefaultSql('any($1::uuid[])')} as link_default
@@ -305,7 +355,7 @@ async function familyCards(pool: SqlPool, familyIds: string[]): Promise<FamilyCa
       methodType: type,
     };
   });
-  return [...cards.filter(card => card.isDefault), ...cards.filter(card => !card.isDefault)];
+  return [...own, ...cards.filter(card => card.isDefault), ...cards.filter(card => !card.isDefault)];
 }
 
 /**
@@ -314,7 +364,7 @@ async function familyCards(pool: SqlPool, familyIds: string[]): Promise<FamilyCa
  * the opaque CIM profile ids are kept server-side, off this response.
  */
 export async function cardsOnFile(pool: SqlPool, input: MemberBillingActor): Promise<MaskedCardOnFile[]> {
-  return (await familyCards(pool, memberFamilyScope(input.actor)))
+  return (await familyCards(pool, input))
     .map(({ brand, type, expMonth, expYear, isDefault, linkStatus }) => ({ brand, type, expMonth, expYear, isDefault, linkStatus }));
 }
 
@@ -329,8 +379,8 @@ type ChargeProfile = {
  * The family's default confirmed CIM profile, resolved server-side for the
  * (gated) pay path. Never returned to the client. Null when nobody has chosen one.
  */
-async function resolveChargeProfile(pool: SqlPool, familyIds: string[]): Promise<ChargeProfile | null> {
-  return (await familyCards(pool, familyIds)).find(card => card.isDefault) ?? null;
+async function resolveChargeProfile(pool: SqlPool, input: MemberBillingActor): Promise<ChargeProfile | null> {
+  return (await familyCards(pool, input)).find(card => card.isDefault) ?? null;
 }
 
 export type GateState = { blocked: boolean; reason: string | null };
@@ -375,13 +425,13 @@ async function payBalanceImpl(
   env: ChargeEnv,
   input: MemberBillingActor & { amountCents: number },
 ): Promise<PayBalancePreview> {
-  const familyIds = memberFamilyScope(input.actor);
+  memberFamilyScope(input.actor);
   const cents = Math.round(num(input.amountCents));
   if (!Number.isInteger(cents) || cents <= 0) {
     throw new CrmError(400, 'bad_amount', 'A payment amount must be a positive number of cents.');
   }
   const balance = await currentBalance(pool, { actor: input.actor });
-  const profile = await resolveChargeProfile(pool, familyIds);
+  const profile = await resolveChargeProfile(pool, input);
   const body: ChargeBody = profile
     ? {
         customerProfileId: profile.customerProfileId,
@@ -423,22 +473,26 @@ export type MemberBillingSummary = {
   items: BillingHistoryItem[];
   balance: MemberBalance;
   cardsOnFile: MaskedCardOnFile[];
+  /** Two payers: earlier payments nobody put a payer on are listed for neither, so the page says to ask the school. */
+  askSchoolAboutEarlier?: true;
   charged: false;
   preview: true;
 };
 
 /** The GET /v1/me/billing payload: history + balance + masked cards, all member-scoped. */
 export async function memberBillingSummary(pool: SqlPool, input: MemberBillingActor): Promise<MemberBillingSummary> {
+  const scoped = { ...input, purse: await purseOf(pool, input.actor!, memberFamilyScope(input.actor)) };
   // Scope is checked by each read; call them in parallel.
   const [history, balance, cards] = await Promise.all([
-    billingHistory(pool, input),
-    currentBalance(pool, input),
-    cardsOnFile(pool, input),
+    billingHistory(pool, scoped),
+    currentBalance(pool, scoped),
+    cardsOnFile(pool, scoped),
   ]);
   return {
     items: history.items,
     balance,
     cardsOnFile: cards,
+    ...(scoped.purse.separate.length ? { askSchoolAboutEarlier: true as const } : {}),
     charged: false,
     preview: true,
   };

@@ -21,6 +21,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { CrmError } from './errors.ts';
+import { isSeparate, LINK_ENDED, useSplitEmail } from './payer-scope.ts';
 import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -200,6 +201,7 @@ export async function handleCardUpdateLinks(input: {
       return { status: 200, body: { enabled: false as const, persisted: false as const, disabled: true as const, charged: false as const } };
     }
 
+    if (await isSeparate(pool, member.family_id)) throw useSplitEmail();
     const expiresAt = new Date(Date.now() + ttlDays * 24 * 60 * 60 * 1000).toISOString();
     let token = newToken();
     for (let i = 0; i < 5 && (await loadLink(pool, token)); i++) token = newToken();
@@ -303,6 +305,7 @@ export async function handleCardUpdateLinks(input: {
     if (!enabled) {
       return { status: 200, body: { enabled: false as const, persisted: false as const, disabled: true as const, charged: false as const } };
     }
+    if (await isSeparate(pool, member.family_id)) throw useSplitEmail();
     const link = await activeOrIssueLink(pool, memberId, input.actor.email || null);
     const sent = await sendCardUpdateLink(pool, input.env, member, link, channel, input.outbound);
     return {
@@ -434,6 +437,8 @@ async function sendCardUpdateLink(
   return { email, sms };
 }
 
+const ONE_PURSE = `not exists (select 1 from payment_splits s where s.family_id = members.family_id and (s.ends_on is null or s.after_end is null))`;
+
 /**
  * Resolve the members a bulk card-collection targets: an explicit `memberIds` list (each
  * validated + scope-checked), or every member in a `school` the actor can see.
@@ -444,7 +449,7 @@ async function resolveBulkMembers(pool: Sql, actor: Actor, body: Record<string, 
     const ids = body.memberIds.map(v => assertUuid(String(v)));
     let rows: Array<{ id: string; location_id: string }> = [];
     try {
-      rows = (await pool.query(`select id, location_id from members where id = any($1::uuid[])`, [ids])).rows as typeof rows;
+      rows = (await pool.query(`select id, location_id from members where id = any($1::uuid[]) and ${ONE_PURSE}`, [ids])).rows as typeof rows;
     } catch (err) { rethrowDb(err); }
     for (const r of rows) {
       if (!canSeeLocation(actor, r.location_id)) throw new CrmError(404, 'not_found', 'A member is outside your access.');
@@ -456,7 +461,7 @@ async function resolveBulkMembers(pool: Sql, actor: Actor, body: Record<string, 
   if (!canSeeLocation(actor, school)) throw new CrmError(404, 'not_found', 'Not found.');
   let rows: Array<{ id: string; location_id: string }> = [];
   try {
-    rows = (await pool.query(`select id, location_id from members where location_id = $1 limit 2000`, [school])).rows as typeof rows;
+    rows = (await pool.query(`select id, location_id from members where location_id = $1 and ${ONE_PURSE} limit 2000`, [school])).rows as typeof rows;
   } catch (err) { rethrowDb(err); }
   return rows;
 }
@@ -490,6 +495,8 @@ export async function handlePublicCardUpdate(input: {
     if (!usable || !link) return { status: 200, body: { valid: false as const, enabled, charged: false as const } };
     const member = await loadMember(pool, link.member_id);
     if (!member) return { status: 200, body: { valid: false as const, enabled, charged: false as const } };
+    // Made before the family had two payers. A card saved from it would be nobody's in particular.
+    if (await isSeparate(pool, member.family_id)) return { status: 200, body: { valid: false as const, message: LINK_ENDED, enabled, charged: false as const } };
     const accept = await loadAcceptPublicConfig(pool, input.env, member.location_id);
     return {
       status: 200,
@@ -521,6 +528,7 @@ export async function handlePublicCardUpdate(input: {
 
     const member = await loadMember(pool, link.member_id);
     if (!member) throw new CrmError(409, 'link_unusable', 'This link has expired or was already used.');
+    if (await isSeparate(pool, member.family_id)) throw new CrmError(409, 'link_ended', LINK_ENDED);
     const methodType = input.body.methodType === 'bank' || input.body.methodType === 'ach' ? 'bank' : 'card';
     const saved = await vaultMemberPaymentMethod({
       pool,

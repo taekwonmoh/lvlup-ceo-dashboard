@@ -21,10 +21,11 @@ import type { attemptCreateProfile } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { cardOnFileEnabled, type FlexiblePaymentsEnv } from './flexible-payments.ts';
+import { askTheSchool, payersOf } from './payer-scope.ts';
 import { schoolName } from './payment-followup.ts';
 import { cardIsExpired } from './payment-link.ts';
 import {
-  defaultForNew, editMethod, familyMethods, nextDraft, recordAdded, removeMethod, setDefaultMethod,
+  defaultForNew, editMethod, methodsFor, nextDraft, recordAdded, removeMethod, setDefaultMethod,
   type FamilyMethod, type WalletActor, type WalletDeps,
 } from './payment-method-service.ts';
 import { savedMethodLabel } from './pos-method.ts';
@@ -40,7 +41,13 @@ export function isMemberPaymentMethodsPath(method: string, parts: string[]): boo
 }
 
 /** One family at one school. Most parents have exactly one. */
-type Place = { familyId: string; schoolId: string; students: string[] };
+type Place = {
+  familyId: string; schoolId: string; students: string[];
+  /** One of two payers, who has only their own methods. */
+  payerId?: string;
+  /** Two payers share this family and this parent is neither. */
+  closed: boolean;
+};
 
 export const ADDS_PER_HOUR = 5;
 const CHANGES_PER_HOUR = 20;
@@ -68,10 +75,17 @@ async function loadPlaces(pool: SqlPool, actor: Actor, familyIds: string[]): Pro
        from members where family_id = any($1::uuid[]) group by 1, 2`,
     [familyIds],
   )).rows;
+  const scopes = await payersOf(pool, actor, familyIds);
   const visible = actor.viewAs?.locationIds;
   const order = SCHOOL_LIST.map(school => String(school.id));
   return rows
-    .map(row => ({ familyId: String(row.family_id), schoolId: String(row.location_id), students: (row.students as string[]).map(String) }))
+    .map((row): Place => {
+      const scope = scopes.get(String(row.family_id))!;
+      return {
+        familyId: scope.familyId, schoolId: String(row.location_id), students: (row.students as string[]).map(String),
+        ...(scope.separate && scope.guardianId ? { payerId: scope.guardianId } : {}), closed: scope.separate && !scope.guardianId,
+      };
+    })
     .filter(place => order.includes(place.schoolId) && (!visible || visible.includes(place.schoolId)))
     .sort((a, b) => order.indexOf(a.schoolId) - order.indexOf(b.schoolId) || a.familyId.localeCompare(b.familyId));
 }
@@ -83,12 +97,14 @@ function placeFor(places: Place[], schoolId: string, familyId: string): Place {
   return found[0];
 }
 
+const methodsAt = async (pool: SqlPool, place: Place): Promise<FamilyMethod[]> => (place.closed ? [] : methodsFor(pool, place));
+
 /** Where a saved method is used. The owning family first, because it can do the most with it. */
 async function findMethod(pool: SqlPool, places: Place[], id: string, familyId: string): Promise<{ place: Place; method: FamilyMethod }> {
   let shared: { place: Place; method: FamilyMethod } | null = null;
   for (const place of places) {
     if (familyId && place.familyId !== familyId) continue;
-    const method = (await familyMethods(pool, place.familyId, place.schoolId)).find(m => m.id === id);
+    const method = (await methodsAt(pool, place)).find(m => m.id === id);
     if (method && !method.shared) return { place, method };
     if (method && !shared) shared = { place, method };
   }
@@ -123,8 +139,8 @@ async function wallet(pool: SqlPool, env: FlexiblePaymentsEnv, places: Place[], 
   const draftsHere = places.length > 0 && places.every(place => drafting(place.schoolId));
   const methods = [];
   for (const place of places) {
-    const list = await familyMethods(pool, place.familyId, place.schoolId);
-    const next = list.length && drafting(place.schoolId) ? await nextDraft(pool, place.familyId, place.schoolId) : null;
+    const list = await methodsAt(pool, place);
+    const next = list.length && drafting(place.schoolId) ? await nextDraft(pool, place.familyId, place.schoolId, place.payerId) : null;
     // Several marks together mean nobody has chosen, so none of them is shown as the default.
     const decided = list.filter(m => m.isDefault).length === 1;
     for (const method of list) {
@@ -180,7 +196,7 @@ export async function handleMemberPaymentMethods(input: {
   if (method === 'GET' && parts.length === 3) {
     if (!actor.viewAs) {
       const unnamed = [];
-      for (const place of places) unnamed.push(...(await familyMethods(pool, place.familyId, place.schoolId)).filter(m => !m.last4).map(m => m.id));
+      for (const place of places) unnamed.push(...(await methodsAt(pool, place)).filter(m => !m.last4).map(m => m.id));
       await fillMissingCardDetails({ pool, env, profileIds: [...new Set(unnamed)], fetchProfile: input.fetchProfile, gatewayDeps: input.gatewayDeps });
     }
     return { status: 200, body: await wallet(pool, env, places, canEdit) };
@@ -209,7 +225,7 @@ export async function handleMemberPaymentMethods(input: {
   if (findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted here.');
   const familyId = String(body.familyId || '');
   if (familyId && !families.includes(familyId)) throw new CrmError(404, 'not_found', 'Not found.');
-  const acting = (place: Place): WalletActor => ({ familyId: place.familyId, schoolId: place.schoolId, email: actor.email, by: 'family' });
+  const acting = (place: Place): WalletActor => ({ familyId: place.familyId, schoolId: place.schoolId, email: actor.email, by: 'family', ...(place.payerId ? { payerId: place.payerId } : {}) });
   const refused = (result: { code: string; message: string; choices: unknown[] }) =>
     ({ status: 409, body: { error: { code: result.code, message: result.message }, choices: result.choices } });
 
@@ -218,6 +234,7 @@ export async function handleMemberPaymentMethods(input: {
     const old = replaceId ? await findMethod(pool, places, replaceId, familyId) : null;
     const place = old ? old.place : placeFor(places, String(body.schoolId || ''), familyId);
     if (old && body.schoolId && body.schoolId !== place.schoolId) throw new CrmError(400, 'bad_school', 'A replacement has to be for the same school.');
+    if (place.closed) throw askTheSchool();
     const who = acting(place);
     if (old && !old.method.shared && old.method.otherFamilies) {
       const check = await removeMethod(pool, env, who, { profileId: old.method.id, ownFamilyIds: families, dryRun: true });
@@ -225,12 +242,13 @@ export async function handleMemberPaymentMethods(input: {
     }
     await assertFamilyRate(pool, place.familyId, 'add', ADDS_PER_HOUR);
     const wanted = typeof body.setAsDefault === 'boolean' ? body.setAsDefault : old?.method.isDefault ? true : null;
-    const { setAsDefault, message: defaultNote } = defaultForNew(await familyMethods(pool, place.familyId, place.schoolId), wanted);
+    const { setAsDefault, message: defaultNote } = defaultForNew(await methodsAt(pool, place), wanted);
     const saved = await vaultMemberPaymentMethod({
       pool, env, body,
       member: { id: '', family_id: place.familyId, location_id: place.schoolId, email: actor.email },
       methodType: body.methodType === 'bank' ? 'bank' : 'card',
       setAsDefault,
+      ...(place.payerId ? { owner: { guardianId: place.payerId, email: actor.email, assignedBy: 'payer' } } : {}),
       description: 'family-add-payment-method',
       vault: input.vault, fetchProfile: input.fetchProfile, gatewayDeps: input.gatewayDeps,
     });

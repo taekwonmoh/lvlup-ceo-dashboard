@@ -55,6 +55,8 @@ export type Transaction = {
   transactionId: string;
   note: string;
   recordedBy: string;
+  /** Which of two payers paid. */
+  payerName?: string;
   refundedCents: number;
   /** A refund with no clear answer yet. */
   waitingCents: number;
@@ -85,7 +87,8 @@ const ROWS = `
          sum(mp.amount_cents)::int as price_cents, case when bool_or(mp.needs_details) then null else sum(mp.tax_cents)::int end as tax_cents,
          sum(mp.fee_cents)::int as fee_cents, sum(mp.total_cents)::int as total_cents,
          coalesce(max(mp.invoice_number), '') as invoice, coalesce(max(mp.gateway_trans_id), '') as txn,
-         coalesce(max(mp.note), '') as note, max(mp.recorded_by) as recorded_by, 0 as imported_refund, 0 as credit_cents
+         coalesce(max(mp.note), '') as note, max(mp.recorded_by) as recorded_by, 0 as imported_refund, 0 as credit_cents,
+         max(mp.payer_guardian_id::text) as payer_id
     from manual_payments mp
    where mp.status = 'paid' and mp.location_id = any($1::text[]) and mp.paid_on between $2::date and $3::date
      and ($4::uuid is null or mp.member_id = $4::uuid)
@@ -97,24 +100,25 @@ const ROWS = `
               when ip.method_label ~* 'bank|ach' then 'bank' when ip.method_label ~* 'card|visa|master|amex|discover' then 'card' else '' end,
          ip.method_label, ${importedPriceSql('ip')}, ip.tax_cents, coalesce(ip.fee_cents, 0),
          coalesce(ip.total_cents, ip.amount_cents + coalesce(ip.tax_cents, 0) + coalesce(ip.fee_cents, 0)),
-         coalesce(ip.invoice_ref, ''), coalesce(ip.gateway_txn_ref, ''), '', '', coalesce(ip.refunded_cents, 0), 0
+         coalesce(ip.invoice_ref, ''), coalesce(ip.gateway_txn_ref, ''), '', '', coalesce(ip.refunded_cents, 0), 0, null
     from imported_payments ip
    where ip.location_id = any($1::text[]) and ip.paid_on between $2::date and $3::date
      and ($4::uuid is null or ip.member_id = $4::uuid)
      and lower(coalesce(ip.status, '')) not in ${NOT_YET} and not ${importedInLedgerSql('ip')}
   union all
-  select null, 'credit', 'crm', 'credit', c.used_on, c.at, c.location_id, c.member_id, '', c.description, c.kind, 'credit', 'Credit', 0, 0, 0, 0, '', '', coalesce(c.note, ''), c.actor_email, 0, c.credit_cents
+  select null, 'credit', 'crm', 'credit', c.used_on, c.at, c.location_id, c.member_id, '', c.description, c.kind, 'credit', 'Credit', 0, 0, 0, 0, '', '', coalesce(c.note, ''), c.actor_email, 0, c.credit_cents, null
     from (${CREDITS_USED}) c
    where c.location_id = any($1::text[]) and c.used_on between $2::date and $3::date and ($4::uuid is null or c.member_id = $4::uuid::text)`;
 
 const RETURNED = `(t.type not in ('payment', 'credit') or t.imported_refund > 0 or t.status in ('refunded', 'void', 'voided'))`;
 
 const FOUND = `
-  select t.*, coalesce(nullif(btrim(concat_ws(' ', m.first_name, m.last_name)), ''), t.billed_to) as member_name
-    from (${ROWS}) t left join members m on m.id::text = t.member_id
+  select t.*, coalesce(nullif(btrim(concat_ws(' ', m.first_name, m.last_name)), ''), t.billed_to) as member_name,
+         nullif(btrim(concat_ws(' ', payer.first_name, payer.last_name)), '') as payer_name
+    from (${ROWS}) t left join members m on m.id::text = t.member_id left join guardians payer on payer.id::text = t.payer_id
    where ($5::text is null or t.method = $5)
      and ($6::text is null or ($6 = 'payment' and t.type = 'payment') or ($6 = 'returned' and ${RETURNED}))
-     and ($7::text is null or concat_ws(' ', m.first_name, m.last_name, t.billed_to, t.description, t.method_label, t.invoice, t.txn, t.note)
+     and ($7::text is null or concat_ws(' ', m.first_name, m.last_name, t.billed_to, t.description, t.method_label, t.invoice, t.txn, t.note, payer.first_name, payer.last_name)
           ilike '%' || $7 || '%')`;
 
 const params = (filter: TransactionFilter) => [
@@ -175,6 +179,7 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
       transactionId: String(row.txn || ''),
       note: String(row.note || ''),
       recordedBy: String(row.recorded_by || ''),
+      ...(row.payer_name ? { payerName: String(row.payer_name) } : {}),
       refundedCents,
       waitingCents,
       refundableCents,
@@ -189,7 +194,7 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
 const TYPE_LABEL: Record<Transaction['type'], string> = {
   payment: 'Payment', refund: 'Refund', void: 'Void', return: 'Returned by the bank', chargeback: 'Card dispute', credit: 'Credit',
 };
-const HEADER = ['Date', 'School', 'Type', 'Member', 'For', 'Price', 'Sales tax', 'Card fee', 'Total', 'Paid with', 'Status', 'Invoice', 'Transaction', 'Taken by', 'Note', 'From', 'Credit'];
+const HEADER = ['Date', 'School', 'Type', 'Member', 'For', 'Price', 'Sales tax', 'Card fee', 'Total', 'Paid with', 'Status', 'Invoice', 'Transaction', 'Taken by', 'Note', 'From', 'Credit', 'Payer'];
 /** A spreadsheet file, not a page. Past this the dates have to be narrowed. */
 const CSV_ROWS = 20000;
 
@@ -198,7 +203,7 @@ function csv(rows: Transaction[]): string {
   return toCsv(HEADER, rows.map(row => [
     row.paidOn, locationLabel(row.locationId), TYPE_LABEL[row.type], plain(row.memberName), plain(row.description || row.kind),
     money(row.priceCents), money(row.taxCents), money(row.feeCents), money(row.amountCents), plain(row.method), plain(row.status.replace('_', ' ')),
-    plain(row.invoiceNumber), plain(row.transactionId), plain(row.recordedBy), plain(row.note), row.source === 'crm' ? 'CRM' : 'GymDesk', row.creditCents ? money(row.creditCents) : '',
+    plain(row.invoiceNumber), plain(row.transactionId), plain(row.recordedBy), plain(row.note), row.source === 'crm' ? 'CRM' : 'GymDesk', row.creditCents ? money(row.creditCents) : '', plain(row.payerName),
   ]));
 }
 

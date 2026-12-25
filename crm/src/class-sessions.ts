@@ -20,7 +20,7 @@ import { chicagoToday, chicagoWhen } from './dates.ts';
 import { isValidEmail } from './email-send.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { CrmError } from './errors.ts';
-import { memberNoticeContact, noticeDepsFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
+import { memberNoticeContacts, noticeDepsFor, occurrenceFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { returnSessionCredits } from './schedule-booking.ts';
 
@@ -337,21 +337,23 @@ async function notifySession(pool: SqlPool, actor: Actor | null, id: string, env
   let families = 0;
   let notReached = 0;
   for (const seat of seats.rows) {
-    const contact = seat.member_id
-      ? await memberNoticeContact(pool, String(seat.member_id))
-      : { memberName: String(seat.child_name || ''), guardianName: String(seat.guardian_name || ''), email: String(seat.email || ''), phone: String(seat.phone || '') };
-    const phone = toE164(contact?.phone);
-    const targets = [
-      ...(isValidEmail(contact?.email || '') ? [{ channel: 'email' as const, to: String(contact?.email) }] : []),
-      ...(phone ? [{ channel: 'sms' as const, to: phone }] : []),
-    ];
+    const contacts = seat.member_id
+      ? await memberNoticeContacts(pool, String(seat.member_id))
+      : [{ second: false, memberName: String(seat.child_name || ''), guardianName: String(seat.guardian_name || ''), email: String(seat.email || ''), phone: String(seat.phone || '') }];
+    const targets = contacts.flatMap(contact => {
+      const phone = toE164(contact.phone);
+      return [
+        ...(isValidEmail(contact.email) ? [{ contact, channel: 'email' as const, to: contact.email }] : []),
+        ...(phone ? [{ contact, channel: 'sms' as const, to: phone }] : []),
+      ];
+    });
     let reached = false;
-    for (const target of targets) {
+    for (const { contact, ...target } of targets) {
       const sent = await sendMemberNotice(env, {
-        template: 'class_change', ...target, locationId: String(session.location_id), entityId: String(seat.id), occurrence,
+        template: 'class_change', ...target, locationId: String(session.location_id), entityId: String(seat.id), occurrence: occurrenceFor(occurrence, contact, target.to),
         memberId: seat.member_id || null,
         fields: {
-          memberName: contact?.memberName, guardianName: contact?.guardianName,
+          memberName: contact.memberName, guardianName: contact.guardianName,
           className: String(session.title), whenLabel: chicagoWhen(session.starts_at), detail: String(session.cancel_reason || ''),
         },
       }, deps);

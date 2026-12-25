@@ -11,6 +11,7 @@ import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { toCsv } from './financials.ts';
 import { isLocationId } from './automations.ts';
+import { isSeparate } from './payer-scope.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { posCategoryLabel } from './pos-charge.ts';
 import { paintReferralSchedule } from './referral-bonus.ts';
@@ -387,6 +388,7 @@ export async function patchMembership(db: Sql, actor: Actor | null, id: string, 
       [assertUuid(profileId), membership.familyId, membership.locationId],
     );
     if (!profile.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+    if (await isSeparate(db, membership.familyId)) throw new CrmError(409, 'split_payments', 'Two people pay for this family, each with their own payment method. Change it under Split payments.');
     params.push(profileId);
     sets.push(`payment_profile_id = $${params.length}::uuid`);
   }
@@ -479,7 +481,8 @@ export async function filteredMembers(db: Sql, actor: Actor | null, search: URLS
       : `${endExpr} >= ${mark}::date and ${endExpr} <= (date_trunc('month', ${mark}::date) + interval '2 month' - interval '1 day')::date`;
     where.push(`exists (
       select 1 from payment_profiles pp
-      where pp.family_id = m.family_id and pp.link_status is distinct from 'removed' and pp.exp_month is not null and pp.exp_year is not null and ${compare}
+      where (pp.family_id = m.family_id or exists (select 1 from payer_payment_methods o where o.payment_profile_id = pp.id and o.family_id = m.family_id))
+        and pp.link_status is distinct from 'removed' and pp.exp_month is not null and pp.exp_year is not null and ${compare}
     )`);
   }
   const rows = await db.query(

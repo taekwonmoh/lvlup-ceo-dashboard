@@ -100,7 +100,7 @@ async function emailRefundReceipt(pool: SqlPool, followUp: FollowUpDeps | undefi
   if (!followUp) return 'off';
   try {
     if (!(await receiptEmailsOn(pool, paid.locationId))) return 'off';
-    const payer = await loadPayer(pool, paid.familyId);
+    const payer = await loadPayer(pool, paid.familyId, { payerGuardianId: paid.payerGuardianId });
     if (!payer.email) return 'no_email';
     const { receipt } = await applyPaymentFollowUp(followUp, {
       outcome: sent.kind === 'void' ? 'voided' : 'refunded',

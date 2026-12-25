@@ -206,7 +206,11 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
        select $1::uuid, $2, (select m.id from members m where m.id = $3::uuid),
               coalesce($4::uuid, (select m.family_id from members m where m.id = $3::uuid)), $5::uuid, $6::date, $7::date,
               l.amount_cents, l.tax_cents, l.fee_cents, 'paid', l.kind, l.description, l.ref_id, l.qty, l.line_no,
-              $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $23::uuid, $24::uuid
+              $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
+              -- A card that belongs to one of two payers says who paid.
+              coalesce($23::uuid, (select o.guardian_id from payer_payment_methods o join payment_profiles pp on pp.id = o.payment_profile_id
+                                    where pp.customer_profile_id = $17 and pp.payment_profile_id = $18 and o.family_id = coalesce($4::uuid, (select m.family_id from members m where m.id = $3::uuid))
+                                      and exists (select 1 from payment_splits s where s.family_id = o.family_id and (s.ends_on is null or s.after_end is null)) limit 1)), $24::uuid
          from jsonb_to_recordset($22::jsonb) as l(line_no int, kind text, description text, ref_id text, qty int,
               amount_cents int, tax_cents int, fee_cents int)
         where not exists (select 1 from manual_payments p

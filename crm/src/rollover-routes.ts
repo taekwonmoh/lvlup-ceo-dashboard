@@ -13,6 +13,7 @@ import { netTuitionCents } from './shadow-billing.ts';
 import { billingDecision } from './holds.ts';
 import { CUTOVER_ON, membershipCadence, merchantAccountFor, periodEndOn } from './billing.ts';
 import { paymentMethodMissing } from './billing-run.ts';
+import { ownCents, payerOf } from './payer-scope.ts';
 import { linkDefaultSql, pickPaymentWithFallback, profileServesMembershipSql } from './payment-link.ts';
 import {
   applyTuitionCredits,
@@ -989,6 +990,10 @@ export async function handleRolloverRoutes(input: {
 
     if (method === 'GET') {
       assertStatementAccess(actor);
+      // Two payers: a credit comes off the whole bill, so neither one is shown it.
+      if (role === 'family' && (await payerOf(pool, actor, familyId)).separate) {
+        return { status: 200, body: { familyId, balanceCents: null, credits: [], askSchool: true, charged: false } };
+      }
       const credits = await listCredits(pool, familyId);
       return {
         status: 200,
@@ -1094,6 +1099,12 @@ export async function handleRolloverRoutes(input: {
           anchorDay: row.rollover_anchor_day,
         })
         : null;
+      let amountCents = row.rollover_amount_cents;
+      if (role === 'family') {
+        const scope = await payerOf(pool, actor, String(row.family_id));
+        const students = scope.separate ? (await pool.query(`select member_id::text as id from membership_members where membership_id = $1`, [row.id])).rows.map(student => String(student.id)) : [];
+        amountCents = ownCents(scope, students, amountCents, next || today);
+      }
       return {
         status: 200,
         body: {
@@ -1103,7 +1114,7 @@ export async function handleRolloverRoutes(input: {
           cancelled: row.rollover_cancelled,
           cadence: row.rollover_cadence,
           planId: row.rollover_plan_id,
-          amountCents: row.rollover_amount_cents,
+          amountCents,
           anchorDay: row.rollover_anchor_day,
           anchorOn: row.rollover_anchor_on,
           paidThroughDate: row.paid_through_on,

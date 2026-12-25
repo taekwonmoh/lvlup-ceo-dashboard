@@ -8,7 +8,7 @@
  * Idempotency keys are template + entity + occurrence. A dropped or failed
  * attempt does not consume the key. A sent, suppressed, or deferred row does.
  */
-import { emailChannelEnabled, outboundIdempotencyKey, smsChannelEnabled, deliverOutbound, type OutboundDeps, type OutboundEnv, type OutboundRequest } from './outbound.ts';
+import { emailChannelEnabled, outboundIdempotencyKey, smsChannelEnabled, deliverOutbound, recipientKey, type OutboundDeps, type OutboundEnv, type OutboundRequest } from './outbound.ts';
 import type { OutboundKind, TemplateFields } from './outbound-templates.ts';
 import { deliveryDepsFromEnv } from './automation-delivery.ts';
 import { dbOutboundLog } from './outbound-log.ts';
@@ -102,6 +102,25 @@ export async function memberNoticeContact(pool: Sql, memberId: string): Promise<
     classReminders: row.class_reminders !== false,
   };
 }
+
+/** Everybody a school notice about this student goes to: that parent, and the other payer when two payers share the family. */
+export async function memberNoticeContacts(pool: Sql, memberId: string): Promise<Array<NoticeContact & { second: boolean }>> {
+  const first = await memberNoticeContact(pool, memberId);
+  if (!first) return [];
+  const others = (await pool.query(
+    `select distinct on (g.id) true as other_payer, g.first_name, g.email, g.phone, n.class_reminders
+       from members m join payment_splits s on s.family_id = m.family_id and (s.ends_on is null or s.after_end is null)
+       join payment_split_payers p on p.split_id = s.id
+       join guardian_families gf on gf.family_id = m.family_id and gf.guardian_id = p.guardian_id
+       join guardians g on g.id = p.guardian_id left join notification_preferences n on n.guardian_id = g.id where m.id = $1`, [memberId],
+  )).rows.filter(row => row.other_payer === true && String(row.email || '') !== first.email);
+  return [{ ...first, second: false }, ...others.map(row => ({
+    memberName: first.memberName, guardianName: String(row.first_name || ''), email: String(row.email || ''), phone: String(row.phone || ''), classReminders: row.class_reminders !== false, second: true,
+  }))];
+}
+
+/** One key for each person, so the second notice is not taken for a repeat of the first. */
+export const occurrenceFor = (occurrence: string, contact: { second: boolean }, to: string): string => (contact.second ? `${occurrence}:${recipientKey(to)}` : occurrence);
 
 /**
  * Send one notice, or record a dry run when the flag for that path is off.

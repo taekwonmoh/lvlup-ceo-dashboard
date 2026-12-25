@@ -91,6 +91,7 @@ export async function handleOneOffCharge(input: {
     merchantLocationId: saved.merchantLocationId,
     memberId,
     familyId: saved.familyId,
+    payerGuardianId: saved.payerId,
     paidOn: on,
     method: saved.method,
     methodLabel: saved.label,

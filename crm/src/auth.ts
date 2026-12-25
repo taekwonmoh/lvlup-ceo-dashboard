@@ -30,7 +30,7 @@ export type Actor = {
   /** Set only after a staff-access lookup. Missing keeps the older gates. */
   access?: StaffAccessMap;
   /** A staff person looking at the members site as this parent. Read only. Set by view-as.ts alone. */
-  viewAs?: { name: string; canSignIn: boolean; partial: boolean; staffEmail: string; expiresAt: string; locationIds: string[] | null };
+  viewAs?: { name: string; canSignIn: boolean; partial: boolean; staffEmail: string; expiresAt: string; locationIds: string[] | null; guardianId?: string | null };
   exp: number;
 };
 

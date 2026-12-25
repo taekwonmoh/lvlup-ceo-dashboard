@@ -76,6 +76,8 @@ export type ManualPaymentBody = {
   register?: boolean;
   /** The register's number for this sale. The same number is never recorded twice. */
   saleKey?: string;
+  /** Which of two payers paid, where the family has split payments. */
+  payerGuardianId?: string;
   promoCode?: string;
   /** Register sales: the total on the screen, sales tax included. */
   expectedTotalCents?: number;
@@ -226,12 +228,23 @@ export function buildManualPaymentDraft(body: ManualPaymentBody, today: string =
   };
 }
 
-export type PaymentTarget = { locationId: string; familyId: string | null };
+export type PaymentTarget = { locationId: string; familyId: string | null; payerGuardianId?: string | null };
 
 /**
  * The school the money is credited to, and the member's household. The actor must
  * be able to see both the member's school and the school being credited.
  */
+/** The payer staff picked. Without a split there is one purse, so there is nothing to pick. */
+async function payerNamed(pool: SqlPool, familyId: string | null, asked: unknown): Promise<string | null> {
+  const id = String(asked || '').trim();
+  if (!id || !familyId) return null;
+  if (!isUuid(id)) throw new CrmError(400, 'bad_payer', 'Choose who paid.');
+  const found = (await pool.query(
+    `select p.guardian_id::text as payer_id from payment_split_payers p join payment_splits s on s.id = p.split_id where s.family_id = $1 and p.guardian_id = $2 limit 1`, [familyId, id])).rows[0]?.payer_id;
+  if (!found) throw new CrmError(400, 'bad_payer', 'That person is not one of the two payers.');
+  return String(found);
+}
+
 export async function resolvePaymentTarget(pool: SqlPool, draft: ManualPaymentDraft, actor: Actor): Promise<PaymentTarget> {
   let locationId = draft.locationId;
   let familyId: string | null = null;
@@ -280,8 +293,8 @@ export async function persistManualPayment(
         `insert into manual_payments
            (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, status, kind,
             method, method_label, check_number, note, source, recorded_by,
-            tax_cents, description, ref_id, qty, line_no, claim_key)
-         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+            tax_cents, description, ref_id, qty, line_no, claim_key, payer_guardian_id)
+         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
          on conflict (claim_key, entry_type, line_no) where claim_key is not null do nothing`,
         [
           paymentRef,
@@ -303,6 +316,7 @@ export async function persistManualPayment(
           line.qty,
           index + 1,
           claimKey,
+          target.payerGuardianId || null,
         ],
       );
       if (claimKey && !row.rowCount) return false;
@@ -475,6 +489,7 @@ export async function handleManualPayment(input: {
     };
   }
   const target = await resolvePaymentTarget(pool, draft, actor);
+  target.payerGuardianId = await payerNamed(pool, target.familyId, (body as ManualPaymentBody).payerGuardianId);
   const register = (body as ManualPaymentBody).register === true;
   const saleKey = register ? String((body as ManualPaymentBody).saleKey ?? '') : '';
   if (saleKey) {
@@ -490,7 +505,7 @@ export async function handleManualPayment(input: {
   // The sale number already answers whether this sale was recorded.
   if (!saleKey && (body as ManualPaymentBody).confirmDuplicate !== true) {
     const duplicates = await findPossibleDuplicates(pool, actor, {
-      ...draft, ...target, lines: sale.lines, priceCents: sale.priceCents, totalCents: sale.totalCents,
+      ...draft, ...target, payerGuardianId: target.payerGuardianId || null, lines: sale.lines, priceCents: sale.priceCents, totalCents: sale.totalCents,
     });
     if (duplicates.length) {
       return {

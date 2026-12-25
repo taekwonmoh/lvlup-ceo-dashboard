@@ -264,6 +264,7 @@ async function previewClassSeats(
   session: SessionRow,
   members: FamilyMember[],
   env?: FamilyBookingEnv | null,
+  actor?: Actor,
 ): Promise<ClassMemberOutcome[]> {
   const school = String(session.location_id);
   const ids = members.map(m => m.id);
@@ -314,6 +315,7 @@ async function previewClassSeats(
       continue;
     }
     const gate = await getRegistrationEligibility(db, member.id, {
+      actor,
       locationId: school,
       ...rules,
     });
@@ -391,7 +393,7 @@ export async function bookFamilyForClass(
 
   // Gate OFF — a read-only preview, no writes, no charge.
   if (!bookingEnabled(env ?? undefined)) {
-    const results = await previewClassSeats(pool, session, members, env);
+    const results = await previewClassSeats(pool, session, members, env, actor);
     return summariseClass(session, results, { enabled: false, mode: 'preview', persisted: false });
   }
 
@@ -637,7 +639,7 @@ export async function registerFamilyForEvent(
   }
   const school = event.locationId || '';
   for (const member of members) {
-    const gate = await getRegistrationEligibility(pool, member.id, { locationId: school || undefined });
+    const gate = await getRegistrationEligibility(pool, member.id, { actor, locationId: school || undefined });
     if (!gate.allowed) {
       throw new CrmError(409, registrationBlockMessage(gate.reasons).code, registrationBlockMessage(gate.reasons).message);
     }

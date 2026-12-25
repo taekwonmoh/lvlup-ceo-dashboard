@@ -551,7 +551,7 @@ async function tellFamily(
   send: (followUp: FollowUpDeps, payer: { email: string | null; phone: string | null }) => Promise<string | null>,
 ): Promise<void> {
   try {
-    const status = await send(ctx.deps.followUp || followUpDepsFromEnv(ctx.env, ctx.pool), await loadPayer(ctx.pool, line.familyId));
+    const status = await send(ctx.deps.followUp || followUpDepsFromEnv(ctx.env, ctx.pool), await loadPayer(ctx.pool, line.familyId, { bill: true }));
     if (status) await ctx.pool.query(`update recurring_billing_items set notification_status = $2 where id = $1`, [itemId, status]);
   } catch {
     // Nothing to undo.

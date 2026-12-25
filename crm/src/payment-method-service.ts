@@ -26,6 +26,7 @@ import { dbOutboundLog } from './outbound-log.ts';
 import { deliverOutbound, recipientKey, type OutboundDeps, type OutboundEnv } from './outbound.ts';
 import { schoolName } from './payment-followup.ts';
 import { cardIsExpired, chosenDefault, clearFamilyDefault, linkDefaultSql, type Queryable } from './payment-link.ts';
+import { isSeparate } from './payer-scope.ts';
 import { rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import type { VaultEnv } from './staff-payment-vault.ts';
 
@@ -33,7 +34,11 @@ export type WalletEnv = VaultEnv & OutboundEnv & { RESEND_API_KEY?: string };
 export type WalletDeps = { gateway?: SubmitChargeDeps; outbound?: OutboundDeps };
 
 /** Who is acting, and for which family at which school. */
-export type WalletActor = { familyId: string; schoolId: string; email: string; by: 'staff' | 'family' };
+export type WalletActor = {
+  familyId: string; schoolId: string; email: string; by: 'staff' | 'family';
+  /** One of two payers: their own methods only, for their own share. */
+  payerId?: string;
+};
 
 export type FamilyMethod = {
   id: string;
@@ -112,6 +117,57 @@ export async function familyMethods(db: Queryable, familyId: string, schoolId: s
   return [...methods.filter(m => m.isDefault), ...methods.filter(m => !m.isDefault)];
 }
 
+/** One payer's own methods at one school, where two payers share a family. Their default is the mark on their own row. */
+export async function payerMethods(db: Queryable, familyId: string, guardianId: string, schoolId: string, on = chicagoToday()): Promise<FamilyMethod[]> {
+  const rows = (await db.query(
+    `select pp.id, pp.customer_profile_id, pp.payment_profile_id, pp.method_type, pp.brand, pp.last4, pp.exp_month, pp.exp_year, o.is_default, pp.created_at,
+            (select count(distinct f.family_id)::int
+               from (select pp.family_id union select ppl.family_id from payment_profile_links ppl where ppl.profile_id = pp.id) f
+              where f.family_id <> $1::uuid) as other_families
+       from payer_payment_methods o join payment_profiles pp on pp.id = o.payment_profile_id
+      where o.family_id = $1 and o.guardian_id = $2 and pp.location_id = $3 and pp.link_status = 'confirmed'
+      order by o.is_default desc, pp.created_at desc, pp.id`,
+    [familyId, guardianId, merchantOf(schoolId)],
+  )).rows;
+  return rows.map((row): FamilyMethod => {
+    const methodType = row.method_type === 'bank' ? 'bank' : 'card';
+    const last4 = /^\d{4}$/.test(String(row.last4 ?? '')) ? String(row.last4) : null;
+    const brand = row.brand ? String(row.brand) : null;
+    const expMonth = row.exp_month == null ? null : Number(row.exp_month);
+    const expYear = row.exp_year == null ? null : Number(row.exp_year);
+    return {
+      id: String(row.id), customerProfileId: String(row.customer_profile_id), paymentProfileId: String(row.payment_profile_id), methodType, brand, last4,
+      label: savedMethodLabel(brand, last4, methodType), expMonth, expYear, expired: methodType === 'card' && cardIsExpired(expMonth, expYear, on),
+      isDefault: row.is_default === true, shared: false, otherFamilies: Number(row.other_families) || 0, createdAt: row.created_at,
+    };
+  });
+}
+
+/** Every method of the family's payers, with whose it is. For staff only. */
+export async function ownedMethods(db: Queryable, familyId: string, schoolId: string): Promise<Array<FamilyMethod & { owner: { guardianId: string; name: string } }>> {
+  const owners = (await db.query(
+    `select distinct o.guardian_id::text as owner_id, btrim(concat_ws(' ', g.first_name, g.last_name)) as owner_name
+       from payer_payment_methods o join guardians g on g.id = o.guardian_id where o.family_id = $1 order by 2, 1`, [familyId])).rows.filter(row => row.owner_id);
+  const out = [];
+  for (const row of owners) {
+    const owner = { guardianId: String(row.owner_id), name: String(row.owner_name || '') };
+    out.push(...(await payerMethods(db, familyId, owner.guardianId, schoolId)).map(method => ({ ...method, owner })));
+  }
+  return out;
+}
+
+/** The methods this person may use: a payer's own, or the family's. */
+export const methodsFor = (db: Queryable, who: Pick<WalletActor, 'familyId' | 'schoolId' | 'payerId'>): Promise<FamilyMethod[]> =>
+  who.payerId ? payerMethods(db, who.familyId, who.payerId, who.schoolId) : familyMethods(db, who.familyId, who.schoolId);
+
+/** Is this payer charged for their share by itself, so that they need a method? */
+async function payerNeedsMethod(db: Queryable, familyId: string, payerId: string): Promise<boolean> {
+  return !!(await db.query(
+    `select 1 from payment_splits s join payment_split_payers p on p.split_id = s.id where s.family_id = $1 and s.ends_on is null and p.guardian_id = $2 and not p.pays_by_hand limit 1`,
+    [familyId, payerId],
+  )).rowCount;
+}
+
 /** Does this family have tuition at this school that is paid from a saved method? */
 export async function hasAutopay(db: Queryable, familyId: string, schoolId: string): Promise<boolean> {
   return !!(await db.query(
@@ -139,8 +195,9 @@ export async function crmDraftsTuition(db: Queryable, env: VaultEnv, schoolId: s
  * The next tuition payment the morning run will take from this family at this school, and
  * the method it will use. It asks the run's own plan, so holds, skipped or moved payments,
  * one-time prices, credits, and payments already made count. Null when nothing is sure to be charged.
+ * With `payerId`, only what that payer is charged for their share.
  */
-export async function nextDraft(db: Queryable, familyId: string, schoolId: string): Promise<{
+export async function nextDraft(db: Queryable, familyId: string, schoolId: string, payerId?: string): Promise<{
   profileId: string; nextOn: string; amountCents: number;
   /** Credit already taken off amountCents. */
   creditCents?: number;
@@ -162,12 +219,16 @@ export async function nextDraft(db: Queryable, familyId: string, schoolId: strin
   for (let look = 0; look < 12; look += 1) {
     const { lines } = await planBillingRun(db, { on, locationIds: [schoolId], scheduleIds: schedules.map(row => String(row.id)) });
     const charged = lines.filter(line => line.kind === 'due' && line.action === 'charge' && !line.blockedBy && line.method);
-    if (charged.length) {
+    if (charged.length && (!payerId || await ownsMethod(db, familyId, payerId, charged[0].method!.profileId))) {
       const creditCents = charged.reduce((sum, line) => sum + line.creditCents, 0);
       return {
         profileId: charged[0].method!.profileId, nextOn: on, amountCents: charged.reduce((sum, line) => sum + line.totalCents, 0),
         ...(creditCents ? { creditCents } : {}), ...(coveredOn ? { coveredOn } : {}),
       };
+    }
+    if (payerId) {
+      const mine = lines.flatMap(line => (line.kind === 'due' && line.action === 'split' && !line.blockedBy ? line.split!.shares : [])).filter(share => share.guardianId === payerId && share.method);
+      if (mine.length) return { profileId: mine[0].method!.profileId, nextOn: on, amountCents: mine.reduce((sum, share) => sum + share.totalCents, 0) };
     }
     if (lines.some(line => line.reason === 'account_credit')) coveredOn ??= on;
     const later = [...lines.flatMap(line => [line.until, line.moveTo]), ...schedules.map(row => String(row.due_on))].filter((day): day is string => !!day && day > on).sort()[0];
@@ -175,6 +236,10 @@ export async function nextDraft(db: Queryable, familyId: string, schoolId: strin
     on = later;
   }
   return null;
+}
+
+async function ownsMethod(db: Queryable, familyId: string, payerId: string, profileId: string): Promise<boolean> {
+  return !!(await db.query(`select 1 from payer_payment_methods where family_id = $1 and guardian_id = $2 and payment_profile_id = $3`, [familyId, payerId, profileId])).rowCount;
 }
 
 /**
@@ -206,6 +271,16 @@ async function audit(db: Queryable, who: WalletActor, action: string, method: Pi
 
 async function markDefault(tx: Sql, who: WalletActor, method: FamilyMethod): Promise<void> {
   const merchantLocationId = merchantOf(who.schoolId);
+  if (who.payerId) {
+    // Only for this payer's share. The other bills of the family keep the card they use.
+    const mine = await tx.query(
+      `update payer_payment_methods o set is_default = o.payment_profile_id = $3 from payment_profiles pp
+        where pp.id = o.payment_profile_id and pp.location_id = $4 and o.family_id = $1 and o.guardian_id = $2 returning o.payment_profile_id = $3 as chosen`,
+      [who.familyId, who.payerId, method.id, merchantLocationId],
+    );
+    if (!mine.rows.some(row => row.chosen === true)) throw notFound();
+    return;
+  }
   await clearFamilyDefault(tx, who.familyId, merchantLocationId);
   const marked = method.shared
     ? await tx.query(
@@ -233,7 +308,7 @@ export function defaultForNew(methods: FamilyMethod[], wanted: boolean | null): 
 export async function setDefaultMethod(pool: SqlPool, who: WalletActor, profileId: string): Promise<FamilyMethod> {
   return withTx(pool, async tx => {
     await lockForChange(tx, who.familyId, profileId);
-    const method = (await familyMethods(tx, who.familyId, who.schoolId)).find(m => m.id === profileId);
+    const method = (await methodsFor(tx, who)).find(m => m.id === profileId);
     if (!method) throw notFound();
     if (method.expired) throw new CrmError(409, 'card_expired', 'That card has expired. Change its expiry date first, or choose another one.');
     await markDefault(tx, who, method);
@@ -311,7 +386,7 @@ export async function removeMethod(pool: SqlPool, env: WalletEnv, who: WalletAct
 }, deps: WalletDeps = {}): Promise<RemovalResult> {
   const result = await withTx(pool, async (tx): Promise<RemovalResult & { auditId?: string }> => {
     await lockForChange(tx, who.familyId, input.profileId);
-    const methods = await familyMethods(tx, who.familyId, who.schoolId);
+    const methods = await methodsFor(tx, who);
     const method = methods.find(m => m.id === input.profileId);
     if (!method) throw notFound();
     const usable = methods.filter(m => m !== method && !m.expired);
@@ -326,7 +401,7 @@ export async function removeMethod(pool: SqlPool, env: WalletEnv, who: WalletAct
 
     const refuse = (code: Exclude<RemovalResult, { removed: true }>['code'], message: string, warnings: string[] = []): RemovalResult =>
       ({ removed: false, code, message, warnings, choices: usable.map(m => ({ id: m.id, label: m.label })) });
-    const autopay = await hasAutopay(tx, who.familyId, who.schoolId);
+    const autopay = who.payerId ? await payerNeedsMethod(tx, who.familyId, who.payerId) : await hasAutopay(tx, who.familyId, who.schoolId);
     const others = method.shared ? [] : await otherFamilies(tx, method.id, who.familyId, who.schoolId);
     const school = schoolName(who.schoolId);
 
@@ -372,11 +447,13 @@ export async function removeMethod(pool: SqlPool, env: WalletEnv, who: WalletAct
         [method.id, who.email],
       );
       await tx.query(`delete from payment_profile_links where profile_id = $1`, [method.id]);
+      await tx.query(`delete from payer_payment_methods where payment_profile_id = $1`, [method.id]);
     }
     for (const affected of [{ familyId: who.familyId, next }, ...others]) {
       await tx.query(
         `update memberships set payment_profile_id = $3 where payment_profile_id = $1 and family_id = $2`,
-        [method.id, affected.familyId, affected.next?.id ?? null],
+        // A payer's own card never becomes the card of a whole bill.
+        [method.id, affected.familyId, who.payerId ? null : affected.next?.id ?? null],
       );
     }
     await tx.query(
@@ -485,7 +562,7 @@ export function readCardEdit(body: Record<string, unknown>, today = chicagoToday
 /** Change a card's expiry date or billing details at Authorize.net, then here. */
 export async function editMethod(pool: SqlPool, env: WalletEnv, who: WalletActor, profileId: string, body: Record<string, unknown>, deps: WalletDeps = {}): Promise<FamilyMethod> {
   const edit = readCardEdit(body);
-  const method = (await familyMethods(pool, who.familyId, who.schoolId)).find(m => m.id === profileId);
+  const method = (await methodsFor(pool, who)).find(m => m.id === profileId);
   if (!method) throw notFound();
   if (method.shared) {
     throw new CrmError(409, 'shared_card', who.by === 'staff'
@@ -530,9 +607,11 @@ async function emailPayer(pool: SqlPool, env: WalletEnv, who: WalletActor, what:
     // GymDesk households with no email were imported with a made-up placeholder address.
     const payers = (await pool.query(
       `select distinct lower(g.email) as email, gf.role::text as role from guardian_families gf join guardians g on g.id = gf.guardian_id
-        where gf.family_id = $1 and g.email like '%@%' and g.email not like '%@placeholder.invalid'`,
-      [who.familyId],
+        where gf.family_id = $1 and g.email like '%@%' and g.email not like '%@placeholder.invalid' and ($2::uuid is null or g.id = $2::uuid)`,
+      [who.familyId, who.payerId ?? null],
     )).rows;
+    // Two payers: the other one is not told about this card.
+    if (!who.payerId && await isSeparate(pool, who.familyId)) return;
     const paying = payers.filter(row => row.role === 'payer');
     const school = schoolName(who.schoolId);
     const line = `A payment method was ${what} on your account at ${school}: ${label}.`;

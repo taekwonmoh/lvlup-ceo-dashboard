@@ -293,6 +293,7 @@ export async function handlePosCharge(input: {
     merchantLocationId: saved.merchantLocationId,
     memberId: draft.memberId,
     familyId: saved.familyId,
+    payerGuardianId: saved.payerId,
     paidOn: on,
     method: saved.method,
     methodLabel: saved.label,

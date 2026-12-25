@@ -90,7 +90,7 @@ test('the studio cleaner: $239 tuition, $79 in January, $239 every month after',
   assert.deepEqual(page.transactions.filter(row => row.type === 'credit').map(row => [row.amountCents, row.creditCents, row.canRefund]), [[0, 16000, false]]);
   const csv = (await paymentsCsv(w.pool as any, { from: '2020-01-01', to: '2099-12-31', locations: ['waunakee'] })).split(/\r?\n/).filter(line => /credit,/i.test(line.split(',').slice(2, 3).join() + ','));
   assert.equal(csv.length, 1);
-  assert.match(csv[0], /,0\.00,,?0?\.?0?0?.*160\.00$/);
+  assert.match(csv[0], /,0\.00,,?0?\.?0?0?.*160\.00,$/);
   await balanced();
 });
 

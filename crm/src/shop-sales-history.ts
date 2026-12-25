@@ -214,7 +214,7 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
     `select request_key, qty, status from pro_shop_desk_lines where request_key = any($1::text[]) and status not in ('picked_up', 'canceled')`, [keys])).rows : [];
   const items = (await pool.query(`select id::text as id, price_cents from pro_shop_items where id::text = any($1::text[])`, [state.held.flatMap(piece => piece.itemId ?? [])])).rows;
   const name = await staffNames(pool, [head.sold_by, ...state.returns.map(row => row.actor_email), ...moneyBack.map(row => row.by)]);
-  const payer = paid.familyId ? await loadPayer(pool, paid.familyId) : null;
+  const payer = paid.familyId ? await loadPayer(pool, paid.familyId, { payerGuardianId: paid.payerGuardianId }) : null;
   const byHand = paid.method === 'cash' || paid.method === 'check';
   let refundNote = '';
   if (!canRefund(actor)) refundNote = 'Only an owner or a manager can refund.';

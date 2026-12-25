@@ -159,6 +159,7 @@ function makeMock(seed: { leads?: Row[]; plans?: Row[]; enrollments?: Row[] } = 
 
     // The billing schedule is checked on a real database in billing-schedule-db.test.ts.
     if (q.startsWith('select ms.location_id, p.name as plan_name')) return { rows: [], rowCount: 0 };
+    if (/payment_splits|payer_payment_methods/.test(sql)) return { rows: [], rowCount: 0 }; // no split payments here
     throw new Error('unexpected sql: ' + sql);
   };
 
@@ -662,6 +663,7 @@ test('plain convertTrial still creates a member with NO billing and charged:fals
       leads[0].converted_member_id = params[1];
       return { rows: [], rowCount: 1 };
     }
+    if (/payment_splits|payer_payment_methods/.test(sql)) return { rows: [], rowCount: 0 }; // no split payments here
     throw new Error('unexpected sql: ' + sql);
   };
   const client = { query, release: () => {} };

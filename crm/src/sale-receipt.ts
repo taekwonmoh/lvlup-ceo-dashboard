@@ -56,7 +56,7 @@ export async function emailSaleReceipt(db: Queryable, followUp: FollowUpDeps | u
   if (!followUp) return 'off';
   try {
     if (!sale.asked && !(await receiptEmailsOn(db, sale.locationId))) return 'off';
-    const email = sale.asked?.email || (await loadPayer(db, sale.familyId)).email;
+    const email = sale.asked?.email || (await loadPayer(db, sale.familyId, { invoiceNumber: sale.invoiceNumber })).email;
     if (!email) return 'no_email';
     const sent = await applyPaymentFollowUp(followUp, {
       outcome: 'charged',

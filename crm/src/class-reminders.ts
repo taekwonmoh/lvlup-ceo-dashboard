@@ -14,7 +14,7 @@ import { CrmError } from './errors.ts';
 import { rethrowDb, type Sql } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { chicagoWhen } from './dates.ts';
-import { memberNoticeContact, noticeDepsFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
+import { memberNoticeContacts, noticeDepsFor, occurrenceFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
 import { isValidEmail } from './email-send.ts';
 import { toE164 } from './automation-run.ts';
 
@@ -135,20 +135,20 @@ async function sendClassReminders(pool: Sql, env: NoticeEnv | undefined, events:
   let sent = 0;
   for (const event of events) {
     try {
-      const contact = await memberNoticeContact(pool, event.memberId);
-      if (!contact || !contact.classReminders) continue;
-      const phone = toE164(contact.phone);
-      const targets = [
-        ...(isValidEmail(contact.email) ? [{ channel: 'email' as const, to: contact.email }] : []),
-        ...(phone ? [{ channel: 'sms' as const, to: phone }] : []),
-      ];
-      for (const target of targets) {
+      const targets = (await memberNoticeContacts(pool, event.memberId)).filter(contact => contact.classReminders).flatMap(contact => {
+        const phone = toE164(contact.phone);
+        return [
+          ...(isValidEmail(contact.email) ? [{ contact, channel: 'email' as const, to: contact.email }] : []),
+          ...(phone ? [{ contact, channel: 'sms' as const, to: phone }] : []),
+        ];
+      });
+      for (const { contact, ...target } of targets) {
         const notice = await sendMemberNotice(env, {
           template: 'class_reminder',
           ...target,
           locationId: event.locationId,
           entityId: event.memberId,
-          occurrence: `${event.sessionId}:${event.startsAt}`,
+          occurrence: occurrenceFor(`${event.sessionId}:${event.startsAt}`, contact, target.to),
           memberId: event.memberId,
           requiresAutomation: true,
           fields: {

@@ -79,6 +79,7 @@ import { handlePlanPayments, isPlanPaymentPath } from '../../src/plan-payments.t
 import { handlePaymentTasks, isPaymentTasksPath } from '../../src/payment-tasks.ts';
 import { handlePaymentControls, isPaymentControlsPath } from '../../src/payment-controls.ts';
 import { sqlClaimStore } from '../../src/gateway-claim.ts';
+import { ownCardExpired, ownCents, payerOf, payersOf, type PayerScope } from '../../src/payer-scope.ts';
 import type { Queryable } from '../../src/payment-link.ts';
 import { handleSchoolGates, isSchoolGatePath } from '../../src/charge-ledger.ts';
 import { memberBillingSummary, payBalance } from '../../src/member-billing.ts';
@@ -102,7 +103,7 @@ import { handleFamilyEnroll, isFamilyEnrollPath } from '../../src/family-enroll.
 import { handleEnrollHousehold, isEnrollHouseholdPath } from '../../src/enroll-household.ts';
 import { handleMembershipLifecycle, isMembershipLifecyclePath } from '../../src/membership-lifecycle.ts';
 import { handleHoldCancelStaff, handlePublicHoldCancel, isHoldCancelStaffPath, isPublicHoldCancelPath } from '../../src/scheduled-cancel.ts';
-import { chicagoToday } from '../../src/dates.ts';
+import { asDay, chicagoToday } from '../../src/dates.ts';
 import { handlePlanCatalog, isPlanCatalogPath } from '../../src/plan-catalog.ts';
 import { handleAdminSettings, isAdminSettingsPath } from '../../src/admin-settings.ts';
 import { handleDiscounts, isDiscountPath } from '../../src/discounts.ts';
@@ -582,7 +583,7 @@ function isCode(err: unknown, code: string) {
   return !!err && typeof err === 'object' && (err as { code?: string }).code === code;
 }
 
-function memberView(row: Record<string, unknown>, actor: Actor) {
+function memberView(row: Record<string, unknown>, actor: Actor, scope?: PayerScope) {
   const base = {
     id: row.id,
     familyId: row.family_id,
@@ -607,6 +608,10 @@ function memberView(row: Record<string, unknown>, actor: Actor) {
     cardExpired: row.card_expired === true,
     interval: row.interval || null,
   };
+  if (actor.role === 'guardian' && scope?.separate) {
+    const on = asDay(row.next_bill_on) || chicagoToday();
+    return { ...base, ...billing, amountCents: ownCents(scope, [String(row.id)], row.amount_cents == null ? null : Number(row.amount_cents), on), cardExpired: ownCardExpired(scope), yourShare: true };
+  }
   if (actor.role === 'guardian') return { ...base, ...billing };
   return {
     ...base,
@@ -2684,7 +2689,8 @@ export async function dispatchCrm(input: {
           }
         }
         const ranked = await attachPortalRanks(pool, rows);
-        return { status: 200, body: { members: ranked.map(r => memberView(r, familyActor)) } };
+        const scopes = await payersOf(pool as unknown as Queryable, familyActor, familyActor.familyIds);
+        return { status: 200, body: { members: ranked.map(r => memberView(r, familyActor, scopes.get(String(r.family_id)))) } };
       }
       assertStaff(actor);
       const scopedLocation = locationId && locationId !== 'all' ? locationId : '';
@@ -2705,13 +2711,15 @@ export async function dispatchCrm(input: {
         return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
       }
       const [ranked] = await attachPortalRanks(pool, [row]);
-      return { status: 200, body: memberView(ranked, actor) };
+      return { status: 200, body: memberView(ranked, actor, actor.role === 'guardian' ? await payerOf(pool as unknown as Queryable, actor, String(row.family_id)) : undefined) };
     }
 
     if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'families' && parts[2]) {
       await assertStaffFamilyScope(pool as unknown as Queryable, actor, parts[2]);
       const fam = await getFamily(pool, parts[2]);
       if (!fam) return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
+      const household = actor.role === 'guardian' || actor.role === 'member' ? await payerOf(pool as unknown as Queryable, actor, String(fam.id)) : null;
+      const guardians = household?.separate ? fam.guardians.filter((g: { id: string }) => g.id === household.guardianId) : fam.guardians;
       const members = actor.role === 'member'
         ? fam.members.filter((m: { id: string }) => m.id === actor.memberId)
         : fam.members;
@@ -2720,7 +2728,8 @@ export async function dispatchCrm(input: {
         body: {
           id: fam.id,
           displayName: fam.display_name,
-          guardians: fam.guardians.map((g: { id: string; email: string; role: string }) => ({
+          ...(household?.separate ? { otherGuardians: fam.guardians.length - guardians.length } : {}),
+          guardians: guardians.map((g: { id: string; email: string; role: string }) => ({
             id: g.id, email: g.email, role: g.role,
           })),
           members,

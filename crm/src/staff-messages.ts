@@ -149,12 +149,12 @@ const CONTACT_COLUMNS = `
   f.display_name as family_display,
   g.first_name as payer_first, g.last_name as payer_last, g.relationship as payer_relationship,
   g.email as payer_email, g.secondary_email as payer_secondary, g.email_2 as payer_email_2,
-  g.phone as payer_phone, g.phone_2 as payer_phone_2, x.contacts`;
+  g.phone as payer_phone, g.phone_2 as payer_phone_2, g.id::text as payer_id, x.contacts, y.others`;
 
 const CONTACT_JOINS = `
   left join families f on f.id = m.family_id
   left join lateral (
-    select gu.first_name, gu.last_name, gu.relationship, gu.email, gu.secondary_email, gu.email_2, gu.phone, gu.phone_2
+    select gu.id, gu.first_name, gu.last_name, gu.relationship, gu.email, gu.secondary_email, gu.email_2, gu.phone, gu.phone_2
       from guardian_families gf
       join guardians gu on gu.id = gf.guardian_id
      where gf.family_id = m.family_id
@@ -168,7 +168,14 @@ const CONTACT_JOINS = `
            ) order by c.sort_order, c.created_at, c.id) as contacts
       from member_contacts c
      where c.family_id = m.family_id and (c.member_id is null or c.member_id = m.id)
-  ) x on true`;
+  ) x on true
+  left join lateral (
+    select json_agg(distinct jsonb_build_object('id', gu.id::text, 'first', gu.first_name, 'last', gu.last_name, 'relationship', gu.relationship, 'phone', gu.phone, 'email', gu.email)) as others
+      from payment_splits s join payment_split_payers p on p.split_id = s.id
+      join guardian_families gf on gf.family_id = s.family_id and gf.guardian_id = p.guardian_id
+      join guardians gu on gu.id = p.guardian_id
+     where s.family_id = m.family_id and (s.ends_on is null or s.after_end is null) and gu.id is distinct from g.id
+  ) y on true`;
 
 function toTarget(row: Record<string, unknown>, channel: Channel): Target {
   const str = (value: unknown) => String(value ?? '').trim();
@@ -189,6 +196,10 @@ function toTarget(row: Record<string, unknown>, channel: Channel): Target {
     add(row.payer_email, payer, payerRelation, true);
     add(row.payer_secondary, payer, 'Second email', true);
     add(row.payer_email_2, payer, 'Second email', false);
+  }
+  // Two payers: a school message goes to both.
+  for (const other of (Array.isArray(row.others) ? row.others : []) as Record<string, unknown>[]) {
+    add(channel === 'sms' ? other.phone : other.email, [str(other.first), str(other.last)].filter(Boolean).join(' ') || 'Parent', str(other.relationship) || 'Second payer', true);
   }
   for (const contact of (Array.isArray(row.contacts) ? row.contacts : []) as Record<string, unknown>[]) {
     add(
@@ -417,10 +428,22 @@ async function threadContactRow(pool: Sql, thread: Record<string, unknown>): Pro
   )).rows[0] as Record<string, unknown> | undefined;
 }
 
+/** A thread that belongs to one parent is answered to that parent only. */
+function threadTarget(row: Record<string, unknown>, channel: Channel, thread: Record<string, unknown>): Target {
+  const whose = thread.guardian_id == null ? '' : String(thread.guardian_id);
+  if (!whose) return Array.isArray(row.others) ? { ...toTarget(row, channel), options: [] } : toTarget(row, channel);
+  const other = (Array.isArray(row.others) ? row.others : []).find((person: Record<string, unknown>) => person.id === whose) as Record<string, unknown> | undefined;
+  if (row.payer_id !== whose && !other) return { ...toTarget(row, channel), options: [] };
+  return toTarget({
+    ...row, contacts: [], others: null, member_email: null,
+    ...(other ? { payer_first: other.first, payer_last: other.last, payer_relationship: other.relationship, payer_email: other.email, payer_phone: other.phone, payer_secondary: null, payer_email_2: null, payer_phone_2: null } : {}),
+  }, channel);
+}
+
 /** Where a staff reply to this thread goes, so staff can see it before sending. Staff only. */
 export async function threadDestinations(pool: Sql, thread: Record<string, unknown>): Promise<Record<Channel, Destination[]>> {
   const row = await threadContactRow(pool, thread);
-  const on = (channel: Channel) => row ? toTarget(row, channel).options.filter(option => option.on) : [];
+  const on = (channel: Channel) => row ? threadTarget(row, channel, thread).options.filter(option => option.on) : [];
   const [sms, email] = [on('sms'), on('email')];
   return { sms, email };
 }
@@ -438,7 +461,7 @@ async function replyToThread(
   if (!isUuid(threadId)) throw new CrmError(404, 'not_found', 'Not found.');
   const pool = input.pool;
   const thread = (await pool.query(
-    `select id, family_id, member_id, location_id, subject, status from message_threads where id = $1`,
+    `select id, family_id, member_id, location_id, subject, status, guardian_id::text as guardian_id from message_threads where id = $1`,
     [threadId],
   )).rows[0] as Record<string, unknown> | undefined;
   if (!thread || !canSeeLocation(actor, String(thread.location_id))) throw new CrmError(404, 'not_found', 'Not found.');
@@ -450,7 +473,7 @@ async function replyToThread(
 
   const subject = channel === 'email' ? `Re: ${String(thread.subject || 'Your message')}`.slice(0, 200) : '';
   // The thread subject is stored text, not a template, so only the body is merged.
-  const { ready, held } = await planRecipients(pool, channel, '', body, [toTarget(row, channel)]);
+  const { ready, held } = await planRecipients(pool, channel, '', body, [threadTarget(row, channel, thread)]);
   if (!ready.length) throw new CrmError(409, held[0].reason, HELD_MESSAGE[held[0].reason]);
   const item = { ...ready[0], subject };
 

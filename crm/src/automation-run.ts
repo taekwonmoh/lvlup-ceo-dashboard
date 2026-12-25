@@ -30,6 +30,7 @@
  *   - A step already `sent`/`delivered` for the same enrollment is never re-sent.
  */
 import { CrmError } from './errors.ts';
+import { isSeparate } from './payer-scope.ts';
 import type { Sql } from './query.ts';
 import { suppressionCheckFor } from './message-suppressions.ts';
 import { recordAutomationTag } from './tag-effects.ts';
@@ -217,7 +218,11 @@ export async function resolveFamilyId(db: Sql, input: AutomationInput): Promise<
 
 /** A resolved contact: the channels on file. `secondaryEmail` is the optional extra
  *  email that also receives email comms (migration 034); the phone stays single. */
-type Contact = { email: string | null; phone: string | null; secondaryEmail: string | null };
+type Contact = {
+  email: string | null; phone: string | null; secondaryEmail: string | null;
+  /** The other payer, where two payers share the family. They get school messages too. */
+  others?: Array<{ email: string | null; phone: string | null }>;
+};
 
 /** The payer guardian's email/phone for a family, falling back to any guardian. */
 async function familyContact(db: Sql, familyId: string): Promise<Contact> {
@@ -231,7 +236,13 @@ async function familyContact(db: Sql, familyId: string): Promise<Contact> {
     [familyId],
   );
   const found = row.rows[0];
+  const others = (await db.query(
+    `select distinct true as other_payer, g.email, g.phone from payment_splits s join payment_split_payers p on p.split_id = s.id
+       join guardian_families gf on gf.family_id = s.family_id and gf.guardian_id = p.guardian_id join guardians g on g.id = p.guardian_id
+      where s.family_id = $1 and (s.ends_on is null or s.after_end is null)`, [familyId],
+  )).rows.filter(other => other.other_payer === true && other.email !== found?.email);
   return {
+    ...(others.length ? { others: others.map(other => ({ email: other.email ? String(other.email) : null, phone: other.phone ? String(other.phone) : null })) } : {}),
     email: found?.email ? String(found.email) : null,
     phone: found?.phone ? String(found.phone) : null,
     secondaryEmail: found?.secondary_email ? String(found.secondary_email) : null,
@@ -306,7 +317,7 @@ export async function resolveEmailRecipients(
   for (const source of sources) {
     const out: string[] = [];
     const seen = new Set<string>();
-    for (const raw of [source.email, source.secondaryEmail]) {
+    for (const raw of [source.email, source.secondaryEmail, ...(source.others || []).map(other => other.email)]) {
       if (raw && isValidEmail(raw)) {
         const addr = raw.trim();
         const key = addr.toLowerCase();
@@ -406,6 +417,11 @@ async function deliverMessageStep(
     return { row: null, sent: false };
   }
 
+  // Money is between the school and each payer, so no automatic message about it goes to two of them.
+  if (ctx.workflow.trigger === 'payment_failed' && ctx.familyId && await isSeparate(db, ctx.familyId)) {
+    return { row: { status: 'skipped', rendered: { ...base, delivered: false, reason: 'two_payers' } }, sent: false };
+  }
+
   const kind: 'marketing' | 'transactional' = ctx.workflow.marketing ? 'marketing' : 'transactional';
 
   if (channel === 'email') {
@@ -438,6 +454,15 @@ async function deliverMessageStep(
     smsSender: ctx.deps.smsSender,
     checkSuppressed: (ch, address) => suppressionCheckFor(db, ch)(address),
   });
+  const others = ctx.familyId ? (await familyContact(db, ctx.familyId)).others || [] : [];
+  for (const to of others.map(other => toE164(other.phone)).filter((phone): phone is string => !!phone && phone !== recipient)) {
+    await sendMemberNotice(ctx.deps.env, {
+      template: 'automation', channel: 'sms', locationId: ctx.input.locationId, to,
+      entityId: `${ctx.workflow.code}:${step.stepKey}:${entityOf(ctx.input, enrollmentId)}:${recipientKey(to)}`,
+      occurrence: occurrenceOf(ctx.input), memberId: ctx.input.memberId || null, marketing: kind === 'marketing', marketingOptIn: ctx.marketingOptIn, requiresAutomation: true,
+      fields: { ...noticeFields(ctx), detail: body }, renderedOverride: { subject: body.slice(0, 80), text: body, textBody: body },
+    }, { smsSender: ctx.deps.smsSender, checkSuppressed: (ch, address) => suppressionCheckFor(db, ch)(address) });
+  }
   if (notice.status === 'failed') {
     reportAutomationSendFailure(
       { event: 'automation_send_failed', channel, workflowCode: ctx.workflow.code, stepKey: step.stepKey, locationId: ctx.settings.locationId, reason: notice.reason || 'send_error' },

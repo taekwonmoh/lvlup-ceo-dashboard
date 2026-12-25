@@ -14,6 +14,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { canSeeStatements } from './family-scope.ts';
 import { lookupParentByEmail } from './parent-identity.ts';
+import { isSeparate } from './payer-scope.ts';
 import { assertUuid, rethrowDb, type Sql } from './query.ts';
 import { SCHOOL_LIST } from './school-scope.ts';
 
@@ -26,7 +27,7 @@ const ID = '[A-Za-z0-9-]{1,80}';
 /** Every page of the members site that only reads. Add a route here only if its GET writes nothing. */
 const READS = [
   '/v1/health', '/v1/shop/catalog', '/v1/pro-shop/items',
-  '/v1/me', '/v1/me/billing', '/v1/me/payment-methods', '/v1/me/referral', '/v1/me/holds',
+  '/v1/me', '/v1/me/billing', '/v1/me/payment-methods', '/v1/me/referral', '/v1/me/holds', '/v1/me/split',
   '/v1/me/photos', '/v1/me/photos/file', '/v1/me/photo-consent',
   `/v1/me/members/${ID}/avatar`, `/v1/me/members/${ID}/journey`,
   '/v1/members', `/v1/members/${ID}`, `/v1/members/${ID}/rank`, `/v1/members/${ID}/resources`, `/v1/members/${ID}/black-belt`,
@@ -37,7 +38,7 @@ const READS = [
 ].map(path => new RegExp(`^${path}$`));
 
 /** Money for the whole family. Left out when the staff person may only see part of it. */
-const MONEY = /^\/v1\/me\/(billing|payment-methods)$/;
+const MONEY = /^\/v1\/me\/(billing|payment-methods|split)$/;
 
 export type ViewAs = {
   /** The parent or student whose view this is. */
@@ -75,6 +76,7 @@ const fullName = (row: Record<string, unknown>) => `${row.first_name || ''} ${ro
 export async function startViewAs(pool: Sql, actor: Actor, body: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
   assertStaff(actor);
   const memberId = assertUuid(String(body.memberId || ''));
+  const asked = body.guardianId ? assertUuid(String(body.guardianId)) : null;
   try {
     const member = (await pool.query(
       `select id::text as id, family_id::text as family_id, location_id, first_name, last_name, email from members where id = $1`,
@@ -83,14 +85,23 @@ export async function startViewAs(pool: Sql, actor: Actor, body: Record<string, 
     if (!member || !canSeeLocation(actor, String(member.location_id))) throw new CrmError(404, 'not_found', 'Not found.');
 
     // The parent who pays, then any other guardian, then the student's own login.
+    // Two payers see two different pages, so staff say whose.
+    const separate = await isSeparate(pool, String(member.family_id));
+    if (separate && !asked) {
+      const people = (await pool.query(
+        `select g.id::text as id, g.first_name, g.last_name from guardian_families gf join guardians g on g.id = gf.guardian_id
+          where gf.family_id = $1 order by (gf.role::text = 'payer') desc, g.created_at, g.id`, [member.family_id])).rows;
+      throw new CrmError(409, 'choose_payer', 'This family has two payers. Choose whose page to open.', { choices: people.map(row => ({ guardianId: row.id, name: fullName(row) || 'Parent' })) });
+    }
     const guardian = (await pool.query(
-      `select g.email, g.first_name, g.last_name
+      `select g.id::text as id, g.email, g.first_name, g.last_name
          from guardian_families gf join guardians g on g.id = gf.guardian_id
-        where gf.family_id = $1 and g.email like '%@%' and g.email not like '%' || $2
+        where gf.family_id = $1 and g.email like '%@%' and g.email not like '%' || $2 and ($3::uuid is null or g.id = $3::uuid)
         order by (gf.role::text = 'payer') desc, g.created_at, g.id
         limit 1`,
-      [member.family_id, PLACEHOLDER_EMAIL],
+      [member.family_id, PLACEHOLDER_EMAIL, asked],
     )).rows[0];
+    if (asked && !guardian) throw new CrmError(409, 'no_email', 'That parent has no email on file, so there is no page to open yet.');
     const login = guardian || (String(member.email || '').includes('@') ? member : null);
     const loginEmail = login ? String(login.email).trim().toLowerCase() : '';
     const match = login ? await lookupParentByEmail(pool, loginEmail) : null;
@@ -101,8 +112,8 @@ export async function startViewAs(pool: Sql, actor: Actor, body: Record<string, 
     const token = 'va_' + randomBytes(24).toString('base64url');
     const row = (await pool.query(
       `insert into view_as_sessions
-         (token_hash, staff_email, member_id, login_email, viewing_name, login_role, login_member_id, family_ids, location_ids, hide_billing, expires_at)
-       values ($1, $2, $3, $4, $5, $6, $7, $8::uuid[], $9::text[], $10, now() + make_interval(mins => $11))
+         (token_hash, staff_email, member_id, login_email, viewing_name, login_role, login_member_id, family_ids, location_ids, hide_billing, expires_at, guardian_id)
+       values ($1, $2, $3, $4, $5, $6, $7, $8::uuid[], $9::text[], $10, now() + make_interval(mins => $11), $12)
        returning id, expires_at`,
       [
         hashOf(token), actor.email, memberId, match ? loginEmail : null, name,
@@ -110,6 +121,7 @@ export async function startViewAs(pool: Sql, actor: Actor, body: Record<string, 
         seen.length === SCHOOL_LIST.length ? null : seen,
         !canSeeStatements(actor),
         LIFE_MINUTES,
+        guardian?.id ?? null,
       ],
     )).rows[0];
     await pool.query(
@@ -157,7 +169,7 @@ export async function dispatchViewAs<R extends { status: number; body: unknown }
   }
   const session = (await pool.query(
     `select staff_email, login_email, viewing_name, login_role, login_member_id::text as login_member_id,
-            family_ids::text[] as family_ids, location_ids, hide_billing, expires_at
+            family_ids::text[] as family_ids, location_ids, hide_billing, expires_at, guardian_id::text as guardian_id
        from view_as_sessions
       where token_hash = $1 and ended_at is null and expires_at > now()`,
     [hashOf(token)],
@@ -203,7 +215,7 @@ export async function dispatchViewAs<R extends { status: number; body: unknown }
     memberId,
     canFinance: false,
     platformRole: 'family',
-    viewAs: { ...viewAs, locationIds: allowed },
+    viewAs: { ...viewAs, locationIds: allowed, guardianId: session.guardian_id ?? null },
     exp: Math.floor(new Date(session.expires_at).getTime() / 1000),
   });
   if (path === '/v1/me') {

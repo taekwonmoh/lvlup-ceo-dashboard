@@ -29,6 +29,7 @@
  * returns { disabled, persisted:false } and nothing is stored. Reads work ungated.
  */
 import { CrmError } from './errors.ts';
+import { chooseWho, isSeparate } from './payer-scope.ts';
 import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -38,7 +39,7 @@ import { isLocationId } from './automations.ts';
 import { attemptCreateProfile } from './charge-gate.ts';
 import { fetchCustomerProfile, type SubmitChargeDeps } from './authorize.ts';
 import {
-  crmDraftsTuition, defaultForNew, editMethod, familyMethods, recordAdded, removeMethod, setDefaultMethod,
+  crmDraftsTuition, defaultForNew, editMethod, familyMethods, methodsFor, ownedMethods, recordAdded, removeMethod, setDefaultMethod,
   type FamilyMethod, type WalletActor, type WalletDeps, type WalletEnv,
 } from './payment-method-service.ts';
 import { savedMethodLabel } from './pos-method.ts';
@@ -163,7 +164,7 @@ function cleanLabel(v: unknown, max: number): string | null {
   return s || null;
 }
 
-function publicMethod(method: FamilyMethod, memberId: string) {
+function publicMethod(method: FamilyMethod & { owner?: { guardianId: string; name: string } }, memberId: string) {
   return {
     id: method.id,
     memberId,
@@ -179,7 +180,21 @@ function publicMethod(method: FamilyMethod, memberId: string) {
     otherFamilies: method.otherFamilies,
     editable: !method.shared && method.methodType === 'card',
     createdAt: method.createdAt,
+    ...(method.owner ? { owner: method.owner } : {}),
   };
+}
+
+/** Whose card staff are adding. Where two payers share the family, staff have to say. */
+async function ownerFor(db: Sql, familyId: string, asked: unknown, by: string) {
+  if (!await isSeparate(db, familyId)) return null;
+  const guardianId = String(asked || '').trim();
+  if (!guardianId) throw chooseWho();
+  const row = (await db.query(
+    `select g.id::text as payer_id, g.email from guardians g join payment_split_payers p on p.guardian_id = g.id join payment_splits s on s.id = p.split_id
+      where s.family_id = $1 and g.id = $2 and (s.ends_on is null or s.after_end is null) limit 1`, [familyId, assertUuid(guardianId)])).rows[0];
+  if (!row?.payer_id) throw new CrmError(400, 'not_a_payer', 'That person is not one of the two payers.');
+  const email = String(row.email || '');
+  return { guardianId, email: email.includes('@') && !email.endsWith('@placeholder.invalid') ? email : null, assignedBy: by };
 }
 
 export async function handlePaymentMethods(input: {
@@ -234,7 +249,10 @@ export async function handlePaymentMethods(input: {
     if (await fillMissingCardDetails({ pool, env: input.env, profileIds: unnamed, fetchProfile: input.fetchProfile, gatewayDeps: input.gatewayDeps })) {
       rows = await familyMethods(pool, member.family_id, school);
     }
-    const methods = rows.map(row => publicMethod(row, memberId));
+    // Two payers: each one's own methods, with the name.
+    const owned = await ownedMethods(pool, member.family_id, school);
+    const ids = new Set(owned.map(row => row.id));
+    const methods = [...owned, ...rows.filter(row => !ids.has(row.id))].map(row => publicMethod(row, memberId));
     return { status: 200, body: { methods, ...(asked ? { locationId: asked } : {}), gymdeskDrafts: !await crmDraftsTuition(pool, input.env, school), enabled, charged: false as const } };
   }
 
@@ -249,7 +267,9 @@ export async function handlePaymentMethods(input: {
 
     if (!enabled) return off;
 
-    const { setAsDefault, message } = defaultForNew(await familyMethods(pool, member.family_id, member.location_id), makeDefault);
+    const owner = await ownerFor(pool, String(member.family_id), input.body.guardianId, actorEmail);
+    const who: WalletActor = { ...viewing(member), ...(owner ? { payerId: owner.guardianId } : {}) };
+    const { setAsDefault, message } = defaultForNew(await methodsFor(pool, who), makeDefault);
     const saved = await vaultMemberPaymentMethod({
       pool,
       env: input.env,
@@ -258,12 +278,13 @@ export async function handlePaymentMethods(input: {
       methodType,
       setAsDefault,
       description: 'staff-add-payment-method',
+      ...(owner ? { owner } : {}),
       vault: input.vault,
       fetchProfile: input.fetchProfile,
       gatewayDeps: input.gatewayDeps,
     });
     const label = savedMethodLabel(saved.brand, saved.last4, saved.methodType);
-    await recordAdded(pool, input.env, viewing(member), { id: saved.profileId, label }, deps);
+    await recordAdded(pool, input.env, who, { id: saved.profileId, label }, deps);
     return {
       status: 201,
       body: {
@@ -286,7 +307,9 @@ export async function handlePaymentMethods(input: {
   const id = assertUuid(parts[2]);
   const asked = String((method === 'GET' ? input.search?.get('memberId') : input.body.memberId) || '').trim();
   if (method === 'DELETE' || !asked) throw new CrmError(400, 'refresh_needed', 'This page is out of date. Refresh it, then try again.');
-  const who = viewing(await requireMemberInScope(pool, input.actor, assertUuid(asked)));
+  const member = await requireMemberInScope(pool, input.actor, assertUuid(asked));
+  const ownedBy = (await pool.query(`select guardian_id::text as owner_id from payer_payment_methods where payment_profile_id = $1 and family_id = $2`, [id, member.family_id])).rows[0]?.owner_id;
+  const who: WalletActor = { ...viewing(member), ...(ownedBy ? { payerId: String(ownedBy) } : {}) };
   if (!enabled) return off;
 
   // GET :id/removal (read) — the question staff answer first. Nothing changes.

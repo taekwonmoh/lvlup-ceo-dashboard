@@ -66,6 +66,7 @@ import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { insertConvertedMember, type ConvertibleLead } from './members-pipeline.ts';
 import { merchantAccountFor } from './billing.ts';
+import { askTheSchool, isSeparate } from './payer-scope.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 // ===========================================================================
@@ -516,6 +517,7 @@ export async function convertWithPlan(
     result = await withTx(pool, async (client: Sql) => {
       const { memberId, familyId, enrolledAt } = await insertConvertedMember(client, lead);
       if (enrolledAt) throw new CrmError(409, 'already_member', `This student already has a membership at ${enrolledAt}.`);
+      if (input.mode === 'self_serve' && await isSeparate(client, familyId)) throw askTheSchool();
       if (paymentProfileRef) await assertFamilyProfile(client, paymentProfileRef, familyId, String(lead.location_id));
 
       // Attach the plan: one membership, one plan, one rate. payment_method_on_file
