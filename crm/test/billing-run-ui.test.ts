@@ -51,7 +51,7 @@ test('the page says billing is off, who would be charged by family, and why the 
   await page.settle();
   assert.match(page.html(), /data-view="run" aria-pressed="true">Billing run/);
   assert.match(page.text(), /Automatic billing is off\. Nobody is charged by itself/);
-  assert.match(page.text(), /Website cancellation requests are on the classic dashboard\. Enter them here or the family is still charged\./);
+  assert.match(page.text(), /Cancellations come by email\. Enter each one here or the family is still charged\. Older website requests are on the classic dashboard\./);
   assert.match(page.text(), /Would be charged 2 Total \$206\.00/);
   assert.match(page.html(), /&lt;b&gt;Avery/);
   assert.doesNotMatch(page.html(), /<b>Avery/);

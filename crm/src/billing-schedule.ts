@@ -104,7 +104,7 @@ export async function moveBillingDay(client: Sql, input: { scheduleId: string; t
 
 /**
  * Remember which bill date a hold moved, so the move can be undone if the hold changes. True when
- * the hold moves the same payment by days, so what was chosen for that payment has to go along: see moveWithHold.
+ * the hold moves the same payment by days, and false when it skips that payment: see moveWithHold.
  */
 export async function markHoldMove(client: Sql, membershipId: string, from: string, to: string): Promise<boolean> {
   const hold = holdOn((await loadHolds(client, [membershipId])).get(membershipId), from);
@@ -121,16 +121,20 @@ export async function markHoldMove(client: Sql, membershipId: string, from: stri
 }
 
 /**
- * A hold moved the next payment to another day. A credit chosen for that payment goes along, and
- * so does a skip or a one-time price staff gave it, and money the desk already took for it. A day
- * that has its own change keeps that one: unlike moveOneTimeChange this never refuses, because
- * the morning run cannot stop to ask.
+ * A hold moved the next bill to another day. Money the desk already took for it always goes along.
+ * A credit, a skip, or a one-time price goes along only when it is the same payment on a later day
+ * (sameBill). It stays behind when the hold skips that payment and the next one is billed. The new
+ * day replaces a one-time day. A day that has its own change keeps that one: unlike
+ * moveOneTimeChange this never refuses, because the morning run cannot stop to ask.
  */
-export async function moveWithHold(client: Sql, input: { scheduleId: string; membershipId: string; from: string; to: string }): Promise<void> {
-  await moveChosenCredit(client, input);
+export async function moveWithHold(client: Sql, input: { scheduleId: string; membershipId: string; from: string; to: string; sameBill: boolean }): Promise<void> {
   await moveDeskPayment(client, input);
+  if (!input.sameBill) return;
+  await moveChosenCredit(client, input);
   await client.query(
-    `/* hold-billing */ update scheduled_payment_overrides o set due_on = $3::date
+    `/* hold-billing */ update scheduled_payment_overrides o set due_on = $3::date, new_due_on = null,
+            undone_at = case when not o.skip and o.new_amount_cents is null then now() end,
+            undone_by = case when not o.skip and o.new_amount_cents is null then 'moved' end
       where o.membership_id = $1 and o.due_on = $2::date and o.undone_at is null
         and not exists (select 1 from scheduled_payment_overrides x where x.membership_id = $1 and x.due_on = $3::date and x.undone_at is null)`,
     [input.membershipId, input.from, input.to],
@@ -285,7 +289,7 @@ export async function refreshHoldDate(client: Sql, membershipId: string): Promis
       to = next;
     }
     if (to === now) continue;
-    if (sameBill) await moveWithHold(client, { scheduleId: String(row.id), membershipId, from: now, to });
+    await moveWithHold(client, { scheduleId: String(row.id), membershipId, from: now, to, sameBill });
     await setBillDate(client, { scheduleId: row.id, to });
   }
 }

@@ -373,7 +373,7 @@
     return '<label>' + label + '<input id="br-note" maxlength="300" autocomplete="off" value="' + ctx.esc(typed('br-note', '')) + '"></label>';
   }
 
-  var WEBSITE_CANCELS = '<p class="note">Website cancellation requests are on the classic dashboard. Enter them here or the family is still charged.</p>';
+  var WEBSITE_CANCELS = '<p class="note">Cancellations come by email. Enter each one here or the family is still charged. Older website requests are on the classic dashboard.</p>';
 
   function startHtml(ctx) {
     var esc = ctx.esc;

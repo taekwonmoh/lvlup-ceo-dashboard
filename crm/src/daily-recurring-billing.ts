@@ -293,8 +293,9 @@ async function skipLine(ctx: RunContext, line: PlanLine): Promise<RunLine> {
     const moveTo = line.moveTo;
     await withTx(ctx.pool, async client => {
       await lockDue(client, line);
-      if (line.reason === 'on_hold' && line.membershipId && await markHoldMove(client, line.membershipId, line.dueOn, moveTo)) {
-        await moveWithHold(client, { scheduleId: line.scheduleId, membershipId: line.membershipId, from: line.dueOn, to: moveTo });
+      if (line.reason === 'on_hold' && line.membershipId) {
+        const sameBill = await markHoldMove(client, line.membershipId, line.dueOn, moveTo);
+        await moveWithHold(client, { scheduleId: line.scheduleId, membershipId: line.membershipId, from: line.dueOn, to: moveTo, sameBill });
       }
       await setBillDate(client, { scheduleId: line.scheduleId, to: moveTo, billedThrough: line.reason === 'on_hold' ? null : line.dueOn });
     });

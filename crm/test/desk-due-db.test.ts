@@ -6,6 +6,7 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { upcomingBill } from '../src/billing-price.ts';
+import { freezeMembership } from '../src/membership-lifecycle.ts';
 import {
   allowRefunds, call as rawCall, clearMoney, closeDesk, desk, FAMILY, gateway, login, MEMBER, openDesk, owner, parent, pool, saveCard, TODAY, VERONA_MEMBER,
 } from './money-desk.ts';
@@ -67,6 +68,24 @@ test('tuition taken by card at the desk adds the card fee, is filed as tuition, 
   for (const again of [await charge(), await cash()]) assert.deepEqual([again.status, again.body.error.code], [409, 'already_paid']);
   assert.deepEqual([gateway.moneySent().length, (await saved()).length], [1, 1]);
 });
+
+for (const billingMode of [undefined, 'shift']) {
+  test(`cash taken for a bill that a staff hold then moves is not taken again (${billingMode || 'the form as it opens'})`, async () => {
+    assert.equal((await cash()).status, 201);
+    const held = await freezeMembership(pool as any, { MEMBERSHIP_LIFECYCLE_ENABLED: '1' } as any, { actor: ownerActor, membershipId: membership, startOn: inDays(1), endOn: inDays(20), reason: 'travel', billingMode } as any);
+    try {
+      assert.equal(held.status, 201);
+      const now = await next();
+      assert.ok(now.nextBillOn > inDays(20));
+      assert.deepEqual([now.paidAtDesk, now.deskBill], [true, null]);
+      const again = await cash({ due: bill(now.nextBillOn) });
+      assert.deepEqual([again.status, again.body.error.code], [409, 'already_paid']);
+      assert.equal((await saved()).length, 1);
+    } finally {
+      for (const table of ['membership_freezes', 'holds']) await pool.query(`delete from ${table} where membership_id = $1`, [membership]);
+    }
+  });
+}
 
 test('tuition in cash has no fee, and two people taking it at once save it once', async () => {
   const both = await Promise.all([cash(), cash()]);

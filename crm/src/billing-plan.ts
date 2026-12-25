@@ -884,9 +884,11 @@ export async function planBillingRun(db: Queryable, input: {
         // A hold moves one bill. The next one is not moved again, just as when each day is run by itself.
         // This kind moves the billing day too, so the months after it are counted from there.
         if (stop.movedBy?.shift && !stop.movedBy.skippedFrom && moveTo) row = { ...row, anchorDay: Number(moveTo.slice(8, 10)) };
-        // The same payment on another day, so a skip or a one-time price goes along, as in moveWithHold.
+        // What goes along to the new day is the same as in moveWithHold: money the desk took and, when it
+        // is the same payment on another day, a skip or a one-time price.
         const moved = `${row.membershipId}:${moveTo}`;
-        if (stop.movedBy?.shift && moveTo && change && !overrides.has(moved)) overrides.set(moved, change);
+        if (stop.movedBy?.shift && moveTo && change && !overrides.has(moved)) overrides.set(moved, { ...change, new_due_on: null });
+        if (stop.movedBy && moveTo) for (const paid of payments.ledger) if (paid.membershipId === row.membershipId && paid.periodOn === day) paid.periodOn = moveTo;
         if (stop.movedBy) theirHolds = theirHolds?.map(hold => (hold === stop.movedBy ? { ...hold, skippedFrom: hold.skippedFrom ?? day, gymdesk: null } : hold));
         add({ reason: stop.reason, until: stop.until ?? null, moveTo });
       } else if (row.twins) {
