@@ -194,8 +194,9 @@ test('a school login cannot rename another school, close one, or change tax or f
   await assert.rejects(tax(actor('staff', 'old@example.test', { locationIds: ['waunakee'], canFinance: true }), 'waunakee'), { status: 403 });
   assert.equal((await pool.query(`select 1 from sales_tax_settings`)).rowCount, 0);
 
+  await pool.query('delete from household_discount_rules');
   const rule = (locationId: string, percentOff: number) => ({
-    id: 'sample-rule', locationId, program: 'afterschool', mode: 'best',
+    id: 'sample-rule', locationId, program: 'pno', mode: 'best',
     secondChild: { kind: 'percent', percentOff }, thirdPlus: { kind: 'percent', percentOff },
   });
   const put = (who: Actor, r: object) => handleHouseholdDiscounts({

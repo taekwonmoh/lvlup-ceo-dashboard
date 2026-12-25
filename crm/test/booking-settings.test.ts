@@ -128,9 +128,9 @@ test('member portal loads live reservations and books with real session ids', ()
   assert.match(js, /Nothing was saved/);
 });
 
-test('Settings -> Bookings can save days in advance when live', () => {
+test('the preview studio shows days in advance; the live desk uses the Settings desk', () => {
   const staffJs = readFileSync(join(root, '../ui/staff.js'), 'utf8');
-  assert.match(staffJs, /writeEnabled: panel === 'bookings' && uiLib\.dataMode\(\) === 'live'/);
+  assert.match(staffJs, /if \(settingsDesk\(\)\) return settingsDesk\(\)\.page\(settingsCtx\(\)\);/);
   const uiSrc = readFileSync(join(root, '../ui/gymdesk-settings.js'), 'utf8');
   const sandbox: { CrmGymdeskSettings?: any } = {};
   vm.runInNewContext(uiSrc, sandbox);

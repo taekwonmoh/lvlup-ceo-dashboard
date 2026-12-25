@@ -249,7 +249,7 @@ function staffView(row: StaffRow) {
 }
 
 function presetMenu() {
-  return PRESET_IDS.map(code => ({ code, label: PRESET_LABELS[code] }));
+  return PRESET_IDS.map(code => ({ code, label: PRESET_LABELS[code], access: presetAccess(code) }));
 }
 
 function accessMenu() {

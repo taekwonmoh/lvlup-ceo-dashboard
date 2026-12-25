@@ -59,7 +59,7 @@
   function profileHtml(cancel, esc) {
     if (!cancel || cancel.status !== 'scheduled') {
       return '<h2>Cancellation</h2><div class="card"><p>No cancellation is scheduled.</p>' +
-        '<p class="meta">A cancellation needs the school’s full notice, counted from the written request. Billing stops on the effective date. The CRM path is off until cutover.</p></div>';
+        '<p class="meta">A cancellation needs the school’s full notice, counted from the written request. Billing stops on the effective date.</p></div>';
     }
     return '<h2>Cancellation</h2><div class="card"><div class="split"><div><strong>Cancels ' + esc(cancel.effectiveOn) + '</strong>' +
       '<span class="meta">' + esc(schoolName(cancel.locationId)) + ' · notice from ' + esc(cancel.receivedOn || '') + '</span></div>' +
@@ -90,7 +90,7 @@
         '<span class="badge">' + esc(row.status || 'pending') + '</span></div>' + actions + '</div>';
     }).join('') : '<p class="quiet">The approval queue is empty.</p>';
     return '<h1>Cancels</h1>' +
-      '<p class="lede">Upcoming cancellations and the hold/cancel queue. Notice is counted from the written request. Each school’s notice is in Settings, Memberships. The live form still writes to Firebase until the CRM path is turned on. Nothing is charged.</p>' +
+      '<p class="lede">Upcoming cancellations and the hold/cancel queue. Notice is counted from the written request. Each school’s notice is in Settings, Memberships. Nothing is charged here.</p>' +
       '<h2>Upcoming</h2>' + upcomingHtml +
       '<h2>Approval queue</h2>' + queueHtml;
   }

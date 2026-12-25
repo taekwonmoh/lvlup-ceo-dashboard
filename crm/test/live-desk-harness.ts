@@ -98,5 +98,14 @@ export function bootDesk(hash: string, first: Answer) {
       el.closest = (sel: string) => (sel === '[data-act]' ? el : null);
       for (const fn of handlers.click || []) fn({ target: el, preventDefault() {}, stopPropagation() {} });
     },
+    /** Types in a box, flips a switch (boolean), or picks from a list. */
+    type(act: string, attrs: Record<string, string>, value: string | boolean) {
+      const box = typeof value === 'boolean';
+      const el = {
+        id: '', tagName: 'INPUT', type: box ? 'checkbox' : 'text', value: box ? 'on' : value, checked: value === true,
+        getAttribute: (name: string) => (name === 'data-act' ? act : attrs[name] ?? null), closest: () => null, classList: { contains: () => false },
+      };
+      for (const kind of ['input', 'change']) for (const fn of handlers[kind] || []) fn({ target: el, preventDefault() {}, stopPropagation() {} });
+    },
   };
 }
