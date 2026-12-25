@@ -17,7 +17,7 @@ import {
   bookAtDesk, calledFirstClass, cancelFirstClass, closeRequest, confirmFirstClass, firstClassDesk, markFirstClass, moveFirstClass, notRealFirstClass, openForStaff, readSeriesMark, setSeriesMark, type Mark,
 } from './first-class-desk.ts';
 import { previewGymdesk, saveGymdesk } from './first-class-gymdesk.ts';
-import { confirmationSent, sendChange, sendConfirmation, type FirstClassMessageEnv, type Told } from './first-class-messages.ts';
+import { confirmationOn, confirmationSent, sendChange, sendConfirmation, type FirstClassMessageEnv, type Told } from './first-class-messages.ts';
 import { readFirstClassSettings, saveFirstClassSettings } from './first-class-settings.ts';
 import {
   FIRST_CLASS_PLACES, ageNumber, askForTime, assertNotFlooded, bookingFromToken, bookOnline, cancelByLink, findByKey, firstClassSettings, formStamp, formStampOk, linkedBooking, linksReady, linkToken, moveByLink,
@@ -243,7 +243,11 @@ export async function handleFirstClassStaff(ctx: {
   const ok = (value: unknown): Answer => ({ status: 200, body: value });
   try {
     if (method === 'GET' && parts.length === 3 && head === 'desk') return ok(await firstClassDesk(pool, actor, ctx.search.get('locationId') || '', now));
-    if (method === 'GET' && parts.length === 3 && head === 'open') return ok(await openForStaff(pool, actor, ctx.search.get('locationId') || '', ctx.search.get('leadId') || '', now));
+    if (method === 'GET' && parts.length === 3 && head === 'open') {
+      const school = ctx.search.get('locationId') || '';
+      const open = await openForStaff(pool, actor, school, ctx.search.get('leadId') || '', now);
+      return ok({ ...open, confirms: isFirstClassSchool(school) ? await confirmationOn(pool, env, school) : { email: false, text: false } });
+    }
     if (head === 'settings' && id && parts.length === 4) {
       if (method === 'GET') return ok(await readFirstClassSettings(pool, actor, env, id, now));
       if (method === 'PATCH') return ok(await saveFirstClassSettings(pool, actor, env, id, body, now));

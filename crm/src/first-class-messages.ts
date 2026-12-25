@@ -16,7 +16,7 @@ import { ageNumber, firstClassSettings, FIRST_CLASS_PLACES, linkToken, notMigrat
 import { isFirstClassSchool, type FirstClassSchool } from './first-class-titles.ts';
 import { noticeDepsFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
 import { splitName } from './names.ts';
-import { flushDeferred, inQuietHours, outboundIdempotencyKey, type OutboundDeps } from './outbound.ts';
+import { emailChannelEnabled, flushDeferred, inQuietHours, outboundIdempotencyKey, smsChannelEnabled, type OutboundDeps } from './outbound.ts';
 import type { OutboundKind } from './outbound-templates.ts';
 import type { Sql } from './query.ts';
 import { unsubscribeSecret, unsubscribeToken } from './unsubscribe.ts';
@@ -263,6 +263,13 @@ async function send(env: FirstClassMessageEnv, deps: OutboundDeps, input: Send, 
     told.text = reached(await sendMemberNotice(env, { ...base, channel: 'sms', to: input.text.to, renderedOverride: { subject: '', text: input.text.words, textBody: input.text.words } }, deps));
   }
   return told;
+}
+
+/** Whether a booking made now would get a confirmation. The enroll form says so before saving. */
+export async function confirmationOn(db: Sql, env: FirstClassMessageEnv, school: FirstClassSchool): Promise<Told> {
+  const { messages } = await firstClassSettings(db, school);
+  const real = String(env.OUTBOUND_MODE || '').trim() !== 'redirect';
+  return { email: real && messages.confirm_email === true && emailChannelEnabled(env), text: real && messages.confirm_text === true && smsChannelEnabled(env) };
 }
 
 const confirmKey = (rows: Row[]) => ({ entity: rows[0].id, occurrence: `confirm ${rows.map(row => row.startsAt.slice(0, 16)).join(' ')}` });

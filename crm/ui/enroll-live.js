@@ -28,15 +28,16 @@
     return {
       kind: 'member', schoolId: schoolId, plans: null, canSeeOld: false, oldPlans: null, quote: null, plansFailed: false, requests: [], requestId: '', leadId: '', leadName: '', leadQuery: '', hits: null, age: '',
       guardian: { firstName: '', lastName: '', email: '', phone: '' }, existing: '', students: [{}], firstPaymentOn: ctx.today, trialOn: '', discountPercent: '',
-      busy: false, error: '', done: null, note: '',
+      classes: null, classesFailed: false, confirms: null, classId: '', hereNow: false, walkIn: false, markFirst: null, visitNote: '', busy: false, error: '', done: null, note: '',
     };
   }
 
-  /** With `leadId` it opens filled in for that lead. `kind` 'trial' opens on the lead form. The trial date always starts blank, because a lead may not want a trial yet. */
+  /** With `leadId` it opens filled in for that lead. `kind` 'trial' opens on the lead form, and 'walk-in' opens it for somebody standing at the desk. The trial date always starts blank, because a lead may not want a trial yet. */
   function open(context, schoolId, leadId, kind) {
     ctx = context;
     at = blank(schoolId && schoolId !== 'all' ? schoolId : ctx.schools[0].id);
-    if (kind === 'trial') at.kind = 'trial';
+    if (kind === 'trial' || kind === 'walk-in') at.kind = 'trial';
+    at.walkIn = at.hereNow = kind === 'walk-in';
     var host = document.getElementById('enroll-desk-root');
     if (!host) { host = document.createElement('div'); host.id = 'enroll-desk-root'; document.body.appendChild(host); }
     host.oninput = onInput;
@@ -68,10 +69,104 @@
       render();
       askQuote();
     });
+    loadClasses();
     ctx.api('/v1/enroll/requests?locationId=' + encodeURIComponent(school)).then(function (res) {
       if (at !== mine || at.schoolId !== school) return;
       at.requests = (res.ok && res.body && res.body.requests) || [];
       render();
+    });
+  }
+
+  /** The free first classes at this school. A school with none marked keeps the plain date box. */
+  function loadClasses() {
+    var first = root.CrmFirstClass;
+    var mine = at;
+    var asked = at.schoolId + '|' + at.leadId;
+    at.classesAsked = asked;
+    at.classId = '';
+    at.markFirst = null;
+    at.classesFailed = false;
+    if (!first || !first.here(at.schoolId)) { at.classes = []; return; }
+    at.classes = null;
+    ctx.api('/v1/first-classes/open?locationId=' + encodeURIComponent(at.schoolId) + '&leadId=' + encodeURIComponent(at.leadId)).then(function (res) {
+      if (at !== mine || at.classesAsked !== asked) return;
+      at.classes = (res.ok && res.body && res.body.classes) || [];
+      at.classesFailed = !(res.ok && res.body && res.body.classes);
+      at.confirms = (res.body && res.body.confirms) || null;
+      at.leadAge = res.body && res.body.age;
+      render();
+    });
+  }
+  function classRows() {
+    var typed = at.leadId ? at.leadAge : /^\d+$/.test(at.age.trim()) ? Number(at.age) : null;
+    return (at.classes || []).map(function (row) {
+      return Object.assign({}, row, { fits: typed == null || ((row.ageMin == null || typed >= row.ageMin) && (row.ageMax == null || typed <= row.ageMax)) });
+    });
+  }
+  function pickedClass() { return classRows().filter(function (row) { return row.id === at.classId; })[0] || null; }
+  /** Here can be marked from two hours before class. The server checks it again. */
+  function canMarkNow(row) { return !!row && Date.now() >= new Date(row.startsAt).getTime() - 7200000; }
+  function classOptions() { return root.CrmFirstClass.optionsHtml(classRows(), at.classId, at.leadId ? 'Pick a class' : 'They have not picked one'); }
+  function classNote() {
+    var row = pickedClass();
+    var warn = row ? root.CrmFirstClass.warning(row, at.leadId ? at.leadName : at.students[0].firstName) : '';
+    var told = at.confirms && [at.confirms.email ? 'email' : '', at.confirms.text ? 'text' : ''].filter(Boolean).join(' and ');
+    var now = canMarkNow(row);
+    return (warn ? '<p class="en-need" role="status">' + esc(warn) + '</p>' : '') +
+      (now ? '<label class="en-check"><input type="checkbox" data-enl="hereNow"' + (at.hereNow ? ' checked' : '') + '> Mark here now</label>' : '') +
+      '<p class="en-note">' + (row && told && !(now && at.hereNow) ? 'The family gets the booking confirmation by ' + told + '.' : 'Nothing is sent to the family.') + '</p>';
+  }
+  function classField() {
+    if (at.classes === null) return '<p class="en-note">Loading classes…</p>';
+    return '<label class="en-field"><span>First class' + (at.leadId ? '' : ' <em>(leave blank if they have not picked one)</em>') + '</span><select data-enl="classId">' + classOptions() + '</select></label>' +
+      '<div data-enl-class>' + classNote() + '</div>';
+  }
+  /** Typing an age changes which classes fit. Only the list and its note are drawn again. */
+  function paintClasses() {
+    var host = document.getElementById('enroll-desk-root');
+    var list = host && host.querySelector('[data-enl="classId"]');
+    if (!list) return;
+    list.innerHTML = classOptions();
+    paintClassNote();
+  }
+  function paintClassNote() {
+    var host = document.getElementById('enroll-desk-root');
+    var note = host && host.querySelector('[data-enl-class]');
+    if (note) note.innerHTML = classNote();
+    var go = host && host.querySelector('[data-enl-act="book-class"], [data-enl-act="new-lead"]');
+    if (go) go.textContent = goLabel();
+  }
+  function goLabel() {
+    if (at.busy) return 'Saving…';
+    var row = pickedClass();
+    if (row) return root.CrmFirstClass.warning(row, '') ? 'Book anyway' : 'Book the class';
+    return at.leadId ? 'Book the class' : 'Save the lead';
+  }
+  /** An older class nobody marked would count as the first one, so it is asked about first. */
+  function markFirstHtml() {
+    return !at.markFirst ? '' : '<div class="en-review" role="group"><p role="alert">' + esc(at.markFirst.message) + '</p><div class="en-actions">' + button('mark-first', 'Yes, they came', 'primary', ' data-id="here"') + button('mark-first', 'No', 'ghost', ' data-id="absent"') + '</div></div>';
+  }
+  function bookClass() {
+    var row = pickedClass();
+    if (!row) { at.error = 'Pick a class.'; render(); return; }
+    var g = at.guardian;
+    var s = at.students[0];
+    var body = { classId: row.id, overFull: row.full, anyAge: !row.fits, here: canMarkNow(row) && at.hereNow, note: at.visitNote };
+    if (at.leadId) body.leadId = at.leadId;
+    else {
+      body.locationId = at.schoolId;
+      body.parent = { first: g.firstName, last: g.lastName, phone: g.phone, email: g.email };
+      body.student = { first: s.firstName, last: s.lastName, age: at.age };
+    }
+    at.markFirst = null;
+    send('/v1/first-classes/book', { method: 'POST', body: body }, 'The class was not booked. Try again.', function (saved) {
+      at.done = { first: saved };
+      if (ctx.leadSaved) ctx.leadSaved();
+    }, 'No answer came back, so the class may have been booked. Look at the class list before you try again.', function (res) {
+      var error = (res.body && res.body.error) || {};
+      if (error.code === 'mark_first' && res.body.mark) { at.markFirst = Object.assign({ message: error.message }, res.body.mark); at.error = ''; }
+      // Somebody took a spot meanwhile, so the next press is "Book anyway".
+      if (error.code === 'full') at.classes.forEach(function (item) { if (item.id === row.id) { item.full = true; item.taken = Math.max(item.taken, item.spots); } });
     });
   }
 
@@ -195,8 +290,13 @@
     return (at.error ? '<p class="en-need" role="alert">' + esc(at.error) + '</p>' + (at.existing ? '<div class="en-actions">' + button('open-existing', 'Open their profile', 'ghost') + '</div>' : '') : '') + (at.note ? '<p class="en-text-note" role="status">' + esc(at.note) + '</p>' : '');
   }
   function trialHtml() {
+    var byClass = at.classes === null || at.classes.length > 0;
+    var failed = at.classesFailed ? '<p class="en-need" role="alert">The class list did not load.</p><div class="en-actions">' + button('classes-retry', 'Load the classes again', 'ghost') + '</div>' : '';
+    if (at.leadId && byClass) {
+      return leadHtml() + classField() + field('Note for the teacher <em>(optional)</em>', 'visitNote', at.visitNote, ' maxlength="300"') + errorHtml() + markFirstHtml() + '<div class="en-actions">' + button('book-class', goLabel(), 'primary') + '</div>';
+    }
     if (at.leadId) {
-      return leadHtml() + field('Trial class date', 'trialOn', at.trialOn, ' type="date" min="' + ctx.today + '"') + errorHtml() +
+      return leadHtml() + failed + field('Trial class date', 'trialOn', at.trialOn, ' type="date" min="' + ctx.today + '"') + errorHtml() +
         '<div class="en-actions">' + button('trial', at.busy ? 'Saving…' : 'Book the trial', 'primary') + '</div>';
     }
     var g = at.guardian;
@@ -206,12 +306,17 @@
       field('Age <em>(optional)</em>', 'age', at.age, ' inputmode="numeric" maxlength="2"') +
       field('Parent’s first name', 'g.firstName', g.firstName, ' autocomplete="off"') + field('Parent’s last name', 'g.lastName', g.lastName, ' autocomplete="off"') +
       field('Phone', 'g.phone', g.phone, ' type="tel"') + field('Email', 'g.email', g.email, ' type="email"') +
-      field('Trial class date <em>(leave blank if they have not picked one)</em>', 'trialOn', at.trialOn, ' type="date" min="' + ctx.today + '"') +
-      '<p class="en-note">Nothing is sent to the family.</p>' + errorHtml() +
-      '<div class="en-actions">' + button('new-lead', at.busy ? 'Saving…' : 'Save the lead', 'primary') + '</div>';
+      (byClass ? classField() + field('Note for the teacher <em>(optional)</em>', 'visitNote', at.visitNote, ' maxlength="300"')
+        : failed + field('Trial class date <em>(leave blank if they have not picked one)</em>', 'trialOn', at.trialOn, ' type="date" min="' + ctx.today + '"') + '<p class="en-note">Nothing is sent to the family.</p>') + errorHtml() + markFirstHtml() +
+      '<div class="en-actions">' + button('new-lead', goLabel(), 'primary') + '</div>';
   }
   function doneHtml() {
     var d = at.done;
+    if (d.first) {
+      var saved = d.first;
+      return '<div class="en-done"><div class="en-done-mark">✓</div><div><strong>' + esc(saved.name + (saved.mark === 'here' ? ' is booked and marked here.' : ' is booked for ' + saved.when + '.')) + '</strong><span class="en-note">' +
+        esc(root.CrmFirstClass.toldText(saved.told).trim() || 'Nothing was sent to the family.') + '</span></div></div><div class="en-actions">' + (saved.mark === 'here' ? button('enroll-now', 'Enroll now', 'primary') + button('close', 'Done', 'ghost') : button('close', 'Done', 'primary') + button('again', 'Add another', 'ghost')) + '</div>';
+    }
     if (d.lead && !d.trialOn) return '<div class="en-done"><div class="en-done-mark">✓</div><div><strong>' + esc(d.name) + ' is in Leads.</strong></div></div>' + '<div class="en-actions">' + button('close', 'Done', 'primary') + button('again', 'Add another', 'ghost') + '</div>';
     if (d.trialOn) return '<div class="en-done"><div class="en-done-mark">✓</div><div><strong>' + esc(d.name) + ' has a trial on ' + esc(day(d.trialOn)) + '.</strong></div></div>' + '<div class="en-actions">' + button('close', 'Done', 'primary') + '</div>';
     return '<div class="en-done"><div class="en-done-mark">✓</div><div>' + d.members.map(function (m) {
@@ -247,11 +352,13 @@
   function onInput(event) {
     var key = event.target.getAttribute('data-enl');
     if (!key || !at) return;
-    var value = event.target.value;
+    var value = event.target.type === 'checkbox' ? event.target.checked : event.target.value;
     var parts = key.split('.');
     if (parts[0] === 'g') at.guardian[parts[1]] = value;
     else if (/^s\d+$/.test(parts[0])) at.students[Number(parts[0].slice(1))][parts[1]] = value;
     else if (key !== 'schoolId') at[key] = value;
+    if (key === 'age') paintClasses();
+    if (key === 'classId' || key === 'hereNow') { at.markFirst = null; paintClassNote(); }
     if (key === 'leadQuery') findLeads(value);
     if (/\.planId$/.test(key) || key === 'firstPaymentOn' || key === 'discountPercent') askQuote();
   }
@@ -307,6 +414,7 @@
       at.leadId = body.leadId;
       at.leadName = [body.students[0].firstName, body.students[0].lastName].filter(Boolean).join(' ') || body.guardian.firstName;
       at.hits = null;
+      if (!moved) loadClasses();
       if (moved) { at.students.forEach(function (s) { s.planId = ''; }); loadSchool(); }
       else { dropUnlisted(''); askQuote(); }
     });
@@ -344,7 +452,14 @@
     if (act === 'student-add') { at.students.push({ lastName: at.students[0].lastName, planId: '' }); render(); return; }
     if (act === 'student-drop') { at.students.splice(Number(el.getAttribute('data-i')), 1); render(); askQuote(); return; }
     if (act === 'old-prices') { oldPrices(); return; }
-    if (act === 'lead-clear') { at.leadId = ''; at.leadQuery = ''; at.hits = null; render(); return; }
+    if (act === 'lead-clear') { at.leadId = ''; at.leadQuery = ''; at.hits = null; loadClasses(); render(); return; }
+    if (act === 'classes-retry') { loadClasses(); render(); return; }
+    if (act === 'enroll-now') { var leadNow = at.done.first.leadId; var walkInSchool = at.schoolId; open(ctx, walkInSchool, leadNow); return; }
+    if (act === 'book-class') { bookClass(); return; }
+    if (act === 'mark-first') {
+      send('/v1/first-classes/' + encodeURIComponent(at.markFirst.bookingId) + '/' + id, { method: 'POST', body: { startsAt: at.markFirst.startsAt } }, 'That was not saved. Try again.', function () { at.markFirst = null; at.note = 'Marked. Now book the new class.'; });
+      return;
+    }
     if (act === 'lead-pick') {
       pickLead(id);
       return;
@@ -380,6 +495,7 @@
       return;
     }
     if (act === 'new-lead') {
+      if (at.classId) { bookClass(); return; }
       send('/v1/enroll/new-lead', { method: 'POST', body: {
         locationId: at.schoolId, guardian: at.guardian, student: { firstName: at.students[0].firstName, lastName: at.students[0].lastName }, age: at.age, trialOn: at.trialOn,
       } }, 'The lead was not saved. Try again.', function (body) {

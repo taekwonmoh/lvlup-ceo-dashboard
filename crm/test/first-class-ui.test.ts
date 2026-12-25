@@ -1,0 +1,171 @@
+/** The staff screens for free first classes, drawn from invented answers. No network. */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+const code = (name: string) => readFileSync(new URL(`../ui/${name}`, import.meta.url), 'utf8');
+const plain = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+const el = (attrs: Record<string, string>) => ({ getAttribute: (name: string) => attrs[name] ?? null });
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+function page(answers: Record<string, any>) {
+  const calls: Array<{ path: string; method: string; body: any }> = [];
+  const said: string[][] = [];
+  const document = { activeElement: null, body: null, querySelectorAll: () => [], getElementById: () => null, addEventListener() {} };
+  const window: any = { document };
+  const context = vm.createContext({ window, document, Intl, Date, Promise, JSON, Object, Math, String, Number, Array, setTimeout });
+  for (const name of ['first-class.js', 'first-class-settings.js', 'live-home.js']) vm.runInContext(code(name), context);
+  const ctx = {
+    ui: { tab: 'people', peopleView: 'settings' } as Record<string, unknown>, scope: 'verona', render() {}, toast: (...args: string[]) => said.push(args), school: (id: string) => ({ name: id }),
+    esc: (value: unknown) => String(value ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!), enrolled: [] as string[],
+    enroll(id: string) { ctx.enrolled.push(id); }, book() {}, changed() {},
+    async api(path: string, options: any = {}) {
+      calls.push({ path, method: options.method || 'GET', body: options.body && JSON.parse(JSON.stringify(options.body)) });
+      const key = Object.keys(answers).find(item => path.startsWith(item));
+      const got = key ? answers[key] : { status: 404, body: { error: { message: 'Not found.' } } };
+      return { ok: !got.status || got.status < 400, status: got.status || 200, body: got.body ?? got };
+    },
+  };
+  return { first: window.CrmFirstClass, settings: window.CrmFirstClassSettings, home: window.CrmLiveHome, ctx, calls, said };
+}
+
+const NOW = Date.now();
+const booking = (over: Record<string, unknown> = {}) => ({
+  bookingId: 'b1', leadId: 'l1', sessionId: 's1', locationId: 'verona', name: 'Ava Example', first: 'Ava', age: '6', program: 'Tigers', startsAt: new Date(NOW - 600_000).toISOString(), when: 'Tue, Jan 5 at 4:30 PM',
+  mark: '', waiver: false, note: '', enrolled: false, flags: [], parent: 'Dana Example', phone: '+16085550100', email: 'dana@example.test', ...over,
+});
+const task = (kind: string, over: Record<string, unknown> = {}, people = [booking()]) => ({ kind, id: 't1', locationId: 'verona', at: '', people, ...over });
+const desk = (over: Record<string, unknown> = {}) => ({ today: [], unmarked: [], tasks: [], canBook: true, ...over });
+
+test('nothing to show is nothing on the page', async () => {
+  const p = page({ '/v1/first-classes/desk': desk() });
+  assert.equal(p.first.todayHtml(p.ctx), '');
+  await p.first.load(p.ctx);
+  assert.equal(p.first.todayHtml(p.ctx), '');
+  assert.equal(p.first.tasksHtml(p.ctx), '');
+  // Go Ninja never asks.
+  const n = page({}); n.ctx.scope = 'goninjaW';
+  await n.first.load(n.ctx);
+  assert.deepEqual(n.calls, []);
+  assert.equal(n.first.todayHtml(n.ctx), '');
+});
+
+test('what a family typed is shown as text, never as page code', async () => {
+  const bad = '<img src=x onerror=alert(1)>';
+  const row = booking({ name: bad, first: bad, note: bad, parent: bad, email: bad, flags: [bad], phone: bad, otherEmail: bad });
+  const p = page({ '/v1/first-classes/desk': desk({ today: [row], tasks: [task('ask', { requestId: 'r1', askedFor: bad }, [row])] }) });
+  await p.first.load(p.ctx);
+  const html = p.first.todayHtml(p.ctx) + p.first.tasksHtml(p.ctx) + p.first.rosterHtml({ id: 'b1', leadId: 'l1', firstName: bad, lastName: bad, note: bad, age: bad, startsAt: row.startsAt }, 'verona', true) +
+    p.first.leadHtml({ id: 'l1', locationId: 'verona', name: bad, firstClass: { bookingId: 'b1', startsAt: row.startsAt, when: bad, mark: '' } }, true);
+  assert.equal(html.includes('<img'), false);
+  assert.match(html, /&lt;img src=x/);
+});
+
+test('the buttons match the clock: early, during, and after marking', async () => {
+  const at = (hours: number) => new Date(NOW + hours * 3_600_000).toISOString();
+  const words = (row: any) => plain(page({}).first.rosterHtml({ id: 'b1', leadId: 'l1', firstName: 'Ava', lastName: '', ...row }, 'verona', true));
+  assert.doesNotMatch(words({ startsAt: at(5) }), /Here|Did not come/);
+  assert.match(words({ startsAt: at(1) }), /Here/);
+  assert.doesNotMatch(words({ startsAt: at(1) }), /Did not come/);
+  assert.match(words({ startsAt: at(-1) }), /Here.*Did not come/);
+  assert.match(words({ startsAt: at(-1), mark: 'here' }), /Here Undo Ava Enroll now Ava/);
+  assert.match(words({ startsAt: at(-1), mark: 'absent' }), /On the call list\. Undo/);
+  assert.doesNotMatch(words({ startsAt: at(-1), mark: 'here', enrolled: true }), /Undo|Enroll now/);
+  assert.doesNotMatch(words({ startsAt: at(-1), canceled: true }), /Undo|Did not come|More/);
+});
+
+test('Here sends the class time it was drawn for, and a refusal is shown on the row', async () => {
+  const row = booking();
+  const p = page({ '/v1/first-classes/desk': desk({ today: [row] }), '/v1/first-classes/b1/here': { status: 409, body: { error: { code: 'moved', message: 'This family moved to Thu, Jan 7 at 4:30 PM. The list is updated.' } } } });
+  await p.first.load(p.ctx);
+  p.first.handle('fc-here', el({ 'data-id': 'b1', 'data-at': row.startsAt, 'data-name': 'Ava' }), p.ctx);
+  await tick(); await tick();
+  assert.deepEqual(p.calls.find(call => call.method === 'POST')!.body, { startsAt: row.startsAt });
+  assert.match(plain(p.first.todayHtml(p.ctx)), /This family moved to Thu/);
+  assert.equal(p.calls.filter(call => call.path.includes('/desk')).length, 2, 'the list is read again');
+});
+
+test('a login without the desk gets no booking buttons and no contact', async () => {
+  const p = page({ '/v1/first-classes/desk': desk({ canBook: false, today: [booking({ parent: undefined, phone: undefined, email: undefined })] }) });
+  await p.first.load(p.ctx);
+  const text = plain(p.first.todayHtml(p.ctx));
+  assert.match(text, /Here Ava Example Did not come/);
+  assert.doesNotMatch(text, /Walk-in|More|Dana|608/);
+});
+
+test('one task for each request, five at a time', async () => {
+  const two = task('new', {}, [booking(), booking({ bookingId: 'b2', leadId: 'l2', name: 'Ben Example', first: 'Ben', when: 'Tue, Jan 5 at 5:15 PM' })]);
+  const p = page({ '/v1/first-classes/desk': desk({ tasks: [two, task('moved'), task('missed'), task('canceled'), task('school_canceled'), task('ask', { requestId: 'r', askedFor: 'Saturday' }), task('unfinished', { requestId: 'r2' })] }) });
+  await p.first.load(p.ctx);
+  const some = plain(p.first.tasksHtml(p.ctx));
+  assert.match(some, /New first class booked: Ava Example, Tue, Jan 5 at 4:30 PM; Ben Example, Tue, Jan 5 at 5:15 PM Call or text to confirm\. Dana Example · \(608\) 555-0100/);
+  assert.match(some, /Show all 7/);
+  assert.doesNotMatch(some, /Saturday/);
+  p.first.handle('fc-all', el({}), p.ctx);
+  assert.match(plain(p.first.tasksHtml(p.ctx)), /Asked for a time: Ava Example, age 6\. Saturday.*Started but did not book/);
+});
+
+test('a full class needs a second press, and an older class is asked about first', async () => {
+  const full = { id: 'c1', when: 'Thu, Jan 7 at 4:30 PM', label: 'Tigers, ages 5 to 7', taken: 2, spots: 2, full: true, fits: true };
+  const answers: Record<string, any> = { '/v1/first-classes/desk': desk({ tasks: [task('missed')] }), '/v1/first-classes/open': { classes: [full] }, '/v1/first-classes/book': { status: 409, body: { error: { code: 'mark_first', message: 'Did Ava come on Dec 10?' }, mark: { bookingId: 'b0', startsAt: 'x', first: 'Ava' } } } };
+  const p = page(answers);
+  await p.first.load(p.ctx);
+  p.first.handle('fc-book', el({ 'data-key': 't:t1l1', 'data-lead': 'l1', 'data-school': 'verona', 'data-name': 'Ava' }), p.ctx);
+  await tick(); await tick();
+  assert.match(plain(p.first.tasksHtml(p.ctx)), /Full, 2 of 2/);
+  p.first.onInput({ getAttribute: () => 'classId', value: 'c1' }, p.ctx);
+  assert.match(plain(p.first.tasksHtml(p.ctx)), /This class is full, 2 of 2\. Book anyway/);
+  p.first.handle('fc-go', el({}), p.ctx);
+  await tick(); await tick();
+  assert.deepEqual(p.calls.find(call => call.path.endsWith('/book'))!.body, { classId: 'c1', overFull: true, anyAge: false, leadId: 'l1' });
+  assert.match(plain(p.first.tasksHtml(p.ctx)), /Did Ava come on Dec 10\? Yes, they came No/);
+});
+
+const settings = (over: Record<string, unknown> = {}) => ({
+  locationId: 'verona', on: false, onAt: null, onBy: '', version: 1, canChange: true, bookedHere: [],
+  messages: [{ key: 'confirm_email', name: 'Booking confirmation, email', when: 'Right after they book', on: false, timed: false, followUp: false, samples: [{ about: 'Child', subject: 'Ava’s first class', text: 'Hi <b>Dana</b>' }] }],
+  sending: { email: true, text: false, scheduled: false, followUps: false, test: false },
+  checks: { kinds: ['Tigers, ages 5 to 7'], spots: 4, classes: 2, unread: [], waiver: false, links: true, gymdeskChecked: null, gymdeskClosed: null }, ...over,
+});
+
+test('only the owner sees the switch, and turning it on asks about messages first with every one off', async () => {
+  const p = page({ '/v1/first-classes/settings/verona': settings() });
+  p.settings.html(p.ctx, 'verona'); await tick();
+  let html = p.settings.html(p.ctx, 'verona');
+  assert.match(plain(html), /Off Families book in GymDesk, as they do now\. Turn on/);
+  assert.match(plain(html), /Subject: Ava’s first class Hi &lt;b&gt;Dana/);
+  p.settings.handle('fcs-step', el({ 'data-step': 'on' }), p.ctx, 'verona');
+  html = p.settings.html(p.ctx, 'verona');
+  assert.match(plain(html), /Which messages should families get\?.*Recommended.*Not done yet.*Not yet Turn on booking anyway/);
+  assert.equal(/ checked/.test(html), false);
+  p.settings.handle('fcs-on', el({}), p.ctx, 'verona');
+  assert.deepEqual(p.calls.at(-1)!.body, { version: 1, booking: true, anyway: true, messages: {} });
+
+  const reader = page({ '/v1/first-classes/settings/verona': settings({ canChange: false }) });
+  reader.settings.html(reader.ctx, 'verona'); await tick();
+  html = reader.settings.html(reader.ctx, 'verona');
+  assert.match(plain(html), /Only the owner turns this on or off/);
+  assert.doesNotMatch(html, /fcs-on|data-step="on"|fcs-closed/);
+  assert.match(html, /role="switch"[^>]* disabled/);
+  assert.match(html, /data-step="gymdesk"/, 'a school lead can still bring bookings in');
+});
+
+test('booking cannot be turned on with no class to book, and Go Ninja has no switch', async () => {
+  const checks = { ...settings().checks, spots: 0, kinds: [] };
+  const p = page({ '/v1/first-classes/settings/verona': settings({ checks }) });
+  p.settings.html(p.ctx, 'verona'); await tick();
+  p.settings.handle('fcs-step', el({ 'data-step': 'on' }), p.ctx, 'verona');
+  assert.doesNotMatch(p.settings.html(p.ctx, 'verona'), /data-act="fcs-on"/);
+  assert.match(plain(p.settings.html(p.ctx, 'goninjaV')), /Go Ninja trials do not change/);
+});
+
+test('Today shows the card above the calls, and a screen without the feature is as before', () => {
+  const p = page({});
+  const base = { esc: p.ctx.esc, today: { failedPayments: 0, attendanceToday: 0 }, leads: 0, radar: { summary: { bySchool: [] } }, scope: 'verona', sessions: [], classes: [], school: () => ({ name: '' }), time: String, clockUrl: '#' };
+  assert.match(plain(p.home.deskHtml(base)), /Nothing is waiting/);
+  assert.doesNotMatch(plain(p.home.deskHtml(base)), /first class/i);
+  const html = plain(p.home.deskHtml({ ...base, firstBook: true, firstToday: '<p>CARD</p>', firstTasks: '<p>CALLS</p>' }));
+  assert.match(html, /Book a first class.*CARD.*What needs you CALLS/);
+  assert.doesNotMatch(html, /Nothing is waiting/);
+});

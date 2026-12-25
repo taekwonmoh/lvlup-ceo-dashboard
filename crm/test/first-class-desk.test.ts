@@ -224,3 +224,23 @@ test('only the owner switches booking on, steps left undone are named, and the c
   await api(at, { version: on.json.version, booking: false, messages: { confirm_email: false } }, owner, 'PATCH');
   assert.equal((await api('settings/goninjaW', undefined, owner)).status, 404);
 });
+
+test('the pipeline shows each lead’s own first class, and the class list says whether a confirmation would go out', async () => {
+  const id = await kit.klass();
+  const made = (await kit.api('POST', '/v1/first-classes/book', { classId: id, locationId: 'verona', parent: { first: 'Dana', last: 'Example', phone: '6085550100' }, student: { first: 'Ava', last: 'Example', age: '6' } }, desk)).json;
+  assert.equal(made.ok, true, JSON.stringify(made));
+  const rows = (await kit.api('GET', '/v1/members/pipeline?status=trials&locationId=verona', undefined, desk)).json.rows;
+  const mine = rows.find((row: any) => row.id === made.leadId);
+  assert.deepEqual([mine.firstClass.bookingId, mine.firstClass.mark, mine.firstClass.when], [made.bookingId, '', made.when]);
+  await kit.api('POST', `/v1/first-classes/${made.bookingId}/cancel`, {}, desk);
+  const after = (await kit.api('GET', '/v1/members/pipeline?status=leads&locationId=verona', undefined, desk)).json.rows.find((row: any) => row.id === made.leadId);
+  assert.equal(after.firstClass, null, 'a canceled class is not shown as coming');
+
+  const confirms = async (env = {}) => (await kit.api('GET', '/v1/first-classes/open?locationId=verona', undefined, desk, { env })).json.confirms;
+  assert.deepEqual(await confirms(), { email: false, text: false });
+  await kit.pool.query(`update first_class_settings set messages = '{"confirm_email": true}' where location_id = 'verona'`);
+  assert.deepEqual(await confirms(), { email: false, text: false }, 'email is off for the whole CRM');
+  assert.deepEqual(await confirms({ EMAIL_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'redirect' }), { email: false, text: false }, 'a test copy is not the family');
+  assert.deepEqual(await confirms({ EMAIL_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'live' }), { email: true, text: false });
+  await kit.pool.query(`update first_class_settings set messages = '{}' where location_id = 'verona'`);
+});

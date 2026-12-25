@@ -410,6 +410,21 @@ export async function moveBookedClass(pool: SqlPool, actor: Actor, leadId: strin
   return true;
 }
 
+export type LeadClass = { bookingId: string; startsAt: string; when: string; mark: string };
+
+/** The newest first class of each lead, for the pipeline. Canceled ones are left out. */
+export async function classOfLeads(db: Sql, leadIds: string[]): Promise<Map<string, LeadClass>> {
+  if (!leadIds.length) return new Map();
+  const rows = (await db.query(
+    `select distinct on (b.lead_id) b.lead_id, b.id, b.status, s.starts_at,
+            exists (select 1 from attendance a where a.session_id = b.session_id and a.lead_id = b.lead_id and a.status in ('present', 'late')) as attended
+       from bookings b join class_sessions s on s.id = b.session_id
+      where b.lead_id = any($1::uuid[]) and b.kind = 'trial' and b.status in ('booked', 'no_show') and s.status = 'scheduled' and s.location_id in ('waunakee', 'eastmad', 'verona', 'deforest')
+      order by b.lead_id, s.starts_at desc`, [leadIds],
+  )).rows;
+  return new Map(rows.map(row => [String(row.lead_id), { bookingId: String(row.id), startsAt: new Date(row.starts_at).toISOString(), when: chicagoWhen(row.starts_at), mark: markOf(row) }]));
+}
+
 // --- the desk list -------------------------------------------------------------------
 
 export function schoolsFor(actor: Actor, locationId: string): string[] | null {

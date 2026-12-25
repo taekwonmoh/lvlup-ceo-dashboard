@@ -23,11 +23,25 @@
   /** Draws, then puts the keyboard back on what replaced the button that was pressed. */
   function draw(ctx) {
     ctx.ui.holdScroll = true;
-    ctx.render();
-    if (!state.focus) return;
-    var node = root.document.querySelector('[data-fc-spot="' + state.focus + '"]');
+    var want = state.focus;
     state.focus = '';
+    if (want) spot = want;
+    ctx.render();
+    if (want) refocus();
+  }
+
+  /** The page is drawn again whenever a list arrives, which drops the keyboard. This puts it back, unless the person moved on. */
+  var spot = '';
+  function refocus() {
+    var doc = root.document;
+    if (!spot || (doc.activeElement && doc.activeElement !== doc.body)) return;
+    // The same booking can be on Today and in an open class. The one on top is drawn last.
+    var nodes = root.document.querySelectorAll('[data-fc-spot="' + spot + '"]');
+    var node = nodes[nodes.length - 1];
     if (node) node.focus({ preventScroll: true });
+  }
+  if (root.document && root.document.addEventListener) {
+    root.document.addEventListener('focusin', function (event) { spot = (event.target.getAttribute && event.target.getAttribute('data-fc-spot')) || ''; });
   }
 
   function load(ctx) {
@@ -44,11 +58,32 @@
     });
   }
 
+  /** The quiet refresh. It leaves the page alone while somebody is in the middle of something. */
+  function poll(ctx) {
+    var el = root.document.activeElement;
+    var typing = el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+    var scope = ctx.scope || 'all';
+    if (pick || state.ask || state.busy || typing || !state.data || (scope !== 'all' && !here(scope))) return;
+    var asked = ++state.asked;
+    ctx.api('/v1/first-classes/desk?locationId=' + encodeURIComponent(scope)).then(function (res) {
+      if (asked !== state.asked || pick || state.ask || state.busy || !(res.ok && res.body && res.body.today)) return;
+      var same = function (d) { return JSON.stringify([d.today, d.unmarked, d.tasks]); };
+      if (same(res.body) === same(state.data)) return;
+      state.data = res.body;
+      draw(ctx);
+    });
+  }
+
   /* ---- one family ---- */
 
+  /** Safe to put on the page as it is. A phone number can be tapped to call. */
   function contact(row) {
-    var typed = [row.otherPhone ? phone(row.otherPhone) : '', row.otherEmail || ''].filter(Boolean).join(' or ');
-    return [row.parent, phone(row.phone), row.email].filter(Boolean).join(' · ') + (typed ? ' · Also gave ' + typed : '');
+    var call = function (raw) {
+      var d = String(raw || '').replace(/\D/g, '').slice(-10);
+      return d.length === 10 ? '<a href="tel:+1' + d + '">' + esc(phone(raw)) + '</a>' : esc(raw);
+    };
+    var typed = [row.otherPhone ? call(row.otherPhone) : '', esc(row.otherEmail || '')].filter(Boolean).join(' or ');
+    return [esc(row.parent), row.phone ? call(row.phone) : '', esc(row.email)].filter(Boolean).join(' · ') + (typed ? ' · Also gave ' + typed : '');
   }
 
   /** The buttons for one booking. Used on Today, on a class list, and on a lead. */
@@ -64,10 +99,11 @@
     }
     if (row.enrolled) return '<div class="fc-acts"><span class="badge ok">Enrolled</span></div>';
     var early = now < at - HERE_FROM;
-    var open = state.more === row.bookingId;
+    var flat = opts.flat && early; // nothing else to press yet, so nothing is tucked away
+    var open = flat || state.more === row.bookingId;
     return '<div class="fc-acts" tabindex="-1" data-fc-spot="' + esc(row.bookingId) + '">' + (early ? '' : button('fc-here', 'Here' + name, id, 'big primary')) +
       (now >= at ? button('fc-absent', 'Did not come' + name, id) : '') +
-      (opts.desk ? button('fc-more', (open ? 'Less' : 'More') + name, ' data-id="' + esc(row.bookingId) + '" aria-expanded="' + open + '"', 'textbtn') : '') +
+      (opts.desk && !flat ? button('fc-more', (open ? 'Less' : 'More') + name, ' data-id="' + esc(row.bookingId) + '" aria-expanded="' + open + '"', 'textbtn') : '') +
       (open && opts.desk ? '<span class="fc-more">' + (now < at ? button('fc-move', 'Move', id + ' data-lead="' + esc(row.leadId) + '" data-school="' + esc(row.locationId) + '"') : '') +
         button('fc-ask', 'Cancel class', id + ' data-ask="cancel"') + button('fc-ask', 'Not real', id + ' data-ask="not-real"') + '</span>' : '') + '</div>' + askHtml(row.bookingId) + pickerHtml('b:' + row.bookingId);
   }
@@ -77,7 +113,7 @@
     if (!a || a.id !== id) return '';
     var cancel = a.what === 'cancel';
     return '<div class="card fc-ask" role="group"><p tabindex="-1" data-fc-spot="ask">' + (cancel ? 'Cancel ' + esc(a.name) + '’s class on ' + esc(a.when) + '?' : 'Take ' + esc(a.name) + ' off the list? This is for a test or a made-up name. The family’s link stops working.') + '</p>' +
-      button('fc-sure', cancel ? 'Cancel the class' : 'Take off the list', '', 'big danger') + button('fc-ask-no', 'Keep it') + '</div>';
+      '<div class="fc-acts">' + button('fc-sure', cancel ? 'Cancel the class' : 'Take off the list', '', 'big danger') + button('fc-ask-no', 'Keep it') + '</div></div>';
   }
 
   function noteHtml(id) { return state.note && state.note.id === id ? '<p class="info-error" role="alert">' + esc(state.note.text) + '</p>' : ''; }
@@ -92,7 +128,7 @@
     var desk = !!(state.data && state.data.canBook);
     return '<li class="fc-row"><span class="fc-time">' + esc(full ? row.when : clock(row.startsAt)) + '</span><div class="fc-body"><strong>' + esc(row.name + (row.age ? ', ' + row.age : '')) + '</strong>' +
       '<span class="meta">' + esc([row.program, ctx.scope === 'all' ? ctx.school(row.locationId).name : ''].filter(Boolean).join(' · ')) + '</span>' +
-      (contact(row) ? '<span class="meta">' + esc(contact(row)) + '</span>' : '') + details(row) + noteHtml(row.bookingId) + marks(row, { desk: desk }) + '</div></li>';
+      (contact(row) ? '<span class="meta">' + contact(row) + '</span>' : '') + details(row) + noteHtml(row.bookingId) + marks(row, { desk: desk }) + '</div></li>';
   }
 
   /* ---- Today ---- */
@@ -134,7 +170,7 @@
           ' data-key="t:' + esc(t.id + person.leadId) + '" data-lead="' + esc(person.leadId) + '" data-school="' + esc(t.locationId) + '" data-name="' + esc(person.first || person.name) + '"' + (t.requestId ? ' data-request="' + esc(t.requestId) + '"' : ''), 'big primary');
       }).join('') + button(t.requestId ? 'fc-done' : 'fc-called', 'Done', ' data-id="' + esc(t.id) + '"');
     return '<li class="fc-task"><strong>' + esc(words[0]) + '</strong>' + (words[1] ? '<span class="meta">' + esc(words[1]) + '</span>' : '') +
-      '<span class="meta">' + esc([contact(p), p.texts ? 'Texts are OK' : '', ctx.scope === 'all' ? ctx.school(t.locationId).name : ''].filter(Boolean).join(' · ')) + '</span>' +
+      '<span class="meta">' + [contact(p), p.texts ? 'Texts are OK' : '', ctx.scope === 'all' ? esc(ctx.school(t.locationId).name) : ''].filter(Boolean).join(' · ') + '</span>' +
       (p.note ? '<span class="meta">Note: ' + esc(p.note) + '</span>' : '') + (p.flags || []).map(function (flag) { return '<span class="badge fc-flag">' + esc(flag) + '</span>'; }).join('') + noteHtml(t.id) +
       '<div class="fc-acts">' + acts + '</div>' + t.people.map(function (person) { return pickerHtml('t:' + t.id + person.leadId); }).join('') + '</li>';
   }
@@ -258,7 +294,7 @@
     });
   }
 
-  /** ctx: { ui, api, render, toast, scope, school, enroll(leadId), walkin(), changed() }. */
+  /** ctx: { ui, api, render, toast, scope, school, enroll(leadId), book(here), changed() }. */
   function handle(act, el, ctx) {
     if (String(act || '').indexOf('fc-') !== 0) return false;
     var id = el.getAttribute('data-id') || '';
@@ -267,7 +303,7 @@
     if (act === 'fc-retry') { state.error = ''; load(ctx); draw(ctx); return true; }
     if (act === 'fc-all') { state.all = !state.all; draw(ctx); return true; }
     if (act === 'fc-more') { state.more = state.more === id ? '' : id; state.ask = null; state.focus = id; draw(ctx); return true; }
-    if (act === 'fc-walkin') { ctx.walkin(); return true; }
+    if (act === 'fc-walkin' || act === 'fc-new') { ctx.book(act === 'fc-walkin'); return true; }
     if (act === 'fc-enroll') { ctx.enroll(id); return true; }
     if (act === 'fc-here' || act === 'fc-absent' || act === 'fc-undo') {
       return post(ctx, encodeURIComponent(id) + '/' + act.slice(3), { startsAt: at }, function (saved) {
@@ -298,7 +334,7 @@
     if (act === 'fc-go' && pick) return go(ctx);
     if (act === 'fc-first' && pick && pick.first) {
       var mine = pick;
-      return post(ctx, encodeURIComponent(mine.first.bookingId) + '/' + el.getAttribute('data-mark'), {}, function () { mine.first = null; ctx.toast('ok', 'Marked. Now book the new class.'); }, { id: '', focus: 'pick' });
+      return post(ctx, encodeURIComponent(mine.first.bookingId) + '/' + el.getAttribute('data-mark'), { startsAt: mine.first.startsAt }, function () { mine.first = null; ctx.toast('ok', 'Marked. Now book the new class.'); }, { id: '', focus: 'pick' });
     }
     return true;
   }
@@ -309,9 +345,9 @@
   /* ---- on other screens ---- */
 
   /** One line on a class list. `row` is a roster row that carries a mark. */
-  function rosterHtml(row, desk) {
+  function rosterHtml(row, locationId, desk) {
     var name = [row.firstName, row.lastName].filter(Boolean).join(' ') || 'Student';
-    var line = { bookingId: row.id, leadId: row.leadId, locationId: row.locationId, name: name, first: row.firstName, startsAt: row.startsAt, mark: row.mark, enrolled: row.enrolled };
+    var line = { bookingId: row.id, leadId: row.leadId, locationId: locationId, name: name, first: row.firstName, startsAt: row.startsAt, mark: row.mark, enrolled: row.enrolled };
     return '<div class="ci-row fc-roster"><span class="ci-who"><strong>' + esc(name + (row.age ? ', ' + row.age : '')) + '</strong> <span class="badge">First class</span>' + details(row) + '</span>' + noteHtml(row.id) + (row.canceled || row.status === 'waitlist' ? '' : marks(line, { desk: desk })) + '</div>';
   }
 
@@ -321,16 +357,13 @@
     var key = 'l:' + lead.id;
     var row = b && { bookingId: b.bookingId, leadId: lead.id, locationId: lead.locationId, name: lead.name, first: lead.name.split(' ')[0], startsAt: b.startsAt, mark: b.mark, enrolled: false };
     var coming = b && !b.mark;
-    return (b ? '<span class="meta fc-lead-when">First class ' + esc(b.when) + '</span>' + noteHtml(b.bookingId) + marks(row, { desk: desk }) : '') +
+    return (b ? '<span class="meta fc-lead-when">First class ' + esc(b.when) + '</span>' + noteHtml(b.bookingId) + marks(row, { desk: desk, flat: true }) : '') +
       (!coming && desk ? '<div class="fc-acts">' + button('fc-book', b && b.mark === 'here' ? 'Book another class' : b ? 'Book a new time' : 'Book a first class', ' data-key="' + esc(key) + '" data-lead="' + esc(lead.id) + '" data-school="' + esc(lead.locationId) + '" data-name="' + esc(lead.name.split(' ')[0]) + '"') + '</div>' + pickerHtml(key) : '');
   }
 
   root.CrmFirstClass = {
-    here: here, load: load, todayHtml: todayHtml, tasksHtml: tasksHtml, handle: handle, onInput: onInput, rosterHtml: rosterHtml, leadHtml: leadHtml, optionsHtml: optionsHtml, warning: warning, toldText: toldText,
-    taskCount: function () { return ((state.data && state.data.tasks) || []).length; },
+    here: here, refocus: refocus, load: load, poll: poll, todayHtml: todayHtml, tasksHtml: tasksHtml, handle: handle, onInput: onInput, rosterHtml: rosterHtml, leadHtml: leadHtml, optionsHtml: optionsHtml, warning: warning, toldText: toldText, phone: phone,
     canBook: function () { return !!(state.data && state.data.canBook); },
-    /** A finger on a list must not have it move underneath. */
-    quiet: function () { return !pick && !state.ask && !state.busy; },
     state: state,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

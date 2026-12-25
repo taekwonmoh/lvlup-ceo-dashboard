@@ -3,7 +3,7 @@
  * counts as saved only after the server answers with it. */
 (function (root) {
   var MENU = [
-    ['info', 'School info'], ['booking', 'Class booking'], ['payments', 'Payments'], ['memberships', 'Memberships'],
+    ['info', 'School info'], ['booking', 'Class booking'], ['free_classes', 'Free classes'], ['payments', 'Payments'], ['memberships', 'Memberships'],
     ['checkin', 'Check-in'], ['messages', 'Messages'], ['waivers', 'Waivers'], ['shop', 'Pro shop'], ['import', 'Import'],
     ['staff', 'Staff access'], ['connections', 'Connections'], ['history', 'History'],
   ];
@@ -410,6 +410,7 @@
       }).join('') + '</div></div>';
     }
     if (!sc.status) load(ctx, sc);
+    if (page === 'free_classes') return root.CrmFirstClassSettings.html(ctx, sc.id);
     if (page === 'history') return historyHtml(ctx, sc);
     if (sc.status === 'error') return errorCard(ctx, sc.error, 'set-retry');
     if (!sc.body) return '<p class="quiet">Loading settings…</p>';
@@ -425,7 +426,7 @@
     var st = state(ctx.ui);
     var sc = schoolState(ctx);
     // Only an owner can compare a GymDesk file.
-    var menu = MENU.filter(function (row) { return row[0] !== 'import' || ctx.importHtml; });
+    var menu = MENU.filter(function (row) { return row[0] === 'import' ? ctx.importHtml : row[0] !== 'free_classes' || root.CrmFirstClassSettings; });
     var here = menu.filter(function (row) { return row[0] === st.page; })[0] || menu[0];
     var place = here[0] === 'staff' || !sc ? '' : ' · ' + ctx.school(sc.id);
     return '<h1>Settings</h1><div class="set-desk"><nav class="set-menu" aria-label="Settings pages">' + menu.map(function (row) {
@@ -448,6 +449,7 @@
     if (MENU.some(function (row) { return row[0] === page; })) st.page = page;
     st.staff = null;
     st.login = null;
+    if (root.CrmFirstClassSettings) root.CrmFirstClassSettings.open();
     Object.keys(st.schools).forEach(function (key) { st.schools[key].status = ''; st.schools[key].history = null; });
   }
 
@@ -560,6 +562,7 @@
 
   /** Returns true when it handled the click. */
   function handle(act, el, ctx) {
+    if (root.CrmFirstClassSettings && ctx.scope && root.CrmFirstClassSettings.handle(act, el, ctx, ctx.scope)) return true;
     if (String(act || '').indexOf('set-') !== 0) return false;
     var st = state(ctx.ui);
     var sc = schoolState(ctx);
@@ -588,6 +591,7 @@
   /** Typing keeps the cursor: only the Save buttons and the worked example are touched. */
   function change(el, ctx, done) {
     var act = el.getAttribute && el.getAttribute('data-act');
+    if (root.CrmFirstClassSettings && ctx.scope && root.CrmFirstClassSettings.change(el, ctx, ctx.scope, done)) return true;
     if (!isField(act)) return false;
     var st = state(ctx.ui);
     var key = el.getAttribute('data-key');

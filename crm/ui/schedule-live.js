@@ -9,6 +9,7 @@
   var PROGRAMS = [['taekwondo', 'Taekwondo'], ['mini_tigers', 'Mini Tigers'], ['tigers', 'Tigers'], ['leadership', 'Leadership'], ['goninja', 'Go Ninja']];
   var DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   var REASONS = ['Holiday break', 'Tournament weekend', 'Weather', 'Instructor unavailable', 'Facility closed', 'Special event'];
+  var FIRST_TYPES = [['', 'Pick one'], ['mini_tigers', 'Mini Tigers'], ['tigers', 'Tigers'], ['beginners', 'Beginners'], ['teens', 'Teens and adults'], ['adults', 'Adults'], ['fitboxing', 'Fitboxing']];
   var WEEKS_AHEAD = 56;
 
   // templates and staff are null until the server answers.
@@ -24,6 +25,7 @@
   }
   function people(n) { return n + (n === 1 ? ' student' : ' students'); }
   function classes(n) { return n + (n === 1 ? ' class' : ' classes'); }
+  function families(n) { return n + (n === 1 ? ' family is' : ' families are'); }
   function schoolName(id) { return (root.CrmUi && root.CrmUi.school(id) || {}).name || id; }
   function schools(ctx) { return ctx.schools.filter(function (id) { return !ctx.inView || ctx.inView(id); }); }
   function isNinja(id) { return String(id).indexOf('goninja') === 0; }
@@ -90,10 +92,22 @@
     var through = row.scheduled_through || '';
     var teacher = teachers(row).join(', ') || 'No instructor';
     var short = !row.ends_on && (!through || through < addDays(ctx.asOf, 28));
-    return '<div class="cc-row cc-done"><span><strong>' + esc(row.title) + '</strong><span class="meta">' + esc(daysOf(row).map(function (d) { return DAYS[d]; }).join(' ') + ' · ' + ctx.rules.prettyTime(row.start_local) + ' · ' + teacher) + '</span>' +
+    return '<div class="cc-row cc-done"><span><strong>' + esc(row.title) + '</strong>' + (isFirst(row) ? ' <span class="badge">First class</span>' : '') + '<span class="meta">' + esc(daysOf(row).map(function (d) { return DAYS[d]; }).join(' ') + ' · ' + ctx.rules.prettyTime(row.start_local) + ' · ' + teacher) + '</span>' +
       '<span class="meta">' + (through ? 'On the calendar through ' + esc(ctx.rules.prettyDate(through)) : 'Not on the calendar yet') + '</span></span><span>' +
       (short ? button('sched-more', 'Add 8 more weeks', ' data-id="' + esc(row.id) + '"', 'textbtn') : '') +
       button('sched-edit-series', 'Edit', ' data-id="' + esc(row.id) + '"', 'textbtn') + '</span></div>';
+  }
+
+  function isFirst(row) { return !!row && row.trial_open === true && !isNinja(row.location_id); }
+  /** The mark that puts a weekly class on the free class page. Its ages are the two boxes above it. */
+  function firstHtml(esc, d) {
+    if (d.scope === 'one' || isNinja(d.schools[0])) return '';
+    return '<div class="cc-first"><label class="checkline"><input type="checkbox" data-sl="firstOn"' + (d.firstOn ? ' checked' : '') + '>This is a free first class</label>' +
+      (d.firstOn ? '<div class="cc-reason">' + field('Class type', select(esc, 'firstProgram', FIRST_TYPES, d.firstProgram)) + '</div>' +
+        '<p class="meta">Families see this class online when free class booking is on for this school, with the spots and ages above. The youngest age is needed. A blank oldest age means no top age.</p>' : '') + '</div>';
+  }
+  function saveFirst(ctx, id, d) {
+    return post(ctx, '/v1/first-classes/series/' + encodeURIComponent(id), { on: d.firstOn, program: d.firstProgram, ageMin: d.ageMin, ageMax: d.ageMax }, 'PATCH');
   }
 
   function formHtml(ctx) {
@@ -127,7 +141,7 @@
         field('Youngest age', input(esc, 'ageMin', d.ageMin, 'inputmode="numeric"')) +
         field('Oldest age', input(esc, 'ageMax', d.ageMax, 'inputmode="numeric"')) +
         field('Families can cancel up to this many minutes before', input(esc, 'cancelCutoffMin', d.cancelCutoffMin, 'inputmode="numeric"'))) + '</div>' +
-      (!oneDay && d.others.length ? '<p class="meta">Also teaching: ' + esc(d.others.join(', ')) + '</p>' : '') +
+      firstHtml(esc, d) + (!oneDay && d.others.length ? '<p class="meta">Also teaching: ' + esc(d.others.join(', ')) + '</p>' : '') +
       button('sched-save', at.busy ? 'Saving…' : 'Save class', '', 'big primary') + button('sched-close', 'Close') + '</section>';
   }
 
@@ -219,7 +233,7 @@
     var ninja = isNinja(ctx.schoolId);
     return {
       scope: 'future', schools: [ctx.schoolId], title: '', program: ninja ? 'goninja' : 'taekwondo', weekdays: [], startLocal: '16:00', durationMin: 45, instructor: '', others: [],
-      capacity: 20, waitlistCapacity: 5, from: ctx.asOf, endsOn: '', ageMin: '', ageMax: '', cancelCutoffMin: 120,
+      capacity: 20, waitlistCapacity: 5, from: ctx.asOf, endsOn: '', ageMin: '', ageMax: '', cancelCutoffMin: 120, firstOn: false, firstProgram: '',
     };
   }
 
@@ -232,6 +246,7 @@
       program: row ? row.program : '', weekdays: row ? daysOf(row) : [], instructor: row ? teachers(row)[0] || '' : '', others: row ? teachers(row).slice(1) : [],
       waitlistCapacity: row ? row.waitlist_capacity : 0, from: cls ? cls.date : ctx.asOf, endsOn: row ? row.ends_on || '' : '',
       ageMin: row ? row.age_min : '', ageMax: row ? row.age_max : '', cancelCutoffMin: row ? row.cancel_cutoff_min : 120,
+      firstOn: isFirst(row), firstProgram: (row && row.trial_program) || '',
     };
   }
 
@@ -304,23 +319,34 @@
       return post(ctx, '/v1/schedule/templates/' + encodeURIComponent(d.templateId), Object.assign(templateBody(d, d.schools[0]), { applyTo: 'future', from: d.from }), 'PATCH').then(function (res) {
         if (!(res.ok && res.body && res.body.persisted)) { ctx.toast('bad', said(res, 'The class was not saved.')); return; }
         var made = res.body.sessions || {};
-        at = fresh();
-        ctx.toast('ok', 'Saved. ' + classes((made.changed || 0) + (made.added || 0)) + ' on the calendar updated.' +
-          (made.canceled ? ' ' + classes(made.canceled) + ' taken off' + (made.people ? ', and ' + people(made.people) + ' with them.' + (made.oldTime ? '' : ' Let those families know.') : '.') : '') +
-          (made.keptLarger ? ' ' + classes(made.keptLarger) + ' kept more spots because students are already booked.' : '') +
-          leftText(ctx, made.leftAlone || []) + oldTimeText(made.oldTime));
+        var was = isFirst(template(d.templateId));
+        return (d.firstOn || was ? saveFirst(ctx, d.templateId, d) : Promise.resolve(null)).then(function (first) {
+          if (first && !(first.ok && first.body && first.body.ok)) { ctx.toast('bad', 'The class was saved, but not the free first class part. ' + said(first, 'Try again.')); return; }
+          at = fresh();
+          ctx.toast('ok', 'Saved. ' + (first && was && !d.firstOn && first.body.booked ? families(first.body.booked) + ' booked. They keep their spots. ' : '') + classes((made.changed || 0) + (made.added || 0)) + ' on the calendar updated.' +
+            (made.canceled ? ' ' + classes(made.canceled) + ' taken off' + (made.people ? ', and ' + people(made.people) + ' with them.' + (made.oldTime ? '' : ' Let those families know.') : '.') : '') +
+            (made.keptLarger ? ' ' + classes(made.keptLarger) + ' kept more spots because students are already booked.' : '') +
+            leftText(ctx, made.leftAlone || []) + oldTimeText(made.oldTime));
+        });
       });
     }
     var done = [];
     var failed = [];
+    var unmarked = [];
     return d.schools.reduce(function (before, schoolId) {
       return before.then(function () {
         return post(ctx, '/v1/schedule/templates', Object.assign(templateBody(d, schoolId), { startsOn: d.from, from: d.from, through: d.endsOn || addDays(d.from, WEEKS_AHEAD) }));
       }).then(function (res) {
-        if (res.ok && res.body && res.body.persisted) done.push(schoolId);
+        if (res.ok && res.body && res.body.persisted) {
+          done.push(schoolId);
+          return d.firstOn && !isNinja(schoolId) ? saveFirst(ctx, res.body.id, d).then(function (first) {
+            if (!(first.ok && first.body && first.body.ok)) unmarked.push(schoolName(schoolId));
+          }) : null;
+        }
         else failed.push(schoolName(schoolId) + ': ' + said(res, 'not saved.'));
       });
     }, Promise.resolve()).then(function () {
+      if (unmarked.length && !failed.length) { at = fresh(); ctx.toast('bad', 'Added at ' + done.map(schoolName).join(', ') + ', but not marked as a free first class at ' + unmarked.join(', ') + '. Edit the class and mark it again.'); return; }
       if (failed.length) {
         d.schools = d.schools.filter(function (id) { return done.indexOf(id) < 0; });
         ctx.toast('bad', (done.length ? 'Added at ' + done.map(schoolName).join(', ') + '. ' : '') + failed.join(' '));
@@ -397,6 +423,10 @@
     }
     if (act === 'sched-save') {
       if (at.draft.scope !== 'one' && !at.draft.weekdays.length) { ctx.toast('bad', 'Pick at least one day of the week.'); return true; }
+      if (at.draft.scope !== 'one' && at.draft.firstOn && !isNinja(at.draft.schools[0])) {
+        if (!at.draft.firstProgram) { ctx.toast('bad', 'Pick the class type for the free first class.'); return true; }
+        if (!String(at.draft.ageMin == null ? '' : at.draft.ageMin).trim()) { ctx.toast('bad', 'Enter the youngest age for the free first class.'); return true; }
+      }
       if (!at.draft.schools.length) { ctx.toast('bad', 'Pick a school.'); return true; }
       return run(ctx, function () { return saveDraft(ctx); });
     }
@@ -495,6 +525,7 @@
     else if (key === 'copyFrom') { at.copy = { from: el.value, to: '', through: at.copy.through }; }
     else if (key === 'copyTo') at.copy.to = el.value;
     else if (key === 'copyThrough') at.copy.through = el.value;
+    else if (key === 'firstOn') at.draft.firstOn = el.checked;
     else { at.draft[key] = el.value; redraw = false; }
     if (redraw) { host.ui.holdScroll = true; host.render(); }
   }

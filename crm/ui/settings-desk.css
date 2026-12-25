@@ -82,3 +82,15 @@
 .mem-desk .mem-meta { color: var(--muted); font-size: .85rem; }
 .mem-desk .mem-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .mem-desk .mem-acts .big { width: auto; min-height: 44px; margin: 0; }
+/* Free classes */
+.set-desk .set-list > .set-event > .set-switch { border-bottom: 0; padding: 0; }
+.set-desk .fcs-words summary { min-height: 32px; padding: 6px 0; color: var(--accent); cursor: pointer; }
+.set-desk .fcs-words h4 { margin: 12px 0 4px; font-size: .85rem; color: var(--muted); }
+.set-desk .fcs-words p { margin: 0 0 6px; }
+.set-desk .fcs-text { white-space: pre-wrap; padding: 12px 14px; border-radius: 10px; background: var(--accent-soft); font-size: .9rem; line-height: 1.5; overflow-wrap: anywhere; }
+.set-desk .fcs-paste { display: block; margin-top: 16px; font-weight: 600; }
+.set-desk .set-body textarea { width: 100%; min-height: 96px; margin-top: 6px; padding: 10px 12px; border: 1px solid #c4c9d1; border-radius: 10px; font: .85rem/1.4 ui-monospace, monospace; }
+.set-desk .fcs-file { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; min-height: 44px; }
+@media (max-width: 560px) { .set-desk .fcs-checks li { grid-template-columns: minmax(0, 1fr); } .set-desk .fcs-checks li > .big { justify-self: start; } }
+.set-desk .set-head h3 { margin: 0; }
+.set-desk .set-body .badge:not(.ok):not(.bad) { background: var(--accent-soft); }

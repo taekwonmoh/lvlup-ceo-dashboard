@@ -1,6 +1,6 @@
 /**
  * The class titles that mean "a free first class", as the schools write them today.
- * Migration 188 has the same rows, and test/first-class-migration-db.test.ts compares them.
+ * Migration 188 has the same rows, and test/first-class-migration.test.ts compares them.
  * The importer uses this only for a series or class it has not seen before. After that the
  * mark on the class is what counts, so staff can change it.
  */
