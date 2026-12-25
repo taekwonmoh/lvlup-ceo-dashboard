@@ -52,7 +52,7 @@ const posts = (page: ReturnType<typeof desk>) => page.calls.filter(call => call.
 test('the list shows real rows with names escaped, and refund only where the server allows it', async () => {
   const html = await desk(() => null).show('page');
   assert.match(html, /&lt;b>Riley&lt;\/b> · Hair Bow/);
-  assert.match(html, /2026-12-01 · School waunakee · Visa ending 1111 · Paid/);
+  assert.match(html, /Dec 1, 2026 · School waunakee · Visa ending 1111 · Paid/);
   assert.match(html, /Sales tax \$1\.10/);
   assert.match(html, /data-act="tx-refund"/);
   assert.doesNotMatch(html, /spreadsheet|Kept/);
@@ -358,13 +358,18 @@ const historyDesk = (answer: (path: string) => any) => boot('transactions-desk.j
 test('the page says how far the GymDesk history goes, and the check opens on demand with every name escaped', async () => {
   const page = historyDesk(path => ok({ schools: [SCHOOL], ...(path.includes('detail=1') ? { report: REPORT } : {}) }));
   const closed = await page.show('page');
-  assert.match(closed, /GymDesk history complete through 2026-12-19 \(payments from 2019-01-02, shop sales from 2020-01-02\)/);
+  assert.match(closed, /GymDesk history loaded through Dec 19, 2026 \(payments from Jan 2, 2019, shop sales from Jan 2, 2020\)/);
   assert.match(closed, /Transaction 400/);
+  // Loaded is not the same as checked: this report has 243 things that do not agree.
+  assert.doesNotMatch(closed, /history complete|things? to check/);
   assert.equal(page.calls.some(call => call.path.includes('detail=1')), false);
   await page.press('tx-history');
   const open = await page.show('page');
   assert.equal(page.calls.at(-1)!.path, '/v1/billing/gymdesk-history?locationId=waunakee&detail=1');
-  assert.match(open, /Months that do not match \(1\)/);
+  assert.match(open, /<strong>243 things to check<\/strong>/);
+  assert.match(open, /Months that do not match \(1\).*December 2026 · Payments · Paid/);
+  assert.match(open, /In the CRM, not in GymDesk · Dec 2, 2026 · School waunakee/);
+  assert.doesNotMatch(open, /20\d\d-\d\d/);
   assert.match(open, /GymDesk 2 · \$60\.00 · \$5\.00 given back · CRM 1 · \$30\.00/);
   assert.match(open, /In the CRM, not in GymDesk/);
   assert.match(open, /Not attached to a student or family \(240\)/);
@@ -378,9 +383,31 @@ test('an unfinished history never says complete, and a login that may not check 
   const say = async (over: object) => await historyDesk(() => ok({ schools: [{ ...SCHOOL, completeThrough: null, ...over }] })).show('page');
   assert.match(await say({ shop: { ...SCHOOL.shop, missingList: 'online' } }), /not complete: the online shop sales are not loaded/);
   assert.match(await say({ payments: { ...SCHOOL.payments, notLoaded: 2 } }), /not complete: 2 payments could not be read/);
-  assert.match(await say({ payments: { ...SCHOOL.payments, from: '2026-12-01', earlier: 40 } }), /not complete: the file starts on 2026-12-01 and the CRM has 40 payments from before that/);
+  assert.match(await say({ payments: { ...SCHOOL.payments, from: '2026-12-01', earlier: 40 } }), /not complete: the file starts on Dec 1, 2026 and the CRM has 40 payments from before that/);
   assert.match(await say({ payments: null, shop: null }), /has not been loaded yet/);
   assert.doesNotMatch(await historyDesk(() => ({ ok: false, status: 403, body: null })).show('page'), /GymDesk history/);
+});
+
+test('each thing to check opens its student or finds its payment, and a clean check says so', async () => {
+  const report = { ...REPORT, differences: [...REPORT.differences, { ...REPORT.differences[0], problem: 'gymdesk_only', name: 'Ann Only', invoice: '55' }] };
+  const page = historyDesk(path => ok({ schools: [SCHOOL], ...(path.includes('detail=1') ? { report } : {}) }));
+  await page.show('page');
+  await page.press('tx-history');
+  const open = await page.show('page');
+  assert.match(open, /data-act="open-member" data-id="m-9" data-name="&lt;i>Jo&lt;\/i>">Open student/);
+  // It is not in the CRM, so its number would find nothing. The person may still have others.
+  assert.deepEqual([...open.matchAll(/data-act="tx-history-find" data-q="([^"]*)">([^<]*)/g)].map(found => [found[1], found[2]]),
+    [['9&lt;1', 'Find this payment'], ['Ann Only', 'Find this person’s payments'], ['78', 'Find this payment']]);
+  Object.assign(page.fields, { 'tx-from': { value: '2026-12-05' }, 'tx-q': { value: 'riley' } });
+  await page.press('tx-history-find', { 'data-q': '78' });
+  const after = await page.show('page');
+  assert.equal(lists(page as any).at(-1)!.path, '/v1/billing/transactions?q=78&locationId=waunakee&limit=50&offset=0');
+  assert.deepEqual([page.fields['tx-q'].value, page.fields['tx-from'].value], ['78', '']);
+  assert.doesNotMatch(after, /Months that do not match/);
+  const clean = historyDesk(path => ok({ schools: [SCHOOL], ...(path.includes('detail=1') ? { report: { months: [], differences: [], differenceCount: 0, unattached: [], unattachedCount: 0, noPayment: [], noPaymentCount: 0 } } : {}) }));
+  await clean.show('page');
+  await clean.press('tx-history');
+  assert.match(await clean.show('page'), /<strong>Nothing to check<\/strong>/);
 });
 
 test('a check that does not load says so and can be tried again', async () => {

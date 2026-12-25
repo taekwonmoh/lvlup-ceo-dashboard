@@ -34,6 +34,7 @@
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
+import { familyHoldsNowSql } from './family-hold-now.ts';
 import { chicagoToday } from './dates.ts';
 import { endMembership, ownMemberships, restartMembership } from './billing-schedule.ts';
 import { syncPipelineHold } from './membership-lifecycle.ts';
@@ -199,6 +200,9 @@ type MemberRow = {
   status_changed_at: string | Date | null;
   /** Set when every membership they still have is already set to end. */
   cancels_on?: string | Date | null;
+  /** On hold today because the family placed a hold. */
+  family_hold?: boolean;
+  family_back_on?: string | null;
 };
 
 function memberRowView(row: MemberRow) {
@@ -207,19 +211,24 @@ function memberRowView(row: MemberRow) {
     id: String(row.id),
     familyId: String(row.family_id),
     locationId: String(row.location_id),
-    status: String(row.status),
+    status: row.family_hold ? 'hold' : String(row.status),
+    /** The family placed this hold, so it is changed on their hold and not with Resume. */
+    familyHold: row.family_hold === true,
     name: [row.first_name, row.last_name].map(s => String(s || '').trim()).filter(Boolean).join(' '),
     programLabel: row.program_label ? String(row.program_label) : null,
     rankLabel: row.rank_label ? String(row.rank_label) : null,
     planName: row.plan_name ? String(row.plan_name) : null,
     holdReason: row.hold_reason ? String(row.hold_reason) : null,
-    holdResumeOn: dateText(row.hold_resume_on),
+    holdResumeOn: dateText((row.family_hold ? row.family_back_on : row.hold_resume_on) ?? null),
     cancelReason: row.cancel_reason ? String(row.cancel_reason) : null,
     canceledOn: dateText(row.canceled_on),
     cancelsOn: dateText(row.cancels_on ?? null),
     statusChangedAt: row.status_changed_at instanceof Date ? row.status_changed_at.toISOString() : row.status_changed_at,
   };
 }
+
+/** A student whose family put them on hold is Active on file and on hold today. */
+const STATUS_TODAY = `case when m.status::text = 'active' and away.member_id is not null then 'hold' else m.status::text end`;
 
 const MEMBER_STATUS_OF: Record<string, string> = { active: 'active', hold: 'hold', canceled: 'cancelled' };
 
@@ -294,9 +303,9 @@ export async function listPipeline(
        count(*) filter (where status = 'active') as active,
        count(*) filter (where status = 'hold') as hold,
        count(*) filter (where status = 'cancelled') as canceled
-     from members
+     from (select m.location_id, ${STATUS_TODAY} as status from members m left join ${familyHoldsNowSql('$2::date')} away on away.member_id = m.id) today
      where ${locFilter}`,
-    locParams,
+    [...locParams, chicagoToday()],
   );
   const counts = {
     leads: Number(leadCounts.rows[0]?.leads || 0),
@@ -346,7 +355,7 @@ export async function listPipeline(
     rows = (r.rows as LeadRow[]).map(leadView);
   } else {
     const memberStatus = MEMBER_STATUS_OF[bucket];
-    const params: unknown[] = [scope, memberStatus, like];
+    const params: unknown[] = [scope, memberStatus, like, chicagoToday()];
     let eventClause = '';
     if (eventId) {
       params.push(eventId);
@@ -356,6 +365,7 @@ export async function listPipeline(
       `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status,
               m.program_label, m.rank_label, m.hold_reason, m.hold_resume_on,
               m.cancel_reason, m.canceled_on, m.status_changed_at,
+              m.status::text = 'active' and away.member_id is not null as family_hold, away.back_on as family_back_on,
               (select p.name from membership_members mm
                  join memberships ms on ms.id = mm.membership_id
                  join plans p on p.id = ms.plan_id
@@ -368,8 +378,9 @@ export async function listPipeline(
                 where mm.member_id = m.id
                having bool_and(sc.id is not null)) as cancels_on
        from members m
+       left join ${familyHoldsNowSql('$4::date')} away on away.member_id = m.id
        where ($1::text[] is null or m.location_id = any ($1::text[]))
-         and m.status = $2
+         and ${STATUS_TODAY} = $2
          and ($3::text is null or m.first_name ilike $3 or m.last_name ilike $3)${eventClause}
        order by m.last_name, m.first_name
        limit 5000`,

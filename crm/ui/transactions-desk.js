@@ -19,6 +19,9 @@
 
   function signedIn(ctx) { return ctx.live && ctx.api && ctx.token ? String(ctx.token() || '') : ''; }
   function messageOf(res, fallback) { return (res && res.body && res.body.error && res.body.error.message) || fallback; }
+  function said(iso, how) { return iso ? new Date(String(iso).slice(0, 10) + 'T12:00:00Z').toLocaleDateString('en-US', Object.assign({ timeZone: 'UTC', year: 'numeric' }, how)) : ''; }
+  function day(iso) { return said(iso, { month: 'short', day: 'numeric' }); }
+  function month(key) { return said(key + '-01', { month: 'long' }); }
   function dollars(cents) { return (cents / 100).toFixed(2); }
   function centsOf(text) {
     var cleaned = String(text == null ? '' : text).replace(/[$,\s]/g, '');
@@ -107,12 +110,12 @@
 
   /** What is still missing for one school, in plain words. */
   function historyLine(ctx, row) {
-    function since(name, part) { return part.from ? name + ' from ' + part.from : 'no ' + name; }
-    if (row.completeThrough) return 'GymDesk history complete through ' + row.completeThrough + ' (' + since('payments', row.payments) + ', ' + since('shop sales', row.shop) + ')';
+    function since(name, part) { return part.from ? name + ' from ' + day(part.from) : 'no ' + name; }
+    if (row.completeThrough) return 'GymDesk history loaded through ' + day(row.completeThrough) + ' (' + since('payments', row.payments) + ', ' + since('shop sales', row.shop) + ')';
     if (!row.payments && !row.shop) return 'GymDesk history has not been loaded yet';
     var bits = [];
     function early(name, part) {
-      if (part.earlier) bits.push(part.from ? 'the file starts on ' + part.from + ' and the CRM has ' + part.earlier + ' ' + name + ' from before that' : 'the file is empty and the CRM has ' + part.earlier + ' ' + name);
+      if (part.earlier) bits.push(part.from ? 'the file starts on ' + day(part.from) + ' and the CRM has ' + part.earlier + ' ' + name + ' from before that' : 'the file is empty and the CRM has ' + part.earlier + ' ' + name);
     }
     if (!row.payments) bits.push('the payments file is not loaded');
     else {
@@ -135,20 +138,27 @@
 
   function detailHtml(ctx, report) {
     var esc = ctx.esc;
-    function line(title, cents, facts) {
-      return '<div class="tx-check"><div class="split"><strong>' + esc(title) + '</strong><span class="tabular">' + esc(cents) + '</span></div><div class="meta">' + esc(facts.filter(Boolean).join(' · ')) + '</div></div>';
+    function line(title, cents, facts, button) {
+      return '<div class="tx-check"><div class="split"><strong>' + esc(title) + '</strong><span class="tabular">' + esc(cents) + '</span></div><div class="meta">' + esc(facts.filter(Boolean).join(' · ')) + '</div>' + (button || '') + '</div>';
+    }
+    /** What the CRM does not have, or lists only as an older sale, is looked for by the person's name. */
+    function find(row) {
+      var name = row.problem === 'gymdesk_only' || row.problem === 'old_shop_row';
+      var q = name ? row.name : row.invoice || row.transactionId || row.name;
+      return q ? '<button type="button" class="textbtn" data-act="tx-history-find" data-q="' + esc(q) + '">' + (name ? 'Find this person’s payments' : 'Find this payment') + '</button>' : '';
     }
     function refs(row) { return [row.invoice && (row.problem === 'old_shop_row' ? row.invoice : 'Invoice or order ' + row.invoice), row.transactionId && 'Transaction ' + row.transactionId]; }
     function side(count, cents, back) { return count.toLocaleString('en-US') + ' · ' + ctx.money(cents) + (back ? ' · ' + ctx.money(back) + ' given back' : ''); }
     var off = report.months.filter(function (row) { return !row.same; });
-    return section(ctx, 'Months that do not match', off.length, off.length, 'Checked ' + report.months.length + ' monthly totals. Paid, refunded, and not paid yet are counted apart.', off.map(function (row) {
-      return line(row.month + ' · ' + (row.list === 'shop' ? 'Shop' : 'Payments') + ' · ' + KINDS[row.kind], '', [schoolName(ctx, row.locationId), 'GymDesk ' + side(row.gymdeskCount, row.gymdeskCents, row.gymdeskRefundedCents), 'CRM ' + side(row.crmCount, row.crmCents, row.crmRefundedCents)]);
+    var things = off.length + report.differenceCount + report.unattachedCount + report.noPaymentCount;
+    return '<p><strong>' + (things ? esc(things.toLocaleString('en-US')) + (things === 1 ? ' thing' : ' things') + ' to check' : 'Nothing to check') + '</strong></p>' + section(ctx, 'Months that do not match', off.length, off.length, 'Checked ' + report.months.length + ' monthly totals. Paid, refunded, and not paid yet are counted apart.', off.map(function (row) {
+      return line(month(row.month) + ' · ' + (row.list === 'shop' ? 'Shop' : 'Payments') + ' · ' + KINDS[row.kind], '', [schoolName(ctx, row.locationId), 'GymDesk ' + side(row.gymdeskCount, row.gymdeskCents, row.gymdeskRefundedCents), 'CRM ' + side(row.crmCount, row.crmCents, row.crmRefundedCents)]);
     })) + section(ctx, 'Payments and orders to check', report.differenceCount, report.differences.length, '', report.differences.map(function (row) {
-      return line(row.name || 'No name', ctx.money(row.cents), [PROBLEMS[row.problem] || row.problem, row.day, schoolName(ctx, row.locationId)].concat(refs(row), row.problem === 'different' ? ['GymDesk says ' + row.status, 'CRM says ' + row.crmStatus + ' ' + ctx.money(row.crmCents)] : [row.status]));
+      return line(row.name || 'No name', ctx.money(row.cents), [PROBLEMS[row.problem] || row.problem, day(row.day), schoolName(ctx, row.locationId)].concat(refs(row), row.problem === 'different' ? ['GymDesk says ' + row.status, 'CRM says ' + row.crmStatus + ' ' + ctx.money(row.crmCents)] : [row.status]), find(row));
     })) + section(ctx, 'Not attached to a student or family', report.unattachedCount, report.unattached.length, 'A matching name is not enough to attach one, so a person has to look.', report.unattached.map(function (row) {
-      return line(row.name || 'No name', ctx.money(row.cents), [row.day, schoolName(ctx, row.locationId)].concat(refs(row), [row.status]));
+      return line(row.name || 'No name', ctx.money(row.cents), [day(row.day), schoolName(ctx, row.locationId)].concat(refs(row), [row.status]), find(row));
     })) + section(ctx, 'Current students with no payment', report.noPaymentCount, report.noPayment.length, '', report.noPayment.map(function (row) {
-      return line(row.name || 'No name', '', [schoolName(ctx, row.locationId), row.status === 'hold' ? 'On hold' : 'Active', row.familyPaid ? 'Someone else in the family has paid' : 'Nobody in the family has paid']);
+      return line(row.name || 'No name', '', [schoolName(ctx, row.locationId), row.status === 'hold' ? 'On hold' : 'Active', row.familyPaid ? 'Someone else in the family has paid' : 'Nobody in the family has paid'], row.memberId ? '<button type="button" class="textbtn" data-act="open-member" data-id="' + esc(row.memberId) + '" data-name="' + esc(row.name) + '">Open student</button>' : '');
     }));
   }
 
@@ -187,7 +197,7 @@
   function rowHtml(ctx, row, index, where) {
     var esc = ctx.esc;
     var school = ctx.school(row.locationId);
-    var facts = [row.paidOn, where === 'list' ? (school && school.name) || row.locationId : '', row.method, statusText(ctx, row)].filter(Boolean).join(' · ');
+    var facts = [day(row.paidOn), where === 'list' ? (school && school.name) || row.locationId : '', row.method, statusText(ctx, row)].filter(Boolean).join(' · ');
     var more = [parts(ctx, row), row.invoiceNumber ? 'Invoice ' + row.invoiceNumber : '', row.transactionId ? 'Transaction ' + row.transactionId : '', row.note].filter(Boolean).join(' · ');
     var title = where === 'list' ? [row.memberName || 'No name', row.description || row.kind].filter(Boolean).join(' · ') : row.description || row.kind || 'Payment';
     return '<div class="card tx-live"><div class="split"><strong>' + esc(title) + '</strong><strong class="tabular' + (row.amountCents < 0 ? ' tx-neg' : '') + '">' + esc(ctx.money(row.type === 'credit' ? Math.abs(row.creditCents) : row.amountCents)) + '</strong></div>' +
@@ -278,7 +288,7 @@
     } else body = alert + '<div class="pipe-actions">' + close + '</div>';
     return '<div class="sheet"><button type="button" class="sheet-back" data-act="tx-refund-close" aria-label="Close"' + off + '></button>' +
       '<div class="panel" role="dialog" aria-modal="true" aria-label="Refund"><h2>Refund</h2>' +
-      '<p class="lede">' + esc([row.memberName, row.description || row.kind, row.paidOn, ctx.money(row.amountCents)].filter(Boolean).join(' · ')) + '</p>' + body +
+      '<p class="lede">' + esc([row.memberName, row.description || row.kind, day(row.paidOn), ctx.money(row.amountCents)].filter(Boolean).join(' · ')) + '</p>' + body +
       (refund.step === 'edit' ? '<p class="meta">A refund does not cancel a membership, class, event, or shop order. Do that separately.</p>' : '') + '</div></div>';
   }
 
@@ -441,6 +451,20 @@
       if (act === 'tx-history') history.open = !history.open;
       if (history.open && (!history.detail || history.detail === 'error')) loadHistoryDetail(ctx);
       else ctx.render();
+      return true;
+    }
+    if (act === 'tx-history-find') {
+      ['from', 'to', 'method', 'type', 'q'].forEach(function (name) {
+        var node = document.getElementById('tx-' + name);
+        filters[name] = name === 'q' ? el.getAttribute('data-q') || '' : '';
+        if (node) node.value = filters[name];
+      });
+      filters.offset = 0;
+      // The rows are under the check, so the check folds away. It opens again where it was.
+      if (history) history.open = false;
+      readAgain();
+      ctx.render();
+      root.scrollTo(0, 0);
       return true;
     }
     if (act === 'tx-control') { toggleControl(ctx, el.getAttribute('data-name')); return true; }

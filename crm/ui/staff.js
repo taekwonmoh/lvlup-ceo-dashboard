@@ -3953,7 +3953,7 @@
       (ui.memberDeskError && !desk ? '' : memberHistoryHtml(who)) +
       cardUpdateLinkPanel(who) +
       paymentToolsPanel(who) +
-      '<h2>Membership</h2><div class="card">' + (ui.memberDeskError && !desk ? '<strong>' + esc(who.plan) + '</strong>' : window.CrmPlanChange.html(planChangeCtx(), who, desk)) + '<p class="meta">To put this student on hold, bring them back, or cancel, use Pipeline.</p><button type="button" class="big" data-act="member-stage" data-stage="' + (status === 'hold' ? 'hold' : status === 'cancelled' ? 'canceled' : 'active') + '">Open Pipeline</button></div>' +
+      '<h2>Membership</h2><div class="card">' + (ui.memberDeskError && !desk ? '<strong>' + esc(who.plan) + '</strong>' : window.CrmPlanChange.html(planChangeCtx(), who, desk)) + '<p class="meta">To put this student on hold, bring them back, or cancel, use Pipeline.</p><button type="button" class="big" data-act="member-stage" data-stage="' + (status === 'hold' || (desk && desk.profile && desk.profile.status === 'hold') ? 'hold' : status === 'cancelled' ? 'canceled' : 'active') + '">Open Pipeline</button></div>' +
       (window.CrmFamilyHolds && !ui.actorCoach ? window.CrmFamilyHolds.profileHtml(moneyCtx(), who.id) : '') +
       scheduledCancelPanel(who) +
       incidentsPanel(who);
@@ -8088,10 +8088,12 @@
       return btn('book-trial', 'Book a trial') + btn('convert', 'Convert');
     }
     if (row.cancelsOn) {
-      return (row.status === 'hold' ? btn('resume', 'Resume') : row.status === 'active' ? btn('hold', 'Place on hold') : '') +
+      return (row.familyHold ? '' : row.status === 'hold' ? btn('resume', 'Resume') : row.status === 'active' ? btn('hold', 'Place on hold') : '') +
         (row.cancelsOn > store.today ? btn('keep', 'Keep the membership') : '') + btn('cancel', 'Change last day');
     }
     if (row.status === 'active') return btn('hold', 'Place on hold') + btn('cancel', 'Cancel');
+    // The family's own hold is changed on that hold, on the student's profile.
+    if (row.familyHold) return btn('cancel', 'Cancel');
     if (row.status === 'hold') return btn('resume', 'Resume');
     return btn('reactivate', 'Reactivate');
   }
@@ -8103,7 +8105,7 @@
     var sub = row.kind === 'lead'
       ? (row.guardianName ? row.guardianName + (row.childAge ? ' · age ' + row.childAge : '') : '') + (row.trialOn ? ' · trial ' + rules.prettyDate(row.trialOn) : '')
       : (row.cancelsOn ? 'Ends ' + rules.prettyDate(row.cancelsOn) + ' · ' : '') + (row.programLabel || 'Member') + (row.rankLabel ? ' · ' + row.rankLabel : '') +
-        (row.holdResumeOn ? ' · resumes ' + rules.prettyDate(row.holdResumeOn) : '') +
+        (row.familyHold ? ' · placed online by the family' : '') + (row.holdResumeOn ? ' · resumes ' + rules.prettyDate(row.holdResumeOn) : '') +
         (row.cancelReason ? ' · ' + row.cancelReason : '');
     return '<article class="card pipe-card' + (ui.leadPick === row.id ? ' on' : '') + '" data-act="lead-pick" data-id="' + esc(row.id) + '"><div class="split"><strong>' + esc(row.name) + '</strong>' + badge + '</div>' +
       '<span class="meta">' + esc(uiLib.school(row.locationId).name + (sub ? ' · ' + sub : '')) + '</span>' +
@@ -8123,7 +8125,7 @@
     var rows = (data0.rows || []);
     var waiting = liveDesk() && !(ui.pipelineLive && ui.pipelineLive.status === bucket);
     var body = waiting ? (ui.pipelineError ? tryAgainHtml(ui.pipelineError, 'retry-pipeline') : '<p class="quiet">Loading…</p>')
-      : rows.length ? rows.map(pipeCard).join('') : '<p class="quiet">No one in this stage' + (liveDesk() ? '' : ' for this scope') + '.</p>';
+      : rows.length ? rows.map(pipeCard).join('') : bucket === 'hold' && liveDesk() && !ui.actorCoach && window.CrmFamilyHolds && window.CrmFamilyHolds.listed() ? '<p class="quiet">No one is on hold today.</p>' : '<p class="quiet">No one in this stage' + (liveDesk() ? '' : ' for this scope') + '.</p>';
     var flow = '<p class="pipe-flow meta">Leads → Trials → Active → On Hold / Canceled</p>';
     return hqBackNav('pipeline') +
       '<h1>Members pipeline</h1><p class="lede">' + (liveDesk() ? 'Everyone from first call to member, by stage. Nothing on this page charges a card.' : 'Lead to member, by stage. Leads carry the origin badge. Transitions preview the gated flow — nothing charges.') + '</p>' +

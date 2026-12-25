@@ -14,7 +14,7 @@ const staffHold = (over: Record<string, unknown> = {}) => ({
   placedAt: '2026-12-24T18:00:00Z', withdrawnAt: null, withdrawnBy: null, gymdesk: { task: 'freeze', doneAt: null, doneBy: null }, ...over,
 });
 
-function desk(hash: string, holds: any[], answer: (path: string, body: any) => any = () => null) {
+function desk(hash: string, holds: any[], answer: (path: string, body: any) => any = () => null, pipeline: any = { rows: [], counts: {} }) {
   const sent: Array<{ path: string; body: any }> = [];
   const page = bootDesk(hash, (path, body) => {
     if (body && path.includes('family-holds')) sent.push({ path, body });
@@ -24,7 +24,7 @@ function desk(hash: string, holds: any[], answer: (path: string, body: any) => a
     if (path === '/v1/members') return { status: 200, body: { members: [{ id: MEMBER, firstName: 'Lane', lastName: 'Sample', locationId: 'waunakee', status: 'active' }] } };
     if (path === '/v1/desk/members/' + MEMBER) return { status: 200, body: { memberId: MEMBER, payments: [], attendance: [], upcoming: null } };
     if (path === '/v1/family-holds') return { status: 200, body: { holds } };
-    if (path === '/v1/members/pipeline') return { status: 200, body: { rows: [], counts: {} } };
+    if (path === '/v1/members/pipeline') return { status: 200, body: pipeline };
     return { status: 200, body: {} };
   });
   return { ...page, sent, text: () => flat(page.html()) };
@@ -64,12 +64,12 @@ test('staff change the return date or cancel, after one more look, and a refusal
   delete page.fields['fh-return'];
   page.click('fh-cancel', { 'data-id': HOLD });
   assert.match(page.text(), /Cancel this hold\?.*The family is not told automatically/);
-  reply = { status: 200, body: { hold: staffHold({ state: 'withdrawn', gymdesk: null, withdrawnAt: '2026-12-25T18:00:00Z', withdrawnBy: 'lead@example.test' }) } };
+  reply = { status: 200, body: { hold: staffHold({ state: 'withdrawn', gymdesk: null, withdrawnAt: '2026-12-25T18:00:00Z', withdrawnBy: 'lead@example.test', canceledBySchool: true, changedByStaff: true, startOn: '2027-02-01', lastDay: '2027-03-31' }) } };
   holds[0] = reply.body.hold;
   page.click('fh-save', { 'data-id': HOLD });
   await page.settle();
   assert.deepEqual(page.sent.at(-1)!.body, { cancel: true });
-  assert.match(page.text(), /Earlier family holds \(1\).*Taken back by lead@example\.test/);
+  assert.match(page.text(), /Earlier family holds \(1\) Placed online by the family Canceled It was set for Feb 1, 2027 to Mar 31, 2027\. Staff changed the dates\..* Canceled by lead@example\.test on Dec 25, 2026\./);
 });
 
 test('with a freeze to do in GymDesk, staff are told the dates there do not follow', async () => {
@@ -93,8 +93,35 @@ test('with a freeze to do in GymDesk, staff are told the dates there do not foll
   page.click('fh-done', { 'data-id': HOLD, 'data-task': 'freeze' });
   await page.settle();
   await page.settle();
-  assert.match(page.text(), /Take the freeze off in GymDesk This hold was taken back\. If you already froze this student in GymDesk, take the freeze off there\./);
+  assert.match(page.text(), /Take the freeze off in GymDesk This hold was taken back\. If you already froze this student in GymDesk for Feb 1, 2027 to Feb 28, 2027, take that freeze off there\./);
   assert.match(page.html(), /data-act="fh-done" data-task="unfreeze"/);
+});
+
+test('one job in GymDesk at a time: the hold that counts first, and the earlier freeze is part of it', async () => {
+  const freeze = { task: 'freeze', doneAt: null, doneBy: null, frozenBefore: false, earlier: true, keep: null };
+  const earlier = staffHold({ id: 'old', state: 'withdrawn', startOn: '2027-01-10', lastDay: '2027-02-09', withdrawnAt: '2026-12-25T18:00:00Z', withdrawnBy: 'pat@example.test', gymdesk: null });
+  const holds = [staffHold({ startOn: '2027-02-05', lastDay: '2027-03-04', gymdesk: freeze }), earlier];
+  const page = desk('#members', holds);
+  await page.settle();
+  page.click('open', { 'data-id': MEMBER });
+  await page.settle();
+  assert.match(page.text(), /Family holds Placed online by the family Coming up .*Also freeze this student in GymDesk .* An earlier hold was taken back\. Keep only the freeze for Feb 5, 2027 to Mar 4, 2027\. Done in GymDesk.*Earlier family holds \(1\)/);
+  assert.doesNotMatch(page.text(), /Take the freeze off/);
+  // The other way round: only the later hold comes off.
+  const off = desk('#members', [staffHold(), staffHold({ id: 'later', state: 'withdrawn', startOn: '2028-02-01', lastDay: '2028-02-29', gymdesk: { task: 'unfreeze', doneAt: null, doneBy: null, keep: { startOn: '2027-02-01', lastDay: '2027-02-28' } } })]);
+  await off.settle();
+  off.click('open', { 'data-id': MEMBER });
+  await off.settle();
+  assert.match(off.text(), /in GymDesk for Feb 1, 2028 to Feb 29, 2028, take that freeze off there\. Keep the freeze for Feb 1, 2027 to Feb 28, 2027\./);
+});
+
+test('a freeze that was ticked before the dates changed is changed, not placed again', async () => {
+  const page = desk('#members', [staffHold({ lastDay: '2027-05-18', returnOn: '2027-05-19', changedByStaff: true, gymdesk: { task: 'freeze', doneAt: null, doneBy: null, frozenBefore: true, earlier: false, keep: null } })]);
+  await page.settle();
+  page.click('open', { 'data-id': MEMBER });
+  await page.settle();
+  assert.match(page.text(), /Change the freeze in GymDesk to end May 18, 2027 The dates changed after this student was frozen there\. Then tell the family the new dates\. Done in GymDesk/);
+  assert.doesNotMatch(page.text(), /Also freeze this student/);
 });
 
 test('staff see when the payment does not follow the new date', async () => {
@@ -121,6 +148,24 @@ test('the pipeline lists them under On Hold and reminds about GymDesk on the oth
   await page.settle();
   assert.match(page.text(), /Placed online by families/);
   assert.equal(page.html().split('class="card family-hold"').length - 1, 2);
+});
+
+test('a student whose family put them on hold is under On Hold, with a day back and without Resume', async () => {
+  const open = async (holds: any[], rows: any[]) => {
+    const page = desk('#pipeline', holds, () => null, { rows, counts: { active: 4, hold: rows.length }, status: 'hold' });
+    await page.settle();
+    page.click('pipe-bucket', { 'data-bucket': 'hold' });
+    await page.settle();
+    await page.settle();
+    return page;
+  };
+  const page = await open([staffHold({ state: 'now', gymdesk: null })], [{ kind: 'member', id: MEMBER, locationId: 'waunakee', status: 'hold', familyHold: true, name: 'Lane Sample', holdResumeOn: '2027-03-01' }]);
+  assert.match(page.text(), /On Hold 1 .*Placed online by families .*Everyone on hold today Lane Sample .*placed online by the family · resumes .* Cancel/);
+  assert.doesNotMatch(page.html(), /data-tx="resume"/);
+  assert.doesNotMatch(page.text(), /No one/);
+  // Coming up, and nobody away yet.
+  assert.match((await open([staffHold({ gymdesk: null })], [])).text(), /Everyone on hold today No one is on hold today\./);
+  assert.match((await open([], [])).text(), /No one in this stage\./);
 });
 
 // ---- The family's own page --------------------------------------------------
@@ -177,7 +222,7 @@ test('a parent picks dates, sees exactly what changes, confirms once, and can ta
   assert.ok(page.html().includes('Lane &lt;x&gt;') && !page.html().includes('<x>'));
   await page.click('mh-open', { 'data-member': MEMBER });
   assert.match(page.html(), /id="mh-start" min="2027-01-08" max="2028-01-01"/);
-  assert.match(page.text(), /1 month One testing cycle \(up to 10 weeks\) Until a day I pick/);
+  assert.match(page.text(), /1 month One testing cycle \(10 weeks\) Until a day I pick/);
   await page.click('mh-length', { 'data-value': 'date' });
   await page.click('mh-next');
   assert.match(page.text(), /Pick the first day back/);
@@ -242,6 +287,31 @@ test('a refusal is shown, a staff view cannot place one, and nothing is promised
   const child = family(() => ({ status: 403, body: { error: { code: 'guardian_only', message: 'x' } } }));
   await child.load();
   assert.equal(child.html(), '');
+});
+
+test('with holds off and no address saved there is nothing to show, and a hold already there still is', async () => {
+  const off = (over: Record<string, unknown> = {}, school: Record<string, unknown> = {}) => family(() => ({ status: 200, body: familyPage({ students: [student({ canHold: false, why: 'off', message: 'Email the school to put this membership on hold.', ...over })] }, { familyHolds: false, email: null, ...school }) }));
+  const bare = off();
+  assert.equal(bare.html(), '');
+  await bare.load();
+  assert.equal(bare.html(), '');
+  const held = off({ holds: [upcoming] });
+  await held.load();
+  assert.match(held.text(), /Hold starts February 1, 2027/);
+  assert.doesNotMatch(held.text(), /Ask the front desk for the email address/);
+  const address = off({}, { email: 'waunakee@example.test' });
+  await address.load();
+  assert.match(address.text(), /To cancel your membership, email us at: waunakee@example\.test/);
+});
+
+test('the address is said once, and a second hold is asked for by email only when the button is not there', async () => {
+  const shown = async (over: Record<string, unknown>) => { const page = family(() => ({ status: 200, body: familyPage({ students: [student({ holds: [upcoming], ...over })] }) })); await page.load(); return page.text(); };
+  const used = await shown({ canHold: false, why: 'year_used', message: 'This is Lane’s one hold for 2027.' });
+  assert.match(used, /This is Lane’s one hold for 2027\. To come back early, make a hold longer, or ask for another one, email us at waunakee@example\.test\./);
+  const next = await shown({ message: 'The next hold can start on January 1, 2028.' });
+  assert.match(next, /Put membership on hold To come back early or make a hold longer, email us at waunakee@example\.test\./);
+  assert.doesNotMatch(next, /ask for another/);
+  assert.doesNotMatch(await shown({ canHold: false, message: 'There is no hold left.', holds: [{ ...upcoming, state: 'over' }] }), /To come back early/);
 });
 
 test('the practice page never says a hold was saved', async () => {

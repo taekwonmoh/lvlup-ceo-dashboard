@@ -2,7 +2,7 @@
  * What to clean up before a school's daily billing is turned on, and to look at every so
  * often after. Reads only: it finds records that disagree and changes nothing.
  */
-import { PAID_TWICE_SQL } from './billing-gymdesk-check.ts';
+import { PAID_TWICE_NOW, PAID_TWICE_SQL } from './billing-gymdesk-check.ts';
 import { OTHER_PLANS_SQL } from './billing-plan.ts';
 import type { Queryable } from './payment-link.ts';
 
@@ -128,10 +128,11 @@ export const CHECKS: Array<{ id: string; title: string; sql: string }> = [
   },
   {
     id: 'gymdesk_also_paid',
-    title: 'Families GymDesk charged for a month paid here',
+    title: 'Families GymDesk charged for a month paid here, or during a hold',
     sql: `select q.location_id, q.membership_id, q.family_id, q.member_id, q.names,
-                 case when q.total_cents = 0 then 'A credit of ' || ${MONEY('q.credit_cents')} || ' covered ' when q.at_desk then 'Paid ' || ${MONEY('q.total_cents')} || ' at the desk for ' else 'Charged ' || ${MONEY('q.total_cents')} || ' here for ' end || q.due_on || ', and GymDesk took ' || ${MONEY('q.cents')} || ' on ' || q.on_day || '. Stop GymDesk for this family and give ' || case when q.total_cents = 0 then 'the payment or the credit' else 'one payment' end || ' back.' as detail
-            from (${PAID_TWICE_SQL}) q where q.due_on::date between $2::date - 120 and $2::date`,
+                 case when q.hold_start is not null then 'On hold from ' || q.hold_start || coalesce(' to ' || q.hold_end, '') || ', and GymDesk took ' || ${MONEY('q.cents')} || ' on ' || q.on_day || '. Stop GymDesk for this family. Then give that payment back, or use it for the next bill.'
+                      else case when q.total_cents = 0 then 'A credit of ' || ${MONEY('q.credit_cents')} || ' covered ' when q.at_desk then 'Paid ' || ${MONEY('q.total_cents')} || ' at the desk for ' else 'Charged ' || ${MONEY('q.total_cents')} || ' here for ' end || q.due_on || ', and GymDesk took ' || ${MONEY('q.cents')} || ' on ' || q.on_day || '. Stop GymDesk for this family and give ' || case when q.total_cents = 0 then 'the payment or the credit' else 'one payment' end || ' back.' end as detail
+            from (${PAID_TWICE_SQL}) q where ${PAID_TWICE_NOW}`,
   },
   {
     id: 'several_default_cards',

@@ -211,14 +211,20 @@
       '<div class="profile-actions">' + actions + '</div></div>';
   }
 
-  /** GymDesk took a payment for a month that was already paid here. */
+  /** GymDesk took a payment for a month that was already paid here, or during a hold. */
   function twiceHtml(ctx, row) {
     var esc = ctx.esc;
-    return '<div class="card"><div class="split"><strong>' + esc(row.memberNames || 'Member not known') + '</strong><strong class="tabular">' + esc(ctx.money(row.gymdeskCents)) + '</strong></div>' +
+    var head = '<div class="card"><div class="split"><strong>' + esc(row.memberNames || 'Member not known') + '</strong><strong class="tabular">' + esc(ctx.money(row.gymdeskCents)) + '</strong></div>';
+    var open = (row.memberId ? '<div class="profile-actions">' + btn('open', 'Open profile', ' data-id="' + esc(row.memberId) + '"') + '</div>' : '') + '</div>';
+    if (row.hold) {
+      return head + '<div class="meta">' + esc([schoolName(ctx, row.locationId), 'on hold from ' + day(row.hold.startOn) + (row.hold.endOn ? ' to ' + day(row.hold.endOn) : '')].filter(Boolean).join(' · ')) + '</div>' +
+        '<p>Paid during a hold. GymDesk took ' + esc(ctx.money(row.gymdeskCents)) + ' on ' + esc(day(row.gymdeskOn)) + '.</p>' +
+        '<p class="meta">Stop GymDesk for this family. Then give that payment back, or use it for the next bill. The next bill here waits until somebody looks.</p>' + open;
+    }
+    return head +
       '<div class="meta">' + esc([schoolName(ctx, row.locationId), 'due ' + day(row.dueOn)].filter(Boolean).join(' · ')) + '</div>' +
       '<p>Paid twice. ' + (row.chargedCents ? esc(ctx.money(row.chargedCents)) + ' was ' + (row.paidAtDesk ? 'paid at the desk' : 'charged here') : 'A credit of ' + esc(ctx.money(row.creditCents)) + ' covered this month') + ', and GymDesk took ' + esc(ctx.money(row.gymdeskCents)) + ' on ' + esc(day(row.gymdeskOn)) + '.</p>' +
-      '<p class="meta">Stop GymDesk for this family and give ' + (row.chargedCents ? 'one payment' : 'the payment or the credit') + ' back. The next bill here waits until somebody looks.</p>' +
-      (row.memberId ? '<div class="profile-actions">' + btn('open', 'Open profile', ' data-id="' + esc(row.memberId) + '"') + '</div>' : '') + '</div>';
+      '<p class="meta">Stop GymDesk for this family and give ' + (row.chargedCents ? 'one payment' : 'the payment or the credit') + ' back. The next bill here waits until somebody looks.</p>' + open;
   }
 
   function attentionHtml(ctx, view) {

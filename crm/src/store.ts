@@ -2,6 +2,8 @@ import type pg from 'pg';
 import { matchCimProfiles, locationIdFromName, type CimProfile, type LeadRow, type MemberRow } from './gymdesk.ts';
 import { completionsFromFirebase, type FirebaseTaskExport, type TaskDef } from './tasks.ts';
 import { punchesFromFirebase, shiftsFromFirebase, timeOffFromFirebase, type ScheduleExport } from './schedule.ts';
+import { chicagoToday } from './dates.ts';
+import { familyHoldsNowSql } from './family-hold-now.ts';
 import type { PromoCode } from './pricing.ts';
 import { cadenceForPlan, parseBillingFrequency } from './billing.ts';
 
@@ -133,14 +135,16 @@ export async function listMembers(pool: pg.Pool, locationId?: string) {
   const params: string[] = [];
   let where = '';
   if (locationId) { params.push(locationId); where = 'where m.location_id = $1'; }
+  params.push(chicagoToday());
   const res = await pool.query(
-    `select * from (
+    // The same word as on the profile: a hold the family placed counts from its first day to its last.
+    `select roster.*, case when roster.status::text = 'active' and away.member_id is not null then 'hold' else roster.status::text end as status from (
        ${MEMBER_LIST_SQL}
        ${where}
        order by m.id,
                 case ms.status when 'active' then 0 when 'past_due' then 1 when 'hold' then 2 else 3 end,
                 ms.started_on desc nulls last
-     ) roster
+     ) roster left join ${familyHoldsNowSql(`$${params.length}::date`)} away on away.member_id = roster.id
      order by last_name, first_name`,
     params);
   return res.rows;

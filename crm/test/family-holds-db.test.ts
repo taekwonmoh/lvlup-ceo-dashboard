@@ -293,10 +293,59 @@ test('staff see who placed it and when, only at their schools, and can change or
   assert.deepEqual([longer.status, longer.body.hold.returnOn, longer.body.hold.changedByStaff], [200, addDays(START, 100), true], 'staff may go past the family limit');
   assert.equal(await world.nextBill(kid), day(130));
   assert.equal((await ask(await parentLogin(kid), 'GET', '/v1/me/holds')).body.students[0].holds[0].returnOn, addDays(START, 100));
-  assert.equal((await ask(desk, 'POST', path + '/change', { cancel: true })).body.hold.state, 'withdrawn');
+  const gone = (await ask(desk, 'POST', path + '/change', { cancel: true })).body.hold;
+  assert.deepEqual([gone.state, gone.canceledBySchool, gone.withdrawnBy, gone.returnOn, gone.changedByStaff], ['withdrawn', true, 'desk@example.test', addDays(START, 100), true], 'the last dates it had, and who canceled it');
   assert.equal(await world.nextBill(kid), day(30));
   assert.equal((await world.one(`select count(*)::int as n from audit_log where actor_email = 'desk@example.test' and entity_type = 'family_hold'`)).n, 2);
   assert.equal((await ask(await parentLogin(kid), 'POST', '/v1/me/holds', { memberId: kid.member, startOn: START, length: 'cycle' })).status, 201, 'the year is free again');
+});
+
+test('take one back and place another: GymDesk has one job for the student, and the tick closes both', async () => {
+  // GymDesk still collects here.
+  await world.pool.query(`update merchant_accounts set billing_start_on = null where location_id = 'waunakee'`);
+  const kid = await world.kid({ dueOn: day(30), name: 'Ana' });
+  const who = await parentLogin(kid);
+  const desk = deskLogin();
+  const place = async (startOn: string) => (await ask(who, 'POST', '/v1/me/holds', { memberId: kid.member, startOn, length: 'month' })).body.hold.id as string;
+  const seen = async (query = '') => (await ask(desk, 'GET', '/v1/family-holds' + query)).body.holds as any[];
+  const jobs = (rows: any[]) => rows.map(row => [row.id, row.state, row.gymdesk?.task, row.gymdesk?.earlier, !!row.gymdesk?.doneAt]);
+  const first = await place(START);
+  assert.equal((await ask(who, 'POST', `/v1/me/holds/${first}/withdraw`)).status, 200);
+  assert.deepEqual(jobs(await seen()), [[first, 'withdrawn', 'unfreeze', false, false]], 'on its own it is still a job');
+  assert.equal((await seen())[0].canceledBySchool, false);
+  const second = await place(day(40));
+  assert.deepEqual(jobs(await seen()), [[second, 'upcoming', 'freeze', true, false]]);
+  assert.deepEqual(jobs(await seen(`?memberId=${kid.member}`)), [[second, 'upcoming', 'freeze', true, false], [first, 'withdrawn', undefined, undefined, false]]);
+  // Taken back twice is still one freeze to take off.
+  assert.equal((await ask(who, 'POST', `/v1/me/holds/${second}/withdraw`)).status, 200);
+  assert.deepEqual(jobs(await seen()), [[second, 'withdrawn', 'unfreeze', true, false]]);
+  const third = await place(day(50));
+  assert.deepEqual(jobs(await seen()), [[third, 'upcoming', 'freeze', true, false]]);
+  const tick = (id: string, done: boolean, task = 'freeze') => ask(desk, 'POST', `/v1/family-holds/${id}/gymdesk`, { done, task });
+  assert.equal((await tick(third, true)).body.hold.gymdesk.doneBy, 'desk@example.test');
+  assert.deepEqual(jobs(await seen()), [[third, 'upcoming', 'freeze', false, true]]);
+  assert.equal((await tick(third, false)).body.hold.gymdesk.earlier, true, 'not done after all, for all of them');
+  await tick(third, true);
+  // The freeze is in GymDesk now, so new dates change it there.
+  const moved = (await ask(desk, 'POST', `/v1/family-holds/${third}/change`, { returnOn: day(100) })).body.hold;
+  assert.deepEqual([moved.gymdesk.doneAt, moved.gymdesk.frozenBefore, moved.lastDay], [null, true, day(99)]);
+  await tick(third, true);
+  await tick(third, false);
+  assert.equal((await seen())[0].gymdesk.frozenBefore, false, 'staff said it was not done');
+});
+
+test('a family hold counts as on hold from its first day, in the number, the list, and the members list', async () => {
+  const kid = await world.kid({ dueOn: day(30), name: 'Ana' });
+  const later = await world.kid({ dueOn: day(30), name: 'Bo' });
+  await settings('waunakee', { familyHoldNoticeDays: 0 });
+  for (const [row, startOn] of [[kid, today], [later, START]] as const) assert.equal((await ask(await parentLogin(row), 'POST', '/v1/me/holds', { memberId: row.member, startOn, length: 'month' })).status, 201);
+  const owner = world.login();
+  const stage = async (status: string) => { const { counts, rows } = (await ask(owner, 'GET', `/v1/members/pipeline?status=${status}&locationId=waunakee`)).body; return [counts.active, counts.hold, rows.map((row: any) => [row.id, row.status, row.familyHold, row.holdResumeOn])]; };
+  assert.deepEqual(await stage('hold'), [1, 1, [[kid.member, 'hold', true, addMonths(today, 1)]]]);
+  assert.deepEqual(await stage('active'), [1, 1, [[later.member, 'active', false, null]]]);
+  const members = (await ask(owner, 'GET', '/v1/members?scope=staff')).body.members;
+  assert.deepEqual(Object.fromEntries(members.map((row: any) => [row.id, row.status])), { [kid.member]: 'hold', [later.member]: 'active' });
+  assert.equal((await world.one(`select status::text as status from members where id = $1`, [kid.member])).status, 'active', 'only what is shown');
 });
 
 test('the pipeline’s own hold and resume buttons work on a family hold that has started, without a second hold or a second move', async () => {

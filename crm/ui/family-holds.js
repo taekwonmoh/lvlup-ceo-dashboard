@@ -18,11 +18,20 @@
     if (!hold.gymdesk) return '';
     var off = busyId === hold.id ? ' disabled' : '';
     var freeze = hold.gymdesk.task === 'freeze';
+    var dates = day(hold.startOn) + (hold.lastDay ? ' to ' + day(hold.lastDay) : ', with no return date');
     if (!waiting(hold)) {
       return '<p class="meta">' + (freeze ? 'Frozen' : 'Freeze removed') + ' in GymDesk. Ticked by ' + esc(hold.gymdesk.doneBy) + ', ' + esc(dayOf(hold.gymdesk.doneAt)) + '. <button type="button" class="textbtn" data-act="fh-undo" data-task="' + esc(hold.gymdesk.task) + '" data-id="' + esc(hold.id) + '"' + off + '>Not done after all</button></p>';
     }
-    return '<div class="note"><strong>' + (freeze ? 'Also freeze this student in GymDesk' : 'Take the freeze off in GymDesk') + '</strong><p>' +
-      (freeze ? 'GymDesk may still collect this tuition. Use the same dates there, then tell the family their payments are paused.' : 'This hold was taken back. If you already froze this student in GymDesk, take the freeze off there.') +
+    var keep = hold.gymdesk.keep;
+    var title = !freeze ? 'Take the freeze off in GymDesk'
+      : !hold.gymdesk.frozenBefore ? 'Also freeze this student in GymDesk'
+        : hold.lastDay ? 'Change the freeze in GymDesk to end ' + day(hold.lastDay) : 'Change the freeze in GymDesk to have no end date';
+    var text = !freeze ? 'This hold was ' + (hold.canceledBySchool ? 'canceled' : 'taken back') + '. If you already froze this student in GymDesk for ' + dates + ', take that freeze off there.' +
+        (keep ? ' Keep the freeze for ' + day(keep.startOn) + (keep.lastDay ? ' to ' + day(keep.lastDay) : '') + '.' : '')
+      : hold.gymdesk.frozenBefore ? 'The dates changed after this student was frozen there. Then tell the family the new dates.'
+        : 'GymDesk may still collect this tuition. Use the same dates there, then tell the family their payments are paused.';
+    if (freeze && hold.gymdesk.earlier) text += ' An earlier hold was taken back. Keep only the freeze for ' + dates + '.';
+    return '<div class="note"><strong>' + esc(title) + '</strong><p>' + esc(text) +
       '</p><button type="button" class="big" data-act="fh-done" data-task="' + esc(hold.gymdesk.task) + '" data-id="' + esc(hold.id) + '"' + off + '>' + (off ? 'Saving…' : 'Done in GymDesk') + '</button></div>';
   }
 
@@ -52,9 +61,10 @@
   function card(ctx, hold, named) {
     var esc = ctx.esc;
     var names = hold.students.map(function (row) { return row.name; }).join(', ');
-    var by = hold.state === 'withdrawn' && hold.withdrawnAt ? ' Taken back by ' + hold.withdrawnBy + ' on ' + dayOf(hold.withdrawnAt) + '.' : '';
-    return '<div class="card family-hold"><div class="split"><strong>' + esc(named ? names : 'Placed online by the family') + '</strong><span class="badge">' + esc(STATE[hold.state] || hold.state) + '</span></div>' +
-      '<p>' + esc(day(hold.startOn) + ' to ' + (hold.lastDay ? day(hold.lastDay) + '. First day back ' + day(hold.returnOn) + '.' : 'no return date.')) + (hold.changedByStaff ? ' Staff changed the dates.' : '') + '</p>' +
+    var gone = hold.state === 'withdrawn';
+    var by = gone && hold.withdrawnAt ? (hold.canceledBySchool ? ' Canceled by ' : ' Taken back by ') + hold.withdrawnBy + ' on ' + dayOf(hold.withdrawnAt) + '.' : '';
+    return '<div class="card family-hold"><div class="split"><strong>' + esc(named ? names : 'Placed online by the family') + '</strong><span class="badge">' + esc(gone && hold.canceledBySchool ? 'Canceled' : STATE[hold.state] || hold.state) + '</span></div>' +
+      '<p>' + esc(gone ? 'It was set for ' + day(hold.startOn) + ' to ' + day(hold.lastDay) + '.' : day(hold.startOn) + ' to ' + (hold.lastDay ? day(hold.lastDay) + '. First day back ' + day(hold.returnOn) + '.' : 'no return date.')) + (hold.changedByStaff ? ' Staff changed the dates.' : '') + '</p>' +
       '<p class="meta">Placed by ' + esc(hold.placedBy) + (hold.placedBy === hold.placedByEmail ? '' : ' (' + esc(hold.placedByEmail) + ')') + ', ' + esc(dayOf(hold.placedAt)) + (named ? ' · ' + esc(hold.schoolName) : hold.students.length > 1 ? '. Covers ' + esc(names) : '') + '.' + esc(by) + '</p>' +
       gymdeskHtml(ctx, hold) +
       (named ? '<button type="button" class="big" data-act="open" data-id="' + esc(hold.memberId) + '">Open profile</button>' : changeHtml(ctx, hold)) + '</div>';
@@ -81,7 +91,7 @@
       return open ? '<div class="note">' + open + (open === 1 ? ' family hold still needs' : ' family holds still need') + ' a change in GymDesk. <button type="button" class="textbtn" data-act="pipe-bucket" data-bucket="hold">Show ' + (open === 1 ? 'it' : 'them') + '</button></div>' : '';
     }
     if (!list.holds.length) return '';
-    return '<h2>Placed online by families</h2>' + list.holds.map(function (row) { return card(ctx, row, true); }).join('') + '<h2>On hold</h2>';
+    return '<h2>Placed online by families</h2>' + list.holds.map(function (row) { return card(ctx, row, true); }).join('') + '<h2>Everyone on hold today</h2>';
   }
 
   /** A login that may not see these gets nothing, not an error. */
@@ -146,5 +156,8 @@
     return true;
   }
 
-  root.CrmFamilyHolds = { profileHtml: profileHtml, listHtml: listHtml, load: load, loadList: loadList, handle: handle };
+  /** True when the list under this one is a second list, so an empty one has to say what it is empty of. */
+  function listed() { return !!list && !list.error && list.holds.length > 0; }
+
+  root.CrmFamilyHolds = { listed: listed, profileHtml: profileHtml, listHtml: listHtml, load: load, loadList: loadList, handle: handle };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

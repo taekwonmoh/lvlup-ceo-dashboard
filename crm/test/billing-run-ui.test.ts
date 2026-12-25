@@ -572,4 +572,9 @@ test('a month GymDesk also collected says whether a payment or a credit had cove
   await page.settle();
   assert.match(page.text(), /Paid twice\. \$103\.00 was charged here, and GymDesk took \$100\.00 on .*give one payment back/);
   assert.match(page.text(), /Paid twice\. A credit of \$100\.00 covered this month, and GymDesk took \$100\.00 on .*give the payment or the credit back/);
+  const held = { ...twice, itemId: null, chargedCents: 0, hold: { startOn: '2027-01-28', endOn: '2027-03-01' }, gymdeskOn: '2027-02-01' };
+  const other = desk('#billing-run', all({ [B + 'attention']: { chargingOn: true, items: [], waiting: [], paidTwice: [held] } }));
+  await other.settle();
+  assert.match(other.text(), /on hold from Thu, Jan 28 to Mon, Mar 1 .*Paid during a hold\. GymDesk took \$100\.00 on Mon, Feb 1\. .*give that payment back, or use it for the next bill/);
+  assert.doesNotMatch(other.text(), /Paid twice|A credit of/);
 });

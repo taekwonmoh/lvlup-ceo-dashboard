@@ -115,7 +115,7 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
       };
     }),
     waiting: waiting.map(line => ({ ...lineView(line), chargeNow: offer(line) })),
-    /** Months both GymDesk and the CRM collected. The student's next bill waits for a person. */
+    /** Months both GymDesk and the CRM collected, and payments GymDesk took during a hold. The student's next bill waits for a person. */
     paidTwice: await paidTwice(pool, { locationIds, on: today }),
   };
 }

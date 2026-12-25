@@ -619,21 +619,31 @@ type SavedHold = {
   id: string; familyId: string; locationId: string; memberId: string; startOn: string; endOn: string | null; state: HoldState;
   students: Array<{ memberId: string; familyId: string; firstName: string; name: string }>;
   placedByEmail: string; placedByName: string | null; placedAt: string; withdrawnAt: string | null; withdrawnBy: string | null;
+  /** Canceled by the school, or with the membership, and not taken back by the family. */
+  canceledBySchool: boolean;
   /** Staff moved the return date after the family placed it. */
   changed: boolean; gymdeskTask: string | null; gymdeskDoneAt: string | null; gymdeskDoneBy: string | null;
+  /** The freeze was ticked, and the dates changed after that. */
+  frozenBefore: boolean;
 };
 
 async function savedHolds(db: Sql, today: string, where: string, params: unknown[]): Promise<SavedHold[]> {
   const iso = (value: unknown) => (value == null ? null : new Date(value as string).toISOString());
   const rows = (await db.query(
     `select fh.*, fh.id::text as id, fh.start_on::text as asked_start, fh.end_on::text as asked_end,
-            h.live, h.start_on::text as now_start, h.end_on::text as now_end, h.open_end,
+            h.live, h.last_start::text as last_start, h.last_end::text as last_end,
+            exists (select 1 from audit_log a where a.entity_type = 'family_hold' and a.entity_id = fh.id and a.action = 'family_hold_withdrawn') as by_family,
+            (select a.action = 'family_hold_gymdesk_done' and a.detail->>'task' = 'freeze' from audit_log a
+              where a.entity_type = 'family_hold' and a.entity_id = fh.id and a.action in ('family_hold_gymdesk_done', 'family_hold_gymdesk_undone') order by a.at desc limit 1) as ticked,
+            h.start_on::text as now_start, h.end_on::text as now_end, h.open_end,
             (select json_agg(json_build_object('memberId', m.id, 'familyId', m.family_id, 'firstName', m.first_name, 'name', concat_ws(' ', m.first_name, m.last_name)) order by m.first_name, m.id)
                from family_hold_students s join members m on m.id = s.member_id where s.family_hold_id = fh.id) as students
        from family_holds fh
        left join lateral (
-         select count(*) > 0 as live, min(x.start_on) as start_on, max(x.end_on) as end_on, bool_or(x.end_on is null or (f.status = 'active' and not f.auto_resume)) as open_end
-           from holds x left join membership_freezes f on f.hold_id = x.id where x.family_hold_id = fh.id and x.status::text <> 'denied'
+         select count(*) filter (where on_it) > 0 as live, min(start_on) filter (where on_it) as start_on, max(end_on) filter (where on_it) as end_on, bool_or(open_end) filter (where on_it) as open_end,
+                min(start_on) as last_start, max(end_on) as last_end
+           from (select x.start_on, x.end_on, x.status::text <> 'denied' as on_it, x.end_on is null or (f.status = 'active' and not f.auto_resume) as open_end
+                   from holds x left join membership_freezes f on f.hold_id = x.id where x.family_hold_id = fh.id) each_one
        ) h on true
       where ${where}
       order by fh.start_on, fh.placed_at`,
@@ -641,15 +651,18 @@ async function savedHolds(db: Sql, today: string, where: string, params: unknown
   )).rows;
   return rows.map((row): SavedHold => {
     const gone = row.withdrawn_at != null || row.live !== true;
-    const startOn = String(gone ? row.asked_start : row.now_start);
-    const endOn = gone ? String(row.asked_end) : row.open_end ? null : String(row.now_end);
+    // A hold that is not happening keeps the last dates it had, not the ones the family first asked for.
+    const startOn = String(gone ? row.last_start || row.asked_start : row.now_start);
+    const endOn = gone ? String(row.last_end || row.asked_end) : row.open_end ? null : String(row.now_end);
     return {
       id: String(row.id), familyId: String(row.family_id), locationId: String(row.location_id), memberId: String(row.member_id), startOn, endOn,
       state: gone ? 'withdrawn' : today < startOn ? 'upcoming' : !endOn || today <= endOn ? 'now' : 'over',
       students: row.students || [], placedByEmail: String(row.placed_by_email), placedByName: row.placed_by_name ? String(row.placed_by_name) : null, placedAt: iso(row.placed_at)!,
       withdrawnAt: iso(row.withdrawn_at), withdrawnBy: row.withdrawn_by ? String(row.withdrawn_by) : null,
-      changed: !gone && (startOn !== row.asked_start || endOn !== row.asked_end),
+      canceledBySchool: gone && row.by_family !== true,
+      changed: startOn !== row.asked_start || endOn !== row.asked_end,
       gymdeskTask: row.gymdesk_task ? String(row.gymdesk_task) : null, gymdeskDoneAt: iso(row.gymdesk_done_at), gymdeskDoneBy: row.gymdesk_done_by ? String(row.gymdesk_done_by) : null,
+      frozenBefore: row.gymdesk_task === 'freeze' && row.gymdesk_done_at == null && row.ticked === true,
     };
   });
 }
@@ -707,12 +720,16 @@ async function familyPage(pool: SqlPool, env: Env, actor: Actor, reach: Reach, t
     }));
     const shown = [...holds, ...bySchool].filter(hold => hold.state !== 'over' || hold.startOn.slice(0, 4) === today.slice(0, 4)).sort((a, b) => a.startOn.localeCompare(b.startOn));
     const last = addDays(today, MOST_DAYS_AHEAD);
+    const coming = shown.filter(hold => hold.state !== 'over');
+    // With a hold on the card, the card's last line has the address, so it is not said twice.
+    const none = !coming.length ? `There is no hold left for ${student.firstName} right now. ${emailUs(rules)} if you need one.`
+      : coming.length === 1 && rules.perYear === 1 ? `This is ${student.firstName}’s one hold for ${coming[0].startOn.slice(0, 4)}.` : `There is no hold left for ${student.firstName} right now.`;
     const used = earliest && earliest > addDays(today, rules.noticeDays) ? `The next hold can start on ${longDay(earliest)}.` : null;
     out.push({
       memberId: student.id, firstName: student.firstName, name: student.name, schoolId: student.locationId, familyId: student.familyId,
       canHold: !!earliest,
       why: why?.code || (earliest ? null : 'year_used'),
-      message: why?.message || (earliest ? used : `There is no hold left for ${student.firstName} right now. ${emailUs(rules)} if you need one.`),
+      message: why?.code === 'on_hold' && coming.some(hold => hold.state === 'now') ? null : why?.message || (earliest ? used : none),
       earliestStartOn: earliest,
       latestStartOn: earliest && last,
       /** Everybody who goes on hold together, because they share a membership. */
@@ -892,13 +909,34 @@ async function withdraw(pool: SqlPool, id: string, reach: Reach, email: string, 
 // Routes for staff.
 // ---------------------------------------------------------------------------
 
-const staffView = (hold: SavedHold) => ({
+const jobOpen = (hold: SavedHold) => !!hold.gymdeskTask && !hold.gymdeskDoneAt;
+const covers = (hold: SavedHold, other: SavedHold) => hold.id !== other.id && other.students.every(row => hold.students.some(mine => mine.memberId === row.memberId));
+/** This hold's freeze is what has to be right in GymDesk now, so taking off an earlier one is part of it. */
+const includes = (hold: SavedHold, earlier: SavedHold) =>
+  jobOpen(hold) && jobOpen(earlier) && earlier.gymdeskTask === 'unfreeze' && covers(hold, earlier) && hold.placedAt > earlier.placedAt;
+
+/** Every hold of the same students, because one hold's work in GymDesk depends on the others. */
+const holdsOf = (db: Sql, today: string, holds: SavedHold[]) => savedHolds(db, today,
+  'exists (select 1 from family_hold_students s where s.family_hold_id = fh.id and s.member_id = any($1::uuid[]))', [[...new Set(holds.flatMap(hold => hold.students.map(row => row.memberId)))]]);
+
+/** The hold that matters now first: running or coming, then the rest by date. */
+const currentFirst = (a: SavedHold, b: SavedHold) => {
+  const rank = (hold: SavedHold) => (hold.state === 'now' || hold.state === 'upcoming' ? 0 : 1);
+  return rank(a) - rank(b) || a.startOn.localeCompare(b.startOn) || b.placedAt.localeCompare(a.placedAt);
+};
+
+const staffView = (hold: SavedHold, all: SavedHold[]) => ({
   id: hold.id, schoolId: hold.locationId, schoolName: schoolName(hold.locationId), memberId: hold.memberId,
   students: hold.students.map(row => ({ memberId: row.memberId, name: row.name })),
   startOn: hold.startOn, lastDay: hold.endOn, returnOn: hold.endOn && addDays(hold.endOn, 1), state: hold.state, changedByStaff: hold.changed,
   placedBy: hold.placedByName || hold.placedByEmail, placedByEmail: hold.placedByEmail, placedAt: hold.placedAt,
-  withdrawnAt: hold.withdrawnAt, withdrawnBy: hold.withdrawnBy,
-  gymdesk: hold.gymdeskTask ? { task: hold.gymdeskTask, doneAt: hold.gymdeskDoneAt, doneBy: hold.gymdeskDoneBy } : null,
+  withdrawnAt: hold.withdrawnAt, withdrawnBy: hold.withdrawnBy, canceledBySchool: hold.canceledBySchool,
+  // One hold at a time has a job in GymDesk for a student. An earlier hold's freeze goes with the newer job.
+  gymdesk: hold.gymdeskTask && !all.some(other => includes(other, hold)) ? {
+    task: hold.gymdeskTask, doneAt: hold.gymdeskDoneAt, doneBy: hold.gymdeskDoneBy, frozenBefore: hold.frozenBefore, earlier: all.some(other => includes(hold, other)),
+    /** The freeze that stays on in GymDesk when this one comes off. */
+    keep: hold.gymdeskTask === 'unfreeze' ? all.filter(other => other.gymdeskTask === 'freeze' && (other.state === 'upcoming' || other.state === 'now') && covers(other, hold)).map(other => ({ startOn: other.startOn, lastDay: other.endOn }))[0] || null : null,
+  } : null,
 });
 
 export async function handleStaffFamilyHolds(input: {
@@ -915,16 +953,20 @@ export async function handleStaffFamilyHolds(input: {
     const memberId = input.search.get('memberId');
     if (memberId) {
       const rows = await savedHolds(db, today, 'exists (select 1 from family_hold_students s where s.family_hold_id = fh.id and s.member_id = $1)', [assertUuid(memberId)]);
-      return { status: 200, body: { holds: rows.filter(row => canSeeLocation(actor, row.locationId)).map(staffView) } };
+      const all = await holdsOf(db, today, rows);
+      return { status: 200, body: { holds: rows.filter(row => canSeeLocation(actor, row.locationId)).sort(currentFirst).map(row => staffView(row, all)) } };
     }
     const school = input.search.get('locationId');
     if (school && !canSeeLocation(actor, school)) throw new CrmError(404, 'not_found', 'Not found.');
     // Coming, running, and just finished holds, and any where GymDesk still needs something done.
     const rows = await savedHolds(db, today, `($1::text is null or fh.location_id = $1)
         and ((fh.withdrawn_at is null and (h.end_on is null or h.end_on >= $2::date - 14 or h.open_end)) or (fh.gymdesk_task is not null and fh.gymdesk_done_at is null))`, [school || null, today]);
-    const holds = rows.filter(row => canSeeLocation(actor, row.locationId)).map(staffView);
+    const all = await holdsOf(db, today, rows);
+    const holds = rows.filter(row => canSeeLocation(actor, row.locationId)).sort(currentFirst).map(row => staffView(row, all))
+      // A hold that was taken back is listed only for its own work in GymDesk.
+      .filter(row => row.state !== 'withdrawn' || row.gymdesk);
     const waiting = (row: (typeof holds)[number]) => (row.gymdesk && !row.gymdesk.doneAt ? 0 : 1);
-    return { status: 200, body: { holds: holds.sort((a, b) => waiting(a) - waiting(b) || a.startOn.localeCompare(b.startOn)) } };
+    return { status: 200, body: { holds: holds.sort((a, b) => waiting(a) - waiting(b)) } };
   }
 
   const id = assertUuid(parts[2]);
@@ -949,8 +991,10 @@ export async function handleStaffFamilyHolds(input: {
         throw new CrmError(409, 'taken_back', 'This hold was taken back. If this student is frozen in GymDesk, take the freeze off there. Then tick it here.');
       }
       if (done === !!hold.gymdeskDoneAt) return;
+      // The tick also stands for the earlier freezes this job named, and taking it back opens those again.
+      const others = (await holdsOf(tx, today, [hold])).filter(other => (done ? includes(hold, other) : other.gymdeskTask === 'unfreeze' && covers(hold, other) && other.gymdeskDoneAt === hold.gymdeskDoneAt && other.placedAt < hold.placedAt));
       await tx.query(
-        `update family_holds set gymdesk_done_at = case when $2 then now() end, gymdesk_done_by = case when $2 then $3 end where id = $1`, [id, done, actor.email]);
+        `update family_holds set gymdesk_done_at = case when $2 then now() end, gymdesk_done_by = case when $2 then $3 end where id = any($1::uuid[])`, [[id, ...others.map(other => other.id)], done, actor.email]);
       await audit(tx, actor.email, done ? 'family_hold_gymdesk_done' : 'family_hold_gymdesk_undone', id, hold.locationId, { task: hold.gymdeskTask });
       return;
     }
@@ -987,5 +1031,6 @@ export async function handleStaffFamilyHolds(input: {
   }).catch(rethrowDb);
   // Said out loud, because the hold and the payment do not follow each other here.
   const note = picked ? `The next payment stays on ${longDay(picked)}, because staff picked that day by hand. Move it if that should change too.` : null;
-  return { status: 200, body: { hold: staffView(await load(db)), note, charged: false } };
+  const saved = await load(db);
+  return { status: 200, body: { hold: staffView(saved, await holdsOf(db, today, [saved])), note, charged: false } };
 }

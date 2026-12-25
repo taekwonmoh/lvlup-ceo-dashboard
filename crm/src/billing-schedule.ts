@@ -59,7 +59,7 @@ export async function moveBillingDay(client: Sql, input: { scheduleId: string; t
 
 /**
  * Remember which bill date a hold moved, so the move can be undone if the hold changes. True when
- * the hold moves the same payment by days, so a credit chosen for that payment has to go along.
+ * the hold moves the same payment by days, so what was chosen for that payment has to go along: see moveWithHold.
  */
 export async function markHoldMove(client: Sql, membershipId: string, from: string, to: string): Promise<boolean> {
   const hold = holdOn((await loadHolds(client, [membershipId])).get(membershipId), from);
@@ -73,6 +73,20 @@ export async function markHoldMove(client: Sql, membershipId: string, from: stri
   if (hold?.shift && !hold.skippedFrom) await setAnchorDay(client, membershipId, dayOf(to));
   if (taken) await moveFamilyHoldDates(client, membershipId);
   return hold?.shift === true;
+}
+
+/**
+ * A hold moved the next payment to another day. A credit chosen for that payment goes along, and
+ * so does a skip or a one-time price staff gave it. A day that has its own change keeps that one.
+ */
+export async function moveWithHold(client: Sql, input: { scheduleId: string; membershipId: string; from: string; to: string }): Promise<void> {
+  await moveChosenCredit(client, input);
+  await client.query(
+    `/* hold-billing */ update scheduled_payment_overrides o set due_on = $3::date
+      where o.membership_id = $1 and o.due_on = $2::date and o.undone_at is null
+        and not exists (select 1 from scheduled_payment_overrides x where x.membership_id = $1 and x.due_on = $3::date and x.undone_at is null)`,
+    [input.membershipId, input.from, input.to],
+  );
 }
 
 const dayOf = (date: string) => Number(date.slice(8, 10));
@@ -211,7 +225,7 @@ export async function refreshHoldDate(client: Sql, membershipId: string): Promis
       await setAnchorDay(client, membershipId, anchor);
     }
     let to = due;
-    // A hold that moves the bill by days moves the same payment, so a credit chosen for it goes along.
+    // A hold that moves the bill by days moves the same payment, so what was chosen for it goes along.
     let sameBill = !!back && shifted;
     for (let step = 0; cadence && step < 24; step += 1) {
       const hold = holdOn((await loadHolds(client, [membershipId])).get(membershipId)?.filter(item => !item.gymdesk), to);
@@ -223,7 +237,7 @@ export async function refreshHoldDate(client: Sql, membershipId: string): Promis
       to = next;
     }
     if (to === now) continue;
-    if (sameBill) await moveChosenCredit(client, { scheduleId: String(row.id), from: now, to });
+    if (sameBill) await moveWithHold(client, { scheduleId: String(row.id), membershipId, from: now, to });
     await setBillDate(client, { scheduleId: row.id, to });
   }
 }
@@ -365,13 +379,22 @@ export async function endMembership(client: Sql, input: { membershipId: string; 
     [input.membershipId, input.endsOn],
   );
   await client.query(`update imported_billing_schedules set schedule_status = 'cancelled' where membership_id = $1 and schedule_status in ('active', 'paused')`, [input.membershipId]);
+  // A hold that has not begun never happens. If GymDesk was told about it, that has to be undone there.
   await client.query(
-    `update holds set status = 'ended', end_on = greatest(start_on, least(coalesce(end_on, $2::date), $2::date))
+    `/* hold-billing */
+     update family_holds set gymdesk_task = 'unfreeze', gymdesk_done_at = null, gymdesk_done_by = null
+      where gymdesk_task = 'freeze' and id in (select family_hold_id from holds where membership_id = $1 and status in ('active', 'approved') and start_on > $2::date)`,
+    [input.membershipId, input.today],
+  );
+  await client.query(
+    `update holds set status = (case when start_on > $2::date then 'denied' else 'ended' end)::hold_status,
+            end_on = case when start_on > $2::date then end_on else greatest(start_on, least(coalesce(end_on, $2::date), $2::date)) end
       where membership_id = $1 and status in ('active', 'approved')`,
     [input.membershipId, input.today],
   );
   await client.query(
-    `update membership_freezes set status = 'ended', indefinite = false, end_on = greatest(start_on, least(coalesce(end_on, $2::date), $2::date)), updated_at = now()
+    `update membership_freezes set status = case when start_on > $2::date then 'cancelled' else 'ended' end, indefinite = false,
+            end_on = greatest(start_on, least(coalesce(end_on, $2::date), $2::date)), updated_at = now()
       where membership_id = $1 and status = 'active'`,
     [input.membershipId, input.today],
   );
@@ -393,23 +416,29 @@ export async function endMembership(client: Sql, input: { membershipId: string; 
 export async function restartMembership(client: Sql, input: { membershipId: string; today: string }): Promise<string | null> {
   const row = (await client.query(
     `update memberships set status = 'active', ends_on = null where id = $1 and status = 'cancelled'
-     returning anchor_day, extract(day from anchor_on)::int as start_day`,
+     returning extract(day from anchor_on)::int as start_day`,
     [input.membershipId],
   )).rows[0];
   if (!row) return null;
   const schedule = (await client.query(
-    `select id::text as id, billing_cadence, crm_next_bill_on::text as crm_next_bill_on, gymdesk_next_bill_on::text as gymdesk_next_bill_on
+    `select id::text as id, billing_cadence, gymdesk_next_bill_on::text as gymdesk_next_bill_on
        from imported_billing_schedules where membership_id = $1 and schedule_status = 'cancelled'
       order by crm_billed_through_on desc nulls last, coalesce(crm_next_bill_on, gymdesk_next_bill_on) desc nulls last, id limit 1 for update`,
     [input.membershipId],
   )).rows[0];
-  if (!schedule) return null;
-  const cadence = cadenceOf(schedule.billing_cadence);
+  const cadence = cadenceOf(schedule?.billing_cadence);
+  if (cadence) await client.query(`update imported_billing_schedules set schedule_status = 'active' where id = $1`, [schedule.id]);
+  // Cancelling cut a hold short. The bill it moved goes back by the days that were not used, and so do the paid days.
+  await refreshHoldDate(client, input.membershipId);
   if (!cadence) return null;
-  const last = dueDateOf({ crm_next_bill_on: asDay(schedule.crm_next_bill_on), gymdesk_next_bill_on: asDay(schedule.gymdesk_next_bill_on) }) || input.today;
-  const anchor = row.anchor_day ?? (asDay(schedule.gymdesk_next_bill_on) ? Number(String(schedule.gymdesk_next_bill_on).slice(8, 10)) : row.start_day);
+  const now = (await client.query(
+    `select coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)::text as due, ms.anchor_day
+       from imported_billing_schedules s join memberships ms on ms.id = s.membership_id where s.id = $1`,
+    [schedule.id],
+  )).rows[0];
+  const last = asDay(now?.due) || input.today;
+  const anchor = now?.anchor_day ?? (asDay(schedule.gymdesk_next_bill_on) ? Number(String(schedule.gymdesk_next_bill_on).slice(8, 10)) : row.start_day);
   const next = regularDateFrom(last, cadence, anchor, addDays(input.today, 1));
-  await client.query(`update imported_billing_schedules set schedule_status = 'active' where id = $1`, [schedule.id]);
   await setBillDate(client, { scheduleId: schedule.id, to: next });
   return next;
 }

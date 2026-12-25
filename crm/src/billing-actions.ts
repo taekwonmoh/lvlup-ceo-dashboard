@@ -120,12 +120,12 @@ function cleanNote(value: unknown): string {
   return note.slice(0, 300);
 }
 
-/** The bill was held because GymDesk also took a payment for an earlier month. The person has answered it, so that payment stops holding the next one. */
+/** The bill was held because GymDesk also took a payment for an earlier month, or during a hold. The person has answered it, so that payment stops holding the next one. */
 async function sawPaidTwice(db: Sql, line: PlanLine | undefined, on: string): Promise<void> {
-  if (line?.reason !== 'gymdesk_also_paid') return;
+  if (line?.reason !== 'gymdesk_also_paid' && line?.reason !== 'gymdesk_during_hold') return;
   const refs = new Set(line.openPayments.map(payment => payment.ref));
   const found = await paidTwice(db as unknown as SqlPool, { locationIds: [line.locationId], on });
-  await markPaidTwiceSeen(db, found.filter(row => refs.has(row.gymdeskRef)));
+  await markPaidTwiceSeen(db, found.filter(row => refs.has(row.gymdeskRef)), line);
 }
 
 const chargeMessage: Record<string, string> = {

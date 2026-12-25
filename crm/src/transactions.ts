@@ -99,12 +99,15 @@ const ROWS = `
    group by mp.payment_ref, mp.entry_type, mp.paid_on, mp.location_id
   union all
   select null, 'payment', 'gymdesk', lower(ip.status), ip.paid_on, ip.imported_at, ip.location_id,
-         ip.member_id::text, coalesce(ip.billed_to, ''), coalesce(ip.description, ''), coalesce(ip.kind, ''),
+         ip.member_id::text, coalesce(h.person_name, ip.billed_to, ''), coalesce(ip.description, ''), coalesce(ip.kind, ''),
          ${methodSql('ip.method_label')},
          ip.method_label, ${importedPriceSql('ip')}, ip.tax_cents, coalesce(ip.fee_cents, 0),
          ${importedTotalSql('ip')},
-         coalesce(ip.invoice_ref, ''), coalesce(ip.gateway_txn_ref, ''), '', '', coalesce(ip.refunded_cents, 0), 0
+         coalesce(ip.invoice_ref, ''), coalesce(ip.gateway_txn_ref, ''),
+         case when lower(ip.billed_to) <> lower(h.person_name) then 'Billed to ' || nullif(btrim(ip.billed_to), '') end, '', coalesce(ip.refunded_cents, 0), 0
     from imported_payments ip
+    -- Nobody in the CRM is attached, so the name is the one GymDesk's own file has.
+    left join lateral (select nullif(btrim(max(r.person_name)), '') as person_name from gymdesk_history_rows r where ip.member_id is null and r.payment_id = ip.id) h on true
    where ip.location_id = any($1::text[]) and ip.paid_on between $2::date and $3::date
      and ($4::uuid is null or ip.member_id = $4::uuid)
      and lower(coalesce(ip.status, '')) not in ${NOT_YET} and not ${importedInLedgerSql('ip')}

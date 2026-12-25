@@ -491,6 +491,21 @@ test('a payment can be looked up by transaction number, invoice number, amount, 
   assert.deepEqual((await find('riley')).sort(), ['9001', '9002']);
 });
 
+test('an old payment with no student in the CRM is found by the student\'s name, and says who it was billed to', async () => {
+  await load(file([
+    pay('07/01/2019', '07/01/2019', '999', 'Zed Gone', 'July tuition', '0007777', 'Paid', 'Visa', '100.00', '0', '3.00', '103.00', '', 'Zoe Gone', '70001', 'Membership'),
+    pay('08/01/2019', '08/01/2019', '998', 'Zoe Gone', 'August tuition', '0007778', 'Paid', 'Visa', '100.00', '0', '3.00', '103.00', '', 'zoe gone', '70002', 'Membership'),
+    TUITION(),
+  ]));
+  assert.equal((await one(`select member_id from imported_payments where invoice_ref = '0007777'`)).member_id, null);
+  const find = async (q: string) => (await call(owner, 'GET', '/v1/billing/transactions?q=' + encodeURIComponent(q))).body.transactions.map((row: any) => [row.invoiceNumber, row.memberName, row.note]);
+  const zed = ['0007777', 'Zed Gone', 'Billed to Zoe Gone'];
+  for (const q of ['zed', 'Zed Gone', '0007777']) assert.deepEqual(await find(q), [zed], q);
+  assert.deepEqual(await find('zoe'), [['0007778', 'Zoe Gone', ''], zed]);
+  // A payment with its student attached reads as before.
+  assert.deepEqual(await find('9001'), [['9001', 'Riley Sample', '']]);
+});
+
 test('the check query is one read-only statement and shows what does not match', async () => {
   const files = historySqlFiles([file([TUITION(), TUITION({ invoice: '9002', txn: '40012' })])]);
   for (const sql of files.slice(0, -1)) await pool.query(sql.body);

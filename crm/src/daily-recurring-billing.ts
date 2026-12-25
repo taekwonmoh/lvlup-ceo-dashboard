@@ -25,7 +25,7 @@ import {
 } from './billing-plan.ts';
 import { chargeUnconfirmed } from './billing-collect.ts';
 import { liveGatesOpen } from './billing-next-run.ts';
-import { markHoldMove, setBillDate } from './billing-schedule.ts';
+import { markHoldMove, moveWithHold, setBillDate } from './billing-schedule.ts';
 import { runText } from './billing-words.ts';
 import { closeRescueForBill, maybeSendRescueOutreach, openRescueFromDecline, type CardRescueEnv } from './card-rescue.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -37,7 +37,7 @@ import { applyPaymentFollowUp, followUpDepsFromEnv, type FollowUpDeps, type Foll
 import { recordGatewayPayment, recurringClaimKey } from './payments-ledger.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { receiptEmailsOn } from './sale-receipt.ts';
-import { creditedDescription, creditedItems, moveChosenCredit, newCredit, settleCredits } from './tuition-credits.ts';
+import { creditedDescription, creditedItems, newCredit, settleCredits } from './tuition-credits.ts';
 
 export { liveGatesOpen } from './billing-next-run.ts';
 export {
@@ -294,7 +294,7 @@ async function skipLine(ctx: RunContext, line: PlanLine): Promise<RunLine> {
     await withTx(ctx.pool, async client => {
       await lockDue(client, line);
       if (line.reason === 'on_hold' && line.membershipId && await markHoldMove(client, line.membershipId, line.dueOn, moveTo)) {
-        await moveChosenCredit(client, { scheduleId: line.scheduleId, from: line.dueOn, to: moveTo });
+        await moveWithHold(client, { scheduleId: line.scheduleId, membershipId: line.membershipId, from: line.dueOn, to: moveTo });
       }
       await setBillDate(client, { scheduleId: line.scheduleId, to: moveTo, billedThrough: line.reason === 'on_hold' ? null : line.dueOn });
     });

@@ -229,7 +229,7 @@ export type PlanReason =
   | 'change_waiting' | 'skipped_by_staff' | 'moved_by_staff' | 'no_charge' | 'already_paid' | 'already_handled' | 'pays_in_person'
   | 'retry_later' | 'over_day_cap'
   // decide
-  | 'two_schedules' | 'plan_replaced' | 'second_plan' | 'other_plan_charged' | 'gymdesk_also_paid' | 'unknown_cadence' | 'before_start' | 'older_period' | 'late' | 'unpaid_in_person'
+  | 'two_schedules' | 'plan_replaced' | 'second_plan' | 'other_plan_charged' | 'gymdesk_also_paid' | 'gymdesk_during_hold' | 'unknown_cadence' | 'before_start' | 'older_period' | 'late' | 'unpaid_in_person'
   | 'partial_payment' | 'payment_month_unclear' | 'paid_ahead' | 'gymdesk_unclear' | 'gymdesk_hold' | 'other_school_payment' | 'declined' | 'charge_error' | 'answered_not_charged' | 'payment_returned' | 'payment_disputed'
   // no_method, or decide when the bill was tried before
   | 'no_saved_method' | 'card_expired'
@@ -884,6 +884,9 @@ export async function planBillingRun(db: Queryable, input: {
         // A hold moves one bill. The next one is not moved again, just as when each day is run by itself.
         // This kind moves the billing day too, so the months after it are counted from there.
         if (stop.movedBy?.shift && !stop.movedBy.skippedFrom && moveTo) row = { ...row, anchorDay: Number(moveTo.slice(8, 10)) };
+        // The same payment on another day, so a skip or a one-time price goes along, as in moveWithHold.
+        const moved = `${row.membershipId}:${moveTo}`;
+        if (stop.movedBy?.shift && moveTo && change && !overrides.has(moved)) overrides.set(moved, change);
         if (stop.movedBy) theirHolds = theirHolds?.map(hold => (hold === stop.movedBy ? { ...hold, skippedFrom: hold.skippedFrom ?? day, gymdesk: null } : hold));
         add({ reason: stop.reason, until: stop.until ?? null, moveTo });
       } else if (row.twins) {
@@ -933,13 +936,13 @@ export async function planBillingRun(db: Queryable, input: {
     const { row, line } = draft;
     if (draft.open && !held.has(draft) && row.otherBilled.some(day => Math.abs(daysApart(day, line.dueOn)) <= matchDays(row.cadence))) held.set(draft, 'other_plan_charged');
   }
-  // GymDesk drafted a month the CRM charged, so it may still be billing this student.
+  // GymDesk drafted a month the CRM charged, or one on hold, so it may still be billing this student.
   const doubled = await paidTwice(db, { locationIds: input.locationIds, on, gymdeskIds: [...new Set(rows.map(row => row.gymdeskMemberId).filter(Boolean))] });
   for (const draft of drafts) {
     if (!draft.open || held.has(draft)) continue;
     const twice = doubled.filter(row => row.gymdeskMemberId === draft.row.gymdeskMemberId && row.locationId === draft.row.locationId);
     if (!twice.length) continue;
-    held.set(draft, 'gymdesk_also_paid');
+    held.set(draft, twice.every(row => row.hold) ? 'gymdesk_during_hold' : 'gymdesk_also_paid');
     draft.line.openPayments = twice.map(row => ({ source: 'gymdesk', ref: row.gymdeskRef, cents: row.gymdeskCents, on: row.gymdeskOn }));
   }
 

@@ -13,6 +13,7 @@ import { CrmError } from './errors.ts';
 import { schoolsTakingPayment, type CheckoutEnv } from './event-checkout.ts';
 import { listFailedPayments } from './failed-payments.ts';
 import { contactView, loadFamilyContacts } from './family-contacts.ts';
+import { familyHoldsNowSql } from './family-hold-now.ts';
 import { canSeeStatements } from './family-scope.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
 import { orderRevenueSql, shopRowCountsSql } from './gymdesk-orders.ts';
@@ -954,11 +955,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
   const away = String(members[0].status) !== 'active' ? undefined : (await safeQuery(
     pool,
     `/* family-hold-now */
-     select case when f.status = 'active' and not f.auto_resume then null else (h.end_on + 1)::text end as back_on
-       from holds h join membership_members mm on mm.membership_id = h.membership_id left join membership_freezes f on f.hold_id = h.id
-      where mm.member_id = $1 and h.family_hold_id is not null and h.status::text in ('approved', 'active')
-        and h.start_on <= $2::date and (h.end_on is null or h.end_on >= $2::date)
-      order by 1 desc nulls first limit 1`,
+     select away.back_on from ${familyHoldsNowSql('$2::date')} away where away.member_id = $1`,
     [memberId, chicagoToday()],
   ))[0];
   const person = away ? { ...members[0], status: 'hold', hold_reason: null, hold_resume_on: away.back_on } : members[0];

@@ -82,7 +82,7 @@
       return '<label class="fam-hold-choice"><input type="radio" name="mh-length" data-act="mh-length" data-value="' + value + '"' + (length === value ? ' checked' : '') + off + '><span>' + esc(label) + '</span></label>';
     };
     return '<div class="fam-hold-form"><label>First day on hold<input type="date" id="mh-start" min="' + esc(student.earliestStartOn) + '" max="' + esc(student.latestStartOn) + '" value="' + esc(typed('mh-start', form.startOn)) + '"' + off + '></label>' +
-      '<fieldset><legend>How long?</legend>' + (rules.minMonths <= 1 ? choice('month', '1 month') : '') + (rules.cycleDays ? choice('cycle', 'One testing cycle (up to 10 weeks)') : '') + choice('date', 'Until a day I pick') + '</fieldset>' +
+      '<fieldset><legend>How long?</legend>' + (rules.minMonths <= 1 ? choice('month', '1 month') : '') + (rules.cycleDays ? choice('cycle', 'One testing cycle (' + (rules.cycleDays % 7 ? rules.cycleDays + ' days' : rules.cycleDays / 7 + ' weeks') + ')') : '') + choice('date', 'Until a day I pick') + '</fieldset>' +
       (length === 'date' ? '<label>First day back<input type="date" id="mh-return" min="' + esc(student.earliestStartOn) + '" value="' + esc(typed('mh-return', form.returnOn)) + '"' + off + '></label>' : '') + alert +
       '<div class="fam-hold-actions"><button type="button" class="big primary" data-act="mh-next"' + off + '>' + (form.busy ? 'Checking…' : 'See what changes') + '</button><button type="button" class="big" data-act="mh-close"' + off + '>Not now</button></div>' +
       '<p class="meta">Nothing is saved yet.</p></div>';
@@ -94,7 +94,9 @@
     if (!school) return '';
     var rules = school.rules;
     var open = form && form.memberId === student.memberId;
-    var ask = 'To come back early, make a hold longer, or ask for another one, ' + (school.email ? 'email us at ' + school.email + '.' : 'email the school.');
+    var has = student.holds.some(function (hold) { return hold.state !== 'over'; });
+    // With the button there, the next hold is placed here and not by email.
+    var ask = (student.canHold ? 'To come back early or make a hold longer, ' : 'To come back early, make a hold longer, or ask for another one, ') + (school.email ? 'email us at ' + school.email + '.' : 'email the school.');
     var about = (rules.perYear === 1 ? 'One hold' : 'Up to ' + rules.perYear + ' holds') + ' each calendar year, from ' + (rules.minMonths === 1 ? 'one month' : rules.minMonths + ' months') + ' to ' + longest(rules) + '. Ask at least ' + rules.noticeDays + (rules.noticeDays === 1 ? ' day' : ' days') + ' ahead.';
     return '<div class="card fam-hold-card"><h3>' + esc(student.firstName) + '’s membership</h3>' +
       student.holds.map(function (hold) { return holdRow(ctx, student, hold); }).join('') +
@@ -104,7 +106,7 @@
           (student.together.length && student.canHold ? '<p class="meta">' + esc(names(student.together)) + (student.together.length === 1 ? ' shares' : ' share') + ' this membership and would go on hold too.</p>' : '') +
           (student.canHold && !page.readOnly ? '<button type="button" class="big primary" data-act="mh-open" data-member="' + esc(student.memberId) + '">Put membership on hold</button>' : '') +
           (student.canHold && page.readOnly ? '<p class="meta">The parent can put this membership on hold here. This view only reads.</p>' : '')) +
-      (student.holds.length ? '<p class="meta">' + esc(ask) + '</p>' : '') + '</div>';
+      (has ? '<p class="meta">' + esc(ask) + '</p>' : '') + '</div>';
   }
 
   function html(ctx) {
@@ -112,11 +114,14 @@
     var head = '<h2>Hold or cancel</h2>';
     if (state === 'closed') return '';
     if (state === 'error' && !page) return head + '<div class="card"><p>This did not load.</p><button type="button" class="big" data-act="mh-retry">Try again</button></div>';
-    if (!page) return state === 'loading' ? head + '<p class="quiet">Loading.</p>' : '';
+    if (!page) return '';
     // On the live page the person at the top may be a practice one, so then every student is shown.
     var mine = page.students.filter(function (row) { return row.memberId === ctx.who.id; });
     var shown = mine.length ? mine : page.students;
-    var schools = page.schools.filter(function (row) { return shown.some(function (student) { return student.schoolId === row.id; }); });
+    // A school that has turned this off and saved no address has nothing to say here yet.
+    shown = shown.filter(function (row) { var school = schoolOf(row.schoolId); return row.holds.length || !school || school.familyHolds || school.email; });
+    var schools = page.schools.filter(function (row) { return (row.familyHolds || row.email) && shown.some(function (student) { return student.schoolId === row.id; }); });
+    if (!shown.length) return '';
     return head + shown.map(function (row) { return studentCard(ctx, row); }).join('') +
       schools.map(function (row) { return emailCard(ctx, row, schools.length > 1); }).join('');
   }
