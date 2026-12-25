@@ -8796,7 +8796,7 @@
   };
   var ACCESS_FIELDS = [
     ['revenue', 'Revenue and financials', 'Today’s revenue and the finance pages.'],
-    ['billing', 'Billing and refunds', 'Charges, credits, and refunds.'],
+    ['billing', 'Payments and billing', 'Take payments and see billing. Refunds need a manager or the owner.'],
     ['payroll', 'Payroll and time clock admin', 'Timesheets, rates, and the payroll export.'],
     ['reports', 'Reports', 'School reports beyond the front desk.'],
     ['pos', 'Pro shop and POS', 'The register and shop stock.'],
