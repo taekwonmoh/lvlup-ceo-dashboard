@@ -24,6 +24,17 @@ export async function cancelNoticeDays(db: Sql, locationId: string, fallback: nu
   return typeof days === 'number' ? days : fallback;
 }
 
+/** Holds families place themselves. Off until the school turns it on. */
+export const FAMILY_HOLD_DEFAULTS = {
+  familyHolds: false,
+  familyHoldMinMonths: 1,
+  familyHoldMaxDays: 70,
+  familyHoldNoticeDays: 7,
+  familyHoldsPerYear: 1,
+  /** Where families write about holds and cancelling. Null: the school's own reply address, when one is set up. */
+  familyEmail: null as string | null,
+};
+
 const dayNumber = (iso: string) => Math.round(Date.parse(iso + 'T00:00:00Z') / 86_400_000);
 
 /**

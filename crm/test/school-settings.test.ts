@@ -623,3 +623,21 @@ test('the status is what the database says, and no key or account number is sent
   await pool.query(`update recurring_billing_config set enabled = false, dry_run = true`);
   assert.doesNotMatch(JSON.stringify((await call(OWNER, 'GET', 'waunakee', {}, env)).body), /secret-|public-client-key/);
 });
+
+test('families placing holds is off by default, and needs an email address and numbers that fit', async () => {
+  const shown = async () => (await read('eastmad')).sections.memberships;
+  const { values, familyEmailNow } = await shown();
+  assert.deepEqual([values.familyHolds, values.familyHoldMinMonths, values.familyHoldMaxDays, values.familyHoldNoticeDays, values.familyHoldsPerYear, values.familyEmail, familyEmailNow], [false, 1, 70, 7, 1, null, null]);
+  const save = async (changes: Record<string, unknown>) => {
+    try { return { status: (await saved('eastmad', 'memberships', changes) as any)?.status ?? 200, text: '' }; } catch (err: any) { return { status: err.status || 500, text: String(err.message) }; }
+  };
+  const refused = await save({ familyHolds: true });
+  assert.match(JSON.stringify(refused), /Fill in that email address before you turn this on/);
+  assert.equal((await shown()).values.familyHolds, false);
+  assert.match(JSON.stringify(await save({ familyHoldMinMonths: 3 })), /has to be longer than the shortest one/);
+  await save({ familyHolds: true, familyEmail: 'School@Example.test' });
+  const on = await shown();
+  assert.deepEqual([on.values.familyHolds, on.familyEmailNow], [true, 'school@example.test']);
+  assert.match(JSON.stringify(await save({ familyEmail: null })), /Fill in that email address/);
+  assert.equal((await read('waunakee')).sections.memberships.values.familyHolds, false, 'one school at a time');
+});

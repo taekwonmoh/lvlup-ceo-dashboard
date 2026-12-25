@@ -20,7 +20,7 @@ import { importedCentsSql, importedInLedgerSql, importedPaidSql } from './paymen
 import { maySetPrice, membershipLifecycleEnabled, type MembershipLifecycleEnv } from './membership-lifecycle.ts';
 import type { SqlPool } from './query.ts';
 import type { RefundEnv } from './refund-access.ts';
-import { canEnroll, platformRoleOf } from './scope.ts';
+import { canEnroll, canSeeFamilyHolds, platformRoleOf } from './scope.ts';
 import { listTransactions } from './transactions.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -950,6 +950,18 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
     [memberId, chicagoToday()],
   ))[0] || {};
   const [ranked] = await attachPortalRanks(pool, [{ id: memberId }]);
+  // A hold the family placed leaves the student's status on Active, so the profile says it from the hold.
+  const away = String(members[0].status) !== 'active' ? undefined : (await safeQuery(
+    pool,
+    `/* family-hold-now */
+     select case when f.status = 'active' and not f.auto_resume then null else (h.end_on + 1)::text end as back_on
+       from holds h join membership_members mm on mm.membership_id = h.membership_id left join membership_freezes f on f.hold_id = h.id
+      where mm.member_id = $1 and h.family_hold_id is not null and h.status::text in ('approved', 'active')
+        and h.start_on <= $2::date and (h.end_on is null or h.end_on >= $2::date)
+      order by 1 desc nulls first limit 1`,
+    [memberId, chicagoToday()],
+  ))[0];
+  const person = away ? { ...members[0], status: 'hold', hold_reason: null, hold_resume_on: away.back_on } : members[0];
 
   const attendance = [
     ...checkins.map(row => ({
@@ -974,6 +986,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       familyId,
       locationId,
       canSeeMoney: money,
+      canSeeFamilyHolds: canSeeFamilyHolds(platformRoleOf(actor)),
       upcoming: membership[0]
         ? {
           amountCents: money ? num(membership[0].amount_cents) : null,
@@ -1015,7 +1028,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
           gets: index === 0 ? distinct([row.phone, row.email, row.secondary_email]) : [],
         })),
       },
-      profile: profileView(members[0], facts, ranked),
+      profile: profileView(person, facts, ranked),
       contacts: contacts.map(contactView),
       charges: false,
       sample: false,

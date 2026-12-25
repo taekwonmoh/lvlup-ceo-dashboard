@@ -830,3 +830,33 @@ test('a school with only the shared card account cannot take event payments', as
   assert.deepEqual(listed.payOnlineSchools, ['deforest'], 'so the event editor can say how families pay');
   assert.equal(gateway.moneySent().length, 0);
 });
+
+test('a student on a family hold cannot pay for a belt test on those days, and nothing is charged', async () => {
+  await turnOn('waunakee');
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  const plan = (await pool.query(`insert into plans (location_id, name, program, interval, amount_cents) values ('waunakee', 'Hold test plan', 'taekwondo', 'monthly', 10000) returning id`)).rows[0].id;
+  const membership = (await pool.query(
+    `insert into memberships (family_id, location_id, plan_id, status, started_on, anchor_on) values ($1, 'waunakee', $2, 'active', $3::date - 30, $3::date - 30) returning id`, [FAMILY, plan, TODAY])).rows[0].id;
+  await pool.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [membership, MEMBER]);
+  await pool.query(`insert into holds (membership_id, start_on, end_on, reason, status) values ($1, $2::date, $3::date, 'other', 'approved')`, [membership, inDays(15), inDays(45)]);
+  try {
+    const during = await addEvent({ event_type: 'belt_test', name: 'Belt Test' });
+    for (const res of [await quote(parent, during), await pay(parent, during, { methodId: card, expectedTotalCents: 5150 }), await pay(parent, during, { memberIds: [SIBLING, MEMBER], methodId: card, expectedTotalCents: 10300 })]) {
+      assert.deepEqual([res.status, res.body.error?.code], [409, 'on_hold'], JSON.stringify(res.body));
+      assert.match(res.body.error.message, /Riley Sample is on hold that day and cannot test\. Nothing was booked\./);
+    }
+    // The public link with the student's own login, for a free one.
+    const free = await addEvent({ event_type: 'belt_test', name: 'Free Belt Test', price_cents: 0, member_price_cents: 0, non_member_price_cents: 0 });
+    const student = login({ role: 'member', email: 'riley@example.test', locationIds: [], familyIds: [FAMILY], memberId: MEMBER, platformRole: 'family' });
+    assert.equal((await ask(student, 'POST', `/v1/public/events/${free.slug}/book`, {})).body.error?.code, 'on_hold');
+    assert.deepEqual([gateway.moneySent().length, (await roster(during.id)).length, (await roster(free.id)).length], [0, 0, 0]);
+    // A camp in the hold and a test before it are both fine.
+    for (const event of [await addEvent(), await addEvent({ event_type: 'belt_test', name: 'Early Belt Test', starts_on: inDays(10) })]) {
+      assert.equal((await pay(parent, event, { methodId: card, expectedTotalCents: 5150 })).status, 200);
+    }
+  } finally {
+    await pool.query(`delete from holds where membership_id = $1`, [membership]);
+    await pool.query(`delete from membership_members where membership_id = $1`, [membership]);
+    await pool.query(`delete from memberships where id = $1`, [membership]);
+  }
+});

@@ -49,7 +49,7 @@ import { findCardPayload } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
 import { applyImportedDiscount, cadenceOf, longPriceSql } from './billing-plan.ts';
 import { upcomingBill } from './billing-price.ts';
-import { changeBillingPlan, ensureBillingSchedule, refreshHoldDate, regularDateFrom, skipUndatedHold } from './billing-schedule.ts';
+import { beforeFamilyHoldChange, changeBillingPlan, ensureBillingSchedule, refreshHoldDate, refuseOverFamilyHold, regularDateFrom, skipUndatedHold } from './billing-schedule.ts';
 import { CrmError, priceMoved } from './errors.ts';
 import {
   addDays,
@@ -512,7 +512,9 @@ async function familyContext(client: Sql, row: MembershipRow): Promise<{
   };
 }
 
-async function applySchedule(client: Sql, membershipId: string, preview: HoldPreview, endsOn: string | null, paidThrough: string | null): Promise<void> {
+async function applySchedule(client: Sql, membershipId: string, preview: HoldPreview, endsOn: string | null, paidThrough: string | null, holdId?: string | null): Promise<void> {
+  // A hold a family placed keeps these dates by itself (moveFamilyHoldDates). Adding the days again would move them twice.
+  if (holdId && (await client.query(`/* hold-billing */ select true as from_family from holds where id = $1 and family_hold_id is not null`, [holdId])).rows[0]?.from_family) return;
   const nextEnds = preview.prepaidExtensionDays > 0 ? extendedThrough(endsOn, preview.prepaidExtensionDays) : null;
   const nextPaid = preview.prepaidExtensionDays > 0 ? extendedThrough(paidThrough, preview.prepaidExtensionDays) : null;
   if (!preview.nextBillAfter && !nextEnds && !nextPaid) return;
@@ -565,7 +567,7 @@ export async function backFromHold(client: Sql, membershipId: string, today: str
 }
 
 /** After a hold changes: the bill date the daily run uses, then the one shown on the membership. */
-async function syncBillDate(client: Sql, membershipId: string): Promise<void> {
+export async function syncBillDate(client: Sql, membershipId: string): Promise<void> {
   await refreshHoldDate(client, membershipId);
   await client.query(
     `update memberships ms set next_bill_on = s.due
@@ -576,7 +578,7 @@ async function syncBillDate(client: Sql, membershipId: string): Promise<void> {
   );
 }
 
-async function removeWindowBookings(client: Sql, membershipId: string, startOn: string, endOn: string | null): Promise<void> {
+export async function removeWindowBookings(client: Sql, membershipId: string, startOn: string, endOn: string | null): Promise<void> {
   await client.query(
     `/* hold-billing */
      update bookings b
@@ -695,6 +697,7 @@ export async function freezeMembership(
   let bookingsRemoved = 0;
   try {
     const saved = await withTx(pool, async (client: Sql) => {
+      await refuseOverFamilyHold(client, membership.id, startOn, endOn);
       const family = await familyContext(client, membership);
       const bookingsInWindow = removeBookings ? await countBookings(client, membership.id, startOn, endOn) : 0;
       preview = previewForMembership(membership, {
@@ -777,6 +780,23 @@ export async function freezeMembership(
 type EndMode = 'ended' | 'cancelled';
 
 /**
+ * The hold meant when no id is given: the one that covers today, then one whose days have passed.
+ * One that has not started is only picked to void it or give it another return date, and a hold
+ * the family placed for later is never ended by a plain "resume".
+ */
+async function freezeToEnd(pool: SqlPool, rows: FreezeRow[], today: string, dated: boolean): Promise<FreezeRow | undefined> {
+  const active = rows.filter(row => row.status === 'active');
+  const lastOf = (row: FreezeRow) => (row.indefinite === true || row.auto_resume === false ? null : dateText(row.end_on));
+  const begun = active.filter(row => (dateText(row.start_on) || today) <= today);
+  const now = begun.find(row => { const last = lastOf(row); return !last || last >= today; }) || begun[0];
+  if (now) return now;
+  const next = active.at(-1);
+  if (!next || dated || !next.hold_id) return next;
+  const family = (await pool.query(`select true as from_family from holds where id = $1 and family_hold_id is not null`, [String(next.hold_id)])).rows[0]?.from_family === true;
+  return family ? undefined : next;
+}
+
+/**
  * Shared core: end an active freeze on `endOn` (default today). Flips the freeze
  * lifecycle to `mode` and its backing hold to 'ended' (end_on clamped to the
  * resume date) so the billing engine resumes drafts immediately. NEVER charges.
@@ -793,9 +813,10 @@ async function endActiveFreeze(
   const membership = await loadMembership(pool, actor, String(input.membershipId ?? ''));
   const rows = await listFreezeRows(pool, membership.id);
   const freezeId = input.freezeId == null || input.freezeId === '' ? null : assertUuid(String(input.freezeId));
+  const today = chicagoToday();
   const target = freezeId
     ? rows.find(f => String(f.id) === freezeId)
-    : rows.find(f => f.status === 'active');
+    : await freezeToEnd(pool, rows, today, mode === 'cancelled' || !(input.endOn == null || input.endOn === ''));
 
   if (freezeId && !target) throw new CrmError(404, 'not_found', 'Freeze not found.');
   if (!target && membership.status === 'hold') {
@@ -817,8 +838,12 @@ async function endActiveFreeze(
     };
   }
 
-  const today = chicagoToday();
-  const resumeOn = input.endOn == null || input.endOn === '' ? today : assertDate(input.endOn, 'endOn');
+  const askedOn = input.endOn == null || input.endOn === '' ? today : assertDate(input.endOn, 'endOn');
+  const plannedEnd = target.indefinite === true || target.auto_resume === false ? null : dateText(target.end_on);
+  // Its last day has passed, and only the row is still open. It is closed as it was, never made longer.
+  const over = !!plannedEnd && plannedEnd < today;
+  if (over && mode === 'ended' && askedOn > today) throw new CrmError(409, 'hold_over', `This hold already ended on ${plannedEnd}. Add a new hold instead.`);
+  const resumeOn = plannedEnd && askedOn <= today && addDays(plannedEnd, 1) < askedOn ? addDays(plannedEnd, 1) : askedOn;
   const freezeStart = dateText(target.start_on) || resumeOn;
   // A future resume date only moves the scheduled end. The hold stays active
   // until that date, so billing does not restart early.
@@ -838,6 +863,7 @@ async function endActiveFreeze(
     let updated: FreezeRow;
     try {
       updated = await withTx(pool, async (client: Sql) => {
+        await beforeFamilyHoldChange(client, target.hold_id ? String(target.hold_id) : null, { endOn: scheduledEnd });
         const family = await familyContext(client, membership);
         const preview = previewForMembership(membership, {
           startOn: freezeStart,
@@ -866,7 +892,7 @@ async function endActiveFreeze(
            returning ${FREEZE_COLS}`,
           [String(target.id), 'active', scheduledEnd, preview.prorationCreditCents, preview.resumeProrationCents, preview.nextBillAfter, String(actor.email || '').trim().toLowerCase() || null],
         );
-        await applySchedule(client, membership.id, preview, dateText(membership.ends_on), dateText(membership.paid_through_on));
+        await applySchedule(client, membership.id, preview, dateText(membership.ends_on), dateText(membership.paid_through_on), target.hold_id);
         await syncBillDate(client, membership.id);
         await auditFreeze(client, String(actor.email || ''), 'membership_hold_scheduled', String(target.id), membership.location_id, {
           endOn: scheduledEnd,
@@ -918,6 +944,7 @@ async function endActiveFreeze(
   let updated: FreezeRow;
   try {
     updated = await withTx(pool, async (client: Sql) => {
+      await beforeFamilyHoldChange(client, target.hold_id ? String(target.hold_id) : null, resumeOn <= freezeStart ? 'void' : { endOn: holdEnd });
       if (target.hold_id) {
         await client.query(
           `update holds set status = $3, end_on = $2::date where id = $1`,
@@ -941,7 +968,7 @@ async function endActiveFreeze(
         ],
       );
       if (freezeStart <= today) await backFromHold(client, membership.id, today, { early: true });
-      if (math) await applySchedule(client, membership.id, math, dateText(membership.ends_on), dateText(membership.paid_through_on));
+      if (math) await applySchedule(client, membership.id, math, dateText(membership.ends_on), dateText(membership.paid_through_on), target.hold_id);
       await syncBillDate(client, membership.id);
       await auditFreeze(client, String(actor.email || ''), mode === 'ended' ? 'membership_resumed' : 'membership_freeze_cancelled', String(target.id), membership.location_id, {
         endOn: holdEnd,
@@ -1040,6 +1067,7 @@ export async function patchFreeze(
   let updated: FreezeRow;
   try {
     updated = await withTx(pool, async (client: Sql) => {
+      await beforeFamilyHoldChange(client, target.hold_id ? String(target.hold_id) : null, { endOn });
       const family = await familyContext(client, membership);
       const preview = previewForMembership(membership, {
         startOn,
@@ -1073,7 +1101,7 @@ export async function patchFreeze(
           preview.resumeProrationCents, preview.prepaidExtensionDays, editor,
         ],
       );
-      await applySchedule(client, membership.id, preview, dateText(membership.ends_on), dateText(membership.paid_through_on));
+      await applySchedule(client, membership.id, preview, dateText(membership.ends_on), dateText(membership.paid_through_on), target.hold_id);
       await syncBillDate(client, membership.id);
       await auditFreeze(client, editor, 'membership_hold_edited', freezeId, membership.location_id, { endOn, indefinite, billingMode: preview.billingMode, holdFeeCents });
       return r.rows[0] as FreezeRow;
@@ -1127,12 +1155,18 @@ export async function syncPipelineHold(client: Sql, input: {
       const freezeId = await savePipelineHold(client, membershipId, String(row.location_id), input);
       first ||= freezeId;
     } else {
+      // Only holds that have started. One that is still to come, like the family's for next month, stays.
+      const running = (await client.query(
+        `/* hold-billing */ select id::text as id, start_on::text as start_on, end_on::text as end_on from holds
+          where membership_id = $1 and status in ('active', 'approved') and start_on <= $2::date and family_hold_id is not null`, [membershipId, input.today],
+      )).rows;
+      for (const hold of running) await beforeFamilyHoldChange(client, String(hold.id), String(hold.start_on) > lastDay ? 'void' : { endOn: hold.end_on && String(hold.end_on) <= lastDay ? String(hold.end_on) : lastDay });
       await client.query(
         `/* hold-billing */
          update membership_freezes
             set status = 'ended', indefinite = false, end_on = greatest(start_on, least(coalesce(end_on, $3::date), $3::date)),
                 updated_at = now(), updated_by = $2
-          where membership_id = $1 and status = 'active'`,
+          where membership_id = $1 and status = 'active' and start_on <= $3::date + 1`,
         [membershipId, input.actorEmail, lastDay],
       );
       await client.query(
@@ -1140,7 +1174,7 @@ export async function syncPipelineHold(client: Sql, input: {
          update holds
             set status = (case when start_on > $2::date then 'denied' else 'ended' end)::hold_status,
                 end_on = greatest(start_on, least(coalesce(end_on, $2::date), $2::date))
-          where membership_id = $1 and status in ('active', 'approved')`,
+          where membership_id = $1 and status in ('active', 'approved') and start_on <= $2::date + 1`,
         [membershipId, lastDay],
       );
       await client.query(`update memberships set status = 'active' where id = $1 and status = 'hold'`, [membershipId]);
@@ -1154,11 +1188,13 @@ async function savePipelineHold(client: Sql, membershipId: string, locationId: s
   actorEmail: string | null; reason?: string | null; resumeOn?: string | null; today: string;
 }): Promise<string> {
   const reason = input.reason || null;
-  // Rows whose last day has passed are finished holds, not the one being changed.
+  // Rows whose last day has passed are finished holds, not the one being changed. Neither is a hold
+  // the family placed for later: they were told those days are not charged.
   const rows = (await client.query(
     `select f.id::text as id, f.hold_id::text as hold_id, f.start_on::text as start_on
        from membership_freezes f
       where f.membership_id = $1 and f.status = 'active' and (f.end_on is null or f.end_on >= $2::date or not f.auto_resume)
+        and not (f.start_on > $2::date and exists (select 1 from holds h where h.id = f.hold_id and h.family_hold_id is not null))
       order by f.start_on, f.created_at`,
     [membershipId, input.today],
   )).rows;
@@ -1175,6 +1211,8 @@ async function savePipelineHold(client: Sql, membershipId: string, locationId: s
   const startOn = open && String(open.start_on) < input.today ? String(open.start_on) : input.today;
   const last = input.resumeOn ? addDays(input.resumeOn, -1) : null;
   const endOn = last && last < startOn ? startOn : last;
+  await refuseOverFamilyHold(client, membershipId, startOn, endOn, open?.hold_id ? String(open.hold_id) : null);
+  if (open?.hold_id) await beforeFamilyHoldChange(client, String(open.hold_id), { endOn });
   // The longest hold is counted from the day it began, and the hold being changed is not counted against itself.
   await assertHoldLimits(client, { membershipId, locationId, startOn, endOn, exceptHoldId: open?.hold_id ? String(open.hold_id) : null });
   const values = [startOn, endOn, holdReasonFor(input.reason || 'other'), reason];

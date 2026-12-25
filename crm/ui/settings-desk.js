@@ -47,6 +47,13 @@
       { key: 'cancelNoticeDays', label: 'Days of notice to cancel a membership', kind: 'whole', help: 'Counted from the written request. Cancellations already set keep their date. Requests still waiting use the new number.' },
       { key: 'holdMaxDays', label: 'Longest hold, in days', kind: 'limit', help: 'Leave blank for no limit. Holds already set stay.' },
       { key: 'holdsPerYear', label: 'Holds allowed in 12 months', kind: 'limit', help: 'Leave blank for no limit.' },
+      { head: 'Holds families place online' },
+      { key: 'familyHolds', label: 'Families can place their own hold', kind: 'switch', help: 'A parent, or an adult member, does it on the members site without waiting for staff. You see each one on the profile and in Pipeline, On Hold. While GymDesk still collects tuition, freeze the student there too.' },
+      { key: 'familyHoldMinMonths', label: 'Shortest hold, in months', kind: 'whole', when: 'familyHolds' },
+      { key: 'familyHoldMaxDays', label: 'Longest hold for families, in days', kind: 'whole', when: 'familyHolds', help: 'One testing cycle is 70 days, which is 10 weeks.' },
+      { key: 'familyHoldNoticeDays', label: 'Days ahead a family has to ask', kind: 'whole', when: 'familyHolds' },
+      { key: 'familyHoldsPerYear', label: 'Holds for each student in a calendar year', kind: 'whole', when: 'familyHolds', help: 'Holds staff place count too.' },
+      { key: 'familyEmail', label: 'Email address families write to', kind: 'text', blank: true, help: 'Shown to families who want to cancel or change a hold. Cancelling is by email only.' },
     ],
     checkin: [
       { key: 'minutesBefore', label: 'Check-in opens this many minutes before class', kind: 'whole' },
@@ -246,6 +253,9 @@
       if (!field) return;
       out[note.key] = 'GymDesk had this ' + (field.kind === 'switch' ? '' : 'at ') + historyValue(field, note.old) + '. The CRM does what is shown here until you save.';
     });
+    if (section.values && 'familyEmail' in section.values && !section.values.familyEmail) {
+      out.familyEmail = section.familyEmailNow ? 'Blank, so families see ' + section.familyEmailNow + '.' : 'Not filled in, so families are told to ask the front desk for it.';
+    }
     return out;
   }
 

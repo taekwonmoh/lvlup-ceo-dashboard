@@ -100,7 +100,7 @@ async function findMethod(pool: SqlPool, places: Place[], id: string, familyId: 
  * Counts attempts, not successes, so the form cannot be used to test stolen cards. Keyed
  * on the family: the members site sends every call from its own server, not the parent's.
  */
-export async function assertFamilyRate(pool: SqlPool, familyId: string, action: 'add' | 'change' | 'pay', limit: number): Promise<void> {
+export async function assertFamilyRate(pool: SqlPool, familyId: string, action: 'add' | 'change' | 'pay' | 'hold' | 'hold-preview', limit: number): Promise<void> {
   const bucket = `wallet-${action}|${familyId}`;
   let used = 0;
   try {

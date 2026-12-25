@@ -270,3 +270,22 @@ test('old settings links open the matching page, and history reads in plain word
   assert.match(desk.html(), /Sales tax on shop sales: 5\.5% → <b>5%<\/b>/);
   assert.match(desk.html(), /Families pay the fee: off → <b>on<\/b>/);
 });
+
+test('holds families place: off, with its numbers hidden, until the switch is on', async () => {
+  const mine = body();
+  mine.sections.memberships.values = { ...mine.sections.memberships.values, familyHolds: false, familyHoldMinMonths: 1, familyHoldMaxDays: 70, familyHoldNoticeDays: 7, familyHoldsPerYear: 1, familyEmail: null };
+  mine.sections.memberships.familyEmailNow = null;
+  const desk = boot('#settings', { load: () => ok(mine) });
+  await desk.settle();
+  await desk.go('memberships');
+  assert.match(desk.html(), /Families can place their own hold/);
+  assert.doesNotMatch(desk.html(), /Longest hold for families/);
+  assert.match(desk.html(), /Not filled in, so families are told to ask the front desk for it/);
+  desk.set('memberships', 'familyHolds', true);
+  assert.match(desk.html(), /Longest hold for families, in days/);
+  desk.set('memberships', 'familyEmail', 'school@example.test');
+  desk.set('memberships', 'familyHoldNoticeDays', '10');
+  await desk.save('memberships');
+  const last = desk.sent.at(-1)!;
+  assert.deepEqual(last.body.changes, { familyHolds: true, familyHoldNoticeDays: 10, familyEmail: 'school@example.test' });
+});

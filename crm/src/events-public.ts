@@ -33,6 +33,8 @@ import { loadDiscounts, applyDiscounts, type Cart, type DiscountContext } from '
 import { readCustomFields, type CustomField } from './event-custom-fields.ts';
 import { findCardPayload } from './card-guard.ts';
 import { handlePublicCheckout, isPublicCheckoutPath, publicPaymentOn, type CheckoutDeps, type CheckoutEnv } from './event-checkout.ts';
+import { refuseEventOnHold } from './hold-gate.ts';
+import { isPrivateLessonRow } from './private-lessons.ts';
 import { cardRequiredToBook, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
 
 export type PublicBookingEnv = RegistrationBillingEnv & CheckoutEnv;
@@ -534,7 +536,7 @@ export async function handleEventsPublic(input: {
     const preview = await previewPublicBooking(pool, event, body, { memberId, on });
     if (event.membersOnly && preview.buyer === 'guest') throw membersOnlyEvent();
     if (preview.buyer === 'member' && preview.memberId) {
-      const home = await pool.query(`select location_id from members where id = $1`, [preview.memberId]);
+      const home = await pool.query(`select location_id, btrim(concat_ws(' ', first_name, last_name)) as name from members where id = $1`, [preview.memberId]);
       const school = event.locationId || String(home.rows[0]?.location_id || '');
       await enforceRegistration(pool, {
         actor: null,
@@ -545,6 +547,8 @@ export async function handleEventsPublic(input: {
         asOf: on,
         requirePaymentMethod: preview.quote.totalCents > 0 && await cardRequiredToBook(pool, env, school),
       });
+      const row = (await pool.query(`select name, instructor_id, starts_on::text as day from events where id = $1`, [event.id])).rows[0] || {};
+      await refuseEventOnHold(pool, { id: preview.memberId, name: String(home.rows[0]?.name || 'This member') }, { type: event.eventType, firstDay: row.day, lesson: isPrivateLessonRow(row) });
     }
     if (!eventBookingEnabled(env)) {
       return { status: 200, body: { booking: preview, persisted: false, charges: false } };

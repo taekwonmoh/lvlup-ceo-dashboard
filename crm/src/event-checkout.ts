@@ -41,6 +41,7 @@ import { lockEventForSignup } from './event-seats.ts';
 import { hasOwnMerchantLogin, merchantCredentials } from './authorize.ts';
 import { basePriceCents, cleanEmail, cleanName, membersOnlyEvent, optionalAge, optionalChild, priceOptions, tiersForBuyer, type Buyer, type PublicEvent } from './events-public.ts';
 import { sqlClaimStore, type ClaimStore } from './gateway-claim.ts';
+import { refuseEventOnHold } from './hold-gate.ts';
 import { assertMemberCanRegisterEvent } from './home-school.ts';
 import { assertFamilyRate, guardianFamilies } from './member-payment-methods.ts';
 import { schoolName, type FollowUpDeps } from './payment-followup.ts';
@@ -388,6 +389,7 @@ async function familyOrder(pool: SqlPool, env: CheckoutEnv, actor: Actor, event:
     assertMemberCanRegisterEvent(member, rules);
     const gate = await getRegistrationEligibility(pool, member.id, { locationId: school! });
     if (!gate.allowed) throw refuse(409, registrationBlockMessage(gate.reasons).code, registrationBlockMessage(gate.reasons).message);
+    await refuseEventOnHold(pool, { id: member.id, name: `${member.firstName} ${member.lastName}`.trim() }, { type: event.eventType, firstDay: rules.day, lesson });
   }
   return {
     event, school: school!, merchant: merchantAccountFor(school!).merchantLocationId, buyer: 'member',

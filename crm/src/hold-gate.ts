@@ -2,6 +2,7 @@
  * Frozen members do not check in or book unless a staff override is on the hold
  * or the staff member passes one for this visit. No charge and no message.
  */
+import { CrmError } from './errors.ts';
 import type { Sql } from './query.ts';
 
 export type FreezeGate = { frozen: boolean; checkinOverride: boolean };
@@ -29,6 +30,15 @@ export function holdBlocksVisit(gate: FreezeGate, staffOverride: boolean): boole
   if (gate.checkinOverride) return false;
   if (staffOverride) return false;
   return true;
+}
+
+/** Nobody tests or takes a private lesson while on hold. Asked before a family signs up or pays. Other events are fine. */
+export async function refuseEventOnHold(db: Sql, member: { id: string; name: string }, event: { type: unknown; firstDay: unknown; lesson: boolean }): Promise<void> {
+  const test = String(event.type || '').trim().toLowerCase().replace(/[\s-]+/g, '_') === 'belt_test';
+  if (!event.firstDay || !(event.lesson || test)) return;
+  if (holdBlocksVisit(await membershipFrozenOn(db, member.id, String(event.firstDay)), false)) {
+    throw new CrmError(409, 'on_hold', `${member.name} is on hold that day and cannot ${event.lesson ? 'take a private lesson' : 'test'}. Nothing was booked.`);
+  }
 }
 
 export function staffOverrideRequested(body: Record<string, unknown> | null | undefined): boolean {

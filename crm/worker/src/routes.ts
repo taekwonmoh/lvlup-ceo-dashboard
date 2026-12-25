@@ -6,6 +6,7 @@ import type pg from 'pg';
 import { verifyToken, assertAdmin, assertStaff, assertFinance, canSeeLocation, type Actor } from '../../src/auth.ts';
 import { assertRouteAccess } from '../../src/staff-access.ts';
 import { dispatchViewAs, startViewAs, viewAsToken } from '../../src/view-as.ts';
+import { handleFamilyHolds, handleStaffFamilyHolds, isFamilyHoldPath, isStaffFamilyHoldPath } from '../../src/family-holds.ts';
 import { handleMemberPaymentMethods, isMemberPaymentMethodsPath } from '../../src/member-payment-methods.ts';
 import { actorViewingAsFamily, viewAsFamilyDecision } from '../../src/parked-access.ts';
 import { familyHouseholdActor } from '../../src/parent-identity.ts';
@@ -2565,6 +2566,16 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+      });
+    }
+    // A family places its own hold (family-holds). Off at each school until staff turn it on in
+    // Settings. Moves the next payment; never charges. No family route cancels a membership.
+    if (isFamilyHoldPath(method, parts)) {
+      return await handleFamilyHolds({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });
+    }
+    if (isStaffFamilyHoldPath(method, parts)) {
+      return await handleStaffFamilyHolds({
+        method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool,
       });
     }
     if (parts[0] === 'v1' && parts[1] === 'me' && parts[2] === 'billing') {
