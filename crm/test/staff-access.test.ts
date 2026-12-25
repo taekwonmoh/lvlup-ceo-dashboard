@@ -173,6 +173,12 @@ test('an owner with every school listed loads like an owner with none listed', (
   }
 });
 
+test('adding a school needs a step for the owners first', () => {
+  // Before you change this list, read the note above LOCATION_IDS. An owner who lists all the
+  // old schools stops being an owner of every school until the new one is on their login too.
+  assert.deepEqual([...LOCATION_IDS], ['waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV']);
+});
+
 test('claimsFromAccess agrees with the login the Worker builds', () => {
   for (const preset of ['owner', 'manager', 'front_desk'] as const) {
     for (const schools of [[], ['verona'], [...LOCATION_IDS]]) {

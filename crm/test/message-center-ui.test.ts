@@ -13,7 +13,7 @@ const ROWS = [
 ];
 const WHO = { id: IN, channel: 'sms', address: '+15555550107', name: 'Dana Alder', relation: 'Dad', memberId: 'm1', student: 'Ana Alder', locationId: 'waunakee', optedOut: false, deliveryOn: true };
 
-function api(opts: { who?: object; history?: Reply; reply?: () => Reply } = {}) {
+function api(opts: { who?: object; text?: string; history?: Reply; reply?: () => Reply } = {}) {
   const posts: { path: string; body: any }[] = [];
   const answer = (path: string, body?: any): Reply => {
     if (path === '/v1/health') return ok({ staffMessages: '1', smsDelivery: '1', emailDelivery: '1', outboundMode: 'live' });
@@ -25,7 +25,7 @@ function api(opts: { who?: object; history?: Reply; reply?: () => Reply } = {}) 
       posts.push({ path, body });
       return path.endsWith('/reply') && opts.reply ? opts.reply() : ok({ status: 'sent', sent: true });
     }
-    if (path === '/v1/messages/conversations/' + IN) return ok({ conversation: { ...WHO, ...opts.who }, messages: [{ id: IN, direction: 'received', kind: null, subject: null, body: 'Can we come at 5?', status: 'received', at: ROWS[0].at }] });
+    if (path === '/v1/messages/conversations/' + IN) return ok({ conversation: { ...WHO, ...opts.who }, messages: [{ id: IN, direction: 'received', kind: null, subject: null, body: opts.text || 'Can we come at 5?', status: 'received', at: ROWS[0].at }] });
     return ok({});
   };
   return { answer, posts, replies: () => posts.filter(row => row.path.endsWith('/reply')) };
@@ -100,5 +100,17 @@ test('an opted-out phone has no reply box, and an unmatched sender asks for a sc
     await desk.settle();
     assert.match(desk.html(), expected);
     assert.ok(!desk.html().includes('data-act="mc-send"'));
+  }
+});
+
+test('a text with no school explains the number it was sent to, when it says one', async () => {
+  const who = { locationId: null, name: null, student: null, memberId: null };
+  for (const [text, hint] of [['When is open gym?\n\n[Sent to the Go Ninja number.]', true], ['When is open gym?', false]] as const) {
+    const desk = bootDesk('#inbox', api({ who, text }).answer);
+    await desk.settle();
+    desk.click('mc-open', { 'data-id': IN });
+    await desk.settle();
+    assert.match(desk.html(), /Which school is this for\?/);
+    assert.equal(desk.html().includes('If it says Go Ninja, pick a Go Ninja school.'), hint);
   }
 });

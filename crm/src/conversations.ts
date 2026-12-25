@@ -24,7 +24,8 @@ import { isUuid, type Sql } from './query.ts';
 import { assertCanDeliver, audit, channelLive, depsFor, HELD_MESSAGE, readBody, readSendId, STAFF_MESSAGE_KEY, type Channel } from './staff-messages.ts';
 
 const LIST_MAX = 200;
-type Anchor = { channel: Channel; address: string; locationId: string | null };
+/** `allowed` is the reader's own schools, or null for every school. */
+type Anchor = { channel: Channel; address: string; locationId: string | null; allowed: string[] | null };
 
 export function isConversationPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'messages' || parts[2] !== 'conversations') return false;
@@ -54,20 +55,22 @@ async function loadAnchor(pool: Sql, actor: Actor, id: string): Promise<Anchor> 
   if (!row) throw notFound();
   const locationId = row.location_id == null ? null : String(row.location_id);
   if (allowed && (!locationId || !allowed.includes(locationId))) throw notFound();
-  return { channel: row.channel === 'sms' ? 'sms' : 'email', address: String(row.address), locationId };
+  return { channel: row.channel === 'sms' ? 'sms' : 'email', address: String(row.address), locationId, allowed };
 }
 
 const STUDENT = `nullif(btrim(concat_ws(' ', coalesce(nullif(btrim(m.preferred_name), ''), m.first_name), m.last_name)), '')`;
 
-function view(row: Record<string, unknown>) {
+/** Someone from another school can write here. Their name shows, but not a student this login cannot open. */
+function view(row: Record<string, unknown>, allowed: string[] | null) {
   const text = (value: unknown) => value == null || value === '' ? null : String(value);
+  const opens = !allowed || allowed.includes(String(row.student_school));
   return {
     channel: row.channel as Channel,
     address: String(row.address),
     name: text(row.contact_name),
     relation: text(row.contact_relation),
-    memberId: text(row.member_id),
-    student: text(row.student),
+    memberId: opens ? text(row.member_id) : null,
+    student: opens ? text(row.student) : null,
     locationId: text(row.location_id),
     optedOut: row.opted_out === true,
   };
@@ -94,7 +97,7 @@ async function listConversations(pool: Sql, actor: Actor, search: URLSearchParam
           and ($2 = '' or i.location_id = $2) and ($3 = '' or i.channel = $3)
         order by i.channel, lower(i.from_address), i.location_id, i.received_at desc, i.id
      )
-     select l.*, ${STUDENT} as student, o.body as out_body, o.created_at as out_at,
+     select l.*, ${STUDENT} as student, m.location_id as student_school, o.body as out_body, o.created_at as out_at,
             exists (select 1 from message_suppressions s where s.channel = l.channel and s.address = l.address) as opted_out
        from latest l
        left join members m on m.id = l.member_id
@@ -115,7 +118,7 @@ async function listConversations(pool: Sql, actor: Actor, search: URLSearchParam
       conversations: rows.map(row => {
         const answered = row.out_at != null && new Date(row.out_at as string) > new Date(row.received_at as string);
         return {
-          ...view(row),
+          ...view(row, allowed),
           id: `in_${row.id}`,
           subject: row.subject == null ? null : String(row.subject),
           preview: String((answered ? row.out_body : row.body) || '').replace(/\s+/g, ' ').trim().slice(0, 140),
@@ -131,7 +134,7 @@ async function listConversations(pool: Sql, actor: Actor, search: URLSearchParam
 async function describe(pool: Sql, anchor: Anchor) {
   const row = (await pool.query(
     `select $1::text as channel, $2::text as address, $3::text as location_id, p.member_id, p.contact_name, p.contact_relation,
-            ${STUDENT} as student,
+            ${STUDENT} as student, m.location_id as student_school,
             exists (select 1 from message_suppressions s where s.channel = $1 and s.address = $2) as opted_out
        from (select 1) one
        left join lateral (
@@ -147,7 +150,7 @@ async function describe(pool: Sql, anchor: Anchor) {
        left join members m on m.id = p.member_id`,
     [anchor.channel, anchor.address, anchor.locationId],
   )).rows[0] as Record<string, unknown>;
-  return view(row);
+  return view(row, anchor.allowed);
 }
 
 async function readConversation(pool: Sql, actor: Actor, id: string, env: OutboundEnv) {
@@ -193,7 +196,8 @@ async function reply(input: Input, actor: Actor, id: string) {
   const sendId = readSendId(input.body.sendId);
   if (!anchor.locationId) throw new CrmError(409, 'needs_school', 'Choose a school for this conversation first.');
   assertCanDeliver(env, anchor.channel, now);
-  const who = await describe(pool, anchor);
+  // The reply is kept with the student it is about, at whatever school that is.
+  const who = await describe(pool, { ...anchor, allowed: null });
   if (who.optedOut) throw new CrmError(409, 'opted_out', HELD_MESSAGE.opted_out);
 
   const person = who.memberId ? (await pool.query(

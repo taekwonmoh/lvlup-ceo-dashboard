@@ -249,7 +249,7 @@
       return back + head + log + '<div class="card mc-assign"><label>Which school is this for?<select id="mc-assign"><option value="">Choose a school</option>' + ctx.schools.filter(function (row) { return row.id !== 'all'; }).map(function (row) {
         return '<option value="' + esc(row.id) + '"' + (st.school === row.id ? ' selected' : '') + '>' + esc(row.name) + '</option>';
       }).join('') + '</select></label><button type="button" class="big primary" data-act="mc-assign-save"' + (st.busy ? ' disabled' : '') + '>Save school</button>' +
-        '<p class="meta">We could not tell which school this is for. Only owners, and staff who have every school, can see it. After you choose, that school’s staff can read and reply.</p></div>';
+        '<p class="meta">We could not tell which school this is for. Only owners, and staff who have every school, can see it. After you choose, that school’s staff can read and reply.' + (st.open.messages.some(function (msg) { return /\[Sent to the .+ number\.\]$/.test(msg.body || ''); }) ? ' The end of the text says which number it was sent to. If it says Go Ninja, pick a Go Ninja school. If it says LVLUP, pick one of the others. Then our reply comes from the same number.' : '') + '</p></div>';
     }
     if (who.optedOut) {
       return back + head + log + '<p class="compose-warn">' + (sms ? 'This phone opted out of texts by replying STOP. We can text again after they reply START.' : 'This email unsubscribed, so we cannot email it.') + '</p>';

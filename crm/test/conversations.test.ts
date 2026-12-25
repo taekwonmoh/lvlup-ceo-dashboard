@@ -33,6 +33,7 @@ const MOM = '+16085550101';
 const DAD = '+16085550102';
 const STRANGER = '+16085550199';
 const BOTH = '+16085550103';
+const OTHER = '+16085550104';
 
 let pool: pg.Pool;
 const kids: Record<string, string> = {};
@@ -101,6 +102,7 @@ before(async () => {
     `insert into member_contacts (family_id, kind, first_name, last_name, relationship, phone, email) values ($1, 'other', 'Sam', 'Alder', 'Dad', $2, 'dad@example.test')`,
     [alder, DAD],
   );
+  await family('Elm', { phone: OTHER, email: 'elm@example.test' }, [['Eli', 'waunakee']]);
   await family('Birch', { phone: BOTH, email: 'both@example.test' }, [['Bo', 'verona'], ['Bea', 'goninjaV']]);
 });
 
@@ -312,6 +314,91 @@ test('a family that texts the other brand is named, and never filed at a school 
   assert.equal((await last()).location_id, 'goninjaV', 'that brand’s conversation goes on');
   await text(DAD, 'Is Ana in class?');
   assert.equal((await last()).location_id, 'waunakee', 'their own school is unchanged');
+});
+
+test('a question sent before the school is known goes along once it is', async () => {
+  const verona = who('staff', ['verona']);
+  const from = phone();
+  await text(from, 'What does it cost?');
+  await text(from, 'Do you have open gym?', NINJA);
+  await pool.query(`update inbound_messages set received_at = now() - interval '3 days' where from_address = $1`, [from]);
+  await text(from, 'My son is 7 and has never tried this.');
+  await text(from, 'Is Saturday open gym?', NINJA);
+  assert.deepEqual((await filed(from)).map(r => r.location_id), [null, null, null, null]);
+  await text(from, 'Sorry, for Verona');
+  const [row] = await find(from, verona);
+  assert.deepEqual((await api('GET', '/' + row.id, { actor: verona })).messages.map((m: any) => m.body.split('\n')[0]), ['My son is 7 and has never tried this.', 'Sorry, for Verona']);
+  assert.equal(row.unread, 2);
+  // An older question, and one for the other brand, wait for a person.
+  assert.deepEqual((await pool.query(`select location_id from inbound_messages where from_address = $1 order by received_at`, [from])).rows.map(r => r.location_id), [null, null, 'verona', null, 'verona']);
+  await text(from, 'At Go Ninja Waunakee', NINJA);
+  assert.deepEqual((await filed(from)).map(r => r.location_id), [null, null, 'verona', 'goninjaW', 'verona', 'goninjaW']);
+});
+
+test('a text with no school says which number it was sent to', async () => {
+  const saved = async (from: string) => (await pool.query(`select body from inbound_messages where from_address = $1 order by received_at desc limit 1`, [from])).rows[0].body;
+  await text(OTHER, 'When is open gym?', NINJA);
+  assert.equal(await saved(OTHER), 'When is open gym?\n\n[Sent to the Go Ninja number.]');
+  const from = phone();
+  await text(from, 'x'.repeat(5000));
+  const long = await saved(from);
+  assert.equal(long.length, 4000);
+  assert.ok(long.endsWith('x\n\n[Sent to the LVLUP number.]'));
+  // The page reads it in both places.
+  assert.match((await find(OTHER))[0].preview, /Sent to the Go Ninja number/);
+  assert.ok((await comms('history?direction=received&limit=200', OWNER)).items.some((item: any) => item.from === OTHER && /Go Ninja number/.test(item.body)));
+  // One that has a school, or came on a number that is neither brand's, is saved as written.
+  await text(OTHER, 'Is class on?');
+  assert.equal(await saved(OTHER), 'Is class on?');
+  const odd = phone();
+  await text(odd, 'Hello', { MessagingServiceSid: 'MGother' });
+  assert.equal(await saved(odd), 'Hello');
+});
+
+test('a parent with students at two schools reaches the one the website’s sentence names', async () => {
+  const from = phone();
+  await family('Cedar', { phone: from, email: 'cedar@example.test' }, [['Cal', 'waunakee'], ['Cam', 'verona']]);
+  const last = async () => { const r = (await filed(from)).at(-1)!; return [r.location_id, r.member_id]; };
+  await text(from, 'Is class on?');
+  assert.deepEqual(await last(), ['waunakee', kids.Cal]);
+  await text(from, 'And at Verona?');
+  assert.deepEqual(await last(), ['waunakee', kids.Cal], 'a school in passing does not move the conversation');
+  await text(from, sentence('LVLUP Verona'));
+  assert.deepEqual(await last(), ['verona', kids.Cam]);
+  await text(from, 'Thanks!');
+  assert.deepEqual(await last(), ['verona', kids.Cam], 'the next text stays there');
+  // They have no student in DeForest, so their own conversation goes on.
+  await text(from, sentence('LVLUP DeForest'));
+  assert.deepEqual(await last(), ['verona', kids.Cam]);
+
+  // One phone on two families: the family at the named school, not just the first one.
+  const shared = phone();
+  await family('Shareda', { phone: shared, email: 'shareda@example.test' }, [['Sia', 'waunakee']]);
+  await family('Sharedb', { phone: shared, email: 'sharedb@example.test' }, [['Sib', 'verona']]);
+  await text(shared, 'Do you have a class at Verona today?');
+  assert.deepEqual((await filed(shared)).map(r => [r.location_id, r.contact_name]), [['verona', 'Pat Sharedb']], 'with no conversation yet, a school in passing decides');
+  await text(shared, sentence('LVLUP Waunakee'));
+  assert.equal((await filed(shared)).at(-1)!.contact_name, 'Pat Shareda');
+});
+
+test('a school sees who wrote, but not a student or profile it cannot open', async () => {
+  const from = phone();
+  await family('Dune', { phone: from, email: 'dune@example.test' }, [['Dee', 'goninjaW']]);
+  await text(from, sentence('LVLUP Verona'));
+  const seen = async (actor: Actor) => {
+    const [row] = await find(from, actor);
+    const { conversation } = await api('GET', '/' + row.id, { actor });
+    assert.deepEqual([conversation.name, conversation.student, conversation.memberId], [row.name, row.student, row.memberId]);
+    return [row.name, row.student, row.memberId];
+  };
+  assert.deepEqual(await seen(who('staff', ['verona'])), ['Pat Dune', null, null]);
+  for (const actor of [who('staff', ['verona', 'goninjaW']), who('staff', [...LOCATION_IDS]), OWNER]) {
+    assert.deepEqual(await seen(actor), ['Pat Dune', 'Dee Dune', kids.Dee]);
+  }
+  // What we send back is still kept with the student it is about.
+  const [row] = await find(from);
+  await api('POST', `/${row.id}/reply`, { actor: who('staff', ['verona']), body: { body: 'Yes, come by.', sendId: randomUUID() } });
+  assert.equal((await pool.query(`select member_id from outbound_message_log where payload->>'to' = $1`, [from])).rows[0].member_id, kids.Dee);
 });
 
 test('a message with no school is for an owner or staff who have every school, everywhere it is read', async () => {
