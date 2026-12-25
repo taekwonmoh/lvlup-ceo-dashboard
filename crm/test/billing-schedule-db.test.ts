@@ -18,7 +18,11 @@ import { withTx } from '../src/query.ts';
 import { ENV, makeWorld, type Kid, type World } from './billing-world.ts';
 
 let w: World;
-before(async () => { w = await makeWorld('crm_billing_schedule_test'); });
+before(async () => {
+  w = await makeWorld('crm_billing_schedule_test');
+  // With the same-day intro credit off, enrolling is as it always was. intro-credit-db.test.ts turns it on.
+  await w.pool.query('update intro_credit_settings set is_on = false');
+});
 after(async () => { await w.pool.end(); });
 beforeEach(() => w.reset());
 

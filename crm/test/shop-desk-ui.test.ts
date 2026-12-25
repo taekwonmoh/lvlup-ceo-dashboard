@@ -505,3 +505,20 @@ test('the old Floor Desk shop editor is gone, so it cannot blank sizes or counts
     assert.ok(html.indexOf('ui/shop-groups.js') > 0 && html.indexOf('ui/shop-groups.js') < html.indexOf('ui/pos-desk.js'), page);
   }
 });
+
+test('a first tuition payment opens filled in, is booked as tuition, and beats boxes left on the screen', async () => {
+  const desk = boot([row(1, 'Bow', '')]);
+  await desk.settle();
+  desk.fill({ 'pos-misc-desc': 'Old text', 'pos-misc-amt': '5', 'pos-misc-cat': '' });
+  desk.desk.startCharge(OTHER, 'waunakee', { cat: 'tuition', amount: '109.00', desc: 'LVLUP Monthly $209.00. Same-day intro credit -$100.00.' });
+  const html = desk.desk.page({ esc: String, money: String, school: (id: string) => ({ name: id }), people: () => [{ id: OTHER, first: 'Avery', last: 'Sample' }], schoolId: () => 'waunakee', live: true, token: () => 'token', render() {}, toast() {}, api: () => new Promise(() => {}) });
+  assert.match(html, /id="pos-misc-amt" value="109\.00"/);
+  assert.match(html, /<option value="tuition" selected>Tuition/);
+  desk.fill({ 'pos-misc-desc': 'LVLUP Monthly $209.00. Same-day intro credit -$100.00.', 'pos-misc-amt': '109.00', 'pos-misc-cat': 'tuition', 'pos-misc-note': '' });
+  desk.tap('pos-pay', { 'data-id': 'cash' });
+  desk.tap('pos-misc-save');
+  await desk.settle();
+  const paid = desk.calls.find(call => call.path === '/v1/pos/manual-payment')!.body;
+  assert.deepEqual([paid.memberId, paid.expectedTotalCents, paid.lineItems[0].category, paid.lineItems[0].description, paid.lineItems[0].amountCents],
+    [OTHER, 10900, 'tuition', 'LVLUP Monthly $209.00. Same-day intro credit -$100.00.', 10900]);
+});

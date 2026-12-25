@@ -307,7 +307,7 @@ async function quoteIntro(pool: SqlPool, input: {
     const { dueCents, carryCents } = afterIntro(line.amountCents, intro.creditCents);
     const due = dueCents - other[index];
     Object.assign(line, {
-      ...(intro.code === 'off' || intro.code === 'free' ? {} : { intro: { code: intro.code, words: intro.words, hint: intro.hint, days: intro.days, creditCents: intro.creditCents, takenBy } }),
+      ...(intro.code === 'off' || intro.code === 'free' ? {} : { intro: { code: intro.code, words: intro.words, hint: intro.hint, question: intro.question, days: intro.days, creditCents: intro.creditCents, takenBy } }),
       otherCreditCents: other[index], dueCents: due, carryCents, cardCents: due + feeCentsFor(due, 'card', fee), bankCents: due + feeCentsFor(due, 'bank', fee),
     });
     return total + due;

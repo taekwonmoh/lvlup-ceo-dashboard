@@ -48,6 +48,8 @@ before(async () => {
   bootstrapDatabase(DB);
   pool = new pg.Pool({ connectionString: `postgres://crm:crm@127.0.0.1:5432/${DB}` });
   await migrate(pool);
+  // With the same-day intro credit off, enrolling is as it always was. intro-credit-db.test.ts turns it on.
+  await pool.query('update intro_credit_settings set is_on = false');
   for (const [school, program] of [['waunakee', 'taekwondo'], ['verona', 'taekwondo'], ['goninjaW', 'goninja']]) {
     plan[school] = String((await pool.query(
       `insert into plans (location_id, name, program, amount_cents, interval, public_sale) values ($1, 'Standard', $2, 15000, 'monthly', true) returning id`, [school, program],

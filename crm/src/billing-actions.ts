@@ -42,7 +42,7 @@ import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { dueMembershipChanges } from './membership-finish.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
-import { returnCredits } from './tuition-credits.ts';
+import { introCentsSql, returnCredits } from './tuition-credits.ts';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -193,8 +193,9 @@ async function resolveItem(pool: SqlPool, env: RecurringBillingEnv, deps: DailyR
     const card = (await pool.query(
       `select customer_profile_id, payment_profile_id, method_type, brand, last4 from payment_profiles where id = $1`, [row.payment_profile_id],
     )).rows[0];
+    const heldIntroCents = Number((await pool.query(`select ${introCentsSql('$1::uuid', '$2::date')} as cents`, [item.scheduleId, item.dueOn])).rows[0].cents);
     const line = {
-      scheduleId: item.scheduleId, membershipId: item.membershipId, familyId: item.familyId, memberId: item.memberId, planName: item.planName,
+      heldIntroCents, scheduleId: item.scheduleId, membershipId: item.membershipId, familyId: item.familyId, memberId: item.memberId, planName: item.planName,
       locationId: item.locationId, merchantLocationId: merchantAccountId(item.locationId, null), dueOn: item.dueOn,
       tuitionCents: item.tuitionCents, creditCents: item.creditCents, feeCents: item.feeCents, totalCents: item.totalCents, invoiceNumber: recurringInvoiceNumber(item.scheduleId, item.dueOn),
       method: {

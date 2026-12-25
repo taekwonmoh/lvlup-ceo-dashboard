@@ -9609,6 +9609,18 @@
     cancel: 'Canceled (preview)', reactivate: 'Reactivated (preview)',
   };
 
+  function openRegister(posTab) {
+    ui.tab = 'pos';
+    ui.drawer = ''; // The register is drawn behind an open profile.
+    ui.waiverScreen = '';
+    ui.moreOpen = false;
+    ui.partyScreen = '';
+    if (window.CrmPosDesk) window.CrmPosDesk.openTab(posTab);
+    var posHash = posTab === 'inventory' ? '#inventory' : (posTab === 'fulfillment' ? '#fulfillment' : '#pos');
+    try { history.replaceState(null, '', posHash); } catch (err) { /* file preview */ }
+    render();
+  }
+
   /** The live enrollment form. With a lead it opens filled in, so a trial becomes a member with a membership. `kind` 'trial' opens the lead form. */
   function openEnrollment(leadId, kind) {
     var lead = leadId ? ((ui.pipelineLive && ui.pipelineLive.rows) || []).concat(ui.liveLeads || []).filter(function (row) { return row.id === leadId; })[0] : null;
@@ -9621,6 +9633,8 @@
       },
       schools: schoolOptions().filter(function (row) { return row.id !== 'all'; }),
       openProfile: function (id) { openMember(id); },
+      // The first payment, less the intro credit, filled in at the register.
+      takePayment: window.CrmPosDesk ? function (memberId, school, draft) { window.CrmPosDesk.startCharge(memberId, school, draft); openRegister('register'); } : null,
       leadSaved: function () { if (ui.peopleView === 'pipeline') { ui.pipelineLive = null; pullPipeline(); } pullLiveDesk(); render(); },
     }, (lead && (lead.locationId || lead.school)) || schoolId(), leadId, kind);
   }
@@ -10522,19 +10536,7 @@
     var chargeFor = act === 'profile-charge' && uiLib.dataMode() === 'live' && window.CrmPosDesk
       ? findPerson(el.getAttribute('data-id') || ui.profileId) : null;
     if (chargeFor) window.CrmPosDesk.startCharge(chargeFor.id, chargeFor.school);
-    if (act === 'open-pos' || chargeFor) {
-      ui.tab = 'pos';
-      ui.drawer = ''; // The register is drawn behind an open profile.
-      ui.waiverScreen = '';
-      ui.moreOpen = false;
-      ui.partyScreen = '';
-      var posTab = el.getAttribute('data-pos-tab') || 'register';
-      if (window.CrmPosDesk) window.CrmPosDesk.openTab(posTab);
-      var posHash = posTab === 'inventory' ? '#inventory' : (posTab === 'fulfillment' ? '#fulfillment' : '#pos');
-      try { history.replaceState(null, '', posHash); } catch (err) { /* file preview */ }
-      render();
-      return;
-    }
+    if (act === 'open-pos' || chargeFor) { openRegister(el.getAttribute('data-pos-tab') || 'register'); return; }
     if (window.CrmPosDesk && window.CrmPosDesk.handle(act, el, posCtx())) return;
     if (window.CrmFloorDesk && window.CrmFloorDesk.handle(act, el, floorCtx())) return;
     if (window.CrmFailedDesk && window.CrmFailedDesk.handle(act, el, moneyCtx())) return;

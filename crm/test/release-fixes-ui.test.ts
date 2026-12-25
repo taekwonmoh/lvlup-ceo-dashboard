@@ -165,6 +165,18 @@ test('a cancellation set for later is not reported as already canceled', async (
   assert.match(page.text(), /Set to end Jan(uary)? 31, 2027\. They stay active and are billed until then\./);
 });
 
+test('a cancellation tells the desk to take the same-day intro credit out of GymDesk, only when the desk had it', async () => {
+  for (const introCreditDeskCents of [10000, undefined]) {
+    const page = await desk('#pipeline', call => call.method === 'POST' && call.path === '/v1/members/pipeline/cancel'
+      ? ok({ memberId: ANA, status: 'cancelled', canceledOn: '2026-12-24', introCreditDeskCents, charged: false }) : undefined);
+    await page.click('pipe-bucket', { 'data-bucket': 'active' });
+    await page.click('pipe-transition', { 'data-tx': 'cancel', 'data-id': ANA });
+    page.type('', { 'data-ps': 'reason' }, 'Moving away');
+    await page.click('ps-go');
+    assert.equal(/The same-day intro credit was canceled too\. If \$100\.00 was set up in GymDesk, take it out there\./.test(page.text()), !!introCreditDeskCents);
+  }
+});
+
 test('an event keeps what was typed when its date or type changes', async () => {
   const js = (await import('node:fs')).readFileSync(new URL('../ui/staff.js', import.meta.url), 'utf8');
   const part = js.slice(js.indexOf("if (event.target.id === 'event-location' ||"));

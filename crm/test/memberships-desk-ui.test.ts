@@ -15,12 +15,13 @@ const PLANS = [
 ];
 const OWNER = { allSchools: true, role: 'admin', email: 's@example.test', canEnroll: true };
 
-function boot(opts: { change?: boolean; me?: object; plans?: object[]; write?: (path: string, body: any) => Reply | Promise<Reply>; list?: () => Reply; width?: number } = {}) {
+function boot(opts: { intro?: object; saveIntro?: (body: any) => Reply; change?: boolean; me?: object; plans?: object[]; write?: (path: string, body: any) => Reply | Promise<Reply>; list?: () => Reply; width?: number } = {}) {
   const sent: { path: string; body: any }[] = [];
   const desk = bootDesk('#memberships', (path, body, method) => {
     if (path === '/v1/staff/me') return ok(opts.me || OWNER);
     if (path === '/v1/me/prefs') return ok({ home_school: 'waunakee' });
-    if (path === '/v1/enroll/memberships') return opts.list ? opts.list() : ok({ locationId: 'waunakee', plans: opts.plans || PLANS, can: { change: opts.change !== false, oldPrices: true } });
+    if (path === '/v1/enroll/memberships') return opts.list ? opts.list() : ok({ locationId: 'waunakee', plans: opts.plans || PLANS, ...(opts.intro ? { introCredit: opts.intro } : {}), can: { change: opts.change !== false, oldPrices: true } });
+    if (path === '/v1/enroll/intro-credit') { sent.push({ path, body }); return opts.saveIntro ? opts.saveIntro(body) : ok({ introCredit: { on: body.on, amountCents: body.amountCents } }); }
     if (method !== 'GET' && path.startsWith('/v1/settings/')) { sent.push({ path, body }); return opts.write ? opts.write(path, body) : ok({ plan: { name: 'Standard <b>', publicSale: body.changes.publicSale === true }, keptMembers: 3 }); }
     return ok({});
   }, opts.width);
@@ -154,4 +155,41 @@ test('a saved change shows at once, and the buttons wait for the new list', asyn
   desk.click('mem-web', { 'data-id': 'b' });
   await desk.settle();
   assert.equal(desk.sent.length, 2);
+});
+
+const INTRO = { on: true, amountCents: 10000, months: [{ month: '2026-12', students: 5, amountCents: 30000, canceled: 2 }, { month: '2026-11', students: 1, amountCents: 10000, canceled: 0 }] };
+const textOf = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+
+test('the same-day intro credit: what was given by month, never called income, and saved with the amount', async () => {
+  const desk = boot({ intro: { ...INTRO } });
+  await desk.settle();
+  assert.match(textOf(desk.html()), /Same-day intro credit New students who enroll the same day as their intro class get this much off tuition\. A change is for new enrollments only\./);
+  assert.match(textOf(desk.html()), /Month Students Amount Dec 2026 5 2 canceled \$300\.00 Nov 2026 1 \$100\.00 Not income\./);
+  const flip = (key: string, value: string | boolean) => desk.type('mem-intro-field', { 'data-key': key }, value);
+  desk.click('mem-intro-save');
+  assert.match(desk.html(), /Nothing was changed\./);
+  flip('amountCents', '75');
+  desk.click('mem-intro-save');
+  desk.click('mem-intro-save');
+  await desk.settle();
+  assert.deepEqual(desk.sent, [{ path: '/v1/enroll/intro-credit', body: { locationId: 'waunakee', on: true, amountCents: 7500 } }], 'one save for two taps');
+  assert.match(desk.html(), /Saved\. New students get \$75\.00 off at/);
+  flip('on', false);
+  desk.click('mem-intro-save');
+  await desk.settle();
+  assert.deepEqual(desk.sent[1].body, { locationId: 'waunakee', on: false, amountCents: 7500 });
+});
+
+test('a login that cannot change prices reads the intro credit, and a refusal is shown', async () => {
+  const reader = boot({ intro: { ...INTRO, months: [] }, change: false });
+  await reader.settle();
+  assert.match(textOf(reader.html()), /On\. \$100\.00 off\. None given in the last 12 months\./);
+  assert.doesNotMatch(reader.html(), /mem-intro-(save|field)/);
+  const desk = boot({ intro: { ...INTRO }, saveIntro: () => ({ status: 400, body: { error: { message: 'Enter an amount from $1 to $500.' } } }) });
+  await desk.settle();
+  desk.type('mem-intro-field', { 'data-key': 'amountCents' }, '900');
+  desk.click('mem-intro-save');
+  await desk.settle();
+  assert.match(desk.html(), /Enter an amount from \$1 to \$500\./);
+  assert.doesNotMatch(desk.html(), /Saved\./);
 });

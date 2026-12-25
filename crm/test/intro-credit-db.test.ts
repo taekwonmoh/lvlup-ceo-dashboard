@@ -312,6 +312,30 @@ test('the desk takes $109.00 as tuition and the bill is paid. If it takes $209.0
   assert.equal(await cents(), 10000);
 });
 
+test('the register’s own tuition sale of $109.00 settles the bill', async () => {
+  await crmBills();
+  const done = (await enroll({ introOn: today })).json;
+  const sale = await handleWorkerRequest(new Request('https://crm.test/v1/pos/manual-payment', {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + signToken({ role: 'admin', platformRole: 'owner', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: true, exp: 9999999999 } as never, SECRET) },
+    body: JSON.stringify({ method: 'cash', locationId: 'waunakee', register: true, saleKey: 'pos-test-0000-0001', memberId: done.members[0].memberId, expectedTotalCents: 10900,
+      lineItems: [{ kind: 'misc', taxable: false, category: 'tuition', description: 'LVLUP waunakee $209.00. Same-day intro credit -$100.00.', amountCents: 10900, qty: 1, refId: '' }] }),
+  }), { ...env, MANUAL_PAYMENTS_ENABLED: '1' } as never, undefined, { pool: w.pool });
+  const paid = await sale.json() as any;
+  assert.equal(paid.persisted, true, JSON.stringify(paid));
+  await billed('waunakee', done.familyId, today);
+  assert.deepEqual([w.charges, (await w.one(`select status from recurring_billing_items`)).status, await cents()], [[], 'settled', 0]);
+});
+
+test('the start day has come but automatic billing is still off: the desk takes $109.00, and turning billing on later uses the credit on that bill', async () => {
+  await crmBills();
+  await w.pool.query(`update merchant_accounts set tuition_billing_on = false where location_id = 'waunakee'`);
+  const done = (await enroll({ introOn: today })).json;
+  assert.deepEqual([done.autoBilling, done.members[0].introCredit.takenBy, done.members[0].dueCents], [false, 'crm', 10900]);
+  await w.deskPaid(done.familyId, today, 10900, { memberId: done.members[0].memberId });
+  await billed('waunakee', done.familyId, plus(20));
+  assert.deepEqual([w.charges, (await w.rows(`select status, credit_cents::int as credit from recurring_billing_items`)), await cents()], [[], [{ status: 'settled', credit: 10000 }], 0]);
+});
+
 test('pressing Enroll twice, or two people at once, gives one credit', async () => {
   await crmBills();
   const both = await Promise.all([enroll({ introOn: today }), enroll({ introOn: today })]);

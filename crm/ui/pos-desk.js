@@ -86,6 +86,7 @@
   ];
   var MISC_CATS = [
     ['', 'No category'],
+    ['tuition', 'Tuition'],
     ['event', 'Event'],
     ['private_lesson', 'Private lesson'],
     ['replacement_card', 'Replacement card'],
@@ -155,6 +156,8 @@
   var lastCtx = null;
   var miscOpen = false;
   var miscDraft = null;
+  /** The draft was just filled in from another screen, so boxes left on this one do not count. */
+  var miscFresh = false;
   var miscAgreed = '';
   // One number per sale. The server charges a number once, so a second tap cannot charge twice.
   var saleKey = '';
@@ -504,6 +507,7 @@
 
   function miscRevenue(cat, locationId) {
     var gn = String(locationId || '').indexOf('goninja') === 0;
+    if (cat === 'tuition') return gn ? 'gn_classes' : 'tuition';
     if (cat === 'event') return gn ? 'gn_events' : 'events';
     if (cat === 'private_lesson') return 'private_lessons';
     return gn ? 'gn_retail' : 'retail';
@@ -1324,7 +1328,8 @@
   function miscForm(ctx) {
     if (!miscOpen) return '';
     var esc = ctx.esc;
-    var draft = Object.assign({}, miscDraft, typedMisc());
+    var draft = Object.assign({}, miscDraft, miscFresh ? {} : typedMisc());
+    miscFresh = false;
     var school = draft.locationId || sellingSchool(ctx);
     var schools = SCHOOLS.map(function (row) {
       var on = row[0] === school;
@@ -2338,7 +2343,7 @@
     if (!draft.desc) { toast(ctx, 'bad', 'Add a description.'); return; }
     if (cents == null || cents <= 0) { toast(ctx, 'bad', 'Enter an amount.'); return; }
     var quote = quoteCart([{ priceCents: cents, qty: 1 }], null);
-    var lines = [{ name: draft.desc, variant: draft.cat ? (MISC_CATS.filter(function (row) { return row[0] === draft.cat; })[0] || ['', ''])[1] : '', qty: 1, priceCents: cents }];
+    var lines = [{ name: draft.desc, variant: draft.cat && draft.cat !== 'tuition' ? (MISC_CATS.filter(function (row) { return row[0] === draft.cat; })[0] || ['', ''])[1] : '', qty: 1, priceCents: cents }];
     var payer = currentPayer(ctx);
     var settled = null;
     function done(paid, note) {
@@ -2379,8 +2384,8 @@
     }).catch(function () { saleBroke(ctx, payer, settled); });
   }
 
-  /** Open the register on a member, ready to charge their saved card. */
-  function startCharge(memberId, locationId) {
+  /** Open the register on a member, ready to charge their saved card. `draft` fills in what they are paying for. */
+  function startCharge(memberId, locationId, draft) {
     if (saleBusy || saleUnsure) {
       toast(lastCtx, 'bad', saleBusy ? 'A sale is still being saved. Wait for it to finish, then tap Charge again.'
         : 'The last sale is not settled. Check it or start a new sale, then tap Charge again.');
@@ -2392,7 +2397,8 @@
     if (locationId) saleSchool = locationId;
     payMethod = 'card';
     miscOpen = true;
-    miscDraft = null;
+    miscDraft = draft ? Object.assign({ locationId: saleSchool }, draft) : null;
+    miscFresh = !!draft;
     saleNote = '';
     receipt = null;
     clearSaved();

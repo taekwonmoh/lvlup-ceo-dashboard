@@ -103,8 +103,8 @@ export function useLots(lots: TuitionLot[], bill: CreditBill, cents: number, on:
 export const usedCents = (uses: CreditUse[]): number => uses.reduce((sum, use) => sum + use.cents, 0);
 
 /** How much of a bill's credit is the same-day intro credit: what an earlier try took, and what this one would. */
-export const introPart = (line: { creditCents: number; heldIntroCents?: number; creditUses: CreditUse[] }): number =>
-  Math.min(line.creditCents, (line.heldIntroCents || 0) + usedCents(line.creditUses.filter(use => use.intro)));
+export const introPart = (line: { creditCents: number; heldIntroCents?: number; creditUses?: CreditUse[] }): number =>
+  Math.min(line.creditCents, (line.heldIntroCents || 0) + usedCents((line.creditUses || []).filter(use => use.intro)));
 
 /** SQL: the same, for a saved bill. */
 export const introCentsSql = (schedule: string, billDate: string) => `(select coalesce(sum(case e.action when 'applied' then e.amount_cents when 'returned' then -e.amount_cents else 0 end), 0)::int

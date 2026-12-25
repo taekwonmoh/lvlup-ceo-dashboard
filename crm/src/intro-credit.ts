@@ -54,6 +54,8 @@ export type IntroAnswer = {
   offerCents: number;
   words: string;
   hint: string;
+  /** The question staff answer. Blank when a record already says, so there is nothing to ask. */
+  question: string;
   introOn: string | null;
   /** The days staff can pick when the answer is 'ask'. */
   days: string[];
@@ -202,7 +204,7 @@ export async function introCredit(db: Queryable, ask: IntroAsk): Promise<IntroAn
   const setting = await introSetting(db, ask.locationId);
   const name = ask.child.first.trim();
   const answer = (code: IntroCode, words = '', more: Partial<IntroAnswer> = {}): IntroAnswer => ({
-    code, creditCents: 0, offerCents: setting.amountCents, words, hint: '', introOn: null, days: [], knownFrom: null, bookingId: null, leadId: null, ...more,
+    code, creditCents: 0, offerCents: setting.amountCents, words, hint: '', question: '', introOn: null, days: [], knownFrom: null, bookingId: null, leadId: null, ...more,
   });
   if (!setting.on) return answer('off');
   if (ask.amountCents <= 0 || TRIAL_PLAN.test(ask.planName)) return answer('free');
@@ -233,17 +235,17 @@ export async function introCredit(db: Queryable, ask: IntroAsk): Promise<IntroAn
   if (other) return answer('other_day', `No intro credit: our records show ${name}’s intro class on ${dayLabel(other)}.`, { introOn: other });
 
   if (ask.who === 'parent') return answer('parent_maybe', introMaybe(setting.amountCents));
-  if (ask.answer === 'no') return answer('said_no', 'No intro credit: the intro class was not today.');
+  const question = days.length > 1 ? `Was ${name}’s intro class the day they asked to join, or today?` : `Was ${name}’s intro class today?`;
+  if (ask.answer === 'no') return answer('said_no', 'No intro credit: the intro class was not today.', { question, days });
   if (ask.answer === null) {
     const near = planned.find(row => days.includes(row.day));
     const when = (day: string) => (day === today ? 'today' : `on ${dayLabel(day)}`);
     const gone = missed.find(day => days.includes(day));
     const hint = near ? `${near.hint} ${when(near.day)}.` : gone ? `They were booked ${when(gone)} but not marked here.` : '';
-    const question = days.length > 1 ? `Was ${name}’s intro class the day they asked to join, or today?` : `Was ${name}’s intro class today?`;
-    return answer('ask', question, { days, hint });
+    return answer('ask', question, { question, days, hint });
   }
   if (!days.includes(ask.answer)) throw new CrmError(400, 'bad_intro_day', `Answer the intro class question for ${name} again. Nothing was saved.`);
-  return given(ask.answer, { knownFrom: 'staff' });
+  return given(ask.answer, { knownFrom: 'staff', question, days });
 }
 
 /**

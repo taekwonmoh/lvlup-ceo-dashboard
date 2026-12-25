@@ -85,7 +85,7 @@
       state.busy = true; render();
       apiPost('/v1/public/enroll/member', body).then(function (res) {
         state.busy = false;
-        if (res && (res.quote || res.persisted)) { state.result = { sent: !!res.persisted, quote: res.quote }; state.error = ''; }
+        if (res && (res.quote || res.persisted)) { state.result = { sent: !!res.persisted, quote: res.quote, introWords: res.introWords }; state.error = ''; }
         else state.error = (res && res.error && res.error.message) || 'We could not start your enrollment. Please see the front desk.';
         render();
       }).catch(function () { state.busy = false; state.error = 'Something went wrong. Please see the front desk.'; render(); });
@@ -100,7 +100,7 @@
           '<div><dt>Membership</dt><dd>' + esc(q.planName || '') + '</dd></div>' +
           '<div><dt>Pays</dt><dd>' + esc(money(q.dueTodayCents) + ' ' + (q.pays || q.termLabel || '')) + '</dd></div>' +
           '<div><dt>Due</dt><dd>' + money(q.dueTodayCents) + '</dd></div>' +
-        '</dl>' +
+        '</dl>' + (r.introWords ? '<p class="jn-offer">' + esc(r.introWords) + '</p>' : '') +
         '<p class="jn-note">' + (r.sent
           ? 'The school will finish it with you. You are not enrolled yet, and nothing was charged.'
           : 'This page only showed the price. Nothing was saved or charged.') + '</p>' +
@@ -114,6 +114,7 @@
       h += '<div class="jn-brand' + (/goninja/.test(school) ? ' ninja' : '') + '">' + (/goninja/.test(school) ? 'GO NINJA' : 'LVLUP') + '</div>';
       h += '<h1>Join ' + esc(SCHOOLS[school] || 'LVLUP') + '</h1>';
       h += '<p class="jn-lede">You finished your trial — pick your membership to get started. No payment on this page.</p>';
+      if (cat.introCredit) h += '<p class="jn-offer">Enroll the same day as your intro class and get ' + esc(money(cat.introCredit.amountCents)) + ' off your tuition.</p>';
       if (state.error) h += '<div class="jn-error">' + esc(state.error) + '</div>';
 
       if (terms.length > 1) h += '<div class="jn-terms">' + terms.map(function (t) {

@@ -12,6 +12,11 @@
     { key: 'publicSale', label: 'Show on the website join page', kind: 'switch' },
   ];
 
+  var INTRO_FIELDS = [
+    { key: 'on', label: 'Give the credit', kind: 'switch' },
+    { key: 'amountCents', label: 'Amount', kind: 'decimal', scale: 100, unit: '$' },
+  ];
+
   function kit() { return root.CrmSettingsDesk.kit; }
   function money(cents) { return '$' + (Number(cents || 0) / 100).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
   function people(n) { return n === 1 ? '1 member' : n + ' members'; }
@@ -24,7 +29,7 @@
     var st = state(ctx.ui);
     var id = ctx.scope;
     if (!id || id === 'all') return null;
-    if (!st.schools[id]) st.schools[id] = { id: id, status: '', error: '', body: null };
+    if (!st.schools[id]) st.schools[id] = { id: id, status: '', error: '', body: null, intro: { draft: {}, problem: '' } };
     return st.schools[id];
   }
   function planOf(sc, id) { return sc.body.plans.filter(function (row) { return row.id === id; })[0]; }
@@ -130,6 +135,47 @@
       (st.busy ? 'Saving…' : plan && !plan.offered ? 'Put up for sale' : 'Save') + '</button></div></div>';
   }
 
+  /* ---- $100 off for enrolling the day of the intro class ---- */
+
+  function monthName(key) { return new Date(key + '-15T12:00:00Z').toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' }); }
+
+  function introHtml(ctx, sc) {
+    var intro = sc.body.introCredit;
+    if (!intro) return '';
+    var st = state(ctx.ui);
+    var given = intro.months || [];
+    return '<div class="card set-card mem-intro"><h3>Same-day intro credit</h3><p class="set-help">New students who enroll the same day as their intro class get this much off tuition. A change is for new enrollments only.</p>' +
+      (sc.body.can.change ? INTRO_FIELDS.map(function (field) { return kit().fieldHtml(ctx, field, intro, sc.intro.draft, { form: 'intro', act: 'mem-intro-field' }); }).join('') +
+        '<p class="set-problem" role="alert">' + ctx.esc(sc.intro.problem) + '</p><div class="set-bar"><button type="button" class="big primary" data-act="mem-intro-save"' + (waiting(ctx, sc) ? ' disabled' : '') + '>' + (st.busy ? 'Saving…' : 'Save') + '</button></div>'
+        : '<p>' + (intro.on ? 'On. ' + money(intro.amountCents) + ' off.' : 'Off.') + '</p>') +
+      (given.length ? '<h4>Given in the last 12 months</h4><table class="mem-given"><thead><tr><th scope="col">Month</th><th scope="col">Students</th><th scope="col">Amount</th></tr></thead><tbody>' + given.map(function (row) {
+        return '<tr><td>' + monthName(row.month) + '</td><td>' + row.students + (row.canceled ? ' <span class="set-help">' + row.canceled + ' canceled</span>' : '') + '</td><td>' + money(row.amountCents) + '</td></tr>';
+      }).join('') + '</tbody></table><p class="set-help">Not income. This is money taken off tuition.</p>' : '<p class="set-help">None given in the last 12 months.</p>') + '</div>';
+  }
+
+  function saveIntro(ctx, sc) {
+    var st = state(ctx.ui);
+    var intro = sc.body.introCredit;
+    var out = kit().changesOf(INTRO_FIELDS, intro, sc.intro.draft);
+    sc.intro.problem = out.error || (out.any ? '' : 'Nothing was changed.');
+    if (sc.intro.problem) { redraw(ctx); return; }
+    st.busy = true;
+    redraw(ctx);
+    var next = Object.assign({ on: intro.on, amountCents: intro.amountCents }, out.changes);
+    ctx.api('/v1/enroll/intro-credit', { method: 'POST', body: { locationId: sc.id, on: next.on, amountCents: next.amountCents } }).then(function (res) {
+      st.busy = false;
+      if (res.ok && res.body && res.body.introCredit) {
+        Object.assign(intro, res.body.introCredit);
+        sc.intro.draft = {};
+        ctx.toast('ok', intro.on ? 'Saved. New students get ' + money(intro.amountCents) + ' off at ' + ctx.school(sc.id) + '.' : 'Saved. The credit is off at ' + ctx.school(sc.id) + '.');
+      } else {
+        sc.intro.problem = kit().problem(res, res.offline ? 'Check this page before you try again.' : 'Nothing was saved.');
+        if (res.offline) load(ctx, sc);
+      }
+      redraw(ctx);
+    });
+  }
+
   function send(ctx, sc, plan, changes, failed, words) {
     var st = state(ctx.ui);
     ctx.api('/v1/settings/' + sc.id + '/plans' + (plan ? '/' + plan.id : ''), {
@@ -174,7 +220,7 @@
 
   function handle(act, el, ctx) {
     if (String(act || '').indexOf('mem-') !== 0) return false;
-    if (act === 'mem-field') return true;
+    if (act === 'mem-field' || act === 'mem-intro-field') return true;
     var st = state(ctx.ui);
     var sc = school(ctx);
     var id = el.getAttribute('data-id') || '';
@@ -182,7 +228,8 @@
     if (!sc) return true;
     if (act === 'mem-retry') { load(ctx, sc); ctx.render(); return true; }
     if (!sc.body || st.busy || st.web || (sc.status === 'loading' && /^mem-(edit|web)$/.test(act))) return true;
-    if (act === 'mem-edit') {
+    if (act === 'mem-intro-save') saveIntro(ctx, sc);
+    else if (act === 'mem-edit') {
       st.problem = '';
       st.form = { school: sc.id, id: id, stop: false, problem: '', draft: id ? {} : { program: sc.id.indexOf('goninja') === 0 ? 'goninja' : 'taekwondo', interval: 'every_4_weeks', name: '', priceCents: '', publicSale: false } };
       ctx.render();
@@ -210,8 +257,9 @@
 
   /** Typing keeps the cursor: nothing is drawn again. */
   function change(el, ctx) {
-    if (!el.getAttribute || el.getAttribute('data-act') !== 'mem-field') return false;
-    var form = state(ctx.ui).form;
+    var act = el.getAttribute && el.getAttribute('data-act');
+    if (act !== 'mem-field' && act !== 'mem-intro-field') return false;
+    var form = act === 'mem-field' ? state(ctx.ui).form : (school(ctx) || {}).intro;
     if (form) form.draft[el.getAttribute('data-key')] = el.type === 'checkbox' ? el.checked : el.value;
     return true;
   }
@@ -250,6 +298,7 @@
       '<p class="set-help mem-lede">A new price is for people who join from now on. Members keep the price they have.' + (can ? '' : ' Prices are changed by a login with Settings and Revenue access.') + '</p>' +
       '<p class="set-problem" role="alert">' + esc(st.problem) + '</p>' +
       forSaleHtml(ctx, sc, selling) +
+      introHtml(ctx, sc) +
       oldHtml(ctx, sc, used, 'Old prices still in use (' + used.length + (used.length === 1 ? ' price, ' : ' prices, ') + people(onOld) + ')') +
       oldHtml(ctx, sc, unused, 'Old prices nobody is on (' + unused.length + ')') +
       oldHtml(ctx, sc, stopped, 'Stopped (' + stopped.length + ')') +
@@ -261,7 +310,7 @@
     var st = state(ui);
     if (!st.busy) st.form = null;
     st.problem = '';
-    Object.keys(st.schools).forEach(function (key) { st.schools[key].status = ''; });
+    Object.keys(st.schools).forEach(function (key) { st.schools[key].status = ''; st.schools[key].intro = { draft: {}, problem: '' }; });
   }
 
   root.CrmMembershipsDesk = { page: page, handle: handle, change: change, open: open };
