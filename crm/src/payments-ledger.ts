@@ -118,8 +118,8 @@ export function importedInLedgerSql(alias: string): string {
   return `exists (select 1 from manual_payments lp where lp.gateway_trans_id = ${alias}.gateway_txn_ref and lp.entry_type = 'payment')`;
 }
 
-/** SQL: GymDesk lists referral rewards and skipped invoices as payments. No money moved, so no total counts them. */
-export const notMoneySql = (kind: string) => `(lower(coalesce(${kind}, '')) like '%referral%' or lower(coalesce(${kind}, '')) like '%skip%')`;
+/** SQL: GymDesk lists referral rewards and skipped invoices as payments. No money moved, so every total leaves them out. */
+export const movedMoneySql = (kind: string) => `(lower(coalesce(${kind}, '')) not like '%referral%' and lower(coalesce(${kind}, '')) not like '%skip%')`;
 
 /** SQL: everything a family paid on an imported GymDesk payment, tax and card fee included. $0 on a free one. */
 export const importedTotalSql = (a: string) =>

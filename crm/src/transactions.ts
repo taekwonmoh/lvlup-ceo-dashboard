@@ -21,7 +21,7 @@ import { receiptEmailsSending, type FollowUpEnv } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
 import { plain } from './payments-export.ts';
 import { orderItemsSql, orderListedSql } from './gymdesk-orders.ts';
-import { importedInLedgerSql, importedPriceSql, importedTotalSql, notMoneySql, TUITION_KINDS } from './payments-ledger.ts';
+import { importedInLedgerSql, importedPriceSql, importedTotalSql, movedMoneySql, TUITION_KINDS } from './payments-ledger.ts';
 import { assertUuid } from './query.ts';
 import { canRefund, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 import { platformRoleOf } from './scope.ts';
@@ -171,7 +171,7 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
                               when type not in ('payment', 'credit') then -total_cents
                               when status = 'refunded' then coalesce(nullif(imported_refund, 0), total_cents)
                               when status in ('paid', 'approved') then imported_refund else 0 end), 0)::bigint as returned
-       from (select *, not (source = 'gymdesk' and ${notMoneySql('kind')}) as money from (${FOUND}) f) f`, values)).rows[0];
+       from (select *, (source <> 'gymdesk' or ${movedMoneySql('kind')}) as money from (${FOUND}) f) f`, values)).rows[0];
   const taken = await loadMoneyTaken(db, rows.filter(row => row.payment_ref && row.type === 'payment').map(row => String(row.payment_ref)));
   const daily = new Set((await db.query(
     `select distinct payment_ref::text as ref from manual_payments where payment_ref = any($1::uuid[]) and entry_type = 'payment' and source = 'recurring'`,
