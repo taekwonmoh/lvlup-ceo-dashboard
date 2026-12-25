@@ -475,7 +475,9 @@
         '<p class="meta">This closes the bill. It does not record money. To record cash or a check, do that first.</p>';
       go = 'Close this bill';
     } else if (ask.kind === 'waive') {
-      body = '<p>Nobody will be asked for ' + esc(ctx.money(row.totalCents)) + '. The next bill is not changed.' + (row.creditCents ? ' The ' + esc(ctx.money(row.creditCents)) + ' credit goes back on the account.' : '') + '</p>' + noteField(ctx, 'Why?');
+      var since = row.paidSinceCents || 0;
+      var stays = (row.paidCents || 0) + since;
+      body = '<p>Nobody will be asked for ' + esc(ctx.money(row.totalCents - since)) + '. ' + (stays ? 'The ' + esc(ctx.money(stays)) + ' that is paid already stays with this bill. ' : '') + 'The next bill is not changed.' + (row.creditCents ? ' The ' + esc(ctx.money(row.creditCents)) + ' credit goes back on the account.' : '') + '</p>' + noteField(ctx, 'Why?');
       go = 'Do not collect';
     } else if (ask.kind === 'move_to') {
       body = '<label>Bill on<input id="br-move" type="date" min="' + today() + '" value="' + esc(typed('br-move', today())) + '"></label>' + noteField(ctx, 'Why? (you can leave this empty)') + '<p class="meta">This changes the billing day for good. Later bills are counted from the new day. Any other bill due before then is not collected.</p>';

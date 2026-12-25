@@ -15,6 +15,7 @@ import type { DeskDue } from './desk-due.ts';
 import { isGoNinjaAfterschool } from './billing.ts';
 import { chicagoToday } from './dates.ts';
 import type { Queryable } from './payment-link.ts';
+import { addPaymentTask } from './payment-tasks.ts';
 import { isUuid } from './query.ts';
 import { creditedDescription } from './tuition-credits.ts';
 
@@ -201,6 +202,51 @@ export const saveCountedSql = (at: { sales: string; paymentRef: string; membersh
 const PAID_SELECT = `select payment_ref from manual_payments
   where entry_type = 'payment' and (claim_key = $1 or ($2::text is not null and gateway_trans_id = $2)) limit 1`;
 
+type OrdinarySale = { ref: string; cents: number; on: string; mine: boolean };
+
+/** Tuition the register took from this family without saying which month it is for. `mine`: for this student, or for the whole family. */
+export async function ordinarySales(db: Queryable, scheduleId: string): Promise<OrdinarySale[]> {
+  const { rows } = await db.query(
+    `select p.payment_ref::text as ref, sum(p.amount_cents)::int as cents, min(p.paid_on)::text as on_day,
+            bool_or(p.member_id is null or exists (select 1 from membership_members mm where mm.membership_id = s.membership_id and mm.member_id = p.member_id)) as mine
+       from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
+       join manual_payments p on p.family_id = ms.family_id or p.member_id in (select mm.member_id from membership_members mm where mm.membership_id = ms.id)
+      where s.id = $1 and p.entry_type = 'payment' and p.status = 'paid' and p.kind = any($2::text[]) and p.period_on is null and p.recorded_at > now() - interval '30 days'
+        and not exists (select 1 from manual_payments r where r.refund_of = p.payment_ref)
+      group by p.payment_ref order by min(p.recorded_at)`,
+    [scheduleId, TUITION_KINDS],
+  );
+  return rows.map(row => ({ ref: String(row.ref), cents: Number(row.cents), on: String(row.on_day), mine: row.mine === true }));
+}
+
+/** Ordinary sales saved since the desk looked at this bill. None for an event, or for a charge from before this was asked. */
+export async function newSales(db: Queryable, due: DeskDue): Promise<OrdinarySale[]> {
+  const seen = due.seenSales;
+  if (!seen || !due.periodOn) return [];
+  return (await ordinarySales(db, due.key.split(':')[1])).filter(row => !seen.includes(row.ref));
+}
+
+const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+const longDay = (day: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
+
+/**
+ * The card is charged and saved for a month, and an ordinary sale that may be for the same month was
+ * saved in the meantime. Both stay, so somebody is told. Never throws.
+ */
+async function tellIfPaidTwice(db: Queryable, due: DeskDue, paid: { locationId: string; memberId: string | null; paymentRef: string; invoiceNumber: string; tuitionCents: number }): Promise<void> {
+  try {
+    const other = (await newSales(db, due)).find(row => (row.mine ? row.cents * 10 >= paid.tuitionCents : row.cents * 2 >= paid.tuitionCents * 3));
+    if (!other) return;
+    await addPaymentTask(db, {
+      key: `month-paid-twice:${paid.paymentRef}`, locationId: paid.locationId, memberId: paid.memberId, paymentRef: paid.paymentRef, invoiceNumber: paid.invoiceNumber,
+      title: 'One month may be paid twice',
+      body: `${dollars(paid.tuitionCents)} was charged for the ${longDay(due.periodOn!)} payment, and a ${dollars(other.cents)} tuition sale was saved at the same time, on ${longDay(other.on)}. Look at both. Nothing was refunded.`,
+    });
+  } catch (err) {
+    console.error(JSON.stringify({ event: 'paid_twice_task_failed', invoice: paid.invoiceNumber, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
+  }
+}
+
 /** Save one approved charge. Safe to call again with the same claimKey. Never throws. */
 export async function recordGatewayPayment(db: Queryable, payment: GatewayPayment): Promise<RecordResult> {
   try {
@@ -251,7 +297,15 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
         payment.needsDetails === true, JSON.stringify(lines), ...(counted.length ? [JSON.stringify(counted), TUITION_KINDS] : []),
       ],
     );
-    if (saved.rowCount) return { recorded: true, inserted: true, paymentRef: String(saved.rows[0].payment_ref) };
+    if (saved.rowCount) {
+      const paymentRef = String(saved.rows[0].payment_ref);
+      if (payment.due) {
+        await tellIfPaidTwice(db, payment.due, {
+          locationId: payment.locationId, memberId: member, paymentRef, invoiceNumber: String(payment.invoiceNumber || ''), tuitionCents: lines.reduce((sum, line) => sum + line.amount_cents, 0),
+        });
+      }
+      return { recorded: true, inserted: true, paymentRef };
+    }
     const earlier = await db.query(PAID_SELECT, [payment.claimKey, transactionId]);
     return { recorded: !!earlier.rowCount, inserted: false, paymentRef: earlier.rowCount ? String(earlier.rows[0].payment_ref) : null };
   } catch (err) {

@@ -123,6 +123,8 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
       const line = item.status === 'unconfirmed' ? undefined : lineOf.get(item.id);
       return {
         ...item, ...owedNow(item, line), note: line ? noteFor(line) : null, openPayments: line?.openPayments ?? [],
+        /** Paid at the register since the bill was opened again. totalCents is still without it. */
+        paidSinceCents: line?.deskPaidCents ?? 0,
         /** The total a person says yes to. Null when it cannot be charged now. */
         chargeNow: offer(line),
         /** A failed bill the next run would really try again if somebody asks. */

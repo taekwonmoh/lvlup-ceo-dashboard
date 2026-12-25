@@ -541,6 +541,14 @@ test('only the oldest open bill of a member has buttons, and they answer that bi
   assert.deepEqual(page.sent.pop()?.body, { action: 'waive', dueOn: '2026-11-05', note: 'Paid in GymDesk' });
 });
 
+test('not collecting the rest of a bill says how much that is, and that the part that is paid stays with it', async () => {
+  const again = item({ id: 'i9', scheduleId: 's9', status: 'skipped', reason: 'payment_returned', totalCents: 15000, tuitionCents: 15000, feeCents: 0, creditCents: 0, paidSinceCents: 10000, needsStaff: true });
+  const page = desk('#billing-run', all({ [B + 'attention']: { chargingOn: false, items: [again], waiting: [] } }));
+  await page.settle();
+  page.click('br-ask', { 'data-kind': 'waive', 'data-id': 'i9', 'data-tried': '1', 'data-due': again.dueOn });
+  assert.match(page.text(), /Nobody will be asked for \$50\.00\. The \$100\.00 that is paid already stays with this bill\. The next bill is not changed\./);
+});
+
 test('moving a bill says what happens to the later ones, and repeats the dates the server saved', async () => {
   const waiting = line({ scheduleId: 's5', action: 'decide', reason: 'partial_payment', reasonText: 'Part paid.', chargeNow: null });
   const page = desk('#billing-run', all({ [B + 'attention']: { chargingOn: true, items: [], waiting: [waiting] }, ['POST ' + B + 'schedules/s5/decide']: { status: 'moved', nextBillOn: '2027-01-25', thenOn: '2027-02-25' } }));

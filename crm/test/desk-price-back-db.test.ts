@@ -9,6 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { settleDeskBills } from '../src/desk-settle.ts';
+import { lockPayment } from '../src/money-back.ts';
 import { ask, at, bankTakes, byCard, cash, code, credit, deskMonths, items, lists, membership, next, offered, owner, paid, refOf, refund, run, schedule, shown, takeOffered, turnOn } from './desk-months.ts';
 import { allowRefunds, call, FAMILY, gateway, MEMBER, pool } from './money-desk.ts';
 
@@ -19,6 +20,14 @@ const kept = async () => (await pool.query('select coalesce(sum(amount_cents), 0
 const price = async (amountCents: number) => {
   const res = await ask(owner, `/v1/admin/billing/schedules/${schedule}/price`, { amountCents, expectedCents: (await next()).amountCents, reason: 'Agreed', confirm: true });
   assert.equal(res.status, 200, JSON.stringify(res.body));
+};
+/** Until somebody else in this database waits for a lock. */
+const waitsForLock = async () => {
+  for (let i = 0; i < 200; i += 1) {
+    if ((await pool.query(`select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rowCount) return;
+    await new Promise(done => { setImmediate(done); });
+  }
+  assert.fail('nobody waits');
 };
 /** What the family page calls past due. */
 const pastDue = async () => (await lists()).family;
@@ -249,4 +258,67 @@ test('an early part payment that may be for the coming month stays a question fo
   for (const day of ['2026-12-19', '2026-12-20', '2027-01-19']) { at(day, '13:00:00'); await run(); }
   assert.deepEqual((await lists()).attention.map(row => row.slice(0, 2)), [['2026-12-19', 'payment_month_unclear']]);
   assert.deepEqual((await paid()).filter(row => row.on === '2027-01-19').map(row => row.cents), [15000]);
+});
+
+// ---------------------------------------------------------------- staff say an open month is not collected
+
+for (const back of ['refunded', 'returned'] as const) {
+  for (const day of ['its own day', 'a month later'] as const) {
+    test(`a month is ${back}, $100 of it is paid as an ordinary sale ${day}, and the rest is not collected: the next month costs all of it`, async () => {
+      await allowRefunds();
+      await cash('2026-11-19');
+      const ref = await refOf('2026-11-19');
+      if (day === 'a month later') at('2026-12-10');
+      if (back === 'refunded') assert.equal((await refund(ref, 15000)).status, 201);
+      else await bankTakes(ref, 15000, 'return', '2026-12-10');
+      assert.equal((await cash(null, 10000)).status, 201);
+      await close();
+      assert.equal(await offered(), '2026-11-19 5000');
+      const [bill] = (await ask(owner, '/v1/admin/billing/attention?location=waunakee', undefined, 'GET')).body.items;
+      // What the confirm box says: 50.00 is given up, and 100.00 stays.
+      assert.deepEqual([bill.dueOn, bill.totalCents - bill.paidSinceCents, bill.paidSinceCents], ['2026-11-19', 5000, 10000]);
+      const answered = await ask(owner, `/v1/admin/billing/items/${bill.id}/resolve`, { action: 'waive', note: 'Agreed' });
+      assert.equal(answered.status, 200, JSON.stringify(answered.body));
+      for (const on of ['2026-12-10', '2026-12-19']) {
+        at(on);
+        await close();
+        assert.deepEqual([await shown(), (await next()).deskOpen.look, (await next()).deskOpen.paidCents], [['2026-12-19', 'due', '2026-12-19 15000'], [], 0]);
+      }
+      assert.equal(await takeOffered(), '2026-12-19 15000');
+      assert.deepEqual([await offered(), await kept(), await pastDue()], ['2027-01-19 15000', 25000, 0]);
+    });
+  }
+}
+
+test('the part that stayed with a month that is not collected goes back later: that much is owed again, and nothing of the next month', async () => {
+  await cash('2026-11-19');
+  await bankTakes(await refOf('2026-11-19'), 15000, 'return', '2026-11-19');
+  await cash(null, 10000);
+  const part = (await paid()).find(row => row.cents === 10000)!.ref;
+  const [bill] = (await ask(owner, '/v1/admin/billing/attention?location=waunakee', undefined, 'GET')).body.items;
+  assert.equal((await ask(owner, `/v1/admin/billing/items/${bill.id}/resolve`, { action: 'waive', note: 'Agreed' })).status, 200);
+  await bankTakes(part, 10000, 'return', '2026-11-25');
+  assert.equal(await takeOffered(), '2026-11-19 10000');
+  assert.equal(await offered(), '2026-12-19 15000');
+});
+
+test('the part of an open month is given back while staff say it is not collected: nothing is closed, and it is asked again', async () => {
+  await allowRefunds();
+  await cash('2026-11-19');
+  await bankTakes(await refOf('2026-11-19'), 15000, 'return', '2026-11-19');
+  await cash(null, 10000);
+  const part = (await paid()).find(row => row.cents === 10000)!.ref;
+  const [bill] = (await ask(owner, '/v1/admin/billing/attention?location=waunakee', undefined, 'GET')).body.items;
+  const client = await pool.connect();
+  try {
+    await client.query('begin');
+    await lockPayment(client, part);
+    const answer = ask(owner, `/v1/admin/billing/items/${bill.id}/resolve`, { action: 'waive', note: 'Agreed' });
+    await waitsForLock();
+    await client.query(`insert into manual_payments (payment_ref, refund_of, entry_type, location_id, member_id, family_id, paid_on, amount_cents, status, kind, method, method_label, source, claim_key)
+      select gen_random_uuid(), payment_ref, 'return', location_id, member_id, family_id, paid_on, -amount_cents, 'paid', kind, method, method_label, source, 'late-return-1' from manual_payments where payment_ref = $1`, [part]);
+    await client.query('commit');
+    assert.equal((await answer).status, 409);
+  } finally { client.release(); }
+  assert.equal(await offered(), '2026-11-19 15000');
 });

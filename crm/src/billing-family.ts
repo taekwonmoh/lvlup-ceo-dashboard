@@ -40,6 +40,19 @@ export function paymentsUsed(line: PlanLine | undefined, pick?: unknown): Settle
   return parts;
 }
 
+/** What the register already has for a bill that is open. It stays with the bill, whatever a person says about the rest. */
+export function partKept(line: PlanLine | undefined): SettledPart[] {
+  if (!line || line.action === 'settle') return [];
+  if (line.kind === 'due') return line.settledWith;
+  // An older bill has them first among its open payments. See keepPart in billing-plan.ts.
+  let left = line.deskPaidCents;
+  return line.openPayments.flatMap(({ source, ref, cents }) => {
+    const here = left > 0;
+    left -= cents;
+    return here ? [{ source, ref, cents }] : [];
+  });
+}
+
 export const paidCents = (parts: SettledPart[]): number => parts.reduce((sum, part) => sum + part.cents, 0);
 
 /** The same bill using only this much of its credit. */

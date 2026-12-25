@@ -584,6 +584,8 @@ type Payment = {
   money?: { paidCents: number; backCents: number; disputed: boolean; moves: Array<{ type: string; cents: number; at: number }> };
   /** The membership whose bill the register took it for, on periodOn. */
   tiedTo?: string;
+  /** When the desk looked at that bill. A card is charged after that, and saved after that. */
+  lookedAt?: number;
   /** Who a register payment was taken for. Both null: the family. */
   membershipId: string | null; memberId: string | null;
   /** The prices billed at that school to whoever the payment names. */
@@ -657,6 +659,7 @@ async function loadPayments(db: Queryable, input: { rows: ScheduleRow[]; familie
                 coalesce((select -sum(r.amount_cents) from manual_payments r
                   where r.refund_of = p.payment_ref and r.entry_type in ('return', 'chargeback') and r.status = 'paid' and r.kind = any($3::text[])), 0)::int as back_cents,
                 exists (select 1 from manual_payments r where r.refund_of = p.payment_ref and r.entry_type = 'chargeback' and r.status = 'paid') as disputed,
+                (select extract(epoch from c.created_at) from billing_gateway_claims c where c.idempotency_key = max(p.claim_key)) as looked_at,
                 (select jsonb_agg(jsonb_build_object('type', r.entry_type, 'cents', abs(r.amount_cents), 'at', extract(epoch from r.recorded_at)))
                    from manual_payments r where (r.payment_ref = p.payment_ref or r.refund_of = p.payment_ref) and r.status = 'paid' and r.kind = any($3::text[])) as moves,
                 (max(p.membership_id::text) filter (where exists (select 1 from imported_billing_schedules s
@@ -694,7 +697,7 @@ async function loadPayments(db: Queryable, input: { rows: ScheduleRow[]; familie
         paidCents: int(row.paid_cents), backCents: int(row.back_cents), disputed: row.disputed === true,
         moves: (Array.isArray(row.moves) ? row.moves : []).map((move: any) => ({ type: String(move.type), cents: int(move.cents), at: Number(move.at) })),
       },
-      ...(row.period_on && row.tied_to ? { tiedTo: String(row.tied_to) } : {}),
+      ...(row.period_on && row.tied_to ? { tiedTo: String(row.tied_to), ...(row.looked_at == null ? {} : { lookedAt: Number(row.looked_at) }) } : {}),
     };
   });
   // Once the month is closed, the bill itself says which payments paid it.
@@ -938,7 +941,7 @@ const moneyBackSql = (kinds: string) => `case when i.reason in ('payment_refunde
           from jsonb_array_elements(i.settled_with) x) k) end`;
 
 /** The open bills of these schedules whose money went back, and what each costs at today's price. */
-export async function owedAgainNow(db: Queryable, scheduleIds: string[]): Promise<Array<{ itemId: string; membershipId: string | null; dueOn: string; owedCents: number; creditCents: number; onlyFavor: boolean; nothingHere: boolean }>> {
+export async function owedAgainNow(db: Queryable, scheduleIds: string[]): Promise<Array<{ itemId: string; membershipId: string | null; dueOn: string; owedCents: number; creditCents: number; onlyFavor: boolean; nothingHere: boolean; nothingKept: boolean }>> {
   const rows = (await db.query(
     `select i.id::text as id, i.membership_id::text as membership_id, i.bill_date::text as due_on, i.amount_cents, i.credit_cents, ${moneyBackSql('$2')} as back,
             s.amount_cents as price_cents, s.discount_bps, s.rate_2027_cents, s.rate_effective_on::text as rate_effective_on,
@@ -952,7 +955,7 @@ export async function owedAgainNow(db: Queryable, scheduleIds: string[]): Promis
     if (!back) return [];
     const item = { dueOn: String(row.due_on), amountCents: int(row.amount_cents), creditCents: creditOn(row), back };
     return [{
-      itemId: String(row.id), membershipId: text(row.membership_id), dueOn: item.dueOn, creditCents: item.creditCents, onlyFavor: !back.keptCents && back.favorCents > 0 && !back.fixed, nothingHere: !back.keptCents && !back.favorCents && !back.fixed,
+      itemId: String(row.id), membershipId: text(row.membership_id), dueOn: item.dueOn, creditCents: item.creditCents, onlyFavor: !back.keptCents && back.favorCents > 0 && !back.fixed, nothingHere: !back.keptCents && !back.favorCents && !back.fixed, nothingKept: !back.keptCents,
       owedCents: owedOnItem(item, {
         amountCents: int(row.price_cents), discountBps: int(row.discount_bps), rate2027Cents: row.rate_2027_cents == null ? null : int(row.rate_2027_cents), rateEffectiveOn: asDay(row.rate_effective_on),
       }, row.once_cents),
@@ -1096,9 +1099,10 @@ export async function planBillingRun(db: Queryable, input: {
       : { ...current, locationId: item.locationId, merchantId: merchantAccountId(item.locationId, null) };
     // Looking ahead to a day inside a hold does not put an older bill on hold today.
     const now = input.since || on;
-    // One only the desk takes is never tried by itself, so a hold after its day does not stop the desk either.
-    const stop = notBillable(row, item.dueOn, on, holds.get(row.membershipId || ''))
-      || (!deskTakes(schools, row, item.dueOn) && holds.get(row.membershipId || '')?.some(hold => hold.startOn <= now && (!hold.endOn || hold.endOn >= now)) ? { reason: 'on_hold' as const } : null);
+    const running = holds.get(row.membershipId || '')?.filter(hold => hold.startOn <= now && (!hold.endOn || hold.endOn >= now));
+    // One only the desk takes is never tried by itself, so a hold after its day does not stop the desk either. One over its day does until it ends.
+    const stop = deskTakes(schools, row, item.dueOn) ? notBillable(row, item.dueOn, on, running)
+      : notBillable(row, item.dueOn, on, holds.get(row.membershipId || '')) || (running?.length ? { reason: 'on_hold' as const } : null);
     const change = overrides.get(`${row.membershipId}:${item.dueOn}`);
     const tuitionCents = owedOnItem(item, row, change?.new_amount_cents);
     const line = lineFor(row, item.dueOn, {
@@ -1196,7 +1200,12 @@ export async function planBillingRun(db: Queryable, input: {
   takeCredits(creditable.filter(draft => draft.open), lots, dayFor);
   holdUnclearGymdesk(drafts, payments.gymdesk, held);
   const unanswered = await unansweredBills(db, rows.map(row => row.id));
-  for (const draft of drafts) if (draft.open && unanswered.has(`${draft.row.id}:${draft.line.paidOnDay}`)) held.set(draft, 'charge_unanswered');
+  for (const draft of drafts) {
+    if (!unanswered.has(`${draft.row.id}:${draft.line.paidOnDay}`)) continue;
+    // A sale that came in while the card is being charged does not close the bill yet. The charge pays it if it goes through, and then the sale is for something else.
+    if (!draft.open && draft.line.reason === 'crm_payment') draft.open = true;
+    if (draft.open) held.set(draft, 'charge_unanswered');
+  }
   for (const draft of drafts) {
     const { row, line } = draft;
     if (draft.open && !held.has(draft) && row.otherBilled.some(day => Math.abs(daysApart(day, line.dueOn)) <= matchDays(row.cadence))) held.set(draft, 'other_plan_charged');
@@ -1665,13 +1674,14 @@ function cover(bills: Draft[], pool: Payment[], gymdesk: Payment[], held: Map<Dr
 /**
  * An ordinary payment that paid nothing yet, and that nobody was asked about. Whatever the desk took
  * from the profile, a card was charged for, or a person answered since, somebody saw this one first.
+ * One saved while the card was being charged was not seen.
  * For a membership from GymDesk only what came in after the last bill closed here can be told.
  */
 function isOpenQuestion(payment: Payment, { row, line }: Draft, ledger: Payment[]): boolean {
   if (payment.tiedTo || payment.periodOn || (row.answeredOn && payment.on < row.answeredOn)) return false;
   const closed = row.closedOn.filter(day => day < line.dueOn).sort().pop();
   if (row.source === 'crm' ? !!row.startedOn && payment.on < addDays(row.startedOn, -21) : !closed || payment.on < closed) return false;
-  return ledger.every(other => other.tiedTo !== row.membershipId || paidAt(other) < paidAt(payment));
+  return ledger.every(other => other.tiedTo !== row.membershipId || (other.lookedAt ?? paidAt(other)) < paidAt(payment));
 }
 
 /** Is this register payment for this bill? 'maybe' when it could be for the month before, or paid well ahead. */

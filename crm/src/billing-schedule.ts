@@ -8,7 +8,7 @@
  * Nothing here charges a card or calls the network.
  */
 import { addDays, type Cadence } from './billing.ts';
-import { advanceBillDate, cadenceOf, dateAfterHold, dueDateOf, holdOn, loadHolds, longPriceSql, merchantAccountId, paidDaysAfterMove } from './billing-plan.ts';
+import { advanceBillDate, cadenceOf, dateAfterHold, dueDateOf, holdOn, loadHolds, longPriceSql, merchantAccountId, owedAgainNow, paidDaysAfterMove } from './billing-plan.ts';
 import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { inclusiveDays } from './hold-proration.ts';
@@ -262,6 +262,82 @@ export async function beforeFamilyHoldChange(client: Sql, holdId: string | null 
   );
 }
 
+/** SQL: bill `i` is open because its money went back, and only the desk takes it. A disputed one waits for the answer. */
+const HELD_BACK = `i.reason in ('payment_refunded', 'payment_returned') and i.needs_staff and i.gateway_transaction_id is null
+  and not exists (select 1 from merchant_accounts a where a.tuition_billing_on and a.billing_start_on <= i.bill_date
+    and a.location_id = coalesce((select r.merchant_location_id from merchant_routes r where r.location_id = i.location_id), i.location_id))`;
+
+/**
+ * The months of one schedule that the desk was paid for, whose money all went back, and whose day is
+ * inside a hold with dates. The newest first. Nobody paid them, so the hold covers them like any other month.
+ */
+async function emptyMonths(client: Sql, membershipId: string, scheduleId: string): Promise<Array<{ itemId: string; on: string; shift: boolean }>> {
+  const open = (await client.query(
+    `/* hold-billing */ select i.id::text as id from recurring_billing_items i join imported_billing_schedules s on s.id = i.schedule_id and s.source = 'crm' where i.schedule_id = $1 and ${HELD_BACK}`, [scheduleId],
+  )).rows.map(row => String(row.id));
+  if (!open.length) return [];
+  const holds = (await loadHolds(client, [membershipId])).get(membershipId) || [];
+  return (await owedAgainNow(client, [scheduleId])).filter(bill => open.includes(bill.itemId) && bill.nothingKept && !bill.creditCents).flatMap(bill => {
+    const over = holds.filter(hold => hold.startOn <= bill.dueOn && (!hold.endOn || hold.endOn >= bill.dueOn));
+    return over.length && over.every(hold => hold.endOn) ? [{ itemId: bill.itemId, on: bill.dueOn, shift: over.some(hold => hold.shift) }] : [];
+  }).sort((a, b) => b.on.localeCompare(a.on));
+}
+
+/** This month is not owed on its old day any more: the hold passed it, or moved it. */
+async function dropMonth(client: Sql, itemId: string): Promise<void> {
+  const row = (await client.query(
+    `/* hold-billing */ update recurring_billing_items set status = 'skipped', reason = 'on_hold', needs_staff = false, live_claim = false, retry_on = null, settled_with = '[]'::jsonb, updated_at = now()
+      where id = $1 returning membership_id, bill_date::text as bill_date`, [itemId],
+  )).rows[0];
+  await client.query(`/* hold-billing */ delete from billing_charge_ledger where membership_id = $1 and period_on = $2::date and status = 'failed'`, [row.membership_id, row.bill_date]);
+}
+
+/**
+ * Go back over the empty months right before `due`, as if they had never been closed. Answers the first
+ * day the bill date starts from again. One with a paid month after it, or a day staff picked after
+ * it, cannot be gone back to. A hold that skips months has passed it all the same. When the hold
+ * moves the bill by days, that month stays on the list, and the desk takes it after the hold.
+ */
+async function reopenEmptyMonths(client: Sql, input: { membershipId: string; scheduleId: string; due: string; cadence: Cadence | null; canGoBack: boolean }): Promise<string> {
+  let first = input.due;
+  for (const month of await emptyMonths(client, input.membershipId, input.scheduleId)) {
+    const last = input.canGoBack && input.cadence && advanceBillDate(month.on, input.cadence, dayOf(first)) === first && !(await client.query(
+      `/* hold-billing */ select 1 from recurring_billing_items where schedule_id = $1 and bill_date > $2::date and (status in ('charged', 'settled', 'waived') or needs_staff or live_claim)
+        union all select 1 from imported_billing_schedules where id = $1 and crm_billed_through_on >= $3::date`, [input.scheduleId, month.on, first],
+    )).rows.length;
+    if (!last && month.shift) continue;
+    await dropMonth(client, month.itemId);
+    if (!last) continue;
+    await client.query(`/* hold-billing */ update imported_billing_schedules set crm_billed_through_on = $2::date - 1 where id = $1`, [input.scheduleId, month.on]);
+    first = month.on;
+  }
+  return first;
+}
+
+/**
+ * All the money of a month went back, or a hold was saved, and the hold covers the day of that month:
+ * work the bill date out again. `wait` false is for a refund in progress. It never waits for
+ * somebody who has the schedule or is placing a hold, and then the next look at the desk's bills does this.
+ */
+export async function moveEmptyMonths(client: Sql, scheduleIds: string[], wait: boolean): Promise<void> {
+  const rows = (await client.query(
+    `/* hold-billing */ select distinct s.id::text as id, i.membership_id::text as membership_id from recurring_billing_items i
+       join imported_billing_schedules s on s.id = i.schedule_id and s.membership_id = i.membership_id and s.source = 'crm' and s.schedule_status = 'active'
+      where i.schedule_id = any($1::uuid[]) and ${HELD_BACK}
+        and exists (select 1 from holds h where h.membership_id = i.membership_id and h.start_on <= i.bill_date and h.end_on >= i.bill_date)`,
+    [scheduleIds],
+  )).rows;
+  for (const { id, membership_id: membershipId } of rows) {
+    if (wait) await lockHolds(client, membershipId);
+    else {
+      const free = (await client.query(`/* hold-billing */ select pg_try_advisory_xact_lock(hashtext($1)) as free`, ['membership-hold:' + membershipId])).rows[0].free === true
+        && (await client.query(`/* hold-billing */ select 1 from imported_billing_schedules where id = $1 for update skip locked`, [id])).rows.length > 0;
+      if (!free) continue;
+    }
+    if ((await emptyMonths(client, membershipId, id)).length) await refreshHoldDate(client, membershipId);
+  }
+}
+
 /**
  * Work the bill date out again after a hold was added, changed, ended, or cancelled.
  * Goes back to the date the hold moved, unless something was billed since, and moves it
@@ -296,9 +372,16 @@ export async function refreshHoldDate(client: Sql, membershipId: string): Promis
       anchor = dayOf(addDays(back, 1)) === 1 ? Math.max(dayOf(back), imported) : dayOf(back);
       await setAnchorDay(client, membershipId, anchor);
     }
-    let to = due;
+    const first = await reopenEmptyMonths(client, { membershipId, scheduleId: String(row.id), due, cadence, canGoBack: schedules.length === 1 && !pickedByHand(moved, now) });
+    let from = now;
+    if (first !== due) {
+      // What was chosen or paid for the month after it goes back to that month's own day first.
+      if (due !== now) await moveWithHold(client, { scheduleId: String(row.id), membershipId, from: now, to: due, sameBill: shifted });
+      from = first;
+    }
+    let to = first;
     // A hold that moves the bill by days moves the same payment, so what was chosen for it goes along.
-    let sameBill = !!back && shifted;
+    let sameBill = first === due && !!back && shifted;
     for (let step = 0; cadence && step < 24; step += 1) {
       const hold = holdOn((await loadHolds(client, [membershipId])).get(membershipId)?.filter(item => !item.gymdesk), to);
       if (!hold?.endOn) break;
@@ -308,8 +391,8 @@ export async function refreshHoldDate(client: Sql, membershipId: string): Promis
       sameBill ||= hold.shift;
       to = next;
     }
-    if (to === now) continue;
-    await moveWithHold(client, { scheduleId: String(row.id), membershipId, from: now, to, sameBill });
+    if (to === now && from === now) continue;
+    if (to !== from) await moveWithHold(client, { scheduleId: String(row.id), membershipId, from, to, sameBill });
     await setBillDate(client, { scheduleId: row.id, to });
   }
 }
