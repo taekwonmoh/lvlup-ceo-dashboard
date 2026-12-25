@@ -5,6 +5,7 @@
  * GET  /v1/installment-plans/due                    payments due in the next week or late
  * POST /v1/installment-plans/payments/:id/take      charge the saved card. quote:true only prices it
  * POST /v1/installment-plans/payments/:id/close     paid another way, or not owed. Moves no money
+ * POST /v1/installment-plans/payments/:id/reopen    undo a close
  *
  * The charge number is made here from the plan payment, not sent by the browser, so two open
  * pages cannot charge the same payment twice. A new number is used only after a clear decline.
@@ -20,11 +21,18 @@ import { handleOneOffCharge } from './one-off-charge.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
 import { assertUuid } from './query.ts';
+import { platformRoleOf } from './scope.ts';
 
 export function isPlanPaymentPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'installment-plans') return false;
   if (method === 'GET') return parts.length === 3 && parts[2] === 'due';
-  return method === 'POST' && parts.length === 5 && parts[2] === 'payments' && (parts[4] === 'take' || parts[4] === 'close');
+  return method === 'POST' && parts.length === 5 && parts[2] === 'payments' && ['take', 'close', 'reopen'].includes(parts[4]);
+}
+
+/** Who may charge a plan payment, and so who may say it is not owed. The charge path asks the same. */
+export function canTakePlanPayments(actor: Actor): boolean {
+  const role = platformRoleOf(actor);
+  return role === 'owner' || role === 'school_lead';
 }
 
 /**
@@ -43,7 +51,7 @@ export async function matchPlanPayments(db: Queryable, memberId: string | null =
 }
 
 const PAYMENT_SELECT = `
-  select i.id, i.seq, i.amount_cents, i.status, to_char(i.due_date, 'YYYY-MM-DD') as due_on, p.member_id, p.note,
+  select i.id, i.seq, i.amount_cents, i.status, i.payment_ref, to_char(i.due_date, 'YYYY-MM-DD') as due_on, p.member_id, p.note,
          (select count(*)::int from installment_payments n where n.plan_id = p.id) as payments,
          m.location_id, btrim(concat_ws(' ', m.first_name, m.last_name)) as member_name
     from installment_payments i
@@ -59,6 +67,8 @@ async function chargeKey(db: Queryable, id: string): Promise<string> {
   )).rows[0];
   return `plan:${id}:${Number(failed.n) + 1}`;
 }
+
+const notOwedIsForLeads = () => new CrmError(403, 'forbidden', 'Only an owner or a school lead can say a plan payment is not owed, or undo it.');
 
 export async function handlePlanPayments(input: {
   method: string;
@@ -101,6 +111,21 @@ export async function handlePlanPayments(input: {
   const memberId = String(payment.member_id);
   await matchPlanPayments(db, memberId);
   payment = await load();
+
+  if (input.parts[4] === 'reopen') {
+    if (payment.payment_ref) throw new CrmError(409, 'already_paid', 'A payment was taken for this, so it stays paid.');
+    if (payment.status === 'scheduled') throw new CrmError(409, 'already_open', 'This plan payment is already open.');
+    if (payment.status === 'skipped' && !canTakePlanPayments(actor)) throw notOwedIsForLeads();
+    const opened = await db.query(
+      `with opened as (update installment_payments set status = 'scheduled', paid_on = null where id = $1 and status = $2 and payment_ref is null returning id)
+       insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
+       select $3, 'plan_payment_reopened', 'installment_payment', id, $4, jsonb_build_object('was', $2::text, 'amountCents', $5::int) from opened`,
+      [id, payment.status, String(actor.email || ''), String(payment.location_id), Number(payment.amount_cents)],
+    );
+    if (!opened.rowCount) throw new CrmError(409, 'changed', 'Someone else just changed this plan payment. Reload the page.');
+    return { status: 200, body: { reopened: true } };
+  }
+
   if (payment.status !== 'scheduled') {
     throw new CrmError(409, 'already_closed', payment.status === 'paid' ? 'This plan payment is already paid. Nothing was charged.' : 'This plan payment was marked as not owed. Nothing was charged.');
   }
@@ -108,6 +133,7 @@ export async function handlePlanPayments(input: {
   if (input.parts[4] === 'close') {
     const status = body.outcome === 'paid' ? 'paid' : body.outcome === 'not_owed' ? 'skipped' : null;
     if (!status) throw new CrmError(400, 'bad_outcome', 'Choose if it was paid another way or is not owed.');
+    if (status === 'skipped' && !canTakePlanPayments(actor)) throw notOwedIsForLeads();
     const open = await db.query(
       `select 1 from billing_gateway_claims where idempotency_key like $1 and (status = 'pending' or staff_reason = 'unconfirmed') limit 1`, [`plan:${id}:%`]);
     if (open.rowCount) throw new CrmError(409, 'charge_unconfirmed', 'Authorize.net has not confirmed a charge for this payment. Look it up under Charges to check first.');

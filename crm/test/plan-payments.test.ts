@@ -71,10 +71,39 @@ test('due payments are listed, and one paid another way is closed without money 
   assert.equal((await pool.query(`select actor_email from audit_log where action = 'plan_payment_closed'`)).rows[0].actor_email, 'manager@example.test');
 });
 
+test('only an owner or a lead can say a payment is not owed, and a close can be undone until a payment is taken', async () => {
+  const card = await saveCard(FAMILY, 'waunakee', '1');
+  const [first, second] = await makePlan();
+  const act = (who: string, id: string, what: string, body: object = {}) => call(who, 'POST', `/v1/installment-plans/payments/${id}/${what}`, body, { env });
+  const status = async (id: string) => (await pool.query('select status from installment_payments where id = $1', [id])).rows[0].status;
+  assert.equal((await act(desk, first.id, 'close', { outcome: 'not_owed' })).status, 403);
+  assert.equal(await status(first.id), 'scheduled');
+  assert.equal((await act(owner, first.id, 'reopen')).body.error.code, 'already_open');
+  assert.equal((await act(manager, first.id, 'close', { outcome: 'not_owed' })).status, 200);
+  assert.equal((await plans())[0].payments[0].closedByHand, true);
+  assert.equal((await act(desk, first.id, 'reopen')).status, 403);
+  assert.equal((await act(manager, first.id, 'reopen')).status, 200);
+  assert.equal(await status(first.id), 'scheduled');
+  // The front desk takes cash and checks, so it may mark one as paid, and undo that.
+  assert.equal((await act(desk, first.id, 'close', { outcome: 'paid' })).status, 200);
+  assert.equal((await act(desk, first.id, 'reopen')).status, 200);
+  assert.deepEqual((await plans())[0].payments.map((row: any) => [row.status, row.paidOn, row.closedByHand])[0], ['scheduled', null, false]);
+  const log = (await pool.query(`select actor_email, detail from audit_log where action = 'plan_payment_reopened' order by at`)).rows;
+  assert.deepEqual(log.map(row => [row.actor_email, row.detail.was, row.detail.amountCents]), [['manager@example.test', 'skipped', 10000], ['desk@example.test', 'paid', 10000]]);
+  // One that was charged stays paid.
+  const expectedTotalCents = (await take(owner, second.id, card, { quote: true })).body.priced.totalCents;
+  assert.equal((await take(owner, second.id, card, { expectedTotalCents })).status, 200);
+  assert.equal((await act(owner, second.id, 'reopen')).body.error.code, 'already_paid');
+  assert.equal(await status(second.id), 'paid');
+  assert.equal((await plans())[0].payments[1].closedByHand, false);
+});
+
 test('the front desk may not take a plan payment, and another school may not see it', async () => {
   const card = await saveCard(FAMILY, 'waunakee', '1');
   const [first] = await makePlan();
   assert.equal((await take(desk, first.id, card, { quote: true })).status, 403);
+  const seen = (who: string) => call(who, 'GET', `/v1/installment-plans?memberId=${MEMBER}`, undefined, { env });
+  assert.deepEqual([(await seen(desk)).body.canTake, (await seen(manager)).body.canTake], [false, true]);
   await pool.query(`update members set location_id = 'verona' where id = $1`, [MEMBER]);
   try { assert.equal((await take(manager, first.id, card, { quote: true })).status, 404); }
   finally { await pool.query(`update members set location_id = 'waunakee' where id = $1`, [MEMBER]); }

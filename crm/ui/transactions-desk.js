@@ -6,7 +6,8 @@
 (function (root) {
   var PAGE = 50;
   var filters = { from: '', to: '', method: '', type: '', q: '', offset: 0 };
-  var list = null; // { key, state: 'loading' | 'ready' | 'error', body, message }
+  var list = null; // { key, at, state: 'loading' | 'ready' | 'error', busy, body, message }
+  var pageShown = false;
   var refund = null; // { row, key, step: 'edit' | 'confirm' | 'done' | 'unclear', amount, reason, message, busy }
   var controls = null; // { key, state, body, message }
   var savingControls = false;
@@ -45,12 +46,16 @@
     params.set('limit', String(PAGE));
     params.set('offset', String(filters.offset));
     var key = signedIn(ctx) + '|' + params.toString();
-    if (list && list.key === key) return;
-    var mine = { key: key, state: 'loading', body: null, message: '' };
+    var same = list && list.key === key;
+    // Someone may have been charged since, so a list over a minute old is read again.
+    if (same && Date.now() - list.at < 60000) return;
+    var rows = same ? list.body : null;
+    var mine = { key: key, at: Date.now(), state: rows ? 'ready' : 'loading', busy: true, body: rows, message: '' };
     list = mine;
     ctx.api('/v1/billing/transactions?' + params.toString()).then(function (res) {
       if (list !== mine) return;
       var ok = res && res.ok && res.body && Array.isArray(res.body.transactions);
+      mine.busy = false;
       mine.state = ok ? 'ready' : 'error';
       mine.body = ok ? res.body : null;
       mine.message = ok ? '' : messageOf(res, 'The payments did not load.');
@@ -100,8 +105,14 @@
       '<button type="button" class="textbtn" data-act="tx-live-clear">Clear</button></div></div>';
   }
 
+  /** The rows stay on screen while they are read again. */
+  function readAgain() {
+    if (list) list.at = 0;
+  }
+
   function page(ctx) {
     var esc = ctx.esc;
+    pageShown = true;
     load(ctx);
     var body = list.body;
     var html = '<h1>Transactions</h1><p class="lede">Every payment and refund, from this CRM and from GymDesk.</p>' + filterHtml(ctx);
@@ -110,7 +121,7 @@
     var rows = body.transactions;
     var totals = body.totals;
     html += '<div class="tx-summary"><span class="meta">' + esc(body.count.toLocaleString('en-US')) + (body.count === 1 ? ' entry' : ' entries') +
-      (totals ? ' · Paid ' + esc(ctx.money(totals.paidCents)) + ' · Given back ' + esc(ctx.money(totals.returnedCents)) : '') + '</span>' +
+      (totals ? ' · Paid ' + esc(ctx.money(totals.paidCents)) + ' · Given back ' + esc(ctx.money(totals.returnedCents)) : '') + (list.busy ? ' · Checking for new payments' : '') + '</span>' +
       (totals ? '<div class="tx-sum-total"><span class="meta">Kept</span><strong class="tabular">' + esc(ctx.money(totals.netCents)) + '</strong></div>' : '') + '</div>';
     if (body.canExport && body.count) html += '<button type="button" class="textbtn" data-act="tx-live-csv">Download these as a spreadsheet</button>';
     html += rows.length ? rows.map(function (row, index) { return rowHtml(ctx, row, index, 'list'); }).join('') : '<p class="quiet">No payments match.</p>';
@@ -131,7 +142,11 @@
       (memberRows.length > 12 ? '<p class="meta">Older payments are in Billing, under Transactions.</p>' : '');
   }
 
+  /** Drawn on every staff page, after the page itself. */
   function dialog(ctx) {
+    // A charge may be taken on another page, so the list is read again on the way back.
+    if (!pageShown) readAgain();
+    pageShown = false;
     if (!refund || !signedIn(ctx)) return '';
     var esc = ctx.esc;
     var row = refund.row;
@@ -191,24 +206,30 @@
     }).then(function (res) {
       mine.busy = false;
       var body = (res && res.body) || {};
+      var code = body.error && body.error.code;
+      var refused = res && res.status >= 400 && res.status < 500;
       if (res && res.ok && body.refunded === true) {
         mine.step = 'done';
         mine.message = doneText(ctx, body);
-      } else if (res && res.status >= 400 && res.status < 500) {
+      } else if (refused && (!mine.unsure || code === 'refund_refused' || code === 'request_reused')) {
         // A clear no. The next try is a new request.
+        mine.unsure = false;
         mine.step = 'edit';
         mine.key = newKey();
         mine.message = messageOf(res, 'Nothing was refunded.');
-      } else if (res && res.status === 502 && body.error && body.error.code === 'refund_unconfirmed') {
+      } else if (res && res.status === 502 && code === 'refund_unconfirmed') {
         mine.step = 'unclear';
         mine.message = body.error.message;
       } else {
         // The same request number is sent again, so pressing the button twice cannot refund twice.
         mine.unsure = true;
-        mine.message = 'The connection dropped, so it may or may not have gone through. Press the button again to find out. It will not refund twice.';
+        // Being signed out, or refused for another reason, says nothing about the first try.
+        mine.message = refused
+          ? messageOf(res, 'That did not work.') + ' The first try may still have gone through. Press the button again to find out. It will not refund twice.'
+          : 'The connection dropped, so it may or may not have gone through. Press the button again to find out. It will not refund twice.';
       }
       if (mine.step !== 'edit') {
-        list = null;
+        readAgain();
         if (ctx.memberChanged && mine.row.memberId) ctx.memberChanged(mine.row.memberId);
       }
       ctx.render();
@@ -282,7 +303,7 @@
       savingControls = false;
       if (res && res.ok && res.body) {
         controls.body = res.body;
-        list = null;
+        readAgain();
         ctx.toast('ok', 'Saved.');
       } else ctx.toast('bad', messageOf(res, 'That was not saved. Try again.'));
       ctx.render();
@@ -300,6 +321,7 @@
       });
       if (filters.from && filters.to && filters.to < filters.from) { ctx.toast('bad', 'The last date is before the first date.'); return true; }
       filters.offset = 0;
+      readAgain();
       ctx.render();
       return true;
     }
