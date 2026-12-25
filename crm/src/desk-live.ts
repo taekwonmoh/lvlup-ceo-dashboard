@@ -5,6 +5,7 @@
  */
 import { ATTENDANCE_VISITS } from './attendance-days.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { addSums, collectedOf, GYMDESK_PAYMENT_ROWS, GYMDESK_SHOP_ROWS, LEDGER_ROWS, MONEY_SUMS, NO_MONEY, readSums, type MoneySums } from './collected-revenue.ts';
 import { canSeeRevenue } from './desk-vitals.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
@@ -18,8 +19,6 @@ import { wantingReceipts } from './tuition-receipts.ts';
 import { familyHoldsNowSql } from './family-hold-now.ts';
 import { canSeeStatements } from './family-scope.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
-import { orderRevenueSql, shopRowCountsSql } from './gymdesk-orders.ts';
-import { importedCentsSql, importedInLedgerSql, importedPaidSql } from './payments-ledger.ts';
 import { maySetPrice, membershipLifecycleEnabled, type MembershipLifecycleEnv } from './membership-lifecycle.ts';
 import type { SqlPool } from './query.ts';
 import type { RefundEnv } from './refund-access.ts';
@@ -28,26 +27,6 @@ import { BILLED_FIRST } from './store.ts';
 import { listTransactions } from './transactions.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const PAID_ONLY = `lower(coalesce(status, '')) = 'paid'`;
-// Vital Stats Revenue is what was really paid, before tax and the card fee. For
-// imported_payments that comes from total_cents, because amount_cents there is the
-// list price before discounts. The shop export's amount_cents is already the sale.
-// Paid imported_payments stay in: memberships, bookings/events, casual/misc.
-// Skipped invoices, referral rewards, unpaid, canceled, fully refunded, declined,
-// void, pending, scheduled, and overdue rows stay out (status is not paid, or
-// kind names a skip / referral). Shop-kind payment rows stay out here because
-// the same sale is counted from imported_pro_shop_sales, or from the full order that
-// replaced it.
-const PAYMENT_REVENUE = `${importedPaidSql('imported_payments')}
-        and lower(coalesce(kind, '')) not like '%referral%'
-        and lower(coalesce(kind, '')) not like '%skip%'
-        and lower(coalesce(kind, '')) not in ('retail', 'proshop', 'pro shop', 'pro_shop', 'shop')`;
-
-/** GymDesk shop sales, each one once, at what was paid before tax and the card fee. */
-const SHOP_SALES = `
-  select s.location_id, s.sold_on, s.amount_cents, s.status from imported_pro_shop_sales s where ${shopRowCountsSql('s')}
-  union all
-  select o.location_id, o.sold_on, ${importedCentsSql('o')}, 'paid' from imported_shop_orders o where ${importedPaidSql('o')} and ${orderRevenueSql('o')}`;
 
 export function isDeskLivePath(method: string, parts: string[]): boolean {
   if (method !== 'GET' || parts[0] !== 'v1') return false;
@@ -170,36 +149,30 @@ export function attritionPct(cancels: number, activeStudents: number): number {
   return base > 0 ? Math.round((cancels / base) * 1000) / 10 : 0;
 }
 
-async function revenueCents(pool: SqlPool, scope: string[] | null, start: string, end: string, asOf: string): Promise<number> {
-  const imported = await safeQuery(
+/**
+ * Revenue and what families paid, month by month, from the same rows as the HQ summary
+ * (src/collected-revenue.ts). `end` is not included and nothing after asOf counts.
+ */
+async function moneyByMonth(pool: SqlPool, scope: string[] | null, start: string, end: string, asOf: string): Promise<Map<string, MoneySums>> {
+  const params = [scope, start, end, asOf];
+  // One pass over each source. A source with no table yet counts as nothing.
+  const sources = [GYMDESK_PAYMENT_ROWS, GYMDESK_SHOP_ROWS, LEDGER_ROWS].map(rows => safeQuery(
     pool,
-    `select coalesce(sum(${importedCentsSql('imported_payments')}), 0)::bigint as cents
-       from imported_payments
+    `select to_char(on_day, 'YYYY-MM') as month, ${MONEY_SUMS}
+       from (${rows}) money
       where ($1::text[] is null or location_id = any ($1::text[]))
-        and paid_on >= $2::date and paid_on < $3::date
-        and paid_on <= $4::date
-        and ${PAYMENT_REVENUE}
-        and not ${importedInLedgerSql('imported_payments')}`,
-    [scope, start, end, asOf],
-  );
-  // GymDesk pro shop sales are a separate export from payment history. A full order
-  // stands for the older rows it replaced.
+        and on_day >= $2::date and on_day < $3::date
+        and on_day <= $4::date
+      group by 1`,
+    params,
+  ));
+  // Live CRM charges stay in. They are native collections, not a mirror of imported_payments,
+  // and shadow invoices are excluded. An invoice has no tax or card fee, so all of it is revenue.
   // Native pro_shop_orders stay out: they are preview rows with charged=false.
-  const shop = await safeQuery(
+  sources.push(safeQuery(
     pool,
-    `select coalesce(sum(amount_cents), 0)::bigint as cents
-       from (${SHOP_SALES}) shop_sales
-      where ($1::text[] is null or location_id = any ($1::text[]))
-        and sold_on >= $2::date and sold_on < $3::date
-        and sold_on <= $4::date
-        and ${PAID_ONLY}`,
-    [scope, start, end, asOf],
-  );
-  // Live CRM charges stay in. They are native collections, not a mirror of
-  // imported_payments, and shadow invoices are already excluded.
-  const live = await safeQuery(
-    pool,
-    `select coalesce(sum(c.amount_cents), 0)::bigint as cents
+    `select to_char((c.created_at at time zone 'America/Chicago'), 'YYYY-MM') as month,
+            coalesce(sum(c.amount_cents), 0)::bigint as cents
        from charges c
        join invoices i on i.id = c.invoice_id
       where c.status = 'approved'
@@ -207,22 +180,16 @@ async function revenueCents(pool: SqlPool, scope: string[] | null, start: string
         and ($1::text[] is null or i.location_id = any ($1::text[]))
         and (c.created_at at time zone 'America/Chicago')::date >= $2::date
         and (c.created_at at time zone 'America/Chicago')::date < $3::date
-        and (c.created_at at time zone 'America/Chicago')::date <= $4::date`,
-    [scope, start, end, asOf],
-  );
-  // Payments the CRM took: cash, checks, and card charges. Refund rows are negative.
-  // Same base as above, before tax and fees.
-  const manual = await safeQuery(
-    pool,
-    `select coalesce(sum(amount_cents), 0)::bigint as cents
-       from manual_payments
-      where ($1::text[] is null or location_id = any ($1::text[]))
-        and paid_on >= $2::date and paid_on < $3::date
-        and paid_on <= $4::date
-        and ${PAID_ONLY}`,
-    [scope, start, end, asOf],
-  );
-  return num(imported[0]?.cents) + num(shop[0]?.cents) + num(live[0]?.cents) + num(manual[0]?.cents);
+        and (c.created_at at time zone 'America/Chicago')::date <= $4::date
+      group by 1`,
+    params,
+  ));
+  const months = new Map<string, MoneySums>();
+  for (const row of (await Promise.all(sources)).flat()) {
+    const month = String(row.month);
+    months.set(month, addSums(months.get(month) || NO_MONEY, readSums(row)));
+  }
+  return months;
 }
 
 async function headcount(pool: SqlPool, scope: string[] | null): Promise<number> {
@@ -252,10 +219,13 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   const showRevenue = canSeeRevenue(actor);
   const showBilling = !actor.access || actor.access.billing === true;
   const weekStart = asOf;
+  const months = monthKeys(asOf, 12);
+  const trendStart = months[0] + '-01';
+  const trendEnd = window.nextStart;
 
   const [
     members,
-    revenue,
+    money,
     classesToday,
     attendanceToday,
     recentCheckins,
@@ -266,7 +236,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     failedPayments,
   ] = await Promise.all([
     headcount(pool, scope),
-    showRevenue ? revenueCents(pool, scope, window.start, window.nextStart, asOf) : Promise.resolve(null),
+    showRevenue ? moneyByMonth(pool, scope, trendStart, window.nextStart, asOf) : Promise.resolve(null),
     countWhere(
       pool,
       `select count(*)::int as n from class_sessions
@@ -333,66 +303,6 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       : undefined,
   ]);
 
-  const months = monthKeys(asOf, 12);
-  const trendStart = months[0] + '-01';
-  const trendEnd = window.nextStart;
-  const revenueByMonth = showRevenue
-    ? await safeQuery(
-      pool,
-      `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(${importedCentsSql('imported_payments')}), 0)::bigint as cents
-         from imported_payments
-        where ($1::text[] is null or location_id = any ($1::text[]))
-          and paid_on >= $2::date and paid_on < $3::date
-          and paid_on <= $4::date
-          and ${PAYMENT_REVENUE}
-        and not ${importedInLedgerSql('imported_payments')}
-        group by 1`,
-      [scope, trendStart, trendEnd, asOf],
-    )
-    : [];
-  const shopByMonth = showRevenue
-    ? await safeQuery(
-      pool,
-      `select to_char(sold_on, 'YYYY-MM') as month, coalesce(sum(amount_cents), 0)::bigint as cents
-         from (${SHOP_SALES}) shop_sales
-        where ($1::text[] is null or location_id = any ($1::text[]))
-          and sold_on >= $2::date and sold_on < $3::date
-          and sold_on <= $4::date
-          and ${PAID_ONLY}
-        group by 1`,
-      [scope, trendStart, trendEnd, asOf],
-    )
-    : [];
-  const ledgerByMonth = showRevenue
-    ? await safeQuery(
-      pool,
-      `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(amount_cents), 0)::bigint as cents
-         from manual_payments
-        where ($1::text[] is null or location_id = any ($1::text[]))
-          and paid_on >= $2::date and paid_on < $3::date
-          and paid_on <= $4::date
-          and ${PAID_ONLY}
-        group by 1`,
-      [scope, trendStart, trendEnd, asOf],
-    )
-    : [];
-  const liveByMonth = showRevenue
-    ? await safeQuery(
-      pool,
-      `select to_char((c.created_at at time zone 'America/Chicago'), 'YYYY-MM') as month,
-              coalesce(sum(c.amount_cents), 0)::bigint as cents
-         from charges c
-         join invoices i on i.id = c.invoice_id
-        where c.status = 'approved'
-          and i.shadow = false
-          and ($1::text[] is null or i.location_id = any ($1::text[]))
-          and (c.created_at at time zone 'America/Chicago')::date >= $2::date
-          and (c.created_at at time zone 'America/Chicago')::date < $3::date
-          and (c.created_at at time zone 'America/Chicago')::date <= $4::date
-        group by 1`,
-      [scope, trendStart, trendEnd, asOf],
-    )
-    : [];
   const enrolledByMonth = await safeQuery(
     pool,
     `select to_char(ms.started_on, 'YYYY-MM') as month, count(distinct mm.member_id)::int as n
@@ -484,11 +394,6 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     [scope, trendStart, trendEnd, asOf],
   );
 
-  const revenueMap = new Map<string, number>();
-  for (const row of revenueByMonth) revenueMap.set(String(row.month), num(row.cents));
-  for (const row of shopByMonth) revenueMap.set(String(row.month), (revenueMap.get(String(row.month)) || 0) + num(row.cents));
-  for (const row of ledgerByMonth) revenueMap.set(String(row.month), (revenueMap.get(String(row.month)) || 0) + num(row.cents));
-  for (const row of liveByMonth) revenueMap.set(String(row.month), (revenueMap.get(String(row.month)) || 0) + num(row.cents));
   const enrolledMap = new Map<string, number>();
   addMaps(enrolledMap, enrolledByMonth);
   const canceledMap = new Map<string, number>();
@@ -504,6 +409,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   addMaps(leadsMap, leadsLiveByMonth);
   addMaps(leadsMap, leadsImportedByMonth);
 
+  const thisMonth = money?.get(months[months.length - 1]) || NO_MONEY;
   const activeSeries = reconstructActiveMonths(members, months, enrolledMap, canceledMap);
   const series = months.map((key, index) => {
     const newEnrollments = enrolledMap.get(key) || 0;
@@ -515,7 +421,8 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       key,
       label: key.slice(5),
       activeStudents,
-      revenueCents: revenueMap.get(key) || 0,
+      revenueCents: money?.get(key)?.cents || 0,
+      collected: money && collectedOf(money.get(key) || NO_MONEY),
       newEnrollments,
       cancels,
       trials,
@@ -546,7 +453,9 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       live: true,
       asOf,
       month: window.start.slice(0, 7),
-      revenueCents: revenue,
+      revenueCents: money && thisMonth.cents,
+      /** What families paid, after refunds: revenue, sales tax, and card fees. Null for a login without Revenue. */
+      collected: money && collectedOf(thisMonth),
       headcount: members,
       classesToday,
       attendanceToday,

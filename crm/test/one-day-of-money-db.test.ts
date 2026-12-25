@@ -143,9 +143,13 @@ test('every revenue number is the same, before tax and card fees', async () => {
   assert.deepEqual([collected.cents, collected.todayCents, salesTax.cents, cardFees.cents, billing.months.at(-1).collectedCents], [REVENUE, REVENUE, TAX, FEES, REVENUE]);
   const today = await read(`/v1/desk/today?asOf=${TODAY}`);
   assert.deepEqual([today.revenueCents, today.months.at(-1).revenueCents], [REVENUE, REVENUE]);
+  // The Total collected line is what Transactions says the families paid.
+  const book = (await read('/v1/billing/transactions?' + day)).totals;
+  assert.deepEqual(today.collected, { taxCents: TAX, feeCents: FEES, totalCents: book.netCents, refundedCents: book.returnedCents });
   assert.equal((await read('/v1/desk/vitals', { CRM_VITALS_ENABLED: '1' })).revenueCents, REVENUE);
-  const { totalCents, byCategory } = (await read(`/v1/hq/summary?asOf=${TODAY}`)).revenue.lvlup;
+  const { totalCents, byCategory, collected: hqCollected } = (await read(`/v1/hq/summary?asOf=${TODAY}`)).revenue.lvlup;
   assert.deepEqual([totalCents, byCategory.tuition, byCategory.merchandise, byCategory.private_lessons], [REVENUE, 10000, 4000, 5000]);
+  assert.deepEqual(hqCollected, today.collected);
   const tax = (await read('/v1/accounting/sales-tax-report?' + day)).totals;
   assert.deepEqual([tax.grossSalesCents, tax.taxableSalesCents, tax.taxCollectedCents, tax.paymentCount], [REVENUE, 4000, TAX, 4]);
 });

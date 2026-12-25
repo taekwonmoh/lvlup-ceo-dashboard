@@ -3,14 +3,14 @@
  *
  * Revenue is the same total the HQ summary uses: non-shadow invoices in open or
  * paid status, plus payments collected (src/collected-revenue.ts), America/Chicago
- * month, before sales tax and card fees. Headcount is distinct members on an active or past-due
+ * month, before sales tax and card fees. `collected` has what families paid. Headcount is distinct members on an active or past-due
  * membership. Pending bills are not added on top of an open invoice.
  *
  * CRM_VITALS_ENABLED defaults off. While off, the route returns enabled:false
  * and the desk keeps its sample chart. Nothing here charges.
  */
 import { assertStaff, platformRoleOf, type Actor } from './auth.ts';
-import { collectedRevenue } from './collected-revenue.ts';
+import { addSums, collectedOf, collectedRevenue, readSums, type MoneySums } from './collected-revenue.ts';
 import { CrmError } from './errors.ts';
 import { chicagoToday } from './dates.ts';
 import type { SqlPool } from './query.ts';
@@ -43,7 +43,7 @@ function schoolScope(actor: Actor): string[] | null {
   return actor.locationIds;
 }
 
-async function revenueCents(pool: SqlPool, scope: string[] | null, start: string, end: string): Promise<number> {
+async function monthMoney(pool: SqlPool, scope: string[] | null, start: string, end: string): Promise<MoneySums> {
   const r = await pool.query(
     `select coalesce(sum(il.amount_cents), 0)::bigint as cents
        from invoice_lines il
@@ -56,7 +56,7 @@ async function revenueCents(pool: SqlPool, scope: string[] | null, start: string
     [scope, start, end],
   );
   const collected = await collectedRevenue(pool, scope, start, end);
-  return collected.reduce((sum, row) => sum + row.cents, Number(r.rows[0]?.cents) || 0);
+  return collected.reduce(addSums, readSums({ cents: r.rows[0]?.cents }));
 }
 
 async function headcount(pool: SqlPool, scope: string[] | null): Promise<number> {
@@ -82,8 +82,8 @@ export async function deskVitals(pool: SqlPool, actor: Actor | null, env: Vitals
   const scope = schoolScope(actor);
   const showRevenue = canSeeRevenue(actor);
   const [current, prior, members] = await Promise.all([
-    showRevenue ? revenueCents(pool, scope, window.start, window.nextStart) : Promise.resolve(null),
-    showRevenue ? revenueCents(pool, scope, window.priorStart, window.start) : Promise.resolve(null),
+    showRevenue ? monthMoney(pool, scope, window.start, window.nextStart) : Promise.resolve(null),
+    showRevenue ? monthMoney(pool, scope, window.priorStart, window.start) : Promise.resolve(null),
     headcount(pool, scope),
   ]);
   return {
@@ -92,8 +92,9 @@ export async function deskVitals(pool: SqlPool, actor: Actor | null, env: Vitals
       enabled: true,
       source: 'crm',
       month: window.start.slice(0, 7),
-      revenueCents: current,
-      priorRevenueCents: prior,
+      revenueCents: current && current.cents,
+      priorRevenueCents: prior && prior.cents,
+      collected: current && collectedOf(current),
       headcount: members,
       charges: false,
     },

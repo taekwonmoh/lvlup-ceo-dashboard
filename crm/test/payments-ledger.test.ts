@@ -556,14 +556,14 @@ test('Billing, desk home, Vital Stats, and the HQ summary each show $20.00, once
   assert.equal(billing.body.months.at(-1).collectedCents, 2000);
 
   const home = await call(owner, 'GET', `/v1/desk/today?asOf=${TODAY}`);
-  const text = JSON.stringify(home.body);
-  assert.match(text, /"revenueCents":2000/);
-  assert.doesNotMatch(text, /2110|4110/);
+  const collected = { taxCents: 110, feeCents: 0, totalCents: 2110, refundedCents: 0 };
+  assert.deepEqual([home.body.revenueCents, home.body.collected], [2000, collected]);
+  assert.deepEqual([home.body.months.at(-1).revenueCents, home.body.months.at(-1).collected], [2000, collected]);
 
   const vitals = await call(owner, 'GET', '/v1/desk/vitals', undefined, { env: { CRM_VITALS_ENABLED: '1' } });
-  assert.equal(vitals.body.revenueCents, 2000);
+  assert.deepEqual([vitals.body.revenueCents, vitals.body.collected], [2000, collected]);
   const hq = await call(owner, 'GET', `/v1/hq/summary?asOf=${TODAY}`);
-  assert.deepEqual([hq.body.revenue.lvlup.totalCents, hq.body.revenue.lvlup.byCategory.merchandise], [2000, 2000]);
+  assert.deepEqual([hq.body.revenue.lvlup.totalCents, hq.body.revenue.lvlup.byCategory.merchandise, hq.body.revenue.lvlup.collected], [2000, 2000, collected]);
 });
 
 test('the sales tax report and the accountant file show the price and the tax apart', async () => {
