@@ -105,10 +105,16 @@ test('every page shows the same month, and Transactions comes to the same total'
   // A charge that is in the ledger and in GymDesk's list counts once.
   await ledger({ amount_cents: 6000, fee_cents: 180, kind: 'tuition', method: 'card', method_label: 'Visa', gateway_trans_id: '7001' });
   await gymdesk({ amount_cents: 6000, total_cents: 6180, fee_cents: 180, gateway_txn_ref: '7001' });
+  // Not money on either page, paid or given back.
+  await gymdesk({ kind: 'Referral credit', amount_cents: 2500, total_cents: 2500 });
+  await gymdesk({ kind: 'Skipped invoice', amount_cents: 5000, total_cents: 5000 });
+  await gymdesk({ kind: 'referral', amount_cents: 2500, total_cents: 2500, refunded_cents: 2500, status: 'refunded' });
   const shown = await everywhere();
   assert.deepEqual(shown, money(10000 + 2413 + 9900 + 2000 + 2000 + 6000, 132 + 110 + 110, 300 + 76 + 297 + 60 + 180, 6150));
-  const { totals } = (await call(owner, 'GET', '/v1/billing/transactions?from=2026-11-01&to=2026-11-28')).body;
+  const { totals, count, transactions } = (await call(owner, 'GET', '/v1/billing/transactions?from=2026-11-01&to=2026-11-28')).body;
   assert.deepEqual([totals.netCents, totals.returnedCents], [shown.totalCents, shown.refundedCents]);
+  // The rewards are still listed.
+  assert.deepEqual([count, transactions.filter((row: any) => /referral|skip/i.test(row.kind)).length], [10, 3]);
 });
 
 test('a refund or a void made here comes off both numbers on the day it happened', async () => {

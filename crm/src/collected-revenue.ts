@@ -8,7 +8,7 @@
  */
 import { paymentTaxCategory } from './accounting-export.ts';
 import { orderRevenueSql, shopRowCountsSql } from './gymdesk-orders.ts';
-import { importedInLedgerSql, importedPaidOrBackSql, importedPartsSql, importedPriceSql, importedTotalSql } from './payments-ledger.ts';
+import { importedInLedgerSql, importedPaidOrBackSql, importedPartsSql, importedPriceSql, importedTotalSql, notMoneySql } from './payments-ledger.ts';
 import type { SqlPool } from './query.ts';
 
 /** What sits between Revenue and what families paid. Revenue + taxCents + feeCents = totalCents, to the cent. */
@@ -60,8 +60,7 @@ export function collectedOf(sums: MoneySums): Collected {
 export const GYMDESK_PAYMENT_ROWS = `select ip.location_id, ip.paid_on as on_day, coalesce(ip.kind, '') as kind, ${importedPartsSql('ip')}
      from imported_payments ip
     where ${importedPaidOrBackSql('ip')}
-      and lower(coalesce(ip.kind, '')) not like '%referral%'
-      and lower(coalesce(ip.kind, '')) not like '%skip%'
+      and not ${notMoneySql('ip.kind')}
       and lower(coalesce(ip.kind, '')) not in ('retail', 'proshop', 'pro shop', 'pro_shop', 'shop')
       and not ${importedInLedgerSql('ip')}`;
 

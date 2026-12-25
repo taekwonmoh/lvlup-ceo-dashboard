@@ -106,6 +106,14 @@ test('search sends the filters, and paging moves by fifty', async () => {
   const back = await page.show('page');
   assert.match(back, /Given back<\/span><strong class="tabular">\$10\.00/);
   assert.doesNotMatch(back, /Total collected|Paid \$/);
+  // A list of only payments does not have the refunds in it, so it cannot say Total collected.
+  page.fields['tx-type'].value = 'payment';
+  await page.press('tx-live-filter');
+  const paid = await page.show('page');
+  assert.match(page.calls.at(-1)!.path, /type=payment/);
+  assert.match(paid, /<span class="meta">Paid<\/span><strong class="tabular">\$50\.00/);
+  assert.match(paid, /Refunds are not taken off here\./);
+  assert.doesNotMatch(paid, /Refunds taken off|after refunds|\$40\.00|\$10\.00|Total collected<\/span>/);
   await page.press('tx-live-page', { 'data-offset': '50' });
   await page.show('page');
   assert.match(page.calls.at(-1)!.path, /offset=50$/);

@@ -277,12 +277,14 @@
     if (list.state === 'error') return html + '<p class="note" role="alert">' + esc(list.message) + ' <button type="button" class="textbtn" data-act="tx-live-reload">Try again</button></p>';
     var rows = body.transactions;
     var totals = body.totals;
-    // A list of only what went back has no total collected to show.
-    var onlyBack = filters.type === 'returned';
+    // Total collected needs the payments and the refunds, so only the list of everything has one.
+    var only = { payment: ['Paid', 'paidCents'], returned: ['Given back', 'returnedCents'] }[filters.type];
+    var sum = only || ['Total collected', 'netCents'];
     html += '<div class="tx-summary"><span class="meta">' + esc(body.count.toLocaleString('en-US')) + (body.count === 1 ? ' entry' : ' entries') +
-      (totals && !onlyBack ? ' · Paid ' + esc(ctx.money(totals.paidCents)) + ' · Refunds taken off ' + esc(ctx.money(totals.returnedCents)) : '') + (list.busy ? ' · Checking for new payments' : '') + '</span>' +
-      (totals ? '<div class="tx-sum-total"><span class="meta">' + (onlyBack ? 'Given back' : 'Total collected') + '</span><strong class="tabular">' + esc(ctx.money(onlyBack ? totals.returnedCents : totals.netCents)) + '</strong></div>' : '') + '</div>';
-    if (totals && !onlyBack) html += '<p class="meta">Total collected is what families paid in this list, with sales tax and card fees, after refunds. Revenue on Today is before tax and fees.</p>';
+      (totals && !only ? ' · Paid ' + esc(ctx.money(totals.paidCents)) + ' · Refunds taken off ' + esc(ctx.money(totals.returnedCents)) : '') + (list.busy ? ' · Checking for new payments' : '') + '</span>' +
+      (totals ? '<div class="tx-sum-total"><span class="meta">' + sum[0] + '</span><strong class="tabular">' + esc(ctx.money(totals[sum[1]])) + '</strong></div>' : '') + '</div>';
+    if (totals && !only) html += '<p class="meta">Total collected is what families paid in this list, with sales tax and card fees, after refunds. Referral rewards are listed but not added in. Revenue on Today is before tax and fees. Older GymDesk shop sales can make Today differ a little from this list.</p>';
+    if (totals && filters.type === 'payment') html += '<p class="meta">Refunds are not taken off here. Show Everything to see Total collected.</p>';
     if (body.canExport && body.count) html += '<button type="button" class="textbtn" data-act="tx-live-csv">Download these as a spreadsheet</button>';
     html += rows.length ? rows.map(function (row, index) { return rowHtml(ctx, row, index, 'list'); }).join('') : '<p class="quiet">No payments match.</p>';
     if (body.count > PAGE) {

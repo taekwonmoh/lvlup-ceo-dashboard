@@ -21,7 +21,7 @@ import { receiptEmailsSending, type FollowUpEnv } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
 import { plain } from './payments-export.ts';
 import { orderItemsSql, orderListedSql } from './gymdesk-orders.ts';
-import { importedInLedgerSql, importedPriceSql, importedTotalSql, TUITION_KINDS } from './payments-ledger.ts';
+import { importedInLedgerSql, importedPriceSql, importedTotalSql, notMoneySql, TUITION_KINDS } from './payments-ledger.ts';
 import { assertUuid } from './query.ts';
 import { canRefund, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 import { platformRoleOf } from './scope.ts';
@@ -156,7 +156,7 @@ const params = (filter: TransactionFilter) => [
 export type TransactionPage = {
   transactions: Transaction[];
   count: number;
-  /** Everything the filters match. GymDesk rows count only when they were paid. */
+  /** Everything the filters match. GymDesk rows count only when they were paid, and referral rewards never do. */
   totals: { paidCents: number; returnedCents: number; netCents: number };
 };
 
@@ -166,11 +166,12 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
     `select * from (${FOUND}) f order by paid_on desc, at desc, source, payment_ref, txn limit $9 offset $10`, [...values, filter.limit, filter.offset || 0])).rows;
   const sums = (await db.query(
     `select count(*)::int as n,
-            coalesce(sum(total_cents) filter (where type = 'payment' and status in ('paid', 'approved', 'refunded')), 0)::bigint as paid,
-            coalesce(sum(case when type not in ('payment', 'credit') then -total_cents
+            coalesce(sum(total_cents) filter (where money and type = 'payment' and status in ('paid', 'approved', 'refunded')), 0)::bigint as paid,
+            coalesce(sum(case when not money then 0
+                              when type not in ('payment', 'credit') then -total_cents
                               when status = 'refunded' then coalesce(nullif(imported_refund, 0), total_cents)
                               when status in ('paid', 'approved') then imported_refund else 0 end), 0)::bigint as returned
-       from (${FOUND}) f`, values)).rows[0];
+       from (select *, not (source = 'gymdesk' and ${notMoneySql('kind')}) as money from (${FOUND}) f) f`, values)).rows[0];
   const taken = await loadMoneyTaken(db, rows.filter(row => row.payment_ref && row.type === 'payment').map(row => String(row.payment_ref)));
   const daily = new Set((await db.query(
     `select distinct payment_ref::text as ref from manual_payments where payment_ref = any($1::uuid[]) and entry_type = 'payment' and source = 'recurring'`,
