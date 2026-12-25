@@ -8,9 +8,11 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSign, generateKeyPairSync } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
+import { enforceRegistration } from '../src/registration-eligibility.ts';
 import { actorForRoute, isMoneyPath, MONEY_HEADS, OPEN_HEADS } from '../src/money-schools.ts';
 import { actorFromStaffRow, MONEY_KEYS } from '../src/staff-access.ts';
 import { handleWorkerRequest } from '../worker/src/app.ts';
+import { VIEW_READS } from '../src/view-as.ts';
 import { call as rawCall, closeDesk, ENV, FAMILY, login, MEMBER, openDesk, owner, paidByCard, pool, TODAY, VERONA_FAMILY, VERONA_MEMBER } from './money-desk.ts';
 
 const everything = Object.fromEntries(['revenue', 'billing', 'payroll', 'reports', 'pos', 'events', 'messaging', 'settings'].map(key => [key, true]));
@@ -197,6 +199,111 @@ test('people with payments at all their schools, and owners, run every route as 
   assert.equal(row([]).access!.events, true);
 });
 
+// ---- What a family owes, and what it paid for an event ----------------------
+
+const nowhere = login({ ...both, moneySchools: [] });
+const owes = (family: string, school: string, cents: number) => pool.query(
+  `insert into imported_account_balances (location_id, gymdesk_account_key, family_id, balance_cents, owed_cents, as_of) values ($1, 'owes-' || $2::text, $2::uuid, $3, $3, '2026-01-02')`, [school, family, cents]);
+
+test('what a family owes at a school without payments is not given away by asking about another school', async () => {
+  const split = '00000000-0000-4000-8000-0000000000d3';
+  const [here, there] = ['00000000-0000-4000-8000-0000000000e1', '00000000-0000-4000-8000-0000000000e2'];
+  await pool.query(`insert into families (id) values ($1)`, [split]);
+  await pool.query(`insert into members (id, family_id, location_id, first_name, last_name, status) values ($1, $3, 'waunakee', 'Finn', 'Split', 'active'), ($2, $3, 'verona', 'Gwen', 'Split', 'active')`, [here, there, split]);
+  for (const [member, school] of [[here, 'waunakee'], [there, 'verona']]) {
+    const plan = (await pool.query(`select id from plans where location_id = $1 limit 1`, [school])).rows[0].id;
+    const row = (await pool.query(
+      `insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on) values ($1, $2, $3, 'active', 'lvlup', '2026-01-01', '2026-01-01') returning id`, [split, school, plan])).rows[0].id;
+    await pool.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [row, member]);
+  }
+  await owes(VERONA_FAMILY, 'verona', 43210);
+  await owes(split, 'verona', 43210);
+  try {
+    const paths = [VERONA_MEMBER, here, there].flatMap(id => ['', '?locationId=waunakee', '?locationId=verona'].map(query => `/v1/members/${id}/eligibility${query}`));
+    for (const path of paths) {
+      const all = await answer(full, 'GET', path);
+      assert.deepEqual([all.body.amountDue, all.body.reasons.includes('past_due')], [43210, true], path);
+      for (const who of [limited, nowhere]) {
+        const mine = await answer(who, 'GET', path);
+        assert.deepEqual([mine.status, mine.body.amountDue, mine.body.allowed], [200, null, false], path);
+        assert.ok(mine.body.reasons.includes('account_check'), path);
+        assert.doesNotMatch(mine.text, /past_due|43210|432\.10/, path);
+      }
+    }
+    assert.doesNotMatch((await answer(nowhere, 'GET', `/v1/members/${there}/eligibility`)).text, /no_payment_method/, 'nor that there is no card');
+    // A family that owes only where this login has payments is shown as before.
+    await pool.query(`update imported_account_balances set location_id = 'waunakee', owed_cents = 1200 where family_id = $1`, [split]);
+    const own = await answer(limited, 'GET', `/v1/members/${here}/eligibility`);
+    assert.deepEqual([own.body.amountDue, own.body.reasons.includes('past_due')], [1200, true]);
+    assert.equal((await answer(limited, 'GET', `/v1/members/${there}/eligibility?locationId=waunakee`)).body.amountDue, null, 'the student trains where payments are off');
+  } finally {
+    await pool.query(`delete from imported_account_balances where family_id = any($1::uuid[])`, [[split, VERONA_FAMILY]]);
+  }
+});
+
+test('booking a student there is refused, or asks for a reason, without saying they are past due', async () => {
+  await owes(VERONA_FAMILY, 'verona', 43210);
+  const refused = async (actor: Record<string, unknown>) => enforceRegistration(pool as any, {
+    actor: { role: 'staff', email: 'two@example.test', locationIds: ['waunakee', 'verona'], familyIds: [], memberId: null, canFinance: true, ...actor } as any,
+    memberId: VERONA_MEMBER, locationId: 'verona', targetKind: 'class', targetId: VERONA_MEMBER,
+  }).then(() => null, (err: any) => [err.code, err.message]);
+  try {
+    assert.deepEqual(await refused({ platformRole: 'front_desk', moneySchools: ['waunakee'] }), ['account_check', 'Something on this account needs a look before booking. Ask an owner.']);
+    assert.deepEqual(await refused({ platformRole: 'school_lead', moneySchools: ['waunakee'] }), ['override_reason_required', 'Something on this account needs a look. Write a reason to book anyway.']);
+    assert.equal((await refused({ platformRole: 'front_desk' }))![0], 'past_due');
+    assert.deepEqual(await refused({ platformRole: 'school_lead' }), ['override_reason_required', 'Add a reason to book this member.']);
+  } finally {
+    await pool.query(`delete from imported_account_balances where family_id = $1`, [VERONA_FAMILY]);
+  }
+});
+
+test('View as family shows no amount on any page when payments are off at one of its schools', async () => {
+  const events = (await pool.query(
+    `insert into events (name, brand, location_id, event_type, starts_on, ends_on, published, price_cents, member_price_cents, show_in_lvlup_member_portal)
+     values ('Paid online', 'lvlup', 'verona', 'other', current_date + 9, current_date + 9, true, 5000, 5000, true), ('Paid at the desk', 'lvlup', 'verona', 'other', current_date + 9, current_date + 9, true, 5000, 5000, true) returning id`)).rows.map(row => row.id);
+  const order = (await pool.query(
+    `insert into event_orders (claim_key, event_id, location_id, merchant_location_id, family_id, buyer_email, attendees, seats, quote, total_cents, invoice_number, method_label, status)
+     values ('event:view-as-money-00001', $1, 'verona', 'verona', $2, 'avery@example.test', '[]', 1, '{}', 87654, 'evsecret1', 'Visa ending 1111', 'paid') returning id`, [events[0], VERONA_FAMILY])).rows[0].id;
+  await pool.query(`insert into event_registrations (event_id, member_id, family_id, status, order_id, payment_status, amount_paid_cents) values ($1, $2, $3, 'registered', $4, 'paid', 87654)`, [events[0], VERONA_MEMBER, VERONA_FAMILY, order]);
+  const spot = (await pool.query(`insert into event_registrations (event_id, member_id, family_id, status) values ($1, $2, $3, 'registered') returning id`, [events[1], VERONA_MEMBER, VERONA_FAMILY])).rows[0].id;
+  await paidByCard({
+    locationId: 'verona', merchantLocationId: 'verona', memberId: VERONA_MEMBER, familyId: VERONA_FAMILY, invoiceNumber: 'evsecret2',
+    lines: [{ category: 'event', description: 'Paid at the desk', amountCents: 98765, refId: spot }],
+  } as any);
+  const secret = new RegExp(LEAK.source + '|87654|876\\.54|98765|987\\.65|evsecret|ending 1111|past_due');
+  const view = async (who: string) => {
+    const opened = await answer(who, 'POST', '/v1/desk/view-as', { memberId: VERONA_MEMBER });
+    assert.equal(opened.status, 201, opened.text);
+    const token = 'Bearer ' + String(opened.body.url).split('#viewas=')[1];
+    const pages: Record<string, { status: number; text: string }> = {};
+    for (const pattern of VIEW_READS) {
+      const id = pattern.includes('families/') ? VERONA_FAMILY : pattern.includes('events/') ? events[0] : VERONA_MEMBER;
+      const path = pattern.replace('[A-Za-z0-9-]{1,80}', id);
+      pages[path] = await answer(token, 'GET', path);
+    }
+    return pages;
+  };
+  const leaks = (pages: Record<string, { text: string }>) => Object.keys(pages).filter(path => secret.test(pages[path].text));
+  const everythingShown = leaks(await view(full));
+  for (const path of ['/v1/family/reservations', '/v1/members', '/v1/me/billing']) assert.ok(everythingShown.includes(path), path + ' of ' + everythingShown);
+  const coachLogin = login({ email: 'coach@example.test', platformRole: 'coach', locationIds: ['waunakee', 'verona'] });
+  for (const who of [limited, nowhere, coachLogin]) {
+    const pages = await view(who);
+    assert.deepEqual(leaks(pages), []);
+    assert.equal(pages['/v1/family/reservations'].status, 200);
+    assert.match(pages['/v1/family/reservations'].text, /Paid online.*Paid at the desk|Paid at the desk.*Paid online/, 'the sign-ups still show');
+  }
+
+  // A student from the school with payments who paid for something at the other one.
+  await paidByCard({ locationId: 'verona', merchantLocationId: 'verona', lines: [{ category: 'event', description: 'Verona camp', amountCents: 98765 }] } as any);
+  const camp = (await answer(limited, 'POST', '/v1/desk/view-as', { memberId: MEMBER })).body.url.split('#viewas=')[1];
+  assert.equal((await answer('Bearer ' + camp, 'GET', '/v1/me/billing')).status, 403);
+  for (const path of [`/v1/desk/members/${MEMBER}`, `/v1/families/${FAMILY}/statements?year=${TODAY.slice(0, 4)}`, `/v1/families/${FAMILY}/timeline`, `/v1/members/${MEMBER}/timeline`, `/v1/members/${MEMBER}/history`, `/v1/billing/transactions?memberId=${MEMBER}`, `/v1/pos/manual-payments?memberId=${MEMBER}`]) {
+    assert.doesNotMatch((await answer(limited, 'GET', path)).text, /98765|987\.65/, path);
+  }
+  assert.match((await answer(full, 'GET', `/v1/desk/members/${MEMBER}`)).text, /98765/);
+});
+
 // ---- The saved setting, from the staff screen to a real sign-in ------------
 
 test('an owner turns payments off at one school, and the next sign-in follows it', async () => {
@@ -221,7 +328,8 @@ test('an owner turns payments off at one school, and the next sign-in follows it
   const made = await admin('POST', '/v1/admin/staff', { email: 'grace@example.test', name: 'Grace Sample', preset: 'manager', schools: ['waunakee', 'verona'] });
   assert.equal(made.status, 201, JSON.stringify(made.body));
   const id = made.body.staff.staffId;
-  assert.deepEqual(made.body.staff.moneySchools.slice().sort(), ['verona', 'waunakee'], 'a call that does not say keeps payments at every school');
+  assert.deepEqual(made.body.staff.moneySchools, ['waunakee'], 'a call that does not say starts the second school without payments');
+  assert.equal((await admin('PATCH', '/v1/admin/staff/' + id, { moneySchools: ['waunakee', 'verona'] })).status, 200);
   assert.equal((await web('/v1/staff/me')).body.moneySchools, null);
   assert.equal((await web('/v1/billing/transactions')).body.transactions.some((row: any) => row.locationId === 'verona'), true);
 
@@ -233,13 +341,25 @@ test('an owner turns payments off at one school, and the next sign-in follows it
   assert.deepEqual([...new Set(list.map((row: any) => row.locationId))], ['waunakee']);
   assert.equal((await web('/v1/billing/transactions?locationId=verona')).body.error.code, 'no_money_here');
 
-  // Other edits leave the answer alone, and so does adding a school.
+  // Other edits leave the answer alone. A school added later starts off, the same as on the staff screen.
   await admin('PATCH', '/v1/admin/staff/' + id, { name: 'Grace S' });
   await admin('PATCH', '/v1/admin/staff/' + id, { schools: ['waunakee', 'verona', 'deforest'] });
-  assert.deepEqual(await flags(id), [['deforest', true], ['verona', false], ['waunakee', true]]);
+  assert.deepEqual(await flags(id), [['deforest', false], ['verona', false], ['waunakee', true]]);
   assert.equal((await admin('PATCH', '/v1/admin/staff/' + id, { moneySchools: ['eastmad'] })).body.error.code, 'money_out_of_scope');
   const history = JSON.stringify((await pool.query(`select changes from school_settings_history where section = 'staff'`)).rows);
   assert.match(history, /Payments at/);
+
+  // A first school comes with its payments, and the home school is the one when several are picked at once.
+  const added = async (body: Record<string, unknown>) => {
+    const res = await admin('POST', '/v1/admin/staff', { name: 'New Sample', preset: 'front_desk', ...body });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    return res.body.staff;
+  };
+  assert.deepEqual((await added({ email: 'one@example.test', schools: ['verona'] })).moneySchools, ['verona']);
+  const home = await added({ email: 'home@example.test', schools: ['waunakee', 'verona'], homeSchool: 'verona' });
+  assert.deepEqual(home.moneySchools, ['verona']);
+  await admin('PATCH', '/v1/admin/staff/' + home.staffId, { homeSchool: null, schools: ['deforest', 'eastmad'] });
+  assert.deepEqual(await flags(home.staffId), [['deforest', true], ['eastmad', false]], 'moved to other schools, so the first is a first school again');
 
   // A manager without payments at Verona cannot hand them to somebody else, or change a person who has them.
   const lead = login({ ...both, moneySchools: ['waunakee'] });
@@ -254,6 +374,8 @@ test('an owner turns payments off at one school, and the next sign-in follows it
     assert.equal((await web('/v1/staff/me')).body.moneySchools, null);
     assert.equal((await admin('GET', '/v1/admin/staff', undefined)).status, 200);
     assert.equal((await admin('PATCH', '/v1/admin/staff/' + helper, { name: 'Helper T', schools: ['waunakee', 'verona'] })).status, 200);
+    assert.equal((await admin('PATCH', '/v1/admin/staff/' + helper, { schools: ['waunakee', 'verona', 'deforest'] })).status, 200, 'a new school saves too');
+    assert.equal((await admin('PATCH', '/v1/admin/staff/' + helper, { moneySchools: ['waunakee'] })).body.error.code, 'money_not_ready', 'turning one off is refused, not dropped');
   } finally {
     await pool.query(`alter table staff_location_grants rename column money_access_later to money_access`);
   }

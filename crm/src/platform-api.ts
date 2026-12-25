@@ -45,7 +45,7 @@ import {
 } from './schedule-booking.ts';
 import { bookMembersIntoClass, cancelMemberBooking } from './class-booking.ts';
 import type { WaiverEnforcementEnv } from './waiver-enforcement.ts';
-import { canOverrideRegistrationBlock, classBookingRules, getRegistrationEligibility } from './registration-eligibility.ts';
+import { canOverrideRegistrationBlock, classBookingRules, eligibilityShown, getRegistrationEligibility } from './registration-eligibility.ts';
 import { assertStaffFamilyScope, assertStatementAccess, canSeeStatements } from './family-scope.ts';
 import { assertHoldLimits } from './school-settings-read.ts';
 import { assertUuid, type SqlPool } from './query.ts';
@@ -250,9 +250,7 @@ export async function handlePlatform(input: {
     return {
       status: 200,
       body: {
-        allowed: eligibility.allowed,
-        reasons: eligibility.reasons,
-        amountDue: moneyReaches(actor, school) ? eligibility.amountDue : null,
+        ...eligibilityShown(actor, eligibility),
         canOverride: canOverrideRegistrationBlock(actor),
       },
     };

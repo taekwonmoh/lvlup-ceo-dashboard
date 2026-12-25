@@ -6,11 +6,11 @@
  *
  * The link carries an opaque `va_…` token. Only its hash is stored. The token never acts
  * as the staff person: the login is built from scratch from the parent's own rows, and it
- * can only read. READS below is the whole list of what it may open. Everything else, every
+ * can only read. VIEW_READS below is the whole list of what it may open. Everything else, every
  * write included, is refused before any route runs.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { assertStaff, canSeeLocation, moneyReaches, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { canSeeStatements } from './family-scope.ts';
 import { lookupParentByEmail } from './parent-identity.ts';
@@ -24,7 +24,7 @@ const PLACEHOLDER_EMAIL = '@placeholder.invalid';
 
 const ID = '[A-Za-z0-9-]{1,80}';
 /** Every page of the members site that only reads. Add a route here only if its GET writes nothing. */
-const READS = [
+export const VIEW_READS = [
   '/v1/health', '/v1/shop/catalog', '/v1/pro-shop/items',
   '/v1/me', '/v1/me/billing', '/v1/me/payment-methods', '/v1/me/referral', '/v1/me/holds',
   '/v1/me/photos', '/v1/me/photos/file', '/v1/me/photo-consent',
@@ -34,9 +34,13 @@ const READS = [
   '/v1/family/schedule', `/v1/family/schedule/${ID}/roster`, '/v1/family/reservations',
   '/v1/family/events', `/v1/family/events/${ID}/roster`, '/v1/family/private-lessons', '/v1/family/contacts',
   '/v1/referrals/invites', '/v1/events', '/v1/classes', '/v1/rank-progress',
-].map(path => new RegExp(`^${path}$`));
+];
+const READS = VIEW_READS.map(path => new RegExp(`^${path}$`));
 
-/** Money for the whole family. Left out when the staff person may only see part of it. */
+/**
+ * Money for the whole family. Left out when the staff person may only see part of it. The
+ * other pages leave out their own amounts when `viewAs.hideMoney` is set.
+ */
 const MONEY = /^\/v1\/me\/(billing|payment-methods)$/;
 
 export type ViewAs = {
@@ -67,6 +71,22 @@ async function familyMembers(db: Sql, familyIds: string[]): Promise<FamilyRow[]>
     `select id::text as id, family_id::text as family_id, location_id from members where family_id = any($1::uuid[])`,
     [familyIds],
   )).rows as FamilyRow[];
+}
+
+/** True when this family trains, or has paid, at a school where this login has no payments. */
+async function moneyElsewhere(db: Sql, actor: Actor, familyIds: string[]): Promise<boolean> {
+  if (!actor.moneySchools) return false;
+  return !!(await db.query(
+    `with kids as (select id, location_id from members where family_id = any($1::uuid[]))
+     select 1 from (
+       select location_id from kids
+       union select location_id from memberships where family_id = any($1::uuid[])
+       union select location_id from manual_payments where family_id = any($1::uuid[]) or member_id in (select id from kids)
+       union select location_id from event_orders where family_id = any($1::uuid[])
+       union select location_id from imported_payments where member_id in (select id from kids)
+     ) at where not (location_id = any($2::text[])) limit 1`,
+    [familyIds, actor.moneySchools],
+  )).rowCount;
 }
 
 const fullName = (row: Record<string, unknown>) => `${row.first_name || ''} ${row.last_name || ''}`.trim();
@@ -108,7 +128,7 @@ export async function startViewAs(pool: Sql, actor: Actor, body: Record<string, 
         hashOf(token), actor.email, memberId, match ? loginEmail : null, name,
         match?.role ?? 'guardian', match?.memberId ?? null, familyIds,
         seen.length === SCHOOL_LIST.length ? null : seen,
-        !canSeeStatements(actor) || (await familyMembers(pool, familyIds)).some(row => !moneyReaches(actor, row.location_id)),
+        !canSeeStatements(actor) || await moneyElsewhere(pool, actor, familyIds),
         LIFE_MINUTES,
       ],
     )).rows[0];

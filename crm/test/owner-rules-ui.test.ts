@@ -52,6 +52,18 @@ test('the register starts on the saved card for everyone else, and says who can 
   assert.equal(page.sent.length, 0);
 });
 
+test('with no saved card, the register sends staff to an owner, not to No charge', async () => {
+  const noCard = (path: string) => (path === '/v1/payment-methods' ? ok({ methods: [] }) : path === '/v1/me/prefs' ? ok({ home_school: 'waunakee' }) : undefined);
+  for (const [who, says, never] of [[DESK, /or ask an owner to take cash or a check/, /another way to pay/], [OWNER, /or choose another way to pay/, /ask an owner/]] as const) {
+    const page = await desk('#pos', who, noCard);
+    await page.click('pos-member', { 'data-id': ANA });
+    await page.click('pos-pay', { 'data-id': 'card' });
+    assert.match(page.text(), /has no saved payment method at/);
+    assert.match(page.text(), says);
+    assert.doesNotMatch(page.text(), never);
+  }
+});
+
 test('only a manager or an owner sees Cancel classes and Cancel this class', async () => {
   for (const [who, sees] of [[OWNER, true], [MANAGER, true], [DESK, false], [{ ...DESK, platformRole: 'coach' }, false]] as const) {
     const page = await desk('#schedule', who);

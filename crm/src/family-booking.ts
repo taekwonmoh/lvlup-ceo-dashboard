@@ -866,6 +866,8 @@ export async function listFamilyReservations(
     [ids, today],
   );
 
+  // Staff looking at this family without payments at one of its schools see the sign-ups, not what was paid.
+  const hideMoney = family.viewAs?.hideMoney === true;
   const desk = await deskEventPayments(pool as unknown as Queryable, eventRows.rows.filter(row => row.order_id == null).map(row => String(row.id)));
   const deskPaid = (id: string) => {
     const pay = desk.get(id);
@@ -916,7 +918,7 @@ export async function listFamilyReservations(
       confirmed: status === 'registered',
       source: row.source == null ? null : String(row.source),
       // Only what was paid here. An amount copied from the old system is not shown to a family.
-      paid: row.order_id != null && row.payment_status === 'paid'
+      paid: hideMoney ? null : row.order_id != null && row.payment_status === 'paid'
         ? {
           amountCents: Number(row.amount_paid_cents) || 0, methodLabel: String(row.method_label || ''), invoiceNumber: String(row.invoice_number || ''),
           // The whole payment, which can cover more than one student. What went back comes off all of it.

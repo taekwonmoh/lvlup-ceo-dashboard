@@ -113,7 +113,7 @@ export function moneySchoolsOnly(actor: Actor): string[] | null {
 
 /** Past due is about payments, so a login without the money side at that school reads it as active. */
 export function statusShown(actor: Actor, locationId: string, status: string): string {
-  return status === 'past_due' && !moneyReaches(actor, locationId) ? 'active' : status;
+  return status === 'past_due' && (actor.viewAs?.hideMoney === true || !moneyReaches(actor, locationId)) ? 'active' : status;
 }
 
 /**

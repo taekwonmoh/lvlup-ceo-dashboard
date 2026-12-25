@@ -650,3 +650,13 @@ test('a canceled student GymDesk still lists is asked about, and "Leave canceled
   assert.match(lead.text(), /Did this student leave/);
   assert.doesNotMatch(lead.html(), /data-kind="leave_canceled"/);
 });
+
+test('families who pay by cash or check are named that, not as work for the desk', async () => {
+  const waiting = [line({ memberNames: 'Avery Sample', reason: 'pays_in_person', reasonText: 'Pays by cash or check. An owner records it.' })];
+  for (const me of [ADMIN, MANAGER]) {
+    const page = desk('#billing-run', all({ [B + 'attention']: { chargingOn: false, items: [], waiting } }), me);
+    await page.settle();
+    assert.match(page.text(), /Pays by cash or check \(1\)/);
+    assert.doesNotMatch(page.text(), /Collect at the desk/);
+  }
+});

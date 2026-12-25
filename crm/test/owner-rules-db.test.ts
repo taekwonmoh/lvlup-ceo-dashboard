@@ -177,6 +177,50 @@ test('only a manager or an owner cancels a class, closes a day, or puts either b
   assert.notEqual((await answer(away, 'POST', '/v1/schedule/close-day', closeIt, SCHEDULE)).status, 200, 'a manager of another school cannot');
 });
 
+test('ending a weekly class, or bringing one back, takes a manager with or without the calendar', async () => {
+  const { template } = await makeClass();
+  const live = async () => Number((await pool.query(`select count(*)::int as n from class_sessions where status = 'scheduled'`)).rows[0].n);
+  const saved = async () => (await pool.query(`select weekdays, starts_on::text, ends_on::text, active, location_id, week_of_month, title from class_templates where id = $1`, [template])).rows[0];
+  const both = { ...CLASS, applyTo: 'future', from: day(1) };
+  const edit = (who: string, body: Record<string, unknown>) => answer(who, 'PATCH', `/v1/schedule/templates/${template}`, body, SCHEDULE);
+  const lower = { desk: login({ email: 'desk@example.test', platformRole: 'front_desk', locationIds: ['waunakee', 'verona'] }), coach, ops };
+  const was = await saved();
+  const on = await live();
+  for (const [name, who] of Object.entries(lower)) {
+    for (const drop of [{ active: false }, { weekdays: [1, 2, 3] }, { endsOn: day(2) }, { endsOn: day(90) }, { startsOn: day(5) }, { weekOfMonth: 1 }]) {
+      for (const base of [CLASS, both]) {
+        const res = await edit(who, { ...base, ...drop });
+        assert.deepEqual([res.status, res.code], [403, 'lead_only'], name + ' ' + JSON.stringify(drop));
+        assert.match(res.message, /takes classes off the calendar/);
+      }
+    }
+  }
+  assert.equal((await edit(lower.desk, { ...CLASS, locationId: 'verona' })).code, 'lead_only', 'moving it to another school ends it here');
+  assert.deepEqual([await saved(), await live()], [was, on], 'nothing was saved');
+  for (const who of Object.values(lower)) {
+    for (const base of [CLASS, both]) assert.equal((await edit(who, { ...base, title: 'Kids class', capacity: 25 })).status, 200, 'an ordinary edit still works');
+  }
+
+  // A manager ends it: by the last day, by a weekday, and by turning it off. Nobody else brings it back.
+  for (const end of [{ endsOn: day(2) }, { weekdays: [new Date(day(1) + 'T12:00:00Z').getUTCDay()] }, { active: false }]) {
+    assert.equal((await edit(manager, { ...both, ...end })).status, 200);
+    const left = await live();
+    assert.ok(left < on, JSON.stringify(end));
+    for (const [name, who] of Object.entries(lower)) {
+      for (const base of [CLASS, both]) {
+        const res = await edit(who, base);
+        assert.deepEqual([res.status, res.code], [403, 'lead_only'], name + ' ' + JSON.stringify(end));
+        assert.match(res.message, /puts back classes/);
+      }
+      // Fixing the name of a class that is ending leaves it ending.
+      assert.equal((await edit(who, { ...both, ...end, title: 'Kids class' })).status, 200, name);
+    }
+    assert.equal(await live(), left);
+    assert.equal((await edit(manager, both)).status, 200);
+    assert.equal(await live(), on, 'a manager brings it back');
+  }
+});
+
 test('editing a class is not a way around it', async () => {
   const { template } = await makeClass();
   const live = async () => Number((await pool.query(`select count(*)::int as n from class_sessions where status = 'scheduled'`)).rows[0].n);

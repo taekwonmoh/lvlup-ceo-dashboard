@@ -771,7 +771,7 @@
     if (!saved || saved.state === 'loading') return '<p class="meta" role="status">Loading saved payment methods.</p>';
     if (saved.state === 'error') return '<p class="note">Saved payment methods did not load. <button type="button" class="textbtn" data-act="pos-saved-retry">Try again</button></p>';
     if (!saved.methods.length) {
-      return '<p class="note">' + esc(row.first) + ' has no saved payment method at ' + esc(schoolName(school)) + '. Add one on their profile, or choose another way to pay.</p>';
+      return '<p class="note">' + esc(row.first) + ' has no saved payment method at ' + esc(schoolName(school)) + '. ' + (ctx.mayCash === false ? 'Add one on their profile, or ask an owner to take cash or a check.' : 'Add one on their profile, or choose another way to pay.') + '</p>';
     }
     return '<div class="pos-saved" role="radiogroup" aria-label="Charge to">' + saved.methods.map(function (method) {
       var gone = expiredMethod(method);

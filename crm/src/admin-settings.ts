@@ -396,8 +396,20 @@ function cleanMoneySchools(value: unknown, schools: string[]): string[] {
   return money;
 }
 
+/**
+ * Where payments are on when the caller does not say, the same as the staff screen: a
+ * school they keep keeps its answer, a first school comes with its payments, and one added
+ * after that starts without them.
+ */
+function moneyByDefault(schools: string[], home: string | null, before: StaffRow | null): string[] {
+  const had = before ? schoolsOf(before) : [];
+  const kept = schools.filter(id => had.includes(id));
+  if (kept.length) return kept.filter(id => moneySchoolsOf(before!).includes(id));
+  return schools.length ? [home || schools[0]] : [];
+}
+
 /** Replace a staff member's school-scope grants with exactly `schools`, with the money side on at `money`. */
-async function writeGrants(client: Sql, staffId: string, schools: string[], money: string[]): Promise<void> {
+async function writeGrants(client: Sql, staffId: string, schools: string[], money: string[], asked: boolean): Promise<void> {
   await client.query(`delete from staff_location_grants where staff_id = $1`, [staffId]);
   for (const loc of schools) {
     await client.query(
@@ -407,7 +419,14 @@ async function writeGrants(client: Sql, staffId: string, schools: string[], mone
     );
   }
   const off = schools.filter(id => !money.includes(id));
-  if (off.length) await client.query(`update staff_location_grants set money_access = false where staff_id = $1 and location_id = any($2::text[])`, [staffId, off]);
+  if (!off.length) return;
+  const ready = await client.query(
+    `select 1 from pg_attribute where attrelid = 'staff_location_grants'::regclass and attname = 'money_access' and not attisdropped`);
+  if (!ready.rowCount) {
+    if (!asked) return;
+    throw new CrmError(409, 'money_not_ready', 'Payments cannot be turned off at one school until the database update is in. Nothing was saved.');
+  }
+  await client.query(`update staff_location_grants set money_access = false where staff_id = $1 and location_id = any($2::text[])`, [staffId, off]);
 }
 
 export type CreateStaffInput = {
@@ -418,7 +437,7 @@ export type CreateStaffInput = {
   canFinance?: unknown;
   homeSchool?: unknown;
   schools?: unknown;
-  /** The schools where payments, tuition, revenue, and reports show. Left out: every school, or what is saved now. */
+  /** The schools where payments, tuition, revenue, and reports show. Left out: see moneyByDefault. */
   moneySchools?: unknown;
   active?: unknown;
   preset?: unknown;
@@ -475,8 +494,8 @@ export async function createStaff(
   const resolved = resolveNewAccess(input);
   const canFinance = resolved.access.revenue === true;
   const schools = input.schools === undefined && resolved.preset === 'owner' ? [] : cleanSchools(input.schools);
-  const moneySchools = input.moneySchools === undefined ? schools : cleanMoneySchools(input.moneySchools, schools);
   const homeSchool = cleanHomeSchool(input.homeSchool, schools);
+  const moneySchools = input.moneySchools === undefined ? moneyByDefault(schools, homeSchool, null) : cleanMoneySchools(input.moneySchools, schools);
   const active = input.active === undefined ? true : input.active !== false;
 
   try {
@@ -490,7 +509,7 @@ export async function createStaff(
         [email, name, resolved.firebaseRole, resolved.dashRole, canFinance, active, homeSchool, ...accessParams(resolved.preset, resolved.access)],
       );
       const staffId = String((r.rows[0] as { id: string }).id);
-      await writeGrants(client, staffId, schools, moneySchools);
+      await writeGrants(client, staffId, schools, moneySchools, input.moneySchools !== undefined);
       const row = await loadStaff(client, staffId);
       // Checked on the saved row, so what is judged is exactly what was written.
       assertStaffEdit(editor, row);
@@ -509,7 +528,7 @@ export type UpdateStaffInput = {
   canFinance?: unknown;
   homeSchool?: unknown;
   schools?: unknown;
-  /** The schools where payments, tuition, revenue, and reports show. Left out: every school, or what is saved now. */
+  /** The schools where payments, tuition, revenue, and reports show. Left out: see moneyByDefault. */
   moneySchools?: unknown;
   active?: unknown;
   preset?: unknown;
@@ -553,14 +572,12 @@ export async function updateStaff(
       const schools = input.schools === undefined
         ? (Array.isArray(existing.schools) ? existing.schools.map(String) : [])
         : cleanSchools(input.schools);
-      // A school they already had keeps its answer. A new one starts on, unless the caller says otherwise.
-      const had = schoolsOf(existing);
-      const moneySchools = input.moneySchools === undefined
-        ? schools.filter(id => !had.includes(id) || moneySchoolsOf(existing).includes(id))
-        : cleanMoneySchools(input.moneySchools, schools);
       const homeSchool = input.homeSchool === undefined
         ? cleanHomeSchool(existing.home_location_id, schools)
         : cleanHomeSchool(input.homeSchool, schools);
+      const moneySchools = input.moneySchools === undefined
+        ? moneyByDefault(schools, homeSchool, existing)
+        : cleanMoneySchools(input.moneySchools, schools);
 
       await client.query(
         `update staff_users
@@ -572,7 +589,7 @@ export async function updateStaff(
          where id = $1`,
         [existing.id, name, firebaseRole, dashRole, canFinance, active, homeSchool, ...accessParams(preset, access)],
       );
-      if (input.schools !== undefined || input.moneySchools !== undefined) await writeGrants(client, String(existing.id), schools, moneySchools);
+      if (input.schools !== undefined || input.moneySchools !== undefined) await writeGrants(client, String(existing.id), schools, moneySchools, input.moneySchools !== undefined);
 
       const row = await loadStaff(client, String(existing.id));
       assertStaffEdit(editor, row);

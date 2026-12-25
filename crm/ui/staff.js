@@ -9745,7 +9745,7 @@
   function openEnrollment(leadId, kind) {
     var lead = leadId ? ((ui.pipelineLive && ui.pipelineLive.rows) || []).concat(ui.liveLeads || []).filter(function (row) { return row.id === leadId; })[0] : null;
     window.CrmEnrollLive.open({
-      api: uiLib.api, apiBase: uiLib.apiBase, today: store.today, reload: function () {
+      api: uiLib.api, apiBase: uiLib.apiBase, today: store.today, mayCash: mayCash(), reload: function () {
         pullLiveMembers();
         if (leadId) pullPipeline();
         // The Memberships page counts who is on each price.
