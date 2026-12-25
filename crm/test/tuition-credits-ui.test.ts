@@ -194,4 +194,6 @@ test('the profile asks the desk for the same amount the enrollment did', async (
   const text = (await due({ deskCollects: true, gymdeskCollects: false, paidAtDesk: false }, { payments, deskCollects: ['waunakee'] })).text();
   assert.match(text, /Normal price \$239\.00 Same-day intro credit −\$100\.00 Take at the desk \$139\.00 Nobody collects this by itself yet\. Take it at the desk\. /);
   assert.doesNotMatch(text, /not used on a payment|Will be charged/);
+  const covered = (await due({ deskCollects: true, gymdeskCollects: false, paidAtDesk: false }, { payments: [pay('2027-01-05', { creditCents: 23900, introCents: 10000, totalCents: 0 })], deskCollects: ['waunakee'] })).text();
+  assert.match(covered, /Nothing to take \$0\.00 Nobody collects this by itself yet\. (?!Take it)/);
 });

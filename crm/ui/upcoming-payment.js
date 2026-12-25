@@ -77,7 +77,7 @@
       (next.later ? '<p class="meta">' + esc(laterText(ctx, next)) + '</p>' : '') +
       (next.gymdeskCollects ? '<p class="meta">GymDesk collects this payment for now.</p>'
         : next.paidAtDesk ? '<p class="meta">This payment is already recorded as paid.</p>'
-        : next.deskCollects && !STOPPED[next.membershipStatus] ? '<p class="note">Nobody collects this by itself yet. Take it at the desk.' +
+        : next.deskCollects && !STOPPED[next.membershipStatus] ? '<p class="note">Nobody collects this by itself yet.' + (byHand && due.totalCents === due.feeCents ? '' : ' Take it at the desk.') +
           (due && due.creditCents && !byHand ? ' The credit is not used on a payment taken at the desk. It waits for the first payment charged here.' : '') + '</p>' : '') + '</div>';
   }
 
