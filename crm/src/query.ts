@@ -23,6 +23,27 @@ export async function withTx<T>(pool: SqlPool, fn: (client: Sql) => Promise<T>):
   }
 }
 
+/**
+ * Several reads that all see the database as it was at one moment. What somebody else saves in
+ * between is in none of them. Inside a transaction, or with a stand-in, the reads run as they are.
+ */
+export async function atOneMoment<T>(db: Pick<Sql, 'query'>, fn: (client: Sql) => Promise<T>): Promise<T> {
+  const pool = db as SqlPool;
+  if (typeof pool.connect !== 'function' || typeof pool.release === 'function') return fn(db as Sql);
+  const client = await pool.connect();
+  try {
+    await client.query('begin isolation level repeatable read, read only');
+    const out = await fn(client);
+    await client.query('commit');
+    return out;
+  } catch (err) {
+    try { await client.query('rollback'); } catch { /* the original error is the one to throw */ }
+    throw err;
+  } finally {
+    client.release?.();
+  }
+}
+
 export function rethrowDb(err: unknown): never {
   if (err instanceof CrmError) throw err;
   const pgErr = err as { code?: string; message?: string };

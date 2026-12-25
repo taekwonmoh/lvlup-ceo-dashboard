@@ -300,7 +300,7 @@ export type PlanLine = {
   blockedBy: SchoolBlock | null;
   /** Made in the CRM and not charged by this app on that date, so only the desk can take it. */
   deskOnly: boolean;
-  /** Paid at the register for this very bill so far, when that is not all of it. */
+  /** Paid at the register for this very bill so far, when that is not all of it. On a due line tuitionCents is only the rest, and settledWith says which payments. */
   deskPaidCents: number;
   /** Where the bill date goes when this line is carried out. Null: it stays. */
   moveTo: string | null;
@@ -561,8 +561,8 @@ export function dateAfterHold(dueOn: string, hold: Hold & { endOn: string }, cad
 type Payment = {
   source: 'gymdesk' | 'ledger'; ref: string; familyId: string | null; locationId: string; gymdeskMemberId: string | null;
   on: string; periodOn: string | null; cents: number; left: number;
-  /** Taken at the register for one bill of this membership, on periodOn: what was paid, and what the bank took back since. */
-  tied?: { membershipId: string; paidCents: number; backCents: number; disputed: boolean };
+  /** Taken at the register for one bill of this membership, on periodOn: what was paid, what the bank took back since, and each of those in the order it was saved. */
+  tied?: { membershipId: string; paidCents: number; backCents: number; disputed: boolean; moves: Array<{ type: string; cents: number; at: number }> };
   /** Who a register payment was taken for. Both null: the family. */
   membershipId: string | null; memberId: string | null;
   /** The prices billed at that school to whoever the payment names. */
@@ -617,6 +617,8 @@ async function loadPayments(db: Queryable, input: { families: string[]; gymdeskI
                 coalesce((select -sum(r.amount_cents) from manual_payments r
                   where r.refund_of = p.payment_ref and r.entry_type in ('return', 'chargeback') and r.status = 'paid' and r.kind = any($3::text[])), 0)::int as back_cents,
                 exists (select 1 from manual_payments r where r.refund_of = p.payment_ref and r.entry_type = 'chargeback' and r.status = 'paid') as disputed,
+                case when max(p.period_on) is not null then (select jsonb_agg(jsonb_build_object('type', r.entry_type, 'cents', abs(r.amount_cents), 'at', extract(epoch from r.recorded_at)))
+                   from manual_payments r where (r.payment_ref = p.payment_ref or r.refund_of = p.payment_ref) and r.status = 'paid' and r.kind = any($3::text[])) end as moves,
                 (max(p.membership_id::text) filter (where exists (select 1 from imported_billing_schedules s
                    where s.membership_id = p.membership_id and s.schedule_status = 'active')))::uuid as membership_id,
                 (sum(p.amount_cents) + coalesce((select sum(r.amount_cents) from manual_payments r
@@ -636,7 +638,8 @@ async function loadPayments(db: Queryable, input: { families: string[]; gymdeskI
       on: String(row.on_day), periodOn: asDay(row.period_on), cents, left: Math.max(0, cents - (used.get(`ledger:${row.ref}`) || 0)),
       membershipId: text(row.membership_id), memberId: text(row.member_id), prices: pricesOf(row.prices),
       ...(row.period_on && row.tied_to ? {
-        tied: { membershipId: String(row.tied_to), paidCents: int(row.paid_cents), backCents: int(row.back_cents), disputed: row.disputed === true },
+        tied: { membershipId: String(row.tied_to), paidCents: int(row.paid_cents), backCents: int(row.back_cents), disputed: row.disputed === true,
+          moves: (Array.isArray(row.moves) ? row.moves : []).map((move: any) => ({ type: String(move.type), cents: int(move.cents), at: Number(move.at) })) },
       } : {}),
     };
   });
@@ -770,7 +773,8 @@ function daysApart(a: string, b: string): number {
   return Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
 }
 
-type Draft = { line: PlanLine; row: ScheduleRow; open: boolean; item: OpenItem | null; holdUnclear?: boolean };
+/** tied: a payment the register took for this very bill went back, or part of it did. */
+type Draft = { line: PlanLine; row: ScheduleRow; open: boolean; item: OpenItem | null; holdUnclear?: boolean; tied?: boolean };
 
 type OpenItem = {
   id: string; scheduleId: string; locationId: string; dueOn: string; status: string; reason: string | null; amountCents: number; creditCents: number;
@@ -846,7 +850,9 @@ export async function planBillingRun(db: Queryable, input: {
        from recurring_billing_items i
       where i.location_id = any($1::text[]) and ($2::uuid[] is null or i.schedule_id = any($2::uuid[]))
         and (i.status in ('declined', 'error') or (i.status = 'skipped' and i.needs_staff)) and i.live_claim is not null
-        and i.bill_date >= $3::date - 90
+        -- Money that went back is owed until somebody answers, and so is a month only the desk takes. Any other bill this old is on the staff list only.
+        and (i.bill_date >= $3::date - 90 or (i.needs_staff and (i.reason in ('payment_returned', 'payment_disputed', 'payment_refunded')
+             or exists (select 1 from imported_billing_schedules s where s.id = i.schedule_id and s.source = 'crm'))))
       order by i.bill_date, i.id`,
     [input.locationIds, input.scheduleIds ?? null, input.since || on],
   )).rows.map((row): OpenItem => ({
@@ -1053,8 +1059,10 @@ export async function planBillingRun(db: Queryable, input: {
     const lateFrom = line.until || line.dueOn;
     // Never charged by itself, however old it is. It stays until somebody ticks the freeze or answers.
     if (draft.holdUnclear) decide('gymdesk_hold');
-    // Whatever its age, a bill only the desk takes says why it waits.
-    else if (held.has(draft) && (line.deskOnly || held.get(draft) === 'charge_unanswered')) decide(held.get(draft)!, lastDue.get(row.id)! > line.dueOn);
+    // Whatever its age, a bill only the desk takes says why it waits. So does one whose payment went back: "late" would hide that most of it may be paid.
+    else if (held.has(draft) && (line.deskOnly || draft.tied || held.get(draft) === 'charge_unanswered')) {
+      decide(held.get(draft)!, lastDue.get(row.id)! > line.dueOn || (!!draft.tied && !line.deskOnly && daysApart(lateFrom, on) > config.maxDaysLate));
+    }
     else if (beforeStart(schools, draft)) decide('before_start', true);
     // Not an older bill nobody collected: it was, on the other plan.
     else if (held.get(draft) === 'other_plan_charged') decide('other_plan_charged', lastDue.get(row.id)! > line.dueOn);
@@ -1258,9 +1266,9 @@ function matchLedger(drafts: Draft[], payments: { gymdesk: Payment[]; ledger: Pa
 
 /**
  * Payments the register took for one bill pay that bill, and nothing else. The desk only takes
- * the whole price, so the bill stays paid when the price changes afterwards, or when part of it
- * is given back on purpose. What the bank took back is owed again. Answers the payments that
- * are spoken for.
+ * the whole price, or all that is left of it, so the bill stays paid when the price changes
+ * afterwards, or when part of it is given back on purpose. What the bank took back is owed again.
+ * Answers the payments that are spoken for.
  */
 function takeTied(drafts: Draft[], payments: { gymdesk: Payment[]; ledger: Payment[] }, held: Map<Draft, PlanReason>, lots: TuitionLot[]): Set<Payment> {
   const answered = new Set<Payment>();
@@ -1272,10 +1280,10 @@ function takeTied(drafts: Draft[], payments: { gymdesk: Payment[]; ledger: Payme
     for (const payment of mine) answered.add(payment);
     const kept = mine.filter(payment => payment.left > 0);
     const price = line.tuitionCents + (item ? 0 : line.creditCents);
-    // Of an older try only what is still owed is on the bill, and what its settled part used is already off `left`.
-    const need = item || !kept.length ? price : Math.min(price, kept[0].tied!.paidCents);
     const have = kept.reduce((sum, payment) => sum + (item ? payment.left : Math.max(payment.left, payment.tied!.paidCents - payment.tied!.backCents)), 0);
-    if (kept.length && have >= need) {
+    // Of an older try only what is still owed is on the bill, and what its settled part used is already off `left`.
+    const owed = item ? Math.max(0, price - have) : tiedOwed(mine, price);
+    if (kept.length && owed === 0) {
       // The register took what an earlier part payment had left. That one is for this bill as well.
       const parts = payments.ledger.filter(payment => !payment.tied && payment.left > 0 && payment.familyId === row.familyId
         && (forFamily(payment) || isNamed(payment, row)) && isFor(payment, draft, payments.gymdesk) === 'yes');
@@ -1284,12 +1292,56 @@ function takeTied(drafts: Draft[], payments: { gymdesk: Payment[]; ledger: Payme
       continue;
     }
     const back = mine.filter(payment => payment.tied!.backCents > 0);
-    if (!back.length && !have) continue;
+    if (!owed || (!back.length && !have)) continue;
     held.set(draft, back.some(payment => payment.tied!.disputed) ? 'payment_disputed' : back.length ? 'payment_returned' : 'partial_payment');
-    line.deskPaidCents = have;
-    line.openPayments = kept.map(openPayment);
+    draft.tied = true;
+    if (item) {
+      line.deskPaidCents = have;
+      line.openPayments = kept.map(openPayment);
+    } else keepPart(line, kept, owed, lots);
   }
   return answered;
+}
+
+/**
+ * What is still owed on a bill the register took money for. Null when nobody has paid it, or all
+ * of it was given back on purpose: then the month is taken again, at today's price. This goes
+ * through the payments the way they happened, so it answers the same as billing-items.ts does for
+ * a bill that is closed already: what the bank took is owed, a later desk payment pays that off,
+ * and part of a refund owes nothing.
+ */
+function tiedOwed(payments: Payment[], price: number): number | null {
+  const moves = payments.flatMap(payment => payment.tied!.moves.map(move => ({ ...move, payment })))
+    .sort((a, b) => a.at - b.at || Number(b.type === 'payment') - Number(a.type === 'payment'));
+  const state = new Map(payments.map(payment => [payment, { paid: 0, back: 0, left: 0 }]));
+  let owed: number | null = null;
+  for (const { type, cents, payment } of moves) {
+    const mine = state.get(payment)!;
+    if (type === 'payment') {
+      mine.paid += cents;
+      mine.left += cents;
+      owed = owed === null ? 0 : Math.max(0, owed - cents);
+      continue;
+    }
+    mine.left -= cents;
+    if (type === 'return' || type === 'chargeback') {
+      mine.back += cents;
+      owed = (owed || 0) + cents;
+    } else if (mine.left <= 0) {
+      owed = [...state.values()].some(row => row.left > 0) ? (owed || 0) + mine.paid - mine.back : null;
+    }
+  }
+  return owed === null ? null : Math.min(owed, price);
+}
+
+/** The register has these payments for a new bill, and this much is left. No credit is used on it yet. */
+function keepPart(line: PlanLine, payments: Payment[], owedCents: number, lots: TuitionLot[]): void {
+  if (line.creditCents) freeCredit(line, lots, line.creditCents);
+  line.settledWith = payments.map(payment => ({ source: payment.source, ref: payment.ref, cents: payment.left }));
+  line.deskPaidCents = line.settledWith.reduce((sum, part) => sum + part.cents, 0);
+  line.tuitionCents = owedCents;
+  line.totalCents = owedCents;
+  for (const payment of payments) payment.left = 0;
 }
 
 /**
@@ -1306,7 +1358,8 @@ function coverAtDesk(bills: Draft[], pool: Payment[], gymdesk: Payment[], held: 
     if (have >= need) { spend([draft], clear, lots); continue; }
     if (have > 0) {
       held.set(draft, 'partial_payment');
-      draft.line.deskPaidCents = have;
+      if (draft.item) draft.line.deskPaidCents = have;
+      else keepPart(draft.line, clear, need + draft.line.creditCents - have, lots);
       return;
     }
     if (left.some(payment => isFor(payment, draft, gymdesk) === 'maybe')) { held.set(draft, 'payment_month_unclear'); return; }

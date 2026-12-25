@@ -945,3 +945,42 @@ test('a payment in the hold from before the CRM billed here, or for a bill of it
   const rows = await paidTwice(world.pool as any, { locationIds: ['waunakee', 'eastmad'], on: '2027-03-05' });
   assert.deepEqual(rows.map(row => [row.membershipId, row.itemId != null, row.hold]), [[own.membership, true, null]], 'the January bill was charged here, so that is the month paid twice');
 });
+
+/** The other request starts once the first one has made `cut` queries, and gets as far as it can before the first one goes on. */
+async function during(cut: number, first: (pool: any) => Promise<unknown>, second: () => Promise<unknown>) {
+  let made = 0;
+  let other: Promise<unknown> | null = null;
+  const connect = async () => {
+    const client = await world.pool.connect();
+    return { release: () => client.release(), query: async (sql: string, params?: unknown[]) => {
+      const done = await client.query(sql, params as any);
+      if (++made === cut) {
+        let ended = false;
+        other = second().finally(() => { ended = true; });
+        other.catch(() => {});
+        while (!ended && !(await world.pool.query(`select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rowCount) await new Promise(go => setTimeout(go, 5));
+      }
+      return done;
+    } };
+  };
+  const pool = { connect, query: (sql: string, params?: unknown[]) => world.pool.query(sql, params as any) };
+  const answers = [await first(pool).catch(err => err), await Promise.resolve(other).catch(err => err)];
+  return { reached: made >= cut, answers };
+}
+
+test('a hold is placed while somebody moves the same bill: neither is refused, whichever is first', async () => {
+  const codes: unknown[] = [];
+  for (let cut = 1; ; cut += 1) {
+    await world.reset();
+    const kid = await world.kid({ dueOn: '2027-02-01', cents: 17900 });
+    const { id } = await world.one(`select id::text as id from imported_billing_schedules where membership_id = $1`, [kid.membership]);
+    const { reached, answers } = await during(cut,
+      pool => freezeMembership(pool, ENV as any, { actor: admin, membershipId: kid.membership, startOn: '2027-02-10', endOn: '2027-03-10', reason: 'travel' } as any),
+      () => withTx(world.pool as any, client => moveBillingDay(client, { scheduleId: id, to: '2027-02-05' })));
+    codes.push(...answers.filter(answer => answer instanceof Error).map((err: any) => `${cut}: ${err.code} ${err.message}`));
+    if (!reached) { assert.ok(cut > 5, String(cut)); break; }
+    const left = await world.one(`select crm_next_bill_on::text as on from imported_billing_schedules where id = $1`, [id]);
+    assert.notEqual(left.on, '2027-02-01');
+  }
+  assert.deepEqual(codes, []);
+});

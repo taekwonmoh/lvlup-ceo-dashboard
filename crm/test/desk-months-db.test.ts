@@ -4,14 +4,17 @@
  * back, on hold, at another price, and on the day recurring billing starts.
  * A real local database, a pretend Authorize.net, and a pretend clock.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { after, before, beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { upcomingBill } from '../src/billing-price.ts';
 import { runDailyJobs } from '../src/daily-jobs.ts';
 import { runDailyRecurringBilling } from '../src/daily-recurring-billing.ts';
+import { chicagoToday } from '../src/dates.ts';
 import { settleDeskBills } from '../src/desk-settle.ts';
+import { currentBalance } from '../src/member-billing.ts';
 import { freezeMembership } from '../src/membership-lifecycle.ts';
-import { loadPaidPayment, saveOutsideMoneyBack } from '../src/money-back.ts';
+import { loadPaidPayment, saveMoneyBack, saveOutsideMoneyBack } from '../src/money-back.ts';
 import { planBillingRun } from '../src/billing-plan.ts';
 import { withTx } from '../src/query.ts';
 import { allowRefunds, call as rawCall, clearMoney, closeDesk, FAMILY, gateway, login, MEMBER, openDesk, pool, saveCard } from './money-desk.ts';
@@ -328,3 +331,236 @@ test('a card charge at the desk with no answer is not charged again by the run, 
   await run();
   assert.deepEqual(charged, [15000]);
 });
+
+/** What the Billing run page lists for this student today, how much, and what the family page calls past due. */
+const lists = async () => {
+  const { waiting, items: tried } = (await ask(owner, '/v1/admin/billing/attention?location=waunakee', undefined, 'GET')).body;
+  const { lines } = await planBillingRun(pool as any, { on: chicagoToday(), locationIds: ['waunakee'] });
+  return {
+    attention: [...tried, ...waiting].map((row: any) => [row.dueOn, row.reason, row.totalCents, row.paidCents]),
+    preview: lines.filter(line => line.action === 'decide').map(line => [line.dueOn, line.reason, line.tuitionCents]),
+    family: (await currentBalance(pool as any, { actor: { role: 'guardian', familyIds: [FAMILY], locationIds: [], email: 'parent@example.test' } as any })).pastDueCents,
+  };
+};
+
+for (const [cadence, cents] of [['yearly', 90000], ['every_6_months', 60000]] as const) {
+  test(`a ${cadence} payment the bank returns a few days later is asked for first, before the next period`, async () => {
+    await pool.query(`update imported_billing_schedules set billing_cadence = $1, amount_cents = $2`, [cadence, cents]);
+    assert.equal((await byCard('2026-11-19', cents)).body.charged, true);
+    const [{ ref }] = await paid();
+    at('2026-11-24');
+    await bankTakes(ref, cents, 'return', '2026-11-24');
+    assert.deepEqual((await shown())[2], `2026-11-19 ${cents}`);
+    const nextPeriod = (await next()).nextBillOn;
+    assert.equal(code(await cash(nextPeriod, cents)), 'bill_changed');
+    assert.equal((await cash('2026-11-19', cents)).status, 201);
+    assert.deepEqual((await shown())[2], `${nextPeriod} ${cents}`);
+  });
+}
+
+test('a month given back long after it was paid is offered before the next one, however old it is', async () => {
+  await allowRefunds();
+  for (const day of ['2026-11-19', '2026-12-19', '2027-01-19', '2027-02-19']) { at(day); assert.equal((await cash(day)).status, 201, day); }
+  const november = (await paid()).find(row => row.on === '2026-11-19')!.ref;
+  assert.equal((await refund(november, 15000)).status, 201);
+  assert.deepEqual(await shown(), ['2027-03-19', 'due', '2026-11-19 15000']);
+  at('2027-06-01');
+  assert.deepEqual([await shown(), (await lists()).preview[0], (await lists()).family], [['2027-03-19', 'due', '2026-11-19 15000'], ['2026-11-19', 'payment_refunded', 15000], 15000]);
+  assert.equal(code(await cash('2027-03-19')), 'bill_changed');
+  assert.equal((await cash('2026-11-19')).status, 201);
+  assert.equal((await shown())[2], '2027-03-19 15000');
+});
+
+for (const [first, rest] of [[4000, 11000], [100, 14900], [7810, 5000]]) {
+  for (const when of ['before its day', 'after it is closed']) {
+    test(`the bank takes ${first}, the desk takes it again, and the bank takes ${rest} more, ${when}: all of that is asked for`, async () => {
+      const due = when === 'before its day' ? '2026-12-19' : '2026-11-19';
+      if (due === '2026-12-19') await cash('2026-11-19');
+      await byCard(due);
+      const { ref } = (await paid()).find(row => row.on === due)!;
+      await bankTakes(ref, first, 'return', '2026-11-19');
+      assert.equal((await shown())[2], `${due} ${first}`);
+      assert.equal((await cash(due, first)).status, 201);
+      await bankTakes(ref, rest, 'return', '2026-11-20');
+      assert.equal((await shown())[2], `${due} ${rest}`);
+      // Nobody answers until the day has come: it does not close as paid.
+      at('2026-12-19');
+      await settleDeskBills(pool as any);
+      assert.equal((await shown())[2], `${due} ${rest}`);
+      assert.equal((await cash(due, rest)).status, 201);
+      assert.notEqual((await shown())[2]?.slice(0, 10), due);
+      assert.equal(code(await cash(due, rest)), 'already_paid');
+    });
+  }
+}
+
+test('part given back on purpose and the rest taken by the bank: the same is asked for before the day and after it', async () => {
+  await allowRefunds();
+  await byCard('2026-11-19');
+  await byCard('2026-12-19');
+  for (const day of ['2026-11-19', '2026-12-19']) {
+    const { ref } = (await paid()).find(row => row.on === day)!;
+    // Saved as cash would be: the pretend card network has not settled the charge yet.
+    await withTx(pool as any, async client => {
+      const back = (await loadPaidPayment(client, { paymentRef: ref }))!;
+      const lines = back.lines.map((line: any) => ({ ...line, amountCents: 5000, taxCents: 0, feeCents: 0 }));
+      await saveMoneyBack(client, { claimKey: `purpose-${++n}`, type: 'refund', paid: back, lines, on: '2026-11-19', transactionId: null, invoiceNumber: null, reason: 'Goodwill', actorEmail: 'owner@example.test' });
+    });
+    await bankTakes(ref, 10000, 'return', '2026-11-20');
+    assert.equal((await shown())[2], `${day} 10000`, day);
+    assert.equal((await cash(day, 10000)).status, 201);
+  }
+  assert.equal((await shown())[2], '2027-01-19 15000');
+  // All of it given back on purpose is a month nobody paid.
+  const { ref } = (await paid()).filter(row => row.on === '2026-12-19').find(row => row.cents === 10000)!;
+  assert.equal((await refund(ref, 10000)).status, 201);
+  assert.equal((await shown())[2], '2026-12-19 15000');
+});
+
+for (const type of ['return', 'chargeback'] as const) {
+  test(`recurring billing starts with a month the bank took part of (${type}): every screen asks for the rest only`, async () => {
+    const why = type === 'return' ? 'payment_returned' : 'payment_disputed';
+    await cash('2026-11-19');
+    await byCard('2026-12-19');
+    const { ref } = (await paid()).find(row => row.on === '2026-12-19')!;
+    await bankTakes(ref, 7000, type, '2026-11-25');
+    await turnOn('2026-12-01');
+    at('2026-12-19');
+    await run();
+    assert.deepEqual([(await lists()).preview, (await lists()).attention], [[['2026-12-19', why, 7000]], [['2026-12-19', why, 7000, 8000]]]);
+    // The day has a row already, from a hold that was taken off again.
+    await pool.query(`insert into recurring_billing_items (run_id, schedule_id, bill_date, location_id, membership_id, amount_cents, fee_cents, total_cents, status, live_claim, needs_staff, reason)
+      select id, $1, '2026-12-19', 'waunakee', $2, 15000, 0, 15000, 'skipped', false, false, 'on_hold' from recurring_billing_runs limit 1`, [schedule, membership]);
+    // Nobody answers, and the run goes on to January.
+    for (const day of ['2026-12-28', '2027-01-19', '2027-01-28']) { at(day); await run(); }
+    assert.deepEqual(charged, [15000]);
+    assert.deepEqual(await lists(), { preview: [['2026-12-19', why, 7000]], attention: [['2026-12-19', why, 7000, 8000]], family: 7000 });
+    const { settled_with: parts } = (await pool.query(`select settled_with from recurring_billing_items where bill_date = '2026-12-19'`)).rows[0];
+    assert.deepEqual(parts, [{ source: 'ledger', ref, cents: 8000 }]);
+    // The bank takes what was left of it too, so the whole month is owed.
+    await bankTakes(ref, 8000, type, '2027-01-28');
+    assert.deepEqual([(await lists()).attention, (await lists()).family], [[['2026-12-19', why, 15000, 0]], 15000]);
+  });
+}
+
+test('recurring billing starts with a month paid in part as a plain sale: the rest is asked for, and the part is not used twice', async () => {
+  await cash(null, 5000);
+  await turnOn('2026-12-01');
+  at('2026-12-05');
+  await run();
+  assert.deepEqual([(await lists()).preview, await shown()], [[['2026-11-19', 'partial_payment', 10000]], ['2026-11-19', 'due', '2026-11-19 10000']]);
+  assert.equal((await cash('2026-11-19', 10000)).status, 201);
+  assert.deepEqual([(await lists()).preview, (await next()).nextBillOn], [[], '2026-12-19']);
+  for (const day of ['2026-12-19', '2027-01-19']) { at(day); await run(); }
+  assert.deepEqual([charged, (await lists()).attention], [[15000, 15000], []]);
+});
+
+test('somebody marks the rest of a part-paid month paid: the part the desk has stays with it', async () => {
+  await cash('2026-11-19');
+  await byCard('2026-12-19');
+  const { ref } = (await paid()).find(row => row.on === '2026-12-19')!;
+  await bankTakes(ref, 7000, 'return', '2026-11-25');
+  at('2026-12-19');
+  assert.equal((await ask(owner, `/v1/admin/billing/schedules/${schedule}/decide`, { action: 'waive', dueOn: '2026-12-19', note: 'Let it go' })).status, 200);
+  await bankTakes(ref, 8000, 'return', '2026-12-20');
+  assert.equal((await shown())[2], '2026-12-19 8000');
+});
+
+test('a disputed month paid ahead, with paid months before it, is named on the profile with the reason', async () => {
+  for (const day of ['2026-11-19', '2026-12-19', '2027-01-19']) await byCard(day);
+  const { ref } = (await paid()).find(row => row.on === '2027-01-19')!;
+  await bankTakes(ref, 15000, 'chargeback', '2026-11-25');
+  const now = await next();
+  assert.deepEqual([now.nextBillOn, now.paidAtDesk, now.deskBill, now.deskAhead, now.deskOpen.dueOn], ['2026-12-19', true, null, null, '2027-01-19']);
+  assert.match(now.deskOpen.why, /disputed/);
+  assert.equal(code(await cash('2027-01-19')), 'not_at_desk');
+});
+
+type Hooks = { before: (sql: string) => Promise<void>; after: (sql: string, inTx: boolean) => Promise<void> };
+const hooks = new AsyncLocalStorage<Hooks>();
+const later = () => { let done!: () => void; const wait = new Promise<void>(go => { done = go; }); return { wait, done }; };
+/**
+ * Two real requests for one bill. The first one's payment is saved just before the second one's
+ * read number `save` about the bill, and the bill is closed just before its read number `close`.
+ * Only reads are held up: once the second one locks or writes, they take turns.
+ */
+async function twoAtOnce(save: number, close: number, pay: () => Promise<{ status: number; body: any }>) {
+  const [saved, closing] = [later(), later()];
+  let wrote = false;
+  let first: Promise<{ status: number; body: any }> | null = null;
+  const firstHooks: Hooks = {
+    before: async () => {},
+    after: async (sql, inTx) => {
+      if (/^\s*insert into manual_payments/i.test(sql)) wrote = true;
+      if (wrote && (!inTx || /^\s*commit/i.test(sql))) { wrote = false; saved.done(); await closing.wait; }
+    },
+  };
+  let reads = 0;
+  let locked = false;
+  const secondHooks: Hooks = {
+    after: async () => {},
+    before: async sql => {
+      if (locked || /^\s*(begin|commit|rollback)/i.test(sql)) return;
+      if (/^\s*(insert|update|delete)|advisory|for update/i.test(sql)) { locked = true; return; }
+      // Before this it has read nothing about the bill.
+      if (!reads && !/imported_billing_schedules/.test(sql)) return;
+      reads += 1;
+      if (reads === save) { first = hooks.run(firstHooks, pay); await Promise.race([saved.wait, first]); }
+      if (reads === close) { closing.done(); await first; }
+    },
+  };
+  const real = { query: pool.query, connect: pool.connect };
+  const around = (hook: Hooks, inTx: boolean, run: (...args: any[]) => Promise<any>) => async (...args: any[]) => {
+    const sql = String(args[0]?.text ?? args[0]);
+    await hook.before(sql);
+    const out = await run(...args);
+    await hook.after(sql, inTx);
+    return out;
+  };
+  (pool as any).query = (...args: any[]) => {
+    const hook = hooks.getStore();
+    return hook ? around(hook, false, (...q) => (real.query as any).apply(pool, q))(...args) : (real.query as any).apply(pool, args);
+  };
+  (pool as any).connect = (...args: any[]) => {
+    const hook = hooks.getStore();
+    if (args.length || !hook) return (real.connect as any).apply(pool, args);
+    return ((real.connect as any).call(pool) as Promise<any>).then((client: any) => ({ query: around(hook, true, (...q) => client.query(...q)), release: () => client.release() }));
+  };
+  try {
+    const last = await hooks.run(secondHooks, pay);
+    closing.done();
+    return { last, took: await (first as Promise<{ status: number; body: any }> | null), reached: reads >= close };
+  } finally { closing.done(); Object.assign(pool, real); }
+}
+
+for (const by of ['cash', 'card'] as const) {
+  for (const kind of ['never paid', 'given back whole', 'part taken back'] as const) {
+    test(`two people take one bill, whatever the first one saves while the second reads: ${by}, ${kind}`, async () => {
+      await allowRefunds();
+      const cents = kind === 'part taken back' ? 4000 : 15000;
+      const start = async () => {
+        for (const table of ['recurring_billing_items', 'billing_charge_ledger', 'manual_payments', 'billing_gateway_claims', 'billing_staff_tasks']) await pool.query(`delete from ${table}`);
+        await pool.query(`update imported_billing_schedules set crm_next_bill_on = '2026-11-19', crm_billed_through_on = null`);
+        if (kind === 'never paid') return;
+        assert.equal((await (by === 'card' ? byCard('2026-11-19') : cash('2026-11-19'))).status < 300, true);
+        const [{ ref }] = await paid();
+        if (kind === 'given back whole' && by === 'cash') assert.equal((await refund(ref, 15000)).status, 201);
+        else await bankTakes(ref, cents, 'return', '2026-11-19');
+      };
+      const pay = () => (by === 'card' ? byCard('2026-11-19', cents) : cash('2026-11-19', cents));
+      let tried = 0;
+      for (let save = 1; save <= 3; save += 1) {
+        for (let close = save; ; close += 1) {
+          await start();
+          const { last, took, reached } = await twoAtOnce(save, close, pay);
+          const where = `saved before read ${save}, closed before read ${close}`;
+          assert.deepEqual([last, took].filter(res => res && res.status < 300).length, 1, `${where}: ${JSON.stringify([last, took])}`);
+          assert.equal((await pool.query(`select sum(amount_cents)::int as cents from manual_payments where period_on = '2026-11-19'`)).rows[0].cents, 15000, where);
+          tried += 1;
+          if (!reached) break;
+        }
+      }
+      assert.ok(tried > 20, `tried ${tried}`);
+    });
+  }
+}

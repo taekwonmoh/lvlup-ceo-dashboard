@@ -96,7 +96,7 @@ function paymentOf(line: PlanLine, student: Student): CreditPayment {
   return {
     scheduleId: line.scheduleId, dueOn: line.dueOn, billOn: line.billOn, planName: line.planName, memberNames: line.memberNames, locationId: line.locationId,
     mine: student.schedules.some(row => row.mine && row.id === line.scheduleId),
-    priceCents: line.priceCents, oncePriceCents: line.kind === 'due' && before !== line.priceCents ? before : null,
+    priceCents: line.priceCents, oncePriceCents: line.kind === 'due' && before !== line.priceCents && !line.deskPaidCents ? before : null,
     creditCents: line.creditCents, feeCents: line.feeCents, totalCents: line.totalCents, waiting: line.kind === 'retry',
     chargedHere: !takenElsewhere(line),
   };

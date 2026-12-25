@@ -19,7 +19,7 @@ import type { Queryable } from './payment-link.ts';
 import { plansToPick } from './plan-pick.ts';
 import { TUITION_KINDS } from './payments-ledger.ts';
 import { loadMerchantFee } from './pos-method.ts';
-import { assertUuid, withTx, type SqlPool } from './query.ts';
+import { assertUuid, atOneMoment, withTx, type SqlPool } from './query.ts';
 
 /** $5,000 a payment. Past that somebody typed too many zeros. */
 const MOST_CENTS = 500_000;
@@ -98,6 +98,8 @@ type DeskBill = {
   /** Payments that may be for this bill. */
   look: Array<{ on: string; cents: number }>;
   takeable: boolean;
+  /** Somebody has to answer for it first. */
+  asks: boolean;
   reason: PlanReason | null;
 };
 
@@ -118,11 +120,12 @@ async function deskView(db: Queryable, row: Record<string, any>, dueOn: string):
     for (const line of lines) if (line.action === 'settle' && line.reason !== 'account_credit') paid.add(line.dueOn);
     const open = lines.find(line => !paid.has(line.dueOn) && !(line.action === 'skip' && line.moveTo));
     if (open) {
-      const price = open.tuitionCents + (open.kind === 'due' ? open.creditCents : 0);
-      const amountCents = price - open.deskPaidCents;
+      // What was paid is off the price of a new bill already. An older one still has the payment beside it.
+      const amountCents = open.kind === 'due' ? open.tuitionCents + open.creditCents : open.tuitionCents - open.deskPaidCents;
       return { paid, bill: {
         dueOn: open.dueOn, amountCents, memberIds: open.memberIds, paidCents: open.deskPaidCents, reason: open.reason,
         look: LOOK_FIRST.has(open.reason) ? open.openPayments.map(payment => ({ on: payment.on, cents: payment.cents })) : [],
+        asks: open.action === 'decide',
         takeable: amountCents > 0 && (TAKEABLE.has(open.reason) || LOOK_FIRST.has(open.reason)),
       } };
     }
@@ -149,12 +152,18 @@ export async function deskKeptCents(db: Queryable, membershipId: string, dueOn: 
   )).rows[0].cents);
 }
 
-/** The bill the register was asked to take. Null when it is not the oldest one that schedule still has open. */
-export async function billToTake(db: Queryable, scheduleId: string, dueOn: string): Promise<BillToTake | null> {
+/**
+ * The bill the register was asked to take. Null when it is not the oldest one that schedule still has open.
+ * What is paid and what is owed are read at one moment. Read one after the other, a payment somebody else
+ * saves in between could be in the first and not in the second, and the bill would be taken twice.
+ */
+export const billToTake = (db: Queryable, scheduleId: string, dueOn: string): Promise<BillToTake | null> =>
+  atOneMoment(db as SqlPool, client => readBillToTake(client as unknown as Queryable, scheduleId, dueOn));
+
+async function readBillToTake(db: Queryable, scheduleId: string, dueOn: string): Promise<BillToTake | null> {
   const row = (await db.query(`${SCHEDULE} where s.id = $1 and s.schedule_status = 'active'`, [scheduleId])).rows[0];
   const stored = row && priceOf(row).dueOn;
   if (!stored) return null;
-  // Before the plan is made, so a payment saved while it is made is noticed.
   const seenCents = row.membership_id ? await deskKeptCents(db, String(row.membership_id), dueOn) : 0;
   const { paid, bill } = await deskView(db, row, stored);
   const base = { locationId: String(row.location_id), membershipId: row.membership_id ? String(row.membership_id) : null, seenCents };
@@ -211,8 +220,8 @@ async function readBill(db: Queryable, actor: Actor, membershipId: string) {
     lastPaidOn: view ? [...view.paid].filter(day => day < dueOn!).sort().pop() ?? null : null,
     /** What the register takes for this payment. A card or bank payment adds the school's fee. */
     deskBill: ahead ? null : register,
-    /** The day of the oldest payment the desk still has to take, with what is known about it. */
-    deskOpen: open && !ahead ? { dueOn: open.dueOn, paidCents: open.paidCents, look: open.look, why: open.takeable ? null : reasonText(open.reason) } : null,
+    /** The day of the oldest payment the desk still has to take, with what is known about it. A later one only when somebody has to answer for it before the desk takes more. */
+    deskOpen: open && (!ahead || (!open.takeable && open.asks)) ? { dueOn: open.dueOn, paidCents: open.paidCents, look: open.look, why: open.takeable ? null : reasonText(open.reason) } : null,
     /** The next payment is in. The family can pay the one after it now as well. */
     deskAhead: ahead && register ? { dueOn: open.dueOn, ...register, look: open.look, paidCents: open.paidCents } : null,
     /** Somebody changed only the next payment. */

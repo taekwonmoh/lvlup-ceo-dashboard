@@ -97,6 +97,9 @@ async function moveDeskPayment(client: Sql, input: { scheduleId: string; from: s
  * from there. Returns the bill date after that one.
  */
 export async function moveBillingDay(client: Sql, input: { scheduleId: string; to: string }): Promise<string | null> {
+  // A hold being placed locks the membership first and this locks the schedule first. Taking turns, neither is refused.
+  const whose = (await client.query(`/* hold-billing */ select membership_id::text as id from imported_billing_schedules where id = $1`, [input.scheduleId])).rows[0];
+  if (whose?.id) await lockHolds(client, String(whose.id));
   const was = (await client.query(`select coalesce(crm_next_bill_on, gymdesk_next_bill_on)::text as due_on from imported_billing_schedules where id = $1 for update`, [input.scheduleId])).rows[0];
   if (was?.due_on && was.due_on !== input.to) {
     const move = { scheduleId: input.scheduleId, from: String(was.due_on), to: input.to };

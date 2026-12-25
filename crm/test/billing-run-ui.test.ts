@@ -607,3 +607,10 @@ test('a month GymDesk also collected says whether a payment or a credit had cove
   assert.match(other.text(), /on hold from Thu, Jan 28 to Mon, Mar 1 .*Paid during a hold\. GymDesk took \$100\.00 on Mon, Feb 1\. .*give that payment back, or use it for the next bill/);
   assert.doesNotMatch(other.text(), /Paid twice|A credit of/);
 });
+
+test('a month the bank took part of asks for the rest, and says what is paid', async () => {
+  const row = { itemId: 'i7', scheduleId: 's7', memberId: 'm7', memberNames: 'Ellis Sample', locationId: 'waunakee', planName: 'Standard', dueOn: '2027-01-02', status: 'skipped', reason: 'payment_returned', reasonText: 'The bank returned a payment for this bill.', needsStaff: true, tuitionCents: 7000, creditCents: 0, paidCents: 8000, feeCents: 0, totalCents: 7000, actions: [] };
+  const page = desk('#billing-run', all({ [B + 'attention']: { chargingOn: true, items: [row], waiting: [], paidTwice: [] } }));
+  await page.settle();
+  assert.match(page.text(), /Ellis Sample ?\$70\.00.*\$80\.00 is paid already/);
+});

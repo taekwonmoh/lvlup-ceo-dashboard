@@ -117,6 +117,10 @@ test('an older month still owed, the rest of a month, a month paid ahead, and a 
   const waits = await show({ deskBill: null, deskOpen: { ...open, why: 'The cardholder disputed this payment.' } });
   assert.match(waits.text(), /Nobody collects this by itself yet\. The cardholder disputed this payment\./);
   assert.doesNotMatch(waits.html(), /take-bill/);
+  // The oldest open month is behind months that are paid already.
+  const behind = await show({ paidAtDesk: true, deskBill: null, deskAhead: null, deskOpen: { ...open, dueOn: '2027-02-25', why: 'The cardholder disputed this payment.' } });
+  assert.match(behind.text(), /already recorded as paid\. The Feb 25, 2027 payment cannot be taken here now\. The cardholder disputed this payment\./);
+  assert.doesNotMatch(behind.html(), /take-bill/);
 });
 
 test('the roster says who has not paid and takes the payment for that spot', async () => {

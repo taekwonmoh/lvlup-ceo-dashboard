@@ -10,11 +10,10 @@
 import { LOCATION_IDS } from './automations.ts';
 import { planFamily } from './billing-family.ts';
 import type { PlanLine } from './billing-plan.ts';
-import { Changed, finishRun, settleLine, skipLine, startRun, type RunContext, type RunLine } from './daily-recurring-billing.ts';
+import { Changed, finishRun, settleLine, skipLine, startRun, stillPaid, type RunContext, type RunLine } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
-import { lockPayment } from './money-back.ts';
 import { TUITION_KINDS } from './payments-ledger.ts';
-import type { Sql, SqlPool } from './query.ts';
+import type { SqlPool } from './query.ts';
 
 /** Who closed them, on the run these are saved with. The list of billing runs leaves it out. */
 export const DESK_RUN_ACTOR = 'system:desk-payments';
@@ -24,20 +23,6 @@ const PASSED = new Set(['skipped_by_staff', 'already_handled', 'already_paid', '
 
 const closes = (line: PlanLine, today: string) => line.deskOnly && line.dueOn <= today && !line.creditCents
   && ((line.action === 'settle' && line.reason === 'crm_payment') || (line.kind === 'due' && line.action === 'skip' && PASSED.has(line.reason || '') && !!line.moveTo));
-
-/** The payment may have been given back between the plan and now. Refunds of it wait until this is saved. */
-async function stillPaid(client: Sql, line: PlanLine): Promise<void> {
-  for (const part of [...line.settledWith].sort((a, b) => a.ref.localeCompare(b.ref))) {
-    await lockPayment(client, part.ref);
-    const { left } = (await client.query(
-      `select (select coalesce(sum(p.amount_cents), 0) from manual_payments p where (p.payment_ref = $1::uuid or p.refund_of = $1::uuid) and p.status = 'paid' and p.kind = any($2::text[]))
-            - (select coalesce(sum((x->>'cents')::int), 0) from recurring_billing_items i, jsonb_array_elements(i.settled_with) x
-                where i.settled_with @> jsonb_build_array(jsonb_build_object('source', 'ledger', 'ref', $1::text)) and x->>'source' = 'ledger' and x->>'ref' = $1::text) as left`,
-      [part.ref, TUITION_KINDS],
-    )).rows[0];
-    if (Number(left) < part.cents) throw new Changed();
-  }
-}
 
 export async function settleDeskBills(pool: SqlPool, input: { familyId?: string | null; now?: Date } = {}): Promise<{ families: number; closed: number; failed: number }> {
   const now = input.now || new Date();

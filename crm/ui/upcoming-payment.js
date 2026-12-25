@@ -75,7 +75,7 @@
       (next.onlyNext ? '<p class="meta">' + esc(onceText(ctx, next.onlyNext, next.nextBillOn)) + '</p>' : '') +
       (next.later ? '<p class="meta">' + esc(laterText(ctx, next)) + '</p>' : '') +
       (next.gymdeskCollects ? gymdeskTakes(ctx, who)
-        : next.paidAtDesk ? '<p class="meta">This payment is already recorded as paid.</p>' + (next.deskAhead && !STOPPED[next.membershipStatus] ? aheadHtml(ctx, who, next.deskAhead) : '')
+        : next.paidAtDesk ? '<p class="meta">This payment is already recorded as paid.</p>' + (STOPPED[next.membershipStatus] ? '' : next.deskAhead ? aheadHtml(ctx, who, next.deskAhead) : next.deskOpen ? stuckHtml(ctx, next.deskOpen) : '')
         : (next.deskCollects || next.deskBill) && !STOPPED[next.membershipStatus] ? deskHtml(ctx, who, next, due) : '') + '</div>';
   }
 
@@ -105,6 +105,11 @@
   /** This payment is in, and the family wants to pay the one after it now too. */
   function aheadHtml(ctx, who, bill) {
     return '<p class="meta">The next one is ' + ctx.esc(ctx.money(bill.amountCents)) + ', due ' + ctx.esc(day(bill.dueOn)) + '.</p>' + lookText(ctx, bill) + takeButton(ctx, who, bill, 'Take the ' + day(bill.dueOn) + ' payment now');
+  }
+
+  /** A later payment was taken here too, and something has to be answered before the desk takes any more. */
+  function stuckHtml(ctx, open) {
+    return '<p class="note">The ' + ctx.esc(day(open.dueOn)) + ' payment cannot be taken here now. ' + ctx.esc(open.why || '') + '</p>';
   }
 
   function gymdesk(next) {

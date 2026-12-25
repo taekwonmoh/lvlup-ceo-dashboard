@@ -91,9 +91,10 @@ export function chargeOffer(line: PlanLine | undefined): ChargeOffer | null {
 
 /** A bill as the screen gets it. No card network ids, and not which credits pay it. */
 export function lineView(line: PlanLine) {
-  const { method, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, ...rest } = line;
+  const { method, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, deskPaidCents, ...rest } = line;
   return {
     ...rest,
+    paidCents: line.kind === 'due' ? deskPaidCents : 0,
     method: method ? { label: method.label, type: method.type, expires: method.expires, isDefault: method.isDefault } : null,
     reasonText: reasonText(line.reason) || null,
     blockedText: reasonText(line.blockedBy) || null,

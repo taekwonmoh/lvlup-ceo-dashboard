@@ -28,14 +28,14 @@ import {
 } from './billing-plan.ts';
 import { billingPreflight } from './billing-preflight.ts';
 import { changePrice } from './billing-price.ts';
-import { moveBillingDay, setBillDate } from './billing-schedule.ts';
+import { lockHolds, moveBillingDay, setBillDate } from './billing-schedule.ts';
 import { billingConfigView, firstRunPreview, patchBillingConfig, schoolStatus } from './billing-settings.ts';
 import { billsWaiting, ITEM_SQL, itemView } from './billing-waiting.ts';
 import { CAN_APPROVE, lineView, REASON_TEXT, reasonText } from './billing-words.ts';
 import { closeRescueForBill } from './card-rescue.ts';
 import { findCardPayload } from './card-guard.ts';
 import {
-  Changed, chargeLine, closeStaleClaims, finishCharged, finishRun, lockDue, saveItem, saveLedger, startRun, useCredit,
+  Changed, chargeLine, closeStaleClaims, finishCharged, finishRun, lockDue, saveItem, saveLedger, startRun, stillPaid, useCredit,
   type DailyRunDeps, type RecurringBillingEnv,
 } from './daily-recurring-billing.ts';
 import { asDay, chicagoToday } from './dates.ts';
@@ -351,8 +351,12 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
   const creditCents = action === 'waive' ? 0 : line.creditCents - Math.min(line.creditCents, Math.max(0, paidCents(settledWith) - line.tuitionCents));
   const closing = withCredit(line, creditCents);
   await withTx(pool, async client => {
+    // What the register already has for it stays with the bill, whoever pays the rest.
+    const kept = line.action === 'settle' ? [] : line.settledWith;
+    if (line.membershipId) await lockHolds(client, line.membershipId);
+    await stillPaid(client, { ...line, settledWith: kept });
     await lockDue(client, line);
-    const itemId = await saveItem(client, { runId }, { ...closing, settledWith }, { status, needsStaff: false });
+    const itemId = await saveItem(client, { runId }, { ...closing, settledWith: [...kept, ...settledWith] }, { status, needsStaff: false });
     await useCredit(client, closing, { on: today, by: actor.email });
     await client.query(`update recurring_billing_items set resolved_by = $2, resolved_at = now(), resolution_note = $3 where id = $1`, [itemId, actor.email, note]);
     await saveLedger(client, line, { status, amountCents: closing.tuitionCents });
