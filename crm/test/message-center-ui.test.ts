@@ -13,7 +13,7 @@ const ROWS = [
 ];
 const WHO = { id: IN, channel: 'sms', address: '+15555550107', name: 'Dana Alder', relation: 'Dad', memberId: 'm1', student: 'Ana Alder', locationId: 'waunakee', optedOut: false, deliveryOn: true };
 
-function api(opts: { who?: object; history?: Reply; reply?: () => Reply } = {}) {
+function api(opts: { who?: object; text?: string; school?: object; history?: Reply; reply?: () => Reply } = {}) {
   const posts: { path: string; body: any }[] = [];
   const answer = (path: string, body?: any): Reply => {
     if (path === '/v1/health') return ok({ staffMessages: '1', smsDelivery: '1', emailDelivery: '1', outboundMode: 'live' });
@@ -23,9 +23,10 @@ function api(opts: { who?: object; history?: Reply; reply?: () => Reply } = {}) 
     if (path === '/v1/messages/conversations') return ok({ conversations: [{ ...WHO, ...opts.who, preview: 'Can we come at 5?', lastFrom: 'them', at: ROWS[0].at, unread: 2 }] });
     if (body && path.startsWith('/v1/messages/conversations/')) {
       posts.push({ path, body });
+      if (path.endsWith('/school')) return ok(opts.school);
       return path.endsWith('/reply') && opts.reply ? opts.reply() : ok({ status: 'sent', sent: true });
     }
-    if (path === '/v1/messages/conversations/' + IN) return ok({ conversation: { ...WHO, ...opts.who }, messages: [{ id: IN, direction: 'received', kind: null, subject: null, body: 'Can we come at 5?', status: 'received', at: ROWS[0].at }] });
+    if (path === '/v1/messages/conversations/' + IN) return ok({ conversation: { ...WHO, ...opts.who }, messages: [{ id: IN, direction: 'received', kind: null, subject: null, body: opts.text || 'Can we come at 5?', status: 'received', at: ROWS[0].at }] });
     return ok({});
   };
   return { answer, posts, replies: () => posts.filter(row => row.path.endsWith('/reply')) };
@@ -83,6 +84,15 @@ test('a lost answer keeps the draft and retries with the same id', async () => {
   assert.equal(first.body.sendId, second.body.sendId);
 });
 
+test('a lead shows by name as a lead, not as a member', async () => {
+  const desk = bootDesk('#inbox', api({ who: { name: 'Lee Sample', relation: 'Lead', student: null, memberId: null } }).answer);
+  await desk.settle();
+  desk.click('mc-open', { 'data-id': IN });
+  await desk.settle();
+  assert.match(desk.html(), /<h2>Lee Sample<\/h2><p class="meta">Lead · /);
+  assert.ok(!desk.html().includes('Open profile'));
+});
+
 test('an opted-out phone has no reply box, and an unmatched sender asks for a school', async () => {
   for (const [who, expected] of [[{ optedOut: true }, /opted out of texts/], [{ locationId: null, name: null, student: null, memberId: null }, /Which school is this for\?/]] as const) {
     const desk = bootDesk('#inbox', api({ who }).answer);
@@ -91,5 +101,35 @@ test('an opted-out phone has no reply box, and an unmatched sender asks for a sc
     await desk.settle();
     assert.match(desk.html(), expected);
     assert.ok(!desk.html().includes('data-act="mc-send"'));
+  }
+});
+
+test('a text with no school explains the number it was sent to, when it says one', async () => {
+  const who = { locationId: null, name: null, student: null, memberId: null };
+  for (const [text, hint] of [['When is open gym?\n\n[Sent to the Go Ninja number.]', true], ['When is open gym?', false]] as const) {
+    const desk = bootDesk('#inbox', api({ who, text }).answer);
+    await desk.settle();
+    desk.click('mc-open', { 'data-id': IN });
+    await desk.settle();
+    assert.match(desk.html(), /Which school is this for\?/);
+    assert.equal(desk.html().includes('If it says Go Ninja, pick a Go Ninja school.'), hint);
+  }
+});
+
+test('picking a school says when texts to the other number still need one, and asks again from blank', async () => {
+  const who = { locationId: null, name: null, student: null, memberId: null };
+  for (const waiting of [1, 0]) {
+    const net = api({ who, text: 'Open gym?\n\n[Sent to the Go Ninja number.]', school: { locationId: 'waunakee', waiting } });
+    const desk = bootDesk('#inbox', net.answer);
+    await desk.settle();
+    desk.click('mc-open', { 'data-id': IN });
+    await desk.settle();
+    desk.fields['mc-assign'] = 'waunakee';
+    desk.click('mc-assign-save');
+    await desk.settle();
+    assert.deepEqual(net.posts.filter(row => row.path.endsWith('/school')).map(row => row.body.locationId), ['waunakee']);
+    assert.match(desk.html(), /Moved to /);
+    assert.equal(desk.html().includes('What they sent to our other number still needs a school.'), waiting === 1);
+    assert.ok(!/<option value="waunakee" selected>[^<]*<\/option>(?=[^]*Save school)/.test(desk.html().split('id="mc-assign"')[1]));
   }
 });

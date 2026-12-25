@@ -5,25 +5,29 @@
  * GET  /v1/messages/conversations/:id                    both sides, oldest first
  * POST /v1/messages/conversations/:id/read
  * POST /v1/messages/conversations/:id/reply    { body, sendId }
- * POST /v1/messages/conversations/:id/school   { locationId }   owner, unmatched only
+ * POST /v1/messages/conversations/:id/school   { locationId }   unmatched only; `waiting` texts still need one
  *
  * :id is any message in the conversation (in_<uuid> or out_<uuid>). The address
  * comes from that stored message, so the browser cannot name a new one, and phone
  * numbers stay out of URLs. A reply goes to that one address: when a parent in one
  * home writes, the other home does not get the answer.
  *
- * Staff see their own schools. A message with no school yet is owner-only.
+ * Staff see their own schools. A message with no school yet is for an owner, or for
+ * staff whose own schools are every school. To anyone else it does not exist.
  */
-import { assertLocationId } from './automations.ts';
+import { assertLocationId, listsEverySchool } from './automations.ts';
 import { platformRoleOf, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { sentTo } from './inbound-match.ts';
 import { renderStaffMessage } from './message-merge.ts';
 import { deliverOutbound, outboundIdempotencyKey, recipientKey, type OutboundDeps, type OutboundEnv } from './outbound.ts';
 import { isUuid, type Sql } from './query.ts';
+import { SCHOOL_SENDERS } from './school-senders.ts';
 import { assertCanDeliver, audit, channelLive, depsFor, HELD_MESSAGE, readBody, readSendId, STAFF_MESSAGE_KEY, type Channel } from './staff-messages.ts';
 
 const LIST_MAX = 200;
-type Anchor = { channel: Channel; address: string; locationId: string | null };
+/** `allowed` is the reader's own schools, or null for every school. */
+type Anchor = { channel: Channel; address: string; locationId: string | null; allowed: string[] | null };
 
 export function isConversationPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'messages' || parts[2] !== 'conversations') return false;
@@ -31,11 +35,11 @@ export function isConversationPath(method: string, parts: string[]): boolean {
   return parts.length === 5 && method === 'POST' && ['read', 'reply', 'school'].includes(parts[4]);
 }
 
-/** Null means every school. */
+/** Null means every school, and messages that have none yet. */
 function schoolsFor(actor: Actor): string[] | null {
   const role = platformRoleOf(actor);
   if (role === 'family') throw new CrmError(404, 'not_found', 'Not found.');
-  return role === 'owner' ? null : actor.locationIds;
+  return role === 'owner' || listsEverySchool(actor.locationIds) ? null : actor.locationIds;
 }
 
 const notFound = () => new CrmError(404, 'not_found', 'Not found.');
@@ -53,20 +57,22 @@ async function loadAnchor(pool: Sql, actor: Actor, id: string): Promise<Anchor> 
   if (!row) throw notFound();
   const locationId = row.location_id == null ? null : String(row.location_id);
   if (allowed && (!locationId || !allowed.includes(locationId))) throw notFound();
-  return { channel: row.channel === 'sms' ? 'sms' : 'email', address: String(row.address), locationId };
+  return { channel: row.channel === 'sms' ? 'sms' : 'email', address: String(row.address), locationId, allowed };
 }
 
 const STUDENT = `nullif(btrim(concat_ws(' ', coalesce(nullif(btrim(m.preferred_name), ''), m.first_name), m.last_name)), '')`;
 
-function view(row: Record<string, unknown>) {
+/** Someone from another school can write here. Their name shows, but not a student this login cannot open. */
+function view(row: Record<string, unknown>, allowed: string[] | null) {
   const text = (value: unknown) => value == null || value === '' ? null : String(value);
+  const opens = !allowed || allowed.includes(String(row.student_school));
   return {
     channel: row.channel as Channel,
     address: String(row.address),
     name: text(row.contact_name),
     relation: text(row.contact_relation),
-    memberId: text(row.member_id),
-    student: text(row.student),
+    memberId: opens ? text(row.member_id) : null,
+    student: opens ? text(row.student) : null,
     locationId: text(row.location_id),
     optedOut: row.opted_out === true,
   };
@@ -93,7 +99,7 @@ async function listConversations(pool: Sql, actor: Actor, search: URLSearchParam
           and ($2 = '' or i.location_id = $2) and ($3 = '' or i.channel = $3)
         order by i.channel, lower(i.from_address), i.location_id, i.received_at desc, i.id
      )
-     select l.*, ${STUDENT} as student, o.body as out_body, o.created_at as out_at,
+     select l.*, ${STUDENT} as student, m.location_id as student_school, o.body as out_body, o.created_at as out_at,
             exists (select 1 from message_suppressions s where s.channel = l.channel and s.address = l.address) as opted_out
        from latest l
        left join members m on m.id = l.member_id
@@ -114,7 +120,7 @@ async function listConversations(pool: Sql, actor: Actor, search: URLSearchParam
       conversations: rows.map(row => {
         const answered = row.out_at != null && new Date(row.out_at as string) > new Date(row.received_at as string);
         return {
-          ...view(row),
+          ...view(row, allowed),
           id: `in_${row.id}`,
           subject: row.subject == null ? null : String(row.subject),
           preview: String((answered ? row.out_body : row.body) || '').replace(/\s+/g, ' ').trim().slice(0, 140),
@@ -130,7 +136,7 @@ async function listConversations(pool: Sql, actor: Actor, search: URLSearchParam
 async function describe(pool: Sql, anchor: Anchor) {
   const row = (await pool.query(
     `select $1::text as channel, $2::text as address, $3::text as location_id, p.member_id, p.contact_name, p.contact_relation,
-            ${STUDENT} as student,
+            ${STUDENT} as student, m.location_id as student_school,
             exists (select 1 from message_suppressions s where s.channel = $1 and s.address = $2) as opted_out
        from (select 1) one
        left join lateral (
@@ -146,7 +152,7 @@ async function describe(pool: Sql, anchor: Anchor) {
        left join members m on m.id = p.member_id`,
     [anchor.channel, anchor.address, anchor.locationId],
   )).rows[0] as Record<string, unknown>;
-  return view(row);
+  return view(row, anchor.allowed);
 }
 
 async function readConversation(pool: Sql, actor: Actor, id: string, env: OutboundEnv) {
@@ -192,7 +198,9 @@ async function reply(input: Input, actor: Actor, id: string) {
   const sendId = readSendId(input.body.sendId);
   if (!anchor.locationId) throw new CrmError(409, 'needs_school', 'Choose a school for this conversation first.');
   assertCanDeliver(env, anchor.channel, now);
-  const who = await describe(pool, anchor);
+  // The reply is kept with the student it is about, at whatever school that is. A name tag
+  // fills in only for a student this login can open.
+  const who = await describe(pool, { ...anchor, allowed: null });
   if (who.optedOut) throw new CrmError(409, 'opted_out', HELD_MESSAGE.opted_out);
 
   const person = who.memberId ? (await pool.query(
@@ -200,8 +208,9 @@ async function reply(input: Input, actor: Actor, id: string) {
             coalesce((select g.last_name from guardian_families gf join guardians g on g.id = gf.guardian_id
                        where gf.family_id = m.family_id order by case gf.role when 'payer' then 0 else 1 end, g.created_at limit 1),
                      f.display_name) as "familyLast"
-       from members m left join families f on f.id = m.family_id where m.id = $1`,
-    [who.memberId],
+       from members m left join families f on f.id = m.family_id
+      where m.id = $1 and ($2::text[] is null or m.location_id = any($2::text[]))`,
+    [who.memberId, anchor.allowed],
   )).rows[0] : null;
   const rendered = renderStaffMessage(body, person as never);
   if (!rendered.ok) throw new CrmError(409, 'missing_name', HELD_MESSAGE.missing_name);
@@ -240,18 +249,31 @@ async function reply(input: Input, actor: Actor, id: string) {
   return { status: 200, body: { status: already ? 'already_sent' : 'sent', to: [anchor.address], sent: result.sent } };
 }
 
-/** An owner gives an unmatched sender a school. Their later messages follow it. */
+/**
+ * Gives an unmatched sender a school. Their later messages follow it. When they wrote to
+ * both numbers, what was sent to the other brand's number waits for a school of its own.
+ */
 async function chooseSchool(input: Input, actor: Actor, id: string) {
-  if (platformRoleOf(actor) !== 'owner') throw new CrmError(403, 'forbidden', 'Owner only.');
   const locationId = assertLocationId(String(input.body.locationId || ''));
   const anchor = await loadAnchor(input.pool, actor, id);
   if (anchor.locationId) throw new CrmError(409, 'has_school', 'This conversation already has a school.');
+  const brand = SCHOOL_SENDERS.find(school => school.id === locationId)?.brand;
+  const otherNumber = sentTo(SCHOOL_SENDERS.filter(school => school.brand !== brand).map(school => school.id));
   await input.pool.query(
-    `update inbound_messages set location_id = $3 where channel = $1 and lower(from_address) = $2 and location_id is null`,
-    [anchor.channel, anchor.address, locationId],
+    `update inbound_messages set location_id = $3
+      where channel = $1 and lower(from_address) = $2 and location_id is null
+        and (right(body, char_length($4)) <> $4 or not exists (
+          select 1 from inbound_messages mine
+           where mine.channel = $1 and lower(mine.from_address) = $2 and mine.location_id is null
+             and right(mine.body, char_length($4)) <> $4))`,
+    [anchor.channel, anchor.address, locationId, otherNumber],
   );
   await audit(input.pool, actor, 'conversation_school', 'conversation', id.replace(/^\w+_/, ''));
-  return { status: 200, body: { locationId } };
+  const waiting = (await input.pool.query(
+    `select count(*)::int as count from inbound_messages where channel = $1 and lower(from_address) = $2 and location_id is null`,
+    [anchor.channel, anchor.address],
+  )).rows[0].count as number;
+  return { status: 200, body: { locationId, waiting } };
 }
 
 type Input = {

@@ -58,7 +58,18 @@ export const PUBLIC_MERGE_TAGS = [
   'family_last',
 ] as const;
 
+/**
+ * Every school. An owner whose login lists every school sees all of them, so adding one
+ * here would limit such an owner to the old ones, and nobody might be left to fix it in
+ * Settings. The change that adds the school must first give it to each of those owners in
+ * staff_location_grants, or clear their list, which also means every school.
+ */
 export const LOCATION_IDS = ['waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV'] as const;
+
+/** True when a login's own list names every school. */
+export function listsEverySchool(schools: readonly string[]): boolean {
+  return LOCATION_IDS.every(id => schools.includes(id));
+}
 
 export type TriggerType = (typeof TRIGGER_TYPES)[number];
 export type StepType = (typeof STEP_TYPES)[number];

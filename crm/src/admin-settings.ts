@@ -48,6 +48,7 @@ import {
   inferPreset,
   isAccessPreset,
   isOwnerActor,
+  isOwnerWide,
   presetAccess,
   staffAccessLookupEnabled,
   type AccessPreset,
@@ -301,16 +302,16 @@ function schoolsOf(row: StaffRow): string[] {
   return Array.isArray(row.schools) ? row.schools.filter(Boolean).map(String) : [];
 }
 
-/** Owner in either column. One of these is what makes a login see every school. */
+/** Owner in either column. Only an owner may change one of these. */
 function isOwnerLogin(row: StaffRow): boolean {
   return row.firebase_role === 'admin' || row.dash_role === 'admin' || accessFromStored(row).preset === 'owner';
 }
 
 /** An owner who can open Settings for every school. The CRM always keeps one. */
 function runsEverySchool(row: StaffRow): boolean {
-  return row.active !== false && schoolsOf(row).length === 0
-    && (row.firebase_role === 'admin' || accessFromStored(row).preset === 'owner')
-    && accessFromStored(row).access.settings;
+  const { preset, access } = accessFromStored(row);
+  return row.active !== false && access.settings
+    && isOwnerWide({ preset, firebaseRole: row.firebase_role, schools: schoolsOf(row) });
 }
 
 /**
