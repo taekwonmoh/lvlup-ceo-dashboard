@@ -1,0 +1,60 @@
+/**
+ * Every payment in a date range as one CSV for the accountant: GymDesk payments and the
+ * CRM's own ledger, one row per item, with price, sales tax, and card fee in their own
+ * columns. A payment that is in both is listed once. Read-only.
+ */
+import { asDay } from './dates.ts';
+import { toCsv } from './financials.ts';
+import { importedInLedgerSql } from './payments-ledger.ts';
+import type { SqlPool } from './query.ts';
+import { locationLabel } from './tax.ts';
+
+const HEADER = [
+  'Date', 'School', 'Type', 'Category', 'Item', 'Price', 'Sales tax', 'Card fee', 'Total', 'Paid with', 'Invoice', 'Transaction', 'From',
+];
+
+/** A spreadsheet runs a cell that starts with one of these. Item names are typed by people. */
+function plain(value: unknown): string {
+  const text = String(value ?? '');
+  return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+}
+
+const dollars = (value: unknown) => ((Number(value) || 0) / 100).toFixed(2);
+
+export async function paymentsCsv(pool: SqlPool, input: { from: string; to: string; locations: string[] }): Promise<string> {
+  const res = await pool.query(
+    `select * from (
+       select ip.paid_on, ip.location_id, 'payment' as type, coalesce(ip.kind, '') as kind, '' as item,
+              ip.amount_cents, ip.tax_cents, coalesce(ip.fee_cents, 0) as fee_cents,
+              coalesce(ip.method_label, '') as method, '' as invoice, coalesce(ip.gateway_txn_ref, '') as txn, 'GymDesk' as source,
+              ip.id::text as ref, 1 as line_no
+         from imported_payments ip
+        where lower(coalesce(ip.status, '')) = 'paid' and not ${importedInLedgerSql('ip')}
+       union all
+       select mp.paid_on, mp.location_id, mp.entry_type, mp.kind, coalesce(mp.description, ''),
+              mp.amount_cents, case when mp.needs_details then null else mp.tax_cents end, mp.fee_cents,
+              mp.method_label, coalesce(mp.invoice_number, ''), coalesce(mp.gateway_trans_id, ''), 'CRM',
+              mp.payment_ref::text, mp.line_no
+         from manual_payments mp
+        where mp.status = 'paid'
+     ) p
+     where p.paid_on >= $1::date and p.paid_on <= $2::date and p.location_id = any($3::text[])
+     order by p.paid_on, p.location_id, p.ref, p.line_no`,
+    [input.from, input.to, input.locations],
+  );
+  return toCsv(HEADER, res.rows.map(row => [
+    asDay(row.paid_on) || '',
+    locationLabel(String(row.location_id)),
+    String(row.type),
+    plain(row.kind),
+    plain(row.item),
+    dollars(row.amount_cents),
+    row.tax_cents == null ? '' : dollars(row.tax_cents),
+    dollars(row.fee_cents),
+    dollars(Number(row.amount_cents) + Number(row.tax_cents || 0) + Number(row.fee_cents || 0)),
+    plain(row.method),
+    plain(row.invoice),
+    plain(row.txn),
+    String(row.source),
+  ]));
+}

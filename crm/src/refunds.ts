@@ -34,8 +34,13 @@
  * finance access) plus `canSeeLocation`. Posting a refund/credit/adjustment is a
  * money/accounting action, so it sits behind the same finance gate as the GymDesk
  * revenue view, a tier above the plain-staff ops routes.
+ *
+ * A refund or void also needs an owner or a school lead and STAFF_REFUNDS_ENABLED. When
+ * money would really go back, the payment is read from the payments ledger: its amount,
+ * school, card, and merchant account never come from the request.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
+import { assertStaffFamilyScope } from './family-scope.ts';
 import { assertSwitch } from './staff-access.ts';
 import { isLocationId } from './automations.ts';
 import { chicagoToday } from './dates.ts';
@@ -43,9 +48,11 @@ import { CrmError } from './errors.ts';
 import { findCardPayload } from './card-guard.ts';
 import { attemptRefund, attemptVoid, type ChargeEnv, type RefundBody } from './charge-gate.ts';
 import type { SubmitChargeDeps } from './authorize.ts';
+import { findGatewayPayment, type LedgerPayment } from './payments-ledger.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import { assertRefundsOpen } from './refund-access.ts';
 
-export type RefundEnv = ChargeEnv;
+export type RefundEnv = ChargeEnv & { STAFF_REFUNDS_ENABLED?: string };
 
 const KINDS = new Set(['refund', 'credit', 'adjustment']);
 const CATEGORIES = new Set(['refund', 'goodwill', 'correction', 'overpayment', 'promo', 'other']);
@@ -184,22 +191,40 @@ export function adjustmentDedupeKey(input: {
 type Resolved = { familyId: string | null; memberId: string | null };
 
 /** Resolve the subject member/family server-side. A member supplies its family. */
-async function resolveSubject(pool: SqlPool, body: Record<string, unknown>): Promise<Resolved> {
+async function resolveSubject(pool: SqlPool, actor: Actor, body: Record<string, unknown>): Promise<Resolved> {
   const rawMember = body.memberId == null ? '' : String(body.memberId).trim();
   const rawFamily = body.familyId == null ? '' : String(body.familyId).trim();
   if (rawMember) {
     const id = assertUuid(rawMember);
-    const row = await pool.query(`select id, family_id from members where id = $1`, [id]);
-    if (!row.rowCount) throw new CrmError(404, 'unknown_member', 'That member is not recognized.');
+    const row = await pool.query(`select id, family_id, location_id from members where id = $1`, [id]);
+    if (!row.rowCount || !canSeeLocation(actor, String(row.rows[0].location_id || ''))) throw new CrmError(404, 'unknown_member', 'That member is not recognized.');
     return { memberId: id, familyId: row.rows[0].family_id ? String(row.rows[0].family_id) : (rawFamily ? assertUuid(rawFamily) : null) };
   }
   if (rawFamily) {
     const id = assertUuid(rawFamily);
     const row = await pool.query(`select id from families where id = $1`, [id]);
     if (!row.rowCount) throw new CrmError(404, 'unknown_family', 'That family is not recognized.');
+    await assertStaffFamilyScope(pool, actor, id);
     return { memberId: null, familyId: id };
   }
   throw new CrmError(400, 'no_subject', 'A memberId or familyId is required.');
+}
+
+/**
+ * The payment a gateway refund or void sends back. What the browser says about it only has
+ * to agree. A charge the ledger does not have is refunded in Authorize.net.
+ */
+async function originalPayment(
+  pool: SqlPool, transactionId: string, claimed: { locationId: string; amountCents: number; familyId: string | null },
+): Promise<LedgerPayment> {
+  const paid = await findGatewayPayment(pool, transactionId);
+  if (!paid || paid.locationId !== claimed.locationId || (paid.familyId && claimed.familyId && paid.familyId !== claimed.familyId)) {
+    throw new CrmError(404, 'payment_not_found', 'That card payment is not in the CRM for this family and school. Nothing was refunded.');
+  }
+  if (paid.totalCents !== claimed.amountCents) {
+    throw new CrmError(409, 'original_amount_mismatch', 'The original amount does not match the payment on file. Nothing was refunded.');
+  }
+  return paid;
 }
 
 export type PostAdjustmentDeps = SubmitChargeDeps & {
@@ -258,7 +283,12 @@ export async function postAccountAdjustment(
   if (!canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
 
   const norm = normalizeAdjustment(body);
-  const subject = await resolveSubject(pool, body);
+  if (norm.kind === 'refund') assertRefundsOpen(actor, env);
+  const subject = await resolveSubject(pool, actor, body);
+  const toGateway = norm.kind === 'refund' && norm.gateway.requested && env.BILLING_CHARGES_ENABLED === '1';
+  const paid = toGateway
+    ? await originalPayment(pool, norm.originalTransId!, { locationId, amountCents: norm.originalAmountCents!, familyId: subject.familyId })
+    : null;
   const dedupeKey = adjustmentDedupeKey({ norm, locationId, familyId: subject.familyId, memberId: subject.memberId });
 
   let inserted: AdjustmentRow | null = null;
@@ -351,16 +381,19 @@ export async function postAccountAdjustment(
     ? { attempted: false, status: row.gateway_status, reason: idempotent ? 'already_posted' : 'charges_disabled' }
     : { attempted: false, status: 'none', reason: 'not_applicable' };
 
-  if (!idempotent && norm.kind === 'refund' && norm.gateway.requested && env.BILLING_CHARGES_ENABLED === '1') {
+  if (!idempotent && paid) {
     const doRefund = deps.attemptRefund || attemptRefund;
     const refundBody: RefundBody = {
-      customerProfileId: norm.gateway.customerProfileId ?? undefined,
-      paymentProfileId: norm.gateway.paymentProfileId ?? undefined,
+      customerProfileId: paid.customerProfileId ?? undefined,
+      paymentProfileId: paid.paymentProfileId ?? undefined,
       amountCents: norm.amountCents,
       refTransId: norm.originalTransId ?? undefined,
       // Authorize.net refuses an invoice number over 20 characters.
-      invoiceNumber: (norm.originalInvoiceNumber ?? `refund-${row.id}`).slice(0, 20),
-      paymentProfileType: norm.gateway.paymentProfileType ?? undefined,
+      invoiceNumber: (paid.invoiceNumber ?? `refund-${row.id}`).slice(0, 20),
+      paymentProfileType: paid.method,
+      // The account that took the money. It can differ from the member's school.
+      locationId: paid.locationId,
+      merchantLocationId: paid.merchantLocationId ?? undefined,
     };
     try {
       const res = await doRefund(env, refundBody, { fetch: deps.fetch });
@@ -405,7 +438,7 @@ export async function postVoid(
   deps: PostAdjustmentDeps = {},
 ) {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
-  assertSwitch(actor, 'billing');
+  assertRefundsOpen(actor, env);
   if (findCardPayload(body)) {
     throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. A void references the prior transaction.');
   }
@@ -427,7 +460,10 @@ export async function postVoid(
   }
   const reason = String(body.reason ?? '').trim();
   if (!reason) throw new CrmError(400, 'reason_required', 'A reason is required.');
-  const subject = await resolveSubject(pool, body);
+  const subject = await resolveSubject(pool, actor, body);
+  const paid = env.BILLING_CHARGES_ENABLED === '1'
+    ? await originalPayment(pool, originalTransId, { locationId, amountCents: originalAmountCents, familyId: subject.familyId })
+    : null;
   const dedupeKey = `void:${idempotencyKey}`;
   const occurredOn = body.occurredOn ? String(body.occurredOn).trim() : chicagoToday();
 
@@ -477,15 +513,16 @@ export async function postVoid(
     status: row.gateway_status,
     reason: idempotent ? 'already_posted' : 'charges_disabled',
   };
-  if (!idempotent && env.BILLING_CHARGES_ENABLED === '1') {
+  if (!idempotent && paid) {
     const doVoid = deps.attemptVoid || attemptVoid;
     try {
       const res = await doVoid(env, {
         refTransId: originalTransId,
         originalAmountCents,
         amountCents: originalAmountCents,
-        invoiceNumber: String(body.originalInvoiceNumber || 'void').slice(0, 20),
+        invoiceNumber: (paid.invoiceNumber || 'void').slice(0, 20),
         locationId,
+        merchantLocationId: paid.merchantLocationId ?? undefined,
       }, { fetch: deps.fetch });
       await pool.query(
         `update account_adjustments set gateway_status = 'submitted', gateway_trans_id = $2 where id = $1`,

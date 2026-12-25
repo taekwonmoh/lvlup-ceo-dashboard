@@ -62,6 +62,7 @@
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
+import { collectedRevenue, summaryKind } from './collected-revenue.ts';
 import { brandForLocation } from './events.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -104,13 +105,17 @@ function membershipMap(target: string): Record<string, string> {
 const MAPPING: Record<Brand, BrandMapping> = {
   lvlup: {
     buckets: LVLUP_BUCKETS,
-    kindTo: { ...membershipMap('tuition'), retail: 'merchandise', party: 'events' },
+    kindTo: { ...membershipMap('tuition'), retail: 'merchandise', party: 'events', private_lessons: 'private_lessons' },
     catchAll: 'events',
     nullBuckets: ['private_lessons'],
   },
   goninja: {
     buckets: GONINJA_BUCKETS,
-    kindTo: { ...membershipMap('mvmt_academy'), retail: 'merch', party: 'birthday_parties' },
+    kindTo: {
+      ...membershipMap('mvmt_academy'), retail: 'merch', party: 'birthday_parties',
+      gn_classes: 'mvmt_academy', gn_retail: 'merch', gn_parties: 'birthday_parties',
+      gn_after_school: 'afterschool', gn_summer_camp: 'summer_camp',
+    },
     catchAll: 'misc_events',
     nullBuckets: ['afterschool', 'summer_camp'],
   },
@@ -226,8 +231,7 @@ function foldRevenue(rows: RevenueCell[], brands: Brand[]): Record<string, { byC
     const map = MAPPING[brand];
     const bucket = map.kindTo[row.kind] ?? map.catchAll;
     const prior = buckets[brand][bucket];
-    // A null bucket must never receive a figure; the mapping guarantees a
-    // kind only ever lands on a non-null bucket, but guard defensively.
+    // A null bucket has no figure until a payment in that category comes in.
     buckets[brand][bucket] = (prior ?? 0) + row.cents;
   }
   const out: Record<string, { byCategory: Record<string, number | null>; totalCents: number }> = {};
@@ -257,9 +261,11 @@ async function loadRevenue(pool: SqlPool, scope: string[] | null, asOf: string):
      group by i.location_id, il.kind`,
     [scope, start, nextStart],
   );
-  return r.rows
-    .filter(row => row.location_id != null && isLocationId(String(row.location_id)))
-    .map(row => ({ locationId: String(row.location_id), kind: String(row.kind), cents: Number(row.cents) || 0 }));
+  const collected = await collectedRevenue(pool, scope, start, nextStart);
+  return [
+    ...r.rows.map(row => ({ locationId: String(row.location_id ?? ''), kind: String(row.kind), cents: Number(row.cents) || 0 })),
+    ...collected.map(row => ({ locationId: row.locationId, kind: summaryKind(row.category), cents: row.cents })),
+  ].filter(row => isLocationId(row.locationId));
 }
 
 // ---------------------------------------------------------------------------

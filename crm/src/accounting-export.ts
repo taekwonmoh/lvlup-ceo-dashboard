@@ -48,6 +48,8 @@ import {
   type QboLedgerLine,
 } from './qbo-export.ts';
 import { readCatalog, type MapPool } from './qbo-export-routes.ts';
+import { importedInLedgerSql } from './payments-ledger.ts';
+import { paymentsCsv } from './payments-export.ts';
 import type { SqlPool } from './query.ts';
 import {
   brandForLocation,
@@ -552,6 +554,30 @@ function reportCsv(rows: SalesTaxReportRow[], totals: SalesTaxReportRow): string
   return finToCsv(SALES_TAX_REPORT_CSV_HEADER, body);
 }
 
+/**
+ * What the CRM collected itself. A shop sale paid in cash with no tax saved counts as
+ * "not recorded", because before migration 170 the register did not say what the tax was.
+ */
+async function readLedgerPayments(pool: SqlPool, from: string, to: string, locations: string[]) {
+  try {
+    const res = await pool.query(
+      `select location_id, kind, amount_cents, (entry_type = 'payment' and line_no = 1) as counts,
+              case when needs_details
+                     or (tax_cents = 0 and method in ('cash', 'check') and kind in ('retail', 'gn_retail'))
+                   then null else tax_cents end as tax_cents
+         from manual_payments
+        where status = 'paid'
+          and paid_on >= $1::date and paid_on <= $2::date
+          and location_id = any($3::text[])`,
+      [from, to, locations],
+    );
+    return (res.rows || []) as Array<Record<string, unknown>>;
+  } catch (err) {
+    if (!dbMissing(err)) throw err;
+    return [];
+  }
+}
+
 async function readPaidPayments(pool: SqlPool, from: string, to: string, locations: string[]) {
   try {
     const res = await pool.query(
@@ -559,7 +585,8 @@ async function readPaidPayments(pool: SqlPool, from: string, to: string, locatio
          from imported_payments
         where lower(coalesce(status, '')) = 'paid'
           and paid_on >= $1::date and paid_on <= $2::date
-          and location_id = any($3::text[])`,
+          and location_id = any($3::text[])
+          and not ${importedInLedgerSql('imported_payments')}`,
       [from, to, locations],
     );
     return (res.rows || []) as Array<Record<string, unknown>>;
@@ -583,7 +610,8 @@ async function readPaidPayments(pool: SqlPool, from: string, to: string, locatio
 }
 
 /**
- * Simple Billing sales-tax report. Gross sales come from paid imported payments.
+ * Simple Billing sales-tax report. Gross sales come from paid imported payments and the
+ * CRM's payments ledger, before tax and fees. Refund rows subtract.
  * Tax collected is the recorded tax_cents on those rows. A payment with no
  * recorded tax adds $0.00 collected — the report never estimates a tax amount.
  * Taxable vs exempt follows a recorded tax amount when present; otherwise the
@@ -598,7 +626,10 @@ export async function salesTaxReport(pool: SqlPool, input: SalesTaxReportInput):
     throw new CrmError(400, 'bad_format', 'Format must be report or csv.');
   }
 
-  const payments = await readPaidPayments(pool, input.from, input.to, scope.locations);
+  const payments = [
+    ...await readPaidPayments(pool, input.from, input.to, scope.locations),
+    ...await readLedgerPayments(pool, input.from, input.to, scope.locations),
+  ];
   const rates: Record<string, { ratePercent: number; categories: TaxCategoryToggles | null }> = {};
   for (const id of scope.locations) {
     try {
@@ -622,16 +653,17 @@ export async function salesTaxReport(pool: SqlPool, input: SalesTaxReportInput):
     if (!row) continue;
     const amount = Number(raw.amount_cents) || 0;
     row.grossSalesCents += amount;
-    row.paymentCount += 1;
+    // A ledger payment has one row per item, and a refund is not another payment.
+    if (raw.counts !== false) row.paymentCount += 1;
     const recorded = raw.tax_cents != null && raw.tax_cents !== '';
     if (recorded) {
       const tax = Number(raw.tax_cents) || 0;
       row.taxCollectedCents += tax;
       row.recordedTaxCents += tax;
-      if (tax > 0) row.taxableSalesCents += amount;
+      if (tax !== 0) row.taxableSalesCents += amount;
       else row.exemptSalesCents += amount;
     } else {
-      row.unrecordedTaxCount += 1;
+      if (raw.counts !== false) row.unrecordedTaxCount += 1;
       const taxable = categoryTaxable(paymentTaxCategory(String(raw.kind || '')), rates[locationId]?.categories);
       if (taxable) row.taxableSalesCents += amount;
       else row.exemptSalesCents += amount;
@@ -729,14 +761,23 @@ export async function handleAccounting(ctx: {
   const to = (search.get('to') || search.get('through') || '').trim();
 
   if (ctx.parts[2] === 'export') {
-    return exportAccounting(ctx.pool, {
-      actor: ctx.actor,
-      from,
-      to,
+    // The QuickBooks journal has only ever run on made-up sales. Until it can book sales
+    // tax and real processing fees, the accountant gets the list of payments instead.
+    assertFinance(ctx.actor);
+    if (search.get('format') !== 'csv') {
+      throw new CrmError(409, 'not_ready', 'QuickBooks files are not ready yet. Download the payments file instead.');
+    }
+    assertWindow(from, to);
+    const scope = resolveScope(ctx.actor, {
       brand: search.get('brand') ?? undefined,
       locationId: search.get('location') ?? search.get('locationId') ?? undefined,
-      format: search.get('format') ?? undefined,
     });
+    return {
+      status: 200,
+      body: { ...ACCOUNTING_OFF, format: 'csv', filename: `payments-${scopeTag(scope)}-${fileStamp(from, to)}.csv` },
+      text: await paymentsCsv(ctx.pool, { from, to, locations: scope.locations }),
+      contentType: 'text/csv; charset=utf-8',
+    };
   }
   if (ctx.parts[2] === 'sales-tax-report') {
     return salesTaxReport(ctx.pool, {

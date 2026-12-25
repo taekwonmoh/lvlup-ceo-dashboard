@@ -12,33 +12,18 @@
  */
 import type { Actor } from './auth.ts';
 import { canSeeLocation } from './auth.ts';
-import { assertSwitch } from './staff-access.ts';
 import { CrmError } from './errors.ts';
 import { findCardPayload } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
 import { isLocationId } from './automations.ts';
+import { assertCanRefund, staffRefundsEnabled } from './refund-access.ts';
 import { postAccountAdjustment, postVoid, type RefundEnv } from './refunds.ts';
 import type { SqlPool } from './query.ts';
 import { applyPaymentFollowUp, paymentReceiptsEnabled, type FollowUpDeps, type PaymentEvent } from './payment-followup.ts';
 
 export type StaffRefundEnv = RefundEnv & { STAFF_REFUNDS_ENABLED?: string };
 
-export function staffRefundsEnabled(env: { STAFF_REFUNDS_ENABLED?: string } | undefined): boolean {
-  return env?.STAFF_REFUNDS_ENABLED === '1';
-}
-
-/** Owner and manager. Front desk and instructor are refused even if billing is on. */
-export function assertCanRefund(actor: Actor): void {
-  assertSwitch(actor, 'billing');
-  const role = actor.platformRole;
-  if (role === 'front_desk' || role === 'coach' || role === 'family') {
-    throw new CrmError(403, 'forbidden', 'Only an owner or a manager can refund.');
-  }
-  if (role === 'owner' || role === 'school_lead') return;
-  if (!role && (actor.role === 'admin' || actor.canFinance)) return;
-  if (role) throw new CrmError(403, 'forbidden', 'Only an owner or a manager can refund.');
-  throw new CrmError(403, 'forbidden', 'Only an owner or a manager can refund.');
-}
+export { assertCanRefund, staffRefundsEnabled };
 
 export type RefundBalanceInput = {
   originalCents: number;

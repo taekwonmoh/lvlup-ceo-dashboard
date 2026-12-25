@@ -207,9 +207,11 @@ test('a cash sale is recorded as income before stock moves', async () => {
   desk.tap('pos-checkout');
   assert.match(await desk.settle(), /\$6\.33 cash recorded/);
   assert.deepEqual(desk.calls.map(call => call.path), ['/v1/pos/manual-payment', '/v1/shop/inventory/adjust']);
-  const { method, memberId, locationId, note, lineItems } = desk.calls[0].body;
+  const { method, memberId, locationId, note, lineItems, register: rung, expectedTotalCents } = desk.calls[0].body;
   assert.deepEqual([method, memberId, locationId, note], ['cash', MEMBER, 'waunakee', 'Hair Bow']);
-  assert.equal(lineItems.map((line: any) => `${line.description} ${line.amountCents}`).join(), 'Hair Bow 600,Sales tax 33');
+  // The server works out the sales tax, so there is no tax line. The total on the screen goes along to be checked.
+  assert.equal(lineItems.map((line: any) => `${line.kind} ${line.description} ${line.amountCents} ${line.taxable}`).join(), 'item Hair Bow 600 true');
+  assert.deepEqual([rung, expectedTotalCents], [true, 633]);
 });
 
 test('a guest card sale and a sale with no school are stopped', async () => {

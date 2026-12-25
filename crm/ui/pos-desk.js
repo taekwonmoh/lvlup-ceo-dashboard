@@ -638,9 +638,27 @@
     }).filter(function (line) { return line.priceCents >= 0; });
   }
 
-  function currentQuote() {
+  /** Why a promo code cannot be used for this sale, or an empty string. The server checks again. */
+  function promoProblem(promo, locationId) {
+    var now = Date.now();
+    if (promo.startsAt && Date.parse(promo.startsAt) > now) return 'That promo code has not started yet.';
+    if (promo.endsAt && Date.parse(promo.endsAt) < now) return 'That promo code has ended.';
+    var brand = promo.brand || 'shared';
+    if (brand !== 'shared' && locationId && brand !== (String(locationId).indexOf('goninja') === 0 ? 'goninja' : 'lvlup')) {
+      return 'That promo code is for ' + (brand === 'goninja' ? 'Go Ninja' : 'LVLUP') + '.';
+    }
+    return '';
+  }
+
+  /** The promo that applies to this sale, or null. */
+  function salePromo(ctx) {
+    var promo = findPromo(promoCode);
+    return promo && !promoProblem(promo, sellingSchool(ctx)) ? promo : null;
+  }
+
+  function currentQuote(ctx) {
     var lines = cartLines();
-    return quoteCart(lines.map(function (line) { return { priceCents: line.priceCents, qty: line.qty }; }), findPromo(promoCode));
+    return quoteCart(lines.map(function (line) { return { priceCents: line.priceCents, qty: line.qty }; }), salePromo(ctx));
   }
 
   function people(ctx) {
@@ -710,7 +728,7 @@
       : '<p class="empty-state"><strong>No item matches that.</strong> Try a shorter name, or use Other charge.</p>');
 
     var lines = cartLines();
-    var quote = currentQuote();
+    var quote = currentQuote(ctx);
     var tax = ctx.live && payMethod !== 'preview' ? taxOn(quote.totalCents) : 0;
     var lineHtml = lines.length ? lines.map(function (line, index) {
       return '<div class="pos-line"><div><strong>' + esc(line.name) + '</strong><div class="meta">' +
@@ -720,7 +738,7 @@
     }).join('') : '<p class="empty-state"><strong>Cart is empty.</strong> Tap Add on an item.</p>';
     var discountLine = quote.discountCents
       ? '<div class="split"><span>Promo</span><strong>−' + esc(money(quote.discountCents)) + '</strong></div>'
-      : '';
+      : findPromo(promoCode) && !salePromo(ctx) ? '<p class="note">' + esc(promoProblem(findPromo(promoCode), sellingSchool(ctx))) + '</p>' : '';
 
     var query = memberQuery.trim().toLowerCase();
     var matches = people(ctx).filter(function (row) {
@@ -1108,7 +1126,7 @@
     ctx.api('/v1/shop/promos').then(function (res) {
       var rows = res && res.ok && res.body && Array.isArray(res.body.promos) ? res.body.promos : [];
       var active = rows.filter(function (row) { return row && row.active !== false && row.code; }).map(function (row) {
-        return { code: row.code, kind: row.kind, percent: row.percent, amountCents: row.amountCents };
+        return { code: row.code, kind: row.kind, percent: row.percent, amountCents: row.amountCents, brand: row.brand, startsAt: row.startsAt, endsAt: row.endsAt };
       });
       promos = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true)
         ? active
@@ -1176,7 +1194,7 @@
       lines: lines,
       discountCents: quote.discountCents,
       taxCents: (paid && paid.taxCents) || 0,
-      promo: findPromo(promoCode) ? String(promoCode).trim().toUpperCase() : '',
+      promo: quote.discountCents ? String(promoCode).trim().toUpperCase() : '',
       totalCents: quote.totalCents + ((paid && paid.taxCents) || 0),
       charged: !!(paid && paid.charged),
       note: note,
@@ -1186,19 +1204,19 @@
     toast(ctx, paid && paid.stockFailed ? 'bad' : 'ok', note);
   }
 
-  /** What each line costs after a promo. The parts always add up to the total shown. */
-  function paymentLines(lines, quote, category) {
-    var left = quote.totalCents;
-    return lines.map(function (line, index) {
-      var name = line.name + (line.variant ? ' · ' + line.variant : '');
-      if (!quote.discountCents) {
-        return { category: category, description: name, amountCents: line.priceCents, qty: line.qty, refId: line.sku || '' };
-      }
-      var full = line.priceCents * line.qty;
-      var part = index === lines.length - 1 ? left : Math.min(left, Math.round(full * quote.totalCents / quote.subtotalCents));
-      left -= part;
-      return { category: category, description: name + (line.qty > 1 ? ' × ' + line.qty : ''), amountCents: part, qty: 1, refId: line.sku || '' };
+  /** The items at their shop price. The server takes off the promo and adds the tax. */
+  function paymentLines(lines, category) {
+    return lines.map(function (line) {
+      return { category: category, description: line.name + (line.variant ? ' · ' + line.variant : ''), amountCents: line.priceCents, qty: line.qty, refId: line.sku || '' };
     }).filter(function (line) { return line.amountCents > 0; });
+  }
+
+  /** The same sale details for a card charge and for cash or a check. */
+  function saleBody(input, body) {
+    body.expectedTotalCents = input.quote.totalCents + input.taxCents;
+    body.lineItems = input.lines.map(function (line) { return Object.assign({ kind: input.kind, taxable: input.taxCents > 0 }, line); });
+    if (input.quote.discountCents) body.promoCode = String(promoCode).trim().toUpperCase();
+    return body;
   }
 
   function stopSale(ctx, message, unsure) {
@@ -1229,17 +1247,15 @@
   function chargeSaved(ctx, input, member) {
     var method = chosenMethod();
     if (!saleKey) saleKey = 'pos-' + root.crypto.randomUUID();
-    return ctx.api('/v1/pos/charge', { method: 'POST', body: {
+    return ctx.api('/v1/pos/charge', { method: 'POST', body: saleBody(input, {
       memberId: member.id,
       locationId: input.locationId,
       paymentMethodId: method.id,
       idempotencyKey: saleKey,
-      expectedTotalCents: input.quote.totalCents + input.taxCents,
-      lineItems: input.lines.map(function (line) { return Object.assign({ kind: input.kind, taxable: input.taxCents > 0 }, line); }),
-    } }).then(function (res) {
+    }) }).then(function (res) {
       var body = (res && res.body) || {};
       if (res && res.ok && body.charged) {
-        return { charged: true, methodLabel: body.methodLabel || method.label, taxCents: input.taxCents, reference: body.invoiceNumber || '' };
+        return { charged: true, methodLabel: body.methodLabel || method.label, taxCents: body.taxCents == null ? input.taxCents : body.taxCents, reference: body.invoiceNumber || '', receiptEmail: body.receiptEmail };
       }
       // The sale number is kept, so trying again cannot charge a second time.
       if (!res || res.offline || body.unconfirmed || res.status >= 500) {
@@ -1255,21 +1271,20 @@
   function recordCash(ctx, input, member) {
     var retry = saleUnsure === 'cash';
     var names = input.lines.map(function (line) { return line.description + (line.qty > 1 ? ' × ' + line.qty : ''); }).join(', ');
-    var payload = {
+    var payload = saleBody(input, {
       method: payMethod,
       locationId: input.locationId,
+      register: true,
       note: ((input.note ? input.note + ' · ' : '') + names).slice(0, 300),
-      // Sales tax is its own line, so it can be told apart from the sale.
-      lineItems: input.lines.concat(input.taxCents ? [{ category: input.lines[0].category, description: 'Sales tax', amountCents: input.taxCents, qty: 1 }] : []),
       // The items are in front of staff, so the same price earlier this week is not a duplicate.
       // After a dropped connection it might be this very sale, so the server checks.
       confirmDuplicate: !retry,
-    };
+    });
     if (member && isUuid(member.id)) payload.memberId = member.id;
     return ctx.api('/v1/pos/manual-payment', { method: 'POST', body: payload }).then(function (res) {
       var body = (res && res.body) || {};
       if (res && res.ok && body.persisted) {
-        return { charged: false, methodLabel: METHOD_LABELS[payMethod], taxCents: input.taxCents, reference: String(body.paymentRef || '').slice(0, 8).toUpperCase() };
+        return { charged: false, methodLabel: METHOD_LABELS[payMethod], taxCents: body.taxCents == null ? input.taxCents : body.taxCents, reference: String(body.paymentRef || '').slice(0, 8).toUpperCase(), receiptEmail: body.receiptEmail };
       }
       if (res && res.status === 409 && body.error && body.error.code === 'possible_duplicate') {
         return stopSale(ctx, 'A matching payment is already recorded, so this one was not recorded again. If that was this sale, start a new sale.', 'cash');
@@ -1315,9 +1330,16 @@
     }, Promise.resolve()).then(function () { return failed; });
   }
 
+  /** Only what the server said happened. Nothing is said when the school does not email receipts. */
+  function receiptText(status) {
+    if (status === 'sent') return ' The receipt was emailed.';
+    if (status === 'no_email') return ' There is no email on file, so no receipt was sent.';
+    return status === 'not_sent' ? ' The receipt email did not go out.' : '';
+  }
+
   function paidNote(ctx, paid, totalCents) {
-    if (paid.charged) return ctx.money(totalCents + paid.taxCents) + ' charged to ' + paid.methodLabel + '.';
-    if (paid.reference) return ctx.money(totalCents + paid.taxCents) + ' ' + paid.methodLabel.toLowerCase() + ' recorded.';
+    if (paid.charged) return ctx.money(totalCents + paid.taxCents) + ' charged to ' + paid.methodLabel + '.' + receiptText(paid.receiptEmail);
+    if (paid.reference) return ctx.money(totalCents + paid.taxCents) + ' ' + paid.methodLabel.toLowerCase() + ' recorded.' + receiptText(paid.receiptEmail);
     return 'Sale completed with no charge.';
   }
 
@@ -1329,9 +1351,11 @@
       return;
     }
     var locationId = sellingSchool(ctx);
-    var quote = currentQuote();
+    var quote = currentQuote(ctx);
     var live = ctx && ctx.live && ctx.api;
     if (live) {
+      var badCode = String(promoCode || '').trim() && !findPromo(promoCode) ? 'That promo code was not found.' : findPromo(promoCode) ? promoProblem(findPromo(promoCode), locationId) : '';
+      if (badCode) { stopSale(ctx, badCode + ' Nothing was charged.', saleUnsure); return; }
       var problem = saleProblem(ctx, locationId, quote.totalCents, true);
       if (problem) { stopSale(ctx, problem, saleUnsure); return; }
     }
@@ -1358,7 +1382,7 @@
       locationId: locationId,
       quote: quote,
       taxCents: taxOn(quote.totalCents),
-      lines: paymentLines(lines, quote, String(locationId).indexOf('goninja') === 0 ? 'gn_retail' : 'retail'),
+      lines: paymentLines(lines, String(locationId).indexOf('goninja') === 0 ? 'gn_retail' : 'retail'),
     }).then(function (paid) {
       if (!paid) return null;
       // The money is settled. Empty the cart now so nothing after this can sell it again.
@@ -1692,7 +1716,7 @@
       quote: quote,
       note: draft.note,
       taxCents: taxCents,
-      lines: paymentLines(lines, quote, miscRevenue(draft.cat, draft.locationId)),
+      lines: paymentLines(lines, miscRevenue(draft.cat, draft.locationId)),
     }).then(function (paid) {
       if (paid) done(paid, paidNote(ctx, paid, cents));
     });

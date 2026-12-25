@@ -45,6 +45,7 @@ import { asDay, chicagoToday } from './dates.ts';
 import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { CrmError } from './errors.ts';
+import { loadPayer } from './family-payer.ts';
 import { findCardPayload } from './card-guard.ts';
 import { assertUuid, rethrowDb, type SqlPool } from './query.ts';
 import {
@@ -477,28 +478,6 @@ async function loadProfiles(
     }
   }
   return out;
-}
-
-async function loadPayer(db: Queryable, familyId: string | null): Promise<{ email: string | null; phone: string | null }> {
-  if (!familyId) return { email: null, phone: null };
-  try {
-    const res = await db.query(
-      `select g.email, g.phone
-         from guardian_families gf
-         join guardians g on g.id = gf.guardian_id
-        where gf.family_id = $1
-        order by case when gf.role = 'payer' then 0 else 1 end, g.email
-        limit 1`,
-      [familyId],
-    );
-    const row = res.rows[0];
-    return {
-      email: row?.email == null ? null : String(row.email),
-      phone: row?.phone == null ? null : String(row.phone),
-    };
-  } catch {
-    return { email: null, phone: null };
-  }
 }
 
 async function existingItem(db: Queryable, scheduleId: string, billDate: string): Promise<{

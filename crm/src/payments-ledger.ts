@@ -1,0 +1,324 @@
+/**
+ * The payments ledger: every payment the CRM took, once, in manual_payments.
+ *
+ * Cash and checks are written by manual-payment.ts. Card and bank charges are
+ * written here, after Authorize.net approves them. One row per line, with the price,
+ * sales tax, and card fee kept apart, so revenue can sum amount_cents alone.
+ *
+ * A charge is saved once per claim_key, however many times it is reported. Saving it
+ * never throws: the money has already moved, so a database problem must not turn an
+ * approved charge into an error. The daily sweep adds anything that was missed.
+ *
+ * Nothing here charges a card or calls the network.
+ */
+import { chicagoToday } from './dates.ts';
+import type { Queryable } from './payment-link.ts';
+import { isUuid } from './query.ts';
+
+export type LedgerLine = {
+  /** A revenue category id from pos-charge.ts, such as tuition, retail, or gn_classes. */
+  category: string;
+  description?: string | null;
+  /** The line's price before tax and fee, after any discount. */
+  amountCents: number;
+  taxCents?: number;
+  feeCents?: number;
+  qty?: number;
+  /** Shop item, event, or other record this line was for. */
+  refId?: string | null;
+};
+
+export type GatewayPayment = {
+  /** The idempotency key the gateway call used. The same key is never saved twice. */
+  claimKey: string;
+  /** The school the money is credited to. */
+  locationId: string;
+  /** The Authorize.net account that was charged. merchantAccountFor() maps a school to it. */
+  merchantLocationId?: string | null;
+  memberId?: string | null;
+  /** Read from the member when left out. */
+  familyId?: string | null;
+  membershipId?: string | null;
+  /** The day the money moved, America/Chicago. */
+  paidOn: string;
+  /** Tuition only: the billing date the charge was for. */
+  periodOn?: string | null;
+  method: 'card' | 'bank';
+  /** "Visa ending 1111" */
+  methodLabel?: string | null;
+  transactionId?: string | null;
+  invoiceNumber?: string | null;
+  customerProfileId?: string | null;
+  paymentProfileId?: string | null;
+  brand?: string | null;
+  last4?: string | null;
+  lines: LedgerLine[];
+  source: 'pos' | 'one_off' | 'recurring' | 'plan';
+  note?: string | null;
+  recordedBy?: string | null;
+  needsDetails?: boolean;
+};
+
+export type RecordResult = {
+  /** The payment is in the ledger, from this call or an earlier one. */
+  recorded: boolean;
+  /** This call is the one that saved it. */
+  inserted: boolean;
+  paymentRef: string | null;
+};
+
+/** The claim key for one schedule and one billing date. The billing run and the sweep share it. */
+export function recurringClaimKey(scheduleId: string, billDate: string): string {
+  return `recurring:${scheduleId}:${billDate}`;
+}
+
+/** Split cents over weights so the parts always add up to the whole. */
+export function splitCents(total: number, weights: number[]): number[] {
+  const sum = weights.reduce((n, weight) => n + weight, 0);
+  if (!sum || !total) return weights.map(() => 0);
+  const parts = weights.map(weight => Math.floor((total * weight) / sum));
+  let left = total - parts.reduce((n, part) => n + part, 0);
+  const order = weights
+    .map((weight, index) => ({ index, rest: (total * weight) % sum }))
+    .sort((a, b) => b.rest - a.rest || a.index - b.index);
+  for (const { index } of order) {
+    if (left <= 0) break;
+    parts[index] += 1;
+    left -= 1;
+  }
+  return parts;
+}
+
+/**
+ * Put one tax and one fee amount onto the lines. The customer is charged tax on the
+ * taxed total, rounded once, so the lines share that number instead of each rounding.
+ */
+export function spreadTaxAndFee<T extends { amountCents: number; taxable?: boolean }>(
+  lines: T[], taxCents: number, feeCents = 0,
+): Array<T & { taxCents: number; feeCents: number }> {
+  const taxes = splitCents(taxCents, lines.map(line => (line.taxable ? line.amountCents : 0)));
+  const fees = splitCents(feeCents, lines.map(line => line.amountCents));
+  return lines.map((line, index) => ({ ...line, taxCents: taxes[index], feeCents: fees[index] }));
+}
+
+/**
+ * SQL: this imported GymDesk row is a charge the ledger already has. The ledger row is
+ * the one to count, because it has the tax and the items.
+ */
+export function importedInLedgerSql(alias: string): string {
+  return `exists (select 1 from manual_payments lp where lp.gateway_trans_id = ${alias}.gateway_txn_ref and lp.entry_type = 'payment')`;
+}
+
+function text(value: unknown, max: number): string | null {
+  const clean = String(value ?? '').trim().slice(0, max);
+  return clean || null;
+}
+
+/** Authorize.net answers 0 for a transaction that has no id. */
+function transId(value: unknown): string | null {
+  const clean = text(value, 40);
+  return clean && clean !== '0' ? clean : null;
+}
+
+function cents(value: unknown): number {
+  const n = Number(value ?? 0);
+  if (!Number.isInteger(n)) throw new Error('ledger amounts must be whole cents');
+  return n;
+}
+
+const PAID_SELECT = `select payment_ref from manual_payments
+  where entry_type = 'payment' and (claim_key = $1 or ($2::text is not null and gateway_trans_id = $2)) limit 1`;
+
+/** Save one approved charge. Safe to call again with the same claimKey. Never throws. */
+export async function recordGatewayPayment(db: Queryable, payment: GatewayPayment): Promise<RecordResult> {
+  try {
+    const transactionId = transId(payment.transactionId);
+    const lines = payment.lines
+      .map(line => ({
+        kind: line.category,
+        description: text(line.description, 200),
+        ref_id: text(line.refId, 64),
+        qty: line.qty ?? 1,
+        amount_cents: cents(line.amountCents),
+        tax_cents: cents(line.taxCents),
+        fee_cents: cents(line.feeCents),
+      }))
+      .filter(line => line.amount_cents > 0)
+      .map((line, index) => ({ line_no: index + 1, ...line }));
+    if (!lines.length) throw new Error('a ledger payment needs a line');
+    const member = payment.memberId && isUuid(payment.memberId) ? payment.memberId : null;
+    const family = payment.familyId && isUuid(payment.familyId) ? payment.familyId : null;
+    const last4 = /^\d{4}$/.test(String(payment.last4 ?? '')) ? payment.last4 : null;
+    // One statement, so either every line is saved or none is.
+    const saved = await db.query(
+      `insert into manual_payments
+         (payment_ref, location_id, member_id, family_id, membership_id, paid_on, period_on, amount_cents, tax_cents,
+          fee_cents, status, kind, description, ref_id, qty, line_no, method, method_label, note, source, recorded_by,
+          claim_key, gateway_trans_id, invoice_number, merchant_location_id, customer_profile_id, payment_profile_id,
+          brand, last4, needs_details)
+       select $1::uuid, $2, (select m.id from members m where m.id = $3::uuid),
+              coalesce($4::uuid, (select m.family_id from members m where m.id = $3::uuid)), $5::uuid, $6::date, $7::date,
+              l.amount_cents, l.tax_cents, l.fee_cents, 'paid', l.kind, l.description, l.ref_id, l.qty, l.line_no,
+              $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21
+         from jsonb_to_recordset($22::jsonb) as l(line_no int, kind text, description text, ref_id text, qty int,
+              amount_cents int, tax_cents int, fee_cents int)
+        where not exists (select 1 from manual_payments p
+                           where p.entry_type = 'payment' and $14::text is not null and p.gateway_trans_id = $14)
+       on conflict do nothing
+       returning payment_ref`,
+      [
+        crypto.randomUUID(), payment.locationId, member, family,
+        payment.membershipId && isUuid(payment.membershipId) ? payment.membershipId : null,
+        payment.paidOn, payment.periodOn || null,
+        payment.method, text(payment.methodLabel, 80) || (payment.method === 'bank' ? 'Bank account' : 'Card'),
+        text(payment.note, 300), payment.source, String(payment.recordedBy || '').slice(0, 120),
+        payment.claimKey, transactionId, text(payment.invoiceNumber, 40), text(payment.merchantLocationId, 60),
+        text(payment.customerProfileId, 40), text(payment.paymentProfileId, 40), text(payment.brand, 40), last4,
+        payment.needsDetails === true, JSON.stringify(lines),
+      ],
+    );
+    if (saved.rowCount) return { recorded: true, inserted: true, paymentRef: String(saved.rows[0].payment_ref) };
+    const earlier = await db.query(PAID_SELECT, [payment.claimKey, transactionId]);
+    return { recorded: !!earlier.rowCount, inserted: false, paymentRef: earlier.rowCount ? String(earlier.rows[0].payment_ref) : null };
+  } catch (err) {
+    console.error(JSON.stringify({
+      event: 'payment_ledger_write_failed', claimKey: payment.claimKey, locationId: payment.locationId,
+      message: err instanceof Error ? err.message.slice(0, 200) : 'unknown',
+    }));
+    return { recorded: false, inserted: false, paymentRef: null };
+  }
+}
+
+export type LedgerPayment = {
+  paymentRef: string;
+  locationId: string;
+  merchantLocationId: string | null;
+  memberId: string | null;
+  familyId: string | null;
+  method: 'card' | 'bank';
+  invoiceNumber: string | null;
+  customerProfileId: string | null;
+  paymentProfileId: string | null;
+  last4: string | null;
+  /** What was charged, tax and fee included. */
+  totalCents: number;
+};
+
+/** The whole payment behind one Authorize.net transaction, or null. */
+export async function findGatewayPayment(db: Queryable, transactionId: string): Promise<LedgerPayment | null> {
+  const row = (await db.query(
+    `select payment_ref, max(location_id) as location_id, max(merchant_location_id) as merchant_location_id,
+            max(member_id::text) as member_id, max(family_id::text) as family_id, max(method) as method,
+            max(invoice_number) as invoice_number, max(customer_profile_id) as customer_profile_id,
+            max(payment_profile_id) as payment_profile_id, max(last4) as last4, sum(total_cents)::int as total_cents
+       from manual_payments
+      where gateway_trans_id = $1 and entry_type = 'payment'
+      group by payment_ref
+      limit 1`,
+    [transactionId],
+  )).rows[0];
+  if (!row) return null;
+  const maybe = (value: unknown) => (value == null ? null : String(value));
+  return {
+    paymentRef: String(row.payment_ref),
+    locationId: String(row.location_id),
+    merchantLocationId: maybe(row.merchant_location_id),
+    memberId: maybe(row.member_id),
+    familyId: maybe(row.family_id),
+    method: row.method === 'bank' ? 'bank' : 'card',
+    invoiceNumber: maybe(row.invoice_number),
+    customerProfileId: maybe(row.customer_profile_id),
+    paymentProfileId: maybe(row.payment_profile_id),
+    last4: maybe(row.last4),
+    totalCents: Number(row.total_cents) || 0,
+  };
+}
+
+/** A stored claim as a ledger payment. An old claim has only its amount, school, and date. */
+export function paymentFromClaim(row: Record<string, any>): GatewayPayment {
+  const base = {
+    claimKey: String(row.idempotency_key),
+    transactionId: row.gateway_trans_id == null ? null : String(row.gateway_trans_id),
+    invoiceNumber: String(row.invoice_number || ''),
+    paidOn: String(row.paid_on),
+  };
+  const detail = row.detail as GatewayPayment | null;
+  const total = (detail?.lines || []).reduce((sum, line) => sum + line.amountCents + (line.taxCents || 0) + (line.feeCents || 0), 0);
+  if (detail && total === Number(row.amount_cents)) return { ...detail, ...base };
+  const goninja = String(row.location_id).startsWith('goninja');
+  return {
+    ...base,
+    locationId: String(row.location_id),
+    method: 'card',
+    source: 'pos',
+    needsDetails: true,
+    // The tax in an old total is unknown, so none is guessed.
+    lines: [{ category: goninja ? 'gn_retail' : 'retail', description: 'Card charge', amountCents: Number(row.amount_cents) }],
+  };
+}
+
+export const CLAIM_COLUMNS = `c.idempotency_key, c.location_id, c.amount_cents, c.invoice_number, c.gateway_trans_id, c.detail,
+  to_char(c.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as paid_on`;
+
+/**
+ * Save any approved charge that has no ledger row: the Worker stopped, or the database
+ * was down, right after the card was charged. Safe to run at any time.
+ */
+export async function sweepUnrecordedPayments(db: Queryable): Promise<{ found: number; recorded: number }> {
+  // The ledger row was saved but the claim was not, so the charge still looks unclear.
+  await db.query(
+    `update billing_gateway_claims c
+        set status = 'approved', gateway_trans_id = p.gateway_trans_id, needs_staff = false, staff_reason = null, updated_at = now()
+       from manual_payments p
+      where p.claim_key = c.idempotency_key and p.entry_type = 'payment' and p.line_no = 1
+        and c.kind = 'charge' and c.status = 'pending'`,
+  );
+  const claims = await db.query(
+    `select ${CLAIM_COLUMNS}
+       from billing_gateway_claims c
+      where c.kind = 'charge' and c.status = 'approved' and c.updated_at < now() - interval '2 minutes'
+        and not exists (select 1 from manual_payments p where p.entry_type = 'payment'
+                          and (p.claim_key = c.idempotency_key or p.gateway_trans_id = c.gateway_trans_id))
+      order by c.created_at limit 500`,
+  );
+  const recurring = await db.query(
+    `select i.schedule_id, to_char(i.bill_date, 'YYYY-MM-DD') as bill_date, i.location_id, i.membership_id, i.amount_cents,
+            i.fee_cents, i.gateway_transaction_id, ms.family_id,
+            (select mm.member_id from membership_members mm where mm.membership_id = i.membership_id order by mm.member_id limit 1) as member_id,
+            to_char(i.updated_at at time zone 'America/Chicago', 'YYYY-MM-DD') as paid_on
+       from recurring_billing_items i
+       left join memberships ms on ms.id = i.membership_id
+      where i.status = 'charged' and i.updated_at < now() - interval '2 minutes'
+        and not exists (select 1 from manual_payments p where p.entry_type = 'payment'
+                          and (p.claim_key = 'recurring:' || i.schedule_id || ':' || to_char(i.bill_date, 'YYYY-MM-DD')
+                               or p.gateway_trans_id = i.gateway_transaction_id))
+      order by i.bill_date limit 500`,
+  );
+  const missing: GatewayPayment[] = [
+    ...claims.rows.map(paymentFromClaim),
+    ...recurring.rows.map((row): GatewayPayment => ({
+      claimKey: recurringClaimKey(String(row.schedule_id), String(row.bill_date)),
+      locationId: String(row.location_id),
+      memberId: row.member_id == null ? null : String(row.member_id),
+      familyId: row.family_id == null ? null : String(row.family_id),
+      membershipId: row.membership_id == null ? null : String(row.membership_id),
+      paidOn: String(row.paid_on || chicagoToday()),
+      periodOn: String(row.bill_date),
+      method: 'card',
+      methodLabel: 'Saved payment method',
+      transactionId: row.gateway_transaction_id == null ? null : String(row.gateway_transaction_id),
+      source: 'recurring',
+      lines: [{
+        category: String(row.location_id).startsWith('goninja') ? 'gn_classes' : 'tuition',
+        description: 'Tuition',
+        amountCents: Number(row.amount_cents),
+        feeCents: Number(row.fee_cents) || 0,
+      }],
+    })),
+  ];
+  let recorded = 0;
+  for (const payment of missing) {
+    if ((await recordGatewayPayment(db, payment)).recorded) recorded += 1;
+  }
+  return { found: missing.length, recorded };
+}

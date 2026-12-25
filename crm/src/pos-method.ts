@@ -25,6 +25,7 @@ export type SavedMethod = {
   /** "Visa ending 1111" */
   label: string;
   merchantLocationId: string;
+  familyId: string | null;
 };
 
 /** The school's processing fee. A school with no row uses the standard schedule. */
@@ -111,5 +112,6 @@ export async function resolveSavedMethod(db: Queryable, actor: Actor, input: {
     customerProfileId: String(row.customer_profile_id),
     paymentProfileId: String(row.payment_profile_id),
     method, brand, last4, label, merchantLocationId,
+    familyId: member.family_id == null ? null : String(member.family_id),
   };
 }

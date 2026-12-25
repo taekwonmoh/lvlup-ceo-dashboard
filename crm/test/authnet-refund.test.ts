@@ -60,6 +60,7 @@ const SANDBOX_ENV: SubmitChargeEnv & RefundEnv = {
   AUTHORIZENET_MODE: 'sandbox',
   AUTHORIZENET_API_LOGIN_ID: 'sandbox-login',
   AUTHORIZENET_TRANSACTION_KEY: 'sandbox-transaction-key-123',
+  STAFF_REFUNDS_ENABLED: '1',
 };
 
 const REFUND = {
@@ -233,6 +234,7 @@ function makeMock() {
   const members = new Map<string, { family_id: string | null }>();
   const families = new Set<string>();
   const rows: AdjRow[] = [];
+  const payments = new Map<string, Record<string, unknown>>();
   const seenSql: string[] = [];
   const empty = { rows: [] as Record<string, unknown>[], rowCount: 0 };
 
@@ -243,12 +245,16 @@ function makeMock() {
 
     if (q.includes('from members where id =')) {
       const m = members.get(String(params[0]));
-      return m ? { rows: [{ id: params[0], family_id: m.family_id }], rowCount: 1 } : empty;
+      return m ? { rows: [{ id: params[0], family_id: m.family_id, location_id: 'waunakee' }], rowCount: 1 } : empty;
     }
     if (q.includes('from families where id =')) {
       return families.has(String(params[0])) ? { rows: [{ id: params[0] }], rowCount: 1 } : empty;
     }
     if (q.includes('pg_advisory_xact_lock')) return empty;
+    if (q.includes('from manual_payments')) {
+      const paid = payments.get(String(params[0]));
+      return paid ? { rows: [paid], rowCount: 1 } : empty;
+    }
     if (q.includes("kind = 'void'")) {
       const [loc, orig] = params as [string, string];
       const hit = rows.find(r => r.kind === 'void' && r.location_id === loc && r.original_trans_id === orig);
@@ -302,6 +308,12 @@ function makeMock() {
     seenSql,
     addMember: (id: string, family_id: string | null) => members.set(id, { family_id }),
     addFamily: (id: string) => families.add(id),
+    /** A card payment in the ledger, which is what a gateway refund looks up. */
+    addPayment: (transId: string, total_cents: number) => payments.set(transId, {
+      payment_ref: '00000000-0000-4000-8000-0000000e0001', location_id: 'waunakee', merchant_location_id: 'waunakee',
+      member_id: MEMBER, family_id: FAMILY, method: 'card', invoice_number: 'inv-1',
+      customer_profile_id: '910000020', payment_profile_id: '810000012', last4: '1111', total_cents,
+    }),
   };
 }
 
@@ -318,7 +330,7 @@ function familyActor(): Actor {
   return { role: 'guardian', email: 'parent@example.com', locationIds: [], familyIds: [FAMILY], memberId: null, canFinance: false, exp: 9999999999 };
 }
 
-const GATE_OFF: RefundEnv = { BILLING_CHARGES_ENABLED: '0', AUTHORIZENET_MODE: 'sandbox' };
+const GATE_OFF: RefundEnv = { BILLING_CHARGES_ENABLED: '0', AUTHORIZENET_MODE: 'sandbox', STAFF_REFUNDS_ENABLED: '1' };
 
 test('isRefundPath matches only POST /v1/account-adjustments', () => {
   assert.equal(isRefundPath('POST', ['v1', 'account-adjustments']), true);
@@ -465,6 +477,7 @@ test('refund and credit must be positive; only an adjustment may be a negative d
 test('with the charge gate ON, a requested gateway refund is submitted and recorded — via the injected submitter only', async () => {
   const mock = makeMock();
   mock.addMember(MEMBER, FAMILY);
+  mock.addPayment('40056789012', 5000);
   const calls: unknown[] = [];
   const stubRefund = (async (_env: unknown, body: unknown) => {
     calls.push(body);
@@ -545,6 +558,7 @@ test('a later partial cannot raise the original amount to slip past the cap', as
 test('a partial gateway refund submits the partial amount, and the gate off path never calls it', async () => {
   const mock = makeMock();
   mock.addMember(MEMBER, FAMILY);
+  mock.addPayment('40056789012', 10000);
   const calls: Record<string, unknown>[] = [];
   const stubRefund = (async (_env: unknown, body: Record<string, unknown>) => {
     calls.push(body);
@@ -580,4 +594,37 @@ test('an unknown school and an unknown member are refused', async () => {
     postAccountAdjustment(mock.pool, financeActor(), { kind: 'credit', locationId: 'waunakee', memberId: MEMBER, amountCents: 100, reason: 'x' }, GATE_OFF),
     (err: unknown) => err instanceof CrmError && err.code === 'unknown_member',
   );
+});
+
+test('a refund is refused while refunds are turned off, and nothing is written', async () => {
+  const mock = makeMock();
+  mock.addMember(MEMBER, FAMILY);
+  mock.addPayment('40056789012', 5000);
+  const payload = {
+    kind: 'refund', locationId: 'waunakee', memberId: MEMBER, amountCents: 5000, reason: 'card refund',
+    originalTransId: '40056789012', originalAmountCents: 5000, gateway: true,
+  };
+  let called = 0;
+  const deps = { attemptRefund: (async () => { called += 1; return {} as any; }) as any };
+  await assert.rejects(
+    postAccountAdjustment(mock.pool, financeActor(), payload, { ...SANDBOX_ENV, STAFF_REFUNDS_ENABLED: undefined }, deps),
+    (err: unknown) => err instanceof CrmError && err.status === 403 && err.code === 'refunds_off',
+  );
+  assert.equal(called + mock.rows.length, 0);
+});
+
+test('a card refund needs a payment the CRM has, for this family and amount', async () => {
+  const mock = makeMock();
+  mock.addMember(MEMBER, FAMILY);
+  let called = 0;
+  const deps = { attemptRefund: (async () => { called += 1; return {} as any; }) as any };
+  const payload = {
+    kind: 'refund', locationId: 'waunakee', memberId: MEMBER, amountCents: 5000, reason: 'card refund',
+    originalTransId: '40056789012', originalAmountCents: 5000, gateway: true, customerProfileId: '1', paymentProfileId: '2',
+  };
+  await assert.rejects(postAccountAdjustment(mock.pool, financeActor(), payload, SANDBOX_ENV, deps), (err: any) => err.code === 'payment_not_found');
+  // The browser says $50. The payment on file was $30.
+  mock.addPayment('40056789012', 3000);
+  await assert.rejects(postAccountAdjustment(mock.pool, financeActor(), payload, SANDBOX_ENV, deps), (err: any) => err.code === 'original_amount_mismatch');
+  assert.equal(called + mock.rows.length, 0);
 });

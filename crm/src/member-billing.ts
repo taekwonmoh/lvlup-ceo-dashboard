@@ -94,6 +94,23 @@ function chargeHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
   };
 }
 
+/** A payment the school took: card, cash, or check. The amount includes tax and fee. */
+function paymentHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
+  const back = String(row.entry_type || 'payment') !== 'payment';
+  const what = [String(row.description || ''), String(row.method_label || '')].filter(Boolean).join(' · ');
+  const label = back ? 'Money returned' : 'Payment';
+  return {
+    id: String(row.id || ''),
+    kind: back ? 'refund' : 'charge',
+    date: String(row.paid_on || ''),
+    amountCents: Math.abs(num(row.amount_cents)),
+    status: back ? 'returned' : 'paid',
+    label: what ? `${label}: ${what}` : label,
+    invoiceNumber: row.invoice_number ? String(row.invoice_number) : undefined,
+    locationId: row.location_id ? String(row.location_id) : undefined,
+  };
+}
+
 function adjustmentHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
   const kind = String(row.kind || 'adjustment');
   const amount = num(row.amount_cents);
@@ -127,7 +144,22 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
        from billing_charge_ledger l
        join memberships m on m.id = l.membership_id
       where m.family_id = any($1::uuid[])
+        and not exists (select 1 from manual_payments p where p.invoice_number = l.invoice_number and p.family_id = m.family_id)
       order by l.period_on desc, l.created_at desc
+      limit 300`,
+    [familyIds],
+  );
+  const payments = await pool.query(
+    `select payment_ref::text as id, entry_type, location_id,
+            to_char(paid_on, 'YYYY-MM-DD') as paid_on,
+            sum(total_cents)::int as amount_cents,
+            min(invoice_number) as invoice_number,
+            min(method_label) as method_label,
+            coalesce(string_agg(description, ', ' order by line_no), '') as description
+       from manual_payments
+      where family_id = any($1::uuid[]) and status = 'paid'
+      group by payment_ref, entry_type, location_id, paid_on
+      order by paid_on desc
       limit 300`,
     [familyIds],
   );
@@ -146,6 +178,7 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
   );
   const items = [
     ...charges.rows.map(chargeHistoryItem),
+    ...payments.rows.map(paymentHistoryItem),
     ...adjustments.rows.map(adjustmentHistoryItem),
   ].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.id.localeCompare(b.id)));
   return { items };

@@ -216,10 +216,10 @@ test('staff import, family scope, quotes, and schedule adapters', async () => {
   assert.equal(books.status, 200);
   assert.equal(books.json.fixture, false);
   assert.equal(books.json.live, true);
-  assert.equal(books.json.source, 'imported_payments');
+  assert.equal(books.json.source, 'imported_payments+manual_payments');
   assert.equal(books.json.charges, false);
   assert.equal(typeof books.json.tiles.collected.cents, 'number');
-  assert.equal(books.json.note.includes('BILLING_CHARGES_ENABLED=0'), true);
+  assert.match(books.json.note, /payments taken in the CRM, before sales tax and card fees/);
   const financeStaff = token('staff', { locationIds: ['waunakee'], canFinance: true });
   const ownSchool = await api('GET', '/v1/financials/summary?scope=waunakee', financeStaff);
   assert.equal(ownSchool.status, 200);

@@ -3589,8 +3589,8 @@
       return '<div class="card"><strong>' + esc(row.className || 'Class') + '</strong><div class="meta">' + esc((row.date || '') + (row.source === 'booking' ? ' · booked' : ' · checked in')) + '</div></div>';
     }).join('') || '<p class="quiet">No attendance on file yet.</p>';
     var payments = (desk.payments || []).slice(0, 12).map(function (row) {
-      return '<div class="split"><span class="meta">' + esc((row.paidOn || '') + ' · ' + (row.status || '') + (row.kind ? ' · ' + row.kind : '')) + '</span><strong>' + esc(uiLib.money(row.amountCents || 0)) + '</strong></div>';
-    }).join('') || '<p class="quiet">No imported payments yet.</p>';
+      return '<div class="split"><span class="meta">' + esc([row.paidOn, row.status, row.description || row.kind, row.method].filter(Boolean).join(' · ')) + '</span><strong>' + esc(uiLib.money(row.amountCents || 0)) + '</strong></div>';
+    }).join('') || '<p class="quiet">No payments yet.</p>';
     return '<h2>Attendance</h2>' + attendance + '<h2>Payment history</h2><div class="card">' + payments + '</div>';
   }
 
@@ -5504,9 +5504,13 @@
   function money() {
     var fin = previewFinancials();
     if (liveDesk() && ui.liveBilling && ui.liveBilling.tiles) {
+      // Months come back oldest first, and a month with no payments has no row.
+      var asOf = String(ui.liveBilling.asOf || '');
+      var lastMonth = asOf.slice(5, 7) === '01' ? (Number(asOf.slice(0, 4)) - 1) + '-12' : asOf.slice(0, 5) + ('0' + (Number(asOf.slice(5, 7)) - 1)).slice(-2);
+      var lastRow = (ui.liveBilling.months || []).filter(function (row) { return row.key === lastMonth; })[0];
       fin = {
         collectedCents: ui.liveBilling.tiles.collected.cents || 0,
-        lastMonthCents: 0,
+        lastMonthCents: lastRow ? lastRow.collectedCents : 0,
         scheduledCents: (ui.liveBilling.tiles.stillExpected && ui.liveBilling.tiles.stillExpected.cents) || 0,
         pastDueCents: (ui.liveBilling.tiles.pastDue && ui.liveBilling.tiles.pastDue.cents) || 0,
         categories: (ui.liveBilling.categories || []).map(function (row) { return { name: row.label || row.id, cents: row.cents || 0 }; }),
@@ -5516,7 +5520,7 @@
     }
     var max = fin.categories[0].cents || 1;
     var liveMoney = ui.liveBilling && ui.liveBilling.tiles
-      ? '<div class="note">' + (liveDesk() ? 'Live paid collections from the CRM. ' : 'Billing summary. ') + (ui.chargesOn ? 'Charges are on (BILLING_CHARGES_ENABLED=1). ' : 'Charges are off (BILLING_CHARGES_ENABLED=0). ') + 'Collected ' + esc(uiLib.money(ui.liveBilling.tiles.collected.cents)) + '.</div>'
+      ? '<div class="note">' + (liveDesk() ? 'Live paid collections from the CRM. ' : 'Billing summary. ') + (ui.chargesOn ? 'Card charges are on. ' : 'Card charges are off. ') + 'Collected ' + esc(uiLib.money(ui.liveBilling.tiles.collected.cents)) + '.</div>'
       : '';
     var scopeNote = (store.schoolScope || 'all') === 'all' ? '' : '<div class="note">Vital Stats on Today follows ' + esc(uiLib.school(store.schoolScope).name) + '.</div>';
     // Numbers first (This month → Income by category → Sold by → Transactions link),
@@ -5534,17 +5538,18 @@
       fin.soldBy.map(function (row) {
         return '<div class="sold-row" role="row"><span data-label="Name">' + esc(row.name) + '</span><span data-label="Memberships">' + esc(row.memberships) + '</span><span class="tabular" data-label="Amount">' + esc(uiLib.money(row.cents)) + '</span></div>';
       }).join('') + '</div>';
-    var settings = '<details class="fin-settings"' + (ui.billingSettingsOpen ? ' open' : '') + '><summary><span>Billing settings</span><span class="meta">Fees · sales tax · household discounts · QuickBooks · card campaign</span></summary>' +
+    var settings = '<details class="fin-settings"' + (ui.billingSettingsOpen ? ' open' : '') + '><summary><span>Billing settings</span><span class="meta">Fees · sales tax · household discounts' + (liveDesk() ? '' : ' · QuickBooks') + ' · card campaign</span></summary>' +
       '<div class="fin-settings-body">' +
       (window.CrmGrowth ? window.CrmGrowth.feePanel(studioCtx()) : '') +
       (window.CrmGrowth && window.CrmGrowth.taxPanel ? window.CrmGrowth.taxPanel(studioCtx()) : '') +
+      (window.CrmPaymentChecks ? window.CrmPaymentChecks.receiptsHtml(floorCtx()) : '') +
       (window.CrmHousehold ? window.CrmHousehold.panel(studioCtx()) : '') +
-      qboCard() +
+      (liveDesk() ? '' : qboCard()) +
       cardCampaignPanel() +
       '</div></details>';
     var taxReport = window.CrmGrowth && window.CrmGrowth.taxReportHtml ? window.CrmGrowth.taxReportHtml(studioCtx()) : '';
     return '<h1>Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote +
-      '<p class="lede">' + (liveDesk() ? ('Paid collections from imported payments. Scheduled and pending rows are not counted as collected. ' + (ui.chargesOn ? 'Live charging is on.' : 'Live charging stays parked.')) : 'Sign in with finance access to load the live summary. Nothing is charged.') + '</p>' +
+      '<p class="lede">' + (liveDesk() ? ('Payments collected, before sales tax and card fees. Scheduled and pending payments are not counted. ' + (ui.chargesOn ? 'Live charging is on.' : 'Live charging stays parked.')) : 'Sign in with finance access to load the live summary. Nothing is charged.') + '</p>' +
       '<div class="note">' + esc((data && data.tuitionNote) || 'Belt testing is included with tuition.') + '</div>' +
       '<div class="fin-section-head"><h2>This month</h2><button type="button" class="textbtn" data-act="mp-walkin-open">Record cash or a check</button><button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
       tiles +
@@ -9998,6 +10003,7 @@
     }
     if (window.CrmPosDesk && window.CrmPosDesk.handle(act, el, posCtx())) return;
     if (window.CrmFloorDesk && window.CrmFloorDesk.handle(act, el, floorCtx())) return;
+    if (window.CrmPaymentChecks && window.CrmPaymentChecks.handle(act, el, floorCtx())) return;
     if (window.CrmRefundDesk && window.CrmRefundDesk.handle(act, el, { esc: esc, money: uiLib.money, toast: toast, render: render, api: uiLib.api, live: uiLib.dataMode() === 'live' })) return;
     if (window.CrmScheduler && window.CrmScheduler.handle(act, el, schedCtx())) return;
     if (window.CrmHousehold && window.CrmHousehold.handle(act, el, studioCtx())) return;

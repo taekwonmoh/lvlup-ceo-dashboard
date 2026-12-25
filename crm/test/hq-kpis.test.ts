@@ -34,7 +34,7 @@ const ASOF = '2026-11-24';
 /** Any marker that would mean a write, a charge, a gateway call, or a billing side effect. */
 function writeMarkers(seenSql: string[]): boolean {
   return seenSql.some(s =>
-    /\binsert\b|\bupdate\b|\bdelete\b|\bupsert\b|authorize|gateway|\bcharge\b|begin;?$|commit;?$/i.test(s));
+    /\binsert\b|\bupdate\b|\bdelete\b|\bupsert\b|authorize|gateway(?!_t)|\bcharge\b|begin;?$|commit;?$/i.test(s));
 }
 
 function inScope(locationId: string | null, scope: string[] | null): boolean {
@@ -70,6 +70,9 @@ function makeMock(seed: { lines?: Row[]; sessions?: Row[]; events?: Row[]; membe
       }
       return { rows: [...grouped.values()], rowCount: grouped.size };
     }
+
+    // --- payments collected: covered on real Postgres in payments-ledger.test.ts ---
+    if (q.includes('from imported_payments ip')) return { rows: [], rowCount: 0 };
 
     // --- today's classes ---
     if (q.includes('from class_sessions cs')) {

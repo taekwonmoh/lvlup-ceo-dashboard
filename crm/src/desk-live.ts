@@ -9,6 +9,7 @@ import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { contactView, loadFamilyContacts } from './family-contacts.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
+import { importedInLedgerSql } from './payments-ledger.ts';
 import type { SqlPool } from './query.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -149,7 +150,8 @@ async function revenueCents(pool: SqlPool, scope: string[] | null, start: string
       where ($1::text[] is null or location_id = any ($1::text[]))
         and paid_on >= $2::date and paid_on < $3::date
         and paid_on <= $4::date
-        and ${PAYMENT_REVENUE}`,
+        and ${PAYMENT_REVENUE}
+        and not ${importedInLedgerSql('imported_payments')}`,
     [scope, start, end, asOf],
   );
   // GymDesk pro shop sales are a separate export from payment history.
@@ -179,9 +181,8 @@ async function revenueCents(pool: SqlPool, scope: string[] | null, start: string
         and (c.created_at at time zone 'America/Chicago')::date <= $4::date`,
     [scope, start, end, asOf],
   );
-  // Cash/check payments recorded in the CRM. Record-only (never charged); a
-  // sibling of imported_payments kept out of the imported_* tables (see
-  // migration 165). Paid rows only, same pre-tax amount_cents base.
+  // Payments the CRM took: cash, checks, and card charges. Refund rows are negative.
+  // Same base as above, before tax and fees.
   const manual = await safeQuery(
     pool,
     `select coalesce(sum(amount_cents), 0)::bigint as cents
@@ -305,6 +306,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
           and paid_on >= $2::date and paid_on < $3::date
           and paid_on <= $4::date
           and ${PAYMENT_REVENUE}
+        and not ${importedInLedgerSql('imported_payments')}
         group by 1`,
       [scope, trendStart, trendEnd, asOf],
     )
@@ -317,6 +319,19 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
         where ($1::text[] is null or location_id = any ($1::text[]))
           and sold_on >= $2::date and sold_on < $3::date
           and sold_on <= $4::date
+          and ${PAID_ONLY}
+        group by 1`,
+      [scope, trendStart, trendEnd, asOf],
+    )
+    : [];
+  const ledgerByMonth = showRevenue
+    ? await safeQuery(
+      pool,
+      `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(amount_cents), 0)::bigint as cents
+         from manual_payments
+        where ($1::text[] is null or location_id = any ($1::text[]))
+          and paid_on >= $2::date and paid_on < $3::date
+          and paid_on <= $4::date
           and ${PAID_ONLY}
         group by 1`,
       [scope, trendStart, trendEnd, asOf],
@@ -431,6 +446,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   const revenueMap = new Map<string, number>();
   for (const row of revenueByMonth) revenueMap.set(String(row.month), num(row.cents));
   for (const row of shopByMonth) revenueMap.set(String(row.month), (revenueMap.get(String(row.month)) || 0) + num(row.cents));
+  for (const row of ledgerByMonth) revenueMap.set(String(row.month), (revenueMap.get(String(row.month)) || 0) + num(row.cents));
   for (const row of liveByMonth) revenueMap.set(String(row.month), (revenueMap.get(String(row.month)) || 0) + num(row.cents));
   const enrolledMap = new Map<string, number>();
   addMaps(enrolledMap, enrolledByMonth);
@@ -794,17 +810,22 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
     `select paid_on, amount_cents, status, kind, method_label
        from imported_payments
       where member_id = $1
+        and not ${importedInLedgerSql('imported_payments')}
       order by paid_on desc
       limit 24`,
     [memberId],
   );
-  // Recorded cash/check payments (migration 165) show in the member's history too.
+  // One row per payment the CRM took, with what the family paid and what it was for.
   const manualPayments = await safeQuery(
     pool,
-    `select paid_on, amount_cents, status, kind, method_label
+    `select paid_on, sum(total_cents)::int as amount_cents, sum(tax_cents)::int as tax_cents,
+            case when entry_type = 'payment' then 'paid' else entry_type end as status,
+            min(kind) as kind, min(method_label) as method_label,
+            string_agg(description, ', ' order by line_no) as description
        from manual_payments
       where member_id = $1
-      order by paid_on desc
+      group by payment_ref, entry_type, paid_on
+      order by paid_on desc, max(recorded_at) desc
       limit 24`,
     [memberId],
   );
@@ -904,6 +925,8 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
         status: String(row.status || ''),
         kind: String(row.kind || ''),
         method: String(row.method_label || ''),
+        taxCents: num(row.tax_cents),
+        description: String(row.description || ''),
       })),
       attendance,
       family: {

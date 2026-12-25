@@ -12,6 +12,7 @@ import { handleWorkerRequest, type CrmWorkerEnv } from './app.ts';
 import { workerLoaders } from './fixtures.ts';
 import { createCrmPool, resolveDatabase } from './db.ts';
 import { runDailyRecurringBillingCron } from '../../src/daily-recurring-billing.ts';
+import { sweepUnrecordedPayments } from '../../src/payments-ledger.ts';
 import type { SqlPool } from '../../src/query.ts';
 
 const loaders = workerLoaders();
@@ -50,6 +51,14 @@ export default {
       } catch (err) {
         const message = err instanceof Error ? err.message : 'cron_failed';
         console.error(JSON.stringify({ event: 'recurring_billing_cron_failed', message }));
+      }
+      try {
+        // Charges nobody: it only saves approved charges the ledger missed.
+        const swept = await sweepUnrecordedPayments(pool as unknown as SqlPool);
+        console.log(JSON.stringify({ event: 'payment_ledger_sweep', ...swept }));
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'sweep_failed';
+        console.error(JSON.stringify({ event: 'payment_ledger_sweep_failed', message }));
       } finally {
         await pool.end().catch(() => undefined);
       }

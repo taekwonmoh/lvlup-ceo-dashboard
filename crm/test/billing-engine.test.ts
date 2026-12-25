@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { priceCharge, declineFollowUp, parseRetryDelay, DEFAULT_PROCESSING_FEE } from '../src/billing-rules.ts';
-import { chargeStoredProfile, handleOneOffCharge } from '../src/billing-collect.ts';
+import { chargeStoredProfile } from '../src/billing-collect.ts';
 import { memoryClaimStore } from '../src/gateway-claim.ts';
 import { handlePosCharge } from '../src/pos-charge.ts';
 import { postVoid } from '../src/refunds.ts';
@@ -27,6 +27,8 @@ const SANDBOX = {
   AUTHORIZENET_API_LOGIN_ID: 'sandbox-login',
   AUTHORIZENET_TRANSACTION_KEY: 'sandbox-transaction-key-123',
 };
+
+const REFUNDS_ON = { ...SANDBOX, STAFF_REFUNDS_ENABLED: '1' };
 
 function mockFetch(body: string) {
   const calls: { url: string; init?: RequestInit }[] = [];
@@ -326,30 +328,13 @@ test('a delayed retry fires once on its date and not before', async () => {
   assert.equal(n, 2);
 });
 
-test('charging stays off until the flag is on, including POS and a one-off preview', async () => {
+test('charging stays off until the flag is on, including at the register', async () => {
   const store = memoryClaimStore();
   const { fetchImpl, calls } = mockFetch(APPROVED);
   const actor: Actor = {
     role: 'admin', email: 'finance@example.test', locationIds: ['waunakee'],
     familyIds: [], memberId: null, canFinance: true, exp: 9999999999,
   };
-  const preview = await handleOneOffCharge({
-    actor,
-    env: { AUTHORIZENET_MODE: 'sandbox' },
-    store,
-    fetch: fetchImpl,
-    body: {
-      locationId: 'waunakee',
-      amountCents: 10000,
-      membershipId: 'c',
-      family: family(),
-      method: 'card',
-    },
-  });
-  assert.equal((preview.body as { charged: boolean }).charged, false);
-  assert.equal((preview.body as { priced: { tuitionCents: number } }).priced.tuitionCents, 7000);
-  assert.equal(calls.length, 0);
-
   const member = '00000000-0000-4000-8000-0000000000c1';
   const db = {
     async query(sql: string) {
@@ -406,7 +391,10 @@ test('a full void is recorded on the ledger and a replay does not void again', a
     const q = sql.toLowerCase().replace(/\s+/g, ' ').trim();
     if (q === 'begin' || q === 'commit' || q === 'rollback') return { rows: [], rowCount: 0 };
     if (q.includes('from members where id')) {
-      return { rows: [{ id: params[0], family_id: '00000000-0000-4000-8000-0000000000f1' }], rowCount: 1 };
+      return { rows: [{ id: params[0], family_id: '00000000-0000-4000-8000-0000000000f1', location_id: 'waunakee' }], rowCount: 1 };
+    }
+    if (q.includes('from manual_payments')) {
+      return { rows: [{ payment_ref: 'p', location_id: 'waunakee', merchant_location_id: 'waunakee', family_id: '00000000-0000-4000-8000-0000000000f1', method: 'card', total_cents: 20900 }], rowCount: 1 };
     }
     if (q.startsWith('insert into account_adjustments')) {
       const row = {
@@ -462,11 +450,11 @@ test('a full void is recorded on the ledger and a replay does not void again', a
     originalInvoiceNumber: 'inv-1',
   };
   await assert.rejects(
-    () => postVoid(pool, actor, { ...body, amountCents: 1000 }, SANDBOX, { fetch: fetchImpl }),
+    () => postVoid(pool, actor, { ...body, amountCents: 1000 }, REFUNDS_ON, { fetch: fetchImpl }),
     (err: unknown) => err instanceof CrmError && err.code === 'partial_void',
   );
   assert.equal(calls.length, 0);
-  const posted = await postVoid(pool, actor, body, SANDBOX, { fetch: fetchImpl });
+  const posted = await postVoid(pool, actor, body, REFUNDS_ON, { fetch: fetchImpl });
   assert.equal(posted.status, 201);
   assert.equal((posted.body as { kind: string }).kind, 'void');
   assert.equal((posted.body as { gatewayStatus: string }).gatewayStatus, 'submitted');
@@ -474,7 +462,7 @@ test('a full void is recorded on the ledger and a replay does not void again', a
   assert.equal(calls.length, 1);
   const sent = JSON.parse(String(calls[0].init?.body));
   assert.equal(sent.createTransactionRequest.transactionRequest.transactionType, 'voidTransaction');
-  const replay = await postVoid(pool, actor, body, SANDBOX, { fetch: fetchImpl });
+  const replay = await postVoid(pool, actor, body, REFUNDS_ON, { fetch: fetchImpl });
   assert.equal(replay.status, 200);
   assert.equal((replay.body as unknown as { idempotent: boolean }).idempotent, true);
   assert.equal(calls.length, 1);

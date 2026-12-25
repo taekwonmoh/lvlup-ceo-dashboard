@@ -1,5 +1,5 @@
 /**
- * Record a CASH or CHECK payment — money received in person, not a card charge.
+ * Record a CASH or CHECK payment: money received in person, not a card charge.
  *
  * This is a RECORD-ONLY ledger write: no processor, no card number, no gateway
  * call. It never touches BILLING_CHARGES_ENABLED and `charged` is always false.
@@ -20,13 +20,20 @@
  * Before recording, manual-payment-duplicates.ts looks for the same money in the
  * GymDesk import or already recorded here. A match answers 409 possible_duplicate
  * with the matches and writes nothing; sending confirmDuplicate: true records it.
+ *
+ * A register sale (register: true) sends its items, promo code, and the total on the
+ * screen. The server works out shop prices, the discount, and sales tax, and keeps the
+ * tax apart from the price. Any other payment is recorded as the amount received.
  */
 import { CrmError } from './errors.ts';
 import { assertFinance, assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
+import type { FollowUpDeps } from './payment-followup.ts';
 import { isUuid, withTx, type SqlPool } from './query.ts';
+import { assertAgreedTotal, priceSale, type PricedSale } from './sale-pricing.ts';
+import { emailSaleReceipt, type ReceiptStatus } from './sale-receipt.ts';
 import { findPossibleDuplicates } from './manual-payment-duplicates.ts';
 import { posCategoryOk, posCategoryLabel, type PosCategoryId } from './pos-charge.ts';
 
@@ -47,6 +54,10 @@ export type ManualLineInput = {
   description?: string;
   amountCents?: number;
   qty?: number;
+  /** Register sales only. Same meaning as a card sale's line in pos-charge.ts. */
+  kind?: string;
+  refId?: string;
+  taxable?: boolean;
 };
 
 export type ManualPaymentBody = {
@@ -58,6 +69,11 @@ export type ManualPaymentBody = {
   note?: string;
   /** True once staff have seen the possible duplicates and still want to record. */
   confirmDuplicate?: boolean;
+  /** A sale rung up at the register just now. */
+  register?: boolean;
+  promoCode?: string;
+  /** Register sales: the total on the screen, sales tax included. */
+  expectedTotalCents?: number;
   lineItems?: ManualLineInput[];
 };
 
@@ -68,6 +84,9 @@ export type NormalizedManualLine = {
   amountCents: number;
   qty: number;
   lineTotalCents: number;
+  kind: 'misc' | 'event' | 'item';
+  refId: string;
+  taxable: boolean;
 };
 
 const MAX_LINES = 50;
@@ -99,6 +118,11 @@ function normalizeLine(raw: ManualLineInput, index: number): NormalizedManualLin
     throw new CrmError(400, 'bad_qty', `${where}: quantity must be a whole number from 1 to 999.`);
   }
   const description = String(raw.description || '').slice(0, 200);
+  // A register page from before the server worked out tax sent it as a line of its own.
+  if (/^sales tax$/i.test(description.trim())) {
+    throw new CrmError(409, 'page_out_of_date', 'This page is out of date. Refresh it and ring up the sale again. Nothing was recorded.');
+  }
+  const kind = raw.kind === 'item' || raw.kind === 'event' ? raw.kind : 'misc';
   return {
     category: raw.category as PosCategoryId,
     categoryLabel: posCategoryLabel(raw.category as string),
@@ -106,6 +130,9 @@ function normalizeLine(raw: ManualLineInput, index: number): NormalizedManualLin
     amountCents,
     qty,
     lineTotalCents: amountCents * qty,
+    kind,
+    refId: String(raw.refId || '').slice(0, 64),
+    taxable: kind === 'item' || (kind === 'misc' && raw.taxable === true),
   };
 }
 
@@ -226,15 +253,20 @@ export async function persistManualPayment(
   draft: ManualPaymentDraft,
   target: PaymentTarget,
   actor: Actor,
+  sale: PricedSale<NormalizedManualLine>,
 ): Promise<{ paymentRef: string; rows: number }> {
   const paymentRef = crypto.randomUUID();
+  // A promo can bring a small line down to nothing.
+  const lines = sale.lines.filter(line => line.lineTotalCents > 0);
+  if (!lines.length) throw new CrmError(400, 'nothing_due', 'There is nothing to pay on this sale.');
   await withTx(pool, async client => {
-    for (const line of draft.lines) {
+    for (const [index, line] of lines.entries()) {
       await client.query(
         `insert into manual_payments
            (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, status, kind,
-            method, method_label, check_number, note, source, recorded_by)
-         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13)`,
+            method, method_label, check_number, note, source, recorded_by,
+            tax_cents, description, ref_id, qty, line_no)
+         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
         [
           paymentRef,
           target.locationId,
@@ -249,11 +281,16 @@ export async function persistManualPayment(
           draft.note || null,
           draft.source,
           String(actor.email || '').slice(0, 120),
+          line.taxCents,
+          line.description || null,
+          line.refId || null,
+          line.qty,
+          index + 1,
         ],
       );
     }
   });
-  return { paymentRef, rows: draft.lines.length };
+  return { paymentRef, rows: lines.length };
 }
 
 export type ManualPaymentRow = {
@@ -261,7 +298,15 @@ export type ManualPaymentRow = {
   locationId: string;
   memberId: string | null;
   paidOn: string;
+  /** payment, or refund, void, return, or chargeback. Those have negative amounts. */
+  type: string;
+  /** Before sales tax and card fee. */
   amountCents: number;
+  taxCents: number;
+  feeCents: number;
+  /** What the family paid. */
+  totalCents: number;
+  description: string;
   kind: string;
   method: string;
   methodLabel: string;
@@ -272,12 +317,12 @@ export type ManualPaymentRow = {
   recordedAt: string;
 };
 
-/** List recorded manual payments for a member or a set of schools. */
+/** List recorded cash and check payments for a member or a set of schools. */
 export async function loadManualPayments(
   pool: SqlPool,
   filter: { memberId?: string; locationIds?: string[] | null; from?: string; through?: string; limit?: number },
 ): Promise<ManualPaymentRow[]> {
-  const wheres: string[] = [];
+  const wheres: string[] = [`method in ('cash', 'check')`];
   const params: unknown[] = [];
   if (filter.memberId) {
     params.push(filter.memberId);
@@ -296,17 +341,18 @@ export async function loadManualPayments(
     wheres.push(`paid_on <= $${params.length}::date`);
   }
   const limit = Number.isInteger(filter.limit) && filter.limit! > 0 ? Math.min(filter.limit!, 500) : 100;
-  const where = wheres.length ? `where ${wheres.join(' and ')}` : '';
+  const where = `where ${wheres.join(' and ')}`;
   let res;
   try {
     res = await pool.query(
       `select payment_ref, location_id, member_id, to_char(paid_on, 'YYYY-MM-DD') as paid_on,
-              amount_cents, kind, method, method_label, coalesce(check_number, '') as check_number,
+              entry_type, amount_cents, tax_cents, fee_cents, total_cents, coalesce(description, '') as description,
+              kind, method, method_label, coalesce(check_number, '') as check_number,
               coalesce(note, '') as note, source, recorded_by,
               to_char(recorded_at, 'YYYY-MM-DD"T"HH24:MI:SSOF') as recorded_at
          from manual_payments
          ${where}
-        order by paid_on desc, recorded_at desc
+        order by paid_on desc, recorded_at desc, line_no
         limit ${limit}`,
       params,
     );
@@ -322,7 +368,12 @@ export async function loadManualPayments(
       locationId: String(row.location_id),
       memberId: row.member_id ? String(row.member_id) : null,
       paidOn: String(row.paid_on),
+      type: String(row.entry_type || 'payment'),
       amountCents: Number(row.amount_cents) || 0,
+      taxCents: Number(row.tax_cents) || 0,
+      feeCents: Number(row.fee_cents) || 0,
+      totalCents: Number(row.total_cents) || 0,
+      description: String(row.description || ''),
       kind: String(row.kind || ''),
       method: String(row.method || ''),
       methodLabel: String(row.method_label || ''),
@@ -350,6 +401,7 @@ export async function handleManualPayment(input: {
   body: Record<string, unknown>;
   pool: SqlPool;
   env: ManualPaymentEnv;
+  followUp?: FollowUpDeps;
 }): Promise<{ status: number; body: unknown }> {
   const { method, parts, search, actor, body, pool, env } = input;
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
@@ -382,8 +434,15 @@ export async function handleManualPayment(input: {
     };
   }
   const target = await resolvePaymentTarget(pool, draft, actor);
+  const register = (body as ManualPaymentBody).register === true;
+  const sale = await priceSale(pool, {
+    lines: draft.lines, locationId: target.locationId, promoCode: (body as ManualPaymentBody).promoCode, on: draft.paidOn,
+  });
+  if (register) assertAgreedTotal((body as ManualPaymentBody).expectedTotalCents, sale.totalCents, 'Nothing was recorded.');
   if ((body as ManualPaymentBody).confirmDuplicate !== true) {
-    const duplicates = await findPossibleDuplicates(pool, actor, { ...draft, ...target });
+    const duplicates = await findPossibleDuplicates(pool, actor, {
+      ...draft, ...target, lines: sale.lines, priceCents: sale.priceCents, totalCents: sale.totalCents,
+    });
     if (duplicates.length) {
       return {
         status: 409,
@@ -398,7 +457,25 @@ export async function handleManualPayment(input: {
       };
     }
   }
-  const result = await persistManualPayment(pool, draft, target, actor);
+  const result = await persistManualPayment(pool, draft, target, actor, sale);
+  let receiptEmail: ReceiptStatus | null = null;
+  if (register) {
+    receiptEmail = await emailSaleReceipt(pool, input.followUp, {
+      source: 'pos',
+      locationId: target.locationId,
+      memberId: draft.memberId,
+      familyId: target.familyId,
+      on: draft.paidOn,
+      invoiceNumber: result.paymentRef.slice(0, 8).toUpperCase(),
+      // The whole ref, so two sales never share a receipt.
+      transactionId: result.paymentRef,
+      items: sale.lines.map(line => ({ description: line.description, qty: line.qty, amountCents: line.lineTotalCents })),
+      taxCents: sale.taxCents,
+      feeCents: 0,
+      totalCents: sale.totalCents,
+      paidBy: draft.methodLabel,
+    });
+  }
   return {
     status: 201,
     body: {
@@ -407,6 +484,11 @@ export async function handleManualPayment(input: {
       charged: false as const,
       paymentRef: result.paymentRef,
       rows: result.rows,
+      subtotalCents: sale.subtotalCents,
+      discountCents: sale.discountCents,
+      taxCents: sale.taxCents,
+      totalCents: sale.totalCents,
+      receiptEmail,
       draft,
     },
   };
