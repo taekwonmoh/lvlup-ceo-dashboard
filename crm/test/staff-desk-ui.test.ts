@@ -133,6 +133,29 @@ test('booking a student without a card asks for a reason, then sends it', async 
   assert.match(page.text(), /Booked:/);
 });
 
+test('a class past the membership asks for a short reason, and the reason goes with that class only', async () => {
+  const says = 'Ana Alder: Class 3 this week. The membership gives 2. Write a short reason to book anyway.';
+  const page = await booking(body => body.accessReason ? ok({ bookings: [{ id: 'b', status: 'booked' }] }, 201) : refuse(409, 'class_access_reason', says));
+  await page.click('cb-book', { 'data-id': ANA });
+  assert.ok(page.text().includes(says));
+  assert.match(page.text(), /Reason for the extra class.*Book anyway/);
+  await page.click('cb-book', { 'data-id': ANA });
+  assert.equal(page.posts(BOOK).length, 1, 'an empty reason is not sent');
+  page.fields['cb-limit'] = 'Makeup';
+  await page.click('cb-book', { 'data-id': ANA });
+  assert.deepEqual(page.posts(BOOK)[1].body, { memberId: ANA, accessReason: 'Makeup' });
+  assert.match(page.text(), /Booked:/);
+  assert.doesNotMatch(page.text(), /Reason for the extra class/);
+});
+
+test('a check-in past the membership is saved, and the note is shown beside it', async () => {
+  const page = await desk('#members', checkin(() => ({ ...recorded, body: { ...(recorded.body as object), accessNote: 'Class 3 this week. The <b>membership</b> gives 2.' } })));
+  await page.click('open', { 'data-id': ANA });
+  await page.click('ci-go', who);
+  assert.match(page.text(), /Ana Alder In at 4:32 PM/);
+  assert.match(page.html(), /class="ci-note">Class 3 this week\. The &lt;b&gt;/);
+});
+
 test('booking says waitlist, refused, or no answer exactly as the server did', async () => {
   for (const [reply, says] of [
     [ok({ bookings: [{ id: 'b', status: 'waitlist' }] }, 201), /On the waitlist for/],

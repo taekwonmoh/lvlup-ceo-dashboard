@@ -24,6 +24,7 @@
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
+import { doorNote } from './class-access.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
@@ -165,6 +166,9 @@ export async function recordCheckin(pool: SqlPool, actor: Actor | null, body: Re
     [member.id, member.familyId, locationId, checkinOn, source, sessionId, program, dedupeKey],
   );
 
+  // Nobody is turned away for the number of classes. Staff see a note.
+  const accessNote = await doorNote(pool, locationId, member.id, sessionId, checkinOn);
+  const note = accessNote ? { accessNote } : {};
   if (inserted.rowCount) {
     return {
       status: 201,
@@ -180,6 +184,7 @@ export async function recordCheckin(pool: SqlPool, actor: Actor | null, body: Re
         // Explicit: a door check-in records attendance only. It never charges and
         // never changes the billing anchor in this step.
         charged: false,
+        ...note,
       },
     };
   }
@@ -201,6 +206,7 @@ export async function recordCheckin(pool: SqlPool, actor: Actor | null, body: Re
       sessionId,
       checkedInAt: existing.rowCount ? existing.rows[0].checked_in_at : null,
       charged: false,
+      ...note,
     },
   };
 }

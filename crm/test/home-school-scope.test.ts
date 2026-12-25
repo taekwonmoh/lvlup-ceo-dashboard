@@ -59,6 +59,7 @@ function makeMock() {
 
   const query = async (text: string, params: unknown[] = []) => {
     const q = text.replace(/\s+/g, ' ').trim().toLowerCase();
+    if (q.includes('/* class-access */')) return { rows: [], rowCount: 0 }; // classes are not limited here
     if (q === 'begin' || q === 'commit' || q === 'rollback') return empty;
     if (q.includes('registration-eligibility')) {
       const member = members.get(String(params[0]));

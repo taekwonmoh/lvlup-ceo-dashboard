@@ -5705,7 +5705,7 @@
       var state = row.kind === 'trial' || !row.memberId ? '<span class="badge">Trial</span>'
         : cls.date === store.today ? window.CrmCheckIn.buttonHtml(esc, { id: row.memberId, name: name, school: cls.locationId }, { sessionId: cls.id, inAt: row.checkedInAt })
         : (row.checkedInAt || row.attendance === 'present' || row.attendance === 'late') ? '<span class="ci-in">Came</span>' : '';
-      var label = '<strong>' + esc(name) + '</strong>';
+      var label = '<strong>' + esc(name) + '</strong>' + (row.accessNote ? '<span class="ci-note">' + esc(row.accessNote) + '</span>' : '');
       return '<div class="ci-row">' + (row.memberId ? '<button type="button" class="ci-who" data-act="open-member" data-id="' + esc(row.memberId) + '" data-name="' + esc(name) + '">' + label + '</button>' : '<span class="ci-who">' + label + '</span>') + state + '</div>';
     }
     var waiting = ui.liveSessionRoster.filter(function (row) { return row.status === 'waitlist'; });

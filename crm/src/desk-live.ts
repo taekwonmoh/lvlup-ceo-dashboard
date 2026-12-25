@@ -7,6 +7,7 @@ import { ATTENDANCE_VISITS } from './attendance-days.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { canSeeRevenue } from './desk-vitals.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
+import { classAccessFor, classNote } from './class-access.ts';
 import { chicagoToday } from './dates.ts';
 import { upcomingBill } from './billing-price.ts';
 import { CrmError } from './errors.ts';
@@ -667,6 +668,7 @@ export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sess
       order by first_name, last_name`,
     [sessionId],
   );
+  const access = await classAccessFor(pool, sessionId, rows.filter(row => row.member_id).map(row => String(row.member_id)));
   return {
     status: 200,
     body: {
@@ -682,6 +684,7 @@ export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sess
         attendance: row.attendance ? String(row.attendance) : '',
         firstName: String(row.first_name || ''),
         lastName: String(row.last_name || ''),
+        ...(access && row.member_id ? { accessNote: classNote(access, String(row.member_id), row.status === 'waitlist') } : {}),
       })),
       charges: false,
     },

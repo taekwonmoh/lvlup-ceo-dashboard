@@ -43,12 +43,13 @@ import {
   familyHasLocationAccess,
   noteFirstCheckin,
 } from './schedule-booking.ts';
+import { doorNote } from './class-access.ts';
 import { bookMembersIntoClass, cancelMemberBooking } from './class-booking.ts';
 import type { WaiverEnforcementEnv } from './waiver-enforcement.ts';
 import { canOverrideRegistrationBlock, classBookingRules, getRegistrationEligibility } from './registration-eligibility.ts';
 import { assertStaffFamilyScope, assertStatementAccess } from './family-scope.ts';
 import { assertHoldLimits } from './school-settings-read.ts';
-import { assertUuid, type SqlPool } from './query.ts';
+import { assertUuid, type Sql, type SqlPool } from './query.ts';
 
 export type Db = {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount: number | null }>;
@@ -378,6 +379,7 @@ export async function handlePlatform(input: {
       now,
       requireGeofence: false,
       sessionId: body.sessionId || null,
+      forStaff: role !== 'family',
     }) };
   }
 
@@ -1354,6 +1356,8 @@ async function checkInFamily(pool: PoolLike, input: {
   now: Date;
   requireGeofence: boolean;
   sessionId?: string | null;
+  /** Only staff read the note about how many classes a week the membership gives. */
+  forStaff?: boolean;
 }) {
   const family = await pool.query(`select geofence_checkin_opt_in from families where id = $1`, [input.familyId]);
   if (!family.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
@@ -1422,7 +1426,8 @@ async function checkInFamily(pool: PoolLike, input: {
       [booking.session_id, booking.member_id, input.locationId, attendedOn, input.source],
     );
     await noteFirstCheckin(pool, booking.member_id, attendedOn);
-    checkedIn.push({ memberId: booking.member_id, sessionId: booking.session_id, source: input.source });
+    const accessNote = input.forStaff ? await doorNote(pool as unknown as Sql, input.locationId, booking.member_id, booking.session_id, attendedOn) : '';
+    checkedIn.push({ memberId: booking.member_id, sessionId: booking.session_id, source: input.source, ...(accessNote ? { accessNote } : {}) });
   }
   return {
     checkedIn,

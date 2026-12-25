@@ -40,6 +40,7 @@ import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
+import { assertClassAccess, classAccessFor } from './class-access.ts';
 import { familyHasLocationAccess, promoteEarliestWaitlist, returnSessionCredits } from './schedule-booking.ts';
 import { assertFamilyHomeSchoolClass } from './home-school.ts';
 import { waiverGate, type WaiverEnforcementEnv } from './waiver-enforcement.ts';
@@ -207,6 +208,7 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
       if (held.rowCount) {
         throw new CrmError(409, 'already_booked', 'That member is already on this class.');
       }
+      await assertClassAccess(client, await classAccessFor(client, sessionId, [memberId], true), actor, memberId, body.accessReason);
 
       const booked = await client.query(
         `select count(*)::int as n from bookings where session_id = $1 and status = 'booked'`,

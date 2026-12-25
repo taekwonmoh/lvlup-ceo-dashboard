@@ -5,6 +5,7 @@
  */
 import { canSeeLocation, type Actor } from './auth.ts';
 import { seatDecision } from './booking-capacity.ts';
+import { assertClassAccess, classAccessFor } from './class-access.ts';
 import { assertBookingWindow, assertCancelWindow, loadSchoolBookingSettings, sessionWindowFromRow } from './booking-settings.ts';
 import { chicagoToday } from './dates.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
@@ -54,6 +55,7 @@ export async function bookMembersIntoClass(
       }
       const rules = await classBookingRules(client, env, school, settings);
       const on = chicagoToday(new Date(session.starts_at));
+      const access = await classAccessFor(client, sessionId, memberIds, true);
       const results: Array<{ id: string; status: string }> = [];
       for (const memberId of memberIds) {
         const held = await client.query(
@@ -80,6 +82,7 @@ export async function bookMembersIntoClass(
           asOf: chicagoToday(now),
           ...rules,
         });
+        await assertClassAccess(client, access, actor, memberId, body.accessReason, now);
         const seats = (await client.query(
           `select count(*) filter (where status = 'booked')::int as booked, count(*) filter (where status = 'waitlist')::int as waiting
              from bookings where session_id = $1`,
@@ -135,6 +138,11 @@ export async function cancelMemberBooking(pool: SqlPool, actor: Actor, bookingId
         : canSeeLocation(actor, String(session.location_id));
       if (!mine) throw new CrmError(404, 'not_found', 'Not found.');
       if (booking.attended) throw new CrmError(409, 'already_attended', 'This student was checked in to the class, so it cannot be canceled.');
+      // Staff can cancel a missed class too. Then it no longer uses up one of the week's classes.
+      if (!family && (booking.status === 'released' || booking.status === 'no_show')) {
+        await client.query(`update bookings set status = 'cancelled' where id = $1`, [bookingId]);
+        return { status: 200, body: { cancelled: true, promotedBookingId: null } };
+      }
       if (booking.status !== 'booked' && booking.status !== 'waitlist') {
         return { status: 200, body: { cancelled: true, promotedBookingId: null } };
       }

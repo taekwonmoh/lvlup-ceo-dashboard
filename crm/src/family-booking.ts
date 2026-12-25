@@ -35,6 +35,9 @@ import type { Actor } from './auth.ts';
 import { chicagoToday } from './dates.ts';
 import { deskEventPayments } from './desk-due.ts';
 import type { Queryable } from './payment-link.ts';
+import {
+  addDays, classAccessFor, decide, familyWords, isLvlupSchool, loadClasses, loadStudents, mondayOf, studentWeek, type StudentWeek,
+} from './class-access.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn, refuseEventOnHold } from './hold-gate.ts';
 import { classBookingRules, getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
@@ -227,6 +230,10 @@ export type ClassMemberOutcome = {
   bookingId: string | null;
   message: string;
   charged: false;
+  /** Why not, when the membership is the reason: see Rule in class-access.ts. */
+  reason?: string;
+  /** Classes in the week of this class after this answer. Only where classes are limited by membership. */
+  week?: StudentWeek;
 };
 
 export type FamilyClassResult = {
@@ -272,6 +279,7 @@ async function previewClassSeats(
   session: SessionRow,
   members: FamilyMember[],
   env?: FamilyBookingEnv | null,
+  you: string | null = null,
 ): Promise<ClassMemberOutcome[]> {
   const school = String(session.location_id);
   const ids = members.map(m => m.id);
@@ -295,6 +303,7 @@ async function previewClassSeats(
   const capacity = sessionSeatCapacity(Number(session.capacity));
   const waitlistCapacity = Number(session.waitlist_capacity);
   const rules = await classBookingRules(db, env, school);
+  const access = await classAccessFor(db, String(session.id), ids);
 
   const outcomes: ClassMemberOutcome[] = [];
   for (const member of members) {
@@ -327,6 +336,12 @@ async function previewClassSeats(
     });
     if (!gate.allowed) {
       outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: registrationBlockMessage(gate.reasons).message, charged: false });
+      continue;
+    }
+    const student = access?.students.get(member.id);
+    const verdict = access && student ? decide(student, access.cls) : null;
+    if (access && student && verdict?.rule) {
+      outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: familyWords(student, access.cls, verdict, you === member.id), charged: false });
       continue;
     }
     const decision = seatDecision({ bookedCount, capacity, waitlistCount, waitlistCapacity });
@@ -362,7 +377,7 @@ function classOutcomeFromError(member: FamilyMember, err: unknown): ClassMemberO
     if (err.code === 'wrong_school') throw err;
     if (err.code === 'membership_frozen') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: `${name} is on hold and cannot book.`, charged: false };
     if (err.code === 'session_closed') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: 'That class is not open for booking.', charged: false };
-    if (err.code === 'past_due' || err.code === 'no_payment_method' || err.code === 'override_reason_required') {
+    if (err.code === 'class_access' || err.code === 'past_due' || err.code === 'no_payment_method' || err.code === 'override_reason_required') {
       return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: err.message, charged: false };
     }
     if (err.code === 'booking_too_far' || err.code === 'booking_cutoff' || err.code === 'booking_closed' || err.code === 'membership_frozen') {
@@ -399,7 +414,8 @@ export async function bookFamilyForClass(
 
   // Gate OFF — a read-only preview, no writes, no charge.
   if (!bookingEnabled(env ?? undefined)) {
-    const results = await previewClassSeats(pool, session, members, env);
+    const results = await previewClassSeats(pool, session, members, env, selfOf(actor));
+    await addWeeks(pool, sessionId, results);
     return summariseClass(session, results, { enabled: false, mode: 'preview', persisted: false });
   }
 
@@ -429,7 +445,24 @@ export async function bookFamilyForClass(
       results.push(classOutcomeFromError(member, err));
     }
   }
+  await addWeeks(pool, sessionId, results);
   return summariseClass(session, results, { enabled: true, mode: 'live', persisted: results.some(r => r.bookingId) });
+}
+
+/** The student who is signed in as themselves, or null for a parent. */
+const selfOf = (actor: Actor): string | null => actor.role === 'member' ? actor.memberId || null : null;
+
+/** How many classes each student has left in that week. Changes nothing where classes are not limited. */
+async function addWeeks(db: Sql, sessionId: string, results: ClassMemberOutcome[]): Promise<void> {
+  const access = await classAccessFor(db, sessionId, results.map(row => row.memberId));
+  if (!access) return;
+  for (const row of results) {
+    const student = access.students.get(row.memberId);
+    if (!student) continue;
+    row.week = studentWeek(student, mondayOf(access.cls.day), chicagoToday());
+    const rule = row.result === 'unavailable' ? decide(student, access.cls).rule : '';
+    if (rule) row.reason = rule;
+  }
 }
 
 function summariseClass(
@@ -949,6 +982,35 @@ export async function listFamilyReservations(
   };
 }
 
+/** Whether one student can book one class. `left` is null when there is no limit on it. */
+export type FamilyClassAccess = { memberId: string; allowed: boolean; reason: string; message: string; left: number | null };
+
+/** For each class at a school that limits classes: which students can book it, and why not. */
+async function familyClassLimits(
+  db: Sql, sessions: { id: string; locationId: string }[], members: FamilyMember[], now: Date, you: string | null,
+): Promise<{ weeks: StudentWeek[]; access: Map<string, FamilyClassAccess[]> } | null> {
+  const classes = await loadClasses(db, sessions.filter(row => isLvlupSchool(row.locationId)).map(row => row.id));
+  if (!classes.size) return null;
+  const schools = new Set([...classes.values()].map(cls => cls.locationId));
+  const mine = members.filter(member => schools.has(String(member.locationId)));
+  const days = [...classes.values()].map(cls => cls.day).sort();
+  const [from, to] = [days[0], days[days.length - 1]];
+  const students = await loadStudents(db, mine.map(member => member.id), from, to);
+  const access = new Map([...classes.values()].map(cls => [cls.id, mine.filter(member => member.locationId === cls.locationId && students.has(member.id)).map(member => {
+    const student = students.get(member.id)!;
+    const verdict = decide(student, cls);
+    return {
+      memberId: member.id, allowed: !verdict.rule, reason: verdict.rule, message: familyWords(student, cls, verdict, you === member.id, now),
+      left: verdict.limit === null ? null : Math.max(0, verdict.limit - verdict.used),
+    };
+  })]));
+  const weeks: StudentWeek[] = [];
+  for (let monday = mondayOf(from); monday <= to; monday = addDays(monday, 7)) {
+    for (const student of students.values()) weeks.push(studentWeek(student, monday, chicagoToday(now)));
+  }
+  return { weeks, access };
+}
+
 export async function listFamilySchedule(
   pool: SqlPool,
   actor: Actor | null,
@@ -976,9 +1038,12 @@ export async function listFamilySchedule(
       order by s.starts_at, s.title`,
     [schools, from, to],
   );
+  const limits = await familyClassLimits(pool, rows.rows.filter(row => row.status !== 'cancelled').map(row => ({ id: String(row.id), locationId: String(row.location_id) })), members, now, selfOf(family));
   return {
     from,
     to,
+    // How many classes each student has left, one row for each student and week. Only at schools that limit classes.
+    ...(limits ? { classWeeks: limits.weeks } : {}),
     // Classes the school canceled, apart from the ones a family can book.
     canceled: rows.rows.filter(row => row.status === 'cancelled').map(row => ({
       id: String(row.id), locationId: String(row.location_id), title: String(row.title || ''),
@@ -1000,6 +1065,7 @@ export async function listFamilySchedule(
         program: row.program == null ? null : String(row.program),
         instructor: row.instructor == null ? '' : String(row.instructor),
         eligibleMemberIds: members.filter(m => m.locationId === locationId).map(m => m.id),
+        ...(limits?.access.has(String(row.id)) ? { access: limits.access.get(String(row.id)) } : {}),
       };
     }),
     charges: false as const,

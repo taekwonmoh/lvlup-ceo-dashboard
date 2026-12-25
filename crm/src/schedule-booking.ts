@@ -4,6 +4,7 @@
  * Session credits here are class visits, separate from prepaid renewal rollover.
  */
 import type { Actor } from './auth.ts';
+import { allowedByStaff, assertClassAccess, classAccessFor, decide, doorNote, lockStudents } from './class-access.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
 import { classBookingRules, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
@@ -228,17 +229,28 @@ export async function returnSessionCredits(db: Sql, bookingIds: string[]): Promi
   );
 }
 
+/** The students waiting for this class whose membership has no room for it now. They keep their place in line. */
+async function waitingPastLimit(db: Sql, sessionId: string): Promise<string[]> {
+  const waiting = await db.query(`select member_id::text as id from bookings where session_id = $1 and status = 'waitlist' and member_id is not null`, [sessionId]);
+  const ids = waiting.rows.map(row => String(row.id));
+  const access = await classAccessFor(db, sessionId, ids, true);
+  if (!access) return [];
+  const allowed = await allowedByStaff(db, sessionId, ids);
+  return ids.filter(id => !allowed.has(id) && access.students.has(id) && decide(access.students.get(id)!, access.cls).rule !== '');
+}
+
 export async function promoteEarliestWaitlist(db: Sql, sessionId: string): Promise<{ id: string; memberId: string | null; leadId: string | null } | null> {
+  const skip = await waitingPastLimit(db, sessionId);
   const next = await db.query(
     `update bookings set status = 'booked'
      where id = (
        select id from bookings
-       where session_id = $1 and status = 'waitlist'
+       where session_id = $1 and status = 'waitlist'${skip.length ? ' and (member_id is null or member_id <> all($2::uuid[]))' : ''}
        order by created_at, id
        limit 1
      )
      returning id, member_id, lead_id`,
-    [sessionId],
+    skip.length ? [sessionId, skip] : [sessionId],
   );
   if (!next.rowCount) return null;
   const row = next.rows[0];
@@ -281,6 +293,7 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
       if (session.rows[0].status !== 'scheduled') throw new CrmError(409, 'session_closed', 'That class is not open for booking.');
       const on = chicagoToday(new Date(session.rows[0].starts_at));
       const rules = await classBookingRules(client, env, school);
+      const access = await classAccessFor(client, sessionId, memberIds, true);
       const saved = [];
       for (const memberId of memberIds) {
         const member = await client.query(`select id, location_id from members where id = $1`, [memberId]);
@@ -306,6 +319,7 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
           overrideReason: body.overrideReason ?? body.override_reason,
           ...rules,
         });
+        await assertClassAccess(client, access, staff, memberId, body.accessReason);
         const status = await seatStatus(client, sessionId, Number(session.rows[0].capacity), Number(session.rows[0].waitlist_capacity));
         const row = await client.query(
           `insert into bookings (session_id, kind, member_id, status) values ($1, 'member', $2, $3) returning id, status, member_id`,
@@ -686,9 +700,10 @@ export async function recordAttendance(pool: SqlPool, actor: Actor | null, body:
         [sessionId, programCode],
       );
     }
+    const accessNote = sessionId ? await doorNote(pool, locationId, memberId, sessionId, attendedOn) : '';
     return {
       status: 201,
-      body: { id: saved.rows[0].id, sessionId: saved.rows[0].session_id, source: saved.rows[0].source, attendedOn },
+      body: { id: saved.rows[0].id, sessionId: saved.rows[0].session_id, source: saved.rows[0].source, attendedOn, ...(accessNote ? { accessNote } : {}) },
     };
   } catch (err) {
     rethrowDb(err);
@@ -753,6 +768,14 @@ export async function releaseNoShows(pool: SqlPool, actor: Actor | null, asOf: D
     );
     const released = [];
     const promoted = [];
+    // Everybody who may move up, before the first class, so two of these jobs cannot block each other.
+    if (due.rows.length > 1) {
+      const waiting = await client.query(
+        `select distinct member_id::text as id from bookings where session_id = any($1::uuid[]) and status = 'waitlist' and member_id is not null`,
+        [[...new Set(due.rows.map(row => String(row.session_id)))]],
+      );
+      await lockStudents(client, waiting.rows.map(row => String(row.id)));
+    }
     for (const row of due.rows) {
       if (staff.role !== 'admin' && !staff.locationIds.includes(String(row.location_id))) continue;
       if (!noShowDue(new Date(row.starts_at), Number(row.no_show_grace_min), asOf)) continue;

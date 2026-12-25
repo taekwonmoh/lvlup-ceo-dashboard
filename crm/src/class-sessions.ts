@@ -16,6 +16,7 @@
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { toE164 } from './automation-run.ts';
 import { isLocationId } from './automations.ts';
+import { allowedByStaff, classAccessFor, decide, lockStudents } from './class-access.ts';
 import { chicagoToday, chicagoWhen } from './dates.ts';
 import { isValidEmail } from './email-send.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
@@ -120,7 +121,7 @@ export async function cancelLockedSession(db: Sql, actor: Actor, sessionId: stri
 
 /**
  * Puts a canceled class back with the people who were booked. A returned class credit is
- * used again; someone whose month has none left stays off, and is named so staff can act.
+ * used again; someone who has no class left on the membership stays off, and is named so staff can act.
  */
 export async function restoreLockedSession(db: Sql, actor: Actor, sessionId: string, locationId: string): Promise<{ rebooked: number; notRebooked: string[]; told: { memberId: string; name: string }[] }> {
   // Staff may have told these families it was off. Only this cancellation counts, not an older one.
@@ -146,7 +147,13 @@ export async function restoreLockedSession(db: Sql, actor: Actor, sessionId: str
   );
   const notRebooked: string[] = [];
   let rebooked = 0;
+  // Someone who booked another class that week meanwhile may have none left for this one.
+  const ids = seats.rows.filter(seat => seat.member_id).map(seat => String(seat.member_id));
+  const access = await classAccessFor(db, sessionId, ids, true);
+  const allowed = access ? await allowedByStaff(db, sessionId, ids) : new Set<string>();
   for (const seat of seats.rows) {
+    const student = access?.students.get(String(seat.member_id));
+    if (access && student && !allowed.has(student.id) && decide(student, access.cls).rule) { notRebooked.push(String(seat.who)); continue; }
     if (seat.credit_ledger_id && seat.credit_returned_at) {
       const used = await db.query(
         `update session_credit_ledger set used = used + 1, updated_at = now()
@@ -269,6 +276,13 @@ async function openDay(pool: SqlPool, actor: Actor | null, body: Row) {
       `select id from class_sessions where cancelled_closure_id = any($1::uuid[]) and status = 'cancelled' and ends_at > now() order by starts_at, id for update`,
       [ids],
     );
+    if (sessions.rows.length > 1) {
+      const seats = await db.query(
+        `select distinct member_id::text as id from bookings where session_id = any($1::uuid[]) and cancelled_with_class is not null and member_id is not null`,
+        [sessions.rows.map(row => String(row.id))],
+      );
+      await lockStudents(db, seats.rows.map(row => String(row.id)));
+    }
     let rebooked = 0;
     const notRebooked: string[] = [];
     const told = new Map<string, { memberId: string; name: string }>();
