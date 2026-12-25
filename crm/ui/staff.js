@@ -6195,7 +6195,7 @@
       }).join('') : '<p class="quiet">No students on this roster yet.</p>';
       var orderHtml = order.length ? '<div class="bt-order">' + order.map(function (o) { return '<span class="badge">' + esc(o.nextRank) + ': ' + o.count + '</span>'; }).join('') + '</div>' : '';
       return '<button type="button" class="textbtn" data-act="bt-back">‹ All testing events</button>' +
-        '<h1>' + esc(ev.name) + '</h1><p class="lede">' + esc(ev.testOn) + ' · ' + esc(uiLib.school(ev.locationId).name) + (ev.priceCents ? ' · ' + esc(uiLib.money(ev.priceCents)) : '') + '</p>' +
+        '<h1>' + esc(ev.name) + '</h1><p class="lede">' + esc(rules.prettyDate(ev.testOn)) + ' · ' + esc(uiLib.school(ev.locationId).name) + (ev.priceCents ? ' · ' + esc(uiLib.money(ev.priceCents)) : '') + '</p>' +
         '<button type="button" class="big primary" data-act="bt-sheet">Open score sheet</button>' +
         '<h2>Belt order</h2>' + (orderHtml || '<p class="quiet">No ranks assigned yet.</p>') +
         '<h2>Roster</h2>' + rows +
@@ -6203,7 +6203,7 @@
     }
     var events = btLive() ? (ui.btEvents || []) : [BT_SAMPLE_EVENT.event];
     var list = events.length ? events.map(function (e) {
-      return '<button type="button" class="card bt-event" data-act="bt-open" data-id="' + esc(e.id) + '"><strong>' + esc(e.name) + '</strong><div class="meta">' + esc(e.testOn) + ' · ' + esc(uiLib.school(e.locationId).name) + ' · ' + esc(e.status) + '</div></button>';
+      return '<button type="button" class="card bt-event" data-act="bt-open" data-id="' + esc(e.id) + '"><strong>' + esc(e.name) + '</strong><div class="meta">' + esc(rules.prettyDate(e.testOn)) + ' · ' + esc(uiLib.school(e.locationId).name) + ' · ' + esc(e.status) + '</div></button>';
     }).join('') : '<p class="quiet">No testing events yet.</p>';
     var f = ui.btForm;
     var sel = '<select id="bt-school" data-act="bt-field" data-field="school">' + BT_SCHOOLS.map(function (s) { return '<option value="' + s[0] + '"' + (f.school === s[0] ? ' selected' : '') + '>' + esc(s[1]) + '</option>'; }).join('') + '</select>';
@@ -6238,6 +6238,7 @@
         var award = res.body.award;
         if (award) toast('ok', award.current ? 'Promoted to ' + award.to + '.' : award.to + ' was added to the belt history. A later belt is already on file.');
         else if (patch.promoted === false) toast('ok', 'Promotion taken back. The belt is back to what it was.');
+        else ui.toast = null;
         if (ui.btSheetModel && patch.promoted != null) {
           ui.btSheetModel.confirmId = '';
           (ui.btSheetModel.sheet.roster || []).forEach(function (row) { if (row.id === rid) row.promoted = res.body.registration.promoted; });
@@ -8309,6 +8310,11 @@
   }
 
   function reviewsView() {
+    if (liveDesk()) {
+      return hqBackNav('reviews') + '<h1>Reviews</h1><section class="card"><div class="split"><h2>Automatic review requests</h2><span class="badge">Not sending yet</span></div>' +
+        '<p>Nothing asks families for a review on its own yet. To ask now, send a message with your school’s Google review link.</p>' +
+        '<button type="button" class="big primary" data-act="people-view" data-view="audience">Open Messages</button></section>';
+    }
     var tab = ui.reviewsTab || 'compose';
     var body = tab === 'links' ? reviewLinksView()
       : tab === 'milestones' ? reviewMilestonesView()

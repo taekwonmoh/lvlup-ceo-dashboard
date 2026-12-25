@@ -645,7 +645,7 @@ export async function handleComms(input: {
     const workflows = await loadWorkflows(pool);
     const category = search.get('category') || '';
     const visible = workflows.filter(item => !category || item.category === category);
-    return { status: 200, body: { sent: false, dryRun: true, automations: visible.map(summary) } };
+    return { status: 200, body: { sent: false, dryRun: true, statusLabel: 'Not sending yet', automations: visible.map(summary) } };
   }
 
   if (parts[1] === 'automations' && method === 'PATCH' && parts[2] && isUuid(parts[2])) {

@@ -2,8 +2,8 @@
  * Public event page. Renders the LIVE persisted event from the public API
  * (GET /v1/public/events/:slug) — real price tiers, member-vs-guest paths,
  * promo-code pricing through the discount engine (POST .../quote), capacity /
- * spots-left, and the per-event availability DISPLAY mode. Falls back to the
- * sample preview when there is no API base or no live event for the slug.
+ * spots-left, and the per-event availability DISPLAY mode. The sample shows only
+ * when there is no API base; a missing or draft event says it is not open.
  *
  * Preview / no-charge: nothing here charges a card or holds a live seat.
  *
@@ -170,10 +170,15 @@
     return text + ' · ' + rules.prettyTime(m.time);
   }
 
+  function dueLabel(m) {
+    var cents = ui.dueCents == null ? basePriceCents(m) : ui.dueCents;
+    return !cents && !isMember() ? 'Free' : rules.priceLabel(cents);
+  }
+
   function priceLine(m) {
     var guest = rules.priceLabel(m.nonMemberPriceCents);
     var member = rules.priceLabel(m.memberPriceCents);
-    if (guest === 'Included' && member === 'Included') return 'Included';
+    if (guest === 'Included' && member === 'Included') return 'Free';
     if (isMember()) return member === 'Included' ? 'Included' : member;
     if (member === 'Included' && guest !== 'Included') return guest + ' · Included for members';
     return guest;
@@ -311,7 +316,7 @@
       waiver +
       (ui.quoteError ? '<p class="note">' + esc(ui.quoteError) + '</p>' : '') +
       (ui.error ? '<p class="note">' + esc(ui.error) + '</p>' : '') +
-      '<p class="price">' + esc(rules.priceLabel(ui.dueCents == null ? basePriceCents(m) : ui.dueCents)) + '</p>' +
+      '<p class="price">' + esc(dueLabel(m)) + '</p>' +
       '<button type="button" class="big primary" data-act="guest-next">' + ((ui.dueCents || basePriceCents(m)) > 0 ? 'Continue' : (spots(m) === 0 && hasCapacity(m) ? 'Join the waitlist' : 'Confirm')) + '</button></div>';
   }
 
@@ -372,14 +377,14 @@
       (m.waiverRequired ? '<label class="check"><input id="waiver" type="checkbox"' + (ui.waiver ? ' checked' : '') + '> I agree to the event waiver</label>' : '') +
       (ui.quoteError ? '<p class="note">' + esc(ui.quoteError) + '</p>' : '') +
       (ui.error ? '<p class="note">' + esc(ui.error) + '</p>' : '') +
-      '<p class="price">' + esc(rules.priceLabel(ui.dueCents == null ? basePriceCents(m) : ui.dueCents)) + '</p>' +
+      '<p class="price">' + esc(dueLabel(m)) + '</p>' +
       '<button type="button" class="big primary" data-act="member-confirm">' + ((ui.dueCents || basePriceCents(m)) > 0 ? 'Confirm sandbox payment' : (left === 0 && hasCapacity(m) ? 'Join the waitlist' : 'Confirm')) + '</button></div>';
   }
 
   function pay(m) {
     return '<div class="event-body"><button type="button" class="text" data-act="back">Back</button><h1>Sandbox payment</h1>' +
       '<p>This uses the sandbox payment path. No card number is collected. Nothing is charged.</p>' +
-      '<p class="price">' + esc(rules.priceLabel(ui.dueCents == null ? basePriceCents(m) : ui.dueCents)) + '</p>' +
+      '<p class="price">' + esc(dueLabel(m)) + '</p>' +
       '<button type="button" class="big primary" data-act="pay">Confirm sandbox payment</button></div>';
   }
 
@@ -443,7 +448,7 @@
     var left = spots(m);
     var full = hasCapacity(m) && left === 0;
     var localStatus = full ? 'waitlisted' : 'registered';
-    var priceLabel = rules.priceLabel(ui.dueCents == null ? basePriceCents(m) : ui.dueCents);
+    var priceLabel = dueLabel(m);
     function show(status, persisted) {
       ui.result = { status: status, name: name, buyer: buyerKind, priceLabel: priceLabel, persisted: !!persisted };
       if (status === 'registered') ui.extra += 1;
@@ -577,16 +582,19 @@
     render();
   }
 
+  function closed(title, text) {
+    app.innerHTML = '<main class="ev-closed" role="status"><h1>' + esc(title) + '</h1><p>' + esc(text) + '</p></main>';
+  }
+
   if (apiBase) {
     fetch(apiBase + '/v1/public/events/' + encodeURIComponent(slug), { headers: { accept: 'application/json' } })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (j) {
         if (j && j.event && j.event.slug) { model = buildLiveModel(j.event); recompute(); render(); }
-        else { start(); }
+        else { closed('This event is not open', 'Call the school if you expected to find it here.'); }
       })
-      .catch(function () { start(); });
-    // Render the sample immediately so there is no blank flash while the API loads.
-    start();
+      .catch(function () { closed('This event could not be loaded', 'Check your connection and try again.'); });
+    closed('Loading…', '');
   } else {
     start();
   }

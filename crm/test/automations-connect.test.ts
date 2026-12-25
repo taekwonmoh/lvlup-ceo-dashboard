@@ -42,7 +42,7 @@ const WORKFLOW = {
   marketing: false,
 };
 
-const STEP_DEFS = [
+const STEP_DEFS: Record<string, unknown>[] = [
   { code: 'onb_test', step_key: 'e1', step_type: 'email', sort_order: 1, config: { subject: 'Hi {first_name}', body: 'Welcome to {location_name}' }, next_step_key: 's1', branch_yes_key: null, branch_no_key: null },
   { code: 'onb_test', step_key: 's1', step_type: 'sms', sort_order: 2, config: { body: 'See you at {location_name}' }, next_step_key: null, branch_yes_key: null, branch_no_key: null },
 ];
@@ -72,7 +72,7 @@ type MockOpts = {
 type Inserted = { table: 'enrollment' | 'step_run'; status?: string; stepId?: string; rendered?: Record<string, unknown>; context?: Record<string, unknown> };
 
 /** A fragment-matching Postgres stand-in. Records enrollment/step-run inserts. */
-function mockDb(opts: MockOpts = {}) {
+function mockDb(opts: MockOpts & { waitDays?: number } = {}) {
   const inserts: Inserted[] = [];
   const workflow = opts.workflow ?? WORKFLOW;
   const query = async (text: string, params: unknown[] = []) => {
@@ -84,7 +84,9 @@ function mockDb(opts: MockOpts = {}) {
       return { rows: [workflow], rowCount: 1 };
     }
     if (t.includes('from automation_steps s join automation_workflows')) {
-      return { rows: STEP_DEFS, rowCount: STEP_DEFS.length };
+      const rows = opts.waitDays === undefined ? STEP_DEFS : STEP_DEFS.flatMap(row => row.step_key !== 's1' ? [row.step_key === 'e1' ? { ...row, next_step_key: 'w1' } : row]
+        : [{ code: row.code, step_key: 'w1', step_type: 'delay', sort_order: 15, config: { days: opts.waitDays }, next_step_key: 's1', branch_yes_key: null, branch_no_key: null }, row]);
+      return { rows, rowCount: rows.length };
     }
     if (t.startsWith('insert into automation_enrollments')) {
       // params[7] is the context json string.
@@ -239,6 +241,17 @@ test('gate ON: email + sms steps are delivered through the choke points', async 
   // No recipient PII is stored on the row.
   assert.equal(JSON.stringify(a.inserts).includes('+16085551234'), false);
   assert.equal(JSON.stringify(a.inserts).includes('payer@example.test'), false);
+});
+
+test('a message that should wait days is not sent on the first day', async () => {
+  for (const [waitDays, texts] of [[2, 0], [0, 1]]) {
+    const email = recordingEmail();
+    const sms = recordingSms();
+    const a = mockDb({ waitDays });
+    await fireAutomation(a.db, INPUT, { env: ON_ENV, emailSender: email.sender, smsSender: sms.sender });
+    assert.equal(email.calls.length, 1);
+    assert.equal(sms.calls.length, texts);
+  }
 });
 
 test('no deliverable contact for a channel ⇒ skipped, never sent', async () => {
