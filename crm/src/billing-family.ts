@@ -33,9 +33,9 @@ export function paymentsUsed(line: PlanLine | undefined, pick?: unknown): Settle
   if (pick !== undefined && !open.length) throw new CrmError(400, 'bad_payment', 'That payment is not one this family has left to use for this bill.');
   let need = line!.tuitionCents + line!.creditCents;
   const parts: SettledPart[] = [];
-  for (const { source, ref, cents } of open) {
+  for (const { source, ref, cents, status } of open) {
     const take = Math.min(need, cents);
-    if (take > 0) parts.push({ source, ref, cents: take });
+    if (take > 0) parts.push({ source, ref, cents: take, ...(status === undefined ? {} : { status }) });
     need -= take;
   }
   return parts;

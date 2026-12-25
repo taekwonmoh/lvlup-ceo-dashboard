@@ -24,6 +24,7 @@ import {
   type BillingPlan, type PlanLine, type RecurringConfig,
 } from './billing-plan.ts';
 import { chargeUnconfirmed } from './billing-collect.ts';
+import { reopenGivenUp } from './billing-items.ts';
 import { liveGatesOpen } from './billing-next-run.ts';
 import { lockHolds, markHoldMove, moveWithHold, setBillDate } from './billing-schedule.ts';
 import { reasonText, runText } from './billing-words.ts';
@@ -803,7 +804,10 @@ export async function runDailyRecurringBilling(pool: SqlPool, env: RecurringBill
     if (!liveGatesOpen(env, config)) throw new CrmError(403, 'live_gates_closed', 'Card charging is off. Nothing was charged.');
   }
   const live = (manualLive || (input.triggeredBy === 'cron' && on === today)) && liveGatesOpen(env, config);
-  if (live) await closeStaleClaims(pool, now);
+  if (live) {
+    await closeStaleClaims(pool, now);
+    await withTx(pool, client => reopenGivenUp(client, on));
+  }
 
   const plan = await planBillingRun(pool, { on, locationIds, config, env });
   if (manualLive) {

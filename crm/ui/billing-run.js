@@ -327,13 +327,20 @@
     var data = ' data-id="' + esc(id) + '"';
     if (!mine) return html + btn('br-cards', 'Check saved cards at ' + esc(schoolName(ctx, id)), data, 'primary');
     var where = mine.checked.toLocaleString('en-US') + ' of ' + count(mine.total, 'saved method') + ' checked';
+    // Nothing found at all says something about the account, not about each family.
+    var none = mine.checked > 2 && !mine.found;
+    var silent = none && mine.rows.every(function (row) { return row.problem === 'unreadable'; });
     html += '<p role="status"><strong>' + esc(mine.total || mine.done ? where + '.' : 'Starting.') + '</strong>' + (mine.done ? ' ' + (mine.rows.length ? count(mine.rows.length, 'needs', 'need') + ' a look.' : mine.total ? 'All of them are good.' : 'No saved methods here.') : mine.running ? mine.stop ? ' Stopping…' : ' Checking…' : ' Stopped.') + '</p>' +
       (mine.message ? '<p class="note" role="alert">' + esc(mine.message) + '</p>' : '') +
-      (mine.done && mine.total > 2 && !mine.found ? '<p class="note"><strong>None of them could be read or found.</strong> That points to the school’s account or to the cards brought over from GymDesk, not to the families. Do not turn this school on until it is fixed.</p>' : '') +
+      (silent ? '<p class="note"><strong>Authorize.net did not answer.</strong> Try again later. Do not turn this school on until this check works.</p>'
+        : none ? '<p class="note"><strong>None of them could be found.</strong> That points to the school’s account or to the cards brought over from GymDesk, not to the families. Do not call the families, and do not turn this school on until it is fixed.</p>' : '') +
       '<div class="profile-actions">' + (mine.running ? btn('br-cards-stop', 'Stop', data + (mine.stop ? ' disabled' : '')) : (mine.done ? '' : btn('br-cards-more', 'Go on', data, 'primary')) + btn('br-cards', mine.done ? 'Check again' : 'Start over', data)) + '</div>' +
       FOUND.map(function (kind) {
-        var rows = mine.rows.filter(function (row) { return row.problem === kind[0]; });
-        return rows.length ? '<h3>' + kind[1] + ' (' + rows.length + ')</h3><p class="meta">' + kind[2] + '</p>' + rows.map(function (row) {
+        // Each batch comes sorted by itself. The soonest bill of them all is called first.
+        var rows = mine.rows.filter(function (row) { return row.problem === kind[0]; }).sort(function (a, b) {
+          return (a.nextBillOn || '9').localeCompare(b.nextBillOn || '9') || String(a.names || '').localeCompare(String(b.names || ''));
+        });
+        return rows.length ? '<h3>' + kind[1] + ' (' + rows.length + ')</h3>' + (none ? '' : '<p class="meta">' + kind[2] + '</p>') + rows.map(function (row) {
           return '<div class="br-line"><strong>' + esc(row.names || 'No active student here') + '</strong><span class="meta">' + esc([row.method, row.expires ? 'expires ' + row.expires : '', row.nextBillOn ? 'next bill ' + day(row.nextBillOn) : 'no next bill'].filter(Boolean).join(' · ')) + '</span>' +
             (row.memberId ? '<button type="button" class="textbtn" data-act="open" data-id="' + esc(row.memberId) + '">Open profile</button>' : '') + '</div>';
         }).join('') : '';
@@ -364,7 +371,9 @@
           mine.done = !res.body.next;
           mine.running = !mine.done && !mine.stop && !!signedIn(ctx);
         }
-        ctx.render();
+        // Only its own part of the page is drawn again. Somebody may be typing on another screen by now.
+        var box = document.getElementById('br-cards');
+        if (box) box.innerHTML = cardsHtml(ctx);
         if (mine.running) step();
       });
     };
@@ -466,7 +475,7 @@
     var view = cell.body;
     return html + '<div class="br-page">' + statusHtml(ctx, view) + WEBSITE_CANCELS + attentionHtml(ctx, view) + previewHtml(ctx, view) +
       fold(ctx, 'preflight', 'Records to fix', function () { return preflightHtml(ctx); }) +
-      (view.canAct ? fold(ctx, 'cards', 'Check saved cards', function () { return cardsHtml(ctx); }) : '') +
+      (view.canAct ? fold(ctx, 'cards', 'Check saved cards', function () { return '<div id="br-cards">' + cardsHtml(ctx) + '</div>'; }) : '') +
       fold(ctx, 'runs', 'Past runs', function () { return runsHtml(ctx); }) +
       fold(ctx, 'settings', view.canAct ? 'Turn billing on or off' : 'Billing settings', function () { return settingsHtml(ctx, view); }) + '</div>';
   }

@@ -710,18 +710,22 @@ test('checking saved cards goes batch by batch, can stop and go on, and lists wh
   } }));
   await page.settle();
   page.click('br-fold', { 'data-id': 'cards' });
+  const redraw = () => { page.click('br-fold', { 'data-id': 'settings' }); };
   assert.match(page.text(), /Nobody is charged, and nothing changes at Authorize\.net/);
   page.click('br-cards', { 'data-id': 'waunakee' });
   await page.settle();
+  redraw();
   assert.match(page.text(), /12 of 30 saved methods checked\. Stopped\./);
   assert.match(page.text(), /Authorize\.net has no record of these \(1\).*Gone Sample Card · next bill Tue, Jan 5/);
   failing = true;
   page.click('br-cards-more', { 'data-id': 'waunakee' });
   await page.settle();
+  redraw();
   assert.match(page.text(), /refused this school's login\./);
   failing = false;
   page.click('br-cards-more', { 'data-id': 'waunakee' });
   await page.settle();
+  redraw();
   assert.match(page.text(), /30 of 30 saved methods checked\. 2 need a look\./);
   assert.match(page.html(), /&lt;i&gt;Old/);
   assert.match(page.text(), /Visa ending 1111 · expires 12\/2026/);
@@ -732,10 +736,60 @@ test('checking saved cards goes batch by batch, can stop and go on, and lists wh
   assert.doesNotMatch(manager.text(), /Check saved cards/);
 });
 
+const checked = async (answers: any[]) => {
+  let step = 0;
+  const page = desk('#billing-run', all({ [B + 'config']: config({ schools: config().schools.slice(0, 1) }), ['POST ' + B + 'card-check']: () => ({ status: 200, body: answers[step++] }) }));
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'cards' });
+  page.click('br-cards', { 'data-id': 'waunakee' });
+  return page;
+};
+const bad = (problem: string, names: string, nextBillOn: string | null) => ({ problem, names, memberId: 'm', method: 'Card', expires: null, nextBillOn });
+
+test('the check of saved cards draws only its own part of the page, so nothing typed elsewhere is lost', async () => {
+  const page = await checked([
+    { total: 24, before: 0, checked: 12, found: 12, noExpiry: 0, next: '9112', problems: [] },
+    { total: 24, before: 12, checked: 12, found: 11, noExpiry: 0, next: null, problems: [bad('expired', 'Late Sample', '2027-01-20')] },
+  ]);
+  const box = { innerHTML: '' };
+  const doc = page.context.document as any;
+  const find = doc.getElementById;
+  doc.getElementById = (id: string) => (id === 'br-cards' ? box : find(id));
+  const before = page.html();
+  await page.settle();
+  assert.match(before, /<div id="br-cards">/);
+  assert.equal(page.html(), before, 'the page around it is left alone');
+  assert.match(box.innerHTML, /24 of 24 saved methods checked.*Late Sample/);
+});
+
+test('cards to call are in the order of the next bill, whatever batch they came in', async () => {
+  const page = await checked([
+    { total: 24, before: 0, checked: 12, found: 10, noExpiry: 0, next: '9112', problems: [bad('expired', 'B Sample', '2027-01-06'), bad('expired', 'D Sample', '2027-01-26')] },
+    { total: 24, before: 12, checked: 12, found: 9, noExpiry: 0, next: null, problems: [bad('expired', 'A Sample', '2027-01-02'), bad('expired', 'C Sample', '2027-01-10'), bad('expired', 'E Sample', null)] },
+  ]);
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'settings' });
+  assert.deepEqual([...page.html().matchAll(/<strong>([A-E]) Sample/g)].map(row => row[1]), ['A', 'B', 'C', 'D', 'E']);
+});
+
+test('a school where nothing was found is not told to call the families, and no answer is not called an import problem', async () => {
+  const three = (problem: string) => [{ total: 3, before: 0, checked: 3, found: 0, noExpiry: 0, next: null, problems: ['A', 'B', 'C'].map(name => bad(problem, name, '2027-01-02')) }];
+  const none = await checked(three('not_found'));
+  await none.settle();
+  none.click('br-fold', { 'data-id': 'settings' });
+  assert.match(none.text(), /None of them could be found\. That points to the school’s account.*Do not call the families/);
+  assert.doesNotMatch(none.text(), /Ask the family/);
+  const silent = await checked(three('unreadable'));
+  await silent.settle();
+  silent.click('br-fold', { 'data-id': 'settings' });
+  assert.match(silent.text(), /Authorize\.net did not answer\. Try again later\./);
+  assert.doesNotMatch(silent.text(), /That points to|Ask the family/);
+});
+
 test('a family with no clear default is listed with the way to choose one', async () => {
-  const row = line({ action: 'no_method', reason: 'no_default_method', noMethod: 'no_default_method', reasonText: 'This family has more than one saved payment method and none is set as the default.', method: null, chargeNow: null });
+  const row = line({ action: 'no_method', reason: 'no_default_method', noMethod: 'no_default_method', reasonText: 'This family has more than one saved payment method and no single default.', method: null, chargeNow: null });
   const page = desk('#billing-run', all({ [B + 'attention']: { chargingOn: true, items: [], waiting: [row] } }));
   await page.settle();
-  assert.match(page.text(), /none is set as the default\..*Choose the default/);
+  assert.match(page.text(), /no single default\..*Choose the default/);
   assert.doesNotMatch(page.html(), /data-kind="charge"/);
 });

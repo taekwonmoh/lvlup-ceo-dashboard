@@ -36,6 +36,8 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   paid_ahead: 'The family may have paid ahead.',
   gymdesk_unclear: 'GymDesk took a payment around this date for a different amount. Check whether it was for this bill.',
   gymdesk_pending: 'GymDesk may still collect this, or already has. Look it up in GymDesk before you charge it here.',
+  gymdesk_let_go: 'GymDesk no longer shows an open payment for this bill. Charge it here if it was never collected.',
+  gymdesk_gave_up: 'This bill was closed because GymDesk collected it. GymDesk now shows that the payment did not go through, so the month is owed again.',
   gymdesk_hold: 'The family put this student on hold while GymDesk collected the tuition, and nobody ticked that it was frozen there. Look up the next payment date in GymDesk, then charge this bill or move it to that day.',
   other_school_payment: 'A payment for about this amount was recorded at another school. Check whether it was for this bill.',
   declined: 'The payment was declined and will not be tried again by itself.',
@@ -48,7 +50,7 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   charge_unanswered: 'A card may already have been charged for this at the register. Answer it under Billing, Charges to check.',
   no_saved_method: 'No saved payment method.',
   card_expired: 'The saved card has expired.',
-  no_default_method: 'This family has more than one saved payment method and none is set as the default. Open the profile and choose the default. Nothing is charged until then.',
+  no_default_method: 'This family has more than one saved payment method and no single default. Open the profile and choose the one to charge. Nothing is charged until then.',
   gymdesk_payment: 'GymDesk already collected this.',
   crm_payment: 'Already paid here.',
   account_credit: 'Covered by a credit. Nothing is charged.',
@@ -97,7 +99,7 @@ export const runText = (code: string | null): string | null => (code ? RUN_TEXT[
 /** A person can approve these. Everything else has to be fixed first. */
 export const CAN_APPROVE = new Set<string>([
   'late', 'older_period', 'second_plan', 'unpaid_in_person', 'pays_in_person', 'partial_payment', 'payment_month_unclear', 'paid_ahead',
-  'gymdesk_unclear', 'gymdesk_pending', 'gymdesk_hold', 'gymdesk_also_paid', 'gymdesk_during_hold', 'other_plan_charged', 'other_school_payment', 'declined', 'charge_error', 'record_not_found', 'answered_not_charged', 'payment_refunded', 'retry_later', 'over_day_cap',
+  'gymdesk_unclear', 'gymdesk_pending', 'gymdesk_let_go', 'gymdesk_gave_up', 'gymdesk_hold', 'gymdesk_also_paid', 'gymdesk_during_hold', 'other_plan_charged', 'other_school_payment', 'declined', 'charge_error', 'record_not_found', 'answered_not_charged', 'payment_refunded', 'retry_later', 'over_day_cap',
 ]);
 
 /** The family paid part of an older bill since. Charging the whole bill would take that part twice, so the rest is taken at the register. */

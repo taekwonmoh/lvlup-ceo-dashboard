@@ -176,7 +176,7 @@ async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRun
   if (result.status === 'charged' || result.status === 'unconfirmed') await sawPaidTwice(pool, line, on);
   await audit(pool, actor, CHARGED_BY_STAFF, { type: 'billing_schedule', id: line.scheduleId, locationId: line.locationId }, {
     // What GymDesk showed when the person said to charge it here, so another try of a declined card does not ask again.
-    gymdesk: line.gymdeskShows?.rows,
+    gymdesk: line.gymdeskShows?.rows.map(row => ({ ...row, cents: line.tuitionCents + line.creditCents })),
     dueOn: line.dueOn, totalCents: line.totalCents, creditCents: line.creditCents || undefined, why: line.reason, status: result.status,
   });
   return {

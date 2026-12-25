@@ -644,6 +644,8 @@
   }
 
   function clearSaleState() {
+    // This sale is over for this page, so it no longer keeps the page from a new version.
+    if (saleKey && root.CrmVersion) root.CrmVersion.forget(saleKey);
     saleKey = '';
     saleBusy = false;
     saleUnsure = '';

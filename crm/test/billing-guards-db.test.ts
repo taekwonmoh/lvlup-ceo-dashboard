@@ -159,6 +159,139 @@ test('with two plans, only the one GymDesk may still collect waits', async () =>
   assert.deepEqual(w.charges.map(charge => charge.cents), [10000]);
 });
 
+const january = async (kid: Kid) => (await attention()).items.find((item: any) => item.scheduleId === kid.schedule);
+const chargeItem = (item: any) => call('POST', `/v1/admin/billing/items/${item.id}/retry`, { action: 'charge_now', confirm: true, expectedCents: item.chargeNow.totalCents });
+
+test('a bill GymDesk gives up on after the late limit can be charged from the page, once', async () => {
+  const canceled = await w.kid();
+  const gone = await w.kid();
+  for (const kid of [canceled, gone]) await w.gymdeskPaid(kid, '2027-01-01', 10000, { status: 'overdue' });
+  await w.through('2027-01-01', '2027-01-07');
+  await refuses(chargeItem({ ...(await january(canceled)), chargeNow: { totalCents: 10000 } }), 'gymdesk_pending', /as overdue/);
+  await setStatus(canceled, 'canceled');
+  await w.pool.query('delete from imported_payments where gymdesk_member_id = $1', [gone.gymdesk]);
+  await w.at('2027-01-08').run();
+  assert.equal(w.charges.length, 0, 'it is a week late, so a person decides');
+  for (const kid of [canceled, gone]) {
+    const item = await january(kid);
+    assert.equal(item.gymdeskShows, null);
+    assert.match(item.reasonText, /GymDesk no longer shows an open payment for this bill\. Charge it here if it was never collected\./);
+    assert.equal((await chargeItem(item)).status, 'charged');
+  }
+  await w.through('2027-01-09', '2027-02-02');
+  for (const kid of [canceled, gone]) assert.deepEqual(chargesFor(kid), ['2027-01-08', '2027-02-01']);
+});
+
+const siblings = async (status: string) => {
+  const one = await w.kid();
+  const two = await w.kid({ family: one.family, card: false });
+  await w.gymdeskPaid(one, '2027-01-01', 20000, { status });
+  return [one, two];
+};
+const januarys = async (kid: Kid) => (await w.item(kid, '2027-01-01'))?.status;
+
+test('one open GymDesk payment for two siblings holds both, and what one does not use still holds the other', async () => {
+  const [one, two] = await siblings('pending');
+  await w.run();
+  assert.equal(w.charges.length, 0);
+  const waiting = (await attention()).waiting;
+  assert.deepEqual(waiting.map((line: any) => [line.reason, line.gymdeskShows.cents]), [['gymdesk_pending', 20000], ['gymdesk_pending', 20000]]);
+  const ref = waiting[0].gymdeskShows.rows[0].ref;
+  // The one the payment is not filed under is answered first.
+  await decide(two, { action: 'paid', payment: `gymdesk:${ref}`, note: 'GymDesk collected it', dueOn: '2027-01-01' });
+  await w.at('2027-01-02').run();
+  assert.equal(w.charges.length, 0);
+  const left = (await attention()).waiting[0];
+  assert.deepEqual([left.scheduleId, left.openPayments[0].cents], [one.schedule, 10000]);
+  // Paid in the next file, before anybody answered the other one.
+  await setStatus(one, 'paid');
+  await w.at('2027-01-03').run();
+  assert.equal(w.charges.length, 0);
+  assert.equal((await attention()).waiting[0].reason, 'gymdesk_unclear');
+  await decide(one, { action: 'paid', payment: `gymdesk:${ref}`, note: 'The same payment', dueOn: '2027-01-01' });
+  await w.through('2027-01-04', '2027-02-01');
+  assert.deepEqual([await januarys(one), await januarys(two)], ['settled', 'settled']);
+  assert.deepEqual(w.charges.map(charge => charge.at), ['2027-02-01', '2027-02-01']);
+  assert.equal((await attention()).paidTwice.length, 0);
+});
+
+test('charging one sibling here does not let the other one go by itself, and a canceled payment lets both go', async () => {
+  const [one, two] = await siblings('overdue');
+  await w.run();
+  assert.equal((await decide(one, { action: 'charge_now', confirm: true, expectedCents: 10000, dueOn: '2027-01-01', gymdeskSeen: true })).status, 'charged');
+  await w.at('2027-01-02').run();
+  assert.equal(w.charges.length, 1);
+  await refuses(decide(two, { action: 'charge_now', confirm: true, expectedCents: 10000, dueOn: '2027-01-01' }), 'gymdesk_pending');
+  await setStatus(one, 'canceled');
+  await w.at('2027-01-03').run();
+  assert.deepEqual([w.charges.length, await januarys(two)], [2, 'charged']);
+});
+
+test('a student\'s own open payment does not hold a brother or sister', async () => {
+  const one = await w.kid();
+  const two = await w.kid({ family: one.family, card: false, cents: 5000 });
+  const three = await w.kid({ family: one.family, card: false, cents: 5000 });
+  await w.gymdeskPaid(one, '2027-01-01', 10000, { status: 'pending' });
+  await w.run();
+  assert.deepEqual([await januarys(one), await januarys(two), await januarys(three)], [undefined, 'charged', 'charged']);
+  // Its own bill is closed now. The payment is used up, and holds nobody else.
+  const shown = (await attention()).waiting[0];
+  await decide(one, { action: 'paid', payment: `gymdesk:${shown.openPayments[0].ref}`, note: 'GymDesk collected it', dueOn: '2027-01-01' });
+  assert.equal((await attention()).waiting.length, 0);
+});
+
+test('a month closed as collected by GymDesk is asked about again when GymDesk says it did not go through', async () => {
+  const said = await w.kid();
+  const bounced = await w.kid();
+  const knew = await w.kid();
+  await w.gymdeskPaid(said, '2027-01-01', 10000, { status: 'pending' });
+  await w.gymdeskPaid(bounced, '2027-01-01', 10000);
+  await w.gymdeskPaid(knew, '2027-01-01', 10000, { status: 'declined' });
+  await w.run();
+  for (const kid of [said, knew]) {
+    const shown = (await attention()).waiting.find((line: any) => line.scheduleId === kid.schedule);
+    await decide(kid, { action: 'paid', payment: `gymdesk:${shown.openPayments[0].ref}`, note: 'GymDesk collected it', dueOn: '2027-01-01' });
+  }
+  await w.at('2027-01-04').run();
+  assert.equal((await attention()).items.length, 0);
+  // The next file.
+  await setStatus(said, 'Declined');
+  await setStatus(bounced, 'overdue');
+  await setStatus(knew, 'declined');
+  await w.at('2027-01-05').run();
+  assert.equal(w.charges.length, 0, 'never charged by itself');
+  assert.equal(await january(knew), undefined, 'the person saw that word already');
+  for (const kid of [said, bounced]) {
+    const item = await january(kid);
+    assert.match(item.reasonText, /closed because GymDesk collected it\. GymDesk now shows that the payment did not go through/);
+    assert.equal(item.totalCents, 10000);
+    assert.equal(await w.ledger(kid, '2027-01-01'), 'failed');
+    // GymDesk may try a declined one again, so the same two answers are asked for.
+    assert.ok(item.gymdeskShows);
+  }
+  const again = await january(said);
+  await call('POST', `/v1/admin/billing/items/${again.id}/resolve`, { action: 'paid_elsewhere', note: 'GymDesk collected it', payment: `gymdesk:${again.gymdeskShows.rows[0].ref}` });
+  await setStatus(bounced, 'canceled');
+  await w.at('2027-01-06').run();
+  assert.equal(await january(said), undefined);
+  assert.equal((await chargeItem(await january(bounced))).status, 'charged');
+  await w.through('2027-01-07', '2027-02-01');
+  assert.deepEqual([said, bounced, knew].map(chargesFor), [['2027-02-01'], ['2027-01-06', '2027-02-01'], ['2027-02-01']]);
+});
+
+test('a GymDesk payment that only doubled one taken at the desk opens nothing when it is voided', async () => {
+  const kid = await w.kid();
+  await w.deskPaid(kid.family, '2027-01-01', 10000);
+  await w.run();
+  assert.equal(await w.ledger(kid, '2027-01-01'), 'settled');
+  await w.gymdeskPaid(kid, '2027-01-01', 10000);
+  const ref = (await w.one('select gymdesk_ref as ref from imported_payments where gymdesk_member_id = $1', [kid.gymdesk])).ref;
+  await w.pool.query(`update recurring_billing_items set settled_with = settled_with || $1::jsonb`, [JSON.stringify([{ source: 'gymdesk', ref, cents: 10000 }])]);
+  await setStatus(kid, 'void');
+  await w.at('2027-01-02').run();
+  assert.equal(await w.ledger(kid, '2027-01-01'), 'settled');
+});
+
 // ---------------------------------------------------------------------------
 // A run of declines, or a wrong account
 // ---------------------------------------------------------------------------
@@ -283,7 +416,7 @@ test('several usable methods and no single default: nothing is charged until sta
   assert.equal(w.charges.length, 0);
   assert.equal(run.lines[0].reason, 'no_default_method');
   const line = (await attention()).waiting[0];
-  assert.match(line.reasonText, /more than one saved payment method and none is set as the default/);
+  assert.match(line.reasonText, /more than one saved payment method and no single default\. Open the profile and choose the one to charge/);
   await refuses(decide(kid, { action: 'charge_now', confirm: true, expectedCents: 10000, dueOn: '2027-01-01' }), 'no_default_method');
   // None marked is the same question.
   await w.pool.query('update payment_profiles set is_default = false');
@@ -291,7 +424,7 @@ test('several usable methods and no single default: nothing is charged until sta
   assert.equal(w.charges.length, 0);
   // Listed for as long as it takes.
   await w.through('2027-01-03', '2027-01-09');
-  assert.match((await attention()).items[0].note, /none is set as the default/);
+  assert.match((await attention()).items[0].note, /no single default/);
 
   await w.pool.query(`update payment_profiles set is_default = true where payment_profile_id = '83000001'`);
   const item = (await attention()).items[0];

@@ -122,7 +122,10 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
     items: items.map(item => {
       const line = item.status === 'unconfirmed' ? undefined : lineOf.get(item.id);
       return {
-        ...item, ...owedNow(item, line), note: line ? noteFor(line) : null, openPayments: line?.openPayments ?? [], noMethod: line?.noMethod ?? null,
+        ...item, ...owedNow(item, line),
+        // What GymDesk shows can change after the bill was put here.
+        ...(item.reason === 'gymdesk_pending' && line?.reason ? { reasonText: lineReason(line) } : {}),
+        note: line ? noteFor(line) : null, openPayments: line?.openPayments ?? [], noMethod: line?.noMethod ?? null,
         /** Set when GymDesk may still collect this one, so a person has to say who does. */
         gymdeskShows: line?.reason === 'gymdesk_pending' ? line.gymdeskShows : null,
         /** Paid at the register since the bill was opened again. totalCents is still without it. */

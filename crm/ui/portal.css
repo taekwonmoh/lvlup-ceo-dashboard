@@ -590,7 +590,7 @@ body[data-app="staff"] .sheet, body[data-app="staff"] .drawer { position: fixed;
 .new-version {
   position: fixed; z-index: 95; box-sizing: border-box;
   top: calc(2px + env(safe-area-inset-top)); left: 8px; right: 8px; max-width: 440px; margin: 0 auto;
-  display: flex; align-items: center; gap: 4px; padding: 0 6px 0 14px; border-radius: 12px; line-height: 1.2;
+  display: flex; align-items: center; gap: 4px; padding: 6px 6px 6px 14px; border-radius: 12px; line-height: 1.2;
   background: var(--ink); color: #ffffff; font-size: 14px; font-weight: 600; box-shadow: var(--shadow);
 }
 .new-version span { flex: 1; }
