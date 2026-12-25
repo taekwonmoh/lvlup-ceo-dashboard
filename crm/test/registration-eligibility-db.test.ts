@@ -64,7 +64,7 @@ const ENV = { BOOKING_ENABLED: '1', BILLING_CHARGES_ENABLED: '1', AUTHORIZENET_M
 
 /** `startOn` null: daily billing is on, but GymDesk still charges Waunakee. */
 async function billingOn(on: boolean, startOn: string | null = '2026-01-01') {
-  await pool.query(`update merchant_accounts set environment = 'live', live_billing_enabled = true, billing_paused = false, billing_start_on = $1::date where location_id = 'waunakee'`, [startOn]);
+  await pool.query(`update merchant_accounts set environment = 'live', tuition_billing_on = true, billing_paused = false, billing_start_on = $1::date where location_id = 'waunakee'`, [startOn]);
   await pool.query(`update recurring_billing_config set enabled = $1, dry_run = not $1 where id = 1`, [on]);
 }
 

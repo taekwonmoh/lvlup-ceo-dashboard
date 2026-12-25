@@ -100,7 +100,7 @@ function makeMock(billing = false) {
     if (q.includes('hold-window')) return { rows: [{ n: 0, checkin_override: false }], rowCount: 1 };
     if (q.includes('from recurring_billing_config')) return { rows: [{ enabled: billing, dry_run: !billing }], rowCount: 1 };
     if (q.includes('from merchant_accounts')) {
-      return { rows: [{ location_id: 'waunakee', environment: 'live', live_billing_enabled: true, billing_paused: false, start_on: '2026-01-01' }], rowCount: 1 };
+      return { rows: [{ location_id: 'waunakee', environment: 'live', tuition_billing_on: true, billing_paused: false, start_on: '2026-01-01' }], rowCount: 1 };
     }
     if (q.includes('from gymdesk_settings')) return empty;
     throw new Error('unexpected SQL: ' + sql);

@@ -403,7 +403,7 @@ async function loadTeamAddons(pool: SqlPool, raw: unknown, locationId: string): 
 /** A saved card may only be attached to its own family, at the school's own card account. */
 export async function assertFamilyProfile(db: Sql, profileId: string, familyId: string, locationId: string): Promise<void> {
   const found = await db.query(
-    `select 1 from payment_profiles where id = $1 and family_id = $2 and location_id = any ($3::text[])`,
+    `select 1 from payment_profiles where id = $1 and family_id = $2 and location_id = any ($3::text[]) and link_status is distinct from 'removed'`,
     [profileId, familyId, [locationId, merchantAccountFor(locationId).merchantLocationId]],
   );
   if (!found.rowCount) throw new CrmError(400, 'bad_payment_profile', 'That saved card does not belong to this family.');

@@ -145,6 +145,26 @@ test('a school with a problem cannot be turned on, and the main switch sends bot
   assert.deepEqual(page.sent[1].body, { enabled: false });
 });
 
+test('a paused school says the register is stopped too, and an owner can start payments again', async () => {
+  const paused = config({ chargingOn: true, schools: [{ ...config().schools[0], on: true, paused: true }, config().schools[1]] });
+  const page = desk('#billing-run', all({ [B + 'config']: paused, ['POST ' + B + 'config']: config({ chargingOn: true }) }));
+  await page.settle();
+  assert.match(page.text(), /Payments are paused at Waunakee\. No card or bank payment goes through there, by itself or at the register/);
+  page.click('br-fold', { 'data-id': 'settings' });
+  assert.match(page.text(), /Waunakee\s+Monthly tuition by itself\s+On .*All card and bank payments, the register too\s+Paused/);
+  assert.match(page.text(), /Verona\s+Monthly tuition by itself\s+Off .*Not paused/);
+  page.click('br-ask', { 'data-kind': 'unpause', 'data-id': 'waunakee' });
+  assert.match(page.text(), /Monthly tuition is on here, so the next morning run charges what is due/);
+  assert.equal(page.sent.length, 0);
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.map(row => row.body), [{ schools: [{ locationId: 'waunakee', paused: false }] }]);
+  assert.match(page.text(), /Payments are on again at Waunakee/);
+  assert.doesNotMatch(page.text(), /Payments are paused at/);
+  page.click('br-ask', { 'data-kind': 'pause', 'data-id': 'verona' });
+  assert.match(page.text(), /That covers the register, one-off charges, and monthly tuition/);
+});
+
 test('saving a school that is off sends its date and limit, and a new date on one that is on needs the total', async () => {
   const on = config({ schools: [{ locationId: 'waunakee', on: true, paused: false, startOn: '2027-01-05', dayCapCents: null }, config().schools[1]] });
   const page = desk('#billing-run', all({ [B + 'config']: on, [B + 'first-run']: FIRST, ['POST ' + B + 'config']: on }));

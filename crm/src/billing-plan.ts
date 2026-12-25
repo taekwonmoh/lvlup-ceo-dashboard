@@ -161,6 +161,7 @@ export async function loadBillingConfig(db: Queryable): Promise<RecurringConfig>
 }
 
 export type SchoolBilling = {
+  /** liveEnabled is the school's tuition switch. paused stops every charge there, the register too. */
   gate: SchoolGate;
   /** First bill date the CRM may charge. Null: never. */
   startOn: string | null;
@@ -177,7 +178,7 @@ export type AssumeOn = Map<string, { startOn: string; dayCapCents: number | null
 /** Keyed by merchant account. */
 export async function loadSchoolBilling(db: Queryable, on: string, assume?: AssumeOn): Promise<Map<string, SchoolBilling>> {
   const rows = (await db.query(
-    `select a.location_id, a.billing_paused, a.live_billing_enabled, a.environment, a.billing_start_on::text as start_on, a.billing_day_cap_cents,
+    `select a.location_id, a.billing_paused, a.tuition_billing_on, a.environment, a.billing_start_on::text as start_on, a.billing_day_cap_cents,
             coalesce((select sum(i.total_cents) from recurring_billing_items i
                        where i.live_claim and i.status in ('planned', 'charged', 'unconfirmed')
                          and (i.attempted_at at time zone 'America/Chicago')::date = $1::date
@@ -189,7 +190,7 @@ export async function loadSchoolBilling(db: Queryable, on: string, assume?: Assu
                          join imported_payments p on p.location_id = mr.location_id and p.paid_on >= a.billing_start_on - 7
                         where mr.merchant_location_id = a.location_id and r.source = 'gymdesk-full-export' and r.status = 'ok'
                           and r.summary->>'asOf' >= a.billing_start_on::text) as gymdesk_loaded
-       from (select location_id, billing_paused, live_billing_enabled, environment, billing_day_cap_cents,
+       from (select location_id, billing_paused, tuition_billing_on, environment, billing_day_cap_cents,
                     coalesce(($2::jsonb->>location_id)::date, billing_start_on) as billing_start_on from merchant_accounts) a`,
     [on, JSON.stringify(Object.fromEntries([...(assume || [])].map(([id, school]) => [id, school.startOn])))],
   )).rows;
@@ -198,7 +199,7 @@ export async function loadSchoolBilling(db: Queryable, on: string, assume?: Assu
     const asked = assume?.get(id);
     const cap = asked ? asked.dayCapCents : row.billing_day_cap_cents;
     return [id, {
-      gate: { paused: row.billing_paused === true, liveEnabled: !!asked || row.live_billing_enabled === true, environment: String(row.environment || '').toLowerCase() },
+      gate: { paused: row.billing_paused === true, liveEnabled: !!asked || row.tuition_billing_on === true, environment: String(row.environment || '').toLowerCase() },
       startOn: asDay(row.start_on),
       dayCapCents: cap == null ? null : int(cap),
       usedTodayCents: int(row.used_cents),

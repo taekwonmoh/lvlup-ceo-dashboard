@@ -101,7 +101,7 @@ test('turning a school on needs the total of its first run, and that run charges
   await refuses(on({ expectedCents: undefined }), 'confirm_required');
   await refuses(on({ expectedCents: 10000 }), 'preview_changed');
   await refuses(on({ expectedCount: 2 }), 'preview_changed');
-  const isOn = async () => (await w.one(`select live_billing_enabled as on from merchant_accounts where location_id = 'verona'`)).on;
+  const isOn = async () => (await w.one(`select tuition_billing_on as on from merchant_accounts where location_id = 'verona'`)).on;
   assert.equal(await isOn(), false);
   await w.pool.query(`update merchant_accounts set billing_paused = true where location_id = 'verona'`);
   await refuses(on({}), 'school_paused');
@@ -202,7 +202,7 @@ test('while billing is off, trying again says so', async () => {
   const kid = await w.kid();
   w.answers.set(kid.profile, ['decline', 'decline', 'decline']);
   await w.through('2027-01-01', '2027-01-08');
-  await w.pool.query(`update merchant_accounts set live_billing_enabled = false`);
+  await w.pool.query(`update merchant_accounts set tuition_billing_on = false`);
   const said = await call('POST', `${FAILED}/${(await w.item(kid, '2027-01-01')).id}/retry`, {}, desk);
   assert.deepEqual([said.billingEnabled, said.queued], [false, true]);
   assert.match(said.message, /off at this school, so this will not be tried/);
@@ -235,7 +235,7 @@ test('card rescue shows its own schools and says only what will happen', async (
   assert.equal(list.cases[0].retryLabel, 'Next try Jan 4');
   assert.equal((await rescue('GET', '', person({ locationIds: [] }))).cases.length, 0, 'a login with no school sees nobody');
   assert.equal((await rescue('GET', '', owner)).cases.length, 2);
-  await w.pool.query(`update merchant_accounts set live_billing_enabled = false`);
+  await w.pool.query(`update merchant_accounts set tuition_billing_on = false`);
   assert.match((await rescue('GET', '', lead)).cases[0].retryLabel, /billing is off/);
   await w.pool.query(`update declined_card_rescues set recurring_item_id = null, status = 'card_updated', card_updated_at = now()`);
   const old = (await rescue('GET', '', lead)).cases[0];
@@ -347,7 +347,7 @@ test('turning billing off stops a run that is going, even inside one family', as
     assert.equal((await w.rows(`select 1 from recurring_billing_items`)).length, 1, 'the others are not claimed');
     assert.equal(run.leftoverCount, 4);
     await w.pool.query(`update recurring_billing_config set enabled = true, dry_run = false`);
-    await w.pool.query(`update merchant_accounts set live_billing_enabled = true where location_id = 'waunakee'`);
+    await w.pool.query(`update merchant_accounts set tuition_billing_on = true where location_id = 'waunakee'`);
     await w.at('2027-01-02').run();
     assert.equal(w.charges.length, 5, 'the next run collects the rest once');
   }
@@ -420,7 +420,7 @@ test('a school that is on keeps its start date, and the first run lists only who
   assert.equal((await w.one(`select billing_start_on::text as on from merchant_accounts where location_id = 'waunakee'`)).on, '2027-01-01');
   await call('PATCH', CONFIG, { schools: [{ locationId: 'waunakee', on: false, startOn: null }] });
   await w.startOn('waunakee', '2027-01-01');
-  await w.pool.query(`update merchant_accounts set live_billing_enabled = true, billing_paused = location_id = 'eastmad' where location_id in ('waunakee', 'eastmad')`);
+  await w.pool.query(`update merchant_accounts set tuition_billing_on = true, billing_paused = location_id = 'eastmad' where location_id in ('waunakee', 'eastmad')`);
   await w.kid({ name: 'Counted' });
   await w.kid({ name: 'Paused', location: 'eastmad' });
   const look = await call('GET', '/v1/admin/billing/first-run');

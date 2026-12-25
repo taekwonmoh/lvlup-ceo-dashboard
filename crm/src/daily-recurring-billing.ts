@@ -4,7 +4,7 @@
  * Off by default. recurring_billing_config.enabled is false and dry_run is true, so the
  * morning job only saves what it would have done. Charging also needs
  * BILLING_CHARGES_ENABLED=1, AUTHORIZENET_MODE=live, AUTHORIZENET_LIVE=1, and a school with
- * live_billing_enabled, not paused, environment live, and a billing_start_on date.
+ * tuition_billing_on, not paused, environment live, and a billing_start_on date.
  *
  * How a bill is kept from being charged twice:
  *   1. One transaction claims it: the item row (one per schedule and date, one per
@@ -593,7 +593,7 @@ const SCHOOL_OFF = new Set<string>(['school_billing_off', 'school_paused']);
 /** The switches as they are saved this moment. */
 async function switchesNow(pool: SqlPool, merchantLocationId: string): Promise<{ on: boolean; schoolOn: boolean }> {
   const row = (await pool.query(
-    `select c.enabled and not c.dry_run as on, a.live_billing_enabled and not a.billing_paused as school_on
+    `select c.enabled and not c.dry_run as on, a.tuition_billing_on and not a.billing_paused as school_on
        from recurring_billing_config c left join merchant_accounts a on a.location_id = $1 where c.id = 1`,
     [merchantLocationId],
   )).rows[0];

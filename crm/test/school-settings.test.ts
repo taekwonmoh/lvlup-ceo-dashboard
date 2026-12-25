@@ -286,7 +286,7 @@ test('card on file and overdue follow the school setting', async () => {
   const noCard = await household('verona');
   Object.assign(process.env, { BILLING_CHARGES_ENABLED: '1', AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1' });
   await pool.query(`update recurring_billing_config set enabled = true, dry_run = false`);
-  await pool.query(`update merchant_accounts set environment = 'live', live_billing_enabled = true, billing_paused = false, billing_start_on = '2026-01-01' where location_id = 'verona'`);
+  await pool.query(`update merchant_accounts set environment = 'live', tuition_billing_on = true, billing_paused = false, billing_start_on = '2026-01-01' where location_id = 'verona'`);
   try {
     assert.equal((await book(noCard, session)).json.error.code, 'no_payment_method');
     await saved('verona', 'booking', { requireCardOnFile: false });
@@ -294,7 +294,7 @@ test('card on file and overdue follow the school setting', async () => {
   } finally {
     Object.assign(process.env, { BILLING_CHARGES_ENABLED: '0', AUTHORIZENET_MODE: 'sandbox', AUTHORIZENET_LIVE: '0' });
     await pool.query(`update recurring_billing_config set enabled = false, dry_run = true`);
-    await pool.query(`update merchant_accounts set live_billing_enabled = false, billing_start_on = null where location_id = 'verona'`);
+    await pool.query(`update merchant_accounts set tuition_billing_on = false, billing_start_on = null where location_id = 'verona'`);
   }
 });
 
@@ -377,7 +377,7 @@ test('a fee change moves the tuition charge and never the shop, and tax moves th
      values ('eastmad', $1, '910000333', '810000333', 'card', 'Visa', '1111', 12, 2099, 'confirmed', true, 'sandbox')`,
     [home.family],
   );
-  await pool.query(`update merchant_accounts set live_billing_enabled = true, environment = 'live' where location_id = 'eastmad'`);
+  await pool.query(`update merchant_accounts set tuition_billing_on = true, environment = 'live' where location_id = 'eastmad'`);
   const start = (await read('eastmad')).sections.payments;
   assert.equal(start.values.shopTaxMilli, 5500, 'the real default is shown');
   assert.equal(start.values.cardBps, 290);
@@ -612,12 +612,12 @@ test('the status is what the database says, and no key or account number is sent
     return (await status()).monthlyBilling;
   };
   assert.equal((await status()).charging, true);
-  assert.equal(await monthly('enabled = false, dry_run = true', 'live_billing_enabled = true, billing_paused = false'), 'off');
-  assert.equal(await monthly('enabled = true, dry_run = true', 'live_billing_enabled = true'), 'test');
-  assert.equal(await monthly('enabled = true, dry_run = false', 'live_billing_enabled = false'), 'off');
-  assert.equal(await monthly('enabled = true, dry_run = false', 'live_billing_enabled = true, billing_paused = true'), 'paused');
-  assert.equal(await monthly('enabled = true, dry_run = false', 'live_billing_enabled = true, billing_paused = false, billing_start_on = null'), 'off', 'no start date, so nobody is charged');
-  assert.equal(await monthly('enabled = true, dry_run = false', `live_billing_enabled = true, billing_paused = false, billing_start_on = '2026-01-01'`), 'on');
+  assert.equal(await monthly('enabled = false, dry_run = true', 'tuition_billing_on = true, billing_paused = false'), 'off');
+  assert.equal(await monthly('enabled = true, dry_run = true', 'tuition_billing_on = true'), 'test');
+  assert.equal(await monthly('enabled = true, dry_run = false', 'tuition_billing_on = false'), 'off');
+  assert.equal(await monthly('enabled = true, dry_run = false', 'tuition_billing_on = true, billing_paused = true'), 'paused');
+  assert.equal(await monthly('enabled = true, dry_run = false', 'tuition_billing_on = true, billing_paused = false, billing_start_on = null'), 'off', 'no start date, so nobody is charged');
+  assert.equal(await monthly('enabled = true, dry_run = false', `tuition_billing_on = true, billing_paused = false, billing_start_on = '2026-01-01'`), 'on');
   const connections = Object.fromEntries((await status()).connections.map((row: any) => [row.id, row.connected]));
   assert.deepEqual(connections, { cards: true, email: true, text: false, meta: false, google: false });
   await pool.query(`update recurring_billing_config set enabled = false, dry_run = true`);

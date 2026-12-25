@@ -77,6 +77,11 @@
   }
 
   function statusHtml(ctx, view) {
+    var paused = view.schools.filter(function (row) { return row.paused; }).map(function (row) { return schoolName(ctx, row.locationId); });
+    return (paused.length ? '<div class="note" role="alert"><strong>Payments are paused at ' + ctx.esc(paused.join(', ')) + '.</strong> No card or bank payment goes through there, by itself or at the register.</div>' : '') + tuitionHtml(ctx, view);
+  }
+
+  function tuitionHtml(ctx, view) {
     var esc = ctx.esc;
     var on = view.schools.filter(function (row) { return row.on && !row.paused && row.startOn; }).map(function (row) {
       return schoolName(ctx, row.locationId) + (row.startOn && row.startOn > view.nextRun.on ? ' from ' + day(row.startOn) : '');
@@ -291,13 +296,16 @@
     return html + view.schools.map(function (row) {
       var id = row.locationId;
       var cap = row.dayCapCents == null ? '' : (row.dayCapCents / 100).toFixed(2);
-      var words = row.paused ? 'Paused' : row.on ? (row.startOn ? 'On' : 'No start date') : 'Off';
-      return '<div class="card br-form"><div class="split"><strong>' + esc(schoolName(ctx, id)) + '</strong><span class="badge' + (words === 'On' ? ' ok' : '') + '">' + words + '</span></div>' +
+      var words = row.on ? (row.startOn ? 'On' : 'No start date') : 'Off';
+      return '<div class="card br-form"><strong>' + esc(schoolName(ctx, id)) + '</strong>' +
+        '<div class="split"><span>Monthly tuition by itself</span><span class="badge' + (words === 'On' ? ' ok' : '') + '">' + words + '</span></div>' +
         (view.canAct ? '<label>First day the CRM bills here<input id="br-start-' + id + '" type="date" value="' + esc(typed('br-start-' + id, row.startOn || '')) + '"></label>' +
           '<label>Most to charge in one day, in dollars<input id="br-cap-' + id + '" inputmode="decimal" autocomplete="off" placeholder="No limit" value="' + esc(typed('br-cap-' + id, cap)) + '"></label>' +
           '<div class="profile-actions">' + btn('br-save-school', 'Save', ' data-id="' + id + '"' + (busy ? ' disabled' : '')) +
           (row.on ? btn('br-off', 'Turn off now', ' data-id="' + id + '"') : btn('br-ask', 'Turn on', ' data-kind="start" data-id="' + id + '"')) + '</div>'
-          : '<div class="meta">' + esc([row.startOn ? 'Starts ' + day(row.startOn) : 'No start date', cap ? 'Up to $' + cap + ' a day' : ''].filter(Boolean).join(' · ')) + '</div>') + '</div>';
+          : '<div class="meta">' + esc([row.startOn ? 'Starts ' + day(row.startOn) : 'No start date', cap ? 'Up to $' + cap + ' a day' : ''].filter(Boolean).join(' · ')) + '</div>') +
+        '<div class="split"><span>All card and bank payments, the register too</span><span class="badge' + (row.paused ? '' : ' ok') + '">' + (row.paused ? 'Paused' : 'Not paused') + '</span></div>' +
+        (view.canAct ? btn('br-ask', row.paused ? 'Start payments again' : 'Pause all payments', ' data-kind="' + (row.paused ? 'unpause' : 'pause') + '" data-id="' + id + '"') : '') + '</div>';
     }).join('');
   }
 
@@ -318,6 +326,7 @@
   var TITLES = {
     charge: 'Charge this bill now?', went_through: 'It went through', did_not: 'It did not go through?', paid: 'Already paid', waive: 'Do not collect this bill?',
     move_to: 'Move to another day', stop_duplicate: 'Stop this billing schedule?', run: 'Charge these now?', start: 'Turn on automatic billing',
+    pause: 'Pause all payments?', unpause: 'Start payments again?',
   };
 
   function noteField(ctx, label) {
@@ -389,6 +398,13 @@
       body = '<p><strong>' + esc(schoolName(ctx, ask.id)) + ': ' + count(ask.count, 'payment') + ', ' + esc(ctx.money(ask.cents)) + '.</strong></p><p class="meta">Real cards are charged as soon as you press the button. It can take a minute.</p>' +
         stopButton(ctx);
       go = 'Charge ' + esc(ctx.money(ask.cents));
+    } else if (ask.kind === 'pause') {
+      body = '<p><strong>' + esc(schoolName(ctx, ask.id)) + '</strong></p><p>No card or bank account is charged there until an owner starts payments again. That covers the register, one-off charges, and monthly tuition. Cash and checks still work.</p>';
+      go = 'Pause all payments';
+    } else if (ask.kind === 'unpause') {
+      body = '<p><strong>' + esc(schoolName(ctx, ask.id)) + '</strong></p><p>The register and one-off charges work again right away.</p><p>' +
+        (ask.tuitionOn ? '<strong>Monthly tuition is on here,</strong> so the next morning run charges what is due.' : 'Monthly tuition stays off here.') + '</p>';
+      go = 'Start payments again';
     } else {
       body = startHtml(ctx);
       if (/id="br-total"/.test(body)) go = 'Turn on';
@@ -480,6 +496,13 @@
         if (codeOf(res) === 'preview_changed') loadFirst(ctx);
       });
     }
+    if (kind === 'pause' || kind === 'unpause') {
+      return send(ctx, 'config', 'PATCH', { schools: [{ locationId: ask.id, paused: kind === 'pause' }] }, function (res, mine) {
+        if (res.ok) return saved(ctx, res, 'Payments are ' + (kind === 'pause' ? 'paused' : 'on again') + ' at ' + schoolName(ctx, mine.id) + '.');
+        if (noAnswer(res)) return lost(mine);
+        mine.message = messageOf(res, 'That was not saved.');
+      });
+    }
     var base = (bill.tried ? 'items/' : 'schedules/') + encodeURIComponent(bill.id);
     var due = bill.tried ? {} : { dueOn: bill.row.dueOn };
     if (kind === 'charge') {
@@ -567,7 +590,10 @@
     if (act === 'br-ask') {
       var kind = el.getAttribute('data-kind');
       if (kind === 'start') { openStart(ctx, id); return true; }
-      if (kind === 'run') {
+      if (kind === 'pause' || kind === 'unpause') {
+        var school = cells.config.body.schools.filter(function (row) { return row.locationId === id; })[0];
+        ask = { kind: kind, id: id, message: '', tuitionOn: school.on && !!school.startOn && cells.config.body.chargingOn };
+      } else if (kind === 'run') {
         var totals = cells.preview.body.totals;
         ask = { kind: kind, id: oneSchool(ctx), message: '', count: totals.readyCount, cents: totals.readyCents };
       } else {

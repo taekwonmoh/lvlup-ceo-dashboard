@@ -9,6 +9,9 @@
  * Turning billing on, or moving the start date of a school that is on, needs the number of
  * charges and the total of that first run, worked out again here. If they changed since the
  * owner looked, nothing is saved.
+ *
+ * A school's tuition switch (on) only starts and stops the morning run. Its pause (paused) is
+ * the emergency stop: while it is set the register and one-off charges are refused too.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
@@ -135,7 +138,7 @@ export async function patchBillingConfig(pool: SqlPool, env: RecurringBillingEnv
   const starting: SchoolToStart[] = [];
   const schools = (Array.isArray(body.schools) ? body.schools : []).map(raw => {
     const row = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-    onlyFields(row, ['locationId', 'on', 'startOn', 'dayCapCents']);
+    onlyFields(row, ['locationId', 'on', 'paused', 'startOn', 'dayCapCents']);
     const locationId = String(row.locationId);
     if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
     if (!canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
@@ -146,6 +149,9 @@ export async function patchBillingConfig(pool: SqlPool, env: RecurringBillingEnv
     const startOn = row.startOn === undefined || row.startOn === was.startOn ? undefined : row.startOn === null ? null : readStart(row.startOn, today);
     const cap = row.dayCapCents === undefined ? undefined : readCap(row.dayCapCents);
     if (row.on !== undefined && typeof row.on !== 'boolean') throw new CrmError(400, 'bad_config', 'on must be true or false.');
+    if (row.paused !== undefined && typeof row.paused !== 'boolean') throw new CrmError(400, 'bad_config', 'paused must be true or false.');
+    const paused = row.paused === was.gate.paused ? undefined : row.paused as boolean | undefined;
+    if (paused !== undefined) was.gate.paused = paused;
     const on = row.on === was.gate.liveEnabled ? undefined : row.on as boolean | undefined;
     const startsOn = startOn === undefined ? was.startOn : startOn;
     if (row.on === true && !startsOn) throw new CrmError(400, 'start_date_required', 'Set a start date before turning billing on for this school.');
@@ -154,7 +160,7 @@ export async function patchBillingConfig(pool: SqlPool, env: RecurringBillingEnv
     if (startsOn || on !== undefined) was.startOn = startsOn;
     if (on !== undefined) was.gate.liveEnabled = on;
     if (cap !== undefined) was.dayCapCents = cap;
-    return { locationId, merchant, startOn, cap, on };
+    return { locationId, merchant, startOn, cap, on, paused };
   });
 
   const startsCharging = next.enabled && !next.dryRun && (!config.enabled || config.dryRun);
@@ -188,10 +194,11 @@ export async function patchBillingConfig(pool: SqlPool, env: RecurringBillingEnv
     for (const school of schools) {
       if (school.startOn !== undefined) await client.query(`update merchant_accounts set billing_start_on = $2::date where location_id = $1`, [school.merchant, school.startOn]);
       if (school.cap !== undefined) await client.query(`update merchant_accounts set billing_day_cap_cents = $2 where location_id = $1`, [school.merchant, school.cap]);
-      if (school.on !== undefined) await client.query(`update merchant_accounts set live_billing_enabled = $2 where location_id = $1`, [school.merchant, school.on]);
+      if (school.on !== undefined) await client.query(`update merchant_accounts set tuition_billing_on = $2 where location_id = $1`, [school.merchant, school.on]);
+      if (school.paused !== undefined) await client.query(`update merchant_accounts set billing_paused = $2 where location_id = $1`, [school.merchant, school.paused]);
       await client.query(
         `insert into audit_log (actor_email, action, entity_type, location_id, detail) values ($1, 'billing_school_changed', 'merchant_account', $2, $3::jsonb)`,
-        [actor.email, school.locationId, JSON.stringify({ account: school.merchant, startOn: school.startOn, dayCapCents: school.cap, on: school.on })],
+        [actor.email, school.locationId, JSON.stringify({ account: school.merchant, startOn: school.startOn, dayCapCents: school.cap, on: school.on, paused: school.paused })],
       );
     }
   });

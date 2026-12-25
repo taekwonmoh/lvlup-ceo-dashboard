@@ -21,9 +21,8 @@ import {
   importedBookingSettings, loadSchoolBookingSettings, savedBookingOf, type SavedBooking,
 } from './booking-settings.ts';
 import { findCardPayload } from './card-guard.ts';
-import { loadBillingConfig } from './billing-plan.ts';
+import { loadBillingConfig, loadSchoolBilling, merchantAccountId } from './billing-plan.ts';
 import { schoolsCharging } from './billing-next-run.ts';
-import { loadSchoolChargeGates } from './charge-ledger.ts';
 import { prepaidTwelveMonthCents } from './conversion-enroll.ts';
 import { type RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
@@ -371,7 +370,7 @@ function canSeeMoney(actor: Actor): boolean {
 async function statusView(db: Sql, env: Env, locationId: string) {
   const on = (key: string) => (env as Record<string, unknown>)[key] === '1';
   const has = (key: string) => !!(env as Record<string, unknown>)[key];
-  const gate = (await loadSchoolChargeGates(db)).get(merchantAccountKey(locationId));
+  const gate = (await loadSchoolBilling(db, chicagoToday())).get(merchantAccountId(locationId, null))?.gate;
   const config = await loadBillingConfig(db);
   const sms = smsIdentityForSchool(env, locationId);
   // On only when the next morning run really charges this school, start date included.
@@ -381,6 +380,8 @@ async function statusView(db: Sql, env: Env, locationId: string) {
         : (await schoolsCharging(db, env, new Date()))(locationId) ? 'on' : 'off';
   return {
     charging: on('BILLING_CHARGES_ENABLED'),
+    /** The school's emergency stop. Register and one-off charges are refused too. */
+    paused: gate?.paused === true,
     monthlyBilling,
     receiptsSending: on('PAYMENT_RECEIPTS_ENABLED') && has('RESEND_API_KEY') && transactionalChannelOn(env, 'email'),
     connections: [

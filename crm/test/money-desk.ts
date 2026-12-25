@@ -108,7 +108,7 @@ async function fakeFetch(url: any, init: any): Promise<Response> {
   });
 }
 
-function login(over: Record<string, unknown>) {
+export function login(over: Record<string, unknown>) {
   return 'Bearer ' + signToken({
     role: 'staff', email: 'staff@example.test', locationIds: ['waunakee'], familyIds: [], memberId: null, canFinance: false, ...over,
   } as any, SECRET);

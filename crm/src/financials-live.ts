@@ -13,6 +13,7 @@ import {
   type FinQuery,
   type FinSchool,
 } from './financials.ts';
+import { listFailedPayments } from './failed-payments.ts';
 import { importedInLedgerSql } from './payments-ledger.ts';
 import type { SqlPool } from './query.ts';
 import type { Actor } from './auth.ts';
@@ -123,6 +124,16 @@ export async function liveFinancialsSummary(
       group by location_id`,
     [asOf, locFilter],
   );
+  // Tuition the CRM's own billing could not collect: the same list as the Failed payments page.
+  // It is a list of what is open now, so an earlier day's summary leaves it out.
+  let failedNow: Awaited<ReturnType<typeof listFailedPayments>>['payments'] = [];
+  if (asOf >= chicagoToday()) {
+    try {
+      failedNow = (await listFailedPayments(pool, {}, ids, new Date())).payments;
+    } catch (err) {
+      if (!missingSchema(err)) throw err;
+    }
+  }
   const scheduledRows = await safeQuery(
     pool,
     `select coalesce(sum(amount_cents), 0)::bigint as cents
@@ -223,6 +234,10 @@ export async function liveFinancialsSummary(
     collectedBySchool.set(id, (collectedBySchool.get(id) || 0) + num(row.cents));
   }
   const failedBySchool = new Map(failedRows.map(row => [String(row.location_id), { cents: num(row.cents), n: num(row.n) }]));
+  for (const row of failedNow) {
+    const school = failedBySchool.get(row.locationId) || { cents: 0, n: 0 };
+    failedBySchool.set(row.locationId, { cents: school.cents + (row.amountCents || 0), n: school.n + 1 });
+  }
   const collectedCents = ids.reduce((sum, id) => sum + (collectedBySchool.get(id) || 0), 0);
   const pastDueCents = ids.reduce((sum, id) => sum + (failedBySchool.get(id)?.cents || 0), 0);
   const pastDueCount = ids.reduce((sum, id) => sum + (failedBySchool.get(id)?.n || 0), 0);

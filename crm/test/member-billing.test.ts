@@ -67,16 +67,11 @@ function makePool(store: Store): SqlPool & { seen: string[] } {
       const creditable = rows.reduce((s, r) => s + r.creditableCents, 0);
       return { rows: [{ owed_cents: owed, creditable_cents: creditable }], rowCount: 1 };
     }
-    if (q.includes('from payment_profiles') && q.includes("link_status = 'confirmed'")) {
-      const rows = store.profiles.filter(r => inScope(r.familyId) && r.linkStatus === 'confirmed')
-        .sort((a, b) => Number(b.isDefault) - Number(a.isDefault))
-        .map(r => ({ location_id: r.locationId, customer_profile_id: r.customerProfileId, payment_profile_id: r.paymentProfileId, method_type: r.methodType }));
-      return { rows, rowCount: rows.length };
-    }
     if (q.includes('from payment_profiles')) {
       const rows = store.profiles.filter(r => inScope(r.familyId)).map(r => ({
         brand: r.brand, method_type: r.methodType, exp_month: r.expMonth, exp_year: r.expYear,
-        is_default: r.isDefault, link_status: r.linkStatus,
+        is_default: r.isDefault, link_status: r.linkStatus, shared: false, link_default: false,
+        location_id: r.locationId, customer_profile_id: r.customerProfileId, payment_profile_id: r.paymentProfileId,
       }));
       return { rows, rowCount: rows.length };
     }

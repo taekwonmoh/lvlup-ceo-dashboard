@@ -178,7 +178,7 @@ test('the desk books a member with no card on file while GymDesk still bills', a
 
 test('once this CRM bills, the desk needs a card, and a lead can book with a reason', async () => {
   await pool.query(`update recurring_billing_config set enabled = true, dry_run = false`);
-  await pool.query(`update merchant_accounts set environment = 'live', live_billing_enabled = true, billing_paused = false, billing_start_on = $1::date - 1 where location_id = 'waunakee'`, [today]);
+  await pool.query(`update merchant_accounts set environment = 'live', tuition_billing_on = true, billing_paused = false, billing_start_on = $1::date - 1 where location_id = 'waunakee'`, [today]);
   const live = { AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1' } as Partial<CrmWorkerEnv>;
   const path = '/v1/sessions/' + CLASS_NOW + '/bookings';
   assert.equal((await api('POST', path, { memberId: ANA, overrideReason: 'They asked nicely at the desk' }, DESK, live)).json.error.code, 'no_payment_method');

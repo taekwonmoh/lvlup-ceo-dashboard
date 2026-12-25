@@ -1,5 +1,5 @@
 /**
- * Money routes: the register, saved cards, payment plans, gift cards, promo codes,
+ * Money routes: the register, shop sales and stock, saved cards and the links that ask for one, payment plans, gift cards, promo codes,
  * discounts, family credits, and membership price changes.
  *
  * `anyOf` is the switch a login needs when it has switches; one of them is enough.
@@ -18,6 +18,9 @@ export function moneyRule(method: string, parts: string[]): MoneyRule | null {
   const read = method === 'GET' || method === 'HEAD';
   if (head === 'pos') return read ? null : REGISTER;
   if (head === 'payment-methods' || head === 'installment-plans') return read ? REGISTER : BILLING;
+  if (head === 'card-update-links') return read ? REGISTER : BILLING;
+  // Selling, taking back, counting, and pricing shop items.
+  if ((head === 'pro-shop' && id === 'sales') || (head === 'shop' && id === 'inventory')) return read ? null : REGISTER;
   if (head === 'giftcards') return read || action === 'redeem' ? REGISTER : MANAGER;
   if (head === 'promo-redemptions') return read ? null : REGISTER;
   if (head === 'promo-codes') return read ? null : MANAGER;

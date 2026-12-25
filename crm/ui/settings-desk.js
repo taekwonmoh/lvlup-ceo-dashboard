@@ -280,11 +280,11 @@
 
   function connected(status, id) { return status.connections.some(function (row) { return row.id === id && row.connected; }); }
 
-  var MONTHLY = { on: 'On', off: 'Off', paused: 'Paused at this school', test: 'Trial runs only. Nobody is charged.' };
+  var MONTHLY = { on: 'On', off: 'Off', paused: 'Paused with everything else', test: 'Trial runs only. Nobody is charged.' };
   function paymentStatus(status) {
-    return '<div class="card set-card"><dl class="set-facts"><dt>Card and bank charging</dt><dd>' + (status.charging ? 'On' : 'Off') + '</dd>' +
+    return '<div class="card set-card"><dl class="set-facts"><dt>Card and bank charging</dt><dd>' + (status.paused ? 'Paused at this school. The register cannot charge a card.' : status.charging ? 'On' : 'Off') + '</dd>' +
       '<dt>Monthly billing at this school</dt><dd>' + MONTHLY[status.monthlyBilling] + '</dd></dl>' +
-      '<p class="set-help">Monthly billing and retry days are in <a href="#billing-run">Billing run</a>.</p></div>';
+      '<p class="set-help">Monthly billing, retry days, and the pause are in <a href="#billing-run">Billing run</a>.</p></div>';
   }
 
   /* ---- memberships for sale ---- */

@@ -20,6 +20,7 @@ import {
   type ChargeBody,
   type ChargeEnv,
 } from './charge-gate.ts';
+import { chosenDefault, linkDefaultSql } from './payment-link.ts';
 import type { SqlPool } from './query.ts';
 
 export type MemberBillingActor = { actor: Actor | null };
@@ -232,16 +233,50 @@ export type MaskedCardOnFile = {
   linkStatus: string | null;
 };
 
-function maskedCard(row: Record<string, unknown>): MaskedCardOnFile {
-  const method = row.method_type === 'card' || row.method_type === 'bank' ? row.method_type : null;
-  return {
-    brand: row.brand != null && String(row.brand).trim() !== '' ? String(row.brand) : null,
-    type: method,
-    expMonth: row.exp_month == null ? null : num(row.exp_month),
-    expYear: row.exp_year == null ? null : num(row.exp_year),
-    isDefault: row.is_default === true,
-    linkStatus: row.link_status != null ? String(row.link_status) : null,
-  };
+type FamilyCard = MaskedCardOnFile & ChargeProfile;
+
+/**
+ * The family's usable saved methods. The default is worked out per card account with the
+ * same rule every charge uses (chosenDefault), never from the stored mark alone. A removed
+ * method is never here.
+ */
+async function familyCards(pool: SqlPool, familyIds: string[]): Promise<FamilyCard[]> {
+  const rows = (await pool.query(
+    `select pp.location_id, pp.customer_profile_id, pp.payment_profile_id, pp.method_type, pp.brand, pp.exp_month, pp.exp_year, pp.is_default, pp.link_status,
+            pp.family_id <> all($1::uuid[]) as shared, ${linkDefaultSql('any($1::uuid[])')} as link_default
+       from payment_profiles pp
+      where pp.link_status is distinct from 'removed'
+        and (pp.family_id = any($1::uuid[])
+         or exists (
+           select 1 from payment_profile_links ppl
+            where ppl.profile_id = pp.id
+              and ppl.family_id = any($1::uuid[])
+              and ppl.merchant_location_id = pp.location_id
+         ))
+      order by pp.created_at desc, pp.id`,
+    [familyIds],
+  )).rows;
+  const marks = rows.map(row => ({
+    row, confirmed: row.link_status === 'confirmed', isDefault: row.is_default === true, shared: row.shared === true, linkDefault: row.link_default === true,
+  }));
+  const usable = marks.filter(mark => mark.confirmed);
+  const cards = marks.map(mark => {
+    const here = usable.filter(other => other.row.location_id === mark.row.location_id);
+    const type: 'card' | 'bank' | null = mark.row.method_type === 'card' || mark.row.method_type === 'bank' ? mark.row.method_type : null;
+    return {
+      brand: String(mark.row.brand ?? '').trim() || null,
+      type,
+      expMonth: mark.row.exp_month == null ? null : num(mark.row.exp_month),
+      expYear: mark.row.exp_year == null ? null : num(mark.row.exp_year),
+      isDefault: mark.confirmed && (here.length === 1 || chosenDefault(here) === mark),
+      linkStatus: mark.row.link_status == null ? null : String(mark.row.link_status),
+      locationId: String(mark.row.location_id || ''),
+      customerProfileId: String(mark.row.customer_profile_id || ''),
+      paymentProfileId: String(mark.row.payment_profile_id || ''),
+      methodType: type,
+    };
+  });
+  return [...cards.filter(card => card.isDefault), ...cards.filter(card => !card.isDefault)];
 }
 
 /**
@@ -250,22 +285,8 @@ function maskedCard(row: Record<string, unknown>): MaskedCardOnFile {
  * the opaque CIM profile ids are kept server-side, off this response.
  */
 export async function cardsOnFile(pool: SqlPool, input: MemberBillingActor): Promise<MaskedCardOnFile[]> {
-  const familyIds = memberFamilyScope(input.actor);
-  const res = await pool.query(
-    `select brand, method_type, exp_month, exp_year, is_default, link_status
-       from payment_profiles
-      where link_status is distinct from 'removed'
-        and (family_id = any($1::uuid[])
-         or exists (
-           select 1 from payment_profile_links ppl
-            where ppl.profile_id = payment_profiles.id
-              and ppl.family_id = any($1::uuid[])
-              and ppl.merchant_location_id = payment_profiles.location_id
-         ))
-      order by is_default desc, created_at desc`,
-    [familyIds],
-  );
-  return res.rows.map(maskedCard);
+  return (await familyCards(pool, memberFamilyScope(input.actor)))
+    .map(({ brand, type, expMonth, expYear, isDefault, linkStatus }) => ({ brand, type, expMonth, expYear, isDefault, linkStatus }));
 }
 
 type ChargeProfile = {
@@ -277,36 +298,10 @@ type ChargeProfile = {
 
 /**
  * The family's default confirmed CIM profile, resolved server-side for the
- * (gated) pay path. Never returned to the client. A needs_staff_confirm row is
- * not usable; only a confirmed link can back a charge.
+ * (gated) pay path. Never returned to the client. Null when nobody has chosen one.
  */
 async function resolveChargeProfile(pool: SqlPool, familyIds: string[]): Promise<ChargeProfile | null> {
-  const res = await pool.query(
-    `select location_id, customer_profile_id, payment_profile_id, method_type
-       from payment_profiles
-      where link_status = 'confirmed'
-        and (
-          family_id = any($1::uuid[])
-          or exists (
-            select 1 from payment_profile_links ppl
-             where ppl.profile_id = payment_profiles.id
-               and ppl.family_id = any($1::uuid[])
-               and ppl.merchant_location_id = payment_profiles.location_id
-          )
-        )
-      order by is_default desc, (family_id = any($1::uuid[])) desc, created_at desc
-      limit 1`,
-    [familyIds],
-  );
-  const row = res.rows[0];
-  if (!row) return null;
-  const method = row.method_type === 'card' || row.method_type === 'bank' ? row.method_type : null;
-  return {
-    locationId: String(row.location_id || ''),
-    customerProfileId: String(row.customer_profile_id || ''),
-    paymentProfileId: String(row.payment_profile_id || ''),
-    methodType: method,
-  };
+  return (await familyCards(pool, familyIds)).find(card => card.isDefault) ?? null;
 }
 
 export type GateState = { blocked: boolean; reason: string | null };

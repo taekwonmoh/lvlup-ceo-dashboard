@@ -177,6 +177,34 @@ test('new families get a schedule at the price they agreed to, and are billed on
   assert.equal((await w.one(`select amount_cents from imported_billing_schedules where membership_id = $1`, [(joined.body as any).membershipId])).amount_cents, 10000);
 });
 
+test('the desk, a lead, and a website sign-up are all billed at the agreed price, and never at a school with no start date', async () => {
+  const enroll = async (location: string, last: string, over: Record<string, unknown> = {}) => (await post('/v1/enroll/household', {
+    locationId: location, guardian: { firstName: 'Pat', lastName: last, email: `${last.toLowerCase()}@example.test` },
+    students: [{ firstName: 'Kit', lastName: last, birthDate: '2016-05-04', planId: await w.plan(location, 'Standard', 10000) }], ...over,
+  }, 201));
+  const lead = (await w.one(`insert into leads (location_id, guardian_name, child_name, email, pipeline_status) values ('waunakee', 'Pat Lead', 'Kit Lead', 'lead@example.test', 'new') returning id::text as id`)).id;
+  const signup = await w.call('', 'POST', '/v1/public/enroll/member', {
+    school: 'waunakee', planId: await w.plan('waunakee', 'Standard', 10000), term: 'monthly', guardianName: 'Pat Web', email: 'web@example.test', childName: 'Kit Web',
+  }, { PUBLIC_ENROLL_ENABLED: '1' });
+  assert.equal(signup.status, 201, JSON.stringify(signup.body));
+  assert.equal((await w.rows('select 1 from imported_billing_schedules')).length, 0, 'a website sign-up is not a membership until staff finish it');
+  const requestId = (await w.one('select id::text as id from enrollment_requests')).id;
+  const joined = [
+    await enroll('waunakee', 'Desk', { discountPercent: 25 }), await enroll('waunakee', 'Lead', { leadId: lead }), await enroll('waunakee', 'Web', { requestId }),
+    await enroll('verona', 'Nostart'),
+  ];
+  assert.deepEqual(joined.map(row => row.billingReady), [true, true, true, true]);
+  await w.startOn('waunakee', TODAY);
+  await w.pool.query(`update merchant_accounts set tuition_billing_on = true where location_id = 'verona'`);
+  for (const [at, row] of joined.entries()) await w.card(row.familyId, at === 3 ? 'verona' : 'waunakee', '8155550' + at);
+  await w.at(TODAY).run();
+  await w.at(plus(1)).run();
+  await w.at(plus(40)).run();
+  const of = (at: number) => w.charges.filter(charge => charge.profile === '8155550' + at).map(charge => charge.cents);
+  assert.deepEqual([of(0), of(1), of(2)].map(cents => cents[0]), [7500, 10000, 10000]);
+  assert.deepEqual(of(3), [], 'the switch is on, but the school has no start date');
+});
+
 test('the profile page cannot change only the school of a student with a membership', async () => {
   const kid = await w.kid();
   const out = await w.call(w.login(), 'POST', '/v1/profile/edit', { memberId: kid.member, patch: { locationId: 'eastmad' } });

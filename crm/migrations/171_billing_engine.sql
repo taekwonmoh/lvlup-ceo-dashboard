@@ -6,15 +6,19 @@
 -- Safe to apply before the Worker is deployed: every new column has a default or is
 -- null, and the checks only allow more than they did.
 --
--- Billing stays off. recurring_billing_config.enabled and dry_run are not touched, and a
--- school with no billing_start_on is never charged by the daily run.
+-- Billing stays off. recurring_billing_config.enabled and dry_run are not touched. Every
+-- school's own tuition switch starts off, and a school with no billing_start_on is never
+-- charged by the daily run.
 
 -- Per school. merchant_accounts uses goninja_waunakee and goninja_verona for Go Ninja.
 alter table merchant_accounts add column if not exists billing_start_on date;
+alter table merchant_accounts add column if not exists tuition_billing_on boolean not null default false;
 alter table merchant_accounts add column if not exists billing_day_cap_cents integer
   check (billing_day_cap_cents is null or billing_day_cap_cents > 0);
 comment on column merchant_accounts.billing_start_on is
   'First bill date the CRM may charge at this school. Null means the daily run never charges it. Earlier dates were GymDesk''s to collect.';
+comment on column merchant_accounts.tuition_billing_on is
+  'Whether the daily run collects tuition at this school. Off until the owner turns it on. It does not touch the register or one-off charges. billing_paused stops those too.';
 comment on column merchant_accounts.billing_day_cap_cents is
   'Most the daily run may charge at this school in one day. Null means no limit.';
 

@@ -346,7 +346,7 @@ test('a daily tuition charge with a dropped connection is listed for staff, and 
      values ('waunakee', 'gd-31', $1, 10000, 'monthly', 'active', $2::date) returning id`, [membership, TODAY],
   )).rows[0].id;
   await pool.query(`update recurring_billing_config set enabled = true, dry_run = false`);
-  await pool.query(`update merchant_accounts set environment = 'live', live_billing_enabled = true, billing_start_on = $1::date where location_id = 'waunakee'`, [TODAY]);
+  await pool.query(`update merchant_accounts set environment = 'live', tuition_billing_on = true, billing_start_on = $1::date where location_id = 'waunakee'`, [TODAY]);
   await pool.query(`insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, amount_cents, status, kind)
     values ('waunakee', 'gd-other', 'ref-loaded', $1::date - 1, 4200, 'paid', 'tuition')`, [TODAY]);
   const dropped = async () => { throw new TypeError('network down'); };
@@ -397,7 +397,7 @@ test('a daily tuition charge with a dropped connection is listed for staff, and 
     await pool.query('delete from billing_charge_ledger');
     await pool.query('delete from imported_billing_schedules where id = $1', [schedule]);
     await pool.query(`update recurring_billing_config set enabled = false, dry_run = true`);
-    await pool.query(`update merchant_accounts set environment = 'sandbox', live_billing_enabled = false, billing_start_on = null where location_id = 'waunakee'`);
+    await pool.query(`update merchant_accounts set environment = 'sandbox', tuition_billing_on = false, billing_start_on = null where location_id = 'waunakee'`);
   }
 });
 
@@ -432,6 +432,30 @@ test('a paused school takes no card payments', async () => {
   const oneOff = await call(lead, 'POST', '/v1/billing/charges', oneOffBody()).catch(err => ({ body: { error: err } }));
   assert.equal((oneOff.body as any).error.code, 'school_paused');
   assert.equal(charges.length, 0);
+});
+
+test('turning monthly tuition off leaves the register open, and only an owner clears a pause', async () => {
+  const CONFIG = '/v1/admin/billing/config';
+  const school = async (who: string, body: Record<string, unknown>) => (await call(who, 'PATCH', CONFIG, { schools: [{ locationId: 'waunakee', ...body }] })).body.schools.find((row: any) => row.locationId === 'waunakee');
+  await pool.query(`update merchant_accounts set tuition_billing_on = true, billing_start_on = $1::date where location_id = 'waunakee'`, [TODAY]);
+  try {
+    const off = await school(owner, { on: false });
+    assert.deepEqual([off.on, off.paused], [false, false]);
+    assert.equal((await attempt(sale())).body.charged, true, 'the register does not look at the tuition switch');
+    const paused = await school(owner, { paused: true });
+    assert.deepEqual([paused.on, paused.paused], [false, true]);
+    await assert.rejects(attempt(sale()), refused('school_paused'));
+    assert.equal((await call(lead, 'PATCH', CONFIG, { schools: [{ locationId: 'waunakee', paused: false }] })).status, 403);
+    assert.equal((await call(lead, 'POST', '/v1/billing/school-gates', { locationId: 'waunakee', paused: false })).status, 403);
+    await assert.rejects(attempt(sale()), refused('school_paused'));
+    const again = await school(owner, { paused: false });
+    assert.deepEqual([again.on, again.paused], [false, false], 'starting payments again does not turn tuition on');
+    assert.equal((await attempt(sale())).body.charged, true);
+    const audited = (await pool.query(`select detail->>'paused' as paused from audit_log where action = 'billing_school_changed' and detail ? 'paused' order by at`)).rows;
+    assert.deepEqual(audited.map(row => row.paused), ['true', 'false']);
+  } finally {
+    await pool.query(`update merchant_accounts set tuition_billing_on = false, billing_start_on = null where location_id = 'waunakee'`);
+  }
 });
 
 // ---- One-off charges -------------------------------------------------------

@@ -13,6 +13,7 @@ import { importPaymentCrosswalk, storeVaultedProfile } from '../src/payment-link
 import { retryGatewayDeletes } from '../src/payment-method-service.ts';
 import { resolveSavedMethod } from '../src/pos-method.ts';
 import { runDailyRecurringBilling } from '../src/daily-recurring-billing.ts';
+import { assertFamilyProfile } from '../src/conversion-enroll.ts';
 import { cardsOnFile } from '../src/member-billing.ts';
 import { importCimLinks } from '../src/import-job.ts';
 import { lookupParentByEmail } from '../src/parent-identity.ts';
@@ -37,7 +38,7 @@ before(async () => {
   pool = new pg.Pool({ connectionString: `postgres://crm:crm@127.0.0.1:5432/${NAME}` });
   await migrate(pool);
   await migrate(pool);
-  await pool.query(`update merchant_accounts set environment = 'live', live_billing_enabled = true, billing_paused = false, billing_start_on = '2026-11-01' where location_id = 'waunakee'`);
+  await pool.query(`update merchant_accounts set environment = 'live', tuition_billing_on = true, billing_paused = false, billing_start_on = '2026-11-01' where location_id = 'waunakee'`);
 });
 after(async () => { await pool?.end(); });
 
@@ -297,6 +298,14 @@ test('one default for every reader; choosing a shared card leaves the owner alon
   assert.deepEqual(list.map((m: any) => [m.id, m.isDefault]), [[hers, true], [his, false]]);
   assert.equal((await resolveSavedMethod(pool, staff, { memberId: cousin.member, locationId: 'waunakee', paymentMethodId: 'default', on: '2026-12-24' })).paymentProfileId, (await row(hers)).payment_profile_id);
   assert.equal((await row(hers)).is_default, true, 'still the owner’s default');
+  // The family's own page marks one card, the shared one, with the card details to tell them apart.
+  await pool.query(`update payment_profiles set brand = 'Amex' where id = $1`, [hers]);
+  assert.deepEqual((await cardsOnFile(pool as never, { actor: await parent(cousin.email) })).map(card => [card.brand, card.isDefault]), [['Amex', true], ['Visa', false]]);
+  // A card taken off can not be put on a new membership either.
+  const old = await save(cousin);
+  await assertFamilyProfile(pool as never, old, cousin.id, 'waunakee');
+  await desk('POST', `${old}/remove`, cousin);
+  await assert.rejects(() => assertFamilyProfile(pool as never, old, cousin.id, 'waunakee'), code('bad_payment_profile'));
   await desk('POST', `${his}/default`, cousin);
   assert.deepEqual((await desk('GET', '', cousin)).methods.map((m: any) => [m.id, m.isDefault]), [[his, true], [hers, false]]);
   assert.equal((await row(hers)).is_default, true);

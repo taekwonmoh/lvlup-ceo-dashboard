@@ -95,7 +95,7 @@ test('booking needs a card only once this CRM bills tuition at that school, and 
     query: async (sql: string) => {
       if (sql.includes('recurring_billing_config')) return { rows: config ? [config] : [], rowCount: config ? 1 : 0 };
       if (sql.includes('merchant_accounts')) {
-        return { rows: [{ location_id: 'waunakee', environment: 'live', live_billing_enabled: true, billing_paused: false, start_on: '2026-01-01', ...account }], rowCount: 1 };
+        return { rows: [{ location_id: 'waunakee', environment: 'live', tuition_billing_on: true, billing_paused: false, start_on: '2026-01-01', ...account }], rowCount: 1 };
       }
       return { rows: [{ booking: null, saved: booking && { ...savedBookingOf(schoolBookingDefaults('waunakee')), ...booking } }], rowCount: 1 };
     },
@@ -109,7 +109,7 @@ test('booking needs a card only once this CRM bills tuition at that school, and 
   // Daily billing is on, but GymDesk still charges this school.
   assert.equal(await cardRequiredToBook(db(live, null, { start_on: null }), LIVE_ENV, 'waunakee'), false);
   assert.equal(await cardRequiredToBook(db(live, null, { start_on: '2099-01-01' }), LIVE_ENV, 'waunakee'), false);
-  assert.equal(await cardRequiredToBook(db(live, null, { live_billing_enabled: false }), LIVE_ENV, 'waunakee'), false);
+  assert.equal(await cardRequiredToBook(db(live, null, { tuition_billing_on: false }), LIVE_ENV, 'waunakee'), false);
   assert.equal(await cardRequiredToBook(db(live, null), LIVE_ENV, 'verona'), false);
   assert.equal(await cardRequiredToBook(db(live, null), {}, 'waunakee'), false);
 });

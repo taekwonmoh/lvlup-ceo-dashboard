@@ -283,6 +283,7 @@ export async function setSchoolBillingPaused(
   if (typeof body.paused !== 'boolean') {
     throw new CrmError(400, 'bad_paused', 'paused must be true or false.');
   }
+  if (!body.paused && actor.role !== 'admin') throw new CrmError(403, 'forbidden', 'Only an owner can start payments again.');
   const accountId = merchantAccountKey(locationId);
   const saved = await pool.query(
     `insert into merchant_accounts (location_id, label, environment, live_billing_enabled, billing_paused)

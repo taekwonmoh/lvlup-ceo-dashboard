@@ -13,10 +13,10 @@
 import { CrmError } from './errors.ts';
 import type { Sql } from './query.ts';
 import { rethrowDb } from './query.ts';
-import { assertStaff, type Actor } from './auth.ts';
+import { assertFinance, assertStaff, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
-import { assertSettingsAccess } from './staff-access.ts';
+import { assertSettingsAccess, canEditSettings } from './staff-access.ts';
 
 export type HouseholdDiscountsEnv = { HOUSEHOLD_DISCOUNTS_ENABLED?: string };
 
@@ -141,7 +141,9 @@ export async function handleHouseholdDiscounts(input: {
     return { status: 200, body: { rules, enabled, persisted: rules.length > 0, charged: false as const } };
   }
 
-  // PUT — replace the rule set.
+  // PUT — replace the rule set. Who may do it is checked first, the same as every other setting.
+  if (!canEditSettings(input.actor)) throw new CrmError(403, 'forbidden', 'Settings access required.');
+  assertFinance(input.actor);
   if (findCardPayload(input.body as unknown)) {
     throw new CrmError(400, 'card_not_allowed', 'Discount rules store no payment data.');
   }

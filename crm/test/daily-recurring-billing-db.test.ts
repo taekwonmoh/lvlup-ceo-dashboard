@@ -62,9 +62,9 @@ test('nothing is charged while a switch is off, and the dry run only saves its l
   }
   await w.pool.query(`update recurring_billing_config set dry_run = false`);
   assert.equal((await w.run({}, {}, { BILLING_CHARGES_ENABLED: '0' })).mode, 'dry_run');
-  await w.pool.query(`update merchant_accounts set live_billing_enabled = false`);
+  await w.pool.query(`update merchant_accounts set tuition_billing_on = false`);
   assert.deepEqual(reasons(await w.run(), kid.schedule), [['skipped', 'school_billing_off']]);
-  await w.pool.query(`update merchant_accounts set live_billing_enabled = true, billing_paused = true`);
+  await w.pool.query(`update merchant_accounts set tuition_billing_on = true, billing_paused = true`);
   assert.deepEqual(reasons(await w.run(), kid.schedule), [['skipped', 'school_paused']]);
   await w.pool.query(`update merchant_accounts set billing_paused = false, billing_start_on = null`);
   assert.deepEqual(reasons(await w.run(), kid.schedule), [['skipped', 'no_start_date']]);

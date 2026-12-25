@@ -358,7 +358,7 @@ test('a bill declined at the old school is charged there after a move', async ()
 
 test('the settings page can turn a school on, says no to fields it does not know, and keeps an old start date', async () => {
   const path = '/v1/admin/billing/config';
-  const verona = async () => w.one(`select live_billing_enabled as on, billing_start_on::text as start from merchant_accounts where location_id = 'verona'`);
+  const verona = async () => w.one(`select tuition_billing_on as on, billing_start_on::text as start from merchant_accounts where location_id = 'verona'`);
   await refuses(staffCall('PATCH', path, { schools: [{ locationId: 'verona', on: true }], confirm: true }), 'start_date_required');
   await refuses(staffCall('PATCH', path, { schools: [{ locationId: 'verona', on: true, startOn: '2027-01-12' }] }), 'confirm_required');
   await refuses(staffCall('PATCH', path, { schools: [{ locationId: 'verona', enabled: true }] }), 'bad_config');

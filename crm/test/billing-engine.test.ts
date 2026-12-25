@@ -162,7 +162,7 @@ test('a $249 card and a $249 bank charge use the Waunakee percents, and a declin
   assert.match(migration, /NOT YET CONFIRMED/);
   assert.match(migration, /card_fee_bps = 290/);
   assert.match(migration, /ach_fee_bps = 80/);
-  assert.equal(/live_billing_enabled\s*=\s*true/i.test(migration), false);
+  assert.equal(/(live_billing_enabled|tuition_billing_on)\s*=\s*true/i.test(migration), false);
 
   const { fetchImpl, calls } = mockFetch(DECLINED);
   const store = memoryClaimStore();
