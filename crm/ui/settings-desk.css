@@ -71,3 +71,14 @@
   .set-desk .set-list li > .big:only-of-type { justify-self: start; }
   .set-desk .set-bar .big { flex: 1 1 auto; }
 }
+/* Memberships: each membership is a card, with its ways to pay side by side. */
+.mem-desk { grid-template-columns: minmax(0, 1fr); }
+.mem-desk .set-body { max-width: 960px; }
+.mem-desk .mem-lede { margin: 0 0 12px; }
+.mem-desk .mem-group h3 { margin: 0; }
+.mem-desk .mem-ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin: 12px 0 0; padding: 0; list-style: none; }
+.mem-desk .mem-way { display: grid; align-content: start; gap: 2px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; }
+.mem-desk .mem-price { font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+.mem-desk .mem-meta { color: var(--muted); font-size: .85rem; }
+.mem-desk .mem-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.mem-desk .mem-acts .big { width: auto; min-height: 44px; margin: 0; }

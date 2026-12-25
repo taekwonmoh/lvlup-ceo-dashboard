@@ -86,9 +86,9 @@ function makeMock(seed: { memberships?: Row[]; plans?: Row[]; holds?: Row[]; fre
       return { rows: [{ id: m.id, location_id: m.location_id, plan_id: m.plan_id, status: m.status, program: plan ? plan.program : null }], rowCount: 1 };
     }
     // loadTargetPlan
-    if (q.includes('from plans where id = $1 and active = true')) {
+    if (q.includes('from plans p where id = $1 and (active = true')) {
       const p = plans.find(x => x.id === params[0] && x.active !== false);
-      return { rows: p ? [{ id: p.id, location_id: p.location_id, name: p.name, program: p.program, amount_cents: p.amount_cents, membership_frequency: p.membership_frequency ?? null, tier: p.tier ?? null }] : [], rowCount: p ? 1 : 0 };
+      return { rows: p ? [{ id: p.id, location_id: p.location_id, name: p.name, program: p.program, amount_cents: p.amount_cents, membership_frequency: p.membership_frequency ?? null, tier: p.tier ?? null, listed: true }] : [], rowCount: p ? 1 : 0 };
     }
     // listFreezeRows
     if (q.includes('from membership_freezes') && q.includes('where membership_id = $1')) {

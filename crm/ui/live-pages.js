@@ -3,7 +3,7 @@
  * The preview studio shows every page. */
 (function (root) {
   var READY = {
-    tab: ['today', 'radar', 'schedule', 'people', 'events', 'private-lessons', 'inbox', 'pos', 'floor', 'money', 'waivers'],
+    tab: ['today', 'radar', 'schedule', 'people', 'events', 'private-lessons', 'inbox', 'pos', 'floor', 'money', 'waivers', 'memberships'],
     people: ['members', 'leads', 'pipeline', 'audience', 'ads', 'map', 'funnel', 'belttest', 'settings'],
     floor: ['door', 'dunning', 'rescue'],
     inbox: ['history', 'family', 'compose'],

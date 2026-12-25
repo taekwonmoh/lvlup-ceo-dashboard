@@ -587,7 +587,7 @@ function pickMethod(profiles: SavedProfile[], row: ScheduleRow, on: string): { m
   };
 }
 
-function feeCentsFor(tuitionCents: number, method: PayMethod, fee: FeeConfig): number {
+export function feeCentsFor(tuitionCents: number, method: PayMethod, fee: FeeConfig): number {
   return processingFeeCents({
     amountCents: tuitionCents,
     method: method === 'bank' ? 'ach' : 'card',

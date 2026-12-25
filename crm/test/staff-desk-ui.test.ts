@@ -214,6 +214,16 @@ test('hold and cancel ask first, and nothing changes until the form is complete'
   }
 });
 
+test('making a lead a member opens the enrollment form for that lead, and saves nothing by itself', async () => {
+  const page = await desk('#leads');
+  const opened: unknown[][] = [];
+  Object.assign(page.context, { CrmEnrollLive: { open: (_: unknown, school: string, lead: string) => opened.push([school, lead]) } });
+  await page.click('pipe-transition', { 'data-tx': 'convert', 'data-id': 'l1' });
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0][1], 'l1');
+  assert.equal(page.sent.length, 0);
+});
+
 test('a stage change the server refused is not reported as done', async () => {
   const page = await desk('#leads', call => call.path === '/v1/members/pipeline/book-trial' ? refuse(503, 'pipeline_write_disabled') : undefined);
   await page.click('pipe-transition', { 'data-tx': 'book-trial', 'data-id': 'l1' });

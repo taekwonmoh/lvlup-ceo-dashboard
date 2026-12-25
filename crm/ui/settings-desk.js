@@ -55,17 +55,18 @@
       { key: 'reviewLink', label: 'Google review link', kind: 'text', blank: true, help: 'Used when a review request goes out. Leave blank to have none.' },
     ],
   };
+  /** What History calls each change to a membership. They are changed on the Memberships page. */
   var PLAN_FIELDS = [
     { key: 'name', label: 'Name', kind: 'text' },
     { key: 'priceCents', label: 'Price', kind: 'decimal', scale: 100, unit: '$' },
-    { key: 'active', label: 'For sale to new members', kind: 'switch' },
+    { key: 'active', label: 'Can still be used for a new member', kind: 'switch' },
+    { key: 'publicSale', label: 'On the website', kind: 'switch' },
+    { key: 'offered', label: 'For sale', kind: 'switch' },
   ];
-  var PROGRAMS = [['taekwondo', 'Taekwondo'], ['mini_tigers', 'Mini Tigers'], ['tigers', 'Tigers'], ['leadership', 'ADP'], ['goninja', 'Go Ninja']];
-  var INTERVALS = { monthly: 'a month', every_4_weeks: 'every 4 weeks', weekly: 'a week', every_2_weeks: 'every 2 weeks', every_6_months: 'every 6 months', yearly: 'a year', prepaid_term: 'prepaid' };
   var SPANS = [['1', 'minutes'], ['60', 'hours'], ['1440', 'days']];
 
   function state(ui) {
-    if (!ui.settingsDesk) ui.settingsDesk = { page: 'info', schools: {}, staff: null, busy: false, plan: null, login: null };
+    if (!ui.settingsDesk) ui.settingsDesk = { page: 'info', schools: {}, staff: null, busy: false, login: null };
     return ui.settingsDesk;
   }
 
@@ -183,7 +184,7 @@
     var id = 'set-' + opts.form + '-' + field.key;
     var value = current(field, values, draft);
     var off = opts.locked && opts.locked.indexOf(field.key) >= 0 ? ' disabled' : '';
-    var data = ' data-act="set-field" data-form="' + opts.form + '" data-key="' + field.key + '"' + off;
+    var data = ' data-act="' + (opts.act || 'set-field') + '" data-form="' + opts.form + '" data-key="' + field.key + '"' + off;
     var help = (field.help ? '<span class="set-help">' + esc(field.help) + '</span>' : '') +
       (opts.notes && opts.notes[field.key] ? '<span class="set-note">' + esc(opts.notes[field.key]) + '</span>' : '');
     if (field.kind === 'switch') {
@@ -275,7 +276,7 @@
     }).join('');
     var dirty = changesOf(FIELDS[page], section.values, draft).any;
     return intro + '<div class="card set-card">' + rows + after + '</div>' +
-      saveBar(page, dirty, state(ctx.ui).busy, ctx.esc(sc.problems[page] || '')) + (page === 'memberships' ? plansHtml(ctx, sc) : '');
+      saveBar(page, dirty, state(ctx.ui).busy, ctx.esc(sc.problems[page] || '')) + (page === 'memberships' ? link('What this school sells, and every price, is on the Memberships page.', '#memberships', 'Open memberships') : '');
   }
 
   function connected(status, id) { return status.connections.some(function (row) { return row.id === id && row.connected; }); }
@@ -286,50 +287,6 @@
       '<dt>Monthly billing at this school</dt><dd>' + MONTHLY[status.monthlyBilling] + '</dd></dl>' +
       '<p class="set-help">Monthly billing, retry days, and the pause are in <a href="#billing-run">Billing run</a>.</p></div>';
   }
-
-  /* ---- memberships for sale ---- */
-
-  function planForm(ctx, plan) {
-    var esc = ctx.esc;
-    var st = state(ctx.ui);
-    var isNew = !plan.id;
-    var pick = function (key, label, options) {
-      return '<div class="set-row"><label for="set-plan-' + key + '">' + label + '</label><select id="set-plan-' + key + '" data-act="set-field" data-form="plan" data-key="' + key + '">' + options.map(function (row) {
-        return '<option value="' + row[0] + '"' + (st.plan.draft[key] === row[0] ? ' selected' : '') + '>' + esc(row[1]) + '</option>';
-      }).join('') + '</select></div>';
-    };
-    return '<div class="card set-card"><h3>' + (isNew ? 'New membership' : 'Change ' + esc(plan.name)) + '</h3>' +
-      (isNew ? pick('program', 'Program', PROGRAMS) + pick('interval', 'Bills', [['monthly', 'Every month'], ['every_4_weeks', 'Every 4 weeks']]) : '') +
-      PLAN_FIELDS.map(function (field) { return fieldHtml(ctx, field, plan, st.plan.draft, { form: 'plan' }); }).join('') +
-      (isNew ? '' : '<p class="set-help">A new name or price is for people who join from now on.' +
-        (plan.members ? ' The ' + plan.members + ' on it now keep what they have.' : '') + '</p>') +
-      '<p class="set-problem" id="set-problem" role="alert">' + esc(st.plan.problem || '') + '</p>' +
-      '<div class="set-bar"><button type="button" class="big" data-act="set-plan-close">Cancel</button><button type="button" class="big primary" data-act="set-plan-save"' + (st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Saving…' : 'Save') + '</button></div></div>';
-  }
-
-  function plansHtml(ctx, sc) {
-    var esc = ctx.esc;
-    var st = state(ctx.ui);
-    var can = sc.body.can.money;
-    var plans = sc.body.plans;
-    if (st.plan && st.plan.school === sc.id) {
-      var plan = st.plan.id ? plans.filter(function (row) { return row.id === st.plan.id; })[0] : NEW_PLAN;
-      if (plan) return '<h2>Memberships for sale</h2>' + planForm(ctx, plan);
-    }
-    var list = function (rows) {
-      return rows.map(function (row) {
-        return '<li><span><strong>' + esc(row.name) + '</strong><span class="set-help">' + esc([row.programName, row.members === 1 ? '1 member' : row.members + ' members'].join(' · ')) + '</span></span>' +
-          '<span class="set-price">' + money(row.priceCents) + ' ' + esc(INTERVALS[row.interval] || '') + '</span>' +
-          (can ? '<button type="button" class="big" data-act="set-plan-edit" data-id="' + esc(row.id) + '" aria-label="Change ' + esc(row.name) + '">Change</button>' : '') + '</li>';
-      }).join('');
-    };
-    var live = plans.filter(function (row) { return row.active; });
-    var old = plans.filter(function (row) { return !row.active; });
-    return '<div class="set-head"><h2>Memberships for sale</h2>' + (can ? '<button type="button" class="big" data-act="set-plan-edit">Add a membership</button>' : '') + '</div>' +
-      '<div class="card set-card">' + (live.length ? '<ul class="set-list">' + list(live) + '</ul>' : '<p>Nothing is for sale at this school yet.</p>') + '</div>' +
-      (old.length ? '<details class="set-more"><summary>Not for sale (' + old.length + ')</summary><div class="card set-card"><ul class="set-list">' + list(old) + '</ul></div></details>' : '');
-  }
-  var NEW_PLAN = { name: '', priceCents: null, active: true, members: 0 };
 
   /* ---- staff access ---- */
 
@@ -490,7 +447,6 @@
   function go(ctx, id) {
     var st = state(ctx.ui);
     st.page = id;
-    st.plan = null;
     st.login = null;
     if (id === 'staff' && !st.busy) st.staff = null;
     var sc = schoolState(ctx);
@@ -529,34 +485,6 @@
       }, function (text) {
         sc.problems[form] = text;
         // Somebody else saved first, or no answer came. Show what the server has now and keep what was typed.
-        if (res.status === 409 || res.offline) load(ctx, sc);
-      });
-    });
-  }
-
-  function savePlan(ctx) {
-    var st = state(ctx.ui);
-    var sc = schoolState(ctx);
-    if (st.busy || !st.plan || !sc) return;
-    var plan = st.plan.id ? sc.body.plans.filter(function (row) { return row.id === st.plan.id; })[0] : NEW_PLAN;
-    var out = changesOf(PLAN_FIELDS, plan, st.plan.draft);
-    if (!st.plan.id && !out.error && (!out.changes.name || out.changes.priceCents == null)) out.error = 'A membership needs a name and a price.';
-    if (out.error) { st.plan.problem = out.error; redraw(ctx); return; }
-    if (!st.plan.id) { out.changes.program = st.plan.draft.program; out.changes.interval = st.plan.draft.interval; }
-    else if (!Object.keys(out.changes).length) { st.plan = null; redraw(ctx); return; }
-    st.busy = true;
-    st.plan.problem = '';
-    redraw(ctx);
-    ctx.api('/v1/settings/' + sc.id + '/plans' + (st.plan.id ? '/' + st.plan.id : ''), {
-      method: st.plan.id ? 'PATCH' : 'POST', body: { version: plan.version, changes: out.changes },
-    }).then(function (res) {
-      finish(ctx, res, function (saved) {
-        st.plan = null;
-        sc.history = null;
-        load(ctx, sc);
-        ctx.toast('ok', saved.plan.name + ' saved.' + (saved.keptMembers ? ' ' + saved.keptMembers + ' on the old one keep it.' : ''));
-      }, function (text) {
-        if (st.plan) st.plan.problem = text;
         if (res.status === 409 || res.offline) load(ctx, sc);
       });
     });
@@ -636,12 +564,6 @@
     else if (act === 'set-staff-retry') { st.staff = null; ctx.render(); }
     else if (act === 'set-save') save(ctx, el.getAttribute('data-form'));
     else if (act === 'set-undo') { delete sc.drafts[el.getAttribute('data-form')]; sc.problems = {}; redraw(ctx); }
-    else if (act === 'set-plan-edit') {
-      st.plan = { school: sc.id, id: id, draft: id ? {} : { program: sc.id.indexOf('goninja') === 0 ? 'goninja' : 'taekwondo', interval: 'monthly', name: '', priceCents: '' } };
-      redraw(ctx);
-    }
-    else if (act === 'set-plan-close') { st.plan = null; redraw(ctx); }
-    else if (act === 'set-plan-save') savePlan(ctx);
     else if (act === 'set-login-edit') { editLogin(ctx, id); redraw(ctx); }
     else if (act === 'set-login-close') { st.login = null; redraw(ctx); }
     else if (act === 'set-login-save') saveLogin(ctx);
@@ -668,14 +590,14 @@
     if (act === 'set-field') {
       var form = el.getAttribute('data-form');
       var sc = schoolState(ctx);
-      var draft = form === 'plan' ? st.plan.draft : (sc.drafts[form] = sc.drafts[form] || {});
+      var draft = sc.drafts[form] = sc.drafts[form] || {};
       var part = el.getAttribute('data-part');
       if (part) {
         var field = FIELDS[form].filter(function (row) { return row.key === key; })[0];
         draft[key] = Object.assign({}, current(field, sc.body.sections[form].values, draft));
         draft[key][part] = value;
       } else draft[key] = value;
-      if (form !== 'plan' && !redrawNow) paint(form, sc, draft);
+      if (!redrawNow) paint(form, sc, draft);
     } else if (act === 'set-login') {
       st.login[key] = value;
       st.login.touched[key] = true;
@@ -700,5 +622,5 @@
     if (example) example.innerHTML = exampleHtml(values, draft);
   }
 
-  root.CrmSettingsDesk = { page: page, handle: handle, change: change, open: open };
+  root.CrmSettingsDesk = { page: page, handle: handle, change: change, open: open, kit: { fieldHtml: fieldHtml, changesOf: changesOf, problem: problem } };
 })(typeof window !== 'undefined' ? window : globalThis);

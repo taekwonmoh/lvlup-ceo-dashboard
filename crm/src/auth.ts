@@ -82,6 +82,11 @@ export function assertAdmin(actor: Actor) {
   if (actor.role !== 'admin') throw new CrmError(403, 'forbidden', 'Only an admin can do that.');
 }
 
+/** The same right as assertFinance, as a question. */
+export function canSeeMoney(actor: Actor): boolean {
+  return actor.access ? actor.access.revenue === true : actor.role === 'admin' || actor.canFinance;
+}
+
 export function assertFinance(actor: Actor) {
   assertStaff(actor);
   if (actor.access) {

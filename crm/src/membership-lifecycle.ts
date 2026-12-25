@@ -59,6 +59,7 @@ import {
   type BillingMode,
   type HoldPreview,
 } from './hold-proration.ts';
+import { assertMaySell, ON_THE_LIST } from './plan-offers.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertHoldLimits } from './school-settings-read.ts';
 
@@ -228,22 +229,27 @@ type PlanRow = {
   amount_cents: number | string;
   membership_frequency: string | null;
   tier: string | null;
+  listed?: boolean;
 };
 
-/** Load an active plan for a transfer target and confirm it belongs to the target school. */
-async function loadTargetPlan(pool: SqlPool, planId: string, locationId: string): Promise<PlanRow> {
+/**
+ * Load the plan someone moves to and confirm it belongs to the target school. Their own plan is
+ * always allowed, so a new agreed price can be set on an old plan the school no longer sells.
+ */
+async function loadTargetPlan(pool: SqlPool, actor: Actor, planId: string, locationId: string, fromPlanId: string): Promise<PlanRow> {
   const id = assertUuid(planId);
   const r = await pool.query(
     `select id, location_id, name, program::text as program, amount_cents,
-            membership_frequency, tier
-     from plans where id = $1 and active = true`,
-    [id],
+            membership_frequency, tier, ${ON_THE_LIST} as listed
+     from plans p where id = $1 and (active = true or id::text = $2)`,
+    [id, fromPlanId],
   );
   if (!r.rowCount) throw new CrmError(404, 'bad_plan', 'That plan is not available.');
   const plan = r.rows[0] as PlanRow;
   if (String(plan.location_id) !== locationId) {
     throw new CrmError(400, 'bad_plan', 'That plan is for a different school.');
   }
+  if (String(plan.id) !== fromPlanId) assertMaySell(actor, plan);
   return plan;
 }
 
@@ -1378,7 +1384,7 @@ export async function transferMembership(
     throw new CrmError(400, 'bad_plan', 'A transfer needs a target plan (toPlanId).');
   }
 
-  const plan = await loadTargetPlan(pool, toPlanRaw, toLocationId);
+  const plan = await loadTargetPlan(pool, actor, toPlanRaw, toLocationId, String(membership.plan_id));
   if (toProgramRaw && toProgramRaw !== String(plan.program)) {
     throw new CrmError(400, 'bad_program', 'toProgram does not match the target plan.');
   }

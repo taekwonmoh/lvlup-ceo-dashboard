@@ -57,7 +57,7 @@
  *   - `payment_profile_id` references an EXISTING vaulted CIM payment profile row by
  *     id. No card number is ever accepted here (defensive `findCardPayload` guard).
  */
-import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, canSeeMoney, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { ensureBillingSchedule } from './billing-schedule.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -66,6 +66,7 @@ import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { insertConvertedMember, type ConvertibleLead } from './members-pipeline.ts';
 import { merchantAccountFor } from './billing.ts';
+import { assertMaySell, inGroups, ON_THE_LIST, TUITION_INTERVALS } from './plan-offers.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 // ===========================================================================
@@ -137,10 +138,14 @@ type PlanRow = {
   amount_cents: number | string;
   interval: string;
   brand: string | null;
+  /** Marked for sale (plan-offers.ts). Those sell at the price shown, with no 12-month deal. */
+  offered?: boolean;
+  /** Staff see it without asking for old prices. */
+  listed?: boolean;
 };
 
 /** A recurring tuition interval (a plan a student is billed on). */
-const RECURRING_INTERVALS = new Set(['every_4_weeks', 'monthly']);
+const RECURRING_INTERVALS = new Set(TUITION_INTERVALS);
 /** A one-time / per-season interval (a team add-on, not recurring tuition). */
 const ONE_TIME_INTERVALS = new Set(['prepaid_term']);
 
@@ -200,11 +205,17 @@ const PROGRAM_LABEL: Record<string, string> = {
   goninja: 'Go Ninja',
 };
 
+/** The 12-month deal is only for old prices billed by the month. The owner's price sheet has no such option. */
+export function hasTwelveMonthTerm(plan: { interval: string; offered?: boolean }): boolean {
+  return plan.offered !== true && plan.interval !== 'every_6_months';
+}
+
 function planView(row: PlanRow) {
   const monthlyCents = Number(row.amount_cents);
   const frequency = frequencyOf(String(row.name));
   const tier = tierOf(String(row.name));
   const tierEligible = specialtyAccess(frequency);
+  const twelveMonths = hasTwelveMonthTerm(row);
   return {
     planId: String(row.id),
     locationId: String(row.location_id),
@@ -219,12 +230,16 @@ function planView(row: PlanRow) {
     monthlyCents,
     amountCents: monthlyCents,
     // The 12-month-prepaid lump (−15%) and what it saves, so the picker can show both.
-    prepaid12moCents: prepaidTwelveMonthCents(monthlyCents),
-    prepaid12moSavingsCents: monthlyCents * 12 - prepaidTwelveMonthCents(monthlyCents),
+    prepaid12moCents: twelveMonths ? prepaidTwelveMonthCents(monthlyCents) : null,
+    prepaid12moSavingsCents: twelveMonths ? monthlyCents * 12 - prepaidTwelveMonthCents(monthlyCents) : null,
+    offered: row.offered === true,
     interval: String(row.interval),
     brand: row.brand ? String(row.brand) : null,
   };
 }
+
+/** The plans (alias `p`) a visitor to the website may see and pick. */
+export const PUBLIC_PLAN = `p.active and p.public_sale and not p.grandfathered and p.amount_cents > 0`;
 
 /**
  * listPlans — the plan options a converting trial can choose. Returns the
@@ -233,7 +248,7 @@ function planView(row: PlanRow) {
  */
 export async function listPlans(
   pool: SqlPool,
-  opts: { brand?: string; locationId?: string },
+  opts: { brand?: string; locationId?: string; publicOnly?: boolean; actor?: Actor; oldPrices?: boolean },
 ): Promise<DispatchResult> {
   const brand = String(opts.brand || '').trim().toLowerCase();
   if (brand && brand !== 'lvlup' && brand !== 'goninja') {
@@ -245,17 +260,22 @@ export async function listPlans(
   }
 
   const r = await pool.query(
-    `select p.id, p.location_id, p.name, p.program, p.amount_cents, p.interval, l.brand
+    `select p.id, p.location_id, p.name, p.program, p.amount_cents, p.interval, l.brand, p.offered, ${ON_THE_LIST} as listed
      from plans p
      join locations l on l.id = p.location_id
      where p.active = true
        and ($1::text is null or l.brand::text = $1::text)
-       and ($2::text is null or p.location_id = $2::text)
+       and ($2::text is null or p.location_id = $2::text)${opts.publicOnly ? ` and ${PUBLIC_PLAN}` : ''}
      order by l.brand, p.program, p.amount_cents, p.name`,
     [brand || null, locationId || null],
   );
   const rows = r.rows as PlanRow[];
-  const plans = rows.filter(row => RECURRING_INTERVALS.has(String(row.interval))).map(planView);
+  const tuition = rows.filter(row => RECURRING_INTERVALS.has(String(row.interval)));
+  const listed = tuition.filter(row => opts.publicOnly || row.listed !== false);
+  const plans = inGroups(listed.map(planView));
+  const old = inGroups(tuition.filter(row => !listed.includes(row)).map(planView));
+  // Old prices are for a special case, and only for a login that sees money.
+  const canSeeOld = !opts.publicOnly && !!opts.actor && canSeeMoney(opts.actor) && old.length > 0;
   const teamAddons = rows.filter(row => ONE_TIME_INTERVALS.has(String(row.interval))).map(planView);
 
   return {
@@ -264,11 +284,14 @@ export async function listPlans(
       brand: brand || null,
       locationId: locationId || null,
       plans,
+      canSeeOld,
+      ...(canSeeOld && opts.oldPrices ? { oldPlans: old } : {}),
       teamAddons,
-      // The payment-term choice that applies to any plan.
+      // The payment-term choice. A plan with no prepaid12moCents has only the way it bills.
       terms: [
         { term: 'monthly', label: 'Monthly', discountPct: 0 },
-        { term: 'prepaid_12mo', label: '12-month prepaid', discountPct: PREPAID_12MO_DISCOUNT_BPS / 100 },
+        ...(plans.some(plan => plan.prepaid12moCents != null)
+          ? [{ term: 'prepaid_12mo', label: '12-month prepaid', discountPct: PREPAID_12MO_DISCOUNT_BPS / 100 }] : []),
       ],
       // How the (prepaid) lump could be collected. Only authnet is live today.
       paymentMethods: [
@@ -355,12 +378,12 @@ function assertCanEnrollLead(actor: Actor, mode: EnrollActorMode, selfEmail: str
   }
 }
 
-async function loadPlan(pool: SqlPool, planId: string, locationId: string): Promise<PlanRow> {
+async function loadPlan(pool: SqlPool, planId: string, locationId: string, actor: Actor, publicOnly: boolean): Promise<PlanRow> {
   const id = assertUuid(planId);
   const r = await pool.query(
-    `select p.id, p.location_id, p.name, p.program, p.amount_cents, p.interval, l.brand
+    `select p.id, p.location_id, p.name, p.program, p.amount_cents, p.interval, l.brand, p.offered, ${ON_THE_LIST} as listed
      from plans p join locations l on l.id = p.location_id
-     where p.id = $1 and p.active = true`,
+     where p.id = $1 and p.active = true${publicOnly ? ` and ${PUBLIC_PLAN}` : ''}`,
     [id],
   );
   if (!r.rowCount) throw new CrmError(404, 'bad_plan', 'That plan is not available.');
@@ -371,6 +394,7 @@ async function loadPlan(pool: SqlPool, planId: string, locationId: string): Prom
   if (!RECURRING_INTERVALS.has(String(plan.interval))) {
     throw new CrmError(400, 'bad_plan', 'Choose a recurring tuition plan — a team add-on is not a plan.');
   }
+  if (!publicOnly) assertMaySell(actor, plan);
   return plan;
 }
 
@@ -465,7 +489,7 @@ export async function convertWithPlan(
     throw new CrmError(409, 'bad_transition', `A ${current} lead cannot be enrolled — book a trial first.`);
   }
 
-  const plan = await loadPlan(pool, String(input.planId ?? ''), String(lead.location_id));
+  const plan = await loadPlan(pool, String(input.planId ?? ''), String(lead.location_id), actor, input.mode === 'self_serve');
   const teamAddonIds = await loadTeamAddons(pool, input.teamAddons, String(lead.location_id));
 
   const paymentProfileRef = input.paymentProfileRef == null || input.paymentProfileRef === ''
@@ -483,6 +507,9 @@ export async function convertWithPlan(
   // Payment term + method.
   const term = (String(input.term || 'monthly').trim() as BillingTerm);
   if (!BILLING_TERMS.has(term)) throw new CrmError(400, 'bad_term', 'term must be monthly or prepaid_12mo.');
+  if (term === 'prepaid_12mo' && !hasTwelveMonthTerm(plan)) {
+    throw new CrmError(400, 'bad_term', 'This membership has no 12-month price. Pick one of the ways to pay on the list.');
+  }
   const paymentMethod = (String(input.paymentMethod || 'authnet').trim() as EnrollPaymentMethod);
   if (!PAYMENT_METHODS.has(paymentMethod)) {
     throw new CrmError(400, 'bad_payment_method', 'paymentMethod must be authnet or klarna.');
@@ -624,11 +651,14 @@ export async function handleConversionEnroll(ctx: {
 }): Promise<DispatchResult> {
   if (!ctx.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
 
-  // GET /v1/enroll/plans — any signed-in actor may read the options.
+  // GET /v1/enroll/plans — staff see what is for sale. A family sees what the website shows.
   if (ctx.parts[1] === 'enroll' && ctx.parts[2] === 'plans') {
     return listPlans(ctx.pool, {
       brand: ctx.search.get('brand') || undefined,
       locationId: ctx.search.get('locationId') || ctx.search.get('location') || undefined,
+      publicOnly: ctx.actor.role !== 'staff' && ctx.actor.role !== 'admin',
+      actor: ctx.actor,
+      oldPrices: ctx.search.get('old') === '1',
     });
   }
 

@@ -164,7 +164,6 @@ test('money settings are not shown to a login without them, and fees are locked 
   await desk.go('payments');
   assert.match(desk.html(), /Payment settings are not on your login/);
   await desk.go('memberships');
-  assert.doesNotMatch(desk.html(), /set-plan-edit/);
   const locked = body();
   locked.sections.payments.ownerOnly = ['shopTaxMilli', 'passFee', 'cardBps', 'cardFixedCents', 'bankBps', 'bankFixedCents'];
   const lead = boot('#settings', { load: () => ok(locked) });
@@ -174,19 +173,13 @@ test('money settings are not shown to a login without them, and fees are locked 
   assert.doesNotMatch(lead.html().match(/id="set-payments-receipts"[^>]*>/)![0], /disabled/);
 });
 
-test('a membership price change goes to that one plan and says who keeps the old one', async () => {
-  const desk = boot('#settings', { write: () => ok({ plan: { id: 'p-2', name: 'Standard' }, keptMembers: 3 }) });
+test('Settings keeps the hold and cancel rules and sends prices to the Memberships page', async () => {
+  const desk = boot('#settings');
   await desk.settle();
   await desk.go('memberships');
-  assert.ok(desk.html().includes('Standard &lt;b&gt;'));
-  desk.click('set-plan-edit', { 'data-id': 'p-1' });
-  assert.match(desk.html(), /The 3 on it now keep what they have\./);
-  assert.doesNotMatch(desk.html(), /first class|Classes a month|class limit/i, 'only what billing and booking obey is offered');
-  desk.set('plan', 'priceCents', '189.00');
-  desk.click('set-plan-save');
-  await desk.settle();
-  assert.deepEqual(desk.sent, [{ path: LOC + '/plans/p-1', body: { version: 'v1', changes: { priceCents: 18900 } } }]);
-  assert.match(desk.html(), /3 on the old one keep it\./);
+  assert.match(desk.html(), /id="set-memberships-cancelNoticeDays"/);
+  assert.match(desk.html(), /href="#memberships"/);
+  assert.doesNotMatch(desk.html(), /179\.00/, 'there is one place to change a price');
 });
 
 test('staff access sends only what was touched, and offers only what this login can give', async () => {

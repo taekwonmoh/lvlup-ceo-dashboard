@@ -58,6 +58,7 @@ import {
   assertStaffEnrollsLive,
   chargeGateBlocked,
   conversionBillingEnabled,
+  hasTwelveMonthTerm,
   prepaidTwelveMonthCents,
   PREPAID_12MO_DISCOUNT_BPS,
   type BillingTerm,
@@ -68,6 +69,7 @@ import { chicagoToday } from './dates.ts';
 import { matchHousehold, saveStudent } from './enroll-household.ts';
 import { CrmError } from './errors.ts';
 import { assertNoPhoneText, joinName } from './names.ts';
+import { assertMaySell, ON_THE_LIST, TUITION_INTERVALS } from './plan-offers.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 // ===========================================================================
@@ -80,7 +82,7 @@ export type FamilyEnrollEnv = ConversionEnrollEnv;
 type DispatchResult = { status: number; body: unknown };
 
 /** A recurring tuition interval (a plan a student is billed on). */
-const RECURRING_INTERVALS = new Set(['every_4_weeks', 'monthly']);
+const RECURRING_INTERVALS = new Set(TUITION_INTERVALS);
 /** A one-time / per-season interval (a team add-on, not recurring tuition). */
 const ONE_TIME_INTERVALS = new Set(['prepaid_term']);
 
@@ -178,6 +180,8 @@ type PlanRow = {
   program: string;
   amount_cents: number | string;
   interval: string;
+  offered?: boolean;
+  listed?: boolean;
 };
 
 // ===========================================================================
@@ -225,10 +229,10 @@ function cleanPerson(raw: unknown): { first: string; last: string; birthDate: st
   return { first, last: last || first, birthDate };
 }
 
-async function loadPlan(pool: SqlPool, planId: string): Promise<PlanRow> {
+async function loadPlan(pool: SqlPool, planId: string, actor: Actor): Promise<PlanRow> {
   const id = assertUuid(planId);
   const r = await pool.query(
-    `select p.id, p.location_id, p.name, p.program, p.amount_cents, p.interval
+    `select p.id, p.location_id, p.name, p.program, p.amount_cents, p.interval, p.offered, ${ON_THE_LIST} as listed
      from plans p where p.id = $1 and p.active = true`,
     [id],
   );
@@ -237,6 +241,7 @@ async function loadPlan(pool: SqlPool, planId: string): Promise<PlanRow> {
   if (!RECURRING_INTERVALS.has(String(plan.interval))) {
     throw new CrmError(400, 'bad_plan', 'Choose a recurring tuition plan — a team add-on is not a plan.');
   }
+  assertMaySell(actor, plan);
   return plan;
 }
 
@@ -360,12 +365,15 @@ export async function enrollFamily(
   for (let i = 0; i < members.length; i++) {
     const item = members[i] || ({} as FamilyMemberInput);
     const person = cleanPerson(item.person);
-    const plan = await loadPlan(pool, String(item.planId ?? ''));
+    const plan = await loadPlan(pool, String(item.planId ?? ''), actor);
     if (kind === 'staff' && !canSeeLocation(actor, String(plan.location_id))) {
       throw new CrmError(404, 'not_found', 'Not found.');
     }
     const teamAddonIds = await loadTeamAddons(pool, item.teamAddons, String(plan.location_id));
     const term = cleanTerm(item.term, familyDefaultTerm);
+    if (term === 'prepaid_12mo' && !hasTwelveMonthTerm(plan)) {
+      throw new CrmError(400, 'bad_term', 'This membership has no 12-month price. Pick one of the ways to pay on the list.');
+    }
     cleanPaymentMethod(item.paymentMethod ?? paymentMethod);
 
     const rank = startRank + i;

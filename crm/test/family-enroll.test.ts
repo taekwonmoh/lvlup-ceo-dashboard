@@ -166,10 +166,10 @@ function makeMock(seed: { plans?: Row[]; families?: Row[]; existingCounts?: Reco
 
 function defaultPlans(): Row[] {
   return [
-    { id: PLAN_W, location_id: WAUNAKEE, name: 'Taekwondo', program: 'taekwondo', amount_cents: 16900, interval: 'every_4_weeks', active: true },
-    { id: PLAN_W2, location_id: WAUNAKEE, name: 'Mini Tigers', program: 'mini_tigers', amount_cents: 11900, interval: 'monthly', active: true },
-    { id: PLAN_TEAM, location_id: WAUNAKEE, name: 'Competition Team (Season)', program: 'taekwondo', amount_cents: 20000, interval: 'prepaid_term', active: true },
-    { id: PLAN_GN, location_id: GONINJA, name: 'Go Ninja Monthly', program: 'goninja', amount_cents: 12900, interval: 'monthly', active: true },
+    { id: PLAN_W, location_id: WAUNAKEE, name: 'Taekwondo', program: 'taekwondo', amount_cents: 16900, interval: 'every_4_weeks', active: true, listed: true },
+    { id: PLAN_W2, location_id: WAUNAKEE, name: 'Mini Tigers', program: 'mini_tigers', amount_cents: 11900, interval: 'monthly', active: true, listed: true },
+    { id: PLAN_TEAM, location_id: WAUNAKEE, name: 'Competition Team (Season)', program: 'taekwondo', amount_cents: 20000, interval: 'prepaid_term', active: true, listed: true },
+    { id: PLAN_GN, location_id: GONINJA, name: 'Go Ninja Monthly', program: 'goninja', amount_cents: 12900, interval: 'monthly', active: true, listed: true },
   ];
 }
 

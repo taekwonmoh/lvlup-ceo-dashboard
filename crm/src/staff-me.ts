@@ -8,6 +8,7 @@
 import { assertStaff, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import type { SqlPool } from './query.ts';
+import { canEnroll, platformRoleOf } from './scope.ts';
 
 export type StaffMe = {
   email: string;
@@ -18,6 +19,7 @@ export type StaffMe = {
   homeLocationId: string | null;
   allSchools: boolean;
   canFinance: boolean;
+  canEnroll: boolean;
   access: Actor['access'] | null;
 };
 
@@ -73,6 +75,7 @@ export function staffMeFromActor(actor: Actor, profile: { name: string; homeLoca
     homeLocationId: profile.homeLocationId,
     allSchools,
     canFinance: actor.canFinance === true,
+    canEnroll: canEnroll(platformRoleOf(actor)),
     access: actor.access ?? null,
   };
 }

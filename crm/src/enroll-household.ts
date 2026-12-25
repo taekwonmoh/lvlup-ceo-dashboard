@@ -4,6 +4,8 @@
  * in one transaction. Nothing here charges a card or sends a message.
  *
  *   POST /v1/enroll/household                 enroll one or more students
+ *   POST /v1/enroll/quote                     what the picked memberships will bill, and when
+ *   GET  /v1/enroll/memberships?locationId=   the Memberships page
  *   GET  /v1/enroll/requests?locationId=      website requests waiting for staff
  *   POST /v1/enroll/requests/:id/decline      close a request without enrolling
  *   GET  /v1/enroll/lead/:id                  fill the form from a lead
@@ -11,6 +13,7 @@
 import { adsConversionsEnabled, queueAdStage, type AdsEnv } from './ads-leads.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { schoolsCharging } from './billing-next-run.ts';
+import { feeCentsFor, merchantAccountId } from './billing-plan.ts';
 import { findCardPayload } from './card-guard.ts';
 import type { ChargeEnv } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
@@ -18,15 +21,17 @@ import { startBilling } from './enroll-billing.ts';
 import { CrmError } from './errors.ts';
 import { assertNoPhoneText, joinName, splitName } from './names.ts';
 import { normalizeDeliveryAddress } from './parked-access.ts';
+import { billAfter, payWords, planToSell } from './plan-offers.ts';
+import { loadMerchantFee } from './pos-method.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
-import { platformRoleOf } from './scope.ts';
+import { membershipsView } from './school-settings.ts';
+import { canEnroll, platformRoleOf } from './scope.ts';
 
 export type Guardian = { first: string; last: string; email: string; phone: string };
 export type Student = { first: string; last: string; birthDate: string | null };
 
 type DispatchResult = { status: number; body: unknown };
 
-const ENROLLERS = new Set(['owner', 'school_lead', 'front_desk', 'ops']);
 const DISCOUNTERS = new Set(['owner', 'school_lead', 'ops']);
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -149,7 +154,7 @@ export async function copyLeadWaivers(client: Sql, leadId: string, familyId: str
 function assertEnroller(actor: Actor | null, locationId: string): Actor {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
-  if (!ENROLLERS.has(platformRoleOf(actor))) throw new CrmError(403, 'forbidden', 'The front desk or a school lead enrolls students.');
+  if (!canEnroll(platformRoleOf(actor))) throw new CrmError(403, 'forbidden', 'The front desk or a school lead enrolls students.');
   if (!canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
   return actor;
 }
@@ -184,6 +189,43 @@ function cleanStudent(raw: unknown, today: string): Student & { planId: string }
   return student;
 }
 
+/** The date and discount the desk typed. The quote and the enrollment read them the same way. */
+function cleanTerms(body: Record<string, unknown>, who: Actor, today: string): { firstPaymentOn: string; discount: number } {
+  const firstPaymentOn = text(body.firstPaymentOn) || today;
+  const latest = new Date(Date.parse(today) + 90 * 86400000).toISOString().slice(0, 10);
+  if (!realDay(firstPaymentOn) || firstPaymentOn < today || firstPaymentOn > latest) {
+    throw new CrmError(400, 'bad_first_payment', 'Pick a first payment date from today to 90 days out.');
+  }
+  const discount = body.discountPercent == null || body.discountPercent === '' ? 0 : Number(body.discountPercent);
+  if (!Number.isInteger(discount) || discount < 0 || discount > 100) throw new CrmError(400, 'bad_discount', 'Enter a discount from 0 to 100 percent.');
+  if (discount && !DISCOUNTERS.has(platformRoleOf(who))) throw new CrmError(403, 'forbidden', 'Ask a school lead to give a discount.');
+  return { firstPaymentOn, discount };
+}
+
+const lessDiscount = (cents: number, discount: number) => Math.round(cents * (100 - discount) / 100);
+
+/** What the memberships on the form will bill, and when. Reads only. */
+async function quoteEnrollment(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>): Promise<DispatchResult> {
+  const locationId = text(body.locationId);
+  const who = assertEnroller(actor, locationId);
+  const { firstPaymentOn, discount } = cleanTerms(body, who, chicagoToday());
+  const planIds = Array.isArray(body.planIds) ? body.planIds.map(id => text(id)) : [];
+  if (!planIds.length || planIds.length > 8) throw new CrmError(400, 'bad_plan', 'Pick a membership.');
+  const fee = await loadMerchantFee(pool, merchantAccountId(locationId, null));
+  const lines: Array<{ amountCents: number; cardCents: number; bankCents: number } & Record<string, unknown>> = [];
+  for (const planId of planIds) {
+    const plan = await planToSell(pool, who, planId, locationId);
+    const amountCents = lessDiscount(plan.amount_cents, discount);
+    lines.push({
+      planId: plan.id, planName: plan.name, amountCents, pays: payWords(plan.interval), nextPaymentOn: billAfter(firstPaymentOn, plan.interval),
+      cardCents: amountCents + feeCentsFor(amountCents, 'card', fee), bankCents: amountCents + feeCentsFor(amountCents, 'bank', fee),
+      startsOnFirstClass: plan.start_on_first_checkin === true,
+    });
+  }
+  const sum = (key: 'amountCents' | 'cardCents' | 'bankCents') => lines.reduce((total, line) => total + line[key], 0);
+  return { status: 200, body: { firstPaymentOn, lines, amountCents: sum('amountCents'), cardCents: sum('cardCents'), bankCents: sum('bankCents'), charged: false } };
+}
+
 export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>, env: AdsEnv & ChargeEnv): Promise<DispatchResult> {
   if (findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted here.');
   const locationId = text(body.locationId);
@@ -193,14 +235,7 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
   const rows = Array.isArray(body.students) ? body.students : [];
   if (!rows.length || rows.length > 8) throw new CrmError(400, 'bad_student', 'Add at least one student.');
   const students = rows.map(row => cleanStudent(row, today));
-  const firstPaymentOn = text(body.firstPaymentOn) || today;
-  const latest = new Date(Date.parse(today) + 90 * 86400000).toISOString().slice(0, 10);
-  if (!realDay(firstPaymentOn) || firstPaymentOn < today || firstPaymentOn > latest) {
-    throw new CrmError(400, 'bad_first_payment', 'Pick a first payment date from today to 90 days out.');
-  }
-  const discount = body.discountPercent == null || body.discountPercent === '' ? 0 : Number(body.discountPercent);
-  if (!Number.isInteger(discount) || discount < 0 || discount > 100) throw new CrmError(400, 'bad_discount', 'Enter a discount from 0 to 100 percent.');
-  if (discount && !DISCOUNTERS.has(platformRoleOf(who))) throw new CrmError(403, 'forbidden', 'Ask a school lead to give a discount.');
+  const { firstPaymentOn, discount } = cleanTerms(body, who, today);
   const leadId = body.leadId ? assertUuid(String(body.leadId)) : null;
   const requestId = body.requestId ? assertUuid(String(body.requestId)) : null;
 
@@ -223,12 +258,7 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
       const members = [];
       let billingReady = true;
       for (const student of students) {
-        const plan = (await client.query(
-          `select id, name, amount_cents, start_on_first_checkin from plans
-            where id = $1 and location_id = $2 and active = true and interval in ('monthly', 'every_4_weeks')`,
-          [student.planId, locationId],
-        )).rows[0];
-        if (!plan) throw new CrmError(404, 'bad_plan', 'That membership is not offered at this school.');
+        const plan = await planToSell(client, who, student.planId, locationId);
         const { memberId, enrolledAt } = await saveStudent(client, familyId, locationId, student);
         if (enrolledAt) throw new CrmError(409, 'already_member', `${student.first} already has a membership at ${enrolledAt}. Nothing was saved.`);
         await client.query(
@@ -249,8 +279,10 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
            values ($1, 'member_enrolled', 'member', $2, $3, $4::jsonb)`,
           [who.email, memberId, locationId, JSON.stringify({ membershipId, planId: plan.id, discountPercent: discount, leadId, requestId })],
         );
-        const amountCents = Math.round(Number(plan.amount_cents) * (100 - discount) / 100);
-        members.push({ memberId, membershipId, name: joinName(student.first, student.last), planName: String(plan.name), amountCents });
+        members.push({
+          memberId, membershipId, name: joinName(student.first, student.last), planName: plan.name, amountCents: lessDiscount(plan.amount_cents, discount),
+          pays: payWords(plan.interval), nextPaymentOn: billAfter(firstPaymentOn, plan.interval),
+        });
       }
       if (leadId) {
         const memberId = (members[0] as { memberId: string }).memberId;
@@ -309,7 +341,8 @@ export async function saveEnrollmentRequest(db: Sql, row: {
 
 export function isEnrollHouseholdPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'enroll') return false;
-  if (parts[2] === 'household') return method === 'POST' && parts.length === 3;
+  if (parts[2] === 'household' || parts[2] === 'quote') return method === 'POST' && parts.length === 3;
+  if (parts[2] === 'memberships') return method === 'GET' && parts.length === 3;
   if (parts[2] === 'lead') return method === 'GET' && parts.length === 4;
   if (parts[2] !== 'requests') return false;
   return parts.length === 3 ? method === 'GET' : method === 'POST' && parts[4] === 'decline' && parts.length === 5;
@@ -319,6 +352,11 @@ export async function handleEnrollHousehold(ctx: {
   parts: string[]; search: URLSearchParams; actor: Actor | null; body: Record<string, unknown>; pool: SqlPool; env: AdsEnv & ChargeEnv;
 }): Promise<DispatchResult> {
   if (ctx.parts[2] === 'household') return enrollHousehold(ctx.pool, ctx.actor, ctx.body, ctx.env);
+  if (ctx.parts[2] === 'quote') return quoteEnrollment(ctx.pool, ctx.actor, ctx.body);
+  if (ctx.parts[2] === 'memberships') {
+    const locationId = ctx.search.get('locationId') || '';
+    return membershipsView(ctx.pool, assertEnroller(ctx.actor, locationId), locationId);
+  }
   if (!ctx.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(ctx.actor);
   if (ctx.parts[2] === 'lead') {
@@ -354,7 +392,7 @@ export async function handleEnrollHousehold(ctx: {
   }
   const locationId = ctx.search.get('locationId') || '';
   const actor = ctx.actor;
-  if (!ENROLLERS.has(platformRoleOf(actor))) throw new CrmError(403, 'forbidden', 'The front desk or a school lead enrolls students.');
+  if (!canEnroll(platformRoleOf(actor))) throw new CrmError(403, 'forbidden', 'The front desk or a school lead enrolls students.');
   const rows = (await ctx.pool.query(
     `select r.id, r.location_id, r.plan_id, r.term, case when l.pipeline_status is distinct from 'converted' then r.lead_id end as lead_id, r.guardian_first_name, r.guardian_last_name, r.email, r.phone, r.children,
             p.name as plan_name, to_char(r.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as asked_on

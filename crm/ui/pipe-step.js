@@ -4,7 +4,6 @@
   var HOLD = [['travel', 'Travel'], ['injury', 'Injury'], ['schedule', 'Schedule'], ['financial', 'Cost'], ['other', 'Other']];
   var STEPS = {
     'book-trial': { ask: 'Book a trial', go: 'Book trial', done: 'Trial booked.' },
-    convert: { ask: 'Make this lead a member', go: 'Make a member', done: 'Now a member. Set up their membership and card next.' },
     hold: { ask: 'Put this student on hold', go: 'Put on hold', done: 'On hold.' },
     resume: { ask: 'End the hold today', go: 'End hold', done: 'Off hold. Check their next payment date.' },
     cancel: { ask: 'Cancel this student', go: 'Cancel student', done: 'Canceled. Check that no payment is still scheduled.' },
@@ -54,7 +53,7 @@
   }
 
   function bodyFor(st) {
-    var body = st.tx === 'book-trial' || st.tx === 'convert' ? { leadId: st.id } : { memberId: st.id };
+    var body = st.tx === 'book-trial' ? { leadId: st.id } : { memberId: st.id };
     if (st.tx === 'book-trial') body.trialOn = st.date;
     if (st.tx === 'hold') { body.reason = st.reason; if (st.date) body.resumeOn = st.date; }
     if (st.tx === 'cancel') { body.reason = st.reason.trim(); body.canceledOn = st.date; }

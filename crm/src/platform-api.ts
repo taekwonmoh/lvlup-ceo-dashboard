@@ -1292,7 +1292,7 @@ async function convertLead(client: Db, lead: any, body: Record<string, any> = {}
   const { memberId, enrolledAt } = await saveStudent(client, familyId, lead.location_id, student);
   if (enrolledAt) throw new CrmError(409, 'already_member', `${student.first} already has a membership at ${enrolledAt}.`);
   await client.query(`update members set status = 'trial', prospect_age = coalesce(prospect_age, $2) where id = $1`, [memberId, lead.child_age]);
-  let plan = await client.query(`select id from plans where location_id = $1 and name = 'Trial' limit 1`, [lead.location_id]);
+  let plan = await client.query(`select id from plans where location_id = $1 and name = 'Trial' and not offered limit 1`, [lead.location_id]);
   if (!plan.rowCount) {
     plan = await client.query(
       `insert into plans (location_id, name, program, amount_cents, interval) values ($1, 'Trial', 'taekwondo', 0, 'prepaid_term') returning id`,

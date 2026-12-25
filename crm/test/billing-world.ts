@@ -83,7 +83,7 @@ export async function makeWorld(database: string) {
     async plan(location: string, name: string, cents: number, interval = 'monthly') {
       const found = await world.one(`select id::text as id from plans where location_id = $1 and name = $2 and amount_cents = $3 and interval::text = $4`, [location, name, cents, interval]);
       return (found || await world.one(
-        `insert into plans (location_id, name, program, amount_cents, interval) values ($1, $2, 'taekwondo', $3, $4::plan_interval) returning id::text as id`, [location, name, cents, interval],
+        `insert into plans (location_id, name, program, amount_cents, interval, public_sale) values ($1, $2, 'taekwondo', $3, $4::plan_interval, true) returning id::text as id`, [location, name, cents, interval],
       )).id as string;
     },
     async kid(input: KidInput = {}): Promise<Kid> {

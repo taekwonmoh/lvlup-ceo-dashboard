@@ -2,8 +2,8 @@
  * Public enrollment reads for the join pages.
  *
  * The join page (preview/join.html) lists a school's membership options so a post-trial
- * prospect can pick one and enroll. This exposes the SAME plan catalog the signed-in
- * conversion flow reads (conversion-enroll.listPlans), with no auth, scoped to one school.
+ * prospect can pick one and enroll. No auth, one school, and only the plans an owner marked
+ * for the website in Settings (PUBLIC_PLAN).
  *
  *   GET /v1/public/enroll/plans?school=waunakee → { plans, terms, paymentMethods, ... }
  *
@@ -14,9 +14,10 @@ import { CrmError } from './errors.ts';
 import type { Sql, SqlPool } from './query.ts';
 import { isLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
-import { listPlans, PREPAID_12MO_DISCOUNT_BPS } from './conversion-enroll.ts';
+import { hasTwelveMonthTerm, listPlans, PREPAID_12MO_DISCOUNT_BPS, PUBLIC_PLAN } from './conversion-enroll.ts';
 import { nameParts, saveEnrollmentRequest } from './enroll-household.ts';
 import { normalizeDeliveryAddress } from './parked-access.ts';
+import { payWords } from './plan-offers.ts';
 import { assertRateLimit, assertCaptcha, assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
 
 export type PublicEnrollEnv = PublicGuardEnv & { PUBLIC_ENROLL_ENABLED?: string };
@@ -45,9 +46,8 @@ export async function handlePublicEnrollPlans(input: {
 }): Promise<{ status: number; body: unknown }> {
   const school = String(input.search.get('school') || input.search.get('locationId') || input.search.get('location') || '').trim();
   if (!isLocationId(school)) throw new CrmError(400, 'bad_location', 'Please choose a school.');
-  // Reuse the signed-in conversion catalog read, scoped to this one school. It already
-  // returns only active plans + the term and payment-method options; charged:false below.
-  const result = await listPlans(input.pool, { locationId: school });
+  // The signed-in catalog read, for this one school and only the plans an owner put on the website.
+  const result = await listPlans(input.pool, { locationId: school, publicOnly: true });
   const body = (result.body && typeof result.body === 'object') ? result.body as Record<string, unknown> : {};
   return { status: result.status, body: { ...body, school, charged: false as const } };
 }
@@ -56,14 +56,14 @@ function str(v: unknown, max: number): string {
   return String(v == null ? '' : v).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max);
 }
 
-type PlanRow = { id: string; name: string; program: string; amount_cents: number; interval: string };
+type PlanRow = { id: string; name: string; program: string; amount_cents: number; interval: string; offered?: boolean };
 
 /** Price a chosen plan + term for display. Pure. monthly/every_4_weeks → the recurring rate;
  *  prepaid_12mo → 12 months up front at −15%. The trial credit is shown, never deducted here
  *  (billing is gated). */
 export function enrollQuote(plan: PlanRow, term: string) {
   const monthlyCents = Math.max(0, Number(plan.amount_cents) || 0);
-  const isPrepaid = term === 'prepaid_12mo';
+  const isPrepaid = term === 'prepaid_12mo' && hasTwelveMonthTerm(plan);
   const prepaid12moCents = Math.round(monthlyCents * 12 * (1 - PREPAID_12MO_DISCOUNT_BPS / 10000));
   const dueCents = isPrepaid ? prepaid12moCents : monthlyCents;
   return {
@@ -72,6 +72,7 @@ export function enrollQuote(plan: PlanRow, term: string) {
     program: String(plan.program),
     term: isPrepaid ? 'prepaid_12mo' : 'monthly',
     termLabel: isPrepaid ? '12-month prepaid' : 'Monthly',
+    pays: isPrepaid ? 'for 12 months, paid up front' : payWords(plan.interval),
     monthlyCents,
     dueTodayCents: dueCents,
     prepaid12moCents,
@@ -83,7 +84,7 @@ export function enrollQuote(plan: PlanRow, term: string) {
 
 async function loadActivePlan(pool: Sql, school: string, planId: string): Promise<PlanRow> {
   const row = (await pool.query(
-    `select id, name, program, amount_cents, interval from plans where id = $1 and location_id = $2 and active = true`,
+    `select p.id, p.name, p.program, p.amount_cents, p.interval, p.offered from plans p where p.id::text = $1 and p.location_id = $2 and ${PUBLIC_PLAN}`,
     [planId, school],
   )).rows[0] as PlanRow | undefined;
   if (!row) throw new CrmError(404, 'plan_not_found', 'That membership is not available at this school.');
@@ -113,11 +114,11 @@ export async function handlePublicEnroll(input: {
   if (!isLocationId(school)) throw new CrmError(400, 'bad_location', 'Please choose a school.');
   const planId = str(input.body.planId ?? input.body.plan_id, 64);
   if (!planId) throw new CrmError(400, 'no_plan', 'Please choose a membership.');
-  const term = input.body.term === 'prepaid_12mo' ? 'prepaid_12mo' : 'monthly';
   const email = str(input.body.email, 200).toLowerCase();
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new CrmError(400, 'bad_email', 'Please enter a valid email.');
 
   const plan = await loadActivePlan(db, school, planId);
+  const term = input.body.term === 'prepaid_12mo' && hasTwelveMonthTerm(plan) ? 'prepaid_12mo' : 'monthly';
   const quote = enrollQuote(plan, term);
   if (!publicEnrollEnabled(input.env)) {
     return { status: 200, body: { enabled: false as const, persisted: false as const, disabled: true as const, quote, charged: false as const } };

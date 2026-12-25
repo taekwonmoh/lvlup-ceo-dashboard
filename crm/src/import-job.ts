@@ -1195,7 +1195,7 @@ export async function importStaging(client: Db, input: {
       || cadenceForPlan({ name: member.plan, interval: null, grandfathered: /grandfather/i.test(member.plan) });
     let plan = await client.query(
       `select id from plans
-       where location_id = $1 and name = $2 and amount_cents = $3 and interval = $4::plan_interval
+       where location_id = $1 and name = $2 and amount_cents = $3 and interval = $4::plan_interval and not offered
        limit 1`,
       [member.locationId, member.plan, member.amountCents, interval],
     );

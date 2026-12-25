@@ -15,6 +15,11 @@ export function platformRoleOf(actor: { role: string; platformRole?: string | nu
   return 'school_lead';
 }
 
+/** Who may enroll a student, and see what is for sale. */
+export function canEnroll(role: PlatformRole) {
+  return role === 'owner' || role === 'school_lead' || role === 'front_desk' || role === 'ops';
+}
+
 export function canApproveHolds(role: PlatformRole) {
   return role === 'owner' || role === 'school_lead';
 }
