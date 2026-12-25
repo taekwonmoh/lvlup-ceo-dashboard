@@ -4011,7 +4011,7 @@
       ui.eventAttendance = Object.assign({}, row.attendanceMap || {});
       ui.eventSpots = row.spotsDisplay || 'precise';
       ui.eventTiers = (row.tiers || []).map(function (t) {
-        return { name: t.name || '', price: ((Number(t.amountCents) || 0) / 100).toFixed(2), memberOnly: t.memberOnly === true, cap: t.capacity == null ? '' : String(t.capacity) };
+        return { id: t.id || '', name: t.name || '', price: ((Number(t.amountCents) || 0) / 100).toFixed(2), memberOnly: t.memberOnly === true, cap: t.capacity == null ? '' : String(t.capacity) };
       });
     } else if (ui.eventEditor === 'new') {
       ui.eventName = '';
@@ -4211,7 +4211,7 @@
   // the public booking page lists the active tiers and the booker picks one.
   function eventTierEditor() {
     var rows = (ui.eventTiers || []).map(function (t, i) {
-      return '<div class="tier-row" data-tier-row="' + i + '">' +
+      return '<div class="tier-row" data-tier-row="' + i + '" data-tier-id="' + esc(t.id || '') + '">' +
         '<input class="tier-name" placeholder="Early bird" value="' + esc(t.name || '') + '">' +
         '<input class="tier-price" inputmode="decimal" placeholder="0.00" value="' + esc(t.price || '') + '">' +
         '<input class="tier-cap" inputmode="numeric" placeholder="cap" value="' + esc(t.cap || '') + '">' +
@@ -4231,6 +4231,7 @@
     var next = [];
     rows.forEach(function (row) {
       next.push({
+        id: row.getAttribute('data-tier-id') || '',
         name: (row.querySelector('.tier-name') || {}).value || '',
         price: (row.querySelector('.tier-price') || {}).value || '',
         cap: (row.querySelector('.tier-cap') || {}).value || '',
@@ -4245,6 +4246,8 @@
     return (ui.eventTiers || []).filter(function (t) { return String(t.name || '').trim(); }).map(function (t, i) {
       var cap = String(t.cap || '').trim();
       return {
+        // The saved option this row edits, so its limit keeps counting the people who already paid for it.
+        id: t.id || undefined,
         name: String(t.name).trim(),
         amountCents: dollarsToCents(t.price),
         memberOnly: t.memberOnly === true,
@@ -4261,12 +4264,21 @@
     return id ? id : null;
   }
 
+  /** How families pay, from the switch in that school's settings. */
+  function eventFeeNote() {
+    var paying = ui.payOnlineSchools || [];
+    var every = ui.eventLocation === 'all' || ui.eventAllSchools;
+    if (every && paying.length) return 'When there is a fee, families pay when they sign up online if their school takes event payments online. Everyone else is told to call the school.';
+    if (!every && paying.indexOf(ui.eventLocation) >= 0) return 'When there is a fee, families and guests pay it when they sign up online.';
+    return 'When there is a fee, families are told to call the school to sign up and pay.';
+  }
+
   function eventBookingFields() {
     if (liveEventsOn()) {
       return '<label>Number of spots<input id="event-capacity" inputmode="numeric" value="' + esc(ui.eventCapacity) + '" placeholder="No limit"></label>' +
         '<div class="event-grid"><label>Member price<input id="event-member-price" inputmode="decimal" value="' + esc(ui.eventMemberPrice) + '"></label>' +
         '<label>Guest price<input id="event-guest-price" inputmode="decimal" value="' + esc(ui.eventGuestPrice) + '"></label></div>' +
-        '<p class="meta">0 is free. When there is a fee, families are told to call the school to sign up and pay.</p>' +
+        '<p class="meta" id="event-fee-note">0 is free. ' + esc(eventFeeNote()) + '</p>' +
         '<label>Description<textarea id="event-blurb">' + esc(ui.eventBlurb) + '</textarea></label>';
     }
     var programs = rules.eventPrograms.map(function (id) {
@@ -4385,7 +4397,9 @@
         var source = Array.isArray(body.attendees) ? body.attendees : [];
         store.eventRoster = store.eventRoster || {};
         store.eventRoster[eventId] = source.map(function (item) { return mapLiveRosterAttendee(item, row); });
-        row.paymentsChecking = Array.isArray(body.checking) ? body.checking : [];
+        // The event rows are built again on every draw, so what came with the roster is kept here.
+        ui.eventRosterLive = ui.eventRosterLive || {};
+        ui.eventRosterLive[eventId] = { checking: Array.isArray(body.checking) ? body.checking : [], taken: Number(body.registered) || 0 };
         if (body.registered != null) row.registered = Number(body.registered) || 0;
         if (body.capacity != null) row.capacity = body.capacity;
         setRosterLoadState(eventId, 'ready', '');
@@ -4409,9 +4423,25 @@
     return store.eventRoster[row.id];
   }
 
+  /** An event with price options costs what they cost, whatever its own price says. */
+  function rosterPrice(row) {
+    var prices = (row.tiers || []).map(function (tier) { return Number(tier.amountCents) || 0; }).sort(function (a, b) { return a - b; });
+    if (!prices.length) return rules.priceLabel(row.nonMemberPriceCents);
+    var low = prices[0], high = prices[prices.length - 1];
+    return low === high ? rules.priceLabel(low) : low ? rules.priceLabel(low) + ' to ' + rules.priceLabel(high) : 'Up to ' + rules.priceLabel(high);
+  }
+  function rosterHeld(row) {
+    var live = rosterUsesLiveApi(row) && ui.eventRosterLive && ui.eventRosterLive[row.id];
+    return live ? live.checking : [];
+  }
+
+  function heldCount(row) {
+    return rosterHeld(row).reduce(function (sum, order) { return sum + (order.names || []).length; }, 0);
+  }
+
   function rosterActiveCount(row) {
     var list = store.eventRoster && store.eventRoster[row.id];
-    if (list) return list.filter(function (a) { return a.status === 'registered'; }).length;
+    if (list) return list.filter(function (a) { return a.status === 'registered'; }).length + heldCount(row);
     return Math.max(0, Number(row.registered) || 0);
   }
 
@@ -4525,7 +4555,7 @@
     if (paid.amountCents) {
       out = '<span class="meta roster-paid"><strong>Paid ' + uiLib.money(paid.amountCents) + '</strong>' +
         [paid.methodLabel, paid.invoiceNumber].filter(Boolean).map(function (part) { return ' · ' + esc(part); }).join('') +
-        (paid.refundedCents ? ' · ' + uiLib.money(paid.refundedCents) + ' refunded on this payment' : '') + '</span>';
+        (paid.refundedCents ? ' · ' + uiLib.money(paid.refundedCents) + (paid.refundedCents < paid.paymentCents || paid.people > 1 ? ' of the ' + uiLib.money(paid.paymentCents) + ' payment' : '') + ' refunded' : '') + '</span>';
     } else out = '<span class="meta roster-paid">Free with a promo code</span>';
     if (paid.paidBy) out += '<span class="meta roster-paid">Paid by ' + esc(paid.paidBy) + '</span>';
     return out + (paid.answers || []).map(function (row) {
@@ -4549,19 +4579,22 @@
     var waits = list.filter(function (a) { return a.status === 'waitlisted'; });
     var cancelled = list.filter(function (a) { return a.status === 'cancelled'; });
     var cap = Math.max(0, Number(row.capacity) || 0);
-    var checking = row.paymentsChecking || [];
-    var held = checking.reduce(function (sum, order) { return sum + (order.names || []).length; }, 0);
-    var left = cap ? Math.max(0, cap - active.length - held) : null;
+    var checking = rosterHeld(row);
+    var held = heldCount(row);
+    var taken = live && ui.eventRosterLive && ui.eventRosterLive[row.id] ? ui.eventRosterLive[row.id].taken : 0;
+    var left = cap ? Math.max(0, cap - Math.max(active.length + held, taken)) : null;
     var full = cap && left === 0;
     var memberCents = Number(row.memberPriceCents) || 0;
     var guestCents = Number(row.nonMemberPriceCents) || 0;
 
     var summary = '<p class="meta roster-summary">' + active.length + ' registered' +
+      (held ? ' · ' + held + ' held while a payment is checked' : '') +
       (waits.length ? ' · ' + waits.length + ' waitlisted' : '') +
-      (cap ? ' · ' + (full ? 'Full' : left + ' spots left') : ' · No cap set') + '</p>' +
+      (cap ? ' · ' + (full ? 'Full' : left === 1 ? '1 spot left' : left + ' spots left') : ' · No cap set') + '</p>' +
       checking.map(function (order) {
-        return '<p class="roster-checking" role="status"><strong>Payment being checked</strong> ' + esc((order.names || []).join(', ')) + ', ' + uiLib.money(order.totalCents) + '. ' +
-          ((order.names || []).length === 1 ? 'The spot is' : 'The spots are') + ' held. Look for ' + esc(order.invoiceNumber) + ' in Authorize.net, then answer it under Billing, Charges to check.</p>';
+        return '<p class="roster-checking" role="status"><strong>Payment being checked</strong> ' + esc((order.names || []).join(', ')) + (order.totalCents == null ? '' : ', ' + uiLib.money(order.totalCents)) + '. ' +
+          ((order.names || []).length === 1 ? 'The spot is' : 'The spots are') + ' held.' +
+          (order.invoiceNumber ? ' Look for ' + esc(order.invoiceNumber) + ' in Authorize.net, then answer it under Billing, Charges to check.' : '') + '</p>';
       }).join('');
 
     function itemHtml(a) {
@@ -4634,7 +4667,9 @@
     var list = rosterAttendeesFor(row);
     var cap = Math.max(0, Number(row.capacity) || 0);
     var active = list.filter(function (a) { return a.status === 'registered'; }).length;
-    var status = cap && active >= cap ? 'waitlisted' : 'registered';
+    // Live, the CRM counts the spots, including the ones held for a payment, and answers which it was.
+    var live = isLiveUuid(eventId);
+    var status = !live && cap && active >= cap ? 'waitlisted' : 'registered';
     var attendee, body;
     if (kind === 'guest') {
       var name = ((document.getElementById('roster-guest-name') || {}).value || '').trim().replace(/\s+/g, ' ');
@@ -4657,24 +4692,33 @@
       attendee = { rid: 'r' + Date.now() + Math.floor(Math.random() * 1000), kind: 'member', name: mname, memberId: mid, status: status, priceCents: Number(row.memberPriceCents) || 0 };
       body = { memberId: mid, waitlist: status === 'waitlisted' };
     }
-    list.push(attendee);
-    ui.rosterAdd = '';
-    save();
     var paid = attendee.priceCents > 0;
-    var note = (status === 'waitlisted' ? 'Added to the waitlist.' : 'Added to the roster.') +
-      (paid ? ' Paid spot — charge ' + (kind === 'guest' ? 'at the desk' : 'on the member profile (Create charge)') + '.' : '') +
-      ' Nothing was charged.';
-    if (isLiveUuid(eventId)) {
+    function noteFor(saved) {
+      return (saved === 'waitlisted' ? 'Added to the waitlist.' : 'Added to the roster.') +
+        (paid && saved !== 'waitlisted' ? ' Paid spot — charge ' + (kind === 'guest' ? 'at the desk' : 'on the member profile (Create charge)') + '.' : '') +
+        ' Nothing was charged.';
+    }
+    if (live) {
+      if (ui.rosterAdding) return;
+      ui.rosterAdding = true;
       uiLib.api('/v1/events/' + encodeURIComponent(eventId) + '/register', { method: 'POST', body: body }).then(function (res) {
-        if (res.offline) toast('bad', note + ' The sandbox API is offline.');
-        else if (!res.ok) toast('ok', note + ' The sandbox copy was left as it was.');
-        else if (res.body && res.body.persisted) { if (res.body.registrationId) attendee.rid = res.body.registrationId; toast('ok', note.replace('Nothing was charged.', 'Saved to the CRM. Nothing was charged.')); }
-        else toast('ok', note);
+        ui.rosterAdding = false;
+        var answer = res.body || {};
+        if (res.offline) toast('bad', 'The CRM did not answer. Check the roster before you add ' + attendee.name + ' again.');
+        else if (!res.ok) toast('bad', (answer.error && answer.error.message) || attendee.name + ' was not added. Try again.');
+        else if (!answer.persisted) toast('bad', attendee.name + ' was not added. Event sign-ups are turned off in the CRM.');
+        else {
+          ui.rosterAdd = '';
+          toast('ok', noteFor(answer.draft && answer.draft.status));
+        }
         loadLiveEventRoster(eventId);
       });
       return;
     }
-    toast('ok', note);
+    list.push(attendee);
+    ui.rosterAdd = '';
+    save();
+    toast('ok', noteFor(status));
   }
 
   function openMove(eventId, rid) {
@@ -4782,20 +4826,32 @@
     var list = store.eventRoster[eventId] || [];
     var a = list.filter(function (x) { return x.rid === rid; })[0];
     if (!a) { render(); return; }
-    a.status = 'cancelled';
-    save();
     var note = 'Removed from the roster. Nothing was charged.';
     if (isLiveUuid(eventId) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(rid))) {
       uiLib.api('/v1/events/' + encodeURIComponent(eventId) + '/registrations/' + encodeURIComponent(rid) + '/cancel', { method: 'POST', body: {} }).then(function (res) {
         var body = res.body || {};
-        if (!res.ok) toast('bad', (body.error && body.error.message) || 'That was not saved. They are still on the roster. Try again.');
-        else if (body.paidCents) toast('ok', 'Removed from the roster. ' + uiLib.money(body.paidCents) + ' was paid and has not been refunded. To give it back, open Transactions and refund the payment.');
-        else toast('ok', note);
+        if (res.offline) toast('bad', 'The CRM did not answer. Check the roster to see if they were removed.');
+        else if (!res.ok) toast('bad', (body.error && body.error.message) || 'That was not saved. They are still on the roster. Try again.');
+        else if (!body.persisted) toast('bad', 'They were not removed. Event sign-ups are turned off in the CRM.');
+        else toast('ok', 'Removed from the roster.' + cancelledMoney(body));
         loadLiveEventRoster(eventId);
       });
       return;
     }
+    a.status = 'cancelled';
+    save();
     toast('ok', note);
+  }
+
+  /** What happened to the money, from the CRM's own numbers. A refund is made on the whole payment. */
+  function cancelledMoney(body) {
+    if (!body.paid) return '';
+    if (body.refunded) return ' Their payment was already refunded.';
+    if (!body.leftCents) return ' They paid online, and it was not refunded. Someone who handles billing has a task about it.';
+    var shared = body.people > 1 ? ' for ' + body.people + ' people' : '';
+    return (body.refundedCents
+      ? ' ' + uiLib.money(body.refundedCents) + ' of the ' + uiLib.money(body.paymentCents) + ' payment' + shared + ' was refunded.'
+      : ' ' + uiLib.money(body.paidCents) + ' was paid and has not been refunded.') + ' To give money back, open Transactions and refund the payment.';
   }
 
   function eventDetailSheet() {
@@ -4813,7 +4869,7 @@
       rules.eventBannerMedia(row, esc, function (id) { return uiLib.school(id).name; }) +
       '<h2>' + esc(row.title) + '</h2>' +
       '<p>' + esc(rules.prettyDate(row.date) + (row.endDate && row.endDate !== row.date ? ' – ' + rules.prettyDate(row.endDate) : '') + ' · ' + rules.prettyTime(row.time)) + '</p>' +
-      '<p class="meta">' + esc(place.name) + ' · ' + esc(rules.priceLabel(row.nonMemberPriceCents)) + '</p>' +
+      '<p class="meta">' + esc(place.name) + ' · ' + esc(rosterPrice(row)) + '</p>' +
       (liveEventsOn() && !row.published ? '<p class="quiet">This is a draft. Publish it to get a link to share.</p>'
         : '<p class="share-link">' + esc(url).replace(/-/g, '-<wbr>') + '</p>' +
       '<button type="button" class="big primary" data-act="copy-event-link" data-url="' + esc(url) + '">Copy link</button>') +
@@ -7251,6 +7307,7 @@
     uiLib.api(liveDesk() ? '/v1/desk/events' : '/v1/events?filter=all').then(function (res) {
       if (res.ok && res.body && res.body.events && res.body.charges === false) {
         ui.liveEvents = res.body.events;
+        ui.payOnlineSchools = res.body.payOnlineSchools || [];
         ui.liveEventsError = '';
         render();
       } else if (liveDesk()) {

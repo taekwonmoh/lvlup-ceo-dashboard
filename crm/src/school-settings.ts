@@ -15,7 +15,7 @@
 import { createHash } from 'node:crypto';
 import { type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
-import { merchantCredentials } from './authorize.ts';
+import { hasOwnMerchantLogin, merchantCredentials } from './authorize.ts';
 import { merchantAccountKey } from './billing.ts';
 import { CARD_FEE_MAX_BPS, processingFeeCents } from './billing-wave2.ts';
 import {
@@ -320,10 +320,11 @@ async function lockSchool(db: Sql, locationId: string): Promise<void> {
 
 /** Paying online needs this school's own Authorize.net login and the public key its card form uses. */
 async function assertCardsWorkOnline(db: Sql, env: Env, locationId: string): Promise<void> {
-  const login = merchantCredentials(env, merchantAccountKey(locationId));
-  const ready = env.BILLING_CHARGES_ENABLED === '1' && login.apiLoginId && login.transactionKey
-    && (await loadAcceptPublicConfig(db, env, locationId)).clientKeyConfigured;
-  if (!ready) throw new CrmError(409, 'no_card_account', 'This school cannot take cards online yet, so this was not turned on. Its Authorize.net account has to be connected first.');
+  const account = merchantAccountKey(locationId);
+  const form = env.BILLING_CHARGES_ENABLED === '1' && hasOwnMerchantLogin(env, account) ? await loadAcceptPublicConfig(db, env, locationId) : null;
+  if (!form?.clientKeyConfigured || form.apiLoginId !== merchantCredentials(env, account).apiLoginId) {
+    throw new CrmError(409, 'no_card_account', 'This school cannot take cards online yet, so this was not turned on. Its own Authorize.net account has to be connected first.');
+  }
 }
 
 export async function saveSettings(

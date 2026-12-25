@@ -344,6 +344,13 @@ export function merchantCredentials(
   };
 }
 
+/** This account has its own login and key. The shared one is not enough: the money would go somewhere else. */
+export function hasOwnMerchantLogin(env: SubmitChargeEnv, merchantLocationId: string): boolean {
+  const bag = env as Record<string, string | undefined>;
+  const suffix = merchantEnvSuffix(merchantLocationId);
+  return !!suffix && ['AUTHORIZENET_API_LOGIN_ID', 'AUTHORIZENET_TRANSACTION_KEY'].every(base => !!bag[`${base}__${suffix}`]?.trim());
+}
+
 /** Charges a card once from its Accept.js token. Nothing is saved for later. */
 export function buildOpaqueChargeRequest(input: {
   apiLoginId: string;

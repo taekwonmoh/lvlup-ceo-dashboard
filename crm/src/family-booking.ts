@@ -62,6 +62,7 @@ import {
 } from './event-registration-staff.ts';
 import {
   basePriceCents,
+  priceToJoin,
   spotsLeft,
   isFull,
   tiersForBuyer,
@@ -71,10 +72,10 @@ import {
 import { priceLabel, publicEventUrl } from './event-links.ts';
 import { validateEventFormData, readCustomFields } from './event-custom-fields.ts';
 import {
-  cancelFamilyRegistration, familyPayConfig, handleFamilyCheckout, joinPaidWaitlist, readFamilyOrder, takesPayment,
+  cancelFamilyRegistration, familyPayConfig, handleFamilyCheckout, joinEventWaitlist, readFamilyOrder, schoolsTakingPayment, takesPayment,
   type CheckoutDeps, type CheckoutEnv,
 } from './event-checkout.ts';
-import { schoolsTakingEventPayments } from './event-orders.ts';
+import { ORDER_REFUNDED, readEventOrder } from './event-orders.ts';
 import {
   assertBookingWindow,
   loadSchoolBookingSettings,
@@ -533,7 +534,7 @@ function nullableInt(value: unknown): number | null {
 export async function loadPublicEventById(db: Sql, eventId: string): Promise<PublicEvent | null> {
   const id = assertUuid(String(eventId || ''));
   const found = await db.query(
-    `select id, slug, name, brand, location_id, event_type, starts_on, ends_on,
+    `select id, slug, name, brand, location_id, event_type, starts_on::text as starts_on, ends_on::text as ends_on,
             start_time, end_time, description, capacity, registered,
             price_cents, member_price_cents, non_member_price_cents, published, spots_display, custom_fields,
             all_schools, show_in_lvlup_member_portal
@@ -632,13 +633,17 @@ export async function registerFamilyForEvent(
     if (!allowed) throw new CrmError(400, 'bad_tier', 'That price tier is not on this event.');
   }
   const lessonPrice = privateLesson && !tierId ? intOrNull(vis.lesson_price_cents) : null;
-  const priceCents = lessonPrice ?? basePriceCents(event, 'member', tierId);
+  // A page that named no price option is held to the highest one. An option with its own limit is
+  // only counted when it goes through the payment path, even when it is free.
+  const priceCents = lessonPrice ?? (familyEventWriteEnabled(env) ? priceToJoin(event, 'member', tierId) : basePriceCents(event, 'member', tierId));
   const label = priceLabel(priceCents);
+  const limited = event.tiers.find(tier => tier.id === tierId)?.capacity != null;
   // No payment is taken here, so a fee means nothing can be saved. Say so before anything else.
-  const online = priceCents > 0 && !privateLesson && familyEventWriteEnabled(env)
+  const online = (priceCents > 0 || limited) && !privateLesson && familyEventWriteEnabled(env)
     && await takesPayment(pool, env, event.locationId || members[0].locationId);
-  if (online && input.waitlist !== true) {
-    throw new CrmError(409, 'pay_online', `This event is ${label}. Pay for it to sign up. Nothing was booked. Refresh the page if you do not see a way to pay.`);
+  const waitlist = input.waitlist === true && !privateLesson && familyEventWriteEnabled(env);
+  if (online && !waitlist) {
+    throw new CrmError(409, 'pay_online', `${priceCents > 0 ? `This event is ${label}. Pay for it to sign up.` : 'Choose your price option on the sign-up page.'} Nothing was booked. Refresh the page if you do not see a way to pay.`);
   }
   if (familyEventWriteEnabled(env) && priceCents > 0 && !online) {
     throw new CrmError(409, 'call_school', privateLesson
@@ -653,14 +658,16 @@ export async function registerFamilyForEvent(
     }
   }
 
-  if (online) {
-    await joinPaidWaitlist(pool, event.id, members);
+  // Asked for the waitlist: a place in line only, never a spot, and nothing is charged.
+  if (waitlist) {
+    const saved = await joinEventWaitlist(pool, event.id, members, priceCents > 0);
+    const results = members.map(member => ({
+      memberId: member.id, memberName: memberName(member), result: saved.get(member.id) || 'waitlisted' as const, tierId, priceCents, priceLabel: label, charged: false as const,
+    }));
+    const registered = results.filter(row => row.result === 'registered').length;
     return {
       mode: 'live', enabled: true, eventId: event.id, name: event.name, tierId, persisted: true, charged: false,
-      registered: 0, waitlisted: members.length, subtotalCents: 0, subtotalLabel: priceLabel(0), formData,
-      results: members.map(member => ({
-        memberId: member.id, memberName: memberName(member), result: 'waitlisted' as const, tierId, priceCents, priceLabel: label, charged: false as const,
-      })),
+      registered, waitlisted: results.length - registered, subtotalCents: 0, subtotalLabel: priceLabel(0), formData, results,
     };
   }
 
@@ -789,6 +796,27 @@ function familyPortalEventRow(row: Record<string, unknown>, today: string): bool
   return familyEventStillOpen(row, today);
 }
 
+/** Spots held while someone finds out if this family's payment went through. */
+async function paymentsBeingChecked(pool: SqlPool, familyIds: string[], members: FamilyMember[], today: string) {
+  const keys = (await pool.query(
+    `select claim_key from event_orders where family_id = any($1::uuid[]) and status = 'checking' order by created_at limit 20`, [familyIds])).rows;
+  const out = [];
+  for (const { claim_key } of keys) {
+    const order = await readEventOrder(pool, String(claim_key));
+    if (order?.status !== 'checking' || !isUpcoming(order.quote.startsOn, today)) continue;
+    for (const person of order.attendees) {
+      const member = members.find(row => row.id === person.memberId);
+      if (!member) continue;
+      out.push({
+        kind: 'event' as const, id: `${order.id}:${member.id}`, eventId: order.eventId, memberId: member.id, memberName: memberName(member),
+        title: order.quote.eventName, startsOn: order.quote.startsOn, startTime: order.quote.startTime, locationId: order.locationId,
+        status: 'checking' as const, canCancel: false as const, paid: null,
+      });
+    }
+  }
+  return out;
+}
+
 export async function listFamilyReservations(
   pool: SqlPool,
   actor: Actor | null,
@@ -818,8 +846,10 @@ export async function listFamilyReservations(
       order by s.starts_at, b.id`,
     [ids],
   );
+  const checking = await paymentsBeingChecked(pool, family.familyIds, members, today);
   const eventRows = await pool.query(
     `select r.id, r.event_id, r.member_id, r.status, r.source, r.order_id, r.payment_status, r.amount_paid_cents,
+            o.total_cents as order_total, o.seats, ${ORDER_REFUNDED} as refunded,
             o.method_label, o.invoice_number, coalesce(e.starts_on, e.ends_on)::text > $2 as before_day, e.instructor_id,
             e.name, e.starts_on, e.ends_on, e.start_time, e.end_time, e.location_id,
             m.first_name, m.last_name
@@ -876,7 +906,11 @@ export async function listFamilyReservations(
       source: row.source == null ? null : String(row.source),
       // Only what was paid here. An amount copied from the old system is not shown to a family.
       paid: row.order_id != null && row.payment_status === 'paid'
-        ? { amountCents: Number(row.amount_paid_cents) || 0, methodLabel: String(row.method_label || ''), invoiceNumber: String(row.invoice_number || '') }
+        ? {
+          amountCents: Number(row.amount_paid_cents) || 0, methodLabel: String(row.method_label || ''), invoiceNumber: String(row.invoice_number || ''),
+          // The whole payment, which can cover more than one student. A refund is made on all of it.
+          payment: { totalCents: Number(row.order_total) || 0, refundedCents: Number(row.refunded) || 0, people: Number(row.seats) || 1 },
+        }
         : null,
       // The same rule cancelFamilyRegistration enforces.
       canCancel: row.source == null && status !== 'cancelled' && row.before_day !== false && !isPrivateLessonRow({ instructor_id: row.instructor_id, name: row.name }),
@@ -888,6 +922,8 @@ export async function listFamilyReservations(
     upcoming: {
       bookings: bookings.filter(row => row.when === 'upcoming' && row.status !== 'cancelled'),
       events: events.filter(row => row.when === 'upcoming' && row.status !== 'cancelled'),
+      // Not on the roster yet, so these are never mixed in with the sign-ups.
+      checking,
     },
     past: {
       bookings: bookings.filter(row => row.when === 'past' || row.status === 'cancelled'),
@@ -1274,15 +1310,19 @@ export async function listFamilyEvents(
       order by coalesce(featured, false) desc, starts_on nulls last, name`,
     [today],
   );
-  const online = env?.BILLING_CHARGES_ENABLED === '1' && familyEventWriteEnabled(env) ? await schoolsTakingEventPayments(pool) : new Set<string>();
-  const tiers = online.size
-    ? (await pool.query(`select event_id, id, name, amount_cents from event_price_tiers where active = true order by sort, name`)).rows
-    : [];
+  const online = familyEventWriteEnabled(env) ? await schoolsTakingPayment(pool, env) : new Set<string>();
   const visible = rows.rows.filter(row =>
     familyPortalEventRow(row, today) && members.some(member => memberCanSeeEvent(member, row)),
   );
+  const tiers = visible.length
+    ? (await pool.query(
+      `select event_id, id, name, amount_cents from event_price_tiers where active = true and event_id = any($1::uuid[]) order by sort, name`,
+      [visible.map(row => row.id)])).rows
+    : [];
   return {
     events: visible.map(row => {
+      const options = tiers.filter(tier => tier.event_id === row.id).map(tier => ({ id: String(tier.id), name: String(tier.name || ''), amountCents: Number(tier.amount_cents) || 0 }));
+      const costs = options.length ? options.some(option => option.amountCents > 0) : Number(row.member_price_cents ?? row.price_cents ?? 0) > 0;
       const brand = row.brand === 'goninja' ? 'goninja' as const : 'lvlup' as const;
       const slug = row.slug == null ? null : String(row.slug);
       const description = row.description == null ? '' : String(row.description);
@@ -1310,9 +1350,10 @@ export async function listFamilyEvents(
         memberPriceCents: Number(row.member_price_cents ?? row.price_cents ?? 0),
         nonMemberPriceCents: Number(row.non_member_price_cents ?? row.price_cents ?? 0),
         featured: row.featured === true,
-        // The school takes payment here. The price is read again before anything is charged.
-        payOnline: online.has(row.location_id == null ? members[0]?.locationId ?? '' : String(row.location_id)),
-        tiers: tiers.filter(tier => tier.event_id === row.id).map(tier => ({ id: String(tier.id), name: String(tier.name || ''), amountCents: Number(tier.amount_cents) || 0 })),
+        // It costs money and the school takes payment here. The price is read again before anything
+        // is charged. A free event is signed up for the usual way.
+        payOnline: costs && online.has(row.location_id == null ? members[0]?.locationId ?? '' : String(row.location_id)),
+        tiers: options,
       };
     }),
     charges: false as const,

@@ -68,6 +68,8 @@ export type PublicEvent = {
   spotsDisplay: SpotsDisplay;
   /** SmartPages registration form field schema (display/validation only). */
   customFields: CustomField[];
+  /** Only families signed in to the member app may sign up. */
+  membersOnly?: boolean;
 };
 
 export type Buyer = 'member' | 'guest';
@@ -109,8 +111,8 @@ function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEven
     eventType: String(row.event_type ?? 'other'),
     startsOn: row.starts_on == null ? null : String(row.starts_on),
     endsOn: row.ends_on == null ? null : String(row.ends_on),
-    startTime: row.start_time == null ? null : String(row.start_time),
-    endTime: row.end_time == null ? null : String(row.end_time),
+    startTime: row.start_time == null ? null : String(row.start_time).slice(0, 5),
+    endTime: row.end_time == null ? null : String(row.end_time).slice(0, 5),
     description: row.description == null ? null : String(row.description),
     capacity: nullableInt(row.capacity),
     registered: intOr(row.registered, 0),
@@ -121,13 +123,15 @@ function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEven
     spotsDisplay: (['precise', 'half', 'limited', 'none'].includes(String(row.spots_display))
       ? String(row.spots_display) : 'precise') as SpotsDisplay,
     customFields: readCustomFields(row.custom_fields),
+    membersOnly: row.audience === 'members',
   };
 }
 
+// Dates as text: a date column otherwise arrives as a Date, which no page can print.
 const EVENT_SELECT =
-  `select id, slug, name, brand, location_id, event_type, starts_on, ends_on,
+  `select id, slug, name, brand, location_id, event_type, starts_on::text as starts_on, ends_on::text as ends_on,
           start_time, end_time, description, capacity, registered,
-          price_cents, member_price_cents, non_member_price_cents, published, spots_display, custom_fields
+          price_cents, member_price_cents, non_member_price_cents, published, spots_display, custom_fields, audience
    from events`;
 
 /** Shared loader: one event row by a unique column, plus its active price tiers. */
@@ -178,6 +182,23 @@ export function basePriceCents(event: PublicEvent, buyer: Buyer, tierId?: string
     return tier.amountCents;
   }
   return buyer === 'member' ? event.memberPriceCents : event.nonMemberPriceCents;
+}
+
+/**
+ * What it costs one person to come. When options exist and none was named, the highest one,
+ * so an event priced only in its options is never joined for free.
+ */
+export function priceToJoin(event: PublicEvent, buyer: Buyer, tierId?: string | null): number {
+  if (tierId) return basePriceCents(event, buyer, tierId);
+  const base = basePriceCents(event, buyer);
+  const mine = tiersForBuyer(event, buyer);
+  const options = mine.length || base > 0 ? mine : event.tiers;
+  return options.length ? Math.max(...options.map(tier => tier.amountCents)) : base;
+}
+
+/** The price options this buyer can pick now, for a page that may be showing old ones. */
+export function priceOptions(event: PublicEvent, buyer: Buyer): Array<{ id: string; name: string; amountCents: number }> {
+  return tiersForBuyer(event, buyer).map(({ id, name, amountCents }) => ({ id, name, amountCents }));
 }
 
 export function spotsLeft(event: PublicEvent): number | null {
@@ -253,6 +274,7 @@ export function publicEventView(event: PublicEvent) {
     })),
     customFields: event.customFields,
     published: event.published,
+    audience: event.membersOnly ? 'members' : 'public',
   };
 }
 
@@ -396,6 +418,10 @@ export function optionalAge(value: unknown): string | null {
   return String(age);
 }
 
+export function membersOnlyEvent(): CrmError {
+  return new CrmError(403, 'members_only', 'This event is for members. Sign in to the member app to sign up. Nothing was booked.');
+}
+
 /**
  * GATED persist of a public booking (EVENT_PUBLIC_BOOKING_ENABLED on). A guest becomes
  * a lightweight lead (source 'event_page') tied to an event_registrations row; a member
@@ -406,11 +432,12 @@ async function persistPublicBooking(
   event: PublicEvent,
   preview: BookingPreview,
   body: Record<string, unknown>,
-  waitlistOnly = false,
+  /** Set when they asked for the waitlist: what to say if there is room after all. */
+  waitlistOnly: string | null = null,
 ): Promise<PublicRegistration> {
   return withTx(pool, async client => {
     const left = await lockEventForSignup(client, event.id);
-    if (waitlistOnly && left > 0) throw new CrmError(409, 'spots_open', 'There is room now. Pay to sign up. Nothing was booked.');
+    if (waitlistOnly && left > 0) throw new CrmError(409, 'spots_open', `There is room now. ${waitlistOnly} Nothing was booked.`);
     const status = left > 0 ? 'registered' : 'waitlisted';
     let registrationId: string;
     if (preview.buyer === 'member' && preview.memberId) {
@@ -505,6 +532,7 @@ export async function handleEventsPublic(input: {
       throw new CrmError(400, 'card_not_accepted', 'Card numbers are not accepted here. Payment is a preview and never charges.');
     }
     const preview = await previewPublicBooking(pool, event, body, { memberId, on });
+    if (event.membersOnly && preview.buyer === 'guest') throw membersOnlyEvent();
     if (preview.buyer === 'member' && preview.memberId) {
       const home = await pool.query(`select location_id from members where id = $1`, [preview.memberId]);
       const school = event.locationId || String(home.rows[0]?.location_id || '');
@@ -521,17 +549,20 @@ export async function handleEventsPublic(input: {
     if (!eventBookingEnabled(env)) {
       return { status: 200, body: { booking: preview, persisted: false, charges: false } };
     }
-    // A full event that costs money: a place in line, and nothing is charged.
-    const online = preview.quote.totalCents > 0 && await publicPaymentOn(pool, env, event);
-    const waitlist = online && body.waitlist === true;
-    if (online && !waitlist) {
-      throw new CrmError(409, 'pay_online', `This event is ${priceLabel(preview.quote.totalCents)}. Pay for it to sign up. Nothing was booked. Refresh the page if you do not see a way to pay.`);
+    // The list price decides, not a promo code: a code's limit is only counted when paying online.
+    const listCents = priceToJoin(event, preview.buyer, preview.tierId);
+    const takesPayment = await publicPaymentOn(pool, env, event);
+    const limited = event.tiers.find(tier => tier.id === preview.tierId)?.capacity != null;
+    // A full event: a place in line, and nothing is charged.
+    const waitlist = body.waitlist === true;
+    if (takesPayment && !waitlist && (listCents > 0 || limited)) {
+      throw new CrmError(409, 'pay_online', `${listCents > 0 ? `This event is ${priceLabel(listCents)}. Pay for it to sign up.` : 'Choose your price option on the sign-up page.'} Nothing was booked. Refresh the page if you do not see a way to pay.`);
     }
-    if (preview.quote.totalCents > 0 && !online) {
-      throw new CrmError(409, 'call_school', `This event is ${priceLabel(preview.quote.totalCents)}. Call the school to sign up and pay. Nothing was booked.`);
+    if (listCents > 0 && !takesPayment) {
+      throw new CrmError(409, 'call_school', `This event is ${priceLabel(listCents)}. Call the school to sign up and pay. Nothing was booked.`);
     }
     await assertPublicWriteLimits(pool, (env || {}) as PublicGuardEnv, { endpoint: 'event', email: preview.guestEmail, target: event.id, perTarget: 60 });
-    const registration = await persistPublicBooking(pool, event, preview, body, waitlist);
+    const registration = await persistPublicBooking(pool, event, preview, body, waitlist ? (listCents > 0 ? 'Pay to sign up.' : 'You can sign up.') : null);
     return { status: 201, body: { booking: registration, persisted: true, charges: false } };
   }
   throw new CrmError(405, 'method_not_allowed', 'Use GET or POST.');

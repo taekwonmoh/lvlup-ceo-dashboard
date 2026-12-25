@@ -304,9 +304,20 @@ export async function readEventOrder(pool: SqlPool, claimKey: string): Promise<E
   return withTx(pool, client => settleEventOrder(client, claimKey, claim.charged ? { charged: true, transactionId: maybe(claim.gateway_trans_id) } : { charged: false }));
 }
 
+/** SQL: given back so far on order `o`. A refund is made on the whole payment, not on one person. */
+export const ORDER_REFUNDED = `coalesce((select -sum(b.amount_cents + b.tax_cents + b.fee_cents) from manual_payments b
+   where b.entry_type in ('refund', 'void') and b.status = 'paid'
+     and b.refund_of = (select p.payment_ref from manual_payments p where p.claim_key = o.claim_key and p.entry_type = 'payment' limit 1)), 0)::int`;
+
 export type SignupPayment = {
+  /** The school that was paid. An event for every school has none of its own. */
+  locationId: string;
+  paymentRef: string | null;
+  name: string;
   amountCents: number;
-  /** Given back on the whole payment, which can cover more than one person. */
+  /** The whole payment, how many people it covers, and what was given back on it. */
+  paymentCents: number;
+  people: number;
   refundedCents: number;
   methodLabel: string;
   invoiceNumber: string;
@@ -317,26 +328,35 @@ export type SignupPayment = {
   paidBy: string;
   answers: Array<{ label: string; value: string }>;
 };
-export type PaymentBeingChecked = { names: string[]; totalCents: number; invoiceNumber: string };
+export type PaymentBeingChecked = { locationId: string; names: string[]; totalCents: number | null; invoiceNumber: string | null };
+
+/** Orders for one event whose answer came in after the page that sent them was closed. */
+export async function finishOrdersFor(pool: SqlPool, eventId: string): Promise<void> {
+  const rows = (await pool.query(
+    `select o.claim_key from event_orders o join billing_gateway_claims c on c.idempotency_key = o.claim_key
+      where o.event_id = $1 and o.status = 'checking' and ${CLAIM_ANSWER} is not null order by o.created_at limit 50`, [eventId])).rows;
+  for (const row of rows) await readEventOrder(pool, String(row.claim_key));
+}
 
 /** For the staff roster: what each online sign-up paid, and the spots held while a payment is looked up. */
 export async function rosterPayments(db: Queryable, eventId: string): Promise<{ paid: Map<string, SignupPayment>; checking: PaymentBeingChecked[] }> {
   const rows = (await db.query(
-    `select r.id, r.amount_paid_cents, to_char(r.paid_on, 'YYYY-MM-DD') as paid_on, o.method_label, o.invoice_number, o.form_data, o.family_id,
-            o.buyer_name, o.buyer_email, o.buyer_phone, e.custom_fields, l.child_name,
-            coalesce((select -sum(b.amount_cents + b.tax_cents + b.fee_cents) from manual_payments b
-                       where b.entry_type <> 'payment' and b.status = 'paid'
-                         and b.refund_of = (select p.payment_ref from manual_payments p where p.claim_key = o.claim_key and p.entry_type = 'payment' limit 1)), 0)::int as refunded
+    `select r.id, r.amount_paid_cents, to_char(r.paid_on, 'YYYY-MM-DD') as paid_on, o.location_id, o.method_label,
+            (select p.payment_ref from manual_payments p where p.claim_key = o.claim_key and p.entry_type = 'payment' limit 1) as payment_ref,
+            coalesce(btrim(concat_ws(' ', m.first_name, m.last_name)), '') as member_name, o.invoice_number, o.form_data, o.family_id,
+            o.buyer_name, o.buyer_email, o.buyer_phone, o.total_cents, o.seats, e.custom_fields, l.child_name, ${ORDER_REFUNDED} as refunded
        from event_registrations r join event_orders o on o.id = r.order_id join events e on e.id = r.event_id
-       left join leads l on l.id = r.lead_id
+       left join leads l on l.id = r.lead_id left join members m on m.id = r.member_id
       where r.event_id = $1`, [eventId])).rows;
   const checking = (await db.query(
-    `select attendees, total_cents, invoice_number from event_orders where event_id = $1 and status = 'checking' order by created_at`, [eventId])).rows;
+    `select location_id, attendees, total_cents, invoice_number from event_orders where event_id = $1 and status = 'checking' order by created_at`, [eventId])).rows;
   return {
     paid: new Map(rows.map(row => {
       const fields = Array.isArray(row.custom_fields) ? row.custom_fields as Array<{ key: string; label: string }> : [];
       return [String(row.id), {
-        amountCents: Number(row.amount_paid_cents) || 0, refundedCents: Number(row.refunded) || 0, methodLabel: String(row.method_label || ''),
+        locationId: String(row.location_id), paymentRef: maybe(row.payment_ref), name: String(row.member_name || row.child_name || 'Someone'),
+        amountCents: Number(row.amount_paid_cents) || 0, paymentCents: Number(row.total_cents) || 0, people: Number(row.seats) || 1,
+        refundedCents: Number(row.refunded) || 0, methodLabel: String(row.method_label || ''),
         invoiceNumber: String(row.invoice_number), paidOn: maybe(row.paid_on), guestName: String(row.child_name || ''),
         paidBy: row.family_id ? '' : [row.buyer_name, row.buyer_email, row.buyer_phone].filter(Boolean).join(', '),
         answers: Object.entries(row.form_data as Record<string, string> || {})
@@ -344,6 +364,7 @@ export async function rosterPayments(db: Queryable, eventId: string): Promise<{ 
       }];
     })),
     checking: checking.map(row => ({
+      locationId: String(row.location_id),
       names: (row.attendees as OrderAttendee[]).map(person => person.name), totalCents: Number(row.total_cents), invoiceNumber: String(row.invoice_number),
     })),
   };

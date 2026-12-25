@@ -110,9 +110,14 @@ export function uniqueEventSlug(wanted: string, taken: Map<string, string>, self
   throw new CrmError(409, 'slug_taken', 'That link is already used.');
 }
 
-export function publicEventUrl(brand: string, slug: string): string {
-  const host = brand === 'goninja' ? 'https://goninja.net' : 'https://lvlupma.com';
-  return host + '/events/' + slug;
+/** Both brands use the lvlupma.com page. goninja.net has no event pages, so a link there would not open. */
+export function publicEventUrl(_brand: string, slug: string): string {
+  return 'https://lvlupma.com/events/' + slug;
+}
+
+/** A birthday party's RSVP link, on its brand's own site. */
+export function partyPageUrl(brand: string, slug: string): string {
+  return (brand === 'goninja' ? 'https://goninja.net' : 'https://lvlupma.com') + '/events/' + slug;
 }
 
 export function assignPublicLinks<T extends { id: string; title: string; date: string; brand: string; slug?: string }>(

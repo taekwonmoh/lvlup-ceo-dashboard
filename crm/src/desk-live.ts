@@ -9,6 +9,7 @@ import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import { upcomingBill } from './billing-price.ts';
 import { CrmError } from './errors.ts';
+import { schoolsTakingPayment, type CheckoutEnv } from './event-checkout.ts';
 import { listFailedPayments } from './failed-payments.ts';
 import { contactView, loadFamilyContacts } from './family-contacts.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
@@ -662,7 +663,7 @@ export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sess
   };
 }
 
-export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URLSearchParams): Promise<{ status: number; body: unknown }> {
+export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URLSearchParams, env?: CheckoutEnv): Promise<{ status: number; body: unknown }> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
   const scope = schoolScope(actor, search.get('locationId'));
@@ -670,7 +671,7 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
             description, brand, capacity, price_cents, member_price_cents, non_member_price_cents,
             photo_url, featured, hidden_from_students, spots_display, rank_advancement, tournament,
             slug, published, registered, all_schools, show_in_lvlup_member_portal,
-            (select json_agg(json_build_object('name', t.name, 'amountCents', t.amount_cents, 'memberOnly', t.member_only, 'capacity', t.capacity) order by t.sort, t.name)
+            (select json_agg(json_build_object('id', t.id, 'name', t.name, 'amountCents', t.amount_cents, 'memberOnly', t.member_only, 'capacity', t.capacity) order by t.sort, t.name)
                from event_price_tiers t where t.event_id = events.id and t.active) as tiers`;
   const eventWhere = `from events
       where ($1::text[] is null or location_id = any ($1::text[]) or all_schools = true or location_id is null)
@@ -719,7 +720,12 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
       allSchools: row.all_schools === true || row.location_id == null,
       instructorId: row.instructor_id == null || row.instructor_id === '' ? null : String(row.instructor_id),
     }));
-  return { status: 200, body: { events, persisted: true, charges: false, sample: false } };
+  // So the event editor says how families pay at that school.
+  const paying = await schoolsTakingPayment(pool, env).catch(err => {
+    if (missingSchema(err)) return new Set<string>();
+    throw err;
+  });
+  return { status: 200, body: { events, payOnlineSchools: [...paying].filter(school => !scope || scope.includes(school)), persisted: true, charges: false, sample: false } };
 }
 
 function pageInt(raw: string | null, fallback: number, max: number): number {
@@ -1032,11 +1038,11 @@ export async function handleDeskLive(input: {
   search: URLSearchParams;
   actor: Actor | null;
   pool: SqlPool;
-  env?: RefundEnv;
+  env?: RefundEnv & CheckoutEnv;
 }): Promise<{ status: number; body: unknown }> {
   const { parts, search, actor, pool } = input;
   if (parts[1] === 'desk' && parts[2] === 'today') return deskToday(pool, actor, search);
-  if (parts[1] === 'desk' && parts[2] === 'events') return deskEvents(pool, actor, search);
+  if (parts[1] === 'desk' && parts[2] === 'events') return deskEvents(pool, actor, search, input.env);
   if (parts[1] === 'desk' && parts[2] === 'leads') return deskLeads(pool, actor, search);
   if (parts[1] === 'desk' && parts[2] === 'members' && parts[3]) return deskMemberProfile(pool, actor, parts[3], input.env);
   if (parts[1] === 'schedule' && parts[2] === 'sessions' && parts.length === 3) return deskSessions(pool, actor, search);

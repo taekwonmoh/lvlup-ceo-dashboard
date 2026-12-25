@@ -122,7 +122,7 @@ test('publicEventView shows spots-left, member/guest prices, and tiers', async (
   assert.equal(view.memberPriceCents, 14900);
   assert.equal(view.nonMemberPriceCents, 17900);
   assert.equal(view.tiers.length, 2);
-  assert.equal(view.publicUrl, 'https://goninja.net/events/summer-camp-2027-06-14');
+  assert.equal(view.publicUrl, 'https://lvlupma.com/events/summer-camp-2027-06-14');
 });
 
 test('spots_display is display-only: the label changes, enforcement does not', async () => {

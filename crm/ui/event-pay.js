@@ -70,7 +70,7 @@
   }
 
   /**
-   * ctx: { app, api, model, when, school, fieldsHtml(), readFields(), missingField(), answers(), calendar(), back() }
+   * ctx: { app, api, model, when, school, note, fieldsHtml(), readFields(), missingField(), answers(), calendar() or null, back(), waitlist() }
    * Returns false when this page may not take a card.
    */
   function open(ctx) {
@@ -78,12 +78,15 @@
     var m = ctx.model;
     var base = ctx.api + '/v1/public/events/' + encodeURIComponent(m.slug);
     var saved = 'eventPay:' + m.slug;
-    var st = { tierId: '', promo: '', quote: null, config: null, busy: false, error: '', key: '', view: 'loading', polls: 0 };
+    var st = { tierId: '', promo: '', quote: null, config: null, busy: false, error: '', key: '', view: 'loading', polls: 0, noPrice: '', who: {} };
     var tiers = (m.tiers || []).filter(function (tier) { return !tier.memberOnly; });
     var turn = 0;
+    var WHO = ['ep-child', 'ep-age', 'ep-name', 'ep-email', 'ep-phone'];
 
     function remember(key) { st.key = key; try { key ? sessionStorage.setItem(saved, key) : sessionStorage.removeItem(saved); } catch (err) { /* private mode */ } }
     function remembered() { try { return sessionStorage.getItem(saved) || ''; } catch (err) { return ''; } }
+
+    var UNREACHED = 'We could not reach the school to see if your payment went through. Do not pay again yet.';
 
     /** null when no answer came back at all. */
     function call(path, body) {
@@ -92,6 +95,8 @@
         .catch(function () { return null; });
     }
     function said(res, fallback) { return (res && res.body.error && res.body.error.message) || fallback; }
+    /** Nothing came back, or the server fell over. Either way, what happened is not known. */
+    function silent(res) { return !res || res.status >= 500; }
 
     function page(inner) {
       ctx.app.innerHTML = '<article class="event-page" data-step="pay" data-live="1"><div class="event-body">' + inner + '</div></article>';
@@ -99,6 +104,7 @@
 
     function priceHtml() {
       var q = st.quote;
+      if (st.noPrice) return '<p class="note" role="alert">' + st.noPrice + '</p><button type="button" class="big" data-ep="price">Try again</button>';
       if (!q) return '<p class="quiet" role="status">' + (tiers.length && !st.tierId ? 'Choose a price option to see the total.' : 'Getting the price…') + '</p>';
       return '<dl class="ep-lines"><dt>' + esc(q.tierName || m.title) + '</dt><dd>' + money(q.subtotalCents) + '</dd>' +
         (q.discountCents ? '<dt>' + esc(q.promoLabel || 'Promo code') + '</dt><dd>−' + money(q.discountCents) + '</dd>' : '') +
@@ -124,41 +130,79 @@
       st.busy = false;
       st.error = html;
       refresh();
-      var node = at && el(at);
-      if (node) node.focus(); else el('ep-error').scrollIntoView({ block: 'center' });
+      var node = (at && el(at)) || el('ep-error');
+      if (!node) return;
+      if (at) node.focus(); else node.scrollIntoView({ block: 'center' });
+    }
+
+    function tierHtml() {
+      return tiers.length ? '<label for="ep-tier">Price option<select id="ep-tier"><option value="">Choose…</option>' + tiers.map(function (tier) {
+        return '<option value="' + esc(tier.id) + '"' + (tier.id === st.tierId ? ' selected' : '') + '>' + esc(tier.name) + ', ' + money(tier.amountCents) + '</option>';
+      }).join('') + '</select></label>' : '';
+    }
+    /** Staff can change the options while this page is open. The server always sends today's. */
+    function useTiers(next) {
+      if (!Array.isArray(next)) return;
+      var same = JSON.stringify(next.map(line)) === JSON.stringify(tiers.map(line));
+      function line(tier) { return [tier.id, tier.name, Number(tier.amountCents)]; }
+      if (same) return;
+      tiers = next;
+      if (!tiers.some(function (tier) { return tier.id === st.tierId; })) st.tierId = '';
+      var box = el('ep-tiers');
+      if (box) box.innerHTML = tierHtml();
     }
 
     function loadPrice() {
       var mine = (turn += 1);
       st.quote = null;
+      st.noPrice = '';
       refresh();
       if (tiers.length && !st.tierId) return Promise.resolve();
       return call('/pay-quote', { tierId: st.tierId || null, promoCode: st.promo || null }).then(function (res) {
         if (mine !== turn) return;
-        if (!res || res.status !== 200) { problem(esc(said(res, 'The price could not be loaded. Check your connection and try again.'))); return; }
+        if (silent(res)) { st.noPrice = 'We could not reach the school, so there is no price yet. Check your connection.'; refresh(); return; }
+        useTiers(res.body.tiers);
+        if (res.status !== 200) {
+          problem(esc(said(res, 'The price could not be loaded.')));
+          // Every option was taken out: there is one price now.
+          if (res.body.tiers && !tiers.length) return loadPrice();
+          return;
+        }
         if (res.body.full) { full(); return; }
         st.quote = res.body.quote;
         refresh();
       });
     }
 
+    /** What they typed, so a payment that did not go through does not make them start over. Never the card. */
+    function keepWho() { WHO.forEach(function (id) { if (el(id)) st.who[id] = typed(id); }); }
+    function kept(id) { return ' value="' + esc(st.who[id] || '') + '"'; }
+
+    /** Say something on the form, going back to it first when another page is up. */
+    function backToForm(html) {
+      if (st.view === 'form') { problem(html); return Promise.resolve(); }
+      if (!st.config) return begin(html);
+      form();
+      problem(html);
+      return loadPrice();
+    }
+
     function form() {
       st.view = 'form';
       page('<button type="button" class="text" data-ep="back">Back</button><h1>Sign up and pay</h1>' +
         '<p class="when">' + esc(m.title) + '</p><p class="meta">' + esc(ctx.when) + '</p><p class="where">' + esc(ctx.school) + '</p>' +
-        (tiers.length ? '<label for="ep-tier">Price option<select id="ep-tier"><option value="">Choose…</option>' + tiers.map(function (tier) {
-          return '<option value="' + esc(tier.id) + '">' + esc(tier.name) + ', ' + money(tier.amountCents) + '</option>';
-        }).join('') + '</select></label>' : '') +
+        (ctx.note ? '<p class="note" role="status">' + esc(ctx.note) + '</p>' : '') +
+        '<div id="ep-tiers">' + tierHtml() + '</div>' +
         '<h2>Who is coming</h2>' +
-        '<label for="ep-child">Name<input id="ep-child" autocomplete="off" maxlength="60"></label>' +
-        '<label for="ep-age"><span>Age <span class="meta">(optional)</span></span><input id="ep-age" inputmode="numeric" maxlength="2" autocomplete="off"></label>' +
+        '<label for="ep-child">Name<input id="ep-child" autocomplete="off" maxlength="60"' + kept('ep-child') + '></label>' +
+        '<label for="ep-age"><span>Age <span class="meta">(optional)</span></span><input id="ep-age" inputmode="numeric" maxlength="2" autocomplete="off"' + kept('ep-age') + '></label>' +
         ctx.fieldsHtml() +
         '<h2>Parent or guardian</h2>' +
-        '<label for="ep-name">Your name<input id="ep-name" autocomplete="name" maxlength="60"></label>' +
-        '<label for="ep-email">Email<input id="ep-email" type="email" autocomplete="email"></label>' +
-        '<label for="ep-phone"><span>Phone <span class="meta">(optional)</span></span><input id="ep-phone" type="tel" autocomplete="tel"></label>' +
+        '<label for="ep-name">Your name<input id="ep-name" autocomplete="name" maxlength="60"' + kept('ep-name') + '></label>' +
+        '<label for="ep-email">Email<input id="ep-email" type="email" autocomplete="email"' + kept('ep-email') + '></label>' +
+        '<label for="ep-phone"><span>Phone <span class="meta">(optional)</span></span><input id="ep-phone" type="tel" autocomplete="tel"' + kept('ep-phone') + '></label>' +
         '<h2>Payment</h2>' +
-        '<label for="ep-promo"><span>Promo code <span class="meta">(optional)</span></span><span class="ep-promo"><input id="ep-promo" autocomplete="off" maxlength="40"><button type="button" class="big" data-ep="promo">Apply</button></span></label>' +
+        '<label for="ep-promo"><span>Promo code <span class="meta">(optional)</span></span><span class="ep-promo"><input id="ep-promo" autocomplete="off" maxlength="40" value="' + esc(st.promo) + '"><button type="button" class="big" data-ep="promo">Apply</button></span></label>' +
         '<div id="ep-price" aria-live="polite"></div>' +
         '<div id="ep-card"><label for="ep-pan">Card number<input id="ep-pan" inputmode="numeric" autocomplete="cc-number" maxlength="23"></label>' +
         '<div class="ep-row"><label for="ep-exp">Expires<input id="ep-exp" inputmode="numeric" autocomplete="cc-exp" placeholder="MM/YY" maxlength="7"></label>' +
@@ -218,24 +262,28 @@
       remember('');
       if (body.error && body.error.code === 'event_full') { full(); return; }
       if (body.quote) st.quote = body.quote;
-      problem(esc(said(res, 'That did not go through. Nothing was charged.')));
+      useTiers(body.tiers);
+      backToForm(esc(said(res, 'That did not go through. Nothing was charged.')));
+      if (body.tiers) loadPrice();
     }
 
     /** The answer never came. Ask what happened before anybody presses Pay again. */
     function lookUp() {
       return call('/orders/' + st.key).then(function (res) {
+        if (st.view === 'left') return;
         if (res && res.body.status) { answered(res); return; }
-        if (res && res.status === 404) { problem('The connection dropped before we got an answer. Press Pay again. You will not be charged twice.'); return; }
-        checking('We could not reach the school to see if your payment went through. Do not pay again yet.');
+        if (res && res.status === 404) { backToForm('The connection dropped before we got an answer. Press Pay again. You will not be charged twice.'); return; }
+        checking(UNREACHED);
       });
     }
 
     function checking(message) {
+      if (st.view === 'form') keepWho();
       st.view = 'checking';
       st.busy = false;
       page('<h1>Your payment is being checked</h1><p class="when">' + esc(m.title) + '</p><p class="note" role="status">' + esc(message) + '</p>' +
         '<p>This page looks again by itself. You can also ' + callSchool(m.locationId) + '.</p>' +
-        '<button type="button" class="big primary" data-ep="look">Check again</button>');
+        '<button type="button" class="big primary" data-ep="look">Check again</button><button type="button" class="big" data-ep="back">Back to the event</button>');
       if ((st.polls += 1) <= 8) setTimeout(function () { if (st.view === 'checking' && st.key) lookUp(); }, 5000);
     }
 
@@ -251,7 +299,7 @@
         '<p class="meta">' + [r.methodLabel, r.paidOn ? new Date(r.paidOn + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '', 'Receipt ' + r.invoiceNumber].filter(Boolean).map(esc).join(' · ') + '</p>' +
         '<p class="quiet">Keep a copy: print this page or take a picture of it. To cancel, ' + callSchool(m.locationId) + '.</p>' +
         '<button type="button" class="big primary" data-ep="print">Print or save</button>' +
-        '<button type="button" class="big" data-ep="calendar">Add to calendar</button>' +
+        (ctx.calendar ? '<button type="button" class="big" data-ep="calendar">Add to calendar</button>' : '') +
         '<button type="button" class="big" data-ep="another">Sign up someone else</button>');
     }
 
@@ -263,16 +311,27 @@
 
     function applyPromo() { st.promo = typed('ep-promo'); st.error = ''; loadPrice(); }
 
-    function begin() {
+    /** `html` is what to say on the form once it is up. */
+    function begin(html) {
       st.view = 'loading';
       page('<h1>Loading…</h1>');
       return call('/pay-config').then(function (res) {
-        if (!res || !res.body.ready) {
-          page('<button type="button" class="text" data-ep="back">Back</button><h1>Paying online is not available</h1><p>To sign up, ' + callSchool(m.locationId) + '.</p>');
+        if (st.view === 'left') return;
+        if (silent(res)) {
+          st.view = 'offline';
+          st.say = html || '';
+          page('<button type="button" class="text" data-ep="back">Back</button><h1>We could not reach the school</h1>' +
+            '<p role="status">' + (st.key ? '' : 'Nothing was charged. ') + 'Check your connection and try again, or ' + callSchool(m.locationId) + '.</p><button type="button" class="big primary" data-ep="again">Try again</button>');
+          return;
+        }
+        if (!res.body.ready) {
+          st.view = 'closed';
+          page('<button type="button" class="text" data-ep="back">Back</button><h1>Paying online is not available</h1>' + (html ? '<p class="note" role="alert">' + html + '</p>' : '') + '<p>To sign up, ' + callSchool(m.locationId) + '.</p>');
           return;
         }
         st.config = res.body;
         form();
+        if (html) problem(html);
         return loadPrice();
       });
     }
@@ -284,10 +343,12 @@
       if (act === 'pay') pay();
       else if (act === 'promo') applyPromo();
       else if (act === 'look') { st.polls = 0; lookUp(); }
+      else if (act === 'price') loadPrice();
+      else if (act === 'again') begin(st.say);
       else if (act === 'print') root.print();
       else if (act === 'calendar') ctx.calendar();
-      else if (act === 'another') { remember(''); st.promo = ''; st.tierId = ''; begin(); }
-      else if (act === 'back' && !st.busy) ctx.back();
+      else if (act === 'another') { remember(''); st.promo = ''; st.tierId = ''; st.error = ''; st.who = {}; begin(); }
+      else if (act === 'back' && !st.busy) { st.view = 'left'; ctx.back(); }
       else if (act === 'waitlist') ctx.waitlist();
     };
     ctx.app.onchange = function (evt) {
@@ -298,12 +359,18 @@
     st.key = remembered();
     if (!st.key) { begin(); return true; }
     page('<h1>Loading…</h1>');
-    call('/orders/' + st.key).then(function (res) {
-      if (res && (res.body.status === 'paid' || res.body.status === 'checking')) { answered(res); return; }
-      if (res) remember('');
-      begin();
-    });
+    lookBack();
     return true;
+
+    function lookBack() {
+      call('/orders/' + st.key).then(function (res) {
+        if (res && res.body.status) { answered(res); return; }
+        // Only a clear "no such payment" lets go of the key.
+        if (!res || res.status !== 404) { checking(UNREACHED); return; }
+        remember('');
+        begin();
+      });
+    }
   }
 
   root.CrmEventPay = { open: open, trusted: trusted, callSchool: callSchool, pending: function (slug) { try { return !!sessionStorage.getItem('eventPay:' + slug); } catch (err) { return false; } } };

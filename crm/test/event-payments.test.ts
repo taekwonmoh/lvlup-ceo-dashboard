@@ -5,10 +5,11 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { reconcileWebhookEvent } from '../src/authnet-webhook.ts';
 import { finishEventOrders, holdEventSeats, settleEventOrder } from '../src/event-orders.ts';
 import { withTx } from '../src/query.ts';
 import {
-  allowRefunds, call as rawCall, clearMoney, closeDesk, desk, FAMILY, gateway, login, manager, MEMBER, openDesk, owner, parent, pool, saveCard, TODAY,
+  allowRefunds, call as rawCall, clearMoney, closeDesk, coach, desk, FAMILY, gateway, login, manager, MEMBER, openDesk, owner, parent, pool, saveCard, TODAY,
   VERONA_FAMILY, VERONA_MEMBER,
 } from './money-desk.ts';
 
@@ -549,4 +550,268 @@ test('the switch is off until an owner turns it on, and needs that school’s ca
   assert.equal((await quote(parent, event)).status, 200);
   assert.equal((await save(owner, 'waunakee', false)).status, 200);
   assert.equal((await quote(parent, event)).body.error.code, 'call_school');
+});
+
+const addTiers = async (eventId: string, ...rows: Array<[string, number, number | null]>) => {
+  const ids: string[] = [];
+  for (const [index, [name, cents, capacity]] of rows.entries()) {
+    ids.push((await pool.query(`insert into event_price_tiers (event_id, name, amount_cents, capacity, sort) values ($1, $2, $3, $4, $5) returning id`, [eventId, name, cents, capacity, index])).rows[0].id);
+  }
+  return ids;
+};
+const FREE = { price_cents: 0, member_price_cents: 0, non_member_price_cents: 0 };
+const signUp = (event: { id: string }, body: Record<string, unknown> = {}) =>
+  ask(parent, 'POST', '/v1/family/event-registrations', { eventId: event.id, memberIds: [MEMBER], ...body });
+const book = (event: { slug: string }, body: Record<string, unknown> = {}) => ask('', 'POST', `/v1/public/events/${event.slug}/book`, { ...guest, opaqueData: undefined, ...body });
+
+test('an event priced only in its options is never joined for free, with the switch on or off', async () => {
+  for (const on of [false, true]) {
+    if (on) await turnOn('waunakee');
+    const event = await addEvent(FREE);
+    const [half] = await addTiers(event.id, ['Half day', 4000, null], ['Full day', 9000, null]);
+    const code = on ? 'pay_online' : 'call_school';
+    for (const res of [await signUp(event), await signUp(event, { tierId: half }), await book(event), await book(event, { tierId: half })]) {
+      assert.deepEqual([res.status, res.body.error?.code], [409, code]);
+    }
+    assert.match((await signUp(event)).body.error.message, /\$90\.00/, 'with no option named, it is held to the highest');
+    assert.deepEqual([(await roster(event.id)).length, await registered(event.id)], [0, 0]);
+    const listed = (await ask(parent, 'GET', '/v1/family/events')).body.events.find((row: any) => row.id === event.id);
+    assert.deepEqual([listed.payOnline, listed.tiers.map((tier: any) => tier.amountCents)], [on, [4000, 9000]], 'the portal can show the prices either way');
+    // Asking for the waitlist while there is room does not sign anyone up either.
+    assert.equal((await signUp(event, { waitlist: true })).body.error.code, on ? 'spots_open' : 'call_school');
+    assert.equal((await book(event, { waitlist: true })).body.error.code, on ? 'spots_open' : 'call_school');
+    assert.equal((await roster(event.id)).length, 0);
+  }
+});
+
+test('the waitlist never becomes a spot, and says what each student really has', async () => {
+  await turnOn('waunakee');
+  const free = await addEvent(FREE);
+  const refused = await signUp(free, { waitlist: true });
+  assert.equal(refused.body.error.code, 'spots_open');
+  assert.doesNotMatch(refused.body.error.message, /Pay/);
+  assert.equal((await book(free, { waitlist: true })).body.error.code, 'spots_open');
+
+  const event = await addEvent({ capacity: 1 });
+  await pay(parent, event, { opaqueData: token, expectedTotalCents: 5150 });
+  const res = (await signUp(event, { memberIds: [MEMBER, SIBLING], waitlist: true })).body.registration;
+  assert.deepEqual([res.registered, res.waitlisted, res.results.map((row: any) => row.result)], [1, 1, ['registered', 'waitlisted']]);
+  assert.deepEqual((await roster(event.id)).map(row => row.status), ['registered', 'waitlisted']);
+});
+
+test('a free event keeps the usual sign-up when the school takes payment online, and a code never skips the pay page', async () => {
+  await turnOn('waunakee');
+  const event = await addEvent(FREE);
+  assert.equal((await ask(parent, 'GET', '/v1/family/events')).body.events[0].payOnline, false);
+  const adult = login({ role: 'member', email: 'adult@example.test', locationIds: ['waunakee'], familyIds: [FAMILY], memberId: MEMBER, platformRole: 'family' });
+  const signed = await ask(adult, 'POST', '/v1/family/event-registrations', { eventId: event.id, memberIds: [MEMBER] });
+  assert.equal(signed.body.registration?.registered, 1, JSON.stringify(signed.body));
+
+  await pool.query(`insert into discount_definitions (code, label, value_kind, value_percent, applies_to, trigger, usage_limit_total) values ('FREEDAY', 'Free day', 'percent', 100, 'event', 'code', 1)`);
+  const paid = await addEvent();
+  const stopped = await quote(adult, paid);
+  assert.equal(stopped.body.error.code, 'guardian_only');
+  assert.match(stopped.body.error.message, /call the school to sign up and pay/);
+  assert.equal((await book(paid, { promoCode: 'FREEDAY' })).body.error.code, 'pay_online');
+  const limited = await addEvent();
+  const [watch] = await addTiers(limited.id, ['Watch', 0, 1], ['Compete', 4000, null]);
+  assert.equal((await book(limited, { tierId: watch })).body.error.code, 'pay_online', 'a free option with a limit is counted on the pay page');
+  assert.equal((await signUp(limited, { tierId: watch })).body.error.code, 'pay_online');
+  assert.equal((await guestPay(limited, { tierId: watch, expectedTotalCents: 0, opaqueData: undefined })).body.status, 'paid');
+  assert.equal((await guestPay(limited, { tierId: watch, expectedTotalCents: 0, opaqueData: undefined, email: 'two@example.test' })).body.error.code, 'tier_full');
+  assert.equal(gateway.moneySent().length, 0);
+});
+
+test('the event link sends a date a page can print, and members-only events are not for guests', async () => {
+  await turnOn('waunakee');
+  const event = await addEvent({ ends_on: inDays(21), start_time: '18:30', end_time: '20:00' });
+  const view = (await ask('', 'GET', `/v1/public/events/${event.slug}`)).body.event;
+  assert.deepEqual([view.startsOn, view.endsOn, view.startTime, view.endTime, view.audience], [inDays(20), inDays(21), '18:30', '20:00', 'public']);
+  const members = await addEvent({ audience: 'members' });
+  const shown = (await ask('', 'GET', `/v1/public/events/${members.slug}`)).body.event;
+  assert.deepEqual([shown.audience, shown.payment.online], ['members', false]);
+  for (const res of [await guestPay(members, { expectedTotalCents: 6695 }), await ask('', 'POST', `/v1/public/events/${members.slug}/pay-quote`, {}), await book(members)]) {
+    assert.deepEqual([res.status, res.body.error.code], [403, 'members_only']);
+  }
+  assert.equal((await pay(parent, members, { opaqueData: token, expectedTotalCents: 5150 })).status, 200, 'a signed-in family still can');
+});
+
+test('a notice from Authorize.net that the lost payment went through puts them on the roster', async () => {
+  await turnOn('waunakee');
+  const event = await addEvent({ capacity: 1 });
+  gateway.answer = 'drop';
+  const key = newKey();
+  await pay(parent, event, { opaqueData: token, expectedTotalCents: 5150, key });
+  const saved = await order(key);
+  const notice = {
+    eventType: 'net.authorize.payment.authcapture.created', transId: '40099990077', notificationId: 'n-1',
+    payload: { invoiceNumber: saved.invoice_number, authAmount: 51.5, responseCode: 1 },
+  };
+  const effect = await withTx(pool as any, client => reconcileWebhookEvent(client, notice as any, TODAY));
+  assert.equal(effect, 'settled');
+  assert.deepEqual([(await order(key)).status, (await order(key)).transaction_id], ['paid', '40099990077']);
+  assert.deepEqual((await roster(event.id)).map(row => [row.status, row.amount_paid_cents]), [['registered', 5150]]);
+  assert.deepEqual([await registered(event.id), (await ledger()).length], [1, 1]);
+});
+
+test('opening the roster finishes a payment whose answer is already saved', async () => {
+  await turnOn('waunakee');
+  const event = await addEvent();
+  const key = newKey();
+  await pay(parent, event, { opaqueData: token, expectedTotalCents: 5150, key });
+  await pool.query(`delete from event_registrations`);
+  await pool.query(`update event_orders set status = 'checking'`);
+  const body = (await ask(desk, 'GET', `/v1/events/${event.id}/roster`)).body;
+  assert.deepEqual([body.active.map((row: any) => row.name), body.checking], [['Riley Sample'], []]);
+});
+
+test('the family sees a payment that is being checked, apart from their sign-ups', async () => {
+  await turnOn('waunakee');
+  const event = await addEvent();
+  gateway.answer = 'drop';
+  await pay(parent, event, { opaqueData: token, expectedTotalCents: 5150 });
+  const upcoming = (await ask(parent, 'GET', '/v1/family/reservations')).body.upcoming;
+  assert.deepEqual(upcoming.events, []);
+  assert.deepEqual(upcoming.checking.map((row: any) => [row.title, row.memberId, row.status, row.startsOn, row.canCancel]), [['Spring Camp', MEMBER, 'checking', inDays(20), false]]);
+  assert.deepEqual((await ask(otherParent, 'GET', '/v1/family/reservations')).body.upcoming.checking, []);
+  await pool.query(`update billing_gateway_claims set status = 'declined', staff_reason = null`);
+  assert.deepEqual((await ask(parent, 'GET', '/v1/family/reservations')).body.upcoming.checking, [], 'an answer that is saved is finished here');
+  assert.equal(await registered(event.id), 0);
+});
+
+const refund = async (cents: number, key: string) => {
+  for (const txn of gateway.transactions.values()) txn.status = 'settledSuccessfully';
+  const row = (await ledger()).find(item => item.entry_type === 'payment')!;
+  const res = await ask(owner, 'POST', `/v1/billing/payments/${row.payment_ref}/refund`, { confirm: true, amountCents: cents, reason: 'Cannot come', idempotencyKey: key });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+};
+const cancel = async (event: { id: string }, memberId: string) =>
+  (await ask(parent, 'POST', `/v1/family/event-registrations/${(await roster(event.id)).find(row => row.member_id === memberId)!.id}/cancel`, {})).body;
+const tasks = async () => (await ask(manager, 'GET', '/v1/billing/payment-tasks')).body.tasks;
+
+test('canceling after a full refund says it was refunded, and leaves staff nothing to do', async () => {
+  await turnOn('waunakee');
+  await allowRefunds();
+  const event = await addEvent();
+  await pay(parent, event, { opaqueData: token, expectedTotalCents: 5150 });
+  await refund(5150, 'full-refund-before-cancel');
+  const mine = (await ask(parent, 'GET', '/v1/family/reservations')).body.upcoming.events[0].paid;
+  assert.deepEqual(mine.payment, { totalCents: 5150, refundedCents: 5150, people: 1 });
+  const res = await cancel(event, MEMBER);
+  assert.equal(res.message, 'Canceled. The $51.50 payment was refunded.');
+  assert.deepEqual([res.refundedCents, res.leftCents, (await tasks()).length], [5150, 0, 0]);
+});
+
+test('canceling after part of the payment was refunded tells the family and staff both numbers', async () => {
+  await turnOn('waunakee');
+  await allowRefunds();
+  const event = await addEvent();
+  await pay(parent, event, { memberIds: [MEMBER, SIBLING], opaqueData: token, expectedTotalCents: 10300 });
+  await refund(4000, 'part-refund-before-cancel');
+  const res = await cancel(event, MEMBER);
+  assert.equal(res.message, 'Canceled. The payment was $103.00 for 2 people, and $40.00 of it was refunded. The school will be in touch about the money.');
+  assert.match((await tasks())[0].body, /Riley Sample canceled.*\$103\.00 for 2 people, and \$40\.00 of it was refunded/);
+  const other = (await roster(event.id)).find(row => row.member_id === SIBLING)!;
+  const staff = (await ask(desk, 'POST', `/v1/events/${event.id}/registrations/${other.id}/cancel`, {})).body;
+  assert.deepEqual([staff.paid, staff.refunded, staff.paidCents, staff.paymentCents, staff.refundedCents, staff.leftCents, staff.people], [true, false, 5150, 10300, 4000, 6300, 2]);
+});
+
+test('staff removing someone whose payment was all refunded is told so', async () => {
+  await turnOn('waunakee');
+  await allowRefunds();
+  const event = await addEvent();
+  await pay(parent, event, { opaqueData: token, expectedTotalCents: 5150 });
+  await refund(5150, 'full-refund-staff-cancel');
+  const staff = (await ask(desk, 'POST', `/v1/events/${event.id}/registrations/${(await roster(event.id))[0].id}/cancel`, {})).body;
+  assert.deepEqual([staff.paid, staff.refunded, staff.leftCents], [true, true, 0]);
+});
+
+test('editing an event keeps each price option and what was sold of it; one taken out is refused with today’s list', async () => {
+  await turnOn('waunakee');
+  const event = await addEvent();
+  const [half, full] = await addTiers(event.id, ['Half day', 3000, 1], ['Full day', 6000, null]);
+  assert.equal((await guestPay(event, { tierId: half, expectedTotalCents: 3090 })).status, 200);
+  const save = (tiers: unknown) => ask(owner, 'PATCH', `/v1/events/admin/${event.id}`, {
+    name: 'Spring Camp', eventType: 'camp', locationId: 'waunakee', startsOn: inDays(20), memberPriceCents: 5000, nonMemberPriceCents: 6500, capacity: 10, tiers,
+  }, { EVENTS_ADMIN_ENABLED: '1', EVENTS_WRITE_ENABLED: '1' });
+  const listed = async () => (await ask(owner, 'GET', '/v1/desk/events')).body.events.find((row: any) => row.id === event.id).tiers;
+  assert.deepEqual((await listed()).map((tier: any) => tier.id), [half, full]);
+  // Once by id with a new name, once by name only, as an older screen sends it.
+  assert.equal((await save([{ id: half, name: 'Morning', amountCents: 3000, capacity: 1 }, { name: 'Full day', amountCents: 6000 }])).status, 200);
+  assert.deepEqual((await listed()).map((tier: any) => [tier.id, tier.name]), [[half, 'Morning'], [full, 'Full day']]);
+  assert.equal((await guestPay(event, { tierId: half, expectedTotalCents: 3090, email: 'two@example.test' })).body.error.code, 'tier_full', 'the limit still counts the one already sold');
+
+  assert.equal((await save([{ id: full, name: 'Full day', amountCents: 7000 }])).status, 200);
+  const gone = await quote(parent, event, { tierId: half });
+  assert.deepEqual([gone.status, gone.body.error.code, gone.body.tiers], [400, 'bad_tier', [{ id: full, name: 'Full day', amountCents: 7000 }]]);
+  assert.match(gone.body.error.message, /price options for this event changed\. Nothing was charged\. Choose one again/);
+  const guestGone = await ask('', 'POST', `/v1/public/events/${event.slug}/pay-quote`, { tierId: half });
+  assert.deepEqual([guestGone.body.error.code, guestGone.body.tiers.length], ['bad_tier', 1]);
+  assert.deepEqual((await quote(parent, event, { tierId: full })).body.tiers.map((tier: any) => tier.id), [full]);
+  assert.equal((await pool.query(`select 1 from event_orders where tier_id = $1`, [half])).rowCount, 1);
+});
+
+test('staff cannot give away a spot that is held for a payment, by adding or by moving', async () => {
+  await turnOn('waunakee');
+  const event = await addEvent({ capacity: 1 });
+  gateway.answer = 'drop';
+  await pay(parent, event, { opaqueData: token, expectedTotalCents: 5150 });
+  await pool.query(`update events set registered = 0 where id = $1`, [event.id]); // the GymDesk refresh wrote its own count
+  const added = await ask(desk, 'POST', `/v1/events/${event.id}/register`, { memberId: OTHER_MEMBER });
+  assert.deepEqual([added.status, added.body.draft.status], [201, 'waitlisted']);
+  const other = await addEvent({ name: 'Clinic' });
+  await ask(desk, 'POST', `/v1/events/${other.id}/register`, { memberId: SIBLING });
+  const reg = (await roster(other.id))[0].id;
+  const move = (override: boolean) => ask(desk, 'POST', `/v1/events/registrations/${reg}/move`, { targetEventId: event.id, override });
+  assert.equal((await move(false)).body.error.code, 'event_full');
+  assert.equal((await move(true)).body.capacityOverride, true);
+});
+
+test('staff adding two people to the last spot at once: one is on the waitlist', async () => {
+  const event = await addEvent({ capacity: 1 });
+  const both = await Promise.all([MEMBER, OTHER_MEMBER].map(memberId => ask(desk, 'POST', `/v1/events/${event.id}/register`, { memberId })));
+  assert.deepEqual(both.map(res => res.body.draft.status).sort(), ['registered', 'waitlisted']);
+  assert.equal(await registered(event.id), 1);
+  const draft = await addEvent({ published: false });
+  assert.equal((await ask(desk, 'POST', `/v1/events/${draft.id}/register`, { memberId: MEMBER })).body.draft.status, 'registered', 'staff can still fill a draft');
+});
+
+test('only a login that can open billing at that school sees what was paid', async () => {
+  await turnOn('waunakee');
+  const event = await addEvent();
+  await guestPay(event, { expectedTotalCents: 6695 });
+  gateway.answer = 'drop';
+  await pay(parent, event, { opaqueData: token, expectedTotalCents: 5150 });
+  const seen = (await ask(coach, 'GET', `/v1/events/${event.id}/roster`)).body;
+  assert.deepEqual([seen.active[0].name, seen.active[0].payment], ['Casey Sample', null]);
+  assert.deepEqual([seen.checking[0].names, seen.checking[0].totalCents, seen.checking[0].invoiceNumber], [['Riley Sample'], null, null]);
+  assert.doesNotMatch(JSON.stringify(seen), /kim@example|6695|5150|1111/);
+  const away = login({ email: 'away@example.test', locationIds: ['verona'], platformRole: 'school_lead' });
+  assert.equal((await ask(away, 'GET', `/v1/events/${event.id}/roster`)).status, 404);
+
+  const gone = await ask(coach, 'POST', `/v1/events/${event.id}/registrations/${(await roster(event.id))[0].id}/cancel`, {});
+  assert.deepEqual([gone.body.paid, gone.body.refunded, gone.body.paidCents], [true, false, undefined]);
+  assert.match((await tasks())[0].body, /Casey Sample was taken off Spring Camp\. The payment was not refunded/);
+});
+
+test('a school with only the shared card account cannot take event payments', async () => {
+  const shared = { AUTHORIZENET_API_LOGIN_ID: 'shared-login', AUTHORIZENET_TRANSACTION_KEY: 'shared-key' };
+  const own = { AUTHORIZENET_API_LOGIN_ID__DEFOREST: 'login-deforest', AUTHORIZENET_TRANSACTION_KEY__DEFOREST: 'key-deforest' };
+  await pool.query(`update merchant_accounts set client_key = 'public-client-key', api_login_id = 'login-deforest' where location_id = 'deforest'`);
+  const save = async (env: Record<string, string>) => ask(owner, 'PATCH', '/v1/settings/deforest/payments',
+    { version: (await ask(owner, 'GET', '/v1/settings/deforest')).body.sections.payments.version, changes: { eventPayments: true } }, env);
+  assert.equal((await save(shared)).body.error.code, 'no_card_account');
+  await turnOn('deforest');
+  const event = await addEvent({ location_id: 'deforest' });
+  assert.equal((await guestPay(event, { expectedTotalCents: 6695 }, shared)).body.error.code, 'call_school');
+  const config = async (env: Record<string, string>) => (await ask('', 'GET', `/v1/public/events/${event.slug}/pay-config`, undefined, env)).body.ready;
+  assert.deepEqual([await config(shared), await config({ ...shared, ...own })], [false, true]);
+  await pool.query(`update merchant_accounts set api_login_id = 'login-verona' where location_id = 'deforest'`);
+  assert.equal(await config(own), false, 'the card form has to be for the account that is charged');
+  assert.equal((await save(own)).body.error.code, 'no_card_account');
+  await pool.query(`update merchant_accounts set api_login_id = 'login-deforest' where location_id = 'deforest'`);
+  assert.equal((await save(own)).status, 200);
+  const listed = (await ask(owner, 'GET', '/v1/desk/events', undefined, own)).body;
+  assert.deepEqual(listed.payOnlineSchools, ['deforest'], 'so the event editor can say how families pay');
+  assert.equal(gateway.moneySent().length, 0);
 });

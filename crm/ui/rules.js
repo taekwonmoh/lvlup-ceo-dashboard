@@ -428,9 +428,9 @@
     return (day ? base + '-' + day : base).replace(/-+/g, '-').replace(/-+$/g, '').slice(0, 80);
   }
 
+  // goninja.net has no event pages, so both brands use the lvlupma.com page.
   function publicEventUrl(brand, slug) {
-    var host = brand === 'goninja' ? 'https://goninja.net' : 'https://lvlupma.com';
-    return host + '/events/' + slug;
+    return 'https://lvlupma.com/events/' + slug;
   }
 
   function assignPublicLinks(events) {

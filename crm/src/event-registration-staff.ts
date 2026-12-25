@@ -28,7 +28,7 @@
  *     endpoint's own gate. Every response pins `charged:false`.
  */
 import { CrmError } from './errors.ts';
-import { assertStaff, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { cardRequiredToBook, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -41,7 +41,11 @@ import {
   type Buyer,
 } from './events-public.ts';
 import { chicagoToday, schoolLabel } from './event-links.ts';
-import { rosterPayments, type PaymentBeingChecked, type SignupPayment } from './event-orders.ts';
+import { finishOrdersFor, rosterPayments, type PaymentBeingChecked, type SignupPayment } from './event-orders.ts';
+import { spotMoney } from './event-checkout.ts';
+import { lockEventForStaff, seatsTaken } from './event-seats.ts';
+import { canSeeStatements } from './family-scope.ts';
+import { addPaymentTask } from './payment-tasks.ts';
 import { dayLabel } from './dates.ts';
 import { deliverOutbound, outboundIdempotencyKey, type OutboundEnv } from './outbound.ts';
 import { dbOutboundLog } from './outbound-log.ts';
@@ -159,6 +163,10 @@ export type RegistrationDraft = {
   charged: false;
 };
 
+function wantsWaitlist(input: RegisterInput): boolean {
+  return input.waitlist === true || input.waitlist === 'true' || input.waitlist === 1;
+}
+
 /**
  * Validate + price one registration against a loaded event. Pure — no DB, no side
  * effects. Exactly one of `memberId` / `guest` must be given.
@@ -185,8 +193,7 @@ export function buildRegistrationDraft(event: PublicEvent, input: RegisterInput)
   const tierId = input.tierId == null || input.tierId === '' ? null : String(input.tierId).trim();
   const priceCents = basePriceCents(event, buyer, tierId);
 
-  const forceWaitlist = input.waitlist === true || input.waitlist === 'true' || input.waitlist === 1;
-  const status: 'registered' | 'waitlisted' = forceWaitlist || isFull(event) ? 'waitlisted' : 'registered';
+  const status: 'registered' | 'waitlisted' = wantsWaitlist(input) || isFull(event) ? 'waitlisted' : 'registered';
 
   const brand = event.brand === 'goninja' ? 'goninja' : 'lvlup';
   const posLine: EventPosLine = priceCents > 0
@@ -229,7 +236,7 @@ export type RosterAttendee = {
   rank_label: string | null;
   home_location_id: string | null;
   registered_at: string | null;
-  /** Paid online. Null for a sign-up staff or a free event made. */
+  /** Paid online. Null for a sign-up staff or a free event made, and for a login that cannot see money. */
   payment?: SignupPayment | null;
 };
 
@@ -390,12 +397,19 @@ export async function loadEventRosterRecords(pool: SqlPool, eventId: string): Pr
   return attendees;
 }
 
-async function loadRoster(pool: SqlPool, event: PublicEvent, enabled: boolean): Promise<RosterView> {
+/** What was paid, and who paid, is for the logins that can open billing at the school that was paid. */
+function seesPayment(actor: Actor, payment: { locationId: string }): boolean {
+  return canSeeStatements(actor) && canSeeLocation(actor, payment.locationId);
+}
+
+async function loadRoster(pool: SqlPool, actor: Actor, found: PublicEvent, enabled: boolean): Promise<RosterView> {
+  await finishOrdersFor(pool, found.id);
+  const event = await loadEventById(pool, found.id) ?? found;
   const records = await loadEventRosterRecords(pool, event.id);
   const { paid, checking } = await rosterPayments(pool, event.id);
   const attendees = records.map(row => {
     const payment = paid.get(row.id) ?? null;
-    return { ...toRosterAttendee(row), name: payment?.guestName || row.name, payment };
+    return { ...toRosterAttendee(row), name: payment?.guestName || row.name, payment: payment && seesPayment(actor, payment) ? payment : null };
   });
   return {
     eventId: event.id,
@@ -411,7 +425,7 @@ async function loadRoster(pool: SqlPool, event: PublicEvent, enabled: boolean): 
     attendees,
     active: attendees.filter(row => row.status === 'registered' || row.status === 'waitlisted'),
     cancelled: attendees.filter(row => row.status === 'cancelled'),
-    checking,
+    checking: checking.map(order => (seesPayment(actor, order) ? order : { ...order, totalCents: null, invoiceNumber: null })),
     enabled,
     charged: false,
   };
@@ -430,7 +444,7 @@ async function memberFamilyId(pool: SqlPool, memberId: string): Promise<{ family
 }
 
 /** Reject a second active (non-cancelled) registration for the same member on an event. */
-async function assertNotAlreadyRegistered(pool: SqlPool, eventId: string, memberId: string): Promise<void> {
+async function assertNotAlreadyRegistered(pool: Sql, eventId: string, memberId: string): Promise<void> {
   const found = await pool.query(
     `select 1 from event_registrations where event_id = $1 and member_id = $2 and status <> 'cancelled' limit 1`,
     [eventId, memberId],
@@ -439,7 +453,7 @@ async function assertNotAlreadyRegistered(pool: SqlPool, eventId: string, member
 }
 
 /** Record a walk-in guest as a lightweight lead; returns its id. */
-async function createGuestLead(pool: SqlPool, guest: CleanGuest, locationId: string): Promise<string> {
+async function createGuestLead(pool: Sql, guest: CleanGuest, locationId: string): Promise<string> {
   const inserted = await pool.query(
     `insert into leads (location_id, guardian_name, email, child_age, source, status)
      values ($1, $2, $3, $4, 'event_registration', 'new')
@@ -449,7 +463,10 @@ async function createGuestLead(pool: SqlPool, guest: CleanGuest, locationId: str
   return String(inserted.rows[0].id);
 }
 
-/** Persist a registration. Keeps events.registered in step for a seated (non-waitlist) spot. */
+/**
+ * Persist a registration. The event is locked and counted first, so a spot held for a family
+ * who is paying right now is not given away. Answers the status it was really saved with.
+ */
 async function persistRegistration(
   pool: SqlPool,
   env: EventRegistrationEnv | undefined,
@@ -458,10 +475,13 @@ async function persistRegistration(
   resolvedLocationId: string,
   actor: Actor,
   overrideReason: unknown,
-): Promise<{ id: string }> {
-  let registrationId: string;
+  forceWaitlist: boolean,
+): Promise<{ id: string; status: RegistrationDraft['status'] }> {
+  let familyId: string | null = null;
   if (draft.attendee.kind === 'member') {
-    const { familyId, locationId } = await memberFamilyId(pool, draft.attendee.memberId);
+    const home = await memberFamilyId(pool, draft.attendee.memberId);
+    const { locationId } = home;
+    familyId = home.familyId;
     const school = event.locationId || resolvedLocationId || locationId;
     await enforceRegistration(pool, {
       actor,
@@ -472,26 +492,33 @@ async function persistRegistration(
       overrideReason,
       requirePaymentMethod: draft.priceCents > 0 && await cardRequiredToBook(pool, env, school),
     });
-    await assertNotAlreadyRegistered(pool, event.id, draft.attendee.memberId);
-    const inserted = await pool.query(
-      `insert into event_registrations (event_id, member_id, family_id, status)
-       values ($1, $2, $3, $4) returning id`,
-      [event.id, draft.attendee.memberId, familyId, draft.status],
-    );
-    registrationId = String(inserted.rows[0].id);
-  } else {
-    const leadId = await createGuestLead(pool, draft.attendee.guest, resolvedLocationId);
-    const inserted = await pool.query(
-      `insert into event_registrations (event_id, lead_id, status)
-       values ($1, $2, $3) returning id`,
-      [event.id, leadId, draft.status],
-    );
-    registrationId = String(inserted.rows[0].id);
   }
-  if (draft.status === 'registered') {
-    await pool.query('update events set registered = coalesce(registered, 0) + 1 where id = $1', [event.id]);
-  }
-  return { id: registrationId };
+  return withTx(pool, async client => {
+    const left = await lockEventForStaff(client, event.id);
+    const status = forceWaitlist || left < 1 ? 'waitlisted' : 'registered';
+    let registrationId: string;
+    if (draft.attendee.kind === 'member') {
+      await assertNotAlreadyRegistered(client, event.id, draft.attendee.memberId);
+      const inserted = await client.query(
+        `insert into event_registrations (event_id, member_id, family_id, status)
+         values ($1, $2, $3, $4) returning id`,
+        [event.id, draft.attendee.memberId, familyId, status],
+      );
+      registrationId = String(inserted.rows[0].id);
+    } else {
+      const leadId = await createGuestLead(client, draft.attendee.guest, resolvedLocationId);
+      const inserted = await client.query(
+        `insert into event_registrations (event_id, lead_id, status)
+         values ($1, $2, $3) returning id`,
+        [event.id, leadId, status],
+      );
+      registrationId = String(inserted.rows[0].id);
+    }
+    if (status === 'registered') {
+      await client.query('update events set registered = coalesce(registered, 0) + 1 where id = $1', [event.id]);
+    }
+    return { id: registrationId, status };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -636,15 +663,26 @@ async function loadMovePair(
   today: string,
 ): Promise<{ reg: MoveRegRow; source: MoveEventRow; target: MoveEventRow }> {
   const lockSql = lock ? ' for update' : '';
-  const found = await db.query(
+  const byId = new Map<string, MoveEventRow>();
+  const readReg = async (sql: string) => (await db.query(
     `select id, event_id, member_id, lead_id, family_id, status, invoice_id, checkout_id
        from event_registrations
       where id = $1
-      limit 1${lockSql}`,
+      limit 1${sql}`,
     [regId],
-  );
-  const raw = found.rows[0] as Record<string, unknown> | undefined;
+  )).rows[0] as Record<string, unknown> | undefined;
+  let raw = await readReg('');
   if (!raw) throw new CrmError(404, 'not_found', 'That registration was not found.');
+  // The events first, then the sign-up: the same order every other writer takes.
+  for (const id of [String(raw.event_id), targetEventId].sort()) {
+    const row = (await db.query(MOVE_EVENT_SQL + lockSql, [id])).rows[0];
+    if (row) byId.set(String(row.id), { ...mapMoveEvent(row), registered: await seatsTaken(db, id, row.registered) });
+  }
+  if (lock) {
+    const from = String(raw.event_id);
+    raw = await readReg(lockSql);
+    if (!raw || String(raw.event_id) !== from) throw new CrmError(409, 'conflict', 'That registration changed before the move was saved.');
+  }
   const reg: MoveRegRow = {
     id: String(raw.id),
     event_id: String(raw.event_id),
@@ -663,12 +701,6 @@ async function loadMovePair(
     throw new CrmError(400, 'same_event', 'Pick a different event. This registration is already on that one.');
   }
 
-  const byId = new Map<string, MoveEventRow>();
-  for (const id of [reg.event_id, targetEventId].sort()) {
-    const events = await db.query(MOVE_EVENT_SQL + lockSql, [id]);
-    const row = events.rows[0];
-    if (row) byId.set(String(row.id), mapMoveEvent(row));
-  }
   const source = byId.get(reg.event_id);
   const target = byId.get(targetEventId);
   if (!source) throw new CrmError(404, 'event_not_found', 'The current event was not found.');
@@ -875,11 +907,13 @@ async function transferRegistration(
   const enabled = eventRegistrationEnabled(env);
   if (!enabled) {
     const loaded = await loadMovePair(pool, regId, targetEventId, false, today);
+    for (const row of [loaded.source, loaded.target]) assertEventSchool(actor, row.location_id);
     const plan = decideMove(loaded, override);
     return { status: 200, body: moveBody(plan, false, NOTICE_OFF) };
   }
   const plan = await withTx(pool, async client => {
     const loaded = await loadMovePair(client, regId, targetEventId, true, today);
+    for (const row of [loaded.source, loaded.target]) assertEventSchool(actor, row.location_id);
     const decided = decideMove(loaded, override);
     await writeMove(client, loaded, decided, actor);
     return decided;
@@ -888,7 +922,12 @@ async function transferRegistration(
   return { status: 200, body: moveBody(plan, true, notice) };
 }
 
-async function listTransferTargets(pool: SqlPool, regId: string): Promise<{ status: number; body: unknown }> {
+/** An event every school shares has no school of its own. Any other belongs to the schools on the login. */
+function assertEventSchool(actor: Actor, locationId: string | null | undefined): void {
+  if (locationId && !canSeeLocation(actor, locationId)) throw new CrmError(404, 'event_not_found', 'Event not found.');
+}
+
+async function listTransferTargets(pool: SqlPool, actor: Actor, regId: string): Promise<{ status: number; body: unknown }> {
   const today = chicagoToday();
   const found = await pool.query(
     `select er.event_id, e.location_id
@@ -901,6 +940,7 @@ async function listTransferTargets(pool: SqlPool, regId: string): Promise<{ stat
   const current = found.rows[0] as { event_id?: string; location_id?: string | null } | undefined;
   if (!current?.event_id) throw new CrmError(404, 'not_found', 'That registration was not found.');
   const school = current.location_id == null ? null : String(current.location_id);
+  assertEventSchool(actor, school);
   const listed = await pool.query(
     `select id, name, location_id, starts_on, ends_on, capacity, registered,
             member_price_cents, non_member_price_cents
@@ -911,7 +951,7 @@ async function listTransferTargets(pool: SqlPool, regId: string): Promise<{ stat
       order by (location_id is not distinct from $3) desc, starts_on nulls last, name`,
     [String(current.event_id), today, school],
   );
-  const targets = (listed.rows as Record<string, unknown>[]).map(row => {
+  const targets = (listed.rows as Record<string, unknown>[]).filter(row => row.location_id == null || canSeeLocation(actor, String(row.location_id))).map(row => {
     const capacity = wholeOrNull(row.capacity);
     const registered = whole(row.registered);
     const spots = capacity == null ? null : Math.max(0, capacity - registered);
@@ -976,7 +1016,7 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
 
   if (parts[2] === 'registrations' && parts.length === 5) {
     const regId = assertUuid(String(parts[3] || ''));
-    if (method === 'GET' && parts[4] === 'targets') return await listTransferTargets(pool, regId);
+    if (method === 'GET' && parts[4] === 'targets') return await listTransferTargets(pool, actor, regId);
     if (method === 'POST' && parts[4] === 'move') {
       if (findCardPayload(input.body)) {
         throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted here.');
@@ -991,10 +1031,11 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
 
   const event = await loadEventById(pool, eventId);
   if (!event) throw new CrmError(404, 'event_not_found', 'Event not found.');
+  assertEventSchool(actor, event.locationId);
 
   // GET /v1/events/:id/roster — always available (read-only).
   if (method === 'GET' && parts[3] === 'roster') {
-    return { status: 200, body: await loadRoster(pool, event, enabled) };
+    return { status: 200, body: await loadRoster(pool, actor, event, enabled) };
   }
 
   // POST /v1/events/:id/register — validate + price; persist only when enabled.
@@ -1015,7 +1056,7 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
     if (draft.attendee.kind === 'member' && !resolvedLocationId) {
       resolvedLocationId = (await memberFamilyId(pool, draft.attendee.memberId)).locationId;
     }
-    const { id } = await persistRegistration(
+    const { id, status } = await persistRegistration(
       pool,
       env,
       event,
@@ -1023,6 +1064,7 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
       resolvedLocationId,
       actor,
       (input.body as RegisterInput).overrideReason,
+      wantsWaitlist(input.body as RegisterInput),
     );
     return {
       status: 201,
@@ -1031,7 +1073,7 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
         persisted: true,
         charged: false,
         registrationId: id,
-        draft,
+        draft: { ...draft, status },
         // The POS line a paid spot can be charged with, through the gated POS flow.
         posLine: draft.posLine,
       },
@@ -1044,38 +1086,44 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
     if (!enabled) {
       return { status: 200, body: { enabled: false, disabled: true, persisted: false, charged: false, registrationId: regId } };
     }
-    const cancelled = await cancelEventSpot(pool, eventId, regId);
+    const cancelled = await cancelEventSpot(pool, event, regId, actor);
     if (!cancelled) throw new CrmError(404, 'not_found', 'That registration was not found or is already cancelled.');
     const payment = (await rosterPayments(pool, eventId)).paid.get(regId);
-    const paidCents = Math.max(0, (payment?.amountCents ?? 0) - (payment?.refundedCents ?? 0));
-    return { status: 200, body: { enabled: true, persisted: true, charged: false, registrationId: regId, cancelled: true, paidCents, refunded: false } };
+    const spot = payment && spotMoney(payment.amountCents, { total: payment.paymentCents, refunded: payment.refundedCents, seats: payment.people });
+    const paid = !!spot?.paidCents;
+    const shown = !payment || seesPayment(actor, payment);
+    if (payment && spot?.leftCents && !shown) {
+      // This login cannot see the money, so someone who can is told.
+      await addPaymentTask(pool, {
+        key: `event-cancel:${regId}`, locationId: payment.locationId, memberId: null, paymentRef: payment.paymentRef, invoiceNumber: payment.invoiceNumber,
+        title: 'Staff removed someone who paid for an event',
+        body: `${payment.name} was taken off ${event.name}. The payment was not refunded. Decide about the money and tell the family.`,
+      });
+    }
+    return {
+      status: 200,
+      body: { enabled: true, persisted: true, charged: false, registrationId: regId, cancelled: true, paid, refunded: paid && !spot!.leftCents, ...(shown ? spot : {}) },
+    };
   }
 
   throw new CrmError(405, 'method_not_allowed', 'Use GET or POST.');
 }
 
-/**
- * Cancel a spot and release a held seat atomically-enough: read the prior status,
- * flip to cancelled, and decrement events.registered only when the spot was seated.
- */
-async function cancelEventSpot(pool: SqlPool, eventId: string, regId: string): Promise<boolean> {
-  const prior = await pool.query(
-    `select status from event_registrations where id = $1 and event_id = $2 limit 1`,
-    [regId, eventId],
-  );
-  const row = prior.rows[0] as { status?: string } | undefined;
-  if (!row || row.status === 'cancelled') return false;
-  const updated = await pool.query(
-    `update event_registrations set status = 'cancelled'
-     where id = $1 and event_id = $2 and status <> 'cancelled'`,
-    [regId, eventId],
-  );
-  if ((updated.rowCount ?? 0) === 0) return false;
-  if (row.status === 'registered') {
-    await pool.query(
-      'update events set registered = greatest(coalesce(registered, 0) - 1, 0) where id = $1',
-      [eventId],
+/** Cancel a spot, give back the seat it held, and record who did it, all or nothing. */
+async function cancelEventSpot(pool: SqlPool, event: { id: string; locationId: string | null }, regId: string, actor: Actor): Promise<boolean> {
+  return withTx(pool, async client => {
+    await client.query('select id from events where id = $1 for update', [event.id]);
+    const row = (await client.query(`select status from event_registrations where id = $1 and event_id = $2 for update`, [regId, event.id])).rows[0];
+    if (!row || row.status === 'cancelled') return false;
+    await client.query(`update event_registrations set status = 'cancelled' where id = $1`, [regId]);
+    if (row.status === 'registered') {
+      await client.query('update events set registered = greatest(coalesce(registered, 0) - 1, 0) where id = $1', [event.id]);
+    }
+    await client.query(
+      `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
+       values ($1, 'registration_cancelled', 'event_registration', $2, $3, $4::jsonb)`,
+      [actor.email || null, regId, event.locationId || null, JSON.stringify({ eventId: event.id, was: row.status })],
     );
-  }
-  return true;
+    return true;
+  });
 }

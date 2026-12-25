@@ -14,21 +14,30 @@ const QUOTE = { subtotalCents: 6500, discountCents: 0, feeCents: 195, totalCents
 const PAID = { status: 'paid', charged: true, receipt: { eventName: 'Camp', people: [{ name: 'Casey Sample', amountCents: 6500 }], ...QUOTE, methodLabel: 'Visa ending 1111', invoiceNumber: 'evt1', paidOn: '2026-12-24' } };
 const settle = () => new Promise(resolve => setTimeout(resolve, 30));
 
-function page(reply: (path: string, body: any) => { status: number; body: any } | null, memory: Record<string, string> = {}) {
+type Answer = { status: number; body: any } | null;
+type More = { tiers?: unknown[]; price?: (path: string, body: any) => Answer; note?: string };
+function page(reply: (path: string, body: any) => Answer, memory: Record<string, string> = {}, more: More = {}) {
   const typed: Record<string, string> = { 'ep-child': 'Casey Sample', 'ep-name': 'Kim Sample', 'ep-email': 'kim@example.test', 'ep-pan': PAN, 'ep-exp': '12/30', 'ep-cvv': '123', 'ep-zip': '53597' };
-  const nodes: Record<string, any> = {};
+  // Like a real page: drawing it again throws the old boxes away, and only what is drawn can be found.
+  let nodes: Record<string, any> = {};
+  let drawn = '';
   const calls: { path: string; body: any }[] = [];
-  const app: any = { innerHTML: '' };
+  const app: any = { get innerHTML() { return drawn; }, set innerHTML(html: string) { drawn = html; nodes = {}; } };
+  const find = (id: string) => (nodes[id] || drawn.includes(`id="${id}"`)
+    ? (nodes[id] ??= { get value() { return typed[id] || ''; }, focus() {}, scrollIntoView() {}, innerHTML: '', textContent: '' }) : null);
+  const usual: Record<string, Answer> = {
+    '/pay-config': { status: 200, body: { ready: true, environment: 'live', clientKey: 'k', apiLoginId: 'l' } }, '/pay-quote': { status: 200, body: { quote: QUOTE, full: false } },
+  };
   const world: any = {
     crypto: globalThis.crypto, setTimeout: (fn: () => void, ms: number) => (ms < 1000 ? setTimeout(fn, 0) : 0),
     CrmAcceptReady: { dispatchData: (_: unknown, done: (out: unknown) => void) => done({ messages: { resultCode: 'Ok' }, opaqueData: { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: 'token' } }) },
     sessionStorage: { getItem: (k: string) => memory[k] ?? null, setItem: (k: string, v: string) => { memory[k] = v; }, removeItem: (k: string) => { delete memory[k]; } },
-    document: { getElementById: (id: string) => (nodes[id] ??= { get value() { return typed[id] || ''; }, focus() {}, scrollIntoView() {}, innerHTML: '', textContent: '' }) },
+    document: { getElementById: find },
     fetch: async (url: string, options?: { body?: string }) => {
       const path = url.replace(`${API}/v1/public/events/camp`, '');
       const body = options?.body ? JSON.parse(options.body) : null;
       calls.push({ path, body });
-      const out = path === '/pay-config' ? { status: 200, body: { ready: true, environment: 'live', clientKey: 'k', apiLoginId: 'l' } } : path === '/pay-quote' ? { status: 200, body: { quote: QUOTE, full: false } } : reply(path, body);
+      const out = path in usual ? (more.price ? more.price(path, body) : usual[path]) : reply(path, body);
       if (!out) throw new TypeError('connection lost');
       return { status: out.status, json: async () => out.body };
     },
@@ -36,12 +45,13 @@ function page(reply: (path: string, body: any) => { status: number; body: any } 
   world.globalThis = world;
   vm.runInNewContext(source, world);
   const open = (api = API) => world.CrmEventPay.open({
-    app, api, model: { slug: 'camp', title: 'Camp <b>', locationId: 'waunakee', tiers: [] }, when: 'Mar 22', school: 'LVLUP Waunakee',
-    fieldsHtml: () => '', readFields() {}, missingField: () => '', answers: () => ({}), calendar() {}, back() {}, waitlist() {},
+    app, api, model: { slug: 'camp', title: 'Camp <b>', locationId: 'waunakee', tiers: more.tiers || [] }, when: 'Mar 22', school: 'LVLUP Waunakee', note: more.note,
+    fieldsHtml: () => '', readFields() {}, missingField: () => '', answers: () => ({}), calendar() {}, back() { drawn = 'the event'; }, waitlist() {},
   });
   const press = async (act: string) => { app.onclick({ target: { closest: () => ({ disabled: false, getAttribute: () => act }) } }); await settle(); };
   const pays = () => calls.filter(call => call.path === '/pay').map(call => call.body);
-  return { app, calls, memory, nodes, open, pays, press };
+  const pick = async (id: string) => { app.onchange({ target: { id: 'ep-tier', value: id } }); await settle(); };
+  return { app, calls, memory, get nodes() { return nodes; }, open, pays, pick, press, typed, usual };
 }
 
 test('a guest pays once, the card number never leaves the page, and only the server says paid', async () => {
@@ -102,4 +112,89 @@ test('card details are only taken when the page talks to the CRM itself', () => 
   assert.equal(p.open('https://evil.example'), false);
   assert.equal(p.open('https://someone-else.workers.dev'), false);
   assert.match(readFileSync(join(here, '../preview/event.html'), 'utf8'), /event-pay\.js[\s\S]*event-page\.js/);
+});
+
+test('a payment that was being checked and turns out declined goes back to the form, and paying again is a new payment', async () => {
+  let settled = false;
+  const no = { status: 402, body: { status: 'declined', error: { message: 'Your card was not charged. Nothing was booked.' } } };
+  const p = page(path => (path === '/pay' ? { status: 202, body: { status: 'checking', message: 'Do not pay again.' } } : settled ? no : { status: 202, body: { status: 'checking', message: 'Do not pay again.' } }));
+  p.open();
+  await settle();
+  await p.press('pay');
+  assert.match(p.app.innerHTML, /Your payment is being checked/);
+  assert.match(p.app.innerHTML, /data-ep="back"/, 'there is a way off this page');
+  settled = true;
+  await p.press('look');
+  assert.match(p.nodes['ep-error'].innerHTML, /Your card was not charged/);
+  assert.match(p.app.innerHTML, /id="ep-child"[^>]*value="Casey Sample"/, 'the names are still there');
+  assert.doesNotMatch(p.app.innerHTML, new RegExp(PAN));
+  await p.press('pay');
+  assert.equal(new Set(p.pays().map(body => body.key)).size, 2);
+});
+
+test('after a reload, a payment that was declined says so before the form is used again', async () => {
+  const p = page(() => ({ status: 402, body: { status: 'declined', error: { message: 'Your card was not charged.' } } }), { 'eventPay:camp': 'a'.repeat(36) });
+  p.open();
+  await settle();
+  assert.match(p.nodes['ep-error'].innerHTML, /Your card was not charged/);
+  assert.equal(p.memory['eventPay:camp'], undefined);
+});
+
+test('a server that is down does not make the page forget a payment it sent', async () => {
+  for (const answer of [null, { status: 503, body: {} }]) {
+    const memory = { 'eventPay:camp': 'b'.repeat(36) };
+    const p = page(() => answer, memory);
+    p.open();
+    await settle();
+    assert.match(p.app.innerHTML, /Do not pay again yet/);
+    assert.equal(memory['eventPay:camp'], 'b'.repeat(36));
+    await p.press('back');
+    await settle();
+    assert.equal(p.app.innerHTML, 'the event', 'the page does not come back by itself');
+  }
+});
+
+test('no connection is not the same as not open: it says so and has a Try again', async () => {
+  let down = true;
+  const p = page(() => null, {}, { price: path => (down ? null : p.usual[path]) });
+  p.open();
+  await settle();
+  assert.match(p.app.innerHTML, /We could not reach the school/);
+  assert.doesNotMatch(p.app.innerHTML, /not available/);
+  down = false;
+  await p.press('again');
+  assert.equal(p.nodes['ep-pay'].textContent, 'Pay $66.95');
+
+  let lost = true;
+  const q = page(() => null, {}, { price: path => (path === '/pay-quote' && lost ? null : q.usual[path]) });
+  q.open();
+  await settle();
+  assert.match(q.nodes['ep-price'].innerHTML, /could not reach the school[\s\S]*data-ep="price"[^>]*>Try again/);
+  assert.equal(q.nodes['ep-pay'].disabled, true);
+  lost = false;
+  await q.press('price');
+  assert.equal(q.nodes['ep-pay'].textContent, 'Pay $66.95');
+
+  const shut = page(() => null, {}, { price: () => ({ status: 200, body: { ready: false } }) });
+  shut.open();
+  await settle();
+  assert.match(shut.app.innerHTML, /Paying online is not available/);
+});
+
+test('price options that changed while the page was open are redrawn, and the old choice is dropped', async () => {
+  const now = [{ id: 'new', name: 'Full <day>', amountCents: 6500 }];
+  const p = page(() => null, {}, {
+    tiers: [{ id: 'old', name: 'Half day', amountCents: 3000 }],
+    price: (path, body) => (path === '/pay-quote' && body.tierId === 'old'
+      ? { status: 400, body: { error: { code: 'bad_tier', message: 'The price options for this event changed. Choose one again.' }, tiers: now } } : p.usual[path]),
+  });
+  p.open();
+  await settle();
+  await p.pick('old');
+  assert.match(p.nodes['ep-tiers'].innerHTML, /Full &lt;day&gt;, \$65\.00/);
+  assert.doesNotMatch(p.nodes['ep-tiers'].innerHTML, /Half day/);
+  assert.match(p.nodes['ep-error'].innerHTML, /price options for this event changed/);
+  assert.equal(p.nodes['ep-pay'].disabled, true);
+  await p.pick('new');
+  assert.equal(p.nodes['ep-pay'].disabled, false);
 });
