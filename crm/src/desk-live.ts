@@ -327,7 +327,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     ),
     // How many families, never how much. Null, drawn as a dash, when this cannot be read. Left out for a login without billing.
     showBilling
-      ? listFailedPayments(pool, {}, scope || [...LOCATION_IDS], new Date()).then(list => list.families, () => null)
+      ? listFailedPayments(pool, {}, scope || [...LOCATION_IDS], new Date()).then(list => ({ families: list.families, declined: list.declinedFamilies, expired: list.expiredFamilies }), () => null)
       : undefined,
   ]);
 
@@ -550,7 +550,10 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       attendanceToday,
       trialsThisWeek: trialsThisWeek + importedTrialsThisWeek,
       leads: leadCount + importedLeadCount,
-      failedPayments,
+      failedPayments: failedPayments && failedPayments.families,
+      /** Of those, whose card or bank account was tried and said no, and who has only expired cards. */
+      failedDeclined: failedPayments?.declined,
+      failedExpired: failedPayments?.expired,
       recentCheckins: recentCheckins.map(row => ({
         memberId: String(row.member_id || ''),
         date: dayOf(row.checkin_on),

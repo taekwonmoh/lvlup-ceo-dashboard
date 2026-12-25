@@ -129,7 +129,7 @@ function cleanNote(value: unknown): string {
 
 /** The bill was held because GymDesk also took a payment for an earlier month, or during a hold. The person has answered it, so that payment stops holding the next one. */
 async function sawPaidTwice(db: Sql, line: PlanLine | undefined, on: string): Promise<void> {
-  if (line?.reason !== 'gymdesk_also_paid' && line?.reason !== 'gymdesk_during_hold') return;
+  if (!line || ![line.reason, line.besides].some(why => why === 'gymdesk_also_paid' || why === 'gymdesk_during_hold')) return;
   const refs = new Set(line.openPayments.map(payment => payment.ref));
   const found = await paidTwice(db as unknown as SqlPool, { locationIds: [line.locationId], on });
   await markPaidTwiceSeen(db, found.filter(row => refs.has(row.gymdeskRef)), line);
@@ -143,6 +143,12 @@ const chargeMessage: Record<string, string> = {
   skipped: 'Somebody else is already working on this bill. Nothing was charged here.',
   leftover: 'The price or a credit changed since you looked. Nothing was charged.',
 };
+
+/** Did the page show every open GymDesk payment of this bill, with the word GymDesk has on it now? It sends back the ones it showed. */
+function sawGymdesk(line: PlanLine, seen: unknown): boolean {
+  const shown = Array.isArray(seen) ? seen as Array<{ ref?: unknown; status?: unknown } | null> : [];
+  return (line.gymdeskShows?.rows || []).every(row => shown.some(one => one?.ref === row.ref && one.status === row.status));
+}
 
 /** Charge one bill a person approved. The whole family is planned again first, so its rules still hold. */
 async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRunDeps, actor: Actor, input: {
@@ -161,8 +167,8 @@ async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRun
   if (line.reason === 'account_credit') throw new CrmError(409, 'covered_by_credit', 'A credit covers this whole bill, so there is nothing to charge. The next morning run closes it.');
   if (line.action === 'settle') throw new CrmError(409, 'already_paid', 'A payment for this bill was already found. Nothing was charged.');
   if (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || '')) throw new CrmError(409, 'not_chargeable', `${lineReason(line)} Nothing was charged.`);
-  // An older page may have shown the bill before GymDesk's payment was loaded.
-  if (line.reason === 'gymdesk_pending' && input.body.gymdeskSeen !== true) throw new CrmError(409, 'gymdesk_pending', `${lineReason(line)} Nothing was charged.`);
+  // The page may have been loaded before GymDesk's payment was. Whatever else the bill waits for, nobody charges past a payment they were not shown.
+  if (!sawGymdesk(line, input.body.gymdeskSeen)) throw new CrmError(409, 'gymdesk_pending', `${lineReason(line)} Nothing was charged.`);
   if (partPaidSince(line)) {
     throw new CrmError(409, 'part_paid', 'The family paid part of this already. Take the rest at the register as tuition. The next morning run then closes this bill. Nothing was charged.');
   }
@@ -176,7 +182,7 @@ async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRun
   if (result.status === 'charged' || result.status === 'unconfirmed') await sawPaidTwice(pool, line, on);
   await audit(pool, actor, CHARGED_BY_STAFF, { type: 'billing_schedule', id: line.scheduleId, locationId: line.locationId }, {
     // What GymDesk showed when the person said to charge it here, so another try of a declined card does not ask again.
-    gymdesk: line.gymdeskShows?.rows.map(row => ({ ...row, cents: line.tuitionCents + line.creditCents })),
+    gymdesk: line.gymdeskShows?.rows.map(({ ref, status }) => ({ ref, status, cents: line.tuitionCents + line.creditCents })),
     dueOn: line.dueOn, totalCents: line.totalCents, creditCents: line.creditCents || undefined, why: line.reason, status: result.status,
   });
   return {

@@ -5,7 +5,7 @@
 import { owedAgainNow, type SettledPart } from './billing-plan.ts';
 import { moveEmptyMonths } from './billing-schedule.ts';
 import type { Queryable } from './payment-link.ts';
-import { TUITION_KINDS } from './payments-ledger.ts';
+import { importedPaidSql, TUITION_KINDS, WENT_THROUGH } from './payments-ledger.ts';
 import type { Sql } from './query.ts';
 
 /**
@@ -279,12 +279,15 @@ export async function reopenSettledBills(db: Sql, input: { paymentRef: string; k
   return opened;
 }
 
-/** What GymDesk calls a payment that did not go through. */
-const NOT_COLLECTED = `('declined', 'failed', 'overdue', 'canceled', 'cancelled', 'void', 'voided')`;
+/** What GymDesk calls a payment it has not finished with. */
+const STILL_WAITS = `('pending', 'scheduled', 'upcoming', 'processing', 'held', 'on hold')`;
+/** SQL: GymDesk's word for this payment is not one for paid, and not one for waiting. That is every other word, also one nobody here knows, like returned or charged back. */
+const notCollected = (p: string) => `(not coalesce(${importedPaidSql(p)}, false) and lower(btrim(coalesce(${p}.status, ''))) not in ${WENT_THROUGH} and lower(btrim(coalesce(${p}.status, ''))) not in ${STILL_WAITS})`;
 
 /**
- * Bills closed because GymDesk collected them, or because a person said so, whose payment GymDesk now
- * says did not go through. The month is owed again, and a person decides: nothing is charged by itself.
+ * Bills closed because GymDesk collected them, or because a person said so, whose payment GymDesk does
+ * not call paid any more, or never did: it was declined, returned, given back, or has a word nobody here
+ * knows. The month is owed again, and a person decides: nothing is charged by itself.
  * A word the person already saw on that payment opens nothing. Answers how many are open again.
  */
 export async function reopenGivenUp(db: Sql, on: string): Promise<number> {
@@ -300,7 +303,7 @@ export async function reopenGivenUp(db: Sql, on: string): Promise<number> {
                join merchant_routes mr on mr.location_id = b.location_id join merchant_accounts a on a.location_id = mr.merchant_location_id and b.bill_date >= a.billing_start_on
                cross join lateral (
                  select x, x->>'source' = 'gymdesk' and exists (select 1 from imported_payments p where p.gymdesk_ref = x->>'ref'
-                                                                  and lower(btrim(p.status)) in ${NOT_COLLECTED} and lower(btrim(p.status)) is distinct from x->>'status') as gone
+                                                                  and ${notCollected('p')} and lower(btrim(coalesce(p.status, ''))) is distinct from x->>'status') as gone
                    from jsonb_array_elements(b.settled_with) x) y
               where b.status = 'settled' and b.bill_date >= $1::date - 90 and b.settled_with @> '[{"source": "gymdesk"}]'
               group by b.id

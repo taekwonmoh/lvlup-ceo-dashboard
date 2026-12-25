@@ -1287,7 +1287,7 @@
       { kind: 'page', tab: 'pos', title: 'Pro Shop', hint: 'Sell an item or another charge', hash: '#pos', pos: 'register' },
       { kind: 'page', tab: 'pos', title: 'Pro Shop orders', hint: 'Mark a pickup or something to order', hash: '#fulfillment', pos: 'fulfillment' },
       { kind: 'page', tab: 'floor', title: 'Door desk', hint: 'Who is at the door', hash: '#floor' },
-      { kind: 'page', tab: 'floor', title: 'Failed payments', hint: 'Cards that did not go through', hash: '#failed-payments', floor: '#failed-payments' },
+      { kind: 'page', tab: 'floor', title: 'Failed payments', hint: 'Declined payments, and tuition that waits for an answer', hash: '#failed-payments', floor: '#failed-payments' },
       { kind: 'page', tab: 'floor', title: 'Card rescue', hint: 'Families whose card was declined', hash: '#card-rescue', floor: '#card-rescue' },
       { kind: 'page', tab: 'inbox', title: 'Messages', hint: 'Every text and email, in and out', hash: '#messages' },
       { kind: 'page', tab: 'money', title: 'Billing', hint: 'Payments and balances', hash: '#billing' },

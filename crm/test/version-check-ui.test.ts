@@ -12,7 +12,7 @@ const OPENED = Date.parse('2027-01-02T15:00:00Z');
 
 function boot() {
   const assets = [...html.matchAll(/(href|src)="(\.\/[^"]+)"/g)].map(row => row[2]);
-  const state = { served: html, publishedAt: OPENED as number | null, down: false, hangs: false, stuck: false, reads: 0, reloads: 0, now: OPENED + HOUR, hidden: false };
+  const state = { served: html, publishedAt: OPENED as number | null, down: false, hangs: false, stuck: false, reads: 0, reloads: 0, moved: false, now: OPENED + HOUR, hidden: false };
   const listeners: Record<string, () => void> = {};
   const timers: Array<{ every: number; run: () => void }> = [];
   const once: Array<{ after: number; run: () => void }> = [];
@@ -42,7 +42,7 @@ function boot() {
         const bar: any = { innerHTML: '', setAttribute() {}, querySelector: (what: string) => (what === '.now' ? now : span), span, now, addEventListener: (_: string, run: any) => { bar.run = run; }, remove: () => { bars.length = 0; } };
         return bar;
       },
-      body: { appendChild: (bar: any) => { bars.push(bar); } },
+      body: { appendChild: (bar: any) => { bars.push(bar); }, classList: { toggle: (name: string, on: boolean) => { state.moved = on && name === 'has-new-version'; } } },
       addEventListener: (name: string, run: () => void) => { listeners[name] = run; },
     },
   };
@@ -170,7 +170,7 @@ test('a payment nobody asked about again does not hold the page forever, and a n
   page.timers[0].run();
   await page.settle();
   page.press('now');
-  assert.match(page.bars[0].span.textContent, /A payment had no clear answer\. Look for it in Billing/);
+  assert.match(page.bars[0].span.textContent, /A payment had no clear answer\. Look in Billing first/);
   assert.equal(page.state.reloads, 0);
 
   const desk = boot();
@@ -217,4 +217,17 @@ test('charges, refunds, and switching on are held. Reading and switching off nev
 test('every request the desk sends goes through the check, and the page loads it first', () => {
   assert.match(portal, /root\.CrmVersion \? root\.CrmVersion\.guard\(path, options, send\) : send\(\)/);
   assert.ok(html.indexOf('ui/version-check.js') < html.indexOf('ui/portal.js'));
+});
+
+test('on a phone the page moves down by the bar, and back when the bar goes', async () => {
+  const page = boot();
+  publish(page);
+  page.listeners.visibilitychange();
+  await page.settle();
+  assert.deepEqual([page.bars.length, page.state.moved], [1, true]);
+  page.press('');
+  assert.deepEqual([page.bars.length, page.state.moved], [0, false]);
+  // Everything fixed or sticking to the top of a staff page starts under it.
+  const css = readFileSync(new URL('../ui/portal.css', import.meta.url), 'utf8');
+  for (const part of ['.utility', '.school-bar', '.sheet', '.drawer']) assert.match(css, new RegExp('body\\.has-new-version \\' + part + '[^}]*top: \\d+px'), part);
 });

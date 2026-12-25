@@ -63,10 +63,18 @@
   function unclear() { return Object.keys(waiting).length > 0; }
   function justSent() { return Object.keys(waiting).some(function (key) { return Date.now() - waiting[key] < OPEN_FOR; }); }
 
+  /** Up on a phone, the page moves down by the bar's height, so no name, school, or Close button is under it. */
+  function put(bar) {
+    var body = document.body;
+    if (body.classList) body.classList.toggle('has-new-version', !!bar);
+    if (bar) body.appendChild(bar);
+  }
+  function take(bar) { bar.remove(); put(null); }
+
   function show() {
     var bar = document.getElementById('new-version');
     // Nobody is asked to reload while a payment is open.
-    if (!newer || later || justSent()) { if (bar) bar.remove(); return; }
+    if (!newer || later || justSent()) { if (bar) take(bar); return; }
     if (bar) return;
     bar = document.createElement('div');
     bar.id = 'new-version';
@@ -79,14 +87,14 @@
       var button = event.target && event.target.closest ? event.target.closest('button') : null;
       if (!button) return;
       event.stopPropagation();
-      if (button.className !== 'now') { later = true; bar.remove(); return; }
+      if (button.className !== 'now') { later = true; take(bar); return; }
       if (asked) { root.location.reload(); return; }
       var mine = asked = Date.now();
-      say(unclear() ? 'A payment had no clear answer. Look for it in Billing before you take it again.' : 'Reload now? Anything not saved is cleared.', 'Yes, reload');
+      say(unclear() ? 'A payment had no clear answer. Look in Billing first.' : 'Reload now? Anything not saved is cleared.', 'Yes, reload');
       // Somebody who went on working is asked again, not reloaded by a press much later.
       root.setTimeout(function () { if (asked === mine) { asked = 0; say('There is a new version. Reload.', 'Reload'); } }, 20000);
     });
-    document.body.appendChild(bar);
+    put(bar);
   }
 
   /** Charges, refunds, and the billing switches. Turning something off is never held back. */

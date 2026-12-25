@@ -327,8 +327,10 @@ export type PlanLine = {
   settledWith: SettledPart[];
   /** Why this bill waits: the payments a person has to place. */
   openPayments: OpenPayment[];
-  /** What GymDesk's payment list shows for this bill, when it has not said paid and has not said it gave up. */
-  gymdeskShows: { status: string; cents: number; on: string; rows: Array<{ ref: string; status: string }> } | null;
+  /** What GymDesk's payment list shows for this bill, when it has not said paid and has not said it gave up. The first row is the nearest one. Nobody charges the bill without having seen all of them, whatever else it waits for. */
+  gymdeskShows: { status: string; cents: number; on: string; rows: Array<{ ref: string; status: string; cents: number; on: string }> } | null;
+  /** What else this bill waits for, when an open GymDesk payment is asked about first. */
+  besides: PlanReason | null;
   /** Why no saved method can be charged. Null when there is one. */
   noMethod: PlanReason | null;
   /** The same student's plans on other memberships, when a person has to say whether both are right. */
@@ -993,7 +995,7 @@ function lineFor(row: ScheduleRow, dueOn: string, extra: Partial<PlanLine> = {})
     locationId: row.locationId, merchantLocationId: row.merchantId, dueOn, paidOnDay: dueOn, graceDays: matchDays(row.cadence), billOn: dueOn, priceCents: tuitionCents,
     creditCents: 0, creditUses: [], creditsSeen: [],
     tuitionCents, feeCents: 0, totalCents: tuitionCents, rateSource: chosen.rateSource,
-    method: null, action: 'skip', reason: null, blockedBy: null, moveTo: null, settledWith: [], openPayments: [], gymdeskShows: null, noMethod: null, otherPlans: [], newMethod: false, until: null,
+    method: null, action: 'skip', reason: null, blockedBy: null, moveTo: null, settledWith: [], openPayments: [], gymdeskShows: null, besides: null, noMethod: null, otherPlans: [], newMethod: false, until: null,
     nextOn: row.cadence ? advanceBillDate(dueOn, row.cadence, row.anchorDay) : null, deskOnly: false, deskPaidCents: 0, countedSales: [], deskSeenCents: 0, costsAgain: false,
     invoiceNumber: recurringInvoiceNumber(row.id, dueOn),
     ...extra,
@@ -1231,18 +1233,21 @@ export async function planBillingRun(db: Queryable, input: {
     if (!draft.open && draft.line.reason === 'crm_payment') draft.open = true;
     if (draft.open) held.set(draft, 'charge_unanswered');
   }
+  // An open GymDesk payment is the first question, and leaves room for one more thing to say.
+  const waitsMore = (draft: Draft) => !held.has(draft) || (held.get(draft) === 'gymdesk_pending' && !draft.line.besides);
+  const waitFor = (draft: Draft, reason: PlanReason) => { if (held.has(draft)) draft.line.besides = reason; else held.set(draft, reason); };
   for (const draft of drafts) {
     const { row, line } = draft;
-    if (draft.open && !held.has(draft) && row.otherBilled.some(day => Math.abs(daysApart(day, line.dueOn)) <= matchDays(row.cadence))) held.set(draft, 'other_plan_charged');
+    if (draft.open && waitsMore(draft) && row.otherBilled.some(day => Math.abs(daysApart(day, line.dueOn)) <= matchDays(row.cadence))) waitFor(draft, 'other_plan_charged');
   }
   // GymDesk drafted a month the CRM charged, or one on hold, so it may still be billing this student.
   const doubled = await paidTwice(db, { locationIds: input.locationIds, on, gymdeskIds: [...new Set(rows.map(row => row.gymdeskMemberId).filter(Boolean))] });
   for (const draft of drafts) {
-    if (!draft.open || held.has(draft)) continue;
+    if (!draft.open || !waitsMore(draft)) continue;
     const twice = doubled.filter(row => row.gymdeskMemberId === draft.row.gymdeskMemberId && row.locationId === draft.row.locationId);
     if (!twice.length) continue;
-    held.set(draft, twice.every(row => row.hold) ? 'gymdesk_during_hold' : 'gymdesk_also_paid');
-    draft.line.openPayments = twice.map(row => ({ source: 'gymdesk', ref: row.gymdeskRef, cents: row.gymdeskCents, on: row.gymdeskOn }));
+    waitFor(draft, twice.every(row => row.hold) ? 'gymdesk_during_hold' : 'gymdesk_also_paid');
+    draft.line.openPayments = [...draft.line.openPayments, ...twice.map((row): OpenPayment => ({ source: 'gymdesk', ref: row.gymdeskRef, cents: row.gymdeskCents, on: row.gymdeskOn }))];
   }
 
   // 3. What is left is charged, or needs a person.
@@ -1528,42 +1533,56 @@ function pendingFor(payment: Pending): Set<string> {
 const pendingLeft = (payment: Pending, mine: string[]) => payment.cents - payment.used
   - [...payment.chargedHere].reduce((sum, [schedule, cents]) => sum + (mine.includes(schedule) ? 0 : cents), 0);
 
+/** Only the desk collects these again. An open GymDesk payment is shown with them, and does not make them a bill a card can be charged for. */
+const NEVER_CHARGED = new Set<string | null | undefined>(['payment_returned', 'payment_disputed']);
+
 /**
  * GymDesk may still collect this bill, or already has: the same student and plan, near the bill date,
  * or one payment for the whole family. It waits for a person. A row from another month holds nothing,
- * and neither does one a person already looked at and charged past.
+ * and neither does one a person already looked at and charged past. A bill that waits for something
+ * else too, like a part that is paid, says both: a charge past an open payment can take the month twice.
  */
 function holdPending(drafts: Draft[], pending: Pending[], held: Map<Draft, PlanReason>): void {
   const may = ({ row, line, item }: Draft, payment: Pending) => !!row.gymdeskMemberId && row.source !== 'crm' && line.tuitionCents > 0 && item?.reason !== 'before_start'
     && payment.locationId === row.locationId && Math.abs(daysApart(payment.on, line.dueOn)) <= matchDays(row.cadence)
     && !(payment.byHand && paysInPerson(row)) && !payment.answered.includes(row.id);
-  const hold = (draft: Draft, found: Pending[]) => {
-    held.set(draft, 'gymdesk_pending');
-    draft.line.gymdeskShows = { status: found[0].status, cents: found[0].cents, on: found[0].on, rows: found.map(({ ref, status }) => ({ ref, status })) };
-    draft.line.openPayments = found.map(payment => ({ source: 'gymdesk', ref: payment.ref, cents: pendingLeft(payment, [draft.row.id]), on: payment.on, status: payment.status }));
-  };
+  // GymDesk does not know of a credit, or of a part paid here, so it collects the whole price.
+  const whole = ({ line }: Draft) => line.tuitionCents + line.creditCents + (line.kind === 'due' ? line.deskPaidCents : 0);
+  const found = new Map<Draft, Pending[]>();
+  const hold = (draft: Draft, payment: Pending) => { if (!found.get(draft)?.includes(payment)) found.set(draft, [...(found.get(draft) || []), payment]); };
   for (const draft of drafts) {
     const { row, line } = draft;
-    if (!draft.open || held.has(draft)) continue;
-    const found = pending.filter(payment => {
-      if (payment.gymdeskMemberId !== row.gymdeskMemberId || !may(draft, payment)) return false;
+    if (!draft.open) continue;
+    for (const payment of pending) {
+      if (payment.gymdeskMemberId !== row.gymdeskMemberId || !may(draft, payment)) continue;
       const left = pendingLeft(payment, [row.id]);
-      return (left === payment.cents ? left * 10 >= line.tuitionCents : fitsBill(left, line)) && (!payment.plans.length || pendingFor(payment).has(row.id));
-    }).sort((a, b) => Math.abs(daysApart(a.on, line.dueOn)) - Math.abs(daysApart(b.on, line.dueOn)));
-    if (found.length) hold(draft, found);
+      if ((left === payment.cents ? left * 10 >= line.tuitionCents : fitsBill(left, line) || (left > 0 && near(left, whole(draft)))) && (!payment.plans.length || pendingFor(payment).has(row.id))) hold(draft, payment);
+    }
   }
   // One GymDesk payment for the whole family, as in matchGymdesk. After one child's bill is answered, what is left of it still holds the others.
   for (const payment of pending) {
     if (!payment.familyId) continue;
     const family = drafts.filter(draft => draft.open && draft.row.familyId === payment.familyId && may(draft, payment));
     const left = pendingLeft(payment, family.map(draft => draft.row.id));
-    if (!family.length || (family.length < 2 && left === payment.cents)) continue;
-    const need = family.reduce((sum, { line }) => sum + line.tuitionCents, 0);
-    const whole = family.reduce((sum, { line }) => sum + line.tuitionCents + line.creditCents, 0);
-    if (!(left > 0) || !(near(left, need) || near(left, whole))) continue;
+    if (!family.length || !(left > 0)) continue;
+    const untouched = left === payment.cents;
+    const all = family.reduce((sum, draft) => sum + whole(draft), 0);
     // The regular payment for the student it names.
-    if (left === payment.cents && payment.plans.some(plan => near(left, plan.cents) && Math.abs(left - plan.cents) <= Math.abs(left - whole))) continue;
-    for (const draft of family) if (!held.has(draft)) hold(draft, [payment]);
+    const regular = untouched && payment.plans.some(plan => near(left, plan.cents) && Math.abs(left - plan.cents) <= Math.abs(left - all));
+    const forAll = !regular && (family.length > 1 || !untouched) && (near(left, family.reduce((sum, { line }) => sum + line.tuitionCents, 0)) || near(left, all));
+    // One child's month can be paid already, and then the rest of the family does not add up to the payment.
+    const own = [...new Map(payment.plans.map(plan => [plan.id, plan.cents])).values()].reduce((sum, cents) => sum + cents, 0);
+    const more = !untouched ? left : own && !regular ? left - own : 0;
+    for (const draft of family) if (forAll || (draft.row.gymdeskMemberId !== payment.gymdeskMemberId && more * 10 >= whole(draft) * 9)) hold(draft, payment);
+  }
+  for (const [draft, payments] of found) {
+    const { line, row, item } = draft;
+    const rows = [...payments].sort((a, b) => Math.abs(daysApart(a.on, line.dueOn)) - Math.abs(daysApart(b.on, line.dueOn)) || a.ref.localeCompare(b.ref));
+    line.gymdeskShows = { status: rows[0].status, cents: rows[0].cents, on: rows[0].on, rows: rows.map(({ ref, status, cents, on }) => ({ ref, status, cents, on })) };
+    line.openPayments = [...rows.map((payment): OpenPayment => ({ source: 'gymdesk', ref: payment.ref, cents: pendingLeft(payment, [row.id]), on: payment.on, status: payment.status })), ...line.openPayments];
+    if (NEVER_CHARGED.has(held.get(draft)) || NEVER_CHARGED.has(item?.reason)) continue;
+    line.besides = held.get(draft) ?? (item?.reason === 'gymdesk_gave_up' ? item.reason : null);
+    held.set(draft, 'gymdesk_pending');
   }
 }
 

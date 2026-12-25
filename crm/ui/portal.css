@@ -596,7 +596,16 @@ body[data-app="staff"] .sheet, body[data-app="staff"] .drawer { position: fixed;
 .new-version span { flex: 1; }
 .new-version button { min-height: 44px; padding: 0 10px; border: 0; background: transparent; color: inherit; font: inherit; white-space: nowrap; }
 .new-version .now { font-weight: 800; text-decoration: underline; }
-@media print { .new-version { display: none; } }
+@media (max-width: 900px) {
+  /* The whole page starts under it, also what is fixed or sticks to the top. The room for the phone's own clock is in the header already. */
+  .new-version { top: 0; left: 0; right: 0; max-width: none; border-radius: 0; height: calc(56px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) 6px 0 14px; }
+  body.has-new-version { padding-top: 56px; }
+  body.has-new-version .utility { top: 56px; }
+  body.has-new-version .school-bar { top: 108px; }
+  body[data-app="staff"].has-new-version .week-day h3 { top: 104px; }
+  body.has-new-version .sheet, body.has-new-version .drawer { top: 56px; }
+}
+@media print { .new-version { display: none; } body.has-new-version { padding-top: 0; } }
 .toast.ok { background: var(--green-bg); color: var(--green); }
 .toast.bad { background: var(--bad-soft); color: var(--bad); }
 .toast button, .ghost, .textbtn { background: transparent; border: 0; font-weight: 800; min-height: 40px; color: inherit; }

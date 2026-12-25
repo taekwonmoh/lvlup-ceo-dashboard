@@ -44,7 +44,7 @@ function desk(hash: string, replies: Record<string, unknown>, me: unknown = ADMI
 }
 const B = '/v1/admin/billing/';
 const refused = (code: string, message: string, status = 409): Reply => ({ status, body: { error: { code, message } } });
-const all = (over: Record<string, unknown> = {}) => ({ [B + 'config']: config(), [B + 'preview']: preview(), [B + 'attention']: { chargingOn: false, items: [], waiting: [] }, [B + 'membership-changes']: { changes: [] }, ...over });
+const all = (over: Record<string, unknown> = {}) => ({ [B + 'config']: config(), [B + 'preview']: preview(), [B + 'attention']: { chargingOn: false, items: [], waiting: [] }, [B + 'membership-changes']: { changes: [] }, [B + 'runs']: { runs: [], stopped: [] }, ...over });
 
 test('the page says billing is off, who would be charged by family, and why the rest wait', async () => {
   const page = desk('#billing-run', all());
@@ -63,7 +63,7 @@ test('the page says billing is off, who would be charged by family, and why the 
   assert.match(page.text(), /Casey Sample/);
   assert.doesNotMatch(page.html(), /data-kind="run"/);
   assert.match(page.text(), /Nothing is waiting for you/);
-  assert.deepEqual([page.count(B + 'preview'), page.count(B + 'config'), page.count(B + 'preflight'), page.count(B + 'runs')], [1, 1, 0, 0]);
+  assert.deepEqual([page.count(B + 'preview'), page.count(B + 'config'), page.count(B + 'preflight'), page.count(B + 'runs')], [1, 1, 0, 1]);
   assert.doesNotMatch(page.text(), /_ENABLED|sandbox|dry run|dry_run/i);
 });
 
@@ -359,19 +359,31 @@ test('Card rescue shows this login\'s schools, hides Send when nothing can be se
 });
 
 test('the Today tile counts what the server counted, and a dash when it did not answer', async () => {
-  const today = (failedPayments: number | null) => ({ '/v1/desk/today': { source: 'crm', live: true, failedPayments } });
-  const page = desk('#today', today(4));
+  const today = (failedPayments: number | null, over: Record<string, unknown> = {}) => ({ '/v1/desk/today': { source: 'crm', live: true, failedPayments, ...over } });
+  // Never tried, and tried and refused, are not the same thing to say to a family.
+  const page = desk('#today', today(6, { failedDeclined: 2, failedExpired: 1 }));
   await page.settle();
-  assert.match(page.html(), /href="#failed-payments"><span>Failed payments<\/span><strong>4</);
-  assert.match(page.text(), /4 families have a card that did not go through/);
+  assert.match(page.html(), /href="#failed-payments"><span>Tuition to look at<\/span><strong>6</);
+  assert.match(page.text(), /2 families have a payment that did not go through Open the list and call them/);
+  assert.match(page.text(), /1 family has only expired cards Open the list and ask for a new card/);
+  assert.match(page.text(), /3 families have a tuition payment that needs a look Open the list before you call anybody/);
+  const wait = desk('#today', today(4, { failedDeclined: 0, failedExpired: 0 }));
+  await wait.settle();
+  assert.match(wait.text(), /4 families have a tuition payment that needs a look/);
+  assert.doesNotMatch(wait.text(), /did not go through|call them/);
+  // A server that does not say how many were tried.
+  const older = desk('#today', today(4));
+  await older.settle();
+  assert.match(older.text(), /4 families have a tuition payment that needs a look/);
+  assert.doesNotMatch(older.text(), /did not go through/);
   const none = desk('#today', today(null));
   await none.settle();
-  assert.match(none.html(), /<span>Failed payments<\/span><strong>—</);
-  assert.match(none.text(), /Failed payments could not be counted/);
+  assert.match(none.html(), /<span>Tuition to look at<\/span><strong>—</);
+  assert.match(none.text(), /Tuition to look at could not be counted/);
   assert.doesNotMatch(none.text(), /Nothing is waiting/);
   const hidden = desk('#today', { '/v1/desk/today': { source: 'crm', live: true } });
   await hidden.settle();
-  assert.doesNotMatch(hidden.text(), /Failed payments could|Failed payments —/, 'a login without billing access is not shown the count');
+  assert.doesNotMatch(hidden.text(), /Tuition to look at/, 'a login without billing access is not shown the count');
 });
 
 const MEMBER = '00000000-0000-4000-8000-000000000001';
@@ -660,7 +672,7 @@ test('a canceled student GymDesk still lists is asked about, and "Leave canceled
 });
 
 test('a bill GymDesk may still collect has two answers, and each says what it is', async () => {
-  const shows = { status: 'pending', cents: 10000, on: '2027-01-02', rows: [{ ref: 'gd-77', status: 'pending' }] };
+  const shows = { status: 'pending', cents: 10000, on: '2027-01-02', rows: [{ ref: 'gd-77', status: 'pending', cents: 10000, on: '2027-01-02' }] };
   const text = 'GymDesk shows a payment of $100.00 for Jan 2 as pending. It may still collect it, or already has.';
   const row = line({ dueOn: '2027-01-02', action: 'decide', reason: 'gymdesk_pending', reasonText: text, gymdeskShows: shows, blockedBy: null, blockedText: null, openPayments: [{ source: 'gymdesk', ref: 'gd-77', cents: 10000, on: '2027-01-02' }],
     chargeNow: { totalCents: 10300, tuitionCents: 10000, feeCents: 300, methodLabel: 'Visa ending 1111' } });
@@ -689,9 +701,83 @@ test('a bill GymDesk may still collect has two answers, and each says what it is
   await page.settle();
   assert.deepEqual(page.sent.map(sent => sent.body), [
     { action: 'paid', dueOn: '2027-01-02', note: 'GymDesk collected it', payment: 'gymdesk:gd-77' },
-    { action: 'charge_now', confirm: true, expectedCents: 10300, gymdeskSeen: true, dueOn: '2027-01-02' },
+    { action: 'charge_now', confirm: true, expectedCents: 10300, gymdeskSeen: [{ ref: 'gd-77', status: 'pending' }], dueOn: '2027-01-02' },
     { action: 'paid_elsewhere', note: 'GymDesk collected it', payment: 'gymdesk:gd-77' },
   ]);
+});
+
+test('two open GymDesk payments: the page says which ones it showed, and asks which one went through', async () => {
+  const rows = [{ ref: 'gd-1', status: 'pending', cents: 10000, on: '2027-01-01' }, { ref: 'gd-2', status: 'overdue', cents: 10000, on: '2027-01-02' }];
+  const row = line({ action: 'decide', reason: 'gymdesk_pending', reasonText: 'GymDesk shows payments of ...', gymdeskShows: { ...rows[0], rows }, blockedBy: null,
+    openPayments: [...rows.map(one => ({ source: 'gymdesk', ...one })), { source: 'gymdesk', ref: 'gd-3', cents: 3000, on: '2026-12-28' }], chargeNow: { totalCents: 10300, tuitionCents: 10000, feeCents: 300, methodLabel: 'Visa ending 1111' } });
+  const page = desk('#billing-run', all({ [B + 'config']: config({ chargingOn: true }), [B + 'attention']: { chargingOn: true, items: [], waiting: [row] }, ['POST ' + B + 'schedules/s1/decide']: { status: 'settled' } }));
+  await page.settle();
+  assert.match(page.text(), /GymDesk collected it Charge it here, \$103\.00 Already paid/, 'the paid one beside them can be picked too');
+  const due = { 'data-id': 's1', 'data-due': NEXT, 'data-tried': '' };
+  page.click('br-ask', { 'data-kind': 'gymdesk_paid', ...due });
+  assert.match(page.text(), /Which GymDesk payment was it\? Pick one \$100\.00 on [^$]*pending in GymDesk \$100\.00 on [^$]*overdue in GymDesk/);
+  assert.doesNotMatch(page.html(), /value="none"/);
+  page.click('br-go');
+  await page.settle();
+  assert.match(page.text(), /Pick the payment that went through/);
+  assert.equal(page.sent.length, 0);
+  page.click('br-close');
+  page.click('br-ask', { 'data-kind': 'charge', ...due });
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.map(sent => sent.body.gymdeskSeen), [[{ ref: 'gd-1', status: 'pending' }, { ref: 'gd-2', status: 'overdue' }]]);
+});
+
+test('a month that came back shows one text, offers the charge first, and promises only what is so', async () => {
+  const text = 'This bill was closed as collected by GymDesk. GymDesk now shows a payment of $100.00 for Jan 2 as returned, so the month is open again. Make sure GymDesk will not try again. Then charge it here.';
+  const rows = [{ ref: 'gd-1', status: 'returned', cents: 10000, on: '2027-01-02' }];
+  const back = item({ status: 'skipped', reason: 'gymdesk_gave_up', reasonText: text, note: 'The family has a new payment method on file.', gymdeskShows: { ...rows[0], rows }, openPayments: [{ source: 'gymdesk', ...rows[0] }] });
+  const page = desk('#billing-run', all({ [B + 'config']: config({ chargingOn: true }), [B + 'attention']: { chargingOn: true, items: [back], waiting: [] } }));
+  await page.settle();
+  assert.equal(page.text().split('GymDesk now shows').length, 2, 'said once');
+  assert.match(page.text(), /Charge it here, \$103\.00 GymDesk collected it/);
+  for (const kind of ['charge', 'gymdesk_paid']) {
+    page.click('br-ask', { 'data-kind': kind, 'data-id': 'i1', 'data-due': '2027-01-02', 'data-tried': '1' });
+    assert.ok(page.text().split('GymDesk now shows').length === 3, kind + ' says why, and a new card does not hide it');
+    if (kind === 'gymdesk_paid') {
+      assert.match(page.text(), /changed to a word like declined or returned, the bill comes back to this list with the next morning run, for up to 90 days after it was due\. It is not charged by itself then/);
+      assert.doesNotMatch(page.text(), /nobody is asked for it again/i);
+    }
+    page.click('br-close');
+  }
+});
+
+test('a run that stopped early says so at the top and in the result box, with where the rest are', async () => {
+  const why = 'Many payments in a row were declined at this school, so the run stopped there.';
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+  const over = {
+    [B + 'config']: config({ chargingOn: true, schools: config().schools.slice(0, 1) }), [B + 'preview']: preview({ on: today, totals: { ...preview().totals, readyCount: 2, readyCents: 20600 } }),
+    [B + 'runs']: { runs: [], stopped: [{ locationId: 'waunakee', text: why, notReached: 3, runDate: '2027-01-01', triggeredBy: 'cron' }] },
+  };
+  const result = (body: Record<string, unknown>) => ({ mode: 'live', chargedCount: 0, chargedCents: 0, declinedCount: 0, unconfirmedCount: 0, errorCount: 0, leftoverCount: 0, lines: [], stops: [], ...body });
+  const say = async (body: Record<string, unknown>) => {
+    const page = desk('#billing-run', all({ ...over, ['POST ' + B + 'run']: result(body) }));
+    await page.settle();
+    assert.match(page.text(), /The morning run on Fri, Jan 1[, 0-9]* stopped early at Waunakee\. Many payments in a row were declined at this school, so the run stopped there\. 3 payments were not reached\. They wait for the next run, under Who would be charged\./);
+    page.click('br-ask', { 'data-kind': 'run' });
+    page.click('br-go');
+    await page.settle();
+    return page.text();
+  };
+  const stopped = await say({ declinedCount: 8, leftoverCount: 3, stops: [{ locationId: 'waunakee', text: why, notReached: 3 }] });
+  assert.match(stopped, /The run stopped early\. Many payments in a row .* The declined ones are under Needs attention\. The ones not reached wait for the next run, under Who would be charged\./);
+  assert.doesNotMatch(stopped, /The rest are under Needs attention/);
+  const some = await say({ chargedCount: 1, chargedCents: 10300, declinedCount: 1 });
+  assert.match(some, /The declined ones are under Needs attention/);
+  assert.doesNotMatch(some, /The run stopped early|not reached wait/);
+  assert.doesNotMatch(await say({ chargedCount: 2, chargedCents: 20600 }), /ones are under Needs attention|The run stopped early/);
+
+  const lost = desk('#billing-run', all({ [B + 'runs']: { status: 500, body: null } }));
+  await lost.settle();
+  assert.match(lost.text(), /could not be checked whether the last run stopped early/);
+  const none = desk('#billing-run', all());
+  await none.settle();
+  assert.doesNotMatch(none.text(), /stopped early/);
 });
 
 test('checking saved cards goes batch by batch, can stop and go on, and lists who to call', async () => {

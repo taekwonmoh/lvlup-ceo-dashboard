@@ -237,7 +237,7 @@
 
   function dunningPage(ctx) {
     if (ctx.live && root.CrmFailedDesk) {
-      return '<h1>Failed payments</h1><p class="lede">Cards that did not go through, and cards that will not. Nothing is charged from this page.</p>' +
+      return '<h1>Failed payments</h1><p class="lede">Payments that were declined, tuition that waits for an answer, and expired cards. Read why before you call a family. Nothing is charged from this page.</p>' +
         root.CrmPaymentChecks.chargesHtml(ctx) + root.CrmPaymentChecks.tasksHtml(ctx) + root.CrmPlanDesk.dueHtml(ctx) + root.CrmFailedDesk.failedHtml(ctx);
     }
     var esc = ctx.esc;
