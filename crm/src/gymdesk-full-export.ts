@@ -757,7 +757,7 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
         }
         await client.query(
           `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1::jsonb, now())`,
-          [JSON.stringify(redactRunSummary(counts))],
+          [JSON.stringify(redactRunSummary(options.tier === 'full' ? { ...counts, school, asOf: importDate } : counts))],
         );
         await client.query('commit');
       } catch (err) {

@@ -1013,6 +1013,10 @@ const crmBillsSchoolSql = (locationId: string) => `exists (
   select 1 from merchant_routes mr join merchant_accounts ma on ma.location_id = mr.merchant_location_id
    where mr.location_id = ${locationId} and ma.billing_start_on <= (now() at time zone 'America/Chicago')::date)`;
 
+/** The CRM took a payment for this schedule, so it bills this member even if the school's start date is moved later. */
+const crmChargedSql = (scheduleId: string) => `exists (
+  select 1 from recurring_billing_items i where i.schedule_id = ${scheduleId} and i.status = 'charged')`;
+
 /** Reads each merchant account's draft weekdays once. */
 function draftWeekdayLoader(client: Db): (locationId: string) => Promise<DraftWeekdayConfig> {
   const weekdayCache = new Map<string, DraftWeekdayConfig>();
@@ -1444,7 +1448,7 @@ export async function supersedeImportedMemberships(
           and not (coalesce(gymdesk_member_id, '') = any($3::text[]))
           and not exists (select 1 from imported_billing_schedules s
                            where s.membership_id = memberships.id and s.schedule_status = 'active'
-                             and (s.source = 'crm' or s.crm_amount_owned or s.crm_billed_through_on is not null))
+                             and (s.source = 'crm' or s.crm_amount_owned or ${crmChargedSql('s.id')}))
           and not ${crmBillsSchoolSql('memberships.location_id')}
         returning id`,
       [locationId, ids, unreadMemberIds],
@@ -1980,6 +1984,7 @@ export async function importBillingSchedules(client: Db, input: {
     return resolved;
   }
 
+  const seenLines = new Set<string>();
   for (const s of input.schedules) {
     const memberId = String(s.memberId || '').trim();
 
@@ -2023,6 +2028,20 @@ export async function importBillingSchedules(client: Db, input: {
       });
       continue;
     }
+
+    const line = `${membership.locationId}|${memberId}|${s.subscriptionId || ''}`;
+    const sameLine = `${line}|${s.planName || 'Standard'}|${s.amountCents}`;
+    if (seenLines.has(sameLine)) {
+      skipped += 1;
+      outcomes.push({
+        memberId, locationId: membership.locationId, outcome: 'skipped', write: 'none', reconciliation: 'match', conflictFields: [],
+        amountCents: s.amountCents, cadence, gymdeskNextBillOn: s.nextBillOn, crmNextBillOn: null, membershipId: membership.id, reason: 'repeated_line',
+      });
+      continue;
+    }
+    // Two lines can carry one subscription id. Only the first keeps it.
+    const subscriptionId = s.subscriptionId && !seenLines.has(line) ? s.subscriptionId : null;
+    seenLines.add(line).add(sameLine);
 
     // The merchant account follows the membership's school (authoritative), not
     // a possibly blank location on the schedule export row.
@@ -2068,7 +2087,7 @@ export async function importBillingSchedules(client: Db, input: {
       });
     }
 
-    const prev = await findSchedule(client, membership, memberId, s);
+    const prev = await findSchedule(client, membership, memberId, s, kept);
     // The CRM moved this date. GymDesk's older one would bill a month twice or skip one.
     if (prev?.crm_date_owned) crmNextBillOn = isoOrNull(prev.crm_next_bill_on);
 
@@ -2175,7 +2194,7 @@ export async function importBillingSchedules(client: Db, input: {
                 rate_source = $4,
                 rate_effective_on = $5
           where id = $1`,
-        [scheduleId, s.subscriptionId || null, s.rate2027Cents ?? null, s.rateSource || null, s.rateEffectiveOn || null],
+        [scheduleId, subscriptionId, s.rate2027Cents ?? null, s.rateSource || null, s.rateEffectiveOn || null],
       );
     }
 
@@ -2207,14 +2226,14 @@ export async function importBillingSchedules(client: Db, input: {
       [kept],
     );
   }
-  const unread = [...(input.unreadMemberIds || []), ...rejected.map(row => row.memberId), ...outcomes.filter(row => row.outcome === 'skipped').map(row => row.memberId)];
+  const unread = [...(input.unreadMemberIds || []), ...rejected.map(row => row.memberId), ...outcomes.filter(row => row.reason === 'member_not_imported').map(row => row.memberId)];
   let stopped = 0;
   // A rejected line with no member id could be anyone's, so nothing is stopped.
   if (kept.length && input.completeFor?.length && unread.every(id => id)) {
     stopped = (await client.query(
       `update imported_billing_schedules set schedule_status = 'superseded'
         where location_id = any($1::text[]) and source = 'gymdesk' and schedule_status in ('active', 'paused') and not crm_amount_owned
-          and crm_billed_through_on is null and not ${crmBillsSchoolSql('imported_billing_schedules.location_id')}
+          and not ${crmChargedSql('imported_billing_schedules.id')} and not ${crmBillsSchoolSql('imported_billing_schedules.location_id')}
           and not (id = any($2::uuid[])) and not (gymdesk_member_id = any($3::text[]))`,
       [input.completeFor, kept, unread],
     )).rowCount || 0;
@@ -2241,9 +2260,11 @@ export async function importBillingSchedules(client: Db, input: {
 /**
  * The stored schedule this line is. The subscription id decides when both have one, then
  * the membership, then the same plan and price. Last, the schedule of a membership this
- * load replaced (a renamed plan), so its bill date and history carry over.
+ * load replaced (a renamed plan), so its bill date and history carry over. A schedule an
+ * earlier line of this load already is (`taken`) is never this one: a member can have two
+ * lines on one plan.
  */
-async function findSchedule(client: Db, membership: ResolvedMembership, memberId: string, line: BillingScheduleRow): Promise<Record<string, any> | undefined> {
+async function findSchedule(client: Db, membership: ResolvedMembership, memberId: string, line: BillingScheduleRow, taken: string[]): Promise<Record<string, any> | undefined> {
   const found = await client.query(
     `select s.id::text as id, s.amount_cents, s.billing_cadence, s.discount_bps, s.payment_method_type, s.schedule_status,
             s.merchant_location_id, s.gymdesk_next_bill_on, s.paid_through_on, s.crm_next_bill_on,
@@ -2254,10 +2275,11 @@ async function findSchedule(client: Db, membership: ResolvedMembership, memberId
         and ($3 = '' or s.gymdesk_subscription_id is null or s.gymdesk_subscription_id = $3)
         and (s.gymdesk_subscription_id = $3 or s.membership_id = $4 or (s.plan_name = $5 and s.amount_cents = $6)
              or s.membership_id is null or ms.status = 'superseded')
+        and not (s.id = any($7::uuid[]))
       order by (s.gymdesk_subscription_id is not null and s.gymdesk_subscription_id = $3) desc, (s.membership_id is not distinct from $4::uuid) desc,
                (s.plan_name = $5 and s.amount_cents = $6) desc, s.crm_date_owned desc, (s.schedule_status = 'active') desc, s.imported_at desc, s.id
       limit 1`,
-    [membership.locationId, memberId, line.subscriptionId || '', membership.id, line.planName || 'Standard', line.amountCents],
+    [membership.locationId, memberId, line.subscriptionId || '', membership.id, line.planName || 'Standard', line.amountCents, taken],
   );
   return found.rows[0];
 }

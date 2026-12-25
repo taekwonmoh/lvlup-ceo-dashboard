@@ -51,6 +51,9 @@ create index if not exists imported_billing_schedules_due_idx
 create index if not exists imported_billing_schedules_membership_idx
   on imported_billing_schedules (membership_id) where membership_id is not null;
 
+-- "Are GymDesk payments loaded up to the start date?" is asked for every family in a run.
+create index if not exists imported_payments_school_day_idx on imported_payments (location_id, paid_on);
+
 alter table recurring_billing_runs add column if not exists location_ids text[];
 alter table recurring_billing_runs add column if not exists lines jsonb not null default '[]'::jsonb;
 alter table recurring_billing_runs add column if not exists leftover_count integer not null default 0;

@@ -56,6 +56,18 @@ const CHECKS: Array<{ id: string; title: string; sql: string }> = [
                                                        where mm.membership_id = ms.id and m.status::text = 'hold'))`,
   },
   {
+    id: 'hold_no_dates',
+    title: 'On hold with no hold dates saved',
+    sql: `select ${MEMBERSHIP}, 'Nothing says when the hold started or ends. After Resume, billing starts again at the next regular bill date.' as detail
+            from memberships ms
+           where ms.location_id = any($1) and ms.status::text in ${LIVE} and $2::date is not null
+             and (ms.status::text = 'hold' or (exists (select 1 from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = ms.id and m.status::text = 'hold')
+                  and not exists (select 1 from membership_members mm join members m on m.id = mm.member_id
+                                   where mm.membership_id = ms.id and m.status::text not in ('hold', 'cancelled', 'inactive'))))
+             and not exists (select 1 from holds h where h.membership_id = ms.id and h.status::text in ('approved', 'active'))
+             and not exists (select 1 from membership_freezes f where f.membership_id = ms.id and f.status = 'active')`,
+  },
+  {
     id: 'stale_due_date',
     title: 'Bill dates more than 10 days old',
     sql: `select ${MEMBERSHIP}, 'The next bill date is still ' || ${DUE}::text || '.' as detail

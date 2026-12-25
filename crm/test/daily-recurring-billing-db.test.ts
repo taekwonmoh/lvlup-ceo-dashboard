@@ -6,6 +6,7 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { handleBillingActions } from '../src/billing-actions.ts';
+import { queueRetry } from '../src/billing-items.ts';
 import { planBillingRun } from '../src/billing-plan.ts';
 import { handleAuthnetWebhook } from '../src/authnet-webhook.ts';
 import { loadPaidPayment, saveOutsideMoneyBack } from '../src/money-back.ts';
@@ -111,7 +112,7 @@ test('a GymDesk payment settles the month instead of charging it again', async (
   const failed = await w.kid();
   await w.gymdeskPaid(failed, '2027-01-01', 10000, { status: 'declined' });
   const other = await w.kid();
-  await w.gymdeskPaid(other, '2027-01-01', 2500);
+  await w.gymdeskPaid(other, '2027-01-01', 500);
   const run = await w.run();
   assert.deepEqual(reasons(run, kid.schedule), [['settled', 'gymdesk_payment']]);
   assert.deepEqual(w.charges.map(charge => charge.profile).sort(), [failed.profile, other.profile].sort());
@@ -232,15 +233,24 @@ test('a cancelled, paid, or held family is not charged by a retry', async () => 
   await refuses(staffCall('POST', `/v1/admin/billing/items/${(await w.item(quit, '2027-01-01')).id}/retry`, { confirm: true, expectedCents: 10000 }), 'not_chargeable');
 });
 
-test('a new card from the rescue link is tried the next morning', async () => {
+test('a new card is tried the next morning while there are tries left, and a rescue link queues its own bill', async () => {
   const kid = await w.kid();
   w.answers.set(kid.profile, ['decline', 'decline', 'decline']);
-  await w.through('2027-01-01', '2027-01-08');
+  await w.through('2027-01-01', '2027-01-04');
   await w.card(kid.family, 'waunakee', '81555555');
-  await w.at('2027-01-10').run();
-  assert.equal(w.charges.at(-1)!.profile, '81555555');
+  await w.at('2027-01-05').run();
+  assert.deepEqual([w.charges.at(-1)!.profile, w.charges.length], ['81555555', 3]);
   assert.equal((await w.item(kid, '2027-01-01')).status, 'charged');
   assert.equal(await w.ledger(kid, '2027-01-01'), 'charged');
+
+  const late = await w.kid({ dueOn: '2027-01-05' });
+  w.answers.set(late.profile, ['decline', 'decline', 'decline']);
+  await w.through('2027-01-05', '2027-01-12');
+  await w.card(late.family, 'waunakee', '81444444');
+  const { id } = await w.one('select id::text as id from recurring_billing_items where schedule_id = $1', [late.schedule]);
+  assert.equal(await queueRetry(w.pool as any, id, '2027-01-14'), true);
+  await w.at('2027-01-14').run();
+  assert.equal(w.charges.at(-1)!.profile, '81444444');
 });
 
 test('a dropped or unclear charge is never tried again, and both answers from staff work', async () => {
@@ -577,6 +587,8 @@ test('card rescue: a school can queue one more try, or mark the bill paid', asyn
   const queued = await w.call(lead, 'POST', `/v1/billing/card-rescue/${await rescue(a)}/retry`, {});
   assert.deepEqual([queued.status, queued.body.queued, queued.body.charged], [200, true, false]);
   assert.equal(w.charges.length, 6);
+  // The button uses today's real date.
+  await w.pool.query(`update recurring_billing_items set retry_on = '2027-01-09' where schedule_id = $1`, [a.schedule]);
   const paid = await w.call(lead, 'POST', `/v1/billing/card-rescue/${await rescue(b)}/resolve`, { paid: true });
   assert.equal(paid.status, 200);
   assert.deepEqual([(await w.item(b, '2027-01-01')).status, await w.ledger(b, '2027-01-01')], ['settled', 'settled']);

@@ -2,6 +2,7 @@
  * What a person can do to one bill of the daily run: queue another try, or close it.
  * Saves only. Nothing here charges a card.
  */
+import type { SettledPart } from './billing-plan.ts';
 import type { Sql } from './query.ts';
 
 /**
@@ -32,14 +33,16 @@ export async function stopRetry(db: Sql, itemId: string): Promise<void> {
 /**
  * Close a bill nobody will charge: paid another way, or not owed. False when it is
  * already charged or closed, or nobody has checked yet whether an unclear charge went through.
+ * `settledWith` is the payment that covered it, so the same payment is not used again.
  */
-export async function closeBill(db: Sql, input: { itemId: string; status: 'settled' | 'waived'; by: string; note: string }): Promise<boolean> {
+export async function closeBill(db: Sql, input: { itemId: string; status: 'settled' | 'waived'; by: string; note: string; settledWith?: SettledPart[] }): Promise<boolean> {
   const row = (await db.query(
     `update recurring_billing_items
-        set status = $2, live_claim = false, needs_staff = false, retry_on = null, resolved_by = $3, resolved_at = now(), resolution_note = $4, updated_at = now()
+        set status = $2, live_claim = false, needs_staff = false, retry_on = null, resolved_by = $3, resolved_at = now(), resolution_note = $4,
+            settled_with = $5::jsonb, updated_at = now()
       where id = $1 and (status in ('declined', 'error') or (status = 'skipped' and needs_staff))
       returning membership_id, location_id, bill_date::text as bill_date, total_cents`,
-    [input.itemId, input.status, input.by, input.note.slice(0, 300)],
+    [input.itemId, input.status, input.by, input.note.slice(0, 300), JSON.stringify(input.settledWith || [])],
   )).rows[0];
   if (!row) return false;
   await db.query(

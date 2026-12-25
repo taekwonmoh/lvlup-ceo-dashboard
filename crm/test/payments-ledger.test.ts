@@ -347,6 +347,8 @@ test('a daily tuition charge with a dropped connection is listed for staff, and 
   )).rows[0].id;
   await pool.query(`update recurring_billing_config set enabled = true, dry_run = false`);
   await pool.query(`update merchant_accounts set environment = 'live', live_billing_enabled = true, billing_start_on = $1::date where location_id = 'waunakee'`, [TODAY]);
+  await pool.query(`insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, amount_cents, status, kind)
+    values ('waunakee', 'gd-other', 'ref-loaded', $1::date - 1, 4200, 'paid', 'tuition')`, [TODAY]);
   const run = (env: Record<string, string> = {}) => runDailyRecurringBilling(pool as any, {
     ...ENV, AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1', PAYMENT_RECEIPTS_ENABLED: '0', EMAIL_DELIVERY_ENABLED: '0', ...env,
   } as any, { triggeredBy: 'cron' }, { fetch: (async () => { throw new TypeError('network down'); }) as unknown as typeof fetch, followUp: { env: {} } as any });

@@ -47,8 +47,8 @@ import {
 } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
-import { applyImportedDiscount } from './billing-plan.ts';
-import { changeBillingPlan, ensureBillingSchedule, refreshHoldDate } from './billing-schedule.ts';
+import { applyImportedDiscount, cadenceOf } from './billing-plan.ts';
+import { changeBillingPlan, ensureBillingSchedule, refreshHoldDate, regularDateFrom, skipUndatedHold } from './billing-schedule.ts';
 import { CrmError } from './errors.ts';
 import {
   addDays,
@@ -659,6 +659,7 @@ export async function freezeMembership(
         siblings: family.siblings,
         familyRule: family.familyRule,
       });
+      if (membership.status === 'hold') await skipUndatedHold(client, membership.id, today);
       const hold = await client.query(
         `insert into holds (membership_id, start_on, end_on, reason, status, note)
          values ($1, $2::date, $3::date, $4::hold_reason, $5, $6)
@@ -747,6 +748,9 @@ async function endActiveFreeze(
     : rows.find(f => f.status === 'active');
 
   if (freezeId && !target) throw new CrmError(404, 'not_found', 'Freeze not found.');
+  if (!target && membership.status === 'hold') {
+    throw new CrmError(409, 'undated_hold', 'This hold came from GymDesk and has no dates here. Use Resume on the Members list.');
+  }
   if (!target || target.status !== 'active') {
     // Idempotent: nothing active to end.
     return {
@@ -1021,6 +1025,8 @@ export async function syncPipelineHold(client: Sql, input: {
   reason?: string | null;
   /** First day back. */
   resumeOn?: string | null;
+  /** The student was already on hold before this change. */
+  wasOnHold?: boolean;
   today: string;
 }): Promise<{ freezeId: string | null }> {
   const found = await client.query(
@@ -1039,6 +1045,7 @@ export async function syncPipelineHold(client: Sql, input: {
   let first: string | null = null;
   for (const row of found.rows) {
     const membershipId = String(row.id);
+    if (input.wasOnHold) await skipUndatedHold(client, membershipId, input.today);
     if (input.action === 'hold') {
       // A changed reason or return date replaces the open hold instead of adding a second one.
       const freezeId = await savePipelineHold(client, membershipId, String(row.location_id), input);
@@ -1178,15 +1185,24 @@ export type TransferInput = {
   toLocationId?: unknown;
   toPlanId?: unknown;
   effectiveOn?: unknown;
-  /** The agreed price in cents. Left out: the new plan's price less the member's saved discount. */
+  /**
+   * The agreed price in cents. Left out: the new plan's price less the member's saved
+   * discount. Refused when that would quietly end a lower price this member has now.
+   */
   amountCents?: unknown;
   reason?: unknown;
 };
 
-/** Switch the membership, its students, and its billing to the new plan and school. The bill date stays. */
-async function applyTransfer(client: Sql, transfer: { id: string; membershipId: string; planId: string; locationId: string; amountCents: number }): Promise<boolean> {
+/**
+ * Switch the membership, its students, and its billing to the new plan and school. The bill
+ * date stays. Says whether a billing schedule changed, and the next bill date if there is one.
+ */
+async function applyTransfer(client: Sql, transfer: {
+  id: string; membershipId: string; planId: string; locationId: string; amountCents: number; today: string;
+}): Promise<{ updated: boolean; nextBillOn: string | null }> {
   const before = (await client.query(
-    `select ms.location_id, ms.next_bill_on::text as next_bill_on, old.interval::text as old_interval, p.interval::text as new_interval, p.name as plan_name
+    `select ms.location_id, ms.next_bill_on::text as next_bill_on, old.interval::text as old_interval, p.interval::text as new_interval, p.name as plan_name,
+            ms.status::text as status, ms.anchor_day, ms.paid_through_on::text as paid_through_on
        from memberships ms left join plans old on old.id = ms.plan_id join plans p on p.id = $2
       where ms.id = $1 for update of ms`,
     [transfer.membershipId, transfer.planId],
@@ -1207,10 +1223,24 @@ async function applyTransfer(client: Sql, transfer: { id: string; membershipId: 
   const changed = await changeBillingPlan(client, {
     membershipId: transfer.membershipId, locationId: transfer.locationId, planName: String(before.plan_name), amountCents: transfer.amountCents, cadence,
   });
-  if (changed || !before.next_bill_on) return changed > 0;
-  return !!(await ensureBillingSchedule(client, {
-    membershipId: transfer.membershipId, amountCents: transfer.amountCents, cadence: String(before.new_interval), firstBillOn: String(before.next_bill_on),
-  }));
+  const newCadence = cadenceOf(before.new_interval);
+  if (!changed && newCadence && before.status !== 'trial') {
+    // Back from a prepaid plan, or never billed here. Nobody is billed for days already paid or already past.
+    const paidThrough = dateText(before.paid_through_on);
+    const from = paidThrough && paidThrough >= transfer.today ? addDays(paidThrough, 1) : transfer.today;
+    const firstBillOn = regularDateFrom(dateText(before.next_bill_on) || from, newCadence, before.anchor_day ?? null, from);
+    const scheduleId = await ensureBillingSchedule(client, {
+      membershipId: transfer.membershipId, amountCents: transfer.amountCents, cadence: newCadence, firstBillOn,
+    });
+    if (!scheduleId && transfer.amountCents > 0) throw new CrmError(409, 'no_billing_schedule', 'Billing could not be set up for the new plan. Nothing was changed.');
+    if (scheduleId) await client.query(`update memberships set next_bill_on = $2::date where id = $1`, [transfer.membershipId, firstBillOn]);
+    return { updated: !!scheduleId, nextBillOn: scheduleId ? firstBillOn : null };
+  }
+  const next = (await client.query(
+    `select min(coalesce(crm_next_bill_on, gymdesk_next_bill_on))::text as on from imported_billing_schedules where membership_id = $1 and schedule_status = 'active'`,
+    [transfer.membershipId],
+  )).rows[0];
+  return { updated: changed > 0, nextBillOn: dateText(next?.on) };
 }
 
 /** Plan and school changes whose day has come. One that fails is reported and does not stop the rest. */
@@ -1226,7 +1256,7 @@ export async function applyDueTransfers(pool: SqlPool, today: string): Promise<{
   for (const row of due) {
     try {
       await withTx(pool, client => applyTransfer(client, {
-        id: row.id, membershipId: row.membership_id, planId: row.plan_id, locationId: row.to_location_id, amountCents: Number(row.amount_cents),
+        id: row.id, membershipId: row.membership_id, planId: row.plan_id, locationId: row.to_location_id, amountCents: Number(row.amount_cents), today,
       }));
     } catch {
       failed.push(String(row.id));
@@ -1306,8 +1336,34 @@ export async function transferMembership(
   }
   const amountCents = agreed ?? applyImportedDiscount(Number(plan.amount_cents), Number(membership.discount_bps || 0));
 
+  const samePlace = String(plan.id) === String(fromPlanId) && toLocationId === fromLocationId;
+  if (agreed == null && !samePlace) {
+    // GymDesk prices came in with the discount already taken off, so no discount is saved to carry over.
+    const now = (await pool.query(
+      `/* agreed-price */ select s.amount_cents, s.discount_bps, p.amount_cents as plan_cents, p.name as plan_name
+         from imported_billing_schedules s join memberships ms on ms.id = s.membership_id join plans p on p.id = ms.plan_id
+        where s.membership_id = $1 and s.schedule_status = 'active' order by s.amount_cents limit 1`,
+      [membership.id],
+    )).rows[0];
+    const pays = now ? applyImportedDiscount(Number(now.amount_cents), Number(now.discount_bps || 0)) : 0;
+    const samePlan = !!now && String(now.plan_name).trim().toLowerCase() === String(plan.name).trim().toLowerCase();
+    const lower = !!now && pays < applyImportedDiscount(Number(now.plan_cents), Number(membership.discount_bps || 0));
+    if (now && amountCents > pays && (lower || samePlan)) {
+      const dollars = (cents: number) => '$' + (cents / 100).toFixed(2);
+      return {
+        status: 409,
+        body: {
+          error: { code: 'price_required', message: `Enter the agreed price. They pay ${dollars(pays)} now, and the new plan is ${dollars(amountCents)}.` },
+          currentAmountCents: pays,
+          planAmountCents: amountCents,
+          charged: false,
+        },
+      };
+    }
+  }
+
   // Idempotent no-op: already on this plan at this school. Any change still waiting is dropped.
-  if (String(plan.id) === String(fromPlanId) && toLocationId === fromLocationId && agreed == null) {
+  if (samePlace && agreed == null) {
     await pool.query(`delete from membership_transfers where membership_id = $1 and applied_at is null`, [membership.id]);
     return {
       status: 200,
@@ -1326,7 +1382,7 @@ export async function transferMembership(
 
   const waits = effectiveOn > chicagoToday();
   let transfer: TransferRow;
-  let billingUpdated = false;
+  let billing = { updated: false, nextBillOn: null as string | null };
   try {
     transfer = await withTx(pool, async (client: Sql) => {
       // One change can wait at a time. A new one takes its place.
@@ -1353,8 +1409,8 @@ export async function transferMembership(
       );
       const row = r.rows[0] as TransferRow;
       if (waits) return row;
-      billingUpdated = await applyTransfer(client, {
-        id: String(row.id), membershipId: String(membership.id), planId: String(plan.id), locationId: toLocationId, amountCents,
+      billing = await applyTransfer(client, {
+        id: String(row.id), membershipId: String(membership.id), planId: String(plan.id), locationId: toLocationId, amountCents, today: chicagoToday(),
       });
       return { ...row, applied_at: new Date() };
     });
@@ -1376,7 +1432,8 @@ export async function transferMembership(
       waiting: waits,
       idempotent: false,
       // Whether the daily billing schedule now has the new price. Nothing was charged.
-      billingFollowThrough: billingUpdated,
+      billingFollowThrough: billing.updated,
+      nextBillOn: billing.nextBillOn,
       charged: false,
       live: false,
     },

@@ -19,6 +19,7 @@
  * are on. Nothing here charges a card.
  */
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { paymentsUsed, planFamily } from './billing-family.ts';
 import { closeBill, queueRetry, stopRetry } from './billing-items.ts';
 import { loadBillingConfig } from './billing-plan.ts';
 import { CrmError } from './errors.ts';
@@ -931,7 +932,11 @@ export async function handleCardRescue(input: {
     const paid = input.body.paid === true;
     const bill = await billOf(pool, id);
     // Paid by hand means the daily run must not collect it too.
-    if (bill && paid) await closeBill(pool, { itemId: bill, status: 'settled', by: String(actor.email || ''), note: 'Marked paid in Card rescue.' });
+    if (bill && paid) {
+      const { schedule_id: scheduleId } = (await pool.query(`select schedule_id::text as schedule_id from recurring_billing_items where id = $1`, [bill])).rows[0];
+      const line = (await planFamily(pool, { scheduleId, on: chicagoToday() })).lines.find(row => row.itemId === bill);
+      await closeBill(pool, { itemId: bill, status: 'settled', by: String(actor.email || ''), note: 'Marked paid in Card rescue.', settledWith: paymentsUsed(line) });
+    }
     if (bill && !paid) await stopRetry(pool, bill);
     const status = paid ? 'paid' : 'resolved';
     await pool.query(

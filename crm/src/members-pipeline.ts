@@ -626,6 +626,7 @@ export async function placeHold(
         action: 'hold',
         reason,
         resumeOn,
+        wasOnHold: current === 'hold',
         today: chicagoToday(),
       });
     });
@@ -667,6 +668,7 @@ export async function resumeHold(
       memberId: String(row.id),
       actorEmail: staff.email,
       action: 'resume',
+      wasOnHold: true,
       today: chicagoToday(),
     });
   });

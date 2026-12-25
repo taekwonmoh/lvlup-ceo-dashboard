@@ -236,7 +236,7 @@ async function settleLine(ctx: RunContext, line: PlanLine): Promise<RunLine> {
 /** Leave a bill for a person, and let later months go on. */
 async function saveDecision(ctx: RunContext, line: PlanLine): Promise<RunLine> {
   if (line.kind === 'retry') {
-    // Cancelled, on hold, or partly paid since the decline: still owed, no longer tried by itself.
+    // Cancelled, on hold, partly paid, or no card since the decline: still owed, no longer tried by itself.
     await ctx.pool.query(`update recurring_billing_items set needs_staff = true, retry_on = null, updated_at = now() where id = $1 and not needs_staff`, [line.itemId]);
     return runLine(line, 'decision');
   }
@@ -577,7 +577,7 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
       continue;
     }
     if (!family.lines.some(work)) {
-      lines.push(...family.lines.map(line => runLine(line, plannedStatus(line), line.blockedBy ? { reason: line.blockedBy } : {})));
+      lines.push(...family.lines.map(line => (line.blockedBy ? runLine(line, 'skipped', { reason: line.blockedBy }) : runLine(line, plannedStatus(line)))));
       continue;
     }
     let fresh: PlanLine[];
@@ -591,7 +591,7 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
     for (const line of fresh) {
       const school = line.merchantLocationId;
       try {
-        if (line.blockedBy) lines.push(runLine(line, plannedStatus(line), { reason: line.blockedBy }));
+        if (line.blockedBy) lines.push(runLine(line, 'skipped', { reason: line.blockedBy }));
         else if (line.action === 'settle') lines.push(await settleLine(ctx, line));
         else if (line.action === 'decide') lines.push(await saveDecision(ctx, line));
         else if (line.action === 'skip') lines.push(await skipLine(ctx, line));

@@ -7,7 +7,7 @@
  *
  * Nothing here charges a card or calls the network.
  */
-import { addDays } from './billing.ts';
+import { addDays, type Cadence } from './billing.ts';
 import { advanceBillDate, cadenceOf, dateAfterHold, dueDateOf, holdOn, loadHolds, merchantAccountId } from './billing-plan.ts';
 import { asDay } from './dates.ts';
 import type { Sql } from './query.ts';
@@ -98,6 +98,38 @@ export async function refreshHoldDate(client: Sql, membershipId: string): Promis
   }
 }
 
+/** The first regular bill date on or after `day`. */
+export function regularDateFrom(date: string, cadence: Cadence, anchorDay: number | null, day: string): string {
+  let next = date;
+  while (next < day) next = advanceBillDate(next, cadence, anchorDay);
+  return next;
+}
+
+/**
+ * A member GymDesk put on hold has no hold dates here, so nothing says which months they
+ * were away. Coming back (or getting a dated hold), they start again at the first regular
+ * bill date from `today` on. Does nothing when a hold with dates is open: that hold
+ * already moves the bill.
+ */
+export async function skipUndatedHold(client: Sql, membershipId: string, today: string): Promise<void> {
+  const rows = (await client.query(
+    `select s.id::text as id, s.crm_next_bill_on::text as crm_next_bill_on, s.gymdesk_next_bill_on::text as gymdesk_next_bill_on, s.billing_cadence, ms.anchor_day
+       from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
+      where s.membership_id = $1 and s.schedule_status = 'active'
+        and not exists (select 1 from holds h where h.membership_id = ms.id and h.status::text in ('approved', 'active'))
+        and not exists (select 1 from membership_freezes f where f.membership_id = ms.id and f.status = 'active')
+        for update of s`,
+    [membershipId],
+  )).rows;
+  for (const row of rows) {
+    const due = dueDateOf({ crm_next_bill_on: asDay(row.crm_next_bill_on), gymdesk_next_bill_on: asDay(row.gymdesk_next_bill_on) });
+    const cadence = cadenceOf(row.billing_cadence);
+    if (!due || !cadence || due >= today) continue;
+    const anchor = Number(row.anchor_day ?? dayOf(asDay(row.gymdesk_next_bill_on) || due));
+    await setBillDate(client, { scheduleId: row.id, to: regularDateFrom(due, cadence, anchor, today) });
+  }
+}
+
 /**
  * Start daily billing for a membership made in the CRM. `amountCents` is the price the
  * family agreed to, after any sibling discount, never the plan's list price. A prepaid
@@ -124,15 +156,25 @@ export async function ensureBillingSchedule(client: Sql, input: {
     `update memberships set anchor_day = coalesce(anchor_day, extract(day from $2::date)::int), billing_cadence = coalesce(billing_cadence, $3) where id = $1`,
     [input.membershipId, input.firstBillOn, cadence],
   );
+  const values = [row.location_id, merchantAccountId(row.location_id, null), input.membershipId, row.plan_name, input.amountCents, cadence, input.firstBillOn, row.family_count];
+  // Back from a prepaid plan: the schedule this membership had before starts again.
+  const again = (await client.query(
+    `update imported_billing_schedules
+        set location_id = $1, merchant_location_id = $2, membership_id = $3::uuid, plan_name = $4, amount_cents = $5, billing_cadence = $6, schedule_status = 'active',
+            crm_next_bill_on = $7::date, crm_date_owned = true, crm_amount_owned = true, family_count = $8,
+            discount_bps = 0, rate_2027_cents = null, rate_source = null, rate_effective_on = null
+      where gymdesk_member_id = 'crm:' || $3::text and source = 'crm' returning id::text as id`,
+    values,
+  )).rows[0];
   // The id columns are required. A crm: id is never a GymDesk id, and imports skip source = 'crm'.
-  const id = String((await client.query(
+  const id = again ? String(again.id) : String((await client.query(
     `insert into imported_billing_schedules
        (location_id, merchant_location_id, gymdesk_member_id, gymdesk_subscription_id, membership_id, plan_name, amount_cents,
         billing_cadence, schedule_status, crm_next_bill_on, source, crm_date_owned, crm_amount_owned, family_count)
      values ($1, $2, 'crm:' || $3::text, 'crm:' || $3::text, $3::uuid, $4, $5, $6, 'active', $7::date, 'crm', true, true, $8)
-     on conflict do nothing returning id::text as id`,
-    [row.location_id, merchantAccountId(row.location_id, null), input.membershipId, row.plan_name, input.amountCents, cadence, input.firstBillOn, row.family_count],
-  )).rows[0]?.id ?? '') || null;
+     returning id::text as id`,
+    values,
+  )).rows[0].id);
   // A new sibling gets the discount. The others keep their agreed price, so for them this size is right too.
   await client.query(
     `update imported_billing_schedules s set family_count = $2
@@ -215,11 +257,10 @@ export async function restartMembership(client: Sql, input: { membershipId: stri
   )).rows[0];
   if (!schedule) return null;
   const cadence = cadenceOf(schedule.billing_cadence);
-  let next = dueDateOf({ crm_next_bill_on: asDay(schedule.crm_next_bill_on), gymdesk_next_bill_on: asDay(schedule.gymdesk_next_bill_on) });
   if (!cadence) return null;
-  next ||= input.today;
+  const last = dueDateOf({ crm_next_bill_on: asDay(schedule.crm_next_bill_on), gymdesk_next_bill_on: asDay(schedule.gymdesk_next_bill_on) }) || input.today;
   const anchor = row.anchor_day ?? (asDay(schedule.gymdesk_next_bill_on) ? Number(String(schedule.gymdesk_next_bill_on).slice(8, 10)) : row.start_day);
-  while (next <= input.today) next = advanceBillDate(next, cadence, anchor);
+  const next = regularDateFrom(last, cadence, anchor, addDays(input.today, 1));
   await client.query(`update imported_billing_schedules set schedule_status = 'active' where id = $1`, [schedule.id]);
   await setBillDate(client, { scheduleId: schedule.id, to: next });
   return next;

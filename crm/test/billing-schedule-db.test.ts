@@ -84,7 +84,7 @@ test('a hold with an end date ends by itself, and an open one does not', async (
 
 test('cancelling on the Members list stops the charge the same day', async () => {
   const kid = await w.kid({ dueOn: TODAY });
-  await w.pool.query(`update merchant_accounts set billing_start_on = $1::date where location_id = 'waunakee'`, [TODAY]);
+  await w.startOn('waunakee', TODAY);
   const shared = await w.kid({ dueOn: TODAY });
   const sibling = (await w.one(`insert into members (family_id, location_id, first_name, last_name, status) values ($1, 'waunakee', 'Bo', 'Sample', 'active') returning id::text as id`, [shared.family])).id;
   await w.pool.query('insert into membership_members (membership_id, member_id) values ($1, $2)', [shared.membership, sibling]);
@@ -99,7 +99,7 @@ test('cancelling on the Members list stops the charge the same day', async () =>
 
 test('a later cancel date bills until then, and the morning job ends it', async () => {
   const kid = await w.kid({ dueOn: plus(5) });
-  await w.pool.query(`update merchant_accounts set billing_start_on = $1::date`, [TODAY]);
+  await w.startOn('waunakee', TODAY);
   const saved = await post('/v1/members/pipeline/cancel', { memberId: kid.member, reason: 'moving', canceledOn: plus(40) });
   assert.deepEqual([saved.scheduled, await student(kid), (await membership(kid)).status], [true, 'active', 'pending_cancel']);
   await w.at(plus(5)).run();
@@ -138,7 +138,7 @@ test('a move to another school moves the plan, the student, and the bill, and ke
 
 test('a change with a later date waits, bills the old price until then, and then applies once', async () => {
   const kid = await w.kid({ dueOn: plus(5), cents: 10000 });
-  await w.pool.query(`update merchant_accounts set billing_start_on = $1::date`, [TODAY]);
+  await w.startOn('waunakee', TODAY);
   const plan = await w.plan('waunakee', 'Leadership', 15000);
   const change = await post(`/v1/memberships/${kid.membership}/transfer`, { toPlanId: plan, effectiveOn: plus(20) });
   assert.deepEqual([change.waiting, change.billingFollowThrough, (await schedule(kid)).amount_cents, (await membership(kid)).plan], [true, false, 10000, 'Standard']);
@@ -164,7 +164,7 @@ test('new families get a schedule at the price they agreed to, and are billed on
   assert.equal(made.status, 201, JSON.stringify(made.body));
   const rows = await w.rows(`select amount_cents, source, crm_next_bill_on::text as next, family_count, schedule_status from imported_billing_schedules order by amount_cents desc`);
   assert.deepEqual(rows.map(row => [row.amount_cents, row.source, row.next, row.schedule_status]), [[10000, 'crm', TODAY, 'active'], [9000, 'crm', TODAY, 'active'], [8000, 'crm', TODAY, 'active']]);
-  await w.pool.query(`update merchant_accounts set billing_start_on = $1::date`, [TODAY]);
+  await w.startOn('waunakee', TODAY);
   await w.card((made.body as any).familyId, 'waunakee', '81666666');
   await w.at(TODAY).run();
   await w.run();
