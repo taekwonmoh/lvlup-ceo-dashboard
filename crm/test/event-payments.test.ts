@@ -259,6 +259,29 @@ test('no answer is being checked: the spot is held, nothing is charged again, an
   assert.deepEqual([await registered(event.id), (await ledger()).length], [1, 1]);
 });
 
+test('the register does not take money for a spot whose online payment is still being checked', async () => {
+  await turnOn('waunakee');
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  const cash = async (event: { id: string }, body: Record<string, unknown>, memberId?: string) => {
+    const spot = (await ask(desk, 'POST', `/v1/events/${event.id}/register`, body)).body.registrationId;
+    return ask(desk, 'POST', '/v1/pos/manual-payment', {
+      method: 'cash', memberId, locationId: 'waunakee', register: true, saleKey: newKey(), expectedTotalCents: 5000, due: { registrationId: spot },
+      lineItems: [{ kind: 'misc', category: 'events', description: 'Spring Camp', amountCents: 5000, qty: 1 }],
+    });
+  };
+  gateway.answer = 'drop';
+  const event = await addEvent();
+  assert.equal((await pay(parent, event, { methodId: card, expectedTotalCents: 5150 })).body.status, 'checking');
+  // A guest pays on the event link, and the desk adds them by name alone.
+  assert.equal((await guestPay(event, { expectedTotalCents: 6695 })).body.status, 'checking');
+  const tries = [await cash(event, { memberId: MEMBER }, MEMBER), await cash(event, { guest: { name: 'Casey Sample' } })];
+  assert.deepEqual(tries.map(res => [res.status, res.body.error?.code]), [[409, 'charge_unanswered'], [409, 'charge_unanswered']]);
+  assert.match(tries[0].body.error.message, /Look for \w+ in Authorize\.net/);
+  assert.equal((await ledger()).length, 0);
+  // Somebody else at the same event still pays.
+  assert.equal((await cash(event, { memberId: SIBLING }, SIBLING)).status, 201);
+});
+
 test('"already sent" from Authorize.net may be a payment that went through: the spot is held, not called declined', async () => {
   await turnOn('waunakee');
   const event = await addEvent({ capacity: 1 });

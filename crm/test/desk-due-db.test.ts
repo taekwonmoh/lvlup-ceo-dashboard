@@ -6,6 +6,7 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { upcomingBill } from '../src/billing-price.ts';
+import { assertNotPaid } from '../src/desk-due.ts';
 import {
   allowRefunds, call as rawCall, clearMoney, closeDesk, desk, FAMILY, gateway, login, MEMBER, openDesk, owner, parent, pool, saveCard, TODAY, VERONA_MEMBER,
 } from './money-desk.ts';
@@ -84,6 +85,32 @@ test('a card with no answer stops a second payment for the same bill until someb
   assert.deepEqual([second.status, second.body.error.code], [409, 'charge_unanswered']);
   assert.match(second.body.error.message, /Look for pos\w+ in Authorize\.net/);
   assert.equal((await saved()).length, 0);
+});
+
+/** Holds the first query that matches until the test lets it go, after its answer is already read. */
+function pausing(match: RegExp) {
+  let arrived!: () => void; let go!: () => void; let used = false;
+  const reached = new Promise<void>(resolve => { arrived = resolve; });
+  const gate = new Promise<void>(resolve => { go = resolve; });
+  const wrap = (db: any) => async (text: any, params?: any) => {
+    const answer = await db.query(text, params);
+    if (!used && match.test(String(text))) { used = true; arrived(); await gate; }
+    return answer;
+  };
+  const paused = { query: wrap(pool), connect: async () => { const client = await pool.connect(); return { query: wrap(client), release: () => client.release() }; } };
+  return { paused, reached, go };
+}
+
+test('a card payment saved while the register is checking the same bill is never missed', async () => {
+  // The check looks in two places. The first payment is charged and saved after the first look and before the second.
+  const slow = pausing(/as cents from manual_payments\s+where membership_id|c\.detail->'due'->>'key' = \$1/);
+  const second = assertNotPaid(slow.paused as any, {
+    key: `bill:${schedule}:${inDays(3)}`, category: 'tuition', addsFee: true, membershipId: membership, periodOn: inDays(3), refId: null,
+  }, 'Nothing was recorded.').then(() => 'free to take', err => err.code);
+  await slow.reached;
+  assert.equal((await charge()).status, 200);
+  slow.go();
+  assert.equal(await second, 'already_paid');
 });
 
 test('the wrong price, month, kind, member, or school is refused, and so is a bill GymDesk collects', async () => {

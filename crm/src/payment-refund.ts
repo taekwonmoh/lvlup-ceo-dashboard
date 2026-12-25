@@ -144,7 +144,7 @@ function readRequest(body: Record<string, unknown>) {
 const UNCLEAR_TEXT = 'Authorize.net did not give a clear answer. The money may have gone back. Do not try again. Someone needs to look it up under Billing, Charges to check.';
 
 /** The same request again. It is answered from what was saved and nothing is sent. */
-async function replay(pool: SqlPool, paid: PaidPayment, claimKey: string, amountCents: number): Promise<RefundAnswer | null> {
+async function replay(pool: Sql, paid: PaidPayment, claimKey: string, amountCents: number): Promise<RefundAnswer | null> {
   const claim = (await pool.query(
     `select status, kind, amount_cents, staff_reason, gateway_trans_id, detail from billing_gateway_claims where idempotency_key = $1`, [claimKey])).rows[0];
   const saved = (await pool.query(
@@ -213,6 +213,10 @@ export async function handlePaymentRefund(input: {
 
   if (byHand) {
     const left = await withTx(pool, async client => {
+      // The same request may have been saved since the first look. Other items on the sale must not pay for it again.
+      await lockPayment(client, paid.paymentRef);
+      const twin = await replay(client, paid, claimKey, amountCents);
+      if (twin) return twin;
       const held = await reserve(client);
       const saved = await saveMoneyBack(client, {
         claimKey, type: 'refund', paid, lines: held.lines, on, transactionId: null, invoiceNumber: null, reason, actorEmail,
@@ -220,6 +224,7 @@ export async function handlePaymentRefund(input: {
       if (!saved) throw new CrmError(409, 'request_reused', 'That refund was already saved.');
       return held.left - amountCents;
     });
+    if (typeof left !== 'number') return { status: 200, body: left };
     const receipt = await emailRefundReceipt(pool, input.followUp, paid, {
       // The number on the family's cash receipt.
       kind: 'refund', amountCents, on, invoiceNumber: paid.invoiceNumber || paid.paymentRef.slice(0, 8).toUpperCase(), transactionId: null, claimKey,

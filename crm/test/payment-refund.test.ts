@@ -301,6 +301,26 @@ test('an approved refund whose ledger row could not be saved still counts, and t
   assert.equal((await loadMoneyTaken(pool as any, [sale.ref])).get(sale.ref)!.cents, 2110);
 });
 
+test('one item refund for cash, sent twice with one request number, is saved once', async () => {
+  const line = (description: string) => ({ kind: 'item', category: 'retail', description, amountCents: 2000, qty: 1, taxable: true });
+  assert.equal((await call(desk, 'POST', '/v1/pos/manual-payment', {
+    method: 'cash', memberId: MEMBER, locationId: 'waunakee', expectedTotalCents: 4220, register: true, saleKey: 'two-bows-in-cash-0001', lineItems: [line('Hair Bow'), line('Gloves')],
+  })).status, 201);
+  const ref = (await pool.query('select payment_ref from manual_payments limit 1')).rows[0].payment_ref;
+  const send = (opts = {}) => call(manager, 'POST', `/v1/pro-shop/sales/${ref}/refund`, {
+    returnKey: 'one-bow-came-back-0001', lines: [{ from: '1', qty: 1 }], expectedCents: 2110, restock: false, reason: 'Wrong size', confirm: true,
+  }, opts);
+  // The repeat has looked for the request number and found nothing. The first is saved in that moment.
+  const slow = pausing(/select refund_of, max\(gateway_trans_id\)/);
+  const repeat = send({ pool: slow.paused });
+  await slow.reached;
+  const first = await send();
+  slow.go();
+  assert.deepEqual([first.status, first.body.refund.duplicate], [200, false]);
+  assert.deepEqual([(await repeat).status, (await repeat).body.refund.duplicate, (await repeat).body.refund.remainingCents], [200, true, 2110]);
+  assert.deepEqual((await returned(ref)).map(row => [row.line_no, row.total_cents]), [[1, -2110]]);
+});
+
 test('a refund saved by the older screen still counts against the payment', async () => {
   await allowRefunds();
   const sale = await paidByCard();
