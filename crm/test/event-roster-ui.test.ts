@@ -63,6 +63,10 @@ test('removing someone says what happened to their money', async () => {
     [{ paid: true, refunded: false, paidCents: 5150, paymentCents: 5150, refundedCents: 0, leftCents: 5150, people: 1 }, /\$51\.50 was paid and has not been refunded/],
     [{ paid: true, refunded: false, paidCents: 5150, paymentCents: 10300, refundedCents: 4000, leftCents: 6300, people: 2 }, /\$40\.00 of the \$103\.00 payment for 2 people was refunded/],
     [{ paid: true, refunded: false }, /Someone who handles billing has a task/],
+    [{ paid: true, refunded: false, wentBack: true, paidCents: 5150, paymentCents: 5150, refundedCents: 0, returnedCents: 5150, disputedCents: 0, leftCents: 0, people: 1 }, /\$51\.50 returned by the bank\. There is nothing to refund/],
+    [{ paid: true, refunded: false, paidCents: 5150, paymentCents: 10300, refundedCents: 4000, returnedCents: 0, disputedCents: 2000, leftCents: 4300, people: 2 },
+      /\$40\.00 of the \$103\.00 payment for 2 people was refunded\. \$20\.00 of the \$103\.00 payment for 2 people was taken back in a card dispute\. To give money back/],
+    [{ paid: true, refunded: false, wentBack: true }, /Their payment had already gone back, so there is nothing to refund/],
     [{ paid: false }, /Removed from the roster\./],
   ];
   for (const [money, says] of cases) {
@@ -73,6 +77,27 @@ test('removing someone says what happened to their money', async () => {
   const page = await events((path, method) => (method === 'POST' && path.endsWith('/cancel') ? OFFLINE : undefined));
   await page.click('roster-cancel', { 'data-event': EVENT, 'data-rid': RID });
   assert.doesNotMatch(page.text(), /Removed from the roster/);
+});
+
+test('a payment the bank or the cardholder took back is not shown as paid, and staff are told what to do', async () => {
+  const payment = (more: Record<string, unknown>) => ({
+    amountCents: 5150, paymentCents: 5150, people: 1, refundedCents: 0, returnedCents: 0, disputedCents: 0, methodLabel: 'Visa ending 1111', invoiceNumber: 'EV1', problem: null, answers: [], ...more,
+  });
+  const shown = async (...payments: Record<string, unknown>[]) => (await events(path => (path === `/v1/events/${EVENT}/roster` ? ROSTER({
+    checking: [],
+    attendees: payments.map((more, i) => ({ id: RID.slice(0, -1) + i, memberId: null, name: `Guest ${i}`, kind: 'lead', status: 'registered', registeredAt: null, payment: payment(more) })),
+  }) : undefined))).text();
+  const returned = await shown({ returnedCents: 5150, problem: 'The bank returned this payment. Collect it at the register.' });
+  assert.match(returned, /Returned by the bank \$51\.50 · Visa ending 1111 · EV1 The bank returned this payment\. Collect it at the register\. Look in Transactions first/);
+  assert.match(returned, /1 registered · 1 payment returned or disputed/);
+  assert.doesNotMatch(returned, /Paid \$51\.50|refunded/);
+  const disputed = await shown({ paymentCents: 10300, people: 2, disputedCents: 10300, problem: 'Answer it first.' }, { paymentCents: 10300, people: 2, disputedCents: 10300, problem: 'Answer it first.' });
+  assert.match(disputed, /Card dispute \$51\.50 .*\$103\.00 of the \$103\.00 payment taken back in a card dispute Answer it first\./);
+  assert.match(disputed, /2 registered · 1 payment returned or disputed/, 'two people on one payment are one payment');
+  assert.doesNotMatch(disputed, /Look in Transactions/);
+  const part = await shown({ disputedCents: 2000 }, { invoiceNumber: 'EV2', refundedCents: 5150 });
+  assert.match(part, /Paid \$51\.50 · Visa ending 1111 · EV1 · \$20\.00 of the \$51\.50 payment taken back in a card dispute/);
+  assert.match(part, /EV2 · \$51\.50 refunded/);
 });
 
 test('the editor keeps the id of each saved price option and says how families will pay', async () => {

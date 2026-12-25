@@ -12,6 +12,7 @@
  * Staff settle an unclear one under Billing, Charges to check, which calls settleEventOrder.
  * Nothing here charges a card or calls the network.
  */
+import { REASON_TEXT } from './billing-words.ts';
 import { chicagoToday } from './dates.ts';
 import { recordRedemption } from './discounts.ts';
 import { CrmError } from './errors.ts';
@@ -304,10 +305,14 @@ export async function readEventOrder(pool: SqlPool, claimKey: string): Promise<E
   return withTx(pool, client => settleEventOrder(client, claimKey, claim.charged ? { charged: true, transactionId: maybe(claim.gateway_trans_id) } : { charged: false }));
 }
 
-/** SQL: given back so far on order `o`. A refund is made on the whole payment, not on one person. */
-export const ORDER_REFUNDED = `coalesce((select -sum(b.amount_cents + b.tax_cents + b.fee_cents) from manual_payments b
-   where b.entry_type in ('refund', 'void') and b.status = 'paid'
+const wentBack = (types: string) => `coalesce((select -sum(b.amount_cents + b.tax_cents + b.fee_cents) from manual_payments b
+   where b.entry_type in (${types}) and b.status = 'paid'
      and b.refund_of = (select p.payment_ref from manual_payments p where p.claim_key = o.claim_key and p.entry_type = 'payment' limit 1)), 0)::int`;
+/**
+ * SQL columns: what went back so far on order `o`. The school refunded it, the bank returned
+ * it, or the cardholder disputed it. It comes off the whole payment, not off one person.
+ */
+export const ORDER_MONEY_BACK = `${wentBack("'refund', 'void'")} as refunded, ${wentBack("'return'")} as returned, ${wentBack("'chargeback'")} as disputed`;
 
 export type SignupPayment = {
   /** The school that was paid. An event for every school has none of its own. */
@@ -315,10 +320,14 @@ export type SignupPayment = {
   paymentRef: string | null;
   name: string;
   amountCents: number;
-  /** The whole payment, how many people it covers, and what was given back on it. */
+  /** The whole payment, how many people it covers, and what went back on it: refunded, returned by the bank, or disputed. */
   paymentCents: number;
   people: number;
   refundedCents: number;
+  returnedCents: number;
+  disputedCents: number;
+  /** What staff do about a return or a dispute, in the words tuition uses. Null when there is none, or the spot was given up. */
+  problem: string | null;
   methodLabel: string;
   invoiceNumber: string;
   paidOn: string | null;
@@ -341,10 +350,10 @@ export async function finishOrdersFor(pool: SqlPool, eventId: string): Promise<v
 /** For the staff roster: what each online sign-up paid, and the spots held while a payment is looked up. */
 export async function rosterPayments(db: Queryable, eventId: string): Promise<{ paid: Map<string, SignupPayment>; checking: PaymentBeingChecked[] }> {
   const rows = (await db.query(
-    `select r.id, r.amount_paid_cents, to_char(r.paid_on, 'YYYY-MM-DD') as paid_on, o.location_id, o.method_label,
+    `select r.id, r.status, r.amount_paid_cents, to_char(r.paid_on, 'YYYY-MM-DD') as paid_on, o.location_id, o.method_label,
             (select p.payment_ref from manual_payments p where p.claim_key = o.claim_key and p.entry_type = 'payment' limit 1) as payment_ref,
             coalesce(btrim(concat_ws(' ', m.first_name, m.last_name)), '') as member_name, o.invoice_number, o.form_data, o.family_id,
-            o.buyer_name, o.buyer_email, o.buyer_phone, o.total_cents, o.seats, e.custom_fields, l.child_name, ${ORDER_REFUNDED} as refunded
+            o.buyer_name, o.buyer_email, o.buyer_phone, o.total_cents, o.seats, e.custom_fields, l.child_name, ${ORDER_MONEY_BACK}
        from event_registrations r join event_orders o on o.id = r.order_id join events e on e.id = r.event_id
        left join leads l on l.id = r.lead_id left join members m on m.id = r.member_id
       where r.event_id = $1`, [eventId])).rows;
@@ -356,7 +365,9 @@ export async function rosterPayments(db: Queryable, eventId: string): Promise<{ 
       return [String(row.id), {
         locationId: String(row.location_id), paymentRef: maybe(row.payment_ref), name: String(row.member_name || row.child_name || 'Someone'),
         amountCents: Number(row.amount_paid_cents) || 0, paymentCents: Number(row.total_cents) || 0, people: Number(row.seats) || 1,
-        refundedCents: Number(row.refunded) || 0, methodLabel: String(row.method_label || ''),
+        refundedCents: Number(row.refunded) || 0, returnedCents: Number(row.returned) || 0, disputedCents: Number(row.disputed) || 0,
+        problem: row.status === 'cancelled' ? null : row.disputed ? REASON_TEXT.payment_disputed : row.returned ? REASON_TEXT.payment_returned : null,
+        methodLabel: String(row.method_label || ''),
         invoiceNumber: String(row.invoice_number), paidOn: maybe(row.paid_on), guestName: String(row.child_name || ''),
         paidBy: row.family_id ? '' : [row.buyer_name, row.buyer_email, row.buyer_phone].filter(Boolean).join(', '),
         answers: Object.entries(row.form_data as Record<string, string> || {})

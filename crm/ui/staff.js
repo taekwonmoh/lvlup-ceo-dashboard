@@ -4644,12 +4644,29 @@
     return raw;
   }
 
+  /** What the bank or a cardholder took back. A refund was the school's own choice, so it is not in here. */
+  function takenBack(paid) { return paid ? (paid.returnedCents || 0) + (paid.disputedCents || 0) : 0; }
+
+  /** What went back on a payment, in words. It comes off the whole payment, which can cover two people. */
+  function wentBackParts(paid) {
+    return [['refundedCents', 'refunded'], ['returnedCents', 'returned by the bank'], ['disputedCents', 'taken back in a card dispute']].filter(function (row) { return paid[row[0]]; })
+      .map(function (row) {
+        var cents = paid[row[0]];
+        return uiLib.money(cents) + (cents < paid.paymentCents || paid.people > 1 ? ' of the ' + uiLib.money(paid.paymentCents) + ' payment' : '') + ' ' + row[1];
+      });
+  }
+
   function rosterPaid(paid) {
     var out = '';
     if (paid.amountCents) {
-      out = '<span class="meta roster-paid"><strong>Paid ' + uiLib.money(paid.amountCents) + '</strong>' +
-        [paid.methodLabel, paid.invoiceNumber].filter(Boolean).map(function (part) { return ' · ' + esc(part); }).join('') +
-        (paid.refundedCents ? ' · ' + uiLib.money(paid.refundedCents) + (paid.refundedCents < paid.paymentCents || paid.people > 1 ? ' of the ' + uiLib.money(paid.paymentCents) + ' payment' : '') + ' refunded' : '') + '</span>';
+      var gone = takenBack(paid) && takenBack(paid) + (paid.refundedCents || 0) >= paid.paymentCents;
+      var back = wentBackParts(paid);
+      // One person's whole payment is already said by the first words.
+      if (gone && back.length === 1 && !(paid.people > 1)) back = [];
+      out = '<span class="meta roster-paid"><strong>' + (!gone ? 'Paid' : paid.disputedCents ? 'Card dispute' : 'Returned by the bank') + ' ' + uiLib.money(paid.amountCents) + '</strong>' +
+        [paid.methodLabel, paid.invoiceNumber].filter(Boolean).concat(back).map(function (part) { return ' · ' + esc(part); }).join('') + '</span>';
+      // A payment taken later at the register is not tied to this sign-up, so the roster cannot say it was made.
+      if (paid.problem) out += '<span class="meta roster-flag">' + esc(paid.problem) + (paid.disputedCents ? '' : ' Look in Transactions first, in case somebody already did.') + '</span>';
     } else out = '<span class="meta roster-paid">Free with a promo code</span>';
     if (paid.paidBy) out += '<span class="meta roster-paid">Paid by ' + esc(paid.paidBy) + '</span>';
     return out + (paid.answers || []).map(function (row) {
@@ -4680,10 +4697,16 @@
     var full = cap && left === 0;
     var memberCents = Number(row.memberPriceCents) || 0;
     var guestCents = Number(row.nonMemberPriceCents) || 0;
+    // Two people on one payment are one invoice.
+    var tookBack = Object.keys(active.concat(waits).reduce(function (seen, a) {
+      if (takenBack(a.payment)) seen[a.payment.invoiceNumber || a.rid] = true;
+      return seen;
+    }, {})).length;
 
     var summary = '<p class="meta roster-summary">' + active.length + ' registered' +
       (held ? ' · ' + held + ' held while a payment is checked' : '') +
       (waits.length ? ' · ' + waits.length + ' waitlisted' : '') +
+      (tookBack ? ' · ' + tookBack + (tookBack === 1 ? ' payment' : ' payments') + ' returned or disputed' : '') +
       (cap ? ' · ' + (full ? 'Full' : left === 1 ? '1 spot left' : left + ' spots left') : ' · No cap set') + '</p>' +
       checking.map(function (order) {
         return '<p class="roster-checking" role="status"><strong>Payment being checked</strong> ' + esc((order.names || []).join(', ')) + (order.totalCents == null ? '' : ', ' + uiLib.money(order.totalCents)) + '. ' +
@@ -4941,10 +4964,17 @@
   function cancelledMoney(body) {
     if (!body.paid) return '';
     if (body.refunded) return ' Their payment was already refunded.';
+    if (body.wentBack) {
+      return body.paymentCents
+        ? ' ' + wentBackParts(body).join(' and ') + '. There is nothing to refund.'
+        : ' Their payment had already gone back, so there is nothing to refund. Someone who handles billing has a task about it.';
+    }
     if (!body.leftCents) return ' They paid online, and it was not refunded. Someone who handles billing has a task about it.';
     var shared = body.people > 1 ? ' for ' + body.people + ' people' : '';
-    return (body.refundedCents
-      ? ' ' + uiLib.money(body.refundedCents) + ' of the ' + uiLib.money(body.paymentCents) + ' payment' + shared + ' was refunded.'
+    var back = [[body.refundedCents, 'refunded'], [body.returnedCents, 'returned by the bank'], [body.disputedCents, 'taken back in a card dispute']]
+      .filter(function (row) { return row[0]; });
+    return (back.length
+      ? back.map(function (row) { return ' ' + uiLib.money(row[0]) + ' of the ' + uiLib.money(body.paymentCents) + ' payment' + shared + ' was ' + row[1] + '.'; }).join('')
       : ' ' + uiLib.money(body.paidCents) + ' was paid and has not been refunded.') + ' To give money back, open Transactions and refund the payment.';
   }
 
