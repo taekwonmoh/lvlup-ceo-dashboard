@@ -3,8 +3,7 @@
 -- enrollment list. A row loaded from GymDesk starts unmarked and is never marked by a load.
 --
 -- The current Worker does not read either column, so it keeps working before the new one ships.
--- public_sale is also added by 179. Whichever runs first adds it.
-alter table plans add column if not exists public_sale boolean not null default false;
+-- The other one, public_sale, is added by 179.
 
 -- The owner's approved 2027 prices go on sale once, when the column is first added. Running this
 -- file again never puts back a price the owner has since stopped selling.
