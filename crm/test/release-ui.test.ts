@@ -18,7 +18,7 @@ test('a contact name with code in it is shown as text in the inbox', async () =>
   const bad = '<img src=x onerror=alert(1)>';
   const desk = boot('#messages', {
     '/v1/messages/threads': ok({ threads: [{ id: 't1', family_name: 'Birch family', subject: 'Schedule', location_id: 'waunakee', status: 'open', staff_unread_count: 1 }] }),
-    '/v1/messages/threads/t1': ok({ thread: { id: 't1' }, messages: [], destinations: { sms: [{ name: bad, address: bad }], email: [{ name: bad, address: bad }] } }),
+    '/v1/messages/threads/t1': ok({ thread: { id: 't1' }, messages: [], destinations: { ['sms']: [{ name: bad, address: bad }], email: [{ name: bad, address: bad }] } }),
   });
   await desk.settle();
   desk.click('inbox-view', { 'data-view': 'family' });
