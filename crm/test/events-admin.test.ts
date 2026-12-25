@@ -194,11 +194,11 @@ function makePool(seed: EventRow[] = []): { pool: SqlPool; state: MockState } {
       return { rows: [...state.events.values()], rowCount: state.events.size };
     }
 
-    if (sql.startsWith('select all_schools, location_id from events where id')) {
+    if (sql === 'begin' || sql === 'commit' || sql === 'rollback') return { rows: [], rowCount: 0 };
+
+    if (sql.startsWith('select all_schools, location_id, name')) {
       const row = state.events.get(String(params[0]));
-      return row
-        ? { rows: [{ all_schools: row.all_schools === true, location_id: row.location_id ?? null }], rowCount: 1 }
-        : { rows: [], rowCount: 0 };
+      return row ? { rows: [row], rowCount: 1 } : { rows: [], rowCount: 0 };
     }
 
     // Slug uniqueness probe (resolveUniqueSlug).

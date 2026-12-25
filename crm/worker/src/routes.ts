@@ -452,9 +452,9 @@ export type CrmRuntimeEnv = {
    *  on the same row and does not charge or refund. The roster READ stays available
    *  either way. Nothing here charges a card. */
   EVENT_REGISTRATION_ENABLED?: string;
-  /** Rank-advancement and tournament credit writes. Off ('0', default) returns
-   *  the preview and inserts nothing. On ('1') inserts one rank_event_applications
-   *  row per uuid member. Sample ids are never written. Nothing here charges. */
+  /** Rank-advancement and tournament credit writes. Off ('0', default) saves
+   *  nothing. On ('1') POST /v1/rank-events/results records who came and promotes
+   *  them through promote.ts. Nothing here charges. */
   RANK_EVENT_APPLY_ENABLED?: string;
   /** Rank and midterm refresh. Off unless this is exactly "1". Not set in wrangler. */
   RANK_REFRESH_ENABLED?: string;
@@ -1342,6 +1342,7 @@ export async function dispatchCrm(input: {
         method,
         parts,
         actor,
+        search: url.searchParams,
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
         env,

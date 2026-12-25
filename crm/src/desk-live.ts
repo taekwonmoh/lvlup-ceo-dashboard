@@ -641,7 +641,9 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
   const eventSelect = `id, location_id, name, event_type, starts_on, ends_on, start_time, end_time,
             description, brand, capacity, price_cents, member_price_cents, non_member_price_cents,
             photo_url, featured, hidden_from_students, spots_display, rank_advancement, tournament,
-            slug, published, registered, all_schools`;
+            slug, published, registered, all_schools, show_in_lvlup_member_portal,
+            (select json_agg(json_build_object('name', t.name, 'amountCents', t.amount_cents, 'memberOnly', t.member_only, 'capacity', t.capacity) order by t.sort, t.name)
+               from event_price_tiers t where t.event_id = events.id and t.active) as tiers`;
   const eventWhere = `from events
       where ($1::text[] is null or location_id = any ($1::text[]) or all_schools = true or location_id is null)
       order by featured desc, starts_on nulls last, name`;
@@ -683,7 +685,9 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
       rankAdvancement: row.rank_advancement === true,
       tournament: row.tournament === true,
       slug: row.slug ? String(row.slug) : '',
-      published: row.published !== false,
+      published: row.published === true,
+      showInLvlupMemberPortal: row.show_in_lvlup_member_portal === true,
+      tiers: Array.isArray(row.tiers) ? row.tiers : [],
       allSchools: row.all_schools === true || row.location_id == null,
       instructorId: row.instructor_id == null || row.instructor_id === '' ? null : String(row.instructor_id),
     }));

@@ -2,6 +2,7 @@
  * Platform HTTP routes. Charging, QuickBooks, and messages stay dry-run.
  * Public guest routes do not require a token and do not collect phone numbers.
  */
+import { promoteMember } from './promote.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { assertAdmin, type Actor } from './auth.ts';
 import { canApproveHolds, platformRoleOf } from './scope.ts';
@@ -314,20 +315,24 @@ export async function handlePlatform(input: {
 
   if (method === 'POST' && parts[1] === 'promotions' && parts[2] === 'bulk') {
     if (role !== 'owner' && role !== 'school_lead') throw new CrmError(403, 'forbidden', 'School lead only.');
-    const created = [];
-    for (const item of body.promotions || []) {
-      const rank = await pool.query(`select id from ranks where canonical_id = $1`, [item.canonicalId]);
-      if (!rank.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
-      await pool.query(
-        `insert into member_rank_events (member_id, rank_id, awarded_on, source) values ($1, $2, $3, 'testing')`,
-        [item.memberId, rank.rows[0].id, item.awardedOn || chicagoToday(now)],
-      );
-      const job = await pool.query(
-        `insert into certificate_jobs (member_id, rank_id, status) values ($1, $2, 'not_generated') returning id, status`,
-        [item.memberId, rank.rows[0].id],
-      );
-      created.push({ memberId: item.memberId, certificate: job.rows[0], pdf: null });
-    }
+    const created = await withTx(pool, async client => {
+      const out = [];
+      for (const item of body.promotions || []) {
+        const memberId = assertUuid(String(item.memberId || ''));
+        const canonicalId = String(item.canonicalId || '');
+        const awardedOn = String(item.awardedOn || chicagoToday(now));
+        const award = await promoteMember(client, actor, {
+          memberId, canonicalId, awardedOn, source: 'testing', sourceRef: `bulk:${memberId}:${canonicalId}:${awardedOn}`,
+        });
+        if (!award.changed) { out.push({ memberId, certificate: null, pdf: null, already: true }); continue; }
+        const job = await client.query(
+          `insert into certificate_jobs (member_id, rank_id, status) select $1, id, 'not_generated' from ranks where canonical_id = $2 returning id, status`,
+          [memberId, canonicalId],
+        );
+        out.push({ memberId, certificate: job.rows[0], pdf: null });
+      }
+      return out;
+    });
     return { status: 201, body: { promotions: created, pdfGenerated: false } };
   }
 

@@ -3605,6 +3605,15 @@
     return '<h2>Attendance</h2>' + attendance + '<h2>Payment history</h2><div class="card">' + payments + '</div>';
   }
 
+  // Real counts from the server. 12 classes is the minimum to sign up for testing (src/eligibility.ts).
+  function sinceLastBelt(profile) {
+    if (!profile) return '';
+    if (profile.classesSinceRank == null) return '<p class="quiet">Classes since the last belt: not available. There is no promotion date on file.</p>';
+    var left = Math.max(0, 12 - profile.classesSinceRank);
+    return '<p><strong>' + esc(profile.classesSinceRank) + '</strong> classes since the last promotion on ' + esc(rules.prettyDate(profile.lastPromotedOn)) + '. ' +
+      (left ? esc(left) + ' more before signing up for testing.' : 'Enough classes to sign up for testing.') + '</p>';
+  }
+
   function drawerInner() {
     if (!ui.drawer) return '';
     var who = findPerson(ui.drawer);
@@ -3616,7 +3625,7 @@
     var cents = store.paymentPreview[who.id] != null ? store.paymentPreview[who.id] : ((desk && desk.upcoming && desk.upcoming.amountCents) || who.planCents || 0);
     var pay = ui.editPay
       ? '<label>Draft amount, dollars<input id="pay-amt" inputmode="decimal" value="' + esc((cents / 100).toFixed(2)) + '"></label><button type="button" class="big primary" data-act="pay-save">Save preview</button>'
-      : '<div class="split"><div><div class="meta">Upcoming draft</div><strong>' + esc(uiLib.money(cents)) + '</strong></div><button type="button" class="ghost" data-act="pay-edit">Edit</button></div>' +
+      : '<div class="split"><div><div class="meta">Upcoming draft</div><strong>' + esc(uiLib.money(cents)) + '</strong></div>' + (who.live ? '' : '<button type="button" class="ghost" data-act="pay-edit">Edit</button>') + '</div>' +
         (store.paymentPreview[who.id] != null ? '<button type="button" class="textbtn" data-act="pay-undo">Undo</button>' : '');
     var next = nextClassFor(who);
     var banner = (function () {
@@ -3642,10 +3651,10 @@
       '<h2>Rank</h2>' + (window.CrmRankEvents && who.rankEventView ? window.CrmRankEvents.resultHtml(who.rankEventView, esc) : '') +
       blackBeltPanel(who) +
       '<p>' + esc(who.belt) + (who.legacyLevel ? ' · ' + esc(who.legacyLevel) : '') + (who.collarLevel ? ' · ' + esc(who.collarLevel) : '') + '</p>' +
-      (window.CrmScheduler ? window.CrmScheduler.progressHtml(who, store.today, esc) : '') +
+      (who.live ? sinceLastBelt(desk && desk.profile) : window.CrmScheduler ? window.CrmScheduler.progressHtml(who, store.today, esc) : '') +
       '<h2>Tags</h2><span class="badge">' + esc(who.tag) + '</span> <span class="badge">' + esc(who.soldBy) + '</span>' +
       (liveDesk() ? window.CrmWaiversLive.profileCard(staffWaiverCtx(), who.id) : window.CrmWaivers ? window.CrmWaivers.profileCard(who, null, 'staff') : '') +
-      '<h2>Upcoming payment</h2><div class="card">' + pay + '<p class="meta">' + (who.live ? 'Live membership amount. Charges stay off.' : 'Preview only. Nothing was charged.') + '</p></div>' +
+      '<h2>Upcoming payment</h2><div class="card">' + pay + '<p class="meta">' + (who.live ? 'From the membership on file.' : 'Preview only. Nothing was charged.') + '</p></div>' +
       memberHistoryHtml(who) +
       cardUpdateLinkPanel(who) +
       paymentToolsPanel(who) +
@@ -3687,19 +3696,31 @@
     ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'spotsDisplay', 'locationAll', 'tiers', 'rankAdvancement', 'tournament', 'attendanceMap', 'rankEventPreview', 'allSchools'].forEach(function (key) {
       if (raw[key] != null) decorated[key] = raw[key];
     });
+    // The practice defaults (16 spots, free belt tests, always published) must not stand in for the saved event.
+    if (liveEventsOn()) ['published', 'capacity', 'memberPriceCents', 'nonMemberPriceCents'].forEach(function (key) { decorated[key] = raw[key]; });
     return decorated;
   }
 
+  function liveEventsOn() { return uiLib.dataMode() === 'live' && liveSignedIn(); }
+  function eventLiveCtx() {
+    return {
+      api: uiLib.api, toast: toast, render: render, reload: pullLiveEvents, esc: esc, today: store.today, day: rules.prettyDate,
+      event: function (id) { return catalogEvents().filter(function (item) { return item.id === id; })[0]; },
+      closeEditor: function () { ui.eventEditor = ''; ui.eventFocus = ''; ui.eventName = ''; ui.portalTouched = false; render(); },
+    };
+  }
+
   function catalogEvents() {
-    var source = liveDesk()
+    var source = liveDesk() || liveEventsOn()
       ? (ui.liveEvents || [])
       : ((ui.liveEvents && ui.liveEvents.length) ? ui.liveEvents : rules.studioEvents(store.today));
-    var edits = store.eventEdits || {};
+    var edits = liveEventsOn() ? {} : store.eventEdits || {};
     var rows = source.map(function (row) {
       var edit = edits[row.id];
       var raw = edit ? Object.assign({}, row, edit) : row;
       return withEventExtras(rules.decorateEvent(raw), raw);
     });
+    if (liveEventsOn()) return rules.sortStaffEvents(rules.assignPublicLinks(rows));
     var ids = {};
     rows.forEach(function (row) { ids[row.id] = true; });
     (store.extraEvents || []).forEach(function (row) {
@@ -3740,9 +3761,11 @@
   }
 
   function listedEvents() {
+    var draftsOnly = ui.eventFilter === 'drafts';
     var filter = ui.eventFilter === 'portal' ? 'portal' : (ui.eventFilter === 'school' ? 'school' : 'all');
     return rules.filterStudioEvents(catalogEvents(), filter, schoolId()).filter(function (row) {
       if (isPrivateLessonEvent(row)) return false;
+      if (draftsOnly && row.published) return false;
       if (ui.eventFilter === 'goninja') {
         var ninja = String(row.locationId || '').indexOf('goninja') === 0 || row.brand === 'goninja';
         if (!ninja) return false;
@@ -3776,7 +3799,7 @@
       ui.eventPortal = row.showInLvlupMemberPortal === true;
       ui.eventAllSchools = row.allSchools === true || row.all_schools === true || !row.locationId;
       ui.eventSlug = row.slug || '';
-      ui.eventCapacity = row.capacity || 16;
+      ui.eventCapacity = row.capacity || (liveEventsOn() ? '' : 16);
       ui.eventMemberPrice = ((Number(row.memberPriceCents) || 0) / 100).toFixed(2);
       ui.eventGuestPrice = ((Number(row.nonMemberPriceCents) || 0) / 100).toFixed(2);
       ui.eventAudience = row.audience === 'members' ? 'members' : 'public';
@@ -3807,7 +3830,7 @@
       ui.eventPortal = rules.defaultShowInLvlupMemberPortal(schoolId(), 'Summer Camp');
       ui.eventAllSchools = false;
       ui.eventSlug = '';
-      ui.eventCapacity = 16;
+      ui.eventCapacity = liveEventsOn() ? '' : 16;
       ui.eventMemberPrice = '0.00';
       ui.eventGuestPrice = '0.00';
       ui.eventAudience = 'public';
@@ -3850,11 +3873,11 @@
     ui.eventType = (document.getElementById('event-type') || {}).value || ui.eventType;
     ui.eventLocation = (document.getElementById('event-location') || {}).value || ui.eventLocation;
     ui.eventDate = (document.getElementById('event-date') || {}).value || ui.eventDate;
-    ui.eventTime = (document.getElementById('event-time') || {}).value || ui.eventTime;
+    ui.eventTime = (document.getElementById('event-time') || { value: ui.eventTime }).value;
     ui.eventEndDate = (document.getElementById('event-end-date') || {}).value || ui.eventEndDate;
     ui.eventEndTime = (document.getElementById('event-end-time') || {}).value || '';
     ui.eventSlug = (document.getElementById('event-slug') || {}).value || '';
-    ui.eventCapacity = (document.getElementById('event-capacity') || {}).value || ui.eventCapacity;
+    ui.eventCapacity = (document.getElementById('event-capacity') || { value: ui.eventCapacity }).value;
     ui.eventAudience = (document.getElementById('event-audience') || {}).value || ui.eventAudience;
     ui.eventMemberPrice = (document.getElementById('event-member-price') || {}).value || ui.eventMemberPrice;
     ui.eventGuestPrice = (document.getElementById('event-guest-price') || {}).value || ui.eventGuestPrice;
@@ -3908,7 +3931,7 @@
       '<div class="event-grid"><label>End date<input id="event-end-date" type="date" value="' + esc(ui.eventEndDate) + '"></label>' +
       '<label>End time<input id="event-end-time" type="time" value="' + esc(ui.eventEndTime) + '"></label></div>';
     var media = '<label>Add photo<input id="event-photo" value="' + esc(ui.eventPhoto) + '" placeholder="https://… or a storage path" autocomplete="off"></label>' +
-      '<p class="meta">A link or storage path. The image is referenced, not uploaded from this preview.</p>' +
+      '<p class="meta">' + (liveEventsOn() ? 'Paste a web link to a picture.' : 'A link or storage path. The image is referenced, not uploaded from this preview.') + '</p>' +
       '<label>Availability display<select id="event-spots">' +
         eventOption('precise', 'Show precise spots left', ui.eventSpots) +
         eventOption('half', 'Show 50% of actual (look busy)', ui.eventSpots) +
@@ -3925,7 +3948,7 @@
       '<small>On by default for Summer Camp and Parents\' Night Out at Go Ninja Waunakee and Go Ninja Verona. You can change it for any event.</small></span></label>' +
       '<label class="checkline"><input id="event-hidden" type="checkbox"' + (ui.eventHidden ? ' checked' : '') + '>Hide from students (keep off the member site)</label>' +
       '<label class="checkline"><input id="event-featured" type="checkbox"' + (ui.eventFeatured ? ' checked' : '') + '>Featured (pin to the top)</label>';
-    var rankBlock = (window.CrmRankEvents ? window.CrmRankEvents.editorHtml({
+    var rankBlock = liveEventsOn() ? window.CrmEventsLive.toggles(ui.eventRankAdvancement === true, ui.eventTournament === true) + eventTierEditor() : (window.CrmRankEvents ? window.CrmRankEvents.editorHtml({
         rankAdvancement: ui.eventRankAdvancement === true,
         tournament: ui.eventTournament === true,
         attendance: ui.eventAttendance || {},
@@ -3940,8 +3963,8 @@
       group('Capacity & booking', eventBookingFields()) +
       group('Photo & display', media) +
       group('Visibility', visibility) +
-      (rankBlock ? group('Advanced', rankBlock, 'Rank advancement, tournament credit, and plan/tier access.') : '') +
-      '<div class="event-actions"><button type="button" class="big primary" data-act="event-save">' + (editing ? 'Save event' : 'Add event') + '</button>' +
+      (rankBlock ? group('Advanced', rankBlock, liveEventsOn() ? '' : 'Rank advancement, tournament credit, and plan/tier access.') : '') +
+      '<div class="event-actions"><button type="button" class="big primary" data-act="event-save">' + (editing ? 'Save event' : liveEventsOn() ? 'Save as draft' : 'Add event') + '</button>' +
       '<button type="button" class="big" data-act="event-cancel">Cancel</button>' +
       (editing ? '<button type="button" class="big danger" data-act="event-delete" data-id="' + esc(ui.eventEditor) + '">Delete</button>' : '') +
       '</div></form>';
@@ -4047,6 +4070,13 @@
   }
 
   function eventBookingFields() {
+    if (liveEventsOn()) {
+      return '<label>Number of spots<input id="event-capacity" inputmode="numeric" value="' + esc(ui.eventCapacity) + '" placeholder="No limit"></label>' +
+        '<div class="event-grid"><label>Member price<input id="event-member-price" inputmode="decimal" value="' + esc(ui.eventMemberPrice) + '"></label>' +
+        '<label>Guest price<input id="event-guest-price" inputmode="decimal" value="' + esc(ui.eventGuestPrice) + '"></label></div>' +
+        '<p class="meta">0 is free. When there is a fee, families are told to call the school to sign up and pay.</p>' +
+        '<label>Description<textarea id="event-blurb">' + esc(ui.eventBlurb) + '</textarea></label>';
+    }
     var programs = rules.eventPrograms.map(function (id) {
       var on = ui.eventPrograms.indexOf(id) >= 0;
       var label = rules.eventProgramLabel(id);
@@ -4566,10 +4596,12 @@
       '<h2>' + esc(row.title) + '</h2>' +
       '<p>' + esc(rules.prettyDate(row.date) + (row.endDate && row.endDate !== row.date ? ' – ' + rules.prettyDate(row.endDate) : '') + ' · ' + rules.prettyTime(row.time)) + '</p>' +
       '<p class="meta">' + esc(place.name) + ' · ' + esc(rules.priceLabel(row.nonMemberPriceCents)) + '</p>' +
-      '<p class="share-link">' + esc(url).replace(/-/g, '-<wbr>') + '</p>' +
-      '<button type="button" class="big primary" data-act="copy-event-link" data-url="' + esc(url) + '">Copy link</button>' +
-      (qr ? '<div class="event-qr">' + qr + '</div>' : '') +
+      (liveEventsOn() && !row.published ? '<p class="quiet">This is a draft. Publish it to get a link to share.</p>'
+        : '<p class="share-link">' + esc(url).replace(/-/g, '-<wbr>') + '</p>' +
+      '<button type="button" class="big primary" data-act="copy-event-link" data-url="' + esc(url) + '">Copy link</button>') +
+      (qr && !(liveEventsOn() && !row.published) ? '<div class="event-qr">' + qr + '</div>' : '') +
       '<h3>Registrations</h3>' + eventRoster(row) +
+      (liveEventsOn() && rosterLoadState(row.id).status === 'ready' ? window.CrmEventsLive.resultsHtml(row, rosterAttendeesFor(row), eventLiveCtx()) : '') +
       eventEditor() +
       '</div></div>';
   }
@@ -4678,14 +4710,15 @@
     return '<article class="card ev-manage ' + (row.brand === 'goninja' ? 'goninja' : 'lvlup') + (full ? ' is-full' : '') + '">' +
       '<span class="ev-swatch" style="--ev:' + eventLocColor(row.locationId) + '" aria-hidden="true"></span>' +
       '<div class="ev-manage-top"><div class="ev-manage-head">' +
-      '<div class="event-pills"><span class="badge">' + esc(row.type) + '</span>' + scopeBadge + pill + featured + soldOut + hidden + rankPills + '</div>' +
+      '<div class="event-pills"><span class="badge">' + esc(row.type) + '</span>' + (liveEventsOn() ? window.CrmEventsLive.badge(row) : '') + scopeBadge + pill + featured + soldOut + hidden + rankPills + '</div>' +
       '<h3>' + esc(row.title) + '</h3><div class="meta">' + esc(when) + '</div><div class="meta">' + esc(place) + '</div>' + priceLine + '</div>' +
       '<div class="ev-cap"><div class="ev-cap-num"><strong>' + reg + '</strong><span>/ ' + (cap || '∞') + '</span></div>' +
       '<div class="meta">' + esc(capText) + '</div></div></div>' +
       '<div class="ev-cap-bar" aria-hidden="true"><i style="width:' + pct + '%"></i></div>' +
       '<div class="event-actions"><button type="button" class="big primary" data-act="event-jump" data-id="' + esc(row.id) + '">Manage &amp; roster</button>' +
+      (liveEventsOn() ? window.CrmEventsLive.publishButton(row, store.today, esc) : '') +
       '<button type="button" class="big" data-act="event-edit" data-id="' + esc(row.id) + '">Edit</button>' +
-      '<button type="button" class="big" data-act="copy-event-link" data-url="' + esc(row.publicUrl || rules.publicEventUrl(row.brand, row.slug)) + '">Copy link</button></div></article>';
+      (liveEventsOn() && !row.published ? '' : '<button type="button" class="big" data-act="copy-event-link" data-url="' + esc(row.publicUrl || rules.publicEventUrl(row.brand, row.slug)) + '">Copy link</button>') + '</div></article>';
   }
 
   function samplePrivateLessonInstructors() {
@@ -4894,7 +4927,7 @@
     return '<div class="pl-page"><div class="sched-head"><div class="sched-title"><h1>Private Lessons</h1>' +
       '<p class="lede">' + esc(where) + '. Instructors and upcoming lesson slots. These stay off the Events list.</p></div>' +
       '<button type="button" class="big primary sched-add" data-act="pl-new">+ Add instructor</button></div>' +
-      uiLib.liveNote(ui.liveNote) +
+      (liveDesk() ? '' : uiLib.liveNote(ui.liveNote)) +
       (loadError ? deskLoadErrorHtml(loadError, 'retry-private-lessons') : '') +
       '<div class="pl-grid">' + (instructors.length ? instructors.map(privateLessonCard).join('') : loadError ? '' : '<p class="quiet">No instructors yet. Add the first private-lesson instructor.</p>') + '</div>' +
       '<h2 class="ev-sec">Upcoming slots <span class="ev-sec-n">' + slots.length + '</span></h2>' +
@@ -4905,6 +4938,7 @@
 
   function eventsHome() {
     var filters = [['all', 'All events'], ['school', 'This school'], ['portal', 'Shown to LVLUP members'], ['goninja', 'Go Ninja']];
+    if (liveEventsOn()) filters.push(['drafts', 'Drafts']);
     var chips = filters.map(function (row) {
       var on = ui.eventFilter === row[0];
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="event-filter" data-filter="' + row[0] + '"' + (on ? ' aria-pressed="true"' : '') + '>' + esc(row[1]) + '</button>';
@@ -4927,9 +4961,9 @@
         (list.length ? '<div class="ev-manage-list">' + list.map(eventManageRow).join('') + '</div>' : '<p class="quiet">' + esc(emptyText) + '</p>');
     }
     var head = '<div class="sched-head"><div class="sched-title"><h1>Events</h1>' +
-      '<p class="lede">' + esc(where) + '. Camps, tournaments, parties, belt tests, and nights out — managed here, separate from the class schedule. Added events are a preview and never charge.</p></div>' +
+      '<p class="lede">' + esc(where) + '. Camps, tournaments, parties, belt tests, and nights out — managed here, separate from the class schedule.' + (liveEventsOn() ? ' Families see an event only after you publish it.' : '') + '</p></div>' +
       '<button type="button" class="big primary sched-add" data-act="event-new">+ Create event</button></div>';
-    return '<div class="events-page">' + head + uiLib.liveNote(ui.liveNote) +
+    return '<div class="events-page">' + head + (liveDesk() ? '' : uiLib.liveNote(ui.liveNote)) +
       '<div class="event-tools"><div class="chips" aria-label="Event filter">' + chips + '</div></div>' +
       editor +
       section('Upcoming', upcoming, 'No upcoming events. Create one for a camp, a test, or a party.') +
@@ -4975,7 +5009,7 @@
     var classPane = '<p class="note sched-note">' + (uiLib.dataMode() === 'live'
       ? 'This is the class list families book from. A change here is what they see.'
       : 'Practice schedule. A change stays on this device and is not what families see yet.') + '</p>' +
-      (window.CrmRankEvents ? window.CrmRankEvents.privateLessonHtml(esc, store.privateLessonClasses, { live: uiLib.dataMode() === 'live' }) : '') +
+      (window.CrmRankEvents && uiLib.dataMode() !== 'live' ? window.CrmRankEvents.privateLessonHtml(esc, store.privateLessonClasses) : '') +
       (formOpen ? manager : '') +
       dayStrip() +
       '<div class="chips sched-views" role="group" aria-label="Calendar view">' + viewChips + '</div>' + viewBody() +
@@ -4983,7 +5017,7 @@
       ready +
       (shifts ? '<h2>' + (liveDesk() ? 'Shifts' : 'Sandbox shifts') + '</h2>' + shifts : '') +
       '<h2>Bookings and waitlist</h2>' + bookingList();
-    var page = '<div class="sched-page">' + head + uiLib.liveNote(ui.liveNote) + classPane + '</div>';
+    var page = '<div class="sched-page">' + head + (liveDesk() ? '' : uiLib.liveNote(ui.liveNote)) + classPane + '</div>';
     if (!isIpadLandscape()) return page;
     return '<div class="ipad-split sched-split" data-split="schedule"><div class="ipad-split-master">' + page +
       '</div><aside class="ipad-split-detail" aria-label="Class roster">' + classRosterPane() + '</aside></div>';
@@ -6116,10 +6150,10 @@
     else if (act === 'js-promote') tap = { type: 'confirm', id: id };
     else if (act === 'js-promote-no') tap = { type: 'confirm-clear' };
     else if (act === 'js-promote-yes') {
+      if (btLive()) { btPatch(id, { promoted: true }); return; }
       ui.btSheetModel = sheetApi.applyTap(ui.btSheetModel, { type: 'promoted', id: id });
       render();
-      if (btLive()) btPatch(id, { promoted: true });
-      else toast('ok', 'Promotion recorded on this card. The rank advance still runs through the rank engine.');
+      toast('ok', 'Promotion recorded on this card. The rank advance still runs through the rank engine.');
       return;
     }
     if (!tap) return;
@@ -6154,7 +6188,7 @@
       var order = btBeltOrder(roster);
       var rows = roster.length ? roster.map(function (r) {
         return '<div class="card bt-reg"><div class="split"><strong>' + esc(r.name) + '</strong>' +
-          (r.promoted ? '<span class="badge ok">Promoted</span>' : '<button type="button" class="chip" data-act="bt-promote" data-id="' + esc(r.id) + '">Promote</button>') + '</div>' +
+          (r.promoted ? '<span class="badge ok">Promoted</span>' + (btLive() ? '<button type="button" class="chip" data-act="bt-undo" data-id="' + esc(r.id) + '">Take back</button>' : '') : '<button type="button" class="chip" data-act="bt-promote" data-id="' + esc(r.id) + '">Promote</button>') + '</div>' +
           (btRosterMeta(r) ? '<div class="meta">' + esc(btRosterMeta(r)) + '</div>' : '') +
           '<div class="bt-fields"><label>Next rank<input value="' + esc(r.nextRank || '') + '" data-act="bt-rank" data-id="' + esc(r.id) + '"></label>' +
           '<label class="bt-paid"><input type="checkbox"' + (r.paid ? ' checked' : '') + ' data-act="bt-paid" data-id="' + esc(r.id) + '"> Paid</label></div></div>';
@@ -6165,7 +6199,7 @@
         '<button type="button" class="big primary" data-act="bt-sheet">Open score sheet</button>' +
         '<h2>Belt order</h2>' + (orderHtml || '<p class="quiet">No ranks assigned yet.</p>') +
         '<h2>Roster</h2>' + rows +
-        '<p class="meta">' + (btLive() ? 'Editing is gated off (BELT_TESTING_ENABLED=0). Promotion is recorded here; the rank advance runs through the rank engine.' : 'Sample event. Connect live data to manage a real test.') + '</p>';
+        '<p class="meta">' + (btLive() ? 'Promote changes the student’s belt right away. Leave Next rank blank to use the next belt.' : 'Sample event. Connect live data to manage a real test.') + '</p>';
     }
     var events = btLive() ? (ui.btEvents || []) : [BT_SAMPLE_EVENT.event];
     var list = events.length ? events.map(function (e) {
@@ -6180,7 +6214,7 @@
       '<label>Date<input id="bt-date" type="date" value="' + esc(f.testOn) + '" data-act="bt-field" data-field="testOn"></label>' +
       '<label>School' + sel + '</label></div>' +
       '<button type="button" class="big primary" data-act="bt-create"' + (ui.btBusy ? ' disabled' : '') + '>Create testing event</button>' +
-      '<p class="meta">Gated off (<code>BELT_TESTING_ENABLED=0</code>). While off, nothing is saved.</p></div>';
+      (btLive() ? '' : '<p class="meta">Practice only. Nothing is saved.</p>') + '</div>';
   }
   function createBtEvent() {
     if (ui.btBusy) return;
@@ -6190,7 +6224,7 @@
     ui.btBusy = true; render();
     uiLib.api('/v1/testing-events', { method: 'POST', body: { name: f.name, testOn: f.testOn, locationId: f.school } }).then(function (res) {
       ui.btBusy = false;
-      if (res.ok && res.body && res.body.disabled) toast('ok', 'Testing events are gated off (BELT_TESTING_ENABLED=0). Nothing was saved.');
+      if (res.ok && res.body && res.body.disabled) toast('bad', 'Testing is not turned on. Nothing was saved.');
       else if (res.ok && res.body && res.body.event) { ui.btForm = { name: '', testOn: '', school: f.school }; ui.btLoaded = false; toast('ok', 'Testing event created.'); }
       else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not create the event.');
       render();
@@ -6199,8 +6233,17 @@
   function btPatch(rid, patch) {
     if (!btLive() || !ui.btOpen) { toast('ok', 'Editing is live-data only here.'); return; }
     uiLib.api('/v1/testing-events/' + encodeURIComponent(ui.btOpen.event.id) + '/registrations/' + encodeURIComponent(rid), { method: 'PATCH', body: patch }).then(function (res) {
-      if (res.ok && res.body && res.body.disabled) toast('ok', 'Editing is gated off (BELT_TESTING_ENABLED=0). Nothing was saved.');
-      else if (res.ok && res.body && res.body.registration) { openBtEvent(ui.btOpen.event.id); }
+      if (res.ok && res.body && res.body.disabled) toast('bad', 'Testing is not turned on. Nothing was saved.');
+      else if (res.ok && res.body && res.body.registration) {
+        var award = res.body.award;
+        if (award) toast('ok', award.current ? 'Promoted to ' + award.to + '.' : award.to + ' was added to the belt history. A later belt is already on file.');
+        else if (patch.promoted === false) toast('ok', 'Promotion taken back. The belt is back to what it was.');
+        if (ui.btSheetModel && patch.promoted != null) {
+          ui.btSheetModel.confirmId = '';
+          (ui.btSheetModel.sheet.roster || []).forEach(function (row) { if (row.id === rid) row.promoted = res.body.registration.promoted; });
+        }
+        openBtEvent(ui.btOpen.event.id);
+      }
       else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not save.');
     });
   }
@@ -9941,6 +9984,7 @@
     if (act === 'bt-back') { ui.btOpen = null; ui.btSheet = false; ui.btSheetModel = null; render(); return; }
     if (act === 'bt-sheet') { ui.holdScroll = true; openJudgeSheet(); return; }
     if (act === 'bt-create') { ui.holdScroll = true; createBtEvent(); return; }
+    if (act === 'bt-undo') { ui.holdScroll = true; btPatch(el.getAttribute('data-id'), { promoted: false }); return; }
     if (act === 'bt-promote') { ui.holdScroll = true; btPatch(el.getAttribute('data-id'), { promoted: true }); return; }
     if (act === 'js-back') { ui.btSheet = false; ui.holdScroll = true; render(); return; }
     if (act.indexOf('js-') === 0) { ui.holdScroll = true; onJudgeTap(el, act); return; }
@@ -10336,6 +10380,7 @@
     if (act === 'bb-tour-add') { addBlackBeltTournament(el.getAttribute('data-id')); return; }
     if (act === 'bb-tour-remove') { removeBlackBeltTournament(el.getAttribute('data-id'), el.getAttribute('data-tour')); return; }
     if (act === 'bb-checklist-save') { saveBlackBeltChecklist(el.getAttribute('data-id')); return; }
+    if (liveEventsOn() && window.CrmEventsLive.handle(act, el, eventLiveCtx())) return;
     if (act === 'event-delete') { deleteEvent(el.getAttribute('data-id')); return; }
     if (act === 'event-tier-add') { syncTiersFromDom(); ui.eventTiers = (ui.eventTiers || []).concat([{ name: '', price: '0.00', cap: '', memberOnly: false }]); render(); return; }
     if (act === 'event-tier-remove') { syncTiersFromDom(); ui.eventTiers.splice(Number(el.getAttribute('data-i')) || 0, 1); render(); return; }
@@ -10747,6 +10792,7 @@
   }
 
   function saveEvent() {
+    captureEventEditorDraft(); // Every message below redraws the form, so keep what was typed.
     var nameEl = document.getElementById('event-name');
     var dateEl = document.getElementById('event-date');
     var timeEl = document.getElementById('event-time');
@@ -10825,6 +10871,19 @@
     row.rankAdvancement = rankAdvancement;
     row.tournament = tournament;
     row.attendanceMap = attendance;
+    if (liveEventsOn()) {
+      window.CrmEventsLive.save({
+        name: name, eventType: row.eventType, locationId: eventAdminLoc(row), startsOn: date, endsOn: endDate,
+        startTime: (timeEl && timeEl.value) || null, endTime: endTime || null, description: blurbEl ? blurbEl.value.trim() : '',
+        featured: featured, hiddenFromStudents: hidden, allSchools: row.allSchools === true, showInLvlupMemberPortal: row.showInLvlupMemberPortal,
+        rankAdvancement: rankAdvancement, tournament: tournament, spotsDisplay: spots, photoUrl: photoUrl || null,
+        capacity: Math.round(Number((document.getElementById('event-capacity') || {}).value)) || null,
+        memberPriceCents: dollarsToCents((document.getElementById('event-member-price') || {}).value),
+        nonMemberPriceCents: dollarsToCents((document.getElementById('event-guest-price') || {}).value),
+        tiers: tiers,
+      }, prior ? prior.id : '', eventLiveCtx());
+      return;
+    }
     if (window.CrmRankEvents) {
       var ledger = store.rankLedger || { ranks: [], tournaments: [] };
       var students = deskPeople().filter(function (person) {
@@ -10850,19 +10909,6 @@
       });
       store.rankLedger = { ranks: applied.ranks, tournaments: applied.tournaments };
       row.rankEventPreview = applied.results;
-      // Live mode: record the rank-advancement / tournament results through the
-      // gated backend. It shares this same engine, so the server math matches the
-      // preview above. It persists rank_event_applications only when
-      // RANK_EVENT_APPLY_ENABLED is on AND the event + members are real uuids;
-      // sample events return a preview and write nothing. Never charges.
-      if (uiLib.dataMode() === 'live' && uiLib.token()) {
-        uiLib.api('/v1/rank-events/preview', {
-          method: 'POST',
-          body: { event: { id: row.id, date: row.date, rankAdvancement: rankAdvancement, tournament: tournament }, students: students, prior: ledger },
-        }).then(function (res) {
-          if (res && res.ok && res.body && res.body.persisted) toast('ok', 'Recorded the rank results on the live studio.');
-        });
-      }
       (applied.results || []).forEach(function (item) {
         var credit = item.tournament && item.tournament.credit;
         if (!credit || !credit.matchedRequirement || credit.division !== 'champion') return;
@@ -10909,49 +10955,12 @@
       ? 'That link was taken. Saved as ' + listed.slug + '. Nothing was charged.'
       : (shown ? 'Saved. Shown to LVLUP members. Nothing was charged.' : 'Saved. Preview only. Nothing was written to the studio database.');
     note += rankNote;
-    if (uiLib.dataMode() === 'live' && uiLib.token()) {
-      // The persisting staff endpoint (events-admin). It is gated by
-      // EVENTS_WRITE_ENABLED: while off it previews (persisted:false) and writes
-      // nothing. A persisted row carries a uuid id, so edit/delete PATCH/DELETE it;
-      // a sample/local id is always a create preview.
-      var isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(row.id));
-      var persisting = prior && isUuid;
-      uiLib.api((persisting ? '/v1/events/admin/' + encodeURIComponent(row.id) : '/v1/events/admin'), {
-        method: persisting ? 'PATCH' : 'POST',
-        body: {
-          name: row.title,
-          eventType: row.eventType,
-          locationId: eventAdminLoc(row),
-          startsOn: row.date,
-          endsOn: row.endDate,
-          startTime: row.time,
-          endTime: endTime || null,
-          description: row.blurb,
-          featured: featured,
-          hiddenFromStudents: hidden,
-          allSchools: row.allSchools === true,
-          rankAdvancement: rankAdvancement,
-          tournament: tournament,
-          spotsDisplay: spots,
-          photoUrl: photoUrl || null,
-          capacity: row.capacity,
-          memberPriceCents: row.memberPriceCents,
-          nonMemberPriceCents: row.nonMemberPriceCents,
-          tiers: tiers,
-        },
-      }).then(function (res) {
-        if (res.offline) toast('bad', note + ' The sandbox API is offline.');
-        else if (!res.ok) toast('ok', note + ' The sandbox copy was left as it was.');
-        else if (res.body && res.body.persisted) toast('ok', note.replace('Nothing was charged.', 'Saved to the CRM. Nothing was charged.'));
-        else toast('ok', note);
-      });
-      return;
-    }
     toast('ok', note);
   }
 
   function deleteEvent(id) {
     if (!id || id === 'new') { ui.eventEditor = ''; render(); return; }
+    if (liveEventsOn()) { window.CrmEventsLive.remove(id, eventLiveCtx()); return; }
     store.extraEvents = (store.extraEvents || []).filter(function (item) { return item.id !== id; });
     if (store.eventEdits && store.eventEdits[id]) delete store.eventEdits[id];
     store.eventRemoved = store.eventRemoved || {};
@@ -10959,15 +10968,6 @@
     ui.eventEditor = '';
     ui.eventFocus = '';
     save();
-    var isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id));
-    if (uiLib.dataMode() === 'live' && uiLib.token() && isUuid) {
-      uiLib.api('/v1/events/admin/' + encodeURIComponent(id), { method: 'DELETE' }).then(function (res) {
-        if (res.offline) toast('bad', 'Removed on this device. The sandbox API is offline.');
-        else if (!res.ok) toast('ok', 'Removed on this device. The sandbox copy was left as it was.');
-        else toast('ok', 'Event removed. Nothing was charged.');
-      });
-      return;
-    }
     toast('ok', 'Event removed. Nothing was charged.');
   }
 

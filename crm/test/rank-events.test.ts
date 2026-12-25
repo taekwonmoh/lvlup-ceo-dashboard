@@ -682,41 +682,20 @@ test('a guardian cannot apply, and sample ids are not inserted even if the flag 
     pool: recording,
     env: { RANK_EVENT_APPLY_ENABLED: '1' },
   });
-  const sampleBody = sample.body as { persisted: boolean; reason: string };
-  assert.equal(sampleBody.persisted, false);
-  assert.equal(sampleBody.reason, 'sample_preview');
+  assert.equal((sample.body as { persisted: boolean }).persisted, false);
   assert.equal(queries, 0);
 });
 
-test('uuid members insert once per kind when the flag is on', async () => {
-  const sql: string[] = [];
-  const pool = {
-    query: async (text: string) => {
-      sql.push(text.replace(/\s+/g, ' ').trim().toLowerCase());
-      return { rows: [], rowCount: 1 };
-    },
-  } as unknown as SqlPool;
+test('the preview never writes, even for real ids with the flag on', async () => {
+  let queries = 0;
+  const pool = { query: async () => { queries += 1; return { rows: [], rowCount: 1 }; } } as unknown as SqlPool;
   const res = await handleRankEvents({
-    method: 'POST',
-    parts: ['v1', 'rank-events', 'preview'],
-    actor: staff,
-    body: {
-      event: { id: EVENT, date: '2026-12-12', rankAdvancement: true, tournament: true },
-      students: [
-        student({ memberId: RILEY }),
-        student({ memberId: SKYLER, canonicalId: 'songahm.bb1', rankStartedOn: '2026-01-15' }),
-      ],
-    },
-    pool,
-    env: { RANK_EVENT_APPLY_ENABLED: '1' },
+    method: 'POST', parts: ['v1', 'rank-events', 'preview'], actor: staff,
+    body: { event: { id: EVENT, date: '2026-12-12', rankAdvancement: true, tournament: true }, students: [student({ memberId: RILEY })] },
+    pool, env: { RANK_EVENT_APPLY_ENABLED: '1' },
   });
-  const body = res.body as { persisted: boolean; charges: boolean };
-  assert.equal(body.persisted, true);
-  assert.equal(body.charges, false);
-  assert.equal(sql.length, 2);
-  assert.ok(sql.every(row => row.includes('rank_event_applications') && row.includes('on conflict')));
-  assert.equal(sql.filter(row => row.includes("'rank_advancement'")).length, 1);
-  assert.equal(sql.filter(row => row.includes("'tournament'")).length, 1);
+  assert.equal((res.body as { persisted: boolean }).persisted, false);
+  assert.equal(queries, 0);
 });
 
 test('testing-cycle and private-lesson reads do not write', async () => {
