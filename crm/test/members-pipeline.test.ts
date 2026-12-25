@@ -207,6 +207,7 @@ function makeMock(seed: { leads?: Row[]; members?: Row[]; registrations?: Row[] 
       return { rows: [], rowCount: 1 };
     }
 
+    if (q.startsWith('select b.id from bookings b join class_sessions s')) return { rows: [], rowCount: 0 }; // no real class to move
     throw new Error('unexpected sql: ' + sql);
   };
 

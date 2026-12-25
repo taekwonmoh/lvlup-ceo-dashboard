@@ -214,9 +214,10 @@ test('import, shadow billing, journey, booking, geofence, party, and trial conve
   const phone = await api('POST', '/v1/public/goninja/bookings', undefined, { phone: '555' });
   assert.equal(phone.status, 400);
 
+  await pool.query(`update first_class_settings set booking_on = true where location_id = 'waunakee'`);
   const trialSession = await pool.query(
-    `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status, trial_open, age_min, age_max)
-     values ('waunakee', 'Fixture trial', $1, $2, 8, 'scheduled', true, 5, 7) returning id`,
+    `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status, trial_open, trial_program, age_min, age_max)
+     values ('waunakee', 'Fixture trial', $1, $2, 8, 'scheduled', true, 'tigers', 5, 7) returning id`,
     [new Date(Date.now() + 2 * 86400000).toISOString(), new Date(Date.now() + 2 * 86400000 + 3600000).toISOString()],
   );
   const trial = await api('POST', '/v1/public/trials', undefined, {

@@ -87,8 +87,8 @@ async function tuitionMembership(familyId: string, on: string, cents: number) {
 async function trialSession(title: string) {
   const starts = new Date(Date.now() + 5 * 86400000).toISOString();
   const session = await pool.query(
-    `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status, trial_open, age_min, age_max)
-     values ('waunakee', $1, $2, $3, 8, 'scheduled', true, 4, 12) returning id`,
+    `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status, trial_open, trial_program, age_min, age_max)
+     values ('waunakee', $1, $2, $3, 8, 'scheduled', true, 'tigers', 4, 12) returning id`,
     [title, starts, new Date(Date.now() + 5 * 86400000 + 3600000).toISOString()],
   );
   return session.rows[0].id as string;
@@ -98,6 +98,7 @@ before(async () => {
   bootstrapDatabase('crm_referral_bonus_test');
   pool = new pg.Pool({ connectionString: URL });
   await migrate(pool);
+  await pool.query(`update first_class_settings set booking_on = true where location_id = 'waunakee'`);
   grantCrmApp();
   const app = createApp(pool);
   const server = createServer((req, res) => { void app.handle(req, res); });
@@ -142,8 +143,9 @@ test('ref on the trial and enroll forms attributes a code and blocks self and du
     childName: 'Robin Sample',
     childAge: '8',
   });
-  assert.equal(again.status, 409);
-  assert.equal(again.json.error.code, 'duplicate_referral');
+  // The class is booked either way. A code this family already used is not counted twice.
+  assert.equal(again.status, 201);
+  assert.equal(again.json.referral, null);
   const self = await api('POST', '/v1/public/enroll?ref=' + code.json.code, undefined, {
     locationId: 'waunakee',
     guardianName: 'Jordan Sample',

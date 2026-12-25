@@ -68,6 +68,7 @@ before(async () => {
   bootstrapDatabase('crm_rollover_test');
   pool = new pg.Pool({ connectionString: URL });
   await migrate(pool);
+  await pool.query(`update first_class_settings set booking_on = true where location_id = 'waunakee'`);
   grantCrmApp();
   const app = createApp(pool);
   const server = createServer((req, res) => { void app.handle(req, res); });
@@ -247,8 +248,8 @@ test('a referral code attributes a trial, rewards once, and dry-runs the thanks 
 
   const starts = new Date(Date.now() + 3 * 86400000).toISOString();
   const session = await pool.query(
-    `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status, trial_open, age_min, age_max)
-     values ('waunakee', 'Fixture trial', $1, $2, 8, 'scheduled', true, 5, 12) returning id`,
+    `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status, trial_open, trial_program, age_min, age_max)
+     values ('waunakee', 'Fixture trial', $1, $2, 8, 'scheduled', true, 'tigers', 5, 12) returning id`,
     [starts, new Date(Date.now() + 3 * 86400000 + 3600000).toISOString()],
   );
   const trial = await api('POST', '/v1/public/trials', undefined, {
@@ -369,8 +370,8 @@ test('first paid membership is the referral trigger when the rule says so', asyn
   });
   const starts = new Date(Date.now() + 4 * 86400000).toISOString();
   const session = await pool.query(
-    `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status, trial_open, age_min, age_max)
-     values ('waunakee', 'Fixture trial two', $1, $2, 8, 'scheduled', true, 5, 12) returning id`,
+    `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status, trial_open, trial_program, age_min, age_max)
+     values ('waunakee', 'Fixture trial two', $1, $2, 8, 'scheduled', true, 'tigers', 5, 12) returning id`,
     [starts, new Date(Date.now() + 4 * 86400000 + 3600000).toISOString()],
   );
   const trial = await api('POST', '/v1/public/trials', undefined, {
