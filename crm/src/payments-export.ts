@@ -14,7 +14,7 @@ const HEADER = [
 ];
 
 /** A spreadsheet runs a cell that starts with one of these. Item names are typed by people. */
-function plain(value: unknown): string {
+export function plain(value: unknown): string {
   const text = String(value ?? '');
   return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
 }

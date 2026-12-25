@@ -68,6 +68,7 @@ import { assertStaffFamilyScope } from '../../src/family-scope.ts';
 import { followUpDepsFromEnv } from '../../src/payment-followup.ts';
 import { handleFailedPayments, isFailedPaymentsPath, sqlFailedPaymentStore } from '../../src/failed-payments.ts';
 import { handlePaymentRefund, isPaymentRefundPath } from '../../src/payment-refund.ts';
+import { handleTransactions, isTransactionsPath } from '../../src/transactions.ts';
 import { handlePaymentControls, isPaymentControlsPath } from '../../src/payment-controls.ts';
 import { sqlClaimStore } from '../../src/gateway-claim.ts';
 import type { Queryable } from '../../src/payment-link.ts';
@@ -1499,6 +1500,9 @@ export async function dispatchCrm(input: {
         followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
+    if (isTransactionsPath(method, parts)) {
+      return await handleTransactions({ actor, search: url.searchParams, db: pool as unknown as Queryable, env });
+    }
     if (isPaymentControlsPath(method, parts)) {
       return await handlePaymentControls({ method, actor, body: method === 'GET' ? {} : await readJson(), db: pool as unknown as Queryable, env });
     }
@@ -2286,6 +2290,7 @@ export async function dispatchCrm(input: {
         search: url.searchParams,
         actor,
         pool: pool as unknown as SqlPool,
+        env,
       });
     }
     if (isStaffMePath(method, parts)) {

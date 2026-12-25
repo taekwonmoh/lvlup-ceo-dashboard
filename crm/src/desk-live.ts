@@ -4,13 +4,15 @@
  * Read-only. Nothing here charges, sends, or writes.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
-import { isLocationId } from './automations.ts';
+import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { contactView, loadFamilyContacts } from './family-contacts.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
 import { importedInLedgerSql } from './payments-ledger.ts';
 import type { SqlPool } from './query.ts';
+import type { RefundEnv } from './refund-access.ts';
+import { listTransactions } from './transactions.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const PAID_ONLY = `lower(coalesce(status, '')) = 'paid'`;
@@ -773,7 +775,7 @@ export async function deskLeads(pool: SqlPool, actor: Actor | null, search: URLS
   };
 }
 
-export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memberId: string): Promise<{ status: number; body: unknown }> {
+export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memberId: string, env: RefundEnv = {}): Promise<{ status: number; body: unknown }> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
   const members = await safeQuery(
@@ -805,33 +807,8 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       limit 1`,
     [memberId],
   );
-  const importedPayments = await safeQuery(
-    pool,
-    `select paid_on, amount_cents, status, kind, method_label
-       from imported_payments
-      where member_id = $1
-        and not ${importedInLedgerSql('imported_payments')}
-      order by paid_on desc
-      limit 24`,
-    [memberId],
-  );
-  // One row per payment the CRM took, with what the family paid and what it was for.
-  const manualPayments = await safeQuery(
-    pool,
-    `select paid_on, sum(total_cents)::int as amount_cents, sum(tax_cents)::int as tax_cents,
-            case when entry_type = 'payment' then 'paid' else entry_type end as status,
-            min(kind) as kind, min(method_label) as method_label,
-            string_agg(description, ', ' order by line_no) as description
-       from manual_payments
-      where member_id = $1
-      group by payment_ref, entry_type, paid_on
-      order by paid_on desc, max(recorded_at) desc
-      limit 24`,
-    [memberId],
-  );
-  const payments = [...importedPayments, ...manualPayments]
-    .sort((a, b) => dayOf(b.paid_on).localeCompare(dayOf(a.paid_on)))
-    .slice(0, 24);
+  // The same rows as Billing, Transactions.
+  const { transactions: payments } = await listTransactions(pool, actor, env, { locations: [...LOCATION_IDS], memberId, limit: 24 });
   const checkins = await safeQuery(
     pool,
     `select checkin_on, class_name, location_id
@@ -919,15 +896,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
           membershipStatus: String(membership[0].status || ''),
         }
         : { amountCents: 0, nextBillOn: null, planName: '', membershipStatus: '' },
-      payments: payments.map(row => ({
-        paidOn: dayOf(row.paid_on),
-        amountCents: num(row.amount_cents),
-        status: String(row.status || ''),
-        kind: String(row.kind || ''),
-        method: String(row.method_label || ''),
-        taxCents: num(row.tax_cents),
-        description: String(row.description || ''),
-      })),
+      payments,
       attendance,
       family: {
         members: familyMembers.map(row => ({
@@ -1005,12 +974,13 @@ export async function handleDeskLive(input: {
   search: URLSearchParams;
   actor: Actor | null;
   pool: SqlPool;
+  env?: RefundEnv;
 }): Promise<{ status: number; body: unknown }> {
   const { parts, search, actor, pool } = input;
   if (parts[1] === 'desk' && parts[2] === 'today') return deskToday(pool, actor, search);
   if (parts[1] === 'desk' && parts[2] === 'events') return deskEvents(pool, actor, search);
   if (parts[1] === 'desk' && parts[2] === 'leads') return deskLeads(pool, actor, search);
-  if (parts[1] === 'desk' && parts[2] === 'members' && parts[3]) return deskMemberProfile(pool, actor, parts[3]);
+  if (parts[1] === 'desk' && parts[2] === 'members' && parts[3]) return deskMemberProfile(pool, actor, parts[3], input.env);
   if (parts[1] === 'schedule' && parts[2] === 'sessions' && parts.length === 3) return deskSessions(pool, actor, search);
   if (parts[1] === 'schedule' && parts[2] === 'sessions' && parts[4] === 'roster') {
     return deskSessionRoster(pool, actor, parts[3] || '');

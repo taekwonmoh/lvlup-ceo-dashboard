@@ -172,6 +172,8 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
             category
        from account_adjustments
       where family_id = any($1::uuid[])
+        -- The older screen saved these whether or not any money went back.
+        and not (kind in ('refund', 'void') and gateway_status <> 'submitted')
       order by occurred_on desc
       limit 300`,
     [familyIds],
