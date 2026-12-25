@@ -4441,3 +4441,18 @@ button.mc-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .sale-form .check-row { display: flex; align-items: center; gap: 10px; min-height: 44px; }
 .sale-form .check-row input { width: 20px; height: 20px; flex: 0 0 auto; }
 .pos-sales .tx-summary .big { width: auto; margin-top: 0; }
+
+/* A family's own hold, and the staff cards for it. */
+.fam-hold-card h4 { margin: 14px 0 4px; font-size: 15px; }
+.fam-hold-row { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.fam-hold-row p { margin: 4px 0; }
+.fam-hold-list { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+.fam-hold-form fieldset { border: 0; margin: 12px 0; padding: 0; display: grid; gap: 8px; }
+.fam-hold-form legend { padding: 0; margin-bottom: 6px; font-weight: 600; }
+.fam-hold-choice { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 0; }
+.fam-hold-choice input { width: 20px; height: 20px; min-height: 0; flex: none; margin: 0; }
+.fam-hold-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.fam-hold-actions .big { width: auto; flex: 1 1 160px; }
+.fam-hold-email { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+.fam-hold-address { user-select: all; -webkit-user-select: all; overflow-wrap: anywhere; }
+.fam-hold-email .textbtn { min-height: 44px; }

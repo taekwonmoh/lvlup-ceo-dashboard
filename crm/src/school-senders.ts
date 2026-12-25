@@ -69,6 +69,22 @@ export function emailReplyToForSchool(env: object | undefined, locationId: strin
   return emailFromForSchool(env, locationId);
 }
 
+/**
+ * The address families are told to write to about holds and cancelling: the one staff typed in
+ * Settings, or the school's own reply address when that is set up. Never the address mail is
+ * only sent from, a brand address, or a no-reply: a cancellation sent there could go unread.
+ * Null when the school has none.
+ */
+export function familyContactEmail(env: object | undefined, locationId: string, saved?: Record<string, unknown> | null): string | null {
+  const school = schoolSender(locationId);
+  if (!school) return null;
+  for (const value of [saved?.familyEmail, readEnv(env, `RESEND_REPLY_TO_${school.envKey}`)]) {
+    const address = String(value || '').replace(/^.*<([^<>]+)>\s*$/, '$1').trim().toLowerCase();
+    if (/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(address) && !/^(no|do-?not)-?reply@/.test(address)) return address;
+  }
+  return null;
+}
+
 /** The domain Resend receives replies on. Empty until incoming email is set up. */
 export function inboundEmailDomain(env: object | undefined): string {
   const domain = readEnv(env, 'INBOUND_EMAIL_DOMAIN').toLowerCase();

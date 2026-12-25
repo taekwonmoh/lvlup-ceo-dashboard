@@ -594,7 +594,7 @@ export async function registerFamilyForEvent(
   const event = await loadPublicEventById(pool, String(input.eventId == null ? '' : input.eventId));
   if (!event) throw new CrmError(404, 'not_found', 'Event not found.');
   const visibility = await pool.query(
-    `select location_id, all_schools, show_in_lvlup_member_portal, brand, name, cancelled_at, instructor_id, published,
+    `select location_id, all_schools, show_in_lvlup_member_portal, brand, name, cancelled_at, instructor_id, published, starts_on::text as first_day,
             coalesce(member_price_cents, price_cents, (select default_price_cents from private_lesson_instructors where id = events.instructor_id)) as lesson_price_cents
        from events where id = $1 limit 1`,
     [event.id],
@@ -640,6 +640,9 @@ export async function registerFamilyForEvent(
     const gate = await getRegistrationEligibility(pool, member.id, { locationId: school || undefined });
     if (!gate.allowed) {
       throw new CrmError(409, registrationBlockMessage(gate.reasons).code, registrationBlockMessage(gate.reasons).message);
+    }
+    if (vis.first_day && familyEventTypeKey(event.eventType) === 'belt_test' && holdBlocksVisit(await membershipFrozenOn(pool, member.id, String(vis.first_day)), false)) {
+      throw new CrmError(409, 'on_hold', `${memberName(member)} is on hold that day and cannot test.`);
     }
   }
 

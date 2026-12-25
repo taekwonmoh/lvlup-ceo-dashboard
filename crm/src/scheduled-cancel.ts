@@ -17,7 +17,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { assertLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
 import { addDays } from './holds.ts';
-import { endMembership, ownMemberships } from './billing-schedule.ts';
+import { endMembership, ownMemberships, refuseOverFamilyHold } from './billing-schedule.ts';
 import { recordApprovedHoldFreeze } from './membership-lifecycle.ts';
 import { CrmError } from './errors.ts';
 import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
@@ -981,6 +981,7 @@ export async function decideHoldCancelRequest(
     if (startOn < today) throw new CrmError(400, 'hold_in_past', 'A hold cannot start in the past.');
     if (endOn < startOn) throw new CrmError(400, 'bad_date', 'The hold end must be on or after the start.');
     const membership = await loadMembership(client, actor, membershipId);
+    await refuseOverFamilyHold(client, membership.id, startOn, endOn);
     await assertHoldLimits(client, { membershipId: membership.id, locationId: membership.location_id, startOn, endOn });
     const reason = holdReasonFor(request.reason || 'other');
     const holdStatus = startOn <= today && today <= endOn ? 'active' : 'approved';

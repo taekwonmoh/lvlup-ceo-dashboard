@@ -48,7 +48,7 @@ import {
 import { findCardPayload } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
 import { applyImportedDiscount, cadenceOf } from './billing-plan.ts';
-import { changeBillingPlan, ensureBillingSchedule, refreshHoldDate, regularDateFrom, skipUndatedHold } from './billing-schedule.ts';
+import { changeBillingPlan, ensureBillingSchedule, refreshHoldDate, refuseOverFamilyHold, regularDateFrom, skipUndatedHold } from './billing-schedule.ts';
 import { CrmError } from './errors.ts';
 import {
   addDays,
@@ -501,7 +501,9 @@ async function familyContext(client: Sql, row: MembershipRow): Promise<{
   };
 }
 
-async function applySchedule(client: Sql, membershipId: string, preview: HoldPreview, endsOn: string | null, paidThrough: string | null): Promise<void> {
+async function applySchedule(client: Sql, membershipId: string, preview: HoldPreview, endsOn: string | null, paidThrough: string | null, holdId?: string | null): Promise<void> {
+  // A hold a family placed keeps these dates by itself (moveFamilyHoldDates). Adding the days again would move them twice.
+  if (holdId && (await client.query(`/* hold-billing */ select true as from_family from holds where id = $1 and family_hold_id is not null`, [holdId])).rows[0]?.from_family) return;
   const nextEnds = preview.prepaidExtensionDays > 0 ? extendedThrough(endsOn, preview.prepaidExtensionDays) : null;
   const nextPaid = preview.prepaidExtensionDays > 0 ? extendedThrough(paidThrough, preview.prepaidExtensionDays) : null;
   if (!preview.nextBillAfter && !nextEnds && !nextPaid) return;
@@ -554,7 +556,7 @@ export async function backFromHold(client: Sql, membershipId: string, today: str
 }
 
 /** After a hold changes: the bill date the daily run uses, then the one shown on the membership. */
-async function syncBillDate(client: Sql, membershipId: string): Promise<void> {
+export async function syncBillDate(client: Sql, membershipId: string): Promise<void> {
   await refreshHoldDate(client, membershipId);
   await client.query(
     `update memberships ms set next_bill_on = s.due
@@ -565,7 +567,7 @@ async function syncBillDate(client: Sql, membershipId: string): Promise<void> {
   );
 }
 
-async function removeWindowBookings(client: Sql, membershipId: string, startOn: string, endOn: string | null): Promise<void> {
+export async function removeWindowBookings(client: Sql, membershipId: string, startOn: string, endOn: string | null): Promise<void> {
   await client.query(
     `/* hold-billing */
      update bookings b
@@ -684,6 +686,7 @@ export async function freezeMembership(
   let bookingsRemoved = 0;
   try {
     const saved = await withTx(pool, async (client: Sql) => {
+      await refuseOverFamilyHold(client, membership.id, startOn, endOn);
       const family = await familyContext(client, membership);
       const bookingsInWindow = removeBookings ? await countBookings(client, membership.id, startOn, endOn) : 0;
       preview = previewForMembership(membership, {
@@ -855,7 +858,7 @@ async function endActiveFreeze(
            returning ${FREEZE_COLS}`,
           [String(target.id), 'active', scheduledEnd, preview.prorationCreditCents, preview.resumeProrationCents, preview.nextBillAfter, String(actor.email || '').trim().toLowerCase() || null],
         );
-        await applySchedule(client, membership.id, preview, dateText(membership.ends_on), dateText(membership.paid_through_on));
+        await applySchedule(client, membership.id, preview, dateText(membership.ends_on), dateText(membership.paid_through_on), target.hold_id);
         await syncBillDate(client, membership.id);
         await auditFreeze(client, String(actor.email || ''), 'membership_hold_scheduled', String(target.id), membership.location_id, {
           endOn: scheduledEnd,
@@ -930,7 +933,7 @@ async function endActiveFreeze(
         ],
       );
       if (freezeStart <= today) await backFromHold(client, membership.id, today, { early: true });
-      if (math) await applySchedule(client, membership.id, math, dateText(membership.ends_on), dateText(membership.paid_through_on));
+      if (math) await applySchedule(client, membership.id, math, dateText(membership.ends_on), dateText(membership.paid_through_on), target.hold_id);
       await syncBillDate(client, membership.id);
       await auditFreeze(client, String(actor.email || ''), mode === 'ended' ? 'membership_resumed' : 'membership_freeze_cancelled', String(target.id), membership.location_id, {
         endOn: holdEnd,
@@ -1062,7 +1065,7 @@ export async function patchFreeze(
           preview.resumeProrationCents, preview.prepaidExtensionDays, editor,
         ],
       );
-      await applySchedule(client, membership.id, preview, dateText(membership.ends_on), dateText(membership.paid_through_on));
+      await applySchedule(client, membership.id, preview, dateText(membership.ends_on), dateText(membership.paid_through_on), target.hold_id);
       await syncBillDate(client, membership.id);
       await auditFreeze(client, editor, 'membership_hold_edited', freezeId, membership.location_id, { endOn, indefinite, billingMode, holdFeeCents });
       return r.rows[0] as FreezeRow;

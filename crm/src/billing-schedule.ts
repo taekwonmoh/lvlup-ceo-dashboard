@@ -10,6 +10,8 @@
 import { addDays, type Cadence } from './billing.ts';
 import { advanceBillDate, cadenceOf, dateAfterHold, dueDateOf, holdOn, loadHolds, merchantAccountId } from './billing-plan.ts';
 import { asDay } from './dates.ts';
+import { CrmError } from './errors.ts';
+import { inclusiveDays } from './hold-proration.ts';
 import type { Sql } from './query.ts';
 import { moveChosenCredit } from './tuition-credits.ts';
 
@@ -64,11 +66,39 @@ async function setAnchorDay(client: Sql, membershipId: string, day: number): Pro
 }
 
 /**
+ * A hold a family placed also moves the paid-through and end dates of the membership by the
+ * length of the hold. Works out the difference each time, so a hold that ends early gives the
+ * unused days back, and nothing moves twice. Other holds do not have these columns filled in.
+ */
+async function moveFamilyHoldDates(client: Sql, membershipId: string): Promise<void> {
+  const rows = (await client.query(
+    `/* hold-billing */
+     select id::text as id, status::text as status, start_on::text as start_on, end_on::text as end_on, paid_days_moved, term_days_moved
+       from holds where membership_id = $1 and family_hold_id is not null for update`,
+    [membershipId],
+  )).rows;
+  for (const row of rows) {
+    const counts = ['approved', 'active', 'ended'].includes(String(row.status));
+    // Staff left the return date open. The dates wait until there is one.
+    if (counts && !row.end_on) continue;
+    const days = counts ? inclusiveDays(String(row.start_on), String(row.end_on)) : 0;
+    const paid = row.paid_days_moved == null ? 0 : days - Number(row.paid_days_moved);
+    const term = row.term_days_moved == null ? 0 : days - Number(row.term_days_moved);
+    if (!paid && !term) continue;
+    await client.query(`/* hold-billing */ update memberships
+          set paid_through_on = paid_through_on + $2::int, ends_on = ends_on + $3::int, next_bill_on = greatest(next_bill_on, case when next_bill_on is not null then paid_through_on + $2::int end)
+        where id = $1`, [membershipId, paid, term]);
+    await client.query(`/* hold-billing */ update holds set paid_days_moved = paid_days_moved + $2::int, term_days_moved = term_days_moved + $3::int where id = $1`, [row.id, paid, term]);
+  }
+}
+
+/**
  * Work the bill date out again after a hold was added, changed, ended, or cancelled.
  * Goes back to the date the hold moved, unless something was billed since, and moves it
  * again if a hold still covers it. A hold with no end date leaves the bill where it is.
  */
 export async function refreshHoldDate(client: Sql, membershipId: string): Promise<void> {
+  await moveFamilyHoldDates(client, membershipId);
   const schedules = (await client.query(
     `select s.id::text as id, s.crm_next_bill_on::text as crm_next_bill_on, s.gymdesk_next_bill_on::text as gymdesk_next_bill_on,
             s.crm_billed_through_on::text as billed_through_on, s.billing_cadence, ms.anchor_day
@@ -111,6 +141,24 @@ export async function refreshHoldDate(client: Sql, membershipId: string): Promis
     }
     if (to !== now) await setBillDate(client, { scheduleId: row.id, to });
   }
+}
+
+/** Two holds on one membership take turns, whoever places them. Held until the transaction ends. */
+export async function lockHolds(client: Sql, membershipId: string): Promise<void> {
+  await client.query(`/* hold-billing */ select pg_advisory_xact_lock(hashtext($1))`, ['membership-hold:' + membershipId]);
+}
+
+/** Stops a second hold on top of one the family placed online. Both would move the next payment. */
+export async function refuseOverFamilyHold(client: Sql, membershipId: string, startOn: string, endOn: string | null): Promise<void> {
+  await lockHolds(client, membershipId);
+  const taken = await client.query(
+    `/* hold-billing */
+     select true as taken from holds
+      where membership_id = $1 and family_hold_id is not null and status::text in ('approved', 'active')
+        and ($3::date is null or start_on <= $3::date) and (end_on is null or end_on >= $2::date) limit 1`,
+    [membershipId, startOn, endOn],
+  );
+  if (taken.rows[0]?.taken) throw new CrmError(409, 'hold_overlap', 'The family already placed a hold online for these days. Change that one on the student’s profile.');
 }
 
 /** The first regular bill date on or after `day`. */

@@ -209,6 +209,7 @@ function makeMock(seed: { memberships?: Row[]; holds?: Row[]; links?: Array<{ me
     if (q.includes('from hold_cancel_requests')) {
       return { rows: requests.map(row => ({ ...row })), rowCount: requests.length };
     }
+    if (sql.includes('hold-billing')) return { rows: [], rowCount: 0 };
     if (sql.includes('from school_settings')) return { rows: [], rowCount: 0 };
 
     throw new Error('unexpected SQL in scheduled-cancel test: ' + sql);

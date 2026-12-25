@@ -695,7 +695,7 @@ function lineFor(row: ScheduleRow, dueOn: string, extra: Partial<PlanLine> = {})
 }
 
 /** Why this member is not billed at all, whatever the date. */
-function notBillable(row: ScheduleRow, dueOn: string, on: string, holds: Hold[] | undefined): { reason: PlanReason; until?: string | null; moveTo?: string | null } | null {
+function notBillable(row: ScheduleRow, dueOn: string, on: string, holds: Hold[] | undefined): { reason: PlanReason; until?: string | null; moveTo?: string | null; movedBy?: Hold } | null {
   if (!row.membershipId || !row.membershipStatus) return { reason: 'no_membership' };
   if (row.status !== 'active') return { reason: row.status === 'paused' ? 'paused' : 'cancelled' };
   if (row.membershipStatus === 'superseded') return { reason: 'replaced' };
@@ -706,7 +706,7 @@ function notBillable(row: ScheduleRow, dueOn: string, on: string, holds: Hold[] 
       if (!hold.endOn) return { reason: 'on_hold' };
       if (!row.cadence) return { reason: 'on_hold', until: hold.endOn };
       const moveTo = dateAfterHold(dueOn, { ...hold, endOn: hold.endOn }, row.cadence, row.anchorDay);
-      return { reason: 'on_hold', until: hold.endOn, moveTo };
+      return { reason: 'on_hold', until: hold.endOn, moveTo, movedBy: hold };
     }
     if (row.membershipStatus === 'hold') return { reason: 'on_hold' };
   }
@@ -821,15 +821,18 @@ export async function planBillingRun(db: Queryable, input: {
     if (!input.locationIds.includes(row.locationId)) continue;
     let dueOn = row.status === 'active' || row.status === 'paused' ? row.dueOn : null;
     let waitsUntil = '';
+    let theirHolds = holds.get(row.membershipId || '');
     for (let period = 0; dueOn && dueOn <= on && period < 60; period += 1) {
       const line = lineFor(row, dueOn);
       const next = line.nextOn;
       const add = (patch: Partial<PlanLine>, open = false) => { drafts.push({ line: { ...line, ...patch }, row, open, item: null }); };
-      const stop = notBillable(row, dueOn, on, holds.get(row.membershipId || ''));
+      const stop = notBillable(row, dueOn, on, theirHolds);
       const change = overrides.get(`${row.membershipId}:${dueOn}`);
       let moveTo: string | null = null;
       if (stop) {
         moveTo = stop.moveTo ?? null;
+        // A hold moves one bill. The next one is not moved again, just as when each day is run by itself.
+        if (stop.movedBy) theirHolds = theirHolds?.map(hold => (hold === stop.movedBy ? { ...hold, skippedFrom: hold.skippedFrom ?? dueOn } : hold));
         add({ reason: stop.reason, until: stop.until ?? null, moveTo });
       } else if (row.twins) {
         add({ action: 'decide', reason: 'two_schedules' });

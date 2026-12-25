@@ -858,6 +858,10 @@
     toast('ok', 'Sent ' + label + ' to ' + who.first + '’s instructor. The belt on file does not change until they confirm. Nothing was charged.');
   }
 
+  function holdCtx(who) {
+    return { esc: esc, api: uiLib.api, live: uiLib.dataMode() === 'live', today: store.today, who: who, render: render, toast: toast };
+  }
+
   function profile(who) {
     var contacts = store.contacts.filter(function (row) { return row.personId === who.id; });
     // The class bar runs on practice numbers, so a real family does not see it.
@@ -871,6 +875,7 @@
       : '<h1>My family</h1><p class="lede">Tap a person at the top to switch. This page follows them.</p>';
     return head +
       progress +
+      (window.CrmMyHold ? window.CrmMyHold.html(holdCtx(who)) : '') +
       '<div class="card"><h3>Family profile</h3><p>Update contact info, emergency contacts, and medical notes.</p><button type="button" class="big primary" data-act="tab" data-tab="family">Edit family profile</button></div>' +
       '<h2>Emergency and pickup</h2><div class="stack">' +
       (contacts.length ? contacts.map(function (row) {
@@ -2133,6 +2138,7 @@ function hostPanel() {
     if (act === 'toast-off') { ui.toast = null; render(); return; }
     if (window.CrmWaivers && window.CrmWaivers.handle(act, el, waiverCtx())) return;
     if (window.CrmPulse && window.CrmPulse.handle(act, el, memberPulseCtx(who))) return;
+    if (window.CrmMyHold && window.CrmMyHold.handle(act, el, holdCtx(who))) return;
     if (uiLib.handleAuthAct(act, function (tone, text) {
       if (tone === 'ok' && (act === 'auth-code' || act === 'auth-token' || act === 'sign-out')) pullLive();
       toast(tone, text);
@@ -2785,6 +2791,7 @@ function hostPanel() {
   }
 
   function pullLive() {
+    if (window.CrmMyHold) window.CrmMyHold.load(holdCtx(person()));
     if (uiLib.dataMode() !== 'live') {
       ui.liveNote = '';
       ui.catalog = null;

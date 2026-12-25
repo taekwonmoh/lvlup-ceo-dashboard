@@ -3767,6 +3767,7 @@
       }
       if (res.body.upcoming && res.body.upcoming.amountCents) who.planCents = res.body.upcoming.amountCents;
       if (window.CrmUpcomingPayment) window.CrmUpcomingPayment.load(moneyCtx(), who.id);
+      if (window.CrmFamilyHolds) window.CrmFamilyHolds.load(moneyCtx(), who.id);
       ui.holdScroll = true;
       render();
     });
@@ -3871,6 +3872,7 @@
       cardUpdateLinkPanel(who) +
       paymentToolsPanel(who) +
       '<h2>Membership</h2><div class="card"><strong>' + esc(who.plan) + '</strong><p class="meta">To put this student on hold, bring them back, or cancel, use Pipeline.</p><button type="button" class="big" data-act="member-stage" data-stage="' + (status === 'hold' ? 'hold' : status === 'cancelled' ? 'canceled' : 'active') + '">Open Pipeline</button></div>' +
+      (window.CrmFamilyHolds ? window.CrmFamilyHolds.profileHtml(moneyCtx(), who.id) : '') +
       scheduledCancelPanel(who) +
       incidentsPanel(who);
   }
@@ -7849,6 +7851,7 @@
   function pullPipeline() {
     if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.pipelineLive = null; return; }
     pullPipelineEvents();
+    if (window.CrmFamilyHolds) window.CrmFamilyHolds.loadList(moneyCtx());
     var bucket = ui.pipelineBucket || 'leads';
     var scope = store.schoolScope || 'all';
     var q = scope === 'all' ? '' : '&locationId=' + encodeURIComponent(scope);
@@ -7925,6 +7928,7 @@
       '<div class="chips pipe-buckets" role="tablist" aria-label="Pipeline stage">' + chips + '</div>' +
       pipeSourceFilter() +
       pipeEventFilter() +
+      (liveDesk() && window.CrmFamilyHolds ? window.CrmFamilyHolds.listHtml(moneyCtx(), bucket) : '') +
       '<div class="stack pipe-list">' + body + '</div>';
   }
 
@@ -10326,6 +10330,7 @@
     if (window.CrmTransactions && window.CrmTransactions.handle(act, el, moneyCtx())) return;
     if (window.CrmPlanDesk && window.CrmPlanDesk.handle(act, el, moneyCtx())) return;
     if (window.CrmBillingRun && window.CrmBillingRun.handle(act, el, moneyCtx())) return;
+    if (window.CrmFamilyHolds && window.CrmFamilyHolds.handle(act, el, moneyCtx(), ui.drawer)) return;
     if (window.CrmUpcomingPayment && window.CrmUpcomingPayment.handle(act, el, moneyCtx(), (ui.memberDesk || {})[ui.drawer])) return;
     if (window.CrmRefundDesk && window.CrmRefundDesk.handle(act, el, { esc: esc, money: uiLib.money, toast: toast, render: render })) return;
     if (window.CrmScheduler && window.CrmScheduler.handle(act, el, schedCtx())) return;
