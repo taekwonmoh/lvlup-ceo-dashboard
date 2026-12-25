@@ -3015,7 +3015,7 @@ button.kpi { width: 100%; font: inherit; color: inherit; text-align: left; curso
 .doc-card h3 { margin-top: 8px; }
 .waiver-prompt .big { margin-top: 8px; }
 [data-waiver-form] .checkline { align-items: flex-start; }
-[data-waiver-form] .checkline input { margin-top: 2px; }
+[data-waiver-form] .checkline input { margin-top: 2px; flex: none; }
 fieldset.card { border: 1px solid var(--line); }
 
 /* "Needs your attention" cards on the member home (review #5) */

@@ -14,9 +14,10 @@
  */
 import '../ui/waivers.js';
 import type { Actor } from './auth.ts';
-import { assertStaff } from './auth.ts';
+import { assertStaff, canSeeLocation } from './auth.ts';
 import { CrmError } from './errors.ts';
-import { rethrowDb, type SqlPool } from './query.ts';
+import { rethrowDb, type Sql, type SqlPool } from './query.ts';
+import { loadWaiverText } from './waiver-text.ts';
 import {
   bindingEnabled,
   bindingIp,
@@ -66,7 +67,7 @@ async function persistSignatures(pool: SqlPool, records: Array<Record<string, un
 }
 
 async function persistBinding(
-  pool: SqlPool,
+  pool: Sql,
   sealed: Array<{ record: BindingRecord; pdfBytes: Uint8Array }>,
 ): Promise<number> {
   let written = 0;
@@ -95,6 +96,15 @@ async function persistBinding(
     written += res.rowCount || 0;
   }
   return written;
+}
+
+/** Freeze each signature with its text, time and address, and write it. */
+export async function storeSignedRecords(db: Sql, records: Array<Record<string, unknown>>, from: { ip: unknown; userAgent: unknown }) {
+  const ip = bindingIp(from.ip);
+  const userAgent = String(from.userAgent || 'unknown');
+  const sealed = records.map(row => sealBindingRecord(sourceFrom(row), { ip, userAgent }));
+  await persistBinding(db, sealed);
+  return sealed;
 }
 
 function sourceFrom(row: Record<string, unknown>): BindingSource {
@@ -229,7 +239,7 @@ export function isWaiverPath(method: string, parts: string[]) {
   if (parts[0] !== 'v1' || parts[1] !== 'waivers') return false;
   if (method === 'GET' && parts.length === 3 && (parts[2] === 'templates' || parts[2] === 'rules' || parts[2] === 'documents' || parts[2] === 'outstanding' || parts[2] === 'status' || parts[2] === 'imports')) return true;
   if (method === 'GET' && parts.length === 4 && parts[2] === 'templates') return true;
-  if (method === 'GET' && parts.length === 5 && parts[2] === 'signed') return true;
+  if (method === 'GET' && parts.length === 4 && parts[2] === 'signed') return true;
   if (method === 'POST' && parts.length === 3 && (parts[2] === 'templates' || parts[2] === 'required' || parts[2] === 'sign' || parts[2] === 'imports')) return true;
   if ((method === 'PATCH' || method === 'POST') && parts.length === 4 && parts[2] === 'templates') return true;
   if (method === 'PUT' && parts.length === 3 && parts[2] === 'rules') return true;
@@ -303,18 +313,19 @@ export async function handleWaivers(input: {
       return { status: 200, body: offline(pack) };
     }
     if (input.method === 'POST' && head === 'sign') {
+      // A family signs the wording the school published, not the built-in text.
+      if (bindingEnabled(input.env) && input.pool) {
+        const published = await loadWaiverText(input.pool).catch(err => { throw rethrowDb(err); });
+        if (published.length) state.templates = published;
+      }
       const signed = api.signGroup(input.body, state);
       const record = signed.records[0] || {};
       if (bindingEnabled(input.env)) {
         if (!input.pool) {
           throw new CrmError(503, 'database_unavailable', 'Waiver records are not saved because the database is not configured.');
         }
-        const ip = ipForBinding(input.body.ip, input.clientIp);
-        const userAgent = String(input.body.userAgent || 'unknown');
-        const sealed = signed.records.map(row => sealBindingRecord(sourceFrom(row), { ip, userAgent }));
-        try {
-          await persistBinding(input.pool, sealed);
-        } catch (err) { throw rethrowDb(err); }
+        const sealed = await storeSignedRecords(input.pool, signed.records, { ip: ipForBinding(input.body.ip, input.clientIp), userAgent: input.body.userAgent })
+          .catch(err => { throw rethrowDb(err); });
         const first = sealed[0]?.record;
         return {
           status: 200,
@@ -444,11 +455,12 @@ export async function handleWaivers(input: {
       if (!input.public && bindingEnabled(input.env) && input.pool) {
         try {
           const stored = await input.pool.query(
-            `select id, pdf_bytes, participant_name, version_id, record_hash, document_hash, minor, relationship, typed_name
-               from waiver_signed_records where id = $1`,
+            `select r.id, r.pdf_bytes, r.participant_name, r.version_id, r.record_hash, r.document_hash, r.minor, r.relationship, r.typed_name, r.signed_text, r.signed_at, m.location_id
+               from waiver_signed_records r left join members m on m.id::text = r.participant_id where r.id = $1`,
             [id],
           );
           const row = stored.rows[0] as Record<string, unknown> | undefined;
+          if (row?.location_id && !canSeeLocation(input.actor!, String(row.location_id))) throw new CrmError(404, 'not_found', 'Not found.');
           if (row) {
             if (wantPdf) {
               const bytes = pdfBytesOf(row.pdf_bytes);
@@ -462,7 +474,7 @@ export async function handleWaivers(input: {
             return {
               status: 200,
               body: {
-                signature: row,
+                signature: { ...row, pdf_bytes: undefined },
                 binding: true,
                 dryRun: false,
                 enforced: false,

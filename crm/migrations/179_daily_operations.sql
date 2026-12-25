@@ -36,10 +36,13 @@ alter table member_rank_events add column if not exists prior_label text;
 create unique index if not exists member_rank_events_source_ref_idx
   on member_rank_events (source_ref) where source_ref is not null;
 
--- Waivers are checked today. An owner can pause the check here without a deploy.
+-- Waivers are checked today. An owner can pause the check here without a deploy, and can
+-- decide whether a waiver signed before the current wording (GymDesk, an older version)
+-- still counts. Both off keeps the check exactly as it is.
 create table if not exists waiver_settings (
   id boolean primary key default true check (id),
   paused boolean not null default false,
+  accept_older boolean not null default false,
   updated_by text,
   updated_at timestamptz not null default now()
 );

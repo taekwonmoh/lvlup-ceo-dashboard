@@ -902,6 +902,11 @@
       toast: toast,
       person: function () { return findPerson(ui.waiverPerson || ui.drawer || ''); },
       signPlan: staffSignPlan,
+      esc: esc,
+      api: uiLib.api,
+      schoolId: schoolId(),
+      schoolName: function (id) { return uiLib.school(id).name; },
+      isAdmin: isAdminStaff(),
     };
   }
 
@@ -927,7 +932,9 @@
   }
 
   function screen() {
+    if (ui.waiverScreen && liveDesk()) return window.CrmWaiversLive.screen(staffWaiverCtx());
     if (ui.waiverScreen && window.CrmWaivers) return staffWaiverScreen();
+    if (ui.tab === 'waivers' && liveDesk()) return window.CrmWaiversLive.staffPage(staffWaiverCtx());
     if (ui.tab === 'waivers' && window.CrmWaivers) return window.CrmWaivers.staffPage(staffWaiverCtx());
     if (ui.partyScreen && ui.tab === 'today') return partyScreen();
     if (ui.tab === 'people') return people();
@@ -1118,7 +1125,7 @@
       '<button type="button" class="big' + (leadsOn ? ' primary' : '') + '" data-act="member-stage" data-stage="leads">Leads' + countBadge(pipelineCounts().leads) + '</button>' +
       '<button type="button" class="big' + (ui.tab === 'people' && ui.peopleView === 'legacy' ? ' primary' : '') + '" data-act="people-view" data-view="legacy">Legacy roster</button>' +
       body +
-      '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">Waiver rules</button></div></div>';
+      '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">' + (liveDesk() ? 'Waivers' : 'Waiver rules') + '</button></div></div>';
   }
 
   function cmdPages() {
@@ -3637,7 +3644,7 @@
       '<p>' + esc(who.belt) + (who.legacyLevel ? ' · ' + esc(who.legacyLevel) : '') + (who.collarLevel ? ' · ' + esc(who.collarLevel) : '') + '</p>' +
       (window.CrmScheduler ? window.CrmScheduler.progressHtml(who, store.today, esc) : '') +
       '<h2>Tags</h2><span class="badge">' + esc(who.tag) + '</span> <span class="badge">' + esc(who.soldBy) + '</span>' +
-      (window.CrmWaivers ? window.CrmWaivers.profileCard(who, null, 'staff') : '') +
+      (liveDesk() ? window.CrmWaiversLive.profileCard(staffWaiverCtx(), who.id) : window.CrmWaivers ? window.CrmWaivers.profileCard(who, null, 'staff') : '') +
       '<h2>Upcoming payment</h2><div class="card">' + pay + '<p class="meta">' + (who.live ? 'Live membership amount. Charges stay off.' : 'Preview only. Nothing was charged.') + '</p></div>' +
       memberHistoryHtml(who) +
       cardUpdateLinkPanel(who) +
@@ -9384,6 +9391,7 @@
 
   function onClick(event) {
     var waiverEl = event.target.closest('[data-act]');
+    if (waiverEl && liveDesk() && window.CrmWaiversLive.handle(waiverEl.getAttribute('data-act'), waiverEl, staffWaiverCtx())) return;
     if (waiverEl && window.CrmWaivers && window.CrmWaivers.handle(waiverEl.getAttribute('data-act'), waiverEl, staffWaiverCtx())) return;
     var el = event.target.closest('[data-act]');
     if (!el) return;

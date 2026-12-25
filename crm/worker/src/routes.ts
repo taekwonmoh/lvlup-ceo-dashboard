@@ -51,6 +51,7 @@ import { handleClassScheduler, isClassSchedulerPath } from '../../src/class-sche
 import { handleClassSchedule, isClassSchedulePath } from '../../src/class-schedule.ts';
 import { handleClassSession, isClassSessionPath } from '../../src/class-sessions.ts';
 import { handleWaivers, isPublicWaiverPath, isWaiverPath } from '../../src/waiver-routes.ts';
+import { handleMemberWaivers, isMemberWaiverPath } from '../../src/member-waivers.ts';
 import { handleProShop, handleShop, isProShopPath, isPublicProShopPath, isPublicShopPath, isShopPath } from '../../src/pro-shop.ts';
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
 import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
@@ -946,7 +947,7 @@ export async function dispatchCrm(input: {
       });
     };
     if (isPublicWaiverPath(method, parts)) {
-      return handleWaivers({
+      return await handleWaivers({
         method,
         parts,
         search: url.searchParams,
@@ -1258,8 +1259,14 @@ export async function dispatchCrm(input: {
         env,
       });
     }
+    if (isMemberWaiverPath(method, parts)) {
+      return await handleMemberWaivers({
+        method, parts, search: url.searchParams, actor, body: await readJson(), env,
+        pool: pool as unknown as SqlPool, clientIp: input.clientIp,
+      });
+    }
     if (isWaiverPath(method, parts)) {
-      return handleWaivers({
+      return await handleWaivers({
         method,
         parts,
         search: url.searchParams,
