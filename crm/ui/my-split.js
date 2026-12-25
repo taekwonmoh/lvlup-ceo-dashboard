@@ -31,6 +31,7 @@
     if (share.collector === 'gymdesk') return 'Your share starts after the school moves billing to this system. The school will tell you the date.';
     // Before they agree, the words they agree to have the date.
     if (share.state === 'needs_method' || share.state === 'needs_agreement') return '';
+    if (share.checking) return 'The school is checking a payment you made. After that we can tell you the next charge date.';
     return share.state === 'ready' && share.nextOnKnown && share.nextOn ? 'Next charge: ' + day(share.nextOn) + '.' : 'The school will confirm your first charge date.';
   }
 
@@ -39,9 +40,9 @@
     var next = nextText(share);
     var off = busy ? ' disabled' : '';
     return '<div class="card my-split-card"><div class="meta">' + esc([names(share.students), share.planLabel].filter(Boolean).join(' · ')) + '</div>' +
-      '<div class="price">' + esc(money(share.yourShareCents)) + '</div><p>Your share, ' + esc(share.every) + '</p>' +
-      '<p class="meta">Full price ' + esc(money(share.priceCents)) + (share.yourPercent == null ? '' : '. You pay ' + esc(share.yourPercent) + '%') + '. A credit can make a bill lower.</p>' +
-      (share.changes || []).map(function (row) { return '<p class="meta">From ' + esc(day(row.on)) + ' your share is ' + esc(money(row.yourShareCents)) + '.</p>'; }).join('') +
+      '<div class="price">' + esc(money(share.yourShareCents)) + '</div><p>' + (share.whole ? 'You pay all of this' + (share.until ? ' before ' + esc(day(share.until)) : '') : 'Your share') + ', ' + esc(share.every) + '</p>' +
+      (share.whole ? '<p class="meta">This one is not split' : '<p class="meta">Full price ' + esc(money(share.priceCents))) + (share.yourPercent == null ? '' : '. You pay ' + esc(share.yourPercent) + '%') + '. A credit can make a bill lower.</p>' +
+      (share.changes || []).map(function (row) { return '<p class="meta">From ' + esc(day(row.on)) + ' ' + (share.whole ? 'it' : 'your share') + ' is ' + esc(money(row.yourShareCents)) + '.</p>'; }).join('') +
       '<p><strong>' + esc(STATE[share.state] || '') + '</strong>' + (next && share.state !== 'needs_date' ? ' ' + esc(next) : '') + '</p>' +
       (share.state === 'needs_agreement' && share.agreeText && !page.readOnly
         ? '<label class="fam-hold-choice"><input type="checkbox" data-act="ms-tick" data-id="' + esc(share.id) + '"' + (ticked[share.id] ? ' checked' : '') + off + '><span>' + esc(share.agreeText) + '</span></label>' +

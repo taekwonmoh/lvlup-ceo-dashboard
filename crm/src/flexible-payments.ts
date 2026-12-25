@@ -29,7 +29,7 @@
  * returns { disabled, persisted:false } and nothing is stored. Reads work ungated.
  */
 import { CrmError } from './errors.ts';
-import { chooseWho, isSeparate, twoPayers } from './payer-scope.ts';
+import { chooseWho, cardOwners, ownsCards } from './payer-scope.ts';
 import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -186,12 +186,12 @@ function publicMethod(method: FamilyMethod & { owner?: { guardianId: string; nam
 
 /** Whose card staff are adding. Where two payers share the family, staff have to say. */
 async function ownerFor(db: Sql, familyId: string, asked: unknown, by: string) {
-  if (!await isSeparate(db, familyId)) return null;
+  if (!await ownsCards(db, familyId)) return null;
   const guardianId = String(asked || '').trim();
   if (!guardianId) throw chooseWho();
   const row = (await db.query(
     `select g.id::text as payer_id, g.email from guardians g join payment_split_payers p on p.guardian_id = g.id join payment_splits s on s.id = p.split_id
-      where s.family_id = $1 and g.id = $2 and (s.ends_on is null or s.after_end is null) limit 1`, [familyId, assertUuid(guardianId)])).rows[0];
+      where s.family_id = $1 and g.id = $2 limit 1`, [familyId, assertUuid(guardianId)])).rows[0];
   if (!row?.payer_id) throw new CrmError(400, 'not_a_payer', 'That person is not one of the two payers.');
   const email = String(row.email || '');
   return { guardianId, email: email.includes('@') && !email.endsWith('@placeholder.invalid') ? email : null, assignedBy: by };
@@ -253,7 +253,7 @@ export async function handlePaymentMethods(input: {
     const owned = await ownedMethods(pool, member.family_id, school);
     const ids = new Set(owned.map(row => row.id));
     const methods = [...owned, ...rows.filter(row => !ids.has(row.id))].map(row => publicMethod(row, memberId));
-    const payers = await twoPayers(pool, member.family_id);
+    const payers = await cardOwners(pool, member.family_id);
     return { status: 200, body: { methods, ...(payers.length ? { payers } : {}), ...(asked ? { locationId: asked } : {}), gymdeskDrafts: !await crmDraftsTuition(pool, input.env, school), enabled, charged: false as const } };
   }
 

@@ -38,9 +38,9 @@ test('each share has its own invoice number and key', () => {
 });
 
 const terms = (over: Partial<SplitTerms>): SplitTerms => ({
-  id: 'a', familyId: 'f', memberId: null, locationId: 'waunakee', ...percent(50), startOn: '2027-02-01', endsOn: null, afterEnd: null, otherBillsGuardianId: null, createdAt: '', payers: [], ...over,
+  id: 'a', familyId: 'f', memberId: null, locationId: 'waunakee', ...percent(50), startOn: '2027-02-01', endsOn: null, afterEnd: null, otherBillsGuardianId: null, wholeBill: null, createdAt: '', moved: {}, payers: [], ...over,
 });
-const family = (...rows: SplitTerms[]): FamilySplit => ({ terms: rows, separate: true, otherBillsGuardianId: null, owners: new Map() });
+const family = (...rows: SplitTerms[]): FamilySplit => ({ terms: rows, separate: true, otherBillsGuardianId: null, otherBillsTermsId: rows[0].id, owners: new Map(), methods: new Map(), unownedAt: new Set() });
 
 test('which terms a bill is under', () => {
   const all = family(terms({}));

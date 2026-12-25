@@ -33,6 +33,13 @@ export async function agree(w: World, split: string, slot: 1 | 2, payer: Payer, 
     [split, slot, payer.id, JSON.stringify(terms), over.profileId ?? null, over.how || 'portal', over.firstChargeOn === undefined ? '2027-01-01' : over.firstChargeOn]);
 }
 
+/** This payer also said yes to all of a bill that is not split. */
+export async function agreeWhole(w: World, kid: SplitKid, payer: Payer, other: Kid, cents = 20900): Promise<void> {
+  await w.pool.query(
+    `update split_agreements set terms = terms || $3::jsonb where split_id = $1 and guardian_id = $2 and revoked_at is null`,
+    [kid.split, payer.id, JSON.stringify([{ membershipId: other.membership, cadence: 'monthly', from: '2026-01-01', priceCents: cents, shareCents: cents, whole: true }])]);
+}
+
 export type SplitInput = Parameters<World['kid']>[0] & {
   percent?: number; fixed?: { slot: 1 | 2; cents: number }; startOn?: string; allStudents?: boolean;
   hand?: Array<1 | 2>; noCard?: Array<1 | 2>; notAgreed?: Array<1 | 2>; otherBills?: 1 | 2;

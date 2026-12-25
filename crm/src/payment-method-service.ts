@@ -16,7 +16,7 @@ import type { SubmitChargeDeps } from './authorize.ts';
 import { savedMethodLabel } from './pos-method.ts';
 import { merchantAccountFor } from './billing.ts';
 import { nextRun, schoolsCharging } from './billing-next-run.ts';
-import { planBillingRun } from './billing-plan.ts';
+import { planBillingRun, type PlanLine, type PlanReason } from './billing-plan.ts';
 import { chicagoToday } from './dates.ts';
 import { resendSender } from './email-resend.ts';
 import { CrmError } from './errors.ts';
@@ -65,7 +65,7 @@ export function merchantOf(schoolId: string): string {
   catch { throw new CrmError(400, 'bad_location', 'No merchant account for that school.'); }
 }
 
-/** The usable methods of one family at one school. The default comes first. */
+/** The usable methods of one family at one school. The default comes first. A method that belongs to one parent is not the family's: see payerMethods. */
 export async function familyMethods(db: Queryable, familyId: string, schoolId: string, on = chicagoToday()): Promise<FamilyMethod[]> {
   const rows = (await db.query(
     `select pp.id, pp.customer_profile_id, pp.payment_profile_id, pp.method_type, pp.brand, pp.last4,
@@ -82,6 +82,8 @@ export async function familyMethods(db: Queryable, familyId: string, schoolId: s
           or exists (select 1 from payment_profile_links ppl
                       where ppl.profile_id = pp.id and ppl.family_id = $1::uuid
                         and ppl.merchant_location_id = pp.location_id))
+        and not exists (select 1 from payer_payment_methods o where o.payment_profile_id = pp.id and o.family_id = $1::uuid
+                          and exists (select 1 from payment_splits s where s.family_id = o.family_id))
       order by pp.created_at desc, pp.id`,
     [familyId, merchantOf(schoolId)],
   )).rows;
@@ -163,7 +165,8 @@ export const methodsFor = (db: Queryable, who: Pick<WalletActor, 'familyId' | 's
 /** Is this payer charged for their share by itself, so that they need a method? */
 async function payerNeedsMethod(db: Queryable, familyId: string, payerId: string): Promise<boolean> {
   return !!(await db.query(
-    `select 1 from payment_splits s join payment_split_payers p on p.split_id = s.id where s.family_id = $1 and s.ends_on is null and p.guardian_id = $2 and not p.pays_by_hand limit 1`,
+    `select 1 from payment_splits s join payment_split_payers p on p.split_id = s.id where s.family_id = $1 and p.guardian_id = $2
+        and ((s.ends_on is null and not p.pays_by_hand) or (s.after_end = 'one_family_bill' and s.whole_bill_guardian_id = $2)) limit 1`,
     [familyId, payerId],
   )).rowCount;
 }
@@ -204,6 +207,45 @@ export async function nextDraft(db: Queryable, familyId: string, schoolId: strin
   /** A payment before that one which a credit covers whole, so nothing is charged for it. */
   coveredOn?: string;
 } | null> {
+  let coveredOn: string | undefined;
+  return lookAhead(db, familyId, schoolId, (lines, on) => {
+    const charged = lines.filter(line => line.kind === 'due' && line.action === 'charge' && !line.blockedBy && line.method && (!payerId || line.payer?.guardianId === payerId));
+    // A payer pays their shares, and the whole bills that are theirs.
+    const mine = !payerId ? [] : lines.flatMap(line => (line.kind === 'due' && line.action === 'split' && !line.blockedBy ? line.split!.shares : [])).filter(share => share.guardianId === payerId && share.method);
+    if (charged.length || mine.length) {
+      const creditCents = charged.reduce((sum, line) => sum + line.creditCents, 0);
+      return {
+        profileId: (charged[0] || mine[0]).method!.profileId, nextOn: on, amountCents: [...charged, ...mine].reduce((sum, line) => sum + line.totalCents, 0),
+        ...(creditCents ? { creditCents } : {}), ...(coveredOn ? { coveredOn } : {}),
+      };
+    }
+    if (lines.some(line => line.reason === 'account_credit')) coveredOn ??= on;
+    return null;
+  });
+}
+
+/** A payment of theirs may be for this bill. Staff look at it before anything is charged. */
+export const PAID_ALREADY = new Set<PlanReason>(['partial_payment', 'payment_month_unclear', 'paid_ahead', 'gymdesk_unclear', 'other_school_payment']);
+
+/**
+ * The next day this payer is charged for one bill, by the same plan as nextDraft. `checking`: a
+ * payment of theirs has to be looked at by staff first, so no day can be promised.
+ */
+export async function nextForPayer(db: Queryable, familyId: string, schoolId: string, scheduleId: string, payerId: string): Promise<{ on: string | null; checking: boolean }> {
+  return await lookAhead(db, familyId, schoolId, (lines, on) => {
+    const line = lines.find(row => row.kind === 'due' && row.scheduleId === scheduleId);
+    if (!line || line.blockedBy) return null;
+    const share = line.split?.shares.find(row => row.guardianId === payerId);
+    if (line.split && !share) return null;
+    const reason = line.reason || share?.reason;
+    if (reason && PAID_ALREADY.has(reason)) return { on: null, checking: true };
+    const goes = line.split ? line.action === 'split' && !!share!.method : line.action === 'charge' && !!line.method && line.payer?.guardianId === payerId;
+    return goes ? { on, checking: false } : null;
+  }) || { on: null, checking: false };
+}
+
+/** Asks the plan about one day after another, until `answer` has one. */
+async function lookAhead<T>(db: Queryable, familyId: string, schoolId: string, answer: (lines: PlanLine[], on: string) => T | null): Promise<T | null> {
   const schedules = (await db.query(
     `select s.id::text as id, coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)::text as due_on
        from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
@@ -214,32 +256,16 @@ export async function nextDraft(db: Queryable, familyId: string, schoolId: strin
   if (!schedules.length) return null;
   const run = nextRun(new Date()).on;
   let on = [run, String(schedules[0].due_on)].sort()[1];
-  let coveredOn: string | undefined;
   // One look per day on which something could be charged. A skipped payment leads to the one after it.
   for (let look = 0; look < 12; look += 1) {
     const { lines } = await planBillingRun(db, { on, locationIds: [schoolId], scheduleIds: schedules.map(row => String(row.id)) });
-    const charged = lines.filter(line => line.kind === 'due' && line.action === 'charge' && !line.blockedBy && line.method);
-    if (charged.length && (!payerId || await ownsMethod(db, familyId, payerId, charged[0].method!.profileId))) {
-      const creditCents = charged.reduce((sum, line) => sum + line.creditCents, 0);
-      return {
-        profileId: charged[0].method!.profileId, nextOn: on, amountCents: charged.reduce((sum, line) => sum + line.totalCents, 0),
-        ...(creditCents ? { creditCents } : {}), ...(coveredOn ? { coveredOn } : {}),
-      };
-    }
-    if (payerId) {
-      const mine = lines.flatMap(line => (line.kind === 'due' && line.action === 'split' && !line.blockedBy ? line.split!.shares : [])).filter(share => share.guardianId === payerId && share.method);
-      if (mine.length) return { profileId: mine[0].method!.profileId, nextOn: on, amountCents: mine.reduce((sum, share) => sum + share.totalCents, 0) };
-    }
-    if (lines.some(line => line.reason === 'account_credit')) coveredOn ??= on;
+    const found = answer(lines, on);
+    if (found) return found;
     const later = [...lines.flatMap(line => [line.until, line.moveTo]), ...schedules.map(row => String(row.due_on))].filter((day): day is string => !!day && day > on).sort()[0];
     if (!later) return null;
     on = later;
   }
   return null;
-}
-
-async function ownsMethod(db: Queryable, familyId: string, payerId: string, profileId: string): Promise<boolean> {
-  return !!(await db.query(`select 1 from payer_payment_methods where family_id = $1 and guardian_id = $2 and payment_profile_id = $3`, [familyId, payerId, profileId])).rowCount;
 }
 
 /**
@@ -488,6 +514,12 @@ export async function removeMethod(pool: SqlPool, env: WalletEnv, who: WalletAct
     await emailPayer(pool, env, who, 'removed', result.method.label, result.auditId, deps);
   }
   return result;
+}
+
+/** A card that was just saved and then not used for anything. It is taken off again, and the daily job deletes it at the gateway. */
+export async function dropUnusedMethod(tx: Sql, profileId: string, by: string): Promise<void> {
+  await tx.query(`update payment_profiles set link_status = 'removed', is_default = false, removed_at = now(), removed_by = $2, gateway_removed_at = null where id = $1`, [profileId, by]);
+  await tx.query(`delete from payer_payment_methods where payment_profile_id = $1`, [profileId]);
 }
 
 /**

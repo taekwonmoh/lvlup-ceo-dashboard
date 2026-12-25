@@ -16,7 +16,15 @@ import { savedMethodLabel } from './pos-method.ts';
 export type Slot = 1 | 2;
 
 /** One price a payer agreed to. `from` is the first bill date it is for. */
-export type AgreedTerm = { membershipId: string; cadence: string; from: string; priceCents: number; shareCents: number };
+export type AgreedTerm = {
+  membershipId: string; cadence: string; from: string; priceCents: number; shareCents: number;
+  /** The most that may be taken with the fee they were told, by card and from a bank account. Left out: no fee. */
+  cardCents?: number; bankCents?: number;
+  /** All of a bill that is not split, not a share of one. */
+  whole?: true;
+  /** Only with whole: the split starts with the bill on this day. */
+  until?: string;
+};
 
 export type SplitAgreement = {
   id: string;
@@ -62,9 +70,16 @@ export type SplitTerms = {
   endsOn: string | null;
   afterEnd: 'replaced' | 'one_family_bill' | null;
   otherBillsGuardianId: string | null;
+  /** After an end: who agreed to pay the whole price, and the method they named. */
+  wholeBill: { guardianId: string; name: string; inFamily: boolean; profileId: string; since: string } | null;
   createdAt: string;
+  /** Bills that were moved to an earlier day take the start or the end along, for that membership only. */
+  moved: Record<string, MovedDates>;
   payers: SplitPayer[];
 };
+
+/** startLater, endLater: a bill from before that day was moved past it, so moving it back changes nothing. */
+export type MovedDates = { memberIds: string[]; start?: string; end?: string; startLater?: true; endLater?: true };
 
 export type FamilySplit = {
   /** Newest first. */
@@ -73,8 +88,14 @@ export type FamilySplit = {
   separate: boolean;
   /** Whose methods may pay the family's bills that are not split. Null: nobody has said. */
   otherBillsGuardianId: string | null;
+  /** The terms that say so, which also hold that payer's agreement to those bills. */
+  otherBillsTermsId: string;
   /** Saved methods that belong to one payer. */
   owners: Map<string, string>;
+  /** Each owner's working methods. */
+  methods: Map<string, PayerMethod[]>;
+  /** Schools where the family has a saved method nobody has put a name on. */
+  unownedAt: Set<string>;
 };
 
 const int = (value: unknown) => Math.round(Number(value) || 0);
@@ -92,8 +113,12 @@ export async function loadSplits(db: Queryable, families: string[]): Promise<Map
   if (!families.length) return out;
   const rows = (await db.query(
     `select s.id::text as id, s.family_id::text as family_id, s.member_id::text as member_id, s.location_id, s.share_kind, s.first_percent, s.fixed_slot, s.fixed_cents,
-            s.start_on::text as start_on, s.ends_on::text as ends_on, s.after_end, s.other_bills_guardian_id::text as other_bills, s.created_at
-       from payment_splits s where s.family_id = any($1::uuid[]) order by s.start_on desc, s.created_at desc, s.id`,
+            s.start_on::text as start_on, s.ends_on::text as ends_on, s.after_end, s.other_bills_guardian_id::text as other_bills, s.created_at,
+            s.whole_bill_guardian_id::text as whole_guardian, s.whole_bill_profile_id::text as whole_profile, s.after_end_at, btrim(concat_ws(' ', wg.first_name, wg.last_name)) as whole_name,
+            exists (select 1 from guardian_families gf where gf.guardian_id = s.whole_bill_guardian_id and gf.family_id = s.family_id) as whole_in_family,
+            (select jsonb_object_agg(m.key, m.value || jsonb_build_object('memberIds', coalesce((select jsonb_agg(mm.member_id::text) from membership_members mm where mm.membership_id = m.key::uuid), '[]'::jsonb)))
+               from jsonb_each(s.moved) m) as moved
+       from payment_splits s left join guardians wg on wg.id = s.whole_bill_guardian_id where s.family_id = any($1::uuid[]) order by s.start_on desc, s.created_at desc, s.id`,
     [families],
   )).rows;
   if (!rows.length) return out;
@@ -119,6 +144,10 @@ export async function loadSplits(db: Queryable, families: string[]): Promise<Map
       where o.family_id = any($1::uuid[]) order by pp.created_at desc, pp.id`,
     [theirs],
   )).rows;
+  const unowned = (await db.query(
+    `select distinct f.id::text as family_id, pp.location_id from unnest($1::uuid[]) as f(id) join payment_profiles pp on pp.link_status = 'confirmed' and pp.payment_profile_id is not null
+        and (pp.family_id = f.id or exists (select 1 from payment_profile_links ppl where ppl.profile_id = pp.id and ppl.family_id = f.id and ppl.merchant_location_id = pp.location_id))
+      where not exists (select 1 from payer_payment_methods o where o.payment_profile_id = pp.id and o.family_id = f.id)`, [theirs])).rows;
   const methodsOf = (familyId: string, guardianId: string) => owned
     .filter(row => row.family_id === familyId && row.guardian_id === guardianId && row.link_status === 'confirmed' && row.payment_profile_id && row.customer_profile_id)
     .map((row): PayerMethod => ({
@@ -131,8 +160,10 @@ export async function loadSplits(db: Queryable, families: string[]): Promise<Map
   for (const row of rows) {
     const familyId = String(row.family_id);
     const family = out.get(familyId) || {
-      terms: [], separate: false, otherBillsGuardianId: null,
+      terms: [], separate: false, otherBillsGuardianId: null, otherBillsTermsId: '',
       owners: new Map(owned.filter(method => method.family_id === familyId).map(method => [String(method.id), String(method.guardian_id)])),
+      methods: new Map([...new Set(owned.filter(method => method.family_id === familyId).map(method => String(method.guardian_id)))].map(id => [id, methodsOf(familyId, id)])),
+      unownedAt: new Set(unowned.filter(card => card.family_id === familyId).map(card => String(card.location_id))),
     };
     const terms: SplitTerms = {
       id: String(row.id), familyId, memberId: text(row.member_id), locationId: String(row.location_id),
@@ -141,6 +172,11 @@ export async function loadSplits(db: Queryable, families: string[]): Promise<Map
       fixedSlot: row.fixed_slot == null ? null : int(row.fixed_slot) as Slot, fixedCents: row.fixed_cents == null ? null : int(row.fixed_cents),
       startOn: String(row.start_on), endsOn: asDay(row.ends_on), afterEnd: (row.after_end ?? null) as SplitTerms['afterEnd'],
       otherBillsGuardianId: text(row.other_bills), createdAt: new Date(row.created_at as string).toISOString(),
+      wholeBill: row.whole_guardian ? {
+        guardianId: String(row.whole_guardian), name: String(row.whole_name || '') || 'Payer', inFamily: row.whole_in_family === true, profileId: String(row.whole_profile),
+        since: new Date((row.after_end_at || row.created_at) as string).toISOString(),
+      } : null,
+      moved: (row.moved || {}) as Record<string, MovedDates>,
       payers: payers.filter(payer => payer.split_id === row.id).map((payer): SplitPayer => ({
         slot: int(payer.slot) as Slot, guardianId: String(payer.guardian_id),
         name: [payer.first_name, payer.last_name].map(part => String(part || '').trim()).filter(Boolean).join(' ') || 'Payer',
@@ -154,29 +190,80 @@ export async function loadSplits(db: Queryable, families: string[]): Promise<Map
       })),
     };
     family.terms.push(terms);
-    const live = !terms.endsOn || !terms.afterEnd;
-    family.separate ||= live;
-    if (live) family.otherBillsGuardianId ??= terms.otherBillsGuardianId;
+    family.separate ||= !terms.endsOn || !terms.afterEnd;
     out.set(familyId, family);
+  }
+  for (const family of out.values()) {
+    // What staff said stays true after the split has ended, until they say something else.
+    const live = family.terms.filter(terms => !terms.endsOn || !terms.afterEnd);
+    const from = live.length ? live : family.terms;
+    const says = from.find(terms => terms.otherBillsGuardianId) || from[0];
+    family.otherBillsGuardianId = says.otherBillsGuardianId;
+    family.otherBillsTermsId = says.id;
   }
   return out;
 }
 
-export type SplitAnswer = { state: 'on' | 'choose'; terms: SplitTerms } | { state: 'unclear'; terms: SplitTerms };
+/** Two people pay for this family now, or did, and its saved methods still belong to them one by one. */
+export const hasPayers = (family: FamilySplit | undefined): boolean => !!family && (family.separate || [...family.methods.values()].some(methods => methods.length > 0));
+
+/** Is this bill paid whole by the person staff picked for the family's other bills? */
+export const isOtherBill = (family: FamilySplit | undefined, bill: Whose & { dueOn: string }): boolean => !!family && hasPayers(family)
+  && !splitFor(family, bill.memberIds, bill.dueOn, bill.membershipId) && !chosenAfterEnd(family, bill);
+
+/** After an end staff said who pays all of this student's tuition. */
+const chosenAfterEnd = (family: FamilySplit, bill: Whose & { dueOn: string }): SplitTerms['wholeBill'] =>
+  bill.memberIds.map(id => newestFor(family, id, bill.dueOn, bill.membershipId)).find(terms => terms?.afterEnd === 'one_family_bill')?.wholeBill || null;
+
+type Whose = { memberIds: string[]; membershipId?: string | null };
+
+/** The first bill date these terms cover for one membership, and the first one they do not. */
+export function boundsFor(terms: SplitTerms, bill: Whose): { startOn: string; endsOn: string | null } {
+  const moved = bill.membershipId ? terms.moved[bill.membershipId] : Object.values(terms.moved).find(row => row.memberIds.some(id => bill.memberIds.includes(id)));
+  return { startOn: moved?.start || terms.startOn, endsOn: terms.endsOn && (moved?.end || terms.endsOn) };
+}
 
 /**
- * The terms for a bill of these students. Undefined: it is not split, so it is billed like any other.
+ * The next bill of a membership goes from one day to another. A start or an end is tied to a bill,
+ * so when that bill goes to an earlier day the start or end goes with it. A bill that goes past
+ * one to a later day is billed on the terms of its new day. Null: these terms do not change.
+ */
+export function movedDates(terms: SplitTerms, bill: { memberIds: string[]; membershipId: string }, from: string, to: string): MovedDates | null {
+  const old = terms.moved[bill.membershipId] || { memberIds: bill.memberIds };
+  const next: MovedDates = { memberIds: bill.memberIds };
+  const tie = (saved: string, now: string, later: boolean | undefined): { on?: string; later?: true } => {
+    if (from >= now) return to < saved && !later ? { on: to } : to >= saved && later ? { later: true } : {};
+    return to >= saved ? { later: true } : {};
+  };
+  const start = tie(terms.startOn, old.start || terms.startOn, old.startLater);
+  const end = terms.endsOn ? tie(terms.endsOn, old.end || terms.endsOn, old.endLater) : {};
+  if (start.on) next.start = start.on;
+  if (start.later) next.startLater = true;
+  if (end.on) next.end = end.on;
+  if (end.later) next.endLater = true;
+  const same = (['start', 'end', 'startLater', 'endLater'] as const).every(key => old[key] === next[key]);
+  return same ? null : next;
+}
+
+export type SplitAnswer = { state: 'on' | 'choose'; terms: SplitTerms } | { state: 'unclear'; terms: SplitTerms };
+
+const newestFor = (family: FamilySplit, memberId: string, billDate: string, membershipId?: string | null) => family.terms.find(terms =>
+  (!terms.memberId || terms.memberId === memberId) && boundsFor(terms, { memberIds: [memberId], membershipId }).startOn <= billDate);
+
+/**
+ * The terms for a bill of these students. Undefined: it is not split.
  * choose: the split ended and nobody has said who pays now. unclear: the students on one
  * membership have different terms.
  */
-export function splitFor(family: FamilySplit | undefined, memberIds: string[], billDate: string): SplitAnswer | undefined {
+export function splitFor(family: FamilySplit | undefined, memberIds: string[], billDate: string, membershipId?: string | null): SplitAnswer | undefined {
   if (!family) return undefined;
-  const newest = memberIds.map(id => family.terms.find(terms => (!terms.memberId || terms.memberId === id) && terms.startOn <= billDate));
-  const open = newest.map(terms => (terms && (!terms.endsOn || billDate < terms.endsOn || !terms.afterEnd) ? terms : undefined));
+  const covers = (terms: SplitTerms) => { const { endsOn } = boundsFor(terms, { memberIds, membershipId }); return !endsOn || billDate < endsOn; };
+  const newest = memberIds.map(id => newestFor(family, id, billDate, membershipId));
+  const open = newest.map(terms => (terms && (covers(terms) || !terms.afterEnd) ? terms : undefined));
   const found = open.find(terms => terms);
   if (!found) return undefined;
   if (open.some(terms => terms?.id !== found.id)) return { state: 'unclear', terms: found };
-  return { state: !found.endsOn || billDate < found.endsOn ? 'on' : 'choose', terms: found };
+  return { state: covers(found) ? 'on' : 'choose', terms: found };
 }
 
 /** Both shares of a bill. They always add up to it, and payer 1 has the odd cent. */
@@ -201,13 +288,20 @@ export type ShareBill = {
   cents: number;
   /** The day it would be charged. */
   on: string;
+  /** A bill that is not split, paid whole by one of the two payers. */
+  whole?: boolean;
+  /** What is added for a card or a bank account now. Null or left out: nothing, or not known. */
+  feeCents?: (cents: number, type: 'card' | 'bank') => number;
 };
 
+const agreedTerm = (agreement: SplitAgreement | null, bill: Pick<ShareBill, 'membershipId' | 'cadence' | 'dueOn' | 'whole'>) => (agreement?.terms || [])
+  .filter(term => term.membershipId === bill.membershipId && term.cadence === bill.cadence && term.from <= bill.dueOn && !!term.whole === !!bill.whole && (!term.until || bill.dueOn < term.until))
+  .sort((a, b) => b.from.localeCompare(a.from))[0];
+
 /** What is missing from a payer's agreement for this bill, or null when it covers it. */
-export function agreementGap(agreement: SplitAgreement | null, bill: Pick<ShareBill, 'membershipId' | 'cadence' | 'dueOn' | 'cents'>): ShareReason | null {
-  const mine = (agreement?.terms || []).filter(term => term.membershipId === bill.membershipId && term.cadence === bill.cadence && term.from <= bill.dueOn);
-  if (!agreement || !mine.length) return 'share_not_agreed';
-  const now = mine.sort((a, b) => b.from.localeCompare(a.from))[0];
+export function agreementGap(agreement: SplitAgreement | null, bill: Pick<ShareBill, 'membershipId' | 'cadence' | 'dueOn' | 'cents' | 'whole'>): ShareReason | null {
+  const now = agreedTerm(agreement, bill);
+  if (!agreement || !now) return 'share_not_agreed';
   if (bill.cents > now.shareCents) return 'share_over_agreed';
   return !agreement.firstChargeOn || bill.dueOn < agreement.firstChargeOn ? 'share_date_not_told' : null;
 }
@@ -216,7 +310,7 @@ export function agreementGap(agreement: SplitAgreement | null, bill: Pick<ShareB
 const isTheirs = (method: PayerMethod, agreement: SplitAgreement) => method.id === agreement.profileId || method.assignedBy === 'payer';
 
 /** The payer's own method that would be charged at this school, whether or not they have agreed. */
-export function payerMethodAt(payer: SplitPayer, merchantLocationId: string, on: string): PlanMethod | null {
+export function payerMethodAt(payer: Pick<SplitPayer, 'methods'>, merchantLocationId: string, on: string): PlanMethod | null {
   const here = payer.methods.filter(method => method.locationId === merchantLocationId);
   const picked = pickPaymentWithFallback(here, { merchantLocationId, autopayMethod: null, on });
   const profile = picked.profile;
@@ -242,5 +336,63 @@ export function payerReady(payer: SplitPayer, bill: ShareBill): { method: PlanMe
   if (gap) return no(!method && gap === 'share_not_agreed' ? 'share_no_method' : gap);
   if (!method) return no('share_no_method', true);
   const saved = payer.methods.find(row => row.id === method.profileId)!;
-  return isTheirs(saved, payer.agreement!) ? { method, reason: null } : no('share_not_agreed');
+  if (!isTheirs(saved, payer.agreement!)) return no('share_not_agreed');
+  // A fee that was added or raised since is not something they said yes to.
+  const term = agreedTerm(payer.agreement, bill)!;
+  const most = (method.type === 'bank' ? term.bankCents : term.cardCents) ?? term.shareCents;
+  return bill.cents + (bill.feeCents?.(bill.cents, method.type) ?? 0) > most ? no('share_over_agreed') : { method, reason: null };
+}
+
+export type WholeReason = 'other_bills_payer' | 'other_bills_not_agreed' | 'share_date_not_told' | 'card_owner_unknown' | 'other_parent_card' | 'no_saved_method' | 'card_expired' | 'pays_by_hand';
+
+/** Who pays a bill that is not split, in a family that has or had two payers. */
+export type WholePayer = { guardianId: string; name: string } & ({ method: PlanMethod; reason: null } | { method: null; reason: WholeReason })
+  | { guardianId: null; name: ''; method: null; reason: WholeReason };
+
+/**
+ * Undefined: an ordinary family, whose cards belong to everybody. Otherwise only the person staff
+ * said pays this bill, only with a method of their own, and only when they agreed to all of it.
+ * `tried` is a bill that was tried before: it never moves to another parent's card.
+ */
+export function wholePayer(family: FamilySplit | undefined, bill: ShareBill & { memberIds: string[]; tried?: { profileId: string | null; openedAt: string } | null }): WholePayer | undefined {
+  if (!family) return undefined;
+  const nobody = (reason: WholeReason): WholePayer => ({ guardianId: null, name: '', method: null, reason });
+  const chosen = chosenAfterEnd(family, bill);
+  if (!chosen && !hasPayers(family)) return undefined;
+
+  const nameOf = (id: string) => family.terms.flatMap(terms => terms.payers).find(payer => payer.guardianId === id)?.name || (chosen?.guardianId === id ? chosen.name : 'Payer');
+  const own = (id: string) => family.methods.get(id) || [];
+  const noCard = (id: string): WholeReason => (own(id).some(method => method.locationId === bill.merchantLocationId) ? 'card_expired'
+    : family.unownedAt.has(bill.merchantLocationId) ? 'card_owner_unknown' : 'no_saved_method');
+  const rule = family.terms.find(terms => terms.id === family.otherBillsTermsId)!;
+
+  const tried = bill.tried?.profileId ? bill.tried : null;
+  const firstOwner = tried ? family.owners.get(tried.profileId!) : undefined;
+  if (tried && tried.openedAt < (chosen?.since || rule.createdAt)) {
+    // It was made before there were two payers. The parent whose card it was tried on keeps it.
+    if (!firstOwner) return nobody(family.unownedAt.has(bill.merchantLocationId) ? 'card_owner_unknown' : 'other_parent_card');
+    const who = { guardianId: firstOwner, name: nameOf(firstOwner) };
+    const method = payerMethodAt({ methods: own(firstOwner) }, bill.merchantLocationId, bill.on);
+    const saved = own(firstOwner).find(row => row.id === method?.profileId);
+    if (method && (method.profileId === tried.profileId || saved?.assignedBy === 'payer')) return { ...who, method, reason: null };
+    return { ...who, method: null, reason: method ? 'other_parent_card' : noCard(firstOwner) };
+  }
+
+  if (chosen) {
+    if (!chosen.inFamily) return nobody('other_bills_payer');
+    const who = { guardianId: chosen.guardianId, name: chosen.name };
+    if (firstOwner && firstOwner !== chosen.guardianId) return { ...who, method: null, reason: 'other_parent_card' };
+    const method = payerMethodAt({ methods: own(chosen.guardianId) }, bill.merchantLocationId, bill.on);
+    if (!method) return { ...who, method: null, reason: noCard(chosen.guardianId) };
+    const saved = own(chosen.guardianId).find(row => row.id === method.profileId)!;
+    return saved.id === chosen.profileId || saved.assignedBy === 'payer' ? { ...who, method, reason: null } : { ...who, method: null, reason: 'other_bills_not_agreed' };
+  }
+
+  const payer = rule.payers.find(row => row.guardianId === family.otherBillsGuardianId);
+  if (!payer?.inFamily) return nobody('other_bills_payer');
+  const who = { guardianId: payer.guardianId, name: payer.name };
+  if (firstOwner && firstOwner !== payer.guardianId) return { ...who, method: null, reason: 'other_parent_card' };
+  const ready = payerReady(payer, { ...bill, whole: true });
+  if (ready.method) return { ...who, method: ready.method, reason: null };
+  return { ...who, method: null, reason: ready.reason === 'pays_by_hand' || ready.reason === 'share_date_not_told' ? ready.reason : ready.reason === 'share_no_method' ? noCard(payer.guardianId) : 'other_bills_not_agreed' };
 }

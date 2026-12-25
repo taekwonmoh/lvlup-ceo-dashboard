@@ -65,7 +65,26 @@ function shareView(row: Record<string, any>, today: string) {
   };
 }
 export type ShareView = ReturnType<typeof shareView>;
-export type UnpaidShare = ShareView & { chargeNow: ChargeOffer | null; canQueue: boolean };
+/** A payment that may be for this share already. Staff say so before anything can be charged. */
+export type WaitingPayment = { ref: string; on: string; cents: number; how: string; payerName: string | null; text: string };
+export type UnpaidShare = ShareView & { chargeNow: ChargeOffer | null; canQueue: boolean; waiting: { reasonText: string; payments: WaitingPayment[]; ifNot: ChargeOffer | null } | null };
+
+const PAID_MAYBE = new Set<string>(['partial_payment', 'payment_month_unclear', 'paid_ahead']);
+
+/** "Rob paid $104.50 cash on December 25, 2026. Is it for this bill?" */
+async function waitingFor(db: Queryable, share: ShareView, line: PlanLine | undefined): Promise<WaitingPayment[]> {
+  if (!line || !PAID_MAYBE.has(line.reason || '')) return [];
+  const refs = line.openPayments.filter(payment => payment.source === 'ledger').map(payment => payment.ref);
+  const rows = refs.length ? (await db.query(
+    `select p.payment_ref::text as ref, max(p.method_label) as how, max(btrim(concat_ws(' ', g.first_name, g.last_name))) as payer_name from manual_payments p left join guardians g on g.id = p.payer_guardian_id
+      where p.payment_ref = any($1::uuid[]) and p.entry_type = 'payment' group by p.payment_ref`, [refs])).rows : [];
+  return line.openPayments.map(payment => {
+    const row = rows.find(found => found.ref === payment.ref);
+    const how = String(row?.how || (payment.source === 'gymdesk' ? 'in GymDesk' : '')).trim();
+    const payerName = String(row?.payer_name || '').trim() || null;
+    return { ref: payment.ref, on: payment.on, cents: payment.cents, how, payerName, text: `${payerName || 'Somebody in this family'} paid ${dollars(payment.cents)}${how ? ` ${how.toLowerCase().startsWith('in ') ? how : how.toLowerCase()}` : ''} on ${prettyDay(payment.on)}. Is it for this bill?` };
+  });
+}
 
 export async function shareById(db: Queryable, id: string, today = chicagoToday()): Promise<ShareView | null> {
   const row = (await db.query(`${SHARE_VIEW} where x.id = $1`, [id])).rows[0];
@@ -104,7 +123,14 @@ export async function unpaidShares(db: Queryable, env: ChargeEnv, input: { locat
     // A share that is by hand is in no plan until somebody asks about it.
     const line = !open ? undefined : lines.get(share.id)
       ?? (await planFamily(db, { scheduleId: share.scheduleId, on: input.today, config, shareId: share.id })).lines.find(found => found.share?.id === share.id);
-    out.push({ ...share, chargeNow: chargingOn ? shareOffer(line) : null, canQueue: open && !whyNotQueued(share, line) });
+    const payments = await waitingFor(db, share, line);
+    const offer = chargingOn ? shareOffer(line) : null;
+    out.push({
+      ...share, chargeNow: payments.length ? null : offer, canQueue: open && !payments.length && !whyNotQueued(share, line),
+      // What the plan says today, when that is more than what the last try said.
+      reasonText: open && line?.reason && line.reason !== 'retry_later' && share.status === 'due' ? reasonText(line.reason) || share.reasonText : share.reasonText,
+      waiting: payments.length ? { reasonText: reasonText(line!.reason), payments, ifNot: offer } : null,
+    });
   }
   return out;
 }
@@ -122,7 +148,7 @@ const sayCharge: Record<string, string> = {
 };
 
 /** Charge one payer's share now. Only that payer's own method, and only what they agreed to. */
-export async function chargeShareNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRunDeps, share: ShareView, input: { expectedCents: unknown; by: string }) {
+export async function chargeShareNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRunDeps, share: ShareView, input: { expectedCents: unknown; notFor?: unknown; by: string }) {
   const config = await loadBillingConfig(pool);
   if (!config.enabled || config.dryRun || !liveGatesOpen(env, config)) throw new CrmError(403, 'runner_disabled', 'Automatic billing is off. Nothing was charged.');
   const now = deps.now || new Date();
@@ -133,13 +159,18 @@ export async function chargeShareNow(pool: SqlPool, env: RecurringBillingEnv, de
   if (line.blockedBy) throw new CrmError(409, line.blockedBy, `${REASON_TEXT[line.blockedBy]} Nothing was charged.`);
   if (!line.method) throw new CrmError(409, line.reason || 'share_no_method', `${reasonText(line.reason) || REASON_TEXT.share_no_method} Nothing was charged.`);
   if (!shareOffer(line)) throw new CrmError(409, 'not_chargeable', `${reasonText(line.reason)} Nothing was charged.`);
+  // A payment that may already be for this share is answered first, one by one.
+  const waiting = await waitingFor(pool, share, line);
+  const notFor = new Set(Array.isArray(input.notFor) ? input.notFor.map(String) : []);
+  const asked = waiting.filter(payment => !notFor.has(payment.ref));
+  if (asked.length) throw new CrmError(409, 'payment_waiting', `${asked[0].text} Say so first. Nothing was charged.`, { payments: asked });
   if (Number(input.expectedCents) !== line.totalCents) throw new CrmError(409, 'preview_changed', 'The amount changed since you looked. Nothing was charged.', { totalCents: line.totalCents });
   const runId = await startRun(pool, { on, mode: 'live', triggeredBy: 'manual', actorEmail: input.by, locationIds: [share.locationId] });
   const result = await chargeShare({ pool, env, deps, runId, on, now, config }, { ...line, action: 'share', reason: null });
   await finishRun(pool, runId, [result], []);
   await pool.query(
     `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail) values ($1, 'split_share_charged_by_staff', 'billing_share', $2, $3, $4::jsonb)`,
-    [input.by, share.id, share.locationId, JSON.stringify({ dueOn: share.dueOn, slot: share.slot, totalCents: line.totalCents, status: result.status })],
+    [input.by, share.id, share.locationId, JSON.stringify({ dueOn: share.dueOn, slot: share.slot, ...(waiting.length ? { notFor: waiting.map(payment => payment.ref) } : {}), totalCents: line.totalCents, status: result.status })],
   );
   return { status: result.status, transactionId: result.transactionId, retryOn: result.retryOn, totalCents: result.totalCents, message: sayCharge[result.status] || 'This share changed since you looked. Nothing was charged.' };
 }

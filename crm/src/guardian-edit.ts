@@ -24,9 +24,10 @@ const COLUMN: Record<string, string> = {
   phone2: 'phone_2',
   email: 'email',
   secondaryEmail: 'secondary_email',
+  email2: 'email_2',
 };
-const LEAD_ONLY = ['firstName', 'lastName', 'email', 'secondaryEmail'];
-const SELECT = 'id, first_name, last_name, relationship, phone, phone_2, email, secondary_email';
+const LEAD_ONLY = ['firstName', 'lastName', 'email', 'secondaryEmail', 'email2'];
+const SELECT = 'id, first_name, last_name, relationship, phone, phone_2, email, secondary_email, email_2';
 
 const str = (value: unknown) => String(value ?? '').trim();
 
@@ -49,9 +50,9 @@ function readValue(field: string, raw: unknown): string | null {
     if (!phone) throw new CrmError(400, 'bad_phone', 'Enter a 10-digit phone number.');
     return phone;
   }
-  if (field === 'email' || field === 'secondaryEmail') {
+  if (field === 'email' || field === 'secondaryEmail' || field === 'email2') {
     const email = text.toLowerCase();
-    if (!email && field === 'secondaryEmail') return null;
+    if (!email && field !== 'email') return null;
     if (!isValidEmail(email) || email.length > 200) throw new CrmError(400, 'bad_email', 'Enter a valid email address.');
     return email;
   }
@@ -70,6 +71,7 @@ function view(row: Row) {
     phone2: str(row.phone_2),
     email: str(row.email),
     secondaryEmail: str(row.secondary_email),
+    email2: str(row.email_2),
   };
 }
 
@@ -108,7 +110,7 @@ export async function handleGuardianEdit(input: {
     if (!isLead(actor) && changed.some(row => LEAD_ONLY.includes(row.field))) {
       throw new CrmError(403, 'forbidden', 'Only an owner or a school lead can change a parent’s name or email, because the email is how they sign in.');
     }
-    const logins = changed.filter(row => row.field === 'email' || row.field === 'secondaryEmail').map(row => row.to).filter(Boolean);
+    const logins = changed.filter(row => row.field === 'email' || row.field === 'secondaryEmail' || row.field === 'email2').map(row => row.to).filter(Boolean);
     if (logins.length) {
       const taken = await tx.query(
         'select 1 from guardians where id <> $1 and (lower(email) = any($2::text[]) or lower(secondary_email) = any($2::text[])) limit 1',

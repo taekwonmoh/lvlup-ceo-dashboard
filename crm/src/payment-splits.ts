@@ -15,12 +15,12 @@ import type { ChargeEnv } from './charge-gate.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { addDays } from './hold-proration.ts';
-import { schoolName } from './payment-followup.ts';
+import { fullSchoolName, schoolName } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
 import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import {
-  loadSplits, payerMethodAt, payerReady, realEmail, shareCents, type AgreedTerm, type FamilySplit, type Slot, type SplitPayer, type SplitTerms,
+  boundsFor, isOtherBill, loadSplits, payerMethodAt, payerReady, realEmail, shareCents, splitFor, type AgreedTerm, type FamilySplit, type Slot, type SplitPayer, type SplitTerms,
 } from './split-terms.ts';
 
 export const money = (cents: number) => `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`;
@@ -48,6 +48,8 @@ export type Tuition = {
   /** The newest bill that is open, tried, or waiting for a person. It keeps the terms it was made with. */
   openTo: string | null;
   onHold: boolean;
+  /** The family pays this one at the desk. */
+  inPerson: boolean;
   priceOn: (day: string) => number;
   priceChangesOn: string | null;
 };
@@ -55,7 +57,7 @@ export type Tuition = {
 const TUITION_SQL = `
   select s.id::text as id, ms.id::text as membership_id, s.location_id, s.merchant_location_id, s.plan_name, s.billing_cadence, s.amount_cents, s.discount_bps,
          s.rate_2027_cents, s.rate_effective_on::text as rate_effective_on, s.crm_next_bill_on::text as crm_next_bill_on, s.gymdesk_next_bill_on::text as gymdesk_next_bill_on,
-         ms.anchor_day, ms.status::text as status, kid.ids, kid.names,
+         ms.anchor_day, ms.manual_payment, ms.status::text as status, kid.ids, kid.names,
          exists (select 1 from holds h where h.membership_id = ms.id and h.status::text in ('approved', 'active') and h.start_on <= $2::date and (h.end_on is null or h.end_on >= $2::date)) as held,
          (select max(i.bill_date)::text from recurring_billing_items i
            where i.schedule_id = s.id and i.status not in ('settled', 'waived') and (i.live_claim or i.needs_staff)) as open_to
@@ -79,7 +81,7 @@ export async function loadTuition(db: Queryable, familyId: string, today: string
       planName: String(row.plan_name || ''), locationId: String(row.location_id),
       merchantLocationId: merchantAccountId(String(row.location_id), row.merchant_location_id == null ? null : String(row.merchant_location_id)),
       cadence: cadenceOf(row.billing_cadence == null ? null : String(row.billing_cadence)), anchorDay: saved >= 1 && saved <= 31 ? saved : seen ? Number(seen.slice(8, 10)) : 0,
-      dueOn, openTo: asDay(row.open_to), onHold: row.status === 'hold' || row.held === true,
+      dueOn, openTo: asDay(row.open_to), onHold: row.status === 'hold' || row.held === true, inPerson: row.manual_payment === true,
       priceOn: day => scheduledCents(price, day).amountCents, priceChangesOn: price.rate2027Cents == null ? null : price.rateEffectiveOn,
     };
   });
@@ -100,30 +102,53 @@ const covers = (terms: { memberId: string | null }, tuition: Tuition) => !terms.
 /** What one payer pays of one student's tuition, from the first split bill on. */
 export type PayerBill = {
   tuition: Tuition; on: string; priceCents: number; shareCents: number; otherCents: number;
+  /** All of a bill that is not split. This payer was picked for those. */
+  whole?: boolean;
+  /** Only with whole: this student's split starts with the bill on this day. */
+  until?: string;
   /** The next price the CRM already knows. */
   changes: Array<{ on: string; priceCents: number; shareCents: number }>;
 };
 
-export function payerBills(terms: SplitTerms, slot: Slot, tuition: Tuition[]): PayerBill[] {
-  return tuition.filter(row => covers(terms, row)).flatMap(row => {
-    const on = firstBillOn(row, terms.startOn);
-    if (!on || (terms.endsOn && on >= terms.endsOn)) return [];
-    const shares = (day: string) => { const cents = row.priceOn(day); return { priceCents: cents, shareCents: shareCents(terms, cents)[slot - 1] }; };
-    const now = shares(on);
-    const later = row.priceChangesOn && row.priceChangesOn > on ? firstBillOn(row, row.priceChangesOn) : null;
-    const then = later ? { on: later, ...shares(later) } : null;
-    return [{ tuition: row, on, ...now, otherCents: now.priceCents - now.shareCents, changes: then && then.priceCents !== now.priceCents ? [then] : [] }];
+const bounds = (terms: SplitTerms, row: Tuition) => boundsFor(terms, { memberIds: row.memberIds, membershipId: row.membershipId });
+const nextPrice = (row: Tuition, on: string) => { const day = row.priceChangesOn && row.priceChangesOn > on ? firstBillOn(row, row.priceChangesOn) : null; return day && row.priceOn(day) !== row.priceOn(on) ? day : null; };
+
+/** Their share of each split bill, then the bills that are not split, when they are the one who pays those. */
+export function payerBills(terms: SplitTerms, slot: Slot, tuition: Tuition[], family: FamilySplit): PayerBill[] {
+  const shares = tuition.filter(row => covers(terms, row)).flatMap((row): PayerBill[] => {
+    const { startOn, endsOn } = bounds(terms, row);
+    const on = firstBillOn(row, startOn);
+    if (!on || (endsOn && on >= endsOn)) return [];
+    const at = (day: string) => { const cents = row.priceOn(day); return { priceCents: cents, shareCents: shareCents(terms, cents)[slot - 1] }; };
+    const now = at(on);
+    const later = nextPrice(row, on);
+    return [{ tuition: row, on, ...now, otherCents: now.priceCents - now.shareCents, changes: later ? [{ on: later, ...at(later) }] : [] }];
+  });
+  return [...shares, ...otherBillsOf(terms, slot, tuition, family)];
+}
+
+/** The bills that are not split, when these terms say this payer pays them. */
+export function otherBillsOf(terms: SplitTerms, slot: Slot, tuition: Tuition[], family: FamilySplit): PayerBill[] {
+  const guardianId = terms.payers.find(payer => payer.slot === slot)?.guardianId;
+  if (family.otherBillsTermsId !== terms.id || !guardianId || family.otherBillsGuardianId !== guardianId) return [];
+  return tuition.flatMap((row): PayerBill[] => {
+    const on = firstBillOn(row, null);
+    if (!on || row.inPerson || !(row.priceOn(on) > 0) || !isOtherBill(family, { memberIds: row.memberIds, membershipId: row.membershipId, dueOn: on })) return [];
+    const until = family.terms.filter(next => covers(next, row)).map(next => bounds(next, row).startOn).filter(day => day > on).sort()[0];
+    const at = (day: string) => ({ priceCents: row.priceOn(day), shareCents: row.priceOn(day) });
+    const later = nextPrice(row, on);
+    return [{ tuition: row, on, ...at(on), otherCents: 0, whole: true, ...(until ? { until } : {}), changes: later && (!until || later < until) ? [{ on: later, ...at(later) }] : [] }];
   });
 }
 
 export type PayerState = 'by_hand' | 'nothing_to_pay' | 'needs_method' | 'needs_agreement' | 'needs_date' | 'ready';
 
 /** What is still missing before this payer is charged by itself, over everything they pay. */
-export function payerState(payer: SplitPayer, bills: PayerBill[], today: string): PayerState {
+export function payerState(payer: SplitPayer, bills: PayerBill[], today: string, fees?: Map<string, FeeConfig | null>): PayerState {
   if (payer.byHand) return 'by_hand';
   const missing = bills.filter(bill => bill.shareCents > 0).map(bill => payerReady(payer, {
     membershipId: bill.tuition.membershipId, cadence: bill.tuition.cadence, merchantLocationId: bill.tuition.merchantLocationId,
-    dueOn: bill.on, cents: bill.shareCents, on: [today, bill.on].sort()[1],
+    dueOn: bill.on, cents: bill.shareCents, on: [today, bill.on].sort()[1], whole: bill.whole, feeCents: feeCentsWith(fees?.get(bill.tuition.merchantLocationId)),
   }).reason);
   if (!missing.length) return 'nothing_to_pay';
   if (missing.includes('share_no_method')) return 'needs_method';
@@ -139,6 +164,8 @@ export type Agreement = { text: string; feeText: string; key: string; terms: Agr
 
 export const feesFor = async (db: Queryable, bills: PayerBill[]): Promise<Map<string, FeeConfig | null>> => new Map(await Promise.all(
   [...new Set(bills.map(bill => bill.tuition.merchantLocationId))].map(async id => [id, await loadMerchantFee(db, id).catch(() => null)] as const)));
+
+const feeCentsWith = (fee: FeeConfig | null | undefined) => (cents: number, type: 'card' | 'bank') => (fee ? feeCentsFor(cents, type, fee) : 0);
 
 function feeWords(bills: PayerBill[], fees: Map<string, FeeConfig | null>): string {
   const say = (method: 'card' | 'bank') => bills.flatMap(bill => {
@@ -164,17 +191,24 @@ export async function agreementFor(input: {
   const says = bills.map(bill => {
     const who = `${listed(bill.tuition.firstNames)}'s tuition`;
     const later = bill.changes.map(change => ` (from ${longDay(change.on)}, ${money(change.shareCents)})`).join('');
+    if (bill.whole) return `${money(bill.shareCents)} ${everyWords(bill.tuition.cadence)}, all of ${who}${later}${bill.until ? `, only for bills before ${longDay(bill.until)}` : ''}${known ? `, starting ${longDay(bill.on)}` : ''}`;
     return `${money(bill.shareCents)} ${everyWords(bill.tuition.cadence)}, my ${percent == null || input.short ? '' : `${percent}% `}share of ${who}${later}${known ? `, starting ${longDay(bill.on)}` : ''}`;
   });
   const feeText = feeWords(bills, input.fees);
   const text = [
-    `I agree that ${listed([...new Set(bills.map(bill => schoolName(bill.tuition.locationId)))])} may charge the card or bank account I choose ${says.join('; and ')}.`,
+    `I agree that ${listed([...new Set(bills.map(bill => fullSchoolName(bill.tuition.locationId)))])} may charge the card or bank account I choose ${says.join('; and ')}.`,
     'The amount can change only if the price changes, and the school will tell me first.',
     known ? '' : 'The school will tell me the first charge date before anything is charged.',
     feeText,
   ].filter(Boolean).join(' ');
+  // The fee they are told belongs to what they agree to, so a fee added later is not taken from them.
+  const most = (bill: PayerBill, cents: number) => {
+    const fee = input.fees.get(bill.tuition.merchantLocationId);
+    return fee ? { cardCents: cents + feeCentsFor(cents, 'card', fee), bankCents: cents + feeCentsFor(cents, 'bank', fee) } : {};
+  };
   const terms = bills.flatMap(bill => [{ on: bill.on, priceCents: bill.priceCents, shareCents: bill.shareCents }, ...bill.changes].map((price): AgreedTerm => ({
     membershipId: bill.tuition.membershipId, cadence: bill.tuition.cadence || '', from: price.on, priceCents: price.priceCents, shareCents: price.shareCents,
+    ...most(bill, price.shareCents), ...(bill.whole ? { whole: true as const } : {}), ...(bill.until ? { until: bill.until } : {}),
   })));
   const firstChargeOn = known ? bills.map(bill => bill.on).sort()[0] : null;
   return { text, feeText, terms, firstChargeOn, key: await sha256(JSON.stringify([input.terms.id, input.slot, text, terms])) };
@@ -184,11 +218,14 @@ export async function agreementFor(input: {
 export async function saveAgreement(tx: Sql, input: {
   terms: SplitTerms; payer: SplitPayer; agreement: Agreement; profileId: string | null; methodLabel: string; how: 'portal' | 'setup_link' | 'staff_in_person'; by: string; on: string;
 }): Promise<void> {
-  const open = (await tx.query(`select 1 from payment_splits where id = $1 and ends_on is null for share`, [input.terms.id])).rowCount;
+  // Terms that ended can still say who pays the family's other bills, and nothing else.
+  const onlyWhole = input.agreement.terms.every(term => term.whole);
+  const open = (await tx.query(`select 1 from payment_splits where id = $1 and (ends_on is null or $2) for share`, [input.terms.id, onlyWhole])).rowCount;
   if (!open) throw new CrmError(409, 'terms_changed', 'These payments changed. Load the page again.');
-  const mine = new Set(input.agreement.terms.map(term => term.membershipId));
+  const keyOf = (term: AgreedTerm) => `${term.membershipId}:${term.whole ? 'whole' : 'share'}`;
+  const mine = new Set(input.agreement.terms.map(keyOf));
   const before = input.payer.agreement;
-  const kept = (before?.terms || []).filter(term => !mine.has(term.membershipId));
+  const kept = (before?.terms || []).filter(term => !mine.has(keyOf(term)));
   const firstChargeOn = !input.agreement.firstChargeOn || !kept.length ? input.agreement.firstChargeOn
     : before!.firstChargeOn && [before!.firstChargeOn, input.agreement.firstChargeOn].sort()[0];
   await tx.query(
@@ -269,11 +306,15 @@ async function lockFamily(tx: Sql, familyId: string): Promise<void> {
 const overlaps = (a: { memberId: string | null }, b: { memberId: string | null }) => !a.memberId || !b.memberId || a.memberId === b.memberId;
 const isLive = (terms: SplitTerms) => !terms.endsOn || !terms.afterEnd;
 
+// A bill that was moved to an earlier day took the start or the end along.
+const startOf = (terms: SplitTerms, tuition: Tuition[]) => tuition.filter(row => covers(terms, row)).map(row => bounds(terms, row).startOn).sort()[0] || terms.startOn;
+const endOf = (terms: SplitTerms, tuition: Tuition[]) => tuition.filter(row => covers(terms, row)).map(row => bounds(terms, row).endsOn!).sort()[0] || terms.endsOn!;
+
 /** The first bill new terms can cover. Bills already open keep the terms they were made with. */
 function earliestStart(tuition: Tuition[], older: SplitTerms[], today: string): string {
   const floor = tuition.flatMap(row => row.openTo || []).sort().at(-1) || null;
   const next = tuition.flatMap(row => firstBillOn(row, floor && addDays(floor, 1)) || []).sort()[0];
-  return [next || (floor ? addDays(floor, 1) : today), ...older.map(terms => terms.endsOn || terms.startOn)].sort().at(-1)!;
+  return [next || (floor ? addDays(floor, 1) : today), ...older.map(terms => (terms.endsOn ? endOf(terms, tuition) : startOf(terms, tuition)))].sort().at(-1)!;
 }
 
 type Saved = { splitId: string; startOn: string; familyId: string; locationId: string; tuition: Tuition[]; family: FamilySplit };
@@ -306,18 +347,24 @@ async function saveIn(tx: Sql, actor: Actor, draft: SplitDraft, today: string): 
   const [one, two] = draft.payers.map(payer => people.find(row => row.id === payer.guardianId));
   if (!one || !two) throw bad('Both payers have to be on this family.');
   const addresses = (row: Record<string, unknown>) => [row.email, row.secondary_email, row.email_2].flatMap(value => realEmail(value)?.toLowerCase() || []);
-  if (addresses(one).some(email => addresses(two).includes(email))) {
-    throw new CrmError(409, 'same_address', `${one.first_name} and ${two.first_name} have the same email on file. Remove it from one of them first, so each gets only their own mail.`);
+  const both = addresses(one).find(email => addresses(two).includes(email));
+  if (both) {
+    // One parent's own address, kept as a second contact of the other. It can simply go.
+    const own = [one, two].filter(row => String(row.email || '').toLowerCase() === both);
+    const owner = own.length === 1 ? own[0] : null;
+    const other = owner === one ? two : one;
+    throw new CrmError(409, 'same_address', `${one.first_name} and ${two.first_name} have the same email on file, ${both}. ${owner ? `Take it off ${other.first_name}'s record first` : 'Remove it from one of them first'}, so each gets only their own mail.`,
+      owner ? { move: { fromGuardianId: other.id, toGuardianId: owner.id, fromName: other.first_name, toName: owner.first_name, email: both } } : undefined);
   }
 
   const earliest = earliestStart(tuition, older, today);
   // Nothing may be left between terms that ended and the new ones: such a bill would go whole to somebody.
-  const waiting = older.filter(terms => terms.endsOn && !terms.afterEnd).map(terms => terms.endsOn!).sort()[0];
+  const waiting = older.filter(terms => terms.endsOn && !terms.afterEnd).map(terms => endOf(terms, tuition)).sort()[0];
   const startOn = waiting || draft.startOn || earliest;
   if (!waiting && startOn < earliest) throw new CrmError(409, 'too_early', `Bills before ${longDay(earliest)} are already made. Start on that day or later.`, { earliest });
   if (waiting && draft.startOn && draft.startOn !== waiting) throw new CrmError(409, 'too_late', `The last split ended on ${longDay(waiting)}, so the new one starts there.`, { earliest: waiting });
 
-  if (older.some(terms => terms.startOn > startOn)) throw new CrmError(409, 'too_early', 'Newer split payments start after that day. End those first.');
+  if (older.some(terms => startOf(terms, tuition) > startOn)) throw new CrmError(409, 'too_early', 'Newer split payments start after that day. End those first.');
 
   if (old) {
     await tx.query(`update payment_splits set ends_on = $2::date, after_end = 'replaced', after_end_by = $3, after_end_at = now(), ended_by = $3, ended_at = now() where id = $1`, [old.id, startOn, actor.email]);
@@ -382,33 +429,66 @@ export type BillAhead = {
   reasonText: string | null;
 };
 
-type Ahead = { bills: BillAhead[]; stayWhole: Array<{ students: string[]; dueOn: string; priceCents: number }>; otherBills: Array<{ students: string[]; dueOn: string; priceCents: number; methodLabel: string | null; reasonText: string | null }> };
+/** A bill one person pays whole: another student's, one from before the split, or one that is still unpaid. */
+export type WholeAhead = {
+  scheduleId: string; students: string[]; dueOn: string; priceCents: number; totalCents: number; payerId: string | null; payerName: string | null; methodLabel: string | null;
+  /** The day it is charged. Null: it is not. */
+  chargeOn: string | null; unpaid: boolean; text: string;
+};
+type Ahead = { bills: BillAhead[]; stayWhole: Array<{ students: string[]; dueOn: string; priceCents: number }>; otherBills: WholeAhead[] };
 
-async function lookAhead(db: Queryable, input: { terms: SplitTerms; tuition: Tuition[]; charging: (locationId: string) => boolean; today: string }): Promise<Ahead> {
-  const { terms, tuition, today } = input;
-  const days = tuition.flatMap(row => { const mine = covers(terms, row); const on = firstBillOn(row, mine ? terms.startOn : null); return on ? [{ row, mine, on }] : []; });
+/** The next bill of every student in the family, by the plan the morning run follows. `terms`: the split being looked at. */
+async function lookAhead(db: Queryable, input: { terms: SplitTerms | null; family: FamilySplit; tuition: Tuition[]; charging: (locationId: string) => boolean; today: string }): Promise<Ahead> {
+  const { terms, family, tuition, today } = input;
+  const days = tuition.flatMap(row => {
+    const next = firstBillOn(row, null);
+    const mine = terms && covers(terms, row) ? firstBillOn(row, bounds(terms, row).startOn) : null;
+    return [...(next && next !== mine ? [{ row, mine: false, on: next }] : []), ...(mine ? [{ row, mine: true, on: mine }] : [])];
+  });
   const lines = new Map<string, PlanLine>();
+  const planOn = async (on: string) => (await planBillingRun(db, { on, since: today, locationIds: [...LOCATION_IDS], scheduleIds: tuition.map(row => row.scheduleId) })).lines;
   for (const on of new Set(days.map(day => day.on))) {
-    const plan = await planBillingRun(db, { on: [today, on].sort()[1], since: today, locationIds: [...LOCATION_IDS], scheduleIds: tuition.map(row => row.scheduleId) });
-    for (const line of plan.lines) if (line.kind === 'due' && line.dueOn === on && days.some(day => day.on === on && day.row.scheduleId === line.scheduleId)) lines.set(line.scheduleId, line);
+    for (const line of await planOn([today, on].sort()[1])) if (line.kind === 'due' && line.dueOn === on) lines.set(`${line.scheduleId}:${on}`, line);
   }
   const out: Ahead = { bills: [], stayWhole: [], otherBills: [] };
+  const whole = (row: Tuition, dueOn: string, line: PlanLine | undefined, unpaid: boolean): void => {
+    const priceCents = line?.priceCents ?? row.priceOn(dueOn);
+    if (!(priceCents > 0)) return;
+    const collector = input.charging(row.locationId);
+    const names = listed(row.firstNames);
+    const who = line?.payer?.name || null;
+    const goes = !!line?.method && (line.action === 'charge' || (unpaid && line.reason === 'retry_later'));
+    const chargeOn = collector && goes ? [today, line!.retryOn || line!.billOn].sort()[1] : null;
+    const start = unpaid ? `${names}'s ${longDay(dueOn)} bill is not paid yet.` : `${names}'s ${longDay(dueOn)} bill is not split.`;
+    const amount = money(line?.tuitionCents ?? priceCents);
+    const text = !collector ? `${start} The CRM does not charge it yet.`
+      : chargeOn ? `${start} ${who || 'The family'} pays all ${amount}. It will be charged to ${line!.method!.label} on ${longDay(chargeOn)}.`
+        : line?.reason === 'pays_in_person' ? `${start} ${who ? `${who} pays` : 'It is paid'} all ${amount} by hand.`
+          : `${start} The ${amount} will NOT be charged. ${who ? `${who} is set to pay it. ` : ''}${line?.reason ? reasonText(line.reason) : ''}`.trim();
+    out.otherBills.push({
+      scheduleId: row.scheduleId, students: row.firstNames, dueOn, priceCents, totalCents: line?.totalCents ?? priceCents, payerId: line?.payer?.guardianId ?? null, payerName: who,
+      methodLabel: chargeOn ? line!.method!.label : null, chargeOn, unpaid, text,
+    });
+  };
+  for (const line of await planOn(today)) {
+    const row = tuition.find(found => found.scheduleId === line.scheduleId);
+    if (row && line.kind === 'retry' && !line.split) whole(row, line.dueOn, line, true);
+  }
   for (const { row, mine, on } of days) {
-    const line = lines.get(row.scheduleId);
-    const priceCents = line?.priceCents ?? row.priceOn(on);
-    const collector = input.charging(row.locationId) ? 'crm' as const : 'gymdesk' as const;
+    const line = lines.get(`${row.scheduleId}:${on}`);
     if (!mine) {
-      out.otherBills.push({ students: row.firstNames, dueOn: on, priceCents, methodLabel: line?.method?.label ?? null, reasonText: line && line.action !== 'charge' ? reasonText(line.reason) || null : null });
+      if (terms && covers(terms, row)) out.stayWhole.push({ students: row.firstNames, dueOn: on, priceCents: row.priceOn(on) });
+      if (!splitFor(family, row.memberIds, on, row.membershipId)) whole(row, on, line, false);
       continue;
     }
-    const before = firstBillOn(row, null);
-    if (before && before < on) out.stayWhole.push({ students: row.firstNames, dueOn: before, priceCents: row.priceOn(before) });
+    const priceCents = line?.priceCents ?? row.priceOn(on);
+    const collector = input.charging(row.locationId) ? 'crm' as const : 'gymdesk' as const;
     out.bills.push({
       scheduleId: row.scheduleId, students: row.firstNames, planName: row.planName, schoolId: row.locationId, every: everyWords(row.cadence), dueOn: on, collector,
       priceCents, creditCents: line?.creditCents ?? 0, tuitionCents: line?.tuitionCents ?? priceCents,
       reasonText: line && line.action !== 'split' && line.reason ? reasonText(line.reason) : null,
       shares: (line?.split?.shares || []).map(share => {
-        const payer = terms.payers.find(found => found.slot === share.slot)!;
+        const payer = terms!.payers.find(found => found.slot === share.slot)!;
         const charged = collector === 'crm' && !!share.method && line!.action === 'split';
         const who = payer.firstName || payer.name;
         const text = share.reason === 'pays_by_hand' ? `${who} pays ${money(share.amountCents)} by hand. Record it when it comes in.`
@@ -422,10 +502,18 @@ async function lookAhead(db: Queryable, input: { terms: SplitTerms; tuition: Tui
   return out;
 }
 
+/** The family's bills that nobody splits, with who pays each one. Staff only. */
+export async function billsNotSplit(db: Queryable, env: ChargeEnv, family: FamilySplit, tuition: Tuition[], now: Date): Promise<WholeAhead[]> {
+  return (await lookAhead(db, { terms: null, family, tuition, charging: await schoolsCharging(db, env, now), today: chicagoToday(now) })).otherBills;
+}
+
 const TAKE_BACK = Symbol('take back');
+
+const otherKey = (ahead: Ahead) => ahead.otherBills.map(bill => [bill.scheduleId, bill.dueOn, bill.totalCents, bill.payerId, bill.chargeOn, bill.methodLabel]);
 
 const seenKey = (draft: SplitDraft, saved: Saved, ahead: Ahead) => sha256(JSON.stringify([
   { ...draft, startOn: null }, saved.startOn, ahead.bills.map(bill => [bill.scheduleId, bill.dueOn, bill.tuitionCents, bill.collector, bill.reasonText, bill.shares.map(share => [share.slot, share.amountCents, share.totalCents, share.charged, share.methodLabel])]),
+  otherKey(ahead),
 ]));
 
 /** Everything saving these terms would do, with nothing saved. */
@@ -437,14 +525,13 @@ export async function previewSplit(pool: SqlPool, env: ChargeEnv, actor: Actor, 
     await withTx(pool, async tx => {
       const saved = await saveIn(tx, actor, draft, today);
       const terms = saved.family.terms.find(row => row.id === saved.splitId)!;
-      const ahead = await lookAhead(tx, { terms, tuition: saved.tuition, charging, today });
+      const ahead = await lookAhead(tx, { terms, family: saved.family, tuition: saved.tuition, charging, today });
       const gymdesk = [...new Set(ahead.bills.filter(bill => bill.collector === 'gymdesk').map(bill => bill.schoolId))];
       out = {
         previewKey: await seenKey(draft, saved, ahead), startOn: saved.startOn, ...ahead,
         notes: [
           ...ahead.stayWhole.map(bill => `The ${longDay(bill.dueOn)} bill for ${listed(bill.students)} comes before the split and stays whole.`),
           ...gymdesk.map(id => `GymDesk still collects for ${schoolName(id)}. The CRM charges nothing until the school switches. Until then, record what each payer pays by hand in GymDesk.`),
-          ...ahead.otherBills.filter(bill => bill.reasonText).map(bill => `${listed(bill.students)}'s bill on ${longDay(bill.dueOn)} is not split. ${bill.reasonText}`),
         ],
       };
       throw TAKE_BACK;
@@ -461,7 +548,7 @@ export async function saveSplit(pool: SqlPool, env: ChargeEnv, actor: Actor, dra
   const charging = await schoolsCharging(pool, env, now);
   return withTx(pool, async tx => {
     const saved = await saveIn(tx, actor, draft, today);
-    const ahead = await lookAhead(tx, { terms: saved.family.terms.find(row => row.id === saved.splitId)!, tuition: saved.tuition, charging, today });
+    const ahead = await lookAhead(tx, { terms: saved.family.terms.find(row => row.id === saved.splitId)!, family: saved.family, tuition: saved.tuition, charging, today });
     if (await seenKey(draft, saved, ahead) !== previewKey) throw new CrmError(409, 'preview_changed', 'Something changed since you looked. Look at it again. Nothing was saved.');
     await audit(tx, actor.email, draft.replacesId ? 'split_changed' : 'split_created', saved.splitId, saved.locationId, {
       allStudents: draft.allStudents, memberId: draft.memberId, share: draft.share, startOn: saved.startOn, payers: draft.payers, replacesId: draft.replacesId, otherBillsGuardianId: draft.otherBillsGuardianId, owners: draft.owners,
@@ -505,61 +592,108 @@ export async function endSplit(pool: SqlPool, actor: Actor, splitId: string, now
   }).catch(rethrowDb);
 }
 
+/** After a split ended, inside the caller's transaction: who pays all of these students' tuition from now on. */
+async function backIn(tx: Sql, actor: Actor, splitId: string, body: Record<string, unknown>, today: string): Promise<{ family: FamilySplit; tuition: Tuition[]; terms: SplitTerms; guardianId: string | null; profileId: string | null }> {
+  const byHand = body.byHand === true;
+  const { terms: { familyId } } = await splitInScope(tx, actor, splitId);
+  await lockFamily(tx, familyId);
+  const { terms, family, kids } = await splitInScope(tx, actor, splitId);
+  seesAll(actor, terms, kids);
+  if (!terms.endsOn) throw new CrmError(409, 'not_ended', 'End the split first.');
+  if (terms.afterEnd) throw new CrmError(409, 'already_chosen', 'Somebody already chose who pays. Load the page again.');
+  // Students who already have newer terms keep them.
+  const newer = family.terms.slice(0, family.terms.findIndex(row => row.id === splitId));
+  const all = await loadTuition(tx, familyId, today);
+  const tuition = all.filter(row => covers(terms, row) && !newer.some(next => covers(next, row)));
+  const memberships = tuition.map(row => row.membershipId);
+  let guardianId: string | null = null;
+  let profileId: string | null = null;
+  if (byHand) {
+    await tx.query(`update memberships set manual_payment = true, autopay_method = null where id = any($1::uuid[])`, [memberships]);
+  } else {
+    guardianId = assertUuid(String(body.guardianId || ''));
+    profileId = assertUuid(String(body.profileId || ''));
+    if (!(await tx.query(`select 1 from guardian_families where family_id = $1 and guardian_id = $2`, [familyId, guardianId])).rowCount) throw bad('That person is not on this family.');
+    const cards = (await tx.query(
+      `select pp.id::text as id, pp.location_id, pp.method_type, pp.brand, pp.last4, pp.family_id is not distinct from $1::uuid as family_card, o.guardian_id::text as owner_id
+         from payment_profiles pp left join payer_payment_methods o on o.payment_profile_id = pp.id and o.family_id = $1
+        where pp.link_status = 'confirmed' and (pp.family_id = $1 or o.guardian_id is not null) for update of pp`, [familyId])).rows;
+    const chosen = cards.find(card => card.id === profileId);
+    if (!chosen || (chosen.owner_id && chosen.owner_id !== guardianId)) throw new CrmError(404, 'method_not_found', 'That payment method does not belong to this parent.');
+    if (tuition.some(row => row.merchantLocationId !== chosen.location_id)) throw new CrmError(409, 'other_school', 'That payment method is saved at another school. Choose paid by hand, or save one for this school first.');
+    const unknown = cards.filter(card => card.family_card && !card.owner_id && card.id !== profileId && card.location_id === chosen.location_id);
+    if (unknown.length) {
+      throw new CrmError(409, 'whose_card', 'Say whose the other saved payment methods are first, so the bill never goes to the wrong parent.', {
+        methods: unknown.map(card => ({ id: card.id, label: savedMethodLabel(card.brand == null ? null : String(card.brand), card.last4 == null ? null : String(card.last4), card.method_type === 'bank' ? 'bank' : 'card') })),
+      });
+    }
+    // Each method stays its owner's, and only its owner sees it. The bill is told who pays, never which card is the family's.
+    await assignMethodOnce(tx, familyId, profileId, guardianId, actor.email);
+    await tx.query(
+      `update payer_payment_methods o set is_default = o.payment_profile_id = $3 from payment_profiles pp where pp.id = o.payment_profile_id and o.family_id = $1 and o.guardian_id = $2 and pp.location_id = $4`,
+      [familyId, guardianId, profileId, chosen.location_id]);
+    await tx.query(`update memberships set payment_profile_id = $2, manual_payment = false, autopay_method = $3 where id = any($1::uuid[])`, [memberships, profileId, chosen.method_type === 'bank' ? 'bank' : 'card']);
+  }
+  await tx.query(
+    `update payment_splits set after_end = 'one_family_bill', after_end_by = $2, after_end_at = now(), whole_bill_guardian_id = $3, whole_bill_profile_id = $4,
+            whole_bill_agreed_on = $5::date, whole_bill_recorded_by = $6 where id = $1`,
+    [splitId, actor.email, guardianId, profileId, guardianId ? String(body.agreedOn || today) : null, guardianId ? actor.email : null]);
+  return { family: (await loadSplits(tx, [familyId])).get(familyId)!, tuition: all, terms, guardianId, profileId };
+}
+
+const choiceKey = (body: Record<string, unknown>, ahead: Ahead) => sha256(JSON.stringify([body.byHand === true, body.byHand === true ? null : [body.guardianId, body.profileId], otherKey(ahead)]));
+
+/** The next bill of every student after this choice, with nothing saved. */
+export async function previewChoice(pool: SqlPool, env: ChargeEnv, actor: Actor, splitId: string, body: Record<string, unknown>, now: Date) {
+  const today = chicagoToday(now);
+  const charging = await schoolsCharging(pool, env, now);
+  let out: { previewKey: string; otherBills: WholeAhead[] } | undefined;
+  try {
+    await withTx(pool, async tx => {
+      const { family, tuition } = await backIn(tx, actor, splitId, body, today);
+      const ahead = await lookAhead(tx, { terms: null, family, tuition, charging, today });
+      out = { previewKey: await choiceKey(body, ahead), otherBills: ahead.otherBills };
+      throw TAKE_BACK;
+    });
+  } catch (err) {
+    if (err !== TAKE_BACK) { if (err instanceof CrmError) throw err; rethrowDb(err); }
+  }
+  return out!;
+}
+
 /**
  * After a split ended: one bill for the family again. Somebody agreed to pay the whole price with
- * a method of their own, or it is paid by hand. The other payer's cards never pay it.
+ * a method of their own, or it is paid by hand. The other payer's cards never pay it, and the
+ * bills of students who were not in this split stay with whoever pays them now.
  */
-export async function backToOneBill(pool: SqlPool, actor: Actor, splitId: string, body: Record<string, unknown>, now: Date): Promise<void> {
+export async function backToOneBill(pool: SqlPool, env: ChargeEnv, actor: Actor, splitId: string, body: Record<string, unknown>, now: Date): Promise<void> {
   const today = chicagoToday(now);
-  const { terms: { familyId } } = await splitInScope(pool, actor, splitId);
-  const byHand = body.byHand === true;
+  const charging = await schoolsCharging(pool, env, now);
+  if (body.byHand !== true) {
+    const agreedOn = String(body.agreedOn || '');
+    if (body.agreed !== true || !/^\d{4}-\d{2}-\d{2}$/.test(agreedOn) || agreedOn > today) throw bad('Say when this parent agreed to pay the full price.', 'agreement_needed');
+  }
   await withTx(pool, async tx => {
+    const { family, tuition, terms, guardianId, profileId } = await backIn(tx, actor, splitId, body, today);
+    const ahead = await lookAhead(tx, { terms: null, family, tuition, charging, today });
+    if (body.previewKey !== await choiceKey(body, ahead)) throw new CrmError(409, 'preview_changed', 'Look at the next charges first, then save. Nothing was saved.');
+    await audit(tx, actor.email, 'split_back_to_one_bill', splitId, terms.locationId, { byHand: body.byHand === true, guardianId, profileId, nextCharges: ahead.otherBills.map(({ scheduleId, dueOn, totalCents, payerId, chargeOn }) => ({ scheduleId, dueOn, totalCents, payerId, chargeOn })) });
+  }).catch(rethrowDb);
+}
+
+/** Who pays the family's bills that are not split. They are charged only after that person agrees. */
+export async function setOtherBills(pool: SqlPool, actor: Actor, splitId: string, guardianId: string | null): Promise<void> {
+  await withTx(pool, async tx => {
+    const { terms: { familyId } } = await splitInScope(tx, actor, splitId);
     await lockFamily(tx, familyId);
     const { terms, family, kids } = await splitInScope(tx, actor, splitId);
-    seesAll(actor, terms, kids);
-    if (!terms.endsOn) throw new CrmError(409, 'not_ended', 'End the split first.');
-    if (terms.afterEnd) throw new CrmError(409, 'already_chosen', 'Somebody already chose who pays. Load the page again.');
-    // Students who already have newer terms keep them.
-    const newer = family.terms.slice(0, family.terms.findIndex(row => row.id === splitId));
-    const tuition = (await loadTuition(tx, familyId, today)).filter(row => covers(terms, row) && !newer.some(next => covers(next, row)));
-    const memberships = tuition.map(row => row.membershipId);
-    let guardianId: string | null = null;
-    let profileId: string | null = null;
-    if (byHand) {
-      await tx.query(`update memberships set manual_payment = true, autopay_method = null where id = any($1::uuid[])`, [memberships]);
-    } else {
-      guardianId = assertUuid(String(body.guardianId || ''));
-      profileId = assertUuid(String(body.profileId || ''));
-      const agreedOn = String(body.agreedOn || '');
-      if (body.agreed !== true || !/^\d{4}-\d{2}-\d{2}$/.test(agreedOn) || agreedOn > today) throw bad('Say when this parent agreed to pay the full price.', 'agreement_needed');
-      if (!(await tx.query(`select 1 from guardian_families where family_id = $1 and guardian_id = $2`, [familyId, guardianId])).rowCount) throw bad('That person is not on this family.');
-      const cards = (await tx.query(
-        `select pp.id::text as id, pp.location_id, pp.method_type, pp.brand, pp.last4, pp.family_id is not distinct from $1::uuid as family_card, o.guardian_id::text as owner_id
-           from payment_profiles pp left join payer_payment_methods o on o.payment_profile_id = pp.id and o.family_id = $1
-          where pp.link_status = 'confirmed' and (pp.family_id = $1 or o.guardian_id is not null) for update of pp`, [familyId])).rows;
-      const chosen = cards.find(card => card.id === profileId);
-      if (!chosen || (chosen.owner_id && chosen.owner_id !== guardianId)) throw new CrmError(404, 'method_not_found', 'That payment method does not belong to this parent.');
-      if (tuition.some(row => row.merchantLocationId !== chosen.location_id)) throw new CrmError(409, 'other_school', 'That payment method is saved at another school. Choose paid by hand, or save one for this school first.');
-      const unknown = cards.filter(card => card.family_card && !card.owner_id && card.id !== profileId && card.location_id === chosen.location_id);
-      if (unknown.length) {
-        throw new CrmError(409, 'whose_card', 'Say whose the other saved payment methods are first, so the bill never goes to the wrong parent.', {
-          methods: unknown.map(card => ({ id: card.id, label: savedMethodLabel(card.brand == null ? null : String(card.brand), card.last4 == null ? null : String(card.last4), card.method_type === 'bank' ? 'bank' : 'card') })),
-        });
-      }
-      await assignMethodOnce(tx, familyId, profileId, guardianId, actor.email);
-      // The other payer's methods stay theirs and leave the family's bills.
-      const others = cards.filter(card => card.family_card && card.owner_id && card.owner_id !== guardianId).map(card => card.id);
-      if (others.length) await tx.query(`update payment_profiles set family_id = null, is_default = false where id = any($1::uuid[])`, [others]);
-      await tx.query(`update payment_profiles set is_default = false where family_id = $1 and location_id = $2 and id <> $3`, [familyId, chosen.location_id, profileId]);
-      await tx.query(`update payment_profiles set family_id = $2, is_default = true where id = $1`, [profileId, familyId]);
-      await tx.query(`update memberships set payment_profile_id = $2, manual_payment = false, autopay_method = $3 where id = any($1::uuid[])`, [memberships, profileId, chosen.method_type === 'bank' ? 'bank' : 'card']);
-      await tx.query(`update payment_splits set other_bills_guardian_id = $2 where family_id = $1 and id <> $3 and (ends_on is null or after_end is null)`, [familyId, guardianId, splitId]);
-    }
-    await tx.query(
-      `update payment_splits set after_end = 'one_family_bill', after_end_by = $2, after_end_at = now(), whole_bill_guardian_id = $3, whole_bill_profile_id = $4,
-              whole_bill_agreed_on = $5::date, whole_bill_recorded_by = $6 where id = $1`,
-      [splitId, actor.email, guardianId, profileId, guardianId ? String(body.agreedOn) : null, guardianId ? actor.email : null]);
-    await audit(tx, actor.email, 'split_back_to_one_bill', splitId, terms.locationId, { byHand, guardianId, profileId });
+    if (kids.some(kid => kid.live && !canSeeLocation(actor, kid.locationId))) throw new CrmError(403, 'other_school', 'This family has a student at a school you do not have. Ask an owner to change this.');
+    if (guardianId && !terms.payers.some(payer => payer.guardianId === guardianId && payer.inFamily)) throw bad('Only one of the two payers can pay the other bills.');
+    if (family.otherBillsTermsId !== splitId) throw new CrmError(409, 'changed', 'These split payments changed. Load the page again.');
+    // One answer for the family, whichever terms are asked first.
+    await tx.query(`update payment_splits set other_bills_guardian_id = case when id = $2 then $3::uuid end where family_id = $1 and (id = $2 or other_bills_guardian_id is not null)`, [familyId, splitId, guardianId]);
+    await endLinks(tx, splitId);
+    await audit(tx, actor.email, 'split_other_bills', splitId, terms.locationId, { guardianId, was: family.otherBillsGuardianId });
   }).catch(rethrowDb);
 }
 

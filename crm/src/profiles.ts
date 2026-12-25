@@ -256,11 +256,14 @@ export async function listContacts(db: Sql, actor: Actor | null, familyId: strin
     [familyId],
   );
   const rows = await db.query(
-    `select id, member_id, kind, label, first_name, last_name, phone, email, relationship, sort_order
+    `select id, member_id, kind, label, first_name, last_name, phone, email, relationship, sort_order, added_by_guardian_id::text as added_by_guardian_id
      from member_contacts where family_id = $1 order by sort_order, created_at, id`,
     [familyId],
   );
-  const hides = actor.role === 'guardian' || actor.role === 'member' ? await otherPayers(db, await payerOf(db, actor, familyId)) : null;
+  const scope = actor.role === 'guardian' || actor.role === 'member' ? await payerOf(db, actor, familyId) : null;
+  const other = scope ? await otherPayers(db, scope) : null;
+  // The same rule as /v1/family/contacts: with two payers, each sees the phone and email only of contacts they added.
+  const hides = scope?.separate ? (row: Record<string, unknown>) => !row.added_by_guardian_id || row.added_by_guardian_id !== scope.guardianId || !!other?.(row) : null;
   return {
     status: 200,
     body: {

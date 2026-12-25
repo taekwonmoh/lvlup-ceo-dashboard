@@ -60,6 +60,9 @@ async function save(body: Record<string, unknown>, actor?: Actor) {
   const preview = await staff('POST', 'splits/preview', body, { actor });
   return { preview, split: (await staff('POST', 'splits', { ...body, previewKey: preview.previewKey }, { actor })).split };
 }
+/** Staff look at the next charges, then save who pays the whole bill. */
+const chooseWho = async (split: string, body: Record<string, unknown>) =>
+  staff('POST', `splits/${split}/choose`, { ...body, previewKey: (await staff('POST', `splits/${split}/choose-preview`, body)).previewKey });
 /** Waunakee already collects in the CRM, and January is not billed yet. */
 async function december() {
   await w.reset();
@@ -150,7 +153,7 @@ test('the second contact becomes the second payer, and the first parent stops ge
   const pat = await w.one(`update guardians set secondary_email = 'lee.second@example.test', email_2 = 'lee.second@example.test', phone_2 = '+16085550122'
     where id = (select guardian_id from guardian_families where family_id = $1) returning id::text as id, email`, [kid.family]);
   const person = (await staff('GET', `splits?memberId=${kid.member}`)).people[0];
-  assert.deepEqual(person.secondContact, { email: 'lee.second@example.test', phone: '+16085550122' });
+  assert.deepEqual(person.secondContact, { email: 'lee.second@example.test', emails: ['lee.second@example.test'], phone: '+16085550122' });
   const typed = { memberId: kid.member, fromGuardianId: pat.id, firstName: 'Lee', lastName: 'Sample' };
   await assert.rejects(staff('POST', 'splits/payer', { ...typed, email: 'other@example.test' }, { actor: desk(['waunakee']) }), { status: 403 });
   const made = await staff('POST', 'splits/payer', typed, { actor: desk(['waunakee']) });
@@ -159,7 +162,7 @@ test('the second contact becomes the second payer, and the first parent stops ge
     from guardians g join guardian_families gf on gf.guardian_id = g.id where gf.family_id = $1 order by gf.role::text = 'payer' desc`, [kid.family]);
   assert.deepEqual(rows.map(row => [row.role, row.email, row.secondary_email, row.email_2, row.phone, row.phone_2, row.moved]),
     [['payer', pat.email, null, null, null, null, made.guardianId], ['contact', 'lee.second@example.test', null, null, '+16085550122', null, null]]);
-  await assert.rejects(staff('POST', 'splits/payer', { memberId: kid.member, firstName: 'Lee', email: 'lee.second@example.test' }), { code: 'already_here' });
+  await assert.rejects(staff('POST', 'splits/payer', { memberId: kid.member, firstName: 'Lee', lastName: 'Sample', email: 'lee.second@example.test' }), { code: 'already_here' });
   // GymDesk still has the old second contact. Loading the parent again, for a new household, does not put it back.
   await w.pool.query(`update guardian_families set role = 'contact' where guardian_id = $1`, [pat.id]);
   const line = {
@@ -345,7 +348,8 @@ test('ending: nothing is billed until staff say who pays, and the other card is 
   const choose = (body: Record<string, unknown>) => staff('POST', `splits/${kid.split}/choose`, body);
   await assert.rejects(choose({ guardianId: kid.pat.id, profileId: mine }), { code: 'agreement_needed' });
   await assert.rejects(choose({ guardianId: kid.pat.id, profileId: theirs, agreed: true, agreedOn: '2027-02-01' }), { code: 'method_not_found' });
-  await choose({ guardianId: kid.pat.id, profileId: mine, agreed: true, agreedOn: '2027-02-01' });
+  await assert.rejects(choose({ guardianId: kid.pat.id, profileId: mine, agreed: true, agreedOn: '2027-02-01' }), { code: 'preview_changed' });
+  await chooseWho(kid.split, { guardianId: kid.pat.id, profileId: mine, agreed: true, agreedOn: '2027-02-01' });
   assert.deepEqual((await staff('GET', 'splits/tasks')).tasks, []);
   await w.at('2027-02-02').run();
   const last = w.charges.at(-1)!;
@@ -357,7 +361,7 @@ test('ending: or the whole bill is paid by hand, or it is split again from the s
   const [hand, again] = [await splitKid(w), await splitKid(w)];
   await w.run();
   for (const kid of [hand, again]) await staff('POST', `splits/${kid.split}/end`);
-  await staff('POST', `splits/${hand.split}/choose`, { byHand: true });
+  await chooseWho(hand.split, { byHand: true });
   const { preview } = await save(halves(again, again.pat, again.lee, { share: { kind: 'percent', firstPercent: 100 } }));
   assert.equal(preview.startOn, '2027-02-01');
   assert.deepEqual(preview.bills[0].shares.map((share: any) => share.amountCents), [20900]);
@@ -378,8 +382,12 @@ test('ending asks whose the other cards are, so one parent’s card cannot pay t
   const refused: any = await staff('POST', `splits/${kid.split}/choose`, body).catch(err => err);
   assert.equal(refused.code, 'whose_card');
   await staff('POST', `splits/methods/${refused.details.methods[0].id}/owner`, { memberId: kid.member, guardianId: kid.lee.id });
-  await staff('POST', `splits/${kid.split}/choose`, body);
-  assert.deepEqual((await w.rows(`select id::text as id from payment_profiles where family_id = $1`, [kid.family])).map(row => row.id), [mine]);
+  await chooseWho(kid.split, body);
+  // Each card stays its owner's. None of them turns into the family's.
+  const cards = await w.rows(`select o.guardian_id::text as owner, pp.family_id is null as private from payer_payment_methods o join payment_profiles pp on pp.id = o.payment_profile_id where o.payment_profile_id = $1`, [mine]);
+  assert.deepEqual(cards, [{ owner: kid.pat.id, private: true }]);
+  const page = await staff('GET', `splits?memberId=${kid.member}`);
+  assert.deepEqual(page.otherBills.bills.map((bill: any) => [bill.payerName, bill.methodLabel]), [['Pat Sample', `Visa ending ${kid.pat.profile.slice(-4)}`]]);
 });
 
 test('the unpaid list and a share by hand, once', async () => {

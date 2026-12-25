@@ -327,7 +327,7 @@ async function claimLine(ctx: RunContext, line: PlanLine): Promise<Claim | Chang
   try {
     return await withTx(ctx.pool, async client => {
       if (line.kind === 'due') await lockDue(client, line);
-      if (!(await methodStillChosen(client, line))) throw new Changed('method_changed');
+      if (!(await methodStillChosen(client, line, ctx.on))) throw new Changed('method_changed');
       if (await newCredit(client, line, ctx.on)) throw new Changed('credit_changed');
       const row = (line.itemId
         ? await client.query(
@@ -484,6 +484,7 @@ export async function finishCharged(ctx: RunContext, line: PlanLine, claim: { it
     brand: line.method?.brand || null,
     last4: line.method?.last4 || null,
     source: 'recurring',
+    ...(line.payer?.guardianId ? { payerGuardianId: line.payer.guardianId } : {}),
     lines: [{
       category: isGoNinjaAfterschool(line.locationId, line.planName) ? 'gn_after_school' : line.locationId.startsWith('goninja') ? 'gn_classes' : 'tuition',
       // The amount is what was collected. The credit is said, never booked as money.
@@ -551,7 +552,7 @@ async function tellFamily(
   send: (followUp: FollowUpDeps, payer: { email: string | null; phone: string | null }) => Promise<string | null>,
 ): Promise<void> {
   try {
-    const status = await send(ctx.deps.followUp || followUpDepsFromEnv(ctx.env, ctx.pool), await loadPayer(ctx.pool, line.familyId, { bill: true }));
+    const status = await send(ctx.deps.followUp || followUpDepsFromEnv(ctx.env, ctx.pool), await loadPayer(ctx.pool, line.familyId, { bill: true, payerGuardianId: line.payer?.guardianId }));
     if (status) await ctx.pool.query(`update recurring_billing_items set notification_status = $2 where id = $1`, [itemId, status]);
   } catch {
     // Nothing to undo.

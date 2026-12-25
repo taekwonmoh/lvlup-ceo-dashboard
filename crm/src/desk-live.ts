@@ -970,6 +970,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
           phone2: String(row.phone_2 || ''),
           email: String(row.email || ''),
           secondaryEmail: String(row.secondary_email || ''),
+          email2: String(row.email_2 || ''),
           firstName: String(row.first_name || ''),
           lastName: String(row.last_name || ''),
           role: String(row.role || ''),

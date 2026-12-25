@@ -67,9 +67,11 @@
         '<div class="profile-actions"><button type="button" class="big primary" data-act="up-next">Next</button><button type="button" class="big" data-act="up-cancel">Cancel</button></div></div>';
     }
     var due = nextPayment(who, next);
-    return head + '<div class="split"><div><div class="meta">' + esc([next.planName, next.nextBillOn ? 'due ' + day(next.nextBillOn) : ''].filter(Boolean).join(' · ')) + '</div><strong>' + esc(ctx.money(next.amountCents)) + '</strong></div>' +
+    var split = root.CrmSplitPay && root.CrmSplitPay.onBill ? root.CrmSplitPay.onBill(who.id, next.nextBillOn) : null;
+    return head + '<div class="split"><div><div class="meta">' + esc([next.planName, next.nextBillOn ? 'due ' + day(next.nextBillOn) : ''].filter(Boolean).join(' · ')) + '</div><strong>' + (split && split.waiting ? 'Not billed until you choose who pays' : esc(ctx.money(next.amountCents))) + '</strong>' +
+      (split && split.names ? '<div class="meta">' + esc('split between ' + split.names.join(' and ')) + '</div>' : '') + '</div>' +
       (next.canChangePrice ? '<button type="button" class="ghost" data-act="up-edit" data-id="' + esc(who.id) + '">Change price</button>' : '') + '</div>' +
-      (due && due.creditCents ? sums(ctx, due) : '') +
+      (due && due.creditCents && !(split && split.waiting) ? sums(ctx, due) : '') +
       (STOPPED[next.membershipStatus] ? '<p class="note">' + STOPPED[next.membershipStatus] + '</p>' : '') +
       (next.onlyNext ? '<p class="meta">' + esc(onceText(ctx, next.onlyNext, next.nextBillOn)) + '</p>' : '') +
       (next.later ? '<p class="meta">' + esc(laterText(ctx, next)) + '</p>' : '') +

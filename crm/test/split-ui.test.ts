@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import { chicagoToday } from '../src/dates.ts';
 import { makeWorld, type World } from './billing-world.ts';
 import { bootDesk, type Reply } from './live-desk-harness.ts';
-import { splitKid } from './split-world.ts';
+import { agreeWhole, splitKid } from './split-world.ts';
 
 let w: World;
 before(async () => { w = await makeWorld('crm_split_ui_test'); });
@@ -19,7 +19,7 @@ const ON = { MANUAL_PAYMENTS_ENABLED: '1', CARD_ON_FILE_ENABLED: '1' };
 /** The server's answer the way the Worker sends it, errors too. */
 async function api(who: string, method: string, path: string, body?: unknown, env: Record<string, string> = ON): Promise<Reply> {
   try { return await w.call(who, method, path, body, env); } catch (error: any) {
-    return { status: error.status || 500, body: { error: { code: error.code, message: error.message } } };
+    return { status: error.status || 500, body: { error: { code: error.code, message: error.message, ...(error.details ? { details: error.details } : {}) } } };
   }
 }
 type Sent = { method: string; path: string; body: any };
@@ -103,7 +103,7 @@ test('staff split a family in four steps, see the next bill first, and nobody is
   assert.equal(saved[0].body.share.firstPercent, 50);
   assert.ok(saved[0].body.previewKey);
   assert.equal(page.posts('/emails/send').length, 0);
-  assert.match(page.text(), /Your share of Ana's tuition at Waunakee.*your share is 50%, \$104\.50 each month/);
+  assert.match(page.text(), /Your share of Ana's tuition at LVLUP Martial Arts Waunakee.*your share is 50%, \$104\.50 each month/);
   assert.match(page.text(), /Sending email is turned off, so these cannot go out from here/);
   assert.doesNotMatch(page.text(), /Send to both parents/, 'no button that cannot work');
   await page.tap('sp-close');
@@ -155,7 +155,7 @@ test('agreed in person needs the tick and a day, and is saved with who wrote it 
   await page.open(kid.member);
   assert.match(flat(section(page.html())), /Pat Sample Has not agreed yet/);
   await page.tap('sp-agreed', { 'data-member': kid.member, 'data-id': kid.split, 'data-slot': '1' });
-  assert.match(page.text(), /Read this to Pat first: I agree that Waunakee may charge/);
+  assert.match(page.text(), /Read this to Pat first: I agree that LVLUP Martial Arts Waunakee may charge/);
   await page.tap('sp-yes');
   assert.equal(page.posts('/agreed').length, 0, 'no tick, nothing saved');
   await page.tap('sp-tick', {}, true);
@@ -222,6 +222,78 @@ test('a split that ended is a task until staff choose who pays', async () => {
   const body = (await api(w.login(), 'GET', '/v1/desk/today?locationId=waunakee')).body as any;
   assert.equal(body.splitChoices, 1);
   assert.equal(body.splitShares, undefined);
+});
+
+test('back to one family bill shows every next charge before it is saved, and the sibling stays with who pays', async () => {
+  const kid = await splitKid(w, { name: 'Dev', cents: 20900, dueOn: plus(10), startOn: plus(-30), otherBills: 1 });
+  const max = await w.kid({ name: 'Max', family: kid.family, cents: 15000, dueOn: plus(10), card: false });
+  await agreeWhole(w, kid, kid.pat, max);
+  const page = await desk();
+  await page.open(kid.member);
+  assert.match(flat(section(page.html())), /Bills that are not split Pat Sample is set to pay it\. It is charged only after Pat agrees to all of it\. ✓ Max's .* bill is not split\. Pat Sample pays all \$150\.00\. It will be charged to Visa ending/);
+  await page.tap('sp-end', { 'data-member': kid.member, 'data-id': kid.split });
+  await page.tap('sp-yes');
+  assert.match(page.text(), /Not billed until you choose who pays/);
+  await page.tap('sp-choose', { 'data-member': kid.member, 'data-id': kid.split });
+  await page.tap('sp-one', { 'data-value': kid.lee.id });
+  page.fields['sp-card'] = (await w.one('select payment_profile_id::text as id from payer_payment_methods where guardian_id = $1', [kid.lee.id])).id;
+  await page.tap('sp-tick', {}, true);
+  await page.tap('sp-yes');
+  assert.equal(page.posts('/choose').filter(row => row.path.endsWith('/choose')).length, 0, 'only looked at so far');
+  assert.match(page.text(), /What happens next.*Dev's .*Lee Sample pays all \$209\.00.*Max's .*Pat Sample pays all \$150\.00/);
+  await page.tap('sp-yes');
+  const [saved] = page.posts('/choose').filter(row => row.path.endsWith('/choose'));
+  assert.ok(saved.body.previewKey);
+  assert.match(page.text(), /Saved\. One person pays the whole bill/);
+  assert.doesNotMatch(page.text(), /Not billed until you choose who pays/);
+});
+
+test('money that may already be for a share is asked about, and Charge waits for the answer', async () => {
+  const kid = await halfPaid();
+  const card = await w.deskPaid(kid.family, plus(-1), 10450, { memberId: kid.member, payerGuardianId: kid.lee.id });
+  const page = await desk('#failed-payments');
+  assert.match(page.text(), /Lee Sample paid \$104\.50 .*Is it for this bill\? Yes\. Put it on this bill/);
+  assert.doesNotMatch(page.text(), /Charge \$104\.50 now/);
+  const id = attr(page.html(), 'su-place', 'data-id');
+  assert.match(page.text(), /It is not for this bill\. Charge \$104\.50/);
+  await page.tap('su-charge', { 'data-id': id });
+  await page.tap('su-go');
+  assert.match(page.text(), /Tick the box first, or go back/);
+  assert.equal(page.posts('/charge').length, 0);
+  await page.tap('su-close');
+  await page.tap('su-place', { 'data-id': id, 'data-nth': '0' });
+  assert.deepEqual(page.posts('place-payment').map(row => row.body), [{ paymentRef: card.paymentRef, shareId: id }]);
+  assert.doesNotMatch(page.text(), /Lee Sample owes/);
+});
+
+test('two emails on one record are both shown, and an address on two records can be moved', async () => {
+  const { kid, pat } = await fresh();
+  await w.pool.query(`update guardians set secondary_email = 'pat.work@example.test', email_2 = 'lee.home@example.test' where id = $1`, [pat]);
+  const page = await desk();
+  await page.open(kid.member);
+  await page.tap('sp-setup', { 'data-member': kid.member });
+  await page.tap('sp-person', { 'data-from': pat });
+  assert.match(page.text(), /Which email is theirs\? pat\.work@example\.test lee\.home@example\.test The other one stays with Pat/);
+  Object.assign(page.fields, { 'sp-new-first': 'Lee', 'sp-new-last': '' });
+  await page.tap('sp-person-save');
+  assert.match(page.text(), /Choose which email is theirs/);
+  await page.tap('sp-which', { 'data-value': 'lee.home@example.test' });
+  await page.tap('sp-person-save');
+  assert.match(page.text(), /Type the first and last name/);
+  assert.equal(page.posts('/payer').length, 0);
+  page.fields['sp-new-last'] = 'Oak';
+  await page.tap('sp-person-save');
+  assert.equal(page.posts('/payer')[0].body.email, 'lee.home@example.test');
+  const lee = (await w.one(`select id::text as id from guardians where email = 'lee.home@example.test'`)).id as string;
+  // The first parent's record has the address again.
+  await w.pool.query(`update guardians set email_2 = 'lee.home@example.test' where id = $1`, [pat]);
+  Object.assign(page.fields, { 'sp-payer1': pat, 'sp-payer2': lee });
+  await page.tap('sp-to-how');
+  await page.tap('sp-to-preview');
+  assert.match(page.text(), /lee\.home@example\.test is also on Pat’s record.*Take it off Pat\. It is Lee’s\./);
+  await page.tap('sp-move');
+  assert.match(page.text(), /This is what happens to the very next bill/);
+  assert.equal((await w.one('select email_2 from guardians where id = $1', [pat])).email_2, null);
 });
 
 test('Today counts an unpaid share once, and says it is a share', async () => {

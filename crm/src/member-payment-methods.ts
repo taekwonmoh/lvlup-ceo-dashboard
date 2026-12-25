@@ -83,7 +83,7 @@ async function loadPlaces(pool: SqlPool, actor: Actor, familyIds: string[]): Pro
       const scope = scopes.get(String(row.family_id))!;
       return {
         familyId: scope.familyId, schoolId: String(row.location_id), students: (row.students as string[]).map(String),
-        ...(scope.separate && scope.guardianId ? { payerId: scope.guardianId } : {}), closed: scope.separate && !scope.guardianId,
+        ...(scope.ownCards && scope.guardianId ? { payerId: scope.guardianId } : {}), closed: scope.separate && !scope.guardianId,
       };
     })
     .filter(place => order.includes(place.schoolId) && (!visible || visible.includes(place.schoolId)))

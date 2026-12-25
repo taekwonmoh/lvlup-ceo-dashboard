@@ -65,9 +65,12 @@
     var esc = ctx.esc;
     shown[share.id] = share;
     var acts = '';
+    // Somebody paid something that may be for this share, so nothing is charged until staff answer.
+    var wait = share.waiting;
     if (!can.readOnly && !share.checkKey) {
       acts = (can.recordByHand ? btn(ctx, 'su-record', 'Record a payment', share.id, true) : '') +
         (can.chargeAndWaive && share.chargeNow ? btn(ctx, 'su-charge', 'Charge ' + ctx.money(share.chargeNow.totalCents) + ' now', share.id) : '') +
+        (can.chargeAndWaive && wait && wait.ifNot ? btn(ctx, 'su-charge', 'It is not for this bill. Charge ' + ctx.money(wait.ifNot.totalCents), share.id) : '') +
         (share.canQueue ? btn(ctx, 'su-retry', 'Try again with the next run', share.id) : '') +
         (share.retryOn && share.mode === 'auto' && !share.needsStaff ? btn(ctx, 'su-stop', 'Stop trying the card', share.id) : '') +
         (can.chargeAndWaive ? btn(ctx, 'su-waive', 'Not owed', share.id) : '');
@@ -77,6 +80,9 @@
       '<div class="meta">' + esc([share.memberNames, share.planName, 'bill of ' + day(share.dueOn) + ', ' + ctx.money(share.billCents), where === 'profile' ? '' : schoolName(ctx, share.locationId)].filter(Boolean).join(' · ')) + '</div>' +
       '<p>' + esc(whoPaid(ctx, share)) + '</p>' + (share.reasonText ? '<p class="meta">' + esc(share.reasonText + (share.retryOn && share.mode === 'auto' ? ' It is tried again on ' + day(share.retryOn) + '.' : '')) + '</p>' : '') +
       (share.checkKey ? '<p class="note">Invoice ' + esc(share.invoiceNumber) + '. Somebody has to answer this under Charges to check. Do not take this payment again before that.</p>' : '') +
+      (wait ? '<div class="note sp-new">' + wait.payments.map(function (row, index) {
+        return '<p>' + esc(row.text) + '</p>' + (can.readOnly || !can.recordByHand ? '' : btn(ctx, 'su-place', 'Yes. Put it on this bill', share.id).replace('data-act=', 'data-nth="' + index + '" data-act='));
+      }).join('') + '</div>' : '') +
       (share.note ? '<p class="meta">' + esc(share.note) + '</p>' : '') + (acts ? '<div class="sp-acts">' + acts + '</div>' : '') + '</div>';
   }
 
@@ -120,6 +126,7 @@
     var share = ask.share;
     var name = first(share.payerName);
     var off = busy ? ' disabled' : '';
+    var offer = share.chargeNow || (share.waiting && share.waiting.ifNot);
     var title = { record: 'Record a payment', charge: 'Charge this share now?', waive: 'Not owed?', stop: 'Stop trying the card?' }[ask.kind];
     var body = '';
     var go = '';
@@ -135,9 +142,9 @@
         '<p class="meta">This records money you already have. It charges nobody, and it counts only for ' + esc(name) + '’s share.</p>';
       go = 'Record it';
     } else if (ask.kind === 'charge') {
-      body = '<p><strong>Charge ' + esc(ctx.money(share.chargeNow.totalCents)) + ' to ' + esc(name) + '’s ' + esc(share.chargeNow.methodLabel) + '?</strong></p>' +
-        (share.chargeNow.feeCents ? '<p class="meta">' + esc(ctx.money(share.chargeNow.tuitionCents) + ' + ' + ctx.money(share.chargeNow.feeCents) + ' card fee') + '</p>' : '') + '<p class="meta">A real card is charged as soon as you press the button.</p>';
-      go = 'Charge ' + ctx.money(share.chargeNow.totalCents);
+      body = (share.waiting ? share.waiting.payments.map(function (row) { return '<p class="note">' + esc(row.text) + '</p>'; }).join('') + '<label class="sp-choice"><input type="checkbox" data-act="su-not"' + (ask.notFor ? ' checked' : '') + off + '><span>' + (share.waiting.payments.length === 1 ? 'That payment is not for this bill' : 'None of these payments are for this bill') + '</span></label>' : '') + '<p><strong>Charge ' + esc(ctx.money(offer.totalCents)) + ' to ' + esc(name) + '’s ' + esc(offer.methodLabel) + '?</strong></p>' +
+        (offer.feeCents ? '<p class="meta">' + esc(ctx.money(offer.tuitionCents) + ' + ' + ctx.money(offer.feeCents) + ' card fee') + '</p>' : '') + '<p class="meta">A real card is charged as soon as you press the button.</p>';
+      go = 'Charge ' + ctx.money(offer.totalCents);
     } else if (ask.kind === 'waive') {
       body = '<p>Nobody will be asked for ' + esc(ctx.money(share.leftCents)) + '. The other payer does not owe it either. The next bill does not change.</p><label>Why? Only staff see this.<input id="su-note" maxlength="300" autocomplete="off" value="' + esc(typed('su-note', ask.note)) + '"' + off + '></label>';
       go = 'Not owed';
@@ -187,6 +194,19 @@
     });
   }
 
+  /** The payment they already made goes on this share. Nothing is charged. */
+  function place(ctx, share, payment) {
+    busy = true;
+    ctx.render();
+    ctx.api('/v1/billing/splits/place-payment', { method: 'POST', body: { paymentRef: payment.ref, shareId: share.id } }).then(function (res) {
+      busy = false;
+      var ok = !!(res && res.ok);
+      ctx.toast(ok ? 'ok' : 'bad', ok ? 'The payment is on ' + first(share.payerName) + '’s share. Nothing was charged.' : messageOf(res, 'No answer came back. Look at this bill again.'));
+      changed(ctx, share);
+      ctx.render();
+    });
+  }
+
   function go(ctx) {
     var mine = ask;
     var share = mine.share;
@@ -207,7 +227,10 @@
       });
     }
     if (mine.kind === 'charge') {
-      return send(ctx, share, 'charge', { expectedCents: share.chargeNow.totalCents }, function (body) { mine.done = body.message; changed(ctx, share); });
+      if (share.waiting && !mine.notFor) return say('Tick the box first, or go back and put the payment on this bill.');
+      var asks = { expectedCents: (share.chargeNow || share.waiting.ifNot).totalCents };
+      if (share.waiting) asks.notFor = share.waiting.payments.map(function (row) { return row.ref; });
+      return send(ctx, share, 'charge', asks, function (body) { mine.done = body.message; changed(ctx, share); });
     }
     if (mine.kind === 'waive' && !mine.note.trim()) return say('Say why.');
     return send(ctx, share, mine.kind, mine.kind === 'waive' ? { note: mine.note.trim() } : {}, function () {
@@ -226,6 +249,8 @@
     if (act === 'su-reload') reload();
     else if (act === 'su-close') ask = null;
     else if (act === 'su-how' && ask) ask.how = el.getAttribute('data-value') === 'check' ? 'check' : 'cash';
+    else if (act === 'su-not' && ask) ask.notFor = !ask.notFor;
+    else if (act === 'su-place' && share && share.waiting) { place(ctx, share, share.waiting.payments[Number(el.getAttribute('data-nth')) || 0]); return true; }
     else if (act === 'su-go' && ask) { go(ctx); return true; }
     else if (act === 'su-retry' && share) { ask = null; send(ctx, share, 'retry', {}, function (body) { changed(ctx, share); ctx.toast(body.billingEnabled ? 'ok' : 'bad', body.message); }); return true; }
     else if (share && ['record', 'charge', 'waive', 'stop'].indexOf(kind) >= 0) {

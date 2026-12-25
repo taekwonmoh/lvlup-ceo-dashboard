@@ -4,7 +4,7 @@ import test, { after, before } from 'node:test';
 import { planBillingRun } from '../src/billing-plan.ts';
 import { makeWorld, type Kid, type World } from './billing-world.ts';
 import { ordinaryFamilies } from './no-split-families.ts';
-import { payerCard, sharesOf, splitKid, type SplitKid } from './split-world.ts';
+import { agreeWhole, payerCard, sharesOf, splitKid, type SplitKid } from './split-world.ts';
 
 let w: World;
 before(async () => { w = await makeWorld('crm_split_plan_test'); });
@@ -141,14 +141,22 @@ test('an ended split, or a payer who left, is not billed to anybody', async () =
 
 test('a bill that is not split never uses a payer\'s own card, unless staff said that payer pays it', async () => {
   await w.reset();
-  for (const [otherBills, action] of [[undefined, 'no_method'], [1, 'charge'], [2, 'no_method']] as const) {
+  for (const [otherBills, reason] of [[undefined, 'other_bills_payer'], [1, 'other_bills_not_agreed'], [2, 'other_bills_not_agreed']] as const) {
     const kid = await splitKid(w, { noCard: [1], otherBills });
     const sibling = await w.kid({ family: kid.family, card: false, name: 'Max' });
     // Pat's older card still belongs to the family.
     await w.card(kid.family, 'waunakee', `8400000${otherBills || 0}`);
     const card = (await w.one(`select id from payment_profiles where family_id = $1`, [kid.family])).id;
     await w.pool.query(`insert into payer_payment_methods (payment_profile_id, family_id, guardian_id, assigned_by) values ($1, $2, $3, 'staff@example.test')`, [card, kid.family, kid.pat.id]);
-    assert.equal((await lineOf(sibling, '2027-01-01'))[0].action, action, String(otherBills));
+    assert.deepEqual((await lineOf(sibling, '2027-01-01')).map(line => [line.action, line.reason, line.moveTo]), [['decide', reason, null]], String(otherBills));
+    if (!otherBills) continue;
+    // With a yes to all of it, and only on that payer's own card.
+    const payer = otherBills === 1 ? kid.pat : kid.lee;
+    await agreeWhole(w, kid, payer, sibling);
+    const [line] = await lineOf(sibling, '2027-01-01');
+    if (otherBills === 1) { assert.equal(line.reason, 'other_bills_not_agreed', 'staff gave Pat this card after Pat agreed'); await w.pool.query(`update payer_payment_methods set assigned_by = 'payer' where payment_profile_id = $1`, [card]); }
+    const [ready] = await lineOf(sibling, '2027-01-01');
+    assert.deepEqual([ready.action, ready.method?.paymentProfileId, ready.payer?.guardianId], ['charge', otherBills === 1 ? '84000001' : kid.lee.profile, payer.id]);
   }
 });
 

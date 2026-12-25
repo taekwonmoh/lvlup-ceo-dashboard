@@ -78,16 +78,31 @@
       '<p class="ss-quiet">Nothing is charged today. Your numbers go straight to our payment company, not to the school. Nobody else in your family can see what you add here.</p>';
   }
 
+  function lines(list) { return (list || []).map(function (text) { return '<p class="ss-note">' + esc(text) + '</p>'; }).join(''); }
+
+  /** What this parent pays, as cards. */
+  function sharesHtml() {
+    return (data.shares || []).map(function (share) {
+      return '<div class="ss-card"><strong>' + esc((share.whole ? 'All of ' : '') + names(share.students) + (share.whole ? '’s tuition' + (share.until ? ' before ' + day(share.until) : '') : '')) + '</strong><p class="ss-price">' + esc(money(share.yourShareCents)) + ' <span>' + esc(share.every) + '</span></p>' +
+        (share.changes || []).map(function (row) { return '<p class="ss-quiet">From ' + esc(day(row.on)) + ': ' + esc(money(row.yourShareCents)) + '</p>'; }).join('') + '</div>';
+    }).join('');
+  }
+  function firstChargeHtml() { return '<p>' + (data.firstChargeOn ? 'Your first charge is on ' + esc(day(data.firstChargeOn)) + '.' : 'The school will confirm your first charge date.') + '</p>'; }
+
+  /** "You are all set" only when nothing is left to do. */
+  function doneHtml() {
+    var owes = (data.unpaid || []).length > 0;
+    return '<h1>' + (owes ? 'Your payment method is saved' : 'You are all set') + '</h1>' + ((data.shares || []).length ? '' : '<p>' + esc(data.message) + '</p>') + lines(data.unpaid) +
+      ((data.shares || []).length ? '<h2>What happens next</h2>' + sharesHtml() + firstChargeHtml() : '') +
+      (data.methodLabel ? '<p>Charged to: ' + esc(data.methodLabel) + '</p>' : '') + '<p class="ss-quiet">Nothing was charged today.</p>';
+  }
+
   function draw() {
     var inner;
     if (!data) inner = message ? '<h1>This did not open</h1><p>' + esc(message) + '</p><button type="button" id="ss-again" class="ss-btn">Try again</button>' : '<p class="ss-quiet" role="status">Opening your link.</p>';
-    else if (data.state !== 'open') inner = '<h1>' + (data.state === 'done' ? 'You are all set' : 'This link has ended') + '</h1><p>' + esc(data.message) + '</p>' +
-      (data.state === 'done' ? '<p class="ss-quiet">Nothing was charged today.</p>' : '');
+    else if (data.state !== 'open') inner = data.state === 'done' ? doneHtml() : '<h1>This link has ended</h1><p>' + esc(data.message) + '</p>';
     else {
-      inner = '<h1>Your share of tuition</h1><p>' + esc(data.school) + '</p>' + data.shares.map(function (share) {
-        return '<div class="ss-card"><strong>' + esc(names(share.students)) + '</strong><p class="ss-price">' + esc(money(share.yourShareCents)) + ' <span>' + esc(share.every) + '</span></p>' +
-          share.changes.map(function (row) { return '<p class="ss-quiet">From ' + esc(day(row.on)) + ': ' + esc(money(row.yourShareCents)) + '</p>'; }).join('') + '</div>';
-      }).join('') + '<p>' + (data.firstChargeOn ? 'Your first charge is on ' + esc(day(data.firstChargeOn)) + '.' : 'The school will confirm your first charge date.') + '</p>' +
+      inner = '<h1>Your share of tuition</h1><p>' + esc(data.school) + '</p>' + lines(data.unpaid) + sharesHtml() + firstChargeHtml() +
         (data.canSave && data.accept ? formHtml() : '<p class="ss-note">' + esc(data.message) + '</p>') + '<p class="ss-quiet">This link is only for you. It works until ' + esc(day(data.expiresOn)) + '.</p>';
     }
     box.innerHTML = '<main class="ss-wrap">' + inner + '</main>';

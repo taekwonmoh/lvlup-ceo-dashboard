@@ -143,8 +143,8 @@ async function openShares(pool: SqlPool, familyIds: string[], purse: Purse): Pro
     `select x.id::text as id, i.bill_date::text as due_on, x.amount_cents - x.paid_cents as cents, x.status, i.location_id
        from recurring_billing_shares x join recurring_billing_items i on i.id = x.item_id join memberships ms on ms.id = i.membership_id
       where i.status = 'split' and x.status not in ('paid', 'waived') and ms.family_id = any($1::uuid[])
-        and (x.guardian_id = any($3::uuid[]) or ms.family_id = any($2::uuid[])) order by i.bill_date`,
-    [familyIds, purse.shared, purse.mine],
+        and x.guardian_id = any($2::uuid[]) order by i.bill_date`,
+    [familyIds, purse.mine],
   )).rows.map(row => ({ id: String(row.id), dueOn: String(row.due_on), cents: num(row.cents), status: String(row.status), locationId: String(row.location_id) }));
 }
 
@@ -307,11 +307,12 @@ type FamilyCard = MaskedCardOnFile & ChargeProfile;
 async function familyCards(pool: SqlPool, input: MemberBillingActor): Promise<FamilyCard[]> {
   const purse = input.purse ?? await purseOf(pool, input.actor!, memberFamilyScope(input.actor));
   const familyIds = purse.shared;
-  const own = !purse.separate.length ? [] : (await pool.query(
+  const payers = [...purse.scopes.values()].filter(scope => scope.ownCards);
+  const own = !payers.length ? [] : (await pool.query(
     `select pp.location_id, pp.customer_profile_id, pp.payment_profile_id, pp.method_type, pp.brand, pp.exp_month, pp.exp_year, o.is_default, pp.link_status
        from payer_payment_methods o join payment_profiles pp on pp.id = o.payment_profile_id
       where o.family_id = any($1::uuid[]) and o.guardian_id = any($2::uuid[]) and pp.link_status = 'confirmed' order by o.is_default desc, pp.created_at desc, pp.id`,
-    [purse.separate.map(scope => scope.familyId), purse.mine],
+    [payers.map(scope => scope.familyId), purse.mine],
   )).rows.map((row): FamilyCard => {
     const type: 'card' | 'bank' | null = row.method_type === 'card' || row.method_type === 'bank' ? row.method_type : null;
     return {
@@ -332,8 +333,9 @@ async function familyCards(pool: SqlPool, input: MemberBillingActor): Promise<Fa
               and ppl.family_id = any($1::uuid[])
               and ppl.merchant_location_id = pp.location_id
          ))
+        and not exists (select 1 from payer_payment_methods o where o.payment_profile_id = pp.id and o.family_id = any($2::uuid[]))
       order by pp.created_at desc, pp.id`,
-    [familyIds],
+    [familyIds, payers.map(scope => scope.familyId)],
   )).rows;
   const marks = rows.map(row => ({
     row, confirmed: row.link_status === 'confirmed', isDefault: row.is_default === true, shared: row.shared === true, linkDefault: row.link_default === true,

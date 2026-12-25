@@ -15,7 +15,7 @@
     ['firstName', 'First name', 'text', 'lead'], ['lastName', 'Last name', 'text', 'lead'],
     ['relationship', 'Relationship', 'text'],
     ['phone', 'Mobile phone', 'tel'], ['phone2', 'Second phone', 'tel'],
-    ['email', 'Email', 'email', 'lead'], ['secondaryEmail', 'Second email', 'email', 'lead'],
+    ['email', 'Email', 'email', 'lead'], ['secondaryEmail', 'Second email', 'email', 'lead'], ['email2', 'Other email', 'email', 'lead'],
   ];
   var GENDERS = [['', 'Not on file'], ['female', 'Female'], ['male', 'Male'], ['nonbinary', 'Nonbinary'], ['unspecified', 'Prefer not to say']];
 
@@ -34,7 +34,7 @@
 
   function parentValues(g) {
     var show = root.CrmMemberInfo.address;
-    return { firstName: g.firstName, lastName: g.lastName, relationship: g.relationship, phone: show(g.phone), phone2: show(g.phone2), email: g.email, secondaryEmail: g.secondaryEmail };
+    return { firstName: g.firstName, lastName: g.lastName, relationship: g.relationship, phone: show(g.phone), phone2: show(g.phone2), email: g.email, secondaryEmail: g.secondaryEmail, email2: g.email2 };
   }
 
   function open(ui, id, kind, parentId, was) {

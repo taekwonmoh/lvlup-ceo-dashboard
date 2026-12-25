@@ -62,6 +62,7 @@
     if (!found) body.splits.unshift(split);
   }
 
+  var ASK_LEAD = 'Copy the link and give it to them, or ask a lead to add the email.';
   var STATE = {
     by_hand: ['', 'Pays by hand'], nothing_to_pay: ['', 'Nothing to pay'], needs_method: ['bad', 'Waiting for a card or bank account'],
     needs_agreement: ['bad', 'Has not agreed yet'], needs_date: ['bad', 'Waiting for the first charge date'], ready: ['ok', 'Ready'],
@@ -79,7 +80,7 @@
     if (!payer.email) return 'No email on file.';
     if (!row) return 'Not emailed.';
     if (!row.sent) return 'Could not send on ' + day(row.on) + '. ' + (row.why || '');
-    return 'Emailed on ' + day(row.on) + (row.to && row.to !== payer.email ? ' at the old address, ' + row.to : '') + '.' + (row.used ? '' : row.opened ? ' They opened the link.' : '');
+    return 'Emailed on ' + day(row.on) + (row.oldAddress ? ' at the old address, ' + row.to + '. That link has ended. Email them again' : '') + '.' + (row.used || row.oldAddress ? '' : row.opened ? ' They opened the link.' : '');
   }
 
   /** What is done and what is still open, in the order it happens. */
@@ -108,6 +109,7 @@
     var on = { member: body.student.id, id: split.id, slot: payer.slot };
     var state = STATE[payer.state] || ['', payer.state];
     var acts = [];
+    var charge = '';
     if (!can.readOnly && !split.endsOn && payer.inFamily) {
       if (payer.state === 'needs_agreement' && payer.agreeText) acts.push(btn(ctx, 'sp-agreed', 'They agreed in person', on));
       if (payer.state === 'needs_date' && payer.nextOn) acts.push(btn(ctx, 'sp-date', 'Told them the first date', on));
@@ -117,13 +119,14 @@
         if (payer.agreed) acts.push(btn(ctx, 'sp-unagree', 'Stop charging this payer', on));
       }
     }
+    if (payer.nextCharge && !split.endsOn) charge = payer.nextCharge.checking ? 'A payment ' + first(payer.name) + ' made has to be looked at first, so no charge date is set. See Shares not paid yet, or Billing run.' : payer.nextCharge.on ? 'Next charge: ' + day(payer.nextCharge.on) + '.' : '';
     var lines = payer.shares.filter(function (row) { return row.shareCents > 0; }).map(function (row) {
-      return (payer.shares.length > 1 ? listed(row.students) + ': ' : '') + ctx.money(row.shareCents) + ' ' + row.every + (row.changes || []).map(function (next) { return ', then ' + ctx.money(next.shareCents) + ' from ' + day(next.on); }).join('');
+      return (row.whole ? 'All of ' + listed(row.students) + '’s tuition' + (row.until ? ' before ' + day(row.until) : '') + ': ' : payer.shares.length > 1 ? listed(row.students) + ': ' : '') + ctx.money(row.shareCents) + ' ' + row.every + (row.changes || []).map(function (next) { return ', then ' + ctx.money(next.shareCents) + ' from ' + day(next.on); }).join('');
     });
     return '<div class="sp-payer"><div class="split"><strong>' + esc(payer.name) + '</strong><span class="badge ' + state[0] + '">' + esc(state[1]) + '</span></div>' +
       '<p>' + esc([shareWords(ctx, split, payer)].concat(lines).join(' · ')) + '</p>' +
       (payer.inFamily ? '' : '<p class="note">' + esc(first(payer.name)) + ' is not on this family any more, so nothing is billed. Change or end the split.</p>') +
-      '<p class="meta">' + esc(payer.email || 'No email on file' + (can.changeEmails ? '' : '. An owner or a school lead can add one.')) + '</p>' + stepsHtml(ctx, payer) +
+      '<p class="meta">' + esc(payer.email || 'No email on file' + (can.changeEmails ? '' : '. ' + ASK_LEAD)) + '</p>' + stepsHtml(ctx, payer) + (charge ? '<p class="meta">' + esc(charge) + '</p>' : '') +
       (acts.length ? '<div class="sp-acts">' + acts.join('') + '</div>' + (acts.join('').indexOf('sp-link') >= 0 ? linkNote(ctx, payer) : '') : '') + '</div>';
   }
 
@@ -180,6 +183,25 @@
     return shown.filter(function (text, index) { return shown.indexOf(text) === index; }).map(function (text) { return '<p class="note">' + ctx.esc(text) + '</p>'; }).join('');
   }
 
+  function wholeRows(ctx, bills) {
+    return '<ul class="sp-steps">' + bills.map(function (bill) {
+      return '<li class="' + (bill.chargeOn ? 'done' : 'open') + '"><span class="sp-mark" aria-hidden="true">' + (bill.chargeOn ? '✓' : '○') + '</span><span>' + ctx.esc(bill.text) + '</span></li>';
+    }).join('') + '</ul>';
+  }
+
+  /** Bills of this family that nobody splits: who pays each one, and whether it will be charged. */
+  function wholeHtml(ctx, body) {
+    var other = body.otherBills;
+    if (!other || !other.bills.length) return '';
+    var on = { member: body.student.id, id: other.splitId };
+    var acts = body.can.readOnly ? '' : other.payers.filter(function (payer) { return payer.guardianId !== other.guardianId; }).map(function (payer) {
+      return btn(ctx, 'sp-whole', first(payer.name) + ' pays these', { member: on.member, id: on.id, person: payer.guardianId });
+    }).join('') + (other.agree ? btn(ctx, 'sp-yeswhole', 'They agreed in person', on, true) : '');
+    var who = other.payers.filter(function (payer) { return payer.guardianId === other.guardianId; })[0];
+    return '<div class="card sp-card"><strong>Bills that are not split</strong><p class="meta">' + ctx.esc(who ? who.name + ' is set to pay ' + (other.bills.length === 1 ? 'it' : 'them') + '. It is charged only after ' + first(who.name) + ' agrees to all of it.' : 'Nobody has been chosen to pay these.') + '</p>' +
+      wholeRows(ctx, other.bills) + (acts ? '<div class="sp-acts">' + acts + '</div>' : '') + '</div>';
+  }
+
   function html(ctx, memberId) {
     var got = pages[memberId];
     if (!got || got.state === 'hidden') return '';
@@ -190,10 +212,10 @@
     if (!body.splits.length) {
       if (!unpaid && !body.tuition.length) return '';
       return '<section class="sp-section">' + head + '<div class="card"><p>Two people can each pay part of the tuition, from their own card or bank account.</p>' +
-        (body.can.readOnly || !body.tuition.length ? '' : btn(ctx, 'sp-setup', 'Set up split payments', { member: memberId })) + '</div>' + unpaid + '</section>';
+        (body.can.readOnly || !body.tuition.length ? '' : btn(ctx, 'sp-setup', 'Set up split payments', { member: memberId })) + '</div>' + wholeHtml(ctx, body) + unpaid + '</section>';
     }
     var covered = body.splits.some(function (row) { return row.allStudents || row.memberId === body.student.id; });
-    return '<section class="sp-section">' + head + notesHtml(ctx, body) + body.splits.map(function (split) { return splitHtml(ctx, body, split); }).join('') + ownersHtml(ctx, body) + unpaid +
+    return '<section class="sp-section">' + head + notesHtml(ctx, body) + body.splits.map(function (split) { return splitHtml(ctx, body, split); }).join('') + wholeHtml(ctx, body) + ownersHtml(ctx, body) + unpaid +
       (covered || body.can.readOnly ? '' : btn(ctx, 'sp-setup', 'Split ' + first(body.student.name) + '’s tuition too', { member: memberId })) + '</section>';
   }
 
@@ -217,7 +239,7 @@
     d.other = typed('sp-other', d.other);
     var body = bodyOf(sheet.memberId);
     if (body) body.methods.forEach(function (row) { d.owners[row.id] = typed('sp-own-' + row.id, d.owners[row.id] || ''); });
-    if (sheet.person) ['first', 'last', 'email', 'phone'].forEach(function (name) { sheet.person[name] = typed('sp-new-' + name, sheet.person[name]); });
+    if (sheet.person && sheet.person.first != null) ['first', 'last', 'email', 'phone'].forEach(function (name) { sheet.person[name] = typed('sp-new-' + name, sheet.person[name]); });
   }
 
   function draftFrom(body, split) {
@@ -251,15 +273,17 @@
     var esc = ctx.esc;
     var kids = body.students.filter(function (row) { return row.active; });
     var second = body.people.filter(function (row) { return row.secondContact; })[0];
-    var form = sheet.person ? '<div class="sp-new"><strong>' + esc(sheet.person.from ? 'Who is ' + (second.secondContact.email || second.secondContact.phone) + '?' : 'Add a person') + '</strong>' +
+    var two = second ? second.secondContact.emails || [] : [];
+    var form = sheet.person ? '<div class="sp-new"><strong>' + esc(sheet.person.from ? 'Who is ' + (two.length > 1 ? 'the second payer' : second.secondContact.email || second.secondContact.phone) + '?' : 'Add a person') + '</strong>' +
+        (sheet.person.from && two.length > 1 ? '<fieldset><legend>Which email is theirs?</legend>' + two.map(function (email) { return radio(ctx, 'sp-which', email, sheet.person.which === email, email); }).join('') + '<p class="meta">The other one stays with ' + esc(first(second.name)) + '.</p></fieldset>' : '') +
         '<div class="sp-pair"><label>First name<input id="sp-new-first" autocomplete="off" maxlength="80" value="' + esc(typed('sp-new-first', sheet.person.first)) + '"></label>' +
         '<label>Last name<input id="sp-new-last" autocomplete="off" maxlength="80" value="' + esc(typed('sp-new-last', sheet.person.last)) + '"></label></div>' +
-        (sheet.person.from ? '<p class="meta">' + esc(first(second.name)) + ' is no longer reached there. This person gets their own place on the family.</p>'
-          : (body.can.changeEmails ? '<label>Their own email<input id="sp-new-email" type="email" autocomplete="off" value="' + esc(typed('sp-new-email', sheet.person.email)) + '"></label>' : '<p class="meta">An owner or a school lead adds the email.</p>') +
+        (sheet.person.from ? '<p class="meta">' + esc(first(second.name)) + (two.length > 1 ? ' is no longer reached at the one you choose.' : ' is no longer reached there.') + ' This person gets their own place on the family.</p>'
+          : (body.can.changeEmails ? '<label>Their own email<input id="sp-new-email" type="email" autocomplete="off" value="' + esc(typed('sp-new-email', sheet.person.email)) + '"></label>' : '<p class="meta">A lead adds the email. You can also copy the link and give it to them.</p>') +
             '<label>Phone<input id="sp-new-phone" type="tel" autocomplete="off" value="' + esc(typed('sp-new-phone', sheet.person.phone)) + '"></label>') +
         '<p class="meta">This saves the person on the family now. It does not change who can pick up a student.</p>' + alertHtml(ctx, sheet.person.message) +
         '<div class="sp-acts">' + btn(ctx, 'sp-person-save', busy ? 'Saving…' : 'Save this person', null, true) + btn(ctx, 'sp-person-close', 'Back') + '</div></div>'
-      : '<div class="sp-acts">' + (second ? btn(ctx, 'sp-person', 'Use ' + (second.secondContact.email || second.secondContact.phone) + ' as the second payer', { from: second.id }) : '') + btn(ctx, 'sp-person', 'Add a person') + '</div>';
+      : '<div class="sp-acts">' + (second ? btn(ctx, 'sp-person', two.length > 1 ? 'Use ' + first(second.name) + '’s other email as the second payer' : 'Use ' + (second.secondContact.email || second.secondContact.phone) + ' as the second payer', { from: second.id }) : '') + btn(ctx, 'sp-person', 'Add a person') + '</div>';
     return (kids.length > 1 ? '<fieldset><legend>Whose tuition?</legend>' + radio(ctx, 'sp-all', '0', !d.all, 'Just ' + body.student.name) + radio(ctx, 'sp-all', '1', d.all, 'All students: ' + listed(kids.map(function (row) { return row.name; }))) + '</fieldset>' : '<p>' + esc(body.student.name) + '</p>') +
       '<label>First payer' + people(ctx, 'sp-payer1', typed('sp-payer1', d.payer1), body) + '</label><label>Second payer' + people(ctx, 'sp-payer2', sheet.pick || typed('sp-payer2', d.payer2), body) + '</label>' + form;
   }
@@ -305,6 +329,7 @@
           return '<li class="' + (share.charged ? 'done' : 'open') + '"><span class="sp-mark" aria-hidden="true">' + (share.charged ? '✓' : '○') + '</span><span>' + esc(share.text + (share.charged && share.feeCents ? ' With the fee of ' + ctx.money(share.feeCents) + ' that is ' + ctx.money(share.totalCents) + '.' : '')) + '</span></li>';
         }).join('') + '</ul></div>';
     }).join('') + (seen.bills.length ? '' : '<p class="note">There is no next bill yet. The split starts with the first one.</p>') +
+      (seen.otherBills && seen.otherBills.length ? '<div class="card sp-card"><strong>Bills that are not split</strong>' + wholeRows(ctx, seen.otherBills) + '</div>' : '') +
       seen.notes.map(function (text) { return '<p class="note">' + esc(text) + '</p>'; }).join('') +
       (sheet.draft.replacesId ? '<p class="note">Bills already open keep their old shares. A payer whose amount changes has to agree again.</p>' : '') +
       '<p class="meta">Saving charges nothing and emails nobody. The next step has the two emails.</p>';
@@ -320,12 +345,12 @@
     var none = !email.canSend && (email.to || payer.byHand || payer.state === 'nothing_to_pay');
     return '<div class="card sp-card"><div class="split"><strong>' + esc(email.name) + '</strong><span class="meta">' + esc(email.to || 'No email on file') + '</span></div>' +
       (none ? '<p class="meta">' + esc(email.why) + '</p>'
-        : '<details class="sp-mail"' + (sheet.sentAny ? '' : ' open') + '><summary>' + esc(email.subject) + '</summary><div class="sp-text">' + esc(email.text) + '</div></details>') +
+        : '<details class="sp-mail"' + (sheet.sentAny ? '' : ' open') + '><summary>' + esc(email.subject) + '</summary><div class="sp-text">' + esc(email.text) + '</div><p class="meta">The link is also a button in the email.</p></details>') +
       (said ? '<p class="' + (said.sent ? 'sp-sent' : 'note') + '" role="status">' + esc(said.message) + '</p>' : '') +
       (editing ? '<label>' + esc(first(email.name)) + '’s own email<input id="sp-email" type="email" autocomplete="off" value="' + esc(typed('sp-email', editing.email)) + '"></label>' + alertHtml(ctx, editing.message) +
           '<div class="sp-acts">' + btn(ctx, 'sp-address-save', busy ? 'Saving…' : 'Save the email', null, true) + btn(ctx, 'sp-address-close', 'Cancel') + '</div>'
         : none ? '' : '<div class="sp-acts">' + (email.canSend ? btn(ctx, 'sp-send', (said && said.sent ? 'Send again to ' : 'Send only to ') + first(email.name), on) : '') + btn(ctx, 'sp-link', 'Copy link', { slot: email.slot, member: sheet.memberId, id: split.id }) +
-          (body.can.changeEmails ? btn(ctx, 'sp-address', email.to ? 'Change the email' : 'Add an email', { slot: email.slot, member: sheet.memberId, id: split.id }) : !email.to ? '<p class="meta">An owner or a school lead can add an email.</p>' : '') + '</div>' + (url ? '' : linkNote(ctx, payer))) +
+          (body.can.changeEmails ? btn(ctx, 'sp-address', email.to ? 'Change the email' : 'Add an email', { slot: email.slot, member: sheet.memberId, id: split.id }) : !email.to ? '<p class="meta">' + ASK_LEAD + '</p>' : '') + '</div>' + (url ? '' : linkNote(ctx, payer))) +
       (url ? '<label>Link for ' + esc(first(email.name)) + ' only, until ' + esc(day(url.expiresOn)) + '<input readonly id="sp-url-' + email.slot + '" value="' + esc(url.url) + '"></label><p class="meta">' + (url.copied ? 'Copied. ' : 'Copy it from the box. ') + 'Any earlier link for ' + esc(first(email.name)) + ' has stopped working.</p>' : '') + '</div>';
   }
 
@@ -342,13 +367,20 @@
   var TITLE = { who: 'Who pays?', how: 'How is it split?', preview: 'What happens next', emails: 'Email both payers' };
   var STEPS = ['who', 'how', 'preview', 'emails'];
 
+  /** The second payer's address is on the first parent's record too, so two people would read it. */
+  function moveHtml(ctx) {
+    var move = sheet.move;
+    return move ? '<div class="sp-new"><p class="note">' + ctx.esc(move.email + ' is also on ' + move.fromName + '’s record, so both would get the emails sent there.') + '</p><div class="sp-acts">' +
+      btn(ctx, 'sp-move', busy ? 'Moving…' : 'Take it off ' + first(move.fromName) + '. It is ' + first(move.toName) + '’s.', null, true) + '</div></div>' : '';
+  }
+
   function setupHtml(ctx, body) {
     var split = sheet.splitId && body.splits.filter(function (row) { return row.id === sheet.splitId; })[0];
     var inner = sheet.step === 'who' ? whoHtml(ctx, body) : sheet.step === 'how' ? howHtml(ctx, body) : sheet.step === 'preview' ? previewHtml(ctx, body) : emailsHtml(ctx, body, split);
     var next = sheet.step === 'who' ? btn(ctx, 'sp-to-how', 'Next', null, true) : sheet.step === 'how' ? btn(ctx, 'sp-to-preview', busy ? 'Checking…' : 'See what happens next', null, true)
       : sheet.step === 'preview' ? btn(ctx, 'sp-save', busy ? 'Saving…' : sheet.draft.replacesId ? 'Save the change' : 'Save the split', null, true) : '';
     var back = sheet.step === 'how' ? btn(ctx, 'sp-back', 'Back', { step: 'who' }) : sheet.step === 'preview' ? btn(ctx, 'sp-back', 'Back', { step: 'how' }) : '';
-    return (sheet.draft ? '<p class="meta">Step ' + (STEPS.indexOf(sheet.step) + 1) + ' of 4</p>' : '') + '<h2>' + TITLE[sheet.step] + '</h2>' + inner + alertHtml(ctx, sheet.message) +
+    return (sheet.draft ? '<p class="meta">Step ' + (STEPS.indexOf(sheet.step) + 1) + ' of 4</p>' : '') + '<h2>' + TITLE[sheet.step] + '</h2>' + inner + alertHtml(ctx, sheet.message) + moveHtml(ctx) +
       '<div class="sp-acts sp-foot">' + (sheet.person ? '' : next + back) + btn(ctx, 'sp-close', sheet.step === 'emails' ? 'Done' : 'Cancel', null, sheet.step === 'emails' && sheet.sentAny) + '</div>';
   }
 
@@ -356,18 +388,27 @@
 
   function dateField(id, label, value) { return '<label>' + label + '<input type="date" id="' + id + '" max="' + today() + '" value="' + typed(id, value) + '"' + (busy ? ' disabled' : '') + '></label>'; }
 
+  function footHtml(ctx, label) { return alertHtml(ctx, sheet.message) + '<div class="sp-acts sp-foot">' + btn(ctx, 'sp-yes', busy ? 'Saving…' : label, null, true) + btn(ctx, 'sp-close', 'Cancel') + '</div>'; }
+
+  function agreedHtml(ctx, name, text) {
+    var esc = ctx.esc;
+    return '<h2>' + esc(name) + ' agreed in person</h2><p>Read this to ' + esc(name) + ' first:</p><blockquote class="sp-text">' + esc(text) + '</blockquote>' +
+      '<label class="sp-choice"><input type="checkbox" data-act="sp-tick"' + (sheet.tick ? ' checked' : '') + '><span>' + esc(name + ' heard this and said yes') + '</span></label>' + dateField('sp-day', 'What day?', sheet.day) +
+      '<p class="meta">Your name is saved with it.</p>' + footHtml(ctx, 'Save');
+  }
+
   function questionHtml(ctx, body) {
     var esc = ctx.esc;
     var split = body.splits.filter(function (row) { return row.id === sheet.splitId; })[0];
+    if (sheet.kind === 'yeswhole' && body.otherBills && body.otherBills.agree) {
+      var asked = body.otherBills.payers.filter(function (row) { return row.guardianId === body.otherBills.guardianId; })[0];
+      return agreedHtml(ctx, first(asked && asked.name), body.otherBills.agree.text);
+    }
     if (!split) return '<p>This split changed. Close this and look again.</p><div class="sp-acts">' + btn(ctx, 'sp-close', 'Close') + '</div>';
     var payer = split.payers.filter(function (row) { return row.slot === sheet.slot; })[0];
     var name = payer ? first(payer.name) : '';
-    var foot = function (label) { return alertHtml(ctx, sheet.message) + '<div class="sp-acts sp-foot">' + btn(ctx, 'sp-yes', busy ? 'Saving…' : label, null, true) + btn(ctx, 'sp-close', 'Cancel') + '</div>'; };
-    if (sheet.kind === 'agreed') {
-      return '<h2>' + esc(name) + ' agreed in person</h2><p>Read this to ' + esc(name) + ' first:</p><blockquote class="sp-text">' + esc(payer.agreeText) + '</blockquote>' +
-        '<label class="sp-choice"><input type="checkbox" data-act="sp-tick"' + (sheet.tick ? ' checked' : '') + '><span>' + esc(name + ' heard this and said yes') + '</span></label>' + dateField('sp-day', 'What day?', sheet.day) +
-        '<p class="meta">Your name is saved with it.</p>' + foot('Save');
-    }
+    var foot = function (label) { return footHtml(ctx, label); };
+    if (sheet.kind === 'agreed') return agreedHtml(ctx, name, payer.agreeText);
     if (sheet.kind === 'unagree') return '<h2>Stop charging ' + esc(name) + '?</h2><p>' + esc(name) + '’s share is not charged until they agree again. The other payer still pays only their own share.</p><label>Why? Only staff see this.<input id="sp-why" maxlength="300" autocomplete="off" value="' + esc(typed('sp-why', sheet.why)) + '"></label>' + foot('Stop charging');
     if (sheet.kind === 'date') return '<h2>First charge date</h2><p>Tell ' + esc(name) + ' that the first charge is on <strong>' + esc(day(payer.nextOn)) + '</strong>. Until you do, their share is not charged.</p>' + foot('I told ' + name);
     if (sheet.kind === 'address') return '<h2>' + esc(payer.name) + '</h2><label>Their own email<input id="sp-email" type="email" autocomplete="off" value="' + esc(typed('sp-email', sheet.email)) + '"></label><p class="meta">They sign in with this address too. Links sent to the old one stop working.</p>' + foot('Save the email');
@@ -383,15 +424,20 @@
         return '<label>' + esc(method.label) + '<select id="sp-own-' + esc(method.id) + '"><option value="">Choose</option>' + body.people.map(function (row) {
           return '<option value="' + esc(row.id) + '"' + (typed('sp-own-' + method.id, '') === row.id ? ' selected' : '') + '>' + esc(row.name) + '</option>';
         }).join('') + '</select></label>';
-      }).join('') + foot('Save and finish');
+      }).join('') + foot('Next');
+    }
+    if (sheet.choice) {
+      return '<h2>What happens next</h2>' + (sheet.choice.bills.length ? wholeRows(ctx, sheet.choice.bills) : '<p class="note">There is no next bill yet.</p>') +
+        '<p class="meta">Saving charges nothing now. A student who is not in this split stays with the person who already pays for them.</p>' + alertHtml(ctx, sheet.message) +
+        '<div class="sp-acts sp-foot">' + btn(ctx, 'sp-yes', busy ? 'Saving…' : 'Save', null, true) + btn(ctx, 'sp-unchoose', 'Back') + btn(ctx, 'sp-close', 'Cancel') + '</div>';
     }
     var who = personOf(body, sheet.person);
     var mine = body.methods.filter(function (row) { return !row.expired && (!row.owner || row.owner.guardianId === sheet.person); });
-    return '<h2>Back to one family bill</h2><p class="meta">One person pays the whole price from the next bill on. Both parents see the family’s payments again.</p><fieldset><legend>Who pays?</legend>' +
+    return '<h2>Back to one family bill</h2><p class="meta">One person pays the whole price from the next bill on. Their own card stays private to them.</p><fieldset><legend>Who pays?</legend>' +
       body.people.map(function (row) { return radio(ctx, 'sp-one', row.id, sheet.person === row.id, row.name); }).join('') + radio(ctx, 'sp-one', 'hand', sheet.person === 'hand', 'Paid by hand. The CRM charges nobody.') + '</fieldset>' +
       (!who ? '' : !mine.length ? '<p class="note">' + esc(first(who.name)) + ' has no saved card or bank account. Add one first, or choose paid by hand.</p>'
-        : '<label>Charge<select id="sp-card">' + mine.map(function (row) { return '<option value="' + esc(row.id) + '"' + (typed('sp-card', '') === row.id ? ' selected' : '') + '>' + esc(row.label) + '</option>'; }).join('') + '</select></label>' +
-          '<label class="sp-choice"><input type="checkbox" data-act="sp-tick"' + (sheet.tick ? ' checked' : '') + '><span>' + esc(first(who.name) + ' agreed to pay the whole price') + '</span></label>' + dateField('sp-day', 'What day?', sheet.day)) + foot('Save');
+        : '<label>Charge<select id="sp-card">' + mine.map(function (row) { return '<option value="' + esc(row.id) + '"' + (typed('sp-card', sheet.card) === row.id ? ' selected' : '') + '>' + esc(row.label) + '</option>'; }).join('') + '</select></label>' +
+          '<label class="sp-choice"><input type="checkbox" data-act="sp-tick"' + (sheet.tick ? ' checked' : '') + '><span>' + esc(first(who.name) + ' agreed to pay the whole price') + '</span></label>' + dateField('sp-day', 'What day?', sheet.day)) + foot('See what happens next');
   }
 
   /** Drawn on every staff page, over the profile. */
@@ -448,6 +494,7 @@
   function preview(ctx, note) {
     post(ctx, '/preview', request(), function (body) { sheet.preview = body; sheet.step = 'preview'; sheet.message = note || ''; }, function (res) {
       var details = detailsOf(res);
+      if (codeOf(res) === 'same_address' && details.move) { sheet.move = details.move; return true; }
       if (codeOf(res) !== 'too_early' || !details.earliest) return false;
       sheet.step = 'how';
       sheet.message = messageOf(res, '') + (messageOf(res, '').indexOf(day(details.earliest)) < 0 ? ' The first day you can pick is ' + day(details.earliest) + '.' : '');
@@ -523,7 +570,7 @@
   function open(kind, el, more) {
     sheet = Object.assign({
       kind: kind, memberId: el.getAttribute('data-member'), splitId: el.getAttribute('data-id') || '', slot: Number(el.getAttribute('data-slot')) || 0, message: '', day: today(), tick: false, why: '', email: '',
-      step: 'who', draft: null, person: null, preview: null, emails: null, emailOn: true, results: {}, links: {}, address: null, sentAny: false, saved: false, press: null, unknown: null, url: null, pick: '', card: '',
+      step: 'who', draft: null, person: null, preview: null, emails: null, emailOn: true, results: {}, links: {}, address: null, sentAny: false, saved: false, press: null, unknown: null, url: null, pick: '', card: '', move: null, choice: null,
     }, more);
   }
 
@@ -531,9 +578,11 @@
     var mine = sheet;
     var p = mine.person;
     var body = bodyOf(mine.memberId);
-    if (!p.first.trim()) { p.message = 'Type the first and last name.'; ctx.render(); return; }
+    var from = p.from && personOf(body, p.from);
+    if (from && (from.secondContact.emails || []).length > 1 && !p.which) { p.message = 'Choose which email is theirs.'; ctx.render(); return; }
+    if (!p.first.trim() || !p.last.trim()) { p.message = 'Type the first and last name.'; ctx.render(); return; }
     var ask = { memberId: mine.memberId, firstName: p.first.trim(), lastName: p.last.trim() };
-    if (p.from) ask.fromGuardianId = p.from;
+    if (p.from) { ask.fromGuardianId = p.from; if (p.which) ask.email = p.which; }
     else { if (p.email.trim()) ask.email = p.email.trim(); if (p.phone.trim()) ask.phone = p.phone.trim(); }
     post(ctx, '/payer', ask, function (made) {
       mine.person = null;
@@ -558,7 +607,9 @@
     var id = mine.memberId;
     var body = bodyOf(id);
     var split = body.splits.filter(function (row) { return row.id === mine.splitId; })[0];
-    var payer = split.payers.filter(function (row) { return row.slot === mine.slot; })[0];
+    var payer = split && split.payers.filter(function (row) { return row.slot === mine.slot; })[0];
+    var whole = mine.kind === 'yeswhole' && body.otherBills && body.otherBills.agree;
+    if (whole) payer = { name: body.otherBills.payers.filter(function (row) { return row.guardianId === body.otherBills.guardianId; })[0].name, agreeKey: whole.key };
     var at = '/' + encodeURIComponent(mine.splitId);
     var done = function (text) {
       return function (res) {
@@ -572,9 +623,9 @@
     };
     mine.day = typed('sp-day', mine.day);
     var say = function (text) { mine.message = text; ctx.render(); };
-    if (mine.kind === 'agreed') {
+    if (mine.kind === 'agreed' || whole) {
       if (!mine.tick) return say('Tick the box once they said yes.');
-      return post(ctx, at + '/payers/' + mine.slot + '/agreed', { agreedOn: mine.day, agreeKey: payer.agreeKey }, done('Saved. ' + first(payer.name) + ' agreed.'), function (res) {
+      return post(ctx, at + '/payers/' + (whole ? whole.slot : mine.slot) + '/agreed', { agreedOn: mine.day, agreeKey: payer.agreeKey }, done('Saved. ' + first(payer.name) + ' agreed.'), function (res) {
         if (codeOf(res) !== 'terms_changed') return false;
         mine.tick = false;
         mine.message = messageOf(res, '');
@@ -593,24 +644,37 @@
         var row = rows.shift();
         if (row) return post(ctx, '/methods/' + encodeURIComponent(row.id) + '/owner', { memberId: id, guardianId: row.person }, next);
         mine.unknown = null;
-        choose(ctx, mine, done);
+        look(ctx, mine);
       };
       return next();
     }
+    if (mine.choice) return choose(ctx, mine, done);
     if (!mine.person) return say('Choose who pays.');
     if (mine.person !== 'hand') {
       mine.card = typed('sp-card', '');
       if (!mine.card) return say('Choose a card or bank account.');
       if (!mine.tick) return say('Tick the box once they agreed to the whole price.');
     }
-    return choose(ctx, mine, done);
+    return look(ctx, mine);
+  }
+
+  /** What the next bills would do with this choice. Nothing is saved yet. */
+  function look(ctx, mine, note) {
+    var ask = mine.person === 'hand' ? { byHand: true } : { guardianId: mine.person, profileId: mine.card, agreed: true, agreedOn: mine.day };
+    return post(ctx, '/' + encodeURIComponent(mine.splitId) + '/choose-preview', ask, function (body) {
+      mine.choice = { ask: Object.assign({}, ask, { previewKey: body.previewKey }), bills: body.otherBills };
+      mine.message = note || '';
+    }, function (res) {
+      if (codeOf(res) !== 'whose_card') return false;
+      mine.unknown = detailsOf(res).methods || [];
+      return true;
+    });
   }
 
   function choose(ctx, mine, done) {
-    var ask = mine.person === 'hand' ? { byHand: true } : { guardianId: mine.person, profileId: mine.card, agreed: true, agreedOn: mine.day };
-    return post(ctx, '/' + encodeURIComponent(mine.splitId) + '/choose', ask, done(mine.person === 'hand' ? 'Saved. This tuition is paid by hand.' : 'Saved. One person pays the whole bill from the next one on.'), function (res) {
-      if (codeOf(res) !== 'whose_card') return false;
-      mine.unknown = detailsOf(res).methods || [];
+    return post(ctx, '/' + encodeURIComponent(mine.splitId) + '/choose', mine.choice.ask, done(mine.person === 'hand' ? 'Saved. This tuition is paid by hand.' : 'Saved. One person pays the whole bill from the next one on.'), function (res) {
+      if (codeOf(res) !== 'preview_changed') return false;
+      look(ctx, mine, 'Something changed since you looked. This is what happens now. Nothing was saved yet.');
       return true;
     });
   }
@@ -622,6 +686,7 @@
     if (act === 'sp-reload') { load(ctx, member); ctx.render(); return true; }
     if (act === 'sp-close') { sheet = null; ctx.render(); return true; }
     keep();
+    if (sheet && act !== 'sp-move') sheet.move = null;
     if (sheet && sheet.pick) sheet.pick = '';
     var body = bodyOf(member || (sheet && sheet.memberId));
     if (!body) return true;
@@ -638,8 +703,12 @@
     else if (act === 'sp-link') { if (!sheet || sheet.kind !== 'setup') open('link', el); makeLink(ctx, el.getAttribute('data-id'), Number(el.getAttribute('data-slot'))); return true; }
     else if (act === 'sp-address' && sheet && sheet.kind === 'setup') sheet.address = { slot: Number(el.getAttribute('data-slot')), email: '', message: '' };
     else if (act === 'sp-address' && split) open('address', el);
-    else if (act === 'sp-agreed' || act === 'sp-unagree' || act === 'sp-date' || act === 'sp-end' || act === 'sp-choose') open(act.slice(3), el);
-    else if (act === 'sp-owner') {
+    else if (act === 'sp-agreed' || act === 'sp-unagree' || act === 'sp-date' || act === 'sp-end' || act === 'sp-choose' || act === 'sp-yeswhole') open(act.slice(3), el);
+    else if (act === 'sp-whole') {
+      sheet = null;
+      post(ctx, '/' + encodeURIComponent(el.getAttribute('data-id')) + '/other-bills', { guardianId: el.getAttribute('data-person') }, function () { ctx.toast('ok', 'Saved. It is charged only after they agree to all of it.'); load(ctx, member); });
+      return true;
+    } else if (act === 'sp-owner') {
       sheet = null;
       post(ctx, '/methods/' + encodeURIComponent(el.getAttribute('data-method')) + '/owner', { memberId: member, guardianId: el.getAttribute('data-person') }, function () { ctx.toast('ok', 'Saved.'); load(ctx, member); });
       return true;
@@ -649,14 +718,25 @@
     else if (act === 'sp-slot') sheet.draft.slot = Number(value);
     else if (act === 'sp-when') sheet.draft.when = value;
     else if (act === 'sp-hand') { var hand = 'hand' + el.getAttribute('data-slot'); sheet.draft[hand] = !sheet.draft[hand]; }
+    else if (act === 'sp-unchoose') { sheet.choice = null; sheet.message = ''; }
     else if (act === 'sp-tick') sheet.tick = !sheet.tick;
     else if (act === 'sp-one') { sheet.person = value; sheet.tick = false; sheet.message = ''; }
-    else if (act === 'sp-person') sheet.person = { from: el.getAttribute('data-from') || '', first: '', last: '', email: '', phone: '', message: '' };
+    else if (act === 'sp-person') sheet.person = { from: el.getAttribute('data-from') || '', first: '', last: '', email: '', phone: '', which: '', message: '' };
+    else if (act === 'sp-which' && sheet.person) sheet.person.which = value;
     else if (act === 'sp-person-close') sheet.person = null;
     else if (act === 'sp-person-save') { savePerson(ctx); return true; }
     else if (act === 'sp-back') { sheet.step = el.getAttribute('data-step'); sheet.message = ''; }
     else if (act === 'sp-to-how') { sheet.message = wrong(body); if (!sheet.message) sheet.step = 'how'; }
     else if (act === 'sp-to-preview') { sheet.message = wrong(body); if (!sheet.message) { preview(ctx); return true; } }
+    else if (act === 'sp-move') {
+      var moving = sheet;
+      post(ctx, '/payer/move-email', { memberId: moving.memberId, fromGuardianId: moving.move.fromGuardianId, toGuardianId: moving.move.toGuardianId }, function () {
+        moving.move = null;
+        load(ctx, moving.memberId);
+        preview(ctx);
+      });
+      return true;
+    }
     else if (act === 'sp-save') { save(ctx); return true; }
     else if (act === 'sp-send') { send(ctx, el.getAttribute('data-slot')); return true; }
     else if (act === 'sp-address-close') sheet.address = null;
@@ -691,5 +771,87 @@
     return out;
   }
 
-  root.CrmSplitPay = { html: html, dialog: dialog, load: load, handle: handle, payersOf: payersOf };
+  // ---- Keyboard -----------------------------------------------------------------------
+  // The page is drawn again after every press, so the sheet has to put the focus back itself.
+
+  var seat = null; // while a sheet is open: { opener, title, key }
+
+  function panelNow() { return document.querySelector('.sp-sheet .panel'); }
+  /** The same control after the page was drawn again. */
+  function keyOf(el) {
+    if (!el || !el.getAttribute || el === document.body) return '';
+    if (el.id) return '#' + el.id;
+    if (!el.getAttribute('data-act')) return '';
+    return ['data-act', 'data-id', 'data-member', 'data-slot', 'data-value', 'data-person', 'data-method', 'data-from', 'data-step'].map(function (name) {
+      var value = el.getAttribute(name);
+      return value == null ? '' : '[' + name + '="' + String(value).replace(/["\\]/g, '\\$&') + '"]';
+    }).join('');
+  }
+  function sitOn(el) { if (el && el.focus) { if (el.tagName === 'H2') el.setAttribute('tabindex', '-1'); el.focus({ preventScroll: true }); } }
+
+  /** Just before the page is drawn. */
+  function beforeDraw() {
+    var active = document.activeElement;
+    var panel = panelNow();
+    if (!panel) return { key: keyOf(active) };
+    if (seat && active && panel.contains(active) && keyOf(active)) {
+      seat.key = keyOf(active);
+      try { seat.caret = active.selectionStart; } catch (err) { seat.caret = null; }
+    }
+    return { key: '' };
+  }
+
+  /** Just after. */
+  function afterDraw(was) {
+    var panel = panelNow();
+    if (!panel) {
+      // Saving can take away the button that opened it. Then the section it was in.
+      if (seat) sitOn((seat.opener && document.querySelector(seat.opener)) || document.querySelector('.sp-section h2'));
+      seat = null;
+      return;
+    }
+    var head = panel.querySelector('h2');
+    var title = head ? head.textContent : '';
+    if (!seat || seat.title !== title) {
+      seat = { opener: seat ? seat.opener : was && was.key, title: title, key: '', caret: null };
+      sitOn(head);
+      return;
+    }
+    var again = seat.key && panel.querySelector(seat.key);
+    // A button that is saving cannot hold the focus. It gets it back when it is done.
+    if (!again || again.disabled) { sitOn(head); return; }
+    sitOn(again);
+    if (seat.caret != null) { try { again.setSelectionRange(seat.caret, seat.caret); } catch (err) { /* not a text box */ } }
+  }
+
+  function onKey(event) {
+    if (event.key !== 'Escape' && event.key !== 'Tab') return;
+    var panel = panelNow();
+    if (!panel) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      var back = document.querySelector('.sp-sheet .sheet-back');
+      if (back && !back.disabled) back.click();
+      return;
+    }
+    var stops = Array.prototype.filter.call(panel.querySelectorAll('button, input, select, textarea, summary, a[href]'), function (el) { return !el.disabled && el.getClientRects().length; });
+    var at = stops.indexOf(document.activeElement);
+    var leaving = !stops.length || (event.shiftKey ? at <= 0 : at === stops.length - 1 || !panel.contains(document.activeElement));
+    if (!leaving) return;
+    event.preventDefault();
+    if (stops.length) stops[event.shiftKey ? stops.length - 1 : 0].focus();
+  }
+  if (root.document) root.document.addEventListener('keydown', onKey, true);
+
+  /** Who the bill of this day goes to: { names } while it is split, { waiting: true } when nobody has been chosen, or null. */
+  function onBill(memberId, dueOn) {
+    var body = bodyOf(memberId);
+    var covers = !body || !dueOn ? [] : body.splits.filter(function (row) { return (row.allStudents || row.memberId === body.student.id) && row.startOn <= dueOn; });
+    var live = covers.filter(function (row) { return !row.endsOn || row.endsOn > dueOn; })[0];
+    if (live) return { names: live.payers.map(function (payer) { return first(payer.name); }) };
+    return covers.some(function (row) { return row.needsChoice; }) ? { waiting: true } : null;
+  }
+
+  root.CrmSplitPay = { onBill: onBill, beforeDraw: beforeDraw, afterDraw: afterDraw, html: html, dialog: dialog, load: load, handle: handle, payersOf: payersOf };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

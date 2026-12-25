@@ -33,6 +33,7 @@ create table if not exists payment_splits (
   whole_bill_profile_id uuid references payment_profiles (id),
   whole_bill_agreed_on date,
   whole_bill_recorded_by text,
+  moved jsonb not null default '{}'::jsonb,
   created_by text not null,
   created_at timestamptz not null default now(),
   ended_by text,
@@ -54,6 +55,8 @@ comment on column payment_splits.member_id is 'Null: every student of the family
 comment on column payment_splits.first_percent is 'What payer 1 pays. Payer 2 pays the rest.';
 comment on column payment_splits.start_on is 'The first bill date it covers.';
 comment on column payment_splits.ends_on is 'The first bill date it does not cover.';
+comment on column payment_splits.moved is
+  'By membership: the start or end after its bill was moved to an earlier day, so the same bill stays the first one in, or out. Empty: the dates above.';
 comment on column payment_splits.after_end is
   'Null after an end: nothing is billed until staff say who pays. replaced: other terms took over. one_family_bill: billed like any other family again.';
 comment on column payment_splits.other_bills_guardian_id is
@@ -184,6 +187,7 @@ create table if not exists recurring_billing_shares (
   resolved_by text,
   resolved_at timestamptz,
   resolution_note text check (char_length(coalesce(resolution_note, '')) <= 300),
+  stopped_payment_ref uuid,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint recurring_billing_shares_paid_chk check (paid_cents between 0 and amount_cents),
@@ -201,6 +205,7 @@ comment on table recurring_billing_shares is
 comment on column recurring_billing_shares.mode is
   'Fixed when the bill opens. hand: the run never charges it by itself.';
 comment on column recurring_billing_shares.paid_cents is 'Collected so far, before the card fee.';
+comment on column recurring_billing_shares.stopped_payment_ref is 'The payment under this claim key was stopped at Authorize.net, so it does not pay this share.';
 comment on column recurring_billing_shares.claim_key is 'recurring:{schedule}:{bill date}:{slot}. The same key is on its payment.';
 
 -- Takes the place of the list from 171, with 'split' added. A split bill has live_claim, so every Worker sees its month as dealt with.
@@ -242,8 +247,9 @@ begin
   if new.live_claim and new.status = 'planned' and exists (
     select 1 from memberships ms join membership_members mm on mm.membership_id = ms.id
      cross join lateral (
-       select s.ends_on, s.after_end from payment_splits s
-        where s.family_id = ms.family_id and (s.member_id is null or s.member_id = mm.member_id) and s.start_on <= new.bill_date
+       select coalesce((s.moved->ms.id::text->>'end')::date, s.ends_on) as ends_on, s.after_end from payment_splits s
+        where s.family_id = ms.family_id and (s.member_id is null or s.member_id = mm.member_id)
+          and coalesce((s.moved->ms.id::text->>'start')::date, s.start_on) <= new.bill_date
         order by s.start_on desc, s.created_at desc limit 1) s
      where ms.id = new.membership_id and (s.ends_on is null or new.bill_date < s.ends_on or s.after_end is null)) then
     raise exception 'This bill is split between two payers.' using errcode = 'unique_violation';

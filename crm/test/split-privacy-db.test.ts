@@ -4,6 +4,7 @@ import test, { after, before } from 'node:test';
 import { makeWorld, type World } from './billing-world.ts';
 import { everyPath } from './every-path.ts';
 import { addGuardian, payerCard, paymentsOf, sharesOf, splitKid, type Payer, type SplitKid } from './split-world.ts';
+import { splitCalls } from './split-calls.ts';
 
 let w: World;
 before(async () => { w = await makeWorld('crm_split_privacy_test'); });
@@ -63,7 +64,7 @@ async function leaks(s: Scene, who: string, words: string[]): Promise<{ found: s
   const found: string[] = [];
   const opened = new Set<string>();
   const marker = '00000000-0000-4000-8000-00000000000a';
-  const more = ['families/:id/statements', 'families/:id/timeline', 'families/:id/credits', 'families/:id/switcher', 'members/:id/timeline', 'members/:id/eligibility', 'members/:id/documents',
+  const more = ['families/:id/contacts', 'families/:id/statements', 'families/:id/timeline', 'families/:id/credits', 'families/:id/switcher', 'members/:id/timeline', 'members/:id/eligibility', 'members/:id/documents',
     'messages/threads/:id', 'messages/threads/:id/messages'].map(path => '/v1/' + path.replace(':id', marker));
   for (const path of new Set([...everyPath(marker), ...more])) {
     if (path.startsWith('/v1/view-as')) continue;
@@ -74,7 +75,9 @@ async function leaks(s: Scene, who: string, words: string[]): Promise<{ found: s
       if (res.status < 300) opened.add(path.replaceAll(marker, ':id'));
       // An id that was in the question may be in the answer.
       const text = typeof res.body === 'string' ? res.body : JSON.stringify(res.body) || '';
-      const hits = words.filter(word => word !== id && text.includes(word));
+      // Four digits can be part of any random id.
+      const plain = text.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, 'id');
+      const hits = words.filter(word => word !== id && (word.length < 7 ? plain : text).includes(word));
       if (hits.length) found.push(`${path.replaceAll(marker, ':id')} shows ${hits.join(', ')}`);
     }
   }
@@ -100,6 +103,20 @@ test('no page shows one payer the other one, and a third parent or the student s
   // The test looks at pages that hold these things: each payer does find their own.
   const own = await leaks(s, guardian(s.kid.pat.email, s), s.hidden.pat);
   for (const page of ['/v1/me/billing', '/v1/me/payment-methods', '/v1/messages/threads', '/v1/families/:id/statements', '/v1/families/:id/timeline', '/v1/pro-shop/orders']) assert.ok(own.found.some(line => line.startsWith(page + ' ')), `${page}: ${own.found.join('; ')}`);
+});
+
+test('after one of them pays the whole bill again, cards, receipts, and an unpaid share are still private', { timeout: 300_000 }, async () => {
+  const s = await scene();
+  const card = await w.one(`select pp.id::text as id, pp.last4 from payer_payment_methods o join payment_profiles pp on pp.id = o.payment_profile_id where o.guardian_id = $1`, [s.kid.pat.id]);
+  const shares = await sharesOf(w, s.kid, '2027-01-01');
+  const receipts = (await paymentsOf(w, s.kid)).map(row => row.ref);
+  const calls = splitCalls(w);
+  await calls.staff('POST', `splits/${s.kid.split}/end`);
+  await calls.choose(s.kid.split, { guardianId: s.kid.pat.id, profileId: card.id, agreed: true, agreedOn: '2027-01-01' });
+  const pats = [card.id, `"${card.last4}"`, `ending ${card.last4}`, s.kid.pat.profile, shares[0].id, ...receipts];
+  for (const [name, email, words] of [['Lee', s.kid.lee.email, pats], ['Pat', s.kid.pat.email, [shares[1].id, s.kid.lee.profile]], ['a third parent', s.third.email, [...pats, shares[1].id]]] as const) {
+    assert.deepEqual((await leaks(s, guardian(email, s), [...words])).found, [], name);
+  }
 });
 
 test('a payer cannot change or use what is the other one’s', async () => {

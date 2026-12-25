@@ -22,7 +22,7 @@ import { recordGatewayPayment, shareClaimKey, TUITION_KINDS } from './payments-l
 import type { Queryable } from './payment-link.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 import { loadSplits, payerReady, type Slot } from './split-terms.ts';
-import { creditedDescription, newCredit } from './tuition-credits.ts';
+import { creditedDescription, newCredit, returnCredits } from './tuition-credits.ts';
 
 /** A payment on a share, as it is kept on the bill. The other readers of settled_with use only source, ref, and cents. */
 export type SharePart = SettledPart & { share: string };
@@ -72,6 +72,7 @@ export async function settleParent(client: Sql, itemId: string): Promise<void> {
     `select i.status, i.membership_id, i.bill_date::text as bill_date,
             count(*) filter (where x.status not in ('paid', 'waived'))::int as open,
             count(*) filter (where x.status = 'paid' or x.paid_cents > 0)::int as paid,
+            i.schedule_id::text as schedule_id, i.location_id, i.credit_cents, max(x.resolved_by) as resolved_by,
             bool_or(x.status in ('planned', 'unconfirmed')) as unclear, coalesce(bool_or(x.needs_staff and x.status not in ('paid', 'waived')), false) as needs_staff,
             coalesce(sum(x.amount_cents - x.paid_cents) filter (where x.status not in ('paid', 'waived')), 0)::int as owed
        from recurring_billing_items i join recurring_billing_shares x on x.item_id = i.id where i.id = $1
@@ -86,6 +87,10 @@ export async function settleParent(client: Sql, itemId: string): Promise<void> {
       `update recurring_billing_items set status = $2, live_claim = false, needs_staff = false, retry_on = null, reason = 'split_paid', updated_at = now() where id = $1 and status = 'split'`,
       [itemId, status],
     );
+    // Nobody owes any of it, so nobody's credit pays for it. Once one share is paid, the credit was used on this bill.
+    if (status === 'waived' && Number(sum.credit_cents) > 0) {
+      await returnCredits(client, { scheduleId: String(sum.schedule_id), dueOn: String(sum.bill_date), locationId: String(sum.location_id) }, { by: String(sum.resolved_by || 'billing'), note: 'Both shares are not owed.' });
+    }
   }
   await client.query(
     `update billing_charge_ledger set status = $3, amount_cents = case when $4 > 0 then $4 else amount_cents end, fee_cents = 0, needs_staff = $5, retry_on = null,
@@ -117,7 +122,8 @@ export async function openSplitIn(client: Sql, ctx: Pick<RunContext, 'runId' | '
   const split = line.split!;
   if (line.kind === 'due') await lockDue(client, line);
   const terms = (await client.query(
-    `select 1 from payment_splits where id = $1 and start_on <= $2::date and (ends_on is null or $2::date < ends_on) for update`, [split.id, line.dueOn],
+    `select 1 from payment_splits where id = $1 and coalesce((moved->$3::text->>'start')::date, start_on) <= $2::date
+        and (ends_on is null or $2::date < coalesce((moved->$3::text->>'end')::date, ends_on)) for update`, [split.id, line.dueOn, line.membershipId],
   )).rows[0];
   if (!terms) throw new Changed('split_changed');
   if (await newCredit(client, line, ctx.on)) throw new Changed('credit_changed');
@@ -203,6 +209,7 @@ export async function openAndCharge(
 /** Take one share before the card is charged. Changed when it is not what the plan saw, or this payer is not ready any more. */
 async function claimShare(ctx: RunContext, line: PlanLine): Promise<{ attempt: number; firstFailedOn: string | null } | Changed> {
   const method = line.method!;
+  if (line.dueOn > ctx.on) return new Changed();
   try {
     return await withTx(ctx.pool, async client => {
       const share = await lockShare(client, line.share!.id);
@@ -213,6 +220,8 @@ async function claimShare(ctx: RunContext, line: PlanLine): Promise<{ attempt: n
       const payer = family?.terms.find(terms => terms.id === line.share!.splitId)?.payers.find(found => found.slot === share.slot);
       const ready = payer?.inFamily ? payerReady(payer, {
         membershipId: line.membershipId, cadence: cadenceOf(cadence), merchantLocationId: line.merchantLocationId, dueOn: line.dueOn, cents: share.amountCents, on: ctx.on,
+        // What is about to be taken with it.
+        feeCents: () => line.feeCents,
       }) : null;
       if (ready?.method?.profileId !== method.profileId) throw new Changed(ready?.method ? 'method_changed' : 'split_changed');
       const row = (await client.query(
@@ -322,7 +331,14 @@ export async function markSharePaid(client: Sql, shareId: string, paid: { transa
       [share.id, paid.transactionId],
     );
   }
-  if (paid.paymentRef) await keepPart(client, share.itemId, { source: 'ledger', ref: paid.paymentRef, cents, share: share.id });
+  if (paid.paymentRef) {
+    // Never more on a share than the share is.
+    const others = (await client.query(
+      `select coalesce(sum((x->>'cents')::int), 0)::int as cents from recurring_billing_items i, jsonb_array_elements(i.settled_with) x where i.id = $1 and x->>'share' = $2 and x->>'ref' <> $3`,
+      [share.itemId, share.id, paid.paymentRef])).rows[0];
+    const room = Math.min(cents, share.amountCents - Number(others?.cents || 0));
+    if (room > 0) await keepPart(client, share.itemId, { source: 'ledger', ref: paid.paymentRef, cents: room, share: share.id });
+  }
   await settleParent(client, share.itemId);
   return share.status !== 'paid';
 }
@@ -336,7 +352,7 @@ export async function closeStaleShares(pool: SqlPool, before: Date): Promise<num
     `select x.id::text as id, p.payment_ref::text as payment_ref, p.gateway_trans_id, p.cents
        from recurring_billing_shares x
        left join lateral (select payment_ref, max(gateway_trans_id) as gateway_trans_id, sum(amount_cents)::int as cents from manual_payments
-                           where claim_key = x.claim_key and entry_type = 'payment'
+                           where claim_key = x.claim_key and entry_type = 'payment' and payment_ref is distinct from x.stopped_payment_ref
                              and not exists (select 1 from manual_payments r where r.refund_of = manual_payments.payment_ref and r.entry_type in ('return', 'chargeback'))
                            group by payment_ref limit 1) p on true
       where x.status in ('planned', 'unconfirmed') and (p.payment_ref is not null or (x.status = 'planned' and coalesce(x.attempted_at, x.updated_at) < $1))
@@ -344,7 +360,7 @@ export async function closeStaleShares(pool: SqlPool, before: Date): Promise<num
      select x.id::text, p.payment_ref::text, null, sum(p.amount_cents)::int
        from recurring_billing_shares x join recurring_billing_items i on i.id = x.item_id
        join manual_payments p on p.claim_key = x.claim_key and p.entry_type = 'payment'
-      where x.status = 'paid'
+      where x.status = 'paid' and p.payment_ref is distinct from x.stopped_payment_ref
         and not i.settled_with @> jsonb_build_array(jsonb_build_object('ref', p.payment_ref::text, 'share', x.id::text))
         and not exists (select 1 from manual_payments r where r.refund_of = p.payment_ref and r.entry_type in ('return', 'chargeback'))
       group by x.id, p.payment_ref`,
@@ -381,7 +397,11 @@ export async function reopenStoppedShare(client: Sql, transactionId: string): Pr
   const row = (await client.query(
     `select x.item_id::text as item_id, x.id::text as id, (select payment_ref::text from manual_payments p where p.claim_key = x.claim_key and p.entry_type = 'payment' limit 1) as ref
        from recurring_billing_shares x where x.gateway_transaction_id = $1 and x.status = 'paid'`, [transactionId])).rows[0];
-  return !!row?.ref && (await reopenShares(client, String(row.item_id), String(row.ref), Infinity)) > 0;
+  if (!row?.ref) return false;
+  const opened = (await reopenShares(client, String(row.item_id), String(row.ref), Infinity)) > 0;
+  // The payment is still in the ledger. Marked, it is not put back on the share.
+  await client.query(`update recurring_billing_shares set stopped_payment_ref = $2::uuid where id = $1`, [row.id, row.ref]);
+  return opened;
 }
 
 /** Why a share cannot be answered by hand now. Throws the words staff see. */

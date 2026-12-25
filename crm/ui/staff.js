@@ -736,7 +736,7 @@
     if (window.CrmWaivers) window.CrmWaivers.use(window.CrmWaivers.ensureState(store.waivers));
     var keepY = ui.holdScroll ? window.scrollY : null;
     // The drawer and the payment sheet scroll on their own, so hold those too.
-    var keepPanels = ui.holdScroll ? ['.drawer .panel', '.mp-sheet .panel', '.ipad-split-detail'].map(function (sel) {
+    var keepPanels = ui.holdScroll ? ['.drawer .panel', '.mp-sheet .panel', '.sp-sheet .panel', '.ipad-split-detail'].map(function (sel) {
       var panel = document.querySelector(sel);
       return [sel, panel ? panel.scrollTop : -1];
     }) : [];
@@ -751,6 +751,7 @@
       return;
     }
     var pmTyped = ui.pmSheet ? readPaymentFields() : null;
+    var splitSeat = window.CrmSplitPay ? window.CrmSplitPay.beforeDraw() : null;
     document.getElementById('app').innerHTML =
       uiLib.header('staff') +
       schoolBar() +
@@ -770,6 +771,7 @@
       cmdPalette() +
       (window.CrmStudio ? window.CrmStudio.bubbleHtml(studioCtx()) : '');
     if (pmTyped) restorePaymentFields(pmTyped);
+    if (window.CrmSplitPay) window.CrmSplitPay.afterDraw(splitSeat);
     document.querySelectorAll('.roster-select-page').forEach(function (box) {
       box.indeterminate = box.getAttribute('data-mixed') === '1';
     });
