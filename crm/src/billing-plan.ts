@@ -782,11 +782,13 @@ async function unansweredBills(db: Queryable, scheduleIds: string[]): Promise<Se
 /**
  * Several months can be paid ahead at the desk. When the first of them moves to another day, the
  * ones after it move along, or two payments would end up on one bill. `paid` are the days that are
- * paid. Answers every day that moves and where it goes.
+ * paid. Answers every day that moves and where it goes. `all`: the billing day itself moves, so the
+ * months after this one move with it also when no payment is saved by this day (nobody paid it yet,
+ * or it was paid as an ordinary sale). Without it only a paid month pushes the ones after it on.
  */
-export function paidDaysAfterMove(paid: string[], from: string, to: string, cadence: Cadence | null, anchorDay: number | null): Map<string, string> {
+export function paidDaysAfterMove(paid: string[], from: string, to: string, cadence: Cadence | null, anchorDay: number | null, all: boolean): Map<string, string> {
   const out = new Map([[from, to]]);
-  if (!cadence || !paid.includes(from)) return out;
+  if (!cadence || (!all && !paid.includes(from))) return out;
   let was = from;
   let now = to;
   for (let step = 0; step < 36; step += 1) {
@@ -1164,10 +1166,10 @@ export async function planBillingRun(db: Queryable, input: {
           // One that went back since still counts here, or the months after it would stay behind.
           const mine = payments.ledger.filter(paid => (paid.tiedTo || paid.membershipId) === row.membershipId && paid.periodOn && paid.periodOn >= day);
           const days = mine.map(paid => paid.periodOn!);
-          const goes = paidDaysAfterMove(days, day, moveTo, row.cadence, row.anchorDay);
+          const goes = paidDaysAfterMove(days, day, moveTo, row.cadence, row.anchorDay, stop.movedBy.shift);
           for (const paid of mine) paid.periodOn = goes.get(paid.periodOn!) || paid.periodOn;
-          // Nobody ever paid for the held day, so the later ones stay on their own days.
-          if (days.length && !days.includes(day)) stored = moveTo;
+          // Nobody ever paid for the day this hold passes, so the later ones stay on their own days.
+          if (!stop.movedBy.shift && days.length && !days.includes(day)) stored = moveTo;
         }
         if (stop.movedBy) theirHolds = theirHolds?.map(hold => (hold === stop.movedBy ? { ...hold, skippedFrom: hold.skippedFrom ?? day, gymdesk: null } : hold));
         add({ reason: stop.reason, until: stop.until ?? null, moveTo });
