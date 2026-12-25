@@ -76,6 +76,8 @@ export type ManualPaymentBody = {
   note?: string;
   /** True once staff have seen the possible duplicates and still want to record. */
   confirmDuplicate?: boolean;
+  /** The payment form on a profile: this tuition is not for one month, such as a year paid at once. */
+  tuitionPaidOnce?: boolean;
   /** A sale rung up at the register just now. */
   register?: boolean;
   /** The register's number for this sale. The same number is never recorded twice. */
@@ -154,6 +156,7 @@ export type ManualPaymentDraft = {
   checkNumber: string;
   note: string;
   source: 'pos' | 'backfill';
+  tuitionPaidOnce: boolean;
   lines: NormalizedManualLine[];
   totalCents: number;
   byCategory: Array<{ category: PosCategoryId; label: string; amountCents: number }>;
@@ -223,6 +226,7 @@ export function buildManualPaymentDraft(body: ManualPaymentBody, today: string =
     checkNumber,
     note,
     source,
+    tuitionPaidOnce: body.tuitionPaidOnce === true,
     lines,
     totalCents,
     byCategory,
@@ -291,8 +295,8 @@ export async function persistManualPayment(
         `insert into manual_payments
            (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, status, kind,
             method, method_label, check_number, note, source, recorded_by,
-            tax_cents, description, ref_id, qty, line_no, claim_key, membership_id, period_on, recorded_at)
-         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::uuid, $21::date, clock_timestamp())
+            tax_cents, description, ref_id, qty, line_no, claim_key, membership_id, period_on, tuition_paid_once, recorded_at)
+         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::uuid, $21::date, $22, clock_timestamp())
          on conflict (claim_key, entry_type, line_no) where claim_key is not null do nothing`,
         [
           paymentRef,
@@ -316,6 +320,7 @@ export async function persistManualPayment(
           claimKey,
           due?.membershipId ?? null,
           due?.periodOn ?? null,
+          draft.tuitionPaidOnce,
         ],
       );
       if (claimKey && !row.rowCount) return false;

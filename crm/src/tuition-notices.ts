@@ -104,12 +104,13 @@ export async function sendTuitionReceipts(db: Queryable, deps: FollowUpDeps, bil
     const status = sent.receipt?.status ?? 'failed';
     statuses.push(status === 'duplicate' ? 'sent' : status);
   }
-  return statuses.find(status => status === 'sent') || statuses[0];
+  // One that failed is tried again (sendLateReceipts), and the parents who got theirs are not emailed twice.
+  return statuses.find(status => status === 'failed') || statuses.find(status => status === 'sent') || statuses[0];
 }
 
 /**
  * Receipts for bills that turned out to be paid after the charge gave no clear answer: Authorize.net
- * confirmed them later, or the run had stopped. Everything else was looked at right after the charge.
+ * confirmed them later, or the run had stopped. And for receipts the mail service did not take.
  */
 export async function sendLateReceipts(db: Queryable, deps: FollowUpDeps, on: string): Promise<void> {
   const rows = (await db.query(
@@ -121,7 +122,7 @@ export async function sendLateReceipts(db: Queryable, deps: FollowUpDeps, on: st
                 sum(p.amount_cents)::int as cents, sum(p.fee_cents)::int as fee_cents, min(p.description) as description
            from manual_payments p
           where p.claim_key = 'recurring:' || i.schedule_id || ':' || to_char(i.bill_date, 'YYYY-MM-DD') and p.entry_type = 'payment' and p.status = 'paid') p
-      where i.status = 'charged' and i.notification_status is null and i.bill_date > $1::date - 30 and p.cents is not null
+      where i.status = 'charged' and (i.notification_status is null or i.notification_status = 'failed') and i.bill_date > $1::date - 30 and p.cents is not null
       order by i.id limit 200`,
     [on],
   )).rows;
@@ -142,6 +143,7 @@ const WHY_NOT: Record<string, string> = {
   bounced: 'The email on file does not work. Messages to it come back.',
   disabled: 'Declined payment emails are turned off for the whole CRM.',
   skipped: 'Emails from the CRM are held back right now.',
+  late: 'The billing run stopped before the email went out, and the day of the next try is here.',
 };
 
 /**
@@ -177,6 +179,12 @@ export async function sendDeclineNotice(db: Queryable, deps: FollowUpDeps, bill:
   } catch (err) {
     console.error(JSON.stringify({ event: 'decline_notice_failed', invoiceNumber: bill.invoiceNumber, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
   }
+  await askToCall(db, bill, status);
+  return status;
+}
+
+/** One task for one bill, however many tries nobody heard about. */
+async function askToCall(db: Queryable, bill: TuitionBill & { returnedOn?: string | null }, status: string): Promise<void> {
   await addPaymentTask(db, {
     key: `family-not-told:${bill.invoiceNumber}`,
     locationId: bill.locationId,
@@ -185,5 +193,41 @@ export async function sendDeclineNotice(db: Queryable, deps: FollowUpDeps, bill:
     title: 'A family was not told their tuition payment failed',
     body: `$${(bill.amountCents / 100).toFixed(2)} on ${bill.returnedOn || bill.on}. ${WHY_NOT[status] || 'The email could not be sent.'} Please call them.`,
   }).catch(() => false);
-  return status;
+}
+
+/**
+ * Declined tries nobody was told about, because the run stopped between saving the answer and
+ * sending the email. Each keeps its own key, so an email that did go out is not sent again. A bill
+ * paid or closed since is left alone, and so is one that is open because money went back.
+ */
+export async function sendLateDeclines(db: Queryable, deps: FollowUpDeps, now: Date, on: string): Promise<void> {
+  const rows = (await db.query(
+    `select i.id::text as id, i.location_id, i.membership_id::text as membership_id, i.schedule_id::text as schedule_id, i.bill_date::text as bill_date,
+            i.total_cents, i.attempt_count, i.retry_on::text as retry_on, to_char(i.attempted_at at time zone 'America/Chicago', 'YYYY-MM-DD') as tried_on,
+            ms.family_id::text as family_id, pp.method_type, pp.brand, pp.last4,
+            (select m.id::text from membership_members mm join members m on m.id = mm.member_id
+              where mm.membership_id = i.membership_id order by m.status::text in ('cancelled', 'inactive'), m.id limit 1) as member_id
+       from recurring_billing_items i
+       left join memberships ms on ms.id = i.membership_id
+       left join payment_profiles pp on pp.id = i.payment_profile_id
+      where i.status = 'declined' and i.notification_status is null and i.gateway_transaction_id is null
+        and coalesce(i.reason, '') not in ('payment_returned', 'payment_disputed', 'payment_refunded', 'answered_not_charged')
+        -- Not one another run may be sending right now.
+        and i.attempted_at > $1::timestamptz - interval '14 days' and i.attempted_at < $1::timestamptz - interval '20 minutes'
+      order by i.id limit 200`,
+    [now.toISOString()],
+  )).rows;
+  for (const row of rows) {
+    const retryOn = asDay(row.retry_on);
+    const bill: TuitionBill = {
+      locationId: String(row.location_id), familyId: row.family_id as string | null, memberId: row.member_id as string | null, membershipId: row.membership_id as string | null,
+      invoiceNumber: recurringInvoiceNumber(String(row.schedule_id), String(row.bill_date)), amountCents: Number(row.total_cents), on: String(row.tried_on),
+      method: row.method_type == null ? null : { type: String(row.method_type), brand: row.brand as string | null, last4: row.last4 as string | null },
+    };
+    let status = 'late';
+    // The email would name a day that is here or gone.
+    if (retryOn && retryOn <= on) await askToCall(db, bill, status);
+    else status = await sendDeclineNotice(db, deps, { ...bill, attempt: Number(row.attempt_count), retryOn });
+    await db.query(`update recurring_billing_items set notification_status = $2 where id = $1`, [row.id, status]);
+  }
 }

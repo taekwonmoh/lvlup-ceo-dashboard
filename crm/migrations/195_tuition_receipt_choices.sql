@@ -31,14 +31,20 @@ alter table manual_payments add column if not exists receipt_status text default
 alter table manual_payments alter column receipt_status drop default;
 
 comment on column manual_payments.receipt_status is
-  'What happened to the emailed receipt: sent, off (receipt emails are off for the whole CRM), not_asked (tuition, and no parent turned receipts on), no_email, bounced, not_sent, or before (older than migration 195). Null: not looked at yet.';
+  'What happened to the emailed receipt: sent, off (receipt emails are off for the whole CRM), not_asked (tuition, and no parent turned receipts on), no_email, bounced, not_sent, or before (older than migration 195). Null: not looked at yet. On a return: the notice that the bank sent the payment back.';
+
+-- Tuition written down on a profile is one month, unless staff said it was paid once, like a year.
+alter table manual_payments add column if not exists tuition_paid_once boolean not null default false;
+
+comment on column manual_payments.tuition_paid_once is
+  'Staff said this tuition was paid once, not for one month. Its receipt always goes out, like any one-time purchase.';
 
 alter table message_suppressions drop constraint if exists message_suppressions_reason_check;
 alter table message_suppressions add constraint message_suppressions_reason_check
   check (reason in ('sms_stop', 'email_unsubscribe', 'manual', 'bounced'));
 
 comment on column recurring_billing_items.notification_status is
-  'What happened to the email about the last try: sent, not_asked (a receipt nobody turned on), no_email, bounced, disabled, skipped, or failed. Null: not looked at yet.';
+  'What happened to the email about the last try: sent, not_asked (a receipt nobody turned on), no_email, bounced, disabled, skipped, failed, or late (the run stopped, and staff were asked to call). Null: not looked at yet.';
 
 alter table tuition_receipt_choices enable row level security;
 

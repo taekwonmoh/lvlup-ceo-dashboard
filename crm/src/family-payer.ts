@@ -1,5 +1,9 @@
 /** Who a payment message goes to: the family's payer first, then any other parent. */
+import { isMadeUpEmail } from './email-send.ts';
 import type { Queryable } from './payment-link.ts';
+
+/** An address somebody reads, or null. */
+const real = (email: unknown): string | null => (isMadeUpEmail(email) ? null : String(email ?? '').trim() || null);
 
 export async function loadPayer(db: Queryable, familyId: string | null): Promise<{ email: string | null; phone: string | null }> {
   if (!familyId) return { email: null, phone: null };
@@ -9,13 +13,13 @@ export async function loadPayer(db: Queryable, familyId: string | null): Promise
          from guardian_families gf
          join guardians g on g.id = gf.guardian_id
         where gf.family_id = $1
-        order by case when gf.role = 'payer' then 0 else 1 end, g.email
+        order by case when gf.role = 'payer' then 0 else 1 end, g.email ilike '%@placeholder.invalid', g.email
         limit 1`,
       [familyId],
     );
     const row = res.rows[0];
     return {
-      email: row?.email == null ? null : String(row.email),
+      email: real(row?.email),
       phone: row?.phone == null ? null : String(row.phone),
     };
   } catch {
@@ -31,10 +35,10 @@ export async function buyerEmail(db: Queryable, paid: { paymentRef: string; fami
   const online = (await db.query(
     `select o.buyer_email from manual_payments p join event_orders o on o.claim_key = p.claim_key
       where p.payment_ref = $1 and p.entry_type = 'payment' limit 1`, [paid.paymentRef])).rows[0];
-  if (online?.buyer_email) return String(online.buyer_email).trim() || null;
-  const payer = (await loadPayer(db, paid.familyId)).email?.trim();
-  if (payer || !paid.memberId) return payer || null;
+  if (online?.buyer_email) return real(online.buyer_email);
+  const payer = (await loadPayer(db, paid.familyId)).email;
+  if (payer || !paid.memberId) return payer;
   const adult = (await db.query(
     `select m.email from members m where m.id = $1 and not exists (select 1 from guardian_families gf where gf.family_id = m.family_id)`, [paid.memberId])).rows[0];
-  return String(adult?.email || '').trim() || null;
+  return real(adult?.email);
 }

@@ -10,6 +10,7 @@ import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import { upcomingBill } from './billing-price.ts';
 import { CrmError } from './errors.ts';
+import { isMadeUpEmail } from './email-send.ts';
 import { schoolsTakingPayment, type CheckoutEnv } from './event-checkout.ts';
 import { listFailedPayments } from './failed-payments.ts';
 import { contactView, loadFamilyContacts } from './family-contacts.ts';
@@ -1031,7 +1032,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
           phones: distinct([row.phone, row.phone_2]),
           emails: distinct([row.email, row.secondary_email, row.email_2]),
           /** Each email this parent signs in with, and whether it asked for tuition receipts. */
-          tuitionReceipts: distinct([row.email, row.secondary_email]).map(email => ({ email, on: wanting.has(email.trim().toLowerCase()) })),
+          tuitionReceipts: distinct([row.email, row.secondary_email]).filter(email => !isMadeUpEmail(email)).map(email => ({ email, on: wanting.has(email.trim().toLowerCase()) })),
           gets: index === 0 ? distinct([row.phone, row.email, row.secondary_email]) : [],
         })),
       },

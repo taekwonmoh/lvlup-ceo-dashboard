@@ -136,6 +136,56 @@ test('a guest or a family with no email: the desk is told, can type an address, 
   assert.equal((await emailIt(desk, verona.ref)).status, 404);
 });
 
+test('a made-up address from the GymDesk load is never written to: the real payer is, or the desk is told', async () => {
+  await allowRefunds();
+  const payer = (await pool.query(`select g.id from guardians g join guardian_families gf on gf.guardian_id = g.id where gf.family_id = $1 and g.email = 'parent@example.test'`, [FAMILY])).rows[0].id;
+  // It sorts before the real one.
+  const madeUp = (await pool.query(`with g as (insert into guardians (email, first_name, last_name) values ('gymdesk+hh-77-jordan-sample@placeholder.invalid', 'Jordan', 'Sample') returning id)
+    insert into guardian_families (family_id, guardian_id, role) select $1, id, 'payer' from g returning guardian_id as id`, [FAMILY])).rows[0].id;
+  try {
+    const sale = await charge();
+    assert.equal(sale.body.receiptEmail, 'sent');
+    assert.equal((await ask(desk, 'GET', `/v1/pro-shop/sales/${sale.body.paymentRef}?locationId=waunakee`)).body.sale.email, 'parent@example.test');
+    assert.equal((await emailIt(desk, sale.body.paymentRef)).body.receipt, 'sent');
+    const back = { amountCents: 4220, reason: 'Wrong size', confirm: true };
+    assert.equal((await ask(owner, 'POST', `/v1/billing/payments/${sale.body.paymentRef}/refund`, { ...back, idempotencyKey: 'refund-made-up-0001' })).body.receipt, 'sent');
+    assert.deepEqual(to(), ['parent@example.test', 'parent@example.test', 'parent@example.test']);
+
+    // Now it is the only paying parent. The other parent is not asked instead.
+    await pool.query(`update guardian_families set role = 'contact' where guardian_id = $1`, [payer]);
+    const only = await charge();
+    assert.equal(only.body.receiptEmail, 'no_email');
+    assert.equal((await ask(desk, 'GET', `/v1/pro-shop/sales/${only.body.paymentRef}?locationId=waunakee`)).body.sale.email, null);
+    assert.equal((await emailIt(desk, only.body.paymentRef)).body.receipt, 'no_email');
+    assert.equal((await ask(owner, 'POST', `/v1/billing/payments/${only.body.paymentRef}/refund`, { ...back, idempotencyKey: 'refund-made-up-0002' })).body.receipt, 'no_email');
+    assert.equal(gateway.emails.length, 3);
+  } finally {
+    await pool.query(`delete from guardian_families where guardian_id = $1`, [madeUp]);
+    await pool.query(`delete from guardians where id = $1`, [madeUp]);
+    await pool.query(`update guardian_families set role = 'payer' where guardian_id = $1`, [payer]);
+  }
+});
+
+test('the school’s own From address is enough to send', async () => {
+  const env = { RESEND_FROM_LVLUP: '', RESEND_FROM_WAUNAKEE: 'LVLUP Waunakee <waunakee@example.test>' };
+  const sale = await charge({}, { env });
+  assert.equal(sale.body.receiptEmail, 'sent');
+  assert.equal((await ask(desk, 'POST', `/v1/billing/payments/${sale.body.paymentRef}/receipt`, { sendKey: 'send-key-from-1' }, { env })).body.receipt, 'sent');
+  assert.deepEqual(gateway.emails.map(mail => mail.from), [env.RESEND_FROM_WAUNAKEE, env.RESEND_FROM_WAUNAKEE]);
+});
+
+test('tuition paid by cash or check from the profile: paid once always emails, one month follows the parent’s choice', async () => {
+  await allowRefunds();
+  const profile = (over: Record<string, unknown>) => ask(desk, 'POST', '/v1/pos/manual-payment', {
+    method: 'check', memberId: MEMBER, confirmDuplicate: true, lineItems: [{ category: 'tuition', description: 'One year', amountCents: 120000 }], ...over,
+  });
+  const once = await profile({ tuitionPaidOnce: true });
+  assert.equal(once.body.receiptEmail, 'sent');
+  assert.equal((await ask(owner, 'POST', `/v1/billing/payments/${once.body.paymentRef}/refund`, { amountCents: 120000, reason: 'Moved', confirm: true, idempotencyKey: 'refund-year-000001' })).body.receipt, 'sent');
+  assert.equal((await profile({ method: 'cash', tuitionPaidOnce: false, lineItems: [{ category: 'tuition', description: 'January', amountCents: 10000 }] })).body.receiptEmail, 'not_asked');
+  assert.equal(gateway.emails.length, 2);
+});
+
 test('a refund emails its own receipt, once, and says so when there was nobody to email', async () => {
   await allowRefunds();
   const sale = await paidByCard();

@@ -108,6 +108,9 @@ export function emailDeliveryEnabled(env: SendEmailEnv | undefined): boolean {
   return env?.AUTOMATION_DELIVERY_ENABLED === '1';
 }
 
+/** The GymDesk load gives a parent with no email a made-up address (guardianEmailKey in import-job.ts). Nobody reads it. */
+export const isMadeUpEmail = (value: unknown): boolean => /@placeholder\.invalid$/i.test(String(value ?? '').trim());
+
 export function isValidEmail(value: unknown): boolean {
   return typeof value === 'string' && EMAIL_RE.test(value.trim());
 }

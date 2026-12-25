@@ -37,7 +37,7 @@ import { followUpDepsFromEnv, type FollowUpDeps, type FollowUpEnv } from './paym
 import { recordGatewayPayment, recurringClaimKey, TUITION_KINDS } from './payments-ledger.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { creditedDescription, creditedItems, newCredit, settleCredits } from './tuition-credits.ts';
-import { billOf, sendDeclineNotice, sendLateReceipts, sendTuitionReceipts } from './tuition-notices.ts';
+import { billOf, sendDeclineNotice, sendLateDeclines, sendLateReceipts, sendTuitionReceipts } from './tuition-notices.ts';
 
 export { liveGatesOpen } from './billing-next-run.ts';
 export {
@@ -558,6 +558,8 @@ async function tellFamily(ctx: RunContext, itemId: string, send: (followUp: Foll
   }
 }
 
+const notSent = (err: unknown) => console.error(JSON.stringify({ event: 'late_tuition_emails_failed', message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
+
 const followUpOf = (ctx: { deps: DailyRunDeps; env: RecurringBillingEnv; pool: SqlPool }) => ctx.deps.followUp || followUpDepsFromEnv(ctx.env, ctx.pool);
 
 /** Claims whose run stopped before an answer was saved. Paid if the ledger has the payment, otherwise unclear. */
@@ -759,7 +761,11 @@ export async function runDailyRecurringBilling(pool: SqlPool, env: RecurringBill
   if (live) ({ lines, notes } = await executePlan({ pool, env, deps, runId, on, now, config }, plan, locationIds));
   else lines = plan.lines.map(line => runLine(line, plannedStatus(line), line.blockedBy ? { reason: line.reason || line.blockedBy } : {}));
   const totals = await finishRun(pool, runId, lines, notes);
-  if (live) await sendLateReceipts(pool, followUpOf({ deps, env, pool }), on).catch(() => {});
+  if (live) {
+    const followUp = followUpOf({ deps, env, pool });
+    if (config.declineNotices) await sendLateDeclines(pool, followUp, now, on).catch(notSent);
+    await sendLateReceipts(pool, followUp, on).catch(notSent);
+  }
   return { id: runId, runDate: on, mode, triggeredBy: input.triggeredBy, ...totals, lines, config };
 }
 

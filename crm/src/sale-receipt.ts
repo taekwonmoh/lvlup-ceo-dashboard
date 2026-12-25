@@ -5,8 +5,8 @@
  *
  * Monthly tuition is different. It goes to the parents who asked for it (tuition-receipts.ts),
  * also when the desk takes the month. Tuition here means the daily run, a month opened from a
- * profile, or cash or a check written down as tuition. Tuition sold any other way, such as a
- * year paid at once, is a one-time purchase.
+ * profile, or cash or a check written down on a profile as one month. Tuition sold any other way,
+ * such as a year paid at once, is a one-time purchase.
  *
  * Everything is read from the payments ledger, so the desk, the morning job, and the Email
  * receipt button send the same thing. The answer says what really happened, so a screen
@@ -48,7 +48,7 @@ function paidWith(paid: PaidPayment): string {
 /** What the ledger says about the payment besides its lines. */
 async function saleFacts(db: Queryable, paid: PaidPayment) {
   const row = (await db.query(
-    `select p.paid_on, coalesce(p.note, '') as note, p.claim_key, p.receipt_status,
+    `select p.paid_on, coalesce(p.note, '') as note, p.claim_key, p.receipt_status, p.tuition_paid_once,
             -- An ordinary sale that later counted for a month is still an ordinary sale.
             exists (select 1 from audit_log a where a.action = $2 and a.detail->>'ref' = $1::text) as counted
        from manual_payments p where p.payment_ref = $1::uuid and p.entry_type = 'payment' order by p.line_no limit 1`,
@@ -56,7 +56,7 @@ async function saleFacts(db: Queryable, paid: PaidPayment) {
   const allTuition = paid.lines.every(line => TUITION_KINDS.includes(line.kind));
   return {
     on: asDay(row.paid_on)!, note: String(row.note), status: row.receipt_status as string | null,
-    tuition: paid.source === 'recurring' || (allTuition && ((!!paid.periodOn && row.counted !== true) || (row.claim_key == null && paid.source === 'pos'))),
+    tuition: paid.source === 'recurring' || (allTuition && ((!!paid.periodOn && row.counted !== true) || (row.claim_key == null && paid.source === 'pos' && row.tuition_paid_once !== true))),
   };
 }
 

@@ -43,7 +43,7 @@ export async function receiptParents(db: Queryable, familyId: string | null): Pr
        from tuition_receipt_choices c
        join guardians g on lower(btrim(g.email)) = c.email or lower(btrim(g.secondary_email)) = c.email
        join guardian_families gf on gf.guardian_id = g.id
-      where gf.family_id = $1 and c.wants
+      where gf.family_id = $1 and c.wants and c.email not like '%@placeholder.invalid'
       group by c.email order by c.email`,
     [familyId],
   )).rows.map(row => ({ email: String(row.email), firstName: String(row.first_name) }));

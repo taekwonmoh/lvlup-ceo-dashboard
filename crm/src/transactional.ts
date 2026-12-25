@@ -36,7 +36,7 @@
 import { CrmError } from './errors.ts';
 import {
   emailDeliveryEnabled,
-  fromAddressFor,
+  isMadeUpEmail,
   isValidEmail,
   type EmailSender,
   type SendEmailEnv,
@@ -49,6 +49,7 @@ import {
   type SmsFromEnv,
 } from './sms-send.ts';
 import { deliverOutbound, outboundIdempotencyKey, recipientKey } from './outbound.ts';
+import { emailFromForSchool } from './school-senders.ts';
 import type { OutboundKind } from './outbound-templates.ts';
 import { resolveRecipient, resolveEmailRecipients, resolveFamilyId, toE164, type AutomationInput } from './automation-run.ts';
 import { reportTransactionalSendFailure, type AlertLog } from './monitoring.ts';
@@ -465,7 +466,8 @@ async function deliver(deps: TransactionalDeps, spec: DeliverSpec): Promise<Tran
       if (!tos.length) continue;
       if (!transactionalChannelOn(deps.env, 'email')) { skipReason = 'delivery_off'; continue; }
       if (typeof deps.emailSender !== 'function') { skipReason = 'no_sender'; continue; }
-      const from = fromAddressFor(deps.env, spec.brand);
+      // The same address outbound.ts sends from.
+      const from = emailFromForSchool(deps.env, spec.locationId || '');
       if (!from) { skipReason = 'no_from_address'; continue; }
       return await sendEmailFanout(deps, spec, tos, content.subject, content.text, from);
     } else {
@@ -493,7 +495,7 @@ function emailFanout(recipient: Recipient): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const value of raw) {
-    if (!value || !isValidEmail(value)) continue;
+    if (!value || !isValidEmail(value) || isMadeUpEmail(value)) continue;
     const addr = String(value).trim();
     const key = addr.toLowerCase();
     if (seen.has(key)) continue;

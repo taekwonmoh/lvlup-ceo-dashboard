@@ -3391,7 +3391,7 @@
   // ---------------------------------------------------------------------------
   var MP_WALKIN = 'walkin';
   function mpForm(key) {
-    if (!ui.mpForms[key]) ui.mpForms[key] = { method: 'cash', amount: '', category: null, checkNo: '', note: '', paidOn: null, shownOn: '', locationId: null, dupes: null, status: null };
+    if (!ui.mpForms[key]) ui.mpForms[key] = { method: 'cash', amount: '', category: null, checkNo: '', note: '', once: '', paidOn: null, shownOn: '', locationId: null, dupes: null, status: null };
     return ui.mpForms[key];
   }
   function mpSchools() {
@@ -3412,6 +3412,8 @@
     if (!who) return '';
     return uiLib.school(memberSchoolId(who)).partyBrand === 'goninja' ? 'gn_classes' : 'tuition';
   }
+  /** One month follows the family's receipt choice. Tuition paid once always gets a receipt, so staff say which it is. */
+  function mpTuition(category) { return ['tuition', 'gn_classes', 'gn_after_school'].indexOf(category) >= 0; }
   function mpAmountCents(raw) {
     var text = String(raw || '').replace(/[$,\s]/g, '');
     return /^(\d+(\.\d{0,2})?|\.\d{1,2})$/.test(text) ? Math.round(parseFloat(text) * 100) : 0;
@@ -3459,6 +3461,9 @@
       '<label>Amount $<input inputmode="decimal" autocomplete="off" value="' + esc(form.amount) + '"' + attrs + 'amount"></label>' +
       '<label>Date received<input type="date" max="' + esc(today) + '" value="' + esc(form.paidOn == null ? today : form.paidOn) + '"' + attrs + 'paidOn"></label>' +
       '<label>Goes to<select' + attrs + 'category">' + catOptions + '</select></label>' +
+      (who && mpTuition(category) ? '<label>This pays for<select' + attrs + 'once"><option value="">Choose one</option>' + [['month', 'One month'], ['once', 'A year, a session, or other tuition paid once']].map(function (row) {
+        return '<option value="' + row[0] + '"' + (form.once === row[0] ? ' selected' : '') + '>' + row[1] + '</option>';
+      }).join('') + '</select></label>' : '') +
       (check ? '<label>Check #<input autocomplete="off" value="' + esc(form.checkNo) + '"' + attrs + 'checkNo"></label>' : '') +
       '</div>' +
       '<label class="mp-note">' + (who ? 'Note' : 'Who paid, and what for') + '<input maxlength="300" value="' + esc(form.note) + '"' + attrs + 'note" placeholder="Optional"></label>' +
@@ -3501,6 +3506,7 @@
     if (!/^\d{4}-\d{2}-\d{2}$/.test(paidOn)) { mpSay(key, 'bad', 'Enter the date you received the money.'); return; }
     if (paidOn > today) { mpSay(key, 'bad', 'The date received cannot be in the future.'); return; }
     if (!category) { mpSay(key, 'bad', 'Choose what the money goes to.'); return; }
+    if (who && mpTuition(category) && !form.once) { mpSay(key, 'bad', 'Choose what this tuition pays for: one month, or paid once.'); return; }
     if (walkin ? !(uiLib.dataMode() === 'live' && liveSignedIn()) : !payLive(key)) {
       mpSay(key, 'ok', 'Preview only. Nothing was recorded.');
       return;
@@ -3514,6 +3520,7 @@
       lineItems: [{ category: category, amountCents: amountCents, description: form.note }],
     };
     if (walkin) payload.locationId = locationId; else payload.memberId = key;
+    if (who && mpTuition(category)) payload.tuitionPaidOnce = form.once === 'once';
     if (confirmed) payload.confirmDuplicate = true;
     ui.mpBusy = true;
     mpRender();
@@ -3526,8 +3533,8 @@
       } else if (res.ok && b && b.persisted) {
         // Keep the method, school, and category for the next one. The date goes back
         // to today so a past date is always a deliberate choice.
-        ui.mpForms[key] = Object.assign(mpForm(key), { amount: '', checkNo: '', note: '', paidOn: null });
-        mpSay(key, 'ok', uiLib.money(amountCents) + ' ' + method + ' recorded for ' + mpDate(paidOn) + '.' + (b.receiptEmail === 'sent' ? ' The receipt was emailed.' : ['no_email', 'bounced', 'not_sent'].indexOf(b.receiptEmail) >= 0 ? ' The receipt was not emailed. To send it, open Billing, Transactions.' : ''));
+        ui.mpForms[key] = Object.assign(mpForm(key), { amount: '', checkNo: '', note: '', once: '', paidOn: null });
+        mpSay(key, 'ok', uiLib.money(amountCents) + ' ' + method + ' recorded for ' + mpDate(paidOn) + '.' + (b.receiptEmail === 'sent' ? ' The receipt was emailed.' : ['no_email', 'bounced', 'not_sent', 'not_asked'].indexOf(b.receiptEmail) >= 0 ? ' No receipt was emailed. To send one, open Billing, Transactions.' : ''));
         if (who) loadMemberDesk(who); // refetch so the payment shows in history
         pullBillingSummary();
       } else if (res.status === 409 && b && b.error && b.error.code === 'possible_duplicate') {
@@ -12318,7 +12325,10 @@
       // render, which would drop the cursor.
       mpEdit.dupes = null;
       mpEdit.status = null;
-      event.target.closest('.mp-card').querySelectorAll('.mp-dupes, .mp-status').forEach(function (el) { el.remove(); });
+      // Tuition asks one more question.
+      if (event.target.getAttribute('data-field') === 'category') { mpRender(); return; }
+      var mpCard = event.target.closest('.mp-card');
+      if (mpCard) mpCard.querySelectorAll('.mp-dupes, .mp-status').forEach(function (el) { el.remove(); });
       return;
     }
     if (event.target.getAttribute && event.target.getAttribute('data-act') === 'ct-field') { ui.contentForm[event.target.getAttribute('data-field')] = event.target.value; return; }

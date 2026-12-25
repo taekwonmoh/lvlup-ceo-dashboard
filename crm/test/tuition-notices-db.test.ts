@@ -29,6 +29,30 @@ const secondParent = async (kid: Kid, email: string) => {
 const notices = () => w.pool.query(`update recurring_billing_config set decline_notices = true`);
 const history = (kid: Kid) => w.rows(`select actor_kind, old_value, new_value from profile_audit where family_id = $1 and action = 'guardian.receipts' order by at`, [kid.family]);
 
+/** The one bank payment in the ledger was sent back on January 5. Answers one morning's check. */
+async function bankReturns() {
+  const paid = await w.one(`select payment_ref::text as ref, gateway_trans_id as id from manual_payments`);
+  await w.pool.query(`update payment_controls set check_returns = true`);
+  await w.pool.query(`delete from payment_return_checks`);
+  const ok = { resultCode: 'Ok', message: [] };
+  const fetch = (async (_url: string, init: any) => {
+    const [name, body] = Object.entries(JSON.parse(init.body))[0] as [string, any];
+    const at = '2027-01-06T04:00:00Z';
+    const answer = name === 'getSettledBatchListRequest' ? { batchList: body.firstSettlementDate <= at && at <= body.lastSettlementDate ? [{ batchId: 'b1', settlementTimeUTC: at, settlementState: 'settledSuccessfully' }] : [] }
+      : name === 'getTransactionListRequest' ? { totalNumInResultSet: 1, transactions: [{ transId: '900', transactionStatus: 'returnedItem', settleAmount: 100 }] }
+        : { transaction: { transId: '900', refTransId: paid.id, transactionStatus: 'returnedItem', authAmount: 100, settleAmount: 100, payment: {}, returnedItems: [{ id: '900', code: 'R02', description: 'Account closed.', dateLocal: '2027-01-05T09:00:00' }] } };
+    return new Response(JSON.stringify({ messages: ok, ...answer }), { status: 200 });
+  }) as any;
+  const env = { AUTHORIZENET_MODE: 'sandbox', AUTHORIZENET_API_LOGIN_ID__WAUNAKEE: 'a', AUTHORIZENET_TRANSACTION_KEY__WAUNAKEE: 'b' } as any;
+  return (day: string, mail: any) => checkReturnsForSchools(w.pool as any, env, { now: new Date(day + 'T12:00:00Z'), deps: { fetch }, followUp: mail });
+}
+/** Runs `work` until it hands over an email, and then it is gone, like a Worker that was stopped. */
+async function stoppedWhileSending(work: (mail: any) => Promise<unknown>) {
+  await new Promise<void>((resolve, reject) => {
+    work({ ...followUp(), emailSender: () => { resolve(); return new Promise(() => {}); } }).then(() => reject(new Error('no email was tried')), reject);
+  });
+}
+
 before(async () => { w = await makeWorld('crm_tuition_notices_test'); });
 after(async () => { await w.pool.end(); });
 beforeEach(async () => {
@@ -149,20 +173,8 @@ test('a bank payment sent back days later is told once, and a refund of tuition 
   await notices();
   const kid = await w.kid({ name: 'Riley', bank: true });
   await w.run({}, { followUp: followUp() });
-  const paid = await w.one(`select payment_ref::text as ref, gateway_trans_id as id from manual_payments`);
-  await w.pool.query(`update payment_controls set check_returns = true`);
-  await w.pool.query(`delete from payment_return_checks`);
-  const ok = { resultCode: 'Ok', message: [] };
-  const fetch = (async (_url: string, init: any) => {
-    const [name, body] = Object.entries(JSON.parse(init.body))[0] as [string, any];
-    const at = '2027-01-06T04:00:00Z';
-    const answer = name === 'getSettledBatchListRequest' ? { batchList: body.firstSettlementDate <= at && at <= body.lastSettlementDate ? [{ batchId: 'b1', settlementTimeUTC: at, settlementState: 'settledSuccessfully' }] : [] }
-      : name === 'getTransactionListRequest' ? { totalNumInResultSet: 1, transactions: [{ transId: '900', transactionStatus: 'returnedItem', settleAmount: 100 }] }
-        : { transaction: { transId: '900', refTransId: paid.id, transactionStatus: 'returnedItem', authAmount: 100, settleAmount: 100, payment: {}, returnedItems: [{ id: '900', code: 'R02', description: 'Account closed.', dateLocal: '2027-01-05T09:00:00' }] } };
-    return new Response(JSON.stringify({ messages: ok, ...answer }), { status: 200 });
-  }) as any;
-  const env = { AUTHORIZENET_MODE: 'sandbox', AUTHORIZENET_API_LOGIN_ID__WAUNAKEE: 'a', AUTHORIZENET_TRANSACTION_KEY__WAUNAKEE: 'b' } as any;
-  for (const day of ['2027-01-07', '2027-01-08']) await checkReturnsForSchools(w.pool as any, env, { now: new Date(day + 'T12:00:00Z'), deps: { fetch }, followUp: followUp() });
+  const check = await bankReturns();
+  for (const day of ['2027-01-07', '2027-01-08']) await check(day, followUp());
   await w.pool.query(`update payment_controls set check_returns = false`);
   assert.equal(sent.length, 1, JSON.stringify(await w.rows('select title, body from billing_staff_tasks')));
   assert.equal(sent[0].subject, 'The bank returned a payment to LVLUP Waunakee');
@@ -180,6 +192,77 @@ test('a bank payment sent back days later is told once, and a refund of tuition 
   assert.equal(await back('refund:two'), 'sent');
   assert.equal(await back('refund:two'), 'sent');
   assert.equal(sent.length, 1);
+});
+
+test('a run that stopped while it told a family: the next run tells them, once, for the first and the last try', async () => {
+  await notices();
+  const kid = await w.kid({ name: 'Riley' });
+  w.answers.set(kid.profile, ['decline', 'decline', 'decline']);
+  await stoppedWhileSending(mail => w.run({}, { followUp: mail }));
+  for (const day of ['2027-01-02', '2027-01-03']) await w.at(day).run({}, { followUp: followUp() });
+  assert.deepEqual(to(), [await payer(kid)]);
+  for (const part of ["Riley's tuition payment of $100.00 to LVLUP Waunakee did not go through on January 1.", `We tried the Visa ending in ${kid.profile.slice(-4)}.`, 'We will try again on Monday, January 4.']) {
+    assert.ok(sent[0].text.includes(part), `${part} in ${sent[0].text}`);
+  }
+  await w.at('2027-01-04').run({}, { followUp: followUp() });
+  assert.equal(sent.length, 2);
+  await stoppedWhileSending(mail => w.at('2027-01-08').run({}, { followUp: mail }));
+  for (const day of ['2027-01-09', '2027-01-10']) await w.at(day).run({}, { followUp: followUp() });
+  assert.equal(sent.length, 3);
+  assert.match(sent[2].text, /did not go through on January 8\.[\s\S]*We will not try this payment again by ourselves/);
+  assert.equal((await w.rows('select 1 from billing_staff_tasks')).length, 0);
+});
+
+test('when the day of the next try has passed, staff are asked to call, and a bill that was closed is left alone', async () => {
+  await notices();
+  const [late, closed] = [await w.kid(), await w.kid()];
+  for (const kid of [late, closed]) {
+    w.answers.set(kid.profile, ['decline']);
+    await stoppedWhileSending(mail => w.run({}, { followUp: mail }));
+  }
+  await w.pool.query(`update recurring_billing_items set status = 'settled', retry_on = null where schedule_id = $1`, [closed.schedule]);
+  // The school was paused, so the second try never ran.
+  await w.pool.query(`update merchant_accounts set billing_paused = true`);
+  for (const day of ['2027-01-05', '2027-01-06']) await w.at(day).run({}, { followUp: followUp() });
+  assert.equal(sent.length, 0);
+  const tasks = await w.rows('select member_id::text as member, body from billing_staff_tasks');
+  assert.deepEqual(tasks.map(row => row.member), [late.member]);
+  assert.match(tasks[0].body, /^\$100\.00 on 2027-01-01\. .*Please call them\.$/);
+});
+
+test('a check of returned payments that stopped while it told a family: the next one tells them, once', async () => {
+  await notices();
+  const kid = await w.kid({ name: 'Riley', bank: true });
+  await w.run({}, { followUp: followUp() });
+  const check = await bankReturns();
+  await stoppedWhileSending(mail => check('2027-01-07', mail));
+  // The bill is open again, and the billing run does not call it a declined try.
+  await w.at('2027-01-08').run({}, { followUp: followUp() });
+  assert.equal(sent.length, 0);
+  for (const day of ['2027-01-08', '2027-01-09']) await check(day, followUp());
+  await w.pool.query(`update payment_controls set check_returns = false`);
+  assert.deepEqual([to(), sent[0].subject], [[await payer(kid)], 'The bank returned a payment to LVLUP Waunakee']);
+});
+
+test('a receipt the mail service lost is sent by the next run, to the parent who missed it', async () => {
+  const kid = await w.kid();
+  const mine = await payer(kid);
+  await secondParent(kid, 'alex@example.test');
+  for (const email of [mine, 'alex@example.test']) await w.call(family(kid, email), 'PUT', '/v1/me/receipts', { on: true });
+  const broken = { ...followUp(), emailSender: async (mail: any) => { if ([mail.to].flat()[0] === mine) throw new Error('mail is down'); sent.push(mail); return { id: 'x' }; } };
+  await w.run({}, { followUp: broken });
+  assert.deepEqual([to(), (await w.item(kid, '2027-01-01')).notification_status], [['alex@example.test'], 'failed']);
+  for (const day of ['2027-01-02', '2027-01-03']) await w.at(day).run({}, { followUp: followUp() });
+  assert.deepEqual([to(), (await w.item(kid, '2027-01-01')).notification_status], [['alex@example.test', mine].sort(), 'sent']);
+});
+
+test('one school’s own From address is enough for a receipt and a declined notice', async () => {
+  await notices();
+  const [paid, declined] = [await w.kid(), await w.kid()];
+  await w.call(family(paid, await payer(paid)), 'PUT', '/v1/me/receipts', { on: true });
+  w.answers.set(declined.profile, ['decline']);
+  await w.run({}, { followUp: followUp({ RESEND_FROM_LVLUP: '', RESEND_FROM_WAUNAKEE: 'LVLUP Waunakee <waunakee@example.test>' }) });
+  assert.deepEqual(sent.map(mail => mail.from), ['LVLUP Waunakee <waunakee@example.test>', 'LVLUP Waunakee <waunakee@example.test>']);
 });
 
 test('turning billing on turns the notices on, and they cannot be turned off while it bills', async () => {
