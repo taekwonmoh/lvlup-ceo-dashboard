@@ -76,14 +76,10 @@
 
   /* ---- one family ---- */
 
-  /** Safe to put on the page as it is. A phone number can be tapped to call. */
+  /** Safe to put on the page as it is. */
   function contact(row) {
-    var call = function (raw) {
-      var d = String(raw || '').replace(/\D/g, '').slice(-10);
-      return d.length === 10 ? '<a href="tel:+1' + d + '">' + esc(phone(raw)) + '</a>' : esc(raw);
-    };
-    var typed = [row.otherPhone ? call(row.otherPhone) : '', esc(row.otherEmail || '')].filter(Boolean).join(' or ');
-    return [esc(row.parent), row.phone ? call(row.phone) : '', esc(row.email)].filter(Boolean).join(' · ') + (typed ? ' · Also gave ' + typed : '');
+    var typed = [phone(row.otherPhone), row.otherEmail].filter(Boolean).map(esc).join(' or ');
+    return [row.parent, phone(row.phone), row.email].filter(Boolean).map(esc).join(' · ') + (typed ? ' · Also gave ' + typed : '');
   }
 
   /** The buttons for one booking. Used on Today, on a class list, and on a lead. */
