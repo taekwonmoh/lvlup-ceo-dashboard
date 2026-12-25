@@ -239,6 +239,44 @@ test('two refunds at the same moment cannot give back more than was paid', async
   assert.equal(gateway.moneySent().length, 2);
 });
 
+/** Holds the first query that matches until the test lets it go, after its answer is already read. */
+function pausing(match: RegExp) {
+  let arrived!: () => void; let go!: () => void; let used = false;
+  const reached = new Promise<void>(resolve => { arrived = resolve; });
+  const gate = new Promise<void>(resolve => { go = resolve; });
+  const wrap = (db: any) => async (text: any, params?: any) => {
+    const answer = await db.query(text, params);
+    if (!used && match.test(String(text))) { used = true; arrived(); await gate; }
+    return answer;
+  };
+  const paused = {
+    query: wrap(pool),
+    connect: async () => { const client = await pool.connect(); return { query: wrap(client), release: () => client.release() }; },
+  };
+  return { paused, reached, go };
+}
+
+test('a refund saved while another is counting what is left is never missed', async () => {
+  await allowRefunds();
+  // The second refund has read one of the two places money can be, and waits. The first is saved in that moment.
+  for (const match of [/select refund_of, .*line_no/, /from billing_gateway_claims c where c\.detail->>'refundOf'/]) {
+    const sale = await paidByCard();
+    const sent = gateway.moneySent().length;
+    const slowSave = pausing(/set status = 'approved', gateway_trans_id = \$2, updated_at/);
+    const first = refund(owner, sale.ref, 1500, {}, { pool: slowSave.paused });
+    await slowSave.reached;
+    const slowCount = pausing(match);
+    const second = refund(owner, sale.ref, 1500, {}, { pool: slowCount.paused });
+    await slowCount.reached;
+    slowSave.go();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    slowCount.go();
+    assert.deepEqual([(await first).status, (await second).status], [201, 409]);
+    assert.equal(gateway.moneySent().length - sent, 1);
+    assert.equal((await loadMoneyTaken(pool as any, [sale.ref])).get(sale.ref)!.cents, 1500);
+  }
+});
+
 test('an approved refund whose ledger row could not be saved still counts, and the daily job saves it once', async () => {
   await allowRefunds();
   const sale = await paidByCard();
