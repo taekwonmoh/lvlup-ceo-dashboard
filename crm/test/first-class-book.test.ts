@@ -100,7 +100,7 @@ test('an ad lead with no child name is taken once, and lost or enrolled leads ar
   await kit.pool.query(`insert into leads (location_id, guardian_name, email, source) values ('verona', 'Dana Example', 'dana@example.test', 'facebook')`);
   await kit.book([{ classId: id }, { first: 'Ben', classId: id }]);
   assert.deepEqual((await kit.pool.query(`select child_name, source, phone from leads order by child_name`)).rows, [
-    { child_name: 'Ava', source: 'facebook', phone: '+16085550100' }, { child_name: 'Ben', source: 'website', phone: '+16085550100' },
+    { child_name: 'Ava', source: 'facebook', phone: null }, { child_name: 'Ben', source: 'website', phone: '+16085550100' },
   ]);
   await kit.wipe();
   const again = await kit.klass();
@@ -163,9 +163,65 @@ test('a lead with only a phone, or only an email, is the same family. The class 
     assert.equal(await kit.count(`leads`), 1);
     assert.equal(await bookedNow(), 1);
     assert.equal(await bookedNow(`session_id = '${b}'`), 1);
-    assert.deepEqual(await kit.one(`select phone, email from leads`), { phone: '+16085550100', email: 'dana@example.test' }, 'and the missing one is filled in');
+    assert.deepEqual(await kit.one(`select phone, email from leads`), { phone: have.phone, email: have.email }, 'and the blank waits for staff');
     await kit.wipe();
   }
+});
+
+test('what was typed for a blank email is not saved on the lead until staff say it is theirs', async () => {
+  const desk = kit.login('front_desk');
+  const tasks = async (token = desk) => (await kit.api('GET', '/v1/first-classes/desk?locationId=verona', undefined, token)).json.tasks;
+  const answer = (id: string, body: unknown, token = desk) => kit.api('POST', `/v1/first-classes/requests/${id}/contact`, body, token);
+  const setUp = async () => {
+    await kit.wipe();
+    const id = await kit.klass({ capacity: 5 });
+    await kit.pool.query(`insert into leads (location_id, guardian_name, phone, child_name, first_name, source) values ('verona', 'Robin Known', '+16085550100', 'Ava', 'Ava', 'desk')`);
+    const got = await kit.book([{ classId: id }], { parent: { first: 'Sam', last: 'Sample', email: 'sam@example.test' }, texts: true });
+    assert.equal(got.status, 200, got.text);
+    return { id, got };
+  };
+  const { id, got } = await setUp();
+  const lead = `select guardian_name, email, phone, text_consent_at is not null as texts from leads where guardian_name = 'Robin Known'`;
+  assert.deepEqual(await kit.one(lead), { guardian_name: 'Robin Known', email: null, phone: '+16085550100', texts: false });
+  const [task] = await tasks();
+  const [person] = task.people;
+  assert.deepEqual([person.typed.email, person.typed.phone, person.typed.by], ['sam@example.test', '', 'Sam Sample']);
+  assert.equal(person.email, '');
+
+  // The same family in a second tab gets its own booking and link, not a second one.
+  const tab = await kit.book([{ classId: id }], { parent: { first: 'Sam', last: 'Sample', email: 'sam@example.test' } });
+  assert.equal(tab.json.classes[0].link, got.json.classes[0].link);
+  assert.equal(await kit.count(`bookings`), 1);
+  // Somebody else who knows the phone cannot take the same blank, or the class.
+  const other = await kit.book([{ classId: id }], { parent: { first: 'Kim', last: 'Sample', email: 'kim@example.test' } });
+  assert.notEqual(other.json.classes[0].link, got.json.classes[0].link);
+  assert.equal(await kit.count(`leads`), 2);
+  assert.equal((await mine(got.json.classes[0].link)).json.state, 'booked');
+
+  assert.equal((await answer(person.typed.requestId, { leadId: person.leadId, theirs: true }, kit.login('front_desk', ['waunakee']))).status, 404);
+  assert.equal((await answer(person.typed.requestId, { leadId: person.leadId, theirs: true }, kit.login('coach'))).status, 403);
+  assert.equal((await answer(person.typed.requestId, { leadId: person.leadId })).status, 400);
+  assert.deepEqual((await answer(person.typed.requestId, { leadId: person.leadId, theirs: true })).json, { ok: true, saved: true });
+  assert.deepEqual(await kit.one(lead), { guardian_name: 'Robin Known', email: 'sam@example.test', phone: '+16085550100', texts: true });
+  assert.ok((await tasks()).every((row: any) => row.people.every((p: any) => !p.typed)), 'one answer closes it for every press');
+  assert.deepEqual((await answer(person.typed.requestId, { leadId: person.leadId, theirs: false })).json, { ok: true, saved: false });
+  assert.equal((await kit.one(lead)).email, 'sam@example.test');
+
+  await setUp();
+  const [no] = (await tasks())[0].people;
+  assert.deepEqual((await answer(no.typed.requestId, { leadId: no.leadId, theirs: false })).json, { ok: true, saved: false });
+  assert.deepEqual(await kit.one(lead), { guardian_name: 'Robin Known', email: null, phone: '+16085550100', texts: false });
+  assert.equal((await tasks())[0].people[0].typed, null);
+});
+
+test('a phone typed for a blank one is on the staff card, and "Ask us for a time" keeps it there too', async () => {
+  await kit.pool.query(`insert into leads (location_id, guardian_name, email, child_name, first_name, source) values ('verona', 'Robin Known', 'dana@example.test', 'Ava', 'Ava', 'desk')`);
+  const asked = await kit.api('POST', '/v1/public/first-classes/ask', { ...kit.form([{}]), askedFor: 'Saturdays' });
+  assert.equal(asked.status, 200, asked.text);
+  assert.equal((await kit.one(`select phone from leads`)).phone, null);
+  const { tasks } = (await kit.api('GET', '/v1/first-classes/desk?locationId=verona', undefined, kit.login('front_desk'))).json;
+  assert.equal(tasks[0].kind, 'ask');
+  assert.deepEqual([tasks[0].people[0].phone, tasks[0].people[0].typed.phone], ['', '+16085550100']);
 });
 
 test('a full name in the one box is a first and a last name, so the child is known next time', async () => {
@@ -287,6 +343,68 @@ test('one visitor gets six coming spots in a day, a school twenty in an hour, an
   assert.equal((await kit.api('POST', `/v1/first-classes/${rest[0]}/not-real`, { also: rest.slice(1) }, kit.login('front_desk', ['waunakee']))).status, 404);
   assert.equal((await kit.api('POST', `/v1/first-classes/${rest[0]}/not-real`, { also: rest.slice(1) }, desk)).json.removed, 19);
   assert.equal(await bookedNow(), 0);
+});
+
+test('the same press sent again and again with new addresses is stopped, and each time counts', async () => {
+  const id = await kit.klass({ capacity: 500 });
+  let n = 0;
+  const next = (ip = `198.51.100.${n}`) => ({ parent: { email: `list${n}@example.test`, phone: `60855${50100 + n++}` }, ip });
+  const press = (form: any, who = next()) => kit.api('POST', '/v1/public/first-classes/book', { ...form, parent: { ...form.parent, ...who.parent } }, undefined, { headers: { 'cf-connecting-ip': '2a06:98c0:3600::103', 'x-lvlup-visitor': who.ip } });
+  const one = kit.form([{ classId: id }]);
+  const seen = [];
+  for (let k = 0; k < 8; k++) seen.push(await press(one));
+  assert.deepEqual(seen.map(row => row.status), [200, 200, 200, 200, 429, 429, 429, 429]);
+  assert.equal(seen[4].json.error, 'too_many_changes');
+  assert.equal(await kit.count(`first_class_requests`), 1);
+  assert.equal(await kit.count(`leads`), 1);
+  // Four presses for each key, so the fifth key fills the twenty of the school.
+  for (let key = 0; key < 4; key++) { const form = kit.form([{ classId: id }]); for (let k = 0; k < 4; k++) assert.equal((await press(form)).status, 200, `${key} ${k}`); }
+  const over = await press(kit.form([{ classId: id }]));
+  assert.deepEqual([over.status, over.json.error], [429, 'busy']);
+  // A press from yesterday is no way around it.
+  await kit.pool.query(`update first_class_requests set created_at = now() - interval '2 days', changes = '[]'`);
+  const old = kit.form([{ classId: id }]);
+  await press(old);
+  await kit.pool.query(`update first_class_requests set created_at = now() - interval '2 days' where request_key = $1`, [old.key]);
+  await press(old);
+  assert.equal((await kit.one(`select jsonb_array_length(changes) as n from first_class_requests where request_key = $1`, [old.key])).n, 1);
+});
+
+test('a changed press counts for the visitor and for the email and phone it had', async () => {
+  const ids = await Promise.all([1, 2, 3, 4].map(() => kit.klass({ capacity: 50 })));
+  const put = (form: any, over: any, ip = '') => kit.api('POST', '/v1/public/first-classes/book', { ...form, ...over, parent: { ...form.parent, ...over.parent } }, undefined, { headers: ip ? { 'x-lvlup-visitor': ip } : {} });
+  // A family fixes its own booking three times, and that is all of its four for the day.
+  const form = kit.form([{ classId: ids[0] }]);
+  for (const classId of ids) assert.equal((await put(form, { students: [{ ...form.students[0], classId }] })).status, 200);
+  assert.equal(await bookedNow(), 1);
+  assert.equal((await kit.book([{ classId: ids[0] }])).status, 429);
+  await kit.wipe();
+  // The address a press had before it was changed is not forgotten.
+  const k = await kit.klass({ capacity: 50 });
+  for (let n = 0; n < 4; n++) {
+    const each = kit.form([{ classId: k }]);
+    assert.equal((await put(each, { parent: { email: 'victim@example.test', phone: `608555012${n}` } })).status, 200, String(n));
+    assert.equal((await put(each, { parent: { email: `else${n}@example.test`, phone: `608555013${n}` } })).status, 200, String(n));
+  }
+  assert.equal((await put(kit.form([{ classId: k }]), { parent: { email: 'victim@example.test', phone: '6085550140' } })).status, 429);
+  await kit.wipe();
+  const v = await kit.klass({ capacity: 50 });
+  const visitor = kit.form([{ classId: v }]);
+  for (let n = 0; n < 4; n++) assert.equal((await put(visitor, { parent: { email: `v${n}@example.test`, phone: `608555015${n}` } }, '198.51.100.7')).status, 200);
+  // One place and three changes, so three more are too many and two are not.
+  const kids = (n: number) => ['Kia', 'Kib', 'Kic'].slice(0, n).map(first => ({ ...visitor.students[0], first }));
+  assert.equal((await put(kit.form(kids(3)), { parent: { email: 'w@example.test', phone: '6085550160' } }, '198.51.100.7')).status, 429);
+  assert.equal((await put(kit.form(kids(2)), { parent: { email: 'w@example.test', phone: '6085550160' } }, '198.51.100.7')).status, 200);
+});
+
+test('asking for a time after the booking went through is still on the desk’s list, once', async () => {
+  const id = await kit.klass();
+  const form = kit.form([{ classId: id }]);
+  assert.equal((await send(form)).status, 200);
+  for (let n = 0; n < 2; n++) assert.equal((await kit.api('POST', '/v1/public/first-classes/ask', { ...form, askedFor: 'Saturday mornings' })).status, 200);
+  assert.equal(await kit.count(`first_class_requests where kind = 'ask' and asked_for = 'Saturday mornings'`), 1);
+  assert.equal(await kit.count(`leads`), 1);
+  assert.equal(await bookedNow(), 1);
 });
 
 test('the website’s address with nobody named behind it shares one small limit', async () => {

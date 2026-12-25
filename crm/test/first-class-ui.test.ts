@@ -168,6 +168,27 @@ test('Not real offers the rest of the burst, with only the matching ones ticked'
   assert.doesNotMatch(p.first.tasksHtml(p.ctx), /made up too/);
 });
 
+test('an email typed online for a blank one is asked about, and only Yes saves it', async () => {
+  const typed = { requestId: 'r9', by: 'Sam Sample', email: 'sam@example.test', phone: '' };
+  const row = booking({ email: '', typed });
+  const p = page({ '/v1/first-classes/desk': desk({ today: [row], tasks: [task('new', {}, [row])] }), '/v1/first-classes/requests/r9/contact': { ok: true, saved: true } });
+  await p.first.load(p.ctx);
+  for (const html of [p.first.todayHtml(p.ctx), p.first.tasksHtml(p.ctx)]) {
+    assert.match(plain(html), /Typed online by Sam Sample: sam@example\.test It is not saved for Ava yet\. Ask the family\. Is it theirs\? Yes, save it/);
+  }
+  p.first.handle('fc-theirs', el({ 'data-id': 'r9', 'data-lead': 'l1', 'data-name': 'Ava' }), p.ctx);
+  await tick();
+  assert.deepEqual(p.calls.find(call => call.path.endsWith('/contact')), { path: '/v1/first-classes/requests/r9/contact', method: 'POST', body: { leadId: 'l1', theirs: true } });
+  assert.deepEqual([...p.said[0]], ['ok', 'Saved for Ava.']);
+  await tick();
+  p.first.handle('fc-not-theirs', el({ 'data-id': 'r9', 'data-lead': 'l1', 'data-name': 'Ava' }), p.ctx);
+  assert.equal(p.calls.filter(call => call.path.endsWith('/contact')).at(-1)!.body.theirs, false);
+  // Nothing to ask, nothing drawn.
+  const q = page({ '/v1/first-classes/desk': desk({ today: [booking({ typed: null })] }) });
+  await q.first.load(q.ctx);
+  assert.doesNotMatch(q.first.todayHtml(q.ctx), /Typed online/);
+});
+
 test('only the owner sees the switch, and turning it on asks about messages first with every one off', async () => {
   const p = page({ '/v1/first-classes/settings/verona': settings() });
   p.settings.html(p.ctx, 'verona'); await tick();

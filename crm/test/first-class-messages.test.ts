@@ -116,6 +116,66 @@ test('each press writes to the address typed in it, whichever child is first', a
   }
 });
 
+/** Through the real routes, with the mail service faked. */
+async function withFakeMail(run: (book: (form: unknown, ip: string) => Promise<any>) => Promise<void>) {
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (_url: unknown, init: any) => {
+    mail.push(JSON.parse(String(init.body)));
+    return new Response(JSON.stringify({ id: 'm' + mail.length }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as never;
+  try {
+    await run((form, ip) => kit.api('POST', '/v1/public/first-classes/book', form, undefined, { env: { ...ENV, RESEND_API_KEY: 'fake' }, headers: { 'cf-connecting-ip': '2a06:98c0:3600::103', 'x-lvlup-visitor': ip } }));
+  } finally { globalThis.fetch = real; }
+}
+
+test('one press sent eighty times with new addresses writes to four of them', async () => {
+  await turn({ confirm_email: true });
+  const id = await kit.klass({ capacity: 5 });
+  const form = kit.form([{ classId: id }]);
+  await withFakeMail(async book => {
+    for (let n = 0; n < 80; n++) await book({ ...form, parent: { ...form.parent, email: `list${n}@example.test`, phone: '60855' + (50100 + n) } }, `198.51.100.${n}`);
+  });
+  assert.equal(mail.length, 4);
+});
+
+test('whoever types a known phone reads only the names they typed, and the lead keeps its blank', async () => {
+  await turn(all);
+  const at = await noon(2);
+  const id = await kit.klass({ at, capacity: 5 });
+  await kit.pool.query(`insert into leads (location_id, guardian_name, guardian_first_name, phone, child_name, first_name, source) values
+    ('verona', 'Robin Known', 'Robin', '+16085550100', 'Ava Lou', 'Ava Lou', 'desk'), ('verona', 'Lee Hidden', 'Lee', '+16085550199', null, null, 'meta')`);
+  const parent = { first: 'Sam', last: 'Sample' };
+  await withFakeMail(async book => {
+    assert.deepEqual((await book(kit.form([{ classId: id }], { parent: { ...parent, email: 'sam@example.test' } }), '198.51.100.1')).json.told, { email: true, text: false });
+    assert.equal((await book(kit.form([{ classId: id, first: 'Zoe' }], { parent: { ...parent, email: 'sam2@example.test', phone: '6085550199' } }), '198.51.100.2')).status, 200);
+  });
+  assert.deepEqual(mail.map(row => row.to).flat(), ['sam@example.test', 'sam2@example.test']);
+  for (const row of mail) assert.match(row.text, /^Hey Sam,/);
+  assert.equal(await kit.count(`leads`), 2, 'both matched');
+  assert.equal(await kit.count(`leads where email is not null`), 0);
+  // This booking's own later messages go to who booked it, with the same names.
+  mail = [];
+  await kit.pool.query(`update bookings set booked_at = now() - interval '9 hours', created_at = now() - interval '9 hours'`);
+  await runFirstClassMessages(kit.pool, ENV, await noon(1), deps());
+  assert.deepEqual(mail.map(row => row.to).sort(), ['sam2@example.test', 'sam@example.test']);
+  assert.doesNotMatch(JSON.stringify(mail), /Robin|Lee|Known|Hidden|Lou/);
+  // Staff say it is not theirs. Nothing more goes there.
+  mail = [];
+  const row = await kit.one(`select b.id as booking, r.id as request, b.lead_id from bookings b join first_class_requests r on r.id = b.first_class_request_id where r.typed->>'email' = 'sam@example.test'`);
+  assert.equal((await kit.api('POST', `/v1/first-classes/requests/${row.request}/contact`, { leadId: row.lead_id, theirs: false }, kit.login('front_desk'))).status, 200);
+  assert.deepEqual(await sendChange(kit.pool, ENV, row.booking, 'canceled', await noon(0), deps()), { email: false, text: false });
+  assert.equal(mail.length, 0);
+});
+
+test('a lead this press added follows what staff corrected on it', async () => {
+  await turn({ confirm_email: true });
+  const id = await booked(await noon(3));
+  await kit.pool.query(`update leads set guardian_first_name = 'Danielle', guardian_name = 'Danielle Example', first_name = 'Avery', child_name = 'Avery'`);
+  await sendConfirmation(kit.pool, ENV, [id], await noon(0), deps());
+  assert.match(mail[0].subject, /^Avery is booked/);
+  assert.match(mail[0].text, /^Hey Danielle,/);
+});
+
 test('sent to somebody else is not sent to this family', async () => {
   await turn({ confirm_email: true });
   const id = await booked(await noon(3));

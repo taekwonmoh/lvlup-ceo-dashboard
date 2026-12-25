@@ -53,6 +53,20 @@ test('Here gives the credit on the class day only, whichever day it was marked',
   assert.equal((await credit(2))[0], 'given');
 });
 
+test('a class from three weeks ago marked late is still the first class: no credit for today', async () => {
+  const old = await tookPlace(20);
+  const today = await kit.klass({ hours: 1.5 });
+  const asked = await kit.api('POST', '/v1/first-classes/book', { leadId: await lead(), classId: today }, desk);
+  assert.equal(asked.json.error.code, 'mark_first', asked.text);
+  assert.equal(asked.json.mark.bookingId, old);
+  await api(`${old}/here`, { startsAt: asked.json.mark.startsAt });
+  const next = (await api('book', { leadId: await lead(), classId: today })).bookingId;
+  await kit.pool.query(`update class_sessions set starts_at = $2::timestamptz, ends_at = $2::timestamptz + interval '45 minutes' where id = $1`, [today, noon(1).toISOString()]);
+  await api(`${next}/here`);
+  const got = await credit(1);
+  assert.deepEqual([got[0], got[1]], ['other_day', 0]);
+});
+
 test('a missed class is no class: they get the credit on the day they do come', async () => {
   const missed = await tookPlace(9);
   await api(`${missed}/absent`);

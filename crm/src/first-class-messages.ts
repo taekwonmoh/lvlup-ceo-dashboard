@@ -12,10 +12,11 @@ import { toE164 } from './automation-run.ts';
 import { scheduledSendingOn } from './class-reminders.ts';
 import { chicagoToday, chicagoWhen } from './dates.ts';
 import { isValidEmail } from './email-send.ts';
-import { ageNumber, firstClassSettings, FIRST_CLASS_PLACES, linkToken, notMigrated, type FirstClassEnv } from './first-class.ts';
+import { phone10 } from './ads-leads.ts';
+import { ageNumber, firstClassSettings, FIRST_CLASS_PLACES, linkToken, notMigrated, type FirstClassEnv, type Typed } from './first-class.ts';
 import { isFirstClassSchool, type FirstClassSchool } from './first-class-titles.ts';
 import { noticeDepsFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
-import { splitName } from './names.ts';
+import { joinName, splitName } from './names.ts';
 import { emailChannelEnabled, flushDeferred, inQuietHours, outboundIdempotencyKey, recipientKey, smsChannelEnabled, type OutboundDeps } from './outbound.ts';
 import type { OutboundLog } from './outbound-log.ts';
 import type { OutboundKind } from './outbound-templates.ts';
@@ -225,27 +226,53 @@ type Row = {
 const clock = (at: Date) => new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit' }).format(at).replace(/\u202f/g, ' ');
 const same = (a: unknown, b: unknown) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
 
-const SELECT = `select b.id, b.status, s.location_id, s.starts_at, s.ends_at, s.trial_program, l.id as lead_id, l.child_name, l.child_age, l.first_name, l.guardian_name, l.guardian_first_name,
-       l.email, case when l.text_consent_at is not null then l.phone end as phone
-  from bookings b join class_sessions s on s.id = b.session_id join leads l on l.id = b.lead_id`;
+/** Who a message is about and goes to. `r` is the press it came from, if any. Read with whoToTell(). */
+const WHO = `l.id as lead_id, l.child_name, l.child_age, l.first_name, l.guardian_name, l.guardian_first_name, l.email, l.phone, l.text_consent_at is not null as texts,
+       r.typed, array_position(r.lead_ids, l.id) as typed_at`;
+const selectFrom = (press: string) => `select b.id, b.status, s.location_id, s.starts_at, s.ends_at, s.trial_program, ${WHO}
+  from bookings b join class_sessions s on s.id = b.session_id join leads l on l.id = b.lead_id left join first_class_requests r on r.id = ${press}`;
+const SELECT = selectFrom('b.first_class_request_id');
+
+/**
+ * The names, email, and phone for a message. The names are the ones typed on this booking, never
+ * the ones on an older lead: whoever typed a known phone number must not learn whose it is. A lead
+ * this press added is that family's own, so what staff corrected on it counts. An email or phone
+ * typed for a blank on an older lead is used for this booking only, until staff answer.
+ */
+function whoToTell(row: Record<string, any>): { parent: string; first: string; adult: boolean; email: string; phone: string | null } {
+  const typed = (row.typed || null) as Typed | null;
+  const id = String(row.lead_id);
+  const asTyped = typed?.parent && !typed.made?.includes(id) ? typed : null;
+  const held = typed?.held?.includes(id) ? typed : null;
+  const child = asTyped?.students?.[Number(row.typed_at) - 1];
+  const guardian = asTyped ? joinName(asTyped.parent.first, asTyped.parent.last) : row.guardian_name;
+  const whole = child ? joinName(child.first, child.last) : row.child_name;
+  const own = String(row.phone || '').trim();
+  const phone = row.texts && own ? own : held?.texts && (!own || phone10(own) === phone10(held.phone)) ? held.phone : null;
+  return {
+    parent: String((asTyped ? asTyped.parent.first : row.guardian_first_name || splitName(row.guardian_name).firstName) || 'there'),
+    first: String(child?.first || row.first_name || splitName(row.child_name).firstName || 'Your child'),
+    adult: (ageNumber(row.child_age) ?? 0) >= 18 && same(whole, guardian),
+    email: String(row.email || '').trim() || held?.email || '', phone: toE164(phone) || null,
+  };
+}
 
 function rowOf(env: FirstClassMessageEnv, row: Record<string, any>): Row | null {
   if (!isFirstClassSchool(row.location_id)) return null;
   const at = new Date(row.starts_at);
-  const parent = String(row.guardian_first_name || splitName(row.guardian_name).firstName || 'there');
-  const first = String(row.first_name || splitName(row.child_name).firstName || 'Your child');
+  const { parent, first, adult, email, phone } = whoToTell(row);
   return {
     id: String(row.id), school: row.location_id, status: String(row.status), startsAt: at.toISOString(), endsAt: new Date(row.ends_at).toISOString(), leadId: String(row.lead_id),
     person: {
-      school: row.location_id, parent, first, program: row.trial_program ? String(row.trial_program) : null, when: chicagoWhen(at), time: clock(at), link: linkUrl(linkToken(env, String(row.id))),
-      adult: (ageNumber(row.child_age) ?? 0) >= 18 && same(row.child_name, row.guardian_name),
+      school: row.location_id, parent, first, program: row.trial_program ? String(row.trial_program) : null, when: chicagoWhen(at), time: clock(at), link: linkUrl(linkToken(env, String(row.id))), adult,
     },
-    email: String(row.email || ''), phone: toE164(row.phone) || null,
+    email, phone,
   };
 }
 
-async function rowsFor(db: Sql, env: FirstClassMessageEnv, ids: string[]): Promise<Row[]> {
-  const rows = (await db.query(`${SELECT} where b.id = any($1::uuid[]) and b.kind = 'trial'`, [ids])).rows.map(row => rowOf(env, row));
+/** `press` is the request being answered. A family that books the same class again keeps the first booking, but reads the names typed now. */
+async function rowsFor(db: Sql, env: FirstClassMessageEnv, ids: string[], press = ''): Promise<Row[]> {
+  const rows = (await db.query(`${press ? selectFrom('$2::uuid') : SELECT} where b.id = any($1::uuid[]) and b.kind = 'trial'`, press ? [ids, press] : [ids])).rows.map(row => rowOf(env, row));
   return ids.map(id => rows.find(row => row?.id === id)).filter((row): row is Row => !!row);
 }
 
@@ -302,9 +329,9 @@ export async function confirmationOn(db: Sql, env: FirstClassMessageEnv, school:
 const confirmKey = (rows: Row[]) => ({ entity: rows[0].id, occurrence: `confirm ${rows.map(row => row.startsAt.slice(0, 16)).join(' ')}` });
 
 /** The confirmation for one booking request. Never throws: the class is booked whatever happens here. */
-export async function sendConfirmation(db: Sql, env: FirstClassMessageEnv, bookingIds: string[], now = new Date(), deps = noticeDepsFor(db, env)): Promise<Told> {
+export async function sendConfirmation(db: Sql, env: FirstClassMessageEnv, bookingIds: string[], now = new Date(), deps = noticeDepsFor(db, env), press = ''): Promise<Told> {
   try {
-    const rows = await rowsFor(db, env, bookingIds);
+    const rows = await rowsFor(db, env, bookingIds, press);
     if (!rows.length) return { email: false, text: false };
     const { messages } = await firstClassSettings(db, rows[0].school);
     const key = confirmKey(rows);
@@ -324,8 +351,8 @@ export async function sendConfirmation(db: Sql, env: FirstClassMessageEnv, booki
 }
 
 /** Whether the confirmation for these bookings already went out, for an answer that got lost. */
-export async function confirmationSent(db: Sql, env: FirstClassMessageEnv, bookingIds: string[]): Promise<Told & { tried: boolean }> {
-  const rows = await rowsFor(db, env, bookingIds);
+export async function confirmationSent(db: Sql, env: FirstClassMessageEnv, bookingIds: string[], press = ''): Promise<Told & { tried: boolean }> {
+  const rows = await rowsFor(db, env, bookingIds, press);
   if (!rows.length) return { email: false, text: false, tried: true };
   const keyOf = (one: Row[], to: string | null) => outboundIdempotencyKey('trial_confirmation', confirmKey(one).entity, noticeOccurrence(confirmKey(one).occurrence, to || ''));
   const texts = rows.map(row => keyOf([row], row.phone));
@@ -387,16 +414,16 @@ async function stillTrue(db: Sql, key: MessageKey, held: { note: string; school:
   if ((await firstClassSettings(db, held.school)).messages[key] !== true) return false;
   if (key === 'unfinished') {
     const row = (await db.query(
-      `select case when l.text_consent_at is not null then l.phone end as phone from first_class_requests r join leads l on l.id = r.lead_ids[1]
+      `select ${WHO} from first_class_requests r join leads l on l.id = r.lead_ids[1]
         where r.id = $1 and r.kind = 'unfinished' and r.handled_at is null and not exists (select 1 from bookings b where b.lead_id = any(r.lead_ids) and b.created_at > r.created_at)`, [held.entity],
     )).rows[0];
-    return !!row && toE164(row.phone) === held.to;
+    return !!row && whoToTell(row).phone === held.to;
   }
   const row = (await db.query(
-    `select b.status = 'booked' and s.status = 'scheduled' as booked, b.status, s.starts_at, case when l.text_consent_at is not null then l.phone end as phone
-       from bookings b join class_sessions s on s.id = b.session_id join leads l on l.id = b.lead_id where b.id = $1`, [held.entity],
+    `select b.status = 'booked' and s.status = 'scheduled' as booked, b.status, s.starts_at, ${WHO}
+       from bookings b join class_sessions s on s.id = b.session_id join leads l on l.id = b.lead_id left join first_class_requests r on r.id = b.first_class_request_id where b.id = $1`, [held.entity],
   )).rows[0];
-  if (!row || toE164(row.phone) !== held.to) return false;
+  if (!row || whoToTell(row).phone !== held.to) return false;
   const at = new Date(row.starts_at);
   // The key holds the class time the words were written for.
   if (!held.occurrence.includes(at.toISOString().slice(0, 16).replace(/:/g, '-'))) return false;
@@ -477,7 +504,7 @@ export async function runFirstClassMessages(db: Sql, env: FirstClassMessageEnv, 
   const unfinished = on('unfinished');
   if (unfinished.length) {
     const open = (await db.query(
-      `select r.id, r.location_id, l.guardian_first_name, l.guardian_name, l.email, case when l.text_consent_at is not null then l.phone end as phone
+      `select r.id, r.location_id, ${WHO}
          from first_class_requests r join leads l on l.id = r.lead_ids[1]
         where r.kind = 'unfinished' and r.handled_at is null and r.location_id = any($1::text[]) and l.pipeline_status = 'new'
           and r.created_at between $2::timestamptz - interval '18 hours' and $2::timestamptz - interval '15 minutes'
@@ -486,10 +513,10 @@ export async function runFirstClassMessages(db: Sql, env: FirstClassMessageEnv, 
     )).rows;
     for (const row of open) {
       const school = row.location_id as FirstClassSchool;
-      const parent = String(row.guardian_first_name || splitName(row.guardian_name).firstName || 'there');
+      const { parent, email, phone } = whoToTell(row);
       count(await send(db, env, deps, {
         school, entity: String(row.id), occurrence: 'unfinished', kind: 'automation', note: NOTES.unfinished, followUp: true,
-        email: { to: String(row.email || ''), words: unfinishedEmail(school, parent) }, text: { to: toE164(row.phone) || null, words: unfinishedText(school) },
+        email: { to: email, words: unfinishedEmail(school, parent) }, text: { to: phone, words: unfinishedText(school) },
       }, now));
     }
   }

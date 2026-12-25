@@ -54,7 +54,12 @@ create table if not exists first_class_requests (
   asked_for text check (asked_for is null or char_length(asked_for) <= 300),
   -- What was typed: the email, the phone, the students and their classes. The same press sent
   -- again is compared with it. "made" is the leads this press added.
+  -- "held" is the older leads with a blank email or phone. What was typed for them waits here
+  -- until staff say it is theirs.
   typed jsonb,
+  -- One line for each time the same press came again with something different: when, which
+  -- school and visitor, and the email and phone it had before. They count toward the limits.
+  changes jsonb not null default '[]'::jsonb check (jsonb_typeof(changes) = 'array'),
   -- The visitor's address, signed so it cannot be read back. One visitor gets a few spots a day.
   visitor text,
   created_at timestamptz not null default now(),

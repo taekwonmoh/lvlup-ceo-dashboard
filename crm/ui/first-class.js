@@ -119,8 +119,20 @@
 
   function noteHtml(id) { return state.note && state.note.id === id ? '<p class="info-error" role="alert">' + esc(state.note.text) + '</p>' : ''; }
 
+  /** An email or phone typed online for a blank on an older lead. It is saved only when staff say it is theirs. */
+  function typedHtml(row) {
+    var t = row.typed;
+    if (!t) return '';
+    var what = [t.email, phone(t.phone)].filter(Boolean).join(' and ');
+    var spot = 'typed-' + t.requestId + row.leadId;
+    var attrs = ' data-id="' + esc(t.requestId) + '" data-lead="' + esc(row.leadId) + '" data-name="' + esc(row.first || row.name) + '"';
+    var name = '<span class="sr-only"> for ' + esc(row.name) + '</span>';
+    return '<div class="card fc-ask fc-typed" role="group"><p tabindex="-1" data-fc-spot="' + esc(spot) + '">Typed online' + (t.by ? ' by ' + esc(t.by) : '') + ': <strong>' + esc(what) + '</strong> It is not saved for ' + esc(row.first || row.name) + ' yet. Ask the family. Is it theirs?</p>' + noteHtml(spot) +
+      '<div class="fc-acts">' + button('fc-theirs', 'Yes, save it' + name, attrs) + button('fc-not-theirs', 'No' + name, attrs) + '</div></div>';
+  }
+
   function details(row) {
-    return (row.waiver ? '' : '<span class="badge">Waiver not signed</span>') +
+    return typedHtml(row) + (row.waiver ? '' : '<span class="badge">Waiver not signed</span>') +
       (row.flags || []).map(function (flag) { return '<span class="badge fc-flag">' + esc(flag) + '</span>'; }).join('') +
       (row.note ? '<span class="meta">Note: ' + esc(row.note) + '</span>' : '');
   }
@@ -174,7 +186,7 @@
       }).join('') + button(t.requestId ? 'fc-done' : 'fc-called', 'Done', ' data-id="' + esc(t.id) + '"');
     return '<li class="fc-task"><strong>' + esc(words[0]) + '</strong>' + (words[1] ? '<span class="meta">' + esc(words[1]) + '</span>' : '') +
       '<span class="meta">' + [contact(p), p.texts ? 'Texts are OK' : '', ctx.scope === 'all' ? esc(ctx.school(t.locationId).name) : ''].filter(Boolean).join(' · ') + '</span>' +
-      (p.note ? '<span class="meta">Note: ' + esc(p.note) + '</span>' : '') + (p.flags || []).map(function (flag) { return '<span class="badge fc-flag">' + esc(flag) + '</span>'; }).join('') + noteHtml(t.id) +
+      (p.note ? '<span class="meta">Note: ' + esc(p.note) + '</span>' : '') + (p.flags || []).map(function (flag) { return '<span class="badge fc-flag">' + esc(flag) + '</span>'; }).join('') + t.people.map(typedHtml).join('') + noteHtml(t.id) +
       '<div class="fc-acts">' + acts + '</div>' + t.people.map(function (person) { return pickerHtml('t:' + t.id + person.leadId); }).join('') + '</li>';
   }
 
@@ -363,6 +375,13 @@
       }, { id: 'others', focus: 'tasks' });
     }
     if (act === 'fc-confirm' || act === 'fc-called') return post(ctx, encodeURIComponent(id) + '/' + act.slice(3), {}, function () { ctx.toast('ok', 'Done.'); }, { id: id, focus: 'tasks' });
+    if (act === 'fc-theirs' || act === 'fc-not-theirs') {
+      var yes = act === 'fc-theirs';
+      var lead = el.getAttribute('data-lead') || '';
+      return post(ctx, 'requests/' + encodeURIComponent(id) + '/contact', { leadId: lead, theirs: yes }, function (saved) {
+        ctx.toast('ok', saved.saved ? 'Saved for ' + name + '.' : yes ? 'Somebody already answered this.' : 'Not saved. Nothing more is sent to it.');
+      }, { id: 'typed-' + id + lead, focus: 'typed-' + id + lead });
+    }
     if (act === 'fc-done') return post(ctx, 'requests/' + encodeURIComponent(id) + '/done', {}, function () { ctx.toast('ok', 'Done.'); }, { id: id, focus: 'tasks' });
     if (act === 'fc-book' || act === 'fc-move') {
       state.ask = null;

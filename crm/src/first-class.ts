@@ -9,6 +9,7 @@
  * The same-day intro credit reads what this writes: the booking, leads.trial_on, and the
  * attended mark. syncLead() is the one place that sets the last two on a lead.
  */
+import { createHash } from 'node:crypto';
 import { captureWebsiteAttribution, hasAdClick, phone10, queueAdStage, saveWebsiteAttribution, adsConversionsEnabled, type AdsEnv } from './ads-leads.ts';
 import { chicagoWhen } from './dates.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
@@ -32,6 +33,8 @@ const SPOTS_PER_HOUR = 20;
 const SPOTS_PER_DAY = 60;
 const FAMILY_PRESSES_PER_DAY = 4;
 const CHANGES_PER_DAY = 5;
+/** The same press sent again with something different. Each one can write to a new address. */
+const CHANGES_PER_PRESS = 3;
 
 export const FIRST_CLASS_PLACES: Record<FirstClassSchool, { name: string; address: string; join: string }> = {
   waunakee: { name: 'Waunakee', address: '1100 Frank H Street, Suite 8, Waunakee, WI 53597', join: 'waunakee' },
@@ -297,31 +300,42 @@ export function sameChild(a: { first: string; last: string }, b: { first: string
 }
 
 export type LeadMatch = {
-  id: string; first: string; last: string; email: string; phone: string; sameEmail: boolean; samePhone: boolean;
-  both: boolean;
-  /** One of the two matches and the lead has nothing for the other. */
+  id: string; first: string; last: string; both: boolean;
+  /** One of the two matches and nothing is known for the other. */
   blank: boolean;
+  /** The lead itself has no email or no phone. What a family types online is not written there until staff say it is theirs. */
+  missing: boolean;
 };
 
-/** Open leads at this school that share the email or the last ten digits of the phone. Best match first. */
+/**
+ * Open leads at this school that share the email or the last ten digits of the phone. Best match
+ * first. A blank on the lead counts as what was last typed online for it, if staff were not asked
+ * yet, so nobody else can fill the same blank.
+ */
 export async function familyLeads(db: Sql, locationId: string, contact: { email: string; phone: string }): Promise<LeadMatch[]> {
   const email = contact.email.trim().toLowerCase();
   const digits = phone10(contact.phone);
   if (!email && !digits) return [];
   return (await db.query(
-    `select id, first_name, last_name, child_name, email, phone from leads
-      where location_id = $1 and pipeline_status not in ('lost', 'converted') and converted_member_id is null
-        and (($2 <> '' and lower(btrim(coalesce(email, ''))) = $2)
-          or ($3 <> '' and right(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g'), 10) = $3))
+    `with typed as (
+       select distinct on (x.lead_id) x.lead_id, r.typed->>'email' as email, r.typed->>'phone' as phone
+         from first_class_requests r cross join lateral jsonb_array_elements_text(r.typed->'held') as x(lead_id) order by x.lead_id, r.created_at desc
+     ), found as (
+       select l.*, coalesce(btrim(l.email), '') = '' or coalesce(btrim(l.phone), '') = '' as missing,
+              lower(coalesce(nullif(btrim(l.email), ''), t.email, '')) as use_email, right(regexp_replace(coalesce(nullif(btrim(l.phone), ''), t.phone, ''), '[^0-9]', '', 'g'), 10) as use_phone
+         from leads l left join typed t on t.lead_id = l.id::text
+        where l.location_id = $1 and l.pipeline_status not in ('lost', 'converted') and l.converted_member_id is null)
+     select id, first_name, last_name, child_name, use_email, use_phone, missing from found
+      where ($2 <> '' and use_email = $2) or ($3 <> '' and use_phone = $3)
       order by created_at, id`,
     [locationId, email, digits],
   )).rows.map(row => {
     const child = row.first_name ? { firstName: String(row.first_name), lastName: String(row.last_name || '') } : splitName(row.child_name);
-    const sameEmail = !!email && nameKey(row.email) === email;
-    const samePhone = !!digits && phone10(row.phone) === digits;
+    const sameEmail = !!email && row.use_email === email;
+    const samePhone = !!digits && row.use_phone === digits;
     return {
-      id: String(row.id), first: child.firstName, last: child.lastName, email: String(row.email || ''), phone: String(row.phone || ''), sameEmail, samePhone,
-      both: sameEmail && samePhone, blank: (sameEmail && !phone10(row.phone)) || (samePhone && !nameKey(row.email)),
+      id: String(row.id), first: child.firstName, last: child.lastName, missing: row.missing === true,
+      both: sameEmail && samePhone, blank: (sameEmail && !row.use_phone) || (samePhone && !row.use_email),
     };
   }).sort((a, b) => Number(b.both) - Number(a.both));
 }
@@ -332,11 +346,18 @@ export async function lockFamily(db: Sql, locationId: string, contact: { email: 
   for (const key of keys.filter(Boolean).sort()) await db.query(`select pg_advisory_xact_lock(hashtext($1))`, [key]);
 }
 
-const CONSENT_WORDS = 'I agree to receive text messages from LVLUP Martial Arts / Go Ninja about classes, scheduling, billing and events.';
+export const CONSENT_WORDS = 'I agree to receive text messages from LVLUP Martial Arts / Go Ninja about classes, scheduling, billing and events.';
 
-/** What a press asked for. `made` is the leads it added, whose contact it may still correct. */
-type Typed = { email: string; phone: string; students: Array<{ first: string; last: string; age: string; classId: string }>; made: string[] };
-type Prior = { id: string; done: boolean; leadIds: string[]; bookingIds: string[]; typed: Typed | null };
+/**
+ * What a press asked for. `made` is the leads it added, whose contact it may still correct.
+ * `held` is the older leads with a blank email or phone: what was typed for them stays here, with
+ * the yes to texts, until staff say it is theirs (saveTypedContact in first-class-desk.ts).
+ */
+export type Typed = {
+  parent: { first: string; last: string }; email: string; phone: string; texts: boolean;
+  students: Array<{ first: string; last: string; age: string; classId: string }>; made: string[]; held: string[];
+};
+type Prior = { id: string; done: boolean; kind: string; leadIds: string[]; bookingIds: string[]; typed: Typed | null };
 
 /**
  * The lead each student already has, if any. A family is known when the email and the phone both
@@ -346,11 +367,11 @@ type Prior = { id: string; done: boolean; leadIds: string[]; bookingIds: string[
  */
 async function knownLeads(db: Sql, form: FirstClassForm, prior?: Prior): Promise<Array<LeadMatch | undefined>> {
   const own = prior?.typed?.made.length ? (await db.query(
-    `select id, first_name, last_name, child_name, email, phone from leads where id = any($1::uuid[]) and location_id = $2 and pipeline_status not in ('lost', 'converted') and converted_member_id is null`,
+    `select id, first_name, last_name, child_name from leads where id = any($1::uuid[]) and location_id = $2 and pipeline_status not in ('lost', 'converted') and converted_member_id is null`,
     [prior.typed.made, form.locationId],
   )).rows.map((row): LeadMatch => {
     const child = row.first_name ? { firstName: String(row.first_name), lastName: String(row.last_name || '') } : splitName(row.child_name);
-    return { id: String(row.id), first: child.firstName, last: child.lastName, email: String(row.email || ''), phone: String(row.phone || ''), sameEmail: true, samePhone: true, both: true, blank: false };
+    return { id: String(row.id), first: child.firstName, last: child.lastName, both: true, blank: false, missing: false };
   }) : [];
   const known = [...own, ...(await familyLeads(db, form.locationId, form.parent)).filter(row => (row.both || row.blank) && !own.some(mine => mine.id === row.id))];
   const used = new Set<string>();
@@ -360,12 +381,17 @@ async function knownLeads(db: Sql, form: FirstClassForm, prior?: Prior): Promise
   return named.map(row => row || take(known.find(other => !used.has(other.id) && !other.first)));
 }
 
-/** Fills in or adds the lead for each student. Only the age is replaced: children have birthdays, and the class is picked by it. */
-async function leadsFor(db: Sql, form: FirstClassForm, attr: Record<string, string>, found: Array<LeadMatch | undefined>, before: Typed | null = null): Promise<Array<{ id: string; created: boolean }>> {
+/**
+ * Fills in or adds the lead for each student. Only the age is replaced: children have birthdays,
+ * and the class is picked by it. An email, a phone, or a yes to texts is never written on an older
+ * lead that has a blank: anybody who knows one of the two could have typed the other.
+ */
+async function leadsFor(db: Sql, form: FirstClassForm, attr: Record<string, string>, found: Array<LeadMatch | undefined>, before: Typed | null = null): Promise<Array<{ id: string; created: boolean; held: boolean }>> {
   const source = hasAdClick(attr) ? (attr.source || 'website') : 'website';
-  const out: Array<{ id: string; created: boolean }> = [];
+  const out: Array<{ id: string; created: boolean; held: boolean }> = [];
   for (const [at, student] of form.students.entries()) {
     const known = found[at];
+    const held = known?.missing === true;
     const childName = joinName(student.first, student.last);
     let id: string;
     if (known) {
@@ -374,7 +400,7 @@ async function leadsFor(db: Sql, form: FirstClassForm, attr: Record<string, stri
       await db.query(
         `update leads set
            guardian_name = coalesce(nullif(btrim(guardian_name), ''), $2), guardian_first_name = coalesce(guardian_first_name, $3), guardian_last_name = coalesce(guardian_last_name, $4),
-           email = case when $13 <> '' and lower(email) = $13 then $5 else coalesce(nullif(email, ''), $5) end, phone = case when $14 <> '' and phone = $14 then $6 else coalesce(nullif(phone, ''), $6) end,
+           email = case when $13 <> '' and lower(email) = $13 then $5 else email end, phone = case when $14 <> '' and phone = $14 then $6 else phone end,
            child_name = case when coalesce(btrim(child_name), '') = '' or (position(' ' in btrim(child_name)) = 0 and $9 <> '') then $7 else child_name end,
            first_name = coalesce(first_name, $8), last_name = case when position(' ' in btrim(coalesce(first_name, ''))) > 0 then last_name else coalesce(last_name, nullif($9, '')) end,
            child_age = $10,
@@ -400,9 +426,9 @@ async function leadsFor(db: Sql, form: FirstClassForm, attr: Record<string, stri
       )).rows[0].id);
     }
     if (form.note) await addNote(db, id, form.note);
-    if (form.texts) await db.query(`update leads set text_consent_at = now(), text_consent_words = $2 where id = $1 and text_consent_at is null`, [id, CONSENT_WORDS]);
+    if (form.texts && !held) await db.query(`update leads set text_consent_at = now(), text_consent_words = $2 where id = $1 and text_consent_at is null`, [id, CONSENT_WORDS]);
     if (hasAdClick(attr)) await saveWebsiteAttribution(db, { leadId: id, locationId: form.locationId, attr });
-    out.push({ id, created: !known });
+    out.push({ id, created: !known, held });
   }
   return out;
 }
@@ -460,8 +486,10 @@ async function bookedBy(db: Sql, requestId: string, again: boolean): Promise<Boo
   };
 }
 
-const typedOf = (form: FirstClassForm, made: string[] = []): Typed => ({
-  email: form.parent.email, phone: form.parent.phone, students: form.students.map(({ first, last, age, classId }) => ({ first, last, age, classId })), made,
+const typedOf = (form: FirstClassForm, leads: Array<{ id: string; created: boolean; held: boolean }> = [], before: Typed | null = null): Typed => ({
+  parent: { first: form.parent.first, last: form.parent.last }, email: form.parent.email, phone: form.parent.phone, texts: form.texts,
+  students: form.students.map(({ first, last, age, classId }) => ({ first, last, age, classId })),
+  made: [...new Set([...(before?.made || []), ...leads.filter(row => row.created).map(row => row.id)])], held: [...new Set(leads.filter(row => row.held).map(row => row.id))],
 });
 const sameTyped = (a: Typed | null, b: Typed) => !!a && JSON.stringify([a.email, a.phone, a.students.map(row => [row.first, row.last, row.age, row.classId])]) === JSON.stringify([b.email, b.phone, b.students.map(row => [row.first, row.last, row.age, row.classId])]);
 
@@ -471,9 +499,9 @@ async function takeKey(db: Sql, form: FirstClassForm, kind: 'booked' | 'ask', vi
     `insert into first_class_requests (request_key, location_id, kind, asked_for, visitor) values ($1, $2, $3, nullif($4, ''), nullif($5, '')) on conflict (request_key) do nothing returning id`,
     [form.key, form.locationId, kind, form.askedFor, visitor],
   )).rows[0];
-  if (made) return { id: String(made.id), done: false, leadIds: [], bookingIds: [], typed: null };
+  if (made) return { id: String(made.id), done: false, kind, leadIds: [], bookingIds: [], typed: null };
   const row = (await db.query(`select id, kind, lead_ids, booking_ids, typed from first_class_requests where request_key = $1 for update`, [form.key])).rows[0];
-  const prior = { id: String(row.id), leadIds: (row.lead_ids || []).map(String), bookingIds: (row.booking_ids || []).map(String), typed: (row.typed || null) as Typed | null };
+  const prior = { id: String(row.id), kind: String(row.kind), leadIds: (row.lead_ids || []).map(String), bookingIds: (row.booking_ids || []).map(String), typed: (row.typed || null) as Typed | null };
   if (row.kind === 'booked' || row.kind === kind) return { ...prior, done: true };
   await db.query(
     `update first_class_requests set kind = $2, location_id = $3, asked_for = coalesce(nullif($4, ''), asked_for), handled_at = null, handled_by = null where id = $1`,
@@ -493,19 +521,19 @@ async function stillBooked(db: Sql, requestId: string): Promise<Booked> {
   return booked;
 }
 
-type LiveTrial = { id: string; leadId: string; sessionId: string; status: string; attended: boolean; requestId: string };
+type LiveTrial = { id: string; leadId: string; sessionId: string; status: string; attended: boolean; requestId: string; email: string; phone: string };
 
 /** The coming places these leads hold, soonest first. */
 async function comingTrials(db: Sql, leadIds: string[], now: Date, lock = false): Promise<LiveTrial[]> {
   if (!leadIds.length) return [];
   return (await db.query(
-    `select b.id, b.lead_id, b.session_id, b.status, b.first_class_request_id,
+    `select b.id, b.lead_id, b.session_id, b.status, b.first_class_request_id, r.typed->>'email' as email, r.typed->>'phone' as phone,
             exists (select 1 from attendance a where a.session_id = b.session_id and a.lead_id = b.lead_id and a.status in ('present', 'late')) as attended
-       from bookings b join class_sessions s on s.id = b.session_id
+       from bookings b join class_sessions s on s.id = b.session_id left join first_class_requests r on r.id = b.first_class_request_id
       where b.lead_id = any($1::uuid[]) and b.kind = 'trial' and b.status in ('booked', 'waitlist') and s.status = 'scheduled' and s.starts_at > $2::timestamptz
       order by s.starts_at, b.id ${lock ? 'for update of b' : ''}`,
     [leadIds, now.toISOString()],
-  )).rows.map(row => ({ id: String(row.id), leadId: String(row.lead_id), sessionId: String(row.session_id), status: String(row.status), attended: row.attended === true, requestId: String(row.first_class_request_id || '') }));
+  )).rows.map(row => ({ id: String(row.id), leadId: String(row.lead_id), sessionId: String(row.session_id), status: String(row.status), attended: row.attended === true, requestId: String(row.first_class_request_id || ''), email: String(row.email || ''), phone: String(row.phone || '') }));
 }
 
 /** Postgres stops one of two saves that wait on each other. Nothing was saved, so it is safe to start over once. */
@@ -528,7 +556,7 @@ export async function bookOnline(pool: SqlPool, env: FirstClassEnv, form: FirstC
       if (!(await firstClassSettings(db, form.locationId)).on) throw new CrmError(409, 'school_off', 'Booking moved. Pick your time again.');
       const request = await takeKey(db, form, 'booked', visitor);
       if (request.done && sameTyped(request.typed, typedOf(form))) return stillBooked(db, request.id);
-      await assertNotFlooded(db, form, visitor);
+      await assertNotFlooded(db, form, visitor, request.done);
       await lockFamily(db, form.locationId, form.parent);
       const found = await knownLeads(db, form, request);
       const knownIds = found.flatMap(row => (row ? [row.id] : []));
@@ -546,12 +574,15 @@ export async function bookOnline(pool: SqlPool, env: FirstClassEnv, form: FirstC
         const match = found[at];
         const mine = match ? live.filter(row => row.leadId === match.id) : [];
         const same = mine.find(row => row.sessionId === student.classId);
-        return { target: classes.get(student.classId)!, match, same, old: same || mine.find(row => !row.attended) };
+        const old = same || mine.find(row => !row.attended);
+        // Theirs for sure: the email and the phone are both on the lead, or both were typed when this place was booked.
+        const sure = !!old && ((match!.both && !match!.missing) || (old.email === form.parent.email && old.phone === form.parent.phone));
+        return { target: classes.get(student.classId)!, match, same, old, sure };
       });
       const room = new Map<string, number>();
-      for (const row of plan) if (row.match?.both && row.old?.status === 'booked' && row.old !== row.same) room.set(row.old.sessionId, (room.get(row.old.sessionId) || 0) + 1);
-      plan.forEach(({ target, match, same }, at) => {
-        if (match?.both && same?.status === 'booked') return;
+      for (const row of plan) if (row.sure && row.old?.status === 'booked' && row.old !== row.same) room.set(row.old.sessionId, (room.get(row.old.sessionId) || 0) + 1);
+      plan.forEach(({ target, same, sure }, at) => {
+        if (sure && same?.status === 'booked') return;
         const swap = room.get(target.id) || 0;
         if (swap) { room.set(target.id, swap - 1); return; }
         // Only a family we are sure of is told about its own place. Everybody else needs a free one, as a stranger would.
@@ -561,15 +592,19 @@ export async function bookOnline(pool: SqlPool, env: FirstClassEnv, form: FirstC
 
       const leads = await leadsFor(db, form, attr, found, request.typed);
       created = leads.some(row => row.created);
-      const made = [...new Set([...(request.typed?.made || []), ...leads.filter(row => row.created).map(row => row.id)])];
-      await db.query(`update first_class_requests set lead_ids = $2::uuid[], typed = $3::jsonb where id = $1`, [request.id, leads.map(row => row.id), JSON.stringify(typedOf(form, made))]);
+      await db.query(
+        `update first_class_requests set lead_ids = $2::uuid[], typed = $3::jsonb, location_id = $4,
+                changes = case when $5 then changes || jsonb_build_array(jsonb_build_object('at', now(), 'school', $4::text, 'visitor', $6::text, 'email', typed->>'email', 'phone', typed->>'phone')) else changes end
+          where id = $1`,
+        [request.id, leads.map(row => row.id), JSON.stringify(typedOf(form, leads, request.typed)), form.locationId, request.done, visitor],
+      );
       const bookings: string[] = [];
       const left: string[] = [];
-      for (const [at, { target, match, same, old }] of plan.entries()) {
+      for (const [at, { target, same, old, sure }] of plan.entries()) {
         const leadId = leads[at].id;
-        if (match?.both && same?.status === 'booked') { bookings.push(same.id); continue; }
+        if (sure && same?.status === 'booked') { bookings.push(same.id); continue; }
         if (old?.status === 'booked') left.push(old.sessionId);
-        if (match?.both && old) {
+        if (sure && old) {
           await putInClass(db, old.id, target.id, { requestId: request.id, byFamily: !same });
           bookings.push(old.id);
           continue;
@@ -643,16 +678,21 @@ async function saveUnfinished(pool: SqlPool, form: FirstClassForm, attr: Record<
       `insert into first_class_requests (request_key, location_id, kind, visitor) values ($1, $2, 'unfinished', nullif($3, '')) on conflict (request_key) do nothing returning id`, [form.key, form.locationId, visitor],
     )).rows[0];
     if (!made) return;
-    await saveLeads(db, form, attr, { id: String(made.id), done: false, leadIds: [], bookingIds: [], typed: null });
+    await saveLeads(db, form, attr, { id: String(made.id), done: false, kind: 'unfinished', leadIds: [], bookingIds: [], typed: null });
   });
 }
 
 async function saveLeads(db: Sql, form: FirstClassForm, attr: Record<string, string>, request: Prior): Promise<string[]> {
   await lockFamily(db, form.locationId, form.parent);
   const leads = await leadsFor(db, form, attr, await knownLeads(db, form, request), request.typed);
-  const made = [...new Set([...(request.typed?.made || []), ...leads.filter(row => row.created).map(row => row.id)])];
-  await db.query(`update first_class_requests set lead_ids = $2::uuid[], typed = $3::jsonb where id = $1`, [request.id, leads.map(row => row.id), JSON.stringify(typedOf(form, made))]);
+  await db.query(`update first_class_requests set lead_ids = $2::uuid[], typed = $3::jsonb where id = $1`, [request.id, leads.map(row => row.id), JSON.stringify(typedOf(form, leads, request.typed))]);
   return leads.map(row => row.id);
+}
+
+/** Always the same key for the same press, so asking twice is still one line. */
+function askKey(key: string): string {
+  const hex = createHash('sha256').update(`first-class-ask:${key}`).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
 /** "Ask us for a time": the leads and one line on the desk's list. */
@@ -660,7 +700,9 @@ export async function askForTime(pool: SqlPool, form: FirstClassForm): Promise<v
   const attr = captureWebsiteAttribution({ utm: form.from });
   await withTxAgain(pool, async db => {
     if (!(await firstClassSettings(db, form.locationId)).on) throw new CrmError(409, 'school_off', 'Booking moved. Pick your time again.');
-    const request = await takeKey(db, form, 'ask');
+    let request = await takeKey(db, form, 'ask');
+    // This press is already a booking, and now they want another time. The desk has to see both.
+    if (request.done && request.kind === 'booked') request = await takeKey(db, { ...form, key: askKey(form.key) }, 'ask');
     if (request.done) return;
     const [first] = await saveLeads(db, form, attr, request);
     await saveReferral(db, form, first);
@@ -673,21 +715,31 @@ export function visitorKey(env: FirstClassEnv, address: string): string {
 }
 
 /**
- * Stops one visitor, one family, or a crowd of made-up ones from filling a school's classes.
- * Counted in spots, from what was saved, because one press can take four.
+ * Stops one visitor, one family, or a crowd of made-up ones from filling a school's classes or
+ * from writing to a list of strangers. Counted in spots, from what was saved, because one press
+ * can take four. The same press sent again with something different counts as one more each time,
+ * and it can only be changed a few times.
  */
-async function assertNotFlooded(db: Sql, form: FirstClassForm, visitor: string): Promise<void> {
+async function assertNotFlooded(db: Sql, form: FirstClassForm, visitor: string, changing: boolean): Promise<void> {
   // One at a time for a school, so presses sent together are all counted.
   await db.query(`select pg_advisory_xact_lock(hashtextextended('first-class-spots:' || $1, 0))`, [form.locationId]);
   const row = (await db.query(
-    `with recent as (select * from first_class_requests where request_key <> $1 and created_at > now() - interval '1 day')
-     select (select coalesce(sum(greatest(cardinality(booking_ids), 1)), 0)::int from recent where location_id = $2 and kind <> 'ask' and created_at > now() - interval '1 hour') as hour,
-            (select coalesce(sum(greatest(cardinality(booking_ids), 1)), 0)::int from recent where location_id = $2 and kind <> 'ask') as day,
-            (select count(*)::int from recent where typed->>'email' = $3 or typed->>'phone' = $4) as family,
+    `with recent as (select * from first_class_requests where request_key <> $1 and created_at > now() - interval '1 day'),
+          changed as (select c.* from first_class_requests r cross join lateral jsonb_to_recordset(r.changes) as c(at timestamptz, school text, visitor text, email text, phone text)
+                       where r.changes <> '[]'::jsonb and c.at > now() - interval '1 day')
+     select (select coalesce(sum(greatest(cardinality(booking_ids), 1)), 0)::int from recent where location_id = $2 and kind <> 'ask' and created_at > now() - interval '1 hour')
+              + (select count(*)::int from changed where school = $2 and at > now() - interval '1 hour') as hour,
+            (select coalesce(sum(greatest(cardinality(booking_ids), 1)), 0)::int from recent where location_id = $2 and kind <> 'ask')
+              + (select count(*)::int from changed where school = $2) as day,
+            -- What this press said before counts too, but not when it is only now becoming a booking.
+            (select count(*)::int from first_class_requests where (request_key <> $1 or $6) and created_at > now() - interval '1 day' and (typed->>'email' = $3 or typed->>'phone' = $4))
+              + (select count(*)::int from changed where email = $3 or phone = $4) as family,
             (select count(distinct b.id)::int from recent r join bookings b on b.id = any(r.booking_ids) and b.status = 'booked' join class_sessions s on s.id = b.session_id and s.starts_at > now()
-              where $5 <> '' and r.visitor = $5) as visitor`,
-    [form.key, form.locationId, form.parent.email, form.parent.phone, visitor],
+              where $5 <> '' and r.visitor = $5) + (select count(*)::int from changed where $5 <> '' and visitor = $5) as visitor,
+            (select jsonb_array_length(changes) from first_class_requests where request_key = $1) as mine`,
+    [form.key, form.locationId, form.parent.email, form.parent.phone, visitor, changing],
   )).rows[0];
+  if (changing && Number(row.mine) >= CHANGES_PER_PRESS) throw new CrmError(429, 'too_many_changes', 'This booking was changed many times. Call us and we will help.');
   const more = form.students.length;
   if (Number(row.hour) + more > SPOTS_PER_HOUR || Number(row.day) + more > SPOTS_PER_DAY || Number(row.visitor) + more > SPOTS_PER_VISITOR || Number(row.family) >= FAMILY_PRESSES_PER_DAY) throw tooMany();
 }

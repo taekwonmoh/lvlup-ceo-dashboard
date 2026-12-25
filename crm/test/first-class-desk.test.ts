@@ -113,6 +113,26 @@ test('an old class nobody marked must be marked before a new one is booked', asy
   assert.equal((await api('book', { leadId: lead.id, classId: next })).status, 200);
 });
 
+test('a class from three weeks ago that nobody marked can be marked Here, and then the desk can book', async () => {
+  const { id } = await booked();
+  await startedAt(id, '20 days');
+  const day = (await kit.one(`select (starts_at at time zone 'America/Chicago')::date::text as d from class_sessions`)).d;
+  const lead = await kit.one(`select id from leads`);
+  const next = await kit.klass({ hours: 1.5 });
+  const asked = await api('book', { leadId: lead.id, classId: next });
+  assert.equal(asked.json.error.code, 'mark_first', asked.text);
+  const here = await api(`${asked.json.mark.bookingId}/here`, { startsAt: asked.json.mark.startsAt });
+  assert.equal(here.status, 200, here.text);
+  assert.equal((await state()).came_on, day);
+  assert.equal((await api('book', { leadId: lead.id, classId: next })).status, 200);
+  // One marked "Did not come" long ago is not asked about, so that answer stands.
+  await kit.wipe();
+  const old = await booked();
+  await startedAt(old.id, '20 days');
+  await api(`${old.id}/absent`, {});
+  assert.equal((await api(`${old.id}/here`, {})).json.error.code, 'too_late');
+});
+
 test('booking by phone and a walk-in, a full class, the wrong age, and the same child twice', async () => {
   const classId = await kit.klass({ capacity: 1 });
   const person = { parent: { first: 'Sam', last: 'Sample', phone: '608 555 0142' }, student: { first: 'Kit', last: 'Sample', age: '6' } };

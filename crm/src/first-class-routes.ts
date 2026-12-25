@@ -14,7 +14,7 @@ import type { Actor } from './auth.ts';
 import { chicagoToday, dayLabel } from './dates.ts';
 import { CrmError } from './errors.ts';
 import {
-  bookAtDesk, calledFirstClass, cancelFirstClass, closeRequest, confirmFirstClass, firstClassDesk, markFirstClass, moveFirstClass, notRealFirstClass, openForStaff, readSeriesMark, setSeriesMark, type Mark,
+  bookAtDesk, calledFirstClass, cancelFirstClass, closeRequest, confirmFirstClass, firstClassDesk, markFirstClass, moveFirstClass, notRealFirstClass, openForStaff, readSeriesMark, saveTypedContact, setSeriesMark, type Mark,
 } from './first-class-desk.ts';
 import { previewGymdesk, saveGymdesk } from './first-class-gymdesk.ts';
 import { confirmationOn, confirmationSent, sendChange, sendConfirmation, type FirstClassMessageEnv, type Told } from './first-class-messages.ts';
@@ -130,13 +130,14 @@ async function answer(ctx: Parameters<typeof handleFirstClassPublic>[0], now: Da
 
 async function bookedAnswer(pool: SqlPool, env: FirstClassRouteEnv, booked: Booked, now: Date): Promise<Row> {
   const ids = booked.classes.map(row => row.bookingId);
+  const tell = () => sendConfirmation(pool, env, ids, now, undefined, booked.requestId);
   let told: Told;
   if (booked.again) {
-    const log = await confirmationSent(pool, env, ids);
+    const log = await confirmationSent(pool, env, ids, booked.requestId);
     // The first try may have stopped after saving and before sending.
     const saved = (await pool.query(`select created_at < now() - interval '20 seconds' as settled from first_class_requests where id = $1`, [booked.requestId])).rows[0];
-    told = log.tried || !saved?.settled ? log : await sendConfirmation(pool, env, ids, now);
-  } else told = await sendConfirmation(pool, env, ids, now);
+    told = log.tried || !saved?.settled ? log : await tell();
+  } else told = await tell();
   return {
     ok: true, again: booked.again, ...(booked.changed ? { changed: true } : {}), event: booked.event,
     classes: booked.classes.map((row, student) => ({ student, startsAt: row.startsAt, endsAt: row.endsAt, program: row.program, link: linkToken(env, row.bookingId) })),
@@ -213,7 +214,7 @@ export function isFirstClassStaffPath(parts: string[]): boolean {
 /**
  * GET  desk?locationId=            open?locationId=&leadId=      settings/:school     series/:templateId
  * POST :id/here|absent|undo        any staff of that school
- * POST :id/confirm|called|move|cancel|not-real, book, requests/:id/done, gymdesk/preview|save     the desk
+ * POST :id/confirm|called|move|cancel|not-real, book, requests/:id/done|contact, gymdesk/preview|save     the desk
  * PATCH series/:templateId         whoever may change the schedule
  * PATCH settings/:school           the owner
  */
@@ -244,6 +245,7 @@ export async function handleFirstClassStaff(ctx: {
       if (id === 'save') return ok(await saveGymdesk(pool, actor, body, now));
     }
     if (method === 'POST' && head === 'requests' && id && action === 'done' && parts.length === 5) return ok(await closeRequest(pool, actor, id));
+    if (method === 'POST' && head === 'requests' && id && action === 'contact' && parts.length === 5) return ok(await saveTypedContact(pool, actor, id, body));
     if (method === 'POST' && head === 'book' && parts.length === 3) {
       const out = await bookAtDesk(pool, actor, body, now);
       const told = !out.mark && new Date(out.startsAt) > now && out.kind !== 'same' ? await sendConfirmation(pool, env, [out.bookingId], now) : { email: false, text: false };
