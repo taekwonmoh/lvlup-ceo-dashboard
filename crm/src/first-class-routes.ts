@@ -137,7 +137,7 @@ async function bookedAnswer(pool: SqlPool, env: FirstClassRouteEnv, booked: Book
   };
 }
 
-type SignEngine = { signGroup: (input: Row, state: Row) => { records: Array<Record<string, unknown>> }; CONSENT?: string };
+type SignEngine = { signGroup: (input: Row, state: Row) => { records: Array<Record<string, unknown>> }; DESK_CONSENT: string };
 
 /** First call: the wording. Second call, with a signature: signs it. The student comes from the booking. */
 async function waiver(pool: SqlPool, bookingId: string, ctx: { body: Row; clientIp?: string; visitor?: string; userAgent?: string }, now: Date): Promise<Row> {
@@ -148,6 +148,7 @@ async function waiver(pool: SqlPool, bookingId: string, ctx: { body: Row; client
   const template = templates.find(row => row.code === 'trial_class');
   if (!template || isExampleText(template)) throw new CrmError(409, 'example_text', 'You can sign the waiver when you arrive.');
   const version = template.versions.at(-1)!;
+  const engine = (globalThis as { CrmWaivers?: SignEngine }).CrmWaivers!;
   const minor = (booking.years ?? 0) < 18;
   if (body.points === undefined) {
     // A name is never sent out, so the wording says who is meant. What is stored has the names in it.
@@ -156,13 +157,12 @@ async function waiver(pool: SqlPool, bookingId: string, ctx: { body: Row; client
       date: dayLabel(chicagoToday(now)), school: FIRST_CLASS_PLACES[booking.locationId as FirstClassSchool].name, brand: 'LVLUP',
     };
     const fill = (text: string) => text.replace(/\{(\w+)\}/g, (whole, key) => words[key] ?? whole);
-    return { title: template.title, version: version.id, body: fill(version.body), sections: version.sections.map(row => ({ id: row.id, title: row.title, mark: row.mark, body: fill(row.body) })), minor };
+    return { title: template.title, version: version.id, body: fill(version.body), sections: version.sections.map(row => ({ id: row.id, title: row.title, mark: row.mark, body: fill(row.body) })), consent: engine.DESK_CONSENT, minor };
   }
   if (body.version !== version.id) throw new CrmError(409, 'text_changed', 'The waiver wording changed. Read it again before signing.');
   const signer = splitName(joinName(String(body.first ?? ''), String(body.last ?? '')));
   const signerName = joinName(signer.firstName, signer.lastName);
   if (!signer.firstName || !signer.lastName) throw new CrmError(400, 'bad_name', 'Enter your first and last name.', { field: 'name' });
-  const engine = (globalThis as { CrmWaivers?: SignEngine }).CrmWaivers!;
   const today = chicagoToday(now);
   // A name typed as one word is allowed for a child, and is what the waiver then says.
   const participant = minor ? booking.childName : signerName;
@@ -171,6 +171,8 @@ async function waiver(pool: SqlPool, bookingId: string, ctx: { body: Row; client
     records = engine.signGroup({
       guardianName: signerName, relationship: body.relationship || 'Parent', typedName: signerName, method: 'drawn', points: body.points, consent: body.consent === true,
       userAgent: ctx.userAgent, signedAt: now.toISOString(), date: today, locationId: booking.locationId, brand: 'lvlup',
+      // The words shown above. Without this the record keeps the preview's "sample text" line.
+      desk: true,
       children: [{ participant: { id: booking.leadId, name: participant, minor, age: minor ? booking.years ?? 0 : 18 }, templateCode: 'trial_class', initials: body.initials, checks: body.checks, subjectKind: 'trial', subjectId: booking.leadId }],
     }, { templates, rules: [], overrides: [], signatures: [] }).records;
   } catch (err) {

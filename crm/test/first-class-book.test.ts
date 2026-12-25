@@ -228,6 +228,8 @@ test('the waiver: refused while it is sample wording, then signed once for that 
   const words = await mine(link, '/waiver');
   assert.equal(words.status, 200, words.text);
   assert.equal(words.json.minor, true);
+  assert.match(words.json.consent, /electronic signature/);
+  assert.doesNotMatch(words.json.consent, /sample|preview/i);
   assert.doesNotMatch(words.text, /participant_name|\{school|Ava|Dana/);
   const points = Array.from({ length: 30 }, (_, i) => [10 + i * 6, 40 + (i % 7) * 5]);
   const sign = (over = {}) => kit.api('POST', '/v1/public/first-classes/mine/waiver', {
@@ -239,6 +241,7 @@ test('the waiver: refused while it is sample wording, then signed once for that 
   const done = await sign();
   assert.equal(done.status, 200, done.text);
   assert.equal((await sign()).status, 200);
+  assert.equal((await kit.one(`select consent_text from waiver_signed_records`)).consent_text, words.json.consent, 'what was shown is what is kept');
   assert.equal(await kit.count(`lead_waivers where minor and signer_name = 'Dana Example' and first_name = 'Ava'`), 1);
 });
 
