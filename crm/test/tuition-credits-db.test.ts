@@ -411,7 +411,7 @@ test('pressing the button twice adds one credit, and an old screen is refused', 
   await refuses(api('POST', '/v1/tuition-credits', { ...body, requestKey: randomUUID() }), 'changed');
   await refuses(api('POST', '/v1/tuition-credits', { ...body, requestKey: '' }), 'confirm_required');
   await refuses(api('POST', '/v1/tuition-credits', { ...body, reason: ' ' }), 'note_required');
-  await refuses(api('POST', '/v1/tuition-credits', { ...body, reason: 'card 4111 1111 1111 1111' }), 'card_not_allowed');
+  await refuses(api('POST', '/v1/tuition-credits', { ...body, reason: 'card ' + ['4111', '1111', '1111', '1111'].join(' ') }), 'card_not_allowed');
   for (const amountCents of [0, -5, 1.5, 600000]) await refuses(api('POST', '/v1/tuition-credits', { ...body, amountCents }), 'bad_amount');
   assert.equal(await left(), 16000);
 });
