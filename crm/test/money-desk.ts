@@ -167,7 +167,7 @@ export async function saveCard(familyId: string, merchantLocationId: string, dig
     merchantLocationId, familyId, customerProfileId: '9100000' + digits, paymentProfileId: '8100000' + digits,
     methodType: 'card', brand: 'Visa', last4: '1111', expMonth: 12, expYear: 2099, environment: 'sandbox',
   } as any);
-  return (await pool.query(`select id from payment_profiles where family_id = $1 and merchant_location_id = $2`, [familyId, merchantLocationId])).rows[0].id;
+  return (await pool.query(`select id from payment_profiles where family_id = $1 and location_id = $2`, [familyId, merchantLocationId])).rows[0].id;
 }
 
 let paid = 0;

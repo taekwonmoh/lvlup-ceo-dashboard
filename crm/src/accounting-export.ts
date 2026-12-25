@@ -40,7 +40,6 @@ import {
   parseCsv,
   processingFeeCents,
   QBO_JOURNAL_HEADER,
-  QBO_SANDBOX_LINES,
   toCsv as qboToCsv,
   type CategoryTotal,
   type MoneyTotals,
@@ -173,7 +172,7 @@ function normalizeFormat(raw: string | undefined): AccountingFormat {
   throw new CrmError(400, 'bad_format', 'Format must be csv, qbo_journal, or preview.');
 }
 
-/** Build the consolidated transaction-level revenue CSV from the scoped sample lines. */
+/** Build the consolidated transaction-level revenue CSV from the scoped lines. */
 function transactionsCsv(lines: QboLedgerLine[], catalog: QboCatalog): string {
   const byCategory = new Map(catalog.categories.map(row => [row.id, row]));
   const ordered = [...lines].sort((a, b) => (a.on !== b.on ? (a.on < b.on ? -1 : 1) : a.locationId.localeCompare(b.locationId)));
@@ -238,7 +237,7 @@ export async function exportAccounting(pool: SqlPool, input: AccountingExportInp
   const format = normalizeFormat(input.format);
 
   const catalog = input.catalog ?? (await readCatalog(pool as unknown as MapPool));
-  const source = input.lines ?? QBO_SANDBOX_LINES;
+  const source = input.lines ?? [];
   const inScope = new Set(scope.locations);
   const scoped = source.filter(line => inScope.has(line.locationId) && line.on >= input.from && line.on <= input.to);
 

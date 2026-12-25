@@ -69,6 +69,7 @@ import { followUpDepsFromEnv } from '../../src/payment-followup.ts';
 import { handleFailedPayments, isFailedPaymentsPath, sqlFailedPaymentStore } from '../../src/failed-payments.ts';
 import { handlePaymentRefund, isPaymentRefundPath } from '../../src/payment-refund.ts';
 import { handleTransactions, isTransactionsPath } from '../../src/transactions.ts';
+import { handlePlanPayments, isPlanPaymentPath } from '../../src/plan-payments.ts';
 import { handlePaymentTasks, isPaymentTasksPath } from '../../src/payment-tasks.ts';
 import { handlePaymentControls, isPaymentControlsPath } from '../../src/payment-controls.ts';
 import { sqlClaimStore } from '../../src/gateway-claim.ts';
@@ -1978,6 +1979,12 @@ export async function dispatchCrm(input: {
     // Installment plans: split a total into scheduled future payments. Preview + list are
     // reads; creating a plan is gated OFF by INSTALLMENTS_ENABLED (default '0'). charged is
     // always false — this schedules, it never charges.
+    if (isPlanPaymentPath(method, parts)) {
+      return await handlePlanPayments({
+        method, parts, actor, body: method === 'GET' ? {} : await readJson(), env, db: pool as unknown as Queryable,
+        store: sqlClaimStore(pool as unknown as Queryable), followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
+      });
+    }
     if (isInstallmentPlansPath(method, parts)) {
       return await handleInstallmentPlans({
         method,

@@ -41,6 +41,7 @@ export async function handleOneOffCharge(input: {
   store?: ClaimStore;
   fetch?: typeof fetch;
   followUp?: FollowUpDeps;
+  source?: 'one_off' | 'plan';
 }): Promise<{ status: number; body: unknown }> {
   const { actor, body, db } = input;
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
@@ -98,7 +99,7 @@ export async function handleOneOffCharge(input: {
     paymentProfileId: saved.paymentProfileId,
     brand: saved.brand,
     last4: saved.last4,
-    source: 'one_off',
+    source: input.source || 'one_off',
     recordedBy: actor.email,
     lines,
   };
