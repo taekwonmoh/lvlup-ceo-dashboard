@@ -14,7 +14,7 @@ const js = readFileSync(join(root, '../ui/staff.js'), 'utf8');
 const css = readFileSync(join(root, '../ui/portal.css'), 'utf8');
 
 test('the member panel and the walk-in sheet share one card with a date', () => {
-  assert.match(js, /'<h2>Payments<\/h2>' \+ manualPaymentCard\(who\)/);
+  assert.match(js, /'<h2>Payments<\/h2>' \+ \(can\('pos'\) \? manualPaymentCard\(who\) : ''\)/);
   assert.match(js, /manualPaymentCard\(null\)/);
   assert.match(js, /type="date" max="' \+ esc\(today\)/);
   assert.match(js, /paidOn: paidOn,/);

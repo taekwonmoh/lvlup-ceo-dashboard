@@ -17,7 +17,7 @@ import { toCsv } from './financials.ts';
 import { loadMoneyTaken } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { plain } from './payments-export.ts';
-import { importedInLedgerSql, importedPriceSql } from './payments-ledger.ts';
+import { importedInLedgerSql, importedPriceSql, importedTotalSql } from './payments-ledger.ts';
 import { assertUuid } from './query.ts';
 import { canRefund, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 import { platformRoleOf } from './scope.ts';
@@ -96,7 +96,7 @@ const ROWS = `
          case when ip.method_label ~* 'cash' then 'cash' when ip.method_label ~* 'che(ck|que)' then 'check'
               when ip.method_label ~* 'bank|ach' then 'bank' when ip.method_label ~* 'card|visa|master|amex|discover' then 'card' else '' end,
          ip.method_label, ${importedPriceSql('ip')}, ip.tax_cents, coalesce(ip.fee_cents, 0),
-         coalesce(ip.total_cents, ip.amount_cents + coalesce(ip.tax_cents, 0) + coalesce(ip.fee_cents, 0)),
+         ${importedTotalSql('ip')},
          coalesce(ip.invoice_ref, ''), coalesce(ip.gateway_txn_ref, ''), '', '', coalesce(ip.refunded_cents, 0), 0
     from imported_payments ip
    where ip.location_id = any($1::text[]) and ip.paid_on between $2::date and $3::date

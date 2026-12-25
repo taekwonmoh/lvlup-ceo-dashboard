@@ -8,9 +8,12 @@
 
   var PAGE = 40;
   var list = { school: null, data: null, failed: false, show: PAGE };
-  // One student's waivers. data is null while loading.
-  var person = { id: '', data: null, failed: false };
-  var at = { view: '', draft: null, adult: false, busy: false, copy: null, settings: null, text: null, texts: null };
+  // Each student's waivers by member id, so the sign page and a profile never undo each other.
+  var loaded = {};
+  // The profile card on screen. A profile that was just opened asks the server again.
+  var cardFor = '';
+  var NONE = { id: '', data: null, failed: false, busy: false };
+  var at = { from: '', view: '', draft: null, adult: false, busy: false, copy: null, settings: null, text: null, texts: null };
   var host = null;
 
   function people(n) { return n + (n === 1 ? ' student' : ' students'); }
@@ -31,14 +34,22 @@
     });
   }
 
+  /** Asks once. A second ask for the same student waits for the first answer. */
   function loadPerson(ctx, id) {
     host = ctx;
-    person = { id: id, data: null, failed: false };
-    return ctx.api('/v1/waivers/member/' + encodeURIComponent(id)).then(function (res) {
-      if (person.id !== id) return;
-      if (res.ok && res.body && res.body.member) person.data = res.body; else person.failed = true;
+    if (!id || (loaded[id] && loaded[id].busy)) return;
+    var mine = loaded[id] = { id: id, data: null, failed: false, busy: true };
+    ctx.api('/v1/waivers/member/' + encodeURIComponent(id)).then(function (res) {
+      mine.busy = false;
+      if (loaded[id] !== mine) return;
+      if (res.ok && res.body && res.body.member) mine.data = res.body; else mine.failed = true;
       host.render();
     });
+  }
+
+  function personFor(ctx, id) {
+    if (!loaded[id]) loadPerson(ctx, id);
+    return loaded[id] || NONE;
   }
 
   function staffPage(ctx) {
@@ -55,7 +66,7 @@
         (row.older ? 'Signed ' + (row.lastSignedOn ? esc(longDate(row.lastSignedOn)) : 'before') + ', needs the current one' : 'Never signed') + '</span></span>' +
         '<span>' + button('waiver-sign-open', 'Sign', ' data-person="' + esc(row.memberId) + '"', 'textbtn') + '</span></div>';
     }).join('');
-    return head + '<p class="lede">' + d.signed + ' of ' + people(d.active) + ' have a current waiver. ' +
+    return head + '<p class="lede">' + d.signed + ' of ' + people(d.active) + ' have a current waiver' + (school ? ' at ' + esc(ctx.schoolName(school)) : ', all schools') + '. ' +
       (d.checking ? 'A student without one cannot be booked or checked in.' : 'Waivers are not checked at booking or check-in right now.') + '</p>' +
       '<section class="card"><h2>Needs a signature</h2>' + (rows ? '<div class="cc-list">' + rows + '</div>' : '<p class="quiet">Everyone has signed.</p>') +
       (d.members.length > list.show ? button('waiver-live-more', 'Show more (' + (d.members.length - list.show) + ' left)') : '') + '</section>' +
@@ -91,7 +102,8 @@
 
   function profileCard(ctx, id) {
     var esc = ctx.esc;
-    if (person.id !== id) loadPerson(ctx, id);
+    if (cardFor !== id) { cardFor = id; loadPerson(ctx, id); }
+    var person = personFor(ctx, id);
     var open = '<h2>Waiver</h2><div class="card">';
     if (person.failed) return open + '<p class="quiet">Waivers could not be loaded.</p>' + button('waiver-live-person', 'Try again', ' data-person="' + esc(id) + '"') + '</div>';
     var d = person.data;
@@ -136,7 +148,7 @@
         '<div class="card waiver-copy">' + root.CrmWaivers.renderMarkup(c.signed_text, { participant_name: '', guardian_name: '', date: '', school: '', brand: '' }) + '</div>';
     }
     var id = ctx.ui.waiverPerson;
-    if (person.id !== id) loadPerson(ctx, id);
+    var person = personFor(ctx, id);
     if (!person.data) return button('waiver-back', 'Back', '', 'textbtn') + '<p class="quiet">' + (person.failed ? 'This waiver could not be loaded. Go back and try again.' : 'Loading the waiver…') + '</p>';
     if (!person.data.needs.length) return button('waiver-back', 'Back', '', 'textbtn') + '<h1>Waiver signed</h1>';
     if (person.data.needs.some(function (t) { return t.sample; })) {
@@ -157,33 +169,50 @@
   }
 
   function sign(ctx) {
+    var id = ctx.ui.waiverPerson;
+    var d = personFor(ctx, id).data;
+    if (!d) return;
     var form = root.CrmWaivers.readSignForm(document);
-    var d = person.data;
     var versions = {};
     d.needs.forEach(function (t) { versions[t.code] = t.versionId; });
     at.draft = form;
     at.busy = true;
     ctx.render();
-    ctx.api('/v1/waivers/member/' + encodeURIComponent(person.id) + '/sign', {
+    ctx.api('/v1/waivers/member/' + encodeURIComponent(id) + '/sign', {
       method: 'POST',
       body: {
         versions: versions, guardianName: form.guardianName, relationship: form.relationship, typedName: form.signature, consent: form.consent, points: form.points,
-        initials: byTemplate(form.initials, person.id), checks: byTemplate(form.checks, person.id), adult: at.adult, userAgent: navigator.userAgent,
+        initials: byTemplate(form.initials, id), checks: byTemplate(form.checks, id), adult: at.adult, userAgent: navigator.userAgent,
       },
     }).then(function (res) {
       at.busy = false;
       if (!(res.ok && res.body && res.body.persisted === true)) {
         ctx.toast('bad', said(res, 'The waiver was not saved. Try again.'));
-        if (res.status === 409) loadPerson(ctx, person.id);
+        if (res.status === 409) loadPerson(ctx, id);
         ctx.render();
         return;
       }
-      close(ctx);
+      if (ctx.ui.waiverPerson === id) goBack(ctx);
       list.school = null;
-      person.id = '';
+      delete loaded[id];
       ctx.toast('ok', 'Waiver signed and saved.');
       ctx.render();
     });
+  }
+
+  /** The page is drawn behind an open profile, so the profile steps aside until Back. */
+  function overProfile(ctx, screenName) {
+    var from = ctx.ui.waiverScreen ? at.from : ctx.ui.drawer || '';
+    close(ctx);
+    at.from = from;
+    ctx.ui.drawer = '';
+    ctx.ui.waiverScreen = screenName;
+  }
+
+  function goBack(ctx) {
+    close(ctx);
+    if (at.from && !ctx.ui.drawer) ctx.ui.drawer = at.from;
+    at.from = '';
   }
 
   function close(ctx) {
@@ -228,7 +257,7 @@
       at.texts = at.texts.map(function (row) { return row.code === t.code ? res.body.template : row; });
       at.text = null;
       list.school = null;
-      person.id = '';
+      loaded = {};
       ctx.toast('ok', 'Saved. New signatures use this wording.');
       ctx.render();
     });
@@ -239,21 +268,19 @@
     host = ctx;
     if (at.busy) return true;
     if (act === 'waiver-sign-open') {
-      close(ctx);
+      overProfile(ctx, 'sign');
       ctx.ui.waiverPerson = el.getAttribute('data-person') || '';
-      ctx.ui.waiverScreen = 'sign';
       loadPerson(ctx, ctx.ui.waiverPerson);
       ctx.render();
-    } else if (act === 'waiver-back') { close(ctx); ctx.render(); }
+    } else if (act === 'waiver-back') { goBack(ctx); ctx.render(); }
     else if (act === 'waiver-clear') { at.draft = root.CrmWaivers.readSignForm(document); root.CrmWaivers._padPoints = []; ctx.render(); }
     else if (act === 'waiver-submit') sign(ctx);
     else if (act === 'waiver-live-adult') { at.draft = root.CrmWaivers.readSignForm(document); at.adult = !at.adult; ctx.render(); }
     else if (act === 'waiver-record') {
-      close(ctx);
-      ctx.ui.waiverScreen = 'record';
+      overProfile(ctx, 'record');
       ctx.api('/v1/waivers/signed/' + encodeURIComponent(el.getAttribute('data-id'))).then(function (res) {
         if (res.ok && res.body && res.body.signature) at.copy = res.body.signature;
-        else { ctx.ui.waiverScreen = ''; ctx.toast('bad', said(res, 'The signed copy could not be opened.')); }
+        else { goBack(ctx); ctx.toast('bad', said(res, 'The signed copy could not be opened.')); }
         ctx.render();
       });
       ctx.render();

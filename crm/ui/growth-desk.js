@@ -370,19 +370,22 @@
       ui.taxReportKey = key;
       return;
     }
-    if (ui.taxReportKey === key && (ui.taxReport || ui.taxReportLoading)) return;
+    if (ui.taxReportKey === key && (ui.taxReport || ui.taxReportLoading || ui.taxReportError)) return;
     ui.taxReportLoading = true;
+    ui.taxReportError = '';
+    ui.taxReport = null;
     ui.taxReportKey = key;
     var path = '/v1/accounting/sales-tax-report?from=' + encodeURIComponent(win.from) + '&to=' + encodeURIComponent(win.to);
     if (school && school !== 'all') path += '&locationId=' + encodeURIComponent(school);
     ctx.api(path).then(function (res) {
       ui.taxReportLoading = false;
+      if (ui.taxReportKey !== key) return;
       if (res && res.ok && res.body && res.body.rows) ui.taxReport = res.body;
-      else ui.taxReport = emptyTaxReport(school);
+      else ui.taxReportError = res && res.status === 403 ? 'Your login cannot see this report.' : 'The report did not load.';
       ctx.render();
     }).catch(function () {
       ui.taxReportLoading = false;
-      ui.taxReport = emptyTaxReport(school);
+      ui.taxReportError = 'The report did not load.';
       ctx.render();
     });
   }
@@ -414,6 +417,13 @@
     var preset = ui.taxReportPreset || 'this-month';
     var school = ui.taxReportSchool || 'all';
     var win = taxReportWindow(preset, ctx.asOf, ui.taxReportFrom, ui.taxReportTo);
+    // Zeros only ever come from the server. Until then there is nothing to show or export.
+    if (ctx.liveDesk && !ui.taxReport) {
+      ui.taxReportView = null;
+      return '<section class="fee-panel tax-report" id="sales-tax-report"><h2>Sales tax report</h2>' + (ui.taxReportError
+        ? '<div class="note" role="alert"><p>' + esc(ui.taxReportError) + '</p>' + (/cannot see/.test(ui.taxReportError) ? '' : '<button type="button" class="big" data-act="tax-report-again">Try again</button>') + '</div>'
+        : '<p class="quiet" role="status">Loading the report…</p>') + '</section>';
+    }
     var report = ui.taxReport || emptyTaxReport(school);
     if (school && school !== 'all' && report.rows) {
       report = Object.assign({}, report, { rows: report.rows.filter(function (row) { return row.locationId === school; }) });
@@ -788,6 +798,7 @@
       ctx.render();
       return true;
     }
+    if (act === 'tax-report-again') { ctx.ui.taxReportKey = ''; ctx.ui.taxReportError = ''; ctx.render(); return true; }
     if (act === 'tax-report-csv') {
       var report = ctx.ui.taxReportView || ctx.ui.taxReport || emptyTaxReport(ctx.ui.taxReportSchool || 'all');
       var csv = taxReportCsv(report);

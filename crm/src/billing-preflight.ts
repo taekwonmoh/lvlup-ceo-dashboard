@@ -128,9 +128,9 @@ const CHECKS: Array<{ id: string; title: string; sql: string }> = [
   },
   {
     id: 'gymdesk_also_paid',
-    title: 'Families GymDesk charged after the CRM did',
+    title: 'Families GymDesk charged for a month paid here',
     sql: `select q.location_id, q.membership_id, q.family_id, q.member_id, q.names,
-                 'Charged ' || ${MONEY('q.total_cents')} || ' here for ' || q.due_on || ', and GymDesk took ' || ${MONEY('q.cents')} || ' on ' || q.on_day || '. Stop GymDesk for this family and give one payment back.' as detail
+                 case when q.at_desk then 'Paid ' || ${MONEY('q.total_cents')} || ' at the desk for ' else 'Charged ' || ${MONEY('q.total_cents')} || ' here for ' end || q.due_on || ', and GymDesk took ' || ${MONEY('q.cents')} || ' on ' || q.on_day || '. Stop GymDesk for this family and give one payment back.' as detail
             from (${PAID_TWICE_SQL}) q where q.due_on::date between $2::date - 120 and $2::date`,
   },
   {

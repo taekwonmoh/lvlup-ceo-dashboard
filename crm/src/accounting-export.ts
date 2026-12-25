@@ -54,6 +54,7 @@ import {
   brandForLocation,
   categoryTaxable,
   locationLabel,
+  DEFAULT_SHOP_TAX_MILLI,
   resolveLocationTax,
   type TaxCategoryToggles,
 } from './tax.ts';
@@ -634,7 +635,8 @@ export async function salesTaxReport(pool: SqlPool, input: SalesTaxReportInput):
     try {
       const resolved = await resolveLocationTax(pool, id, input.to);
       rates[id] = {
-        ratePercent: resolved.ratePercent,
+        // Until a school saves its own rate, the register uses the default one.
+        ratePercent: resolved.configured || resolved.active ? resolved.ratePercent : DEFAULT_SHOP_TAX_MILLI / 1000,
         categories: resolved.configured ? resolved.categories : null,
       };
     } catch (err) {

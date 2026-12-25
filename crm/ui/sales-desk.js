@@ -186,7 +186,7 @@
     if (!sale.returns.length) return '';
     var esc = ctx.esc;
     return '<section class="card" aria-label="Returns"><h2>Returns</h2>' + sale.returns.map(function (row) {
-      var what = [row.items, row.newItem ? 'swapped for ' + row.newItem : '', row.items ? (row.restock ? 'put back in stock' : 'not put back in stock') : ''].filter(Boolean).join(', ');
+      var what = [row.items, row.newItem ? 'swapped for ' + row.newItem : '', row.items ? (row.offOrders ? 'came off Orders' : row.restock ? 'put back in stock' : 'not put back in stock') : ''].filter(Boolean).join(', ');
       return '<div class="split"><span><strong>' + esc(BACK[row.kind] || row.kind) + (row.status === 'open' ? ' (not finished)' : '') + '</strong><div class="meta">' +
         esc([shop.showWhen(row.on), row.by, what].filter(Boolean).join(' · ')) + '</div></span>' + (row.amountCents ? '<strong class="tabular">' + esc(ctx.money(row.amountCents)) + '</strong>' : '') + '</div>';
     }).join('') + '</section>';
@@ -217,6 +217,20 @@
       '<p class="meta">Leave this off if it is worn or damaged. Pieces still on Orders come off Orders instead.</p>';
   }
 
+  /** What happens to the pieces. One still on Orders never reached the family, so nothing is shelved. */
+  function shelfText(sale, values) {
+    var owed = 0;
+    var handed = 0;
+    sale.held.forEach(function (piece) {
+      var back = values.picks[piece.id] || 0;
+      var waiting = Math.min(back, piece.owed || 0);
+      owed += waiting;
+      handed += back - waiting;
+    });
+    if (!handed) return 'It comes off Orders. Nothing goes back on the shelf. ';
+    return (owed ? owed + (owed === 1 ? ' comes' : ' come') + ' off Orders. ' : '') + (values.restock ? (owed ? 'The rest goes back on the shelf. ' : 'They go back on the shelf. ') : 'They do not go back on the shelf. ');
+  }
+
   function alertHtml(ctx) { return form.message ? '<p class="note" role="alert">' + ctx.esc(form.message) + '</p>' : ''; }
 
   function buttons(act, label, busyLabel, extra) {
@@ -241,7 +255,7 @@
     var amount = ctx.money(values.cents);
     var names = sale.held.filter(function (piece) { return values.picks[piece.id]; }).map(function (piece) { return thing(piece) + count(values.picks[piece.id]); }).join(', ');
     return '<h2>Refund items</h2><p><strong>' + esc(!values.cents ? 'Record these as returned?' : byHand ? 'Record ' + amount + ' given back?' : 'Give back ' + amount + ' to ' + sale.methodLabel + '?') + '</strong></p>' +
-      '<p class="meta">' + esc(names + '. ' + (values.restock ? 'They go back on the shelf. ' : 'They do not go back on the shelf. ') + values.reason) + '</p>' +
+      '<p class="meta">' + esc(names + '. ' + shelfText(sale, values) + values.reason) + '</p>' +
       (!values.cents ? '<p class="meta">The money for this sale was already given back, so none moves now.</p>' : byHand ? '<p class="meta">This only records it. Hand over the money yourself.</p>' : '') + alertHtml(ctx) +
       buttons('pos-sales-refund', !values.cents ? 'Record return' : byHand ? 'Record it' : 'Refund now', 'Sending…',
         // Once it was sent and not answered, a changed request would be a second refund.

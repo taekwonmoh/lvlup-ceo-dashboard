@@ -57,6 +57,19 @@ test('a decline can be tried again, and an unclear answer is not sent again', as
   assert.equal((await plans())[0].payments[0].status, 'paid');
 });
 
+test('the next plan payment waits while an earlier one for the same card and total has no answer', async () => {
+  const card = await saveCard(FAMILY, 'waunakee', '1');
+  const [first, second] = await makePlan();
+  const expectedTotalCents = (await take(owner, first.id, card, { quote: true })).body.priced.totalCents;
+  gateway.answer = 'drop';
+  assert.equal((await take(owner, first.id, card, { expectedTotalCents })).status, 502);
+  gateway.answer = 'approve';
+  const asked = await take(owner, second.id, card, { expectedTotalCents });
+  assert.deepEqual([asked.status, asked.body.error.code, gateway.moneySent().length], [409, 'earlier_charge_unclear', 1]);
+  const again = await take(owner, second.id, card, { expectedTotalCents, checkedInvoice: asked.body.earlierInvoice });
+  assert.deepEqual([again.body.charged, gateway.moneySent().length], [true, 2]);
+});
+
 test('due payments are listed, and one paid another way is closed without money moving', async () => {
   const [first] = await makePlan();
   await pool.query(`update installment_payments set due_date = due_date - 3 where id = $1`, [first.id]);

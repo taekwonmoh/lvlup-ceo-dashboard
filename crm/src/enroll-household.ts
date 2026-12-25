@@ -9,6 +9,7 @@
  *   GET  /v1/enroll/requests?locationId=      website requests waiting for staff
  *   POST /v1/enroll/requests/:id/decline      close a request without enrolling
  *   GET  /v1/enroll/lead/:id                  fill the form from a lead
+ *   POST /v1/enroll/new-lead                  add a walk-in or a caller, with or without a trial date
  */
 import { adsConversionsEnabled, queueAdStage, type AdsEnv } from './ads-leads.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
@@ -19,6 +20,7 @@ import type { ChargeEnv } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import { startBilling } from './enroll-billing.ts';
 import { CrmError, priceMoved } from './errors.ts';
+import type { MembersPipelineEnv } from './members-pipeline.ts';
 import { assertNoPhoneText, joinName, splitName } from './names.ts';
 import { normalizeDeliveryAddress } from './parked-access.ts';
 import { billAfter, payWords, planToSell } from './plan-offers.ts';
@@ -355,9 +357,71 @@ export async function saveEnrollmentRequest(db: Sql, row: {
   );
 }
 
+/**
+ * POST /v1/enroll/new-lead  { locationId, guardian, student, age, trialOn }
+ * A walk-in or a phone caller. With a trial date the trial is booked at the same time.
+ * Nothing is sent to the family.
+ */
+export async function addLead(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>, env: MembersPipelineEnv): Promise<DispatchResult> {
+  if (findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted here.');
+  const locationId = text(body.locationId);
+  const who = assertEnroller(actor, locationId);
+  if (env.MEMBERS_PIPELINE_WRITE_ENABLED !== '1') throw new CrmError(503, 'members_pipeline_disabled', 'Adding leads is turned off, so nothing was saved.');
+  const g = (body.guardian && typeof body.guardian === 'object' ? body.guardian : {}) as Record<string, unknown>;
+  const s = (body.student && typeof body.student === 'object' ? body.student : {}) as Record<string, unknown>;
+  const guardian = { first: text(g.firstName), last: text(g.lastName), email: text(g.email, 200).toLowerCase(), phone: '' };
+  const child = { first: text(s.firstName), last: text(s.lastName) };
+  if (!child.first) throw new CrmError(400, 'bad_student', 'Enter the student’s first name.');
+  if (!guardian.first) throw new CrmError(400, 'bad_guardian', 'Enter the parent’s first name. An adult student goes in both places.');
+  assertNoPhoneText(joinName(guardian.first, guardian.last));
+  assertNoPhoneText(joinName(child.first, child.last));
+  if (guardian.email && !EMAIL_RE.test(guardian.email)) throw new CrmError(400, 'bad_email', 'That email does not look right.');
+  if (text(g.phone)) {
+    guardian.phone = normalizeDeliveryAddress(g.phone);
+    if (!guardian.phone || guardian.phone.includes('@')) throw new CrmError(400, 'bad_phone', 'Enter a 10-digit phone number.');
+  }
+  if (!guardian.email && !guardian.phone) throw new CrmError(400, 'no_contact', 'Enter a phone number or an email, so somebody can call them back.');
+  const age = text(body.age, 3);
+  if (age && !/^\d{1,2}$/.test(age)) throw new CrmError(400, 'bad_age', 'Enter the age as a number.');
+  const trialOn = text(body.trialOn);
+  if (trialOn && (!realDay(trialOn) || trialOn < chicagoToday())) throw new CrmError(400, 'bad_date', 'Pick a trial date from today on.');
+  const childName = joinName(child.first, child.last);
+  try {
+    return await withTx(pool, async (client: Sql) => {
+      // Two taps, or two people taking the same call, make one lead.
+      await client.query(`select pg_advisory_xact_lock(hashtext($1))`, [`new-lead:${locationId}:${childName.toLowerCase()}`]);
+      const twin = (await client.query(
+        `select id from leads
+          where location_id = $1 and pipeline_status in ('new', 'trial_booked', 'trial_attended')
+            and lower(btrim(coalesce(nullif(btrim(child_name), ''), concat_ws(' ', first_name, last_name)))) = lower($2)
+            and (($3 <> '' and lower(email) = $3)
+              or ($4 <> '' and right(regexp_replace(coalesce(phone, ''), '\\D', '', 'g'), 10) = right($4, 10))) limit 1`,
+        [locationId, childName, guardian.email, guardian.phone],
+      )).rows[0];
+      if (twin) throw new CrmError(409, 'already_lead', `${childName} is already in your leads. Search for the name above.`);
+      const leadId = String((await client.query(
+        `insert into leads (location_id, guardian_name, email, phone, child_name, child_age, source, status, pipeline_status, trial_on,
+                            first_name, last_name, guardian_first_name, guardian_last_name)
+         values ($1, $2, $3, $4, $5, $6, 'desk', $7::lead_status, $8, $9::date, $10, $11, $12, $13) returning id`,
+        [
+          locationId, joinName(guardian.first, guardian.last), guardian.email || null, guardian.phone || null, childName, age || null,
+          trialOn ? 'booked' : 'new', trialOn ? 'trial_booked' : 'new', trialOn || null, child.first, child.last || null, guardian.first, guardian.last || null,
+        ],
+      )).rows[0].id);
+      await client.query(
+        `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail) values ($1, 'lead_added', 'lead', $2, $3, $4::jsonb)`,
+        [who.email, leadId, locationId, JSON.stringify({ trialOn: trialOn || null })],
+      );
+      return { status: 201, body: { leadId, name: childName, trialOn: trialOn || null, persisted: true, charged: false } };
+    });
+  } catch (err) {
+    rethrowDb(err);
+  }
+}
+
 export function isEnrollHouseholdPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'enroll') return false;
-  if (parts[2] === 'household' || parts[2] === 'quote') return method === 'POST' && parts.length === 3;
+  if (parts[2] === 'household' || parts[2] === 'quote' || parts[2] === 'new-lead') return method === 'POST' && parts.length === 3;
   if (parts[2] === 'memberships') return method === 'GET' && parts.length === 3;
   if (parts[2] === 'lead') return method === 'GET' && parts.length === 4;
   if (parts[2] !== 'requests') return false;
@@ -365,8 +429,9 @@ export function isEnrollHouseholdPath(method: string, parts: string[]): boolean 
 }
 
 export async function handleEnrollHousehold(ctx: {
-  parts: string[]; search: URLSearchParams; actor: Actor | null; body: Record<string, unknown>; pool: SqlPool; env: AdsEnv & ChargeEnv;
+  parts: string[]; search: URLSearchParams; actor: Actor | null; body: Record<string, unknown>; pool: SqlPool; env: AdsEnv & ChargeEnv & MembersPipelineEnv;
 }): Promise<DispatchResult> {
+  if (ctx.parts[2] === 'new-lead') return addLead(ctx.pool, ctx.actor, ctx.body, ctx.env);
   if (ctx.parts[2] === 'household') return enrollHousehold(ctx.pool, ctx.actor, ctx.body, ctx.env);
   if (ctx.parts[2] === 'quote') return quoteEnrollment(ctx.pool, ctx.actor, ctx.body);
   if (ctx.parts[2] === 'memberships') {

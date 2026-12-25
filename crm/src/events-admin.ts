@@ -41,13 +41,13 @@ export function eventsWriteEnabled(env: EventsAdminEnv | undefined): boolean {
 }
 
 /**
- * The Portal kind is richer than the base events.event_type CHECK (which has no
- * summer_camp / pno). Fold those onto the nearest base kind for the column — the
- * same mapping the importer uses.
+ * What events.event_type stores for each kind the staff form offers. A summer camp is
+ * stored as 'camp', which the camp sign-up pages read and which reads back as a summer
+ * camp. The importer uses the same mapping.
  */
 const DB_KIND: Record<PortalEventType, EventKind> = {
   summer_camp: 'camp',
-  pno: 'other',
+  pno: 'pno',
   belt_test: 'belt_test',
   clinic: 'clinic',
   tournament: 'tournament',

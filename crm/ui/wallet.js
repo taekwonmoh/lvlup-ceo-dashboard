@@ -16,11 +16,11 @@
     return '<button type="button" class="wallet-act" data-act="' + act + '" data-id="' + esc(id) + '">' + text + '</button>';
   }
 
-  function listHtml(esc, cards, gymdeskDrafts) {
+  function listHtml(esc, cards, gymdeskDrafts, readOnly) {
     if (!cards.length) return '<p class="quiet">No payment methods on file.</p>';
     // The GymDesk import marked every method Default. More than one mark means nobody has chosen.
     var undecided = cards.filter(function (c) { return c.isDefault; }).length > 1;
-    return (undecided ? '<p class="note">More than one method is marked Default. Tap Make default on the one to charge.</p>' : '') +
+    return (undecided && !readOnly ? '<p class="note">More than one method is marked Default. Tap Make default on the one to charge.</p>' : '') +
       '<div class="wallet-list">' + cards.map(function (c) {
         var isDefault = c.isDefault && !undecided;
         var exp = expiry(c);
@@ -28,12 +28,12 @@
           (exp ? (c.expired ? '<span class="badge bad">Expired ' + exp + '</span>' : '<span class="meta">Expires ' + exp + '</span>') : '') +
           (isDefault ? '<span class="badge ok">Default</span>' : '') +
           (c.shared ? '<span class="badge is-shared">Shared from another family</span>' : c.otherFamilies ? '<span class="badge is-shared">Shared with another family</span>' : '') +
-          '</div><div class="wallet-acts">' +
+          '</div>' + (readOnly ? '' : '<div class="wallet-acts">' +
           (isDefault || c.expired ? '' : button(esc, 'wallet-default', c.id, 'Make default')) +
           (c.editable ? button(esc, 'wallet-edit', c.id, 'Edit') : '') +
-          button(esc, 'wallet-remove', c.id, 'Remove') + '</div></div>';
+          button(esc, 'wallet-remove', c.id, 'Remove') + '</div>') + '</div>';
       }).join('') + '</div>' +
-      (gymdeskDrafts ? '<p class="meta">GymDesk still drafts tuition. Changes here do not change what GymDesk charges.</p>' : '');
+      (gymdeskDrafts && !readOnly ? '<p class="meta">GymDesk still drafts tuition. Changes here do not change what GymDesk charges.</p>' : '');
   }
 
   function removeBody(esc, sheet) {

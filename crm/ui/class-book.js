@@ -40,7 +40,7 @@
       (st.needs.reason ? '<label>Reason for booking anyway<textarea id="cb-reason" data-cb="reason" rows="2" maxlength="500">' + esc(st.reason) + '</textarea></label>' : '') +
       (st.error ? '<p class="info-error" role="alert">' + esc(st.error) + '</p>' : '') +
       (st.done ? '<p class="ci-in" role="status">' + esc(st.done) + '</p>' : '') +
-      (st.fix === 'card' ? '<button type="button" class="big" data-act="pm-add" data-id="' + esc(who.id) + '">Add a card</button>' : '') +
+      (st.fix === 'card' && ctx.mayAddCard !== false ? '<button type="button" class="big" data-act="pm-add" data-id="' + esc(who.id) + '">Add a card</button>' : '') +
       '<button type="button" class="big primary" data-act="cb-book" data-id="' + esc(who.id) + '"' + (st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Booking…' : st.needs.hold || st.needs.reason ? 'Book anyway' : 'Book') + '</button></div>';
   }
 

@@ -14,11 +14,11 @@ import { processingFeeCents } from './billing-wave2.ts';
 import { schoolBlockReason, schoolChargeAllowed, type SchoolGate } from './charge-ledger.ts';
 import { asDay } from './dates.ts';
 import { parseRetryDays } from './dunning-config.ts';
-import { GYMDESK_PAID, gymdeskTuitionSql, matchDays, paidTwice } from './billing-gymdesk-check.ts';
+import { gymdeskTuitionSql, matchDays, paidTwice } from './billing-gymdesk-check.ts';
 import { inclusiveDays, LONG_CYCLES } from './hold-proration.ts';
 import { classifyPaymentMethod } from './import-job.ts';
 import { chosenDefault, linkDefaultSql, pickPaymentWithFallback, type Queryable } from './payment-link.ts';
-import { importedCentsSql, importedInLedgerSql, splitCents, TUITION_KINDS } from './payments-ledger.ts';
+import { importedCentsSql, importedCoversSql, importedInLedgerSql, splitCents, TUITION_KINDS } from './payments-ledger.ts';
 import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { netTuitionCents } from './shadow-billing.ts';
 import { loadLots, unuse, usedCents, useLots, type CreditBill, type CreditUse, type TuitionLot } from './tuition-credits.ts';
@@ -230,7 +230,7 @@ export type PlanReason =
   | 'retry_later' | 'over_day_cap'
   // decide
   | 'two_schedules' | 'plan_replaced' | 'second_plan' | 'other_plan_charged' | 'gymdesk_also_paid' | 'unknown_cadence' | 'before_start' | 'older_period' | 'late' | 'unpaid_in_person'
-  | 'partial_payment' | 'payment_month_unclear' | 'paid_ahead' | 'gymdesk_unclear' | 'other_school_payment' | 'declined' | 'charge_error' | 'answered_not_charged' | 'payment_returned'
+  | 'partial_payment' | 'payment_month_unclear' | 'paid_ahead' | 'gymdesk_unclear' | 'other_school_payment' | 'declined' | 'charge_error' | 'answered_not_charged' | 'payment_returned' | 'payment_disputed'
   // no_method, or decide when the bill was tried before
   | 'no_saved_method' | 'card_expired'
   // settle
@@ -542,7 +542,7 @@ async function loadPayments(db: Queryable, input: { families: string[]; gymdeskI
                from imported_billing_schedules s, lateral (values (s.amount_cents), (s.rate_2027_cents)) c(cents)
               where s.location_id = p.location_id and s.gymdesk_member_id = p.gymdesk_member_id and s.schedule_status = 'active' and c.cents is not null) as prices
        from imported_payments p left join members m on m.id = p.member_id
-      where lower(p.status) in ${GYMDESK_PAID} and ${importedCentsSql('p')} > 0
+      where ${importedCoversSql('p')}
         and ${gymdeskTuitionSql('p')}
         and p.paid_on between $1::date - 45 and $2::date
         and (p.gymdesk_member_id = any($3::text[]) or m.family_id = any($4::uuid[]))
@@ -920,7 +920,7 @@ export async function planBillingRun(db: Queryable, input: {
       if (line.reason) continue; // cancelled or on hold: a person closes it
       if (covered && !held.has(draft)) { settle(line, 'account_credit', []); continue; }
       if (held.has(draft)) decide(held.get(draft)!);
-      else if (item.reason === 'payment_returned') decide('payment_returned');
+      else if (item.reason === 'payment_returned' || item.reason === 'payment_disputed') decide(item.reason);
       else if (item.attempts >= 9) decide('declined');
       else if (item.status === 'skipped') decide((item.reason || 'late') as PlanReason);
       // Out of tries, or a person stopped or answered it. A new card does not change that.

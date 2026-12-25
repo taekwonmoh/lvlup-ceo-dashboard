@@ -694,12 +694,14 @@
     if (!series.months.length) return deskLive ? '<p class="quiet">' + (ctx.ui && ctx.ui.crmTodayError ? 'Trends did not load.' : liveToday ? 'No trends yet.' : 'Loading trends…') + '</p>' : '';
     var range = ctx.ui && ctx.ui.vitalRange === 12 ? 12 : 6;
     var rows = series.months.slice(-range);
+    // The server leaves money out for a login without the revenue right.
+    var noMoney = !!liveToday && liveToday.revenueCents == null;
     var openId = ctx.ui && ctx.ui.vitalOpen || '';
     var place = ids.length === 1 ? ((SCHOOLS[ids[0]] && SCHOOLS[ids[0]].short) || ids[0]) : 'All schools';
     var activeLine = liveToday
       ? (ids.length === 1
-        ? 'Active students and revenue at ' + place + ' come from the live CRM.'
-        : 'Active students and revenue across all schools come from the live CRM.')
+        ? (noMoney ? 'Active students at ' : 'Active students and revenue at ') + place + ' come from the live CRM.'
+        : (noMoney ? 'Active students' : 'Active students and revenue') + ' across all schools come from the live CRM.')
       : (series.activeAnchored
         ? (ids.length === 1
           ? 'November 2026 active students at ' + place + ' match the Nov 30, 2026 count snapshot.'
@@ -711,7 +713,7 @@
       { id: 'attrition', title: 'Attrition rate', kind: 'line-ink', good: 'down', pick: function (row) { return row.attritionPct; }, text: function (row) { return trendRound1(row.attritionPct).toFixed(1) + '%'; }, tip: function (row) { return trendRound1(row.attritionPct).toFixed(1) + '% attrition'; } },
       { id: 'flow', title: 'New enrollments vs cancels', kind: 'paired', good: 'up', pick: function (row) { return row.newEnrollments; }, text: function (row) { return String(row.newEnrollments); }, tip: function (row) { return row.newEnrollments + ' new, ' + row.cancels + ' cancels'; } },
       { id: 'conversion', title: 'Trial-to-member conversion', kind: 'line', good: 'up', pick: function (row) { return row.conversionPct; }, text: function (row) { return trendRound1(row.conversionPct).toFixed(1) + '%'; }, tip: function (row) { return trendRound1(row.conversionPct).toFixed(1) + '% converted'; } },
-    ];
+    ].filter(function (metric) { return metric.id !== 'revenue' || !noMoney; });
     var cards = metrics.map(function (metric) {
       var last = rows[rows.length - 1];
       var prior = rows.length > 1 ? rows[rows.length - 2] : null;
@@ -822,7 +824,8 @@
     var memberValue = crm ? crm.headcount : (deskLive ? null : sum(membersOf));
     var trialsValue = liveToday ? liveToday.trialsThisWeek : (deskLive ? null : sum(function (school) { return school.trialsThisWeek; }));
     var attendanceValue = liveToday ? liveToday.attendanceToday : (deskLive ? null : sum(function (school) { return school.attendanceToday; }));
-    var tiles = tile(missingLive || (crm && crm.revenueCents == null) || revenueValue == null ? '—' : moneyText(revenueValue), revenueLabel) +
+    var noMoney = !!liveToday && liveToday.revenueCents == null;
+    var tiles = (noMoney ? '' : tile(missingLive || (crm && crm.revenueCents == null) || revenueValue == null ? '—' : moneyText(revenueValue), revenueLabel)) +
       tile(missingLive || memberValue == null ? '—' : String(memberValue), 'Active members') +
       tile(missingLive || trialsValue == null ? '—' : String(trialsValue), 'Trials this week') +
       tile(missingLive || attendanceValue == null ? '—' : String(attendanceValue), 'Attendance today') +
@@ -847,7 +850,7 @@
     }
     var empty = schools.length ? '' : '<p class="quiet">No school is assigned to this login.</p>';
     var sourceNote = deskLive
-      ? 'Revenue, active members, classes, check-ins, and leads are from the live CRM.'
+      ? (noMoney ? 'Active members, classes,' : 'Revenue, active members, classes,') + ' check-ins, and leads are from the live CRM.'
       : (crm
         ? 'Revenue and active members are from CRM invoices and memberships, not a GymDesk snapshot.'
         : 'Sandbox totals. Belt testing is included with tuition.');
@@ -885,8 +888,9 @@
     return '<div class="roster-line"><button type="button" class="rowbtn roster-row" data-act="' + act + '" data-id="' + id + '" data-quick-for="' + id + '">' +
       '<span class="avatar">' + face + '</span>' +
       '<span><strong>' + name + '</strong><span class="meta">' + meta + '</span></span></button>' + (extra || '') +
-      (deskLive() ? '<button type="button" class="iconbtn" data-act="compose-member" data-channel="text" data-id="' + id + '" aria-label="Text ' + name + '">'
-        : '<button type="button" class="iconbtn" data-act="quick" data-id="' + id + '" aria-label="Quick actions for ' + name + '">') + ctx.icon('message') + '</button></div>';
+      (deskLive() && ctx.ui && ctx.ui.access && ctx.ui.access.messaging !== true ? ''
+        : (deskLive() ? '<button type="button" class="iconbtn" data-act="compose-member" data-channel="text" data-id="' + id + '" aria-label="Text ' + name + '">'
+          : '<button type="button" class="iconbtn" data-act="quick" data-id="' + id + '" aria-label="Quick actions for ' + name + '">') + ctx.icon('message') + '</button>') + '</div>';
   }
 
   function deskLive() {

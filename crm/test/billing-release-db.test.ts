@@ -196,6 +196,12 @@ test('a dispute opens only the part no longer covered, and a staff refund opens 
   await takeBack(String(paid.paymentRef), 2500, 'chargeback');
   const open = await w.item(second, '2027-01-06');
   assert.deepEqual([open.status, open.total_cents, open.settled_with[0].cents], ['declined', 2500, 7500]);
+  // It is not a declined card, so nobody is told to call the family and nothing tries it again.
+  assert.equal(open.reason, 'payment_disputed');
+  const waiting = (await attention()).items[0];
+  assert.match(waiting.reasonText, /disputed this payment/);
+  assert.equal(waiting.chargeNow, null);
+  assert.equal((await listFailedPayments(w.pool as any, ENV as any, ['waunakee'], new Date('2027-01-06T12:00:00Z'))).families, 0);
   assert.equal((await w.item(first, '2027-01-05')).status, 'settled');
   // Paying the rest closes it, and the first payment is not used twice.
   await w.deskPaid(first.family, '2027-01-07', 2500, { memberId: second.member, membershipId: second.membership });
@@ -245,6 +251,38 @@ test('approving the bill anyway, or giving a payment back, clears a double payme
   assert.equal((await attention()).paidTwice.length, 1);
   await w.pool.query(`update imported_payments set refunded_cents = amount_cents where paid_on = '2027-03-02'`);
   assert.equal((await attention()).paidTwice.length, 0);
+});
+
+test('a month GymDesk took and gave part of back waits for a person instead of being charged in full', async () => {
+  const kid = await w.kid();
+  await w.gymdeskPaid(kid, '2027-01-01', 10000, { status: 'refunded' });
+  await w.pool.query(`update imported_payments set total_cents = amount_cents, refunded_cents = 2000 where member_id = $1`, [kid.member]);
+  await w.run();
+  assert.equal(w.charges.length, 0);
+  assert.deepEqual(await waitingFor(), [['Standard', 'gymdesk_unclear']]);
+});
+
+test('a month paid at the desk that GymDesk also collected is on the paid twice list', async () => {
+  const kid = await w.kid();
+  await w.deskPaid(kid.family, '2027-01-01', 10000);
+  await w.run();
+  assert.equal(w.charges.length, 0);
+  const twice = async () => (await attention()).paidTwice;
+  assert.deepEqual(await twice(), []);
+  await w.gymdeskPaid(kid, '2027-01-02');
+  const rows = await twice();
+  assert.deepEqual(rows.map((row: any) => [row.memberId, row.gymdeskCents, row.paidAtDesk]), [[kid.member, 10000, true]]);
+});
+
+test('billing cannot start while finished holds would stay on hold', async () => {
+  await w.kid();
+  await w.pool.query('update recurring_billing_config set enabled = false, finish_memberships = false');
+  const start = { enabled: true, dryRun: false, confirm: true, expectedCount: 1, expectedCents: 10000 };
+  const turnOn = () => staffCall('POST', '/v1/admin/billing/config', start).then(() => 'on', (err: CrmError) => err.code);
+  assert.equal(await turnOn(), 'finish_first');
+  assert.equal((await w.one('select enabled from recurring_billing_config')).enabled, false);
+  await w.pool.query('update recurring_billing_config set finish_memberships = true');
+  assert.notEqual(await turnOn(), 'finish_first');
 });
 
 test('every charge screen treats the same gateway answers as unclear', () => {

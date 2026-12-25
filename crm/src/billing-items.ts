@@ -13,7 +13,7 @@ import type { Sql } from './query.ts';
 export async function queueRetry(db: Sql, itemId: string, on: string): Promise<boolean> {
   const row = (await db.query(
     `update recurring_billing_items set needs_staff = false, retry_on = $2::date, updated_at = now()
-      where id = $1 and status in ('declined', 'error') and attempt_count < 9 and reason is distinct from 'payment_returned'
+      where id = $1 and status in ('declined', 'error') and attempt_count < 9 and coalesce(reason, '') not in ('payment_returned', 'payment_disputed')
       returning membership_id, bill_date::text as bill_date`,
     [itemId, on],
   )).rows[0];
@@ -76,18 +76,21 @@ export async function answerBill(db: Sql, input: { itemId: string; transactionId
 /**
  * The bank took the money back for a bill the daily run charged, so the month is still
  * owed. A person collects it: another try by itself could cost the family another bank fee.
+ * A disputed card payment says so, because collecting it again before the bank decides can
+ * take the money twice.
  */
-export async function reopenReturnedBill(db: Sql, transactionId: string): Promise<boolean> {
+export type BackReason = 'payment_returned' | 'payment_disputed';
+export async function reopenReturnedBill(db: Sql, transactionId: string, why: BackReason = 'payment_returned'): Promise<boolean> {
   const row = (await db.query(
-    `update recurring_billing_items set status = 'declined', needs_staff = true, retry_on = null, reason = 'payment_returned', updated_at = now()
+    `update recurring_billing_items set status = 'declined', needs_staff = true, retry_on = null, reason = $2, updated_at = now()
       where gateway_transaction_id = $1 and status = 'charged' returning membership_id, bill_date::text as bill_date`,
-    [transactionId],
+    [transactionId, why],
   )).rows[0];
   if (!row) return false;
   await db.query(
-    `update billing_charge_ledger set status = 'failed', needs_staff = true, retry_on = null, failure_reason = 'payment_returned', updated_at = now()
+    `update billing_charge_ledger set status = 'failed', needs_staff = true, retry_on = null, failure_reason = $3, updated_at = now()
       where membership_id = $1 and period_on = $2::date and status = 'charged'`,
-    [row.membership_id, row.bill_date],
+    [row.membership_id, row.bill_date, why],
   );
   return true;
 }
@@ -98,7 +101,8 @@ export async function reopenReturnedBill(db: Sql, transactionId: string): Promis
  * can have paid several bills. Call it after the money back is saved. Answers how many
  * bills are open again.
  */
-export async function reopenSettledBills(db: Sql, input: { paymentRef: string; kinds: string[]; backCents: number }): Promise<number> {
+export async function reopenSettledBills(db: Sql, input: { paymentRef: string; kinds: string[]; backCents: number; why?: BackReason }): Promise<number> {
+  const why = input.why || 'payment_returned';
   const part = JSON.stringify([{ source: 'ledger', ref: input.paymentRef }]);
   const bills = (await db.query(
     `select id::text as id, membership_id, bill_date::text as bill_date, settled_with from recurring_billing_items
@@ -130,16 +134,16 @@ export async function reopenSettledBills(db: Sql, input: { paymentRef: string; k
     // What another payment covered stays on the bill, so it is not used twice.
     await db.query(
       `update recurring_billing_items
-          set status = 'declined', live_claim = false, needs_staff = true, retry_on = null, reason = 'payment_returned', settled_with = $2::jsonb,
+          set status = 'declined', live_claim = false, needs_staff = true, retry_on = null, reason = $4, settled_with = $2::jsonb,
               amount_cents = $3, fee_cents = 0, total_cents = $3, updated_at = now()
         where id = $1`,
-      [bill.id, JSON.stringify(parts), owed],
+      [bill.id, JSON.stringify(parts), owed, why],
     );
     await db.query(
-      `update billing_charge_ledger set status = 'failed', needs_staff = true, retry_on = null, failure_reason = 'payment_returned',
+      `update billing_charge_ledger set status = 'failed', needs_staff = true, retry_on = null, failure_reason = $4,
               amount_cents = $3, fee_cents = 0, updated_at = now()
         where membership_id = $1 and period_on = $2::date and status = 'settled'`,
-      [bill.membership_id, bill.bill_date, owed],
+      [bill.membership_id, bill.bill_date, owed, why],
     );
     opened += 1;
   }

@@ -138,8 +138,12 @@
 
   function ready(id) { return !root.CrmLivePages || root.CrmLivePages.ready('floor', id); }
 
-  function switcher(esc) {
-    return '<div class="chips" role="tablist" aria-label="Floor">' + VIEWS.filter(function (item) { return ready(item[0]); }).map(function (item) {
+  /** Declined payments need the billing right. The server checks it again. */
+  function allowed(ctx, id) { return (id !== 'dunning' && id !== 'rescue') || !ctx.can || ctx.can('billing'); }
+
+  function switcher(ctx) {
+    var esc = ctx.esc;
+    return '<div class="chips" role="tablist" aria-label="Floor">' + VIEWS.filter(function (item) { return ready(item[0]) && allowed(ctx, item[0]); }).map(function (item) {
       var on = view === item[0];
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" role="tab" data-act="floor-view" data-view="' + item[0] + '" aria-selected="' + (on ? 'true' : 'false') + '">' + esc(item[1]) + '</button>';
     }).join('') + '</div>';
@@ -331,16 +335,16 @@
   }
 
   function page(ctx) {
-    var esc = ctx.esc;
     if (!ready(view)) view = 'door';
-    var body = view === 'roster' ? rosterPage(ctx)
+    var body = !allowed(ctx, view) ? '<h1>Failed payments</h1><div class="note" role="note">Your login cannot use billing. An owner can turn it on in Settings, Staff access.</div>'
+      : view === 'roster' ? rosterPage(ctx)
       : view === 'proshop' ? proshopPage()
       : view === 'refunds' ? refundsPage(ctx)
       : view === 'dunning' ? dunningPage(ctx)
       : view === 'rescue' ? rescuePage(ctx)
       : view === 'cutover' ? cutoverPage(ctx)
       : doorPage(ctx);
-    return switcher(esc) + body;
+    return switcher(ctx) + body;
   }
 
   function readValue(id) {

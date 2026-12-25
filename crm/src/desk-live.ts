@@ -5,6 +5,7 @@
  */
 import { ATTENDANCE_VISITS } from './attendance-days.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { canSeeRevenue } from './desk-vitals.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import { upcomingBill } from './billing-price.ts';
@@ -235,7 +236,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   const asOf = DATE_RE.test(search.get('asOf') || '') ? String(search.get('asOf')) : chicagoToday();
   const scope = schoolScope(actor, search.get('locationId'));
   const window = monthWindow(asOf);
-  const showRevenue = !actor.access || actor.access.revenue === true;
+  const showRevenue = canSeeRevenue(actor);
   const showBilling = !actor.access || actor.access.billing === true;
   const weekStart = asOf;
 

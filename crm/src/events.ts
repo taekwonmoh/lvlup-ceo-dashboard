@@ -4,7 +4,7 @@
  */
 import { quoteBooking, type PromoCode, type Quote, type BuyerKind } from './pricing.ts';
 
-export type EventKind = 'belt_test' | 'clinic' | 'tournament' | 'party' | 'camp' | 'seminar' | 'other';
+export type EventKind = 'belt_test' | 'clinic' | 'tournament' | 'party' | 'camp' | 'seminar' | 'pno' | 'other';
 
 export type LaunchEvent = {
   id: string;

@@ -79,7 +79,7 @@ const QUEUE_CLEARS = new Set<string>(['declined', 'charge_error', 'answered_not_
 
 /** Why the next run would not try this failed bill again if it were asked to. Null when it would. */
 function whyNotQueued(item: { status: string; attempt: number; reason: string | null }, line: PlanLine | undefined): string | null {
-  if (item.reason === 'payment_returned') return REASON_TEXT.payment_returned;
+  if (item.reason === 'payment_returned' || item.reason === 'payment_disputed') return REASON_TEXT[item.reason];
   if (!['declined', 'error'].includes(item.status) || item.attempt >= 9 || !line) return 'Check whether it was already paid or closed.';
   if (line.action === 'charge' || line.reason === 'retry_later') return 'It is already set to be tried again.';
   if (!QUEUE_CLEARS.has(line.reason || '')) return reasonText(line.reason);

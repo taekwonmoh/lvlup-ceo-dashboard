@@ -114,20 +114,18 @@ export function importedInLedgerSql(alias: string): string {
   return `exists (select 1 from manual_payments lp where lp.gateway_trans_id = ${alias}.gateway_txn_ref and lp.entry_type = 'payment')`;
 }
 
-/** SQL: everything GymDesk took for an imported row. A total of 0 is somebody who trains for free. */
-const importedTotalSql = (a: string) =>
+/** SQL: everything a family paid on an imported GymDesk payment, tax and card fee included. $0 on a free one. */
+export const importedTotalSql = (a: string) =>
   `coalesce(${a}.total_cents, ${a}.amount_cents + coalesce(${a}.tax_cents, 0) + coalesce(${a}.fee_cents, 0))`;
 
 /**
- * SQL: the price GymDesk really took for an imported row, before sales tax and the card fee.
- *
- * amount_cents is GymDesk's list price, before any discount, so somebody who trains for free
- * has a full price there and a total of 0. A row with no total has only its amount.
+ * SQL: the price before tax and card fee, as the family paid it. GymDesk's own amount is the
+ * list price before discounts, so it is used only when the row has no total. Somebody who
+ * trains for free has a full price there and a total of 0.
  */
-export function importedPriceSql(alias: string): string {
-  return `(case when ${alias}.total_cents is null then ${alias}.amount_cents
-               else greatest(0, ${alias}.total_cents - coalesce(${alias}.fee_cents, 0) - coalesce(${alias}.tax_cents, 0)) end)`;
-}
+export const importedPriceSql = (a: string) =>
+  `(case when ${a}.total_cents is null then ${a}.amount_cents
+    else greatest(0, ${a}.total_cents - coalesce(${a}.fee_cents, 0) - coalesce(${a}.tax_cents, 0)) end)`;
 
 /** SQL: an imported GymDesk payment that was collected. GymDesk calls one it gave part of back "refunded". */
 export function importedPaidSql(alias: string): string {
@@ -135,10 +133,18 @@ export function importedPaidSql(alias: string): string {
     and ${alias}.refunded_cents > 0 and ${alias}.refunded_cents < ${importedTotalSql(alias)}))`;
 }
 
+/** GymDesk's words for a payment that went through. */
+const WENT_THROUGH = `('paid', 'settled', 'approved', 'captured', 'success', 'succeeded', 'charged')`;
+
+/** SQL: an imported GymDesk payment that may cover a bill: it went through, and GymDesk kept at least part of it. */
+export function importedCoversSql(alias: string): string {
+  return `((lower(${alias}.status) in ${WENT_THROUGH} or ${importedPaidSql(alias)}) and ${importedCentsSql(alias)} > 0)`;
+}
+
 /**
- * SQL: the price GymDesk really took, after what it gave back. A refund comes off the price,
- * tax, and fee in the same proportion, like a refund made here. Every page that adds
- * imported payments up uses this, so they agree with each other.
+ * SQL: the price of an imported GymDesk payment, after discounts and what GymDesk gave back. A refund comes
+ * off the price, tax, and fee in the same proportion, like a refund made here. Every page
+ * that adds imported payments up uses this, so they agree with each other.
  */
 export function importedCentsSql(alias: string, column: 'amount_cents' | 'tax_cents' | 'fee_cents' = 'amount_cents'): string {
   const cents = column === 'amount_cents' ? importedPriceSql(alias) : `${alias}.${column}`;

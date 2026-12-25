@@ -482,6 +482,19 @@ test('a one-off charge uses the school fee and card on file, whatever the browse
   assert.deepEqual([row.amount_cents, row.tax_cents, row.fee_cents, row.kind, row.source], [10000, 0, 300, 'tuition', 'one_off']);
 });
 
+test('a one-off charge waits while an earlier one for the same card and total has no answer', async () => {
+  await pool.query(`update merchant_accounts set pass_through = false where location_id = 'waunakee'`);
+  gateway = 'drop';
+  const lost = await call(lead, 'POST', '/v1/billing/charges', oneOffBody()).catch(err => err);
+  assert.equal(charges.length, 1, JSON.stringify(lost));
+  gateway = 'approve';
+  const asked = await call(lead, 'POST', '/v1/billing/charges', oneOffBody());
+  assert.deepEqual([asked.status, asked.body.error.code, asked.body.charged, charges.length], [409, 'earlier_charge_unclear', false, 1]);
+  assert.equal((await call(lead, 'POST', '/v1/pos/charge', sale({ expectedTotalCents: 10000, lineItems: [{ kind: 'misc', category: 'tuition', description: 'Tuition', amountCents: 10000 }] }))).status, 409, 'the register asks too');
+  const again = await call(lead, 'POST', '/v1/billing/charges', oneOffBody({ checkedInvoice: asked.body.earlierInvoice }));
+  assert.deepEqual([again.body.charged, charges.length], [true, 2]);
+});
+
 test('one-off charges are for an owner or school lead, at their own school, for non-shop charges', async () => {
   assert.equal((await settled(call(desk, 'POST', '/v1/billing/charges', oneOffBody()))).status, 403);
   assert.ok([403, 404].includes((await settled(call(lead, 'POST', '/v1/billing/charges', oneOffBody({ memberId: VERONA_MEMBER, locationId: 'verona' })))).status));
@@ -673,7 +686,8 @@ test('an unclear charge is listed for staff after a few minutes, and settling it
 
 test('a charge that never went through is closed without a payment, and one transaction cannot settle two', async () => {
   gateway = 'drop';
-  for (let i = 0; i < 2; i += 1) await call(desk, 'POST', '/v1/pos/charge', sale());
+  const lost = await call(desk, 'POST', '/v1/pos/charge', sale());
+  await call(desk, 'POST', '/v1/pos/charge', sale({ checkedInvoice: lost.body.invoiceNumber }));
   await pool.query(`update billing_gateway_claims set updated_at = now() - interval '10 minutes'`);
   const [first, second] = (await call(lead, 'GET', '/v1/billing/charges-to-check')).body.charges;
   await call(lead, 'POST', '/v1/billing/charges-to-check/' + first.key, { outcome: 'charged', transactionId: '40050000010' });

@@ -13,7 +13,7 @@ import { priceCharge } from './billing-rules.ts';
 import { findCardPayload } from './card-guard.ts';
 import { assertSchoolNotPaused } from './charge-ledger.ts';
 import { chicagoToday } from './dates.ts';
-import { earlierCharge } from './earlier-charge.ts';
+import { askAboutUnclearTwin, earlierCharge } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
 import { claimKeyOk, type ClaimStore } from './gateway-claim.ts';
 import { followUpCollectResult, type FollowUpDeps } from './payment-followup.ts';
@@ -83,6 +83,10 @@ export async function handleOneOffCharge(input: {
   }
   await assertSchoolNotPaused(db, saved.merchantLocationId);
   assertAgreedTotal(body.expectedTotalCents, priced.totalCents, 'Nothing was charged.');
+  const twin = await askAboutUnclearTwin(db, {
+    key, memberId, paymentProfileId: saved.paymentProfileId, amountCents: priced.totalCents, methodLabel: saved.label, checkedInvoice: body.checkedInvoice,
+  });
+  if (twin) return twin;
   const invoiceNumber = `one${key.replace(/[^A-Za-z0-9]/g, '').slice(-17)}`;
   const lines = spreadTaxAndFee([{ category, description, amountCents }], 0, priced.feeCents);
   const payment: GatewayPayment = {

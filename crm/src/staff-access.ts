@@ -36,7 +36,7 @@ export type AccessPreset = (typeof PRESET_IDS)[number];
 
 export const ACCESS_LABELS: Record<AccessKey, { label: string; note: string }> = {
   revenue: { label: 'Revenue and financials', note: 'Today’s revenue and the finance pages.' },
-  billing: { label: 'Billing and refunds', note: 'Charges, credits, and refunds.' },
+  billing: { label: 'Payments and billing', note: 'Take payments and see billing. Refunds need a manager or the owner.' },
   payroll: { label: 'Payroll and time clock admin', note: 'Timesheets, rates, and the payroll export.' },
   reports: { label: 'Reports', note: 'School reports beyond the front desk.' },
   pos: { label: 'Pro shop and POS', note: 'The register and shop stock.' },

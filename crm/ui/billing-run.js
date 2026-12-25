@@ -211,12 +211,12 @@
       '<div class="profile-actions">' + actions + '</div></div>';
   }
 
-  /** GymDesk took a payment for a month that was charged here. */
+  /** GymDesk took a payment for a month that was already paid here. */
   function twiceHtml(ctx, row) {
     var esc = ctx.esc;
     return '<div class="card"><div class="split"><strong>' + esc(row.memberNames || 'Member not known') + '</strong><strong class="tabular">' + esc(ctx.money(row.gymdeskCents)) + '</strong></div>' +
       '<div class="meta">' + esc([schoolName(ctx, row.locationId), 'due ' + day(row.dueOn)].filter(Boolean).join(' · ')) + '</div>' +
-      '<p>Paid twice. ' + esc(ctx.money(row.chargedCents)) + ' was charged here, and GymDesk took ' + esc(ctx.money(row.gymdeskCents)) + ' on ' + esc(day(row.gymdeskOn)) + '.</p>' +
+      '<p>Paid twice. ' + esc(ctx.money(row.chargedCents)) + ' was ' + (row.paidAtDesk ? 'paid at the desk' : 'charged here') + ', and GymDesk took ' + esc(ctx.money(row.gymdeskCents)) + ' on ' + esc(day(row.gymdeskOn)) + '.</p>' +
       '<p class="meta">Stop GymDesk for this family and give one payment back. The next bill here waits until somebody looks.</p>' +
       (row.memberId ? '<div class="profile-actions">' + btn('open', 'Open profile', ' data-id="' + esc(row.memberId) + '"') + '</div>' : '') + '</div>';
   }
@@ -320,6 +320,7 @@
       html += '<div class="card"><div class="split"><strong>Automatic billing, every school</strong><span class="badge' + (mainOn ? ' ok' : '') + '">' + (mainOn ? 'On' : 'Off') + '</span></div>' +
         '<p class="meta">While this is off, nobody is charged at any school. While it is on, each school below still needs to be on.</p>' +
         (mainOn && !view.chargingOn ? '<p class="note">Card charging is turned off for the whole CRM, so nobody is charged.</p>' : '') +
+        (mainOn || config.finishMemberships ? '' : '<p class="note">Turn on "End holds and cancellations on their day" below first.</p>') +
         (mainOn ? btn('br-off', 'Turn off now', ' data-id=""') : btn('br-ask', 'Turn on', ' data-kind="start" data-id=""')) + '</div>' +
         '<div class="card br-form"><label>Try a declined card again after this many days<input id="br-retry" inputmode="numeric" autocomplete="off" value="' + esc(typed('br-retry', config.retryDays.join(', '))) + '"></label>' +
         '<label>Ask first when a bill is more than this many days late<input id="br-late" inputmode="numeric" autocomplete="off" value="' + esc(typed('br-late', String(config.maxDaysLate))) + '"></label>' +
@@ -348,7 +349,7 @@
     var cell = load(ctx, 'config', 'config');
     if (cell.state !== 'ready') return html + waiting(ctx, cell, 'config');
     var view = cell.body;
-    return html + '<div class="br-page">' + statusHtml(ctx, view) + attentionHtml(ctx, view) + previewHtml(ctx, view) +
+    return html + '<div class="br-page">' + statusHtml(ctx, view) + WEBSITE_CANCELS + attentionHtml(ctx, view) + previewHtml(ctx, view) +
       fold(ctx, 'preflight', 'Records to fix', function () { return preflightHtml(ctx); }) +
       fold(ctx, 'runs', 'Past runs', function () { return runsHtml(ctx); }) +
       fold(ctx, 'settings', view.canAct ? 'Turn billing on or off' : 'Billing settings', function () { return settingsHtml(ctx, view); }) + '</div>';
@@ -366,6 +367,8 @@
     return '<label>' + label + '<input id="br-note" maxlength="300" autocomplete="off" value="' + ctx.esc(typed('br-note', '')) + '"></label>';
   }
 
+  var WEBSITE_CANCELS = '<p class="note">Website cancellation requests are on the classic dashboard. Enter them here or the family is still charged.</p>';
+
   function startHtml(ctx) {
     var esc = ctx.esc;
     var first = ask.first;
@@ -378,7 +381,7 @@
           (row.problemText ? '<p class="note">' + esc(row.problemText) + '</p>' : '') +
           (row.gymdeskOld ? '<p class="note">GymDesk payments up to the start date are not loaded yet. Nobody here is charged until they are.</p>' : '') + '</div>';
       }).join('') +
-      '<p><strong>The first run would charge ' + count(first.chargeCount, 'payment') + ', ' + esc(ctx.money(first.totalCents)) + ' in all.</strong> After that it runs every morning. Turn off automatic payments for these families in GymDesk first, or they pay twice.</p>' +
+      WEBSITE_CANCELS + '<p><strong>The first run would charge ' + count(first.chargeCount, 'payment') + ', ' + esc(ctx.money(first.totalCents)) + ' in all.</strong> After that it runs every morning. Turn off automatic payments for these families in GymDesk first, or they pay twice.</p>' +
       (first.lines.length ? '<div class="br-scroll">' + families(first.lines).map(function (group) { return familyHtml(ctx, group); }).join('') + '</div>' : '') +
       // For the main switch, a school with a problem is left out and the rest can start.
       (problems.length && ask.id ? '' : '<label>Type the total to turn it on<input id="br-total" inputmode="decimal" autocomplete="off" placeholder="' + esc((first.totalCents / 100).toFixed(2)) + '" value="' + esc(typed('br-total', '')) + '"></label>');

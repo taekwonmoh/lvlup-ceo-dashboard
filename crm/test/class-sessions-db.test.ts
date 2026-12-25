@@ -269,6 +269,10 @@ test('families are told only when staff ask, once each', async () => {
   assert.match(sent[0], /Kids on .* at 5:00 PM is canceled/);
   await api('POST', `/v1/schedule/sessions/${id}/notify`, {}, DESK, on);
   assert.equal(sent.length, 1);
+  const back = await api('POST', `/v1/schedule/sessions/${id}/restore`);
+  assert.deepEqual(back.json.told, [{ memberId: ANA, name: 'Ana Test' }], 'staff are told who still thinks it is off');
+  await api('POST', `/v1/schedule/sessions/${id}/cancel`, { reason: 'Weather' });
+  assert.deepEqual((await api('POST', `/v1/schedule/sessions/${id}/restore`)).json.told, [], 'nobody was told the second time');
 });
 
 test('canceling one seat gives the credit back, moves the waitlist up, and is refused after check-in or from another school', async () => {

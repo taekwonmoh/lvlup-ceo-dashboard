@@ -188,6 +188,7 @@
 
   /** Read again each time the profile is. A login without billing access gets no credits section. */
   function load(ctx, memberId) {
+    if (ctx.mayBill === false) { credits[memberId] = { state: 'hidden', body: null, message: '' }; return Promise.resolve(); }
     var before = credits[memberId];
     var mine = credits[memberId] = { state: 'loading', body: before ? before.body : null, message: '' };
     return ctx.api('/v1/tuition-credits?memberId=' + encodeURIComponent(memberId)).then(function (res) {

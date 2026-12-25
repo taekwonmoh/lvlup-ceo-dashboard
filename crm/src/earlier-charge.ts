@@ -96,6 +96,43 @@ export async function assertNoCardCharge(db: Queryable, saleKey: string): Promis
   throw new CrmError(409, 'charge_unconfirmed', `The card may have been charged for this sale. Look for ${claim.invoice_number} in Authorize.net. If it is not there, start a new sale. No cash or check was recorded.`);
 }
 
+/**
+ * An earlier charge of the same total, to the same card, for the same member, that
+ * nobody has an answer for yet. After a reload the page starts a new sale number, so the
+ * number alone cannot catch it. Staff who checked send the earlier invoice number back.
+ */
+async function unclearTwin(db: Queryable, input: { key: string; memberId: string; paymentProfileId: string; amountCents: number }): Promise<string | null> {
+  const row = (await db.query(
+    `select c.invoice_number from billing_gateway_claims c
+      where c.kind = 'charge' and c.idempotency_key <> $1
+        and c.detail->>'memberId' = $2 and c.detail->>'paymentProfileId' = $3 and c.amount_cents = $4
+        and (c.status = 'pending' or c.staff_reason = 'unconfirmed')
+        and c.created_at > now() - interval '2 days'
+        and not exists (select 1 from manual_payments p where p.claim_key = c.idempotency_key and p.entry_type = 'payment')
+      order by c.created_at desc limit 1`,
+    [input.key, input.memberId, input.paymentProfileId, input.amountCents],
+  )).rows[0];
+  return row ? String(row.invoice_number || '') : null;
+}
+
+/** The answer when such a charge is waiting and nobody has said they looked it up. Null: go on. */
+export async function askAboutUnclearTwin(db: Queryable, input: {
+  key: string; memberId: string; paymentProfileId: string; amountCents: number; methodLabel: string; checkedInvoice: unknown;
+}): Promise<{ status: number; body: Record<string, unknown> } | null> {
+  const twin = await unclearTwin(db, input);
+  if (twin === null || String(input.checkedInvoice ?? '') === twin) return null;
+  return {
+    status: 409,
+    body: {
+      error: {
+        code: 'earlier_charge_unclear',
+        message: `An earlier charge of ${dollars(input.amountCents)} to ${input.methodLabel} has no answer yet, so it may have gone through. Ask the owner or a school lead to look for ${twin} in Authorize.net. Nothing was charged this time.`,
+      },
+      enabled: true, charged: false, earlierInvoice: twin,
+    },
+  };
+}
+
 export async function earlierCharge(input: {
   db: Queryable;
   store: ClaimStore | undefined;

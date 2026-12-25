@@ -26,15 +26,17 @@
 
   function blank(schoolId) {
     return {
-      kind: 'member', schoolId: schoolId, plans: null, canSeeOld: false, oldPlans: null, quote: null, plansFailed: false, requests: [], requestId: '', leadId: '', leadName: '', leadQuery: '', hits: null,
-      guardian: { firstName: '', lastName: '', email: '', phone: '' }, existing: '', students: [{}], firstPaymentOn: ctx.today, trialOn: ctx.today, discountPercent: '',
+      kind: 'member', schoolId: schoolId, plans: null, canSeeOld: false, oldPlans: null, quote: null, plansFailed: false, requests: [], requestId: '', leadId: '', leadName: '', leadQuery: '', hits: null, age: '',
+      guardian: { firstName: '', lastName: '', email: '', phone: '' }, existing: '', students: [{}], firstPaymentOn: ctx.today, trialOn: '', discountPercent: '',
       busy: false, error: '', done: null, note: '',
     };
   }
 
-  function open(context, schoolId, leadId) {
+  /** With `leadId` it opens filled in for that lead. `kind` 'trial' opens on the lead form. The trial date always starts blank, because a lead may not want a trial yet. */
+  function open(context, schoolId, leadId, kind) {
     ctx = context;
     at = blank(schoolId && schoolId !== 'all' ? schoolId : ctx.schools[0].id);
+    if (kind === 'trial') at.kind = 'trial';
     var host = document.getElementById('enroll-desk-root');
     if (!host) { host = document.createElement('div'); host.id = 'enroll-desk-root'; document.body.appendChild(host); }
     host.oninput = onInput;
@@ -193,11 +195,24 @@
     return (at.error ? '<p class="en-need" role="alert">' + esc(at.error) + '</p>' + (at.existing ? '<div class="en-actions">' + button('open-existing', 'Open their profile', 'ghost') + '</div>' : '') : '') + (at.note ? '<p class="en-text-note" role="status">' + esc(at.note) + '</p>' : '');
   }
   function trialHtml() {
-    return leadHtml() + field('Trial class date', 'trialOn', at.trialOn, ' type="date" min="' + ctx.today + '"') + errorHtml() +
-      '<div class="en-actions">' + button('trial', at.busy ? 'Saving…' : 'Book the trial', 'primary') + '</div>';
+    if (at.leadId) {
+      return leadHtml() + field('Trial class date', 'trialOn', at.trialOn, ' type="date" min="' + ctx.today + '"') + errorHtml() +
+        '<div class="en-actions">' + button('trial', at.busy ? 'Saving…' : 'Book the trial', 'primary') + '</div>';
+    }
+    var g = at.guardian;
+    var s = at.students[0];
+    return leadHtml() + '<div class="en-label">Or add somebody new</div>' +
+      field('Student’s first name', 's0.firstName', s.firstName, ' autocomplete="off"') + field('Student’s last name', 's0.lastName', s.lastName, ' autocomplete="off"') +
+      field('Age <em>(optional)</em>', 'age', at.age, ' inputmode="numeric" maxlength="2"') +
+      field('Parent’s first name', 'g.firstName', g.firstName, ' autocomplete="off"') + field('Parent’s last name', 'g.lastName', g.lastName, ' autocomplete="off"') +
+      field('Phone', 'g.phone', g.phone, ' type="tel"') + field('Email', 'g.email', g.email, ' type="email"') +
+      field('Trial class date <em>(leave blank if they have not picked one)</em>', 'trialOn', at.trialOn, ' type="date" min="' + ctx.today + '"') +
+      '<p class="en-note">Nothing is sent to the family.</p>' + errorHtml() +
+      '<div class="en-actions">' + button('new-lead', at.busy ? 'Saving…' : 'Save the lead', 'primary') + '</div>';
   }
   function doneHtml() {
     var d = at.done;
+    if (d.lead && !d.trialOn) return '<div class="en-done"><div class="en-done-mark">✓</div><div><strong>' + esc(d.name) + ' is in Leads.</strong></div></div>' + '<div class="en-actions">' + button('close', 'Done', 'primary') + button('again', 'Add another', 'ghost') + '</div>';
     if (d.trialOn) return '<div class="en-done"><div class="en-done-mark">✓</div><div><strong>' + esc(d.name) + ' has a trial on ' + esc(day(d.trialOn)) + '.</strong></div></div>' + '<div class="en-actions">' + button('close', 'Done', 'primary') + '</div>';
     return '<div class="en-done"><div class="en-done-mark">✓</div><div>' + d.members.map(function (m) {
       return '<strong>' + esc(m.name) + ' is enrolled.</strong><span class="en-note">' + esc(m.planName + ', ' + money(m.amountCents) + (m.pays ? ' ' + m.pays : '')) + '</span>';
@@ -217,9 +232,9 @@
     if (!host || !at) return;
     var old = host.querySelector('.en-scroll');
     var top = old ? old.scrollTop : 0;
-    host.innerHTML = '<div class="en-overlay"><div class="en-sheet" role="dialog" aria-label="Enroll a student"><div class="en-head"><div><h2>Enroll a student</h2></div>' +
+    host.innerHTML = '<div class="en-overlay"><div class="en-sheet" role="dialog" aria-label="' + (at.kind === 'trial' ? 'Add a lead or trial' : 'Enroll a student') + '"><div class="en-head"><div><h2>' + (at.kind === 'trial' ? 'Add a lead or trial' : 'Enroll a student') + '</h2></div>' +
       '<button type="button" class="en-x" data-enl-act="close" aria-label="Close">×</button></div><div class="en-scroll enl">' + (at.done ? doneHtml() :
-      '<div class="en-chips">' + [['member', 'New member'], ['trial', 'Free trial class']].map(function (k) {
+      '<div class="en-chips">' + [['member', 'New member'], ['trial', 'Lead or free trial']].map(function (k) {
         return '<button type="button" class="en-chip' + (at.kind === k[0] ? ' on' : '') + '" data-enl-act="kind" data-id="' + k[0] + '">' + k[1] + '</button>';
       }).join('') + '</div>' +
       '<label class="en-field"><span>School</span><select data-enl="schoolId">' + ctx.schools.map(function (s) { return '<option value="' + esc(s.id) + '"' + (s.id === at.schoolId ? ' selected' : '') + '>' + esc(s.name) + '</option>'; }).join('') + '</select></label>' +
@@ -356,10 +371,22 @@
     }
     if (act === 'text-link') { textLink(); return; }
     if (act === 'trial') {
-      if (!at.leadId) { at.error = 'Find the lead first. New families can be added under Leads.'; render(); return; }
+      if (!at.leadId) return;
+      if (!at.trialOn) { at.error = 'Pick the trial date.'; render(); return; }
       send('/v1/enroll/from-lead', { method: 'POST', body: { leadId: at.leadId, path: 'trial', trialOn: at.trialOn } }, 'The trial was not saved. Try again.', function (body) {
         at.done = { trialOn: body.trialOn, name: at.leadName };
+        if (ctx.leadSaved) ctx.leadSaved();
       }, 'No answer came back, so the trial may have been saved. Look the lead up before you try again.');
+      return;
+    }
+    if (act === 'new-lead') {
+      send('/v1/enroll/new-lead', { method: 'POST', body: {
+        locationId: at.schoolId, guardian: at.guardian, student: { firstName: at.students[0].firstName, lastName: at.students[0].lastName }, age: at.age, trialOn: at.trialOn,
+      } }, 'The lead was not saved. Try again.', function (body) {
+        if (body.persisted !== true) { at.error = 'The lead was not saved. Try again.'; return; }
+        at.done = { lead: true, trialOn: body.trialOn, name: body.name };
+        if (ctx.leadSaved) ctx.leadSaved();
+      }, 'No answer came back, so the lead may have been saved. Look the lead up before you try again.');
       return;
     }
     if (act === 'enroll') {
@@ -386,7 +413,7 @@
       });
       return;
     }
-    if (act === 'again') { at = blank(at.schoolId); loadSchool(); return; }
+    if (act === 'again') { var kind = at.kind; at = blank(at.schoolId); at.kind = kind; loadSchool(); return; }
     if (act === 'profile') { var memberId = at.done.members[0].memberId; close(); ctx.openProfile(memberId); }
   }
 

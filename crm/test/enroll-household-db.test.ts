@@ -256,3 +256,15 @@ test('one student can train at LVLUP and Go Ninja in the same family', async () 
   assert.equal(elsewhere.status, 409);
   assert.match(elsewhere.json.error.message, /already has a membership at Waunakee/);
 });
+
+test('the desk can add a lead without a login, a plan, or a charge, and not twice', async () => {
+  const body = { locationId: 'waunakee', student: { firstName: 'Remy', lastName: 'Holt' }, guardian: { firstName: 'Kai', lastName: 'Holt', phone: '(555) 555-0177' } };
+  const made = await api('POST', '/v1/enroll/new-lead', body);
+  assert.equal(made.status, 201, JSON.stringify(made.json));
+  assert.equal(await count(`leads where child_name = 'Remy Holt' and pipeline_status = 'new'`), 1);
+  assert.equal(await count(`members where first_name = 'Remy'`), 0);
+  assert.equal((await api('POST', '/v1/enroll/new-lead', body)).status, 409);
+  assert.equal((await api('POST', '/v1/enroll/new-lead', { ...body, student: { firstName: 'Ola' }, guardian: { firstName: 'Kai' } })).status, 400);
+  assert.equal((await api('POST', '/v1/enroll/new-lead', body, { schools: ['verona'] })).status, 404);
+  assert.equal((await api('POST', '/v1/enroll/new-lead', body, { anon: true })).status, 401);
+});

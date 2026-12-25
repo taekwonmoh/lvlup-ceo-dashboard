@@ -2,6 +2,7 @@
  * Staff and family routes for prepaid rollover, tuition credits, and referrals.
  * Draft invoices are stored. No charge is submitted and no message is sent.
  */
+import { REVIEW_URL } from './review-link.ts';
 import { randomBytes } from 'node:crypto';
 import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
@@ -306,7 +307,7 @@ async function enrollThanks(client: Db, input: {
     return { enrollmentId: already.rows[0].thanks_enrollment_id as string, sent: false, dryRun: true };
   }
   const settingsRow = await client.query(
-    `select s.location_id, s.review_url, s.programs, s.toggles, l.brand::text as brand, l.name
+    `select s.location_id, ${REVIEW_URL}, s.programs, s.toggles, l.brand::text as brand, l.name
      from location_automation_settings s
      join locations l on l.id = s.location_id
      where s.location_id = $1`,

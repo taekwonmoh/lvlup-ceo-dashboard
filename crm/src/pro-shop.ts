@@ -903,9 +903,22 @@ function presentCatalogItem(row: Record<string, unknown>) {
   };
 }
 
+/** The five sample items every new database starts with, as migration 014 wrote them. */
+const SAMPLE_ITEMS: Record<string, [name: string, priceCents: number]> = {
+  'uniform-dobok': ['Uniform (Dobok)', 5500], 'sparring-kit': ['Sparring Gear Kit', 8900], 'bo-staff': ['Bo Staff', 3500],
+  'lvlup-hoodie': ['LVLUP Hoodie', 4500], 'goninja-grip-socks': ['Go Ninja Grip Socks', 1200],
+};
+
+/** Still an untouched sample. One with a GymDesk id, a new name, or a new price is a real item somebody made from it. */
+function isSampleItem(row: Record<string, unknown>): boolean {
+  const sample = SAMPLE_ITEMS[String(row.sku)];
+  return !!sample && !row.gymdesk_product_id && row.name === sample[0] && Number(row.price_cents) === sample[1];
+}
+
 function presentInventoryItem(row: Record<string, unknown>) {
   return {
     ...presentCatalogItem(row),
+    sample: isSampleItem(row),
     active: row.active,
     stockQty: (row.stock_qty as number | null) ?? null,
     lowStockAt: row.low_stock_at ?? 5,
@@ -990,6 +1003,7 @@ async function readCatalog(pool: SqlPool) {
   const byCat = new Map<string, ReturnType<typeof presentCatalogItem>[]>();
   for (const row of rows.rows) {
     if (isStaffOnlyCatalogItem(row.name, row.category)) continue;
+    if (isSampleItem(row)) continue;
     const item = presentCatalogItem(row);
     const bucket = String(item.category || STOREFRONT_FALLBACK);
     if (!byCat.has(bucket)) byCat.set(bucket, []);

@@ -18,7 +18,7 @@
  * approved sale is saved to the payments ledger. Staff/admin only. No card number is
  * accepted.
  */
-import { earlierCharge } from './earlier-charge.ts';
+import { askAboutUnclearTwin, earlierCharge } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -283,6 +283,10 @@ export async function handlePosCharge(input: {
   const sale = await priceSale(input.db, { lines: draft.lines, locationId: draft.locationId, promoCode: body.promoCode, on });
   const { taxCents, taxRateMilli, totalCents } = sale;
   assertAgreedTotal(body.expectedTotalCents, totalCents, 'Nothing was charged.');
+  const twin = await askAboutUnclearTwin(input.db, {
+    key, memberId: draft.memberId, paymentProfileId: saved.paymentProfileId, amountCents: totalCents, methodLabel: saved.label, checkedInvoice: body.checkedInvoice,
+  });
+  if (twin) return twin;
   // The register absorbs the processing cost. Only sales tax is added to the price.
   const fee = { ...DEFAULT_PROCESSING_FEE, passThrough: false };
   // Unique per sale, so a second sale of the same item is not refused as a duplicate.

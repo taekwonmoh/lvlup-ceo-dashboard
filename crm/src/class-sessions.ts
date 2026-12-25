@@ -121,7 +121,13 @@ export async function cancelLockedSession(db: Sql, actor: Actor, sessionId: stri
  * Puts a canceled class back with the people who were booked. A returned class credit is
  * used again; someone whose month has none left stays off, and is named so staff can act.
  */
-export async function restoreLockedSession(db: Sql, actor: Actor, sessionId: string, locationId: string): Promise<{ rebooked: number; notRebooked: string[] }> {
+export async function restoreLockedSession(db: Sql, actor: Actor, sessionId: string, locationId: string): Promise<{ rebooked: number; notRebooked: string[]; told: { memberId: string; name: string }[] }> {
+  // Staff may have told these families it was off. Only this cancellation counts, not an older one.
+  const toldThem = Boolean((await db.query(
+    `select 1 from audit_log a join class_sessions s on s.id = a.entity_id
+      where a.entity_type = 'class_session' and a.action = 'class_families_told' and a.entity_id = $1 and a.at >= s.cancelled_at limit 1`,
+    [sessionId],
+  )).rowCount);
   await db.query(
     `update class_sessions
         set status = 'scheduled', cancelled_at = null, cancelled_by = null, cancel_reason = null,
@@ -130,7 +136,7 @@ export async function restoreLockedSession(db: Sql, actor: Actor, sessionId: str
     [sessionId],
   );
   const seats = await db.query(
-    `select b.id, b.cancelled_with_class, b.credit_ledger_id, b.credit_returned_at,
+    `select b.id, b.member_id, b.cancelled_with_class, b.credit_ledger_id, b.credit_returned_at,
             coalesce(m.first_name || ' ' || m.last_name, l.child_name, 'A student') as who
        from bookings b left join members m on m.id = b.member_id left join leads l on l.id = b.lead_id
       where b.session_id = $1 and b.status = 'cancelled' and b.cancelled_with_class is not null
@@ -155,7 +161,8 @@ export async function restoreLockedSession(db: Sql, actor: Actor, sessionId: str
     rebooked += 1;
   }
   await note(db, actor, 'class_restored', sessionId, locationId);
-  return { rebooked, notRebooked };
+  const told = toldThem ? seats.rows.filter(seat => seat.member_id).map(seat => ({ memberId: String(seat.member_id), name: String(seat.who) })) : [];
+  return { rebooked, notRebooked, told };
 }
 
 async function cancelSession(pool: SqlPool, actor: Actor | null, id: string, body: Row) {
@@ -173,7 +180,7 @@ async function cancelSession(pool: SqlPool, actor: Actor | null, id: string, bod
 async function restoreSession(pool: SqlPool, actor: Actor | null, id: string) {
   return withTx(pool, async db => {
     const session = await lockSession(db, actor, id);
-    if (session.status === 'scheduled') return { status: 200, body: { persisted: true, id, status: 'scheduled', rebooked: 0, notRebooked: [] } };
+    if (session.status === 'scheduled') return { status: 200, body: { persisted: true, id, status: 'scheduled', rebooked: 0, notRebooked: [], told: [] } };
     if (new Date(session.ends_at) <= new Date()) throw new CrmError(409, 'class_over', 'That class time has passed.');
     const back = await restoreLockedSession(db, actor!, id, String(session.location_id));
     return { status: 200, body: { persisted: true, id, status: 'scheduled', ...back } };
@@ -263,13 +270,15 @@ async function openDay(pool: SqlPool, actor: Actor | null, body: Row) {
     );
     let rebooked = 0;
     const notRebooked: string[] = [];
+    const told = new Map<string, { memberId: string; name: string }>();
     for (const row of sessions.rows) {
       const back = await restoreLockedSession(db, actor!, String(row.id), locationId);
       rebooked += back.rebooked;
       notRebooked.push(...back.notRebooked);
+      for (const person of back.told) told.set(person.memberId, person);
     }
     await db.query(`delete from class_closures where id = any($1::uuid[])`, [ids]);
-    return { status: 200, body: { persisted: true, closed: false, on, locationId, restored: sessions.rowCount || 0, rebooked, notRebooked } };
+    return { status: 200, body: { persisted: true, closed: false, on, locationId, restored: sessions.rowCount || 0, rebooked, notRebooked, told: [...told.values()] } };
   });
 }
 
@@ -360,6 +369,7 @@ async function notifySession(pool: SqlPool, actor: Actor | null, id: string, env
     if (reached) families += 1;
     else notReached += 1;
   }
+  if (families) await note(pool, actor!, 'class_families_told', id, String(session.location_id));
   return { status: 200, body: { reached: families, notReached } };
 }
 

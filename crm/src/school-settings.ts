@@ -32,6 +32,7 @@ import { eventPaymentsOn, saveEventPayments } from './event-orders.ts';
 import { inGroups, TUITION_INTERVALS } from './plan-offers.ts';
 import { loadMerchantFee } from './pos-method.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
+import { reviewLinkInForce, saveReviewLink } from './review-link.ts';
 import { receiptEmailsOn, saveReceiptEmails } from './sale-receipt.ts';
 import { noticePolicyFromEnv, type HoldCancelEnv } from './scheduled-cancel.ts';
 import {
@@ -79,6 +80,17 @@ const whole = (label: string, min: number, max: number): Check => value =>
     ? value
     : bad(`${label} must be a whole number from ${min} to ${max}.`);
 
+/** Saved in thousandths or hundredths of a percent, typed and answered as a percent. */
+const percent = (label: string, most: number, perPercent: number): Check => value =>
+  Number.isInteger(value) && (value as number) >= 0 && (value as number) <= most
+    ? value
+    : bad(`${label} can be 0% to ${most / perPercent}%.`);
+
+const cents = (label: string, most: number): Check => value =>
+  Number.isInteger(value) && (value as number) >= 0 && (value as number) <= most
+    ? value
+    : bad(`${label} can be $0.00 to $${(most / 100).toFixed(2)}.`);
+
 const orNone = (check: Check): Check => value => value === null ? null : check(value);
 
 const text = (label: string, max: number): Check => value => {
@@ -91,7 +103,7 @@ const reviewLink: Check = value => {
   if (value === null || value === '') return null;
   let url: URL;
   try { url = new URL(String(value).trim()); } catch { return bad('That review link is not a web address.'); }
-  return url.protocol === 'https:' && url.href.length <= 500 ? url.href : bad('Use a review link that starts with https.');
+  return url.protocol === 'https:' && url.href.length <= 300 && !/(tel|sms):/i.test(url.href) ? url.href : bad('Use a review link that starts with https and is under 300 letters long.');
 };
 
 const CHECKS: Record<SettingsSection, Record<string, Check>> = {
@@ -110,12 +122,12 @@ const CHECKS: Record<SettingsSection, Record<string, Check>> = {
     familiesSeeWhoBooked: flag('Who is booked'),
   },
   payments: {
-    shopTaxMilli: whole('Sales tax', 0, 20_000),
+    shopTaxMilli: percent('Sales tax', 20_000, 1000),
     passFee: flag('Pass on the fee'),
-    cardBps: whole('Card fee percent', 0, FEE_LIMITS.cardBps),
-    cardFixedCents: whole('Card fee cents', 0, FEE_LIMITS.cardFixedCents),
-    bankBps: whole('Bank fee percent', 0, FEE_LIMITS.bankBps),
-    bankFixedCents: whole('Bank fee cents', 0, FEE_LIMITS.bankFixedCents),
+    cardBps: percent('The card fee', FEE_LIMITS.cardBps, 100),
+    cardFixedCents: cents('The fixed part of the card fee', FEE_LIMITS.cardFixedCents),
+    bankBps: percent('The bank fee', FEE_LIMITS.bankBps, 100),
+    bankFixedCents: cents('The fixed part of the bank fee', FEE_LIMITS.bankFixedCents),
     receipts: flag('Receipts'),
     eventPayments: flag('Take payment online for events'),
   },
@@ -207,8 +219,7 @@ async function inForce(db: Sql, env: Env, locationId: string, section: SettingsS
       saved: true,
     };
   }
-  const link = await db.query(`select url from review_links where location_id = $1`, [locationId]);
-  return { values: { reviewLink: link.rows[0]?.url ?? null }, saved: true };
+  return { values: { reviewLink: await reviewLinkInForce(db, locationId) }, saved: true };
 }
 
 function versionOf(value: unknown): string {
@@ -271,15 +282,7 @@ async function store(db: Sql, locationId: string, section: SettingsSection, next
     return;
   }
 
-  if (next.reviewLink) {
-    await db.query(
-      `insert into review_links (location_id, url, updated_by, updated_at) values ($1, $2, $3, now())
-       on conflict (location_id) do update set url = excluded.url, updated_by = excluded.updated_by, updated_at = now()`,
-      [locationId, next.reviewLink, by],
-    );
-  } else {
-    await db.query(`delete from review_links where location_id = $1`, [locationId]);
-  }
+  await saveReviewLink(db, locationId, next.reviewLink as string | null, by);
 }
 
 /** The register and shop read this row. The other category switches are left as they are. */
