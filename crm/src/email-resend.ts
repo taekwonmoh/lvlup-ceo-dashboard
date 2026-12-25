@@ -24,7 +24,12 @@ export type ResendDeps = {
   apiKey: string;
   /** Injected in tests. Defaults to the global fetch. */
   fetch?: typeof fetch;
+  /** Set in tests. */
+  timeoutMs?: number;
 };
+
+/** A mail service that does not answer never holds up a sale or the billing run longer than this. */
+const TIMEOUT_MS = 10_000;
 
 type ResendOkResponse = { id?: string };
 type ResendErrorResponse = { name?: string; message?: string; statusCode?: number };
@@ -42,7 +47,7 @@ function safeParse(text: string): Record<string, unknown> | null {
  * Send one email through Resend.
  *
  * Returns `{ providerMessageId }` on success. Throws a `CrmError` when the key is
- * missing, the provider is unreachable, the HTTP status is non-2xx, or the body
+ * missing, the provider is unreachable or does not answer in time, the HTTP status is non-2xx, or the body
  * carries no id. The error never contains the API key or the recipient address.
  */
 export async function sendViaResend(msg: EmailMessage, deps: ResendDeps): Promise<{ providerMessageId: string }> {
@@ -71,24 +76,36 @@ export async function sendViaResend(msg: EmailMessage, deps: ResendDeps): Promis
   if (msg.headers && Object.keys(msg.headers).length) body.headers = msg.headers;
 
   let res: Response;
+  let text: string;
+  const stop = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Its own clock, so a call that does not listen to the signal ends too. The email may have gone out.
+  const tooLong = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => { reject(new Error('timeout')); stop.abort(); }, deps.timeoutMs ?? TIMEOUT_MS);
+  });
   try {
-    res = await doFetch(RESEND_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${apiKey}`,
-        ...(msg.idempotencyKey ? { 'idempotency-key': msg.idempotencyKey } : {}),
-      },
-      body: JSON.stringify(body),
-    });
+    const call = (async () => {
+      const answer = await doFetch(RESEND_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${apiKey}`,
+          ...(msg.idempotencyKey ? { 'idempotency-key': msg.idempotencyKey } : {}),
+        },
+        body: JSON.stringify(body),
+        signal: stop.signal,
+      });
+      return { answer, body: await answer.text() };
+    })();
+    ({ answer: res, body: text } = await Promise.race([call, tooLong]));
   } catch (err) {
     // The cause is a transport message (e.g. DNS/TLS), not a recipient or key.
     throw new CrmError(502, 'email_provider_unreachable', 'Could not reach the email provider.', {
       cause: err instanceof Error ? err.message : String(err),
     });
+  } finally {
+    clearTimeout(timer);
   }
-
-  const text = await res.text();
 
   if (!res.ok) {
     const parsed = (safeParse(text) || {}) as ResendErrorResponse;

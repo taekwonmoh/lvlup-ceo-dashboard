@@ -328,7 +328,11 @@ export type PlanLine = {
   /** A declined bill whose family has saved another payment method since. */
   newMethod: boolean;
   /** The CRM would charge this bill now, and no saved method works. The card that has expired, or null for no saved method at all. Never for a family that pays in person. addsFee: the school adds a card fee, and totalCents is without it. */
-  needsCard?: { expired: { type: string; brand: string | null; last4: string | null } | null; addsFee: boolean };
+  needsCard?: {
+    expired: { type: string; brand: string | null; last4: string | null } | null; addsFee: boolean;
+    /** The last day a new card can be saved and still be charged by itself, the morning after. Null when a new card would not be. */
+    addBy: string | null;
+  };
   /** Skipped for a hold: its last day, when it has one. */
   until: string | null;
   invoiceNumber: string;
@@ -845,14 +849,16 @@ export async function methodStillChosen(db: Queryable, line: Pick<PlanLine, 'fam
   return chosen ? chosen.id === line.method.profileId : here.some(profile => profile.id === line.method!.profileId);
 }
 
-function pickMethod(profiles: SavedProfile[], row: ScheduleRow, on: string): { method: PlanMethod | null; reason: 'no_saved_method' | 'card_expired'; expired?: SavedProfile } {
+function pickMethod(profiles: SavedProfile[], row: ScheduleRow, on: string): { method: PlanMethod | null; reason: 'no_saved_method' | 'card_expired'; expired?: SavedProfile; takesNew?: boolean } {
   const here = profiles.filter(profile => profile.locationId === row.merchantId);
   const picked = pickPaymentWithFallback(here, { merchantLocationId: row.merchantId, autopayMethod: autopayOf(row), on });
   const profile = picked.profile;
   if (!profile || !profile.customerProfileId) {
     // The one that would have been charged, or the newest.
     const old = here.filter(row => row.methodType !== 'bank' && cardIsExpired(row.expMonth, row.expYear, on));
-    return { method: null, reason: here.length ? 'card_expired' : 'no_saved_method', expired: old.find(row => row === chosenDefault(here)) || old[0] };
+    const chosen = old.find(row => row === chosenDefault(here));
+    // The same rule as defaultForNew: only then is a new card the one to charge without anybody choosing it.
+    return { method: null, reason: here.length ? 'card_expired' : 'no_saved_method', expired: chosen || old[0], takesNew: !!chosen || old.length === here.length };
   }
   const type: PayMethod = picked.method === 'bank' ? 'bank' : 'card';
   return {
@@ -1246,9 +1252,14 @@ export async function planBillingRun(db: Queryable, input: {
       line.totalCents = line.tuitionCents + line.feeCents;
     }
     const cash = paysInPerson(row);
-    const askForCard = () => {
+    const askForCard = (lastRun: string | null) => {
       if (cash || line.deskOnly || !(line.tuitionCents > 0)) return;
-      line.needsCard = { expired: picked.expired ? { type: 'card', brand: picked.expired.brand, last4: picked.expired.last4 } : null, addsFee: !!fee && feeCentsFor(line.tuitionCents, 'card', fee) > 0 };
+      const addBy = lastRun && picked.takesNew ? addDays(lastRun, -1) : null;
+      line.needsCard = {
+        expired: picked.expired ? { type: 'card', brand: picked.expired.brand, last4: picked.expired.last4 } : null,
+        addsFee: !!fee && feeCentsFor(line.tuitionCents, 'card', fee) > 0,
+        addBy: addBy && addBy >= on ? addBy : null,
+      };
     };
     const decide = (reason: PlanReason, move = false) => { line.action = 'decide'; line.reason = reason; if (!move) line.moveTo = null; };
     if (item) {
@@ -1267,7 +1278,8 @@ export async function planBillingRun(db: Queryable, input: {
       else if (item.needsStaff || !item.retryOn) decide(item.status === 'error' ? 'charge_error' : item.reason === 'answered_not_charged' ? 'answered_not_charged' : 'declined');
       else if (item.retryOn <= on && daysApart(item.retryOn, on) > config.maxDaysLate) decide('late');
       else if (item.retryOn > on && (!line.newMethod || trying.has(row.membershipId))) { line.action = 'skip'; line.reason = 'retry_later'; }
-      else if (!picked.method) { decide(picked.reason); askForCard(); }
+      // It leaves the daily run now, so a new card is only charged when a person does it.
+      else if (!picked.method) { decide(picked.reason); askForCard(null); }
       else { line.action = 'charge'; line.reason = null; trying.add(row.membershipId); }
       continue;
     }
@@ -1287,7 +1299,7 @@ export async function planBillingRun(db: Queryable, input: {
     else if (held.has(draft)) decide(held.get(draft)!);
     else if (row.otherPlans.length) { decide('second_plan'); line.otherPlans = row.otherPlans; }
     else if (cash) { line.action = 'skip'; line.reason = 'pays_in_person'; line.moveTo = null; }
-    else if (!picked.method) { line.action = 'no_method'; line.reason = picked.reason; line.moveTo = null; askForCard(); }
+    else if (!picked.method) { line.action = 'no_method'; line.reason = picked.reason; line.moveTo = null; askForCard([addDays(lateFrom, config.maxDaysLate), ...(line.nextOn ? [addDays(line.nextOn, -1)] : [])].sort()[0]); }
     else { line.action = 'charge'; line.reason = null; }
     line.until = null;
   }

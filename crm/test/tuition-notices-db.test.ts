@@ -8,11 +8,15 @@ import assert from 'node:assert/strict';
 import { recordBounce } from './receipt-help.ts';
 import { checkReturnsForSchools } from '../src/payment-returns.ts';
 import { CrmError } from '../src/errors.ts';
-import { emailRefundReceipt } from '../src/sale-receipt.ts';
+import { emailRefundReceipt, emailSaleReceipt } from '../src/sale-receipt.ts';
 import { handleMyReceipts } from '../src/tuition-receipts.ts';
 import { loadPaidPayment } from '../src/money-back.ts';
 import { runDailyJobs } from '../src/daily-jobs.ts';
-import { makeWorld, type Kid, type World } from './billing-world.ts';
+import { addDays } from '../src/billing.ts';
+import { queueRetry } from '../src/billing-items.ts';
+import { defaultForNew } from '../src/payment-method-service.ts';
+import { handleBillingActions } from '../src/billing-actions.ts';
+import { ENV, makeWorld, type Kid, type World } from './billing-world.ts';
 
 const MAIL = { PAYMENT_RECEIPTS_ENABLED: '1', EMAIL_DELIVERY_ENABLED: '1', PAYMENT_DECLINE_NOTICES_ENABLED: '1', OUTBOUND_MODE: 'live', RESEND_FROM_LVLUP: 'LVLUP <desk@example.test>', CRM_PUBLIC_BASE_URL: 'https://example.test' };
 let w: World;
@@ -278,6 +282,7 @@ test('a receipt the mail service did not take is sent by the next run, to the pa
 });
 
 const expire = (kid: Kid) => w.pool.query(`update payment_profiles set exp_month = 12, exp_year = 2026 where payment_profile_id = $1`, [kid.profile]);
+const CALL = 'What to do: Please add your new card, then call us\\. We will finish this payment together\\.';
 const tasks = () => w.rows('select member_id::text as member, title, body from billing_staff_tasks order by title');
 const everyDay = async (from: number, to: number, mail = followUp()) => { for (let day = from; day <= to; day += 1) await w.at(`2027-01-${String(day).padStart(2, '0')}`).run({}, { followUp: mail }); };
 
@@ -295,7 +300,7 @@ test('a card the CRM knows is expired: nothing is charged, and the family is tol
   assert.equal(sent[0].text, [
     'Hi Pat,', '', `Riley's tuition payment of $100.00 to LVLUP Waunakee was due on January 1. It is not paid yet, because the Visa ending in ${kid.profile.slice(-4)} has expired.`, '',
     'This happens to many families. Cards expire every few years, and the bank sends a new one.', '',
-    'What happens next: Please add your new card, then call us. We will finish this payment together.', '',
+    'What to do: Please add your new card by Tuesday, January 5. We will charge it the next morning, so you do not need to call. If you add it after that day, please call us.', '',
     'To add a card, sign in and open Payments: https://example.test/members', 'Please do not send card numbers by email.', '',
     'Questions? Call LVLUP Waunakee at (608) 850-7094. We are happy to help.', '', 'Thank you,', 'LVLUP Waunakee',
   ].join('\n'));
@@ -319,6 +324,8 @@ test('a declined bill whose card has expired by the next try is told that, once,
   assert.deepEqual(w.charges.map(row => row.profile), [stays.profile, '89990001']);
   const riley = sent.filter(mail => /Riley/.test(mail.text));
   assert.deepEqual(riley.map(mail => mail.subject), ["Riley's tuition payment did not go through", "Riley's tuition payment needs a new card"]);
+  // Its next try was today, so a new card is not charged by itself any more.
+  assert.match(riley[1].text, new RegExp(CALL));
   assert.equal(sent.length, 3);
 });
 
@@ -512,4 +519,167 @@ test('turning billing on turns the notices on, and they cannot be turned off whi
 test('the morning job lists its receipt step, and runs it once a day', async () => {
   const jobs = await runDailyJobs(w.pool as any, {} as any, { now: new Date('2027-01-01T12:00:00Z'), followUp: followUp() });
   assert.deepEqual(jobs.filter(job => job.job === 'sale_receipts').map(job => [job.status, job.detail]), [['done', { found: 0, sent: 0 }]]);
+});
+
+const wants = async (kid: Kid, email?: string) => { const mine = email || await payer(kid); await w.call(family(kid, mine), 'PUT', '/v1/me/receipts', { on: true }); return mine; };
+const longDay = (day: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric' });
+
+for (const [name, days, over, by] of [
+  ['the usual five days', 5, {}, '2027-01-05'],
+  ['a school that waits two days', 2, {}, '2027-01-02'],
+  ['a school that never charges late', 0, {}, null],
+  ['one day late only, so today is the last day to add it', 1, {}, '2027-01-01'],
+  ['a weekly plan, where the next bill ends it', 10, { cadence: 'weekly' }, '2027-01-06'],
+] as const) {
+  test(`the expired card email names the last day that is true: ${name}`, async () => {
+    await notices();
+    await w.pool.query('update recurring_billing_config set max_days_late = $1', [days]);
+    // One family for each day a card could be added, a day too late included.
+    const last = by || '2026-12-31';
+    const adds: string[] = [];
+    for (let day = '2027-01-01'; day <= addDays(last, 1); day = addDays(day, 1)) adds.push(day);
+    const kids = [] as Kid[];
+    for (const _ of adds) { kids.push(await w.kid(over as any)); await expire(kids.at(-1)!); }
+    for (const [n, day] of adds.entries()) {
+      await w.at(day).run({}, { followUp: followUp() });
+      await w.card(kids[n].family, 'waunakee', `8999004${n}`);
+    }
+    await w.at(addDays(adds.at(-1)!, 1)).run({}, { followUp: followUp() });
+    assert.equal(sent.filter(mail => /due on January 1\./.test(mail.text)).length, kids.length);
+    for (const mail of sent.filter(row => /due on January 1\./.test(row.text))) {
+      if (by) assert.ok(mail.text.includes(`Please add your new card by ${longDay(by)}. We will charge it the next morning, so you do not need to call.`), mail.text);
+      else assert.match(mail.text, new RegExp(CALL));
+    }
+    for (const [n, day] of adds.entries()) {
+      const item = await w.item(kids[n], '2027-01-01');
+      const on = w.charges.filter(row => row.profile === `8999004${n}`).map(row => row.at)[0];
+      if (day <= last) assert.deepEqual([item?.status, on], ['charged', addDays(day, 1)], day);
+      else assert.notEqual(item?.status, 'charged', 'after that day somebody has to call');
+    }
+  });
+}
+
+test('an expired default next to another saved method: the new card becomes the one to charge, and is charged the next morning', async () => {
+  await notices();
+  const kid = await w.kid({ name: 'Riley' });
+  await expire(kid);
+  await w.card(kid.family, 'waunakee', '89990021');
+  await w.pool.query('update payment_profiles set is_default = payment_profile_id = $1', [kid.profile]);
+  await everyDay(1, 2);
+  assert.deepEqual([w.charges.length, sent.length], [0, 1], 'the other card is not charged in its place');
+  assert.match(sent[0].text, /add your new card by Tuesday, January 5/);
+  // What the family's page and the desk do with a new card when nobody says which one to use.
+  assert.equal(defaultForNew([{ isDefault: true, expired: true }, { isDefault: false, expired: false }] as any, null).setAsDefault, true);
+  await w.card(kid.family, 'waunakee', '89990022');
+  await everyDay(3, 3);
+  assert.deepEqual(w.charges.map(row => row.profile), ['89990022']);
+});
+
+/** A bill from January 1 that stays open until the middle of February: declined three times, then queued again after a new card. */
+async function oldBill(kid: Kid, day = '2027-02-15') {
+  w.answers.set(kid.profile, ['decline', 'decline', 'decline']);
+  await everyDay(1, 1);
+  await everyDay(4, 4);
+  await everyDay(8, 8);
+  assert.equal(await queueRetry(w.pool as any, (await w.item(kid, '2027-01-01')).id, day), true);
+  // February is somebody else's worry.
+  await w.pool.query(`update imported_billing_schedules set crm_next_bill_on = '2027-03-01'`);
+}
+
+/** Staff looked an unclear charge up in Authorize.net, and it went through. */
+async function foundPaid(kid: Kid, transactionId: string) {
+  // That list leaves out one that may still be on its way.
+  await w.pool.query(`update recurring_billing_items set updated_at = now() - interval '1 day' where schedule_id = $1`, [kid.schedule]);
+  const answer = await w.call(w.login(), 'POST', `/v1/billing/charges-to-check/${encodeURIComponent(`recurring:${kid.schedule}:2027-01-01`)}`, { outcome: 'charged', transactionId });
+  assert.deepEqual([answer.status, answer.body.charged], [200, true], JSON.stringify(answer.body));
+}
+
+test('a bill paid 45 days late still emails its receipt, when the mail service was busy and when staff found out later that it was paid', async () => {
+  const [busyMail, foundLater] = [await w.kid({ name: 'Riley' }), await w.kid({ name: 'Sam' })];
+  const both = [await wants(busyMail), await wants(foundLater)].sort();
+  w.answers.set(foundLater.profile, ['drop']);
+  await oldBill(busyMail);
+  assert.equal(sent.length, 0);
+  await w.at('2027-02-15').run({}, { followUp: { ...followUp(), emailSender: busy, retryWaits: [1, 1] } as any });
+  assert.deepEqual([(await w.item(busyMail, '2027-01-01')).status, (await w.item(busyMail, '2027-01-01')).notification_status, sent.length], ['charged', 'failed', 0]);
+  await foundPaid(foundLater, '61000000001');
+  for (const day of ['2027-02-16', '2027-02-17']) await w.at(day).run({}, { followUp: followUp() });
+  assert.deepEqual([to(), (await w.item(busyMail, '2027-01-01')).notification_status, (await w.item(foundLater, '2027-01-01')).notification_status], [both, 'sent', 'sent']);
+});
+
+test('a bill declined again 45 days late: the family is told, also when that run stopped first', async () => {
+  await notices();
+  const kid = await w.kid({ name: 'Riley' });
+  await oldBill(kid);
+  w.answers.set(kid.profile, ['decline']);
+  sent = [];
+  await stoppedWhileSending(mail => w.at('2027-02-15').run({}, { now: at('2027-02-15', '12:20'), followUp: mail }));
+  for (const day of ['2027-02-16', '2027-02-17']) await w.at(day).run({}, { followUp: followUp() });
+  assert.deepEqual([to(), sent[0]?.subject], [[await payer(kid)], "Riley's tuition payment did not go through"]);
+});
+
+test('a payment from before receipts, or saved more than 30 days ago, never gets one by itself', async () => {
+  const [before, old, today] = [await w.kid(), await w.kid(), await w.kid()];
+  await w.run({}, { followUp: followUp({ PAYMENT_RECEIPTS_ENABLED: '0' }) });
+  await w.pool.query('update recurring_billing_items set notification_status = null');
+  await wants(before); await wants(old);
+  const mine = await wants(today);
+  await w.pool.query(`update manual_payments set receipt_status = 'before' where family_id = $1`, [before.family]);
+  await w.pool.query(`update manual_payments set recorded_at = now() - interval '31 days' where family_id = $1`, [old.family]);
+  await everyDay(2, 3);
+  assert.deepEqual(to(), [mine]);
+});
+
+test('a task to ask for a card or to call closes when that bill is charged, paid, waived, or gone, and stays while it is owed', async () => {
+  await notices();
+  const names = ['charged', 'called', 'desk', 'waived', 'answered', 'held', 'owed'] as const;
+  const kids = {} as Record<typeof names[number], Kid>;
+  for (const name of names) kids[name] = await w.kid({ name, card: name === 'called' || name === 'answered' ? undefined : false });
+  await expire(kids.called);
+  await w.pool.query(`update guardians set email = 'none-' || id || '@placeholder.invalid'`);
+  await w.pool.query(`update payment_profiles set exp_year = 2026 where payment_profile_id = $1`, [kids.answered.profile]);
+  await everyDay(1, 1);
+  const open = async () => (await w.rows(`select m.first_name as name from billing_staff_tasks t join members m on m.id = t.member_id where t.status = 'open' order by 1`)).map(row => row.name);
+  assert.deepEqual(await open(), [...names].sort());
+  await w.card(kids.charged.family, 'waunakee', '89990031');
+  await w.card(kids.called.family, 'waunakee', '89990032');
+  await w.card(kids.answered.family, 'waunakee', '89990033');
+  w.answers.set('89990033', ['drop']);
+  await w.deskPaid(kids.desk.family, '2027-01-01', 10000);
+  await everyDay(2, 2);
+  assert.deepEqual(await open(), ['answered', 'held', 'owed', 'waived']);
+  await foundPaid(kids.answered, '61000000002');
+  assert.deepEqual(await open(), ['held', 'owed', 'waived']);
+  const waived = await handleBillingActions({
+    method: 'POST', parts: ['v1', 'admin', 'billing', 'schedules', kids.waived.schedule, 'decide'], search: new URLSearchParams(), body: { action: 'waive', dueOn: '2027-01-01', note: 'Kindness' },
+    actor: { role: 'admin', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: true, platformRole: 'owner' }, pool: w.pool, env: ENV, deps: w.deps(),
+  } as any) as any;
+  assert.equal(waived.status, 200, JSON.stringify(waived.body));
+  assert.deepEqual(await open(), ['held', 'owed']);
+  // A hold, or a skipped month, moves the bill date on.
+  await w.pool.query(`update imported_billing_schedules set crm_next_bill_on = '2027-02-01' where id = $1`, [kids.held.schedule]);
+  await everyDay(3, 9);
+  assert.deepEqual(await open(), ['owed'], 'still owed, so somebody still has to call');
+  const by = (await w.rows(`select distinct done_by from billing_staff_tasks where status = 'done'`)).map(row => row.done_by);
+  assert.deepEqual(by, ['system:solved']);
+});
+
+test('a monthly receipt nobody can tell about: the task names that parent, and closes when the desk emails them', async () => {
+  const kid = await w.kid();
+  const mine = await wants(kid);
+  await secondParent(kid, 'alex@example.test');
+  await wants(kid, 'alex@example.test');
+  const mail = forgetfulMail();
+  const half = async (message: any) => { if ([message.to].flat()[0] === 'alex@example.test') throw new TypeError('no answer'); sent.push(message); return { providerMessageId: 'x' }; };
+  for (const day of ['2027-01-01', '2027-01-02', '2027-01-03']) await mail.run(day, '12:0' + day.slice(-1), half);
+  assert.deepEqual(to(), [mine]);
+  const [task, ...more] = await tasks();
+  assert.equal(more.length, 0);
+  assert.equal(task.title, 'A receipt could not be emailed to Alex');
+  assert.match(task.body, /^\$100\.00 on 2027-01-01\. Alex \(alex@example\.test\) asked for tuition receipts\. The CRM could not tell .* use this parent's email\.$/);
+  const ref = (await w.one('select payment_ref::text as ref from manual_payments')).ref;
+  const press = (email: string, sendKey: string) => emailSaleReceipt(w.pool as any, followUp(), ref, { sendKey, email });
+  const open = async () => (await w.rows(`select 1 from billing_staff_tasks where status = 'open'`)).length;
+  assert.deepEqual([await press(mine, 'press-0001'), await open()], ['sent', 1], 'that was the other parent');
+  assert.deepEqual([await press('Alex@example.test', 'press-0002'), await open()], ['sent', 0]);
 });

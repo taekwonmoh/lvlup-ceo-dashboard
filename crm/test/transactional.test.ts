@@ -413,3 +413,35 @@ test('brandName maps the two brands', () => {
   assert.equal(brandName('lvlup'), 'LVLUP');
   assert.equal(brandName('goninja'), 'Go Ninja');
 });
+
+test('a mail service that hangs is not asked again and again, and the answer is unclear', async () => {
+  let asked = 0;
+  const real = Date.now;
+  let ahead = 0;
+  Date.now = () => real() + ahead;
+  try {
+    const hangs = async () => { asked += 1; ahead += 10_000; throw new CrmError(502, 'email_provider_unreachable', 'No answer.'); };
+    const result = await sendReceipt({ env: ON, emailSender: hangs as any, log: () => undefined, retryWaits: [1, 1] }, { payer: PAYER, charge: RECEIPT_CHARGE });
+    assert.deepEqual([result.status, asked], ['unclear', 1]);
+  } finally { Date.now = real; }
+});
+
+test('an expired card notice, by email and text: when a new card is charged by itself, and when to call', async () => {
+  const notice = async (addCardBy: string | null) => {
+    const mails: EmailMessage[] = [];
+    const texts: SmsMessage[] = [];
+    const deps = { env: ON, emailSender: async (mail: EmailMessage) => { mails.push(mail); return { providerMessageId: 'e' }; }, smsSender: async (text: SmsMessage) => { texts.push(text); return { providerMessageId: 's' }; } };
+    for (const channel of ['email', 'sms'] as const) {
+      await sendPaymentFailed(deps as TransactionalDeps, {
+        payer: PAYER, channels: [channel], payment: { brand: 'lvlup', locationId: 'waunakee', locationName: 'LVLUP Waunakee', invoiceNumber: 'r1', amountCents: 10000, on: '2027-01-01', expired: true, addCardBy },
+      });
+    }
+    return [String(mails[0].text).split('\n').find(line => line.startsWith('What to do'))!, String((texts[0] as any).body).split('has expired. ')[1]];
+  };
+  const [email, text] = await notice('2027-01-05');
+  assert.equal(email, 'What to do: Please add your new card by Tuesday, January 5. We will charge it the next morning, so you do not need to call. If you add it after that day, please call us.');
+  assert.match(text, /^Please add your new card by January 5\. We will charge it the next morning\. After that day, please call us\./);
+  const [callEmail, callText] = await notice(null);
+  assert.equal(callEmail, 'What to do: Please add your new card, then call us. We will finish this payment together.');
+  assert.match(callText, /^Please add your new card, then call us\./);
+});

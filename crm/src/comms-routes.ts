@@ -488,7 +488,7 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          t.location_id as location_id,
          null::text as sender
        from transactional_messages t
-       where t.status <> 'sending' and ($1 = 'owner' or t.location_id = any($2::text[]))
+       where t.status <> 'sending' and t.reason is distinct from 'desk_copy' and ($1 = 'owner' or t.location_id = any($2::text[]))
        union all
        select
          'auto:' || r.id::text,

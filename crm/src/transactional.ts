@@ -255,6 +255,8 @@ export type FailedPaymentInfo = {
   returnedOn?: string | null;
   /** The saved card has expired, so nothing was tried. `on` is the day the bill was due. */
   expired?: boolean;
+  /** With `expired`: a new card saved by this day is charged by itself the next morning. Empty when it is not. */
+  addCardBy?: string | null;
   /** The school adds a card fee, and `amountCents` is without it. */
   beforeCardFee?: boolean;
   schoolPhone?: string | null;
@@ -393,7 +395,9 @@ function renderFailedPayment(info: FailedPaymentInfo): RenderedMessage {
     lines.push(`${capital}${amount} to ${school} did not go through${on}.${paidWith ? ` We tried ${paidWith}.` : ''}`, '',
       `This happens to many families. ${paidWith.includes('bank account') ? 'Often a bank account was changed or closed.' : 'Often a card expired, or the bank sent a new one.'}`);
   }
-  lines.push('', info.expired ? 'What happens next: Please add your new card, then call us. We will finish this payment together.' : info.retryOn
+  lines.push('', info.expired ? `What to do: ${info.addCardBy
+    ? `Please add your new card by ${dayWords(info.addCardBy, true)}. We will charge it the next morning, so you do not need to call. If you add it after that day, please call us.`
+    : 'Please add your new card, then call us. We will finish this payment together.'}` : info.retryOn
     ? `What happens next: We will try again on ${dayWords(info.retryOn, true)}. If your card or account is fine, you do not need to do anything.`
     : 'What happens next: We will not try this payment again by ourselves. Please add a card that works, then call us. We will finish it together.');
   if (info.updateCardUrl) lines.push('', `To ${info.retryOn ? 'use a different card' : 'add a card'}, ${/[?&#]t=/.test(info.updateCardUrl) ? 'open this page' : 'sign in and open Payments'}: ${info.updateCardUrl}`, 'Please do not send card numbers by email.');
@@ -401,7 +405,7 @@ function renderFailedPayment(info: FailedPaymentInfo): RenderedMessage {
   if (info.expired) {
     return {
       email: { subject: `${capital} needs a new card`, text: lines.join('\n') },
-      sms: { body: `${school}: ${what}${amount} is not paid yet, because ${paidWith || 'your saved card'} has expired.${info.beforeCardFee ? ' This amount is before the card fee.' : ''} Please add your new card, then call us.${info.updateCardUrl ? ` Your card: ${info.updateCardUrl}` : ''}` },
+      sms: { body: `${school}: ${what}${amount} is not paid yet, because ${paidWith || 'your saved card'} has expired.${info.beforeCardFee ? ' This amount is before the card fee.' : ''} ${info.addCardBy ? `Please add your new card by ${dayWords(info.addCardBy)}. We will charge it the next morning. After that day, please call us.` : 'Please add your new card, then call us.'}${info.updateCardUrl ? ` Your card: ${info.updateCardUrl}` : ''}` },
     };
   }
   return {
@@ -513,6 +517,8 @@ async function deliver(deps: TransactionalDeps, spec: DeliverSpec): Promise<Tran
 
 /** Two more tries when the mail service is busy or its answer was lost. The key keeps it one email. */
 const RETRY_WAITS = [300, 1_000];
+/** After this long, another try only keeps people waiting. The answer stays what it was. */
+const ASK_AGAIN_MS = 8_000;
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 /** How long a request waits for another one that is sending the same message. */
@@ -660,11 +666,12 @@ async function send(
       smsSender: deps.smsSender,
       ...(deps.checkSuppressed ? { checkSuppressed: deps.checkSuppressed } : {}),
     });
+    const began = Date.now();
     let delivered = await ask();
     let unclear = delivered.problem === 'unclear';
     // A text has no key that keeps it to one, so it is never tried again.
     for (const ms of channel === 'email' ? deps.retryWaits ?? RETRY_WAITS : []) {
-      if (delivered.problem !== 'unclear' && delivered.problem !== 'busy') break;
+      if ((delivered.problem !== 'unclear' && delivered.problem !== 'busy') || Date.now() - began >= ASK_AGAIN_MS) break;
       await pause(ms);
       delivered = await ask();
       unclear ||= delivered.problem === 'unclear';

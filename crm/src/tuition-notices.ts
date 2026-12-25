@@ -20,7 +20,7 @@ import { asDay } from './dates.ts';
 import { recipientKey } from './outbound.ts';
 import { accountEmailDeps, applyPaymentFollowUp, type FollowUpDeps } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
-import { addPaymentTask, closePaymentTask } from './payment-tasks.ts';
+import { addPaymentTask, closePaymentTask, type PaymentTask } from './payment-tasks.ts';
 import { receiptParents } from './tuition-receipts.ts';
 
 /** One bill, as both emails need it. */
@@ -88,6 +88,18 @@ async function noticePeople(db: Queryable, bill: TuitionBill): Promise<Reach[]> 
   }));
 }
 
+/** One parent who asked for tuition receipts did not get this one. Names them, because another parent may have it. `ref`: the payment, or a bill's number. */
+export function missedReceiptTask(paid: {
+  ref: string; locationId: string; memberId: string | null; paymentRef?: string | null; invoiceNumber: string | null; cents: number; on: string; refund?: boolean;
+}, parent: { email: string; firstName: string }, why: string): PaymentTask {
+  const name = parent.firstName.trim();
+  return {
+    key: `receipt-not-sent:${paid.ref}:${recipientKey(parent.email)}`, locationId: paid.locationId, memberId: paid.memberId, paymentRef: paid.paymentRef ?? null, invoiceNumber: paid.invoiceNumber,
+    title: `A ${paid.refund ? 'refund ' : ''}receipt could not be emailed to ${name || 'a parent'}`,
+    body: `${dollars(paid.cents)} on ${paid.on}. ${name ? `${name} (${parent.email})` : parent.email} asked for tuition receipts. ${why} To send this one, find the payment in Billing, Transactions, press Email receipt, and use this parent's email.`,
+  };
+}
+
 export type PaidBill = TuitionBill & {
   transactionId: string | null;
   feeCents: number;
@@ -117,11 +129,9 @@ export async function sendTuitionReceipts(db: Queryable, deps: FollowUpDeps, bil
     if (status === 'unclear' && later) status = 'failed';
     statuses.push(status === 'duplicate' ? 'sent' : status);
     if (status === 'unclear') {
-      await addPaymentTask(db, {
-        key: `receipt-not-sent:${bill.invoiceNumber}:${who}`, locationId: bill.locationId, memberId: bill.memberId, invoiceNumber: bill.invoiceNumber,
-        title: 'A receipt could not be emailed',
-        body: `${dollars(bill.amountCents)} on ${bill.on}. The CRM could not tell if the email went out, so it may not have arrived. To send the receipt, find the payment in Billing, Transactions and press Email receipt.`,
-      });
+      await addPaymentTask(db, missedReceiptTask({
+        ref: bill.invoiceNumber, locationId: bill.locationId, memberId: bill.memberId, invoiceNumber: bill.invoiceNumber, cents: bill.amountCents, on: bill.on,
+      }, parent, 'The CRM could not tell if the email went out, so it may not have arrived.'));
     }
   }
   // One that failed is tried again (sendLateReceipts), and the parents who got theirs are not emailed twice.
@@ -129,11 +139,12 @@ export async function sendTuitionReceipts(db: Queryable, deps: FollowUpDeps, bil
 }
 
 /** The charges, and the Worker's own limit, never wait longer than this for late emails. The rest goes next time. */
-const LATE_MS = 60_000;
+export const LATE_MS = 60_000;
 
 /**
  * Receipts for bills that turned out to be paid after the charge gave no clear answer: Authorize.net
- * confirmed them later, or the run had stopped. And for receipts the mail service did not take.
+ * confirmed them later, staff did, or the run had stopped. And for receipts the mail service did not
+ * take. It goes by the day the payment was saved: a bill can be paid long after it was due.
  * The run calls it before the charges (`later`), while yesterday's key still counts, and after them.
  */
 export async function sendLateReceipts(db: Queryable, deps: FollowUpDeps, on: string, later = false): Promise<void> {
@@ -143,12 +154,12 @@ export async function sendLateReceipts(db: Queryable, deps: FollowUpDeps, on: st
        cross join lateral (
          select min(p.family_id::text) as family_id, min(p.member_id::text) as member_id, min(p.paid_on)::text as paid_on,
                 min(p.method) as method, min(p.brand) as brand, min(p.last4) as last4, min(p.gateway_trans_id) as transaction_id,
-                sum(p.amount_cents)::int as cents, sum(p.fee_cents)::int as fee_cents, min(p.description) as description
+                sum(p.amount_cents)::int as cents, sum(p.fee_cents)::int as fee_cents, min(p.description) as description,
+                min(p.recorded_at) as recorded_at, bool_or(p.receipt_status is not distinct from 'before') as before_receipts
            from manual_payments p
           where p.claim_key = 'recurring:' || i.schedule_id || ':' || to_char(i.bill_date, 'YYYY-MM-DD') and p.entry_type = 'payment' and p.status = 'paid') p
-      where i.status = 'charged' and (i.notification_status is null or i.notification_status = 'failed') and i.bill_date > $1::date - 30 and p.cents is not null
+      where i.status = 'charged' and (i.notification_status is null or i.notification_status = 'failed') and p.recorded_at > now() - interval '30 days' and not p.before_receipts
       order by i.id limit 200`,
-    [on],
   )).rows;
   const until = Date.now() + LATE_MS;
   for (const row of rows) {
@@ -186,6 +197,8 @@ export async function sendDeclineNotice(db: Queryable, deps: FollowUpDeps, bill:
   returnedOn?: string | null;
   /** Nothing was tried: `method` is a card that has expired, and `on` is the day the bill was due. */
   expired?: boolean;
+  /** With `expired`: a new card saved by this day is charged by itself the next morning. Null when it is not. */
+  addCardBy?: string | null;
 }): Promise<string> {
   let status = 'failed';
   try {
@@ -199,7 +212,7 @@ export async function sendDeclineNotice(db: Queryable, deps: FollowUpDeps, bill:
         invoiceNumber: bill.invoiceNumber, transactionId: null, purpose: 'Tuition',
         memberId: bill.memberId, familyId: bill.familyId, email: to.email, phone: to.phone,
         attempt: bill.attempt, notice: 'always', noticeKey: `${bill.invoiceNumber}:${bill.expired ? 'expired' : bill.returnedOn ? 'returned' : bill.attempt}`,
-        retryOn: bill.retryOn, returnedOn: bill.returnedOn ?? null, expired: bill.expired, beforeCardFee: bill.beforeCardFee,
+        retryOn: bill.retryOn, returnedOn: bill.returnedOn ?? null, expired: bill.expired, addCardBy: bill.addCardBy ?? null, beforeCardFee: bill.beforeCardFee,
         tuition: { students: await studentNames(db, bill), parentName: to.firstName, paidWith: methodWords(bill.method) },
       });
       status = sent.declineEmail?.status ?? 'failed';

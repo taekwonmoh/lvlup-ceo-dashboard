@@ -32,7 +32,7 @@ import {
 import type { FollowUpDeps } from './payment-followup.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertCanRefund, cardRefundsOffText, cardRefundsOn, type RefundEnv } from './refund-access.ts';
-import { emailRefundReceipt, receiptNumber, type ReceiptStatus } from './sale-receipt.ts';
+import { emailRefundReceipt, receiptNumber, savedRefundReceipt, type ReceiptStatus } from './sale-receipt.ts';
 
 export function isPaymentRefundPath(method: string, parts: string[]): boolean {
   return method === 'POST' && parts[0] === 'v1' && parts[1] === 'billing' && parts[2] === 'payments'
@@ -132,7 +132,7 @@ async function replay(pool: Sql, paid: PaidPayment, claimKey: string, amountCent
     refunded: true, type: claim ? claim.kind as 'refund' | 'void' : 'recorded', amountCents,
     remainingCents: Math.max(0, paid.totalCents - (taken?.cents ?? 0)),
     transactionId: claim?.gateway_trans_id == null ? null : String(claim.gateway_trans_id),
-    recorded: !!saved, duplicate: true, receipt: 'off',
+    recorded: !!saved, duplicate: true, receipt: await savedRefundReceipt(pool, claimKey),
   };
 }
 

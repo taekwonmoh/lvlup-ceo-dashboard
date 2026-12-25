@@ -3534,7 +3534,7 @@
         // Keep the method, school, and category for the next one. The date goes back
         // to today so a past date is always a deliberate choice.
         ui.mpForms[key] = Object.assign(mpForm(key), { amount: '', checkNo: '', note: '', once: '', paidOn: null });
-        mpSay(key, 'ok', uiLib.money(amountCents) + ' ' + method + ' recorded for ' + mpDate(paidOn) + '.' + (b.receiptEmail === 'sent' ? ' The receipt was emailed.' : ['no_email', 'bounced', 'not_sent', 'not_asked'].indexOf(b.receiptEmail) >= 0 ? ' No receipt was emailed. To send one, open Billing, Transactions.' : ''));
+        mpSay(key, 'ok', uiLib.money(amountCents) + ' ' + method + ' recorded for ' + mpDate(paidOn) + '.' + (b.receiptEmail === 'sent' ? ' The receipt was emailed.' : b.receiptEmail === 'part_sent' ? ' One parent did not get the receipt email. The CRM tries again tomorrow morning.' : ['no_email', 'bounced', 'not_sent', 'not_asked'].indexOf(b.receiptEmail) >= 0 ? ' No receipt was emailed. To send one, open Billing, Transactions.' : ''));
         if (who) loadMemberDesk(who); // refetch so the payment shows in history
         pullBillingSummary();
       } else if (res.status === 409 && b && b.error && b.error.code === 'possible_duplicate') {
