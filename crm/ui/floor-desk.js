@@ -266,7 +266,7 @@
 
   function rescuePage(ctx) {
     if (ctx.live && root.CrmFailedDesk) {
-      return '<h1>Card rescue</h1><p class="lede">Families whose card was declined. Give them a link to save a new one.</p>' + root.CrmFailedDesk.rescueHtml(ctx);
+      return '<h1>Card rescue</h1><p class="lede">Families whose card was declined.</p>' + root.CrmFailedDesk.rescueHtml(ctx);
     }
     var esc = ctx.esc;
     var money = ctx.money;

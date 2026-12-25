@@ -1316,10 +1316,11 @@ export async function importStaging(client: Db, input: {
       await client.query(
         `update memberships
             set gymdesk_subscription_id = coalesce($2, gymdesk_subscription_id),
-                anchor_day = coalesce($3, anchor_day),
+                -- Staff may have moved the billing day along with the date.
+                anchor_day = case when $5 then coalesce(anchor_day, $3) else coalesce($3, anchor_day) end,
                 anchor_on = coalesce($4::date, anchor_on)
           where id = $1`,
-        [membershipId, member.subscriptionId || null, member.anchorDay ?? null, member.explicitAnchorOn || null],
+        [membershipId, member.subscriptionId || null, member.anchorDay ?? null, member.explicitAnchorOn || null, crmOwned?.dateOwned === true],
       );
     }
     const resolved = resolveRank(rankProgram(member.plan), member.rank);

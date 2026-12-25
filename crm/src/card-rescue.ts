@@ -21,7 +21,8 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { paymentsUsed, planFamily } from './billing-family.ts';
 import { closeBill, queueRetry, stopRetry } from './billing-items.ts';
-import { nextRun, prettyDay, schoolsCharging, tryNextRun } from './billing-next-run.ts';
+import { nextRun, prettyDay, schoolsCharging } from './billing-next-run.ts';
+import { billsWaiting, tryNextRun } from './billing-waiting.ts';
 import { CrmError } from './errors.ts';
 import { rethrowDb, type Sql } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
@@ -428,7 +429,11 @@ function visibleSchools(actor: Actor, school: string): string[] {
   return SCHOOL_LIST.map(row => row.id as string).filter(id => canSeeLocation(actor, id));
 }
 
+/** The page behind the link loads the sandbox card form only. With live cards on, it cannot save one. */
+const linkSavesCards = (env: CardRescueEnv): boolean => env.BILLING_CHARGES_ENABLED === '1' && (env.AUTHORIZENET_MODE || 'sandbox') === 'sandbox';
+
 async function mintLink(pool: Sql, env: CardRescueEnv, row: RescueCase, actorEmail?: string | null) {
+  if (!linkSavesCards(env)) throw new CrmError(409, 'card_link_off', 'Families cannot save a card from this link yet. Add the card on the family\'s profile.');
   const nonceRow = (await pool.query(
     `select link_nonce, link_expires_at, link_used_at, status from declined_card_rescues where id = $1`,
     [row.id],
@@ -773,7 +778,7 @@ export async function handlePublicCardRescue(input: {
       status: 200,
       body: {
         ...publicSafe(row),
-        vaultEnabled: input.env.BILLING_CHARGES_ENABLED === '1' && (input.env.AUTHORIZENET_MODE || 'sandbox') === 'sandbox',
+        vaultEnabled: linkSavesCards(input.env),
       },
     };
   }
@@ -842,6 +847,8 @@ export async function handleCardRescue(input: {
       rethrowDb(err);
     }
     const charging = await schoolsCharging(pool as unknown as Queryable, env, now);
+    const bills = rows.some(row => row.recurring_item_id) ? (await billsWaiting(pool as unknown as Queryable, env, locations, chicagoToday(now))).items : [];
+    const canQueue = new Set(bills.filter(bill => bill.canQueue).map(bill => bill.id));
     return {
       status: 200,
       body: {
@@ -854,12 +861,13 @@ export async function handleCardRescue(input: {
             ...row,
             schoolName: schoolName(row.locationId),
             retryLabel: retryLabel(bill, charging(row.locationId), nextRun(now).on),
-            canRetry: bill.status === 'declined' || bill.status === 'error',
+            canRetry: canQueue.has(String(raw.recurring_item_id)),
             linkSent: !!row.linkSentAt,
             linkOpened: !!row.linkOpenedAt,
           };
         }),
-        canSend: !outreachOffReason(env, 'email') || !outreachOffReason(env, 'sms'),
+        canSaveCard: linkSavesCards(env),
+        canSend: linkSavesCards(env) && (!outreachOffReason(env, 'email') || !outreachOffReason(env, 'sms')),
         outreach: {
           notices: paymentDeclineNoticesEnabled(env),
           textNotices: paymentDeclineSmsEnabled(env),

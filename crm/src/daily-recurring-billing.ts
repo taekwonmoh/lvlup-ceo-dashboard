@@ -14,12 +14,13 @@
  *      tries that bill again. A claim with no answer after 20 minutes ends the same way.
  *
  * Because the date moves with the claim, a declined month never stops the next month.
+ * The switches are read again before every charge, so turning billing off stops a run that is going.
  */
 import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { addDays, isGoNinjaAfterschool } from './billing.ts';
 import {
-  gatewayInvoiceNumber, loadBillingConfig, planBillingRun,
+  gatewayInvoiceNumber, loadBillingConfig, planBillingRun, scheduledCents,
   type BillingPlan, type PlanLine, type RecurringConfig,
 } from './billing-plan.ts';
 import { liveGatesOpen } from './billing-next-run.ts';
@@ -154,17 +155,32 @@ function plannedStatus(line: PlanLine): LineStatus {
 }
 
 /** Somebody else changed or claimed this bill since the plan was made. */
-export class Changed extends Error {}
+export class Changed extends Error {
+  readonly reason: 'already_handled' | 'price_changed';
+  constructor(reason: 'already_handled' | 'price_changed' = 'already_handled') {
+    super(reason);
+    this.reason = reason;
+  }
+}
 
-/** Lock the schedule and check it is still due on the date the plan saw. */
+/** Lock the schedule and check it is still due on the date, and at the price, the plan saw. */
 export async function lockDue(client: Sql, line: PlanLine): Promise<void> {
   const row = (await client.query(
-    `select schedule_status, coalesce(crm_next_bill_on, gymdesk_next_bill_on)::text as due_on
+    `select schedule_status, coalesce(crm_next_bill_on, gymdesk_next_bill_on)::text as due_on,
+            amount_cents, discount_bps, rate_2027_cents, rate_effective_on::text as rate_effective_on
        from imported_billing_schedules where id = $1 for update`,
     [line.scheduleId],
   )).rows[0];
   if (row?.schedule_status !== 'active' || row.due_on !== line.dueOn) throw new Changed();
+  const { amountCents } = scheduledCents({
+    amountCents: Number(row.amount_cents), discountBps: Number(row.discount_bps || 0),
+    rate2027Cents: row.rate_2027_cents == null ? null : Number(row.rate_2027_cents), rateEffectiveOn: asDay(row.rate_effective_on),
+  }, line.dueOn);
+  if (amountCents !== line.priceCents) throw new Changed('price_changed');
 }
+
+/** A price that changed under the run is looked at again next time. Anything else was dealt with elsewhere. */
+const changedLine = (line: PlanLine, { reason }: Changed): RunLine => runLine(line, reason === 'price_changed' ? 'leftover' : 'skipped', { reason });
 
 /** Save the answer for a bill that is not charged here. */
 export async function saveItem(client: Sql, ctx: Pick<RunContext, 'runId'>, line: PlanLine, item: { status: 'settled' | 'skipped' | 'waived'; needsStaff: boolean }): Promise<string> {
@@ -261,8 +277,8 @@ async function skipLine(ctx: RunContext, line: PlanLine): Promise<RunLine> {
 
 type Claim = { itemId: string; attempt: number; firstFailedOn: string | null };
 
-/** Take the bill before the card is charged. Null when it was already taken. */
-async function claimLine(ctx: RunContext, line: PlanLine): Promise<Claim | null> {
+/** Take the bill before the card is charged. Changed when it was already taken, or is not what the plan saw. */
+async function claimLine(ctx: RunContext, line: PlanLine): Promise<Claim | Changed> {
   const method = line.method!;
   const values = [ctx.runId, line.tuitionCents, line.feeCents, line.totalCents, ctx.now.toISOString(), method.profileId, method.label];
   try {
@@ -298,7 +314,8 @@ async function claimLine(ctx: RunContext, line: PlanLine): Promise<Claim | null>
     });
   } catch (err) {
     // 23505: another schedule for the same membership and date got there first.
-    if (err instanceof Changed || (err as { code?: string }).code === '23505') return null;
+    if (err instanceof Changed) return err;
+    if ((err as { code?: string }).code === '23505') return new Changed();
     throw err;
   }
 }
@@ -320,7 +337,7 @@ export async function chargeLine(ctx: RunContext, line: PlanLine): Promise<RunLi
   const method = line.method;
   if (!method || !(line.totalCents > 0) || (line.kind === 'due' && !(line.moveTo || line.nextOn))) return runLine(line, plannedStatus(line));
   const claim = await claimLine(ctx, line);
-  if (!claim) return runLine(line, 'skipped', { reason: 'already_handled' });
+  if (claim instanceof Changed) return changedLine(line, claim);
   const done = { itemId: claim.itemId, attempt: claim.attempt, reason: null };
   let approved: { transactionId?: string | null } | null = null;
   let failure: unknown = null;
@@ -549,6 +566,18 @@ function families(plan: BillingPlan): Array<{ scheduleIds: string[]; lines: Plan
   return [...groups.values()].map(lines => ({ lines, scheduleIds: [...new Set(lines.map(line => line.scheduleId))] }));
 }
 
+const SCHOOL_OFF = new Set<string>(['school_billing_off', 'school_paused']);
+
+/** The switches as they are saved this moment. */
+async function switchesNow(pool: SqlPool, merchantLocationId: string): Promise<{ on: boolean; schoolOn: boolean }> {
+  const row = (await pool.query(
+    `select c.enabled and not c.dry_run as on, a.live_billing_enabled and not a.billing_paused as school_on
+       from recurring_billing_config c left join merchant_accounts a on a.location_id = $1 where c.id = 1`,
+    [merchantLocationId],
+  )).rows[0];
+  return { on: row?.on === true, schoolOn: row?.school_on === true };
+}
+
 /**
  * Carry the plan out, one family at a time. Each family is planned again just before its
  * turn, so a payment, hold, or cancellation from a moment ago counts.
@@ -560,12 +589,13 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
   const budget = ctx.deps.budgetMs ?? BUDGET_MS;
   const stopped = new Set<string>();
   const unclear = new Map<string, number>();
+  let off = false;
   const work = (line: PlanLine) => !line.blockedBy && (line.action === 'charge' || line.action === 'settle' || !!line.moveTo || line.kind === 'retry');
   for (const family of families(plan)) {
     // Everyone after this waits for the next run, and is reported.
-    if (Date.now() - started >= budget) {
+    if (off || Date.now() - started >= budget) {
       lines.push(...family.lines.map(line => runLine(line, work(line) && line.action === 'charge' ? 'leftover' : plannedStatus(line))));
-      if (family.lines.some(work)) notes.push('out_of_time');
+      if (family.lines.some(work)) notes.push(off ? 'turned_off' : 'out_of_time');
       continue;
     }
     if (!family.lines.some(work)) {
@@ -583,13 +613,27 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
     for (const line of fresh) {
       const school = line.merchantLocationId;
       try {
-        if (line.blockedBy) lines.push(runLine(line, 'skipped', { reason: line.blockedBy }));
+        if (line.blockedBy) {
+          // It was ready when the run began, so the school was turned off since.
+          const since = SCHOOL_OFF.has(line.blockedBy) && family.lines.some(was => was.merchantLocationId === school && work(was));
+          if (since) notes.push(`school_turned_off:${school}`);
+          lines.push(runLine(line, since ? 'leftover' : 'skipped', { reason: line.blockedBy }));
+        }
+        else if (off) lines.push(runLine(line, line.action === 'charge' ? 'leftover' : plannedStatus(line)));
         else if (line.action === 'settle') lines.push(await settleLine(ctx, line));
         else if (line.action === 'decide') lines.push(await saveDecision(ctx, line));
         else if (line.action === 'skip') lines.push(await skipLine(ctx, line));
         else if (line.action === 'no_method') lines.push(runLine(line, 'missing_profile'));
         else if (stopped.has(school)) lines.push(runLine(line, 'leftover'));
         else {
+          const now = await switchesNow(ctx.pool, school);
+          if (!now.on || !now.schoolOn) {
+            if (!now.on) off = true;
+            else stopped.add(school);
+            notes.push(now.on ? `school_turned_off:${school}` : 'turned_off');
+            lines.push(runLine(line, 'leftover'));
+            continue;
+          }
           const result = await chargeLine(ctx, line);
           lines.push(result);
           unclear.set(school, result.status === 'unconfirmed' ? (unclear.get(school) || 0) + 1 : 0);
@@ -600,7 +644,7 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
           }
         }
       } catch (err) {
-        if (err instanceof Changed) lines.push(runLine(line, 'skipped', { reason: 'already_handled' }));
+        if (err instanceof Changed) lines.push(changedLine(line, err));
         else {
           // One bad record never stops the other families.
           lines.push(runLine(line, 'error', { reason: 'not_saved' }));

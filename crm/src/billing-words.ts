@@ -56,6 +56,9 @@ const RUN_TEXT: Record<string, string> = {
   school_login_failed: 'Authorize.net refused the login for this school, so the rest of its bills wait.',
   gateway_not_answering: 'Authorize.net stopped answering for this school, so the rest of its bills wait.',
   out_of_time: 'The run ran out of time. The rest wait for the next run.',
+  turned_off: 'Automatic billing was turned off during this run, so the rest were not charged.',
+  school_turned_off: 'A school was turned off during this run, so the rest of its bills were not charged.',
+  price_changed: 'The price changed while the run was working on this bill. The next run looks at it again.',
   plan_failed: 'One family could not be read, so its bills wait for the next run.',
 };
 export const runText = (code: string | null): string | null => (code ? RUN_TEXT[code] || reasonText(code) : null);

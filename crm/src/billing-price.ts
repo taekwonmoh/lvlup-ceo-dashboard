@@ -7,7 +7,7 @@
  * Bills already tried or closed keep the amount they had. Nothing here charges a card.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
-import { applyImportedDiscount, chooseTuitionCents, dueDateOf, loadSchoolBilling, merchantAccountId } from './billing-plan.ts';
+import { dueDateOf, loadSchoolBilling, merchantAccountId, scheduledCents } from './billing-plan.ts';
 import { findCardPayload } from './card-guard.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -24,11 +24,11 @@ const SCHEDULE = `select s.id::text as id, s.location_id, s.merchant_location_id
 
 function priceOf(row: Record<string, any>) {
   const dueOn = dueDateOf({ crm_next_bill_on: asDay(row.crm_next_bill_on), gymdesk_next_bill_on: asDay(row.gymdesk_next_bill_on) });
-  const chosen = chooseTuitionCents({
-    amountCents: Number(row.amount_cents), rate2027Cents: row.rate_2027_cents == null ? null : Number(row.rate_2027_cents),
-    rateEffectiveOn: asDay(row.rate_effective_on), billDate: dueOn || chicagoToday(),
-  });
-  return { dueOn, cents: applyImportedDiscount(chosen.amountCents, Number(row.discount_bps || 0)) };
+  const { amountCents } = scheduledCents({
+    amountCents: Number(row.amount_cents), discountBps: Number(row.discount_bps || 0), rate2027Cents: row.rate_2027_cents == null ? null : Number(row.rate_2027_cents),
+    rateEffectiveOn: asDay(row.rate_effective_on),
+  }, dueOn || chicagoToday());
+  return { dueOn, cents: amountCents };
 }
 
 const seesMoney = (actor: Actor) => (actor.access ? actor.access.revenue === true : actor.role === 'admin' || actor.canFinance === true);
@@ -39,15 +39,18 @@ async function gymdeskCollects(db: Queryable, row: Record<string, any>, dueOn: s
   return !school?.startOn || !school.gate.liveEnabled || (dueOn !== null && dueOn < school.startOn);
 }
 
-/** What this membership is billed next, from its billing schedule. Null when it has none, or more than one. */
+/** What this membership is billed next, from its billing schedule, or why that cannot be said. */
 export async function upcomingBill(db: Queryable, actor: Actor, membershipId: string) {
-  let rows: Array<Record<string, any>>;
   try {
-    rows = (await db.query(`${SCHEDULE} where s.membership_id = $1 and s.schedule_status = 'active'`, [membershipId])).rows;
+    return await readBill(db, actor, membershipId);
   } catch {
-    return null;
+    return { noBill: 'unavailable' as const };
   }
-  if (rows.length !== 1) return null;
+}
+
+async function readBill(db: Queryable, actor: Actor, membershipId: string) {
+  const rows: Array<Record<string, any>> = (await db.query(`${SCHEDULE} where s.membership_id = $1 and s.schedule_status = 'active'`, [membershipId])).rows;
+  if (rows.length !== 1) return { noBill: rows.length ? 'two_schedules' as const : 'none' as const };
   const { dueOn, cents } = priceOf(rows[0]);
   const once = dueOn ? (await db.query(
     `select new_amount_cents, new_due_on::text as new_due_on, skip from scheduled_payment_overrides where membership_id = $1 and due_on = $2::date and undone_at is null`,

@@ -129,13 +129,13 @@
         '<div class="cr-card">' +
         '<p class="cr-amount">' + esc(money(data.amountCents)) + '</p>' +
         '<p class="cr-quiet">Declined ' + esc(data.declinedOn || '') + ' · ' + last4 + '</p>' +
-        '<p class="cr-quiet">The card is entered with our payment processor. It never passes through this page as a stored number.</p>' +
+        (data.vaultEnabled || data.sample ? '<p class="cr-quiet">The card is entered with our payment processor. It never passes through this page as a stored number.</p>' +
         '<label>Card number<input id="cr-pan" inputmode="numeric" autocomplete="cc-number" maxlength="19"></label>' +
         '<div class="cr-row"><label>Expiry<input id="cr-exp" inputmode="numeric" autocomplete="cc-exp" placeholder="MM/YY" maxlength="7"></label>' +
         '<label>Code<input id="cr-cvv" inputmode="numeric" autocomplete="cc-csc" maxlength="4"></label></div>' +
-        '<button type="button" id="cr-go" class="cr-btn">Update card</button>' +
+        '<button type="button" id="cr-go" class="cr-btn">Update card</button>'
+          : '<p class="cr-note">A new card cannot be saved on this page yet. Please contact the front desk' + (school ? ' at ' + esc(school) : '') + ' and they will add it for you.</p>') +
         (data.sample ? '<p class="cr-note">Sample preview. Card updating is not live, and nothing is charged.</p>' : '') +
-        (data.vaultEnabled ? '' : (data.sample ? '' : '<p class="cr-note">Saving a new card stays off until billing is enabled in sandbox. You can still record the update.</p>')) +
         '</div>';
     }
     el.innerHTML = '<div class="cr-wrap">' + inner + '</div>';

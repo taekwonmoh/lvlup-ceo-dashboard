@@ -11,6 +11,7 @@
   var opened = {};
   var ask = null; // the open dialog
   var busy = false;
+  var turningOff = false; // apart from busy, so billing can be turned off while a run is going
 
   function signedIn(ctx) { return ctx.live && ctx.api && ctx.token ? String(ctx.token() || '') : ''; }
   function messageOf(res, fallback) { return (res && res.body && res.body.error && res.body.error.message) || fallback; }
@@ -77,7 +78,7 @@
 
   function statusHtml(ctx, view) {
     var esc = ctx.esc;
-    var on = view.schools.filter(function (row) { return row.on && !row.paused; }).map(function (row) {
+    var on = view.schools.filter(function (row) { return row.on && !row.paused && row.startOn; }).map(function (row) {
       return schoolName(ctx, row.locationId) + (row.startOn && row.startOn > view.nextRun.on ? ' from ' + day(row.startOn) : '');
     });
     if (!view.chargingOn) return '<div class="note" role="note"><strong>Automatic billing is off.</strong> Nobody is charged by itself.</div>';
@@ -105,7 +106,7 @@
     var total = lines.reduce(function (sum, line) { return sum + line.totalCents; }, 0);
     return '<div class="card br-family">' + lines.map(function (line) {
       return '<div class="split"><strong>' + esc(line.memberNames || 'Member not known') + '</strong><strong class="tabular">' + esc(ctx.money(line.totalCents)) + '</strong></div>' +
-        '<div class="meta">' + esc([schoolName(ctx, line.locationId), line.planName, 'due ' + day(line.dueOn), line.kind === 'retry' ? 'trying again' : '', amounts(ctx, line)].filter(Boolean).join(' · ')) + '</div>' +
+        '<div class="meta">' + esc([schoolName(ctx, line.locationId), line.planName, 'due ' + day(line.dueOn), line.billOn && line.billOn !== line.dueOn ? 'moved to ' + day(line.billOn) : '', line.kind === 'retry' ? 'trying again' : '', amounts(ctx, line)].filter(Boolean).join(' · ')) + '</div>' +
         '<div class="meta">' + esc(line.method ? line.method.label : '') + '</div>';
     }).join('') + (lines.length > 1 ? '<div class="split br-family-total"><span class="meta">Family total</span><strong class="tabular">' + esc(ctx.money(total)) + '</strong></div>' : '') + '</div>';
   }
@@ -168,20 +169,22 @@
     return btn('br-ask', 'Charge ' + count(body.totals.readyCount, 'payment') + ' now, ' + ctx.esc(ctx.money(body.totals.readyCents)), ' data-kind="run"', 'primary br-run');
   }
 
-  /** A bill that was tried goes by its own id. One that was not goes by its billing schedule. */
-  function findBill(id, tried) {
+  /** A bill that was tried goes by its own id. One that was not goes by its billing schedule and date. */
+  function findBill(id, tried, due) {
     var body = cells.attention && cells.attention.body;
     if (!body) return null;
-    var row = (tried ? body.items : body.waiting).filter(function (item) { return (tried ? item.id : item.scheduleId) === id; })[0];
+    var row = (tried ? body.items : body.waiting).filter(function (item) { return tried ? item.id === id : item.scheduleId === id && item.dueOn === due; })[0];
     return row ? { id: id, tried: tried, row: row } : null;
   }
 
-  function billHtml(ctx, view, row, tried) {
+  /** `older`: this member has an older open bill. Only the oldest one can be answered. */
+  function billHtml(ctx, view, row, tried, older) {
     var esc = ctx.esc;
     var unclear = tried && row.status === 'unconfirmed';
-    var attrs = function (kind) { return ' data-kind="' + kind + '" data-id="' + esc(tried ? row.id : row.scheduleId) + '" data-tried="' + (tried ? '1' : '') + '"'; };
+    var attrs = function (kind) { return ' data-kind="' + kind + '" data-id="' + esc(tried ? row.id : row.scheduleId) + '" data-due="' + esc(row.dueOn) + '" data-tried="' + (tried ? '1' : '') + '"'; };
     var actions = '';
-    if (view.canAct && unclear) actions = btn('br-ask', 'It went through', attrs('went_through')) + btn('br-ask', 'It did not go through', attrs('did_not'));
+    if (older) actions = '';
+    else if (view.canAct && unclear) actions = btn('br-ask', 'It went through', attrs('went_through')) + btn('br-ask', 'It did not go through', attrs('did_not'));
     else if (view.canAct && row.reason === 'two_schedules') actions = btn('br-ask', 'Stop this schedule', attrs('stop_duplicate'));
     else if (view.canAct) {
       var closes = tried || (row.membershipId && row.nextOn);
@@ -195,6 +198,7 @@
       '<div class="meta">' + esc([schoolName(ctx, row.locationId), row.planName, 'due ' + day(row.dueOn), tried ? row.methodLabel : ''].filter(Boolean).join(' · ')) + '</div>' +
       '<p>' + esc(row.reasonText || '') + (tried && !row.needsStaff && row.retryOn ? ' Next try ' + esc(day(row.retryOn)) + '.' : '') + '</p>' +
       (row.note && row.note !== row.reasonText ? '<p class="meta">' + esc(row.note) + '</p>' : '') +
+      (older && view.canAct ? '<p class="meta">Answer the older bill first.</p>' : '') +
       (unclear ? '<p class="meta">Invoice number ' + esc(row.invoiceNumber) + '</p>' : '') +
       '<div class="profile-actions">' + actions + '</div></div>';
   }
@@ -204,13 +208,16 @@
     var cell = load(ctx, 'attention', 'attention' + (school ? '?location=' + school : ''));
     var head = '<h2>Needs attention</h2>';
     if (cell.state !== 'ready') return head + waiting(ctx, cell, 'attention');
+    var untried = function (row) {
+      return billHtml(ctx, view, row, false, cell.body.waiting.some(function (other) { return other.scheduleId === row.scheduleId && other.dueOn < row.dueOn; }));
+    };
     var atDesk = cell.body.waiting.filter(function (row) { return row.reason === 'pays_in_person'; });
     var bills = cell.body.items.map(function (row) { return billHtml(ctx, view, row, true); })
-      .concat(cell.body.waiting.filter(function (row) { return row.reason !== 'pays_in_person'; }).map(function (row) { return billHtml(ctx, view, row, false); }));
+      .concat(cell.body.waiting.filter(function (row) { return row.reason !== 'pays_in_person'; }).map(untried));
     return head + (view.canAct || !bills.length ? '' : '<p class="meta">Only an owner can charge or close these.</p>') +
       (bills.length ? bills.join('') : '<p class="quiet">Nothing is waiting for you.</p>') +
       (atDesk.length ? fold(ctx, 'at-desk', 'Collect at the desk (' + atDesk.length + ')', function () {
-        return atDesk.map(function (row) { return billHtml(ctx, view, row, false); }).join('');
+        return atDesk.map(untried).join('');
       }) : '');
   }
 
@@ -284,8 +291,8 @@
     return html + view.schools.map(function (row) {
       var id = row.locationId;
       var cap = row.dayCapCents == null ? '' : (row.dayCapCents / 100).toFixed(2);
-      var words = row.paused ? 'Paused' : row.on ? 'On' : 'Off';
-      return '<div class="card br-form"><div class="split"><strong>' + esc(schoolName(ctx, id)) + '</strong><span class="badge' + (row.on && !row.paused ? ' ok' : '') + '">' + words + '</span></div>' +
+      var words = row.paused ? 'Paused' : row.on ? (row.startOn ? 'On' : 'No start date') : 'Off';
+      return '<div class="card br-form"><div class="split"><strong>' + esc(schoolName(ctx, id)) + '</strong><span class="badge' + (words === 'On' ? ' ok' : '') + '">' + words + '</span></div>' +
         (view.canAct ? '<label>First day the CRM bills here<input id="br-start-' + id + '" type="date" value="' + esc(typed('br-start-' + id, row.startOn || '')) + '"></label>' +
           '<label>Most to charge in one day, in dollars<input id="br-cap-' + id + '" inputmode="decimal" autocomplete="off" placeholder="No limit" value="' + esc(typed('br-cap-' + id, cap)) + '"></label>' +
           '<div class="profile-actions">' + btn('br-save-school', 'Save', ' data-id="' + id + '"' + (busy ? ' disabled' : '')) +
@@ -335,6 +342,15 @@
       (problems.length && ask.id ? '' : '<label>Type the total to turn it on<input id="br-total" inputmode="decimal" autocomplete="off" placeholder="' + esc((first.totalCents / 100).toFixed(2)) + '" value="' + esc(typed('br-total', '')) + '"></label>');
   }
 
+  /** Under "Charge these now?" once the run has started, because the page behind it cannot be reached. */
+  function stopButton(ctx) {
+    var view = cells.config && cells.config.body;
+    if (!busy || !view) return '';
+    var all = view.canChangeAll;
+    if (all ? !view.chargingOn : !view.schools.some(function (row) { return row.locationId === ask.id && row.on; })) return '';
+    return btn('br-off', turningOff ? 'Turning off…' : 'Stop, and turn off ' + (all ? 'automatic billing' : ctx.esc(schoolName(ctx, ask.id))), ' data-id="' + (all ? '' : ask.id) + '"' + (turningOff ? ' disabled' : ''));
+  }
+
   function dialog(ctx) {
     if (!ask || !signedIn(ctx)) return '';
     var esc = ctx.esc;
@@ -364,13 +380,14 @@
       body = '<p>Nobody will be asked for ' + esc(ctx.money(row.totalCents)) + '. The next bill is not changed.</p>' + noteField(ctx, 'Why?');
       go = 'Do not collect';
     } else if (ask.kind === 'move_to') {
-      body = '<label>Bill on<input id="br-move" type="date" min="' + today() + '" value="' + esc(typed('br-move', today())) + '"></label>' + noteField(ctx, 'Why? (you can leave this empty)') + '<p class="meta">Later bills are counted from the new day.</p>';
+      body = '<label>Bill on<input id="br-move" type="date" min="' + today() + '" value="' + esc(typed('br-move', today())) + '"></label>' + noteField(ctx, 'Why? (you can leave this empty)') + '<p class="meta">This changes the billing day for good. Later bills are counted from the new day. Any other bill due before then is not collected.</p>';
       go = 'Move it';
     } else if (ask.kind === 'stop_duplicate') {
       body = '<p>' + esc([row.planName, ctx.money(row.tuitionCents), 'due ' + day(row.dueOn)].filter(Boolean).join(' · ')) + '</p><p>This member has two billing schedules. Stop the wrong one, and the other keeps billing.</p>' + noteField(ctx, 'Why this one?');
       go = 'Stop this schedule';
     } else if (ask.kind === 'run') {
-      body = '<p><strong>' + esc(schoolName(ctx, ask.id)) + ': ' + count(ask.count, 'payment') + ', ' + esc(ctx.money(ask.cents)) + '.</strong></p><p class="meta">Real cards are charged as soon as you press the button. It can take a minute.</p>';
+      body = '<p><strong>' + esc(schoolName(ctx, ask.id)) + ': ' + count(ask.count, 'payment') + ', ' + esc(ctx.money(ask.cents)) + '.</strong></p><p class="meta">Real cards are charged as soon as you press the button. It can take a minute.</p>' +
+        stopButton(ctx);
       go = 'Charge ' + esc(ctx.money(ask.cents));
     } else {
       body = startHtml(ctx);
@@ -413,8 +430,11 @@
     });
   }
 
+  /** The switches as the server just answered. A load still on its way back is older, so it is dropped. */
+  function setConfig(ctx, body) { cells.config = { key: signedIn(ctx) + '|config', state: 'ready', body: body, message: '' }; }
+
   function saved(ctx, res, text) {
-    cells.config.body = res.body;
+    setConfig(ctx, res.body);
     finish(ctx, text);
   }
 
@@ -424,8 +444,12 @@
     ctx.toast('ok', text);
   }
 
-  /** A charge that was sent and not answered may still have gone through. */
+  /** What was sent and not answered may still have gone through. */
   function noAnswer(res) { return !res.ok && (!res.status || res.status >= 500); }
+
+  var LOOK = 'No answer came back. Check this page to see what was saved.';
+  /** Nobody knows what was saved, so everything is asked for again before the next press. */
+  function lost(mine) { cells = {}; if (mine) mine.done = LOOK; }
 
   function go(ctx) {
     var kind = ask.kind;
@@ -451,21 +475,23 @@
       } else { change.enabled = true; change.dryRun = false; }
       return send(ctx, 'config', 'PATCH', change, function (res, mine) {
         if (res.ok) return saved(ctx, res, (mine.id ? schoolName(ctx, mine.id) : 'Automatic billing') + (mine.isOn ? ' has a new start date.' : ' is turned on.') + (res.body.chargingOn ? '' : ' Nobody is charged while automatic billing is off.'));
+        if (noAnswer(res)) return lost(mine);
         mine.message = messageOf(res, 'That was not saved.');
         if (codeOf(res) === 'preview_changed') loadFirst(ctx);
       });
     }
     var base = (bill.tried ? 'items/' : 'schedules/') + encodeURIComponent(bill.id);
+    var due = bill.tried ? {} : { dueOn: bill.row.dueOn };
     if (kind === 'charge') {
       var offer = bill.row.chargeNow;
-      return send(ctx, base + (bill.tried ? '/retry' : '/decide'), 'POST', { action: 'charge_now', confirm: true, expectedCents: offer.totalCents }, function (res, mine) {
+      return send(ctx, base + (bill.tried ? '/retry' : '/decide'), 'POST', Object.assign({ action: 'charge_now', confirm: true, expectedCents: offer.totalCents }, due), function (res, mine) {
         reload();
         if (res.ok) mine.done = res.body.message;
         else if (noAnswer(res)) mine.done = 'No answer came back. The card may have been charged. Close this and look at the bill before trying again.';
         else mine.done = messageOf(res, 'Nothing was charged.');
       });
     }
-    var body = { action: kind };
+    var body = Object.assign({ action: kind }, due);
     if (kind === 'went_through') body.transactionId = String(typed('br-txn', '')).trim();
     if (kind === 'move_to') body.on = String(typed('br-move', ''));
     if (note) body.note = note;
@@ -479,7 +505,8 @@
       }
     }
     send(ctx, base + (bill.tried ? '/resolve' : '/decide'), 'POST', body, function (res, mine) {
-      if (res.ok) finish(ctx, 'Saved.');
+      if (res.ok) finish(ctx, res.body && res.body.status === 'moved' ? 'Moved to ' + day(res.body.nextBillOn) + '.' + (res.body.thenOn ? ' The bill after that is ' + day(res.body.thenOn) + '.' : '') : 'Saved.');
+      else if (noAnswer(res)) lost(mine);
       else mine.message = messageOf(res, 'That was not saved.');
     });
   }
@@ -504,15 +531,34 @@
 
   function saveForm(ctx, change, text) {
     send(ctx, 'config', 'PATCH', change, function (res) {
-      if (res.ok) saved(ctx, res, text);
-      else ctx.toast('bad', messageOf(res, 'That was not saved.'));
+      if (res.ok) return saved(ctx, res, text);
+      if (noAnswer(res)) { lost(); ctx.toast('bad', LOOK); return; }
+      ctx.toast('bad', messageOf(res, 'That was not saved.'));
+    });
+  }
+
+  /** Works while a run is waiting for its answer. The run looks at the switches before each card. */
+  function turnOff(ctx, id) {
+    if (turningOff) return;
+    turningOff = true;
+    ctx.render();
+    ctx.api('/v1/admin/billing/config', { method: 'PATCH', body: id ? { schools: [{ locationId: id, on: false }] } : { enabled: false } }).then(function (res) {
+      turningOff = false;
+      var going = ask && ask.kind === 'run' ? ask : null;
+      var ok = !!(res && res.ok && res.body);
+      var text = ok ? (id ? schoolName(ctx, id) : 'Automatic billing') + ' is turned off. A run that is going stops after the card it is on.'
+        : noAnswer(res || {}) ? LOOK : messageOf(res, 'That was not saved.');
+      if (ok) { setConfig(ctx, res.body); reload(); } else if (noAnswer(res || {}) && !going) lost();
+      if (going && !going.done) { going.message = ok ? text : 'It may still be on. ' + messageOf(res, 'No answer came back. Press it again.'); ctx.render(); }
+      else ctx.toast(ok ? 'ok' : 'bad', text);
     });
   }
 
   function handle(act, el, ctx) {
     if (act.slice(0, 3) !== 'br-') return false;
-    if (busy) return true;
     var id = el.getAttribute('data-id') || '';
+    if (act === 'br-off') { turnOff(ctx, id); return true; }
+    if (busy) return true;
     if (act === 'br-again') { delete cells[el.getAttribute('data-name')]; ctx.render(); return true; }
     if (act === 'br-fold') { opened[id] = !opened[id]; ctx.render(); return true; }
     if (act === 'br-day') { pickedDay = String(typed('br-day', '')); delete cells.preview; ctx.render(); return true; }
@@ -525,15 +571,11 @@
         var totals = cells.preview.body.totals;
         ask = { kind: kind, id: oneSchool(ctx), message: '', count: totals.readyCount, cents: totals.readyCents };
       } else {
-        var found = findBill(id, el.getAttribute('data-tried') === '1');
+        var found = findBill(id, el.getAttribute('data-tried') === '1', el.getAttribute('data-due'));
         if (!found) return true;
         ask = { kind: kind, target: found, message: '' };
       }
       ctx.render();
-      return true;
-    }
-    if (act === 'br-off') {
-      saveForm(ctx, id ? { schools: [{ locationId: id, on: false }] } : { enabled: false }, (id ? schoolName(ctx, id) : 'Automatic billing') + ' is turned off.');
       return true;
     }
     if (act === 'br-save-main') {

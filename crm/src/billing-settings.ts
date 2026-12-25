@@ -13,7 +13,7 @@
 import { canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { addDays } from './billing.ts';
-import { firstRun, type FirstRun, type SchoolToStart } from './billing-first-run.ts';
+import { firstRun, wouldCharge, type FirstRun, type SchoolToStart } from './billing-first-run.ts';
 import { liveGatesOpen, nextRun } from './billing-next-run.ts';
 import { loadBillingConfig, loadSchoolBilling, merchantAccountId, type RecurringConfig, type SchoolBilling } from './billing-plan.ts';
 import { lineView } from './billing-words.ts';
@@ -50,8 +50,9 @@ export async function billingConfigView(pool: SqlPool, env: RecurringBillingEnv,
   };
 }
 
+/** Only the people in the total. A school that cannot start is listed with its reason in `schools`. */
 function firstRunView(first: FirstRun) {
-  return { ...first, lines: first.lines.filter(line => line.action === 'charge').map(lineView) };
+  return { ...first, lines: first.lines.filter(wouldCharge).map(lineView) };
 }
 
 function readStart(value: unknown, today: string): string {
@@ -148,6 +149,7 @@ export async function patchBillingConfig(pool: SqlPool, env: RecurringBillingEnv
     const on = row.on === was.gate.liveEnabled ? undefined : row.on as boolean | undefined;
     const startsOn = startOn === undefined ? was.startOn : startOn;
     if (row.on === true && !startsOn) throw new CrmError(400, 'start_date_required', 'Set a start date before turning billing on for this school.');
+    if (startOn === null && (row.on ?? was.gate.liveEnabled)) throw new CrmError(409, 'turn_off_first', 'Turn this school off before you clear its start date. Nothing was changed.');
     if (startsOn && (on === true || (startOn && (row.on ?? was.gate.liveEnabled)))) starting.push({ locationId, startOn: startsOn, dayCapCents: cap === undefined ? was.dayCapCents : cap });
     if (startsOn || on !== undefined) was.startOn = startsOn;
     if (on !== undefined) was.gate.liveEnabled = on;

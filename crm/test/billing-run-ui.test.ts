@@ -202,7 +202,7 @@ test('a bill is charged, closed, and answered with exactly what the person saw',
     ['POST ' + B + 'items/i1/retry']: { status: 'declined', message: 'The payment was declined. Nothing was charged.' },
   }));
   await page.settle();
-  const open = (kind: string, id: string, tried = '1') => page.click('br-ask', { 'data-kind': kind, 'data-id': id, 'data-tried': tried });
+  const open = (kind: string, id: string, tried = '1') => page.click('br-ask', { 'data-kind': kind, 'data-id': id, 'data-tried': tried, 'data-due': NEXT });
   open('charge', 'i1');
   assert.match(page.text(), /Charge \$103\.00 to Visa ending 2222\?/);
   page.click('br-go');
@@ -239,7 +239,7 @@ test('a bill is charged, closed, and answered with exactly what the person saw',
   page.fields['br-payment'] = 'gymdesk:p7';
   page.click('br-go');
   await page.settle();
-  assert.deepEqual(page.sent.pop(), { path: B + 'schedules/s5/decide', body: { action: 'paid', note: 'Paid in GymDesk', payment: 'gymdesk:p7' } });
+  assert.deepEqual(page.sent.pop(), { path: B + 'schedules/s5/decide', body: { action: 'paid', dueOn: NEXT, note: 'Paid in GymDesk', payment: 'gymdesk:p7' } });
   assert.match(page.html(), /data-kind="stop_duplicate" data-id="s6"/);
   assert.doesNotMatch(page.html(), /data-kind="(paid|waive|move_to)" data-id="s6"/);
 });
@@ -277,7 +277,7 @@ test('Card rescue shows this login\'s schools, hides Send when nothing can be se
   const row = { id: 'r1', memberId: 'm1', memberName: 'Kai Sample', locationId: 'waunakee', schoolName: 'Waunakee', amountCents: 10300, declinedOn: '2027-01-02', declineReason: 'Declined', retryLabel: 'Not tried again by itself', canRetry: false, linkSent: false, linkOpened: false, cardUpdatedAt: null };
   const RESCUE = '/v1/billing/card-rescue';
   const page = desk('#card-rescue', {
-    [RESCUE]: { cases: [row], schools: [{ id: 'waunakee', name: 'Waunakee' }], canSend: false },
+    [RESCUE]: { cases: [row], schools: [{ id: 'waunakee', name: 'Waunakee' }], canSaveCard: true, canSend: false },
     ['POST ' + RESCUE + '/r1/link']: { link: { url: 'https://example.test/card?t=1' } }, ['POST ' + RESCUE + '/r1/resolve']: { resolved: true, paid: true },
   }, DESK);
   await page.settle();
@@ -343,7 +343,8 @@ test('a price on a profile changes only when the server saved it', async () => {
 });
 
 test('nobody is offered a price change that would not reach the bill', async () => {
-  for (const [over, shows] of [[{ canChangePrice: false }, /\$108\.00/], [{ scheduleId: undefined }, /No automatic payment is set up/], [{ membershipStatus: 'hold' }, /On hold, so it is not billed/]] as const) {
+  for (const [over, shows] of [[{ canChangePrice: false }, /\$108\.00/], [{ scheduleId: undefined, noBill: 'none' }, /No automatic payment is set up/],
+    [{ scheduleId: undefined, noBill: 'two_schedules' }, /two billing schedules\. Neither is charged here until an owner stops one/], [{ scheduleId: undefined, noBill: 'unavailable' }, /The next payment did not load/], [{ membershipStatus: 'hold' }, /On hold, so it is not billed/]] as const) {
     const page = desk('#members', profile(over));
     await page.settle();
     page.click('open', { 'data-id': MEMBER });
@@ -351,4 +352,131 @@ test('nobody is offered a price change that would not reach the bill', async () 
     assert.match(page.text(), shows);
     if (!('membershipStatus' in over)) assert.doesNotMatch(page.html(), /data-act="up-edit"/);
   }
+});
+
+test('the confirm step says when a one-time change comes before the new price', async () => {
+  const page = desk('#members', profile({ onlyNext: { skip: false, amountCents: 4000, dueOn: null } }));
+  await page.settle();
+  page.click('open', { 'data-id': MEMBER });
+  await page.settle();
+  page.click('up-edit', { 'data-id': MEMBER });
+  page.fields['up-amount'] = '90';
+  page.fields['up-reason'] = 'Agreed';
+  page.click('up-next');
+  assert.match(page.text(), /Change \$108\.00 to \$90\.00 after the Jan 5, 2027 payment\?/);
+  assert.match(page.text(), /The next payment only: \$40\.00\. The new price starts with the payment after it/);
+});
+
+test('when no answer comes back the page never says nothing was saved, and loads the settings again', async () => {
+  const lost = [{ status: 502, body: null }, { status: 0, body: null }];
+  for (const answer of lost) {
+    let now = config();
+    const page = desk('#billing-run', all({
+      [B + 'config']: () => ({ status: 200, body: now }), [B + 'first-run']: FIRST, ['POST ' + B + 'config']: () => answer,
+      [B + 'attention']: { chargingOn: true, items: [item()], waiting: [] }, ['POST ' + B + 'items/i1/resolve']: () => answer,
+    }));
+    await page.settle();
+    page.click('br-fold', { 'data-id': 'settings' });
+    page.click('br-ask', { 'data-kind': 'start', 'data-id': '' });
+    await page.settle();
+    page.fields['br-total'] = '206';
+    now = config({ chargingOn: true, config: { ...config().config, enabled: true, dryRun: false }, schools: [{ ...config().schools[0], on: true }] });
+    page.click('br-go');
+    await page.settle();
+    assert.match(page.text(), /No answer came back\. Check this page to see what was saved/);
+    assert.doesNotMatch(page.text(), /was not saved|Automatic billing is off\. /);
+    assert.match(page.text(), /Automatic billing is on for Waunakee/);
+    assert.doesNotMatch(page.html(), /data-act="br-go"/);
+    page.click('br-close');
+
+    page.click('br-ask', { 'data-kind': 'did_not', 'data-id': 'i1', 'data-tried': '1' });
+    const loads = page.count(B + 'attention');
+    page.click('br-go');
+    await page.settle();
+    assert.match(page.text(), /No answer came back/);
+    assert.equal(page.count(B + 'attention'), loads + 1);
+    page.click('br-close');
+
+    for (const press of [() => page.click('br-off', { 'data-id': '' }), () => page.click('br-save-main')]) {
+      const before = page.count(B + 'config');
+      press();
+      await page.settle();
+      assert.match(page.text(), /No answer came back/);
+      assert.doesNotMatch(page.text(), /was not saved|is turned off\./);
+      assert.equal(page.count(B + 'config'), before + 2, 'sent, then loaded again');
+    }
+  }
+});
+
+test('billing can be turned off while a manual run is still going', async () => {
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+  const on = config({ chargingOn: true, schools: config().schools.slice(0, 1) });
+  let finish: (reply: Reply) => void = () => {};
+  const page = desk('#billing-run', all({
+    [B + 'config']: on, [B + 'preview']: preview({ on: today, totals: { ...preview().totals, readyCount: 2, readyCents: 20600 } }),
+    ['POST ' + B + 'run']: () => new Promise<Reply>(resolve => { finish = resolve; }), ['POST ' + B + 'config']: config({ schools: on.schools }),
+  }));
+  await page.settle();
+  page.click('br-ask', { 'data-kind': 'run' });
+  assert.doesNotMatch(page.html(), /Stop, and turn off/);
+  page.click('br-go');
+  await page.settle();
+  assert.match(page.html(), /data-act="br-off" data-id="">Stop, and turn off automatic billing/);
+  page.click('br-off', { 'data-id': '' });
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.map(row => row.path), [B + 'run', B + 'config']);
+  assert.deepEqual(page.sent[1].body, { enabled: false });
+  assert.match(page.text(), /turned off\. A run that is going stops after the card it is on/);
+  assert.doesNotMatch(page.html(), /Stop, and turn off/);
+  finish({ status: 200, body: { mode: 'live', chargedCount: 1, chargedCents: 10300, leftoverCount: 1 } });
+  await page.settle();
+  assert.match(page.text(), /1 payment charged, \$103\.00 · 1 left for the next run/);
+  assert.match(page.text(), /Automatic billing is off/);
+});
+
+test('only the oldest open bill of a member has buttons, and they answer that bill', async () => {
+  const bill = (dueOn: string, cents: number) => line({ scheduleId: 's7', dueOn, totalCents: cents, action: 'decide', reason: 'before_start', reasonText: 'Due before the CRM took over.', chargeNow: null, memberNames: 'Hollis Sample' });
+  const page = desk('#billing-run', all({ [B + 'attention']: { chargingOn: true, items: [], waiting: [bill('2026-11-05', 10000), bill('2026-12-05', 15000)] } }));
+  await page.settle();
+  assert.equal((page.html().match(/data-kind="waive"/g) || []).length, 1);
+  assert.match(page.html(), /data-kind="waive" data-id="s7" data-due="2026-11-05"/);
+  assert.match(page.text(), /Answer the older bill first/);
+  page.click('br-ask', { 'data-kind': 'waive', 'data-id': 's7', 'data-tried': '', 'data-due': '2026-11-05' });
+  assert.match(page.text(), /Nobody will be asked for \$100\.00/);
+  page.fields['br-note'] = 'Paid in GymDesk';
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.pop()?.body, { action: 'waive', dueOn: '2026-11-05', note: 'Paid in GymDesk' });
+});
+
+test('moving a bill says what happens to the later ones, and repeats the dates the server saved', async () => {
+  const waiting = line({ scheduleId: 's5', action: 'decide', reason: 'partial_payment', reasonText: 'Part paid.', chargeNow: null });
+  const page = desk('#billing-run', all({ [B + 'attention']: { chargingOn: true, items: [], waiting: [waiting] }, ['POST ' + B + 'schedules/s5/decide']: { status: 'moved', nextBillOn: '2027-01-25', thenOn: '2027-02-25' } }));
+  await page.settle();
+  page.click('br-ask', { 'data-kind': 'move_to', 'data-id': 's5', 'data-tried': '', 'data-due': NEXT });
+  assert.match(page.text(), /changes the billing day for good\. Later bills are counted from the new day/);
+  page.fields['br-move'] = '2027-01-25';
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.pop()?.body, { action: 'move_to', dueOn: NEXT, on: '2027-01-25' });
+  assert.match(page.text(), /Moved to Mon, Jan 25\. The bill after that is Thu, Feb 25/);
+});
+
+test('a school with no start date is never called on', async () => {
+  const page = desk('#billing-run', all({ [B + 'config']: config({ chargingOn: true, schools: [{ ...config().schools[0], on: true, startOn: null }] }) }));
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'settings' });
+  assert.match(page.text(), /No school is turned on/);
+  assert.match(page.html(), /<span class="badge">No start date</);
+});
+
+test('Card rescue hides the link when a family cannot save a card from it', async () => {
+  const row = { id: 'r1', memberId: 'm1', memberName: 'Kai Sample', locationId: 'waunakee', schoolName: 'Waunakee', amountCents: 10300, declinedOn: '2027-01-02', declineReason: 'Declined', retryLabel: 'Not tried again by itself', canRetry: true, linkSent: false, linkOpened: false, cardUpdatedAt: null };
+  const page = desk('#card-rescue', { '/v1/billing/card-rescue': { cases: [row], schools: [{ id: 'waunakee', name: 'Waunakee' }], canSaveCard: false, canSend: false } }, DESK);
+  await page.settle();
+  assert.match(page.text(), /open the family's profile and add it there/);
+  assert.doesNotMatch(page.html(), /data-act="fp-(link|send)"/);
+  assert.doesNotMatch(page.text(), /[Ll]ink/);
+  assert.match(page.html(), /data-act="fp-rescue-retry"/);
 });

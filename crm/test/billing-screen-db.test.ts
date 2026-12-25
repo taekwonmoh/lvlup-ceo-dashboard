@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { handleBillingActions } from '../src/billing-actions.ts';
 import { nextRun, RUN_HOUR_UTC } from '../src/billing-next-run.ts';
+import { upcomingBill } from '../src/billing-price.ts';
 import { deskMemberProfile, deskToday } from '../src/desk-live.ts';
 import { handleCardRescue } from '../src/card-rescue.ts';
 import { handleDailyRecurringBilling } from '../src/daily-recurring-billing.ts';
@@ -296,14 +297,133 @@ test('a price is not offered where it would not be the one billed', async () => 
   await w.pool.query(`insert into imported_billing_schedules (location_id, gymdesk_member_id, membership_id, plan_name, amount_cents, billing_cadence, schedule_status, gymdesk_next_bill_on)
     values ('waunakee', 'gd-twin', $1, 'Standard', 10000, 'monthly', 'active', '2027-01-05')`, [kid.membership]);
   const upcoming = async (who: Kid) => ((await deskMemberProfile(w.pool as any, owner, who.member)).body as any).upcoming;
-  assert.equal((await upcoming(kid)).scheduleId, undefined);
+  assert.deepEqual([(await upcoming(kid)).scheduleId, (await upcoming(kid)).noBill], [undefined, 'two_schedules']);
   await refuses(price(kid, { amountCents: 9000, expectedCents: 10000 }), 'two_schedules');
   const gone = await w.kid();
   await w.pool.query(`update imported_billing_schedules set schedule_status = 'cancelled' where id = $1`, [gone.schedule]);
   await refuses(price(gone, { amountCents: 9000, expectedCents: 10000 }), 'not_active');
+  assert.equal((await upcoming(gone)).noBill, 'none');
+  const broken = { query: async () => { throw new Error('no answer'); } } as any;
+  assert.deepEqual(await upcomingBill(broken, owner, gone.membership), { noBill: 'unavailable' }, 'a failed read is not "no billing"');
   const notYet = await w.kid({ location: 'verona', dueOn: '2027-01-05' });
   assert.equal((await price(notYet, { amountCents: 9000, expectedCents: 10000 }, owner)).gymdeskCollects, true);
   const once = await w.kid({ dueOn: '2027-01-07' });
   await w.pool.query(`insert into scheduled_payment_overrides (membership_id, due_on, original_amount_cents, new_amount_cents, skip, created_by) values ($1, '2027-01-07', 10000, 4000, false, 'x@example.test')`, [once.membership]);
   assert.deepEqual((await upcoming(once)).onlyNext, { skip: false, amountCents: 4000, dueOn: null });
+});
+
+const decide = (kid: Kid, body: Record<string, unknown>) => call('POST', `/v1/admin/billing/schedules/${kid.schedule}/decide`, body);
+
+test('moving a bill moves the billing day, and the month after is billed on the new day', async () => {
+  const kid = await w.kid({ dueOn: '2027-01-05', anchor: 5 });
+  await refuses(decide(kid, { action: 'move_to', on: '2027-01-25', dueOn: '2027-01-04' }), 'other_bill');
+  assert.deepEqual(await decide(kid, { action: 'move_to', on: '2027-01-25', dueOn: '2027-01-05' }), { status: 'moved', nextBillOn: '2027-01-25', thenOn: '2027-02-25' });
+  await w.through('2027-01-02', '2027-03-01');
+  assert.deepEqual(w.charges.map(row => row.at), ['2027-01-25', '2027-02-25']);
+});
+
+/** Runs something right after the first card is charged. */
+const afterFirst = (then: () => Promise<unknown>) => {
+  const charge = w.deps().attemptCharge as any;
+  let done = false;
+  return { attemptCharge: (async (env: unknown, body: unknown) => {
+    const answer = await charge(env, body);
+    if (!done) { done = true; await then(); }
+    return answer;
+  }) as any };
+};
+
+test('turning billing off stops a run that is going, even inside one family', async () => {
+  for (const change of [{ enabled: false }, { schools: [{ locationId: 'waunakee', on: false }] }]) {
+    await w.reset();
+    const first = await w.kid();
+    await w.kid({ family: first.family });
+    for (let i = 0; i < 3; i += 1) await w.kid();
+    const run = await w.run({}, afterFirst(() => call('PATCH', CONFIG, change)));
+    assert.equal(w.charges.length, 1, JSON.stringify(change));
+    assert.equal(run.chargedCount, 1);
+    const [past] = (await call('GET', '/v1/admin/billing/runs')).runs;
+    assert.match(past.errorText, /turned off during this run/);
+    assert.equal((await w.rows(`select 1 from recurring_billing_items`)).length, 1, 'the others are not claimed');
+    assert.equal(run.leftoverCount, 4);
+    await w.pool.query(`update recurring_billing_config set enabled = true, dry_run = false`);
+    await w.pool.query(`update merchant_accounts set live_billing_enabled = true where location_id = 'waunakee'`);
+    await w.at('2027-01-02').run();
+    assert.equal(w.charges.length, 5, 'the next run collects the rest once');
+  }
+});
+
+test('a price saved while the run is on the same family is never charged at the old amount', async () => {
+  const kids = [await w.kid()];
+  kids.push(await w.kid({ family: kids[0].family }));
+  const run = await w.run({}, afterFirst(async () => {
+    const other = (await w.rows(`select schedule_id::text as id from recurring_billing_items`))[0].id === kids[0].schedule ? kids[1] : kids[0];
+    await price(other, { amountCents: 5000, expectedCents: 10000 });
+  }));
+  assert.deepEqual([run.chargedCents, run.leftoverCount, run.lines.find(line => line.status === 'leftover')?.reason], [10000, 1, 'price_changed']);
+  await w.at('2027-01-02').run();
+  assert.deepEqual(w.charges.map(row => row.cents), [10000, 5000]);
+});
+
+test('a payment staff moved is in the preview for the day it is billed', async () => {
+  const kid = await w.kid({ dueOn: '2027-01-05' });
+  await w.pool.query(`insert into scheduled_payment_overrides (membership_id, due_on, original_amount_cents, new_due_on, skip, created_by) values ($1, '2027-01-05', 10000, '2027-01-12', false, 'x@example.test')`, [kid.membership]);
+  const look = async (on: string) => (await call('GET', '/v1/admin/billing/preview?location=waunakee&on=' + on));
+  assert.deepEqual((await look('2027-01-05')).lines.map((line: any) => line.reason), ['moved_by_staff']);
+  assert.equal((await look('2027-01-08')).lines.length, 0);
+  const day = await look('2027-01-12');
+  assert.deepEqual([day.totals.chargeCount, day.totals.totalCents, day.lines[0].dueOn, day.lines[0].billOn], [1, 10000, '2027-01-05', '2027-01-12']);
+  await w.through('2027-01-02', '2027-01-12');
+  assert.deepEqual(w.charges.map(row => row.at), ['2027-01-12']);
+});
+
+test('another try is offered only when the next run would make one, on both pages', async () => {
+  const [good, gone, held, bare] = [await w.kid({ name: 'Good' }), await w.kid({ name: 'Gone' }), await w.kid({ name: 'Held' }), await w.kid({ name: 'Bare' })];
+  const part = await w.kid({ name: 'Part' });
+  const all = [good, gone, held, bare, part];
+  for (const kid of all) w.answers.set(kid.profile, ['decline', 'decline', 'decline']);
+  await w.run();
+  const waiting = await rescue('GET', '', lead);
+  assert.ok(waiting.cases.every((row: any) => row.retryLabel === 'Next try Jan 4' && row.canRetry === false), 'already set to be tried');
+  await refuses(rescue('POST', `${waiting.cases[0].id}/retry`, lead), 'not_retryable');
+  await w.through('2027-01-02', '2027-01-08');
+  await w.pool.query(`update memberships set status = 'cancelled' where id = $1`, [gone.membership]);
+  await w.pool.query(`insert into holds (membership_id, start_on, end_on, reason, status) values ($1, '2027-01-07', '2027-01-30', 'travel', 'active')`, [held.membership]);
+  await w.pool.query(`delete from payment_profiles where family_id = $1`, [bare.family]);
+  await w.deskPaid(part.family, '2027-01-08', 4000);
+  const cases = (await rescue('GET', '', lead)).cases;
+  const failed = (await call('GET', FAILED, {}, desk)).payments;
+  for (const [kid, why] of [[good, null], [gone, /membership is cancelled/], [held, /On hold/], [bare, /no saved payment method/], [part, /paid part/]] as Array<[Kid, RegExp | null]>) {
+    const mine = cases.find((row: any) => row.memberId === kid.member);
+    assert.deepEqual([mine.canRetry, failed.find((row: any) => row.memberId === kid.member).canRetry], [!why, !why], kid.name);
+    if (why) await assert.rejects(rescue('POST', `${mine.id}/retry`, lead), (err: any) => err.code === 'not_retryable' && why.test(err.message));
+    else assert.match((await rescue('POST', `${mine.id}/retry`, lead)).message, /morning billing run on Jan 9/);
+  }
+  const before = w.charges.length;
+  await w.at('2027-01-09').run();
+  assert.deepEqual(w.charges.slice(before).map(row => row.profile), [good.profile]);
+});
+
+test('with live cards on, nobody is given a link that cannot save a card', async () => {
+  const kid = await w.kid();
+  w.answers.set(kid.profile, ['decline']);
+  await w.run();
+  const list = await rescue('GET', '', lead);
+  assert.deepEqual([list.canSaveCard, list.canSend], [false, false]);
+  await refuses(rescue('POST', `${list.cases[0].id}/link`, lead), 'card_link_off');
+  const ready = { ...ENV, PAYMENT_DECLINE_NOTICES_ENABLED: '1', EMAIL_DELIVERY_ENABLED: '1' } as any;
+  await refuses(handleCardRescue({ method: 'POST', parts: ['v1', 'billing', 'card-rescue', list.cases[0].id, 'send'], actor: lead, body: {}, pool: w.pool as any, env: ready }), 'card_link_off');
+});
+
+test('a school that is on keeps its start date, and the first run lists only who is in its total', async () => {
+  await refuses(call('PATCH', CONFIG, { schools: [{ locationId: 'waunakee', startOn: null, dayCapCents: null }] }), 'turn_off_first');
+  assert.equal((await w.one(`select billing_start_on::text as on from merchant_accounts where location_id = 'waunakee'`)).on, '2027-01-01');
+  await call('PATCH', CONFIG, { schools: [{ locationId: 'waunakee', on: false, startOn: null }] });
+  await w.startOn('waunakee', '2027-01-01');
+  await w.pool.query(`update merchant_accounts set live_billing_enabled = true, billing_paused = location_id = 'eastmad' where location_id in ('waunakee', 'eastmad')`);
+  await w.kid({ name: 'Counted' });
+  await w.kid({ name: 'Paused', location: 'eastmad' });
+  const look = await call('GET', '/v1/admin/billing/first-run');
+  assert.deepEqual([look.chargeCount, names(look.lines)], [1, ['Counted Sample']]);
+  assert.equal(look.schools.find((row: any) => row.locationId === 'eastmad').problem, 'school_paused');
 });

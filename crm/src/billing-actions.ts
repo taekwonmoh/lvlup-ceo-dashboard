@@ -22,14 +22,15 @@ import { paymentsUsed, planFamily } from './billing-family.ts';
 import { answerBill, closeBill } from './billing-items.ts';
 import { liveGatesOpen, nextRun } from './billing-next-run.ts';
 import {
-  gatewayInvoiceNumber, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, planBillingRun, recurringInvoiceNumber,
+  dueDateOf, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, planBillingRun, recurringInvoiceNumber,
   type PlanLine,
 } from './billing-plan.ts';
 import { billingPreflight } from './billing-preflight.ts';
 import { changePrice } from './billing-price.ts';
-import { setBillDate } from './billing-schedule.ts';
+import { moveBillingDay, setBillDate } from './billing-schedule.ts';
 import { billingConfigView, firstRunPreview, patchBillingConfig, schoolStatus } from './billing-settings.ts';
-import { CAN_APPROVE, chargeOffer, lineView, REASON_TEXT, reasonText } from './billing-words.ts';
+import { billsWaiting, ITEM_SQL, itemView } from './billing-waiting.ts';
+import { CAN_APPROVE, lineView, REASON_TEXT, reasonText } from './billing-words.ts';
 import { closeRescueForBill } from './card-rescue.ts';
 import { findCardPayload } from './card-guard.ts';
 import {
@@ -61,7 +62,7 @@ async function preview(pool: SqlPool, env: RecurringBillingEnv, actor: Actor, se
   // A school's first run takes everything still open. After that, the runs before a day deal with what is due before it.
   const isFirst = (line: PlanLine) => on <= next.on || starts.get(line.merchantLocationId)?.startOn === on;
   const { lines } = await planBillingRun(pool, {
-    on, locationIds, config, only: line => isFirst(line) || (line.kind === 'retry' ? line.retryOn === on : line.dueOn === on),
+    on, locationIds, config, only: line => isFirst(line) || (line.kind === 'retry' ? line.retryOn === on : line.billOn === on),
   });
   const charges = lines.filter(line => line.action === 'charge');
   const sum = (pick: (line: PlanLine) => number) => charges.reduce((total, line) => total + pick(line), 0);
@@ -87,91 +88,6 @@ async function preview(pool: SqlPool, env: RecurringBillingEnv, actor: Actor, se
       decisionCount: lines.filter(line => line.action === 'decide' || line.action === 'no_method').length,
     },
     lines: lines.map(lineView),
-  };
-}
-
-const ITEM_SQL = `
-  select i.id::text as id, i.schedule_id::text as schedule_id, i.membership_id::text as membership_id, i.location_id, i.bill_date::text as bill_date,
-         i.amount_cents, i.fee_cents, i.total_cents, i.status, i.reason, i.attempt_count, i.first_failed_on::text as first_failed_on,
-         i.retry_on::text as retry_on, i.needs_staff, i.attempted_at, i.method_label, i.payment_profile_id::text as payment_profile_id,
-         ms.family_id::text as family_id, s.plan_name,
-         (select min(mm.member_id::text) from membership_members mm where mm.membership_id = i.membership_id) as member_id,
-         (select string_agg(btrim(concat_ws(' ', m.first_name, m.last_name)), ', ' order by m.first_name, m.id)
-            from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = i.membership_id) as names
-    from recurring_billing_items i
-    left join memberships ms on ms.id = i.membership_id
-    left join imported_billing_schedules s on s.id = i.schedule_id`;
-
-function itemView(row: Record<string, any>) {
-  const invoice = recurringInvoiceNumber(row.schedule_id, row.bill_date);
-  return {
-    id: row.id as string,
-    scheduleId: row.schedule_id as string,
-    membershipId: row.membership_id as string | null,
-    familyId: row.family_id as string | null,
-    memberId: row.member_id as string | null,
-    memberNames: String(row.names || ''),
-    planName: String(row.plan_name || ''),
-    locationId: String(row.location_id),
-    dueOn: row.bill_date as string,
-    tuitionCents: Number(row.amount_cents),
-    feeCents: Number(row.fee_cents),
-    totalCents: Number(row.total_cents),
-    status: String(row.status),
-    reason: row.reason as string | null,
-    reasonText: row.status === 'unconfirmed'
-      ? 'No clear answer came back. Look it up in Authorize.net before doing anything else.'
-      : reasonText(row.reason) || (row.status === 'error' ? REASON_TEXT.charge_error : 'Declined.'),
-    attempt: Number(row.attempt_count),
-    firstFailedOn: asDay(row.first_failed_on),
-    retryOn: asDay(row.retry_on),
-    needsStaff: row.needs_staff === true,
-    attemptedAt: row.attempted_at == null ? null : new Date(row.attempted_at).toISOString(),
-    methodLabel: String(row.method_label || ''),
-    /** What to look for in Authorize.net. */
-    invoiceNumber: gatewayInvoiceNumber(invoice, Math.max(1, Number(row.attempt_count))),
-  };
-}
-
-/** What changed since the bill was put on the list. */
-function noteFor(line: PlanLine): string | null {
-  const parts = [
-    line.openPayments.length ? reasonText(line.reason) : '',
-    line.newMethod ? 'The family has a new payment method on file.' : line.method ? '' : REASON_TEXT.no_saved_method,
-  ];
-  return parts.filter(Boolean).join(' ') || null;
-}
-
-/** Every bill waiting for a person at these schools: failed, unclear, and not yet decided. */
-export async function billsWaiting(pool: SqlPool, env: RecurringBillingEnv, locationIds: string[], today: string) {
-  const config = await loadBillingConfig(pool);
-  const chargingOn = liveGatesOpen(env, config);
-  const items = (await pool.query(
-    `${ITEM_SQL} where i.location_id = any($1::text[]) and (i.needs_staff or i.status = 'unconfirmed' or (i.status = 'declined' and i.retry_on is not null))
-      order by (i.status = 'unconfirmed') desc, i.needs_staff desc, i.bill_date, i.id limit 500`,
-    [locationIds],
-  )).rows.map(itemView);
-  const schools = await loadSchoolBilling(pool, today);
-  const started = locationIds.some(id => (schools.get(merchantAccountId(id, null))?.startOn || '9') <= today);
-  // Before any school starts there is nothing to decide, and the Today page asks for this often.
-  const lines = items.length || started ? (await planBillingRun(pool, { on: today, locationIds, config })).lines : [];
-  const lineOf = new Map(lines.flatMap(line => (line.itemId ? [[line.itemId, line] as const] : [])));
-  const waiting = lines.filter(line => line.kind === 'due' && !NOT_BILLED_HERE.has(line.blockedBy) && (line.action === 'decide' || line.action === 'no_method' || line.reason === 'pays_in_person'));
-  const offer = (line: PlanLine | undefined) => (chargingOn ? chargeOffer(line) : null);
-  return {
-    chargingOn,
-    items: items.map(item => {
-      const line = item.status === 'unconfirmed' ? undefined : lineOf.get(item.id);
-      return {
-        ...item, note: line ? noteFor(line) : null, openPayments: line?.openPayments ?? [],
-        /** The total a person says yes to. Null when it cannot be charged now. */
-        chargeNow: offer(line),
-        /** A declined bill the next run could try again, whoever asks. */
-        canQueue: ['declined', 'error'].includes(item.status) && item.attempt < 9 && item.reason !== 'payment_returned'
-          && !!line?.method && (line.action === 'charge' || CAN_APPROVE.has(line.reason || '')),
-      };
-    }),
-    waiting: waiting.map(line => ({ ...lineView(line), chargeNow: offer(line) })),
   };
 }
 
@@ -204,11 +120,12 @@ const chargeMessage: Record<string, string> = {
   unconfirmed: 'No clear answer came back. Look it up in Authorize.net before trying again.',
   error: 'The charge could not be sent. Nothing was charged.',
   skipped: 'Somebody else is already working on this bill. Nothing was charged here.',
+  leftover: 'The price changed since you looked. Nothing was charged.',
 };
 
 /** Charge one bill a person approved. The whole family is planned again first, so its rules still hold. */
 async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRunDeps, actor: Actor, input: {
-  scheduleId: string; locationId: string; itemId: string | null; body: Record<string, unknown>;
+  scheduleId: string; locationId: string; itemId: string | null; dueOn: string | null; body: Record<string, unknown>;
 }) {
   if (input.body.confirm !== true) throw new CrmError(400, 'confirm_required', 'Confirm the amount before charging.');
   const config = await loadBillingConfig(pool);
@@ -216,7 +133,7 @@ async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRun
   const now = deps.now || new Date();
   const on = chicagoToday(now);
   const plan = await planFamily(pool, { scheduleId: input.scheduleId, on, config });
-  const line = plan.lines.find(row => (input.itemId ? row.itemId === input.itemId : row.kind === 'due' && row.scheduleId === input.scheduleId && (row.action === 'charge' || CAN_APPROVE.has(row.reason || ''))));
+  const line = plan.lines.find(row => (input.itemId ? row.itemId === input.itemId : row.kind === 'due' && row.scheduleId === input.scheduleId && row.dueOn === input.dueOn && (row.action === 'charge' || CAN_APPROVE.has(row.reason || ''))));
   if (!line) throw new CrmError(409, 'not_chargeable', 'This bill cannot be charged now. Nothing was charged.');
   if (line.blockedBy) throw new CrmError(409, line.blockedBy, `${REASON_TEXT[line.blockedBy]} Nothing was charged.`);
   if (line.action === 'settle') throw new CrmError(409, 'already_paid', 'A payment for this bill was already found. Nothing was charged.');
@@ -298,23 +215,28 @@ async function resolveItem(pool: SqlPool, env: RecurringBillingEnv, deps: DailyR
 async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRunDeps, actor: Actor, id: string, body: Record<string, unknown>) {
   const today = chicagoToday(deps.now || new Date());
   const schedule = (await pool.query(
-    `select id::text as id, location_id, schedule_status, membership_id::text as membership_id from imported_billing_schedules where id = $1`, [assertUuid(id)],
+    `select id::text as id, location_id, schedule_status, membership_id::text as membership_id, crm_next_bill_on::text as crm_next_bill_on, gymdesk_next_bill_on::text as gymdesk_next_bill_on
+       from imported_billing_schedules where id = $1`, [assertUuid(id)],
   )).rows[0];
   if (!schedule || !canSeeLocation(actor, String(schedule.location_id))) throw new CrmError(404, 'not_found', 'That billing schedule was not found.');
   const locationId = String(schedule.location_id);
   const action = String(body.action || '');
   const note = cleanNote(body.note);
-  if (action === 'charge_now') return chargeNow(pool, env, deps, actor, { scheduleId: schedule.id, locationId, itemId: null, body });
+  // Only the oldest open bill of a schedule can be answered. The page says which one it showed.
+  const dueOn = dueDateOf(schedule);
+  if (body.dueOn !== undefined && body.dueOn !== dueOn) throw new CrmError(409, 'other_bill', 'That is not this member\'s oldest open bill any more. Nothing was changed. Load it again.');
+  if (action === 'charge_now') return chargeNow(pool, env, deps, actor, { scheduleId: schedule.id, locationId, itemId: null, dueOn, body });
   if (schedule.schedule_status !== 'active') throw new CrmError(409, 'not_active', 'This billing schedule is not active.');
   const entity = { type: 'billing_schedule', id: schedule.id, locationId };
   if (action === 'move_to') {
     const to = String(body.on || '');
     if (!DAY.test(to) || to < today || to > addDays(today, 400)) throw new CrmError(400, 'bad_date', 'Pick a day from today on.');
-    await withTx(pool, async client => {
-      await setBillDate(client, { scheduleId: schedule.id, to });
-      await audit(client, actor, 'bill_date_moved', entity, { to, note: note || undefined });
+    const thenOn = await withTx(pool, async client => {
+      const after = await moveBillingDay(client, { scheduleId: schedule.id, to });
+      await audit(client, actor, 'bill_date_moved', entity, { from: dueOn, to, thenOn: after, note: note || undefined });
+      return after;
     });
-    return { status: 'moved', nextBillOn: to };
+    return { status: 'moved', nextBillOn: to, thenOn };
   }
   if (action === 'stop_duplicate') {
     if (!note) throw new CrmError(400, 'note_required', 'Add a short note about why.');
@@ -391,7 +313,7 @@ export async function handleBillingActions(ctx: {
     if (parts[3] === 'schedules') return { status: 200, body: await decideSchedule(pool, env, deps, actor, parts[4], body) };
     if (parts[5] === 'resolve') return { status: 200, body: await resolveItem(pool, env, deps, actor, parts[4], body) };
     const { item } = await loadItem(pool, actor, parts[4]);
-    return { status: 200, body: await chargeNow(pool, env, deps, actor, { scheduleId: item.scheduleId, locationId: item.locationId, itemId: item.id, body }) };
+    return { status: 200, body: await chargeNow(pool, env, deps, actor, { scheduleId: item.scheduleId, locationId: item.locationId, itemId: item.id, dueOn: null, body }) };
   } catch (err) {
     if (err instanceof Changed) throw new CrmError(409, 'changed', 'This bill changed while you were looking at it. Load it again.');
     rethrowDb(err);

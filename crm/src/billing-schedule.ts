@@ -34,6 +34,18 @@ export async function setBillDate(client: Sql, input: {
   );
 }
 
+/**
+ * Move a member's billing to another day for good: this bill, and every one after it counted
+ * from there. Returns the bill date after that one.
+ */
+export async function moveBillingDay(client: Sql, input: { scheduleId: string; to: string }): Promise<string | null> {
+  await setBillDate(client, input);
+  const row = (await client.query(`select membership_id, billing_cadence from imported_billing_schedules where id = $1`, [input.scheduleId])).rows[0];
+  if (row?.membership_id) await setAnchorDay(client, String(row.membership_id), dayOf(input.to));
+  const cadence = cadenceOf(row?.billing_cadence);
+  return cadence && advanceBillDate(input.to, cadence, dayOf(input.to));
+}
+
 /** Remember which bill date a hold moved, so the move can be undone if the hold changes. */
 export async function markHoldMove(client: Sql, membershipId: string, from: string, to: string): Promise<void> {
   const hold = holdOn((await loadHolds(client, [membershipId])).get(membershipId), from);

@@ -1,0 +1,148 @@
+/**
+ * The bills waiting for a person, and putting a failed one back for the next morning run.
+ *
+ * The Billing run page, Failed payments, and Card rescue all use this, so they show the same
+ * bills and offer another try only when the next run would really make one. Nothing here
+ * charges a card.
+ */
+import { planFamily } from './billing-family.ts';
+import { queueRetry } from './billing-items.ts';
+import { liveGatesOpen, nextRun, prettyDay, schoolsCharging } from './billing-next-run.ts';
+import {
+  gatewayInvoiceNumber, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, planBillingRun, recurringInvoiceNumber,
+  type PlanLine,
+} from './billing-plan.ts';
+import { chargeOffer, lineView, REASON_TEXT, reasonText } from './billing-words.ts';
+import type { ChargeEnv } from './charge-gate.ts';
+import { asDay, chicagoToday } from './dates.ts';
+import { CrmError } from './errors.ts';
+import type { Queryable } from './payment-link.ts';
+import type { Sql } from './query.ts';
+
+export const ITEM_SQL = `
+  select i.id::text as id, i.schedule_id::text as schedule_id, i.membership_id::text as membership_id, i.location_id, i.bill_date::text as bill_date,
+         i.amount_cents, i.fee_cents, i.total_cents, i.status, i.reason, i.attempt_count, i.first_failed_on::text as first_failed_on,
+         i.retry_on::text as retry_on, i.needs_staff, i.attempted_at, i.method_label, i.payment_profile_id::text as payment_profile_id,
+         ms.family_id::text as family_id, s.plan_name,
+         (select min(mm.member_id::text) from membership_members mm where mm.membership_id = i.membership_id) as member_id,
+         (select string_agg(btrim(concat_ws(' ', m.first_name, m.last_name)), ', ' order by m.first_name, m.id)
+            from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = i.membership_id) as names
+    from recurring_billing_items i
+    left join memberships ms on ms.id = i.membership_id
+    left join imported_billing_schedules s on s.id = i.schedule_id`;
+
+export function itemView(row: Record<string, any>) {
+  const invoice = recurringInvoiceNumber(row.schedule_id, row.bill_date);
+  return {
+    id: row.id as string,
+    scheduleId: row.schedule_id as string,
+    membershipId: row.membership_id as string | null,
+    familyId: row.family_id as string | null,
+    memberId: row.member_id as string | null,
+    memberNames: String(row.names || ''),
+    planName: String(row.plan_name || ''),
+    locationId: String(row.location_id),
+    dueOn: row.bill_date as string,
+    tuitionCents: Number(row.amount_cents),
+    feeCents: Number(row.fee_cents),
+    totalCents: Number(row.total_cents),
+    status: String(row.status),
+    reason: row.reason as string | null,
+    reasonText: row.status === 'unconfirmed'
+      ? 'No clear answer came back. Look it up in Authorize.net before doing anything else.'
+      : reasonText(row.reason) || (row.status === 'error' ? REASON_TEXT.charge_error : 'Declined.'),
+    attempt: Number(row.attempt_count),
+    firstFailedOn: asDay(row.first_failed_on),
+    retryOn: asDay(row.retry_on),
+    needsStaff: row.needs_staff === true,
+    attemptedAt: row.attempted_at == null ? null : new Date(row.attempted_at).toISOString(),
+    methodLabel: String(row.method_label || ''),
+    /** What to look for in Authorize.net. */
+    invoiceNumber: gatewayInvoiceNumber(invoice, Math.max(1, Number(row.attempt_count))),
+  };
+}
+
+/** What changed since the bill was put on the list. */
+function noteFor(line: PlanLine): string | null {
+  const parts = [
+    line.openPayments.length ? reasonText(line.reason) : '',
+    line.newMethod ? 'The family has a new payment method on file.' : line.method ? '' : REASON_TEXT.no_saved_method,
+  ];
+  return parts.filter(Boolean).join(' ') || null;
+}
+
+/** What another try clears. Any other reason would send the bill straight back to a person. */
+const QUEUE_CLEARS = new Set<string>(['declined', 'charge_error', 'answered_not_charged', 'late']);
+
+/** Why the next run would not try this failed bill again if it were asked to. Null when it would. */
+function whyNotQueued(item: { status: string; attempt: number; reason: string | null }, line: PlanLine | undefined): string | null {
+  if (item.reason === 'payment_returned') return REASON_TEXT.payment_returned;
+  if (!['declined', 'error'].includes(item.status) || item.attempt >= 9 || !line) return 'Check whether it was already paid or closed.';
+  if (line.action === 'charge' || line.reason === 'retry_later') return 'It is already set to be tried again.';
+  if (!QUEUE_CLEARS.has(line.reason || '')) return reasonText(line.reason);
+  return line.method ? null : 'This family has no saved payment method that works here.';
+}
+
+/** Every bill waiting for a person at these schools: failed, unclear, and not yet decided. */
+export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds: string[], today: string) {
+  const config = await loadBillingConfig(pool);
+  const chargingOn = liveGatesOpen(env, config);
+  const items = (await pool.query(
+    `${ITEM_SQL} where i.location_id = any($1::text[]) and (i.needs_staff or i.status = 'unconfirmed' or (i.status = 'declined' and i.retry_on is not null))
+      order by (i.status = 'unconfirmed') desc, i.needs_staff desc, i.bill_date, i.id limit 500`,
+    [locationIds],
+  )).rows.map(itemView);
+  const schools = await loadSchoolBilling(pool, today);
+  const started = locationIds.some(id => (schools.get(merchantAccountId(id, null))?.startOn || '9') <= today);
+  // Before any school starts there is nothing to decide, and the Today page asks for this often.
+  const lines = items.length || started ? (await planBillingRun(pool, { on: today, locationIds, config })).lines : [];
+  const lineOf = new Map(lines.flatMap(line => (line.itemId ? [[line.itemId, line] as const] : [])));
+  const waiting = lines.filter(line => line.kind === 'due' && !NOT_BILLED_HERE.has(line.blockedBy) && (line.action === 'decide' || line.action === 'no_method' || line.reason === 'pays_in_person'));
+  const offer = (line: PlanLine | undefined) => (chargingOn ? chargeOffer(line) : null);
+  return {
+    chargingOn,
+    items: items.map(item => {
+      const line = item.status === 'unconfirmed' ? undefined : lineOf.get(item.id);
+      return {
+        ...item, note: line ? noteFor(line) : null, openPayments: line?.openPayments ?? [],
+        /** The total a person says yes to. Null when it cannot be charged now. */
+        chargeNow: offer(line),
+        /** A failed bill the next run would really try again if somebody asks. */
+        canQueue: !whyNotQueued(item, lineOf.get(item.id)),
+      };
+    }),
+    waiting: waiting.map(line => ({ ...lineView(line), chargeNow: offer(line) })),
+  };
+}
+
+/** Let the next morning run try a failed bill again. Says truthfully whether that run charges anybody. */
+export async function tryNextRun(db: Sql, env: ChargeEnv, input: { itemId: string; locationId: string; actorEmail: string | null; now: Date }) {
+  const today = chicagoToday(input.now);
+  const next = nextRun(input.now).on;
+  const refuse = (why: string) => new CrmError(409, 'not_retryable', `This bill cannot be tried again. ${why}`);
+  const row = (await db.query(`${ITEM_SQL} where i.id = $1`, [input.itemId])).rows[0];
+  if (!row) throw refuse('Check whether it was already paid or closed.');
+  const item = itemView(row);
+  // The same plan that run will make, so a cancelled, held, or cardless family is not promised a try.
+  const { lines } = await planFamily(db as unknown as Queryable, { scheduleId: item.scheduleId, on: next });
+  const why = whyNotQueued(item, lines.find(line => line.itemId === item.id));
+  if (why) throw refuse(why);
+  if (!(await queueRetry(db, input.itemId, today))) throw refuse('Check whether it was already paid or closed.');
+  await db.query(
+    `update declined_card_rescues set next_retry_on = $2::date, retry_status = 'queued', updated_at = now() where recurring_item_id = $1 and status in ('open', 'card_updated')`,
+    [input.itemId, today],
+  );
+  await db.query(
+    `insert into audit_log (actor_email, action, entity_type, entity_id, location_id) values ($1, 'bill_retry_queued', 'billing_item', $2, $3)`,
+    [input.actorEmail, input.itemId, input.locationId],
+  );
+  const billingEnabled = (await schoolsCharging(db as unknown as Queryable, env, input.now))(input.locationId);
+  return {
+    queued: true as const,
+    charged: false as const,
+    billingEnabled,
+    message: billingEnabled
+      ? `This will be tried again with the morning billing run on ${prettyDay(next)}. Nothing was charged now.`
+      : 'Automatic billing is off at this school, so this will not be tried until it is turned on. Nothing was charged.',
+  };
+}

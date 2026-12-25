@@ -6,6 +6,7 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { handleBillingActions } from '../src/billing-actions.ts';
+import { moveBillingDay } from '../src/billing-schedule.ts';
 import { runDailyJobs, endFinishedHolds } from '../src/daily-jobs.ts';
 import { chicagoToday } from '../src/dates.ts';
 import { convertWithPlan } from '../src/conversion-enroll.ts';
@@ -195,8 +196,8 @@ const staged = (line: Line): StagingMember => ({
   firebaseFamilyId: null, firebaseFamilyScheme: '', firebaseStudentKey: 'waunakee:' + line.id, subscriptionId: line.sub ?? 'sub-' + line.id, explicitNextBillOn: line.next || '2027-01-05',
 });
 /** The same calls, in the same order, as the whole-school GymDesk load. */
-const load = (lines: Line[], unread: string[] = []) => withTx(w.pool as any, async client => {
-  const done = await importStaging(client as any, { members: lines.map(staged), profiles: [], holds: [], waivers: [], rejected: [] });
+const load = (lines: Line[], unread: string[] = [], anchorDay: number | null = null) => withTx(w.pool as any, async client => {
+  const done = await importStaging(client as any, { members: lines.map(line => ({ ...staged(line), anchorDay })), profiles: [], holds: [], waivers: [], rejected: [] });
   await supersedeImportedMemberships(client as any, done.keptByLocation, unread);
   const out = await importBillingSchedules(client as any, {
     schedules: lines.map(line => ({
@@ -277,6 +278,16 @@ test('a member billed on the 31st keeps that day after a load that shows Feb 28'
   await w.pool.query(`insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, scheduled_on, amount_cents, status, kind) values ('waunakee', '10000540', 'r-540', '2027-01-31', '2027-01-31', 10000, 'paid', 'tuition')`);
   await load([{ id: '10000540', next: '2027-02-28' }]);
   assert.equal((await w.one(`select anchor_day from memberships where gymdesk_member_id = '10000540'`)).anchor_day, 31);
+});
+
+test('a load keeps the billing day staff moved a member to', async () => {
+  await load([{ id: '10000550' }], [], 5);
+  const anchor = async () => (await w.one(`select anchor_day from memberships where gymdesk_member_id = '10000550'`)).anchor_day;
+  assert.equal(await anchor(), 5);
+  const [row] = await lines('10000550');
+  assert.equal(await withTx(w.pool as any, client => moveBillingDay(client, { scheduleId: row.id, to: '2027-01-25' })), '2027-02-25');
+  await load([{ id: '10000550' }], [], 5);
+  assert.deepEqual([await anchor(), (await lines('10000550'))[0].next], [25, '2027-01-25']);
 });
 
 // ---------------------------------------------------------------------------

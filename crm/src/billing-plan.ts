@@ -63,6 +63,12 @@ export function applyImportedDiscount(amountCents: number, discountBps: number):
   return netTuitionCents(amountCents, discountBps);
 }
 
+/** The tuition a schedule bills on a date, before any one-time change. */
+export function scheduledCents(schedule: { amountCents: number; discountBps: number; rate2027Cents: number | null; rateEffectiveOn: string | null }, billDate: string): RateChoice {
+  const chosen = chooseTuitionCents({ ...schedule, billDate });
+  return { ...chosen, amountCents: applyImportedDiscount(chosen.amountCents, schedule.discountBps) };
+}
+
 export function cadenceOf(raw: string | null | undefined): RecurringCadence | null {
   const value = String(raw || '').trim();
   if (!value) return null;
@@ -263,6 +269,10 @@ export type PlanLine = {
   locationId: string;
   merchantLocationId: string;
   dueOn: string;
+  /** The day it is billed. Later than dueOn when staff moved this one payment. */
+  billOn: string;
+  /** What the schedule costs on that date, before a one-time change. */
+  priceCents: number;
   tuitionCents: number;
   feeCents: number;
   totalCents: number;
@@ -592,12 +602,12 @@ type OpenItem = {
 };
 
 function lineFor(row: ScheduleRow, dueOn: string, extra: Partial<PlanLine> = {}): PlanLine {
-  const chosen = chooseTuitionCents({ amountCents: row.amountCents, rate2027Cents: row.rate2027Cents, rateEffectiveOn: row.rateEffectiveOn, billDate: dueOn });
-  const tuitionCents = applyImportedDiscount(chosen.amountCents, row.discountBps);
+  const chosen = scheduledCents(row, dueOn);
+  const tuitionCents = chosen.amountCents;
   return {
     kind: 'due', itemId: null, attempt: 1, retryOn: null,
     scheduleId: row.id, membershipId: row.membershipId, familyId: row.familyId, memberId: row.memberId, memberNames: row.names, planName: row.planName,
-    locationId: row.locationId, merchantLocationId: row.merchantId, dueOn,
+    locationId: row.locationId, merchantLocationId: row.merchantId, dueOn, billOn: dueOn, priceCents: tuitionCents,
     tuitionCents, feeCents: 0, totalCents: tuitionCents, rateSource: chosen.rateSource,
     method: null, action: 'skip', reason: null, blockedBy: null, moveTo: null, settledWith: [], openPayments: [], newMethod: false, until: null,
     nextOn: row.cadence ? advanceBillDate(dueOn, row.cadence, row.anchorDay) : null,
@@ -727,6 +737,7 @@ export async function planBillingRun(db: Queryable, input: {
   for (const row of rows) {
     if (!input.locationIds.includes(row.locationId)) continue;
     let dueOn = row.status === 'active' || row.status === 'paused' ? row.dueOn : null;
+    let waitsUntil = '';
     for (let period = 0; dueOn && dueOn <= on && period < 60; period += 1) {
       const line = lineFor(row, dueOn);
       const next = line.nextOn;
@@ -754,7 +765,12 @@ export async function planBillingRun(db: Queryable, input: {
         moveTo = next;
         if (!(tuitionCents > 0)) add({ reason: 'no_charge', moveTo, tuitionCents: 0, totalCents: 0 });
         else if (row.paidThroughOn && dueOn <= row.paidThroughOn) add({ reason: 'already_paid', moveTo });
-        else add({ moveTo, tuitionCents, totalCents: tuitionCents, until: asDay(change?.new_due_on) }, true);
+        else {
+          const movedTo = asDay(change?.new_due_on);
+          // A moved payment holds back the ones after it until it is billed.
+          waitsUntil = [waitsUntil, movedTo || '', dueOn].sort()[2];
+          add({ moveTo, tuitionCents, totalCents: tuitionCents, until: movedTo, billOn: waitsUntil }, true);
+        }
       }
       dueOn = moveTo;
     }

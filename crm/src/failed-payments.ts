@@ -12,8 +12,8 @@
  *
  * Nothing here charges a card.
  */
-import { billsWaiting } from './billing-actions.ts';
-import { nextRun, schoolsCharging, tryNextRun } from './billing-next-run.ts';
+import { nextRun, schoolsCharging } from './billing-next-run.ts';
+import { billsWaiting, tryNextRun } from './billing-waiting.ts';
 import { canSeeLocation, type Actor } from './auth.ts';
 import { retryLabel } from './card-rescue.ts';
 import { LOCATION_IDS } from './automations.ts';
@@ -88,7 +88,7 @@ export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv
     ...items.filter(item => item.status !== 'unconfirmed').map(item => ({
       id: item.id, kind: 'bill' as const, memberId: item.memberId, familyId: item.familyId, memberName: item.memberNames || 'Member not known', locationId: item.locationId, planName: item.planName,
       dueOn: item.dueOn, amountCents: item.totalCents, reason: item.reasonText, attempt: item.attempt,
-      nextText: retryLabel(item, charging(item.locationId), nextRun(now).on), note: item.note, canRetry: item.canQueue && item.needsStaff,
+      nextText: retryLabel(item, charging(item.locationId), nextRun(now).on), note: item.note, canRetry: item.canQueue,
     })),
     ...waiting.filter(isAlert).map(line => ({
       id: `${line.scheduleId}:${line.dueOn}`, kind: 'waiting' as const, memberId: line.memberId, familyId: line.familyId, memberName: line.memberNames || 'Member not known', locationId: line.locationId,

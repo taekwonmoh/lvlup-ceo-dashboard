@@ -83,15 +83,16 @@
       '<div class="profile-actions">' + btn(paid ? 'fp-paid-yes' : 'fp-resolve-yes', paid ? 'Yes, it is paid' : 'Yes, stop', id, ' primary') + btn('fp-form-close', 'Cancel', id) + '</div></div>';
   }
 
-  function rescueRow(ctx, row, canSend) {
+  /** `links.save`: a family can save a card from the link. `links.send`: the CRM can send it. */
+  function rescueRow(ctx, row, links) {
     var esc = ctx.esc;
     var id = esc(row.id);
     return '<div class="card rescue-row"><div class="split"><strong>' + esc(row.memberName || 'Family') + '</strong><strong class="tabular">' + (row.amountCents == null ? '' : esc(ctx.money(row.amountCents))) + '</strong></div>' +
       '<div class="meta">' + esc([row.schoolName || row.locationId, row.declinedOn ? 'declined ' + day(row.declinedOn) : '', row.declineReason].filter(Boolean).join(' · ')) + '</div>' +
-      '<div class="meta">' + esc([row.retryLabel, row.cardUpdatedAt ? 'New card saved' : 'Link ' + (row.linkOpened ? 'opened' : row.linkSent ? 'sent' : 'not sent')].filter(Boolean).join(' · ')) + '</div>' +
+      '<div class="meta">' + esc([row.retryLabel, row.cardUpdatedAt ? 'New card saved' : !links.save && !row.linkSent ? '' : 'Link ' + (row.linkOpened ? 'opened' : row.linkSent ? 'sent' : 'not sent')].filter(Boolean).join(' · ')) + '</div>' +
       (row.followupNote ? '<p class="meta">Note: ' + esc(row.followupNote) + '</p>' : '') +
       '<div class="profile-actions">' + (row.canRetry ? btn('fp-rescue-retry', 'Try again with the next run', id, ' primary') : '') +
-      btn('fp-link', 'Copy card link', id) + (canSend ? btn('fp-send', 'Send card link', id) : '') + btn('fp-note', 'Add a note', id) +
+      (links.save ? btn('fp-link', 'Copy card link', id) : '') + (links.save && links.send ? btn('fp-send', 'Send card link', id) : '') + btn('fp-note', 'Add a note', id) +
       btn('fp-paid', 'Mark paid', id) + btn('fp-resolve', 'Stop following up', id) + profile(ctx, row.memberId) + '</div>' + formHtml(ctx, row) + '</div>';
   }
 
@@ -104,8 +105,8 @@
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="fp-school" data-id="' + ctx.esc(item.id) + '" aria-pressed="' + on + '">' + ctx.esc(item.name) + '</button>';
     }).join('');
     return '<div class="chips" aria-label="Schools">' + chips + '</div>' +
-      (body.canSend ? '' : '<div class="note" role="note">The CRM cannot text or email these links right now. Copy the link and send it yourself.</div>') +
-      (body.cases.map(function (row) { return rescueRow(ctx, row, body.canSend); }).join('') || '<p class="quiet">No declined cards to follow up on.</p>');
+      (!body.canSaveCard ? '<p class="meta">To save a new card, open the family\'s profile and add it there. Then try the payment again from here.</p>' : body.canSend ? '' : '<div class="note" role="note">The CRM cannot text or email these links right now. Copy the link and send it yourself.</div>') +
+      (body.cases.map(function (row) { return rescueRow(ctx, row, { save: body.canSaveCard, send: body.canSend }); }).join('') || '<p class="quiet">No declined cards to follow up on.</p>');
   }
 
   function post(ctx, path, body, done) {

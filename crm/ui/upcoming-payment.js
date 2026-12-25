@@ -23,18 +23,28 @@
     return 'The next payment only: ' + [once.amountCents == null ? '' : ctx.money(once.amountCents), once.dueOn ? 'on ' + day(once.dueOn) : ''].filter(Boolean).join(' ') + '.';
   }
 
+  var NO_BILL = {
+    two_schedules: 'This member has two billing schedules. Neither is charged here until an owner stops one under Billing, Billing run.',
+    unavailable: 'The next payment did not load. Close this profile and open it again.',
+  };
+
+  /** A one-time skip or amount wins over the new price for that one payment. */
+  function onceFirst(once) { return !!once && (once.skip || once.amountCents != null); }
+
   function html(ctx, who, desk) {
     var esc = ctx.esc;
     var head = '<h2>Upcoming payment</h2><div class="card">';
     if (!desk) return head + '<p class="quiet">Loading.</p></div>';
     var next = desk.upcoming;
+    if (next && NO_BILL[next.noBill]) return head + '<p class="note">' + NO_BILL[next.noBill] + '</p></div>';
     if (!next || !next.scheduleId) return head + '<p class="quiet">No automatic payment is set up' + (next && next.amountCents ? '. The plan costs ' + esc(ctx.money(next.amountCents)) : '') + '.</p></div>';
     var mine = edit && edit.memberId === who.id && next.canChangePrice ? edit : null;
     var off = mine && mine.busy ? ' disabled' : '';
     var alert = mine && mine.message ? '<p class="note" role="alert">' + esc(mine.message) + '</p>' : '';
     if (mine && mine.confirm) {
-      return head + '<p><strong>Change ' + esc(ctx.money(next.amountCents)) + ' to ' + esc(ctx.money(mine.cents)) + (next.nextBillOn ? ' from the ' + esc(day(next.nextBillOn)) + ' payment on' : '') + '?</strong></p>' +
-        '<p class="meta">' + esc(mine.reason) + '</p><p class="meta">Every payment after that uses the new price too. A card fee is added if the school passes it on. Nothing is charged now.</p>' + gymdesk(next) + alert +
+      return head + '<p><strong>Change ' + esc(ctx.money(next.amountCents)) + ' to ' + esc(ctx.money(mine.cents)) + (!next.nextBillOn ? '' : (onceFirst(next.onlyNext) ? ' after the ' : ' from the ') + esc(day(next.nextBillOn)) + (onceFirst(next.onlyNext) ? ' payment' : ' payment on')) + '?</strong></p>' +
+        (next.onlyNext ? '<p class="note">' + esc(onceText(ctx, next.onlyNext, next.nextBillOn)) + (onceFirst(next.onlyNext) ? ' The new price starts with the payment after it.' : '') + '</p>' : '') +
+        '<p class="meta">' + esc(mine.reason) + '</p><p class="meta">Every payment after that uses the new price' + (onceFirst(next.onlyNext) ? '.' : ' too.') + ' A card fee is added if the school passes it on. Nothing is charged now.</p>' + gymdesk(next) + alert +
         '<div class="profile-actions"><button type="button" class="big primary" data-act="up-save"' + off + '>' + (mine.busy ? 'Saving…' : 'Change the price') + '</button><button type="button" class="big" data-act="up-edit" data-id="' + esc(who.id) + '"' + off + '>Back</button></div></div>';
     }
     if (mine) {
@@ -71,7 +81,7 @@
         return;
       }
       mine.message = (res && res.body && res.body.error && res.body.error.message) || 'No answer came back. Open the profile again to see which price is saved.';
-      if (res && res.status === 409) ctx.memberChanged(mine.memberId);
+      if (!res || !res.status || res.status === 409 || res.status >= 500) ctx.memberChanged(mine.memberId);
       ctx.render();
     });
   }
