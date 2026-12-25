@@ -60,14 +60,15 @@ import { handleProductivity } from '../../src/productivity.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
 import { isCheckinPath, recordCheckin } from '../../src/door-checkin.ts';
 import { bookClassSeat, cancelClassSeat, isBookingPath } from '../../src/booking-capacity.ts';
-import { isRefundPath, isVoidPath, postAccountAdjustment, postVoid } from '../../src/refunds.ts';
+import { isAccountAdjustmentPath, isOldRefundPath, postAccountAdjustment, refuseOldRefund } from '../../src/refunds.ts';
 import { handleOneOffCharge, isOneOffChargePath } from '../../src/one-off-charge.ts';
 import { handleChargesToCheck, isChargesToCheckPath } from '../../src/charges-to-check.ts';
 import { handleReceiptSettings, isReceiptSettingsPath } from '../../src/sale-receipt.ts';
 import { assertStaffFamilyScope } from '../../src/family-scope.ts';
 import { followUpDepsFromEnv } from '../../src/payment-followup.ts';
 import { handleFailedPayments, isFailedPaymentsPath, sqlFailedPaymentStore } from '../../src/failed-payments.ts';
-import { handleStaffRefund, isStaffRefundPath } from '../../src/staff-refund.ts';
+import { handlePaymentRefund, isPaymentRefundPath } from '../../src/payment-refund.ts';
+import { handlePaymentControls, isPaymentControlsPath } from '../../src/payment-controls.ts';
 import { sqlClaimStore } from '../../src/gateway-claim.ts';
 import type { Queryable } from '../../src/payment-link.ts';
 import { handleSchoolGates, isSchoolGatePath } from '../../src/charge-ledger.ts';
@@ -1488,21 +1489,22 @@ export async function dispatchCrm(input: {
         followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
-    if (isStaffRefundPath(method, parts)) {
-      const sqlPool = pool as unknown as SqlPool;
-      return await handleStaffRefund({
+    if (isPaymentRefundPath(method, parts)) {
+      return await handlePaymentRefund({
+        paymentRef: parts[3],
         actor,
         body: await readJson(),
+        pool: pool as unknown as SqlPool,
         env,
-        pool: sqlPool,
         followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
-    if (isRefundPath(method, parts)) {
-      return await postAccountAdjustment(pool as unknown as SqlPool, actor, await readJson(), env);
+    if (isPaymentControlsPath(method, parts)) {
+      return await handlePaymentControls({ method, actor, body: method === 'GET' ? {} : await readJson(), db: pool as unknown as Queryable, env });
     }
-    if (isVoidPath(method, parts)) {
-      return await postVoid(pool as unknown as SqlPool, actor, await readJson(), env);
+    if (isOldRefundPath(method, parts)) refuseOldRefund(actor);
+    if (isAccountAdjustmentPath(method, parts)) {
+      return await postAccountAdjustment(pool as unknown as SqlPool, actor, await readJson());
     }
     if (isOneOffChargePath(method, parts)) {
       return await handleOneOffCharge({

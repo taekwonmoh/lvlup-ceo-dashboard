@@ -189,51 +189,6 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
   }
 }
 
-export type LedgerPayment = {
-  paymentRef: string;
-  locationId: string;
-  merchantLocationId: string | null;
-  memberId: string | null;
-  familyId: string | null;
-  method: 'card' | 'bank';
-  invoiceNumber: string | null;
-  customerProfileId: string | null;
-  paymentProfileId: string | null;
-  last4: string | null;
-  /** What was charged, tax and fee included. */
-  totalCents: number;
-};
-
-/** The whole payment behind one Authorize.net transaction, or null. */
-export async function findGatewayPayment(db: Queryable, transactionId: string): Promise<LedgerPayment | null> {
-  const row = (await db.query(
-    `select payment_ref, max(location_id) as location_id, max(merchant_location_id) as merchant_location_id,
-            max(member_id::text) as member_id, max(family_id::text) as family_id, max(method) as method,
-            max(invoice_number) as invoice_number, max(customer_profile_id) as customer_profile_id,
-            max(payment_profile_id) as payment_profile_id, max(last4) as last4, sum(total_cents)::int as total_cents
-       from manual_payments
-      where gateway_trans_id = $1 and entry_type = 'payment'
-      group by payment_ref
-      limit 1`,
-    [transactionId],
-  )).rows[0];
-  if (!row) return null;
-  const maybe = (value: unknown) => (value == null ? null : String(value));
-  return {
-    paymentRef: String(row.payment_ref),
-    locationId: String(row.location_id),
-    merchantLocationId: maybe(row.merchant_location_id),
-    memberId: maybe(row.member_id),
-    familyId: maybe(row.family_id),
-    method: row.method === 'bank' ? 'bank' : 'card',
-    invoiceNumber: maybe(row.invoice_number),
-    customerProfileId: maybe(row.customer_profile_id),
-    paymentProfileId: maybe(row.payment_profile_id),
-    last4: maybe(row.last4),
-    totalCents: Number(row.total_cents) || 0,
-  };
-}
-
 /** A stored claim as a ledger payment. A claim from before the ledger has only its amount, school, and date. */
 export function paymentFromClaim(row: Record<string, any>): GatewayPayment {
   const base = {

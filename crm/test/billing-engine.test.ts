@@ -11,7 +11,6 @@ import { priceCharge, declineFollowUp, parseRetryDelay, DEFAULT_PROCESSING_FEE }
 import { chargeStoredProfile } from '../src/billing-collect.ts';
 import { memoryClaimStore } from '../src/gateway-claim.ts';
 import { handlePosCharge } from '../src/pos-charge.ts';
-import { postVoid } from '../src/refunds.ts';
 import { CrmError } from '../src/errors.ts';
 import type { Actor } from '../src/auth.ts';
 import type { FamilyMember } from '../src/billing.ts';
@@ -27,8 +26,6 @@ const SANDBOX = {
   AUTHORIZENET_API_LOGIN_ID: 'sandbox-login',
   AUTHORIZENET_TRANSACTION_KEY: 'sandbox-transaction-key-123',
 };
-
-const REFUNDS_ON = { ...SANDBOX, STAFF_REFUNDS_ENABLED: '1' };
 
 function mockFetch(body: string) {
   const calls: { url: string; init?: RequestInit }[] = [];
@@ -383,88 +380,4 @@ test('charging stays off until the flag is on, including at the register', async
   });
   assert.equal((again.body as { duplicate: boolean }).duplicate, true);
   assert.equal(calls.length, 1);
-});
-
-test('a full void is recorded on the ledger and a replay does not void again', async () => {
-  const rows: Record<string, unknown>[] = [];
-  const query = async (sql: string, params: unknown[] = []) => {
-    const q = sql.toLowerCase().replace(/\s+/g, ' ').trim();
-    if (q === 'begin' || q === 'commit' || q === 'rollback') return { rows: [], rowCount: 0 };
-    if (q.includes('from members where id')) {
-      return { rows: [{ id: params[0], family_id: '00000000-0000-4000-8000-0000000000f1', location_id: 'waunakee' }], rowCount: 1 };
-    }
-    if (q.includes('from manual_payments')) {
-      return { rows: [{ payment_ref: 'p', location_id: 'waunakee', merchant_location_id: 'waunakee', family_id: '00000000-0000-4000-8000-0000000000f1', method: 'card', total_cents: 20900 }], rowCount: 1 };
-    }
-    if (q.startsWith('insert into account_adjustments')) {
-      const row = {
-        id: '00000000-0000-4000-8000-0000000000aa',
-        occurred_on: params[0],
-        location_id: params[1],
-        family_id: params[2],
-        member_id: params[3],
-        kind: 'void',
-        amount_cents: params[4],
-        reason: params[5],
-        original_trans_id: params[6],
-        original_amount_cents: params[8],
-        gateway_status: 'none',
-        gateway_trans_id: null,
-        idempotency_key: params[11],
-      };
-      rows.push(row);
-      return { rows: [row], rowCount: 1 };
-    }
-    if (q.includes('where idempotency_key')) {
-      const hit = rows.find(row => row.idempotency_key === params[0]);
-      return hit ? { rows: [hit], rowCount: 1 } : { rows: [], rowCount: 0 };
-    }
-    if (q.startsWith('select') && q.includes('original_trans_id')) {
-      const hits = rows.filter(row => row.location_id === params[0] && row.original_trans_id === params[1]);
-      return { rows: hits, rowCount: hits.length };
-    }
-    if (q.startsWith('update account_adjustments')) {
-      const row = rows.find(item => item.id === params[0]);
-      if (row) {
-        row.gateway_status = q.includes("'submitted'") ? 'submitted' : 'failed';
-        if (params.length > 1) row.gateway_trans_id = params[1];
-      }
-      return { rows: [], rowCount: 1 };
-    }
-    throw new Error('unexpected sql: ' + sql);
-  };
-  const client = { query, release: () => {} };
-  const pool = { query, connect: async () => client } as unknown as SqlPool;
-  const actor: Actor = {
-    role: 'admin', email: 'finance@example.test', locationIds: ['waunakee'],
-    familyIds: [], memberId: null, canFinance: true, exp: 9999999999,
-  };
-  const { fetchImpl, calls } = mockFetch(APPROVED);
-  const body = {
-    locationId: 'waunakee',
-    memberId: '00000000-0000-4000-8000-0000000000b1',
-    originalTransId: '40056789012',
-    originalAmountCents: 20900,
-    reason: 'same day reversal',
-    idempotencyKey: 'void-key-001',
-    originalInvoiceNumber: 'inv-1',
-  };
-  await assert.rejects(
-    () => postVoid(pool, actor, { ...body, amountCents: 1000 }, REFUNDS_ON, { fetch: fetchImpl }),
-    (err: unknown) => err instanceof CrmError && err.code === 'partial_void',
-  );
-  assert.equal(calls.length, 0);
-  const posted = await postVoid(pool, actor, body, REFUNDS_ON, { fetch: fetchImpl });
-  assert.equal(posted.status, 201);
-  assert.equal((posted.body as { kind: string }).kind, 'void');
-  assert.equal((posted.body as { gatewayStatus: string }).gatewayStatus, 'submitted');
-  assert.equal(rows.length, 1);
-  assert.equal(calls.length, 1);
-  const sent = JSON.parse(String(calls[0].init?.body));
-  assert.equal(sent.createTransactionRequest.transactionRequest.transactionType, 'voidTransaction');
-  const replay = await postVoid(pool, actor, body, REFUNDS_ON, { fetch: fetchImpl });
-  assert.equal(replay.status, 200);
-  assert.equal((replay.body as unknown as { idempotent: boolean }).idempotent, true);
-  assert.equal(calls.length, 1);
-  assert.equal(rows.length, 1);
 });

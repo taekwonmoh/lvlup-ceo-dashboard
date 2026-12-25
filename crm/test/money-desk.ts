@@ -1,0 +1,190 @@
+/**
+ * A CRM database with two schools and two families, staff logins, and a pretend
+ * Authorize.net that remembers its transactions. Shared by the refund, transactions,
+ * returns, webhook, and payment plan tests. No network.
+ */
+import assert from 'node:assert/strict';
+import pg from 'pg';
+import { signToken } from '../src/auth.ts';
+import { chicagoToday } from '../src/dates.ts';
+import { migrate } from '../src/migrate.ts';
+import { storeVaultedProfile } from '../src/payment-link.ts';
+import { recordGatewayPayment, type GatewayPayment } from '../src/payments-ledger.ts';
+import { dispatchCrm } from '../worker/src/routes.ts';
+import { bootstrapDatabase, grantCrmApp } from './bootstrap.ts';
+
+const SECRET = 'local-secret';
+export const TODAY = chicagoToday();
+export const FAMILY = '00000000-0000-4000-8000-0000000000a1';
+export const VERONA_FAMILY = '00000000-0000-4000-8000-0000000000b2';
+export const MEMBER = '00000000-0000-4000-8000-0000000000c1';
+export const VERONA_MEMBER = '00000000-0000-4000-8000-0000000000c2';
+
+/** Each school has its own Authorize.net login, so a test can see which one was used. */
+export const ENV: Record<string, string> = {
+  BILLING_CHARGES_ENABLED: '1', POS_CHARGES_ENABLED: '1', MANUAL_PAYMENTS_ENABLED: '1', STAFF_REFUNDS_ENABLED: '1',
+  AUTHORIZENET_MODE: 'sandbox',
+  AUTHORIZENET_API_LOGIN_ID__WAUNAKEE: 'login-waunakee', AUTHORIZENET_TRANSACTION_KEY__WAUNAKEE: 'key-waunakee',
+  AUTHORIZENET_API_LOGIN_ID__VERONA: 'login-verona', AUTHORIZENET_TRANSACTION_KEY__VERONA: 'key-verona',
+  AUTHORIZENET_API_LOGIN_ID__GONINJA_WAUNAKEE: 'login-goninja-waunakee', AUTHORIZENET_TRANSACTION_KEY__GONINJA_WAUNAKEE: 'key-goninja-waunakee',
+  PAYMENT_RECEIPTS_ENABLED: '1', EMAIL_DELIVERY_ENABLED: '1', RESEND_API_KEY: 're_test_only', OUTBOUND_MODE: 'live', RESEND_FROM_LVLUP: 'LVLUP <desk@example.test>',
+};
+
+export type FakeTransaction = {
+  status: string; amount: string; login: string; refTransId?: string; invoice?: string;
+  payment?: Record<string, unknown>; returnedItems?: unknown; batchId?: string; hasReturnedItems?: boolean;
+};
+
+export const gateway = {
+  /** Every request, oldest first: its name, the login used, and the body. */
+  sent: [] as Array<{ name: string; login: string; body: Record<string, any> }>,
+  /** What the next charge, refund, or void gets back. */
+  answer: 'approve' as 'approve' | 'decline' | 'drop',
+  reports: 'on' as 'on' | 'off' | 'drop',
+  transactions: new Map<string, FakeTransaction>(),
+  batches: [] as Array<{ batchId: string; login: string; settledAt: string }>,
+  emails: [] as Array<Record<string, any>>,
+  nextTrans: 40056780000,
+  moneySent() { return this.sent.filter(call => call.name === 'createTransactionRequest').map(call => call.body.transactionRequest); },
+};
+
+const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+const ok = { resultCode: 'Ok', message: [{ code: 'I00001', text: 'Successful.' }] };
+const failed = (code: string, text: string) => reply({ messages: { resultCode: 'Error', message: [{ code, text }] } });
+
+async function fakeFetch(url: any, init: any): Promise<Response> {
+  const request = JSON.parse(String(init?.body || '{}'));
+  if (String(url).includes('resend.com')) {
+    gateway.emails.push(request);
+    return reply({ id: 'email-' + gateway.emails.length });
+  }
+  assert.match(String(url), /apitest\.authorize\.net/);
+  const [name, body] = Object.entries(request)[0] as [string, Record<string, any>];
+  const login = body.merchantAuthentication.name as string;
+  assert.equal(body.merchantAuthentication.transactionKey, login.replace('login-', 'key-'));
+  gateway.sent.push({ name, login, body });
+  if (name === 'createTransactionRequest') {
+    const txn = body.transactionRequest;
+    if (gateway.answer === 'drop') throw new TypeError('network down');
+    if (gateway.answer === 'decline') {
+      return reply({ messages: ok, transactionResponse: { responseCode: '2', transId: '0', errors: [{ errorCode: '2', errorText: 'This transaction has been declined.' }] } });
+    }
+    const original = gateway.transactions.get(String(txn.refTransId || ''));
+    if (txn.transactionType === 'voidTransaction') original!.status = 'voided';
+    const transId = txn.transactionType === 'voidTransaction' ? String(txn.refTransId) : String(++gateway.nextTrans);
+    if (txn.transactionType !== 'voidTransaction') {
+      gateway.transactions.set(transId, {
+        status: txn.transactionType === 'refundTransaction' ? 'refundPendingSettlement' : 'capturedPendingSettlement',
+        amount: txn.amount, login, refTransId: txn.refTransId, invoice: txn.order?.invoiceNumber,
+      });
+    }
+    return reply({ messages: ok, transactionResponse: { responseCode: '1', transId, refTransID: txn.refTransId || '', messages: [{ code: '1', description: 'Approved.' }] } });
+  }
+  if (gateway.reports === 'drop') throw new TypeError('network down');
+  if (gateway.reports === 'off') return failed('E00011', 'Access denied. You do not have permissions to call the Transaction Details API.');
+  if (name === 'getTransactionDetailsRequest') {
+    const txn = gateway.transactions.get(String(body.transId));
+    if (!txn || txn.login !== login) return failed('E00040', 'The record cannot be found.');
+    return reply({
+      messages: ok,
+      transaction: {
+        transId: body.transId, refTransId: txn.refTransId, transactionStatus: txn.status, authAmount: Number(txn.amount), settleAmount: Number(txn.amount),
+        order: { invoiceNumber: txn.invoice }, payment: txn.payment || { creditCard: { cardNumber: 'XXXX1111', expirationDate: 'XXXX', cardType: 'Visa' } },
+        returnedItems: txn.returnedItems,
+      },
+    });
+  }
+  if (name === 'getSettledBatchListRequest') {
+    const batchList = gateway.batches.filter(batch => batch.login === login && batch.settledAt >= body.firstSettlementDate && batch.settledAt <= body.lastSettlementDate)
+      .map(batch => ({ batchId: batch.batchId, settlementTimeUTC: batch.settledAt, settlementState: 'settledSuccessfully' }));
+    return reply({ messages: ok, ...(batchList.length ? { batchList } : {}) });
+  }
+  assert.equal(name, 'getTransactionListRequest');
+  const all = [...gateway.transactions].filter(([, txn]) => txn.batchId === body.batchId && txn.login === login);
+  const page = all.slice((body.paging.offset - 1) * body.paging.limit, body.paging.offset * body.paging.limit);
+  return reply({
+    messages: ok, totalNumInResultSet: all.length,
+    transactions: page.map(([transId, txn]) => ({ transId, transactionStatus: txn.status, settleAmount: Number(txn.amount), hasReturnedItems: txn.hasReturnedItems })),
+  });
+}
+
+function login(over: Record<string, unknown>) {
+  return 'Bearer ' + signToken({
+    role: 'staff', email: 'staff@example.test', locationIds: ['waunakee'], familyIds: [], memberId: null, canFinance: false, ...over,
+  } as any, SECRET);
+}
+export const owner = login({ role: 'admin', email: 'owner@example.test', locationIds: [], canFinance: true, platformRole: 'owner' });
+export const manager = login({ email: 'manager@example.test', canFinance: true, platformRole: 'school_lead' });
+export const plainLead = login({ email: 'lead@example.test', canFinance: false, platformRole: 'school_lead' });
+export const desk = login({ email: 'desk@example.test', platformRole: 'front_desk' });
+export const coach = login({ email: 'coach@example.test', platformRole: 'coach' });
+export const parent = login({ role: 'guardian', email: 'parent@example.test', locationIds: [], familyIds: [FAMILY], platformRole: 'family' });
+
+export let pool: pg.Pool;
+const realFetch = globalThis.fetch;
+
+export async function call(who: string, method: string, path: string, body?: unknown, opts: { env?: Record<string, string>; pool?: unknown } = {}) {
+  return await dispatchCrm({
+    method, url: new URL('http://127.0.0.1' + path), authorization: who, readBody: async () => JSON.stringify(body ?? {}),
+    pool: opts.pool ?? pool, env: { ...ENV, ...opts.env }, tokenSecret: SECRET, allowLocalTokens: true,
+  } as any) as { status: number; body: any; text?: string; headers?: Record<string, string> };
+}
+
+export async function openDesk(db: string) {
+  bootstrapDatabase(db);
+  grantCrmApp();
+  pool = new pg.Pool({ connectionString: 'postgres://crm:crm@127.0.0.1:5432/' + db });
+  await migrate(pool);
+  await pool.query('insert into families (id) values ($1), ($2)', [FAMILY, VERONA_FAMILY]);
+  await pool.query(
+    `insert into members (id, family_id, location_id, first_name, last_name, status) values
+       ($1, $2, 'waunakee', 'Riley', 'Sample', 'active'), ($3, $4, 'verona', 'Avery', 'Other', 'active')`,
+    [MEMBER, FAMILY, VERONA_MEMBER, VERONA_FAMILY],
+  );
+  const guardian = await pool.query(`insert into guardians (email, first_name, last_name) values ('parent@example.test', 'Jordan', 'Sample') returning id`);
+  await pool.query(`insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'payer')`, [FAMILY, guardian.rows[0].id]);
+  globalThis.fetch = fakeFetch as typeof fetch;
+}
+
+export async function closeDesk() {
+  globalThis.fetch = realFetch;
+  await pool.end();
+}
+
+export async function clearMoney() {
+  for (const table of ['manual_payments', 'billing_gateway_claims', 'imported_payments', 'payment_receipt_settings', 'billing_staff_tasks',
+    'billing_webhook_events', 'payment_return_checks', 'account_adjustments', 'audit_log']) await pool.query(`delete from ${table}`);
+  await pool.query(`update payment_controls set allow_card_refunds = false, check_returns = false, updated_by = null`);
+  await pool.query(`update merchant_accounts set billing_paused = false`);
+  Object.assign(gateway, { sent: [], answer: 'approve', reports: 'on', transactions: new Map(), batches: [], emails: [] });
+}
+
+export const allowRefunds = () => pool.query(`update payment_controls set allow_card_refunds = true`);
+
+export async function saveCard(familyId: string, merchantLocationId: string, digits: string): Promise<string> {
+  await storeVaultedProfile(pool as any, {
+    merchantLocationId, familyId, customerProfileId: '9100000' + digits, paymentProfileId: '8100000' + digits,
+    methodType: 'card', brand: 'Visa', last4: '1111', expMonth: 12, expYear: 2099, environment: 'sandbox',
+  } as any);
+  return (await pool.query(`select id from payment_profiles where family_id = $1 and merchant_location_id = $2`, [familyId, merchantLocationId])).rows[0].id;
+}
+
+let paid = 0;
+/** A card sale of a $20 bow: $1.10 sales tax, no fee. Authorize.net has it too. */
+export async function paidByCard(over: Partial<GatewayPayment> & { status?: string } = {}) {
+  const { status = 'settledSuccessfully', ...payment } = over;
+  const transactionId = payment.transactionId || String(++gateway.nextTrans);
+  const row: GatewayPayment = {
+    claimKey: `sale-${String(++paid).padStart(6, '0')}`, locationId: 'waunakee', merchantLocationId: 'waunakee', memberId: MEMBER, familyId: FAMILY,
+    paidOn: TODAY, method: 'card', methodLabel: 'Visa ending 1111', transactionId, invoiceNumber: `inv${paid}`,
+    customerProfileId: '91000001', paymentProfileId: '81000001', brand: 'Visa', last4: '1111', source: 'pos',
+    lines: [{ category: 'retail', description: 'Hair Bow', amountCents: 2000, taxCents: 110, refId: 'hair-bow' }], ...payment,
+  };
+  const total = row.lines.reduce((sum, line) => sum + line.amountCents + (line.taxCents || 0) + (line.feeCents || 0), 0);
+  const saved = await recordGatewayPayment(pool as any, row);
+  assert.equal(saved.inserted, true);
+  gateway.transactions.set(transactionId, {
+    status, amount: (total / 100).toFixed(2), login: `login-${String(row.merchantLocationId).replace('_', '-')}`, invoice: row.invoiceNumber || undefined,
+  });
+  return { ref: saved.paymentRef!, transactionId, total, claimKey: row.claimKey };
+}

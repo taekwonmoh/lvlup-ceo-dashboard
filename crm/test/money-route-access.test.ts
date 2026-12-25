@@ -139,12 +139,11 @@ test('only an owner can make a discount for every school', async () => {
   assert.equal((await pool.query(`select count(*)::int as n from discount_definitions`)).rows[0].n, 0);
 });
 
-test('refunds and voids are refused for the front desk, and for everyone while refunds are off', async () => {
+test('the older refund and void addresses are refused for the front desk and closed for everyone else', async () => {
   const adjust = { memberId: HOME_MEMBER, locationId: 'waunakee', kind: 'refund', amountCents: 500, originalTransId: '40050000001', transactionId: '40050000001', originalAmountCents: 500, reason: 'Test' };
   for (const path of ['/v1/account-adjustments', '/v1/billing/voids']) {
     assert.equal((await call(desk, 'POST', path, adjust, { STAFF_REFUNDS_ENABLED: '1' })).status, 403, path);
-    assert.equal((await call(lead, 'POST', path, adjust)).code, 'refunds_off', path);
-    assert.notEqual((await call(lead, 'POST', path, { ...adjust, memberId: AWAY_MEMBER }, { STAFF_REFUNDS_ENABLED: '1' })).status, 201, path);
+    assert.equal((await call(lead, 'POST', path, adjust, { STAFF_REFUNDS_ENABLED: '1' })).code, 'refund_moved', path);
   }
   assert.equal(gatewayCalls, 0);
 });
